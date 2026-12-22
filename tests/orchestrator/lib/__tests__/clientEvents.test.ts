@@ -5,9 +5,10 @@
 // launchedLife and goneAttempts then call a dead (or reused) pid without a report gone, and never a live one or one that
 // delivered. (2) Output: the adapters' readOutput runs a launched run's output file through the client's events.js, and
 // trackActivity.outputResult gives receive the SOFT DENIED line and a PARTIAL result, and the token use for the attempt
-// (attempt.recordReceive). The event lines are the ones the events.js tests use; no client runs, no process starts.
+// (attempt.recordReceive). (3) HN-8b: the time log rows of such a run (trackActivity.launchedRows, appended by
+// cli/tracks.mjs). The event lines are the ones the events.js tests use; no client runs, no process starts.
 // =============================================================
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -49,6 +50,24 @@ const CX_FAILED = [
   { type: 'turn.started' },
   { type: 'error', message: 'sandbox refused the command' },
   { type: 'turn.failed', error: { message: 'sandbox refused the command' } },
+];
+
+// HN-8b: the stream of one real read-only turn of agy 1.6.1 (22 Dec 2026), the tools list and the cwd shortened.
+const AG_REAL_ID = '4805d119-383a-4f8b-ab41-87ec3c3d8964';
+const AG_REAL_USAGE = { input_tokens: 15237, output_tokens: 108, thinking_tokens: 106, cache_read_tokens: 0, total_tokens: 15345 };
+const AG_REAL = [
+  { event: 'init', conversation_id: AG_REAL_ID, init: { cwd: '/repo/w', tools: ['view_file'], permission_mode: 'request-review' } },
+  { event: 'step_update', step_update: { conversation_id: AG_REAL_ID, step_index: 0, state: 'DONE', step_type: 'user_input' } },
+  { event: 'step_update', step_update: { conversation_id: AG_REAL_ID, step_index: 1, state: 'DONE', step_type: 'agent_response', text_delta: 'OK\n', usage: AG_REAL_USAGE } },
+  { event: 'result', result: { conversation_id: AG_REAL_ID, status: 'SUCCESS', response: 'OK\n', num_turns: 1, usage: AG_REAL_USAGE } },
+];
+// The same for codex-cli 0.179.0.
+const CX_REAL_ID = '01a29e58-c8c0-7762-89d6-138113b29620';
+const CX_REAL = [
+  { type: 'thread.started', thread_id: CX_REAL_ID },
+  { type: 'turn.started' },
+  { type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: 'OK', phase: 'final_answer' } },
+  { type: 'turn.completed', usage: { input_tokens: 12645, cached_input_tokens: 9728, output_tokens: 5 } },
 ];
 
 const dirs: string[] = [];
@@ -391,10 +410,114 @@ describe('acceptance 2: a soft denial in the output gives a denial line and a PA
     });
   });
 
+  it('the real agy 1.6.1 envelope reads as a clean run with its token use (HN-8b)', () => {
+    const r = AG.readOutput(jsonl(AG_REAL), { attemptId: 'a1' });
+    expect(r).toMatchObject({ state: 'completed', bad: 0, lines: 4, denials: [], failure: null, usage: { input: 15237, output: 108, cached: 0 } });
+    const more = structuredClone(AG_REAL) as { result?: { usage: Row } }[];
+    more[3].result!.usage.cache_read_tokens = 20000;
+    expect(AG.readOutput(jsonl(more)).usage).toEqual({ input: 15237, output: 108, cached: null });
+  });
+
   it('the adapters in the registry expose readOutput; the Claude adapter does not', () => {
     expect(typeof CL.clientFor('codex').readOutput).toBe('function');
     expect(typeof CL.clientFor('antigravity').readOutput).toBe('function');
     expect(CL.clientFor('claude').readOutput).toBeUndefined();
     expect(CX.readOutput(jsonl(CX_CLEAN)).usage).toEqual({ input: 1200, output: 300, cached: 200 });
+  });
+});
+
+describe('HN-8b: a launched run gets its start, done and session end rows from its output file', () => {
+  const LAST = NOW - 5 * 60_000; // the output file's last write
+  function launched(client: string, stream: object[], x: Row = {}) {
+    const out = path.join(tmp(), 'client-output-a1.jsonl');
+    fs.writeFileSync(out, jsonl(stream));
+    fs.utimesSync(out, new Date(LAST), new Date(LAST));
+    return task({ at: OLD, pid: 4242, mode: 'local', output_file: out }, { client, ...x });
+  }
+  const keys = (rows: Row[]) => rows.map((r) => [r.event, r.agent_id ?? r.session_id, r.client]);
+  const derive = (t: { attempts: unknown[] }, rows: Row[]) => AT.deriveRunning(t.attempts, rows, { taskId: 'T' }).attempts[0];
+
+  // The real entry (cli/tracks.mjs attemptRows and findGone) on a time log file of its own.
+  const KEYS = ['QUEUE_FOLDER', 'QUEUE_TIME_LOG'];
+  const saved = KEYS.map((k) => [k, process.env[k]] as const);
+  let home = '';
+  let log = '';
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let K: any;
+  beforeAll(async () => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), 'hn8b-'));
+    log = path.join(home, 'times.jsonl');
+    Object.assign(process.env, { QUEUE_FOLDER: home, QUEUE_TIME_LOG: log });
+    K = await import('../../../../plugin/scripts/orchestrator/cli/tracks.mjs');
+  });
+  afterAll(() => {
+    for (const [k, v] of saved)
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const logged = (): Row[] =>
+    fs
+      .readFileSync(log, 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l));
+
+  for (const [client, stream, id] of [
+    ['codex', CX_REAL, CX_REAL_ID],
+    ['antigravity', AG_REAL, AG_REAL_ID],
+  ] as const) {
+    it(`acceptance 1 and 2: a launched ${client} track gets session_id = the id in its stream, from the time log`, () => {
+      fs.writeFileSync(log, '');
+      const t = launched(client, stream.slice(0, 2));
+      K.attemptRows([t]);
+      expect(keys(logged())).toEqual([['start', id, client]]);
+      expect(derive(t, logged())).toMatchObject({ state: 'running', session_id: id, started: OLD });
+    });
+
+    it(`acceptance 3: the ${client} start, done and session end rows each carry the client; a second reading adds none`, () => {
+      fs.writeFileSync(log, '');
+      const t = launched(client, stream);
+      const rows = K.attemptRows([t]);
+      expect(keys(logged())).toEqual([['start', id, client], ['done', id, client], ['session', id, client]]);
+      expect(logged()[2]).toMatchObject({ trigger: 'end', orchestrator: false });
+      expect(derive(t, rows)).toMatchObject({ state: 'ended', outcome: 'stopped', session_id: id, ended: new Date(LAST).toISOString() });
+      K.attemptRows([t]);
+      expect(logged()).toHaveLength(3);
+    });
+  }
+
+  it('the pulse way in (findGone with rows it read) appends them too', () => {
+    fs.writeFileSync(log, '');
+    K.findGone({ limits: { silentMin: 20 }, tasks: [launched('codex', CX_REAL)] }, undefined, []);
+    expect(keys(logged()).map((k) => k[0])).toEqual(['start', 'done', 'session']);
+  });
+
+  it('a bare error is no end (Codex reconnects): only a start row; turn.failed or a failed agy result is one', () => {
+    const events = (client: string, stream: object[]) => TA.launchedRows([launched(client, stream)], []).map((r: Row) => r.event);
+    expect(events('codex', CX_FAILED.slice(0, 3))).toEqual(['start']);
+    expect(events('codex', CX_FAILED)).toEqual(['start', 'done', 'session']);
+    expect(events('antigravity', [AG_REAL[0], { event: 'error', error: { message: 'x' } }])).toEqual(['start']);
+    expect(events('antigravity', [AG_REAL[0], { event: 'result', result: { status: 'ERROR' } }])).toEqual(['start', 'done', 'session']);
+  });
+
+  it('a fix round that continues the same thread gets rows of its own, under its own label', () => {
+    const first = TA.launchedRows([launched('codex', CX_REAL)], []);
+    const round = launched('codex', CX_REAL, { id: 'a2', round: 1 });
+    expect(TA.launchedRows([round], first).map((r: Row) => [r.event, r.track ?? null])).toEqual([['start', 'T-r1'], ['done', 'T-r1'], ['session', null]]);
+  });
+
+  it('no id yet, no file, an unreadable file, an ended attempt or a Claude one: no rows and no throw', () => {
+    const none = (t: unknown, o: Row = {}) => expect(TA.launchedRows([t], [], o)).toEqual([]);
+    none(launched('codex', []));
+    none(task({ at: OLD, output_file: path.join(tmp(), 'nope.jsonl') }));
+    none(launched('codex', CX_REAL), {
+      readText: () => {
+        throw new Error('EPERM');
+      },
+    });
+    none(launched('codex', CX_REAL, { state: 'ended' }));
+    none(launched('claude', CX_REAL));
+    none(task({ at: OLD, pid: 1 }));
   });
 });

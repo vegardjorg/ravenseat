@@ -15,10 +15,11 @@
 // item.phase, usage.cache_write_input_tokens and usage.reasoning_output_tokens, which this reader ignores. Warnings and
 // log lines go to stderr, not into the stream. The adapter today (./index.js) prints a command without --json.
 //
-// INERT: nothing outside the tests calls it. Pure, no I/O. Tested in lib/__tests__/clientCodexEvents.test.ts and, on the
-// recorded stream, lib/__tests__/clientCodexExecFixture.test.ts.
-// HN-8: agentRow(state, o) is the time log row a future bridge appends (thread id as agent_id, client codex); no bridge
-// writes it yet. Tested in lib/__tests__/goneClient.test.ts.
+// Pure, no I/O. Called by ./index.js readOutput and lib/trackActivity.js launchedRows. Tested in
+// lib/__tests__/clientCodexEvents.test.ts and, on the recorded stream, lib/__tests__/clientCodexExecFixture.test.ts.
+// HN-8: agentRow(state, o) is the time log row of a launched run (thread id as agent_id, client codex). HN-8b:
+// launchedRows builds it, cli/tracks.mjs appends it, and finished(state) says when the done row is due. A second real
+// read-only turn (codex-cli 0.179.0, 22 Dec 2026) gave thread_id again. Tested in lib/__tests__/goneClient.test.ts.
 // =============================================================
 'use strict';
 
@@ -128,4 +129,7 @@ function agentRow(state, { event, time, wave, track = null, agentType = 'track' 
   return require('../../logic/attempt.js').agentRow({ client: 'codex', agentId: state.session, agentType, event, time, wave, track });
 }
 
-module.exports = { MAX_LINE_BYTES, parse, usage, initial, reduce, finish, agentRow };
+/** HN-8b: did the stream end its turn? A bare `error` is no end: Codex sends one per reconnect and may go on. */
+const finished = (state) => state?.state === 'completed' || state?.failedBy === 'turn.failed';
+
+module.exports = { MAX_LINE_BYTES, parse, usage, initial, reduce, finish, finished, agentRow };
