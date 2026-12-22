@@ -511,6 +511,8 @@ function graph(title, content, explanation, o = {}) {
     !empty && o.inline ? el('p', { class: 'graph-remark', text: o.inline }) : null,
     // ST-INSIGHT-ROLES: more visible figure lines, each with its own "?" (`help`, a HELP_TEXTS key) read as the tip.
     ...(empty ? [] : (o.lines ?? []).filter((x) => x?.text).map((x) => remarkLine(x))),
+    // STATS-INSIGHTS-2: a compact table under the figures (the cost per task of each class).
+    empty ? null : (o.table ?? null),
     !empty && o.crossed && entry?.more?.text ? crossedLine(o.crossed, entry.more) : null,
   );
 }
@@ -808,10 +810,9 @@ function guardTable(g, windowDays, page = 1, onPage = null) {
   const days = windowDaysOf(windowDays);
   const pg = list.length ? guardPageOf(list.length, page) : null;
   onPage?.(pg ? pg.page : 1);
-  const card = el(
-    'section',
-    { class: 'blocker-stat guard-stat', 'aria-labelledby': 'guard-stat-title' },
-    el('h4', { id: 'guard-stat-title', class: 'stat-card-title', text: `Guard decisions last ${days} days` }),
+  // STATS-INSIGHTS-2: the top rules first; the pages per track then sit in a closed fold.
+  const rules = list.length && Array.isArray(g.byRule) ? g.byRule : [];
+  const tracks = [
     list.length
       ? metricsTableOf(
           ['Track', 'Denied', 'Asked', 'Rules'],
@@ -827,6 +828,14 @@ function guardTable(g, windowDays, page = 1, onPage = null) {
           (btn && !btn.disabled ? btn : next.querySelector?.(`[data-page="${CSS.escape(which === 'next' ? 'prev' : 'next')}"]`))?.focus?.();
         })
       : null,
+  ];
+  const card = el(
+    'section',
+    { class: 'blocker-stat guard-stat', 'aria-labelledby': 'guard-stat-title' },
+    el('h4', { id: 'guard-stat-title', class: 'stat-card-title', text: `Guard decisions last ${days} days` }),
+    ...(rules.length
+      ? [metricsTableOf(['Rule', 'Denied', 'Asked'], rules.map((x) => [x.rule, counts(x.deny), counts(x.ask)])), deepFold('guard-tracks', 'Per task', ...tracks)]
+      : tracks),
     ...(over.length
       ? [el('p', { class: 'graph-remark', text: `Overrides: ${over.map((x) => `${x.event} ${x.count}`).join(', ')}` })]
       : []),
@@ -1306,6 +1315,29 @@ function rolesRowCells(r, min = 5) {
   return [r?.name === 'orchestrator' ? 'Orchestrator' : String(r?.name ?? '-'), counts(runs), usd(Number(r?.usd) || 0), rate];
 }
 
+/**
+ * STATS-INSIGHTS-2: the Effort view: each effort level inside its task class (lib/statisticsSections.js effortByClass),
+ * and the classes where two levels cannot be compared. No sum over the classes: high effort runs the harder tasks.
+ */
+function effortClassBody(e) {
+  const few = e.not_comparable ?? [];
+  return [
+    scrollBox(
+      metricsTableOf(
+        ['Class', 'Effort', 'Tasks', 'Per task', 'Fix rate'],
+        e.rows.map((r) => [
+          r.class,
+          r.effort,
+          counts(r.tasks),
+          r.usd_per_task == null ? 'too few' : usd(r.usd_per_task),
+          r.fix_rate == null ? 'too few' : `${Math.round(r.fix_rate * 100)} %`,
+        ]),
+      ),
+    ),
+    few.length ? el('p', { class: 'graph-remark', text: `No effort comparison in ${few.join(', ')}: it needs two levels with 5 tasks each.` }) : null,
+  ];
+}
+
 /** ST-INSIGHT-ROLES: the view the Roles and models card shows ('role', 'model' or 'effort'); kept while the page is open. */
 let rolesView = 'role';
 
@@ -1321,12 +1353,15 @@ function rolesModelsCard(c, days, view = rolesView) {
     ['model', 'Model'],
     ['effort', 'Effort'],
   ];
-  const part = view === 'role' ? c.roles : c.models;
-  const rows = view === 'role' ? part?.rows : part?.[view];
+  // STATS-INSIGHTS-2: effort is compared inside a class only; an older server without that part keeps the old view.
+  const byClass = view === 'effort' && c.effortByClass ? c.effortByClass : null;
+  const part = view === 'role' ? c.roles : (byClass ?? c.models);
+  const rows = view === 'role' || byClass ? part?.rows : part?.[view];
   let body;
   // The error text stays in the data (and the server log): the card says what to do, never the internals.
   if (!part || part.state === 'error') body = el('p', { class: 'graph-remark', text: 'Could not build this view; reload the board.' });
   else if (!rows?.length) body = el('p', { class: 'graph-remark', text: `No agent runs in the last ${days ?? 14} days.` });
+  else if (byClass) body = effortClassBody(byClass);
   else {
     const label = VIEWS.find((v) => v[0] === view)?.[1] ?? 'Role';
     // The Role view counts agents (sessions for the orchestrator); Model and Effort count tasks (costMeasures.splitBy).
@@ -1428,6 +1463,7 @@ function thinkingRows(roles) {
       name,
       label: extra ? `${name} (${extra})` : name,
       pct,
+      ...(r.thinking_usd == null ? {} : { usd: Number(r.thinking_usd), costPct: r.thinking_cost_pct ?? null }),
       cap,
       over: pct > cap,
       model: family,
@@ -1664,6 +1700,15 @@ function thinkingCard(roles, o = {}) {
     title,
     chart,
     el('ul', { class: 'explanation', 'aria-hidden': 'true' }, el('li', null, el('span', { class: 'draw-line line-cap' }), 'Suggested cap (a starting point, not measured)')),
+    // STATS-INSIGHTS-2: what the share is worth in USD, and of the role's whole cost.
+    rows.some((r) => r.usd != null)
+      ? scrollBox(
+          metricsTableOf(
+            ['Role', 'Of its output', 'Cost', 'Of its cost'],
+            rows.map((r) => [r.name, `${counts(r.pct)} %`, r.usd == null ? '-' : usd(r.usd), r.costPct == null ? '-' : `${counts(r.costPct)} %`]),
+          ),
+        )
+      : null,
     advice,
     el(
       'div',
@@ -2453,6 +2498,89 @@ function estimateWords(ratio) {
   return p === 0 ? 'as estimated' : `${Math.abs(p)} % ${p < 0 ? 'under' : 'over'} estimate`;
 }
 
+/** STATS-INSIGHTS-2: the cost per task of each class under "Where the money goes"; under five tasks says too few. */
+function perTaskTable(phases) {
+  return scrollBox(
+    metricsTableOf(
+      ['Class', 'Tasks', 'Per task'],
+      phases.map((p) => [p.class, counts(p.tasks), p.tasks < 5 ? 'too few' : usd((p.build + p.review + p.fix) / p.tasks)]),
+    ),
+  );
+}
+
+/** STATS-INSIGHTS-2: board words for the fix round causes (lib/roundCause.js CAUSES). */
+const FIX_CAUSE_WORDS = Object.freeze({
+  'review-H': 'high finding',
+  'review-M': 'medium finding',
+  'gate-red': 'red check',
+  'gate-infra': 'check failed on the machine',
+  ownership: 'missing files',
+  unclear: 'unclear',
+  unrecorded: 'not recorded',
+});
+
+/** STATS-INSIGHTS-2: the cost by number of fix rounds, and the top causes (lib/statisticsSections.js fixBuckets). */
+function fixCostCard(b) {
+  return el(
+    'section',
+    { class: 'stat-card', 'aria-labelledby': 'fixcost-stat-title', 'data-card': 'fix-cost' },
+    cardTitle('fixcost-stat-title', 'Cost by fix rounds'),
+    b.tasks
+      ? scrollBox(
+          metricsTableOf(
+            ['Fix rounds', 'Tasks', 'Per task', 'Share of cost'],
+            b.rows.map((r) => [
+              r.bucket,
+              counts(r.tasks),
+              !r.tasks ? '-' : r.mean_usd == null ? 'too few' : usd(r.mean_usd),
+              r.share_pct == null ? '-' : `${counts(r.share_pct)} %`,
+            ]),
+          ),
+        )
+      : el('p', { class: 'empty', text: 'No finished task with a measured cost in the window yet.' }),
+    b.causes?.length
+      ? scrollBox(metricsTableOf(['Top fix causes', 'Rounds', 'Tasks'], b.causes.map((c) => [FIX_CAUSE_WORDS[c.cause] ?? c.cause, counts(c.rounds), counts(c.tasks)])))
+      : null,
+  );
+}
+
+/**
+ * STATS-INSIGHTS-2: how build agents start, per role, the earlier half of the window and then the later one
+ * (lib/statisticsSections.js buildStart): the tool calls before the first change and the context at the start.
+ */
+function buildStartCard(rows) {
+  const pair = (r, key, f) => [r.earlier, r.later].map((h) => (!h.agents ? '-' : h[key] == null ? 'too few' : f(h[key]))).join(' → ');
+  return el(
+    'section',
+    { class: 'stat-card', 'aria-labelledby': 'buildstart-stat-title', 'data-card': 'build-start' },
+    cardTitle('buildstart-stat-title', 'Before the first change, first half → second half of the window'),
+    rows.length
+      ? scrollBox(
+          metricsTableOf(
+            ['Role', 'Agents', 'Calls, typical', 'Calls, slow (1 in 10)', 'Context at start'],
+            rows.map((r) => [r.role, `${counts(r.earlier.agents)} → ${counts(r.later.agents)}`, pair(r, 'calls_p50', counts), pair(r, 'calls_p90', counts), pair(r, 'context_start', thousand)]),
+          ),
+        )
+      : el('p', { class: 'empty', text: 'No build agent finished in the window yet.' }),
+  );
+}
+
+/** STATS-INSIGHTS-2: files added during a track against automatic grants per day (lib/statisticsSections.js filesAddedPerDay). */
+function filesAddedCard(f, windowDays) {
+  const days = windowDaysOf(windowDays);
+  return el(
+    'section',
+    { class: 'blocker-stat', 'aria-labelledby': 'filesadded-stat-title' },
+    el('h4', { id: 'filesadded-stat-title', class: 'stat-card-title', text: `Files added to running tasks, last ${days} days` }),
+    f.rows.length
+      ? metricsTableOf(
+          ['Day', 'Adds', 'Automatic grants'],
+          [['Total', counts(f.added), counts(f.granted)], ...f.rows.map((r) => [date(r.day), counts(r.added), counts(r.granted)])],
+        )
+      : el('p', { class: 'empty', text: `No file was added to a running task in the last ${days} days.` }),
+  );
+}
+
 /** ST-C tab Cost and tokens: what the days cost, where the money goes, the tokens, the models; three deep-dive folds. */
 function costSectionOf(d) {
   const n = d.keyFigures;
@@ -2585,6 +2713,7 @@ function costSectionOf(d) {
         {
           help: 'stat.chart.costPhases',
           inline: c.fixShare != null ? `Rework share ${c.fixShare} % (fix rounds).` : null,
+          table: c.phases.length ? perTaskTable(c.phases) : null,
           crossed: chartCrossed('fixShare', { share: c.fixShare }),
         },
       ),
@@ -2630,6 +2759,8 @@ function costSectionOf(d) {
     );
     // STATS-THINKING-BOX-1: the thinking share per role in its own card (only with the roles part of the data).
     if (c.roles) cards.push(thinkingCard(c.roles, thinkingCard.kept));
+    if (c.fixBuckets) cards.push(fixCostCard(c.fixBuckets));
+    if (c.buildStart) cards.push(buildStartCard(c.buildStart));
   }
   // ST-INSIGHT-ROLES: role, model and effort with the fix rate; the older per-model card only without that data.
   const models = rolesModelsCard(c, d.windowDays) ?? modelsCard(d.metrics);
@@ -2894,6 +3025,7 @@ function flowSectionOf(d) {
     'Flow and speed',
     el('div', { class: 'graphs stat-row' }, shrink, time),
     el('div', { class: 'graphs stat-row' }, blockerTable(d.blockers, d.windowDays), guardTable(d.guards, d.windowDays, guardPage, (p) => (guardPage = p))),
+    d.sections?.filesAdded ? filesAddedCard(d.sections.filesAdded, d.windowDays) : null,
     waitsBlock(d),
     plans ? deepFold('plans', 'Did the plans hold?', plans) : null,
   );

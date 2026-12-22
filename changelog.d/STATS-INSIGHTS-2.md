@@ -1,0 +1,1 @@
+Added: the Statistics tab shows cost by number of fix rounds with the top causes, how build agents start, cost per task in each class, effort compared inside a class only, thinking in USD, files added to running tasks, and the top guard rules first.
