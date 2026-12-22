@@ -1069,6 +1069,7 @@ describe('a reviewer that ends after the fix round started', () => {
     const { p, message, receive } = inFixRound();
     p.reviewer('rev1', 'reviewer', HIGH, new Date().toISOString(), message);
     receive(); // round 2, with the late report already there
+    expect(fs.readFileSync(path.join(String(p.find().review_package), 'previous-findings.md'), 'utf8')).toContain('reviewer#1:H1');
     stopsOnIt(p);
   });
 

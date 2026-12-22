@@ -25,6 +25,7 @@ import {
   logSecretTestFakes, secretScanLines,
 } from './receiveChecks.mjs';
 import { commitFixesOf } from './receiveRecord.mjs';
+import { noteGivenReview, registerBeforeReceive } from '../reviewItem.mjs';
 
 const AT = require('./lib/logic/attempt.js');
 const CONTROLS = require('./lib/controls.js');
@@ -354,6 +355,7 @@ export function receiveIntake() {
   const freshPackage = () => {
     if (freshDone) return;
     freshDone = true;
+    Object.assign(o0, registerBeforeReceive(o0)); // REVIEW-GATE-GRANT-1: reports finished since the last receive, before their folder goes and a new review is recorded
     fs.rmSync(folder, { recursive: true, force: true });
     fs.mkdirSync(path.join(folder, 'files'), { recursive: true });
     if (trackReply) {
@@ -1345,6 +1347,7 @@ export function receivePackage({
   // merge gate counts a report only when its prompt carried the task's review_sha and round. The round is the one the
   // record gets (lib/deltaReview.js reviewRecord keeps review_at only while no fix round came since).
   const binding = reviewTip ? RI.bindingLine({ sha: reviewTip, round: RI.roundOf(o0.resumed, new Date().toISOString()) }) : null;
+  noteGivenReview(o0, reviewTip); // REVIEW-GATE-GRANT-1: a late HIGH of this review still stops after the next one
   const prompts = reviewers.map((type) => {
     const file = path.join(folder, `reviewer-${type}.md`);
     const text = L.reviewerPrompt({ o: o0, queue: read(), type, folder, base: BASE, delta, door: doorOn, catchable, missionText, diff: delta ? packageDiff : null, custom: customReviewers.has(type) });
