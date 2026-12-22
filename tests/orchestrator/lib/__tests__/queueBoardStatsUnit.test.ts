@@ -17,7 +17,8 @@
 // A unit file: the board functions run alone with a stub `el` (a plain tree), no DOM and no process.
 // =============================================================
 import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
-import { readFileSync } from 'fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
 import { join } from 'path';
 
 const root = join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue-board');
@@ -184,6 +185,61 @@ describe('Roles and models (ST-INSIGHT-ROLES)', () => {
       expect(by.track).toMatchObject({ model: 'opus', effort: 'high', model_set: 'sonnet' });
       expect(by.security).toMatchObject({ model: null, model_set: null });
       expect(by.orchestrator.model).toBeUndefined();
+    });
+
+    // STATS-THINKING-BOX-1: roleSettings' tie-break, effort fallback and [from, to) window.
+    const trackOf = (over: Record<string, unknown>) => D.rolesAndModels(input(over)).roles.rows.find((r: any) => r.name === 'track');
+    const at = (agent: string, time: string) => ({ time, type: 'track', agent, usd: 1, tokens: { output: 10 } });
+
+    it('a tie between models goes to the agent seen first in the events, whatever the row order', () => {
+      const ran = [{ agent_id: 'b', model: 'sonnet' }, { agent_id: 'a', model: 'opus' }];
+      expect(trackOf({ events: [at('a', ago(2)), at('b', ago(1))], rows: ran }).model).toBe('opus');
+      expect(trackOf({ events: [at('b', ago(2)), at('a', ago(1))], rows: ran }).model).toBe('sonnet');
+    });
+
+    it("no recorded effort falls back to the agent definition's; a recorded one wins; a type without a definition gives null", () => {
+      const defined = /^effort: *(\w+)/m.exec(readFileSync(join(root, '..', '..', '..', 'agents', 'track.md'), 'utf8'))![1];
+      const other = defined === 'low' ? 'high' : 'low';
+      expect(trackOf({ events: [at('a', ago(1))], rows: [{ agent_id: 'a', model: 'opus' }] })).toMatchObject({ model: 'opus', effort: defined });
+      expect(trackOf({ events: [at('a', ago(1))], rows: [{ agent_id: 'a', model: 'opus', effort: other }] }).effort).toBe(other);
+      const { roles } = D.rolesAndModels(input({ rows: [] }));
+      expect(roles.rows.find((r: any) => r.name === 'security').effort).toBeNull();
+    });
+
+    it('only agents in [from, to) count: the start is in, the end and earlier are out', () => {
+      const from = now - 14 * DAY;
+      const events = [at('in', new Date(from).toISOString()), at('old1', ago(30)), at('old2', new Date(from - 1).toISOString()), at('late1', new Date(now).toISOString()), at('late2', new Date(now + DAY).toISOString())];
+      const ran = [{ agent_id: 'in', model: 'opus' }, ...['old1', 'old2', 'late1', 'late2'].map((agent_id) => ({ agent_id, model: 'haiku' }))];
+      expect(trackOf({ events, rows: ran, from, to: now }).model).toBe('opus');
+    });
+
+    it('statisticsData hands models from queue.config.json to the role rows (model_set), the only link to the card', () => {
+      const dir = mkdtempSync(join(tmpdir(), 'stat-models-'));
+      const saved = process.env.QUEUE_CONFIG;
+      try {
+        const file = (name: string, text: string) => (writeFileSync(join(dir, name), text), join(dir, name));
+        process.env.QUEUE_CONFIG = file('queue.config.json', JSON.stringify({ models: { track: 'sonnet' } }));
+        const done = (agent_id: string, agent_type: string) =>
+          JSON.stringify({ event: 'done', time: new Date(Date.now() - DAY).toISOString(), agent_id, agent_type, model: 'claude-opus-4-1', tokens: { output: 1000 } });
+        const st = D.statisticsData({
+          ROOT: dir,
+          MAIN_TREE: dir,
+          FOLDER: dir,
+          REAL: { FOLDER: dir },
+          FILE: file('queue.json', JSON.stringify({ tasks: [] })),
+          PLAN_FILE: join(dir, 'plans.json'),
+          TIME_LOG: file('times.jsonl', `${done('a1', 'track')}\n${done('a2', 'triage')}\n`),
+          revertedNow: () => [],
+        });
+        const { roles } = st.statistics(14).data.sections.cost;
+        const by = Object.fromEntries(roles.rows.map((r: any) => [r.name, r]));
+        expect(by.track).toMatchObject({ model: expect.stringContaining('opus'), model_set: 'sonnet' });
+        expect(by.triage.model_set).toBeNull();
+      } finally {
+        if (saved === undefined) delete process.env.QUEUE_CONFIG;
+        else process.env.QUEUE_CONFIG = saved;
+        rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      }
     });
 
     it('per model and per effort: tasks, cost and fix rounds per task', () => {

@@ -91,6 +91,14 @@ describe('thinkingRows: share, cap per model, over, and what to try', () => {
     ]);
   });
 
+  it('a share equal to the cap is not over it; one point more is', () => {
+    const over = (model: string, thinking_pct: number) => B.thinkingRows(roles([{ name: 'track', thinking_pct, model }]))[0].over;
+    for (const [model, cap] of [['opus', 50], ['sonnet', 40], ['haiku', 30]] as const) {
+      expect(over(model, cap), model).toBe(false);
+      expect(over(model, cap + 1), model).toBe(true);
+    }
+  });
+
   it('an unknown model gets the default cap and nothing to try; no recorded share gives null', () => {
     expect(B.thinkingRows(roles([{ name: 'track', thinking_pct: 55 }]))[0]).toMatchObject({ cap: 50, over: true, next: null, label: 'track' });
     expect(B.thinkingRows(roles([{ name: 'track', thinking_pct: null }]))).toBeNull();
