@@ -271,7 +271,7 @@ export function registerReviewerDanger(o) {
     const calls = MDG.reviewerCalls(
       taskAgents(o)
         .filter((x) => x?.text && (L.REVIEWER_TYPES.includes(x.type) || want.has(x.type)))
-        .map((x) => ({ type: x.type, text: L.lastAnswer(x.text) })),
+        .map((x) => ({ type: x.type, text: L.lastAnswer(x.text, { client: x.row ?? null }) })),
     );
     edit((queue) => {
       const t = queue.tasks.find((x) => x.id === o.id);

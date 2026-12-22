@@ -29,7 +29,6 @@ import { missionLinkLines } from './taskLinksCheck.mjs';
 // client adapters. The paths stay static strings, so scripts/test-changed.mjs still follows them; require caches.
 const at = () => require('./lib/logic/attempt.js');
 const cl = () => require('./lib/clients/index.js');
-const TR = { readLines: (...a) => require('./lib/clients/claude/transcript.js').readLines(...a) };
 /** The cap of the log-time.mjs child (LH-T6): one line in the time log, so a hung child is cut and the queue goes on. */
 const LOG_TIME_TIMEOUT_MS = 120_000;
 
@@ -210,16 +209,21 @@ export function findTranscript(agentId, rowOrAttempt = null) {
  * One streamed pass over an agent's transcript (TM-1: never the whole file in memory; readLines and
  * timeCost.transcriptDigest): { stat, text }, where stat is the analysis and text a small JSONL with the mission row and
  * the last answer row (all the text readers here use). Null when the file is missing, empty or too large.
+ * `row` is the agent's time log row: its client reads the file (no client: the legacy one, Claude), never the host.
  */
-function readTranscript(filePath) {
+function readTranscript(filePath, row = null) {
   try {
     if (!filePath || fs.statSync(filePath).size > MAX_TRANSCRIPT) return null;
-    const d = TK.transcriptDigest(TR.readLines(filePath), { idleGapMin: idleGapMin() });
+    const tr = cl().transcriptsOf(row);
+    if (typeof tr?.readLines !== 'function') return null;
+    const d = TK.transcriptDigest(tr.readLines(filePath), { idleGapMin: idleGapMin(), client: row });
     return d.lines ? d : null;
   } catch {
     return null;
   }
 }
+/** The last answer of an agent from taskAgents, read with its row's client (logic/results.js lastAnswer). */
+const answerOf = (a) => L.lastAnswer(a.text, { client: a.row ?? null });
 /**
  * The rows in the time log, across its monthly archives (lib/timeLogArchive.js, owner decision B5). `from` (ms or ISO)
  * is the start of the caller's window: archives that ended well before it are not read. Throws when there is no log.
@@ -248,8 +252,8 @@ export function taskAgents(o, to = new Date().toISOString()) {
   const { secure, uncertainOnes } = L.agentsForTask(readTimeLog({ from }), o.id, { from, to });
   const out = [];
   for (const a of [...secure, ...uncertainOnes.map((x) => ({ ...x, uncertain: true }))]) {
-    const filePath = findTranscript(a.agent);
-    const d = readTranscript(filePath);
+    const filePath = findTranscript(a.agent, a.row);
+    const d = readTranscript(filePath, a.row);
     const text = d?.text ?? null;
     // The mission names the task as a word or in the reviewer's path (logic/results.js missionNamesTask).
     if (a.uncertain && !L.missionNamesTask(text, o.id)) continue;
@@ -285,7 +289,7 @@ export function recordKilledAgents(o, to = new Date().toISOString()) {
       const filePath = findTranscript(start.agent_id, start);
       if (!filePath) continue;
       if (Date.now() - fs.statSync(filePath).mtimeMs < KILLED_QUIET_MS) continue;
-      const d = readTranscript(filePath);
+      const d = readTranscript(filePath, start);
       if (!d) continue;
       const { stat } = d;
       const firstMessage = L.firstUserMessage(d.text);
@@ -305,7 +309,7 @@ function measureCost(agents) {
   return L.sumCost(
     agents.map((a) => {
       if (a.stat || a.text) {
-        const t = a.stat ?? TK.analyzeTranscript(a.text, { idleGapMin: idleGapMin() });
+        const t = a.stat ?? TK.analyzeTranscript(a.text, { idleGapMin: idleGapMin(), client: a.row ?? null });
         // Time spent = active time (idle gaps left out); older analyses without it use the wall time.
         const seconds = t.active_s ?? t.duration_s;
         return {
@@ -317,7 +321,7 @@ function measureCost(agents) {
           turns: t.modelTurns,
           minutes: seconds != null ? seconds / 60 : null,
           // The reviewer's FINDINGS numbers per agent (the helper measurement, queueHelpers.helperStatistics).
-          findings: L.REVIEWER_TYPES.includes(a.type) ? L.parseFindings(L.lastAnswer(a.text)) : null,
+          findings: L.REVIEWER_TYPES.includes(a.type) ? L.parseFindings(answerOf(a)) : null,
           thinking_tokens: t.thinking_tokens,
           thinking_turns: t.thinking_turns,
           cc_version: t.cc_version,
@@ -346,7 +350,7 @@ export function lastTrackReply(agents) {
     .filter((a) => TK.isBuildAgent(a.type))
     .sort((x, y) => Date.parse(y.row.time) - Date.parse(x.row.time));
   for (const a of track) {
-    const s = a.text ? L.lastAnswer(a.text) : null;
+    const s = a.text ? answerOf(a) : null;
     if (s) return s;
   }
   return null;
@@ -626,6 +630,7 @@ export function findSilent(queue, { rows = null } = {}) {
             worktree: worktrees.find((w) => w.branch === o?.branch)?.path ?? null,
             transcript: newest?.p ?? null,
             agent: newest?.id ?? null,
+            client: a?.clients?.get(newest?.id) ?? null,
             config: CONFIG,
             now,
           };
@@ -711,12 +716,13 @@ export function mergeBlock(id, code, note) {
 // ---- Attempts (the rules in lib/logic/attempt.js) ----
 /** The report and handover for a task: its current attempt's folder when it names one, otherwise the mtime rule. */
 export const trackReport = (o, roots = trackRoots(o)) => L.findTrackReport(o.id, roots, undefined, undefined, at().current(o));
-/** The label an agent's mission gives it, from its transcript; null when there is none yet. */
-function labelFromTranscript(agentId) {
+/** The label an agent's mission gives it, from its transcript; null when there is none yet. `row` names its client. */
+function labelFromTranscript(agentId, row = null) {
   // Only the lines up to the mission row are read (the loop stops there; readLines closes the file).
-  const filePath = findTranscript(agentId);
+  const filePath = findTranscript(agentId, row);
+  const tr = filePath ? cl().transcriptsOf(row) : null;
   let first = null;
-  for (const line of filePath ? TR.readLines(filePath) : []) {
+  for (const line of typeof tr?.readLines === 'function' ? tr.readLines(filePath) : []) {
     first = line.includes('"user"') ? L.firstUserMessage(line) : null;
     if (first != null) break;
   }
@@ -731,7 +737,9 @@ export function attemptRows(tasks) {
   const open = tasks.filter((o) => at().hasOpen(o?.attempts));
   if (!open.length) return [];
   const from = Math.min(...open.flatMap((o) => o.attempts.filter((x) => x.state !== 'ended').map((x) => Date.parse(x.reserved))));
-  return at().relabelRows(readTimeLog({ from }), labelFromTranscript, { from });
+  const rows = readTimeLog({ from });
+  const clients = cl().clientsByAgent(rows);
+  return at().relabelRows(rows, (id) => labelFromTranscript(id, clients.get(id)), { from });
 }
 /** Brings a task's attempts up to date with the rows (the caller holds the lock). True when something changed. */
 export function syncAttempts(o, rows) {
@@ -924,7 +932,7 @@ export function measureTask(o) {
     ? L.batchFindings(findingsFlag.map((f) => L.parseFindings(f)))
     : L.batchFindings(
         [
-          ...agents.filter((x) => L.REVIEWER_TYPES.includes(x.type) && x.text).map((x) => ({ type: x.type, text: L.lastAnswer(x.text) })),
+          ...agents.filter((x) => L.REVIEWER_TYPES.includes(x.type) && x.text).map((x) => ({ type: x.type, text: answerOf(x) })),
           ...fileAnswers(o),
         ].map((x) => L.parseFindings(x.text, { reviewer: x.type })),
       );
@@ -980,7 +988,7 @@ export function reviewerFindingsLines(o) {
   return [
     ...taskAgents(o)
       .filter((x) => L.REVIEWER_TYPES.includes(x.type) && x.text)
-      .map((x) => ({ type: x.type, r: L.reportFindings(L.lastAnswer(x.text)) })),
+      .map((x) => ({ type: x.type, r: L.reportFindings(answerOf(x)) })),
     ...fileAnswers(o).map((x) => ({ type: x.type, r: L.reportFindings(x.text) })),
   ]
     .filter((x) => x.r)
