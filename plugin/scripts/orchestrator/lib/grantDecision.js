@@ -59,6 +59,7 @@
 const OFA = require('./ownedFilesAdd.js');
 const G = require('./mergeGuard.js');
 const AA = require('./autoAgreed.js');
+const { parseJson } = require('./stateFile.js');
 
 const GRANT = 'grant';
 const ASK = 'ask';
@@ -111,8 +112,6 @@ const TEST_RUN = /^(?:(?:(?:npx|pnpm|yarn|bunx) )?(?:vitest(?: run)?|jest|playwr
 const PLAIN_PATH = /^(?:[\w@][\w@.-]*\/)*[\w@][\w@.-]*$/;
 /** One static checker and its plain arguments, with nothing chained to it: it runs no test. */
 const STATIC_CHECK = /^(?:npx )?(?:eslint|tsc|prettier|stylelint)(?: [\w@.,:=/*-]+)*$/;
-/** A word of a guard command that is a file, not an option value or a folder (guardScript). */
-const SOURCE_FILE = /^[^-].*\.[a-z][a-z0-9]*$/;
 /** A test file name: <stem>.test.<ext> or <stem>.spec.<ext>. */
 const TEST_NAME = /^(.+)\.(test|spec)\.[cm]?[jt]sx?$/i;
 /** The repo's guard tests (fix round 1, M1): never a follow-on grant. */
@@ -637,7 +636,7 @@ function guardCommandFiles(command, read) {
   if (STATIC_CHECK.test(cmd)) return [];
   const name = /^npm run ([\w:-]+)$/.exec(cmd)?.[1];
   if (!name) return null;
-  const scripts = JSON.parse(read('package.json') ?? '{}')?.scripts ?? {};
+  const scripts = parseJson(read('package.json') ?? '{}')?.scripts ?? {};
   const chained = scripts[`pre${name}`] != null || scripts[`post${name}`] != null;
   return !chained && typeof scripts[name] === 'string' && STATIC_CHECK.test(scripts[name].trim()) ? [] : null;
 }
@@ -653,32 +652,53 @@ function readGuards(config, readText) {
   return { guards: registry.guards, read };
 }
 
-/** The words of a command that may be paths, lower case, the body of an npm script it runs included (one in it too). */
+/**
+ * The words of a command, lower case, with those of every package script it may run (any word that is a script's name, so
+ * options before the name do not matter). A static checker's globs are the files it reads, not its script: left out.
+ */
 function commandWords(command, scripts, seen = new Set()) {
   const cmd = String(command ?? '').trim();
-  if (!cmd || STATIC_CHECK.test(cmd)) return []; // what a static checker reads is no guard script
-  const out = cmd.split(/[\s"'`=;&|()]+/).filter(Boolean).map((w) => OFA.norm(w).toLowerCase());
-  for (const m of cmd.matchAll(/\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?([\w:.-]+)/g))
-    for (const name of [`pre${m[1]}`, m[1], `post${m[1]}`])
+  const checker = STATIC_CHECK.test(cmd);
+  const words = cmd.split(/[\s"'`=;&|()]+/).filter((w) => w && !(checker && w.includes('*')));
+  const out = words.map((w) => OFA.norm(w).toLowerCase());
+  if (!/\b(?:npm|pnpm|yarn|bun)\b|--run\b/.test(cmd)) return out;
+  for (const w of words)
+    for (const name of [`pre${w}`, w, `post${w}`])
       if (typeof scripts[name] === 'string' && !seen.has(name)) out.push(...commandWords(scripts[name], scripts, seen.add(name)));
   return out;
 }
 
+/** The scripts of package.json, {} when it is missing or broken: the guard commands' own words are still compared. */
+function packageScripts(read) {
+  try {
+    return parseJson(read('package.json') ?? '{}')?.scripts ?? {};
+  } catch {
+    return {}; // error-ignored: a broken package.json is no reason to ask the owner about every file
+  }
+}
+
 /**
- * Why `s`, no test, is a guard script: a registered guard's command or runner names it (directly, through an npm script,
- * from another folder or with a glob), or its fixture is or holds it. Else null: a command that names other files is no
- * reason to stop a source file, so unlike registeredGuard an unknown one is not. A folder in a command does not count, and
- * a file the script imports is not looked up. Throws on a registry or package.json it cannot read.
+ * Why `s`, no test, is a guard script: a word of a registered guard's command or runner (commandWords) has the file's
+ * name as its last path part, with or without the extension or as a glob, or the guard's fixture is or holds the file.
+ * The folder is not compared, so a file of the same name elsewhere is asked too. Else null: a command that cannot be
+ * read is no reason to stop a source file, so unlike registeredGuard an unknown one is not. A folder in a command does
+ * not count, and a file the script imports is not looked up. Throws on a registry it cannot read.
  */
 function guardScript(s, config, readText) {
   const { guards, read } = readGuards(config, readText);
   if (!guards.length) return null;
   const key = s.toLowerCase();
-  const scripts = JSON.parse(read('package.json') ?? '{}')?.scripts ?? {};
-  const names = (w) => {
-    const glob = w.search(/[*?[{]/);
-    if (glob >= 0) return w.lastIndexOf('/', glob) > 0 && key.startsWith(w.slice(0, w.lastIndexOf('/', glob) + 1));
-    return SOURCE_FILE.test(w) && (key === w || key.endsWith(`/${w}`));
+  const base = key.split('/').pop();
+  const stem = base.replace(/(?<=.)\.[^.]*$/, '');
+  const scripts = packageScripts(read);
+  const names = (word) => {
+    const w = word.replace(/\{[^}]*\}|\[[^\]]*\]/g, '*'); // braces and brackets as "any": wider, never narrower
+    const last = w.split('/').pop();
+    if (last === base || last === stem) return true;
+    const glob = w.search(/[*?]/);
+    if (glob < 0) return false;
+    // A last part of wildcards alone (scripts/*) names no file: only its folder counts.
+    return (/\w/.test(last) && /[*?]/.test(last) && G.globMatch(last, base)) || (w.lastIndexOf('/', glob) > 0 && key.startsWith(w.slice(0, w.lastIndexOf('/', glob) + 1)));
   };
   for (const g of guards) {
     const fixture = OFA.norm(g.fixture ?? '').replace(/\/$/, '').toLowerCase();

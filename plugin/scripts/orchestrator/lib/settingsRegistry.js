@@ -297,22 +297,27 @@ const NOT_AGENTS = new Set(['byclass', 'effortbyclass', 'orchestrator', 'unknown
 /**
  * The agents a models.<agent> setting can reach: the plugin's own, and the agent files of the project and the user, by
  * file name and by the `name:` in the file (Claude Code goes by that one). Empty when no agent folder can be read.
+ * `dirs` replaces the project's and the user's .claude folder in a test.
  */
-function agentNames() {
+function agentNames(dirs) {
   const fs = require('node:fs');
   const path = require('node:path');
   const out = new Set(require('./helperFiles.js').pluginAgentNames());
-  const { claudeDir } = require('./clients/claude/folder.js');
-  for (const dir of [path.join(require('./projectRoot.js').roots().main, '.claude'), claudeDir()]) {
+  for (const dir of dirs ?? [path.join(require('./projectRoot.js').roots().main, '.claude'), require('./clients/claude/folder.js').claudeDir()]) {
+    let files = [];
     try {
-      for (const f of fs.readdirSync(path.join(dir, 'agents'), { recursive: true }).map(String)) {
-        if (!f.endsWith('.md')) continue;
-        out.add(path.basename(f, '.md'));
+      files = fs.readdirSync(path.join(dir, 'agents'), { recursive: true }).map(String);
+    } catch {
+      // error-ignored: no agents folder here adds no name
+    }
+    for (const f of files.filter((x) => x.endsWith('.md'))) {
+      out.add(path.basename(f, '.md'));
+      try {
         const name = /^name:[ \t]*["']?([\w-]+)/m.exec(fs.readFileSync(path.join(dir, 'agents', f), 'utf8'))?.[1];
         if (name) out.add(name);
+      } catch {
+        // error-ignored: a file that cannot be read keeps its file name, and the files after it still count
       }
-    } catch {
-      // error-ignored: no agents folder here, or a file that cannot be read adds no name
     }
   }
   return out;
@@ -325,7 +330,7 @@ function agentNames() {
 function modelAgent(key, agents = agentNames) {
   const name = /^models\.([a-z][a-z0-9_-]{0,59})$/i.exec(String(key ?? ''))?.[1];
   if (!name || NOT_AGENTS.has(name.toLowerCase()) || name in {}) return null;
-  const known = agents();
+  const known = agents(); // no argument: the default folders
   return !known.size || known.has(name) ? name : null; // no agent folder at all: nothing to check the name against
 }
 
@@ -464,6 +469,7 @@ module.exports = {
   REQUIRES,
   rowFor,
   modelAgent,
+  agentNames,
   CORE,
   isPublic,
   PUBLIC_SETTINGS,

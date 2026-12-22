@@ -84,6 +84,13 @@ describe('1. a pause a newer reading has lifted never comes back', () => {
     expect(UL.effective(UL.read(dir), 'account')).toMatchObject({ until: iso(START + 3 * HOUR), type: 'five_hour' });
   });
 
+  it('a saved pause that starts with a BOM (a Windows editor adds one) is still read', () => {
+    const rec = hit(0, 'seven_day', 30);
+    const dir = folder(rec, null);
+    fs.writeFileSync(path.join(dir, 'usage-limit.json'), `﻿${JSON.stringify(rec)}`);
+    expect(UL.read(dir)).toEqual(rec);
+  });
+
   it('a record saved before this change (types, one reset) still needs every window', () => {
     const old = { ...hit(0, 'seven_day', 30), last: iso(at(20)), types: ['seven_day', 'five_hour'] };
     expect(UL.liftedBy(old, reading(window(30, 1)), at(40))).toBeNull();
@@ -104,6 +111,15 @@ describe('3. a guard script is never an automatic grant', () => {
     ['a command in another folder', { command: 'cd scripts && node check-rows.mjs' }, {}],
     ['a glob', { command: 'node scripts/*.mjs' }, {}],
     ['the fixture', { fixture: 'scripts/check-rows.mjs' }, {}],
+    ['its name without the extension', { command: 'node scripts/check-rows' }, {}],
+    ['a path from a variable', { command: 'node ${ROOT}/scripts/check-rows.mjs' }, {}],
+    ['a path with backslashes', { command: 'node scripts\\check-rows.mjs' }, {}],
+    ['a glob on the file name', { command: 'cd scripts && node check-*.mjs' }, {}],
+    ['a glob with braces', { command: 'node tools/{check,list}-rows.mjs' }, {}],
+    ['npm run with an option before the script name', { command: 'npm run --silent rows' }, pkg({ rows: 'node scripts/check-rows.mjs' })],
+    ['npm with an option and its value first', { command: 'npm --prefix . run rows' }, pkg({ rows: 'node scripts/check-rows.mjs' })],
+    ['a package.json with a BOM', { command: 'npm run rows' }, { 'package.json': `﻿${JSON.stringify({ scripts: { rows: 'node scripts/check-rows.mjs' } })}` }],
+    ['the config file of a static checker', { command: 'npx eslint -c scripts/check-rows.mjs src' }, {}],
   ])('named by %s', (_label, guard, extra) => {
     expect(why('scripts/check-rows.mjs', guards([guard], extra as Record<string, string>))).toMatch(/guard script/);
   });
@@ -112,6 +128,18 @@ describe('3. a guard script is never an automatic grant', () => {
     const list = [{ command: 'node scripts/check-rows.mjs' }, { command: 'npx eslint scripts/*.mjs' }, { command: 'npx vitest run scripts' }, { command: 'npm run lint' }];
     for (const p of ['scripts/rows.mjs', 'scripts/recheck-rows.mjs', 'src/rows.ts']) expect(why(p, guards(list)), p).toBeNull();
     expect(why('scripts/rows.mjs', () => '{ broken')).toMatch(/cannot be read/);
+  });
+
+  it('a broken package.json: an unrelated file is still granted, a script the command names is still asked', () => {
+    const readText = guards([{ command: 'npm run rows' }, { command: 'node scripts/check-rows.mjs' }], { 'package.json': '{ broken' });
+    expect(why('scripts/cells.mjs', readText)).toBeNull();
+    expect(why('scripts/check-rows.mjs', readText)).toMatch(/guard script/);
+  });
+
+  it("with this repo's own guards.json and package.json, ordinary source files stop nothing", () => {
+    const readText = (p: string) => fs.readFileSync(path.join(__dirname, '../../../..', p), 'utf8');
+    for (const p of ['plugin/scripts/orchestrator/lib/usageLimit.js', 'plugin/scripts/orchestrator/cli/merge.mjs', 'scripts/precheck-guards.mjs', 'src/rows.ts'])
+      expect(why(p, readText), p).toBeNull();
   });
 
   it('a protected guard script next to an owned file is asked, its neighbour is granted', () => {
@@ -190,6 +218,16 @@ describe('5. models.<agent> takes only agents that exist', () => {
     expect(R.isPublic('models.trak')).toBe(false);
     expect(R.rowFor('models.track')?.key).toBe('models.track');
     expect(R.modelAgent('models.my-agent', () => new Set(['my-agent']))).toBe('my-agent');
+  });
+
+  it('an agent file that cannot be read does not hide the ones after it', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-2212-'));
+    temporary.push(dir);
+    fs.mkdirSync(path.join(dir, 'agents', 'a-broken.md'), { recursive: true }); // a folder: reading it as a file fails
+    fs.writeFileSync(path.join(dir, 'agents', 'b-file.md'), '---\nname: my-agent\n---\n');
+    const names = R.agentNames([dir]);
+    expect(names.has('my-agent')).toBe(true);
+    expect(names.has('b-file')).toBe(true);
   });
 
   it('with no agent folder to check against, a well-formed name is taken', () => {
