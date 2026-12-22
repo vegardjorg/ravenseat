@@ -35,7 +35,7 @@ Before starting tracks:
 - **Start tracks together.**
 - **Ownership:** every task declares its files (`owned_files`) and DB objects (`owner_db`); `queue.mjs` refuses to
   start two tasks that own the same thing. `ravenseat add` warns about a task with no `owned_files`; after the start a
-  track can only add free files. Mission prose never restates ownership: `<OWNERSHIP>` comes from the field;
+  track adds each further file with edit --add-files, and some files still wait for the owner. Mission prose never restates ownership: `<OWNERSHIP>` comes from the field;
   `add` warns or refuses (`planChecks.ownershipProse`) when they disagree.
 - **Failure paths** (K, D, D+): a mission section after "Content", one line per way the change can fail (input,
   state, error, concurrency): `<trigger> -> <refusal or result> (test: <file or kind>)`, or `none (<why>)`. `add`
