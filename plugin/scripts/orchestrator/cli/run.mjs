@@ -1224,6 +1224,11 @@ export function lowOnlyWhy(items) {
   return `${what}: ${keys.join(', ')}`;
 }
 
+/** The fixRound time log row with the round's root cause; an inferred one says so, as resumed[] does. Pure. */
+export function fixRoundLogRow(round, { rootCause = [], rootCauseSource = null } = {}) {
+  return { ...ER.fixRoundRow({ ...round, rootCause }), ...(rootCauseSource ? { rootCauseSource } : {}) };
+}
+
 /** RES-CAUSE-1: the round's recorded cause, and a note when a context continuation had another cause. */
 function causeLine(cause, why, reason) {
   const note =
@@ -1914,7 +1919,7 @@ export function cmdResume() {
     });
     if (!again) console.log(causeLine(cause, causeFlag ? 'set with --cause' : inferred.why, reason));
     if (!again) rootHint();
-    if (!again) logEvent(ER.fixRoundRow({ task: id, reason, round, from: fromList, rootCause: rootKeys }));
+    if (!again) logEvent(fixRoundLogRow({ task: id, reason, round, from: fromList }, rootFields));
     const unknown = fromList.filter((x) => x !== 'done_when' && !L.REVIEWER_TYPES.includes(x));
     if (unknown.length)
       console.log(`WARNING: --from ${unknown.join(', ')} is not a reviewer type here (${L.REVIEWER_TYPES.join(', ')}); saved as given.`);
@@ -2050,7 +2055,7 @@ export function cmdResume() {
         'ended it (interrupted), so the new agent can start.',
     );
   // The fixRound row (lib/eventRows.js): the same round as `resumed`, countable per week (fail open).
-  if (!again) logEvent(ER.fixRoundRow({ task: id, reason, round, from: fromList, rootCause: rootKeys }));
+  if (!again) logEvent(fixRoundLogRow({ task: id, reason, round, from: fromList }, rootFields));
   else console.log(`Round ${round} was made but never started, so this is the same round (it counts once).`);
   if (!again) console.log(causeLine(cause, causeFlag ? 'set with --cause' : inferred.why, reason));
   if (!again) rootHint();
