@@ -416,6 +416,21 @@ describe('MERGE-GIT-ONCE-1: the batch asks git each fact once per phase, and a f
     expect(reads(fakeGit({}).git).changedOf('queue/GONE')).toBeNull();
   });
 
+  it("foreignOwnersOf: a sibling's diff is read only when its owned files meet the task's, with the answer foreignOwners gives", () => {
+    const sib = (id: string, owned: string[]) => ({ id, status: 'review', owned_files: owned });
+    const task = sib('A', ['a.ts']);
+    const tasks = [task, sib('FAR', ['far.ts']), sib('SAID', ['lib/']), sib('DID', ['src/']), sib('GONE', ['gone.ts'])];
+    const changed: Record<string, string[] | null> = { FAR: ['far.ts'], SAID: ['lib/other.ts'], DID: ['src/x.ts'], GONE: null };
+    const touched = ['a.ts', 'lib/x.ts', 'src/x.ts', 'gone.ts'];
+    const asked: string[] = [];
+    const changedOf = (x: { id: string }) => (asked.push(x.id), changed[x.id]);
+    const got = BM.foreignOwnersOf({ foreignOwners: MG.foreignOwners, touched, task, tasks, sharedPatchCollides: true, changedOf });
+    expect(asked).toEqual(['SAID', 'DID', 'GONE']);
+    expect(got).toContainEqual({ path: 'src/x.ts', owner: 'DID' });
+    expect(got.map((x: { owner: string }) => x.owner)).not.toContain('SAID');
+    expect(got).toEqual(MG.foreignOwners(touched, task, tasks, { sharedPatchCollides: true, changedOf }));
+  });
+
   it('baseNow: the commit and whether it is checked out; a missing branch or a failed git has no commit; never kept', () => {
     const at = (out: string | Answer) => BM.baseNow(fakeGit({ 'for-each-ref': out }).git, 'refs/heads/main');
     expect(at(`${T1} *\n`)).toEqual({ sha: T1, onBase: true });

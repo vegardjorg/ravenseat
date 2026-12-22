@@ -2799,6 +2799,16 @@ function branchReads({ git, baseRef, readDiff }) {
 }
 
 /**
+ * MERGE-GIT-ONCE-1: mergeGuard.js foreignOwners with a sibling's diff read only when it can change the answer. What a
+ * branch changed only narrows its task's owned_files, so a sibling whose whole list holds none of `touched` is no owner
+ * whatever its diff says: it is asked with the whole list first (no git), and `changedOf(sibling)` runs only on a hit.
+ */
+function foreignOwnersOf({ foreignOwners, touched, task, tasks, sharedPatchCollides, changedOf }) {
+  const holds = (x) => foreignOwners(touched, task, [x], { sharedPatchCollides, changedOf: () => x.owned_files ?? [] }).length > 0;
+  return foreignOwners(touched, task, tasks, { sharedPatchCollides, changedOf: (x) => (holds(x) ? changedOf(x) : []) });
+}
+
+/**
  * BM-AUDIT-2 (P1-3.2): the environment of a culprit search's red-files run, as gates.mjs gave the batch gate's commands:
  * QUEUE_GATE_BASE is the base head (gates.mjs --track-base) and QUEUE_GATE_RUN 'evidence' (lib/trackDiff.js
  * gateRunKind for a run that records evidence), never the caller's values. The temp folder is the heavy run's own
@@ -2980,6 +2990,7 @@ module.exports = {
   baseNow,
   tipsNow,
   branchReads,
+  foreignOwnersOf,
   filesRunEnv,
   sweepTemps,
 };
