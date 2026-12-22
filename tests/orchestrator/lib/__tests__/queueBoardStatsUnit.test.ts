@@ -799,7 +799,7 @@ describe('Statistics sub-tabs (ST-C)', () => {
         'statTabId',
         'statSectionId',
         'chooseStatTab',
-        `${tabsBlock}\nlet statFocusTab = null;\n${fnNamed('statTabList')}\n${fnNamed('refocusTab')}; return { statTabList, refocusTab };`,
+        `${tabsBlock}\nlet statFocusTab = null;\n${fnNamed('statTabList')}\n${fnNamed('onFocusLeft')}\n${fnNamed('refocusTab')}; return { statTabList, refocusTab };`,
       )(stubEl, focusDoc, win, String, String, () => {}) as { statTabList: (now?: string) => Node; refocusTab: (root: unknown) => void };
       const buttons = (list: Node) => (list.kids ?? []) as Node[];
       const first = make.statTabList('cost');
@@ -1036,6 +1036,47 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
       S.refocusWindow(root);
       S.refocusWindow(root);
       expect(focused).toHaveLength(2);
+    });
+
+    // FIX-REVIEW-1812B-1 (finding 8): the tiles land first; a later part redraws and drops the button again.
+    it('in parts: the focus comes back after each part redraw until the last part of the window is in', () => {
+      const part = (days: number) => ({ days, version: 'v', data: { x: 1 }, updating: false });
+      saved.set('queue-board-stat-days', '14');
+      t.stat = { data: { x: 1 }, version: 'v14', error: null, parts: Object.fromEntries(['summary', 'cost', 'flow', 'quality', 'machine'].map((n) => [n, part(14)])) } as any;
+      click(all(S.statHead(), (x) => x.attr['data-days'] === '28')[0]);
+      const focused: string[] = [];
+      const root = { querySelector: (sel: string) => ({ focus: () => focused.push(sel) }) };
+      doc.activeElement = body;
+      const land = (name: string) => {
+        (t.stat as any).parts[name] = part(28);
+        t.stat.version = 'v28';
+        S.refocusWindow(root);
+      };
+      for (const n of ['cost', 'summary', 'flow', 'quality', 'machine']) land(n);
+      expect(focused).toEqual(Array(5).fill('.stat-window [data-days="28"]'));
+      // Every part is in: the pick is let go.
+      S.refocusWindow(root);
+      expect(focused).toHaveLength(5);
+      t.stat = { data: { x: 1 }, version: 'v1', error: null };
+    });
+
+    it('in parts: the owner leaving the button while parts are on their way lets go; a redraw removing it does not', async () => {
+      saved.set('queue-board-stat-days', '14');
+      const button = (d: string) => all(S.statHead(), (x) => x.attr['data-days'] === d)[0];
+      const focused: string[] = [];
+      const root = { querySelector: (sel: string) => ({ focus: () => focused.push(sel) }) };
+      t.stat = { data: null, version: null, error: null, parts: {} } as any;
+      click(button('28'));
+      doc.activeElement = body;
+      button('28').attr.onblur({ relatedTarget: null, currentTarget: { isConnected: false } });
+      await Promise.resolve();
+      S.refocusWindow(root);
+      expect(focused).toHaveLength(1);
+      button('28').attr.onblur({ relatedTarget: null, currentTarget: { isConnected: true } });
+      await Promise.resolve();
+      S.refocusWindow(root);
+      expect(focused).toHaveLength(1);
+      t.stat = { data: { x: 1 }, version: 'v1', error: null };
     });
   });
 
@@ -1514,6 +1555,57 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
       expect(text(line)).toMatch(/^Could not fetch .+: HTTP 503\. The figures below are from the last answer\.$/);
       expect(text(panel)).toBe(text(line) + figures);
       t.stat = { data: { x: 1 }, version: 'v1', error: null };
+    });
+
+    // FIX-REVIEW-1812B-1 (finding 7): the whole page drawn, so an error can not hide behind a part that did arrive.
+    describe('drawStatistics with one part in and another failed', () => {
+      const page = Object.assign(el('main', {}), { querySelectorAll: () => [], querySelector: () => null });
+      // eslint-disable-next-line no-new-func
+      const drawPage = new Function('el', 'toggletip', 'store', 't', 'window', 'document', 'helpText', 'main', `${source}\nreturn drawStatistics;`)(
+        el,
+        () => el('button', {}),
+        { getItem: () => null, setItem: () => {} },
+        t,
+        { addEventListener: () => {} },
+        doc,
+        (id: string) => HELP_TEXTS[id] ?? null,
+        page,
+      ) as () => void;
+      const drawn = (stat: any): Node => {
+        page.children.length = 0;
+        t.stat = stat;
+        drawPage();
+        t.stat = { data: { x: 1 }, version: 'v1', error: null };
+        return page;
+      };
+      const part = (over = {}) => ({ days: 14, version: 'v', data: data(), updating: false, ...over });
+      const alerts = (n: Node) => all(n, (x) => x.attr.role === 'alert').map(text);
+      const tabs = (n: Node) => all(n, (x) => x.attr['data-tab'] != null && x.attr.role === 'tab').map((x) => x.attr['data-tab']);
+      const panels = (n: Node) => byClass(n, 'stat-panel').map((x) => x.attr['data-tab']);
+      const TABS = ['cost', 'flow', 'quality', 'machine'];
+
+      it('one tab in, the summary failed: the error is on the page, not only a placeholder', () => {
+        const n = drawn({ data: null, version: null, error: 'HTTP 503', parts: { machine: part() }, partErrors: { summary: { days: 14, error: 'HTTP 503' } } });
+        expect(alerts(n)).toEqual(['Could not fetch the key figures: HTTP 503.']);
+        expect(text(n)).not.toContain('Fetching the statistics');
+        expect(tabs(n)).toEqual(TABS);
+        expect(panels(n)).toEqual(TABS);
+      });
+
+      it('a stale part while the summary is still out: the reason is shown', () => {
+        const n = drawn({ data: null, version: null, error: null, parts: { machine: part({ stale: { error: 'EBUSY', since: 'x' } }) }, partErrors: {} });
+        expect(alerts(n)).toEqual(['Could not refresh: EBUSY; showing data from the last answer.']);
+      });
+
+      it('every part in: all five tiles and four tabs with their panels, and no error', () => {
+        const days = { costPerDay: [], donePerDay: [], inOutPerDay: [], perClass: [], blockers: [], guards: { byTrack: [], overrides: [] } };
+        const parts = Object.fromEntries(['summary', ...TABS].map((k) => [k, part({ data: data(days) })]));
+        const n = drawn({ data: data(), version: 'v', error: null, parts, partErrors: {} });
+        expect(alerts(n)).toEqual([]);
+        expect(byClass(n, 'tile-name').map(text)).toEqual(expect.arrayContaining(NAMES));
+        expect(tabs(n)).toEqual(TABS);
+        expect(panels(n)).toEqual(TABS);
+      });
     });
 
     it('a failed fetch shows even with older figures on the page', () => {

@@ -641,12 +641,16 @@ export function prepushPick({ pick, files, slow, redteamScript = [], isHeavyRed 
 
 /** The board's browser scripts: tests load them as text (readFileSync + new Function), never with an import. */
 export const BOARD_SCRIPT = /^plugin\/scripts\/orchestrator\/queue-board\/board\/([^/]+\.js)$/;
+/** The test helper that reads the board's scripts from index.html (boardScripts, boardSource, mountBoard). */
+const BOARD_CLIENT = 'tests/orchestrator/lib/__tests__/boardClient.ts';
 
 /**
  * TEST-CONSOLIDATE-1: the unit-pool tests that read a changed board script (BOARD_SCRIPT) as text: a string literal
  * names the script ('statistics.js', or a path that ends with it) and another names the board folder ('board', or a
  * path through queue-board/board). The import scan never sees that load, so a --unit-only gate left out the tests of
- * a changed board/statistics.js (test audit 18.12: the Statistics layer 1 tests, now in queueBoardStatsUnit.test.ts, went red on main). Map test -> the
+ * a changed board/statistics.js (test audit 18.12: the Statistics layer 1 tests, now in queueBoardStatsUnit.test.ts, went red on main).
+ * A test that imports BOARD_CLIENT loads every board script without naming one (boardScriptNames, queueBoardViewsUnit),
+ * so any changed script picks it. A deleted script counts too: its readers are the tests that break. Map test -> the
  * changed script it reads. Pure.
  * @param {{ path: string, status: string }[]} changed
  * @param {Map<string, string|null>} files
@@ -654,12 +658,17 @@ export const BOARD_SCRIPT = /^plugin\/scripts\/orchestrator\/queue-board\/board\
  */
 export function boardReaders(changed, files) {
   const out = new Map();
-  const scripts = changed.filter((c) => c.status !== 'D' && BOARD_SCRIPT.test(c.path)).map((c) => ({ path: c.path, name: BOARD_SCRIPT.exec(c.path)[1] }));
+  const scripts = changed.filter((c) => BOARD_SCRIPT.test(c.path)).map((c) => ({ path: c.path, name: BOARD_SCRIPT.exec(c.path)[1] }));
   if (!scripts.length) return out;
+  const loadsAll = (p, text) => text.includes('boardClient') && scanCode(text).specs.some((sp) => resolve(p, sp, (f) => files.has(f)).includes(BOARD_CLIENT));
   const names = (s, n) => s === n || s.endsWith(`/${n}`) || s.endsWith(`\\${n}`);
   const boardDir = (s) => s === 'board' || /(^|[/\\])queue-board[/\\]board([/\\]|$)/.test(s);
   for (const [p, text] of files) {
-    if (text == null || !scripts.some((s) => text.includes(s.name)) || !isUnitFile(p, text)) continue;
+    if (text == null || !(text.includes('boardClient') || scripts.some((s) => text.includes(s.name))) || !isUnitFile(p, text)) continue;
+    if (loadsAll(p, text)) {
+      out.set(p, scripts[0].path);
+      continue;
+    }
     const { strings } = scanCode(text);
     if (!strings.some(boardDir)) continue;
     const hit = scripts.find((s) => strings.some((x) => names(x, s.name)));

@@ -168,7 +168,8 @@ window.addEventListener('resize', () => {
   if (statResizeTimer) return;
   statResizeTimer = setTimeout(() => {
     statResizeTimer = 0;
-    if (t.view !== 'statistics' || !t.stat?.data) return;
+    // A tab's charts can be on the page before the tiles (summary) are in.
+    if (t.view !== 'statistics' || !(t.stat?.data || STAT_TABS.some((x) => statPartData(x.key)))) return;
     if (graphWidth() !== GW) draw();
     else fitCharts(main);
   }, 150);
@@ -2052,18 +2053,10 @@ function statTabList(now = statTabNow()) {
         onfocus: () => {
           statFocusTab = x.key;
         },
-        onblur: (e) => {
-          // M21: focus moved on (a relatedTarget), or a click on a spot that takes no focus: the tab still on the page
-          // once the event is over and no longer the active element. A blur from the redraw removing the tab, or from
-          // the browser window losing focus (the tab stays the active element), keeps it for refocusTab.
-          if (e.relatedTarget) statFocusTab = null;
-          else {
-            const tab = e.currentTarget;
-            queueMicrotask(() => {
-              if (tab?.isConnected && document.activeElement !== tab && statFocusTab === x.key) statFocusTab = null;
-            });
-          }
-        },
+        onblur: (e) =>
+          onFocusLeft(e, () => {
+            if (e.relatedTarget || statFocusTab === x.key) statFocusTab = null;
+          }),
       }),
     ),
   );
@@ -2309,6 +2302,22 @@ function statDays() {
   }
   return STAT_WINDOWS.includes(v) ? v : 14;
 }
+/**
+ * M21: calls `letGo` when the blur `e` means the reader left the button: focus moved on (a relatedTarget), or a click on
+ * a spot that takes no focus (the button still on the page once the event is over and no longer the active element). A
+ * blur from the redraw removing the button, or from the browser window losing focus (the button stays the active
+ * element), is not one: refocusTab and refocusWindow give the focus back.
+ */
+function onFocusLeft(e, letGo) {
+  if (e.relatedTarget) {
+    letGo();
+    return;
+  }
+  const button = e.currentTarget;
+  queueMicrotask(() => {
+    if (button?.isConnected && document.activeElement !== button) letGo();
+  });
+}
 /** The window button that keeps focus through the redraws a pick causes (null: none). */
 let statFocusDays = null;
 /**
@@ -2324,14 +2333,15 @@ function setStatDays(n) {
   if (typeof getStatistics === 'function') getStatistics();
 }
 /**
- * After a redraw: the focus back on the window button just pressed, when the redraw dropped it (on the body). Kept for
- * the redraw when the new figures arrive (a version again), then let go.
+ * After a redraw: the focus back on the window button just pressed, when the redraw dropped it (on the body). Each part
+ * of the new window redraws the page as it lands (the tiles, then the tabs), so it is kept until the last one is in or
+ * has failed, then let go.
  */
 function refocusWindow(root) {
   if (statFocusDays == null) return;
   const a = document.activeElement;
   if (!a || a === document.body) root?.querySelector?.(`.stat-window [data-days="${statFocusDays}"]`)?.focus?.();
-  if (t.stat.data && t.stat.version) statFocusDays = null;
+  if (!STAT_TABS.some((x) => statWaiting(t.stat.parts ?? null, statDays(), x.key, t.stat.version, statPartError))) statFocusDays = null;
 }
 /** The 7d | 14d | 28d segmented control (role group, aria-pressed), the same .toggles as the other switches. */
 function windowPicker() {
@@ -2347,6 +2357,10 @@ function windowPicker() {
         'data-days': String(n),
         text: `${n}d`,
         onclick: () => setStatDays(n),
+        onblur: (e) =>
+          onFocusLeft(e, () => {
+            statFocusDays = null;
+          }),
       }),
     ),
   );
@@ -3355,7 +3369,7 @@ function drawStatistics() {
       ? [statState(d) ?? statUpdating(), attentionStrip(d, targets), topRow(d), statFocusLine(d)]
       : t.stat.error
         ? [el('p', { class: 'stat-state stat-state-error', role: 'alert', text: `Could not fetch the key figures: ${t.stat.error}.` })]
-        : [loading ? null : el('p', { class: 'empty', role: 'status', text: 'Fetching the statistics …' }), topRowSkeleton()]
+        : [statUpdating() ?? (loading ? null : el('p', { class: 'empty', role: 'status', text: 'Fetching the statistics …' })), topRowSkeleton()]
     ).filter(Boolean),
     // ST-C: the four sub-tabs under the tiles, then their panels (one shown).
     statTabList(),

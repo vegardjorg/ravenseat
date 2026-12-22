@@ -1,0 +1,1 @@
+Fixed: the Statistics view recovers by itself after a short file lock, keeps newer figures when an older count ends late, and keeps the keyboard focus on the window button while the tabs load; an owner answer given with a Git Bash path is handed back when nothing was applied.

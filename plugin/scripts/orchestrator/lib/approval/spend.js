@@ -643,8 +643,8 @@ function settleReceipt(folder, receiptText, { refund, now = Date.now(), maxAgeMs
         for (const k of new Set(r.ks)) {
           if (typeof k !== 'string' || !RECEIPT_KEY.test(k) || !st.keys.has(k)) continue;
           if (!unlinkQuiet(path.join(dir, k))) continue;
-          ledgerAppend(folder, wfile, st, { k, refund: now }, now);
-          n += 1;
+          // A refund row that was not written gives nothing back: the log still holds the key as spent (fail closed).
+          if (ledgerAppend(folder, wfile, st, { k, refund: now }, now)) n += 1;
         }
         return n;
       },
@@ -654,6 +654,12 @@ function settleReceipt(folder, receiptText, { refund, now = Date.now(), maxAgeMs
     return 0; // error-ignored: the lock was not taken; the line stays spent (fail closed)
   }
 }
+
+/**
+ * True when the child process behind the error `e` (execFileSync) was stopped from outside, at its time cap or by a
+ * signal, so it may have applied its answer first: the owner line stays spent then (fail closed). Pure.
+ */
+const mayHaveApplied = (e) => e?.code === 'ETIMEDOUT' || Boolean(e?.signal);
 
 /** DECIDE-ZERO-REFUND-2: the call applied nothing: gives back the keys its receipt lists, once. */
 function refundReceipt(folder, receiptText, opts = {}) {
@@ -962,6 +968,7 @@ module.exports = {
   spentWitnessFile,
   LEDGER_FILE,
   settleOwnerSpends,
+  mayHaveApplied,
   refundReceipt,
   dropReceipt,
   lineCallKeys,

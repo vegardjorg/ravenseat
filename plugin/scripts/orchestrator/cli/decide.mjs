@@ -546,8 +546,8 @@ function runChild(p, { env = null } = {}) {
     APPLIED.n += 1;
     return true;
   } catch (e) {
-    // A child stopped at its time cap may have applied its answer: the owner line stays spent then (fail closed).
-    if (e.code === 'ETIMEDOUT') APPLIED.unsure = true;
+    // A child stopped at its time cap or by a signal may have applied its answer: the owner line stays spent then.
+    if (require('./lib/approval/spend.js').mayHaveApplied(e)) APPLIED.unsure = true;
     const why = e.code === 'ETIMEDOUT' ? `stopped after ${CHILD_TIMEOUT_MS / 1000} s (its time cap); run it again on its own` : String(e.stderr || e.message).trim().split('\n')[0];
     console.error(`Failed ${p.id}: ${DEC.cliText(p.args, CLI)}: ${why}`);
     return false;
@@ -734,10 +734,11 @@ function seenCommand(queue) {
 
 /** `ravenseat decide [--json] [--max N] [--today] [--apply-recommended ...] [--apply <file> --by owner]` (usage: queue.mjs). */
 export function cmdDecide() {
+  // DECIDE-ZERO-REFUND-2 (gap M2): every write form settles the owner line's spend on exit, by what it applied. Before
+  // the queue is read: a queue.json that cannot be read ends the command there, with nothing applied.
+  if (['--seen', '--apply-recommended', '--apply'].some((f) => a.includes(f))) settleOnExit();
   // mergeDanger.show off (lib/doorShow.js): a door and blast radius stored before is not shown.
   const queue = require('./lib/doorShow.js').hideStored(read(), CONFIG);
-  // DECIDE-ZERO-REFUND-2 (gap M2): every write form settles the owner line's spend on exit, by what it applied.
-  if (['--seen', '--apply-recommended', '--apply'].some((f) => a.includes(f))) settleOnExit();
   if (a.includes('--seen')) {
     seenCommand(queue);
     return;
