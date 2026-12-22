@@ -1,3 +1,4 @@
+/* e2e-ok: every test here reads a real git repo (the rule is about git's own ref files) or runs queue.mjs */
 // =============================================================
 // gitShare.test.ts: the check for tracks without an agent asks git once per command (GIT-SHARE-1).
 //
