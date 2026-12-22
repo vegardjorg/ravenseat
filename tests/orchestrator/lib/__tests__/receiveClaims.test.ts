@@ -171,6 +171,19 @@ describe('coverageLines (COVERAGE-LEDGER-1)', () => {
     expect(lines({ acceptance, bonus: ['a note', 'MET: src/x.js:14'] })).toEqual([]);
     expect(lines({ acceptance, bonus: ['MET: src/x.js:14'] })).toEqual([]);
   });
+  it('a fix round that answered only its new bonus line is read as that line', () => {
+    const t = {
+      id: 'T1', review_at: '2026-12-02T09:00:00Z', resumed: [{ reason: 'fix', time: '2026-12-02T09:30:00Z' }],
+      bonus: [{ time: '2026-12-02T08:00:00Z', text: 'old work' }, { time: '2026-12-02T09:20:00Z', text: 'new work' }],
+    };
+    expect(lines({ bonus: ['MET: src/x.js:1'] }, { task: t })).toEqual([]);
+    expect(lines({ bonus: ['MISSING'] }, { task: t })).toEqual([expect.stringMatching(/bonus line 2 says MISSING without a reason: "new work"/)]);
+    expect(lines({ bonus: ['MET', ''] }, { task: t })).toEqual([expect.stringMatching(/bonus line 2 has no answer/)]);
+  });
+  it('MET on an existing test the branch did not change: a line with file:line, none when only the file is named', () => {
+    const w = lines({ acceptance: ['MET: tests/old.test.ts:10', 'MET: tests/old.test.ts'], bonus: ['-', 'MET'] });
+    expect(w).toEqual([expect.stringMatching(/criterion 1 says MET but cites tests\/old\.test\.ts/)]);
+  });
   it('MET citing x.js:10 with x.js unchanged gives a line, with x.js changed none', () => {
     const j = { acceptance: ['MET: lib/x.js:10', 'MET (x.js:12)'], bonus: ['-', 'MET'] };
     expect(lines(j, { changed: ['lib/x.js'] })).toEqual([]);
