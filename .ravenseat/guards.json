@@ -1842,6 +1842,46 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-63",
+      "title": "vi.spyOn in a .ts lib test stays a lint error",
+      "explain": "The repo eslint config must keep linting .ts lib tests, so a vi.spyOn in one is an error and the injected dependency passes.",
+      "kind": "gate",
+      "against": {
+        "signature": "b28fd152f0fd",
+        "lesson": "eslint: <n>:<line> error vi.spyOn moves every test in this file to the E2E fork pool (scripts/test-pools.mjs UNIT_SIGNS): move the test that needs it to an E2E test file, or mark this file /* e2e-ok: <reason…"
+      },
+      "command": "node --test tests/guards/insp-73.test.mjs",
+      "task": "INSP-73",
+      "built": "2026-12-22",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-64",
+      "title": "Raw rename allow list holds its count",
+      "explain": "One more raw renameSync than renameAllowed.baseline.json lists for a file is a lint error, and renameWithRetry passes.",
+      "kind": "gate",
+      "against": {
+        "signature": "70cfefc9687b",
+        "lesson": "eslint: <n>:<line> error A raw renameSync fails on Windows while a reader holds the target (EPERM): use lib/stateFile.js renameWithRetry, or add the file with a reason to tests/orchestrator/__tests__/redteam…"
+      },
+      "command": "node --test tests/guards/insp-74.test.mjs",
+      "task": "INSP-74",
+      "built": "2026-12-22",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }
