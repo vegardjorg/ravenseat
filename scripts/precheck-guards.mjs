@@ -664,14 +664,18 @@ if (isMain) {
   const args = process.argv.slice(2);
   const files = args.filter((a) => a !== STORE_REGISTER_FLAG);
   await readAhead();
+  // INSP-86: status lines wait for a green end. The precheck joins stdout and stderr and keeps the first line as the
+  // failure, so a red run prints its problems only.
+  const notes = [];
   const problems = [
     ...checkFiles(files, REPO, { e2e: true }),
     ...checkDocDrift(),
-    ...(await checkStoreRegister(files, { always: args.includes(STORE_REGISTER_FLAG), say: console.log })),
+    ...(await checkStoreRegister(files, { always: args.includes(STORE_REGISTER_FLAG), say: (l) => notes.push(l) })),
   ];
   if (problems.length) {
     for (const l of redLines(problems)) console.error(l);
     process.exit(1);
   }
+  for (const l of notes) console.log(l);
   console.log('repo guards green (hermeticEnv, renameGuard, noRawQueueSeed, gate-23 path lists, settings doc, sink and store registers, instruction budgets, e2eFiles, doc drift)');
 }
