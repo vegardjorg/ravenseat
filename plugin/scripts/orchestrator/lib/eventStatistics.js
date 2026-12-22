@@ -10,8 +10,8 @@
 //
 // THE ORCHESTRATION OVERHEAD (orchestrationOverhead): the main sessions' cost comes from the status line payload
 // (cost.total_cost_usd), which is cumulative per session id. Per session the readings are taken in time order and each
-// reading adds its growth since the previous one (a reading BELOW the previous one means the counter started over:
-// it adds its whole value). The growth of the readings inside [from, to) is the session's cost in the window, so a
+// reading adds its growth over the highest reading so far (counterStep: a fall to under a quarter of that mark means
+// the counter started over and adds its whole value; a smaller dip adds nothing). The growth of the readings inside [from, to) is the session's cost in the window, so a
 // session that runs across the window's start counts only its part. The session total in Claude Code counts the
 // session's own requests and, as far as we know (not verified against the source), the subagents it started too:
 // so the subagents the session started (their transcripts are in <projects>/<session>/subagents/, the same files the
@@ -38,9 +38,11 @@
 //     started after it is known. The reopens, ownerTouched and the longest stretch read the same joined changelog.
 //   reviewers: per reviewer type, over the tasks done in the window with a cost measurement (cost.agents, saved at
 //     set done): runs, runs whose FINDINGS line had H+M+L > 0, runs with no FINDINGS line recorded, the fix rounds the
-//     orchestrator attributed to the type (`resumed[].from`, from `ravenseat resume --from`), and the dismissed ones (runs
+//     attributed to the type (reviewersOfRound: `resumed[].from` from `ravenseat resume --from`, else for a round with
+//     cause review-H/M the reviewers of the task's H and M review items open at the round), and the dismissed ones (runs
 //     with findings minus attributed fixes, never below 0). A type with REVIEWER_HINT_RUNS runs or more and no fix gets
-//     a hint, but only once some fix round in the window carries `from` (otherwise every type would look useless).
+//     a hint, but only when at least ATTRIBUTED_SHARE of the window's review fix rounds name a reviewer; otherwise one
+//     "not measured" line stands in its place (every type would look useless).
 //   autonomy: how far the queue got without the owner.
 //     verified_per_intervention = the verified merged tasks (right first time, or every defect fixed: each fix task
 //       done, no QA deviation open) divided by the owner interventions above; null ("no interventions") when 0.
@@ -71,6 +73,8 @@ const OWNER_BY = new Set(['owner', 'theBoard']);
 const FINDING_PREFIX = 'PL-FINDING-';
 /** A reviewer type with at least this many runs and no fix round gets the hint. */
 const REVIEWER_HINT_RUNS = 10;
+/** The "0 fixes" hint needs at least this share of the window's review fix rounds to name their reviewer (B3). */
+const ATTRIBUTED_SHARE = 0.5;
 /** Inflow above outflow this many whole weeks in a row gives the hint. */
 const INFLOW_WEEKS = 3;
 /** The `--from` value ravenseat receive and ravenseat merge pass for a fix round after a red done command (not a reviewer). */
@@ -101,6 +105,28 @@ function median(xs) {
 // ---- Session cost ------------------------------------------------------------------------------------------------
 
 /**
+ * A reading below this share of the session's high-water mark is a new count (the counter started over); a smaller
+ * dip is noise (STATS-MEASURE-1, B1: same-time rows 395.51 then 395.10, a dip at a compaction, 620.72 then 333.41)
+ * and adds nothing.
+ */
+const RESET_SHARE = 0.25;
+
+/**
+ * One cumulative reading against the session's high-water mark so far, the one rule for sessionCosts, ownCosts and
+ * costMeasures.orchestratorSplit. A rise adds its growth over the mark; a fall to under RESET_SHARE of the mark is a
+ * reset (adds the new value, which becomes the mark); any other dip adds 0 and keeps the mark. Before, every dip
+ * counted as a reset and added the whole cumulative value again (f5e1ce94: 4021.59 against a true 1222.56).
+ * @param {number} hwm the highest reading since the last reset (0 at the start)
+ * @param {number} value the reading
+ * @returns {{ growth: number, reset: boolean, hwm: number }}
+ */
+function counterStep(hwm, value) {
+  if (value >= hwm) return { growth: value - hwm, reset: false, hwm: value };
+  if (value < hwm * RESET_SHARE) return { growth: value, reset: true, hwm: value };
+  return { growth: 0, reset: false, hwm };
+}
+
+/**
  * The cost per main session in [from, to) from the cumulative `session` rows (see the header).
  * @returns {{ session_id: string, usd: number, orchestrator: boolean, readings: number, last_usd: number }[]}
  *   orchestrator = any row of the session says so; sessions without growth in the window are left out
@@ -116,17 +142,18 @@ function sessionCosts(rows, { from = -Infinity, to = Infinity } = {}) {
   }
   const out = [];
   for (const [id, list] of per) {
-    list.sort((a, b) => a.t - b.t);
-    let previous = 0;
+    // Same-time rows in rising order, so a tie never reads as a dip (STATS-MEASURE-1).
+    list.sort((a, b) => a.t - b.t || a.usd - b.usd);
+    let hwm = 0;
     let usd = 0;
     let readings = 0;
     for (const x of list) {
-      const growth = x.usd >= previous ? x.usd - previous : x.usd;
+      const step = counterStep(hwm, x.usd);
       if (x.t >= from && x.t < to) {
-        usd += growth;
+        usd += step.growth;
         readings += 1;
       }
-      previous = x.usd;
+      hwm = step.hwm;
     }
     if (!readings) continue;
     out.push({
@@ -143,7 +170,8 @@ function sessionCosts(rows, { from = -Infinity, to = Infinity } = {}) {
 /**
  * The sessions' own cost in [from, to) from the `own_usd` column (the session's own transcript, no subagents; lib/eventRows.js
  * usage columns), as costMeasures.orchestratorSplit reads it: cumulative per session, ordered by `usage_at` (else
- * time), the growth of the readings in the window, a drop = a new count (its value). Only sessions with an own_usd row.
+ * time), the growth of the readings in the window by counterStep (a reset adds its value, a small dip nothing). Only
+ * sessions with an own_usd row.
  * @returns {Map<string, number>} session id -> USD
  */
 function ownCosts(rows, { from = -Infinity, to = Infinity } = {}) {
@@ -157,12 +185,13 @@ function ownCosts(rows, { from = -Infinity, to = Infinity } = {}) {
   }
   const out = new Map();
   for (const [id, list] of per) {
-    list.sort((a, b) => a.t - b.t);
-    let previous = 0;
+    list.sort((a, b) => a.t - b.t || a.usd - b.usd);
+    let hwm = 0;
     let usd = 0;
     for (const x of list) {
-      if (x.t >= from && x.t < to) usd += x.usd >= previous ? x.usd - previous : x.usd;
-      previous = x.usd;
+      const step = counterStep(hwm, x.usd);
+      if (x.t >= from && x.t < to) usd += step.growth;
+      hwm = step.hwm;
     }
     out.set(id, usd);
   }
@@ -410,6 +439,38 @@ function rightFirstTime(merged, queue, plans, wasReverted = () => false) {
   };
 }
 
+/** The item dispositions that say a fix round worked on the item (open at the round, or fixed). */
+const FIX_KINDS = new Set([null, undefined, 'fixed']);
+
+/**
+ * The reviewer types that caused one fix round (STATS-MEASURE-1, B3). `--from <reviewer>` names them when given (a red
+ * done command, done_when, is no reviewer's). Since RES-CAUSE-1 (11.12) the orchestrator passes `--cause review-H|M`
+ * instead, so for such a round without `from` the reviewers are read from the task's review items: each H or M item
+ * that was there at the round's time (added before it, not closed before it), not deferred and not closed as
+ * rejected or placed in a task, gives its reviewer and the reviewers of the keys joined to it (`<type>#<round>:<code>`).
+ * Any other round names no reviewer. Pure.
+ * @returns {string[]}
+ */
+function reviewersOfRound(o, r) {
+  const given = (Array.isArray(r?.from) ? r.from : []).filter((x) => x && x !== DONE_WHEN);
+  if (given.length) return [...new Set(given)];
+  if (!/^review-[HM]$/.test(String(r?.cause ?? ''))) return [];
+  const t = Date.parse(r?.time ?? '');
+  const out = new Set();
+  for (const x of Array.isArray(o?.review_items) ? o.review_items : []) {
+    if (!x || (x.severity !== 'H' && x.severity !== 'M') || x.mark === 'defer' || !FIX_KINDS.has(x.disposition?.kind)) continue;
+    const added = Date.parse(x.added ?? '');
+    const closed = Date.parse(x.closed ?? '');
+    if (Number.isFinite(t) && ((Number.isFinite(added) && added > t) || (Number.isFinite(closed) && closed < t))) continue;
+    if (typeof x.reviewer === 'string' && x.reviewer) out.add(x.reviewer);
+    for (const k of [x.key, ...(Array.isArray(x.also) ? x.also : [])]) {
+      const m = /^([^#\s]+)#/.exec(String(k ?? ''));
+      if (m) out.add(m[1]);
+    }
+  }
+  return [...out];
+}
+
 /** The reviewer types to show: the given ones plus every `reviewer...` type in the measurements. */
 function reviewerTypeList(done, types) {
   const out = [...(types ?? [])];
@@ -427,10 +488,12 @@ function reviewerStatistics(queue, { from, to, types = null }) {
   const done = (queue?.tasks ?? []).filter(
     (o) => o && o.external !== true && o.status === 'done' && inWindow(Date.parse(o.done ?? '')) && Array.isArray(o.cost?.agents),
   );
-  // A red done command (from done_when) is no reviewer's: it neither counts as attributed nor gets a row.
-  const from_ = (r) => (Array.isArray(r?.from) ? r.from : []).filter((x) => x !== DONE_WHEN);
-  const rounds = done.flatMap(fixList);
-  const attributed = rounds.filter((r) => from_(r).length).length;
+  const pairs = done.flatMap((o) => fixList(o).map((r) => ({ r, by: reviewersOfRound(o, r) })));
+  const rounds = pairs.map((p) => p.r);
+  const attributed = pairs.filter((p) => p.by.length).length;
+  // The rounds a reviewer may have caused: a named reviewer, a review cause, or no cause recorded (older rounds).
+  const reviewRounds = pairs.filter((p) => p.by.length || p.r.cause == null || /^review-/.test(String(p.r.cause))).length;
+  const measured = reviewRounds > 0 && attributed / reviewRounds >= ATTRIBUTED_SHARE;
   const rows = [];
   for (const type of reviewerTypeList(done, types)) {
     const row = { type, runs: 0, tasks: 0, with_findings: 0, no_line: 0, fixes: 0, dismissed: 0 };
@@ -441,17 +504,22 @@ function reviewerStatistics(queue, { from, to, types = null }) {
       row.runs += mine.length;
       const hit = mine.filter((a) => a.findings && (Number(a.findings.H) || 0) + (Number(a.findings.M) || 0) + (Number(a.findings.L) || 0) > 0).length;
       row.no_line += mine.filter((a) => !a.findings).length;
-      const fixes = fixList(o).filter((r) => from_(r).includes(type)).length;
+      const fixes = fixList(o).filter((r) => reviewersOfRound(o, r).includes(type)).length;
       row.with_findings += hit;
       row.fixes += fixes;
       row.dismissed += Math.max(0, hit - fixes);
     }
     if (row.runs) rows.push(row);
   }
-  const hints = attributed
-    ? rows.filter((r) => r.runs >= REVIEWER_HINT_RUNS && r.fixes === 0).map((r) => `${r.type}: 0 fixes in ${r.runs} runs`)
-    : [];
-  return { tasks: done.length, rows, fix_rounds: rounds.length, attributed, hints };
+  // B3: the "0 fixes" hint only when most review rounds name their reviewer; else one "not measured" line in its place
+  // (2 stray --from rows on 18.12 used to switch the hint on for every type).
+  const idle = rows.filter((r) => r.runs >= REVIEWER_HINT_RUNS && r.fixes === 0);
+  const hints = measured
+    ? idle.map((r) => `${r.type}: 0 fixes in ${r.runs} runs`)
+    : idle.length && reviewRounds
+      ? [`reviewer fixes not measured: ${attributed} of ${reviewRounds} review fix round(s) name a reviewer`]
+      : [];
+  return { tasks: done.length, rows, fix_rounds: rounds.length, attributed, review_rounds: reviewRounds, measured, hints };
 }
 
 /** The owner action times in the queue (see the header, autonomy), as ms, sorted. */
@@ -853,7 +921,7 @@ function qualityLines(f) {
     else {
       out.push(
         `  reviewers (${rv.tasks} measured task(s); fix rounds attributed ${rv.attributed} of ${rv.fix_rounds}` +
-          (rv.fix_rounds && !rv.attributed ? ', ravenseat resume --from records it' : '') +
+          (rv.fix_rounds && !rv.attributed ? ', ravenseat resume --from or the review items record it' : '') +
           '):',
       );
       for (const x of rv.rows)
@@ -995,6 +1063,9 @@ function promptLines(s, label) {
 
 module.exports = {
   OWNER_BY,
+  RESET_SHARE,
+  counterStep,
+  reviewersOfRound,
   sessionCosts,
   ownCosts,
   readAgentsBySession,

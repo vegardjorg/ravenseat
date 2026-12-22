@@ -503,21 +503,50 @@ function closeBlock(o, { now = Date.now() } = {}) {
 }
 
 /**
+ * STATS-MEASURE-1 (B2): where a block left open on a done task really ended: the first step the task took out of the
+ * blocked state after the block opened (a fix round or a continuation, `resumed[].time`; a new attempt reserved or
+ * started; a new delivery, receive or review, `delivered` / `t_receive` / `review_at`), and at the latest its done time. Only merge closed blocks before, so a `set done` or a
+ * bulk done left gate-red and track-question blocks open, and they counted up to the done time (gate-red 5.4 d and
+ * track-question 2.6 d too many in 14 days, most of them a fix round started seconds after the block). Pure.
+ * @param {object} o the done task
+ * @param {number} from the block's start (ms)
+ * @param {number} finished the task's done time (ms)
+ * @returns {number} ms
+ */
+function openBlockEnd(o, from, finished) {
+  let end = finished;
+  const step = (x) => {
+    const t = Date.parse(x ?? '');
+    if (Number.isFinite(t) && t > from && t < end) end = t;
+  };
+  for (const r of Array.isArray(o?.resumed) ? o.resumed : []) step(r?.time);
+  for (const a of Array.isArray(o?.attempts) ? o.attempts : []) {
+    step(a?.reserved);
+    step(a?.started);
+  }
+  step(o?.delivered);
+  step(o?.t_receive);
+  step(o?.review_at);
+  return end;
+}
+
+/**
  * Per code: how many blocks overlap the last `days` days and the blocked time inside that window (an open block counts
- * up to now). Sorted by time, then count; codes without blocks are left out.
+ * up to now; one left open on a done task up to openBlockEnd). Sorted by time, then count; codes without blocks are left out.
  * @returns {{ code: string, count: number, ms: number, open: number }[]}
  */
 function blockerSummary(queue, { now = Date.now(), days = 7 } = {}) {
   const windowFrom = now - days * 86_400_000;
   const per = new Map();
   for (const o of queue?.tasks ?? []) {
-    // A block left open on a finished task stops counting when the task was done (it no longer blocks anything).
+    // A block left open on a finished task stops counting at the task's first step out of it (openBlockEnd), at the
+    // latest when the task was done (it no longer blocks anything).
     const finished = o?.status === 'done' && o.done ? Date.parse(o.done) : NaN;
     for (const b of Array.isArray(o?.blocks) ? o.blocks : []) {
       const from = Date.parse(b?.from ?? '');
       const cancelled = o?.status === 'cancelled';
       const open = !b?.to && !Number.isFinite(finished) && !cancelled;
-      const to = b?.to ? Date.parse(b.to) : Number.isFinite(finished) ? finished : cancelled ? from : now;
+      const to = b?.to ? Date.parse(b.to) : Number.isFinite(finished) ? openBlockEnd(o, from, finished) : cancelled ? from : now;
       if (!Number.isFinite(from) || !Number.isFinite(to) || to < windowFrom || from > now) continue;
       const r = per.get(b.code) ?? { code: b.code, count: 0, ms: 0, open: 0 };
       r.count += 1;
@@ -608,6 +637,7 @@ module.exports = {
   openBlock,
   closeBlock,
   blockerSummary,
+  openBlockEnd,
   blockerLines,
   highestBlockNr,
   nextMigrGuard,
