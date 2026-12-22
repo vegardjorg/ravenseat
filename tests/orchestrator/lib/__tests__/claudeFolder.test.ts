@@ -9,7 +9,7 @@
 // and the agent count per session), and lib/trackActivity.js (the reader behind the board's review count).
 // No real transcripts: every file is a one-line stand-in in a temporary folder.
 // =============================================================
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
@@ -100,5 +100,98 @@ describe('the Claude folder (issue #6)', () => {
     expect(r.found).toBe(r.file);
     expect(r.agents).toEqual(['q9']);
     expect(r.review).toBe(r.file);
+  });
+});
+
+// HOST-AUDIT-FIX-2: cli/tracks.mjs and the pulse find and read a transcript with the client of the agent's own row, never
+// the host's (RAVENSEAT_HOST). In this file because tracks.mjs keeps its paths from its import (own module graph here).
+describe('cli/tracks.mjs reads a transcript with its row\'s client', () => {
+  const RI = require('../../../../plugin/scripts/orchestrator/lib/reviewItems.js');
+  const NOW = Date.now();
+  const iso = (minAgo: number) => new Date(NOW - minAgo * 60_000).toISOString();
+  const user = (text: string) => ({ type: 'user', timestamp: iso(50), message: { role: 'user', content: text } });
+  const answer = (text: string) => ({
+    type: 'assistant',
+    timestamp: iso(49),
+    message: { id: 'm1', model: 'claude-opus-4-5', usage: { input_tokens: 1000, output_tokens: 50 }, content: [{ type: 'text', text }] },
+  });
+  const row = (agent_id: string, x: object = {}) => ({ time: iso(48), event: 'done', agent_id, agent_type: 'track', track: 'T-1', tokens: { input: 7, output: 7 }, ...x });
+  const task = (x: object = {}) => ({ id: 'T-1', status: 'running', started: iso(60), branch: 'queue/T-1', ...x });
+  const KEYS = ['RAVENSEAT_HOST', 'QUEUE_TRANSCRIPTS', 'QUEUE_FOLDER', 'QUEUE_TIME_LOG'];
+  const saved = KEYS.map((k) => [k, process.env[k]] as const);
+  const dir = temp();
+  const log = path.join(dir, 'times.jsonl');
+  const transcript = (id: string, rows: object[]) => {
+    const f = path.join(dir, 'S1', 'subagents', `agent-${id}.jsonl`);
+    fs.writeFileSync(f, rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+    fs.utimesSync(f, new Date(NOW - 45 * 60_000), new Date(NOW - 45 * 60_000));
+  };
+  const writeLog = (rows: object[]) => fs.writeFileSync(log, rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let K: any;
+  beforeAll(async () => {
+    fs.mkdirSync(path.join(dir, 'S1', 'subagents'), { recursive: true });
+    Object.assign(process.env, { QUEUE_TRANSCRIPTS: dir, QUEUE_FOLDER: dir, QUEUE_TIME_LOG: log });
+    K = await import('../../../../plugin/scripts/orchestrator/cli/tracks.mjs');
+  });
+  beforeEach(() => {
+    process.env.RAVENSEAT_HOST = 'codex';
+  });
+  afterAll(() => {
+    for (const [k, v] of saved)
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+  });
+
+  it('RAVENSEAT_HOST=codex with a Claude row: taskAgents finds and measures it, and its answer is read', () => {
+    transcript('cl1', [user('prompt-T-1.md'), answer('RESULT status=DONE branch=queue/T-1')]);
+    transcript('old1', [user('prompt-T-1.md'), answer('legacy')]);
+    writeLog([row('old1', { time: iso(49) }), row('cl1', { client: 'claude' })]);
+    const agents = K.taskAgents(task());
+    expect(agents.map((a: { agent: string; stat: { tokens: { input: number } } | null }) => [a.agent, a.stat?.tokens.input])).toEqual([['old1', 1000], ['cl1', 1000]]);
+    expect(K.lastTrackReply(agents)).toBe('RESULT status=DONE branch=queue/T-1');
+    const m = K.measureTask(task());
+    expect(m.cost.agents.map((a: { source: string }) => a.source)).toEqual(['transcript', 'transcript']);
+    expect(m.result?.status).toBe('DONE');
+  });
+
+  it('a Codex row under the Claude host has no transcript, never one read as Claude', () => {
+    process.env.RAVENSEAT_HOST = 'claude';
+    transcript('cx1', [user('prompt-T-1.md'), answer('RESULT status=DONE')]);
+    writeLog([row('cx1', { client: 'codex' })]);
+    const [a] = K.taskAgents(task());
+    expect([a.path, a.text, a.stat]).toEqual([null, null, null]);
+    expect(K.lastTrackReply([a])).toBe(null);
+  });
+
+  it('a Claude reviewer\'s report counts under RAVENSEAT_HOST=codex', () => {
+    transcript('rv1', [user(`rev-T-1 ${RI.bindingLine({ sha: 'a'.repeat(40), round: 1 })}`), answer('FINDINGS H=0 M=1 L=0')]);
+    writeLog([row('rv1', { client: 'claude', agent_type: 'reviewer-gap' })]);
+    const o = task({ status: 'review', review_reviewers: ['reviewer-gap'] });
+    const [r] = K.reviewReportsFor(o);
+    expect(r.report?.counts).toMatchObject({ H: 0, M: 1, L: 0 });
+    expect(K.reviewerFindingsLines(o)).toHaveLength(1);
+    expect(K.measureTask(o).findings).not.toBe(null);
+  });
+
+  it('a killed Claude agent gets its done row under the codex host, a Codex one none', () => {
+    const start = (id: string, client: string) => ({ time: iso(48), event: 'start', agent_id: id, agent_type: 'track', track: 'T-1', client });
+    transcript('kl1', [user('prompt-T-1.md'), answer('x')]);
+    transcript('kl2', [user('prompt-T-1.md'), answer('x')]);
+    writeLog([start('kl1', 'claude'), start('kl2', 'codex')]);
+    expect(K.recordKilledAgents(task()).map((r: { agent_id: string; tokens: { input: number } }) => [r.agent_id, r.tokens.input])).toEqual([['kl1', 1000]]);
+  });
+
+  it('attemptRows and the pulse\'s goneRows label an agent from its transcript by the row\'s client', async () => {
+    transcript('cl2', [user('prompt-T-1.md')]);
+    transcript('cx2', [user('prompt-T-1.md')]);
+    const start = (id: string, client: string) => ({ time: iso(48), event: 'start', agent_id: id, agent_type: 'track', track: id, client });
+    writeLog([start('cl2', 'claude'), start('cx2', 'codex')]);
+    const tasks = [task({ attempts: [{ id: 'a1', state: 'reserved', reserved: iso(55) }] })];
+    const labels = (rows: { track: string }[] | null) => rows?.map((r) => r.track);
+    expect(labels(K.attemptRows(tasks))).toEqual(['T-1', 'cx2']);
+    const { pulseLog } = await import('../../../../plugin/scripts/orchestrator/cli/pulse/collect.mjs');
+    expect(labels(pulseLog({ limits: { silentMin: 20 }, tasks }).goneRows())).toEqual(['T-1', 'cx2']);
   });
 });

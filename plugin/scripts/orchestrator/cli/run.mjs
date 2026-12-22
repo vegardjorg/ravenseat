@@ -1858,7 +1858,7 @@ export function cmdResume() {
   const FR = require('./lib/fixRound.js');
   const adapter = adapterFor(o);
   const deliverer = reason === 'fix' ? FR.lastTrackAgent(roundRows, id) : null;
-  const transcriptPath = deliverer ? findTranscript(deliverer.agent) : null;
+  const transcriptPath = deliverer ? findTranscript(deliverer.agent, CL.clientsByAgent(roundRows).get(deliverer.agent)) : null;
   let transcriptMtime = null;
   try {
     if (transcriptPath) transcriptMtime = fs.statSync(transcriptPath).mtimeMs;

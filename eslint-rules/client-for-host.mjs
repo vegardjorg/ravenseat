@@ -14,8 +14,9 @@
 // was destructured or imported into, or a member named clientFor, also C['clientFor']) is reported, unless it is the
 // callee of a direct call whose first argument is an id: present, not a spread and not an empty literal (undefined,
 // null, '', ``, void x). So a use as a value (bind, call, apply, map, a default, an alias, an object property) is
-// reported without listing each shape. Known limit: an id in a variable is trusted (clientFor(currentHost()),
-// clientFor(o.client)); it may be undefined at run time.
+// reported without listing each shape. A pattern counts wherever it stands (a declaration, an assignment, a parameter, a
+// loop, nested), and a renamed local is followed in its own scope only (HOST-AUDIT-FIX-2). Known limit: an id in a
+// variable is trusted (clientFor(currentHost()), clientFor(o.client)); it may be undefined at run time.
 //
 // BASELINE: the core files that still ask for the default on BASELINE_DATE, each with its count and the follow-up task
 // that gives it an id. A file over its count reports every call (a new one cannot hide behind an old one). The list
@@ -65,8 +66,11 @@ function propName(n) {
 }
 
 /** A key's static name in an object pattern ({ clientFor: x }, { 'clientFor': x }), else null. */
-const keyName = (prop) =>
-  prop.type !== 'Property' ? null : !prop.computed && prop.key.type === 'Identifier' ? prop.key.name : prop.key.type === 'Literal' ? String(prop.key.value) : null;
+function keyName({ key, computed }) {
+  if (!computed && key.type === 'Identifier') return key.name;
+  if (key.type === 'Literal') return String(key.value);
+  return key.type === 'TemplateLiteral' && key.expressions.length === 0 ? key.quasis[0].value.cooked : null;
+}
 
 /** An argument clientFor reads as "no id": undefined, null, '', ``, void x. */
 function emptyId(a) {
@@ -112,8 +116,8 @@ const rule = {
   create(context) {
     const file = repoPath(context);
     if (allowedPath(file)) return {};
-    // clientFor and the local names it was destructured or imported into.
-    const names = new Set([NAME]);
+    // The identifiers clientFor was destructured or imported into (their variables are resolved at the end).
+    const aliases = new Set();
     const hits = [];
 
     /** A reference to clientFor is fine only as the callee of a direct call that passes an id. */
@@ -121,32 +125,37 @@ const rule = {
       const call = node.parent;
       if (!(call?.type === 'CallExpression' && call.callee === node && hasId(call.arguments))) hits.push(node);
     };
-    const addPattern = (pattern) => {
-      if (pattern?.type !== 'ObjectPattern') return;
-      for (const prop of pattern.properties) {
-        if (keyName(prop) !== NAME) continue;
-        const v = prop.value.type === 'AssignmentPattern' ? prop.value.left : prop.value;
-        if (v.type === 'Identifier') names.add(v.name);
+    /** Is this reference clientFor by name, or a read of a variable it was put into? An undeclared alias goes by name. */
+    const tracker = (scopes) => {
+      const vars = new Set();
+      const loose = new Set();
+      for (const scope of scopes) {
+        for (const v of scope.variables) if (v.identifiers.some((i) => aliases.has(i))) vars.add(v);
+        for (const ref of scope.references)
+          if (aliases.has(ref.identifier)) ref.resolved ? vars.add(ref.resolved) : loose.add(ref.identifier.name);
       }
+      return (ref) => ref.identifier.name === NAME || (ref.resolved ? vars.has(ref.resolved) : loose.has(ref.identifier.name));
     };
     return {
-      VariableDeclarator(n) {
-        addPattern(n.id);
-      },
-      AssignmentExpression(n) {
-        addPattern(n.left);
+      // { clientFor: x } in any pattern. A target that is no plain name (a nested pattern, a member) is a use as a value.
+      'ObjectPattern > Property'(n) {
+        if (keyName(n) !== NAME) return;
+        const v = n.value.type === 'AssignmentPattern' ? n.value.left : n.value;
+        if (v.type === 'Identifier') aliases.add(v);
+        else hits.push(v);
       },
       ImportSpecifier(n) {
         const imported = n.imported.type === 'Identifier' ? n.imported.name : n.imported.value;
-        if (imported === NAME) names.add(n.local.name);
+        if (imported === NAME) aliases.add(n.local);
       },
       MemberExpression(n) {
         if (propName(n) === NAME) check(n);
       },
       // At the end, so every local name is known: each read of one is checked (a write, the destructuring itself, is not).
       'Program:exit'() {
-        for (const scope of context.sourceCode.scopeManager.scopes)
-          for (const ref of scope.references) if (names.has(ref.identifier.name) && ref.isRead()) check(ref.identifier);
+        const { scopes } = context.sourceCode.scopeManager;
+        const tracked = tracker(scopes);
+        for (const scope of scopes) for (const ref of scope.references) if (ref.isRead() && tracked(ref)) check(ref.identifier);
         if (hits.length === 0) return;
         const granted = context.options[0]?.baseline?.[file];
         if (granted && hits.length <= granted.calls) return;
