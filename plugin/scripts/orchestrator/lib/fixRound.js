@@ -109,7 +109,9 @@ function continuation(x) {
   if (agent.killed) return fresh('the agent that delivered was killed');
   if (!x.transcript?.path) return fresh("the agent's transcript was not found");
   const session = sessionOfTranscript(x.transcript.path);
-  if (x.orchestratorSession && session && session !== x.orchestratorSession)
+  // HOST-AUDIT-FIX-1: a session that cannot be read (a host that keeps no transcripts) is not the same session.
+  if (x.orchestratorSession && !session) return fresh("the agent's session could not be read, so it may belong to another session");
+  if (x.orchestratorSession && session !== x.orchestratorSession)
     return fresh('the agent belongs to another session (SendMessage cannot reach it from here)');
   if (!x.worktree) return fresh('no worktree has the branch checked out any more');
   const lastMs = Math.max(agent.lastMs ?? -Infinity, x.transcript.mtimeMs ?? -Infinity);

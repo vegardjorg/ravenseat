@@ -125,6 +125,7 @@ describe('form H readers follow RAVENSEAT_HOST (acceptance 1) and keep the Claud
 
 /** A non-Claude adapter in a made-up format: rows are plain objects keyed by short marks; answers are tagged. */
 const fake = {
+  capabilities: { hooks: true },
   entries: {
     MARK: { compaction: '"cb"', compactionQuoted: '"cb"', usage: '"u"', assistant: '"as"', toolUse: '"tu"' },
     parse: (l: string) => {
