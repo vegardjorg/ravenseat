@@ -41,7 +41,8 @@ describe('gates.mjs no-progress watchdog', () => {
       worktree = false,
       timeRows = [],
       guards = null,
-    }: { noProgressMin?: number; evidence?: boolean; minuteMs?: number; worktree?: boolean; timeRows?: object[]; guards?: string | null } = {},
+      phases = null,
+    }: { noProgressMin?: number; evidence?: boolean; minuteMs?: number; worktree?: boolean; timeRows?: object[]; guards?: string | null; phases?: string | null } = {},
   ) {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-watchdog-'));
     temporary.push(folder);
@@ -56,6 +57,12 @@ describe('gates.mjs no-progress watchdog', () => {
       fs.writeFileSync(path.join(main, 'package.json'), JSON.stringify({ name: 'x', private: true, scripts: { 'test:guards': 'node guards.js' } }));
       g('add', '--', 'guards.js', 'package.json');
     }
+    // `phases`: the body of the project's own scripts/test-phases.mjs, run as the full gate runs it.
+    if (phases != null) {
+      fs.mkdirSync(path.join(main, 'scripts'));
+      fs.writeFileSync(path.join(main, 'scripts', 'test-phases.mjs'), phases);
+      g('add', '--', 'scripts/test-phases.mjs');
+    }
     g('add', '--', 'README.md');
     g('commit', '-q', '-m', 'start');
     // A track's linked worktree: a run there records no evidence (gates.mjs evidenceWanted).
@@ -67,6 +74,7 @@ describe('gates.mjs no-progress watchdog', () => {
       return `node "${file}"`;
     });
     if (guards != null) quick.unshift('npm run test:guards');
+    if (phases != null) quick.unshift('node scripts/test-phases.mjs');
     const log = path.join(folder, 'times.jsonl');
     if (timeRows.length) fs.writeFileSync(log, timeRows.map((x) => `${JSON.stringify(x)}\n`).join(''));
     const configFile = path.join(folder, 'queue.config.json');
@@ -207,6 +215,24 @@ describe('gates.mjs no-progress watchdog', () => {
     const r = run({}, { noProgressMin: 0, evidence: true, guards });
     expect(r.out).toMatch(/^npm run test:guards +RED/m);
     expect(r.out).not.toMatch(/^npm run test:guards +STALLED/m);
+    expect(r.status, r.out).toBe(1);
+    expect(BH.timeoutOnly({ entry: r.entry, log: r.logText }).only).toBe(false);
+  }, 160_000);
+
+  // STALL-NOT-RED-1: the full gate runs the guard tests through this command.
+  it('node scripts/test-phases.mjs whose guard step stood still twice is a STALLED row and exit 3, never red', () => {
+    const after = 'test-phases: the guard tests (npm run test:guards) stood still: no verdict; the consistency phase and the main suite were not started';
+    const r = run({}, { noProgressMin: 0, evidence: true, phases: says(`${GUARDS_LINE}\n${after}`, 3) });
+    expect(r.out).toMatch(/^node scripts\/test-phases\.mjs +STALLED \d+ s: repo guards stood still twice, .*not completed, not red$/m);
+    expect(r.out).not.toMatch(/^RED:/m);
+    expect(r.status, r.out).toBe(3);
+    const t = BH.timeoutOnly({ entry: r.entry, log: r.logText });
+    expect(t.only, t.reason).toBe(true);
+  }, 160_000);
+
+  it('node scripts/test-phases.mjs whose guard step exits 1 without a stall stays red', () => {
+    const r = run({}, { noProgressMin: 0, evidence: true, phases: says('test:guards: the guard tests RED in 2.0 s', 1) });
+    expect(r.out).toMatch(/^node scripts\/test-phases\.mjs +RED/m);
     expect(r.status, r.out).toBe(1);
     expect(BH.timeoutOnly({ entry: r.entry, log: r.logText }).only).toBe(false);
   }, 160_000);

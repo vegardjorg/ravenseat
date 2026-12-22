@@ -286,7 +286,39 @@ describe('test:guards: a step that stands still (GUARDS-STALL-1)', () => {
     f.silence();
     expect((await f.result).stalled).toMatchObject({ ended: false });
     const taskkill = (status) => endTree(4711, { platform: 'win32', run: () => ({ status }) });
-    expect([taskkill(0), taskkill(128), taskkill(1)]).toEqual([true, false, false]);
+    // 128: the process was not found, so it had already ended (STALL-NOT-RED-1).
+    expect([taskkill(0), taskkill(128), taskkill(1), taskkill(null)]).toEqual([true, true, false, false]);
+  });
+
+  // STALL-NOT-RED-1: node --test names every file the stop itself killed as failed.
+  it('runStep: a file that fails only because the stop killed it is not red: stalled, no verdict (red first)', async () => {
+    const f = fakeStep({
+      onKill: (c) => {
+        c.stdout.emit('data', `${fileLine('red', 'tests/b.test.mjs')}\n${fileLine('done', 'tests/b.test.mjs')}\n`);
+        c.emit('close', 1);
+      },
+    });
+    f.child.stdout.emit('data', `${fileLine('started', 'tests/b.test.mjs')}\n`);
+    f.silence();
+    const r = await f.result;
+    expect(r).toMatchObject({ code: null, redIn: null, stalled: { ended: true } });
+    expect(await go(r, r)).toMatchObject({ code: STALLED_EXIT, starts: 2 });
+  });
+
+  it('runStep: a red test before the stall stays red with its own file, not one the stop killed', async () => {
+    const f = fakeStep({
+      onKill: (c) => {
+        c.stdout.emit('data', `${fileLine('red', 'tests/b.test.mjs')}\n`);
+        c.emit('close', 1);
+      },
+    });
+    f.child.stdout.emit('data', `${fileLine('started', 'tests/b.test.mjs')}\n${fileLine('red', 'tests/a.test.mjs')}\n`);
+    f.silence();
+    const r = await f.result;
+    expect(r.redIn).toBe('tests/a.test.mjs');
+    const said = await go(r, green);
+    expect(said).toMatchObject({ code: 1, starts: 1 });
+    expect(said.lines.at(-1)).toMatch(/RED in .*: a red test in tests\/a\.test\.mjs, then no output/);
   });
 
   it('runStep: output or an exit code that waited unread at the limit (this process stood still itself) counts: no kill', async () => {
@@ -333,6 +365,8 @@ describe('test:guards: a step that stands still (GUARDS-STALL-1)', () => {
     expect(await runPhases({ runPhase: r.runPhase, runGuards: async () => STALLED_EXIT, say: (l) => lines.push(l) })).toBe(STALLED_EXIT);
     expect(r.ran).toEqual([]);
     expect(lines.join('\n')).toMatch(/no verdict/);
+    // gates.mjs guardsStall reads the last `test:guards: ` line, so nothing said after the STALLED line may start so.
+    expect(lines.filter((l) => l.startsWith('test:guards: '))).toEqual([]);
     expect(lines.join('\n')).not.toMatch(/\bRED\b/);
   });
 

@@ -653,13 +653,14 @@ export const STALLED_EXIT = 3;
 
 /**
  * Ends a step's process tree (lib/treeRun.js killTree) and says whether that worked: false when taskkill gave an error, as
- * then a process of it may live on without holding the pipes. `platform` and `run` (spawnSync): for the tests.
+ * then a process of it may live on without holding the pipes. Exit 128 is no such error: the process was not found, so it
+ * had already ended (runStep still waits for the pipes to close). `platform` and `run` (spawnSync): for the tests.
  */
 export function endTree(pid, { platform = process.platform, run = spawnSync } = {}) {
   let ok = true;
   require('../plugin/scripts/orchestrator/lib/treeRun.js').killTree(pid, platform, (...a) => {
     const r = run(...a);
-    ok = r?.status === 0;
+    ok = r?.status === 0 || r?.status === 128;
     return r;
   });
   return ok;
@@ -670,7 +671,7 @@ export function endTree(pid, { platform = process.platform, run = spawnSync } = 
  * tree is ended: the child runs under lib/treeRun.js's guard in a group of its own, as gates.mjs starts a gate command, so
  * the kill reaches all of it and only it, and nothing of it outlives this script. The tree counts as ended when the kill
  * worked (endTree) and its pipes close within the grace time after it; otherwise `stalled.ended` is false.
- * Gives { code, redIn, stalled }: the exit code, the first file with a red test (fileLine), and null or
+ * Gives { code, redIn, stalled }: the exit code, the first file with a red test before the stop (fileLine), and null or
  * { sec, where, ended }. `start`, `kill`, `timers`, `now` and `write`: for the tests.
  */
 export function runStep(step, { silenceMs = SILENCE_MS, start = spawn, kill = endTree, timers = { set: setTimeout, clear: clearTimeout }, now = Date.now, write = (stream, d) => stream.write(d) } = {}) {
@@ -731,8 +732,10 @@ export function runStep(step, { silenceMs = SILENCE_MS, start = spawn, kill = en
           const f = fileLineOf(l);
           if (f?.what === 'started') running.add(f.file);
           else if (f?.what === 'done') running.delete(f.file);
-          else if (f) redIn ??= f.file;
-          else if (l.trim()) last = l.trim().slice(0, 200);
+          else if (f) {
+            // STALL-NOT-RED-1: after the stop, node --test names the files the kill itself ended as failed.
+            if (!stalled) redIn ??= f.file;
+          } else if (l.trim()) last = l.trim().slice(0, 200);
         }
         if (stalled || exited) return;
         quietFrom = now();
