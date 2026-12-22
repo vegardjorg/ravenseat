@@ -28,7 +28,7 @@
 // Exit (AG-SEC-1): every way out goes through exitWith, which waits for stdout and stderr to flush (at most FLUSH_MS)
 // and then ends the process, so a Windows pipe never loses the answer and a handle the policy left open never keeps the
 // hook alive; on the totalMs deadline stdin is destroyed.
-// Not wired: no hooks.json names this file yet (build plan B6). Tested in lib/__tests__/antigravityHooks.test.ts and
+// Wired by `ravenseat setup --client antigravity --apply` with ./policyAntigravity.js as the policy. Tested in lib/__tests__/antigravityHooks.test.ts and
 // antigravitySecurity.test.ts, and as a child process in antigravityBridge.e2e.test.ts.
 // =============================================================
 'use strict';

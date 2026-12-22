@@ -1,0 +1,1 @@
+Added: Antigravity can now follow the same write and push rules as Claude in a queue project: ravenseat setup --client antigravity --apply installs the hooks instead of refusing, and other projects are left alone.

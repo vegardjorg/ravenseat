@@ -7,16 +7,20 @@
 // every role but the orchestrator; manage_task send_input goes through the shell rule; the real lib/writeGuard.js
 // denies gate-evidence forgery through write_file. The bridge's stdin read is bounded in size and time (the waitBounds
 // guard) and never prints the payload or the error text. Ported from the prototype's test/policy.test.cjs and the
-// bridge part of test/connection.test.cjs. Offline: no network, no file written, no process (the bridge as a child
+// bridge part of test/connection.test.cjs. The shipped policy host (policyAntigravity.js, AGW-POLICY-HOST-1) runs with
+// Claude's real guard decisions on a temp project. Offline: no network, no process (the bridge as a child
 // process is antigravityBridge.e2e.test.ts).
 // =============================================================
-import { describe, it, expect } from 'vitest';
+import { afterAll, beforeAll, describe, it, expect } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const hooks = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/hooks.js');
 const { createPolicy } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/policy.js');
+const { createHost, BUDGET_MS } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/policyAntigravity.js');
 const bridge = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/bridge.cjs');
 const writeGuard = require('../../../../plugin/scripts/orchestrator/lib/writeGuard.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
@@ -341,6 +345,145 @@ describe('antigravity policy binding', () => {
       reason: 'Deliver RESULT line first',
     });
     expect(await hooks.evaluate({ ...first, executionNum: 2, continuationActive: true }, { policy: mod.decide, runContext: trackContext })).toEqual({});
+  });
+});
+
+/**
+ * AGW-POLICY-HOST-1: the shipped host with Claude's own guard decisions (hook-write-guard.mjs decideWrite,
+ * hook-push-guard.mjs decideShell) on a queue project in a temp folder. The same guards answer for Claude here.
+ */
+describe('antigravity policy host (policyAntigravity.js)', () => {
+  type Row = Record<string, unknown>;
+  let root = '';
+  let outside = '';
+  let claudeWrite: (input: object, ctx: object) => { decision?: string | null } | null;
+  let guards: () => Promise<object>;
+  const recorded: Row[] = [];
+
+  beforeAll(async () => {
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ag-host-')));
+    root = path.join(tmp, 'project');
+    outside = path.join(tmp, 'other');
+    for (const dir of [path.join(root, '.git'), path.join(root, 'data'), path.join(outside, '.git')]) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(root, 'queue.config.json'), JSON.stringify({ baseBranch: 'main', dataFolder: 'data' }));
+    (globalThis as Row).RAVENSEAT_HOOK_LIBRARY = true;
+    const { decideWrite } = await import('../../../../plugin/scripts/orchestrator/hook-write-guard.mjs');
+    const { decideShell } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
+    claudeWrite = decideWrite;
+    guards = async () => ({ decideWrite, decideShell });
+  });
+  afterAll(() => {
+    fs.rmSync(path.dirname(root), { recursive: true, force: true });
+  });
+
+  const startRow = (id: string, agentType: string, client = 'antigravity') =>
+    `${JSON.stringify({ time: '2026-12-22T10:00:00.000Z', wave: 'queue', track: 'T-1', event: 'start', agent_id: id, agent_type: agentType, client })}\n`;
+  const config = () => ({ root, baseBranch: 'main', branchPrefix: 'queue/', approvals: { ask: true }, guards: {}, controlFiles: {} });
+  const guardContext = () => ({ config, configFile: () => path.join(root, 'queue.config.json'), dataFolder: () => path.join(root, 'data') });
+
+  const hostWith = (reads: Row = {}, extra: Row = {}) =>
+    createHost({
+      reads: { ...guardContext(), queue: () => null, logText: () => startRow('conv-track', 'track') + startRow('conv-codex', 'track', 'codex'), ...reads },
+      guards,
+      shellContext: { k: config(), git: () => null, dataFolder: () => path.join(root, 'data'), configFile: () => path.join(root, 'queue.config.json'), readEnvironment: () => null },
+      env: {}, // the test run's own QUEUE_ROOT would make every folder a queue project
+      enter: () => undefined,
+      elapsed: () => 0,
+      record: (row: Row) => recorded.push(row),
+      ...extra,
+    });
+  const ask = async (host: ReturnType<typeof hostWith>, conversationId: string, name: string, args: object, at = root) => {
+    const raw = { hookEventName: 'PreToolUse', conversationId, cwd: at, workspacePaths: [at], toolCall: { id: 't', name, args } };
+    return hooks.evaluate(raw, { policy: host.decide, runContext: await host.resolveContext(raw) });
+  };
+
+  it('the same write gives the same answer for Claude and Antigravity, guarded and ordinary paths (AC3)', async () => {
+    const guarded = [
+      'data/queue.json',
+      'data/owner-log.json',
+      'data/away.json',
+      'data/issues/poll.json',
+      `docs/${['gate-', 'evidence'].join('')}.json`,
+      'queue.config.json',
+      'CLAUDE.md',
+      '.claude/settings.json',
+      '.git/hooks/pre-commit',
+    ];
+    const ordinary = ['src/a.js', 'docs/notes.md', 'src/queue.json', '.claude/worktrees/w1/CLAUDE.md'];
+    const host = hostWith();
+    for (const rel of [...guarded, ...ordinary]) {
+      const file = path.join(root, ...rel.split('/'));
+      const payload = { agent: { id: 'conv-track', type: 'track' }, tool: { name: 'Write', input: { file_path: file } }, cwd: root };
+      const claude = claudeWrite(payload, guardContext())?.decision ?? null;
+      expect(claude, rel).toBe(guarded.includes(rel) ? 'deny' : null);
+      for (const tool of ['write_file', 'edit_file']) {
+        const answer = await ask(host, 'conv-track', tool, { Path: file });
+        expect(answer.decision ?? null, `${tool} ${rel}`).toBe(claude);
+      }
+    }
+  });
+
+  it('a conversation the queue does not know is the main session: ordinary work passes, a control file asks (AC4)', async () => {
+    const host = hostWith();
+    // A Codex run with the same id is no Antigravity run.
+    for (const id of ['conv-user', 'conv-codex']) {
+      for (const rel of ['src/a.js', 'data/queue.json']) expect(await ask(host, id, 'write_file', { Path: path.join(root, rel) })).toEqual({});
+      expect(await ask(host, id, 'run_command', { CommandLine: 'git status' })).toEqual({});
+      expect(await ask(host, id, 'invoke_subagent', { Role: 'x' })).toEqual({});
+      // vitest.config.mjs turns the dialogs on (CQ_TEST_DIALOG); the shipped default is a deny (antigravityBridge.e2e).
+      expect((await ask(host, id, 'write_file', { Path: path.join(root, 'CLAUDE.md') })).decision).toBe('force_ask');
+    }
+  });
+
+  it('outside a queue project every call passes, also a guarded name, and neither queue nor log is read (AC4)', async () => {
+    const unread = () => {
+      throw new Error('not to be read');
+    };
+    const host = hostWith({ queue: unread, logText: unread });
+    expect(await ask(host, 'conv-user', 'write_file', { Path: path.join(outside, '.agents', 'hooks.json') }, outside)).toEqual({});
+    expect(await ask(host, 'conv-user', 'run_command', { CommandLine: 'git push origin main' }, outside)).toEqual({});
+  });
+
+  it('an unreadable queue or log is a refusal, never "not a queue run"; the other events still pass', async () => {
+    for (const reads of [{ logText: () => { throw new Error('locked'); } }, { queue: () => { throw new Error('broken'); } }]) {
+      const host = hostWith(reads);
+      await expect(ask(host, 'conv-user', 'write_file', { Path: path.join(root, 'src', 'a.js') })).rejects.toThrow(/locked|broken/);
+      const raw = { hookEventName: 'PreInvocation', conversationId: 'conv-user', cwd: root };
+      expect(await hooks.evaluate(raw, { policy: host.decide, runContext: await host.resolveContext(raw) })).toEqual({});
+    }
+  });
+
+  it('a launched run is a queue agent before its id is printed: by its own worktree, until the attempt ends', async () => {
+    const git = path.join(root, '.git', 'worktrees', 'queue-T-9');
+    const top = path.join(root, '.claude', 'worktrees', 'queue-T-9');
+    for (const dir of [git, top]) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(git, 'commondir'), '../..\n');
+    fs.writeFileSync(path.join(top, '.git'), `gitdir: ${git}\n`);
+    const task = (attempt: Row) => ({ tasks: [{ id: 'T-9', attempts: [{ id: 'a1', client: 'antigravity', state: 'running', launched: { at: 'x', role: 'track' }, ...attempt }] }] });
+    const write = (queue: Row) => ask(hostWith({ queue: () => queue }), 'conv-new', 'write_file', { Path: path.join(root, 'data', 'queue.json') }, top);
+    expect((await write(task({}))).decision).toBe('deny');
+    expect(await write(task({ state: 'ended' }))).toEqual({});
+    expect(await write(task({ client: 'codex' }))).toEqual({});
+  });
+
+  it('an agent type the hooks do not know is a helper, and a row can never name the orchestrator', async () => {
+    const host = hostWith({ logText: () => startRow('conv-a', 'orchestrator') + startRow('conv-b', 'own-helper') + startRow('conv-c', 'ravenseat:reviewer') });
+    const role = async (conversationId: string) => (await host.resolveContext({ hookEventName: 'PreToolUse', conversationId, cwd: root })).role;
+    expect([await role('conv-a'), await role('conv-b'), await role('conv-c')]).toEqual(['helper', 'helper', 'reviewer']);
+  });
+
+  it('a shell line meets the push guard, a refusal is logged without the line, and a check out of time is a deny', async () => {
+    const line = ['git', 'push', '--force', 'origin', 'main'].join(' ');
+    recorded.length = 0;
+    expect((await ask(hostWith(), 'conv-track', 'run_command', { CommandLine: line })).decision).toBe('deny');
+    expect((await ask(hostWith(), 'conv-track', 'manage_task', { Action: 'send_input', Input: line })).decision).toBe('deny');
+    expect(recorded).toHaveLength(2);
+    expect(recorded[0]).toMatchObject({ guard: 'push', decision: 'deny', input: { agent: { id: 'conv-track', type: 'track' } } });
+    expect(await ask(hostWith(), 'conv-track', 'run_command', { CommandLine: 'git status' })).toEqual({});
+    const late = hostWith({}, { elapsed: () => BUDGET_MS });
+    expect((await ask(late, 'conv-track', 'run_command', { CommandLine: 'git status' })).reason).toContain('ran out of time');
+    // The budget has to end before the bridge's own, or Antigravity kills the hook and lets the call through.
+    expect(BUDGET_MS).toBeLessThan(bridge.TOTAL_TIMEOUT_MS);
   });
 });
 

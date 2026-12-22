@@ -21,6 +21,9 @@ const yaml = require('js-yaml') as { load: (text: string) => unknown };
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 const REAL_PLUGIN = path.resolve(__dirname, '..', '..', '..', '..', 'plugin');
+const AG_FOLDER = ['scripts', 'orchestrator', 'lib', 'clients', 'antigravity'];
+const REAL_HOST = path.join(REAL_PLUGIN, ...AG_FOLDER, 'policyAntigravity.js');
+const hostIn = (root: string) => path.join(root, 'rs', ...AG_FOLDER, 'policyAntigravity.js');
 const NOW = Date.parse('2026-12-18T12:00:00.000Z');
 const ID = '2026-12-18T12-00-00-000Z';
 
@@ -81,7 +84,7 @@ const cliIn = (root: string, args: string[], extra: Record<string, unknown> = {}
     out: (l: string) => lines.push(l),
     err: (l: string) => lines.push(`ERR ${l}`),
     now: NOW,
-    // A stand-in for a policy host the bridge can load (none exists yet: see the --apply refusal test).
+    // The fixture plugin has no policy host; the --apply tests below pass undefined for the real check.
     policyReady: () => true,
     ...extra,
   });
@@ -289,16 +292,36 @@ describe('antigravity package: dry run and --apply (acceptance 2, 4a)', () => {
     expect(fs.existsSync(path.join(tmp, 'project'))).toBe(false);
   });
 
-  it('--apply refuses while no policy host exists, with one line why; the build and the dry run still work', () => {
+  it('the shipped policy host is one the bridge can load; policy.js alone is not (AGW-POLICY-HOST-1)', () => {
+    expect(PB.policyHostReady(REAL_HOST)).toBe(true);
+    expect(PB.policyHostReady(path.join(path.dirname(REAL_HOST), 'policy.js'))).toBe(false);
+  });
+
+  it('--apply with the shipped host installs into a temp folder, and hooks.json names that host (AGW-POLICY-HOST-1)', () => {
     fixturePlugin(tmp);
-    // The real check: the plugin's policy.js exports createPolicy only, and the fixture has no policy file at all.
-    expect(PB.policyHostReady(path.join(REAL_PLUGIN, 'scripts', 'orchestrator', 'lib', 'clients', 'antigravity', 'policy.js'))).toBe(false);
-    const r = cliIn(tmp, ['--client', 'antigravity', '--apply'], { policyReady: PB.policyHostReady });
-    expect(r.code).toBe(1);
-    expect(r.lines.filter((l) => l.startsWith('ERR '))).toEqual([expect.stringContaining('no policy host yet')]);
-    expect(fs.existsSync(workspaceTarget(tmp))).toBe(false);
+    // The plugin under test may sit in a worktree, which the plan refuses, so the temp plugin's host hands on the real one.
+    write(hostIn(tmp), `module.exports = require(${JSON.stringify(REAL_HOST)});\n`);
+    const r = cliIn(tmp, ['--client', 'antigravity', '--apply'], { policyReady: undefined });
+    expect(r.lines.filter((l) => l.startsWith('ERR '))).toEqual([]);
+    expect(r.code).toBe(0);
+    expect(fs.readFileSync(path.join(workspaceTarget(tmp), 'hooks.json'), 'utf8')).toContain('policyAntigravity.js');
+  });
+
+  it('--apply refuses when the policy host is missing or fails to load, with one line why; the build and the dry run still work', () => {
+    fixturePlugin(tmp);
+    const refused = () => {
+      const r = cliIn(tmp, ['--client', 'antigravity', '--apply'], { policyReady: undefined });
+      expect(r.code).toBe(1);
+      const errors = r.lines.filter((l) => l.startsWith('ERR '));
+      expect(errors).toEqual([expect.stringContaining('cannot load the policy host')]);
+      expect(errors[0]).toContain('policyAntigravity.js');
+      expect(fs.existsSync(workspaceTarget(tmp))).toBe(false);
+    };
+    refused();
+    write(hostIn(tmp), "throw new Error('fake-load-failure');\n");
+    refused();
     expect(fs.existsSync(path.join(buildDirIn(tmp), 'PORT-NOTES.md'))).toBe(true);
-    expect(cliIn(tmp, ['--client', 'antigravity'], { policyReady: PB.policyHostReady }).code).toBe(0);
+    expect(cliIn(tmp, ['--client', 'antigravity'], { policyReady: undefined }).code).toBe(0);
   });
 
   it('usage errors: an unknown flag or another client is exit 2', () => {

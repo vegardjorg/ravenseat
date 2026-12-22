@@ -68,15 +68,21 @@ registers a hook or writes a file.
   Antigravity call `invoke_subagent` with the role (`TypeName`, `Role`) and the model, `Workspace` inherit and write
   tools off, in the task's worktree; the prompt is "read the mission file and follow it, read-only", with the RESULT
   line first and the attempt id when `pick` reserved one; save the final reply as the report file the line names.
-- Read-only for now, for every task: no Ravenseat hook guards an Antigravity run yet, and whether hooks fire inside
-  its subagents is open (build plan B6). So the printed line never gives write tools or a `share`/`branch` workspace,
+- Hooks: `ravenseat setup --client antigravity` shows the plugin it would install in `.agents/plugins/ravenseat`
+  (`--scope global`: in `~/.gemini/config/plugins`), and `--apply` installs it with a backup and an `--undo`. Its hooks
+  then ask Claude's own write and push guards (`policyAntigravity.js`). A conversation the queue started gets a queue
+  agent's answers, any other one in the project gets the main session's, and outside a queue project every call passes.
+  A queue role you start by hand has an id the queue does not know, so it counts as the main session. The owner's
+  "push" in the Antigravity chat is not read: push from your own terminal. Setup refuses when the policy host does not load.
+- Read-only for now, for every task: the hooks have not been tried in a real Antigravity run, and whether they fire
+  inside its subagents is open. So the printed line never gives write tools or a `share`/`branch` workspace,
   whatever the role, and `add` and `edit` warn when an Antigravity task has class K, D or D+, as for Codex. Class U fits.
 - With write tools off the subagent has no search, list or shell tool: it reads the files the mission names by path
   (`read_file`), and the printed line says so. Seen with agy 1.6.0 on 2026-12-19 (`READ_ONLY_SUBAGENT_TOOLS` in
   `lib/clients/antigravity/facts.js`).
 - Private files: `privatePaths` with `"read": false` does not hold in an Antigravity run yet. `read_file` also reads
-  outside the active workspace (the main tree, `.git`), so the workspace keeps nothing closed; only a hook that checks
-  every `read_file` (`assessRead` in `policy.js`) can, and no hook is registered. Keep such files out of reach until then.
+  outside the active workspace (the main tree, `.git`), so the workspace keeps nothing closed, and the installed hooks do
+  not check `read_file` (`assessRead` in `policy.js` is not used yet). Keep such files out of reach until then.
 - A fix round: `resume` prints a new hand run with the round's mission (the line above). Only when `resume` can name
   the agent that delivered does it print a `send_message` line to continue that agent instead (`continueLine`). That
   agent still has write tools off, so it can correct its report (class U) but not fix code; ignore "commit" in the brief
