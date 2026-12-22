@@ -290,7 +290,8 @@ describe('models.<agent>: the registry row behind Try it', () => {
   });
 
   it('a name that is no agent gives no row; models itself is still edited in the file', () => {
-    for (const k of ['byClass', 'effortByClass', 'byClass.K', 'orchestrator', 'unknown', '', '__proto__', 'constructor', 'a b', 'x'.repeat(61)])
+    // A task class's keys (byClass.K) have their own row: modelClassSettings.test.ts.
+    for (const k of ['byClass', 'effortByClass', 'orchestrator', 'unknown', '', '__proto__', 'constructor', 'a b', 'x'.repeat(61)])
       expect(R.rowFor(`models.${k}`), k).toBeNull();
     expect(R.rowFor(undefined)).toBeNull();
     expect(R.rowFor('models').edit).toBe('file');

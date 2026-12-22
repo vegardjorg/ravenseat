@@ -55,7 +55,29 @@ writes only under its folder (and one line in `.git/info/exclude` with `--yes`).
 |---|---|---|---|
 | `limits.maxConcurrent`, `limits.dailyBudget`, `limits.nightRun`, `limits.nightWindow` | `5`, off, on, `23-06` | How many agents run at once; the daily quota (no new tasks once today's usage reaches it); the night pause and its hours (`ravenseat limit <name> <value>`) | queue.json |
 | `usageLimit.pause` | `true` | At the subscription's usage limit no new tracks or fix rounds start until the reset time (`ravenseat limit usageLimit clear` lifts it early) | Advanced |
-| `models` | `{}` (each agent file's model, opus) | Model per agent, e.g. `{ "reviewer-docs": "sonnet" }`: printed as `model=<m>` on the start lines and passed to the Agent tool (opus, sonnet, haiku, fable; an unknown value is ignored) | Advanced |
+| `models` | `{}` (each agent file's model, opus) | Model per agent, e.g. `{ "reviewer-docs": "sonnet" }`: printed as `model=<m>` on the start lines and passed to the Agent tool (opus, sonnet, haiku, fable; an unknown value is ignored). `byClass` and `effortByClass` in it set model and effort per task class, see below | Advanced |
+
+**Model and effort per task class.** `ravenseat settings set models.byClass.<class> <model>` and
+`models.effortByClass.<class> <effort>` (`low`, `medium`, `high` or `max`) set what the next track of a class (`U`, `K`,
+`D` or `D+`) starts with; `none` removes the value. The first one that is set wins:
+
+1. the task's own `model` or `effort`;
+2. the class: `models.byClass.<class>` for the model, `models.effortByClass.<class>` for the effort;
+3. the client's default: for Claude Code `models.track` or `models.track-d`, then the agent file's model. The default
+   effort is `high` for `D` and `D+` and `medium` for `K` and `U`.
+
+Example: after these two commands a `K` task starts on sonnet with low effort, a `K` task with `"model": "opus"` starts
+on opus with low effort, and a `D` task still starts on the client's default.
+
+```text
+ravenseat settings set models.byClass.K sonnet
+ravenseat settings set models.effortByClass.K low
+```
+
+In the file a class can also hold both, `"byClass": { "D": { "model": "opus", "effort": "high" } }`; setting only the
+model keeps that effort, and `effortByClass` wins over it. A model name Claude Code does not take is saved for the other
+clients with a warning: in Claude Code the class then runs on the default model. `ravenseat doctor` names such a name,
+and a class, model or effort in the file that is ignored.
 
 ### Machine load
 

@@ -38,6 +38,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A new task owns the test file of its source files from the start, and a track gets test files that import its own files without asking; migrations, auth and RLS files with their tests, and guard tests are never granted automatically, and no test is while a registered guard command does not name its test files by exact path.
 - Print report on the Statistics tab opens the browser's print dialog with every section for the chosen window, ready for paper or PDF.
 - `ravenseat finding lows` lists every deferred Low finding with no recorded outcome, by file and scored, and `ravenseat finding outcome` records what became of one, with evidence.
+- Choose the model and effort per task class with `ravenseat settings set models.byClass.<class>` and `models.effortByClass.<class>`; `none` goes back to the default, and a model name Claude Code does not take gives a warning.
 
 ### Changed
 - Board Settings shows each setting with its name, control and one short line, the rest of the help behind its "?" button, and the rows appear at once while the tidy count fills in after.
