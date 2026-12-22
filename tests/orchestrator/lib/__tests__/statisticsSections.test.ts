@@ -106,11 +106,19 @@ describe('ST-B: the top tiles\' backend figures over the page window', () => {
 
   it('costAllIn: the subagents plus the orchestrator per merged task, the direct median and the window before', () => {
     const c = top(queue, { eventRows: sessions, windowDays: 7 }).costAllIn;
-    // 7 days: A and B merged (3 + 1) plus the orchestrator's 3 = 7 over 2 tasks; P (5) is the window before.
-    expect(c).toMatchObject({ merged: 2, total_usd: 7, usd: 3.5, orchestrator_usd: 3, direct_median: 2, previous: 5 });
+    // 7 days: A and B merged (3 + 1) plus the orchestrator's 3 = 7 over 2 tasks; P alone in the window before is no trend.
+    expect(c).toMatchObject({ merged: 2, total_usd: 7, usd: 3.5, orchestrator_usd: 3, direct_median: 2, previous: null });
     // 14 days: P is in the window; nothing merged in the 14 days before it.
     const w = top(queue, { eventRows: sessions }).costAllIn;
     expect(w).toMatchObject({ merged: 3, total_usd: 12, usd: 4, direct_median: 3, previous: null });
+  });
+
+  it('STATS-BOARD-NOISE-1: costAllIn.previous only with 5 merged tasks in both windows', () => {
+    const merged = (n: number, day: number, usd: number) => Array.from({ length: n }, (_, i) => task(`T${day}-${i}`, { done: iso(day * D), cost: { usd } }));
+    const previous = (now_: number, before: number) => top({ tasks: [...merged(now_, 1, 2), ...merged(before, 10, 4)] }, { windowDays: 7 }).costAllIn.previous;
+    expect(previous(5, 5)).toBe(4);
+    expect(previous(5, 4)).toBeNull();
+    expect(previous(4, 5)).toBeNull();
   });
 
   it('costAllIn: the share stays under the warning when the subagents cost most', () => {

@@ -224,6 +224,29 @@ describe('reviewer hit rate', () => {
     expect(rv.rows.map((r: { type: string; fixes: number }) => [r.type, r.fixes])).toEqual([['reviewer-tests', 1], ['reviewer-gap', 1]]);
   });
 
+  it('reviewersOfRound: deferred and placed items name nobody, an H item does, a round without a valid time takes them all', () => {
+    const item = (more: object = {}) => ({ severity: 'M', reviewer: 'reviewer', added: at(1000), closed: at(5000), disposition: { kind: 'fixed' }, ...more });
+    const by = (x: object, round: object = {}) => ES.reviewersOfRound({ review_items: [x] }, { reason: 'fix', cause: 'review-M', time: at(2000), ...round });
+    expect(by(item())).toEqual(['reviewer']);
+    expect(by(item({ mark: 'defer' }))).toEqual([]);
+    expect(by(item({ disposition: { kind: 'task' } }))).toEqual([]);
+    expect(by(item({ disposition: { kind: 'batch' } }))).toEqual([]);
+    expect(by(item({ severity: 'H' }), { cause: 'review-H' })).toEqual(['reviewer']);
+    // Still open at the round: no closing time and no disposition.
+    expect(by(item({ closed: null, disposition: null }))).toEqual(['reviewer']);
+    // Without a valid round time, an item found later or closed earlier cannot be told apart, so it counts.
+    for (const time of [undefined, 'not a time'])
+      for (const x of [item({ added: at(3000) }), item({ closed: at(1500) })]) expect(by(x, { time })).toEqual(['reviewer']);
+  });
+
+  it('session readings at the same time are read in rising order: 100 then 20 gives 100', () => {
+    const row = (usd: number) => ({ event: 'session', session_id: 'S', time: at(1000), usd, own_usd: usd });
+    for (const rows of [[row(100), row(20)], [row(20), row(100)]]) {
+      expect(ES.sessionCosts(rows, window)[0].usd).toBe(100);
+      expect(ES.ownCosts(rows, window).get('S')).toBe(100);
+    }
+  });
+
   it('STATS-MEASURE-1: a window with no attributable fix round gives no "0 fixes" hint, nor do a few stray ones', () => {
     const tasks = (named: number) =>
       Array.from({ length: 12 }, (_, i) => ({

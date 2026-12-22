@@ -257,6 +257,10 @@ export function statisticsQueues(queue, { folder, now = Date.now(), windowDays =
 export const CACHE_1H_MIN_PCT = 10;
 /** ST-INSIGHT-ROLES: the Needs attention item needs at least this many tokens written at 1 h in the window. */
 export const CACHE_1H_ATTENTION_TOKENS = 1_000_000;
+/** STATS-BOARD-NOISE-1: and at least this share (%) of the subagents' cache writes at 1 h. */
+export const CACHE_1H_MIN_WRITE_PCT = 1;
+/** STATS-BOARD-NOISE-1: this many usage events in a row on the other cache TTL are a change of it (lastCacheTtlChange). */
+export const CACHE_TTL_CHANGE_RUN = 5;
 
 /** A task's fix rounds as lib/costMeasures.js splitBy counts them (the resumed fix rounds, else cost.phases.fix_rounds). */
 function fixRoundsOf(o) {
@@ -290,9 +294,12 @@ export function valueRows(split) {
  * FIX-STATS-INSIGHTS-2 (H1): only subagent roles that wrote at 1 h count. The orchestrator row (the main session, never
  * governed by subagentPromptCacheTtl) and a role that wrote nothing at 1 h (it ran with the 5 min cache) would dilute
  * the share toward 0 and give a false '5m' verdict.
+ * STATS-BOARD-NOISE-1: no `attention` either when the 1 h writes are under CACHE_1H_MIN_WRITE_PCT of the subagents' cache
+ * writes (5 min and 1 h): they already run on the 5 min cache.
  */
 export function cache1hLine(roles) {
   let written = 0;
+  let written5m = 0;
   let read = 0;
   let after = 0;
   let recorded = false;
@@ -300,6 +307,7 @@ export function cache1hLine(roles) {
     if (r?.name === 'orchestrator') continue;
     const t = r?.tokens ?? {};
     const w = Number(t.cache_written_1h) || 0;
+    written5m += Number(t.cache_written_5m) || 0;
     if (w <= 0) continue;
     written += w;
     if (t.cache_read_after_5m != null) {
@@ -310,7 +318,36 @@ export function cache1hLine(roles) {
   }
   const pct = recorded && read > 0 ? Math.round((after / read) * 1000) / 10 : null;
   const verdict = written > 0 && pct != null ? (pct < CACHE_1H_MIN_PCT ? '5m' : '1h') : null;
-  return { written, read_after_5m_pct: pct, verdict, attention: verdict === '5m' && written >= CACHE_1H_ATTENTION_TOKENS };
+  const inUse = written >= CACHE_1H_ATTENTION_TOKENS && written * 100 >= (written + written5m) * CACHE_1H_MIN_WRITE_PCT;
+  return { written, read_after_5m_pct: pct, verdict, attention: verdict === '5m' && inUse };
+}
+
+/**
+ * STATS-BOARD-NOISE-1: when the subagents' cache TTL last changed in [from, to), or null without a change. The time log
+ * has no row for the setting itself, so it is read from what the agents wrote: each usage event with cache writes counts
+ * as the TTL it wrote most of, and a change is CACHE_TTL_CHANGE_RUN events in a row on the other TTL (a few agents still
+ * finishing on the old one are no change). The time is the first event of that row.
+ * @returns {number|null} ms
+ */
+export function lastCacheTtlChange(events, { from = -Infinity, to = Infinity } = {}) {
+  const writes = [];
+  for (const h of events ?? []) {
+    const t = Date.parse(h?.time ?? '');
+    const five = Number(h?.tokens?.cache_written_5m) || 0;
+    const hour = Number(h?.tokens?.cache_written_1h) || 0;
+    if (t >= from && t < to && five + hour > 0) writes.push({ t, ttl: hour > five ? '1h' : '5m' });
+  }
+  writes.sort((a, b) => a.t - b.t);
+  let ttl = null; // the TTL in use; null until the first full row
+  let row = { ttl: null, t: 0, n: 0 };
+  let changed = null;
+  for (const w of writes) {
+    row = w.ttl === row.ttl ? { ...row, n: row.n + 1 } : { ttl: w.ttl, t: w.t, n: 1 };
+    if (row.n < CACHE_TTL_CHANGE_RUN || row.ttl === ttl) continue;
+    if (ttl) changed = row.t;
+    ttl = row.ttl;
+  }
+  return changed;
 }
 
 /**
@@ -396,7 +433,10 @@ export function rolesAndModels({ events, rows, queue, orchestrator = null, from,
         tokens: p.tokens,
       };
     });
-    roles = { state: rowsOut.length ? 'ok' : 'empty', rows: rowsOut.map(({ tokens, ...r }) => r), cache1h: cache1hLine(rowsOut) };
+    // STATS-BOARD-NOISE-1: the 1 h cache is judged on the time since its TTL last changed; without a change, the window.
+    const changed = lastCacheTtlChange(events, { from, to });
+    const since = changed == null ? rowsOut : CM.agentTypeCost(events, { from: changed, to, types }).map((p) => ({ name: p.type, tokens: p.tokens }));
+    roles = { state: rowsOut.length ? 'ok' : 'empty', rows: rowsOut.map(({ tokens, ...r }) => r), cache1h: cache1hLine(since) };
   } catch (e) {
     roles = { state: 'error', error: String(e?.message ?? e) };
   }
@@ -476,15 +516,22 @@ const CI_RED = new Set(['check', 'red']);
 
 /**
  * The CI pass rate after a push over [from, to): green / (green + red) over the ciWatch rows (slim form: the verdict
- * only). No run, a time-out and an infrastructure failure are counted apart and left out of the rate.
+ * and commit only), one per commit: a push watched twice counts once, with its last result; a row without a commit counts
+ * on its own. No run, a time-out and an infrastructure failure are counted apart and left out of the rate.
  */
 export function ciPassRate(events, { from, to = Infinity } = {}) {
   try {
     const c = { green: 0, red: 0, none: 0, timeout: 0, infra: 0, other: 0 };
+    // Per commit the last row in the window (a tie: the later one in the log).
+    const last = new Map();
     for (const r of events ?? []) {
       if (r?.event !== 'ciWatch') continue;
       const t = Date.parse(r.time ?? '');
       if (!(t >= from && t < to)) continue;
+      const key = r.sha || Symbol('no sha');
+      if (!(last.get(key)?.t > t)) last.set(key, { t, r });
+    }
+    for (const { r } of last.values()) {
       if (r.verdict === 'green') c.green++;
       else if (CI_RED.has(r.verdict)) c.red++;
       else if (r.verdict === 'none' || r.verdict === 'timeout' || r.verdict === 'infra') c[r.verdict]++;
@@ -505,22 +552,29 @@ export const GATE_BUSY = 2;
 /**
  * Per check command its load (lib/gateHealth.js loadFactor over the window's gate rows): `loadNow` the latest green time
  * against the best, `loadCalm` the calm-machine median against the best, and the reading: 'slower' (loadCalm >=
- * GATE_SLOWER), 'busy' (loadNow >= GATE_BUSY with a low calm one) or 'ok'. Only commands with enough green timed runs.
+ * GATE_SLOWER), 'busy' (loadNow >= GATE_BUSY with a low calm one), 'not measured' (loadNow >= GATE_BUSY with too few calm
+ * runs to say why; the board prints the word as it is) or 'ok'. Only commands with enough green timed runs.
+ * `calmFreePct`: the load guard's all-slots free memory in use (as `ravenseat gates --health`); its default when not above 0.
  */
-export function gateLoad(gateRows, { from = -Infinity } = {}) {
+export function gateLoad(gateRows, { from = -Infinity, calmFreePct = null } = {}) {
   try {
     const GH = require('../../lib/gateHealth.js');
     // cicd-RV108: gateHealth's own thresholds once it exports them (WIRE), so the two cannot drift; these as the fallback.
     const slower = Number.isFinite(GH.SLOWER) ? GH.SLOWER : GATE_SLOWER;
     const busy = Number.isFinite(GH.LOAD_NOW) ? GH.LOAD_NOW : GATE_BUSY;
     const inWin = (gateRows ?? []).filter((r) => Date.parse(r?.time ?? '') >= from);
-    const rows = GH.gateHealth(inWin)
+    const reading = (c) => {
+      if (c.loadCalm != null && c.loadCalm >= slower) return 'slower';
+      if (c.loadNow < busy) return 'ok';
+      return c.loadCalm == null ? 'not measured' : 'busy';
+    };
+    const rows = GH.gateHealth(inWin, { calmFreePct: calmFreePct > 0 ? calmFreePct : GH.CALM_FREE_PCT })
       .commands.filter((c) => c.loadNow != null)
       .map((c) => ({
         command: c.command,
         loadNow: c.loadNow,
         loadCalm: c.loadCalm,
-        reading: c.loadCalm != null && c.loadCalm >= slower ? 'slower' : c.loadNow >= busy ? 'busy' : 'ok',
+        reading: reading(c),
       }));
     return { state: rows.length ? 'ok' : 'empty', rows };
   } catch (e) {
@@ -876,7 +930,7 @@ export function statisticsData(ctx) {
       // with no task by reason.
       out.machine.turnCheck = turnSpikes(log.rows, { now: Date.now() });
       out.quality.ci = ciPassRate(log.events ?? [], { from, to: Date.now() + 1 });
-      if (out.quality.gates) out.quality.gates.load = gateLoad(log.gates ?? [], { from });
+      if (out.quality.gates) out.quality.gates.load = gateLoad(log.gates ?? [], { from, calmFreePct: Number(fresh.loadGuard?.allSlotsFreeMemoryPct) });
       out.cost.context.compactionSplit = compactionCounts(log.compacts ?? [], { from });
       const ids = new Set([...(queue?.tasks ?? []), ...(costQueue?.tasks ?? [])].map((o) => o?.id));
       out.cost.unlinked = unlinkedReasons(usage(), { from, to: Date.now() + 1, exists: (id) => ids.has(id) });
