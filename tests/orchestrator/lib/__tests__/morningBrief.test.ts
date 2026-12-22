@@ -202,7 +202,7 @@ describe('never a push suggestion, never over 14 lines', () => {
   });
 });
 
-// autonomi-RV14: the flag reader of `ravenseat since`; the printed brief is in tests/orchestrator/__tests__/batchS31Flow.test.ts.
+// autonomi-RV14: the flag reader of `ravenseat since`; the printed brief is in tests/orchestrator/__tests__/afterCompactSessions-e2e.test.ts.
 describe('since --brief: the arguments', () => {
   it('--brief alone and with --json and --window; a wrong flag is an error, not a brief', async () => {
     const { parseSinceArgs } = await import('../../../../plugin/scripts/orchestrator/cli/since.mjs');
