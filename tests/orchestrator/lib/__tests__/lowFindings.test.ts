@@ -67,6 +67,20 @@ describe('which rows are listed', () => {
   });
 });
 
+describe('the rules the CLI and the review share', () => {
+  it('isDeferredLow takes only an L put in a rest task, and never throws on a broken row', () => {
+    expect(LF.isDeferredLow(low(1))).toBe(true);
+    for (const r of [low(1, { severity: 'M' }), low(1, { disposition: null }), low(1, { disposition: { kind: 'task', ref: 'x' } }), {}, null, undefined]) {
+      expect(LF.isDeferredLow(r)).toBe(false);
+    }
+  });
+
+  it('weightOf reads CLASS_WEIGHTS, and gives 1 for a class that is not in it', () => {
+    for (const [cls, w] of Object.entries(LF.CLASS_WEIGHTS)) expect([cls, LF.weightOf(cls)]).toEqual([cls, w]);
+    for (const cls of ['other', undefined, 'toString']) expect(LF.weightOf(cls)).toBe(1);
+  });
+});
+
 describe('the state of the rest task or pack', () => {
   const state = (ref: string) => {
     const x = rowsOf(list([low(1, deferredTo(ref))]))[0];

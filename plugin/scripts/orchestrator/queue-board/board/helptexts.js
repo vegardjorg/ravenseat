@@ -246,4 +246,11 @@ const HELP_TEXTS = Object.freeze({
       text: 'An effort can start another agent, and that agent can have another model: a choice lists both before you save it. What a choice saves is not measured beforehand. After a try, compare the fix rate in Statistics, Roles and models: many more fix rounds can cost more than a lighter model saves.',
     },
   },
+  // ---- BOARD-CLOUD-INTRO-1: the "?" of the intro line in the Cloud tab ----
+  'cloud.page': {
+    tip: 'A copied command, run in the project folder, starts a cloud session: it sees only what is pushed to the base branch and gives each task its own branch.',
+    more: {
+      text: "ravenseat cloud collect fetches a finished branch and runs the checks here, then you review and merge it like any track. It counts against your plan's usage limits; the cost in dollars is not measured.",
+    },
+  },
 });

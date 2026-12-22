@@ -165,4 +165,4 @@ function lines(r, cli) {
   return out;
 }
 
-module.exports = { CLASS_WEIGHTS, isDeferredLow, lowFindings, lines };
+module.exports = { CLASS_WEIGHTS, weightOf, numberOf, isDeferredLow, lowFindings, lines };

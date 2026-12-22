@@ -34,11 +34,10 @@ async function copyText(text, ok) {
 }
 
 /**
- * The help line in the Cloud view (UXD-5: one line, was four sentences). The base branch comes from queue.config.json
- * (baseBranch); "Completed in cloud" and `ravenseat cloud setup` explain themselves where they are.
+ * The one line above the list (BOARD-CLOUD-INTRO-1): what the tab is for. Where a session runs, how its work comes back
+ * and what it costs is behind the line's "?" (helptexts.js 'cloud.page').
  */
-const cloudHelp = () =>
-  `Run a copied command in the project folder: the cloud session sees only what is pushed to ${t.data?.baseBranch ?? 'main'} and counts against your plan's usage limits.`;
+const CLOUD_INTRO = 'Tasks here would otherwise run in the local queue. Run them in the cloud to work on more in parallel.';
 
 /**
  * A task id in the Cloud view (UXD-5): a link to the task (board/checks.js checksTaskLink, which opens the panel for a
@@ -138,7 +137,7 @@ function drawCloudQueue() {
     el(
       'div',
       { class: 'cloud-view' },
-      // UXD-5: a heading, a Refresh (a fresh read of the bundles now, not at the next 15 s poll) and the one help line.
+      // UXD-5: a heading, a Refresh (a fresh read of the bundles now, not at the next 15 s poll) and the one intro line.
       el(
         'div',
         { class: 'checks-head cloud-head' },
@@ -153,7 +152,7 @@ function drawCloudQueue() {
             draw();
           },
         }),
-        el('p', { class: 'cloud-help checks-note', text: cloudHelp() }),
+        el('p', { class: 'cloud-help checks-note' }, CLOUD_INTRO, ' ', toggletip('cloud.page', { label: 'Cloud' })),
       ),
       chunk(`In cloud now (${inCloud.length}${sessions})`, inProgress),
       chunk(`Ready bundles (${d?.bundles.length ?? 0})`, bundles),

@@ -309,6 +309,15 @@ describe('ravenseat finding lows and finding outcome (against a temporary queue)
     }
     expect(fs.readFileSync(log, 'utf8')).toBe(before);
 
+    // LOWS-REVIEW-1: the two writing forms of `finding lows` refuse in a track worktree too, before they read or write.
+    const scratch = path.join(folder, 'scratch');
+    for (const args of [['--brief', '--scratchpad', scratch], ['--record', path.join(folder, 'answer.txt')]]) {
+      const r = await runIn(repo, 'lows', ...args);
+      expect(r.code, r.out).not.toBe(0);
+      expect(r.out).toMatch(/finding lows cannot run from inside a track worktree \(branch queue\/A-1\)/);
+    }
+    expect([scratch, `${log}.lows.idx`].filter((f) => fs.existsSync(f))).toEqual([]);
+
     // OUTSIDE-FIX-1: spaces around the evidence are not part of it.
     const ok = await runIn(folder, 'outcome', 'F-1', 'fixed', '--evidence', ` ${onBase} `);
     expect(ok.code, ok.out).toBe(0);

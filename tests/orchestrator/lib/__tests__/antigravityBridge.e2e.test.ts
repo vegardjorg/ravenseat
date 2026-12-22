@@ -7,9 +7,11 @@
 // and a deny with exit 0 (AG-SEC-1, audit P0; AGW-FIX-1: Antigravity lets a non-zero exit through, so exit 2 blocked
 // nothing). The process path for a loaded policy (crash handlers, the deadline,
 // exitWith) runs through tests/fixtures/clients/antigravity/bridgeHost.cjs, which hands a fixture to serve().
-// runNode: time limit, clean env. Offline: no network, no file written.
+// runNode: time limit, clean env. Offline: no network; the hosts of the last block are written to a temp folder.
 // =============================================================
-import { describe, it, expect } from 'vitest';
+import { afterAll, beforeAll, describe, it, expect } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { runNode } from '../../__tests__/helpers/runNode';
 
@@ -66,5 +68,68 @@ describe('antigravity bridge serve(): the process path for a loaded policy', () 
     // Exactly one line: a second answer would make the output invalid JSON, which Antigravity lets through.
     expect(JSON.parse(r.stdout).decision).toBe('deny');
     expect(r.out).not.toContain('fake-timer-boom-777');
+  });
+});
+
+describe('antigravity bridge: a policy that does not load, and an unhandled rejection (review rest of AGW-FIX-1)', () => {
+  let tmp = '';
+  beforeAll(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-bridge-'));
+  });
+  afterAll(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  /** Exactly one deny line and exit 0: Antigravity lets a non-zero exit through. */
+  const denied = (r: ReturnType<typeof runNode>) => {
+    expect(r.timedOut, r.out).toBe(false);
+    expect(r.code, r.out).toBe(0);
+    expect(JSON.parse(r.stdout).decision).toBe('deny');
+  };
+  /** Runs serve() with the policy module that `source` (JavaScript) gives. */
+  const serve = (name: string, source: string) => {
+    const file = path.join(tmp, `${name}.cjs`);
+    fs.writeFileSync(file, `require(${JSON.stringify(BRIDGE)}).serve(${source});\n`);
+    return runNode(file, [], { input: payload, timeoutMs: 15_000 });
+  };
+
+  it('serve() with no module, or one without decide or resolveContext: a deny and the load line', () => {
+    for (const [name, source] of [['none', 'null'], ['no-decide', '{ resolveContext() {} }'], ['no-context', '{ decide() {} }']]) {
+      const r = serve(name, source);
+      denied(r);
+      expect(r.stderr, name).toMatch(/could not load its trusted policy module/);
+    }
+  });
+
+  it('a rejection nobody handles in the policy: a deny, and no error text', () => {
+    const r = serve(
+      'rejects',
+      `{
+        resolveContext: (raw) => ({ client: 'antigravity', session: raw.conversationId, role: 'track' }),
+        decide: () => {
+          Promise.reject(new Error('fake-rejection-boom-778'));
+          return new Promise(() => undefined);
+        },
+      }`,
+    );
+    denied(r);
+    expect(r.out).not.toContain('fake-rejection-boom-778');
+    // The crash handler answered, not the deadline.
+    expect(r.ms).toBeLessThan(bridge.TOTAL_TIMEOUT_MS);
+  });
+
+  it('main() with a trusted policy host that throws while it loads: a deny, the load line and no error text', () => {
+    // The trusted root is where the bridge file is, so the bridge and the two files it needs are copied next to a broken host.
+    const clients = path.join(tmp, 'orchestrator', 'lib', 'clients');
+    fs.mkdirSync(path.join(clients, 'antigravity'), { recursive: true });
+    for (const f of ['trust.cjs', 'jsonAnswer.cjs', path.join('antigravity', 'bridge.cjs')]) {
+      fs.copyFileSync(path.join(path.dirname(BRIDGE), '..', f), path.join(clients, f));
+    }
+    const policy = path.join(clients, 'antigravity', 'policyBroken.cjs');
+    fs.writeFileSync(policy, "throw new Error('fake-load-boom-779');\n");
+    const r = runNode(path.join(clients, 'antigravity', 'bridge.cjs'), ['--policy', policy], { input: payload, timeoutMs: 15_000 });
+    denied(r);
+    expect(r.stderr).toMatch(/could not load its trusted policy module/);
+    expect(r.out).not.toContain('fake-load-boom-779');
   });
 });

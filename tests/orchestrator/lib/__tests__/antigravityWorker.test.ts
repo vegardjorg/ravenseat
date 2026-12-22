@@ -93,6 +93,7 @@ describe('AGW-WRITE-1 worker launch: deny globs in both Windows path forms', () 
     W.join(REPO, '.git', 'worktrees', 'queue-B2', 'HEAD'),
     W.join(WT, 'scripts', '.queue', 'state.json'),
     W.join(WT, '.agents', 'hooks.json'),
+    W.join(WT, '.gemini', 'settings.json'),
     W.join(HOME, '.gemini', 'config', 'settings.json'),
     W.join(REPO, '.git', 'hooks', 'pre-commit'),
   ];
