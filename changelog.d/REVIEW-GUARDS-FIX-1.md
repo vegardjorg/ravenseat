@@ -1,0 +1,1 @@
+Hardened: The secret read guard also sees a secret file printed through echo, printf, Write-Output or a heredoc, and each quoted pattern in a Grep glob; a lost track is not resumed while the merge lock cannot be read.

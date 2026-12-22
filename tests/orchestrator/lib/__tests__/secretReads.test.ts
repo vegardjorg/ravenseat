@@ -211,6 +211,59 @@ describe('readRule: which commands print secrets', () => {
     expect(SR.readRule('psql "$(cat .env)"')).toBeNull();
   });
 
+  it('a secret read in a substitution that a printing program gets is a hit (REVIEW-GUARDS-FIX-1)', () => {
+    for (const cmd of [
+      'echo $(cat .env)',
+      'echo "$(cat .env)"',
+      'echo "key: $(cat .env | head -1)"',
+      'echo `cat .env`',
+      'echo "`cat .env`"',
+      'npm test && echo "$(cat .env)"',
+      'sudo echo "$(cat .env)"',
+      'echo "$(echo "$(cat .env)")"',
+      'echo $(true; echo $(cat .env))',
+      'printf "%s\\n" "$(cat .env)"',
+      "printf '%s' $(cat .env)",
+      'Write-Output "$(Get-Content .env)"',
+      'Write-Host $(Get-Content C:\\app\\.env)',
+      'cat <<EOF\n$(cat .env)\nEOF',
+      'cat <<EOF\nkey: `cat .env`\nEOF',
+      'echo "$(cat <<EOF\n$(cat .env)\nEOF\n)"',
+    ])
+      expect(SR.readRule(cmd), cmd).toBe('env-file-read');
+    expect(SR.readRule('echo "$(cat tls.key)"')).toBe('key-file-read');
+    expect(SR.readRule('echo "$(printenv)"')).toBe('env-dump');
+  });
+
+  it('a substitution handed to another program, assigned or quoted as text is no hit (REVIEW-GUARDS-FIX-1)', () => {
+    for (const cmd of [
+      'psql "$(cat .env)"',
+      'psql $(cat .env)',
+      'PGPASSWORD="$(cat .env)" psql -c "select 1"',
+      'X=$(cat .env)',
+      'X="$(cat .env)"',
+      'X="$(cat .env)" echo done',
+      'X="$(cat .env)"; echo done',
+      'X=$(true; echo $(cat .env))',
+      'X=$(true; cat <<EOF\n$(cat .env)\nEOF\n)',
+      'echo $(psql "$(cat .env)")',
+      'echo "$(psql "$(cat .env)")"',
+      'echo $(date) && psql "$(cat .env)"',
+      'psql <<EOF\n$(cat .env)\nEOF',
+      "cat <<'EOF'\n$(cat .env)\nEOF",
+      "echo '$(cat .env)'",
+      'echo "$(cat .env.example)"',
+      'echo "$(printenv PATH)" $((1 << 2))',
+    ])
+      expect(SR.readRule(cmd), cmd).toBeNull();
+  });
+
+  it('an unclosed quote is judged by the flat split, as before (REVIEW-GUARDS-FIX-1)', () => {
+    expect(SR.readRule("echo it's $(cat .env)")).toBeNull();
+    expect(SR.readRule('echo "$(cat .env)')).toBeNull();
+    expect(SR.readRule("echo it's; cat .env")).toBe('env-file-read');
+  });
+
   it('fileRule identifies .env and key files while ignoring example templates', () => {
     expect(SR.fileRule('/app/.env')).toBe('env-file-read');
     expect(SR.fileRule('C:\\repo\\.env.production')).toBe('env-file-read');
@@ -378,6 +431,13 @@ describe('hook-read-guard.mjs: guards.secretReads covers Read tool calls (3.2)',
       expect(SR.globRule(g), g).toBe('env-file-read');
     expect(SR.globRule('*.ts,*.pem')).toBe('key-file-read');
     for (const g of ['!.env', '!**/.env*', '*.ts !.env', '*.ts,!*.pem', '*.ts,*.js', '*.ts *.js', '[z-a]*']) expect(SR.globRule(g), g).toBeNull();
+  });
+
+  it('globRule splits before it strips the quotes: two quoted patterns, or one pair around both (REVIEW-GUARDS-FIX-1)', () => {
+    for (const g of ['"*.ts" ".env"', "'*.ts' '.env'", '".env" "*.ts"', '"*.ts",".env"', '"*.ts .env"', '"*.{ts,js}" ".env"', '".env"'])
+      expect(SR.globRule(g), g).toBe('env-file-read');
+    expect(SR.globRule('"*.ts" "*.pem"')).toBe('key-file-read');
+    for (const g of ['"*.ts" "*.js"', '"*.ts" "!.env"', '"!.env"', '""']) expect(SR.globRule(g), g).toBeNull();
   });
 
   it('covers Grep calls on secret paths, secret globs, and privatePaths without triggering read-hygiene limits', () => {

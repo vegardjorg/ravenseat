@@ -212,7 +212,8 @@ function holderOf(owner) {
  * The legacy merge.lock file is read first, as acquire does.
  * @param {string} folder the data folder
  * @param {{ now?: number, host?: string, alive?: Function, maxAgeMs?: number, onError?: Function }} [x]  for the tests;
- *   onError(e) hears a lock that cannot be read (the answer is still null)
+ *   onError(e) hears a lock that is there and cannot be read, whatever its age: a file system error, a token being
+ *   written or broken, a folder without a token (the answer is the same as without onError)
  * @returns {{ task: string|null, command: string, pid: number|null, started: string|null, host: string|null }|null}
  */
 function heldBy(folder, { now: clock, host = os.hostname(), alive = defaultAlive(clock), maxAgeMs = MAX_AGE_MS, onError = null } = {}) {
@@ -222,6 +223,10 @@ function heldBy(folder, { now: clock, host = os.hostname(), alive = defaultAlive
     if (!legacy.missing && legacy.holder && !staleReason(legacy.holder, { now: clock, host, alive, maxAgeMs, mtimeMs: legacy.mtimeMs }))
       return pick(legacy.holder);
     const state = QL.readState(lockFile(folder));
+    // A lock that is there and does not say who holds it: a token being written or broken, or no token at all.
+    const unread = state && (!state.tokens.length || state.tokens.some((t) => !namedOwner(t.owner)));
+    if (unread || (!legacy.missing && !legacy.holder))
+      onError?.(new Error(unread ? seenText(state) : 'the merge.lock file cannot be read'));
     const holder = holderOf(QL.holderToken(state)?.owner);
     if (!holder || staleReason(holder, { now: clock, host, alive, maxAgeMs })) return null;
     return pick(holder);

@@ -330,6 +330,9 @@ function busyStrict() {
   return require('./lib/pulseWake.js').busyFrom(runFacts(Date.now()), strictly((onError) => SW.receiveClaimIds(FOLDER, { onError })));
 }
 
+/** The live holder of the merge lock, or null; throws when a lock is there and cannot be read. */
+export const mergeLockStrict = (folder = FOLDER) => strictly((onError) => MLK.heldBy(folder, { onError }));
+
 /**
  * WEEKEND-REVIEW-1: the GONE tracks the sweep may resume by itself, with findSilent's filters: watched, on a branch in a
  * worktree, not picked by a person, not a cloud track, no report since the start; and not a delivery of this pulse, not
@@ -340,7 +343,7 @@ export function resumableGone(queue, goneList, {
   found = [],
   branches = () => G.readWorktrees(gitRead).map((w) => w.branch).filter(Boolean),
   busy = busyStrict,
-  mergeLock = () => strictly((onError) => MLK.heldBy(FOLDER, { onError })),
+  mergeLock = mergeLockStrict,
   reportOf = reportStrict,
 } = {}) {
   if (!goneList.length) return [];
