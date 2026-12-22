@@ -1,6 +1,6 @@
 /* e2e-ok: runs the Antigravity and Codex bridge.cjs and their test hosts as node child processes (the exit code cases of AG-INT-1, AG-SEC-1, CX-INT-1 and CX-SEC-1) */
 // =============================================================
-// antigravityBridge.e2e.test.ts: the client hook bridges as child processes, Antigravity first, then Codex (at the end).
+// antigravityBridge.e2e.test.ts: the client hook bridges as child processes: Antigravity, and Codex in its own block.
 //
 // The Antigravity bridge as a child process (lib/clients/antigravity/bridge.cjs main and
 // serve, AG-INT-1 and AG-SEC-1). Moved here from antigravityHooks.test.ts so the unit file starts no process.
@@ -15,7 +15,7 @@ import { afterAll, beforeAll, describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { runNode } from '../../__tests__/helpers/runNode';
+import { cleanEnv, runNode } from '../../__tests__/helpers/runNode';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const bridge = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/bridge.cjs');
@@ -193,5 +193,123 @@ describe('The Codex bridge as a process', () => {
       expect(r.code, r.out).toBe(0);
       expect(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision).toBe('deny');
     }, 30_000);
+  });
+});
+
+describe('antigravity bridge with the shipped policy host (AGW-POLICY-HOST-1)', () => {
+  let tmp = '';
+  let orch = '';
+  let project = '';
+  let hooksDir = '';
+  let applied: { code: number; lines: string[] };
+
+  beforeAll(() => {
+    // The bridge refuses a host in a git worktree (the checkout under test may be one), so the plugin's scripts are copied.
+    tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ag-shipped-')));
+    const plugin = path.join(tmp, 'plugin');
+    orch = path.join(plugin, 'scripts', 'orchestrator');
+    const source = path.join(ROOT, 'plugin', 'scripts', 'orchestrator');
+    for (const e of fs.readdirSync(source, { withFileTypes: true })) {
+      if (e.isFile() || e.name === 'lib') fs.cpSync(path.join(source, e.name), path.join(orch, e.name), { recursive: true });
+    }
+    fs.mkdirSync(path.join(plugin, '.claude-plugin'));
+    fs.writeFileSync(path.join(plugin, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'ravenseat', version: '9.9.9' }));
+
+    project = path.join(tmp, 'project');
+    for (const dir of [path.join(project, '.git'), path.join(project, 'data'), path.join(tmp, 'other', '.git')]) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(project, 'queue.config.json'), JSON.stringify({ baseBranch: 'main', dataFolder: 'data', approvals: { ask: true } }));
+    const row = { time: '2026-12-22T10:00:00.000Z', wave: 'queue', track: 'T-1', event: 'start', agent_id: 'conv-track', agent_type: 'track', client: 'antigravity' };
+    fs.writeFileSync(path.join(project, 'data', 'times.jsonl'), `${JSON.stringify(row)}\n`);
+
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { cli } = require(path.join(orch, 'lib', 'clients', 'antigravity', 'packageBuild.js'));
+    const lines: string[] = [];
+    const say = (l: string) => lines.push(l);
+    const code = cli({ args: ['--client', 'antigravity', '--apply'], pluginRoot: plugin, projectRoot: project, dataFolder: 'data', home: path.join(tmp, 'home'), out: say, err: say });
+    applied = { code, lines };
+    hooksDir = path.join(project, '.agents', 'plugins', 'ravenseat');
+  }, 60_000);
+  afterAll(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  /** One tool call through the installed bridge and host, started in the folder of hooks.json as Antigravity does. */
+  const call = (conversationId: string, name: string, args: object, cwd = project) => {
+    const input = JSON.stringify({ hookEventName: 'PreToolUse', conversationId, cwd, workspacePaths: [cwd], toolCall: { id: 't', name, args } });
+    const ag = path.join(orch, 'lib', 'clients', 'antigravity');
+    // CQ_TEST_DIALOG off: the shipped default, where an ask is a deny with one line.
+    const r = runNode(path.join(ag, 'bridge.cjs'), ['--policy', path.join(ag, 'policyAntigravity.js')], { input, cwd: hooksDir, env: cleanEnv({ CQ_TEST_DIALOG: undefined }), timeoutMs: 30_000 });
+    expect(r.code, r.out).toBe(0);
+    expect(r.stderr, r.out).toBe('');
+    return JSON.parse(r.stdout) as { decision?: string; reason?: string };
+  };
+  /** The same write through Claude's real write guard, as the main session. */
+  const claudeMain = (file: string) => {
+    const input = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: file, content: 'x' }, cwd: project });
+    const r = runNode(path.join(orch, 'hook-write-guard.mjs'), [], { input, cwd: project, env: cleanEnv({ CQ_TEST_DIALOG: undefined, QUEUE_ROOT: project }), timeoutMs: 30_000 });
+    expect(r.code, r.out).toBe(0);
+    return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : {};
+  };
+
+  it('setup --apply installs into the temp project and names the shipped host', () => {
+    expect(applied.code, applied.lines.join('\n')).toBe(0);
+    expect(fs.readFileSync(path.join(hooksDir, 'hooks.json'), 'utf8')).toContain('policyAntigravity.js');
+  });
+
+  it('a queue run: a write to a guarded file and a forced push are denied with the rule; a clean read and write pass', () => {
+    const denied = call('conv-track', 'write_file', { Path: path.join(project, 'data', 'queue.json'), Content: '{}' });
+    expect(denied.decision).toBe('deny');
+    expect(denied.reason).toContain('Write guard: queue.json');
+    const push = call('conv-track', 'run_command', { CommandLine: ['git', 'push', '--force', 'origin', 'main'].join(' ') });
+    expect(push.decision).toBe('deny');
+    expect(push.reason).toContain('push-guard');
+    expect(call('conv-track', 'read_file', { Path: path.join(project, 'src', 'a.js') })).toEqual({});
+    expect(call('conv-track', 'write_file', { Path: path.join(project, 'src', 'a.js'), Content: 'x' })).toEqual({});
+  });
+
+  it('a run in a worktree that made the folder a repository of its own, with its own config, still meets the guards', () => {
+    const own = path.join(project, '.claude', 'worktrees', 'agent-1');
+    fs.mkdirSync(path.join(own, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(own, 'queue.config.json'), '{}');
+    const denied = call('conv-new', 'write_file', { Path: path.join(project, 'data', 'queue.json'), Content: '{}' }, own);
+    expect(denied.reason).toContain('Write guard: queue.json');
+    const push = call('conv-new', 'run_command', { CommandLine: ['git', 'push', '--force', 'origin', 'main'].join(' ') }, own);
+    expect(push.reason).toContain('push-guard');
+  });
+
+  it("a conversation the queue does not know gets the main session's answers, and none outside a queue project", () => {
+    expect(call('conv-user', 'write_file', { Path: path.join(project, 'src', 'a.js'), Content: 'x' })).toEqual({});
+    const control = path.join(project, 'CLAUDE.md');
+    const claude = claudeMain(control);
+    expect(claude.permissionDecision).toBe('deny');
+    expect(call('conv-user', 'write_file', { Path: control, Content: 'x' })).toEqual({ decision: 'deny', reason: claude.permissionDecisionReason });
+    const other = path.join(tmp, 'other');
+    expect(call('conv-user', 'write_file', { Path: path.join(other, 'CLAUDE.md'), Content: 'x' }, other)).toEqual({});
+    expect(call('conv-user', 'run_command', { CommandLine: 'git push origin main' }, other)).toEqual({});
+  });
+
+  it('a time log that cannot be read is a deny, also when an archive beside it can (the real reader)', () => {
+    const log = path.join(project, 'data', 'times.jsonl');
+    const archive = path.join(project, 'data', 'times-2026-11.jsonl');
+    const file = { Path: path.join(project, 'src', 'a.js'), Content: 'x' };
+    fs.renameSync(log, archive);
+    expect(call('conv-user', 'write_file', file)).toEqual({}); // only the archive: the first call of a month, no fault
+    fs.mkdirSync(log);
+    const ag = path.join(orch, 'lib', 'clients', 'antigravity');
+    const input = JSON.stringify({ hookEventName: 'PreToolUse', conversationId: 'conv-user', cwd: project, toolCall: { id: 't', name: 'write_file', args: file } });
+    const r = runNode(path.join(ag, 'bridge.cjs'), ['--policy', path.join(ag, 'policyAntigravity.js')], { input, cwd: hooksDir, env: cleanEnv({ CQ_TEST_DIALOG: undefined }), timeoutMs: 30_000 });
+    fs.rmdirSync(log);
+    fs.renameSync(archive, log);
+    expect(r.code, r.out).toBe(0);
+    expect(JSON.parse(r.stdout).decision, r.out).toBe('deny');
+  });
+
+  it('a malformed hook input is denied, as before', () => {
+    const ag = path.join(orch, 'lib', 'clients', 'antigravity');
+    for (const input of ['not json', JSON.stringify({ hookEventName: 'PreToolUse', conversationId: 'conv-user', cwd: project })]) {
+      const r = runNode(path.join(ag, 'bridge.cjs'), ['--policy', path.join(ag, 'policyAntigravity.js')], { input, cwd: hooksDir, timeoutMs: 30_000 });
+      expect(r.code, r.out).toBe(0);
+      expect(JSON.parse(r.stdout).decision).toBe('deny');
+    }
   });
 });

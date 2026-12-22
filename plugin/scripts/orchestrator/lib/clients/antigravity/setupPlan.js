@@ -126,7 +126,7 @@ function shellFor(platform, shell) {
 /**
  * @param {{ node: string, bridge: string, policy: string, groupName?: string, timeout?: number, platform?: string,
  *   shell?: string }} o
- *   node, bridge, policy: absolute paths; timeout: seconds per hook run (1-120, default 10, above bridge.cjs's own cap);
+ *   node, bridge, policy: absolute paths (setup passes ./policyAntigravity.js as the policy); timeout: seconds per hook run (1-120, default 10, above bridge.cjs's own cap);
  *   shell: the shell Antigravity runs the hook command with. On win32 'cmd' (default, as the prototype read the hooks
  *   doc) or 'powershell' (the command then starts with the call operator `&`: a quoted path alone is only a string
  *   there); elsewhere 'sh'. Which one Antigravity really uses is a required check before B2 installs anything.

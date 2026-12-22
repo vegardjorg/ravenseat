@@ -68,6 +68,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - With the board key off, the Plans tab loads in a new browser tab; a few smaller faults in the guards and the hand run are fixed too
 - A line with many repeated git options, dotted ids or comments no longer makes a hook or a gate hang.
 - `review-item --round <n> --commit <sha>` and `--commit` close a finding about a missing test only with a commit that is newer than the review and still has the test; a finding that stays open says why and what to do next.
+- The automatic batch merge tries again after a failed plan (at most three times for the same tasks) or a busy merge lock, and no longer forgets which batches it already tried.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.
@@ -92,6 +93,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The test weakening warning at receive also names a JS or TS test that was commented out in a file that keeps other tests. It is a warning only.
 - On a wide window the board shows four overview numbers, a Decisions list by day with filter tabs, progress bars and a late mark on Flat cards, and a Timeline with Today, status rows and week and month ranges.
 - A task can say what it hands in with `delivery` (`code`, `report` or `code-and-report`), so a review or an investigation of any class is received as a report without a commit or a merge.
+- Antigravity can now follow the same write and push rules as Claude in a queue project: ravenseat setup --client antigravity --apply installs the hooks instead of refusing, and other projects are left alone.
 
 ### Changed
 - Board Settings shows each setting with its name, control and one short line, the rest of the help behind its "?" button, and the rows appear at once while the tidy count fills in after.
