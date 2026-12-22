@@ -77,7 +77,7 @@ describe('the git calls of one run', () => {
     expect(store).not.toContain(after);
   });
 
-  it('merge-track.mjs merges a clean track with at most 22 git calls (31 before), and a branch that is gone stops as before', () => {
+  it('merge-track.mjs merges a clean track with at most 22 git calls (30 before), and a branch that is gone stops as before', () => {
     const p = project({ gates: { quick: [GATE] } });
     p.commitOk();
     for (const [k, v] of [['user.name', 'Merge Track Owner'], ['user.email', 'owner@ravenseat.dev'], ['commit.gpgsign', 'false']]) p.g(['config', k, v]);

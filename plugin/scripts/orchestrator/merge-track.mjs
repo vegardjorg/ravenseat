@@ -1117,7 +1117,7 @@ function gateReuseLine(at) {
       gateClass && GC.byClassOn(K.gates) ? GC.classList(K.gates, gateClass).commands : require('./lib/controls.js').commandsOf(K.gates?.quick);
     if (!commands.length) return null;
     const head = at?.sha ?? git('rev-parse', '--verify', 'HEAD').trim();
-    const GE= require('./lib/gateEvidence.js');
+    const GE = require('./lib/gateEvidence.js');
     const BH = require('./lib/baseHealth.js');
     const trust = { setupHash: GE.setupHash(K.gates), legacy: false };
     const rows = GE.readStore(GE.storeFile(require('./lib/queueConfig.js').dataFolder())).entries.filter((e) =>
@@ -1185,7 +1185,7 @@ function gateReuseLine(at) {
     const treeOf = (sha) => {
       if (at && sha === at.sha) return at.tree;
       if (at && sha === TIP) return at.tipTree;
-      const r= gitOk('rev-parse', '--verify', `${sha}^{tree}`);
+      const r = gitOk('rev-parse', '--verify', `${sha}^{tree}`);
       return r.status === 0 ? r.stdout.trim() : null;
     };
     // `newest` is the row for the track's commands already (path-scoped above), so it is the only row left to judge here.
