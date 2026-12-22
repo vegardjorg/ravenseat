@@ -1692,6 +1692,11 @@ describe('FR-7: queue agents may run the read-only queue commands', () => {
         expect(at(c, dir), c).toBe('deny queue-command');
       for (const c of ['node real/ravenseat.mjs undo --help', `node ${CLI} undo --help`]) expect(at(c, dir), c).toBeNull();
       expect(at('node ravenseat.mjs undo --help', path.dirname(CLI))).toBeNull();
+      // The plugin's two starters.
+      const bin = path.resolve(path.dirname(CLI), '../../bin');
+      for (const c of ['./ravenseat', './ravenseat.cmd', `${bin.replace(/\\/g, '/')}/ravenseat`]) expect(at(`${c} undo --help`, bin), c).toBeNull();
+      // A word before the command can change the program or the folder.
+      for (const c of [`PATH=${dir.replace(/\\/g, '/')} ravenseat undo --help`, `X=1 node ${CLI} undo --help`]) expect(at(c, dir), c).toBe('deny queue-command');
       // After a cd the folder is not known.
       expect(at('cd x; node ravenseat.mjs undo --help', path.dirname(CLI))).toBe('deny queue-command');
     } finally {

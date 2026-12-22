@@ -1221,9 +1221,11 @@ const CLI_FILES = [['..', 'ravenseat.mjs'], ['..', '..', '..', 'bin', 'ravenseat
 /**
  * Does the command start ravenseat itself (`ravenseat …`, `node …/ravenseat.mjs …`), not queue.mjs or another script? A
  * bare name is the one on the PATH. A path counts only when it leads to this plugin's own CLI: a link or a copy with that
- * name can be any script. `cwd` is null when it is not known (after a cd): a relative path then does not count.
+ * name can be any script. `cwd` is null when it is not known (after a cd): a relative path then does not count. A word
+ * before the command (`PATH=x`, `env -C x`) can change the program or the folder, so nothing counts behind one.
  */
 function viaCli(t, i0, cwd) {
+  if (i0 > 0) return false;
   const PK = require('./pathKey.js');
   const isFile = (w) => {
     const p = drivePath(String(w ?? ''));

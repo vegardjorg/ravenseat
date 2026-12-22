@@ -26,6 +26,7 @@
 // =============================================================
 'use strict';
 
+const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { TOOLS } = require('./facts.js');
@@ -186,6 +187,31 @@ function localPath(p, platform = process.platform) {
   return p.replace(/^[\\/]+([a-z]:)(?=[\\/]|$)/i, '$1').replace(/^[\\/]([a-z])(?=[\\/]|$)/i, '$1:').replace(/^[a-z]:$/i, '$&/');
 }
 
+/** Is the folder there? One that cannot be looked at counts as there. */
+function isThere(dir) {
+  try {
+    fs.lstatSync(dir);
+    return true;
+  } catch (e) {
+    return e?.code !== 'ENOENT';
+  }
+}
+
+/**
+ * Every place a path can name from the folder `base`, absolute: localPath's reading, and for `/x/...` on Windows also the
+ * folder `x` on base's own drive, which is what a Windows program opens. A guard judges each and the strictest answer
+ * wins. The second counts only when its first folder is there: else it names no file, and an ordinary `/c/...` would be
+ * judged as a path outside the project too.
+ */
+function localPaths(p, base, { platform = process.platform, exists = isThere } = {}) {
+  const { resolve, parse, sep } = platform === 'win32' ? path.win32 : path.posix;
+  const local = resolve(base, localPath(p, platform));
+  const asWritten = resolve(base, p);
+  if (platform !== 'win32' || asWritten === local || !/^[\\/][a-z](?:[\\/]|$)/i.test(p)) return [local];
+  const { root } = parse(asWritten);
+  return exists(root + asWritten.slice(root.length).split(sep)[0]) ? [local, asWritten] : [local];
+}
+
 /** An argument that names a working folder (Cwd, WorkingDirectory, Dir, folder ...): agy's name is not verified (B2). */
 const DIR_ARG = /(?:cwd|dir|directory|folder)$/i;
 
@@ -193,10 +219,12 @@ const DIR_ARG = /(?:cwd|dir|directory|folder)$/i;
  * The folders a shell call runs in (fix round 1, security M1): the hook's cwd and every working-folder argument
  * (relative: from the hook's cwd). AG-SEC-1 (example-RV25): every argument whose name looks like one counts, not only
  * `Cwd` (reviewer-security#2 L3), and a blank one is the hook's cwd (reviewer#2 L1: `Cwd: ""` was exit 2 for every
- * role). A Cwd that is no string, and any such argument with a NUL byte or a line break, throws (fail closed).
+ * role). A Cwd that is no string, and any such argument with a NUL byte or a line break, throws (fail closed). A folder
+ * with two readings (localPaths) counts as both; `cwds` holds those of the hook's cwd when the host gives them.
  */
 function shellDirs(input) {
-  const dirs = [input.cwd];
+  const cwds = input.cwds ?? [input.cwd];
+  const dirs = [...cwds];
   const args = input.tool.input && typeof input.tool.input === 'object' ? input.tool.input : {};
   for (const [key, value] of Object.entries(args)) {
     if (!DIR_ARG.test(key) || value === undefined || value === null) continue;
@@ -204,7 +232,7 @@ function shellDirs(input) {
     if (typeof value !== 'string' || /[\0\r\n]/.test(value)) {
       throw new Error(`run_command ${key} must be a string without NUL bytes or line breaks`);
     }
-    if (value.trim()) dirs.push(path.resolve(input.cwd, localPath(value)));
+    if (value.trim()) dirs.push(...cwds.flatMap((cwd) => localPaths(value, cwd)));
   }
   return dirs;
 }
@@ -341,4 +369,4 @@ function createPolicy({
   };
 }
 
-module.exports = { createPolicy, shellDirs, localPath };
+module.exports = { createPolicy, shellDirs, localPath, localPaths };

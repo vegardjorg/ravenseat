@@ -20,8 +20,8 @@ import { pathToFileURL } from 'node:url';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const hooks = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/hooks.js');
-const { createPolicy } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/policy.js');
-const { createHost, textNaming, BUDGET_MS } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/policyAntigravity.js');
+const { createPolicy, shellDirs, localPath, localPaths } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/policy.js');
+const { createHost, textNaming, localInput, BUDGET_MS } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/policyAntigravity.js');
 const bridge = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/bridge.cjs');
 const guardLog = require('../../../../plugin/scripts/orchestrator/lib/guardLog.js');
 const writeGuard = require('../../../../plugin/scripts/orchestrator/lib/writeGuard.js');
@@ -758,6 +758,43 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
     }
   });
 
+  it('localPath and localPaths: the win32 readings, on every platform', () => {
+    for (const [p, local] of [['/c/x', 'c:/x'], ['\\c\\x', 'c:\\x'], ['/c', 'c:/'], ['/c:/x', 'c:/x'], ['C:', 'C:/'], ['C:/x', 'C:/x'], ['/cx/y', '/cx/y'], ['//c/x', '//c/x'], ['D:x', 'D:x'], ['a/b', 'a/b']])
+      expect(localPath(p, 'win32'), p).toBe(local);
+    for (const p of ['/c/x', '/c:/x', 'C:']) expect(localPath(p, 'linux'), p).toBe(p);
+
+    const asked: string[] = [];
+    const at = (p: string, there = true, platform = 'win32') => localPaths(p, platform === 'win32' ? 'D:\\w' : '/w', { platform, exists: (dir: string) => (asked.push(dir), there) });
+    expect(at('/a/repo/f')).toEqual(['a:\\repo\\f', 'D:\\a\\repo\\f']);
+    expect(at('/q/../a/f')).toEqual(['q:\\a\\f', 'D:\\a\\f']); // Windows takes the .. out before it looks
+    expect(asked).toEqual(['D:\\a', 'D:\\a']);
+    // An ordinary Git Bash path keeps one reading: there is no such folder on the drive.
+    expect(at('/a/repo/f', false)).toEqual(['a:\\repo\\f']);
+    for (const [p, local] of [['f', 'D:\\w\\f'], ['/abc/f', 'D:\\abc\\f'], ['E:/f', 'E:\\f'], ['/e:/f', 'e:\\f']]) expect(at(p), p).toEqual([local]);
+    expect(at('/a/f', true, 'linux')).toEqual(['/a/f']);
+  });
+
+  // `/q/..` is `q:/..` or `C:/`, so its second reading needs no folder made at the top of the drive.
+  const twice = () => `/q/..${root.slice(2).replace(/\\/g, '/')}`;
+  const boardKey = () => fs.writeFileSync(path.join(root, 'data', 'board.key'), 'fake-key');
+
+  it.runIf(process.platform === 'win32')('Windows: a cwd or tool path that is a drive or a folder on this drive is judged as both', async () => {
+    expect((await ask(hostWith(), 'conv-track', 'write_file', { Path: 'data/queue.json' }, twice())).decision).toBe('deny');
+    const both = localInput({ cwd: root, tool: { name: 'write_file', input: { Path: '/q/f' } } }, { exists: () => true });
+    expect(both.tool.paths).toEqual(['q:\\f', `${root.slice(0, 3)}q\\f`]);
+  });
+
+  it.runIf(process.platform === 'win32')('Windows: a text in a read that is a drive or a folder on this drive is judged as both', async () => {
+    boardKey();
+    expect((await ask(hostWith(), 'conv-track', 'read_file', { Other: `${twice()}/data/board.key` })).reason).toContain('the stored board key');
+  });
+
+  it.runIf(process.platform === 'win32')('Windows: a working folder that is a drive or a folder on this drive is judged as both', async () => {
+    boardKey();
+    expect((await ask(hostWith(), 'conv-track', 'run_command', { CommandLine: 'cat data/board.key', Cwd: twice() }, path.join(root, 'src'))).reason).toContain('the stored board key');
+    expect(shellDirs({ cwd: root, tool: { input: { Cwd: twice() } } })).toContain(root);
+  });
+
   it('a workspace folder given as a file: URL or relative to the cwd counts; one that cannot be read is a refusal in a project', async () => {
     const { made } = runMade('made-3');
     const top = worktree('agent-11', 'ref: refs/heads/feature/x');
@@ -769,6 +806,8 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
     expect(unread.answers.map((a) => a.decision)).toEqual(['deny', 'deny', 'deny', 'deny']);
     expect(unread.answers[0].reason).toContain('cannot be read as a path');
     expect(unread.entered).toEqual([]);
+    // Relative to the folder the client has on that drive, which nobody here knows.
+    expect((await harmlessIn('conv-user', root, ['D:x'])).answers[0].reason).toContain('cannot be read as a path');
     expect((await harmlessIn('conv-user', outside, ['file://%zz'])).answers).toEqual(passes); // no queue project: nothing is decided
   });
 

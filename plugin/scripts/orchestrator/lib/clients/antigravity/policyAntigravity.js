@@ -34,7 +34,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { fileURLToPath, pathToFileURL } = require('node:url');
-const { createPolicy, shellDirs, localPath } = require('./policy.js');
+const { createPolicy, shellDirs, localPath, localPaths } = require('./policy.js');
 const { ALLOWED_ROLES } = require('./hooks.js');
 const { WRITE_TOOLS, targets } = require('./toolPaths.js');
 const PR = require('../../projectRoot.js');
@@ -189,7 +189,8 @@ const worktreesIn = (form) =>
 /**
  * The queue projects (lib/projectRoot.js queueActive) the call's folders name, each once, as its main folder. A
  * folder under a `.claude/worktrees` names the outermost project above it, as written and with links resolved, and never
- * a repository of its own there; any other folder names the project it lies in. More than one means that a run may have made one of them, and nothing here can tell which, so the call is denied (lookupRun).
+ * a repository of its own there; any other folder names the project it lies in. More than one means that a run may have
+ * made one of them, and nothing here can tell which, so the call is denied (lookupRun).
  * Two exceptions. A QUEUE_* variable makes every repository active: then only one with a queue config of its own counts
  * beside another, or one a worktree of the call belongs to. And the user's own session with two projects open (owner
  * decision 22.12) has the project of its cwd: no folder lies in a worktree or leads into another project, and
@@ -217,9 +218,9 @@ function projectsOf({ cwd, workspacePaths }, env) {
 
   const keysOf = (dir) => new Set(formsOf(dir).map(mainOf).filter(Boolean).map(keyOf));
   const plain = (dir) => keysOf(dir).size < 2 && !formsOf(dir).some((form) => worktreesAt(form).length);
-  const [here] = foldersOf({ cwd }).flatMap((dir) => [...keysOf(dir)]);
+  const [here, other] = new Set(foldersOf({ cwd }).flatMap((dir) => [...keysOf(dir)])); // a cwd with two readings can name two
   const opened = foldersOf({ workspacePaths }).some((dir) => keysOf(dir).has(here));
-  if (opened && dirs.every(plain) && own.some(([key]) => key === here)) return [active.get(here)]; // what was checked, not the raw cwd
+  if (opened && !other && dirs.every(plain) && own.some(([key]) => key === here)) return [active.get(here)]; // what was checked, not the raw cwd
   return own.map(([, main]) => main);
 }
 
@@ -229,32 +230,37 @@ const twoProjects = (projects) =>
 const UNREAD_FOLDER =
   'Ravenseat: a folder of this call (its cwd or a workspace folder) cannot be read as a path, so it is not clear whose rules apply and it was not run. Open the project by its full path.';
 
-/** One folder of the call as an absolute path: a plain path, a file: URL, or relative to `base`. Null when it names none. */
-function folderOf(text, base = null) {
+/** The absolute paths one folder of the call can name (localPaths): a plain path, a file: URL, or relative to `base`. [null] when it names none. */
+function folderPaths(text, base = null) {
   const form = pathForms(text)?.at(-1);
-  if (form === undefined) return null;
+  if (form === undefined) return [null];
   const local = localPath(form);
-  if (path.isAbsolute(local)) return path.resolve(local);
   // `D:x` is relative to a folder of that drive only the client knows.
-  return base === null || /^[a-z]:/i.test(local) ? null : path.resolve(base, local);
+  if (!path.isAbsolute(local) && (base === null || /^[a-z]:/i.test(local))) return [null];
+  return localPaths(form, base ?? process.cwd());
 }
 
 /** Every folder the call names, cwd first, null for one that cannot be read. */
 function namedFolders({ cwd, workspacePaths }) {
   const text = (d) => typeof d === 'string';
-  const base = text(cwd) ? folderOf(cwd) : null;
-  return [...(text(cwd) ? [base] : []), ...(Array.isArray(workspacePaths) ? workspacePaths : []).filter(text).map((d) => folderOf(d, base))];
+  const own = text(cwd) ? folderPaths(cwd) : [];
+  const open = (Array.isArray(workspacePaths) ? workspacePaths : []).filter(text);
+  return [...new Set([...own, ...open.flatMap((d) => (own.length ? own : [null]).flatMap((base) => folderPaths(d, base)))])];
 }
 
-/** The folders that can be read, each in the one form that is checked. */
+/** The folders that can be read, each in the form that is checked. */
 const foldersOf = (call) => namedFolders(call).filter((d) => d !== null);
 
-/** The input with its cwd and paths in the form the folders are checked in, so a guard never resolves from another one. */
-function localInput(input) {
-  const cwd = folderOf(input.cwd) ?? input.cwd;
+/**
+ * The input with its cwd and paths in the form the folders are checked in, so a guard never resolves from another one:
+ * `cwds` every place the cwd can name, `cwd` the first, and the tool's paths from each of them. `o`: localPaths, for the tests.
+ */
+function localInput(input, o) {
+  const read = folderPaths(input.cwd);
+  const cwds = read[0] === null ? [input.cwd] : read;
   const { tool } = input;
-  const paths = cwd === path.resolve(input.cwd) ? tool.paths : targets(tool.name, tool.input, cwd);
-  return { ...input, cwd, tool: { ...tool, paths: paths.map((p) => path.normalize(localPath(p))) } };
+  const paths = cwds.flatMap((cwd) => targets(tool.name, tool.input, cwd).flatMap((p) => localPaths(p, cwd, o)));
+  return { ...input, cwd: cwds[0], cwds, tool: { ...tool, paths: [...new Set(paths)] } };
 }
 
 /**
@@ -424,7 +430,7 @@ function createHost({
       if (!context.agentType || again) return PASS;
       const forms = [...input.tool.paths, ...textsIn(Object.values(input.tool.input))].filter(Boolean).map(pathForms);
       if (forms.includes(null)) return UNDECODED;
-      const named = new Set(forms.flat().map((p) => path.resolve(input.cwd, localPath(p))));
+      const named = new Set(forms.flat().flatMap((p) => input.cwds.flatMap((cwd) => localPaths(p, cwd))));
       let tried = 0;
       for (const p of named) {
         if (tried++ && elapsed() >= BUDGET_MS) return LATE; // a list made long enough would else end in the bridge's kill
@@ -462,4 +468,4 @@ function createHost({
   };
 }
 
-module.exports = { ...createHost(), createHost, textNaming, BUDGET_MS };
+module.exports = { ...createHost(), createHost, textNaming, localInput, BUDGET_MS };
