@@ -1,0 +1,1 @@
+Fixed: Opus 5.6 written with a dot gets its own price, the statistics print without a roles and models card, short times read "under 1 min", receive says when a judgement is older than the newest review, `settings models.<agent>` shows the row, and a Low review with a refused proposal can be recorded again.

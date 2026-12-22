@@ -57,10 +57,11 @@ function duration(min) {
   const m = Math.round(min);
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
 }
-/** ST-B: the one duration form of the Statistics tab: under 60 min "38 min", under 48 h "1.6 h", else "2.1 d". */
+/** ST-B: the one duration form of the Statistics tab: "under 1 min", under 60 min "38 min", under 48 h "1.6 h", else "2.1 d". */
 function statDuration(min) {
   if (min == null || !Number.isFinite(Number(min))) return 'no data';
   const m = Number(min);
+  if (m > 0 && Math.round(m) < 1) return 'under 1 min';
   if (Math.round(m) < 60) return `${Math.round(m)} min`;
   if (m < 48 * 60) return `${counts(m / 60, 1)} h`;
   return `${counts(m / 1440, 1)} d`;
@@ -744,7 +745,7 @@ function blockerTable(rows, windowDays) {
                 null,
                 el('th', { scope: 'row', text: r.code }),
                 el('td', { text: `${counts(r.count)}${r.open ? ` (${r.open} open)` : ''}` }),
-                el('td', { text: statDuration(Math.round(r.ms / 60_000)) }),
+                el('td', { text: statDuration(r.ms / 60_000) }),
               ),
             ),
           ),
@@ -1165,10 +1166,12 @@ function stopsCard(g, days) {
 /**
  * STATS-QA-UI-2: whether enough fix rounds name the reviewer that caused them to say what a reviewer led to: a quarter or
  * more. Under that (or with no fix round) the views use neutral text, since a 0 then means "not tracked", in any project.
+ * Counted over the review rounds (eventStatistics.reviewerStatistics): a red gate's round has no reviewer to name. An
+ * older server sends only fix_rounds.
  */
 function fixesLinked(q, f) {
   const a = f?.reviewers ?? q?.catches?.numbers?.attribution;
-  const of = Number(a?.fix_rounds) || 0;
+  const of = Number(a?.review_rounds ?? a?.fix_rounds) || 0;
   const n = Number(a?.attributed) || 0;
   return { n, of, ok: of > 0 && n / of >= 0.25 };
 }

@@ -661,15 +661,41 @@ function fixRoundLines({ o0, picked, gateCheck }) {
  * the judgement.json beside the track's report. WARN and NOTE lines, never a stop. No report gives none here: the
  * REPORT MISSING line already says it.
  */
-function coverageOf({ o0, result, reportPath, changed }) {
+export function coverageOf({ o0, result, reportPath, changed }, { fsImpl = fs, reportsFor = reviewReportsFor } = {}) {
   if (!reportPath) return [];
+  const file = path.join(path.dirname(reportPath), 'judgement.json');
   let judgement = null;
   try {
-    judgement = fs.readFileSync(path.join(path.dirname(reportPath), 'judgement.json'), 'utf8');
+    judgement = fsImpl.readFileSync(file, 'utf8');
   } catch {
     judgement = null; // error-ignored: a hand-written report has none, and coverageLines says so in one NOTE
   }
-  return require('./lib/receiveClaims.js').coverageLines({ task: o0, judgement, changed, result, config: CONFIG });
+  const RC = require('./lib/receiveClaims.js');
+  const old = judgement != null && RC.setupOf(CONFIG).claims ? olderThanReview({ o0, file, fsImpl, reportsFor }) : null;
+  return [...(old ? [old] : []), ...RC.coverageLines({ task: o0, judgement, changed, result, config: CONFIG })];
+}
+
+/**
+ * OUTSIDE-FIX-1: the NOTE when judgement.json was written before the task's newest review report (it may be left from the
+ * round that review read), else null. Held against the reviewers' reports, never track-result.md: draft-result writes
+ * that one after judgement.json on every delivery. A time that cannot be read gives null, so receive goes on without it.
+ */
+function olderThanReview({ o0, file, fsImpl, reportsFor }) {
+  try {
+    const written = fsImpl.statSync(file).mtimeMs;
+    const newest = reportsFor(o0)
+      .map((r) => ({ type: r.type, ms: Date.parse(r.time ?? '') })) // node-safety-ok: NaN is left out on the next line
+      .filter((r) => Number.isFinite(r.ms))
+      .reduce((a, b) => (a && a.ms >= b.ms ? a : b), null);
+    if (!newest || !(written < newest.ms)) return null;
+    const iso = (t) => new Date(t).toISOString();
+    return (
+      `NOTE coverage (${o0.id}): judgement.json (${iso(written)}) is older than the newest review report (${newest.type}, ${iso(newest.ms)}), ` +
+      'so its answers may be from an earlier round: check them against the diff before you rely on them.'
+    );
+  } catch {
+    return null; // error-ignored: no readable time, so nothing to compare; the answers are checked as before
+  }
 }
 
 /**

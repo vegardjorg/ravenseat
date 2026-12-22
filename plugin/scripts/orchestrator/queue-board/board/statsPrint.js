@@ -156,7 +156,8 @@ function printPart(name, d) {
   const node = STAT_SECTION_OF[name](d);
   node.removeAttribute('hidden'); // the tab not chosen on the page
   const roles = node.querySelector('[data-card="roles-models"]');
-  if (roles)
+  // An older server sends neither roles nor models: there is no card per view, and the page's older card (modelsCard) stays.
+  if (roles && rolesModelsCard(d.sections?.cost, d.windowDays, 'role'))
     roles.replaceWith(
       ...['role', 'model', 'effort'].map((view) => {
         const card = rolesModelsCard(d.sections.cost, d.windowDays, view);

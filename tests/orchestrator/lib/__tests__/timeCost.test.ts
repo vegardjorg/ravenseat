@@ -94,6 +94,20 @@ describe('price rows per version (COST-OPUS56-1)', () => {
     }
   });
 
+  it('a version written with a dot gets the same row as with a dash, in the id and in a `prices` key', () => {
+    for (const [dot, dash] of [
+      ['claude-opus-5.6', 'claude-opus-5-6'],
+      ['anthropic/claude-opus-5.6[1m]', 'claude-opus-5-6'],
+      ['claude-sonnet-5.5', 'claude-sonnet-5-5'],
+      ['claude-opus-4.1', 'claude-opus-4-1'],
+      ['claude-opus-5.7', 'claude-opus-5-7'],
+    ])
+      expect(T.priceFor(dot), dot).toEqual(T.priceFor(dash));
+    expect(T.priceFor('claude-opus-5.6')).toMatchObject({ family: 'opus-5-6', known: true });
+    T.setPriceOverrides({ 'opus-5.7': { input: 3, output: 15, cache_read: 0.1 } });
+    for (const id of ['claude-opus-5.7', 'claude-opus-5-7']) expect(T.priceFor(id), id).toMatchObject({ family: 'opus-5.7', known: true });
+  });
+
   // Every model on the price page of 2026-12-22: input, output, 5 min write, 1 h write, cache read (Haiku 5.5: up to 100K).
   it.each([
     ['claude-fable-5-2', 8, 40, 10, 16, 0.2],

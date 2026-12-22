@@ -472,8 +472,8 @@ function qualitySection({ gateRows, findings, from, tasks = [], now = Date.now()
  *   - gates: silent = never red and never flaky over at least minRuns runs (gateHealth's MIN_RUNS) that really ran (a
  *     reused run says nothing); commands = the rows of the gate table with their catches and seconds per catch, null
  *     without a catch or without a measured time;
- *   - attribution: how many fix rounds name a reviewer, and the share (null without a fix round), so the view can say
- *     "not measured" instead of blaming a reviewer when the share is low.
+ *   - attribution: how many fix rounds name a reviewer, and the share of the rounds a reviewer may have caused
+ *     (review_rounds; null without one: a red gate's round names no reviewer), so the view can say "not measured" instead of blaming a reviewer when the share is low.
  */
 function catchNumbers({ report, health, findings, tasks, from, now, days }) {
   const stagesOf = (levels) =>
@@ -505,7 +505,7 @@ function catchNumbers({ report, health, findings, tasks, from, now, days }) {
       }),
     },
     // Not rounded, so a view compares its limit with the exact share.
-    attribution: { attributed: rv.attributed, fix_rounds: rv.fix_rounds, share: rv.fix_rounds ? rv.attributed / rv.fix_rounds : null },
+    attribution: { attributed: rv.attributed, fix_rounds: rv.fix_rounds, review_rounds: rv.review_rounds, share: rv.review_rounds ? rv.attributed / rv.review_rounds : null },
   };
 }
 

@@ -1081,6 +1081,20 @@ describe('STATS-PRINT-1: Print report', () => {
       expect(doc.body.textContent).toContain('Are the checks worth their time?');
     });
 
+    it('OUTSIDE-FIX-1: without roles and models (an older server) the older card prints, and a short time is under 1 min', () => {
+      const old = data();
+      delete old.sections.cost.roles;
+      delete old.sections.cost.models;
+      old.metrics = { agents: 2, perModel: [{ model: 'claude-opus-5-6', known: true, turns: 4, usd: 3, share: 100 }] };
+      old.blockers = [{ code: 'WAIT', count: 1, open: 0, ms: 12_000 }];
+      const doc = report(partsOf({ cost: { data: old }, flow: { data: old } }));
+      const text = doc.body.textContent!;
+      expect(text).not.toContain('not available');
+      expect(text.split('Roles and models')).toHaveLength(2);
+      expect(text).toContain('claude-opus-5-6');
+      expect([...doc.querySelector('.blocker-stat')!.querySelectorAll('td')].map((x) => x.textContent)).toEqual(['1', 'under 1 min']);
+    });
+
     it('says when a section shows the last figures', () => {
       const text = report(partsOf({ cost: { data: data(), stale: { error: 'EBUSY' } }, flow: { data: data(), updating: true } })).body.textContent;
       expect(text).toContain('Could not refresh (EBUSY): these are the last figures.');

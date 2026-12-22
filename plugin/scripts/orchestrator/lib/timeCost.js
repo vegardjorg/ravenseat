@@ -57,9 +57,11 @@ const PRICE_TABLE = [
   { family: 'haiku-5', match: /haiku-5/, versions: ['5-5'], input: 0.1, output: 0.5, cache_read: 0.01 },
   { family: 'haiku', match: /haiku/, versions: ['4-5'], input: 1, output: 5, cache_read: 0.1 },
 ];
+/** A model id, or a `prices` key, as the table matches it: lowercase, a version's dot as a dash ("opus-5.6" is "opus-5-6"). */
+const plainId = (id) => String(id ?? '').toLowerCase().replace(/\./g, '-');
 /** The version in a model id ("5-6", "5"), without a date or suffix after it; null when the id has none. */
 function versionOf(id) {
-  const m = /(?:opus|sonnet|haiku|fable|mythos)-(\d{1,2})(?:-(\d{1,2}))?(?!\d)/.exec(id);
+  const m = /(?:opus|sonnet|haiku|fable|mythos)-(\d{1,2})(?:-(\d{1,2}))?(?!\d)/.exec(plainId(id));
   return m ? (m[2] ? `${m[1]}-${m[2]}` : m[1]) : null;
 }
 /** The cache write factors on the input price (the same for every model). */
@@ -108,12 +110,12 @@ function setPriceOverrides(o) {
  *   family: string, known: boolean }}
  */
 function priceFor(model) {
-  const id = String(model ?? '').toLowerCase();
+  const id = plainId(model);
   const o = overrides();
   if (o && id) {
     const keys = Object.keys(o).filter((k) => !k.startsWith('_') && o[k] && typeof o[k] === 'object');
-    const exact = keys.find((k) => k.toLowerCase() === id);
-    const part = exact ?? keys.filter((k) => id.includes(k.toLowerCase())).sort((a, b) => b.length - a.length)[0];
+    const exact = keys.find((k) => plainId(k) === id);
+    const part = exact ?? keys.filter((k) => id.includes(plainId(k))).sort((a, b) => b.length - a.length)[0];
     if (part) return { price: fullPrice(o[part]), family: part, known: true };
   }
   const hit = id ? PRICE_TABLE.find((p) => p.match.test(id)) : null;
