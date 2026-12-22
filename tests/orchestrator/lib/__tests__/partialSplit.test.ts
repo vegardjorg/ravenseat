@@ -181,6 +181,31 @@ describe('openPoints: what is left after a delivery, from its newest report (MER
       expect(open(body), body).toBe(true);
   });
 
+  // Fix round 2 (reviewer L1).
+  it('a MET with a reservation is an open point, also on a DONE', () => {
+    for (const status of ['DONE', 'PARTIAL'])
+      for (const answer of ['MET except the docs', 'MET, partly', '1 MET, but not on Windows', '**MET** (apart from the docs)', 'MET, however the docs are missing'])
+        expect(PS.openPoints({ report: judged(status, [`One: ${answer}`]), acceptance: ['One'] }), `${status} ${answer}`).toMatchObject({ open: true, unmet: [1] });
+    expect(PS.openPoints({ report: judged('DONE', ['One: MET: x.test.ts, all but one case is new']), acceptance: ['One'] }).open).toBe(false);
+  });
+
+  // Fix round 2 (reviewer L2): a sentence after "none" can be work, so a PARTIAL closes only on words that are known.
+  it('on a PARTIAL only a bare none or known closing words under Not done are nothing open', () => {
+    const open = (body: string, status = 'PARTIAL') => PS.openPoints({ report: judged(status, ['One: MET x'], `\n## Not done\n\n${body}`) }).open;
+    for (const body of ['None. The docs still need writing', 'Nothing, the writer waits on C', 'None: see below', 'None. Done. The docs still need writing'])
+      expect(open(body), body).toBe(true);
+    for (const body of ['None', '- none.', 'n/a', 'None. Done.', 'Nothing, everything is merged.', 'None (all the criteria are met)', '- none\n- none'])
+      expect(open(body), body).toBe(false);
+    expect(open('None. The docs were already there', 'DONE')).toBe(false);
+  });
+
+  // Fix round 2 (reviewer L3): draft-result writes this line when the task has no criteria.
+  it('the skeleton line "None set on the task." is no criterion, so a bare PARTIAL still does not say what is left', () => {
+    const report = 'RESULT status=PARTIAL branch=queue/A commits=1\n## Acceptance criteria\n\nNone set on the task.\n';
+    expect(PS.openPoints({ report })).toMatchObject({ open: null, text: '' });
+    expect(PS.openPoints({ report, acceptance: ['One'] })).toMatchObject({ open: true, unmet: [1] });
+  });
+
   it('not known is null, never "nothing open": no report, no RESULT line, a bare PARTIAL, or a DONE for a tip that did not merge', () => {
     for (const o of [{}, { report: '# Report A\n\nNo result line.' }, { report: 'RESULT status=PARTIAL branch=queue/A commits=1' }, { report: judged('DONE', ['One: MET x']), landed: false }])
       expect(PS.openPoints(o)).toMatchObject({ open: null, text: '' });
@@ -210,7 +235,7 @@ describe('ownerPoints and openPoints: an owner answer newer than the report is a
   });
 
   it('an answer from before the report is known to it; one whose time or report cannot be read is kept', () => {
-    expect(PS.ownerPoints(asks, answered(EARLY), REPORTED)).toEqual({ answers: [], waiting: [] });
+    expect(PS.ownerPoints(asks, answered(EARLY), REPORTED)).toMatchObject({ answers: [], waiting: [] });
     expect(PS.ownerPoints(asks, answered(undefined), REPORTED).answers).toHaveLength(1);
     expect(PS.ownerPoints(asks, answered(EARLY), null).answers).toHaveLength(1);
   });
@@ -219,7 +244,7 @@ describe('ownerPoints and openPoints: an owner answer newer than the report is a
     const q = answered(LATE);
     expect(PS.ownerPoints(A({ waiting_on: ['Q-1'] }), q, REPORTED).answers).toHaveLength(1);
     expect(PS.ownerPoints(A(), { ...q, question: { 'Q-1': { text: 'x', track: 'A' } } }, REPORTED).answers).toHaveLength(1);
-    expect(PS.ownerPoints(A({ merge_waiting_on: ['Q-1'] }), q, REPORTED)).toEqual({ answers: [], waiting: [] });
+    expect(PS.ownerPoints(A({ merge_waiting_on: ['Q-1'] }), q, REPORTED)).toMatchObject({ answers: [], waiting: [] });
     const resumed = A({ resumed: [{ answer: 'old', answered_at: EARLY }, { answer: 'Use C', answered_at: LATE, by: 'owner' }] });
     expect(PS.ownerPoints(resumed, {}, REPORTED).answers).toEqual([{ id: null, text: expect.stringContaining('Use C') }]);
   });
@@ -230,6 +255,38 @@ describe('ownerPoints and openPoints: an owner answer newer than the report is a
     expect(read(A(), {}, met(2))).toMatchObject({ open: true, questions: [], text: expect.stringContaining('asks 2 owner question(s)') });
     expect(read(asks, open, met(1, 'DONE'))).toMatchObject({ open: false, text: '' });
     expect(read(asks, answered(LATE), met(1, 'DONE'))).toMatchObject({ open: true, questions: ['Q-1'] });
+  });
+
+  // Fix round 2 (reviewer M1): the ids under Owner questions decide which answer belongs to which question.
+  const lists = (items: string, questions = 1, status = 'PARTIAL') => met(questions, status).replace('## Owner questions\n\nnone', `## Owner questions\n\n${items}`);
+
+  it('a listed question answered before the report was written goes to the rest as an answer, never as unanswered', () => {
+    for (const items of ['- Q-1', '1. **Q-1**: Which format?', 'Q-1 (which format)']) {
+      const p = read(asks, answered(EARLY), lists(items));
+      expect(p, items).toMatchObject({ open: true, questions: ['Q-1'] });
+      expect(p.text, items).toMatch(/- Q-1 "Which format\?" Answer: "Use B" \(owner, 2026-01-01/);
+      expect(p.text, items).not.toContain('with no answer');
+    }
+    // Also when the task no longer names the question; one the report does not list, and one on a DONE, stay out.
+    expect(read(A(), answered(EARLY), lists('- Q-1')).text).toContain('Use B');
+    expect(read(asks, answered(EARLY), met(0))).toMatchObject({ open: false, text: '' });
+    expect(read(asks, answered(EARLY), lists('- Q-1', 1, 'DONE'))).toMatchObject({ open: false, text: '' });
+    // Resolved without an answer text, and listed but still open on a question the task does not name.
+    expect(read(A(), { resolved: ['Q-1'] }, lists('- Q-1')).text).toContain('resolved, but its text is not in the queue');
+    expect(read(A(), { question: { 'Q-1': { text: 'Which format?' } } }, lists('- Q-1'))).toMatchObject({ open: true, questions: ['Q-1'], text: expect.stringContaining('not answered yet') });
+  });
+
+  it('an unrelated answer never hides a question the report asks in free text', () => {
+    const free = '- Which colour, as in Q-1?';
+    for (const [report, n] of [[lists(free), 1], [lists(`- Q-1\n${free}`, 2), 2], [lists(`- Q-1\n${free}`), 2]] as [string, number][])
+      for (const time of [EARLY, LATE]) {
+        const p = read(asks, answered(time), report);
+        expect(p.open).toBe(true);
+        expect(p.text).toContain(`asks ${n} owner question(s), and 1 of them`);
+        expect(p.text).toContain('Which colour');
+      }
+    const resumed = A({ resumed: [{ answer: 'Go on', answered_at: LATE, by: 'owner' }] });
+    expect(read(resumed, {}, lists('- Which colour?')).text).toMatch(/Go on[\s\S]*Which colour/);
   });
 
   it('beside a report that does not say what is left, the answer does not hide that', () => {

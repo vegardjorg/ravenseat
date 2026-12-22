@@ -13,7 +13,8 @@
 //      project, feature, class, focus stage and priority, split_from <id>. MERGE-NEWEST-RESULT-1 (FR-152, FR-158): never
 //      the whole original mission, and no rest task when the newest report has no open point. The newest report decides,
 //      not delivered_partial: a merge that ran while the fix round's receive still did read the first round's PARTIAL.
-//      An owner answer newer than the report is an open point, and so is what the reader does not understand on a PARTIAL;
+//      An owner answer newer than the report is an open point, and so is (on a PARTIAL) an earlier answer to a question
+//      the report lists by its id, and what the reader does not understand;
 //   2. moves a dependent's depends_on from <id> to the rest only when the report says the rest is required for it (names
 //      the dependent's id in the rest text); every other dependent is released by <id>'s done;
 //   3. runs `set <id> done` the same way the done step does, so open review items and WIRE items still hold <id> (the
@@ -65,8 +66,16 @@ const NOTHING_FIRST = /^[-*_`\s]*(?:none|nothing|n\/a)[*_`]*(?:\s*[.,;:!(]|\s+[-
 /** What takes a leading "nothing" back: an exception, or a list item after it. Then the body is open work. */
 const EXCEPTION = /\b(?:except|but|besides|however|apart from|other than)\b|\n\s*(?:[-*]|\d+[.)])\s+(?!(?:none|nothing|n\/a)\b)\S/i;
 
-function nothing(body) {
-  return BARE_NOTHING.test(body) || (NOTHING_FIRST.test(body) && !EXCEPTION.test(body));
+/** The words that may follow "none." on a PARTIAL: they only say again that it is finished. Any other sentence can be work. */
+const ALL_DONE = '(?:all|everything)(?:\\s+of\\s+it|\\s+(?:the\\s+)?(?:work|(?:acceptance\\s+|bonus\\s+)?(?:criteria|lines|points|parts)))?' +
+  '(?:\\s+(?:is|are|was|were|has\\s+been|have\\s+been))?(?:\\s+(?:now|already))?\\s+(?:built|done|met|finished|completed?|delivered|implemented|fixed|merged)';
+const CLOSING = new RegExp(`^(?:[\\s.,;:!()*_\`–—-]*(?:none|nothing|n/a|see\\s+above|done|${ALL_DONE})\\b)+[\\s.,;:!()*_\`–—-]*$`, 'i');
+
+/** Does the body say there is nothing? `done`: the report is a DONE; on anything else only a bare "none" or CLOSING counts. */
+function nothing(body, done = false) {
+  if (BARE_NOTHING.test(body)) return true;
+  const m = NOTHING_FIRST.exec(body);
+  return !!m && (done ? !EXCEPTION.test(body) : CLOSING.test(body.slice(m[0].length)));
 }
 
 /** Every section whose heading matches, as its lines, up to the next heading of the same or a higher level. */
@@ -91,10 +100,10 @@ function sections(text, heading) {
 
 /**
  * The "Not done" part of a track report: every section under a heading like "Not done", "Remaining" or "Rest". Empty
- * when the report has none, or only ones that say "none".
+ * when the report has none, or only ones that say "none" (`done`: see nothing).
  */
-function restSection(reportText) {
-  const parts = sections(reportText, REST_HEADING).filter((p) => !nothing(p.slice(1).join('\n')));
+function restSection(reportText, done = false) {
+  const parts = sections(reportText, REST_HEADING).filter((p) => !nothing(p.slice(1).join('\n'), done));
   return cap(parts.map((p) => p.join('\n').trim()).join('\n\n'));
 }
 
@@ -109,8 +118,11 @@ const FIRST_VERDICT = new RegExp(`^[\\s:>\\u2013\\u2014-]*${VERDICT_AT}(${verdic
 const LINE_VERDICT = new RegExp(`(?::|^(?=[-*\\dA]))\\s*(?:[-*]\\s+)?${VERDICT_AT}(${verdictWords('MET')})${VERDICT_END}`);
 /** Anywhere else only a word that says "not met" counts: a MET that is not where the answer starts is never read as met. */
 const ANY_UNMET = /\b(?:(?:[Nn]ot|NOT)(?:\s+[A-Za-z]+)?\s+MET|(?:[Pp]artially|PARTIALLY|[Pp]artly|PARTLY)\s+MET|UNCLEAR)\b/;
-/** A MET with a reservation right after it ("MET except the docs"): not a verdict this reader understands. */
-const RESERVATION = /^[\s,;:.(*_`–—-]*(?:partly|partially|in part|mostly|almost|except|apart from|but)\b/i;
+/** A MET with a reservation right after it ("MET except the docs"): the answer names a gap, so it is open, also on a DONE. */
+const RESERVATION = /^[\s,;:.(*_`–—-]*(?:partly|partially|in part|mostly|almost|except|besides|however|apart from|other than|but)\b/i;
+const RESERVED = 'MET with a reservation';
+/** What draft-result writes under the acceptance heading of a task with no criteria: no answer, so it is skipped. */
+const NO_CRITERIA = /^None set on the task\.?$/i;
 
 /** One line of text as draft-result writes it in a report (lib/draftResult.js defuse), so a criterion is found again. */
 const flat = (s) => String(s ?? '').replace(/\s+/g, ' ').replace(/status\s*[=:]\s*/gi, 'status: ').trim();
@@ -141,14 +153,15 @@ function verdictOf(text, known) {
   // Right after the criterion and its colon only the first word counts ("half of it: MET for A" is no MET).
   const m = (part == null ? null : FIRST_VERDICT.exec(part)) ?? (part != null && /^[*_`\s]*(?::|[-–—]|$)/.test(part) ? null : LINE_VERDICT.exec(from));
   if (!m) return ANY_UNMET.exec(from)?.[0] ?? null;
-  return m[1] === 'MET' && RESERVATION.test(from.slice(m.index + m[0].length)) ? null : m[1];
+  return m[1] === 'MET' && RESERVATION.test(from.slice(m.index + m[0].length)) ? RESERVED : m[1];
 }
 
 /**
  * The answers under a heading: { n (the number the line gives, else its place), text (wrapped lines joined on), verdict
- * (null when it names none it can read) }. Null when the report has no such section. `known`: the criteria or bonus texts.
+ * (null when it names none it can read) }. Null when the report has no such section. `known`: the criteria or bonus texts;
+ * `done`: see nothing.
  */
-function answersUnder(text, heading, known = []) {
+function answersUnder(text, heading, known = [], done = false) {
   const texts = [...new Set((known ?? []).map(flat).filter(Boolean))].sort((x, y) => y.length - x.length);
   const found = sections(text, heading);
   if (!found.length) return null;
@@ -159,11 +172,37 @@ function answersUnder(text, heading, known = []) {
     else items[items.length - 1] += `\n   ${line.trim()}`;
   }
   return items
-    .filter((t) => !nothing(t))
+    .filter((t) => !nothing(t, done) && !NO_CRITERIA.test(t))
     .map((t, i) => {
       const n = /^(?:[-*]\s+)?\**A?(\d+)\b/.exec(t);
       return { n: n ? Number(n[1]) : i + 1, text: t, verdict: verdictOf(t, texts) };
     });
+}
+
+/**
+ * The questions under a report's "Owner questions" heading: `ids`, the question ids an item starts with (`isId`: is it a
+ * question in the queue); `matched`, those that are the item's whole question ("Q-1", "Q-1, Q-2", "Q-1: which format?");
+ * `free`, how many other items ask something. An id further into an item is only a mention, never the question itself.
+ */
+function listedQuestions(text, isId) {
+  const ids = new Set();
+  const matched = new Set();
+  let free = 0;
+  for (const item of text.split(/\n\s*\n|\n(?=\s*(?:[-*]|\d+[.)])\s)/)) {
+    let left = item.replace(/^\s*(?:(?:[-*]|\d+[.)])\s+)?/, '');
+    const first = [];
+    for (;;) {
+      const m = /^[\s*_`",;&]*(?:and\s+)?[*_`"]*([A-Za-z0-9][\w.-]*)/.exec(left);
+      const id = m && [m[1], m[1].replace(/[._-]+$/, '')].find(isId);
+      if (!id) break;
+      first.push(id);
+      left = left.slice(m[0].length - (m[1].length - id.length));
+    }
+    first.forEach((id) => ids.add(id));
+    if (first.length && /^[\s*_`"]*(?:$|[:.,;()–—-])/.test(left)) first.forEach((id) => matched.add(id));
+    else if (item.includes('?')) free += 1;
+  }
+  return { ids, matched, free };
 }
 
 /**
@@ -173,7 +212,9 @@ function answersUnder(text, heading, known = []) {
  * @param {object} task the task
  * @param {object} queue the queue (question, resolved, resolutions)
  * @param {number|null} since when the report was written (ms); null (no report): every answer counts
- * @returns {{ answers: { id: string|null, text: string }[], waiting: { id: string, text: string }[] }}
+ * @returns {{ answers: { id: string|null, text: string }[], waiting: { id: string, text: string }[],
+ *   other: { id: string, text: string, answered: boolean }[] }} other: the rest of the queue's questions, for openPoints to
+ *   find one the report lists (answered before it was written, or not named on the task)
  */
 function ownerPoints(task, queue, since = null) {
   const after = (time) => {
@@ -189,16 +230,21 @@ function ownerPoints(task, queue, since = null) {
   const resolved = new Set(queue?.resolved ?? []);
   const answers = [];
   const waiting = [];
-  for (const id of ids) {
+  const other = [];
+  for (const id of new Set([...ids, ...Object.keys(queue?.question ?? {}), ...resolved, ...Object.keys(queue?.resolutions ?? {})])) {
     const asked = queue?.question?.[id]?.text ? ` "${queue.question[id].text}"` : '';
     const r = queue?.resolutions?.[id];
-    if (r && after(r.time))
-      answers.push({ id, text: `- ${id}${asked} Answer: ${r.answer == null ? 'resolved, but its text is not in the queue (see the decision log)' : `"${r.answer}"`} (${r.by ?? '?'}, ${r.time ?? '?'})` });
-    else if (!r && !resolved.has(id)) waiting.push({ id, text: `- ${id}${asked} (not answered yet)` });
+    const answered = !!r || resolved.has(id);
+    const text = answered
+      ? `- ${id}${asked} Answer: ${r?.answer == null ? 'resolved, but its text is not in the queue (see the decision log)' : `"${r.answer}"`} (${r?.by ?? '?'}, ${r?.time ?? '?'})`
+      : `- ${id}${asked} (not answered yet)`;
+    if (ids.has(id) && r && after(r.time)) answers.push({ id, text });
+    else if (ids.has(id) && !answered) waiting.push({ id, text });
+    else other.push({ id, text, answered });
   }
   for (const r of Array.isArray(task?.resumed) ? task.resumed : [])
     if (r?.answer && after(r.answered_at ?? r.time)) answers.push({ id: null, text: `- Answer: "${r.answer}" (${r.by ?? '?'}, ${r.answered_at ?? r.time ?? '?'})` });
-  return { answers, waiting };
+  return { answers, waiting, other };
 }
 
 /**
@@ -220,30 +266,39 @@ function openPoints({ report = '', handover = '', acceptance = null, bonus: bonu
   const status = result?.status ?? null;
   const done = status === 'DONE';
   const fresh = owner?.answers ?? [];
-  // A question on a DONE is its own item; on a PARTIAL it can be why the track stopped.
-  const waiting = done ? [] : (owner?.waiting ?? []);
-  const unseen = done ? 0 : Math.max(0, (Number(result?.ownerQuestions) || 0) - fresh.length - waiting.length);
-  const asked = sections(report, /^(#{1,6})\s*owner questions?\b/i).map((p) => p.slice(1).join('\n').trim()).filter((s) => !nothing(s)).join('\n');
+  // A question on a DONE is its own item; on a PARTIAL it can be why the track stopped. The ids under Owner questions say
+  // which question an answer belongs to, so an unrelated answer never counts for one asked in free text.
+  const asked = done ? '' : sections(report, /^(#{1,6})\s*owner questions?\b/i).map((p) => p.slice(1).join('\n').trim()).filter((s) => !nothing(s)).join('\n\n');
+  const other = owner?.other ?? [];
+  const known = new Set([...fresh, ...(owner?.waiting ?? []), ...other].map((x) => x.id).filter(Boolean));
+  const list = listedQuestions(asked, (id) => known.has(id));
+  const early = other.filter((x) => x.answered && list.ids.has(x.id));
+  const waiting = done ? [] : [...(owner?.waiting ?? []), ...other.filter((x) => !x.answered && list.ids.has(x.id))];
+  // A report that lists nothing gives no ids to match by: the task's own questions stand in.
+  const matched = asked ? list.matched.size : [...fresh, ...waiting].filter((x) => x.id).length;
+  const count = done ? 0 : Number(result?.ownerQuestions) || 0;
+  const unseen = count ? Math.max(0, count - matched, list.free) : 0;
   const listed = (title, items) => (items?.length ? cap([`## ${title}`, ...items.map((x) => x.text)].join('\n')) : '');
   const ownerText = [
     listed('Owner answers given after the report', fresh),
+    listed('Owner answers to questions the report lists, given before it was written', early),
     listed('Owner questions with no answer', [
       ...waiting,
-      ...(unseen ? [{ text: `- The report asks ${result.ownerQuestions} owner question(s), and ${unseen} of them has no answer after it in the queue.${asked ? ` The report says:\n${asked}` : ''}` }] : []),
+      ...(unseen ? [{ text: `- The report asks ${Math.max(count, matched + list.free)} owner question(s), and ${unseen} of them cannot be matched to a question in the queue.${asked ? ` The report says:\n${asked}` : ''}` }] : []),
     ]),
   ].filter(Boolean).join('\n\n');
-  const questions = [...new Set([...fresh, ...waiting].map((x) => x.id).filter(Boolean))];
+  const questions = [...new Set([...fresh, ...early, ...waiting].map((x) => x.id).filter(Boolean))];
   if (done && !landed) return { open: null, text: ownerText, unmet: null, status, questions, named: false };
   // A DONE is the track's word that the rest is finished, so there only an answer that says otherwise is open.
   const isOpen = (x) => (x.verdict ? x.verdict !== 'MET' : !done);
-  const answers = answersUnder(report, ACCEPT_HEADING, acceptance);
+  const answers = answersUnder(report, ACCEPT_HEADING, acceptance, done);
   const unanswered = answers && !done
     ? (acceptance ?? []).map((text, i) => ({ n: i + 1, text: `${i + 1}. ${text}: the report has no answer` })).filter((c) => !answers.some((x) => x.n === c.n))
     : [];
   const unmet = answers ? [...answers.filter(isOpen), ...unanswered] : null;
-  const bonus = (answersUnder(report, BONUS_HEADING, (bonusTexts ?? []).map((t) => flat(t).slice(0, BONUS_CUT).trim())) ?? []).filter(isOpen);
+  const bonus = (answersUnder(report, BONUS_HEADING, (bonusTexts ?? []).map((t) => flat(t).slice(0, BONUS_CUT).trim()), done) ?? []).filter(isOpen);
   const own = [
-    restSection(report), listed('Acceptance criteria not met', unmet), listed('Bonus lines not done', bonus), done ? '' : cap(handover),
+    restSection(report, done),listed('Acceptance criteria not met', unmet), listed('Bonus lines not done', bonus), done ? '' : cap(handover),
   ].filter(Boolean).join('\n\n');
   const closed = done || (status === 'PARTIAL' && answers?.length > 0);
   return {
