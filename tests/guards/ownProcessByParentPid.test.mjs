@@ -133,6 +133,7 @@ test('no process recognises its own run by its parent pid (hand down an own run 
   );
 });
 
+// skip-ok: GATE8_ROOT is set by hand only, for a red-first run on older code, which has other exceptions
 test('every exception still matches a line in the tree (a fixed site leaves the list)', { skip: !!process.env.GATE8_ROOT }, () => {
   const seen = new Set(hits(REPO));
   const stale = [...EXCEPTIONS.keys()].filter((k) => !seen.has(k));

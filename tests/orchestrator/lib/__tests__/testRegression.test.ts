@@ -216,6 +216,7 @@ describe('check with a fake copy, git and runner', () => {
   });
 
   // KS-S35 (example-RV33 security L1): a test file that is a symlink in the copy is never written through.
+  // skip-ok: Windows without the symlink right cannot make the link
   it.skipIf(!CAN_LINK)('a symlinked test file in the copy is not run, and the link target is left alone', () => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-rg-'));
     dirs.push(folder);

@@ -135,6 +135,7 @@ describe('readTrim: untouched calls', () => {
       try {
         fs.symlinkSync(out, path.join(root, 'link'), 'junction');
       } catch (e) {
+        // skip-ok: without the link there is nothing to test, and the skip names the OS error
         ctx.skip(`the OS refused the junction or symlink: ${(e as NodeJS.ErrnoException).code ?? e}`);
       }
       expect(T.trimAllowed(path.join(root, 'link', 'b.jsonl'), { root, fs })).toBe(false);

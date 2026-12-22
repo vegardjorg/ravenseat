@@ -82,6 +82,7 @@ function cli(cwd: string, ...args: string[]) {
 describe('the hooks with a space and a non-ASCII letter in every path', () => {
   it('the push guard denies a forced push from the worktree and lets git status run', () => {
     const forced = `${['gi', 't'].join('')} ${['pu', 'sh'].join('')} --force origin main`;
+    // hook-env-ok: every hook runs with its cwd in the temp project, which is the root it finds (no QUEUE_* on purpose)
     expect(hook('hook-push-guard.mjs', { ...agent, tool_name: 'Bash', tool_input: { command: forced } }, worktree)?.permissionDecision).toBe('deny');
     expect(hook('hook-push-guard.mjs', { ...agent, tool_name: 'Bash', tool_input: { command: 'git status' } }, worktree)).toBeNull();
   });

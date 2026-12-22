@@ -131,6 +131,7 @@ test('no lock holder is read from the first token (pick the first usable token)'
   );
 });
 
+// skip-ok: GATE5_ROOT is set by hand only, for a red-first run on older code, which has other exceptions
 test('every exception still matches a read in the tree (a fixed site leaves the list)', { skip: !!process.env.GATE5_ROOT }, () => {
   const seen = new Set();
   for (const base of SCAN) {
