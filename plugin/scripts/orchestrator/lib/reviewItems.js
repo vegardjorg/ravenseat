@@ -301,15 +301,17 @@ const deltaCloseOn = () => true;
  */
 function greenDeltaCloses(o, reports) {
   const out = [];
+  const timeOf = (r) => {
+    const at = Date.parse(r.time);
+    return Number.isFinite(at) ? at : 0; // no readable time: the oldest
+  };
   const types = [...new Set((reports ?? []).map((r) => r?.type).filter(Boolean))];
   // Each reviewer's green delta round (its newest report): round and tip.
   const green = new Map();
   for (const type of types) {
     const mine = (reports ?? [])
       .filter((r) => r?.type === type && r.report)
-      .map((r) => ({ r, at: Date.parse(r.time) }))
-      .sort((p, q) => (Number.isFinite(p.at) ? p.at : 0) - (Number.isFinite(q.at) ? q.at : 0)) // no readable time: oldest
-      .map((x) => x.r);
+      .sort((p, q) => timeOf(p) - timeOf(q));
     const newest = mine.at(-1);
     if (!newest) continue;
     // REVIEW-GATE-HOLES-1 (audit 18.12 #4): a file report closes nothing without its review binding, as the merge gate
