@@ -584,7 +584,7 @@ describe('ravenseat settings advise (read only)', () => {
     const claudeDir = path.join(root, 'claude-home');
     fs.mkdirSync(claudeDir, { recursive: true });
     fs.writeFileSync(path.join(claudeDir, 'settings.json'), '{"cleanupPeriodDays": 90}');
-    env.RAVENSEAT_CLAUDE_DIR = claudeDir;
+    env.RAVENSEAT_CLAUDE_DIR = claudeDir; // this test only: beforeEach builds a new env
     const before = snapshot();
     const r = await ravenseat(['settings', 'advise']);
     expect(r.code, r.err).toBe(0);
@@ -598,7 +598,6 @@ describe('ravenseat settings advise (read only)', () => {
     expect(json.offers[0]).toMatchObject({ suggest: '1h', suggestText: '"subagentPromptCacheTtl": "1h"' });
     expect(json.facts).toMatchObject({ freeMemGb: null, cpuBusyPct: null, otherProcesses: [] });
     expect(snapshot()).toEqual(before);
-    delete env.RAVENSEAT_CLAUDE_DIR;
   });
 
   it('settings set --via advise records setting-changed with via advise', async () => {

@@ -242,14 +242,17 @@ function topByName(list, n = 3) {
     .map(([name, mb]) => ({ name, gb: Math.round((mb / 1024) * 10) / 10 }));
 }
 
-/** Free memory, CPU load over about 200 ms and the top programs, now. Reads only; a failed part is null or []. */
-function readLoad() {
-  const os = require('node:os');
+/**
+ * Free memory, CPU load over about 200 ms and the top programs, now. Reads only; a failed part is null or []. `os` and
+ * `topProcesses` are passed in by the tests only.
+ */
+function readLoad({ os = require('node:os'), topProcesses = require('./loadSlots.js').topProcesses } = {}) {
   const before = os.cpus();
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200); // a short synchronous pause between two samples
   const busy = cpuBusyPct(before, os.cpus());
   // lib/loadSlots.js reads the listing (one tasklist or ps call, fail-open: null); every process, then summed per name.
-  const procs = topByName(require('./loadSlots.js').topProcesses({ limit: 100000, fake: '' }) ?? []);
+  // fake '': a QUEUE_LOAD in the environment would otherwise turn the listing off.
+  const procs = topByName(topProcesses({ limit: 100000, fake: '' }) ?? []);
   return { freeMemGb: Math.round((os.freemem() / 1024 ** 3) * 10) / 10, cpuBusyPct: busy, otherProcesses: procs };
 }
 
@@ -464,6 +467,7 @@ module.exports = {
   adviseLines,
   cpuBusyPct,
   topByName,
+  readLoad,
   readClaudeSettings,
   claudeSettingsFrom,
   CLAUDE_OFFERS,
