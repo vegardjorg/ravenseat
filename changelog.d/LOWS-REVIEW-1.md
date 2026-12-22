@@ -1,0 +1,1 @@
+Added: deferred Low findings get a regular review: when enough new ones have piled up, the pulse has one read-only agent check the top files against today's code, and at most 3 fix tasks are proposed for your yes (`ravenseat finding lows --brief` and `--record`).

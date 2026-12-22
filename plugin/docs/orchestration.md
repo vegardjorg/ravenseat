@@ -319,6 +319,28 @@ off. The push guard denies its `git push`; no guard denies `git commit`, so the 
 Its cost is counted the way the general-purpose helper's was: per agent type, and under no task unless its prompt
 names one.
 
+### The review of deferred Low findings
+
+A Low put in a rest task (`review-item --batch`) is easy to forget. `orchestrator pulse` prints one `LOWS REVIEW DUE`
+line when 200 new Lows were deferred since the last review, or after 7 days with at least 30 new ones, at most every 2
+days. The orchestrator then starts the review by itself; what comes out of it are proposals only.
+
+1. `ravenseat finding lows --brief --scratchpad <dir>` writes the brief: the 12 highest scored files from
+   `finding lows`, at most 10 rows each, with the whole finding text from the reviewer's report (a text that is no
+   longer found is marked as cut), as quoted data. It names one agent to start: `researcher`, which reads the code and
+   writes only its answer file.
+2. The agent answers per row: `fix` (still wrong, and a user can reach it today), `gone`, `covered` (by an open task) or
+   `leave` (with `latent:` when no user can reach it), with `file:line` or the task id.
+3. `ravenseat finding lows --record <answer file>` checks the whole answer first: a missing row, a file that is not
+   there or a cut answer changes nothing. Then it proposes at most 3 tasks (`LOWS-<n>`), each at most 15 findings and 6
+   files; one may be a gate, when the same mistake shows in 3 or more tasks. Each settled row gets its outcome in the
+   finding log and is not offered again, and the rest task or pack that holds it is told. A `fix` row that did not fit,
+   or whose task is being worked on, stays unknown for a later review.
+
+A `LOWS-<n>` task never starts without your yes: it is always `proposed`, and auto-accept never takes it. Cancelling one
+settles its rows; `ravenseat finding outcome` changes a single row. There is no setting: it is one small agent at most
+every 2 days, and it stops nothing.
+
 ## Why it is cheap (context discipline)
 
 Every turn re-reads the whole conversation, mostly from the prompt cache. Cost therefore grows with turns times
