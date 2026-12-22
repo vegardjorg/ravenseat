@@ -24,7 +24,7 @@
 //      choices (product, architecture, security, legal, database, dependency, delete, ui, followups) stay questions.
 // Push is never affected: nothing here reads or changes a push rule. Night runs (cli/runOnce.mjs, lib/supervisor.js)
 // still skip a PARTIAL delivery: an unattended tick never merges unfinished work.
-// Pure: no file or process access. Tested in tests/orchestrator/lib/__tests__/autoAgreed.test.ts.
+// Pure, but for what a grant decision reads (grantDecision.js repoReader). Tested in tests/orchestrator/lib/__tests__/autoAgreed.test.ts.
 // =============================================================
 'use strict';
 
@@ -147,10 +147,12 @@ function missionNames(task, p) {
  * names), unless the owner approved the task and its mission names that file.
  * @param {object} task the task (title, mission, bonus, owned_files, approved_by, added_by)
  * @param {string} p a normalised entry (ownedFilesAdd.splitFiles)
- * @param {{ config?: object, protectedPaths?: string[], diff?: string }} o diff (GRANT-TIER-1, receive): the branch's
- *   diff, so the `text-edit` rule of grantDecision decides an instruction or doc file; without it, as before.
+ * @param {{ config?: object, protectedPaths?: string[], diff?: string, readText?: Function }} o diff (GRANT-TIER-1,
+ *   receive): the branch's diff, so the `text-edit` rule of grantDecision decides an instruction or doc file; without it,
+ *   as before. readText (OWNED-FILES-AUTO-2): the file reader; default the text the task delivers (grantDecision.js
+ *   repoReader).
  */
-function grantReason(task, p, { config, protectedPaths = [], diff, isHotspot, readMission } = {}) {
+function grantReason(task, p, { config, protectedPaths = [], diff, isHotspot, readMission, readText } = {}) {
   if (!on(config) || !agreed(task)) return null;
   const GD = require('./grantDecision.js');
   // Why the path is granted, whether or not the task owns it already (receive asks for the files added during the
@@ -162,14 +164,16 @@ function grantReason(task, p, { config, protectedPaths = [], diff, isHotspot, re
     ...(typeof diff === 'string' ? { diff } : {}),
     ...(typeof isHotspot === 'function' ? { isHotspot } : {}),
     ...(typeof readMission === 'function' ? { readMission } : {}),
+    ...(typeof readText === 'function' ? { readText } : {}),
   };
   const d = GD.grantDecision({ ...task, owned_files: owned }, p, { config, protectedPaths, ...extra });
   return GD.isAutoGrant(d) ? d.reason : null;
 }
 
-/** The function addFilesPlan and receiveLines take as `autoGrant`: (p) => reason or null. */
-function grantFor(task, { config, protectedPaths = [], diff, isHotspot, readMission } = {}) {
-  return (p) => grantReason(task, p, { config, protectedPaths, diff, isHotspot, readMission });
+/** The function addFilesPlan and receiveLines take as `autoGrant`: (p) => reason or null. One file reader for all paths. */
+function grantFor(task, { config, protectedPaths = [], diff, isHotspot, readMission, readText } = {}) {
+  const read = readText ?? require('./grantDecision.js').repoReader(task);
+  return (p) => grantReason(task, p, { config, protectedPaths, diff, isHotspot, readMission, readText: read });
 }
 
 /**

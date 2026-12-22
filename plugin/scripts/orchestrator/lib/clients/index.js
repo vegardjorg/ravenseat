@@ -272,6 +272,19 @@ function transcriptsOf(rowOrAttempt, { sourceOf = source } = {}) {
 }
 
 /**
+ * Per agent id, the client its time log rows name, as a row-like record for source() and transcriptsOf()
+ * (HOST-AUDIT-FIX-2): a reader that has only the agent id opens its transcript through this, never through the host. The
+ * newest row that names a client wins; { client: null } when none does (a legacy row).
+ * @param {{ agent_id?: string, client?: string|null }[]|null} rows
+ * @returns {Map<string, { client: string|null }>}
+ */
+function clientsByAgent(rows) {
+  const out = new Map();
+  for (const r of rows ?? []) if (r?.agent_id && (r.client || !out.has(r.agent_id))) out.set(r.agent_id, { client: r.client ?? null });
+  return out;
+}
+
+/**
  * Does the host start a task for this client as one of its own agents? Read from the worker's explicit `agentOf`
  * (never from the registry position): Claude Code tasks start as agents of a Claude Code host; Codex runs by hand
  * (CX-0b, owner 06.12). A missing task id is the default client; a missing host id is currentHost() (HN-1). An unknown
@@ -368,6 +381,7 @@ module.exports = {
   worker,
   source,
   transcriptsOf,
+  clientsByAgent,
   sameTurnLines,
   dispatchAdapterOf,
   relayWord,

@@ -33,6 +33,10 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A merge reuses the track's green gate run when a check was skipped only for paths the track did not change
 - `fill` no longer starts a task that changes a file together with a task that reads it, whichever of the two is picked first.
 - A partial merge makes a rest task with only the open points of the newest report and the owner's answers given after it, and none when nothing is open.
+- With RAVENSEAT_HOST set to another client, Claude agents keep their track and cost in the time log, and Claude tracks keep the Claude instructions.
+- Receive no longer waits minutes for the old version of a slow test file: the regression check has 60 s in all, and the review package names each changed test file it did not run
+- With RAVENSEAT_HOST set to codex or antigravity, the board, the review gate and the cost measurement still find and read Claude agents' transcripts, and a Codex agent is never read as Claude.
+- A batch merge no longer lands a task that was parked, blocked, set back, given new commits or stopped by its review while its gate ran; the rest is gated once more without it. It also leaves out a task with an open fix round, and waits up to 30 s for a merge lock held for a moment.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.
@@ -49,6 +53,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Receive and draft-result name every acceptance criterion and bonus line a track left unanswered, a MET that cites a file the branch did not change, and a fix round that changed none of its finding files (warnings only)
 - A Models card in the board's Settings with three choices (Standard, Save tokens, Highest quality), a model and effort per task type under Adjust, a preview before it is saved and one Undo.
 - When the machine slept, the queue says so in one line with the start, end and length, that time no longer counts as a stuck run or a silent track, and `ravenseat fill` warns once per session on a laptop that will fall asleep on battery.
+- The gate gives no verdict (exit 3, never green or red) when a test wrapper stops itself on an overloaded machine, so the run can be repeated without a search for a culprit; a second such stop in a row on the same code is red.
 
 ### Changed
 - Board Settings shows each setting with its name, control and one short line, the rest of the help behind its "?" button, and the rows appear at once while the tidy count fills in after.

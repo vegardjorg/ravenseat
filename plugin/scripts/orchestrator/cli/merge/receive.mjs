@@ -1142,7 +1142,7 @@ export function receivePackage({
     tasks: read().tasks ?? [],
     protectedPaths: ownedProtected,
     cli: CLI,
-    autoGrant: require('./lib/autoAgreed.js').on(CONFIG) ? require('./lib/autoAgreed.js').grantFor(o0, { config: CONFIG, protectedPaths: ownedProtected, diff, ...grantContext() }) : null,
+    autoGrant: require('./lib/autoAgreed.js').on(CONFIG) ? require('./lib/autoAgreed.js').grantFor({ ...o0, branch }, { config: CONFIG, protectedPaths: ownedProtected, diff, ...grantContext() }) : null,
   }))
     console.log(l);
   // The reuse and scope facts (lib/scopeNotes.js, bolk B1 of the scope drift plan): a name the base already defines, a

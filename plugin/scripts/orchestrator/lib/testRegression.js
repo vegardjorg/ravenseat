@@ -14,12 +14,14 @@
 //   2. A temporary copy of the delivered tip (lib/gateClean.js make, a detached worktree under <dataFolder>/clean-gate,
 //      with the shared folders linked), never the track's worktree, never committed. Each picked file gets its merge-base
 //      text there and runs on its own with the project's test command (tests.runFiles, else gates.redOnBase), all of
-//      them inside the gate budget (baseGate.timeoutSec). The copy is removed in every case.
+//      them, the copy included, inside the check's own total limit (LIMIT_SEC, RECEIVE-REGRESS-FAST-1). A file the
+//      project has measured as slower than the limit is not started. The copy is removed in every case.
 //   3. Old file green: the change to it was tidying, one INFO line. Old file red: what the test expects changed. The
 //      WARNING names the failing tests and their first assertion line; a "Regression" section goes in 00-package.md, a
 //      finding log row is written (caught_by test-weakening, excerpt "regression: ..."), and a file with no "Test changes"
-//      line in track-result.md adds reviewer-tests to the review. An old file that cannot run (it imports a removed
-//      helper, a renamed module, the budget ran out) is a "not run: <reason>" line: information, never a red.
+//      line in track-result.md adds reviewer-tests to the review. An old file that did not run (it imports a removed
+//      helper, a renamed module, it is too slow, the limit ran out) is a "not run: <reason>" line: information, never a
+//      red and never a green. The "Regression" section names it too and asks for its Test changes line.
 // One fixed behaviour (scope freeze 14.12): always on, a warning only, never a stop, no setting.
 //
 // The parsing and the texts are pure; check() does the I/O through what the caller hands it (git, run, copies), so the
@@ -35,8 +37,15 @@ const TW = require('./testWeakening.js');
 
 /** At most this many old files run per delivery; the rest are named as not run. */
 const MAX_FILES = 10;
-/** The budget for all the runs together when baseGate.timeoutSec is not a positive number (the gate budget's default). */
-const DEFAULT_BUDGET_SEC = 900;
+/**
+ * The check's own total limit in seconds, for the copy and all the runs together (RECEIVE-REGRESS-FAST-1). It was the
+ * gate budget (900 s by default, 3600 s here), so receive stood for minutes on one slow file before the reviewers came.
+ */
+const LIMIT_SEC = 60;
+/** How long the read of the measured file times may take. */
+const TIMES_TIMEOUT_MS = 10_000;
+/** How much of the limit the warm-up read of the copy may take (warmCopy). */
+const WARM_MAX_MS = 15_000;
 /** The output lines kept per run, for the failing names and the first assertion line. Never stored. */
 const TAIL_LINES = 120;
 /** A file name a test runner runs (helpers and fixtures under a tests folder are test files, but not runnable). */
@@ -102,10 +111,83 @@ function commandOf(config) {
   return rb?.command ?? null;
 }
 
-/** The gate budget in seconds (baseGate.timeoutSec), for all the old files together. Pure. */
+/** The check's total limit in seconds: LIMIT_SEC, or the gate budget (baseGate.timeoutSec) when that is shorter. Pure. */
 function budgetSecOf(config) {
   const n = Number(config?.baseGate?.timeoutSec);
-  return Number.isFinite(n) && n > 0 ? n : DEFAULT_BUDGET_SEC;
+  return Number.isFinite(n) && n > 0 ? Math.min(n, LIMIT_SEC) : LIMIT_SEC;
+}
+
+// The project's own scripts read the per-file times (scripts/e2e-growth.mjs latestTimes: the newest measured time, else
+// the slow list's median), so the E2E-GROWTH line and this check never disagree on a file. They are ES modules and this
+// path is synchronous (Node 20 has no require of one), so a short child process imports them.
+const TIMES_SCRIPT = [
+  "import fs from 'node:fs';",
+  "import path from 'node:path';",
+  "import { pathToFileURL } from 'node:url';",
+  'const [root, ...files] = process.argv.slice(1);',
+  "const load = (f) => import(pathToFileURL(path.join(root, 'scripts', f)).href);",
+  "const [growth, runs] = [await load('e2e-growth.mjs'), await load('test-runs.mjs')];",
+  'let slow = null;',
+  "try { slow = JSON.parse(fs.readFileSync(path.join(root, 'scripts', 'slow-e2e.json'), 'utf8')); } catch { slow = null; }",
+  'const times = growth.latestTimes(runs.readRuns(runs.fileTimesPath(root)), slow);',
+  'console.log(JSON.stringify(files.map((f) => [f, times.get(f) ?? null])));',
+].join('\n');
+
+/**
+ * The measured seconds of `files`, from the main tree `root` (never the track's worktree). A project without the scripts
+ * has none, and a failed read gives none with the reason: the total limit then decides alone. Never throws.
+ * @returns {{ times: Map<string, number>, error: string|null }}
+ */
+function measuredTimes({ root, files, spawn = spawnSync, exists = fs.existsSync }) {
+  const none = (error) => ({ times: new Map(), error });
+  try {
+    if (!root || !files?.length) return none(null);
+    if (!['e2e-growth.mjs', 'test-runs.mjs'].every((f) => exists(path.join(root, 'scripts', f)))) return none(null);
+    const r = spawn(process.execPath, ['--input-type=module', '-e', TIMES_SCRIPT, root, ...files], {
+      cwd: root,
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: TIMES_TIMEOUT_MS,
+    });
+    if (r.error) return none(clip(r.error.message ?? r.error));
+    if (r.status !== 0) return none(clip(String(r.stderr ?? '').split(/\r?\n/).find((l) => /Error/.test(l)) ?? `exit ${r.status}`));
+    return { times: new Map(JSON.parse(r.stdout).filter(([, s]) => Number.isFinite(s))), error: null };
+  } catch (e) {
+    return none(clip(e?.message ?? e));
+  }
+}
+
+// The first read of each file in a new copy is slow on some machines (measured on Windows: 37 s for 774 test files read
+// one by one, 0.4 s the second time), and a test runner that reads every test file at start pays that before its first
+// test, so the first old file ran out of the limit. Four at a time (Node's own file threads) took 5 s; more was no faster.
+const WARM_SCRIPT = [
+  "const fs = require('node:fs');",
+  "const files = JSON.parse(fs.readFileSync(0, 'utf8'));",
+  'let i = 0;',
+  'const next = async () => { while (i < files.length) await fs.promises.readFile(files[i++]).catch(() => null); };',
+  'for (let n = 0; n < 4; n += 1) next();',
+].join('\n');
+
+/**
+ * Reads the copy's tracked test files once, in parallel, so the first run does not wait on them. Never a symlink (git
+ * mode 120000): it may point anywhere. Never throws; a failure only means a slow first run.
+ * @returns {{ error: string|null }}
+ */
+function warmCopy({ folder, timeoutMs, git = gitDefault, spawn = spawnSync }) {
+  try {
+    const r = git(['ls-files', '-s', '-z'], folder);
+    if (r?.status !== 0) return { error: 'the test files could not be listed' };
+    const files = r.stdout
+      .split('\0')
+      .map((l) => /^100\d{3} \S+ \d\t(.+)$/s.exec(l)?.[1])
+      .filter((p) => p && RUNNABLE.test(p.split('/').pop()));
+    if (!files.length) return { error: null };
+    const c = spawn(process.execPath, ['-e', WARM_SCRIPT], { cwd: folder, input: JSON.stringify(files), encoding: 'utf8', windowsHide: true, timeout: timeoutMs });
+    if (c.error) return { error: clip(c.error.message ?? c.error) };
+    return { error: c.status === 0 ? null : `exit ${c.status}` };
+  } catch (e) {
+    return { error: clip(e?.message ?? e) };
+  }
 }
 
 /**
@@ -150,11 +232,11 @@ function failuresOf(output) {
 
 /**
  * One run's result. `r` is { status, timedOut, error, output }. Returns { result: 'green'|'red'|'not-run', reason,
- * failures }. A load error, a command that cannot start or the budget running out is not-run (information, never red).
+ * failures }. A load error, a command that cannot start or the limit running out is not-run (information, never red).
  */
-function classify(r) {
+function classify(r, limitSec = LIMIT_SEC) {
   const output = stripAnsi(r?.output ?? '');
-  if (r?.timedOut) return { result: 'not-run', reason: 'the gate budget ran out', failures: [] };
+  if (r?.timedOut) return { result: 'not-run', reason: `stopped at the regression check's total limit of ${limitSec} s`, failures: [] };
   if (r?.error && typeof r?.status !== 'number') return { result: 'not-run', reason: `the test command could not start (${clip(r.error.message ?? r.error, 120)})`, failures: [] };
   if (r?.status === 0) return { result: 'green', reason: null, failures: [] };
   const failures = failuresOf(output);
@@ -198,11 +280,14 @@ function explained(file, reportText) {
 /**
  * The check. Never throws; the copy is removed in every case.
  * @param {{ root: string, base: string, mergeBase: string, tip: string, files: string[], command: string|null,
- *   budgetSec?: number, maxFiles?: number, links?: string[], linkFrom?: string[], report?: string|null,
+ *   budgetSec?: number, measured?: Map<string, number>|null, maxFiles?: number, links?: string[], linkFrom?: string[], report?: string|null,
  *   git?: (args: string[], cwd: string) => {status:number, stdout:string, stderr?:string},
  *   run?: (command: string, o: {cwd: string, timeoutMs: number}) => {status:number|null, timedOut?:boolean, error?:any, output?:string},
- *   copies?: object, now?: () => number, at?: string }} o
- *   root: the repo to copy; base: the copies' folder (<dataFolder>/clean-gate); copies: lib/gateClean.js.
+ *   warm?: (o: {folder: string, timeoutMs: number}) => {error: string|null}, copies?: object, now?: () => number, at?: string }} o
+ *   root: the repo to copy; base: the copies' folder (<dataFolder>/clean-gate); copies: lib/gateClean.js; budgetSec: the
+ *   total limit, copy included; measured: each file's known seconds (measuredTimes). A file over the limit is not
+ *   started, and the quickest known files run first, so the limit cuts as few as it can. warm: the warm-up read of the
+ *   new copy before the first run (warmCopy), inside the limit; none when left out.
  * @returns {{ at, tip, command, files: object[], skipped: object[], error: string|null, removed: true|string|null }}
  */
 function check(o) {
@@ -211,18 +296,27 @@ function check(o) {
   const run = o.run ?? runDefault;
   const GC = o.copies ?? require('./gateClean.js');
   const maxFiles = Number.isInteger(o.maxFiles) && o.maxFiles > 0 ? o.maxFiles : MAX_FILES;
-  const budgetMs = (Number(o.budgetSec) > 0 ? Number(o.budgetSec) : DEFAULT_BUDGET_SEC) * 1000;
+  const limitSec = Number(o.budgetSec) > 0 ? Number(o.budgetSec) : LIMIT_SEC;
+  const secOf = (p) => o.measured?.get(p) ?? null;
+  const shownSec = (s) => `${Math.round(s * 10) / 10} s`;
   const all = (o.files ?? []).map(norm).filter(Boolean);
   const rec = { at: o.at ?? new Date().toISOString(), tip, command, files: [], skipped: [], error: null, removed: null };
   if (!all.length) return rec;
-  const picked = all.slice(0, maxFiles);
-  rec.skipped = all.slice(maxFiles).map((p) => ({ path: p, reason: `over the cap of ${maxFiles} files` }));
+  const t0 = now();
+  const entryOf = (p, reason) => ({ path: p, result: 'not-run', reason, failures: [], explained: explained(p, report) });
+  const slow = all.filter((p) => secOf(p) > limitSec);
+  // A file with no measured time may be slow, so it runs after the known ones (a stable sort keeps the rest in order).
+  const fits = all.filter((p) => !slow.includes(p)).sort((x, y) => (secOf(x) ?? limitSec) - (secOf(y) ?? limitSec));
+  const picked = fits.slice(0, maxFiles);
+  rec.files = slow.map((p) => entryOf(p, `not started: measured at ${shownSec(secOf(p))}, over the regression check's limit of ${limitSec} s`));
+  rec.skipped = fits.slice(maxFiles).map((p) => ({ path: p, reason: `over the cap of ${maxFiles} files`, explained: explained(p, report) }));
   const notRun = (reason) => {
-    rec.files = picked.map((p) => ({ path: p, result: 'not-run', reason, failures: [], explained: explained(p, report) }));
+    rec.files.push(...picked.map((p) => entryOf(p, reason)));
     return rec;
   };
   if (!command) return notRun('no test command for named files (tests.runFiles)');
   if (!mergeBase || !tip) return notRun('no merge base or tip to compare');
+  if (!picked.length) return rec; // nothing to run: no copy either
   const made = GC.make({ base, cwd: root, sha: tip });
   try {
     if (!made.ok) return notRun(`the temporary copy could not be made: ${made.error}`);
@@ -230,18 +324,26 @@ function check(o) {
       const l = GC.linkShared({ base, name: made.name, folder: made.folder, links, from: linkFrom });
       if (!l.ok) return notRun(`the temporary copy's shared folders could not be linked: ${l.error}`);
     }
-    const t0 = now();
+    if (o.warm) {
+      const spare = limitSec * 1000 - (now() - t0);
+      if (spare > 0) rec.warmError = o.warm({ folder: made.folder, timeoutMs: Math.min(spare, WARM_MAX_MS) })?.error ?? null;
+    }
     for (const p of picked) {
-      const entry = { path: p, result: 'not-run', reason: null, failures: [], explained: explained(p, report) };
+      const entry = entryOf(p, null);
       rec.files.push(entry);
       const old = git(['show', `${mergeBase}:${p}`], root);
       if (!old || old.status !== 0) {
         entry.reason = 'the base version could not be read';
         continue;
       }
-      const left = budgetMs - (now() - t0);
+      const left = limitSec * 1000 - (now() - t0);
       if (left <= 0) {
-        entry.reason = 'the gate budget ran out';
+        entry.reason = `not started: the regression check's total limit of ${limitSec} s was used up`;
+        continue;
+      }
+      // Known not to fit in what is left: starting it would only use up the seconds an unmeasured file after it could have.
+      if (secOf(p) * 1000 > left) {
+        entry.reason = `not started: measured at ${shownSec(secOf(p))}, and ${shownSec(left / 1000)} of the regression check's limit of ${limitSec} s was left`;
         continue;
       }
       const dest = path.join(made.folder, ...p.split('/'));
@@ -263,7 +365,7 @@ function check(o) {
       } catch (e) {
         r = { status: null, error: e };
       }
-      const c = classify(r);
+      const c = classify(r, limitSec);
       entry.result = c.result;
       entry.reason = c.reason;
       entry.failures = c.failures;
@@ -271,6 +373,10 @@ function check(o) {
     return rec;
   } catch (e) {
     rec.error = clip(e?.message ?? e);
+    // Every file left is named as not run: a file missing from the record would read as nothing to look at.
+    const why = `the check stopped (${rec.error})`;
+    for (const f of rec.files) if (f.result === 'not-run' && !f.reason) f.reason = why;
+    rec.files.push(...picked.filter((p) => !rec.files.some((f) => f.path === p)).map((p) => entryOf(p, why)));
     return rec;
   } finally {
     if (made.name) {
@@ -301,6 +407,7 @@ function runDefault(command, { cwd, timeoutMs }) {
 }
 
 const red = (rec) => (rec?.files ?? []).filter((f) => f.result === 'red');
+const notRunOf = (rec) => [...(rec?.files ?? []).filter((f) => f.result === 'not-run'), ...(rec?.skipped ?? [])];
 const fname = (f) => (f.name ? `${f.name}: ${f.assertion ?? 'failed'}` : f.assertion ?? 'failed');
 
 /** Does the review need reviewer-tests (a red old file with no Test changes line)? Pure. */
@@ -325,27 +432,37 @@ function receiveLines(id, rec) {
           ? ' track-result.md has a Test changes line for it.'
           : ' track-result.md has no "Test changes: <file> | <why>" line for it, so reviewer-tests is added to the review.'),
     );
-  const notRun = [...rec.files.filter((f) => f.result === 'not-run'), ...(rec.skipped ?? [])];
+  const notRun = notRunOf(rec);
   if (notRun.length) lines.push(`INFO regression ${id}: not run: ${notRun.map((f) => `${f.path} (${f.reason})`).join('; ')}.`);
+  if (rec.warmError) lines.push(`INFO regression ${id}: the warm-up read of the copy did not finish (${rec.warmError}); the first file may start slowly.`);
   if (rec.error) lines.push(`INFO regression ${id}: not run: the check stopped (${rec.error}).`);
   if (rec.removed != null && rec.removed !== true) lines.push(`WARN regression ${id}: the temporary copy was not removed (${rec.removed}); the doctor's sweep tries again.`);
   return lines;
 }
 
-/** The "Regression" section of 00-package.md (lines), or [] when no old file went red. Pure. */
+/** The "Regression" section of 00-package.md (lines): the red old files and the ones not run, [] with neither. Pure. */
 function packageSection(rec) {
   const list = red(rec);
-  if (!list.length) return [];
-  const out = [
-    '',
-    '## Regression',
-    '',
-    `The base version of ${list.length === 1 ? 'this test file' : 'these test files'} fails on the delivered code${rec.command ? ` (\`${rec.command}\`)` : ''}: the track changed what the test expects. Check that the new expectation is the intended behaviour, not a test bent to fit the code.`,
-    '',
-  ];
+  const notRun = notRunOf(rec);
+  if (!list.length && !notRun.length) return [];
+  const out = ['', '## Regression'];
+  if (list.length)
+    out.push(
+      '',
+      `The base version of ${list.length === 1 ? 'this test file' : 'these test files'} fails on the delivered code${rec.command ? ` (\`${rec.command}\`)` : ''}: the track changed what the test expects. Check that the new expectation is the intended behaviour, not a test bent to fit the code.`,
+      '',
+    );
   for (const f of list) {
     out.push(`- \`${f.path}\`${f.explained ? ' (the report has a Test changes line)' : ' (no Test changes line in the report)'}`);
     for (const x of f.failures.slice(0, 5)) out.push(`  - ${codeSpan(fname(x))}`);
+  }
+  if (notRun.length) {
+    out.push('', 'Not run: the check says nothing about these changed test files, so a changed expectation in one is not shown here. Read what each diff changes in the expected values.', '');
+    for (const f of notRun)
+      out.push(
+        `- ${codeSpan(f.path)}: ${codeSpan(f.reason)}. ` +
+          (f.explained ? 'The report has a Test changes line: check it against the diff.' : `No Test changes line in the report: ask for it (${codeSpan(`Test changes: ${f.path} | <why>`)}).`),
+      );
   }
   const green = (rec.files ?? []).filter((f) => f.result === 'green');
   if (green.length) out.push('', `Green on the delivered code (tidying): ${green.map((f) => `\`${f.path}\``).join(', ')}.`);
@@ -371,11 +488,13 @@ function findingRow({ id, rec }) {
 
 module.exports = {
   MAX_FILES,
-  DEFAULT_BUDGET_SEC,
+  LIMIT_SEC,
   TAIL_LINES,
   pickModified,
   commandOf,
   budgetSecOf,
+  measuredTimes,
+  warmCopy,
   failuresOf,
   classify,
   explained,

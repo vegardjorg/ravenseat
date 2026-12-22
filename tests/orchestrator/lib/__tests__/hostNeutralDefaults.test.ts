@@ -165,8 +165,11 @@ describe('HN-10: the readers that named no client read the host', () => {
       host(h);
       return MT.makeQueueCommon('## Common protocol\n<CLIENT_CONTEXT_CAP>\n', '/s');
     };
-    expect(common('codex')).toContain('**When your context is nearly full**');
-    expect(common('nope')).toContain('<CLIENT_CONTEXT_CAP>');
+    // HOST-AUDIT-FIX-1: a mission without a client is a Claude task, so the common protocol keeps Claude's text.
+    const claude = common('claude');
+    expect(claude).not.toContain('<CLIENT_CONTEXT_CAP>');
+    expect(common('codex')).toBe(claude);
+    expect(common('nope')).toBe(claude);
   });
 
   it('the lint baseline keeps only the HN-6 readers (rateLimits.js, usageLimit.js)', () => {

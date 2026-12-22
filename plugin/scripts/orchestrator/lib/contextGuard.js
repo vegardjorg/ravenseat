@@ -55,7 +55,8 @@ const defaultClient = () => require('./clients/hookSurface.js').hookClient();
 // AUDIT-1812E-AFTER-1: a client without a transcript reader or hook answers (Codex, Antigravity today) skips cleanly:
 // the readers give their empty answer, the answer builders their plain form, instead of a TypeError in a hook.
 const entriesOf = (client) => (client?.entries && typeof client.entries.parse === 'function' ? client.entries : null);
-const hooksOf = (client) => (client?.hooks && typeof client.hooks.block === 'function' ? client.hooks : null);
+// HOST-AUDIT-FIX-1: the declared capability decides, not the function: Antigravity has a hooks.block that throws outside Stop.
+const hooksOf = (client) => (client?.capabilities?.hooks === true ? (client.hooks ?? null) : null);
 
 const STANDARD = Object.freeze({
   notice: 250_000,

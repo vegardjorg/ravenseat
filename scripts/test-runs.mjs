@@ -17,6 +17,10 @@
 //   failed_files (the first 50) and failed_file_count: the failing test files of a red quick gate run, added to the row by
 //   gates.mjs once it has read them from the output (QUICK-FAIL, FR-26): for a gate command gates.mjs names a file in
 //   RAVENSEAT_GATE_ROW_OUT, and appendRun writes the log's path and the exact line to it (gateRowNote).
+//   A full run's main suite (via test-phases, phase main; SUITE-OVERLOAD-1) also has pool_reason (why that many forks),
+//   files_done and files_total. While it runs its row is mode 'open' (openRun), and that row stays when the run is stopped
+//   from outside or by a time limit: run_s and files_done say how far it came. mode 'stopped' with overloaded: true is a
+//   run that stopped itself (scripts/test-load.mjs overloadWatch). Neither is mode 'full', so no median counts them.
 //   via test:changed: one row per run, --list included (no run_s and no exit then, list: true). via vitest: a plain
 //   `npm test` / `vitest run` (the reporter scripts/test-run-reporter.mjs); mode full without file filters, some with.
 //
@@ -73,7 +77,7 @@ export function appendRun(row, { root, env = process.env, file = null, maxBytes 
     fs.appendFileSync(target, JSON.stringify(clean) + '\n');
     gateRowNote(target, clean, env);
     if (fs.statSync(target).size > maxBytes) {
-      const lines = fs.readFileSync(target, 'utf8').split('\n').filter(Boolean);
+      const lines = fs.readFileSync(target, 'utf8').split('\n').filter((l) => l.trim());
       fs.writeFileSync(target, lines.slice(-keepLines).join('\n') + '\n');
     }
     return true;
@@ -81,6 +85,67 @@ export function appendRun(row, { root, env = process.env, file = null, maxBytes 
     // error-ignored: the log is a convenience; a run must never fail because of it
     return false;
   }
+}
+
+/** Room an open row keeps for its numbers to grow (openRun writes it over in place). */
+const OPEN_ROW_ROOM = 60;
+
+/**
+ * SUITE-OVERLOAD-1: the row of a full run that has not ended. A gate at its time limit kills the whole process tree
+ * (taskkill /T /F on Windows), so nothing can be written then; the row is therefore in the log from the start (mode
+ * 'open', `open`: its id) and update(fields) writes it over in place, in the same number of bytes, so a row another run
+ * appends meanwhile is never lost. close() blanks it (readers skip a blank line), after which the ended run's own row
+ * stands alone. A row that is gone (the log was cut or removed) is appended again. Off in CI and with
+ * RAVENSEAT_TEST_RUNS=off. update and close give true when written and never throw.
+ */
+export function openRun(row, { root, env = process.env, file = null } = {}) {
+  const id = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  let cur = { time: new Date().toISOString(), ...row, open: id };
+  let target = null;
+  const add = () => {
+    const line = JSON.stringify(cur);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.appendFileSync(target, `${line}${' '.repeat(OPEN_ROW_ROOM)}\n`);
+    return true;
+  };
+  /** Writes `text` over the open row: true when written, false when it does not fit, null when the row is not there. */
+  const over = (text) => {
+    const buf = fs.existsSync(target) ? fs.readFileSync(target) : Buffer.alloc(0);
+    const at = buf.indexOf(`"open":"${id}"`);
+    const end = at < 0 ? -1 : buf.indexOf(10, at);
+    if (end < 0) return null;
+    const start = buf.lastIndexOf(10, at) + 1;
+    const out = Buffer.from(text);
+    if (out.length > end - start) return false;
+    const fd = fs.openSync(target, 'r+');
+    try {
+      fs.writeSync(fd, Buffer.concat([out, Buffer.alloc(end - start - out.length, 32)]), 0, end - start, start);
+    } finally {
+      fs.closeSync(fd);
+    }
+    return true;
+  };
+  const safe = (fn) => {
+    try {
+      return target ? fn() : false;
+    } catch {
+      return false; // error-ignored: the log is a convenience; a run must never fail because of it
+    }
+  };
+  if (enabled(root, env) && !env.CI) target = file ?? logPath(root, env);
+  safe(add);
+  return {
+    update: (fields) =>
+      safe(() => {
+        cur = { ...cur, ...fields, time: new Date().toISOString() };
+        return over(JSON.stringify(cur)) ?? add();
+      }),
+    close: () => {
+      const done = safe(() => over('') === true);
+      target = null;
+      return done;
+    },
+  };
 }
 
 /**
@@ -151,7 +216,10 @@ export function runStats(rows, { days = DEFAULT_DAYS, now = Date.now() } = {}) {
     const t = Date.parse(r?.time);
     return Number.isFinite(t) && t >= from && t <= now + 60_000;
   });
-  const runs = inWindow.filter((r) => !r.list);
+  // SUITE-OVERLOAD-1: a full run without an end (mode open) or stopped on overload is no run time and no result.
+  const noEnd = (r) => r.mode === 'open' || r.mode === 'stopped';
+  const unfinished = inWindow.filter(noEnd).length;
+  const runs = inWindow.filter((r) => !r.list && !noEnd(r));
   const split = { full: 0, some: 0, none: 0 };
   for (const r of runs) if (r.mode in split) split[r.mode]++;
   const via = {};
@@ -162,7 +230,8 @@ export function runStats(rows, { days = DEFAULT_DAYS, now = Date.now() } = {}) {
   return {
     days,
     runs: runs.length,
-    lists: inWindow.length - runs.length,
+    lists: inWindow.length - runs.length - unfinished,
+    unfinished,
     split,
     via,
     medianShare: share,
@@ -178,15 +247,16 @@ const fmtS = (s) => (s === null ? '-' : s >= 120 ? `${(s / 60).toFixed(1)} min` 
 /** The read view as lines. */
 export function statsLines(stats, file) {
   const out = [`Test runs, last ${stats.days} days (${file}):`];
+  const noEnd = stats.unfinished ? [`  no end: ${stats.unfinished} full run(s) stopped early, stopped from outside or still running (not counted in the rest)`] : [];
   if (!stats.runs) {
-    out.push(`  no runs logged${stats.lists ? ` (${stats.lists} --list picks)` : ''}`);
+    out.push(`  no runs logged${stats.lists ? ` (${stats.lists} --list picks)` : ''}`, ...noEnd);
     return out;
   }
   const via = Object.entries(stats.via).map(([k, v]) => `${v} ${k}`).join(', ');
   out.push(`  runs ${stats.runs}: full ${stats.split.full}, some ${stats.split.some}, none ${stats.split.none} (${via})${stats.lists ? `; ${stats.lists} --list picks not counted` : ''}`);
   out.push(`  median picked share (test:changed, FULL as 100 %): ${stats.medianShare === null ? '-' : `${Math.round(stats.medianShare * 100)} %`}`);
   out.push(`  median run time: ${fmtS(stats.medianRunS)} (full ${fmtS(stats.medianRunSByMode.full)}, some ${fmtS(stats.medianRunSByMode.some)}); median pick time ${stats.medianPickS === null ? '-' : `${stats.medianPickS.toFixed(1)} s`}`);
-  out.push(`  failed runs: ${stats.failedRuns}`);
+  out.push(`  failed runs: ${stats.failedRuns}`, ...noEnd);
   return out;
 }
 
@@ -296,8 +366,38 @@ export function fileTimesRow(files, { root, now = new Date(), runS = null, exit 
   };
 }
 
-/** Appends a per-file times row and keeps the newest `keep` rows. Gives true when written. Never throws. */
-export function appendFileTimes(row, { root, env = process.env, file = null, keep = FILE_TIMES_KEEP } = {}) {
+/** The checked-in slow list (scripts/slow-e2e.json), or null when it is missing or broken. */
+function readSlowList(root) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(root, SLOW_FILE), 'utf8')); // node-safety-ok: a checked-in file --write makes without a BOM
+  } catch {
+    return null; // error-ignored: no list; --propose-slow then adds everything
+  }
+}
+
+/**
+ * SLOW-LIST-FRESH-1: one warning line naming the files the slow list misses though their measured median is at or over
+ * the threshold, or null (none missing, or no readable list). A file made after the list was measured runs in every
+ * local suite until someone runs --propose-slow, which also needs whole runs; so a local run that left the listed files
+ * out counts here, since the file itself did run in it. Overloaded and stopped runs do not. Only ever a warning.
+ */
+export function slowListWarning(rows, current, { exists = null } = {}) {
+  if (!Array.isArray(current?.files)) return null;
+  const listed = new Set(current.files.map((f) => f?.file));
+  const usable = (rows ?? []).filter((r) => r?.complete === true || Number(r?.heavy_left_out) > 0).map((r) => ({ ...r, complete: true, heavy_left_out: 0 }));
+  const missed = proposeSlow(usable, { exists }).files.filter((f) => !listed.has(f.file));
+  if (!missed.length) return null;
+  return (
+    `test-runs: warning: ${SLOW_FILE} misses ${missed.length} file(s) measured at ${PROPOSE_THRESHOLD_SEC} s or more: ` +
+    `${missed.map((f) => `${f.file} (${f.medianSec} s)`).join(', ')}. See node scripts/test-runs.mjs --propose-slow.`
+  );
+}
+
+/**
+ * Appends a per-file times row and keeps the newest `keep` rows, then says through `warn` when the slow list misses a
+ * slow file (slowListWarning). Gives true when written. Never throws.
+ */
+export function appendFileTimes(row, { root, env = process.env, file = null, keep = FILE_TIMES_KEEP, warn = console.log } = {}) {
   try {
     if (!enabled(root, env) || env.CI) return false;
     const target = file ?? fileTimesPath(root, env);
@@ -306,6 +406,12 @@ export function appendFileTimes(row, { root, env = process.env, file = null, kee
     fs.appendFileSync(target, JSON.stringify(clean) + '\n');
     const lines = fs.readFileSync(target, 'utf8').split('\n').filter(Boolean);
     if (lines.length > keep) fs.writeFileSync(target, lines.slice(-keep).join('\n') + '\n');
+    try {
+      const line = slowListWarning(readRuns(target), readSlowList(root), { exists: (f) => fs.existsSync(path.join(root, f)) });
+      if (line) warn(line);
+    } catch {
+      // error-ignored: the row is written; a warning that cannot be made or shown never fails a run
+    }
     return true;
   } catch {
     // error-ignored: the log is a convenience; a run must never fail because of it
@@ -398,13 +504,9 @@ export function slowListText(current, proposal, { thresholdSec = PROPOSE_THRESHO
 export function proposeSlowLines({ root, env = process.env, runs = PROPOSE_RUNS, thresholdSec = PROPOSE_THRESHOLD_SEC } = {}) {
   const file = fileTimesPath(root, env);
   const rows = readRuns(file);
-  let current = null;
-  try {
-    current = JSON.parse(fs.readFileSync(path.join(root, SLOW_FILE), 'utf8'));
-  } catch {
-    current = null; // error-ignored: no list yet, everything is added
-  }
-  const p = proposeSlow(rows, { runs, thresholdSec, exists: (f) => fs.existsSync(path.join(root, f)), current: current?.files ?? null });
+  const current = readSlowList(root);
+  const exists = (f) => fs.existsSync(path.join(root, f));
+  const p = proposeSlow(rows, { runs, thresholdSec, exists, current: current?.files ?? null });
   const d = slowDiff(current, p.files);
   const lines = [
     `Slow list proposal (${SLOW_FILE}) from ${file}: ${p.used} representative full run(s) (${p.skipped.incomplete} incomplete, ${p.skipped.overloaded} overloaded and ${p.skipped.partial} without the heavy E2E files left out), median of each file's last ${runs}, ${thresholdSec} s or more.`,
@@ -419,6 +521,9 @@ export function proposeSlowLines({ root, env = process.env, runs = PROPOSE_RUNS,
     for (const f of d.removed) lines.push(`  - ${f}`);
     for (const c of d.changed) lines.push(`  ~ ${c.file}: ${c.from} s -> ${c.to} s`);
   }
+  // Also names a slow file with too few whole runs for the proposal above.
+  const warning = slowListWarning(rows, current, { exists });
+  if (warning) lines.push(warning);
   return { lines, text: p.used ? slowListText(current, p, { thresholdSec, runs }) : null, proposal: p, diff: d };
 }
 
