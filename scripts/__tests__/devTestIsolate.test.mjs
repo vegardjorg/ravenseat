@@ -42,6 +42,7 @@ describe('a copy of the dev scripts in another project refuses before it runs an
     'scripts/test-changed.mjs',
     'scripts/test-sequencer.mjs',
     'scripts/test-runs.mjs',
+    'scripts/test-run-reporter.mjs',
     'scripts/test-pools.mjs',
     'scripts/codeScanner.mjs',
     'scripts/lib/e2eFiles.mjs',

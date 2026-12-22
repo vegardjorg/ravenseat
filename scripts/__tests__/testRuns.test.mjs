@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { countTests, fileFilters } from '../test-run-reporter.mjs';
+import TestRunReporter, { countTests, fileFilters, fileLineOf } from '../test-run-reporter.mjs';
 import {
   appendFileTimes,
   appendRun,
@@ -153,6 +153,25 @@ describe('the reporter helpers', () => {
     const mod = (states) => ({ children: { allTests: () => states.map((s) => ({ result: () => ({ state: s }) })) } });
     expect(countTests([mod(['passed', 'failed']), mod(['passed', 'skipped'])])).toEqual({ tests: 4, failed: 1, modules: 2 });
     expect(countTests(undefined)).toEqual({ tests: 0, failed: 0, modules: 0 });
+  });
+
+  // GUARDS-STALL-1: the last line before a silence says which file it stood in.
+  it('sayFiles: a line when a test file starts and when it is done, and one for its first red test; off by default', () => {
+    const lines = [];
+    const file = (name) => ({ moduleId: path.join(root, 'tests', name), errors: () => [] });
+    const red = (module) => ({ module, result: () => ({ state: 'failed', errors: [{ message: 'x' }] }) });
+    const r = new TestRunReporter({ sayFiles: (l) => lines.push(l) });
+    r.onInit({ config: { root } });
+    const [a, b] = [file('a.test.ts'), file('b.test.ts')];
+    r.onTestModuleQueued(a);
+    r.onTestCaseResult(red(a));
+    r.onTestCaseResult(red(a));
+    r.onTestModuleEnd(a);
+    r.onTestModuleQueued(b);
+    expect(lines).toEqual(['test:guards: file started: tests/a.test.ts', 'test:guards: red test in: tests/a.test.ts', 'test:guards: file done: tests/a.test.ts', 'test:guards: file started: tests/b.test.ts']);
+    expect(lines.map(fileLineOf).map((x) => x.what)).toEqual(['started', 'red', 'done', 'started']);
+    expect(fileLineOf('test:guards: the register tests started')).toBeNull();
+    expect(new TestRunReporter().sayFiles).toBeNull();
   });
 });
 

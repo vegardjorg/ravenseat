@@ -346,6 +346,38 @@ describe('a full run stops itself on overload, and leaves its row when it is kil
   });
 });
 
+// GUARDS-STALL-1: what only real processes show: a silent step's whole tree ends, its second run is the verdict.
+describe('test:guards: a real step that stands still (GUARDS-STALL-1)', () => {
+  it('its process tree is ended, it runs once more, and the green second run is green', async () => {
+    const dir = rootWith(null);
+    const file = path.join(dir, 'step.mjs');
+    // The first run starts a process of its own, says its pid and hangs; the second one finds the pid file and ends.
+    fs.writeFileSync(
+      file,
+      [
+        "import fs from 'node:fs';",
+        "import { spawn } from 'node:child_process';",
+        `const seen = ${JSON.stringify(path.join(dir, 'pid'))};`,
+        "if (fs.existsSync(seen)) { console.log('second run'); process.exit(0); }",
+        "const c = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit', windowsHide: true });",
+        'fs.writeFileSync(seen, String(c.pid));',
+        "console.log('test:guards: file started: tests/hangs.test.mjs');",
+        'setInterval(() => {}, 1000);',
+      ].join('\n'),
+    );
+    const { runStep, runSteps } = await import('../test-phases.mjs');
+    const lines = [];
+    const written = [];
+    const run = (s) => runStep(s, { silenceMs: 5000, write: (_, d) => written.push(d) });
+    expect(await runSteps([{ name: 'the fake step', args: [file] }], { run, say: (l) => lines.push(l) })).toBe(0);
+    expect(lines.join('\n')).toMatch(/the fake step stood still, no output for \d+ s \(still running: tests\/hangs\.test\.mjs\): stopped, and it runs once more/);
+    expect(lines.at(-1)).toMatch(/the fake step green in .*, on its second run/);
+    expect(written.join('')).toMatch(/second run/);
+    const pid = Number(fs.readFileSync(path.join(dir, 'pid'), 'utf8'));
+    expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
+  });
+});
+
 // SUITE-OVERLOAD-1 r1 (review M1): the real gates.mjs --full on a small repo whose test command is a declared wrapper that
 // ends as scripts/test-phases.mjs does. Its command line and marker are what the gate goes by, never the script's name.
 describe('gates.mjs gives no verdict on an overloaded suite (SUITE-OVERLOAD-1)', () => {

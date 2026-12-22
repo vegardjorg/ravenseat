@@ -9,6 +9,7 @@
 //     filters on the command line, some with them. Watch mode and CI (env CI) log nothing.
 // The main suite of a full run (scripts/test-phases.mjs) also gives it options (SUITE-OVERLOAD-1): then it keeps the run's
 // open row up to date and stops the run on an overloaded machine. That stop is the only thing it ever changes in a run.
+// In test:guards (RAVENSEAT_TEST_SAY_FILES=1, GUARDS-STALL-1) it prints one line when a test file starts and when it is done.
 // Every step is in a try/catch: the log is a convenience and never fails or changes a run.
 // =============================================================
 import fs from 'node:fs';
@@ -49,6 +50,19 @@ export function countTests(testModules) {
   return { tests, failed, modules: (testModules ?? []).length };
 }
 
+/**
+ * GUARDS-STALL-1: the lines that say where test:guards is, one form for the vitest step (the reporter below) and the node
+ * --test step (scripts/test-phases.mjs guardFileLines): a file started, it is done, it has a red test. Never the words the
+ * gate's error excerpt looks for (failed, Error, RED: lib/orchestratorHelp.js firstErrorLine). Pure.
+ */
+const FILE_WORDS = { started: 'file started', done: 'file done', red: 'red test in' };
+export const fileLine = (what, file) => `test:guards: ${FILE_WORDS[what]}: ${file}`;
+/** The { what, file } of such a line, or null. Pure. */
+export function fileLineOf(line) {
+  const m = /^test:guards: (file started|file done|red test in): (.+)$/.exec(line);
+  return m && { what: Object.keys(FILE_WORDS).find((k) => FILE_WORDS[k] === m[1]), file: m[2] };
+}
+
 /** How often a full run's open row gets its time and files done. */
 const OPEN_ROW_MS = 5_000;
 
@@ -57,8 +71,11 @@ export default class TestRunReporter {
    * Without options (vitest.config.mjs) it only counts. scripts/test-phases.mjs gives the main suite of a full run:
    * `openRow` (the fields of its open row, scripts/test-runs.mjs openRun), `watchOverload` (stop the run on an overloaded
    * machine, scripts/test-load.mjs overloadWatch) and `onOverload(state)` (called once). `log`, `now` and `timers`: tests.
+   * `sayFiles(line)` prints each test file's start and end (fileLine): on for test:guards (RAVENSEAT_TEST_SAY_FILES=1).
    */
-  constructor({ openRow = null, watchOverload = false, onOverload = () => {}, log = { root: ROOT }, now = Date.now, timers = { setInterval, clearInterval } } = {}) {
+  constructor({ openRow = null, watchOverload = false, onOverload = () => {}, log = { root: ROOT }, now = Date.now, timers = { setInterval, clearInterval }, sayFiles = process.env.RAVENSEAT_TEST_SAY_FILES === '1' ? (l) => process.stdout.write(`${l}\n`) : null } = {}) {
+    this.sayFiles = sayFiles;
+    this.redFiles = new Set();
     this.now = now;
     this.timers = timers;
     this.t0 = now();
@@ -100,6 +117,7 @@ export default class TestRunReporter {
   onTestModuleEnd(module) {
     if (!this.overload?.state()) this.done++;
     this.ownErrors(module, module);
+    this.sayFiles?.(fileLine('done', this.fileOf(module)));
   }
 
   /** A suite's own errors are its hooks' (beforeAll, afterAll); a test that failed in it has its own result. */
@@ -125,17 +143,29 @@ export default class TestRunReporter {
     }
   }
 
+  fileOf(module) {
+    return path.relative(this.vitest?.config?.root ?? ROOT, String(module?.moduleId ?? 'unknown')).replace(/\\/g, '/');
+  }
+
   /** One failure into the overload watch; the one that makes it an overload stops the run. */
   failed(module, errors) {
+    const file = this.fileOf(module);
+    if (this.sayFiles && !this.redFiles.has(file)) {
+      this.redFiles.add(file);
+      this.sayFiles(fileLine('red', file));
+    }
     if (!this.overload) return;
-    const file = path.relative(this.vitest?.config?.root ?? ROOT, String(module?.moduleId ?? 'unknown')).replace(/\\/g, '/');
     if (!this.overload.failed(file, errors)) return;
     this.stop();
     this.onOverload(this.overload.state());
   }
 
-  /** vitest cancels one project group at a time and starts the next one's files anyway, so each of those is stopped too. */
-  onTestModuleQueued() {
+  /**
+   * A worker takes the file, before its imports are loaded. vitest cancels one project group at a time and starts the
+   * next one's files anyway, so each of those is stopped too.
+   */
+  onTestModuleQueued(module) {
+    this.sayFiles?.(fileLine('started', this.fileOf(module)));
     if (this.overload?.state()) this.stop();
   }
 

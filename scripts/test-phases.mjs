@@ -43,7 +43,9 @@
 // Use: node scripts/test-phases.mjs [vitest args]          (npm test)
 //      node scripts/test-phases.mjs --consistency-only     (only phase 1, as the full run starts it: a check in seconds)
 //      node scripts/test-phases.mjs --files a b            (one plain vitest run of these files; the gate's file rerun)
-//      node scripts/test-phases.mjs --guards               (npm run test:guards: the guard tests, the register tests, the repo guards)
+//      node scripts/test-phases.mjs --guards               (npm run test:guards: the guard tests, the register tests, the repo guards;
+//                                                          a step silent for 2 minutes is stopped and run once more, exit 3
+//                                                          when it stands still again: no verdict, GUARDS-STALL-1)
 //      node scripts/test-phases.mjs --phase consistency|main [main's file filters] (one phase, in-process; what the parent starts)
 // =============================================================
 import { spawn, spawnSync } from 'node:child_process';
@@ -55,6 +57,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CONSISTENCY_TESTS, devRepoRefusal, upperDrive } from './test-changed.mjs';
 import { overloadLine, overloadText, poolFor, poolLine, poolReason, timeLimitOnly } from './test-load.mjs';
 import { heavyE2eExcludes, PHASE_EXCLUDE, sequencerClass } from './test-sequencer.mjs';
+import { fileLine, fileLineOf } from './test-run-reporter.mjs';
 import { appendFileTimes, appendRun, fileTimesRow, freeMemorySampler } from './test-runs.mjs';
 import { createRequire } from 'node:module';
 
@@ -234,7 +237,11 @@ export async function runPhases({ runPhase, runGuards = null, log = () => {}, sa
   // The guard tests (npm run test:guards, node --test, under a second) go first, locally as in CI's lint job: a red one
   // stops the run before the consistency phase (audit 11.12).
   if (runGuards) {
-    const g = runGuards();
+    const g = await runGuards();
+    if (g === STALLED_EXIT) {
+      say('test-phases: the guard tests (npm run test:guards) stood still: no verdict; the consistency phase and the main suite were not started');
+      return g;
+    }
     if (g !== 0) {
       say('test-phases: RED in the guard tests (npm run test:guards); the consistency phase and the main suite were not started');
       return g || 1;
@@ -530,9 +537,9 @@ async function main(argv) {
   // --guards: only the guard tests (npm run test:guards), with the file list Node 20 needs.
   // TEST-P0-1: then the register tests and the repo guards (guardExtraSteps), the quick gate's register coverage.
   if (argv.length === 1 && argv[0] === '--guards') {
-    const g = runGuards();
+    const g = await runGuards();
     if (g !== 0) return g;
-    return runSteps(guardExtraSteps({ changed: guardCodeFilesChanged() }), { run: (s) => spawnSync(process.execPath, s.args, { cwd: ROOT, stdio: 'inherit', windowsHide: true }).status ?? 1 });
+    return runSteps(guardExtraSteps({ changed: guardCodeFilesChanged() }), { run: runStep });
   }
   if (argv.length) return plainVitest(argv);
   const live = startLiveLog();
@@ -593,23 +600,144 @@ function pruneLiveLogs(dir) {
 /** npm run test:guards (node --test on tests/guards/*.test.mjs), in the foreground. Gives its exit code. A folder as
  * the argument fails on Windows (read as a module path), and Node 20 does not expand a glob itself (CI 12.12: "Could
  * not find tests/guards/*.test.mjs"), so the files are listed here. */
-function runGuards() {
+async function runGuards() {
   const files = fs.readdirSync(path.join(ROOT, 'tests', 'guards')).filter((f) => f.endsWith('.test.mjs')).sort().map((f) => path.join('tests', 'guards', f));
   if (!files.length) return 1;
-  return spawnSync(process.execPath, ['--test', ...files], guardsSpawnOptions()).status ?? 1;
+  return runSteps([guardTestsStep(files)], { run: runStep });
 }
 
 /**
- * TEST-WINHIDE-GAPS-1: the options of the node --test child of `npm run test:guards`. windowsHide hides that child only;
+ * The first step of `npm run test:guards`: the guard tests, with Node's own output for this Node and terminal (tap before
+ * Node 23 without a terminal, else spec: naming a second reporter turns the default off) and this file as the second
+ * reporter (guardFileLines, its default export). Pure.
+ */
+export function guardTestsStep(files) {
+  const own = process.stdout.isTTY || Number(process.versions.node.split('.')[0]) >= 23 ? 'spec' : 'tap';
+  const to = '--test-reporter-destination=stdout';
+  return { name: 'the guard tests', args: ['--test', `--test-reporter=${own}`, to, `--test-reporter=${pathToFileURL(SELF).href}`, to, ...files] };
+}
+
+/**
+ * GUARDS-STALL-1: a node --test reporter that says when each test file starts, is done, and has a red test (a todo case is
+ * none), in the lines of scripts/test-run-reporter.mjs fileLine. node --test gives a file as a test of its own, named by
+ * its path. Node 20 sends no end of a file, so there every started file counts as running.
+ */
+export default async function* guardFileLines(source) {
+  const slashed = (p) => String(p).replace(/\\/g, '/');
+  const red = new Set();
+  for await (const { type, data } of source) {
+    if (!data?.file) continue;
+    const file = slashed(path.relative(ROOT, data.file));
+    const isFile = data.nesting === 0 && slashed(data.file).endsWith(slashed(data.name)) && /\.test\.[cm]?js$/.test(data.name);
+    if (type === 'test:dequeue' && isFile) yield `${fileLine('started', file)}\n`;
+    else if (type === 'test:complete' && isFile) yield `${fileLine('done', file)}\n`;
+    else if (type === 'test:fail' && data.todo === undefined && !red.has(file)) {
+      red.add(file);
+      yield `${fileLine('red', file)}\n`;
+    }
+  }
+}
+
+/**
+ * GUARDS-STALL-1: how long a step of test:guards may write nothing before it is stopped. Measured 22.12: the longest quiet
+ * stretch of a green run is 4 s, and 60 s for the repo guards the first time in a new copy of the repo.
+ */
+export const SILENCE_MS = 120_000;
+/** The exit code of a step that stood still twice: no verdict, as gates.mjs's own for a stalled run. */
+export const STALLED_EXIT = 3;
+
+/**
+ * GUARDS-STALL-1: one step as a child process, its output passed on as it comes. After `silenceMs` without any, its process
+ * tree is ended: the child runs under lib/treeRun.js's guard in a group of its own, as gates.mjs starts a gate command, so
+ * the kill reaches all of it and only it, and nothing of it outlives this script. The tree counts as ended when its pipes
+ * close; when they do not within the grace time, `stalled.ended` is false.
+ * Gives { code, redIn, stalled }: the exit code, the first file with a red test (fileLine), and null or
+ * { sec, where, ended }. `start`, `kill`, `timers`, `now` and `write`: for the tests.
+ */
+export function runStep(step, { silenceMs = SILENCE_MS, start = spawn, kill = null, timers = { set: setTimeout, clear: clearTimeout }, now = Date.now, write = (stream, d) => stream.write(d) } = {}) {
+  const TR = require('../plugin/scripts/orchestrator/lib/treeRun.js');
+  return new Promise((resolve) => {
+    const options = guardsSpawnOptions();
+    const child = start(process.execPath, TR.guardExecArgs(step.args), { ...options, windowsHide: true, env: { ...options.env, ...step.env } });
+    const running = new Set();
+    let last = null; // the last line with text that names no file
+    let redIn = null;
+    let quietFrom = now();
+    let stalled = null;
+    let timer = null;
+    let exited = false;
+    const end = (code) => {
+      timers.clear(timer);
+      resolve({ code, redIn, stalled });
+    };
+    /** Ends without the pipes when a process outside the tree keeps them open. */
+    const giveUp = (after) => {
+      timers.clear(timer);
+      timer = timers.set(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        after();
+      }, TR.GRACE_MS);
+    };
+    const silent = () => {
+      const where = running.size ? `still running: ${[...running].join(', ')}` : last ? `last line: ${last}` : 'no line yet';
+      stalled = { sec: Math.round((now() - quietFrom) / 1000), where, ended: true };
+      giveUp(() => {
+        stalled.ended = false;
+        end(null);
+      });
+      (kill ?? TR.killTree)(child.pid);
+    };
+    const arm = () => {
+      timers.clear(timer);
+      timer = timers.set(silent, silenceMs);
+    };
+    const follow = (stream, to) => {
+      let rest = '';
+      stream.setEncoding('utf8');
+      stream.on('data', (d) => {
+        write(to, d);
+        const lines = (rest + d).replace(ANSI, '').split(/\r?\n/);
+        rest = lines.pop();
+        for (const l of lines) {
+          const f = fileLineOf(l);
+          if (f?.what === 'started') running.add(f.file);
+          else if (f?.what === 'done') running.delete(f.file);
+          else if (f) redIn ??= f.file;
+          else if (l.trim()) last = l.trim().slice(0, 200);
+        }
+        if (stalled || exited) return;
+        quietFrom = now();
+        arm();
+      });
+    };
+    follow(child.stdout, process.stdout);
+    follow(child.stderr, process.stderr);
+    child.on('error', (e) => {
+      write(process.stderr, `${e.message}\n`);
+      end(1);
+    });
+    // The step is over: its exit code counts, also when something it left behind still holds the pipes.
+    child.on('exit', (code) => {
+      exited = true;
+      if (!stalled) giveUp(() => end(code ?? 1));
+    });
+    child.on('close', (code) => end(stalled ? null : (code ?? 1)));
+    arm();
+  });
+}
+
+/**
+ * TEST-WINHIDE-GAPS-1: the options of a step's child of `npm run test:guards`. windowsHide hides that child only;
  * node --test starts one more process per file, and the guard files call git and node again, so the env also carries
  * the hide preload (hiddenWindowsEnv: on Windows only, RAVENSEAT_HIDE_WINDOWS=off turns it off). Required here, never at
- * load (DEVTEST-ISOLATE-1).
+ * load (DEVTEST-ISOLATE-1). Piped and in its own group for runStep; no stdin, so nothing can wait on it.
  * @param {Record<string, string | undefined>} [env]
  * @param {string} [platform]
  */
 export function guardsSpawnOptions(env = process.env, platform = process.platform) {
   const { hiddenWindowsEnv } = require('../plugin/scripts/orchestrator/lib/hideWindows.cjs');
-  return { cwd: ROOT, stdio: 'inherit', windowsHide: true, env: hiddenWindowsEnv(env, platform) };
+  return { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], detached: true, windowsHide: true, env: hiddenWindowsEnv(env, platform) };
 }
 
 /**
@@ -633,28 +761,48 @@ export const GUARD_REGISTER_TESTS = [
  * The steps of `npm run test:guards` after the guard tests, in order: the register tests that exist under root (one
  * vitest run), then scripts/precheck-guards.mjs with the store register check (on any change, as the vitest file
  * was) and on `changed` (hermeticEnv, renameGuard, noRawQueueSeed and the e2eFiles
- * ratchet, a text scan well under a second). Each step is { name, args } for `node <args>`. Pure.
+ * ratchet, a text scan well under a second). Each step is { name, args, env? } for `node <args>`. Pure.
  */
 export function guardExtraSteps({ root = ROOT, registers = GUARD_REGISTER_TESTS, changed = [], exists = (f) => fs.existsSync(path.join(root, f)) } = {}) {
   const files = registers.filter(exists);
   const steps = [];
   // One worker (TESTRAM-2): a handful of small read-only files, and test:guards runs in every quick gate.
-  if (files.length) steps.push({ name: 'the register tests', args: [path.join(root, 'node_modules', 'vitest', 'vitest.mjs'), 'run', '--maxWorkers=1', ...files] });
+  if (files.length) steps.push({ name: 'the register tests', args: [path.join(root, 'node_modules', 'vitest', 'vitest.mjs'), 'run', '--maxWorkers=1', ...files], env: { RAVENSEAT_TEST_SAY_FILES: '1' } });
   steps.push({ name: 'the repo guards (scripts/precheck-guards.mjs)', args: [path.join(root, 'scripts', 'precheck-guards.mjs'), '--store-register', ...changed] });
   return steps;
 }
 
 /**
- * Runs the steps one by one with `run(step)` (gives the exit code) and stops at the first red one. Says one line per
- * step with its verdict and time, so the time each step adds to the quick gate is in its log. Gives the exit code.
- * Pure apart from what the callbacks do.
+ * Runs the steps one by one with `run(step)` (runStep) and stops at the first one that is not green. Says one line when a
+ * step starts and one with its verdict and time, so the time each step adds to the quick gate is in its log. Gives the
+ * exit code. Pure apart from what the callbacks do.
+ * GUARDS-STALL-1: a step that stood still says where at once, and runs once more. Twice, or when its processes could not be
+ * ended (never two copies at the same time), is no verdict: STALLED_EXIT. A step with a red test is red and never runs
+ * again, also when it stood still after it: a green second run would hide that test.
  */
-export function runSteps(steps, { run, now = Date.now, say = console.log }) {
+export async function runSteps(steps, { run, now = Date.now, say = console.log }) {
   for (const s of steps) {
+    say(`test:guards: ${s.name} started`);
     const t = now();
-    const code = run(s);
-    say(`test:guards: ${s.name} ${code === 0 ? 'green' : 'RED'} in ${((now() - t) / 1000).toFixed(1)} s`);
-    if (code !== 0) return code || 1;
+    const quiet = (r) => `no output for ${r.stalled.sec} s (${r.stalled.where})`;
+    const noVerdict = (r) => r.stalled && !r.redIn;
+    let r = await run(s);
+    let note = '';
+    if (noVerdict(r) && r.stalled.ended) {
+      say(`test:guards: ${s.name} stood still, ${quiet(r)}: stopped, and it runs once more (it may have been working without output)`);
+      note = `, on its second run: the first stood still for ${r.stalled.sec} s`;
+      r = await run(s);
+    }
+    if (noVerdict(r)) {
+      const why = r.stalled.ended ? '' : '; its processes could not be ended, so it was not run again';
+      say(`test:guards: STALLED: ${s.name} stood still${note ? ' twice' : ''}, ${quiet(r)}${why}. No verdict: not green and not a failed test, so run it again`);
+      return STALLED_EXIT;
+    }
+    if (r.stalled) note = `: a red test in ${r.redIn}, then ${quiet(r)}`;
+    const code = r.stalled ? 1 : r.code;
+    say(`test:guards: ${s.name} ${code === 0 ? 'green' : 'RED'} in ${((now() - t) / 1000).toFixed(1)} s${note}`);
+    // A step's own exit 3 is red: only this function says STALLED_EXIT.
+    if (code !== 0) return code === STALLED_EXIT ? 1 : code;
   }
   return 0;
 }
