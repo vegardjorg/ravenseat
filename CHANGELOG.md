@@ -17,6 +17,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Antigravity guards now block for real (a refusal or guard error answers a deny or terminate with exit 0, as agy 1.6.1 requires), built Antigravity agents load (tools as a YAML list), and tool names and CLI flags match agy 1.6.1.
 - The pulse no longer starts a second receive, or asks for one, when a receive by hand finished while the pulse was running.
 - The statistics no longer inflate the orchestrator's cost when the status line's total dips, end a block when its task moves on or is done, credit fix rounds to the reviewer that caused them (or say "not measured"), and leave out per-turn warnings of only a few tokens.
+- A very long time log (over about 130,000 rows) is read whole on the board instead of coming back empty.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.

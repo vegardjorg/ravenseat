@@ -201,6 +201,88 @@ describe('compaction rows', () => {
   });
 });
 
+describe('timeLogReader on a very long log (TIMELOG-PUSH-1)', () => {
+  const TLR = require('../../../../plugin/scripts/orchestrator/lib/timeLogReader.js') as {
+    createTailReader: () => {
+      read: (file: string, opts?: { from?: number | null }) => { rows: { i: number }[]; rev: number; mode: string };
+    };
+  };
+  // The main thread throws on a spread of about 130,000 items, a vitest worker thread (4 MB stack) only on several times
+  // more: 200,000 rows would pass here with the bug in place. The first test checks that LONG is over the limit.
+  const LONG = 700_000;
+  const numbered = (from: number, count: number) => {
+    let text = '';
+    for (let i = from; i < from + count; i++) text += `{"i":${i}}\n`;
+    return text;
+  };
+  /** The first index whose row is out of place, -1 when every row is in order (one assertion for a long list). */
+  const misplaced = (rows: { i: number }[]) => rows.findIndex((r, i) => r.i !== i);
+  const withLog = (run: (file: string, archive: string) => void) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-reader-'));
+    try {
+      run(path.join(dir, 'times.jsonl'), path.join(dir, 'times-2026-10.jsonl'));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it('the long log here is over the length where a spread into push throws', () => {
+    const items = new Array(LONG).fill(0);
+    expect(() => [].push(...(items as never[]))).toThrow(RangeError);
+  });
+
+  it('reads over 200,000 archive rows whole and in order, on the first read and again from the cached archive', () => {
+    withLog((file, archive) => {
+      fs.writeFileSync(archive, numbered(0, LONG));
+      fs.writeFileSync(file, numbered(LONG, 2));
+      const reader = TLR.createTailReader();
+      const first = reader.read(file, { from: 1 });
+      expect(first.rows).toHaveLength(LONG + 2);
+      expect(misplaced(first.rows)).toBe(-1);
+      // A wider window rebuilds in full, and takes the unchanged archive from the cache.
+      const again = reader.read(file);
+      expect(again.mode).toBe('full');
+      expect(again.rows).toHaveLength(LONG + 2);
+      expect(misplaced(again.rows)).toBe(-1);
+    });
+  });
+
+  it('reads over 200,000 appended rows as an append, not through the full rebuild an error falls back to', () => {
+    withLog((file) => {
+      fs.writeFileSync(file, numbered(0, 1));
+      const reader = TLR.createTailReader();
+      expect(reader.read(file).rows).toHaveLength(1);
+      fs.appendFileSync(file, numbered(1, LONG));
+      const res = reader.read(file);
+      expect(res.mode).toBe('append');
+      expect(res.rows).toHaveLength(LONG + 1);
+      expect(misplaced(res.rows)).toBe(-1);
+    });
+  });
+
+  it('a short log keeps its rows and order, and a rebuild never adds rows to the cached archive', () => {
+    withLog((file, archive) => {
+      fs.writeFileSync(archive, numbered(0, 3));
+      fs.writeFileSync(file, numbered(3, 2));
+      const reader = TLR.createTailReader();
+      expect(reader.read(file, { from: 1 }).rows.map((r) => r.i)).toEqual([0, 1, 2, 3, 4]);
+      fs.appendFileSync(file, numbered(5, 1));
+      const appended = reader.read(file, { from: 1 });
+      expect(appended.mode).toBe('append');
+      expect(appended.rows.map((r) => r.i)).toEqual([0, 1, 2, 3, 4, 5]);
+      expect(reader.read(file).rows.map((r) => r.i)).toEqual([0, 1, 2, 3, 4, 5]);
+    });
+  });
+
+  it('an empty or missing log gives no rows', () => {
+    withLog((file) => {
+      expect(TLR.createTailReader().read(file).rows).toEqual([]);
+      fs.writeFileSync(file, '');
+      expect(TLR.createTailReader().read(file).rows).toEqual([]);
+    });
+  });
+});
+
 describe('appendRows', () => {
   it('appends JSONL, creates the folder, and never throws', () => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-timelogrows-'));
