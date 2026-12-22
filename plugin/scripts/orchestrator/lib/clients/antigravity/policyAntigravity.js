@@ -26,8 +26,7 @@
 // timers, and Antigravity lets a hook that is too slow through, so the budget here is below the bridge's 8 s, and a
 // write or a shell line that is not decided by then is a deny.
 // Loading this file has no side effect (setup loads it to check it, packageBuild.js policyHostReady).
-// Tested in antigravityHooks.test.ts, and as the real child process in antigravityBridge.e2e.test.ts and
-// antigravityPolicyHost.e2e.test.ts.
+// Tested in antigravityHooks.test.ts, and as the real child process in antigravityBridge.e2e.test.ts.
 // =============================================================
 'use strict';
 
