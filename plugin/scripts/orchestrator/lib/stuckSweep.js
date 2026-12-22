@@ -147,14 +147,17 @@ const UNFINISHED_SIGNS = Object.freeze([
 /**
  * JAM-9b, step 1 (before receive runs anything): may this PARTIAL delivery have its gates run by receive, so that a
  * green run counts it as DONE? Only when the sole gap is gates that never ran (partialOnlyGates): no owner question
- * (asked, or ownerQuestions=<n> above 0), no handover, at least one commit, and no sign of unfinished work in the report
- * or the reply (UNFINISHED_SIGNS). Pure.
+ * (asked, or ownerQuestions=<n> above 0), no handover, at least one commit, no refused tool or failed run in a launched
+ * client's output (result.client_output), and no sign of unfinished work in the report or the reply (UNFINISHED_SIGNS).
+ * Pure.
  * @param {{ result?: object, reportText?: string, reply?: string, asked?: unknown, handover?: boolean, commits?: number }} o
  * @returns {{ ok: boolean, why: string }}
  */
 function partialGatesCandidate({ result = null, reportText = '', reply = '', asked = null, handover = false, commits = null } = {}) {
   const no = (why) => ({ ok: false, why });
   if (result?.status !== 'PARTIAL') return no('not a PARTIAL delivery');
+  // CLIENT-AUDIT-FIX-1: a tool the launched client was refused, or its failed run, is a gap no green gate closes.
+  if (require('./logic/attempt.js').outputPartial(result.client_output)) return no("the client's own output shows a refused tool or a failed run");
   const text = [reportText, reply].filter((t) => typeof t === 'string' && t).join('\n');
   if (!partialOnlyGates(reportText) && !partialOnlyGates(reply)) return no('the report does not say the gates are the only gap');
   if (asked) return no('unanswered owner questions');

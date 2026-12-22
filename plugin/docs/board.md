@@ -253,7 +253,8 @@ The Queue workspace has these tabs:
   of owner questions and the oldest open one; with too few answers it says so) and **Weekly quota** (the
   share of the 7-day limit used against the share of the week gone, from the status line's reading). Then the forecast
   line and four folds, each with a heading (open on a wide screen; on a narrow one only Cost and tokens is open, and
-  the board remembers what you open or close):
+  the board remembers what you open or close). **Print report**, next to the 7d, 14d and 28d buttons, opens the
+  browser's print dialog with every section for that window (choose Save as PDF there for a file):
   - **Cost and tokens:** cost per day, the token mix per day in USD (input, output, cache read, cache write, priced
     per model and per cache write type, so it adds up to the measured cost), the cost per phase and class with the fix
     share, the cache expiry per day with its extra cost in USD (the cache write, minus the read it replaced, of the
@@ -266,13 +267,16 @@ The Queue workspace has these tabs:
     per class against the estimate, the table **Blockers** over the page window (the same numbers as `ravenseat blockers`)
     and **How much runs without you?** (owner interventions per 10 merged, verified tasks per intervention, the longest
     stretch without the owner, failures corrected without the owner, pushes per week).
-  - **Quality:** **Is it right the first time?** (first pass, fix rounds, merge conflicts, base red, triage, right
-    first time, post-merge defects, inflow, the reviewer hit rate table and the hints; see
-    [Flow and quality](queue.md#cost-estimates-and-calibration)), the gate health per command (runs, red, flaky, p50
-    and p95; the gates that never went red), and the findings log per source and severity with the deferred findings
-    and how many of them were fixed.
+  - **Quality and autonomy:** one card per question. **Does the work land right?** (fix rounds, defects after merge, main
+    red after merge, CI after a push, per class; see [Flow and quality](queue.md#cost-estimates-and-calibration)).
+    **Is review catching real faults?** (high and medium findings per stage, and each reviewer's runs split in led to a
+    fix, dismissed and nothing found; the exact numbers, low findings too, are in closed folds). When under a quarter of
+    the fix rounds name a reviewer, one line says so in place of the reviewer chart. **Are the checks worth their time?**
+    (per command: runs, red, flaky, typical and slow time, time per catch, and a verdict: flaky, or silent after 50 or
+    more runs with no red one). A silent check may guard a rare fault: verify it with a red-case test.
   - **Machine:** free memory and limited or stopped starts per day from the load rows, the gate queue wait per day
-    (p50 and p95), the gate time against how many tracks ran at once, and at the bottom the guard decisions. With
+    (p50 and p95), the gate time against how many tracks ran at once, the check load per command (a slower check or a
+    busy machine), and at the bottom the guard decisions. With
     `metrics.machineSampleMin` above 0 (default `0`, off) the board also writes a machine sample (free memory, CPU,
     running tracks) every that many minutes while it runs, and the lowest free memory per day counts those too.
   Every chart has a caption that is a question and a line **Does this look bad?** with a button per setting that
@@ -939,7 +943,7 @@ serves only the files in its allow list (`STATIC`), all with the same strict Con
   `core.js` (constants, the state, helpers, toasts), `helptexts.js` (the `HELP_TEXTS` registry), `tips.js` (tips and
   toggletips, see below), `api.js` (key, API calls, fetching, the warning dialog),
   `cards.js` (filters, search, the card), `draw.js` (the columns, the chain, the strip), `views.js` (Focus wiring,
-  grouping, saved views), `menus.js` (help, project lanes, the Filter menu), `statistics.js`, `settings.js` (the
+  grouping, saved views), `menus.js` (help, project lanes, the Filter menu), `statistics.js`, `statsPrint.js` (Print report), `settings.js` (the
   gear), `question.js` (the one renderer for owner questions and answer buttons), `decide.js` (the Decisions tab and the "Waiting on you" button), `checks.js` (the Checks tab), `panel.js` (the detail panel), `edit.js` (cancel, decline, edit, markdown),
   `select.js` (multi-select and the selection bar), `bulk.js` (bulk dialog and undo), `interact.js` (writing, drag, keyboard), `top.js`
   (theme, gear sections, modules, view tabs), `cloud.js` (the Cloud view), `timeline.js` (the Timeline tab), `timelinemove.js` (the Timeline's drag for order), `route.js` (deep links and the count in the

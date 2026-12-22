@@ -29,6 +29,7 @@ const KK = require('./queueConfig.js');
 const L = require('./queueLogic.js');
 const GU = require('./guidance.js');
 const PR = require('./queueProposals.js');
+const MR = require('./modelRouting.js');
 const { escapeRe } = require('./escapeRe.js');
 // SU-2: the plain words a new user types for each row (money, timeout, database), for the board's search in Settings.
 // Text only, kept next to the registry; a row without an entry is still found by its own words.
@@ -134,6 +135,7 @@ function standardOf(row, { config, mode = 'full', queue } = {}) {
   if (row.key === 'checksPanel.marker') return true;
   // No helper is switched on by default (valueOf reads a missing helpers as {}), so a new project shows no change here.
   if (row.key === 'helpers') return {};
+  if (MR.classRoute(row.key)) return null; // no class value: the client's default model, the class's default effort
   return getPath(KK.STANDARD, pathOf(row.key));
 }
 
@@ -160,13 +162,28 @@ function valueOf(row, { config, queue }) {
     if (field !== 'enabled' && sw.enabled === false) return false;
     return Object.hasOwn(sw, field) ? sw[field] : getPath(config, pathOf(row.key));
   }
+  // A task class's model or effort: what a start would use, so an entry { model, effort } is read too.
+  const route = MR.classRoute(row.key);
+  if (route) return (route.field === 'byClass' ? MR.resolveClassModel : MR.resolveClassEffort)(route.cls, config?.models);
   return getPath(config, pathOf(row.key));
+}
+
+/**
+ * MODEL-CLASS-SET-1: the warning after a class's model name that Claude Code does not take, or "". The name is still
+ * saved, since other clients take free names; only the Claude start drops it (lib/clients/claude/index.js dispatch). It
+ * is part of the value's text, so the line `settings set` prints, the board's answer and doctor all carry it.
+ */
+function classModelWarning(cls, model) {
+  if (typeof model !== 'string' || L.AGENT_MODELS.includes(model)) return '';
+  return ` (WARNING: Claude Code does not take this model name, so class ${cls} runs on the default model for Claude; it takes ${L.AGENT_MODELS.join(', ')})`;
 }
 
 /** A value as short text: on/off, none, a short list, or "(in the file)" for an object. */
 function valueText(row, v) {
   if (row.key.startsWith('limits.')) return L.limitText(row.key.slice('limits.'.length), v);
   if (row.key === 'helpers') return '(Helper agents tab)';
+  const route = MR.classRoute(row.key);
+  if (route?.field === 'byClass' && v != null) return `${v}${classModelWarning(route.cls, v)}`;
   if (v === true) return 'on';
   if (v === false) return 'off';
   if (v == null) return 'none';
@@ -190,6 +207,24 @@ function optionsOf(row) {
 /** "a", "a or b", "a, b or c". */
 const orList = (xs) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} or ${xs.at(-1)}` : String(xs[0] ?? ''));
 
+/** What a class's model takes, in words (parseValue's refusal and `settings <key>`). */
+const classModelValues = () =>
+  `${L.AGENT_MODELS.join(', ')}, another client's model name (1 to 120 characters: letters, digits and . _ : / @ -, no spaces) or none`;
+
+/** The refusal of a class that is none: every key that works. */
+const unknownClassText = ({ field, cls }) => `unknown class ${cls}. Use ${orList(MR.taskClasses().map((c) => `models.${field}.${c}`))}.`;
+
+/** Parses the model or effort of a task class (MODEL-CLASS-SET-1); none is null, which setJsonText removes. */
+function parseClassValue(row, route, s) {
+  if (!route.known) return { error: unknownClassText(route) };
+  const low = s.toLowerCase();
+  if (['none', 'null', ''].includes(low)) return { value: null };
+  if (route.field === 'effortByClass')
+    return MR.EFFORT_LEVELS.includes(low) ? { value: low } : { error: `${row.key} takes ${orList(optionsOf(row))}.` };
+  if (L.AGENT_MODELS.includes(low)) return { value: low };
+  return MR.MODEL_PATTERN.test(s) ? { value: s } : { error: `${row.key} takes ${classModelValues()}.` };
+}
+
 /**
  * Parses a value for a row. `limits` (the limits now) lets the limit rule check maxDPlus against maxConcurrent.
  * @returns {{ value: unknown } | { error: string }}
@@ -205,6 +240,8 @@ function parseValue(row, raw, { limits } = {}) {
     const r = L.parseLimit(row.key.slice('limits.'.length), s, { ...L.DEFAULT_LIMITS, ...(limits ?? {}) });
     return 'error' in r ? { error: r.error } : { value: r.val };
   }
+  const route = MR.classRoute(row.key);
+  if (route) return parseClassValue(row, route, s);
   const std = getPath(KK.STANDARD, pathOf(row.key));
   const none = ['none', 'null', ''].includes(s.toLowerCase());
   if (row.type === 'onoff') {
@@ -583,6 +620,7 @@ function matchLines(view, query, { cli = 'ravenseat' } = {}) {
 function valuesText(row) {
   const options = optionsOf(row);
   if (options) return `${orList(options)}.`;
+  if (MR.classRoute(row.key)) return `${classModelValues()}.`;
   const none = getPath(KK.STANDARD, pathOf(row.key)) === null || row.nullable ? ' (or none)' : '';
   if (row.key.startsWith('limits.')) return `a limit, checked against the other limits (${row.type === 'integer' ? 'a whole number' : 'text'}).`;
   if (row.type === 'integer') return `a whole number, 0 or more${none}.`;
@@ -947,6 +985,46 @@ function internalLine({ config, own = {}, cli = 'ravenseat' } = {}) {
   };
 }
 
+/**
+ * MODEL-CLASS-SET-1: doctor's one line for the class routing as written in queue.config.json, null when all of it is
+ * used. WARN for a class, model or effort every start ignores (a typo in a hand edit); INFO when it only holds a model
+ * name Claude Code does not take, which is right for a class that runs in another client.
+ */
+function classRoutingLine({ own = {}, cli = 'ravenseat' } = {}) {
+  const parts = [];
+  let ignored = false;
+  const ignore = (text) => {
+    ignored = true;
+    parts.push(text);
+  };
+  const isSet = (v) => v != null && String(v).trim().toLowerCase() !== 'none';
+  for (const field of ['byClass', 'effortByClass']) {
+    const map = own?.models?.[field];
+    if (!isObject(map)) continue;
+    for (const [cls, entry] of Object.entries(map)) {
+      if (cls.startsWith('_')) continue; // a comment key
+      const key = `models.${field}.${cls}`;
+      const route = MR.classRoute(key);
+      if (!route?.known) {
+        ignore(`${key} is ignored: ${unknownClassText({ field, cls }).replace(/\.$/, '')}`);
+        continue;
+      }
+      const { model, effort } = field === 'effortByClass' ? { effort: entry } : isObject(entry) ? entry : { model: entry };
+      const used = MR.resolveClassModel(cls, { byClass: { [cls]: model } });
+      if (isSet(model) && used === null) ignore(`${key}: model ${JSON.stringify(model)} is ignored (not a model name)`);
+      else if (classModelWarning(cls, used)) parts.push(`${key} ${used}${classModelWarning(cls, used)}`);
+      if (isSet(effort) && MR.resolveClassEffort(cls, { effortByClass: { [cls]: effort } }) === null)
+        ignore(`${key}: effort ${JSON.stringify(effort)} is ignored (it takes ${orList(MR.EFFORT_LEVELS)})`);
+    }
+  }
+  if (!parts.length) return null;
+  return {
+    status: ignored ? 'WARN' : 'INFO',
+    message: `the model routing per task class is not used as written: ${parts.join('; ')}`,
+    fix: `${cli} settings set models.byClass.<class> <model>, or none to remove it (fine as it is when the class runs in another client)`,
+  };
+}
+
 /** `history`: the facts for historyLines (doctor passes them; null leaves the lines out). */
 function doctorRows({ config, queue = {}, own = {}, cli = 'ravenseat', history = null }) {
   const name = 'settings';
@@ -986,6 +1064,8 @@ function doctorRows({ config, queue = {}, own = {}, cli = 'ravenseat', history =
   if (internal) out.push({ ...internal, name });
   const retired = retiredLine({ own, cli });
   if (retired) out.push({ ...retired, name });
+  const routing = classRoutingLine({ own, cli });
+  if (routing) out.push({ ...routing, name });
   if (history) out.push(...historyLines(config, { cli, ...history }));
   const pp = own?.protectedPaths;
   if (pp && typeof pp === 'object' && !Array.isArray(pp)) {
@@ -1033,11 +1113,33 @@ function closeOf(src, at) {
  * Sets one key in the text of a JSON object file and keeps the rest as written: a scalar is replaced in place; a new key
  * goes last in its object with the indentation of the object's first key; a missing parent object is written as one
  * inline object. Anything unusual is written out again with JSON.stringify (the key order is kept).
+ * A task class's model or effort (MODEL-CLASS-SET-1) goes through setClassText, which knows its { model, effort } form.
  * @param {string|null} text the file's text (null or empty: a new file)
  * @param {string[]} segs the key's segments (pathOf)
- * @returns {string} the new text (the same text when the value is already set)
+ * @returns {string|null} the new text (the same text when the value is already set)
  */
 function setJsonText(text, segs, value) {
+  return segs.length === 3 && MR.classRoute(segs.join('.')) ? setClassText(text, segs, value) : setKeyText(text, segs, value);
+}
+
+/**
+ * Sets (null: removes) the model or effort of a task class. models.byClass.<class> may hold { model, effort }: then only
+ * the asked half changes. Removing the effort takes it out of both places, or the entry's own effort would still apply.
+ */
+function setClassText(text, segs, value) {
+  const [root, field, cls] = segs;
+  const blank = !String(text ?? '').trim(); // trim() also drops a byte order mark
+  const entry = [root, 'byClass', cls];
+  const pair = !blank && isObject(getPath(KK.parseConfigText(text), entry));
+  const target = field === 'byClass' && pair ? [...entry, 'model'] : segs;
+  if (value !== null) return setKeyText(text, target, value);
+  if (blank) return text; // no file, nothing to remove
+  const out = removeJsonText(text, target);
+  return field === 'effortByClass' && pair ? removeJsonText(out, [...entry, 'effort']) : out;
+}
+
+/** setJsonText for every other key. */
+function setKeyText(text, segs, value) {
   const bom = /^\uFEFF/.test(String(text ?? '')) ? '\uFEFF' : '';
   const src = String(text ?? '').replace(/^\uFEFF/, '');
   if (!src.trim()) return `${JSON.stringify(setPath({}, segs, value), null, 2)}\n`;

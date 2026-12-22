@@ -132,7 +132,8 @@ function fillWait(o, cfg, clientWait, deps) {
 /**
  * Splits a fill's mission descriptors: `launch` gets each one launched now with the config its launch uses, `agent`
  * the rest, for the same-turn Agent lines. A launchable client task is launched with its own config; with tracks.launch
- * on, every other descriptor is launched as before (the whole-queue launcher); --no-launch launches nothing.
+ * on, every descriptor the host runs as its own agent is launched as before (the whole-queue launcher), never another
+ * client's task launchable refused; --no-launch launches nothing.
  * @param {object[]} descriptors mission descriptors (lib/logic/missionDescriptor.js)
  * @param {object} cfg the queue config
  * @param {{ noLaunch?: boolean, clients?: object, hostId?: string|null }} [opts]
@@ -154,7 +155,9 @@ function plan(descriptors, cfg, { noLaunch = false, clients, hostId = null } = {
   for (const d of list) {
     const c = launchable(d, cfg, { ...(clients ? { clients } : {}), hostId });
     if (c.ok) launch.push({ d, cfg: c.cfg, client: c.client });
-    else if (all) launch.push({ d, cfg, client: d?.client ?? null });
+    // CLIENT-AUDIT-FIX-1: only a task the host runs as its own agent. One launchable refused (autoLaunch off, a writing
+    // class on a read-only client, a bad launcher) stays refused, also when resume or fill --only-rounds brings it.
+    else if (all && c.agent) launch.push({ d, cfg, client: d?.client ?? null });
     else agent.push(d);
   }
   return { launch, agent, held: [] };
@@ -171,7 +174,8 @@ function plan(descriptors, cfg, { noLaunch = false, clients, hostId = null } = {
 function releaseHeld(held, edit, { now = new Date().toISOString(), log = console.error } = {}) {
   const list = Array.isArray(held) ? held : [];
   for (const d of list) {
-    log(`NOT LAUNCHED ${d.task_id}: --no-launch, and its client ${d.client ?? '(unknown)'} does not run as an agent here. It waits for the next fill.`);
+    const next = d.new === false ? `Start the round with ravenseat resume ${d.task_id} without --no-launch.` : 'It waits for the next fill.';
+    log(`NOT LAUNCHED ${d.task_id}: --no-launch, and its client ${d.client ?? '(unknown)'} does not run as an agent here. ${next}`);
     edit((queue) => {
       const t = (queue?.tasks ?? []).find((x) => x.id === d.task_id);
       if (!t) return null;

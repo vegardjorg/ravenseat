@@ -55,7 +55,30 @@ writes only under its folder (and one line in `.git/info/exclude` with `--yes`).
 |---|---|---|---|
 | `limits.maxConcurrent`, `limits.dailyBudget`, `limits.nightRun`, `limits.nightWindow` | `5`, off, on, `23-06` | How many agents run at once; the daily quota (no new tasks once today's usage reaches it); the night pause and its hours (`ravenseat limit <name> <value>`) | queue.json |
 | `usageLimit.pause` | `true` | At the subscription's usage limit no new tracks or fix rounds start until the reset time (`ravenseat limit usageLimit clear` lifts it early) | Advanced |
-| `models` | `{}` (each agent file's model, opus) | Model per agent, e.g. `{ "reviewer-docs": "sonnet" }`: printed as `model=<m>` on the start lines and passed to the Agent tool (opus, sonnet, haiku, fable; an unknown value is ignored) | Advanced |
+| `models` | `{}` (each agent file's model, opus) | Model per agent, e.g. `{ "reviewer-docs": "sonnet" }`: printed as `model=<m>` on the start lines and passed to the Agent tool (opus, sonnet, haiku, fable; an unknown value is ignored). `byClass` and `effortByClass` in it set model and effort per task class, see below | Advanced |
+
+**Model and effort per task class.** `ravenseat settings set models.byClass.<class> <model>` and
+`models.effortByClass.<class> <effort>` (`low`, `medium`, `high` or `max`) set what the next track of a class (`U`, `K`,
+`D` or `D+`) starts with; `none` removes the value. The first one that is set wins:
+
+1. the task's own `model` or `effort`;
+2. the class: `models.byClass.<class>` for the model, `models.effortByClass.<class>` for the effort;
+3. the client's default: for Claude Code `models.track` or `models.track-d`, then the agent file's model. The default
+   effort is `high` for `D` and `D+` and `medium` for `K` and `U`.
+
+Example: after these two commands a `K` task starts on sonnet with low effort, a `K` task with `"model": "opus"` starts
+on opus with low effort, and a `D` task still starts on the client's default.
+
+```text
+ravenseat settings set models.byClass.K sonnet
+ravenseat settings set models.effortByClass.K low
+```
+
+In the file a class can also hold both, `"byClass": { "D": { "model": "opus", "effort": "high" } }`; setting only the
+model keeps that effort, and `effortByClass` wins over it. A model name Claude Code does not take is saved for the other
+clients with a warning: in Claude Code the class then runs on the default model. `ravenseat doctor` names such a name,
+and a class, model or effort in the file that is ignored. On the board, Settings has the same values as a Models card:
+Standard, Save tokens or Highest quality, and a row per task type under Adjust.
 
 ### Machine load
 
@@ -227,8 +250,8 @@ decision advice): `mission.riskFirst` (on; the block shows only for a `risk_firs
 `decisionSignals.deleteMin` (3) and `decisionSignals.bigDiffLines` (300), `plans.postCheck` (on), `plans.tolerance`
 (1.5), `shape.nudge` (offer), and `planChecks.missionPaths`, `planChecks.emptyOwnership`, `planChecks.sizeNotSet`,
 `planChecks.ownerQuestionCount` (all on), `planChecks.maxTaskMin` (180) and `planChecks.criteriaClasses` (D and D+, and
-a K task that is visual, touches security or is over 60 minutes). `planChecks.ownershipProse` and
-`planChecks.addChecks` stay settings. The rest of bundle B2 (scope, catalog and intake advice): `scopeNotes.reuse`,
+a K task that is visual, touches security or is over 60 minutes). `planChecks.ownershipProse`
+stays a setting. The rest of bundle B2 (scope, catalog and intake advice): `scopeNotes.reuse`,
 `scopeNotes.newFolders` and `scopeNotes.dependencies` (all on) and `scopeNotes.folderDepth` (2); `catalog.doctor`,
 `catalog.planLinks`, `catalog.missionExcerpt`, `catalog.reviewExcerpt`, `catalog.stackFacts` and `catalog.depsExcerpt`
 (all on), `catalog.excerptTokens` (1500) and `catalog.gateAfter` (3, only with `learning.proposals` on);
@@ -354,7 +377,7 @@ with `ravenseat helpers on|off triage`.
 | `qa.autoCommand` | `null` | Shell command for auto evidence, e.g. `npx vitest run {refs}` (`{refs}`, `{id}`; or `{ "<type>": "<command>" }`); `null` = `qa auto` only lists | Advanced |
 | `qa.auto` | `"offer"` | What a merge and the pulse do with waiting auto evidence: `offer` names `qa auto --run` in one line, `auto` runs it after a merge (one entry at a time, once the merge lock is back), `off` says and runs nothing | Advanced |
 | `qa.evidenceLabels` | `["visual"]` | Labels for which `receive` warns when the `EVIDENCE` line is missing | Advanced |
-| `receiveChecks.claims` | `true` | At receive, the RESULT line's `gates=OK` (no green quick or full gate run on the tip), `probe=red→green` (no red gate run) and the round's added tests (no gate run after them) are held against the track's gate rows in the time log; the orchestrator's own runs do not count. Each mismatch is one WARN line in the output and the review package, never a stop, 0 tokens | Advanced |
+| `receiveChecks.claims` | `true` | At receive, the RESULT line's `gates=OK` (no green quick or full gate run on the tip), `probe=red→green` (no red gate run) and the round's added tests (no gate run after them) are held against the track's gate rows in the time log; the orchestrator's own runs do not count. The answers in judgement.json are held against the acceptance criteria and bonus lines too: no answer, or MET on a file the branch did not change. Each mismatch is one WARN line in the output and the review package, never a stop, 0 tokens | Advanced |
 | `receiveChecks.fixRoundLimits` | `true` | At receive of a fix round, its own diff (the delta review's range) is held to hard limits: quick gates green (no line when none are set), only the task's owned files, no protected path the task does not own (a contract change) and at most 200 changed lines. With no clean delta (the base merged in, history rewritten) only the gate part runs and one NOTE says why. Each breach is one WARN line in the output and the review package, never a stop, 0 tokens | Advanced |
 | `gates.runner` | `worktree` | [The clean copy](limits-and-safety.md#the-clean-copy): `worktree` = the full gate before merge runs in the track's worktree, where untracked and ignored files and the shared node_modules can change the result; `clean` = it runs in a fresh copy of the exact commit, about 2 s more with linked dependencies, and can turn red when tests need an ignored local file. Off by default since it can stop work | Advanced |
 | `gates.clean.dependencies` | `link` | `link` = the `sharedLinks` folders linked into the copy (about 2 s); `install` = a frozen install from the commit's lockfile (npm ci, pnpm, yarn or bun; 25 to 60 s, runs install scripts); `auto` = install only when the commit's lockfile differs from the linked folder's | Advanced |

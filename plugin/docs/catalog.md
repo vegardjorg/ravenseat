@@ -654,8 +654,8 @@ Anything that can stop work is off by default, with one deliberate exception: th
 | Versions from the lockfiles | A read of the lockfile; a broken or unknown one gives no versions and never an error | No setting: local metadata only, it decides nothing |
 | `## Dependencies` table | `catalog check` errors on a row without four cells and warns on a docs cell that is not a link, over 40 rows, or a row in no manifest. `catalog init` writes rows only into a new `stack.md` | No setting: a check on request and a draft that binds nothing |
 | Stack card on the board | None: "Uses" and "Chosen over" lines, display only | No setting |
-| Sensitive zones | None while there are none (the default). An accepted zone marks a task as risky for the plan review, which is advisory by default, and gives a NOTE line at add and a card badge | `zones.detect`, on; what reads it follows `planReview.mode` and `mission.riskFirst`. `catalog zones` only proposes |
-| Stack choice in the dependency notes | A CATALOG line at receive for a package an accepted stack entry chose against; never a stop | Follows `scopeNotes.dependencies` |
+| Sensitive zones | None while there are none (the default). An accepted zone marks a task as risky for the plan review, which is advisory by default, and gives a NOTE line at add and a card badge | Always on; what reads it follows `planReview.mode`. `catalog zones` only proposes |
+| Stack choice in the dependency notes | A CATALOG line at receive for a package an accepted stack entry chose against; never a stop | Always on |
 | Dependency audit | A network call to `api.osv.dev`, only when the owner runs `catalog deps --audit` (`--yes` the first time); ecosystem, name and version of public packages only. Stops nothing | `deps.audit`, `manual`; `off` refuses it and hides the card. `deps.privateScopes`, empty |
 | Audit card and doctor line | One card and one `doctor --all` line, read from the cache; a passed `review_by` shows in `doctor` always | Follows `deps.audit` |
 | Agent access | `catalog show`, `catalog check` and `catalog find` allowed for queue agents | No setting |

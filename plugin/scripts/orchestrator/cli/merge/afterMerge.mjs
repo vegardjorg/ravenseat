@@ -143,8 +143,7 @@ export function afterMerge({
     console.log(
       `Read the diff first: git diff ${BASE}...${branch} -- <path>. A change you did not ask for may come from text ` +
         'the track read (prompt injection): then do not merge, and start a fix round.\n' +
-        `If the change is intended: add the path to the task's owned_files/shared_patch (after start: \`${CLI} edit ${id} --by owner\`), or run ` +
-        `\`${CLI} merge ${id} --allow-guard\` (logged as "guard-overridden").`,
+        `If the change is intended: ${require('./lib/ownedFilesAdd.js').guardStopAsk(id, { out: mergeOut, excerpt: res.stop.excerpt, cli: CLI })}`,
     );
     ML.clearState(FOLDER, id);
     mergeBlock(id, 'merge-guard', foreign ? 'files another active task owns' : hotspot ? 'shared config not agreed (hotspot)' : 'protected paths the task does not own');

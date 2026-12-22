@@ -515,6 +515,30 @@ export function cmdTrackFile() {
 }
 
 /**
+ * CLIENT-AUDIT-FIX-1: the descriptor of a later round (resume, fill --only-rounds), built in one place. It names the
+ * attempt's own report path (the one receive reads) and is never `new`, so a round that is held or fails to launch never
+ * puts its running task back to waiting.
+ * @param {object} o the queue task
+ * @param {{ client: string, trackId: string, branch: string, promptFile: string, baseSha: string|null,
+ *   attempt?: object|null, route: { model?: string|null, effort?: string|null, explicitEffort?: unknown } }} r
+ */
+export function roundDescriptor(o, { client, trackId, branch, promptFile, baseSha, attempt = null, route }) {
+  return MD.missionDescriptor(o, {
+    client,
+    trackId,
+    branch,
+    promptFile,
+    baseSha,
+    attemptId: attempt?.id ?? null,
+    reportFile: attempt?.artifacts?.report ?? null,
+    model: route.model,
+    effort: route.effort,
+    explicitEffort: route.explicitEffort,
+    isNew: false,
+  });
+}
+
+/**
  * `fill --only-rounds` (FR-46): the agent line of every prepared round no agent took (findWithoutAgent, the noAgentMin
  * grace), from the prompt file and the attempt that ravenseat resume already made. Selects, reserves and starts no task,
  * so a waiting task stays waiting. A round whose prompt file is gone gets the resume command instead.
@@ -527,6 +551,15 @@ function fillOnlyRounds(scratch) {
     console.log('No prepared rounds without an agent.');
     return;
   }
+  const { unlaunched } = launchDescriptors(preparedRoundDescriptors(queue, rounds, scratch), { scratch, reason: 'fill:rounds', rollbackOnFail: false });
+  for (const l of CL.sameTurnLines(unlaunched, [])) console.log(l);
+}
+
+/**
+ * The descriptors fillOnlyRounds launches or prints: one per prepared round (findWithoutAgent) whose prompt file is
+ * there, each with a ROUND line. A round without its prompt file gets the resume command instead.
+ */
+export function preparedRoundDescriptors(queue, rounds, scratch, log = console.log) {
   const descriptors = [];
   for (const x of rounds) {
     const o = queue.tasks.find((y) => y.id === x.id);
@@ -536,29 +569,15 @@ function fillOnlyRounds(scratch) {
       .map((s) => path.join(s, `prompt-${trackId}.md`))
       .find((f) => fs.existsSync(f));
     if (!prompt) {
-      console.log(`${trackId}: no prompt file; make the round again: ${CLI} resume ${x.id} --reason ${x.reason} --scratchpad ${scratch}`);
+      log(`${trackId}: no prompt file; make the round again: ${CLI} resume ${x.id} --reason ${x.reason} --scratchpad ${scratch}`);
       continue;
     }
     const attempt = AT.current(o);
     const route = MR.resolveTaskRouting(o, CONFIG.models);
-    console.log(`ROUND ${trackId}: prepared ${L.ageText(x.age_ms)} ago, no agent; prompt ${prompt}`);
-    descriptors.push(
-      MD.missionDescriptor(o, {
-        client: adapterFor(o).id,
-        trackId,
-        branch: x.branch,
-        promptFile: prompt,
-        baseSha: attempt?.base_sha ?? null,
-        attemptId: attempt?.id ?? null,
-        model: route.model,
-        effort: route.effort,
-        explicitEffort: route.explicitEffort,
-        isNew: false,
-      }),
-    );
+    log(`ROUND ${trackId}: prepared ${L.ageText(x.age_ms)} ago, no agent; prompt ${prompt}`);
+    descriptors.push(roundDescriptor(o, { client: adapterFor(o).id, trackId, branch: x.branch, promptFile: prompt, baseSha: attempt?.base_sha ?? null, attempt, route }));
   }
-  const { unlaunched } = launchDescriptors(descriptors, { scratch, reason: 'fill:rounds', rollbackOnFail: false });
-  for (const l of CL.sameTurnLines(unlaunched, [])) console.log(l);
+  return descriptors;
 }
 
 /** `ravenseat fill` (the usage is at the top of queue.mjs). */
@@ -567,6 +586,9 @@ export async function cmdFill() {
   const scratch = scratchpadFor();
   if (!scratch)
     die('fill --scratchpad <folder> (or QUEUE_SCRATCHPAD): the prompt files are written there.');
+  // SLEEP-GAP-1: one warning per session on a laptop that will fall asleep on battery. On stderr, never a stop.
+  const power = require('./lib/sleepGap.js').powerWarning({ session: readCursor()?.session_id });
+  if (power) console.error(power);
   if (a.includes('--only-rounds')) return fillOnlyRounds(scratch);
   GB.ensure(FOLDER, GIT_ROOT);
   APB.ensure(GIT_ROOT, CONFIG);
@@ -1224,6 +1246,11 @@ export function lowOnlyWhy(items) {
   return `${what}: ${keys.join(', ')}`;
 }
 
+/** The fixRound time log row with the round's root cause; an inferred one says so, as resumed[] does. Pure. */
+export function fixRoundLogRow(round, { rootCause = [], rootCauseSource = null } = {}) {
+  return { ...ER.fixRoundRow({ ...round, rootCause }), ...(rootCauseSource ? { rootCauseSource } : {}) };
+}
+
 /** RES-CAUSE-1: the round's recorded cause, and a note when a context continuation had another cause. */
 function causeLine(cause, why, reason) {
   const note =
@@ -1559,6 +1586,7 @@ export function cmdResume() {
   // ERR-ROUTE-1 (lib/errorRoute.js): the cap routes by the causes. Code and CI causes go on past it with one note line
   // up to errorRoute.hardCap; architecture, security-design and unknown ask (errorRoute.mode ask: every cap asks).
   const EROUTE = require('./lib/errorRoute.js');
+  if (DC.systemClosedRounds(queue, o).length) { edit((q) => { DC.reopenRoundQuestions(q, q.tasks.find((y) => y.id === id)); }); DC.reopenRoundQuestions(queue, o); }
   const routeCauses = EROUTE.resumeCauses(o, { from: fromList, cause: causeFlag });
   if (reason === 'fix' && !again) {
     const cap = DC.fixCap(o, queue, CONFIG, { causes: routeCauses });
@@ -1914,7 +1942,7 @@ export function cmdResume() {
     });
     if (!again) console.log(causeLine(cause, causeFlag ? 'set with --cause' : inferred.why, reason));
     if (!again) rootHint();
-    if (!again) logEvent(ER.fixRoundRow({ task: id, reason, round, from: fromList, rootCause: rootKeys }));
+    if (!again) logEvent(fixRoundLogRow({ task: id, reason, round, from: fromList }, rootFields));
     const unknown = fromList.filter((x) => x !== 'done_when' && !L.REVIEWER_TYPES.includes(x));
     if (unknown.length)
       console.log(`WARNING: --from ${unknown.join(', ')} is not a reviewer type here (${L.REVIEWER_TYPES.join(', ')}); saved as given.`);
@@ -2050,7 +2078,7 @@ export function cmdResume() {
         'ended it (interrupted), so the new agent can start.',
     );
   // The fixRound row (lib/eventRows.js): the same round as `resumed`, countable per week (fail open).
-  if (!again) logEvent(ER.fixRoundRow({ task: id, reason, round, from: fromList, rootCause: rootKeys }));
+  if (!again) logEvent(fixRoundLogRow({ task: id, reason, round, from: fromList }, rootFields));
   else console.log(`Round ${round} was made but never started, so this is the same round (it counts once).`);
   if (!again) console.log(causeLine(cause, causeFlag ? 'set with --cause' : inferred.why, reason));
   if (!again) rootHint();
@@ -2070,18 +2098,7 @@ export function cmdResume() {
   );
   // The agent line from the round's descriptor (track id <id>-r<N>, the round prompt), in the task's client format.
   const resumeRoute = MR.resolveTaskRouting(o, CONFIG.models);
-  const d = MD.missionDescriptor(o, {
-    client: adapterFor(o).id,
-    trackId,
-    branch,
-    promptFile: prompt,
-    baseSha: head,
-    attemptId: attempt.id,
-    reportFile: attempt.artifacts?.report ?? null,
-    model: resumeRoute.model,
-    effort: resumeRoute.effort,
-    explicitEffort: resumeRoute.explicitEffort,
-  });
+  const d = roundDescriptor(o, { client: adapterFor(o).id, trackId, branch, promptFile: prompt, baseSha: head, attempt, route: resumeRoute });
   // If the branch is still checked out in a worktree, prepare-track --continue refuses: the old agent must be done.
   // Freed before the launch, so a client with a runner never starts the new agent's prepare-track on a held branch.
   if (holder) {

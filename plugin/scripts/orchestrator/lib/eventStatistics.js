@@ -37,6 +37,8 @@
 //     ST-DATA-1: the board and `ravenseat cost` pass a queue joined with the archived changelog of the window
 //     (lib/changelogArchive.js statisticsQueue); its `changelog_from` says from when the join is complete, so a task
 //     started after it is known. The reopens, ownerTouched and the longest stretch read the same joined changelog.
+//     byClass: merged, right and fix rounds per class (only classes with a merged task). reasons: the missed tasks per
+//     reason; a task counts under each reason it has, and a revert counts as reverted only, not also as a defect there.
 //   reviewers: per reviewer type, over the tasks done in the window with a cost measurement (cost.agents, saved at
 //     set done): runs, runs whose FINDINGS line had H+M+L > 0, runs with no FINDINGS line recorded, the fix rounds the
 //     attributed to the type (reviewersOfRound: `resumed[].from` from `ravenseat resume --from`, else for a round with
@@ -66,6 +68,7 @@
 'use strict';
 
 const { isAgentSource } = require('./logic/questions.js');
+const { CLASSES } = require('./logic/base.js');
 
 const DAY_MS = 86_400_000;
 /** The `by` values that mean the owner (the board writes theBoard for edits and owner for answers; lib/ownerWait.js). */
@@ -78,7 +81,9 @@ const REVIEWER_HINT_RUNS = 10;
 const ATTRIBUTED_SHARE = 0.5;
 /** Inflow above outflow this many whole weeks in a row gives the hint. */
 const INFLOW_WEEKS = 3;
-/** The `--from` value ravenseat receive and ravenseat merge pass for a fix round after a red done command (not a reviewer). */
+/** The right-first-time class row for a task without a known class. */
+const NO_CLASS = '?';
+/** The `--from` value ravenseat receiveand ravenseat merge pass for a fix round after a red done command (not a reviewer). */
 const DONE_WHEN = 'done_when';
 /** The inflow sources, in the order they are shown. */
 const INFLOW_SOURCES = ['owner', 'agent', 'fix', 'triage', 'other'];
@@ -400,6 +405,8 @@ function rightFirstTime(merged, queue, plans, wasReverted = () => false) {
   let interventions = 0;
   let known = 0;
   const misses = [];
+  const byClass = new Map();
+  const reasons = { fix_round: 0, qa_deviation: 0, reopened: 0, reverted: 0, defect: 0 };
   for (const o of merged) {
     const fixTasks = (fixBy.get(o.id) ?? []).filter((t) => t.id !== o.id);
     const caused = causedBy.get(o.id) ?? [];
@@ -409,7 +416,19 @@ function rightFirstTime(merged, queue, plans, wasReverted = () => false) {
     const reverted = wasReverted(o);
     const d = fixTasks.length + caused.length + (reverted ? 1 : 0);
     defects += d;
-    if (!rounds && !qa && !reopened && !d) right += 1;
+    const ok = !rounds && !qa && !reopened && !d;
+    const cls = CLASSES.has(o.class) ? o.class : NO_CLASS;
+    const row = byClass.get(cls) ?? { class: cls, merged: 0, right: 0, fix_rounds: 0 };
+    row.merged += 1;
+    row.fix_rounds += rounds;
+    if (ok) row.right += 1;
+    byClass.set(cls, row);
+    if (rounds) reasons.fix_round += 1;
+    if (qa) reasons.qa_deviation += 1;
+    if (reopened) reasons.reopened += 1;
+    if (reverted) reasons.reverted += 1;
+    if (fixTasks.length + caused.length) reasons.defect += 1;
+    if (ok) right += 1;
     else
       misses.push({
         id: o.id,
@@ -437,6 +456,8 @@ function rightFirstTime(merged, queue, plans, wasReverted = () => false) {
     interventions_known: known,
     interventions_per_10: per10(interventions, known),
     misses,
+    byClass: [...CLASSES, NO_CLASS].filter((c) => byClass.has(c)).map((c) => byClass.get(c)),
+    reasons,
   };
 }
 

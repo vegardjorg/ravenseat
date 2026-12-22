@@ -16,7 +16,7 @@ Part of the [work queue reference](../queue.md). The done command, the fix-round
   (`ravenseat resume <id> --reason fix`, run by receive) whose brief carries the command and its last output lines. Exit 1.
 - **`ravenseat merge <id>`** runs it again unless the last green run was on the same branch tip with the same command. Red
   is handled as in receive, and nothing is merged.
-- **Only the tail is kept** (`doneCheck.tailLines`, default 40 lines, each cut to 400 characters) in
+- **Only the tail is kept** (40 lines, each cut to 400 characters) in
   `<scratchpad>/done-<id>.md` and the fix brief; the full output is never stored, so a secret printed early in a
   long run is not copied around. The tail is redacted before it is cut (`lib/storeText.js`, the shared route for agent
   text on disk; a redaction that fails stores `[withheld: ...]`, never the raw text). Every module that stores agent
@@ -44,7 +44,7 @@ base (the main checkout, at most 30 s). When the program is missing there too, n
 `GATE CANNOT RUN`, registers the owner question `<id>.nogate<hash8>` (the first 8 hex of the gates setup hash), keeps
 `gate_broken` on the task and exits 8. The same setup asks once; a changed `gates` setup forgets the verdict. A program
 missing only inside a script (`npm run lint` without eslint), "Cannot find module" from the track's code, or a base that
-runs the command gives the fix round as before. Answering the question allows a fix round. `gates.brokenVerdict: false`
+runs the command gives the fix round as before. Answering the question allows a fix round. No setting
 turns it off.
 
 ### The finish line is locked after the start

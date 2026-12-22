@@ -12,14 +12,16 @@
 //   models.byClass         { K: "sonnet", D: { model: "opus", effort: "high" } }
 //   models.effortByClass   { K: "low", D: "high" }
 //   Existing per-agent entries (`models.track`, `models["reviewer-docs"]`) stay untouched.
+//   Set one with `ravenseat settings set models.byClass.<class> <model>` or models.effortByClass.<class> (classRoute;
+//   the row is in lib/settingsRegistry.js, the parse and the write in lib/settingsView.js).
 //
 // Resolution order (resolveTaskRouting):
 //   model:          task.model -> models.byClass[task.class] -> null (adapter decides)
 //   explicitEffort: task.effort -> models.effortByClass[task.class] -> models.byClass[task.class].effort -> null
 //   effort:         explicitEffort ?? effortFor(task.class)
 //
-// Pure, no I/O. Used by lib/logic/validate.js, cli/tasks.mjs, cli/taskEdit.mjs and cli/run.mjs.
-// Tested in lib/__tests__/modelRouting.test.ts.
+// Pure, no I/O. Used by lib/logic/validate.js, lib/settingsRegistry.js, lib/settingsView.js, cli/tasks.mjs,
+// cli/taskEdit.mjs and cli/run.mjs. Tested in lib/__tests__/modelRouting.test.ts and modelClassSettings.test.ts.
 // =============================================================
 'use strict';
 
@@ -84,13 +86,36 @@ function normalizeModelAndEffort(task) {
 }
 
 /**
+ * A setting key of the class routing (MODEL-CLASS-SET-1): `models.byClass.<class>` or `models.effortByClass.<class>` as
+ * { field, cls, known }, null for any other key. The class is everything after the field; `known` is false for a name
+ * that is no task class, so the settings can refuse it with the classes in the text.
+ * @param {unknown} key
+ * @returns {{ field: 'byClass'|'effortByClass', cls: string, known: boolean } | null}
+ */
+function classRoute(key) {
+  const m = /^models\.(byClass|effortByClass)\.(.+)$/.exec(String(key ?? ''));
+  return m ? { field: m[1], cls: m[2], known: taskClasses().includes(m[2]) } : null;
+}
+
+/** The task classes (lib/logic/base.js), loaded on first use: this file is read by hooks that never ask. */
+function taskClasses() {
+  return [...require('./logic/base.js').CLASSES];
+}
+
+/** A class's model name, or null: malformed, or "none", which counts as not set as it does for models.<agent>. */
+function classModelName(value) {
+  const s = cleanModel(value);
+  return s && s.toLowerCase() !== 'none' ? s : null;
+}
+
+/**
  * Class-level default model from `config.models.byClass[cls]`.
  * Accepts either a plain string ("sonnet") or `{ model, effort? }`.
  */
 function resolveClassModel(cls, modelsCfg) {
   const entry = modelsCfg?.byClass?.[cls];
-  if (typeof entry === 'string') return cleanModel(entry);
-  if (entry && typeof entry === 'object' && !Array.isArray(entry)) return cleanModel(entry.model);
+  if (typeof entry === 'string') return classModelName(entry);
+  if (entry && typeof entry === 'object' && !Array.isArray(entry)) return classModelName(entry.model);
   return null;
 }
 
@@ -128,6 +153,8 @@ module.exports = {
   modelErrors,
   effortErrors,
   normalizeModelAndEffort,
+  classRoute,
+  taskClasses,
   resolveClassModel,
   resolveClassEffort,
   resolveTaskRouting,

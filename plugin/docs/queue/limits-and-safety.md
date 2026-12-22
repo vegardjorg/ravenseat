@@ -18,7 +18,11 @@ Part of the [work queue reference](../queue.md). Limits, the heavy-gate queue, t
   exit 12 ("USAGE LIMIT") until the reset, since they would only fail and use up fix rounds. Running tracks are left
   alone, and delivered tracks can still be received and merged. The StopFailure hook (Claude Code 2.1.78 or newer) reads
   the reset time from the session's transcript. A plain 429 does not pause anything, and a limit with no reset time
-  pauses for one hour. After the reset the pulse names the tracks that were running once;
+  pauses for one hour. The pause also ends by itself when the orchestrator session's own status line, after the
+  limit was hit, shows a new percentage below 100 % for the same window (the quota was reset early); the pulse says so
+  once. Another session's reading, or an old percentage shown again, does not count, and a new orchestrator session
+  lifts it at its first change. An account's own pause is not lifted this way.
+  After the reset the pulse names the tracks that were running once;
   `resume <id> --reason context` gives a stopped one a new agent without counting a fix round. `limit usageLimit clear`
   lifts the pause, `start --force` starts one task anyway, and `usageLimit.pause: false` turns it off. Ravenseat does not
   wake a stopped session. Claude Code continues an interactive session after the reset in most setups, but not in
@@ -133,7 +137,7 @@ isolation, see lib/gateEnv.js).
 
 Claude Code's Bash tool stops a call after 120 s unless it is given a timeout (600 s at most), and a wait over 300 s misses
 the 5 minute prompt cache. A gate run can take longer, so `ravenseat gates`, `ravenseat receive` and `ravenseat merge` block
-for at most `wait.blockSec` (default 280 s). A run that is done by then prints exactly what it printed before and keeps its
+for at most 280 s. A run that is done by then prints exactly what it printed before and keeps its
 exit code. A run that is not done goes on in a detached process, and the call ends (exit 0: RUNNING is progress, not a failure; exit 75 only with `QUEUE_WAIT_EXIT75=1`, the old code for a script that loops on it) with one line:
 
 ```
@@ -141,7 +145,7 @@ RUNNING: ravenseat gates --quick (run gates-mbx1k2a3f9c1), started 2026-11-13 10
 ```
 
 The `Next:` command waits for the same run, shows only the output the earlier call did not show, and blocks again for at
-most `wait.blockSec`. A track runs it in the foreground with the Bash timeout the line names; never a poll loop.
+most 280 s. A track runs it in the foreground with the Bash timeout the line names; never a poll loop.
 
 **The backgrounded form** (`In the background:`, `--wait <id> --until-done`) is the one exception to "never
 `run_in_background`": it is for a session that has other work while the run goes on (the orchestrator). Started with Bash
@@ -157,7 +161,7 @@ Vertex session gets a 5 min cache (detected from `ANTHROPIC_API_KEY`, `CLAUDE_CO
 where one wait past 5 min costs a cold write of the whole context (about 12 warm rounds), so there the 280 s cadence stays
 and the line names only `Next:`. A subscription in overage also falls back to 5 min and cannot be detected: set
 `wait.cacheTtlSec: 300` then. The first call goes in the foreground with Bash timeout 600000 (the tool's maximum): it ends by itself after
-`wait.blockSec`, so the larger timeout costs nothing and also covers a raised budget. A `--wait <id>` on a finished run
+280 s, so the larger timeout costs nothing and also covers a raised budget. A `--wait <id>` on a finished run
 whose output was already shown in full prints the whole output again, with the run's exit code, since the caller has
 evidently lost it.
 
@@ -168,7 +172,7 @@ evidently lost it.
   gate over its own budget is. The gate budgets themselves are unchanged.
 - The output and the result are kept in `<data folder>/runs/` for 3 days. They only relay what the command printed: the
   queue state and the gate evidence store stay what receive, merge and the push check rely on.
-- Off: `wait.blockSec: 0`, `QUEUE_WAIT=off` for one call, and a terminal (a person at a terminal waits as before).
+- Off: `QUEUE_WAIT=off` for one call, and a terminal (a person at a terminal waits as before).
   `--wait <id>` always works. Developed on Windows; its tests run in CI on Linux and Windows, not tried on macOS.
 
 **A gate run stopped only by its time budget is unverified, not red (JAM-1).** When the quick gates or the base check
@@ -243,7 +247,7 @@ once without changing the config.
 - An ignored file the tests need (for example `.env.test`) goes in `gates.clean.include`. Keys, tokens and other env files
   are refused.
 - When the copy cannot be set up (no lockfile for `install`, a failed install, a broken worktree add), no gate command runs.
-  `receive` turns that into one owner question, as for a missing program (`gates.brokenVerdict`), not a fix round.
+  `receive` turns that into one owner question, as for a missing program, not a fix round.
 - The copy is removed when the run ends, links first and never through a link. A link that points out of the copy keeps the
   folder. A left copy (a killed run, `gates.clean.keepOnRed`) is swept by the next clean run and by `ravenseat doctor`
   after `gates.clean.sweepAfterHours`.

@@ -8,12 +8,12 @@
 //     the runs, cost and fix rate from fixture rows; the 1 h cache line and its attention threshold; the error state,
 //   - board/statistics.js: the table rows, too few under 5 runs, the empty and error lines, the 1 h cache text, the
 //     thinking share in the "?" extras and the Needs attention item.
-// Autonomy (ST-INSIGHT-AUTONOMY): the Automatic steps and Agreement with recommendations tables under Autonomy and your
-// time.
+// Autonomy (ST-INSIGHT-AUTONOMY): the Automatic steps table and the agreement table (STATS-QA-UI-1: "How much runs
+// without you?" and "Where does it stop on you?").
 //   - data/statistics.mjs autonomySection: per step completed, failed and done by hand first from autonomy log rows
 //     (lib/autonomyLog.js usageCounters, window only), per category the agreement (lib/decisionRows.js agreement), and
 //     the error state of each part on its own,
-//   - board/statistics.js: the two tables, the empty, too-few and error lines, and the "?" keys in helptexts.js.
+//   - board/statistics.js: the two tables, the empty, too-few and error lines, and the help keys in helptexts.js.
 // A unit file: the board functions run alone with a stub `el` (a plain tree), no DOM and no process.
 // =============================================================
 import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
@@ -456,12 +456,13 @@ describe('Autonomy (ST-INSIGHT-AUTONOMY)', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const AU = require('../../../../plugin/scripts/orchestrator/lib/autonomy.js') as any;
   const tables = (n: unknown) => find(n, (x) => x.tag === 'table').map((t) => t.attrs as { head: string[]; rows: string[][] });
-  const NAMES = ['answerTime', 'stepName', 'autonomyTables', 'autonomyCard', 'figureRowsShown', 'figureCard'];
+  const NAMES = ['answerTime', 'stepName', 'stepsTable', 'canRunCell', 'stopsCard', 'autonomyCard', 'figureRowsShown', 'figureCard'];
 
   let B: {
     answerTime: (m: unknown) => string;
-    autonomyTables: (a: unknown, days?: number) => Node[];
-    autonomyCard: (f: unknown, a?: unknown, days?: number) => Node;
+    stepsTable: (s: unknown) => Node[];
+    stopsCard: (g: unknown, days?: number) => Node;
+    autonomyCard: (f: unknown, steps?: unknown) => Node;
   };
   let D: Record<string, any>;
 
@@ -553,70 +554,54 @@ describe('Autonomy (ST-INSIGHT-AUTONOMY)', () => {
     });
   });
 
-  describe('the board: Automatic steps and Agreement with recommendations', () => {
-    const a = (over: Record<string, unknown> = {}) => ({
-      steps: { state: 'ok', rows: [{ step: 'receive', completed: 2, failed: 1, manualFirst: 1 }] },
-      agreement: {
-        state: 'ok',
-        min: 5,
-        rows: [
-          { category: 'dependency', title: 'New libraries', answered: 5, followed: 4, pct: 80, median_answer_min: 30 },
-          { category: 'product', title: 'Product', answered: 2, followed: 1, pct: null, median_answer_min: 150 },
-        ],
-      },
-      ...over,
-    });
+  describe('the board: the steps table and the agreement table', () => {
+    const steps = { state: 'ok', rows: [{ step: 'receive', completed: 2, failed: 1, manualFirst: 1 }] };
+    const agreement = {
+      state: 'ok',
+      min: 5,
+      rows: [
+        { category: 'dependency', title: 'New libraries', answered: 5, followed: 4, pct: 80, median_answer_min: 30 },
+        { category: 'product', title: 'Product', answered: 2, followed: 1, pct: null, median_answer_min: 150 },
+      ],
+    };
 
-    it('two tables with their rows; under 5 answers the share says too few, with the line under it', () => {
-      const t = tables(B.autonomyTables(a(), 14));
-      expect(t[0]).toEqual({ head: ['Step', 'Completed', 'Failed', 'By hand first'], rows: [['Receive', '2', '1', '1']], 'aria-labelledby': 'autonomy-steps-title' });
-      expect(t[1].head).toEqual(['Category', 'Followed', 'Answers', 'Median answer time']);
-      expect(t[1].rows).toEqual([
-        ['New libraries', '80 %', '5', '30 min'],
-        ['Product', 'too few', '2', '2.5 h'],
+    it('the rows of both tables; under 5 answers the cell says too few, with no line under the table', () => {
+      expect(tables(B.stepsTable(steps))).toEqual([
+        { head: ['Step', 'Completed', 'Failed', 'By hand first'], rows: [['Receive', '2', '1', '1']], 'aria-labelledby': 'autonomy-steps-title' },
       ]);
-      expect(textOf(B.autonomyTables(a(), 14))).toContain('Under 5 answers in a category: too few for a share.');
+      const card = B.stopsCard(agreement, 14);
+      expect(tables(card)[0].rows).toEqual([
+        ['New libraries', '80 %', '5', '30 min', ''],
+        ['Product', 'too few', '2', '2.5 h', ''],
+      ]);
+      expect(textOf(card)).not.toContain('Under 5 answers');
     });
 
-    it('each table has a heading with its "?" (a helptexts key with a plain tip)', () => {
-      const tips = find(B.autonomyTables(a(), 14), (x) => x.tag === 'button').map((b) => b.attrs!['data-toggletip-id']);
-      expect(tips).toEqual(['stat.autonomy.steps', 'stat.autonomy.agreement']);
-      for (const k of tips as string[]) {
-        expect(HELP_TEXTS[k]?.tip, k).toBeTruthy();
-        expect(HELP_TEXTS[k].tip.length, k).toBeLessThan(200);
-      }
+    it('every stat.qa help text statistics.js names exists, and none is left unused', () => {
+      const named = [...new Set([...source.matchAll(/'(stat\.qa\.[A-Za-z]+)'/g)].map((m) => m[1]))].sort();
+      expect(named).toEqual(Object.keys(HELP_TEXTS).filter((k) => k.startsWith('stat.qa.')).sort());
+      expect(HELP_TEXTS['stat.qa.runs'].tip).toContain('bottleneck is By hand first');
     });
 
     it('empty and error lines in place of the tables; the error says what to do, never the internals', () => {
-      const empty = B.autonomyTables(a({ steps: { state: 'empty', rows: [] }, agreement: { state: 'empty', rows: [] } }), 7);
-      expect(tables(empty)).toEqual([]);
-      expect(textOf(empty)).toContain('No automatic step completed, failed or was done by hand first in the last 7 days.');
-      expect(textOf(empty)).toContain('No answered question with a recommendation in the last 7 days.');
-      const error = B.autonomyTables(a({ steps: { state: 'error', error: 'EACCES' }, agreement: { state: 'error', error: 'EACCES' } }), 14);
+      expect(textOf(B.stepsTable({ state: 'empty', rows: [] }))).toContain('None in the window.');
+      expect(textOf(B.stopsCard({ state: 'empty', rows: [] }, 7))).toContain('No answered question with a recommendation in the last 7 days.');
+      const error = [...B.stepsTable({ state: 'error', error: 'EACCES' }), B.stopsCard({ state: 'error', error: 'EACCES' }, 14)];
       expect(tables(error)).toEqual([]);
       expect(textOf(error)).toContain('Could not read the automatic steps log; reload the board.');
       expect(textOf(error)).toContain('Could not read the time log; reload the board.');
       expect(textOf(error)).not.toContain('EACCES');
-      expect(B.autonomyTables(null, 14)).toEqual([]);
+      expect(B.stepsTable(null)).toEqual([]);
     });
 
-    it('the card carries the tables under its figures, also without flow figures', () => {
-      const card = B.autonomyCard({}, a(), 14);
+    it('the card carries the steps under its figures, also without flow figures', () => {
+      const card = B.autonomyCard(null, steps);
       expect(card.attrs!['aria-labelledby']).toBe('autonomy-stat-title');
-      // cicd-RV108: with tables under it, the empty line speaks only for the figures.
+      // cicd-RV108: with a table under it, the empty line speaks only for the figures.
       expect(textOf(card)).toContain('No figures measured in the window yet.');
       expect(textOf(card)).not.toContain('Nothing measured in the window yet.');
-      expect(textOf(B.autonomyCard({}, null, 14))).toContain('Nothing measured in the window yet.');
-      expect(tables(card)).toHaveLength(2);
-      expect(source).toContain('autonomyCard(d.flow, a, d.windowDays)');
-    });
-
-    it('cicd-RV108: each table is named by its heading (aria-labelledby), and the heading has that id', () => {
-      const out = B.autonomyTables(a(), 14);
-      const named = find(out, (x) => x.tag === 'table').map((t) => t.attrs!['aria-labelledby']);
-      expect(named).toEqual(['autonomy-steps-title', 'autonomy-agreement-title']);
-      const ids = find(out, (x) => x.tag === 'h5').map((h) => h.attrs!.id);
-      expect(ids).toEqual(['autonomy-steps-title', 'autonomy-agreement-title']);
+      expect(textOf(B.autonomyCard({}))).toContain('Nothing measured in the window yet.');
+      expect(tables(card)).toHaveLength(1);
     });
 
     it('the answer time in words', () => {
@@ -870,7 +855,7 @@ describe('Statistics sub-tabs (ST-C)', () => {
 
     it('every card "?" names a help text in helptexts.js; the removed cache expiry chart left no key behind', () => {
       const keys = [...new Set([...source.matchAll(/'(stat\.card\.[A-Za-z]+)'/g)].map((m) => m[1]))];
-      expect(keys.sort()).toEqual(['stat.card.autonomy', 'stat.card.delivery', 'stat.card.gates', 'stat.card.models', 'stat.card.reviewers']);
+      expect(keys.sort()).toEqual(['stat.card.models']);
       for (const k of keys) expect(helpSource, k).toContain(`'${k}': {`);
       expect(helpSource).not.toContain('stat.chart.cacheExpiry');
     });
@@ -892,7 +877,7 @@ describe('Statistics sub-tabs (ST-C)', () => {
 // =====================================================================================================================
 describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', () => {
   /* eslint-disable @typescript-eslint/no-explicit-any */
-  type Node = { tag: string; id?: string; attr: Record<string, any>; children: (Node | string)[]; append: (...c: unknown[]) => void; addEventListener: () => void };
+  type Node = { tag: string; id?: string; attr: Record<string, any>; children: (Node | string)[]; append: (...c: unknown[]) => void; addEventListener: () => void; setAttribute: (k: string, v: string) => void; prepend: (...c: unknown[]) => void };
   const flat = (children: unknown[]) => (children.flat(Infinity) as (Node | string)[]).filter((c) => c != null && (c as unknown) !== false);
   // The board's el() builds DOM elements; this one builds plain objects with the same tag, attributes and children.
   const el = (tag: string, attr: Record<string, any> | null, ...children: unknown[]): Node => {
@@ -903,6 +888,9 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
       children: flat(children),
       append: (...c: unknown[]) => n.children.push(...flat(c)),
       addEventListener: () => {},
+      // BOARD-LAZY-LOAD-2: a panel's skeleton is marked busy, a failed panel gets its error line on top.
+      setAttribute: (k: string, v: string) => (n.attr[k] = v),
+      prepend: (...c: unknown[]) => n.children.unshift(...flat(c)),
     };
     return n;
   };
@@ -926,6 +914,10 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
       return null;
     },
   };
+  // STATS-QA-UI-2: the charts build SVG nodes; these are the same plain objects, with textContent kept as the text.
+  Object.assign(doc, {
+    createElementNS: (_ns: string, tag: string) => Object.defineProperty(el(tag, {}), 'textContent', { set(v: string) { this.attr.text = v; } }),
+  });
   // eslint-disable-next-line no-new-func
   const S = new Function(
     'el',
@@ -936,7 +928,8 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
     'getStatistics',
     'window',
     'document',
-    `${source}\nreturn { topRow, statFocusLine, attentionStrip, attentionItems, statHead, statDays, setStatDays, refocusWindow, efficiencySectionOf, qualitySectionOf, statDuration, ATTENTION_ITEMS, sectionTargets, statSectionId, statSectionTab, openStatTab, statState, statUpdating, statLoading, statWaiting, statTabNow, statTabList, refocusTab, concurrencyTooFew };`,
+    'helpText',
+    `${source}\nreturn { topRow, statFocusLine, attentionStrip, attentionItems, statHead, statDays, setStatDays, refocusWindow, efficiencySectionOf, qualitySectionOf, machineSectionOf, statDuration, ATTENTION_ITEMS, sectionTargets, statSectionId, statSectionTab, openStatTab, statState, statUpdating, statLoading, statWaiting, partSections, statTabNow, statTabList, refocusTab, concurrencyTooFew };`,
   )(
     el,
     (id: string) => el('button', { class: 'room-help', 'data-toggletip-id': id }),
@@ -946,6 +939,7 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
     () => calls.push('fetch'),
     { addEventListener: () => {} },
     doc,
+    (id: string) => HELP_TEXTS[id] ?? null,
   ) as Record<string, any>;
 
   beforeEach(() => {
@@ -1134,6 +1128,275 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
     });
   });
 
+  // STATS-QA-UI-1: the Quality and autonomy tab answers one question per card, through the tab's real builder.
+  describe('the Quality tab: the five question groups and the brief table', () => {
+    const rft = {
+      rate_pct: 80, right: 8, merged: 10, defects: 1, defects_per_10: 1, interventions: 2, interventions_known: 9, interventions_per_10: 2.2,
+      reasons: { fix_round: 5, qa_deviation: 1, reopened: 0, reverted: 0, defect: 2 },
+      byClass: [{ class: 'K', merged: 8, right: 6, fix_rounds: 2 }, { class: 'D+', merged: 2, right: 2, fix_rounds: 0 }, { class: '?', merged: 5, right: 5, fix_rounds: 0 }],
+    };
+    const answers = (category: string, followed: number, answered: number, pct: number | null = Math.round((followed / answered) * 100)) => ({
+      category, title: `T-${category}`, followed, answered, pct, median_answer_min: 12,
+    });
+    const quality = (o: { flow?: any; agreement?: any; steps?: any; briefs?: any; quality?: any } = {}) => {
+      const d = data();
+      const flow = {
+        ...d.flow,
+        rightFirstTime: rft,
+        triage: { ready: 3 },
+        autonomy: {
+          verified: 8, verified_per_intervention: 4, longest_stretch_h: 7.5,
+          corrected: { without_owner: 3, total: 4, fix_rounds: { without_owner: 2, total: 3 }, done_when: { without_owner: 1, total: 1 }, base_fix: { without_owner: 0, total: 0 } },
+        },
+        ...o.flow,
+      };
+      const autonomy = {
+        steps: o.steps ?? { state: 'ok', rows: [{ step: 'defer', completed: 12, failed: 0, manualFirst: 0 }, { step: 'receive', completed: 40, failed: 0, manualFirst: 6 }, { step: 'fix', completed: 1, failed: 2, manualFirst: 0 }] },
+        agreement: o.agreement ?? { state: 'ok', min: 5, rows: [answers('dependency', 24, 25)] },
+      };
+      return S.qualitySectionOf(data({ flow, sections: { ...d.sections, autonomy, briefs: o.briefs, quality: o.quality } })) as Node;
+    };
+    const titles = (n: Node) => all(n, (x) => x.tag === 'h4').map((x) => text(x).trim());
+    const card = (n: Node, title: string) => all(n, (x) => x.tag === 'section' && titles(x)[0] === title && !byClass(x, 'stat-panel').length)[0];
+    const rows = (n: Node) => all(n, (x) => x.tag === 'tr' && x.children.length > 0).map((r) => (r.children as Node[]).map(text));
+    const figure = (n: Node, name: string) => byClass(n, 'tile').find((x) => text(byClass(x, 'tile-name')[0]) === name);
+    const value = (n: Node, name: string) => text(byClass(figure(n, name)!, 'tile-value')[0]);
+    const LAND = 'Does the work land right?';
+    const RUNS = 'How much runs without you?';
+    const STOPS = 'Where does it stop on you?';
+    const canRun = (row: unknown) => rows(card(quality({ agreement: { state: 'ok', min: 5, rows: [row] } }), STOPS))[1].at(-1);
+
+    it('one card per question, each with one "?"; no advice prose, triage or pushes', () => {
+      const tab = quality();
+      expect(titles(tab)).toEqual([LAND, RUNS, STOPS]);
+      for (const [title, help] of [[LAND, 'stat.qa.land'], [RUNS, 'stat.qa.runs'], [STOPS, 'stat.qa.stops']])
+        expect(all(card(tab, title), (x) => x.attr['data-toggletip-id'] != null).map((x) => x.attr['data-toggletip-id'])).toEqual([help]);
+      expect(byClass(tab, 'graph-advice')).toEqual([]);
+      for (const gone of ['Triage', 'Pushes', 'Tasks per edit']) expect(text(tab), gone).not.toContain(gone);
+    });
+
+    it('security, legal, database and delete at 96 % followed: kept manual with a tip, never yes', () => {
+      for (const category of ['security', 'legal', 'database', 'delete']) expect(canRun(answers(category, 26, 27)), category).toBe('kept manual');
+      // Also under the 90 %, and a question with no category (it may be any of them).
+      expect(canRun(answers('security', 1, 10))).toBe('kept manual');
+      expect(canRun(answers('uncategorized', 27, 27))).toBe('kept manual');
+      const tab = quality({ agreement: { state: 'ok', min: 5, rows: [answers('security', 26, 27)] } });
+      expect(all(tab, (x) => x.tag === 'td' && x.attr.text === 'kept manual')[0].attr['data-tip-id']).toBe('stat.qa.keptManual');
+    });
+
+    it('Can run without you: yes from 90 % over at least 5 answers, on the exact share, else blank', () => {
+      expect(canRun(answers('dependency', 26, 27))).toBe('yes');
+      expect(canRun(answers('dependency', 9, 10))).toBe('yes');
+      expect(canRun(answers('dependency', 43, 48))).toBe(''); // 89.6 %, shown as 90 %
+      expect(canRun(answers('dependency', 4, 4, null))).toBe('');
+      expect(rows(card(quality({ agreement: { state: 'ok', min: 5, rows: [answers('dependency', 4, 4, null)] } }), STOPS))).toEqual([
+        ['Category', 'Followed', 'Answers', 'Median answer time', 'Can run without you'],
+        ['T-dependency', 'too few', '4', '12 min', ''],
+      ]);
+    });
+
+    it('Main red after merge: no checks with 0 verdicts, else the red count', () => {
+      expect(value(quality(), 'Main red after merge')).toBe('no checks');
+      expect(value(quality({ flow: { baseGate: { red: 0, verdicts: 6 } } }), 'Main red after merge')).toBe('0');
+      expect(value(quality({ flow: { baseGate: { red: 1, verdicts: 6 } } }), 'Main red after merge')).toBe('1');
+    });
+
+    it('group 1: merge conflicts only over 0, the miss reasons without zeros, and the class table', () => {
+      const tab = card(quality(), LAND);
+      expect(figure(tab, 'Merge conflicts per week')).toBeUndefined();
+      expect(value(quality({ flow: { mergeConflicts: { per_week: 1.5, count: 3, files: 2 } } }), 'Merge conflicts per week')).toBe('1.5');
+      expect(text(tab)).toContain('Missed right first time: fix round 5 · QA deviation 1 · defect 2');
+      expect(text(tab)).not.toMatch(/reopened|reverted/);
+      expect(rows(tab)).toEqual([
+        ['Class', 'Merged', 'Right first time', 'Fix rounds per task'],
+        ['K', '8', '75 %', '0.3'],
+        ['D+', '2', 'too few', 'too few'],
+        ['no class', '5', '100 %', '0'],
+      ]);
+      const none = { ...rft, reasons: { fix_round: 0, qa_deviation: 0, reopened: 0, reverted: 0, defect: 0 } };
+      expect(text(quality({ flow: { rightFirstTime: none } }))).not.toContain('Missed right first time');
+    });
+
+    it('group 3: three figures, then the steps with the failed ones first, then By hand first', () => {
+      const tab = card(quality(), RUNS);
+      expect(byClass(tab, 'tile').map((x) => [text(byClass(x, 'tile-name')[0]), text(byClass(x, 'tile-value')[0])])).toEqual([
+        ['Longest run without you', '7.5 h'],
+        ['Fixed without you', '3 of 4'],
+        ['Your edits per 10 merged', '2.2'],
+      ]);
+      expect(figure(tab, 'Your edits per 10 merged')!.attr['data-tip']).toContain('1 task unknown');
+      expect(rows(tab).slice(1).map((r) => r[0])).toEqual(['Fix', 'Receive', 'Defer']);
+      expect(text(card(quality({ steps: { state: 'empty', rows: [] } }), RUNS))).toContain('None in the window.');
+    });
+
+    it('group 4 links to Flow and speed for blockers and waits', () => {
+      asked.length = 0;
+      click(all(card(quality(), STOPS), (x) => x.tag === 'button' && x.attr.text === 'Flow and speed')[0]);
+      expect(asked).toEqual(['stat-section-flow']);
+    });
+
+    it('a broken part says so in its own card, and the other groups still draw', () => {
+      const boom = (key: string) => Object.defineProperty({}, key, { enumerable: false, get: () => { throw new Error('boom'); } });
+      const land = S.qualitySectionOf(data({ flow: { ...data().flow, fixRounds: boom('per_task') }, sections: { ...data().sections, autonomy: { steps: { state: 'empty' }, agreement: { state: 'ok', min: 5, rows: [answers('dependency', 5, 5)] } } } }));
+      expect(titles(land)).toEqual([LAND, RUNS, STOPS]);
+      expect(text(card(land, LAND))).toContain('Could not draw this part; reload the board.');
+      expect(text(land)).not.toContain('boom');
+      expect(rows(card(land, STOPS))[1].at(-1)).toBe('yes');
+      const stops = quality({ agreement: { state: 'ok', min: 5, rows: [null] } });
+      expect(titles(stops)).toEqual([LAND, RUNS, STOPS]);
+      expect(text(card(stops, STOPS))).toContain('Could not draw this part; reload the board.');
+      expect(value(card(stops, RUNS), 'Longest run without you')).toBe('7.5 h');
+      // No flow figures at all: the owner's groups still draw.
+      const noFlow = S.qualitySectionOf(data({ flow: null, sections: { ...data().sections, autonomy: { steps: { state: 'error' }, agreement: { state: 'empty', rows: [] } } } }));
+      expect(titles(noFlow)).toEqual([RUNS, STOPS]);
+    });
+
+    it('Brief effectiveness is a table of brief set, tasks and fix rounds per task', () => {
+      const tab = quality({ briefs: { groups: [{ set: 'before briefs', tasks: 30, rounds: 24, per_task: 0.8 }, { set: 'a+b', tasks: 12, rounds: 5, per_task: 0.42 }], rows: [{ label: 'x', text: 'run-on' }] } });
+      const fold = all(tab, (x) => x.id === 'stat-section-briefs')[0];
+      expect(rows(fold)).toEqual([['Brief set', 'Tasks', 'Fix rounds per task'], ['before briefs', '30', '0.80'], ['a+b', '12', '0.42']]);
+      expect(text(fold)).not.toContain('run-on');
+      expect(all(quality({ briefs: { groups: [], rows: [] } }), (x) => x.id === 'stat-section-briefs')).toEqual([]);
+    });
+
+    // STATS-QA-UI-2: groups 2 and 5.
+    const CATCH = 'Is review catching real faults?';
+    const CHECKS = 'Are the checks worth their time?';
+    const reviewer = (type: string, runs: number, with_findings: number, fixes: number) => ({ type, runs, with_findings, fixes, dismissed: Math.max(0, with_findings - fixes) });
+    const reviewers = (attributed: number, fix_rounds: number) => ({
+      reviewers: { rows: [reviewer('reviewer-idle', 20, 4, 0), reviewer('reviewer-core', 12, 5, 3), reviewer('reviewer-new', 9, 0, 0), reviewer('triage', 40, 0, 0)], attributed, fix_rounds, hints: ['reviewer-idle: 0 fixes in 20 runs'] },
+    });
+    const catches = (over: Record<string, any> = {}) => ({
+      findings: { sources: [{ source: 'review', H: 1, M: 1, L: 900 }], deferred: 6, deferredFixed: 4 },
+      gates: {
+        runs: 190, minRuns: 50, neverRed: ['guards', 'young'],
+        commands: [
+          { command: 'suite', runs: 60, red: 2, flaky: 0, p50: 300, p95: 900 },
+          { command: 'guards', runs: 50, red: 0, flaky: 0, p50: 35, p95: 60 },
+          { command: 'young', runs: 49, red: 0, flaky: 0, p50: 5, p95: 6 },
+          { command: 'e2e', runs: 31, red: 1, flaky: 3, p50: 5, p95: 6 },
+        ],
+        flakyFiles: { runs: 1, top: [{ file: 'a.test.ts', count: 3 }] },
+        load: { state: 'ok', rows: [{ command: 'suite', loadNow: 3, loadCalm: 1, reading: 'busy' }] },
+      },
+      catches: {
+        lines: ['Findings in the last 14 days: 3.', 'Silent gates: none.'],
+        numbers: {
+          stages: [{ stage: 'track-gate', hm: 14, low: 0 }, { stage: 'review', hm: 9, low: 1600 }, { stage: 'unknown', hm: 0, low: 2 }],
+          onlyReview: { rows: 3, classes: [{ class: 'access-control', H: 1, M: 2, tasks: 2 }] },
+          slipped: { rows: 1, low: 2, items: [{ id: 'F-9', stage: 'ci', class: 'other', task: 'T1' }] },
+          gates: {
+            minRuns: 50, silent: ['guards'],
+            commands: [{ command: 'suite', runs: 60, catches: 2, secondsPerCatch: 8340 }, { command: 'guards', runs: 50, catches: 0, secondsPerCatch: null }],
+          },
+          attribution: { attributed: 3, fix_rounds: 6, share: 0.5 },
+        },
+      },
+      ...over,
+    });
+    const chart = (n: Node, title: string) => all(n, (x) => x.tag === 'figure' && text(byClass(x, 'graph-title')[0]) === title)[0];
+    const bars = (n: Node, css: string) => all(n, (x) => x.tag === 'rect' && x.attr.class === css).length;
+    const fold = (n: Node, title: string) => all(n, (x) => x.tag === 'details' && text(x.children[0]) === title)[0];
+    const FAULTS = 'Where faults were caught';
+    const PAYS = 'Which reviewers pay off';
+    // Words that would call a check or a reviewer useless, or advise removing one.
+    const HARSH = /useless|never pays|worthless|no fix in|remove|turn (it )?off|drop it|\bdelete\b/i;
+
+    it('Where faults were caught: one bar per stage counts High and Medium only; Low is in the closed table', () => {
+      const tab = card(quality({ quality: catches() }), CATCH);
+      const c = chart(tab, FAULTS);
+      expect(bars(c, 's-gate')).toBe(2);
+      expect(text(c)).toContain('Track checks');
+      expect(text(c)).not.toContain('1,600');
+      expect(byClass(c, 'value').map(text)).toEqual(['14', '9', '0']);
+      const f = fold(tab, 'Stage numbers');
+      expect(f.attr.open).toBeNull();
+      expect(rows(f)).toEqual([['Stage', 'High and medium', 'Low'], ['Track checks', '14', '0'], ['Review', '9', '1,600'], ['Unknown', '0', '2']]);
+      expect([value(tab, 'Only review caught'), value(tab, 'Slipped past green checks'), value(tab, 'Deferred findings fixed')]).toEqual(['3', '1', '4 of 6']);
+      expect(figure(tab, 'Slipped past green checks')!.attr['data-tip']).toContain('2 low');
+      expect(text(tab)).not.toMatch(/Findings in the last|Silent gates|By source|Hint:/);
+      expect(rows(fold(tab, 'Findings by source and level'))[1]).toEqual(['review', '1', '1', '900']);
+    });
+
+    it('Which reviewers pay off: a bar per reviewer, a stamp from 10 runs without a fix, and triage is not drawn', () => {
+      const tab = card(quality({ quality: catches(), flow: reviewers(3, 6) }), CATCH);
+      const c = chart(tab, PAYS);
+      expect(byClass(c, 'value').map(text)).toEqual(['20 runs (no fix in 20 runs)', '12 runs, 3 fixes', '9 runs, 0 fixes']);
+      expect([bars(c, 's-fix'), bars(c, 's-review'), bars(c, 's-input')]).toEqual([1, 2, 3]);
+      expect(text(tab)).not.toContain('triage');
+      expect(rows(fold(tab, 'Reviewer numbers'))).toEqual([
+        ['Reviewer', 'Runs', 'With findings', 'Led to a fix', 'Dismissed'],
+        ['reviewer-idle', '20', '4', '0', '4'],
+        ['reviewer-core', '12', '5', '3', '2'],
+        ['reviewer-new', '9', '0', '0', '0'],
+      ]);
+      // A name too long for its room is cut, with the whole name as the tip.
+      const long = 'reviewer-with-a-very-long-name';
+      const cut = all(quality({ flow: { reviewers: { rows: [reviewer(long, 6, 2, 1)], attributed: 1, fix_rounds: 1 } } }), (x) => x.tag === 'text' && x.attr['data-tip'] === long)[0];
+      expect(text(cut)).toMatch(/^reviewer-with-.*…$/);
+      // Triage alone is no reviewer, so there is no card for it.
+      expect(card(quality({ flow: { reviewers: { rows: [reviewer('triage', 40, 0, 0)], attributed: 0, fix_rounds: 0 } } }), CATCH)).toBeUndefined();
+    });
+
+    it('2 of 384 fix rounds linked: one status line, no stamps and no bars, and neutral words in both cards', () => {
+      const tab = quality({ quality: catches(), flow: reviewers(2, 384) });
+      const c = card(tab, CATCH);
+      expect(text(c)).toContain('Only 2 of 384 fix rounds linked to a reviewer');
+      expect(text(c)).toContain('0 tracked fixes');
+      expect(chart(c, PAYS)).toBeUndefined();
+      expect([bars(c, 's-fix'), bars(c, 's-review')]).toEqual([0, 0]);
+      expect(rows(fold(c, 'Reviewer numbers'))[0]).toEqual(['Reviewer', 'Runs', 'With findings', 'Tracked fixes']);
+      expect(rows(card(tab, CHECKS))[2].at(-1)).toBe('verify red-case test');
+      expect(text(tab)).not.toMatch(HARSH);
+    });
+
+    it('a small project with few linked fix rounds, or none at all, gets the same neutral text', () => {
+      for (const [n, of, line] of [[0, 3, 'Only 0 of 3 fix rounds linked to a reviewer'], [0, 0, 'No fix round to link to a reviewer yet']] as [number, number, string][]) {
+        const tab = quality({ quality: catches(), flow: reviewers(n, of) });
+        expect(text(card(tab, CATCH)), line).toContain(line);
+        expect(chart(tab, PAYS)).toBeUndefined();
+        expect(text(tab)).not.toMatch(HARSH);
+      }
+      // A quarter is enough: the limit itself draws the bars.
+      expect(chart(quality({ quality: catches(), flow: reviewers(1, 4) }), PAYS)).toBeDefined();
+      // The "?" texts of the two cards never advise removing anything either.
+      for (const k of ['stat.qa.review', 'stat.qa.checks', 'stat.qa.verdict']) expect(JSON.stringify(HELP_TEXTS[k]), k).not.toMatch(HARSH);
+    });
+
+    it('the checks table: 8340 s per catch reads 2.3 h, silent only from 50 runs, flaky; two short lines', () => {
+      const tab = card(quality({ quality: catches(), flow: { ...reviewers(3, 6), gatesTwice: { merges: 15, ran_again: 2, text: 'The long sentence.' } } }), CHECKS);
+      expect(rows(tab)).toEqual([
+        ['Command', 'Runs', 'Red', 'Flaky', 'Typical', 'Slow', 'Per catch', 'Verdict'],
+        ['suite', '60', '2', '0', '300 s', '900 s', '2.3 h', ''],
+        ['guards', '50', '0', '0', '35 s', '60 s', '-', 'silent'],
+        ['young', '49', '0', '0', '5 s', '6 s', '-', ''],
+        ['e2e', '31', '1', '3', '5 s', '6 s', '-', 'flaky'],
+      ]);
+      expect(text(tab)).toContain('Checks run twice: 2 of 15 merges');
+      expect(text(tab)).toContain('Flaky files: a.test.ts (3)');
+      expect(text(tab)).not.toMatch(/Never red in|The long sentence/);
+      expect(all(tab, (x) => x.attr['data-toggletip-id'] != null).map((x) => x.attr['data-toggletip-id'])).toEqual(['stat.qa.checks']);
+    });
+
+    it('the check load is gone from Quality and drawn on Machine and health, from the machine part', () => {
+      const load = catches().gates.load;
+      expect(text(quality({ quality: catches() }))).not.toMatch(/x 3 now|Load, the latest/);
+      const spread = { p50: 1, p95: 2, n: 5 };
+      const machine = (gateLoad?: unknown) =>
+        text(S.machineSectionOf({ windowDays: 14, sections: { settings: {}, machine: { load: [], gateWait: [], waitAll: spread, gateAll: spread, byConcurrency: [], gateLoad } } }));
+      expect(machine(load)).toContain('suite: x 3 now, x 1 calm; a busy machine, not a slower check.');
+      expect(machine({ state: 'error' })).toContain('Could not build the check load');
+      expect(machine()).not.toContain('Load, the latest');
+    });
+
+    it('a broken group 2 or 5 says so in its own card, and the other groups still draw', () => {
+      const broken = catches();
+      const tab = quality({ quality: { ...broken, catches: { numbers: { ...broken.catches.numbers, stages: [null] } }, gates: { ...broken.gates, commands: null } } });
+      expect(titles(tab).filter((x) => [LAND, CATCH, RUNS, STOPS, CHECKS].includes(x))).toEqual([LAND, CATCH, RUNS, STOPS, CHECKS]);
+      for (const title of [CATCH, CHECKS]) expect(text(card(tab, title))).toContain('Could not draw this part; reload the board.');
+    });
+  });
+
   describe('the Needs attention links find their sections', () => {
     it('every section tab an item links to is a drawn section with the id stat-section-<tab>', () => {
       const top = data().sections.top;
@@ -1217,6 +1480,42 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
       t.stat = { data: { x: 1 }, version: 'v1', error: null };
     });
 
+    // BOARD-LAZY-LOAD-2: a part that fails says so in its own panel; the other panels stay as they were.
+    it('a failed tab: the error in its panel only, no bar waiting for it; an error of another window is not shown', () => {
+      saved.set('queue-board-stat-days', '28');
+      const tab = S.statTabNow();
+      const part = { days: 28, version: 'v', data: data(), updating: false };
+      t.stat = { data: data(), version: 'v1', error: null, parts: { summary: part }, partErrors: { [tab]: { days: 28, error: 'HTTP 503' } } } as any;
+      const alerts = (n: Node) => all(n, (x) => x.attr.role === 'alert').map(text);
+      const panels: Node[] = S.partSections();
+      const mine = panels.find((p) => p.attr['data-tab'] === tab)!;
+      expect(alerts(mine)).toHaveLength(1);
+      expect(alerts(mine)[0]).toContain('HTTP 503');
+      expect(panels.filter((p) => p !== mine).flatMap(alerts)).toEqual([]);
+      expect(S.statLoading()).toBeNull();
+      (t.stat as any).partErrors[tab].days = 14;
+      expect(S.partSections().flatMap(alerts)).toEqual([]);
+      expect(S.statLoading()).not.toBeNull();
+      t.stat = { data: { x: 1 }, version: 'v1', error: null };
+    });
+
+    it('a failed tab with older figures: the error line first in the panel, the figures stay under it', () => {
+      saved.set('queue-board-stat-days', '28');
+      const tab = 'quality';
+      const part = { days: 28, version: 'v', data: data(), updating: false };
+      const mine = (): Node => S.partSections().find((p: Node) => p.attr['data-tab'] === tab)!;
+      t.stat = { data: data(), version: 'v1', error: null, parts: { summary: part, [tab]: part }, partErrors: {} } as any;
+      const figures = text(mine());
+      expect(figures).not.toBe('');
+      (t.stat as any).partErrors[tab] = { days: 28, error: 'HTTP 503' };
+      const panel = mine();
+      const line = panel.children[0] as Node;
+      expect(line.attr.role).toBe('alert');
+      expect(text(line)).toMatch(/^Could not fetch .+: HTTP 503\. The figures below are from the last answer\.$/);
+      expect(text(panel)).toBe(text(line) + figures);
+      t.stat = { data: { x: 1 }, version: 'v1', error: null };
+    });
+
     it('a failed fetch shows even with older figures on the page', () => {
       t.stat = { data: data(), version: 'v1', error: 'HTTP 500' };
       const line = S.statState(t.stat.data);
@@ -1277,7 +1576,9 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
   // FIX-STATS-RACE-1 (H7): getStatistics (board/top.js) runs alone with a stand-in api() whose answers the test releases
   // one by one, so a window pick and a poll can land while a fetch runs.
   const topSource = readFileSync(join(root, 'board', 'top.js'), 'utf8');
-  const fetchBlock = /let fetchingStat = false;[\s\S]*?\r?\nasync function getStatistics\(\) \{[\s\S]*?\r?\n\}/.exec(topSource)?.[0] ?? '';
+  const fetchBlock = /let statLoader = null;[\s\S]*?\r?\nasync function getStatistics\(\) \{[\s\S]*?\r?\n\}/.exec(topSource)?.[0] ?? '';
+  // BOARD-LAZY-LOAD-2: the block runs on the shared loader (board/lazyParts.js), so its source goes in front.
+  const loaderSource = readFileSync(join(root, 'board', 'lazyParts.js'), 'utf8');
   const flush = () => new Promise((r) => setTimeout(r, 0));
   // STATS-INSTANT-1: the fetch is in parts (?part=), so each request is answered by its URL: `answer('summary', …)`
   // releases the open request for that part.
@@ -1292,7 +1593,7 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
       return new Promise((resolve, reject) => open.push({ url, resolve, reject }));
     };
     // eslint-disable-next-line no-new-func
-    const get = new Function('t', 'api', 'statDays', 'draw', 'statTabNow', `${fetchBlock}\nreturn getStatistics;`)(
+    const get = new Function('t', 'api', 'statDays', 'draw', 'statTabNow', `${loaderSource}\n${fetchBlock}\nreturn getStatistics;`)(
       st,
       api,
       () => current,
@@ -1329,7 +1630,7 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
 
   describe('H7: a window pick during a running fetch', () => {
     it('the function is found in top.js', () => {
-      expect(fetchBlock).toContain('statRefetch');
+      expect(fetchBlock).toContain('lazyParts({');
     });
 
     // STATS-INSTANT-1 (acceptance 3): the chosen tab's part first, the others after, each drawn as it arrives.
@@ -1432,15 +1733,37 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
       expect(f.asked[2]).toBe('/api/statistics?days=7&part=summary');
     });
 
-    it('a failed part shows the error once the round is over; the parts that came are kept', async () => {
+    // BOARD-LAZY-LOAD-2: only the tab that failed has the error; the page's own line is for the tiles (summary).
+    it('a failed tab: its own error and no page error; the parts that came are kept, and the error goes when it is back', async () => {
       const f = fetcher(14);
       f.get();
       await f.answer('summary', { data: { windowDays: 14 }, version: 's' });
       await f.answer('cost', new Error('HTTP 503'));
       await f.answerAll(14);
-      expect(f.st.stat.error).toBe('HTTP 503');
+      expect(f.st.stat.error).toBeNull();
+      expect((f.st.stat as any).partErrors).toEqual({ cost: { days: 14, error: 'HTTP 503' } });
       expect(f.st.stat.parts.cost).toBeUndefined();
       expect(f.st.stat.parts.machine.version).toBe('machine-14');
+      f.get();
+      await f.answerAll(14);
+      expect((f.st.stat as any).partErrors).toEqual({});
+      expect(f.st.stat.parts.cost.version).toBe('cost-14');
+    });
+
+    it('a failed summary is the page error at once, with the figures it had; a pick away and back has a version again', async () => {
+      const f = fetcher(14);
+      f.get();
+      await f.answerAll(14);
+      f.get();
+      await f.answer('summary', new Error('HTTP 503'));
+      expect(f.st.stat).toMatchObject({ error: 'HTTP 503', data: { windowDays: 14 }, version: 'summary-14' });
+      await f.answerAll(14, true);
+      f.get();
+      f.pick(28);
+      f.pick(14);
+      expect(f.st.stat.version).toBeNull();
+      await f.answerAll(14, true);
+      expect(f.st.stat).toMatchObject({ error: null, version: 'summary-14' });
     });
 
     it('a poll while a fetch runs is kept and runs after it', async () => {

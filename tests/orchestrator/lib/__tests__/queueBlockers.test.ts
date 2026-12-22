@@ -141,6 +141,33 @@ describe('blocker reasons (pure)', () => {
     const old = { ...task(), status: 'done', done: iso(NOW) };
     for (const o of [closed, old]) expect(L.blockerSummary({ tasks: [o] }, { now: NOW, days: 7 })[0].ms).toBe(H);
   });
+
+  it('openBlockEnd: every step source ends the block; a step at the block start or after done does not', () => {
+    const { openBlockEnd } = require('../../../../plugin/scripts/orchestrator/lib/logic/monitor.js') as {
+      openBlockEnd: (o: object, from: number, finished: number) => number;
+    };
+    const from = NOW - 10 * H;
+    const sources: [string, (t: string) => object][] = [
+      ['resumed', (t) => ({ resumed: [{ time: t }] })],
+      ['attempts.reserved', (t) => ({ attempts: [{ reserved: t }] })],
+      ['attempts.started', (t) => ({ attempts: [{ started: t }] })],
+      ['delivered', (t) => ({ delivered: t })],
+      ['t_receive', (t) => ({ t_receive: t })],
+      ['review_at', (t) => ({ review_at: t })],
+    ];
+    for (const [name, o] of sources) {
+      expect(openBlockEnd(o(iso(from + H)), from, NOW), name).toBe(from + H);
+      expect(openBlockEnd(o(iso(from)), from, NOW), `${name} at the block start`).toBe(NOW);
+      expect(openBlockEnd(o(iso(NOW + H)), from, NOW), `${name} after done`).toBe(NOW);
+    }
+    // The earliest step wins, whatever source it comes from.
+    expect(openBlockEnd({ delivered: iso(from + 3 * H), review_at: iso(from + 2 * H) }, from, NOW)).toBe(from + 2 * H);
+  });
+
+  it('a block opened after done counts no time', () => {
+    const o: Task = { id: 'A', status: 'done', done: iso(NOW - 2 * H), blocks: [{ code: 'gate-red', from: iso(NOW - H) }] };
+    expect(L.blockerSummary({ tasks: [o] }, { now: NOW, days: 7 })).toEqual([{ code: 'gate-red', count: 1, ms: 0, open: 0 }]);
+  });
 });
 
 describe('queue.mjs block, unblock, blockers and merge (against a temporary repo)', () => {

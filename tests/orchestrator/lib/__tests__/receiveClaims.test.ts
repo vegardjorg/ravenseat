@@ -124,6 +124,126 @@ describe('fixRoundWarnings (LN-2)', () => {
   });
 });
 
+describe('fixRoundWarnings: the files the findings name (COVERAGE-LEDGER-1)', () => {
+  const item = (extra: Record<string, unknown> = {}) => ({ key: 'reviewer#1:M1', code: 'M1', severity: 'M', file: 'src/b.js', line: 4, text: 'a wrong value', status: 'open', ...extra });
+  const round = (items: unknown[], extra: Record<string, unknown> = {}) =>
+    RC.fixRoundWarnings({
+      task: { id: 'T1', owned_files: ['src/', 'docs/'], resumed: [{ reason: 'fix', round: 1 }], review_items: items },
+      gates: 'green', changes: [{ status: 'M', paths: ['src/a.js'] }], lines: 4, protectedPaths: ['.claude/'], ...extra,
+    });
+  it('a fix round that touched none of the files its finding names gives one line', () => {
+    const w = round([item()]);
+    expect(w).toEqual([expect.stringMatching(/^WARN fix round \(T1\): .*reviewer#1:M1 \(src\/b\.js\)/)]);
+  });
+  it('touching one of the files, or any evidence commitCheck takes, gives none', () => {
+    expect(round([item(), item({ key: 'reviewer#1:M2', file: 'src/a.js' })])).toEqual([]);
+    expect(round([item({ text: 'the cause is in src/a.js' })])).toEqual([]);
+    expect(round([item()], { message: 'fix reviewer#1:M1 in the caller' })).toEqual([]);
+  });
+  it('closed, deferred, unparsed and file-less items name no file, so they give none', () => {
+    expect(round([item({ status: 'closed' }), item({ mark: 'defer' }), item({ invalid: 'x' }), item({ file: null })])).toEqual([]);
+  });
+  it('with no clean delta the check is skipped', () => {
+    expect(round([item()], { noDelta: 'the base was merged' })).toEqual([expect.stringMatching(/^NOTE/)]);
+  });
+});
+
+describe('coverageLines (COVERAGE-LEDGER-1)', () => {
+  const task = {
+    id: 'T1',
+    acceptance: ['It reads the file', 'It refuses a bad file'],
+    bonus: [
+      { time: '2026-12-02T08:00:00Z', text: 'OWNER_ANSWER Q-1 (2026-12-02): yes' },
+      { time: '2026-12-02T08:10:00Z', text: 'Also handle an empty file.' },
+    ],
+  };
+  const lines = (judgement: unknown, extra: Record<string, unknown> = {}) =>
+    RC.coverageLines({ task, judgement: typeof judgement === 'string' || judgement == null ? judgement : JSON.stringify(judgement), changed: ['src/x.js'], ...extra });
+
+  it('an unanswered acceptance criterion or bonus line is one WARN line each', () => {
+    const w = lines({ acceptance: ['MET: src/x.js:10', ''], bonus: ['-', 'TODO'] });
+    expect(w).toHaveLength(2);
+    expect(w[0]).toMatch(/^WARN coverage \(T1\): acceptance criterion 2 has no answer.*It refuses a bad file/);
+    expect(w[1]).toMatch(/^WARN coverage \(T1\): bonus line 2 has no answer.*Also handle an empty file/);
+  });
+  it('everything answered gives nothing, also when only the work lines were answered', () => {
+    const acceptance = ['MET: src/x.js:10', 'MET: src/x.js:12'];
+    expect(lines({ acceptance, bonus: ['a note', 'MET: src/x.js:14'] })).toEqual([]);
+    expect(lines({ acceptance, bonus: ['MET: src/x.js:14'] })).toEqual([]);
+  });
+  it('a fix round that answered only its new bonus line is read as that line', () => {
+    const t = {
+      id: 'T1', review_at: '2026-12-02T09:00:00Z', resumed: [{ reason: 'fix', time: '2026-12-02T09:30:00Z' }],
+      bonus: [{ time: '2026-12-02T08:00:00Z', text: 'old work' }, { time: '2026-12-02T09:20:00Z', text: 'new work' }],
+    };
+    expect(lines({ bonus: ['MET: src/x.js:1'] }, { task: t })).toEqual([]);
+    expect(lines({ bonus: ['MISSING'] }, { task: t })).toEqual([expect.stringMatching(/bonus line 2 says MISSING without a reason: "new work"/)]);
+    expect(lines({ bonus: ['MET', ''] }, { task: t })).toEqual([expect.stringMatching(/bonus line 2 has no answer/)]);
+  });
+  it('MET on an existing test the branch did not change: a line with file:line, none when only the file is named', () => {
+    const w = lines({ acceptance: ['MET: tests/old.test.ts:10', 'MET: tests/old.test.ts'], bonus: ['-', 'MET'] });
+    expect(w).toEqual([expect.stringMatching(/criterion 1 says MET but cites tests\/old\.test\.ts/)]);
+  });
+  it('MET citing x.js:10 with x.js unchanged gives a line, with x.js changed none', () => {
+    const j = { acceptance: ['MET: lib/x.js:10', 'MET (x.js:12)'], bonus: ['-', 'MET'] };
+    expect(lines(j, { changed: ['lib/x.js'] })).toEqual([]);
+    const w = lines(j, { changed: ['lib/y.js', 'lib/ax.js'] });
+    expect(w).toHaveLength(2);
+    expect(w[0]).toMatch(/acceptance criterion 1 says MET but cites lib\/x\.js/);
+    expect(w[1]).toMatch(/acceptance criterion 2 says MET but cites x\.js/);
+  });
+  it('a file cited by its absolute path, with \\ or another case is the changed file', () => {
+    expect(lines({ acceptance: ['MET: C:\\wt\\Lib\\x.js:10', 'MET: ./lib/x.js:1'], bonus: ['-', 'MET'] }, { changed: ['lib/x.js'] })).toEqual([]);
+  });
+  it('PARTIAL or MISSING with a reason gives no line; without one it does', () => {
+    expect(lines({ acceptance: ['PARTIAL: old.js:3 is owned by T2', 'MISSING: needs a grant'], bonus: ['-', 'NOT MET, the owner decides'] })).toEqual([]);
+    expect(lines({ acceptance: ['PARTIAL', 'MISSING.'], bonus: ['-', 'NOT MET: '] })).toEqual([
+      expect.stringMatching(/criterion 1 says PARTIAL without a reason/),
+      expect.stringMatching(/criterion 2 says MISSING without a reason/),
+      expect.stringMatching(/bonus line 2 says NOT MET without a reason/),
+    ]);
+  });
+  it('a judgement without bonus (an older track) gives the lines, never an error', () => {
+    expect(lines({ acceptance: ['MET', 'MET'] })).toEqual([expect.stringMatching(/bonus line 2 has no answer/)]);
+    expect(lines({})).toHaveLength(3);
+    expect(lines({ acceptance: { a: 1 }, bonus: 7 })).toHaveLength(3);
+  });
+  it('a broken or missing judgement file is one NOTE, never an error', () => {
+    for (const j of ['{broken', '[]', null]) expect(lines(j)).toEqual([expect.stringMatching(/^NOTE coverage \(T1\): /)]);
+  });
+  it('a task without bonus lines or criteria gives no line', () => {
+    expect(lines({ acceptance: ['MET', 'MET'] }, { task: { ...task, bonus: undefined } })).toEqual([]);
+    expect(lines(null, { task: { id: 'T1' } })).toEqual([]);
+  });
+  it('only WARN and NOTE strings, none for a PARTIAL delivery or with the claims switch off', () => {
+    for (const l of [...lines({}), ...lines(null)]) expect(l).toMatch(/^(WARN|NOTE) coverage \(T1\): [^\n]+$/);
+    expect(lines({}, { result: { status: 'PARTIAL' } })).toEqual([]);
+    expect(lines({}, { config: { receiveChecks: { claims: false } } })).toEqual([]);
+  });
+});
+
+describe('bonusAsks: which bonus lines are work', () => {
+  const at = '2026-12-02T08:00:00Z';
+  it('leaves out owner answers, relays, triage and plan-review notes', () => {
+    const notes = [
+      'OWNER_ANSWER Q (2026-12-02): a', 'HOOK_ANSWER Q (h): a', "The owner's answer: yes", 'OWNER_RELAY (2026-12-02, round 1): x',
+      'TRIAGE adjust (2026-12-02): x', 'PLAN REVIEW notes (2026-12-02): x', 'The unfinished rest of A moved to B at the partial merge', 'CHANGELOG-FRAG-1: write it',
+    ];
+    const work = ['Review finding(s) from B placed here (x): r#1:L1 a.js:1: y', 'Owner 22.12: count both'];
+    const bonus = [...notes, ...work].map((text) => ({ time: at, text }));
+    expect(RC.bonusAsks({ id: 'T1', bonus }).map((x: { n: number }) => x.n)).toEqual([9, 10]);
+  });
+  it('a fix round asks only for the lines added since the last review', () => {
+    const t = {
+      id: 'T1', review_at: '2026-12-02T09:00:00Z', resumed: [{ reason: 'fix', time: '2026-12-02T09:30:00Z' }],
+      bonus: [{ time: at, text: 'old work' }, { time: '2026-12-02T09:20:00Z', text: 'new work' }],
+    };
+    expect(RC.bonusAsks(t).map((x: { n: number }) => x.n)).toEqual([2]);
+    expect(RC.bonusAsks({ ...t, resumed: [] })).toHaveLength(2);
+    expect(RC.bonusAsks({ id: 'T1' })).toEqual([]);
+  });
+});
+
 // AUD-B6-5 (verify-B 3.4): the receive claim (cli/merge/receiveChecks.mjs claimFile, the loop of claimReceive). An
 // unreadable claim may be one another receive has just created and not yet written, so it is read again, never deleted.
 describe('claimFile: the receive claim (AUD-B6-5)', () => {

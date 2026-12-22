@@ -412,6 +412,14 @@ describe('5. the breakdown: orchestrator, unknown with its source, week over wee
     expect(lines).toMatch(/no task id in the mission.*general-purpose/);
   });
 
+  it('breakdown lines: a cost at an assumed price has its own line, none without one', () => {
+    const lines = (assumedUsd: number) => C.breakdownLines(C.breakdown({ merged: null, orchestration: null, unknown: null, assumedUsd }), 'x');
+    expect(lines(12.34)).toContain(
+      '  priced at an assumed price (a model version with no price of its own; set prices in queue.config.json): $12.34',
+    );
+    expect(lines(0).join('\n')).not.toContain('assumed');
+  });
+
   it('week over week: spend by usage time, tasks by start date, with n', () => {
     const events = [
       ev({ agent: 'a', track: 'A-1', time: daysAgo(1), usd: 4 }),

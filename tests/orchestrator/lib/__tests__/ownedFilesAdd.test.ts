@@ -15,7 +15,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { cleanEnv, runNode } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
-import { newPathsThatExist, nextFreeId, takenIdHints } from '../../../../plugin/scripts/orchestrator/cli/add.mjs';
+import { BATCHED_FILES, newPathsThatExist, nextFreeId, ownTestFiles, takenIdHints } from '../../../../plugin/scripts/orchestrator/cli/add.mjs';
 
 const require = createRequire(import.meta.url);
 const OFA = require('../../../../plugin/scripts/orchestrator/lib/ownedFilesAdd.js');
@@ -383,6 +383,26 @@ describe('queue.mjs (a temporary queue)', () => {
     expect(r.out).not.toMatch(/N-1: class K with no owned_files: nothing is promised/);
   });
 
+  it('OWNED-FILES-AUTO-1: add puts the test of an owned source in owned_files; one another active task owns keeps the NOTE', () => {
+    const p = project([started({ owned_files: ['src/invoice.test.js'] })]);
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: p.root, stdio: 'pipe', env: cleanEnv() });
+    fs.mkdirSync(path.join(p.root, 'src'));
+    for (const n of ['report', 'invoice']) {
+      fs.writeFileSync(path.join(p.root, 'src', `${n}.js`), '// source\n');
+      fs.writeFileSync(path.join(p.root, 'src', `${n}.test.js`), `import './${n}.js';\n`);
+    }
+    git('add', 'src');
+    git('commit', '-q', '-m', 'src');
+    const r = p.ravenseat(['add', '--approved', '--json', JSON.stringify({ tasks: [task('N-1', 'waiting', { owned_files: ['src/report.js', 'src/invoice.js'] })] })]);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('AUTO-GRANT: N-1 also owns the test file(s) of its source files: src/report.test.js (no other active task owns them)');
+    expect(r.out).toMatch(/NOTE: N-1: owns source file\(s\) whose test file on the base branch it does not own: src\/invoice\.js -> src\/invoice\.test\.js/);
+    const o = p.read().tasks.find((x) => x.id === 'N-1')!;
+    expect(o.owned_files).toEqual(['src/report.js', 'src/invoice.js', 'src/report.test.js']);
+    expect(OFA.grantedOf(o)).toEqual([{ path: 'src/report.test.js', reason: 'follow-on-test: the test of the owned file src/report.js' }]);
+    expect(p.timeRows()).toContain('files-auto-granted');
+  });
+
   it('a track adds a free file to its own task after the start; --files (replace) stays locked', () => {
     const p = project([started({ owned_files: ['src/a.js'] })]);
     const r = p.ravenseat(['edit', 'A-1', '--add-files', 'src/b.js,plugin/scripts/orchestrator/lib/x.js'], p.tree);
@@ -473,7 +493,10 @@ describe('queue.mjs (a temporary queue)', () => {
     const r = p.ravenseat(['edit', 'A-1', '--add-files', 'package.json,plugin/hooks/h.mjs'], p.tree);
     expect(r.code).toBe(1);
     expect(r.out).toContain('NOT ADDED: package.json');
-    expect(r.out).toContain('edit A-1 --add-files package.json,plugin/hooks/h.mjs --by owner');
+    // OWNER-YES-RUN-1: the real refusal has one owner question, the command for after the yes, and no "!" line.
+    expect(r.out.match(/Ask the owner in chat: "May A-1 own package\.json, plugin\/hooks\/h\.mjs\?/g)).toHaveLength(1);
+    expect(r.out).toContain('edit A-1 --add-files package.json,plugin/hooks/h.mjs --by owner --owner-said "<');
+    expect(r.out).not.toMatch(/! ?ravenseat/);
     expect(p.read().tasks[0].owned_files).toEqual([]);
     const own = p.ravenseat(['edit', 'A-1', '--add-files', 'package.json,plugin/hooks/h.mjs', '--by', 'owner']);
     expect(own.code, own.out).toBe(0);
@@ -508,6 +531,52 @@ describe('queue.mjs (a temporary queue)', () => {
 
 // FIXUSER-7 (FR-71, FR-87): pure rules of cli/add.mjs, no process. FR-67 (a missing owned path that is not marked new)
 // is already a WARNING at add from lib/startChecks.js ownedPathLines (PLAN-1/OWN-1), so it is not repeated here.
+describe('add: the test file of an owned source file (OWNED-FILES-AUTO-1, ownTestFiles)', () => {
+  const T1 = 'packages/a/test/report.test.ts';
+  const texts: Record<string, string> = {
+    [T1]: "import { report } from '../src/report';",
+    'packages/b/test/report.test.ts': "import { report } from '../src/report';",
+    'packages/a/test/other.test.ts': "import { report } from '../src/report';",
+  };
+  const run = (extra: Partial<Task> = {}, o: Record<string, unknown> = {}) => {
+    const t = task('N-1', 'waiting', { owned_files: ['packages/a/src/report.ts'], ...extra });
+    const r = ownTestFiles([t], { baseFiles: Object.keys(texts), tasks: [t], protectedPaths: PROT, config: {}, readText: (p: string) => texts[p] ?? null, ...o });
+    return { t, r };
+  };
+
+  it('adds the test named like the source that imports it, in one line; not the same name in another package, nor another test', () => {
+    const { t, r } = run();
+    expect(t.owned_files).toEqual(['packages/a/src/report.ts', T1]);
+    expect(r).toHaveLength(1);
+    expect(r[0].line.split('\n')).toHaveLength(1);
+    expect(r[0].line).toContain(T1);
+  });
+
+  it.each([
+    ['another active task owns the test', {}, { tasks: [task('B-1', 'review', { owned_files: [T1], agent: 'a' })] }],
+    ['the mission forbids it', { mission: `Fix the report. Do not touch ${T1}.` }, {}],
+    ['a hotspot', {}, { isHotspot: (p: string) => p === T1 }],
+    ['a guard test in the registry', {}, { readText: (p: string) => (p === '.ravenseat/guards.json' ? JSON.stringify({ guards: [{ fixture: T1 }] }) : (texts[p] ?? null)) }],
+    ['the test imports another file', {}, { readText: (p: string) => (p === T1 ? "import '../src/other';" : null) }],
+    ['git could not list the base files', {}, { baseFiles: null }],
+    ['the task is a proposal', { status: 'proposed' }, {}],
+    ['merge.autoAgreed is off', {}, { config: { merge: { autoAgreed: false } } }],
+    ['a guard command does not name its test files', {}, { readText: (p: string) => (p === '.ravenseat/guards.json' ? JSON.stringify({ guards: [{ command: 'npm test' }] }) : (texts[p] ?? null)) }],
+  ])('adds nothing when %s', (_label, extra, o) => {
+    const { t, r } = run(extra, o);
+    expect(r).toEqual([]);
+    expect(t.owned_files).toEqual(['packages/a/src/report.ts']);
+  });
+
+  it('a batched task is not grown past the files a batch packs', () => {
+    const owned = ['packages/a/src/report.ts', ...Array.from({ length: BATCHED_FILES - 1 }, (_, i) => `docs/${i}.md`)];
+    expect(run({ batched: true, owned_files: owned }).r).toEqual([]);
+    // Exactly the limit is still fine.
+    expect(run({ batched: true, owned_files: owned.slice(0, -1) }).t.owned_files).toHaveLength(BATCHED_FILES);
+    expect(run({ owned_files: owned }).r).toHaveLength(1);
+  });
+});
+
 describe('add: a "(new)" path that exists, and the next free id (FIXUSER-7)', () => {
   const tracked = ['plugin/scripts/orchestrator/lib/timeLogArchive.js', 'plugin/scripts/orchestrator/cli/add.mjs', 'tests/a/b.test.ts', 'README.md'];
 

@@ -30,6 +30,8 @@
 // =============================================================
 'use strict';
 
+const RC = require('./receiveClaims.js');
+
 const TODO = 'TODO';
 
 const ANSI = /\u001b\[[0-9;]*[A-Za-z]/g;
@@ -94,7 +96,7 @@ function resolveTaskId(given, isTask) {
 const JUDGEMENT_EXAMPLE =
   '{"status":"DONE","summary":"What changed and why.","ownerQuestions":[],"assumptions":[],"deviations":[],' +
   '"evidence":["test=tests/x.test.ts"],"wire":[],"gate":[],"door":"two-way","blast":"local","probe":"-","edge":"-",' +
-  '"acceptance":["MET: tests/x.test.ts"],"notRun":[]}';
+  '"acceptance":["MET: tests/x.test.ts"],"bonus":[],"notRun":[]}';
 
 /**
  * The CLI's advice texts (cli/draftResult.mjs), here so a unit test can read them: each names an allowed next step,
@@ -201,12 +203,17 @@ function gateLine(run) {
   return `- ${run.kind} ${state} on ${where}, attempt ${run.attempt ?? 1}, ${run.duration_s ?? 0} s: ${list}${failed} (${run.time ?? 'time unknown'})`;
 }
 
+/** One bonus line of the task in the report: its number in the track block and the start of its text. */
+const bonusLine = (b) => `${b.n}. ${defuse(b.text).replace(/\s+/g, ' ').slice(0, 200)}`;
+const ANSWER_FORM = 'MET|PARTIAL|MISSING, and how or why (file:line or test)';
+
 /**
  * The track-result.md skeleton. The first line is the RESULT line with status=TODO; the facts follow, and every part
  * only the track knows is marked TODO.
  * @param {{ id: string, branch: string, base: string, tip?: string|null, commits: {sha: string, subject: string}[],
  *   changed: {status: string, path: string}[], gate: { value: string, kind?: string, run: object|null },
- *   tests: null | { source: string, counts: object|null }, migr?: string, acceptance?: string[]|null, cls?: string }} d
+ *   tests: null | { source: string, counts: object|null }, migr?: string, acceptance?: string[]|null, cls?: string,
+ *   bonus?: object[] }} d  bonus: the bonus lines to answer (lib/receiveClaims.js bonusAsks)
  */
 function buildDraft(d) {
   const commits = Array.isArray(d.commits) ? d.commits : [];
@@ -249,6 +256,8 @@ function buildDraft(d) {
   if (acc.length) acc.forEach((a, i) => out.push(`${i + 1}. ${defuse(a)}: ${TODO} MET|NOT MET|UNCLEAR, and how (file:line or test)`));
   else out.push('None set on the task.');
   out.push('');
+  const bonus = Array.isArray(d.bonus) ? d.bonus : [];
+  if (bonus.length) out.push('## Bonus lines', '', ...bonus.map((b) => `${bonusLine(b)}: ${TODO} ${ANSWER_FORM}`), '');
 
   out.push('## Owner questions', '', `${TODO}: the question ids, or none.`, '');
   out.push('## Assumptions', '', `${TODO}: one line each (what, why, how to change it), or none.`, '');
@@ -275,7 +284,7 @@ const JUDGED_MARK = 'built by draft-result --judgement';
 
 const JUDGEMENT_KEYS = [
   'status', 'summary', 'ownerQuestions', 'assumptions', 'deviations', 'evidence', 'wire', 'gate', 'door', 'blast',
-  'probe', 'edge', 'acceptance', 'notRun', 'suspicious', 'append',
+  'probe', 'edge', 'acceptance', 'bonus', 'notRun', 'suspicious', 'append',
   // AUD-B1-1: the sections docs/mission-template.md asks for (threat model atop the report, self-review, red first).
   'threatModel', 'selfReview', 'redFirst',
 ];
@@ -465,12 +474,20 @@ function buildReport(d, judgement) {
     out.push('## Acceptance criteria', '');
     acc.forEach((a, i) => {
       const h = how[i] == null || String(how[i]).trim() === '' ? null : proseLine(how[i]);
-      if (!h) warnings.push(`acceptance criterion ${i + 1} has no answer`);
       out.push(`${i + 1}. ${defuse(a)}: ${h ?? `${TODO} MET|NOT MET|UNCLEAR, and how`}`);
     });
     for (let i = acc.length; i < how.length; i++) out.push(`${i + 1}. ${proseLine(how[i])}`);
     out.push('');
   }
+  const bonus = Array.isArray(d.bonus) ? d.bonus : [];
+  if (bonus.length) {
+    const answers = RC.bonusAnswers(bonus, j.bonus);
+    out.push('## Bonus lines', '');
+    bonus.forEach((b, i) => out.push(`${bonusLine(b)}: ${proseLine(answers[i]) || `${TODO} ${ANSWER_FORM}`}`));
+    out.push('');
+  }
+  // COVERAGE-LEDGER-1: the same gaps receive names, said here while the track can still answer them.
+  warnings.push(...RC.coverageGaps({ acceptance: acc, bonus, judgement: j, changed: changed.map((c) => c.path) }));
 
   const section = (title, items) => {
     out.push(`## ${title}`, '');

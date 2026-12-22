@@ -162,7 +162,10 @@ function planCheck(check, changed) {
   if ((check.files || usesFile || usesChanged) && relevant.length === 0)
     return { skip: 'no relevant changed files' };
   if (check.missing)
-    return { skip: `${check.missing} is not on PATH, so this did not run: put it on PATH (activate the venv), or set gates.precheck` };
+    return {
+      skip: `${check.missing} is not on PATH, so this did not run: put it on PATH (activate the venv), or set gates.precheck`,
+      missing: check.missing,
+    };
   const all = relevant.map(quote).join(' ');
   const fill = (s) => s.split('{changed}').join(all);
   if (usesFile) return { commands: relevant.map((f) => fill(check.command.split('{file}').join(quote(f)))) };
@@ -212,7 +215,7 @@ async function runPrecheck({ checks, changed, run, now = Date.now, root }) {
     }
     const plan = planCheck(check, changed);
     if (plan.skip) {
-      results.push({ name: check.name, status: 'SKIP', sec: 0, reason: plan.skip });
+      results.push({ name: check.name, status: 'SKIP', sec: 0, reason: plan.skip, ...(plan.missing ? { missing: plan.missing } : {}) });
       continue;
     }
     const t0 = now();
@@ -251,8 +254,11 @@ async function runPrecheck({ checks, changed, run, now = Date.now, root }) {
   return { ok: status === 'GREEN' || status === 'NONE', status, stoppedAt, results, ...lintState(checks, results, changed) };
 }
 
-/** A check that lints: its name or its command names a linter (eslint, `npm run lint`, biome, ruff, ...). */
-const LINT_LIKE = /lint|\bbiome\b|\bruff\b/i;
+/**
+ * A check that lints: its name or its command names a linter (eslint, `npm run lint`, biome, ruff, go vet, clippy, ...).
+ * `cargo check` only compiles, so a Rust change without clippy is green WITHOUT LINT.
+ */
+const LINT_LIKE = /lint|\bbiome\b|\bruff\b|\bgo\s+vet\b|\bclippy\b/i;
 
 /**
  * PRECHECK-LINT-1 (PL-FINDING-45): did a lint check run on the changed code? `lint`: 'ran' (a lint-like check ran,
@@ -287,6 +293,9 @@ function precheckLines(r, { changedCount, base, totalSec }) {
     }
   }
   const total = Math.round(totalSec);
+  // WEEKEND-LOW-1: a check with changed files whose tool is not installed is named in the final line too, never silent.
+  const gone = r.results.filter((x) => x.missing).map((x) => x.name);
+  const goneText = gone.length ? ` Not run for a missing tool: ${gone.join(', ')}.` : '';
   // PL-FINDING-21: GREEN only when a check ran; no check run is never a green result.
   if (r.status === 'NONE' && r.results.length === 0)
     out.push(
@@ -296,21 +305,21 @@ function precheckLines(r, { changedCount, base, totalSec }) {
     );
   else if (r.status === 'NONE')
     out.push(
-      `PRECHECK NOTHING RAN in ${total} s: every check was skipped (see above), so this is not a green result. ` +
-        'Fine for a change without code; otherwise check the files and the base branch.',
+      `PRECHECK NOTHING RAN in ${total} s: every check was skipped (see above), so this is not a green result.` +
+        (goneText || ' Fine for a change without code; otherwise check the files and the base branch.'),
     );
   else if (r.ok && r.lint === 'not run') {
     // PRECHECK-LINT-1 (PL-FINDING-45): green on what ran, but lint did not run; say so, never a plain GREEN.
     out.push(
       `${'lint'.padEnd(width)} NOT RUN (no check that ran lints the ${r.codeFiles} changed code file(s); ` +
-        'gates.precheck has no lint check, or the standard checks found no local eslint)',
+        'gates.precheck has no lint check, or the standard checks found no linter to run)',
     );
     out.push(
       `PRECHECK GREEN in ${total} s WITHOUT LINT: the checks above are green, but lint did not run on the changed code. ` +
         "Run the project's lint (for example npm run lint) before you deliver, or add a lint check to gates.precheck; " +
-        'receive runs the quick gate.',
+        `receive runs the quick gate.${goneText}`,
     );
-  } else if (r.ok) out.push(`PRECHECK GREEN in ${total} s: go on to targeted tests and deliver (receive runs the quick gate).`);
+  } else if (r.ok) out.push(`PRECHECK GREEN in ${total} s: go on to targeted tests and deliver (receive runs the quick gate).${goneText}`);
   else
     out.push(
       `PRECHECK ${r.status} at "${r.stoppedAt}" (${total} s): fix it before the full gate${r.status === 'TIMEOUT' ? ', or run the full gate if the check is only slow' : ''}.`,

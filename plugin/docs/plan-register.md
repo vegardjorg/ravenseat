@@ -79,7 +79,7 @@ undo. Each write keeps the previous good copy in `plans.json.prev`; when `plans.
 
 A light gate that asks WHETHER and HOW MUCH before a large build. None of it stops work by default.
 
-- **Shape large requests first** (`shape.nudge` `offer`). When a request with no plan entry
+- **Shape large requests first** (always on). When a request with no plan entry
   would split into more than 5 tasks, or touches an accepted [sensitive zone](catalog.md), `/add-to-queue` asks once:
   shape it first (recommended: up to three questions and a one-page note as a plan entry), the smallest version first,
   or build it all now. "All now" is fine and is recorded on the tasks (`shaped: skipped`; `smallest` for the second
@@ -110,7 +110,7 @@ the offer and the question.
 
 ### Follow-up after building
 
-`plans.postCheck` on. When every queue task of a plan is done, Statistics (Flow, **Did the plans hold?**) shows one
+Always on. When every queue task of a plan is done, Statistics (Flow, **Did the plans hold?**) shows one
 row for it: the size estimate in tracks (S 1, M 2, L 7, XL 15; "no estimate" without a size) against the tasks plus
 their fix rounds, the summed task estimate against the measured time (start to done per task), and the cost from the
 time log. Below it, the record per size. For a plan with a decision section that names a success measure, the last

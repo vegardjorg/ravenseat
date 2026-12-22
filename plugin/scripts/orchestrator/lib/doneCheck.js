@@ -541,8 +541,66 @@ const STUCK_CHOICES = Object.freeze(['Another fix round', 'Take it over', 'Cance
  */
 function answerAllowsRound(queue, questionId) {
   if (!(queue?.resolved ?? []).includes(questionId)) return false;
+  if (queue?.resolutions?.[questionId]?.by === SYSTEM_BY) return false; // closed with its task, never answered
   const a = String(queue?.resolutions?.[questionId]?.answer ?? '').trim();
   return !STUCK_CHOICES.slice(1).some((c) => a === c || a.startsWith(`${c} (note:`));
+}
+
+/** Who closed a round question with its task (closeRoundQuestions): the queue, never the owner. */
+const SYSTEM_BY = 'system';
+
+/**
+ * The task's own round questions ("another fix round?"): the cap (`<id>.fixcap<N>`) and the plateau (`<id>.plateau<N>`).
+ * An id cut to the 40-character rule is the task's only when the question's source names the task.
+ */
+function roundQuestionIds(queue, id) {
+  return Object.entries(queue?.question ?? {})
+    .filter(([qid, q]) => {
+      const m = /^(.+)\.(?:fixcap|plateau)\d+$/.exec(qid);
+      if (!m) return false;
+      return m[1] === id || (String(id).startsWith(m[1]) && [`fix-round cap (${id})`, `fix-round plateau (${id})`].includes(q?.source));
+    })
+    .map(([qid]) => qid);
+}
+
+/**
+ * FIXCAP-ANSWERED-1 (FR-171): the task is done or cancelled, so its open round questions ask for nothing any more. Each
+ * is resolved by the system, already logged (no decision to enter). Any other question of the task stays open.
+ * @returns {string[]} the ids closed
+ */
+function closeRoundQuestions(queue, o, { now = new Date().toISOString() } = {}) {
+  if (!['done', 'cancelled'].includes(o?.status)) return [];
+  const resolved = new Set(queue.resolved ?? []);
+  const ids = roundQuestionIds(queue, o.id).filter((id) => !resolved.has(id));
+  if (!ids.length) return ids;
+  queue.resolved = [...resolved, ...ids];
+  queue.resolutions = { ...(queue.resolutions ?? {}) };
+  for (const id of ids) queue.resolutions[id] = { time: now, answer: `task ${o.status}, no round needed`, by: SYSTEM_BY, logged: true };
+  return ids;
+}
+
+/** The round questions the system closed with a task that is at work again (set back, or its cancel undone). Pure. */
+function systemClosedRounds(queue, o) {
+  if (!o || ['done', 'cancelled'].includes(o.status)) return [];
+  return roundQuestionIds(queue, o.id).filter((id) => queue.resolutions?.[id]?.by === SYSTEM_BY);
+}
+
+/**
+ * The task is set back to work: a round question the system closed with it is open again, so the owner can still be
+ * asked about that round. An answer someone gave is kept.
+ * @returns {string[]} the ids opened again
+ */
+function reopenRoundQuestions(queue, o) {
+  const ids = systemClosedRounds(queue, o);
+  if (!ids.length) return ids;
+  queue.resolved = (queue.resolved ?? []).filter((id) => !ids.includes(id));
+  queue.resolutions = Object.fromEntries(Object.entries(queue.resolutions).filter(([id]) => !ids.includes(id)));
+  return ids;
+}
+
+/** The line set and cancel print for the round questions they closed, or null. */
+function closedRoundLine(ids, status) {
+  return ids?.length ? `Closed ${ids.join(', ')} (system: task ${status}, no round needed).` : null;
 }
 
 /** if_yes and if_no of a stuck-task question: the commands each answer leads to. */
@@ -642,6 +700,11 @@ module.exports = {
   capQuestionId,
   fixCap,
   answerAllowsRound,
+  SYSTEM_BY,
+  closeRoundQuestions,
+  systemClosedRounds,
+  reopenRoundQuestions,
+  closedRoundLine,
   capQuestion,
   STUCK_CHOICES,
   stuckLines,

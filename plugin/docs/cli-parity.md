@@ -59,7 +59,7 @@ commands cover them.
 | Undo an auto-accept | `/api/proposals-undo` | `ravenseat proposals undo <id>` (same command) |
 | Cloud on or off | `/api/action` `cloud-switch` | `ravenseat cloud on|off` (same command) |
 | A cloud setting | `/api/action` `cloud-setting` | `ravenseat cloud set <setting> <value>` (same command) |
-| Theme, mascot bubbles, remembered tab and view | browser storage only | per viewer, nothing in the queue; `board.mascot` in queue.config.json sets the mascot for everyone |
+| Theme, mascot bubbles, remembered tab and view | browser storage only | per viewer, nothing in the queue |
 
 ## Cloud sessions (with `features.cloud` on)
 

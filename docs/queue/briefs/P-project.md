@@ -9,3 +9,5 @@ always: true
 - README.md: never edit it in a track.
 - Writing: English, plain words, no em dashes.
 - No attack strings in files; build them at run time in the test.
+- Unit tests in tests/orchestrator/lib/__tests__: pass the dependency in (fsImpl, a callback), never vi.spyOn, vi.mock or fake timers.
+- Move a file in plugin/scripts with lib/stateFile.js renameWithRetry, never fs.renameSync.

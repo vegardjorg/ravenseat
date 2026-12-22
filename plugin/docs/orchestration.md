@@ -108,7 +108,7 @@ reviewers, and the helpers only add to that. The reviewers for a task are worked
 | `reviewer-gap` | The delivery against the mission, point by point | the task has a `plan`, or the mission has 8+ numbered points | no |
 | `reviewer-docs` | Docs rewrites: lost facts, findability, docs against code | more than half of the changed files are under `docs/` or `*.md` | no |
 | `reviewer-light` | A short review of a K task: mission miss, secrets, access, injection. With no check that passed the task becomes AUDITED, not VERIFIED (a quick gate that passed still gives VERIFIED, even a no-op one: a known gap) | class K, until real tests have run: no CI config, no quick gates, only no-op quick gates, or this delivery's quick gate showed no positive test count | yes |
-| `triage` | Intake check BEFORE a track starts: ready, done, stale or adjust (see [Intake triage](#intake-triage)) | the task was added or last edited `triage.minAgeDays` (3) days ago or more, or an agent added it | yes (off in lite mode) |
+| `triage` | Intake check BEFORE a track starts: ready, done, stale or adjust (see [Intake triage](#intake-triage)) | the task was added or last edited 3 days ago or more, or an agent added it | yes (off in lite mode) |
 
 The setup lives under `helpers` in `queue.config.json`:
 
@@ -319,6 +319,28 @@ off. The push guard denies its `git push`; no guard denies `git commit`, so the 
 Its cost is counted the way the general-purpose helper's was: per agent type, and under no task unless its prompt
 names one.
 
+### The review of deferred Low findings
+
+A Low put in a rest task (`review-item --batch`) is easy to forget. `orchestrator pulse` prints one `LOWS REVIEW DUE`
+line when 200 new Lows were deferred since the last review, or after 7 days with at least 30 new ones, at most every 2
+days. The orchestrator then starts the review by itself; what comes out of it are proposals only.
+
+1. `ravenseat finding lows --brief --scratchpad <dir>` writes the brief: the 12 highest scored files from
+   `finding lows`, at most 10 rows each, with the whole finding text from the reviewer's report (a text that is no
+   longer found is marked as cut), as quoted data. It names one agent to start: `researcher`, which reads the code and
+   writes only its answer file.
+2. The agent answers per row: `fix` (still wrong, and a user can reach it today), `gone`, `covered` (by an open task) or
+   `leave` (with `latent:` when no user can reach it), with `file:line` or the task id.
+3. `ravenseat finding lows --record <answer file>` checks the whole answer first: a missing row, a file that is not
+   there or a cut answer changes nothing. Then it proposes at most 3 tasks (`LOWS-<n>`), each at most 15 findings and 6
+   files; one may be a gate, when the same mistake shows in 3 or more tasks. Each settled row gets its outcome in the
+   finding log and is not offered again, and the rest task or pack that holds it is told. A `fix` row that did not fit,
+   or whose task is being worked on, stays unknown for a later review.
+
+A `LOWS-<n>` task never starts without your yes: it is always `proposed`, and auto-accept never takes it. Cancelling one
+settles its rows; `ravenseat finding outcome` changes a single row. There is no setting: it is one small agent at most
+every 2 days, and it stops nothing.
+
 ## Why it is cheap (context discipline)
 
 Every turn re-reads the whole conversation, mostly from the prompt cache. Cost therefore grows with turns times
@@ -425,7 +447,7 @@ context size. The system keeps both small:
   `metrics.idleGapMin` is a retired setting). Time spent (calibration minutes) uses `active_s` when the row has it; `duration_s` stays. Prices are per model
   family in `lib/timeCost.js` (`PRICE_TABLE`, with its source and date); the config key `prices` overrides them per
   model id or family (`{"opus": {"input": 5, "output": 25, "cache_read": 0.5}}`), and a model with no price is priced
-  as Opus 5.5 and marked as assumed. An agent with a `start` row and no `done` row (killed, so no SubagentStop) is
+  as its family's row (an unknown family as Opus 5.5) and marked as assumed. An agent with a `start` row and no `done` row (killed, so no SubagentStop) is
   measured from its transcript at `ravenseat receive`, `set <id> done` and `ravenseat cost measure`: one `done` row with `killed:
   true`, cumulative like the others, so a later real stop never counts twice. A transcript written in the last 2
   minutes is left for the next measurement. `ravenseat cost` and `log-time.mjs --cost` show the per model split, top tools,
@@ -685,7 +707,7 @@ A track whose git diff against the base touches a protected path (guards, hooks,
 config) runs the `D+` list whatever its class; the `GATES` line says which rule raised it. `--full`, the base gate and
 pre-push always run their own lists.
 
-**Waiting for a long run.** `ravenseat gates`, `receive` and `merge` block for at most `wait.blockSec` (default 280 s, under
+**Waiting for a long run.** `ravenseat gates`, `receive` and `merge` block for at most 280 s (under
 the 5 minute prompt cache). A run not done by then goes on detached, and the call ends (exit 0, progress and not a failure;
 `QUEUE_WAIT_EXIT75=1` keeps the old exit 75 for a script that loops on it) with one line:
 `RUNNING: <what> (run <id>), started <time>. In the background: ravenseat <command> --wait <id> --until-done (...). Next:
@@ -733,7 +755,7 @@ Each command also gets a **load factor**, for example `load x2.4 now, x1.1 on a 
 timed runs, `x2.4 now` is the latest time divided by the best one, and `x1.1 on a calm machine` is the median of the last
 10 runs on a calm machine divided by the best one. A run is calm when its free memory (`min_free_memory_pct`, else
 `start_free_memory_pct`, the free memory when the run started) was at least `loadGuard.allSlotsFreeMemoryPct` (15 % by
-default). Red runs are left out, and a command needs 3 green timed runs before it gets a factor. A high factor now with a
+default). Red runs are left out, and a command needs 3 green timed runs before it gets a factor, and 3 calm ones before the calm part (else it is not measured, and no LOAD line is given). A high factor now with a
 low calm one gives a `LOAD:` line: the machine was busy, not the gate. A calm factor of 1.5 or more gives a `HINT:`: the
 gate itself became slower. `--json` has `best`, `latest`, `loadNow` and `loadCalm` per command.
 
@@ -777,7 +799,7 @@ The base gate (`baseGate` in `queue.config.json`, `lib/baseHealth.js`) records t
   case, also when the base gate is off or has its own commands, as in `ravenseat receive`: a test that hangs is red at
   the budget and never holds the merge. A gate run in a track worktree (`ravenseat gates --quick` or `--full` there, which no mission asks for,
   without `--timeout-sec`) gets `gates.timeoutSec`, default `null` = `baseGate.timeoutSec`, so a hanging test is red
-  there too instead of holding the track until its agent is stopped (`0` = no budget). Only the output tail (`baseGate.tailLines`, default `doneCheck.tailLines`)
+  there too instead of holding the track until its agent is stopped (`0` = no budget). Only the output tail (40 lines)
   is kept, in `base-health-<sha>.md` next to the merge log, never the full output (it can hold secrets).
 - **Before a merge.** Green for the current base tip: merge. Unknown (never checked, or the tip moved since the last
   check, for example a commit by hand): the check runs first. Red: `STOP`, exit 9, nothing done. Allowed while red:

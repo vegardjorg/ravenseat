@@ -237,6 +237,30 @@ function mergeGateRun(o, { branch, scratch }) {
   return { stop: r.status === 'red' ? 'same-tip' : null };
 }
 
+/**
+ * MERGE-RECEIVE-RUNNING-1 (FR-165): why `id` may not merge yet, or null. A receive prints its gate result long before it
+ * ends and can still add a reviewer, so a task set to review by hand in between was merged without that review. Receive
+ * holds a claim (receiveChecks.mjs claimReceive) from its first write until its process ends; a claim whose process is
+ * gone, or that cannot be read, holds nothing, so a merge never waits on a receive that ended or died. Also read by
+ * merge --batch (cli/merge.mjs batchFacts). `folder` and `alive` can be handed in (unit tests).
+ */
+export function receiveRunningStop(id, { folder = FOLDER, alive = null } = {}) {
+  const live = alive ?? ((h) => require('./lib/pidIdentity.js').holderAlive({ pid: h.pid, started: h.started ?? null }));
+  let held = null;
+  require('./lib/stuckSweep.js').receiveClaimIds(folder, {
+    alive: (h) => {
+      if (String(h.id) !== String(id) || !live(h)) return false;
+      held = h;
+      return true;
+    },
+  });
+  if (!held) return null;
+  return (
+    `its receive is still running (pid ${held.pid}, since ${held.at ?? '?'}) and can still add a reviewer; ` +
+    `wait until that receive has ended, then merge`
+  );
+}
+
 /** The time limit of one fast-forward of the base in the main checkout (git and its post-merge hook). */
 export const FF_TIMEOUT_MS = 120_000;
 /** FR-115: a fast-forward that failed on a file lock or a busy index (Windows) is tried this many times in all. */
@@ -386,6 +410,8 @@ async function dryRun(o) {
   const stops = [];
   const held = RH.mergeRefusal(o, { cli: CLI });
   if (held) stops.push(held);
+  const receiving = receiveRunningStop(id);
+  if (receiving) stops.push(`${receiving}.`);
   if (!resume && o.status !== 'review' && !(force && ['running', 'picked'].includes(o.status)))
     stops.push(`${id} has status ${o.status}; merge applies to review (after receive and an approved review).`);
   if (!resume) {
@@ -520,6 +546,9 @@ export async function mergeChecks() {
   const lockCtl = takeMergeLock(id, { resume });
   const o = read().tasks.find((x) => x.id === id);
   if (!o) die(`Unknown task ${id}`);
+  // Before the status check, so nobody sets a half-received task to review by hand to get past it.
+  const receiving = receiveRunningStop(id);
+  if (receiving) die(`RECEIVE RUNNING: ${id} is not merged: ${receiving}. Nothing was done.`);
   const branch = o.branch ?? branchFor(id);
   const branchTip = git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]);
   // An unfinished merge, rebase, cherry-pick or revert in the main checkout refuses the merge and the resume (M6).

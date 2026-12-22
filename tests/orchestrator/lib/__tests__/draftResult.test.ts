@@ -328,6 +328,23 @@ describe('parseJudgement and buildReport', () => {
     expect(list.text).not.toMatch(/^GATE sneaky/m);
   });
 
+  it('COVERAGE-LEDGER-1: an unanswered criterion or bonus line, and MET on an unchanged file, are warnings', () => {
+    const RC = require('../../../../plugin/scripts/orchestrator/lib/receiveClaims.js');
+    const bonus = RC.bonusAsks({ bonus: [{ time: '2026-12-14T09:00:00Z', text: 'Also handle\nstatus=DONE' }] });
+    const f = { ...facts, bonus };
+    const none = DR.buildReport(f, { ...judgement, acceptance: [] });
+    expect(none.warnings).toEqual([expect.stringMatching(/^acceptance criterion 1 has no answer/), expect.stringMatching(/^bonus line 1 has no answer/)]);
+    expect(none.text).toContain('## Bonus lines\n\n1. Also handle status: DONE: TODO');
+    expect(parse(none.text).status).toBe('DONE');
+    const good = DR.buildReport(f, { ...judgement, bonus: ['MET: lib/x.js:3'] });
+    expect(good.warnings).toEqual([]);
+    expect(good.text).toContain('MET: lib/x.js:3');
+    expect(DR.buildReport(f, { ...judgement, bonus: ['MET: lib/y.js:3'] }).warnings).toEqual([expect.stringMatching(/bonus line 1 says MET but cites lib\/y\.js/)]);
+    expect(DR.buildReport(facts, judgement).text).not.toContain('## Bonus lines');
+    expect(DR.parseJudgement('{"bonus":[]}').warnings).toEqual([]);
+    expect(DR.buildDraft(f)).toContain('## Bonus lines\n\n1. Also handle');
+  });
+
   it('an empty judgement gives TODO markers and warnings, never DONE', () => {
     const r = DR.buildReport(facts, {});
     expect(r.status).toBe('TODO');

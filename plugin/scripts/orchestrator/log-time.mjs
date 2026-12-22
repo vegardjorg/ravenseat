@@ -100,7 +100,7 @@ if (a[0] === '--cost') {
   const usd = (x) => `$${x.toFixed(2)}`.padStart(10);
   console.log(
     `Usage ${day ? `${day} (local date)` : 'whole log'}: ${usd(o.total).trim()} API equivalent, deduplicated per agent` +
-      `${o.assumed ? ' (some models without their own price: priced as Opus 5.5)' : ''}.`,
+      `${o.assumed ? ' (some models have no own price: assumed, see Per model)' : ''}.`,
   );
   console.log('\nPer agent type:');
   for (const t of o.perType)

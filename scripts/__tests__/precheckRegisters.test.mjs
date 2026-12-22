@@ -6,7 +6,7 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { canonRels, checkFiles, checkPathLists, checkRegisters } from '../precheck-guards.mjs';
+import { canonRels, checkDocDrift, checkFiles, checkPathLists, checkRegisters } from '../precheck-guards.mjs';
 import { docKeys, missingDocRows, unlistedSinks } from '../lib/repoGuardScans.mjs';
 
 let repo;
@@ -260,6 +260,97 @@ describe('sink register row (INSP-68)', () => {
     put(`${LIB}/sinkRegister.js`, 'module.exports = {};\n');
     put(`${LIB}/replyTailLog.js`, WRITER);
     expect(checkRegisters([`${LIB}/replyTailLog.js`], repo)).toEqual([`registers: ${LIB}/sinkRegister.js has no WRITES, AGENT_TEXT and SINKS`]);
+  });
+});
+
+describe('docs that name a setting key or flag that is gone (DOC-KEY-DRIFT-1)', () => {
+  const GUIDE = 'plugin/docs/guide.md';
+  const SKILL = 'plugin/skills/queue/SKILL.md';
+  beforeEach(() => {
+    const rows = [{ key: 'tracks.max' }, { key: 'gates.quick' }, { key: 'prices', type: 'object' }, { key: 'features.plans.legal' }];
+    put(`${LIB}/settingsRegistry.js`, `module.exports = { SETTINGS: ${JSON.stringify(rows)}, INTERNAL: ['hooks'] };\n`);
+    put(`${LIB}/queueConfig.js`, "module.exports = { RETIRED_SETTINGS: { 'gates.oldLine': 'on', 'wait.oldSec': '280' } };\n");
+    put(`${LIB}/waitMode.js`, "const UNTIL = '--until-done';\n");
+    put(`${LIB}/approval/ownerSaid.js`, '\n');
+    put('plugin/scripts/orchestrator/setup.mjs', "// --was-removed is gone\nconst up = argv.includes('--upgrade');\n");
+    put('plugin/scripts/orchestrator/cli/show.mjs', '\n');
+    put('plugin/scripts/orchestrator/usage/show.txt', 'node scripts/orchestrator/queue.mjs show [--full]\n');
+    put(GUIDE, '# Guide\n');
+    put(SKILL, '# Skill\n');
+    put('plugin/CLAUDE.queue.md', '# Rules\n');
+  });
+
+  it('a key the registry does not have is named with file and line, in a doc, a skill and CLAUDE.queue.md', () => {
+    put(GUIDE, 'Set `tracks.max`.\r\n\r\nWaits at most `wait.oldSec` (280 s).\r\n');
+    put(SKILL, 'one\n`gates.neverWas: false` turns it off\n');
+    put('plugin/CLAUDE.queue.md', 'See gates.oldLine for this.\n');
+    const out = checkDocDrift(repo);
+    expect(out.slice(0, 3)).toEqual([
+      `doc drift: ${GUIDE}:3 wait.oldSec: a retired setting, named as live`,
+      `doc drift: ${SKILL}:2 gates.neverWas: no such setting in the registry`,
+      'doc drift: plugin/CLAUDE.queue.md:1 gates.oldLine: a retired setting, named as live',
+    ]);
+    expect(out[3]).toContain('Fix:');
+    expect(out).toHaveLength(4);
+  });
+  it('green: live keys, a file name, a listed other name, and a retired key that the text or the retired list calls gone', () => {
+    put(GUIDE, 'Set `tracks.max`, `prices.opus`, `hooks.x`, `plans.legal` in `gates.mjs`; `worktree.created` and `other.tool`.\n`gates.oldLine` is a\nretired setting.\n');
+    put(DOC, `${DOC_WITH(['tracks.max'])}\nSettings that are gone: \`gates.oldLine\` (on),\nand \`wait.oldSec\` (280).\n\n### Next\n`);
+    expect(checkDocDrift(repo)).toEqual([]);
+    put(DOC, `Settings that are gone: \`gates.oldLine\`.\n\nUse \`wait.oldSec\`.\n`);
+    expect(checkDocDrift(repo)[0]).toBe(`doc drift: ${DOC}:3 wait.oldSec: a retired setting, named as live`);
+  });
+  it('the word retired about something else does not excuse a key', () => {
+    put(GUIDE, 'A retired guard waits `wait.oldSec` seconds.\n');
+    expect(checkDocDrift(repo)[0]).toContain(`${GUIDE}:1 wait.oldSec`);
+  });
+  it('a known mention passes up to its count, one more is red', () => {
+    const known = new Map([[`${GUIDE} wait.oldSec`, [1, 'why']]]);
+    put(GUIDE, '`wait.oldSec`\n');
+    expect(checkDocDrift(repo, known)).toEqual([]);
+    put(GUIDE, '`wait.oldSec`\n`wait.oldSec`\n');
+    expect(checkDocDrift(repo, known)[1]).toBe(`doc drift: ${GUIDE}:2 wait.oldSec: a retired setting, named as live (2 mentions, 1 known)`);
+  });
+  it('a flag no usage text has is named with file and line, in a wrapped span and in a fenced block', () => {
+    put(GUIDE, 'Run `ravenseat show\n--gone-flag` now.\n\n```\n$ ravenseat show --full --old-flag\n```\n');
+    put(SKILL, '`ravenseat setup --was-removed`\n'); // only a comment names it
+    expect(checkDocDrift(repo).slice(0, 3)).toEqual([
+      `doc drift: ${GUIDE}:2 --gone-flag: no usage text has this flag`,
+      `doc drift: ${GUIDE}:5 --old-flag: no usage text has this flag`,
+      `doc drift: ${SKILL}:1 --was-removed: no usage text has this flag`,
+    ]);
+  });
+  it('a flag of another tool gives no row; a flag from a usage file, a command or the wait mode is known', () => {
+    put(
+      GUIDE,
+      '`git push --force-with-lease`, `npm ci --ignore-scripts`, `npx vitest run --reporter=dot`, `claude --resume`.\n' +
+        '`ravenseat heavy -- npx vitest run --bail` and `ravenseat show | rg --hidden`.\n' +
+        '`ravenseat show --full`, `ravenseat setup --upgrade`, `ravenseat gates --until-done`.\n',
+    );
+    expect(checkDocDrift(repo)).toEqual([]);
+  });
+  it('fails closed: a missing or empty docs folder, usage folder, file or registry is an error, never green', () => {
+    const gone = (rel) => fs.rmSync(path.join(repo, rel), { recursive: true, force: true });
+    gone('plugin/skills');
+    expect(checkDocDrift(repo)).toContain('doc drift: cannot read plugin/skills: ENOENT');
+    fs.mkdirSync(path.join(repo, 'plugin/skills'));
+    expect(checkDocDrift(repo).join('\n')).toContain('file in plugin/skills');
+    put(SKILL, '# Skill\n');
+    gone('plugin/docs');
+    expect(checkDocDrift(repo)).toEqual(['doc drift: cannot read plugin/docs: ENOENT']);
+    put(GUIDE, '# Guide\n');
+    gone('plugin/CLAUDE.queue.md');
+    expect(checkDocDrift(repo)).toEqual(['doc drift: cannot read plugin/CLAUDE.queue.md: ENOENT']);
+    put('plugin/CLAUDE.queue.md', '# Rules\n');
+    gone('plugin/scripts/orchestrator/usage');
+    expect(checkDocDrift(repo)).toEqual(['doc drift: cannot read plugin/scripts/orchestrator/usage: ENOENT']);
+  });
+  it('fails closed: a settings registry that cannot load is an error', () => {
+    fs.rmSync(path.join(repo, LIB, 'queueConfig.js'));
+    expect(checkDocDrift(repo)[0]).toMatch(/^doc drift: cannot load the settings registry: /);
+  });
+  it('this repo is green', () => {
+    expect(checkDocDrift()).toEqual([]);
   });
 });
 

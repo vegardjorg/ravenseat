@@ -16,6 +16,7 @@
 // lazyPending(text) is the shared placeholder of a part on its way: a moving bar and the text (role status, busy); with
 // prefers-reduced-motion a still bar and "Loading: ". Styled from the theme tokens through the element's own style and
 // the Web Animations API (the page's CSP allows no inline <style>, board.css is not needed).
+// stateAnswer(ask, have, query) is the polled state's side: it asks for what changed and puts it on the state the page has.
 //
 // One of the board's classic scripts in queue-board/board/ (see docs/board.md); loaded before the views that use it.
 // Tested in lib/__tests__/queueBoardLazyParts.test.ts.
@@ -100,6 +101,39 @@ function lazyParts(o) {
     }
   }
   return { fetch: fetchParts, get, entries };
+}
+
+/**
+ * BOARD-LAZY-LOAD-2: the state `base` with a delta from api/parts.mjs stateDelta put on it, as a new object (`base` and
+ * its lists are left as they are), or null when the delta names a card `base` does not have.
+ */
+function applyStateDelta(base, delta) {
+  const data = { ...base, ...delta.set };
+  for (const k of delta.gone ?? []) delete data[k];
+  if (delta.columns) {
+    const cards = new Map(Object.values(base.columns ?? {}).flat().map((c) => [c.id, c]));
+    for (const c of delta.columns.cards) cards.set(c.id, c);
+    data.columns = {};
+    for (const [name, list] of Object.entries(base.columns ?? {})) {
+      const ids = delta.columns.ids[name] ?? list.map((c) => c.id);
+      if (!ids.every((id) => cards.has(id))) return null;
+      data.columns[name] = ids.map((id) => cards.get(id));
+    }
+  }
+  return data;
+}
+
+/**
+ * One poll of /api/state (board/api.js update). `query` is "?version=..." or "" (the whole state); with a version it asks
+ * for a delta. Gives { version, unchanged } or { version, data }, as the route did before. A delta that is not from the
+ * version the page has now (lost, late, or the key changed meanwhile), or that does not fit, is dropped and the whole
+ * state is asked for. `have`: the page's { version, data }, read when the answer is in.
+ */
+async function stateAnswer(ask, have, query) {
+  const answer = await ask(`/api/state${query ? `${query}&delta=1` : ''}`);
+  if (!answer?.delta) return answer;
+  const data = have.data && answer.from === have.version ? applyStateDelta(have.data, answer.delta) : null;
+  return data ? { version: answer.version, data } : ask('/api/state');
 }
 
 /** True when the reader asked for less motion (the bar then stands still). */

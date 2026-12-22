@@ -14,8 +14,13 @@
 //     the tracks running when the gate started,
 //   - the quality section has the gate health and the findings per source and severity, deferred and fixed,
 //   - ST-B: the all-in cost per merged task over the page window (usd null without a merged task, the orchestrator
-//     share and its warning, the window before), the direct median, the 24 h open-question warning and top.growing.
+//     share and its warning, the window before), the direct median, the 24 h open-question warning and top.growing,
+//   - STATS-QA-DATA-1: the catch report as numbers (H and M apart from L, silent from 50 runs, the attributed share),
+//     and the gate load in the machine part of the board's answer.
 // =============================================================
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it, expect } from 'vitest';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -106,11 +111,19 @@ describe('ST-B: the top tiles\' backend figures over the page window', () => {
 
   it('costAllIn: the subagents plus the orchestrator per merged task, the direct median and the window before', () => {
     const c = top(queue, { eventRows: sessions, windowDays: 7 }).costAllIn;
-    // 7 days: A and B merged (3 + 1) plus the orchestrator's 3 = 7 over 2 tasks; P (5) is the window before.
-    expect(c).toMatchObject({ merged: 2, total_usd: 7, usd: 3.5, orchestrator_usd: 3, direct_median: 2, previous: 5 });
+    // 7 days: A and B merged (3 + 1) plus the orchestrator's 3 = 7 over 2 tasks; P alone in the window before is no trend.
+    expect(c).toMatchObject({ merged: 2, total_usd: 7, usd: 3.5, orchestrator_usd: 3, direct_median: 2, previous: null });
     // 14 days: P is in the window; nothing merged in the 14 days before it.
     const w = top(queue, { eventRows: sessions }).costAllIn;
     expect(w).toMatchObject({ merged: 3, total_usd: 12, usd: 4, direct_median: 3, previous: null });
+  });
+
+  it('STATS-BOARD-NOISE-1: costAllIn.previous only with 5 merged tasks in both windows', () => {
+    const merged = (n: number, day: number, usd: number) => Array.from({ length: n }, (_, i) => task(`T${day}-${i}`, { done: iso(day * D), cost: { usd } }));
+    const previous = (now_: number, before: number) => top({ tasks: [...merged(now_, 1, 2), ...merged(before, 10, 4)] }, { windowDays: 7 }).costAllIn.previous;
+    expect(previous(5, 5)).toBe(4);
+    expect(previous(5, 4)).toBeNull();
+    expect(previous(4, 5)).toBeNull();
   });
 
   it('costAllIn: the share stays under the warning when the subagents cost most', () => {
@@ -299,7 +312,123 @@ describe('quality section', () => {
   });
 });
 
-describe('ST-DATA-1: kept gate fields, the gate window, the orchestrator cost and the 5-hour window', () => {
+describe('STATS-QA-DATA-1: the catch report as numbers, and the gate load in the machine part', () => {
+  const numbersOf = (o: { findings?: object[]; gateRows?: object[]; tasks?: object[] }) => {
+    const queue = { tasks: o.tasks ?? [] };
+    return X.sections({ queue, rows: [], gateRows: o.gateRows, findings: o.findings, statistics: S.statistics(queue, [], { now }), now }).quality.catches.numbers;
+  };
+  const finding = (id: string, stage: string | undefined, severity: string, extra: object = {}) => ({ id, time: iso(60), stage, severity, caught_by: 'x', class: 'other', ...extra });
+  const gates = (n: number, command: string, extra: (i: number) => object = () => ({})) =>
+    Array.from({ length: n }, (_, i) => ({ time: iso(60 + i), event: 'gate', gates: [command], failed: [], durations: { [command]: 10 }, ...extra(i) }));
+
+  it('no finding and no gate run in the window: empty numbers, no throw', () => {
+    expect(numbersOf({ findings: [finding('OLD', 'ci', 'H', { time: iso(30 * 24 * H) })] })).toEqual({
+      stages: [],
+      onlyReview: { rows: 0, classes: [] },
+      slipped: { rows: 0, low: 0, items: [] },
+      gates: { minRuns: 50, silent: [], commands: [] },
+      attribution: { attributed: 0, fix_rounds: 0, share: null },
+    });
+  });
+
+  it('stages in pipeline order with H and M counted apart from L', () => {
+    const findings = [
+      finding('F1', undefined, 'M'),
+      finding('F2', 'post-merge', 'L'),
+      finding('F3', 'review', 'L'),
+      finding('F4', 'review', 'H'),
+      finding('F5', 'review', 'M'),
+      finding('F6', 'review', 'L'),
+    ];
+    expect(numbersOf({ findings }).stages).toEqual([
+      { stage: 'review', hm: 2, low: 2 },
+      { stage: 'post-merge', hm: 0, low: 1 },
+      { stage: 'unknown', hm: 1, low: 0 },
+    ]);
+  });
+
+  it('only review and slipped past: the H and M rows, the top 5 classes and items, L apart', () => {
+    const tasks = [task('G', { gate_check: { ok: true } })];
+    const findings = [
+      ...['a', 'b', 'c', 'd', 'e', 'f', 'f'].map((c, i) => finding(`R${i}`, 'review', 'M', { task: `T${i}`, class: c })),
+      finding('RL', 'review', 'L', { task: 'T9', class: 'a' }),
+      ...Array.from({ length: 6 }, (_, i) => finding(`S${i}`, 'ci', 'M', { task: 'G' })),
+      finding('SH', 'qa', 'H', { task: 'G' }),
+      finding('SL', 'ci', 'L', { task: 'G' }),
+    ];
+    const n = numbersOf({ findings, tasks });
+    expect(n.onlyReview.rows).toBe(7);
+    expect(n.onlyReview.classes).toHaveLength(5);
+    expect(n.onlyReview.classes[0]).toEqual({ class: 'f', H: 0, M: 2, tasks: 2 });
+    expect(n.slipped).toMatchObject({ rows: 7, low: 1 });
+    // The most severe first; the L row never takes a place.
+    expect(n.slipped.items.map((x: { id: string }) => x.id)).toEqual(['SH', 'S0', 'S1', 'S2', 'S3']);
+  });
+
+  it('a gate command is silent from 50 real runs, never on fewer, not when flaky, and reused runs do not count', () => {
+    const silent = (rows: object[]) => numbersOf({ gateRows: rows }).gates.silent;
+    expect(silent(gates(49, 'lint'))).toEqual([]);
+    expect(silent(gates(50, 'lint'))).toEqual(['lint']);
+    expect(silent(gates(50, 'lint', (i) => (i === 0 ? { reused: true } : {})))).toEqual([]);
+    expect(silent(gates(50, 'lint', (i) => (i === 0 ? { flaky: ['lint'] } : {})))).toEqual([]);
+    expect(silent(gates(50, 'lint', (i) => (i === 0 ? { failed: ['lint'] } : {})))).toEqual([]);
+  });
+
+  it('per command the catches and the seconds per catch: null without a catch or without a measured time', () => {
+    const rows = [
+      ...gates(4, 'test', (i) => (i < 2 ? { failed: ['test'] } : {})),
+      ...gates(2, 'lint'),
+      ...gates(1, 'old', () => ({ failed: ['old'], durations: undefined })),
+    ];
+    const by = Object.fromEntries(numbersOf({ gateRows: rows }).gates.commands.map((c: { command: string }) => [c.command, c]));
+    expect(by.test).toEqual({ command: 'test', runs: 4, catches: 2, secondsPerCatch: 20 });
+    expect(by.lint).toMatchObject({ catches: 0, secondsPerCatch: null });
+    expect(by.old).toMatchObject({ catches: 1, secondsPerCatch: null });
+  });
+
+  it('sends the attributed share of the fix rounds, also when few rounds name a reviewer', () => {
+    const fix = (round: number, from?: string[]) => ({ round, reason: 'fix', from });
+    const tasks = [task('A', { cost: { usd: 1, agents: [] }, resumed: [fix(1, ['reviewer-tests']), fix(2), fix(3), fix(4), fix(5)] })];
+    expect(numbersOf({ tasks }).attribution).toEqual({ attributed: 1, fix_rounds: 5, share: 0.2 });
+  });
+
+  it('statPart(machine) carries the gate load the builder made, and Quality keeps its copy', async () => {
+    // @ts-expect-error a JavaScript module without types
+    const D = await import('../../../../plugin/scripts/orchestrator/queue-board/data/statistics.mjs');
+    const dir = mkdtempSync(join(tmpdir(), 'stat-qa-'));
+    const saved = process.env.QUEUE_CONFIG;
+    try {
+      const file = (name: string, text: string) => (writeFileSync(join(dir, name), text), join(dir, name));
+      const loadOf = (name: string, seconds: number[]) => {
+        const time = new Date(Date.now() - 86_400_000).toISOString();
+        const rows = seconds.map((s) => JSON.stringify({ event: 'gate', time, kind: 'quick', gates: ['lint'], failed: [], durations: { lint: s }, min_free_memory_pct: 80 }));
+        process.env.QUEUE_CONFIG = file(`${name}.config.json`, '{}');
+        const st = D.statisticsData({
+          ROOT: dir,
+          MAIN_TREE: dir,
+          FOLDER: dir,
+          REAL: { FOLDER: dir },
+          FILE: file(`${name}.queue.json`, JSON.stringify({ tasks: [] })),
+          PLAN_FILE: join(dir, 'plans.json'),
+          TIME_LOG: file(`${name}.jsonl`, `${rows.join('\n')}\n`),
+          revertedNow: () => [],
+        });
+        const { data } = st.statistics(14);
+        expect(D.statPart(data, 'quality').sections.quality.gates.load).toEqual(data.sections.machine.gateLoad);
+        return D.statPart(data, 'machine').sections.machine.gateLoad;
+      };
+      expect(loadOf('busy', [10, 10, 10, 30])).toEqual({ state: 'ok', rows: [{ command: 'lint', loadNow: 3, loadCalm: 1, reading: 'busy' }] });
+      // A project with few runs: the empty state, not a missing field.
+      expect(loadOf('few', [10])).toEqual({ state: 'empty', rows: [] });
+    } finally {
+      if (saved === undefined) delete process.env.QUEUE_CONFIG;
+      else process.env.QUEUE_CONFIG = saved;
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+});
+
+describe('ST-DATA-1: kept gate fields,the gate window, the orchestrator cost and the 5-hour window', () => {
   const fullGate = {
     time: iso(60),
     event: 'gate',

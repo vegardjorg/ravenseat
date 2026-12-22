@@ -372,7 +372,7 @@ describe('the board server: the settings registry and the weakening rule (plans/
       expect(set.status, set.body.message).toBe(200);
       expect(models()).toEqual({ triage: 'opus', byClass: { K: 'sonnet' }, track: 'sonnet' });
       const written = fs.readFileSync(configFile(), 'utf8');
-      for (const [key, value] of [['models.track', 'gpt'], ['models.byClass', 'opus'], ['models.effortByClass', 'opus'], ['models.byClass.K', 'opus'], ['models', 'opus']])
+      for (const [key, value] of [['models.track', 'gpt'], ['models.byClass', 'opus'], ['models.effortByClass', 'opus'], ['models', 'opus']])
         expect((await post('/api/setting', { key, value })).status, `${key}=${value}`).toBe(400);
       expect(fs.readFileSync(configFile(), 'utf8')).toBe(written);
       const back = await post('/api/setting', { key: 'models.track', value: 'none' });
@@ -386,6 +386,32 @@ describe('the board server: the settings registry and the weakening rule (plans/
       expect(models()).toEqual({ triage: 'opus', byClass: { K: 'sonnet' }, track: 'haiku' });
       // No guard is weakened, so nothing is logged as one.
       expect(timeRows()).toHaveLength(before);
+    } finally {
+      fs.writeFileSync(configFile(), saved);
+    }
+  }, 60_000);
+
+  it('models.byClass.<class> and models.effortByClass.<class> (MODEL-CLASS-SET-1): the board and the CLI set, warn, refuse and remove', async () => {
+    const saved = fs.readFileSync(configFile(), 'utf8');
+    const models = () => JSON.parse(fs.readFileSync(configFile(), 'utf8')).models;
+    fs.writeFileSync(configFile(), `${JSON.stringify({ mode: 'lite', models: { track: 'opus', byClass: { D: { model: 'opus', effort: 'high' } } } })}\n`);
+    try {
+      const set = await post('/api/setting', { key: 'models.byClass.D+', value: 'gpt-5' });
+      expect(set.status, set.body.message).toBe(200);
+      expect(set.body.message).toContain('class D+ runs on the default model for Claude');
+      expect((await post('/api/setting', { key: 'models.effortByClass.D+', value: 'max' })).status).toBe(200);
+      expect(await ravenseat(env, 'settings', 'set', 'models.byClass.D', 'sonnet')).toBe(0);
+      expect(models()).toEqual({ track: 'opus', byClass: { D: { model: 'sonnet', effort: 'high' }, 'D+': 'gpt-5' }, effortByClass: { 'D+': 'max' } });
+      const written = fs.readFileSync(configFile(), 'utf8');
+      const bad = await post('/api/setting', { key: 'models.byClass.X', value: 'opus' });
+      expect(bad.status).toBe(400);
+      expect(bad.body.message).toContain('models.byClass.D+');
+      expect((await post('/api/setting', { key: 'models.effortByClass.K', value: 'ultra' })).body.message).toContain('low, medium, high, max or none');
+      expect(await ravenseat(env, 'settings', 'set', 'models.byClass.K', 'two words')).toBe(1);
+      expect(fs.readFileSync(configFile(), 'utf8')).toBe(written);
+      expect((await post('/api/setting', { key: 'models.byClass.D+', value: 'none' })).status).toBe(200);
+      expect(await ravenseat(env, 'settings', 'set', 'models.effortByClass.D+', 'none')).toBe(0);
+      expect(models()).toEqual({ track: 'opus', byClass: { D: { model: 'sonnet', effort: 'high' } } });
     } finally {
       fs.writeFileSync(configFile(), saved);
     }

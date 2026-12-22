@@ -489,6 +489,139 @@ export function missingDocRows(docText, rows) {
   return rows.filter((r) => !have.has(r.key)).map((r) => `${r.key}: no row in ${SETTINGS_DOC}`);
 }
 
+// ---------- docs that name a setting key or flag that is gone (DOC-KEY-DRIFT-1) ----------
+// The reverse of missingDocRows. settingsRegistry.test.ts already fails on a table key of SETTINGS_DOC with no registry
+// row; these scans cover the prose of every doc and skill, and the flags. Known gaps, left to a reviewer: a shortened key
+// (`.allSlotsCpuPct`), a nested JSON example, a flag outside a `ravenseat` command, and a flag that another command has.
+
+/** The folders and the file the doc drift check reads. */
+export const DRIFT_DIRS = Object.freeze(['plugin/docs', 'plugin/skills']);
+export const DRIFT_FILES = Object.freeze(['plugin/CLAUDE.queue.md']);
+
+const NO_ROW = 'lib/waitMode.js reads it from the config, but it has no registry row (DOC-KEY-DRIFT-1)';
+
+/** Dotted names that share their first word with a setting but are something else. */
+export const NOT_SETTINGS = new Map([
+  ['permissions.allow', "a key of Claude Code's own settings.json"],
+  ['worktree.baseRef', "a key of Claude Code's own settings.json"],
+  ['worktree.created', 'a hook event (docs/queue/user-hooks.md)'],
+  ['queue.idle', 'a hook event (docs/queue/user-hooks.md)'],
+  ['focus.finished_at', 'a field in queue.json'],
+  ['cost.phases', 'a field of a task'],
+  ['cost.usd', 'a field of a task'],
+  ['cost.total_cost_usd', 'a field of the status line input'],
+  ['protectedPaths.remove', 'the object form of the protectedPaths setting'],
+  ['wait.hardSec', 'a value lib/waitMode.js works out itself, not read from the config'],
+]);
+
+/**
+ * Doc drift that is known and left for now: `<file> <key>` → [mentions, reason]. More mentions than listed is a
+ * fault. Fewer is fine, so a doc fix can land alone; drop the entry then.
+ */
+export const KNOWN_DOC_DRIFT = new Map([
+  ['plugin/docs/orchestration.md wait.cacheTtlSec', [1, NO_ROW]],
+  ['plugin/docs/queue/limits-and-safety.md wait.cacheTtlSec', [2, NO_ROW]],
+  ['plugin/docs/queue/limits-and-safety.md wait.stallSec', [1, NO_ROW]],
+]);
+
+const FILE_PART = /\.(?:[cm]?js|json|jsonl|md|css|lock|txt|ts|prev)(?:\.|$)/;
+const DOTTED = /(?<![\w./-])[A-Za-z]\w*(?:\.\w+)+(?![\w-])/g;
+/** What follows a key that the text itself calls gone. */
+const SAID_GONE = /^`?\s+(?:is|was)\s+(?:a\s+retired\s+setting|retired|no\s+longer\s+a\s+setting|no\s+setting\s+any\s+more)\b/;
+const GONE_LIST = /^Settings that are gone\b/m;
+const FLAG = /(?<![\w-])--[a-z][a-z0-9-]*/g;
+const OWN_COMMAND = /^(?:ravenseat|node\s+\S*queue\.mjs)\s/;
+
+const lineAt = (text, index) => text.slice(0, index).split('\n').length;
+
+/**
+ * The code in a markdown text: [{ code, index }], one per inline span (which may wrap, but not over a blank line) and one
+ * per line of a fenced block.
+ */
+function codeParts(text) {
+  const out = [];
+  let prose = '';
+  let fence = null;
+  let at = 0;
+  for (const line of text.split('\n')) {
+    const mark = /^\s*(?:>\s*)?(`{3,}|~{3,})/.exec(line)?.[1];
+    let blank = false;
+    if (fence) {
+      blank = true;
+      if (mark && mark[0] === fence[0] && mark.length >= fence.length) fence = null;
+      else out.push({ code: line.trimStart(), index: at + line.length - line.trimStart().length });
+    } else if (mark) {
+      blank = true;
+      fence = mark;
+    }
+    prose += `${blank ? ' '.repeat(line.length) : line}\n`;
+    at += line.length + 1;
+  }
+  for (const m of prose.matchAll(/(`+)((?:(?!\n[ \t]*\n)[^`])+)\1/g)) out.push({ code: m[2], index: m.index + m[1].length });
+  return out;
+}
+
+/**
+ * The setting keys a doc presents as live although the registry has no such row: [{ key, line, retired }]. A retired key
+ * counts wherever it stands, except in the "Settings that are gone" paragraph of SETTINGS_DOC and where the text calls it
+ * retired. Any other key counts when it is code and starts with the first word of a real setting. Pure.
+ * @param {string} text
+ * @param {string} file repo-relative
+ * @param {{ rows: { key: string, type?: string }[], internal?: string[], retired: string[] }} registry
+ */
+export function staleDocKeys(text, file, { rows, internal = [], retired }) {
+  const t = String(text).replace(/\r\n/g, '\n');
+  const gone = new Set(retired);
+  const live = new Set(rows.map((r) => r.key));
+  const parents = [...rows.filter((r) => r.type === 'object').map((r) => r.key), ...internal];
+  const heads = new Set([...live, ...internal, ...gone].map((k) => k.split('.')[0]));
+  const isLive = (k) =>
+    live.has(k) || live.has(`features.${k}`) || internal.includes(k) || parents.some((p) => k.startsWith(`${p}.`)) || [...live].some((r) => r.startsWith(`${k}.`));
+
+  let from = -1;
+  let to = -1;
+  if (file === SETTINGS_DOC) {
+    from = t.search(GONE_LIST);
+    to = from < 0 ? -1 : t.indexOf('\n\n', from);
+    if (from >= 0 && to < 0) to = t.length;
+  }
+  const out = [];
+  for (const m of t.matchAll(DOTTED)) {
+    if (!gone.has(m[0]) || (m.index >= from && m.index < to)) continue;
+    if (SAID_GONE.test(t.slice(m.index + m[0].length, m.index + m[0].length + 80))) continue;
+    out.push({ key: m[0], line: lineAt(t, m.index), retired: true });
+  }
+  for (const { code, index } of codeParts(t)) {
+    const key = /^[A-Za-z]\w*(?:\.\w+)+(?=$|[:=\s])/.exec(code)?.[0];
+    if (!key || gone.has(key) || !heads.has(key.split('.')[0]) || FILE_PART.test(key) || NOT_SETTINGS.has(key) || isLive(key)) continue;
+    if (SAID_GONE.test(t.slice(index + key.length, index + key.length + 80))) continue;
+    out.push({ key, line: lineAt(t, index), retired: false });
+  }
+  return out.sort((a, b) => a.line - b.line);
+}
+
+/** The flags a usage text or a command's source names. Whole comment lines do not count: they may tell of a removed flag. */
+export function usageFlags(text) {
+  const code = String(text).split('\n').filter((l) => !/^\s*(?:\/\/|\/?\*)/.test(l)).join('\n');
+  return new Set(code.match(FLAG) ?? []);
+}
+
+/**
+ * The flags of `ravenseat` commands in a doc that are not in `known`: [{ flag, line }]. Only a code span or fenced line
+ * that starts with our command is read, up to a ` -- `, pipe, `&&`, `;` or comment, so another tool's flag gives no row. Pure.
+ */
+export function staleDocFlags(text, known) {
+  const t = String(text).replace(/\r\n/g, '\n');
+  const out = [];
+  for (const { code, index } of codeParts(t)) {
+    const lead = /^\$\s+/.exec(code)?.[0].length ?? 0;
+    if (!OWN_COMMAND.test(code.slice(lead))) continue;
+    const own = code.split(/\s(?:--|\||\|\||&&|#)\s|;\s/)[0];
+    for (const m of own.matchAll(FLAG)) if (!known.has(m[0])) out.push({ flag: m[0], line: lineAt(t, index + m.index) });
+  }
+  return out.sort((a, b) => a.line - b.line);
+}
+
 /**
  * The modules that write files and read agent text but have no sink register row. Pure.
  * @param {{ file: string, text: string }[]} modules file is relative to ORCH_DIR (forward slashes)

@@ -168,6 +168,20 @@ jobs:
     expect(placesOf(r, 'types')).toEqual(['gate']);
   });
 
+  it('WEEKEND-LOW-1: a gate written as an object row counts, with its command and its not-runnable reason', () => {
+    const gates = {
+      quick: [{ cmd: 'npx eslint .', paths: ['src/'] }],
+      full: [{ cmd: 'npx vitest run' }],
+      precheck: [{ name: 'types', command: 'npx tsc --noEmit', files: ['*.ts'] }, null, {}],
+      byClass: { U: [{ cmd: 'gitleaks detect', paths: ['src/'] }], K: 'odd' },
+    };
+    const r = scan({ ...fsLike({}), gates, unrunnable: [{ command: 'gitleaks detect', reason: 'gitleaks is not found on PATH' }] });
+    for (const key of ['lint', 'test', 'types', 'secret-scan']) expect(placesOf(r, key), key).toEqual(['gate']);
+    const place = (key: string) => r.kinds.find((k: { key: string }) => k.key === key).places[0];
+    expect(place('types').command).toBe('npx tsc --noEmit');
+    expect(place('secret-scan').notRunnable).toBe('gitleaks is not found on PATH');
+  });
+
   it('the runtime is pinned by a version file, engines, requires-python or the go line', () => {
     expect(scan(fsLike({ 'package.json': '{}' })).runtimePinned).toBe(false);
     expect(scan(fsLike({ 'package.json': '{}', '.nvmrc': '20' })).runtimePinned).toBe(true);

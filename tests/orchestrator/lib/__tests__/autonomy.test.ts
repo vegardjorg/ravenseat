@@ -264,6 +264,33 @@ describe('decideDefer: transition #3, the deferrable LOWs into the batch task', 
   });
 });
 
+describe('reviewersDoubt and mergeDoubt: every chosen reviewer has reported on the recorded commit and round', () => {
+  const clean = (o: Record<string, unknown> = {}) => rep('FINDINGS H=0 M=0 L=0', o);
+  const two = { review_reviewers: ['reviewer', 'reviewer-tests'] };
+
+  it('names each chosen reviewer with no counted report: none, before the receive, another commit, another round', () => {
+    expect(AU.reviewersDoubt(rtask(two), [clean()])).toMatch(/^no FINDINGS report .* from reviewer-tests$/);
+    expect(AU.reviewersDoubt(rtask(two), [])).toMatch(/from reviewer, reviewer-tests$/);
+    for (const old of [{ time: '2026-12-15T09:00:00.000Z' }, { bound: { sha: 'b'.repeat(40), round: 1 } }, { bound: { sha: TIP, round: 2 } }, { bound: null }])
+      expect(AU.reviewersDoubt(rtask(), [clean(old)]), JSON.stringify(old)).toMatch(/from reviewer$/);
+    expect(AU.reviewersDoubt(rtask(two), [clean(), clean({ type: 'reviewer-tests' })])).toBeNull();
+  });
+
+  it('reports that could not be read are a doubt that names the reviewers, for the defer step too', () => {
+    for (const reports of [null, undefined, 'x']) expect(AU.reviewersDoubt(rtask(two), reports)).toMatch(/could not be read \(reviewer, reviewer-tests\)/);
+    expect(AU.deferDoubt(rtask(), review({ reports: null }))).toMatch(/could not be read/);
+  });
+
+  it('mergeDoubt: no chosen reviewer passes with no report; a chosen one needs the recorded review and the reviewed tip', () => {
+    for (const none of [undefined, []]) expect(AU.mergeDoubt(rtask({ review_reviewers: none }), { tip: TIP })).toBeNull();
+    expect(AU.mergeDoubt(rtask(), { tip: TIP, reports: [clean()] })).toBeNull();
+    expect(AU.mergeDoubt(rtask(), { tip: 'c'.repeat(40), reports: [clean()] })).toMatch(/moved after the review/);
+    expect(AU.mergeDoubt(rtask({ review_at: undefined }), { tip: TIP, reports: [clean()] })).toMatch(/no readable review time/);
+    expect(AU.mergeDoubt(rtask(), { tip: TIP, reports: [] })).toMatch(/from reviewer$/);
+    expect(AU.mergeDoubt(rtask(), { tip: TIP })).toMatch(/could not be read/);
+  });
+});
+
 describe('the state file and its lock', () => {
   const dirs: string[] = [];
   const temp = () => {

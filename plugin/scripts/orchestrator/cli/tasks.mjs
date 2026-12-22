@@ -32,7 +32,7 @@ import { configSavedLine, guardWeakening, logWeakened } from './settings.mjs';
 import { linkProblems, linkProblemsJson, printLinkWarning } from './taskLinksCheck.mjs';
 import { notBuildingLines } from './notBuilding.mjs';
 import { issueArg } from './issues.mjs';
-import { callerHints, expandOwnedGlobs, newPathsThatExist, takenIdHints } from './add.mjs';
+import { callerHints, expandOwnedGlobs, newPathsThatExist, ownTestFiles, takenIdHints } from './add.mjs';
 
 // Loaded on first use (SPD-6): only `add` needs these, so init, mode and classify skip them. The paths stay static
 // strings, so scripts/test-changed.mjs still follows them; require caches, so a second call costs a lookup.
@@ -300,14 +300,11 @@ export function cmdAdd() {
     ('tasks' in content || 'question' in content);
   const newOnes = combined ? [].concat(content.tasks ?? []) : [].concat(content);
   const newQuestion = combined ? (content.question ?? {}) : {};
-  // A new task has no attempts: they are the queue's own record of what ran (lib/logic/attempt.js), never input.
-  for (const n of newOnes) if (n && typeof n === 'object') delete n.attempts;
-  // GRANT-FILTER-1 review M1 (round 2): who approved a task is written only by `approve --by` (cli/owner.mjs
-  // cmdApprove), never by the add's JSON: lib/grantDecision.js ownerApproved reads it, so a task cannot approve itself.
-  for (const n of newOnes) if (n && typeof n === 'object') delete n.approved_by;
-  // WEEKEND-REVIEW-1: the rounds and their owner answers are the queue's own record; reviewers get the answers stored
-  // with `by` owner as mission overrides (lib/logic/results.js missionOverrides), so an add never brings its own.
-  for (const n of newOnes) if (n && typeof n === 'object') delete n.resumed;
+  // ADD-QUEUE-FIELDS-1: a new task never brings the fields only the queue sets (lib/taskFields.js QUEUE_OWNED): a start,
+  // a triage verdict, an approval, or a block or round that points at an owner answer to another question.
+  const TF = require('./lib/taskFields.js');
+  // By place, since the lite defaults and the plan link below replace the task objects in the same order.
+  const droppedAt = newOnes.map((n) => TF.dropQueueOwned(n));
   if (combined && !newOnes.length && !Object.keys(newQuestion ?? {}).length)
     refuse('Nothing to add (both tasks and question are empty).', read().projects);
   // --accept "<criterion>" (repeatable): the acceptance criteria of the ONE task added (lib/doneCheck.js; locked once
@@ -408,6 +405,8 @@ export function cmdAdd() {
   // The named protected paths of this add (registerFilesQuestions: granted, refused, named_protected, words; no
   // question since GRANT-TIER-1; the --answer-json key keeps its name).
   let filesQuestions = [];
+  // OWNED-FILES-AUTO-1: the test files this add put in owned_files (cli/add.mjs ownTestFiles).
+  let ownedTests = [];
   // The tasks as they would be stored, for the dry answer.
   const storedOnes = [];
   // FRICTION-SMALL-1: one WARNING line per new dependency on a parked task (the task is added either way).
@@ -577,6 +576,7 @@ export function cmdAdd() {
     // The protected paths a new task names without owning them: granted, refused, or (GRANT-TIER-1) recorded as
     // named_protected for receive to decide from the diff; never a question at add.
     if (!track) filesQuestions = registerFilesQuestions(queue, newOnes);
+    ownedTests = ownTestsAtAdd(queue, storedOnes, newOnes, baseFiles);
     // New tasks must have a project and a feature. If they lack them, that is reported now, not when a later fill stops
     // on them.
     const ids = new Set(newOnes.map((n) => n.id));
@@ -625,13 +625,20 @@ export function cmdAdd() {
     } catch {
       /* error-ignored: no marker, so the next add runs the migration again, which finds nothing new to change */
     }
+  const dropped = newOnes.map((n, i) => ({ id: n.id, fields: droppedAt[i] })).filter((d) => d.fields.length);
   if (dry) {
-    dryAddAnswer(added, storedOnes, newOnes, { track, json: a.includes('--answer-json') });
+    dryAddAnswer(added, storedOnes, newOnes, { track, json: a.includes('--answer-json'), dropped });
     return;
   }
   // GRANT-FILTER-1: each automatic grant at add gets its time log row with the reasons (the remark is on the task).
   for (const fq of filesQuestions)
     if (fq.granted?.length) logTime(fq.id, AA_FILES_GRANTED_EVENT, `auto-grant at add: ${fq.granted.map((g) => `${g.path} (${g.reason})`).join(', ')}`);
+  for (const x of ownedTests) {
+    logTime(x.id, AA_FILES_GRANTED_EVENT, `auto-grant at add: ${x.granted.map((g) => `${g.path} (${g.reason})`).join(', ')}`);
+    // The hint lines below read newOnes: a test the task owns now is not named there again.
+    const n = newOnes.find((y) => y.id === x.id);
+    if (n) n.owned_files = [...(n.owned_files ?? []), ...x.granted.map((g) => g.path)];
+  }
   // The finding log (lib/findingSources.js), after the write: a new task that fixes another is a defect after merge,
   // one row per fixed task (the ids only). At most a warning.
   fsrc().record(() => newOnes.flatMap((n) => fsrc().fixLinks({ id: n.id, fixes: FX.fixesList(n.fixes) ?? [] })));
@@ -654,8 +661,9 @@ export function cmdAdd() {
   // a temporary path, an efficiency task without its measurement. Not for a track's proposal (as the start checks).
   // TASKQ-HINTS-1: and the test files that import an owned source file directly (lib/ownershipHints.js testImporterHints).
   const addLines = track
-    ? []
+    ? ownedTests.map((x) => x.line)
     : [
+        ...ownedTests.map((x) => x.line),
         ...addCheckAfter(newOnes, baseFiles),
         ...callerHints(newOnes.map(withMissionText), { ravenseat: CLI }),
         ...(LITE ? [] : require('./lib/ownershipHints.js').testImporterHints(newOnes.map(withMissionText), { root: GIT_ROOT, ravenseat: CLI })),
@@ -673,6 +681,7 @@ export function cmdAdd() {
         ...(missionMoved.length ? { missionMoved: missionMovedJson(missionMoved) } : {}),
         // Only when a description is over the soft limit, for the same reason.
         ...(descriptionWarning.length ? { descriptionWarning } : {}),
+        ...(dropped.length ? { droppedFields: dropped } : {}),
         ...(notBuilding.length ? { notBuilding } : {}),
         ...(largeBatch ? { largeBatch } : {}),
         ...(zoneNotes.length ? { zones: zoneNotes } : {}),
@@ -732,7 +741,7 @@ export function cmdAdd() {
       if (Object.hasOwn(n, wrong)) console.log(`WARNING: ${n.id}: the queue does not read "${wrong}"; the field is ${right}.`);
   // Any other field no task has (lib/taskFields.js), with the nearest known one: `owns` for owned_files (live test).
   // PLAN-1: new_files is read here (lib/startChecks.js addCheckLines), so it is no unknown field whatever the list says.
-  const TF = require('./lib/taskFields.js');
+  for (const d of dropped) console.log(TF.droppedWarning(d.id, d.fields));
   for (const n of newOnes)
     for (const u of TF.unknownFields(n, [...Object.keys(WRONG_NAMES), 'new_files'])) console.log(TF.unknownFieldWarning(n.id, u));
   // CX-0a fix round 1 (L4): a client that only runs read-only here, given writing work (class K, D or D+).
@@ -817,9 +826,10 @@ export function cmdAdd() {
  * "Add to queue" shows it as the preview and sends `changed` (the queue's version it was built on) back as
  * --expect-changed when the owner confirms.
  */
-function dryAddAnswer(added, stored, newOnes, { track, json }) {
+function dryAddAnswer(added, stored, newOnes, { track, json, dropped = [] }) {
   const links = linkProblems(newOnes);
   const warnings = [
+    ...dropped.map((d) => require('./lib/taskFields.js').droppedWarning(d.id, d.fields)),
     ...(track ? [] : added.projectWarnings),
     ...added.planWarnings,
     ...newOnes.map((n) => desc().descriptionWarning(n.id, n.description)).filter(Boolean),
@@ -918,6 +928,33 @@ function registerFilesQuestions(queue, newOnes) {
     out.push({ id: '(add)', files: [], error: String(e?.message ?? e) }); // error-ignored: the lines only, never the add
   }
   return out;
+}
+
+/**
+ * OWNED-FILES-AUTO-1: the test files of the owned source files go into owned_files at add (cli/add.mjs ownTestFiles),
+ * inside the add's edit. baseFiles is null in lite mode and with planChecks.addChecks off: nothing is added then. A
+ * failure costs the files (the NOTE stays), never the add.
+ */
+function ownTestsAtAdd(queue, stored, newOnes, baseFiles) {
+  if (!baseFiles) return [];
+  try {
+    const H = require('./lib/hotspots.js');
+    const hotspots = H.hotspotsOf(CONFIG);
+    return ownTestFiles(stored, {
+      baseFiles,
+      tasks: queue.tasks,
+      protectedPaths: autoAcceptContext(queue).protectedPaths,
+      isHotspot: (p) => H.isHotspot(p, hotspots),
+      config: CONFIG,
+      root: GIT_ROOT,
+      // The stored mission may be a file path by now (moveLongMission); newOnes keeps the text.
+      missionOf: (t) => withMissionText(newOnes.find((n) => n?.id === t.id) ?? t).mission,
+      ravenseat: CLI,
+    });
+  } catch (e) {
+    console.error(`NOTE: the test files of the owned source files were not added (${e?.message ?? e}).`);
+    return []; // error-ignored: said on stderr; the add goes on and the NOTE names the test files
+  }
 }
 
 /**

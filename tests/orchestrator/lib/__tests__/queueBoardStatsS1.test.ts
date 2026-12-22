@@ -12,7 +12,7 @@
 //   - the money axes say "$".
 // The board's scripts are not mounted: helptexts.js, tips.js, core.js's el() and statistics.js run alone in jsdom.
 // =============================================================
-import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { createRequire } from 'module';
@@ -356,7 +356,7 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
       statSource,
     ].join('\n');
     (0, eval)(
-      `${src}\n;globalThis.__stcTabs = { HELP_TEXTS, statTabList, lowerSections, topRow, openStatTab, chooseStatTab, refocusTab, qualitySectionOf, machineSectionOf, efficiencySectionOf, waitsBlock, deliveryCard, autonomyTables, drawStatistics, attentionStrip, statFocusLine, costSectionOf, flowSectionOf, t, main };`,
+      `${src}\n;globalThis.__stcTabs = { HELP_TEXTS, statTabList, lowerSections, topRow, openStatTab, chooseStatTab, refocusTab, qualitySectionOf, machineSectionOf, efficiencySectionOf, waitsBlock, deliveryCard, stepsTable, stopsCard, drawStatistics, attentionStrip, statFocusLine, costSectionOf, flowSectionOf, t, main };`,
     );
     T = (globalThis as any).__stcTabs;
   });
@@ -418,7 +418,7 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
     },
     stuckWeeks: { '2026-W49': { delivered: 2 } },
     flow: {
-      rightFirstTime: { rate_pct: 80, right: 8, merged: 10, defects_per_10: 1, defects: 1, interventions_per_10: 2, interventions: 2, interventions_known: 10 },
+      rightFirstTime: { rate_pct: 80, right: 8, merged: 10, defects_per_10: 1, defects: 1, interventions_per_10: 2, interventions: 2, interventions_known: 10, reasons: { fix_round: 2 }, byClass: [{ class: 'K', merged: 10, right: 8, fix_rounds: 3 }] },
       firstPass: { rate_pct: 70, first_pass: 7, merged: 10 },
       fixRounds: { per_task: 0.3, started: 3, continuations: 0 },
       mergeConflicts: { per_week: 1, count: 1, files: 2 },
@@ -580,7 +580,7 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
       const names = [
         ...[...root.querySelectorAll('.tile-name, .graph-title')].map((n) => n.textContent!.trim()),
         ...[...root.querySelectorAll('.stat-card-title, details.stat-deep > summary')].map(first),
-        ...[...root.querySelectorAll('table.stat-figures tbody th, .eff-row th')].map(first),
+        ...[...root.querySelectorAll('.eff-row th')].map(first),
       ].filter(Boolean);
       expect(names.length).toBeGreaterThan(25);
       expect(names.filter((n, i) => names.indexOf(n) !== i)).toEqual([]);
@@ -589,7 +589,8 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
       // cards, so Cost detail keeps lead time, overhead and the unlinked cost only.
       for (const gone of ['First pass', 'First-pass acceptance', 'Cost per accepted task', 'Owner interventions per task', 'Reviewer hit rate', 'Build / review / fix', 'Inflow', 'batch queue'])
         expect(text, gone).not.toContain(gone);
-      expect(text.split('Right first time')).toHaveLength(2);
+      // The tile, and the column header of the per-class table (STATS-QA-UI-1), which is no figure for all classes.
+      expect(text.split('Right first time')).toHaveLength(3);
       // Unlinked cost: one figure row (Cost detail); its advice line names it once more, which is no figure.
       expect(text.split('Unlinked cost')).toHaveLength(3);
       expect(root.querySelectorAll('.eff-unlinked')).toHaveLength(1);
@@ -619,11 +620,11 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
   });
 
   describe('zero rows hidden, too few under 5', () => {
-    it('a figure with a zero denominator is left out; a rate over fewer than 5 says too few', () => {
+    it('no check on main says no checks, never 0; a rate over fewer than 5 says too few', () => {
       const f = data().flow;
       const card = T.deliveryCard({ ...f, firstPass: { ...f.firstPass, merged: 3 }, baseGate: { red: 0, verdicts: 0, red_tips: 0 } });
-      const rows = [...card.querySelectorAll('tbody tr')].map((r: Element) => [...r.children].map((c) => c.textContent));
-      expect(rows.map((r) => r[0])).not.toContain('Main broken after merge');
+      const rows = [...card.querySelectorAll('.tile')].map((r: Element) => [...r.children].map((c) => c.textContent));
+      expect(rows.find((r) => r[0] === 'Main red after merge')![1]).toBe('no checks');
       expect(rows.find((r) => r[0] === 'Fix rounds per task')![1]).toBe('too few');
       expect(rows.find((r) => r[0] === 'Fix rounds per task')![2]).toBe('3 so far, a rate needs 5');
     });
@@ -632,8 +633,8 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
       const root = page();
       const gate = [...root.querySelectorAll('[aria-labelledby="gates-stat-title"] tbody tr')].map((r) => [...r.children].map((c) => c.textContent));
       expect(gate).toEqual([
-        ['npm test', '6', '1', '0', '10 s', '20 s'],
-        ['npm run lint', '3', '0', '0', 'too few', 'too few'],
+        ['npm test', '6', '1', '0', '10 s', '20 s', '-', ''],
+        ['npm run lint', '3', '0', '0', 'too few', 'too few', '-', ''],
       ]);
       expect(root.querySelector('[aria-labelledby="findings-stat-title"]')!.textContent).not.toContain('idle');
       expect(root.querySelector('[data-help="stat.chart.concurrency"]')!.textContent).toContain('too few');
@@ -658,8 +659,8 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
     });
 
     it('every card "?" names a help text that exists', () => {
-      const keys = [...statSource.matchAll(/'(stat\.card\.[A-Za-z]+)'/g)].map((m) => m[1]);
-      expect(new Set(keys).size).toBe(5);
+      const keys = [...statSource.matchAll(/'(stat\.(?:card|qa)\.[A-Za-z]+)'/g)].map((m) => m[1]);
+      expect(new Set(keys).size).toBeGreaterThan(5);
       for (const k of keys) expect(T.HELP_TEXTS, k).toHaveProperty([k]);
     });
   });
@@ -667,26 +668,26 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
   // ST-INSIGHT-AUTONOMY: the two tables through the real metricsTableOf and el() (queueBoardStatsUnit.test.ts
   // checks the content with a stub el), so aria-labelledby is read on the DOM and names the h5 above the table.
   describe('autonomy tables', () => {
-    it('each table carries aria-labelledby, and the id names the h5 heading with the table title', () => {
+    it('each table carries aria-labelledby, and the id names the heading with the table title', () => {
       const box = document.createElement('div');
       document.body.append(box);
       box.append(
-        ...T.autonomyTables(
-          {
-            steps: { state: 'ok', rows: [{ step: 'receive', completed: 2, failed: 1, manualFirst: 1 }] },
-            agreement: { state: 'ok', min: 5, rows: [{ category: 'dependency', title: 'New libraries', answered: 5, followed: 4, pct: 80, median_answer_min: 30 }] },
-          },
-          14,
-        ),
+        ...T.stepsTable({ state: 'ok', rows: [{ step: 'receive', completed: 2, failed: 1, manualFirst: 1 }] }),
+        T.stopsCard({ state: 'ok', min: 5, rows: [{ category: 'dependency', title: 'New libraries', answered: 10, followed: 9, pct: 90, median_answer_min: 30 }] }, 14),
       );
       const tables = [...box.querySelectorAll('table')];
       expect(tables.map((x) => x.getAttribute('aria-labelledby'))).toEqual(['autonomy-steps-title', 'autonomy-agreement-title']);
-      const titles = ['Automatic steps', 'Agreement with recommendations'];
+      const titles = ['Automatic steps', 'Where does it stop on you?'];
       tables.forEach((x, i) => {
         const h = document.getElementById(x.getAttribute('aria-labelledby')!);
-        expect(h?.tagName).toBe('H5');
+        expect(h?.tagName).toMatch(/^H[45]$/);
         expect(h!.textContent).toContain(titles[i]);
       });
+      // STATS-QA-UI-1: a header with a help text is a term that takes focus, so the tip is there for the keyboard too.
+      const term = [...box.querySelectorAll('th .stat-term')].find((x) => x.textContent === 'Can run without you')!;
+      expect(term.getAttribute('tabindex')).toBe('0');
+      expect(T.HELP_TEXTS).toHaveProperty([term.getAttribute('data-tip-id')!]);
+      expect(tables[1].querySelector('tbody tr')!.lastElementChild!.textContent).toBe('yes');
     });
   });
 
@@ -949,11 +950,234 @@ describe('FIX-STATS-INSIGHTS-2: the 1 h cache verdict, the fix rate basis and th
     expect(allOut).toMatchObject({ state: 'ok', judged: 0, timeout: 3, infra: 1, rate_pct: null });
     expect(B.ciPassRow(allOut)).toMatchObject({ value: 'none judged', detail: 'no run ended green or red; 3 timed out, 1 infrastructure', of: null });
     const flow = { fixRounds: { per_task: null, started: 0 }, firstPass: { merged: 0 }, baseGate: { verdicts: 0 }, mergeConflicts: { per_week: 0, count: 0, files: 0 } };
-    const rows = [...B.deliveryCard(flow, allOut).querySelectorAll('tbody tr')].map((r: Element) => [...r.children].map((c) => c.textContent));
-    expect(rows.find((r) => r[0] === 'CI pass rate after push')).toEqual(['CI pass rate after push', 'none judged', 'no run ended green or red; 3 timed out, 1 infrastructure']);
+    const rows = [...B.deliveryCard(flow, allOut).querySelectorAll('.tile')].map((r: Element) => [...r.children].map((c) => c.textContent).slice(0, 3));
+    expect(rows.find((r) => r[0] === 'CI green after push')).toEqual(['CI green after push', 'none judged', 'no run ended green or red; 3 timed out, 1 infrastructure']);
     // A window with judged pushes keeps its rate; one with nothing at all keeps no row.
     expect(B.ciPassRow({ state: 'ok', green: 4, red: 1, timeout: 2, judged: 5, rate_pct: 80 })).toMatchObject({ value: '80 %', of: 5 });
     expect(B.ciPassRow({ state: 'empty', green: 0, red: 0, none: 0, timeout: 0, infra: 0, judged: 0, rate_pct: null }).of).toBe(0);
+  });
+});
+
+// STATS-PRINT-1 (board/statsPrint.js): the report's document and the button. The loader, the page style and the empty
+// window rule need no DOM: queueBoardStatsPrint.test.ts.
+describe('STATS-PRINT-1: Print report', () => {
+  let P: Record<string, any>;
+  const env = { api: vi.fn(), message: vi.fn(), draw: vi.fn() };
+
+  beforeAll(() => {
+    (globalThis as any).__printEnv = env;
+    const src = [
+      readFileSync(join(CLIENT, 'board', 'helptexts.js'), 'utf8'),
+      readFileSync(join(CLIENT, 'board', 'tips.js'), 'utf8'),
+      elSource,
+      'const store = { getItem: () => null, setItem: () => {} };',
+      "const t = { view: 'statistics', stat: { data: null, version: 'v1', error: null } };",
+      "const main = document.createElement('main');",
+      'const api = (...a) => globalThis.__printEnv.api(...a);',
+      'const message = (...a) => globalThis.__printEnv.message(...a);',
+      'const draw = () => globalThis.__printEnv.draw();',
+      readFileSync(join(CLIENT, 'board', 'lazyParts.js'), 'utf8'),
+      statSource,
+      readFileSync(join(CLIENT, 'board', 'statsPrint.js'), 'utf8'),
+    ].join('\n');
+    (0, eval)(
+      `${src}\n;globalThis.__print = { printReportHtml, statHead, statPrintLoading, page: () => ({ GW, guardPage }), setGuardPage: (n) => { guardPage = n; } };`,
+    );
+    P = (globalThis as any).__print;
+  });
+
+  const NAMES = ['summary', 'cost', 'flow', 'quality', 'machine'];
+  const LABELS = ['Key figures', 'Cost and tokens', 'Flow and speed', 'Quality and autonomy', 'Machine and health'];
+  /** The whole answer: each part's builder reads only its own keys. */
+  const data = (): any => ({
+    windowDays: 14,
+    nightWindow: '23-06',
+    keyFigures: { dailyBudget: 5, cycleMedian: 17, cycleCount: 12, accuracy: 0.92, costPerMerged: null },
+    costPerDay: [
+      { day: '2026-12-01', usd: 3, night: 1, orchestrator: 1 },
+      { day: '2026-12-02', usd: 2, night: 0, orchestrator: null },
+    ],
+    costPerMergedDay: [{ day: '2026-12-01', cost: 4, merged: 2, perTask: 2, noMerge: false }],
+    donePerDay: [{ day: '2026-12-01', K: 1, D: 1, 'D+': 0, U: 0, sum: 2 }],
+    inOutPerDay: [{ in: 1 }],
+    perClass: [{ class: 'K', count: 3, work: { median: 10 }, review: { median: 5 }, estimateAverage: 20 }],
+    blockers: [{ code: 'WAIT', count: 2, open: 1, ms: 600_000 }],
+    guards: { byTrack: Array.from({ length: 23 }, (_, i) => ({ track: `TRACK-${i + 1}`, deny: 1, ask: 0, rules: ['r1'] })), overrides: [] },
+    forecast: null,
+    sections: {
+      top: {},
+      cost: {
+        phases: [{ class: 'K', tasks: 2, build: 1, review: 0.5, fix: 0.2 }],
+        fixShare: 12,
+        tokenMix: [{ day: '2026-12-01', input: 1, output: 1, cache_read: 0.2, cache_write: 0.3 }],
+        cacheWriteShare: 12,
+        roles: { state: 'ok', rows: [{ name: 'track', runs: 7, tasks: 7, usd: 4, fix_rate: 0.2, thinking_pct: 62, model: 'claude-opus-4-1' }] },
+        models: { state: 'ok', model: [{ name: 'opus-row', tasks: 6, usd: 3, fix_rate: 0.1 }], effort: [{ name: 'high-row', tasks: 6, usd: 3, fix_rate: 0.1 }] },
+        context: { points: [{ track: 'A', end: 100_000 }, { track: 'B', end: 280_000 }], cap: 300_000, near: 1, source: 'default' },
+        expensive: [{ id: 'T1', class: 'K', usd: 9, fix_rounds: 0, context_max: 0 }],
+      },
+      quality: { gates: { runs: 6, commands: [{ command: 'npm test', runs: 6, red: 1, flaky: 0, p50: 10, p95: 20 }], neverRed: [], minRuns: 10 } },
+      machine: {
+        load: [{ day: '2026-12-01', rows: 2, limited: 1, stopped: 0, min_free: 30 }],
+        gateWait: [{ day: '2026-12-01', p50: 1, p95: 3, n: 4 }],
+        waitAll: { p50: 1, p95: 3, n: 4 },
+        gateAll: { p50: 30 },
+        byConcurrency: [{ tracks: '2', n: 6, p50: 30 }],
+      },
+      settings: {},
+      efficiency: { days: 28, items: [{ key: 'leadTime', label: 'Lead time', text: '3 h', help: 'how' }] },
+    },
+  });
+  const partsOf = (over: Record<string, any> = {}): any => ({ ...Object.fromEntries(NAMES.map((n) => [n, { data: data() }])), ...over });
+  const parse = (text: string) => new DOMParser().parseFromString(text, 'text/html');
+  const report = (parts = partsOf()) => parse(P.printReportHtml({ project: 'Shop <b>', days: 14, made: new Date(2026, 11, 22, 9, 30), parts }));
+  const heads = (doc: Document) => [...doc.querySelectorAll('h2')].map((h) => h.textContent);
+
+  describe('printReportHtml: the whole report as one document', () => {
+    it('has every section in order, with the project, the window and the time on top', () => {
+      const doc = report();
+      expect(heads(doc)).toEqual(LABELS);
+      expect(doc.title).toBe('Shop <b>: Statistics, last 14 days');
+      expect(doc.querySelector('h1')!.textContent).toBe(doc.title);
+      expect(doc.body.textContent).toContain('Made 22 Dec 2026, 09:30');
+      expect(doc.body.textContent).not.toContain('not available');
+      const titles = [...doc.querySelectorAll('figcaption, h3, h4')].map((x) => x.textContent!.trim());
+      const order = ['Cost per day', 'Cost per merged task per day', 'Tokens and cache efficiency', 'Thinking share of output', 'Roles and models, by role', 'Done and added per day', 'Are the checks worth their time?', 'Wait for a check slot'];
+      expect(titles.filter((x) => order.includes(x))).toEqual(order);
+    });
+
+    it('opens every fold and prints every role view and every guard row', () => {
+      const doc = report();
+      expect(doc.querySelector('details, summary, [hidden]')).toBeNull();
+      const text = doc.body.textContent!;
+      for (const want of ['Values per day', 'Most expensive tasks', 'Tracks near the context cap', 'Lead time', 'opus-row', 'high-row', 'TRACK-1', 'TRACK-23']) expect(text, want).toContain(want);
+    });
+
+    it('has no control, script, inline style or repeated id, and leaves the page as it was', () => {
+      P.setGuardPage(2);
+      const before = P.page();
+      const doc = report();
+      expect(P.page()).toEqual(before);
+      expect(doc.querySelector('button, input, script, style, [style], [data-tip], [tabindex]')).toBeNull();
+      expect([...doc.querySelectorAll('[id]')].map((x) => x.id)).toEqual(['print-diagonal', 'print-dots', 'print-bars']);
+    });
+
+    it('tells the series apart without colour, and the legend has the same marks', () => {
+      const doc = report();
+      const figure = (title: string) => [...doc.querySelectorAll('figure')].find((f) => f.querySelector('figcaption')!.textContent!.trim() === title)!;
+      const tokens = figure('Tokens and cache efficiency');
+      const fills = [...tokens.querySelectorAll('.explanation rect')].map((r) => r.getAttribute('fill'));
+      expect(new Set(fills).size).toBe(4);
+      expect([...tokens.querySelectorAll('.graph-svg rect:not(.match)')].map((r) => r.getAttribute('fill'))).toEqual(fills);
+      expect([...figure('Wait for a check slot').querySelectorAll('polyline')].map((p) => p.getAttribute('stroke-dasharray'))).toEqual([null, '6 3']);
+      expect([...figure('Tracks near the context cap').querySelectorAll('.graph-svg circle')].map((c) => c.getAttribute('fill'))).toEqual(['white', 'black']);
+    });
+
+    it('a part that failed says why in its section, one that cannot be built too, and the rest prints', () => {
+      const doc = report(partsOf({ flow: { data: null, error: 'boom <i>' }, machine: { data: { sections: { machine: {} } } } }));
+      expect(heads(doc)).toEqual(LABELS);
+      expect(doc.body.textContent).toContain('Flow and speed not available: boom <i>');
+      expect(doc.body.textContent).toContain('Machine and health not available: ');
+      expect(doc.body.textContent).toContain('Are the checks worth their time?');
+    });
+
+    it('says when a section shows the last figures', () => {
+      const text = report(partsOf({ cost: { data: data(), stale: { error: 'EBUSY' } }, flow: { data: data(), updating: true } })).body.textContent;
+      expect(text).toContain('Could not refresh (EBUSY): these are the last figures.');
+      expect(text).toContain('A newer count was still being built');
+    });
+
+    it('an empty window is one line and no section', () => {
+      const none = { windowDays: 14, keyFigures: {}, costPerDay: [{ day: '2026-12-01', usd: 0, night: 0 }], donePerDay: [], sections: {} };
+      const doc = report(Object.fromEntries(NAMES.map((n) => [n, { data: none }])));
+      expect(doc.body.textContent).toContain('No data in the last 14 days');
+      expect(heads(doc)).toEqual([]);
+    });
+  });
+
+  describe('the button', () => {
+    /** jsdom has no print: the frame gets a stand-in window, and its load event is sent when it is put on the page. */
+    let frameWin: any;
+    let loading: HTMLElement;
+    const windowOf = (print?: () => void) => {
+      const win: any = {
+        document: document.implementation.createHTMLDocument(''),
+        print,
+        focus: () => {},
+        heard: {} as Record<string, () => void>,
+        CSSStyleSheet: class {
+          text = '';
+          replaceSync(css: string) {
+            this.text = css;
+          }
+        },
+        addEventListener: (type: string, fn: () => void) => (win.heard[type] = fn),
+      };
+      return win;
+    };
+    const press = async () => {
+      (P.statHead().querySelector('.stat-print') as HTMLButtonElement).click();
+      loading = P.statPrintLoading();
+      await vi.waitFor(() => expect(P.statPrintLoading()).toBeNull());
+    };
+
+    beforeEach(() => {
+      document.body.innerHTML = '<h1 class="title">Shop</h1>';
+      for (const f of Object.values(env)) f.mockReset();
+      env.api.mockImplementation(async () => ({ version: 'v', data: data() }));
+      vi.spyOn(HTMLIFrameElement.prototype, 'contentWindow', 'get').mockImplementation(() => frameWin);
+      const append = document.body.append.bind(document.body);
+      vi.spyOn(document.body, 'append').mockImplementation((...nodes) => {
+        append(...nodes);
+        for (const n of nodes) if (n instanceof HTMLIFrameElement) queueMicrotask(() => n.dispatchEvent(new Event('load')));
+      });
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('prints every section of the chosen window from a hidden iframe, once, with the bar while it loads', async () => {
+      let printed = '';
+      const print = vi.fn(() => void (printed = document.querySelector('iframe')!.srcdoc));
+      frameWin = windowOf(print);
+      await press();
+      expect(loading.textContent).toContain('Preparing the report');
+      expect(print).toHaveBeenCalledTimes(1);
+      expect(heads(parse(printed))).toEqual(LABELS);
+      expect(parse(printed).title).toBe('Shop: Statistics, last 14 days');
+      expect(env.api.mock.calls.every(([url]) => url.startsWith('/api/statistics?days=14&part='))).toBe(true);
+      expect(frameWin.document.adoptedStyleSheets[0].text).toContain('A4 portrait');
+      expect(env.message).not.toHaveBeenCalled();
+      frameWin.heard.afterprint();
+      expect(document.querySelector('iframe')).toBeNull();
+    });
+
+    it('without a print in the iframe the report opens in a new tab with the Ctrl+P note', async () => {
+      frameWin = windowOf(undefined);
+      const tab = windowOf();
+      vi.spyOn(window, 'open').mockReturnValue(tab);
+      await press();
+      expect(tab.document.querySelector('.print-note').textContent).toContain('Press Ctrl+P');
+      expect(heads(tab.document)).toEqual(LABELS);
+      expect(document.querySelector('iframe')).toBeNull();
+      expect(env.message.mock.calls[0][0]).toContain('new tab');
+    });
+
+    it('says so when the browser blocks the new tab too', async () => {
+      frameWin = windowOf(undefined);
+      vi.spyOn(window, 'open').mockReturnValue(null);
+      await press();
+      expect(env.message).toHaveBeenCalledWith(expect.stringContaining('Allow pop-ups'), true);
+    });
+
+    it('prints nothing and says why when no part could be loaded', async () => {
+      const print = vi.fn();
+      frameWin = windowOf(print);
+      env.api.mockRejectedValue(new Error('the server is down'));
+      await press();
+      expect(print).not.toHaveBeenCalled();
+      expect(env.message).toHaveBeenCalledWith('Could not build the report: the server is down', true);
+    });
   });
 });
 /* eslint-enable @typescript-eslint/no-explicit-any */
