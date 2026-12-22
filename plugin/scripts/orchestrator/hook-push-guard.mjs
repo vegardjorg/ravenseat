@@ -867,6 +867,15 @@ export function decideShell(p, ctx = {}) {
   // lets the command go on through the rules below; "block" denies it with the hint to reference the variable.
   if (guarded) {
     const SR = require('./lib/secretReads.js');
+    // BOARD-KEY-1: the stored board key is never read by an agent, in every guards.secretReads mode.
+    let folder = null;
+    try {
+      folder = c.dataFolder();
+    } catch {
+      folder = null; // error-ignored: no data folder, so there is no stored board key
+    }
+    if (SR.shellReadsBoardKey(command, { folder, cwd, shell: tool === 'PowerShell' ? 'powershell' : 'bash' }))
+      return out('deny', `push-guard: ${SR.boardKeyReason()}`, 'key-file-read', 'secrets');
     const mode = SR.modeOf(k);
     const rule = mode === 'off' ? null : SR.readRule(command);
     if (rule && mode === 'block') return out('deny', `push-guard: ${SR.blockReason(rule)}`, rule, 'secrets');

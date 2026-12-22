@@ -66,6 +66,7 @@ const run = (file: string, payload: object, cwd: string) =>
   });
 
 describe('Q-U3: PreToolUse hooks outside a Ravenseat project', () => {
+  // skip-ok: a stray queue config above the temp folder makes it a project; the scan above warns and names it
   it.skipIf(polluted).each(HOOKS)('%s exits 0 with no output, even with its libraries missing', (file, payload) => {
     const r = run(file, payload, elsewhere);
     expect(r.status).toBe(0);
@@ -92,6 +93,7 @@ describe('Q-U3: PreToolUse hooks outside a Ravenseat project', () => {
 describe('outsideProject.outside', () => {
   const noEnv = {};
   const scriptDir = broken;
+  // skip-ok: a stray queue config above the temp folder makes it a project; the scan above warns and names it
   it.skipIf(polluted)('true in a plain folder with no queue config anywhere up', () => {
     expect(outside({ env: noEnv, cwd: elsewhere, scriptDir })).toBe(true);
   });

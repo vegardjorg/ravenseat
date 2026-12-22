@@ -361,6 +361,19 @@ describe('queue.mjs ask (end to end)', () => {
     expect(j.bundle).toContain('(none: no agent for this task in the time log)');
   }, 60_000);
 
+  // HN-3b: the transcript accessors in cli/ask.mjs take the asking session's host; Codex keeps none the core can read.
+  it('on a Codex host the bundle says the transcript is missing and never reads the Claude file', () => {
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), 'ask', 'A', '--json'], {
+      encoding: 'utf8',
+      env: { ...env, RAVENSEAT_HOST: 'codex' },
+    });
+    expect(r.status, r.stderr).toBe(0);
+    const j = JSON.parse(r.stdout) as { sections: Section[]; bundle: string };
+    expect(j.sections.filter((s) => s.missing).map((s) => s.name)).toEqual(['transcript']);
+    expect(j.bundle).toContain('no transcript file found for the agents: abc123 (track');
+    expect(j.bundle).not.toContain('Chose a mutex because the old lock raced.');
+  }, 60_000);
+
   it('an unknown id or a missing id is an error (exit 1), also as JSON', () => {
     expect(run('ask', 'NOPE').code).toBe(1);
     const j = run('ask', 'NOPE', '--json');

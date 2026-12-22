@@ -295,7 +295,7 @@ function missionFlags({ task = null, body = '', cls = null, evidenceLabels = ['v
 
 // PROC-GUARD-1 (proposal 2): a criterion that says what must never happen. A guard task's criteria used to name the
 // feature but never the safety property, so reviewers found the bypasses one per round.
-const MUST_NEVER = /\bnever\b|\bmust\s+not\b|\bmustn't\b|\bfails?\s+closed\b|\bfail-closed\b/i;
+const MUST_NEVER = /\bnever\b|\bmust\s+not\b|\bmustn't\b|\bfails?\s+closed\b|\bfail-closed\b|\baldri\b|\b(?:må|skal)\s+ikke\b/i;
 // The lock, claim and park modules (by file name): their failure is a stuck or doubled queue, not a wrong text.
 const LOCK_MODULE = /(?:^|\/)[^/]*(?:lock|claim|park)[^/]*\.(?:[cm]?js|ts)$/i;
 

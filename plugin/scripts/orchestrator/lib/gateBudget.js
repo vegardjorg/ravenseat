@@ -114,6 +114,16 @@ function loadFactor(load) {
   return busy ? DEFAULTS.busyFactor : 1;
 }
 
+/**
+ * The budget of a gate run without --timeout-sec outside the main checkout, and the setting it comes from:
+ * gates.timeoutSec, else baseGate.timeoutSec (0: no budget). gates.mjs runs with it, and a batch plans with it
+ * (lib/batchMerge.js gateLimit), so the two cannot differ.
+ */
+function ownBudgetOf(config) {
+  const own = config?.gates?.timeoutSec;
+  return { sec: Number(own ?? config?.baseGate?.timeoutSec) || 0, source: own != null ? 'gates.timeoutSec' : 'baseGate.timeoutSec' };
+}
+
 /** The settings: { dynamic, ceilingSec } from the config (gates.dynamicBudget, gates.budgetCeilingSec). */
 function setupFrom(config) {
   const g = config?.gates ?? {};
@@ -259,6 +269,7 @@ module.exports = {
   history,
   pickFromLine,
   loadFactor,
+  ownBudgetOf,
   setupFrom,
   applies,
   capSec,

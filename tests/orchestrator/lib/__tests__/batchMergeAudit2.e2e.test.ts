@@ -385,7 +385,7 @@ describe('BATCH-CLOG-1: a batch that gives no verdict (temp repos)', { concurren
     const first = await p.run('pulse-check');
     expect(first.out).toMatch(/AUTO BATCH started for A B C D E /);
     expect(gateRuns()).toBe(1);
-    expect(memoryOf(p.folder).runs).toMatchObject([{ ids: ['A', 'B', 'C', 'D', 'E'], end: 'timeout', kind: 'full' }]);
+    expect(memoryOf(p.folder).runs).toMatchObject([{ ids: ['A', 'B', 'C', 'D', 'E'], end: 'timeout', kind: 'quick' }]);
 
     // F gets its green gate: six ready now, a new set of tasks on the same head.
     const evidence = path.join(p.folder, 'gate-evidence.json');
@@ -401,7 +401,9 @@ describe('BATCH-CLOG-1: a batch that gives no verdict (temp repos)', { concurren
   });
 
   it('a batch whose estimate is over gates.timeoutSec is not started, and the plan says SOLO with why', async () => {
-    const p = project(['A', 'B'], { mode: 'off', config: { gates: { ...GATES, timeoutSec: 3600 } } });
+    // BATCH-FAST-1: only a project with no quick gate commands runs the full gate for a batch.
+    const full = { full: ['node check.js'] };
+    const p = project(['A', 'B'], { mode: 'off', config: { gates: { ...full, timeoutSec: 3600 } } });
     const rows = [
       { time: '2026-12-16T20:51:15.380Z', via: 'test-phases', phase: 'main', mode: 'full', picked: 705, run_s: 3013.8, exit: 0 },
       { time: '2026-12-21T20:51:15.380Z', via: 'test:changed', mode: 'some', gate: true, picked: 9, total: 900, run_s: 30, exit: 0 },
@@ -413,7 +415,7 @@ describe('BATCH-CLOG-1: a batch that gives no verdict (temp repos)', { concurren
     expect(r.status).toBe(1);
     expect((await p.run('merge', '--batch', '--plan', 'A', 'B')).out).toMatch(/VERDICT: SOLO A B \(one gate run takes about 64/);
     // With the default settings gates.mjs falls back to baseGate.timeoutSec, and so does the check.
-    const byDefault = project(['A', 'B'], { mode: 'off' });
+    const byDefault = project(['A', 'B'], { mode: 'off', config: { gates: full } });
     fs.copyFileSync(path.join(p.folder, 'test-runs.jsonl'), path.join(byDefault.folder, 'test-runs.jsonl'));
     expect((await byDefault.run('merge', '--batch', 'A', 'B')).out).toMatch(/NOT STARTED: .*baseGate\.timeoutSec stops it at 15\.0 min.*Or raise baseGate\.timeoutSec\./s);
   });
@@ -430,7 +432,7 @@ describe('BATCH-CLOG-1: a batch that gives no verdict (temp repos)', { concurren
       '',
     ].join('\n');
     // timeoutSec 0: no limit, so the 20 minute estimate below may start.
-    const p = project(['A', 'B'], { mode: 'off', runnerText, config: { gates: { ...GATES, timeoutSec: 0 } } });
+    const p = project(['A', 'B'], { mode: 'off', runnerText, config: { gates: { full: ['node check.js'], timeoutSec: 0 } } });
     fs.writeFileSync(path.join(p.folder, 'test-runs.jsonl'), `${JSON.stringify({ via: 'vitest', mode: 'full', run_s: 1200 })}\n`);
     const head = p.head();
     // hermetic-env: a process that is no part of the batch, with cleanEnv's environment; it must live through the stop

@@ -221,6 +221,7 @@ describe('RT-23: a web page I visit cannot read or change my board through its H
     };
     // The normal case works: the file is read and its path is given.
     expect(await show('A')).toEqual({ text: 'The real mission of A.\n', path: 'missions/A.md' });
+    // skip-ok: the OS let this user make neither a symlink nor a junction
     if (!linkFile && !linkDir) ctx.skip();
     if (linkFile) {
       const m = await show('M1');

@@ -305,4 +305,69 @@ describe('policy.js hook guard gaps (example-RV25, audit A P1)', () => {
     expect(other.decision).toBe('deny');
     expect((await shell('echo x > ../../../config/hooks.json', { Cwd: path.join(brain, 'conv-worker-1') })).decision).toBe('deny');
   });
+
+  // AG-BRAIN-PATH-1: agy 1.6.0 keeps its app data in ~/.gemini/antigravity-cli (AGW-3 hand run, 2026-12-19).
+  describe('the agy CLI app data folder (.gemini/antigravity-cli)', () => {
+    const reviewer = { client: 'antigravity', session: 'conv-rev', role: 'reviewer' };
+    const gemini = path.join(home, '.gemini');
+    const cliBrain = path.join(gemini, 'antigravity-cli', 'brain');
+    const write = (ctx: typeof track, p: string) => ask(ctx, 'write_file', { TargetFile: p, CodeContent: 'x' });
+
+    it('a conversation may write its own brain folder there, a read-only role too; the playground is open to a track', async () => {
+      expect(await write(track, path.join(cliBrain, 'conv-worker-1', 'task.md'))).toEqual({});
+      expect(await write(reviewer, path.join(cliBrain, 'conv-rev', 'review.md'))).toEqual({});
+      expect(await write(track, path.join(gemini, 'antigravity-cli', 'playground', 'demo', 'a.js'))).toEqual({});
+    });
+
+    it("another conversation's id there is still denied, for a track and a read-only role", async () => {
+      for (const ctx of [track, reviewer]) expect((await write(ctx, path.join(cliBrain, 'conv-orch', 'task.md'))).decision).toBe('deny');
+    });
+
+    it('a folder that only starts with the root name, and every other path in the app data, is denied', async () => {
+      for (const ctx of [track, reviewer])
+        for (const p of [
+          path.join(gemini, 'antigravity-cli-evil', 'brain', ctx.session, 'task.md'),
+          path.join(gemini, 'antigravity-cli', 'brain-evil', ctx.session, 'task.md'),
+          path.join(gemini, 'antigravity-cli', 'settings.json'),
+          path.join(cliBrain, ctx.session, '.agents', 'hooks.json'),
+        ])
+          expect((await write(ctx, p)).decision, p).toBe('deny');
+    });
+
+    it('a copy of the own brain folder inside the repo stays denied for a read-only role: the root is the home folder (fix round 1, L3)', async () => {
+      const copy = path.join(cwd, '.gemini', 'antigravity-cli', 'brain', 'conv-rev', 'r.md');
+      expect((await write(reviewer, copy)).decision).toBe('deny');
+    });
+
+    it('a shell working folder there is guarded, as under antigravity', async () => {
+      expect((await shell('echo x > a.txt', { Cwd: path.join(cliBrain, 'conv-worker-1') })).decision).toBe('deny');
+    });
+  });
+
+  // AG-READONLY-TOOLS-1: read_file is not held to the workspace by agy, so assessRead is what keeps a private path closed.
+  it('read_file goes through assessRead, also for a path outside the workspace', async () => {
+    const seen: string[] = [];
+    const outside = path.resolve('/elsewhere/private/notes.md');
+    const guarded = createPolicy({
+      lookupRun: () => track,
+      assessWrite: pass,
+      assessShell: pass,
+      assessOtherTool: () => {
+        throw new Error('a read must not fall through to assessOtherTool');
+      },
+      assessRead: ({ filePath }: { filePath: string }) => {
+        seen.push(filePath);
+        return filePath.includes('private') ? { kind: 'deny', reason: 'private path' } : { kind: 'pass' };
+      },
+      home,
+    });
+    const read = (Path: string) =>
+      hooks.evaluate(
+        { hookEventName: 'PreToolUse', conversationId: 'conv-worker-1', cwd, toolCall: { id: 't', name: 'read_file', args: { Path } } },
+        { policy: guarded.decide, runContext: track },
+      );
+    expect((await read(outside)).decision).toBe('deny');
+    expect(await read(path.join(cwd, 'src', 'a.js'))).toEqual({});
+    expect(seen).toHaveLength(2);
+  });
 });

@@ -73,6 +73,7 @@ function runnerPaths(): { long: string; short: string } | null {
   return { long: fs.realpathSync.native(long), short };
 }
 const disk = runnerPaths();
+// skip-ok: a volume with no 8.3 short names (or not Windows) has no such path; the test name says so
 const onDisk = disk ? it : it.skip;
 const diskName = (s: string) => (disk ? s : `${s} (skipped: no 8.3 short names on this volume)`);
 

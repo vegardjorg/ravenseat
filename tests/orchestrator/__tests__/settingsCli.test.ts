@@ -129,6 +129,10 @@ describe('ravenseat settings (read)', () => {
     expect(one.out).toContain('Change it: ravenseat settings set gitSurface <stop|warn|off>');
     // SETTINGS-HIDE-1: an internal row is still shown in full by its key, and says it is not listed.
     expect(one.out).toContain('Internal: not listed by ravenseat settings');
+    // OUTSIDE-FIX-1: a row made on request (rowFor), which SETTINGS does not list, as `settings set` takes it.
+    const model = await ravenseat(['settings', 'models.track']);
+    expect(model.code, model.err).toBe(0);
+    expect(model.out).toContain('Model for track (models.track)');
     const group = await ravenseat(['settings', 'push.']);
     expect(group.code, group.err).toBe(0);
     expect(group.out).toMatch(/push\.mode +/);
@@ -580,7 +584,7 @@ describe('ravenseat settings advise (read only)', () => {
     const claudeDir = path.join(root, 'claude-home');
     fs.mkdirSync(claudeDir, { recursive: true });
     fs.writeFileSync(path.join(claudeDir, 'settings.json'), '{"cleanupPeriodDays": 90}');
-    env.RAVENSEAT_CLAUDE_DIR = claudeDir;
+    env.RAVENSEAT_CLAUDE_DIR = claudeDir; // this test only: beforeEach builds a new env
     const before = snapshot();
     const r = await ravenseat(['settings', 'advise']);
     expect(r.code, r.err).toBe(0);
@@ -594,7 +598,6 @@ describe('ravenseat settings advise (read only)', () => {
     expect(json.offers[0]).toMatchObject({ suggest: '1h', suggestText: '"subagentPromptCacheTtl": "1h"' });
     expect(json.facts).toMatchObject({ freeMemGb: null, cpuBusyPct: null, otherProcesses: [] });
     expect(snapshot()).toEqual(before);
-    delete env.RAVENSEAT_CLAUDE_DIR;
   });
 
   it('settings set --via advise records setting-changed with via advise', async () => {

@@ -202,6 +202,7 @@ export function callerHints(tasks, o = {}) {
         encoding: 'utf8',
         maxBuffer: 64 * 1024 * 1024,
         windowsHide: true,
+        timeout: 10_000, // a slow grep costs the hint, never the add (as lib/ownershipHints.js testImporterHints)
       });
       const out = r.status === 0 && typeof r.stdout === 'string' ? r.stdout.split(/\r?\n/).filter(Boolean).map((p) => p.replace(/\\/g, '/')) : [];
       cache.set(word, out);

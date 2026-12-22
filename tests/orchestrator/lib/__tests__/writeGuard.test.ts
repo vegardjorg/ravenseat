@@ -89,6 +89,7 @@ describe('writeGuard (pure)', () => {
     const at = (f: string) => path.join(FOLDER, f);
     const cases: [string, RegExp][] = [
       ['owner-mark.key', /key of the owner mark/],
+      ['board.key', /the board's key/], // BOARD-KEY-1
       ['gate-budget-runs.jsonl', /gate budget history/],
       ['quarantine.json', /test quarantine list/],
       ['secret-scan-ignore.json', /ignores for the secret scan/],
@@ -110,7 +111,7 @@ describe('writeGuard (pure)', () => {
   // now ends with one line that names the next step, so the agent's next call is the right one.
   it('every state-file reason ends with one line: the exact next step', () => {
     const P = (WG as unknown as { PROTECTED: { re: RegExp }[] }).PROTECTED;
-    const names = ['gate-evidence.json', 'queue.json', 'base-health.json', 'ci-health.json', 'git-surface.json', 'owner-log.json', 'catalog-accepted.json', 'catalog-index.json', 'claim-cache.json', 'permissions-managed.json', 'permissions-deny-managed.json', 'prepush-evidence.json', 'owner-mark.key', 'gate-budget-runs.jsonl', 'quarantine.json', 'secret-scan-ignore.json', 'push-chat-word.json', 'outbound-preview.json', 'statusline-run.mjs', 'git-surface-watched.json', 'issues/poll.json', 'antigravity/backups/x/install.json', 'codex/backups/x/apply.json'];
+    const names = ['gate-evidence.json', 'queue.json', 'base-health.json', 'ci-health.json', 'git-surface.json', 'owner-log.json', 'catalog-accepted.json', 'catalog-index.json', 'claim-cache.json', 'permissions-managed.json', 'permissions-deny-managed.json', 'prepush-evidence.json', 'owner-mark.key', 'gate-budget-runs.jsonl', 'quarantine.json', 'secret-scan-ignore.json', 'push-chat-word.json', 'outbound-preview.json', 'statusline-run.mjs', 'git-surface-watched.json', 'issues/poll.json', 'antigravity/backups/x/install.json', 'codex/backups/x/apply.json', 'board.key'];
     expect(names.length).toBe(P.length);
     for (const name of names) {
       const reason = WG.assessWrite({ agentType: 'track', filePath: path.join(FOLDER, name), folder: FOLDER, guardedTypes: types })?.reason ?? '';
@@ -149,6 +150,15 @@ describe('writeGuard (pure)', () => {
     ]) {
       expect(WG.assessWrite({ agentType: 'track', filePath: f, folder: FOLDER, guardedTypes: types }), f).toBeNull();
     }
+  });
+
+  it('a guarded folder written with a trailing dot or space is that folder on win32; a sibling with a longer name is free', () => {
+    const at = (platform: string, ...f: string[]) =>
+      WG.assessWrite({ agentType: 'track', filePath: path.join(FOLDER, ...f), folder: FOLDER, guardedTypes: types, platform } as never);
+    for (const d of ['issues.', 'issues ', 'codex. .']) expect(at('win32', d, 'x.json'), JSON.stringify(d)).not.toBeNull();
+    expect(at('win32', 'issues2', 'x.json')).toBeNull();
+    // The data folder's own name with more after it is another folder.
+    expect(WG.assessWrite({ agentType: 'track', filePath: path.join(`${FOLDER}2`, 'issues', 'x.json'), folder: FOLDER, guardedTypes: types })).toBeNull();
   });
 
   // CODEX-HOST-SETUP-1 r1: the codex/ folder directly under the data folder (the backups of the user's Codex hook file

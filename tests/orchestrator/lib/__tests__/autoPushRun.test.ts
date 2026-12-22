@@ -10,14 +10,14 @@
 // /* e2e-ok: runs git against a local bare remote and two smoke runs of queue.mjs merge (the detached push worker) */
 // =============================================================
 import { describe, expect, it, vi } from 'vitest';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { GATE, ORCH, project, registerTempCleanup, temporary } from '../../__tests__/helpers/gateEvidenceFlowProject';
 import { cleanEnv, runNode } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
-import { externalAhead, localStops, pulseAutoPush, readStatus, runAutoPush, statusLineOf, triggerAutoPush, WAITS } from '../../../../plugin/scripts/orchestrator/cli/autoPush.mjs';
+import { externalAhead, localStops, pulseAutoPush, readStatus, runAutoPush, SHARE, statusLineOf, triggerAutoPush, WAITS } from '../../../../plugin/scripts/orchestrator/cli/autoPush.mjs';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const QL = require('../../../../plugin/scripts/orchestrator/lib/queueLock.js') as any;
@@ -120,6 +120,77 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
     expect(readStatus(p.folder)).toMatchObject({ status: 'ok', sha: p.head(), attempts: 0 });
     // The lock is given back.
     expect(QL.holderToken(QL.readState(path.join(p.folder, '.pushLock')))).toBeNull();
+  }, 60_000);
+
+  it('a merge that lands during the push itself gives a second round, and its tip ends on the remote', () => {
+    const p = setup();
+    const first = p.commit();
+    const pushed: string[] = [];
+    // The real git; the first push is followed by a merge before the worker reads the base again.
+    const io = {
+      git: (root: string, args: string[]) => {
+        const r = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', timeout: 30_000, env: GIT_ENV });
+        if (args[0] === 'push') {
+          pushed.push(p.remoteHead());
+          if (pushed.length === 1) p.commit();
+        }
+        return { ok: r.status === 0, out: r.stdout.trim(), err: r.stderr.trim(), timedOut: false };
+      },
+    };
+    const r = runAutoPush({ root: p.repo, folder: p.folder, cfg: p.cfg, scan: clean, ciWatch: () => false, io });
+    expect(r).toMatchObject({ action: 'done', rounds: 2, last: { status: 'ok', sha: p.head() } });
+    expect(pushed).toEqual([first, p.head()]);
+    expect(p.head()).not.toBe(first);
+  }, 60_000);
+
+  it('a hook added after the baseline stops the real surface check: blocked git-surface, nothing sent, and the pulse says it', () => {
+    const p = setup();
+    // The check reads gitSurface from the project's config (the default is warn), not from cfg.
+    const config = path.join(p.dir, 'queue.config.json');
+    fs.writeFileSync(config, JSON.stringify({ gitSurface: 'stop' }));
+    const was = process.env.QUEUE_CONFIG;
+    process.env.QUEUE_CONFIG = config;
+    try {
+      p.commit();
+      // The first run records the baseline and pushes.
+      expect(runAutoPush({ root: p.repo, folder: p.folder, cfg: p.cfg, scan: clean, ciWatch: () => false }).last).toMatchObject({ status: 'ok' });
+      const before = p.remoteHead();
+      const hooks = path.join(p.repo, '.git', 'hooks');
+      fs.mkdirSync(hooks, { recursive: true });
+      fs.writeFileSync(path.join(hooks, 'pre-push'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      p.commit();
+      const r = runAutoPush({ root: p.repo, folder: p.folder, cfg: p.cfg, scan: clean, ciWatch: () => false });
+      expect(r.last).toMatchObject({ status: 'blocked', reason: 'git-surface' });
+      expect(p.remoteHead()).toBe(before);
+      expect(pulseAutoPush({ mode: 'per-merge', state: readStatus(p.folder) })).toMatchObject({ retry: false, line: expect.stringMatching(/git hooks or config differ/) });
+    } finally {
+      if (was === undefined) delete process.env.QUEUE_CONFIG;
+      else process.env.QUEUE_CONFIG = was;
+    }
+  }, 60_000);
+
+  it('a private file added while a merge conflict was resolved is held, though no single commit of the branch has it', () => {
+    const p = setup();
+    git(p.repo, ['checkout', '-q', '-b', 'side']);
+    fs.writeFileSync(path.join(p.repo, 'README.md'), 'side\n');
+    git(p.repo, ['commit', '-q', '-m', 'side', '--', 'README.md']);
+    git(p.repo, ['checkout', '-q', 'develop']);
+    fs.writeFileSync(path.join(p.repo, 'README.md'), 'base\n');
+    git(p.repo, ['commit', '-q', '-m', 'base', '-m', 'Queue-Task: base', '--', 'README.md']);
+    expect(() => git(p.repo, ['merge', '-q', '--no-ff', 'side'])).toThrow();
+    fs.writeFileSync(path.join(p.repo, 'README.md'), 'both\n');
+    fs.mkdirSync(path.join(p.repo, 'secret'));
+    fs.writeFileSync(path.join(p.repo, 'secret', 'note.txt'), 'x\n');
+    git(p.repo, ['add', '--', 'README.md', 'secret/note.txt']);
+    git(p.repo, ['commit', '-q', '-m', 'merge side', '-m', 'Queue-Task: side']);
+    const before = p.remoteHead();
+    // Without the merge diff the file is in no listed commit: this is what the first-parent flag is for.
+    expect(git(p.repo, ['log', '--format=', '--name-only', 'origin/develop..develop'])).not.toContain('secret/note.txt');
+    const cfg = { ...p.cfg, privatePaths: ['secret/'] };
+    const r = runAutoPush({ root: p.repo, folder: p.folder, cfg, scan: clean, ciWatch: () => false, io: { external: () => 0 } });
+    expect(r.last).toMatchObject({ status: 'blocked', reason: SHARE });
+    expect(r.last.error).toContain('secret/note.txt');
+    expect(p.remoteHead()).toBe(before);
   }, 60_000);
 
   it('the push lock held: trigger and worker leave the tip pending and push nothing; the next run takes it along', () => {

@@ -100,6 +100,16 @@ describe('no alert for a dialog answered in time', () => {
     expect(w.rows[0]).toMatchObject({ minutes: 3, alerted: false });
   });
 
+  it('an end marker exactly at the start of the wait closes it', () => {
+    const w = world();
+    DA.startWait(w.io, prompt, { watch: w.watch, who: 'main' });
+    const [{ key }] = w.io.list();
+    const at = (marker: number) =>
+      DA.tick(w.io.list(), { now: T0 + 5 * MIN, afterMs: 5 * MIN, maxMs: 60 * MIN, mtimeOf: w.io.mtimeOf, endOf: () => marker });
+    expect(at(T0)).toMatchObject({ end: [{ key, endMs: T0, capped: false }], alert: [] });
+    expect(at(T0 - 1)).toMatchObject({ end: [], alert: [{ key }] });
+  });
+
   it('an end marker older than the wait (left by an earlier one) does not close it: the alert still comes', async () => {
     const w = world({ endAt: T0 + 9 * MIN });
     DA.startWait(w.io, prompt, { watch: w.watch, who: 'main' });

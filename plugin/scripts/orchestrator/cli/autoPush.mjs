@@ -46,8 +46,6 @@ const SELF = fileURLToPath(import.meta.url);
 export const PUSH_TIMEOUT_MS = 60_000;
 /** Local git reads (rev-parse, rev-list): they end, but never without a cap. */
 const LOCAL_TIMEOUT_MS = 30_000;
-/** git never asks for a login in the background (a stored one still works). */
-const QUIET_GIT = { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
 
 /** push-async.json in the data folder. */
 export const statusFile = (folder) => path.join(folder, AP.STATUS_FILE);
@@ -92,7 +90,8 @@ function gitIn(root, args, timeout = LOCAL_TIMEOUT_MS) {
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
     timeout,
-    env: { ...process.env, ...QUIET_GIT },
+    // git never asks for a login in the background (a stored one still works).
+    env: require('../lib/gitSync.js').quietGitEnv(process.env),
   });
   return {
     ok: !r.error && r.status === 0,

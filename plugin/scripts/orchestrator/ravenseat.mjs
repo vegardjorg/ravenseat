@@ -142,7 +142,9 @@ if (name && name !== 'setup' && name !== 'queue') createRequire(import.meta.url)
       const code = await W.main({
         command,
         args: commandArgs,
-        childArgv: [fileURLToPath(import.meta.url), ...process.argv.slice(2)],
+        // GATE-WRAPPERS-1: a script (gates.mjs) is started by the runner itself; through this file again it only had one more
+        // node process above it, waiting. An absolute path: lib/evidenceWitness.js reads the writer's script from it.
+        childArgv: name && name !== 'queue' ? [file, ...args] : [fileURLToPath(import.meta.url), ...process.argv.slice(2)],
         setup,
         cwd: process.cwd(),
         dataFolder: folder,

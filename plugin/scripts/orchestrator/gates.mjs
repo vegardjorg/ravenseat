@@ -36,7 +36,8 @@
 // Exit 0 when all are green (or no gates are set up), 1 otherwise, and 4 (NOT RUN) for a track's own --quick/--full run
 // where a command ran nothing on purpose and nothing was red (GT-1 item 4, see "NOT RUN" at the run loop), and 3 (NOT
 // COMPLETED) when the no-progress watchdog stopped a command (STALLED: no output and no child CPU for
-// gates.noProgressMin) and nothing else was red (RV-GWD, see STALL_EXIT), or when a test wrapper stopped itself on an
+// gates.noProgressMin) and nothing else was red (RV-GWD, see STALL_EXIT), when test:guards said that it stood still twice
+// (STALLED too, guardsStall), or when a test wrapper stopped itself on an
 // overloaded machine and nothing else was red (OVERLOADED, cli/gates/overload.mjs: no verdict, so no evidence either; the second time in a row on the same code: 1).
 //   --log <file>  writes the whole output of each gate to the file (for debugging without filling the context).
 //   --timeout-sec <n>  (--quick/--full) one time budget for the whole list; a gate over it is red (ravenseat merge passes the
@@ -1127,15 +1128,15 @@ function loadLimit() {
 // (null = baseGate.timeoutSec, 0 = no budget), so a hanging test cannot hold a track until its agent is stopped. The
 // main checkout gets baseGate.timeoutSec x 2 unless one is passed (its waits still end at gateQueue.maxWaitMin).
 const budgetOption = option('--timeout-sec');
-const ownBudget = K.gates?.timeoutSec ?? K.baseGate?.timeoutSec ?? 0;
+const GBUD = require('./lib/gateBudget.js');
+const OWN_BUDGET = GBUD.ownBudgetOf(K);
 // GT-1: `let`, as a --quick command's dynamic budget (below) can raise both once its pick is known.
-let budgetSec = budgetOption != null ? Number(budgetOption) : evidenceWanted().mainTree === true ? (Number(K.baseGate?.timeoutSec) || 900) * 2 : Number(ownBudget) || 0;
-let budgetSource = budgetOption != null ? '--timeout-sec' : K.gates?.timeoutSec != null ? 'gates.timeoutSec' : 'baseGate.timeoutSec';
+let budgetSec = budgetOption != null ? Number(budgetOption) : evidenceWanted().mainTree === true ? (Number(K.baseGate?.timeoutSec) || 900) * 2 : OWN_BUDGET.sec;
+let budgetSource = budgetOption != null ? '--timeout-sec' : OWN_BUDGET.source;
 // GT-1: the dynamic budget (lib/gateBudget.js) of a --quick command that prints its pick (scripts/test-changed.mjs
 // --gate): the pick x the p90 seconds per file, or the full-suite budget for a FULL pick, clamped between budgetSec (the
 // floor) and gates.budgetCeilingSec. Only where the caller's own cap allows it: no --timeout-sec, or --dynamic-budget
 // beside it (receive and merge size their cap with lib/gateBudget.js capSec). The owner's gates.timeoutSec stays fixed.
-const GBUD = require('./lib/gateBudget.js');
 const BUDGET_SETUP = GBUD.setupFrom(K);
 const DYNAMIC_BUDGET =
   mode === 'quick' &&
@@ -1924,6 +1925,18 @@ function raiseLease(grantedSec) {
 }
 
 /**
+ * GUARDS-STALL-ROW-1: why `npm run test:guards` has no verdict, or null. scripts/test-phases.mjs (runSteps) stops a silent
+ * step itself and exits 3 with `test:guards: STALLED: <why>. No verdict ...` when it stood still twice. Both must hold, the
+ * line as its last own line (a test can print a copy; the real verdict comes after it). A second time in a row is red for
+ * merge, on a new tip, as any stall (lib/baseHealth.js repeatedTimeout).
+ */
+function guardsStall(command, r) {
+  if (r.status !== 3 || r.timedOut || r.overflow || !/^npm run (?:-s |--silent )?test:guards$/.test(command.trim())) return null;
+  const last = require('./lib/outputTrim.js').stripAnsi(String(r.out ?? '')).split(/\r?\n/).findLast((l) => l.startsWith('test:guards: '));
+  return /^test:guards: STALLED: (.+?)(?:\. No verdict.*)?$/.exec(last ?? '')?.[1].slice(0, 300) ?? null;
+}
+
+/**
  * One gate command of the run (FAILFAST-RERUN-1: a function, so the commands a fail-fast run skipped can run the same
  * way after a green file rerun). Not started after a red one (fail-fast) or after a stall, as in the main loop.
  */
@@ -1954,7 +1967,8 @@ async function gateStep(command) {
     ? { status: 1, out: refused, timedOut: false }
     : await runShell(command, { timeoutMs: deadline ? Math.max(1000, deadline - t0) : null, progressMs: PROGRESS_MS, stallMs: STALL_MS, rowOut, onPick: dynamicBudgetFor(t0) });
   const sec = (Date.now() - t0) / 1000;
-  if (r.stalled) {
+  const ownStall = r.stalled ? null : guardsStall(command, r);
+  if (r.stalled || ownStall) {
     if (rowOut) addFilesToRunRow(rowOut, null, t0);
     durations[command] = sec;
     timedOutAny = true; // not completed: the evidence entry and the time log say timed_out, never a plain red
@@ -1962,9 +1976,10 @@ async function gateStep(command) {
     failedCount++;
     failedGates.push(command);
     const limitMin = Math.round((STALL_MS / progressMinuteMs()) * 100) / 100;
-    const line =
-      `${command.padEnd(width)} STALLED ${Math.round(sec)} s: no output and no child CPU for ${limitMin} min (gates.noProgressMin), stopped; ` +
-      `not completed, not red; last test file seen: ${r.lastTestFile ?? 'none'}`;
+    const line = ownStall
+      ? `${command.padEnd(width)} STALLED ${Math.round(sec)} s: ${ownStall}; it stopped itself, not completed, not red`
+      : `${command.padEnd(width)} STALLED ${Math.round(sec)} s: no output and no child CPU for ${limitMin} min (gates.noProgressMin), stopped; ` +
+        `not completed, not red; last test file seen: ${r.lastTestFile ?? 'none'}`;
     console.log(line);
     writeGateLog(command, `stalled, ${Math.round(sec)} s`, `${r.out}\n${line}\n`);
     if (logFile) fs.appendFileSync(logFile, `\n===== ${command} (stalled, ${Math.round(sec)} s) =====\n${logQuoted(r.out)}\n${line}\n`);
@@ -2418,14 +2433,16 @@ if (RED_FILES?.length) {
 }
 // HF-3 (BM-AUDIT-1 P0-3): a fail-fast batch gate red only in commands that name no test file (a linter) names those
 // commands as its "files" and as the run-only line, so the batch culprit search runs just them per step (seconds),
-// not the whole full gate per step.
+// not the whole full gate per step. BATCH-LOCK-TIDY-1: a --quick batch gate too (the search's quick run on the base has no
+// diff to pick tests from, so it is the whole suite); there a command whose output holds a vitest run is no linter.
 const RED_COMMANDS_ONLY =
-  process.env.QUEUE_GATE_FAIL_FAST === '1' && !RED_FILES?.length && mode === 'full' && failedCount && !cutShort() && !surfaceChange && !recorded.tampered &&
-  failedGates.every((c) => !failingByCommand.get(c)?.length && gateType(c) !== 'test');
+  process.env.QUEUE_GATE_FAIL_FAST === '1' && !RED_FILES?.length && (mode === 'full' || mode === 'quick') && failedCount && !cutShort() && !surfaceChange && !recorded.tampered &&
+  failedGates.every((c) => !failingByCommand.get(c)?.length && !shownByCommand.has(c) && gateType(c) !== 'test');
 // HF-3b: a test command that died without a summary (no failing file read) is not "run only it": that would be the whole
 // suite per step of the culprit search, without the full gate's own care; the normal red path names it.
 if (RED_COMMANDS_ONLY) {
-  const text = `Red test files (${failedGates.length}): ${failedGates.join(', ')}. Run only them: ${failedGates.join(' ; ')}`;
+  // The names are split on ", " again (lib/batchMerge.js parseRed), so none may hold one.
+  const text = `Red test files (${failedGates.length}): ${failedGates.map((c) => c.replaceAll(', ', ',')).join(', ')}. Run only them: ${failedGates.join(' ; ')}`;
   console.log(text);
   if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
 }

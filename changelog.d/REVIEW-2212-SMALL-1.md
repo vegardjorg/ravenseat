@@ -1,0 +1,1 @@
+Fixed: a usage limit pause that a newer reading has lifted no longer comes back with the next limit, Undo of a model choice on the statistics page survives a refresh, a thinking share of 0 % is no longer shown as not recorded, a model setting for an agent that does not exist is refused, and a script that a registered guard runs is never granted to a task automatically.

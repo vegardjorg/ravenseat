@@ -94,7 +94,7 @@ describe('keyNamed: the whole key, never a longer one', () => {
   it("'reviewer#1:M10' does not name 'reviewer#1:M1'; the key itself, in any case and in brackets, does", async () => {
     const R = await load();
     expect(R.keyNamed('fix: reviewer#1:M10', 'reviewer#1:M1')).toBe(false);
-    expect(R.keyNamed('fix: xreviewer#1:M1', 'reviewer#1:M1')).toBe(false);
+    for (const m of ['xreviewer#1:M1', 'api-reviewer#1:M1', 'api_reviewer#1:M1']) expect(R.keyNamed(`fix: ${m}`, 'reviewer#1:M1'), m).toBe(false);
     expect(R.keyNamed('fix: REVIEWER#1:m1, more', 'reviewer#1:M1')).toBe(true);
     expect(R.keyNamed('fix (reviewer#1:M1)', 'reviewer#1:M1')).toBe(true);
     expect(R.keyNamed('fix', '')).toBe(false);

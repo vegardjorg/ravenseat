@@ -35,6 +35,19 @@ const require = createRequire(import.meta.url);
 const GC = require('../../plugin/scripts/orchestrator/lib/gateClass.js');
 const SRC = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'test-changed.mjs'), 'utf8');
 
+describe('the private child starts (a source scan: neither function is exported)', () => {
+  /** The spawnSync call in the top-level function `name`, up to the end of its line. */
+  const spawnIn = (name) => new RegExp(`\\nfunction ${name}\\([^]*?\\n}`).exec(SRC)?.[0].match(/spawnSync\(.*/)?.[0] ?? '';
+
+  it('git() asks for unquoted paths and opens no window', () => {
+    expect(spawnIn('git')).toMatch(/^spawnSync\('git', \['-c', 'core\.quotepath=off', \.\.\.args\], \{.*\bwindowsHide: true\b/);
+  });
+
+  it('vitestOnce() opens no window', () => {
+    expect(spawnIn('vitestOnce')).toMatch(/^spawnSync\(process\.execPath, \[bin, 'run',.*\bwindowsHide: true\b/);
+  });
+});
+
 describe('pickSeconds (TEST-EFF-2)', () => {
   const slow = slowTimes(JSON.stringify({ files: [{ file: 'slow.test.ts', medianSec: 40 }] }));
   const sizes = { 'small.test.ts': 500, 'big.test.ts': 25_000 };

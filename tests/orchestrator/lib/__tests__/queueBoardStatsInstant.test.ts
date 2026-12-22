@@ -270,6 +270,91 @@ describe('statisticsPart: the last result at once, a fresh one in the background
     expect(st.statisticsPart(14, 'machine')).toMatchObject({ version: fresh.version, updating: false });
   });
 
+  // FIX-REVIEW-1812B-1 (finding 4): Settings builds the whole window for newer inputs while a build on older ones runs.
+  it('a build on older inputs never replaces the newer answer statistics() made while it ran', async () => {
+    for (const STAT_WORKER of [false, undefined]) {
+      const { file } = build();
+      const st = statisticsData({ ...ctxOf(file), STAT_WORKER });
+      const waiting = st.statisticsPart(14, 'flow'); // the job takes its key here
+      writeFileSync(file, JSON.stringify({ tasks: [] }));
+      const newer = st.statistics(14);
+      await waiting;
+      await st.statisticsSettled();
+      // The same entry, not one built again; and every part is current.
+      expect(st.statistics(14)).toBe(newer);
+      for (const p of STAT_PARTS) expect(st.statisticsPart(14, p), p).toMatchObject({ updating: false });
+      expect(st.statisticsPart(14, 'flow').data).toEqual(statPart(newer.data, 'flow'));
+      st.resetStatistics();
+    }
+  });
+
+  /** A builder whose build fails with EBUSY while `busy.on`; the inputs (the key) stay the same. */
+  function lockable(ttl: number) {
+    const { file } = build();
+    const busy = { on: false, builds: 0 };
+    const st = statisticsData({
+      ...ctxOf(file),
+      STAT_FAIL_TTL_MS: ttl,
+      // workerInput reads it once per build, on this thread.
+      revertedNow: () => {
+        busy.builds += 1;
+        if (busy.on) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+        return new Set();
+      },
+    });
+    return { st, file, busy };
+  }
+
+  it('a transient failure on the same inputs: refused at once inside its TTL, built again after it', async () => {
+    const { st, busy } = lockable(60);
+    busy.on = true;
+    await expect(st.statisticsPart(14, 'cost')).rejects.toThrow(/EBUSY/);
+    await st.statisticsSettled();
+    busy.on = false;
+    const builds = busy.builds;
+    await expect(st.statisticsPart(14, 'cost')).rejects.toThrow('EBUSY');
+    expect(busy.builds).toBe(builds);
+    await new Promise((r) => setTimeout(r, 80));
+    expect((await st.statisticsPart(14, 'cost')).data.windowDays).toBe(14);
+    await st.statisticsSettled();
+  });
+
+  it('with an older answer: the retry after the TTL keeps the stale mark until it succeeds', async () => {
+    const { st, file, busy } = lockable(60);
+    const good = await st.statisticsPart(14, 'flow');
+    await st.statisticsSettled();
+    busy.on = true;
+    writeFileSync(file, JSON.stringify({ tasks: [] }));
+    st.statisticsPart(14, 'flow');
+    await st.statisticsSettled();
+    expect(st.statisticsPart(14, 'flow')).toMatchObject({ updating: false, stale: { error: 'EBUSY' } });
+    busy.on = false;
+    await new Promise((r) => setTimeout(r, 80));
+    expect(st.statisticsPart(14, 'flow')).toMatchObject({ version: good.version, updating: true, stale: { error: 'EBUSY' } });
+    await st.statisticsSettled();
+    const after = st.statisticsPart(14, 'flow');
+    expect(after.updating).toBe(false);
+    expect(after.stale).toBeUndefined();
+    expect(after.version).not.toBe(good.version);
+  });
+
+  it('after a failed cold build with a follow-up held for the gap, a cold ask starts it at once', async () => {
+    const { st, file } = build(60_000);
+    writeFileSync(file, '{ not json');
+    const first = st.statisticsPart(14, 'cost');
+    // The inputs change while it runs: one more build follows, held back for the gap.
+    writeFileSync(file, '{ still not json');
+    const second = st.statisticsPart(14, 'cost');
+    await expect(first).rejects.toThrow();
+    await expect(second).rejects.toThrow();
+    writeFileSync(file, JSON.stringify({ tasks: [] }));
+    const slow = new Promise((r) => setTimeout(() => r('waited'), 4000).unref());
+    const got: any = await Promise.race([st.statisticsPart(14, 'cost'), slow]);
+    expect(got).not.toBe('waited');
+    expect(got.data.windowDays).toBe(14);
+    st.resetStatistics();
+  });
+
   it('no queue.json at all: the parts are built on an empty queue', async () => {
     const { st, file } = build();
     rmSync(file);
@@ -327,6 +412,26 @@ describe('contentStamp', () => {
     writeFileSync(b, '{"tasks":[1]}');
     expect(contentStamp(b)).not.toBe(contentStamp(a));
     expect(contentStamp(join(dir, 'missing.json'))).toBe(0);
+  });
+
+  it('the file is read again only when its times or size changed, and always while it was just written', () => {
+    let text = 'aaaa';
+    let st = { mtimeMs: Date.now() - 60_000, ctimeMs: Date.now() - 60_000, size: 4 };
+    let reads = 0;
+    const fsImpl = { statSync: () => st, readFileSync: () => (reads++, Buffer.from(text)) };
+    const stamp = () => contentStamp('memo-test/queue.json', { fsImpl });
+    const first = stamp();
+    expect(stamp()).toBe(first);
+    expect(reads).toBe(1);
+    // A touch: read once more, the same stamp (the key follows the content).
+    st = { ...st, mtimeMs: st.mtimeMs + 1000 };
+    expect(stamp()).toBe(first);
+    expect(reads).toBe(2);
+    // Written this moment: another write of the same size may carry the same time, so it is read every time.
+    st = { ...st, mtimeMs: Date.now(), ctimeMs: Date.now() };
+    expect(stamp()).toBe(first);
+    text = 'bbbb';
+    expect(stamp()).not.toBe(first);
   });
 });
 

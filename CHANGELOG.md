@@ -38,6 +38,18 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - With RAVENSEAT_HOST set to codex or antigravity, the board, the review gate and the cost measurement still find and read Claude agents' transcripts, and a Codex agent is never read as Claude.
 - A batch merge no longer lands a task that was parked, blocked, set back, given new commits or stopped by its review while its gate ran; the rest is gated once more without it. It also leaves out a task with an open fix round, and waits up to 30 s for a merge lock held for a moment.
 - An answer you send while the session works is no longer asked for again when the session compacts right after it.
+- The Statistics view recovers by itself after a short file lock, keeps newer figures when an older count ends late, and keeps the keyboard focus on the window button while the tabs load; an owner answer given with a Git Bash path is handed back when nothing was applied.
+- Opus 5.6 written with a dot gets its own price, the statistics print without a roles and models card, short times read "under 1 min", receive says when a judgement is older than the newest review, `settings models.<agent>` shows the row, and a Low review with a refused proposal can be recorded again.
+- A done command, base gate or regression check that has ended no longer waits up to 30 s past its time limit, and is no longer reported as timed out, when a background process it left behind keeps its output open.
+- The board's Hooks panel shows event and variable names again, a fix round with nothing left to fix no longer asks you about the fix-round cap, and text from a track's report is never copied into receive's summary.
+- Opening Settings no longer holds up the rest of the board while it counts what tidy would remove; the printed line for an Antigravity hand run names the tools a read-only subagent has
+- A clean worktree that still has a task's branch checked out no longer stops the task's next start: `prepare-track`, `set <id> waiting` and `release` free it and name it; one with changes, and the main checkout, is left alone with its path.
+- `ravenseat wiring --apply` goes on putting the other files back when one cannot be restored after a failure, and names that file.
+- The shell check no longer asks about an `=` inside a temp path or an npm scope such as `@org/pkg`.
+- A class U track's plan files are written to its scratchpad folder and copied to the main tree's `plans/` at receive, so they are no longer lost with the worktree.
+- A HIGH finding in a reviewer's report file now stops the merge also when the same reviewer has a clean report from an agent, and the stop for an unbound report names the right remedy for each kind.
+- Undo of an Antigravity install refuses when an installed file was edited in place, a review key with a longer name before it no longer closes another finding, a report that says "Nothing left." makes no rest task, and a wrong RAVENSEAT_HOST is named as the reason no task starts.
+- Small faults around merges, settings and undo: receive names each WIRE line that `wiring --apply` would refuse, a merge waits for a receive that has just started, the batch line says when gates are reused, doctor and the board show a set effort as set, and undoing an Antigravity install leaves no second copy in the plugins folder
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.
@@ -55,6 +67,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A Models card in the board's Settings with three choices (Standard, Save tokens, Highest quality), a model and effort per task type under Adjust, a preview before it is saved and one Undo.
 - When the machine slept, the queue says so in one line with the start, end and length, that time no longer counts as a stuck run or a silent track, and `ravenseat fill` warns once per session on a laptop that will fall asleep on battery.
 - The gate gives no verdict (exit 3, never green or red) when a test wrapper stops itself on an overloaded machine, so the run can be repeated without a search for a culprit; a second such stop in a row on the same code is red.
+- Board.key setting: the board keeps its key across restarts by default, so open tabs keep working; agents can neither read nor write the stored key; session gives a new key on every start, off turns the key off (doctor warns).
+- The CONTROL FILES CHANGED warning at receive shows which lines changed in `queue.config.json`, `.claude/settings.local.json` and `CLAUDE.local.md` since the track started; a file that holds a secret is never copied or shown.
 
 ### Changed
 - Board Settings shows each setting with its name, control and one short line, the rest of the help behind its "?" button, and the rows appear at once while the tidy count fills in after.
@@ -78,11 +92,22 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `pulse-check` and `show` start fewer git processes: the checks for tracks without an agent, silent and spinning tracks share one worktree list and one last commit per branch, and ask again as soon as git changes.
 - Other merges and queue commands wait less for a merge: the merge lock is released before new tracks are started and old branches are cleaned up, and the time log is read before the queue lock.
 - The queue's two largest logs grow more slowly: a closed review item is archived once instead of twice, and a session row repeats its usage figures only when they are new. Costs, usage and undo are unchanged.
+- `ravenseat gates` in wait mode starts one node process less, so each gate run uses a little less memory.
+- A batch merge is as fast as single merges: it reuses the tasks' green quick gates, or runs one quick gate for those that share files, and never the full suite for ordinary tasks. The full gate before a push stays.
+- `merge --batch` lets other merges go on while it cleans up, finds the cause of a red linter with the linter alone, and tests a base left unverified by reused gates in the next batch.
+- The Cloud tab says in one line what it is for, with the rest behind a "?", and the warning for a done command that checks nothing sees more masked forms (grouping, `sh -c`, `| sed`, `| grep -v`).
+- `ravenseat edit` names the test files that import an owned source file and are not owned, as `add` does.
+- `ravenseat wiring <task> --apply` runs the project's eslint on the files it changed before it commits; a line that breaks lint is taken back and named with its W id.
+- An open Settings asks for new statistics less often while they keep updating (at most once a minute), and not at all while the tab is hidden.
+- The board's start line says when a stored board key was deleted because the key setting is session or off, and stopping a gate run also ends a process its command left behind (macOS and Linux).
 
 ### Hardened
 - With another client recorded as the host, the cost and activity readers and the default mission text follow that host and read nothing in Claude's format, while the guard hooks keep reading their own Claude payload.
 - The secret read guard also sees a secret file printed through echo, printf, Write-Output or a heredoc, and each quoted pattern in a Grep glob; a lost track is not resumed while the merge lock cannot be read.
 - `ravenseat add` drops the fields only the queue sets (such as `blocks`, `started`, `triage`, `bonus`, `remarks` and `merge_waiting_on`) and names them, and an owner answer from before a task was added no longer shows as its mission override.
+- The precheck counts a guard test run only when its exit code cannot be hidden by the rest of the line.
+- The branch delete after a merge keeps a branch named in `productionBranch` or `excludeBranches`, as tidy does.
+- The board deletes its stored key when board.key is session or off, refuses a write without Origin when there is no key, and guards the key file through share paths and hard links too; a failed statistics build no longer shows local folder paths.
 
 ## 0.33.0 (2026-12-18)
 

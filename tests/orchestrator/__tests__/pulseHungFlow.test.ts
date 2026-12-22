@@ -18,6 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { cleanEnv } from './helpers/runNode';
 import { seedQueue } from './helpers/seedQueue';
+import { project as configProject, registerTempCleanup, SCRIPTS } from './helpers/queueAttemptProject';
 
 const RAVENSEAT = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'ravenseat.mjs');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
@@ -230,4 +231,36 @@ describe('E2E-DEFERRED-1: pulse-check says an unchanged CONFLICTS line once (PS.
     expect(conflicts(full), full).toHaveLength(1);
     expect(unchanged(full), full).toEqual([]);
   });
+});
+
+// CI-PROOF-CADENCE-1: the two call sites of lib/pushCheck.js. The rules: lib/__tests__/proofCadence.test.ts.
+describe('CI-PROOF-CADENCE-1: push-check and the pulse print the proof note', () => {
+  registerTempCleanup();
+
+  it('one PROOF NOTE above the threshold, also in push-check --json, and the exit codes are as without it', () => {
+    const setup = (proofNoteCommits: number) => {
+      const p = configProject([], { gates: { full: ['node --version'] }, push: { proofNoteCommits, controlsWarning: false } });
+      p.g(['update-ref', 'refs/remotes/origin/main', 'main']);
+      for (const n of [1, 2, 3]) p.g(['commit', '-q', '--allow-empty', '-m', `work ${n}`]);
+      const pushCheck = (...args: string[]) => {
+        const r = spawnSync(process.execPath, [path.join(SCRIPTS, 'push-check.mjs'), ...args], { encoding: 'utf8', env: p.env, cwd: p.folder });
+        return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
+      };
+      return { ...p, pushCheck };
+    };
+    const notes = (text: string) => text.split(/\r?\n/).filter((l) => l.startsWith('PROOF NOTE: '));
+
+    const on = setup(2);
+    const off = setup(0);
+    const check = on.pushCheck();
+    expect(notes(check.out), check.error).toEqual([expect.stringContaining('PROOF NOTE: 3 unpushed commits on main')]);
+    expect(JSON.parse(on.pushCheck('--json').out).batch.proof_note).toMatchObject({ count: 3, base: null, max: 2 });
+    const pulse = on.run(['pulse-check', '--include-owner']);
+    expect(notes(pulse.out), pulse.error).toEqual([expect.stringContaining('PROOF NOTE: 3 unpushed commits on main')]);
+
+    const checkOff = off.pushCheck();
+    const pulseOff = off.run(['pulse-check', '--include-owner']);
+    expect([...notes(checkOff.out), ...notes(pulseOff.out)]).toEqual([]);
+    expect([check.code, pulse.code]).toEqual([checkOff.code, pulseOff.code]);
+  }, 120_000);
 });

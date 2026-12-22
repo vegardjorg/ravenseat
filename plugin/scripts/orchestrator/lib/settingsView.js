@@ -638,6 +638,9 @@ function sourceOf(row, { own, queue, mode }) {
     row.store === 'queue' || row.key.startsWith('proposals.autoAccept.') ? getPath(queue ?? {}, segs) : undefined;
   if (inQueue !== undefined) return 'set in queue.json';
   if (getPath(own ?? {}, segs) !== undefined) return 'set in queue.config.json';
+  // An effort may also be written beside the model: models.byClass.K = { model, effort } (resolveClassEffort reads both).
+  if (segs[0] === 'models' && segs[1] === 'effortByClass' && getPath(own ?? {}, ['models', 'byClass', segs[2], 'effort']) != null)
+    return 'set in queue.config.json';
   return row.defaultByMode ? `the ${mode} default` : 'the default';
 }
 
@@ -1021,7 +1024,9 @@ function classRoutingLine({ own = {}, cli = 'ravenseat' } = {}) {
   return {
     status: ignored ? 'WARN' : 'INFO',
     message: `the model routing per task class is not used as written: ${parts.join('; ')}`,
-    fix: `${cli} settings set models.byClass.<class> <model>, or none to remove it (fine as it is when the class runs in another client)`,
+    fix:
+      `${cli} settings set models.byClass.<class> <model>, or models.effortByClass.<class> <level> for an effort; none removes the value of a known class, ` +
+      'and an unknown class is deleted by hand in queue.config.json (fine as it is when the class runs in another client)',
   };
 }
 

@@ -220,6 +220,7 @@ describe('scanPush (temporary repos)', () => {
     temporary.push(dir);
     expect(question(scanPush({ cwd: dir, remote: 'origin', branch: 'main' }))).toMatch(/did not finish/);
   });
+  // skip-ok: gitleaks is an optional tool, not on every machine
   it.skipIf(!hasGitleaks)('uses gitleaks when it is on PATH (and still never shows the value)', () => {
     const r = repo({ 'deploy/id_key': `${PEM}\n${'MIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0tRgeLezV6ffAt0gun'.repeat(4)}\n-----END RSA PRIVATE KEY-----\n` });
     const prev = process.env.QUEUE_SECRET_SCANNER;
@@ -408,6 +409,7 @@ describe('test fakes (IN-11): the fixed prefix under test paths is let through a
     expect(isTestFake(f, `{"fake-api-key":"${fake}"}`, fake, 'fake-')).toBe(true);
     expect(isTestFake(f, `secret_token="fake-${real}"`, `fake-${real}`, 'fake-')).toBe(true);
   });
+  // skip-ok: gitleaks is an optional tool, not on every machine
   it.skipIf(!hasGitleaks)('with gitleaks on PATH: the fake in a test passes, the same value in src/ stops, nothing shows the value', () => {
     const r = repo({ 'lib/__tests__/a.test.ts': line(FAKE), 'src/a.ts': line(FAKE) });
     const prev = process.env.QUEUE_SECRET_SCANNER;

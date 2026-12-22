@@ -424,10 +424,31 @@ describe('UXD-5 Cloud: a heading, Refresh, clickable ids and one help line', () 
     expect(part(CLOUD, 'cloudTaskId')).toMatch(/checksTaskLink\(id\)/);
   });
 
-  it('the help is one sentence', () => {
-    const { cloudHelp } = load(CLOUD, ['cloudHelp'], { t: { data: { baseBranch: 'main' } } });
-    const line = cloudHelp();
-    expect(line.match(/\.(\s|$)/g)).toHaveLength(1);
-    expect(line).toContain('main');
+  // BOARD-CLOUD-INTRO-1: one line above the list says what the tab is for; what a cloud run does is behind its "?".
+  it('one intro line of at most 20 words and its "?" are drawn, also with no task for the cloud', () => {
+    const drawn: unknown[] = [];
+    const { drawCloudQueue } = load(CLOUD, ['CLOUD_INTRO', 'drawCloudQueue'], {
+      el,
+      t: { cloudQueue: { data: { bundles: [], sessions: 0, max: 3, pushed: true }, error: null }, perId: new Map(), data: { baseBranch: 'main' } },
+      main: { append: (...n: unknown[]) => drawn.push(...n) },
+      fetchingCloud: false,
+      toggletip: (id: string) => el('button', { id }),
+    });
+    drawCloudQueue();
+    const help = nodes(drawn).filter((n) => String(n.props.class ?? '').includes('cloud-help'));
+    expect(help).toHaveLength(1);
+    const line = texts(help[0]).join(' ').trim();
+    expect(line).toMatch(/local queue.*in the cloud.*in parallel/);
+    expect(line.split(/\s+/).length).toBeLessThanOrEqual(20);
+    expect(nodes(help[0]).filter((n) => n.tag === 'button').map((n) => n.props.id)).toEqual(['cloud.page']);
+    expect(texts(drawn)).toContain('No cloud-suitable tasks now.');
+  });
+
+  it('the "?" says where it runs, how it comes back and what it costs, in at most 3 sentences', () => {
+    const { HELP_TEXTS } = load(source('helptexts.js'), ['HELP_TEXTS']);
+    const { tip, more } = HELP_TEXTS['cloud.page'];
+    const all = `${tip} ${more.text}`;
+    expect(all.match(/\.(\s|$)/g)!.length).toBeLessThanOrEqual(3);
+    for (const fact of ['cloud session', 'pushed to the base branch', 'ravenseat cloud collect', "plan's usage limits", 'not measured']) expect(all).toContain(fact);
   });
 });

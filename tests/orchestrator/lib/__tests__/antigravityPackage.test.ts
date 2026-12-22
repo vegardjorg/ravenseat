@@ -15,6 +15,9 @@ import path from 'node:path';
 const PB = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/packageBuild.js');
 const { buildHookPlan, buildPluginPlan, SKILLS, AGENTS } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/setupPlan.js');
 const { TOOLS } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/facts.js');
+const AG_HOOKS = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/hooks.js');
+const { createPolicy } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/policy.js');
+const yaml = require('js-yaml') as { load: (text: string) => unknown };
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 const REAL_PLUGIN = path.resolve(__dirname, '..', '..', '..', '..', 'plugin');
@@ -85,8 +88,8 @@ const cliIn = (root: string, args: string[], extra: Record<string, unknown> = {}
   return { code, lines };
 };
 /**
- * The tools of a ported file's front matter, read the way YAML reads a block sequence: `tools:` with no inline value,
- * then `  - name` lines; `tools: []` is the empty list. A `tools: a, b` line (a YAML string) throws (AGW-FIX-1).
+ * The tools of a ported file's front matter, read by a real YAML parser (js-yaml, which eslint brings along), not by a
+ * copy of the writer's format: the `tools` key with the lines under it. Anything but a list of strings throws (AGW-FIX-1).
  */
 function toolsOf(text: string): string[] {
   const fm = /^---\n([\s\S]*?)\n---\n/.exec(text);
@@ -94,22 +97,53 @@ function toolsOf(text: string): string[] {
   const lines = fm[1].split('\n');
   const at = lines.findIndex((l) => /^tools:/.test(l));
   if (at < 0) throw new Error('no tools key');
-  const inline = lines[at].slice('tools:'.length).trim();
-  if (inline === '[]') return [];
-  if (inline) throw new Error(`tools is a string, not a list: ${inline}`);
-  const items: string[] = [];
-  for (const l of lines.slice(at + 1)) {
-    const m = /^ {2}- (\S+)$/.exec(l);
-    if (!m) break;
-    items.push(m[1]);
-  }
-  if (!items.length) throw new Error('tools list is empty without []');
-  return items;
+  const next = lines.findIndex((l, i) => i > at && /^[^\s-]/.test(l));
+  const { tools } = yaml.load(lines.slice(at, next < 0 ? undefined : next).join('\n')) as { tools: unknown };
+  if (!Array.isArray(tools) || !tools.every((x) => typeof x === 'string')) throw new Error(`tools is not a list of strings: ${JSON.stringify(tools)}`);
+  return tools;
 }
 const all_ = (r: { notes: { note: string }[] }) => r.notes.map((n) => n.note).join('\n');
 
 const buildDirIn = (root: string) => path.join(root, 'project', '.ravenseat', 'data', 'antigravity', 'build', 'ravenseat');
 const workspaceTarget = (root: string) => path.join(root, 'project', '.agents', 'plugins', 'ravenseat');
+
+describe('antigravity tool names from facts.js, through the policy (review rest of AGW-FIX-1)', () => {
+  const cwd = path.resolve('/repo/fake-worktree');
+  /** One PreToolUse call through hooks.evaluate, with the callbacks that were asked. */
+  const call = async (role: string, name: string, args: object) => {
+    const asked: string[] = [];
+    const ask = (label: string, kind: string) => () => {
+      asked.push(label);
+      return { kind, reason: label };
+    };
+    const runContext = { client: 'antigravity', session: 'conv-1', role, attempt: 'a1' };
+    const mod = createPolicy({
+      lookupRun: () => runContext,
+      assessWrite: ask('write', 'pass'),
+      assessShell: ask('shell', 'pass'),
+      assessOtherTool: ask('other', 'deny'),
+    });
+    const raw = { hookEventName: 'PreToolUse', conversationId: 'conv-1', cwd, workspacePaths: [cwd], toolCall: { id: 'tc-1', name, args } };
+    return { answer: await AG_HOOKS.evaluate(raw, { policy: mod.decide, runContext }), asked };
+  };
+
+  it('a write name older agy versions used is no write tool any more: assessOtherTool decides, never assessWrite', async () => {
+    const Path = path.join(cwd, 'src', 'a.js');
+    for (const name of ['write_to_file', 'replace_file_content', 'multi_replace_file_content']) {
+      const r = await call('track', name, { Path, Content: 'x' });
+      expect([name, r.asked, r.answer.decision]).toEqual([name, ['other'], 'deny']);
+    }
+    expect((await call('track', 'write_file', { Path, Content: 'x' })).asked).toEqual(['write']);
+  });
+
+  it('swarm is behind the delegation guard: denied for a track before any callback, passed on for the orchestrator', async () => {
+    const track = await call('track', 'swarm', {});
+    expect(track.answer.decision).toBe('deny');
+    expect(track.answer.reason).toMatch(/^Delegation guard: role "track" may not invoke swarm/);
+    expect(track.asked).toEqual([]);
+    expect((await call('orchestrator', 'swarm', {})).asked).toEqual(['other']);
+  });
+});
 
 describe('antigravity package: the build (acceptance 1, 4b)', () => {
   it('every tool name it maps to is an Antigravity tool from facts.js', () => {
@@ -149,6 +183,8 @@ describe('antigravity package: the build (acceptance 1, 4b)', () => {
     // AGW-FIX-1: every built agent's tools is a YAML list of strings (agy plugin validate --strict rejects a string).
     for (const a of agents) {
       const text = fs.readFileSync(path.join(out, 'agents', a), 'utf8');
+      // The whole front matter is YAML too, not only the tools list.
+      expect(yaml.load(/^---\n([\s\S]*?)\n---\n/.exec(text)?.[1] ?? ''), a).toMatchObject({ name: a.slice(0, -3) });
       if (/^tools:/m.test(text)) expect(toolsOf(text), a).toEqual(expect.arrayContaining([expect.stringMatching(/^[a-z_]+$/)]));
     }
     expect(track).toMatch(/^model: pro$/m);
@@ -164,6 +200,9 @@ describe('antigravity package: the build (acceptance 1, 4b)', () => {
   it('a skill the plan names but the plugin lacks, and a skill folder without SKILL.md, each get a note (never dropped silently)', () => {
     const rs = fixturePlugin(tmp);
     fs.mkdirSync(path.join(rs, 'skills', 'empty'), { recursive: true });
+    write(path.join(rs, 'skills', 'loose.md'), 'x');
+    write(path.join(rs, 'agents', 'notes.txt'), 'x');
+    fs.symlinkSync(path.join(rs, 'agents'), path.join(rs, 'skills', 'linked'), 'junction');
     const out = path.join(tmp, 'build');
     const built = PB.buildPackage({ plan: planIn(tmp), pluginRoot: rs, outDir: out });
     const notes = fs.readFileSync(path.join(out, PB.NOTES_FILE), 'utf8');
@@ -176,6 +215,7 @@ describe('antigravity package: the build (acceptance 1, 4b)', () => {
       expect(ported || notes.includes(`- agent ${a}: in the plan but not in the plugin`)).toBe(true);
     }
     expect(notes).toContain('- skill empty: no SKILL.md');
+    for (const n of ['skill loose.md: not a skill folder', 'skill linked: not a skill folder', 'agent notes.txt: not an agent .md file']) expect(notes).toContain(`- ${n}`);
     expect(notes).toContain('- agent track: Claude-only tool SubagentHandback');
     expect(built.notes.length).toBeGreaterThan(0);
   });
@@ -378,6 +418,13 @@ describe('antigravity package: install, backup and undo (acceptance 3)', () => {
     expect(cliIn(tmp, ['--client', 'antigravity', '--undo', ID, '--apply']).code).toBe(1);
     expect(fs.existsSync(path.join(target, 'added.txt'))).toBe(true);
     fs.rmSync(path.join(target, 'added.txt'));
+    // The same names, one file edited in place: refused too, and the edit stays.
+    const hooks = path.join(target, 'hooks.json');
+    const asInstalled = fs.readFileSync(hooks);
+    fs.writeFileSync(hooks, '{"mine":true}');
+    expect(cliIn(tmp, ['--client', 'antigravity', '--undo', ID, '--apply']).code).toBe(1);
+    expect(fs.readFileSync(hooks, 'utf8')).toBe('{"mine":true}');
+    fs.writeFileSync(hooks, asInstalled);
     expect(cliIn(tmp, ['--client', 'antigravity', '--undo', ID, '--apply']).code).toBe(0);
     expect(fs.existsSync(target)).toBe(false);
   });
@@ -394,13 +441,13 @@ describe('antigravity package: unsafe install folders fail closed', () => {
 
   it('refuses a folder outside the two bases, another name, a relative path or a .. part', () => {
     const o = setup();
-    for (const target of [
-      path.join(tmp, 'elsewhere', 'ravenseat'),
-      path.join(tmp, 'project', '.agents', 'plugins', 'other'),
-      'project/.agents/plugins/ravenseat',
-      `${path.join(tmp, 'project', '.agents', 'plugins', 'x')}${path.sep}..${path.sep}ravenseat`,
-    ]) {
-      expect(() => PB.installPackage({ ...o, target })).toThrow();
+    for (const [target, why] of [
+      [path.join(tmp, 'elsewhere', 'ravenseat'), /must be \.agents\/plugins/],
+      [path.join(tmp, 'project', '.agents', 'plugins', 'other'), /must be \.agents\/plugins/],
+      ['project/.agents/plugins/ravenseat', /must be an absolute path/],
+      [`${path.join(tmp, 'project', '.agents', 'plugins', 'x')}${path.sep}..${path.sep}ravenseat`, /must be a plain path/],
+    ] as [string, RegExp][]) {
+      expect(() => PB.installPackage({ ...o, target }), target).toThrow(why);
     }
     expect(fs.existsSync(path.join(tmp, 'elsewhere'))).toBe(false);
     expect(fs.existsSync(o.backupRoot)).toBe(false);

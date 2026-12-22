@@ -75,28 +75,50 @@ const SETTINGS_LATER = {
   tidy: (d, e) => tidyLanded(d, e.error ? { error: e.error, command: d.tidy.command } : (e.data?.tidy ?? null)),
   stats: (d, e) => statsLanded(d, statsOf(d, e)),
 };
-/** How long the page waits before it asks again for statistics that are being updated (ms). */
-const STATS_AGAIN_MS = 4000;
+/**
+ * How long the page waits before ask number `n` (from 1) for statistics that are still being updated (ms): 4 s for the
+ * first three, then twice as long each time, at most a minute (SETTINGS-POLL-CAP-1: each ask can start a build).
+ */
+const statsAgainMs = (n) => Math.min(4000 * 2 ** Math.max(0, n - 3), 60_000);
+/** Makes the ask the open Settings held back while the tab was hidden; null when none was. */
+let settingsHeld = null;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  const held = settingsHeld;
+  settingsHeld = null;
+  held?.();
+});
 /**
  * Asks the pending parts of the Settings answer `d` (GET /api/settings?part=tidy|stats, both at once). A Settings
  * closed or reloaded meanwhile is left alone (the key is the answer), so a reload's newer answer always wins.
  * SETTINGS-STATS-WAIT-1: statistics marked updating are asked for again until the new figures are ready.
+ * SETTINGS-POLL-CAP-1: with growing waits, and never from a hidden tab: an ask due then is made when the tab is shown.
  */
 function settingsLater(d) {
+  let again = 0;
+  settingsHeld = null; // an older answer's
+  const ask = () => {
+    if (t.setting === d) return parts.fetch();
+  };
   const parts = lazyParts({
     api: (u) => api(u),
     url: (part) => `/api/settings?part=${part}`,
-    // Nothing once Settings is closed or reloaded: a repeat ask held back by a running one never draws into the new answer.
-    order: () => [t.setting === d ? ['tidy', 'stats'].filter((n) => d[n]?.pending || d[n]?.updating) : []],
+    // Nothing once Settings is closed or reloaded: a repeat ask held back by a running one never draws into the new
+    // answer. The hidden check is here for the same reason: it holds for that repeat too.
+    order: () => {
+      if (t.setting !== d) return [[]];
+      if (document.hidden) {
+        settingsHeld = ask;
+        return [[]];
+      }
+      return [['tidy', 'stats'].filter((n) => d[n]?.pending || d[n]?.updating)];
+    },
     key: () => t.setting,
     read: (a) => a,
     follow: false,
     draw: (part, e) => {
       SETTINGS_LATER[part](d, e);
-      if (part === 'stats' && d.stats.updating)
-        setTimeout(() => {
-          if (t.setting === d) parts.fetch();
-        }, STATS_AGAIN_MS);
+      if (part === 'stats' && d.stats.updating) setTimeout(ask, statsAgainMs((again += 1)));
     },
   });
   return parts.fetch();
@@ -2011,7 +2033,8 @@ function registryField(r, d, labels) {
 // Fix round 1 (design review M2, L6): a first sentence that is only a note ("Off by default.", "Needs gates.redOnBase,
 // ...", "Empty = the quick gates.") does not say what the row does, so the short line is the first sentence that does;
 // the note goes behind the "?" (the default is there, and "Has effect only when" shows a need). With keepOff (a row
-// that can weaken a guard) the "Off: ..." sentences, what turning it off costs, stay in sight as `off`.
+// that can weaken a guard) the "Off: ..." sentences, what turning it off costs, come back apart as `off`: a line of their
+// own in the fold (BOARD-SETTINGS-UX-1; the owner asked for less text in sight, and the weakening dialog says it again).
 const HELP_NOTE = /^(?:(?:On|Off) by default\.|Needs [^ ]+[ ,.]|Empty = )/;
 // Fix round 2 (L1): only "Off: ..." and "Off (default): ..." say what off costs; "Off by default, like ...", "Off in
 // lite" and "Off also hides those." are not that, and stay behind the "?".
@@ -2040,7 +2063,7 @@ const helpOpen = new Set();
  * SU-2 (UX user stories, recommendation 5): a "?" button with aria-expanded and aria-controls, opening an inline region
  * under the row (no hover tooltip, so keyboard, touch and screen readers reach it). Returns { button, region }; the
  * region holds the rest of the explanation, the values and where it is saved. Friction: none; one click more to read
- * the long text, while the short line, the warnings and the control stay in sight. No setting: the help is the same for
+ * the long text, while the short line, the marks (Weakened, No effect now) and the control stay in sight. No setting: the help is the same for
  * everyone and costs no tokens.
  */
 // BOARD-SETTINGS-UX-1: nothing to fold gives { button: null, region: null }, so a row with no more help has no "?" and

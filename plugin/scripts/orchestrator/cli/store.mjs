@@ -64,11 +64,11 @@ export function storeDoctorRows(info) {
 
 /**
  * Doctor's rows for store commits that stopped part way (lib/store/index.js transaction, step 7): one WARN row per
- * journal left in <dataFolder>/.journal, naming it, its families and what a recovery would do. Reads only.
+ * journal left in <dataFolder>/.journal, naming it, its families and what a recovery would do. Reads only. `journals`
+ * is for tests.
  */
-export function storeJournalRows(warn) {
-  return store()
-    .journals({ held: true })
+export function storeJournalRows(warn, journals = () => store().journals({ held: true })) {
+  return journals()
     .map((j) => {
       // QUEUE-LOCK-1: a target another process holds open (Windows) names that process, and the owner's two ways on.
       if (j.held?.length && (j.plan === 'forward' || j.plan === 'back'))

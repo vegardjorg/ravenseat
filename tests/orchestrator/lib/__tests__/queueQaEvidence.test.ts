@@ -103,9 +103,8 @@ describe('the defaults in config().qa', () => {
       evidenceLabels: ['visual'],
       auto: 'offer',
     });
-    // The same defaults as queueConfig.STANDARD (the file the projects edit); qa.auto defaults to offer there too once
-    // its config row lands (QA-OFFER-1 owner question), and until then from QA_STANDARD.
-    expect({ auto: 'offer', ...require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js').STANDARD.qa }).toEqual(QA);
+    // The same defaults as queueConfig.STANDARD (the file the projects edit), so a default missing there is red.
+    expect({ ...require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js').STANDARD.qa }).toEqual(QA);
   });
 
   it('qa.auto: offer, auto or off; anything else falls back to offer', () => {
@@ -334,7 +333,10 @@ describe('qa.auto wiring at the call sites', () => {
 
   it('a solo merge offers or runs after the lock is back (afterMerge), through qaAfterMerge', () => {
     const s = src('cli/merge/afterMerge.mjs');
-    after(s, 'lockCtl.release?.();\n  const push = triggerAutoPush', 'qaAfterMergeStep();');
+    // The cleanup stands between the two since the lock goes back before it: the order counts, not the next line.
+    const end = s.slice(s.indexOf('// The record is written: the lock goes back'));
+    after(end, '\n  lockCtl.release?.();', '\n  const push = triggerAutoPush');
+    after(end, '\n  const push = triggerAutoPush', '\n  qaAfterMergeStep();');
     expect(s).toMatch(/export function qaAfterMergeStep\(\) \{[\s\S]*?\.qaAfterMerge\(read\(\), \{ cli: CLI \}\)[\s\S]*?'qa', 'auto', '--run'/);
   });
 

@@ -62,14 +62,20 @@ function callsWithoutTool(src) {
   return hits;
 }
 
-/** Every .js and .mjs file under plugin/scripts as { rel, src }. */
+let read = null;
+/**
+ * The .js and .mjs files under plugin/scripts that name commandList or overrideFinding, as { rel, src }: no other file
+ * can break either source rule. Read once for both tests (a cold disk made one pass slow), and only these are parsed.
+ */
 function sources() {
-  return fs
+  read ??= fs
     .readdirSync(SCRIPTS, { recursive: true, withFileTypes: true })
     .filter((e) => e.isFile() && /\.m?js$/.test(e.name))
     .map((e) => path.join(e.parentPath, e.name))
     .filter((f) => !f.split(path.sep).includes('node_modules'))
-    .map((f) => ({ rel: path.relative(REPO, f).split(path.sep).join('/'), src: fs.readFileSync(f, 'utf8') }));
+    .map((f) => ({ rel: path.relative(REPO, f).split(path.sep).join('/'), src: fs.readFileSync(f, 'utf8') }))
+    .filter(({ src }) => /\bcommandList\(|\boverrideFinding\(/.test(src));
+  return read;
 }
 
 const ruleOf = (line, tool) => overrideFinding(line, { ask: true, boardPort: 2000, tool })?.rule ?? null;

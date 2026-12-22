@@ -105,11 +105,15 @@ function readHookFile(file) {
   return { existed: true, bytes, config };
 }
 
-/** The commands already registered for one event (any group, any entry). */
-function commandsOf(list) {
+/**
+ * The commands already registered for one event that cover a plan group with this matcher: only groups that match every
+ * tool (no matcher, "" or "*") or have the same matcher. One the user narrowed would leave tools without the guard.
+ */
+function commandsOf(list, matcher) {
   const out = new Set();
   for (const group of list ?? []) {
     if (!isPlain(group) || !Array.isArray(group.hooks)) continue;
+    if (group.matcher != null && !['', '*', matcher].includes(group.matcher)) continue;
     for (const h of group.hooks) if (isPlain(h) && typeof h.command === 'string') out.add(h.command);
   }
   return out;
@@ -127,9 +131,9 @@ function mergeHooks(config, planHooks) {
   const added = [];
   for (const [event, groups] of Object.entries(planHooks)) {
     if (own[event] !== undefined && !Array.isArray(own[event])) throw new Error(`hooks.${event} is not a list`);
-    const have = commandsOf(own[event]);
     const fresh = [];
     for (const group of groups) {
+      const have = commandsOf(own[event], group.matcher);
       const commands = group.hooks.map((h) => h.command);
       if (commands.every((c) => have.has(c))) continue;
       fresh.push(group);
@@ -159,11 +163,11 @@ function keepsUserEntries(config, merged) {
  * rename retries while Windows holds the file open for a moment). */
 function writeAtomic(file, bytes, id) {
   const tmp = path.join(path.dirname(file), `.${path.basename(file)}.ravenseat-${id}.tmp`);
-  fs.writeFileSync(tmp, bytes, { flag: 'wx' });
   try {
+    fs.writeFileSync(tmp, bytes, { flag: 'wx' });
     renameWithRetry(tmp, file);
   } catch (e) {
-    fs.rmSync(tmp, { force: true });
+    if (e.code !== 'EEXIST') fs.rmSync(tmp, { force: true }); // EEXIST: the temp file is another run's
     throw e;
   }
 }
@@ -226,6 +230,10 @@ function undoApply({ home, backupRoot, id, apply = false }) {
   const backup = path.join(backupRoot, id);
   const bst = lstatOrNull(backup);
   if (bst && (bst.isSymbolicLink() || !bst.isDirectory())) throw new Error(`The backup ${id} is a link or not a folder: nothing was changed`);
+  for (const name of [RECORD_FILE, PREVIOUS]) {
+    const fst = lstatOrNull(path.join(backup, name));
+    if (fst && (fst.isSymbolicLink() || !fst.isFile())) throw new Error(`The backup ${id} has a link or no plain file as ${name}: nothing was changed`);
+  }
   let record;
   try {
     record = parseJson(fs.readFileSync(path.join(backup, RECORD_FILE), 'utf8'));

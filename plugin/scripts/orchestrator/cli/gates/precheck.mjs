@@ -114,6 +114,15 @@ export function nodeSafetyCheck(ch, { cwd }) {
 export const GUARD_TEST_SCRIPT = 'test:guards';
 
 /**
+ * Does the command line run the guard tests so that its exit 0 proves them green? Only commands joined with && count
+ * (exit 0 then means each of them ran and passed); any ||, ;, |, & or line break can hide a red run. Pure.
+ */
+function runsGuardTests(command) {
+  const parts = command.split('&&').map((s) => s.trim());
+  return !parts.some((s) => /[;|&\r\n#]/.test(s)) && parts.some((s) => /^npm\s+run\s+test:guards$/.test(s));
+}
+
+/**
  * PRECHECK-GUARDS-2 (INSP-61): the guard test check a precheck adds when the branch changed a guard file, else null.
  * A guard file is one the gate class raises on (lib/gateClass.js raiseList: gates.raisePaths, else the core floor; the
  * same list that puts a track on the D+ gate, so no second list). The guard tests are the project's own
@@ -127,8 +136,7 @@ export function guardTestCheck({ files, gates, protectedPaths, scripts, checks =
   const command = `npm run ${GUARD_TEST_SCRIPT}`;
   // autonomi-RV12 (sec L2): only the exact `npm run test:guards` as a command of its own counts as the guard run, not a
   // command that merely holds the text (echo test:guards, npm run test:guards:lite).
-  const runsIt = /(?:^|[;&|(]\s*)npm\s+run\s+test:guards(?=$|\s*[;&|)])/;
-  if (checks.some((c) => typeof c?.command === 'string' && runsIt.test(c.command.trim()))) return null;
+  if (checks.some((c) => typeof c?.command === 'string' && runsGuardTests(c.command))) return null;
   const GC = require('../../lib/gateClass.js');
   const hit = GC.protectedHit(files ?? [], GC.raiseList(gates, protectedPaths).raise);
   if (!hit) return null;
@@ -137,7 +145,7 @@ export function guardTestCheck({ files, gates, protectedPaths, scripts, checks =
 
 /** `git show <spec>` in `dir`: stdout, or null when it fails. */
 function gitShow(spec, dir) {
-  const r = spawnSync('git', ['show', spec], { cwd: dir, encoding: 'utf8', windowsHide: true });
+  const r = spawnSync('git', ['show', spec], { cwd: dir, encoding: 'utf8', windowsHide: true, timeout: 30_000 });
   return r.status === 0 ? r.stdout : null;
 }
 

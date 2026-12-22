@@ -78,6 +78,27 @@ function fakeSend(target: (url: string, init: Init) => string | null, failOn = 0
 const push = (root: string, sha: string) => ({ schema: 'ravenseat.hook.v1', event: 'after.push', projectRoot: root, push: { sha, branch: 'main' } });
 const readTasks = (file: string) => JSON.parse(fs.readFileSync(file, 'utf8')).tasks;
 
+// FIX-REVIEW-1812C-1. jira-sync.mjs has the same two points; another task owns that file.
+describe('linear-sync.mjs writeLinks', () => {
+  const quiet = { mkdirSync: () => undefined, writeFileSync: () => undefined, rename: async () => undefined, rmSync: () => undefined };
+
+  it('gives each write its own temp file, also many in the same millisecond', async () => {
+    const { writeLinks } = await import(`${EX}/linear-sync.mjs`);
+    const names: string[] = [];
+    const io = { ...quiet, writeFileSync: (f: string) => void names.push(f) };
+    await Promise.all(Array.from({ length: 200 }, () => writeLinks('links.json', { tasks: {} }, io)));
+    expect(new Set(names).size).toBe(200);
+  });
+
+  it('a cleanup that fails too does not hide why the write failed', async () => {
+    const { writeLinks } = await import(`${EX}/linear-sync.mjs`);
+    const fail = (m: string) => () => {
+      throw new Error(m);
+    };
+    await expect(writeLinks('links.json', { tasks: {} }, { ...quiet, writeFileSync: fail('disk full'), rmSync: fail('cleanup busy') })).rejects.toThrow('disk full');
+  });
+});
+
 describe.each(SAMPLES)('$file after.push', ({ file, env, link, target, issueOf }) => {
   it('keeps the first comment when the second fails, and the next push retries only the second', async () => {
     const mod = await import(`${EX}/${file}`);

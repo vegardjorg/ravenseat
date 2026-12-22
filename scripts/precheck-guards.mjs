@@ -24,7 +24,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { checkE2eFiles } from './lib/e2eFiles.mjs';
+import { checkE2eFiles, testPaths } from './lib/e2eFiles.mjs';
 import {
   DRIFT_DIRS,
   DRIFT_FILES,
@@ -615,10 +615,46 @@ export function redLines(problems) {
   ];
 }
 
+const READERS = 4;
+
+/**
+ * PRECHECK-COLD-READ-1: reads the files the whole-repo checks need (the test files, the docs and skills, the
+ * orchestrator's scripts and usage texts) four at a time and drops the text. The first read of a file in a new worktree is
+ * slow on Windows, and one by one the first run took 60 to 110 s; after this the checks read them as fast as in a second
+ * run. Node has four file threads, so more readers are no faster (as in vitest.config.mjs, GUARDS-STALL-1). Never a
+ * problem line: a file or folder it cannot read is met again, and named, by the check that needs it.
+ * @param {string} [repo]
+ * @param {{ read?: (file: string) => Promise<unknown> }} [io] for a test
+ */
+export async function readAhead(repo = REPO, { read = fs.promises.readFile } = {}) {
+  const files = [...testPaths(repo), ...DRIFT_FILES];
+  const walk = (rel) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(path.join(repo, rel), { withFileTypes: true });
+    } catch {
+      return; // error-ignored: checkDocDrift and the store register scan name a folder they cannot read
+    }
+    for (const e of entries) {
+      if (e.isDirectory()) {
+        if (e.name !== 'node_modules' && e.name !== '__tests__') walk(`${rel}/${e.name}`);
+      } else if (/\.(md|txt|[cm]?js)$/.test(e.name)) files.push(`${rel}/${e.name}`);
+    }
+  };
+  for (const dir of [...DRIFT_DIRS, ORCH_DIR]) walk(dir);
+  await Promise.all(
+    Array.from({ length: READERS }, async () => {
+      // error-ignored: the check that needs the file reads it again and names it
+      for (let f = files.pop(); f; f = files.pop()) await read(path.join(repo, f)).catch(() => null);
+    }),
+  );
+}
+
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const args = process.argv.slice(2);
   const files = args.filter((a) => a !== STORE_REGISTER_FLAG);
+  await readAhead();
   const problems = [
     ...checkFiles(files, REPO, { e2e: true }),
     ...checkDocDrift(),

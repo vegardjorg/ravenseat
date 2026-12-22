@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { checkFiles } from '../precheck-guards.mjs';
+import { checkFiles, readAhead } from '../precheck-guards.mjs';
 import { BASELINE_REL, E2E_INCLUDE, checkE2eFiles, e2eRatchet, isE2eFile, listE2eFiles } from '../lib/e2eFiles.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -115,6 +115,61 @@ describe('an unreadable test file (cicd-RV4)', () => {
     };
     expect(() => listE2eFiles(repo, { read })).toThrow('cannot read tests/orchestrator/lib/__tests__/b.test.ts: EACCES');
     expect(checkE2eFiles(repo, [], { read })).toEqual(['e2eFiles: cannot read tests/orchestrator/lib/__tests__/b.test.ts: EACCES']);
+  });
+});
+
+describe('the read ahead of the guards (PRECHECK-COLD-READ-1)', () => {
+  const GUARD_FILES = [
+    'plugin/CLAUDE.queue.md',
+    'plugin/docs/a.md',
+    'plugin/scripts/orchestrator/cli/x.mjs',
+    'plugin/scripts/orchestrator/lib/y.js',
+    'plugin/scripts/orchestrator/usage/x.txt',
+    'plugin/skills/queue/SKILL.md',
+    'scripts/__tests__/pure.test.mjs',
+    'tests/orchestrator/__tests__/a.test.ts',
+    'tests/orchestrator/lib/__tests__/b.test.ts',
+    'tests/orchestrator/lib/__tests__/pure.test.ts',
+  ];
+  const relOf = (f) => path.relative(repo, f).split(path.sep).join('/');
+  beforeEach(() => {
+    for (const f of GUARD_FILES.filter((x) => x.startsWith('plugin/'))) put(f, 'x');
+    put('plugin/scripts/orchestrator/node_modules/dep/index.js', 'x');
+  });
+
+  it('reads every test file and every plugin file the guards scan once, several at a time and never more than four', async () => {
+    const seen = [];
+    let open = 0;
+    let most = 0;
+    await readAhead(repo, {
+      read: async (f) => {
+        seen.push(relOf(f));
+        most = Math.max(most, ++open);
+        await new Promise((r) => setImmediate(r));
+        open--;
+      },
+    });
+    expect(seen.sort()).toEqual(GUARD_FILES);
+    expect(most).toBe(4);
+  });
+
+  it('a file or folder it cannot read is left to the check that needs it: no throw, the others are read', async () => {
+    fs.rmSync(path.join(repo, 'plugin/docs'), { recursive: true });
+    const seen = [];
+    await readAhead(repo, {
+      read: async (f) => {
+        seen.push(relOf(f));
+        throw Object.assign(new Error('denied'), { code: 'EACCES' });
+      },
+    });
+    expect(seen.sort()).toEqual(GUARD_FILES.filter((f) => f !== 'plugin/docs/a.md'));
+  });
+
+  it('the command reads ahead before its first check', () => {
+    const src = fs.readFileSync(path.join(REPO, 'scripts/precheck-guards.mjs'), 'utf8');
+    const main = src.slice(src.indexOf('if (isMain)'));
+    expect(main.indexOf('await readAhead()')).toBeGreaterThan(0);
+    expect(main.indexOf('await readAhead()')).toBeLessThan(main.indexOf('...checkFiles('));
   });
 });
 

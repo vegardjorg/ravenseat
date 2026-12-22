@@ -148,7 +148,7 @@ describe('ravenseat relay (cli/relay.mjs) against a copy of the queue', () => {
   const queueFile = () => path.join(folder, 'queue.json');
   const readQueue = () => JSON.parse(fs.readFileSync(queueFile(), 'utf8'));
   /** Runs cmdRelay as queue.mjs would (argv: node, queue.mjs, relay, ...), in a fresh process on the temp folder. */
-  function run(args: string[]) {
+  function run(args: string[], extra: Record<string, string> = {}) {
     const url = pathToFileURL(RELAY_MJS).href;
     const r = spawnSync(
       process.execPath,
@@ -157,7 +157,7 @@ describe('ravenseat relay (cli/relay.mjs) against a copy of the queue', () => {
         cwd: folder,
         encoding: 'utf8',
         timeout: 60_000,
-        env: childEnv({ QUEUE_ROOT: folder, QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl') }),
+        env: childEnv({ QUEUE_ROOT: folder, QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'), ...extra }),
       },
     );
     return { code: r.status, out: r.stdout ?? '', err: r.stderr ?? '' };
@@ -200,6 +200,14 @@ describe('ravenseat relay (cli/relay.mjs) against a copy of the queue', () => {
     const entry = q.changelog.at(-1);
     expect(entry).toMatchObject({ by: 'owner', action: 'relay' });
     expect(JSON.stringify(entry)).toContain('Use plan B for the export.');
+  });
+
+  // HN-4: the words come from the host adapter (lib/clients/index.js relayWord). Codex cannot host yet, so its own words
+  // are tested with an injected adapter (hostDispatch.test.ts); here a refused host still prints usable advice.
+  it.each(['claude', 'codex'])('names the message tool in the printed line (RAVENSEAT_HOST=%s)', (host) => {
+    const r = run(['A', 'Use plan B.', '--by', 'owner'], { RAVENSEAT_HOST: host });
+    expect(r.code, r.err).toBe(0);
+    expect(r.out).toContain('Send the next line to the running track with SendMessage, exactly as it is:');
   });
 
   it('is the queue command word: queue.mjs relay dispatches to it', () => {

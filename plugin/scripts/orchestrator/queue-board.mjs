@@ -8,7 +8,8 @@
 //   node scripts/orchestrator/queue-board.mjs [--port <nr>]
 //
 // The port is config().board.port (default 2000) from queue.config.json; --port overrides it. The title is
-// config().board.title and config().projectName. Prints a link with a random key (new for every run).
+// config().board.title and config().projectName. Prints a link with a random key (board.key: kept across
+// restarts by default, new for every run with session, none with off; lib/boardKey.js).
 // Open it in the browser; Ctrl+C stops the board.
 //
 // How the board stays equal to the queue:
@@ -221,7 +222,8 @@ if (a.includes('--help') || a.includes('-h')) {
     `Kanban board for the work queue.\n\n  ${require('./lib/projectRoot.js').cliCommand()} board [--port <nr>] [--mascot chatty|events|off]\n\n` +
       `The default port is board.port in queue.config.json (now ${CONFIG.board?.port ?? 2000}).\n` +
       'Each viewer picks the mascot in the gear; --mascot off turns its speech bubble off for every viewer.\n' +
-      'The board opens itself in your browser with its key (new for every run); the key is never printed.\n' +
+      'The board opens itself in your browser with its key; the key is never printed. board.key: persistent (default)\n' +
+      'keeps the key across restarts so open tabs keep working, session makes a new one on every start, off has none.\n' +
       `  ${require('./lib/projectRoot.js').cliCommand()} board open [--follow] [--port <nr>]   opens the running board again\n` +
       `  ${require('./lib/projectRoot.js').cliCommand()} board open --task <id> [--no-open]   opens it on that card (--no-open: prints the link without the key)\n` +
       'board.hideKey false in queue.config.json prints the link with the key instead (a weakened guard). Ctrl+C stops the board.',
@@ -317,7 +319,11 @@ if (!MASCOT_MODE) {
   process.exit(1);
 }
 const HOST = '127.0.0.1';
-const KEY = crypto.randomBytes(24).toString('base64url');
+// The key by board.key (lib/boardKey.js, BOARD-KEY-1): persistent (default) reuses <dataFolder>/board.key so open tabs
+// survive a restart, session makes a new one on every start, off has none (null). Always the real data folder, never
+// the demo one. Host and Origin checks below stay on in every mode.
+const BOARD_KEY = require('./lib/boardKey.js').boardKey(CONFIG, REAL.FOLDER);
+const KEY = BOARD_KEY.key;
 // The port the board listens on: PORT, or the next free one when the configured port is taken by something that is not
 // a board (U4, audit P1-2; an explicit --port is kept as asked). The hosts and origins follow it (setPort).
 let port = PORT;
@@ -334,12 +340,16 @@ const QUEUE_TAG = crypto.createHash('sha256').update(path.resolve(REAL.FILE).toL
 /** How many ports after the configured one the board tries when it is taken. */
 const PORT_TRIES = 20;
 /** The link with the key (only for the browser, the key file, or the start line when board.hideKey is false). */
-const keyLink = (page = '/') => `http://${HOST}:${port}${page}#key=${KEY}`;
+/** route = a J2 deep link part after the key ('view=flat&task=X'); with board.key off there is no key part. */
+const keyLink = (page = '/', route = '') => {
+  const hash = [KEY == null ? '' : `key=${KEY}`, route].filter(Boolean).join('&');
+  return `http://${HOST}:${port}${page}${hash ? `#${hash}` : ''}`;
+};
 /** The link without the key: safe to print. */
 const plainLink = (page = '/') => `http://${HOST}:${port}${page}`;
 /** --key-file: the link with the key, readable by this user only (best effort on Windows). route = a J2 deep link part. */
 function writeKeyFile(route = '') {
-  fs.writeFileSync(KEY_FILE, `${keyLink()}${route ? `&${route}` : ''}\n`, { mode: 0o600 });
+  fs.writeFileSync(KEY_FILE, `${keyLink('/', route)}\n`, { mode: 0o600 });
 }
 /**
  * Opens the link in the default browser, without a shell that could log it and with nothing printed. Resolves
@@ -657,15 +667,15 @@ const escHtml = (s) =>
     /[&<>"']/g,
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
   );
-/** index.html with the title from queue.config.json inserted ({{TITLE}}). */
+/** index.html with the title from queue.config.json inserted ({{TITLE}}); board.key off marks the page (board/api.js getKey). */
 const readIndex = () =>
-  fs.readFileSync(path.join(CLIENT, 'index.html'), 'utf8').replaceAll('{{TITLE}}', escHtml(TITLE));
+  fs
+    .readFileSync(path.join(CLIENT, 'index.html'), 'utf8')
+    .replace('<html ', KEY == null ? '<html data-board-key="off" ' : '<html ')
+    .replaceAll('{{TITLE}}', escHtml(TITLE));
 
-function correctKey(req) {
-  const input = Buffer.from(String(req.headers['x-queue-key'] ?? ''));
-  const answerKey = Buffer.from(KEY);
-  return input.length === answerKey.length && crypto.timingSafeEqual(input, answerKey);
-}
+/** The request's key against KEY (lib/boardKey.js keyMatches: constant time; board.key off lets every call through). */
+const correctKey = (req) => require('./lib/boardKey.js').keyMatches(KEY, req.headers['x-queue-key']);
 
 /**
  * The request body cap. A write is small (a task id, a form), so 16 KB is plenty; the one exception is the focus plan
@@ -952,7 +962,7 @@ const server = http.createServer(async (req, res) => {
       const headless = HEADLESS.headlessReason();
       if (headless)
         return json(res, 200, { ok: true, message: HEADLESS.headlessLine(plainLink(route ? `/#${route}` : page), headless, require('./lib/projectRoot.js').cliCommand()) });
-      const r = await openBrowser(`${keyLink(page)}${route ? `&${route}` : ''}`);
+      const r = await openBrowser(keyLink(page, route));
       // A failed open prints the card's link without the key, so the owner can still get there from the board's tab.
       const failed = () => `${openFailedLine(r.error)}${route ? ` The card: ${plainLink(`/#${route}`)}` : ''}`;
       return json(res, r.ok ? 200 : 500, { ok: r.ok, message: r.ok ? opened : failed() });
@@ -1047,9 +1057,10 @@ const server = http.createServer(async (req, res) => {
     if (req.method !== 'POST') return json(res, 405, { ok: false, message: 'unknown method' });
     // A write call must come from the board itself: Origin and a JSON body. A browser always sends Origin on a POST, so
     // a write without one is a script (curl, node fetch), refused while the key is hidden (board.hideKey): the key
-    // alone is not taken as the owner's word. With hideKey false a script without Origin is let through, as before.
+    // alone is not taken as the owner's word. With hideKey false a script that has the key is let through without
+    // Origin, as before; with board.key off there is no key to show, so Origin is needed then too.
     const origin = req.headers.origin;
-    if (origin == null && HIDE_KEY)
+    if (origin == null && (HIDE_KEY || KEY == null))
       return json(res, 403, { ok: false, message: 'a write needs the Origin of the board (the board in a browser sends it)' });
     if (origin != null && !VALID_ORIGIN.has(String(origin)))
       return json(res, 403, { ok: false, message: 'foreign origin' });
@@ -1131,6 +1142,8 @@ server.on('listening', () => {
   // On another port than the configured one, board open needs that port too.
   const portArg = port === PORT ? '' : ` --port ${port}`;
   if (portArg) console.log(`Port ${PORT} was in use, so the board runs on port ${port}.`);
+  const keyGone = require('./lib/boardKey.js').droppedLine(BOARD_KEY);
+  if (keyGone) console.log(keyGone);
   if (KEY_FILE) writeKeyFile();
   if (!HIDE_KEY) {
     // board.hideKey false (a weakened guard): the link with the key, as before 0l bolk 5.

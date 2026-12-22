@@ -44,8 +44,16 @@ describe('receiveRunningStop', () => {
     expect(asked).toEqual([]);
   });
 
-  it('a claim that cannot be read, or no claims folder, does not hold the merge', () => {
+  it('a claim that cannot be read holds the merge while it is fresh, for its own task only', () => {
     claim('C', '{ half');
+    expect(M.receiveRunningStop('C', { folder, alive: () => true })).toContain('a receive of it may just have started');
+    expect(M.receiveRunningStop('D', { folder, alive: () => true })).toBeNull();
+  });
+
+  it('an old claim that cannot be read, or no claims folder, does not hold the merge', () => {
+    claim('C', '{ half');
+    const old = Date.now() / 1000 - 31;
+    fs.utimesSync(path.join(folder, 'receive-claims', 'p--C.json'), old, old);
     expect(M.receiveRunningStop('C', { folder, alive: () => true })).toBeNull();
     expect(M.receiveRunningStop('A', { folder: path.join(folder, 'none'), alive: () => true })).toBeNull();
   });

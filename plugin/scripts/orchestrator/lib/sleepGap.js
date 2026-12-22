@@ -179,12 +179,20 @@ function machineDir(env = process.env) {
   return require('./gateQueue.js').defaultRoot(env);
 }
 
+/** Appends one row, and cuts the file to its newest half when it grows past what a read takes (tail). */
+function appendRow(file, row) {
+  fs.appendFileSync(file, `${row}\n`);
+  if (fs.statSync(file).size <= TAIL_BYTES) return;
+  const kept = tail(file, TAIL_BYTES / 2);
+  fs.writeFileSync(file, kept.slice(kept.indexOf('\n') + 1)); // the first row in it may be cut
+}
+
 /** Appends one stretch to the ledger. Never throws. */
 function record(gap, dir = machineDir()) {
   if (!dir) return;
   try {
     fs.mkdirSync(dir, { recursive: true });
-    fs.appendFileSync(path.join(dir, LEDGER), `${JSON.stringify({ start: new Date(gap.start).toISOString(), end: new Date(gap.end).toISOString(), pid: process.pid })}\n`);
+    appendRow(path.join(dir, LEDGER), JSON.stringify({ start: new Date(gap.start).toISOString(), end: new Date(gap.end).toISOString(), pid: process.pid }));
   } catch {
     // error-ignored: a stretch that is not noted is left to the system's record
   }
@@ -217,6 +225,28 @@ function watcher({ now = Date.now, everyMs = 30_000, onGap = record } = {}) {
     const gap = { start, end: last };
     onGap(gap);
     return gap;
+  };
+}
+
+/**
+ * The looks at the system's record after a late beat: `look` at once and on each later call, until three looks at least
+ * about a beat apart are done. The system can log the wake a moment later, and after a long sleep the beat and the pulse
+ * come back to back: those count as one look.
+ */
+function lookAfter({ watch, look, everyMs = 30_000, now = Date.now }) {
+  let left = 0;
+  let counted = -Infinity;
+  return () => {
+    if (watch()) {
+      left = 3;
+      counted = -Infinity;
+    }
+    if (!left) return;
+    if (now() - counted >= everyMs * 0.8) {
+      left--;
+      counted = now();
+    }
+    look();
   };
 }
 
@@ -440,7 +470,7 @@ function powerWarning({ session, dir = machineDir(), read = readPower, platform 
     const key = String(session ?? `${os.hostname()} ${new Date().toISOString().slice(0, 10)}`);
     if (tail(file).split('\n').includes(key)) return null;
     fs.mkdirSync(dir, { recursive: true });
-    fs.appendFileSync(file, `${key}\n`);
+    appendRow(file, key);
     const p = read();
     if (p?.onBattery !== true || !(p.sleepMin > 0)) return null;
     return (
@@ -452,4 +482,4 @@ function powerWarning({ session, dir = machineDir(), read = readPower, platform 
   }
 }
 
-module.exports = { overlapMs, quietLine, check, checkFiles, sleptIn, provenSleeps, goneAwake, record, ledger, watcher, osSleeps, readPower, powerWarning };
+module.exports = { overlapMs, quietLine, check, checkFiles, sleptIn, provenSleeps, goneAwake, record, ledger, watcher, lookAfter, osSleeps, readPower, powerWarning };

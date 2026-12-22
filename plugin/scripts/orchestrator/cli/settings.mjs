@@ -112,7 +112,8 @@ function showSettings() {
   const category = a.slice(1).find((x) => !x.startsWith('--')) ?? null;
   const queue = queueOrEmpty();
   // One setting in full (finding M1): an exact key, without case. No category id is a key, so a category keeps its list.
-  const exact = category ? R().SETTINGS.find((r) => r.key.toLowerCase() === category.toLowerCase()) : null;
+  // rowFor also knows the rows made on request (models.<agent>, models.byClass.<class>), which SETTINGS does not list.
+  const exact = category ? (R().SETTINGS.find((r) => r.key.toLowerCase() === category.toLowerCase()) ?? R().rowFor(category)) : null;
   if (exact) {
     const lines = SV().detailLines(exact.key, { config: CONFIG, queue, own: ownConfig(), cli: CLI });
     if (flags.has('--json')) console.log(JSON.stringify({ key: exact.key, lines }, null, 2));

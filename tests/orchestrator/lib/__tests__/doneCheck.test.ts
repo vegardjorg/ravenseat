@@ -282,6 +282,13 @@ describe('the round questions of a closed task (FIXCAP-ANSWERED-1)', () => {
     expect(q.resolutions).toEqual({});
   });
 
+  it('closedRoundLine names the closed ids and SYSTEM_BY; nothing closed gives no line', () => {
+    const L = DC as unknown as { SYSTEM_BY: string; closedRoundLine: (ids: string[] | null, status: string) => string | null };
+    expect(L.closedRoundLine(['A.fixcap1', 'A.plateau2'], 'done')).toBe(`Closed A.fixcap1, A.plateau2 (${L.SYSTEM_BY}: task done, no round needed).`);
+    expect(L.closedRoundLine([], 'done')).toBeNull();
+    expect(L.closedRoundLine(null, 'cancelled')).toBeNull();
+  });
+
   it('systemClosedRounds: after an undone cancel the round counts as not asked, an owner answer does not', () => {
     const RS = DC as unknown as { systemClosedRounds: (q: Queue, o: object) => string[] };
     const q = open();

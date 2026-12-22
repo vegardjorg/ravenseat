@@ -913,12 +913,16 @@ const FILES_NO_VERDICT_EXITS = Object.freeze([2, 3, 4, 7, 124, 127, 130]);
 const STALL_LINE = /^(?:STALLED: |RED: .* stalled \(no output for gates\.noProgressMin\))/;
 /** gates.mjs's closing line of a run that only stopped at its time budget, nothing red (GT-1). */
 const TIMEOUT_ONLY_LINE = /^TIMEOUT: \d+ of \d+ gate\(s\) --\w+ stopped at /;
+/** gates.mjs's closing line of a red run with an overload stop (cli/gates/overload.mjs overloadClosing): the second in a row on the same code, or one beside a real red. */
+const OVERLOAD_LINE = /^RED: .* stopped itself on an overloaded machine \(/;
 
 /**
  * The verdict of one batch gate run (RV-BM2), from its exit code and the gate's OWN output (gates.mjs's stdout, which
  * never holds a command's output: that goes to the log). Green on exit 0. No verdict (notRun: nothing lands, nothing is
  * blamed, no culprit search) on a run cut off by its bound (no exit code), on exit 3, 4 or 7, on a stall, and on a run
  * that only stopped at its time budget (`timeout`: a time limit ended it, so the same run would end the same way).
+ * BATCH-LOCK-TIDY-1: nor on a red overload stop: no red file is known, so the search would run the whole gate per step on
+ * the overloaded machine. The tasks are held out of a new batch on this base head (batchHold), and their single merges tell.
  * Anything else is red, with the gate's own red files (parseRed). Pure.
  * @returns {{ ok: true } | { ok: false, notRun: string, timeout?: true } | { ok: false, files: string[], complete: boolean, commands: string[] }}
  */
@@ -932,6 +936,8 @@ function gateVerdict({ code, out }) {
   }
   if (lines.some((l) => STALL_LINE.test(l)))
     return { ok: false, notRun: 'a gate command stalled (no output for gates.noProgressMin): not completed (no verdict)' };
+  if (lines.some((l) => OVERLOAD_LINE.test(l)))
+    return { ok: false, notRun: 'a gate command stopped itself on an overloaded machine again: no red file is known, so no culprit is searched for (no verdict); merge these tasks one at a time' };
   if (lines.some((l) => TIMEOUT_ONLY_LINE.test(l)))
     return { ok: false, notRun: 'the gate stopped at its time budget with nothing red (no verdict)', timeout: true };
   return { ok: false, ...parseRed(out) };
@@ -1133,9 +1139,9 @@ function findCulprit({ base, chain, failing = [], filesRed = null, gateRed, file
   if (!baseGreen) {
     fullRuns++;
     const atBase = gateRed(base);
-    if (atBase == null) return noVerdict(`the base ${short(base)} (full gate)`, 0, fullRuns);
+    if (atBase == null) return noVerdict(`the base ${short(base)} (the batch gate)`, 0, fullRuns);
     if (atBase)
-      return { id: null, index: -1, how: `the full gate is red on the base ${short(base)} too: the base, not a task`, runs: 0, fullRuns, atBase: true };
+      return { id: null, index: -1, how: `the batch gate is red on the base ${short(base)} too: the base, not a task`, runs: 0, fullRuns, atBase: true };
     baseChecked = true;
   }
   // BM-2b L3: the red on the batch tip is one run (the batch gate), and firstRed never runs the tip itself. When the
@@ -1145,19 +1151,19 @@ function findCulprit({ base, chain, failing = [], filesRed = null, gateRed, file
     const tip = prefixAt(base, chain, n);
     const runs = runsSoFar + 1;
     const again = gateRed(tip);
-    if (again == null) return { ...noVerdict(`the batch tip ${short(tip)} (full gate, run again)`, 0, runs), baseChecked };
+    if (again == null) return { ...noVerdict(`the batch tip ${short(tip)} (the batch gate, run again)`, 0, runs), baseChecked };
     if (!again)
       return {
         id: null, index: -1, runs: 0, fullRuns: runs, baseChecked,
-        how: `the full gate is green on the batch tip ${short(tip)} when run again, with every prefix before it green: a flake, no task is blamed`,
+        how: `the batch gate is green on the batch tip ${short(tip)} when run again, with every prefix before it green: a flake, no task is blamed`,
       };
     return { id: chain[n - 1].id, index: n - 1, how: `${how}, red again on the batch tip`, runs: 0, fullRuns: runs, baseChecked };
   };
   if (n === 1) return lastTask('the only task in the batch (red on it, green on the base)', fullRuns);
   const s = firstRed(0, n, (k) => gateRed(prefixAt(base, chain, k)));
-  if (s.notRun) return { ...noVerdict('a prefix of the batch (full gate)', 0, fullRuns + s.runs), baseChecked };
-  if (s.k === n) return lastTask('the first prefix on which the full gate is red', fullRuns + s.runs);
-  return { id: chain[s.k - 1].id, index: s.k - 1, how: 'the first prefix on which the full gate is red', runs: 0, fullRuns: fullRuns + s.runs, baseChecked };
+  if (s.notRun) return { ...noVerdict('a prefix of the batch (the batch gate)', 0, fullRuns + s.runs), baseChecked };
+  if (s.k === n) return lastTask('the first prefix on which the batch gate is red', fullRuns + s.runs);
+  return { id: chain[s.k - 1].id, index: s.k - 1, how: 'the first prefix on which the batch gate is red', runs: 0, fullRuns: fullRuns + s.runs, baseChecked };
 }
 
 /**
@@ -1169,10 +1175,18 @@ function findCulprit({ base, chain, failing = [], filesRed = null, gateRed, file
  *   message(c) is the merge message for a task (messageFor; default the bare subject).
  *   baseGreen: trusted evidence holds the base green under the full gate, so a full-gate culprit search skips its base run.
  *   onPacked(ids) is called before each round's gate with the tasks in it (batchRunTracker).
+ *   reuse(prev, c) is the single merge's reuse rule for one task on the chain before it (chainReuse), or null: no reuse.
+ *   Only in the first round: after a red the rest is always gated. gate(sha, from): `from` is the commit the gate picks
+ *   its tests from when some tasks are reused (null: the base head, as in the culprit search).
+ *   start: the older green commit every gate of this batch picks its tests from (gateStartOf), or null: the base head.
  * @returns {{ landed: object[], tip: string|null, waiting: object[], culprits: object[], gateRuns: number, fileRuns: number,
- *   stop: string|null, noVerdict?: true }} noVerdict: the gate or the culprit search did not complete
+ *   stop: string|null, noVerdict?: true, reused?: object[], gateStart?: string, gateWhy?: string }} noVerdict: the gate or
+ *   the culprit search did not complete; reused: the batch landed on its tasks' own green gates; reusedPart: those of its
+ *   tasks that did, when the gate ran only for the others; gateStart: the commit the
+ *   green gate picked its tests from (batchBaseVerdict); gateWhy: why no gate ran, or why one did
  */
-function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), gate, filesRun = null, filesOf = () => [], log = () => {}, message, baseGreen = false, strategy = 'merge', onPacked = () => {} }) {
+function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), gate, filesRun = null, filesOf = () => [], log = () => {}, message, baseGreen = false, strategy = 'merge', onPacked = () => {}, reuse = null, start = null }) {
+  let gateWhy = null;
   let pool = [...(candidates ?? [])];
   let baseKnownGreen = Boolean(baseGreen);
   const culprits = [];
@@ -1181,9 +1195,26 @@ function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), g
   let fileRuns = 0;
   const baseMemo = new Map(); // BISECT-BASE-1: one base check per batch
   for (let round = 1; round <= setup.maxRounds; round++) {
-    const packed = pack({ git, base, candidates: pool, maxSize: setup.maxSize, unionFiles: setup.unionFiles, into, message, strategy });
+    const packIn = (list) => pack({ git, base, candidates: list, maxSize: setup.maxSize, unionFiles: setup.unionFiles, into, message, strategy });
+    let packed = packIn(pool);
     // The tasks that wait for the next batch: those of this packing (a culprit's absence can free a conflict).
     waiting = packed.waiting;
+    // BATCH-FAST-1: some tasks may land on their own gate, others not: the first go first in the chain, and the gate then
+    // picks tests from what the others change on top of them (`from`), as it would if they merged one at a time. The rule
+    // stays true in the new order: each reused task has the same or fewer changes before it. A new order that does not
+    // pack the same way keeps the chain, and the gate picks from the whole batch.
+    const own = reuse && round === 1 && packed.chain.length ? chainReuse({ base, chain: packed.chain, reuse }) : null;
+    let from = null;
+    if (own && !own.all && own.reused.length) {
+      const late = new Set(own.missed);
+      const order = [...packed.chain.filter((c) => !late.has(c.id)), ...packed.chain.filter((c) => late.has(c.id))].map((c) => c.id);
+      const same = (chain) => chain.length === order.length && chain.every((c, i) => c.id === order[i]);
+      const next = same(packed.chain) ? packed : packIn(order.map((id) => pool.find((c) => c.id === id)));
+      if (same(next.chain)) {
+        packed = next;
+        from = prefixAt(base, packed.chain, own.reused.length);
+      }
+    }
     const ids = packed.chain.map((c) => c.id);
     if (!packed.chain.length)
       return { landed: [], tip: null, waiting, culprits, gateRuns, fileRuns, stop: 'nothing left to merge in this batch' };
@@ -1191,11 +1222,17 @@ function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), g
     for (const c of packed.chain) if (c.changelog) log(c.changelog);
     for (const c of packed.chain)
       if (c.wired?.length) log(`WIRED ${c.id}: ${c.wired.join(', ')} applied in its merge commit on the batch (${c.wiredFiles.join(', ')}), before the gate`);
-    log(`BATCH ${ids.join(' ')} on ${short(base)}: tip ${short(packed.head)}, one gate run (round ${round})`);
     onPacked(ids);
-    const g = gate(packed.head);
+    if (own?.all) {
+      log(`BATCH ${ids.join(' ')} on ${short(base)}: tip ${short(packed.head)}, no gate run: ${own.why}`);
+      return { landed: packed.chain, tip: packed.head, waiting, culprits, gateRuns, fileRuns, stop: null, reused: own.reused, gateWhy: own.why };
+    }
+    gateWhy = round > 1 ? 'the rest is gated again without the culprit' : (own?.why ?? null);
+    if (from) gateWhy += `; the green gates of ${own.reused.map((x) => x.id).join(', ')} are reused, so the tests are picked from the changes of ${own.missed.join(', ')}`;
+    log(`BATCH ${ids.join(' ')} on ${short(base)}: tip ${short(packed.head)}, one gate run (round ${round})${gateWhy ? `: ${gateWhy}` : ''}`);
+    const g = gate(packed.head, from);
     gateRuns++;
-    if (g.ok) return { landed: packed.chain, tip: packed.head, waiting, culprits, gateRuns, fileRuns, stop: null };
+    if (g.ok) return { landed: packed.chain, tip: packed.head, waiting, culprits, gateRuns, fileRuns, stop: null, gateStart: from ?? start ?? base, ...(gateWhy ? { gateWhy } : {}), ...(from ? { reusedPart: own.reused } : {}) };
     // Not run (the gate queue gave up, a time budget with nothing red): no verdict either way, so nothing lands or is blamed.
     if (g.notRun)
       return {
@@ -1207,7 +1244,7 @@ function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), g
     const known = filesRun && g.complete === true && g.files?.length && g.commands?.length;
     log(
       `RED batch tip ${short(packed.head)}${known ? `: ${g.files.length} red test file(s) after the gate's own rerun; ` +
-        'searching with only those' : ': the red files are not known; searching with full gate runs'}`,
+        'searching with only those' : ': the red files are not known; searching with runs of the batch\'s own gate'}`,
     );
     // BISECT-BASE-1: the red-files search already ran the files on the base (atBase), so only a full-gate culprit gets
     // the extra base check; on the files path it would rerun the whole gate for nothing.
@@ -1488,16 +1525,15 @@ function batchEstimate({ kind, shares = [], Q, F, memory = null, now = Date.now(
 
 /**
  * BATCH-CLOG-1: the longest time gates.mjs gives a batch's gate run, and the setting that says so. The batch passes no
- * --timeout-sec and runs outside the main checkout, so it is gates.mjs's own fallback: gates.timeoutSec, else
- * baseGate.timeoutSec (0: no limit). A quick gate's budget grows with its pick up to the ceiling (lib/gateBudget.js
- * applies, capSec), unless gates.timeoutSec is set. Pure.
+ * --timeout-sec and runs outside the main checkout, so it is the fallback gates.mjs uses itself (lib/gateBudget.js
+ * ownBudgetOf; 0: no limit). A quick gate's budget grows with its pick up to the ceiling (applies, capSec), unless
+ * gates.timeoutSec is set. The pick is known only when the gate runs, so the ceiling is the upper bound here: a batch is
+ * held back only when no pick could make it fit. Pure.
  * @returns {{ limitSec: number, setting: string }}
  */
 function gateLimit(config, kind) {
   const GBUD = require('./gateBudget.js');
-  const own = config?.gates?.timeoutSec;
-  const setting = own != null ? 'gates.timeoutSec' : 'baseGate.timeoutSec';
-  const limitSec = Number(own ?? config?.baseGate?.timeoutSec) || 0;
+  const { sec: limitSec, source: setting } = GBUD.ownBudgetOf(config);
   if (kind === 'quick' && GBUD.applies({ setup: GBUD.setupFrom(config), floorSec: limitSec, source: setting, timeoutOption: null, dynamicFlag: false })) {
     const cap = GBUD.capSec(config, limitSec);
     if (cap > limitSec) return { limitSec: cap, setting: 'gates.budgetCeilingSec' };
@@ -1546,46 +1582,144 @@ function baseRedCovered(baseRed, baseCommands, gateCommands) {
 const QUICK_CLASSES = Object.freeze(['U', 'K', 'D']);
 
 /**
- * BATCH-QUICK-1 (owner 13.12: tests once at merge, once in full before push; with push.ciProof on, CI proves the push
- * too): which gate set a batch runs, on its tip and in its culprit search alike. 'quick' (gates.mjs --quick with
- * --track-base = the base head, so test-changed picks from every file the batch touches) when push.ciProof is on and
- * every task's own class gate is quick: class U, K or D, not raised by a raise path, no migration. `cls` is then the
- * heaviest of those classes (gates.mjs --class; gates.quick without gates.byClass). Anything else stays 'full', as
- * before: ciProof off, a D+ task, a raised path, a migration, a class not known (fail closed). Pure.
+ * BATCH-QUICK-1 and BATCH-FAST-1 (owner 12.12 and 22.12: tests once at merge, once in full before push): which gate set a
+ * batch runs when it must run one, on its tip and in its culprit search alike. 'quick' (gates.mjs --quick with
+ * --track-base = the base head, so test-changed picks from every file the batch touches) for tasks of class U, K and D,
+ * whatever push.ciProof says: a quick batch is never a proof for a push (push-check asks for the full gate or CI). A
+ * task raised to D+ by a raise path makes it the D+ list (`cls` D+), the list a single merge of that task runs. `cls` is
+ * the heaviest class of the batch (gates.mjs --class; gates.quick without gates.byClass). 'full' for a class D+ task, a
+ * migration (both merge solo before this, eligibility) and a class not known (fail closed). Pure.
  * @param {{ id: string, class?: string|null, migr_block?: string|null, raised?: string|null }[]} tasks
  * @returns {{ kind: 'quick'|'full', cls: string|null, why: string }}
  */
-function gateKindFor(tasks, { ciProof = false, workflows = null } = {}) {
+function gateKindFor(tasks) {
   const full = (why) => ({ kind: 'full', cls: null, why });
-  if (ciProof !== true) return full('push.ciProof is off, so the full gate proves the batch');
-  // Review 13.12 P2: with no workflow named no CI run ever proves the push (gateEvidence.js ciProof), so it is off.
-  if (Array.isArray(workflows) && !workflows.length)
-    return full('push.ciProofWorkflows is empty, so no CI run proves the push and the full gate proves the batch');
   let top = -1;
+  let raised = null;
   for (const t of tasks ?? []) {
     const cls = typeof t?.class === 'string' ? t.class.trim() : '';
     if (cls === 'D+') return full(`${t.id} is class D+`);
     if (t?.migr_block != null && t.migr_block !== '') return full(`${t.id} has a migration (${t.migr_block})`);
-    if (t?.raised) return full(`${t.id} is raised to D+ by ${t.raised}`);
     const i = QUICK_CLASSES.indexOf(cls);
     if (i < 0) return full(`${t?.id ?? '?'} has no known class (${cls || 'none'})`);
+    if (t?.raised) raised ??= `${t.id} is raised to D+ by ${t.raised}, so the gate for D+ runs, as in its single merge`;
     top = Math.max(top, i);
   }
   if (top < 0) return full('no task in the batch');
-  return {
-    kind: 'quick',
-    cls: QUICK_CLASSES[top],
-    why: `every task's own class gate is quick (up to ${QUICK_CLASSES[top]}) and push.ciProof is on; the full run before push stays`,
-  };
+  if (raised) return { kind: 'quick', cls: 'D+', why: `${raised}; the full run before push stays` };
+  return { kind: 'quick', cls: QUICK_CLASSES[top], why: `every task's own class gate is quick (up to ${QUICK_CLASSES[top]}); the full run before push stays` };
+}
+
+/**
+ * BATCH-FAST-1: what the single merge's own reuse rule said of one task, read from merge-track.mjs's output (gateReuseLine
+ * there; the same lines cli/merge/mergeSteps.mjs reads). `ok` only on a REUSED line for exactly this tip and exit 0;
+ * anything else is a miss with the rule's reason, so a merge that stopped or a line that is not there runs the gate. Pure.
+ * @param {{ code: number|null, out: string }} run
+ * @returns {{ ok: boolean, layer?: 'reuseReceive'|'reuseTip', why: string }}
+ */
+function reuseVerdict({ code, out } = {}, tip) {
+  if (code !== 0) return { ok: false, why: `its trial merge on the batch did not finish (exit ${code ?? 'none'})` };
+  const hit = /^REUSED (RECEIVE|TIP) EVIDENCE (\S+) \| (.*)$/m.exec(String(out ?? ''));
+  if (hit && tip && hit[2] === tip) return { ok: true, layer: hit[1] === 'TIP' ? 'reuseTip' : 'reuseReceive', why: hit[3].trim() };
+  const miss = String(out ?? '').split(/\r?\n/).find((l) => REUSE_MISS.some((p) => l.startsWith(p)) && l.includes(' | '));
+  return { ok: false, why: miss ? miss.slice(miss.indexOf(' | ') + 3).trim() : 'the merge gave no word on its gate evidence' };
+}
+/** The two lines merge-track.mjs gateReuseLine prints when the gate must run (its output, never a report's known-bug line). */
+const REUSE_MISS = Object.freeze(['GATE SCOPE base-delta ', 'GATE EVIDENCE none ']);
+
+/**
+ * BATCH-FAST-1: which tasks of the chain may land on the green gate they have? Each is asked in order, on the chain
+ * before it, as if it were merged alone there (`reuse(prev, c)`: reuseVerdict of the single merge's rule), so a file it
+ * shares with the base or an earlier task is a miss. `all`: every one may, so no gate runs; else one gate runs for the
+ * missed (runBatch). A gate that is not green on exactly this tip (missing, deferred, a time limit, an older setup) and
+ * wiring made in the merge commit (never tested on the tip) are a miss without asking. Pure apart from `reuse`.
+ * @returns {{ all: boolean, why: string, missed: string[], reused: { id: string, tip: string, layer: string, why: string }[] }}
+ */
+function chainReuse({ base, chain, reuse }) {
+  const reused = [];
+  const misses = [];
+  for (const [i, c] of (chain ?? []).entries()) {
+    const miss = (why) => misses.push({ id: c.id, why });
+    if (c.gate !== 'green') miss(`no green quick gate on its tip to reuse (${c.gate ?? 'unknown'})`);
+    else if (c.wired?.length) miss('its wiring is made in its merge commit, which no gate has tested');
+    else {
+      const r = reuse(prefixAt(base, chain, i), c);
+      if (r?.ok === true) reused.push({ id: c.id, tip: c.tip, layer: r.layer, why: r.why });
+      else miss(r?.why ?? 'the reuse rule gave no answer');
+    }
+  }
+  const missed = misses.map((x) => x.id);
+  if (misses.length) return { all: false, why: misses.map((x) => `${x.id}: ${x.why}`).join('; '), missed, reused };
+  if (!reused.length) return { all: false, why: 'no task in the batch', missed, reused };
+  return { all: true, missed, why: `the green quick gates of ${reused.map((x) => x.id).join(', ')} hold, no file is shared with each other or with the base since`, reused };
+}
+
+/**
+ * BATCH-FAST-1: what a landed batch says of the base gate on its tip. A quick gate tests only what changed since its start
+ * (`gate_start`: the last reused commit, or the head the batch was packed on), so its green holds for the tip only when
+ * that start is itself recorded green in base-health.json (`health`; the newest record of a commit counts). A reused
+ * batch, and a quick one from any other start, leave the tip 'unverified'; a gate that did not run every base gate command
+ * says nothing ('unchecked'). A full gate tests everything. Pure.
+ * @param {{ state: object, setup: { commands?: string[], sameAsQuick?: boolean }, health: object, fullCommands?: string[] }} x
+ * @returns {{ status: 'green'|'unverified'|'unchecked', missing: string[], why: string|null }}
+ */
+function batchBaseVerdict({ state, setup, health, fullCommands = [] }) {
+  const kind = state.gate_kind ?? 'full';
+  const { covered, missing } = baseCovered(setup.commands, state.gate_commands ?? fullCommands);
+  if (kind === 'reused' && setup.sameAsQuick)
+    return { status: 'unverified', missing, why: 'the batch reused its tasks\' green gates, so the tip itself has no gate verdict' };
+  if (!covered) return { status: 'unchecked', missing, why: null };
+  if (kind === 'full') return { status: 'green', missing, why: null };
+  const start = state.gate_start ?? state.base_before;
+  const last = [health?.current, ...[...(health?.history ?? [])].reverse()].find((e) => e?.tip && e.tip === start);
+  if (last?.status === 'green') return { status: 'green', missing, why: null };
+  return { status: 'unverified', missing, why: `the quick gate tested only what changed since ${short(start)}, which is not recorded green` };
+}
+
+/**
+ * BATCH-LOCK-TIDY-1: the commit a batch gate picks its tests from when the base head is unverified because it was never
+ * tested as a whole (a reused batch or merge): the newest green commit before it (lib/baseHealth.js greenBase, the base
+ * check's own rule). Its green then covers everything since that commit, so the base is green again (batchBaseVerdict)
+ * and the next batch may reuse gates. null (the base head) for any other verdict, with no green commit to start from, and
+ * when a check since that commit stopped at its time budget: the wider run would stop there too. Pure apart from isAncestor.
+ * @returns {string|null}
+ */
+function gateStartOf({ health, head, isAncestor }) {
+  const now = health?.current;
+  if (!head || now?.tip !== head || now.status !== 'unverified' || now.timed_out) return null;
+  const green = require('./baseHealth.js').greenBase(health, head, isAncestor);
+  if (!green || health.history.slice(health.history.indexOf(green)).some((e) => e?.timed_out)) return null;
+  return green.tip;
+}
+
+/**
+ * BATCH-FAST-1: the first line of a plan. Green gates may be reused, which only the run itself asks; `canReuse` false (a
+ * full gate set, gate evidence off, a before.merge hook: cli/merge.mjs reuseOff) says one gate run instead. Pure.
+ */
+const planLine = ({ ids, base, head, canReuse = true }) =>
+  `BATCH ${ids.join(' ') || '(none)'} on ${base} ${short(head)}: ` +
+  (canReuse ? `at most one gate run for ${ids.length} merge(s), none when their green gates can be reused.` : `one gate run for ${ids.length} merge(s).`);
+
+/** BATCH-FAST-1: the closing words on the gate of a landed batch: which one, how long, why. An older state has no `sec`. Pure. */
+function gateUsedText({ gate_runs: runs, gate_kind: kind = 'full', gate_sec: sec = null, gate_why: why = null } = {}) {
+  const took = sec == null ? '' : ` in ${sec < 90 ? `${sec} s` : mins(sec)}`;
+  const what = kind === 'reused' ? 'no new gate run (reused the tasks\' green quick gates)' : `${runs ?? '?'} ${kind} gate run(s)`;
+  return `${what}${took}${why ? `: ${why}` : ''}`;
 }
 
 /**
  * The cost rule for a chain: sum(share) x Q against COST_FACTOR x F. A share that is not known counts as a full pick (1).
- * pays: true, false, or null when Q or F is not known (the rule is not checked then). Pure.
- * @param {{ shares: (number|null)[], Q: number|null, F: number|null }} x
+ * pays: true, false, or null when Q or F is not known (the rule is not checked then). BATCH-FAST-1: a batch whose gate is
+ * quick (`kind`) runs at most one quick gate over the picks of all, never more than one per task, so it always pays. Pure.
+ * @param {{ shares: (number|null)[], Q: number|null, F: number|null, kind?: 'quick'|'full' }} x
  */
-function batchCost({ shares, Q, F }) {
+function batchCost({ shares, Q, F, kind = 'full' }) {
   const sum = (shares ?? []).reduce((t, s) => t + (s == null ? 1 : s), 0);
+  if (kind === 'quick') {
+    if (!(Q > 0)) return { sum, solo: null, batch: null, pays: true, text: 'at most one quick gate run for the whole batch' };
+    const [solo, batch] = [sum * Q, Math.min(1, sum) * Q];
+    return { sum, solo, batch, pays: true, text: `picks ${sum.toFixed(2)} x quick ${mins(Q)} = ${mins(solo)} one at a time, at most ${mins(batch)} in one quick gate` };
+  }
   if (!(Q > 0) || !(F > 0)) return { sum, solo: null, batch: null, pays: null, text: 'no quick or full run times in test-runs.jsonl: the cost rule was not checked' };
   const solo = sum * Q;
   const batch = COST_FACTOR * F;
@@ -2293,7 +2427,7 @@ function batchRunTracker(folder, { base, kind, estSec = null, pid = process.pid,
       entry.end = landed.length ? 'not-landed' : !noVerdict && entry.gates ? 'red' : entry.gate_s != null ? 'timeout' : 'no-verdict';
       return save();
     },
-    landed: () => save({ drop: (r) => (r.pid === entry.pid && r.started === entry.started) || (r.end === 'timeout' && r.kind === kind) }),
+    landed: () => save({ drop: (r) => (r.pid === entry.pid && r.started === entry.started) || (entry.gates > 0 && r.end === 'timeout' && r.kind === kind) }),
   };
 }
 
@@ -2552,6 +2686,12 @@ module.exports = {
   baseRedCovered,
   QUICK_CLASSES,
   gateKindFor,
+  reuseVerdict,
+  chainReuse,
+  gateUsedText,
+  batchBaseVerdict,
+  gateStartOf,
+  planLine,
   foldFragment,
   batchCost,
   verdictLine,

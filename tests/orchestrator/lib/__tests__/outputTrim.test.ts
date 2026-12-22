@@ -202,6 +202,98 @@ describe('when unsure, the line stays', () => {
 });
 
 // TRIM-GENERIC-1: an unknown runner's long output (pytest, cargo, go, tsc, a build) gets error slices, never its middle.
+// OUT-TRIM-CAP-1: a total limit for the FAIL blocks and one for the error list. Vitest's text form, built here.
+describe('many failures: the total limits', () => {
+  /** A vitest red report: `n` failed tests, each FAIL block with `pad` extra lines and its own error. */
+  const report = (n: number, pad = 12) => {
+    const blocks = Array.from({ length: n }, (_, i) =>
+      [
+        ` FAIL  tests/f${i % 5}.test.ts > suite > case ${i + 1}`,
+        `AssertionError: expected ${i + 1} to be 0`,
+        ...Array.from({ length: pad }, (_x, k) => `    detail ${k} of case ${i + 1} ${'.'.repeat(50)}`),
+        '',
+        `⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[${i + 1}/${n}]⎯`,
+        '',
+      ].join('\n'),
+    );
+    return [` RUN  v3.2.4 C:/x`, '', `⎯⎯⎯⎯⎯⎯⎯ Failed Tests ${n} ⎯⎯⎯⎯⎯⎯⎯`, '', ...blocks, ' Test Files  5 failed (5)', `      Tests  ${n} failed | 3 passed (${n + 3})`, '   Duration  1.00s', ''].join('\n');
+  };
+  const trim = (text: string, over: object = {}) => T.trim(text, { exitCode: 1, logPath: 'L.log', ...over });
+
+  it('40 failed tests: the first blocks in full, then every other name on one line, and the full log path', () => {
+    const r = trim(report(40));
+    const lines: string[] = r.text.split('\n');
+    const heads = lines.filter((l) => /^ FAIL {2}/.test(l));
+    expect(heads).toEqual(Array.from({ length: 40 }, (_, i) => ` FAIL  tests/f${i % 5}.test.ts > suite > case ${i + 1}`));
+    const full = lines.filter((l) => /^ {4}detail 11 of/.test(l)).length;
+    expect(full).toBeGreaterThan(5);
+    expect(full).toBeLessThan(40);
+    // The last detail line of the last full block comes before the pointer line, and only names follow it.
+    const at = lines.findIndex((l) => l.includes('by name only'));
+    expect(lines[at]).toBe(`... the next ${40 - full} failures by name only (the FAIL blocks above fill the limit of 16 KB); their blocks are in the full log: L.log`);
+    expect(lines.slice(at + 1, at + 1 + 40 - full)).toEqual(heads.slice(full));
+    expect(Buffer.byteLength(lines.slice(0, at).join('\n'))).toBeLessThan(17 * 1024);
+    expect(r.summary).toContain(`${full} FAIL blocks above, ${40 - full} more by name`);
+    expect(r.summary).toContain('full log: L.log');
+  });
+
+  it('failNames, the KIND line, the exit code and the error list data are the same as without the limit', () => {
+    const cut = trim(report(40));
+    const whole = trim(report(40), { logPath: null });
+    expect(cut.failNames).toEqual(whole.failNames);
+    expect(cut.failNames).toHaveLength(40);
+    expect(cut.kindLine).toBe(whole.kindLine);
+    expect(cut.kind).toEqual(whole.kind);
+    expect(cut.errors).toEqual(whole.errors);
+    expect(cut.summary).toContain('command exit 1');
+  });
+
+  it('the error list is limited too and says how many more unique errors the full log holds', () => {
+    const lines: string[] = trim(report(40)).text.split('\n');
+    const at = lines.indexOf('Errors (40 unique of 40):');
+    expect(at).toBeGreaterThan(0);
+    expect(lines[at + 30]).toBe('  AssertionError: expected 30 to be 0');
+    expect(lines[at + 31]).toBe('  ... 10 more unique errors in the full log: L.log');
+    expect(lines[at + 32]).toBe('');
+  });
+
+  it('few failures: the same text with a log path as the uncut form, block for block', () => {
+    const r = trim(report(5));
+    expect(r.text).not.toMatch(/by name only|more unique errors|more by name/);
+    expect(r.text).toBe(trim(report(5), { logPath: null }).text.replace('run with --verbose for the full output', 'full log: L.log (--verbose prints it all)'));
+    expect(r.summary).toContain('5 FAIL blocks above;');
+  });
+
+  it('failure path: without a log file no block and no error is cut, and the last line says how to see it all', () => {
+    const r = trim(report(40), { logPath: null });
+    for (let i = 1; i <= 40; i++) expect(r.text).toContain(`detail 11 of case ${i} `);
+    expect(r.text).toContain('  AssertionError: expected 40 to be 0');
+    expect(r.text).not.toMatch(/by name only|more unique errors/);
+    expect(r.text.trimEnd()).toMatch(/run with --verbose for the full output$/);
+  });
+
+  it('failure path: one very long FAIL block keeps the limit of 40 lines, however many bytes it has', () => {
+    const lines: string[] = trim(report(1, 600)).text.split('\n');
+    expect(lines.filter((l) => /^ {4}detail /.test(l))).toHaveLength(38);
+    expect(lines.some((l) => /^ {2}\.\.\. \d+ more lines of this block in the full log$/.test(l))).toBe(true);
+    const wide = trim(report(1, 38).replace(/\.{50}/g, '.'.repeat(900))).text;
+    expect(wide.split('\n').filter((l: string) => /^ {4}detail /.test(l))).toHaveLength(38);
+  });
+
+  it('tests that share one error block, and text after the blocks, stay', () => {
+    const shared = report(40).replace(' FAIL  tests/f4.test.ts > suite > case 40\n', ' FAIL  tests/f3.test.ts > suite > case 39b\n FAIL  tests/f4.test.ts > suite > case 40\n');
+    const r = trim(shared.replace(' Test Files', '⎯⎯⎯⎯ Unhandled Errors ⎯⎯⎯⎯\n\nError: late and unhandled\n\n Test Files'));
+    expect(r.text).toContain(' FAIL  tests/f3.test.ts > suite > case 39b\n FAIL  tests/f4.test.ts > suite > case 40\n');
+    expect(r.text).toContain('⎯⎯⎯ Unhandled Errors ⎯⎯⎯\n\nError: late and unhandled');
+  });
+
+  it('track.md: a track without tests.runFiles runs its targeted tests through heavy --now, with the runners it takes', () => {
+    const text = fs.readFileSync(path.resolve(__dirname, '../../../../plugin/agents/track.md'), 'utf8').replace(/\s+/g, ' ');
+    const line = 'otherwise `ravenseat heavy --now -- <command>` (only a targeted run of vitest, jest, pytest, go test, cargo test or dotnet test; any other command runs as it is)';
+    expect(text.includes(line), line).toBe(true);
+  });
+});
+
 describe('generic fallback for an unknown runner', () => {
   const filler = (from: number, n: number) => Array.from({ length: n }, (_, i) => `tests/test_mod.py::test_case_${from + i} PASSED  [ ${String(i % 100).padStart(3)}%]`);
   const pytest = () => {

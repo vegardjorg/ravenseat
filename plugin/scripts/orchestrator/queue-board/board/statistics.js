@@ -57,10 +57,11 @@ function duration(min) {
   const m = Math.round(min);
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
 }
-/** ST-B: the one duration form of the Statistics tab: under 60 min "38 min", under 48 h "1.6 h", else "2.1 d". */
+/** ST-B: the one duration form of the Statistics tab: "under 1 min", under 60 min "38 min", under 48 h "1.6 h", else "2.1 d". */
 function statDuration(min) {
   if (min == null || !Number.isFinite(Number(min))) return 'no data';
   const m = Number(min);
+  if (m > 0 && Math.round(m) < 1) return 'under 1 min';
   if (Math.round(m) < 60) return `${Math.round(m)} min`;
   if (m < 48 * 60) return `${counts(m / 60, 1)} h`;
   return `${counts(m / 1440, 1)} d`;
@@ -168,7 +169,8 @@ window.addEventListener('resize', () => {
   if (statResizeTimer) return;
   statResizeTimer = setTimeout(() => {
     statResizeTimer = 0;
-    if (t.view !== 'statistics' || !t.stat?.data) return;
+    // A tab's charts can be on the page before the tiles (summary) are in.
+    if (t.view !== 'statistics' || !(t.stat?.data || STAT_TABS.some((x) => statPartData(x.key)))) return;
     if (graphWidth() !== GW) draw();
     else fitCharts(main);
   }, 150);
@@ -743,7 +745,7 @@ function blockerTable(rows, windowDays) {
                 null,
                 el('th', { scope: 'row', text: r.code }),
                 el('td', { text: `${counts(r.count)}${r.open ? ` (${r.open} open)` : ''}` }),
-                el('td', { text: statDuration(Math.round(r.ms / 60_000)) }),
+                el('td', { text: statDuration(r.ms / 60_000) }),
               ),
             ),
           ),
@@ -821,8 +823,8 @@ function guardTable(g, windowDays, page = 1, onPage = null) {
           const next = guardTable(g, windowDays, to, onPage);
           card.replaceWith?.(next);
           // Keep the focus on the pressed side; at an end it is disabled, so the other button takes it.
-          const btn = next.querySelector?.(`[data-page="${which}"]`);
-          (btn && !btn.disabled ? btn : next.querySelector?.(`[data-page="${which === 'next' ? 'prev' : 'next'}"]`))?.focus?.();
+          const btn = next.querySelector?.(`[data-page="${CSS.escape(which)}"]`);
+          (btn && !btn.disabled ? btn : next.querySelector?.(`[data-page="${CSS.escape(which === 'next' ? 'prev' : 'next')}"]`))?.focus?.();
         })
       : null,
     ...(over.length
@@ -1164,10 +1166,12 @@ function stopsCard(g, days) {
 /**
  * STATS-QA-UI-2: whether enough fix rounds name the reviewer that caused them to say what a reviewer led to: a quarter or
  * more. Under that (or with no fix round) the views use neutral text, since a 0 then means "not tracked", in any project.
+ * Counted over the review rounds (eventStatistics.reviewerStatistics): a red gate's round has no reviewer to name. An
+ * older server sends only fix_rounds.
  */
 function fixesLinked(q, f) {
   const a = f?.reviewers ?? q?.catches?.numbers?.attribution;
-  const of = Number(a?.fix_rounds) || 0;
+  const of = Number(a?.review_rounds ?? a?.fix_rounds) || 0;
   const n = Number(a?.attributed) || 0;
   return { n, of, ok: of > 0 && n / of >= 0.25 };
 }
@@ -1352,7 +1356,7 @@ function rolesModelsCard(c, days, view = rolesView) {
             rolesView = key;
             const next = rolesModelsCard(c, days, key);
             card.replaceWith(next);
-            next.querySelector?.(`[data-view="${key}"]`)?.focus?.();
+            next.querySelector?.(`[data-view="${CSS.escape(key)}"]`)?.focus?.();
           },
         }),
       ),
@@ -1517,15 +1521,23 @@ function thinkingCard(roles, o = {}) {
   const rows = thinkingRows(roles);
   if (!rows) return el('section', attrs, title, el('p', { class: 'graph-remark', text: 'Not recorded yet.' }));
   const write = o.write ?? thinkingWrite;
+  // A role whose model was changed somewhere else since the run is left out: Undo must not overwrite that choice.
+  const undoable = (o.undo ?? []).filter((x) => {
+    const row = roles.rows.find((r) => r.name === x.role);
+    return !row || [x.next, x.set ?? null].includes(row.model_set ?? null);
+  });
+  const said = o.undo && !undoable.length ? null : o.status;
   const status = el('p', {
-    class: o.status?.error ? 'setting-error' : 'graph-remark',
-    role: o.status?.error ? 'alert' : 'status',
-    text: o.status?.text ?? '',
-    hidden: o.status?.text ? null : true,
+    class: said?.error ? 'setting-error' : 'graph-remark',
+    role: said?.error ? 'alert' : 'status',
+    text: said?.text ?? '',
+    hidden: said?.text ? null : true,
   });
   let card;
   // Draws the card again after a run: the values now in force (`applied` set, or put back) and what to say.
   const redraw = (now, next) => {
+    // Kept for the next draw of the page, so a refresh does not take the Undo away.
+    thinkingCard.kept = next.undo ? { status: next.status, undo: next.undo } : undefined;
     const drawn = { ...roles, rows: roles.rows.map((r) => (now.has(r.name) ? { ...r, model_set: now.get(r.name) } : r)) };
     card.replaceWith?.(thinkingCard(drawn, { ...o, ...next }));
   };
@@ -1539,16 +1551,16 @@ function thinkingCard(roles, o = {}) {
     return r;
   };
   // Undo puts back the value each role had before the run, through the same route.
-  const undo = o.undo
+  const undo = undoable.length
     ? el('button', {
         type: 'button',
         class: 'link-button thinking-undo',
         text: 'Undo',
-        'aria-label': `Undo: ${thinkingWhat(o.undo)}`,
+        'aria-label': `Undo: ${thinkingWhat(undoable)}`,
         onclick: async () => {
           undo.disabled = true;
-          const left = await thinkingUndo(o.undo, write);
-          const back = o.undo.filter((x) => !left.includes(x));
+          const left = await thinkingUndo(undoable, write);
+          const back = undoable.filter((x) => !left.includes(x));
           redraw(new Map(back.map((x) => [x.role, x.set])), {
             status: left.length
               ? { text: `Could not undo: ${thinkingWhat(left)}.`, error: true }
@@ -1579,7 +1591,7 @@ function thinkingCard(roles, o = {}) {
       'Thinking share of output per role, with the suggested cap: ' +
       rows.map((r) => `${r.name} ${counts(r.pct)} % (cap ${r.cap} %${r.over ? ', over' : ''})`).join(', ') +
       '.',
-    empty: 'Not recorded yet.',
+    empty: 'No thinking in the recorded output: every share is 0 %.',
   });
   const plan = thinkingPlan(rows);
   const buttons = [];
@@ -1993,7 +2005,10 @@ const statSectionId = (id) => `stat-section-${id}`;
 const statTabId = (id) => `stat-tab-${id}`;
 /** The section id (the tab) a panel was built for, from its element id; null for anything else. */
 const statSectionTab = (fold) => /^stat-section-(.+)$/.exec(fold?.id ?? '')?.[1] ?? null;
-/** ST-C: a tab's panel (role tabpanel, labelled by its tab); hidden unless it is the chosen tab. */
+/**
+ * ST-C: a tab's panel (role tabpanel, labelled by its tab); hidden unless it is the chosen tab. Not a Tab stop itself:
+ * its cards hold controls (WAI-ARIA); a panel with none, waiting or failed, gets its stop from bareSection.
+ */
 function statSection(id, title, ...content) {
   return el(
     'section',
@@ -2003,12 +2018,17 @@ function statSection(id, title, ...content) {
       role: 'tabpanel',
       'aria-labelledby': statTabId(id),
       'data-title': title,
-      tabindex: '0',
       'data-tab': id,
       hidden: id !== statTabNow() || null,
     },
     ...content,
   );
+}
+/** A panel with nothing to focus in it (a skeleton or an error line): the panel itself is the Tab stop. */
+function bareSection(id, title, ...content) {
+  const panel = statSection(id, title, ...content);
+  panel.setAttribute('tabindex', '0');
+  return panel;
 }
 
 /** The tab button that keeps focus through a redraw (the refresh rebuilds the page); null: none. */
@@ -2052,18 +2072,10 @@ function statTabList(now = statTabNow()) {
         onfocus: () => {
           statFocusTab = x.key;
         },
-        onblur: (e) => {
-          // M21: focus moved on (a relatedTarget), or a click on a spot that takes no focus: the tab still on the page
-          // once the event is over and no longer the active element. A blur from the redraw removing the tab, or from
-          // the browser window losing focus (the tab stays the active element), keeps it for refocusTab.
-          if (e.relatedTarget) statFocusTab = null;
-          else {
-            const tab = e.currentTarget;
-            queueMicrotask(() => {
-              if (tab?.isConnected && document.activeElement !== tab && statFocusTab === x.key) statFocusTab = null;
-            });
-          }
-        },
+        onblur: (e) =>
+          onFocusLeft(e, () => {
+            if (e.relatedTarget || statFocusTab === x.key) statFocusTab = null;
+          }),
       }),
     ),
   );
@@ -2083,14 +2095,14 @@ function chooseStatTab(key, from = null) {
     b.setAttribute('tabindex', on ? '0' : '-1');
   }
   for (const p of root.querySelectorAll('.stat-panel')) p.hidden = p.getAttribute('data-tab') !== key;
-  fitCharts(root.querySelector(`.stat-panel[data-tab="${key}"]`));
-  root.querySelector(`.stat-tabs [data-tab="${key}"]`)?.focus();
+  fitCharts(root.querySelector(`.stat-panel[data-tab="${CSS.escape(key)}"]`));
+  root.querySelector(`.stat-tabs [data-tab="${CSS.escape(key)}"]`)?.focus();
 }
 /** After a redraw: the focus back on the tab it was on, when the redraw dropped it (on the body). */
 function refocusTab(root) {
   if (statFocusTab == null) return;
   const a = document.activeElement;
-  if (!a || a === document.body) root?.querySelector?.(`.stat-tabs [data-tab="${statFocusTab}"]`)?.focus?.();
+  if (!a || a === document.body) root?.querySelector?.(`.stat-tabs [data-tab="${CSS.escape(statFocusTab)}"]`)?.focus?.();
 }
 
 /**
@@ -2309,6 +2321,22 @@ function statDays() {
   }
   return STAT_WINDOWS.includes(v) ? v : 14;
 }
+/**
+ * M21: calls `letGo` when the blur `e` means the reader left the button: focus moved on (a relatedTarget), or a click on
+ * a spot that takes no focus (the button still on the page once the event is over and no longer the active element). A
+ * blur from the redraw removing the button, or from the browser window losing focus (the button stays the active
+ * element), is not one: refocusTab and refocusWindow give the focus back.
+ */
+function onFocusLeft(e, letGo) {
+  if (e.relatedTarget) {
+    letGo();
+    return;
+  }
+  const button = e.currentTarget;
+  queueMicrotask(() => {
+    if (button?.isConnected && document.activeElement !== button) letGo();
+  });
+}
 /** The window button that keeps focus through the redraws a pick causes (null: none). */
 let statFocusDays = null;
 /**
@@ -2324,14 +2352,15 @@ function setStatDays(n) {
   if (typeof getStatistics === 'function') getStatistics();
 }
 /**
- * After a redraw: the focus back on the window button just pressed, when the redraw dropped it (on the body). Kept for
- * the redraw when the new figures arrive (a version again), then let go.
+ * After a redraw: the focus back on the window button just pressed, when the redraw dropped it (on the body). Each part
+ * of the new window redraws the page as it lands (the tiles, then the tabs), so it is kept until the last one is in or
+ * has failed, then let go.
  */
 function refocusWindow(root) {
   if (statFocusDays == null) return;
   const a = document.activeElement;
-  if (!a || a === document.body) root?.querySelector?.(`.stat-window [data-days="${statFocusDays}"]`)?.focus?.();
-  if (t.stat.data && t.stat.version) statFocusDays = null;
+  if (!a || a === document.body) root?.querySelector?.(`.stat-window [data-days="${CSS.escape(statFocusDays)}"]`)?.focus?.();
+  if (!STAT_TABS.some((x) => statWaiting(t.stat.parts ?? null, statDays(), x.key, t.stat.version, statPartError))) statFocusDays = null;
 }
 /** The 7d | 14d | 28d segmented control (role group, aria-pressed), the same .toggles as the other switches. */
 function windowPicker() {
@@ -2347,6 +2376,10 @@ function windowPicker() {
         'data-days': String(n),
         text: `${n}d`,
         onclick: () => setStatDays(n),
+        onblur: (e) =>
+          onFocusLeft(e, () => {
+            statFocusDays = null;
+          }),
       }),
     ),
   );
@@ -2397,7 +2430,7 @@ function statLoading() {
   const text = `Fetching the ${days}-day figures …`;
   return typeof lazyPending === 'function'
     ? lazyPending(text, { class: 'stat-loading' })
-    : el('p', { class: 'stat-state stat-loading', role: 'status', 'aria-busy': 'true', text });
+    : el('p', { class: 'stat-state stat-loading', role: 'status', text });
 }
 /** A visible chip for a card whose window does not follow the header (Efficiency: 28 days, as ravenseat cost). */
 const windowChip = (days) => el('span', { class: 'stat-chip', text: `${days}d` });
@@ -2596,7 +2629,7 @@ function costSectionOf(d) {
       ),
     );
     // STATS-THINKING-BOX-1: the thinking share per role in its own card (only with the roles part of the data).
-    if (c.roles) cards.push(thinkingCard(c.roles));
+    if (c.roles) cards.push(thinkingCard(c.roles, thinkingCard.kept));
   }
   // ST-INSIGHT-ROLES: role, model and effort with the fix rate; the older per-model card only without that data.
   const models = rolesModelsCard(c, d.windowDays) ?? modelsCard(d.metrics);
@@ -3279,7 +3312,7 @@ function topRowSkeleton() {
 /** A tab's panel while its part is on its way: the same panel (id, role, label), busy, with a status line and placeholders. */
 function sectionSkeleton(tab) {
   const label = STAT_TABS.find((x) => x.key === tab)?.label ?? tab;
-  const panel = statSection(tab, label, el('p', { class: 'empty', role: 'status', text: `Fetching ${label} …` }), statSkeleton());
+  const panel = bareSection(tab, label, el('p', { class: 'empty', role: 'status', text: `Fetching ${label} …` }), statSkeleton());
   panel.setAttribute('aria-busy', 'true');
   return panel;
 }
@@ -3303,7 +3336,7 @@ function partSections() {
     if (error) {
       const older = d ? ' The figures below are from the last answer.' : '';
       const line = el('p', { class: 'stat-state stat-state-error', role: 'alert', text: `Could not fetch ${x.label}: ${error}.${older}` });
-      if (!d) return statSection(x.key, x.label, line);
+      if (!d) return bareSection(x.key, x.label, line);
       const panel = STAT_SECTION_OF[x.key](d);
       panel.prepend(line);
       return panel;
@@ -3355,7 +3388,7 @@ function drawStatistics() {
       ? [statState(d) ?? statUpdating(), attentionStrip(d, targets), topRow(d), statFocusLine(d)]
       : t.stat.error
         ? [el('p', { class: 'stat-state stat-state-error', role: 'alert', text: `Could not fetch the key figures: ${t.stat.error}.` })]
-        : [loading ? null : el('p', { class: 'empty', role: 'status', text: 'Fetching the statistics …' }), topRowSkeleton()]
+        : [statUpdating() ?? (loading ? null : el('p', { class: 'empty', role: 'status', text: 'Fetching the statistics …' })), topRowSkeleton()]
     ).filter(Boolean),
     // ST-C: the four sub-tabs under the tiles, then their panels (one shown).
     statTabList(),

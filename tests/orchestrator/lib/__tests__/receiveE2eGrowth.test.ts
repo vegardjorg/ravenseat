@@ -33,6 +33,13 @@ describe('M2: the E2E growth check runs only with test files, from the main tree
       expect(e2eGrowthRun(['src/a.ts', f], { root: MAIN, exists: always }), f).toEqual({ script: SCRIPT, cwd: MAIN });
   });
 
+  it('receive and scripts/e2e-growth.mjs agree on what a test file is (receive keeps its own copy of the rule)', async () => {
+    const { e2eGrowthRun } = await load();
+    const { isTestFile } = await import('../../../../scripts/e2e-growth.mjs');
+    for (const f of ['a.test.ts', 'a.spec.tsx', 'a.test.mjs', 'a.spec.cjs', 'a.test.js', 'a.test.mtsx', 'a.test.json', 'test.ts', 'a.tests.ts', 'a.test.ts.snap'])
+      expect(e2eGrowthRun([f], { root: MAIN, exists: always }) !== null, f).toBe(isTestFile(f));
+  });
+
   it('no run when the main tree has no such script, or the main tree is not known', async () => {
     const { e2eGrowthRun } = await load();
     const seen: string[] = [];

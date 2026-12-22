@@ -421,9 +421,13 @@ function lowsRecord() {
   } catch (e) {
     die(`Stopped half way (${e?.message ?? e}). Run the same command again: it goes on from here.`);
   }
-  saveLowsState({ shown: state.shown, reviewed: brief.at });
+  // A refused proposal leaves the review open: the brief stays, so the same command tries its rows again.
+  if (!failed.length) saveLowsState({ shown: state.shown, reviewed: brief.at });
   for (const f of failed) console.log(`NOT PROPOSED ${f}`);
-  if (failed.length) process.exitCode = 1;
+  if (failed.length) {
+    console.log('The review stays open. Fix the cause above, then run the same command again: it goes on from here.');
+    process.exitCode = 1;
+  }
   const per = (v) => settled.filter((x) => x.verdict === v).length;
   const waiting = fixes.filter((x) => !movedTo.has(x.id)).length;
   console.log(
@@ -439,7 +443,7 @@ function lowsRecord() {
 function findingOutcome() {
   const FLOG = require('./lib/findingLog.js');
   const [id, outcome] = positional(2, ['--evidence']);
-  const evidence = val('--evidence');
+  const evidence = val('--evidence')?.trim();
   const usage = `${CLI} finding outcome <F-id> ${FLOG.OUTCOMES.join('|')} --evidence "<commit | file:line | task id | why>"`;
   if (!id || !outcome || !evidence || evidence.startsWith('--')) die(`Use: ${usage}`);
   const row = FLOG.read(null, { includeArchive: true }).rows.find((r) => r.id === id);

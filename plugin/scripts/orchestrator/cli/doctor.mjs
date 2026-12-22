@@ -121,6 +121,7 @@ const CP = require('./lib/conflictPredict.js');
 const CW = require('./lib/ciWatch.js');
 const GB = require('./lib/gitSurfaceBaseline.js');
 const MG = require('./lib/mergeGuard.js');
+const { escapeRe } = require('./lib/escapeRe.js');
 const SV = require('./lib/settingsView.js');
 
 /** The lowest Node major version the scripts support (package.json "engines"). */
@@ -520,7 +521,7 @@ function checkState() {
     try {
       left = fs
         .readdirSync(path.dirname(FILE))
-        .filter((n) => new RegExp(`^${path.basename(FILE).replace(/\./g, '\\.')}(\\.prev)?\\.(\\d+)(\\.[0-9a-f]+)?\\.tmp$`).test(n))
+        .filter((n) => new RegExp(`^${escapeRe(path.basename(FILE))}(\\.prev)?\\.(\\d+)(\\.[0-9a-f]+)?\\.tmp$`).test(n))
         .filter((n) => !QL.pidAlive(Number(n.match(/\.(\d+)(?:\.[0-9a-f]+)?\.tmp$/)[1])));
     } catch {
       left = []; // error-ignored: an unreadable folder is reported by the checks that need it
@@ -1427,6 +1428,8 @@ export async function cmdDoctor() {
     ['auto-agreed', () => [require('./lib/autoAgreed.js').doctorRow(CONFIG)]],
     ['user-hooks', () => require('./lib/userHooks.js').doctorRows(CONFIG, MAIN_TREE)], // HOOKS-1
     ['canary', checkCanary], ['code mode', checkCodeMode], ['mcp-instructions', checkMcpInstructions],
+    // BOARD-KEY-1: board.key off is one WARN (any local process, an agent too, can act as the owner on the board).
+    ['board key', () => require('./lib/boardKey.js').doctorRows(CONFIG).map((r) => warn(r.name, r.message, r.fix))],
     ['unused-context', () => require('./lib/doctorSummary.js').unusedContextRows(require('./lib/doctorSummary.js').readContextFacts({ root: MAIN_TREE }), { cli: CLI }).map((r) => info(r.name, r.message, r.fix))],
     ...REPO_CHECKS.map((fn) => [fn.name, fn]),
     ['cloud', checkCloud], ['machine', checkMachine],

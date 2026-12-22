@@ -69,6 +69,25 @@ describe('addedLines', () => {
     expect([...m.get('y.ts')]).toEqual([1]);
   });
 
+  it('reads the next file header when a hunk ends before its counts run out', () => {
+    const diff = [
+      'diff --git a/x.test.ts b/x.test.ts',
+      '--- a/x.test.ts',
+      '+++ b/x.test.ts',
+      '@@ -1,5 +1,5 @@',
+      '+one',
+      'diff --git a/y.ts b/y.ts',
+      '--- a/y.ts',
+      '+++ b/y.ts',
+      '@@ -6,0 +7 @@',
+      '+seven',
+    ].join('\n');
+    const m = addedLines(diff);
+    expect([...m.keys()]).toEqual(['x.test.ts', 'y.ts']);
+    expect([...m.get('x.test.ts')]).toEqual([1]);
+    expect([...m.get('y.ts')]).toEqual([7]);
+  });
+
   it('gives an empty map for an empty or missing diff, and skips a deleted file', () => {
     expect(addedLines('').size).toBe(0);
     expect(addedLines(undefined).size).toBe(0);
@@ -165,6 +184,17 @@ describe('isTestFile and latestTimes', () => {
     expect(t.get(SLOW)).toBe(120);
     expect(t.get(FAST)).toBe(30);
     expect(t.get('other.test.ts')).toBe(150);
+  });
+
+  it('a row from an overloaded run counts only for a file with no calm row and no median', () => {
+    const rows = [
+      { time: '2026-12-17T10:00:00Z', files: { [FAST]: 30 } },
+      { time: '2026-12-18T10:00:00Z', overloaded: true, files: { [FAST]: 190, [SLOW]: 900, 'only.test.ts': 70 } },
+    ];
+    const t = latestTimes(rows, { files: [{ file: SLOW, medianSec: 594 }] });
+    expect(t.get(FAST)).toBe(30);
+    expect(t.get(SLOW)).toBe(594);
+    expect(t.get('only.test.ts')).toBe(70);
   });
 
   it('takes no time from null, an empty string or a boolean (Number() makes them 0)', () => {

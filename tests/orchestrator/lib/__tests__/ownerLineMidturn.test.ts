@@ -31,7 +31,7 @@ const enqueue = (min: number, content?: string) => J({ type: 'queue-operation', 
 const dequeue = (min: number) => J({ type: 'queue-operation', operation: 'dequeue', timestamp: ago(min) });
 const remove = (min: number, content: string) => J({ type: 'queue-operation', operation: 'remove', timestamp: ago(min), content });
 const popAll = (min: number) => J({ type: 'queue-operation', operation: 'popAll', timestamp: ago(min), content: 'yes, T-' });
-const midTurn =(text: string, min: number) =>
+const midTurn = (text: string, min: number) =>
   J({
     type: 'attachment',
     uuid: `a-${text}`,

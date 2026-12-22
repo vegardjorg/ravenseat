@@ -88,6 +88,26 @@ describe('doneWhenWarning', () => {
       expect(DC.doneWhenWarning('T-5', cmd), cmd).toBeNull();
   });
 
+  // Review rest of EX-S3: the part that decides the exit code is read like the quiet forms (grouping, a program path,
+  // .exe, env, sh -c), and more programs that only pass text on count.
+  it('a no-op or a pass-through that decides is seen through grouping, a path, .exe, |& and sh -c', () => {
+    for (const cmd of [
+      '(npm test || true)', '{ npm test; true; }', 'npm test || (true)', 'npm test; /bin/true', 'npm test || CI=1 true',
+      'sh -c "npm test || true"', "bash -c 'npm test; exit 0'", 'npm test || sh -c "true"',
+      'npm test | tee.exe log', 'npm test |& tee log', 'sh -c "npm test | tee log"', 'npm test | (cat)',
+      'npm test | sed s/a/b/', 'npm test | tr a b', 'npm test | cut -c1-80', "npm test | awk '{print $1}'", 'npm test | grep -v noise', 'npm test 2>&1 | grep -iv noise',
+    ])
+      expect(DC.doneWhenWarning('T-6', cmd), cmd).toMatch(/^WARNING T-6: done command checks nothing \(/);
+    // The last part is a check of its own, or fails by itself: no "checks nothing".
+    for (const cmd of [
+      'npm test || ! true', '(npm test)', 'sh -c "npm test"', 'sh -c "true" && sh -c "npm test"', 'npm test |& grep passed',
+      "npm test | awk '/fail/ { exit 1 }'", 'git diff --name-only | grep -v docs', 'cat a.txt | grep -v x', 'grep -v x a.txt', 'git ls-files | xargs npx eslint',
+    ])
+      expect(DC.doneWhenWarning('T-6', cmd), cmd).toBeNull();
+    for (const cmd of ['grep.exe -q x a.js', 'npm test |& grep -q x'])
+      expect(DC.doneWhenWarning('T-6', cmd), cmd).toMatch(/fails without saying why/);
+  });
+
   it('is a warning only: doneWhenErrors still accepts these commands', () => {
     expect(DC.doneWhenErrors({ done_when: 'true' })).toEqual([]);
     expect(DC.doneWhenErrors({ done_when: 'grep -q x a.js' })).toEqual([]);

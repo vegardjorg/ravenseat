@@ -11,12 +11,14 @@
 // output once and ends with the run's exit code; (3) the same gates on the same commit are never started twice while one
 // runs: a second call waits for the first run; (4) a run over the hard cap is ended and reported red as timed out;
 // (5) QUEUE_WAIT=off keeps the old blocking behaviour; (6) an unknown run id is a usage error; (7) HN-5: `wait` and
-// `rescue` print the running host's wakeup and schedule text from its adapter.
+// `rescue` print the running host's wakeup and schedule text from its adapter; (8) GATE-WRAPPERS-1: the node processes
+// around one precheck, counted, and the time limit, the log, the detach and the tree kill they are there for.
 // Small budgets come from QUEUE_WAIT_BLOCK_SEC and QUEUE_WAIT_HARD_SEC so the tests stay fast.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { seedQueue } from './helpers/seedQueue';
@@ -227,6 +229,85 @@ describe('wait mode for long calls', () => {
     expect(r.code).toBe(2);
     expect(r.err).toMatch(/no run gates-nosuchrun/);
   }, 30_000);
+});
+
+// GATE-WRAPPERS-1: the node processes in a row around one precheck (each 20 to 25 MB that only waits), counted on a real
+// run, and what each of them is there for: the time limit, the log, and no process left when one of them is killed.
+describe('GATE-WRAPPERS-1: the processes around one precheck', () => {
+  /** A project with one precheck command (a leaf script), and a trace of every node process the run starts. */
+  function precheckProject(leafCode: string, budgetSec = 60) {
+    const files = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-chain-'));
+    temporary.push(files);
+    const slash = (f: string) => path.join(files, f).replace(/\\/g, '/');
+    const leafPid = path.join(files, 'leaf.pid');
+    fs.writeFileSync(slash('leaf.cjs'), `require('fs').writeFileSync(${JSON.stringify(leafPid)}, String(process.pid));\n${leafCode}\n`);
+    // Loaded by every node process below (NODE_OPTIONS): one line each, so no process list is needed.
+    fs.writeFileSync(
+      slash('trace.cjs'),
+      `require('fs').appendFileSync(${JSON.stringify(slash('trace.txt'))}, JSON.stringify({ pid: process.pid, ppid: process.ppid, script: require('path').basename(process.argv[1] || '') }) + '\\n');\n`,
+    );
+    const p = project([], { gates: { quick: [], full: [], precheck: [{ name: 'leaf', command: `node "${slash('leaf.cjs')}"`, files: ['*.txt'], budgetSec }] } });
+    fs.writeFileSync(path.join(p.repo, 'b.txt'), 'b\n'); // the changed file the check is about
+    const more = { NODE_OPTIONS: `--require "${slash('trace.cjs')}"` };
+    const trace = () =>
+      fs.readFileSync(slash('trace.txt'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { pid: number; ppid: number; script: string });
+    return { ...p, more, trace, leafPid, log: path.join(files, 'gates.log') };
+  }
+
+  const { pidAlive: alive } = createRequire(import.meta.url)(path.join(path.dirname(RAVENSEAT), 'lib', 'pidIdentity.js')) as { pidAlive: (pid: number) => boolean };
+  async function until(what: string, ok: () => boolean, ms = 30_000) {
+    const end = Date.now() + ms;
+    while (!ok()) {
+      if (Date.now() > end) throw new Error(`waited ${ms} ms: ${what}`);
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  }
+  /** The leaf hangs, and ends by itself after a minute, so a red run leaves nothing behind. */
+  const HANG = 'setInterval(() => {}, 1000); setTimeout(() => process.exit(1), 60_000);';
+
+  it('one precheck has five node processes in a row before the command (six before), each the parent of the next', () => {
+    const p = precheckProject('');
+    const r = p.run(['gates', '--precheck', '--log', p.log], p.more);
+    expect(r.code, `${r.out}${r.err}`).toBe(0);
+    const chain = p.trace();
+    expect(chain.map((x) => x.script)).toEqual(['ravenseat.mjs', 'waitRunner.js', 'treeRun.js', 'gates.mjs', 'treeRun.js', 'leaf.cjs']);
+    // Up to the shell that starts the leaf: a real chain, not five processes side by side.
+    for (let i = 1; i < 5; i++) expect(chain[i].ppid, chain[i].script).toBe(chain[i - 1].pid);
+  }, 60_000);
+
+  it('the time limit: exit 3, a TIMEOUT line, the command in the log file, and the command is ended', async () => {
+    const p = precheckProject(`console.log('leaf-said-this'); ${HANG}`, 5);
+    const r = p.run(['gates', '--precheck', '--log', p.log], p.more);
+    expect(r.code, `${r.out}${r.err}`).toBe(3);
+    expect(r.out).toMatch(/TIMEOUT/);
+    expect(fs.readFileSync(p.log, 'utf8')).toMatch(/===== node ".*leaf\.cjs" \(exit [^)]*, timeout\) =====\r?\n.*leaf-said-this/);
+    const leaf = Number(fs.readFileSync(p.leafPid, 'utf8'));
+    await until('the leaf is ended at the time limit', () => !alive(leaf));
+  }, 90_000);
+
+  // Every process of the chain that the run does not outlive on purpose: the runner, its guard's child (the gates) and,
+  // without the wait mode, the called process itself. The first call may be stopped: the run then goes on (detached).
+  for (const [who, index, wait] of [['the wait runner', 1, ''], ['the gates process', 3, ''], ['the called process, without the wait mode', 0, 'off']] as const)
+    // Windows only without the wait mode: on Linux and macOS a SIGKILL of ravenseat.mjs does not end its spawnSync child (so before GATE-WRAPPERS-1 too).
+    it.skipIf(wait === 'off' && process.platform !== 'win32')(`${who} is killed without warning: the command does not live on`, async () => {
+      const p = precheckProject(HANG);
+      const call = p.runAsync(['gates', '--precheck'], { ...p.more, ...(wait ? { QUEUE_WAIT: wait } : {}) });
+      await until('the leaf runs', () => fs.existsSync(p.leafPid) && fs.readFileSync(p.leafPid, 'utf8') !== '');
+      const leaf = Number(fs.readFileSync(p.leafPid, 'utf8'));
+      expect(alive(leaf)).toBe(true);
+      process.kill(p.trace()[index].pid, 'SIGKILL');
+      await until('the leaf is ended', () => !alive(leaf));
+      expect((await call).code).not.toBe(0);
+    }, 90_000);
+
+  it('the first call is killed: the run goes on (detached) and the command reaches its end', async () => {
+    const p = precheckProject(`setTimeout(() => require('fs').writeFileSync(__filename + '.end', 'x'), 3000);`);
+    const call = p.runAsync(['gates', '--precheck'], p.more);
+    await until('the leaf runs', () => fs.existsSync(p.leafPid));
+    process.kill(p.trace()[0].pid, 'SIGKILL');
+    await call;
+    await until('the leaf reached its end', () => fs.existsSync(path.join(path.dirname(p.leafPid), 'leaf.cjs.end')));
+  }, 90_000);
 });
 
 // WAIT-PULSE: `ravenseat wait --pulse` replaces the timed pulse prompt. Every --check-min minutes it looks (read only)

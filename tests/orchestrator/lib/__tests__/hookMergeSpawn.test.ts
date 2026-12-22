@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { cleanEnv, runNode } from '../../__tests__/helpers/runNode';
 
+// hook-env-ok: runs with its cwd and CLAUDE_PROJECT_DIR in a temp git project, and cleanEnv keeps VITEST (no guard row)
 const HOOK = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'hook-push-guard.mjs');
 const J = (o: object) => JSON.stringify(o);
 

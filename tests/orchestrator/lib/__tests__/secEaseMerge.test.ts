@@ -210,17 +210,17 @@ describe('the batch kind (gateKindFor fed by raiseList + protectedHit) agrees wi
   // uses. batchGateSet itself is not exported (it reads the module CONFIG), so its own wiring is not checked here.
   const batchKind = (files: string[], cfg: { gates: object; protectedPaths?: string[] }) => {
     const hit = GC.protectedHit(files, GC.raiseList(cfg.gates, cfg.protectedPaths).raise);
-    return BM.gateKindFor([{ id: 'A', class: 'K', migr_block: null, raised: hit ? `${hit.path} (${hit.entry})` : null }], { ciProof: true, workflows: ['ci.yml'] }).kind;
+    return BM.gateKindFor([{ id: 'A', class: 'K', migr_block: null, raised: hit ? `${hit.path} (${hit.entry})` : null }]).cls;
   };
 
-  it('for each file and each raisePaths value, the batch is full exactly when the solo gate raises to D+', () => {
+  it('for each file and each raisePaths value, the batch runs the class list the solo gate runs (D+ when it raises)', () => {
     const protectedPaths = MG.withPaths(undefined);
     const files = ['.vscode/tasks.json', '.claude/settings.json', 'queue.config.json', 'src/a.ts', '.github/dependabot.yml'];
     for (const raisePaths of [undefined, true, ['src/']]) {
       const cfg = { gates: { ...gates, ...(raisePaths === undefined ? {} : { raisePaths }) }, protectedPaths };
       for (const f of files) {
-        const solo = GC.gatesForTask({ class: 'K' }, [f], cfg).cls === 'D+';
-        expect(batchKind([f], cfg) === 'full', `${f} raisePaths=${JSON.stringify(raisePaths)}`).toBe(solo);
+        const solo = GC.gatesForTask({ class: 'K' }, [f], cfg).cls;
+        expect(batchKind([f], cfg), `${f} raisePaths=${JSON.stringify(raisePaths)}`).toBe(solo);
       }
     }
   });

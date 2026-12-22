@@ -10,7 +10,9 @@
 // ends a process it cannot confirm as Ravenseat's own guard; (6) overtime per track against factor x estimate;
 // (7) priority: BELOW_NORMAL, never IDLE, and a failure is no error; (8) a real guard run registers itself while it
 // runs, removes the file at the end and tags its command; with lowerPriority on it is BELOW_NORMAL by the time it
-// registers (read from outside, FLAKY-GUARD-1). Only processes this test starts run.
+// registers (read from outside, FLAKY-GUARD-1); (9) lib/treeRun.js runBounded returns when its run has ended, also while
+// a leftover process holds the output, with the same result as before (RUN-PIPE-HANG-1). Only processes this test
+// starts run.
 // =============================================================
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -547,4 +549,194 @@ describe('killTree on Windows (HARD-2)', () => {
     TR.killTree(child.pid as number, 'win32', () => ({ status: null, error: err }));
     await expect(Promise.race([exited.then(() => 'gone'), new Promise((r) => setTimeout(() => r('alive'), 10_000))])).resolves.toBe('gone');
   });
+});
+
+// RUN-PIPE-HANG-1: runBounded returned only when a process that had left the run's tree closed the output it inherited,
+// at most 30 s (FALLBACK_MS) past the limit, and then called a green run timed out. Real processes: the bug is in what
+// the operating system does with inherited handles, so a fake spawn cannot show it.
+describe('runBounded with real processes (RUN-PIPE-HANG-1)', () => {
+  type Bounded = { status: number | null; stdout: string; stderr: string; timedOut: boolean; error?: Error & { code?: string } };
+  const TR = require('../../../../plugin/scripts/orchestrator/lib/treeRun.js') as {
+    alive: (pid: number) => boolean;
+    GRACE_MS: number;
+    leftInGroup: (pid: number, platform: string, kill: (pid: number, signal: unknown) => void) => boolean;
+    runBounded: (command: string, o: { cwd: string; timeoutMs: number; maxBuffer?: number; spawn: (f: string, a: string[], o: object) => unknown }) => Bounded;
+  };
+  const LIMIT_MS = 60_000; // for a run that ends by itself
+  const run = (command: string, cwd: string, o: { timeoutMs?: number; maxBuffer?: number } = {}) =>
+    TR.runBounded(command, { cwd, timeoutMs: LIMIT_MS, ...o, spawn: (f, a, opts) => spawnSync(f, a, { ...opts, env: hermeticEnv() }) });
+  const script = (dir: string, name: string, text: string) => {
+    fs.writeFileSync(path.join(dir, name), text);
+    return `node ${name}`;
+  };
+
+  // How long the leftover lives by itself. Under the short limit below plus FALLBACK_MS, so a call that waits for it
+  // returns after its end: "the leftover still lives when the call returns" is the whole check, with no clock.
+  const HOLD_MS = 32_000;
+  /**
+   * leave.cjs starts a detached process that inherits stdout and stderr, waits until it runs, and ends. With the
+   * argument in-group the process is not detached: on POSIX it stays in the run's process group.
+   */
+  const withLeftover = () => {
+    const dir = tempDir();
+    script(
+      dir,
+      'hold.cjs',
+      `const fs = require('node:fs');
+fs.writeFileSync('holder.tmp', String(process.pid));
+fs.renameSync('holder.tmp', 'holder.pid');
+process.chdir(require('node:path').parse(process.cwd()).root); // it holds the output only, not the folder
+setTimeout(() => process.exit(0), ${HOLD_MS});
+`,
+    );
+    const leave = script(
+      dir,
+      'leave.cjs',
+      `const fs = require('node:fs');
+require('node:child_process')
+  .spawn(process.execPath, ['hold.cjs'], { detached: process.argv[2] !== 'in-group', stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true })
+  .unref();
+const t = setInterval(() => {
+  if (!fs.existsSync('holder.pid')) return;
+  clearInterval(t);
+  console.log('to out');
+  console.error('to err');
+  process.exitCode = 3;
+}, 20);
+`,
+    );
+    /** True when the leftover lives; it is then ended, so the test leaves nothing behind. */
+    const livedOn = () => {
+      const pid = Number(fs.readFileSync(path.join(dir, 'holder.pid'), 'utf8'));
+      const lives = TR.alive(pid);
+      if (lives) process.kill(pid, 'SIGKILL');
+      return lives;
+    };
+    return { dir, leave, livedOn };
+  };
+
+  it.skipIf(process.platform === 'win32')('POSIX: a leftover still in the process group of the run is ended when the grace runs out', async () => {
+    const { dir, leave, livedOn } = withLeftover();
+    const r = run(`${leave} in-group`, dir);
+    expect(r).toMatchObject({ status: 3, stdout: 'to out\n', stderr: 'to err\n', timedOut: false });
+    // A moment for init to reap the ended process (until then its pid still answers), far under HOLD_MS.
+    const pid = Number(fs.readFileSync(path.join(dir, 'holder.pid'), 'utf8'));
+    for (let i = 0; i < 50 && TR.alive(pid); i++) await new Promise((res) => setTimeout(res, 100));
+    expect(livedOn(), 'a background child in the process group outlived the run').toBe(false);
+  }, 120_000);
+
+  it.skipIf(process.platform === 'win32')('POSIX: a stop signal during the grace ends the leftover in the process group of the run too', async () => {
+    const { dir, leave, livedOn } = withLeftover();
+    const s = spawn(process.execPath, [TR_PATH, String(LIMIT_MS), `${leave} in-group`, String(process.pid)], { cwd: dir, env: hermeticEnv(), stdio: ['ignore', 'pipe', 'ignore'] });
+    const ended = new Promise<number | null>((resolve) => s.once('exit', (code) => resolve(code)));
+    // The command writes as it ends, so one second later its guard is gone and the grace (5 s) runs. A slower machine
+    // gets the signal before that, and then the whole tree is ended: the same outcome.
+    await new Promise((resolve) => s.stdout.once('data', resolve));
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    s.kill('SIGTERM');
+    expect(await ended, 'ended by the grace, not by the signal').toBe(1);
+    const pid = Number(fs.readFileSync(path.join(dir, 'holder.pid'), 'utf8'));
+    for (let i = 0; i < 50 && TR.alive(pid); i++) await new Promise((res) => setTimeout(res, 100));
+    expect(livedOn(), 'the leftover outlived the stop').toBe(false);
+  }, 120_000);
+
+  it('the group of an ended run is only signalled later when something was left in it as the guard ended', () => {
+    const asked: unknown[][] = [];
+    const answer = (code: string | null) => (pid: number, signal: unknown) => {
+      asked.push([pid, signal]);
+      if (code) throw Object.assign(new Error(code), { code });
+    };
+    expect(TR.leftInGroup(42, 'linux', answer(null))).toBe(true);
+    expect(TR.leftInGroup(42, 'linux', answer('EPERM'))).toBe(true);
+    // Empty: the number is free, and can be another program's group before the grace is over.
+    expect(TR.leftInGroup(42, 'linux', answer('ESRCH'))).toBe(false);
+    expect(asked).toEqual([[-42, 0], [-42, 0], [-42, 0]]); // signal 0 only asks
+    expect(TR.leftInGroup(42, 'win32', answer(null))).toBe(false);
+    expect(asked).toHaveLength(3);
+  });
+
+  it('the grace is short: a fixed bound, since a clock around the real runs below would measure the load of the machine', () => {
+    expect(TR.GRACE_MS).toBeGreaterThan(0);
+    expect(TR.GRACE_MS).toBeLessThanOrEqual(5000);
+  });
+
+  it('the command ended while a leftover process holds its output: returns with the exit code and the output so far', () => {
+    const { dir, leave, livedOn } = withLeftover();
+    const r = run(leave, dir);
+    expect(livedOn(), 'the call waited for the leftover process (or ended it)').toBe(true);
+    expect(r).toMatchObject({ status: 3, stdout: 'to out\n', stderr: 'to err\n', timedOut: false });
+    expect(r.error).toBeUndefined();
+  }, 120_000);
+
+  it('the limit is reached while a leftover process holds the output: returns with timedOut', () => {
+    const { dir, livedOn } = withLeftover();
+    const hang = script(
+      dir,
+      'hang.cjs',
+      `require('node:child_process').spawnSync(process.execPath, ['leave.cjs'], { stdio: 'inherit', windowsHide: true });
+setTimeout(() => {}, 60000);
+`,
+    );
+    const r = run(hang, dir, { timeoutMs: 8000 });
+    expect(livedOn(), 'the call waited for the leftover process (or ended it)').toBe(true);
+    expect(r).toMatchObject({ status: 1, stdout: 'to out\n', timedOut: true });
+    expect(r.error).toBeUndefined();
+  }, 120_000);
+
+  it('the result of a green run, a red run, a run over the limit and one that cannot start', () => {
+    const dir = tempDir();
+    const say = script(dir, 'say.cjs', "console.log('to out');console.error('to err');process.exitCode = Number(process.argv[2]);\n");
+    for (const status of [0, 3]) {
+      const r = run(`${say} ${status}`, dir);
+      expect(r).toMatchObject({ status, stdout: 'to out\n', stderr: 'to err\n', timedOut: false });
+      expect(r.error).toBeUndefined();
+    }
+    const over = run(script(dir, 'hang.cjs', "console.log('started');setTimeout(() => {}, 60000);\n"), dir, { timeoutMs: 4000 });
+    expect(over).toMatchObject({ status: 1, stdout: 'started\n', timedOut: true });
+    expect(over.error).toBeUndefined();
+    const noFolder = run('node -v', path.join(dir, 'gone'));
+    expect(noFolder).toMatchObject({ status: null, timedOut: false, error: { code: 'ENOENT' } });
+    const unknown = run('no-such-command-here', dir);
+    expect(unknown).toMatchObject({ stdout: '', timedOut: false });
+    expect(unknown.error).toBeUndefined();
+    expect(unknown.status).toBeGreaterThan(0);
+    expect(unknown.stderr).toContain('no-such-command-here');
+  }, 240_000);
+
+  it('large output on both streams is whole, and output over maxBuffer is an error', () => {
+    const dir = tempDir();
+    const LINES = 200_000;
+    const big = (mark: string) => `${mark} æøå 0123456789 0123456789\n`.repeat(LINES);
+    const flood = script(
+      dir,
+      'flood.cjs',
+      `const big = (mark) => (mark + ' æøå 0123456789 0123456789\\n').repeat(${LINES});
+process.stdout.write(big('out'));
+process.stderr.write(big('err'));
+`,
+    );
+    const r = run(flood, dir);
+    expect(r).toMatchObject({ status: 0, timedOut: false });
+    // compared as booleans: a failing text diff of 7 MB would hide the reason
+    expect([r.stdout.length, r.stderr.length]).toEqual([big('out').length, big('err').length]);
+    expect([r.stdout === big('out'), r.stderr === big('err')]).toEqual([true, true]);
+    expect(run(flood, dir, { maxBuffer: 1000 })).toMatchObject({ timedOut: false, error: { code: 'ENOBUFS' } });
+  }, 240_000);
+
+  it('output that cannot be passed on is a failed run with that reason, never green', () => {
+    const dir = tempDir();
+    const say = script(dir, 'say.cjs', "console.log('lost');\n");
+    const fd = fs.openSync(path.join(dir, 'say.cjs'), 'r'); // stdout opened for reading only: every write to it fails
+    try {
+      const r = TR.runBounded(say, {
+        cwd: dir,
+        timeoutMs: LIMIT_MS,
+        spawn: (f, a, opts) => spawnSync(f, a, { ...opts, stdio: ['ignore', fd, 'pipe', 'pipe'], env: hermeticEnv() }),
+      });
+      expect(r).toMatchObject({ status: 1, timedOut: false });
+      expect(r.error?.message).toMatch(/output of the run could not be passed on/);
+    } finally {
+      fs.closeSync(fd);
+    }
+  }, 120_000);
 });

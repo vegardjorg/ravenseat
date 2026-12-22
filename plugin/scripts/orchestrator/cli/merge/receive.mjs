@@ -46,7 +46,8 @@ const SUMMARY_KEEP = [
   /^(?:BATCH|MERGE) GATE DECIDES: /,
   /^Done command (?:GREEN|RED) /,
   /^NOT DONE: /,
-  /\bRESULT status=\S/,
+  // The lines receive prints the RESULT line in (never "RESULT status=" in the middle of any other line).
+  /^(?:The track says: |\S+: review · |(?:Report delivery|NO REPORT DELIVERY): .*\b)RESULT status=\S/,
   /^WIRING: \d+ open item/,
   // The agent start lines are each client's own (HN-4): summaryKeeps asks the adapters (isDispatchLine), so the
   // Claude `subagent_type=` line and the Antigravity intent (cicd-RV115) are kept as before, and a new client's too.
@@ -108,7 +109,8 @@ let summaryTap = null;
 
 /**
  * Starts the tap (once per process). `out` and `proc` are for tests; the CLI passes nothing.
- * @returns {{ setWire: (n: number|null) => void, flush: () => string[] }}
+ * @returns {{ setWire: (n: number|null) => void, aside: (print: () => void) => void, flush: () => string[] }} aside:
+ *   what `print` writes is printed and never kept (printTrackText)
  */
 export function startSummary(id, { out = process.stdout, proc = process } = {}) {
   if (summaryTap) return summaryTap;
@@ -116,6 +118,7 @@ export function startSummary(id, { out = process.stdout, proc = process } = {}) 
   let wire = null;
   let rest = '';
   let done = false;
+  let paused = false;
   const orig = out.write;
   const take = (text) => {
     const parts = (rest + text).split(/\r?\n/);
@@ -125,7 +128,7 @@ export function startSummary(id, { out = process.stdout, proc = process } = {}) 
   };
   out.write = function summaryWrite(chunk, ...more) {
     try {
-      if (!done) take(typeof chunk === 'string' ? chunk : Buffer.isBuffer(chunk) || chunk instanceof Uint8Array ? Buffer.from(chunk).toString('utf8') : '');
+      if (!done && !paused) take(typeof chunk === 'string' ? chunk : Buffer.isBuffer(chunk) || chunk instanceof Uint8Array ? Buffer.from(chunk).toString('utf8') : '');
     } catch {
       // error-ignored: the summary is a reading aid; the output itself goes on unchanged
     }
@@ -142,8 +145,37 @@ export function startSummary(id, { out = process.stdout, proc = process } = {}) 
     return block;
   };
   proc.once('exit', flush);
-  summaryTap = { setWire: (n) => { wire = n == null ? null : Number(n) || 0; }, flush };
+  const aside = (print) => {
+    paused = true;
+    try {
+      print();
+    } finally {
+      paused = false;
+    }
+  };
+  summaryTap = { setWire: (n) => { wire = n == null ? null : Number(n) || 0; }, aside, flush };
   return summaryTap;
+}
+
+/**
+ * FIX-REVIEW-1812C-1: prints text the track wrote (its owner questions, its assumptions) past the summary's tap, so a
+ * line in it shaped like a key line ("Gates GREEN at ...") is never copied into the block as receive's own. Any new
+ * print of whole lines from a track's report or answer goes through here.
+ * @param {string} text
+ * @param {(text: string) => void} [say] for tests
+ */
+export function printTrackText(text, say = (t) => console.log(t)) {
+  if (summaryTap) summaryTap.aside(() => say(text));
+  else say(text);
+}
+
+/**
+ * Prints the track's owner questions, which would otherwise stay in a file nobody opens. The text is the track's own
+ * (printTrackText). `say` is for tests.
+ */
+export function printQuestion(asked, say = (t) => console.log(t)) {
+  say(`Owner question(s) from the track (${asked.count}), also in ${CLI} decide:`);
+  printTrackText(asked.text ?? "  (no \"Owner questions\" section: read the track's report and answer)", say);
 }
 
 /** For tests: forget the tap of this process (the CLI never calls it). */
@@ -189,11 +221,6 @@ export function receiveIntake() {
   claimReceive(id);
   // RECEIVE-SUMMARY-1: from here every line receive prints passes the tap, and the run ends with the summary block.
   startSummary(id);
-  /** Prints the track's owner questions. They would otherwise stay in a file nobody opens. */
-  const printQuestion = (asked) => {
-    console.log(`Owner question(s) from the track (${asked.count}), also in ${CLI} decide:`);
-    console.log(asked.text ?? "  (no \"Owner questions\" section: read the track's report and answer)");
-  };
   /**
    * PS-4 (lib/startChecks.js): ownerQuestions=<n> against the items in the report's owner question section. A mismatch
    * is one NOTE line, never a stop; planChecks.ownerQuestionCount false turns it off.
@@ -344,12 +371,13 @@ export function receiveIntake() {
   // A cloud mission is built elsewhere and has no mark, so it is not checked.
   const suspicious = OM.suspicious([reportText, trackReply], o0?.cloud ? null : missionMark(o0));
   for (const l of OM.receiveLines(id, suspicious)) console.log(l);
+  for (const l of require('./lib/planCopy.js').receivePlans({ cls: o0.class, dir: reportPath ? path.dirname(reportPath) : path.join(scratch, id) })) console.log(l);
   if (asked) printQuestion(asked);
   ownerQuestionNote({ result, reportText, reply: trackReply });
   // The choices the track made itself: shown here and in the package so the owner reads them before the merge.
   const assumptions = L.assumptionSection(reportText) ?? L.assumptionSection(trackReply);
   if (assumptions)
-    console.log(
+    printTrackText(
       `Assumptions ${id}'s track made (read them before you merge; to change one: ${CLI} resume ${id} --reason fix --answer "<text>"):\n${assumptions}`,
     );
   // The other live tasks, read once for both fingerprint checks (each parse of queue.json costs about 50 ms).
@@ -421,8 +449,8 @@ function stopOnForeignAttempt(o0, { reply, reportText, reportPath }) {
 // missing report, an old one, one without a RESULT line, an unfinished one and a code task with no commits stay their own
 // stops, each with its own line (the old "Nothing to receive" path).
 
-/** The task classes whose delivery is a report and no commit (lib/taskFields.js READING_CLASSES). */
-const REPORT_CLASSES = ['U'];
+/** The task classes whose delivery is a report and no commit: the classes that only read. */
+const { READING_CLASSES: REPORT_CLASSES } = require('./lib/taskFields.js');
 
 /**
  * What a delivery with no commits is. Pure.
@@ -661,15 +689,41 @@ function fixRoundLines({ o0, picked, gateCheck }) {
  * the judgement.json beside the track's report. WARN and NOTE lines, never a stop. No report gives none here: the
  * REPORT MISSING line already says it.
  */
-function coverageOf({ o0, result, reportPath, changed }) {
+export function coverageOf({ o0, result, reportPath, changed }, { fsImpl = fs, reportsFor = reviewReportsFor, config = CONFIG } = {}) {
   if (!reportPath) return [];
+  const file = path.join(path.dirname(reportPath), 'judgement.json');
   let judgement = null;
   try {
-    judgement = fs.readFileSync(path.join(path.dirname(reportPath), 'judgement.json'), 'utf8');
+    judgement = fsImpl.readFileSync(file, 'utf8');
   } catch {
     judgement = null; // error-ignored: a hand-written report has none, and coverageLines says so in one NOTE
   }
-  return require('./lib/receiveClaims.js').coverageLines({ task: o0, judgement, changed, result, config: CONFIG });
+  const RC = require('./lib/receiveClaims.js');
+  const old = judgement != null && RC.setupOf(config).claims ? olderThanReview({ o0, file, fsImpl, reportsFor }) : null;
+  return [...(old ? [old] : []), ...RC.coverageLines({ task: o0, judgement, changed, result, config })];
+}
+
+/**
+ * OUTSIDE-FIX-1: the NOTE when judgement.json was written before the task's newest review report (it may be left from the
+ * round that review read), else null. Held against the reviewers' reports, never track-result.md: draft-result writes
+ * that one after judgement.json on every delivery. A time that cannot be read gives null, so receive goes on without it.
+ */
+function olderThanReview({ o0, file, fsImpl, reportsFor }) {
+  try {
+    const written = fsImpl.statSync(file).mtimeMs;
+    const newest = reportsFor(o0)
+      .map((r) => ({ type: r.type, ms: Date.parse(r.time ?? '') })) // node-safety-ok: NaN is left out on the next line
+      .filter((r) => Number.isFinite(r.ms))
+      .reduce((a, b) => (a && a.ms >= b.ms ? a : b), null);
+    if (!newest || !(written < newest.ms)) return null;
+    const iso = (t) => new Date(t).toISOString();
+    return (
+      `NOTE coverage (${o0.id}): judgement.json (${iso(written)}) is older than the newest review report (${newest.type}, ${iso(newest.ms)}), ` +
+      'so its answers may be from an earlier round: check them against the diff before you rely on them.'
+    );
+  } catch {
+    return null; // error-ignored: no readable time, so nothing to compare; the answers are checked as before
+  }
 }
 
 /**

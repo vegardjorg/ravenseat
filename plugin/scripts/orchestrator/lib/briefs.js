@@ -28,16 +28,19 @@ const MAX_BLOCKS = 3;
 const MAX_TOKENS = 600;
 /** At most this many body lines per brief; the rest is cut (owner 18.12: keep each brief short). */
 const MAX_BODY_LINES = 12;
-const CHARS_PER_TOKEN = 4;
 /** How specific a match is: lower wins over the cap. */
 const RANK = Object.freeze({ label: 0, feature: 1, project: 2, domain: 3, class: 4, always: 5 });
 const ID_RE = /^[A-Z][A-Za-z0-9]{0,15}$/;
 const TITLE_MAX = 80;
 const HEADING = '**Briefs for this task**';
 
-const tokensOf = (s) => Math.round(String(s).length / CHARS_PER_TOKEN);
+/** The characters per token are the catalog excerpt's (required on use, as catalog.js is below), so the two counts agree. */
+const tokensOf = (s) => Math.round(String(s).length / require('./catalogExcerpt.js').CHARS_PER_TOKEN);
 
-/** The briefs folder of a tree (docs/queue/briefs, or .ravenseat/queue/briefs in the one-folder layout). */
+/**
+ * The briefs folder of a tree (docs/queue/briefs, or .ravenseat/queue/briefs in the one-folder layout). Named as in
+ * lib/catalog.js, but another folder: what the two share is projectRoot.js configHome.
+ */
 function dirIn(tree, fsLike = fs) {
   return path.join(require('./projectRoot.js').configHome(tree, { fs: fsLike }).docsDir, 'briefs');
 }

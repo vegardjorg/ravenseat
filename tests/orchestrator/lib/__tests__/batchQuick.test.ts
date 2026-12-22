@@ -1,9 +1,12 @@
 /* e2e-ok: runs queue.mjs merge --batch in a temporary repo (BATCH-QUICK-1's gate set through the real CLI) */
 // =============================================================
-// batchQuick.test.ts: BATCH-QUICK-1 (owner 13.12). A merge --batch of tracks whose own class gate is quick (U, K, D not
-// raised, no migration) runs the quick gate set on the batch tip when push.ciProof is on, never --full; the culprit
-// search after a red batch uses the same set. ciProof off, a D+ task, a raised path or a migration keep --full.
-// Temporary queues and repos only (QUEUE_FOLDER, QUEUE_GIT), the gate injected (QUEUE_MERGE_RUNNING). Never the main repo.
+// batchQuick.test.ts: BATCH-QUICK-1 (owner 13.12) and BATCH-FAST-1 (22.12). A merge --batch of U, K and D tracks that must
+// run a gate runs the quick gate set on the batch tip, never --full, whatever push.ciProof says; the culprit search after
+// a red batch uses the same set. A raised path runs the D+ list. With the evidence off nothing is reused; the last block
+// has it on: the batch lands on the tasks' own green gates by the single merge's rule (the pure rules: batchFast.test.ts).
+// BATCH-LOCK-TIDY-1: the merge lock during the cleanup, and the search after a red linter (gates.mjs not injected there).
+// Temporary queues and repos only (QUEUE_FOLDER, QUEUE_GIT), the gate injected (QUEUE_MERGE_RUNNING), the reuse rule the
+// real merge-track.mjs. Never the main repo.
 // =============================================================
 
 import { afterAll, describe, expect, it } from 'vitest';
@@ -16,11 +19,15 @@ import { createRequire } from 'node:module';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 const require = createRequire(import.meta.url);
-const BM = require('../../../../plugin/scripts/orchestrator/lib/batchMerge.js');
+const GE = require('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js');
 
 type Task = Record<string, unknown> & { id: string; status: string };
 
-const QUEUE = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
+const ORCH = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
+/** The temp project's gates, and lines far enough apart for two tracks to change one file without a conflict. */
+const GATES = { quick: ['node check.js'], full: ['node check.js', 'node suite.js'] };
+const LINES = Array.from({ length: 30 }, (_, i) => `line ${i}`);
+const changed = (at: number, text: string) => `${LINES.map((l, i) => (i === at ? text : l)).join('\n')}\n`;
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid', '-c', 'core.autocrlf=false'];
 
 const temporary: string[] = [];
@@ -61,8 +68,8 @@ function cleanEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
   };
 }
 
-/** A temporary project on develop; the injected gate logs each batch-gate's args and is red on a tip with broken.txt. */
-function project(extra: Record<string, unknown>) {
+/** A temporary project on develop; the injected gate logs each batch-gate's args and is red on a tip with broken.txt. `realGate`: gates.mjs itself. */
+function project(extra: Record<string, unknown>, { realGate = false } = {}) {
   const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-bq-')));
   temporary.push(folder);
   const repo = path.join(folder, 'repo');
@@ -70,7 +77,7 @@ function project(extra: Record<string, unknown>) {
   const g = (args: string[]) =>
     execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanEnv({}) }).trim();
   g(['init', '-q', '-b', 'develop']);
-  fs.writeFileSync(path.join(repo, 'shared.txt'), 'base\n');
+  fs.writeFileSync(path.join(repo, 'shared.txt'), `${LINES.join('\n')}\n`);
   g(['add', '--', 'shared.txt']);
   g(['commit', '-q', '-m', 'start']);
   const tasks: Task[] = [];
@@ -81,7 +88,7 @@ function project(extra: Record<string, unknown>) {
   fs.writeFileSync(
     configFile,
     JSON.stringify({
-      baseBranch: 'develop', gates: { quick: ['node check.js'], full: ['node check.js', 'node suite.js'] }, baseGate: { enabled: false },
+      baseBranch: 'develop', gates: GATES, baseGate: { enabled: false },
       gateEvidence: { mode: 'off' }, identity: { allow: ['queue-test@example.invalid'] }, ...extra,
     }),
   );
@@ -92,13 +99,27 @@ function project(extra: Record<string, unknown>) {
     [
       "import { spawnSync } from 'node:child_process';",
       "import fs from 'node:fs';",
-      'export default ({ step, tip, args }) => {',
-      `  fs.appendFileSync(${JSON.stringify(steps)}, JSON.stringify({ step, tip, args: args ?? [] }) + '\\n');`,
+      'export default ({ step, cmd, tip, args, at, env }) => {',
+      `  fs.appendFileSync(${JSON.stringify(steps)}, JSON.stringify({ step, tip, args: args ?? [], gateBase: env?.QUEUE_GATE_BASE ?? null }) + '\\n');`,
+      // BATCH-FAST-1: the reuse rule is the real one (merge-track.mjs in the staging copy).
+      "  if (step === 'batch-reuse') {",
+      "    const r = spawnSync(cmd, args, { cwd: at(), encoding: 'utf8', windowsHide: true });",
+      '    return { code: r.status, out: r.stdout + r.stderr };',
+      '  }',
+      // BATCH-RECHECK-1: the task named in park-at-gate is parked while the first gate runs, so it may not land.
+      `  const [park, queue] = ${JSON.stringify([path.join(folder, 'park-at-gate'), path.join(folder, 'queue.json')])};`,
+      "  if (step === 'batch-gate' && fs.existsSync(park)) {",
+      "    const q = JSON.parse(fs.readFileSync(queue, 'utf8'));",
+      "    q.tasks.find((t) => t.id === fs.readFileSync(park, 'utf8')).parked = { by: 'owner', at: '2026-01-02T00:00:00.000Z', reason: 'wait' };",
+      '    fs.writeFileSync(queue, JSON.stringify(q));',
+      '    fs.rmSync(park);',
+      '  }',
       "  if (step === 'batch-gate' || step === 'batch-files') {",
       "    const broken = spawnSync('git', ['-C', process.env.QUEUE_GIT, 'cat-file', '-e', tip + ':broken.txt']).status === 0;",
       "    if (!broken) return { code: 0, out: 'ALL GREEN' };",
-      // No red files named: the culprit search runs the batch's own gate on each step.
-      "    return { code: 1, out: 'RED: 1 of 1 gate(s) failed\\n' };",
+      // No red files named: the culprit search runs the batch's own gate on each step. With name-red-files it runs the file.
+      `    const named = fs.existsSync(${JSON.stringify(path.join(folder, 'name-red-files'))});`,
+      "    return { code: 1, out: 'RED: 1 of 1 gate(s) failed\\n' + (named ? 'Red test files (1): x.test.ts. Run only them: npx vitest run x.test.ts\\n' : '') };",
       '  }',
       "  return { code: 0, out: 'ALL GREEN' };",
       '};',
@@ -109,20 +130,38 @@ function project(extra: Record<string, unknown>) {
     QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile, QUEUE_ROOT: folder, QUEUE_GIT: repo,
     QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'), QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
     QUEUE_LOAD: 'free=100,cpu=5', QUEUE_WAIT: 'off', QUEUE_GATE_QUEUE: 'off', QUEUE_GATE_QUEUE_DIR: path.join(folder, 'gate-queue'),
-    RAVENSEAT_TEST_RUNS_LOG: path.join(folder, 'test-runs.jsonl'), QUEUE_MERGE_RUNNING: runnerFile,
+    RAVENSEAT_TEST_RUNS_LOG: path.join(folder, 'test-runs.jsonl'), ...(realGate ? {} : { QUEUE_MERGE_RUNNING: runnerFile }),
   });
-  const run = async (...args: string[]) => {
-    const r = await spawnAsync(process.execPath, [QUEUE, ...args], { env, cwd: repo, timeout: 200_000 });
+  const node = (script: string, ...args: string[]) => nodeWith({}, script, ...args);
+  const nodeWith = async (more: Record<string, string>, script: string, ...args: string[]) => {
+    const r = await spawnAsync(process.execPath, [path.join(ORCH, script), ...args], { env: { ...env, ...more }, cwd: repo, timeout: 200_000 });
     return { code: r.status, out: (r.stdout ?? '') + (r.stderr ?? '') };
   };
-  const gateRuns = () =>
+  const run = (...args: string[]) => node('queue.mjs', ...args);
+  // BATCH-FAST-1: a trusted green quick run on `tip` in the evidence store (read only with gateEvidence.mode own).
+  const entries: Record<string, unknown>[] = [];
+  const addGreen = (tip: string, commands: string[]) => {
+    entries.push({
+      id: `ge-${entries.length}`, sha: tip, kind: 'quick', ok: true, clean: true, setup_hash: GE.setupHash(extra.gates ?? GATES), writer: 'orchestrator',
+      commands, gates: commands, time: '2026-01-01T00:00:00.000Z',
+    });
+    fs.writeFileSync(path.join(folder, 'gate-evidence.json'), JSON.stringify({ version: 1, entries }));
+  };
+  /** A commit on develop itself: the base moves. */
+  const onBase = (file: string, text: string) => {
+    fs.writeFileSync(path.join(repo, file), text);
+    g(['add', '--', file]);
+    g(['commit', '-q', '-m', `base: ${file}`]);
+  };
+  const stepRuns = (step: string) =>
     (fs.existsSync(steps) ? fs.readFileSync(steps, 'utf8') : '')
-      .split('\n').filter(Boolean).map((l) => JSON.parse(l) as { step: string; tip: string; args: string[] })
-      .filter((s) => s.step === 'batch-gate');
+      .split('\n').filter(Boolean).map((l) => JSON.parse(l) as { step: string; tip: string; args: string[]; gateBase: string | null })
+      .filter((s) => s.step === step);
+  const gateRuns = () => stepRuns('batch-gate');
   const gateArgs = () => gateRuns().map((s) => s.args);
   const find = (id: string) =>
     (JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')) as { tasks: Task[] }).tasks.find((t) => t.id === id) as Task;
-  const track = (id: string, files: Record<string, string>, cls = 'K') => {
+  const track = (id: string, files: Record<string, string>, cls = 'K', { green = GATES.quick, more = {} }: { green?: string[]; more?: Record<string, unknown> } = {}) => {
     g(['switch', '-q', '-c', `queue/${id}`, 'develop']);
     for (const [f, text] of Object.entries(files)) {
       fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true });
@@ -132,20 +171,168 @@ function project(extra: Record<string, unknown>) {
     g(['commit', '-q', '-m', `feat: ${id}`]);
     g(['switch', '-q', 'develop']);
     const tip = g(['rev-parse', `queue/${id}`]);
+    addGreen(tip, green);
     tasks.push({
       id, title: `Task ${id}`, domain: 'dom', class: cls, status: 'review', mission: `The mission for ${id}.`, value: 5,
       depends_on: [], waiting_on: [], owned_files: Object.keys(files), started: '2026-01-01T00:00:00.000Z',
-      delivered: `2026-01-01T00:0${tasks.length}:00.000Z`, branch: `queue/${id}`, gate_check: { ok: true, tip },
+      delivered: `2026-01-01T00:0${tasks.length}:00.000Z`, branch: `queue/${id}`, gate_check: { ok: true, tip }, ...more,
     } as Task);
     writeQueue();
     return tip;
   };
-  return { folder, g, run, gateArgs, gateRuns, find, track };
+  const parkAtGate = (id: string) => fs.writeFileSync(path.join(folder, 'park-at-gate'), id);
+  /** The gate layer rows merge wrote: one per reused gate. */
+  const layers = () => {
+    const file = path.join(folder, 'times.jsonl');
+    const rows = (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '').split('\n').filter(Boolean).map((l) => JSON.parse(l) as { event?: string; source?: string; track?: string; sha?: string });
+    return rows.filter((x) => x.event === 'gateLayer' && x.source === 'merge');
+  };
+  return { folder, g, node, nodeWith, run, gateArgs, gateRuns, stepRuns,find, track, addGreen, onBase, parkAtGate, layers };
 }
+
+/**
+ * BATCH-LOCK-TIDY-1: runs `body` (node code) in the middle of the batch's tidy step: the remote's pre-receive hook, which
+ * the delete of task A's cloud branch waits for. `out(name, text)` in it writes a file `probe(name)` reads.
+ */
+function duringTidy(p: ReturnType<typeof project>, body: string) {
+  const origin = path.join(p.folder, 'origin.git');
+  const hooks = path.join(p.folder, 'hooks');
+  fs.mkdirSync(hooks);
+  p.g(['init', '-q', '--bare', origin]);
+  p.g(['remote', 'add', 'origin', origin]);
+  p.g(['push', '-q', 'origin', 'develop:cloud/A']);
+  execFileSync('git', ['-C', origin, 'config', 'core.hooksPath', hooks.replaceAll('\\', '/')], { env: cleanEnv({}) });
+  const script = path.join(p.folder, 'probe.mjs');
+  fs.writeFileSync(script, [
+    "import { spawnSync } from 'node:child_process';",
+    "import fs from 'node:fs';",
+    `const folder = ${JSON.stringify(p.folder)};`,
+    'const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));',
+    'const out = (name, text) => fs.writeFileSync(`${folder}/probe-${name}`, text);',
+    `const state = () => JSON.parse(fs.readFileSync(\`\${folder}/merge-state---batch.json\`, 'utf8'));`,
+    'const merge = (...args) => {',
+    `  const r = spawnSync(process.execPath, [${JSON.stringify(path.join(ORCH, 'queue.mjs'))}, 'merge', ...args], { cwd: ${JSON.stringify(path.join(p.folder, 'repo'))}, env, encoding: 'utf8', windowsHide: true });`,
+    '  return `exit ${r.status}\\n${r.stdout}${r.stderr}`;',
+    '};',
+    body,
+    '',
+  ].join('\n'));
+  fs.writeFileSync(path.join(hooks, 'pre-receive'), `#!/bin/sh\n"${process.execPath.replaceAll('\\', '/')}" "${script.replaceAll('\\', '/')}"\n`, { mode: 0o755 });
+  const file = (name: string) => path.join(p.folder, `probe-${name}`);
+  return { probe: (name: string) => (fs.existsSync(file(name)) ? fs.readFileSync(file(name), 'utf8') : null), state: path.join(p.folder, 'merge-state---batch.json') };
+}
+
+describe('BATCH-LOCK-TIDY-1: the merge lock goes back before the cleanup', { concurrent: true, timeout: 240_000 }, () => {
+  const CLOUD = { more: { cloud: { branch: 'cloud/A' } } };
+
+  it('AC1: the lock is free while the batch tidies, and a second batch and a resume wait until it has ended', async () => {
+    const p = project({});
+    p.track('A', { 'a.txt': 'A\n' }, 'K', CLOUD);
+    p.track('B', { 'b.txt': 'B\n' });
+    p.track('C', { 'c.txt': 'C\n' });
+    p.track('D', { 'd.txt': 'D\n' });
+    p.track('S', { 's.txt': 'S\n' });
+    const t = duringTidy(p, [
+      `const ML = (await import('node:module')).createRequire(${JSON.stringify(path.join(ORCH, 'queue.mjs'))})('./lib/mergeLock.js');`,
+      "out('lock', String(fs.existsSync(ML.lockFile(folder))));",
+      "out('resume', merge('--batch', '--resume'));",
+      "out('second', merge('--batch', 'C', 'D'));",
+      "out('state', JSON.stringify(state()));",
+      "out('solo', merge('S', '--without-fill'));",
+    ].join('\n'));
+    const r = await p.run('merge', '--batch', 'A', 'B');
+    expect(r.code, r.out).toBe(0);
+    expect(t.probe('lock'), r.out).toBe('false');
+    for (const name of ['resume', 'second']) expect(t.probe(name)).toMatch(/^exit 1\n[\s\S]*The batch A B is on develop, and its run \(pid \d+ on .*\) still tidies/);
+    expect(JSON.parse(t.probe('state') ?? '{}')).toMatchObject({ current: 'tidy', steps_done: ['ff', 'verdict', 'done'], lock_released: { pid: expect.any(Number) } });
+    expect(['C', 'D'].map((id) => p.find(id).status)).toEqual(['review', 'review']);
+    // The batch is on the base, so a merge of another task alone is not held by its state: it reaches its own merge step
+    // (where the injected runner merges nothing, so it ends there).
+    expect(t.probe('solo')).toMatch(/^MERGE S \(queue\/S\): merge/m);
+    expect(t.probe('solo')).not.toMatch(/BATCH CUT OFF|cut off after its gate/);
+    // It ended: the state is gone, so the second batch runs.
+    expect(fs.existsSync(t.state)).toBe(false);
+    const next = await p.run('merge', '--batch', 'C', 'D');
+    expect(next.code, next.out).toBe(0);
+  });
+
+  it('AC2: a crash in tidy is finished by merge --batch --resume', async () => {
+    const p = project({});
+    p.track('A', { 'a.txt': 'A\n' }, 'K', CLOUD);
+    p.track('B', { 'b.txt': 'B\n' });
+    // Killed on the first try only: the resume deletes the cloud branch again.
+    const t = duringTidy(p, "if (!fs.existsSync(`${folder}/probe-killed`)) { out('killed', 'x'); process.kill(state().lock_released.pid, 'SIGKILL'); process.exit(1); }");
+    const cut = await p.run('merge', '--batch', 'A', 'B');
+    expect(t.probe('killed'), cut.out).toBe('x');
+    expect(cut.out).not.toContain('BATCH DONE');
+    expect(JSON.parse(fs.readFileSync(t.state, 'utf8'))).toMatchObject({ current: 'tidy', steps_done: ['ff', 'verdict', 'done'] });
+    expect(p.g(['branch', '--list', 'queue/B'])).not.toBe('');
+    const r = await p.run('merge', '--batch', '--resume');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('BATCH DONE: 2 task(s)');
+    expect(p.g(['branch', '--list', 'queue/*'])).toBe('');
+    expect(fs.existsSync(t.state)).toBe(false);
+  });
+
+  it('a state that cannot be written keeps the lock, one failed cleanup stops no other, and the lock goes back before the first', async () => {
+    const { tidyBatch } = await import('../../../../plugin/scripts/orchestrator/cli/merge.mjs');
+    const tidyWith = (writable: boolean) => {
+      const seen: string[] = [];
+      const state: { landed: object[]; lock_released?: object } = { landed: [{ id: 'A', branch: 'queue/A' }, { id: 'B', branch: 'queue/B' }] };
+      tidyBatch({
+        state, save: () => writable, lockCtl: { release: () => seen.push('released') }, say: (l: string) => seen.push(l),
+        tidy: (branch: string) => {
+          seen.push(branch);
+          if (branch === 'queue/A') throw new Error('EBUSY');
+        },
+      });
+      return { seen, released: state.lock_released };
+    };
+    const A = ['queue/A', 'Tidy A: the cleanup failed, the merge stands: EBUSY', 'queue/B'];
+    expect(tidyWith(true)).toEqual({ seen: ['released', ...A], released: expect.objectContaining({ pid: process.pid }) });
+    expect(tidyWith(false)).toEqual({ seen: A, released: undefined });
+  });
+});
+
+describe('BATCH-LOCK-TIDY-1: the culprit search after a red linter, with the real gates.mjs', { timeout: 240_000 }, () => {
+  it('a red quick command that ran vitest is never named as the command to run alone, though its name is no test gate', async () => {
+    const p = project({ gates: { quick: ['node check.js'], full: ['node check.js'] } });
+    const red = async (print: string) => {
+      p.onBase('check.js', `console.log(${JSON.stringify(print)});\nprocess.exitCode = 1;\n`);
+      return (await p.nodeWith({ QUEUE_GATE_FAIL_FAST: '1' }, 'gates.mjs', '--quick')).out;
+    };
+    expect(await red('a.txt: 1 error')).toContain('Run only them: node check.js');
+    const ran = await red(' Test Files  1 failed (1)\n      Tests  1 failed (1)');
+    expect(ran).toContain('Red test files of `node check.js`: not known');
+    expect(ran).not.toContain('Run only them');
+  });
+
+  it('AC3: it runs the lint command only, and the test suite never runs on the base', async () => {
+    const p = project({ gates: { quick: ['node lint.js', 'node suite.js'], full: ['node suite.js'] } }, { realGate: true });
+    const ran = path.join(p.folder, 'ran.log');
+    const script = (name: string, red: string) =>
+      `const { execFileSync } = require('node:child_process');\nconst fs = require('node:fs');\n` +
+      `fs.appendFileSync(${JSON.stringify(ran)}, '${name} ' + execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }));\n${red}\n`;
+    p.onBase('lint.js', script('lint', "if (fs.existsSync('broken.txt')) { console.log('broken.txt: 1 error'); process.exitCode = 1; }"));
+    p.onBase('suite.js', script('suite', ''));
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n', 'broken.txt': 'red\n' });
+    p.track('C', { 'c.txt': 'C\n' });
+    const base = p.g(['rev-parse', 'develop']);
+    const r = await p.run('merge', '--batch', 'A', 'B', 'C');
+    expect(r.out).toMatch(/CULPRIT B/);
+    expect(r.out).toContain('Red test files (1): node lint.js. Run only them: node lint.js');
+    const runs = fs.readFileSync(ran, 'utf8').trim().split('\n');
+    expect(runs).toContain(`lint ${base}`);
+    // The suite ran once: in the gate of the rest, on the tip that landed.
+    expect(runs.filter((l) => l.startsWith('suite '))).toEqual([`suite ${p.g(['rev-parse', 'develop'])}`]);
+    expect(['A', 'B', 'C'].map((id) => p.find(id).status)).toEqual(['done', 'review', 'done']);
+  });
+});
 
 const CI = { push: { ciProof: true, ciProofWorkflows: ['CI'] } };
 
-describe('BATCH-QUICK-1: a batch of quick-class tracks runs the quick gate set when CI proves the push', { concurrent: true, timeout: 240_000 }, () => {
+describe('BATCH-QUICK-1: a batch of quick-class tracks runs the quick gate set', { concurrent: true, timeout: 240_000 }, () => {
   it('A1: K tracks with ciProof on run --quick (test-changed from the base head) on the batch tip, never --full', async () => {
     const p = project(CI);
     p.track('A', { 'a.txt': 'A\n' });
@@ -174,33 +361,31 @@ describe('BATCH-QUICK-1: a batch of quick-class tracks runs the quick gate set w
     expect(runs[0]).toEqual(expect.arrayContaining(['--quick', '--class', 'D']));
   });
 
-  it('A2: ciProof off, or a raised path, keeps --full', async () => {
+  it('A2 (BATCH-FAST-1): with ciProof off the gate is quick too, a raised path runs the D+ list, and no quick commands means --full', async () => {
     const off = project({});
     off.track('A', { 'a.txt': 'A\n' });
     off.track('B', { 'b.txt': 'B\n' });
     const r1 = await off.run('merge', '--batch', 'A', 'B');
     expect(r1.code, r1.out).toBe(0);
-    expect(r1.out).toContain('BATCH GATE full: push.ciProof is off');
-    expect(off.gateArgs()[0]).toContain('--full');
+    expect(off.gateArgs().length).toBe(1);
+    expect(off.gateArgs()[0]).toContain('--quick');
+    expect(off.gateArgs()[0]).not.toContain('--full');
 
-    const raised = project({ ...CI, gates: { quick: ['node check.js'], full: ['node check.js'], raisePaths: ['special/'] } });
+    const raised = project({ gates: { quick: ['node check.js'], full: ['node suite.js'], byClass: { K: ['node k.js'], 'D+': ['node dplus.js'] }, raisePaths: ['special/'] } });
     raised.track('A', { 'a.txt': 'A\n' });
     raised.track('B', { 'special/b.txt': 'B\n' });
     const r2 = await raised.run('merge', '--batch', 'A', 'B');
     expect(r2.code, r2.out).toBe(0);
-    expect(r2.out).toMatch(/BATCH GATE full: B is raised to D\+ by special\/b\.txt/);
-    expect(raised.gateArgs()[0]).toContain('--full');
-    expect(raised.gateArgs()[0]).not.toContain('--quick');
-  });
+    expect(r2.out).toMatch(/BATCH GATE quick \(class D\+\): B is raised to D\+ by special\/b\.txt/);
+    expect(raised.gateArgs()[0]).toEqual(expect.arrayContaining(['--quick', '--class', 'D+']));
 
-  it('A2: gateKindFor keeps full for D+, a migration, a raise, an unknown class and ciProof off; quick for U, K, D', () => {
-    const on = { ciProof: true };
-    expect(BM.gateKindFor([{ id: 'A', class: 'K' }, { id: 'B', class: 'D+' }], on)).toMatchObject({ kind: 'full', why: 'B is class D+' });
-    expect(BM.gateKindFor([{ id: 'A', class: 'K', migr_block: 'M3600' }], on).kind).toBe('full');
-    expect(BM.gateKindFor([{ id: 'A', class: 'D', raised: 'x (y)' }], on).kind).toBe('full');
-    expect(BM.gateKindFor([{ id: 'A', class: null }], on).kind).toBe('full');
-    expect(BM.gateKindFor([{ id: 'A', class: 'K' }], { ciProof: false }).kind).toBe('full');
-    expect(BM.gateKindFor([{ id: 'A', class: 'U' }, { id: 'B', class: 'D' }, { id: 'C', class: 'K' }], on)).toMatchObject({ kind: 'quick', cls: 'D' });
+    const none = project({ gates: { full: ['node suite.js'] } });
+    none.track('A', { 'a.txt': 'A\n' });
+    none.track('B', { 'b.txt': 'B\n' });
+    const r3 = await none.run('merge', '--batch', 'A', 'B');
+    expect(r3.code, r3.out).toBe(0);
+    expect(r3.out).toContain('BATCH GATE full: no quick gate commands are set up');
+    expect(none.gateArgs()[0]).toContain('--full');
   });
 
   it('A3: the culprit search after a red quick batch runs the quick set on every step, never --full', async () => {
@@ -235,16 +420,253 @@ describe('BATCH-QUICK-1: a batch of quick-class tracks runs the quick gate set w
     // Every other step keeps its own diff from the base head.
     for (const s of p.gateRuns().filter((x) => x.tip !== base)) expect(s.args[s.args.indexOf('--track-base') + 1]).toBe(base);
   });
+});
 
-  it('P2: push.ciProof on with an empty ciProofWorkflows list proves nothing, so the batch keeps --full', async () => {
-    const p = project({ push: { ciProof: true, ciProofWorkflows: [] } });
+describe('BATCH-FAST-1: with trusted evidence the batch reuses the green quick gates, push.ciProof off', { concurrent: true, timeout: 240_000 }, () => {
+  const OWN = { gateEvidence: { mode: 'own' } };
+
+  it('AC1, AC2, AC5, AC6: green U, K and D tasks with no shared file land with no gate run, and push-check still asks for the full gate', async () => {
+    const p = project(OWN);
+    const origin = path.join(p.folder, 'origin.git');
+    p.g(['init', '-q', '--bare', origin]);
+    p.g(['remote', 'add', 'origin', origin]);
+    p.g(['push', '-q', 'origin', 'develop']);
+    const tips = [p.track('A', { 'a.txt': 'A\n' }, 'U'), p.track('B', { 'b.txt': 'B\n' }), p.track('C', { 'c.txt': 'C\n' }, 'D')];
+    p.onBase('other.txt', 'the base moved since the gates, in a file no task has\n');
+    const r = await p.run('merge', '--batch', 'A', 'B', 'C');
+    expect(r.code, r.out).toBe(0);
+    expect(p.gateArgs()).toEqual([]);
+    expect(r.out).toMatch(/BATCH DONE: 3 task\(s\) on develop at \w+ with no new gate run \(reused the tasks' green quick gates\) in [\d.]+ (s|min): the green quick gates of A, B, C hold/);
+    expect(['A', 'B', 'C'].map((id) => p.find(id).status)).toEqual(['done', 'done', 'done']);
+    for (const t of tips) expect(() => p.g(['merge-base', '--is-ancestor', t, 'develop'])).not.toThrow();
+    // AC5: neither the reuse nor a green quick run on the very tip is a proof for the push.
+    expect((await p.node('push-check.mjs')).out).toContain('Verdict: BLOCKED (no green full gate recorded on');
+    p.addGreen(p.g(['rev-parse', 'develop']), GATES.quick);
+    expect((await p.node('push-check.mjs')).out).toContain('Verdict: BLOCKED (no green full gate recorded on');
+  });
+
+  it('AC3, AC6: tasks that share a file get one quick gate, which picks its tests from what they change on top of the reused ones', async () => {
+    const p = project(OWN);
+    p.track('A', { 'shared.txt': changed(2, 'A') });
+    p.track('B', { 'shared.txt': changed(25, 'B') });
+    const tipC = p.track('C', { 'c.txt': 'C\n' });
+    const r = await p.run('merge', '--batch', 'A', 'B', 'C');
+    expect(r.code, r.out).toBe(0);
+    // A and C may land on their own gates, B shares shared.txt with A: B goes last and its changes pick the tests.
+    const from = p.g(['rev-parse', 'develop^1']);
+    expect(() => p.g(['merge-base', '--is-ancestor', tipC, from])).not.toThrow();
+    expect(p.g(['diff', '--name-only', from, 'develop'])).toBe('shared.txt');
+    const runs = p.gateArgs();
+    expect(runs.length).toBe(1);
+    expect(runs[0]).toContain('--quick');
+    expect(runs[0]).not.toContain('--full');
+    expect(runs[0][runs[0].indexOf('--track-base') + 1]).toBe(from);
+    expect(runs[0][runs[0].indexOf('--track-tip') + 1]).toBe(p.g(['rev-parse', 'develop']));
+    expect(r.out).toMatch(/BATCH DONE: 3 task\(s\) on develop at \w+ with 1 quick gate run\(s\) in [\d.]+ (s|min): B: .*changed on both sides.*\(shared\.txt\).*the green gates of A, C are reused, so the tests are picked from the changes of B\b/);
+  });
+
+  it('a task whose file the base changed since its gate is gated again, and a red one is found with quick gates only', async () => {
+    const p = project(OWN);
+    p.track('A', { 'shared.txt': changed(2, 'A') });
+    p.track('B', { 'b.txt': 'B\n', 'broken.txt': 'red\n' });
+    p.track('C', { 'c.txt': 'C\n' });
+    p.onBase('shared.txt', changed(25, 'base'));
+    const r = await p.run('merge', '--batch', 'A', 'B', 'C');
+    expect(r.out).toMatch(/CULPRIT B/);
+    expect(p.gateArgs().length).toBeGreaterThan(2);
+    for (const a of p.gateArgs()) {
+      expect(a).toContain('--quick');
+      expect(a).not.toContain('--full');
+    }
+    expect(['A', 'B', 'C'].map((id) => p.find(id).status)).toEqual(['done', 'review', 'done']);
+  });
+
+  it('a batch packed again after a landing stop is judged on its new tip: a task that shares a file is gated again, from the new chain', async () => {
+    const p = project(OWN);
+    p.track('A', { 'shared.txt': changed(2, 'A') });
+    p.track('B', { 'shared.txt': changed(25, 'B') });
+    p.track('C', { 'c.txt': 'C\n' });
+    p.parkAtGate('C');
+    const r = await p.run('merge', '--batch', 'A', 'B', 'C');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toMatch(/NOT MERGED C: held in review by owner/);
+    expect(['A', 'B', 'C'].map((id) => p.find(id).status)).toEqual(['done', 'done', 'review']);
+    const [first, second, ...more] = p.gateRuns();
+    expect(more).toEqual([]);
+    // The second gate ran on the tip that landed and started from the new chain's A, not from the first try's commits.
+    const [tip, from] = [p.g(['rev-parse', 'develop']), p.g(['rev-parse', 'develop^1'])];
+    expect(second.tip).toBe(tip);
+    expect(first.tip).not.toBe(tip);
+    expect(second.args[second.args.indexOf('--track-base') + 1]).toBe(from);
+    expect(first.args[first.args.indexOf('--track-base') + 1]).not.toBe(from);
+  });
+
+  it('the real trial merge (no injected runner): both green gates are reused, and none of the gate commands runs', async () => {
+    const p = project(OWN, { realGate: true });
+    const tips = ['A', 'B'].map((id) => p.track(id, { [`${id}.txt`]: `${id}\n` }));
+    const r = await p.run('merge', '--batch', 'A', 'B');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('the green quick gates of A, B hold');
+    expect(['A', 'B'].map((id) => p.find(id).status)).toEqual(['done', 'done']);
+    expect(p.layers().map((l) => [l.track, l.sha])).toEqual([['A', tips[0]], ['B', tips[1]]]);
+  });
+
+  it('a partly reused batch logs one gate layer row for each task that kept its own gate', async () => {
+    const p = project(OWN);
+    const tip = p.track('A', { 'shared.txt': changed(2, 'A') });
+    p.track('B', { 'shared.txt': changed(25, 'B') });
+    const r = await p.run('merge', '--batch', 'A', 'B');
+    expect(r.code, r.out).toBe(0);
+    expect(p.gateArgs().length).toBe(1);
+    expect(p.layers().map((l) => [l.track, l.sha])).toEqual([['A', tip]]);
+  });
+
+  it('a batch in which nothing can be packed starts no gate and is in the memory as a run without a verdict', async () => {
+    const p = project(OWN);
+    for (const id of ['A', 'B']) p.track(id, { 'shared.txt': changed(2, id) });
+    p.onBase('shared.txt', changed(2, 'base'));
+    const r = await p.run('merge', '--batch', 'A', 'B');
+    expect(r.out).toContain('nothing left to merge in this batch');
+    expect(p.gateArgs()).toEqual([]);
+    const memory = fs.readdirSync(p.folder).filter((f) => f.endsWith('.json')).map((f) => fs.readFileSync(path.join(p.folder, f), 'utf8')).find((t) => t.includes('"no-verdict"'));
+    expect(JSON.parse(memory ?? '{}').runs).toMatchObject([{ ids: ['A', 'B'], end: 'no-verdict', gates: 0 }]);
+  });
+
+  it('a batch packed again after a red gate and a landing stop reuses nothing: its new tip is gated', async () => {
+    const p = project(OWN);
+    p.track('A', { 'shared.txt': changed(2, 'A') });
+    p.track('B', { 'shared.txt': changed(25, 'B'), 'broken.txt': 'red\n' });
+    p.track('C', { 'c.txt': 'C\n' });
+    p.track('D', { 'd.txt': 'D\n' });
+    p.parkAtGate('C');
+    const r = await p.run('merge', '--batch', 'A', 'B', 'C', 'D');
+    expect(r.out).toMatch(/CULPRIT B/);
+    expect(r.out).toMatch(/NOT MERGED C: held in review by owner/);
+    expect(['A', 'B', 'C', 'D'].map((id) => p.find(id).status)).toEqual(['done', 'review', 'review', 'done']);
+    expect(p.gateRuns().at(-1)?.tip).toBe(p.g(['rev-parse', 'develop']));
+    expect(r.out).toContain('a gate of this run was red, so the rest is gated again');
+  });
+
+  it('with the base gate on, a batch that ran no gate records the base as unverified, never green', async () => {
+    const p = project({ ...OWN, baseGate: { enabled: true } });
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n' });
+    const health = path.join(p.folder, 'base-health.json');
+    const entry = { tip: p.g(['rev-parse', 'develop']), branch: 'develop', status: 'green', at: new Date().toISOString(), commands: GATES.quick };
+    fs.writeFileSync(health, JSON.stringify({ current: entry, history: [entry] }));
+    const r = await p.run('merge', '--batch', 'A', 'B');
+    expect(r.code, r.out).toBe(0);
+    expect(p.gateArgs()).toEqual([]);
+    expect(r.out).toContain('BASE UNVERIFIED: develop at');
+    expect(JSON.parse(fs.readFileSync(health, 'utf8')).current).toMatchObject({ tip: p.g(['rev-parse', 'develop']), status: 'unverified' });
+    // BATCH-LOCK-TIDY-1: the next batch reuses nothing, and its gate picks tests from the last green commit, so everything
+    // the reused batch brought in is tested too: its green makes the base green again.
+    p.track('C', { 'c.txt': 'C\n' });
+    p.track('D', { 'd.txt': 'D\n' });
+    const next = await p.run('merge', '--batch', 'C', 'D');
+    expect(next.code, next.out).toBe(0);
+    expect(p.gateArgs().length).toBe(1);
+    const args = p.gateArgs()[0];
+    expect(args[args.indexOf('--track-base') + 1]).toBe(entry.tip);
+    expect(next.out).toContain(`develop is unverified, so the gate runs from its newest green commit ${entry.tip.slice(0, 12)}`);
+    expect(JSON.parse(fs.readFileSync(health, 'utf8')).current).toMatchObject({ tip: p.g(['rev-parse', 'develop']), status: 'green' });
+    // And the batch after it may reuse gates again.
+    p.track('E', { 'e.txt': 'E\n' });
+    p.track('F', { 'f.txt': 'F\n' });
+    const third = await p.run('merge', '--batch', 'E', 'F');
+    expect(third.code, third.out).toBe(0);
+    expect(p.gateArgs().length).toBe(1);
+  });
+
+  it('the plan promises "none when their green gates can be reused" only where the run may reuse one', async () => {
+    const planOf = async (extra: Record<string, unknown>) => {
+      const p = project(extra);
+      for (const id of ['A', 'B']) p.track(id, { [`${id}.txt`]: `${id}\n` });
+      const r = await p.run('merge', '--batch', '--plan', 'A', 'B');
+      expect(r.code, r.out).toBe(0);
+      return /^BATCH A B on develop \w+: (.*)$/m.exec(r.out)?.[1];
+    };
+    const [own, off, hook, full] = await Promise.all([
+      planOf(OWN),
+      planOf({}),
+      planOf({ ...OWN, hooks: { 'before.merge': [{ cmd: ['node', '-e', '0'] }] } }),
+      planOf({ ...OWN, gates: { full: ['node suite.js'] } }),
+    ]);
+    expect(own).toBe('at most one gate run for 2 merge(s), none when their green gates can be reused.');
+    expect([off, hook, full]).toEqual(Array(3).fill('one gate run for 2 merge(s).'));
+  });
+
+  it.each([false, true])('BATCH-LOCK-TIDY-1: a red batch on an unverified base: the culprit search starts from the green commit too (red files named: %s)', async (named) => {
+    const p = project({ ...OWN, baseGate: { enabled: true } });
+    if (named) fs.writeFileSync(path.join(p.folder, 'name-red-files'), '');
+    const green = p.g(['rev-parse', 'develop']);
+    p.onBase('other.txt', 'landed on reused gates\n');
+    const head = p.g(['rev-parse', 'develop']);
+    const entry = (tip: string, status: string) => ({ tip, branch: 'develop', status, at: new Date().toISOString(), commands: GATES.quick });
+    const unverified = { ...entry(head, 'unverified'), not_completed: true };
+    fs.writeFileSync(path.join(p.folder, 'base-health.json'), JSON.stringify({ current: unverified, history: [entry(green, 'green'), unverified] }));
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n', 'broken.txt': 'red\n' });
+    p.track('C', { 'c.txt': 'C\n' });
+    const r = await p.run('merge', '--batch', 'A', 'B', 'C');
+    expect(r.out).toMatch(/CULPRIT B/);
+    const steps = [...p.gateRuns(), ...p.stepRuns('batch-files')];
+    expect(p.stepRuns('batch-files').length > 0).toBe(named);
+    expect(steps.length).toBeGreaterThan(2);
+    expect([...new Set(steps.map((s) => s.gateBase))]).toEqual([green]);
+  });
+
+  it('BATCH-LOCK-TIDY-1: an unverified base with no green commit behind it stays unverified after a green quick batch', async () => {
+    const p = project({ ...OWN, baseGate: { enabled: true } });
+    p.track('A', { 'shared.txt': changed(2, 'A') });
+    p.track('B', { 'shared.txt': changed(25, 'B') });
+    const health = path.join(p.folder, 'base-health.json');
+    const head = p.g(['rev-parse', 'develop']);
+    const entry = { tip: head, branch: 'develop', status: 'unverified', at: new Date().toISOString(), commands: GATES.quick, not_completed: true };
+    fs.writeFileSync(health, JSON.stringify({ current: entry, history: [entry] }));
+    const r = await p.run('merge', '--batch', 'A', 'B');
+    expect(r.code, r.out).toBe(0);
+    // B needed a gate, and its green says nothing of what was there before.
+    expect(p.gateArgs().length).toBe(1);
+    expect(JSON.parse(fs.readFileSync(health, 'utf8')).current).toMatchObject({ tip: p.g(['rev-parse', 'develop']), status: 'unverified' });
+  });
+
+  it('with before.merge hooks no trial merge asks the reuse rule (it would run each hook a second time), so the quick gate runs', async () => {
+    const p = project({ ...OWN, hooks: { 'before.merge': [{ cmd: ['node', '-e', '0'] }] } });
     p.track('A', { 'a.txt': 'A\n' });
     p.track('B', { 'b.txt': 'B\n' });
     const r = await p.run('merge', '--batch', 'A', 'B');
     expect(r.code, r.out).toBe(0);
-    expect(r.out).toMatch(/BATCH GATE full: push\.ciProofWorkflows is empty/);
-    expect(p.gateArgs()[0]).toContain('--full');
-    expect(BM.gateKindFor([{ id: 'A', class: 'K' }], { ciProof: true, workflows: [] }).kind).toBe('full');
-    expect(BM.gateKindFor([{ id: 'A', class: 'K' }], { ciProof: true, workflows: ['CI'] }).kind).toBe('quick');
+    expect(p.gateArgs().length).toBe(1);
+    expect(r.out).toContain('which a trial merge would run twice');
+  });
+
+  it('AC4: a raised path reuses only a green D+ list, and class D+ and a migration stay out of the batch', async () => {
+    const gates = { ...GATES, byClass: { K: ['node k.js'], 'D+': ['node dplus.js'] }, raisePaths: ['special/'] };
+    const K = { green: ['node k.js'] };
+    const DPLUS = { green: ['node dplus.js'] };
+    // R is raised with only its class K list green: no reuse of it, whatever receive's record says; the D+ list runs.
+    const weak = project({ ...OWN, gates });
+    weak.track('A', { 'a.txt': 'A\n' }, 'K', K);
+    weak.track('R', { 'special/r.txt': 'R\n' }, 'K', K);
+    weak.track('C', { 'c.txt': 'C\n' }, 'K', K);
+    const r1 = await weak.run('merge', '--batch', 'A', 'R', 'C');
+    expect(r1.code, r1.out).toBe(0);
+    expect(weak.gateArgs().length).toBe(1);
+    expect(weak.gateArgs()[0]).toEqual(expect.arrayContaining(['--quick', '--class', 'D+']));
+    expect(r1.out).toMatch(/BATCH DONE: .* with 1 quick gate run\(s\) .*: R: no green quick gate on its tip to reuse/);
+
+    // With the D+ list green on its tip it may, as in its single merge. D+ and a migration are single merges.
+    const strong = project({ ...OWN, gates });
+    strong.track('A', { 'a.txt': 'A\n' }, 'K', K);
+    strong.track('R', { 'special/r.txt': 'R\n' }, 'K', DPLUS);
+    strong.track('P', { 'p.txt': 'P\n' }, 'D+', DPLUS);
+    strong.track('M', { 'm.txt': 'M\n' }, 'K', { ...K, more: { migr_block: 'M3600' } });
+    const r2 = await strong.run('merge', '--batch', 'A', 'R', 'P', 'M');
+    expect(r2.code, r2.out).toBe(0);
+    expect(r2.out).toContain('class D+ always merges solo');
+    expect(r2.out).toContain('a migration (M3600) merges solo');
+    expect(r2.out).toContain('the green quick gates of A, R hold');
+    expect(['A', 'R', 'P', 'M'].map((id) => strong.find(id).status)).toEqual(['done', 'done', 'review', 'review']);
   });
 });

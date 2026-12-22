@@ -177,7 +177,7 @@ const ROWS = Object.freeze([
     }),
   row('controlFiles.fingerprint', 'files', 'onoff', 'Control file fingerprint',
     'Fill and start record a short hash of each main tree control file; receive warns (CONTROL FILES CHANGED) about a ' +
-    'change that no commit explains. Only hashes are stored.' + ALWAYS_ON_TEXT, {
+    'change that no commit explains. The task stores only hashes; the data folder keeps copies of the gitignored files that hold no secret.' + ALWAYS_ON_TEXT, {
       edit: 'read',
       weakens: offWeakens,
       protects: 'A change to the main tree\'s control files while a track ran that the write guard did not see (a script the agent ran).',

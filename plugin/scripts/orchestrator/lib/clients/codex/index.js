@@ -13,7 +13,7 @@
 // any track. The orchestrator (a Claude Code session) never starts a Codex task as one of its agents
 // (lib/logic/select.js clientWait); `ravenseat pick <id>` prints this command.
 //
-// The flags come from ./facts.js and are to be checked against the installed `codex --help` (none was run here).
+// The flags come from ./facts.js, checked against `codex exec --help` of the version in SOURCE.checkedAgainstHelp there.
 // Every adapter exports the contract in lib/clients/index.js; lib/__tests__/clientContract.test.ts checks this one too.
 // Tested in lib/__tests__/clientCodex.test.ts.
 //

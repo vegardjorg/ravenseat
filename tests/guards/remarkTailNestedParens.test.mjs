@@ -122,6 +122,7 @@ test('no "(by <who>)" tail is parsed up to the first ")" (cut at the last " (by 
   );
 });
 
+// skip-ok: GATE19_ROOT is set by hand only, for a red-first run on older code, which has other exceptions
 test('every exception still matches a parse in the tree (a fixed site leaves the list)', { skip: !!process.env.GATE19_ROOT }, () => {
   const seen = new Set(findings(REPO, { all: true }));
   const stale = [...EXCEPTIONS.keys()].filter((k) => !seen.has(k));

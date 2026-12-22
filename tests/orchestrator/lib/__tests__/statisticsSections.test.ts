@@ -151,6 +151,9 @@ describe('ST-B: the top tiles\' backend figures over the page window', () => {
     expect(grow({ inOutPerDay: [], keyFigures: { growing: true } })).toBe(true);
     expect(grow({ inOutPerDay: days(14, { in: 2, out: 1 }, { in: 2, out: 1 }), keyFigures: { growing: false } })).toBe(false);
     expect(grow({ inOutPerDay: days(14, { in: 2, out: 1 }, { in: 2, out: 1 }), keyFigures: {} })).toBe(true);
+    // In equals out in either week (net 0): not growing.
+    expect(grow({ inOutPerDay: days(14, { in: 2, out: 1 }, { in: 1, out: 1 }), keyFigures: {} })).toBe(false);
+    expect(grow({ inOutPerDay: days(14, { in: 1, out: 1 }, { in: 2, out: 1 }), keyFigures: {} })).toBe(false);
     // The week before shrank: not growing. Fewer than 14 days: too few for the fallback.
     expect(grow({ inOutPerDay: days(14, { in: 0, out: 1 }, { in: 2, out: 1 }), keyFigures: {} })).toBe(false);
     expect(grow({ inOutPerDay: days(13, { in: 2, out: 1 }, { in: 2, out: 1 }), keyFigures: {} })).toBe(false);
@@ -327,7 +330,7 @@ describe('STATS-QA-DATA-1: the catch report as numbers, and the gate load in the
       onlyReview: { rows: 0, classes: [] },
       slipped: { rows: 0, low: 0, items: [] },
       gates: { minRuns: 50, silent: [], commands: [] },
-      attribution: { attributed: 0, fix_rounds: 0, share: null },
+      attribution: { attributed: 0, fix_rounds: 0, review_rounds: 0, share: null },
     });
   });
 
@@ -386,10 +389,13 @@ describe('STATS-QA-DATA-1: the catch report as numbers, and the gate load in the
     expect(by.old).toMatchObject({ catches: 1, secondsPerCatch: null });
   });
 
-  it('sends the attributed share of the fix rounds, also when few rounds name a reviewer', () => {
-    const fix = (round: number, from?: string[]) => ({ round, reason: 'fix', from });
-    const tasks = [task('A', { cost: { usd: 1, agents: [] }, resumed: [fix(1, ['reviewer-tests']), fix(2), fix(3), fix(4), fix(5)] })];
-    expect(numbersOf({ tasks }).attribution).toEqual({ attributed: 1, fix_rounds: 5, share: 0.2 });
+  it('sends the attributed share of the review rounds, also when few rounds name a reviewer', () => {
+    const fix = (round: number, from?: string[], cause?: string) => ({ round, reason: 'fix', from, cause });
+    const own = [fix(1, ['reviewer-tests']), fix(2), fix(3), fix(4), fix(5)];
+    const of = (resumed: object[]) => numbersOf({ tasks: [task('A', { cost: { usd: 1, agents: [] }, resumed })] }).attribution;
+    expect(of(own)).toEqual({ attributed: 1, fix_rounds: 5, review_rounds: 5, share: 0.2 });
+    // A round a red gate caused is no reviewer's, so it is not in the share.
+    expect(of([...own, fix(6, undefined, 'gate-red')])).toEqual({ attributed: 1, fix_rounds: 6, review_rounds: 5, share: 0.2 });
   });
 
   it('statPart(machine) carries the gate load the builder made, and Quality keeps its copy', async () => {

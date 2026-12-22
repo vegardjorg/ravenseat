@@ -4,7 +4,7 @@
 // that applied something deletes the receipt (dropReceipt), so its line stays spent.
 import { describe, it, expect, afterAll } from 'vitest';
 import { createRequire } from 'node:module';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -125,6 +125,65 @@ describe('DECIDE-ZERO-REFUND-2: a decide that applies nothing gives its owner li
     expect(guard(decide('Q-8'), o2)).toBe('pass');
     expect(SP.refundReceipt(data2, receiptOf('Q-8'), { now: Date.now() + SP.RECEIPT_MAX_AGE_MS + 1000 })).toBe(0);
     expect(guard(decide('Q-8'), o2)).toBe('deny');
+  });
+
+  // FIX-REVIEW-1812B-1: the hook reads the raw `/c/x`; Git Bash hands the CLI `C:/x`.
+  it('a /c/ path and a C:/ path give the same callKey on Windows, in both flag forms; elsewhere they stay two paths', () => {
+    const key = (file: string, platform: string, form = '=') =>
+      OC.callKey({ name: 'decide', args: [...(form === '=' ? [`--apply=${file}`] : ['--apply', file]), '--by', 'owner'] }, { platform });
+    for (const form of ['=', ' ']) {
+      expect(key('/c/Temp/answers.json', 'win32', form)).toBe(key('C:/Temp/answers.json', 'win32', form));
+      expect(key('/c/Temp/answers.json', 'win32', form)).not.toBe(key('/d/Temp/answers.json', 'win32', form));
+      expect(key('/c/Temp/answers.json', 'linux', form)).not.toBe(key('C:/Temp/answers.json', 'linux', form));
+    }
+    // Only a leading one-letter folder is a drive.
+    expect(key('/cc/x.json', 'win32')).toContain('/cc/x.json');
+    expect(key('a/c/x.json', 'win32')).toContain('a/c/x.json');
+  });
+
+  it.runIf(process.platform === 'win32')('the receipt of a line with a /c/ path is the one the CLI settles with its C:/ path', () => {
+    const [hook] = SP.lineCallKeys(`${R} decide --apply /c/Temp/answers.json --by owner`);
+    expect(hook).toBe(OC.callKey({ name: 'decide', args: ['--apply', 'C:/Temp/answers.json', '--by', 'owner'] }));
+  });
+
+  // root writes to a read-only file, so the refusal this test needs cannot be made there.
+  it.skipIf(process.getuid?.() === 0)('a refund the log could not record is not counted as given back, and the line stays spent', () => {
+    const { o, data } = wired();
+    expect(guard(decide('Q-8'), o)).toBe('pass');
+    const log = join(data, SP.SPENT_DIR, SP.LEDGER_FILE);
+    chmodSync(log, 0o444);
+    try {
+      expect(SP.refundReceipt(data, receiptOf('Q-8'))).toBe(0);
+    } finally {
+      chmodSync(log, 0o644);
+    }
+    expect(guard(decide('Q-8'), o)).toBe('deny');
+  });
+
+  it('mayHaveApplied: a child stopped at its time cap or by a signal, never one that ended with an exit code', () => {
+    expect(SP.mayHaveApplied({ code: 'ETIMEDOUT', signal: 'SIGKILL' })).toBe(true);
+    expect(SP.mayHaveApplied({ signal: 'SIGTERM', status: null })).toBe(true);
+    expect(SP.mayHaveApplied({ signal: null, status: 1 })).toBe(false);
+    expect(SP.mayHaveApplied({ code: 'ENOENT' })).toBe(false);
+  });
+
+  it('runChild: a killed or timed-out child leaves the call unsure (the line stays spent), one that failed does not', async () => {
+    const { runChild } = await import('../../../../plugin/scripts/orchestrator/cli/decide.mjs');
+    const p = { id: 'Q-8', args: ['resolve', 'Q-8', '--by', 'owner'] };
+    const ended = (e: object) => {
+      const applied = { n: 0, unsure: false };
+      const exec = () => {
+        throw Object.assign(new Error('stopped'), e);
+      };
+      expect(runChild(p, { exec, applied })).toBe(false);
+      return applied;
+    };
+    expect(ended({ signal: 'SIGTERM', status: null })).toEqual({ n: 0, unsure: true });
+    expect(ended({ code: 'ETIMEDOUT', signal: 'SIGKILL' })).toEqual({ n: 0, unsure: true });
+    expect(ended({ signal: null, status: 1, stderr: 'refused' })).toEqual({ n: 0, unsure: false });
+    const applied = { n: 0, unsure: false };
+    expect(runChild(p, { exec: () => '', applied })).toBe(true);
+    expect(applied).toEqual({ n: 1, unsure: false });
   });
 
   it('a guard deny after the spend (the call never ran) takes the receipt back with the spend', () => {

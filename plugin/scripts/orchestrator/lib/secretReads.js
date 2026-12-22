@@ -28,9 +28,14 @@
 // seen; other programs that print a file (grep, sed, awk) are not readers here, nor are $(<file), a here-string to cat and
 // PowerShell's plain (...); a Grep without a glob, or with a broad one, is not a hit (see globRule). A log, not a wall.
 //
-// Pure, no I/O. Tested in lib/__tests__/secretReads.test.ts.
+// One file has its own rule: the stored board key is denied in every mode (isBoardKey, grepReadsBoardKey,
+// shellReadsBoardKey below, BOARD-KEY-1).
+//
+// Pure apart from the real path lookup for the board key (lib/pathKey.js). Tested in lib/__tests__/secretReads.test.ts.
 // =============================================================
 'use strict';
+
+const path = require('node:path');
 
 const { tokenize } = require('./commandSecrets.js');
 const { isEnvFile } = require('./secretScan.js');
@@ -714,6 +719,145 @@ function blockReason(rule) {
   );
 }
 
+// ---- the stored board key (BOARD-KEY-1) --------------------------------------------------------------------------------
+// <dataFolder>/board.key (lib/boardKey.js) gives every owner action on the board and stays valid across restarts, so a
+// guarded agent never reads it, whatever guards.secretReads says (owner 22.12). Only that one file: any other *.key keeps
+// the answer above. Known limits: a path built at run time, a script file that reads it, a recursive read of a folder
+// above it (grep -r x ., cp -r), a pipe of names (xargs), a hard link under another name in a shell line, and a Grep with no glob from above the data folder, which
+// .gitignore keeps out of it.
+
+const BOARD_KEY_NAME = 'board.key';
+/** Programs that take a path without showing what is in the file (git only without --no-index). */
+const NO_CONTENT = new Set([...PRINTERS, ...LISTERS, 'test', '[', 'test-path', 'stat', 'rm', 'del', 'remove-item', 'touch', 'git', 'ravenseat']);
+const INTERPRETERS = new Set(['node', 'deno', 'bun', 'python', 'python3', 'py', 'ruby', 'perl', 'php']);
+const CHANGE_DIR = new Set(['cd', 'pushd', 'chdir', 'set-location', 'push-location', 'sl']);
+/** Readers whose first plain word is a pattern or a script, not a file. */
+const PATTERN_FIRST = new Set([...FILTERS, 'awk', 'sed', 'jq']);
+const isGlob = (s) => /[*?[]/.test(s);
+/** A path only the shell can complete: a variable, a substitution or ~. */
+const isUnread = (s) => /[$`%]|^~/.test(s);
+const PK = () => require('./pathKey.js');
+const resolveAt = (base, p) => (path.isAbsolute(p) ? p : path.resolve(base, p));
+
+/**
+ * A Windows path in its drive form: \\?\C:\x, \\.\C:\x and an administrative share (\\localhost\C$\x) are C:\x, which a
+ * compare by name else takes for another file. Any host counts (this machine has many names); a named share stays.
+ */
+function driveForm(p, { platform = process.platform } = {}) {
+  const s = String(p ?? '');
+  if (platform !== 'win32') return s;
+  const bare = s.replace(/^[\\/]{2}[?.][\\/](unc[\\/])?/i, (m, unc) => (unc ? '//' : ''));
+  return bare.replace(/^[\\/]{2}[^\\/]+[\\/]([a-z])\$(?:[\\/]+|$)/i, '$1:/');
+}
+
+/** Are both paths one existing file (device and file number: a hard link, a named share)? */
+function sameFile(a, b) {
+  const fs = require('node:fs');
+  try {
+    const [x, y] = [a, b].map((p) => fs.statSync(PK().abs(p), { bigint: true }));
+    return x.ino !== 0n && x.ino === y.ino && x.dev === y.dev;
+  } catch {
+    return false; // error-ignored: a file that is not there cannot be read, and the compare by name stands
+  }
+}
+
+/** Is the path the board key stored in the data folder `folder` (also through a link, or in another case on Windows)? */
+function isBoardKey(filePath, folder) {
+  if (!filePath || !folder) return false;
+  // Windows opens "board.key.", "board.key " and "board.key::$DATA" as the same file.
+  const p = process.platform === 'win32' ? driveForm(filePath).replace(/(?:::\$data|[. ]+)$/i, '') : String(filePath);
+  const file = path.join(driveForm(folder), BOARD_KEY_NAME);
+  const want = PK().keys(file);
+  return PK().keys(p).some((k) => want.includes(k)) || sameFile(p, file);
+}
+
+/** Does the path glob, read from `base`, select the stored board key? Segment by segment; ** spans folders. */
+function globSelectsBoardKey(glob, base, folder) {
+  const pat = PK().key(driveForm(resolveAt(base, glob))).split('/');
+  const file = PK().key(path.join(driveForm(folder), BOARD_KEY_NAME)).split('/');
+  const at = (i, j) => {
+    if (i === pat.length) return j === file.length;
+    if (pat[i] === '**') return at(i + 1, j) || (j < file.length && at(i, j + 1));
+    return j < file.length && globBaseToRegex(pat[i]).test(file[j]) && at(i + 1, j + 1);
+  };
+  return at(0, 0);
+}
+
+/**
+ * Does a Grep reach the stored board key? Its path is the file, or a folder at or above the data folder with a glob that
+ * selects the file; the data folder itself also without a glob. A `type` never selects it.
+ * @param {{ path: string, glob?: string|null, type?: string|null, cwd?: string, folder: string }} o
+ */
+function grepReadsBoardKey({ path: where, glob = null, type = null, cwd = where, folder }) {
+  if (!where || !folder) return false;
+  if (isBoardKey(where, folder)) return true;
+  const below = PK().rel(driveForm(folder), driveForm(where));
+  if (below == null || type) return false;
+  const selects = (p) =>
+    /[\\/]/.test(p)
+      ? [where, cwd].some((b) => globSelectsBoardKey(p.replace(/^[\\/]+/, ''), b, folder))
+      : globBaseToRegex(p).test(BOARD_KEY_NAME);
+  const wanted = globCandidates(glob);
+  if (wanted.length) return wanted.some(selects);
+  const left = splitGlobs(glob).flatMap((p) => expandGlobBraces(p.replace(/^!/, '')));
+  return below === '' && !left.some(selects);
+}
+
+/**
+ * Does a shell line read the stored board key? Every word that names the file counts, whatever the program (cat, cp,
+ * base64, node), except the ones that show no content and the pattern of a search. Follows cd, a nested shell, a
+ * substitution in quotes and the strings of inline code. A board.key in a folder only the shell knows counts too.
+ * @param {string} command
+ * @param {{ folder: string|null, cwd?: string|null, shell?: 'bash'|'powershell' }} o  cwd null: a folder that was not read
+ */
+function shellReadsBoardKey(command, { folder, cwd = process.cwd(), shell = 'bash' } = {}, depth = 0) {
+  if (!folder || !command || depth > MAX_DEPTH) return false;
+  let at = cwd;
+  const namesFile = (word) =>
+    // The word itself, --opt=path, -Path:path, @path and file=@path (curl), and a file URL.
+    [word, word.slice(word.indexOf('=') + 1), word.replace(/^-\w+:/, ''), word.replace(/^(?:[^@=]*=)?@/, ''), word.replace(/^file:\/\/(?:localhost)?(?:\/(?=[a-z]:))?/i, '')].flatMap((w) => expandGlobBraces(w)).some((w) => {
+      const base = baseOf(w);
+      const literal = !isGlob(base) && base.replace(/(?:::\$data|[. ]+)$/i, '').toLowerCase() === BOARD_KEY_NAME;
+      if (!literal && !(isGlob(base) && globBaseToRegex(base).test(BOARD_KEY_NAME))) return false;
+      if (isUnread(w.slice(0, w.length - base.length)) || (at == null && !path.isAbsolute(w))) return literal;
+      return isGlob(w) ? globSelectsBoardKey(w, at ?? '/', folder) : isBoardKey(resolveAt(at ?? '/', w), folder);
+    });
+  // The data folder and the name as two words: find <folder> -name board.key -exec cat, path.join(folder, 'board.key').
+  const namesParts = (words) =>
+    at != null && words.some((w) => w.toLowerCase() === BOARD_KEY_NAME) && words.some((w) => w && !isUnread(w) && PK().key(driveForm(resolveAt(at, w))) === PK().key(driveForm(folder)));
+  for (const words of require('./storeHolder.js').segmentsOf(command, shell)) {
+    const start = words.findIndex((w) => !/^[A-Za-z_]\w*=/.test(w));
+    // A substitution inside a quoted word runs, whatever the program around it.
+    if (words.some((w) => /\$\(|`/.test(w) && shellReadsBoardKey(w.replace(/`/g, '\n'), { folder, cwd: at, shell }, depth + 1))) return true;
+    if (start < 0) continue;
+    const program = programOf(words[start]);
+    let args = words.slice(start + 1);
+    if (CHANGE_DIR.has(program)) {
+      const to = args.find((a) => !/^(?:-|\/d$)/i.test(a));
+      if (to) at = isUnread(to) || (at == null && !path.isAbsolute(to)) ? null : PK().abs(resolveAt(at ?? '/', to));
+      continue;
+    }
+    if (NO_CONTENT.has(program) && !(program === 'git' && args.includes('--no-index'))) continue;
+    if (SHELLS.has(program) || program === 'eval') {
+      const inner = /^(?:powershell|pwsh|cmd)$/.test(program) ? 'powershell' : 'bash';
+      if (args.some((a) => /\s/.test(a) && shellReadsBoardKey(a, { folder, cwd: at, shell: inner }, depth + 1))) return true;
+    }
+    if (INTERPRETERS.has(program)) args = args.flatMap((a) => [a, ...a.split(/[\s,;()[\]{}'"`+=]+/)]);
+    if (PATTERN_FIRST.has(program) && !args.some((a) => /^(?:-e|-f|--regexp|--file|--expression|-pattern)(?:=|$)/i.test(a))) {
+      const pattern = args.findIndex((a) => !a.startsWith('-'));
+      args = args.filter((_, i) => i !== pattern);
+    }
+    if ([words[start], ...args].some(namesFile)) return true;
+    if ((program !== 'find' || args.some((a) => /^-(?:exec|ok)/.test(a))) && namesParts(args)) return true;
+  }
+  return false;
+}
+
+/** The deny reason for a read of the stored board key, in every guards.secretReads mode. */
+const boardKeyReason = () =>
+  "the stored board key (board.key in the queue's data folder) is never read by an agent, whatever guards.secretReads says: " +
+  "it gives the owner's actions on the board. To open the board, run ravenseat board open; it needs no key.";
+
 /**
  * The guard log's secret reads per track ("no task" when the agent's task was not found), from `from` (ms) on: logged and blocked rows of
  * guard "secrets". Sorted: most first, then by name. For the Checks tab.
@@ -743,4 +887,7 @@ function counts(rows, { from = null } = {}) {
   return { total, byTrack };
 }
 
-module.exports = { MODES, RULES, modeOf, fileRule, globRule, globCandidates,globBaseToRegex, readRule, blockReason, counts };
+module.exports = {
+  MODES, RULES, modeOf, fileRule, globRule, globCandidates, globBaseToRegex, readRule, blockReason, counts,
+  driveForm, isBoardKey, grepReadsBoardKey, shellReadsBoardKey, boardKeyReason,
+};

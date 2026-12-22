@@ -257,6 +257,28 @@ describe('the wiring spec stops done until each item is closed', () => {
     expect(p.run(['set', 'A', 'done']).code).toBe(0);
   });
 
+  it('WIRE-EXACT-FORM-1: receive names each WIRE line that wiring --apply would refuse on the merged files', () => {
+    const p = project();
+    // W1 fits a file on the base, W2 one the track itself adds; W3 has no such anchor and W4 no such file.
+    p.report(
+      [
+        RES,
+        '',
+        'WIRE src/routes.ts | after `export const routes = [];`: `routes.push(1);`',
+        'WIRE lib/A.ts | after `export const a = 1;`: `export const b = 2;`',
+        'WIRE src/registry.ts | after `no such anchor`: `x();`',
+        'WIRE changelog.d/A.md | after `Added`: `Fixed: x`',
+        '',
+      ].join('\n'),
+    );
+    const r = p.run(['receive', 'A']);
+    expect(r.code, r.all).toBe(0);
+    expect(r.out).not.toMatch(/WIRE NOT \w+ W[12]\b/);
+    expect(r.out).toContain('WIRE NOT APPLICABLE W3 (src/registry.ts): the anchor `no such anchor` is not in src/registry.ts');
+    expect(r.out).toContain('WIRE NOT APPLICABLE W4 (changelog.d/A.md): changelog.d/A.md does not exist');
+    expect(r.out).toMatch(/WIRE FIX ROUND: W3, W4 .*resume A --reason fix/);
+  });
+
   it('wiring.stop false lets done pass with open items, says so, and is reported as a weakened guard', () => {
     const item: Item = { id: 'W1', file: 'src/routes.ts', text: 'add the A route', status: 'open' };
     const p = project({ wiring: { stop: false } }, { status: 'review', delivered: '2026-01-01T01:00:00.000Z', wiring: [item] });

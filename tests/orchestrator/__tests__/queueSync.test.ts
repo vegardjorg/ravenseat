@@ -28,12 +28,12 @@ afterAll(() => {
 });
 
 /** spawnSync's result shape without blocking the worker (the tests run concurrently). */
-function spawnAsync(args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) {
+function spawnAsync(args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }, onOut: (out: string) => void = () => {}) {
   return new Promise<{ status: number | null; out: string }>((resolve) => {
     // hermetic-env: options.env is the project's own env (setup().env)
     const child = spawn(process.execPath, [QUEUE, ...args], { ...options, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
-    child.stdout.setEncoding('utf8').on('data', (d: string) => { out += d; });
+    child.stdout.setEncoding('utf8').on('data', (d: string) => { out += d; onOut(out); });
     child.stderr.setEncoding('utf8').on('data', (d: string) => { out += d; });
     child.on('error', (e) => resolve({ status: null, out: out + String(e) }));
     child.on('close', (status) => resolve({ status, out }));
@@ -230,5 +230,65 @@ describe.concurrent('ravenseat sync --auto and the merge family', () => {
     const kept = JSON.parse(fs.readFileSync(path.join(p.folder, 'git-sync-auto.json'), 'utf8'));
     expect(kept).toMatchObject({ state: 'synced' });
     expect(Number.isFinite(Date.parse(kept.fetched_at))).toBe(true);
+  }, 60_000);
+
+  it('(7) the real fetch runs without a prompt, whatever the environment says', async () => {
+    const p = setup();
+    p.colleague({ 'dep.txt': 'bumped\n' }, 'chore(deps): bump');
+    // The remote side of the fetch is a child of git, so it sees the environment sync gave git.
+    const seen = path.join(p.folder, 'seen-env.txt').split(path.sep).join('/');
+    const script = path.join(p.folder, 'upload-pack.sh').split(path.sep).join('/');
+    fs.writeFileSync(script, `printf '%s %s' "$GIT_TERMINAL_PROMPT" "$GCM_INTERACTIVE" > "${seen}"\nexec git upload-pack "$@"\n`);
+    p.g(p.repo, ['config', 'remote.origin.uploadpack', `sh "${script}"`]);
+    p.env.GIT_TERMINAL_PROMPT = '1';
+    p.env.GCM_INTERACTIVE = 'always';
+    const r = await p.sync('--auto');
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).toContain('SYNCED (auto)');
+    expect(fs.readFileSync(seen, 'utf8')).toBe('0 never');
+  }, 60_000);
+
+  it('(8) the automatic batch lock, another process\'s merge lock and a cut-off merge each stop sync --auto', async () => {
+    const p = setup();
+    const before = p.tip(p.repo);
+    p.colleague({ 'dep.txt': 'bumped\n' }, 'chore(deps): bump');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const ML = require('../../../plugin/scripts/orchestrator/lib/mergeLock.js');
+    const busy = async (what: string) => {
+      const r = await p.sync('--auto');
+      expect(r.out.trim(), what).toMatch(/^A merge is under way: main was not changed/);
+      expect(p.tip(p.repo), what).toBe(before);
+    };
+    expect(BM.takeAutoLock(p.folder, { key: 'T-1' })).toMatchObject({ ok: true });
+    await busy('auto-batch.lock');
+    BM.releaseAutoLock(p.folder);
+    const held = ML.acquire(p.folder, { task: 'T-1' });
+    expect(held.ok).toBe(true);
+    await busy('.mergeLock');
+    ML.release(p.folder, held.lock);
+    const state = path.join(p.folder, 'merge-state-T-1.json');
+    fs.writeFileSync(state, '{}');
+    await busy('merge-state-T-1.json');
+    fs.rmSync(state);
+    // The control: nothing left, so it syncs.
+    expect((await p.sync('--auto')).out).toContain('SYNCED (auto)');
+  }, 60_000);
+
+  it('(9) a manual sync during a batch says WAIT once, changes nothing, and goes on when the batch lock is gone', async () => {
+    const p = setup();
+    const before = p.tip(p.repo);
+    const theirs = p.colleague({ 'dep.txt': 'bumped\n' }, 'chore(deps): bump');
+    expect(BM.takeAutoLock(p.folder, { name: BM.BATCH_RUN_LOCK, key: 'T-1 T-2' })).toMatchObject({ ok: true });
+    let atWait: string | null = null;
+    const r = await spawnAsync(['sync'], { cwd: p.repo, env: p.env }, (out) => {
+      if (atWait !== null || !out.includes('WAIT: ')) return;
+      atWait = p.tip(p.repo);
+      BM.releaseAutoLock(p.folder, { name: BM.BATCH_RUN_LOCK });
+    });
+    expect(r.status, r.out).toBe(0);
+    expect(atWait).toBe(before);
+    expect(r.out.match(/^WAIT: a batch merge is running \(batch-run\.lock\)/gm)).toHaveLength(1);
+    expect(r.out.indexOf('WAIT: ')).toBeLessThan(r.out.indexOf('SYNCED: '));
+    expect(p.tip(p.repo)).toBe(theirs);
   }, 60_000);
 });

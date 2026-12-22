@@ -7,7 +7,7 @@
 // Why a module: the merge flow in steps (SPLIT-1, see cli/merge.mjs). Moved as it was: same output, exit codes and files;
 // afterMerge is the end of cmdMerge, cut at its seam.
 //
-// Used by: cli/merge.mjs (cmdMerge), cli/merge/mergeChecks.mjs (tidyAfterMerge on a resume of a done task, stillFinishing),
+// Used by: cli/merge.mjs (cmdMerge, finishBatch), cli/merge/mergeChecks.mjs (tidyAfterMerge on a resume of a done task, stillFinishing),
 //   cli/merge/mergeSteps.mjs (releaseBeforeFill).
 // Tested in: lib/__tests__/mergeLockShort.test.ts, lib/__tests__/queueOrchestrator.test.ts,
 // __tests__/queueMergeResume.test.ts, __tests__/eventRowsCli.test.ts,
@@ -51,8 +51,10 @@ const PS = require('./lib/partialSplit.js');
 //   the record     (done record, partial split, its `set done`): queue.json, under the queue lock.
 //   the cleanup    this task's merged branch, worktrees and cloud branch; the background sweep never had the lock.
 // So the lock goes back before fill (releaseBeforeFill), or before the cleanup when there is no fill. Until the record is
-// written the merge state stays: undo and sync refuse on it, a crash is finished by --resume, and a second merge of the
-// same task is refused while the first one lives (stillFinishing).
+// written the merge state stays: undo and the automatic sync refuse on it (a sync by hand reads only the merge lock and
+// the batch locks), a crash is finished by --resume, and a second merge of the same task is refused while the first one
+// lives (stillFinishing). A batch does the same before its cleanup, with its own
+// state (cli/merge.mjs finishBatch).
 
 /** The longest a merge can live between the release and the end of its record: fill, the split's set done, a margin. */
 const FINISH_MAX_MS = STEP_CAP_SEC * 1000 + SPLIT_DONE_TIMEOUT_MS + 60_000;

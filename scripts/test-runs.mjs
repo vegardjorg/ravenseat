@@ -119,6 +119,10 @@ export function openRun(row, { root, env = process.env, file = null } = {}) {
     if (out.length > end - start) return false;
     const fd = fs.openSync(target, 'r+');
     try {
+      // Another run may have cut the log since the read above (appendRun), and then other rows stand at this place.
+      const now = Buffer.alloc(end - start);
+      fs.readSync(fd, now, 0, now.length, start);
+      if (!now.equals(buf.subarray(start, end))) return null;
       fs.writeSync(fd, Buffer.concat([out, Buffer.alloc(end - start - out.length, 32)]), 0, end - start, start);
     } finally {
       fs.closeSync(fd);

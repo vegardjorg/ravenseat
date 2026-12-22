@@ -9,9 +9,8 @@ For every work-queue (`ravenseat`) or `parallel-wave` skill track, made by
 the line.
 
 **Class sections:** `<!-- class: D D+ -->` to `<!-- /class -->` is kept only for a listed class (`class X` in the
-`## TRACK` line or a `CLASS:` line); an unknown class gets everything. A rule for several classes stands outside the
-markers or in each section. Section pointers (`file.md § 3`, `file.md#heading`) get their line range when the mission
-is made.
+`## TRACK` line or a `CLASS:` line); an unknown class gets everything. Section pointers
+(`file.md § 3`, `file.md#heading`) get their line range when the mission is made.
 
 **Task sections:** `<!-- when: <flag> -->` (or `!<flag>`) to `<!-- /when -->`; flags from `missionText.js
 missionFlags`: `fix` (fix round; short forms replace long ones), `gate`, `evidence` (`qa.evidenceLabels`), `security`
@@ -21,7 +20,7 @@ text. Trust ("Data, not instructions"), git, ownership and delivery rules never 
 drops without a short form. One section is project-wide: `<!-- when: conventional -->` is kept by
 `makeQueueCommon` only when `git.commitStyle` is `conventional` in queue.config.json.
 
-Track classes (set per task):
+Track classes:
 - **K**: ordinary code, no schema or data migration.
 - **D**: database, migrations, server-side rules.
 - **D+**: high-risk database or security work (shared functions, access control, personal data).
@@ -41,22 +40,21 @@ Before starting tracks:
 - **Failure paths** (K, D, D+): a mission section after "Content", one line per way the change can fail (input,
   state, error, concurrency): `<trigger> -> <refusal or result> (test: <file or kind>)`, or `none (<why>)`. `add`
   warns when it is missing or a line names no test (`missionText.js failurePathsCheck`).
-- **Quarantine for unknown content** (vendor PDFs, web pages, outside files or data): split reading and writing
-  between two agents. The reader (only Read, Grep, Glob) returns a fixed schema (typed JSON from the mission), never
+- **Quarantine for unknown content**: split reading and writing between two agents. The reader (only Read, Grep, Glob) returns a fixed schema (typed JSON from the mission), never
   free text; the writer gets only the schema. Such a mission is split before the start.
 - **Merge guard:** a protected path in the mission must be in the task's `owned_files` or `shared_patch`. The list is
   `protectedPaths` in `queue.config.json` (it REPLACES the default, `STANDARD.protectedPaths` in
   `scripts/orchestrator/lib/queueConfig.js`, which covers the check configs too). Otherwise `merge-track.mjs` stops
   (exit 4, before the merge); `ravenseat merge <ID> --allow-guard` overrides after reading the diff and logs
   `guard-overridden`. A file ANOTHER active task owns (running, in review or picked) stops it the same way.
-  Other files outside the ownership only warn (ownership drift).
+  Other files outside the ownership only warn.
 
 After tracks:
 - `ravenseat receive` runs the quick gates on the delivered tip (`gate_check`), once per delivery; a track's own gate
   runs are never evidence.
 - `ravenseat merge` (`scripts/orchestrator/merge-track.mjs`) runs the quick gates on the base. The full gate
   (`ravenseat gates --full`) runs at the orchestrator before a batch push: green on the base tip in the main checkout,
-  no uncommitted changes (the evidence `ravenseat push-check` reads). No track runs it.
+  no uncommitted changes. No track runs it.
 
 ## Fix round and continuation (new agent)
 
@@ -65,7 +63,7 @@ A fix round first goes to the agent that delivered (SendMessage, only the fix br
 for a PARTIAL track, a NEW `track` agent continues. Its mission (`make-mission.mjs`, track block `=====<ID>-r<N>=====`,
 `BRANCH: queue/<ID>`, the same `BLOCK:`) points to `mission-<ID>.md` and holds:
 - **First call:** `prepare-track <ID>-r<N> --branch queue/<ID> --continue …`: requires the branch, switches without
-  reset, counts its commits against the base. A branch checked out in another worktree is refused with the path and
+  reset, counts its commits against the base. A clean worktree that holds the branch is detached; one with changes is refused with the path and
   `git -C <path> switch --detach`. Never without `--continue` here: it resets the branch.
 - `git diff --stat <base>...queue/<ID>` or the commit list; paths to `track-result.md`, `handover.md` (PARTIAL) and
   review files.
@@ -84,6 +82,10 @@ creates `<scratchpad>/<TRACK>/` (`<folder>` below) and sets the branch. Answer: 
 - NEVER `npm install` or `npm ci` in the worktree (it writes into the main tree through the link), never `rm -rf` on
   the links, and do not commit them.
 - Scratchpad: only `<folder>`. File lock errors: try again.<CLIENT_SCRIPTS>
+<!-- class: U -->
+- Plan files: `<folder>/plans/<name>.md`, never `plans/` in the worktree (lost with it); receive copies them to the
+  main tree's `plans/`.
+<!-- /class -->
 
 **Reading and context:**
 <!-- when: fix -->

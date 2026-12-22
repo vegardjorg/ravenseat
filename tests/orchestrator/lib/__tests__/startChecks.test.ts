@@ -624,6 +624,18 @@ describe('TASKQ-ADD-1: strict add for orchestrator-written tasks', () => {
     }
     expect(SC.strictAddErrors(bad, { baseFiles: base, proposal: true })).toEqual([]);
   });
+  it('autonomi-RV15: every spelling of an orchestrator name is strict; no name, the owner and a track are not', () => {
+    for (const by of ['orchestrator', 'orchestrator-1512', 'orchestrator_1512', 'orchestrator1512', 'The Orchestrator']) expect(SC.strictAdd({ added_by: by }), by).toBe(true);
+    for (const by of [undefined, '', 'owner', 'track A-1']) expect(SC.strictAdd({ added_by: by }), String(by)).toBe(false);
+  });
+  it('autonomi-RV15: the guard warning reads guarded, guardrail and Norwegian words', () => {
+    const warn = (over: object) => SC.guardWordLine(clean({ class: 'K', title: 'x', labels: [], acceptance: ['A bad line is refused (test)'], ...over }));
+    for (const title of ['Add a guardrail', 'A guarded path', 'Bedre sikkerhet i add']) expect(warn({ title }), title).toMatch(/a guard task \(/);
+    expect(warn({ labels: ['sikkerhet'] })).toMatch(/label sikkerhet/);
+    expect(warn({ title: 'Guardian angel' })).toBeNull();
+    for (const c of ['En nøkkel vises aldri (test)', 'En ukjent linje må ikke slippe gjennom (test)'])
+      expect(warn({ title: 'Add a guardrail', acceptance: [c] }), c).toBeNull();
+  });
   it('must not: a strict refusal never fires for a lite-mode add', () => {
     const bad = clean({ acceptance: [], owned_files: ['lib/a.js', 'lib/fresh.js'], title: 'Guard x' });
     expect(SC.addCheckLines(bad, { baseFiles: base, lite: true })).toEqual({ errors: [], lines: [] });
@@ -645,6 +657,11 @@ describe('TASKQ-HINTS-1: the split warning and the edit checks', () => {
     const r = SC.addCheckLines(t, { ravenseat: 'rs' });
     expect(r.errors).toEqual([]);
     expect(r.lines.filter((l: string) => l.includes('a K task with'))).toHaveLength(1);
+  });
+  it('autonomi-RV14: without a Content heading, numbered lines under Tests, Failure paths or Acceptance are no content points', () => {
+    const mission = `Do this:\n${points(3)}\n\n## Tests\n${points(4)}\n### Unit\n1. deep\n\n## Failure paths\n${points(2)}\n\n## Part two\n1. more`;
+    expect(SC.contentPoints(mission)).toBe(4);
+    expect(SC.contentPoints(`## Testimony page\n${points(3)}`)).toBe(3);
   });
   it('stays quiet at the limits, for another class and for a mechanical add', () => {
     expect(SC.splitLine(task({ mission: points(5), owned_files: Array.from({ length: 8 }, (_, i) => `f${i}.js`) }))).toBeNull();

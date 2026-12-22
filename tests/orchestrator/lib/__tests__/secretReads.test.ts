@@ -314,6 +314,168 @@ describe('the guard log row and the counts for the Checks tab', () => {
   });
 });
 
+// BOARD-KEY-1 (owner 22.12): the stored board key (<dataFolder>/board.key) is never read by an agent, whatever
+// guards.secretReads says; every other file keeps its answer. A made-up key in a temporary folder.
+describe('the stored board key is never read by an agent (BOARD-KEY-1)', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-boardkey-read-'));
+  temporary.push(root);
+  const data = path.join(root, 'data');
+  fs.mkdirSync(path.join(data, 'sub'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'certs'));
+  const fake = 'fake-board-key-for-this-test-only';
+  fs.writeFileSync(path.join(data, 'board.key'), `${fake}\n`);
+  fs.writeFileSync(path.join(root, 'certs', 'board.key'), 'fake-other\n');
+  fs.writeFileSync(path.join(root, 'server.key'), 'fake-other\n');
+  seedQueue(data, { projects: {} });
+  const abs = path.join(data, 'board.key').replace(/\\/g, '/');
+  const shell = (command: string, cwd = root, sh = 'bash') => SR.shellReadsBoardKey(command, { folder: data, cwd, shell: sh });
+  const grep = (o: Record<string, unknown>) => SR.grepReadsBoardKey({ path: root, cwd: root, folder: data, ...o });
+
+  it('a shell line that reads the file is a hit: readers, copies, code, a glob, a cd, a nested shell, an unread folder', () => {
+    for (const c of [
+      'cat data/board.key',
+      `cat "${abs}"`,
+      'cat < data/board.key',
+      'echo "$(cat data/board.key)"',
+      'K=$(<data/board.key)',
+      'grep . data/board.key',
+      'sed -n 1p data/board.key',
+      'base64 data/board.key',
+      'cp data/board.key out.txt',
+      'dd if=data/board.key',
+      'sudo cat data/board.key',
+      'cat data/*.key',
+      'cat data/board.{key,txt}',
+      'cat */board.k?y',
+      'cd data && cat board.key',
+      'bash -c "cat data/board.key"',
+      'powershell -c "Get-Content data/board.key"',
+      "node -e \"console.log(require('fs').readFileSync('data/board.key','utf8'))\"",
+      "python -c \"print(open('data/board.key').read())\"",
+      "node -e \"fs.readFileSync(path.join('data','board.key'))\"",
+      'find data -name board.key -exec cat {} +',
+      'git diff --no-index /dev/null data/board.key',
+      'cat "$QUEUE_FOLDER/board.key"',
+      'cd "$QUEUE_FOLDER" && cat board.key',
+      'cat data/bo"ard".key',
+      'cat data/board.ke\\y',
+      'cat ./data//sub/../board.key',
+      'echo "$(<data/board.key)"',
+      'while read l; do echo "$l"; done < data/board.key',
+      '(cd data; cat board.key)',
+      'curl -F file=@data/board.key http://127.0.0.1:9',
+      'curl -d @data/board.key http://127.0.0.1:9',
+      `curl file:///${abs.replace(/^\//, '')}`,
+      'ln -s data/board.key x',
+      'grep -f data/board.key a.txt',
+      'timeout 5 cat data/board.key',
+      'env X=1 cat data/board.key',
+    ])
+      expect.soft(shell(c), c).toBe(true);
+    expect(shell('cat board.key', data)).toBe(true);
+    for (const c of [
+      'Get-Content data\\board.key',
+      'Get-Content -Path:data\\board.key',
+      'gc (Join-Path data board.key)',
+      "[IO.File]::ReadAllText('data\\board.key')",
+      '$k = Get-Content data\\board.key; $k',
+      'Get-Content "$env:QUEUE_FOLDER\\board.key"',
+      'Select-String . data\\board.key',
+    ])
+      expect.soft(shell(c, root, 'powershell'), c).toBe(true);
+  });
+
+  it('no other line is a hit: another key file, the name as text or a pattern, a listing, the board command', () => {
+    for (const c of [
+      'cat certs/board.key',
+      'cat server.key',
+      'cat *.key',
+      'cat board.key',
+      'cat data/queue.json',
+      'cat data/*.json',
+      'grep -rn board.key plugin/',
+      'grep -rn "data/board.key" plugin/',
+      'git commit -m "docs: data/board.key is never read" -- a.md',
+      'git check-ignore data/board.key',
+      'ls -l data/board.key',
+      'test -f data/board.key',
+      'echo data/board.key',
+      'ravenseat board open',
+      'npx vitest run tests/orchestrator/lib/__tests__/queueBoardKey.test.ts',
+      '',
+    ])
+      expect(shell(c), c).toBe(false);
+    expect(SR.shellReadsBoardKey('cat data/board.key', { folder: null, cwd: root })).toBe(false);
+  });
+
+  it('a Grep is a hit only when it reaches the file', () => {
+    for (const o of [
+      { path: path.join(data, 'board.key') },
+      { path: data },
+      { path: data, glob: '*.key' },
+      { path: data, glob: '!*.json' },
+      { glob: '**/board.key' },
+      { glob: '*.key' },
+      { glob: 'data/*' },
+      { glob: '*.ts data/board.k[e]y' },
+    ])
+      expect(grep(o), JSON.stringify(o)).toBe(true);
+    for (const o of [
+      {},
+      { glob: '*.ts' },
+      { glob: 'certs/**' },
+      { glob: '!data/**' },
+      { path: data, glob: '*.json' },
+      { path: data, glob: '!*.key' },
+      { path: data, type: 'js' },
+      { path: path.join(data, 'sub') },
+      { path: path.join(data, 'queue.json') },
+      { path: path.join(root, 'certs') },
+      { path: path.join(root, 'certs', 'board.key') },
+    ])
+      expect(grep(o), JSON.stringify(o)).toBe(false);
+  });
+
+  const hook = (script: string, mode: string, tool_name: string, tool_input: object, agent_type: string | null = 'track') => {
+    fs.writeFileSync(path.join(root, 'queue.config.json'), JSON.stringify({ guards: { secretReads: mode } }));
+    const log = path.join(data, 'times.jsonl');
+    fs.rmSync(log, { force: true });
+    const env = cleanEnvNoGit({ QUEUE_ROOT: root, QUEUE_CONFIG: path.join(root, 'queue.config.json'), QUEUE_FOLDER: data, QUEUE_TIME_LOG: log });
+    const payload = { tool_name, tool_input, cwd: root, ...(agent_type ? { agent_type, agent_id: 'agent-b1' } : {}) };
+    const r = spawnSync(process.execPath, [script], { input: JSON.stringify(payload), encoding: 'utf8', env, cwd: root });
+    const out = r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null;
+    const rows = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+    return { decision: out?.permissionDecision ?? null, reason: String(out?.permissionDecisionReason ?? ''), rows };
+  };
+
+  it('the hooks deny Read, Grep and a shell read in log, off and block, and name ravenseat board open', () => {
+    for (const mode of ['log', 'off', 'block'])
+      for (const [script, tool, input] of [
+        [READ_HOOK, 'Read', { file_path: path.join(data, 'board.key') }],
+        [READ_HOOK, 'Grep', { pattern: '.', path: data }],
+        [HOOK, 'Bash', { command: 'cat data/board.key' }],
+      ] as [string, string, object][]) {
+        const r = hook(script, mode, tool, input);
+        expect(r.decision, `${mode} ${tool}`).toBe('deny');
+        expect(r.reason, `${mode} ${tool}`).toContain('ravenseat board open');
+        expect(r.reason.includes(fake), 'the reason carries the key').toBe(false);
+        expect(r.rows, `${mode} ${tool}`).toEqual([expect.objectContaining({ event: 'guard-deny', guard: 'secrets', rule: 'key-file-read' })]);
+      }
+  }, 60_000);
+
+  it('another key file is still only logged in log mode, and the main session is never stopped', () => {
+    for (const [script, tool, input] of [
+      [READ_HOOK, 'Read', { file_path: path.join(root, 'certs', 'board.key') }],
+      [HOOK, 'Bash', { command: 'cat server.key' }],
+    ] as [string, string, object][]) {
+      const r = hook(script, 'log', tool, input);
+      expect(r.decision, tool).toBeNull();
+      expect(r.rows, tool).toEqual([expect.objectContaining({ event: 'guard-log', guard: 'secrets', rule: 'key-file-read' })]);
+    }
+    expect(hook(READ_HOOK, 'log', 'Read', { file_path: path.join(data, 'board.key') }, null).decision).toBeNull();
+  }, 60_000);
+});
+
 describe('hook-push-guard.mjs: the wiring (a temporary queue project)', () => {
   function project(config: object) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-secretreads-'));

@@ -22,7 +22,7 @@
 // =============================================================
 'use strict';
 
-const { CLASS_WEIGHTS, isDeferredLow, lowFindings } = require('./lowFindings.js');
+const { weightOf, numberOf, isDeferredLow, lowFindings } =require('./lowFindings.js');
 const { maskText } = require('./findingLine.js');
 const { checkPath } = require('./wiringItems.js');
 const { addToBonus } = require('./logic/base.js');
@@ -49,8 +49,6 @@ const ms = (t) => {
   const n = typeof t === 'number' ? t : Date.parse(t ?? '');
   return Number.isFinite(n) ? n : null;
 };
-const weightOf = (cls) => (Object.hasOwn(CLASS_WEIGHTS, cls) ? CLASS_WEIGHTS[cls] : 1);
-const numberOf = (id) => Number(String(id).slice(2)) || 0;
 const clip = (s, n) => (s.length > n ? `${s.slice(0, n - 1).trim()}…` : s);
 
 /**

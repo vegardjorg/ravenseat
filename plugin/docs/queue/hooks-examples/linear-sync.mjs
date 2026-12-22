@@ -15,6 +15,7 @@
 // nothing, sends nothing and answers one note line. It never follows a redirect, stops each request after 10 s and
 // always exits 0: a failure is one note in hooks.log, the queue goes on. Plain Node 18+, no imports from Ravenseat:
 // edit it freely.
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -83,7 +84,7 @@ export function readLinks(file) {
  */
 export async function writeLinks(file, links, io = IO) {
   io.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
   try {
     io.writeFileSync(tmp, `${JSON.stringify(links, null, 2)}\n`);
     for (let i = 0; ; i++) {
@@ -96,7 +97,11 @@ export async function writeLinks(file, links, io = IO) {
       }
     }
   } catch (e) {
-    io.rmSync(tmp, { force: true });
+    try {
+      io.rmSync(tmp, { force: true });
+    } catch {
+      // the temp file stays; the first error is the one that says why the write failed
+    }
     throw e;
   }
 }

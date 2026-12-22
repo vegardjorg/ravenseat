@@ -334,6 +334,41 @@ describe('failure path: the clock jumps backwards', () => {
   });
 });
 
+describe('the looks after a late beat', () => {
+  it('three looks a beat apart; the pulse right after the beat looks too, and uses none of them up', () => {
+    let now = START;
+    let late = false;
+    let looks = 0;
+    const note = SG.lookAfter({ watch: () => (late ? {} : null), look: () => looks++, everyMs: 30_000, now: () => now });
+    note();
+    expect(looks).toBe(0);
+    late = true;
+    note();
+    late = false;
+    note(); // the pulse, back to back with the beat
+    expect(looks).toBe(2);
+    for (let i = 0; i < 5; i++) {
+      now += 30_000;
+      note();
+    }
+    expect(looks).toBe(4); // two more, at the next two beats
+  });
+});
+
+describe('the two files in the gate queue folder stay small', () => {
+  it('both are cut to their newest rows, and the newest row is still read', () => {
+    const big = (row: (i: number) => string) => Array.from({ length: 6000 }, (_, i) => row(i)).join('\n') + '\n';
+    fs.writeFileSync(path.join(dir, 'sleep-gaps'), big((i) => JSON.stringify({ start: iso(START), end: iso(END), pid: i })));
+    fs.writeFileSync(path.join(dir, 'sleep-power-sessions'), big((i) => `session-${i}-${'x'.repeat(50)}`));
+    SG.record({ start: START, end: END }, dir);
+    SG.powerWarning({ session: 'newest', dir, read: () => ({ onBattery: false, sleepMin: null }) });
+    for (const f of ['sleep-gaps', 'sleep-power-sessions']) expect(fs.statSync(path.join(dir, f)).size, f).toBeLessThan(140 * 1024);
+    expect(SG.ledger(dir).at(-1)).toEqual({ start: iso(START), end: iso(END), pid: process.pid });
+    expect(SG.ledger(dir)[0].pid).toBeGreaterThan(1000);
+    expect(SG.powerWarning({ session: 'newest', dir, read: () => ({ onBattery: true, sleepMin: 10 }) })).toBe(null);
+  });
+});
+
 describe('criterion 4: the battery warning', () => {
   const warn = (reading: Any, session = 's1', platform = 'win32') => SG.powerWarning({ session, dir, platform, read: () => reading });
 

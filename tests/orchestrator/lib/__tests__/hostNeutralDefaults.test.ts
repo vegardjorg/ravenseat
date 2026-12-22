@@ -172,8 +172,7 @@ describe('HN-10: the readers that named no client read the host', () => {
     expect(common('nope')).toBe(claude);
   });
 
-  it('the lint baseline keeps only the HN-6 readers (rateLimits.js, usageLimit.js)', () => {
-    expect(Object.values(BASELINE).map((x: { task: string }) => x.task)).toEqual(['HN-6', 'HN-6']);
-    expect(Object.keys(BASELINE).sort()).toEqual(['plugin/scripts/orchestrator/lib/rateLimits.js', 'plugin/scripts/orchestrator/lib/usageLimit.js']);
+  it('the lint baseline is empty: the HN-6 readers (rateLimits.js, usageLimit.js) were the last', () => {
+    expect(BASELINE).toEqual({});
   });
 });

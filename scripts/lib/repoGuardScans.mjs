@@ -529,7 +529,11 @@ const DOTTED = /(?<![\w./-])[A-Za-z]\w*(?:\.\w+)+(?![\w-])/g;
 /** What follows a key that the text itself calls gone. */
 const SAID_GONE = /^`?\s+(?:is|was)\s+(?:a\s+retired\s+setting|retired|no\s+longer\s+a\s+setting|no\s+setting\s+any\s+more)\b/;
 const GONE_LIST = /^Settings that are gone\b/m;
-const FLAG = /(?<![\w-])--[a-z][a-z0-9-]*/g;
+const FLAG = /(?<![\w-])--[a-z][a-zA-Z0-9-]*/g;
+/** Where a git call starts in code: the argument list after 'git', or a git(...) helper. */
+const GIT_CALL = /(['"])git\1\s*,\s*(?=\[)|(?<![\w$.])git(?=\()/g;
+/** A git command in a text, up to its last flag that directly follows. */
+const GIT_TEXT = /(?<![\w-])git(?: -[cC] \S+)*(?: (?:worktree|stash|remote|submodule|notes|reflog))? [a-z][a-z-]*(?: --?[a-zA-Z][\w=-]*)+/g;
 const OWN_COMMAND = /^(?:ravenseat|node\s+\S*queue\.mjs)\s/;
 
 const lineAt = (text, index) => text.slice(0, index).split('\n').length;
@@ -600,10 +604,22 @@ export function staleDocKeys(text, file, { rows, internal = [], retired }) {
   return out.sort((a, b) => a.line - b.line);
 }
 
-/** The flags a usage text or a command's source names. Whole comment lines do not count: they may tell of a removed flag. */
+/**
+ * The flags a usage text or a command's source names. Whole comment lines do not count: they may tell of a removed flag.
+ * Nor do git's own flags: in the arguments of a git call, or right after a git command in a text. Known gap: arguments
+ * put in a variable first, and a git helper with another name.
+ */
 export function usageFlags(text) {
   const code = String(text).split('\n').filter((l) => !/^\s*(?:\/\/|\/?\*)/.test(l)).join('\n');
-  return new Set(code.match(FLAG) ?? []);
+  const bare = blank(code); // brackets in a string close nothing
+  let own = '';
+  let at = 0;
+  for (const m of code.matchAll(GIT_CALL)) {
+    if (m.index < at) continue;
+    own += code.slice(at, m.index);
+    at = closeOf(bare, m.index + m[0].length) + 1;
+  }
+  return new Set((own + code.slice(at)).replace(GIT_TEXT, 'git').match(FLAG) ?? []);
 }
 
 /**

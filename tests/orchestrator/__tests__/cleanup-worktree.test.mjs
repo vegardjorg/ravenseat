@@ -516,6 +516,10 @@ test('GITFLOW-2B: deleteMergedBranch (the merge): -d for a merged branch, -D for
     expect(del('queue/S-6', PLAIN)).toEqual({ deleted: false, squash: false });
     expect(del('queue/S-6', SQUASH)).toEqual({ deleted: true, squash: true });
     p.g('branch', 'queue/M-6', 'main');
+    // A merged branch the config protects is kept, as in every other tidy delete (branchKeepReason).
+    expect(del('queue/M-6', { ...SQUASH, excludeBranches: ['queue/M-6'] })).toEqual({ deleted: false, squash: false });
+    expect(del('queue/M-6', { ...SQUASH, productionBranch: 'queue/M-6' })).toEqual({ deleted: false, squash: false });
+    expect(p.branches()).toContain('queue/M-6');
     expect(del('queue/M-6', SQUASH)).toEqual({ deleted: true, squash: false });
     const left = p.branches();
     expect(left).toContain('queue/U-6');

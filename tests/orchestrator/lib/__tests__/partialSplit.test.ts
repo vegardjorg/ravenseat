@@ -175,9 +175,9 @@ describe('openPoints: what is left after a delivery, from its newest report (MER
   // Fix round 1 (reviewer L2).
   it('a leading "none" or "nothing" with punctuation is nothing open, but an exception or a list after it is', () => {
     const open = (body: string, status = 'DONE') => PS.openPoints({ report: judged(status, ['One: MET x'], `\n## Not done\n\n${body}`) }).open;
-    for (const body of ['Nothing, all criteria are met.', 'None. All of it is built.', '- None: see above', '**None.** Done.', 'nothing (all built)', 'None - all built'])
+    for (const body of ['Nothing left.', 'Nothing remains.', 'Nothing is missing', 'Nothing, all criteria are met.','None. All of it is built.', '- None: see above', '**None.** Done.', 'nothing (all built)', 'None - all built'])
       for (const status of ['DONE', 'PARTIAL']) expect(open(body, status), body).toBe(false);
-    for (const body of ['Nothing, except src/b.js', 'None of the docs are written', 'none-such.js is missing', 'None.\n- src/b.js is missing', 'Nothing is tested'])
+    for (const body of ['Nothing, except src/b.js', 'None of the docs are written', 'none-such.js is missing', 'None.\n- src/b.js is missing', 'Nothing is tested', 'Nothing left but src/b.js', 'Nothing remains of the old docs'])
       expect(open(body), body).toBe(true);
   });
 
@@ -261,7 +261,7 @@ describe('ownerPoints and openPoints: an owner answer newer than the report is a
   const lists = (items: string, questions = 1, status = 'PARTIAL') => met(questions, status).replace('## Owner questions\n\nnone', `## Owner questions\n\n${items}`);
 
   it('a listed question answered before the report was written goes to the rest as an answer, never as unanswered', () => {
-    for (const items of ['- Q-1', '1. **Q-1**: Which format?', 'Q-1 (which format)']) {
+    for (const items of ['- Q-1', '1. **Q-1**: Which format?', 'Q-1 (which format)', '### Q-1', '[Q-1] Which format?', '- [Q-1]']) {
       const p = read(asks, answered(EARLY), lists(items));
       expect(p, items).toMatchObject({ open: true, questions: ['Q-1'] });
       expect(p.text, items).toMatch(/- Q-1 "Which format\?" Answer: "Use B" \(owner, 2026-01-01/);

@@ -32,6 +32,7 @@ type Stats = {
   // ST-DATA-1: the cost section and the key figures, for the orchestrator part and the 5-hour line.
   costSectionOf: (d: unknown) => HTMLElement;
   topRow: (d: unknown) => HTMLElement;
+  attentionStrip: (d: unknown) => HTMLElement;
   // UX-3: the Open in Settings links.
   SETTING_NAMES: Record<string, string>;
   settingButton: (key: string) => HTMLButtonElement | null;
@@ -39,6 +40,8 @@ type Stats = {
 let S: Stats;
 
 beforeAll(() => {
+  // jsdom has no CSS.escape (the same stand-in as boardClient.ts).
+  (window as any).CSS = { escape: (s: unknown) => String(s).replace(/["\\]/g, '\\$&') };
   const src = [
     readFileSync(join(CLIENT, 'board', 'helptexts.js'), 'utf8'),
     readFileSync(join(CLIENT, 'board', 'tips.js'), 'utf8'),
@@ -51,7 +54,7 @@ beforeAll(() => {
   ].join('\n');
   // A strict indirect eval keeps its top-level names to itself, so the trailer hands them out.
   (0, eval)(
-    `${src}\n;globalThis.__stats = { HELP_TEXTS, graph, barGraph, lineGraph, horizontalGraph, axisMoney, costSectionOf, topRow, SETTING_NAMES, settingButton };`,
+    `${src}\n;globalThis.__stats = { HELP_TEXTS, graph, barGraph, lineGraph, horizontalGraph, axisMoney, costSectionOf, topRow, attentionStrip, SETTING_NAMES, settingButton };`,
   );
   S = (globalThis as any).__stats;
 });
@@ -67,6 +70,85 @@ const costBars = (values: number[]) =>
     summary: 'Cost per day',
     empty: 'No cost logged in the last 14 days.',
   });
+
+// The same row with a stub `el` is in queueBoardStatsCompact.test.ts (a unit file); here the real button is pressed.
+describe('Needs attention: "+N more" pressed', () => {
+  it('a press shows the rest, a redraw keeps it, a second press folds it again', () => {
+    const top = {
+      costAllIn: { merged: 10, usd: 11.82, total_usd: 118.2, direct_median: 7.5, share_pct: 40, warn: true, warn_pct: 35, previous: 13 },
+      waiting: { open: 2, oldest_min: 3000, median: 30, answered: 6, warn: false, oldest_warn: true, oldest_warn_min: 1440 },
+      quota: { used_pct: 30, elapsed_pct: 40, pace_pct: 130, warn: true },
+      fiveHour: { state: 'ok', used_pct: 42 },
+      growing: true,
+    };
+    const draw = () => S.attentionStrip({ windowDays: 14, keyFigures: { inOut: { in: 1.5, out: 2, net: -0.5 } }, sections: { top } });
+    const seen = (strip: HTMLElement) => [...strip.querySelectorAll<HTMLElement>('li:not(.stat-attention-rest)')].map((c) => !c.hidden);
+    const strip = draw();
+    const more = strip.querySelector<HTMLButtonElement>('.stat-attention-more')!;
+    expect(seen(strip)).toEqual([true, true, true, false]);
+    more.click();
+    expect(seen(strip)).toEqual([true, true, true, true]);
+    expect([more.getAttribute('aria-expanded'), more.textContent, strip.classList.contains('is-all')]).toEqual(['true', 'Show less', true]);
+    // The row of the next poll is open too (it wraps: .is-all).
+    expect(seen(draw())).toEqual([true, true, true, true]);
+    expect(draw().classList.contains('is-all')).toBe(true);
+    more.click();
+    expect(seen(strip)).toEqual([true, true, true, false]);
+    expect([more.getAttribute('aria-expanded'), more.textContent, strip.classList.contains('is-all')]).toEqual(['false', '+1 more', false]);
+    expect(seen(draw())).toEqual([true, true, true, false]);
+  });
+});
+
+// One page of "Earlier decisions" with core.js's own el(); the room around it is in queueBoardDecideRefresh.test.ts. It is
+// here because queueBoardDecideTidy.test.ts is a unit file (no DOM).
+describe('earlierBody (board/decide.js): the rows and the pager', () => {
+  const decide = readFileSync(join(CLIENT, 'board', 'decide.js'), 'utf8');
+  const fnOf = (src: string, name: string) => new RegExp(`\\r?\\nfunction ${name}\\([\\s\\S]*?\\r?\\n}\\r?\\n`).exec(src)?.[0];
+  type Row = { id: string; at: string | null; question: string | null; answer: string | null; by: string | null; said: string | null };
+  // eslint-disable-next-line no-new-func
+  const earlierBody = new Function(
+    'document',
+    [
+      elSource,
+      fnOf(statSource, 'guardPageOf'),
+      fnOf(decide, 'earlierMatch'),
+      /\r?\nconst earlierDate = .*/.exec(decide)![0],
+      fnOf(decide, 'earlierBody'),
+      'return earlierBody;',
+    ].join('\n'),
+  )(document) as (rows: Row[], query: string, page: number, go: (p: number) => void) => { page: number; nodes: HTMLElement[] };
+  const row = (over: Partial<Row> = {}): Row => ({ id: 'Q-1', at: '2026-12-01T10:00:00Z', question: 'Which vendor?', answer: 'B', by: 'owner', said: null, ...over });
+  const draw = (rows: Row[], page = 1, go: (p: number) => void = () => {}) => {
+    const box = document.createElement('div');
+    box.append(...earlierBody(rows, '', page, go).nodes);
+    return box;
+  };
+
+  it('the hover text is the owner line, else who answered, else nothing', () => {
+    const title = (over: Partial<Row>) => draw([row(over)]).querySelector('li')!.getAttribute('title');
+    expect(title({ said: 'yes, B' })).toBe('Owner: yes, B');
+    expect(title({})).toBe('By owner');
+    expect(title({ by: null })).toBeNull();
+  });
+
+  it('an archived question and a row without a date say so', () => {
+    const words = [...draw([row({ question: null, at: null })]).querySelectorAll('li span')].map((x) => x.textContent);
+    expect(words).toEqual(['?', 'Q-1', '(question archived)', 'Answer: B']);
+  });
+
+  it('Previous is off on the first page and turns one page back on the second; one page has no pager', () => {
+    const rows = Array.from({ length: 11 }, (_, i) => row({ id: `Q-${i}` }));
+    const turned: number[] = [];
+    const button = (box: HTMLElement, name: string) => box.querySelector<HTMLButtonElement>(`[data-focus="earlier-${name}"]`)!;
+    const first = draw(rows);
+    expect([button(first, 'prev').disabled, button(first, 'next').disabled]).toEqual([true, false]);
+    const second = draw(rows, 2, (p) => turned.push(p));
+    expect([button(second, 'prev').disabled, button(second, 'next').disabled]).toEqual([false, true]);
+    button(second, 'prev').click();
+    expect(turned).toEqual([1]);
+    expect(button(draw(rows.slice(0, 10)), 'prev')).toBeNull();
+  });
+});
 
 describe('graph(): one "?" per card, advice only when crossed', () => {
   it('the title carries one toggletip for the card, and the registry holds its advice', () => {
@@ -149,9 +231,11 @@ describe('graph(): one "?" per card, advice only when crossed', () => {
 
 describe('the registry holds every chart card', () => {
   it('every help key in statistics.js exists, with a tip and a "what to do" text', () => {
-    // ST-C: the cache expiry chart became an inline line of the token card, so ten charts are left.
     const keys = [...statSource.matchAll(/help: '(stat\.[A-Za-z.]+)'/g)].map((m) => m[1]);
-    expect(keys.length).toBeGreaterThanOrEqual(10);
+    // The whole list, so a chart that drops out unnoticed is red here; a new or removed chart changes it on purpose.
+    expect([...new Set(keys)].filter((k) => k.startsWith('stat.chart.')).sort()).toEqual(
+      ['concurrency', 'context', 'costDays', 'costPerMergedDay', 'costPhases', 'dialogNights', 'gateWait', 'machine', 'queue', 'taskTime', 'tokens'].map((k) => `stat.chart.${k}`),
+    );
     for (const key of keys) {
       expect(S.HELP_TEXTS, key).toHaveProperty([key]);
       expect(S.HELP_TEXTS[key].more?.text, key).toBeTruthy();
@@ -286,6 +370,28 @@ describe('ST-DATA-1: the cost per day chart with the orchestrator part', () => {
     const card = costCard(costData([2, null], { state: 'ok', days: 2, note: null }, 4));
     expect(card.querySelector('.graph-advice')!.textContent).toContain('1 day over the daily quota.');
   });
+
+  // example-RV37: the chart of cost per merged task per day (BOARD-COST-PER-MERGE-DAY-1), drawn.
+  it('cost per merged task per day comes right after it: a bar on a merge day, "no merge" on a day with only cost', () => {
+    const d = {
+      ...costData([null, null, null], { state: 'ok', days: 2, note: null }),
+      costPerMergedDay: [
+        { day: '2026-12-01', cost: 6, merged: 2, perTask: 3, noMerge: false },
+        { day: '2026-12-02', cost: 4, merged: 0, perTask: null, noMerge: true },
+        { day: '2026-12-03', cost: 0, merged: 0, perTask: null, noMerge: false },
+      ],
+    };
+    const figures = [...S.costSectionOf(d).querySelectorAll('figure.graph')] as HTMLElement[];
+    expect(figures.slice(0, 2).map((f) => f.getAttribute('data-help'))).toEqual(['stat.chart.costDays', 'stat.chart.costPerMergedDay']);
+    const card = figures[1];
+    expect(card.querySelectorAll('svg rect.s-day')).toHaveLength(1);
+    expect([...card.querySelectorAll('svg text')].filter((x) => x.textContent === 'no merge')).toHaveLength(1);
+    const tips = [...card.querySelectorAll('[data-tip]')].map((x) => x.getAttribute('data-tip')!);
+    expect(tips.some((x) => x.endsWith('$3.00 per merged task (cost $6.00, 2 merged)'))).toBe(true);
+    expect(tips.some((x) => x.endsWith(': no merge (cost $4.00)'))).toBe(true);
+    expect(tips.some((x) => x.endsWith(': no cost, no merge'))).toBe(true);
+    expect(card.querySelector('.graph-remark')!.textContent).toBe('1 day with cost and no merge.');
+  });
 });
 
 // ST-B: the tile is "Quota" (5h % and 7d % with the pace); with no reading at all it becomes "Focus done by".
@@ -356,9 +462,9 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
       statSource,
     ].join('\n');
     (0, eval)(
-      `${src}\n;globalThis.__stcTabs = { HELP_TEXTS, statTabList, lowerSections, topRow, openStatTab, chooseStatTab, refocusTab, qualitySectionOf, machineSectionOf, efficiencySectionOf, waitsBlock, deliveryCard, stepsTable, stopsCard, drawStatistics, attentionStrip, statFocusLine, costSectionOf, flowSectionOf, t, main };`,
+      `${src}\n;globalThis.__stcTabs = { HELP_TEXTS, statTabList, lowerSections, topRow, openStatTab, chooseStatTab, refocusTab, qualitySectionOf, machineSectionOf, efficiencySectionOf, waitsBlock, deliveryCard, stepsTable, stopsCard, drawStatistics, attentionStrip, statFocusLine, costSectionOf, flowSectionOf, autonomyCard, canRunCell, fixesLinked, stageName, reviewerChart, t, main };`,
     );
-    T = (globalThis as any).__stcTabs;
+    T =(globalThis as any).__stcTabs;
   });
 
   beforeEach(() => {
@@ -660,8 +766,9 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
 
     it('every card "?" names a help text that exists', () => {
       const keys = [...statSource.matchAll(/'(stat\.(?:card|qa)\.[A-Za-z]+)'/g)].map((m) => m[1]);
-      expect(new Set(keys).size).toBeGreaterThan(5);
-      for (const k of keys) expect(T.HELP_TEXTS, k).toHaveProperty([k]);
+      // Both ways: a key without a text, and a text no card uses any more.
+      const texts = Object.keys(T.HELP_TEXTS).filter((k) => /^stat\.(card|qa)\./.test(k));
+      expect([...new Set(keys)].sort()).toEqual(texts.sort());
     });
   });
 
@@ -691,6 +798,49 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
     });
   });
 
+  // example-RV37: the small cases of the "runs without you" and fault views.
+  describe('the edges of the QA views', () => {
+    const KEPT = { text: 'kept manual', tipId: 'stat.qa.keptManual' };
+    it('a category that is hard to undo is kept manual, and each one is a key of the question catalog', () => {
+      const keys = JSON.parse(readFileSync(join(CLIENT, '..', 'ask-catalog', 'categories.json'), 'utf8')).map((c: { key: string }) => c.key);
+      const all = { answered: 10, followed: 10 };
+      const kept = keys.filter((category: string) => typeof T.canRunCell({ ...all, category }) === 'object');
+      expect(kept.sort()).toEqual(['database', 'delete', 'legal', 'security']);
+      for (const k of kept) expect(T.canRunCell({ ...all, category: k })).toEqual(KEPT);
+      // No category at all may be any of them.
+      expect(T.canRunCell(all)).toEqual(KEPT);
+      expect(T.canRunCell({ ...all, category: null })).toEqual(KEPT);
+    });
+
+    it('nothing fixed yet (a new project): no "Fixed without you" row', () => {
+      const names = (total: number) => {
+        const part = { without_owner: total, total };
+        const card = T.autonomyCard({ autonomy: { longest_stretch_h: 2, corrected: { ...part, fix_rounds: part, done_when: part, base_fix: part } } });
+        return card.textContent.includes('Fixed without you');
+      };
+      expect(names(3)).toBe(true);
+      expect(names(0)).toBe(false);
+    });
+
+    it('a reviewer is stamped "no fix" from exactly 10 runs', () => {
+      const words = (runs: number) => T.reviewerChart([{ type: 'reviewer-gap', runs, with_findings: 0, fixes: 0, dismissed: 0 }]).textContent;
+      expect(words(10)).toContain('10 runs (no fix in 10 runs)');
+      expect(words(9)).not.toContain('no fix in');
+    });
+
+    it('a stage it does not know keeps its own name, a name every object has too', () => {
+      expect(T.stageName('ci').label).toBe('CI');
+      for (const s of ['new-stage', 'constructor']) expect(T.stageName(s)).toEqual({ label: s, tip: null });
+    });
+
+    it('without the flow figures the linked fix rounds are read from the findings', () => {
+      const q = { catches: { numbers: { attribution: { fix_rounds: 8, attributed: 2 } } } };
+      expect(T.fixesLinked(q, null)).toEqual({ n: 2, of: 8, ok: true });
+      expect(T.fixesLinked(q, { reviewers: { review_rounds: 9, attributed: 2 } })).toEqual({ n: 2, of: 9, ok: false });
+      expect(T.fixesLinked(null, null)).toEqual({ n: 0, of: 0, ok: false });
+    });
+  });
+
   // Review fix round 1 (M1, M2): the state that lives through the poll redraw (the page is built again every refresh).
   describe('through a redraw', () => {
     it('a focused tab gets the focus back after the rebuild (refocusTab)', () => {
@@ -702,6 +852,19 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
       const again = page();
       T.refocusTab(again);
       expect(document.activeElement).toBe(tabs(again)[1]);
+    });
+
+    it('a name with a quote, a bracket or a backslash is still found (WEEKEND-LOW-2)', () => {
+      const name = 'a"]b\\c';
+      const root = document.createElement('div');
+      root.innerHTML = '<div class="stat-tabs"><button type="button">x</button></div>';
+      const button = root.querySelector('button')!;
+      button.setAttribute('data-tab', name);
+      document.body.append(root);
+      const fn = /\r?\nfunction refocusTab\([\s\S]*?\r?\n}\r?\n/.exec(statSource)![0];
+      // eslint-disable-next-line no-new-func
+      new Function('statFocusTab', `${fn}\nreturn refocusTab;`)(name)(root);
+      expect(document.activeElement).toBe(button);
     });
 
     it('focus moved on to something else (a blur with a relatedTarget) is not pulled back to the tab', () => {
@@ -823,6 +986,36 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
       const root = draw({ parts: { summary: part('summary'), cost: part('cost') }, data: statPart(data(), 'summary'), version: 'summary-v' });
       expect(root.querySelector('.stat-loading')).toBeNull();
       expect(root.querySelector('.lazy-pending')).toBeNull();
+    });
+
+    it('the page order: header, strip, tiles, tabs, panels; the strip links only to a target that is there', () => {
+      const d = data();
+      d.sections.top.quota.warn = true;
+      d.sections.top.waiting.oldest_warn = true;
+      const opens = (root: Element) => [...root.querySelectorAll('.stat-attention-open')].map((b) => b.getAttribute('aria-label'));
+      const root = draw({ data: d, version: 'v' });
+      expect([...root.children].map((x) => x.className.split(' ')[0])).toEqual(['stat-head', 'stat-attention', 'keyFigures', 'toggles', ...Array(4).fill('stat-section')]);
+      // No Decisions opener on this page: its chip stays, without a link.
+      expect(root.querySelectorAll('.stat-attention-label')).toHaveLength(2);
+      expect(opens(root)).toEqual(['Open Cost and tokens']);
+      (globalThis as any).openDecisions = () => {};
+      try {
+        expect(opens(draw({ data: d, version: 'v' }))).toEqual(['Open Cost and tokens', 'Open Decisions']);
+      } finally {
+        delete (globalThis as any).openDecisions;
+      }
+    });
+
+    it('a panel is a Tab stop only while nothing in it takes focus (a skeleton, an error line)', () => {
+      const root = draw({ parts: { cost: part('cost') }, partErrors: { flow: { days: 14, error: 'down' } } });
+      const focusable = (p: Element) => p.querySelectorAll('button, summary, [tabindex="0"]').length > 0;
+      expect(panels(root).map((p) => [p.getAttribute('data-tab'), p.getAttribute('tabindex'), focusable(p)])).toEqual([
+        ['cost', null, true],
+        ['flow', '0', false],
+        ['quality', '0', false],
+        ['machine', '0', false],
+      ]);
+      for (const p of panels(draw({ data: data(), version: 'v' }))) expect([p.getAttribute('tabindex'), focusable(p)]).toEqual([null, true]);
     });
 
     it('a failure before any part arrived: the header and one alert line, no skeletons that never fill', () => {
@@ -1079,6 +1272,20 @@ describe('STATS-PRINT-1: Print report', () => {
       expect(doc.body.textContent).toContain('Flow and speed not available: boom <i>');
       expect(doc.body.textContent).toContain('Machine and health not available: ');
       expect(doc.body.textContent).toContain('Are the checks worth their time?');
+    });
+
+    it('OUTSIDE-FIX-1: without roles and models (an older server) the older card prints, and a short time is under 1 min', () => {
+      const old = data();
+      delete old.sections.cost.roles;
+      delete old.sections.cost.models;
+      old.metrics = { agents: 2, perModel: [{ model: 'claude-opus-5-6', known: true, turns: 4, usd: 3, share: 100 }] };
+      old.blockers = [{ code: 'WAIT', count: 1, open: 0, ms: 12_000 }];
+      const doc = report(partsOf({ cost: { data: old }, flow: { data: old } }));
+      const text = doc.body.textContent!;
+      expect(text).not.toContain('not available');
+      expect(text.split('Roles and models')).toHaveLength(2);
+      expect(text).toContain('claude-opus-5-6');
+      expect([...doc.querySelector('.blocker-stat')!.querySelectorAll('td')].map((x) => x.textContent)).toEqual(['1', 'under 1 min']);
     });
 
     it('says when a section shows the last figures', () => {

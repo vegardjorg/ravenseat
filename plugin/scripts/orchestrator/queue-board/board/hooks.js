@@ -172,7 +172,7 @@ function hookSampleView(s) {
         'p',
         { class: 'setting-meta' },
         'Needs: ',
-        s.env.map((e, i) => [i ? ', ' : null, el('code', { text: e.name }), e.set ? ' (set)' : ' (not set)']),
+        s.env.flatMap((e, i) => [i ? ', ' : null, el('code', { text: e.name }), e.set ? ' (set)' : ' (not set)']),
         '.',
       )
     : null;
@@ -184,7 +184,7 @@ function hookSampleView(s) {
       { class: 'hooks-name' },
       el('strong', { text: s.name }),
       ' ',
-      s.events.map((ev, i) => [i ? ', ' : null, el('code', { text: ev })]),
+      s.events.flatMap((ev, i) => [i ? ', ' : null, el('code', { text: ev })]),
       ' ',
       s.marks.map((m) => el('span', { class: m === 'Edited by you' ? 'badge tone-bad' : 'badge', text: m })),
     ),

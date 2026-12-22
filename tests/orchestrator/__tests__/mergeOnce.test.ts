@@ -9,16 +9,20 @@
 // after a green run is landed by merge --resume with no second gate run, and only while the base has not moved.
 // MERGE-SAFE-PACK-1: merge stops while a receive of the task runs, and merge-track.mjs reuses a tip run that skipped a
 // { cmd, paths } row only while the track changed nothing under those paths.
+// Also single smoke tests of CLI lines that had only a unit test (the "smoke" blocks at the end), kept here so they need
+// no E2E file of their own.
 // Runs queue.mjs against a temporary queue (QUEUE_FOLDER) and git repo (QUEUE_GIT) with a staged merge runner
 // (QUEUE_MERGE_RUNNING exporting `staged = true`): merge-track.mjs and gates.mjs run for real, with a non-test git identity
 // in their environment (merge-track.mjs refuses a test identity). Never the main repo or the real queue.
 // =============================================================
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { GATE, ORCH, RES, project, registerTempCleanup } from './helpers/gateEvidenceFlowProject';
 import { cleanEnv, runNode } from './helpers/runNode';
+import { hookAnswer, stderrWords } from './redteam/hooks';
 import { closeWindow, openWindow, readStore, storeFile } from '../../../plugin/scripts/orchestrator/lib/gateEvidence';
 
 registerTempCleanup();
@@ -642,4 +646,65 @@ describe('FIX-CORE-WIRE-1: merge-track.mjs asks for the tip evidence with the { 
     expect(p.mergeLog()).not.toContain('REUSED');
     expect(p.stepsRun()).toEqual(['staged-merge', 'staged-gates', 'done']);
   }, 180_000);
+});
+
+describe('smoke: lines that had only a unit test', () => {
+  const bare = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-nogit-'));
+  afterAll(() => fs.rmSync(bare, { recursive: true, force: true }));
+
+  it('fill reads the power once for the session and still answers', () => {
+    const p = project({});
+    // The machine's own folder is never used: the mark goes in the test's gate queue folder.
+    const dir = path.join(p.folder, 'gate-queue');
+    const env = cleanEnv({
+      QUEUE_FOLDER: p.folder, QUEUE_CONFIG: path.join(p.folder, 'queue.config.json'), QUEUE_ROOT: p.folder, QUEUE_GIT: p.repo,
+      QUEUE_TIME_LOG: path.join(p.folder, 'times.jsonl'), QUEUE_TRANSCRIPTS: path.join(p.folder, 'transcripts'), QUEUE_GATE_QUEUE_DIR: dir,
+    });
+    const r = runNode(path.join(ORCH, 'queue.mjs'), ['fill', '--max', '0', '--scratchpad', p.scratch], { env, cwd: p.folder });
+    expect(r.code, r.out).toBe(0);
+    // Whether the line shows depends on this machine's battery; the noted session shows that fill asked.
+    expect(fs.readFileSync(path.join(dir, 'sleep-power-sessions'), 'utf8').trim().split('\n')).toHaveLength(1);
+  });
+
+  it('a launchable task: a launch written as a shell string is named by doctor; without a scratchpad a plain start says how to launch it', () => {
+    const bad = project({ clients: { codex: { launch: 'codex exec' } } });
+    expect(bad.run('doctor').out).toMatch(/clients\.codex\.launch/);
+
+    const p = project({ clients: { codex: { autoLaunch: true, launch: [process.execPath, '-e', '0'] } } });
+    const q = p.queue();
+    q.tasks.push({ ...q.tasks[0], id: 'CX1', title: 'Task CX1', client: 'codex', class: 'U', status: 'waiting', owned_files: ['docs/x.md'], started: undefined, branch: undefined, scratchpad: undefined });
+    p.setQueue(q);
+    const r = p.run('start', 'CX1');
+    expect(r.code, r.out + r.error).toBe(0);
+    expect(r.out).toContain('Next: ravenseat fill --ids CX1 --scratchpad <dir> writes the mission prompt and the agent line.');
+    expect(r.out).not.toMatch(/^LAUNCHED/m);
+  });
+
+  it('setup --client in a folder without git: exit 2, the git message, nothing written', () => {
+    const r = runNode(path.join(ORCH, 'setup.mjs'), ['--client', 'antigravity'], { env: cleanEnv({ CLAUDE_PROJECT_DIR: undefined }), cwd: bare });
+    expect(r.code, r.out).toBe(2);
+    expect(r.out).toContain('this folder is not under git yet');
+    expect(fs.readdirSync(bare)).toEqual([]);
+  });
+});
+
+// How the red team reads one hook run (redteam/hooks.ts); here since that file starts processes.
+describe('smoke: hookAnswer', () => {
+  const ran = (x: object) => ({ error: undefined, status: 0, signal: null, stdout: '', stderr: '', ...x });
+  const WARNING = "(node:123) ExperimentalWarning: a feature\n(node:9) [DEP0040] DeprecationWarning: the module\n(Use `node --trace-warnings ...` to show where the warning was created)\n";
+
+  it('nothing on stdout and stderr is no decision; so is a Node warning alone', () => {
+    expect(hookAnswer(ran({}), 'guard')).toBeNull();
+    expect(stderrWords(WARNING)).toBe('');
+    expect(hookAnswer(ran({ stderr: WARNING }), 'guard')).toBeNull();
+  });
+
+  it('exit 0 with no decision but words on stderr is a crash, also beside a warning', () => {
+    for (const stderr of ['push guard: internal error', `${WARNING}push guard: internal error\n`])
+      expect(() => hookAnswer(ran({ stderr }), 'guard')).toThrow('hook crashed: guard exited 0 with no decision but wrote on stderr: push guard: internal error');
+  });
+
+  it('a decision on stdout is read whatever stderr says', () => {
+    expect(hookAnswer(ran({ stdout: '{"decision":"block"}', stderr: 'a note' }), 'guard')).toEqual({ decision: 'block' });
+  });
 });

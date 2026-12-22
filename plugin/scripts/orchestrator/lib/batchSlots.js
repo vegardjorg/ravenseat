@@ -1,7 +1,7 @@
 // =============================================================
 // lib/batchSlots.js: small batches (BM-SMALL): merge.maxTracks N closes a batch once it holds N tracks with a green
 // receive gate, and the pulse's auto batch run (lib/batchMerge.js, cli/pulseCheck.mjs autoBatchStep) merges exactly
-// that batch: its plan, one full gate, a fast-forward of the base. The next batch starts from the new base head.
+// that batch: its plan, at most one gate run, a fast-forward of the base. The next batch starts from the new base head.
 //
 // WHY: the auto batch (merge.autoBatch N) waits for MORE than N ready tasks and then takes every ready task (up to
 // mergeBatch.maxSize), so one red full gate holds the whole pile (hms-compare-2026-12-10.md section 1: batches of up to
@@ -139,7 +139,7 @@ function receiveLine(plan, id, { reason = null, base = null } = {}) {
   const b = batchOf(plan, id);
   if (!b) return `BATCH SLOT: ${id} is in no batch yet${reason ? ` (${reason})` : ''}; it takes a slot once its quick gate is green on its tip (merge.maxTracks ${plan.maxTracks}).`;
   if (b.alone) return `BATCH SLOT: ${id} counts alone${on} (class K, its green receive gate ran on a branch that contains the base head): the next pulse merges it.`;
-  const left = b.full ? 'full: the next pulse closes it (one full gate, then a fast-forward of the base)' : `${b.slotsLeft} slot(s) left`;
+  const left = b.full ? 'full: the next pulse closes it (the quick gate it needs or none, then a fast-forward of the base)' : `${b.slotsLeft} slot(s) left`;
   return `BATCH SLOT: ${id} is in batch ${b.n}${on} with ${b.ids.join(' ')} (${b.ids.length} of ${b.size}; ${left}; merge.maxTracks ${plan.maxTracks}).`;
 }
 

@@ -156,6 +156,7 @@ test('one GATE-line reader: known bugs are read only through lib/findingLine.js 
   );
 });
 
+// skip-ok: GATE21_ROOT is set by hand only, for a red-first run on older code, which has other exceptions
 test('every exception still matches a regex in the tree (a removed site leaves the list)', { skip: !!process.env.GATE21_ROOT }, () => {
   const seen = new Set(gateRegexes(REPO));
   const stale = [...EXCEPTIONS.keys()].filter((k) => !seen.has(k));

@@ -272,13 +272,13 @@ function budgetStop(id, gateCheck) {
   }
   if (!why) return null;
   console.log(
-    `GATE TIMEOUT: ${id}'s quick gates stopped at the time budget with no failing test: ${why}. That is neither green ` +
+    `GATE TIMEOUT: ${id}'s quick gates ${rec.evidence_id ? 'stopped at the time budget' : 'gave no verdict'} with no failing test: ${why}. That is neither green ` +
       'nor red, so no fix round is written; the review package and the reviewers go on.',
   );
   // LOG-10: the owner asked for a new run; say plainly that the gate queue or the budget gave none.
   if (rerunGates())
     console.log(
-      `NO NEW GATE RESULT: --rerun-gates asked for a fresh run of ${id}'s quick gates, but ${rec.evidence_id ? 'the run stopped at its time budget' : 'the gate queue or the evidence lock gave it no start'}, ` +
+      `NO NEW GATE RESULT: --rerun-gates asked for a fresh run of ${id}'s quick gates, but ${rec.evidence_id ? 'the run stopped at its time budget' : why}, ` +
         `so no new verdict was recorded. Run ${CLI} receive ${id} --rerun-gates again when the machine is quieter.`,
     );
   return { ...gateCheck, status: 'timeout', record: { ...rec, ok: null, timed_out: true, state: 'timeout', reason: why } };
@@ -302,8 +302,8 @@ export function wideDeferAllowed({ wide = '', mode = null, rerun = false } = {})
 }
 
 /**
- * A gate run that never ran a gate command: gates.mjs gave up its wait for a gate queue slot or the evidence lock, or
- * lost its hold (NOT COMPLETED, exit 3, no evidence, no failing test in the log). Returns the reason, or null for any
+ * A gate run with no verdict: gates.mjs gave up its wait for a gate queue slot or the evidence lock, lost its hold, or a
+ * command stopped itself on an overloaded machine (NOT COMPLETED, exit 3, no evidence, no failing test in the log). Returns the reason, or null for any
  * other run. Shared by receive (budgetStop) and merge (GQ-PRIO: NOT RUN there, never a fix round).
  */
 export function waitGaveUp(gateCheck) {
@@ -311,6 +311,9 @@ export function waitGaveUp(gateCheck) {
   const log = String(gateCheck?.log ?? '');
   if (rec.evidence_id || rec.exit !== 3 || !/^NOT COMPLETED:/m.test(log)) return null;
   if (require('./lib/baseHealth.js').failedTestSeen(log.split(/\r?\n/))) return null;
+  // A command that stopped itself on an overloaded machine (cli/gates/overload.mjs overloadClosing) was no wait: its own words.
+  const overload = /^NOT COMPLETED: (.* stopped itself on an overloaded machine .*?)(?:, \d+ not started after it)?; neither green nor red/m.exec(log);
+  if (overload) return overload[1].slice(0, 400);
   return 'the run did not complete (its wait for a gate queue slot or the evidence lock ran out, or it lost its hold)';
 }
 
@@ -1576,7 +1579,7 @@ export function controlFileLines(id, before, others = []) {
     }
     const kept = CF.unexplained(changes, { committed });
     if (kept.length) logTime(id, 'control-files-changed', `${kept.length} file(s)`);
-    return CF.warningLines(id, kept, { root: where.mainTree, others });
+    return [...CF.warningLines(id, kept, { root: where.mainTree, others }), ...require('./lib/controlCopy.js').diffLines(kept, before, where, FOLDER)];
   } catch {
     return []; // error-ignored: the fingerprint is a warning; receive goes on
   }

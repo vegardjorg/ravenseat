@@ -227,7 +227,7 @@
             sec.entries.slice(0, shown).map((p) => card(h, d, p, compact)),
           )
         : null,
-      !sec.count ? h.el('p', { class: 'roadmap-section-empty', text: 'Nothing here' }) : null,
+      !sec.count ? h.el('p', { class: 'roadmap-section-empty', text: 'Nothing here.' }) : null,
       more,
     );
   }

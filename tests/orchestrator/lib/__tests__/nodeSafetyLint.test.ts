@@ -89,6 +89,9 @@ describe('lintText: each rule', () => {
 
   it('json-bom: flags a parse straight over readFileSync, skips a BOM strip and other parses', () => {
     expect(rules("const v = JSON.parse(readFileSync(f, 'utf8'));\n")).toEqual(['1:json-bom']);
+    // A name that only contains "bom" between the read and the parse is no strip.
+    expect(rules("const s = readFileSync(f, 'utf8');\nconst bomPath = 'sbom.json';\nconst v = JSON.parse(s);\n")).toEqual(['3:json-bom']);
+    expect(rules("const s = readFileSync(f, 'utf8');\nconst t = stripBom(s);\nconst v = JSON.parse(s);\n")).toEqual([]);
     expect(rules("const v = JSON.parse(\n  fs.readFileSync(f, 'utf8'),\n);\n")).toEqual(['1:json-bom']);
     expect(rules("const v = JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\\uFEFF/, ''));\n")).toEqual([]);
     expect(rules("const v = parseJson(fs.readFileSync(f, 'utf8'));\n")).toEqual([]);
@@ -254,6 +257,12 @@ describe('LINT-PACK-PROD-1: G1 files, G2 two-step json-bom, G4 if/else Date.pars
     expect(rules("const c = spawnImpl@(process.execPath, [f], HW.hiddenStart({ detached: true, stdio: 'ignore' }));\nc?.unref?.();\n")).toEqual([
       '1:detached-no-error',
     ]);
+  });
+
+  it('P2: in a call over several lines, an added detached line alone is enough; another added line is not', () => {
+    const body = "spawn@('node', [f], {\n  detached: true,\n  windowsHide: true,\n}).unref();\n";
+    expect(rules(body, [2])).toEqual(['1:detached-no-error']);
+    expect(rules(body, [3])).toEqual([]);
   });
 
   it('P2: skips a listener, a child handed on, a sync start and a non-detached one', () => {
