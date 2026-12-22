@@ -79,10 +79,10 @@ describe('the git calls of one run', () => {
 
   it('gates.mjs outside a git repo, and in one with no commit yet: the gates run, and the row names no commit', () => {
     const p = project({ gates: { quick: [`node -e "process.exit(0)"`] } });
-    for (const [name, init] of [['plain', false], ['empty', true]] as const) {
-      const dir = path.join(p.folder, name);
-      fs.mkdirSync(dir);
-      if (init) p.g(['init', '-q', '-b', 'develop'], dir);
+    const plain = path.join(p.folder, 'plain');
+    fs.mkdirSync(plain);
+    p.g(['switch', '-q', '--orphan', 'empty'], p.worktree); // HEAD on a branch with no commit
+    for (const [name, dir] of [['plain', plain], ['empty', p.worktree]]) {
       const r = traced(p, 'gates.mjs', ['--quick', '--track', 'A', '--cwd', dir]);
       expect(r.code, `${name}: ${r.out}`).toBe(0);
       const row = lastGateRow(p);
