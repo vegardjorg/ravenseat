@@ -659,6 +659,57 @@ describe('the pre-review facts (REVIEW-PRE-1)', () => {
   });
 });
 
+describe('WEEKEND-LOW-3: a list that is cut says how many are left out', () => {
+  const names = (n: number) => Array.from({ length: n }, (_, i) => `helper${String(i + 1).padStart(2, '0')}`);
+  const diffOf = (n: number) => diffAdding('src/a.js', names(n).map((x) => `function ${x}() {}`));
+  /** `per` callers for each searched name that `has` lets through. */
+  const git = (per: number, has = (_: string) => true) => (args: string[]) =>
+    args
+      .filter((_, i) => args[i - 1] === '-e' && has(args[i]))
+      .flatMap((x) => Array.from({ length: per }, (_, i) => `TIP:src/use-${x}.js:${i + 1}:${x}();`))
+      .join('\n');
+
+  it('the callers summary names the functions it has no line for', () => {
+    const text = RS.externalCallersOf({ diff: diffOf(8), git: git(3), tip: 'TIP' }).summaryLines.join('\n');
+    expect(text).toContain('`helper05`');
+    expect(text).not.toContain('`helper06`');
+    expect(text).toContain('- ... and 3 more function(s) with callers in `callers.md`');
+  });
+
+  it('the changed functions past the search cap are counted, in the summary and in callers.md', () => {
+    const pack = RS.externalCallersOf({ diff: diffOf(14), git: git(1), tip: 'TIP' });
+    expect(pack.summaryLines.join('\n')).toContain('2 more changed function(s) not searched (cap 12)');
+    expect(pack.markdown).toContain('2 more changed function(s) not searched (cap 12)');
+    // No caller among the searched ones: the unsearched ones are still named, so silence never reads as "no callers".
+    const none = RS.externalCallersOf({ diff: diffOf(14), git: git(1, () => false), tip: 'TIP' });
+    expect(none.markdown).toBeNull();
+    expect(none.summaryLines.join('\n')).toContain('2 more changed function(s) not searched (cap 12)');
+  });
+
+  it('the summary does not call callers.md the full list when that one is cut too', () => {
+    const text = (per: number) => RS.externalCallersOf({ diff: diffOf(2), git: git(per), tip: 'TIP' }).summaryLines.join('\n');
+    expect(text(60)).toContain('120 site(s); the first 100 in `callers.md`');
+    expect(text(2)).toContain('4 site(s); full list in `callers.md`');
+  });
+
+  it('nothing cut: no such line', () => {
+    const pack = RS.externalCallersOf({ diff: diffOf(3), git: git(1), tip: 'TIP' });
+    expect(`${pack.summaryLines.join('\n')}\n${pack.markdown}`).not.toMatch(/more function|not searched/);
+  });
+
+  it('new exports past the search cap are counted under the untested ones', () => {
+    const file = names(23).map((x) => `export function ${x}() {}`).join('\n');
+    const f = RS.preReviewFacts({
+      diff: ['diff --git a/src/a.js b/src/a.js', '--- /dev/null', '+++ b/src/a.js', '@@ -0,0 +1,1 @@', '+x', ''].join('\n'),
+      git: (args: string[]) => (args[0] === 'show' ? file : 'TIP:tests/a.test.ts:1:x'),
+      base: 'BASE',
+      tip: 'TIP',
+    });
+    expect(f.untested).toEqual([]);
+    expect(RS.preReviewSection(f).join('\n')).toContain('- 3 more new export(s) not searched (cap 20)');
+  });
+});
+
 describe('REVIEW-RAISEPATHS-1: .sql in CODE_EXT and Codex/Antigravity settings files in allow-rule', () => {
   it('treats .sql files as product code so SQL/RLS signals scan migrations', () => {
     expect(RS.isCodePath('supabase/migrations/001_rls.sql')).toBe(true);
