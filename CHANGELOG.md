@@ -99,6 +99,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat edit` names the test files that import an owned source file and are not owned, as `add` does.
 - `ravenseat wiring <task> --apply` runs the project's eslint on the files it changed before it commits; a line that breaks lint is taken back and named with its W id.
 - An open Settings asks for new statistics less often while they keep updating (at most once a minute), and not at all while the tab is hidden.
+- The board's start line says when a stored board key was deleted because the key setting is session or off, and stopping a gate run also ends a process its command left behind (macOS and Linux).
 
 ### Hardened
 - With another client recorded as the host, the cost and activity readers and the default mission text follow that host and read nothing in Claude's format, while the guard hooks keep reading their own Claude payload.

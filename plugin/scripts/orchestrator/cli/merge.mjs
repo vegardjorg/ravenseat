@@ -1187,6 +1187,26 @@ function resumeBatch(lockCtl) {
 }
 
 /**
+ * BATCH-LOCK-TIDY-1: the batch's cleanup. It never writes to the base (merge/afterMerge.mjs MERGE-LOCK-SHORT-1), so the
+ * lock goes back first, as in a single merge. The state stays until it ends: it holds a second batch and a resume out, and
+ * a crash here leaves it for --resume. A state that cannot be written keeps the lock, and the cleanup runs all the same.
+ * `tidy` and `say` are for tests.
+ */
+export function tidyBatch({ state, lockCtl, save, tidy = tidyAfterMerge, say = (l) => console.log(l) }) {
+  const released = releaseBeforeFill({ lockCtl, mstate: state, saveState: save });
+  for (const c of state.landed) {
+    // The time counts per task: a batch may tidy for longer than stillFinishing gives one merge.
+    if (released) state.lock_released.at = new Date().toISOString();
+    save();
+    try {
+      tidy(c.branch, { resume: true, start: c.head_start });
+    } catch (e) {
+      say(`Tidy ${c.id}: the cleanup failed, the merge stands: ${e?.message ?? e}`);
+    }
+  }
+}
+
+/**
  * The steps after a green batch gate, each recorded in the merge state as it ends so a cut-off run resumes where it
  * stopped: ff (the fast-forward, only from the base the batch was packed on), verdict (the base gate's record), done (per
  * task: `set <id> done` as the solo merge's done step runs it, then the done record afterMerge writes), tidy.
@@ -1318,20 +1338,7 @@ function finishBatch(state, lockCtl, { regateMin = null } = {}) {
   }
   if (!state.steps_done.includes('tidy')) {
     state.current = 'tidy';
-    // BATCH-LOCK-TIDY-1: the cleanup never writes to the base (merge/afterMerge.mjs MERGE-LOCK-SHORT-1), so the lock goes
-    // back first, as in a single merge. The state stays until it ends: it holds a second batch and a resume out, and a
-    // crash here leaves it for --resume. A state that cannot be written keeps the lock.
-    const released = releaseBeforeFill({ lockCtl, mstate: state, saveState: save });
-    for (const c of state.landed) {
-      // The time counts per task: a batch may tidy for longer than stillFinishing gives one merge.
-      if (released) state.lock_released.at = new Date().toISOString();
-      save();
-      try {
-        tidyAfterMerge(c.branch, { resume: true, start: c.head_start });
-      } catch (e) {
-        console.log(`Tidy ${c.id}: the cleanup failed, the merge stands: ${e?.message ?? e}`);
-      }
-    }
+    tidyBatch({ state, lockCtl, save });
     mark('tidy');
   }
   lockCtl.onSignal = null;

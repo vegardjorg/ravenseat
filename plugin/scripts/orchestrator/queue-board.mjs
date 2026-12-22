@@ -1142,6 +1142,8 @@ server.on('listening', () => {
   // On another port than the configured one, board open needs that port too.
   const portArg = port === PORT ? '' : ` --port ${port}`;
   if (portArg) console.log(`Port ${PORT} was in use, so the board runs on port ${port}.`);
+  const keyGone = require('./lib/boardKey.js').droppedLine(BOARD_KEY);
+  if (keyGone) console.log(keyGone);
   if (KEY_FILE) writeKeyFile();
   if (!HIDE_KEY) {
     // board.hideKey false (a weakened guard): the link with the key, as before 0l bolk 5.

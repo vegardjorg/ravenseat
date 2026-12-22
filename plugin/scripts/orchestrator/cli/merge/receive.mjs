@@ -169,6 +169,15 @@ export function printTrackText(text, say = (t) => console.log(t)) {
   else say(text);
 }
 
+/**
+ * Prints the track's owner questions, which would otherwise stay in a file nobody opens. The text is the track's own
+ * (printTrackText). `say` is for tests.
+ */
+export function printQuestion(asked, say = (t) => console.log(t)) {
+  say(`Owner question(s) from the track (${asked.count}), also in ${CLI} decide:`);
+  printTrackText(asked.text ?? "  (no \"Owner questions\" section: read the track's report and answer)", say);
+}
+
 /** For tests: forget the tap of this process (the CLI never calls it). */
 export function resetSummary() {
   summaryTap = null;
@@ -212,11 +221,6 @@ export function receiveIntake() {
   claimReceive(id);
   // RECEIVE-SUMMARY-1: from here every line receive prints passes the tap, and the run ends with the summary block.
   startSummary(id);
-  /** Prints the track's owner questions. They would otherwise stay in a file nobody opens. */
-  const printQuestion = (asked) => {
-    console.log(`Owner question(s) from the track (${asked.count}), also in ${CLI} decide:`);
-    printTrackText(asked.text ??"  (no \"Owner questions\" section: read the track's report and answer)");
-  };
   /**
    * PS-4 (lib/startChecks.js): ownerQuestions=<n> against the items in the report's owner question section. A mismatch
    * is one NOTE line, never a stop; planChecks.ownerQuestionCount false turns it off.
@@ -685,7 +689,7 @@ function fixRoundLines({ o0, picked, gateCheck }) {
  * the judgement.json beside the track's report. WARN and NOTE lines, never a stop. No report gives none here: the
  * REPORT MISSING line already says it.
  */
-export function coverageOf({ o0, result, reportPath, changed }, { fsImpl = fs, reportsFor = reviewReportsFor } = {}) {
+export function coverageOf({ o0, result, reportPath, changed }, { fsImpl = fs, reportsFor = reviewReportsFor, config = CONFIG } = {}) {
   if (!reportPath) return [];
   const file = path.join(path.dirname(reportPath), 'judgement.json');
   let judgement = null;
@@ -695,8 +699,8 @@ export function coverageOf({ o0, result, reportPath, changed }, { fsImpl = fs, r
     judgement = null; // error-ignored: a hand-written report has none, and coverageLines says so in one NOTE
   }
   const RC = require('./lib/receiveClaims.js');
-  const old = judgement != null && RC.setupOf(CONFIG).claims ? olderThanReview({ o0, file, fsImpl, reportsFor }) : null;
-  return [...(old ? [old] : []), ...RC.coverageLines({ task: o0, judgement, changed, result, config: CONFIG })];
+  const old = judgement != null && RC.setupOf(config).claims ? olderThanReview({ o0, file, fsImpl, reportsFor }) : null;
+  return [...(old ? [old] : []), ...RC.coverageLines({ task: o0, judgement, changed, result, config })];
 }
 
 /**
