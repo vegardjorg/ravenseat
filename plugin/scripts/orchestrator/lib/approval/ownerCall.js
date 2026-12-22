@@ -169,6 +169,31 @@ function sameOwnerLine(said, line) {
 }
 
 /**
+ * OWNER-LINE-PLAIN-1 r2: true when an --owner-said that is not the owner's line (sameOwnerLine) holds only words that
+ * stand in it in one piece (case and punctuation aside). It passes nothing: it only picks the text that hands the whole
+ * line back (findings.js ownerLinePartDeny), so the call runs again on all of it. Pure.
+ */
+function quotesPart(said, line) {
+  const part = plainWords(said);
+  return part !== '' && !sameOwnerLine(said, line) && ` ${plainWords(line)} `.includes(` ${part} `);
+}
+
+/** OWNER-LINE-PLAIN-1: the letters and digits of a text as lower case words with one space between them. */
+const plainWords = (text) => quoteFolded(text).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean).join(' ');
+
+/** OWNER-LINE-PLAIN-1 r3: true when a quotesPart quote has every word of the line: only its punctuation or case is off. */
+const sameWords = (said, line) => quotesPart(said, line) && plainWords(said) === plainWords(line);
+
+/**
+ * OWNER-LINE-PLAIN-1 r3: true when the --owner-said has a `$` or a leading `@` outside single quotes, so the guard reads
+ * it as known only at run time (builtIn) and single quotes are the way through. A `%NAME%` is never literal: false.
+ */
+const saidNeedsSingleQuotes = (call, raw) => raw != null && builtIn(call, raw) && !/%[A-Za-z_]\w*%/.test(raw);
+/** The cause and the next step of that hold; it never says to just run again (the message may be a no). */
+const SINGLE_QUOTES_WHY = 'its --owner-said holds a $ or a leading @ outside single quotes, which a shell may change';
+const SINGLE_QUOTES_FIX = "if the message says yes to this call, run the same call with it in single quotes ('...'), its own quote marks left out";
+
+/**
  * OWNER-LINE-LLM-1 r3 (M1, owner 17.12: "Should my reading name each protected file, with your line staying a plain
  * yes? Ok"): true when the reading names the task ids (readingNamesGrantIds) and every protected file the grant gives,
  * by its path or its file name (case and slashes folded). Files that are not protected need not be named. Never throws.
@@ -366,15 +391,17 @@ function askedQuestions(text) {
  * mentions an id ("T-7 merged; Q-3 next.") or an id shown in quotes or code no longer exempts a later question.
  * Fix round 1 (reviewer-security M1): only the sentences that end in "?" count (askedQuestions), so a status sentence
  * beside a question ("Q-3 next. Go on?") names nothing, and a "?" in a URL ends no sentence.
+ * OWNER-LINE-PLAIN-1 r1: with the call, another dotted question id (X-1.write) names neither X-1.read nor the task X-1.
  */
-function lateNamed(line, id, q) {
+function lateNamed(line, id, q, call = null) {
   try {
     const tokens = new Set();
     const asked = typeof line?.asked === 'string' ? askedQuestions(line.asked) : '';
-    for (const text of [line?.text, asked]) if (typeof text === 'string') for (const t of lineTokens(text)) tokens.add(t);
     const lid = String(id ?? '').toLowerCase();
+    const tasks = questionTaskIds(lid, q);
+    for (const text of [line?.text, asked]) if (typeof text === 'string') for (const t of lineTokens(text, call, [lid, ...tasks])) tokens.add(t);
     if (lid && namesId(tokens, lid)) return true;
-    return questionTaskIds(lid, q).some((t) => tokens.has(t));
+    return tasks.some((t) => tokens.has(t));
   } catch {
     return false; // error-ignored: not named, so the question stays late (fails closed)
   }
@@ -395,7 +422,7 @@ function lateQuestions(call, line, questionOf = null, decideList = null) {
     for (const id of answerIds(call, decideList) ?? []) {
       const q = questionOf(id);
       const at = Date.parse(String(q?.added_at ?? ''));
-      if (Number.isFinite(at) && at > line.at && !lateNamed(line, id, q)) late.push(id.toUpperCase());
+      if (Number.isFinite(at) && at > line.at && !lateNamed(line, id, q, call)) late.push(id.toUpperCase());
     }
     return late;
   } catch {
@@ -556,7 +583,7 @@ function questionGrantMarked(call, files, lineText) {
     // OWNER-SPENT-DECIDE-1 (H4W): a decide's word ids count as the questions they map to (answerIds).
     const mapped = ANSWER_IDS.get(call);
     const c = mapped ? { ids: mapped, unreadable: false } : callIds(call);
-    const ids = new Set([...lineTokens(lineText), ...lineTokens(reading)]);
+    const ids = new Set([...lineTokens(lineText, call, c.ids), ...lineTokens(reading, call, c.ids)]);
     if (c.unreadable || !c.ids.length || !c.ids.every((id) => namesId(ids, id))) return false;
     const fold = (p) => String(p).trim().replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
     const words = new Set([...lineFileWords(fold(`${lineText ?? ''} ${reading}`))].map(fold));
@@ -689,7 +716,7 @@ function ownerLineSpentDeny(entries, line) {
  * OWNER-GUARD-NODIALOG-1 (FR-91, owner 17.12 NO-DIALOG-1): the deny for a merge override flag the owner's line may pass
  * (flagOwnerCall) that has no line to pass on: no --owner-said, no owner line known, a quote that is none of the owner's
  * lines, or a line that does not name the task. The call does not run and no dialog is raised. why: 'missing',
- * 'noline', 'stale' or 'unnamed'. Never throws.
+ * 'noline', 'stale', 'unnamed' or 'quotes' (saidNeedsSingleQuotes). Never throws.
  */
 function ownerFlagLineDeny(call, why) {
   let ids = [];
@@ -707,15 +734,19 @@ function ownerFlagLineDeny(call, why) {
     noline: 'no owner chat line is known',
     stale: "its --owner-said is not one of the owner's chat lines of the last 30 minutes",
     unnamed: `no owner line of the last 30 minutes names ${shown}`,
+    quotes: SINGLE_QUOTES_WHY,
   }[why] ?? 'no owner line passes it';
+  const next =
+    why === 'quotes'
+      ? `I${SINGLE_QUOTES_FIX.slice(1)}.`
+      : `Ask the owner in chat for a line that names ${shown}, then run the merge once with --owner-said "<their line, word for word>" ` +
+        '(batch several answers into one owner line where you can).';
   // refusal: owner-flag-line
   return {
     decision: 'deny',
     rule: 'owner-flag-line',
     reason:
-      `OWNER LINE: merge ${shown} ${flag} runs only on the owner's word, and ${what}; the call did not run and no dialog was raised. ` +
-      `Ask the owner in chat for a line that names ${shown}, then run the merge once with --owner-said "<their line, word for word>" ` +
-      '(batch several answers into one owner line where you can).',
+      `OWNER LINE: merge ${shown} ${flag} runs only on the owner's word, and ${what}; the call did not run and no dialog was raised. ${next}`,
   };
 }
 
@@ -744,6 +775,12 @@ module.exports = {
   spendOnce,
   recordedOwnerAnswer,
   sameOwnerLine,
+  quotesPart,
+  quoteFolded,
+  sameWords,
+  saidNeedsSingleQuotes,
+  SINGLE_QUOTES_WHY,
+  SINGLE_QUOTES_FIX,
   readingNamesGrant,
   addOnly,
   protectedGrant,
