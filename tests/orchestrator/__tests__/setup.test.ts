@@ -814,6 +814,7 @@ describe('setup.mjs prechecks: git repo, first commit and identity', () => {
   });
   afterEach(() => {
     rmSync(target, { recursive: true, force: true });
+    rmSync(dirname(globalFile), { recursive: true, force: true });
     for (const k of KEYS) {
       if (saved[k] === undefined) delete process.env[k];
       else process.env[k] = saved[k];

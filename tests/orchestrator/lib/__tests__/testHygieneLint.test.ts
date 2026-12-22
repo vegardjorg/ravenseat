@@ -44,6 +44,8 @@ tester.run('mkdtemp-cleanup', rules['mkdtemp-cleanup'], {
       filename: 'tests/guards/autonomyStaleLockTakeover.test.mjs',
     },
     { code: "const folder = trackTemp(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-setup-')));", filename: F },
+    // The gate evidence helper removes every folder pushed to `temporary` after the file.
+    { code: "registerTempCleanup();\nconst d = fs.mkdtempSync('x');\ntemporary.push(d);", filename: F },
     // A word in a comment or a string is no call.
     { code: "// fs.mkdtempSync( in prose\nconst s = 'mkdtempSync(';", filename: F },
     // A file on the baseline is left to its owner.
@@ -52,6 +54,8 @@ tester.run('mkdtemp-cleanup', rules['mkdtemp-cleanup'], {
   invalid: [
     // Before: autonomyStaleLockTakeover made 8 folders per run and removed none.
     { code: "const temp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'au-lock-'));\ntest('a', () => { const d = temp(); });", filename: 'tests/guards/autonomyStaleLockTakeover.test.mjs', errors: err() },
+    // The helper imported but never called removes nothing.
+    { code: "import { registerTempCleanup } from './helpers/gateEvidenceFlowProject';\nconst d = fs.mkdtempSync('x');", filename: F, errors: err() },
     // A remove call only in a comment does not count.
     { code: "// fs.rmSync(dir)\nconst d = fs.mkdtempSync('x');\nconst e = fs.mkdtempSync('y');", filename: F, errors: err(2) },
   ],

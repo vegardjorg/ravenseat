@@ -79,6 +79,7 @@ test('the node --test child of test:guards gets windowsHide and the hide preload
   assert.ok(win.env.NODE_OPTIONS.includes(`--require "${HW.PRELOAD}"`), win.env.NODE_OPTIONS);
   const off = guardsSpawnOptions({ RAVENSEAT_HIDE_WINDOWS: 'off' }, 'win32');
   assert.equal(off.env.NODE_OPTIONS, undefined);
+  // node-options-ok: the empty value is the input under test, no child is started with it
   const linux = guardsSpawnOptions({ NODE_OPTIONS: '' }, 'linux');
   assert.equal(linux.env.NODE_OPTIONS, '');
   assert.equal(linux.windowsHide, true);

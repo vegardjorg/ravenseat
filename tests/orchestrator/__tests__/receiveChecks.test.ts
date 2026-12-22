@@ -363,14 +363,7 @@ describe('receive on a moved tip stops the stale run (RUN-STOP-1)', () => {
       }
     }
   });
-  const alive = (pid: number) => {
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch (e) {
-      return (e as NodeJS.ErrnoException).code !== 'ESRCH';
-    }
-  };
+  const { pidAlive: alive } = require(path.join(ROOT, 'scripts', 'orchestrator', 'lib', 'pidIdentity.js')) as { pidAlive: (pid: number) => boolean };
   /** The old receive: a live run (runs/receive-old1.*) and its claim on `claimTip`, held by a sleeping process. */
   const plantOldReceive = (p: ReturnType<typeof project>, claimTip: string, runTips: string[] = [claimTip]) => {
     // The holder is a grandchild, not a child of this test process: a killed child stays a zombie (kill(pid, 0) still
