@@ -376,10 +376,11 @@ function ownWords(text) {
     .replace(/"[^"\n]*"|“[^”\n]*”/g, ' ');
 }
 
-/** The end marks that end a sentence with no space after them (ownerCall.js askedQuestions), and so also a URL. */
-const CJK_ENDS = '。！？';
-/** A URL in a text: a scheme or www., up to a space or a CJK end mark. */
-const URL_WORD = new RegExp(`\\b(?:[a-z][\\w+.-]*:\\/\\/|www\\.)[^\\s${CJK_ENDS}]*`, 'gi');
+/**
+ * A URL in a text: a scheme or www., up to a space, "…" or a sentence end of another script (。 ！ ？ ؟ । and the rest of
+ * Unicode's Sentence_Terminal, ownerCall.js askedQuestions): such a mark ends a sentence with no space after it.
+ */
+const URL_WORD = /\b(?:[a-z][\w+.-]*:\/\/|www\.)(?:[.!?]|[^\s…\p{Sentence_Terminal}])*/giu;
 /** The "?" that starts a URL's query: a query character follows, and no closing mark (a link's ")") stands before it. */
 const URL_QUERY = /(?<![)\]}>*"'`~])\?(?=[A-Za-z0-9%&=/#])/g;
 /** Every question mark but the Greek one (it looks like a semicolon, and a text tool can turn it into one). */
@@ -428,7 +429,6 @@ module.exports = {
   BARE_ASSENTS,
   askedIds,
   ownWords,
-  CJK_ENDS,
   URL_WORD,
   asksQuestion,
   assentNamesCall,

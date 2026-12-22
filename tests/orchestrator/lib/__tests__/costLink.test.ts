@@ -154,7 +154,11 @@ describe('HOST-AUDIT-FIX-1: the Claude hooks through their real entry under RAVE
     expect(usage().S1).toMatchObject({ file: parent, offset: fs.statSync(parent).size });
 
     const ended = file('S2.jsonl', 'hello');
+    fs.writeFileSync(path.join(dir, 'session-cost.json'), JSON.stringify({ sessions: { S2: { session_id: 'S2', usd: 1.5 } } }));
     run('hook-session-end.mjs', { hook_event_name: 'SessionEnd', session_id: 'S2', transcript_path: ended, reason: 'exit' });
+    // The row names the hook's own client, not the host's (KS-S66 reviewer-security#2:L2).
+    const end = JSON.parse(fs.readFileSync(path.join(dir, 'times.jsonl'), 'utf8').trim().split('\n').at(-1) as string);
+    expect(end).toMatchObject({ event: 'session', session_id: 'S2', usd: 1.5, trigger: 'end', reason: 'exit', client: 'claude' });
     expect(usage().S2).toMatchObject({ file: ended, offset: fs.statSync(ended).size });
   });
 });
