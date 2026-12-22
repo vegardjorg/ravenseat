@@ -59,6 +59,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A queue agent that removes a temporary file and then reads a queue file on the same line is no longer refused.
 - Undoing an Antigravity install on another drive leaves the installed folder whole when a file in it is locked, and the undo can be run again.
 - `ravenseat release` leaves the task's worktree alone while an agent may still work there, and a long line of repeated launchers no longer slows the owner-first check
+- `merge` no longer goes ahead beside a receive of the same task that started at that very moment.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.
