@@ -924,6 +924,48 @@ describe('AUTO-BATCH: the pure rules (threshold, 0 = off, once, the PARTIAL that
     expect(BM.readAutoMemory(folder)).toEqual({ key: 'A,B@x' });
   });
 
+  it('BATCH-RETRY-GIVEBACK-1: a start given back keeps the tried list and the count of failed plans; another start is left alone', async () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-giveback-'));
+    temporary.push(folder);
+    const read = () => BM.readAutoMemory(folder);
+    BM.startMemory(folder, { key: 'A@1' });
+    BM.startMemory(folder, { key: 'B@1' });
+    BM.startMemory(folder, { key: 'C@1' });
+    expect(BM.writeAutoMemory(folder, {}, { takesBack: 'C@1', planFailed: true })).toBe(true);
+    expect(read()).toEqual({ tried: ['A@1', 'B@1'], plan_fails: { 'C@1': 1 } });
+    // The next start, one of another set and a batch run's row all keep both.
+    BM.startMemory(folder, { key: 'C@1' });
+    expect(read()).toEqual({ key: 'C@1', tried: ['A@1', 'B@1'], plan_fails: { 'C@1': 1 } });
+    BM.writeAutoMemory(folder, {}, { takesBack: 'C@1', planFailed: true });
+    BM.startMemory(folder, { key: 'D@1' });
+    BM.writeAutoMemory(folder, {}, { takesBack: 'D@1', planFailed: true });
+    BM.batchRunTracker(folder, { base: '1', kind: 'quick', pid: 101 }).begin(['Z']);
+    expect(read()).toMatchObject({ tried: ['A@1', 'B@1'], plan_fails: { 'C@1': 2, 'D@1': 1 }, runs: [{ ids: ['Z'] }] });
+    expect([BM.planFails(read(), 'C@1'), BM.planFails(read(), 'E@1'), BM.planFails(null, 'C@1')]).toEqual([2, 0, 0]);
+    // Another start wrote the memory meanwhile: left as it is, no failure counted.
+    BM.startMemory(folder, { key: 'E@1' });
+    const before = read();
+    expect(BM.writeAutoMemory(folder, {}, { takesBack: 'C@1', planFailed: true })).toBe(true);
+    expect(read()).toEqual(before);
+    // A new base head starts both anew.
+    BM.startMemory(folder, { key: 'C@2' });
+    expect(read()).toEqual({ key: 'C@2', runs: before.runs });
+  });
+
+  it('BATCH-RETRY-GIVEBACK-1: the merge of one uses the same memory: given back it starts again, a tried one does not', async () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-giveback-'));
+    temporary.push(folder);
+    const base = sha('1');
+    const one = (id: string) => ({ id, tip: sha('a'), gate: null, blockCode: null, task: { id, status: 'review', class: 'K', gate_check: { ok: true, tip: sha('a') } } });
+    const next = (...ids: string[]) => BM.autoOneDecision({ mode: 'safe', batch: 'below', candidates: ids.map(one), base, memory: BM.readAutoMemory(folder) });
+    BM.startMemory(folder, { key: BM.autoKey(['A'], base), ids: ['A'], one: true });
+    BM.startMemory(folder, { key: BM.autoKey(['B'], base), ids: ['B'], one: true });
+    expect(next('A', 'B')).toMatchObject({ start: false, state: 'once' });
+    BM.writeAutoMemory(folder, {}, { takesBack: BM.autoKey(['B'], base) });
+    expect(next('A', 'B')).toMatchObject({ start: true, id: 'B' });
+    expect(next('A')).toMatchObject({ start: false, state: 'once' });
+  });
+
   it('cicd-RV9: the batch run lock is a file of its own with the same rules; the auto lock does not stand in for it', async () => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-batchrun-'));
     temporary.push(folder);

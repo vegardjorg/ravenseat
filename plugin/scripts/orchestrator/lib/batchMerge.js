@@ -2394,11 +2394,29 @@ const AUTO_TRIED_KEEP = 20;
  * they are on that base head (autoKey ends in @<base>). A new base head starts an empty list. Pure.
  */
 function triedKeys(prev, key) {
-  // The base part of a key (from its last @), or null for a key without one (never matched).
-  const baseOf = (k) => (typeof k === 'string' && k.lastIndexOf('@') >= 0 ? k.slice(k.lastIndexOf('@')) : null);
-  const on = (k) => typeof k === 'string' && k !== key && baseOf(k) != null && baseOf(k) === baseOf(key);
-  const list = [...(Array.isArray(prev?.tried) ? prev.tried : []), prev?.key].filter(on);
+  const list = [...(Array.isArray(prev?.tried) ? prev.tried : []), prev?.key].filter((k) => k !== key && sameBase(k, key));
   return [...new Set(list)].slice(-AUTO_TRIED_KEEP);
+}
+
+/** Whether two keys (autoKey) are on one base head: the part from the last @. A key without one never matches. Pure. */
+function sameBase(x, y) {
+  const baseOf = (k) => (typeof k === 'string' && k.lastIndexOf('@') >= 0 ? k.slice(k.lastIndexOf('@')) : null);
+  return baseOf(x) != null && baseOf(x) === baseOf(y);
+}
+
+/** BATCH-RETRY-GIVEBACK-1: how many times a start whose plan failed is given back for one key; the next one counts as made. */
+const PLAN_RETRIES = 3;
+
+/** How many plans failed for this key (the memory's `plan_fails`: { <key>: n }). Pure. */
+function planFails(memory, key) {
+  const n = memory?.plan_fails?.[key];
+  return isInt(n, 1, Number.MAX_SAFE_INTEGER) ? n : 0;
+}
+
+/** The memory's failed plans on the base head of `key` (as triedKeys: a new base head starts anew), with one more for `add`. Pure. */
+function planFailsOn(prev, key, add = null) {
+  const kept = Object.keys(prev?.plan_fails ?? {}).filter((k) => k !== add && sameBase(k, key)).map((k) => [k, planFails(prev, k)]);
+  return Object.fromEntries([...kept, ...(add != null ? [[add, planFails(prev, add) + 1]] : [])].slice(-AUTO_TRIED_KEEP));
 }
 
 /** How long a write of the memory waits for its lock, as the other small state files (lib/awayMode.js). */
@@ -2420,8 +2438,11 @@ function withMemoryLock(folder, fn, waitMs) {
  * cicd-RV127: with `takesBack` (the key of a start) the write takes that start back, so the next pulse may make it again:
  * `memory` was read before the start, so its `runs` are old and the file's stay; a file that holds another key is another
  * start's and is left as it is (true). On false the start still counts as made (againText).
+ * BATCH-RETRY-GIVEBACK-1: an empty `memory` given back keeps the file's tried list (without the key taken back), so an
+ * earlier batch never runs again on this base head. `planFailed`: the start is taken back because its plan failed, which
+ * counts one in `plan_fails` (planFails); the counts stay through every write on that base head.
  */
-function writeAutoMemory(folder, memory, { waitMs = MEMORY_LOCK_WAIT_MS, takesBack = null } = {}) {
+function writeAutoMemory(folder, memory, { waitMs = MEMORY_LOCK_WAIT_MS, takesBack = null, planFailed = false } = {}) {
   try {
     fs.mkdirSync(folder, { recursive: true });
     return withMemoryLock(folder, () => {
@@ -2430,10 +2451,16 @@ function writeAutoMemory(folder, memory, { waitMs = MEMORY_LOCK_WAIT_MS, takesBa
       const prev = readAutoMemory(folder);
       if (takesBack != null && prev?.key !== takesBack) return true;
       const back = Array.isArray(prev?.tried) && prev.tried.includes(memory?.key);
-      const tried = Array.isArray(memory?.tried) || back ? (memory?.tried ?? []) : triedKeys(prev, memory?.key);
-      const { runs: own, ...rest } = memory;
+      const emptied = takesBack != null && memory?.key == null && !Array.isArray(memory?.tried);
+      const tried = emptied
+        ? (Array.isArray(prev.tried) ? prev.tried : []).filter((k) => k !== takesBack)
+        : Array.isArray(memory?.tried) || back ? (memory?.tried ?? []) : triedKeys(prev, memory?.key);
+      const { runs: own, plan_fails: ownFails, ...rest } = memory;
       const runs = (takesBack == null ? own : null) ?? batchRuns(prev);
-      const out = { ...rest, ...(tried.length ? { tried } : {}), ...(runs.length ? { runs } : {}) };
+      const fails = (takesBack == null ? ownFails : null) ?? planFailsOn(prev, takesBack ?? memory?.key, planFailed ? takesBack : null);
+      const out = {
+        ...rest, ...(tried.length ? { tried } : {}), ...(Object.keys(fails).length ? { plan_fails: fails } : {}), ...(runs.length ? { runs } : {}),
+      };
       writeWhole(path.join(folder, AUTO_MEMORY), `${JSON.stringify(out, null, 2)}\n`);
       return true;
     }, waitMs);
@@ -2970,6 +2997,9 @@ module.exports = {
   landBatchTip,
   readAutoMemory,
   writeAutoMemory,
+  // BATCH-RETRY-GIVEBACK-1: the failed plans of a start that was given back
+  PLAN_RETRIES,
+  planFails,
   // BATCH-CLOG-1: the runs that did not land, the estimate against the time limit, the running batch, the stop
   batchEstimate,
   gateLimit,

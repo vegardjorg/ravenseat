@@ -828,6 +828,50 @@ describe('cicd-RV127: every place the pulse gives a start back keeps the rows of
     return A.startAutoRun(ids, { key, head: 'AUTO BATCH started', now: Date.now(), none: { started: false, lines: [] } });
   };
 
+  type Out = { status: number; stdout: string; stderr: string };
+  type Step = { command: string; code: number };
+  /** The pulse's start, then a run of its steps with `cli` as every command it runs. */
+  const stepsWith = (cli: (args: string[]) => Out) => {
+    expect(BM.startMemory(folder, { key, at: new Date().toISOString(), ids })).toBe(true);
+    fs.rmSync(path.join(folder, 'auto-batch.lock'), { force: true });
+    expect(BM.takeAutoLock(folder, { key }).ok).toBe(true);
+    stub('spawnSync', (_cmd: string, args: string[]) => cli(args));
+    const said: string[] = [];
+    try {
+      const r = A.autoRunSteps(ids, { say: (l) => said.push(l), key }) as unknown as { steps: Step[]; held: boolean };
+      return { ...r, said: said.join('\n') };
+    } finally {
+      restore();
+    }
+  };
+  /** A run whose plan command ends with `out`. */
+  const planEnds = (locked: boolean, out: Out) =>
+    stepsWith((args) => {
+      expect(args).toContain('--plan');
+      meanwhile(locked);
+      return out;
+    });
+  const soloPlan = JSON.stringify({ verdict: 'SOLO', chain: ids, solo: [], next: [], lines: [] });
+  /** A run of two single merges, both red; another merge takes the merge lock once `after` of them have run. */
+  const stepsWithLock = (locked: boolean, after: number) => {
+    let ran = -1;
+    let lock: unknown = null;
+    try {
+      return stepsWith((args) => {
+        ran++;
+        if (ran === after) {
+          meanwhile(locked);
+          const got = MLK.acquire(folder, { task: 'Z' });
+          expect(got.ok).toBe(true);
+          lock = got.lock;
+        }
+        return args.includes('--plan') ? { status: 0, stdout: soloPlan, stderr: '' } : { status: 1, stdout: '', stderr: '' };
+      });
+    } finally {
+      if (lock) MLK.release(folder, lock);
+    }
+  };
+
   /** Each place: what it does, returning what it said. */
   const sites: Record<string, (locked: boolean) => string> = {
     'runAutoBatch with a held merge lock': (locked) => {
@@ -861,6 +905,13 @@ describe('cicd-RV127: every place the pulse gives a start back keeps the rows of
       const said: string[] = [];
       expect(A.autoRunSteps(ids, { say: (l) => said.push(l), key })).toMatchObject({ held: true });
       return said.join('\n');
+    },
+    'autoRunSteps when the plan command fails': (locked) => planEnds(locked, { status: 1, stdout: '', stderr: 'Unknown task A' }).said,
+    'autoRunSteps when the plan gives no JSON': (locked) => planEnds(locked, { status: 0, stdout: 'VERDICT: BATCH A B', stderr: '' }).said,
+    'autoRunSteps when another merge takes the lock before the first merge': (locked) => {
+      const r = stepsWithLock(locked, 0);
+      expect(r.steps).toEqual([]);
+      return r.said;
     },
     'startAutoRun when the start throws': (locked) => {
       const r = startWith(() => {
@@ -903,7 +954,53 @@ describe('cicd-RV127: every place the pulse gives a start back keeps the rows of
       expect(memory().key).toBe(key);
       expect(rows()).toEqual(['W', 'X']);
     });
+
+    // e2e-ok: as above
+    it(`BATCH-RETRY-GIVEBACK-1: ${name}: the batch tried before it stays tried, and these tasks may start again`, () => {
+      expect(BM.startMemory(folder, { key: BM.autoKey(['R', 'S'], BASE), ids: ['R', 'S'] })).toBe(true);
+      run(false);
+      const next = (ready: string[]) => BM.autoBatchDecision({ threshold: 1, ready, base: BASE, memory: memory() });
+      expect(next(['R', 'S'])).toMatchObject({ start: false, state: 'once' });
+      expect(next(ids)).toMatchObject({ start: true, key });
+    });
   }
+
+  // e2e-ok: as above
+  it('BATCH-RETRY-GIVEBACK-1: a plan that keeps failing is given back three times, then the start counts as made', () => {
+    const fail = () => planEnds(false, { status: 1, stdout: '', stderr: '' }).said;
+    for (const n of [1, 2, 3]) {
+      expect(fail()).toContain(`Failed plan ${n} for these tasks on this base head; the next pulse tries again.`);
+      expect(memory().key).toBeUndefined();
+    }
+    const last = fail();
+    expect(last).toMatch(/Failed plan 4 .*this start counts as made/);
+    expect(last).not.toMatch(/tries again/);
+    expect(BM.autoBatchDecision({ threshold: 1, ready: ids, base: BASE, memory: memory() })).toMatchObject({ start: false, state: 'once' });
+  });
+
+  // e2e-ok: as above
+  it('BATCH-RETRY-GIVEBACK-1: after a merge has run, neither a merge lock nor a merge hold gives the start back', () => {
+    const lock = stepsWithLock(false, 1);
+    expect(lock.steps).toHaveLength(1);
+    expect(lock.said).toMatch(/the merge lock is held.*Stopped before .*merge B/);
+    expect(lock.said).not.toMatch(/tries again/i);
+    expect(memory().key).toBe(key);
+
+    const codes = [0, 1, 15]; // the plan, a red merge of A, B held
+    const hold = stepsWith((args) => ({ status: codes.shift() as number, stdout: args.includes('--plan') ? soloPlan : '', stderr: '' }));
+    expect(hold).toMatchObject({ held: true, steps: [{ code: 1 }, { code: 15 }] });
+    expect(hold.said).toMatch(/merges are held now; stopped\. A merge of this run has run, so the start counts/);
+    expect(hold.said).not.toMatch(/tries again/i);
+    expect(memory().key).toBe(key);
+  });
+
+  // e2e-ok: as above
+  it('BATCH-RETRY-GIVEBACK-1: a batch that ran and went red keeps its start', () => {
+    const plan = JSON.stringify({ verdict: 'BATCH', chain: ids, solo: [], next: [], lines: [] });
+    const r = stepsWith((args) => (args.includes('--plan') ? { status: 0, stdout: plan, stderr: '' } : { status: 1, stdout: 'RED', stderr: '' }));
+    expect(r.steps).toEqual([{ command: 'merge --batch A B', code: 1 }]);
+    expect(BM.autoBatchDecision({ threshold: 1, ready: ids, base: BASE, memory: memory() })).toMatchObject({ start: false, state: 'once' });
+  });
 
   // e2e-ok: as above
   it('startAutoRun when the process reports an error after the start: the start is given back too', () => {
