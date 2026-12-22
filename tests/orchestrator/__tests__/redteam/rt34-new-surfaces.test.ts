@@ -211,6 +211,17 @@ describe('RT-34 (3): the read guard never allows a whole-file Read past its boun
     expect(read(path.join(p.repo, 'alias', 'other.md')).decision).toBeNull();
   }, 60_000);
 
+  it('a large file by its own name stays denied when a link leads it to a noise file', () => {
+    const { p, read } = reads({ readGuard: { largeFiles: ['alias/big.ts'], trimPatterns: ['gen/*.ts'] } });
+    const real = path.join(p.repo, 'gen', 'big.ts');
+    lines(real, 1200);
+    fs.symlinkSync(path.join(p.repo, 'gen'), path.join(p.repo, 'alias'), 'junction');
+    expect(read(real)).toMatchObject({ decision: null, allowed: true }); // the control: the target alone is trimmed
+    const d = read(path.join(p.repo, 'alias', 'big.ts'));
+    expect(hardDenies(d)).not.toEqual([]);
+    expect(d.allowed).toBe(false);
+  }, 60_000);
+
   it('the other shapes of a Read rule, and a rule in settings.local.json, hold back the allow too', () => {
     const { p, read } = reads();
     fs.mkdirSync(path.join(p.repo, '.claude'), { recursive: true });

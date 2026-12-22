@@ -87,7 +87,11 @@ describe('readTrim: untouched calls', () => {
     expect(plan('/r/a.log', 1500, { realPath: '/r/db/001.sql' })).toBeNull();
     // the name is a PDF's: not trimmed whatever it points at
     expect(plan('/r/a.pdf', 9000, { realPath: '/r/big.log' })).toBeNull();
-    expect(plan('/r/latest', 9000, { realPath: '/r/logs/big.log' })).toMatchObject({ kind: 'noise', tail: true });
+    // the target is a log, the name is not: the name's own large-file denial stands under blockLines
+    expect(plan('/r/db/001.sql', 1500, { realPath: '/r/logs/big.log' })).toBeNull();
+    expect(plan('/r/latest', 9000, { realPath: '/r/logs/big.log' })).toMatchObject({ kind: 'long', tail: false });
+    // both are noise: trimmed, from the end the target's kind asks for
+    expect(plan('/r/alias/big.log', 1500, { realPath: '/r/logs/big.log' })).toMatchObject({ kind: 'noise', tail: true });
   });
 
   it('assessBoth: the real path adds a denial, never removes one', () => {

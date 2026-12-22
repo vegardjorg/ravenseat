@@ -78,7 +78,7 @@ function noiseKind(filePath, extra = []) {
  * Should this Read be trimmed instead of denied or let through whole?
  * @param {{ filePath?: string, realPath?: string, offset?: unknown, limit?: unknown, countLines?: number|null,
  *   binary?: boolean, blockLines?: number, settings?: ReturnType<typeof trimSettings> }} a  countLines as the hook counts
- *   it (null: unknown, never trimmed); realPath: where a link leads, which decides what kind of file it is (a link named
+ *   it (null: unknown, never trimmed); realPath: where a link leads; it must be noise as well as the name (a link named
  *   x.log to a PDF or to code is no log); binary: the file has a NUL byte, so its lines mean nothing (never trimmed)
  * @returns {null | { kind: 'noise'|'long', offset: number, limit: number, total: number, tail: boolean }}
  *   offset is 1-based, the first line the trimmed Read returns
@@ -89,7 +89,8 @@ function planTrim({ filePath, realPath = filePath, offset, limit, countLines, bi
   if (offset != null || limit != null) return null;
   if (typeof countLines !== 'number' || !Number.isFinite(countLines)) return null;
   if (NOT_TEXT.test(norm(filePath)) || NOT_TEXT.test(norm(realPath))) return null;
-  const noise = noiseKind(realPath, s.trimPatterns);
+  // Both must be noise: a link whose own name is denied as a large file is not trimmed because it leads to a log.
+  const noise = noiseKind(filePath, s.trimPatterns) && noiseKind(realPath, s.trimPatterns);
   if (noise && countLines > s.trimLines) {
     const tail = noise === 'tail';
     return { kind: 'noise', offset: tail ? countLines - s.trimLines + 1 : 1, limit: s.trimLines, total: countLines, tail };
