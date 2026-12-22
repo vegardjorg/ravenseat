@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { cleanEnv } from './helpers/runNode';
 
 const WA = require('../../../plugin/scripts/orchestrator/lib/wiringApply.js');
 
@@ -28,7 +29,7 @@ afterEach(() => {
 /** A repo where track T-1 (deleting OLD or not) is merged into main, main having moved meanwhile. */
 function merged({ deletes }: { deletes: boolean }) {
   const root = tmp();
-  const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanEnv() }).trim();
   const write = (f: string, text: string) => {
     fs.mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
     fs.writeFileSync(path.join(root, f), text);
