@@ -63,7 +63,7 @@ function waitKey(file) {
 }
 
 /** The transcript rows in `text` as the client's events, a cut or broken line left out. [] for a client without entries. */
-function events(text, client = require('./clients/hookSurface.js').hookClient()) {
+function events(text, client) {
   const E = client?.entries;
   if (!E) return [];
   return String(text ?? '').split(/\r?\n/).filter((l) => l.trim()).map((l) => E.parse(l)).filter((j) => j !== undefined).map((j) => E.entry(j));
@@ -77,7 +77,7 @@ const turnOver = (ev) => (ev.kind === 'system' && ev.subtype === 'turn_duration'
  * `message` that turn's id. The model gets no new turn before every call of the last one has a result, so an older open
  * call was interrupted.
  * @param {string} text the end of the transcript
- * @param {{ client?: object }} [o] the adapter (default: the hook's client)
+ * @param {{ client?: object }} [o] the adapter of the client that wrote the transcript
  * @returns {{ calls: string[], message: string|null }}
  */
 function openCalls(text, { client } = {}) {
@@ -194,7 +194,7 @@ function endRow(wait, endMs, { capped = false, alerted = false } = {}) {
  * The waiter: polls until no wait is open. Each round ends the waits that closed (one row each, then the file goes)
  * and sends one alert for all waits that passed the limit since the last round. A failing channel still marks them
  * alerted, so a broken command never repeats every 15 seconds.
- * @param {{ now, sleep, list, markAlerted, remove, mtimeOf, endOf, readFrom, appendRow, send }} io
+ * @param {{ now, sleep, list, markAlerted, remove, mtimeOf, endOf, readFrom, client, appendRow, send }} io
  * @param {{ afterMs: number, pollMs?: number, maxMs?: number }} o
  * @returns {Promise<number>} the number of alerts sent
  */
@@ -206,7 +206,7 @@ async function runWaiter(io, { afterMs, pollMs = POLL_MS, maxMs = MAX_MS }) {
     const open = io.list();
     if (!open.length) break;
     const now = io.now();
-    const { end, alert } = tick(open, { now, afterMs, maxMs, mtimeOf: io.mtimeOf, endOf: io.endOf, readFrom: io.readFrom });
+    const { end, alert } = tick(open, { now, afterMs, maxMs, mtimeOf: io.mtimeOf, endOf: io.endOf, readFrom: io.readFrom, client: io.client });
     for (const e of end) {
       if (!e.broken) io.appendRow(endRow(e.wait, e.endMs, { capped: e.capped, alerted: Boolean(e.wait.alertedAt) }));
       io.remove(e.key);

@@ -15,6 +15,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const DA = require('../../../../plugin/scripts/orchestrator/lib/dialogAlert.js');
+const client = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js').clientFor('claude');
 
 const MIN = 60_000;
 const T0 = Date.parse('2026-12-09T01:00:00.000Z');
@@ -60,6 +61,7 @@ function world({ endAt = null as number | null, watch = 'C:/fake/session.jsonl',
     },
     // The watched transcript has not been written since before the prompt, until its first row after it.
     mtimeOf: () => (unreadable ? null : Math.max(T0 - 10_000, ...written().map((r) => r.at))),
+    client,
     readFrom: () => (unreadable ? null : written().map((r) => r.line).join('\n')),
     endOf: (key: string) => ends.get(key) ?? null,
     appendRow: (row: Record<string, unknown>) => rows.push(row),
@@ -88,10 +90,10 @@ describe('red first: a prompt event and a clock past the limit give exactly one 
     DA.startWait(w.io, prompt, { ...ASKED, watch: w.watch, who: 'main' });
     const before = DA.tick(
       w.io.list().map((x: { key: string; wait: unknown }) => x),
-      { now: T0 + 5 * MIN - 1, afterMs: 5 * MIN, maxMs: 60 * MIN, mtimeOf: w.io.mtimeOf, readFrom: w.io.readFrom, endOf: w.io.endOf },
+      { now: T0 + 5 * MIN - 1, afterMs: 5 * MIN, maxMs: 60 * MIN, mtimeOf: w.io.mtimeOf, readFrom: w.io.readFrom, client,endOf: w.io.endOf },
     );
     expect(before.alert).toEqual([]);
-    const after = DA.tick(w.io.list(), { now: T0 + 5 * MIN, afterMs: 5 * MIN, maxMs: 60 * MIN, mtimeOf: w.io.mtimeOf, readFrom: w.io.readFrom, endOf: w.io.endOf });
+    const after = DA.tick(w.io.list(), { now: T0 + 5 * MIN, afterMs: 5 * MIN, maxMs: 60 * MIN, mtimeOf: w.io.mtimeOf, readFrom: w.io.readFrom, client,endOf: w.io.endOf });
     expect(after.alert).toHaveLength(1);
   });
 });
@@ -120,7 +122,7 @@ describe('no alert for a dialog answered in time', () => {
     DA.startWait(w.io, prompt, { ...ASKED, watch: w.watch, who: 'main' });
     const [{ key }] = w.io.list();
     const at = (marker: number) =>
-      DA.tick(w.io.list(), { now: T0 + 5 * MIN, afterMs: 5 * MIN, maxMs: 60 * MIN, mtimeOf: w.io.mtimeOf, readFrom: w.io.readFrom, endOf: () => marker });
+      DA.tick(w.io.list(), { now: T0 + 5 * MIN, afterMs: 5 * MIN, maxMs: 60 * MIN, mtimeOf: w.io.mtimeOf, readFrom: w.io.readFrom, client,endOf: () => marker });
     expect(at(T0)).toMatchObject({ end: [{ key, endMs: T0, capped: false }], alert: [] });
     expect(at(T0 - 1)).toMatchObject({ end: [], alert: [{ key }] });
   });
@@ -217,17 +219,19 @@ describe('FRICTION-FLOW-1: a wait ends at the answer, not at any write in the se
     const waits = w.io.list();
     expect(waits).toHaveLength(2);
     const endOf = (key: string) => (key === DA.waitKey(w.watch) ? T0 + MIN : null);
-    const r = DA.tick(waits, { now: T0 + 2 * MIN, afterMs: o.afterMs, maxMs: o.maxMs, mtimeOf: w.io.mtimeOf, readFrom: w.io.readFrom, endOf });
+    const r = DA.tick(waits, { now: T0 + 2 * MIN, afterMs: o.afterMs, maxMs: o.maxMs, mtimeOf: w.io.mtimeOf, readFrom: w.io.readFrom, client,endOf });
     expect(r.end.map((e: { endMs: number }) => e.endMs)).toEqual([T0 + MIN, T0 + MIN]);
   });
 
   it('openCalls: the calls of the last model turn with no result; an older, interrupted call is left out', () => {
     const text = (...rows: { line: string }[]) => ['{"cut":', ...rows.map((r) => r.line)].join('\n');
-    expect(DA.openCalls(text(call(1, 'old', 'm0'), call(2, 'a'), call(3, 'b'), result(4, 'a'), queued(5)))).toEqual({ calls: ['b'], message: 'm1' });
-    expect(DA.openCalls(text(call(2, 'a'), result(4, 'a')))).toEqual({ calls: [], message: null });
-    expect(DA.openCalls(text(call(2, 'a'), turnEnd(3)))).toEqual({ calls: [], message: null });
-    expect(DA.openCalls(null)).toEqual({ calls: [], message: null });
-    expect(DA.openCalls(text(call(2, 'a')), { client: {} })).toEqual({ calls: [], message: null });
+    const open = (t: string | null, c: object = client) => DA.openCalls(t, { client: c });
+    const NONE = { calls: [], message: null };
+    expect(open(text(call(1, 'old', 'm0'), call(2, 'a'), call(3, 'b'), result(4, 'a'), queued(5)))).toEqual({ calls: ['b'], message: 'm1' });
+    expect(open(text(call(2, 'a'), result(4, 'a')))).toEqual(NONE);
+    expect(open(text(call(2, 'a'), turnEnd(3)))).toEqual(NONE);
+    expect(open(null)).toEqual(NONE);
+    expect(open(text(call(2, 'a')), {})).toEqual(NONE);
   });
 });
 

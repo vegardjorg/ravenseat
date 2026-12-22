@@ -72,6 +72,9 @@ const lockPid = (dir) => {
   }
 };
 
+/** The adapter that reads the transcript's rows. */
+const client = () => require('./lib/clients/index.js').clientFor();
+
 /** At most this much of a transcript is read at once: a result row can carry an image. */
 const READ_BYTES = 16 * 1024 * 1024;
 /** How much of a transcript's end holds the open calls: a call can carry a whole file. */
@@ -95,7 +98,7 @@ function readFrom(file, from) {
 function openNow(file) {
   try {
     const from = fs.statSync(file).size;
-    return { ...DA.openCalls(readFrom(file, Math.max(0, from - TAIL_BYTES))), from };
+    return { ...DA.openCalls(readFrom(file, Math.max(0, from - TAIL_BYTES)), { client: client() }), from };
   } catch {
     return {}; // error-ignored: no call known, the wait stays open until its alert
   }
@@ -152,6 +155,7 @@ function store(dir) {
       }
     },
     readFrom,
+    client: client(),
     endOf: (key) => {
       try {
         const t = Number(fs.readFileSync(path.join(dir, `${key}.end`), 'utf8'));

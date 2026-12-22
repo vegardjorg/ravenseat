@@ -49,6 +49,7 @@ function makeIo({ beforeRelease = null as null | ((io: any) => void), stuck = fa
       if (!stuck) waits.delete(key);
     },
     mtimeOf: () => null,
+    client: require('../../../../plugin/scripts/orchestrator/lib/clients/index.js').clientFor('claude'),
     // The call c1 has its result once the clock is past the transcript's time.
     readFrom: (f: string) =>
       (mtimes.get(f) ?? Infinity) <= io.clock

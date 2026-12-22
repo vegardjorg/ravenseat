@@ -464,8 +464,9 @@ function fixRoundOnItsWay(o, { now = Date.now(), deliveries = findDeliveries, bu
  * reviewed one) counts as new.
  */
 function answeredByRound(o) {
-  const started = Math.max(...(o.resumed ?? []).filter((r) => r?.reason === 'fix').map((r) => Date.parse(r.time ?? '')).filter(Number.isFinite));
-  if (!Number.isFinite(started) || !(Number(o.report_received) > started)) return false;
+  const last = (o.resumed ?? []).filter((r) => r?.reason === 'fix').at(-1);
+  const started = Date.parse(last?.time ?? '');
+  if (!Number.isFinite(started) ||!(Number(o.report_received) > started)) return false;
   const before = (x) => {
     const found = Date.parse(x.reopened?.at(-1)?.at ?? x.added ?? '');
     return Number.isFinite(found) && found < started && !(x.sha && x.sha === o.review_sha);
