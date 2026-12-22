@@ -67,6 +67,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat takeover` no longer calls a quiet track without a report delivered; it shows a live run of the track as WORKING.
 - With the board key off, the Plans tab loads in a new browser tab; a few smaller faults in the guards and the hand run are fixed too
 - A line with many repeated git options, dotted ids or comments no longer makes a hook or a gate hang.
+- `review-item --round <n> --commit <sha>` and `--commit` close a finding about a missing test only with a commit that is newer than the review and still has the test; a finding that stays open says why and what to do next.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.
