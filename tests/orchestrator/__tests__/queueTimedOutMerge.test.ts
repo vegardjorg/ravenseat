@@ -44,12 +44,9 @@ const node = (p: Project, args: string[], cwd = p.repo) =>
     child.on('close', (code) => resolve({ code, out, ms: Date.now() - t0 }));
   });
 const ravenseat = (p: Project, ...args: string[]) => node(p, [path.join(SCRIPTS, 'queue.mjs'), ...args]);
-/**
- * redteam/merge.ts with the async run: it only hands its arguments to `run` and returns what that gives. Without the fill
- * after a merge (TEST-TOP-SLOW-2): starting the next task comes after everything read here, and no test looks at it.
- */
+/** redteam/merge.ts with the async run: it only hands its arguments to `run` and returns what that gives. */
 const mergeAsync = (p: Project, id: string) =>
-  merge({ folder: p.folder, run: ((...args: string[]) => ravenseat(p, ...args, '--without-fill')) as never }, id) as unknown as Promise<Run>;
+  merge({ folder: p.folder, run: ((...args: string[]) => ravenseat(p, ...args)) as never }, id) as unknown as Promise<Run>;
 
 type Mode = 'green' | 'sleep' | 'fail-then-sleep';
 
@@ -117,8 +114,9 @@ async function delivered(p: Project, ...ids: string[]) {
   const q = JSON.parse(fs.readFileSync(file, 'utf8')) as { tasks: { id: string; status: string }[] };
   for (const t of q.tasks) if (ids.includes(t.id)) t.status = 'review';
   fs.writeFileSync(file, JSON.stringify(q));
-  // At once (TEST-TOP-SLOW-2): most of a run is git and one process listing, and this is the start of the longest chain.
-  for (const r of await Promise.all(ids.map((id) => gatesOnTrack(p, id, GREEN_BUDGET_SEC)))) {
+  // One at a time: two evidence runs at once in one project each read the whole process table (3 s on Windows).
+  for (const id of ids) {
+    const r = await gatesOnTrack(p, id, GREEN_BUDGET_SEC);
     expect(r.code, r.out).toBe(0);
     expect(r.out).toMatch(/Evidence for [0-9a-f]{12}: [\s\S]*ALL GREEN/);
   }
