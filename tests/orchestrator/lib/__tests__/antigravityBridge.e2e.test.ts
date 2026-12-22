@@ -216,6 +216,22 @@ describe('antigravity bridge with the shipped policy host (AGW-POLICY-HOST-1)', 
     expect(call('conv-user', 'run_command', { CommandLine: 'git push origin main' }, other)).toEqual({});
   });
 
+  it('a time log that cannot be read is a deny, also when an archive beside it can (the real reader)', () => {
+    const log = path.join(project, 'data', 'times.jsonl');
+    const archive = path.join(project, 'data', 'times-2026-11.jsonl');
+    const file = { Path: path.join(project, 'src', 'a.js'), Content: 'x' };
+    fs.renameSync(log, archive);
+    expect(call('conv-user', 'write_file', file)).toEqual({}); // only the archive: the first call of a month, no fault
+    fs.mkdirSync(log);
+    const ag = path.join(orch, 'lib', 'clients', 'antigravity');
+    const input = JSON.stringify({ hookEventName: 'PreToolUse', conversationId: 'conv-user', cwd: project, toolCall: { id: 't', name: 'write_file', args: file } });
+    const r = runNode(path.join(ag, 'bridge.cjs'), ['--policy', path.join(ag, 'policyAntigravity.js')], { input, cwd: hooksDir, env: cleanEnv({ CQ_TEST_DIALOG: undefined }), timeoutMs: 30_000 });
+    fs.rmdirSync(log);
+    fs.renameSync(archive, log);
+    expect(r.code, r.out).toBe(0);
+    expect(JSON.parse(r.stdout).decision, r.out).toBe('deny');
+  });
+
   it('a malformed hook input is denied, as before', () => {
     const ag = path.join(orch, 'lib', 'clients', 'antigravity');
     for (const input of ['not json', JSON.stringify({ hookEventName: 'PreToolUse', conversationId: 'conv-user', cwd: project })]) {

@@ -5,18 +5,23 @@
 // No rule lives here. ./policy.js createPolicy gets its callbacks from the guards themselves, loaded as libraries:
 //   assessWrite      hook-write-guard.mjs decideWrite (lib/writeGuard.js, lib/controlFiles.js, away mode); the main
 //                    session's control file ask is built from the same lib/approvalAsk.js calls (mainControlAsk)
-//   assessShell      hook-push-guard.mjs decideShell, once per folder the call may run in
+//   assessShell      hook-push-guard.mjs decideShell, once per folder the call may run in; the board key check also
+//                    reads the line as PowerShell does (backslash paths), since agy's shell on Windows is not known
+//   assessRead       the stored board key, closed to queue agents as in hook-read-guard.mjs (lib/secretReads.js
+//                    isBoardKey). The rest of that guard (privatePaths, guards.secretReads) is not asked here yet
 //   assessOtherTool  pass: Claude's guards have no rule for these tools either
-// Which session is it (runOf)? The conversation id in the time log (HN-8b), else in the output of a launched run, else
-// a launched run's own worktree (the id is printed a moment after the first hook may fire). A known run is a queue agent
-// with its role. An id the queue does not know is the user's own session: the answers Claude's main session gets.
+// Which session is it (runOf)? The queue's launch record comes first (the run's id in its output file, else the task's
+// worktree), then a row in the time log (HN-8b), which a run could write itself. Any other conversation in a queue task's
+// worktree (queueTrees) is a helper, launched or not, never the main session. What is left is the user's own session: the
+// answers Claude's main session gets. The guards see a helper as a track, the type they always guard.
 // Outside a queue project every call passes, as Claude's hooks do nothing there. The project is found from the payload's
 // cwd and workspacePaths, never from process.cwd(): Antigravity starts a hook in the folder that holds hooks.json.
 // An ask goes through lib/noDialog.js like every hook's (a deny with one line unless approvals.dialog is on).
 // Not carried over: the prompt shape and owner-first checks (Claude Code's own dialogs and chat), the soft write warnings
 // (PreToolUse takes no context here), and the owner's chat word (the transcript is Antigravity's format, so none is read).
 // An error is thrown on purpose: the bridge turns it into a deny. Time: the push guard's git calls block the bridge's own
-// timers, and Antigravity lets a hook that is too slow through, so the budget here is below the bridge's 8 s.
+// timers, and Antigravity lets a hook that is too slow through, so the budget here is below the bridge's 8 s, and a
+// write or a shell line that is not decided by then is a deny.
 // Loading this file has no side effect (setup loads it to check it, packageBuild.js policyHostReady).
 // Tested in antigravityHooks.test.ts, and as the real child process in antigravityBridge.e2e.test.ts.
 // =============================================================
@@ -27,13 +32,23 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { createPolicy, shellDirs } = require('./policy.js');
 const { ALLOWED_ROLES } = require('./hooks.js');
+const { WRITE_TOOLS } = require('./toolPaths.js');
 const PR = require('../../projectRoot.js');
+const PK = require('../../pathKey.js');
+const SR = require('../../secretReads.js');
 
 const CLIENT = 'antigravity';
 const SCRIPTS = path.resolve(__dirname, '..', '..', '..');
-/** Milliseconds from the start of the process: the push guard's git calls end by then, and a later pass is a deny. */
+/** Milliseconds from the start of the process: the push guard's git calls end by then, and a later answer is a deny. */
 const BUDGET_MS = 6000;
 const PASS = Object.freeze({ kind: 'pass' });
+const LATE = Object.freeze({
+  kind: 'deny',
+  rule: 'time-budget',
+  reason: 'Ravenseat: the checks of this call ran out of time, so it was not run. Run it again; if it keeps happening, the machine is busy or git is slow in this checkout.',
+});
+/** The answer hook-read-guard.mjs and hook-push-guard.mjs give an agent that reads the stored board key. */
+const boardKeyDeny = (by) => ({ kind: 'deny', reason: `${by}-guard: ${SR.boardKeyReason()}`, rule: 'key-file-read', guard: 'secrets' });
 
 let guardsLoading = null;
 /** Claude's two guards as libraries (as lib/userHookPowers.js decideWithGuard loads one), with this hook's time budget. */
@@ -68,15 +83,36 @@ const projectReads = {
     }
     return queue;
   },
+  // Not timeLogArchive.js readText: that one skips a current file it cannot read once an archive exists. The current file
+  // first, so a rotation in between shows its rows twice, never not at all.
   logText: () => {
-    try {
-      return require('../../timeLogArchive.js').readText(require('../../queueConfig.js').timeLog());
-    } catch (e) {
-      if (e?.code === 'ENOENT') return ''; // no row was ever written
-      throw e;
-    }
+    const textOf = (file) => {
+      try {
+        return fs.readFileSync(file, 'utf8');
+      } catch (e) {
+        if (e?.code === 'ENOENT') return ''; // no row was ever written, or it was rotated just now
+        throw e;
+      }
+    };
+    const log = require('../../queueConfig.js').timeLog();
+    const current = textOf(log);
+    return [...require('../../timeLogArchive.js').archives(log).map((a) => textOf(a.file)), current].join('\n');
   },
 };
+
+/**
+ * The linked worktrees a folder lies in, outermost first: every `.claude/worktrees/<name>` in its path (as written and
+ * with links resolved, so a repository made inside one hides nothing), then the one git finds.
+ */
+function worktreesAt(dir) {
+  const tops = new Set();
+  for (const form of [PK.abs(dir), PK.key(dir)]) {
+    for (const m of form.matchAll(/\/\.claude\/worktrees\/[^/]+/gi)) tops.add(form.slice(0, m.index + m[0].length));
+  }
+  const tree = PR.gitTree(dir);
+  if (tree && tree.top !== tree.main) tops.add(PK.abs(tree.top));
+  return [...tops];
+}
 
 /** The first of the call's folders that lies in a queue project (lib/projectRoot.js queueActive), or null. */
 function projectDir(dirs, env) {
@@ -84,36 +120,69 @@ function projectDir(dirs, env) {
     const tree = PR.gitTree(dir);
     return tree !== null && PR.queueActive({ env, main: tree.main });
   };
-  return dirs.find(inProject) ?? null;
+  return dirs.flatMap((dir) => [...worktreesAt(dir), dir]).find(inProject) ?? null;
 }
 
 const foldersOf = ({ cwd, workspacePaths }) =>
   [cwd, ...(Array.isArray(workspacePaths) ? workspacePaths : [])].filter((d) => typeof d === 'string' && path.isAbsolute(d));
 
-/** True when a folder is the worktree the queue gives this task (`.claude/worktrees/queue-<id>`, or with a `-<n>`). */
-function inTaskWorktree(dirs, taskId) {
-  return dirs.some((dir) => {
-    const tree = PR.gitTree(dir);
-    if (!tree || tree.top === tree.main) return false;
-    const own = require('../../trackLauncher.js').worktreePathFor(tree.main, taskId);
-    return PR.samePath(tree.top, own) || (tree.top.startsWith(`${own}-`) && /^\d+$/.test(tree.top.slice(own.length + 1)));
-  });
+/**
+ * The queue task worktrees among the call's folders, as { folder, branch } in lower case (Windows and macOS take any
+ * case): `.claude/worktrees/queue-<id>` by name (lib/trackLauncher.js worktreePathFor), or a worktree on a
+ * `<branchPrefix><id>` branch. A detached HEAD counts, as in lib/autonomy.js trackWorktreeVerdict, and so does a branch
+ * lib/gitHead.js is not sure of: only a worktree known to be on another branch is the user's own.
+ */
+function queueTrees(dirs, prefix, env) {
+  const all = [...new Set(dirs.flatMap(worktreesAt))].map((top) => ({
+    folder: /\/\.claude\/worktrees\/(queue-[^/]+)$/i.exec(top)?.[1].toLowerCase() ?? null,
+    branch: require('../../gitHead.js').headBranch(top, env)?.toLowerCase() ?? 'head',
+  }));
+  return all.filter((t) => t.folder || t.branch === 'head' || t.branch.startsWith(prefix));
 }
 
-/** The agent type of the queue run this conversation is, or null when the queue does not know it. */
-function runOf(conversationId, dirs, reads) {
+/** The task whose worktree one of these is: by its branch, else by the folder's name, else by that name with a `-<n>`. */
+function taskIn(trees, tasks, prefix) {
+  const matches = [
+    (t, task) => t.branch === String(task.branch ?? `${prefix}${task.id}`).toLowerCase(),
+    (t, task) => t.folder === `queue-${task.id}`.toLowerCase(),
+    (t, task) => t.folder?.replace(/-\d+$/, '') === `queue-${task.id}`.toLowerCase(),
+  ];
+  for (const match of matches) {
+    const task = tasks.find((x) => trees.some((t) => match(t, x)));
+    if (task) return task;
+  }
+  return null;
+}
+
+/** The agent type of the queue run this conversation is, or null for the user's own session (see the header). */
+function runOf(conversationId, dirs, reads, env) {
   const isRun = (r) => r?.client === CLIENT && r.agent_id === conversationId;
+  const { current } = require('../../logic/attempt.js');
+  const launched = (reads.queue()?.tasks ?? []).filter((task) => {
+    const x = current(task);
+    return x?.launched && x.client === CLIENT && x.state !== 'ended';
+  });
+  // launchedRows skips an output file it cannot read. One that is there could be this conversation's, so it is kept.
+  let unread = null;
+  const noted = (read) => (file) => {
+    try {
+      return read(file);
+    } catch (e) {
+      if (e?.code !== 'ENOENT') unread = e;
+      throw e;
+    }
+  };
+  const files = { readText: noted((f) => fs.readFileSync(f, 'utf8')), statOf: noted((f) => fs.statSync(f)) };
+  const prefix = String(reads.config().branchPrefix || 'queue/').toLowerCase();
+  const trees = queueTrees(dirs, prefix, env);
+  const run = launched.find((task) => require('../../trackActivity.js').launchedRows([task], [], files).some(isRun)) ?? taskIn(trees, launched, prefix);
+  if (run) return current(run).launched.role || 'track';
+
   const lines = reads.logText().split('\n').filter((l) => l.includes(conversationId));
   const row = require('../../timeCost.js').readRows(lines.join('\n')).findLast(isRun);
   if (row) return row.agent_type || 'track';
-  const tasks = reads.queue()?.tasks ?? [];
-  const launched = require('../../trackActivity.js').launchedRows(tasks, []).find(isRun);
-  if (launched) return launched.agent_type || 'track';
-  const AT = require('../../logic/attempt.js');
-  for (const task of tasks) {
-    const x = AT.current(task);
-    if (x?.launched && x.client === CLIENT && x.state !== 'ended' && inTaskWorktree(dirs, task.id)) return x.launched.role || 'track';
-  }
+  if (trees.length) return 'helper';
+  if (unread) throw unread;
   return null;
 }
 
@@ -132,11 +201,10 @@ function payloadOf(input, context, tool, cwd = input.cwd) {
   return { ...input, cwd, permissionMode: null, transcript: null, agent: { ...agent, transcript: null }, tool };
 }
 
-/** A guard's answer ({ decision, reason, rule }) as a policy answer; the rule and guard go on the guard log row. */
+/** A guard's answer ({ decision, reason, rule, guard }) as a policy answer; rule and guard go on the guard log row. */
 function answerOf(r, guard) {
-  if (r?.decision === 'deny') return { kind: 'deny', reason: r.reason, rule: r.rule, guard };
-  if (r?.decision === 'ask') return { kind: 'force_ask', reason: r.reason, rule: r.rule, guard };
-  return PASS;
+  const kind = { deny: 'deny', ask: 'force_ask' }[r?.decision];
+  return kind ? { kind, reason: r.reason, rule: r.rule, guard: r.guard ?? guard } : PASS;
 }
 
 /** The main session's write of a control file, as hook-write-guard.mjs mainSessionAsk decides it (that one also answers). */
@@ -175,8 +243,10 @@ function createHost({
       const project = projectDir(dirs, env);
       if (!project) return { ...base, role: 'orchestrator', agentType: null, inQueue: false };
       enter(project);
-      const agentType = runOf(conversationId, dirs, reads);
-      return { ...base, role: agentType ? roleOf(agentType) : 'orchestrator', agentType, inQueue: true };
+      const type = runOf(conversationId, dirs, reads, env);
+      const role = type ? roleOf(type) : 'orchestrator';
+      // By default the guards leave a type they do not know unguarded (lib/agentGuard.js), so a helper is a track there.
+      return { ...base, role, agentType: role === 'helper' ? 'track' : type, inQueue: true };
     },
 
     assessWrite: async ({ input, context, filePath }) => {
@@ -195,12 +265,18 @@ function createHost({
       for (const cwd of new Set(shellDirs(input))) {
         const answer = answerOf(decideShell(payloadOf(input, context, { name: 'Bash', input: { command } }, cwd), shellContext), 'push');
         if (answer.kind === 'deny') return answer;
-        if (elapsed() >= BUDGET_MS) {
-          return { kind: 'deny', rule: 'time-budget', guard: 'push', reason: 'push-guard: the checks of this command ran out of time, so it was not run. Run it again; if it keeps happening, git is slow in this checkout.' };
-        }
+        if (context.agentType && SR.shellReadsBoardKey(command, { folder: reads.dataFolder(), cwd, shell: 'powershell' })) return boardKeyDeny('push');
         if (answer.kind !== 'pass') worst = answer;
+        if (elapsed() >= BUDGET_MS) break; // decide() makes it a deny
       }
       return worst;
+    },
+
+    // A call that names its file in an argument ./toolPaths.js does not know: every text argument is tried as the path.
+    assessRead: ({ input, context, filePath }) => {
+      if (!context.agentType) return PASS;
+      const named = filePath ? [filePath] : Object.values(input.tool.input).filter((v) => typeof v === 'string' && v);
+      return named.some((p) => SR.isBoardKey(path.resolve(input.cwd, p), reads.dataFolder())) ? boardKeyDeny('read') : PASS;
     },
 
     assessOtherTool: () => PASS,
@@ -215,7 +291,10 @@ function createHost({
         : { client: CLIENT, session: raw?.conversationId, role: 'orchestrator', agentType: null, inQueue: false },
     async decide(input, context) {
       if (!context.inQueue) return PASS;
-      const answer = await policy.decide(input, context);
+      let answer = await policy.decide(input, context);
+      const { name, input: args } = input.tool;
+      const acts = WRITE_TOOLS.has(name) || name === 'run_command' || (name === 'manage_task' && args.Action === 'send_input');
+      if (acts && answer.kind !== 'deny' && elapsed() >= BUDGET_MS) answer = LATE;
       if (answer.kind === 'pass') return answer;
       const asks = answer.kind !== 'deny';
       // policy.js's own answers carry no rule: its ask is always about an agent control file.

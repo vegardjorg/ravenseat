@@ -453,23 +453,125 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
     }
   });
 
-  it('a launched run is a queue agent before its id is printed: by its own worktree, until the attempt ends', async () => {
-    const git = path.join(root, '.git', 'worktrees', 'queue-T-9');
-    const top = path.join(root, '.claude', 'worktrees', 'queue-T-9');
-    for (const dir of [git, top]) fs.mkdirSync(dir, { recursive: true });
+  /** A linked worktree of the project as git writes one: `head` is the HEAD file's text, a branch in it exists. */
+  const worktree = (name: string, head: string) => {
+    const common = path.join(root, '.git');
+    const git = path.join(common, 'worktrees', name);
+    const top = path.join(root, '.claude', 'worktrees', name);
+    for (const dir of [git, top, path.join(common, 'objects')]) fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(git, 'commondir'), '../..\n');
+    fs.writeFileSync(path.join(git, 'HEAD'), `${head}\n`);
     fs.writeFileSync(path.join(top, '.git'), `gitdir: ${git}\n`);
-    const task = (attempt: Row) => ({ tasks: [{ id: 'T-9', attempts: [{ id: 'a1', client: 'antigravity', state: 'running', launched: { at: 'x', role: 'track' }, ...attempt }] }] });
-    const write = (queue: Row) => ask(hostWith({ queue: () => queue }), 'conv-new', 'write_file', { Path: path.join(root, 'data', 'queue.json') }, top);
-    expect((await write(task({}))).decision).toBe('deny');
-    expect(await write(task({ state: 'ended' }))).toEqual({});
-    expect(await write(task({ client: 'codex' }))).toEqual({});
+    if (head.startsWith('ref: ')) {
+      const ref = path.join(common, head.slice('ref: '.length));
+      fs.mkdirSync(path.dirname(ref), { recursive: true });
+      fs.writeFileSync(ref, `${'a'.repeat(40)}\n`);
+    }
+    return top;
+  };
+  const queueWith = (attempt: Row) => ({
+    queue: () => ({ tasks: [{ id: 'T-9', attempts: [{ id: 'a1', client: 'antigravity', state: 'running', launched: { at: '2026-12-22T10:00:00.000Z', role: 'track' }, ...attempt }] }] }),
+  });
+  const contextOf = async (host: ReturnType<typeof hostWith>, conversationId: string, at: string) => {
+    const { role, agentType } = await host.resolveContext({ hookEventName: 'PreToolUse', conversationId, cwd: at, workspacePaths: [at] });
+    return `${role} ${agentType}`;
+  };
+
+  it('a queue task worktree is never the main session: by folder name in any case or by branch, launched or not', async () => {
+    const branch = 'ref: refs/heads/queue/T-9';
+    const own = worktree('queue-T-9', branch);
+    const file = { Path: path.join(root, 'data', 'queue.json') };
+    for (const attempt of [{}, { state: 'ended' }, { client: 'codex' }, { launched: undefined }]) {
+      expect((await ask(hostWith(queueWith(attempt)), 'conv-new', 'write_file', file, own)).decision, JSON.stringify(attempt)).toBe('deny');
+    }
+    const nested = path.join(own, 'sub');
+    fs.mkdirSync(path.join(nested, '.git'), { recursive: true });
+    const queueTrees = [
+      worktree('QUEUE-t-9-2', 'ref: refs/heads/feature/x'),
+      worktree('agent-1', branch),
+      worktree('agent-2', 'a'.repeat(40)), // detached, as a track leaves it at a handover (lib/autonomy.js trackWorktreeVerdict)
+      nested, // a repository made inside the worktree hides neither the task nor the project
+    ];
+    // Guarded as a track: a type the push guard does not know is unguarded by default (lib/agentGuard.js).
+    for (const at of queueTrees) expect(await contextOf(hostWith(), 'conv-new', at), at).toBe('helper track');
+    // The user's own worktree and the main tree, whatever branch it is on, stay the main session.
+    expect(await contextOf(hostWith(), 'conv-new', worktree('mine', 'ref: refs/heads/feature/x'))).toBe('orchestrator null');
+    fs.writeFileSync(path.join(root, '.git', 'HEAD'), `${branch}\n`);
+    expect(await contextOf(hostWith(), 'conv-new', root)).toBe('orchestrator null');
   });
 
-  it('an agent type the hooks do not know is a helper, and a row can never name the orchestrator', async () => {
+  it("the queue's launch record wins over a row in the time log, by id and by worktree", async () => {
+    const output_file = path.join(root, 'data', 'out.jsonl');
+    fs.writeFileSync(output_file, `${JSON.stringify({ event: 'init', conversation_id: 'conv-track', init: {} })}\n`);
+    const launched = { at: '2026-12-22T10:00:00.000Z', role: 'reviewer' };
+    // The log row of conv-track says track.
+    const byId = hostWith(queueWith({ launched: { ...launched, output_file } }));
+    expect(await contextOf(byId, 'conv-track', root)).toBe('reviewer reviewer');
+    expect((await ask(byId, 'conv-track', 'write_file', { Path: path.join(root, 'src', 'a.js') })).reason).toContain('Read-only guard');
+    const byTree = hostWith(queueWith({ launched }));
+    for (const name of ['queue-T-9', 'QUEUE-t-9-2', 'agent-1']) {
+      expect(await contextOf(byTree, 'conv-track', path.join(root, '.claude', 'worktrees', name)), name).toBe('reviewer reviewer');
+    }
+    // An output file that is there but cannot be read could be this conversation's: a refusal, not the main session.
+    const unread = hostWith(queueWith({ launched: { ...launched, output_file: path.join(root, 'data') } }));
+    await expect(contextOf(unread, 'conv-user', root)).rejects.toThrow('EISDIR');
+    expect(await contextOf(hostWith(queueWith({ launched: { ...launched, output_file: path.join(root, 'none') } })), 'conv-user', root)).toBe('orchestrator null');
+  });
+
+  it('an agent type the hooks do not know is a guarded helper, and a row can never name the orchestrator', async () => {
     const host = hostWith({ logText: () => startRow('conv-a', 'orchestrator') + startRow('conv-b', 'own-helper') + startRow('conv-c', 'ravenseat:reviewer') });
-    const role = async (conversationId: string) => (await host.resolveContext({ hookEventName: 'PreToolUse', conversationId, cwd: root })).role;
-    expect([await role('conv-a'), await role('conv-b'), await role('conv-c')]).toEqual(['helper', 'helper', 'reviewer']);
+    expect(await contextOf(host, 'conv-a', root)).toBe('helper track');
+    expect(await contextOf(host, 'conv-b', root)).toBe('helper track');
+    expect(await contextOf(host, 'conv-c', root)).toBe('reviewer ravenseat:reviewer');
+  });
+
+  it('the project is found from workspacePaths when cwd is outside it, and is made the process folder', async () => {
+    const entered: string[] = [];
+    const host = hostWith({}, { enter: (dir: string) => entered.push(dir) });
+    const raw = (workspacePaths: string[]) => ({
+      hookEventName: 'PreToolUse', conversationId: 'conv-track', cwd: outside, workspacePaths,
+      toolCall: { id: 't', name: 'write_file', args: { Path: path.join(root, 'data', 'queue.json') } },
+    });
+    const answer = async (r: ReturnType<typeof raw>) => hooks.evaluate(r, { policy: host.decide, runContext: await host.resolveContext(r) });
+    expect((await answer(raw([outside, root]))).decision).toBe('deny');
+    expect(entered).toEqual([root]);
+    expect(await answer(raw([outside]))).toEqual({});
+    expect(entered).toEqual([root]);
+  });
+
+  it('a shell line is judged in every folder it may run in, and an ask is not hidden by a later pass', async () => {
+    const answers: Record<string, object | null> = {};
+    const seen: string[] = [];
+    const decideShell = (p: { cwd: string }) => (seen.push(p.cwd), answers[p.cwd] ?? null);
+    const host = hostWith({}, { guards: async () => ({ decideShell }) });
+    const second = path.join(root, 'src');
+    const run = () => ask(host, 'conv-track', 'run_command', { CommandLine: 'git status', Cwd: 'src' });
+    answers[second] = { decision: 'deny', reason: 'second', rule: 'r' };
+    expect(await run()).toEqual({ decision: 'deny', reason: 'second' });
+    expect(seen).toEqual([root, second]);
+    delete answers[second];
+    answers[root] = { decision: 'ask', reason: 'first', rule: 'r' };
+    expect((await run()).decision).toBe('force_ask');
+    expect(seen).toHaveLength(4);
+  });
+
+  it('the stored board key is closed to a queue agent by read_file and in a shell line, and open to the main session', async () => {
+    const key = path.join(root, 'data', 'board.key');
+    fs.writeFileSync(key, 'fake-key');
+    recorded.length = 0;
+    const calls: [string, object][] = [
+      ['read_file', { Path: key }],
+      ['read_file', { OtherName: 'data/board.key' }],
+      ['run_command', { CommandLine: 'cat data/board.key' }],
+      ['run_command', { CommandLine: `cat ${path.join('data', 'board.key')}` }], // backslashes on Windows
+      ['run_command', { CommandLine: `cat ${path.join('..', 'data', 'board.key')}`, Cwd: 'src' }],
+    ];
+    for (const [tool, args] of calls) {
+      expect((await ask(hostWith(), 'conv-track', tool, args)).reason, JSON.stringify(args)).toContain('the stored board key');
+      expect(await ask(hostWith(), 'conv-user', tool, args), JSON.stringify(args)).toEqual({});
+    }
+    expect(recorded.map((r) => `${r.guard} ${r.rule}`)).toEqual(calls.map(() => 'secrets key-file-read'));
+    expect(await ask(hostWith(), 'conv-track', 'read_file', { Path: path.join(root, 'src', 'a.js') })).toEqual({});
   });
 
   it('a shell line meets the push guard, a refusal is logged without the line, and a check out of time is a deny', async () => {
@@ -482,6 +584,8 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
     expect(await ask(hostWith(), 'conv-track', 'run_command', { CommandLine: 'git status' })).toEqual({});
     const late = hostWith({}, { elapsed: () => BUDGET_MS });
     expect((await ask(late, 'conv-track', 'run_command', { CommandLine: 'git status' })).reason).toContain('ran out of time');
+    expect((await ask(late, 'conv-track', 'write_file', { Path: path.join(root, 'src', 'a.js') })).reason).toContain('ran out of time');
+    expect(await ask(late, 'conv-track', 'read_file', { Path: path.join(root, 'src', 'a.js') })).toEqual({});
     // The budget has to end before the bridge's own, or Antigravity kills the hook and lets the call through.
     expect(BUDGET_MS).toBeLessThan(bridge.TOTAL_TIMEOUT_MS);
   });
