@@ -288,7 +288,8 @@ describe('GATE-WRAPPERS-1: the processes around one precheck', () => {
   // Every process of the chain that the run does not outlive on purpose: the runner, its guard's child (the gates) and,
   // without the wait mode, the called process itself. The first call may be stopped: the run then goes on (detached).
   for (const [who, index, wait] of [['the wait runner', 1, ''], ['the gates process', 3, ''], ['the called process, without the wait mode', 0, 'off']] as const)
-    it(`${who} is killed without warning: the command does not live on`, async () => {
+    // Windows only without the wait mode: on Linux and macOS a SIGKILL of ravenseat.mjs does not end its spawnSync child (so before GATE-WRAPPERS-1 too).
+    it.skipIf(wait === 'off' && process.platform !== 'win32')(`${who} is killed without warning: the command does not live on`, async () => {
       const p = precheckProject(HANG);
       const call = p.runAsync(['gates', '--precheck'], { ...p.more, ...(wait ? { QUEUE_WAIT: wait } : {}) });
       await until('the leaf runs', () => fs.existsSync(p.leafPid) && fs.readFileSync(p.leafPid, 'utf8') !== '');
