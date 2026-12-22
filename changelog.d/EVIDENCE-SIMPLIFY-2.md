@@ -1,0 +1,1 @@
+Changed: gate runs start faster on Windows, and two runs side by side no longer wait for each other's writer check; a merge of one task runs its quick gate again when the recorded result came in while another run was open.

@@ -16,6 +16,9 @@
 //   is checked in every queue command, so there only the boot rule and the pid count. A `started` that cannot be read
 //   leaves the pid as the only test (the old rule, the safe side: not taken over).
 //
+//   osStartMs(pid)   the start time on every platform, with that spawned call on Windows: only for merge --batch-stop
+//     (cli/merge.mjs), which must know a process before it stops it.
+//
 //   heartbeatStale({ pid, started, beat, now, maxAgeMs })   for holders that write a heartbeat ({ pid, beatAt }):
 //     true when the holder's own beat is older than maxAgeMs, or, when there is no beat from this holder, the holder
 //     itself is older than maxAgeMs (a holder that has held that long has beaten, if it lives).
@@ -92,6 +95,41 @@ function processStartMs(pid) {
   }
 }
 
+/**
+ * A WMI time text (DMTF, `yyyymmddHHMMSS.ffffff+UUU`: local time and its offset from UTC in minutes) as epoch ms, or NaN.
+ * With its own offset, so the autumn fall-back hour is never an hour off. Pure.
+ */
+function dmtfMs(text) {
+  const m = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})\.(\d{6})([+-])(\d{3})$/.exec(String(text ?? '').trim());
+  if (!m) return NaN;
+  const local = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6]), Math.floor(Number(m[7]) / 1000));
+  return local - (m[8] === '-' ? -1 : 1) * Number(m[9]) * 60_000;
+}
+
+/** `ps` etime ([[dd-]hh:]mm:ss) in ms, or NaN. Pure. */
+function etimeMs(text) {
+  const m = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(String(text ?? '').trim());
+  if (!m) return NaN;
+  return (((Number(m[1] ?? 0) * 24 + Number(m[2] ?? 0)) * 60 + Number(m[3])) * 60 + Number(m[4])) * 1000;
+}
+
+/**
+ * A process's start time from the OS on every platform (epoch ms), NaN when it cannot be read. On Windows and macOS this
+ * starts a process (1-3 s on Windows): only for a rare, deliberate step (merge --batch-stop), never for a lock check.
+ */
+function osStartMs(pid, { platform = process.platform } = {}) {
+  if (platform === 'linux') return processStartMs(pid);
+  const { execFileSync } = require('node:child_process');
+  const o = { encoding: 'utf8', timeout: 20_000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] };
+  try {
+    if (platform !== 'win32') return Date.now() - etimeMs(execFileSync('ps', ['-o', 'etime=', '-p', String(Number(pid))], o));
+    const query = `Get-WmiObject Win32_Process -Filter 'ProcessId=${Number(pid)}' -Property CreationDate | ForEach-Object { [string]$_.CreationDate }`;
+    return dmtfMs(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', query], o));
+  } catch {
+    return NaN; // error-ignored: unknown, and the caller stops nothing it cannot identify
+  }
+}
+
 /** Linux only: the pid is a zombie (state Z in /proc/<pid>/stat, field 3). Elsewhere or on a read error: false. */
 function isZombie(pid) {
   if (process.platform !== 'linux') return false;
@@ -140,4 +178,4 @@ function heartbeatStale({ pid, started, beat = null, now = Date.now(), maxAgeMs 
   return Number.isFinite(t) ? now - t > maxAgeMs : false;
 }
 
-module.exports = { BOOT_SLACK_MS, pidAlive, bootTimeMs, processStartMs, isZombie, holderAlive, heartbeatStale };
+module.exports = { BOOT_SLACK_MS, pidAlive, bootTimeMs, processStartMs, dmtfMs, etimeMs, osStartMs, isZombie, holderAlive, heartbeatStale };

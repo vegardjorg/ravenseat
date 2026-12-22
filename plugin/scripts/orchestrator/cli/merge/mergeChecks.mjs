@@ -53,11 +53,26 @@ let deferred = null;
  * with receive's own query (evidence.mjs trackEvidenceQuery: the pick's { cmd, paths } rows and the track's changed
  * files), so a row a --quick run skipped for its paths is reused at merge when the track touched none of them, and runs
  * again when it did or the changed files are not known. Before, merge asked with the plain command names, so such a
- * receive green was never found and the gate ran a second time. `io` is trackChanged's (unit tests). null: none.
+ * receive green was never found and the gate ran a second time. `io` is trackChanged's (unit tests). null: none, or a
+ * green one this merge must not reuse (reusableAtMerge).
  */
 export function mergeGateEntry(pick, tip, { entries, setupHash, io = {} }) {
   const GE = require('./lib/gateEvidence.js');
-  return GE.latest(entries ?? [], { sha: tip, kinds: ['quick', 'full'], ...trackEvidenceQuery(pick, tip, { io }), setupHash, legacy: false });
+  return reusableAtMerge(GE.latest(entries ?? [], { sha: tip, kinds: ['quick', 'full'], ...trackEvidenceQuery(pick, tip, { io }), setupHash, legacy: false }));
+}
+
+/** The done command's newest entry on `tip` that merge may reuse (reusableAtMerge), or null. */
+export function mergeDoneEntry(entries, { tip, command, task }) {
+  return reusableAtMerge(require('./lib/gateEvidence.js').latestDone(entries, { sha: tip, command, task }));
+}
+
+/**
+ * EVIDENCE-SIMPLIFY-2 (S-b): a green entry that came through a sealed run file (via "sealed") was written while another
+ * gate run was open, and nothing checked who wrote it, so a merge of one task runs the check again instead of reusing it.
+ * Given the NEWEST entry, never an older one behind it. A red one is returned as it is: it stops the merge as before. Pure.
+ */
+function reusableAtMerge(entry) {
+  return entry?.ok === true && entry.via === require('./lib/gateEvidence.js').VIA_SEALED ? null : entry;
 }
 
 /**
@@ -203,7 +218,9 @@ function repeatedTimeoutOf({ o, branch, entry, entries, commands }) {
  * when the run was tampered. Never twice in a row (M1, repeatedTimeoutOf): a second stop on the same command is red.
  */
 function mergeGateRun(o, { branch, scratch }) {
-  const r = receiveGates(o, { branch, scratch, step: 'merge' });
+  // mergeGateKnown has decided that no recorded run can be reused; receiveGates would take a sealed green one again.
+  console.log('Merge found no green run it can reuse on this tip (one recorded while another gate run was open does not count), so it runs the quick gates now.');
+  const r = receiveGates(o, { branch, scratch, step: 'merge', reuse: false });
   if (r.tampered)
     die(GB.tamperedMessage({ what: 'the check run at merge', reason: r.tampered, ravenseat: CLI, again: `${CLI} merge ${o.id}` }));
   if (r.status === 'off') return { stop: null };
@@ -603,7 +620,7 @@ async function dryRun(o) {
     if (GE_MODE === 'off') green = !!(o.done_check?.ok && o.done_check.tip === tip && o.done_check.command === command);
     else {
       const GE = require('./lib/gateEvidence.js');
-      green = GE.latestDone(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: tip, command, task: id })?.ok === true;
+      green = mergeDoneEntry(GE.readStore(GE.storeFile(FOLDER)).entries, { tip, command, task: id })?.ok === true;
     }
     done = green ? `green at ${short(tip)}: not run again` : `\`${command}\` would run before the merge`;
   }
@@ -1044,7 +1061,7 @@ export async function mergeChecks() {
       if (last?.ok && last.tip === tipNow && last.command === command) skip = `${last.step}, ${last.at}`;
     } else {
       const GE = require('./lib/gateEvidence.js');
-      const known = GE.latestDone(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: tipNow, command, task: id });
+      const known = mergeDoneEntry(GE.readStore(GE.storeFile(FOLDER)).entries, { tip: tipNow, command, task: id });
       if (known?.ok === true) skip = `${known.step}, ravenseat's own run at ${known.time}`;
     }
     if (skip) console.log(`Done command green at ${String(tipNow).slice(0, 12)} (${skip}); not run again.`);

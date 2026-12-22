@@ -143,18 +143,41 @@ describe('the store', () => {
     expect(entries.map((x) => x.id)).toEqual(['run-a', 'run-b']);
     expect(GE.verdict(entries, { sha: A, commands: ['npm test'] })).toBe('red');
   });
-  it('AUD-B2-3: closing a window removes its watch beat and an acks folder left empty, never another window\'s file', () => {
+  // EVIDENCE-SIMPLIFY-2 (S-b): a green entry that came through a sealed run file is never reused by a merge of one task.
+  it('S-b: an entry recorded while another window is open keeps via "sealed" through compaction, and a solo merge does not reuse its green', async () => {
+    const { mergeGateEntry, mergeDoneEntry } = await import('../../../../plugin/scripts/orchestrator/cli/merge/mergeChecks.mjs');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-gate-evidence-'));
     temporary.push(dir);
     const file = GE.storeFile(dir);
-    const acks = path.join(dir, 'gate-evidence.d', 'acks');
-    fs.mkdirSync(acks, { recursive: true });
-    fs.writeFileSync(path.join(acks, 'w1.beat'), '');
-    fs.writeFileSync(path.join(acks, 'w2.beat'), '');
-    GE.closeWindow({ file, id: 'w1' } as never);
-    expect(fs.readdirSync(acks)).toEqual(['w2.beat']);
-    GE.closeWindow({ file, id: 'w2' } as never);
-    expect(fs.existsSync(acks)).toBe(false);
+    const SETUP = 'setup-1';
+    const io = { git: () => 'README.md\0', prefix: () => '' };
+    const pick = { commands: ['npm test'], rows: ['npm test'] };
+    const atMerge = (entries: unknown[]) => mergeGateEntry(pick, A, { entries, setupHash: SETUP, io });
+    const run = (x: Record<string, unknown>) => e({ setupHash: SETUP, ...x });
+
+    // No other window: a plain entry, reused.
+    expect(GE.append(file, run({ time: 'plain' }), { env: {} })).toBe(true);
+    expect(atMerge(GE.readStore(file).entries)).toMatchObject({ time: 'plain', ok: true });
+    expect(GE.readStore(file).entries[0]).not.toHaveProperty('via');
+
+    // Another run's window is open: sealed. The newest entry decides, so the older plain green is no way around it.
+    const other = GE.openWindow(file, { env: {} });
+    expect(GE.append(file, run({ time: 'sealed' }), { env: {} })).toBe(true);
+    expect(GE.readStore(file).entries.at(-1)).toMatchObject({ time: 'sealed', ok: true, via: 'sealed' });
+    expect(atMerge(GE.readStore(file).entries)).toBeNull();
+
+    // The other run records and compacts: the field is in the compacted file.
+    GE.recordRun({ file, before: other.window, entry: run({ sha: B, time: 'other' }), env: {} });
+    const compacted = JSON.parse(fs.readFileSync(file, 'utf8')).entries as Array<{ time: string; via?: string }>;
+    expect(compacted.map((x) => [x.time, x.via])).toEqual([['plain', undefined], ['sealed', 'sealed'], ['other', undefined]]);
+    expect(atMerge(compacted)).toBeNull();
+
+    // A sealed red still stops the merge; the done command's entry follows the same rule.
+    expect(atMerge([{ ...run({ exit: 1 }), via: 'sealed' }])).toMatchObject({ ok: false });
+    const done = GE.doneEntry({ sha: A, clean: true, ok: true, exit: 0, command: 'npm run done', task: 'T-1', step: 'receive', time: 'd' } as never);
+    const q = { tip: A, command: 'npm run done', task: 'T-1' };
+    expect(mergeDoneEntry([done], q)).toMatchObject({ ok: true });
+    expect(mergeDoneEntry([{ ...done, via: 'sealed' }], q)).toBeNull();
   });
   it('fullGateVerdict: off without full gates, missing without a store, green with a clean full run', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-gate-evidence-'));
