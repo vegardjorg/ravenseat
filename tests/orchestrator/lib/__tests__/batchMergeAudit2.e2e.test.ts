@@ -97,6 +97,18 @@ const PRELOAD = [
   "  if (cmd === 'git' && Array.isArray(args) && args.includes('diff')) (counts.diffs ??= []).push(args.join(' '));",
   '  return origSpawn.call(this, cmd, args, ...rest);',
   '};',
+  // BATCH-LOCK-REFRESH-1: every rename onto the auto batch's lock fails (EIO: a code that is not retried, so no waiting),
+  // after BM_AUDIT2_LOCK has changed the lock: taken (another live pid), gone, stale (a year old), or busy (as it was).
+  'const mode = process.env.BM_AUDIT2_LOCK;',
+  'const origRename = fs.renameSync;',
+  'if (mode) fs.renameSync = function (from, to) {',
+  "  if (path.basename(String(to)) !== 'auto-batch.lock') return origRename.call(this, from, to);",
+  "  const lock = JSON.parse(orig(to, 'utf8'));",
+  "  if (mode === 'taken') fs.writeFileSync(to, JSON.stringify({ ...lock, pid: process.ppid }));",
+  "  if (mode === 'gone') fs.rmSync(to);",
+  "  if (mode === 'stale') fs.writeFileSync(to, JSON.stringify({ ...lock, at: new Date(Date.now() - 365 * 86400000).toISOString() }));",
+  "  throw Object.assign(new Error('EIO: i/o error, rename'), { code: 'EIO' });",
+  '};',
   "require('node:module').syncBuiltinESMExports();",
   "process.on('exit', () => fs.writeFileSync(out, JSON.stringify(counts)));",
   '',
@@ -260,7 +272,31 @@ describe('BM-AUDIT-2: the batch merge CLI (temp repos)', { concurrent: true, tim
     expect(fs.existsSync(memory)).toBe(true);
   });
 
-  it('P1-1: a task already ruled out (D+) costs no git diff, and an eligible one no second diff of the same range', async () => {
+  it('BATCH-LOCK-REFRESH-1: a lock that cannot be written but is still this run\'s does not stop the batch, and the log has the error code', async () => {
+    const p = project(['A', 'B'], { merge: { autoBatch: 1 }, env: { RAVENSEAT_AUTO_BATCH: 'inline', BM_AUDIT2_LOCK: 'busy' } });
+    const { out } = await p.run('pulse-check', '--include-owner');
+    expect(out).toMatch(/AUTO BATCH: the lock could not be refreshed \(EIO\), but it is still this run's; going on with \S+ merge --batch A B/);
+    expect(out).toMatch(/AUTO BATCH \S+ merge --batch A B[^\n]*: exit 0/);
+    expect(out).not.toMatch(/stopped before/);
+    expect(p.find('A')?.status).toBe('done');
+    expect(p.find('B')?.status).toBe('done');
+  });
+
+  it.each([
+    ['taken', /AUTO BATCH: the lock is no longer this run's; stopped before \S+ merge --batch A B/],
+    ['gone', /AUTO BATCH: the lock is no longer this run's; stopped before \S+ merge --batch A B/],
+    ['stale', /AUTO BATCH: the lock is so old that another run may take it, and it could not be refreshed \(EIO\); stopped before \S+ merge --batch A B/],
+  ])('BATCH-LOCK-REFRESH-1: a failed refresh with the lock %s stops the batch before the next merge', async (mode, line) => {
+    const p = project(['A', 'B'], { merge: { autoBatch: 1 }, env: { RAVENSEAT_AUTO_BATCH: 'inline', BM_AUDIT2_LOCK: mode } });
+    const head = p.head();
+    const { out } = await p.run('pulse-check', '--include-owner');
+    expect(out).toMatch(line);
+    expect(out).not.toMatch(/AUTO BATCH \S+ merge [^\n]*: exit/);
+    expect(p.head()).toBe(head);
+    for (const id of ['A', 'B']) expect(p.find(id)?.status).toBe('review');
+  });
+
+  it('P1-1: a task already ruled out (D+) costs no git diff,and an eligible one no second diff of the same range', async () => {
     // Evidence off: receive's green gate_check on the tip is the gate, so A, B and C go the whole way through batchFacts.
     const p = project(['A', 'B', 'C', 'D', 'E'], { mode: 'off', dplus: ['D', 'E'] });
     const r = await p.run('pulse-check');
@@ -504,9 +540,46 @@ describe('BM-AUDIT-2 P1-4.3: the auto batch lock and memory are written whole', 
     vi.restoreAllMocks();
     const lock = JSON.parse(fs.readFileSync(path.join(f, 'auto-batch.lock'), 'utf8'));
     expect(lock).toMatchObject({ pid: process.pid, at: '2026-12-14T10:00:00.000Z', key: 'k' });
-    expect(BM.refreshAutoLock(f, { now: Date.parse('2026-12-14T10:06:00Z') })).toBe(true);
-    expect(JSON.parse(fs.readFileSync(path.join(f, 'auto-batch.lock'), 'utf8')).at).toBe('2026-12-14T10:06:00.000Z');
+    // The next refresh writes the whole lock with the new time. The rename is injected: on the real file another process
+    // may hold it for a moment (red on main 22.12, after all of renameWithRetry's tries).
+    let put: unknown = null;
+    const renameSync = (from: string, to: string) => { put = [to, JSON.parse(fs.readFileSync(from, 'utf8'))]; };
+    expect(BM.refreshAutoLock(f, { now: Date.parse('2026-12-14T10:06:00Z'), rename: { fs: { renameSync } } })).toBe(true);
+    expect(put).toEqual([path.join(f, 'auto-batch.lock'), { ...lock, at: '2026-12-14T10:06:00.000Z' }]);
     BM.releaseAutoLock(f);
+  });
+
+  it('BATCH-LOCK-REFRESH-1: a refresh that fails says whether the lock is kept, stale, lost or unreadable', () => {
+    const f = folder();
+    const file = path.join(f, 'auto-batch.lock');
+    const T0 = Date.parse('2026-12-14T10:00:00Z');
+    const write = (lock: object) => fs.writeFileSync(file, JSON.stringify(lock));
+    const mine = { pid: process.pid, at: new Date(T0).toISOString(), key: 'k' };
+    /** A refresh at `now` whose rename always fails as on a busy file, after `before` ran. */
+    const renew = (now: number, before = () => {}) => {
+      let tries = 0;
+      const renameSync = () => {
+        if (!tries++) before();
+        throw Object.assign(new Error('EBUSY: resource busy or locked, rename'), { code: 'EBUSY' });
+      };
+      return { ...BM.renewAutoLock(f, { now, rename: { fs: { renameSync }, sleep: () => {} } }), tries };
+    };
+    write(mine);
+    expect(renew(T0 + BM.AUTO_STALE_MS)).toEqual({ state: 'kept', code: 'EBUSY', tries: 8 });
+    expect(renew(T0 + BM.AUTO_STALE_MS + 1)).toEqual({ state: 'stale', code: 'EBUSY', tries: 8 });
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(mine);
+    expect(renew(T0, () => write({ ...mine, pid: process.pid + 1 }))).toMatchObject({ state: 'lost' });
+    // Another pid's lock from the start is never written.
+    expect(renew(T0)).toEqual({ state: 'lost', code: null, tries: 0 });
+    write({ ...mine, at: 'no time' });
+    expect(renew(T0)).toMatchObject({ state: 'stale' });
+    write(mine);
+    expect(renew(T0, () => fs.rmSync(file))).toMatchObject({ state: 'lost' });
+    expect(renew(T0)).toEqual({ state: 'lost', code: null, tries: 0 });
+    // A lock that cannot be read (here a folder) is not known to be ours: not kept.
+    fs.mkdirSync(file);
+    expect(renew(T0)).toMatchObject({ state: 'unreadable', code: expect.stringMatching(/^E/), tries: 0 });
+    expect(fs.readdirSync(f)).toEqual(['auto-batch.lock']);
   });
 
   it('a lock take that dies part way leaves no half lock behind', () => {

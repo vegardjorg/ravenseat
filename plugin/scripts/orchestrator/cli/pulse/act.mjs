@@ -398,10 +398,19 @@ export function autoRunSteps(ids, { say, key = null, memory = null }) {
     const s = BM.autoSteps(parsed, ids);
     left = s.left;
     for (const step of s.steps) {
-      // The lock is still ours (a stale takeover elsewhere would show here): else stop before the next merge.
-      if (!BM.refreshAutoLock(FOLDER)) {
+      // The lock is still ours (a stale takeover elsewhere would show here): else stop before the next merge. A lock
+      // file that could not be written but is ours and not stale keeps the run going (BATCH-LOCK-REFRESH-1).
+      const lock = BM.renewAutoLock(FOLDER);
+      const next = `${CLI} ${step.args.join(' ')}`;
+      const code = lock.code ?? 'no error code';
+      if (lock.state === 'kept') say(`AUTO BATCH: the lock could not be refreshed (${code}), but it is still this run's; going on with ${next}.`);
+      else if (lock.state !== 'renewed') {
         lost = true;
-        say(`AUTO BATCH: the lock is no longer this run's; stopped before ${CLI} ${step.args.join(' ')}.`);
+        const why = {
+          stale: `the lock is so old that another run may take it, and it could not be refreshed (${code})`,
+          unreadable: `the lock cannot be read (${code})`,
+        }[lock.state] ?? "the lock is no longer this run's";
+        say(`AUTO BATCH: ${why}; stopped before ${next}.`);
         break;
       }
       // The steps take the merge lock themselves and give it back, so a holder seen here is another merge: stop
