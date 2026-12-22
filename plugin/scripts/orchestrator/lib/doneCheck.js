@@ -722,6 +722,26 @@ function reopenRoundQuestions(queue, o) {
   return ids;
 }
 
+/**
+ * The owner allowed the round another way (fixCap byOwner: a file grant, or the answer about the finding), so an open
+ * round question of the task asks for nothing any more. It is taken away, not resolved: nobody answered it, and the next
+ * round over the cap registers its own. The open block that waited only for it is closed.
+ * @returns {string[]} the ids taken away
+ */
+function withdrawRoundQuestions(queue, o, { now = new Date().toISOString() } = {}) {
+  const ids = roundQuestionIds(queue, o?.id).filter((id) => !(queue.resolved ?? []).includes(id));
+  if (!ids.length) return ids;
+  const rest = (list) => list.filter((id) => !ids.includes(id));
+  for (const id of ids) delete queue.question[id];
+  for (const field of ['waiting_on', 'merge_waiting_on']) if (Array.isArray(o[field])) o[field] = rest(o[field]);
+  for (const b of o.blocks ?? []) {
+    if (!b || b.to || !b.registered?.some((id) => ids.includes(id))) continue;
+    b.registered = rest(b.registered);
+    if (!b.registered.length) b.to = now;
+  }
+  return ids;
+}
+
 /** The line set and cancel print for the round questions they closed, or null. */
 function closedRoundLine(ids, status) {
   return ids?.length ? `Closed ${ids.join(', ')} (system: task ${status}, no round needed).` : null;
@@ -828,6 +848,7 @@ module.exports = {
   closeRoundQuestions,
   systemClosedRounds,
   reopenRoundQuestions,
+  withdrawRoundQuestions,
   closedRoundLine,
   capQuestion,
   STUCK_CHOICES,
