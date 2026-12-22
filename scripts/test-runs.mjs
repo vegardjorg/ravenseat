@@ -366,8 +366,38 @@ export function fileTimesRow(files, { root, now = new Date(), runS = null, exit 
   };
 }
 
-/** Appends a per-file times row and keeps the newest `keep` rows. Gives true when written. Never throws. */
-export function appendFileTimes(row, { root, env = process.env, file = null, keep = FILE_TIMES_KEEP } = {}) {
+/** The checked-in slow list (scripts/slow-e2e.json), or null when it is missing or broken. */
+function readSlowList(root) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(root, SLOW_FILE), 'utf8')); // node-safety-ok: a checked-in file --write makes without a BOM
+  } catch {
+    return null; // error-ignored: no list; --propose-slow then adds everything
+  }
+}
+
+/**
+ * SLOW-LIST-FRESH-1: one warning line naming the files the slow list misses though their measured median is at or over
+ * the threshold, or null (none missing, or no readable list). A file made after the list was measured runs in every
+ * local suite until someone runs --propose-slow, which also needs whole runs; so a local run that left the listed files
+ * out counts here, since the file itself did run in it. Overloaded and stopped runs do not. Only ever a warning.
+ */
+export function slowListWarning(rows, current, { exists = null } = {}) {
+  if (!Array.isArray(current?.files)) return null;
+  const listed = new Set(current.files.map((f) => f?.file));
+  const usable = (rows ?? []).filter((r) => r?.complete === true || Number(r?.heavy_left_out) > 0).map((r) => ({ ...r, complete: true, heavy_left_out: 0 }));
+  const missed = proposeSlow(usable, { exists }).files.filter((f) => !listed.has(f.file));
+  if (!missed.length) return null;
+  return (
+    `test-runs: warning: ${SLOW_FILE} misses ${missed.length} file(s) measured at ${PROPOSE_THRESHOLD_SEC} s or more: ` +
+    `${missed.map((f) => `${f.file} (${f.medianSec} s)`).join(', ')}. See node scripts/test-runs.mjs --propose-slow.`
+  );
+}
+
+/**
+ * Appends a per-file times row and keeps the newest `keep` rows, then says through `warn` when the slow list misses a
+ * slow file (slowListWarning). Gives true when written. Never throws.
+ */
+export function appendFileTimes(row, { root, env = process.env, file = null, keep = FILE_TIMES_KEEP, warn = console.log } = {}) {
   try {
     if (!enabled(root, env) || env.CI) return false;
     const target = file ?? fileTimesPath(root, env);
@@ -376,6 +406,12 @@ export function appendFileTimes(row, { root, env = process.env, file = null, kee
     fs.appendFileSync(target, JSON.stringify(clean) + '\n');
     const lines = fs.readFileSync(target, 'utf8').split('\n').filter(Boolean);
     if (lines.length > keep) fs.writeFileSync(target, lines.slice(-keep).join('\n') + '\n');
+    try {
+      const line = slowListWarning(readRuns(target), readSlowList(root), { exists: (f) => fs.existsSync(path.join(root, f)) });
+      if (line) warn(line);
+    } catch {
+      // error-ignored: the row is written; a warning that cannot be made or shown never fails a run
+    }
     return true;
   } catch {
     // error-ignored: the log is a convenience; a run must never fail because of it
@@ -468,13 +504,9 @@ export function slowListText(current, proposal, { thresholdSec = PROPOSE_THRESHO
 export function proposeSlowLines({ root, env = process.env, runs = PROPOSE_RUNS, thresholdSec = PROPOSE_THRESHOLD_SEC } = {}) {
   const file = fileTimesPath(root, env);
   const rows = readRuns(file);
-  let current = null;
-  try {
-    current = JSON.parse(fs.readFileSync(path.join(root, SLOW_FILE), 'utf8'));
-  } catch {
-    current = null; // error-ignored: no list yet, everything is added
-  }
-  const p = proposeSlow(rows, { runs, thresholdSec, exists: (f) => fs.existsSync(path.join(root, f)), current: current?.files ?? null });
+  const current = readSlowList(root);
+  const exists = (f) => fs.existsSync(path.join(root, f));
+  const p = proposeSlow(rows, { runs, thresholdSec, exists, current: current?.files ?? null });
   const d = slowDiff(current, p.files);
   const lines = [
     `Slow list proposal (${SLOW_FILE}) from ${file}: ${p.used} representative full run(s) (${p.skipped.incomplete} incomplete, ${p.skipped.overloaded} overloaded and ${p.skipped.partial} without the heavy E2E files left out), median of each file's last ${runs}, ${thresholdSec} s or more.`,
@@ -489,6 +521,9 @@ export function proposeSlowLines({ root, env = process.env, runs = PROPOSE_RUNS,
     for (const f of d.removed) lines.push(`  - ${f}`);
     for (const c of d.changed) lines.push(`  ~ ${c.file}: ${c.from} s -> ${c.to} s`);
   }
+  // Also names a slow file with too few whole runs for the proposal above.
+  const warning = slowListWarning(rows, current, { exists });
+  if (warning) lines.push(warning);
   return { lines, text: p.used ? slowListText(current, p, { thresholdSec, runs }) : null, proposal: p, diff: d };
 }
 

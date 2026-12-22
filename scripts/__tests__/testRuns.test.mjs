@@ -24,6 +24,7 @@ import {
   statsLines,
   withPool,
 } from '../test-runs.mjs';
+import { riskExcludes } from '../test-sequencer.mjs';
 
 let root;
 const NO_ENV = {};
@@ -286,6 +287,59 @@ describe('per-file times and the slow list proposal', () => {
     const r = proposeSlowLines({ root, env: { RAVENSEAT_TEST_FILE_TIMES_LOG: path.join(root, 'none.jsonl') } });
     expect(r.text).toBeNull();
     expect(r.lines.join('\n')).toMatch(/no representative run yet/);
+  });
+
+  // SLOW-LIST-FRESH-1: a heavy file made after the list was measured ran in every local suite for nine days, unseen.
+  const slowRepo = (listed) => {
+    fs.mkdirSync(path.join(root, 'scripts'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'tests'), { recursive: true });
+    for (const n of ['listed', 'missed', 'light']) fs.writeFileSync(path.join(root, 'tests', `${n}.test.ts`), '');
+    fs.writeFileSync(path.join(root, 'scripts', 'slow-e2e.json'), listed);
+  };
+  const LISTED = JSON.stringify({ files: [{ file: 'tests/listed.test.ts', medianSec: 90 }] });
+  const TIMES = { 'tests/listed.test.ts': 90, 'tests/missed.test.ts': 130, 'tests/light.test.ts': 2, 'tests/deleted.test.ts': 200 };
+
+  it('a slow list that misses a file measured at or over the threshold gives one warning line naming it, and the row is still written', () => {
+    slowRepo(LISTED);
+    const file = path.join(root, 'times.jsonl');
+    const said = [];
+    // Local runs leave the listed heavy files out (complete: false), but the missed file did run in them.
+    for (let i = 1; i <= 3; i++) {
+      said.length = 0;
+      expect(appendFileTimes(row(`2026-12-1${i}`, TIMES, { complete: false, heavy_left_out: 1 }), { root, env: NO_ENV, file, warn: (l) => said.push(l) })).toBe(true);
+    }
+    expect(said).toHaveLength(1);
+    expect(said[0]).toMatch(/^test-runs: warning: scripts\/slow-e2e\.json misses 1 file\(s\) measured at 45 s or more: tests\/missed\.test\.ts \(130 s\)\. /);
+    expect(said[0]).not.toMatch(/\n|listed\.test|light\.test|deleted\.test/);
+    expect(proposeSlowLines({ root, env: { RAVENSEAT_TEST_FILE_TIMES_LOG: file } }).lines).toContain(said[0]);
+  });
+
+  it('no warning when the list has every slow file, on overloaded or stopped runs, or without a readable list; a failing warn never stops the run', () => {
+    const file = path.join(root, 'times.jsonl');
+    const said = [];
+    const add = (extra = {}, warn = (l) => said.push(l)) => appendFileTimes(row('2026-12-11', TIMES, extra), { root, env: NO_ENV, file, warn });
+    expect(add()).toBe(true); // no list at all
+    slowRepo('{ not json');
+    expect(add()).toBe(true);
+    slowRepo(JSON.stringify({ files: Object.keys(TIMES).map((f) => ({ file: f, medianSec: 60 })) }));
+    expect(add()).toBe(true);
+    fs.rmSync(file);
+    slowRepo(LISTED);
+    expect(add({ overloaded: true })).toBe(true);
+    expect(add({ complete: false })).toBe(true);
+    expect(said).toEqual([]);
+    expect(
+      add({}, () => {
+        throw new Error('closed pipe');
+      }),
+    ).toBe(true);
+  });
+
+  it('mergeOnce, gateEvidenceRunFiles and receiveGateDeferred are left out of a local standard run, and run in CI and with RAVENSEAT_FULL_E2E=1', () => {
+    const files = ['mergeOnce', 'gateEvidenceRunFiles', 'receiveGateDeferred'].map((n) => `tests/orchestrator/__tests__/${n}.test.ts`);
+    expect(riskExcludes({ env: {}, argv: [], files })).toEqual({ files, byTier: { low: 0, flow: 0, heavy: 3 } });
+    expect(riskExcludes({ env: { CI: 'true' }, argv: [], files }).files).toEqual([]);
+    expect(riskExcludes({ env: { RAVENSEAT_FULL_E2E: '1' }, argv: [], files }).files).toEqual([]);
   });
 
   it('the checked-in slow list has the format the proposal writes', () => {
