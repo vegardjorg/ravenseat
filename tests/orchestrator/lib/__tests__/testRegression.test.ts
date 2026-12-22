@@ -66,13 +66,14 @@ describe('pickModified', () => {
 });
 
 describe('commandOf and budgetSecOf', () => {
-  it('tests.runFiles first, then gates.redOnBase, else null; the budget is baseGate.timeoutSec or 900', () => {
+  it('tests.runFiles first, then gates.redOnBase, else null; the budget is 60 s, or a shorter baseGate.timeoutSec', () => {
     expect(TR.commandOf({ tests: { runFiles: 'npx vitest run {files}' }, gates: { redOnBase: 'node --test {files}' } })).toBe('npx vitest run {files}');
     expect(TR.commandOf({ tests: { runFiles: null }, gates: { redOnBase: 'node --test {files}' } })).toBe('node --test {files}');
     expect(TR.commandOf({})).toBeNull();
-    expect(TR.budgetSecOf({ baseGate: { timeoutSec: 120 } })).toBe(120);
-    expect(TR.budgetSecOf({ baseGate: { timeoutSec: 0 } })).toBe(900);
-    expect(TR.budgetSecOf({})).toBe(900);
+    expect(TR.budgetSecOf({ baseGate: { timeoutSec: 3600 } })).toBe(60);
+    expect(TR.budgetSecOf({ baseGate: { timeoutSec: 30 } })).toBe(30);
+    expect(TR.budgetSecOf({ baseGate: { timeoutSec: 0 } })).toBe(60);
+    expect(TR.budgetSecOf({})).toBe(60);
   });
 });
 
@@ -93,7 +94,7 @@ describe('failuresOf and classify', () => {
     const load = TR.classify({ status: 1, output: ' FAIL  tests/sum.test.ts [ tests/sum.test.ts ]\nError: Failed to resolve import "./helper" from "tests/sum.test.ts".' });
     expect(load.result).toBe('not-run');
     expect(load.reason).toMatch(/cannot load: .*Failed to resolve import/);
-    expect(TR.classify({ status: null, timedOut: true, output: '' })).toMatchObject({ result: 'not-run', reason: 'the gate budget ran out' });
+    expect(TR.classify({ status: null, timedOut: true, output: '' })).toMatchObject({ result: 'not-run', reason: "stopped at the regression check's total limit of 60 s" });
     expect(TR.classify({ status: 127, output: 'sh: vitest: command not found' }).result).toBe('not-run');
     expect(TR.classify({ status: null, error: new Error('spawn ENOENT'), output: '' }).result).toBe('not-run');
   });
@@ -384,8 +385,181 @@ describe('check with a fake copy, git and runner', () => {
       now: () => (t += 600),
       run: () => ({ status: 0, output: '' }),
     });
-    expect(r.skipped).toEqual([{ path: 'c.test.ts', reason: 'over the cap of 2 files' }]);
+    expect(r.skipped).toEqual([{ path: 'c.test.ts', reason: 'over the cap of 2 files', explained: false }]);
     expect(r.files[0].result).toBe('green');
-    expect(r.files[1]).toMatchObject({ result: 'not-run', reason: 'the gate budget ran out' });
+    expect(r.files[1]).toMatchObject({ result: 'not-run', reason: "not started: the regression check's total limit of 1 s was used up" });
+  });
+
+  // RECEIVE-REGRESS-FAST-1: receive stood for minutes on the old version of slow test files. A fake clock and runner:
+  // `takes` is how long each file's run would last; the runner stops at the time it is given, as treeRun.js does.
+  const timed = (o: { files: string[]; takes?: Record<string, number>; measured?: Record<string, number>; copySec?: number; budgetSec?: number; maxFiles?: number; report?: string }) => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-rg-'));
+    dirs.push(folder);
+    let ms = 0;
+    let copies = 0;
+    const ran: string[] = [];
+    const r = TR.check({
+      root: '/repo', base: '/copies', mergeBase: 'mb', tip: 't', files: o.files, command: 'x {files}', budgetSec: o.budgetSec, maxFiles: o.maxFiles, report: o.report,
+      measured: o.measured ? new Map(Object.entries(o.measured)) : null,
+      copies: { ...fakeCopies(folder, []), make: () => ((copies += 1), (ms += (o.copySec ?? 0) * 1000), { ok: true, folder, name: 'copy-1' }) },
+      git: () => ({ status: 0, stdout: '' }),
+      now: () => ms,
+      run: (command: string, x: { timeoutMs: number }) => {
+        const p = /"([^"]+)"/.exec(command)![1];
+        ran.push(p);
+        const need = (o.takes?.[p] ?? 1) * 1000;
+        ms += Math.min(need, x.timeoutMs);
+        return need > x.timeoutMs ? { status: null, timedOut: true, output: '' } : { status: 0, output: 'ok' };
+      },
+    });
+    const by = Object.fromEntries(r.files.map((f: { path: string }) => [f.path, f]));
+    return { r, by, ran, copies, sec: ms / 1000 };
+  };
+
+  it('a total limit of 60 s for the copy and every file together: the file it cuts and the ones after are not run, never green', () => {
+    const t = timed({ files: ['a.test.ts', 'slow.test.ts', 'z.test.ts'], takes: { 'slow.test.ts': 500 }, copySec: 10 });
+    expect(t.sec).toBe(60);
+    expect(t.ran).toEqual(['a.test.ts', 'slow.test.ts']);
+    expect(t.by['a.test.ts'].result).toBe('green');
+    expect(t.by['slow.test.ts']).toMatchObject({ result: 'not-run', reason: "stopped at the regression check's total limit of 60 s" });
+    expect(t.by['z.test.ts']).toMatchObject({ result: 'not-run', reason: "not started: the regression check's total limit of 60 s was used up" });
+    const lines = TR.receiveLines('T-1', t.r);
+    expect(lines.find((l: string) => l.includes('passes on the delivered code'))).not.toMatch(/slow\.test\.ts|z\.test\.ts/);
+    expect(lines.find((l: string) => l.includes('not run: slow.test.ts (stopped at'))).toBeTruthy();
+  });
+
+  it('a file measured over the limit is not started and named with its time; alone, no copy is made', () => {
+    const t = timed({ files: ['slow.test.ts', 'quick.test.ts'], measured: { 'slow.test.ts': 155.8, 'quick.test.ts': 2 } });
+    expect(t.ran).toEqual(['quick.test.ts']);
+    expect(t.by['slow.test.ts']).toMatchObject({ result: 'not-run', reason: "not started: measured at 155.8 s, over the regression check's limit of 60 s" });
+    expect(TR.receiveLines('T-1', t.r).join('\n')).toContain('not run: slow.test.ts (not started: measured at 155.8 s');
+    const alone = timed({ files: ['slow.test.ts'], measured: { 'slow.test.ts': 61 } });
+    expect(alone.copies).toBe(0);
+    expect(alone.sec).toBe(0);
+    expect(alone.by['slow.test.ts'].result).toBe('not-run');
+    // Exactly at the limit still runs.
+    expect(timed({ files: ['edge.test.ts'], measured: { 'edge.test.ts': 60 } }).ran).toEqual(['edge.test.ts']);
+  });
+
+  it('the quickest measured files run first, a slow one takes no place under the file cap, and one that no longer fits is not started', () => {
+    const t = timed({
+      files: ['slow.test.ts', 'unknown.test.ts', 'mid.test.ts', 'quick.test.ts'],
+      measured: { 'slow.test.ts': 300, 'mid.test.ts': 50, 'quick.test.ts': 2 },
+      takes: { 'quick.test.ts': 20 },
+      maxFiles: 3,
+    });
+    expect(t.r.skipped).toEqual([]);
+    expect(t.ran).toEqual(['quick.test.ts', 'unknown.test.ts']);
+    expect(t.by['mid.test.ts']).toMatchObject({ result: 'not-run', reason: "not started: measured at 50 s, and 40 s of the regression check's limit of 60 s was left" });
+  });
+
+  it('a check that throws part way names every file left as not run', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-rg-'));
+    dirs.push(folder);
+    const r = TR.check({
+      root: '/repo', base: '/copies', mergeBase: 'mb', tip: 't', files: ['a.test.ts', 'b.test.ts'], command: 'x {files}', copies: fakeCopies(folder, []),
+      git: () => { throw new Error('git is gone'); },
+      run: () => ({ status: 0, output: '' }),
+    });
+    expect(r.files.map((f: { path: string; result: string; reason: string }) => [f.path, f.result, f.reason])).toEqual([
+      ['a.test.ts', 'not-run', 'the check stopped (git is gone)'],
+      ['b.test.ts', 'not-run', 'the check stopped (git is gone)'],
+    ]);
+  });
+
+  it('the review package names each file that was not run, with the reason, and asks for its Test changes line', () => {
+    const t = timed({
+      files: ['slow.test.ts', 'told.test.ts', 'a.test.ts', 'b.test.ts'],
+      measured: { 'slow.test.ts': 155.8, 'told.test.ts': 90, 'a.test.ts': 1 },
+      maxFiles: 1,
+      report: 'Test changes: told.test.ts | the new rule',
+    });
+    const text = TR.packageSection(t.r).join('\n');
+    expect(text).toContain('## Regression');
+    expect(text).not.toContain('fails on the delivered code');
+    expect(text).toContain("- `slow.test.ts`: `not started: measured at 155.8 s, over the regression check's limit of 60 s`. No Test changes line in the report: ask for it (`Test changes: slow.test.ts | <why>`).");
+    expect(text).toContain("- `told.test.ts`: `not started: measured at 90 s, over the regression check's limit of 60 s`. The report has a Test changes line: check it against the diff.");
+    expect(text).toContain('- `b.test.ts`: `over the cap of 1 files`. No Test changes line in the report: ask for it');
+    expect(text).not.toMatch(/tidying.*(?:slow|told|b)\.test\.ts/);
+    // Beside a red file: one heading, both lists.
+    const both = TR.packageSection(rec([RED, { path: 'a.test.ts', result: 'not-run', reason: 'x', failures: [], explained: false }]));
+    expect(both.filter((l: string) => l === '## Regression')).toHaveLength(1);
+    expect(both.join('\n')).toMatch(/`tests\/sum\.test\.ts`[\s\S]*- `a\.test\.ts`: `x`/);
+  });
+});
+
+describe('the warm-up read of a new copy', () => {
+  const withWarm = (o: object) => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-rg-'));
+    dirs.push(folder);
+    const steps: string[] = [];
+    let ms = 0;
+    const r = TR.check({
+      root: '/repo', base: '/copies', mergeBase: 'mb', tip: 't', files: ['a.test.ts'], command: 'x {files}',
+      copies: { make: () => ({ ok: true, folder, name: 'copy-1' }), linkShared: () => ({ ok: true }), removeCopy: () => ({ removed: true }) },
+      git: () => ({ status: 0, stdout: '' }),
+      now: () => ms,
+      warm: (x: { folder: string; timeoutMs: number }) => {
+        steps.push(`warm ${x.folder === folder} ${x.timeoutMs}`);
+        ms += 5000;
+        return { error: null };
+      },
+      run: (_c: string, x: { timeoutMs: number }) => (steps.push(`run ${x.timeoutMs}`), { status: 0, output: '' }),
+      ...o,
+    });
+    return { r, steps };
+  };
+
+  it('runs once in the copy before the first file, inside the total limit and at most 15 s', () => {
+    expect(withWarm({ files: ['a.test.ts', 'b.test.ts'] }).steps).toEqual(['warm true 15000', 'run 55000', 'run 55000']);
+    expect(withWarm({ budgetSec: 8 }).steps).toEqual(['warm true 8000', 'run 3000']);
+    expect(withWarm({ measured: new Map([['a.test.ts', 90]]) }).steps).toEqual([]);
+  });
+
+  it('a failed warm-up is one INFO line and the files still run', () => {
+    const { r, steps } = withWarm({ warm: () => ({ error: 'spawn ETIMEDOUT' }) });
+    expect(steps).toEqual(['run 60000']);
+    expect(r.files[0].result).toBe('green');
+    expect(TR.receiveLines('T-1', r)).toContain('INFO regression T-1: the warm-up read of the copy did not finish (spawn ETIMEDOUT); the first file may start slowly.');
+  });
+
+  it('warmCopy hands the tracked test files to one child, never a symlink or another file', () => {
+    const calls: { input: string; cwd: string; timeout: number }[] = [];
+    const listed = ['100644 aa 0\ttests/a.test.ts', '120000 bb 0\ttests/link.test.ts', '100644 cc 0\tsrc/a.ts', '100644 dd 0\ttests/helper.ts', ''].join('\0');
+    const o = { folder: '/copy', timeoutMs: 900, git: () => ({ status: 0, stdout: listed }) };
+    expect(TR.warmCopy({ ...o, spawn: (_n: string, _a: string[], x: { input: string; cwd: string; timeout: number }) => (calls.push(x), { status: 0 }) })).toEqual({ error: null });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ input: '["tests/a.test.ts"]', cwd: '/copy', timeout: 900 });
+    expect(TR.warmCopy({ ...o, spawn: () => ({ status: null, error: new Error('spawn ETIMEDOUT') }) })).toEqual({ error: 'spawn ETIMEDOUT' });
+    expect(TR.warmCopy({ ...o, spawn: () => ({ status: 1 }) })).toEqual({ error: 'exit 1' });
+    expect(TR.warmCopy({ ...o, git: () => ({ status: 128, stdout: '' }), spawn: () => { throw new Error('not started'); } })).toEqual({ error: 'the test files could not be listed' });
+  });
+});
+
+describe('measuredTimes (the times the E2E-GROWTH line reads)', () => {
+  const read = (o: object) => TR.measuredTimes({ root: '/main', files: ['a.test.ts', 'b.test.ts'], exists: () => true, ...o });
+
+  it('asks the main tree for the files and keeps the ones with a time', () => {
+    const calls: { args: string[]; cwd: string }[] = [];
+    const r = read({
+      spawn: (_node: string, args: string[], o: { cwd: string }) => {
+        calls.push({ args, cwd: o.cwd });
+        return { status: 0, stdout: '[["a.test.ts",155.8],["b.test.ts",null]]\n', stderr: '' };
+      },
+    });
+    expect([...r.times]).toEqual([['a.test.ts', 155.8]]);
+    expect(r.error).toBeNull();
+    expect(calls).toHaveLength(1);
+    expect(calls[0].cwd).toBe('/main');
+    expect(calls[0].args.slice(-2)).toEqual(['a.test.ts', 'b.test.ts']);
+  });
+
+  it('a project without the scripts has no times and starts nothing; a failed read says why, with no times', () => {
+    let started = 0;
+    expect(read({ exists: () => false, spawn: () => ((started += 1), {}) })).toEqual({ times: new Map(), error: null });
+    expect(started).toBe(0);
+    expect(read({ spawn: () => ({ status: 1, stdout: '', stderr: 'node:internal\nSyntaxError: bad\n' }) })).toEqual({ times: new Map(), error: 'SyntaxError: bad' });
+    expect(read({ spawn: () => ({ status: null, stdout: '', stderr: '', error: new Error('spawn ETIMEDOUT') }) })).toEqual({ times: new Map(), error: 'spawn ETIMEDOUT' });
+    expect(read({ spawn: () => ({ status: 0, stdout: 'not json', stderr: '' }) }).error).toBeTruthy();
   });
 });

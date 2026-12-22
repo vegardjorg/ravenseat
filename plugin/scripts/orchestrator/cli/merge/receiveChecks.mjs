@@ -33,7 +33,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 import {
-  a, BASE, CLI, CONFIG, die, edit, FOLDER, git, GIT_ROOT, L, pulseCursor, read, require, TIME_LOG,
+  a, BASE, CLI, CONFIG, die, edit, FOLDER, git, GIT_ROOT, L, MAIN_TREE, pulseCursor, read, require, TIME_LOG,
 } from '../context.mjs';
 import { controlWhere, gitLarge, gitShowAt, logTime, readTimeLog, syncAttempts } from '../tracks.mjs';
 import { catalogRules, stackChoicesNow } from '../catalog.mjs';
@@ -1346,10 +1346,11 @@ export function redOnBaseCheck(o, { branch, pin = null }) {
 /**
  * The regression check (RG-1, lib/testRegression.js): the merge-base version of each existing test file the branch
  * modified runs against the delivered tip, in a temporary copy (never the track's worktree), with the project's test
- * command inside the gate budget. Prints its lines; a red old file writes a finding log row (once per delivery) and, with
- * no "Test changes" line in the report, adds reviewer-tests to `reviewerList` and `reviewers` (the caller's lists, so
- * the package and the prompts get it). Always on, a warning only, never a stop. Returns { record, section } or null
- * when no existing test file was modified; `section` is the "Regression" part of 00-package.md ([] when none went red).
+ * command inside the check's own total limit (60 s); a file measured slower than that is not started. Prints its lines; a
+ * red old file writes a finding log row (once per delivery) and, with no "Test changes" line in the report, adds
+ * reviewer-tests to `reviewerList` and `reviewers` (the caller's lists, so the package and the prompts get it). Always
+ * on, a warning only, never a stop. Returns { record, section } or null when no existing test file was modified;
+ * `section` is the "Regression" part of 00-package.md: the red files and the ones not run ([] when there are neither).
  */
 export function regressionCheck(o, { branch, pin = null, report = null, reviewerList = null, reviewers = null }) {
   const TR = require('./lib/testRegression.js');
@@ -1377,6 +1378,9 @@ export function regressionCheck(o, { branch, pin = null, report = null, reviewer
     if (tamper) console.log(`WARNING: the regression check of ${o.id} changed the git surface: ${tamper}`);
     return { status: r.exit, timedOut: r.timedOut, error: null, output: (r.tail ?? []).join('\n') };
   };
+  // The times come from the main tree, as the E2E-GROWTH line's do: a track cannot mark its own test file as slow.
+  const measured = TR.measuredTimes({ root: MAIN_TREE, files });
+  if (measured.error) console.log(`INFO regression ${o.id}: the measured test file times could not be read (${measured.error}); the total limit alone decides.`);
   const record = TR.check({
     root: GIT_ROOT,
     base: path.join(FOLDER, GC.FOLDER),
@@ -1385,12 +1389,14 @@ export function regressionCheck(o, { branch, pin = null, report = null, reviewer
     files,
     command: TR.commandOf(CONFIG),
     budgetSec: TR.budgetSecOf(CONFIG),
+    measured: measured.times,
+    warm: TR.warmCopy,
     links: require('./lib/orchestratorHelp.js').trackLinks(CONFIG.sharedLinks),
     linkFrom: [GIT_ROOT, CONFIG.root].filter(Boolean),
     report,
     run,
   });
-  record.skipped.push(...unsafe.map((p) => ({ path: p, reason: 'a path the shell could misread' })));
+  record.skipped.push(...unsafe.map((p) => ({ path: p, reason: 'a path the shell could misread', explained: TR.explained(p, report) })));
   for (const l of TR.receiveLines(o.id, record)) console.log(l);
   if (TR.needsReviewer(record) && Array.isArray(reviewerList) && !reviewerList.some((x) => x.type === 'reviewer-tests')) {
     reviewerList.push({ type: 'reviewer-tests', fixed: false, reasons: ['an old test file fails on the new code with no Test changes line (regression check)'] });

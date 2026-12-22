@@ -18,6 +18,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 type Task = Record<string, unknown> & { id: string; status: string };
 type Queue = { tasks: Task[] };
@@ -190,6 +191,42 @@ describe('receive: a delivered branch held by no worktree (FR-29)', () => {
 
 // FIXUSER-5 (FR-114): a quick gate the wide probe defers still runs its register checks (every command but the wide test
 // pick), so a missing register entry is red at receive, not only at merge after the reviewers.
+// RECEIVE-REGRESS-FAST-1: the real measured times reach the regression check. The project's scripts/ re-export the real
+// e2e-growth.mjs and test-runs.mjs, so a change in what they export is caught here too.
+describe('receive: the regression check does not start a test file measured over its limit', () => {
+  it('names the slow file as not run with its time, runs the quick one, and the package asks for the Test changes line', () => {
+    // Red for any file but quick.test.ts: a started slow file would print the WARNING line.
+    const p = project({}, { tests: { runFiles: `node -e "process.exit(process.argv[1].includes('quick')?0:1)" {files}` } });
+    const files = ['tests/slow.test.ts', 'tests/quick.test.ts'];
+    const write = (dir: string, text: string) => {
+      fs.mkdirSync(path.join(dir, 'tests'), { recursive: true });
+      for (const f of files) fs.writeFileSync(path.join(dir, f), text);
+      p.g(['add', ...files], dir);
+      p.g(['commit', '-q', '-m', text.trim()], dir);
+    };
+    write(p.repo, '// base\n');
+    p.g(['merge', '-q', '--no-edit', 'develop'], p.worktree);
+    write(p.worktree, '// changed\n');
+    const scripts = path.join(p.folder, 'scripts');
+    fs.mkdirSync(path.join(scripts, '.queue'), { recursive: true });
+    for (const f of ['e2e-growth.mjs', 'test-runs.mjs'])
+      fs.writeFileSync(path.join(scripts, f), `export * from ${JSON.stringify(pathToFileURL(path.resolve(ROOT, '..', 'scripts', f)).href)};\n`);
+    fs.writeFileSync(
+      path.join(scripts, '.queue', 'test-file-times.jsonl'),
+      `${JSON.stringify({ time: '2026-12-16T00:00:00.000Z', files: { 'tests/slow.test.ts': 155.8, 'tests/quick.test.ts': 1 } })}\n`,
+    );
+    delete p.env.RAVENSEAT_TEST_FILE_TIMES_LOG;
+    p.report(`${RES}\n\n# Report A\n`);
+    const r = p.run('receive', 'A');
+    expect(r.code, r.error + r.out).toBe(0);
+    expect(r.out).toContain("INFO regression A: not run: tests/slow.test.ts (not started: measured at 155.8 s, over the regression check's limit of 60 s).");
+    expect(r.out).toContain('INFO regression A: the base version of tests/quick.test.ts passes on the delivered code');
+    expect(r.out).not.toContain('WARNING regression A');
+    const pkg = fs.readFileSync(path.join(/Package: (.+?) \(00-package\.md/.exec(r.out)![1], '00-package.md'), 'utf8');
+    expect(pkg).toContain("- `tests/slow.test.ts`: `not started: measured at 155.8 s, over the regression check's limit of 60 s`. No Test changes line in the report: ask for it (`Test changes: tests/slow.test.ts | <why>`).");
+  });
+});
+
 describe('receive: a deferred wide gate still runs the register checks (FR-114)', () => {
   const deferred = (registerOk: boolean) => {
     const p = project({}, { gates: { quick: ['node t.cjs', 'node reg.cjs'] }, receiveChecks: { wideProbe: 'node t.cjs --list' } });

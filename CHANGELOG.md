@@ -34,6 +34,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `fill` no longer starts a task that changes a file together with a task that reads it, whichever of the two is picked first.
 - A partial merge makes a rest task with only the open points of the newest report and the owner's answers given after it, and none when nothing is open.
 - With RAVENSEAT_HOST set to another client, Claude agents keep their track and cost in the time log, and Claude tracks keep the Claude instructions.
+- Receive no longer waits minutes for the old version of a slow test file: the regression check has 60 s in all, and the review package names each changed test file it did not run
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.
