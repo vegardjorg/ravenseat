@@ -1,1 +1,1 @@
-Added: board.key setting: the board keeps its key across restarts by default, so open tabs keep working; session gives a new key on every start, off turns the key off (doctor warns).
+Added: board.key setting: the board keeps its key across restarts by default, so open tabs keep working; agents can neither read nor write the stored key; session gives a new key on every start, off turns the key off (doctor warns).

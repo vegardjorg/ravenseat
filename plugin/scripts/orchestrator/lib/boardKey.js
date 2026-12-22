@@ -5,8 +5,9 @@
 // guards against local processes, in practice an agent acting as the owner on the board. A new key on every start
 // broke every open tab after a restart. board.key picks:
 //   persistent (default)  the key is kept in <dataFolder>/board.key (store family 'board-key', track-denied: the write
-//                         guard refuses an agent's write, and the read guards treat *.key as a key file) and reused on
-//                         the next start, so open tabs keep working
+//                         guard refuses an agent's write; the read guard and the push guard refuse an agent's Read,
+//                         Grep and shell read of this one file in every guards.secretReads mode, lib/secretReads.js)
+//                         and reused on the next start, so open tabs keep working
 //   session               a new key on every start, as before
 //   off                   no key: any local process can act as the owner on the board (doctor WARN). Host and Origin
 //                         checks stay on in every mode

@@ -218,7 +218,7 @@
           "type": "boolean"
         },
         "key": {
-          "description": "Board key. persistent: the board keeps its key in the data folder (agents cannot write it, and *.key reads are flagged), so open tabs keep working after a restart. session: a new key on every start. off: no key; Host and Origin checks stay on. Restart the board after a change.",
+          "description": "Board key. persistent: the board keeps its key in the data folder (the guards stop agents from reading or writing it), so open tabs keep working after a restart. session: a new key on every start. off: no key; Host and Origin checks stay on. Restart the board after a change.",
           "default": "persistent",
           "enum": [
             "persistent",

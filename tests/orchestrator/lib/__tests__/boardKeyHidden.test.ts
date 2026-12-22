@@ -378,6 +378,57 @@ describe('board.key', () => {
   }, 90_000);
 });
 
+// Review reviewer-tests#4 M1: keyLink and writeKeyFile leave the key part out when there is no key.
+describe('board.key off: board open --task', () => {
+  it('doctor gives one WARN for it, and none with the default (the check entry in cli/doctor.mjs)', async () => {
+    const rows = async (config: object) => {
+      fs.writeFileSync(configFile(), JSON.stringify(config));
+      const r = await run(env, root, 'queue.mjs', 'doctor', '--json', '--all');
+      const { checks } = JSON.parse(r.out.slice(r.out.indexOf('{'))) as { checks: { name: string; status: string; message: string }[] };
+      return checks.filter((c) => c.name === 'board key' && c.status === 'WARN'); // the weakened guards row is another one
+    };
+    try {
+      const off = await rows({ board: { key: 'off' } });
+      expect(off).toHaveLength(1);
+      expect(off[0].message).toContain('act as the owner');
+      expect(await rows({})).toEqual([]);
+    } finally {
+      fs.writeFileSync(configFile(), '{}\n');
+    }
+  }, 120_000);
+
+  it('the link in the key file is the deep link alone, with no key part', async () => {
+    const file = path.join(root, 'q', 'queue.json');
+    const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+    q.tasks = [{ id: 'EX-1', title: 'A task', class: 'K', value: 5, content_min: 60, status: 'waiting', depends_on: [], waiting_on: [], owned_files: [] }];
+    fs.writeFileSync(file, JSON.stringify(q, null, 2));
+    fs.writeFileSync(configFile(), JSON.stringify({ board: { key: 'off' } }));
+    const kf = keyFileArgs();
+    const port = await freePort();
+    const proc = spawn(process.execPath, [path.join(SCRIPTS, 'queue-board.mjs'), '--port', String(port), ...kf.args], { cwd: root, env });
+    try {
+      await new Promise<void>((done, fail) => {
+        const t = setTimeout(() => fail(new Error('the board wrote no key file')), 60_000);
+        const check = () => (fs.existsSync(kf.file) && fs.readFileSync(kf.file, 'utf8').trim() ? (clearTimeout(t), done()) : setTimeout(check, 50));
+        check();
+      });
+      expect(fs.readFileSync(kf.file, 'utf8').trim()).toBe(`http://127.0.0.1:${port}/`);
+      const r = await run(env, root, 'ravenseat.mjs', 'board', 'open', '--task', 'EX-1', '--port', String(port));
+      expect(r.code, r.out).toBe(0);
+      const link = fs.readFileSync(kf.file, 'utf8');
+      expect(link).toContain('#view=flat&task=EX-1');
+      expect(link).not.toContain('key=');
+    } finally {
+      if (proc.exitCode == null) {
+        const gone = new Promise((done) => proc.once('exit', done));
+        proc.kill();
+        await gone;
+      }
+      fs.writeFileSync(configFile(), '{}\n');
+    }
+  }, 90_000);
+});
+
 describe('board.hideKey false (a weakened guard): the old start line', () => {
   it('prints the link with the key, so this test would see a printed key', async () => {
     fs.writeFileSync(configFile(), JSON.stringify({ board: { hideKey: false } }));

@@ -111,7 +111,7 @@ const ROWS = Object.freeze([
   // (paste the link again); persistent keeps them working. The board checks Host and Origin in every mode, so the key
   // only guards against local processes (agents) acting as the owner: off weakens that, the other two do not.
   row('board.key', 'board', 'choice', 'Board key',
-    'persistent: the board keeps its key in the data folder (agents cannot write it, and *.key reads are flagged), so ' +
+    'persistent: the board keeps its key in the data folder (the guards stop agents from reading or writing it), so ' +
     'open tabs keep working after a restart. session: a new key on every start. off: no key; Host and Origin checks ' +
     'stay on. Restart the board after a change.', {
       choices: ['persistent', 'session', 'off'],
