@@ -96,6 +96,7 @@ describe('the cap: 3 blocks and 600 tokens, the heading names the cut', () => {
   it('counts a token as the catalog excerpt does (CHARS_PER_TOKEN)', () => {
     const { CHARS_PER_TOKEN } = require(path.join(LIB, 'catalogExcerpt.js'));
     const s = B.forTask(task(), { root: tree({ 'A-one.md': brief('always: true', `- ${'x'.repeat(400)}`) }) });
+    expect(CHARS_PER_TOKEN).toBe(4); // the number itself: the caps (600 and 1500 tokens) are measured with it
     const block = s.lines.slice(s.lines.findIndex((l: string) => l.startsWith('Brief A')));
     expect(Math.abs(s.tokens - block.join('\n').length / CHARS_PER_TOKEN)).toBeLessThanOrEqual(1);
   });
