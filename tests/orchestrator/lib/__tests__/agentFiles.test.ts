@@ -57,6 +57,33 @@ describe('the agent files', () => {
     expect(read(f).replace(/\r?\n\s*/g, ' ')).toContain('Independent calls go in the same turn.');
   });
 
+  // QUIET-TOOLS-1 (owner 22.12): nobody reads the text between tool calls, and every later turn pays for it again. The
+  // list comes from the folder, so a new reviewer or track file without the line fails here.
+  const QUIET =
+    '- **Quiet between tool calls:** do not narrate between tool calls; write prose only in the final report. A message a rule asks for (SendMessage, a question to the orchestrator) is not narration.';
+  it.each(files.filter((f) => /^(track|reviewer)/.test(f)))('%s has the shared no-narration line once', (f) => {
+    expect(read(f).split(/\r?\n/).filter((l) => l === QUIET)).toHaveLength(1);
+  });
+
+  // QUIET-TOOLS-1: the owner chose to keep the model and effort levels; changing one is an owner decision.
+  it.each([
+    ['track.md', 'opus', 'medium'],
+    ['track-d.md', 'opus', 'high'],
+    ['reviewer.md', 'opus', 'high'],
+    ['reviewer-area.md', 'opus', 'high'],
+    ['reviewer-challenger.md', 'opus', 'high'],
+    ['reviewer-design.md', 'opus', 'high'],
+    ['reviewer-docs.md', 'sonnet', 'high'],
+    ['reviewer-gap.md', 'sonnet', 'high'],
+    ['reviewer-light.md', 'sonnet', 'medium'],
+    ['reviewer-security.md', 'opus', 'high'],
+    ['reviewer-tests.md', 'opus', 'high'],
+  ])('%s keeps model %s and effort %s', (f, model, effort) => {
+    const front = read(f).split(/^---\s*$/m)[1];
+    expect(front.match(/^model: (.*?)\s*$/m)?.[1]).toBe(model);
+    expect(front.match(/^effort: (.*?)\s*$/m)?.[1]).toBe(effort);
+  });
+
   // GitHub #7: with Code Mode on a session gets REPL and Poll. The tracks list them, so a track can use Code Mode
   // (every call inside the code still passes the guards under its own name); the reviewers stay pinned read-only.
   // CTX-SLIM-3: every listed tool's schema loads into every track turn, so the list holds what the protocol needs:
