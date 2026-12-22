@@ -318,7 +318,7 @@ describe('acceptance 2: a soft denial in the output gives a denial line and a PA
 
     it('with no commits: the attempt is closed as partial with its token use, so a new round can be reserved', () => {
       const attempts = launchedTask('antigravity', null).attempts;
-      const next = AT.endLaunchedPartial(attempts, { attemptId: 'a1', result: denied(), now: OLD, report: '/r.md' });
+      const next = AT.endLaunchedPartial(attempts, { attemptId: 'a1', result: denied(), now: OLD, report: '/r.md', reportMs: NOW });
       expect(next[0]).toMatchObject({ state: 'ended', outcome: 'partial', ended: OLD, artifacts: { report: '/r.md' }, usage: { input: 90, output: 10, cached: 30, source: 'client-events' } });
       expect(AT.startBlock(attempts)).not.toBeNull();
       expect(AT.startBlock(next)).toBeNull();
@@ -328,7 +328,7 @@ describe('acceptance 2: a soft denial in the output gives a denial line and a PA
 
     it('no close: a run that was not launched, another attempt, an ended one, or no RESULT read', () => {
       const attempts = launchedTask('codex', null).attempts;
-      const o = { attemptId: 'a1', result: DONE, now: OLD };
+      const o = { attemptId: 'a1', result: DONE, now: OLD, reportMs: NOW };
       const plain = [{ id: 'a1', client: 'claude', state: 'running' }];
       const over = [{ ...attempts[0], state: 'ended', outcome: 'interrupted' }];
       expect(AT.endLaunchedPartial(plain, o)).toBe(plain);
@@ -336,6 +336,27 @@ describe('acceptance 2: a soft denial in the output gives a denial line and a PA
       expect(AT.endLaunchedPartial(attempts, { ...o, attemptId: 'a2' })).toBe(attempts);
       expect(AT.endLaunchedPartial(attempts, { ...o, result: null })).toBe(attempts);
       expect(AT.endLaunchedPartial(undefined, o)).toBeUndefined();
+    });
+
+    // Review round 1, M1: a1 asked the owner and ended, fill launched a2, and receive runs before a2 has reported.
+    it('an early receive does not close a2 on the report a1 left; a report from a2\'s launch on does', () => {
+      const at = Date.parse(OLD);
+      const a1 = { id: 'a1', client: 'codex', state: 'ended', outcome: 'partial' };
+      const attempts = [a1, { ...launchedTask('codex', null).attempts[0], id: 'a2' }];
+      const o = { attemptId: 'a2', result: { ...DONE, status: 'PARTIAL' }, now: OLD, report: '/s/T/track-result.md' };
+      expect(AT.endLaunchedPartial(attempts, { ...o, reportMs: at - 1 })).toBe(attempts);
+      expect(AT.endLaunchedPartial(attempts, { ...o, reportMs: null })).toBe(attempts);
+      expect(AT.endLaunchedPartial(attempts, { ...o, reportMs: at })[1]).toMatchObject({ id: 'a2', state: 'ended', outcome: 'partial' });
+    });
+
+    // Review round 1, L1: such a report keeps goneAgent quiet, so receive has to name the way out.
+    it('a launched run\'s own report without a RESULT line: receive names the attempt close command', () => {
+      const attempts = launchedTask('codex', null).attempts;
+      const o = { attemptId: 'a1', result: null, reportMs: NOW, ravenseat: 'rs' };
+      expect(AT.launchedNoResultLine('T', attempts, o)).toContain('rs attempt close T --outcome interrupted');
+      expect(AT.launchedNoResultLine('T', attempts, { ...o, result: DONE })).toBeNull();
+      expect(AT.launchedNoResultLine('T', attempts, { ...o, reportMs: Date.parse(OLD) - 1 })).toBeNull();
+      expect(AT.launchedNoResultLine('T', [{ id: 'a1', client: 'claude', state: 'running' }], o)).toBeNull();
     });
 
     it('with green gates: a soft-denied or failed PARTIAL stays PARTIAL; one with a clean stream is still upgraded', () => {

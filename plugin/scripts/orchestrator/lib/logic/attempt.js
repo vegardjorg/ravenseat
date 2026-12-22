@@ -516,14 +516,39 @@ function recordReceive(attempts, { sha = null, outcome, evidenceId = null, now, 
  * CLIENT-AUDIT-FIX-1: a launched run that reported but delivered nothing receive takes (no commits, or an unfinished
  * report). It writes no stop row and its report keeps goneAgent quiet (launchedLife delivered), so its attempt would stay
  * running and refuse every later round. The attempt is closed as `partial` with its token use. The same list when there
- * is nothing to close: no RESULT read, another attempt, one that has ended, or one tracks.launch did not start.
+ * is nothing to close: no RESULT read, or no report of this launch (launchReported).
  * @param {object[]|undefined} attempts
- * @param {{ attemptId: string|null, result: object|null, now: string, report?: string|null, handover?: string|null }} o
+ * @param {{ attemptId: string|null, result: object|null, now: string, report?: string|null, reportMs?: number|null,
+ *   handover?: string|null }} o reportMs: the mtime of the report the result was read from
  */
-function endLaunchedPartial(attempts, { attemptId, result, now, report = null, handover = null }) {
-  const last = attempts?.at(-1);
-  if (!result?.status || !last?.launched || last.state !== 'running' || last.id !== attemptId) return attempts;
+function endLaunchedPartial(attempts, { attemptId, result, now, report = null, reportMs = null, handover = null }) {
+  if (!result?.status || !launchReported(attempts, { attemptId, reportMs })) return attempts;
   return recordReceive(attempts, { outcome: 'partial', now, report, handover, usage: result.client_usage ?? null });
+}
+
+/**
+ * Is `attemptId` the current attempt, running, started by tracks.launch, and the report written since that launch? The
+ * time rule is launchedLife's `delivered` (lib/trackActivity.js): an older report is an earlier attempt's, so it says
+ * nothing about this run, which may still be working.
+ */
+function launchReported(attempts, { attemptId, reportMs }) {
+  const last = attempts?.at(-1);
+  if (!last?.launched || last.state !== 'running' || last.id !== attemptId || !Number.isFinite(reportMs)) return false;
+  const at = Date.parse(String(last.launched.at ?? ''));
+  return !Number.isFinite(at) || reportMs >= at;
+}
+
+/**
+ * The line receive prints when a launched run's own report has no RESULT line and its output shows nothing wrong: the
+ * attempt is left running (the run may still be writing), but goneAgent stays quiet on it, so a new round needs this
+ * close first. Null when there is nothing to say.
+ */
+function launchedNoResultLine(taskId, attempts, { attemptId, result, reportMs, ravenseat }) {
+  if (result?.status || !launchReported(attempts, { attemptId, reportMs })) return null;
+  return (
+    `NOTE ${taskId}: the launched run's report has no RESULT line, so attempt ${attemptId} is left running. If the run is over, ` +
+    `close it before a new round: ${ravenseat} attempt close ${taskId} --outcome interrupted`
+  );
 }
 
 /**
@@ -696,6 +721,7 @@ module.exports = {
   foreignReportMessage,
   recordReceive,
   endLaunchedPartial,
+  launchedNoResultLine,
   markLaunched,
   markLaunchFailed,
   usageOf,
