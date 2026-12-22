@@ -1722,6 +1722,31 @@ describe('TEST-PICKER-SPEED-1: a reader whose folder or load can be told is pick
     expect(testListings('const where = () => os.tmpdir();\nexport function f(where) { return fs.readdirSync(where()); }').unknown).toHaveLength(1);
   });
 
+  // REVIEW-SMALL-PACK-1 (H12)
+  it('a comment defines nothing: a const that is commented out does not hide the real one', () => {
+    const at = (comment) => testListings(`const lib = path.join(ROOT, 'lib');\nit('b', () => {\n  ${comment}\n  expect(fs.readdirSync(lib)).toEqual([]);\n});`);
+    for (const c of ['// const lib = fs.mkdtempSync(os.tmpdir());', '/* const lib = fs.mkdtempSync(os.tmpdir()); */', 'use(1); // const lib = os.tmpdir()'])
+      expect(at(c), c).toMatchObject({ repo: ['lib'], temp: 0 });
+    // the marks in a string, a template or a regular expression start no comment
+    for (const v of ["'http://x'", '`http://x`', '/[/*]/.test(s)',"s.replace(/\\/\\/|[/*]/g, '')"]) {
+      const l = testListings(`const u = ${v}; const dir = path.join(ROOT, 'lib'); /* x */ fs.readdirSync(dir);`);
+      expect(l, v).toMatchObject({ repo: ['dir'], temp: 0 });
+    }
+  });
+
+  it('a returned value that goes on in the next line cannot be told; one that ends there can', () => {
+    const kind = (body) => testListings(`${body}\nconst d = where();\nfs.readdirSync(d);`);
+    for (const body of [
+      'function where(opts) {\n  return opts.dir\n    ? ROOT\n    : os.tmpdir();\n}',
+      'function where() {\n  return x ? os.tmpdir()\n    : ROOT;\n}',
+      'function where() {\n  return opts.dir ||\n    ROOT;\n}',
+      'const where = () => opts.dir\n  ?? ROOT;',
+    ])
+      expect(kind(body), body).toMatchObject({ temp: 0, unknown: ['d'] });
+    for (const body of ['function where() {\n  return os.tmpdir()\n}', 'function where() { return os.tmpdir() }', 'function where() {\n  return os.tmpdir() // a ? b\n}'])
+      expect(kind(body), body).toMatchObject({ temp: 1, unknown: [], repo: [] });
+  });
+
   it('a const in the same block as its use is that value, whatever the name is elsewhere in the file', () => {
     const elsewhere = "it('a', () => {\n  const d = path.join(ROOT, 'lib');\n  const e = pickOne();\n  use(d, e);\n});\n";
     const temp = 'const temp = () => {\n  const d = fs.mkdtempSync(os.tmpdir());\n  return d;\n};\n';

@@ -1202,10 +1202,50 @@ function paramKind(name, fn, scope, defs, seen) {
   return kinds.includes('repo') ? 'repo' : kinds.includes('unknown') ? 'unknown' : 'temp';
 }
 
+/** The text with every comment blanked (same length, newlines kept). A comment stands only between two tokens of lex. */
+function withoutComments(text) {
+  let out = '';
+  let i = 0;
+  const skip = () => {
+    for (;;) {
+      const line = text.startsWith('//', i);
+      if (!line && !text.startsWith('/*', i)) {
+        if (i >= text.length || !/\s/.test(text[i])) return;
+        out += text[i++];
+        continue;
+      }
+      const e = text.indexOf(line ? '\n' : '*/', line ? i : i + 2);
+      const end = e < 0 ? text.length : line ? e : e + 2;
+      out += text.slice(i, end).replace(/[^\n]/g, ' ');
+      i = end;
+    }
+  };
+  for (const t of lex(text)) {
+    skip();
+    const end = t.end ?? i + (t.raw ?? t.v).length;
+    out += text.slice(i, end);
+    i = end;
+  }
+  skip();
+  return out;
+}
+
+/** Does the expression `code.slice(from, end)`, cut at the end of its line, go on in the next line? */
+function goesOn(code, from, end) {
+  const e = code.slice(from, end);
+  if (code[end] !== '\n' || !e.trim()) return false;
+  let depth = 0;
+  for (const ch of e) {
+    if (/[([{]/.test(ch)) depth++;
+    else if (/[)\]}]/.test(ch) && --depth < 0) return false; // the function's own end
+  }
+  return depth > 0 || /[?:.,+\-*/%&|^=<>]\s*$/.test(e) || /^\s*(?:[?:.,+\-*/%&|^=<>([`]|(?:in|instanceof)\b)/.test(code.slice(end, end + 400));
+}
+
 /**
  * TEST-PICKER-SPEED-1: the kind of a call of a function this file defines (`const d = temp()`), from every value the
  * function returns; null when the expression is no such call. Cannot tell ('unknown'): no return, a returned object, a
- * return value that cannot be told, or a parameter with the function's name.
+ * return value that cannot be told or that goes on in the next line, or a parameter with the function's name.
  */
 function localCallKind(e, defs, seen, scope) {
   const name = /^([A-Za-z_$][\w$]*)\s*\(/.exec(e)?.[1];
@@ -1220,7 +1260,7 @@ function localCallKind(e, defs, seen, scope) {
   const returned = (defs.get(name) ?? []).filter((d) => !/^(?:async\b\s*)?(?:\(|function\b)/.test(d.trim())).map((d) => ({ e: d, at: scope.at }));
   for (const f of own) {
     if (code[f.start] !== '{') {
-      returned.push({ e: text.slice(f.start, f.end), at: f.start });
+      returned.push({ e: text.slice(f.start, f.end), at: f.start, cut: goesOn(code, f.start, f.end) });
       continue;
     }
     const inner = fns.filter((g) => g !== f && g.start > f.start && g.end < f.end);
@@ -1229,12 +1269,12 @@ function localCallKind(e, defs, seen, scope) {
       const at = f.start + m.index;
       if (inner.some((g) => at > g.start && at < g.end)) continue;
       const from = at + m[0].length - m[1].length;
-      returned.push({ e: text.slice(from, from + m[1].length), at });
+      returned.push({ e: text.slice(from, from + m[1].length), at, cut: goesOn(code, from, from + m[1].length) });
     }
     if (returned.length === before) return 'unknown';
   }
   const kinds = returned
-    .map((r) => (/^\s*[{[(]/.test(r.e) ? 'unknown' : baseKind(r.e, defs, new Set(seen), { ...scope, at: r.at })))
+    .map((r) => (r.cut || /^\s*[{[(]/.test(r.e) ? 'unknown' : baseKind(r.e, defs, new Set(seen), { ...scope, at: r.at })))
     .filter((k) => k !== 'cycle');
   return kinds.includes('repo') ? 'repo' : kinds.includes('unknown') || !kinds.length ? 'unknown' : 'temp';
 }
@@ -1363,13 +1403,15 @@ export function testListings(text) {
   // PICK-TRIM-1: declarations and listing calls are read from the code only (codeOnly): a script the test writes into a
   // string (node -e "...readdirSync(d)...", `const require = createRequire(import.meta.url)`) runs in another process,
   // in a folder the test sets up. Each value is then read from the text itself (a literal path stays a repo path).
-  const code = codeOnly(text);
-  const own = (m, g) => text.slice(m.index + m[0].length - m[g].length, m.index + m[0].length);
+  // A comment is no code either: a const that is commented out defines nothing.
+  const src = withoutComments(text);
+  const code = codeOnly(src);
+  const own = (m, g) => src.slice(m.index + m[0].length - m[g].length, m.index + m[0].length);
   const defs = new Map();
   const def = (name, value) => (defs.get(name) ?? defs.set(name, []).get(name)).push(value);
   for (const m of code.matchAll(/(?:\b(?:const|let|var)\s+|(?:^|[;{}\s])(?=[A-Za-z_$][\w$]*\s*=[^=>]))([A-Za-z_$][\w$]*)\s*=\s*([^;\n]+)/gm)) def(m[1], own(m, 2));
-  for (const name of fixtureNames(code, text)) def(name, FIXTURE);
-  const scope = { code, text, fns: functionsOf(code) };
+  for (const name of fixtureNames(code, src)) def(name, FIXTURE);
+  const scope = { code, text: src, fns: functionsOf(code) };
   // TEST-PICKER-SPEED-1: "found through git ls-files" in a test's title runs nothing
   const untitled = text.replace(/(?<![\w.$])((?:it|test|describe)\(\s*)(['"`])(?:\\.|(?!\2)[^\\\n])*\2/g, '$1$2$2');
   const out = { repo: [], unknown: [], temp: 0, lsFiles: /\bls-files\b/.test(listingText(untitled)), marked: TEMP_ONLY_MARKER.test(text) };
