@@ -34,9 +34,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { fileURLToPath, pathToFileURL } = require('node:url');
-const { createPolicy, shellDirs } = require('./policy.js');
+const { createPolicy, shellDirs, localPath } = require('./policy.js');
 const { ALLOWED_ROLES } = require('./hooks.js');
-const { WRITE_TOOLS } = require('./toolPaths.js');
+const { WRITE_TOOLS, targets } = require('./toolPaths.js');
 const PR = require('../../projectRoot.js');
 const PK = require('../../pathKey.js');
 const SR = require('../../secretReads.js');
@@ -67,20 +67,31 @@ function textsIn(value) {
 }
 
 /**
- * A text as the paths it can name: itself, and for a file: URL the path in it, as written and decoded, with and without
- * a query. Null for a file: URL that cannot be decoded: what it names is not known.
+ * The path in a file: URL, whatever its slashes: with a drive that path, else as a relative path (`file://data/x`, where
+ * the host is a folder) and as an absolute one, last.
+ */
+function pathsIn(url) {
+  const rest = url.slice('file:'.length).replace(/\\/g, '/').replace(/^\/\/(?:localhost|\.)(?=\/|$)/i, '');
+  const bare = rest.replace(/^\/+/, '');
+  return /^[a-z][:|]/i.test(bare) ? [`${bare[0]}:${bare.slice(2)}`] : [bare, rest.replace(/^\/+/, '/')];
+}
+
+/**
+ * A text as the paths it can name: itself, and for a file: URL the paths in it, as written and decoded, with and without
+ * a query, the best reading last. The URL is read as a URL parser does: control characters before it, and tabs and line
+ * breaks in it, do not count. Null for a file: URL that cannot be decoded: what it names is not known.
  */
 function pathForms(text) {
-  if (!/^\s*file:/i.test(text)) return [text];
-  const pathIn = (url) => url.replace(/^\s*file:(?:\/\/(?:localhost(?=\/))?(?:\/(?=[a-z]:))?)?/i, '');
-  const forms = [text, pathIn(text)];
+  const url = text.replace(/[\t\r\n]/g, '').replace(/^[\p{Cc}\s]+/u, '');
+  if (!/^file:/i.test(url)) return [text];
+  const forms = [text, ...pathsIn(url)];
   try {
-    forms.push(pathIn(decodeURIComponent(text)), pathIn(decodeURIComponent(text.replace(/[?#].*$/s, ''))));
+    forms.push(...pathsIn(decodeURIComponent(url)), ...pathsIn(decodeURIComponent(url.replace(/[?#].*$/s, ''))));
   } catch {
     return null;
   }
   try {
-    forms.push(fileURLToPath(text));
+    forms.push(fileURLToPath(url));
   } catch {
     // error-ignored: no URL of a local file; the forms above are still tried
   }
@@ -106,6 +117,16 @@ function loadGuards() {
   return guardsLoading;
 }
 
+/**
+ * A file's text when it names the conversation, else ''. Every tool call asks this of the whole time log and of the runs'
+ * output streams, inside the time budget, so the bytes are searched first and only a file with the id is decoded and
+ * parsed. An id that JSON may write in another way is never searched for: the text is given.
+ */
+function textNaming(file, id) {
+  const bytes = fs.readFileSync(file);
+  return /^[\w.:-]+$/.test(id) && !bytes.includes(id) ? '' : bytes.toString('utf8');
+}
+
 /** What the host reads from the project (the tests pass their own). A file that is there but unreadable throws. */
 const projectReads = {
   config: () => require('../../queueConfig.js').config(),
@@ -121,11 +142,11 @@ const projectReads = {
     return queue;
   },
   // Not timeLogArchive.js readText: that one skips a current file it cannot read once an archive exists. The current file
-  // first, so a rotation in between shows its rows twice, never not at all.
-  logText: () => {
+  // first, so a rotation in between shows its rows twice, never not at all. Only the files that name the conversation.
+  logText: (id) => {
     const textOf = (file) => {
       try {
-        return fs.readFileSync(file, 'utf8');
+        return textNaming(file, id);
       } catch (e) {
         if (e?.code === 'ENOENT') return ''; // no row was ever written, or it was rotated just now
         throw e;
@@ -150,7 +171,15 @@ function worktreesAt(dir) {
   return tree && tree.top !== tree.main ? [{ top: PK.abs(tree.top), above: null }] : [];
 }
 
-const formsOf = (dir) => [PK.abs(dir), PK.key(dir)];
+/**
+ * The folder as written and with links resolved. A drive root as itself: lib/pathKey.js reads `C:/` as `C:`, which is
+ * the process's own folder.
+ */
+function formsOf(dir) {
+  const { root } = path.parse(dir);
+  if (root === dir) return [PK.folds() ? root.replace(/\\/g, '/').toLowerCase() : root];
+  return [PK.abs(dir), PK.key(dir)];
+}
 const worktreesIn = (form) =>
   [...form.matchAll(/\/\.claude\/worktrees\/[^/]+/gi)].map((m) => ({
     top: form.slice(0, m.index + m[0].length),
@@ -158,30 +187,32 @@ const worktreesIn = (form) =>
   }));
 
 /**
- * The queue projects (lib/projectRoot.js queueActive) the call's folders name, each once, as { dir, main }: dir is the
- * folder it was found from. A folder under a `.claude/worktrees` names the outermost project above it, as written and
- * with links resolved, and never a repository of its own there; any other folder names the project it lies in. More than
- * one means that a run may have made one of them, and nothing here can tell which, so the call is denied (lookupRun).
+ * The queue projects (lib/projectRoot.js queueActive) the call's folders name, each once, as its main folder. A
+ * folder under a `.claude/worktrees` names the outermost project above it, as written and with links resolved, and never
+ * a repository of its own there; any other folder names the project it lies in. More than one means that a run may have made one of them, and nothing here can tell which, so the call is denied (lookupRun).
  * Two exceptions. A QUEUE_* variable makes every repository active: then only one with a queue config of its own counts
- * beside another, or one above a `.claude/worktrees` of the call. And the user's own session with two projects open (owner decision 22.12) has the project of its cwd:
- * no folder lies in a worktree or leads into another project, and the workspace names that project too.
+ * beside another, or one a worktree of the call belongs to. And the user's own session with two projects open (owner
+ * decision 22.12) has the project of its cwd: no folder lies in a worktree or leads into another project, and
+ * the workspace names that project too.
  */
 function projectsOf({ cwd, workspacePaths }, env) {
   const mainOf = (dir) => {
     const tree = PR.gitTree(dir);
     return tree !== null && PR.queueActive({ env, main: tree.main }) ? tree.main : null;
   };
-  const keyOf = (main) => PK.key(env.QUEUE_ROOT || main); // QUEUE_ROOT is the project wherever a call runs
+  const keyOf = (main) => formsOf(path.resolve(env.QUEUE_ROOT || main)).at(-1); // QUEUE_ROOT is the project wherever a call runs
   const aboveOf = (dir) => formsOf(dir).flatMap((form) => worktreesIn(form).find((t) => mainOf(t.above))?.above ?? []);
   const dirs = foldersOf({ cwd, workspacePaths });
   const above = dirs.map(aboveOf);
   const active = new Map();
   for (const dir of [...above.flat(), ...dirs.filter((_, i) => !above[i].length)]) {
     const main = mainOf(dir);
-    if (main && !active.has(keyOf(main))) active.set(keyOf(main), { dir, main });
+    if (main && !active.has(keyOf(main))) active.set(keyOf(main), main);
   }
-  const kept = new Set(above.flat().map(mainOf).map(keyOf)); // the project of a worktree counts without a config too
-  const own = [...active].filter(([key, { main }]) => kept.has(key) || PR.configHome(main).exists);
+  // The project of a worktree counts without a config too, wherever the worktree is.
+  const linked = dirs.flatMap(worktreesAt).filter((t) => t.above === null).map((t) => t.top);
+  const kept = new Set([...above.flat(), ...linked].map(mainOf).filter(Boolean).map(keyOf));
+  const own = [...active].filter(([key, main]) => kept.has(key) || PR.configHome(main).exists);
   if (own.length < 2) return [own[0]?.[1] ?? [...active.values()][0]].filter(Boolean);
 
   const keysOf = (dir) => new Set(formsOf(dir).map(mainOf).filter(Boolean).map(keyOf));
@@ -189,17 +220,42 @@ function projectsOf({ cwd, workspacePaths }, env) {
   const [here] = foldersOf({ cwd }).flatMap((dir) => [...keysOf(dir)]);
   const opened = foldersOf({ workspacePaths }).some((dir) => keysOf(dir).has(here));
   if (opened && dirs.every(plain) && own.some(([key]) => key === here)) return [active.get(here)]; // what was checked, not the raw cwd
-  return own.map(([, project]) => project);
+  return own.map(([, main]) => main);
 }
 
 const twoProjects = (projects) =>
-  `Ravenseat: the folders of this call name more than one queue project (${projects.map((p) => p.main).join(' and ')}), so it is not clear whose rules apply and it was not run. Run it from a folder in your own project, with only that project open.`;
+  `Ravenseat: the folders of this call name more than one queue project (${projects.join(' and ')}), so it is not clear whose rules apply and it was not run. Run it from a folder in your own project, with only that project open.`;
 
-/** The call's folders, cwd first, each in the one form that is both checked and entered (Git Bash's /c/x is C:\x). */
-const foldersOf = ({ cwd, workspacePaths }) =>
-  [cwd, ...(Array.isArray(workspacePaths) ? workspacePaths : [])]
-    .filter((d) => typeof d === 'string' && path.isAbsolute(d))
-    .map((d) => path.resolve(PK.abs(d)));
+const UNREAD_FOLDER =
+  'Ravenseat: a folder of this call (its cwd or a workspace folder) cannot be read as a path, so it is not clear whose rules apply and it was not run. Open the project by its full path.';
+
+/** One folder of the call as an absolute path: a plain path, a file: URL, or relative to `base`. Null when it names none. */
+function folderOf(text, base = null) {
+  const form = pathForms(text)?.at(-1);
+  if (form === undefined) return null;
+  const local = localPath(form);
+  if (path.isAbsolute(local)) return path.resolve(local);
+  // `D:x` is relative to a folder of that drive only the client knows.
+  return base === null || /^[a-z]:/i.test(local) ? null : path.resolve(base, local);
+}
+
+/** Every folder the call names, cwd first, null for one that cannot be read. */
+function namedFolders({ cwd, workspacePaths }) {
+  const text = (d) => typeof d === 'string';
+  const base = text(cwd) ? folderOf(cwd) : null;
+  return [...(text(cwd) ? [base] : []), ...(Array.isArray(workspacePaths) ? workspacePaths : []).filter(text).map((d) => folderOf(d, base))];
+}
+
+/** The folders that can be read, each in the one form that is checked. */
+const foldersOf = (call) => namedFolders(call).filter((d) => d !== null);
+
+/** The input with its cwd and paths in the form the folders are checked in, so a guard never resolves from another one. */
+function localInput(input) {
+  const cwd = folderOf(input.cwd) ?? input.cwd;
+  const { tool } = input;
+  const paths = cwd === path.resolve(input.cwd) ? tool.paths : targets(tool.name, tool.input, cwd);
+  return { ...input, cwd, tool: { ...tool, paths: paths.map((p) => path.normalize(localPath(p))) } };
+}
 
 /**
  * The worktrees among the call's folders, as { folder, branch } in lower case (Windows and macOS take any case): the
@@ -256,7 +312,7 @@ function runOf(conversationId, dirs, reads, env) {
       throw e;
     }
   };
-  const files = { readText: noted((f) => fs.readFileSync(f, 'utf8')), statOf: noted((f) => fs.statSync(f)) };
+  const files = { readText: noted((f) => textNaming(f, conversationId)), statOf: noted((f) => fs.statSync(f)) };
   const prefix = String(reads.config().branchPrefix || 'queue/').toLowerCase();
   const trees = treesOf(dirs, env);
   const here = taskIn(trees, launched, prefix); // its output file first: most often the only one that has to be read
@@ -264,7 +320,7 @@ function runOf(conversationId, dirs, reads, env) {
   const run = byId ?? here;
   if (run) return current(run).launched.role || 'track';
 
-  const lines = reads.logText().split('\n').filter((l) => l.includes(conversationId));
+  const lines = reads.logText(conversationId).split('\n').filter((l) => l.includes(conversationId));
   const row = require('../../timeCost.js').readRows(lines.join('\n')).findLast(isRun);
   if (row) return row.agent_type || 'track';
   if (trees.some((t) => isHelperTree(t, prefix))) return 'helper';
@@ -330,7 +386,9 @@ function createHost({
       if (!projects.length) return { ...base, role: 'orchestrator', agentType: null, inQueue: false };
       // Before enter: no config, queue or log is read from either one. decide() answers every call with the refusal.
       if (projects.length > 1) return { ...base, role: 'helper', agentType: 'track', inQueue: true, refusal: twoProjects(projects) };
-      enter(projects[0].dir);
+      if (namedFolders({ cwd, workspacePaths }).includes(null)) return { ...base, role: 'helper', agentType: 'track', inQueue: true, refusal: UNREAD_FOLDER };
+      // What was checked, never a folder of the call: a link in the project can lead out of it.
+      enter(projects[0]);
       const type = runOf(conversationId, dirs, reads, env);
       const role = type ? roleOf(type) : 'orchestrator';
       // By default the guards leave a type they do not know unguarded (lib/agentGuard.js), so a helper is a track there.
@@ -366,7 +424,7 @@ function createHost({
       if (!context.agentType || again) return PASS;
       const forms = [...input.tool.paths, ...textsIn(Object.values(input.tool.input))].filter(Boolean).map(pathForms);
       if (forms.includes(null)) return UNDECODED;
-      const named = new Set(forms.flat().map((p) => path.resolve(input.cwd, p)));
+      const named = new Set(forms.flat().map((p) => path.resolve(input.cwd, localPath(p))));
       let tried = 0;
       for (const p of named) {
         if (tried++ && elapsed() >= BUDGET_MS) return LATE; // a list made long enough would else end in the bridge's kill
@@ -385,9 +443,10 @@ function createHost({
       raw?.hookEventName === 'PreToolUse'
         ? policy.resolveContext(raw)
         : { client: CLIENT, session: raw?.conversationId, role: 'orchestrator', agentType: null, inQueue: false },
-    async decide(input, context) {
+    async decide(raw, context) {
       if (!context.inQueue) return PASS;
       if (context.refusal) return { kind: 'deny', reason: context.refusal }; // no log row: it would go to one of the two
+      const input = localInput(raw);
       let answer = await policy.decide(input, context);
       const { name, input: args } = input.tool;
       const acts = WRITE_TOOLS.has(name) || name === 'run_command' || (name === 'manage_task' && args.Action === 'send_input');
@@ -403,4 +462,4 @@ function createHost({
   };
 }
 
-module.exports = { ...createHost(), createHost, BUDGET_MS };
+module.exports = { ...createHost(), createHost, textNaming, BUDGET_MS };

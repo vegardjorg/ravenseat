@@ -177,6 +177,15 @@ const hookGuard = (what, role) => {
     : { kind: 'deny', reason: `${reason} Role "${role}" may not change it.` };
 };
 
+/**
+ * A path as Windows opens it: Git Bash's `/c/x` and a file URL's `/c:/x` are `C:/x`, and a bare drive is its root (Node
+ * reads `C:` as the hook process's own folder). Other platforms keep the path.
+ */
+function localPath(p, platform = process.platform) {
+  if (platform !== 'win32') return p;
+  return p.replace(/^[\\/]+([a-z]:)(?=[\\/]|$)/i, '$1').replace(/^[\\/]([a-z])(?=[\\/]|$)/i, '$1:').replace(/^[a-z]:$/i, '$&/');
+}
+
 /** An argument that names a working folder (Cwd, WorkingDirectory, Dir, folder ...): agy's name is not verified (B2). */
 const DIR_ARG = /(?:cwd|dir|directory|folder)$/i;
 
@@ -195,7 +204,7 @@ function shellDirs(input) {
     if (typeof value !== 'string' || /[\0\r\n]/.test(value)) {
       throw new Error(`run_command ${key} must be a string without NUL bytes or line breaks`);
     }
-    if (value.trim()) dirs.push(path.resolve(input.cwd, value));
+    if (value.trim()) dirs.push(path.resolve(input.cwd, localPath(value)));
   }
   return dirs;
 }
@@ -332,4 +341,4 @@ function createPolicy({
   };
 }
 
-module.exports = { createPolicy, shellDirs };
+module.exports = { createPolicy, shellDirs, localPath };

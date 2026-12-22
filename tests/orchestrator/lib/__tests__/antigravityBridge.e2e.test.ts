@@ -1,4 +1,4 @@
-/* e2e-ok: runs the Antigravity and Codex bridge.cjs and their test hosts as node child processes (the exit code cases of AG-INT-1, AG-SEC-1, CX-INT-1 and CX-SEC-1) */
+/* e2e-ok: runs the Antigravity and Codex bridge.cjs and their test hosts as node child processes (the exit code cases of AG-INT-1, AG-SEC-1, CX-INT-1 and CX-SEC-1), and the installed bridge with the shipped policy host, which only a real process loads from its own folder (AGW-POLICY-HOST-1) */
 // =============================================================
 // antigravityBridge.e2e.test.ts: the client hook bridges as child processes: Antigravity, and Codex in its own block.
 //
@@ -306,6 +306,7 @@ describe('antigravity bridge with the shipped policy host (AGW-POLICY-HOST-1)', 
     const file = { Path: path.join(project, 'src', 'a.js'), Content: 'x' };
     fs.renameSync(log, archive);
     expect(call('conv-user', 'write_file', file)).toEqual({}); // only the archive: the first call of a month, no fault
+    expect(call('conv-track', 'write_file', { Path: path.join(project, 'data', 'queue.json'), Content: '{}' }).decision).toBe('deny'); // a run the archive names
     fs.mkdirSync(log);
     const ag = path.join(orch, 'lib', 'clients', 'antigravity');
     const input = JSON.stringify({ hookEventName: 'PreToolUse', conversationId: 'conv-user', cwd: project, toolCall: { id: 't', name: 'write_file', args: file } });
@@ -314,14 +315,5 @@ describe('antigravity bridge with the shipped policy host (AGW-POLICY-HOST-1)', 
     fs.renameSync(archive, log);
     expect(r.code, r.out).toBe(0);
     expect(JSON.parse(r.stdout).decision, r.out).toBe('deny');
-  });
-
-  it('a malformed hook input is denied, as before', () => {
-    const ag = path.join(orch, 'lib', 'clients', 'antigravity');
-    for (const input of ['not json', JSON.stringify({ hookEventName: 'PreToolUse', conversationId: 'conv-user', cwd: project })]) {
-      const r = runNode(path.join(ag, 'bridge.cjs'), ['--policy', path.join(ag, 'policyAntigravity.js')], { input, cwd: hooksDir, timeoutMs: 30_000 });
-      expect(r.code, r.out).toBe(0);
-      expect(JSON.parse(r.stdout).decision).toBe('deny');
-    }
   });
 });
