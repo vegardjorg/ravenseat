@@ -11,6 +11,8 @@ import { tmpdir } from 'node:os';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const AA = require('../../../../plugin/scripts/orchestrator/lib/approvalAsk.js');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const OS = require('../../../../plugin/scripts/orchestrator/lib/approval/ownerSaid.js');
 
 const R = 'raven' + 'seat';
 const row = (o: object) => JSON.stringify(o);
@@ -79,6 +81,61 @@ describe('HF-FLOW-C: a bare assent answers the question right before it', () => 
         expect(note, said).toMatch(/OWNER LINE \(note\)/);
         expect(note, said).toContain('--reading');
       });
+  });
+
+  // SHORT-YES-ANY-1 (owner 22.12): a merge override needs a line that binds, so it shows what a short answer counts for.
+  const mergeOf = (said: string, reading = '') => `${R} merge T-12 --allow-guard --owner-said "${said}"${reading && ` --reading "${reading}"`}`;
+  const onLine = (line: string, command: string): string => {
+    let decision = '';
+    withDir((dir) => {
+      transcript(dir, [assistant('Merge T-12?'), owner(line, 'u-1')]);
+      decision = AA.overrideFinding(command, wired(dir))?.decision ?? 'none';
+    });
+    return decision;
+  };
+
+  it.each(['Ja', 'Ok', 'Oui', 'Som anbefalt', "D'accord", '好'])('SHORT-YES-ANY-1: a --reading with the id and the whole line %j quoted binds it', (line) => {
+    expect(onLine(line, mergeOf(line, `T-12: merge because '${line}'`))).toBe('allow');
+    expect(onLine(`${line}!`, mergeOf(line.toLowerCase(), `T-12: merge because '${line.toUpperCase()}.'`)), 'case and punctuation').toBe('allow');
+    expect(OS.readingBindsLine(`T-13: merge because '${line}'`, line, ['t-12']), 'another id').toBe(false);
+  });
+
+  it.each(['Nei', 'Nein', 'Vent', 'Ja'])('SHORT-YES-ANY-1: %s is no yes on its own: no merge without a --reading, and one answer runs only with the note', (line) => {
+    expect(onLine(line, mergeOf(line))).toBe('deny');
+    expect(onLine(line, mergeOf(line, 'T-12: merge'))).toBe('deny');
+    withDir((dir) => {
+      transcript(dir, [assistant('Approve T-12?'), owner(line, 'u-1')]);
+      noted(() => AA.overrideFinding(approve('T-12', line), wired(dir)));
+    });
+  });
+
+  it.each([
+    ['a part of the line', 'Ja, men ikke T-12', 'Ja'],
+    ['a word the owner never wrote', 'Nei', 'Ja'],
+    ['a piece of the word', 'Jada', 'Ja'],
+    ['no word', 'Ja', '.'],
+  ])('SHORT-YES-ANY-1: a --reading that quotes %s never binds', (_name, line, quote) => {
+    expect(OS.readingBindsLine(`T-12: merge because '${quote}'`, line, ['t-12'])).toBe(false);
+    expect(onLine(line, mergeOf(quote, `T-12: merge because '${quote}'`))).toBe('deny');
+  });
+
+  // FR-178: the question named the task, and `resume` registered its fixcap question after the owner's yes.
+  it('SHORT-YES-ANY-1: a hand-back between the question and the yes keeps the task it named for a later fixcap question', () => {
+    withDir((dir) => {
+      const handback = owner('<agent-message from="hf">RESULT DONE</agent-message>', 'h-1');
+      const at = (s: number) => ({ timestamp: new Date(Date.now() - s * 1000).toISOString() });
+      transcript(dir, [assistant('Give T-12 one last fix round?'), handback, owner('yes', 'u-1', at(5))]);
+      const o = { ...wired(dir), questionOf: () => ({ choices: ['Continue', 'Stop'], added_at: at(1).timestamp }) };
+      const resolve = (id: string) => AA.overrideFinding(`${R} resolve ${id} --choice 1 --by owner --owner-said "yes"`, o);
+      expect(resolve('T-12.fixcap1')?.decision ?? 'none').not.toMatch(/deny|ask/);
+      expect(resolve('T-13.fixcap1')?.decision).toBe('deny');
+      // With nothing in between, the yes binds it with no note.
+      transcript(dir, [assistant('Give T-12 one last fix round?'), owner('yes', 'u-2', at(5))]);
+      AA.takeOwnerLineNotes();
+      expect(resolve('T-12.fixcap1')).toBeNull();
+      expect(AA.takeOwnerLineNotes()).toEqual([]);
+      expect(resolve('T-13.fixcap1')?.decision).toBe('deny');
+    });
   });
 
   it('LANG-WORDS-1: the assent word lists hold English words only', () => {

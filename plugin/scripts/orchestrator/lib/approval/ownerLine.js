@@ -389,7 +389,8 @@ function assentNamesCall(line, call) {
   const c = callIds(call);
   if (c.unreadable || !c.ids.length) return false;
   const named = askedIds(asked, call, c.ids);
-  if (named.size !== c.ids.length || !c.ids.every((id) => named.has(id))) return false;
+  // SHORT-YES-ANY-1 (FR-178): a question about T-1 names T-1.fixcap1 too (namesId), as the owner's own line does.
+  if (named.size !== c.ids.length || !c.ids.every((id) => namesId(named, id))) return false;
   return lineNamesCall(asked, call, { question: true });
 }
 

@@ -26,6 +26,23 @@ function ownerLineKey(value) {
     .trim();
 }
 
+/**
+ * OWNER-LINE-LLM-1 (M5): a line folded for the comparison only: ownerLineKey without quote characters (straight and
+ * curly, single and double, and the backtick), whitespace folded again. A line that holds a double quote can then be
+ * quoted in the shell without it. The stored line (ownerSaidText) keeps its quotes.
+ */
+const QUOTE_CHARS = /["'`‘-‟«»]/g;
+const quoteFolded = (value) => ownerLineKey(String(value ?? '').replace(QUOTE_CHARS, ' '));
+
+/**
+ * SHORT-YES-ANY-1 (owner 22.12: case and punctuation never matter): the words of a text for a comparison, lower case,
+ * one space between them; '' for an empty text or one of only punctuation, which equals nothing. A symbol (an emoji, $,
+ * +) and a % are words of their own, since they carry meaning: "T-1 <thumbs down>" is not "T-1". A combining mark stays
+ * in its word (Hindi, Thai), so two words never fold into one another.
+ */
+const plainWords = (text) =>
+  (quoteFolded(text).normalize('NFC').toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*|[\p{S}%]/gu) ?? []).join(' ');
+
 /** The chat line as stored: control characters as spaces, whitespace folded, cut to OWNER_SAID_MAX; '' when empty. */
 function ownerSaidText(value) {
   const t = ownerLineKey(value);
@@ -102,8 +119,8 @@ function quotedParts(reading) {
 }
 
 /**
- * READING-BIND-1 r1 (L1): a quoted part counts only when it is at least 2 words or 8 characters ('ok' or 'o' is too
- * common to tie a reading to one line) and occurs in the folded owner line on word boundaries. Pure.
+ * READING-BIND-1 r1 (L1): a quoted part of a longer line counts only when it is at least 2 words or 8 characters ('ok' or
+ * 'o' is too common to tie a reading to one line; the whole line is quotesWholeLine) and occurs in the folded owner line on word boundaries. Pure.
  */
 function quoteInLine(q, line) {
   if (q.split(' ').length < 2 && q.length < 8) return false;
@@ -115,10 +132,23 @@ function quoteInLine(q, line) {
 }
 
 /**
+ * SHORT-YES-ANY-1: true when the reading quotes the whole owner line, however short it is ("T-1: merge because 'Ja'"),
+ * case and punctuation aside (plainWords). A quote from the first to the last quote mark counts too, for a line with an
+ * apostrophe of its own ("D'accord").
+ */
+function quotesWholeLine(reading, lineText) {
+  const line = plainWords(lineText);
+  if (!line) return false;
+  const text = String(reading ?? '');
+  const outer = [/'(.+)'/s, /"(.+)"/s].map((re) => re.exec(text)?.[1]);
+  return [...quotedParts(text), ...outer].some((q) => q != null && plainWords(q) === line);
+}
+
+/**
  * READING-BIND-1 (review H4): true when a --reading binds the owner line to the call: it names every id the call acts
- * on (ids, lower case; none means false) as a whole word, and at least one part it quotes occurs in the owner line
- * (folded, case-insensitive). A reading for another task, or one that quotes words the owner never wrote, is false.
- * Pure; never throws.
+ * on (ids, lower case; none means false) as a whole word, and it quotes the whole owner line (quotesWholeLine) or a
+ * long enough part of it (quoteInLine). A reading for another task, or one that quotes words the owner never wrote, is
+ * false. Pure; never throws.
  */
 function readingBindsLine(reading, lineText, ids) {
   try {
@@ -131,7 +161,7 @@ function readingBindsLine(reading, lineText, ids) {
     );
     if (!ids.every((id) => words.has(String(id).toLowerCase()))) return false;
     const line = ownerLineKey(lineText).toLowerCase();
-    return quotedParts(reading).some((q) => quoteInLine(q, line));
+    return quotesWholeLine(reading, lineText) || quotedParts(reading).some((q) => quoteInLine(q, line));
   } catch {
     return false; // error-ignored: no pass; the deny names --reading
   }
@@ -165,6 +195,8 @@ module.exports = {
   OWNER_SAID_MAX,
   ownerLineKey,
   ownerSaidText,
+  quoteFolded,
+  plainWords,
   splitSaid,
   readingOf,
   readingBindsLine,
