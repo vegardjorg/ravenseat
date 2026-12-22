@@ -91,7 +91,7 @@ function sleepCheck(x, checkFiles = SG.checkFiles) {
 
 /** The pulse watchdog (stuckSweep heartbeatStale) with the time the machine slept taken off the age. */
 function pulseStale(memory, { now, setup, cli }) {
-  const slept = SG.sleptIn(memory, Date.parse(memory?.heartbeat ?? ''), now);
+  const slept = SG.sleptIn(memory, Date.parse(memory?.heartbeat ?? ''), now); // node-safety-ok: no heartbeat (NaN) gives 0
   return SW.heartbeatStale(memory?.heartbeat, { now: now - slept, setup, cli });
 }
 

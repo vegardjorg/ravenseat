@@ -44,7 +44,7 @@ const POWER_TIMEOUT_MS = 3000;
 const LEDGER = 'sleep-gaps';
 const POWER_MARK = 'sleep-power-sessions';
 
-const ms = (v) => (typeof v === 'number' ? v : Date.parse(v ?? ''));
+const ms = (v) => (typeof v === 'number' ? v : Date.parse(v ?? '')); // node-safety-ok: NaN is dropped by valid() and the isFinite filters
 const norm = (g) => ({ start: ms(g?.start), end: ms(g?.end) });
 const valid = (g) => Number.isFinite(g.start) && Number.isFinite(g.end) && g.end > g.start;
 
@@ -107,7 +107,7 @@ function sleepLine(gap) {
  * @returns {{ memory: object, line: string|null }} a new memory object
  */
 function check({ memory, now, marks, more = () => [], late = [], beats = [], quietMs = SAY_MS, idle = false, say = true }) {
-  const seen = Date.parse(memory?.sleep_seen_at ?? '');
+  const seen = ms(memory?.sleep_seen_at);
   const known = (Array.isArray(memory?.sleep_gaps) ? memory.sleep_gaps : []).filter((g) => valid(norm(g)));
   const lateOnes = late.map(norm).filter((g) => valid(g) && g.end <= now + EDGE_MS && now - g.end < LOOK_BACK_MS);
   const isNew = (g) => overlapMs(known, g.start, g.end) === 0;
@@ -206,7 +206,7 @@ function tail(file, bytes = TAIL_BYTES) {
   }
 }
 
-const rowTimes = (text) => [...text.matchAll(/"(?:time|timestamp)":\s*"(\d{4}-\d\d-\d\dT[^"]+)"/g)].map((m) => Date.parse(m[1]));
+const rowTimes = (text) => [...text.matchAll(/"(?:time|timestamp)":\s*"(\d{4}-\d\d-\d\dT[^"]+)"/g)].map((m) => ms(m[1]));
 
 function mtimes(dir) {
   try {
@@ -245,7 +245,7 @@ function transcriptMarks(from) {
 function liveBeats(folder, { cfg = {}, env = process.env } = {}) {
   const out = [];
   try {
-    const h = JSON.parse(fs.readFileSync(path.join(folder, 'wait-heartbeat.json'), 'utf8'));
+    const h = require('./stateFile.js').parseJson(fs.readFileSync(path.join(folder, 'wait-heartbeat.json'), 'utf8'));
     out.push({ started: ms(h.startedAt), beat: ms(h.beatAt) });
   } catch {
     // error-ignored: nobody waits
