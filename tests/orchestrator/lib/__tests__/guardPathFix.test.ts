@@ -1,7 +1,7 @@
 // =============================================================
 // guardPathFix.test.ts: the classifier that lets merge apply a dead test path in .ravenseat/guards.json by itself
 // (GUARD-PATH-AUTO-1, lib/wiringApply.js pathFixItems), and everything it must leave with the owner.
-// Pure logic: no process is started. The merge step on a real git repo is in __tests__/guardPathFixFlow.test.ts.
+// Pure logic: no process is started. The merge step on a real git repo is in __tests__/wiringApplyFlow.test.ts.
 // =============================================================
 import { describe, expect, it } from 'vitest';
 
