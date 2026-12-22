@@ -484,13 +484,13 @@ describe('OWNED-FILES-AUTO-1: tests that import an owned file, and the files nev
     expect(GD.neverAutoReason(p, { readText: read })).toMatch(why);
     expect(GD.isAutoGrant(decide(p, read))).toBe(false);
     // In a protected folder the owner is asked; a guard test is a review-grant. Named in the mission, an auth or RLS file
-    // is granted as the released rules do, and a migration still asks.
+    // is a review-grant too, and a migration still asks.
     const named = t({ mission: `Change ${p}.` });
     const wide = { protectedPaths: [...STANDARD, 'src/', 'tests/', 'db/'] };
     const guard = /guard/.test(why.source);
     const migration = /migrations/.test(p);
     expect(decide(p, read, wide)).toMatchObject(guard ? { decision: 'grant', rule: 'review-grant' } : { decision: 'ask', rule: migration ? 'hard' : 'never-auto' });
-    expect(decide(p, read, wide, named)).toMatchObject(migration ? { decision: 'ask', rule: 'hard' } : { decision: 'grant', rule: guard ? 'review-grant' : 'plausible' });
+    expect(decide(p, read, wide, named)).toMatchObject(migration ? { decision: 'ask', rule: 'hard' } : { decision: 'grant', rule: 'review-grant' });
     expect(decide(p, read, wide, t({ mission: `Fix the rows. Do not touch ${p}.` })).decision).toBe('ask');
     expect(decide(p, read, wide, { ...named, approved_by: 'owner', approved: '2026-12-22T00:00:00.000Z' })).toMatchObject({ decision: 'grant', rule: 'owner-approved' });
   });
@@ -754,10 +754,11 @@ describe('GRANT-AUTO-3: agreed work gets every source file, a reviewer checks it
     const wide = { ...ctx, protectedPaths: [...STANDARD, 'plugin/'] };
     expect(GD.grantDecision(A(), p, wide).decision).toBe('ask');
     // Next to an owned file, and named by a task the owner did not approve: still asked, but an auth or RLS file it names
-    // is granted, as the released rules do.
+    // is a review-grant.
     const near = { owned_files: [`${p.slice(0, p.lastIndexOf('/') + 1)}near.js`] };
     expect(GD.grantDecision(A(near), p, wide).decision).toBe('ask');
-    expect(GD.grantDecision(A({ mission: `Change ${p}.`, ...near }), p, wide).decision).toBe(/^an (auth|RLS) file/.test(_label) ? 'grant' : 'ask');
+    const reviewed = /^an (auth|RLS) file/.test(_label);
+    expect(GD.grantDecision(A({ mission: `Change ${p}.`, ...near }), p, wide)).toMatchObject(reviewed ? { decision: 'grant', rule: 'review-grant' } : { decision: 'ask' });
     if (p.includes('/')) {
       const owner = A({ mission: `Change ${p}.`, approved_by: 'owner', approved: '2026-12-22T00:00:00.000Z' });
       expect(GD.grantDecision(owner, p, wide)).toMatchObject({ decision: 'grant', rule: 'owner-approved' });
@@ -786,6 +787,45 @@ describe('GRANT-AUTO-3: agreed work gets every source file, a reviewer checks it
     ['a link on a branch that is not checked out here', A(), { realPath: (p: string, o?: { branch?: boolean }) => (o?.branch ? null : p) }],
   ] as [string, Task, Record<string, unknown>][])('no review-grant: %s', (_label, task, more) => {
     expect(GD.grantDecision(task, GUARD, { ...ctx, ...more }).decision).toBe('ask');
+  });
+
+  // A ban counts for the bare name and for each folder above the file; the last column is what the rule says.
+  it.each([
+    ['its bare name', 'Do not touch hook-write-guard.mjs.', 'ask'],
+    ['its bare name in backticks', 'Do not touch `hook-write-guard.mjs`.', 'ask'],
+    ['its folder', `Do not touch ${O}/.`, 'ask'],
+    ['its folder without the last slash', `Do not touch ${O}.`, 'ask'],
+    ['the top folder', 'Do not touch plugin/.', 'ask'],
+    ['the end of its folder', 'Do not touch scripts/orchestrator/.', 'ask'],
+    ['its folder as a glob', `Do not touch ${O}/**.`, 'ask'],
+    ['a glob on its name', 'Do not touch hook-*.mjs.', 'ask'],
+    ['the folder by a word', 'Do not touch the orchestrator folder.', 'ask'],
+    ['its folder in a list', 'Do not touch docs/, tests/ or plugin/scripts/.', 'ask'],
+    ['its bare name, and a bare use of the same name', 'Fix hook-write-guard.mjs. Do not touch hook-write-guard.mjs.', 'ask'],
+    ['its folder, but the mission names this very path', `Change ${GUARD}. Do not touch plugin/.`, 'grant'],
+    ['another file name', 'Do not touch hook-read-guard.mjs.', 'grant'],
+    ['another folder', 'Do not touch docs/ or lib/approval/.', 'grant'],
+    ['a longer folder name', 'Do not touch plugin2/ or myscripts/orchestrator/.', 'grant'],
+    ['only what is outside its folder', 'Do not edit files outside plugin/.', 'grant'],
+    ['a plain word that is a folder name too', 'Do not touch the orchestrator.', 'grant'],
+    ['nothing: the folder is only named', 'Look at plugin/ and hook-write-guard.mjs.', 'grant'],
+  ])('a ban on %s', (_label, text, decision) => {
+    expect(GD.grantDecision(A({ mission: `Fix the board. ${text}` }), GUARD, ctx).decision).toBe(decision);
+    // The same words in a mission file and in a bonus line.
+    expect(GD.grantDecision(A({ mission: 'plans/m.md' }), GUARD, { ...ctx, readMission: () => `Fix the board.\n${text}` }).decision).toBe(decision);
+    expect(GD.grantDecision(A({ bonus: [{ text }] }), GUARD, ctx).decision).toBe(decision);
+  });
+
+  it('an auth file the mission names is a review-grant, unless its folder is banned; receive names it', () => {
+    const auth = `${O}/lib/authSession.js`;
+    const wide = { ...ctx, protectedPaths: [...STANDARD, 'plugin/'] };
+    const t = A({ mission: `Change ${auth}.` });
+    const d = GD.grantDecision(t, auth, wide);
+    expect(d).toMatchObject({ decision: 'grant', rule: 'review-grant' });
+    const grants = GD.reviewGrants({ ...t, remarks: [OFA.grantedRemark([{ path: auth, reason: d.reason }])] }, []);
+    expect(grants).toEqual([{ path: auth, reason: d.reason }]);
+    expect(GD.reviewGrantBrief(grants)).toMatch(/authSession\.js\. For each file, say if the change weakens .* an access rule/);
+    expect(GD.grantDecision(A({ mission: 'Change authSession.js. Do not touch lib/.' }), auth, wide).decision).toBe('ask');
   });
 
   it('a mission file that can be read grants, and a file another active task holds stays refused', () => {

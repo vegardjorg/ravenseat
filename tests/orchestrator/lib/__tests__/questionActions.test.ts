@@ -34,6 +34,14 @@ const QA = require('../../../../plugin/scripts/orchestrator/lib/questionActions.
   ACTION_MAX_FILES: number;
 };
 
+// GRANT-AUTO-3: a pure file question in another category went to the owner as a product or architecture choice.
+it('the mission brief tells a track to ask for refused files in the category technical, with an action', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { missionAddendum } = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/mission.js') as { missionAddendum: () => { template: { GUARDS: string } } };
+  const text = missionAddendum().template.GUARDS.replace(/\s+/g, ' ');
+  expect(text).toContain('Need a file: `--add-files` first, ask only for the refused (`--category technical --action`).');
+});
+
 // KS-S61 (review of RESOLVE-GRANT-APPLY-1, reviewer-tests L2): the FILE GRANT text and choice patterns (GRANT_TEXT,
 // GRANT_CHOICE in lib/questionActions.js) on the shapes their branches name, pure.
 describe('grantOfText and grantChoice: the edges of the FILE GRANT patterns', () => {
@@ -187,19 +195,18 @@ describe('settleGrants: only the files the rules do not grant reach the owner', 
     settleGrants: (q: Queue, ids: string[], o: Record<string, unknown>) => Settled;
     settledLines: (s: Settled) => string[];
   };
-  // src/b.js is a review-grant, src/free.js a plain one, the rest is asked or refused.
-  const decide = (o: Task, p: string) => {
-    if (o.owned_files?.includes(p)) return { decision: 'grant', reason: 'already owned by the task', rule: 'owned' };
-    if (p === 'src/b.js') return { decision: 'grant', reason: 'review-grant: a guard', rule: 'review-grant' };
-    if (p === 'src/free.js') return { decision: 'grant', reason: 'not protected', rule: 'free' };
-    return p === 'src/c.js' ? { decision: 'refuse', reason: 'owned by OTHER', rule: 'other-task' } : { decision: 'ask', reason: 'the push guard', rule: 'hard' };
+  // An addFilesPlan answer: src/b.js is a review-grant, src/free.js a plain one, the rest is asked or refused.
+  const plan = (o: Task, files: string[]) => {
+    const already = files.filter((p) => o.owned_files?.includes(p));
+    const add = files.filter((p) => !already.includes(p) && ['src/b.js', 'src/free.js'].includes(p));
+    return { error: null, add, already, granted: add.filter((p) => p === 'src/b.js').map((p) => ({ path: p, reason: 'review-grant: a guard' })) };
   };
   const QID = 'Q-OF1-FILES';
   const withFiles = (addFiles: string[], extra: Record<string, unknown> = {}) => ({
     ...baseQueue(),
     question: { [QID]: card({ actions: { 'Add both files': { task: 'OF-1', addFiles } }, ...extra }) },
   });
-  const settle = (queue: Queue, o: Record<string, unknown> = {}) => settleGrants(queue, [QID], { taskIds: ['OF-1'], decide, now: '2026-12-22T00:00:00.000Z', ...o });
+  const settle = (queue: Queue, o: Record<string, unknown> = {}) => settleGrants(queue, [QID], { taskIds: ['OF-1'], plan, now: '2026-12-22T00:00:00.000Z', ...o });
 
   it('acceptance 5: a pure file question keeps only the asked and refused files, and the granted ones are recorded', () => {
     const queue = withFiles(['src/b.js', 'src/free.js', 'src/d.js', 'src/c.js']);
@@ -240,7 +247,7 @@ describe('settleGrants: only the files the rules do not grant reach the owner', 
   it('the same file asked twice gives one grant and one record', () => {
     const queue = withFiles(['src/b.js']);
     queue.question!['Q-2'] = card({ actions: { 'Add both files': { task: 'OF-1', addFiles: ['src/b.js'] } } });
-    const o = { taskIds: ['OF-1'], decide };
+    const o = { taskIds: ['OF-1'], plan };
     expect(settleGrants(queue, [QID, 'Q-2'], o).granted).toEqual([{ task: 'OF-1', add: ['src/b.js'], auto: [expect.objectContaining({ path: 'src/b.js' })] }]);
     queue.question![QID] = card({ actions: { 'Add both files': { task: 'OF-1', addFiles: ['src/b.js'] } } });
     expect(settleGrants(queue, [QID], o)).toEqual({ granted: [], dropped: [QID] });
@@ -249,7 +256,8 @@ describe('settleGrants: only the files the rules do not grant reach the owner', 
 
   it.each([
     ['the grant record cannot be written', { record: () => { throw new Error('no record'); } }],
-    ['the rules cannot decide', { decide: () => { throw new Error('no rules'); } }],
+    ['the rules cannot decide', { plan: () => { throw new Error('no rules'); } }],
+    ['the plan is refused as a whole', { plan: () => ({ error: 'OF-1 is done', add: [], already: [], granted: [] }) }],
     ['the new file list is not valid', { ownershipErrors: () => ['a hotspot'] }],
     ['the task is not the track\'s own', { taskIds: ['OTHER'] }],
   ])('no grant and the normal question: %s', (_label, o) => {

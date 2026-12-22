@@ -23,6 +23,7 @@ import { guardWeakening, logWeakened } from './settings.mjs';
 import { captureOn, draftFromAnswer, notFromTrack, writeProposal } from './catalog.mjs';
 import { logEvent } from './events.mjs';
 import { logTime, questionIdSlip } from './tracks.mjs';
+import { trackFilesPlan } from './taskEdit.mjs';
 
 // The decision rows in the time log (section 7.1 of plans/autonomi-nivaa-utredning.md): one per answer, fail open.
 const DROWS = require('./lib/decisionRows.js');
@@ -526,6 +527,7 @@ export function cmdQuestion() {
     if (!r.set.length) console.log('Nothing to set (empty object).');
     else if (kept.length) console.log(`Question set (${kept.length}): ${kept.join(', ')}`);
     for (const line of QACT.settledLines(r.settled)) console.log(line);
+    for (const x of r.settled.misplaced) console.log(`NOTE: ${x.path} stays in the question: ${x.reason} (paths are from the repo root).`);
   } else {
     const queue = read();
     const rows = L.questionOverview(queue);
@@ -559,21 +561,26 @@ export function cmdQuestion() {
 }
 
 /**
- * GRANT-AUTO-3: a track's own file grants go through the grant rules before the owner is asked (QACT.settleGrants), in
- * the edit that registers the questions. Nothing for a question from outside a track, or with merge.autoAgreed off.
+ * GRANT-AUTO-3: a track's own file grants go through the checks of `edit --add-files` (cli/taskEdit.mjs trackFilesPlan)
+ * before the owner is asked (QACT.settleGrants), in the edit that registers the questions. Nothing for a question from
+ * outside a track, or with merge.autoAgreed off. `misplaced` holds the paths that look like a typo.
  * `asked` holds the question ids that were registered before this command.
  */
 function settleTrackGrants(queue, ids, track, asked) {
-  if (!track || !require('./lib/autoAgreed.js').on(CONFIG)) return { granted: [], dropped: [] };
-  const { protectedPaths } = autoAcceptContext(queue);
+  if (!track || !require('./lib/autoAgreed.js').on(CONFIG)) return { granted: [], dropped: [], misplaced: [] };
   const hotspots = HOT.hotspotsOf(CONFIG);
-  return QACT.settleGrants(queue, ids, {
+  const misplaced = [];
+  const settled = QACT.settleGrants(queue, ids, {
     taskIds: require('./lib/ownedFilesAdd.js').ownTaskIds(`${PREFIX}${track}`, queue.tasks, PREFIX),
-    decide: (o, p) =>
-      require('./lib/grantDecision.js').grantDecision(o, p, { tasks: queue.tasks, protectedPaths, config: CONFIG, isHotspot: (x) => HOT.isHotspot(x, hotspots) }),
+    plan: (o, files) => {
+      const plan = trackFilesPlan(queue, o, files);
+      misplaced.push(...plan.misplaced);
+      return plan;
+    },
     ownershipErrors: (o) => HOT.ownershipErrors(o, hotspots),
     isNew: (qid) => !asked.has(qid),
   });
+  return { ...settled, misplaced };
 }
 
 /**

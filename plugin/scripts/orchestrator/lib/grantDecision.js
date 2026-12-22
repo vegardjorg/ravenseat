@@ -18,10 +18,11 @@
 //           touch" sentence, is granted instead, with the reason logged.
 //   review-grant (GRANT-AUTO-3, owner 22.12): agreed work gets every other source, test, doc, skill, agent and lint-rule
 //           file without the owner: the rest of the hard list (guards and hooks, the gate and merge code, lib/settings,
-//           red team tests), a registered guard script or test, and a protected file that is not plausible. Logged,
-//           listed at receive, and receive starts reviewer-security with the files named (reviewGrants,
-//           reviewGrantBrief). Never when the mission forbids the file or cannot be read, or the guard registry cannot be
-//           read (reviewGrant): those ask.
+//           red team tests), a registered guard script or test, and a protected file that is not plausible. An auth, RLS
+//           or custom-folder migration file the mission names is one too. Logged, listed at receive, and receive starts
+//           reviewer-security with the files named (reviewGrants, reviewGrantBrief). Never when the mission forbids the
+//           file (by path, bare name or folder, forbidsChange) or cannot be read, or the guard registry cannot be read
+//           (reviewGrant): those ask.
 //   grant   everything else that is plausible for agreed work (a proposal is asked): a free file, a new file in the
 //           code folder, a file the title or mission names, a test file, a doc, a usage or help text, the CHANGELOG, a
 //           file next to an owned file, or any non-guard file under plugin/ or scripts/. merge.autoAgreed off:
@@ -520,13 +521,55 @@ function ownerApproved(task) {
  * Does the task text name the path only in a sentence that forbids a change ("do not touch X";
  * lib/startChecks.js forbiddenPaths)? Read over the shortest form the mission names it in (a path named as
  * "lib/x.js" is found in every sentence that names it in a longer form too), with the bonus lines (review M1, round 2).
+ * GRANT-AUTO-3: a ban on the bare file name or on a folder above the file counts too (bansNameOrFolder), unless the
+ * mission also names this very path in a sentence that forbids nothing.
  */
 function forbidsChange(task, s) {
   const low = s.toLowerCase();
   let key = low;
-  for (const n of AA.namedFiles(task)) if (n.includes('/') && low.endsWith(`/${n}`) && n.length < key.length) key = n;
+  const names = AA.namedFiles(task);
+  for (const n of names) if (n.includes('/') && low.endsWith(`/${n}`) && n.length < key.length) key = n;
   const text = { ...task, mission: AA.missionText({ mission: task?.mission, bonus: task?.bonus }) };
-  return require('./startChecks.js').forbiddenPaths(text, [key]).length > 0;
+  if (require('./startChecks.js').forbiddenPaths(text, [key]).length) return true;
+  return !names.has(key) && bansNameOrFolder(task, low);
+}
+
+/** What a ban leaves out ("never edit files outside lib/"): the path after these words is not the forbidden one. */
+const BAN_LEAVES_OUT = /\b(?:outside(?: of)?|except(?: for| in)?|other than)\s+[`'"]?[\w./*-]+/gi;
+/** "the hooks folder": a folder named by one word. One word alone ("tests") is prose, so without this or a "/" it is no path. */
+const FOLDER_WORD = /[`'"]?([\w.-]+)[`'"]?\s+(?:folder|directory)\b/gi;
+
+/**
+ * GRANT-AUTO-3: does a sentence that forbids a change name the file by its bare name, a folder above it (whole, or its
+ * end: "lib/approval/" for plugin/lib/approval/) or a glob? What counts as a ban is startChecks.js forbiddenPaths' rule,
+ * asked about a stand-in path in the same sentence. One such sentence is enough, also when another one names the same
+ * bare name or folder without a ban: which file is meant is then not clear, so the owner is asked.
+ * @param {string} low the normalised path, lower case
+ */
+function bansNameOrFolder(task, low) {
+  const { forbiddenPaths } = require('./startChecks.js');
+  const parts = low.split('/');
+  const folders = parts.slice(0, -1).map((_x, i) => parts.slice(0, i + 1).join('/'));
+  const endsIn = (full, t) => full === t || full.endsWith(`/${t}`);
+  const names = (word) => {
+    const t = word
+      .replace(/^[`'"]+|[`'".:!?]+$/g, '')
+      .replace(/^\*\*(.+)\*\*$/, '$1')
+      .replace(/^\.?\//, '')
+      .replace(/(?:\/\*{1,2})+$/, '/')
+      .replace(/\*{3,}/g, '**')
+      .toLowerCase();
+    // A glob with many wildcards is not matched (its regular expression could be slow): it counts, so the owner is asked.
+    if (/[*?]/.test(t)) return /\w/.test(t) && (t.split(/[*?]+/).length > 6 || parts.some((_x, i) => G.globMatch(t, parts.slice(i).join('/'))));
+    if (t.endsWith('/')) return folders.some((f) => endsIn(f, t.slice(0, -1)));
+    return t.includes('/') ? folders.some((f) => endsIn(f, t)) : t === parts[parts.length - 1];
+  };
+  const text = AA.missionText({ title: task?.title, mission: task?.mission, bonus: task?.bonus }).replace(/\\/g, '/');
+  return text.split(/\r?\n|(?<=[.!?])\s+/).some(
+    (line) =>
+      line.replace(BAN_LEAVES_OUT, ' ').replace(FOLDER_WORD, '$1/').split(/[\s,;()[\]{}<>]+/).some(names) &&
+      forbiddenPaths({ mission: `a/b.c ${line}` }, ['a/b.c']).length > 0,
+  );
 }
 
 /** A doc by its folder (docs/, doc/) or its extension: plausibleReason's doc test. */
@@ -1054,9 +1097,10 @@ function grantDecision(task, path, ctx = {}) {
     if (ownerApproved(task) && AA.missionNames(full, s) && !forbidsChange(full, s))
       return { decision: GRANT, reason: `named in the mission of an owner-approved task (${never})`, rule: 'owner-approved' };
     if (!te && review({ anyKind: why != null })) return reviewed(never);
-    // GRANT-AUTO-3: an auth, RLS or migration file of the project the mission names is granted as the released rules did.
+    // GRANT-AUTO-3: an auth, RLS or migration file of the project that is only named (no owner approval) is granted as the
+    // released rules did, and reviewer-security checks it.
     if (why === NAMED && (isAuthPath(s) || G.isMigrationPath(s, config?.migrations)) && realPath(s, { branch: true }) != null)
-      return { decision: GRANT, reason: why, rule: 'plausible' };
+      return reviewed(`${never}, ${NAMED}`);
     return { decision: ASK, reason: `${never}: never an automatic grant, it needs the owner's yes`, rule: 'never-auto' };
   }
   if (why) return { decision: GRANT, reason: why, rule: 'plausible' };
@@ -1165,12 +1209,12 @@ function reviewGrantBrief(grants) {
   if (!grants)
     return (
       'REVIEW-GRANT: files may have been granted to this task without the owner, and receive could not name them. Read the ' +
-      'whole diff for a change that weakens a guard, a hook, a gate, a test or a permission rule.'
+      'whole diff for a change that weakens a guard, a hook, a gate, a test, an access rule or a permission rule.'
     );
   const tests = grants.filter((g) => AA.isTrackTest(g.path) || RED_TEAM.test(g.path) || TEST_FOLDER.test(g.path)).map((g) => g.path);
   return (
     `REVIEW-GRANT: granted to this task without the owner, so you are the check: ${grants.map((g) => g.path).join(', ')}. ` +
-    'For each file, say if the change weakens a guard, a hook, a gate, a test or a permission rule.' +
+    'For each file, say if the change weakens a guard, a hook, a gate, a test, an access rule or a permission rule.' +
     (tests.length ? ` In the test files (${tests.join(', ')}), compare the removed and changed assertions, and say if the test was bent to fit the change.` : '')
   );
 }

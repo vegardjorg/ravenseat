@@ -26,7 +26,7 @@
 //     holds one `edit <task> --add-files <files> --by owner` command: exactly those files, for that task.
 //   - GRANT-AUTO-3: a track's file grant goes through the grant rules first (settleGrants): a granted file is added at
 //     once and leaves the question, and a question about files alone with none left is not registered.
-// Pure: no file or process access (settleGrants gets the rules as `decide`). Tested in
+// Pure: no file or process access (settleGrants gets the rules as `plan`). Tested in
 // lib/__tests__/questionActions.test.ts.
 // =============================================================
 'use strict';
@@ -291,23 +291,24 @@ const CONTEXT_MAX = 4000;
 
 /**
  * GRANT-AUTO-3 (owner 22.12): before a track's question reaches the owner, every file of its file grants goes through
- * the grant rules (`decide`, lib/grantDecision.js grantDecision). A granted file is added to the task at once, with the
- * same remarks as `edit --add-files`, and leaves the question; an asked or refused one stays. A question that is only
+ * the checks of `edit --add-files` (`plan`: cli/taskEdit.mjs trackFilesPlan, so the two ways never give another answer).
+ * A granted file is added to the task at once, with the same remarks, and leaves the question; an asked or refused one
+ * (a secret file or a misplaced path too) stays. A question that is only
  * about files (FILES_ONLY) and has none left is taken out, so the owner is not asked. One in any other category holds a
  * choice, so it always stays. Runs in the edit that registers the questions, so the grant and the question are saved
  * together or not at all. When a task's grant cannot be recorded (a remark, an ownership error), that task gets
  * nothing and its files stay in the question.
  * @param {object} queue changed in place
  * @param {string[]} ids the question ids just set
- * @param {{ taskIds: string[], decide: (task: object, path: string) => { decision: string, reason: string, rule: string },
+ * @param {{ taskIds: string[],
+ *   plan: (task: object, files: string[]) => { error: string|null, add: string[], already: string[], granted: { path: string, reason: string }[] },
  *   ownershipErrors?: (o: object) => string[], isNew?: (qid: string) => boolean, now?: string,
  *   record?: (granted: { path: string, reason: string }[]) => string }} o
  *   taskIds: the track's own tasks (another task's files are never settled here); isNew: was the question registered by
  *   this command? One that was there before and that a task waits on is kept, so nothing waits on a question that is gone.
  * @returns {{ granted: { task: string, add: string[], auto: { path: string, reason: string }[] }[], dropped: string[] }}
  */
-function settleGrants(queue, ids, { taskIds, decide, ownershipErrors = () => [], isNew = () => true, now = new Date().toISOString(), record = OFA.grantedRemark }) {
-  const GD = require('./grantDecision.js');
+function settleGrants(queue, ids, { taskIds, plan, ownershipErrors = () => [], isNew = () => true, now = new Date().toISOString(), record = OFA.grantedRemark }) {
   const closed = new Set([...(queue.resolved ?? []), ...Object.keys(queue.resolutions ?? {})]);
   const open = (ids ?? []).filter((qid) => isObject(queue.question?.[qid]) && !closed.has(qid));
   const grantsOf = (qid) =>
@@ -319,10 +320,8 @@ function settleGrants(queue, ids, { taskIds, decide, ownershipErrors = () => [],
     const files = [...new Set(open.flatMap((qid) => grantsOf(qid).filter(([, act]) => act.task === id).flatMap(([, act]) => OFA.splitFiles(act.addFiles.join(',')))))];
     if (!o || !files.length) continue;
     try {
-      const yes = files.map((p) => ({ path: p, d: decide(o, p) })).filter((x) => x.d.decision === GD.GRANT);
-      const fresh = yes.filter((x) => x.d.rule !== 'owned');
-      const add = fresh.map((x) => x.path);
-      const auto = fresh.filter((x) => GD.isAutoGrant(x.d)).map((x) => ({ path: x.path, reason: x.d.reason }));
+      const { error, add, already, granted: auto } = plan(o, files);
+      if (error) continue;
       if (add.length) {
         const owned_files = [...(o.owned_files ?? []), ...add];
         const bad = ownershipErrors({ ...o, owned_files });
@@ -332,7 +331,7 @@ function settleGrants(queue, ids, { taskIds, decide, ownershipErrors = () => [],
         o.owned_files = owned_files;
         granted.push({ task: id, add, auto });
       }
-      settled.set(id, new Set(yes.map((x) => x.path)));
+      settled.set(id, new Set([...add, ...already]));
     } catch {
       // error-ignored: fails closed, a grant that cannot be decided or recorded gives nothing and the owner is asked
     }

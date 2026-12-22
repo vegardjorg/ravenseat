@@ -768,38 +768,18 @@ function addFilesEdit(id) {
   if (other.length) die(`Not changed: --add-files goes alone (not with ${other.join(', ')}). ${CLI} edit ${id} --add-files a,b`);
   // EDIT-FILES-MULTI-1: every argument up to the next flag (`--add-files a b` or `a,b`); a track's guard shape stays a,b.
   const files = OFA.splitFiles(values('--add-files').join(','));
-  // REVIEW-PILE 11.12: a typo in a path (PERM-1B got queue-board/... for plugin/scripts/orchestrator/queue-board/...)
-  // was only caught by the merge guard hours later. Refused now: a path whose folder is not in the repo while a tracked
-  // file of the same name is (the likely meaning). A new file, also in a new folder, with a new name is fine.
-  const misplaced = [];
   // Audit P0-12 (11.12): a new file in a new folder whose name is common (index.ts) was refused even for the owner.
-  // The owner's --add-files is taken as written; a path the track's own worktree (cwd) already has is no typo either.
+  // The owner's --add-files is taken as written.
   const ownerAdds = OWNER_BY.has(String(byName() ?? '').trim()) && !trackBranchHere();
-  for (const p of files) {
-    if (ownerAdds) break;
-    const rel = String(p).replace(/\\/g, '/').replace(/\/+$/, '');
-    if (!rel || /[*?[\]]/.test(rel) || !GIT_ROOT || !rel.includes('/')) continue;
-    if (fs.existsSync(path.join(GIT_ROOT, rel)) || fs.existsSync(path.join(GIT_ROOT, rel.slice(0, rel.lastIndexOf('/'))))) continue;
-    if (fs.existsSync(path.resolve(rel))) continue;
-    const name = rel.split('/').pop();
-    const hits = (baseGit(['ls-files', '--', `*/${name}`, name]) ?? '').split('\n').filter(Boolean).slice(0, 3);
-    if (hits.length) misplaced.push(`  ${p}: its folder is not in the repo; did you mean ${hits.join(' or ')}?`);
-  }
+  const misplaced = ownerAdds ? [] : misplacedPaths(files);
   if (misplaced.length)
-    die(`Not changed: ${misplaced.length} path(s) look misplaced (paths are from the repo root):\n${misplaced.join('\n')}`);
+    die(`Not changed: ${misplaced.length} path(s) look misplaced (paths are from the repo root):\n${misplaced.map((x) => `  ${x.path}: ${x.reason}`).join('\n')}`);
   const inTrack = trackBranchHere();
   const by = String(byName() ?? '').trim();
   const owner = OWNER_BY.has(by) && !inTrack;
   const H = require('./lib/hotspots.js');
   const hotspots = H.hotspotsOf(CONFIG);
-  // A file under a protected code folder is a track's only when it is NEW (not on the base branch): an existing module
-  // can carry a rule (OF-1 fix round 1, H2). Fix round 2: the full ref refs/heads/<base> (a tag named like the base
-  // never decides, H1), one file list compared without case (M1), and any git error means every file exists (L1).
-  const head = BASE ? `refs/heads/${BASE}` : null;
-  const baseKnown = !!head && baseGit(['rev-parse', '--verify', '-q', `${head}^{commit}`]) != null;
-  const existsAtBase = OFA.baseLookup(
-    baseKnown ? baseGit(['ls-tree', '-r', '--name-only', head, '--', ...OFA.CODE_FOLDERS]) : null,
-  );
+  const existsAtBase = codeFilesAtBase();
   const who = owner ? 'owner' : inTrack ? 'track' : by || 'orchestrator';
   let plan = null;
   editLogged('edit', (queue) => {
@@ -809,16 +789,7 @@ function addFilesEdit(id) {
     // the same rule as the push guard (lib/pushGuard.js trackAddFilesReason; OF-1c).
     if (inTrack && !OFA.ownTaskIds(inTrack, queue.tasks, PREFIX).includes(id))
       die(`Not changed: a track adds files only to its own task (this worktree is ${inTrack}). Put what ${id} needs in your report.`);
-    const protectedPaths = autoAcceptContext(queue).protectedPaths;
-    plan = OFA.addFilesPlan(o, files, {
-      tasks: queue.tasks,
-      protectedPaths,
-      isHotspot: (p) => H.isHotspot(p, hotspots),
-      owner,
-      existsAtBase,
-      // AUTO-MERGE-1: merge.autoAgreed grants the track's own tests and the files its mission names (lib/autoAgreed.js).
-      autoGrant: require('./lib/autoAgreed.js').grantFor(o, { config: CONFIG, protectedPaths }),
-    });
+    plan = plannedAdd(queue, o, files, { owner, existsAtBase });
     if (plan.error) die(`Not changed: ${plan.error}`);
     if (!plan.add.length) die(addFilesRefusal(id, plan, OFA));
     o.owned_files = [...(o.owned_files ?? []), ...plan.add];
@@ -841,6 +812,66 @@ function addFilesEdit(id) {
   if (plan.granted.length) console.log(`AUTO-GRANT (merge.autoAgreed, logged as "files-auto-granted"): ${grantedText}.`);
   for (const l of addFilesRefusalLines(id, plan, OFA)) console.log(l);
   if (undoHint()) console.log(undoHint());
+}
+
+/**
+ * REVIEW-PILE 11.12: the paths that look like a typo (PERM-1B got queue-board/... for
+ * plugin/scripts/orchestrator/queue-board/...), which only the merge guard caught, hours later: the folder is not in the
+ * repo while a tracked file of the same name is (the likely meaning). A new file, also in a new folder, with a new name
+ * is fine, and so is a path the track's own worktree (cwd) already has.
+ * @param {string[]} files @returns {{ path: string, reason: string }[]}
+ */
+function misplacedPaths(files) {
+  const out = [];
+  for (const p of files) {
+    const rel = String(p).replace(/\\/g, '/').replace(/\/+$/, '');
+    if (!rel || /[*?[\]]/.test(rel) || !GIT_ROOT || !rel.includes('/')) continue;
+    if (fs.existsSync(path.join(GIT_ROOT, rel)) || fs.existsSync(path.join(GIT_ROOT, rel.slice(0, rel.lastIndexOf('/'))))) continue;
+    if (fs.existsSync(path.resolve(rel))) continue;
+    const name = rel.split('/').pop();
+    const hits = (baseGit(['ls-files', '--', `*/${name}`, name]) ?? '').split('\n').filter(Boolean).slice(0, 3);
+    if (hits.length) out.push({ path: p, reason: `its folder is not in the repo; did you mean ${hits.join(' or ')}?` });
+  }
+  return out;
+}
+
+/**
+ * Is a file under a protected code folder on the base branch? It is a track's only when it is NEW: an existing module
+ * can carry a rule (OF-1 fix round 1, H2). Fix round 2: the full ref refs/heads/<base> (a tag named like the base never
+ * decides, H1), one file list compared without case (M1), and any git error means every file exists (L1).
+ */
+function codeFilesAtBase() {
+  const OFA = require('./lib/ownedFilesAdd.js');
+  const head = BASE ? `refs/heads/${BASE}` : null;
+  const known = !!head && baseGit(['rev-parse', '--verify', '-q', `${head}^{commit}`]) != null;
+  return OFA.baseLookup(known ? baseGit(['ls-tree', '-r', '--name-only', head, '--', ...OFA.CODE_FOLDERS]) : null);
+}
+
+/** addFilesPlan with this project's settings: merge.autoAgreed grants what lib/autoAgreed.js grantFor allows (AUTO-MERGE-1). */
+function plannedAdd(queue, o, files, { owner = false, existsAtBase }) {
+  const H = require('./lib/hotspots.js');
+  const hotspots = H.hotspotsOf(CONFIG);
+  const protectedPaths = autoAcceptContext(queue).protectedPaths;
+  return require('./lib/ownedFilesAdd.js').addFilesPlan(o, files, {
+    tasks: queue.tasks,
+    protectedPaths,
+    isHotspot: (p) => H.isHotspot(p, hotspots),
+    owner,
+    existsAtBase,
+    autoGrant: require('./lib/autoAgreed.js').grantFor(o, { config: CONFIG, protectedPaths }),
+  });
+}
+
+/**
+ * GRANT-AUTO-3: what a track's `edit <id> --add-files` says about these files, for its file question (cli/owner.mjs):
+ * the same plan and the same misplaced check, so the two ways never differ. A misplaced path is refused by itself; the
+ * edit refuses the whole call.
+ */
+export function trackFilesPlan(queue, o, files) {
+  const misplaced = misplacedPaths(files);
+  const rest = files.filter((p) => !misplaced.some((x) => x.path === p));
+  const plan = rest.length ? plannedAdd(queue, o, rest, { existsAtBase: codeFilesAtBase() }) : { error: null, add: [], already: [], granted: [], refused: [] };
+  return { ...plan, misplaced };
 }
 
 /**

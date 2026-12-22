@@ -312,6 +312,13 @@ describe('queue.mjs question from a queue/ track branch (cli/owner.mjs cmdQuesti
     expect(some.stdout).toMatch(/Question set \(1\): TR-1\.more/);
     expect(p.questions()['TR-1.more'].actions).toEqual({ A: { task: 'TR-1', addFiles: [`${dir}/hook-push-guard.mjs`] } });
     expect(p.task().owned_files).toContain(`${dir}/merge-track.mjs`);
+    // The checks of edit --add-files: a secret file and a path whose folder is not in the repo stay in the question.
+    const before = p.task().owned_files;
+    const kept = p.ask('TR-1.kept', 'technical', ['--action', '1=TR-1:.env,config/secrets.json,lib/a.txt']);
+    expect(kept.stdout).toMatch(/Question set \(1\): TR-1\.kept/);
+    expect(kept.stdout).toMatch(/NOTE: lib\/a\.txt stays in the question: its folder is not in the repo; did you mean a\.txt\?/);
+    expect(p.questions()['TR-1.kept'].actions).toEqual({ A: { task: 'TR-1', addFiles: ['.env', 'config/secrets.json', 'lib/a.txt'] } });
+    expect(p.task().owned_files).toEqual(before);
   });
 
   it('on (default): a technical question is refused, a product question is registered', () => {

@@ -662,6 +662,20 @@ describe('a new review-rest task: LOWs of agreed work start approved, the rest a
     expect(rests()).toMatchObject([{ id: 'A-RV1', status: 'waiting', batched: true, labels: ['review-rest'] }]);
     expect(rests()[0].approved).toBeUndefined();
 
+    // A LOW with a file the grant rules still ask for goes into a proposed one too, and the line says which file.
+    reopenAs(p, 'reviewer#1:L1', ['reviewer#1:L8', 'reviewer#1:L9'], { file: '.github/workflows/ci.yml', text: 'a low on the CI file' });
+    const ci = p.run(['review-item', 'A', 'reviewer#1:L8', '--batch']);
+    expect(ci.code, ci.all).toBe(0);
+    expect(ci.all).toMatch(/A-RV2 is proposed and waits for your yes: the grant rules do not give it \.github\/workflows\/ci\.yml \(.+\)/);
+    expect(rests()).toMatchObject([{ id: 'A-RV1', status: 'waiting' }, { id: 'A-RV2', status: 'proposed' }]);
+    // Not into a rest task the owner approved before the finding was there either.
+    expect(p.run(['approve', 'A-RV2']).code).toBe(0);
+    expect(p.run(['review-item', 'A', 'reviewer#1:L9', '--batch']).all).toMatch(/A-RV3 is proposed/);
+    expect(rests().map((t) => t.status)).toEqual(['waiting', 'waiting', 'proposed']);
+    change((q) => {
+      q.tasks = q.tasks.filter((t) => !['A-RV2', 'A-RV3'].includes(t.id));
+    });
+
     // A MEDIUM never goes into the one that started approved: a proposed one is made for it.
     const batch = (key: string, extra: Record<string, unknown>) => {
       reopenAs(p, 'reviewer#1:L1', [key], extra);

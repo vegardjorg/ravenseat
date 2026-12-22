@@ -39,6 +39,7 @@ import { spawnSync } from 'node:child_process';
 
 import {
   a,
+  autoAcceptContext,
   BASE,
   branchFor,
   byName,
@@ -63,6 +64,7 @@ const RI = require('./lib/reviewItems.js');
 const RP = require('./lib/reviewItemPaths.js');
 const QA = require('./lib/queueArchive.js');
 const AA = require('./lib/autoAgreed.js');
+const HOT = require('./lib/hotspots.js');
 /** The cap of the queue.mjs add child (LH-T6). */
 const CHILD_TIMEOUT_MS = 120_000;
 const FLOG = require('./lib/findingLog.js');
@@ -589,10 +591,38 @@ const joinNotes = (...notes) => notes.filter((n) => n && String(n).trim()).join(
 
 /**
  * GRANT-AUTO-3 (owner 22.12): may a rest task with these findings start approved (waiting)? Only when merge.autoAgreed is
- * on, the source is agreed work and every finding is LOW. A MEDIUM, a HIGH or a finding without a severity never is.
+ * on, the source is agreed work and every finding is LOW. A MEDIUM, a HIGH or a finding without a severity never is, and
+ * neither is one with a file the grant rules do not give it (restFilesAsked): the caller checks that.
  */
 export function restStartsApproved(source, items, config) {
   return AA.on(config) && AA.agreed(source) && items.length > 0 && items.every((x) => x?.severity === 'L');
+}
+
+/**
+ * GRANT-AUTO-3: the files these findings name that the grant rules (lib/grantDecision.js) do not give a rest task, with
+ * the reason. The rest task owns every file its findings name, so without this check a still-asked file (a manifest,
+ * settings, the push guard) got an owner nobody said yes to. The decision reads a mission of its own that names no file:
+ * the reviewers' text is data, so a file it names is not a file the owner agreed to. A path that is no single repo file
+ * counts too.
+ * @param {string} source the task the findings come from (it is in review with these files, so it is no other owner)
+ * @param {object[]} items the findings
+ * @param {{ files: string[]|null, tasks: object[], config?: object, protectedPaths?: string[], isHotspot?: (p: string) => boolean, readText?: Function }} o
+ *   files: the base branch's files
+ * @returns {{ path: string, reason: string, rule: string }[]}
+ */
+export function restFilesAsked(source, items, { files, tasks, ...ctx }) {
+  const GD = require('./lib/grantDecision.js');
+  const task = { status: 'waiting', mission: 'Fix the deferred review findings.', owned_files: [] };
+  const others = tasks.filter((t) => t?.id !== source);
+  const out = new Map();
+  RP.resolveItems(items, files).owned.forEach((x, i) => {
+    const raw = String(items[i]?.file ?? '').trim();
+    const p = RI.itemFile(x);
+    if ((!p && (!raw || raw === '-')) || out.has(p ?? raw)) return;
+    const d = p ? GD.grantDecision(task, p, { ...ctx, tasks: others }) : { decision: GD.ASK, reason: 'it names no single file on the base branch', rule: 'no-file' };
+    if (d.decision !== GD.GRANT) out.set(p ?? raw, { reason: d.reason, rule: d.rule });
+  });
+  return [...out].map(([file, why]) => ({ path: file, ...why }));
 }
 
 /**
@@ -632,9 +662,23 @@ function toBatch(id, keys) {
   const fromRest = RI.isRestTask(o0);
   const items0 = keys.map((k) => RI.findItem(o0, k).item);
   // GRANT-AUTO-3: a rest task that started approved because it held only LOWs takes no other finding, so a MEDIUM never
-  // gets past the owner that way; it goes to a proposed one.
-  const approved = restStartsApproved(o0, items0, CONFIG);
-  const tasks0 = approved ? q0.tasks : q0.tasks.filter((t) => !(RI.isRestTask(t) && t.status === 'waiting' && !t.approved));
+  // gets past the owner that way; it goes to a proposed one. A finding with a file that needs the owner goes into no
+  // waiting rest task at all, one the owner approved before the finding was there included.
+  const lows = restStartsApproved(o0, items0, CONFIG);
+  const hotspots = AA.on(CONFIG) ? HOT.hotspotsOf(CONFIG) : [];
+  const asked = AA.on(CONFIG)
+    ? restFilesAsked(id, items0, {
+        files: baseFiles(),
+        tasks: q0.tasks,
+        config: CONFIG,
+        protectedPaths: autoAcceptContext(q0).protectedPaths,
+        isHotspot: (p) => HOT.isHotspot(p, hotspots),
+      })
+    : [];
+  // (A file another active task owns is never added to the rest task, only named, so it holds up no waiting one.)
+  const approved = lows && !asked.length;
+  const needsYes = asked.some((x) => x.rule !== 'other-task');
+  const tasks0 = q0.tasks.filter((t) => !(RI.isRestTask(t) && t.status === 'waiting' && (needsYes || !(lows || t.approved))));
   const spot = fromRest ? RI.restSpot(tasks0, o0, keys.length) : null;
   if (spot && spot.take < keys.length)
     die(
@@ -697,6 +741,11 @@ function toBatch(id, keys) {
     });
   });
   for (const w of warnings) console.log(w);
+  if (asked.length && existing?.status !== 'waiting')
+    console.log(
+      `${target} is proposed and waits for your yes: the grant rules do not give it ${asked.map((x) => `${x.path} (${x.reason})`).join(', ')}. ` +
+        `After a yes: ${CLI} approve ${target}`,
+    );
   return { closed, target, made: !existing };
 }
 
