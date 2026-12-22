@@ -1085,6 +1085,25 @@ describe('a reviewer that ends after the fix round started', () => {
     expect(m.code, m.all).toBe(0);
     expect(p.find().status).toBe('done');
   });
+
+  // reviewer-tests#3:M1: only receive itself notes the first review here (no resume, merge or review-item in between).
+  it('a second receive on a new commit with no fix round in between: the late HIGH of the first review still stops the merge', () => {
+    const p = project();
+    p.report(`${RES}\n\n# Report A\n`);
+    expect(p.run(['receive', 'A']).code).toBe(0);
+    const message = p.dispatchOf('reviewer');
+    p.g(['switch', '-q', 'queue/A'], p.worktree);
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'B.ts'), 'export const b = 1;\n');
+    p.g(['add', 'lib/B.ts'], p.worktree);
+    p.g(['commit', '-q', '-m', 'feat: one more'], p.worktree);
+    p.report(`${RES}\n\n# Report A, one more commit\n`);
+    const r2 = p.run(['receive', 'A']);
+    expect(r2.code, r2.all).toBe(0);
+    expect(p.find().review_rounds).toHaveLength(2);
+    p.reviewer('rev1', 'reviewer', HIGH, after(p.find().review_at, 1), message);
+    p.reviewer('rev2', 'reviewer', 'FINDINGS H=0 M=0 L=0', after(p.find().review_at, 2));
+    stopsOnIt(p);
+  });
 });
 
 // TEST-CONSOL-1 scenario 3: set done on the items a fix round records, with the stop switch on and then off (was two
