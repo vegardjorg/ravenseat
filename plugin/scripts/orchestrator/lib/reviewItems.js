@@ -819,7 +819,10 @@ function reviewGate({ required, since, reports, sha, round, tip }) {
       out.missing.push(type);
       (out.unread ??= []).push({ type, problem: last.problem });
     }
-    if (Number(last.report.counts?.H ?? 0) > 0) out.high.push({ type, H: Number(last.report.counts.H) });
+    // A bound file's HIGH stops too, beside a clean transcript or another client's newer file (one file per client, so
+    // each is that client's current report). It clears as any HIGH does: its items closed (highsClosed) or a new report.
+    const H = Math.max(...[last, ...bound.filter((r) => r.file)].map((r) => Number(r.report.counts?.H ?? 0)));
+    if (H > 0) out.high.push({ type, H });
   }
   return out;
 }
@@ -1028,11 +1031,12 @@ function unboundHint(gate, { short, id, cli }) {
         : `${type} answered with no review binding in its first message`,
   );
   // CLW-3 fix round 1 (L1): file reports only get the file's own remedy; a transcript keeps the first-message one.
-  if (list.every((x) => x.file))
-    return ` (${each.join('; ')}: copy the "Review binding:" line of the reviewer's prompt from the last ${cli} receive ${id} into the file)`;
+  const copy = `copy the "Review binding:" line of the reviewer's prompt from the last ${cli} receive ${id} into the file`;
+  if (list.every((x) => x.file)) return ` (${each.join('; ')}: ${copy})`;
   return (
     ` (${each.join('; ')}: the binding is read from the reviewer's first message only, so a reviewer continued with ` +
-    `SendMessage keeps its first round's; start a new reviewer with the message ${cli} receive ${id} printed)`
+    `SendMessage keeps its first round's; start a new reviewer with the message ${cli} receive ${id} printed` +
+    `${list.some((x) => x.file) ? `; for a report in a file, ${copy}` : ''})`
   );
 }
 

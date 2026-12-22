@@ -334,6 +334,8 @@ function forExecution(execution) {
     }
 
     const F = facts.CLI_FLAGS;
+    // The help does not say whether -p takes the prompt as its value or as a positional argument. The message goes right
+    // after it, which works either way as long as it never starts with "-": missionPrompt opens with "Ravenseat task".
     return {
       ...common,
       kind: 'antigravity.cli',

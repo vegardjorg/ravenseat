@@ -1,0 +1,1 @@
+Fixed: a HIGH finding in a reviewer's report file now stops the merge also when the same reviewer has a clean report from an agent, and the stop for an unbound report names the right remedy for each kind.

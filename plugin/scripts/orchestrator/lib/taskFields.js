@@ -222,7 +222,7 @@ function normalizeClient(task) {
   return task;
 }
 
-/** The classes that only read (the rest change files and commit). */
+/** The classes that only read (the rest change files and commit); receive and the pulse take their report as the delivery. */
 const READING_CLASSES = ['U'];
 
 /**
@@ -237,4 +237,4 @@ function clientWarning(task) {
   return `WARNING: ${task.id}: client ${id} only runs read-only here, and class ${task.class} is writing work; it can investigate but changes no file and makes no commit. Use class U, or the default client for the change.`;
 }
 
-module.exports = { KNOWN, queueOwned, dropQueueOwned, droppedWarning, nearest, unknownFields, unknownFieldWarning, clientOf, clientErrors, normalizeClient, clientWarning };
+module.exports = { KNOWN, queueOwned, dropQueueOwned, droppedWarning, nearest, unknownFields, unknownFieldWarning, clientOf, clientErrors, normalizeClient, clientWarning, READING_CLASSES };

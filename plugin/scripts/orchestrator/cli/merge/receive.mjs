@@ -444,8 +444,8 @@ function stopOnForeignAttempt(o0, { reply, reportText, reportPath }) {
 // missing report, an old one, one without a RESULT line, an unfinished one and a code task with no commits stay their own
 // stops, each with its own line (the old "Nothing to receive" path).
 
-/** The task classes whose delivery is a report and no commit (lib/taskFields.js READING_CLASSES). */
-const REPORT_CLASSES = ['U'];
+/** The task classes whose delivery is a report and no commit: the classes that only read. */
+const { READING_CLASSES: REPORT_CLASSES } = require('./lib/taskFields.js');
 
 /**
  * What a delivery with no commits is. Pure.
