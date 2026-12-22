@@ -134,7 +134,8 @@
 // Load-adaptive (scripts/test-load.mjs, setting testChanged.adaptLoad, default off since TSP-4): on a loaded machine one
 // decision (loadPlan, TEST-EFF-1) sets vitest's workers, the e2e forks and the timeouts, with one line saying so, and the
 // row gets load_cpu, load_free, load_workers and load_level. RAVENSEAT_TEST_LOAD=off turns it off for one run. Every run
-// row gets the effective workers and forks (poolFor).
+// row gets the effective workers and forks (poolFor). While other test runs are active, vitest and the guard tests get
+// fewer workers (scripts/lib/testWidth.mjs, TEST-WIDTH-1).
 //
 // The pick is a pure function (selectTests) over a list of changed files and the repo's files with their text, so it is
 // tested without git: scripts/__tests__/testChanged.test.mjs.
@@ -146,7 +147,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { E2E_LOCAL_FORKS, fixedArgs, fixedLine, loadLine, measurePlan, poolFor, vitestLoadArgs } from './test-load.mjs';
+import { joinTestRun } from './lib/testWidth.mjs';
+import { E2E_LOCAL_FORKS, fixedArgs, fixedLine, guardFilesAtOnce, loadLine, measurePlan, poolFor, underWidth, vitestLoadArgs } from './test-load.mjs';
 import { appendRun, DEFAULT_DAYS, enabled, fileTimesPath, logPath, readRuns, runStats, statsLines } from './test-runs.mjs';
 import { isUnitFile } from './test-pools.mjs';
 import { codeOnly, isP, lex, literal, scanCode, seamLines, unreasonedSeam } from './codeScanner.mjs';
@@ -281,7 +283,8 @@ export function estimateLine(tests, files, { measured = new Map(), use = DEFERRA
 function estimateInputs(files) {
   return {
     slow: slowTimes(files?.get(SLOW_LIST) ?? ''),
-    forks: poolFor({ argv: [], env: process.env }).forks ?? E2E_LOCAL_FORKS,
+    // width null: an estimate (also of a --list) is no test run, so it neither counts as one nor depends on the others.
+    forks: poolFor({ argv: [], env: process.env, width: null }).forks ?? E2E_LOCAL_FORKS,
     isUnit: (t) => isUnitFile(t, files?.get(t) ?? ''),
     sizeOf: (t) => Buffer.byteLength(files?.get(t) ?? ''),
   };
@@ -2736,10 +2739,16 @@ export function guardTests(changed, files) {
   return changed.filter((c) => c.status !== 'D' && GUARD_TEST.test(c.path) && files.has(c.path)).map((c) => c.path).sort();
 }
 
+/** The node arguments for guard tests, at most `width` files at once (TEST-WIDTH-1); null: Node's own count. Pure. */
+export function guardTestArgs(files, { width, cores } = {}) {
+  return ['--test', ...(width ? [`--test-concurrency=${guardFilesAtOnce({ cores, width })}`] : []), ...files];
+}
+
 /** Runs guard tests with node --test (as scripts/test-phases.mjs runGuards does) and gives the exit code. */
 function runGuardTests(files) {
   const { hiddenWindowsEnv } = require('../plugin/scripts/orchestrator/lib/hideWindows.cjs');
-  const r = spawnSync(process.execPath, ['--test', ...files], { cwd: ROOT, stdio: 'inherit', windowsHide: true, env: hiddenWindowsEnv(process.env) });
+  const args = guardTestArgs(files, { width: joinTestRun() });
+  const r = spawnSync(process.execPath, args, { cwd: ROOT, stdio: 'inherit', windowsHide: true, env: hiddenWindowsEnv(process.env) });
   return r.status ?? 1;
 }
 const guardLine = (files) => `test:changed: ${files.length} guard test(s) with node --test: ${files.join(' ')}`;
@@ -4206,11 +4215,14 @@ function vitest(testFiles, row, { own = [], explicit = false } = {}) {
     return logged({ ...row, run_s: 0, exit: refused.exit, tests: 0, failed: 0 }, refused.exit);
   }
   if (!split.main && !split.alone.length) return 0;
+  // TEST-WIDTH-1: before the environment is copied, so the vitest runs below get this run's width.
+  const width = joinTestRun();
   // HEAVY-CI-1: test-changed picks the heavy E2E files itself (a --gate run skips the slow list unless the change touches
   // a file or a file it imports directly, slowSkips), so vitest.config.mjs must not leave them out a second time.
   const env = { ...process.env, RAVENSEAT_FULL_E2E: '1' };
   // Load-adaptive (scripts/test-load.mjs, testChanged.adaptLoad): fewer workers and longer timeouts on a busy machine.
-  const { plan, load } = measurePlan(ROOT);
+  const { plan: measured, load } = measurePlan(ROOT);
+  const plan = underWidth(measured, width);
   if (plan) {
     console.log(loadLine(plan));
     row = { ...row, load_cpu: load?.cpuPct ?? undefined, load_free: load?.freeMemoryPct ?? undefined, load_workers: plan.workers, load_level: plan.level };

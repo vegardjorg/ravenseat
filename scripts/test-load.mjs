@@ -19,6 +19,8 @@
 // TESTRAM-1 (owner 17.12): every local run that names neither --maxWorkers nor --poolOptions.forks.maxForks also gets a
 // memory cap from os.freemem()/os.totalmem() (no process, no sample): at most 2 forks under 30 % free, 1 under 18 %
 // (memoryCap; RAVENSEAT_TEST_LOAD=off turns it off). poolFor's reason field names it.
+// TEST-WIDTH-1 (owner 22.12): every local run also takes fewer workers while other test runs are active (joinTestRun in
+// scripts/lib/testWidth.mjs). A count named on the command line or fixed in queue.config.json stands. The lowest number wins.
 // One line says what changed and why; the run row gets load_cpu, load_free, load_workers, load_level, and the effective
 // workers and forks (scripts/test-runs.mjs).
 //
@@ -38,6 +40,9 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import { coreCount, joinTestRun, MAX_WIDTH } from './lib/testWidth.mjs';
+
+export { coreCount };
 
 const require = createRequire(import.meta.url);
 
@@ -67,11 +72,6 @@ export const LOAD_LEVELS = [
   { level: 'busy', cpu: BUSY_CPU_PCT, free: LOW_FREE_PCT, workersShare: 1 / 4, forks: 2, timeoutMs: BUSY_TIMEOUT_MS },
   { level: 'normal', cpu: 40, free: 35, workersShare: 1 / 2, forks: 2, timeoutMs: null },
 ];
-
-/** The cores vitest counts (os.availableParallelism, as vitest's own percentage does). */
-export function coreCount() {
-  return os.availableParallelism?.() ?? os.cpus().length;
-}
 
 /** A worker value ('50%' or a number) as a count, the way vitest 3 resolves it (getWorkersCountByPercentage). */
 export function resolveWorkers(value, cores = coreCount()) {
@@ -114,15 +114,18 @@ export function ciMaxWorkers(env) {
 }
 
 /**
- * The pool for one vitest run (vitest.config.mjs; pure apart from the core count). Gives { maxWorkers, maxForks,
- * workers, forks }: maxWorkers for the config (the CI value, else LOCAL_MAX_WORKERS; vitest's CLI flag still wins on its
- * own), maxForks for poolOptions.forks (null in CI: vitest's own count), and workers and forks as the effective counts
- * for the run log. Locally the forks are an explicit --poolOptions.forks.maxForks, else min(E2E_LOCAL_FORKS, the
- * effective workers): a lowered --maxWorkers lowers the forks too.
+ * The pool for one vitest run (vitest.config.mjs). Gives { maxWorkers, maxForks,
+ * workers, forks }: maxWorkers for the config (the CI value, else LOCAL_MAX_WORKERS or the lower `width`; vitest's CLI flag
+ * still wins on its own), maxForks for poolOptions.forks (null in CI: vitest's own count), and workers and forks as the
+ * effective counts for the run log. Locally the forks are an explicit --poolOptions.forks.maxForks, else
+ * min(E2E_LOCAL_FORKS, the effective workers): a lowered --maxWorkers lowers the forks too.
+ * `width` (TEST-WIDTH-1): called with process.env, this counts the process as a test run and shares the machine with the
+ * other runs (joinTestRun); null: no such limit. Pure with any other env, apart from the core count.
  */
-export function poolFor({ argv = [], env = {}, cores = coreCount(), freeMem = os.freemem(), totalMem = os.totalmem() } = {}) {
+export function poolFor({ argv = [], env = {}, cores = coreCount(), freeMem = os.freemem(), totalMem = os.totalmem(), width = joinTestRun({ env, cores }) } = {}) {
   const ci = Boolean(env.CI);
-  const maxWorkers = (ci ? ciMaxWorkers(env) : null) ?? LOCAL_MAX_WORKERS;
+  const half = resolveWorkers(LOCAL_MAX_WORKERS, cores);
+  const maxWorkers = ci ? ciMaxWorkers(env) ?? LOCAL_MAX_WORKERS : width !== null && width < half ? width : LOCAL_MAX_WORKERS;
   const cliWorkers = flagValue(argv, '--maxWorkers') ?? flagValue(argv, '--max-workers');
   const workers = resolveWorkers(cliWorkers ?? maxWorkers, cores) ?? resolveWorkers(maxWorkers, cores);
   if (ci) return { maxWorkers, maxForks: null, workers, forks: null };
@@ -130,13 +133,27 @@ export function poolFor({ argv = [], env = {}, cores = coreCount(), freeMem = os
   let forks = cliForks ?? Math.max(1, Math.min(E2E_LOCAL_FORKS, workers));
   // TESTRAM-1: the memory cap, for every local run that names neither count (a named count is the caller's decision).
   // A malformed --maxWorkers=abc counts as unnamed, as a malformed maxForks does (cicd-RV83, TESTRAM-1 review L2).
-  const cap = resolveWorkers(cliWorkers, cores) === null && cliForks === null ? memoryCap({ env, freeMem, totalMem }) : null;
-  let reason = null;
+  const unnamed = resolveWorkers(cliWorkers, cores) === null && cliForks === null;
+  const cap = unnamed ? memoryCap({ env, freeMem, totalMem }) : null;
+  let reason = unnamed && forks < Math.min(E2E_LOCAL_FORKS, half) ? `other test runs are active: ${forks} e2e fork${forks === 1 ? '' : 's'}` : null;
   if (cap && cap.forks < forks) {
     forks = cap.forks;
     reason = cap.reason;
   }
   return { maxWorkers, maxForks: forks, workers, forks, reason };
+}
+
+/**
+ * How many guard test files (node --test) run at once: MAX_WIDTH at most, as several gates run side by side (Node's own
+ * default is every core but one), fewer on a small machine and with a lower `width` (TEST-WIDTH-1). Pure.
+ */
+export function guardFilesAtOnce({ cores = coreCount(), width = null } = {}) {
+  return Math.max(1, Math.min(width ?? MAX_WIDTH, cores - 1));
+}
+
+/** A load plan (loadPlan) with no more workers and forks than the run's width (TEST-WIDTH-1). Pure. */
+export function underWidth(plan, width) {
+  return plan && width !== null ? { ...plan, workers: Math.min(plan.workers, width), forks: Math.min(plan.forks, width) } : plan;
 }
 
 /** Free memory under this share (percent): at most 2 e2e forks per run (TESTRAM-1). */
