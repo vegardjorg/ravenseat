@@ -14,6 +14,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cleanGitEnv, copyRepoWithWorktree } from './fixtures/gitTemplate';
 
 type Task = Record<string, unknown> & { id: string; status: string };
 type Delivery = {
@@ -49,6 +50,7 @@ const L = require('../../../plugin/scripts/orchestrator/lib/queueLogic') as {
     lastMs?: number | null;
     startedMs?: number | null;
     delivery?: Delivery | null;
+    liveRun?: string | null;
     anotherBranch?: () => string | null;
   }) => string;
   deliveryLines: (l: Delivery[], now?: number) => string[];
@@ -159,7 +161,7 @@ describe('assessDelivery and assessActive', () => {
     expect(L.deliveryLines([])).toEqual([]);
   });
 
-  it('the signal goes before the heuristic; the heuristic is unchanged as the fallback', () => {
+  it('the signal goes before the heuristic; the heuristic is the fallback', () => {
     const del = L.assessDelivery(
       { id: 'A', status: 'running', started },
       report('2026-10-30T11:00:00Z', 'RESULT status=PARTIAL branch=queue/A'),
@@ -171,9 +173,13 @@ describe('assessDelivery and assessActive', () => {
     expect(L.assessActive({ status: 'review', commits: 2, delivery: del })).toBe(
       'DELIVERED (track-result.md PARTIAL, new round after receive)',
     );
-    expect(L.assessActive({ status: 'running', commits: 2, uncommitted: 0, lastMs: 21 * 60_000 })).toBe(
-      'DELIVERED (no report: commits, clean, quiet for 20 min)',
-    );
+    // TAKEOVER-LIVE-RUN-1: without a report quiet is not delivered (a long run can be under way), and a live run says so.
+    const quiet = { status: 'running', commits: 2, uncommitted: 0, lastMs: 21 * 60_000 };
+    expect(L.assessActive(quiet)).toBe('UNCERTAIN (no report: commits, clean, quiet for 20 min)');
+    expect(L.assessActive({ ...quiet, liveRun: 'gates --precheck' })).toBe('WORKING (live run: gates --precheck)');
+    expect(L.assessActive({ ...quiet, commits: 0, startedMs: 2 * 3_600_000, liveRun: 'gates' })).toBe('WORKING (live run: gates)');
+    // The report still goes first.
+    expect(L.assessActive({ ...quiet, liveRun: 'gates', delivery: del })).toBe('DELIVERED (track-result.md PARTIAL)');
     expect(L.assessActive({ status: 'running', commits: 2, uncommitted: 0, lastMs: 60_000 })).toBe(
       'UNCERTAIN',
     );
@@ -201,6 +207,60 @@ describe('assessDelivery and assessActive', () => {
     L.assessActive({ status: 'running', commits: 1, anotherBranch: () => String(++called) });
     expect(called).toBe(0);
   });
+});
+
+describe('queue-takeover.mjs: a quiet track with a live run (TAKEOVER-LIVE-RUN-1)', () => {
+  it('is WORKING while its run lives, UNCERTAIN when the run is another track\'s or over', () => {
+    const folder = tmp();
+    const repo = path.join(folder, 'repo');
+    const tree = path.join(folder, 'tree');
+    copyRepoWithWorktree(repo, tree, { extraBranch: { name: 'queue/A', files: { 'a.txt': 'a\n' }, message: 'feat: A' } });
+    const hourAgo = new Date(Date.now() - 3_600_000).toISOString();
+    const g = (cwd: string, ...args: string[]) =>
+      execFileSync('git', ['-C', cwd, ...ID, ...args], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: cleanGitEnv({ GIT_AUTHOR_DATE: hourAgo, GIT_COMMITTER_DATE: hourAgo }),
+      });
+    g(tree, 'commit', '-q', '--allow-empty', '-m', 'feat: A');
+    const started = new Date(Date.now() - 2 * 3_600_000).toISOString();
+    fs.writeFileSync(
+      path.join(folder, 'queue.json'),
+      JSON.stringify({ created: started, limits: {}, resolved: [], tasks: [{ id: 'A', title: 'A', class: 'K', status: 'running', started, branch: 'queue/A', depends_on: [], waiting_on: [], owned_files: [] }] }),
+    );
+    const configFile = path.join(folder, 'queue.config.json');
+    fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main' }));
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      QUEUE_FOLDER: folder,
+      QUEUE_CONFIG: configFile,
+      QUEUE_ROOT: repo,
+      QUEUE_GIT: repo,
+      QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
+      QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
+    };
+    delete env.QUEUE_SCRATCHPAD;
+    const assessment = () => {
+      const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue-takeover.mjs'), '--json'], { encoding: 'utf8', env, cwd: repo });
+      expect(r.stderr).toBe('');
+      return (JSON.parse(r.stdout) as { activeOnes: { assessment: string }[] }).activeOnes[0].assessment;
+    };
+    // A run as lib/waitMode.js keeps it: the meta file and the runner's pid (this test process is alive).
+    const runs = path.join(folder, 'runs');
+    fs.mkdirSync(runs);
+    const meta = (cwd: string) =>
+      fs.writeFileSync(
+        path.join(runs, 'gates-abc123.json'),
+        JSON.stringify({ command: 'gates', args: ['--precheck'], what: 'gates --precheck', cwd, startedAt: new Date().toISOString() }),
+      );
+    fs.writeFileSync(path.join(runs, 'gates-abc123.pid'), String(process.pid));
+    meta(tree);
+    expect(assessment()).toBe('WORKING (live run: gates --precheck)');
+    meta(repo);
+    expect(assessment()).toBe('UNCERTAIN (no report: commits, clean, quiet for 20 min)');
+    meta(tree);
+    fs.writeFileSync(path.join(runs, 'gates-abc123.done.json'), JSON.stringify({ exit: 0 }));
+    expect(assessment()).toBe('UNCERTAIN (no report: commits, clean, quiet for 20 min)');
+  }, 60_000);
 });
 
 describe('resumeBlock and resumePromptAdjust', () => {
@@ -284,6 +344,7 @@ describe('queue.mjs: pulse, deliveries, receive and resume against a temporary q
       execFileSync('git', ['-C', repo, ...ID, ...args], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
+        env: cleanGitEnv(),
       }).trim();
     // A configured base branch other than main: the prompts must use it.
     g(['init', '-q', '-b', 'develop']);

@@ -10,7 +10,7 @@
 //   2. Git state in mainTree (branch, HEAD, ahead/behind <remote>/<baseBranch>, leftover index.lock) and, when
 //      config().migrations.environmentFile is set, which environment the migrations are linked to.
 //   3. Each active task (running/review): commits on the branch ahead of baseBranch, age of the last commit, uncommitted in
-//      the worktree, and a classification: DELIVERED (ready for intake), WORKING (a new round under way), EMPTY (nothing completed), NO AGENT or UNCERTAIN.
+//      the worktree, and a classification: DELIVERED (ready for intake), WORKING (a new round or a live run under way), EMPTY (nothing completed), NO AGENT or UNCERTAIN.
 //      Adoption: track-result.md in the track folder with the RESULT line on top is the safe signal (DELIVERED with the status
 //      from the line); the heuristic is the fallback. Running tracks are adopted: `queue.mjs orchestrator pulse` reports
 //      new reports, and `queue.mjs resume <id>` makes the mission for a new agent on the same branch (fix round or
@@ -33,6 +33,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
+import { runOfTrack } from './cli/runStop.mjs';
 
 const require = createRequire(import.meta.url);
 const L = require('./lib/queueLogic.js');
@@ -132,6 +133,10 @@ const noAgent = new Map(
     now: NOW,
   }).map((x) => [x.id, x]),
 );
+// TAKEOVER-LIVE-RUN-1: the gate and test runs alive now. A runs folder that cannot be read gives none, and a quiet track is
+// then UNCERTAIN, never delivered.
+const W = require('./lib/waitMode.js');
+const live = W.liveRuns(W.runsFolder(QUEUE_FOLDER), { now: NOW });
 const activeOnes = tasks
   .filter((o) => ['running', 'review'].includes(o.status))
   .map((o) => {
@@ -146,7 +151,7 @@ const activeOnes = tasks
       : null;
     const startedMs = o.started ? NOW - Date.parse(o.started) : null;
     // Adoption: the safe signal first (track-result.md with the RESULT line on top, newer than the start and the last receive,
-    // in the task's or the QUEUE_SCRATCHPAD scratchpad); the heuristic (commits, clean worktree, 20 min) is the fallback.
+    // in the task's or the QUEUE_SCRATCHPAD scratchpad); the heuristic (a live run, commits, clean worktree) is the fallback.
     const delivery = L.assessDelivery(
       o,
       L.findTrackReport(o.id, [process.env.QUEUE_SCRATCHPAD, o.scratchpad]).report,
@@ -160,6 +165,7 @@ const activeOnes = tasks
       delivery,
       noAgent: noAgent.get(o.id) ?? null,
       workingRound: L.roundOpen(o) ? (o.attempts.at(-1).round ?? 0) : null,
+      liveRun: live.find((x) => runOfTrack(x.meta, { id: o.id, tree: wtPath ?? null }))?.what ?? null,
       // The work may be on another branch (e.g. hotfix/<id>): look for commits that mention the id.
       anotherBranch: () =>
         git(['log', '--all', '-1', '--format=%h', `--grep=${o.id}\\b`, '--extended-regexp']) || null,
