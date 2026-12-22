@@ -177,6 +177,61 @@ describe('never: a write without --apply, or an apply that removes a user entry'
     expect(added).toHaveLength(PLAN_EVENTS.length - 1);
   });
 
+  it('a user group with the same command but a narrower matcher does not count as covered; one that matches all does', () => {
+    const withMatcher = (matcher: string) => ({ hooks: { PreToolUse: [{ matcher, hooks: [{ type: 'command', command: COMMAND }] }] } });
+    const adds = (config: object) => SA.mergeHooks(config, POSIX_PLAN().hooks).added.some((a: { event: string }) => a.event === 'PreToolUse');
+    expect(adds(withMatcher('Bash'))).toBe(true);
+    expect(adds(withMatcher('*'))).toBe(false);
+    expect(adds(withMatcher(''))).toBe(false);
+  });
+
+  it('an apply with an id that has a backup already, and an undo with no record or no backup copy, change nothing', () => {
+    writeHooks(USER);
+    const r = SA.applyHooks({ plan: POSIX_PLAN(), home, backupRoot, apply: true, now: NOW });
+    writeHooks({ note: 'changed' });
+    expect(() => SA.applyHooks({ plan: POSIX_PLAN(), home, backupRoot, apply: true, now: NOW })).toThrow(/backup with this id exists already/);
+    expect(() => SA.undoApply({ home, backupRoot, id: '2026-01-01T00-00-00-000Z', apply: true })).toThrow(/No apply record/);
+    expect(() => SA.undoApply({ home, backupRoot, id: ID, apply: true })).toThrow(/changed since the apply/);
+    writeHooks(USER);
+    fs.rmSync(path.join(backupRoot, ID), { recursive: true });
+    const again = SA.applyHooks({ plan: POSIX_PLAN(), home, backupRoot, apply: true, now: NOW });
+    expect(again.backup).toBe(r.backup);
+    const applied = fs.readFileSync(hookFile());
+    fs.writeFileSync(path.join(again.backup, 'previous'), 'planted');
+    expect(() => SA.undoApply({ home, backupRoot, id: ID, apply: true })).toThrow(/does not match its record/);
+    fs.rmSync(path.join(again.backup, 'previous'));
+    expect(() => SA.undoApply({ home, backupRoot, id: ID, apply: true })).toThrow(/backup copy is missing/);
+    expect(fs.readFileSync(hookFile()).equals(applied)).toBe(true);
+  });
+
+  it.each(['previous', 'apply.json'])('undo refuses a link as %s inside the backup folder', (name) => {
+    writeHooks(USER);
+    const r = SA.applyHooks({ plan: POSIX_PLAN(), home, backupRoot, apply: true, now: NOW });
+    const applied = fs.readFileSync(hookFile());
+    fs.rmSync(path.join(r.backup, name));
+    junction(path.join(tmp, 'elsewhere-file'), path.join(r.backup, name));
+    expect(() => SA.undoApply({ home, backupRoot, id: ID, apply: true })).toThrow(`no plain file as ${name}`);
+    expect(fs.readFileSync(hookFile()).equals(applied)).toBe(true);
+  });
+
+  it('the cli: --undo without an id or with a flag as the id is refused, the undo dry run says so, and a call without the project is refused', () => {
+    writeHooks(USER);
+    SA.applyHooks({ plan: POSIX_PLAN(), home, backupRoot, apply: true, now: NOW });
+    const snap = snapshot(tmp);
+    const run = (args: string[], over: object = {}) => {
+      const lines: string[] = [];
+      const code = SA.cli({ args: ['--client', 'codex', ...args], pluginRoot: PLUGIN, env: { CODEX_HOME: home }, home: tmp, projectRoot: project, dataFolder: DATA, platform: 'linux', node: '/usr/bin/node', out: (l: string) => lines.push(l), err: (l: string) => lines.push(l), now: NOW, plan: POSIX_PLAN(), policyReady: () => true, ...over });
+      return { code, text: lines.join('\n') };
+    };
+    for (const args of [['--undo'], ['--undo', '--apply']]) expect(run(args)).toMatchObject({ code: 1, text: expect.stringContaining('An apply id') });
+    const dry = run(['--undo', ID]);
+    expect(dry.code).toBe(0);
+    expect(dry.text).toMatch(/^\[DRY\] restore the earlier hook file: /);
+    expect(dry.text).toContain('Nothing changed. Add --apply to undo.');
+    for (const over of [{ projectRoot: undefined }, { dataFolder: undefined }]) expect(run([], over)).toMatchObject({ code: 1, text: expect.stringContaining('its data folder are required') });
+    expect(snapshot(tmp)).toEqual(snap);
+  });
+
   it.each([
     ['not JSON', '{ "hooks": '],
     ['JSON with comments', '// mine\n{ "hooks": {} }'],
