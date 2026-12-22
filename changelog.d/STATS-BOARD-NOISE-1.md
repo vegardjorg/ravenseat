@@ -1,0 +1,1 @@
+Fixed: Statistics no longer warns about the 1h cache after a switch to 5m, calls a check busy without calm runs to compare, counts a push twice in the CI pass rate, or shows a cost trend from under 5 merged tasks.

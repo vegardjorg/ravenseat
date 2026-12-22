@@ -24,7 +24,8 @@
 //     `loadCalm` = the p50 of the last `recent` runs on a calm machine / best. A run is calm when its free memory
 //     (`min_free_memory_pct`, else `start_free_memory_pct`) was at least `calmFreePct` (the load guard's "all slots"
 //     level). A high loadNow with a low loadCalm is a busy machine; a high loadCalm is a gate that became slower.
-//     Both are null below MIN_FACTOR_RUNS green timed runs.
+//     Both are null below MIN_FACTOR_RUNS green timed runs; loadCalm also below MIN_CALM_RUNS calm runs: not measured,
+//     so a high loadNow alone never says busy (STATS-BOARD-NOISE-1).
 //   - reuse: the GF-6 measurement (lib/gateReuse.js), how many runs an earlier green run on the same tree, setup and
 //     toolchain would have spared. One line; it skips nothing.
 //   - layers (GATE-COUNT-1): per gate layer, the rows whose `layers` name it, over the rows that record `layers`;
@@ -41,6 +42,7 @@
 'use strict';
 
 const GR = require('./gateReuse.js');
+const LS = require('./loadSlots.js');
 const { LAYER_IDS } = require('./timeLogRows.js');
 
 /** Runs before "never red" says anything. */
@@ -49,8 +51,10 @@ const MIN_RUNS = 50;
 const WINDOW = 100;
 const RECENT = 10;
 const MIN_FACTOR_RUNS = 3;
-/** Free memory (%) from which a run counts as calm: the load guard's default for "all slots open". */
-const CALM_FREE_PCT = 40;
+/** Calm runs before the calm factor says anything; under it loadCalm is null ("not measured"). */
+const MIN_CALM_RUNS = 3;
+/** Free memory (%) from which a run counts as calm: the load guard's own default for "all slots open" (one source). */
+const CALM_FREE_PCT = LS.DEFAULTS.allSlotsFreeMemoryPct;
 /** A calm factor from here says the gate itself became slower; a factor now from LOAD_NOW (with a low calm one) says load. */
 const SLOWER = 1.5;
 const LOAD_NOW = 2;
@@ -71,7 +75,7 @@ function loadFactor(green, { window = WINDOW, recent = RECENT, calmFreePct = CAL
     best,
     latest,
     loadNow: round1(latest / best),
-    loadCalm: calm.length ? round1(percentile(calm, 0.5) / best) : null,
+    loadCalm: calm.length >= MIN_CALM_RUNS ?round1(percentile(calm, 0.5) / best) : null,
   };
 }
 
@@ -231,7 +235,7 @@ function healthLines(h) {
   const s = (x) => (x == null ? '?' : `${x} s`);
   const out = [`Gate health (${h.runs} run(s) in the time log and its archives; slowest by p95 first):`];
   const load = (c) =>
-    c.loadNow == null ? '' : `, load x${c.loadNow} now, ${c.loadCalm == null ? 'no calm run yet' : `x${c.loadCalm} on a calm machine`}`;
+    c.loadNow == null ? '' : `, load x${c.loadNow} now, ${c.loadCalm == null ? 'not measured on a calm machine' : `x${c.loadCalm} on a calm machine`}`;
   for (const c of h.commands)
     out.push(
       `  ${c.command}: ${c.runs} run(s), ${c.red} red, ${c.flaky} flaky, p50 ${s(c.p50)}, p95 ${s(c.p95)}, slowest ${s(c.max)}` +
@@ -243,9 +247,9 @@ function healthLines(h) {
   for (const c of h.commands) {
     if (c.loadCalm != null && c.loadCalm >= SLOWER)
       out.push(`HINT: ${c.command} is slower even on a calm machine (x${c.loadCalm} of its best): the gate itself became slower.`);
-    else if (c.loadNow != null && c.loadNow >= LOAD_NOW)
+    else if (c.loadCalm != null && c.loadNow >= LOAD_NOW)
       out.push(
-        `LOAD: ${c.command} took x${c.loadNow} of its best last time${c.loadCalm == null ? '' : ` but x${c.loadCalm} on a calm machine`}: ` +
+        `LOAD: ${c.command} took x${c.loadNow} of its best last time but x${c.loadCalm} on a calm machine: ` +
           'probably a busy machine, not a slower gate.',
       );
   }
@@ -272,4 +276,4 @@ function healthLines(h) {
   return out;
 }
 
-module.exports = { MIN_RUNS, WINDOW, RECENT, CALM_FREE_PCT, SLOWER, LOAD_NOW, percentile, rowsFromText, loadFactor, gateHealth, healthLines, layerCounts, layerLines };
+module.exports = { MIN_RUNS, WINDOW, RECENT, MIN_CALM_RUNS, CALM_FREE_PCT, SLOWER, LOAD_NOW, percentile, rowsFromText, loadFactor, gateHealth, healthLines, layerCounts, layerLines };

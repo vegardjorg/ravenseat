@@ -48,6 +48,8 @@ const WAIT_WARN_MEDIAN_MIN = 4 * 60;
 const WAIT_WARN_OLDEST_MIN = 24 * 60;
 /** The quota pace says nothing in the first hours of a quota week (a few % gone makes any use look fast). */
 const QUOTA_MIN_ELAPSED_PCT = 5;
+/** The cost per merged task is compared with the window before only with this many merged tasks in both. */
+const TREND_MIN_MERGED = 5;
 /** The most expensive tasks shown. */
 const EXPENSIVE = 5;
 /** The lines of the catch report the tab shows (the command prints them all). */
@@ -194,7 +196,8 @@ function topFigures({ queue, costQueue = null, events, rows = [], inOutPerDay, r
     costAllIn: {
       ...allIn,
       direct_median: directMedian({ queue: cq, events, from: now - win, to: now + 1 }),
-      previous: before.usd,
+      // STATS-BOARD-NOISE-1: null (the board draws no trend) when either window has too few merged tasks to compare.
+      previous: Math.min(allIn.merged, before.merged) >= TREND_MIN_MERGED ? before.usd : null,
     },
     costTrend: {
       this: thisWeek.merged ? round(thisWeek.usd_per_merged, 2) : null,

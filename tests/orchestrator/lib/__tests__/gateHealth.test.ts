@@ -300,7 +300,21 @@ describe('the load factor', () => {
     expect(G.healthLines(two).join('\n')).not.toMatch(/ x\d/);
     const busy = G.gateHealth([1, 2, 3].map((i) => gate(i, { gates: ['a'], durations: { a: 5 * i }, minFreeMemoryPct: 5 })), { calmFreePct: 40 });
     expect(busy.commands[0]).toMatchObject({ loadNow: 3, loadCalm: null });
-    expect(G.healthLines(busy).join('\n')).toContain('x3 now, no calm run yet');
+    const text = G.healthLines(busy).join('\n');
+    expect(text).toContain('x3 now, not measured on a calm machine');
+    expect(text).not.toMatch(/busy machine/); // unknown, so never blamed on the machine
+  });
+
+  it('STATS-BOARD-NOISE-1: calm is the load guard\'s own all-slots level, and under 3 calm runs the calm factor is not measured', () => {
+    const LS = require('../../../../plugin/scripts/orchestrator/lib/loadSlots.js'); // eslint-disable-line @typescript-eslint/no-require-imports
+    const at = LS.DEFAULTS.allSlotsFreeMemoryPct;
+    expect(G.CALM_FREE_PCT).toBe(at);
+    const runs = (calm: number) =>
+      [10, 10, 10, 30].map((sec, i) => gate(i, { gates: ['a'], durations: { a: sec }, minFreeMemoryPct: i < calm ? at : at - 1 }));
+    expect(G.gateHealth(runs(3)).commands[0]).toMatchObject({ loadNow: 3, loadCalm: 1 });
+    expect(G.healthLines(G.gateHealth(runs(3))).join('\n')).toMatch(/LOAD: a .*busy machine/);
+    expect(G.gateHealth(runs(2)).commands[0]).toMatchObject({ loadNow: 3, loadCalm: null });
+    expect(G.healthLines(G.gateHealth(runs(2))).join('\n')).not.toMatch(/LOAD: a/);
   });
 
   it('counts the best only over the window of recent green runs', () => {
@@ -355,7 +369,7 @@ describe('gates.mjs and the load factor', () => {
         env: { ...process.env, QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile, QUEUE_ROOT: folder, QUEUE_TIME_LOG: log },
       }).stdout;
     };
-    expect(health(50)).toContain('x2 now, no calm run yet');
+    expect(health(50)).toContain('x2 now, not measured on a calm machine');
     expect(health(30)).toContain('x2 now, x1 on a calm machine');
   });
 });
