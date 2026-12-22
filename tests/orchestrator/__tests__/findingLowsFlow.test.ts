@@ -11,6 +11,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { cleanEnvNoGit } from './helpers/runNode';
+
 const QUEUE = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
 
@@ -25,7 +27,7 @@ function setup() {
   const repo = path.join(folder, 'repo');
   fs.mkdirSync(repo);
   const g = (...args: string[]) =>
-    execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', env: cleanEnvNoGit(), stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   g('init', '-q', '-b', 'develop');
   g('commit', '-q', '--allow-empty', '-m', 'start');
   const onBase = g('rev-parse', 'HEAD');
@@ -49,12 +51,10 @@ function setup() {
   fs.writeFileSync(log, `${JSON.stringify(row(1, 'L'))}\n${JSON.stringify(row(2, 'M'))}\n`);
   const config = path.join(folder, 'queue.config.json');
   fs.writeFileSync(config, JSON.stringify({ baseBranch: 'develop' }));
-  const env = {
-    ...process.env, QUEUE_FOLDER: folder, QUEUE_CONFIG: config, QUEUE_ROOT: folder, QUEUE_GIT: repo,
+  const env = cleanEnvNoGit({
+    QUEUE_FOLDER: folder, QUEUE_CONFIG: config, QUEUE_ROOT: folder, QUEUE_GIT: repo,
     QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'), QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
-  } as NodeJS.ProcessEnv;
-  delete env.QUEUE_SCRATCHPAD;
-  delete env.QUEUE_SESSION;
+  });
   const runIn = (cwd: string, ...args: string[]) => {
     const r = spawnSync(process.execPath, [QUEUE, 'finding', ...args], { encoding: 'utf8', env, cwd });
     return { code: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
