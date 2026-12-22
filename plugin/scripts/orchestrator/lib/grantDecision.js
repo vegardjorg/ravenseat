@@ -59,6 +59,7 @@
 const OFA = require('./ownedFilesAdd.js');
 const G = require('./mergeGuard.js');
 const AA = require('./autoAgreed.js');
+const { parseJson } = require('./stateFile.js');
 
 const GRANT = 'grant';
 const ASK = 'ask';
@@ -635,9 +636,76 @@ function guardCommandFiles(command, read) {
   if (STATIC_CHECK.test(cmd)) return [];
   const name = /^npm run ([\w:-]+)$/.exec(cmd)?.[1];
   if (!name) return null;
-  const scripts = JSON.parse(read('package.json') ?? '{}')?.scripts ?? {};
+  const scripts = parseJson(read('package.json') ?? '{}')?.scripts ?? {};
   const chained = scripts[`pre${name}`] != null || scripts[`post${name}`] != null;
   return !chained && typeof scripts[name] === 'string' && STATIC_CHECK.test(scripts[name].trim()) ? [] : null;
+}
+
+/** The guards of the registry in the main tree and the reader for its other files. Throws on a registry it cannot read. */
+function readGuards(config, readText) {
+  const GR = require('./guardRegistry.js');
+  const file = OFA.norm(require('./store/families.js').treeFileOf('guards', config ?? {}) || GR.DEFAULT_FILE);
+  const reader = readText ?? repoReader(null);
+  const read = (p) => reader(p, { mainOnly: true });
+  const { registry, error } = GR.parse(read(file));
+  if (error) throw new Error(error);
+  return { guards: registry.guards, read };
+}
+
+/**
+ * The words of a command, lower case, with those of every package script it may run (any word that is a script's name, so
+ * options before the name do not matter). A static checker's globs are the files it reads, not its script: left out.
+ */
+function commandWords(command, scripts, seen = new Set()) {
+  const cmd = String(command ?? '').trim();
+  const checker = STATIC_CHECK.test(cmd);
+  const words = cmd.split(/[\s"'`=;&|()]+/).filter((w) => w && !(checker && w.includes('*')));
+  const out = words.map((w) => OFA.norm(w).toLowerCase());
+  if (!/\b(?:npm|pnpm|yarn|bun)\b|--run\b/.test(cmd)) return out;
+  for (const w of words)
+    for (const name of [`pre${w}`, w, `post${w}`])
+      if (typeof scripts[name] === 'string' && !seen.has(name)) out.push(...commandWords(scripts[name], scripts, seen.add(name)));
+  return out;
+}
+
+/** The scripts of package.json, {} when it is missing or broken: the guard commands' own words are still compared. */
+function packageScripts(read) {
+  try {
+    return parseJson(read('package.json') ?? '{}')?.scripts ?? {};
+  } catch {
+    return {}; // error-ignored: a broken package.json is no reason to ask the owner about every file
+  }
+}
+
+/**
+ * Why `s`, no test, is a guard script: a word of a registered guard's command or runner (commandWords) has the file's
+ * name as its last path part, with or without the extension or as a glob, or the guard's fixture is or holds the file.
+ * The folder is not compared, so a file of the same name elsewhere is asked too. Else null: a command that cannot be
+ * read is no reason to stop a source file, so unlike registeredGuard an unknown one is not. A folder in a command does
+ * not count, and a file the script imports is not looked up. Throws on a registry it cannot read.
+ */
+function guardScript(s, config, readText) {
+  const { guards, read } = readGuards(config, readText);
+  if (!guards.length) return null;
+  const key = s.toLowerCase();
+  const base = key.split('/').pop();
+  const stem = base.replace(/(?<=.)\.[^.]*$/, '');
+  const scripts = packageScripts(read);
+  const names = (word) => {
+    const w = word.replace(/\{[^}]*\}|\[[^\]]*\]/g, '*'); // braces and brackets as "any": wider, never narrower
+    const last = w.split('/').pop();
+    if (last === base || last === stem) return true;
+    const glob = w.search(/[*?]/);
+    if (glob < 0) return false;
+    // A last part of wildcards alone (scripts/*) names no file: only its folder counts.
+    return (/\w/.test(last) && /[*?]/.test(last) && G.globMatch(last, base)) || (w.lastIndexOf('/', glob) > 0 && key.startsWith(w.slice(0, w.lastIndexOf('/', glob) + 1)));
+  };
+  for (const g of guards) {
+    const fixture = OFA.norm(g.fixture ?? '').replace(/\/$/, '').toLowerCase();
+    if ((fixture && (key === fixture || key.startsWith(`${fixture}/`))) || [g.command, g.runner].some((c) => commandWords(c, scripts).some(names)))
+      return 'a guard script (named in the guard registry)';
+  }
+  return null;
 }
 
 /**
@@ -647,15 +715,10 @@ function guardCommandFiles(command, read) {
  * no plain path (a glob, braces, brackets) may name any test. Throws on a registry or package.json it cannot read.
  */
 function registeredGuard(s, config, readText) {
-  const GR = require('./guardRegistry.js');
-  const file = OFA.norm(require('./store/families.js').treeFileOf('guards', config ?? {}) || GR.DEFAULT_FILE);
-  const reader = readText ?? repoReader(null);
-  const read = (p) => reader(p, { mainOnly: true });
-  const { registry, error } = GR.parse(read(file));
-  if (error) throw new Error(error);
+  const { guards, read } = readGuards(config, readText);
   const key = s.toLowerCase().replace(/(^|\/)__snapshots__\//g, '$1');
   let unknown = null;
-  for (const g of registry.guards) {
+  for (const g of guards) {
     const runs = [g.command, g.runner].filter((c) => c != null && c !== '').map((c) => guardCommandFiles(c, read));
     const fixture = g.fixture == null || g.fixture === '' ? null : require('node:path').posix.normalize(OFA.norm(g.fixture)).replace(/\/$/, '').toLowerCase();
     if ([...runs.flatMap((f) => f ?? []), ...(fixture ? [fixture] : [])].some((f) => key.includes(f))) return 'a guard test (named in the guard registry)';
@@ -667,18 +730,19 @@ function registeredGuard(s, config, readText) {
 /**
  * OWNED-FILES-AUTO-1 (owner 22.12, for any project): why a path is never granted automatically, also when it imports an
  * owned file, or null: a migration (the project's migrations.folder too), an auth or RLS file (isAuthPath), and a guard
- * test (tests/guards/ or the guard registry, registeredGuard). A registry that cannot be read counts every test as one.
+ * (tests/guards/, or a test or script the guard registry names: registeredGuard, guardScript). A registry that cannot be
+ * read counts every file as one.
  */
 function neverAutoReason(p, { config, readText } = {}) {
   const s = OFA.norm(p);
   if (G.isMigrationPath(s, config?.migrations)) return 'a migration';
   if (isAuthPath(s)) return 'an auth or RLS file';
   if (GUARD_TESTS.test(s)) return 'a guard test';
-  if (!AA.isTrackTest(s) && !TEST_NAME.test(s.split('/').pop()) && !TEST_FOLDER.test(s)) return null;
+  const test = AA.isTrackTest(s) || TEST_NAME.test(s.split('/').pop()) || TEST_FOLDER.test(s);
   try {
-    return registeredGuard(s, config, readText);
+    return test ? registeredGuard(s, config, readText) : guardScript(s, config, readText);
   } catch {
-    return 'maybe a guard test (the guard registry cannot be read)'; // error-ignored: fails closed, no automatic grant
+    return `maybe a guard ${test ? 'test' : 'script'} (the guard registry cannot be read)`; // error-ignored: fails closed, no automatic grant
   }
 }
 
