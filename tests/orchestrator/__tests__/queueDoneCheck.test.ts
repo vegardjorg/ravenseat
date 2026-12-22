@@ -151,6 +151,8 @@ describe('queue.mjs receive, resume and merge with a done command', () => {
     expect(find()).toMatchObject({
       status: 'review',
       done_check: { ok: false, exit: 1, step: 'receive' },
+      // A red receive counts the commits too, so merge never reads an earlier round's count.
+      received_commits: 1,
       resumed: [{ round: 1, reason: 'fix' }],
     });
     expect((find().blocks as { code: string; to?: string }[]).find((b) => !b.to)?.code).toBe('gate-red');

@@ -47,6 +47,15 @@ const DS = require('./lib/logic/pick.js'); // DELIVERY-STATE-1: markReceived
 const GB = require('./lib/gitSurfaceBaseline.js');
 
 /**
+ * The commits receive counted on the branch, set by every path that records a delivery (also the red ones), so merge
+ * never reads the count of an earlier round. Not known: none is kept, and merge falls back to the RESULT line's.
+ */
+export function recordCommits(o, gi) {
+  if (Number.isInteger(gi?.commits)) o.received_commits = gi.commits;
+  else delete o.received_commits;
+}
+
+/**
  * The gate and done command step of receive (cmdReceive, after the intake): the quick gates bound to the delivered tip,
  * then the done command. A red one does not return (a fix round, exit 1 or 8; an owner question, exit 8; tampered: the
  * owner's stop). Returns { gateCheck, recordAttempt, doneCheck } for the package and the record.
@@ -117,6 +126,7 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
         if (s.error) die(s.error);
       }
       if (result) o.result = result;
+      recordCommits(o, gi);
       o.review_package = folder;
       DS.markReceived(o); // DELIVERY-STATE-1: a delivery from `deliver` is received now (red, but received)
       o.gate_check = gateCheck.record;
@@ -188,6 +198,7 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
         if (s.error) die(s.error);
       }
       if (result) o.result = result;
+      recordCommits(o, gi);
       o.review_package = folder;
       DS.markReceived(o); // DELIVERY-STATE-1
       if (gateCheck.record) o.gate_check = gateCheck.record;
@@ -205,7 +216,7 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
     if (!o0.picked_by) pulseCursor(`receive ${id} done command red`);
     doneCommandRed(id, doneCheck, { scratch });
   }
-  unregisteredQuestionStop({ id, o0, scratch, folder, trackFound, result, asked, recordAttempt, gateCheck, doneCheck, pin, freshPackage });
+  unregisteredQuestionStop({ id, o0, gi, scratch, folder, trackFound, result, asked, recordAttempt, gateCheck, doneCheck, pin, freshPackage });
   return { gateCheck, recordAttempt, doneCheck, ...(upgrade?.upgrade ? { result } : {}) };
 }
 
@@ -704,12 +715,13 @@ export const UNREADABLE_STALE_MS = 30_000;
  * taker may have won), and taken on the next try. An unreadable claim (empty, half written, not JSON, no pid) younger
  * than UNREADABLE_STALE_MS is never removed: a receive that has just created its claim may not have written it yet, so
  * deleting it let two receives run. It is read again after a short wait (`wait(ms)`). An older one (`age(file)` in ms)
- * was left by a receive killed before its write: it is removed and taken over like a dead holder's. After the last try
- * the receive goes on unclaimed, as before.
+ * was left by a receive killed before its write: it is removed and taken over like a dead holder's. One the disk refuses to
+ * read (EBUSY, EPERM, EMFILE) may be a live receive's, so it is retried and never removed at any age (merge's
+ * receiveRunningStop names it). After the last try the receive goes on unclaimed, as before.
  * @returns {'claimed'|'unclaimed'}
  */
 export function claimFile(file, body, { alive, onClaimed = () => {}, onLive = () => false, read = (f) => fs.readFileSync(f, 'utf8'), wait = sleepSync, tries = CLAIM_TRIES, age = (f) => Date.now() - fs.statSync(f).mtimeMs, lockAge = (f) => Date.now() - fs.statSync(f).mtimeMs, lockWrite = (f, text) => fs.writeFileSync(f, text, { flag: 'wx' }) } = {}) {
-  const takeover = { age, lockAge, lockWrite };
+  const takeover = { lockAge, lockWrite };
   for (let i = 0; i < tries; i++) {
     try {
       fs.writeFileSync(file, body, { flag: 'wx' });
@@ -726,6 +738,11 @@ export function claimFile(file, body, { alive, onClaimed = () => {}, onLive = ()
     } catch (e) {
       // A claim removed since the write failed: the next exclusive write decides.
       if (e?.code === 'ENOENT') continue;
+      if (raw === null) {
+        // The disk refused the read (EBUSY, EPERM, EMFILE): the claim may be a live one, so its age is not asked.
+        if (i < tries - 1) wait(25 * (i + 1));
+        continue;
+      }
       held = null;
     }
     if (!held || typeof held !== 'object' || !Number.isInteger(held.pid)) {
@@ -766,12 +783,10 @@ export const TAKEOVER_LOCK_STALE_MS = 30_000;
  * claim itself is never moved, so a live claim is never hidden and never needs putting back. Only a taker deletes a
  * claim of another pid, and a new claim is only written with an exclusive write while no claim exists, so the claim
  * cannot change between that read and the delete. A lock older than TAKEOVER_LOCK_STALE_MS (a taker killed inside it)
- * is removed, and the next try takes it. A claim that could not be read at all (`raw` null, autonomi-RV6) and still
- * cannot be read under the lock is removed when `age(file)` is still over UNREADABLE_STALE_MS, so it never turns the
- * one-receive rule off for good.
+ * is removed, and the next try takes it. A claim the disk refuses to read under the lock is kept: it may be a live one.
  * @returns {'done'|'busy'} busy: another taker holds the lock, so the caller waits before its next try. Never throws.
  */
-function takeOverIfSame(file, raw, read, { age, lockAge, lockWrite }) {
+function takeOverIfSame(file, raw, read, { lockAge, lockWrite }) {
   const lock = `${file}.takeover`;
   try {
     lockWrite(lock, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
@@ -785,19 +800,9 @@ function takeOverIfSame(file, raw, read, { age, lockAge, lockWrite }) {
     return 'busy';
   }
   try {
-    let now = null;
-    let unreadable = false;
-    try {
-      now = read(file);
-    } catch (e) {
-      now = null; // error-ignored: gone (ENOENT, nothing to remove) or unreadable now (judged below)
-      unreadable = e?.code !== 'ENOENT';
-    }
-    if (now !== null && now === raw) fs.rmSync(file, { force: true });
-    // autonomi-RV6 kept: unreadable when read and still unreadable and old under the lock: a dead creator's leftover.
-    else if (raw === null && unreadable && age(file) > UNREADABLE_STALE_MS) fs.rmSync(file, { force: true });
+    if (read(file) === raw) fs.rmSync(file, { force: true });
   } catch {
-    // error-ignored: the claim could not be removed; the next exclusive write decides
+    // error-ignored: the claim is gone, or could not be read or removed; the next exclusive write decides
   } finally {
     try {
       fs.rmSync(lock, { force: true });
@@ -1230,7 +1235,7 @@ function gateTimeSay(id, { from, laneWaitSec = 0, fast = false }) {
  * what the audit found, and the cost falls on the track that broke its own rule, not the owner.
  * receiveChecks.unregisteredQuestions false: the NOTE and the marked card, as before.
  */
-function unregisteredQuestionStop({ id, o0, scratch, folder, trackFound, result, asked, recordAttempt, gateCheck, doneCheck, pin = null, freshPackage = null }) {
+function unregisteredQuestionStop({ id, o0, gi, scratch, folder, trackFound, result, asked, recordAttempt, gateCheck, doneCheck, pin = null, freshPackage = null }) {
   if (!asked || result?.status === 'PARTIAL' || CONFIG.receiveChecks?.unregisteredQuestions === false) return;
   const reg = L.registeredQuestions(read(), id, asked.count);
   const line = L.registeredQuestionNote(id, reg, CLI, { stop: true });
@@ -1251,6 +1256,7 @@ function unregisteredQuestionStop({ id, o0, scratch, folder, trackFound, result,
       if (s.error) die(s.error);
     }
     if (result) o.result = result;
+    recordCommits(o, gi);
     o.review_package = folder;
     DS.markReceived(o); // DELIVERY-STATE-1
     if (gateCheck.record) o.gate_check = gateCheck.record;

@@ -477,6 +477,19 @@ describe('BATCH-SAFE-PACK-1: the batch through real processes (the pure rules: b
     expect(await ready()).toBe('A B');
   });
 
+  it('merge and merge --batch stop on a receive claim the disk refuses to read', async () => {
+    const p = project({});
+    p.track('A', { 'a.txt': 'A\n' });
+    // A folder in the claim's place: reading it is refused (EISDIR), as a locked file is (EBUSY).
+    fs.mkdirSync(path.join(p.folder, 'receive-claims', 'default--A.json'), { recursive: true });
+    for (const args of [['merge', '--batch', 'A'], ['merge', 'A', '--without-fill']]) {
+      const r = await p.run(...args);
+      expect(r.code, `${args.join(' ')}\n${r.out}`).not.toBe(0);
+      expect(r.out, args.join(' ')).toMatch(/default--A\.json could not be read \(E[A-Z]+\)/);
+      expect(p.find('A').status, args.join(' ')).toBe('review');
+    }
+  });
+
   it('two processes that write the batch run file at the same time keep each other\'s rows', async () => {
     const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-bq-')));
     temporary.push(folder);
