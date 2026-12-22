@@ -9,6 +9,10 @@
 // uncommitted change in a file a batch task changes stops it the same way; (3) an untracked file a task adds, inside an
 // untracked folder, stops it before any gate; (4) another file in that folder does not; (5) work that appears after
 // the gate stops the fast-forward, keeps the green batch, and `merge --batch --resume` lands it once settled.
+// BATCH-RECHECK-1, the queue's side of the same look before the fast-forward (its rules: lib/__tests__/batchRecheck.test.ts):
+// (6) a task parked while the gate runs does not land, the output names it and why, and the rest is gated once more and
+// lands; (7) a task with a new commit does not land, also through a merge lock held for a moment, and a rest too small
+// for a batch stays in review with its own next command.
 // Temporary queues and repos only (QUEUE_FOLDER, QUEUE_GIT), the gate an injected runner (QUEUE_MERGE_RUNNING).
 // =============================================================
 /* e2e-ok: runs merge --batch as a process in temporary repos */
@@ -23,6 +27,7 @@ import { seedQueue } from './helpers/seedQueue';
 type Task = Record<string, unknown> & { id: string; status: string };
 
 const QUEUE = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
+const MERGE_LOCK = path.resolve(path.dirname(QUEUE), 'lib', 'mergeLock.js');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid', '-c', 'core.autocrlf=false'];
 
 const temporary: string[] = [];
@@ -68,7 +73,9 @@ function cleanEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
 /**
  * A temporary project on develop with tracks in review and an injected green gate that notes each step it runs. When
  * the file `dirty-at-gate` names a path, the batch gate writes that file into the main checkout (work that appears
- * while the gate runs).
+ * while the gate runs). `atGate` is done once, while the first batch gate runs: `patch` sets fields on tasks in
+ * queue.json, `commitOn` puts a new commit on that task's branch, and `holdLock` takes the merge lock for the test's own
+ * live process (the test gives it back).
  */
 function project() {
   const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-bm-userwork-')));
@@ -95,12 +102,17 @@ function project() {
   );
   const steps = path.join(folder, 'steps.log');
   const dirtyAt = path.join(folder, 'dirty-at-gate');
+  const spec = path.join(folder, 'at-gate.json');
   const runnerFile = path.join(folder, 'runner.mjs');
   fs.writeFileSync(
     runnerFile,
     [
       "import fs from 'node:fs';",
       "import path from 'node:path';",
+      "import { spawnSync } from 'node:child_process';",
+      "import { createRequire } from 'node:module';",
+      `const [folder, repo, spec, lock, ID] = ${JSON.stringify([folder, repo, spec, MERGE_LOCK, ID])};`,
+      "const git = (...args) => spawnSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8' }).stdout.trim();",
       'export default ({ step }) => {',
       `  fs.appendFileSync(${JSON.stringify(steps)}, step + '\\n');`,
       `  const dirtyAt = ${JSON.stringify(dirtyAt)};`,
@@ -108,6 +120,19 @@ function project() {
       "    const rel = fs.readFileSync(dirtyAt, 'utf8').trim();",
       '    fs.rmSync(dirtyAt);',
       `    fs.writeFileSync(path.join(${JSON.stringify(repo)}, rel), 'the user\\'s own work\\n');`,
+      '  }',
+      "  if (step === 'batch-gate' && fs.existsSync(spec)) {",
+      "    const x = JSON.parse(fs.readFileSync(spec, 'utf8'));",
+      '    fs.rmSync(spec);',
+      "    const file = path.join(folder, 'queue.json');",
+      "    const q = JSON.parse(fs.readFileSync(file, 'utf8'));",
+      '    for (const t of q.tasks) Object.assign(t, x.patch?.[t.id] ?? {});',
+      '    fs.writeFileSync(file, JSON.stringify(q));',
+      '    if (x.commitOn) {',
+      "      const ref = 'refs/heads/queue/' + x.commitOn;",
+      "      git('update-ref', ref, git('commit-tree', ref + '^{tree}', '-p', ref, '-m', 'more work'));",
+      '    }',
+      "    if (x.holdLock) createRequire(import.meta.url)(lock).acquire(folder, { task: 'SOLO', command: 'merge', pid: process.ppid, retryMs: 0 });",
       '  }',
       "  return { code: 0, out: 'ALL GREEN' };",
       '};',
@@ -158,7 +183,11 @@ function project() {
     fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
     fs.writeFileSync(path.join(repo, rel), text);
   };
-  return { folder, repo, g, run, ranSteps, find, track, write, dirtyAt, start: g(['rev-parse', 'develop']) };
+  const start = g(['rev-parse', 'develop']);
+  const atGate = (x: { patch?: Record<string, Partial<Task>>; commitOn?: string; holdLock?: boolean }) => fs.writeFileSync(spec, JSON.stringify(x));
+  /** The subjects on develop since the start, first parents only, oldest first. */
+  const landed = () => g(['log', '--first-parent', '--format=%s', `${start}..develop`]).split('\n').filter(Boolean).reverse();
+  return { folder, repo, g, run, ranSteps, find, track, write, dirtyAt, atGate, landed, start };
 }
 
 const batchSteps = (p: ReturnType<typeof project>) => p.ranSteps().filter((s) => s.startsWith('batch-'));
@@ -236,5 +265,47 @@ describe('LOG-11 / BATCH-USERWORK-1: merge --batch checks the checkout before an
     expect(again.out).toContain('BATCH DONE');
     expect(batchSteps(p)).toEqual(['batch-gate']);
     expect(p.find('A').status).toBe('done');
+  });
+});
+
+describe('BATCH-RECHECK-1: merge --batch looks at each task again right before it lands', { concurrent: true, timeout: 240_000 }, () => {
+  it('a task parked while the gate ran does not land; the rest is gated again without it and lands', async () => {
+    const p = project();
+    for (const id of ['A', 'B', 'C']) p.track(id, { [`${id.toLowerCase()}.txt`]: `${id}\n` });
+    p.atGate({ patch: { A: { parked: { by: 'owner', at: '2026-01-02T00:00:00.000Z', reason: 'two open findings' } } } });
+    const r = await p.run('merge', '--batch', 'A', 'B', 'C');
+    expect(p.landed(), r.out).toEqual(["Merge branch 'queue/B' into develop", "Merge branch 'queue/C' into develop"]);
+    expect(r.out).toMatch(/NOT MERGED A: held in review by owner since [^\n]*: two open findings/);
+    expect(r.out).toMatch(/B, C: the gate runs once more, without A/);
+    expect(r.out).toContain('BATCH DONE: 2 task(s)');
+    expect(r.code, r.out).toBe(0);
+    expect(batchSteps(p)).toEqual(['batch-gate', 'batch-gate']);
+    expect(p.find('A').status).toBe('review');
+    for (const id of ['B', 'C']) expect(p.find(id).status).toBe('done');
+    expect(fs.existsSync(path.join(p.folder, 'merge-state---batch.json'))).toBe(false);
+  });
+
+  it('a new commit while the gate ran keeps the task out, after waiting for a merge lock held for a moment; nothing lands', async () => {
+    const p = project();
+    for (const id of ['A', 'B']) p.track(id, { [`${id.toLowerCase()}.txt`]: `${id}\n` });
+    p.atGate({ commitOn: 'B', holdLock: true });
+    const lock = path.join(p.folder, '.mergeLock');
+    let seen = false;
+    const poll = setInterval(() => {
+      if (seen || !fs.existsSync(lock)) return;
+      seen = true;
+      setTimeout(() => fs.rmSync(lock, { recursive: true, force: true }), 1500);
+    }, 50);
+    const r = await p.run('merge', '--batch', 'A', 'B');
+    clearInterval(poll);
+    expect(r.out).toMatch(/The merge lock is held by merge SOLO [^\n]*waiting up to \d+ s/);
+    expect(r.out).toMatch(/NOT MERGED B: its branch has new commits since the gate/);
+    expect(r.out).toMatch(/A stays in review[^\n]*merge A/);
+    expect(r.code).toBe(1);
+    expect(p.landed()).toEqual([]);
+    expect(batchSteps(p)).toEqual(['batch-gate']);
+    for (const id of ['A', 'B']) expect(p.find(id).status).toBe('review');
+    expect(fs.existsSync(path.join(p.folder, 'merge-state---batch.json'))).toBe(false);
+    expect(fs.existsSync(lock)).toBe(false);
   });
 });

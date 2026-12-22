@@ -2,7 +2,7 @@
 // batchRecheck.test.ts: BATCH-RECHECK-1, the rules of merge --batch's look at each task right before it lands
 // (cli/merge/mergeChecks.mjs landingStops, landingStopLines, fixRoundStop) and its wait for the merge lock
 // (cli/merge/lock.mjs waitForLock). Pure: the queue, the branch tips, the clock and the lock are handed in; no process.
-// The real entry is in __tests__/batchRecheckFlow.test.ts.
+// The real entry is in __tests__/batchUserWork.test.ts.
 // =============================================================
 import { beforeAll, describe, expect, it } from 'vitest';
 
