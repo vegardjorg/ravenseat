@@ -17,6 +17,10 @@
 //   ravenseat finding log --source external:<name> --stage <s> --severity H|M|L --class <c> [--file] [--line] [--commit]
 //        [--task] "<summary>"   or   ravenseat finding log --from <file.jsonl>
 //        findings from a review run outside Ravenseat as finding log rows (XR-2); a half row refuses the call.
+//   ravenseat finding lows [--all] [--json]
+//        the deferred Low findings with no recorded outcome, by file and scored (lib/lowFindings.js); --all: every one.
+//   ravenseat finding outcome <F-id> fixed|gone|covered|left --evidence "..."
+//        what became of a deferred Low, as a follow-up row in the finding log.
 // The rules (where it lands, dedup, when it stops being new) are in lib/queueFindings.js. The write goes through
 // cli/planShared.mjs editPlans: the same lock, changelog and `ravenseat plan undo` as every plan command.
 //
@@ -28,7 +32,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
-  a, BASE, CLI, cut, die, editLogged, L, positional, PREFIX, queueBranchId, readPlans, readQueueForPlan, require, TIME_LOG,
+  a, BASE, CLI, cut, die, editLogged, git, L, positional, PREFIX, queueBranchId, readPlans, readQueueForPlan, require, TIME_LOG,
   val, WIDTH,
 } from './context.mjs';
 import { editPlans, planAnswer } from './planShared.mjs';
@@ -198,7 +202,50 @@ function findingLogCmd() {
 }
 
 /**
- * The finding log is the owner's record: `finding log` and `finding stages --apply` write it directly, so they refuse
+ * `ravenseat finding lows [--all] [--json]`: every deferred Low without a recorded outcome, also when its rest task or
+ * pack is done, grouped by file and scored (lib/lowFindings.js).
+ * Friction note: read only, 0 tokens, stops nothing, so no setting.
+ */
+function findingLows() {
+  const LF = require('./lib/lowFindings.js');
+  const { rows, warnings } = require('./lib/findingLog.js').read(null, { includeArchive: true });
+  const r = LF.lowFindings({ rows, tasks: readQueueForPlan().tasks ?? [], all: a.includes('--all') });
+  if (a.includes('--json')) {
+    console.log(JSON.stringify({ ...r, warnings }, null, 2));
+    return;
+  }
+  for (const l of LF.lines(r, CLI)) console.log(cut(l, WIDTH));
+  for (const w of warnings.slice(0, 5)) console.log(`WARNING: ${w}`);
+}
+
+/**
+ * `ravenseat finding outcome <F-id> fixed|gone|covered|left --evidence "..."`: what became of a deferred Low. The commit
+ * of `fixed` must be on the base branch and the task of `covered` must exist, so a guess is not recorded as a fact.
+ */
+function findingOutcome() {
+  const FLOG = require('./lib/findingLog.js');
+  const [id, outcome] = positional(2, ['--evidence']);
+  const evidence = val('--evidence');
+  const usage = `${CLI} finding outcome <F-id> ${FLOG.OUTCOMES.join('|')} --evidence "<commit | file:line | task id | why>"`;
+  if (!id || !outcome || !evidence || evidence.startsWith('--')) die(`Use: ${usage}`);
+  const row = FLOG.read(null, { includeArchive: true }).rows.find((r) => r.id === id);
+  if (!row) die(`Unknown finding ${id} (${CLI} finding lows --json lists the ids).`);
+  if (!require('./lib/lowFindings.js').isDeferredLow(row)) die(`${id} is not a deferred Low finding; nothing written.`);
+  if (outcome === 'fixed' && /^[0-9a-f]{7,40}$/i.test(evidence) && git(['merge-base', '--is-ancestor', evidence, BASE ?? 'HEAD']) == null)
+    die(`Nothing written: ${evidence} is not a commit on ${BASE ?? 'HEAD'}, so it does not show that ${id} is fixed.`);
+  if (outcome === 'covered' && !(readQueueForPlan().tasks ?? []).some((t) => t.id === evidence))
+    die(`Nothing written: unknown task ${evidence} (--evidence of covered takes the id of the task that covers it).`);
+  let written;
+  try {
+    written = FLOG.setOutcome(null, id, outcome, evidence);
+  } catch (e) {
+    die(`Nothing written: ${e?.message ?? e}. Use: ${usage}`);
+  }
+  console.log(`${id}: ${written.outcome} (${written.evidence}). The finding stays in the log; ${CLI} finding lows --all shows it.`);
+}
+
+/**
+ * The finding log is the owner's record: `finding log`, `finding outcome` and `finding stages --apply` write it directly, so they refuse
  * inside a track worktree, the same way closing a review item does (cli/reviewItem.mjs). A track reports with
  * `ravenseat finding "<title>"`, and the stages dry run only reads. No setting: it stops nothing a track needs.
  */
@@ -209,11 +256,13 @@ function refuseInTrack(what) {
 
 /** `ravenseat finding` (the usage is at the top of queue.mjs). */
 export function cmdFinding() {
-  if (a[1] === 'log' || (a[1] === 'stages' && a.includes('--apply'))) refuseInTrack(`${CLI} finding ${a[1]}`);
+  if (a[1] === 'log' || a[1] === 'outcome' || (a[1] === 'stages' && a.includes('--apply'))) refuseInTrack(`${CLI} finding ${a[1]}`);
   if (a[1] === 'list') return findingList();
   if (a[1] === 'stages') return findingStages();
   if (a[1] === 'stats') return findingStatsCmd();
   if (a[1] === 'log') return findingLogCmd();
+  if (a[1] === 'lows') return findingLows();
+  if (a[1] === 'outcome') return findingOutcome();
   const title = a[1];
   const usage = `${CLI} finding "<title>" [--detail "..."] [--task <id>] [--cause <id>[,<id>]] [--files a,b] [--project <pid>]`;
   if (!title || title.startsWith('--')) die(`Use: ${usage}`);

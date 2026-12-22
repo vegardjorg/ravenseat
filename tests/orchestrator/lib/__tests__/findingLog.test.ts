@@ -307,6 +307,52 @@ describe('setFixedBy and the merged state', () => {
   });
 });
 
+describe('setOutcome (what became of a deferred finding)', () => {
+  const LOW = { severity: 'L', item: 'reviewer-code#1:L1', disposition: { kind: 'batch', ref: 'app-RV1' } };
+
+  it('appends a follow-up with its evidence, never rewrites, and read merges the latest', () => {
+    FL.append(root, review(LOW), { now: NOW });
+    FL.append(root, review(LOW), { now: NOW });
+    const before = fs.readFileSync(FL.fileOf(root), 'utf8');
+    FL.setOutcome(root, 'F-1', 'left', 'cosmetic only', { now: NOW + 1000 });
+    FL.setOutcome(root, 'F-1', 'gone', 'src/api/save.ts:40 the write is checked now', { now: NOW + 2000 });
+    expect(fs.readFileSync(FL.fileOf(root), 'utf8').startsWith(before)).toBe(true);
+    const { rows, warnings } = FL.read(root);
+    expect(warnings).toEqual([]);
+    expect(rows).toHaveLength(2);
+    expect(rows[0].outcome).toEqual({ kind: 'gone', evidence: 'src/api/save.ts:40 the write is checked now', time: '2026-11-16T10:02:13Z' });
+    expect(rows[0].fixed_by).toBeNull();
+    expect(rows[1]).not.toHaveProperty('outcome');
+    expect(FL.append(root, review(LOW), { now: NOW }).id).toBe('F-3');
+  });
+
+  it('fixed names a commit, which read also gives as fixed_by until a later outcome replaces it', () => {
+    FL.append(root, review(LOW), { now: NOW });
+    FL.setOutcome(root, 'F-1', 'fixed', 'A1B2C3D', { now: NOW });
+    expect(FL.read(root).rows[0]).toMatchObject({ outcome: { kind: 'fixed', evidence: 'a1b2c3d' }, fixed_by: 'a1b2c3d' });
+    FL.setOutcome(root, 'F-1', 'left', 'the fix was reverted', { now: NOW + 1000 });
+    expect(FL.read(root).rows[0]).toMatchObject({ outcome: { kind: 'left' }, fixed_by: null });
+  });
+
+  it('refuses a bad id, an unknown outcome and evidence that shows nothing, and writes none of them', () => {
+    FL.append(root, review(LOW), { now: NOW });
+    const before = fs.readFileSync(FL.fileOf(root), 'utf8');
+    expect(() => FL.setOutcome(root, 'reviewer#1:L1', 'left', 'x')).toThrow(/id/);
+    expect(() => FL.setOutcome(root, 'F-1', 'unknown', 'x')).toThrow(/outcome/);
+    for (const kind of FL.OUTCOMES) expect(() => FL.setOutcome(root, 'F-1', kind, ' ')).toThrow(/evidence/);
+    expect(() => FL.setOutcome(root, 'F-1', 'fixed', 'in the last pack')).toThrow(/evidence/);
+    expect(() => FL.setOutcome(root, 'F-1', 'gone', 'I looked')).toThrow(/evidence/);
+    expect(() => FL.setOutcome(root, 'F-1', 'covered', 'a later task')).toThrow(/evidence/);
+    expect(fs.readFileSync(FL.fileOf(root), 'utf8')).toBe(before);
+  });
+
+  it('masks a key in the evidence', () => {
+    FL.append(root, review(LOW), { now: NOW });
+    FL.setOutcome(root, 'F-1', 'left', `the key ${AWS} is a sample`, { now: NOW });
+    expect(fs.readFileSync(FL.fileOf(root), 'utf8')).not.toContain(AWS);
+  });
+});
+
 describe('setStages (GF-1 import)', () => {
   it('appends follow-ups, never rewrites, fills only a row without a stage, and the reader merges them', () => {
     FL.append(root, { class: 'other', caught_by: 'ci', severity: 'M', excerpt: 'x' }, { now: NOW });
