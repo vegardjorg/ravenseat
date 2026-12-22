@@ -11,6 +11,7 @@
 // TOKEN-16, --now: a targeted run with one failure (the installed vitest on a fixture test) prints the trimmed digest
 // and keeps its exit code, and takes no slot (every slot of both lanes held by a live process, it still starts at
 // once); --now on another line is refused with exit 2 and runs nothing. The pure rules: lib/__tests__/heavyNow.test.ts.
+// HEAVY-WAIT-SLICES-1: from a track's worktree `ravenseat heavy` waits in slices (lib/waitMode.js): see that describe.
 // =============================================================
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -18,6 +19,9 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterAll, describe, expect, it } from 'vitest';
+
+import { copyRepoWithWorktree } from './fixtures/gitTemplate';
+import { cleanEnv } from './helpers/runNode';
 
 const HERE = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
 const QUEUE = path.join(HERE, 'queue.mjs');
@@ -181,6 +185,8 @@ describe('the hook for heavy commands in a track', () => {
     expect(project({ processGuard: { heavyQueue: 'off' } }).hook('npm test')).toBe(null);
     expect(project().hook('npm test', null)).toBe(null);
     expect(project().hook('ravenseat heavy -- npm test')).toBe(null);
+    // HEAVY-WAIT-SLICES-1: a track may run the RUNNING line's Next command.
+    expect(project().hook('ravenseat heavy --wait heavy-mbx1k2a3f9c1')).toBe(null);
     expect(project({ gateQueue: { enabled: false } }, false).hook('npm test')).toBe(null);
   });
 });
@@ -255,4 +261,168 @@ describe('ravenseat heavy --now (TOKEN-16)', () => {
     expect(r.err).toMatch(/ravenseat heavy --now: only a targeted vitest run .* nothing ran/);
     expect(fs.existsSync(marker)).toBe(false);
   });
+});
+
+// HEAVY-WAIT-SLICES-1 through the real entry, ravenseat.mjs: a project with a linked worktree, the slice cut to 1 or 2 s by
+// QUEUE_WAIT_BLOCK_SEC. The command prints and ends when the test makes its `go` file, so nothing depends on timing.
+describe('ravenseat heavy from a track waits in slices', () => {
+  const RAVENSEAT = path.join(HERE, 'ravenseat.mjs');
+  type Result = { code: number | null; out: string; err: string };
+
+  function track() {
+    const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'heavy-slices-')));
+    temporary.push(folder);
+    const repo = path.join(folder, 'repo');
+    const tree = path.join(folder, 'tree');
+    copyRepoWithWorktree(repo, tree, { files: { 'a.txt': 'a\n' }, extraBranch: { name: 'queue/T-1', files: { 'b.txt': 'b\n' }, message: 'b' } });
+    const data = path.join(folder, 'data');
+    fs.mkdirSync(data);
+    fs.writeFileSync(path.join(folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'main' }));
+    // The 5 min subagent cache, only in the main tree's settings (the file is often not in git).
+    fs.mkdirSync(path.join(repo, '.claude'));
+    fs.writeFileSync(path.join(repo, '.claude', 'settings.json'), JSON.stringify({ subagentPromptCacheTtl: '5m' }));
+    // Waits for <name>.go (at most 60 s), then prints and exits with the code the file holds.
+    const job = path.join(folder, 'job.cjs');
+    fs.writeFileSync(
+      job,
+      "const fs=require('fs');const f=process.argv[2];fs.appendFileSync(f+'.ran','x');const t=Date.now();" +
+        "const i=setInterval(()=>{if(!fs.existsSync(f+'.go')&&Date.now()-t<60000)return;clearInterval(i);" +
+        "console.log('job-said-this');process.exitCode=Number(fs.readFileSync(f+'.go','utf8'))},50);\n",
+    );
+    const env = cleanEnv({
+      QUEUE_FOLDER: data,
+      QUEUE_CONFIG: path.join(folder, 'queue.config.json'),
+      QUEUE_ROOT: tree,
+      QUEUE_TIME_LOG: path.join(folder, 'time.jsonl'),
+      QUEUE_WAIT_BLOCK_SEC: '1',
+      CLAUDE_CONFIG_DIR: path.join(folder, 'no-user-settings'),
+      ANTHROPIC_API_KEY: undefined,
+    });
+    const start = (args: string[], more: Record<string, string> = {}, cwd = tree) => {
+      const child = spawn(process.execPath, [RAVENSEAT, 'heavy', ...args], { env: { ...env, ...more }, cwd, windowsHide: true });
+      const r: Result = { code: null, out: '', err: '' };
+      child.stdout.on('data', (d) => (r.out += String(d)));
+      child.stderr.on('data', (d) => (r.err += String(d)));
+      return { child, done: new Promise<Result>((resolve) => child.on('close', (code) => resolve({ ...r, code }))) };
+    };
+    const heavy = (args: string[], more: Record<string, string> = {}, cwd = tree) => start(args, more, cwd).done;
+    const name = (n: string) => path.join(folder, n);
+    const go = (n: string, code: number) => fs.writeFileSync(name(n) + '.go', String(code));
+    return { folder, repo, tree, runs: path.join(data, 'runs'), job, start, heavy, name, go };
+  }
+
+  const LONG = { QUEUE_WAIT_BLOCK_SEC: '60' };
+  /** The RUNNING line of a call: its run id and the words of the Next command after `heavy`. */
+  const running = (r: Result) => {
+    const m = /^RUNNING: .+\(run (heavy-[a-z0-9]+)\), started .+\. Next: (?:ravenseat|node \S*ravenseat\.mjs) heavy (--wait \S+) \(Bash timeout \d+\)$/m.exec(r.out);
+    expect(m, `${r.out}${r.err}`).not.toBeNull();
+    return { id: m![1], next: m![2].split(' ') };
+  };
+  const until = async (what: string, ok: () => boolean) => {
+    const end = Date.now() + 30_000;
+    while (!ok()) {
+      if (Date.now() > end) throw new Error(`waited 30 s: ${what}`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  };
+
+  it('acceptance 1, 2, 5, 6: RUNNING with exit 0, the Next command ends with the exit code and only new output, and the same command again is a run of its own', async () => {
+    const p = track();
+    const cmd = ['--', 'node', p.job, p.name('a')];
+    const first = await p.heavy(cmd, { QUEUE_WAIT_BLOCK_SEC: '5' });
+    expect(first.code, first.err).toBe(0);
+    expect(first.out.match(/RUNNING/g)).toHaveLength(1);
+    expect(first.out).not.toMatch(/In the background/); // the subagents' 5 min cache
+    expect(first.err).toMatch(/GATE QUEUE: off/);
+    const one = running(first);
+    // The same command, and another one, while the first runs: each its own run.
+    const two = running(await p.heavy(cmd));
+    const other = running(await p.heavy(['--', 'node', p.job, p.name('b')]));
+    expect(new Set([one.id, two.id, other.id]).size).toBe(3);
+    await until('both runs started the job', () => fs.existsSync(p.name('a.ran')) && fs.readFileSync(p.name('a.ran'), 'utf8') === 'xx');
+    p.go('a', 7);
+    p.go('b', 0);
+    const end = await p.heavy(one.next, LONG);
+    expect(end.code).toBe(7); // red as red
+    expect(end.out).toContain('job-said-this');
+    expect(end.out).toMatch(/ravenseat heavy: command exit 7/);
+    expect(`${end.out}${end.err}`).not.toMatch(/RUNNING|GATE QUEUE: off/);
+    expect((await p.heavy(two.next, LONG)).code).toBe(7);
+    expect((await p.heavy(other.next, LONG)).code).toBe(0);
+  }, 120_000);
+
+  it('acceptance 3: a run that ends within the slice prints and exits as with QUEUE_WAIT=off, exit 75 too', async () => {
+    const p = track();
+    // The log file's name, sizes and times differ from run to run.
+    const plain = (r: Result) => ({ code: r.code, out: r.out.replace(/heavy-\S+\.log/g, 'LOG').replace(/\d+(\.\d+)? ?(ms|s|KB)\b/g, 'N'), err: r.err });
+    for (const code of [3, 75]) {
+      p.go('a', code);
+      const cmd = ['--', 'node', p.job, p.name('a')];
+      const sliced = await p.heavy(cmd, LONG);
+      expect(sliced.code).toBe(code);
+      expect(plain(sliced)).toEqual(plain(await p.heavy(cmd, { QUEUE_WAIT: 'off' })));
+    }
+  }, 120_000);
+
+  it('acceptance 4: in the main tree, with QUEUE_WAIT=off and inside another ravenseat command it waits until done', async () => {
+    const p = track();
+    // A command that calls heavy with the queue's variables scrubbed, as a done command does (lib/gateEnv.js).
+    const nested = p.name('nested.cjs');
+    fs.writeFileSync(
+      nested,
+      "const env={...process.env};for(const k of Object.keys(env))if(k.toUpperCase().startsWith('QUEUE_'))delete env[k];" +
+        "env.QUEUE_WAIT_BLOCK_SEC='1';env.QUEUE_GATE_QUEUE='off';env.QUEUE_FOLDER=process.env.QUEUE_FOLDER;env.QUEUE_CONFIG=process.env.QUEUE_CONFIG;" +
+        `const r=require('child_process').spawnSync(process.execPath,[${JSON.stringify(RAVENSEAT)},'heavy','--','node',${JSON.stringify(p.job)},${JSON.stringify(p.name('c'))}],{env,stdio:'inherit',windowsHide:true});process.exitCode=r.status;\n`,
+    );
+    const calls = [
+      p.heavy(['--', 'node', p.job, p.name('a')], {}, p.repo),
+      p.heavy(['--', 'node', p.job, p.name('b')], { QUEUE_WAIT: 'off' }),
+      p.heavy(['--', 'node', nested], { QUEUE_WAIT: 'off' }),
+    ];
+    await until('all three jobs run', () => ['a.ran', 'b.ran', 'c.ran'].every((f) => fs.existsSync(p.name(f))));
+    await new Promise((r) => setTimeout(r, 1500)); // past the 1 s slice
+    ['a', 'b', 'c'].forEach((n) => p.go(n, 4));
+    for (const r of await Promise.all(calls)) {
+      expect(r.code, `${r.out}${r.err}`).toBe(4);
+      expect(r.out).not.toMatch(/RUNNING/);
+    }
+    expect(fs.existsSync(p.runs)).toBe(false);
+  }, 120_000);
+
+  it('a call cut off leaves the run going: an unknown id exits 2 with one line that names it, and --wait finds it; a dead runner is red', async () => {
+    const p = track();
+    const call = p.start(['--', 'node', p.job, p.name('a')], LONG);
+    await until('the job runs', () => fs.existsSync(p.name('a.ran')));
+    call.child.kill('SIGKILL');
+    await call.done;
+    const none = await p.heavy(['--wait', 'heavy-nosuchrun']);
+    expect(none.code).toBe(2);
+    expect(none.out).toBe('');
+    expect(none.err.trim().split('\n')).toHaveLength(1);
+    const id = /no run heavy-nosuchrun .*Running from this folder: (heavy-[a-z0-9]+)\./.exec(none.err)?.[1] ?? '';
+    expect(id, none.err).not.toBe('');
+    p.go('a', 6);
+    expect((await p.heavy(['--wait', id], LONG)).code).toBe(6);
+
+    const lost = running(await p.heavy(['--', 'node', p.job, p.name('b')]));
+    await until('the second job runs', () => fs.existsSync(p.name('b.ran')));
+    process.kill(Number(fs.readFileSync(path.join(p.runs, `${lost.id}.pid`), 'utf8')), 'SIGKILL');
+    const dead = await p.heavy(lost.next, LONG);
+    expect(dead.code).toBe(1);
+    expect(dead.err).toMatch(/RED: the run heavy-\S+ ended without a result/);
+  }, 120_000);
+
+  it('a runs folder that cannot be written: one line, and the command runs in the foreground until it is done', async () => {
+    const p = track();
+    fs.writeFileSync(p.runs, 'a file where the folder should be');
+    const call = p.start(['--', 'node', p.job, p.name('a')]);
+    await until('the job runs', () => fs.existsSync(p.name('a.ran')));
+    await new Promise((r) => setTimeout(r, 1500)); // past the 1 s slice
+    p.go('a', 5);
+    const r = await call.done;
+    expect(r.code).toBe(5);
+    expect(r.out).toContain('job-said-this');
+    expect(r.out).not.toMatch(/RUNNING/);
+    expect(r.err.match(/could not start in .* so it runs in the foreground/g)).toHaveLength(1);
+  }, 60_000);
 });

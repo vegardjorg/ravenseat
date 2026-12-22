@@ -35,6 +35,35 @@ describe('wait mode setup', () => {
     expect(W.setupFrom({}, { QUEUE_WAIT_HARD_SEC: '5' }).hardSec).toBe(5);
   });
 
+  // HEAVY-WAIT-SLICES-1, acceptance 4 (the terminal and the rules; the real CLI is in __tests__/heavyFlow.test.ts).
+  it('heavy uses it only from a track, not in a terminal, with QUEUE_WAIT=off, inside another run or without a command', () => {
+    const track = { command: 'heavy', args: ['--', 'npm', 'test'], isTTY: false, setup: { blockSec: 170 }, track: true, inside: false };
+    expect(W.wanted(track)).toBe(true);
+    expect(W.wanted({ ...track, track: false })).toBe(false);
+    expect(W.wanted({ ...track, isTTY: true })).toBe(false);
+    expect(W.wanted({ ...track, inside: true })).toBe(false);
+    expect(W.wanted({ ...track, setup: { blockSec: 0 } })).toBe(false);
+    expect(W.wanted({ ...track, args: [] })).toBe(false);
+    // The words after -- are the command's own, never heavy's.
+    expect(W.wanted({ ...track, args: ['--', 'x', '--help'] })).toBe(true);
+    expect(W.wanted({ ...track, track: false, args: ['--', 'x', '--wait', 'heavy-abc', '--until-done'] })).toBe(false);
+    expect(W.waitArgs({ args: ['--', 'x', '--until-done'] })).toMatchObject({ untilDone: false, args: ['--', 'x', '--until-done'] });
+    // --wait <id> always waits.
+    expect(W.wanted({ command: 'heavy', args: ['--wait', 'heavy-abc'], isTTY: true, setup: { blockSec: 0 } })).toBe(true);
+    expect(W.insideRun({})).toBe(false);
+    for (const k of [W.INSIDE_ENV, W.RUN_ENV, 'RAVENSEAT_GATE_PARENT']) expect(W.insideRun({ [k]: 'x' }), k).toBe(true);
+    // The mark survives the scrubbed environment a done command gets, where QUEUE_WAIT=off is dropped.
+    const { trackCodeEnv } = require('../../../../plugin/scripts/orchestrator/lib/gateEnv.js');
+    expect(trackCodeEnv({ [W.INSIDE_ENV]: '1', QUEUE_WAIT: 'off' }).env).toMatchObject({ [W.INSIDE_ENV]: '1' });
+  });
+
+  it('a call from a track blocks 170 s, under the 180 s after which Claude Code moves a command to the background', () => {
+    const track = { mainTree: 'C:/x', readSettings: () => ({ values: {} }) };
+    expect(W.setupFrom({}, {}, track).blockSec).toBe(170);
+    expect(W.setupFrom({}, { QUEUE_WAIT_BLOCK_SEC: '2' }, track).blockSec).toBe(2);
+    expect(W.setupFrom({}, { QUEUE_WAIT: 'off' }, track).blockSec).toBe(0);
+  });
+
   it('only gates, receive and merge use it, never --health, --help or a terminal', () => {
     const on = { blockSec: 280 };
     expect(W.wanted({ command: 'gates', args: ['--quick'], isTTY: false, setup: on })).toBe(true);
@@ -135,6 +164,14 @@ describe('wait mode setup', () => {
 // MERGE-REUSE-1 (owner 13.12): BATCH-S19's merge was ended by this hard cap (1.5 x 3600 + 900 = 6300 s) after a green gate,
 // because the cap counted the time the run queued for the gate slot. The cap now adds the time credited by the gate
 // queue's waits (lib/gateQueue.js creditWait), at most one more hardSec, and every reader of the cap follows it.
+// HEAVY-WAIT-SLICES-1: a command line can hold a token (FOO=... npm test), and a run file is on disk.
+describe('a heavy command in the run files', () => {
+  it('is masked and cut short', () => {
+    expect(W.shownCommand('API_KEY=fake-value npm test')).toBe('API_KEY=… npm test');
+    expect(W.shownCommand('x'.repeat(500)).length).toBeLessThan(130);
+  });
+});
+
 describe('MERGE-REUSE-1: the hard cap counts gate time, not time queued for the slot', () => {
   const os = require('node:os');
   const GQ = require('../../../../plugin/scripts/orchestrator/lib/gateQueue.js');
@@ -186,6 +223,10 @@ describe('the instructions say how to wait', () => {
       expect(text).toMatch(/run_in_background/);
       expect(text).toMatch(/Bash timeout/);
     }
+    // HEAVY-WAIT-SLICES-1, acceptance 7: the track text covers heavy, and the turn never ends on a background test run.
+    const flat = template.replace(/\s+/g, ' ');
+    expect(flat).toMatch(/`heavy` in the foreground with Bash timeout 600000, never `run_in_background`/);
+    expect(flat).toMatch(/run its `Next:` command .*never end the turn on a background test run/);
   });
 });
 
@@ -271,6 +312,24 @@ describe('TOKEN-3: the backgrounded wait lasts until the run ends', () => {
     expect(W.setupFrom({ wait: { stallSec: 60 } }, { QUEUE_WAIT_STALL_SEC: '5' }).stallSec).toBe(5);
     expect(W.backgroundPays({ cacheTtlSec: 3600 })).toBe(true);
     expect(W.backgroundPays({ cacheTtlSec: 300 })).toBe(false);
+  });
+
+  // HEAVY-WAIT-SLICES-1, acceptance 6.
+  it('the cache TTL of a call from a track is 5 min with subagentPromptCacheTtl 5m; the orchestrator and unreadable settings keep 1 h', () => {
+    const read = (ttl: unknown) => ({ mainTree: 'C:/main', readSettings: () => ({ values: { subagentPromptCacheTtl: ttl } }) });
+    expect(W.cacheTtlFrom({}, {}, read('5m'))).toBe(300);
+    expect(W.backgroundPays(W.setupFrom({}, {}, read('5m')))).toBe(false);
+    expect(W.cacheTtlFrom({}, {}, read('1h'))).toBe(3600);
+    expect(W.cacheTtlFrom({}, {}, read(null))).toBe(3600);
+    expect(W.cacheTtlFrom({ wait: { cacheTtlSec: 3600 } }, {}, read('5m'))).toBe(3600);
+    // The orchestrator session: the settings are not even read.
+    const never = () => {
+      throw new Error('read');
+    };
+    expect(W.cacheTtlFrom({}, {}, { mainTree: null, readSettings: never })).toBe(3600);
+    // Settings that cannot be read: the value of today.
+    expect(W.cacheTtlFrom({}, {}, { mainTree: 'C:/main', readSettings: never })).toBe(3600);
+    expect(W.cacheTtlFrom({}, { ANTHROPIC_API_KEY: 'fake-key' }, { mainTree: 'C:/main', readSettings: never })).toBe(300);
   });
 
   it('acceptance 3: the RUNNING line names the background form; the foreground Next: stays last and unchanged', () => {

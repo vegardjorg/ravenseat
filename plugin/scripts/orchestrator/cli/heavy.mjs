@@ -18,7 +18,9 @@
 //   - Ctrl-C or a signal ends the command's tree, frees the slot and exits as the signal asks (130 on Windows).
 //   - The gate queue off (gateQueue.enabled false, QUEUE_GATE_QUEUE=off), or a queue folder that cannot be used: the
 //     command just runs, with one line saying so. Never a stuck command because of the queue.
-//   - No time budget of its own: the caller's (the Bash tool's timeout) applies. A command that is denied when run bare
+//   - From a track, `ravenseat heavy` runs this command in the wait mode's detached runner and waits in slices
+//     (lib/waitMode.js, HEAVY-WAIT-SLICES-1; ravenseat.mjs decides): this file sees no difference.
+//   - No time budget of its own: the caller's (the Bash tool's timeout, or the wait mode's hard cap) applies. A command that is denied when run bare
 //     is denied wrapped too: the push guard reads the words after `--` as a command of their own.
 // The slot names the command (the first words, environment values masked) so doctor and the pulse check can show it.
 // FR-22: the command gets its own temp folder (TEMP, TMP, TMPDIR; lib/gateTemp.js, as a gate run), removed when the run
@@ -54,6 +56,7 @@ const HC = require('./lib/heavyCommand.js');
 const GT = require('./lib/gateTemp.js');
 const GB = require('./lib/gateBroken.js');
 const OT = require('./lib/outputTrim.js');
+const { shownCommand } = require('./lib/waitMode.js');
 const { hiddenWindowsEnv } = require('./lib/hideWindows.cjs');
 
 const USE =
@@ -61,8 +64,6 @@ const USE =
   '--now: a targeted run, npx vitest run <1 to 10 test files>, starts at once without a slot)';
 /** The running command's output sink, so a signal can still print the short form (W8). */
 let activeSink = null;
-/** How much of the command the slot records. */
-const SHOWN_CHARS = 120;
 
 /**
  * A word as the shell reads it back as the same one word (the push guard read it as one), or null when the shell cannot
@@ -98,15 +99,6 @@ export function heavyLine(words, { shell = true, platform = process.platform } =
   const bad = shell ? words.findIndex((w, i) => quoted[i] === null) : -1;
   if (bad >= 0) return { unsafe: String(words[bad]) };
   return { line: quoted.map((q, i) => q ?? JSON.stringify(words[i])).join(' ') };
-}
-
-/** The command for holder.json: environment assignments masked (they can hold a token), cut to SHOWN_CHARS. */
-export function shownCommand(command) {
-  const masked = String(command)
-    .replace(/(^|\s)(\$env:)?([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"|'[^']*'|\S+)/g, '$1$2$3=…')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return masked.length > SHOWN_CHARS ? `${masked.slice(0, SHOWN_CHARS)}…` : masked;
 }
 
 /** The track of the current branch (queue/<id>), or null. */

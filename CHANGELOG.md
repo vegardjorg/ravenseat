@@ -150,6 +150,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A `ravenseat heavy` run with many failed tests prints the first failures in full (up to 16 KB) and the rest by name, with the full log path; the error list stops at 30 lines and says how many more there are.
 - A new review-rest task waits for your approval as a proposal, a commit made after the review that adds or changes a test closes a finding about the tests, a green delta review of the recorded commit and round closes the findings it names as fixed, whichever reviewer raised them (a report written as a file: only its own reviewer type), and a test or test helper is granted automatically only when its delivered text can be read and names no auth or row level security code.
 - The temp files of a finished gate run (`ravenseat-gate-queue-<user>/runs`) are removed after a day instead of a week.
+- In a track, a long ravenseat heavy run is waited for in slices under 3 minutes with a RUNNING line and a Next command, so the agent keeps its prompt cache and never ends its turn on a test run.
 
 ### Hardened
 - With another client recorded as the host, the cost and activity readers and the default mission text follow that host and read nothing in Claude's format, while the guard hooks keep reading their own Claude payload.

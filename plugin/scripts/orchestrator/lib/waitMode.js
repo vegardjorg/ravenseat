@@ -34,6 +34,10 @@
 //   - RUN-STOP-1: `ravenseat run stop <run-id>` (cli/runStop.mjs, stopRun) ends a run's whole tree (a reused pid never)
 //     and writes its done file with exit "stopped", which frees its key. A new `receive <id>` (or `gates` in a track
 //     worktree) whose tip moved since a live run of the same call stops that run first (staleRuns, the STOPPED line).
+//   - HEAVY-WAIT-SLICES-1: `ravenseat heavy` uses it too, only for a call from a track (a linked worktree): the
+//     orchestrator runs heavy in the background from the main tree and needs the result in one go. Every heavy call
+//     starts its own run (uncommitted edits do not move HEAD, so no key can say "the same content"); only `--wait <id>`
+//     joins one. A call from a track blocks for TRACK_BLOCK_SEC, and its cache TTL is the subagents' (cacheTtlFrom).
 // The run files are a relay for what the command printed, not evidence: the queue state and the gate evidence store
 // (lib/gateEvidence.js) stay what receive, merge and the push check rely on.
 // =============================================================
@@ -50,6 +54,12 @@ const PI = require('./pidIdentity.js');
 
 /** The default block budget: under the 5 minute prompt cache, with room for the call's own start and end. */
 const DEFAULT_BLOCK_SEC = 280;
+/**
+ * HEAVY-WAIT-SLICES-1: the block budget of a call from a track. Claude Code moves a foreground command to the background
+ * after 180 s, also with a longer timeout (213 times on 22.12); the track then ended its turn on the notification and its
+ * 5 min cache expired. 170 s ends before that, with room for the call's own start and end.
+ */
+const TRACK_BLOCK_SEC = 170;
 /** The highest block budget: the Bash tool's maximum timeout is 600 s. */
 const MAX_BLOCK_SEC = 590;
 /**
@@ -58,7 +68,7 @@ const MAX_BLOCK_SEC = 590;
  */
 const RUNNING_EXIT = 75;
 /** The commands that use the wait mode. */
-const COMMANDS = Object.freeze(['gates', 'receive', 'merge']);
+const COMMANDS = Object.freeze(['gates', 'receive', 'merge', 'heavy']);
 /** How often a waiter looks for new output and the result. */
 const POLL_MS = 200;
 /**
@@ -75,6 +85,12 @@ const SWEEP_MARKER = '.swept';
  * match its runner by process.ppid, which an extra process between them (a shell on Windows, the tree guard) breaks.
  */
 const RUN_ENV = 'RAVENSEAT_WAIT_RUN';
+/**
+ * HEAVY-WAIT-SLICES-1: set by ravenseat.mjs for all that a command it runs starts. A `ravenseat heavy` below one (a done
+ * command, a gate) then waits until it is done: its caller reads the exit code as the result, and RUNNING exits 0. Not a
+ * QUEUE_* name, so the scrubbed environment of track code (lib/gateEnv.js) keeps it.
+ */
+const INSIDE_ENV = 'RAVENSEAT_INSIDE';
 /** A run whose runner has not written its pid yet counts as starting for this long. */
 const STARTING_MS = 30_000;
 /**
@@ -109,10 +125,11 @@ function wholeOrNull(v) {
  * largest budget a run can use (gates, base gate, done check): a flaky rerun gets a fresh budget, and receive and merge
  * run several lists. It is a backstop, wide on purpose. MERGE-REUSE-1: a run's waits in the gate queue do not count
  * against it: they are credited on top (capSec, lib/gateQueue.js creditWait).
+ * `mainTree`: for a call from a track, its project's main tree (mainTreeOf): the shorter budget and the subagents' TTL.
  */
-function setupFrom(cfg = {}, env = process.env) {
+function setupFrom(cfg = {}, env = process.env, { mainTree = null, readSettings } = {}) {
   // SETTINGS-CUT-B: wait.blockSec is retired; the env hatches below stay.
-  let blockSec = DEFAULT_BLOCK_SEC;
+  let blockSec = mainTree ? TRACK_BLOCK_SEC : DEFAULT_BLOCK_SEC;
   const fromEnv = wholeOrNull(env.QUEUE_WAIT_BLOCK_SEC);
   if (fromEnv !== null) blockSec = fromEnv;
   if (/^(off|0|false|no)$/i.test(String(env.QUEUE_WAIT ?? ''))) blockSec = 0;
@@ -121,20 +138,29 @@ function setupFrom(cfg = {}, env = process.env) {
   const hardEnv = wholeOrNull(env.QUEUE_WAIT_HARD_SEC);
   const hardSec = hardEnv && hardEnv > 0 ? hardEnv : Math.max(3600, Math.round(1.5 * Math.max(...budgets)) + 900);
   const stallSec = wholeOrNull(env.QUEUE_WAIT_STALL_SEC) ?? wholeOrNull(cfg?.wait?.stallSec) ?? DEFAULT_STALL_SEC;
-  return { blockSec, hardSec, stallSec, cacheTtlSec: cacheTtlFrom(cfg, env) };
+  return { blockSec, hardSec, stallSec, cacheTtlSec: cacheTtlFrom(cfg, env, { mainTree, readSettings }) };
 }
 
 /**
  * TOKEN-3: the prompt cache TTL (s) the session gets. A setting wins (QUEUE_CACHE_TTL_SEC, then wait.cacheTtlSec: the
  * only way to say "subscription in overage", which no environment shows). Otherwise 5 min when the client bills through
  * an API key, Bedrock or Vertex (they write a 5 min cache), else 1 h (a subscription writes 1 h: 1,154 of 1,154 rounds
- * measured 10.12, CACHE-TTL-AGENT). Pure.
+ * measured 10.12, CACHE-TTL-AGENT). HEAVY-WAIT-SLICES-1: a call from a track (`mainTree`) runs in a subagent, whose
+ * cache is 5 min when Claude Code's subagentPromptCacheTtl is 5m; settings that cannot be read change nothing. The
+ * settings are read from the main tree: .claude/settings.json is often not in git, so a worktree lacks it.
  */
-function cacheTtlFrom(cfg = {}, env = process.env) {
+function cacheTtlFrom(cfg = {}, env = process.env, { mainTree = null, readSettings = (root, e) => require('./settingsAdvise.js').readClaudeSettings(root, e) } = {}) {
   const set = wholeOrNull(env.QUEUE_CACHE_TTL_SEC) ?? wholeOrNull(cfg?.wait?.cacheTtlSec);
   if (set !== null && set > 0) return set;
   const on = (v) => v != null && String(v).trim() !== '' && !/^(0|false|no|off)$/i.test(String(v).trim());
   if (on(env.ANTHROPIC_API_KEY) || on(env.CLAUDE_CODE_USE_BEDROCK) || on(env.CLAUDE_CODE_USE_VERTEX)) return SHORT_CACHE_TTL_SEC;
+  if (mainTree) {
+    try {
+      if (String(readSettings(mainTree, env)?.values?.subagentPromptCacheTtl ?? '').trim().toLowerCase() === '5m') return SHORT_CACHE_TTL_SEC;
+    } catch {
+      // error-ignored: settings that cannot be read leave the default below
+    }
+  }
   return LONG_CACHE_TTL_SEC;
 }
 
@@ -152,13 +178,29 @@ function bashTimeoutMs(blockSec) {
   return Math.min(600_000, (Math.max(0, Number(blockSec) || 0) + 20) * 1000);
 }
 
-/** Does this call use the wait mode? `--wait <id>` always does; otherwise not for --health/--help or a terminal. */
-function wanted({ command, args = [], isTTY = false, setup }) {
+/** The words that are the call's own: those before `--` (after it they belong to the command heavy runs). */
+function ownWords(args = []) {
+  const at = args.indexOf('--');
+  return at < 0 ? args : args.slice(0, at);
+}
+
+/** Is this process below another ravenseat command, a wait-mode run or a gate run (INSIDE_ENV)? */
+function insideRun(env = process.env) {
+  return [INSIDE_ENV, RUN_ENV, require('./gateQueue.js').PARENT_ENV].some((k) => Boolean(env?.[k]));
+}
+
+/**
+ * Does this call use the wait mode? `--wait <id>` always does; otherwise not for --health/--help or a terminal, and
+ * heavy only from a track (`track`), not inside another run, and with a command to run.
+ */
+function wanted({ command, args: all = [], isTTY = false, setup, track = false, inside = false }) {
   if (!COMMANDS.includes(command)) return false;
+  const args = ownWords(all);
   // TOKEN-3: --until-done always waits too (the flag is stripped before the command runs, so it never reaches it).
   if (args.includes('--wait') || args.includes(UNTIL_DONE)) return true;
   if (args.some((a) => a === '--health' || a === '--help' || a === '-h')) return false;
   if (isTTY) return false;
+  if (command === 'heavy' && (!track || inside || args.length === all.length)) return false;
   return Number(setup?.blockSec) > 0;
 }
 
@@ -604,6 +646,39 @@ function startOrAttach({ folder, command, args, key, what, childArgv, cwd, hardS
   }
 }
 
+/** How much of a heavy command is recorded and shown. */
+const SHOWN_CHARS = 120;
+
+/** A heavy command for holder.json, the run files and the RUNNING line: environment assignments masked (they can hold a token), cut to SHOWN_CHARS. */
+function shownCommand(command) {
+  const masked = String(command)
+    .replace(/(^|\s)(\$env:)?([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"|'[^']*'|\S+)/g, '$1$2$3=…')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return masked.length > SHOWN_CHARS ? `${masked.slice(0, SHOWN_CHARS)}…` : masked;
+}
+
+/**
+ * HEAVY-WAIT-SLICES-1: starts a run of its own, with no key: no later call finds it but `--wait <id>`. Throws when it could
+ * not start (the runs folder cannot be written); nothing runs then and no half-made run file is left.
+ */
+function startOwn({ folder, command, now = Date.now, ...o }) {
+  const id = `${command}-${now().toString(36)}${crypto.randomBytes(3).toString('hex')}`;
+  try {
+    fs.mkdirSync(folder, { recursive: true });
+    return startRun({ ...o, folder, command, key: null, now, id });
+  } catch (e) {
+    for (const file of Object.values(files(folder, id))) {
+      try {
+        fs.rmSync(file, { force: true });
+      } catch {
+        // error-ignored: housekeeping (the sweep of old runs takes it)
+      }
+    }
+    throw e;
+  }
+}
+
 /** Starts the detached runner for a new run (startOrAttach holds the key's lock while this runs). */
 function startRun({ folder, command, args, key, what, childArgv, cwd, hardSec, env, now, id, extra = {} }) {
   sweep(folder);
@@ -747,13 +822,17 @@ function headOf(dir) {
   return r.status === 0 ? r.stdout.trim() || null : null;
 }
 
-/** True when `dir` is a linked git worktree (a track's), not the main tree: its git dir is not the common one. */
-function linkedWorktree(dir) {
+/** The main tree of the linked git worktree (a track's) `dir` is in, or null: in the main tree itself, or no answer from git. */
+function mainTreeOf(dir) {
   const r = spawnSync('git', ['-C', dir, 'rev-parse', '--git-dir', '--git-common-dir'], { encoding: 'utf8', windowsHide: true, timeout: 15_000 });
-  if (r.status !== 0) return false;
+  if (r.status !== 0) return null;
   const [gitDir, common] = String(r.stdout ?? '').split(/\r?\n/).map((l) => l.trim());
-  return Boolean(gitDir && common) && path.resolve(dir, gitDir) !== path.resolve(dir, common);
+  if (!gitDir || !common || path.resolve(dir, gitDir) === path.resolve(dir, common)) return null;
+  return path.dirname(path.resolve(dir, common));
 }
+
+/** True when `dir` is in a linked git worktree (a track's), not the main tree. */
+const linkedWorktree = (dir) => mainTreeOf(dir) !== null;
 
 /** The value after a flag, or null. */
 function option(args, name) {
@@ -789,6 +868,8 @@ function guardEnv(o) {
  * The whole call: `--wait <id>`, or start (or attach) and wait. Returns the exit code.
  * @param {{ command: string, args: string[], childArgv: string[], setup: { blockSec: number, hardSec: number },
  *   cwd: string, dataFolder: string|null, cli: string, stdout?: object, stderr?: object, signals?: object }} o
+ *   status: an object that gets running: true when the call ended with the RUNNING line (a heavy command's own exit code
+ *   can be 75 too). Null instead of a code: a heavy run could not start here, so the caller runs it in the foreground.
  *   signals: where SIGNALS are listened for (default process; an EventEmitter in a test).
  */
 /**
@@ -797,16 +878,19 @@ function guardEnv(o) {
  * @returns {{ untilDone: boolean, args: string[], childArgv: string[] }}
  */
 function waitArgs({ args = [], childArgv = [] } = {}) {
-  return {
-    untilDone: args.includes(UNTIL_DONE),
-    args: args.filter((a) => a !== UNTIL_DONE),
-    childArgv: (childArgv ?? []).filter((a) => a !== UNTIL_DONE),
+  // Only before `--`: after it the word belongs to the command heavy runs.
+  const strip = (list) => {
+    const own = ownWords(list);
+    return [...own.filter((a) => a !== UNTIL_DONE), ...list.slice(own.length)];
   };
+  return { untilDone: ownWords(args).includes(UNTIL_DONE), args: strip(args), childArgv: strip(childArgv ?? []) };
 }
 
 async function main(input) {
   const { untilDone, args, childArgv } = waitArgs(input);
   const o = { ...input, args, childArgv };
+  // A heavy command goes into the run files and the RUNNING line masked and short, as into the slot's holder.json.
+  if (o.command === 'heavy' && args.includes('--')) o.args = [...ownWords(args), '--', shownCommand(args.slice(args.indexOf('--') + 1).join(' '))];
   const folder = runsFolder(o.dataFolder);
   const blockSec = o.setup.blockSec > 0 ? o.setup.blockSec : DEFAULT_BLOCK_SEC;
   const background = backgroundPays(o.setup);
@@ -837,13 +921,25 @@ async function mainWait({ o, folder, blockSec, background, say, what, untilDone,
   const notDone = async (r, meta, id) => {
     if (r.stalled) await say(stalledLine({ what: meta.what, id, stallSec }));
     await say(runningLine({ what: meta.what, id, startedAt: meta.startedAt, command: o.command, cli: o.cli, blockSec, background }));
+    if (o.status) o.status.running = true;
+    if (o.command === 'heavy') {
+      // heavy prints only when its command ends: a followed run is not a quiet one (lib/pulseRuns.js runFacts reads this).
+      try {
+        fs.utimesSync(files(folder, id).meta, new Date(), new Date());
+      } catch {
+        // error-ignored: the pulse may then name the run as quiet
+      }
+    }
     return RUNNING_EXIT;
   };
-  if (o.args.includes('--wait')) {
-    const id = option(o.args, '--wait');
+  if (ownWords(o.args).includes('--wait')) {
+    const id = option(ownWords(o.args), '--wait');
     const s = id && /^[a-z]+-[a-z0-9]+$/.test(id) ? runState(folder, id) : { missing: true };
     if (s.missing) {
-      process.stderr.write(`ravenseat: no run ${id ?? '(none given)'} in ${folder}. Use the id the RUNNING line printed.\n`);
+      // A heavy call cut off before its RUNNING line never gave its id: name this folder's live ones.
+      const live = o.command === 'heavy' ? liveRuns(folder).filter((x) => x.meta.command === 'heavy' && x.meta.keyCwd === o.cwd).map((x) => x.id) : [];
+      const has = live.length ? ` Running from this folder: ${live.join(', ')}.` : '';
+      stderr.write(`ravenseat: no run ${id ?? '(none given)'} in ${folder}. Use the id the RUNNING line printed.${has}\n`);
       return 2;
     }
     if (s.meta.command !== o.command) {
@@ -853,6 +949,17 @@ async function mainWait({ o, folder, blockSec, background, say, what, untilDone,
     const r = await waitFor({ folder, id, ...waitOpts });
     if (r.done) return r.exit;
     return notDone(r, s.meta, id);
+  }
+  if (o.command === 'heavy') {
+    let own;
+    try {
+      own = startOwn({ folder, command: o.command, args: o.args, what, childArgv: o.childArgv, cwd: o.cwd, hardSec: o.setup.hardSec, env: guardEnv(o), extra: { keyCwd: o.cwd, linked: true } });
+    } catch (e) {
+      stderr.write(`ravenseat heavy: the run could not start in ${folder} (${e.code ?? e.message}), so it runs in the foreground until it is done.\n`);
+      return null;
+    }
+    const r = await waitFor({ folder, id: own.id, fromStart: true, ...waitOpts });
+    return r.done ? r.exit : notDone(r, own.meta, own.id);
   }
   const runCwd = o.command === 'gates' && option(o.args, '--cwd') ? path.resolve(o.cwd, option(o.args, '--cwd')) : o.cwd;
   const sha = headOf(runCwd);
@@ -906,9 +1013,14 @@ function lockedBeat({ held, write }) {
 module.exports = {
   lockedBeat,
   DEFAULT_BLOCK_SEC,
+  TRACK_BLOCK_SEC,
   MAX_BLOCK_SEC,
   RUNNING_EXIT,
   RUN_ENV,
+  INSIDE_ENV,
+  insideRun,
+  mainTreeOf,
+  shownCommand,
   UNTIL_DONE,
   DEFAULT_STALL_SEC,
   SIGNALS,
