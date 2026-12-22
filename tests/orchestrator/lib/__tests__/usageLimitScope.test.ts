@@ -71,6 +71,95 @@ describe('saving and reading per account', () => {
   });
 });
 
+describe('a newer measurement below 100 % lifts the queue-wide pause (LIMIT-MARK-MEASURED-1)', () => {
+  const MIN = 60_000;
+  const LATER = NOW + 30 * MIN;
+  /** The bound session's reading (rateLimits.js withBound), measured `min` minutes after the limit was hit. */
+  const reading = (min: number, week: number | null, five: number | null = null) => {
+    const measured = new Date(NOW + min * MIN).toISOString();
+    return {
+      session: 'orch-1',
+      seen: new Date(LATER).toISOString(),
+      five_hour: five === null ? null : { used_percentage: five, resets_at: null, measured },
+      // The same reset as the pause: an early reset of the quota does not move it.
+      seven_day: week === null ? null : { used_percentage: week, resets_at: Math.floor(NOW / 1000) + 30 * 3600, measured },
+    };
+  };
+  const hitAgain = (min: number, type: string, hours: number) => ({ ...limit(hours, type), at: new Date(NOW + min * MIN).toISOString() });
+  const stops = (rec: unknown, observed: unknown) =>
+    G.startGuard({ tasks: [], limits: {} }, {}, { now: LATER, usageLimit: rec, observed })?.stop === 'usageLimit';
+
+  it('a weekly pause with a later reading of the weekly window at 1 % stops no start', () => {
+    expect(stops(limit(30), null)).toBe(true);
+    expect(stops(limit(30), reading(10, 1))).toBe(false);
+    expect(stops(limit(30), reading(10, 100))).toBe(true);
+  });
+
+  it('a reading older than the pause, or from the same moment, changes nothing', () => {
+    expect(stops(limit(30), reading(-1, 1))).toBe(true);
+    expect(stops(limit(30), reading(0, 1))).toBe(true);
+  });
+
+  it('no reading, an unreadable one or one without that window keeps the pause', () => {
+    const week = reading(10, 1).seven_day;
+    const bad = [null, 'text', {}, reading(10, null, 3), ...[{ measured: 'never' }, { measured: null }, { used_percentage: '1' }].map((x) => ({ ...reading(10, 1), seven_day: { ...week, ...x } }))];
+    for (const x of bad) expect(stops(limit(30), x)).toBe(true);
+    // A limit type the status line has no window for is never lifted by another window.
+    expect(stops(limit(30, 'seven_day_opus'), reading(10, 1, 1))).toBe(true);
+    // A record with no usable time cannot be compared.
+    expect(stops({ ...limit(30), at: 'never' }, reading(10, 1))).toBe(true);
+  });
+
+  it('a pause of unknown type needs every measured window below 100 %, and at least one', () => {
+    const unknown = { ...limit(1), type: null };
+    expect(stops(unknown, reading(10, 1, 100))).toBe(true);
+    expect(stops(unknown, reading(10, null, null))).toBe(true);
+    expect(stops(unknown, reading(10, null, 5))).toBe(false);
+    expect(stops(unknown, reading(10, 1, 5))).toBe(false);
+  });
+
+  it('the limit hit again after a low reading holds until a newer reading', () => {
+    const again = UL.recordFor(limit(30), hitAgain(20, 'seven_day', 30), null, NOW + 20 * MIN);
+    expect(again.at).toBe(limit(30).at);
+    expect(stops(again, reading(10, 1))).toBe(true);
+    expect(stops(again, reading(25, 1))).toBe(false);
+    // The same when the new hit has the later reset and replaces the record.
+    const longer = UL.recordFor(limit(30), hitAgain(20, 'seven_day', 40), null, NOW + 20 * MIN);
+    expect(stops(longer, reading(10, 1))).toBe(true);
+    expect(stops(longer, reading(25, 1))).toBe(false);
+  });
+
+  it('a 5-hour limit hit during a weekly pause must also be measured below 100 %', () => {
+    const both = UL.recordFor(limit(30), hitAgain(5, 'five_hour', 3), null, NOW + 5 * MIN);
+    expect(both.type).toBe('seven_day');
+    expect(stops(both, reading(10, 1, 100))).toBe(true);
+    expect(stops(both, reading(10, 1, 4))).toBe(false);
+  });
+
+  it('an account pause stays with a low reading; only the queue-wide record goes', () => {
+    const onlyAccount = UL.recordFor(null, limit(30), 'work-2', NOW);
+    expect(stops(onlyAccount, reading(10, 1, 1))).toBe(true);
+    const both = UL.recordFor(onlyAccount, limit(40), null, NOW);
+    expect(UL.effective(both, 'account', LATER, reading(10, 1))).toBeNull();
+    expect(UL.effective(both, 'queue', LATER, reading(10, 1))?.until).toBe(limit(30).until);
+  });
+
+  it('the pulse text is one line that names the pause and the reading', () => {
+    const text = UL.liftText(UL.liftedBy(limit(30), reading(10, 1), LATER));
+    expect(text).not.toContain('\n');
+    expect(text).toContain('weekly limit');
+    expect(text).toContain('lifted');
+    expect(text).toContain('weekly window at 1 %');
+    expect(text).toContain(UL.whenText({ until: new Date(NOW + 10 * MIN).toISOString() }));
+  });
+
+  it('a time in the future, or a window whose reset has passed, is no reading', () => {
+    expect(stops(limit(30), reading(31, 1))).toBe(true); // LATER is 30 minutes after the hit
+    const passed = reading(10, 1);
+    expect(stops(limit(30), { ...passed, seven_day: { ...passed.seven_day, resets_at: LATER / 1000 } })).toBe(true);
+  });
+});
+
 describe('which account a session belongs to', () => {
   const tasks = [
     {

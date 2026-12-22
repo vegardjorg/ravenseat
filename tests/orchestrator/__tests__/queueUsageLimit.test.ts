@@ -9,12 +9,13 @@
 // round is not a fix round.
 // Runs against a temporary queue (QUEUE_FOLDER, QUEUE_GIT). Never the main repo or the real queue.
 // =============================================================
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { saveRateLimits } from '../../../plugin/scripts/orchestrator/statusline.mjs';
 
 const require = createRequire(import.meta.url);
 const UL = require('../../../plugin/scripts/orchestrator/lib/usageLimit.js');
@@ -322,6 +323,132 @@ describe('during the pause', () => {
     expect(c.out).toMatch(/usage limit pause is lifted/i);
     expect(fs.existsSync(p.file)).toBe(false);
     expect(p.run('next').code).toBe(0);
+  });
+});
+
+describe('a newer measurement (LIMIT-MARK-MEASURED-1)', () => {
+  it('lifts the pause for next, and the pulse says so once and removes only the queue-wide record', () => {
+    const p = project({ usageLimit: { scope: 'account' } });
+    p.pause(3600_000);
+    const account = { until: new Date(Date.now() + 7200_000).toISOString(), at: new Date().toISOString(), type: 'seven_day', source: 'transcript' };
+    fs.writeFileSync(p.file, JSON.stringify({ ...JSON.parse(fs.readFileSync(p.file, 'utf8')), accounts: { 'work-2': account } }));
+    fs.writeFileSync(
+      path.join(p.folder, 'orchestrator.json'),
+      JSON.stringify({ session: 'orchestrator', session_id: 'orch-1', updated: new Date().toISOString(), event: 'pulse' }),
+    );
+    const reading = (client: string, session = 'orch-1') => {
+      const time = new Date().toISOString();
+      const week = { used_percentage: 1, resets_at: null };
+      const bound = { session, seen: time, five_hour: null, seven_day: { ...week, measured: time } };
+      fs.writeFileSync(path.join(p.folder, 'rate-limits.json'), JSON.stringify({ time, five_hour: null, seven_day: week, client, bound }));
+    };
+    // Another client's reading, or another session's, says nothing about this queue.
+    reading('codex');
+    expect(p.run('next').code).toBe(12);
+    reading('claude', 'other');
+    expect(p.run('next').code).toBe(12);
+    reading('claude');
+    expect(p.run('next').code).toBe(0);
+    const pulse = p.run('orchestrator', 'pulse').out;
+    expect(pulse.split('\n').filter((l) => /pause is lifted/.test(l))).toHaveLength(1);
+    expect(pulse).toMatch(/weekly window at 1 %.*RUN/);
+    expect(pulse).not.toMatch(/USAGE LIMIT/);
+    expect(JSON.parse(fs.readFileSync(p.file, 'utf8'))).toEqual({ accounts: { 'work-2': account } });
+    expect(p.run('orchestrator', 'pulse').out).not.toMatch(/pause is lifted/);
+  });
+});
+
+describe('from the status line to the lift, in one data folder (LIMIT-MARK-MEASURED-1)', () => {
+  const MIN = 60_000;
+  const LATER = NOW + 30 * MIN;
+  const WEEK_RESET = Math.floor(NOW / 1000) + 30 * 3600; // the same as the pause: an early reset does not move it
+  const weekly = (hitAt: number) => ({ until: new Date(WEEK_RESET * 1000).toISOString(), at: new Date(hitAt).toISOString(), type: 'seven_day', source: 'transcript' });
+  beforeEach(() => {
+    vi.stubEnv('RAVENSEAT_HOST', '');
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+  /** A data folder with the bound session orch-1 and a weekly pause hit at NOW. */
+  function dataFolder(cursor: object = { session_id: 'orch-1' }) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'limit-mark-'));
+    temporary.push(dir);
+    fs.writeFileSync(path.join(dir, 'orchestrator.json'), JSON.stringify(cursor));
+    UL.write(dir, weekly(NOW));
+    return dir;
+  }
+  /** The status line painted `min` minutes after the hit (session null: the payload names none). */
+  const paint = (dir: string, min: number, week: number, session: string | null = 'orch-1') =>
+    saveRateLimits(dir, { session_id: session ?? undefined, rate_limits: { seven_day: { used_percentage: week, resets_at: WEEK_RESET } } }, { now: NOW + min * MIN });
+
+  it('the real case: the same reset time, and the orchestrator session then measures 1 %', () => {
+    const dir = dataFolder();
+    paint(dir, -60, 100);
+    expect(UL.dropLifted(dir, NOW + MIN)).toBeNull();
+    paint(dir, 20, 1);
+    expect(UL.dropLifted(dir, LATER)).toMatchObject({ windows: [{ name: 'weekly window', percent: 1 }] });
+    expect(UL.read(dir)).toBeNull();
+  });
+
+  it('another session at 1 % never lifts it, and neither does a missing session id', () => {
+    const dir = dataFolder();
+    paint(dir, -60, 100);
+    paint(dir, 10, 40, 'other');
+    paint(dir, 11, 1, 'other');
+    paint(dir, 12, 2, null);
+    expect(UL.dropLifted(dir, LATER)).toBeNull();
+    // The other session's saves do not hide the orchestrator's own change.
+    paint(dir, 20, 1);
+    paint(dir, 21, 40, 'other');
+    expect(UL.dropLifted(dir, LATER)).not.toBeNull();
+    const unbound = dataFolder({ session: 'orchestrator' });
+    paint(unbound, -60, 100);
+    paint(unbound, 20, 1);
+    expect(UL.dropLifted(unbound, LATER)).toBeNull();
+    // Bound to another session after the reading: that reading is not its own.
+    const moved = dataFolder();
+    paint(moved, -60, 100);
+    paint(moved, 20, 1);
+    fs.writeFileSync(path.join(moved, 'orchestrator.json'), JSON.stringify({ session_id: 'orch-2' }));
+    expect(UL.dropLifted(moved, LATER)).toBeNull();
+  });
+
+  it('an old percentage painted again after the hit never lifts it', () => {
+    const dir = dataFolder();
+    paint(dir, -60, 97);
+    paint(dir, 1, 97);
+    paint(dir, 20, 97);
+    expect(JSON.parse(fs.readFileSync(path.join(dir, 'rate-limits.json'), 'utf8')).time).toBe(new Date(NOW + 20 * MIN).toISOString());
+    expect(UL.dropLifted(dir, LATER)).toBeNull();
+    // A rise first painted after the hit may have been measured before it.
+    const rise = dataFolder();
+    paint(rise, -5, 97);
+    paint(rise, 1, 99);
+    expect(UL.dropLifted(rise, LATER)).toBeNull();
+  });
+
+  it('a new orchestrator session lifts it at its first change, not at its first paint', () => {
+    const dir = dataFolder();
+    paint(dir, 5, 1);
+    expect(UL.dropLifted(dir, LATER)).toBeNull();
+    paint(dir, 25, 2);
+    expect(UL.dropLifted(dir, LATER)).not.toBeNull();
+  });
+
+  it('a hit saved between the check and the removal is kept', () => {
+    const dir = dataFolder();
+    paint(dir, -60, 100);
+    paint(dir, 20, 1);
+    const again = UL.recordFor(weekly(NOW), weekly(NOW + 29 * MIN), null, LATER);
+    const real = fs.readFileSync;
+    vi.spyOn(fs, 'readFileSync').mockImplementation(((file: string, ...rest: []) => {
+      const text = real(file, ...rest);
+      if (String(file).endsWith('rate-limits.json')) UL.write(dir, again);
+      return text;
+    }) as typeof fs.readFileSync);
+    expect(UL.dropLifted(dir, LATER)).toBeNull();
+    expect(UL.read(dir)).toEqual(again);
   });
 });
 

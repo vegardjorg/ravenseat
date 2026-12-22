@@ -52,12 +52,18 @@ function pulseLimitLines() {
 
 /**
  * The pulse's lines about the usage limit (lib/usageLimit.js). During the pause: the stop and the tracks that were
- * running. The first pulse after the reset: which tracks to look at, once, and the record goes.
+ * running. The first pulse after the reset, or after a newer reading below 100 % (UL.dropLifted): which tracks to look
+ * at, once, and the record goes.
  */
 function usageLimitLines() {
   const rec = UL.read(FOLDER);
   if (!rec) return [];
   const running = UL.runningAtLimit(read().tasks, rec);
+  const lift = CONFIG.usageLimit?.pause === false ? null : UL.dropLifted(FOLDER);
+  if (lift) {
+    const look = running.length ? ` Tracks that were running when it hit: ${running.join(', ')} (a stopped one: ${CLI} resume <id> --reason context).` : '';
+    return [`${UL.liftText(lift)}${look}`, ...usageLimitLines()]; // the accounts still paused, if any
+  }
   const stop = L.usageLimitGuard();
   if (stop) return [stop.message, ...(running.length ? [`Running when it hit: ${running.join(', ')}.`] : [])];
   // An account's limit under usageLimit.scope account (UL-2) pauses no start: say which, keep the record.

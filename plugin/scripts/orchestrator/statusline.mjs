@@ -136,11 +136,18 @@ function trackCount(folder) {
   return answer;
 }
 
-/** Saves the quota reading for `ravenseat capacity --calibrate auto` (lib/rateLimits.js decides when). */
-export function saveRateLimits(folder, input) {
+/**
+ * Saves the quota reading for `ravenseat capacity --calibrate auto`, and the bound orchestrator session's own one, which
+ * may lift a usage limit pause (lib/rateLimits.js withBound; shouldWrite decides when).
+ */
+export function saveRateLimits(folder, input, { now = Date.now() } = {}) {
   const RL = require('./lib/rateLimits.js');
-  const next = RL.fromStatusInput(input);
-  if (!RL.shouldWrite(RL.readObserved(folder, { anyClient: true }), next)) return;
+  const reading = RL.fromStatusInput(input, now);
+  if (!reading) return;
+  const previous = RL.readObserved(folder, { anyClient: true });
+  const boundSession = require('./lib/usageLimit.js').readCursor(folder)?.session_id;
+  const next = RL.withBound(previous, reading, { session: statusOf(input)?.session, boundSession });
+  if (!RL.shouldWrite(previous, next, now)) return;
   const file = path.join(folder, RL.FILE);
   // A unique tmp name, renameWithRetry, and the tmp removed when the rename fails: several status lines write at once (GL-3).
   require('./lib/store/fileBackend.js').writeText(file, JSON.stringify(next) + '\n', { mkdir: false });

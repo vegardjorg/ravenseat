@@ -650,13 +650,13 @@ function nightGuard(queue, now = Date.now(), tz = NIGHT_TZ) {
 function startGuard(
   queue,
   dailyUsage,
-  { now = Date.now(), force = false, cursor: _cursor = null, load = null, usageLimit, baseFix = false } = {},
+  { now = Date.now(), force = false, cursor: _cursor = null, load = null, usageLimit, observed = null, baseFix = false } = {},
 ) {
   if (force) return null;
   // The owner's drain (IN-18) first: it is their explicit word, so it is the reason given when several stops apply.
   const dr = drainGuard(queue);
   if (dr) return dr;
-  const ul = usageLimitGuard(now, usageLimit);
+  const ul = usageLimitGuard(now, usageLimit, observed);
   if (ul) return ul;
   // baseFix (U2, audit P0-4.4): the start is a red base's fix task, so the soft stops below (BASE_FIX_PASSES) let it
   // through; the drain, the usage limit and the load still apply.
@@ -765,8 +765,9 @@ function mergeHoldGuard(queue, cli = 'ravenseat', now = Date.now()) {
  * usageLimit.pause false in it, it is off.
  * @param {number} [now]
  * @param {object|null} [given] the record; read from the data folder when left out
+ * @param {object|null} [observed] with `given`: the status line reading that may lift it (UL.liftedBy)
  */
-function usageLimitGuard(now = Date.now(), given) {
+function usageLimitGuard(now = Date.now(), given, observed = null) {
   // usageLimit.scope (UL-2): "queue" pauses on any saved limit, "account" only on the queue-wide one (UL.effective).
   let scope = 'queue';
   try {
@@ -774,10 +775,12 @@ function usageLimitGuard(now = Date.now(), given) {
   } catch {
     scope = 'queue'; // no config: the default
   }
-  if (given !== undefined) return UL.guard(UL.effective(given, scope, now), now);
+  if (given !== undefined) return UL.guard(UL.effective(given, scope, now, observed), now);
   try {
     if (cfg().usageLimit?.pause === false) return null;
-    return UL.guard(UL.effective(UL.read(dataFolder()), scope, now), now);
+    const folder = dataFolder();
+    const rec = UL.read(folder);
+    return UL.guard(UL.effective(rec, scope, now, UL.observedFor(folder, rec, now)), now);
   } catch {
     return null; // no config: off
   }

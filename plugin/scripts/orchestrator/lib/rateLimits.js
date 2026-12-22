@@ -104,10 +104,52 @@ function forHost(observed, opts) {
   }
 }
 
+// ---- The bound orchestrator session's reading (LIMIT-MARK-MEASURED-1) ----------------------------------------------
+// The reading above is the last one of ANY session, and its `time` is when it was saved. That is enough to calibrate, not
+// to lift a usage limit pause (lib/usageLimit.js liftedBy). So the bound session has its own reading under `bound`:
+//   { session, seen, five_hour, seven_day }, each window { used_percentage, resets_at, measured }.
+// The status line says nothing about when a percentage was measured; it shows the last one again at every paint. Only a
+// percentage that CHANGED in the same session proves a new API answer. `measured` is the earliest time that is certain:
+//   - lower than before: now. Within a window it only grows, so the quota was reset (or the plan raised);
+//   - higher: the last paint with the old one (`seen`), since the answer can be older than this paint;
+//   - unchanged, or the session's first: not known to be new (kept, or null).
+
+/** One window of the bound session's reading, with `measured` as above. */
+function boundWindow(before, w, seen, now) {
+  if (!w) return before ?? null;
+  if (!before) return { ...w, measured: null };
+  if (w.used_percentage === before.used_percentage) return { ...w, measured: before.measured ?? null };
+  return { ...w, measured: w.used_percentage < before.used_percentage ? now : (seen ?? null) };
+}
+
+/**
+ * `next` with the bound session's reading: updated when the bound session sent it, else carried over from `previous`.
+ * @param {object|null} previous the saved reading
+ * @param {object} next fromStatusInput's reading
+ * @param {{ session?: string|null, boundSession?: string|null }} who the sender, and the cursor's session_id
+ */
+function withBound(previous, next, { session, boundSession }) {
+  const old = previous?.bound ?? null;
+  if (!session || session !== boundSession) return old ? { ...next, bound: old } : next;
+  const before = old?.session === session ? old : null;
+  const window = (key) => boundWindow(before?.[key], next[key], before?.seen, next.time);
+  return { ...next, bound: { session, seen: next.time, five_hour: window('five_hour'), seven_day: window('seven_day') } };
+}
+
+/** Is the bound session's reading new enough to write: another session, a changed percentage, or `seen` past the interval? */
+function boundChanged(a, b, now) {
+  if (!b) return false;
+  if (a?.session !== b.session) return true;
+  const pct = (x, key) => x[key]?.used_percentage ?? null;
+  if (['five_hour', 'seven_day'].some((key) => pct(a, key) !== pct(b, key))) return true;
+  const seen = Date.parse(a.seen);
+  return b.seen !== a.seen && (!Number.isFinite(seen) || now - seen >= WRITE_INTERVAL_MS);
+}
+
 /** Should `next` be written over `previous`? When the percentages changed, or the previous one is older than the interval. */
 function shouldWrite(previous, next, now = Date.now()) {
   if (!next) return false;
-  if (!previous) return true;
+  if (!previous || boundChanged(previous.bound, next.bound, now)) return true;
   const same = (a, b) => (a?.used_percentage ?? null) === (b?.used_percentage ?? null);
   if (!same(previous.five_hour, next.five_hour) || !same(previous.seven_day, next.seven_day)) return true;
   const t = Date.parse(previous.time);
@@ -167,6 +209,7 @@ module.exports = {
   writerOf,
   forHost,
   fromStatusInput,
+  withBound,
   shouldWrite,
   readObserved,
   observedWindow,
