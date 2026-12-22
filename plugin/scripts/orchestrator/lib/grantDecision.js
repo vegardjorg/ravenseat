@@ -679,7 +679,7 @@ function packageScripts(read) {
 
 /**
  * Why `s`, no test, is a guard script: a word of a registered guard's command or runner (commandWords) has the file's
- * name as its last path part, with or without the extension or as a glob, or the guard's fixture is or holds the file.
+ * name as its last path part, without the extension, with another code extension or as a glob, or the guard's fixture is or holds the file.
  * The folder is not compared, so a file of the same name elsewhere is asked too. Else null: a command that cannot be
  * read is no reason to stop a source file, so unlike registeredGuard an unknown one is not. A folder in a command does
  * not count, and a file the script imports is not looked up. Throws on a registry it cannot read.
@@ -691,14 +691,19 @@ function guardScript(s, config, readText) {
   const base = key.split('/').pop();
   const stem = base.replace(/(?<=.)\.[^.]*$/, '');
   const scripts = packageScripts(read);
+  const CODE_EXT = /\.[cm]?[jt]sx?$/;
   const names = (word) => {
     const w = word.replace(/\{[^}]*\}|\[[^\]]*\]/g, '*'); // braces and brackets as "any": wider, never narrower
     const last = w.split('/').pop();
-    if (last === base || last === stem) return true;
+    // A TypeScript guard is often run by its built name (dist/check.js for src/check.ts): a code extension of the word
+    // and of the file are left out together.
+    const code = CODE_EXT.test(last) && CODE_EXT.test(base) ? last.replace(CODE_EXT, '') : null;
+    if (last === base || last === stem || code === stem) return true;
     const glob = w.search(/[*?]/);
     if (glob < 0) return false;
     // A last part of wildcards alone (scripts/*) names no file: only its folder counts.
-    return (/\w/.test(last) && /[*?]/.test(last) && G.globMatch(last, base)) || (w.lastIndexOf('/', glob) > 0 && key.startsWith(w.slice(0, w.lastIndexOf('/', glob) + 1)));
+    const matches = (pattern, name) => /\w/.test(pattern ?? '') && /[*?]/.test(pattern) && G.globMatch(pattern, name);
+    return matches(last, base) || matches(code, stem) || (w.lastIndexOf('/', glob) > 0 && key.startsWith(w.slice(0, w.lastIndexOf('/', glob) + 1)));
   };
   for (const g of guards) {
     const fixture = OFA.norm(g.fixture ?? '').replace(/\/$/, '').toLowerCase();

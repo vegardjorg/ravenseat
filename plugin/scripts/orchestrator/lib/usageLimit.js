@@ -24,7 +24,7 @@
 //
 // Kept apart from queueLogic.js, so the hook loads next to nothing. Used by: hook-usage-limit.mjs, logic/guards.js
 // (startGuard, exit 12), cli/cost.mjs (limit usageLimit clear), cli/orchestrator.mjs (the pulse).
-// Tested in: __tests__/queueUsageLimit.test.ts.
+// Tested in: __tests__/queueUsageLimit.test.ts, lib/__tests__/review2212Small.test.ts (several kinds of limit, merge).
 // =============================================================
 'use strict';
 

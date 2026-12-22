@@ -5,7 +5,8 @@
 // way out, and a file marked so passes the lint but is still an E2E file, so the ratchet goes red right after.
 // This file pins that on the real code of both checks: red on the marked file (the lint silent, the ratchet over max and
 // naming the file), green when the case moves to an existing E2E file or the new file holds only pure logic.
-// Not caught: a raise of max with a reason, which is the owner's call.
+// Not caught: a raise of max with a reason, which is the owner's call. This gate stops no track from writing a new E2E
+// file; it keeps the two checks agreeing on one. Nor is it shown that the mark caused the 23 reds.
 //
 // A unit check (no process; a throw-away folder). Run: node --test tests/guards/insp-78.test.mjs
 import { test, after } from 'node:test';
