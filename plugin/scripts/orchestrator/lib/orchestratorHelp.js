@@ -207,6 +207,18 @@ function holderDecision({ main = false, busy = false, status, ahead }) {
 }
 
 /**
+ * May an agent still work for the task (`busy` of holderDecision)? While an attempt is open, or, for a task with no
+ * attempts on record, when its status was running. Used by `set <id> waiting` and `release`; prepare-track.mjs runs as
+ * the task's one open attempt itself, so it does not ask.
+ * @param {{ attempts?: { state?: string }[], status?: string } | null | undefined} task
+ * @param {string} [status] the status before the change (default: the task's own)
+ */
+function agentMayRun(task, status = task?.status) {
+  const attempts = task?.attempts ?? [];
+  return attempts.some((x) => x?.state !== 'ended') || (!attempts.length && status === 'running');
+}
+
+/**
  * Detaches the other worktrees that have `branch` checked out, when holderDecision allows it for every one of them;
  * otherwise none is touched. Only `git switch --detach` runs there: no file moves and the branch keeps every commit.
  * Used by prepare-track.mjs, `set <id> waiting` (cli/taskEdit.mjs) and `release` (cli/merge/blocks.mjs).
@@ -411,6 +423,7 @@ module.exports = {
   resultLine,
   trackLinks,
   withoutColors,
+  agentMayRun,
   freeBranchHolders,
   heldText,
   holderDecision,

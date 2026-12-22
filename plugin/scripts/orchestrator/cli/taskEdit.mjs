@@ -310,10 +310,8 @@ export function cmdSet() {
   // left alone while an attempt is open: its agent may be between two commits.
   if (status === 'waiting') {
     const OH = require('./lib/orchestratorHelp.js');
-    const attempts = r.attempts ?? [];
-    const busy = attempts.some((x) => x?.state !== 'ended') || (!attempts.length && statusBefore === 'running');
     const branch = r.branch ?? branchFor(id);
-    const holders = OH.freeBranchHolders({ list: git(['worktree', 'list', '--porcelain']), git, branch, busy });
+    const holders = OH.freeBranchHolders({ list: git(['worktree', 'list', '--porcelain']), git, branch, busy: OH.agentMayRun(r, statusBefore) });
     for (const l of OH.holderLines(holders, branch)) console.log(l);
   }
   if (holdCleared != null)
@@ -726,7 +724,7 @@ function editCheckWarnings(id, bonus) {
     // The test files that import an owned source file, as add prints them (cli/tasks.mjs).
     const importers = require('./lib/ownershipHints.js').testImporterHints([task], { root: GIT_ROOT, ravenseat: CLI });
     const out = [...lines, ...importers, ...fp.lines, ...fp.errors.map((e) => `WARNING: ${id}: ${e}`)];
-    if (mn&& !out.some((l) => l.startsWith(`WARNING: ${id}: a guard task (`))) out.push(mn);
+    if (mn && !out.some((l) => l.startsWith(`WARNING: ${id}: a guard task (`))) out.push(mn);
     return [...new Set(out)];
   } catch {
     return []; // error-ignored: advice lines; the edit is already saved

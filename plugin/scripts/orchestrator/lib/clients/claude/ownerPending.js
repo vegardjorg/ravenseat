@@ -153,7 +153,12 @@ function ownerPending(jsonlText, { now = Date.now() } = {}) {
 // timeout -s SIG N, npx --yes / -p PKG, pnpm exec|dlx, npm exec [--], yarn [exec|dlx], pnpx, bunx, xargs -I {} / -n N,
 // nice -n N, cmd /d /s /c, and an unquoted pwsh or powershell [-NoProfile …] -Command|-c script.
 // autonomi-RV15: a lone `--` ends a launcher's own options (`sudo -- ravenseat fill`, `timeout -- 5 …`).
+// autonomi-RV18 (sec L2): every word has ONE reading, or repeats of a launcher backtrack 2^n in the hook. So a flag that
+// takes a value never stands alone before a word that can be its value (`sudo -u nohup`: nohup is the user), a timeout
+// duration starts with a digit, . $ % + or is a quoted word (q, unquotedText) or inf: never `--`, a flag, an assignment
+// or another launcher. `yarn exec` is yarn and then the exec launcher.
 const END_OF_OPTIONS = String.raw`(?:\s+--(?=\s))?`;
+const DURATION = String.raw`(?:[\d.$%+]\S*|q[^\s=]*(?=\s)|inf(?:inity)?(?=\s))`;
 const LAUNCHER = [
   String.raw`[A-Za-z_]\w*=\S*`,
   String.raw`env(?:\s+(?:-[uC]\s*[^\s-]\S*|--(?:unset|chdir)[=\s]\S+|-[iv0S]+|--(?:ignore-environment|null|debug|split-string)))*${END_OF_OPTIONS}`,
@@ -161,17 +166,17 @@ const LAUNCHER = [
   String.raw`time(?:\s+-[pv]+|\s+--(?:portability|verbose))*${END_OF_OPTIONS}`,
   `nohup${END_OF_OPTIONS}`,
   String.raw`exec(?:\s+-a\s+\S+|\s+-[cl]+)*${END_OF_OPTIONS}`,
-  // autonomi-RV12 (sec L1): an option value never starts with a dash (a lone - aside), so `-u -u -u …` has one reading
-  // (flags) and the match cannot backtrack exponentially in the hook.
-  String.raw`sudo(?:\s+(?:-[ugCDhpRrT]\s+(?:[^\s-]\S*|-(?=\s))|--[\w-]+=\S+|-[A-Za-z]+))*${END_OF_OPTIONS}`,
-  String.raw`timeout(?:\s+(?:-[sk]\s+(?:[^\s-]\S*|-(?=\s))|--[\w-]+(?:=\S+)?|-[A-Za-z]+))*${END_OF_OPTIONS}\s+\S+`,
+  // autonomi-RV12 (sec L1), autonomi-RV18: a flag that takes a value takes the next word, a dash word too (`-u -u x`: the
+  // user is -u), and stands alone only before a lone `--`, so `-u -u -u …` has one reading and never backtracks 2^n.
+  String.raw`sudo(?:\s+(?:-[ugCDhpRrT]\s+(?!--\s)\S+|--[\w-]+=\S+|-(?![ugCDhpRrT]\s+(?!--\s)\S)[A-Za-z]+))*${END_OF_OPTIONS}`,
+  String.raw`timeout(?:\s+(?:-[sk]\s+(?!--\s)\S+|--[\w-]+(?:=\S+)?|-(?![sk]\s+(?!--\s)\S)[A-Za-z]+))*${END_OF_OPTIONS}\s+${DURATION}`,
   String.raw`npx(?:\s+(?:-p\s+\S+|--package(?:=|\s+)\S+|-y|--yes|--no|--no-install|-q|--quiet))*${END_OF_OPTIONS}`,
   String.raw`pnpm\s+(?:exec|dlx)`,
   String.raw`npm\s+exec(?:\s+--yes|\s+-y)*(?:\s+--)?`,
-  String.raw`yarn(?:\s+(?:exec|dlx))?`,
+  String.raw`yarn(?:\s+dlx)?`,
   'pnpx',
   'bunx',
-  String.raw`xargs(?:\s+(?:-[IdLnPsE]\s+(?:[^\s-]\S*|-(?=\s))|-[A-Za-z0-9]+|--[\w-]+(?:=\S+)?))*${END_OF_OPTIONS}`,
+  String.raw`xargs(?:\s+(?:-[IdLnPsE]\s+(?!--\s)\S+|-(?![IdLnPsE]\s+(?!--\s)\S)[A-Za-z0-9]+|--[\w-]+(?:=\S+)?))*${END_OF_OPTIONS}`,
   String.raw`nice(?:\s+(?:-n\s+\S+|-\d+|--adjustment=\S+))*${END_OF_OPTIONS}`,
   String.raw`node(?:\.exe)?(?:\s+-\S+)*`,
   String.raw`cmd(?:\.exe)?(?:\s+\/[a-bd-jl-zA-BD-JL-Z](?::\S*)?)*\s+\/[cCkK]`,

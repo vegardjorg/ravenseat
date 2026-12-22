@@ -199,9 +199,10 @@ export function cmdRelease() {
   });
   console.log(`${id}: released (was picked by ${r.by ?? '?'}), waiting again.`);
   if (r.warning) console.log(`WARNING: ${r.warning}`);
-  // WT-RELEASE-1: a clean worktree that still holds the branch would refuse the next start (lib/orchestratorHelp.js).
+  // WT-RELEASE-1: a clean worktree that still holds the branch would refuse the next start (lib/orchestratorHelp.js). As in
+  // `set <id> waiting`, it is left alone while an attempt is open: a task set waiting under its agent could be picked.
   const OH = require('./lib/orchestratorHelp.js');
-  const holders = OH.freeBranchHolders({ list: git(['worktree', 'list', '--porcelain']), git, branch });
+  const holders = OH.freeBranchHolders({ list: git(['worktree', 'list', '--porcelain']), git, branch, busy: OH.agentMayRun(r.task) });
   for (const l of OH.holderLines(holders, branch)) console.log(l);
 }
 

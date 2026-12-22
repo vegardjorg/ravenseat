@@ -13,6 +13,7 @@ import {
   pnpmRows,
   resultLine,
   trackLinks,
+  agentMayRun,
   freeBranchHolders,
   holderDecision,
   holderLines,
@@ -329,6 +330,29 @@ describe('preparation: a worktree that holds the branch', () => {
     expect(r).toEqual({ freed: [], held: [{ dir: HELD, why: 'it has uncommitted or untracked files' }] });
     expect(f.detached()).toEqual([]);
     expect(holderLines(r, 'queue/X')[0]).toContain(`git -C "${HELD}" switch --detach`);
+  });
+  it('leaves a holder with commits not on the branch, one git cannot read, and every holder while an agent may run', () => {
+    const held = (over: Parameters<typeof fakeGit>[0], busy = false) => {
+      const f = fakeGit(over);
+      const r = freeBranchHolders({ list: f.list, git: f.git, branch: 'queue/X', busy });
+      expect(r.freed).toEqual([]);
+      expect(f.detached()).toEqual([]);
+      return r.held.map((h: { dir: string; why: string }) => [h.dir, h.why]);
+    };
+    const UNREAD = 'git could not read it (if the folder is gone: git worktree prune)';
+    expect(held({ ahead: '2' })).toEqual([[HELD, 'it has 2 commit(s) that are not on the branch']]);
+    expect(held({ ahead: null })).toEqual([[HELD, UNREAD]]);
+    expect(held({ status: null })).toEqual([[HELD, UNREAD]]);
+    expect(held({}, true)).toEqual([[HELD, 'an agent may still run there']]);
+  });
+  it('an agent may run while an attempt is open, or with no attempts when the status was running', () => {
+    const ended = { state: 'ended' };
+    expect(agentMayRun({ status: 'waiting', attempts: [ended, { state: 'running' }] })).toBe(true);
+    expect(agentMayRun({ status: 'picked', attempts: [{ state: 'reserved' }] })).toBe(true);
+    expect(agentMayRun({ status: 'waiting' }, 'running')).toBe(true);
+    expect(agentMayRun({ status: 'waiting', attempts: [ended] }, 'running')).toBe(false);
+    expect(agentMayRun({ status: 'picked' })).toBe(false);
+    expect(agentMayRun(undefined)).toBe(false);
   });
   it('never touches the main checkout, and advises no detach there', () => {
     const f = fakeGit();

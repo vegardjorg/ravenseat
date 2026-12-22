@@ -287,8 +287,8 @@ describe('many failures: the total limits', () => {
     expect(r.text).toContain('⎯⎯⎯ Unhandled Errors ⎯⎯⎯\n\nError: late and unhandled');
   });
 
-  it('track.md: a track without tests.runFiles runs its targeted tests through heavy --now, with the runners it takes', () => {
-    const text = fs.readFileSync(path.resolve(__dirname, '../../../../plugin/agents/track.md'), 'utf8').replace(/\s+/g, ' ');
+  it.each(['track.md', 'track-d.md'])('%s: a track without tests.runFiles runs its targeted tests through heavy --now, with the runners it takes', (agent) => {
+    const text = fs.readFileSync(path.resolve(__dirname, '../../../../plugin/agents', agent), 'utf8').replace(/\s+/g, ' ');
     const line = 'otherwise `ravenseat heavy --now -- <command>` (only a targeted run of vitest, jest, pytest, go test, cargo test or dotnet test; any other command runs as it is)';
     expect(text.includes(line), line).toBe(true);
   });
