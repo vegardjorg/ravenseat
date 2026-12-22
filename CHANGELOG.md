@@ -56,6 +56,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A Models card in the board's Settings with three choices (Standard, Save tokens, Highest quality), a model and effort per task type under Adjust, a preview before it is saved and one Undo.
 - When the machine slept, the queue says so in one line with the start, end and length, that time no longer counts as a stuck run or a silent track, and `ravenseat fill` warns once per session on a laptop that will fall asleep on battery.
 - The gate gives no verdict (exit 3, never green or red) when a test wrapper stops itself on an overloaded machine, so the run can be repeated without a search for a culprit; a second such stop in a row on the same code is red.
+- Board.key setting: the board keeps its key across restarts by default, so open tabs keep working; agents can neither read nor write the stored key; session gives a new key on every start, off turns the key off (doctor warns).
 
 ### Changed
 - Board Settings shows each setting with its name, control and one short line, the rest of the help behind its "?" button, and the rows appear at once while the tidy count fills in after.

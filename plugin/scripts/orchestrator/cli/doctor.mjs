@@ -1427,6 +1427,8 @@ export async function cmdDoctor() {
     ['auto-agreed', () => [require('./lib/autoAgreed.js').doctorRow(CONFIG)]],
     ['user-hooks', () => require('./lib/userHooks.js').doctorRows(CONFIG, MAIN_TREE)], // HOOKS-1
     ['canary', checkCanary], ['code mode', checkCodeMode], ['mcp-instructions', checkMcpInstructions],
+    // BOARD-KEY-1: board.key off is one WARN (any local process, an agent too, can act as the owner on the board).
+    ['board key', () => require('./lib/boardKey.js').doctorRows(CONFIG).map((r) => warn(r.name, r.message, r.fix))],
     ['unused-context', () => require('./lib/doctorSummary.js').unusedContextRows(require('./lib/doctorSummary.js').readContextFacts({ root: MAIN_TREE }), { cli: CLI }).map((r) => info(r.name, r.message, r.fix))],
     ...REPO_CHECKS.map((fn) => [fn.name, fn]),
     ['cloud', checkCloud], ['machine', checkMachine],

@@ -256,6 +256,20 @@ async function main() {
   // guards.secretReads (lib/secretReads.js): log or block direct Read/Grep calls on .env / *.pem / *.key files.
   // Keep `deciding = true` while mode === 'block' so an internal error fails closed (HOOK-FAILCLOSED-1); log/off fail open.
   const SR = require('./lib/secretReads.js');
+  // BOARD-KEY-1: the stored board key is never read by an agent, in every guards.secretReads mode (still fails closed).
+  const folder = require('./lib/queueConfig.js').dataFolder();
+  const boardKey = isGrep
+    ? SR.grepReadsBoardKey({ path: abs, glob: ti.glob, type: ti.type, cwd: input.cwd || process.cwd(), folder })
+    : SR.isBoardKey(abs, folder);
+  if (boardKey) {
+    process.stdout.write(JSON.stringify(HK.deny('PreToolUse', `read-guard: ${SR.boardKeyReason()}`)));
+    try {
+      require('./lib/guardLog.js').recordHook({ guard: 'secrets', rule: 'key-file-read', decision: 'deny', input });
+    } catch {
+      // error-ignored: measurement only
+    }
+    return;
+  }
   const srMode = SR.modeOf(cfg);
   if (srMode !== 'block') deciding = false;
   if (checkSecretRead(input, abs, cfg, SR, srMode, isGrep ? ti.glob : null)) return;

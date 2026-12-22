@@ -107,6 +107,20 @@ const ROWS = Object.freeze([
       whyNot: 'The key is in the output Claude reads when it starts the board, and the board takes a script call as yours.',
       changes: 'The start line prints the link with the key, and a write with the key but no Origin is let through.',
     }),
+  // BOARD-KEY-1 (owner 12.12: persistent by default). Friction: session breaks every open tab on each board restart
+  // (paste the link again); persistent keeps them working. The board checks Host and Origin in every mode, so the key
+  // only guards against local processes (agents) acting as the owner: off weakens that, the other two do not.
+  row('board.key', 'board', 'choice', 'Board key',
+    'persistent: the board keeps its key in the data folder (the guards stop agents from reading or writing it), so ' +
+    'open tabs keep working after a restart. session: a new key on every start. off: no key; Host and Origin checks ' +
+    'stay on. Restart the board after a change.', {
+      choices: ['persistent', 'session', 'off'],
+      choiceLabels: { persistent: 'Kept across restarts', session: 'New on every start', off: 'No key' },
+      weakens: (v, std) => v === 'off' && std !== 'off',
+      protects: 'A local process, such as an agent, acting as the owner on the board.',
+      whyNot: 'Without a key the board takes any call from this machine with the right Host and Origin as yours.',
+      changes: 'The board takes calls without a key. Host and Origin checks stay on. Doctor will report it.',
+    }),
   // Friction: none. It never stops or slows work (show only reads the cache, the refresh runs detached, doctor waits
   // at most 3 s) and costs zero tokens; agents, CI, hooks and --json never see the line. So on by default. The same in
   // lite and full (both modes, no defaultByMode): a new user is the one who most needs to hear about a fix (roadmap 0u3).

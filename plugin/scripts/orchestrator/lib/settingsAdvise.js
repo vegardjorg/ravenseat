@@ -70,7 +70,7 @@ const GUARD_KEYS = [
   'ownership.sharedPatchCollides', 'mergeGuard.mode', 'ownership.foreignStop', 'push.ownerAsk', 'push.irreversible',
   'push.unreadAsk', 'push.fullGateAsk', 'push.verdictAsk', 'push.tagAsk', 'wiring.stop', 'reviewItems.stop',
   'review.requireFindings', 'merge.partialStop', 'push.ciProof', 'push.ciProofWorkflows', 'push.prepushRequired', 'reviewers', 'review.signals',
-  'proposals.autoAccept.enabled', 'catalog.checks', 'board.hideKey', 'cloud.collect', 'plans.inboxAutoApply',
+  'proposals.autoAccept.enabled', 'catalog.checks', 'board.hideKey', 'board.key', 'cloud.collect', 'plans.inboxAutoApply',
   'share.trackingGuard', 'tracks.autoMerge', 'approvals.protectedGrantDialog',
 ];
 

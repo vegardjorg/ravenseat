@@ -13,7 +13,7 @@
 //   - prepush-evidence.json and its temporary files, ANYWHERE (PREPUSH-1: only `ravenseat prepush` writes the record).
 //   - queue.json, base-health.json, ci-health.json, git-surface.json, owner-log.json, catalog-accepted.json,
 //     catalog-index.json, claim-cache.json, permissions-managed.json, permissions-deny-managed.json, owner-mark.key,
-//     gate-budget-runs.jsonl, quarantine.json and secret-scan-ignore.json in the data folder only (a project may have its
+//     board.key, gate-budget-runs.jsonl, quarantine.json and secret-scan-ignore.json in the data folder only (a project may have its
 //     own queue.json elsewhere); catalog-accepted.json also its .prev copy.
 //   - every file under the issues folder directly under the data folder (ISSUES-POLL-GUARD-1: poll.json and the issue
 //     bodies); a folder entry with anywhere: false denies only that folder under the data folder, never a project's own.
@@ -106,6 +106,11 @@ const PROTECTED = Object.freeze([
   // next missions' marks ones the writer knows.
   {
     re: /^owner-mark\.key(?:\..*\.tmp)?$/i, anywhere: false, what: 'the key of the owner mark', how: 'the queue makes it once (lib/ownerMark.js)',
+    next: 'nothing to write: put what you need from the owner in track-result.md, or ask with ravenseat question',
+  },
+  // The board's access key (lib/boardKey.js, BOARD-KEY-1): a written key is one the writer knows after the next restart.
+  {
+    re: /^board\.key(?:\..*\.tmp)?$/i, anywhere: false, what: "the board's key (board.key persistent)", how: 'only the board writes it (lib/boardKey.js)',
     next: 'nothing to write: put what you need from the owner in track-result.md, or ask with ravenseat question',
   },
   // The gate budget history (lib/gateBudget.js BUDGET_LOG): forged rows would raise a gate's time budget.

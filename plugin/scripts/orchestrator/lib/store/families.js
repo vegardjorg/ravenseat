@@ -103,6 +103,8 @@ const LIST = [
   { name: 'missions-legacy', trust: 'public', dir: 'missions', kind: 'blob', backend: 'file-only', share: 'never', note: 'the older folder name of mission/ (naming drift, plan part 2 point 11)' },
   { name: 'owner-log', trust: 'track-denied', file: 'owner-log.json', writers: ['main'], onCorrupt: 'broken', share: 'never', owner: 'lib/ownerLog.js', lock: 'queue', commitFirst: true, note: 'owner rows the queue recorded (lib/ownerLog.js)' },
   { name: 'owner-mark-key', trust: 'track-denied', file: 'owner-mark.key', kind: 'cache', onCorrupt: 'skip', share: 'never', owner: 'lib/ownerMark.js', note: 'the key of the owner mark (lib/ownerMark.js)' },
+  // BOARD-KEY-1: the board's access key with board.key persistent (the default), kept so open tabs survive a restart.
+  { name: 'board-key', trust: 'track-denied', file: 'board.key', kind: 'cache', onCorrupt: 'skip', writers: ['board'], share: 'never', owner: 'lib/boardKey.js', note: "the board's access key with board.key persistent (lib/boardKey.js); a written key would give its writer the owner's actions on the board" },
   // ---- Catalog, ids and guards ---------------------------------------------------------------------------------------
   { name: 'ledger', trust: 'track-denied', file: 'catalog-accepted.json', writers: ['main', 'board'], backup: 'prev', onCorrupt: 'empty', empty: { version: 1, decisions: {} }, commitFirst: true, note: "the owner's record of accepted design choices (cli/catalog.mjs)" },
   { name: 'catalog-index', trust: 'track-denied', file: 'catalog-index.json', kind: 'cache', writers: ['main', 'track'], note: 'the code index (lib/catalogIndex.js)' },
