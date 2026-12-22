@@ -11,6 +11,8 @@
 //   session               a new key on every start, as before
 //   off                   no key: any local process can act as the owner on the board (doctor WARN). Host and Origin
 //                         checks stay on in every mode
+// A start with session or off deletes a stored key, so a leaked one does not come back with persistent. To change a
+// stored key: delete the file (or start once with session) and restart the board; every open tab needs the new link.
 // A stored key that does not have the key's shape is replaced. When the file cannot be written the board still runs
 // with the new key for this run (source 'unsaved').
 //
@@ -73,6 +75,15 @@ function storeKey(folder, key, fsm = fs) {
   return key;
 }
 
+/** Deletes the stored key (session and off do not use it). */
+function dropStored(folder, fsm = fs) {
+  try {
+    fsm.rmSync(keyPath(folder), { force: true });
+  } catch {
+    // error-ignored: a file that cannot be deleted (locked, read-only folder) never stops the board; the next start tries again
+  }
+}
+
 /**
  * The key for this run of the board.
  * @param {object} cfg the configuration (queueConfig.config())
@@ -81,6 +92,7 @@ function storeKey(folder, key, fsm = fs) {
  */
 function boardKey(cfg, folder, fsm = fs) {
   const mode = modeOf(cfg);
+  if (mode !== 'persistent') dropStored(folder, fsm);
   if (mode === 'off') return { mode, key: null, source: 'off' };
   if (mode === 'session') return { mode, key: freshKey(), source: 'session' };
   const stored = readStored(folder, fsm);

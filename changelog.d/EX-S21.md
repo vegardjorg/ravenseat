@@ -1,0 +1,1 @@
+Hardened: The board deletes its stored key when board.key is session or off, refuses a write without Origin when there is no key, and guards the key file through share paths and hard links too; a failed statistics build no longer shows local folder paths.

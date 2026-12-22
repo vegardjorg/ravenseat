@@ -79,6 +79,22 @@ export const STAT_REFRESH_GAP_MS = 30_000;
  */
 export const STAT_FAIL_TTL_MS = 10_000;
 
+/**
+ * An error as the page may show it: its code, else the first line of its message with every absolute path cut to its
+ * last part, so no local folder or user name is sent with each poll. The whole text stays in the board's own output.
+ */
+export function pageError(e) {
+  if (e?.code != null) return String(e.code);
+  const line = String(e?.message ?? e ?? '').split(/\r?\n/)[0];
+  return (
+    line
+      .replace(/(['"`])(?:[a-z]:)?[\\/][^'"`]*[\\/]([^\\/'"`]*)\1/gi, '$1$2$1')
+      .replace(/(?:\b[a-z]:[\\/]|\\\\)(?:[^\\/:*?"<>|]*[\\/])*/gi, '')
+      .replace(/(?<![\w.:/])\/(?:[^\s/:'"]+\/)+/g, '')
+      .trim() || 'unknown error'
+  );
+}
+
 /** The keys of `o` among `keys` (null and undefined stay as they are). */
 const pick = (o, keys) => (o == null ? o : Object.fromEntries(keys.filter((k) => k in o).map((k) => [k, o[k]])));
 /**
@@ -459,7 +475,7 @@ export function rolesAndModels({ events, rows, queue, orchestrator = null, from,
     const since = changed == null ? rowsOut : CM.agentTypeCost(events, { from: changed, to, types }).map((p) => ({ name: p.type, tokens: p.tokens }));
     roles = { state: rowsOut.length ? 'ok' : 'empty', rows: rowsOut.map(({ tokens, ...r }) => r), cache1h: cache1hLine(since) };
   } catch (e) {
-    roles = { state: 'error', error: String(e?.message ?? e) };
+    roles = { state: 'error', error: pageError(e) };
   }
   let models;
   try {
@@ -468,7 +484,7 @@ export function rolesAndModels({ events, rows, queue, orchestrator = null, from,
     const effort = split('effort');
     models = { state: model.length || effort.length ? 'ok' : 'empty', model, effort };
   } catch (e) {
-    models = { state: 'error', error: String(e?.message ?? e) };
+    models = { state: 'error', error: pageError(e) };
   }
   return { roles, models };
 }
@@ -493,7 +509,7 @@ export function autonomySection({ readSteps, decisions, decisionsError = null, f
       .sort((a, b) => (a.step < b.step ? -1 : a.step > b.step ? 1 : 0));
     steps = { state: rows.length ? 'ok' : 'empty', rows };
   } catch (e) {
-    steps = { state: 'error', error: String(e?.code ?? e?.message ?? e) };
+    steps = { state: 'error', error: pageError(e) };
   }
   let agreement;
   try {
@@ -501,7 +517,7 @@ export function autonomySection({ readSteps, decisions, decisionsError = null, f
     const rows = DR.agreement(decisions ?? [], { from, to });
     agreement = { state: rows.length ? 'ok' : 'empty', rows, min: DR.AGREEMENT_MIN };
   } catch (e) {
-    agreement = { state: 'error', error: String(e?.message ?? e) };
+    agreement = { state: 'error', error: pageError(e) };
   }
   return { steps, agreement };
 }
@@ -528,7 +544,7 @@ export function turnSpikes(rows, { now = Date.now() } = {}) {
       versions: c.versions,
     };
   } catch (e) {
-    return { state: 'error', error: String(e?.message ?? e) };
+    return { state: 'error', error: pageError(e) };
   }
 }
 
@@ -562,7 +578,7 @@ export function ciPassRate(events, { from, to = Infinity } = {}) {
     const all = judged + c.none + c.timeout + c.infra + c.other;
     return { state: all ? 'ok' : 'empty', ...c, judged, rate_pct: judged ? Math.round((c.green / judged) * 100) : null };
   } catch (e) {
-    return { state: 'error', error: String(e?.message ?? e) };
+    return { state: 'error', error: pageError(e) };
   }
 }
 
@@ -599,7 +615,7 @@ export function gateLoad(gateRows, { from = -Infinity, calmFreePct = null } = {}
       }));
     return { state: rows.length ? 'ok' : 'empty', rows };
   } catch (e) {
-    return { state: 'error', error: String(e?.message ?? e) };
+    return { state: 'error', error: pageError(e) };
   }
 }
 
@@ -618,7 +634,7 @@ export function compactionCounts(compacts, { from = -Infinity } = {}) {
     }
     return { state: tracks + session ? 'ok' : 'empty', tracks, session, orchestrator };
   } catch (e) {
-    return { state: 'error', error: String(e?.message ?? e) };
+    return { state: 'error', error: pageError(e) };
   }
 }
 
@@ -637,7 +653,7 @@ export function unlinkedReasons(events, { from, to = Infinity, exists }) {
     const reasons = u.reasons.map((r) => ({ reason: r.reason, text: r.text ?? r.reason, usd: r.usd, agents: r.agents, types: r.types.slice(0, 4) }));
     return { state: reasons.length ? 'ok' : 'empty', usd: u.usd, agents: u.agents, reasons };
   } catch (e) {
-    return { state: 'error', error: String(e?.message ?? e) };
+    return { state: 'error', error: pageError(e) };
   }
 }
 
@@ -1210,7 +1226,7 @@ export function statisticsData(ctx) {
         // A build can fail before startJob returns; the ask that started it is in job.waiters one turn later.
         await null;
         // Kept for the window (not swallowed): the parts served from the last answer carry it until a build succeeds.
-        if (gen === statGen && e !== dropped) statFail.set(win, { key: job.key ?? null, error: String(e?.code ?? e?.message ?? 'unknown error'), at: Date.now() });
+        if (gen === statGen && e !== dropped) statFail.set(win, { key: job.key ?? null, error: pageError(e), at: Date.now() });
         for (const w of job.waiters) w.reject(e);
         job.waiters = [];
       } finally {
@@ -1463,7 +1479,7 @@ export function statisticsData(ctx) {
         } catch (e) {
           // The last answer stays, marked stale (the Timeline says so); a change in the inputs tries again.
           const was = s.get();
-          s.set({ ...was, fail: { key: fresh && !fresh.off ? s.keyOf(fresh) : key, error: String(e?.message ?? e) } });
+          s.set({ ...was, fail: { key: fresh && !fresh.off ? s.keyOf(fresh) : key, error: pageError(e) } });
         }
       }, wait);
       slowTimers[name].unref?.();

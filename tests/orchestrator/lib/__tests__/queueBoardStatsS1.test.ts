@@ -290,6 +290,28 @@ describe('ST-DATA-1: the cost per day chart with the orchestrator part', () => {
     const card = costCard(costData([2, null], { state: 'ok', days: 2, note: null }, 4));
     expect(card.querySelector('.graph-advice')!.textContent).toContain('1 day over the daily quota.');
   });
+
+  // example-RV37: the chart of cost per merged task per day (BOARD-COST-PER-MERGE-DAY-1), drawn.
+  it('cost per merged task per day comes right after it: a bar on a merge day, "no merge" on a day with only cost', () => {
+    const d = {
+      ...costData([null, null, null], { state: 'ok', days: 2, note: null }),
+      costPerMergedDay: [
+        { day: '2026-12-01', cost: 6, merged: 2, perTask: 3, noMerge: false },
+        { day: '2026-12-02', cost: 4, merged: 0, perTask: null, noMerge: true },
+        { day: '2026-12-03', cost: 0, merged: 0, perTask: null, noMerge: false },
+      ],
+    };
+    const figures = [...S.costSectionOf(d).querySelectorAll('figure.graph')] as HTMLElement[];
+    expect(figures.slice(0, 2).map((f) => f.getAttribute('data-help'))).toEqual(['stat.chart.costDays', 'stat.chart.costPerMergedDay']);
+    const card = figures[1];
+    expect(card.querySelectorAll('svg rect.s-day')).toHaveLength(1);
+    expect([...card.querySelectorAll('svg text')].filter((x) => x.textContent === 'no merge')).toHaveLength(1);
+    const tips = [...card.querySelectorAll('[data-tip]')].map((x) => x.getAttribute('data-tip')!);
+    expect(tips.some((x) => x.endsWith('$3.00 per merged task (cost $6.00, 2 merged)'))).toBe(true);
+    expect(tips.some((x) => x.endsWith(': no merge (cost $4.00)'))).toBe(true);
+    expect(tips.some((x) => x.endsWith(': no cost, no merge'))).toBe(true);
+    expect(card.querySelector('.graph-remark')!.textContent).toBe('1 day with cost and no merge.');
+  });
 });
 
 // ST-B: the tile is "Quota" (5h % and 7d % with the pace); with no reading at all it becomes "Focus done by".
@@ -360,9 +382,9 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
       statSource,
     ].join('\n');
     (0, eval)(
-      `${src}\n;globalThis.__stcTabs = { HELP_TEXTS, statTabList, lowerSections, topRow, openStatTab, chooseStatTab, refocusTab, qualitySectionOf, machineSectionOf, efficiencySectionOf, waitsBlock, deliveryCard, stepsTable, stopsCard, drawStatistics, attentionStrip, statFocusLine, costSectionOf, flowSectionOf, t, main };`,
+      `${src}\n;globalThis.__stcTabs = { HELP_TEXTS, statTabList, lowerSections, topRow, openStatTab, chooseStatTab, refocusTab, qualitySectionOf, machineSectionOf, efficiencySectionOf, waitsBlock, deliveryCard, stepsTable, stopsCard, drawStatistics, attentionStrip, statFocusLine, costSectionOf, flowSectionOf, autonomyCard, canRunCell, fixesLinked, stageName, reviewerChart, t, main };`,
     );
-    T = (globalThis as any).__stcTabs;
+    T =(globalThis as any).__stcTabs;
   });
 
   beforeEach(() => {
@@ -664,8 +686,9 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
 
     it('every card "?" names a help text that exists', () => {
       const keys = [...statSource.matchAll(/'(stat\.(?:card|qa)\.[A-Za-z]+)'/g)].map((m) => m[1]);
-      expect(new Set(keys).size).toBeGreaterThan(5);
-      for (const k of keys) expect(T.HELP_TEXTS, k).toHaveProperty([k]);
+      // Both ways: a key without a text, and a text no card uses any more.
+      const texts = Object.keys(T.HELP_TEXTS).filter((k) => /^stat\.(card|qa)\./.test(k));
+      expect([...new Set(keys)].sort()).toEqual(texts.sort());
     });
   });
 
@@ -692,6 +715,49 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
       expect(term.getAttribute('tabindex')).toBe('0');
       expect(T.HELP_TEXTS).toHaveProperty([term.getAttribute('data-tip-id')!]);
       expect(tables[1].querySelector('tbody tr')!.lastElementChild!.textContent).toBe('yes');
+    });
+  });
+
+  // example-RV37: the small cases of the "runs without you" and fault views.
+  describe('the edges of the QA views', () => {
+    const KEPT = { text: 'kept manual', tipId: 'stat.qa.keptManual' };
+    it('a category that is hard to undo is kept manual, and each one is a key of the question catalog', () => {
+      const keys = JSON.parse(readFileSync(join(CLIENT, '..', 'ask-catalog', 'categories.json'), 'utf8')).map((c: { key: string }) => c.key);
+      const all = { answered: 10, followed: 10 };
+      const kept = keys.filter((category: string) => typeof T.canRunCell({ ...all, category }) === 'object');
+      expect(kept.sort()).toEqual(['database', 'delete', 'legal', 'security']);
+      for (const k of kept) expect(T.canRunCell({ ...all, category: k })).toEqual(KEPT);
+      // No category at all may be any of them.
+      expect(T.canRunCell(all)).toEqual(KEPT);
+      expect(T.canRunCell({ ...all, category: null })).toEqual(KEPT);
+    });
+
+    it('nothing fixed yet (a new project): no "Fixed without you" row', () => {
+      const names = (total: number) => {
+        const part = { without_owner: total, total };
+        const card = T.autonomyCard({ autonomy: { longest_stretch_h: 2, corrected: { ...part, fix_rounds: part, done_when: part, base_fix: part } } });
+        return card.textContent.includes('Fixed without you');
+      };
+      expect(names(3)).toBe(true);
+      expect(names(0)).toBe(false);
+    });
+
+    it('a reviewer is stamped "no fix" from exactly 10 runs', () => {
+      const words = (runs: number) => T.reviewerChart([{ type: 'reviewer-gap', runs, with_findings: 0, fixes: 0, dismissed: 0 }]).textContent;
+      expect(words(10)).toContain('10 runs (no fix in 10 runs)');
+      expect(words(9)).not.toContain('no fix in');
+    });
+
+    it('a stage it does not know keeps its own name, a name every object has too', () => {
+      expect(T.stageName('ci').label).toBe('CI');
+      for (const s of ['new-stage', 'constructor']) expect(T.stageName(s)).toEqual({ label: s, tip: null });
+    });
+
+    it('without the flow figures the linked fix rounds are read from the findings', () => {
+      const q = { catches: { numbers: { attribution: { fix_rounds: 8, attributed: 2 } } } };
+      expect(T.fixesLinked(q, null)).toEqual({ n: 2, of: 8, ok: true });
+      expect(T.fixesLinked(q, { reviewers: { review_rounds: 9, attributed: 2 } })).toEqual({ n: 2, of: 9, ok: false });
+      expect(T.fixesLinked(null, null)).toEqual({ n: 0, of: 0, ok: false });
     });
   });
 

@@ -698,6 +698,21 @@ describe('ST-B: the sections follow the window', () => {
   /* eslint-enable @typescript-eslint/no-explicit-any */
 });
 
+// example-RV37 (reviewer-security#1:L1): a failed build's reason goes to the page with every poll, so it names no folder.
+describe('pageError: the reason of a failed build as the page may show it', () => {
+  it('the code, else the first line with each absolute path cut to its last part', async () => {
+    const { pageError } = await import('../../../../plugin/scripts/orchestrator/queue-board/data/statistics.mjs');
+    expect(pageError(Object.assign(new Error("EBUSY: open 'C:\\Users\\Some One\\q\\queue.json'"), { code: 'EBUSY' }))).toBe('EBUSY');
+    expect(pageError(new Error("Cannot find module 'C:\\Users\\Some One\\lib\\x.js'\nRequire stack:\n- C:\\Users\\y.js"))).toBe("Cannot find module 'x.js'");
+    expect(pageError(new Error('C:\\Users\\Some One\\q\\queue.json does not parse'))).toBe('queue.json does not parse');
+    expect(pageError(new Error('bad row in /home/someone/q/times.jsonl: line 3'))).toBe('bad row in times.jsonl: line 3');
+    expect(pageError(new Error('\\\\server\\share\\q\\queue.json is gone'))).toBe('queue.json is gone');
+    expect(pageError(new Error('a rate of 3/4 per day/week'))).toBe('a rate of 3/4 per day/week');
+    expect(pageError('boom')).toBe('boom');
+    expect(pageError(null)).toBe('unknown error');
+  });
+});
+
 // STATS-28D-SPEED-1: the faster Statistics build gives the same figures as the old one. Each changed lookup is compared
 // with the old code (kept here as the reference) on one generated fixture: the right-first-time figures (indexed lists),
 // the tracks running at a gate's start (parsed spans) and the night share (the hour remembered per quarter hour).
@@ -726,9 +741,11 @@ describe('STATS-28D-SPEED-1: the same figures as the old build', () => {
     else if (kind < 0.3) o.fixes = [pick(ids), pick(ids), pick(ids)];
     else if (kind < 0.4) o.qa_original = pick([...ids, id]);
     if (rnd() < 0.1) o.qa_note = 'deviation';
-    if (rnd() < 0.2) o.fix_rounds = Math.floor(rnd() * 3);
+    if (rnd() < 0.2) o.resumed = [{ round: 1, reason: 'fix', time: o.started ?? at(600 - i * 12) }];
     return o;
   });
+  // A few merged tasks nothing else names, so some are right first time too.
+  for (let i = 0; i < 6; i++) tasks.push({ id: `R-${i}`, status: 'done', started: at(300 - i * 20), done: at(290 - i * 20) });
   // Every 1.5 h, naming mostly the task running then (task j runs from 600 - 12j to 580 - 12j hours ago).
   const changelog = Array.from({ length: 400 }, (_, i) => {
     const h = 620 - i * 1.5;
@@ -749,6 +766,9 @@ describe('STATS-28D-SPEED-1: the same figures as the old build', () => {
   const queue = { tasks, changelog };
   const plans = { entries: ids.slice(0, 12).map((id, i) => ({ id: `F-${i}`, finding: { causes: [id, pick(ids), id] } })) };
   const merged = tasks.filter((o) => o.status === 'done');
+  /** Every fifth merged task was undone after its merge. */
+  const undone = new Set(merged.filter((_, i) => i % 5 === 0).map((o) => o.id));
+  const wasReverted = (o: any) => undone.has(o.id);
 
   /** The old right-first-time loop (before STATS-28D-SPEED-1), the figures it counts. */
   function oldRightFirstTime() {
@@ -764,10 +784,20 @@ describe('STATS-28D-SPEED-1: the same figures as the old build', () => {
       const caused = findings.filter((p) => p.finding.causes.includes(o.id));
       const qa = o.qa_status === 'deviation' || (typeof o.qa_note === 'string' && !!o.qa_note);
       const reopened = log.some((e) => e.changes.some((c: any) => c?.id === o.id && c.field === 'status' && c.before === 'done' && c.after !== 'done'));
-      const d = fixTasks.length + caused.length;
+      const reverted = wasReverted(o);
+      const d = fixTasks.length + caused.length + (reverted ? 1 : 0);
       defects += d;
-      if (!ES.fixRounds?.(o) && !qa && !reopened && !d) right += 1;
-      else misses.push({ id: o.id, reopened, defects: [...fixTasks.map((t) => t.id), ...caused.map((p) => p.id)] });
+      const rounds = ES.fixRounds(o);
+      if (!rounds && !qa && !reopened && !d) right += 1;
+      else
+        misses.push({
+          id: o.id,
+          fix_rounds: rounds,
+          qa_deviation: qa,
+          reopened,
+          reverted,
+          defects: [...fixTasks.map((t) => t.id), ...caused.map((p) => p.id), ...(reverted ? [`${o.id} reverted`] : [])],
+        });
       const start = Date.parse(o.started ?? o.picked_at ?? '');
       const end = Date.parse(o.done ?? '');
       if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
@@ -781,7 +811,7 @@ describe('STATS-28D-SPEED-1: the same figures as the old build', () => {
   }
 
   it('right first time: the same defects, misses (in order), reopenings and owner interventions', () => {
-    const now = ES.rightFirstTime(merged, queue, plans);
+    const now = ES.rightFirstTime(merged, queue, plans, wasReverted);
     const old = oldRightFirstTime();
     expect(merged.length).toBeGreaterThan(5);
     expect(old.interventions).toBeGreaterThan(0);
@@ -790,8 +820,11 @@ describe('STATS-28D-SPEED-1: the same figures as the old build', () => {
     expect(now.defects).toBe(old.defects);
     expect(now.interventions).toBe(old.interventions);
     expect(now.interventions_known).toBe(old.known);
-    expect(now.misses.map((m: any) => ({ id: m.id, reopened: m.reopened, defects: m.defects }))).toEqual(old.misses);
-    if (ES.fixRounds) expect(now.right).toBe(old.right);
+    expect(old.misses.some((m: any) => m.fix_rounds > 0)).toBe(true);
+    expect(old.misses.some((m: any) => m.reverted)).toBe(true);
+    expect(old.right).toBeGreaterThan(0);
+    expect(now.misses).toEqual(old.misses);
+    expect(now.right).toBe(old.right);
   });
 
   it('tracks running at a gate start: runningCounter gives what runningAt gave, for every point', () => {

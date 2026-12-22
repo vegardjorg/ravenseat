@@ -723,7 +723,7 @@ function blockReason(rule) {
 // <dataFolder>/board.key (lib/boardKey.js) gives every owner action on the board and stays valid across restarts, so a
 // guarded agent never reads it, whatever guards.secretReads says (owner 22.12). Only that one file: any other *.key keeps
 // the answer above. Known limits: a path built at run time, a script file that reads it, a recursive read of a folder
-// above it (grep -r x ., cp -r), a pipe of names (xargs), and a Grep with no glob from above the data folder, which
+// above it (grep -r x ., cp -r), a pipe of names (xargs), a hard link under another name in a shell line, and a Grep with no glob from above the data folder, which
 // .gitignore keeps out of it.
 
 const BOARD_KEY_NAME = 'board.key';
@@ -739,19 +739,42 @@ const isUnread = (s) => /[$`%]|^~/.test(s);
 const PK = () => require('./pathKey.js');
 const resolveAt = (base, p) => (path.isAbsolute(p) ? p : path.resolve(base, p));
 
+/**
+ * A Windows path in its drive form: \\?\C:\x, \\.\C:\x and an administrative share (\\localhost\C$\x) are C:\x, which a
+ * compare by name else takes for another file. Any host counts (this machine has many names); a named share stays.
+ */
+function driveForm(p, { platform = process.platform } = {}) {
+  const s = String(p ?? '');
+  if (platform !== 'win32') return s;
+  const bare = s.replace(/^[\\/]{2}[?.][\\/](unc[\\/])?/i, (m, unc) => (unc ? '//' : ''));
+  return bare.replace(/^[\\/]{2}[^\\/]+[\\/]([a-z])\$(?:[\\/]+|$)/i, '$1:/');
+}
+
+/** Are both paths one existing file (device and file number: a hard link, a named share)? */
+function sameFile(a, b) {
+  const fs = require('node:fs');
+  try {
+    const [x, y] = [a, b].map((p) => fs.statSync(PK().abs(p), { bigint: true }));
+    return x.ino !== 0n && x.ino === y.ino && x.dev === y.dev;
+  } catch {
+    return false; // error-ignored: a file that is not there cannot be read, and the compare by name stands
+  }
+}
+
 /** Is the path the board key stored in the data folder `folder` (also through a link, or in another case on Windows)? */
 function isBoardKey(filePath, folder) {
   if (!filePath || !folder) return false;
   // Windows opens "board.key.", "board.key " and "board.key::$DATA" as the same file.
-  const p = process.platform === 'win32' ? String(filePath).replace(/(?:::\$data|[. ]+)$/i, '') : String(filePath);
-  const want = PK().keys(path.join(folder, BOARD_KEY_NAME));
-  return PK().keys(p).some((k) => want.includes(k));
+  const p = process.platform === 'win32' ? driveForm(filePath).replace(/(?:::\$data|[. ]+)$/i, '') : String(filePath);
+  const file = path.join(driveForm(folder), BOARD_KEY_NAME);
+  const want = PK().keys(file);
+  return PK().keys(p).some((k) => want.includes(k)) || sameFile(p, file);
 }
 
 /** Does the path glob, read from `base`, select the stored board key? Segment by segment; ** spans folders. */
 function globSelectsBoardKey(glob, base, folder) {
-  const pat = PK().key(resolveAt(base, glob)).split('/');
-  const file = PK().key(path.join(folder, BOARD_KEY_NAME)).split('/');
+  const pat = PK().key(driveForm(resolveAt(base, glob))).split('/');
+  const file = PK().key(path.join(driveForm(folder), BOARD_KEY_NAME)).split('/');
   const at = (i, j) => {
     if (i === pat.length) return j === file.length;
     if (pat[i] === '**') return at(i + 1, j) || (j < file.length && at(i, j + 1));
@@ -768,7 +791,7 @@ function globSelectsBoardKey(glob, base, folder) {
 function grepReadsBoardKey({ path: where, glob = null, type = null, cwd = where, folder }) {
   if (!where || !folder) return false;
   if (isBoardKey(where, folder)) return true;
-  const below = PK().rel(folder, where);
+  const below = PK().rel(driveForm(folder), driveForm(where));
   if (below == null || type) return false;
   const selects = (p) =>
     /[\\/]/.test(p)
@@ -801,7 +824,7 @@ function shellReadsBoardKey(command, { folder, cwd = process.cwd(), shell = 'bas
     });
   // The data folder and the name as two words: find <folder> -name board.key -exec cat, path.join(folder, 'board.key').
   const namesParts = (words) =>
-    at != null && words.some((w) => w.toLowerCase() === BOARD_KEY_NAME) && words.some((w) => w && !isUnread(w) && PK().key(resolveAt(at, w)) === PK().key(folder));
+    at != null && words.some((w) => w.toLowerCase() === BOARD_KEY_NAME) && words.some((w) => w && !isUnread(w) && PK().key(driveForm(resolveAt(at, w))) === PK().key(driveForm(folder)));
   for (const words of require('./storeHolder.js').segmentsOf(command, shell)) {
     const start = words.findIndex((w) => !/^[A-Za-z_]\w*=/.test(w));
     // A substitution inside a quoted word runs, whatever the program around it.
@@ -866,5 +889,5 @@ function counts(rows, { from = null } = {}) {
 
 module.exports = {
   MODES, RULES, modeOf, fileRule, globRule, globCandidates, globBaseToRegex, readRule, blockReason, counts,
-  isBoardKey, grepReadsBoardKey, shellReadsBoardKey, boardKeyReason,
+  driveForm, isBoardKey, grepReadsBoardKey, shellReadsBoardKey, boardKeyReason,
 };

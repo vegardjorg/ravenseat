@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const BK = require('../../../../plugin/scripts/orchestrator/lib/boardKey.js');
+const SR = require('../../../../plugin/scripts/orchestrator/lib/secretReads.js');
 const FAM = require('../../../../plugin/scripts/orchestrator/lib/store/families.js');
 const BOARD = require('../../../../plugin/scripts/orchestrator/lib/settings/board.js');
 
@@ -54,6 +55,20 @@ describe('board.key persistent (the default)', () => {
     const folder = tempFolder();
     const kept = BK.storeKey(folder, BK.freshKey());
     expect(BK.storeKey(folder, BK.freshKey())).toBe(kept);
+  });
+
+  it('a key file another start creates between the read and the write wins (the race itself)', () => {
+    const folder = tempFolder();
+    const winner = BK.freshKey();
+    const fsm = {
+      ...fs,
+      writeFileSync: (file: string, text: string, o: object) => {
+        fs.writeFileSync(file, `${winner}\n`); // the other start, just before this one's exclusive write
+        return fs.writeFileSync(file, text, o);
+      },
+    };
+    expect(BK.boardKey({}, folder, fsm)).toEqual({ mode: 'persistent', key: winner, source: 'stored' });
+    expect(BK.readStored(folder)).toBe(winner);
   });
 
   it('a folder that cannot be written still gives a key for this run', () => {
@@ -106,6 +121,73 @@ describe('board.key off', () => {
     expect(rows[0].message).toMatch(/owner/);
     expect(BK.doctorRows({})).toEqual([]);
     expect(BK.doctorRows({ board: { key: 'session' } })).toEqual([]);
+  });
+});
+
+describe('a switch away from persistent', () => {
+  it.each(['session', 'off'])('%s deletes the stored key, so persistent later starts with a new one', (key) => {
+    const folder = tempFolder();
+    const old = BK.boardKey({}, folder).key;
+    BK.boardKey({ board: { key } }, folder);
+    expect(fs.existsSync(BK.keyPath(folder))).toBe(false);
+    const again = BK.boardKey({}, folder);
+    expect(again.source).toBe('new');
+    expect(again.key === old, 'the old key came back').toBe(false);
+  });
+
+  it('a key file that cannot be deleted does not stop the board', () => {
+    const fsm = { rmSync: () => { throw Object.assign(new Error('locked'), { code: 'EBUSY' }); } };
+    expect(BK.boardKey({ board: { key: 'off' } }, '/nowhere', fsm)).toEqual({ mode: 'off', key: null, source: 'off' });
+  });
+});
+
+describe('the read guards know the stored key file (lib/secretReads.js)', () => {
+  const win = process.platform === 'win32';
+  it('by its path in the data folder, and no other key file', () => {
+    const folder = tempFolder();
+    expect(BK.keyPath(folder)).toBe(path.join(folder, 'board.key'));
+    expect(SR.isBoardKey(BK.keyPath(folder), folder)).toBe(true);
+    expect(SR.isBoardKey(path.join(folder, 'other.key'), folder)).toBe(false);
+    expect(SR.isBoardKey(path.join(folder, 'sub', 'board.key'), folder)).toBe(false);
+    expect(SR.isBoardKey('', folder)).toBe(false);
+    expect(SR.isBoardKey(BK.keyPath(folder), null)).toBe(false);
+  });
+
+  it('by the file itself: a hard link under another name is the same key, a copy of another file is not', () => {
+    const folder = tempFolder();
+    BK.boardKey({}, folder);
+    const link = path.join(folder, 'notes.txt');
+    fs.linkSync(BK.keyPath(folder), link);
+    fs.writeFileSync(path.join(folder, 'plain.txt'), 'x');
+    expect(SR.isBoardKey(link, folder)).toBe(true);
+    expect(SR.grepReadsBoardKey({ path: link, folder })).toBe(true);
+    expect(SR.isBoardKey(path.join(folder, 'plain.txt'), folder)).toBe(false);
+  });
+
+  it('a Windows path in another form is read as its drive path; other paths stay as written', () => {
+    const drive = (p: string) => SR.driveForm(p, { platform: 'win32' });
+    expect(drive('//localhost/C$/q/board.key')).toBe('C:/q/board.key');
+    expect(drive('\\\\127.0.0.1\\c$\\q')).toBe('c:/q');
+    expect(drive('\\\\?\\C:\\q\\board.key')).toBe('C:\\q\\board.key');
+    expect(drive('\\\\?\\UNC\\localhost\\C$\\q')).toBe('C:/q');
+    expect(drive('\\\\server\\share\\q')).toBe('\\\\server\\share\\q');
+    expect(drive('C:\\q')).toBe('C:\\q');
+    expect(SR.driveForm('//localhost/C$/q', { platform: 'linux' })).toBe('//localhost/C$/q');
+  });
+
+  it.runIf(win)('a share path to the key is refused in Read, Grep and a shell line', () => {
+    const folder = tempFolder();
+    // No key file there, so nothing on the share is found: the names alone decide.
+    const share = `//localhost/${folder[0]}$/${folder.slice(3).replace(/\\/g, '/')}`;
+    expect(SR.isBoardKey(`${share}/board.key`, folder)).toBe(true);
+    expect(SR.grepReadsBoardKey({ path: share, folder })).toBe(true);
+    expect(SR.grepReadsBoardKey({ path: share, glob: '*.md', folder })).toBe(false);
+    expect(SR.shellReadsBoardKey(`cat '${share}/board.key'`, { folder, cwd: folder })).toBe(true);
+    expect(SR.isBoardKey(`${share}/queue.json`, folder)).toBe(false);
+  });
+
+  it('the refusal names the way that needs no key', () => {
+    expect(SR.boardKeyReason()).toContain('ravenseat board open');
   });
 });
 

@@ -7,10 +7,11 @@
 //   - the five key figures are one line each (name and value), the lines under them in the tooltip and read in place,
 //   - the Statistics sub-tabs and the Settings tabs share one sticky class (.sticky-tabs) with a background, flush at the
 //     top of their scroll box (never under the board's top bar, which sits outside that box).
-// A unit file: statistics.js runs with a stub `el` (a plain tree), no DOM and no process. The CSS is read as text
-// (tracks start no browser): the checks name the rules the layout rests on.
+// A unit file: statistics.js runs with a stub `el` (a plain tree), only the "+N more" press in jsdom, and no process. The
+// CSS is read as text (tracks start no browser): the checks name the rules the layout rests on.
 // =============================================================
-import { describe, it, expect, beforeAll } from 'vitest';
+// @vitest-environment jsdom
+import { describe, it, expect, beforeEach } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
@@ -18,11 +19,38 @@ const root = join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orche
 const source = readFileSync(join(root, 'board', 'statistics.js'), 'utf8');
 const css = readFileSync(join(root, 'board.css'), 'utf8');
 
-/** The declarations of the first rule whose selector is exactly `sel` (no nesting in board.css). */
-function rule(sel: string): string {
-  const esc = sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const m = new RegExp(`(?:^|\\n)${esc}\\s*\\{([^}]*)\\}`).exec(css);
-  return m ? m[1] : '';
+/** The stylesheet's top-level rules as [selectors, declarations] (no comments, no @media or other at-rule blocks). */
+function topRules(sheet: string): [string[], string][] {
+  const out: [string[], string][] = [];
+  let depth = 0;
+  let from = 0;
+  let head = '';
+  const s = sheet.replace(/\/\*[\s\S]*?\*\//g, '');
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '{' && depth++ === 0) {
+      head = s.slice(from, i).split(';').pop()!.trim();
+      from = i + 1;
+    } else if (s[i] === '}' && --depth === 0) {
+      if (!head.startsWith('@')) out.push([head.split(',').map((x) => x.trim().replace(/\s+/g, ' ')), s.slice(from, i)]);
+      from = i + 1;
+    }
+  }
+  return out;
+}
+/**
+ * What the stylesheet says for exactly the selector `sel`: every top-level rule that lists it, the last declaration of a
+ * property winning as in the cascade, so a later rule that overrides one of the checked values is seen.
+ */
+function rule(sel: string, sheet = css): string {
+  const props = new Map<string, string>();
+  for (const [selectors, body] of topRules(sheet)) {
+    if (!selectors.includes(sel)) continue;
+    for (const d of body.split(';')) {
+      const i = d.indexOf(':');
+      if (i > 0) props.set(d.slice(0, i).trim(), d.slice(i + 1).trim());
+    }
+  }
+  return [...props].map(([k, v]) => `${k}: ${v};`).join(' ');
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -42,9 +70,10 @@ const isHidden = (n: Node) => (n.hidden ?? n.attr.hidden) === true;
 let S: Record<string, any>;
 const opened: string[] = [];
 
-beforeAll(() => {
+/** statistics.js on its own, with the given `el`; each call has its own module state ("+N more" pressed or not). */
+const load = (elOf: unknown): Record<string, any> =>
   // eslint-disable-next-line no-new-func
-  S = new Function(
+  new Function(
     'el',
     'toggletip',
     'store',
@@ -55,7 +84,7 @@ beforeAll(() => {
     'document',
     `${source}\nreturn { attentionStrip, attentionLabel, topRow, statTabList, ATTENTION_SHOWN };`,
   )(
-    el,
+    elOf,
     (id: string) => el('button', { class: 'room-help', 'data-toggletip-id': id }),
     { getItem: () => null, setItem: () => {} },
     { stat: { data: null, version: 'v1', error: null } },
@@ -64,6 +93,8 @@ beforeAll(() => {
     { addEventListener: () => {} },
     { addEventListener: () => {}, getElementById: () => null },
   ) as Record<string, any>;
+beforeEach(() => {
+  S = load(el);
 });
 
 const top = {
@@ -114,24 +145,28 @@ describe('Needs attention: one row of chips (BOARD-STATS-COMPACT-1)', () => {
     expect(text(more)).toBe('+1 more');
     expect(more.attr['aria-expanded']).toBe('false');
     expect(more.attr['data-tip']).toBe('Also: Orchestrator 40 % of cost');
-    const attrs: Record<string, string> = {};
-    const toggled: boolean[] = [];
-    const button = {
-      setAttribute: (k: string, v: string) => (attrs[k] = v),
-      textContent: '',
-      closest: () => ({ classList: { toggle: (_c: string, on: boolean) => toggled.push(on) } }),
-    };
-    more.attr.onclick({ currentTarget: button });
-    expect(chips.map(isHidden)).toEqual([false, false, false, false]);
-    expect(attrs['aria-expanded']).toBe('true');
-    expect(button.textContent).toBe('Show less');
-    expect(toggled).toEqual([true]);
-    // A redraw keeps it open (the row wraps: .is-all); a second press folds it again.
-    expect(cls(S.attentionStrip(data()), 'is-all')).toBe(true);
-    more.attr.onclick({ currentTarget: button });
-    expect(isHidden(chips[3])).toBe(true);
-    expect(button.textContent).toBe('+1 more');
-    expect(cls(S.attentionStrip(data()), 'is-all')).toBe(false);
+  });
+
+  it('a press on the real button shows the rest, a redraw keeps it, a second press folds it again (jsdom)', () => {
+    const core = readFileSync(join(root, 'board', 'core.js'), 'utf8');
+    // eslint-disable-next-line no-new-func
+    const realEl = new Function('document', `${/\r?\nfunction el\([\s\S]*?\r?\n}\r?\n/.exec(core)![0]}\nreturn el;`)(document);
+    const D = load(realEl);
+    const draw = () => D.attentionStrip(data()) as HTMLElement;
+    const seen = (strip: HTMLElement) => [...strip.querySelectorAll<HTMLElement>('li:not(.stat-attention-rest)')].map((c) => !c.hidden);
+    const strip = draw();
+    const more = strip.querySelector<HTMLButtonElement>('.stat-attention-more')!;
+    expect(seen(strip)).toEqual([true, true, true, false]);
+    more.click();
+    expect(seen(strip)).toEqual([true, true, true, true]);
+    expect([more.getAttribute('aria-expanded'), more.textContent, strip.classList.contains('is-all')]).toEqual(['true', 'Show less', true]);
+    // The row of the next poll is open too (it wraps: .is-all).
+    expect(seen(draw())).toEqual([true, true, true, true]);
+    expect(draw().classList.contains('is-all')).toBe(true);
+    more.click();
+    expect(seen(strip)).toEqual([true, true, true, false]);
+    expect([more.getAttribute('aria-expanded'), more.textContent, strip.classList.contains('is-all')]).toEqual(['false', '+1 more', false]);
+    expect(seen(draw())).toEqual([true, true, true, false]);
   });
 
   it('three or fewer items: no "+N more"', () => {
@@ -174,6 +209,23 @@ describe('the five key figures: one compact line each', () => {
     // The Open questions tile's link keeps its name for a screen reader and in its tooltip.
     const link = byClass(tiles[3], 'tile-link')[0];
     expect(link.attr['aria-label']).toBe('Open Decisions');
+  });
+
+  it('a figure past its limit keeps the warn tone, and its tooltip says so in words; a quiet one has neither', () => {
+    const warned = byClass(S.topRow(data({ waiting: { ...top.waiting, warn: true } })), 'tile-warn');
+    expect(warned.map((x) => String(x.attr['data-tip']))).toEqual([
+      expect.stringMatching(/^Done vs added per day: .*More added than done two weeks running\.$/),
+      expect.stringMatching(/^Open questions: oldest waits 2\.1 d/),
+      expect.stringMatching(/^Quota: .*At this pace the quota runs out before it resets\.$/),
+    ]);
+    expect(byClass(S.topRow(quiet()), 'tile-warn')).toEqual([]);
+  });
+
+  it('the CSS check sees a later rule that overrides a value, and leaves @media blocks out', () => {
+    const sheet = '.a, .b { top: 0; left: 1px }\n@media print { .a { top: 9px; } }\n/* .a { top: 8px } */\n.a { top: 5px; }';
+    expect(rule('.a', sheet)).toBe('top: 5px; left: 1px;');
+    expect(rule('.b', sheet)).toBe('top: 0; left: 1px;');
+    expect(rule('.c', sheet)).toBe('');
   });
 
   it('the CSS holds a tile to one 20 px line with 4 px padding (about 30 px, a quarter of the old tile)', () => {
