@@ -189,8 +189,6 @@ describe('receive: a delivered branch held by no worktree (FR-29)', () => {
   });
 });
 
-// FIXUSER-5 (FR-114): a quick gate the wide probe defers still runs its register checks (every command but the wide test
-// pick), so a missing register entry is red at receive, not only at merge after the reviewers.
 // RECEIVE-REGRESS-FAST-1: the real measured times reach the regression check. The project's scripts/ re-export the real
 // e2e-growth.mjs and test-runs.mjs, so a change in what they export is caught here too.
 describe('receive: the regression check does not start a test file measured over its limit', () => {
@@ -227,6 +225,8 @@ describe('receive: the regression check does not start a test file measured over
   });
 });
 
+// FIXUSER-5 (FR-114): a quick gate the wide probe defers still runs its register checks (every command but the wide test
+// pick), so a missing register entry is red at receive, not only at merge after the reviewers.
 describe('receive: a deferred wide gate still runs the register checks (FR-114)', () => {
   const deferred = (registerOk: boolean) => {
     const p = project({}, { gates: { quick: ['node t.cjs', 'node reg.cjs'] }, receiveChecks: { wideProbe: 'node t.cjs --list' } });

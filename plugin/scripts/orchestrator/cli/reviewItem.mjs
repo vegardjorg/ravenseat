@@ -410,7 +410,7 @@ export function keyNamed(message, key) {
   const k = String(key ?? '');
   if (!k) return false;
   const esc = k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?<![A-Za-z0-9])${esc}(?![A-Za-z0-9])`, 'i').test(String(message ?? ''));
+  return new RegExp(`(?<![A-Za-z0-9_-])${esc}(?![A-Za-z0-9])`, 'i').test(String(message ?? ''));
 }
 
 /** A path no commit changes, so the docs rule of commitCheck runs without the item's own file. */

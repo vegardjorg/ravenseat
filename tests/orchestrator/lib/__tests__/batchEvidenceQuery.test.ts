@@ -66,7 +66,8 @@ describe('H1: a green tip with a path-skipped quick gate row stays in the batch 
     const call = /\b(?:BM|require\('\.\/lib\/batchMerge\.js'\))\.(tipGate|receiveWaived|standingDeferral)\(/g;
     const seen: string[] = [];
     for (const f of files) {
-      const text = fs.readFileSync(path.join(CLI_DIR, f), 'utf8');
+      // Comment lines are dropped, so the name in a comment never stands in for the call.
+      const text = fs.readFileSync(path.join(CLI_DIR, f), 'utf8').replace(/^[ \t]*(?:\/\/|\/?\*).*$/gm, '');
       for (const m of text.matchAll(call)) {
         const at = m.index ?? 0;
         // The query is built on the call's line or the lines just above it (a `query` const in receiveRecord.mjs).

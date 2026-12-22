@@ -152,6 +152,15 @@ describe('writeGuard (pure)', () => {
     }
   });
 
+  it('a guarded folder written with a trailing dot or space is that folder on win32; a sibling with a longer name is free', () => {
+    const at = (platform: string, ...f: string[]) =>
+      WG.assessWrite({ agentType: 'track', filePath: path.join(FOLDER, ...f), folder: FOLDER, guardedTypes: types, platform } as never);
+    for (const d of ['issues.', 'issues ', 'codex. .']) expect(at('win32', d, 'x.json'), JSON.stringify(d)).not.toBeNull();
+    expect(at('win32', 'issues2', 'x.json')).toBeNull();
+    // The data folder's own name with more after it is another folder.
+    expect(WG.assessWrite({ agentType: 'track', filePath: path.join(`${FOLDER}2`, 'issues', 'x.json'), folder: FOLDER, guardedTypes: types })).toBeNull();
+  });
+
   // CODEX-HOST-SETUP-1 r1: the codex/ folder directly under the data folder (the backups of the user's Codex hook file
   // and the apply records undo restores from) is denied to a queue agent, so a track cannot plant a backup that undo would
   // install into the user's Codex folder; the orchestrator writes it; a codex/ folder anywhere else stays free.

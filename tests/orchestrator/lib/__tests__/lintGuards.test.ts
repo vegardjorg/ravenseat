@@ -32,6 +32,12 @@ describe('LINT-GUARD-1: a detached start without windowsHide fails eslint', () =
     }
   });
 
+  it('a falsy windowsHide counts as missing; true and a variable pass', async () => {
+    const got = async (v: string) => (await errors(`const cp = require('./cp.js');\nconst hide = true;\ncp.spawn('node', [], { detached: true, windowsHide: ${v} });\nmodule.exports = hide;\n`, 'plugin/scripts/orchestrator/lib/x.js')).filter((e) => e.includes('no-restricted-syntax'));
+    for (const v of ['false', '0', 'null', "''", '""', 'undefined']) expect(await got(v), v).toHaveLength(1);
+    for (const v of ['true', 'hide']) expect(await got(v), v).toEqual([]);
+  });
+
   it('passes with windowsHide, as hiddenStart\'s argument, and on a record with a path field', async () => {
     const file = 'plugin/scripts/orchestrator/lib/x.js';
     const HW = "const HW = require('./hideWindows.cjs');\nconst cp = require('./cp.js');\n";

@@ -412,7 +412,7 @@ export function cmdCost() {
     }
     // CLW-4: the finished tasks without a measured cost, by id, so they are seen and never read as $0.
     if (s.notMeasured.length) {
-      console.log(`Not measured (${s.notMeasured.length}; the client reports no token use):`);
+      console.log(`Not measured (${s.notMeasured.length}; no measured cost, any token use the client gave is shown):`);
       for (const x of s.notMeasured.slice(0, max))
         console.log(`  ${x.id.padEnd(12)} ${String(x.class).padEnd(2)} ${CM.notMeasuredText(x.client, x.usage)}`);
     }

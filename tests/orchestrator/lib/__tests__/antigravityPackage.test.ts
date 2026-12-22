@@ -200,6 +200,9 @@ describe('antigravity package: the build (acceptance 1, 4b)', () => {
   it('a skill the plan names but the plugin lacks, and a skill folder without SKILL.md, each get a note (never dropped silently)', () => {
     const rs = fixturePlugin(tmp);
     fs.mkdirSync(path.join(rs, 'skills', 'empty'), { recursive: true });
+    write(path.join(rs, 'skills', 'loose.md'), 'x');
+    write(path.join(rs, 'agents', 'notes.txt'), 'x');
+    fs.symlinkSync(path.join(rs, 'agents'), path.join(rs, 'skills', 'linked'), 'junction');
     const out = path.join(tmp, 'build');
     const built = PB.buildPackage({ plan: planIn(tmp), pluginRoot: rs, outDir: out });
     const notes = fs.readFileSync(path.join(out, PB.NOTES_FILE), 'utf8');
@@ -212,6 +215,7 @@ describe('antigravity package: the build (acceptance 1, 4b)', () => {
       expect(ported || notes.includes(`- agent ${a}: in the plan but not in the plugin`)).toBe(true);
     }
     expect(notes).toContain('- skill empty: no SKILL.md');
+    for (const n of ['skill loose.md: not a skill folder', 'skill linked: not a skill folder', 'agent notes.txt: not an agent .md file']) expect(notes).toContain(`- ${n}`);
     expect(notes).toContain('- agent track: Claude-only tool SubagentHandback');
     expect(built.notes.length).toBeGreaterThan(0);
   });
@@ -414,6 +418,13 @@ describe('antigravity package: install, backup and undo (acceptance 3)', () => {
     expect(cliIn(tmp, ['--client', 'antigravity', '--undo', ID, '--apply']).code).toBe(1);
     expect(fs.existsSync(path.join(target, 'added.txt'))).toBe(true);
     fs.rmSync(path.join(target, 'added.txt'));
+    // The same names, one file edited in place: refused too, and the edit stays.
+    const hooks = path.join(target, 'hooks.json');
+    const asInstalled = fs.readFileSync(hooks);
+    fs.writeFileSync(hooks, '{"mine":true}');
+    expect(cliIn(tmp, ['--client', 'antigravity', '--undo', ID, '--apply']).code).toBe(1);
+    expect(fs.readFileSync(hooks, 'utf8')).toBe('{"mine":true}');
+    fs.writeFileSync(hooks, asInstalled);
     expect(cliIn(tmp, ['--client', 'antigravity', '--undo', ID, '--apply']).code).toBe(0);
     expect(fs.existsSync(target)).toBe(false);
   });
@@ -430,13 +441,13 @@ describe('antigravity package: unsafe install folders fail closed', () => {
 
   it('refuses a folder outside the two bases, another name, a relative path or a .. part', () => {
     const o = setup();
-    for (const target of [
-      path.join(tmp, 'elsewhere', 'ravenseat'),
-      path.join(tmp, 'project', '.agents', 'plugins', 'other'),
-      'project/.agents/plugins/ravenseat',
-      `${path.join(tmp, 'project', '.agents', 'plugins', 'x')}${path.sep}..${path.sep}ravenseat`,
-    ]) {
-      expect(() => PB.installPackage({ ...o, target })).toThrow();
+    for (const [target, why] of [
+      [path.join(tmp, 'elsewhere', 'ravenseat'), /must be \.agents\/plugins/],
+      [path.join(tmp, 'project', '.agents', 'plugins', 'other'), /must be \.agents\/plugins/],
+      ['project/.agents/plugins/ravenseat', /must be an absolute path/],
+      [`${path.join(tmp, 'project', '.agents', 'plugins', 'x')}${path.sep}..${path.sep}ravenseat`, /must be a plain path/],
+    ] as [string, RegExp][]) {
+      expect(() => PB.installPackage({ ...o, target }), target).toThrow(why);
     }
     expect(fs.existsSync(path.join(tmp, 'elsewhere'))).toBe(false);
     expect(fs.existsSync(o.backupRoot)).toBe(false);

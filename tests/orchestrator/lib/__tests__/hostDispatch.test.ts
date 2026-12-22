@@ -20,6 +20,9 @@ const EXT = require('../../../../plugin/scripts/orchestrator/lib/logic/external.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { agentRef } = require('../../../../plugin/scripts/orchestrator/lib/projectRoot.js');
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const SEL = require('../../../../plugin/scripts/orchestrator/lib/logic/select.js');
+
 const codex = CL.clientFor('codex');
 const claude = CL.clientFor('claude');
 const antigravity = CL.clientFor('antigravity');
@@ -52,6 +55,11 @@ describe('HN-4 acceptance 1: with the Claude host the fill and receive agent lin
     // The neutral `role` and the older `subagent_type` give the same line (the Claude adapter takes both).
     const legacy = reviewers.map(({ role, ...rest }) => ({ subagent_type: role, ...rest }));
     expect(MERGE.concurrentBlock(reviewers)).toEqual(claude.sameTurnBlock(legacy));
+    // Written out in full, so a lost model or effort part is seen (the lines above take a line without one).
+    expect(MERGE.concurrentBlock([{ ...reviewers[1], model: 'sonnet', effort: 'high' }])).toEqual([
+      'Start these in the SAME turn:',
+      '  subagent_type=my-helper · model=sonnet · effort=high · message: Review X; read C:\\s\\review-X-my.md',
+    ]);
   });
 
   it('fill: the triage helper is a neutral descriptor and its line is the pre-HN-4 one', () => {
@@ -75,6 +83,10 @@ describe('HN-4 acceptance 1: with the Claude host the fill and receive agent lin
     process.env.RAVENSEAT_HOST = 'codex';
     expect(CL.relayWord()).toBe('SendMessage');
     expect(() => MERGE.concurrentBlock(reviewers)).toThrow(/cannot host/);
+    // A task that waits because of it says so, never "the owner runs it by hand" (HN-1 review).
+    const wait = SEL.clientWait({ id: 'A-1' });
+    expect(wait).toMatch(/^no task starts: Client "codex" cannot host .*RAVENSEAT_HOST/);
+    expect(wait).not.toContain('by hand');
   });
 
   it('autonomy still lifts the Claude reviewer block from a receive output', () => {
@@ -107,6 +119,31 @@ describe('HN-4 acceptance 2: with a Codex host the lines come from the Codex ada
     expect(both[0]).toBe('Run these by hand (Codex, read-only sandbox; not agents of this session):');
     expect(both[1]).toMatch(/^ {2}codex /);
     expect(both[2]).toBe('Start these helpers in the SAME turn (Codex host):');
+  });
+
+  it('fill with more helpers than one turn takes: every group is in the host adapter\'s words', async () => {
+    const R = await import('../../../../plugin/scripts/orchestrator/cli/run.mjs');
+    const five = Array.from({ length: R.STAGGER_SIZE + 1 }, () => triage());
+    const lines = R.staggeredStartLines([], five, R.STAGGER_SIZE, { hostAdapter: codex }) as string[];
+    expect(lines[0]).toMatch(/^STAGGER: 5 agent starts in 2 groups/);
+    expect(lines.filter((l) => l === 'Start these helpers in the SAME turn (Codex host):')).toHaveLength(2);
+    expect(lines.filter((l) => l.startsWith('  role=triage '))).toHaveLength(5);
+    expect(lines.join('\n')).not.toContain('subagent_type');
+  });
+
+  it('away apply: a client without a hook payload cannot have the line checked again, so it does not run', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const AWAY = require('../../../../plugin/scripts/orchestrator/lib/awayMode.js');
+    for (const client of [{}, { hooks: {} }]) expect(AWAY.reassess({ command: 'git status', cwd: '.' }, { client })).toEqual({ ok: false, why: 'the guard could not check it again' });
+  });
+
+  it('wait: a host with a proven wakeup gets no advice, an unproven one its own lines, and one without lines a neutral one', async () => {
+    const W = await import('../../../../plugin/scripts/orchestrator/cli/wait.mjs');
+    const wakeLines = ({ command }: { command: string }) => [`wake with ${command}`];
+    const host = (automaticWakeupVerified: boolean) => ({ wakeLines, readiness: { automaticWakeupVerified } });
+    expect(W.wakeAdvice(host(true), { cli: 'rs' })).toEqual([]);
+    expect(W.wakeAdvice(host(false), { cli: 'rs', pulse: true })).toEqual(['wake with rs wait --pulse']);
+    expect(W.wakeAdvice({}, { cli: 'rs' })[0]).toMatch(/^Wakeup: unknown for this host/);
   });
 
   it('the Codex lines are recognized by the Codex adapter, and autonomy lifts them under the Codex header', () => {

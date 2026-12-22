@@ -61,7 +61,7 @@ const REST_HEADING = /^(#{1,6})\s*(not done|remaining|rest\b|left to do|what is 
 const ACCEPT_HEADING = /^(#{1,6})\s*acceptance\b/i;
 const BONUS_HEADING = /^(#{1,6})\s*bonus lines\b/i;
 /** A section body that says there is nothing: empty, a bare "none", or a leading "none" or "nothing" with punctuation. */
-const BARE_NOTHING = /^[-*\s]*(none|nothing|n\/a|-)?[.\s]*$/i;
+const BARE_NOTHING = /^[-*\s]*(none|nothing(?:\s+(?:is\s+)?(?:left|remains|remaining|missing|open)(?:\s+to\s+do)?)?|n\/a|-)?[.!\s]*$/i;
 const NOTHING_FIRST = /^[-*_`\s]*(?:none|nothing|n\/a)[*_`]*(?:\s*[.,;:!(]|\s+[-–—]\s)/i;
 /** What takes a leading "nothing" back: an exception, or a list item after it. Then the body is open work. */
 const EXCEPTION = /\b(?:except|but|besides|however|apart from|other than)\b|\n\s*(?:[-*]|\d+[.)])\s+(?!(?:none|nothing|n\/a)\b)\S/i;
@@ -189,7 +189,8 @@ function listedQuestions(text, isId) {
   const matched = new Set();
   let free = 0;
   for (const item of text.split(/\n\s*\n|\n(?=\s*(?:[-*]|\d+[.)])\s)/)) {
-    let left = item.replace(/^\s*(?:(?:[-*]|\d+[.)])\s+)?/, '');
+    // A bullet, a number or a heading mark goes, and the brackets round a leading id ("### Q-1", "[Q-1] ...").
+    let left = item.replace(/^\s*(?:(?:[-*]|\d+[.)]|#{1,6})\s+)?/, '').replace(/^\[([^\]\n]*)\](?!\()/, '$1:');
     const first = [];
     for (;;) {
       const m = /^[\s*_`",;&]*(?:and\s+)?[*_`"]*([A-Za-z0-9][\w.-]*)/.exec(left);
