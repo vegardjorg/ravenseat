@@ -17,11 +17,12 @@
 // --apply: the repo (QUEUE_GIT or the main tree) must be on the base branch, and each target file tracked and without
 // uncommitted changes. The full WIRE text comes from the task's track-result.md. One anchor missing or not unique, or a
 // line that is not exact-text, refuses the whole apply and nothing is written. --dry-run says what would change.
+// WIRING-LINT-1: the project's eslint reads the changed code files before the commit; an error puts the files back.
 //
 // Used by: queue.mjs (dispatch). Tested in: __tests__/wiringFlow.test.ts, __tests__/wiringApplyFlow.test.ts.
 // =============================================================
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { a, BASE, byName, CLI, CONFIG, die, editLogged, git, GIT_ROOT, positional, read, require, undoHint, val } from './context.mjs';
@@ -151,13 +152,20 @@ function gitOrThrow(args) {
 
 /**
  * Writes the planned text of every file and commits. AUD-B6-6: when a write or the commit throws, every file is put back;
- * one that cannot be put back does not stop the others. Null when it went well, else { error, notRestored }.
+ * one that cannot be put back does not stop the others. Null when it went well, else { error, notRestored, lint }.
+ * `check` runs between the two: a text it gives is a problem (WIRING-LINT-1), so nothing is committed and `lint` is true.
  * @param {Map<string, { before: string, after: string }>} files
- * @param {{ write: (file: string, text: string) => void, commit: () => void }} o
+ * @param {{ write: (file: string, text: string) => void, check?: () => string|null, commit: () => void }} o
  */
-export function writeOrRestore(files, { write, commit }) {
+export function writeOrRestore(files, { write, check = () => null, commit }) {
+  let lint = false;
   try {
     for (const [file, f] of files) write(file, f.after);
+    const problem = check();
+    if (problem) {
+      lint = true;
+      throw new Error(problem);
+    }
     commit();
     return null;
   } catch (error) {
@@ -169,8 +177,50 @@ export function writeOrRestore(files, { write, commit }) {
         notRestored.push(file); // named to the caller
       }
     }
-    return { error, notRestored };
+    return { error, notRestored, lint };
   }
+}
+
+/** The files eslint reads by default or through a config for them (as lib/gatePrecheck.js). */
+const LINT_FILES = /\.[cm]?[jt]sx?$/i;
+const LINT_TIMEOUT_MS = 120_000;
+const LINT_LINES = 12;
+
+/** The project's own eslint on `files`, without a shell: spawnSync's { status, stdout, stderr, error }. */
+function runEslint(files) {
+  const bin = path.join(GIT_ROOT, 'node_modules', 'eslint', 'bin', 'eslint.js');
+  return spawnSync(process.execPath, [bin, '--format', 'json', '--', ...files], {
+    cwd: GIT_ROOT, encoding: 'utf8', timeout: LINT_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, windowsHide: true,
+  });
+}
+
+/**
+ * WIRING-LINT-1 (FR-153): eslint on the files a wiring apply just wrote, before the commit. Null when it is clean, when no
+ * file is one eslint reads, or when the project has no eslint; else the text to print, each error with the W ids on its
+ * file. An eslint that could not run or finish is a problem too (fail closed: nothing unchecked is committed).
+ * @param {{ items: { id: string, file: string }[], files: string[], exists?: (rel: string) => boolean, run?: (files: string[]) => object }} x
+ * @returns {string|null}
+ */
+export function lintProblem({ items, files, exists = (rel) => fs.existsSync(path.join(GIT_ROOT, rel)), run = runEslint }) {
+  const code = files.filter((f) => LINT_FILES.test(f));
+  const hasEslint = require('./lib/gatePrecheck.js').standardChecks(exists).some((c) => c.name.startsWith('eslint'));
+  if (!code.length || !hasEslint) return null;
+  const r = run(code);
+  if (!r.error && r.status === 0) return null;
+  const idsOn = (file) => items.filter((x) => x.file === file).map((x) => x.id).join(',');
+  let lines = [];
+  try {
+    lines = JSON.parse(r.stdout).flatMap((f) => {
+      const at = String(f.filePath).split('\\').join('/');
+      const file = code.find((c) => at === c || at.endsWith(`/${c}`)) ?? at;
+      return f.messages.filter((m) => m.severity === 2).map((m) => `${idsOn(file)}: ${file}:${m.line ?? 0}:${m.column ?? 0} ${m.message}${m.ruleId ? ` (${m.ruleId})` : ''}`);
+    });
+  } catch {
+    lines = []; // error-ignored: no report to read, said below with eslint's own words
+  }
+  if (lines.length) return [...lines.slice(0, LINT_LINES), ...(lines.length > LINT_LINES ? [`and ${lines.length - LINT_LINES} more`] : [])].join('\n');
+  const why = r.error?.message || String(r.stderr ?? '').trim().split(/\r?\n/).slice(0, 3).join(' ') || `exit ${r.status}`;
+  return `${items.map((x) => x.id).join(',')}: eslint could not check ${code.join(', ')}: ${why}`;
 }
 
 /** `ravenseat wiring <task> [<items>] --apply [--dry-run]`. */
@@ -222,10 +272,12 @@ function apply(id, itemIds) {
   const message = require('./lib/commitSign.js').withTrailers(WA.commitMessage(id, plan.applied), CONFIG);
   const r = writeOrRestore(plan.files, {
     write: (file, text) => fs.writeFileSync(path.join(GIT_ROOT, file), text),
+    check: () => lintProblem({ items: items.filter((x) => plan.applied.includes(x.id)), files }),
     commit: () => gitOrThrow(['commit', '-q', '-m', message, '--', ...files]),
   });
   if (r) {
     const back = r.notRestored.length ? `put these back by hand: ${r.notRestored.join(', ')}` : 'the files are back as they were';
+    if (r.lint) die(`Nothing committed: lint is not clean with the wiring in; ${back}.\n${r.error.message}\nFix the line, apply by hand and close with --commit.`);
     die(`The wiring commit failed; ${back}.\n${String(r.error?.stderr ?? r.error?.message ?? r.error).trim()}`);
   }
   const sha = gitOrThrow(['rev-parse', 'HEAD']);

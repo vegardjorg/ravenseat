@@ -46,6 +46,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A clean worktree that still has a task's branch checked out no longer stops the task's next start: `prepare-track`, `set <id> waiting` and `release` free it and name it; one with changes, and the main checkout, is left alone with its path.
 - `ravenseat wiring --apply` goes on putting the other files back when one cannot be restored after a failure, and names that file.
 - The shell check no longer asks about an `=` inside a temp path or an npm scope such as `@org/pkg`.
+- A class U track's plan files are written to its scratchpad folder and copied to the main tree's `plans/` at receive, so they are no longer lost with the worktree.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.
@@ -92,12 +93,14 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `merge --batch` lets other merges go on while it cleans up, finds the cause of a red linter with the linter alone, and tests a base left unverified by reused gates in the next batch.
 - The Cloud tab says in one line what it is for, with the rest behind a "?", and the warning for a done command that checks nothing sees more masked forms (grouping, `sh -c`, `| sed`, `| grep -v`).
 - `ravenseat edit` names the test files that import an owned source file and are not owned, as `add` does.
+- `ravenseat wiring <task> --apply` runs the project's eslint on the files it changed before it commits; a line that breaks lint is taken back and named with its W id.
 
 ### Hardened
 - With another client recorded as the host, the cost and activity readers and the default mission text follow that host and read nothing in Claude's format, while the guard hooks keep reading their own Claude payload.
 - The secret read guard also sees a secret file printed through echo, printf, Write-Output or a heredoc, and each quoted pattern in a Grep glob; a lost track is not resumed while the merge lock cannot be read.
 - `ravenseat add` drops the fields only the queue sets (such as `blocks`, `started`, `triage`, `bonus`, `remarks` and `merge_waiting_on`) and names them, and an owner answer from before a task was added no longer shows as its mission override.
 - The precheck counts a guard test run only when its exit code cannot be hidden by the rest of the line.
+- The branch delete after a merge keeps a branch named in `productionBranch` or `excludeBranches`, as tidy does.
 
 ## 0.33.0 (2026-12-18)
 

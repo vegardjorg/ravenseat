@@ -297,15 +297,27 @@ describe('SYNC-BATCH-LOCK-1: background git never prompts (review 18.12 M4)', ()
     expect(GS.GIT_NO_PROMPT_ENV).toEqual({ GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' });
   });
 
-  it('cli/sync.mjs runs its git calls (fetch, fast-forward, the automatic sync) with that environment', () => {
-    const fs = require('node:fs');
-    const path = require('node:path');
-    const src: string = fs.readFileSync(path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/cli/sync.mjs'), 'utf8');
-    const body = src.slice(src.indexOf('function gitTimed('), src.indexOf('\n}\n', src.indexOf('function gitTimed(')));
-    expect(body).toMatch(/env: GS\.quietGitEnv\(process\.env\)/);
-    expect(src).not.toMatch(/GIT_TERMINAL_PROMPT: '0'/); // one source of the env, never a second copy
-    expect(src).toMatch(/git: \(args\) => gitTimed\(args, AUTO_GIT_TIMEOUT_MS\)/);
-    expect(src).toMatch(/gitRemote: \(args\) => gitTimed\(args, AUTO_GIT_TIMEOUT_MS\)/);
-    expect(src).toMatch(/mergeBusy: \(\) => mergeFamilyBusy\(\)/);
+  // That the real fetch gets this environment is in __tests__/queueSync.test.ts (7).
+});
+
+describe('SYNC-BATCH-LOCK-1: a manual sync waits for a running batch (cli/sync.mjs waitForBatch)', () => {
+  const wait = async (answers: (string | null)[]) => {
+    const { waitForBatch } = await import('../../../../plugin/scripts/orchestrator/cli/sync.mjs');
+    const said: string[] = [];
+    const slept: number[] = [];
+    waitForBatch({ busy: () => answers.shift() ?? null, say: (l: string) => said.push(l), sleep: (ms: number) => slept.push(ms) });
+    return { said, slept, left: answers.length };
+  };
+
+  it('says WAIT once with the reason, looks again until the lock is gone, then goes on', async () => {
+    const r = await wait(['a batch merge is running (batch-run.lock)', 'a batch merge is running (batch-run.lock)', null]);
+    expect(r.said).toHaveLength(1);
+    expect(r.said[0]).toMatch(/^WAIT: a batch merge is running \(batch-run\.lock\); \S+ sync goes on when it is done/);
+    expect(r.slept).toEqual([5_000, 5_000]);
+    expect(r.left).toBe(0);
+  });
+
+  it('no batch: no line and no wait', async () => {
+    expect(await wait([null])).toEqual({ said: [], slept: [], left: 0 });
   });
 });

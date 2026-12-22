@@ -96,6 +96,35 @@ describe('wiring --apply on the base branch', () => {
     ]);
   });
 
+  it('WIRING-LINT-1: a line that breaks lint is not committed and the files are unchanged; a clean one is committed as before', () => {
+    const p = project('export const registry = [];\n');
+    // The repo's real eslint, reached from the project's own node_modules.
+    const put = (rel: string, text: string) => {
+      fs.mkdirSync(path.dirname(path.join(p.repo, rel)), { recursive: true });
+      fs.writeFileSync(path.join(p.repo, rel), text);
+    };
+    const real = path.resolve(ROOT, '..', 'node_modules', 'eslint', 'bin', 'eslint.js');
+    put('node_modules/.bin/eslint', '');
+    put('node_modules/eslint/bin/eslint.js', `require(${JSON.stringify(real)});\n`);
+    const config = (globals: object) => put('eslint.config.js', `module.exports = [{ files: ['**/*.ts'], languageOptions: { globals: ${JSON.stringify(globals)} }, rules: { 'no-undef': 'error' } }];\n`);
+    const before = p.g(['rev-parse', 'HEAD']);
+    config({});
+    const bad = p.run(['wiring', 'A', '--apply']);
+    expect(bad.code).toBe(1);
+    expect(bad.all).toContain('Nothing committed: lint is not clean with the wiring in; the files are back as they were.');
+    expect(bad.all).toContain("W1: src/routes.ts:2:21 'A' is not defined. (no-undef)");
+    expect(bad.all).toContain('W2: src/registry.ts:1:');
+    expect(p.g(['rev-parse', 'HEAD'])).toBe(before);
+    expect(p.g(['status', '--porcelain', '--', 'src'])).toBe('');
+    expect(p.items().map((x) => x.status)).toEqual(['open', 'open']);
+
+    config({ A: 'readonly' });
+    const ok = p.run(['wiring', 'A', '--apply']);
+    expect(ok.code, ok.all).toBe(0);
+    expect(p.g(['rev-parse', 'HEAD^'])).toBe(before);
+    expect(p.items().map((x) => x.status)).toEqual(['done', 'done']);
+  }, 60_000);
+
   it('--commit closes a list of items on one commit, and names each failure', () => {
     const p = project('export const registry = [];\n');
     fs.writeFileSync(path.join(p.repo, 'src', 'routes.ts'), 'export const routes = [{ path: "/a" }];\n');

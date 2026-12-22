@@ -100,14 +100,15 @@ const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0
 
 /**
  * SYNC-BATCH-LOCK-1 (owner 18.12): a manual sync during a batch merge says one line and waits for it (never a refusal).
- * The batch locks are taken over as stale when their run dies, so the wait ends with the run.
+ * The batch locks are taken over as stale when their run dies, so the wait ends with the run. The parameters are for the
+ * unit test.
  */
-function waitForBatch() {
+export function waitForBatch({ busy = () => mergeFamilyBusy({ batchOnly: true }), say = (l) => console.log(l), sleep = sleepMs } = {}) {
   let said = false;
-  for (let why = mergeFamilyBusy({ batchOnly: true }); why; why = mergeFamilyBusy({ batchOnly: true })) {
-    if (!said) console.log(`WAIT: ${why}; ${CLI} sync goes on when it is done (Ctrl-C stops the wait, nothing changed).`);
+  for (let why = busy(); why; why = busy()) {
+    if (!said) say(`WAIT: ${why}; ${CLI} sync goes on when it is done (Ctrl-C stops the wait, nothing changed).`);
     said = true;
-    sleepMs(BATCH_WAIT_POLL_MS);
+    sleep(BATCH_WAIT_POLL_MS);
   }
 }
 
@@ -319,7 +320,7 @@ export function cmdSync() {
   // progress, the git surface): the wait may have been long, and the fast-forward moves whatever HEAD is.
   const release = BM.lockOutsideBatch({
     dryRun,
-    waitForBatch,
+    waitForBatch: () => waitForBatch(),
     takeLock,
     batchBusy: () => mergeFamilyBusy({ batchOnly: true }),
     recheck: () => refuseUnsafe({ dryRun }),
