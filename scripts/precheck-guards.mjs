@@ -620,7 +620,7 @@ const READERS = 4;
 /**
  * PRECHECK-COLD-READ-1: reads the files the whole-repo checks need (the test files, the docs and skills, the
  * orchestrator's scripts and usage texts) four at a time and drops the text. The first read of a file in a new worktree is
- * slow on Windows, and one by one the first run took 60 to 90 s; after this the checks read them as fast as in a second
+ * slow on Windows, and one by one the first run took 60 to 110 s; after this the checks read them as fast as in a second
  * run. Node has four file threads, so more readers are no faster (as in vitest.config.mjs, GUARDS-STALL-1). Never a
  * problem line: a file or folder it cannot read is met again, and named, by the check that needs it.
  * @param {string} [repo]
