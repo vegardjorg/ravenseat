@@ -1057,7 +1057,7 @@ describe('items a green delta review names, and a test-only fix commit (FR-157)'
     const REVIEWED = '2'.repeat(40);
     const NEW = '3'.repeat(40);
     const git = (args: string[]) => {
-      if (args[0] === 'diff-tree') return 'tests/other.test.ts';
+      if (args[0] === 'diff-tree') return 'tests/other.test.ts\0tests/a.test.ts\0';
       if (args[0] === 'merge-base') return [args[1], args[2]].sort()[0]; // one line of history: the older of the two
       throw new Error(`not asked for: ${args.join(' ')}`);
     };
@@ -1091,6 +1091,78 @@ describe('items a green delta review names, and a test-only fix commit (FR-157)'
     expect(check(NEW, {}, failing('merge-base'))).toHaveProperty('error');
     expect(newerThan(NEW, REVIEWED, { run: () => null })).toBe(false);
     expect(newerThan(null, REVIEWED, { run: git })).toBe(false);
+  });
+
+  // REVIEW-FIX-PROOF-1: the round form (alone: false) and the single form share the two rules, newer than the review and
+  // the test still there. git's answers are given: what the commit keeps, what it deletes and what it renames.
+  describe('the commit is newer than the review and still has the test, in the round and the single form', () => {
+    const REVIEWED = '2'.repeat(40);
+    const NEW = '3'.repeat(40);
+    const FORMS = [['round', false], ['single', true]] as const;
+    type Commit = { sha?: string; kept?: string[]; deleted?: string[]; renamed?: [string, string][]; mergeBase?: string | null; message?: string; elsewhere?: string };
+    const check = async (alone: boolean, over: object, c: Commit) => {
+      const { checkCommit } = await cli();
+      const sha = c.sha ?? NEW;
+      const renamed = c.renamed ?? [];
+      const kept = [...(c.kept ?? []), ...renamed.map((r) => r[1])];
+      const run = (args: string[]) => {
+        if (args[0] === 'merge-base') return c.mergeBase === undefined ? REVIEWED : c.mergeBase;
+        if (args.includes('--diff-filter=R')) return renamed.map(([from, to]) => `R090\0${from}\0${to}\0`).join('');
+        if (args.includes('--diff-filter=d')) return kept.join('\0');
+        throw new Error(`not asked for: ${args.join(' ')}`);
+      };
+      return checkCommit({ id: 'A' }, item(T1, { class: 'other', sha: REVIEWED, ...over }), sha, c.elsewhere ?? null, {
+        alone,
+        facts: { sha, full: sha, inBase: false, inBranch: true, branch: 'queue/A', touched: [...kept, ...(c.deleted ?? []), ...renamed.map((r) => r[0])], message: c.message ?? '', base: 'main' },
+        run,
+        filesAt: () => ['lib/a.ts'],
+      });
+    };
+
+    it.each(FORMS)('%s form: the reviewed commit itself does not close a finding that a test is missing', async (_n, alone) => {
+      for (const over of [{}, { file: 'tests/a.test.ts' }])
+        expect((await check(alone, over, { sha: REVIEWED, kept: ['tests/a.test.ts'] })).error, JSON.stringify(over)).toMatch(/only from a commit newer than the reviewed one \(222222222222\)/);
+      // The docs evidence has the same limit for a finding about the tests; a reason still closes it.
+      const docs = { text: 'no test for the documented flag' };
+      expect(await check(alone, docs, { sha: REVIEWED, kept: ['README.md'] })).toHaveProperty('error');
+      expect(await check(alone, docs, { kept: ['README.md'] })).not.toHaveProperty('error');
+      expect(await check(alone, docs, { sha: REVIEWED, kept: ['README.md'], elsewhere: 'why' })).toEqual({ full: REVIEWED, note: 'fixed elsewhere: why' });
+    });
+
+    it.each(FORMS)('%s form: a newer commit that only deletes the test closes nothing', async (_n, alone) => {
+      for (const over of [{}, { file: 'tests/a.test.ts' }, { file: null }])
+        expect(await check(alone, over, { kept: ['lib/a.ts'], deleted: ['tests/a.test.ts'] }), JSON.stringify(over)).toHaveProperty('error');
+      expect((await check(alone, {}, { deleted: ['tests/a.test.ts'] })).error).toMatch(/does not keep tests\/a\.test\.ts .*add or change its test in a newer commit/);
+    });
+
+    it.each(FORMS)('%s form: a newer commit that adds or changes the right test closes the finding', async (_n, alone) => {
+      expect(await check(alone, {}, { kept: ['lib/a.ts', 'tests/a.test.ts'], deleted: ['tests/old.test.ts'] })).toEqual({ full: NEW, note: 'fixed by a test of lib/a.ts: tests/a.test.ts' });
+      expect(await check(alone, { file: 'tests/a.test.ts' }, { kept: ['tests/a.test.ts'] })).toEqual({ full: NEW, note: null });
+    });
+
+    it.each(FORMS)('%s form: a renamed test counts as kept, one renamed to a file that is no test does not', async (_n, alone) => {
+      const moved: [string, string][] = [['tests/a.test.ts', 'tests/aMore.test.ts']];
+      expect(await check(alone, {}, { renamed: moved })).toEqual({ full: NEW, note: 'fixed by a test of lib/a.ts: tests/aMore.test.ts' });
+      expect(await check(alone, { file: 'tests/a.test.ts' }, { renamed: moved })).toEqual({ full: NEW, note: null });
+      for (const over of [{}, { file: 'tests/a.test.ts' }])
+        expect(await check(alone, over, { renamed: [['tests/a.test.ts', 'lib/a.old']] }), JSON.stringify(over)).toHaveProperty('error');
+    });
+
+    it.each(FORMS)('%s form: git cannot say which commit is newer, so the finding stays open with that reason', async (_n, alone) => {
+      const c = await check(alone, {}, { kept: ['tests/a.test.ts'], mergeBase: null });
+      expect(c.error).toMatch(/git could not say whether the commit is newer/);
+      expect((await check(alone, { sha: null }, { kept: ['tests/a.test.ts'] })).error).toMatch(/not recorded/);
+    });
+
+    it('the round answer names each finding that was not closed and what to do next', async () => {
+      const { roundSplit } = await cli();
+      const open = [item(T1), item('reviewer#1:M2', { class: 'other' })];
+      const r = roundSplit(open, () => ({ error: 'why' }), { id: 'A', cli: 'rs' });
+      expect(r.plan).toEqual([]);
+      expect(r.refused.map((y: { x: { key: string } }) => y.x.key)).toEqual([T1, 'reviewer#1:M2']);
+      expect(r.refused[0].why).toBe(`why; next: fix it in a commit after the review that adds or changes its test, or close it alone: rs review-item A ${T1} --commit <sha> --fixed-elsewhere "<why>"`);
+      expect(r.refused[1].why).toContain('next: fix it in a commit after the review that names reviewer#1:M2 in its message, or close it alone: rs review-item A reviewer#1:M2 ');
+    });
   });
 });
 

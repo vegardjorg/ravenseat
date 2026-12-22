@@ -1,0 +1,1 @@
+Fixed: `review-item --round <n> --commit <sha>` and `--commit` close a finding about a missing test only with a commit that is newer than the review and still has the test; a finding that stays open says why and what to do next.

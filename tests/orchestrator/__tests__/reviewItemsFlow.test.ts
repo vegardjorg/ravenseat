@@ -1341,8 +1341,9 @@ describe('review-item: a test commit for a reviewer-tests finding, and a before-
 
   it('--round 1 --commit closes a reviewer-tests finding when the commit adds a test file of the named file (FR-145)', () => {
     const p = project();
+    const reviewed = { sha: p.g(['rev-parse', 'queue/A']) }; // the commit the review covered, before the test commit
     withItems(p, [
-      item('reviewer-tests#1:M1'),
+      item('reviewer-tests#1:M1', reviewed),
       item('reviewer-tests#1:M2', { file: 'lib/c.ts', text: 'c has no test' }),
       item('reviewer#1:M3', { text: 'not a tests finding: the file rule stands' }),
     ]);
@@ -1351,6 +1352,11 @@ describe('review-item: a test commit for a reviewer-tests finding, and a before-
     p.g(['add', '--', 'lib/__tests__/A.test.ts'], p.worktree);
     p.g(['commit', '-q', '-m', 'test: A'], p.worktree);
     const sha = p.g(['rev-parse', 'queue/A']);
+    // REVIEW-FIX-PROOF-1: neither the reviewed commit nor one that only deletes the test closes it, with real git.
+    p.g(['rm', '-q', '--', 'lib/__tests__/A.test.ts'], p.worktree);
+    p.g(['commit', '-q', '-m', 'test: gone'], p.worktree);
+    for (const no of [reviewed.sha, p.g(['rev-parse', 'queue/A'])])
+      expect(p.run(['review-item', 'A', '--round', '1', '--commit', no]).all).toMatch(/not closed: reviewer-tests#1:M1 .*next: fix it in a commit after the review/);
     const r = p.run(['review-item', 'A', '--round', '1', '--commit', sha]);
     expect(r.code, r.all).toBe(0);
     expect(r.all).toMatch(/A reviewer-tests#1:M1 closed: fixed .*fixed by a test of lib\/A\.ts: lib\/__tests__\/A\.test\.ts/);
@@ -1404,8 +1410,8 @@ describe('review-item: a test commit for a reviewer-tests finding, and a before-
     fs.writeFileSync(path.join(p.repo, 'cli', 'testRun.mjs'), 'export const run = 1;\n');
     p.g(['add', '--', 'cli/testRun.mjs']);
     p.g(['commit', '-q', '-m', 'feat: testRun']);
-    withItems(p, [item('reviewer-tests#1:M1', { file: 'cli/testRun.mjs', text: 'testRun has no test' })]);
-    const dir = path.join(p.worktree, 'tests', 'orchestrator', 'lib', '__tests__');
+    withItems(p, [item('reviewer-tests#1:M1', { file: 'cli/testRun.mjs', text: 'testRun has no test', sha: p.g(['rev-parse', 'queue/A']) })]);
+    const dir= path.join(p.worktree, 'tests', 'orchestrator', 'lib', '__tests__');
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'testRun.test.ts'), "import { run } from '../../../../cli/testRun.mjs';\n");
     p.g(['add', '--', 'tests/orchestrator/lib/__tests__/testRun.test.ts'], p.worktree);
@@ -1428,7 +1434,7 @@ describe('review-item: a test commit for a reviewer-tests finding, and a before-
     fs.writeFileSync(path.join(p.repo, 'cli', 'testRun.mjs'), 'export const run = 1;\n');
     p.g(['add', '--', 'cli/testRun.mjs']);
     p.g(['commit', '-q', '-m', 'feat: testRun']);
-    withItems(p, [item('reviewer-tests#1:M1', { file: 'cli/testRun.mjs', text: 'testRun has no test' })]);
+    withItems(p, [item('reviewer-tests#1:M1', { file: 'cli/testRun.mjs', text: 'testRun has no test', sha: p.g(['rev-parse', 'queue/A']) })]);
     // The branch adds a second non-test testRun (only in its own tree, never in the main tree's index) and the test.
     fs.mkdirSync(path.join(p.worktree, 'lib'), { recursive: true });
     fs.writeFileSync(path.join(p.worktree, 'lib', 'testRun.js'), 'module.exports = 2;\n');

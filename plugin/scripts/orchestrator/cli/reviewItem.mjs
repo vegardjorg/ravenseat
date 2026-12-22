@@ -355,18 +355,39 @@ function factsOf(o, sha) {
  * { full, note } with the evidence note for the disposition (null for the item's own file).
  * `alone`: the caller named this one item with this commit (--commit, --map), so for a finding about the tests any
  * changed test file will do (FR-157, changedTest). A --round names no item, so it keeps the stem rule (FR-145).
- * With `alone`, a changed test closes a finding only from a commit newer than the one its review covered (newerThan): a
- * test that was there before the review is not the fix. The key in the message or --fixed-elsewhere still closes it.
- * `facts`, `run` and `filesAt`: git's answers, given by the unit tests.
+ * In both forms a changed test (or, for a reviewer-tests finding, a docs change) closes a finding only from a commit newer
+ * than the one its review covered (newerThan), and only when the commit still has the test (keptPaths; a rename to
+ * another test file keeps it): a test that was there before the review, or is gone, is not the fix. The key in the
+ * message or --fixed-elsewhere still closes it. `facts`, `run` and `filesAt`: git's answers, given by the unit tests.
  */
 export function checkCommit(o, x, sha, elsewhere = null, { alone = false, facts = factsOf(o, String(sha ?? '')), run = git, filesAt = repoFiles } = {}) {
   const testPaths = CONFIG?.testWeakening?.testPaths ?? [];
   const TW = require('./lib/testWeakening.js');
   const reviewed = x.sha ?? o.review_sha ?? null;
-  let isNewer = alone ? null : true;
-  const newer = () => (isNewer ??= newerThan(facts.full, reviewed, { run }));
+  let isNewer = null;
+  let answered = true;
+  const newer = () => (isNewer ??= newerThan(facts.full, reviewed, { run: (args) => {
+    const out = run(args);
+    answered = out != null;
+    return out;
+  } }));
+  let keptList = null;
+  const kept = () => (keptList ??= keptPaths(facts.full, { run }));
+  let gone = null;
+  // The test `p` after the commit: itself when the commit keeps it, its new path when it was renamed to a test, else null.
+  const norm = (p) => String(p ?? '').replace(/\\/g, '/').toLowerCase();
+  const still = (p) => {
+    const at = kept().find((k) => norm(k) === norm(p)) ?? renamedTest(facts.full, p, testPaths, { run });
+    if (!at) gone = p;
+    return at;
+  };
+  const docsCount = () => !testsFinding(x) || newer();
+  const files = () => filesAt(facts.full);
   let ofFile = false;
-  const c = closeEvidence(x, RI.commitCheck(x, { ...facts, elsewhere }), {
+  const first = RI.commitCheck(x, { ...facts, elsewhere });
+  // Docs evidence that does not count is only "the commit is there": the key, a reason or a test can still close it.
+  const [asked, found] = first.evidence === 'docs' && !docsCount() ? [{ ...x, file: null }, { evidence: 'file' }] : [x, first];
+  const c = closeEvidence(asked, found, {
     message: facts.message,
     elsewhere,
     commit: String(facts.full ?? sha ?? '').slice(0, 12),
@@ -375,22 +396,32 @@ export function checkCommit(o, x, sha, elsewhere = null, { alone = false, facts 
     // accepts as a commit (resolved, on the base or the branch): its refusal of the sha and the place stands.
     test: () => {
       if (!facts.full || !(facts.inBase || facts.inBranch)) return null;
-      const p = testForFinding(x, facts.touched, testPaths, { files: filesAt(facts.full) });
-      const hit = p ?? (alone ? changedTest(x, keptPaths(facts.full, { run }), testPaths) : null);
+      let p = testForFinding(x, kept(), testPaths, { files: files() });
+      if (!p) {
+        const old = testForFinding(x, facts.touched, testPaths, { files: files() });
+        p = old ? still(old) : null;
+      }
+      const hit = p ?? (alone ? changedTest(x, kept(), testPaths) : null);
       if (!hit || !newer()) return null;
       ofFile = !!p;
       return hit;
     },
-    isTest: (p) => TW.isTestFile(String(p ?? '').replace(/\\/g, '/'), testPaths) && newer(),
+    isTest: (p) => TW.isTestFile(String(p ?? '').replace(/\\/g, '/'), testPaths) && !!still(p) && newer(),
     // The docs rule alone (lib/reviewItems.js commitCheck): the item's own file and the message left out of it.
-    docs: () => RI.commitCheck({ ...x, file: NO_FILE }, { ...facts, message: '', elsewhere: null }).evidence === 'docs',
+    docs: () => RI.commitCheck({ ...x, file: NO_FILE }, { ...facts, message: '', elsewhere: null }).evidence === 'docs' && docsCount(),
   });
   if (c.test) return { full: facts.full, note: `fixed by a test${ofFile ? ` of ${x.file}` : ''}: ${c.test}` };
   if (!c.error) return { full: facts.full, note: RI.evidenceNote(c, elsewhere) };
-  const old = isNewer === false
-    ? `; its test closes the finding only from a commit newer than the reviewed one (${reviewed ? String(reviewed).slice(0, 12) : 'not recorded'})`
-    : '';
-  return { full: facts.full, error: `${c.error}${old}` };
+  const why = [
+    ...(gone ? [`the commit does not keep ${gone} (deleted, or git gave no answer), so add or change its test in a newer commit`] : []),
+    ...(isNewer === false
+      ? [
+          ...(answered ? [] : ['git could not say whether the commit is newer than the review']),
+          `its test closes the finding only from a commit newer than the reviewed one (${reviewed ? String(reviewed).slice(0, 12) : 'not recorded'})`,
+        ]
+      : []),
+  ];
+  return { full: facts.full, error: [c.error, ...why].join('; ') };
 }
 
 /**
@@ -519,6 +550,17 @@ export const keptPaths = (full, { run = git } = {}) =>
   String(run(['diff-tree', '--no-commit-id', '--name-only', '-r', '-m', '--no-renames', '--diff-filter=d', '-z', full]) ?? '')
     .split('\0')
     .filter(Boolean);
+
+/** The test file that `file` was renamed to in the commit, or null (no rename, not a test any more, or no answer from git). */
+function renamedTest(full, file, testPaths, { run = git } = {}) {
+  const TW = require('./lib/testWeakening.js');
+  const norm = (p) => String(p ?? '').replace(/\\/g, '/').toLowerCase();
+  // -z: status, old path and new path, one after the other.
+  const f = String(run(['diff-tree', '--no-commit-id', '--name-status', '-r', '-m', '-M', '--diff-filter=R', '-z', full]) ?? '').split('\0');
+  for (let i = 0; i + 2 < f.length; i += 3)
+    if (norm(f[i + 1]) === norm(file) && TW.isTestFile(f[i + 2], testPaths)) return f[i + 2];
+  return null;
+}
 
 /**
  * A file's stem as compared here: the base name, lower case, without its extensions and a .test or .spec part. Its own
@@ -1037,7 +1079,13 @@ export function roundSplit(open, check, { id, cli = 'ravenseat' }) {
       continue;
     }
     const c = check(x);
-    if (c.error) refused.push({ x, why: c.error });
+    // What to do next, on the finding's own line: --round takes no --fixed-elsewhere, so the single form is written out.
+    const fix = testsFinding(x) ? 'adds or changes its test' : `names ${x.key} in its message`;
+    if (c.error)
+      refused.push({
+        x,
+        why: `${c.error}; next: fix it in a commit after the review that ${fix}, or close it alone: ${cli} review-item ${id} ${x.key} --commit <sha> --fixed-elsewhere "<why>"`,
+      });
     else plan.push({ key: x.key, full: c.full, note: c.note });
   }
   return { plan, refused };
