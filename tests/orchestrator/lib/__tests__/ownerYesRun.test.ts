@@ -80,6 +80,35 @@ describe('acceptance 1: a refusal that needs the owner', () => {
     expect(free).not.toContain('--apply');
     expect(free).toContain(`ravenseat wiring A-1 W2 --commit <sha> --by owner ${OFA.OWNER_SAID}`);
     expect(exact + free).not.toContain(BANG);
+    // A long wiring text is cut at 300 characters in the question.
+    const long = WA.guardAsk('A-1', { id: 'W3', file: 'g.json', text: 'x'.repeat(301) }, 'y');
+    expect(long).toContain(`(${'x'.repeat(300)}...)`);
+  });
+
+  it.each([
+    ['setting-off', 'plugin/scripts/a.js', {}, { merge: { autoAgreed: false } }],
+    ['not-agreed', 'plugin/scripts/a.js', { status: 'proposed' }, {}],
+    ['baseline', 'plugin/scripts/x.baseline.json', {}, {}],
+    ['never-auto', 'plugin/scripts/auth/session.js', {}, {}],
+    ['not-plausible', 'src/core/a.js', {}, {}],
+    ['other-changelog', 'changelog.d/B-1.md', {}, {}],
+  ])("the %s reason says it needs the owner's yes", (rule, file, extra, config) => {
+    const d = GD.grantDecision({ ...task, ...extra }, file, { protectedPaths: ['plugin/scripts/', 'src/core/'], config });
+    expect(d).toMatchObject({ decision: 'ask', rule });
+    expect(d.reason).toContain("needs the owner's yes");
+  });
+
+  // `merge` after a guard stop (cli/merge/afterMerge.mjs prints this text).
+  it('a merge guard stop: the question merge-track printed is used once, else the general one', () => {
+    const asked = `Ask the owner in chat: "May A-1 own package.json? ..." After a yes, run the command: ${OFA.ownerAddCommand('A-1', ['package.json'])}`;
+    const out = `GUARD: x\n${asked}\nNothing was merged.`;
+    expect(OFA.guardStopAsk('A-1', { out, excerpt: out.split('\n') })).toBe('ask the owner the question above.');
+    expect(OFA.guardStopAsk('A-1', { out, excerpt: ['Nothing was merged.'] })).toBe(asked);
+    // --allow-guard gets past a protected-path stop too (mergeGuard.test.ts runs it), so the general command helps there.
+    expect(OFA.guardStopAsk('A-1', { out: 'GUARD: x', excerpt: ['GUARD: x'] })).toBe(
+      'Ask the owner in chat: "May A-1 merge with its change to the paths above? The merge guard stopped on them. Recommend: yes, if the diff holds only what the task needs." ' +
+        `After a yes, run the command: ravenseat merge A-1 --allow-guard ${OFA.OWNER_SAID}`,
+    );
   });
 });
 
