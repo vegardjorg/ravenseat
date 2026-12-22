@@ -3,7 +3,7 @@
 //
 // Locks: the release is noted in the merge state before the lock goes back, and a state that cannot be written keeps the
 // lock (releaseBeforeFill); which merge still runs without its lock, and which is cut off (stillFinishing); the time log
-// is read before the queue lock is taken (editWithReviewStart). The real merge: __tests__/mergeLockShort.e2e.test.ts.
+// is read before the queue lock is taken (editWithReviewStart). The real merge: __tests__/queueMergeResume.test.ts.
 // =============================================================
 import { describe, expect, it } from 'vitest';
 import * as AM from '../../../../plugin/scripts/orchestrator/cli/merge/afterMerge.mjs';

@@ -9,7 +9,7 @@
 //
 // Used by: cli/merge.mjs (cmdMerge), cli/merge/mergeChecks.mjs (tidyAfterMerge on a resume of a done task, stillFinishing),
 //   cli/merge/mergeSteps.mjs (releaseBeforeFill).
-// Tested in: lib/__tests__/mergeLockShort.test.ts, __tests__/mergeLockShort.e2e.test.ts,
+// Tested in: lib/__tests__/mergeLockShort.test.ts,
 //lib/__tests__/queueOrchestrator.test.ts, __tests__/queueMergeResume.test.ts, __tests__/eventRowsCli.test.ts,
 //   lib/__tests__/conflictPredict.test.ts, lib/__tests__/tidy.test.ts, lib/__tests__/queueCloudTracks.test.ts,
 //   lib/__tests__/mergeGuard.test.ts, __tests__/queueBaseGate.test.ts.
@@ -78,8 +78,8 @@ export function releaseBeforeFill({ lockCtl, mstate, saveState }) {
  */
 export function stillFinishing(state, { host = os.hostname(), alive = require('./lib/pidIdentity.js').holderAlive, now = Date.now() } = {}) {
   const r = state?.lock_released;
-  const age = now - Date.parse(r?.at ?? '');
-  if (!r || !(age <= FINISH_MAX_MS)) return null;
+  const at = Date.parse(r?.at ?? '');
+  if (!r || !Number.isFinite(at) || now - at > FINISH_MAX_MS) return null;
   return r.host !== host || alive({ pid: r.pid, started: r.at }) ? r : null;
 }
 
