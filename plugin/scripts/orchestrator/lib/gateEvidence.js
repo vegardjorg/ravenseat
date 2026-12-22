@@ -542,8 +542,8 @@ function append(file, e, o = {}) {
 // EVIDENCE-SIMPLIFY-2 (owner 18.12): nothing checks WHO sealed a file. Accepted risk: gate command code written to forge
 // evidence (it knows this format) can seal an entry of its own while a window is open, or change the store and put it
 // back before the record. The same code could always write after gates.mjs has exited (above). What limits it: such an
-// entry carries via "sealed", which a solo merge never uses unless it wrote the entry itself (mergeMayUse), and a batch
-// merge runs its own gate on the merged chain. The push proof (pushProof) does NOT limit it: it accepts a sealed full
+// entry carries via "sealed", which a solo merge never uses unless it wrote the entry itself (mergeMayUse). A batch merge
+// asks merge-track.mjs the same for each task's green quick gate (BATCH-FAST-1). The push proof (pushProof) does NOT limit it: it accepts a sealed full
 // green as any other, so the local full run before a push can be answered by one.
 const RUN_DIR = 'gate-evidence.d';
 const SEALED_NAME = 'sealed.json';

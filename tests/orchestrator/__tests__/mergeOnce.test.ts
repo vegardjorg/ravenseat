@@ -493,6 +493,8 @@ describe('EVIDENCE-SIMPLIFY-2: a sealed green on the tip runs the gate at merge'
     const m = p.run('merge', 'A', '--without-fill');
     expect(m.code, m.out + m.error).toBe(0);
     expect(p.mergeLog()).not.toContain('REUSED');
+    // The miss line merge --batch reads too (lib/batchMerge.js reuseVerdict), with the reason.
+    expect(p.mergeLog()).toMatch(/^GATE SCOPE base-delta .*recorded while another gate run was open/m);
     expect(p.stepsRun()).toEqual(['staged-merge', 'staged-gates', 'done']);
     expect(p.entries().slice(n0)).toHaveLength(1);
   }, 180_000);
