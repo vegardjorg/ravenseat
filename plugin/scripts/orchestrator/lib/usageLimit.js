@@ -261,7 +261,7 @@ function stillOn(rec, observed, now = Date.now()) {
   const hits = all.filter((h) => isActive(h, now) && !liftKeys(h, observed, now));
   if (hits.length === all.length) return rec;
   if (!hits.length) return null;
-  const [top] = [...hits].sort((a, b) => Date.parse(b.until) - Date.parse(a.until)); // every hit left is active: a valid time
+  const [top] = [...hits].sort((a, b) => Date.parse(b.until) - Date.parse(a.until)); // node-safety-ok: every hit left is active, so its time is valid
   const one = hits.length === 1;
   return { until: top.until, at: rec.at, type: top.type, source: rec.source, last: one ? top.at : rec.last, ...(one ? {} : { hits }) };
 }
@@ -424,7 +424,7 @@ const READ_FROM = new WeakMap();
 /** The saved record in `folder`, or null. */
 function read(folder) {
   try {
-    const rec = JSON.parse(fs.readFileSync(path.join(folder, FILE), 'utf8'));
+    const rec = require('./stateFile.js').parseJson(fs.readFileSync(path.join(folder, FILE), 'utf8'));
     if (rec && typeof rec === 'object') READ_FROM.set(rec, folder);
     return rec;
   } catch {
