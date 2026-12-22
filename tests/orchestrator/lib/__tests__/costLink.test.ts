@@ -163,7 +163,7 @@ describe('HOST-AUDIT-FIX-1: the Claude hooks through their real entry under RAVE
     expect(usage().S2).toMatchObject({ file: ended, offset: fs.statSync(ended).size });
 
     // After a compaction the bound orchestrator gets the owner's last message back from the hook's own transcript.
-    fs.writeFileSync(path.join(dir, 'queue.json'), JSON.stringify({ tasks: [], limits: {}, next_migr: 100 }));
+    seedQueue(dir);
     fs.writeFileSync(path.join(dir, 'orchestrator.json'), JSON.stringify({ session: 'S3', session_id: 'S3' }));
     const compacted = file('S3.jsonl', 'hello');
     fs.appendFileSync(compacted, `${JSON.stringify({ type: 'user', timestamp: at(90), message: { role: 'user', content: 'merge it when green' } })}\n`);
