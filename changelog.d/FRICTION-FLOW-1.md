@@ -1,0 +1,1 @@
+Fixed: The alert for a waiting dialog is no longer cancelled by other messages in the session, the pulse no longer asks for a fix round that is already running or delivered, and an old test that only times out is reported as not run instead of as a changed test.

@@ -429,11 +429,58 @@ export function wiringItems(queue) {
 }
 
 /**
+ * FR-176: is the fix round for the task's open findings already running, delivered or under review? A FIX ROUTE line then
+ * starts a second agent on the same branch. The checks are read in order, the ones that read files last (only a task that
+ * would get the line comes here). A check that cannot be read (a broken attempt record) says no, so the line is given.
+ * @param {object} o a review task
+ * @param {{ now?: number, deliveries?: Function, busy?: Function, rows?: Function }} [facts] the file reads (a test passes its own)
+ */
+function fixRoundOnItsWay(o, { now = Date.now(), deliveries = findDeliveries, busy = busyIds, rows = (from) => timeLogRowsFrom(TIME_LOG, from) } = {}) {
+  const says = (check) => {
+    try {
+      return Boolean(check());
+    } catch {
+      return false; // error-ignored: unknown is not running, the line is given as before
+    }
+  };
+  return (
+    // Reserved or running, or a warm agent that goes on with no report since (lib/reviewIdle.js reads the same two).
+    says(() => AT.hasOpen(o.attempts.filter((x) => x?.state))) ||
+    says(() => require('./lib/reviewIdle.js').openContinueRound(o)) ||
+    says(() => answeredByRound(o)) ||
+    says(() => deliveries({ tasks: [o] }).length) ||
+    says(() => busy().has(o.id)) ||
+    says(() => {
+      const RH = require('./lib/logic/reviewHold.js');
+      const from = Date.parse(o.review_at ?? o.t_receive ?? '');
+      return RH.hasReviewers(o) && Number.isFinite(from) && RH.reviewerRuns(o, rows(from), { now }).running.length;
+    })
+  );
+}
+
+/**
+ * Has a fix round that started after every open fix-round finding been received? The findings then wait for the review or
+ * a close (review-item), not for another round. One a later review found again (reopened, or its commit moved to the
+ * reviewed one) counts as new.
+ */
+function answeredByRound(o) {
+  const started = Math.max(...(o.resumed ?? []).filter((r) => r?.reason === 'fix').map((r) => Date.parse(r.time ?? '')).filter(Number.isFinite));
+  if (!Number.isFinite(started) || !(Number(o.report_received) > started)) return false;
+  const before = (x) => {
+    const found = Date.parse(x.reopened?.at(-1)?.at ?? x.added ?? '');
+    return Number.isFinite(found) && found < started && !(x.sha && x.sha === o.review_sha);
+  };
+  const left = o.review_items.filter((x) => !before(x));
+  return require('./lib/errorRoute.js').deliveryRoute({ ...o, review_items: left }, { cfg: CONFIG, cli: CLI }) === null;
+}
+
+/**
  * ERR-ROUTE-1 (lib/errorRoute.js deliveryRoute): a review task with no open blocker whose open fix-round findings are
  * all code or CI kinds gets the ready `resume <id> --reason fix` line (no owner question); an architecture,
  * security-design or unknown finding gets one OWNER CALL line with a recommendation. An error never hides the rest.
+ * FR-176: no FIX ROUTE while that round runs, is delivered or is under review (fixRoundOnItsWay).
  */
-export function fixRouteItems(queue) {
+export function fixRouteItems(queue, facts = {}) {
   const out = [];
   try {
     const ER = require('./lib/errorRoute.js');
@@ -441,6 +488,7 @@ export function fixRouteItems(queue) {
       if (o.status !== 'review' || L.openBlockOf(o)) continue;
       const r = ER.deliveryRoute(o, { cfg: CONFIG, cli: CLI });
       if (!r) continue;
+      if (r.route === 'fix-round' && fixRoundOnItsWay(o, facts)) continue;
       out.push(
         r.route === 'fix-round'
           ? `FIX ROUTE ${o.id}: the open findings are ${r.classes.join(', ')} (errorRoute auto): a fix round, no owner question. Next: ${r.action}`

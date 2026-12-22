@@ -7,6 +7,7 @@
 // alert text names no task, path or project; (5) two dialogs past the limit at once are one alert; (6) the settings
 // (notify.enabled, afterMin, command) are read safely, with a bad value falling back to the default; (7) only the
 // dialog notifications start a wait, and a second prompt on the same transcript keeps the first start.
+// (8) FRICTION-FLOW-1: only the asking calls' results or the end of their turn end a wait, never another row.
 // Pure: the waiter runs against an in-memory store and a fake clock. Never the real data folder or time log.
 // =============================================================
 import { describe, expect, it } from 'vitest';
@@ -18,9 +19,22 @@ const DA = require('../../../../plugin/scripts/orchestrator/lib/dialogAlert.js')
 const MIN = 60_000;
 const T0 = Date.parse('2026-12-09T01:00:00.000Z');
 
-/** An in-memory store, a fake clock and a recorder for alerts and rows. */
-function world({ endAt = null as number | null, watch = 'C:/fake/session.jsonl' } = {}) {
+/** Transcript rows in Claude Code's form, one JSON line each. */
+const row = (at: number, x: object) => ({ at, line: JSON.stringify({ timestamp: new Date(at).toISOString(), ...x }) });
+const call = (at: number, id: string, message = 'm1') =>
+  row(at, { type: 'assistant', message: { id: message, content: [{ type: 'tool_use', id, name: 'Bash', input: {} }] } });
+const result = (at: number, id: string) => row(at, { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] } });
+/** What a background message leaves in the main session's log while a dialog is open (seen 22.12). */
+const queued = (at: number) => row(at, { type: 'queue-operation', operation: 'enqueue', content: 'a track is done' });
+const turnEnd = (at: number) => row(at, { type: 'system', subtype: 'turn_duration' });
+/** The dialog's open call, as hook-dialog-alert.mjs reads it from the transcript (openCalls). */
+const ASKED = { calls: ['c1'], message: 'm1', from: 0 };
+
+/** An in-memory store, a fake clock and a recorder for alerts and rows. `endAt`: the call c1 gets its result then. */
+function world({ endAt = null as number | null, watch = 'C:/fake/session.jsonl', log = [] as { at: number; line: string }[], unreadable = false } = {}) {
   let now = T0;
+  const all = [...log, ...(endAt === null ? [] : [result(endAt, 'c1')])];
+  const written = () => all.filter((r) => r.at <= now);
   const waits = new Map<string, Record<string, unknown>>();
   const ends = new Map<string, number>();
   const alerts: string[] = [];
@@ -44,8 +58,9 @@ function world({ endAt = null as number | null, watch = 'C:/fake/session.jsonl' 
       waits.delete(key);
       ends.delete(key);
     },
-    // The watched transcript has not been written since before the prompt, until endAt.
-    mtimeOf: (file: string) => (file === watch && endAt !== null && now >= endAt ? endAt : T0 - 10_000),
+    // The watched transcript has not been written since before the prompt, until its first row after it.
+    mtimeOf: () => (unreadable ? null : Math.max(T0 - 10_000, ...written().map((r) => r.at))),
+    readFrom: () => (unreadable ? null : written().map((r) => r.line).join('\n')),
     endOf: (key: string) => ends.get(key) ?? null,
     appendRow: (row: Record<string, unknown>) => rows.push(row),
     send: (text: string) => alerts.push(text),
@@ -58,7 +73,7 @@ const prompt = { notification: 'permission_prompt', session: 'fake-session' };
 describe('red first: a prompt event and a clock past the limit give exactly one alert', () => {
   it('one alert after 5 minutes, none again while the dialog stays open, one row when it closes', async () => {
     const w = world({ endAt: T0 + 9 * MIN });
-    expect(DA.startWait(w.io, prompt, { watch: w.watch, who: 'main' })).toBe(true);
+    expect(DA.startWait(w.io, prompt, { ...ASKED, watch: w.watch, who: 'main' })).toBe(true);
     await DA.runWaiter(w.io, { afterMs: 5 * MIN, pollMs: 15_000, maxMs: 24 * 60 * MIN });
     expect(w.alerts).toHaveLength(1);
     expect(w.rows).toHaveLength(1);
@@ -70,13 +85,13 @@ describe('red first: a prompt event and a clock past the limit give exactly one 
 
   it('the alert is sent once the clock is past the limit, not before', async () => {
     const w = world();
-    DA.startWait(w.io, prompt, { watch: w.watch, who: 'main' });
+    DA.startWait(w.io, prompt, { ...ASKED, watch: w.watch, who: 'main' });
     const before = DA.tick(
       w.io.list().map((x: { key: string; wait: unknown }) => x),
-      { now: T0 + 5 * MIN - 1, afterMs: 5 * MIN, maxMs: 60 * MIN, mtimeOf: w.io.mtimeOf, endOf: w.io.endOf },
+      { now: T0 + 5 * MIN - 1, afterMs: 5 * MIN, maxMs: 60 * MIN, mtimeOf: w.io.mtimeOf, readFrom: w.io.readFrom, endOf: w.io.endOf },
     );
     expect(before.alert).toEqual([]);
-    const after = DA.tick(w.io.list(), { now: T0 + 5 * MIN, afterMs: 5 * MIN, maxMs: 60 * MIN, mtimeOf: w.io.mtimeOf, endOf: w.io.endOf });
+    const after = DA.tick(w.io.list(), { now: T0 + 5 * MIN, afterMs: 5 * MIN, maxMs: 60 * MIN, mtimeOf: w.io.mtimeOf, readFrom: w.io.readFrom, endOf: w.io.endOf });
     expect(after.alert).toHaveLength(1);
   });
 });
@@ -84,7 +99,7 @@ describe('red first: a prompt event and a clock past the limit give exactly one 
 describe('no alert for a dialog answered in time', () => {
   it('answered after 2 minutes: no alert, one row with alerted false', async () => {
     const w = world({ endAt: T0 + 2 * MIN });
-    DA.startWait(w.io, prompt, { watch: w.watch, who: 'agent' });
+    DA.startWait(w.io, prompt, { ...ASKED, watch: w.watch, who: 'agent' });
     await DA.runWaiter(w.io, { afterMs: 5 * MIN, pollMs: 15_000, maxMs: 60 * MIN });
     expect(w.alerts).toEqual([]);
     expect(w.rows).toHaveLength(1);
@@ -93,7 +108,7 @@ describe('no alert for a dialog answered in time', () => {
 
   it('a session that ends (the end marker) closes the wait at that time', async () => {
     const w = world();
-    DA.startWait(w.io, prompt, { watch: w.watch, who: 'main' });
+    DA.startWait(w.io, prompt, { ...ASKED, watch: w.watch, who: 'main' });
     w.ends.set(w.io.list()[0].key, T0 + 3 * MIN);
     await DA.runWaiter(w.io, { afterMs: 5 * MIN, pollMs: 15_000, maxMs: 60 * MIN });
     expect(w.alerts).toEqual([]);
@@ -102,17 +117,17 @@ describe('no alert for a dialog answered in time', () => {
 
   it('an end marker exactly at the start of the wait closes it', () => {
     const w = world();
-    DA.startWait(w.io, prompt, { watch: w.watch, who: 'main' });
+    DA.startWait(w.io, prompt, { ...ASKED, watch: w.watch, who: 'main' });
     const [{ key }] = w.io.list();
     const at = (marker: number) =>
-      DA.tick(w.io.list(), { now: T0 + 5 * MIN, afterMs: 5 * MIN, maxMs: 60 * MIN, mtimeOf: w.io.mtimeOf, endOf: () => marker });
+      DA.tick(w.io.list(), { now: T0 + 5 * MIN, afterMs: 5 * MIN, maxMs: 60 * MIN, mtimeOf: w.io.mtimeOf, readFrom: w.io.readFrom, endOf: () => marker });
     expect(at(T0)).toMatchObject({ end: [{ key, endMs: T0, capped: false }], alert: [] });
     expect(at(T0 - 1)).toMatchObject({ end: [], alert: [{ key }] });
   });
 
   it('an end marker older than the wait (left by an earlier one) does not close it: the alert still comes', async () => {
     const w = world({ endAt: T0 + 9 * MIN });
-    DA.startWait(w.io, prompt, { watch: w.watch, who: 'main' });
+    DA.startWait(w.io, prompt, { ...ASKED, watch: w.watch, who: 'main' });
     w.ends.set(w.io.list()[0].key, T0 - MIN);
     await DA.runWaiter(w.io, { afterMs: 5 * MIN, pollMs: 15_000, maxMs: 60 * MIN });
     expect(w.alerts).toHaveLength(1);
@@ -122,17 +137,104 @@ describe('no alert for a dialog answered in time', () => {
 
   it('a wait nobody closes is capped at maxMs, with one alert and a capped row', async () => {
     const w = world();
-    DA.startWait(w.io, prompt, { watch: w.watch, who: 'main' });
+    DA.startWait(w.io, prompt, { ...ASKED, watch: w.watch, who: 'main' });
     await DA.runWaiter(w.io, { afterMs: 5 * MIN, pollMs: 60_000, maxMs: 30 * MIN });
     expect(w.alerts).toHaveLength(1);
     expect(w.rows[0]).toMatchObject({ minutes: 30, capped: true, alerted: true });
   });
 });
 
+describe('FRICTION-FLOW-1: a wait ends at the answer, not at any write in the session log', () => {
+  const o = { afterMs: 5 * MIN, pollMs: 15_000, maxMs: 60 * MIN };
+  const run = async (w: ReturnType<typeof world>, where: object = ASKED) => {
+    DA.startWait(w.io, prompt, { ...where, watch: w.watch, who: 'main' });
+    await DA.runWaiter(w.io, o);
+  };
+
+  it('an open dialog keeps its wait and alerts after the set time, also when another message is written to the session log meanwhile', async () => {
+    const w = world({ endAt: T0 + 19 * MIN, log: [queued(T0 + 7_000), queued(T0 + 8 * MIN)] });
+    await run(w);
+    expect(w.alerts).toHaveLength(1);
+    expect(w.rows).toHaveLength(1);
+    expect(w.rows[0]).toMatchObject({ minutes: 19, alerted: true });
+  });
+
+  it('an answered dialog ends its wait at the answer, whatever is written after it, and gives no alert', async () => {
+    const w = world({ endAt: T0 + 2 * MIN, log: [queued(T0 + MIN), queued(T0 + 2 * MIN + 5_000)] });
+    await run(w);
+    expect(w.alerts).toEqual([]);
+    expect(w.rows).toHaveLength(1);
+    expect(w.rows[0]).toMatchObject({ end: new Date(T0 + 2 * MIN).toISOString(), alerted: false });
+  });
+
+  it('several calls were open: the result of one is not the answer, the last one is', async () => {
+    const w = world({ endAt: T0 + 9 * MIN, log: [result(T0 + 10_000, 'c2')] });
+    await run(w, { calls: ['c1', 'c2'], message: 'm1', from: 0 });
+    expect(w.alerts).toHaveLength(1);
+    expect(w.rows[0]).toMatchObject({ minutes: 9 });
+  });
+
+  it('a call that never gets a result: the end of its turn, or a later model turn, ends the wait', async () => {
+    for (const over of [turnEnd(T0 + 2 * MIN), call(T0 + 2 * MIN, 'c9', 'm2')]) {
+      const w = world({ log: [call(T0 + 5_000, 'c3', 'm1'), over] });
+      await run(w);
+      expect(w.alerts).toEqual([]);
+      expect(w.rows[0]).toMatchObject({ minutes: 2, alerted: false });
+    }
+  });
+
+  it('failure path: a session log that is missing or cannot be read keeps the wait open, with the one alert', async () => {
+    for (const where of [ASKED, {}]) {
+      const w = world({ endAt: T0 + MIN, unreadable: true });
+      await run(w, where);
+      expect(w.alerts).toHaveLength(1);
+      expect(w.rows[0]).toMatchObject({ minutes: 60, capped: true, alerted: true });
+    }
+  });
+
+  it('no open call known: one alert whatever is written before it, then the next write ends the wait', async () => {
+    const w = world({ log: [queued(T0 + MIN), queued(T0 + 8 * MIN)] });
+    await run(w, {});
+    expect(w.alerts).toHaveLength(1);
+    expect(w.rows[0]).toMatchObject({ minutes: 8, alerted: true });
+    expect(w.rows[0]).not.toHaveProperty('capped');
+  });
+
+  it('a new dialog that opens before the waiter saw the last answer gets its own wait and alert', async () => {
+    const w = world({ endAt: T0 + 3_000 });
+    DA.startWait(w.io, prompt, { ...ASKED, watch: w.watch, who: 'main' });
+    w.setNow(T0 + 9_000);
+    expect(DA.startWait(w.io, prompt, { calls: ['c5'], message: 'm2', from: 0, watch: w.watch, who: 'main' })).toBe(true);
+    expect(DA.startWait(w.io, prompt, { calls: ['c5'], message: 'm2', from: 0, watch: w.watch, who: 'main' })).toBe(false);
+    await DA.runWaiter(w.io, o);
+    expect(w.alerts).toHaveLength(1);
+    expect(w.rows.map((r) => r.alerted)).toEqual([false, true]);
+  });
+
+  it('the end marker of a finished subagent ends a second wait on its transcript too', () => {
+    const w = world();
+    for (const id of ['c1', 'c5']) DA.startWait(w.io, prompt, { calls: [id], message: id, from: 0, watch: w.watch, who: 'agent' });
+    const waits = w.io.list();
+    expect(waits).toHaveLength(2);
+    const endOf = (key: string) => (key === DA.waitKey(w.watch) ? T0 + MIN : null);
+    const r = DA.tick(waits, { now: T0 + 2 * MIN, afterMs: o.afterMs, maxMs: o.maxMs, mtimeOf: w.io.mtimeOf, readFrom: w.io.readFrom, endOf });
+    expect(r.end.map((e: { endMs: number }) => e.endMs)).toEqual([T0 + MIN, T0 + MIN]);
+  });
+
+  it('openCalls: the calls of the last model turn with no result; an older, interrupted call is left out', () => {
+    const text = (...rows: { line: string }[]) => ['{"cut":', ...rows.map((r) => r.line)].join('\n');
+    expect(DA.openCalls(text(call(1, 'old', 'm0'), call(2, 'a'), call(3, 'b'), result(4, 'a'), queued(5)))).toEqual({ calls: ['b'], message: 'm1' });
+    expect(DA.openCalls(text(call(2, 'a'), result(4, 'a')))).toEqual({ calls: [], message: null });
+    expect(DA.openCalls(text(call(2, 'a'), turnEnd(3)))).toEqual({ calls: [], message: null });
+    expect(DA.openCalls(null)).toEqual({ calls: [], message: null });
+    expect(DA.openCalls(text(call(2, 'a')), { client: {} })).toEqual({ calls: [], message: null });
+  });
+});
+
 describe('the row and the text carry no content', () => {
   it('the row has only the fixed fields: no path, no session, no prompt text', async () => {
     const w = world({ endAt: T0 + 6 * MIN, watch: 'C:/Users/fake-user/secret-project/agent-abc.jsonl' });
-    DA.startWait(w.io, { ...prompt, message: 'Claude needs your permission to use Bash rm -rf secret' }, { watch: w.watch, who: 'main' });
+    DA.startWait(w.io, { ...prompt, message: 'Claude needs your permission to use Bash rm -rf secret' }, { ...ASKED, watch: w.watch, who: 'main' });
     await DA.runWaiter(w.io, { afterMs: 5 * MIN, pollMs: 15_000, maxMs: 60 * MIN });
     expect(Object.keys(w.rows[0]).sort()).toEqual(['alerted', 'end', 'event', 'kind', 'minutes', 'start', 'time', 'who']);
     const text = JSON.stringify(w.rows[0]) + w.alerts.join(' ');
@@ -146,11 +248,9 @@ describe('the row and the text carry no content', () => {
 
   it('two dialogs past the limit at the same tick are one alert', async () => {
     const w = world({ endAt: T0 + 7 * MIN });
-    DA.startWait(w.io, prompt, { watch: w.watch, who: 'main' });
-    DA.startWait(w.io, prompt, { watch: 'C:/fake/agent-2.jsonl', who: 'agent' });
-    // The second transcript closes with the first.
-    const mtime = w.io.mtimeOf;
-    w.io.mtimeOf = (f: string) => (f === 'C:/fake/agent-2.jsonl' ? mtime(w.watch) : mtime(f));
+    DA.startWait(w.io, prompt, { ...ASKED, watch: w.watch, who: 'main' });
+    DA.startWait(w.io, prompt, { ...ASKED, watch: 'C:/fake/agent-2.jsonl', who: 'agent' });
+    // The world has one log, so the second transcript closes with the first.
     await DA.runWaiter(w.io, { afterMs: 5 * MIN, pollMs: 15_000, maxMs: 60 * MIN });
     expect(w.alerts).toHaveLength(1);
     expect(w.alerts[0]).toMatch(/^Ravenseat: 2 dialogs/);
@@ -161,17 +261,17 @@ describe('the row and the text carry no content', () => {
 describe('starting a wait', () => {
   it('only the dialog notifications start one', () => {
     const w = world();
-    expect(DA.startWait(w.io, { notification: 'auth_success' }, { watch: w.watch, who: 'main' })).toBe(false);
-    expect(DA.startWait(w.io, { notification: 'idle_prompt' }, { watch: w.watch, who: 'main' })).toBe(false);
-    expect(DA.startWait(w.io, { notification: 'permission_prompt' }, { watch: w.watch, who: 'main' })).toBe(true);
+    expect(DA.startWait(w.io, { notification: 'auth_success' }, { ...ASKED, watch: w.watch, who: 'main' })).toBe(false);
+    expect(DA.startWait(w.io, { notification: 'idle_prompt' }, { ...ASKED, watch: w.watch, who: 'main' })).toBe(false);
+    expect(DA.startWait(w.io, { notification: 'permission_prompt' }, { ...ASKED, watch: w.watch, who: 'main' })).toBe(true);
     expect(w.io.list()[0].wait).toMatchObject({ kind: 'permission_prompt', start: T0 });
   });
 
   it('a second prompt on the same transcript keeps the first start', () => {
     const w = world();
-    DA.startWait(w.io, prompt, { watch: w.watch, who: 'main' });
+    DA.startWait(w.io, prompt, { ...ASKED, watch: w.watch, who: 'main' });
     w.setNow(T0 + MIN);
-    expect(DA.startWait(w.io, prompt, { watch: w.watch, who: 'main' })).toBe(false);
+    expect(DA.startWait(w.io, prompt, { ...ASKED, watch: w.watch, who: 'main' })).toBe(false);
     expect(w.io.list()).toHaveLength(1);
     expect(w.io.list()[0].wait.start).toBe(T0);
   });
