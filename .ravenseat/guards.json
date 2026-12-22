@@ -1512,7 +1512,7 @@
         "signature": "5c9128406412",
         "lesson": "ci: CI / ci-ok / Run echo \"dedupe=$DEDUPE (skip=$SKIP) lint=$LINT heavy=$HEAVY\": ##[error]Process completed with exit code <n>."
       },
-      "command": "npm run test:guards",
+      "command": "node --test tests/guards/insp-59.test.mjs",
       "task": "INSP-59",
       "built": "2026-12-17",
       "status": "active",
