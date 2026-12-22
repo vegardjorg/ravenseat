@@ -8,7 +8,7 @@
 //
 // Used by: cli/merge/mergeChecks.mjs, cli/merge/mergeSteps.mjs, cli/merge/afterMerge.mjs.
 // Tested in: lib/__tests__/mergeLock.test.ts, __tests__/queueMergeResume.test.ts, __tests__/redteam/rt07-interrupted.test.ts,
-//   __tests__/redteam/mergeTipLock.test.ts, lib/__tests__/batchRecheck.test.ts (waitForLock).
+//   __tests__/redteam/mergeTipLock.test.ts, lib/__tests__/batchRecheck.test.ts (waitForLock, two takes).
 // =============================================================
 
 import path from 'node:path';
@@ -52,6 +52,11 @@ export function mergeCommitFor(tip, base) {
  * the batch must be packed again whatever it waits.
  */
 export const LOCK_WAIT_MS = 30_000;
+/** That wait in ms. QUEUE_MERGE_LOCK_WAIT_MS exists for the tests and can only shorten it (as QUEUE_LOCK_WAIT_MS does). */
+export function lockWaitMs(value = process.env.QUEUE_MERGE_LOCK_WAIT_MS) {
+  const n = Number(value);
+  return value != null && value !== '' && Number.isFinite(n) && n >= 0 ? Math.min(n, LOCK_WAIT_MS) : LOCK_WAIT_MS;
+}
 const LOCK_POLL_MS = 250;
 const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 

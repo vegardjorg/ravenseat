@@ -46,11 +46,11 @@ import { registerReviewItems, reviewReports } from './reviewItem.mjs';
 import { receiveIntake, receivePackage } from './merge/receive.mjs';
 import { catalogRulesFor, receiveEvidence } from './merge/receiveChecks.mjs';
 import { receiveRecord } from './merge/receiveRecord.mjs';
-import { fastForward, fixRoundStop, landingStopLines, landingStops, mergeChecks, receiveRunningStop, reviewItemsStop, tipNow } from './merge/mergeChecks.mjs';
+import { fastForward, fixRoundStop, landingStopLines, landingStops, mergeChecks, receiveRunningStop, reviewGateStop, reviewItemsStop, tipNow } from './merge/mergeChecks.mjs';
 import { mergeSteps, stagingCopy } from './merge/mergeSteps.mjs';
 import { afterMerge, qaAfterMergeStep, tidyAfterMerge } from './merge/afterMerge.mjs';
 import { GE_MODE, stopOnDrift, trackEvidenceQuery, trackGates } from './merge/evidence.mjs';
-import { containsCommit, gitPathOf, LOCK_WAIT_MS, ML, takeMergeLock } from './merge/lock.mjs';
+import { containsCommit, gitPathOf, lockWaitMs, ML, takeMergeLock } from './merge/lock.mjs';
 import * as BLOCKS from './merge/blocks.mjs';
 import { parseMergeArgs, unknownFlagLine } from './merge/mergeFlags.mjs';
 import { triggerAutoPush } from './autoPush.mjs';
@@ -173,8 +173,9 @@ export function cmdDeliveries() {
 // stdout (lib/batchMerge.js gateVerdict: cut off, exit 3, 4 or 7, a stall or a budget stop is no verdict, never a
 // culprit search); the red-files runs go through `ravenseat heavy` (a gate queue slot, no shell here); a task whose
 // receive gate was deferred or stopped at its budget joins the batch (receiveWaived), as receive's line says.
-// BATCH-RECHECK-1: a task stopped while the gate ran (a hold, a block, another status, a new commit, a fix round) does not
-// land: finishBatch asks again under the lock right before the fast-forward, and the rest is gated once more without it.
+// BATCH-RECHECK-1: a task stopped while the gate ran (a hold, a block, another status, a new commit, a fix round, a high
+// report or a newly required review) does not land: finishBatch asks again under the lock right before the fast-forward,
+// and the rest is gated once more without it.
 
 /**
  * The bounds of the batch's child processes (BM-2c, the wait-bounds guard): a git call, the full gate (gates.mjs has its
@@ -382,18 +383,11 @@ function batchFacts(o, tasks, { register, shared = batchShared(), receiving = re
   const H = require('./lib/hotspots.js');
   f.hotspots = H.unagreed(changes.flatMap((e) => (e.status === 'C' ? e.paths.slice(1) : e.paths)), o, H.hotspotsOf(CONFIG));
   // The review gate and the review items, as merge reads them (mergeChecks).
-  const RI = require('./lib/reviewItems.js');
   const reports = reviewReports(o);
   if (register) registerReviewItems(o.id, reports);
   // A real run registered review items just now, so it reads the queue again; the plan and the pulse use the run's queue.
   const fresh = (register ? read() : shared.queue).tasks.find((x) => x.id === o.id) ?? o;
-  if (RI.requireOn(CONFIG)) {
-    // REVIEW-SHA-1: the review must cover this tip and round (RI.mergeGate, the same check solo merge makes).
-    const gate = RI.mergeGate(o, { tip, reports });
-    if (gate.stale) f.reviewStop = `review stale, receive again: commits after the review (${CLI} receive ${o.id}; a delta review covers only the new commits)`;
-    else if (RI.gateLines(o.id, gate, { cli: CLI }) && !MG.reviewGateSoft(gate, CONFIG)) f.reviewStop = 'the review gate is not met (a reviewer missing or a high finding)';
-  }
-  f.reviewStop ??= reviewItemsStop(fresh);
+  f.reviewStop = reviewGateStop(o, { tip, reports }) ?? reviewItemsStop(fresh);
   const WI = require('./lib/wiringItems.js');
   if (WI.stopOn(CONFIG) && WI.refusalLines(fresh, { cli: CLI, base: BASE })) {
     if (WI.doneStopOn(CONFIG)) f.wiringOpen = Math.max(1, (fresh.wiring ?? []).filter((x) => x?.status === 'open').length);
@@ -954,12 +948,13 @@ function landBatch({ result, mainHead, gateSet = null, regateMin = null }) {
     const h = got.holder;
     return h ? `${h.command ?? 'merge'} ${h.task ?? '?'} (pid ${h.pid ?? '?'} on ${h.host ?? '?'})` : `another process (${got.seen ?? 'no holder seen'})`;
   };
+  const waitMs = lockWaitMs();
   const lockCtl = takeMergeLock(BATCH_KEY, {
     resume: false,
     wait: {
-      waitMs: LOCK_WAIT_MS,
+      waitMs,
       giveUp: () => gitOut(['rev-parse', '--verify', `refs/heads/${BASE}`]) !== mainHead,
-      onWait: (got) => console.log(`The merge lock is held by ${holderText(got)}: the green batch is waiting up to ${LOCK_WAIT_MS / 1000} s for it.`),
+      onWait: (got) => console.log(`The merge lock is held by ${holderText(got)}: the green batch is waiting up to ${waitMs / 1000} s for it.`),
     },
     onHeld: (got) => {
       console.log(
@@ -1031,16 +1026,26 @@ function landBatch({ result, mainHead, gateSet = null, regateMin = null }) {
 
 /**
  * BATCH-RECHECK-1: landingStops on the queue and the branches as they are now (the caller holds the merge lock). The
- * receive claims are read before the queue, so a receive that ends in between has its record in the read.
- * `resumed`: see mergeChecks.mjs tipNow (a branch deleted since the gate).
+ * reviewers' reports are read and recorded as items first, as batchFacts does, so the queue read after them holds a high
+ * finding that arrived while the gate ran. The receive claims are read before the queue too, so a receive that ends in
+ * between has its record in the read. `resumed`: see mergeChecks.mjs tipNow (a branch deleted since the gate).
  */
 function stoppedNow(landed, { resumed = false } = {}) {
+  const reports = new Map();
+  const known = read().tasks;
+  for (const c of landed) {
+    const o = known.find((x) => x.id === c.id);
+    if (!o) continue;
+    reports.set(c.id, reviewReports(o));
+    registerReviewItems(c.id, reports.get(c.id));
+  }
   const receiving = new Map(landed.map((c) => [c.id, receiveRunningStop(c.id)]));
   const { tasks, resolved } = read();
   return landingStops(landed, {
     tasks,
     resolved,
     receiving: (id) => receiving.get(id),
+    reports: (id) => reports.get(id) ?? [],
     tipOf: (c) => tipNow(c, { resumed, git: gitRun }),
   });
 }

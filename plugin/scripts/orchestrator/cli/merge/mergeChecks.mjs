@@ -233,10 +233,18 @@ function mergeGateRun(o, { branch, scratch }) {
   if (r.record.ran)
     edit((queue) => {
       const t = queue.tasks.find((x) => x.id === o.id);
-      if (t) t.gate_check = unverified ? { ...r.record, timed_out: true } : r.record;
+      if (t) t.gate_check = mergeGateRecord(r.record, { timedOut: !!unverified });
     });
   if (unverified) return { stop: null, unverified };
   return { stop: r.status === 'red' ? 'same-tip' : null };
+}
+
+/**
+ * The gate_check of merge's own run, marked `step: 'merge'` as mergeSteps marks its red merged-tree run, so fixRoundStop
+ * never takes it for a receive (BATCH-RECHECK-1). Pure.
+ */
+export function mergeGateRecord(record, { timedOut = false } = {}) {
+  return { ...record, ...(timedOut ? { timed_out: true } : {}), step: 'merge' };
 }
 
 /**
@@ -267,12 +275,14 @@ export function receiveRunningStop(id, { folder = FOLDER, alive = null } = {}) {
  * BATCH-RECHECK-1: why a task's fix round keeps it out of a batch, or null: its agent runs (conflicts.js liveAttempt),
  * or the last round was started after everything receive has recorded, so what it fixes is not in the received tip. A
  * continue round opens no attempt, so the time is the only sign of it. `ravenseat merge <id>` is not held by this. A
- * round whose start time cannot be read counts as open: it is never known to be received.
+ * round whose start time cannot be read counts as open: it is never known to be received. A gate_check the merge step
+ * wrote (mergeGateRecord) is no receive.
  */
 export function fixRoundStop(o, { now = Date.now() } = {}) {
   const ms = (t) => (typeof t === 'number' ? t : new Date(t ?? NaN).getTime());
   const last = Array.isArray(o?.resumed) ? o.resumed.at(-1) : null;
-  const received = [o?.report_received, o?.review_at, o?.t_receive, o?.gate_check?.at].map(ms).filter(Number.isFinite);
+  const gateAt = o?.gate_check?.step === 'merge' ? null : o?.gate_check?.at;
+  const received = [o?.report_received, o?.review_at, o?.t_receive, gateAt].map(ms).filter(Number.isFinite);
   const started = ms(last?.time);
   if (last && !Number.isFinite(started)) return `round ${last.round ?? '?'} has no start time that can be read, so it may not be received (${CLI} merge ${o.id} merges it alone)`;
   const open = started > Math.max(0, ...received);
@@ -281,8 +291,22 @@ export function fixRoundStop(o, { now = Date.now() } = {}) {
 }
 
 /** Open review items that stop a merge, as merge and merge --batch read them on the task: a reason, or null. */
-export function reviewItemsStop(o) {
-  return RI.stopOn(CONFIG) && !require('./lib/mergeGuard.js').reviewItemsSoft(o, CONFIG) && RI.refusalLines(o, { cli: CLI }) ? 'open review items' : null;
+export function reviewItemsStop(o, { config = CONFIG } = {}) {
+  return RI.stopOn(config) && !require('./lib/mergeGuard.js').reviewItemsSoft(o, config) && RI.refusalLines(o, { cli: CLI }) ? 'open review items' : null;
+}
+
+/**
+ * The review gate for merge --batch, before its gate (cli/merge.mjs batchFacts) and right before it lands
+ * (landingStops): a reason, or null. REVIEW-SHA-1: the review must cover this tip and round (RI.mergeGate, the same check
+ * the solo merge makes). A reviewer that is only missing is a stop under review.missingStop, else a warning
+ * (reviewGateSoft), as in the solo merge. `reports`: reviewReports(o).
+ */
+export function reviewGateStop(o, { tip, reports, config = CONFIG }) {
+  if (!RI.requireOn(config)) return null;
+  const gate = RI.mergeGate(o, { tip, reports });
+  if (gate.stale) return `review stale, receive again: commits after the review (${CLI} receive ${o.id}; a delta review covers only the new commits)`;
+  if (!RI.gateLines(o.id, gate, { cli: CLI }) || require('./lib/mergeGuard.js').reviewGateSoft(gate, config)) return null;
+  return 'the review gate is not met (a reviewer missing or a high finding)';
 }
 
 /**
@@ -305,13 +329,15 @@ export function tipNow(c, { resumed = false, git: run }) {
 
 /**
  * BATCH-RECHECK-1: which tasks of a green batch may no longer land, with the reason each: what can have changed while the
- * gate ran (a hold, the status, a block, an owner question, a running receive or fix round, new review items, a moved
- * branch). The batch's own rules (lib/batchMerge.js eligibility) on the queue as it is now. No git and no queue read here.
+ * gate ran (a hold, the status, a block, an owner question, a running receive or fix round, a moved branch, a high
+ * report or a newly required review, new review items). The batch's own rules (lib/batchMerge.js eligibility,
+ * reviewGateStop) on the queue as it is now. No git, no queue and no report is read here.
  * @param {{ id: string, tip: string }[]} landed  the tasks in the batch, each with the tip the gate ran on
- * @param {{ tasks: object[], resolved?: string[], tipOf: (c: object) => string|null, receiving?: (id: string) => string|null }} x
+ * @param {{ tasks: object[], resolved?: string[], tipOf: (c: object) => string|null, receiving?: (id: string) => string|null,
+ *   reports?: (id: string) => object[], config?: object }} x  reports: the reviewers' reports on the task (none: missing)
  * @returns {{ id: string, reason: string }[]}
  */
-export function landingStops(landed, { tasks, resolved = [], tipOf, receiving = () => null }) {
+export function landingStops(landed, { tasks, resolved = [], tipOf, receiving = () => null, reports = () => [], config = CONFIG }) {
   const BM = require('./lib/batchMerge.js');
   const { mergeWaitingOn } = require('./lib/logic/conflicts.js');
   const out = [];
@@ -325,7 +351,8 @@ export function landingStops(landed, { tasks, resolved = [], tipOf, receiving = 
       ? 'it is no longer in the queue'
       : (BM.eligibility(o, facts).reason ??
         (tip === c.tip ? null : `its branch has new commits since the gate (${String(c.tip).slice(0, 12)} -> ${String(tip).slice(0, 12)}; ${CLI} receive ${o.id} first)`) ??
-        reviewItemsStop(o));
+        reviewGateStop(o, { tip: c.tip, reports: reports(c.id), config }) ??
+        reviewItemsStop(o, { config }));
     if (reason) out.push({ id: c.id, reason });
   }
   return out;

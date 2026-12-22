@@ -1,18 +1,23 @@
 // =============================================================
 // batchRecheck.test.ts: BATCH-RECHECK-1, the rules of merge --batch's look at each task right before it lands
 // (cli/merge/mergeChecks.mjs landingStops, landingStopLines, fixRoundStop, tipNow) and its wait for the merge lock
-// (cli/merge/lock.mjs waitForLock). Pure: the queue, the branch tips, the clock and the lock are handed in; no process.
+// (cli/merge/lock.mjs waitForLock, lockWaitMs, takeMergeLock's signal handlers). Pure: the queue, the reports, the branch
+// tips, the clock and the lock are handed in or stubbed; no process.
 // The real entry is in __tests__/batchUserWork.test.ts.
 // =============================================================
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 type Task = Record<string, unknown> & { id: string };
 type Stop = { id: string; reason: string };
 type Checks = {
   landingStops: (
     landed: { id: string; tip: string }[],
-    x: { tasks: Task[]; resolved?: string[]; tipOf: (c: { id: string }) => string | null; receiving?: (id: string) => string | null },
+    x: {
+      tasks: Task[]; resolved?: string[]; tipOf: (c: { id: string }) => string | null; receiving?: (id: string) => string | null;
+      reports?: (id: string) => object[]; config?: object;
+    },
   ) => Stop[];
+  mergeGateRecord: (record: object, x?: { timedOut?: boolean }) => object;
   landingStopLines: (x: { stopped: Stop[]; rest: string[]; again: boolean; base: string; cli: string }) => string[];
   fixRoundStop: (o: Task, x?: { now?: number }) => string | null;
   tipNow: (c: { branch: string; tip: string }, x: { resumed?: boolean; git: (args: string[]) => Git }) => string | null;
@@ -21,6 +26,9 @@ type Git = { code: number; out: string; err: string };
 type Got = { ok: boolean };
 type Lock = {
   LOCK_WAIT_MS: number;
+  lockWaitMs: (value?: string) => number;
+  ML: { acquire: (...args: unknown[]) => Got & { lock?: unknown }; release: (folder: unknown, lock: unknown) => void };
+  takeMergeLock: (id: string, x: { resume: boolean }) => { release: () => void; onSignal: ((sig: string) => void) | null };
   waitForLock: (take: () => Got, x: { waitMs?: number; giveUp?: () => boolean; onWait?: (g: Got) => void; now: () => number; sleep: (ms: number) => void }) => Got;
 };
 
@@ -73,6 +81,31 @@ describe('landingStops: what stops a task of a green batch right before it lands
     expect(reasonFor({ resumed: [{ round: 2, time: '2026-01-03T00:00:00.000Z' }] })).toMatch(/^round 2 /);
     expect(reasonFor({ review_items: [{ key: 'reviewer#1:H1', severity: 'H', status: 'open' }] })).toBe('open review items');
   });
+
+  describe('the review gate is asked again, on the gated tip', () => {
+    const at = '2026-01-02T00:00:00.000Z';
+    const chosen = { review_reviewers: ['reviewer-security'], review_at: at, review_sha: TIP };
+    const said = (H: number, bound = TIP) => ({ type: 'reviewer-security', time: '2026-01-02T01:00:00.000Z', report: { counts: { H, M: 0, L: 0 } }, bound: { sha: bound, round: 1 } });
+    const stop = (extra: Record<string, unknown>, reports: object[], config: object = {}) =>
+      M.landingStops([{ id: 'A', tip: TIP }], { tasks: [task('A', extra)], tipOf: () => TIP, reports: () => reports, config })[0]?.reason ?? null;
+
+    it('a high report stops the task, a clean one does not', () => {
+      expect(stop(chosen, [said(1)])).toMatch(/^the review gate is not met/);
+      expect(stop(chosen, [said(0)])).toBeNull();
+    });
+    it('a newly required review with no report stops it where a missing report is a stop; else it warns only, as in the solo merge', () => {
+      expect(stop(chosen, [], { review: { missingStop: true } })).toMatch(/^the review gate is not met/);
+      expect(stop(chosen, [])).toBeNull();
+    });
+    it('a review of another commit stops it whatever the setting', () => {
+      const other = 'c'.repeat(40);
+      expect(stop({ ...chosen, review_sha: other }, [said(0, other)])).toMatch(/^review stale, receive again/);
+      expect(stop(chosen, [said(0, other)])).toMatch(/^the review gate is not met/);
+    });
+    it('review.requireFindings false turns the gate off, as in the solo merge', () => {
+      expect(stop(chosen, [said(1)], { review: { requireFindings: false } })).toBeNull();
+    });
+  });
 });
 
 describe('landingStopLines: the task, the reason and what happens to the others', () => {
@@ -102,6 +135,14 @@ describe('fixRoundStop: a fix round not received yet keeps a task out of a batch
     expect(M.fixRoundStop(task('A', { resumed, report_received: Date.parse(T(4)), review_at: T(4) }), { now })).toMatch(/^round 1 \(started .*receive A first\)$/);
     for (const received of [{ report_received: Date.parse(T(6)) }, { review_at: T(6) }, { t_receive: T(6) }, { gate_check: { at: T(6) } }])
       expect(M.fixRoundStop(task('A', { resumed, ...received }), { now })).toBeNull();
+  });
+  it('a gate record the merge step wrote after the round is no receive', () => {
+    const o = { resumed: [{ round: 1, mode: 'continue', time: T(5) }], report_received: Date.parse(T(4)) };
+    const run = { ok: true, tip: TIP, at: T(6), ran: true };
+    expect(M.fixRoundStop(task('A', { ...o, gate_check: { ...run, step: 'merge' } }), { now })).toMatch(/^round 1 /);
+    // The record as merge's own gate run stores it (mergeGateRun): marked, so the rule above sees it.
+    expect(M.mergeGateRecord(run)).toEqual({ ...run, step: 'merge' });
+    expect(M.mergeGateRecord(run, { timedOut: true })).toEqual({ ...run, timed_out: true, step: 'merge' });
   });
   it('a running attempt counts; one that ended, or one the pulse marked gone, does not', () => {
     const attempt = (x: Record<string, unknown>) => task('A', { attempts: [{ attempt: 1, started: T(5), ...x }] });
@@ -165,5 +206,42 @@ describe('waitForLock: a merge lock held for a moment is waited for', () => {
     expect(wait(Infinity)).toEqual({ ok: false, t: LOCK.LOCK_WAIT_MS, said: 1 });
     expect(wait(Infinity, { giveUp: () => true })).toEqual({ ok: false, t: 0, said: 0 });
     expect(wait(Infinity, { waitMs: 0 })).toEqual({ ok: false, t: 0, said: 0 });
+  });
+  it('QUEUE_MERGE_LOCK_WAIT_MS can only shorten the wait', () => {
+    expect(LOCK.lockWaitMs('300')).toBe(300);
+    expect(LOCK.lockWaitMs('0')).toBe(0);
+    for (const v of [undefined, '', 'x', '-1', '999999']) expect(LOCK.lockWaitMs(v)).toBe(LOCK.LOCK_WAIT_MS);
+  });
+});
+
+describe('takeMergeLock: taken, given back and taken again in one process', () => {
+  // The lock file and process.exit are stubbed: nothing is written, and the signal's handlers are called as node would.
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('a signal after the second take records the interruption and frees the second lock; the first one left no handler', () => {
+    const freed: unknown[] = [];
+    let n = 0;
+    vi.spyOn(LOCK.ML, 'acquire').mockImplementation(() => ({ ok: true, lock: `lock ${++n}` }));
+    vi.spyOn(LOCK.ML, 'release').mockImplementation((_folder, lock) => { freed.push(lock); });
+    vi.spyOn(process, 'exit').mockImplementation((code) => { throw new Error(`exit ${code}`); });
+    const names = ['exit', 'SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+    const before = new Map(names.map((name) => [name, process.listeners(name as 'SIGINT') as unknown[]]));
+    const added = (name: (typeof names)[number]) =>
+      (process.listeners(name as 'SIGINT') as unknown as (() => void)[]).filter((f) => !before.get(name)?.includes(f));
+    try {
+      const first = LOCK.takeMergeLock('--batch', { resume: false });
+      first.onSignal = () => { throw new Error('the first lock heard the signal'); };
+      first.release();
+      for (const name of names) expect(added(name), name).toEqual([]);
+
+      const second = LOCK.takeMergeLock('--batch', { resume: false });
+      const heard: string[] = [];
+      second.onSignal = (sig) => { heard.push(sig); };
+      expect(() => { for (const f of added('SIGINT')) f(); }).toThrow('exit 130');
+      expect(heard).toEqual(['SIGINT']);
+      expect(freed).toEqual(['lock 1', 'lock 2']);
+    } finally {
+      for (const name of names) for (const f of added(name)) process.off(name, f);
+    }
   });
 });
