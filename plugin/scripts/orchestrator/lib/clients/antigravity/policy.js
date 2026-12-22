@@ -11,7 +11,7 @@
 //                    when given; subagent tools are denied for every role but the orchestrator unless assessSubagent
 //                    decides; everything else through assessOtherTool. Other events go to onEvent (default: pass).
 // The hook guard (AG-INT-1b, review L2) comes first: a write into a `.agents` or `.gemini` folder (not Antigravity's
-// app data under `.gemini/antigravity`, see GEMINI_APP_DATA) or into this folder (bridge.cjs, the policy) is denied for
+// app data under `.gemini/antigravity` or `.gemini/antigravity-cli`, see GEMINI_APP_DATA) or into this folder (bridge.cjs, the policy) is denied for
 // every role but the orchestrator, who gets force_ask (a deny from assessWrite still wins). A shell call (run_command,
 // send_input) is treated the same way before assessShell when its working folder (the hook's cwd or a `Cwd` argument)
 // is such a folder or its line names `.agents` or `.gemini`. The line check reads text only, so like lib/writeGuard.js
@@ -49,9 +49,12 @@ const PRECEDENCE = Object.freeze({ pass: 0, ask: 1, force_ask: 2, deny: 3 });
  * Antigravity's own app data under `.gemini` (fix round 1, reviewer M1): conversation artifacts and transcripts
  * (`antigravity/brain/<id>`, the artifactDirectoryPath) and playground workspaces. Not hook files, so a track may write
  * there; everything else under `.gemini` (config, plugins, settings, mcp_config.json, a folder this file does not know)
- * stays guarded, and a `.agents` or `.gemini` folder inside the app data is guarded again.
+ * stays guarded, and a `.agents` or `.gemini` folder inside the app data is guarded again. AG-BRAIN-PATH-1: the agy CLI
+ * keeps the same two folders under `antigravity-cli` (agy 1.6.0, AGW-3 hand run 2026-12-19), so both roots count.
  */
-const GEMINI_APP_DATA = Object.freeze(['antigravity/brain', 'antigravity/playground']);
+const APP_DATA_ROOTS = Object.freeze(['antigravity', 'antigravity-cli']);
+const BRAIN_AREAS = Object.freeze(APP_DATA_ROOTS.map((r) => `${r}/brain`));
+const GEMINI_APP_DATA = Object.freeze([...BRAIN_AREAS, ...APP_DATA_ROOTS.map((r) => `${r}/playground`)]);
 /**
  * The folder names in a shell line, as a whole path part (so `my.agents` or `.agentsx` is not one). AG-SEC-1
  * (example-RV25 reviewer#2 L2): trailing dots and spaces and a `:stream` suffix count, as Windows reads the part
@@ -142,7 +145,7 @@ function hookFileOf(filePath, { own = null, appData = true } = {}) {
       if (!appData) return false;
       const area = parts.slice(i + 1, i + 3).join('/');
       if (!GEMINI_APP_DATA.includes(area)) return false;
-      return area !== 'antigravity/brain' || (!!ownPart && parts[i + 3] === ownPart);
+      return !BRAIN_AREAS.includes(area) || (!!ownPart && parts[i + 3] === ownPart);
     };
     if (parts.some((p, i) => p === '.gemini' && !exempt(i))) return '.gemini/';
   }
@@ -151,17 +154,18 @@ function hookFileOf(filePath, { own = null, appData = true } = {}) {
 
 /**
  * True when every form of filePath (lib/pathKey.js keys, the real path included, so a junction out is judged by where
- * it leads) lies strictly below `<home>/.gemini/antigravity/brain/<own>` (own = the caller's conversationId): the
+ * it leads) lies strictly below `<home>/.gemini/<APP_DATA_ROOTS>/brain/<own>` (own = the caller's conversationId): the
  * read-only roles' artifact folder (fix round 1, reviewer L3). Fix round 2 (L1): anchored to the home folder, so a
  * `.gemini/antigravity/brain/<own>` copy inside the repo does not count; an own id that is no plain word never matches.
  */
 function inOwnBrain(filePath, own, home) {
   if (typeof filePath !== 'string' || !filePath || typeof home !== 'string' || !home) return false;
   if (typeof own !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(own)) return false;
-  const root = path.join(home, '.gemini', 'antigravity', 'brain', own);
   const keys = PK.keys(filePath);
-  const below = PK.rels(filePath, root);
-  return keys.length > 0 && below.length === keys.length && below.every((r) => r !== '');
+  return APP_DATA_ROOTS.some((appData) => {
+    const below = PK.rels(filePath, path.join(home, '.gemini', appData, 'brain', own));
+    return keys.length > 0 && below.length === keys.length && below.every((r) => r !== '');
+  });
 }
 
 const hookGuard = (what, role) => {
