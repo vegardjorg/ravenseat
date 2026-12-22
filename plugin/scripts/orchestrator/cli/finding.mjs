@@ -263,12 +263,13 @@ function reviewerAnswers() {
   const TK = require('./lib/timeCost.js');
   const { readLines } = require('./lib/clients/claude/transcript.js');
   const seen = new Map();
+  // The stored cost names no client per agent, so an agent is the legacy client's (null), never the host's.
   const answer = (agent) => {
     if (!seen.has(agent)) {
       let text = null;
       try {
         const file = findTranscript(agent);
-        text = file ? L.lastAnswer(TK.transcriptDigest(readLines(file)).text) : null;
+        text = file ? L.lastAnswer(TK.transcriptDigest(readLines(file), { client: null }).text, { client: null }) : null;
       } catch {
         // error-ignored: a transcript that is gone or unreadable; the brief then says the text is cut
       }

@@ -91,11 +91,17 @@ export function pushVerdict({ batch, cfg, folder, queue: given, health = 'unknow
 export function tracksData(ctx) {
   const { CONFIG, MAIN_TREE, BASE, REMOTE, REAL } = ctx;
   const agentTail = createAgentTailCache();
+  // The agent transcripts, each through its own row's client (HOST-AUDIT-FIX-2), never the host's. Made at first use.
+  let finder = null;
+  const findTranscript = (agentId, row = null) => {
+    finder ??= require('../../lib/trackActivity.js').transcriptFinder(MAIN_TREE);
+    return finder(agentId, row);
+  };
   let mappingCache = { key: null, value: null };
   const agentRowsFor = (tasks) => agentTail.read(ctx.TIME_LOG, { from: TA.activeFrom(tasks) });
 
   // ---- Git (uncommitted files in the main tree, the branches <branchPrefix><id>) ----------------------------------
-  const realGitRead = G.makeGit(REAL.GIT_ROOT);
+  const realGitRead = ctx.gitReader ?? G.makeGit(REAL.GIT_ROOT); // gitReader: tests only
   // Demo mode has no git: every read answers "nothing" (null), so branches and diffs are empty in the demo.
   const gitRead = (args) => (ctx.demoOn ? null : realGitRead(args));
   const BRANCH_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,80}$/;
@@ -200,12 +206,13 @@ export function tracksData(ctx) {
       const t = Date.parse(r.time ?? '');
       if (Number.isFinite(t) && (endedAt.get(r.agent_id) ?? -Infinity) < t) endedAt.set(r.agent_id, t);
     }
-    const root = ACT.transcriptsRoot(MAIN_TREE);
+    const clients = require('../../lib/clients/index.js').clientsByAgent(rows);
+    const transcriptOf = (agentId) => findTranscript(agentId, clients.get(agentId));
     const taskOf = (agentId) => {
-      const p = ACT.findTranscript(root, agentId);
+      const p = transcriptOf(agentId);
       return p ? AW.missionTask(AW.readHead(p), running, TK) : null;
     };
-    const value = { agentTask, taskOf, endedAt, root, ACT };
+    const value = { agentTask, taskOf, endedAt, transcriptOf };
     mappingCache = { key: cacheKey, value };
     return value;
   }
@@ -231,13 +238,13 @@ export function tracksData(ctx) {
       if (!Object.keys(waits).length) return [];
       const m = agentMapping(queue);
       if (!m) return [];
-      const { agentTask, taskOf, endedAt, root, ACT } = m;
+      const { agentTask, taskOf, endedAt, transcriptOf } = m;
       return AW.waitingTasks(waits, {
         agentTask,
         taskOf,
         endedAt,
         mtimeOf: (agentId) => {
-          const p = ACT.findTranscript(root, agentId);
+          const p = transcriptOf(agentId);
           try {
             return p ? fs.statSync(p).mtimeMs : null;
           } catch {
@@ -285,7 +292,6 @@ export function tracksData(ctx) {
     );
     if (!tasks.length) return [];
     try {
-      const ACT = require('../../lib/trackActivity.js');
       let tail = { rows: [], rev: 0 };
       try {
         tail = agentRowsFor(tasks);
@@ -312,12 +318,11 @@ export function tracksData(ctx) {
         reviewsCache.fastKey = fastKey;
         return reviewsCache.list;
       }
-      const root = ACT.transcriptsRoot(MAIN_TREE);
       const list = [];
       for (const { o, agents } of per) {
         const read = [];
         for (const x of agents) {
-          const text = readSmallTranscript(ACT.findTranscript(root, x.agent), x.row ?? null);
+          const text = readSmallTranscript(findTranscript(x.agent, x.row), x.row ?? null);
           if (!text || (x.uncertain && !L.missionNamesTask(text, o.id))) continue;
           read.push({ ...x, text });
         }
@@ -359,7 +364,6 @@ export function tracksData(ctx) {
             rows,
             candidates.map((o) => o.id),
           );
-          const root = ACT.transcriptsRoot(MAIN_TREE);
           const lastActivity = {};
           for (const o of candidates)
             lastActivity[o.id] = ACT.lastActivity({
@@ -367,7 +371,7 @@ export function tracksData(ctx) {
               worktree: worktrees.find((w) => w.branch === o.branch)?.path ?? null,
               trackDirs: o.scratchpad ? [path.join(o.scratchpad, o.id)] : [],
               agents: agents.get(o.id) ?? null,
-              findTranscript: (agentId) => ACT.findTranscript(root, agentId),
+              findTranscript,
               git: gitRead,
               freshMs: now - limitMin * 60_000,
             }).ms;
@@ -377,6 +381,7 @@ export function tracksData(ctx) {
             hasReport: (o) => L.reportSinceStart(o, L.findTrackReport(o.id, o.scratchpad ? [o.scratchpad] : []).report),
             now,
             limitMin,
+            sleptMs: (from, to) => require('../../lib/sleepGap.js').sleptIn(require('../../lib/stuckSweep.js').readMemory(ctx.FOLDER), from, to),
           });
         }
       }
@@ -408,14 +413,14 @@ export function tracksData(ctx) {
           /* no time log: no agents to measure */
         }
         const agents = ACT.agentsByTask(rows, candidates.map((o) => o.id));
-        const root = ACT.transcriptsRoot(MAIN_TREE);
         const skip = new Set((silent ?? []).map((x) => x.id));
         const measures = {};
         const lastCommit = {};
         for (const o of candidates) {
           if (skip.has(o.id) || L.reportSinceStart(o, L.findTrackReport(o.id, o.scratchpad ? [o.scratchpad] : []).report)) continue;
-          const newest = [...(agents.get(o.id)?.agents ?? [])]
-            .map((id) => ACT.findTranscript(root, id))
+          const a = agents.get(o.id);
+          const newest = [...(a?.agents ?? [])]
+            .map((id) => findTranscript(id, { client: a?.clients?.get(id) ?? null }))
             .filter(Boolean)
             .map((p) => ({ p, ms: fs.statSync(p).mtimeMs }))
             .sort((p, q) => q.ms - p.ms)[0];

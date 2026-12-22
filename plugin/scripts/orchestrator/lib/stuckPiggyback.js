@@ -13,7 +13,8 @@
 // QUEUE_STUCK_PIGGYBACK=off turns it off (the tests of other commands, a person who wants silence).
 //
 // Friction: one small file read per command, and a write and the cheap detectors at most every 5 minutes; at most two
-// lines of output, only when something is stuck or the pulse has stopped.
+// lines of output, only when something is stuck or the pulse has stopped, and one more after the machine slept
+// (SLEEP-GAP-1, lib/sleepGap.js).
 //
 // Used by: cli/pulseCheck.mjs (stuckPiggyback, which gathers the cheap facts). Tested in:
 // lib/__tests__/stuckPiggyback.test.ts.
@@ -21,6 +22,7 @@
 'use strict';
 
 const SW = require('./stuckSweep.js');
+const SG = require('./sleepGap.js');
 
 /** Is the run due (not throttled)? */
 function due(memory, { now = Date.now(), setup = SW.setupFrom({}) } = {}) {
@@ -55,23 +57,64 @@ function run(o) {
     const memory = read(o.folder);
     if (!due({ piggyback_at: memory[mark] }, { now, setup })) return { lines: [], ran: false };
     // The throttle mark first, so a run that throws is not tried again on the next command.
-    const marked = { ...memory, [mark]: new Date(now).toISOString() };
+    let marked = { ...memory, [mark]: new Date(now).toISOString() };
     write(o.folder, marked, { now, setup });
     // The watchdog is the PULSE STOPPED line below, so the detector's pulseStale row is not asked for here.
+    // SLEEP-GAP-1: a stretch the machine slept through gets its own line, and does not make the pulse look stopped.
+    // Written before gather, which takes that time off the quiet runs (lib/pulseRuns.js runFacts).
+    const slept = sleepCheck({ folder: o.folder, memory: marked, now, cfg: o.cfg, env }, o.sleep);
+    if (slept.memory !== marked) write(o.folder, (marked = slept.memory), { now, setup });
     const gathered = o.gather?.() ?? {};
     // JAM-9d (FR-62): the live receive claims, when gather does not give them (a foreground receive counts as received).
     const receiveClaims = Array.isArray(gathered.receiveClaims) ? gathered.receiveClaims : SW.receiveClaimIds(o.folder);
     const facts = { ...gathered, receiveClaims, now, checkHeartbeat: false };
-    const stale = SW.heartbeatStale(memory.heartbeat, { now, setup, cli });
+    const stale = pulseStale(marked, { now, setup, cli });
     let planned = SW.plan(SW.detect(facts, { cli, setup }), { setup, memory: marked, mode: 'piggyback', pulseStale: !!stale });
     if (o.readOnly) planned = planned.map((f) => (f.step === 'act' || f.step === 'queued' ? { ...f, step: 'line' } : f));
     const r = SW.act(planned, { deps: o.readOnly ? {} : (o.deps ?? {}), memory: marked, now, cli, liveReceives: SW.liveReceiveCount(facts.runs, facts.receiveClaims) });
     if (r.acted.length) write(o.folder, r.memory, { now, setup });
-    return { lines: summary(r, { stale: o.readOnly ? null : stale, cli }), ran: true, acted: r.acted };
+    const sleepLine = slept.line ?? SG.quietLine(slept.quiet, { tasks: gathered.tasks, everyMin: setup.pulseEveryMin });
+    return { lines: [...(sleepLine ? [sleepLine] : []), ...summary(r, { stale: o.readOnly ? null : stale, cli })], ran: true, acted: r.acted };
   } catch (e) {
     return { lines: [`(stuck sweep: ${String(e?.message ?? e).split('\n')[0]})`], ran: false };
   } finally {
     if (lock && held) lock.give();
+  }
+}
+
+/** lib/sleepGap.js checkFiles; an error leaves the memory as it was, with no line. */
+function sleepCheck(x, checkFiles = SG.checkFiles) {
+  try {
+    return checkFiles(x);
+  } catch {
+    return { memory: x.memory, line: null }; // error-ignored: the sweep goes on without the sleep line
+  }
+}
+
+/** The pulse watchdog (stuckSweep heartbeatStale) with the time the machine slept taken off the age. */
+function pulseStale(memory, { now, setup, cli }) {
+  const slept = SG.sleptIn(memory, Date.parse(memory?.heartbeat ?? ''), now); // node-safety-ok: no heartbeat (NaN) gives 0
+  return SW.heartbeatStale(memory?.heartbeat, { now: now - slept, setup, cli });
+}
+
+/**
+ * SLEEP-GAP-1: the sleep check alone, for the pulse and the background wait, which run no piggyback: call it before
+ * the silence is measured. Under the same lock. `say: false` only notes the stretch; the next command says it.
+ * Only when stuck-sweep.json exists: writing it is what arms the pulse watchdog. Returns the line or null; never throws.
+ */
+function noteSleep({ folder, cfg = {}, now = Date.now(), env = process.env, tasks = null, say = true, lock = lockFor(folder), checkFiles = SG.checkFiles }) {
+  if (!SW.hasMemory(folder)) return null;
+  const held = lock ? lock.take() : true;
+  if (!held) return null;
+  try {
+    const setup = SW.setupFrom(cfg);
+    const r = sleepCheck({ folder, memory: SW.readMemory(folder), now, cfg, env, say }, checkFiles);
+    SW.writeMemory(folder, r.memory, { now, setup });
+    return r.line ?? SG.quietLine(r.quiet, { tasks, everyMin: setup.pulseEveryMin });
+  } catch {
+    return null; // error-ignored: the pulse goes on without the sleep line
+  } finally {
+    if (lock) lock.give();
   }
 }
 
@@ -125,11 +168,11 @@ function summary(r, { stale = null, cli = 'ravenseat' } = {}) {
  */
 function boardLine(folder, { cfg = {}, now = Date.now(), cli = 'ravenseat', read = SW.readMemory } = {}) {
   try {
-    const stale = SW.heartbeatStale(read(folder)?.heartbeat, { now, setup: SW.setupFrom(cfg), cli });
+    const stale = pulseStale(read(folder), { now, setup: SW.setupFrom(cfg), cli });
     return stale ? `Pulse stopped: ${stale.text}; ${stale.next}` : null;
   } catch {
     return null;
   }
 }
 
-module.exports = { due, run, summary, boardLine, lockFor };
+module.exports = { due, run, summary, boardLine, lockFor, noteSleep };

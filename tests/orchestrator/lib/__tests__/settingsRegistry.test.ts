@@ -1185,7 +1185,8 @@ describe('no dead settings row and no dead board link (SETTINGS-DEAD-KEYS-1)', (
   const walk = (dir: string): string[] =>
     fs.readdirSync(dir, { withFileTypes: true }).flatMap((e: { name: string; isDirectory: () => boolean }) => {
       const p = path.join(dir, e.name);
-      if (e.isDirectory()) return e.name === 'node_modules' || e.name === '__tests__' ? [] : walk(p);
+      // .queue is the queue's data folder: a clean gate keeps a whole copy of the repo there (slow, and it hides a dead row).
+      if (e.isDirectory()) return ['node_modules', '__tests__', '.queue'].includes(e.name) ? [] : walk(p);
       return /\.(?:js|mjs|cjs)$/.test(e.name) ? [p] : [];
     });
   // The files that only define or list the keys: a mention there is no read.

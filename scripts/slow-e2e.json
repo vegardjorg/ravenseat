@@ -52,6 +52,10 @@
       "medianSec": 192
     },
     {
+      "file": "tests/orchestrator/__tests__/mergeOnce.test.ts",
+      "medianSec": 187
+    },
+    {
       "file": "tests/orchestrator/__tests__/queueMergeResume.test.ts",
       "medianSec": 174
     },
@@ -86,6 +90,10 @@
     {
       "file": "tests/orchestrator/__tests__/catalogFlow.test.ts",
       "medianSec": 132
+    },
+    {
+      "file": "tests/orchestrator/__tests__/gateEvidenceRunFiles.test.ts",
+      "medianSec": 130
     },
     {
       "file": "tests/orchestrator/lib/__tests__/doctorBaseline.test.ts",
@@ -182,6 +190,10 @@
     {
       "file": "tests/orchestrator/lib/__tests__/queueDoctor.test.ts",
       "medianSec": 58
+    },
+    {
+      "file": "tests/orchestrator/__tests__/receiveGateDeferred.test.ts",
+      "medianSec": 57
     },
     {
       "file": "tests/orchestrator/lib/__tests__/doctorRepo.test.ts",

@@ -11,11 +11,13 @@
 // in that order). Moved as it was: same output, exit codes and files. mergeChecks is cmdMerge up to the plan, cut at
 // that seam; it returns null where cmdMerge returned, else what the steps read.
 //
-// Used by: cli/merge.mjs (cmdMerge).
+// BATCH-RECHECK-1: merge --batch's look at each task right before it lands is here too (landingStops, fixRoundStop).
+//
+// Used by: cli/merge.mjs (cmdMerge, merge --batch).
 // Tested in: __tests__/queueBaseGate.test.ts, __tests__/queueMergeResume.test.ts, __tests__/queueGateEvidence.test.ts,
 //   __tests__/redteam/focusStop-cli.test.ts, __tests__/redteam/fixTest-cli.test.ts, __tests__/redteam/secretAtReceive-cli.test.ts,
 //   __tests__/reviewItemsFlow.test.ts, __tests__/catalogChecksFlow.test.ts, __tests__/redteam/rt13-outside-files.test.ts,
-//   __tests__/receiveGateDeferred.test.ts.
+//   __tests__/receiveGateDeferred.test.ts, lib/__tests__/batchRecheck.test.ts, __tests__/batchUserWork.test.ts.
 // =============================================================
 
 import { spawnSync } from 'node:child_process';
@@ -231,10 +233,147 @@ function mergeGateRun(o, { branch, scratch }) {
   if (r.record.ran)
     edit((queue) => {
       const t = queue.tasks.find((x) => x.id === o.id);
-      if (t) t.gate_check = unverified ? { ...r.record, timed_out: true } : r.record;
+      if (t) t.gate_check = mergeGateRecord(r.record, { timedOut: !!unverified });
     });
   if (unverified) return { stop: null, unverified };
   return { stop: r.status === 'red' ? 'same-tip' : null };
+}
+
+/**
+ * The gate_check of merge's own run, marked `step: 'merge'` as mergeSteps marks its red merged-tree run, so fixRoundStop
+ * never takes it for a receive (BATCH-RECHECK-1). Pure.
+ */
+export function mergeGateRecord(record, { timedOut = false } = {}) {
+  return { ...record, ...(timedOut ? { timed_out: true } : {}), step: 'merge' };
+}
+
+/**
+ * MERGE-RECEIVE-RUNNING-1 (FR-165): why `id` may not merge yet, or null. A receive prints its gate result long before it
+ * ends and can still add a reviewer, so a task set to review by hand in between was merged without that review. Receive
+ * holds a claim (receiveChecks.mjs claimReceive) from its first write until its process ends; a claim whose process is
+ * gone, or that cannot be read, holds nothing, so a merge never waits on a receive that ended or died. Also read by
+ * merge --batch (cli/merge.mjs batchFacts). `folder` and `alive` can be handed in (unit tests).
+ */
+export function receiveRunningStop(id, { folder = FOLDER, alive = null } = {}) {
+  const live = alive ?? ((h) => require('./lib/pidIdentity.js').holderAlive({ pid: h.pid, started: h.started ?? null }));
+  let held = null;
+  require('./lib/stuckSweep.js').receiveClaimIds(folder, {
+    alive: (h) => {
+      if (String(h.id) !== String(id) || !live(h)) return false;
+      held = h;
+      return true;
+    },
+  });
+  if (!held) return null;
+  return (
+    `its receive is still running (pid ${held.pid}, since ${held.at ?? '?'}) and can still add a reviewer; ` +
+    `wait until that receive has ended, then merge`
+  );
+}
+
+/**
+ * BATCH-RECHECK-1: why a task's fix round keeps it out of a batch, or null: its agent runs (conflicts.js liveAttempt),
+ * or the last round was started after everything receive has recorded, so what it fixes is not in the received tip. A
+ * continue round opens no attempt, so the time is the only sign of it. `ravenseat merge <id>` is not held by this. A
+ * round whose start time cannot be read counts as open: it is never known to be received. A gate_check the merge step
+ * wrote (mergeGateRecord) is no receive.
+ */
+export function fixRoundStop(o, { now = Date.now() } = {}) {
+  const ms = (t) => (typeof t === 'number' ? t : new Date(t ?? NaN).getTime());
+  const last = Array.isArray(o?.resumed) ? o.resumed.at(-1) : null;
+  const gateAt = o?.gate_check?.step === 'merge' ? null : o?.gate_check?.at;
+  const received = [o?.report_received, o?.review_at, o?.t_receive, gateAt].map(ms).filter(Number.isFinite);
+  const started = ms(last?.time);
+  if (last && !Number.isFinite(started)) return `round ${last.round ?? '?'} has no start time that can be read, so it may not be received (${CLI} merge ${o.id} merges it alone)`;
+  const open = started > Math.max(0, ...received);
+  if (!open && !require('./lib/logic/conflicts.js').liveAttempt(o, now)) return null;
+  return `${last ? `round ${last.round ?? '?'} (started ${last.time ?? '?'})` : 'its agent'} is not finished and received yet (${CLI} receive ${o.id} first)`;
+}
+
+/** Open review items that stop a merge, as merge and merge --batch read them on the task: a reason, or null. */
+export function reviewItemsStop(o, { config = CONFIG } = {}) {
+  return RI.stopOn(config) && !require('./lib/mergeGuard.js').reviewItemsSoft(o, config) && RI.refusalLines(o, { cli: CLI }) ? 'open review items' : null;
+}
+
+/**
+ * The review gate for merge --batch, before its gate (cli/merge.mjs batchFacts) and right before it lands
+ * (landingStops): a reason, or null. REVIEW-SHA-1: the review must cover this tip and round (RI.mergeGate, the same check
+ * the solo merge makes). A reviewer that is only missing is a stop under review.missingStop, else a warning
+ * (reviewGateSoft), as in the solo merge. `reports`: reviewReports(o).
+ */
+export function reviewGateStop(o, { tip, reports, config = CONFIG }) {
+  if (!RI.requireOn(config)) return null;
+  const gate = RI.mergeGate(o, { tip, reports });
+  if (gate.stale) return `review stale, receive again: commits after the review (${CLI} receive ${o.id}; a delta review covers only the new commits)`;
+  if (!RI.gateLines(o.id, gate, { cli: CLI }) || require('./lib/mergeGuard.js').reviewGateSoft(gate, config)) return null;
+  return 'the review gate is not met (a reviewer missing or a high finding)';
+}
+
+/**
+ * BATCH-RECHECK-1: the commit a batch task's branch is at now, or null (landingStops then stops the task). `resumed`: a
+ * resume can come long after the gate, so a branch deleted by then has no new commit and counts as the gated tip. Gone is
+ * only what git itself answers: for-each-ref ends 0 with no name and no warning. A git that failed, was cut off by its
+ * time limit (no error text either) or warns about a broken ref is never read as gone.
+ * @param {{ branch: string, tip: string }} c
+ * @param {{ resumed?: boolean, git: (args: string[]) => { code: number, out: string, err: string } }} x
+ */
+export function tipNow(c, { resumed = false, git: run }) {
+  const ref = `refs/heads/${c.branch}`;
+  const at = run(['rev-parse', '-q', '--verify', ref]);
+  if (at.code === 0) return at.out.trim() || null;
+  if (!resumed) return null;
+  const refs = run(['for-each-ref', '--format=%(refname)', ref]);
+  const gone = refs.code === 0 && !refs.err.trim() && !refs.out.split(/\r?\n/).includes(ref);
+  return gone ? c.tip : null;
+}
+
+/**
+ * BATCH-RECHECK-1: which tasks of a green batch may no longer land, with the reason each: what can have changed while the
+ * gate ran (a hold, the status, a block, an owner question, a running receive or fix round, a moved branch, a high
+ * report or a newly required review, new review items). The batch's own rules (lib/batchMerge.js eligibility,
+ * reviewGateStop) on the queue as it is now. No git, no queue and no report is read here.
+ * @param {{ id: string, tip: string }[]} landed  the tasks in the batch, each with the tip the gate ran on
+ * @param {{ tasks: object[], resolved?: string[], tipOf: (c: object) => string|null, receiving?: (id: string) => string|null,
+ *   reports?: (id: string) => object[], config?: object }} x  reports: the reviewers' reports on the task (none: missing)
+ * @returns {{ id: string, reason: string }[]}
+ */
+export function landingStops(landed, { tasks, resolved = [], tipOf, receiving = () => null, reports = () => [], config = CONFIG }) {
+  const BM = require('./lib/batchMerge.js');
+  const { mergeWaitingOn } = require('./lib/logic/conflicts.js');
+  const out = [];
+  for (const c of landed) {
+    const o = tasks.find((x) => x.id === c.id);
+    const tip = tipOf(c);
+    const facts = {
+      tip, ahead: 1, identityStop: receiving(c.id) ?? fixRoundStop(o), blockCode: L.openBlockOf(o)?.code ?? null, ownerWaits: mergeWaitingOn(o, resolved),
+    };
+    const reason = !o
+      ? 'it is no longer in the queue'
+      : (BM.eligibility(o, facts).reason ??
+        (tip === c.tip ? null : `its branch has new commits since the gate (${String(c.tip).slice(0, 12)} -> ${String(tip).slice(0, 12)}; ${CLI} receive ${o.id} first)`) ??
+        reviewGateStop(o, { tip: c.tip, reports: reports(c.id), config }) ??
+        reviewItemsStop(o, { config }));
+    if (reason) out.push({ id: c.id, reason });
+  }
+  return out;
+}
+
+/**
+ * BATCH-RECHECK-1: what the batch says when landingStops stopped some of it: a line per stopped task, then what happens
+ * to the rest. The rest never lands on the batch's gate: that was green for the whole set, so the rest alone is not
+ * proven. `again`: this run gates the rest once more. Pure.
+ */
+export function landingStopLines({ stopped, rest, again, base, cli = CLI }) {
+  const out = stopped.map((s) => `NOT MERGED ${s.id}: ${s.reason}.`);
+  const without = stopped.map((s) => s.id).join(', ');
+  const why = `${base} is untouched. The gate was green for the whole batch, not for a part of it`;
+  if (!rest.length) out.push(`${base} is untouched: no other task was in the batch.`);
+  else if (again) out.push(`${why}, so for ${rest.join(', ')}: the gate runs once more, without ${without}.`);
+  else {
+    const next = rest.length > 1 ? `${cli} merge --batch ${rest.join(' ')}` : `${cli} merge ${rest[0]}`;
+    out.push(`${why}, so ${rest.join(', ')} ${rest.length > 1 ? 'stay' : 'stays'} in review: ${next}`);
+  }
+  return out;
 }
 
 /** The time limit of one fast-forward of the base in the main checkout (git and its post-merge hook). */
@@ -386,6 +525,8 @@ async function dryRun(o) {
   const stops = [];
   const held = RH.mergeRefusal(o, { cli: CLI });
   if (held) stops.push(held);
+  const receiving = receiveRunningStop(id);
+  if (receiving) stops.push(`${receiving}.`);
   if (!resume && o.status !== 'review' && !(force && ['running', 'picked'].includes(o.status)))
     stops.push(`${id} has status ${o.status}; merge applies to review (after receive and an approved review).`);
   if (!resume) {
@@ -518,6 +659,10 @@ export async function mergeChecks() {
   });
   // One merge at a time (review 2026-11-02, M8), before anything reads git or the queue for the merge.
   const lockCtl = takeMergeLock(id, { resume });
+  // Before the status check, so nobody sets a half-received task to review by hand to get past it. Before the task is
+  // read too (BATCH-RECHECK-1): a receive that ends in between has written its record by then, so the read below has it.
+  const receiving = receiveRunningStop(id);
+  if (receiving) die(`RECEIVE RUNNING: ${id} is not merged: ${receiving}. Nothing was done.`);
   const o = read().tasks.find((x) => x.id === id);
   if (!o) die(`Unknown task ${id}`);
   const branch = o.branch ?? branchFor(id);

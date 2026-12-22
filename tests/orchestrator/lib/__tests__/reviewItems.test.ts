@@ -877,6 +877,198 @@ describe('after a fix round (IN-10 #45, #41)', () => {
   });
 });
 
+// REVIEW-CLOSE-TESTFIX-1 (FR-157): a green delta review closes the items it names (cli/reviewItem.mjs fixedKeys,
+// namedDeltaCloses), and a commit named together with a finding about the tests may change any test file (changedTest).
+describe('items a green delta review names, and a test-only fix commit (FR-157)', () => {
+  const cli = () => import('../../../../plugin/scripts/orchestrator/cli/reviewItem.mjs');
+  const T1 = 'reviewer-tests#1:M1';
+  const item = (key: string, over: object = {}) => ({
+    key, code: key.split(':')[1], severity: 'M', mark: 'mechanical', class: 'test-weakening', file: 'lib/a.ts', line: 3,
+    text: 't', status: 'open', disposition: null, reviewer: key.split('#')[0], round: 1, ...over,
+  });
+  /** The task with a recorded review of round `n` at the commit tip<n> (RI.gateOf): n - 1 fix rounds came before it. */
+  const taskAt = (n: number, ...items: object[]) => ({
+    id: 'A', review_items: items, review_sha: `tip${n}`, review_at: '2026-11-16T09:00:00.000Z',
+    resumed: Array.from({ length: n - 1 }, () => ({ reason: 'fix', time: '2026-11-16T08:00:00.000Z' })),
+  });
+  const task = (...items: object[]) => taskAt(2, ...items);
+  const rep = (type: string, round: number, answer: string, fixed: string[], over: object = {}) => ({
+    type, time: `2026-11-16T1${round}:00:00.000Z`, report: { ...RES.reportFindings(answer), fixed }, bound: { sha: `tip${round}`, round }, ...over,
+  });
+  const GREEN = 'FINDINGS H=0 M=0 L=0';
+  const keys = (list: { key: string }[]) => list.map((c) => c.key);
+
+  it('fixedKeys: whole keys on a FIXED line of their own; anything vaguer, quoted or negated names nothing', async () => {
+    const { fixedKeys } = await cli();
+    expect(fixedKeys(`${GREEN}\nFIXED: Reviewer-Tests#1:M1, reviewer#1:L2`)).toEqual(['reviewer-tests#1:m1', 'reviewer#1:l2']);
+    expect(fixedKeys(`- **FIXED:** \`${T1}\``)).toEqual([T1.toLowerCase()]);
+    for (const line of [`NOT FIXED: ${T1}`, `FIXED: ${T1} (partly)`, `FIXED: ${T1}, the rest`, 'FIXED: all', 'FIXED: M1', `it says FIXED: ${T1}`, `\`\`\`\nFIXED: ${T1}\n\`\`\``])
+      expect(fixedKeys(line), line).toEqual([]);
+    expect(fixedKeys(null)).toEqual([]);
+  });
+
+  it('closes the named items of any reviewer and severity at the reviewed tip, and no item it does not name', async () => {
+    const { namedDeltaCloses } = await cli();
+    const o = taskAt(3, item(T1), item('reviewer#1:L2',{ severity: 'L' }), item('reviewer-tests#1:M2'));
+    const closes = namedDeltaCloses(o, [rep('reviewer-gap', 3, GREEN, [T1.toLowerCase(), 'reviewer#1:l2'])]);
+    expect(closes).toEqual([
+      { key: T1, ref: 'tip3', note: 'named fixed in the green delta review by reviewer-gap (round 3)' },
+      { key: 'reviewer#1:L2', ref: 'tip3', note: expect.any(String) },
+    ]);
+    expect(namedDeltaCloses(o, [rep('reviewer-gap', 3, GREEN, [])])).toEqual([]);
+  });
+
+  it('closes nothing from a report that is not green, not bound, incomplete, of round 1, or not the reviewer\'s newest', async () => {
+    const { namedDeltaCloses } = await cli();
+    const o = task(item(T1));
+    const named = [T1.toLowerCase()];
+    const later = { time: '2026-11-16T13:00:00.000Z' };
+    expect(keys(namedDeltaCloses(o, [rep('reviewer-gap', 2, GREEN, named)]))).toEqual([T1]); // the same report, right
+    for (const [why, reports] of Object.entries({
+      'an M left': [rep('reviewer-gap', 2, 'FINDINGS H=0 M=1 L=0', named)],
+      'no binding': [rep('reviewer-gap', 2, GREEN, named, { bound: null })],
+      incomplete: [rep('reviewer-gap', 2, GREEN, named, { incomplete: true })],
+      'no report': [rep('reviewer-gap', 2, GREEN, named, { report: null })],
+      'round 1': [rep('reviewer-gap', 1, GREEN, named)],
+      'a newer red one': [rep('reviewer-gap', 2, GREEN, named), rep('reviewer-gap', 2, 'FINDINGS H=1 M=0 L=0', named, later)],
+      'a newer red one without a binding': [rep('reviewer-gap', 2, GREEN, named), rep('reviewer-gap', 2, 'FINDINGS H=1 M=0 L=0', named, { ...later, bound: null })],
+      'a red one without a readable time': [rep('reviewer-gap', 2, 'FINDINGS H=1 M=0 L=0', named, { time: null }), rep('reviewer-gap', 2, GREEN, named)],
+    }))
+      expect(namedDeltaCloses(o, reports), why).toEqual([]);
+    expect(namedDeltaCloses(taskAt(1, item(T1)), [rep('reviewer-gap', 1, GREEN, named)]), 'the recorded round is 1').toEqual([]);
+  });
+
+  // Review of FR-157 (security M1): the binding is compared with the review the task recorded, the commit and the round.
+  it('a file report with a made-up commit and round closes nothing, not even a Low; one bound to the recorded review closes', async () => {
+    const { namedDeltaCloses, greenCloses } = await cli();
+    const items = () => [item('reviewer-gap#1:M1'), item('reviewer-gap#1:L1', { severity: 'L' })];
+    const named = ['reviewer-gap#1:m1', 'reviewer-gap#1:l1'];
+    const file = (bound: object | null, over: object = {}) => rep('reviewer-gap', 2, GREEN, named, { file: 'review-reviewer-gap-codex.md', client: 'codex', bound, ...over });
+    const o = task(...items());
+    for (const [why, bound] of Object.entries({
+      'made up': { sha: 'f'.repeat(40), round: 3 },
+      'the right round only': { sha: 'f'.repeat(40), round: 2 },
+      'the right commit only': { sha: 'tip2', round: 3 },
+    })) {
+      expect(namedDeltaCloses(o, [file(bound)]), why).toEqual([]);
+      expect(greenCloses(o, [file(bound)]), why).toEqual([]);
+    }
+    const right = file({ sha: 'tip2', round: 2 });
+    expect(keys(namedDeltaCloses(o, [right]))).toEqual(['reviewer-gap#1:M1', 'reviewer-gap#1:L1']);
+    expect(keys(greenCloses(o, [right]))).toEqual(['reviewer-gap#1:M1']);
+    // No recorded review: nothing to compare with, so nothing closes.
+    const none = { ...o, review_sha: null };
+    expect([...namedDeltaCloses(none, [right]), ...greenCloses(none, [right])]).toEqual([]);
+    expect(greenCloses(o, [{ ...right, incomplete: true }])).toEqual([]);
+  });
+
+  // Owner's answer 6A: a report written as a file closes only findings of its own reviewer type; a transcript any it names.
+  it('a file report bound to the recorded review closes only findings of its own type, also when it names others', async () => {
+    const { namedDeltaCloses, greenCloses } = await cli();
+    const asFile = { file: 'review-reviewer-gap-codex.md', client: 'codex' };
+    const high = item('reviewer-security#1:H1', { severity: 'H' });
+    const joined = item('reviewer-gap#1:M2', { also: ['reviewer-security#1:M2'] });
+    const joinedTo = item('reviewer-security#1:M3', { also: ['reviewer-gap#1:M3'] });
+    const o = task(item('reviewer-gap#1:M1'), high, item('reviewer-security#1:L1', { severity: 'L' }), joined, joinedTo);
+    const named = ['reviewer-gap#1:m1', 'reviewer-security#1:h1', 'reviewer-security#1:l1', 'reviewer-gap#1:m2', 'reviewer-gap#1:m3'];
+    expect(keys(namedDeltaCloses(o, [rep('reviewer-gap', 2, GREEN, named, asFile)]))).toEqual(['reviewer-gap#1:M1']);
+    // The close by counts alone has the same limit: a shared item needs a green report of each type that raised it.
+    expect(keys(greenCloses(o, [rep('reviewer-gap', 2, GREEN, named, asFile)]))).toEqual(['reviewer-gap#1:M1']);
+    // The same answer in a transcript closes every item it names, as before.
+    expect(keys(namedDeltaCloses(o, [rep('reviewer-gap', 2, GREEN, named)]))).toEqual(o.review_items.map((x) => (x as { key: string }).key));
+  });
+
+  it('a transcript wins over a newer file report of the same reviewer type, for closing and for holding', async () => {
+    const { namedDeltaCloses, greenCloses } = await cli();
+    const gapItem = item('reviewer-gap#1:M1');
+    const named = ['reviewer-gap#1:m1', T1.toLowerCase()];
+    const newerFile = { file: 'review-reviewer-gap-codex.md', client: 'codex', time: '2026-11-16T13:00:00.000Z' };
+    const RED = 'FINDINGS H=0 M=1 L=0';
+    const red = rep('reviewer-gap', 2, RED, named);
+    const greenFile = rep('reviewer-gap', 2, GREEN, named, newerFile);
+    expect(namedDeltaCloses(task(gapItem), [red, greenFile])).toEqual([]);
+    expect(greenCloses(task(gapItem), [red, greenFile])).toEqual([]);
+    // The other way round: the green transcript closes, and a file never holds it back.
+    const green = rep('reviewer-gap', 2, GREEN, named);
+    const redFile = rep('reviewer-gap', 2, RED, named, newerFile);
+    expect(keys(namedDeltaCloses(task(item(T1)), [green, redFile]))).toEqual([T1]);
+    expect(keys(greenCloses(task(gapItem), [green, { ...redFile, bound: null }]))).toEqual(['reviewer-gap#1:M1']);
+    // The reviewer that raised the item still holds it in its transcript: a green file of that type does not let it go.
+    const own = [rep('reviewer-tests', 2, RED, []), rep('reviewer-tests', 2, GREEN, [], { ...newerFile, file: 'review-reviewer-tests-codex.md' })];
+    expect(namedDeltaCloses(task(item(T1)), [green, ...own])).toEqual([]);
+  });
+
+  it('a finding of the same round, an unparsed one, or one its own reviewer still holds stays open', async () => {
+    const { namedDeltaCloses } = await cli();
+    const gap = rep('reviewer-gap', 2, GREEN, [T1.toLowerCase(), 'reviewer-tests#2:m1']);
+    expect(namedDeltaCloses(task(item('reviewer-tests#2:M1', { round: 2 })), [gap])).toEqual([]);
+    expect(namedDeltaCloses(task(item(T1, { also: ['reviewer-tests#2:M1'] })), [gap])).toEqual([]);
+    expect(namedDeltaCloses(task(item(T1, { also: ['no key'] })), [gap])).toEqual([]);
+    expect(namedDeltaCloses(task(item(T1, { invalid: 'no @' })), [gap])).toEqual([]);
+    expect(namedDeltaCloses(task(item(T1)), [gap, rep('reviewer-tests', 2, 'FINDINGS H=0 M=1 L=0', [])])).toEqual([]);
+    // Its reviewer's older report (round 1, where it was raised) does not hold it, and a joined key names the item too.
+    expect(keys(namedDeltaCloses(task(item('reviewer#1:M4', { also: [T1] })), [gap, rep('reviewer-tests', 1, 'FINDINGS H=0 M=1 L=0', [])]))).toEqual(['reviewer#1:M4']);
+  });
+
+  it('changedTest: a test file for a test-weakening or reviewer-tests finding, never for another finding or without a test', async () => {
+    const { changedTest, closeEvidence } = await cli();
+    const kept = ['lib/b.ts', 'tests/other.test.ts'];
+    expect(changedTest(item(T1), kept)).toBe('tests/other.test.ts');
+    expect(changedTest(item(T1, { class: 'other', file: null }), kept)).toBe('tests/other.test.ts');
+    expect(changedTest(item('reviewer-gap#1:M1'), kept)).toBe('tests/other.test.ts');
+    expect(changedTest(item('reviewer-gap#1:M1', { class: 'other' }), kept)).toBeNull();
+    expect(changedTest(item(T1, { invalid: 'no @' }), kept)).toBeNull();
+    expect(changedTest(item(T1), ['lib/b.ts'])).toBeNull();
+    // A test-weakening finding whose file the commit changes too closes through the test, not through the touch.
+    const x = item('reviewer-gap#1:M1');
+    expect(closeEvidence(x, { evidence: 'file' }, { test: () => 'tests/other.test.ts' })).toEqual({ evidence: 'test', test: 'tests/other.test.ts' });
+    expect(closeEvidence(x, { evidence: 'file' }, {})).toHaveProperty('error');
+  });
+
+  // checkCommit is what --commit and --map run (`alone`); git's answers are given, so no process starts.
+  it('a test commit closes a finding only when it is newer than the reviewed commit, and nothing when git gives no answer', async () => {
+    const { checkCommit, keptPaths, newerThan } = await cli();
+    const OLD = '1'.repeat(40);
+    const REVIEWED = '2'.repeat(40);
+    const NEW = '3'.repeat(40);
+    const git = (args: string[]) => {
+      if (args[0] === 'diff-tree') return 'tests/other.test.ts';
+      if (args[0] === 'merge-base') return [args[1], args[2]].sort()[0]; // one line of history: the older of the two
+      throw new Error(`not asked for: ${args.join(' ')}`);
+    };
+    const check = (sha: string, over: object = {}, run: (a: string[]) => string | null = git, more: { alone?: boolean; message?: string; elsewhere?: string } = {}) =>
+      checkCommit({ id: 'A' }, item(T1, { sha: REVIEWED, ...over }), sha, more.elsewhere ?? null, {
+        alone: more.alone ?? true,
+        facts: { sha, full: sha, inBase: false, inBranch: true, branch: 'queue/A', touched: ['tests/other.test.ts', 'tests/a.test.ts'], message: more.message ?? '', base: 'main' },
+        run,
+        filesAt: () => ['lib/a.ts'],
+      });
+    expect(check(NEW)).toEqual({ full: NEW, note: 'fixed by a test of lib/a.ts: tests/a.test.ts' });
+    expect(check(NEW, { file: 'lib/z.ts' })).toEqual({ full: NEW, note: 'fixed by a test: tests/other.test.ts' });
+    for (const over of [{}, { file: 'lib/z.ts' }, { file: 'tests/a.test.ts' }])
+      for (const sha of [OLD, REVIEWED]) expect(check(sha, over).error, JSON.stringify([over, sha])).toMatch(/only from a commit newer than the reviewed one \(222222222222\)/);
+    expect(check(NEW, { sha: null }).error).toMatch(/not recorded/);
+    // A reason still closes it: the key in the message, or --fixed-elsewhere.
+    expect(check(OLD, {}, git, { message: `fixes ${T1}` })).not.toHaveProperty('error');
+    expect(check(OLD, {}, git, { elsewhere: 'the test was there' })).not.toHaveProperty('error');
+
+    // A commit on a parallel line does not have the reviewed commit in it, whenever it was made: not newer.
+    const parallel = (args: string[]) => (args[0] === 'merge-base' ? OLD : git(args));
+    expect(newerThan(NEW, REVIEWED, { run: parallel })).toBe(false);
+    expect(check(NEW, {}, parallel).error).toMatch(/only from a commit newer than the reviewed one/);
+    expect(newerThan(NEW, REVIEWED, { run: git })).toBe(true);
+    expect(newerThan(REVIEWED, REVIEWED, { run: git })).toBe(false);
+
+    // git fails for the kept paths, or for the merge base: nothing closes.
+    const failing = (step: string) => (args: string[]) => (args[0] === step ? null : git(args));
+    expect(keptPaths(NEW, { run: () => null })).toEqual([]);
+    expect(check(NEW, { file: 'lib/z.ts' }, failing('diff-tree'))).toHaveProperty('error');
+    expect(check(NEW, {}, failing('merge-base'))).toHaveProperty('error');
+    expect(newerThan(NEW, REVIEWED, { run: () => null })).toBe(false);
+    expect(newerThan(null, REVIEWED, { run: git })).toBe(false);
+  });
+});
+
 // FR-149 (first half): an unparsed finding (kind X, 'no @ after the class') that was fixed closes as fixed with
 // --commit <sha> --fixed-elsewhere "<why>", the chain cli/reviewItem.mjs close() runs: allowedKinds, commitCheck,
 // closeEvidence, evidenceNote, closeItem. Pure: the git facts are values.

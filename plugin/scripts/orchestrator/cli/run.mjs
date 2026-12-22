@@ -586,6 +586,9 @@ export async function cmdFill() {
   const scratch = scratchpadFor();
   if (!scratch)
     die('fill --scratchpad <folder> (or QUEUE_SCRATCHPAD): the prompt files are written there.');
+  // SLEEP-GAP-1: one warning per session on a laptop that will fall asleep on battery. On stderr, never a stop.
+  const power = require('./lib/sleepGap.js').powerWarning({ session: readCursor()?.session_id });
+  if (power) console.error(power);
   if (a.includes('--only-rounds')) return fillOnlyRounds(scratch);
   GB.ensure(FOLDER, GIT_ROOT);
   APB.ensure(GIT_ROOT, CONFIG);
@@ -1583,6 +1586,7 @@ export function cmdResume() {
   // ERR-ROUTE-1 (lib/errorRoute.js): the cap routes by the causes. Code and CI causes go on past it with one note line
   // up to errorRoute.hardCap; architecture, security-design and unknown ask (errorRoute.mode ask: every cap asks).
   const EROUTE = require('./lib/errorRoute.js');
+  if (DC.systemClosedRounds(queue, o).length) { edit((q) => { DC.reopenRoundQuestions(q, q.tasks.find((y) => y.id === id)); }); DC.reopenRoundQuestions(queue, o); }
   const routeCauses = EROUTE.resumeCauses(o, { from: fromList, cause: causeFlag });
   if (reason === 'fix' && !again) {
     const cap = DC.fixCap(o, queue, CONFIG, { causes: routeCauses });
@@ -1854,7 +1858,7 @@ export function cmdResume() {
   const FR = require('./lib/fixRound.js');
   const adapter = adapterFor(o);
   const deliverer = reason === 'fix' ? FR.lastTrackAgent(roundRows, id) : null;
-  const transcriptPath = deliverer ? findTranscript(deliverer.agent) : null;
+  const transcriptPath = deliverer ? findTranscript(deliverer.agent, CL.clientsByAgent(roundRows).get(deliverer.agent)) : null;
   let transcriptMtime = null;
   try {
     if (transcriptPath) transcriptMtime = fs.statSync(transcriptPath).mtimeMs;

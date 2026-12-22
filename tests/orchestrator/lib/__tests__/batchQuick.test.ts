@@ -105,6 +105,14 @@ function project(extra: Record<string, unknown>) {
       "    const r = spawnSync(cmd, args, { cwd: at(), encoding: 'utf8', windowsHide: true });",
       '    return { code: r.status, out: r.stdout + r.stderr };',
       '  }',
+      // BATCH-RECHECK-1: the task named in park-at-gate is parked while the first gate runs, so it may not land.
+      `  const [park, queue] = ${JSON.stringify([path.join(folder, 'park-at-gate'), path.join(folder, 'queue.json')])};`,
+      "  if (step === 'batch-gate' && fs.existsSync(park)) {",
+      "    const q = JSON.parse(fs.readFileSync(queue, 'utf8'));",
+      "    q.tasks.find((t) => t.id === fs.readFileSync(park, 'utf8')).parked = { by: 'owner', at: '2026-01-02T00:00:00.000Z', reason: 'wait' };",
+      '    fs.writeFileSync(queue, JSON.stringify(q));',
+      '    fs.rmSync(park);',
+      '  }',
       "  if (step === 'batch-gate' || step === 'batch-files') {",
       "    const broken = spawnSync('git', ['-C', process.env.QUEUE_GIT, 'cat-file', '-e', tip + ':broken.txt']).status === 0;",
       "    if (!broken) return { code: 0, out: 'ALL GREEN' };",
@@ -168,7 +176,8 @@ function project(extra: Record<string, unknown>) {
     writeQueue();
     return tip;
   };
-  return { folder, g, node, run, gateArgs, gateRuns, find, track, addGreen, onBase };
+  const parkAtGate = (id: string) => fs.writeFileSync(path.join(folder, 'park-at-gate'), id);
+  return { folder, g, node, run, gateArgs, gateRuns, find, track, addGreen, onBase, parkAtGate };
 }
 
 const CI = { push: { ciProof: true, ciProofWorkflows: ['CI'] } };
@@ -320,6 +329,41 @@ describe('BATCH-FAST-1: with trusted evidence the batch reuses the green quick g
       expect(a).not.toContain('--full');
     }
     expect(['A', 'B', 'C'].map((id) => p.find(id).status)).toEqual(['done', 'review', 'done']);
+  });
+
+  it('a batch packed again after a landing stop is judged on its new tip: a task that shares a file is gated again, from the new chain', async () => {
+    const p = project(OWN);
+    p.track('A', { 'shared.txt': changed(2, 'A') });
+    p.track('B', { 'shared.txt': changed(25, 'B') });
+    p.track('C', { 'c.txt': 'C\n' });
+    p.parkAtGate('C');
+    const r = await p.run('merge', '--batch', 'A', 'B', 'C');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toMatch(/NOT MERGED C: held in review by owner/);
+    expect(['A', 'B', 'C'].map((id) => p.find(id).status)).toEqual(['done', 'done', 'review']);
+    const [first, second, ...more] = p.gateRuns();
+    expect(more).toEqual([]);
+    // The second gate ran on the tip that landed and started from the new chain's A, not from the first try's commits.
+    const [tip, from] = [p.g(['rev-parse', 'develop']), p.g(['rev-parse', 'develop^1'])];
+    expect(second.tip).toBe(tip);
+    expect(first.tip).not.toBe(tip);
+    expect(second.args[second.args.indexOf('--track-base') + 1]).toBe(from);
+    expect(first.args[first.args.indexOf('--track-base') + 1]).not.toBe(from);
+  });
+
+  it('a batch packed again after a red gate and a landing stop reuses nothing: its new tip is gated', async () => {
+    const p = project(OWN);
+    p.track('A', { 'shared.txt': changed(2, 'A') });
+    p.track('B', { 'shared.txt': changed(25, 'B'), 'broken.txt': 'red\n' });
+    p.track('C', { 'c.txt': 'C\n' });
+    p.track('D', { 'd.txt': 'D\n' });
+    p.parkAtGate('C');
+    const r = await p.run('merge', '--batch', 'A', 'B', 'C', 'D');
+    expect(r.out).toMatch(/CULPRIT B/);
+    expect(r.out).toMatch(/NOT MERGED C: held in review by owner/);
+    expect(['A', 'B', 'C', 'D'].map((id) => p.find(id).status)).toEqual(['done', 'review', 'review', 'done']);
+    expect(p.gateRuns().at(-1)?.tip).toBe(p.g(['rev-parse', 'develop']));
+    expect(r.out).toContain('a gate of this run was red, so the rest is gated again');
   });
 
   it('with the base gate on, a batch that ran no gate records the base as unverified, never green', async () => {

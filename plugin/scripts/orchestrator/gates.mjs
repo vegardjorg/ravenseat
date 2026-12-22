@@ -36,7 +36,8 @@
 // Exit 0 when all are green (or no gates are set up), 1 otherwise, and 4 (NOT RUN) for a track's own --quick/--full run
 // where a command ran nothing on purpose and nothing was red (GT-1 item 4, see "NOT RUN" at the run loop), and 3 (NOT
 // COMPLETED) when the no-progress watchdog stopped a command (STALLED: no output and no child CPU for
-// gates.noProgressMin) and nothing else was red (RV-GWD, see STALL_EXIT).
+// gates.noProgressMin) and nothing else was red (RV-GWD, see STALL_EXIT), or when a test wrapper stopped itself on an
+// overloaded machine and nothing else was red (OVERLOADED, cli/gates/overload.mjs: no verdict, so no evidence either; the second time in a row on the same code: 1).
 //   --log <file>  writes the whole output of each gate to the file (for debugging without filling the context).
 //   --timeout-sec <n>  (--quick/--full) one time budget for the whole list; a gate over it is red (ravenseat merge passes the
 //                 base gate's budget when the quick gates are the base gate, lib/baseHealth.js). GQ-1: the budget starts
@@ -174,6 +175,7 @@ import * as FLK from './cli/gates/flaky.mjs';
 import { makeGateLogs } from './cli/gates/gateLogs.mjs';
 import { healthMode } from './cli/gates/health.mjs';
 import { closingText, logQuoted, medianFullSec, progressMinuteMs, redDigestLines } from './cli/gates/output.mjs';
+import * as OVL from './cli/gates/overload.mjs';
 import * as PRE from './cli/gates/precheck.mjs';
 import { makeRunShell } from './cli/gates/runner.mjs';
 
@@ -703,6 +705,31 @@ function recordEvidence(fields) {
     notStarted: [...skippedAfterStall, ...skippedAfterRed],
   });
   if (windowClosed) evidenceWindow = null; // recordRun closed it
+  return result;
+}
+
+/** SUITE-OVERLOAD-1: the end of a run without a verdict (cli/gates/overload.mjs closeWithoutVerdict), with this run's state. */
+function closeOverloaded() {
+  const GE = require('./lib/gateEvidence.js');
+  const before = WANT.wanted ? BEFORE : null;
+  const branch = headNow().branch;
+  const result = OVL.closeWithoutVerdict({
+    file: evidenceFile(),
+    before,
+    mode,
+    sha: START.sha,
+    tree: START.tree,
+    clean: cleanRun ? true : START.clean,
+    overloaded: [...overloadedGates.keys()],
+    gates,
+    failed: failedGates,
+    setupHash: GE.setupHash(K.gates),
+    track: option('--track') ?? TL.trackFromBranch(branch, K.branchPrefix),
+    branch,
+    mainTree: WANT.mainTree,
+    waitMs: GE.lockWaitMs(K),
+  });
+  if (before) evidenceWindow = null; // recordRun closed it
   return result;
 }
 
@@ -1613,6 +1640,16 @@ const STALL_EXIT = 3;
 /** RV-GWD: did this run stall, with nothing else keeping it from green (every failed command stalled or not started)? */
 const stallOnly = () =>
   stalledGates.size > 0 && failedCount === failedGates.length && failedGates.every((c) => stalledGates.has(c) || skippedAfterStall.includes(c));
+// SUITE-OVERLOAD-1: the commands that stopped themselves on an overloaded machine (command -> why, cli/gates/overload.mjs).
+// As a stall: in failedGates, nothing starts after one (skippedAfterStall) and nothing is rerun. The exit is the same 3,
+// but the run leaves no evidence of its kind: the caller runs the gate again. The second time in a row on the same code it
+// is a plain red with evidence (overloadRepeated). The store is read here, before the first command, so no command can
+// remove the earlier note. A track's own run (no evidence) leaves no note and reads none.
+const overloadedGates = new Map();
+const OVERLOAD_STORE = WANT.wanted ? require('./lib/gateEvidence.js').readStore(evidenceFile()).entries : [];
+const overloadRepeated = () => OVL.repeatedOverload({ commands: [...overloadedGates.keys()], entries: OVERLOAD_STORE, sha: START.sha, tree: START.tree });
+const notCompletedGates = () => stalledGates.size > 0 || overloadedGates.size > 0;
+const overloadOnly = () => OVL.overloadOnly({ failedCount, failedGates, overloadedGates, notStarted: skippedAfterStall, repeated: overloadRepeated() });
 // NOT RUN (GT-1 item 4): in a track's own run (QUEUE_GATE_RUN=own) a command that exits with lib/trackDiff.js
 // NOT_RUN_EXIT ran nothing on purpose (scripts/test-changed.mjs --gate with a FULL pick: a median 52 min against the
 // 900 s budget, so it could only time out). Neither green nor red: not in failedGates (no rerun, no fix brief), and
@@ -1627,6 +1664,8 @@ const notRunGates = [];
 // `let`: a --quick command's dynamic budget (GT-1, dynamicBudgetFor) can move it later, never earlier.
 let deadline = GQ.budgetDeadline(GQ.budgetAfterWait(QUEUE_SETUP) ? Date.now() : RUN_T0, budgetSec);
 let timedOutAny = false;
+/** Did a command end before its own end (budget, stall or overload)? Its output then accounts for no list of red files. */
+const cutShort = () => timedOutAny || overloadedGates.size > 0;
 
 // The lowest free memory during the run, with the load guard's own measure and macOS exception (lib/gateLoad.js).
 const LOAD_LIMIT = loadLimit();
@@ -1710,7 +1749,7 @@ function runScripts() {
   }
 }
 function failingFilesOfRun() {
-  if (mode !== 'full' || !failedGates.length || timedOutAny) return null;
+  if (mode !== 'full' || !failedGates.length || cutShort()) return null;
   const all = [];
   for (const c of failedGates) {
     const files = failingByCommand.get(c);
@@ -1896,7 +1935,7 @@ function raiseLease(grantedSec) {
  * way after a green file rerun). Not started after a red one (fail-fast) or after a stall, as in the main loop.
  */
 async function gateStep(command) {
-  if (FAIL_FAST && failedGates.length && !stalledGates.size) {
+  if (FAIL_FAST && failedGates.length && !notCompletedGates()) {
     // HF-3: a fail-fast run (the batch gate sets QUEUE_GATE_FAIL_FAST=1) starts nothing after the first red command:
     // the verdict is red already, and the culprit search runs only the red command per step. TC-0: gates.failFast too.
     skippedAfterRed.push(command);
@@ -1905,8 +1944,9 @@ async function gateStep(command) {
     if (logFile) fs.appendFileSync(logFile, `\n${skipped}\n`);
     return;
   }
-  if (stalledGates.size) {
-    // After a stall the rest is not started, so the slot is not held by more hung commands.
+  if (notCompletedGates()) {
+    // After a stall the rest is not started, so the slot is not held by more hung commands. After an overload neither:
+    // the run has no verdict anyway, and the machine gets its rest.
     skippedAfterStall.push(command);
     failedCount++;
     failedGates.push(command);
@@ -1941,6 +1981,22 @@ async function gateStep(command) {
   }
   // The first run's time per command (a flaky rerun's time is not added: the health view compares like with like).
   durations[command] = sec;
+  const overload = !refused && !r.timedOut && !r.overflow && r.status > 0 && TF.declaredWrapper(command, readRunFile) ? OVL.overloadStop(r.out) : null;
+  if (overload) {
+    if (rowOut) addFilesToRunRow(rowOut, null, t0);
+    // Not timedOutAny: the time log's timed_out says that the command hit a time limit of its own (lib/batchMerge.js
+    // runTimes makes its time a floor for the whole suite), and this one stopped early.
+    overloadedGates.set(command, overload);
+    failedCount++;
+    failedGates.push(command);
+    const line = `${command.padEnd(width)} OVERLOADED ${Math.round(sec)} s: ${overload}; it stopped itself, ${overloadRepeated() ? 'for the second time in a row on this code: red' : 'not completed, not red'}`;
+    console.log(line);
+    writeGateLog(command, `overloaded, ${Math.round(sec)} s`, r.out);
+    const out = OVL.overloadLogText(r.out);
+    if (logFile) fs.appendFileSync(logFile, `\n===== ${command} (overloaded, ${Math.round(sec)} s) =====\n${logQuoted(out)}\n${line}\n`);
+    releaseSlot();
+    return;
+  }
   const timedOut = r.timedOut;
   if (timedOut) {
     timedOutAny = true;
@@ -1984,6 +2040,7 @@ async function gateStep(command) {
   // Green, but did any test run (lib/zeroTests.js, GS-1)? Only the tail of this command's own output is read.
   if (green) noteZeroTests(command, r.out);
 }
+const TF = require('./lib/trackFlaky.js');
 for (const command of gates) await gateStep(command);
 
 // GATE-FASTLANE-1 r2 (review L3): the fast lane's cap is the lane's rule, not this gate's budget, so a fast-lane run that
@@ -2013,7 +2070,6 @@ if (LANE_CAP_SEC && laneCapBinds && timedOutGates.size) {
   process.exit(again.status ?? 1);
 }
 
-const TF = require('./lib/trackFlaky.js');
 let flakyGates = [];
 // GL-1: the seconds of each rerun (file or command), kept apart from `durations` (the first run's, which the health view
 // compares like with like) and written to the gate row as `rerun_durations`, so the row's duration_s adds up.
@@ -2044,7 +2100,7 @@ const skippedTail = () =>
 // commit (below), and the run is green only when the rerun and every one of them are green. A red rerun: the red
 // stands and they stay unstarted.
 const FILE_PLAN =
-  (mode === 'full' || (mode === 'quick' && failedGates.every((c) => shownByCommand.has(c)))) && FILE_SETUP.enabled && failedGates.length && !stalledGates.size
+  (mode === 'full' || (mode === 'quick' && failedGates.every((c) => shownByCommand.has(c)))) && FILE_SETUP.enabled && failedGates.length && !notCompletedGates()
     ? TF.filePlan({
         ...FILE_SETUP,
         failed: failedGates,
@@ -2070,7 +2126,7 @@ if (FILE_PLAN?.reason) {
   const text = `No file rerun: ${FILE_PLAN.reason}.${mode === 'full' ? ' The full red stands.' : mode === 'quick' ? heavyTail : ''}${skippedTail()}`;
   console.log(text);
   if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
-} else if (!FILE_PLAN && skippedAfterRed.length && failedGates.length && !stalledGates.size) {
+} else if (!FILE_PLAN && skippedAfterRed.length && failedGates.length && !notCompletedGates()) {
   // TC-0: no file rerun possible here (off, or the red files of a --quick command not known): the red stands.
   const text = `No file rerun: ${skippedAfterRed.length} command(s) were not started after the first red one (fail-fast: ${skippedAfterRed.join(' ; ')}). The red stands.`;
   console.log(text);
@@ -2079,7 +2135,7 @@ if (FILE_PLAN?.reason) {
 // GL-1 (EX-S10 12.12: a red quick gate whose files were not known reran the whole command with a fresh budget, 4,042 s in
 // all): a --quick run reruns only its red test files, at most gates.flakyRerunMaxFiles of them, never a heavy whole
 // command (GL-1b: one under QUICK_COMMAND_RERUN_MAX_SEC still gets the command rerun below).
-if (mode === 'quick' && !FILE_PLAN && quickHeavy.length && failedGates.length && !stalledGates.size && !skippedAfterRed.length && TF.setup(K).enabled && WANT.mainTree !== true) {
+if (mode === 'quick' && !FILE_PLAN && quickHeavy.length && failedGates.length && !notCompletedGates() && !skippedAfterRed.length && TF.setup(K).enabled && WANT.mainTree !== true) {
   const text = `No flaky rerun: a --quick run reruns only its red test files (at most gates.flakyRerunMaxFiles), never a whole command that took ${QUICK_COMMAND_RERUN_MAX_SEC} s or more (${quickHeavyText()}), and the failing test files of ${failedGates.filter((c) => !shownByCommand.has(c)).join(' ; ')} are not known. The red stands.`;
   console.log(text);
   if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
@@ -2147,7 +2203,9 @@ if (fileRerunGreen && skippedAfterRed.length) {
     if (skippedAfterRed.length + skippedAfterStall.length === before) ranAfterFileRerun.push(command);
   }
   const red = ranAfterFileRerun.filter((c) => failedGates.includes(c));
-  const text = red.length
+  const text = overloadedGates.size
+    ? `Not completed after the file rerun: ${[...overloadedGates.keys()].join(' ; ')} stopped itself on an overloaded machine.`
+    : red.length
     ? `Red after the file rerun: ${red.join(' ; ')} (a command the fail-fast run had skipped). The run stays red.${skippedTail()}`
     : `After the file rerun: ${ranAfterFileRerun.length} skipped command(s) ran green on the same commit: ${ranAfterFileRerun.join(' ; ')}.`;
   console.log(text);
@@ -2168,7 +2226,7 @@ const RERUN = TF.rerunPlan({
   // rerun (QUICK-FAIL's fallback reran it with a fresh budget when its red files were not known). GL-1b: when every red
   // command took under QUICK_COMMAND_RERUN_MAX_SEC, the cheap whole rerun stays (a flaky linter or small script).
   // TC-0: a fail-fast run that left commands unstarted is never rerun either (the red stands, see the file rerun).
-  failed: (mode === 'quick' && (quickHeavy.length || FILE_PLAN?.runs.length)) || (FILE_PLAN && mode === 'full') || stalledGates.size || skippedAfterRed.length || ranAfterFileRerun.length || failedGates.some((c) => dbRefusal(c)) ? [] : failedGates,
+  failed: (mode === 'quick' && (quickHeavy.length || FILE_PLAN?.runs.length)) || (FILE_PLAN && mode === 'full') || notCompletedGates() || skippedAfterRed.length || ranAfterFileRerun.length || failedGates.some((c) => dbRefusal(c)) ? [] : failedGates,
   startSha: START.sha,
   startClean: START.clean,
   // A time-out is not rerun (lib/trackFlaky.js rerunPlan says why): a second full budget usually stops again.
@@ -2186,7 +2244,7 @@ if (RERUN.commands.length) {
   } else if (result.rerunTimedOut) timedOutAny = true;
 }
 
-const QUAR = require('./lib/quarantine.js').applyToRun({ config: K, folder: require('./lib/queueConfig.js').dataFolder(), failed: failedGates, filesOf: (c) => { const f = failingByCommand.get(c); if (!Array.isArray(f)) return null; const still = f.filter((x) => !fileRerunRed || fileRerunRed.includes(x)); return still.length ? still : null; }, outputOf: (c) => outputByCommand.get(c) ?? null, notEligible: (c) => timedOutGates.has(c) || stalledGates.has(c) || skippedAfterStall.includes(c) || Boolean(dbRefusal(c)), timedOut: timedOutAny }); for (const t of QUAR.lines) { console.log(t); if (logFile) fs.appendFileSync(logFile, `\n${t}\n`); } if (QUAR.green) { failedGates.length = 0; failedCount = 0; fileRerunRed = null; LAYERS.add('quarantine'); }
+const QUAR = require('./lib/quarantine.js').applyToRun({ config: K, folder: require('./lib/queueConfig.js').dataFolder(), failed: failedGates, filesOf: (c) => { const f = failingByCommand.get(c); if (!Array.isArray(f)) return null; const still = f.filter((x) => !fileRerunRed || fileRerunRed.includes(x)); return still.length ? still : null; }, outputOf: (c) => outputByCommand.get(c) ?? null, notEligible: (c) => timedOutGates.has(c) || stalledGates.has(c) || overloadedGates.has(c) || skippedAfterStall.includes(c) || Boolean(dbRefusal(c)), timedOut: cutShort() }); for (const t of QUAR.lines) { console.log(t); if (logFile) fs.appendFileSync(logFile, `\n${t}\n`); } if (QUAR.green) { failedGates.length = 0; failedCount = 0; fileRerunRed = null; LAYERS.add('quarantine'); }
 // FAILFAST-RERUN-1 (A4), fail closed: a run never ends green while a command its fail-fast skipped never ran (a
 // quarantine that greened the red command, or any path that cleared the red without the skipped commands running).
 if (!failedGates.length && skippedAfterRed.length) {
@@ -2229,8 +2287,9 @@ const deltaProblem =
         : unseenTests().length
           ? `the quick gate did not show that it ran ${unseenTests().slice(0, 3).join(', ')} (a delta proof needs vitest's per-file lines for every changed test)`
           : null;
-// Only now does this process (the orchestrator's side) record the evidence.
-const recorded = recordEvidence({
+// Only now does this process (the orchestrator's side) record the evidence. SUITE-OVERLOAD-1: a run that only stopped on an
+// overloaded machine records none, but its tamper check runs; a changed git surface is recorded as red the usual way.
+const recorded = overloadOnly() && !surfaceChange ? closeOverloaded() : recordEvidence({
   kind: mode,
   ran: gates,
   // ECO-4: the paths rows a --quick run skipped (recorded once cli/gates/evidence.mjs passes it on, see the WIRE lines).
@@ -2257,16 +2316,22 @@ const recorded = recordEvidence({
 // LH-T2b: the evidence is recorded, so the lock goes back now, before the flaky findings and the clean copy's removal.
 releaseEvidenceLock();
 // The store or the git surface changed while the gate commands ran: the run is red whatever the gates said.
-// Nothing red but a command that ran nothing (NOT RUN): 4, never 0. RV-GWD: nothing red but a stall: STALL_EXIT (3).
+// Nothing red but a command that ran nothing (NOT RUN): 4, never 0. RV-GWD: nothing red but a stall, or an overload stop
+// (SUITE-OVERLOAD-1): STALL_EXIT (3).
 const untouched = !deltaProblem && !recorded.tampered && !surfaceChange;
-const exitCode = failedCount === 0 && untouched ? (notRunGates.length ? 4 : 0) : stallOnly() && untouched ? STALL_EXIT : 1;
+const exitCode = failedCount === 0 && untouched ? (notRunGates.length ? 4 : 0) : (stallOnly() || overloadOnly()) && untouched ? STALL_EXIT : 1;
+const NO_VERDICT = overloadOnly() && exitCode === STALL_EXIT;
+// SUITE-OVERLOAD-1: in the time log a command an overload stopped, and what never started after it, has no result: not
+// run, not red, no time of its own. Only the red second stop in a row counts as a red run of the command.
+const NO_RESULT = overloadedGates.size ? [...(overloadRepeated() ? [] : overloadedGates.keys()), ...skippedAfterStall] : [];
+for (const c of overloadedGates.keys()) delete durations[c];
 logRun({
   kind: mode,
   // A NOT RUN command is left out of `gates` (and named in not_run), so the health view never counts it as a run.
   // HF-3b: commands a fail-fast run never started are not runs either.
-  ran: gates.filter((c) => !notRunGates.includes(c) && !skippedAfterRed.includes(c)),
-  notRun: [...notRunGates, ...skippedAfterRed.filter((c) => !notRunGates.includes(c))],
-  failed: failedGates,
+  ran: gates.filter((c) => !notRunGates.includes(c) && !skippedAfterRed.includes(c) && !NO_RESULT.includes(c)),
+  notRun: [...notRunGates, ...skippedAfterRed.filter((c) => !notRunGates.includes(c)), ...NO_RESULT],
+  failed: failedGates.filter((c) => !NO_RESULT.includes(c)),
   durationSec: (Date.now() - start) / 1000,
   exit: exitCode,
   timedOut: timedOutAny,
@@ -2283,7 +2348,7 @@ logRun({
 // REV-L3: a finding per flaky test file only now, after the tamper and git surface checks: a tampered run files none.
 if (!recorded.tampered && !surfaceChange) FLK.fileFlakyFindings(flakyFiles, { green: failedCount === 0, want: WANT, startSha: START.sha, mode, cwd });
 // Probably load, not the code. Only a remark: the exit code above is already decided and stays as it is.
-const loadRemark = GL.loadLine({ red: failedCount > 0 || timedOutAny, minFreePct: minFreeMemoryPct, limitPct: LOAD_LIMIT });
+const loadRemark = GL.loadLine({ red: failedCount > 0 || cutShort(), minFreePct: minFreeMemoryPct, limitPct: LOAD_LIMIT });
 if (loadRemark) {
   console.log(loadRemark);
   // In the log too: ravenseat receive and ravenseat merge take the fix brief and the base report from the log's tail.
@@ -2339,6 +2404,10 @@ else
       ? `ALL GREEN: ${gates.length} gate(s) --${mode} in ${total} s${flakyFiles.length ? ` (flaky: green on a rerun of only ${TF.filesText(flakyFiles)})` : flakyGates.length ? ` (flaky: green on a rerun of ${flakyGates.join(' ; ')})` : ''}${QUAR.green ? ` (quarantined: ${[...QUAR.files, ...QUAR.loadNotes.map((c) => `load note on ${c}`)].join(', ')})` : ''}${PATH_PLAN.skipped.length ? ` (skipped, no change under their paths: ${PATH_PLAN.skipped.map((s) => s.cmd).join(' ; ')})` : ''}`
       : closingLine(),
   );
+// SUITE-OVERLOAD-1: no verdict ends here, before the red digest, the red files and the CI annotations. The log gets the
+// line too: receive and merge tell a run without a verdict from its log.
+if (logFile && overloadedGates.size && !surfaceChange && !recorded.tampered) fs.appendFileSync(logFile, `\n${closingLine()}\n`);
+if (NO_VERDICT) process.exit(exitCode);
 // OUT-TRIM-2: a digest per command still red (redDigestLines), in the log only: its readers take the log's tail, and
 // the console already has one result line per command. Before the red file lines below, so those stay last.
 if (logFile && failedCount)
@@ -2363,7 +2432,7 @@ if (RED_FILES?.length) {
 // commands as its "files" and as the run-only line, so the batch culprit search runs just them per step (seconds),
 // not the whole full gate per step.
 const RED_COMMANDS_ONLY =
-  process.env.QUEUE_GATE_FAIL_FAST === '1' && !RED_FILES?.length && mode === 'full' && failedCount && !timedOutAny && !surfaceChange && !recorded.tampered &&
+  process.env.QUEUE_GATE_FAIL_FAST === '1' && !RED_FILES?.length && mode === 'full' && failedCount && !cutShort() && !surfaceChange && !recorded.tampered &&
   failedGates.every((c) => !failingByCommand.get(c)?.length && gateType(c) !== 'test');
 // HF-3b: a test command that died without a summary (no failing file read) is not "run only it": that would be the whole
 // suite per step of the culprit search, without the full gate's own care; the normal red path names it.
@@ -2397,6 +2466,11 @@ process.exit(exitCode);
 
 /** The closing line of a run that is not green (GT-1, cli/gates/output.mjs closingText). */
 function closingLine() {
+  if (overloadedGates.size) {
+    const own = gateLogsOf(failedGates);
+    const log = `${logFile ? `, full log: ${logFile}` : ''}${own.length ? `, full output: ${own.join(' ; ')}` : ''}`;
+    return OVL.overloadClosing({ failedCount, failedGates, overloadedGates, notStarted: skippedAfterStall, repeated: overloadRepeated(), gateCount: gates.length, mode, total, log });
+  }
   return closingText({
     failedGates,
     failedCount,

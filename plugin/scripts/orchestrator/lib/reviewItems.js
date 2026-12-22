@@ -961,7 +961,7 @@ function reportsOf(agents, chosen, logic) {
     .map((x) => ({
       type: x.type,
       time: x.row?.time ?? null,
-      ...readReport(logic.lastAnswer(x.text), logic),
+      ...readReport(logic.lastAnswer(x.text, { client: x.row ?? null }), logic),
       bound: bindingOf(mission(x.text)),
     }));
 }

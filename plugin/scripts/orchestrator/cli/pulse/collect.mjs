@@ -926,7 +926,8 @@ export function pulseLog(queue) {
   const rows = () => (cache ??= timeLogRowsFrom(TIME_LOG, from));
   const goneRows = () => {
     if (!open.length || !(L.silentMinFor(queue) > 0)) return null;
-    const label = (agentId) => labelFromHead(findTranscript(agentId));
+    const clients = require('./lib/clients/index.js').clientsByAgent(rows());
+    const label = (agentId) => labelFromHead(findTranscript(agentId, clients.get(agentId)));
     return AT.relabelRows(rows(), label, { from: attemptFrom });
   };
   return { rows, goneRows };

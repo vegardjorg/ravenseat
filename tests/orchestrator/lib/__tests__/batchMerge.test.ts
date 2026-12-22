@@ -621,6 +621,7 @@ describe('merge --batch: packing', { concurrent: true, timeout: 240_000 }, () =>
     const p = project();
     p.track('A', { 'a.txt': 'A\n' });
     p.track('B', { 'b.txt': 'B\n' });
+    p.env.QUEUE_MERGE_LOCK_WAIT_MS = '300';
     p.force({ holdLock: true });
     const r = await p.run('merge', '--batch', 'A', 'B');
     expect(r.code).toBe(1);

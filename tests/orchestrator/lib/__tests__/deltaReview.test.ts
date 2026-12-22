@@ -158,6 +158,17 @@ describe('reviewRecord, packageSection and the reviewer prompt', () => {
     expect(without).not.toMatch(/check/i);
   });
 
+  it('a delta with findings to check asks for the FIXED line, in the package and the prompt; one without does not (FR-157)', () => {
+    const d = { from: 'a', to: 'c', round: 1 };
+    const ASK = /`FIXED: <key>, <key>`.*Leave out every finding you did not verify/;
+    expect(DR.packageSection(d, { previousFindings: true }).join('\n')).toMatch(ASK);
+    expect(DR.packageSection(d, { findingsUnavailable: true }).join('\n')).toMatch(ASK);
+    expect(DR.reviewerLine({ ...d, findings: 'findings.md' })).toMatch(ASK);
+    expect(DR.reviewerLine({ ...d, findingsUnavailable: true })).toMatch(ASK);
+    for (const none of [DR.packageSection(d).join('\n'), DR.reviewerLine(d), DR.packageSection({ ...d, stale: true }).join('\n'), DR.reviewerLine({ ...d, stale: true })])
+      expect(none).not.toMatch(/FIXED:/);
+  });
+
   it('reviewPackageIndex and reviewerPrompt keep the whole-package text without delta and say delta with it', () => {
     const task = { id: 'A', class: 'K', title: 'T', branch: 'queue/A' };
     const full = L.reviewPackageIndex({ o: task, branch: 'queue/A', stat: '1 file', base: 'develop', migrFolder: null });

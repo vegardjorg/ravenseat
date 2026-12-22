@@ -175,6 +175,8 @@ export const ELSEWHERE = {
   'apply.json': ['inside codex/backups/<id>/ (family codex-setup)', ['lib/clients/codex/setupApply.js']],
   // AGW-WRITE-1: the Antigravity worker's per-track settings file, inside the track worktree, never the data folder.
   'agy-settings.json': ['inside <worktree>/.ravenseat-scratch (Antigravity writing worker)', ['lib/clients/antigravity/setupPlan.js']],
+  // RECEIVE-REGRESS-FAST-1: read only, from the project's scripts/ folder.
+  'slow-e2e.json': ["the project's list of slow test files, scripts/slow-e2e.json (lib/testRegression.js)", ['lib/testRegression.js']],
 };
 /** Folder name constants that are not a folder at the top of the data folder, and the scripts that hold them. */
 export const ELSEWHERE_DIRS = {

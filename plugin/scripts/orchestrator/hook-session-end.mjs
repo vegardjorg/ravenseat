@@ -25,7 +25,8 @@ async function main() {
   let s = '';
   for await (const chunk of process.stdin) s += chunk;
   // The payload in the core's names (lib/clients/claude/hookInput.js, through the adapter).
-  const input = require('./lib/clients/index.js').clientFor().hooks.read(JSON.parse(s || '{}'));
+  const adapter = require('./lib/clients/index.js').clientFor();
+  const input = adapter.hooks.read(JSON.parse(s || '{}'));
   const sessionId = input.session ?? null;
   if (!sessionId) return;
   const { dataFolder, timeLog } = require('./lib/queueConfig.js');
@@ -37,7 +38,8 @@ async function main() {
   } catch {
     orchestrator = false; // no cursor: not the orchestrator
   }
-  if (input.transcript) ER.updateSessionUsage(folder, { session: sessionId, transcript: input.transcript });
+  // The hook's own client, never the host's reader (HOST-AUDIT-FIX-1: RAVENSEAT_HOST=codex dropped the usage).
+  if (input.transcript) ER.updateSessionUsage(folder, { session: sessionId, transcript: input.transcript, client: adapter.id });
   const row = ER.sessionRowFromState(ER.readSessionState(path.join(folder, ER.SESSION_FILE)), sessionId, {
     trigger: 'end',
     orchestrator,

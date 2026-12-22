@@ -1742,7 +1742,7 @@
           "type": "integer"
         },
         "partialSplit": {
-          "description": "A partial merge closes the task and splits the rest. On: after a green merge of a PARTIAL delivery (partial-auto or --allow-partial) the task is set done the same way as any merge (open review and WIRE items still hold it), and <id>-REST is added in waiting with the original mission plus the report's \"Not done\" part and the handover. Tasks that depend on it are released; one the rest names waits on <id>-REST. Off: the task stays in review until a finished delivery.",
+          "description": "A partial merge closes the task and splits the rest. On: after a green merge of a PARTIAL delivery (partial-auto or --allow-partial) the task is set done the same way as any merge (open review and WIRE items still hold it), and <id>-REST is added in waiting, with only the open points of the newest report (none open: no rest task). Tasks that depend on it are released; one the rest names waits on <id>-REST. Off: the task stays in review until a finished delivery.",
           "default": true,
           "type": "boolean"
         },

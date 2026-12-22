@@ -12,7 +12,7 @@
 //
 // Used by: cli/view.mjs, cli/run.mjs, cli/merge.mjs, cli/taskEdit.mjs, cli/tasks.mjs, cli/cost.mjs, cli/cloud.mjs, cli/orchestrator.mjs.
 // Tested in: lib/__tests__/queueNoAgent.test.ts, queueSilent.test.ts, queueLoadLimit.test.ts, queueMigrBlock.test.ts, loadSlots.test.ts,
-//   contextGuard.test.ts and the other tests that spawn queue.mjs.
+//   gitShare.test.ts, contextGuard.test.ts and the other tests that spawn queue.mjs.
 // =============================================================
 
 import fs from 'node:fs';
@@ -29,7 +29,6 @@ import { missionLinkLines } from './taskLinksCheck.mjs';
 // client adapters. The paths stay static strings, so scripts/test-changed.mjs still follows them; require caches.
 const at = () => require('./lib/logic/attempt.js');
 const cl = () => require('./lib/clients/index.js');
-const TR = { readLines: (...a) => require('./lib/clients/claude/transcript.js').readLines(...a) };
 /** The cap of the log-time.mjs child (LH-T6): one line in the time log, so a hung child is cut and the queue goes on. */
 const LOG_TIME_TIMEOUT_MS = 120_000;
 
@@ -210,16 +209,21 @@ export function findTranscript(agentId, rowOrAttempt = null) {
  * One streamed pass over an agent's transcript (TM-1: never the whole file in memory; readLines and
  * timeCost.transcriptDigest): { stat, text }, where stat is the analysis and text a small JSONL with the mission row and
  * the last answer row (all the text readers here use). Null when the file is missing, empty or too large.
+ * `row` is the agent's time log row: its client reads the file (no client: the legacy one, Claude), never the host.
  */
-function readTranscript(filePath) {
+function readTranscript(filePath, row = null) {
   try {
     if (!filePath || fs.statSync(filePath).size > MAX_TRANSCRIPT) return null;
-    const d = TK.transcriptDigest(TR.readLines(filePath), { idleGapMin: idleGapMin() });
+    const tr = cl().transcriptsOf(row);
+    if (typeof tr?.readLines !== 'function') return null;
+    const d = TK.transcriptDigest(tr.readLines(filePath), { idleGapMin: idleGapMin(), client: row });
     return d.lines ? d : null;
   } catch {
     return null;
   }
 }
+/** The last answer of an agent from taskAgents, read with its row's client (logic/results.js lastAnswer). */
+const answerOf = (a) => L.lastAnswer(a.text, { client: a.row ?? null });
 /**
  * The rows in the time log, across its monthly archives (lib/timeLogArchive.js, owner decision B5). `from` (ms or ISO)
  * is the start of the caller's window: archives that ended well before it are not read. Throws when there is no log.
@@ -248,8 +252,8 @@ export function taskAgents(o, to = new Date().toISOString()) {
   const { secure, uncertainOnes } = L.agentsForTask(readTimeLog({ from }), o.id, { from, to });
   const out = [];
   for (const a of [...secure, ...uncertainOnes.map((x) => ({ ...x, uncertain: true }))]) {
-    const filePath = findTranscript(a.agent);
-    const d = readTranscript(filePath);
+    const filePath = findTranscript(a.agent, a.row);
+    const d = readTranscript(filePath, a.row);
     const text = d?.text ?? null;
     // The mission names the task as a word or in the reviewer's path (logic/results.js missionNamesTask).
     if (a.uncertain && !L.missionNamesTask(text, o.id)) continue;
@@ -285,7 +289,7 @@ export function recordKilledAgents(o, to = new Date().toISOString()) {
       const filePath = findTranscript(start.agent_id, start);
       if (!filePath) continue;
       if (Date.now() - fs.statSync(filePath).mtimeMs < KILLED_QUIET_MS) continue;
-      const d = readTranscript(filePath);
+      const d = readTranscript(filePath, start);
       if (!d) continue;
       const { stat } = d;
       const firstMessage = L.firstUserMessage(d.text);
@@ -305,7 +309,7 @@ function measureCost(agents) {
   return L.sumCost(
     agents.map((a) => {
       if (a.stat || a.text) {
-        const t = a.stat ?? TK.analyzeTranscript(a.text, { idleGapMin: idleGapMin() });
+        const t = a.stat ?? TK.analyzeTranscript(a.text, { idleGapMin: idleGapMin(), client: a.row ?? null });
         // Time spent = active time (idle gaps left out); older analyses without it use the wall time.
         const seconds = t.active_s ?? t.duration_s;
         return {
@@ -317,7 +321,7 @@ function measureCost(agents) {
           turns: t.modelTurns,
           minutes: seconds != null ? seconds / 60 : null,
           // The reviewer's FINDINGS numbers per agent (the helper measurement, queueHelpers.helperStatistics).
-          findings: L.REVIEWER_TYPES.includes(a.type) ? L.parseFindings(L.lastAnswer(a.text)) : null,
+          findings: L.REVIEWER_TYPES.includes(a.type) ? L.parseFindings(answerOf(a)) : null,
           thinking_tokens: t.thinking_tokens,
           thinking_turns: t.thinking_turns,
           cc_version: t.cc_version,
@@ -346,7 +350,7 @@ export function lastTrackReply(agents) {
     .filter((a) => TK.isBuildAgent(a.type))
     .sort((x, y) => Date.parse(y.row.time) - Date.parse(x.row.time));
   for (const a of track) {
-    const s = a.text ? L.lastAnswer(a.text) : null;
+    const s = a.text ? answerOf(a) : null;
     if (s) return s;
   }
   return null;
@@ -442,9 +446,76 @@ export function deliveryWarning({ update = false } = {}) {
     return [];
   }
 }
+// ---- One git answer per question (GIT-SHARE-1) ----
+// The checks below ask for the same worktree list and the same last commit several times in one command, and each ask
+// is a new process. An answer is shared only while the ref files it came from are unchanged, so no caller has to say
+// that it moved a ref: a commit, a switch or a worktree added by any step (or another session) is seen by itself.
+// In memory only: gone when the command ends.
+/**
+ * What the answer to `args` depends on, read from the repository's own files; null when that is not known (another
+ * question, a git variable that moves the repository, no .git in `root`, a reftable repo, a file that cannot be read).
+ * The worktree list: every worktree's HEAD and folder. The sha of a worktree's branch is not in it, so a shared list is
+ * right about paths and branches (all these checks use), not about `head`.
+ */
+function gitMark(root, args) {
+  const list = args.join(' ') === 'worktree list --porcelain';
+  const ref = args[0] === 'log' && args[1] === '-1' && args[2] === '--format=%ct' && args[4] === '--' && args.length === 5 ? args[3] : null;
+  if (!list && !ref?.startsWith('refs/heads/')) return null;
+  const text = (...p) => fs.readFileSync(path.join(...p), 'utf8');
+  /** `fn()`, or `other` when the file or folder is not there; any other error goes up (then git is asked). */
+  const orMissing = (fn, other) => {
+    try {
+      return fn();
+    } catch (e) {
+      if (e?.code === 'ENOENT') return other;
+      throw e;
+    }
+  };
+  try {
+    if (require('./lib/gitHead.js').GIT_ENV.some((k) => process.env[k])) return null;
+    let gitDir = path.join(root, '.git');
+    if (fs.statSync(gitDir).isFile()) gitDir = path.resolve(root, text(gitDir).replace(/^gitdir: /, '').trim());
+    const common = path.resolve(gitDir, orMissing(() => text(gitDir, 'commondir').trim(), '.'));
+    if (fs.existsSync(path.join(common, 'reftable'))) return null;
+    if (list) {
+      const dir = path.join(common, 'worktrees');
+      const names = orMissing(() => fs.readdirSync(dir), []).sort();
+      return JSON.stringify([text(common, 'HEAD'), ...names.map((n) => [n, text(dir, n, 'HEAD'), text(dir, n, 'gitdir')])]);
+    }
+    const loose = orMissing(() => text(common, ref).trim(), null);
+    if (loose != null) return /^[0-9a-f]{40,64}$/.test(loose) ? loose : null;
+    const packed = fs.statSync(path.join(common, 'packed-refs'), { bigint: true });
+    return `packed ${packed.ino} ${packed.size} ${packed.mtimeNs}`;
+  } catch {
+    return null; // error-ignored: not sure, so git is asked
+  }
+}
+/**
+ * `git` (as gitRead: args to stdout, null on failure) for the repository in `root`, asked once per question while its
+ * mark stands (gitMark, taken before git runs). A failed call is never kept.
+ * @param {(args: string[]) => string|null} git
+ * @param {string} root
+ */
+export function shareGit(git, root) {
+  const kept = new Map();
+  return (args) => {
+    const mark = gitMark(root, args);
+    if (mark == null) return git(args);
+    const key = args.join('\0');
+    const hit = kept.get(key);
+    if (hit?.mark === mark) return hit.out;
+    const out = git(args);
+    if (out == null) kept.delete(key);
+    else kept.set(key, { mark, out });
+    return out;
+  };
+}
+let gitSharer = null;
+/** gitRead for the checks in this file, shared within the command. */
+const gitShared = (args) => (gitSharer ??= shareGit(gitRead, GIT_ROOT))(args);
 /** The time of the newest commit on a task's branch in ms, or null. */
 function lastCommitMs(o) {
-  const s = String(gitRead(['log', '-1', '--format=%ct', `refs/heads/${o.branch}`, '--']) ?? '').trim();
+  const s = String(gitShared(['log', '-1', '--format=%ct', `refs/heads/${o.branch}`, '--']) ?? '').trim();
   return /^\d+$/.test(s) ? Number(s) * 1000 : null;
 }
 /**
@@ -455,7 +526,7 @@ function lastCommitMs(o) {
  */
 export function findWithoutAgent(queue) {
   try {
-    const worktreeBranches = new Set(G.readWorktrees(gitRead).map((w) => w.branch).filter(Boolean));
+    const worktreeBranches = new Set(G.readWorktrees(gitShared).map((w) => w.branch).filter(Boolean));
     return L.noAgentTracks(queue, {
       worktreeBranches,
       reportOf: (o) => trackReport(o).report,
@@ -476,19 +547,22 @@ export function findWithoutAgent(queue) {
 export function activityFor(queue, o) {
   try {
     const ACT = require('./lib/trackActivity.js');
-    const worktrees = G.readWorktrees(gitRead).filter((w) => w.branch);
+    const worktrees = G.readWorktrees(gitShared).filter((w) => w.branch);
     return ACT.lastActivity({
       branch: o.branch,
       worktree: worktrees.find((w) => w.branch === o.branch)?.path ?? null,
       trackDirs: trackRoots(o).map((r) => path.join(r, o.id)),
       agents: ACT.agentsByTask(readTimeLog({ from: activeFrom([o]) }), [o.id]).get(o.id) ?? null,
       findTranscript,
-      git: gitRead,
+      git: gitShared,
     });
   } catch {
     return { ms: null, source: null };
   }
 }
+
+/** SLEEP-GAP-1: how long the machine slept in from..to (ms), from the stretches in stuck-sweep.json (lib/sleepGap.js). */
+const sleptIn = (from, to) => require('./lib/sleepGap.js').sleptIn(require('./lib/stuckSweep.js').readMemory(FOLDER), from, to);
 
 /**
  * Silent tracks (queueLogic.silentTracks): running, a worktree has the branch, but no sign of life for limits.silentMin
@@ -500,7 +574,7 @@ export function findSilent(queue, { rows = null } = {}) {
   try {
     const limitMin = L.silentMinFor(queue);
     if (!(limitMin > 0)) return [];
-    const worktrees = G.readWorktrees(gitRead).filter((w) => w.branch);
+    const worktrees = G.readWorktrees(gitShared).filter((w) => w.branch);
     const worktreeBranches = new Set(worktrees.map((w) => w.branch));
     const candidates = L.silentCandidates(queue, worktreeBranches);
     if (!candidates.length) return [];
@@ -519,7 +593,7 @@ export function findSilent(queue, { rows = null } = {}) {
         trackDirs: trackRoots(o).map((r) => path.join(r, o.id)),
         agents: agents.get(o.id) ?? null,
         findTranscript,
-        git: gitRead,
+        git: gitShared,
         freshMs,
       }).ms;
     }
@@ -529,6 +603,7 @@ export function findSilent(queue, { rows = null } = {}) {
       hasReport: (o) => L.reportSinceStart(o, trackReport(o).report),
       now,
       limitMin,
+      sleptMs: sleptIn,
     });
     if (!list.length) return list;
     // An old worktree can hold the branch of a track no agent took: that one has its own warning.
@@ -555,6 +630,7 @@ export function findSilent(queue, { rows = null } = {}) {
             worktree: worktrees.find((w) => w.branch === o?.branch)?.path ?? null,
             transcript: newest?.p ?? null,
             agent: newest?.id ?? null,
+            client: a?.clients?.get(newest?.id) ?? null,
             config: CONFIG,
             now,
           };
@@ -592,7 +668,7 @@ export function findSpinning(queue, { silent = [], rows = null } = {}) {
     const SP = require('./lib/trackSpin.js');
     const limitMin = SP.spinMinFor(queue);
     if (!(limitMin > 0)) return [];
-    const worktreeBranches = new Set(G.readWorktrees(gitRead).map((w) => w.branch).filter(Boolean));
+    const worktreeBranches = new Set(G.readWorktrees(gitShared).map((w) => w.branch).filter(Boolean));
     const candidates = L.silentCandidates(queue, worktreeBranches);
     if (!candidates.length) return [];
     const ACT = require('./lib/trackActivity.js');
@@ -640,12 +716,13 @@ export function mergeBlock(id, code, note) {
 // ---- Attempts (the rules in lib/logic/attempt.js) ----
 /** The report and handover for a task: its current attempt's folder when it names one, otherwise the mtime rule. */
 export const trackReport = (o, roots = trackRoots(o)) => L.findTrackReport(o.id, roots, undefined, undefined, at().current(o));
-/** The label an agent's mission gives it, from its transcript; null when there is none yet. */
-function labelFromTranscript(agentId) {
+/** The label an agent's mission gives it, from its transcript; null when there is none yet. `row` names its client. */
+function labelFromTranscript(agentId, row = null) {
   // Only the lines up to the mission row are read (the loop stops there; readLines closes the file).
-  const filePath = findTranscript(agentId);
+  const filePath = findTranscript(agentId, row);
+  const tr = filePath ? cl().transcriptsOf(row) : null;
   let first = null;
-  for (const line of filePath ? TR.readLines(filePath) : []) {
+  for (const line of typeof tr?.readLines === 'function' ? tr.readLines(filePath) : []) {
     first = line.includes('"user"') ? L.firstUserMessage(line) : null;
     if (first != null) break;
   }
@@ -660,7 +737,9 @@ export function attemptRows(tasks) {
   const open = tasks.filter((o) => at().hasOpen(o?.attempts));
   if (!open.length) return [];
   const from = Math.min(...open.flatMap((o) => o.attempts.filter((x) => x.state !== 'ended').map((x) => Date.parse(x.reserved))));
-  return at().relabelRows(readTimeLog({ from }), labelFromTranscript, { from });
+  const rows = readTimeLog({ from });
+  const clients = cl().clientsByAgent(rows);
+  return at().relabelRows(rows, (id) => labelFromTranscript(id, clients.get(id)), { from });
 }
 /** Brings a task's attempts up to date with the rows (the caller holds the lock). True when something changed. */
 export function syncAttempts(o, rows) {
@@ -685,14 +764,18 @@ export function findGone(queue, tasks = queue?.tasks ?? [], rows = null, { faile
     if (!open.length) return [];
     // The session rows (SessionEnd) are in the same log; attemptRows reads from the oldest open reservation.
     const list = rows ?? attemptRows(open);
+    const now = Date.now();
+    // SLEEP-GAP-1: a launched track whose heartbeat is old may only have slept with the machine.
+    const awakeQuiet = (g) => require('./lib/sleepGap.js').goneAwake(g, { sleptMs: sleptIn, now, quietMs: quietMin * 60_000 });
     return require('./lib/trackActivity.js').goneAttempts({
+      now,
       tasks: open,
       rows: list,
       cursor: readCursor(),
       // HN-2: each attempt's own client (find gets the attempt; sessionOf the reader transcriptsOf gave it).
       find: findTranscript,
       quietMin,
-    });
+    }).filter(awakeQuiet);
   } catch {
     return failed; // error-ignored: a warning that cannot be read is no warning ([] by default)
   }
@@ -849,7 +932,7 @@ export function measureTask(o) {
     ? L.batchFindings(findingsFlag.map((f) => L.parseFindings(f)))
     : L.batchFindings(
         [
-          ...agents.filter((x) => L.REVIEWER_TYPES.includes(x.type) && x.text).map((x) => ({ type: x.type, text: L.lastAnswer(x.text) })),
+          ...agents.filter((x) => L.REVIEWER_TYPES.includes(x.type) && x.text).map((x) => ({ type: x.type, text: answerOf(x) })),
           ...fileAnswers(o),
         ].map((x) => L.parseFindings(x.text, { reviewer: x.type })),
       );
@@ -905,7 +988,7 @@ export function reviewerFindingsLines(o) {
   return [
     ...taskAgents(o)
       .filter((x) => L.REVIEWER_TYPES.includes(x.type) && x.text)
-      .map((x) => ({ type: x.type, r: L.reportFindings(L.lastAnswer(x.text)) })),
+      .map((x) => ({ type: x.type, r: L.reportFindings(answerOf(x)) })),
     ...fileAnswers(o).map((x) => ({ type: x.type, r: L.reportFindings(x.text) })),
   ]
     .filter((x) => x.r)

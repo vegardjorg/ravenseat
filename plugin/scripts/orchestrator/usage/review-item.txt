@@ -10,8 +10,12 @@ node scripts/orchestrator/queue.mjs review-item <id> <item> --commit <sha> | --t
       writes a finding log row with the disposition. Refused inside a track worktree; logged, so undo takes it back.)
      A fix in another file closes it with evidence: a docs change for a finding that asks for docs, a file the
      finding text names, or the key in the commit message; otherwise --fixed-elsewhere "<one line why>" (logged as
-     fixed, never rejected). Without any of these the plain refusal stays.
-node scripts/orchestrator/queue.mjs review-item <id> --defer-all-L   (every open deferrable LOW into one batch task)
+     fixed, never rejected). Without any of these the plain refusal stays. A finding about the tests (test-weakening,
+     or any reviewer-tests finding) closes with a commit newer than the reviewed one that adds or changes a test file.
+     A green delta review of the task's recorded review (its commit and round) closes the findings it names on a line
+     FIXED: <key>, <key>, whichever reviewer raised them (a report written as a file: only its own reviewer type).
+node scripts/orchestrator/queue.mjs review-item <id> --defer-all-L   (every open deferrable LOW into one batch task; a
+     new one starts as proposed, so it waits for an approval)
 node scripts/orchestrator/queue.mjs review-item <id> --round <n> --commit <sha>
      (every open item of review round n that the commit fixed, one line each, the same checks as --commit; the ones
       it cannot close are named and stay open)

@@ -239,4 +239,11 @@ const HELP_TEXTS = Object.freeze({
   'stat.qa.verdict': {
     tip: 'Silent, or verify red-case test: no red or flaky run in 50 or more runs. It may guard a rare fault, so test that it can go red. Flaky: red and green on the same code.',
   },
+  // ---- MODEL-BOARD-SIMPLE-1: the Models card in Settings ----
+  'settings.models': {
+    tip: 'Which model new tasks of each type start with, and how much effort (thinking) they use. A task with its own model or effort keeps it. Reviewers are not changed here.',
+    more: {
+      text: 'An effort can start another agent, and that agent can have another model: a choice lists both before you save it. What a choice saves is not measured beforehand. After a try, compare the fix rate in Statistics, Roles and models: many more fix rounds can cost more than a lighter model saves.',
+    },
+  },
 });
