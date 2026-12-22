@@ -38,13 +38,14 @@ New test files count as owned: a test file a track adds directly in a `__tests__
 
 At `receive`, the merge-base version of each existing test file the branch modified (not added, not deleted) runs
 against the delivered tip, each file on its own, in a temporary copy of the tip (never the track's worktree, never
-committed), with the project's test command for named files (`tests.runFiles`, else `gates.redOnBase`) inside the gate
-budget (`baseGate.timeoutSec`). Old file green: the change was tidying, one INFO line. Old file red: what the test
+committed), with the project's test command for named files (`tests.runFiles`, else `gates.redOnBase`). The copy and all
+the runs together have 60 s (less when `baseGate.timeoutSec` is shorter), and a file the project has measured as slower
+than that is not started. Old file green: the change was tidying, one INFO line. Old file red: what the test
 expects changed; the WARNING names the failing tests and their first assertion line, 00-package.md gets a "Regression"
 section, the finding log gets a row (`test-weakening`, excerpt `regression: ...`), and a file with no
-`Test changes: <file> | <why>` line in `track-result.md` adds `reviewer-tests` to the review. An old file that cannot
-run (a removed helper, a renamed module, the budget ran out, no test command) is a `not run: <reason>` line. Always on,
-a warning only, never a stop, and there is no setting. Code: `lib/testRegression.js`, called from
+`Test changes: <file> | <why>` line in `track-result.md` adds `reviewer-tests` to the review. An old file that did
+not run (a removed helper, a renamed module, too slow, the 60 s ran out, no test command) is a `not run: <reason>` line,
+and the "Regression" section names it and asks for its `Test changes` line. Always on, a warning only, never a stop, and there is no setting. Code: `lib/testRegression.js`, called from
 `cli/merge/receiveChecks.mjs` (`regressionCheck`).
 
 ## Category briefs
