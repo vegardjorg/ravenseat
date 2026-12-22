@@ -359,6 +359,17 @@ function installPackage({ buildDir, target, backupRoot, bases, pluginName, apply
   return { ...preview, applied: true, backup: backupDir };
 }
 
+/** Moves a folder. The backup folder can be on another drive than the target, where a rename is refused: then a copy. */
+function moveFolder(from, to, rename = renameWithRetry) {
+  try {
+    rename(from, to);
+  } catch (e) {
+    if (e?.code !== 'EXDEV') throw e;
+    fs.cpSync(from, to, { recursive: true, errorOnExist: true, force: false });
+    fs.rmSync(from, RM);
+  }
+}
+
 /**
  * Puts back what the install with this id replaced (removes the folder it made when there was none). Without apply only
  * says what it would do. The target is checked again (fail closed).
@@ -389,20 +400,25 @@ function undoInstall({ backupRoot, id, bases, pluginName = 'ravenseat', apply = 
   if (!sameNames || (hashes && now.some((f) => hashes[f] !== manifest.hashes[f]))) throw new Error('The install folder changed since the install: undo it by hand from the backup');
   const preview = { applied: false, target, restores: hadPrevious, removes: !hadPrevious };
   if (!apply) return preview;
-  // The installed folder is moved aside first, so a failed copy of the backup puts it back (nothing is lost).
-  const aside = `${target}.undo-${id}`;
+  // The installed folder is moved aside first, so a failed copy of the backup puts it back (nothing is lost). Aside is in
+  // the backup folder, never beside the target: a copy left in the plugins folder could be loaded as a second plugin.
+  const aside = path.join(backupDir, 'undo-aside');
   if (fs.existsSync(aside)) throw new Error(`A folder from an earlier undo is in the way: ${aside}`);
   const present = fs.existsSync(target);
-  if (present) renameWithRetry(target, aside);
+  if (present) moveFolder(target, aside);
   try {
     if (hadPrevious) cp(previous, target, { recursive: true, errorOnExist: true, force: false });
   } catch (e) {
     fs.rmSync(target, RM);
-    if (present) renameWithRetry(aside, target);
+    if (present) moveFolder(aside, target);
     throw new Error(`The undo failed and the installed folder was put back: ${e.message}`);
   }
-  if (present) fs.rmSync(aside, RM);
   fs.writeFileSync(path.join(backupDir, 'install.json'), `${JSON.stringify({ ...manifest, undone: true }, null, 2)}\n`);
+  try {
+    fs.rmSync(aside, RM);
+  } catch {
+    // error-ignored: the undo is done; the old copy stays in the backup folder, where no host loads it
+  }
   return { ...preview, applied: true };
 }
 
@@ -513,6 +529,7 @@ module.exports = {
   installBases,
   checkTarget,
   installPackage,
+  moveFolder,
   undoInstall,
   linkedWorktrees,
   policyHostReady,

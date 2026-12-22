@@ -12,6 +12,7 @@ import os from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
+import { isFaviconMiss } from './faviconMiss.mjs';
 
 const [LINK, OUT] = process.argv.slice(2);
 // A command line shows in the process list, so the link with the key can come from the board's --key-file instead.
@@ -109,11 +110,6 @@ ws.addEventListener('error', () => failAll('error'));
 ws.addEventListener('close', () => failAll('closed'));
 // The crash guard: what went wrong since the last report (console errors and uncaught page errors).
 let crashes = [];
-// The browser asks for /favicon.ico on its own on the first page; the board serves none, so the 404 is not a board
-// error. The same filter as qa.mjs (its console handler); here the 404 arrives as a Log entry with the url.
-function isFaviconMiss(entry) {
-  try { return new URL(entry?.url ?? '').pathname === '/favicon.ico'; } catch { return false; }
-}
 ws.addEventListener('message', (e) => {
   const m = JSON.parse(e.data);
   if (m.id && pending.has(m.id)) { pending.get(m.id).resolve(m); pending.delete(m.id); }

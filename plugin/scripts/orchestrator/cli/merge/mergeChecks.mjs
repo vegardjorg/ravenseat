@@ -29,7 +29,7 @@ import { gitLarge, logTime, scratchpadFor } from '../tracks.mjs';
 import { BASE_SETUP, fileAwayStop, gateRowsNow, guardBeforeMerge, HEALTH_FILE } from '../baseHealth.mjs';
 import { registerQuietly, registerReviewerDanger, registerReviewItems, reviewReports } from '../reviewItem.mjs';
 import { doneCommandRed, GE_MODE, receiveGates, runDoneCommand, stopOnDrift, stopOnOwnerRows, trackEvidenceQuery, trackGates } from './evidence.mjs';
-import { catalogRulesFor, secretWhere, waitGaveUp } from './receiveChecks.mjs';
+import { catalogRulesFor, secretWhere, UNREADABLE_STALE_MS, waitGaveUp } from './receiveChecks.mjs';
 import { containsCommit, gitPathOf, ML, takeMergeLock } from './lock.mjs';
 import { stillFinishing, tidyAfterMerge } from './afterMerge.mjs';
 import { dryPlanLines, unknownFlagLine, unknownFlags } from './mergeFlags.mjs';
@@ -213,7 +213,7 @@ function mergeGateRun(o, { branch, scratch }) {
   const gaveUp = r.status === 'red' ? waitGaveUp(r) : null;
   if (gaveUp)
     die(
-      `GATE NOT RUN: ${o.id} is not merged. Its quick gates never started: ${gaveUp}. That is neither green nor red, so ` +
+      `GATE NOT RUN: ${o.id} is not merged. Its quick gates gave no verdict: ${gaveUp}. That is neither green nor red, so ` +
         `no fix round and no gate record; nothing was done. Run ${CLI} merge ${o.id} again when the gate slot is free.`,
       3,
     );
@@ -251,8 +251,9 @@ export function mergeGateRecord(record, { timedOut = false } = {}) {
  * MERGE-RECEIVE-RUNNING-1 (FR-165): why `id` may not merge yet, or null. A receive prints its gate result long before it
  * ends and can still add a reviewer, so a task set to review by hand in between was merged without that review. Receive
  * holds a claim (receiveChecks.mjs claimReceive) from its first write until its process ends; a claim whose process is
- * gone, or that cannot be read, holds nothing, so a merge never waits on a receive that ended or died. Also read by
- * merge --batch (cli/merge.mjs batchFacts). `folder` and `alive` can be handed in (unit tests).
+ * gone holds nothing, so a merge never waits on a receive that ended or died. One that cannot be read holds only while it
+ * is younger than UNREADABLE_STALE_MS (freshUnreadableClaim). Also read by merge --batch (cli/merge.mjs batchFacts).
+ * `folder` and `alive` can be handed in (unit tests).
  */
 export function receiveRunningStop(id, { folder = FOLDER, alive = null } = {}) {
   const live = alive ?? ((h) => require('./lib/pidIdentity.js').holderAlive({ pid: h.pid, started: h.started ?? null }));
@@ -264,11 +265,43 @@ export function receiveRunningStop(id, { folder = FOLDER, alive = null } = {}) {
       return true;
     },
   });
-  if (!held) return null;
+  if (!held)
+    return freshUnreadableClaim(id, folder)
+      ? 'a receive of it may just have started (its claim cannot be read yet); run the merge again in half a minute'
+      : null;
   return (
     `its receive is still running (pid ${held.pid}, since ${held.at ?? '?'}) and can still add a reviewer; ` +
     `wait until that receive has ended, then merge`
   );
+}
+
+/**
+ * Is there a claim of a receive of `id` that cannot be read and is younger than UNREADABLE_STALE_MS (receiveChecks.mjs
+ * claimFile's own rule)? It is half written, or held open for a moment (Windows). An older one was left by a receive that
+ * died. False when the folder or the file is gone.
+ */
+function freshUnreadableClaim(id, folder) {
+  const dir = path.join(folder, 'receive-claims');
+  const end = `--${String(id).replace(/[^\w.-]+/g, '_')}.json`;
+  let names = [];
+  try {
+    names = fs.readdirSync(dir).filter((n) => n.endsWith(end));
+  } catch {
+    return false; // error-ignored: no claims folder, so no receive has started
+  }
+  return names.some((n) => {
+    const file = path.join(dir, n);
+    try {
+      require('./lib/stateFile.js').parseJson(fs.readFileSync(file, 'utf8'));
+      return false;
+    } catch {
+      try {
+        return Date.now() - fs.statSync(file).mtimeMs <= UNREADABLE_STALE_MS;
+      } catch {
+        return false; // error-ignored: removed meanwhile, so that receive has ended
+      }
+    }
+  });
 }
 
 /**

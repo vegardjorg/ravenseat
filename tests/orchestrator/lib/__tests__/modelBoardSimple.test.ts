@@ -243,6 +243,25 @@ const SAVED = { byClass: { K: 'sonnet' }, effortByClass: { D: 'medium' } };
 const BEST = { byClass: { K: 'opus', D: 'opus', 'D+': 'opus', U: 'opus' }, effortByClass: { K: 'high', U: 'high' } };
 const lines = () => all('#models-preview li').map(words);
 
+describe('a project with its own launch command (tracks.launch)', () => {
+  const launched = (models: object) => {
+    const config = { models, tracks: { launch: ['node', 'start.mjs'] } };
+    useConfig(config);
+    return MP.modelsView({ config, queue: { tasks: [] }, host: 'claude', defaultHost: 'claude', dispatch });
+  };
+
+  it('every effort level counts, since the command gets the model and the effort as they are', () => {
+    expect(view({}).effortNote).not.toBeNull();
+    const v = launched({ byClass: { K: 'sonnet' }, effortByClass: { K: 'low' } });
+    expect(v.effortNote).toBeNull();
+    expect(v.rows[0]).toMatchObject({ cls: 'K', starts: 'Your launch command gets model sonnet and effort low.', unknown: false });
+    expect(launched({}).rows[0].starts).toMatch(/^Your launch command gets no model and effort \w+\.$/);
+    // A change of effort alone is no idle change there.
+    const best = launched({ byClass: { K: 'opus' } }).presets.find((p: any) => p.id === 'quality');
+    expect(best.lines[0].text).toMatch(/^effort standard \(\w+\) to high$/);
+  });
+});
+
 describe('the three choices (acceptance 1)', () => {
   it('Standard, Save tokens and Highest quality; the one the values are is checked and marked Now', () => {
     for (const [models, label] of [[{}, 'Standard'], [SAVED, 'Save tokens'], [BEST, 'Highest quality']] as const) {

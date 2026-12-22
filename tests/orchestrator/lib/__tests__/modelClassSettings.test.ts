@@ -180,6 +180,12 @@ describe('a model name Claude Code does not take', () => {
     expect(SV.valueText(row, null)).toBe('none');
   });
 
+  it('an effort written beside the model is set in the file, not the default', () => {
+    const now = (own: object) => (SV.detailLines('models.effortByClass.K', { config: KK.merge(KK.STANDARD, own), own }) as string[]).find((l) => l.startsWith('  Now:'));
+    expect(now({ models: { byClass: { K: { model: 'opus', effort: 'high' } } } })).toContain('(set in queue.config.json)');
+    expect(now({ models: { byClass: { K: 'opus' } } })).toContain('(the default)');
+  });
+
   it('doctor names one written by hand, and a class, model or effort it ignores', () => {
     const doctor = (own: object) =>
       SV.doctorRows({ config: KK.merge(KK.STANDARD, own), own, queue: { tasks: [] } }).filter((r: { message: string }) => r.message.includes('models.'));
@@ -194,6 +200,9 @@ describe('a model name Claude Code does not take', () => {
     expect(row.message).toContain('models.byClass.X is ignored: unknown class X');
     expect(row.message).toContain('models.effortByClass.U: effort "huge" is ignored');
     expect(row.message).not.toContain('_why');
+    // `none` is refused for an unknown class, so the fix says how that one goes, and names the effort's own key.
+    expect(row.fix).toContain('models.effortByClass.<class> <level>');
+    expect(row.fix).toContain('an unknown class is deleted by hand in queue.config.json');
     // Only another client's name: nothing is wrong, so INFO.
     expect(doctor({ models: { byClass: { K: 'gpt-5' } } })).toEqual([expect.objectContaining({ status: 'INFO' })]);
     expect(doctor({ models: { track: 'opus', byClass: { K: 'sonnet', D: { model: 'opus', effort: 'high' }, U: 'none' }, effortByClass: { K: 'low' } } })).toEqual([]);

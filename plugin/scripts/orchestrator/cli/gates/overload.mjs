@@ -30,7 +30,7 @@ export function overloadStop(output) {
 
 /**
  * The first of `commands` that an overload already stopped on this code (the same commit, or the same tree: a batch builds
- * its merge commit anew), with no run since in which it was not red; else null. Tests that hang because of the change
+ * its merge commit anew), with no green run of it since; else null. Tests that hang because of the change
  * would otherwise stay without a verdict for ever. Pure.
  * @param {{ commands: string[], entries: object[], sha: string|null, tree: string|null }} o  entries: the evidence store as
  *   it was before the first gate command, oldest first (closeWithoutVerdict writes the notes)
@@ -42,7 +42,8 @@ export function repeatedOverload({ commands, entries, sha, tree }) {
     const at = list.findLastIndex((e) => noted(e, c));
     if (at < 0) return false;
     const codes = [sha, list[at].sha].filter(Boolean);
-    return !list.slice(at + 1).some((e) => e?.kind !== 'overloaded' && codes.includes(e?.sha) && Array.isArray(e.gates) && e.gates.includes(c) && Array.isArray(e.failed) && !e.failed.includes(c));
+    // Only a green run counts: a red one may have stopped before this command, and says nothing of it.
+    return !list.slice(at + 1).some((e) => e?.kind !== 'overloaded' && codes.includes(e?.sha) && e.ok === true && !e.tampered && Array.isArray(e.gates) && e.gates.includes(c));
   }) ?? null;
 }
 
