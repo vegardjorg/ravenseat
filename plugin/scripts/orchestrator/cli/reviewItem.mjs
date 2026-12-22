@@ -132,7 +132,9 @@ function deltaReports(id, reports) {
  * AND the round of RI.gateOf). A transcript wins over a file report of the same type, as in the merge gate
  * (lib/reviewItems.js reviewGate). Why: any other binding was taken at its word, so a file in the review folder with a
  * made-up commit and round closed findings. Fail closed: no recorded review, a report without a readable time, or a
- * newer report of the type that is not the recorded review's gives the type none (a file never holds a transcript). Pure.
+ * newer report of the type that is not the recorded review's gives the type none (an unbound file never holds a
+ * transcript). AUDIT-1812D-FLOW-1: the type also gets none while any client's newest report bound to this review is not
+ * green, a transcript's beside a file's too: one report per type hid what another client still holds. Pure.
  * @param {object} o the task @param {object[]} reports @returns {object[]}
  */
 export function closingReports(o, reports) {
@@ -149,7 +151,8 @@ export function closingReports(o, reports) {
     const mine = ofType.sort((p, q) => p.at - q.at).map((x) => x.r);
     const bound = mine.filter((r) => r.bound?.sha === sha && r.bound.round === round);
     const pick = bound.filter((r) => !r.file).at(-1) ?? bound.at(-1);
-    if (pick && pick === mine.filter((r) => pick.file || !r.file).at(-1)) out.push(pick);
+    if (!pick || pick !== mine.filter((r) => pick.file || !r.file).at(-1)) continue;
+    if (RI.newestPerClient(bound).every(RI.isGreen)) out.push(pick);
   }
   return out;
 }
@@ -164,26 +167,26 @@ export function greenCloses(o, reports) {
  * whatever the severity. Why: a finding of a reviewer the next round did not run (reviewer-tests) stayed open although
  * two others had verified its fix. Fail closed: only a report of the recorded review (closingReports), of a later
  * round, all counts there and H=0 and M=0; only the exact keys; only an item whose every key (`also` too) is of an
- * earlier round; and never while a reviewer that raised it has a report of that round or later that is not green (its
- * transcript's word, when it has one, before a file's). A report written as a file closes only an item whose every key is
- * of its own reviewer type, a transcript any item it names: anyone who can write the review folder can copy the binding,
+ * earlier round; and never while a reviewer that raised it has a report of that round or later that is not green, the
+ * newest of each client (beside a transcript, a file counts only with its binding). A report written as a file closes
+ * only an item whose every key is of its own reviewer type, a transcript any item it names: anyone who can write the review folder can copy the binding,
  * so a file never speaks for another reviewer (greenDeltaCloses has that limit for every report).
  * Friction: none, it only closes. Pure.
  * @param {object} o the task @param {object[]} reports deltaReports' answer
  * @returns {{ key: string, ref: string, note: string }[]}
  */
 export function namedDeltaCloses(o, reports) {
-  const later = new Map(); // per type, the newest report of the recorded round or later; a transcript before a file
   const recorded = RI.gateOf(o).round;
-  for (const r of reports ?? []) {
-    if (!r?.type) continue;
-    const at = Date.parse(r.time);
-    if (!Number.isFinite(at)) return []; // which report is the newest is unknown: nothing closes
-    if (!(RI.reportRound(o, r) >= recorded)) continue;
-    const before = later.get(r.type);
-    if (!before || (!!r.file === !!before.file ? at >= before.at : !r.file)) later.set(r.type, { ...r, at });
-  }
-  const green = (r) => !!r.report && !r.incomplete && r.report.counts?.H === 0 && r.report.counts?.M === 0;
+  const timed = (reports ?? []).filter((r) => r?.type).map((r) => ({ r, at: Date.parse(r.time) }));
+  if (timed.some((x) => !Number.isFinite(x.at))) return []; // which report is the newest is unknown: nothing closes
+  const later = timed.filter((x) => RI.reportRound(o, x.r) >= recorded).sort((p, q) => p.at - q.at).map((x) => x.r);
+  const green = RI.isGreen;
+  /** Does any client's newest report of this type, of the recorded round or later, still hold something? */
+  const typeHolds = (type) => {
+    const mine = later.filter((r) => r.type === type);
+    const transcript = mine.some((r) => !r.file);
+    return !RI.newestPerClient(mine.filter((r) => !r.file || !transcript || r.bound)).every(green);
+  };
   const out = [];
   for (const r of closingReports(o, reports)) {
     const { type } = r;
@@ -197,8 +200,7 @@ export function namedDeltaCloses(o, reports) {
       const holds = (k) => {
         if (!k || !(Number(k[2]) < round)) return true;
         if (r.file && k[1] !== type) return true;
-        const own = later.get(k[1]);
-        return !!own && !green(own);
+        return typeHolds(k[1]);
       };
       if (!keys.some(holds)) out.push({ key: x.key, ref: r.bound.sha, note: `named fixed in the green delta review by ${type} (round ${round})` });
     }

@@ -27,7 +27,7 @@ import {
   BASE_SETUP, BH, flakyRecheck, gateRowsNow, HEALTH_FILE, recordVerdict, redLines, runCheckNow, treeOf, unverifiedLine, writeReport,
 } from '../baseHealth.mjs';
 import { cleanupWorktree } from '../../cleanup-worktree.mjs';
-import { cappedLine, gateChildTimeoutMs, gatesTamperReason, pushTimeoutSec, spawnCapped, STEP_CAP_SEC, trackGates } from './evidence.mjs';
+import { cappedLine, gateChildTimeoutMs, gatesTamperReason, pushTimeoutSec, spawnCapped, STEP_CAP_SEC, trackEvidenceQuery, trackGates } from './evidence.mjs';
 import { releaseBeforeFill } from './afterMerge.mjs';
 import { containsCommit, interruptedBy, ML } from './lock.mjs';
 import { fastForward, gatesNotCompletedAfterMerge, notCompletedWhy } from './mergeChecks.mjs';
@@ -116,10 +116,8 @@ export async function mergeSteps({
   const name = git(['diff', '--name-only', `${against}...${trackTip}`]);
   // The branch's merge base and tip BEFORE the merge. After the merge HEAD = baseBranch and the gates' diff against base is empty;
   // with these gates.mjs can still see the track's own changes.
-  const trackArgs = require('./lib/trackDiff.js').trackArgs({
-    separator: git(['merge-base', against, trackTip]),
-    tip: trackTip,
-  });
+  const separator = git(['merge-base', against, trackTip]);
+  const trackArgs = require('./lib/trackDiff.js').trackArgs({ separator, tip: trackTip });
   // The size in code lines (a stable size unit), measured BEFORE the merge against the wave base (HEAD at start;
   // without it: baseBranch). Three dots: only the branch's own changes.
   const diffLines = TK.diffLinesFromShortstat(
@@ -321,8 +319,13 @@ export async function mergeSteps({
   };
   // The skip rule: the merge commit has the tree of the track tip, and ravenseat's own gate run (receive) was green on that
   // tip. The rows are the trusted gate evidence (lib/gateEvidence.js), never the time log a track can append to.
+  // A { cmd, paths } row needs the track's changed files, read from the merge base before the merge (after it the diff
+  // against the base is empty). On a resume it is not known for sure, so a skipped row counts as not run: the check runs.
   const skipNow = () =>
-    BH.skipEvidence({ newTip: mergeCommit, trackTip, treeOf, rows: gateRowsNow(), commands: BASE_SETUP.commands });
+    BH.skipEvidence({
+      newTip: mergeCommit, trackTip, treeOf, rows: gateRowsNow(),
+      ...trackEvidenceQuery({ rows: BASE_SETUP.rows }, trackTip, { base: resume ? null : separator }),
+    });
   const skipped = (reason) => {
     settleBase({ ok: true, skipped: reason });
     return { code: 0, out: `skipped, recorded green: ${reason}` };

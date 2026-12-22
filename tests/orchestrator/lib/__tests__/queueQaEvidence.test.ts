@@ -250,6 +250,8 @@ describe('the QA list by evidence and automatic closing', () => {
 
 // ---- QA-OFFER-1: qa.auto offer | auto | off, the unverified flag and the summary line --------------------------------
 describe('qa.auto: the offer, the unverified flag and the summary', () => {
+  const autoCommand = 'npx vitest run {refs}';
+  const QA = L.qaConfig({ autoCommand });
   const ev = { type: 'test', ref: ['src/a.test.ts'] };
   const queue = (): Queue => ({
     tasks: [
@@ -265,15 +267,25 @@ describe('qa.auto: the offer, the unverified flag and the summary', () => {
       line: '2 QA entries can be checked automatically: ravenseat qa auto --run',
       run: false,
     });
-    expect(E.qaAfterMerge(queue(), { qa: L.qaConfig({ auto: 'auto' }) })).toEqual({ line: null, run: true });
-    expect(E.qaAfterMerge(queue(), { qa: L.qaConfig({ auto: 'off' }) })).toEqual({ line: null, run: false });
+    expect(E.qaAfterMerge(queue(), { qa: L.qaConfig({ auto: 'auto', autoCommand }) })).toEqual({ line: null, run: true });
+    expect(E.qaAfterMerge(queue(), { qa: L.qaConfig({ auto: 'off', autoCommand }) })).toEqual({ line: null, run: false });
     // Nothing waiting with auto evidence: no line and no run in any mode.
     const none: Queue = { tasks: [task({ id: 'S-1' })] };
     expect(E.qaAfterMerge(none, { qa: QA })).toEqual({ line: null, run: false });
-    expect(E.qaAfterMerge(none, { qa: L.qaConfig({ auto: 'auto' }) })).toEqual({ line: null, run: false });
+    expect(E.qaAfterMerge(none, { qa: L.qaConfig({ auto: 'auto', autoCommand }) })).toEqual({ line: null, run: false });
     expect(E.qaAutoOffer({ tasks: [task({ evidence: ev })] }, QA, 'cq')).toBe(
       '1 QA entry can be checked automatically: cq qa auto --run',
     );
+  });
+
+  it('no command for the entry (null, empty, or none for its type): nothing is offered and nothing runs', () => {
+    for (const none of [null, '', '  ', {}, { manual: 'node x' }]) {
+      const why = JSON.stringify(none);
+      expect(E.qaAfterMerge(queue(), { qa: L.qaConfig({ autoCommand: none }) }), why).toEqual({ line: null, run: false });
+      expect(E.qaAfterMerge(queue(), { qa: L.qaConfig({ auto: 'auto', autoCommand: none }) }), why).toEqual({ line: null, run: false });
+    }
+    const badRef = task({ id: 'B-1', evidence: { type: 'test', ref: [] } });
+    expect(E.qaAutoOffer({ tasks: [...queue().tasks, badRef] }, QA)).toMatch(/^2 QA entries/);
   });
 
   it('a red or timed-out run flags the entry with reason and time; qaSplit keeps it out of auto from then on', () => {
@@ -312,7 +324,7 @@ describe('qa.auto: the offer, the unverified flag and the summary', () => {
     expect(E.qaPulseLine(q, QA)).toBe(
       '1 QA entry can be checked automatically: ravenseat qa auto --run · 1 QA entry was not verified automatically, left for manual QA: ravenseat qa',
     );
-    expect(E.qaPulseLine(q, L.qaConfig({ auto: 'off' }))).toMatch(/^1 QA entry was not verified/);
+    expect(E.qaPulseLine(q, L.qaConfig({ auto: 'off', autoCommand }))).toMatch(/^1 QA entry was not verified/);
     expect(E.qaPulseLine({ tasks: [] }, QA)).toBeNull();
     expect(E.qaUnverifiedLine(q, QA, 'cq')).toBe('1 QA entry was not verified automatically, left for manual QA: cq qa');
     expect(E.qaUnverifiedLine({ tasks: [] }, QA)).toBeNull();
@@ -337,7 +349,25 @@ describe('qa.auto wiring at the call sites', () => {
     const end = s.slice(s.indexOf('// The record is written: the lock goes back'));
     after(end, '\n  lockCtl.release?.();', '\n  const push = triggerAutoPush');
     after(end, '\n  const push = triggerAutoPush', '\n  qaAfterMergeStep();');
-    expect(s).toMatch(/export function qaAfterMergeStep\(\) \{[\s\S]*?\.qaAfterMerge\(read\(\), \{ cli: CLI \}\)[\s\S]*?'qa', 'auto', '--run'/);
+  });
+
+  it('the run after a merge starts in the project root and has an end; a run that did not end is said, never thrown', async () => {
+    const { qaAfterMergeStep } = await import('../../../../plugin/scripts/orchestrator/cli/merge/afterMerge.mjs');
+    const { GIT_ROOT } = await import('../../../../plugin/scripts/orchestrator/cli/context.mjs');
+    const queue = { tasks: ['A-1', 'A-2'].map((id) => task({ id, evidence: { type: 'test', ref: ['a.test.ts'] } })) };
+    const calls: { args: string[]; opt: { cwd?: string; timeout?: number } }[] = [];
+    const spawn = (_exe: string, args: string[], opt: object) => {
+      calls.push({ args, opt });
+      return { status: null, error: Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }) };
+    };
+    const step = qaAfterMergeStep as unknown as (x: object) => void;
+    step({ queue, qa: L.qaConfig({ auto: 'auto', autoCommand: 'node {refs}' }), spawn });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].args.slice(1)).toEqual(['qa', 'auto', '--run']);
+    expect(calls[0].opt.cwd).toBe(GIT_ROOT);
+    expect(calls[0].opt.timeout).toBeGreaterThan(60_000);
+    step({ queue, qa: L.qaConfig({ auto: 'auto' }), spawn });
+    expect(calls).toHaveLength(1);
   });
 
   it('a batch merge offers or runs once, after BATCH lock release (merge.mjs)', () => {
@@ -347,7 +377,11 @@ describe('qa.auto wiring at the call sites', () => {
   });
 
   it('the pulse carries qaPulseLine; decide shows the unverified count', () => {
-    after(src('cli/pulseCheck.mjs'), 'function pulseRound(', '.qaPulseLine(queue, undefined, CLI)');
+    // Inside the block a plain SILENT pulse never reaches, and from the queue as it is after the pulse's own changes.
+    const pulse = src('cli/pulseCheck.mjs');
+    const block = pulse.slice(pulse.indexOf('  if (items.length || args.includeOwner) {\n    const gq = gateQueueLine();'));
+    expect(block.slice(0, block.indexOf('\n  }\n'))).toContain('.qaPulseLine(live ?? queue, undefined, CLI)');
+    expect(pulse.split('.qaPulseLine(')).toHaveLength(2);
     after(src('cli/decide.mjs'), 'export function cmdDecide()', '.qaUnverifiedLine(queue, undefined, CLI)');
   });
 });
@@ -464,11 +498,14 @@ describe('queue.mjs qa evidence and qa auto', () => {
   }, 60_000);
 
   it('qa auto --run without a configured command refuses and changes nothing', () => {
-    config({});
     run(['qa', 'evidence', 'G-1', 'test=green.mjs']);
-    const r = run(['qa', 'auto', '--run']);
-    expect(r.code).toBe(1);
-    expect(r.error).toMatch(/qa\.autoCommand is not set/);
-    expect(find('G-1').qa_status).toBe('waiting');
+    for (const qa of [{}, { autoCommand: '' }, { autoCommand: {} }]) {
+      config(qa);
+      const r = run(['qa', 'auto', '--run']);
+      expect(r.code, JSON.stringify(qa)).toBe(1);
+      expect(r.error).toMatch(/qa\.autoCommand is not set/);
+      expect(find('G-1').qa_status).toBe('waiting');
+      expect(find('G-1').qa_auto).toBeUndefined();
+    }
   });
 });

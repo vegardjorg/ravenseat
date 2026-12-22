@@ -419,14 +419,21 @@ export function afterMerge({
 /**
  * QA-OFFER-1: qa.auto after a merge, called once the merge lock is back (solo merge here, batch in cli/merge.mjs).
  * offer: the one offer line, nothing runs; auto: `qa auto --run` (one entry at a time, it skips unverified ones); off:
- * nothing. A failure here never fails the merge.
+ * nothing. A failure here never fails the merge. The run starts from the project root and has an end: each entry's own
+ * budget (cli/owner.mjs `qa auto`) and a minute, so a run that hangs never holds the merge.
+ * @param {{ queue?: object, qa?: object, spawn?: typeof spawnSync }} [x] handed in by a unit test
  */
-export function qaAfterMergeStep() {
+export function qaAfterMergeStep({ queue = null, qa, spawn = spawnSync } = {}) {
   try {
-    const next = require('./lib/logic/evidence.js').qaAfterMerge(read(), { cli: CLI });
+    const QAE = require('./lib/logic/evidence.js');
+    const q = queue ?? read();
+    const next = QAE.qaAfterMerge(q, { qa, cli: CLI });
     if (next.line) console.log(next.line);
-    if (next.run)
-      spawnSync(process.execPath, [path.join(HERE, 'queue.mjs'), 'qa', 'auto', '--run'], { stdio: 'inherit', windowsHide: true });
+    if (!next.run) return;
+    const entrySec = Number(CONFIG.gates?.timeoutSec) || Number(CONFIG.baseGate?.timeoutSec) || 900;
+    const timeout = (QAE.qaRunnable(q, qa).length * entrySec + 60) * 1000;
+    const s = spawn(process.execPath, [path.join(HERE, 'queue.mjs'), 'qa', 'auto', '--run'], { cwd: GIT_ROOT, stdio: 'inherit', windowsHide: true, timeout });
+    if (s?.error) console.log(`QA auto: stopped after the merge: ${s.error.code === 'ETIMEDOUT' ? `no end within ${timeout / 1000} s` : s.error.message}. The entries left wait: ${CLI} qa auto --run`);
   } catch (e) {
     console.log(`QA auto: skipped after the merge: ${e?.message ?? e}`);
   }

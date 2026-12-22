@@ -782,8 +782,10 @@ export function cmdQa() {
     const candidates = pool.filter((o) => !chosen.length || chosen.includes(o.id));
     const skipped = split.unverified.filter((o) => !again && (!chosen.length || chosen.includes(o.id)));
     if (!candidates.length) console.log('No QA entries with auto evidence are waiting.');
-    // A missing qa.autoCommand is the project's setup, not the entry's: nothing runs and nothing is flagged.
-    if (run && candidates.length && QAE.qaConfig().autoCommand == null) die(L.evidenceCommand(candidates[0]).error);
+    // A missing qa.autoCommand (null, empty, or none for the type) is the project's setup, not the entry's: nothing runs
+    // and nothing is flagged.
+    const noTemplate = (o) => !QAE.autoTemplate(o.evidence.type);
+    if (run && candidates.length && candidates.every(noTemplate)) die(QAE.noTemplateError(candidates[0].evidence.type));
     const approved = [];
     const left = [];
     const flag = (o, green, reason) =>
@@ -795,6 +797,10 @@ export function cmdQa() {
     for (const o of candidates) {
       if (!run) {
         console.log(`${o.id.padEnd(12)} ${L.evidenceText(o.evidence)}`);
+        continue;
+      }
+      if (noTemplate(o)) {
+        console.log(`${o.id.padEnd(12)} not run (${QAE.noTemplateError(o.evidence.type)})`);
         continue;
       }
       const k = L.evidenceCommand(o);

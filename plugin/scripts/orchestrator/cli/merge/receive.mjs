@@ -421,13 +421,14 @@ export function receiveIntake() {
  */
 /**
  * AUD-B6-5 (verify-A 1.4): the time (ms) up to which the task's reports have been dealt with: the last report receive took
- * in (report_received) or the last ravenseat resume (resumed[].time), whichever is later; 0 when neither. report_seen is
+ * in (report_received), the last ravenseat resume (resumed[].time) or the last start (started: a task set back to waiting
+ * and started again leaves the old report on disk), whichever is later; 0 when none. report_seen is
  * left out on purpose: the pulse sets it to the report's mtime when it lists a delivery, which made a 0-commit track's
  * report look old to receive, so its question never opened.
  */
 export function dealtWith(o) {
   const resumed = Array.isArray(o?.resumed) ? o.resumed : [];
-  const times = [Number(o?.report_received ?? 0) || 0, ...resumed.map((r) => Date.parse(r?.time ?? '') || 0)];
+  const times = [Number(o?.report_received ?? 0) || 0, Date.parse(o?.started ?? '') || 0, ...resumed.map((r) => Date.parse(r?.time ?? '') || 0)];
   return Math.max(0, ...times);
 }
 

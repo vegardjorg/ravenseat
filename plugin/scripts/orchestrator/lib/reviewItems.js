@@ -71,8 +71,11 @@ function plain(text, max = 500) {
   return t.length > max ? `${t.slice(0, max - 1).trim()}…` : t;
 }
 
-/** The key of one finding: reviewer type, review round and code. */
-const keyOf = (reviewer, round, code) => `${reviewer}#${round}:${code}`;
+/**
+ * The key of one finding: reviewer type, review round and code. A report in a file has its client before the code
+ * (`reviewer-security#1:codex-H1`), so two clients that both report H1 are two keys (AUDIT-1812D-FLOW-1).
+ */
+const keyOf = (reviewer, round, code, client = null) => `${reviewer}#${round}:${client ? `${client}-` : ''}${code}`;
 
 /** The worst severity a report counts, or null. */
 function worstOf(counts) {
@@ -83,14 +86,17 @@ function worstOf(counts) {
  * The items of one review report (logic/results.js reportFindings). A summary item (counts without lines, or lines over
  * the cap) has no severity of its own; it gets the worst one the report counts, so the finding log row is valid and an
  * H is never logged as an L.
- * @param {null | { counts: object, items: object[] }} report
+ * `report.client` (fileReportsOf sets it) names the client of a report in a file; a transcript has none.
+ * @param {null | { counts: object, items: object[], client?: string }} report
  * @param {{ reviewer: string, round: number }} x
  */
 function itemsFromReport(report, { reviewer, round, sha = null }) {
   if (!report || !Array.isArray(report.items)) return [];
   const worst = worstOf(report.counts) ?? 'M';
+  const client = report.client ?? null;
   return report.items.map((f) => ({
-    key: keyOf(reviewer, round, f.code),
+    key: keyOf(reviewer, round, f.code, client),
+    ...(client ? { client } : {}),
     code: f.code,
     severity: f.severity ?? worst,
     mark: f.mark ?? null,
@@ -143,10 +149,10 @@ function lineChanged(x, diff) {
 
 /**
  * L2: extracts explicit `FIXES <key>` / `CLOSES <key>` (with optional colon) review-item references from a commit
- * message. Accepts comma-separated keys on one line, e.g. `FIXES: reviewer#1:M2, reviewer-gap#1:L1`. Pure, no I/O.
+ * message. Accepts comma-separated keys on one line, e.g. `FIXES: reviewer#1:M2, reviewer-gap#1:codex-L1`. Pure, no I/O.
  */
 const COMMIT_FIX_LINE_RE =
-  /(?:^|[\r\n])\s*(?:FIXES|CLOSES):?\s+([A-Za-z][\w-]*#\d+:[HML]\d+(?:\s*,\s*[A-Za-z][\w-]*#\d+:[HML]\d+)*)(?![A-Za-z0-9_])/gi;
+  /(?:^|[\r\n])\s*(?:FIXES|CLOSES):?\s+([A-Za-z][\w-]*#\d+:(?:[a-z0-9]+-){0,4}[HML]\d+(?:\s*,\s*[A-Za-z][\w-]*#\d+:(?:[a-z0-9]+-){0,4}[HML]\d+)*)(?![A-Za-z0-9_])/gi;
 function parseCommitFixes(text) {
   const out = [];
   const seen = new Set();
@@ -285,6 +291,19 @@ function claimLines(o, claims) {
   ];
 }
 
+/**
+ * AUDIT-1812D-FLOW-1: the newest report of each client among one reviewer type's `reports`, which are sorted oldest
+ * first. The transcripts are one client (the host), a report in a file its own client's.
+ */
+function newestPerClient(reports) {
+  const by = new Map();
+  for (const r of reports ?? []) by.set(r.file ? `file:${r.client ?? r.file}` : 'transcript', r);
+  return [...by.values()];
+}
+
+/** Is a report green: read with all three counts, H=0 and M=0? */
+const isGreen = (r) => !!r?.report && !r.incomplete && r.report.counts?.H === 0 && r.report.counts?.M === 0;
+
 /** The green delta close is always on since SETTINGS-CUT-B (reviewItems.deltaClose is retired); kept for its callers. */
 const deltaCloseOn = () => true;
 
@@ -324,7 +343,10 @@ function greenDeltaCloses(o, reports) {
     const round = reportRound(o, last);
     const tip = reviewedSha(o, last.time, last.bound);
     if (round < 2 || !tip) continue;
-    if (Number(last.report.counts?.H ?? 0) > 0 || Number(last.report.counts?.M ?? 0) > 0) continue;
+    // AUDIT-1812D-FLOW-1: every client's newest report of the round, so a green one never closes what another client's
+    // report still holds. An unbound file says nothing here either way.
+    const current = mine.filter((r) => (!r.file || r.bound) && reportRound(o, r) >= round);
+    if (![last, ...newestPerClient(current)].every(isGreen)) continue;
     green.set(type, { round, tip });
   }
   for (const [type, { round, tip }] of green)
@@ -355,19 +377,47 @@ function sharersGreen(x, green) {
   return true;
 }
 
+const placeOf = (file) => String(file).replace(/\\/g, '/').toLowerCase();
+
+/**
+ * AUDIT-1812D-FLOW-1: is `p`, with a key `x` already has, the finding `x` was made from? The same file, line and class;
+ * without a file and line the text decides, since nothing else tells two findings apart.
+ */
+function sameSpot(x, p) {
+  if (placeOf(x.file ?? '') !== placeOf(p.file ?? '') || (x.line ?? null) !== (p.line ?? null)) return false;
+  if ((x.class ?? 'other') !== (p.class ?? 'other')) return false;
+  return p.file && p.line != null ? true : x.text === p.text;
+}
+
+/** The key of report number `n` that used the code of `key` again for another finding: `reviewer#1:r2-H1`. */
+const runKey = (key, n) => (n < 2 ? key : key.replace(/^([^:]*:)/, `$1r${n}-`));
+
 /**
  * The task's items with the new ones added: an item whose key is already there (any status) is not added again, and
  * nothing is removed.
+ * AUDIT-1812D-FLOW-1: a key already there at another place is another finding (the reviewer was started again in the same
+ * round, or its file was rewritten): it gets a key of its own (runKey), the first keeps its key.
  * @returns {{ items: object[], added: object[] }}
  */
-function mergeItems(existing, parsed, { now } = {}) {
+function mergeItems(existing, incoming, { now } = {}) {
   const items = Array.isArray(existing) ? existing.map((x) => ({ ...x, ...(x.also ? { also: [...x.also] } : {}) })) : [];
-  const seen = new Set(items.flatMap((x) => [x.key, ...(x.also ?? [])].map((k) => String(k).toLowerCase())));
+  const byKey = new Map();
+  for (const x of items) for (const k of [x.key, ...(x.also ?? [])]) byKey.set(String(k).toLowerCase(), x);
   const added = [];
-  for (const p of parsed ?? []) {
+  // Items without readable lines have only their counts as text: two reports with the same counts are two items, so each
+  // item answers for one report of the call.
+  const unparsed = new Set();
+  for (const raw of incoming ?? []) {
+    let n = 1;
+    let known = false;
+    for (let x; !known && (x = byKey.get(runKey(raw.key, n).toLowerCase())); ) {
+      known = sameSpot(x, raw) && !(raw.invalid && unparsed.has(x));
+      if (known && raw.invalid) unparsed.add(x);
+      if (!known) n += 1;
+    }
+    if (known) continue;
+    const p = n > 1 ? { ...raw, key: runKey(raw.key, n) } : raw;
     const k = String(p.key).toLowerCase();
-    if (seen.has(k)) continue;
-    seen.add(k);
     // IN-10 #36: the same file:line and class from another reviewer in the same round is the same finding: it joins the
     // item already there (`also` names its key) instead of becoming a second item to close. Friction: none (fewer items,
     // no stop, no tokens). GATE-ROUND-1 (FR-89): the same reviewer's finding repeated in a later round (same file:line,
@@ -378,12 +428,13 @@ function mergeItems(existing, parsed, { now } = {}) {
     // A closed item (rejected, fixed, placed) is never raised after the fact: its close was decided on the lower
     // severity, and a joined H would count as closed in the merge gate unseen. A higher finding on it is its own open
     // item instead (AUD-B6-1 review, tests#1 L2); an equal or lower one still joins.
-    const near = sameFinding(items, p);
+    const near = sameFinding(items, p, { otherReport: n > 1 });
     const joined = near && near.status !== 'open' && severityRank(p.severity) > severityRank(near.severity) ? null : near;
     const repeat = joined ? null : repeatedFinding(items, p);
     const same = joined ?? repeat;
     if (same) {
       same.also = [...(same.also ?? []), p.key];
+      byKey.set(k, same);
       if (joined) raiseToJoined(joined, p);
       if (repeat && repeat.status !== 'open' && repeat.disposition?.kind === 'fixed') reopen(repeat, p, now);
       if (repeat?.status === 'open') reviewedAgain(repeat, p);
@@ -391,6 +442,8 @@ function mergeItems(existing, parsed, { now } = {}) {
     }
     const item = { ...p, added: now };
     items.push(item);
+    byKey.set(k, item);
+    if (item.invalid) unparsed.add(item);
     added.push(item);
   }
   return { items, added };
@@ -415,14 +468,18 @@ function raiseToJoined(item, p) {
   if (item.severity === 'H') item.mark = 'fix-round';
 }
 
-/** The item that is the same finding as `p` from another reviewer: same round, file, line and class. */
-function sameFinding(items, p) {
+/**
+ * The item that is the same finding as `p` from another reviewer, or from another client of the same reviewer type: same
+ * round, file, line and class. `otherReport`: `p` is known to come from another report than the items (mergeItems), so an
+ * item of the same reviewer and client counts too.
+ */
+function sameFinding(items, p, { otherReport = false } = {}) {
   if (!p?.file || p.line == null || p.invalid) return null;
   const file = String(p.file).replace(/\\/g, '/').toLowerCase();
   return (
     items.find(
       (x) =>
-        x.reviewer !== p.reviewer &&
+        (otherReport || x.reviewer !== p.reviewer || (x.client ?? null) !== (p.client ?? null)) &&
         x.round === p.round &&
         !x.invalid &&
         x.file &&
@@ -826,9 +883,9 @@ function reviewGate({ required, since, reports, sha, round, tip }) {
       out.missing.push(type);
       (out.unread ??= []).push({ type, problem: last.problem });
     }
-    // A bound file's HIGH stops too, beside a clean transcript or another client's newer file (one file per client, so
-    // each is that client's current report). It clears as any HIGH does: its items closed (highsClosed) or a new report.
-    const H = Math.max(...[last, ...bound.filter((r) => r.file)].map((r) => Number(r.report.counts?.H ?? 0)));
+    // A bound file's HIGH stops too, beside a clean transcript or another client's newer file: the newest report of each
+    // client is judged. It clears as any HIGH does: its items closed (highsClosed) or a new report of that client.
+    const H = Math.max(...newestPerClient(bound).map((r) => Number(r.report.counts?.H ?? 0)));
     if (H > 0) out.high.push({ type, H });
   }
   return out;
@@ -856,6 +913,19 @@ function highsClosed(o, type, round) {
 }
 
 /**
+ * The gate's HIGHs that are not closed on the task (highsClosed). AUDIT-1812D-FLOW-1: the reports' own findings are merged
+ * in first, so a HIGH that is not on this copy of the task yet (a client whose file came later) counts as open, never as
+ * closed by another client's closed item.
+ */
+function stillHigh(o, gate, reports) {
+  const found = (reports ?? [])
+    .filter((r) => r?.report)
+    .flatMap((r) => itemsFromReport(r.report, { reviewer: r.type, round: reportRound(o, r), sha: reviewedSha(o, r.time, r.bound) }));
+  const now = { ...o, review_items: mergeItems(o?.review_items, found).items };
+  return gate.high.filter((h) => !highsClosed(now, h.type, gate.round));
+}
+
+/**
  * The merge gate on a task's recorded review and the tip about to merge: the one check solo and batch merge share.
  * FILL-MSG-1B: a HIGH of reviewer T no longer stops the merge once each of T's H items of the gate's round is closed
  * (fixed in a commit, placed or rejected with `ravenseat review-item`): the stop asked for exactly that. No items
@@ -863,7 +933,7 @@ function highsClosed(o, type, round) {
  */
 function mergeGate(o, { tip, reports }) {
   const g = reviewGate({ ...gateOf(o), tip: tip ?? null, reports });
-  if (g.high.length) g.high = g.high.filter((h) => !highsClosed(o, h.type, g.round));
+  if (g.high.length) g.high = stillHigh(o, g, reports);
   return g;
 }
 
@@ -874,7 +944,7 @@ function mergeGate(o, { tip, reports }) {
  */
 function doneGate(o, { reports }) {
   const g = reviewGate({ ...gateOf(o), reports });
-  if (g.high.length) g.high = g.high.filter((h) => !highsClosed(o, h.type, g.round));
+  if (g.high.length) g.high = stillHigh(o, g, reports);
   return g;
 }
 
@@ -1015,7 +1085,10 @@ function fileReportsOf(files, chosen, logic, { clients = [] } = {}) {
     const n = fileReportName(f?.name, clients);
     if (!n || !(known.includes(n.type) || want.has(n.type))) continue;
     const text = String(f.text ?? '');
-    out.push({ type: n.type, time: f.time ?? null, ...readReport(text, logic), bound: bindingOf(text), client: n.client, file: f.name });
+    const read = readReport(text, logic);
+    // The client goes on the report too, so every reader of the items (itemsFromReport) gives its findings their own keys.
+    if (read.report) read.report = { ...read.report, client: n.client };
+    out.push({ type: n.type, time: f.time ?? null, ...read, bound: bindingOf(text), client: n.client, file: f.name });
   }
   return out;
 }
@@ -1362,6 +1435,8 @@ module.exports = {
   recordClaims,
   claimLines,
   deltaCloseOn,
+  newestPerClient,
+  isGreen,
   greenDeltaCloses,
   mergeItems,
   openItems,

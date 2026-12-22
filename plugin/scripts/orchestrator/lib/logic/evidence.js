@@ -154,6 +154,21 @@ function qaSplit(queue, qa = qaConfig()) {
   };
 }
 
+/** The qa.autoCommand text for an evidence type (one string for all, or one per type), or null when none is set. */
+function autoTemplate(type, qa = qaConfig()) {
+  const c = qa.autoCommand;
+  const template = typeof c === 'string' ? c : c && typeof c === 'object' ? c[type] : null;
+  return typeof template === 'string' && template.trim() ? template : null;
+}
+
+/** What is said when autoTemplate gives none: the project's setup, never the entry's fault. */
+const noTemplateError = (type) => `qa.autoCommand is not set for ${type} in queue.config.json (e.g. "npx vitest run {refs}")`;
+
+/** The waiting auto entries `qa auto --run` has a command for (evidenceCommand). */
+function qaRunnable(queue, qa = qaConfig()) {
+  return qaSplit(queue, qa).auto.filter((o) => evidenceCommand(o, qa).command);
+}
+
 /**
  * The shell command that runs the evidence of an auto entry (from qa.autoCommand). A pure function, so queue.mjs only runs
  * it. The refs are checked by validateEvidence (no spaces or shell characters), so they go in as they are.
@@ -165,12 +180,8 @@ function evidenceCommand(o, qa = qaConfig()) {
   const ref = e.ref ?? [];
   const f = validateEvidence(e, qa);
   if (f.length) return { error: `${o.id}: ${f.join('; ')}` };
-  const c = qa.autoCommand;
-  const template = typeof c === 'string' ? c : c && typeof c === 'object' ? c[e.type] : null;
-  if (typeof template !== 'string' || !template.trim())
-    return {
-      error: `qa.autoCommand is not set for ${e.type} in queue.config.json (e.g. "npx vitest run {refs}")`,
-    };
+  const template = autoTemplate(e.type, qa);
+  if (!template) return { error: noTemplateError(e.type) };
   const refs = ref.join(' ');
   const withId = template.replaceAll('{id}', o.id);
   return {
@@ -218,21 +229,21 @@ function qaAutoSummary(approved, left) {
   return `${a.length} approved, ${l.length} left for manual QA${l.length ? `: ${l.join(', ')}` : ''}`;
 }
 
-/** The offer line for `qa.auto: offer`, or null (another mode, or no auto entry waiting). Runs nothing. */
+/** The offer line for `qa.auto: offer`, or null (another mode, or no waiting entry with a command). Runs nothing. */
 function qaAutoOffer(queue, qa = qaConfig(), cli = 'ravenseat') {
   if (qa.auto !== 'offer') return null;
-  const n = qaSplit(queue, qa).auto.length;
+  const n = qaRunnable(queue, qa).length;
   if (!n) return null;
   return `${n} QA ${n === 1 ? 'entry' : 'entries'} can be checked automatically: ${cli} qa auto --run`;
 }
 
 /**
- * What a merge does with waiting auto entries (qa.auto): 'offer' gives the offer line and runs nothing, 'auto' asks the
+ * What a merge does with waiting auto entries that have a command (qaRunnable), by qa.auto: 'offer' gives the offer line and runs nothing, 'auto' asks the
  * caller to run `qa auto --run` (one entry at a time, after the merge lock is back), 'off' gives nothing.
  * @returns {{ line: string|null, run: boolean }}
  */
 function qaAfterMerge(queue, { qa = qaConfig(), cli = 'ravenseat' } = {}) {
-  if (qa.auto === 'auto') return { line: null, run: qaSplit(queue, qa).auto.length > 0 };
+  if (qa.auto === 'auto') return { line: null, run: qaRunnable(queue, qa).length > 0 };
   return { line: qaAutoOffer(queue, qa, cli), run: false };
 }
 
@@ -270,6 +281,9 @@ module.exports = {
   evidenceWarning,
   evidenceText,
   qaSplit,
+  autoTemplate,
+  noTemplateError,
+  qaRunnable,
   evidenceCommand,
   qaAutoOutcome,
 };

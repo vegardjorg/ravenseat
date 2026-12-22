@@ -845,7 +845,9 @@ describe('after a fix round (IN-10 #45, #41)', () => {
     const [RED, GREEN] = ['H=0 M=1 L=0', 'H=0 M=0 L=0'];
     const keys = (...reports: object[]) => R.greenDeltaCloses(o, reports).map((c: { key: string }) => c.key);
     expect(keys(report(RED, 30, 2), report(GREEN, 40, 2, true))).toEqual([]);
-    expect(keys(report(GREEN, 30, 2), report(RED, 40, 2, true))).toEqual(['reviewer#1:M1']);
+    // AUDIT-1812D-FLOW-1: it wins for the round and the commit only; what the bound file still holds stays open.
+    expect(keys(report(GREEN, 30, 2), report(RED, 40, 2, true))).toEqual([]);
+    expect(keys(report(GREEN, 30, 2), report(GREEN, 40, 2, true))).toEqual(['reviewer#1:M1']);
     // A transcript of an earlier round says nothing about the file report's round.
     expect(keys(report(RED, 5, 1), report(GREEN, 40, 2, true))).toEqual(['reviewer#1:M1']);
   });
@@ -999,7 +1001,7 @@ describe('items a green delta review names, and a test-only fix commit (FR-157)'
     expect(keys(namedDeltaCloses(o, [rep('reviewer-gap', 2, GREEN, named)]))).toEqual(o.review_items.map((x) => (x as { key: string }).key));
   });
 
-  it('a transcript wins over a newer file report of the same reviewer type, for closing and for holding', async () => {
+  it('a transcript wins over a newer file report of the same reviewer type, but a red bound file holds it', async () => {
     const { namedDeltaCloses, greenCloses } = await cli();
     const gapItem = item('reviewer-gap#1:M1');
     const named = ['reviewer-gap#1:m1', T1.toLowerCase()];
@@ -1009,10 +1011,12 @@ describe('items a green delta review names, and a test-only fix commit (FR-157)'
     const greenFile = rep('reviewer-gap', 2, GREEN, named, newerFile);
     expect(namedDeltaCloses(task(gapItem), [red, greenFile])).toEqual([]);
     expect(greenCloses(task(gapItem), [red, greenFile])).toEqual([]);
-    // The other way round: the green transcript closes, and a file never holds it back.
+    // The other way round: the green transcript closes, held back only by a file bound to the same review (AUDIT-1812D-FLOW-1).
     const green = rep('reviewer-gap', 2, GREEN, named);
     const redFile = rep('reviewer-gap', 2, RED, named, newerFile);
-    expect(keys(namedDeltaCloses(task(item(T1)), [green, redFile]))).toEqual([T1]);
+    expect(namedDeltaCloses(task(item(T1)), [green, redFile])).toEqual([]);
+    expect(greenCloses(task(gapItem), [green, redFile])).toEqual([]);
+    expect(keys(namedDeltaCloses(task(item(T1)), [green, { ...redFile, bound: null }]))).toEqual([T1]);
     expect(keys(greenCloses(task(gapItem), [green, { ...redFile, bound: null }]))).toEqual(['reviewer-gap#1:M1']);
     // The reviewer that raised the item still holds it in its transcript: a green file of that type does not let it go.
     const own = [rep('reviewer-tests', 2, RED, []), rep('reviewer-tests', 2, GREEN, [], { ...newerFile, file: 'review-reviewer-tests-codex.md' })];

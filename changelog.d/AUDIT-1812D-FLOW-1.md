@@ -1,0 +1,1 @@
+Fixed: a HIGH from one review client is no longer lost or closed when another client's report of the same reviewer uses the same code or is clean; also, automatic QA is offered and run only with a command set, a plain silent pulse stays one line, a report from before a restart is not taken as new, and the base gate runs `{ cmd, paths }` rows

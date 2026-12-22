@@ -102,7 +102,8 @@ describe('the merge gate with a file report', () => {
     const transcript = { type: 'reviewer-security', time: '2026-12-18T12:00:00.000Z', report: RES.reportFindings('FINDINGS H=0 M=0 L=0'), bound: { sha: A, round: 1 } };
     const file = reports(`${R.bindingLine({ sha: A, round: 1 })}\nFINDINGS H=1 M=0 L=0`);
     expect(R.mergeGate(task, { tip: A, reports: [transcript, ...file] }).high).toEqual([{ type: 'reviewer-security', H: 1 }]);
-    const closed = { ...task, review_items: [{ key: 'reviewer-security#1:H1', reviewer: 'reviewer-security', round: 1, severity: 'H', status: 'fixed' }] };
+    const items = R.mergeItems([], R.itemsFromReport(file[0].report, { reviewer: 'reviewer-security', round: 1 })).items;
+    const closed = { ...task, review_items: items.map((x: object) => ({ ...x, status: 'fixed' })) };
     expect(R.mergeGate(closed, { tip: A, reports: [transcript, ...file] }).high).toEqual([]);
     // A file bound to another commit says nothing about this one.
     const old = reports(`${R.bindingLine({ sha: B, round: 1 })}\nFINDINGS H=1 M=0 L=0`);
@@ -126,6 +127,6 @@ describe('the merge gate with a file report', () => {
   it('its findings become items like a transcript report', () => {
     const r = reports(`${R.bindingLine({ sha: A, round: 1 })}\nFINDINGS H=0 M=1 L=0\nFINDING M1 M mechanical unchecked-error @ src/a.ts:3 | the result is ignored`)[0];
     const items = R.itemsFromReport(r.report, { reviewer: r.type, round: R.reportRound(task, r) });
-    expect(items.map((x: { key: string }) => x.key)).toEqual(['reviewer-security#1:M1']);
+    expect(items.map((x: { key: string }) => x.key)).toEqual(['reviewer-security#1:codex-M1']);
   });
 });
