@@ -21,20 +21,35 @@ import { afterAll, describe, expect, it } from 'vitest';
 const QL = require('../../../../plugin/scripts/orchestrator/lib/queueLock.js');
 const ML = require('../../../../plugin/scripts/orchestrator/lib/mergeLock.js');
 const W = require('../../../../plugin/scripts/orchestrator/lib/waitMode.js');
+const PI = require('../../../../plugin/scripts/orchestrator/lib/pidIdentity.js');
 const { createMemory } = require('../../../../plugin/scripts/orchestrator/lib/store/memoryBackend.js');
 
 const temporary: string[] = [];
-afterAll(() => {
-  // The wait-mode runners may still be writing their done and log files: on an overloaded CI runner that took over the
-  // 4 s of retries (CI weekly 2026-11-30, ENOTEMPTY on runs/). A temp folder left behind is harmless; failing the suite
-  // over it after every assertion passed is not, so a cleanup error is ignored.
-  for (const d of temporary) {
-    try {
-      fs.rmSync(d, { recursive: true, force: true, maxRetries: 40, retryDelay: 100 });
-    } catch {
-      // left for the OS temp cleanup
+/** Every run the wait-mode test started: its detached runner writes its pid and done files into `folder`. */
+const started: { folder: string; id: string }[] = [];
+/** A run takes under a second; its hard cap is 30 s. Below the 60 s hook limit, so a leaked runner is named. */
+const RUNS_END_MS = 45_000;
+/**
+ * Waits until every started runner has written its pid file and its process is gone (the done file is not enough: the
+ * test writes one itself, and the runner holds its log files until it exits). A runner that does not end throws.
+ */
+async function runnersEnded() {
+  const until = Date.now() + RUNS_END_MS;
+  for (const { folder, id } of started) {
+    for (;;) {
+      const file = path.join(folder, `${id}.pid`);
+      const pid = fs.existsSync(file) ? Number(fs.readFileSync(file, 'utf8')) : 0;
+      if (pid > 0 && !PI.holderAlive({ pid })) break;
+      if (Date.now() >= until) throw new Error(`run ${id}: its runner ${pid > 0 ? `(pid ${pid}) is still running` : 'never wrote its pid file'} after ${RUNS_END_MS} ms`);
+      await new Promise((r) => setTimeout(r, 50));
     }
   }
+}
+afterAll(async () => {
+  // The runners are detached and outlive the test. Removing the folder under them failed CI weekly from 2026-11-30 to
+  // 2026-12-14 (ENOTEMPTY on runs/, also after 82 s of retries: most likely a file written during the removal).
+  await runnersEnded();
+  for (const d of temporary) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 const tmp = () => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'one-lock-'));
@@ -127,8 +142,8 @@ describe('the merge lock on queueLock', () => {
 describe('the wait-mode run key on queueLock', () => {
   it('two calls for one key start one run; a finished run frees the key for the next call', () => {
     const folder = path.join(tmp(), 'runs');
-    const start = () =>
-      W.startOrAttach({
+    const start = () => {
+      const run = W.startOrAttach({
         folder,
         command: 'gates',
         args: [],
@@ -138,6 +153,9 @@ describe('the wait-mode run key on queueLock', () => {
         cwd: os.tmpdir(),
         hardSec: 30,
       });
+      if (!run.attached) started.push({ folder, id: run.id });
+      return run;
+    };
     fs.mkdirSync(folder, { recursive: true });
     const one = start();
     const two = start();
