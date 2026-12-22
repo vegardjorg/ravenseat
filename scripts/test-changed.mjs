@@ -789,7 +789,29 @@ const listsFiles = (text) => LISTS_FILES.test(listingText(text));
 /** A source file that starts processes, or reads files (then a name in it can be what it runs or reads). */
 // `exec(` alone is mostly RegExp.prototype.exec: it counts only as child_process's exec (not after a dot, module imported).
 const RUNS_CALL = /\b(spawnSync|spawn|execFileSync|execFile|execSync|fork)\s*\(/;
-const runsProcesses = (text) => RUNS_CALL.test(text) || (/child_process/.test(text) && /(^|[^.\w])exec\s*\(/m.test(text));
+const namesStart = (text) => RUNS_CALL.test(text) || (/child_process/.test(text) && /(^|[^.\w])exec\s*\(/m.test(text));
+// TEST-PICK-SPAWN-1: the names that start a process or run a string as code, and the strings that give one of them.
+const START_ID = /^(spawnSync|spawn|execFileSync|execFile|execSync|fork|eval|Function|Worker)$/;
+const START_STRING = /^((node:)?(child_process|cluster|vm|worker_threads)|spawnSync|spawn|execFileSync|execFile|execSync|exec|fork)$/;
+/**
+ * A start counts only in code: the lint rule that names one in a comment and in a string made a README.md change pick
+ * 823 of 926 test files. A text that names a start stays a start (more is picked, never less) unless every mention is
+ * in a comment or a plain string: a start name anywhere in its code, a process module it loads, a template that holds a
+ * start, or a text the lexer can misread (a string with no end on its line, a "/" after a ")" that may open a regex)
+ * keeps it. `strings` (the file's scan) saves the lexing for a file that loads child_process. Pure.
+ */
+export function runsProcesses(text, strings = []) {
+  if (!namesStart(text)) return false;
+  if (strings.some((s) => START_STRING.test(s))) return true;
+  const tokens = lex(text);
+  return tokens.some((t, k) => {
+    if (t.t === 'str') return START_STRING.test(t.v) || text[t.end - 1] !== text[t.at];
+    if (t.t === 'tpl') return RUNS_CALL.test(t.v) || /\bexec\s*\(/.test(t.v);
+    if (t.t === 'regex') return RUNS_CALL.test(t.raw);
+    if (t.t === 'id') return START_ID.test(t.v) || (t.v === 'exec' && !isP(tokens[k - 1], '.') && isP(tokens[k + 1], '('));
+    return isP(t, '/') && isP(tokens[k - 1], ')');
+  });
+}
 const READS = /\b(readFileSync|readFile|createReadStream|copyFileSync|cpSync|copyFile)\s*\(/;
 const LOCATES_ITSELF = /__dirname|import\.meta|process\.cwd\(\)|\bHERE\b/;
 
@@ -2795,7 +2817,7 @@ function graphPick({ changed, files, maxShare = FULL_SHARE, hubShare = HUB_SHARE
         // call or a path expression can reach it (readsFile): a label (queueBoard.js's QUEUE_HOOKS names every
         // hook-*.mjs for a settings.json check) is not a read. A named data file (json, html) is kept as before: a
         // source that names one mostly reads it, through a table of names the path rule cannot follow.
-        const use = { runs: runsProcesses(text), reads: READS.test(text) };
+        const use = { runs: runsProcesses(text, strings), reads: READS.test(text) };
         const readKeep = use.runs ? null : (n, target) => !CODE_EXT.test(target) || readsFile(p, target);
         if (p !== PICKER) mentionEdges(p, strings, words, true, use, text, readKeep);
         if (computed.length) computedIn.set(p, computed[0]);
