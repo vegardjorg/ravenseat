@@ -165,8 +165,16 @@ describe('SHELL-READ-FP-1: a static .NET getter read is no run-time write', () =
   });
 
   // 22 first: with the old pattern it is slow but ends (about 0.4 s), so the test turns red instead of hanging on 40.
-  it.each([22, 40])('%i calls with blank lines between them and another end take under 50 ms', (n) => {
-    const line = `${Array(n).fill('[Environment]::GetLogicalDrives()').join('\n\n')}\n\n$c x`;
+  // `( )`: the space inside empty parentheses had two readings as well.
+  it.each([
+    [22, '()'],
+    [40, '()'],
+    [22, '( )'],
+    [40, '( )'],
+  ])('%i calls %s with blank lines between them and another end take under 50 ms', (n, end) => {
+    const call = `[Environment]::GetLogicalDrives${end}`;
+    expect(finding(`${call}\n\n${call}`)).toBeNull();
+    const line = `${Array(n).fill(call).join('\n\n')}\n\n$c x`;
     expect(line.length).toBeLessThanOrEqual(2000);
     let best = Infinity;
     for (let i = 0; i < 3; i++) {

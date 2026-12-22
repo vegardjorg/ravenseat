@@ -995,11 +995,12 @@ const STATIC_READ = (() => {
     '|IO\\.Path\\]::(?:Combine|IsPathRooted|Get(?:FullPath|FileName|FileNameWithoutExtension|DirectoryName|Extension|PathRoot|TempPath))' +
     '|IO\\.File\\]::(?:Exists|ReadAll(?:Text|Lines|Bytes)|Get(?:Attributes|(?:Creation|LastWrite|LastAccess)Time(?:Utc)?))' +
     '|IO\\.Directory\\]::(?:Exists|Get(?:Files|Directories|FileSystemEntries|CurrentDirectory)))';
-  const call = `${getter}\\([ \\t]*(?:${arg}(?:[ \\t]*,[ \\t]*${arg})*)?[ \\t]*\\)`;
+  const call = `${getter}\\([ \\t]*(?:${arg}(?:[ \\t]*,[ \\t]*${arg})*[ \\t]*)?\\)`;
   const operator = `[ \\t]+-[ic]?(?:split|join|replace|match|notmatch|like|notlike|eq|ne|contains|notcontains)[ \\t]+${literal}(?:[ \\t]*,[ \\t]*${literal})*`;
   const reader = '(?:select-string|sls|select-object|select|sort-object|measure-object|out-string|findstr)';
   const statement = `${call}(?:${operator})*(?:[ \\t]*\\|[ \\t]*${reader}(?:[ \\t]+(?:${literal}|[\\w.,:*\\\\/-]+))*)*`;
-  // One way only to read a run of blank lines: with `\s*[;\n]\s*` each blank line doubled the time of a line that fails.
+  // One way only to read a run of blank lines, and the space in `( )`: with two (`\s*[;\n]\s*`), each call doubled the
+  // time of a line that fails (GATE-40).
   return new RegExp(`^\\s*${statement}(?:(?:\\s*;|[^\\S\\n]*\\n)\\s*${statement})*\\s*;?\\s*$`, 'i');
 })();
 
