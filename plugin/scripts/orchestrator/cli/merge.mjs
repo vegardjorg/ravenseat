@@ -696,9 +696,11 @@ async function cmdMergeBatch() {
   const own = batchUserWork(candidates.map((c) => c.tip).filter(Boolean), `the batch (${candidates.map((c) => c.id).join(', ')})`);
   if (own) die(own);
   // BATCH-CLOG-1: a batch whose gate cannot fit in the time limit gives no verdict after all that time, so it is not
-  // started (the plan says SOLO for the same reason). The first maxSize candidates are what the packing takes.
-  const gateSet = batchGateSet(candidates); // BATCH-QUICK-1: the batch's gate set (quick or full), the same for the batch tip and the culprit search
-  const fit = batchFit(candidates.slice(0, setup.maxSize), runTimesNow(), gateSet);
+  // started (the plan says SOLO for the same reason).
+  // BATCH-QUICK-1: the batch's gate set (quick or full), the same for the batch tip and the culprit search.
+  const { inBatch, gateSet, packable, later } = batchScope(candidates, setup, (list) =>
+    BM.pack({ strategy: BM.mergeStrategyOf(CONFIG), git: gitRun, base: mainHead, into: BASE, candidates: list, maxSize: setup.maxSize, unionFiles: setup.unionFiles, message }).chain);
+  const fit = batchFit(inBatch, runTimesNow(), gateSet);
   if (fit.over)
     die(
       `NOT STARTED: ${fit.over}, so this batch would end with no verdict. Merge one at a time: ` +
@@ -713,11 +715,12 @@ async function cmdMergeBatch() {
   const offExit = BM.releaseOnExit(FOLDER, { name: BM.BATCH_RUN_LOCK });
   try {
     console.log(`BATCH GATE ${gateSet.kind}${gateSet.cls ? ` (class ${gateSet.cls})` : ''}: ${gateSet.why}.`);
+    for (const c of later) console.log(`NEXT BATCH ${c.id}: it needs a heavier gate than this batch runs, and it is not in it (still in review)`);
     // BATCH-RECHECK-1: a task stopped while the gate ran leaves the batch, and the rest is gated once more in this run
     // (as after a culprit): the pulse starts no second batch with them on this base head. Once, so a run stays bounded.
     // BATCH-FAST-1: the rest is a new chain with a new tip, so nothing of the first try counts for it: the reuse rule is
     // asked again for each task on the new chain, and after a red gate in this run nothing is reused (as in runBatch).
-    let pool = candidates;
+    let pool = packable;
     let sawRed = false;
     for (let regate = true; pool.length; regate = false) {
       // BATCH-CLOG-1: this run in the auto batch's memory, so a batch that does not land is not started again on this head.
@@ -798,6 +801,24 @@ function batchGateSet(candidates) {
   if (k.kind !== 'quick' || !quick.length)
     return { kind: 'full', cls: null, why: k.kind !== 'quick' ? k.why : 'no quick gate commands are set up', args: ['--full'], commands: GC.commandsOf(CONFIG.gates?.full) };
   return { ...k, args: ['--quick', ...(byClass ? ['--class', k.cls] : [])], commands: quick };
+}
+
+/**
+ * BATCH-SAFE-PACK-1: the gate set of a run from the tasks in the batch (`inBatch`), not from those maxSize cuts off. The
+ * first maxSize are in it, unless a conflict lets a later one in: when the later ones would change the gate, the packing
+ * (`chainOf`) says which are in. `later` are the ones left out that need a heavier gate than that: they are never packed
+ * (`packable`) in this run, not after a culprit either, so nothing lands on a gate lighter than its own.
+ */
+function batchScope(candidates, { maxSize }, chainOf) {
+  const first = candidates.slice(0, maxSize);
+  const same = (x, y) => x.args.join(' ') === y.args.join(' ');
+  const set = batchGateSet(first);
+  if (same(set, batchGateSet(candidates))) return { inBatch: first, gateSet: set, packable: candidates, later: [] };
+  const ids = new Set(chainOf(candidates).map((c) => c.id));
+  const inBatch = ids.size ? candidates.filter((c) => ids.has(c.id)) : first;
+  const gateSet = batchGateSet(inBatch);
+  const later = candidates.filter((c) => !same(gateSet, batchGateSet([...inBatch, c])));
+  return { inBatch, gateSet, packable: candidates.filter((c) => !later.includes(c)), later };
 }
 
 /** BATCH-FAST-1: the class whose list receive ran for the task (evidence.mjs trackGates, raised or not), as the single merge passes it to merge-track.mjs (mergeSteps.mjs gateClass). null without gates.byClass. */
