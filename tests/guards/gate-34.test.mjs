@@ -12,7 +12,8 @@
 //
 // The same blind spot as an assertion (KS-S68): `expect(d.decision).toBe('deny')` (or toEqual, or on permissionDecision)
 // passes on a held ask too, in a test that names none of isHeld, hardDenies or dialog 'on' (where an ask stays an ask).
-// The 20 such lines from before are counted per file in DECISION_BASELINE; one more is red.
+// The 20 such lines from before are counted per file in DECISION_BASELINE; one more is red, and one fewer until the
+// entry is lowered.
 //
 // Not caught: toMatchObject({ decision: 'deny' }), a helper of another name, and an assertion over several lines.
 //
@@ -31,8 +32,17 @@ const HARNESS = path.join('tests', 'orchestrator', '__tests__', 'redteam', 'hook
 /** Repo-relative path:line of a statement that may select a deny without isHeld, with the reason. Empty today. */
 const EXCEPTIONS = new Map([]);
 
-/** Per red team test file: the lines that expect a 'deny' decision without telling a held ask apart. Only shrinks. */
-const DECISION_BASELINE = { 'approvalAsk.test.ts': 10, 'permissionRules.test.ts': 6, 'rt32-private-read.test.ts': 3, 'rt34-new-surfaces.test.ts': 1 };
+/**
+ * Per red team test file: the lines that expect a 'deny' decision without telling a held ask apart. Only shrinks: a count
+ * under its entry is red too, so a new such line cannot take the place of a fixed one.
+ */
+const RT = 'tests/orchestrator/__tests__/redteam';
+const DECISION_BASELINE = {
+  [`${RT}/approvalAsk.test.ts`]: 10,
+  [`${RT}/permissionRules.test.ts`]: 6,
+  [`${RT}/rt32-private-read.test.ts`]: 3,
+  [`${RT}/rt34-new-surfaces.test.ts`]: 1,
+};
 
 /** The deny selection: a hook output's permissionDecision compared to 'deny', either way round. */
 const DENY_PICK = /permissionDecision\s*===?\s*['"`]deny['"`]|['"`]deny['"`]\s*===?\s*[\w$.?]*permissionDecision\b/;
@@ -79,8 +89,21 @@ function heldBlindDenyExpects(src) {
   return hits;
 }
 
-/** Test files (and the harness) under tests/ that run hooks through the red team harness. */
+/** The files whose lines ({ <repo path>: [line, ...] }) do not match the baseline, over or under, as text. */
+function baselineDiffs(hits, baseline) {
+  return [...new Set([...Object.keys(baseline), ...Object.keys(hits)])]
+    .filter((f) => (hits[f]?.length ?? 0) !== (baseline[f] ?? 0))
+    .map((f) => {
+      const n = hits[f]?.length ?? 0;
+      const max = baseline[f] ?? 0;
+      return n > max ? `${f}: lines ${hits[f].join(', ')}, baseline ${max}` : `${f}: ${n} line(s), under its baseline of ${max} (lower or remove the entry)`;
+    });
+}
+
+let users = null;
+/** Test files (and the harness) under tests/ that run hooks through the red team harness. Read once for every test. */
 function harnessUsers() {
+  if (users) return users;
   const out = [HARNESS];
   const walk = (dir) => {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -96,7 +119,7 @@ function harnessUsers() {
     }
   };
   walk(TESTS);
-  return out;
+  return (users = out);
 }
 
 // The reproduction: the forced-push case of rt18-push-hook.test.ts as it was before 76267f423 (TEST-REDTEAM-GAPS-1 L1).
@@ -148,13 +171,19 @@ test('a word in a comment is not the fix: isHeld, hardDenies or dialog on there 
   assert.deepEqual(expects('  expect(d.reason).toMatch(/^Held /); // a held ask'), []);
 });
 
+test('the baseline holds both ways: one line more, one fixed and a file that is gone are all named', () => {
+  assert.deepEqual(baselineDiffs({ a: [3, 9], b: [] }, { a: 2 }), []);
+  assert.deepEqual(baselineDiffs({ a: [3, 9, 12] }, { a: 2 }), ['a: lines 3, 9, 12, baseline 2']);
+  assert.deepEqual(baselineDiffs({ b: [4] }, {}), ['b: lines 4, baseline 0']);
+  assert.deepEqual(baselineDiffs({ a: [9] }, { a: 2 }), ['a: 1 line(s), under its baseline of 2 (lower or remove the entry)']);
+  assert.deepEqual(baselineDiffs({}, { a: 2 }), ['a: 0 line(s), under its baseline of 2 (lower or remove the entry)']);
+});
+
 test('no red team harness test adds an expected deny decision that a held ask would also pass', () => {
-  const over = [];
-  for (const rel of harnessUsers()) {
-    const hits = heldBlindDenyExpects(fs.readFileSync(path.join(REPO, rel), 'utf8'));
-    const allowed = DECISION_BASELINE[path.basename(rel)] ?? 0;
-    if (hits.length > allowed) over.push(`${rel.split(path.sep).join('/')}: lines ${hits.join(', ')}, baseline ${allowed}`);
-  }
+  const hits = Object.fromEntries(
+    harnessUsers().map((rel) => [rel.split(path.sep).join('/'), heldBlindDenyExpects(fs.readFileSync(path.join(REPO, rel), 'utf8'))]),
+  );
+  const over = baselineDiffs(hits, DECISION_BASELINE);
   assert.deepEqual(over, [], `decision 'deny' is also what a held ask gives under the no-dialog default. Add expect(hardDenies(d)).not.toEqual([]) (redteam/hooks.ts), or expect isHeld(...) when a held ask is meant: ${over.join('; ')}`);
 });
 

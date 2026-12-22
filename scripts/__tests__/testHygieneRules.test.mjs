@@ -109,6 +109,20 @@ describe('client-for-host: the other ways to the default client (KS-S68)', () =>
     expect(ids('C.worker();', `${ORCH}/lib/clients/index.js`)).toEqual([]);
   });
 
+  it('follows an ESM import: a named, a renamed and a namespace import, called without an id', () => {
+    const from = "from './clients/index.js';";
+    for (const name of ['worker', 'host', 'execution']) {
+      expect(ids(`import { ${name} } ${from} ${name}();`), name).toEqual(['wrapper']);
+      expect(ids(`import { ${name} as x } ${from} x(undefined);`), name).toEqual(['wrapper']);
+      expect(ids(`import { ${name} } ${from} ${name}(id);`), name).toEqual([]);
+    }
+    expect(ids(`import * as C ${from} C.worker();`)).toEqual(['wrapper']);
+    expect(ids(`import { clientFor as cf } ${from} cf();`)).toEqual(['bare']);
+    expect(ids("import { hookClient as h } from './clients/hookSurface.js'; h();")).toEqual(['hook']);
+    // A local of the same name in its own scope is not the import.
+    expect(ids(`import { worker } ${from} const f = (worker) => worker(); f(worker(id));`)).toEqual([]);
+  });
+
   it('allows hookClient only in the hook libraries', () => {
     const use = "const c = require('./clients/hookSurface.js').hookClient();";
     expect(ids(use)).toEqual(['hook']);

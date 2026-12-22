@@ -55,6 +55,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The read guard no longer trims a file with binary content, and it judges a link by the file it leads to, so a link to CLAUDE.md is denied like CLAUDE.md itself.
 - A HIGH from one review client is no longer lost or closed when another client's report of the same reviewer uses the same code or is clean; also, automatic QA is offered and run only with a command set, a plain silent pulse stays one line, a report from before a restart is not taken as new, and the base gate runs `{ cmd, paths }` rows
 - The warning about a done command that checks nothing now reads `&&` chains around a pipe correctly and no longer appears when `pipefail` is set.
+- An automatic batch merge no longer stops when its lock file is busy for a moment; it goes on while the lock is still its own, and the log names the error code.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.

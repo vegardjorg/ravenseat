@@ -60,6 +60,35 @@ describe('1. a pause a newer reading has lifted never comes back', () => {
     expect(UL.recordFor(hit(0, 'seven_day', 30), hit(20, 'seven_day', 5), null, at(20)).until).toBe(iso(START + 30 * HOUR));
   });
 
+  it('three kinds hit: each keeps its own reset and its own hit time, and ends by itself', () => {
+    const two = UL.recordFor(hit(0, 'seven_day', 30), hit(20, 'five_hour', 3), null, at(20));
+    const rec = UL.recordFor(two, hit(30, 'seven_day_opus', 50), null, at(30));
+    const parts = [['seven_day', 30, 0], ['five_hour', 3, 20], ['seven_day_opus', 50, 30]] as const;
+    expect(rec.hits).toEqual(parts.map(([type, hours, min]) => ({ type, until: iso(START + hours * HOUR), at: iso(at(min)) })));
+    expect(rec).toMatchObject({ until: iso(START + 50 * HOUR), type: 'seven_day_opus', at: iso(START), last: iso(at(30)) });
+    // One whose reset has passed is gone from the next record; the other two stay.
+    const next = UL.recordFor(rec, hit(240, 'seven_day', 40), null, at(240));
+    expect(next.hits.map((h: any) => [h.type, h.until])).toEqual([['seven_day_opus', iso(START + 50 * HOUR)], ['seven_day', iso(START + 40 * HOUR)]]);
+  });
+
+  it('an old hit of unknown type beside a typed one: each is lifted by its own rule', () => {
+    const rec = UL.recordFor(hit(0, null, 30), hit(20, 'five_hour', 3), null, at(20));
+    expect(rec.hits.map((h: any) => h.type)).toEqual([null, 'five_hour']);
+    expect(UL.effective(rec, 'account', at(25), null)).toMatchObject({ until: iso(START + 30 * HOUR), type: null });
+    // Every window low after the unknown hit but before the 5-hour one: only the unknown one is over.
+    expect(UL.effective(rec, 'account', at(25), reading(window(10, 1), window(10, 1)))).toMatchObject({ until: iso(START + 3 * HOUR), type: 'five_hour' });
+    // One window still full: the unknown one holds.
+    expect(UL.effective(rec, 'account', at(25), reading(window(10, 100), window(10, 1)))).toMatchObject({ until: iso(START + 30 * HOUR), type: null });
+  });
+
+  it('the same window hit again with a later reset: the later reset holds, alone and beside another kind', () => {
+    const one = UL.recordFor(hit(0, 'five_hour', 3), hit(20, 'five_hour', 5), null, at(20));
+    expect(one).toMatchObject({ until: iso(START + 5 * HOUR), at: iso(START), last: iso(at(20)) });
+    expect(one.hits).toBeUndefined();
+    const both = UL.recordFor(UL.recordFor(hit(0, 'five_hour', 3), hit(10, 'seven_day', 30), null, at(10)), hit(20, 'five_hour', 5), null, at(20));
+    expect(both.hits.find((h: any) => h.type === 'five_hour')).toEqual({ type: 'five_hour', until: iso(START + 5 * HOUR), at: iso(at(20)) });
+  });
+
   /** A data folder with the bound session orch-1, a saved pause and that session's reading. */
   function folder(rec: object, bound: object | null) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-2212-'));
@@ -120,8 +149,35 @@ describe('3. a guard script is never an automatic grant', () => {
     ['npm with an option and its value first', { command: 'npm --prefix . run rows' }, pkg({ rows: 'node scripts/check-rows.mjs' })],
     ['a package.json with a BOM', { command: 'npm run rows' }, { 'package.json': `﻿${JSON.stringify({ scripts: { rows: 'node scripts/check-rows.mjs' } })}` }],
     ['the config file of a static checker', { command: 'npx eslint -c scripts/check-rows.mjs src' }, {}],
+    ['the same name with another extension', { command: 'node dist/check-rows.js' }, {}],
+    ['a glob with another extension', { command: 'cd dist && node check-*.js' }, {}],
+    ['a glob on the extension', { command: 'cd scripts && node check-rows.*' }, {}],
+    ['another case, with backslashes', { command: 'node Scripts\\Check-Rows.MJS' }, {}],
+    ['a glob that is the whole folder', { command: 'node scripts/*' }, {}],
   ])('named by %s', (_label, guard, extra) => {
     expect(why('scripts/check-rows.mjs', guards([guard], extra as Record<string, string>))).toMatch(/^a guard script/);
+  });
+
+  it('the path itself in another case is the same file (Windows)', () => {
+    expect(why('Scripts\\Check-Rows.MJS', guards([{ command: 'node scripts/check-rows.mjs' }]))).toMatch(/^a guard script/);
+  });
+
+  it('a typescript guard run by its built .js name is asked, a longer name with the same start is not', () => {
+    const list = guards([{ command: 'node dist/check-rows.js' }]);
+    expect(why('src/check-rows.ts', list)).toMatch(/^a guard script/);
+    for (const p of ['src/check-rows-all.ts', 'src/check.ts', 'src/check-rows.view.ts']) expect(why(p, list), p).toBeNull();
+  });
+
+  it('a last part of wildcards alone counts for its folder only', () => {
+    for (const command of ['node scripts/*', 'node scripts/**', 'node scripts/*.*', 'cd scripts && node *.js']) expect(why('src/rows.ts', guards([{ command }])), command).toBeNull();
+    expect(why('scripts/deep/rows.mjs', guards([{ command: 'node scripts/*' }]))).toMatch(/^a guard script/);
+  });
+
+  // Accepted, on purpose: any word of the command counts, so a file named as an npm or shell word is asked once too often.
+  it('a file named as a word of the command (run, lint) is asked too', () => {
+    const list = guards([{ command: 'npm run lint' }]);
+    for (const p of ['src/run.ts', 'scripts/lint.mjs']) expect(why(p, list), p).toMatch(/^a guard script/);
+    expect(why('src/runner.ts', list)).toBeNull();
   });
 
   it('another file, a static check and a folder stop nothing; a registry that cannot be read does', () => {
@@ -152,34 +208,35 @@ describe('3. a guard script is never an automatic grant', () => {
 });
 
 describe('4 and 7. the thinking card', () => {
-  const source = fs.readFileSync(path.join(__dirname, '../../../../plugin/scripts/orchestrator/queue-board/board/statistics.js'), 'utf8').replace(/\r\n/g, '\n');
-  const part = (re: RegExp) => {
-    const m = re.exec(source)?.[0];
-    if (!m) throw new Error(`not found: ${re}`);
-    return m;
+  // The file runs whole (no function is cut out of it), with plain objects for the board's el() and SVG nodes.
+  const source = fs.readFileSync(path.join(__dirname, '../../../../plugin/scripts/orchestrator/queue-board/board/statistics.js'), 'utf8');
+  const el = (tag: string, attrs: any, ...kids: any[]) => {
+    const n: any = { tag, attrs: attrs ?? {}, kids: kids.flat(Infinity).filter(Boolean) };
+    n.append = (...c: any[]) => n.kids.push(...c.flat(Infinity).filter(Boolean));
+    n.setAttribute = (k: string, v: string) => (n.attrs[k] = v);
+    n.addEventListener = () => {};
+    return n;
   };
-  const NAMES = ['modelFamily', 'thinkingRows', 'thinkingPlan', 'thinkingApply', 'thinkingUndo', 'thinkingWhat', 'thinkingDone', 'thinkingRefused', 'thinkingCard'];
-  const CONSTS = ['THINKING_CAP', 'THINKING_CAP_DEFAULT', 'LIGHTER_MODEL'];
-  const el = (tag: string, attrs: any, ...kids: any[]) => ({ tag, attrs: attrs ?? {}, kids: kids.flat(3).filter(Boolean) });
-  const all = (n: any): any[] => (n && typeof n === 'object' ? [n, ...(n.kids ?? []).flatMap(all)] : []);
+  const all =(n: any): any[] => (n && typeof n === 'object' ? [n, ...(n.kids ?? []).flatMap(all)] : []);
   const undoOf = (card: any) => all(card).find((x) => String(x.attrs.class ?? '').includes('thinking-undo'));
   const texts = (card: any) => all(card).map((x) => x.attrs.text ?? '').join(' ');
-  /** A fresh page: the card's functions, and the draw line of the cost tab as it stands in the file. */
+  /** A fresh page: draws the cost tab with these roles and gives its thinking card. `write` is the settings route. */
   function page(write: (k: string, v: string) => Promise<unknown>): (roles: object) => any {
-    const env = {
-      el,
-      counts: (x: number) => String(x),
-      plural: (n: number, one: string) => `${n} ${one}`,
-      cardTitle: () => null,
-      settingButton: () => null,
-      horizontalGraph: (o: any) => el('svg', { text: o.groups.some((g: any) => g.rows[0].parts[0].val > 0) ? 'bars' : o.empty }),
+    const doc = {
+      addEventListener: () => {},
+      getElementById: () => null,
+      createElementNS: (_ns: string, tag: string) => Object.defineProperty(el(tag, {}), 'textContent', { set(v: string) { this.attrs.text = v; } }),
     };
-    const draw = part(/if \(c\.roles\) cards\.push\(thinkingCard\([^\n]*/);
-    const code =
-      CONSTS.map((n) => part(new RegExp(`^const ${n} = [^\\n]*;$`, 'm'))).join('\n') +
-      NAMES.map((n) => part(new RegExp(`\\n(?:async )?function ${n}\\([\\s\\S]*?\\n}\\n`))).join('\n');
     // eslint-disable-next-line no-new-func
-    return new Function('env', 'write', `with (env) { ${code}; const thinkingWrite = write; return (roles) => { const c = { roles }; const cards = []; ${draw}; return cards[0]; }; }`)(env, write);
+    const costTab = new Function('el', 'toggletip', 'store', 't', 'window', 'document', 'helpText', 'writeWithWeaken', `${source}\nreturn costSectionOf;`)(
+      el, () => el('button', {}), { getItem: () => null, setItem: () => {} }, { stat: {} }, { addEventListener: () => {} }, doc, () => null,
+      (_route: string, { key, value }: { key: string; value: string }) => write(key, value),
+    );
+    return (roles) => {
+      const cost = { roles, phases: [], tokenMix: [], context: { points: [], cap: 300_000, near: 0, source: 'default' } };
+      const tab = costTab({ keyFigures: {}, costPerDay: [], windowDays: 14, sections: { cost } });
+      return all(tab).find((x) => x.attrs['data-card'] === 'thinking');
+    };
   }
   const roles = (model_set: string | null, thinking_pct = 80) => ({ state: 'ok', rows: [{ name: 'track', model: 'opus', thinking_pct, model_set }] });
   const tryIt = (card: any) => all(card).find((x) => String(x.attrs.class ?? '').includes('thinking-try')).attrs.onclick();
@@ -223,8 +280,10 @@ describe('5. models.<agent> takes only agents that exist', () => {
   it('an agent file that cannot be read does not hide the ones after it', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-2212-'));
     temporary.push(dir);
-    fs.mkdirSync(path.join(dir, 'agents', 'a-broken.md'), { recursive: true }); // a folder: reading it as a file fails
-    fs.writeFileSync(path.join(dir, 'agents', 'b-file.md'), '---\nname: my-agent\n---\n');
+    // A folder named as a file: reading it fails. The good file is inside it, since a recursive listing names a folder
+    // before what it holds on every file system; the order of two files side by side is not certain.
+    fs.mkdirSync(path.join(dir, 'agents', 'a-broken.md'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'agents', 'a-broken.md', 'b-file.md'), '---\nname: my-agent\n---\n');
     const names = R.agentNames([dir]);
     expect(names.has('my-agent')).toBe(true);
     expect(names.has('b-file')).toBe(true);
