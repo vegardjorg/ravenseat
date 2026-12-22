@@ -387,6 +387,50 @@ describe('antigravity package: install, backup and undo (acceptance 3)', () => {
     expect(snapshot(target)).toEqual(installed);
   });
 
+  it('undo refuses a backup copy edited since the install and a linked backup folder; an older record without hashes still works', () => {
+    fixturePlugin(tmp);
+    const target = workspaceTarget(tmp);
+    write(path.join(target, 'old.txt'), 'old');
+    expect(cliIn(tmp, ['--client', 'antigravity', '--apply']).code).toBe(0);
+    const backup = path.join(tmp, 'project', '.ravenseat', 'data', 'antigravity', 'backups', ID);
+    const record = path.join(backup, 'install.json');
+    const installed = snapshot(target);
+    const undo = () => cliIn(tmp, ['--client', 'antigravity', '--undo', ID, '--apply']);
+    const refused = (why: RegExp) => {
+      const r = undo();
+      expect(r.code).toBe(1);
+      expect(r.lines.join('\n')).toMatch(why);
+      expect(snapshot(target)).toEqual(installed);
+    };
+    const copy = path.join(backup, 'previous', 'old.txt');
+    fs.writeFileSync(copy, 'edited');
+    refused(/backup copy changed since the install/);
+    fs.writeFileSync(copy, 'old');
+    write(path.join(backup, 'previous', 'extra.txt'), 'new');
+    refused(/backup copy changed since the install/);
+    fs.rmSync(path.join(backup, 'previous', 'extra.txt'));
+    // The whole backup folder behind a link: refused, whatever it holds.
+    const moved = path.join(tmp, 'moved');
+    fs.cpSync(backup, moved, { recursive: true });
+    fs.rmSync(backup, { recursive: true });
+    fs.symlinkSync(moved, backup, 'junction');
+    refused(/missing or a link/);
+    fs.rmSync(backup, { recursive: true });
+    fs.cpSync(moved, backup, { recursive: true });
+    // The record is no plain file.
+    const good = JSON.parse(fs.readFileSync(record, 'utf8'));
+    fs.rmSync(record);
+    fs.mkdirSync(record);
+    refused(/missing or a link/);
+    fs.rmdirSync(record);
+    // A record from before previousHashes.
+    const { previousHashes, ...older } = good;
+    expect(Object.keys(previousHashes)).toEqual(['old.txt']);
+    fs.writeFileSync(record, JSON.stringify(older));
+    expect(undo().code).toBe(0);
+    expect(fs.readFileSync(path.join(target, 'old.txt'), 'utf8')).toBe('old');
+  });
+
   it('undo refuses a record whose folder is outside both bases or relative, and an id that climbs out; nothing changes', () => {
     fixturePlugin(tmp);
     const target = workspaceTarget(tmp);

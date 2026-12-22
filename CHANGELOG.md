@@ -71,6 +71,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The automatic batch merge tries again after a failed plan (at most three times for the same tasks) or a busy merge lock, and no longer forgets which batches it already tried.
 - A short owner answer in any language ("Ja", "Oui") works at the first try with a reading that quotes it, a quote that differs only in case or punctuation passes, a hold gives the reading to copy, and status lines after a question no longer hide it from the answer.
 - A launched Codex or Antigravity run that reports an error, such as a reconnect, and then finishes is now read as finished with its result and token use. A run that ends on the error still counts as failed.
+- Undo of a merge whose last steps still run now says to wait for them, a merge stopped by a raised baseline names the flag that carries your yes, and undo of the Antigravity setup refuses a backup copy that changed since the install.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.

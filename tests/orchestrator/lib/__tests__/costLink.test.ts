@@ -142,6 +142,7 @@ describe('HOST-AUDIT-FIX-1: the Claude hooks through their real entry under RAVE
         }),
       });
       expect(r.status).toBe(0);
+      return r.stdout;
     };
     const usage = () => JSON.parse(fs.readFileSync(path.join(dir, 'session-usage.json'), 'utf8')).sessions;
 
@@ -154,8 +155,20 @@ describe('HOST-AUDIT-FIX-1: the Claude hooks through their real entry under RAVE
     expect(usage().S1).toMatchObject({ file: parent, offset: fs.statSync(parent).size });
 
     const ended = file('S2.jsonl', 'hello');
+    fs.writeFileSync(path.join(dir, 'session-cost.json'), JSON.stringify({ sessions: { S2: { session_id: 'S2', usd: 1.5 } } }));
     run('hook-session-end.mjs', { hook_event_name: 'SessionEnd', session_id: 'S2', transcript_path: ended, reason: 'exit' });
+    // The row names the hook's own client, not the host's (KS-S66 reviewer-security#2:L2).
+    const end = JSON.parse(fs.readFileSync(path.join(dir, 'times.jsonl'), 'utf8').trim().split('\n').at(-1) as string);
+    expect(end).toMatchObject({ event: 'session', session_id: 'S2', usd: 1.5, trigger: 'end', reason: 'exit', client: 'claude' });
     expect(usage().S2).toMatchObject({ file: ended, offset: fs.statSync(ended).size });
+
+    // After a compaction the bound orchestrator gets the owner's last message back from the hook's own transcript.
+    seedQueue(dir);
+    fs.writeFileSync(path.join(dir, 'orchestrator.json'), JSON.stringify({ session: 'S3', session_id: 'S3' }));
+    const compacted = file('S3.jsonl', 'hello');
+    fs.appendFileSync(compacted, `${JSON.stringify({ type: 'user', timestamp: at(90), message: { role: 'user', content: 'merge it when green' } })}\n`);
+    const text = run('hook-after-compact.mjs', { hook_event_name: 'SessionStart', source: 'compact', session_id: 'S3', transcript_path: compacted, cwd: dir });
+    expect(text).toContain('merge it when green');
   });
 });
 

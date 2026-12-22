@@ -983,6 +983,20 @@ describe('OWNER-LATE-Q-1: a line answers a later question only when it or the as
       for (const end of ['。', '！', '？']) expect(named(`Q-3 is at https://x.example/a${end}Shall I go on?`), end).toBe(false);
     });
 
+    // KS-S70 (reviewer-security#2:L1): the marks are Unicode classes, so one nobody listed ends the sentence too.
+    it('an end mark of any script and any mark or emoji after it end the status sentence', () => {
+      for (const end of ['…', '｡','।', '؟', '։', '።', '‽']) {
+        expect(named(`Q-3 comes next${end} Shall I go on?`), end).toBe(false);
+        expect(named(`Q-3 comes next${end}Shall I go on?`), `${end} no space`).toBe(false);
+        expect(named(`Q-3 is at https://x.example/a${end}Shall I go on?`), `url ${end}`).toBe(false);
+      }
+      for (const after of ['✅', '👍🏽', '⟩', '〟', '|', '-', '†', '​']) {
+        expect(named(`Q-3 comes next.${after} Shall I go on?`), after).toBe(false);
+        expect(named(`Q-3 is at https://x.example/a.${after} Shall I go on?`), `url ${after}`).toBe(false);
+      }
+      expect(named('T-6 merged.✅ Take Q-3 now?')).toBe(true);
+    });
+
     it('an end mark inside dropped quotes or code still ends the status sentence', () => {
       for (const shown of ['"all done."', '“all done.”', '`all done.`', '("all done.")', '"https://x.example."'])
         expect(named(`Q-3 says ${shown} Shall I go on?`), shown).toBe(false);

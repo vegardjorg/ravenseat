@@ -30,7 +30,7 @@ const path = require('node:path');
 const { PLUGIN_LAYOUT } = require('./facts.js');
 const { buildHookPlan, buildPluginPlan } = require('./setupPlan.js');
 const PK = require('../../pathKey.js');
-const { renameWithRetry } = require('../../stateFile.js');
+const { parseJson, renameWithRetry } =require('../../stateFile.js');
 
 const NOTES_FILE = 'PORT-NOTES.md';
 const UNVERIFIED =
@@ -339,12 +339,13 @@ function installPackage({ buildDir, target, backupRoot, bases, pluginName, apply
 
   fs.mkdirSync(backupDir, { recursive: true });
   const previousFiles = hadPrevious ? listFiles(target) : [];
+  const previousHashes = hashesOf(target, previousFiles);
   if (hadPrevious) {
     cp(target, path.join(backupDir, 'previous'), { recursive: true, errorOnExist: true, force: false });
     const copied = listFiles(path.join(backupDir, 'previous'));
     if (copied.join('\n') !== previousFiles.join('\n')) throw new Error('The backup is incomplete: nothing was installed');
   }
-  const manifest = { target, pluginName, hadPrevious, previousFiles, files, at: new Date(now ?? Date.now()).toISOString(), undone: false };
+  const manifest = { target, pluginName, hadPrevious, previousFiles, previousHashes, files, at: new Date(now ?? Date.now()).toISOString(), undone: false };
   try {
     fs.rmSync(target, RM);
     fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -393,12 +394,17 @@ function moveFolder(from, to, rename = renameWithRetry, rm = fs.rmSync, cp = fs.
 function undoInstall({ backupRoot, id, bases, pluginName = 'ravenseat', apply = false, platform = process.platform, cp = fs.cpSync, rename = renameWithRetry, rm = fs.rmSync }) {
   if (typeof id !== 'string' || !/^[0-9TZ-]+$/.test(id)) throw new Error('An install id (the backup folder name) is required');
   const backupDir = path.join(backupRoot, id);
+  const recordFile = path.join(backupDir, 'install.json');
   let manifest;
+  let linked = false;
   try {
-    manifest = JSON.parse(fs.readFileSync(path.join(backupDir, 'install.json'), 'utf8'));
+    // A linked backup folder or record would let undo restore files from elsewhere (as the Codex undo, setupApply.js).
+    linked = !isDir(backupDir) || !fs.lstatSync(recordFile).isFile();
+    if (!linked) manifest = parseJson(fs.readFileSync(recordFile, 'utf8'));
   } catch {
     throw new Error(`No install record for ${id}`);
   }
+  if (linked) throw new Error(`The backup folder or its install record is missing or a link: ${recordFile}`);
   if (manifest.undone) throw new Error(`The install ${id} is undone already`);
   const { target, hadPrevious } = manifest;
   // The plugin name is the caller's (pinned), never the record's: a changed record cannot widen the folders undo touches.
@@ -407,7 +413,13 @@ function undoInstall({ backupRoot, id, bases, pluginName = 'ravenseat', apply = 
   const previous = path.join(backupDir, 'previous');
   if (hadPrevious && !isDir(previous)) throw new Error('The backup copy is missing: nothing was changed');
   // A link in the backup copy throws here (listFiles), before anything is removed or copied (fail closed).
-  if (hadPrevious) listFiles(previous);
+  const kept = hadPrevious ? listFiles(previous) : [];
+  // The copy must be what the install backed up; a record from before previousHashes has no hashes to compare.
+  if (hadPrevious && manifest.previousHashes) {
+    const got = hashesOf(previous, kept);
+    const want = manifest.previousHashes;
+    if (kept.length !== Object.keys(want).length || kept.some((f) => got[f] !== want[f])) throw new Error('The backup copy changed since the install: nothing was changed');
+  }
   // Fail closed on a folder changed since the install (files added, removed or edited): undo would throw that work away.
   // A record from before the hashes has the names only.
   const now = fs.existsSync(target) ? listFiles(target) : [];
