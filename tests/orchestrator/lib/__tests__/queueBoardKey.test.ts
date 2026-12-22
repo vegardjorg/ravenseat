@@ -51,6 +51,22 @@ describe('board.key persistent (the default)', () => {
     expect(BK.readStored(folder)).toBe(r.key);
   });
 
+  it('the replacement of a damaged key file is written for the owner only (mode 0600), as a new key file is', () => {
+    const folder = tempFolder();
+    const modes: unknown[] = [];
+    const fsm = {
+      ...fs,
+      writeFileSync: (file: string, text: string, o?: { mode?: number }) => {
+        modes.push(o?.mode);
+        return fs.writeFileSync(file, text, o);
+      },
+    };
+    fs.writeFileSync(path.join(folder, 'board.key'), 'short\n');
+    BK.boardKey({}, folder, fsm);
+    expect(modes).toEqual([0o600, 0o600]); // the exclusive write that finds the file, then the replacement
+    expect(BK.readStored(folder)).toMatch(BK.KEY_SHAPE);
+  });
+
   it('two starts at once end with one key: the second one takes the stored key', () => {
     const folder = tempFolder();
     const kept = BK.storeKey(folder, BK.freshKey());
@@ -206,7 +222,7 @@ describe('the page (board/api.js getKey)', () => {
   const getKey = (boardKey: string | undefined, stored: string | null) =>
     vm.runInNewContext(`${body}\ngetKey();`, {
       location: { hash: '' },
-      sessionStorage: { getItem: () => stored },
+      sessionStorage: { getItem: () => stored, setItem: () => {} },
       document: { documentElement: { dataset: { boardKey } } },
       KEY: 'k',
     });
@@ -214,6 +230,34 @@ describe('the page (board/api.js getKey)', () => {
     expect(getKey('off', null)).toBe('off');
     expect(getKey(undefined, 'abc')).toBe('abc');
     expect(getKey(undefined, null)).toBe(null);
+  });
+
+  // REVIEW-SMALL-PACK-1 (H2): a fresh tab has nothing in sessionStorage; board/start.js calls getKey before plans.js runs.
+  const plans = fs.readFileSync(path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/queue-board/plans/plans.js'), 'utf8');
+  const get = /async function get\([\s\S]*?\n {2}\}/.exec(plans)?.[0];
+  async function plansFetches(boardKey: string | undefined, setItem?: () => void) {
+    const kept = new Map<string, string>();
+    const calls: { url: string; key: string }[] = [];
+    const key = vm.runInNewContext(`${body}\n${get}\nconst k = getKey(); get().then(() => k);`, {
+      location: { hash: '' },
+      sessionStorage: { getItem: (k: string) => kept.get(k) ?? null, setItem: setItem ?? ((k: string, v: string) => kept.set(k, v)) },
+      document: { documentElement: { dataset: { boardKey } } },
+      KEY: 'queue-board-key',
+      s: {},
+      isPlans: () => false,
+      fetch: async (url: string, o: { headers: Record<string, string> }) => {
+        calls.push({ url, key: o.headers['X-Queue-Key'] });
+        return { ok: true, json: async () => ({ unchanged: true }) };
+      },
+    });
+    return { key: await key, calls };
+  }
+  it('with board.key off the plans tab loads in a fresh browser tab; with a key and no link it still waits for one', async () => {
+    expect(await plansFetches('off')).toEqual({ key: 'off', calls: [{ url: '/api/plans', key: 'off' }] });
+    expect(await plansFetches(undefined)).toEqual({ key: null, calls: [] });
+  });
+  it('a browser that blocks storage still gets the key for the queue view', async () => {
+    expect((await plansFetches('off', () => { throw new Error('blocked'); })).key).toBe('off');
   });
 });
 

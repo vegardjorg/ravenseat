@@ -18,7 +18,15 @@ function getKey() {
     history.replaceState(null, '', location.pathname + location.search + hashWithoutKey(location.hash));
   }
   // board.key off: the server marks the page (queue-board.mjs readIndex) and takes any key, so the page needs no link.
-  if (document.documentElement.dataset.boardKey === 'off') return 'off';
+  // The value is stored too: the Plans scripts read the key from sessionStorage and fetch nothing without one.
+  if (document.documentElement.dataset.boardKey === 'off') {
+    try {
+      sessionStorage.setItem(KEY, 'off');
+    } catch {
+      /* error-ignored: storage is blocked in this browser; the queue view works without it */
+    }
+    return 'off';
+  }
   return sessionStorage.getItem(KEY);
 }
 /** The hash without its key part ('#key=abc&task=X' gives '#task=X'; only a key gives ''). */

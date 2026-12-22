@@ -130,6 +130,7 @@ function keepPrevious(file, o = {}) {
  *   mkdir      false skips creating the folder
  *   fs         an fs object (tests inject failures; the memory backend)
  *   pid        the writer's pid in the tmp name (the memory backend's simulated process)
+ *   mode       the new file's permission bits (0o600 for a key); default: the system's
  * Throws what the write or the rename threw, after removing the tmp file. The old file is untouched then.
  */
 function writeText(file, text, o = {}) {
@@ -139,7 +140,8 @@ function writeText(file, text, o = {}) {
   if (typeof o.before === 'function') o.before(f);
   const tmp = tmpName(file, o.pid);
   try {
-    f.writeFileSync(tmp, text);
+    if (o.mode == null) f.writeFileSync(tmp, text);
+    else f.writeFileSync(tmp, text, { mode: o.mode });
     SF.renameWithRetry(tmp, file, { fs: f });
   } catch (e) {
     try {
