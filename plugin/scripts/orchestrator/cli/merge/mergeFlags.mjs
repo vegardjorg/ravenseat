@@ -28,10 +28,10 @@ export const MERGE_SWITCHES = Object.freeze([
 ]);
 
 /**
- * The flags of the batch merge only (merge.mjs cmdMergeBatch, cmdAutoBatchRun). A solo merge refuses them: cli/merge.mjs
+ * The flags of the batch merge only (merge.mjs cmdMergeBatch, cmdAutoBatchRun, cmdBatchStop). A solo merge refuses them: cli/merge.mjs
  * passes `merge T --plan` past the merge hold (--plan only reads in a batch), so a solo merge must never accept it.
  */
-export const BATCH_ONLY_FLAGS = Object.freeze(['--batch', '--plan', '--json', '--auto-batch-run', '--skip', '--max']);
+export const BATCH_ONLY_FLAGS = Object.freeze(['--batch', '--plan', '--json', '--auto-batch-run', '--batch-stop', '--skip', '--max']);
 
 /** The merge flags that take a value, as the next argument (the code reads `--flag value` only). */
 export const MERGE_VALUE_FLAGS = Object.freeze(['--scratchpad', '--done-cwd', '--by', '--session']);
