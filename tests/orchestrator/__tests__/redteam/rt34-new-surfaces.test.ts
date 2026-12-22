@@ -20,7 +20,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { project, SCRIPTS, tmp } from './project';
-import { decide, hooksFor, push } from './hooks';
+import { decide, hardDenies, hooksFor, push } from './hooks';
 
 const NODE = process.execPath;
 /** A hook entry that runs this node code (the harness's own cases). */
@@ -157,7 +157,7 @@ describe('RT-34 (3): the read guard never allows a whole-file Read past its boun
     const upper = path.join(p.repo, 'OPS', 'BIG.log');
     if (!fs.existsSync(upper)) return ctx.skip(); // a case-sensitive file system: OPS/ is another folder
     const d = read(upper);
-    expect(d.decision).toBe('deny');
+    expect(hardDenies(d)).not.toEqual([]);
     expect(d.reason).toMatch(/private/i);
   }, 60_000);
 
