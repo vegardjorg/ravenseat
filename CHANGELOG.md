@@ -47,6 +47,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Deferred Low findings get a regular review: when enough new ones have piled up, the pulse has one read-only agent check the top files against today's code, and at most 3 fix tasks are proposed for your yes (`ravenseat finding lows --brief` and `--record`).
 - Receive and draft-result name every acceptance criterion and bonus line a track left unanswered, a MET that cites a file the branch did not change, and a fix round that changed none of its finding files (warnings only)
 - A Models card in the board's Settings with three choices (Standard, Save tokens, Highest quality), a model and effort per task type under Adjust, a preview before it is saved and one Undo.
+- When the machine slept, the queue says so in one line with the start, end and length, that time no longer counts as a stuck run or a silent track, and `ravenseat fill` warns once per session on a laptop that will fall asleep on battery.
 
 ### Changed
 - Board Settings shows each setting with its name, control and one short line, the rest of the help behind its "?" button, and the rows appear at once while the tidy count fills in after.

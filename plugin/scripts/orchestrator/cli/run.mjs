@@ -586,6 +586,9 @@ export async function cmdFill() {
   const scratch = scratchpadFor();
   if (!scratch)
     die('fill --scratchpad <folder> (or QUEUE_SCRATCHPAD): the prompt files are written there.');
+  // SLEEP-GAP-1: one warning per session on a laptop that will fall asleep on battery. On stderr, never a stop.
+  const power = require('./lib/sleepGap.js').powerWarning({ session: readCursor()?.session_id });
+  if (power) console.error(power);
   if (a.includes('--only-rounds')) return fillOnlyRounds(scratch);
   GB.ensure(FOLDER, GIT_ROOT);
   APB.ensure(GIT_ROOT, CONFIG);

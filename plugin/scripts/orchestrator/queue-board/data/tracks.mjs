@@ -377,6 +377,7 @@ export function tracksData(ctx) {
             hasReport: (o) => L.reportSinceStart(o, L.findTrackReport(o.id, o.scratchpad ? [o.scratchpad] : []).report),
             now,
             limitMin,
+            sleptMs: (from, to) => require('../../lib/sleepGap.js').sleptIn(require('../../lib/stuckSweep.js').readMemory(ctx.FOLDER), from, to),
           });
         }
       }

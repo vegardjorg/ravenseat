@@ -383,7 +383,8 @@ function waitingOnCancelledLines(list) {
  * worktree, the track folder in the scratchpad and the agent transcript. `lastActivity` maps id -> that time in ms
  * (missing = nothing found). The start time counts as activity too, so a new track always gets the whole limit.
  * Picked tasks, cloud sessions and delivered tracks (track-result.md) are left out. limits.silentMin sets the limit
- * (`ravenseat limit silentMin <n>`, 0 = off).
+ * (`ravenseat limit silentMin <n>`, 0 = off). `sleptMs(from, to)`: the time the machine slept in between, which is no
+ * silence (SLEEP-GAP-1, lib/sleepGap.js sleptIn).
  */
 const SILENT_DEFAULT_MIN = 20;
 /** How long a track is silent before it becomes a decision card: a short stop is the orchestrator's, not the owner's. */
@@ -406,7 +407,7 @@ function silentCandidates(queue, worktreeBranches) {
 
 function silentTracks(
   queue,
-  { worktreeBranches, lastActivity = {}, hasReport = () => false, now = Date.now(), limitMin } = {},
+  { worktreeBranches, lastActivity = {}, hasReport = () => false, now = Date.now(), limitMin, sleptMs = () => 0 } = {},
 ) {
   const limit = limitMin ?? silentMinFor(queue);
   if (!(limit > 0)) return [];
@@ -419,15 +420,15 @@ function silentTracks(
         Number.isFinite(started) ? started : -Infinity,
         Number.isFinite(seen) ? seen : -Infinity,
       );
-      return { o, last };
+      return { o, last, silent: Number.isFinite(last) ? now - last - sleptMs(last, now) : NaN };
     })
-    .filter(({ last }) => Number.isFinite(last) && now - last >= limit * 60_000)
+    .filter(({ silent }) => silent >= limit * 60_000)
     .filter(({ o }) => !hasReport(o))
-    .map(({ o, last }) => ({
+    .map(({ o, last, silent }) => ({
       id: o.id,
       branch: o.branch,
       last_activity: new Date(last).toISOString(),
-      silent_ms: now - last,
+      silent_ms: silent,
     }));
 }
 
