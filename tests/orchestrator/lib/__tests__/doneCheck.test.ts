@@ -219,6 +219,70 @@ describe('the fix-round cap', () => {
   });
 });
 
+// FIXCAP-ANSWERED-1 (FR-171): "another fix round?" stayed open in Waiting on you after its task was merged.
+describe('the round questions of a closed task (FIXCAP-ANSWERED-1)', () => {
+  type Res = { time: string; answer: string; by: string; logged: boolean };
+  type Queue = { question: Record<string, object>; resolved?: string[]; resolutions?: Record<string, Res> };
+  const RQ = DC as unknown as {
+    closeRoundQuestions: (q: Queue, o: object, x?: { now?: string }) => string[];
+    reopenRoundQuestions: (q: Queue, o: object) => string[];
+    answerAllowsRound: (q: Queue, id: string) => boolean;
+  };
+  const NOW = '2026-12-22T08:00:00.000Z';
+  const open = (): Queue => ({
+    question: {
+      'A.fixcap1': { text: 'another round?' },
+      'A.plateau2': { text: 'stuck?' },
+      'A.design': { text: 'which layout?' },
+      A: { text: 'which name?' },
+      'A-2.fixcap1': { text: 'another task' },
+    },
+  });
+
+  it('task done with an open fixcap and plateau: closed and logged as system, never as the owner', () => {
+    const q = open();
+    expect(RQ.closeRoundQuestions(q, { id: 'A', status: 'done' }, { now: NOW })).toEqual(['A.fixcap1', 'A.plateau2']);
+    expect(q.resolved).toEqual(['A.fixcap1', 'A.plateau2']);
+    expect(q.resolutions?.['A.fixcap1']).toEqual({ time: NOW, answer: 'task done, no round needed', by: 'system', logged: true });
+  });
+
+  it('task cancelled: also closed', () => {
+    const q = open();
+    RQ.closeRoundQuestions(q, { id: 'A', status: 'cancelled' }, { now: NOW });
+    expect(q.resolutions?.['A.fixcap1']?.answer).toBe('task cancelled, no round needed');
+  });
+
+  it('an unrelated open question on the same task, another task, and a task still open: stay open', () => {
+    const q = open();
+    RQ.closeRoundQuestions(q, { id: 'A', status: 'done' }, { now: NOW });
+    for (const id of ['A.design', 'A', 'A-2.fixcap1']) expect(q.resolved).not.toContain(id);
+    const running = open();
+    expect(RQ.closeRoundQuestions(running, { id: 'A', status: 'running' }, { now: NOW })).toEqual([]);
+    expect(running).toEqual(open());
+  });
+
+  it("the owner's own answer is kept, and a cut id closes only for the task its source names", () => {
+    const answered = { ...open(), resolved: ['A.fixcap1'], resolutions: { 'A.fixcap1': { time: 't', answer: 'Another fix round', by: 'owner', logged: false } } };
+    RQ.closeRoundQuestions(answered, { id: 'A', status: 'done' }, { now: NOW });
+    expect(answered.resolutions['A.fixcap1'].by).toBe('owner');
+    const long = `X${'y'.repeat(40)}`;
+    const cut = DC.capQuestionId(long, 3);
+    const q = { question: { [cut]: { text: 'x', source: `fix-round cap (${long})` } } };
+    expect(RQ.closeRoundQuestions(q, { id: `${long}z`, status: 'done' }, { now: NOW })).toEqual([]);
+    expect(RQ.closeRoundQuestions(q, { id: long, status: 'done' }, { now: NOW })).toEqual([cut]);
+  });
+
+  it('a system close is no yes to a round, and a task set back to work gets its question back', () => {
+    const q = open();
+    RQ.closeRoundQuestions(q, { id: 'A', status: 'done' }, { now: NOW });
+    expect(RQ.answerAllowsRound(q, 'A.fixcap1')).toBe(false);
+    expect(RQ.reopenRoundQuestions(q, { id: 'A', status: 'done' })).toEqual([]);
+    expect(RQ.reopenRoundQuestions(q, { id: 'A', status: 'waiting' })).toEqual(['A.fixcap1', 'A.plateau2']);
+    expect(q.resolved).toEqual([]);
+    expect(q.resolutions).toEqual({});
+  });
+});
+
 describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRoute.js)', () => {
   const fix = (n: number) => Array.from({ length: n }, (_, i) => ({ round: i + 1, reason: 'fix' }));
   const red = { done_check: { ok: false, exit: 1 } };

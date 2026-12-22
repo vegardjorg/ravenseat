@@ -404,6 +404,27 @@ describe('ravenseat decide --apply-recommended (IN-17)', () => {
     });
   });
 
+  // FIXCAP-ANSWERED-1 (FR-171), through the real entries: set done, set waiting again, and cancel.
+  it('set done and cancel close the round question of the task, said as system and not as decided by the owner', () => {
+    const ask = (id: string) => ({ type: 'question', text: `${id}: another fix round?`, recommendation: 'Another fix round', choices: ['Another fix round', 'Take it over'] });
+    seedQueue(folder, {
+      tasks: [...START_TASKS, { id: 'T-40', title: 'Merged', status: 'review', class: 'K' }].map((t) => ({ domain: 'client', mission: 'x', ...t })),
+      extra: { question: { ...START_QUESTION, 'T-40.fixcap1': ask('T-40'), 'T-40.layout': ask('T-40'), 'T-5.plateau1': ask('T-5') } },
+    });
+    const listed = () => JSON.parse(run('decide', '--json')).items.map((x: any) => x.id);
+    expect(listed()).toEqual(expect.arrayContaining(['T-40.fixcap1', 'T-40.layout', 'T-5.plateau1']));
+    expect(run('set', 'T-40', 'done', '--without-cost')).toContain('Closed T-40.fixcap1 (system: task done, no round needed).');
+    expect(run('cancel', 'T-5')).toContain('Closed T-5.plateau1 (system: task cancelled, no round needed).');
+    expect(queue().resolutions['T-40.fixcap1'].by).toBe('system');
+    const after = listed();
+    expect(after).toContain('T-40.layout');
+    expect(after).not.toContain('T-40.fixcap1');
+    expect(after).not.toContain('T-5.plateau1');
+    expect(run('decide', '--today')).not.toContain('fixcap1');
+    run('set', 'T-40', 'waiting');
+    expect(listed()).toContain('T-40.fixcap1');
+  });
+
   // IN-20 FL-2: the owner answers by list position ("1-5,7", "all except 4", "explain 2"). The positions map through the
   // ids of the list `decide` printed last, and a list that changed since is refused by id.
   describe('list positions from the list just printed (IN-20 FL-2)', () => {

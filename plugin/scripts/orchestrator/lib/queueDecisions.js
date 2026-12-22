@@ -1135,7 +1135,8 @@
     // The auto-accept approves through the same path; its log tells those apart (as lib/ownerWait.js does).
     const auto = new Set((queue?.auto_accepted ?? []).map((x) => `${x?.id} ${x?.at}`));
     for (const [sp, r] of Object.entries(queue?.resolutions ?? {}))
-      if (r && today(r.time))
+      // by "system": a round question closed with its task (lib/doneCheck.js closeRoundQuestions), decided by nobody.
+      if (r && r.by !== 'system' && today(r.time))
         out.push({ verb: 'decide', id: sp, what: (r.answer == null ? 'resolved' : String(r.answer)) + (/^hook:/.test(String(r.by ?? '')) ? ' (answered by your hook ' + String(r.by).slice(5) + ')' : ''), at: r.time, by: r.by ?? null });
     for (const o of queue?.tasks ?? []) {
       if (today(o.approved) && !auto.has(`${o.id} ${o.approved}`))
