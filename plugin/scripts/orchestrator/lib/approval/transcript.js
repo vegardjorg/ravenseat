@@ -14,6 +14,11 @@ const { ASSENT_KEEP_MS } = require('./assent.js');
 
 /** How much of the transcript's end the guard reads for the owner's latest message (a cut start line is skipped). */
 const OWNER_LINE_TAIL = 1024 * 1024;
+/**
+ * OWNER-LINE-MIDTURN-1: how far back the guard reads when that tail gives no line. A compaction writes over 1 MB of its
+ * own rows after the owner's message (22.12: 1.4 MB before the owner call), and 30 minutes of a busy session is 4 to 5 MB.
+ */
+const OWNER_LINE_FAR = 8 * OWNER_LINE_TAIL;
 
 /**
  * The owner's latest chat message in a transcript's JSONL text (the rule of clients/claude/ownerPending.js), or null,
@@ -142,9 +147,14 @@ const onlyToolResults = (content) =>
  * newest assistant message), when there is one. Fail closed: anything between that text and the owner row other than
  * the session's own tool results clears it (a hand-back, a task notification, a system or reminder row, a compaction, an
  * API error row, a non-owner turn), and a mid-turn queued owner message never has one.
+ * OWNER-LINE-MIDTURN-1: with `maxAgeMs`, a line older than that, or with no time, is no line, and `at` is always set
+ * (also across a compaction, which else drops it).
  */
-function ownerAnswerOf(jsonlText, { now = Date.now() } = {}) {
+function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null } = {}) {
+  const { QUEUED_MAX_MS, takeQueued } = require('../clients/claude/ownerPending.js');
+  const { scheduledPrompts } = require('../clients/claude/entries.js');
   let last = null;
+  let lastAt = NaN;
   let key = null;
   let asked = null;
   let said = null;
@@ -172,10 +182,16 @@ function ownerAnswerOf(jsonlText, { now = Date.now() } = {}) {
     texts.length = 0;
     if (lines.length > 20) lines.shift();
   };
-  // HF2-OWNER (B3b): the owner entries still in the input queue, as their enqueue times (oldest first). One a lost
-  // dequeue left behind stops counting after ownerPending's QUEUED_MAX_MS (a real one comes in at the next tool result
-  // or turn end); a time that does not parse keeps counting (fail closed: no line).
+  // HF2-OWNER (B3b): the entries still in the input queue, oldest first. An owner entry a lost dequeue left behind stops
+  // counting after ownerPending's QUEUED_MAX_MS (a real one comes in at the next tool result or turn end); a time that
+  // does not parse keeps counting (fail closed: no line).
+  // OWNER-LINE-MIDTURN-1: Claude Code's own entries are kept too, marked `system` (never waiting), and ownerPending's
+  // takeQueued picks the one a row takes: a dequeue has no text, so it took the owner's entry for a hand-back's.
   const queued = [];
+  const scheduled = new Set(); // the scheduled prompts seen so far: their enqueue row has only the text
+  // r2 (S2-M1): only a text that is wholly Claude Code's own is system; owner words in it count as waiting.
+  const isSystem = (text) => rowWords(text) === null || scheduled.has(text.trim());
+  let taken = 0; // owner entries a dequeue or remove took, whose message has not come in yet
   for (const line of String(jsonlText ?? '').split('\n')) {
     if (!line || line[0] !== '{') continue;
     let e;
@@ -186,12 +202,16 @@ function ownerAnswerOf(jsonlText, { now = Date.now() } = {}) {
     }
     if (!e || typeof e !== 'object' || e.isSidechain === true) continue;
     if (e.type === 'queue-operation') {
-      // r2 (S2-M1): only a row that is wholly Claude Code's own is skipped; owner words in it count as waiting.
-      if (typeof e.content === 'string' && rowWords(e.content) === null) continue;
-      if (e.operation === 'enqueue') queued.push(Date.parse(e.timestamp ?? ''));
-      else if (e.operation === 'dequeue' || e.operation === 'remove') queued.shift();
+      if (e.operation === 'enqueue') {
+        const known = typeof e.content === 'string'; // an owner message's enqueue row has no text
+        queued.push({ at: Date.parse(e.timestamp ?? ''), text: known ? e.content : '[message]', system: known && isSystem(e.content) });
+      } else if (e.operation === 'dequeue' || e.operation === 'remove') {
+        const q = takeQueued(queued, e.content, isSystem);
+        if (q && !q.system) taken += 1;
+      }
       continue;
     }
+    for (const p of scheduledPrompts(e)) scheduled.add(p.trim());
     if (e.type === 'user' && e.origin?.kind === 'human' && e.isCompactSummary !== true) {
       const words = ownerWords(e, e.message?.content);
       if (words == null) {
@@ -199,11 +219,13 @@ function ownerAnswerOf(jsonlText, { now = Date.now() } = {}) {
         continue;
       }
       last = words;
+      lastAt = Date.parse(e.timestamp ?? '');
       key = keyOf(e, line);
       asked = words === BLIND ? null : said;
       addLine(words, key, asked, e.timestamp);
       clear();
       queued.length = 0;
+      taken = 0;
     } else if (
       e.type === 'attachment' &&
       e.attachment?.type === 'queued_command' &&
@@ -213,10 +235,13 @@ function ownerAnswerOf(jsonlText, { now = Date.now() } = {}) {
       clear(); // HF-FLOW-C: a mid-turn message answers no finished question
       if (words == null) continue;
       last = words;
+      lastAt = Date.parse(e.attachment.timestamp ?? e.timestamp ?? '');
       key = keyOf(e, line);
       asked = null;
       addLine(words, key, null, e.attachment.timestamp ?? e.timestamp);
-      queued.shift();
+      // Its own entry only: one a dequeue or remove already took, else (a lost remove) the one still queued.
+      if (taken) taken -= 1;
+      else takeQueued(queued, blockList(e.attachment.prompt).join(' '), isSystem);
     } else if (e.type === 'assistant') {
       // HF-FLOW-C: the main session's own text; an API error or synthetic row is no question.
       const m = e.message;
@@ -235,7 +260,10 @@ function ownerAnswerOf(jsonlText, { now = Date.now() } = {}) {
       else texts.push({ id, at: Date.parse(e.timestamp ?? ''), text: blocks.join('\n') });
       if (texts.length > 20) texts.shift();
     } else if (e.type === 'user') {
-      if (!onlyToolResults(e.message?.content)) clear(); // HF-FLOW-C: any other user row (notification, compaction summary)
+      if (!onlyToolResults(e.message?.content)) {
+        clear(); // HF-FLOW-C: any other user row (notification, compaction summary)
+        taken = 0; // what the dequeue before it took was this turn's own prompt, no message still to come
+      }
       if (e.isCompactSummary === true) [texts.length, lines.length] = [0, 0]; // OWNER-YES-1: a compaction ends both
     } else if (e.type === 'system' && e.subtype === 'compact_boundary') {
       clear();
@@ -243,10 +271,11 @@ function ownerAnswerOf(jsonlText, { now = Date.now() } = {}) {
     }
   }
   // S-L1: a newest row that only looks like a hand-back (BLIND) is no line at all (fail closed).
-  const maxMs = require('../clients/claude/ownerPending.js').QUEUED_MAX_MS;
-  const waiting = queued.some((t) => !Number.isFinite(t) || !Number.isFinite(now) || now - t <= maxMs);
+  const waiting = queued.some((q) => !q.system && (!Number.isFinite(q.at) || !Number.isFinite(now) || now - q.at <= QUEUED_MAX_MS));
   if (waiting || last == null || last === BLIND) return null;
+  if (maxAgeMs != null && !(Math.abs(now - lastAt) <= maxAgeMs)) return null; // too old, or no time (NaN)
   const out = asked ? { text: last, key, asked } : { text: last, key };
+  if (maxAgeMs != null) out.at = lastAt;
   // OWNER-YES-1: the loose reading, only when it has something (approvals.assent loose uses it; rigid never reads it).
   const newest = lines[lines.length - 1];
   const earlier = [];
@@ -277,8 +306,15 @@ function ownerAnswerOfTranscript(file, { host } = {}) {
   if (typeof file !== 'string' || !file) return null;
   try {
     // The owner's session is the host's (lib/hostSession.js, HN-3b); a host without transcripts knows no owner line.
-    const tail = require('../hostSession.js').hostPart('transcripts', host)?.readTail(file, OWNER_LINE_TAIL) ?? null;
-    return tail ? ownerAnswerOf(tail.text) : null;
+    const reader = require('../hostSession.js').hostPart('transcripts', host);
+    const tail = reader?.readTail(file, OWNER_LINE_TAIL) ?? null;
+    if (!tail) return null;
+    const answer = ownerAnswerOf(tail.text);
+    if (answer || tail.fromStart) return answer;
+    // OWNER-LINE-MIDTURN-1: no line in the tail: look further back, for a line of the last 30 minutes only. The longer
+    // text ends with the same rows, so a waiting message or a BLIND newest row there still gives no line.
+    const far = reader.readTail(file, OWNER_LINE_FAR);
+    return far ? ownerAnswerOf(far.text, { maxAgeMs: ASSENT_KEEP_MS }) : null;
   } catch {
     return null; // error-ignored: no owner line known; the question stays (fail closed)
   }
