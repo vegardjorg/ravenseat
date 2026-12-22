@@ -614,7 +614,7 @@ function ownerTouched(o, queue) {
   const qa = o.qa_status === 'deviation' || (typeof o.qa_note === 'string' && !!o.qa_note);
   // The fix-round cap question <id>.fixcap<N> (lib/doneCheck.js; the id may be cut to fit 40 characters).
   const isCap = (q) => {
-    const m = /^(.+)\.fixcap\d+$/.exec(String(q));
+    const m = /^(.+)\.fixcap\d+(?:\.\d+)?$/.exec(String(q));
     return !!m && String(o.id).startsWith(m[1]);
   };
   const cap =

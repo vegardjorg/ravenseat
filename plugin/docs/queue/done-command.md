@@ -31,7 +31,7 @@ the task's `waiting_on` and opens the blocker `owner-question`, prints `FIX-ROUN
 its brief; the next one asks again. A yes you already gave is enough: for a task in review with an open finding, a
 file you grant (`edit <id> --add-files … --by owner`) or your answer to a question that names the finding also allows
 exactly one more round, without this question and below `errorRoute.hardCap`. A granted file counts for code and CI
-causes only: with an open architecture or security-design finding, your answer must name that finding. A higher cap: `ravenseat edit <id> --json '{"max_fix_rounds": 5}'`; giving up:
+causes only: with an open architecture or security-design finding, your answer must name that finding. Code, CI and unknown causes go on past the cap by themselves, up to the hard limit (errorRoute.hardCap, default 8); an open security-design finding asks you the design choice itself, and the answer covers one round. A higher cap: `ravenseat edit <id> --json '{"max_fix_rounds": 5}'`; giving up:
 `ravenseat set <id> cancelled`.
 
 **The fix-round plateau** (off by default since 17.12: every recorded plateau was a false alarm, and the cap above

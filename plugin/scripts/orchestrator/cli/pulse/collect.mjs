@@ -478,7 +478,7 @@ function answeredByRound(o) {
 /**
  * ERR-ROUTE-1 (lib/errorRoute.js deliveryRoute): a review task with no open blocker whose open fix-round findings are
  * all code or CI kinds gets the ready `resume <id> --reason fix` line (no owner question); an architecture,
- * security-design or unknown finding gets one OWNER CALL line with a recommendation. An error never hides the rest.
+ * or security-design finding gets one OWNER CALL line with a recommendation. An error never hides the rest.
  * FR-176: no FIX ROUTE while that round runs, is delivered or is under review (fixRoundOnItsWay).
  */
 export function fixRouteItems(queue, facts = {}) {

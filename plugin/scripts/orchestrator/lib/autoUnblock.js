@@ -128,7 +128,7 @@ const CONTINUE_KINDS = new Set([OWNER_KIND, 'fix-cap']);
 /** The open block codes of a red gate that waits for a fix round. */
 const GATE_RED_CODES = new Set(['gate-red', 'gate-broken']);
 /** A fix-round cap question id (doneCheck.js capQuestionId: `<id>.fixcap<used>`). */
-const FIXCAP_ID = /\.fixcap\d+$/;
+const FIXCAP_ID = /\.fixcap\d+(?:\.\d+)?$/;
 const KIND_TEXT = {
   'merge-ready': 'ready, waits for merge',
   'gate-red': 'its gate is red, waits for a fix round',

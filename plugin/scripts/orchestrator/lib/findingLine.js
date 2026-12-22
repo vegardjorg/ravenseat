@@ -399,7 +399,7 @@ function contractLines(classes = FC.coreClasses()) {
 /**
  * ERR-ROUTE-2: receive's line for a delivery's open findings (lib/errorRoute.js deliveryRoute), the same words as the
  * pulse's FIX ROUTE / OWNER CALL (cli/pulse/collect.mjs fixRouteItems). Code and CI kinds give the ready
- * `resume <id> --reason fix` under ACTION, no owner question; any other kind (or errorRoute.mode ask) one owner call with
+ * `resume <id> --reason fix` under ACTION, no owner question; architecture or security-design (or errorRoute.mode ask) one owner call with
  * a recommendation. Null without fix-round findings, or while an open blocker already says what comes next.
  * @param {object} o the task after receive
  * @param {{ cfg?: object, cli?: string }} [x]

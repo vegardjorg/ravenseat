@@ -104,7 +104,7 @@ function decideReentry(queue, facts) {
       continue;
     }
     // ERR-ROUTE-1 (lib/errorRoute.js): the conflict is code, so past the cap the round goes on (errorRoute.mode auto)
-    // up to errorRoute.hardCap; an architecture, security-design or unknown cause on the task waits for the owner.
+    // up to errorRoute.hardCap; an architecture or security-design cause on the task waits for the owner.
     // ERR-ROUTE-MC-1: the same causes `resume <id> --reason fix` computes (ER.resumeCauses adds the open merge conflict),
     // so the pulse never prepares a round that resume then routes to the owner (exit 8).
     const cap = DC.fixCap(o, queue, cfg, { causes: ER.resumeCauses(o) });

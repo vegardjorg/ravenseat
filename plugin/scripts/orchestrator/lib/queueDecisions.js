@@ -1137,7 +1137,7 @@
     for (const [sp, r] of Object.entries(queue?.resolutions ?? {}))
       // A round question the system closed with its task (lib/doneCheck.js closeRoundQuestions) was decided by nobody.
       // Only those ids: --by is free text, so any other answer "by system" is shown.
-      if (r && !(r.by === 'system' && /\.(?:fixcap|plateau)\d+$/.test(sp)) && today(r.time))
+      if (r && !(r.by === 'system' && /\.(?:fixcap|plateau)\d+(?:\.\d+)?$/.test(sp)) && today(r.time))
         out.push({ verb: 'decide', id: sp, what: (r.answer == null ? 'resolved' : String(r.answer)) + (/^hook:/.test(String(r.by ?? '')) ? ' (answered by your hook ' + String(r.by).slice(5) + ')' : ''), at: r.time, by: r.by ?? null });
     for (const o of queue?.tasks ?? []) {
       if (today(o.approved) && !auto.has(`${o.id} ${o.approved}`))
