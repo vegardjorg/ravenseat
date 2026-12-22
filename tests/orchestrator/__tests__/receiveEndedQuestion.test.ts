@@ -392,8 +392,8 @@ describe('CLW-2: receive takes a class U report with no commits', () => {
 // DELIVERY-KIND-1: the same through the real CLI for the task's delivery field. The rules are unit tested in
 // lib/__tests__/receiveReportDelivery.test.ts and taskFields.test.ts.
 describe('DELIVERY-KIND-1: the delivery field through the CLI', () => {
-  const started = (delivery: string) => {
-    const p = project([task('A', { class: 'K', delivery, owned_files: ['a.txt'] })]);
+  const started = (delivery: string, cls = 'K') => {
+    const p = project([task('A', { class: cls, delivery, owned_files: ['a.txt'] })]);
     p.run(['start', 'A']);
     if (!p.g(['branch', '--list', 'queue/A'])) p.g(['branch', 'queue/A']);
     return p;
@@ -434,6 +434,17 @@ describe('DELIVERY-KIND-1: the delivery field through the CLI', () => {
     expect(r.out).toMatch(/^REPORT DELIVERY: A delivered a report and no commits/m);
     expect(r.out).not.toMatch(/^Merge \(/m);
     expect(p.find('A').status).toBe('review');
+  });
+
+  it('the pulse says receive refuses a class U task that hands in code and has no commits', () => {
+    const p = started('code', 'U');
+    p.patch('A', (o) => {
+      o.attempts = [{ id: 'a1', client: 'claude', role: 'track', round: 0, state: 'ended', ended: new Date().toISOString(), outcome: 'stopped' }];
+    });
+    const out = p.run(['pulse-check']).out;
+    expect(out).toContain('ENDED A:');
+    expect(out).toContain('so receive refuses it');
+    expect(out).not.toContain('takes only a finished report');
   });
 
   it('a report task with commits says so and keeps them', () => {

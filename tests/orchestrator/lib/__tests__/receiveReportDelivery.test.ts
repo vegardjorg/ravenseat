@@ -84,7 +84,7 @@ describe('receive follows the delivery field for every class', () => {
   });
 });
 
-describe('reportVerdict:the report route reads the report, not the reply (CLW-2 fix round 1, M1)', () => {
+describe('reportVerdict: the report route reads the report, not the reply (CLW-2 fix round 1, M1)', () => {
   it("takes the report's own RESULT line, or the explicit --result as the override", async () => {
     const { reportVerdict } = await receive();
     const partial = 'RESULT status=PARTIAL branch=queue/U1 commits=0 migr=- gates=- probe=- ownerQuestions=0 edge=-';

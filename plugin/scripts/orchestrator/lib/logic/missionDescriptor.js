@@ -41,7 +41,7 @@ const HAND_IN = Object.freeze({
 const handInLine = (task) => (task?.delivery == null ? null : HAND_IN[deliveryOf(task)]);
 
 /**
- * The mission descriptor for a track.The optional fields (worktree, model, sandbox, attempt_id, report_file) are left
+ * The mission descriptor for a track. The optional fields (worktree, model, sandbox, attempt_id, report_file) are left
  * out when they are not given, so the descriptor only says what is known. `attempt_id` is the attempt that start, fill,
  * resume and (for a hand-run client, CLW-1) pick reserved (lib/logic/attempt.js); the Claude format does not print it.
  * `report_file` is that attempt's own report path (attempt.artifacts.report); a hand-run adapter names it instead of
@@ -96,4 +96,4 @@ function fillRecord(d) {
   };
 }
 
-module.exports = { EXPECTS, handInLine,effortFor, missionDescriptor, fillRecord };
+module.exports = { EXPECTS, handInLine, effortFor, missionDescriptor, fillRecord };
