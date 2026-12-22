@@ -9,6 +9,8 @@ import { describe, it, expect } from 'vitest';
 const AA = require('../../../../plugin/scripts/orchestrator/lib/approvalAsk.js');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const SC = require('../../../../plugin/scripts/orchestrator/lib/shellCommands.js');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const PG = require('../../../../plugin/scripts/orchestrator/lib/pushGuard.js');
 
 const ON = { ask: true, boardPort: 2000 };
 // The repro (owner 18.12): an add whose JSON mission names the owner flags, with escaped quotes in a double-quoted value.
@@ -40,6 +42,13 @@ describe('DECIDE-APPLY-NODIALOG-1: owner flag words in a quoted value', () => {
 
   it('the PowerShell tool keeps today\'s reading: the no-escape reading sees the flag, so it is held', () => {
     expect(AA.overrideFinding(REPRO, { ...ON, tool: 'PowerShell' })?.rule).toBe('override-by-owner');
+  });
+
+  // general-RV5 (AUDIT-1812E-HOTFIX-1 tests L2): the push guard's own assess hands the hook's tool on (context.tool).
+  it('through pushGuard assess: the repro passes for the Bash tool and asks for PowerShell or an unknown tool', () => {
+    const rule = (tool?: string) => PG.assess(REPRO, { baseBranch: 'main', mainSession: true, tool, approvals: ON })?.rule ?? null;
+    expect(rule('Bash')).toBeNull();
+    for (const tool of ['PowerShell', 'Monitor', undefined]) expect(rule(tool), String(tool)).toBe('override-by-owner');
   });
 
   it('a flag only bash sees (hidden from the no-escape reading) is held for Bash and for an unknown tool', () => {

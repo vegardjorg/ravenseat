@@ -27,6 +27,9 @@ describe('SHELLWRITES-QUOTE-FP-1: single quotes are literal text', () => {
     "echo \"it's\" 'fix `eval`'",
     '$a = 1; if ($a) { Write-Output $a }',
     "$msg = 'x'; if ($msg -eq 'x') { Write-Output 'ok' }",
+    // general-RV5: a # after the condition, as a comment or inside a word, takes nothing from it
+    'if ($c) { Write-Output ok } # note',
+    'if ($c) { git show url#frag }',
   ])('a literal line passes: %s', (command) => {
     expect(finding(command), command).toBeNull();
   });
@@ -59,6 +62,10 @@ describe('SHELLWRITES-QUOTE-FP-1: single quotes are literal text', () => {
     'echo „ \'$(eval x)\' ”',
     "echo $(echo '(') \" ) ' $(eval x) ' \"",
     'c=rm; $c -rf /x # <( if ($c) { )',
+    // general-RV5: curly single quotes hide a body in PowerShell only (bash runs it), and any # before a condition,
+    // also inside a word, ends the reading (fail closed)
+    'echo ‘$(eval x)’',
+    'git show url#frag; if ($c) { x }',
   ])('a substitution or a run-time command word outside single quotes still asks: %s', (command) => {
     expect(finding(command)?.decision, command).toBe('ask');
   });
