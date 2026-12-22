@@ -294,7 +294,7 @@ async function landedProject(ids: string[]) {
   return { p, r };
 }
 
-describe('merge --batch: one gate run for N merges (red first)',{ concurrent: true, timeout: 240_000 }, () => {
+describe('merge --batch: one gate run for N merges (red first)', { concurrent: true, timeout: 240_000 }, () => {
   it('three ordinary merges cost three gate runs; the same three with --batch cost one, with one merge commit per task', async () => {
     const solo = project();
     solo.track('A', { 'a.txt': 'A\n' });
