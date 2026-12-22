@@ -9,7 +9,6 @@ import { createRequire } from 'node:module';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 const require = createRequire(import.meta.url);
 const LIB = '../../../../plugin/scripts/orchestrator/lib';
@@ -71,14 +70,14 @@ describe('acceptance 1: a question id is read as the queue writes it', () => {
     expect(run(apply(answers(NINE), ANSWER), opts(ANSWER)).f).toBeNull();
   });
 
-  it('the same through the real options: the transcript and the queue.json of the data folder', () => {
+  // The questions are injected: the real questionOf over a queue file is covered in ownerLocks.test.ts (r5, tests M1).
+  it('the same through the real transcript reader and spend record, with the closing remark left out', () => {
     const dir = tempDir();
     const data = join(dir, 'data');
     mkdirSync(data);
-    seedQueue(data, { tasks: [], extra: { question: Object.fromEntries(NINE.map((id) => [id, { type: 'question', text: 'Go?', choices: ['Yes', 'No'] }])) } });
     const row = { type: 'user', uuid: 'u-1', timestamp: new Date(Date.now() - 60_000).toISOString(), origin: { kind: 'human' }, message: { role: 'user', content: `${ANSWER} ${REMARK}` } };
     writeFileSync(join(dir, 'session.jsonl'), `${JSON.stringify(row)}\n`);
-    const o = { ask: false, queueWork: true, boardPort: 2000, ...AA.ownerAnswerOptions(join(dir, 'session.jsonl'), () => data) };
+    const o = { ask: false, queueWork: true, boardPort: 2000, ...AA.ownerAnswerOptions(join(dir, 'session.jsonl'), () => data), questionOf: questions(NINE) };
     expect(run(apply(answers(NINE), ANSWER), o).f).toBeNull();
   });
 
