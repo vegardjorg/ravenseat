@@ -152,25 +152,27 @@ function ownerPending(jsonlText, { now = Date.now() } = {}) {
 // value is never taken for the program): env -i / -u NAME / -C DIR, command -p, time -p, exec -a NAME, sudo -u USER,
 // timeout -s SIG N, npx --yes / -p PKG, pnpm exec|dlx, npm exec [--], yarn [exec|dlx], pnpx, bunx, xargs -I {} / -n N,
 // nice -n N, cmd /d /s /c, and an unquoted pwsh or powershell [-NoProfile …] -Command|-c script.
+// autonomi-RV15: a lone `--` ends a launcher's own options (`sudo -- ravenseat fill`, `timeout -- 5 …`).
+const END_OF_OPTIONS = String.raw`(?:\s+--(?=\s))?`;
 const LAUNCHER = [
   String.raw`[A-Za-z_]\w*=\S*`,
-  String.raw`env(?:\s+(?:-[uC]\s*[^\s-]\S*|--(?:unset|chdir)[=\s]\S+|-[iv0S]+|--(?:ignore-environment|null|debug|split-string)))*`,
-  String.raw`command(?:\s+-[pvV]+)?`,
-  String.raw`time(?:\s+-[pv]+|\s+--(?:portability|verbose))*`,
-  'nohup',
-  String.raw`exec(?:\s+-a\s+\S+|\s+-[cl]+)*`,
+  String.raw`env(?:\s+(?:-[uC]\s*[^\s-]\S*|--(?:unset|chdir)[=\s]\S+|-[iv0S]+|--(?:ignore-environment|null|debug|split-string)))*${END_OF_OPTIONS}`,
+  String.raw`command(?:\s+-[pvV]+)?${END_OF_OPTIONS}`,
+  String.raw`time(?:\s+-[pv]+|\s+--(?:portability|verbose))*${END_OF_OPTIONS}`,
+  `nohup${END_OF_OPTIONS}`,
+  String.raw`exec(?:\s+-a\s+\S+|\s+-[cl]+)*${END_OF_OPTIONS}`,
   // autonomi-RV12 (sec L1): an option value never starts with a dash (a lone - aside), so `-u -u -u …` has one reading
   // (flags) and the match cannot backtrack exponentially in the hook.
-  String.raw`sudo(?:\s+(?:-[ugCDhpRrT]\s+(?:[^\s-]\S*|-(?=\s))|--[\w-]+=\S+|-[A-Za-z]+))*`,
-  String.raw`timeout(?:\s+(?:-[sk]\s+(?:[^\s-]\S*|-(?=\s))|--[\w-]+(?:=\S+)?|-[A-Za-z]+))*\s+\S+`,
-  String.raw`npx(?:\s+(?:-p\s+\S+|--package(?:=|\s+)\S+|-y|--yes|--no|--no-install|-q|--quiet))*`,
+  String.raw`sudo(?:\s+(?:-[ugCDhpRrT]\s+(?:[^\s-]\S*|-(?=\s))|--[\w-]+=\S+|-[A-Za-z]+))*${END_OF_OPTIONS}`,
+  String.raw`timeout(?:\s+(?:-[sk]\s+(?:[^\s-]\S*|-(?=\s))|--[\w-]+(?:=\S+)?|-[A-Za-z]+))*${END_OF_OPTIONS}\s+\S+`,
+  String.raw`npx(?:\s+(?:-p\s+\S+|--package(?:=|\s+)\S+|-y|--yes|--no|--no-install|-q|--quiet))*${END_OF_OPTIONS}`,
   String.raw`pnpm\s+(?:exec|dlx)`,
   String.raw`npm\s+exec(?:\s+--yes|\s+-y)*(?:\s+--)?`,
   String.raw`yarn(?:\s+(?:exec|dlx))?`,
   'pnpx',
   'bunx',
-  String.raw`xargs(?:\s+(?:-[IdLnPsE]\s+(?:[^\s-]\S*|-(?=\s))|-[A-Za-z0-9]+|--[\w-]+(?:=\S+)?))*`,
-  String.raw`nice(?:\s+(?:-n\s+\S+|-\d+|--adjustment=\S+))*`,
+  String.raw`xargs(?:\s+(?:-[IdLnPsE]\s+(?:[^\s-]\S*|-(?=\s))|-[A-Za-z0-9]+|--[\w-]+(?:=\S+)?))*${END_OF_OPTIONS}`,
+  String.raw`nice(?:\s+(?:-n\s+\S+|-\d+|--adjustment=\S+))*${END_OF_OPTIONS}`,
   String.raw`node(?:\.exe)?(?:\s+-\S+)*`,
   String.raw`cmd(?:\.exe)?(?:\s+\/[a-bd-jl-zA-BD-JL-Z](?::\S*)?)*\s+\/[cCkK]`,
   String.raw`(?:pwsh|powershell)(?:\.exe)?(?:\s+-(?![cC](?:ommand)?\b)[A-Za-z]+(?:\s+(?!-)[^\s"']\S*)?)*\s+-[cC](?:ommand)?`,

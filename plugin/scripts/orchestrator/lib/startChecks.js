@@ -1076,13 +1076,16 @@ function efficiencyLine(task) {
 // criterion is a warning since TASKQ-HINTS-1 (guardWordLine; the report's C6). An owner-written add, a track's proposal and every lite-mode add keep the warnings: an owner's own words
 // are never refused by the queue's style rules, and lite has no ownership. Each refusal names its fix in one line.
 
-/** added_by of a task the orchestrator writes ("orchestrator", "orchestrator-1512", "the orchestrator"). */
-const STRICT_BY = /\borchestrator\b/i;
+/**
+ * added_by of a task the orchestrator writes ("orchestrator", "orchestrator-1512", "orchestrator_1512", "the
+ * orchestrator"). Without an added_by nobody is known to have written it, so the add is not strict.
+ */
+const STRICT_BY = /orchestrator/i;
 /** (e) A guard task: class D+, a guard or security label, or a guard word in the title. */
-const GUARD_LABEL = /^(?:guard|guards|security)$/i;
-const GUARD_TITLE = /\bguards?\b|\bbypass\w*/i;
-/** (e) The words that say what must never happen. */
-const MUST_NOT = /\bnever\b|\bmust not\b|\bfails?[\s-]+closed\b|\bfail-closed\b/i;
+const GUARD_LABEL = /^(?:guard|guards|guardrails?|security|sikkerhet)$/i;
+const GUARD_TITLE = /\bguard(?:s|ed|rails?)?\b|\bbypass\w*|\bsikkerhet\w*/i;
+/** (e) The words that say what must never happen, in English and Norwegian (as missionText.js MUST_NEVER). */
+const MUST_NOT = /\bnever\b|\bmust not\b|\bfails?[\s-]+closed\b|\bfail-closed\b|\baldri\b|\b(?:må|skal) ikke\b/i;
 /** (b) The fix text for a criterion that names no check. */
 const CHECK_FORMS = '(test), (test: <file>), (cmd: <command>) or (review: <what is read>)';
 
@@ -1203,12 +1206,28 @@ function guardWordLine(task, { lite = false, proposal = false } = {}) {
 const SPLIT_MAX_POINTS = 5;
 const SPLIT_MAX_FILES = 8;
 const CONTENT_HEADING = /^\s*#{1,6}\s+content\b/i;
+/** Sections whose numbered lines are checks or background, not content points. */
+const OTHER_HEADING =
+  /^\s*#{1,6}\s+(?:tests?|failure paths?|acceptance|done|gates?|rules?|background|context|why|reads?|sources?|must not|out of scope|not in)\b/i;
 
-/** The numbered points of the mission's "## Content" section (the whole mission without one), top level only. Pure. */
+/** `lines` without the OTHER_HEADING sections (each ends at the next heading of the same or a higher level). */
+function withoutOtherSections(lines) {
+  let skip = 0;
+  return lines.filter((l) => {
+    const level = l.match(/^\s*(#{1,6})\s/)?.[1].length ?? 0;
+    if (level && (!skip || level <= skip)) skip = OTHER_HEADING.test(l) ? level : 0;
+    return !skip;
+  });
+}
+
+/**
+ * The numbered points of the mission's "## Content" section, top level only. Without that section: of the whole mission
+ * except its test, failure path, acceptance and background sections. Pure.
+ */
 function contentPoints(text) {
   const lines = String(text ?? '').split(/\r?\n/);
   const at = lines.findIndex((l) => CONTENT_HEADING.test(l));
-  let part = lines;
+  let part = at >= 0 ? lines : withoutOtherSections(lines);
   if (at >= 0) {
     const level = lines[at].trim().match(/^#+/)[0].length;
     const end = lines.findIndex((l, i) => i > at && /^\s*#{1,6}\s/.test(l) && l.trim().match(/^#+/)[0].length <= level);

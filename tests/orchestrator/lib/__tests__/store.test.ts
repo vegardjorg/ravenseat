@@ -387,6 +387,21 @@ describe('a held target (QUEUE-LOCK-1)', () => {
     expect(st.journals()[0].held).toBeUndefined(); // a plain journals() (the write path) does no lookup
   });
 
+  it('autonomi-RV14: the doctor row of a held journal names the process and the owner step, never the --fix that cannot work yet', async () => {
+    const { storeJournalRows } = await import('../../../../plugin/scripts/orchestrator/cli/store.mjs');
+    const warn = (name: string, text: string, fix: string) => ({ name, text, fix });
+    const held = [{ pid: 4242, name: 'grep.exe' }];
+    const row = (j: object) => (storeJournalRows as any)(warn, () => [{ id: 'j1', families: ['plans'], file: 'x', ...j }])[0];
+    for (const plan of ['forward', 'back']) {
+      const r = row({ plan, held });
+      expect(r.text).toContain('journal j1 (plans) is left by a store commit that stopped part way; its target is held open by grep.exe (process 4242)');
+      expect(r.fix).toMatch(/the owner may end that process/);
+    }
+    // Without a holder the row is the usual one, and a failed journal is not said to wait for a process.
+    expect(row({ plan: 'forward' }).text).toContain('a recovery settles it');
+    expect(row({ plan: 'failed', reason: 'gone', held }).text).toContain('it cannot be finished: gone');
+  });
+
   it('without a known holder the text stays "a process holds it open"', () => {
     const { folder, io } = heldSetup(Infinity);
     const st = S.openStore({ folder, lockWaitMs: 0, io, holderOf: () => null });

@@ -36,8 +36,9 @@ You are one track in the work queue. The orchestrator owns the base branch, merg
   `&&` or `;` in any line. Commit with `git commit -m "<text>" -- <paths>`; test with the test command the Gates line gives.
 - **Edit anchors:** the shortest unique `old_string` around the real change.
 - Gates (K and U): the precheck (`ravenseat gates --precheck`) and your targeted tests (only the test files your
-  change reaches: `ravenseat test <id> <files>` when `tests.runFiles` is set in queue.config.json, otherwise the
-  project's test command; at most 10 files per call, a larger run through `ravenseat heavy -- <command>`), then
+  change reaches: `ravenseat test <id> <files>` when `tests.runFiles` is set in queue.config.json, otherwise
+  `ravenseat heavy --now -- <command>` (only a targeted run of vitest, jest, pytest, go test, cargo test or dotnet test; any
+  other command runs as it is); at most 10 files per call, a larger run through `ravenseat heavy -- <command>`), then
   deliver with `gates=TARGETED`. Never run the quick or full gate, the whole suite or a check script of your own
   (`ravenseat receive` gates your delivered tip; your own run is never evidence).
 - **Red first:** a red-first claim quotes the failing assertion or error line of the actual run word for word; a

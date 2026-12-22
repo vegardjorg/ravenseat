@@ -149,6 +149,30 @@ function gitOrThrow(args) {
   return execFileSync('git', ['-C', GIT_ROOT, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }).trim();
 }
 
+/**
+ * Writes the planned text of every file and commits. AUD-B6-6: when a write or the commit throws, every file is put back;
+ * one that cannot be put back does not stop the others. Null when it went well, else { error, notRestored }.
+ * @param {Map<string, { before: string, after: string }>} files
+ * @param {{ write: (file: string, text: string) => void, commit: () => void }} o
+ */
+export function writeOrRestore(files, { write, commit }) {
+  try {
+    for (const [file, f] of files) write(file, f.after);
+    commit();
+    return null;
+  } catch (error) {
+    const notRestored = [];
+    for (const [file, f] of files) {
+      try {
+        write(file, f.before);
+      } catch {
+        notRestored.push(file); // named to the caller
+      }
+    }
+    return { error, notRestored };
+  }
+}
+
 /** `ravenseat wiring <task> [<items>] --apply [--dry-run]`. */
 function apply(id, itemIds) {
   const branch = trackBranchHere();
@@ -196,13 +220,13 @@ function apply(id, itemIds) {
     return;
   }
   const message = require('./lib/commitSign.js').withTrailers(WA.commitMessage(id, plan.applied), CONFIG);
-  try {
-    // AUD-B6-6: the writes are inside the try, so a failed write puts every file back as well.
-    for (const [file, f] of plan.files) fs.writeFileSync(path.join(GIT_ROOT, file), f.after);
-    gitOrThrow(['commit', '-q', '-m', message, '--', ...files]);
-  } catch (e) {
-    for (const [file, f] of plan.files) fs.writeFileSync(path.join(GIT_ROOT, file), f.before);
-    die(`The wiring commit failed; the files are back as they were.\n${String(e?.stderr ?? e?.message ?? e).trim()}`);
+  const r = writeOrRestore(plan.files, {
+    write: (file, text) => fs.writeFileSync(path.join(GIT_ROOT, file), text),
+    commit: () => gitOrThrow(['commit', '-q', '-m', message, '--', ...files]),
+  });
+  if (r) {
+    const back = r.notRestored.length ? `put these back by hand: ${r.notRestored.join(', ')}` : 'the files are back as they were';
+    die(`The wiring commit failed; ${back}.\n${String(r.error?.stderr ?? r.error?.message ?? r.error).trim()}`);
   }
   const sha = gitOrThrow(['rev-parse', 'HEAD']);
   console.log(`Applied ${plan.applied.join(', ')} on ${BASE} in ${sha.slice(0, 12)} (${files.join(', ')}).`);

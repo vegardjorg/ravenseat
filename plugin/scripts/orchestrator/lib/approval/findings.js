@@ -897,7 +897,9 @@ function findingOf(
       // OWNER-SPENT-DECIDE-1 (orchestrator 18.12, the owner's one-line answers): a line answers only questions asked
       // before it; an answer (resolve or decide) to a question registered after the line is a deny, never a dialog.
       // OWNER-LATE-Q-1: a line that, or whose asked question, names the late id or its task still answers it. An older
-      // line of the window without a time of its own is judged by the newest line's time (it is older still: fail closed).
+      // line of the window without a time of its own is judged by the newest line's time. That is the lenient reading (it
+      // was said earlier still, so a question asked in between is not seen as late); transcript.js gives every older line
+      // its own time, so it is only reached by a transcript row without a timestamp.
       const lateLine = line && !Number.isFinite(line.at) && Number.isFinite(newest?.at) ? { ...line, at: newest.at } : line;
       const late = line && modeOf(ownerLineMode) !== 'ask' ? lateQuestions(call, lateLine, questionOf, decideList) : [];
       if (late.length) {

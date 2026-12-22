@@ -422,10 +422,12 @@ describe('attemptOnce: the key is in the state before the start, once', () => {
 
   it('BATCH-S26 r3 (gap M1): every pulse step that writes the state twice gives a reread (act.mjs wiring)', () => {
     const src = fs.readFileSync(path.resolve('plugin/scripts/orchestrator/cli/pulse/act.mjs'), 'utf8');
-    const calls = src.split('AU.attemptOnce(').slice(1).map((s) => s.slice(0, s.indexOf('\n        );')));
-    expect(calls.length).toBeGreaterThanOrEqual(3);
-    for (const c of calls) expect(c).toMatch(/\(\) => AU\.readState\(FOLDER\)/);
-    expect(src).toMatch(/write: \(s\) => AU\.writeState\(folder, s\),\s*read: \(\) => AU\.readState\(folder\)/);
+    // autonomi-RV15: one reread per call, counted without the spaces, so neither an indent nor a new unwired call slips by.
+    const flat = src.replace(/\s+/g, '');
+    const count = (s: string) => flat.split(s).length - 1;
+    expect(count('AU.attemptOnce(')).toBeGreaterThanOrEqual(3);
+    expect(count('()=>AU.readState(FOLDER)')).toBe(count('AU.attemptOnce('));
+    expect(flat).toContain('write:(s)=>AU.writeState(folder,s),read:()=>AU.readState(folder)');
   });
 });
 

@@ -13,7 +13,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { a, branchFor, branchInfo, CLI, die, edit, GIT_ROOT, L, MIGR, positional, read, require, val } from '../context.mjs';
+import { a, branchFor, branchInfo, CLI, die, edit, git, GIT_ROOT, L, MIGR, positional, read, require, val } from '../context.mjs';
 import { blockList, findDeliveries, highestMigr, scratchpadFor, takenForMigr } from '../tracks.mjs';
 
 /** `ravenseat block` (the usage is at the top of queue.mjs). */
@@ -190,7 +190,8 @@ export function cmdRelease() {
   if (!id) die('release <id>');
   // The commits are counted before the lock (git must not run with the queue file locked). The branch is in the task (queue/<id>).
   const before = read().tasks.find((x) => x.id === id);
-  const g = branchInfo(before?.branch ?? branchFor(id));
+  const branch = before?.branch ?? branchFor(id);
+  const g = branchInfo(branch);
   const r = edit((queue) => {
     const s = L.release(queue, id, { commits: g.commits });
     if (s.error) die(s.error);
@@ -198,6 +199,10 @@ export function cmdRelease() {
   });
   console.log(`${id}: released (was picked by ${r.by ?? '?'}), waiting again.`);
   if (r.warning) console.log(`WARNING: ${r.warning}`);
+  // WT-RELEASE-1: a clean worktree that still holds the branch would refuse the next start (lib/orchestratorHelp.js).
+  const OH = require('./lib/orchestratorHelp.js');
+  const holders = OH.freeBranchHolders({ list: git(['worktree', 'list', '--porcelain']), git, branch });
+  for (const l of OH.holderLines(holders, branch)) console.log(l);
 }
 
 /** `ravenseat deliveries` (the usage is at the top of queue.mjs). */

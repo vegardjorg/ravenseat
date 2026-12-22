@@ -133,6 +133,12 @@ describe('AC-1 acceptance 1: the 48 real criteria', () => {
     expect(CL.namedCheck('x (command: npm run lint)')).toBe('command');
     expect(CL.namedCheck('x (Works on Windows)')).toBeNull();
   });
+  it('autonomi-RV15: a bracket that says there is no check names none; a "not" after the colon is the check text', () => {
+    for (const c of ['x (no review)', 'x (command not decided)', 'x (without test)', 'x (ingen test)', 'x (no test: later)'])
+      expect(CL.namedCheck(c), c).toBeNull();
+    expect(CL.namedCheck('x (test: refuses when not allowed)')).toBe('test');
+    expect(CL.namedCheck('x (review: no secret in docs/x.md)')).toBe('review');
+  });
   it('AC4 asks a bug fix for a red-first and a negative case; CIW-1 has both', () => {
     expect(byTask('AC4')).toEqual([]);
     const fix = { id: 'F1', class: 'K', title: 'Fix the login redirect', acceptance: ['The redirect goes to /home (test)'] };

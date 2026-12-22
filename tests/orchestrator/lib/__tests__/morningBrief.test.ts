@@ -202,6 +202,17 @@ describe('never a push suggestion, never over 14 lines', () => {
   });
 });
 
+// autonomi-RV14: the flag reader of `ravenseat since`; the printed brief is in tests/orchestrator/__tests__/afterCompactSessions-e2e.test.ts.
+describe('since --brief: the arguments', () => {
+  it('--brief alone and with --json and --window; a wrong flag is an error, not a brief', async () => {
+    const { parseSinceArgs } = await import('../../../../plugin/scripts/orchestrator/cli/since.mjs');
+    expect(parseSinceArgs(['--brief'])).toEqual({ window: null, json: false, mark: false, brief: true, max: 20 });
+    expect(parseSinceArgs(['--window', '24h', '--brief', '--json'])).toMatchObject({ window: '24h', json: true, brief: true });
+    expect(parseSinceArgs([])).toMatchObject({ brief: false });
+    expect(parseSinceArgs(['--breif'])).toEqual({ error: 'unknown flag --breif' });
+  });
+});
+
 describe('the one-time brief on the owner return', () => {
   let dir = '';
   beforeEach(() => {

@@ -487,6 +487,14 @@ function literalName(word) {
 }
 
 /**
+ * autonomi-RV15: the text without the npm scopes (`@scope/`) in the plain arguments of a package manager command, which
+ * the splat check would read as @scope. Any other @name, also after a run-time part of the same command, stays.
+ */
+function withoutScopes(text) {
+  return text.replace(/(?:^|[;&|\n])\s*(?:npx|npm|pnpm|pnpx|yarn|bunx?)\s[^;&|\n(){}`$]*/gi, (part) => part.replace(/(\s)@[\w.-]+\//g, '$1'));
+}
+
+/**
  * BATCH-S26 r2 (owner design 18.12: close the class by failing closed, not by a longer deny list): can the line (quotes
  * and \ escapes taken out, backticks kept) set or name a variable whose name is only known at run time? Any of:
  * - an assignment whose name holds a run-time part (`T${e}MP=`, `$'\x54MP'=`, `T$(:)MP=`, `T{M,}P=`, T`MP=);
@@ -502,9 +510,10 @@ function literalName(word) {
  */
 function nameBuiltAtRunTime(text, { env = process.env, line = text } = {}) {
   for (const m of text.matchAll(/(?:^|[\s;&|({!])([^\s=;&|]+?)\+?=/g)) {
-    if (!m[1].startsWith('-') && RUNTIME.test(m[1])) return true;
+    // autonomi-RV15: `rm -rf "$TMP/a=b"` is a path with an = in it (literalName), not an assignment.
+    if (!m[1].startsWith('-') && !literalName(m[1])) return true;
   }
-  if (/\$\{!|\$\[|(?:^|[^\w$])@\w|PSVariable|SessionState/i.test(text)) return true;
+  if (/\$\{!|\$\[|(?:^|[^\w$])@\w|PSVariable|SessionState/i.test(withoutScopes(text))) return true;
   if (/\(\([^)]*[$`]/.test(text)) return true;
   for (const seg of text.split(/[;&|\n]+/)) {
     const words = seg.trim().split(/\s+/).filter(Boolean);

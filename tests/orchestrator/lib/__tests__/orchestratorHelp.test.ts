@@ -13,7 +13,9 @@ import {
   pnpmRows,
   resultLine,
   trackLinks,
-  worktreeWithBranch,
+  freeBranchHolders,
+  holderDecision,
+  holderLines,
 } from '../../../../plugin/scripts/orchestrator/lib/orchestratorHelp';
 
 // U1 (P2): a Go, Rust or .NET project got "mainTree is missing node_modules" on every track from the default link.
@@ -232,7 +234,6 @@ describe('preparation: --continue', () => {
     exists: true,
     dirty: false,
     ownCommits: 0,
-    otherWorktree: null,
   };
   it('switches to the branch without reset when it exists and is available', () => {
     expect(continueDecision(basis)).toEqual({ action: 'switch' });
@@ -247,12 +248,6 @@ describe('preparation: --continue', () => {
     expect(b.action).toBe('deny');
     expect(b.reason).toContain('queue/X does not exist');
   });
-  it('denies with path and detach command when the branch is checked out in another worktree', () => {
-    const b = continueDecision({ ...basis, otherWorktree: 'C:/wt/old' });
-    expect(b.action).toBe('deny');
-    expect(b.reason).toContain('C:/wt/old');
-    expect(b.reason).toContain('git -C "C:/wt/old" switch --detach');
-  });
   it('denies from a dirty worktree', () => {
     expect(continueDecision({ ...basis, dirty: true }).action).toBe('deny');
   });
@@ -266,7 +261,10 @@ describe('preparation: --continue', () => {
   });
 });
 
-describe('preparation: worktreeWithBranch', () => {
+// WT-RELEASE-1: another worktree that holds the branch is detached when nothing in it can be lost, else named.
+describe('preparation: a worktree that holds the branch', () => {
+  const HELD = 'C:/repo/example/.claude/worktrees/agent-1';
+  const clean = { main: false, status: '', ahead: '0' };
   const porcelain = [
     'worktree C:/repo/example',
     'HEAD aaa',
@@ -281,17 +279,85 @@ describe('preparation: worktreeWithBranch', () => {
     'detached',
     '',
   ].join('\n');
-  it('finds the worktree the branch is checked out in', () => {
-    expect(worktreeWithBranch(porcelain, 'queue/X')).toBe('C:/repo/example/.claude/worktrees/agent-1');
+  /** A fake git: the answers per command, null for a command that fails; `calls` holds every command it got. */
+  const fakeGit = (over: { list?: string | null; status?: string | null; ahead?: string | null; detach?: string | null } = {}) => {
+    const g = { list: porcelain, status: '', ahead: '0', detach: '', ...over };
+    const calls: string[] = [];
+    const git = (args: string[]) => {
+      const line = args.join(' ');
+      calls.push(line);
+      if (line.includes(' status ')) return g.status;
+      if (line.includes(' rev-list ')) return g.ahead;
+      return line.includes(' switch ') ? g.detach : null;
+    };
+    return { list: g.list, git, calls, detached: () => calls.filter((c) => c.includes('switch')) };
+  };
+
+  it('a clean holder is free', () => {
+    expect(holderDecision(clean)).toEqual({ free: true });
   });
-  it('gives null when the branch is not checked out anywhere', () => {
-    expect(worktreeWithBranch(porcelain, 'queue/Y')).toBeNull();
+  it('a holder with uncommitted or untracked files is refused', () => {
+    expect(holderDecision({ ...clean, status: '?? note.txt' })).toEqual({ free: false, why: 'it has uncommitted or untracked files' });
   });
-  it('does not confuse queue/X with queue/X-r1', () => {
-    expect(worktreeWithBranch(porcelain.replace('queue/X', 'queue/X-r1'), 'queue/X')).toBeNull();
+  it('a holder with commits not on the branch is refused', () => {
+    expect(holderDecision({ ...clean, ahead: '2' })).toEqual({ free: false, why: 'it has 2 commit(s) that are not on the branch' });
   });
-  it('tolerates CRLF from git on Windows', () => {
-    expect(worktreeWithBranch(porcelain.split('\n').join('\r\n'), 'main')).toBe('C:/repo/example');
+  it('the main checkout is refused, also when it is clean', () => {
+    expect(holderDecision({ ...clean, main: true })).toEqual({ free: false, why: 'it is the main checkout, which is never detached' });
+  });
+  it('a holder where an agent may still run is refused', () => {
+    expect(holderDecision({ ...clean, busy: true })).toEqual({ free: false, why: 'an agent may still run there' });
+  });
+  it('a git read that fails is refused, never read as clean', () => {
+    for (const x of [{ status: null }, { ahead: null }, { ahead: '' }]) {
+      const d = holderDecision({ ...clean, ...x });
+      expect(d.free).toBe(false);
+      expect(d.why).toContain('git could not read it');
+    }
+  });
+
+  it('detaches a clean holder and names it', () => {
+    const f = fakeGit();
+    const r = freeBranchHolders({ list: f.list, git: f.git, branch: 'queue/X' });
+    expect(r).toEqual({ freed: [HELD], held: [] });
+    expect(f.detached()).toEqual([`-C ${HELD} switch --detach -q`]);
+    expect(holderLines(r, 'queue/X')).toEqual([`queue/X was checked out in ${HELD}, which is clean: freed it (git switch --detach).`]);
+  });
+  it('leaves a dirty holder alone and gives its path', () => {
+    const f = fakeGit({ status: ' M a.txt' });
+    const r = freeBranchHolders({ list: f.list, git: f.git, branch: 'queue/X' });
+    expect(r).toEqual({ freed: [], held: [{ dir: HELD, why: 'it has uncommitted or untracked files' }] });
+    expect(f.detached()).toEqual([]);
+    expect(holderLines(r, 'queue/X')[0]).toContain(`git -C "${HELD}" switch --detach`);
+  });
+  it('never touches the main checkout, and advises no detach there', () => {
+    const f = fakeGit();
+    const r = freeBranchHolders({ list: f.list, git: f.git, branch: 'main' });
+    expect(r.held.map((h: { dir: string }) => h.dir)).toEqual(['C:/repo/example']);
+    expect(f.calls).toEqual([]);
+    expect(holderLines(r, 'main')[0]).toContain('switch it to another branch there');
+  });
+  it('detaches none when one of two holders is refused', () => {
+    const two = porcelain.replace('detached', 'branch refs/heads/queue/X').replace('refs/heads/main', 'refs/heads/queue/X');
+    const f = fakeGit({ list: two });
+    expect(freeBranchHolders({ list: f.list, git: f.git, branch: 'queue/X' }).freed).toEqual([]);
+    expect(f.detached()).toEqual([]);
+  });
+  it('a failed worktree list or detach is said, never read as free', () => {
+    expect(freeBranchHolders({ ...fakeGit({ list: null }), branch: 'queue/X' }).held).toEqual([
+      { dir: null, why: 'git could not list the worktrees' },
+    ]);
+    expect(freeBranchHolders({ ...fakeGit({ detach: null }), branch: 'queue/X' })).toEqual({
+      freed: [],
+      held: [{ dir: HELD, why: 'git switch --detach failed there' }],
+    });
+  });
+  it('is quiet when no other worktree holds the branch: own worktree, queue/X-r1, no holder', () => {
+    const none = { freed: [], held: [] };
+    expect(freeBranchHolders({ ...fakeGit(), branch: 'queue/X', except: HELD })).toEqual(none);
+    expect(freeBranchHolders({ ...fakeGit({ list: porcelain.replace('queue/X', 'queue/X-r1') }), branch: 'queue/X' })).toEqual(none);
+    expect(freeBranchHolders({ ...fakeGit(), branch: 'queue/Y' })).toEqual(none);
+    expect(holderLines(none, 'queue/Y')).toEqual([]);
   });
 });
 

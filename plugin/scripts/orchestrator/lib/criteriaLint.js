@@ -66,10 +66,14 @@ const list = (v) => (Array.isArray(v) ? v.map((x) => String(x ?? '').trim()).fil
 const labelsOf = (task) => list(task?.labels).map((l) => l.toLowerCase());
 const withoutBrackets = (s) => String(s).replace(/\([^()]*\)/g, ' ').replace(/\[[^\]]*\]/g, ' ');
 
+// A bracket that says there is no check yet: "(no review)", "(command not decided)", "(ingen test)". Only the part before
+// the first colon is read, so "(test: a bad line is not saved)" still names its check.
+const NO_CHECK = /\b(?:no|not|none|without|undecided|tbd|todo|missing|ikke|ingen|uten|mangler)\b/i;
+
 /** The evidence type a criterion ends with in brackets, or null: "(test)", "(fixture test)", "(cmd: npm test)". */
 function namedCheck(criterion, types = DEFAULT_TYPES) {
   const m = String(criterion).match(/\(([^()]*)\)\s*\.?\s*$/);
-  if (!m) return null;
+  if (!m || NO_CHECK.test(m[1].split(':')[0])) return null;
   const words = m[1].toLowerCase().split(/[^a-z]+/).filter(Boolean);
   // TASKQ-ADD-1: "(command: ...)" is the long form of cmd, and "(review: <what is read>)" names a review read.
   const known = new Set([...types.map((t) => String(t).toLowerCase()), 'cmd', 'command', 'review']);

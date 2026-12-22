@@ -33,6 +33,52 @@ describe('parseEdit', () => {
   });
 });
 
+// autonomi-RV15 (AUD-B6-6): a write or commit that throws leaves every file as it was.
+describe('writeOrRestore (cli/wiring.mjs)', () => {
+  const setup = async () => {
+    const { writeOrRestore } = await import('../../../../plugin/scripts/orchestrator/cli/wiring.mjs');
+    const disk: Record<string, string> = { a: 'A', b: 'B', c: 'C' };
+    const files = new Map(Object.entries(disk).map(([k, v]) => [k, { before: v, after: `${v}2` }]));
+    return { disk, files, writeOrRestore };
+  };
+  it('writes, commits, and gives null', async () => {
+    const { disk, files, writeOrRestore } = await setup();
+    expect(writeOrRestore(files, { write: (f: string, t: string) => void (disk[f] = t), commit: () => {} })).toBeNull();
+    expect(disk).toEqual({ a: 'A2', b: 'B2', c: 'C2' });
+  });
+  it('a write that throws, or a commit that fails, restores every file and gives the error', async () => {
+    for (const at of ['write', 'commit']) {
+      const { disk, files, writeOrRestore } = await setup();
+      const r = writeOrRestore(files, {
+        write: (f: string, t: string) => {
+          if (at === 'write' && f === 'b' && t === 'B2') throw new Error('EACCES b');
+          disk[f] = t;
+        },
+        commit: () => {
+          throw new Error('hook said no');
+        },
+      });
+      expect(disk, at).toEqual({ a: 'A', b: 'B', c: 'C' });
+      expect(r?.notRestored).toEqual([]);
+      expect(String(r?.error)).toContain(at === 'write' ? 'EACCES b' : 'hook said no');
+    }
+  });
+  it('a file that cannot be put back is named, and the others are still restored', async () => {
+    const { disk, files, writeOrRestore } = await setup();
+    const r = writeOrRestore(files, {
+      write: (f: string, t: string) => {
+        if (f === 'a' && t === 'A') throw new Error('locked');
+        disk[f] = t;
+      },
+      commit: () => {
+        throw new Error('no');
+      },
+    });
+    expect(r?.notRestored).toEqual(['a']);
+    expect(disk).toEqual({ a: 'A2', b: 'B', c: 'C' });
+  });
+});
+
 describe('applyEdit', () => {
   const file = 'export const a = [\n  one,\n  two,\n];\n';
   it('applied: adds after and before the anchor line with its indentation, and replaces', () => {

@@ -13,11 +13,14 @@
 // tested in tests/orchestrator/lib/__tests__/clearWindow.test.ts.
 // =============================================================
 import { afterAll, describe, it, expect } from 'vitest';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { cleanEnv, cleanEnvNoGit } from './helpers/runNode';
+import { project, registerTempCleanup, SCRIPTS, task } from './helpers/queueAttemptProject';
+
+registerTempCleanup();
 
 const ORCH = path.resolve(__dirname, '../../../plugin/scripts/orchestrator');
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'token17-sessions-'));
@@ -235,9 +238,14 @@ describe('the session compaction row is a main session row only (COMPACT-ROW-1)'
       .filter((r) => r.event === 'compact' && r.scope === 'session');
 
   it('a track compaction (agent_id, the orchestrator session id) writes no session row; a main-session compaction keeps its row', () => {
+    // autonomi-RV15: the session cost row too. The status line has saved a reading, so a row would be written.
+    fs.writeFileSync(path.join(dir, 'session-cost.json'), JSON.stringify({ sessions: { 's-orch': { session_id: 's-orch', usd: 1.5, time: new Date().toISOString() } } }));
+    const costRows = () => (fs.existsSync(times) ? fs.readFileSync(times, 'utf8').split('\n').filter(Boolean) : []).map((l) => JSON.parse(l)).filter((r) => r.event === 'session');
     compactOf({ session_id: 's-orch', agent_id: 'a-track-1', agent_type: 'track' });
     expect(sessionRows()).toEqual([]);
+    expect(costRows()).toEqual([]);
     compactOf({ session_id: 's-orch' });
+    expect(costRows()).toEqual([expect.objectContaining({ session_id: 's-orch', usd: 1.5, trigger: 'compact' })]);
     const rows = sessionRows();
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ scope: 'session', session_id: 's-orch' });
@@ -344,4 +352,193 @@ describe('the session log size warning after a compaction reaches the owner (M4)
     expect(second.systemMessage).toBeUndefined();
     expect(second.hookSpecificOutput.additionalContext).not.toContain(ADVICE);
   }, 120_000);
+});
+
+// BATCH-S31: the few checks of autonomi-RV14 and autonomi-RV15 that need a real process or a real git repo, here so the
+// batch adds no E2E file. The rules are unit tested in tests/orchestrator/lib/__tests__ (morningBrief, ownershipHints,
+// precheckGuardTests).
+const H = 3_600_000;
+
+describe('autonomi-RV14: the morning brief as printed, and who the hook counts as the owner', () => {
+  it('since --brief prints the short brief, and with --json gives { window, brief }', () => {
+    const p = project([task('A', { status: 'done', done: new Date(Date.now() - H).toISOString() })]);
+    const text = p.run(['since', '--window', '24h', '--brief']);
+    expect(text.code, text.error).toBe(0);
+    expect(text.out).toMatch(/^Morning brief/);
+    expect(text.out.trim().split(/\r?\n/).length).toBeLessThanOrEqual(14);
+    const json = JSON.parse(p.run(['since', '--window', '24h', '--brief', '--json']).out);
+    expect(Object.keys(json).sort()).toEqual(['brief', 'window']);
+    expect(json.brief[0]).toMatch(/^Morning brief/);
+  }, 60_000);
+
+  it('hook-context: a track session, a system message and a loop prompt get no brief and leave the record; the owner gets it once', () => {
+    const p = project([task('A')]);
+    const active = path.join(p.folder, 'owner-active.json');
+    const old = JSON.stringify({ at: new Date(Date.now() - 6 * H).toISOString() });
+    fs.writeFileSync(active, old);
+    const log = p.transcript('main', 'A', path.join(p.folder, 'session'));
+    const ownerTurn = (prompt: string, over: Record<string, unknown> = {}) => {
+      const r = spawnSync(process.execPath, [path.join(SCRIPTS, 'hook-context.mjs')], {
+        input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 's1', transcript_path: log, prompt, cwd: p.repo, ...over }),
+        encoding: 'utf8',
+        env: p.env,
+        cwd: p.folder,
+      });
+      return r.stdout ?? '';
+    };
+    p.branch('A');
+    expect(ownerTurn('hello', { cwd: p.worktree('A') })).not.toContain('Morning brief');
+    expect(ownerTurn('hello', { agent_id: 'a-1' })).not.toContain('Morning brief');
+    expect(ownerTurn('<task-notification>x</task-notification>')).not.toContain('Morning brief');
+    expect(ownerTurn('Run ravenseat pulse-check --until 07:00 and act on it.')).not.toContain('Morning brief');
+    expect(fs.readFileSync(active, 'utf8')).toBe(old);
+    expect(ownerTurn('hello')).toContain('Morning brief');
+    expect(ownerTurn('hello again')).not.toContain('Morning brief');
+  }, 60_000);
+});
+
+describe('autonomi-RV15: the precheck reads real git from a gate folder that is a subfolder', () => {
+  it('a deleted and a renamed-away file are touched, relative to the folder, and the scripts come from the base', async () => {
+    const { changedFiles, packageScripts } = await import('../../../plugin/scripts/orchestrator/cli/gates/precheck.mjs');
+    const p = project([]);
+    const app = path.join(p.repo, 'app');
+    fs.mkdirSync(path.join(app, 'lib'), { recursive: true });
+    const lines = Array.from({ length: 20 }, (_, i) => `line ${i}`).join('\n');
+    for (const f of ['aGuard.js', 'bGuard.js']) fs.writeFileSync(path.join(app, 'lib', f), `${f}\n${lines}\n`);
+    fs.writeFileSync(path.join(app, 'package.json'), JSON.stringify({ scripts: { 'test:guards': 'base' } }));
+    p.g(['add', '-A']);
+    p.g(['commit', '-q', '-m', 'app']);
+    p.g(['checkout', '-q', '-b', 'queue/A']);
+    p.g(['rm', '-q', 'app/lib/aGuard.js']);
+    p.g(['mv', 'app/lib/bGuard.js', 'app/lib/plain.js']);
+    fs.writeFileSync(path.join(app, 'package.json'), JSON.stringify({ scripts: { lint: 'own' } }));
+    fs.writeFileSync(path.join(p.repo, 'outside.txt'), 'x\n');
+    p.g(['add', '-A']);
+    p.g(['commit', '-q', '-m', 'work']);
+    const git = (...a: string[]) => {
+      try {
+        return p.g(a, app);
+      } catch {
+        return null;
+      }
+    };
+    const ch = changedFiles({ git, cwd: app, K: { baseBranch: 'main', remote: 'origin' }, option: () => null }) as { files: string[]; touched: string[] };
+    expect(ch.files).toEqual(['lib/plain.js', 'package.json']);
+    expect(ch.touched).toEqual(['lib/aGuard.js', 'lib/bGuard.js', 'lib/plain.js', 'package.json']);
+    expect(packageScripts(app, 'main')).toEqual({ 'test:guards': 'base' });
+    expect(packageScripts(app, 'no-such-branch')).toEqual({ lint: 'own' });
+  }, 60_000);
+});
+
+describe.runIf(process.platform === 'win32')('autonomi-RV15: ravenseat heavy refuses a word cmd.exe cannot be given', () => {
+  it('exit 2 with the reason and the fix, before anything starts', () => {
+    const p = project([]);
+    const mark = path.join(p.folder, 'ran.txt');
+    const r = p.run(['heavy', '--', 'echo', 'a"b', '>', mark]);
+    expect(r.code).toBe(2);
+    expect(r.error).toContain('ravenseat heavy: the word "a\\"b" holds a double quote');
+    expect(r.error).toContain('nothing ran. Fix:');
+    expect(fs.existsSync(mark)).toBe(false);
+  }, 60_000);
+});
+
+// WT-RELEASE-1: the decision is unit tested in orchestratorHelp.test.ts; here the three entries that use it, with real git.
+describe('WT-RELEASE-1: a worktree that holds queue/<id> and the next start', () => {
+  const setup = (over: Record<string, unknown> = {}) => {
+    const p = project([task('A', over)]);
+    const tip = p.branch('A');
+    const held = p.worktree('A');
+    const at = (wt: string) => p.g(['branch', '--show-current'], wt);
+    return { p, tip, held, at };
+  };
+
+  it('prepare-track refuses a dirty holder with its path, and detaches a clean one and goes on, with and without --continue', () => {
+    const { p, tip, held, at } = setup();
+    const next = path.join(p.folder, 'wt-next');
+    p.g(['worktree', 'add', '-q', '--detach', next, 'main']);
+    const prepare = (cwd: string, ...extra: string[]) => {
+      const r = spawnSync(process.execPath, [path.join(SCRIPTS, 'prepare-track.mjs'), 'A', '--scratchpad', p.scratch, ...extra], { encoding: 'utf8', env: p.env, cwd });
+      return { code: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
+    };
+    const note = path.join(held, 'note.txt');
+    fs.writeFileSync(note, 'not committed\n');
+    for (const extra of [[], ['--continue']]) {
+      const no = prepare(next, ...extra);
+      expect(no.code, no.out).toBe(1);
+      expect(no.out).toMatch(/DENIES A: .*wt-A.*it has uncommitted or untracked files/);
+      expect(at(held)).toBe('queue/A');
+    }
+    fs.rmSync(note);
+    const yes = prepare(next);
+    expect(yes.code, yes.out).toBe(0);
+    expect(yes.out).toMatch(/READY A: branch queue\/A .*queue\/A was checked out in .*wt-A, which is clean: freed it/);
+    expect([at(held), at(next)]).toEqual(['', 'queue/A']);
+    expect(p.g(['rev-parse', 'queue/A'])).toBe(tip);
+    // The other way round with --continue: the first worktree takes the branch back.
+    const back = prepare(held, '--continue');
+    expect(back.code, back.out).toBe(0);
+    expect([at(held), at(next)]).toEqual(['queue/A', '']);
+  }, 90_000);
+
+  it('set waiting frees a clean holder, but not while an attempt is open', () => {
+    const ended = [{ id: 'A-1', round: 0, state: 'ended', outcome: 'delivered' }];
+    const done = setup({ status: 'review', attempts: ended });
+    const r = done.p.run(['set', 'A', 'waiting']);
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toMatch(/queue\/A was checked out in .*wt-A, which is clean: freed it/);
+    expect(done.at(done.held)).toBe('');
+
+    const live = setup({ status: 'running', attempts: [{ id: 'A-1', round: 0, state: 'running', started: new Date().toISOString() }] });
+    const no = live.p.run(['set', 'A', 'waiting']);
+    expect(no.code, no.error).toBe(0);
+    expect(no.out).toMatch(/NOTE: queue\/A is checked out in .*wt-A: an agent may still run there/);
+    expect(live.at(live.held)).toBe('queue/A');
+  }, 90_000);
+
+  it('release frees a clean holder', () => {
+    const { p, held, at } = setup({ status: 'picked', picked_by: 'me', picked_at: new Date().toISOString() });
+    const r = p.run(['release', 'A']);
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toMatch(/queue\/A was checked out in .*wt-A, which is clean: freed it/);
+    expect(at(held)).toBe('');
+  }, 60_000);
+});
+
+describe('autonomi-RV14: the hints of add and edit in a real repo', () => {
+  const files = {
+    'lib/widgetCore.js': 'function widgetSize() { return 1; }\nmodule.exports = { widgetSize };\n',
+    'cli/show.mjs': "import W from '../lib/widgetCore.js';\nconsole.log(W.widgetSize());\n",
+    'tests/panel.test.ts': "import w from '../lib/widgetCore.js';\nit('x', () => w);\n",
+  };
+  const withFiles = (tasks: ReturnType<typeof task>[]) => {
+    const p = project(tasks);
+    for (const [rel, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(p.repo, rel)), { recursive: true });
+      fs.writeFileSync(path.join(p.repo, rel), text);
+    }
+    p.g(['add', '-A']);
+    p.g(['commit', '-q', '-m', 'files']);
+    return p;
+  };
+
+  it('edit of the mission names the test file that imports an owned source, as add does; from a track branch it prints no hint', () => {
+    const p = withFiles([task('W1', { status: 'running', owned_files: ['lib/widgetCore.js'] })]);
+    const edit = (mission: string, cwd = p.folder) => p.run(['edit', 'W1', '--json', JSON.stringify({ mission })], cwd);
+    const r = edit('Change the widget width.');
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toContain('NOTE: W1: test files that import its owned source files directly and the task does not own: tests/panel.test.ts.');
+    p.branch('W1');
+    const inTrack = edit('Change the widget height.', p.worktree('W1'));
+    expect(inTrack.out).not.toContain('NOTE: W1: test files that import');
+  }, 90_000);
+
+  it('autonomi-RV15: callerHints with its real readers names the file that calls an export the mission names', async () => {
+    const p = withFiles([]);
+    const { callerHints } = await import('../../../plugin/scripts/orchestrator/cli/add.mjs');
+    const t = { ...task('W2'), mission: 'Change widgetSize to take a unit.', owned_files: ['lib/widgetCore.js'] };
+    const lines = callerHints([t], { root: p.repo });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('cli/show.mjs');
+    expect(callerHints([t], { root: path.join(p.folder, 'no-such-folder') })).toEqual([]);
+  }, 60_000);
 });

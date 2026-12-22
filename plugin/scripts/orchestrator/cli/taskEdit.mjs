@@ -209,6 +209,8 @@ export function cmdSet() {
   let goneClosed = null;
   const RQ = require('./lib/doneCheck.js');
   let roundsClosed = [];
+  // WT-RELEASE-1: the status before this set (a running task with no attempt on record may still have an agent).
+  let statusBefore = null;
   // REVIEW-GATE-HOLES-1: the reviewers' findings registered and their reports read, before the lock (reviewForDone).
   const review = status === 'done' ? reviewForDone(id) : null;
   const r = edit((queue) => {
@@ -219,6 +221,7 @@ export function cmdSet() {
     const expectStatus = val('--expect-status');
     if (expectStatus && o.status !== expectStatus)
       die(`${id} is ${o.status}, not ${expectStatus}: it changed since; nothing was changed.`, 6);
+    statusBefore = o.status;
     orchestratorStep = !o.picked_by && !L.isExternalRow(o);
     // The wiring spec (lib/wiringItems.js): done waits until each item is closed by a commit or rejected with a reason.
     if (status === 'done' && o.status !== 'done') {
@@ -303,6 +306,16 @@ export function cmdSet() {
   if (roundsClosed.length) console.log(RQ.closedRoundLine(roundsClosed, status));
   if (goneClosed)
     console.log(`${id}: attempt ${goneClosed.attempt}'s agent is gone (${require('./lib/logic/attempt.js').goneWhy(goneClosed)}): ended it (interrupted).`);
+  // WT-RELEASE-1: a clean worktree that still holds the branch would refuse the next start (lib/orchestratorHelp.js). It is
+  // left alone while an attempt is open: its agent may be between two commits.
+  if (status === 'waiting') {
+    const OH = require('./lib/orchestratorHelp.js');
+    const attempts = r.attempts ?? [];
+    const busy = attempts.some((x) => x?.state !== 'ended') || (!attempts.length && statusBefore === 'running');
+    const branch = r.branch ?? branchFor(id);
+    const holders = OH.freeBranchHolders({ list: git(['worktree', 'list', '--porcelain']), git, branch, busy });
+    for (const l of OH.holderLines(holders, branch)) console.log(l);
+  }
   if (holdCleared != null)
     console.log(`${id}: the owner's hold is cleared (${holdCleared}); pulse-check reports it and fill can start it again.`);
   if (postCheckAdded)
@@ -706,8 +719,10 @@ function editCheckWarnings(id, bonus) {
     const listed = BASE && GIT_ROOT ? baseGit(['ls-tree', '-r', '--name-only', `refs/heads/${BASE}`]) : null;
     const baseFiles = typeof listed === 'string' && listed ? listed.split(/\r?\n/).filter(Boolean) : null;
     const lines = SC.editCheckLines(task, { config: CONFIG, baseFiles, tasks: queue.tasks ?? [], ravenseat: CLI });
-    const out = [...lines, ...fp.lines, ...fp.errors.map((e) => `WARNING: ${id}: ${e}`)];
-    if (mn && !out.some((l) => l.startsWith(`WARNING: ${id}: a guard task (`))) out.push(mn);
+    // The test files that import an owned source file, as add prints them (cli/tasks.mjs).
+    const importers = require('./lib/ownershipHints.js').testImporterHints([task], { root: GIT_ROOT, ravenseat: CLI });
+    const out = [...lines, ...importers, ...fp.lines, ...fp.errors.map((e) => `WARNING: ${id}: ${e}`)];
+    if (mn&& !out.some((l) => l.startsWith(`WARNING: ${id}: a guard task (`))) out.push(mn);
     return [...new Set(out)];
   } catch {
     return []; // error-ignored: advice lines; the edit is already saved

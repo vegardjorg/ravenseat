@@ -3,8 +3,9 @@
 // (prepare-track.mjs) and worktree cleanup (cleanup-worktree.mjs).
 //
 // Everything here is pure functions without fs, git or processes, so the decisions can be unit tested
-// (lib/__tests__/orchestratorHelp.test.ts). The scripts do the I/O and call here to decide. The one exception: trackLinks
-// lists folders in the main tree for a `*` path in sharedLinks (TTM-6), unless the caller gives its own listDirs.
+// (lib/__tests__/orchestratorHelp.test.ts). The scripts do the I/O and call here to decide. Two exceptions: trackLinks
+// lists folders in the main tree for a `*` path in sharedLinks (TTM-6), unless the caller gives its own listDirs, and
+// freeBranchHolders runs the git the caller gives it.
 // See docs/orchestration.md for how tracks are prepared and cleaned up.
 // =============================================================
 'use strict';
@@ -157,11 +158,10 @@ function branchDecision({ current, branch, dirty, ownCommits, measureCommits = 0
  * afterwards against the base.
  *  - 'keep': already on the branch.
  *  - 'switch': `git switch <branch>` without reset.
- *  - 'deny': the branch does not exist, is checked out in another worktree, the worktree is dirty, or a detached HEAD has
- *    commits not on the base (they would be left dangling without a branch).
+ *  - 'deny': the branch does not exist, the worktree is dirty, or a detached HEAD has commits not on the base (they would
+ *    be left dangling without a branch).
  *
- * `otherWorktree` is the path to ANOTHER worktree that has the branch checked out (see worktreeWithBranch), otherwise null.
- * An ordinary worktree branch (worktree-agent-x) with its own commits does not block the switch: the commits stay on it.
+ * Another worktree that has the branch checked out is the caller's next step (freeBranchHolders). An ordinary worktree branch (worktree-agent-x) with its own commits does not block the switch: the commits stay on it.
  */
 function continueDecision({
   current,
@@ -169,7 +169,6 @@ function continueDecision({
   exists,
   dirty,
   ownCommits = 0,
-  otherWorktree,
   base = 'baseBranch',
 }) {
   if (!exists)
@@ -178,11 +177,6 @@ function continueDecision({
       reason: `${branch} does not exist; --continue only takes over an existing branch (new track: run without --continue)`,
     };
   if (current === branch) return { action: 'keep' };
-  if (otherWorktree)
-    return {
-      action: 'deny',
-      reason: `${branch} is checked out in another worktree (${otherWorktree}); free it with \`git -C "${otherWorktree}" switch --detach\` and run again`,
-    };
   if (dirty)
     return { action: 'deny', reason: `uncommitted changes on ${current || '(detached HEAD)'}` };
   if (!current && ownCommits > 0)
@@ -194,20 +188,76 @@ function continueDecision({
 }
 
 /**
- * Finds the worktree that has `branch` checked out, from the output of `git worktree list --porcelain`.
- * Gives the path (as git wrote it) or null. Compares the whole ref name, so queue/X does not match queue/X-r1.
- * @param {string} porcelain
- * @param {string} branch
- * @returns {string | null}
+ * May another worktree that has the task's branch checked out be detached (WT-RELEASE-1)? Only when nothing in it can be
+ * lost: not the main checkout, no agent that may still run there, no changes (untracked files included) and no commits
+ * outside the branch. `status` (git status --porcelain) and `ahead` (the count of commits on its HEAD and not on the
+ * branch) are git's own text; null is a failed read and refuses.
+ * @param {{ main?: boolean, busy?: boolean, status: string|null, ahead: string|null }} x
+ * @returns {{ free: boolean, why?: string }}
  */
-function worktreeWithBranch(porcelain, branch) {
-  let filePath = null;
-  for (const raw of String(porcelain).split('\n')) {
-    const line = raw.replace(/\r$/, '');
-    if (line.startsWith('worktree ')) filePath = line.slice('worktree '.length);
-    else if (line === `branch refs/heads/${branch}`) return filePath;
+function holderDecision({ main = false, busy = false, status, ahead }) {
+  const no = (why) => ({ free: false, why });
+  if (main) return no('it is the main checkout, which is never detached');
+  if (busy) return no('an agent may still run there');
+  if (status == null || !/^\d+$/.test(ahead ?? ''))
+    return no('git could not read it (if the folder is gone: git worktree prune)');
+  if (status.trim()) return no('it has uncommitted or untracked files');
+  if (Number(ahead) > 0) return no(`it has ${ahead} commit(s) that are not on the branch`);
+  return { free: true };
+}
+
+/**
+ * Detaches the other worktrees that have `branch` checked out, when holderDecision allows it for every one of them;
+ * otherwise none is touched. Only `git switch --detach` runs there: no file moves and the branch keeps every commit.
+ * Used by prepare-track.mjs, `set <id> waiting` (cli/taskEdit.mjs) and `release` (cli/merge/blocks.mjs).
+ * @param {{ list: string|null, git: (args: string[]) => string|null, branch: string, except?: string|null, busy?: boolean }} o
+ *   list: `git worktree list --porcelain`, null when it failed (read by the caller, where the path list gate GATE-23 sees
+ *   it); git: runs git in the repository, null when it fails; except: the caller's own worktree
+ * @returns {{ freed: string[], held: { dir: string|null, why: string, main?: boolean }[] }}
+ */
+function freeBranchHolders({ list, git, branch, except = null, busy = false }) {
+  const path = require('node:path');
+  // Without case on Windows: C:\x and c:\x are one folder, so a drive-letter difference gave a false "other worktree".
+  const key = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+  if (list == null) return { freed: [], held: [{ dir: null, why: 'git could not list the worktrees' }] };
+  const holders = require('./logic/attempt.js')
+    .branchHolders(list, branch)
+    .filter((h) => !except || key(h.dir) !== key(except));
+  const held = [];
+  for (const { dir, main } of holders) {
+    const read = (args) => (main || busy ? null : git(['-C', dir, ...args]));
+    const d = holderDecision({
+      main,
+      busy,
+      status: read(['status', '--porcelain']),
+      ahead: read(['rev-list', '--count', 'HEAD', `^refs/heads/${branch}`]),
+    });
+    if (!d.free) held.push({ dir, why: d.why, ...(main ? { main } : {}) });
   }
-  return null;
+  if (held.length) return { freed: [], held };
+  const freed = [];
+  for (const { dir } of holders) {
+    if (git(['-C', dir, 'switch', '--detach', '-q']) != null) freed.push(dir);
+    else held.push({ dir, why: 'git switch --detach failed there' });
+  }
+  return { freed, held };
+}
+
+/** Why a holder was left, with what to do about it (freeBranchHolders `held`). */
+function heldText({ dir, why, main }, branch) {
+  if (!dir) return `${why}, so it is not known whether another one has ${branch} checked out`;
+  const fix = main
+    ? 'switch it to another branch there'
+    : `when nothing in it is needed or running: git -C "${dir}" switch --detach`;
+  return `${branch} is checked out in ${dir}: ${why}; ${fix}`;
+}
+
+/** The lines `set <id> waiting` and `release` print for freeBranchHolders' answer: none when no worktree held the branch. */
+function holderLines({ freed, held }, branch) {
+  return [
+    ...freed.map((dir) => `${branch} was checked out in ${dir}, which is clean: freed it (git switch --detach).`),
+    ...held.map((h) => `NOTE: ${heldText(h, branch)} (the next start is refused until then).`),
+  ];
 }
 
 /**
@@ -361,5 +411,8 @@ module.exports = {
   resultLine,
   trackLinks,
   withoutColors,
-  worktreeWithBranch,
+  freeBranchHolders,
+  heldText,
+  holderDecision,
+  holderLines,
 };
