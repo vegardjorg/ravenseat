@@ -14,6 +14,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -34,7 +35,8 @@ const EXCEPTIONS = new Map([
 ]);
 
 const ROOTS = ['plugin', 'scripts', 'tools', 'bench', 'eslint-rules'];
-const SKIP_DIRS = new Set(['node_modules', '.git', 'tests', '__tests__', 'fixtures', 'test', '.cache']);
+// .queue: the queue's data folder. Receive makes and deletes copies of the repo in it (clean-gate) while this test runs.
+const SKIP_DIRS = new Set(['node_modules', '.git', '.queue', 'tests', '__tests__', 'fixtures', 'test', '.cache']);
 const SOURCE = /\.(mjs|cjs|js)$/;
 const TEST_FILE = /\.(test|spec)\.(mjs|cjs|js)$/;
 
@@ -102,6 +104,21 @@ test('the fixed shapes pass: QUEUE_* dropped first, or every winning key set exp
 test('queueConfig.js still lets QUEUE_CONFIG, QUEUE_FOLDER and QUEUE_TIME_LOG win over QUEUE_ROOT (the reason for this gate)', () => {
   const src = fs.readFileSync(path.join(REPO, 'plugin', 'scripts', 'orchestrator', 'lib', 'queueConfig.js'), 'utf8');
   for (const k of WINNERS) assert.match(src, new RegExp(`env\\.${k} \\?\\?`), `${k} no longer overrides in queueConfig.js: revisit WINNERS`);
+});
+
+test('a leaky line in a gate copy under scripts/.queue is not read, one in an ordinary file under scripts/ is (GATE-35-SCRATCH-1)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-35-'));
+  try {
+    const leaky = 'const env = { ...process.env, QUEUE_ROOT: temp };\n';
+    for (const p of ['scripts/.queue/clean-gate/copy/a.mjs', 'scripts/orchestrator/b.mjs']) {
+      fs.mkdirSync(path.dirname(path.join(dir, p)), { recursive: true });
+      fs.writeFileSync(path.join(dir, p), leaky);
+    }
+    const found = [...sourceFiles(path.join(dir, 'scripts'))].filter((f) => leakySites(fs.readFileSync(f, 'utf8')).length);
+    assert.deepEqual(found.map((f) => path.relative(dir, f).split(path.sep).join('/')), ['scripts/orchestrator/b.mjs']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('no source file sets QUEUE_ROOT on a process.env copy that still carries QUEUE_CONFIG, QUEUE_FOLDER or QUEUE_TIME_LOG', () => {

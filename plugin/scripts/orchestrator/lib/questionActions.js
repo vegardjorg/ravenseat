@@ -22,6 +22,8 @@
 //   - RESOLVE-GRANT-APPLY-1 (FR-146): a FILE GRANT registered without --action ("Grant <file> to <task>?", one choice
 //     "Grant ..."/"Add the files") has the action its text names (effectiveActions); resolve refuses a grant pick that
 //     would leave a file of it unowned, so a grant is never closed with its files left out.
+//   - DECIDE-GRANT-1 (FR-166): so has a question whose recommended choice starts with "Add" or "Grant" and whose if_yes
+//     holds one `edit <task> --add-files <files> --by owner` command: exactly those files, for that task.
 // Pure: no file or process access. Tested in lib/__tests__/questionActions.test.ts.
 // =============================================================
 'use strict';
@@ -162,18 +164,57 @@ function grantOfText(text) {
   return files.length && files.length <= ACTION_MAX_FILES ? { task, addFiles: files } : null;
 }
 
+/** True when a question's text is shaped as a file grant ("Grant|Add <something like a path> to <task>"). Pure. */
+function grantShapedText(text) {
+  const m = GRANT_TEXT.exec(String(text ?? ''));
+  return !!m && m[1].split(/,|\s+/).some((w) => PATH_WORD.test(w.replace(/[`'")>\]]+$/, '')));
+}
+
+/** DECIDE-GRANT-1: the owner's edit command as a card's if_yes writes it. */
+const GRANT_COMMAND = /\bedit\s+(\S+)\s+--add-files\s+(.+?)\s+--by\s+owner\b/i;
+
+/**
+ * DECIDE-GRANT-1 (FR-166): the grant a card's if_yes names with the command `edit <task> --add-files <files> --by owner`,
+ * as { task, addFiles }, or null. Exactly one such command, and every word of its list a valid repo path: anything else
+ * is read as no grant. Pure.
+ */
+function grantOfCommand(text) {
+  const s = String(text ?? '');
+  if (s.split('--add-files').length !== 2) return null;
+  const m = GRANT_COMMAND.exec(s);
+  if (!m || !TASK_ID.test(m[1])) return null;
+  const files = [];
+  for (const raw of m[2].split(/[\s,]+/)) {
+    const w = raw.replace(/^[`'"]+|[`'"]+$/g, ''); // the list, or each path in it, may stand in quotes
+    if (!w) continue;
+    const p = PATH_WORD.test(w) ? (OFA.splitFiles(w)[0] ?? '') : '';
+    if (!p || OFA.pathError(p)) return null;
+    if (!files.includes(p)) files.push(p);
+  }
+  return files.length && files.length <= ACTION_MAX_FILES ? { task: m[1], addFiles: files } : null;
+}
+
 /**
  * RESOLVE-GRANT-APPLY-1 (FR-146): the question's actions, as stored, or, for a question with none, the one read from a
- * FILE GRANT text (grantOfText) on its single granting choice (grantChoice). null when neither. Pure.
+ * FILE GRANT text (grantOfText) on its single granting choice (grantChoice). DECIDE-GRANT-1 (FR-166): or the one its
+ * if_yes command names (grantOfCommand), on the recommended choice, when that choice says it adds or grants something.
+ * null when none. `answered`: the question has its answer, so if_yes is not read: only the text is frozen then, and an
+ * if_yes written later is not what the owner answered. Pure.
  */
-function effectiveActions(q) {
+function effectiveActions(q, { answered = false } = {}) {
   if (!isObject(q)) return null;
   if (isObject(q.actions)) return q.actions;
   const choices = Array.isArray(q.choices) ? q.choices.filter((c) => typeof c === 'string') : [];
   const granting = choices.filter(grantChoice);
-  if (granting.length !== 1) return null;
-  const act = grantOfText(q.text);
-  return act ? { [granting[0]]: act } : null;
+  const act = granting.length === 1 ? grantOfText(q.text) : null;
+  if (act) return { [granting[0]]: act };
+  // A grant text that names a path but cannot be read stays unread, so resolve refuses it (grantWithoutAction).
+  if (answered || grantShapedText(q.text)) return null;
+  const said = typeof q.recommendation === 'string' ? q.recommendation.trim().toLowerCase() : '';
+  const recommended = said ? choices.find((c) => c.trim().toLowerCase() === said) : null;
+  if (!recommended || !/^\s*(?:add|grant)\b/i.test(recommended)) return null;
+  const named = grantOfCommand(q.if_yes);
+  return named ? { [recommended]: named } : null;
 }
 
 /**
@@ -181,14 +222,12 @@ function effectiveActions(q) {
  * that has no action resolve could apply: resolve refuses it rather than closing it as granted with nothing added. Pure.
  */
 function grantWithoutAction(q, choiceText) {
-  if (!grantChoice(choiceText) || actionFor(q, choiceText)) return false;
-  const m = GRANT_TEXT.exec(String(q?.text ?? ''));
-  return !!m && m[1].split(/,|\s+/).some((w) => PATH_WORD.test(w.replace(/[`'")>\]]+$/, '')));
+  return grantChoice(choiceText) && !actionFor(q, choiceText) && grantShapedText(q?.text);
 }
 
-/** The action of the picked choice on question `q`, or null (no actions, or none for that option). */
-function actionFor(q, choiceText) {
-  const actions = effectiveActions(q);
+/** The action of the picked choice on question `q`, or null (no actions, or none for that option). `answered`: see effectiveActions. */
+function actionFor(q, choiceText, { answered = false } = {}) {
+  const actions = effectiveActions(q, { answered });
   if (!actions || choiceText == null) return null;
   if (!Array.isArray(q.choices) || !q.choices.includes(choiceText)) return null;
   const act = Object.hasOwn(actions, choiceText) ? actions[choiceText] : null;
@@ -305,13 +344,13 @@ function ungrantedFiles(queue, id) {
   const out = [];
   for (const [qid, q] of Object.entries(isObject(queue?.question) ? queue.question : {})) {
     const choices = Array.isArray(q?.choices) ? q.choices : [];
-    const mine = choices.filter((c) => actionFor(q, c)?.task === id);
-    if (!mine.length) continue;
     const answer = isObject(queue?.resolutions?.[qid]) ? queue.resolutions[qid].answer : null;
     const answered = answer != null;
+    const mine = choices.filter((c) => actionFor(q, c, { answered })?.task === id);
+    if (!mine.length) continue;
     const choice = answered ? answeredChoice(answer, choices) : null;
     if (answered && !mine.includes(choice)) continue;
-    const want = answered ? actionFor(q, choice).addFiles : mine.flatMap((c) => actionFor(q, c).addFiles);
+    const want = answered ? actionFor(q, choice, { answered }).addFiles : mine.flatMap((c) => actionFor(q, c).addFiles);
     const files = [...new Set(want)].filter((f) => !owned.has(f));
     // option: the 1-based number of the (first) granting choice, for the resolve line.
     if (files.length) out.push({ question: qid, answered, choice, option: choices.indexOf(choice ?? mine[0]) + 1, files });

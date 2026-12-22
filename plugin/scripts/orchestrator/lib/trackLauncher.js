@@ -106,8 +106,9 @@ function buildLaunchPayload(
   { root = null, baseBranch = 'main', scratchpad = null, worktree = null, reportFile = null, mode = 'local', role = 'track', reason = 'fill', pausedAccounts = [] } = {},
 ) {
   const trackId = descriptor.track_id ?? descriptor.task_id;
+  // CLIENT-AUDIT-FIX-1: the descriptor's report_file is the attempt's own path (<scratch>/<id>/a<N>/), the one receive reads.
   const resolvedReport =
-    reportFile ?? (scratchpad && trackId ? path.join(scratchpad, trackId, 'track-result.md') : null);
+    reportFile ?? descriptor.report_file ?? (scratchpad && trackId ? path.join(scratchpad, trackId, 'track-result.md') : null);
   return {
     schema: 'ravenseat.launch.v1',
     mode: ALLOWED_MODES.includes(mode) ? mode : 'local',

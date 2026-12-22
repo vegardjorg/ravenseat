@@ -254,7 +254,7 @@ export function receiveIntake() {
       console.log(reportTakenLine(id, verdict.result, { source: verdict.source }));
     }
     else if (!a.includes('--force'))
-      noDelivery({ id, o0, branch, kind, file, said, reportText, freshReply, printQuestion, ownerQuestionNote, openQuestion });
+      noDelivery({ verdict: reportText == null ? null : verdict.result, reportMs: reportText == null ? null : found.report.mtimeMs, handover: found.handover?.path ?? null, id, o0, branch, kind, file, said, reportText, freshReply, printQuestion, ownerQuestionNote, openQuestion });
   }
   // The rest of the pin (tip and base are pinned above): the merge base, and the scope every diff below reads.
   const pinMergeBase = git(['merge-base', pinBase, pinTip]);
@@ -371,7 +371,10 @@ export function receiveIntake() {
   }
   // A weakened setting no setting-weakened row explains: queue.config.json was edited outside the CLI (lib/guardLog.js).
   for (const l of outsideCliLines(`receive ${id}`)) console.log(l);
-  const claims = claimLines({ id, o0, branch, result, pin });
+  const claims = [
+    ...claimLines({ id, o0, branch, result, pin }),
+    ...coverageOf({ o0, result, reportPath, changed: [...copy, ...skipped.map((h) => h.path)] }),
+  ];
   for (const l of claims) console.log(l);
   // IN-16: a missing report is not an unfinished track; uncommitted files in the worktree are named (lines only).
   for (const l of reportMissing({ id, branch, commits: gi.commits, hasReport: !!reportPath && fs.existsSync(reportPath), status: result?.status ?? null }))
@@ -483,11 +486,24 @@ export function reportNotTakenLine(id, kind, { file = null, cli = 'ravenseat' } 
  * The stop of a delivery with no commits that is not taken (receiveIntake): a code task with no commits, or a report
  * delivery that is missing, old, without a RESULT line or unfinished. The track's word and its owner questions are read
  * first (TRACK-ENDQ-1: only registered questions make the task wait on the owner). Never returns.
+ * CLIENT-AUDIT-FIX-1: `verdict` is this round's report as receive reads it and `reportMs` its mtime (null without a new
+ * report). A launched run's attempt is closed on its own report first (attempt.js endLaunchedPartial), so the resume or
+ * fill named below can start a round; when that report has no RESULT line, the attempt close command is printed.
  */
-function noDelivery({ id, o0, branch, kind, file, said, reportText, freshReply, printQuestion, ownerQuestionNote, openQuestion }) {
+function noDelivery({ verdict = null, reportMs = null, handover = null, id, o0, branch, kind, file, said, reportText, freshReply, printQuestion, ownerQuestionNote, openQuestion }) {
   const notTaken = reportNotTakenLine(id, kind, { file, cli: CLI });
   if (notTaken) console.log(notTaken);
   if (said) console.log(`The track says: ${said.line}`);
+  const over = { attemptId: AT.current(o0)?.id ?? null, result: verdict, now: new Date().toISOString(), report: file, reportMs, handover };
+  const noResult = AT.launchedNoResultLine(id, o0.attempts, { ...over, ravenseat: CLI });
+  if (noResult) console.log(noResult);
+  if (AT.endLaunchedPartial(o0.attempts, over) !== o0.attempts) {
+    edit((queue) => {
+      const o = queue.tasks.find((x) => x.id === id);
+      if (o) o.attempts = AT.endLaunchedPartial(o.attempts, over);
+    });
+    console.log(`Attempt ${over.attemptId} of ${id} is closed as partial: the launched run reported, and nothing was taken.`);
+  }
   const asked = L.trackQuestion({ result: said, reportText, reply: freshReply });
   ownerQuestionNote({ result: said, reportText, reply: freshReply });
   let waitsOn = null;
@@ -622,12 +638,15 @@ function fixRoundLines({ o0, picked, gateCheck }) {
         const [add, del] = l.split('\t');
         lines += (Number(add) || 0) + (Number(del) || 0);
       }
+    // A diff git could not read is no delta, never an empty one (it would say the round changed no finding file).
+    const names = range ? gitLarge(['diff', '--name-status', '-M', range]) : null;
     return RC.fixRoundWarnings({
       task: o0,
       gates: gateCheck?.status ?? null,
-      changes: range ? MG.readDiff(gitLarge(['diff', '--name-status', '-M', range]) ?? '') : [],
+      changes: names == null ? [] : MG.readDiff(names),
       lines,
-      noDelta: range ? null : (picked?.why ?? 'no delta'),
+      noDelta: names != null ? null : range ? 'git could not read it' : (picked?.why ?? 'no delta'),
+      message: range ? (gitLarge(['log', '--format=%B', range]) ?? '') : '',
       protectedPaths: Array.isArray(CONFIG.protectedPaths) ? CONFIG.protectedPaths : undefined,
       migrations: CONFIG.migrations ?? null,
       config: CONFIG,
@@ -635,6 +654,22 @@ function fixRoundLines({ o0, picked, gateCheck }) {
   } catch {
     return [];
   }
+}
+
+/**
+ * COVERAGE-LEDGER-1 (lib/receiveClaims.js coverageLines): the acceptance criteria and bonus lines against the answers in
+ * the judgement.json beside the track's report. WARN and NOTE lines, never a stop. No report gives none here: the
+ * REPORT MISSING line already says it.
+ */
+function coverageOf({ o0, result, reportPath, changed }) {
+  if (!reportPath) return [];
+  let judgement = null;
+  try {
+    judgement = fs.readFileSync(path.join(path.dirname(reportPath), 'judgement.json'), 'utf8');
+  } catch {
+    judgement = null; // error-ignored: a hand-written report has none, and coverageLines says so in one NOTE
+  }
+  return require('./lib/receiveClaims.js').coverageLines({ task: o0, judgement, changed, result, config: CONFIG });
 }
 
 /**
@@ -854,9 +889,13 @@ export function receivePackage({
   const reviewers = reviewerList.map((x) => x.type);
   // LR-1 #3: the light review is on and its class matches, but nothing is missing: one line says why it was skipped (the
   // added case prints lightReviewLine with its reasons in receiveRecord.mjs).
+  // MERGE-RECEIVE-RUNNING-1 (FR-165): not printed here. The regression check below can still add a reviewer, and this
+  // line mid-run read as the final review decision; cmdReceive prints it when the record is written.
   const light = checked.setup['reviewer-light'];
-  if (!lightReasons.length && light?.enabled && light.whenControlsMissing?.includes(String(o0.class)) && !reviewers.includes('reviewer-light'))
-    console.log(CONTROLS.lightReviewSkippedLine(id, gateCheck.record?.tests_seen, gateCheck.record));
+  const lightSkipped =
+    !lightReasons.length && light?.enabled && light.whenControlsMissing?.includes(String(o0.class)) && !reviewers.includes('reviewer-light')
+      ? CONTROLS.lightReviewSkippedLine(id, gateCheck.record?.tests_seen, gateCheck.record)
+      : null;
   // The hit rate per signal is measured from this record (the latest receive of the task): `ravenseat helpers`.
   const signalNames = require('./lib/reviewSignals.js')
     .signalHits({ config: CONFIG, changedPaths: [...copy, ...skipped.map((h) => h.path)], diff })
@@ -1103,7 +1142,7 @@ export function receivePackage({
     tasks: read().tasks ?? [],
     protectedPaths: ownedProtected,
     cli: CLI,
-    autoGrant: require('./lib/autoAgreed.js').on(CONFIG) ? require('./lib/autoAgreed.js').grantFor(o0, { config: CONFIG, protectedPaths: ownedProtected, diff, ...grantContext() }) : null,
+    autoGrant: require('./lib/autoAgreed.js').on(CONFIG) ? require('./lib/autoAgreed.js').grantFor({ ...o0, branch }, { config: CONFIG, protectedPaths: ownedProtected, diff, ...grantContext() }) : null,
   }))
     console.log(l);
   // The reuse and scope facts (lib/scopeNotes.js, bolk B1 of the scope drift plan): a name the base already defines, a
@@ -1203,6 +1242,6 @@ export function receivePackage({
   return {
     secretScan, evidenceRead, evidenceWarn, reviewerList, reviewers, reviewTip, reviewBase, picked, delta, copied,
     customReviewers, dbObjects, weak, signalRecord, signalNew, dangerValues, redBase, fixKind, catalogCheck, wiringRead,
-    prompts, commitFixes,
+    prompts, commitFixes, lightSkipped,
   };
 }

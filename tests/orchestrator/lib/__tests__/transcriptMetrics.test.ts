@@ -159,6 +159,15 @@ describe('prices per model family', () => {
     expect(T.summarizeCost(rows).assumed).toBe(true);
   });
 
+  it('the per model lines name the row an assumed price came from', () => {
+    T.setPriceOverrides(null);
+    const row = (agent_id: string, model: string) => ({ time: at(0), event: 'done', agent_id, tokens: { input: MILL }, model });
+    const rows = [row('a', 'claude-opus-5-7'), row('b', 'claude-opus-5-6')];
+    const lines = M.metricsLines(M.metricsSummary(rows));
+    expect(lines.find((l) => l.includes('claude-opus-5-7'))).toContain('(no own price: assumed, priced as opus)');
+    expect(lines.find((l) => l.includes('claude-opus-5-6'))).not.toContain('assumed');
+  });
+
   it('the `prices` override wins (exact id or a part of it); cache writes follow its input price', () => {
     T.setPriceOverrides({ 'opus-4-1': { input: 15, output: 75, cache_read: 1.5 } });
     expect(T.costUsd({ input: MILL, output: MILL }, 'claude-opus-4-1')).toBeCloseTo(90);

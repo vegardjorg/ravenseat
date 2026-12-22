@@ -74,6 +74,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { pidAlive } = require('./mergeLock.js');
+const SG = require('./sleepGap.js');
 
 /**
  * AUD-B2-2 (8d): the default liveness of a slot holder: its pid together with its start (lib/pidIdentity.js holderAlive:
@@ -363,7 +364,7 @@ function lossReason(dir, mine) {
  * @param {{ dir: string, holder?: object } | null} slot what tryAcquire gave
  * @returns {{ stop: () => void, stopped: () => boolean, tick: () => void }}
  */
-function startBeat(slot, { everyMs = HOLD_BEAT_MS, onLost = null, timer: useTimer = true } = {}) {
+function startBeat(slot, { everyMs = HOLD_BEAT_MS, onLost = null, timer: useTimer = true, watch = SG.watcher({ everyMs }) } = {}) {
   let timer = null;
   let running = !!slot?.dir;
   const stop = () => {
@@ -373,6 +374,7 @@ function startBeat(slot, { everyMs = HOLD_BEAT_MS, onLost = null, timer: useTime
   };
   const tick = () => {
     if (!running) return;
+    watch(); // SLEEP-GAP-1: a beat that comes minutes late means the machine stood still; noted before the beat is written
     const file = path.join(slot.dir, HOLDER_FILE);
     const lost = slot.holder ? lossReason(slot.dir, slot.holder) : null;
     if (lost === undefined) return; // unreadable for a moment: the next beat looks again
@@ -956,15 +958,18 @@ function readProgress(dir) {
  * Why a live holder counts as STUCK, or null: it declared stuckSec (beatFields) and has neither started, started a
  * command, written output nor used child CPU for longer. Only a report: nothing takes a stuck slot over or stops its
  * process (the orchestrator decides).
+ * SLEEP-GAP-1: `slept()` gives the time the machine is proven to have slept, which is no time without progress.
  * @param {object} holder holder.json
  * @param {object|null} progress readProgress()
  */
-function stuckReason(holder, progress, { now = Date.now() } = {}) {
+function stuckReason(holder, progress, { now = Date.now(), slept = SG.provenSleeps } = {}) {
   const sec = Number(holder?.stuckSec);
   if (!(sec > 0)) return null;
   const marks = [holder?.started, progress?.commandAt, progress?.outputAt, progress?.cpuAt].map((v) => Date.parse(v ?? '')).filter(Number.isFinite);
   if (!marks.length) return null;
-  const silent = now - Math.max(...marks);
+  const last = Math.max(...marks);
+  if (now - last <= sec * 1000) return null;
+  const silent = now - last - SG.overlapMs(slept(), last, now);
   if (silent <= sec * 1000) return null;
   const what = progress?.command ? `, command: ${cut(progress.command)}` : '';
   return `STUCK: pid ${holder.pid ?? '?'} is alive but has had no output and no child CPU for ${Math.round(silent / 60_000)} min${what}`;

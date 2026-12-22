@@ -33,7 +33,7 @@ Before starting tracks:
 - **Track size** by risk class: K 90-120 min, D about 40, D+ 25-30, U about 60 including review. One domain
   family and at most one shared function per track. A task estimated at over about 120 turns is split before it
   starts, never midway.
-- **Start tracks together** (staggered starts did not help).
+- **Start tracks together.**
 - **Ownership:** every task declares its files (`owned_files`) and DB objects (`owner_db`); `queue.mjs` refuses to
   start two tasks that own the same thing. `ravenseat add` warns about a task with no `owned_files`; after the start a
   track can only add free files. Mission prose never restates ownership: `<OWNERSHIP>` comes from the field;
@@ -73,8 +73,7 @@ for a PARTIAL track, a NEW `track` agent continues. Its mission (`make-mission.m
   and mechanical, gives a fix round; LOW alone never does (a follow-up task, or fixed while merging). A started round
   takes the LOW findings on the same files.
 - The same gates, and the protocol's `when: fix` short forms (trust, git, ownership, owner questions, gates, report).
-  The gate log tail drops ANSI colours, passing test lines and npm notices; an owner answer is written once (older
-  answers to the same question are marked superseded).
+  An owner answer is written once (older ones: superseded).
 
 ## Common protocol (copied into every mission)
 
@@ -252,7 +251,7 @@ again):
 The answer is at most about 1,500 characters: the RESULT line, at most 5 lines, then the path to `track-result.md`. In
 `track-result.md`: each finding fixed (file:line) or why not, **owner questions** and
 **Assumptions** in their own sections ("none" when there were none), the `WIRE` lines, and for each acceptance
-criterion in the track block how it is met. Also `Door: one-way` or `Door: two-way` (one-way:
+criterion in the track block how it is met (`acceptance`; new bonus lines: `bonus`). Also `Door: one-way` or `Door: two-way` (one-way:
 hard to undo) and `Blast radius: <one word>` (what breaks if it is wrong), each on its own line; never a guard.
 A fixed bug another change could easily repeat gets one line `GATE <failure class> @ <file:line>`. If the file is
 refused, put the `GATE` and `EVIDENCE` lines and the owner questions in the answer, and say the file was refused.
@@ -272,7 +271,8 @@ waits for), `door` (`one-way`: hard to undo, or `two-way`) and `blast` (one word
 (`GATE a fetch result used without checking the error @ src/api.js:42`) or `GATE <class> @ <file:line> | <one sentence>`
 with a class from the reviewers' list (`unchecked-error`, `access-control`, ... `other`); a one-off (a typo): none.
 When the track block has **Acceptance criteria (fixed, do not change)**, `acceptance` says for each one, in order, how
-it is met (file:line or test).
+it is met (file:line or test). `bonus` does so for each **Bonus** line (`-` for a note). Start with `MET`, or
+`PARTIAL`/`MISSING` and why.
 <!-- /when -->
 <!-- when: gate -->
 **Gate tasks (label `gate`, title `Gate: <failure class>`):** red first. Show the new check failing on the original

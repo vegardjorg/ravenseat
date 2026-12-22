@@ -493,7 +493,10 @@ describe('queue.mjs (a temporary queue)', () => {
     const r = p.ravenseat(['edit', 'A-1', '--add-files', 'package.json,plugin/hooks/h.mjs'], p.tree);
     expect(r.code).toBe(1);
     expect(r.out).toContain('NOT ADDED: package.json');
-    expect(r.out).toContain('edit A-1 --add-files package.json,plugin/hooks/h.mjs --by owner');
+    // OWNER-YES-RUN-1: the real refusal has one owner question, the command for after the yes, and no "!" line.
+    expect(r.out.match(/Ask the owner in chat: "May A-1 own package\.json, plugin\/hooks\/h\.mjs\?/g)).toHaveLength(1);
+    expect(r.out).toContain('edit A-1 --add-files package.json,plugin/hooks/h.mjs --by owner --owner-said "<');
+    expect(r.out).not.toMatch(/! ?ravenseat/);
     expect(p.read().tasks[0].owned_files).toEqual([]);
     const own = p.ravenseat(['edit', 'A-1', '--add-files', 'package.json,plugin/hooks/h.mjs', '--by', 'owner']);
     expect(own.code, own.out).toBe(0);

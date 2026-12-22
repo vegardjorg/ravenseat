@@ -227,6 +227,12 @@ describe('decided today', () => {
     expect(D.decidedToday(queue, { now, max: 2 })).toHaveLength(2);
     expect(D.decidedToday({}, { now })).toEqual([]);
   });
+
+  it('leaves out only the round questions the system closed: any other answer "by system" is shown (FIXCAP-ANSWERED-1)', () => {
+    const by = (who: string) => ({ time: at(9), answer: 'x', by: who });
+    const resolutions = { 'T-1.fixcap3': by('system'), 'T-1.plateau2': by('system'), 'T-2.fixcap3': by('owner'), 'Q-9': by('system') };
+    expect(D.decidedToday({ resolutions }, { now }).map((x: any) => x.id).sort()).toEqual(['Q-9', 'T-2.fixcap3']);
+  });
 });
 
 describe('the "focus ended" owner question (focus-done-<n>)', () => {

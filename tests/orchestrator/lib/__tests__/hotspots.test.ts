@@ -111,6 +111,9 @@ describe('the merge', () => {
     expect(stop.status).toBe(4);
     expect(stop.stderr).toMatch(/HOTSPOT: queue\/A changes shared config that was not agreed/);
     expect(stop.stderr).toMatch(/src\/routes\.ts/);
+    // OWNER-YES-RUN-1: one ready owner question and the command for after the yes.
+    expect(stop.stderr).toContain('Ask the owner in chat: "May A merge with its change to src/routes.ts? It is shared config');
+    expect(stop.stderr).toContain(`merge A --allow-guard --owner-said "<the owner's line, word for word>"`);
     expect(g('rev-parse', 'HEAD')).toBe(head);
     const ok = run('--allow-guard');
     expect(ok.status, ok.stderr).toBe(0);

@@ -336,7 +336,17 @@ export function cmdWait() {
   const base = W.snapshot(queue, { since });
   // AUD-B2-2 (9b): a waiter back from a sleep past BEAT_STALE_MS may find its lock taken over by a newer `wait`: it then
   // stops (one line), never overwrites the new waiter's heartbeat, and never wakes the session a second time.
+  // SLEEP-GAP-1: after a late beat the machine may have slept. Judged before the beat is written and before any track is
+  // called silent, and twice more, since the system can log the wake a moment later; the next command says it (a waiter's
+  // output wakes the session).
+  const watch = require('./lib/sleepGap.js').watcher({ everyMs: BEAT_MS });
+  let looks = 0;
+  const noteSleep = () => {
+    if (watch()) looks = 3;
+    if (looks > 0 && looks--) require('./lib/stuckPiggyback.js').noteSleep({ folder: FOLDER, cfg: CONFIG, say: false });
+  };
   const beat = () => {
+    noteSleep();
     const ok = require('./lib/waitMode.js').lockedBeat({
       held: () => QL.isHeld(LOCK_DIR, me),
       write: () =>
@@ -434,6 +444,7 @@ export function cmdWait() {
   // stays cheap, and no tokens are spent unless something is found.
   const checkTracks = () => {
     if (acting) return;
+    noteSleep();
     const now = readQueue();
     if (!now) return;
     // A track waiting in the gate queue is not silent, as pulse-check and the stuck sweep say (audit 11.12).
@@ -470,6 +481,7 @@ export function cmdWait() {
   // The event pulse: one read-only look every --check-min minutes; it exits only on an item that is new (wait-pulse-seen.json).
   const checkPulse = () => {
     if (acting) return;
+    noteSleep();
     const now = readQueue();
     if (!now) return;
     let found;

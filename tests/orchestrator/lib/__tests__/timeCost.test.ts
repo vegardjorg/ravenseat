@@ -3,7 +3,7 @@
 // "done" rows must not be double counted, usage is split by local day, cache writes are priced by type, track ids
 // with hyphens are recognized, and cache expiry is counted from the transcript.
 // =============================================================
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach, afterAll } from 'vitest';
 
 type Tokens = {
   input?: number;
@@ -28,6 +28,8 @@ type Row = {
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const T = require('../../../../plugin/scripts/orchestrator/lib/timeCost') as {
   costUsd: (t: Tokens, model?: string) => number;
+  priceFor: (model: string) => { price: Record<string, number>; family: string; known: boolean };
+  setPriceOverrides: (o: Record<string, object> | null | undefined) => void;
   trackFromText: (t: string) => string | null;
   analyzeTranscript: (t: string) => {
     tokens: Required<Tokens>;
@@ -48,6 +50,7 @@ const T = require('../../../../plugin/scripts/orchestrator/lib/timeCost') as {
     v?: { day?: string | null; classFor?: (s: string) => string | null },
   ) => {
     total: number;
+    assumed: boolean;
     perType: { type: string; usd: number; agents: number; share: number }[];
     perTrack: { track: string; usd: number }[];
     perClass: { class: string; usd: number }[];
@@ -73,6 +76,97 @@ describe('price (API-equivalent, list prices from the investigation)', () => {
 
   it('older rows with only the sum are priced as 5 min (subagents have a 5 minute cache)', () => {
     expect(T.costUsd({ cache_written: 2 * MILL })).toBeCloseTo(10);
+  });
+});
+
+describe('price rows per version (COST-OPUS56-1)', () => {
+  beforeEach(() => T.setPriceOverrides(null));
+  afterAll(() => T.setPriceOverrides(undefined));
+
+  it.each([
+    ['claude-opus-5-6', 'opus-5-6', { input: 4, output: 20, cache_read: 0.2, cache_5m: 5, cache_1h: 8 }],
+    ['claude-sonnet-5-6', 'sonnet-5-6', { input: 2, output: 10, cache_read: 0.1, cache_5m: 2.5, cache_1h: 4 }],
+  ])('%s has its own row with the list prices', (id, family, price) => {
+    for (const x of [id, `${id}-20261201`, `${id}[1m]`, `us.anthropic.${id}-v1:0`]) {
+      const p = T.priceFor(x);
+      expect(p, x).toMatchObject({ family, known: true });
+      for (const [k, v] of Object.entries(price)) expect(p.price[k], `${x} ${k}`).toBeCloseTo(v);
+    }
+  });
+
+  // Every model on the price page of 2026-12-22: input, output, 5 min write, 1 h write, cache read (Haiku 5.5: up to 100K).
+  it.each([
+    ['claude-fable-5-2', 8, 40, 10, 16, 0.2],
+    ['claude-mythos-5-2', 8, 40, 10, 16, 0.2],
+    ['claude-fable-5-1', 10, 50, 12.5, 20, 0.25],
+    ['claude-mythos-5-1', 10, 50, 12.5, 20, 0.25],
+    ['claude-fable-5', 10, 50, 12.5, 20, 1],
+    ['claude-mythos-5', 10, 50, 12.5, 20, 1],
+    ['claude-opus-5-6', 4, 20, 5, 8, 0.2],
+    ['claude-opus-5-5', 4, 20, 5, 8, 0.2],
+    ['claude-opus-5', 5, 25, 6.25, 10, 0.5],
+    ['claude-opus-4-8', 5, 25, 6.25, 10, 0.5],
+    ['claude-opus-4-7', 5, 25, 6.25, 10, 0.5],
+    ['claude-opus-4-6', 5, 25, 6.25, 10, 0.5],
+    ['claude-opus-4-5', 5, 25, 6.25, 10, 0.5],
+    ['claude-opus-4-1', 15, 75, 18.75, 30, 1.5],
+    ['claude-opus-4', 15, 75, 18.75, 30, 1.5],
+    ['claude-sonnet-5-6', 2, 10, 2.5, 4, 0.1],
+    ['claude-sonnet-5-5', 2, 10, 2.5, 4, 0.1],
+    ['claude-sonnet-5', 2, 10, 2.5, 4, 0.2],
+    ['claude-sonnet-4-6', 3, 15, 3.75, 6, 0.3],
+    ['claude-sonnet-4-5', 3, 15, 3.75, 6, 0.3],
+    ['claude-sonnet-4', 3, 15, 3.75, 6, 0.3],
+    ['claude-haiku-5-5', 0.1, 0.5, 0.125, 0.2, 0.01],
+    ['claude-haiku-4-5', 1, 5, 1.25, 2, 0.1],
+  ])('%s has the five prices of the price page, also with a date', (id, input, output, cache_5m, cache_1h, cache_read) => {
+    for (const x of [id, `${id}-20250805`]) {
+      const p = T.priceFor(x);
+      expect(p.known, x).toBe(true);
+      for (const [k, v] of Object.entries({ input, output, cache_5m, cache_1h, cache_read }))
+        expect(p.price[k], `${x} ${k}`).toBeCloseTo(v, 6);
+    }
+  });
+
+  it('the Opus 4.1 and 4 row takes no other 4.x version', () => {
+    for (const id of ['claude-opus-4-2', 'claude-opus-4-10', 'claude-opus-4-19'])
+      expect(T.priceFor(id), id).toMatchObject({ family: 'opus', known: false });
+  });
+
+  it('a version with no row of its own in a known family gives known: false, at the family price', () => {
+    for (const [id, family] of [
+      ['claude-opus-5-7', 'opus'],
+      ['claude-opus-6', 'opus'],
+      ['claude-opus-5-7-20270101', 'opus'],
+      ['claude-opus-5-50', 'opus'],
+      ['claude-sonnet-5-7', 'sonnet-5'],
+      ['claude-sonnet-6', 'sonnet'],
+      ['claude-haiku-5-9', 'haiku-5'],
+      ['claude-fable-5-3', 'fable'],
+    ])
+      expect(T.priceFor(id), id).toMatchObject({ family, known: false });
+  });
+
+  it('the versions a row lists stay known, with a date or a suffix too', () => {
+    for (const id of [
+      'claude-opus-5', 'claude-opus-5-20260301', 'claude-opus-4-8', 'claude-opus-4-5-20251101', 'claude-opus-5-5[1m]',
+      'claude-sonnet-5', 'claude-sonnet-5-5', 'claude-sonnet-4-6', 'claude-haiku-5-5', 'claude-haiku-4-5-20251001',
+      'claude-fable-5', 'claude-fable-5-1', 'claude-mythos-5-2',
+    ])
+      expect(T.priceFor(id).known, id).toBe(true);
+  });
+
+  it('a done row and the cost summary with such a version say assumed; Opus 5.6 does not', () => {
+    const row = (model: string): Row[] => [
+      { time: '2026-12-22T00:00:00Z', event: 'done', agent_id: 'a', tokens: { input: MILL }, model },
+    ];
+    expect(T.summarizeCost(row('claude-opus-5-7')).assumed).toBe(true);
+    expect(T.summarizeCost(row('claude-opus-5-6'))).toMatchObject({ assumed: false, total: 4 });
+  });
+
+  it('a `prices` override makes such a version known', () => {
+    T.setPriceOverrides({ 'opus-5-7': { input: 3, output: 15, cache_read: 0.1 } });
+    expect(T.priceFor('claude-opus-5-7')).toMatchObject({ family: 'opus-5-7', known: true });
   });
 });
 

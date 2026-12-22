@@ -289,7 +289,7 @@ describe('resume --root-cause', () => {
     };
     fs.writeFileSync(
       path.join(folder, 'queue.json'),
-      JSON.stringify({ created: started, limits: {}, next_migr: 3600, resolved: [], tasks: [task('A'), task('B')] }),
+      JSON.stringify({ created: started, limits: {}, next_migr: 3600, resolved: [], tasks: [task('A'), task('B'), task('C')] }),
     );
     fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop', reviewers: { K: ['reviewer'] } }));
     fs.mkdirSync(path.join(folder, 'docs'));
@@ -332,5 +332,14 @@ describe('resume --root-cause', () => {
     expect(b).toHaveLength(1);
     expect(b[0].rootCause).toBeUndefined();
     expect(fixRows().find((r) => r.task === 'B').rootCause).toBeUndefined();
+
+    // A cause read from the findings is logged as inferred; the stated one above has no source.
+    const findings = path.join(scratch, 'findings-C.md');
+    fs.writeFileSync(findings, 'M1 src/C.ts:1: the mirror copy is out of sync.\n');
+    const guessed = run('resume', 'C', '--reason', 'fix', '--findings-file', findings);
+    expect(guessed.error).toBe('');
+    expect(guessed.code).toBe(0);
+    expect(fixRows().find((r) => r.task === 'C')).toMatchObject({ rootCause: ['mirror-file'], rootCauseSource: 'inferred' });
+    expect(fixRows().find((r) => r.task === 'A').rootCauseSource).toBeUndefined();
   });
 });

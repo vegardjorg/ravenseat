@@ -87,7 +87,8 @@ function tick(waits, { now, afterMs, maxMs = MAX_MS, mtimeOf, endOf }) {
     const marker = endOf(key);
     const mtime = mtimeOf(wait.watch);
     let endMs = null;
-    if (Number.isFinite(marker)) endMs = marker;
+    // A marker older than the start was left by an earlier wait on the same transcript: it says nothing about this one.
+    if (Number.isFinite(marker) && marker >= start) endMs = marker;
     else if (Number.isFinite(mtime) && mtime > start + SLACK_MS) endMs = mtime;
     if (endMs !== null) end.push({ key, wait, endMs: Math.max(endMs, start), capped: false });
     else if (now - start >= maxMs) end.push({ key, wait, endMs: start + maxMs, capped: true });

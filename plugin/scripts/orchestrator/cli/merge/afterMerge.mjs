@@ -18,7 +18,7 @@ import path from 'node:path';
 
 import fs from 'node:fs';
 
-import { a, BASE, CLI, CONFIG, edit, FOLDER, G, git, GIT_ROOT, HERE, L, moveLongMission, read, readMission, require, TK } from '../context.mjs';
+import { a, BASE, CLI, CONFIG, edit, FOLDER, G, git, GIT_ROOT, HERE, L, moveLongMission, read, require, TK } from '../context.mjs';
 
 /** The cloud branch delete talks to the remote: a remote that does not answer must not hold the merge's last step. */
 const DELETE_TIMEOUT_MS = 60_000;
@@ -40,12 +40,13 @@ const AA = require('./lib/autoAgreed.js');
 const PS = require('./lib/partialSplit.js');
 
 /**
- * PARTIAL-SPLIT-1: what the split of a merged partial needs, read before the queue lock: the rest text (the report's
- * "Not done" part and the handover), the rest task's mission (moved to a file when long, as add does) and owned files,
- * and a first rest id (applySplit takes the next free one if it was taken meanwhile). Null when it cannot be read: the
- * merge then keeps today's behaviour (the task stays in review) and says why.
+ * PARTIAL-SPLIT-1: what the split of a merged partial needs, read before the queue lock: the open points of the newest
+ * report (PS.openPoints), the rest task's mission (moved to a file when long, as add does) and owned files, and a first
+ * rest id (applySplit takes the next free one if it was taken meanwhile). `rest` null: the report has no open point, so
+ * there is no rest task (MERGE-NEWEST-RESULT-1). Null when it cannot be read (it says why) or merge.partialSplit is off
+ * and the newest delivery is not a finished DONE: the merge then keeps today's behaviour (the task stays in review).
  */
-function splitPlan({ id, o, name, sha }) {
+function splitPlan({ id, o, name, sha, trackTip }) {
   try {
     let found = {};
     try {
@@ -55,14 +56,30 @@ function splitPlan({ id, o, name, sha }) {
     }
     const textOf = (p) => (p && fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : '');
     const reportPath = found.report?.path ?? null;
-    const text = PS.restText({ report: textOf(reportPath), handover: textOf(found.handover?.path) });
-    const m = readMission(o);
-    const merged = String(name ?? '').split(/\r?\n/).filter(Boolean);
+    const report = textOf(reportPath);
+    // A handover from another round's folder, older than the report, was that round's: the newest report decides.
+    const h = found.handover;
+    const stale = h && reportPath && h.mtimeMs < found.report.mtimeMs && path.dirname(h.path) !== path.dirname(reportPath);
+    // The commit the report delivered must be part of what merged (a report line without a head is taken as it is).
+    const head = L.parseResult(report)?.head ?? null;
+    const landed = !head || (/^[0-9a-f]{7,40}$/.test(head) && git(['merge-base', '--is-ancestor', head, trackTip]) !== null);
+    // The queue as it is now: the owner may have answered since this merge started.
     const q = read();
+    const t = q.tasks.find((x) => x.id === id) ?? o;
+    const owner = PS.ownerPoints(t, q, reportPath ? found.report.mtimeMs : null);
+    const bonus = (Array.isArray(t.bonus) ? t.bonus : []).map((b) => b?.text);
+    const { open, text, unmet, status, questions, named } = PS.openPoints({
+      report, handover: stale ? '' : textOf(h?.path), acceptance: o.acceptance ?? null, bonus, landed, owner,
+    });
+    // merge.partialSplit off keeps a partial in review, but a finished newest delivery is no partial: it closes too.
+    if (!PS.on(CONFIG) && !(open === false && status === 'DONE')) return null;
+    if (open === false) return { rest: null, text, sha };
+    const merged = String(name ?? '').split(/\r?\n/).filter(Boolean);
     const rest = PS.restId(id, [...q.tasks.map((x) => x.id), ...Object.keys(q.archived ?? {})]);
-    const stored = { id: rest, mission: PS.restMission({ task: o, mission: m.error ? o.mission : m.text, rest: text, sha, reportPath }) };
+    const stored = { id: rest, mission: PS.restMission({ task: o, rest: text, known: open === true, sha, reportPath, cli: CLI }) };
     moveLongMission(stored);
-    return { rest, text, mission: stored.mission, owned_files: PS.restOwned(o.owned_files ?? [], merged, text), sha };
+    // An owner answer can touch a merged file again, so only a rest the report names drops the merged files.
+    return { rest, text, unmet, questions, mission: stored.mission, owned_files: PS.restOwned(o.owned_files ?? [], merged, named ? text : ''), sha };
   } catch (e) {
     console.log(`SPLIT ${id}: not split (${e?.message ?? e}); ${id} stays in review as with merge.partialSplit off.`);
     return null;
@@ -73,7 +90,7 @@ function splitPlan({ id, o, name, sha }) {
 function setDoneAfterSplit(id, o, rest) {
   const r = spawnSync(
     process.execPath,
-    [path.join(HERE, 'queue.mjs'), 'set', id, 'done', '--remark', `merged with ravenseat merge (partial; the rest is ${rest})`,
+    [path.join(HERE, 'queue.mjs'), 'set', id, 'done', '--remark', `merged with ravenseat merge (partial; ${rest ? `the rest is ${rest}` : 'no open point left'})`,
       ...reviewerFindingsLines(o).flatMap((l) => ['--findings', l])],
     { cwd: GIT_ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: SPLIT_DONE_TIMEOUT_MS, windowsHide: true },
   );
@@ -143,8 +160,7 @@ export function afterMerge({
     console.log(
       `Read the diff first: git diff ${BASE}...${branch} -- <path>. A change you did not ask for may come from text ` +
         'the track read (prompt injection): then do not merge, and start a fix round.\n' +
-        `If the change is intended: add the path to the task's owned_files/shared_patch (after start: \`${CLI} edit ${id} --by owner\`), or run ` +
-        `\`${CLI} merge ${id} --allow-guard\` (logged as "guard-overridden").`,
+        `If the change is intended: ${require('./lib/ownedFilesAdd.js').guardStopAsk(id, { out: mergeOut, excerpt: res.stop.excerpt, cli: CLI })}`,
     );
     ML.clearState(FOLDER, id);
     mergeBlock(id, 'merge-guard', foreign ? 'files another active task owns' : hotspot ? 'shared config not agreed (hotspot)' : 'protected paths the task does not own');
@@ -261,14 +277,14 @@ export function afterMerge({
   // PARTIAL-SPLIT-1 (lib/partialSplit.js, merge.partialSplit on by default): a green partial merge closes the task and
   // splits the unfinished rest into <id>-REST. Off, or when the split cannot be read: today's behaviour below.
   const how = keepReview ? AA.partialHow(AA.partialMode(CONFIG, o, { flag: a.includes('--allow-partial') })) : '';
-  const plan0 = keepReview && PS.on(CONFIG) ? splitPlan({ id, o, name, sha: mstate.merge_commit ?? trackTip }) : null;
+  const plan0 = keepReview ? splitPlan({ id, o, name, sha: mstate.merge_commit ?? trackTip, trackTip }) : null;
   let split = null;
   edit((queue) => {
     const ox = queue.tasks.find((x) => x.id === id);
     if (!ox) return null;
     require('./lib/batchMerge.js').writeDoneRecord(ox, { verified, commit: mstate.merge_commit ?? null, resume, diffLines, name, reviewStart: (x) => TK.firstReviewStart(readTimeLog({ from: x.t_receive ?? null }), id, { types: L.REVIEWER_TYPES, from: x.t_receive ?? null }) });
     if (plan0) {
-      split = PS.applySplit(queue, { id, rest: plan0.rest, mission: plan0.mission, owned_files: plan0.owned_files, text: plan0.text, sha: plan0.sha, how });
+      split = PS.applySplit(queue, { id, rest: plan0.rest, mission: plan0.mission, owned_files: plan0.owned_files, unmet: plan0.unmet, questions: plan0.questions, text: plan0.text, sha: plan0.sha, how });
       if (split) return ox;
     }
     // A partial merge: the task stays in review, and the remark says why (delivered_partial is left as it is).
@@ -283,12 +299,12 @@ export function afterMerge({
   // part (the done gate is not weakened). Refused: <id> stays in review for those items only; the rest moved anyway.
   let splitDone = null;
   if (split) {
-    logTime(id, PS.SPLIT_EVENT, `rest ${split.rest}${split.moved.length ? `; depends_on moved: ${split.moved.join(', ')}` : ''}`);
+    logTime(id, PS.SPLIT_EVENT, `rest ${split.rest ?? 'none (no open point)'}${split.moved.length ? `; depends_on moved: ${split.moved.join(', ')}` : ''}`);
     splitDone = setDoneAfterSplit(id, o, split.rest);
     if (!splitDone.ok && splitDone.out) console.log(splitDone.out.split('\n').map((l) => `  | ${l}`).join('\n'));
     // cicd-RV23 (PARTIAL-SPLIT-1 review L2): <id> stays in review for its open items only. A bonus on its mission says
     // so, so a later resume or delivery of <id> does not build what the rest task now owns.
-    if (!splitDone.ok)
+    if (!splitDone.ok && split.rest)
       edit((q) => {
         const x = q.tasks.find((y) => y.id === id);
         if (x) L.addToBonus(x, `The unfinished rest of ${id} moved to ${split.rest} at the partial merge; do not build it here. ${id} stays in review only for its open review and WIRE items: close them, then ${CLI} merge ${id} --resume.`, new Date().toISOString());

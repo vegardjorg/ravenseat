@@ -3,9 +3,12 @@
 // longest files first; the output and the test run log say which phase was red.
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { ORCH, readScripts, storeRegisterOnce } from '../lib/storeRegisterScan.mjs';
+import { checkStoreRegister, STORE_REGISTER_FLAG } from '../precheck-guards.mjs';
 import { CONSISTENCY_TESTS } from '../test-changed.mjs';
 import { CONSISTENCY_LABEL, consistencyFiles, GUARD_REGISTER_TESTS, guardExtraSteps, longestFirst, measuredTime, phaseCounts, phaseOutput, redCauseText, redteamScriptFiles, runPhases, runSteps, slowTimes, verdictLine } from '../test-phases.mjs';
 
@@ -102,15 +105,17 @@ describe('npm run test:guards also runs the register tests and the repo guards (
     const [reg, pre] = steps;
     expect(reg.args.slice(1, 3)).toEqual(['run', '--maxWorkers=1']);
     // TESTRAM-2: a SKILL.md over budget broke main after a green precheck (82bf52722), so skillSize runs here too.
-    for (const f of ['storeRegister', 'sinkRegister', 'settingsRegistry', 'ownInstructionBudget', 'skillSize'])
+    for (const f of ['sinkRegister', 'settingsRegistry', 'ownInstructionBudget', 'skillSize'])
       expect(reg.args.some((a) => a.endsWith(`${f}.test.ts`)), f).toBe(true);
-    expect(pre.args.slice(1)).toEqual(['scripts/x.mjs']);
+    // PRECHECK-REGISTER-1: the store register as plain Node, whatever changed, and no longer as a vitest file too.
+    expect(pre.args.slice(1)).toEqual([STORE_REGISTER_FLAG, 'scripts/x.mjs']);
+    expect(reg.args.some((a) => a.includes('storeRegister'))).toBe(false);
     for (const f of GUARD_REGISTER_TESTS) expect(fs.existsSync(path.join(ROOT, f)), f).toBe(true);
     // A missing register file is left out, never a vitest "no test files" red.
     expect(guardExtraSteps({ root: ROOT, exists: () => false }).map((s) => s.name)).toEqual(['the repo guards (scripts/precheck-guards.mjs)']);
   });
 
-  it('a register drift (storeRegister or sinkRegister red) makes test:guards red, and each step says its time', () => {
+  it('a register drift (sinkRegister red) makes test:guards red, and each step says its time', () => {
     const lines = [];
     let t = 0;
     const ran = [];
@@ -136,6 +141,70 @@ describe('npm run test:guards also runs the register tests and the repo guards (
 
   it('the full run does not run skillSize twice: it is not in the consistency set the full run also runs', () => {
     expect(Object.keys(CONSISTENCY_TESTS).some((f) => f.endsWith('skillSize.test.ts'))).toBe(false);
+  });
+});
+
+describe('the store register check in the precheck (PRECHECK-REGISTER-1)', () => {
+  const LIB_FILE = 'plugin/scripts/orchestrator/lib/tidy.js';
+  const planted = { file: path.join(ORCH, 'lib', 'planted.js'), text: "fs.writeFileSync(path.join(dataFolder(), 'planted-state.json'), '{}');" };
+  const DRIFT = 'planted-state.json (lib/planted.js): written in the data folder but not in the register; add a family with a trust mark';
+
+  it('finds a data folder file missing from the register, without vitest or a child process', async () => {
+    const scan = async () => storeRegisterOnce({ texts: [...readScripts(), planted] });
+    const out = await checkStoreRegister([LIB_FILE], { scan });
+    expect(out[0]).toBe(`store register: ${DRIFT}`);
+    expect(out).toHaveLength(2);
+    expect(out[1]).toContain('lib/store/families.js');
+    for (const f of ['precheck-guards.mjs', 'lib/storeRegisterScan.mjs'])
+      expect(fs.readFileSync(path.join(ROOT, 'scripts', f), 'utf8'), f).not.toMatch(/from 'vitest'|child_process/);
+  });
+
+  it('runs on an orchestrator file, the scan or its test, and with the test:guards flag; not on another file', async () => {
+    let ran = 0;
+    const scan = async () => (ran++, { problems: [], reused: false });
+    for (const f of [LIB_FILE, 'scripts/lib/storeRegisterScan.mjs', 'tests/orchestrator/lib/__tests__/storeRegister.test.ts']) expect(await checkStoreRegister([f], { scan }), f).toEqual([]);
+    expect(ran).toBe(3);
+    await checkStoreRegister(['scripts/test-phases.mjs'], { scan });
+    expect(ran).toBe(3);
+    await checkStoreRegister([], { scan, always: true });
+    expect(ran).toBe(4);
+  });
+
+  it('fails closed: a scan that cannot load or read is a problem line', async () => {
+    const scan = async () => {
+      throw new Error('EACCES: no read');
+    };
+    expect(await checkStoreRegister([LIB_FILE], { scan })).toEqual(['store register: cannot scan: EACCES: no read']);
+  });
+
+  it('once per precheck, also when a guard file changed: the test:guards start finds the green mark in the temp folder of the run', () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'store-once-'));
+    try {
+      const run = path.join(base, 'ravenseat-gate-run-1-abc');
+      const next = path.join(base, 'ravenseat-gate-run-2-def');
+      for (const d of [run, next]) fs.mkdirSync(d);
+      const texts = [{ file: 'a.js', text: 'one' }];
+      let ran = 0;
+      let problems = [];
+      const once = (tmp, t = texts) => storeRegisterOnce({ texts: t, tmp, check: () => (ran++, problems) });
+      expect(once(run)).toEqual({ problems: [], reused: false }); // the repo-guards entry
+      expect(once(run)).toEqual({ problems: [], reused: true }); // npm run test:guards, same precheck
+      expect(ran).toBe(1);
+      once(run, [{ file: 'a.js', text: 'two' }]); // a changed byte: checked again
+      expect(ran).toBe(2);
+      once(next); // another gate run: its own check
+      expect(ran).toBe(3);
+      once(base); // outside a gate run: never a mark
+      once(base);
+      expect(ran).toBe(5);
+      // A red check leaves no mark.
+      problems = ['x'];
+      const red = [{ file: 'a.js', text: 'red' }];
+      expect([once(run, red), once(run, red)]).toEqual([{ problems, reused: false }, { problems, reused: false }]);
+      expect(ran).toBe(7);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
   });
 });
 

@@ -277,8 +277,8 @@ const ROWS = Object.freeze([
   // items) still holds the merged part, and off is today's behaviour.
   row('merge.partialSplit', 'push', 'onoff', 'A partial merge closes the task and splits the rest',
     'On: after a green merge of a PARTIAL delivery (partial-auto or --allow-partial) the task is set done the same way ' +
-    'as any merge (open review and WIRE items still hold it), and <id>-REST is added in waiting with the original ' +
-    'mission plus the report\'s "Not done" part and the handover. Tasks that depend on it are released; one the rest ' +
+    'as any merge (open review and WIRE items still hold it), and <id>-REST is added in waiting, with only the open ' +
+    'points of the newest report (none open: no rest task). Tasks that depend on it are released; one the rest ' +
     'names waits on <id>-REST. Off: the task stays in review until a finished delivery.'),
   row('merge.autoBatch', 'push', 'integer', 'Auto batch merge above this many ready tasks', 'With more than this many tasks ready to merge (received, the quick gate green on the tip, no open block), the pulse starts one run by itself: merge --batch --plan, the batch, then the cost-solo merges in delivery order, under a lock and once per set of tasks. 0 = off (the default for now; set 3 once RV-BM1 and RV-BM2 are merged): the pulse only names MERGE BATCH.'),
   row('merge.maxTracks', 'push', 'integer', 'Small batches: merge at this many green tracks', 'Closes a batch once it holds this many tasks ready to merge (received, the quick gate green on the tip, no open block), oldest delivery first: the pulse runs that batch alone (its plan, one full gate, a fast-forward of the base), and the next batch starts from the new base head. A class K task whose green receive gate ran on a branch that already contains the base head counts alone. Pulse and receive name the batch and the slots left. 0 = off (the default): merge.autoBatch decides as before. Wins over merge.autoBatch when both are set; cut to mergeBatch.maxSize.'),

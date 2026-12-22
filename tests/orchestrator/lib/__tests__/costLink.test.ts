@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { cleanGitEnv } from '../../__tests__/fixtures/gitTemplate';
+import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -117,6 +118,45 @@ describe('EFF-0a: an agent the queue starts gets a cost row linked to its task i
       // Linked: nothing of it in the unknown share.
       expect(C.unknownSources(events, { exists }).usd).toBe(0);
     });
+});
+
+describe('HOST-AUDIT-FIX-1: the Claude hooks through their real entry under RAVENSEAT_HOST=codex', () => {
+  it('SubagentStop and SessionEnd keep the track, the cost and the session usage', () => {
+    const dir = tmp('rs-host-audit-');
+    const file = (name: string, mission: string) => {
+      const f = path.join(dir, name);
+      fs.writeFileSync(f, transcript(mission));
+      return f;
+    };
+    const run = (hook: string, input: object) => {
+      const r = spawnSync(process.execPath, [path.join(ORCH, hook)], {
+        input: JSON.stringify(input),
+        encoding: 'utf8',
+        cwd: dir,
+        timeout: 60_000,
+        env: cleanEnvNoGit({
+          QUEUE_FOLDER: dir,
+          QUEUE_CONFIG: path.join(dir, 'none.json'),
+          QUEUE_TIME_LOG: path.join(dir, 'times.jsonl'),
+          RAVENSEAT_HOST: 'codex',
+        }),
+      });
+      expect(r.status).toBe(0);
+    };
+    const usage = () => JSON.parse(fs.readFileSync(path.join(dir, 'session-usage.json'), 'utf8')).sessions;
+
+    const agent = file('agent-a1.jsonl', L.trackMessage('A-1', 'C:\\s\\q\\prompt-A-1.md'));
+    const parent = file('S1.jsonl', 'hello');
+    run('hook-time.mjs', { hook_event_name: 'SubagentStop', session_id: 'S1', transcript_path: parent, agent_id: 'a1', agent_type: 'track', agent_transcript_path: agent });
+    const row = JSON.parse(fs.readFileSync(path.join(dir, 'times.jsonl'), 'utf8').trim());
+    expect(row).toMatchObject({ event: 'done', client: 'claude', track: 'A-1', modelTurns: 1 });
+    expect(row.cost_usd).toBeGreaterThan(0);
+    expect(usage().S1).toMatchObject({ file: parent, offset: fs.statSync(parent).size });
+
+    const ended = file('S2.jsonl', 'hello');
+    run('hook-session-end.mjs', { hook_event_name: 'SessionEnd', session_id: 'S2', transcript_path: ended, reason: 'exit' });
+    expect(usage().S2).toMatchObject({ file: ended, offset: fs.statSync(ended).size });
+  });
 });
 
 describe('EFF-0a: an agent with no task is counted as unlinked with a reason, never guessed', () => {

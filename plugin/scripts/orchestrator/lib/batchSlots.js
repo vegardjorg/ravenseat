@@ -75,13 +75,21 @@ const batchOf = (plan, id) => (plan?.batches ?? []).find((b) => b.ids.includes(i
  * Whether the pulse starts a run now, and with which tasks. maxTracks 0: batchMerge.js autoBatchDecision as it is (ids:
  * every ready task, as the pulse ran it before). Otherwise a run starts for the first full batch not run once already on
  * this base head (memory.key and memory.tried, HF2-GATE B2f), under the same lock and once-memory (the key is that
- * batch's ids on this base head). Pure.
- * @returns {{ start: boolean, key: string|null, state: 'off'|'below'|'running'|'once'|'start', why: string,
+ * batch's ids on this base head). BATCH-CLOG-1 (batchMerge.js batchHold): after a time limit or a stop no batch starts on
+ * this head ('single'), and a task from a run that did not land there fills no slot. Pure.
+ * @returns {{ start: boolean, key: string|null, state: 'off'|'below'|'running'|'single'|'once'|'start', why: string,
  *   ids: string[], plan: object|null }}
  */
 function decide({ maxTracks = 0, threshold = 0, ready = [], alone = [], lock = null, memory = null, base = null }) {
-  if (!(maxTracks > 0)) return { ...BM.autoBatchDecision({ threshold, ready, lock, memory, base }), ids: [...ready], plan: null };
-  const plan = slotPlan({ maxTracks, ready, alone });
+  if (!(maxTracks > 0)) {
+    const d = BM.autoBatchDecision({ threshold, ready, lock, memory, base });
+    return { ...d, ids: d.ids ?? [...ready], plan: null };
+  }
+  const hold = BM.batchHold(memory, base, ready);
+  const held = ready.filter((id) => hold.out.has(id));
+  const plan = slotPlan({ maxTracks, ready: ready.filter((id) => !hold.out.has(id)), alone });
+  if (!lock && ready.length && (hold.all || (held.length && !plan.close)))
+    return { start: false, key: null, state: 'single', why: hold.all ?? BM.heldOutWhy(held), ids: hold.all ? [...ready] : held, plan };
   // HF2-GATE (B2f): a full batch that was run once on this base head (the memory's key, or one it tried before) and did
   // not land is passed over for the next full one, so one batch that stays red never holds batch 2 and on. When every
   // full batch was run once, the first is named as before ('once').

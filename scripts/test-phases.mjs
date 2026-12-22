@@ -615,11 +615,11 @@ export function guardsSpawnOptions(env = process.env, platform = process.platfor
  * TEST-P0-1: the register tests `npm run test:guards` also runs, in one vitest run after the node --test guard tests.
  * The quick gate was cut to lint and test:guards on 16.12, so a register drift (a new store or sink write site, a
  * setting, an instruction over budget) was first seen in the full gate or CI (4 CI reds at once at 21979be8). Each file
- * is read-only and fast (the four together about 5 s on an idle machine). The full run keeps them in its consistency
+ * is read-only and fast (the four together about 5 s on an idle machine). PRECHECK-REGISTER-1: the store register is not
+ * here; the repo guards step runs its check as plain Node (--store-register). The full run keeps them in its consistency
  * phase (CONSISTENCY_TESTS) and calls runGuards alone, so they never run twice there.
  */
 export const GUARD_REGISTER_TESTS = [
-  'tests/orchestrator/lib/__tests__/storeRegister.test.ts',
   'tests/orchestrator/lib/__tests__/sinkRegister.test.ts',
   'tests/orchestrator/lib/__tests__/settingsRegistry.test.ts',
   'tests/orchestrator/lib/__tests__/ownInstructionBudget.test.ts',
@@ -630,7 +630,8 @@ export const GUARD_REGISTER_TESTS = [
 
 /**
  * The steps of `npm run test:guards` after the guard tests, in order: the register tests that exist under root (one
- * vitest run), then scripts/precheck-guards.mjs on `changed` (hermeticEnv, renameGuard, noRawQueueSeed and the e2eFiles
+ * vitest run), then scripts/precheck-guards.mjs with the store register check (on any change, as the vitest file
+ * was) and on `changed` (hermeticEnv, renameGuard, noRawQueueSeed and the e2eFiles
  * ratchet, a text scan well under a second). Each step is { name, args } for `node <args>`. Pure.
  */
 export function guardExtraSteps({ root = ROOT, registers = GUARD_REGISTER_TESTS, changed = [], exists = (f) => fs.existsSync(path.join(root, f)) } = {}) {
@@ -638,7 +639,7 @@ export function guardExtraSteps({ root = ROOT, registers = GUARD_REGISTER_TESTS,
   const steps = [];
   // One worker (TESTRAM-2): a handful of small read-only files, and test:guards runs in every quick gate.
   if (files.length) steps.push({ name: 'the register tests', args: [path.join(root, 'node_modules', 'vitest', 'vitest.mjs'), 'run', '--maxWorkers=1', ...files] });
-  steps.push({ name: 'the repo guards (scripts/precheck-guards.mjs)', args: [path.join(root, 'scripts', 'precheck-guards.mjs'), ...changed] });
+  steps.push({ name: 'the repo guards (scripts/precheck-guards.mjs)', args: [path.join(root, 'scripts', 'precheck-guards.mjs'), '--store-register', ...changed] });
   return steps;
 }
 

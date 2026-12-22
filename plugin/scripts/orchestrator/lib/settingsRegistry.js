@@ -80,6 +80,8 @@
 // =============================================================
 'use strict';
 
+const MR = require('./modelRouting.js');
+
 /** The visible labels (the owner wants advanced marked, inside each category, not in a pile of its own). */
 const LABELS = Object.freeze({ advanced: 'Advanced', fullOnly: 'Full mode only' });
 
@@ -239,7 +241,7 @@ const TIPS = Object.freeze({
   'limits.nightWindow': 'Local time, start-end in whole hours: 23-06 is 23:00 to 06:00 over midnight. Inside it, Night run off pauses new tasks and approvals.mode night queues questions, no dialogs. Default: 23-06.',
   'approvals.mode': 'ask: a guard question is a dialog. queue: never a dialog, the line waits as an owner question. night: queue inside the night window, ask outside it. Default: ask.',
   'usageLimit.pause': "At the subscription's usage limit no new tracks or fix rounds start until the reset time. Off: they keep starting. Default: on.",
-  models: "Which model each agent uses (opus, sonnet, haiku, fable), by agent name. Empty uses the model in each agent's own file. Default: none.",
+  models: "Which model each agent uses, by agent name; byClass and effortByClass set model and effort per task class. Empty uses the model in each agent's own file. Default: none.",
   'gateQueue.slots': 'How many heavy gate runs the machine runs at once. More slots finish gates sooner, but parallel tracks slow each other down. Default: 1.',
   'tracks.autoMerge': 'On: the tick merges launched tracks like in-chat ones, without the agent guards or a look at the code first. Off: --auto-merge is refused for them. Default: off.',
   'gates.quick': 'The commands a track runs before it delivers, edited in queue.config.json (ravenseat kickstart gates --apply sets them up). Default: none.',
@@ -311,10 +313,28 @@ function modelRow(agent) {
     { choices: ['fable', 'opus', 'sonnet', 'haiku', 'none'] });
 }
 
-/** The row for a key, or null. models.<agent> has a row of its own (modelRow), though it is not in SETTINGS. */
+/**
+ * The row of one task class's model or effort (MODEL-CLASS-SET-1, owner 22.12): models.byClass.<class> and
+ * models.effortByClass.<class>, made on request like modelRow. An unknown class has a row too, one that takes no value,
+ * so the CLI and the board refuse it with the classes in the text (lib/settingsView.js parseValue). Friction: none; a
+ * model choice weakens no guard.
+ */
+function classRow({ field, cls }) {
+  const { row } = require('./settings/rowKit.js');
+  if (field === 'byClass')
+    return row(`models.byClass.${cls}`, 'limits', 'text', `Model for class ${cls}`,
+      `The model new class ${cls} tracks start with; a task's own model wins. none = the client's default.`);
+  return row(`models.effortByClass.${cls}`, 'limits', 'choice', `Effort for class ${cls}`,
+    `The reasoning effort new class ${cls} tracks start with; a task's own effort wins. none = the class default (high for D and D+, medium for K and U).`,
+    { choices: [...MR.EFFORT_LEVELS, 'none'] });
+}
+
+/** The row for a key, or null. models.<agent> and a task class's model or effort have a row of their own (modelRow, classRow), though not in SETTINGS. */
 function rowFor(key) {
   const agent = modelAgent(key);
-  return agent ? modelRow(agent) : (SETTINGS.find((r) => r.key === key) ?? null);
+  if (agent) return modelRow(agent);
+  const route = MR.classRoute(key);
+  return route ? classRow(route) : (SETTINGS.find((r) => r.key === key) ?? null);
 }
 
 /**
@@ -354,9 +374,9 @@ const CORE = Object.freeze([
 
 const CORE_SET = new Set(CORE);
 
-/** True for a public row (in CORE, or one agent's part of the public `models`); every other row is internal (read, never listed). */
+/** True for a public row (in CORE, or one agent's or class's part of the public `models`); every other row is internal (read, never listed). */
 function isPublic(key) {
-  return CORE_SET.has(key) || modelAgent(key) !== null;
+  return CORE_SET.has(key) || modelAgent(key) !== null || MR.classRoute(key)?.known === true;
 }
 
 /** The public rows, in registry order. */

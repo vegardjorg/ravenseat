@@ -275,8 +275,8 @@ function makeReport(queue) {
   const precision = precisionFacts(queue, catalog, archivedTasks);
   // Doctor's runnable check (cli/doctorBaseline.mjs unrunnableGates): a gate that cannot run is never "In place" (#16).
   const g = CONFIG.gates ?? {};
-  const byClass = g.byClass && typeof g.byClass === 'object' ? Object.values(g.byClass).flatMap((v) => (Array.isArray(v) ? v : [])) : [];
-  const gateCommands = [...(Array.isArray(g.quick) ? g.quick : []), ...(Array.isArray(g.full) ? g.full : []), ...(Array.isArray(g.precheck) ? g.precheck : []), ...byClass];
+  // Object rows too, as the scan counts them: a gate that cannot run is marked also when it is written as an object.
+  const gateCommands = SCAN.gateCommandsOf(g);
   const found = SCAN.scan({ exists, read: readFile, list, gates: CONFIG.gates, checks: facts.checks, migrationsFolder: CONFIG.migrations?.folder ?? null, unrunnable: unrunnableGates(gateCommands) });
   const report = CATALOG.buildReport({
     facts: {

@@ -3,8 +3,8 @@
 //   - data/statistics.mjs: turnSpikes (lib/costMeasures.js turnCheck with the Claude Code version), ciPassRate (the
 //     ciWatch rows), gateLoad (lib/gateHealth.js load factors), compactionCounts (tracks and main sessions apart) and
 //     unlinkedReasons (costMeasures.unknownSources), from fixture rows, with their empty and error states,
-//   - board/statistics.js: the Needs attention item (none when quiet), the per-turn table, the CI row in Delivery
-//     quality (too few under 5), the load and flaky file lines in Gate health, the slow guard line, the compaction line
+//   - board/statistics.js: the Needs attention item (none when quiet), the per-turn table, the CI figure of "Does the
+//     work land right?" (too few under 5), the check load lines, the flaky files of the checks card, the slow guard line, the compaction line
 //     and the cost with no task by reason, each with its empty and error state.
 // A unit file: the board functions run alone with a stub `el` (a plain tree), no DOM and no process.
 // =============================================================
@@ -48,8 +48,14 @@ const NAMES = [
   'ciPassRow',
   'figureRowsShown',
   'figureCard',
+  'tile',
+  'tileTip',
+  'missedLine',
+  'classTable',
   'deliveryCard',
   'gateLoadLines',
+  'fixesLinked',
+  'termLine',
   'gateHealthCard',
   'slowGuardText',
   'guardTable',
@@ -201,18 +207,17 @@ describe('CI pass rate, gate load, flaky files and slow guards (acceptance 2)', 
     expect(rate(on('e', 'green', 2), on('e', 'timeout', 1))).toMatchObject({ green: 0, timeout: 1, judged: 0, rate_pct: null });
   });
 
-  it('Delivery quality shows the CI row; under 5 pushes too few; no rows: no row; error: a dash', () => {
+  it('Does the work land right? shows the CI figure; under 5 pushes too few; no rows: no figure; error: a dash', () => {
     const flow = { fixRounds: { per_task: 0.2, started: 2 }, firstPass: { merged: 10 } };
     const rate = { state: 'ok', green: 9, red: 1, none: 1, timeout: 0, infra: 0, judged: 10, rate_pct: 90 };
-    // figureCard draws a real table node; read its body rows' cells.
-    const cells = (card: Node) => find(card, (x) => x.tag === 'tr' && find(x, (y) => y.tag === 'th' && y.attrs?.scope === 'row').length > 0).map((tr) => textOf(tr).replace(/\s+/g, ' ').trim());
-    const line = cells(B.deliveryCard(flow, rate)).find((r) => r.includes('CI pass rate after push'));
+    const cells = (card: Node) => find(card, (x) => /^tile\b(?!-)/.test(String(x.attrs?.class ?? ''))).map((x) => textOf(x).replace(/\s+/g, ' ').trim());
+    const line = cells(B.deliveryCard(flow, rate)).find((r) => r.includes('CI green after push'));
     expect(line).toContain('90 %');
     expect(line).toContain('9 green of 10 pushes; apart: 1 with no run');
-    const few = cells(B.deliveryCard(flow, { ...rate, green: 2, red: 1, judged: 3, rate_pct: 67 })).find((r) => r.includes('CI pass rate'));
+    const few = cells(B.deliveryCard(flow, { ...rate, green: 2, red: 1, judged: 3, rate_pct: 67 })).find((r) => r.includes('CI green'));
     expect(few).toContain('too few');
-    expect(cells(B.deliveryCard(flow, { state: 'empty', green: 0, red: 0, judged: 0, rate_pct: null })).join()).not.toContain('CI pass rate');
-    expect(cells(B.deliveryCard(flow, null)).join()).not.toContain('CI pass rate');
+    expect(cells(B.deliveryCard(flow, { state: 'empty', green: 0, red: 0, judged: 0, rate_pct: null })).join()).not.toContain('CI green');
+    expect(cells(B.deliveryCard(flow, null)).join()).not.toContain('CI green');
     expect(B.ciPassRow({ state: 'error', error: 'x' })).toMatchObject({ value: '-', detail: 'could not read the CI rows' });
     expect(B.ciPassRow({ state: 'ok', green: 1, judged: 1, rate_pct: 100 }).tip).toBe(HELP_TEXTS['stat.health.ci'].tip);
     expect(source).toContain('deliveryCard(d.flow, q?.ci)');
@@ -249,7 +254,7 @@ describe('CI pass rate, gate load, flaky files and slow guards (acceptance 2)', 
     // STATS-BOARD-NOISE-1: slow now with no calm run to compare is not measured, never busy; the board prints the word.
     const unknown = D.gateLoad([10, 10, 30].map((s) => gate('lint', s, 5)), {});
     expect(unknown.rows).toEqual([{ command: 'lint', loadNow: 3, loadCalm: null, reading: 'not measured' }]);
-    expect(B.gateLoadLines({ load: unknown })[1].text).toMatch(new RegExp(`^lint: x 3 now, ${NO_CALM}; not measured\\.$`));
+    expect(B.gateLoadLines(unknown)[1].text).toMatch(new RegExp(`^lint: x 3 now, ${NO_CALM}; not measured\\.$`));
     expect(D.gateLoad([10, 10, 11].map((s) => gate('lint', s, 5)), {}).rows[0].reading).toBe('ok');
     // The project's own all-slots level when it is set; not set or off: the load guard's default.
     const at20 = [10, 10, 10, 30].map((s) => gate('lint', s, 20));
@@ -294,26 +299,26 @@ describe('CI pass rate, gate load, flaky files and slow guards (acceptance 2)', 
     }
   });
 
-  it('Gate health shows the load against the calm load and the top flaky files', () => {
+  it('the check load reads against the calm load; the checks card names the top flaky files', () => {
+    const load = { state: 'ok', rows: [{ command: 'lint', loadNow: 3, loadCalm: 1, reading: 'busy' }, { command: 'test', loadNow: 2, loadCalm: null, reading: 'busy' }] };
+    // cicd-RV108: one line per command after the heading line.
+    const lines = B.gateLoadLines(load);
+    expect(lines[0].help).toBe('stat.health.load');
+    expect(lines.slice(1).map((x: { text: string }) => x.text)).toEqual(['lint: x 3 now, x 1 calm; a busy machine, not a slower check.', expect.stringMatching(new RegExp(`^test: x 2 now, ${NO_CALM}; a busy machine, not a slower check\\.$`))]);
+    expect(B.gateLoadLines({ state: 'error' })[0].text).toContain('Could not build the check load');
+    expect(B.gateLoadLines({ state: 'empty', rows: [] })).toEqual([]);
+    expect(B.gateLoadLines(undefined)).toEqual([]);
     const g = {
       runs: 7,
       minRuns: 50,
       neverRed: [],
       commands: [{ command: 'lint', runs: 4, red: 0, flaky: 0, p50: 10, p95: 30 }],
-      load: { state: 'ok', rows: [{ command: 'lint', loadNow: 3, loadCalm: 1, reading: 'busy' }, { command: 'test', loadNow: 2, loadCalm: null, reading: 'busy' }] },
       flakyFiles: { runs: 2, top: ['a', 'b', 'c', 'd', 'e', 'f'].map((f, i) => ({ file: `${f}.test.ts`, count: 6 - i })) },
     };
     const card = B.gateHealthCard({ gates: g }, null);
-    const text = textOf(card);
-    // cicd-RV108: one line per command after the heading line.
-    const lines = B.gateLoadLines(g).map((x: { text: string }) => x.text);
-    expect(lines.slice(1, 3)).toEqual(['lint: x 3 now, x 1 calm; a busy machine, not a slower check.', expect.stringMatching(new RegExp(`^test: x 2 now, ${NO_CALM}; a busy machine, not a slower check\\.$`))]);
-    expect(text).toContain('lint: x 3 now, x 1 calm; a busy machine, not a slower check.');
-    expect(text).toContain('a.test.ts (6), b.test.ts (5), c.test.ts (4), d.test.ts (3), e.test.ts (2).');
-    expect(text).not.toContain('f.test.ts');
-    expect(find(card, (x) => x.tag === 'button').map((b) => b.attrs!['data-toggletip-id'])).toEqual(['stat.health.load', 'stat.health.flakyFiles']);
-    expect(B.gateLoadLines({ load: { state: 'error' } })[0].text).toContain('Could not build the check load');
-    expect(B.gateLoadLines({ load: { state: 'empty', rows: [] } })).toEqual([]);
+    expect(textOf(card)).toContain('a.test.ts (6), b.test.ts (5), c.test.ts (4), d.test.ts (3), e.test.ts (2)');
+    expect(textOf(card)).not.toContain('f.test.ts');
+    expect(find(card, (x) => x.attrs?.['data-tip-id'] === 'stat.health.flakyFiles')).toHaveLength(1);
   });
 
   it('Guard decisions lists the slow guard runs (count, per guard, the slowest); none: no line', () => {

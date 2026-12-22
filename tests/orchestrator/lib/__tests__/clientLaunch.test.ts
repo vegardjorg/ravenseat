@@ -3,6 +3,9 @@
 // or agy run, no child process.
 // =============================================================
 import { describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const CLN = require('../../../../plugin/scripts/orchestrator/lib/clientLaunch.js');
@@ -219,6 +222,83 @@ describe('lib/clientLaunch.js (CLIENT-LAUNCH-1)', () => {
     const p = CLN.plan([d], cfg, { clients: reg });
     expect(p.launch).toEqual([{ d, cfg, client: 'claude' }]);
     expect(p.agent).toEqual([]);
+  });
+
+  describe('CLIENT-AUDIT-FIX-1: tracks.launch on never launches a task launchable() refused (resume, fill --only-rounds)', () => {
+    const all = { launch: ['node', 'all.mjs'] };
+    const cases: Array<[string, string, object]> = [
+      ['autoLaunch off', 'U', { tracks: all }],
+      ['autoLaunch false', 'U', { tracks: all, clients: { codex: { autoLaunch: false } } }],
+      ['a writing class K', 'K', { tracks: all, ...ON }],
+      ['a writing class D', 'D', { tracks: all, ...ON }],
+      ['a writing class D+', 'D+', { tracks: all, ...ON }],
+      ['a shell-string clients.codex.launch', 'U', { tracks: all, clients: { codex: { autoLaunch: true, launch: 'codex exec' } } }],
+    ];
+    for (const [name, cls, cfg] of cases) {
+      it(name, () => {
+        const reg = fakeRegistry([claude, codexAdapter(() => ({ ok: true }))]);
+        const d = descriptorOf({ id: 'CX', class: cls, client: 'codex' });
+        const dClaude = descriptorOf({ id: 'CL', class: 'K' });
+        const p = CLN.plan([d, dClaude], cfg, { clients: reg });
+        expect(p.launch.map((x: { d: { task_id: string } }) => x.d.task_id)).toEqual(['CL']);
+        expect(p.agent).toEqual([d]);
+      });
+    }
+
+    it('an unknown client is not launched either', () => {
+      const d = descriptorOf({ id: 'X', class: 'U', client: 'nope' });
+      expect(CLN.plan([d], { tracks: all }, { clients: fakeRegistry([claude]) })).toEqual({ launch: [], agent: [d], held: [] });
+    });
+  });
+
+  describe('CLIENT-AUDIT-FIX-1: roundDescriptor (cli/run.mjs), the descriptor of resume and fill --only-rounds', () => {
+    const report = '/s/CX/a2/track-result.md';
+    const round = async (artifacts: object | null) => {
+      const { roundDescriptor } = await import('../../../../plugin/scripts/orchestrator/cli/run.mjs');
+      return roundDescriptor({ id: 'CX', class: 'U', client: 'codex' }, {
+        client: 'codex', trackId: 'CX-r1', branch: 'queue/CX', promptFile: '/s/prompt-CX-r1.md', baseSha: 'abc', attempt: { id: 'a2', artifacts }, route: { model: 'm', effort: 'high' },
+      });
+    };
+
+    it('the launch payload names the attempt\'s own report', async () => {
+      const d = await round({ report });
+      expect(d).toMatchObject({ attempt_id: 'a2', track_id: 'CX-r1', model: 'm', effort: 'high' });
+      expect(TL.buildLaunchPayload(d, { scratchpad: '/s' }).report_file).toBe(report);
+      expect(await round(null)).not.toHaveProperty('report_file');
+    });
+
+    // Review round 1, M2: the descriptors fill --only-rounds launches, from the queue task and its prepared attempt.
+    it('fill --only-rounds: a prepared round is launched with its own attempt\'s report path; one without a prompt file is not', async () => {
+      const { preparedRoundDescriptors } = await import('../../../../plugin/scripts/orchestrator/cli/run.mjs');
+      const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'only-rounds-'));
+      const lines: string[] = [];
+      try {
+        const prompt = path.join(scratch, 'prompt-CX-r1.md');
+        fs.writeFileSync(prompt, 'round 1\n');
+        const own = path.join(scratch, 'CX', 'a2', 'track-result.md');
+        const attempts = [{ id: 'a1', state: 'ended' }, { id: 'a2', state: 'reserved', base_sha: 'abc1234', artifacts: { report: own } }];
+        const queue = { tasks: [{ id: 'CX', class: 'U', client: 'codex', status: 'running', attempts }, { id: 'NO', class: 'U', client: 'codex', status: 'running', attempts }] };
+        const round = { prepared: true, round: 1, reason: 'context', age_ms: 60_000 };
+        const list = preparedRoundDescriptors(queue, [{ ...round, id: 'CX', branch: 'queue/CX' }, { ...round, id: 'NO', branch: 'queue/NO' }], scratch, (l: string) => lines.push(l));
+        expect(list).toHaveLength(1);
+        expect(list[0]).toMatchObject({ task_id: 'CX', track_id: 'CX-r1', attempt_id: 'a2', base_sha: 'abc1234', prompt_file: prompt, new: false });
+        const { launch } = CLN.plan(list, ON, { clients: fakeRegistry([claude, codexAdapter(() => ({ ok: true }))]) });
+        expect(launch).toHaveLength(1);
+        expect(TL.buildLaunchPayload(launch[0].d, { scratchpad: scratch, reason: 'fill:rounds' }).report_file).toBe(own);
+        expect(lines.join('\n')).toContain('NO-r1: no prompt file');
+      } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
+      }
+    });
+
+    it('a held round (--no-launch) stays running: only its attempt is closed, and the line says how to start it', async () => {
+      const queue = { tasks: [{ id: 'CX', status: 'running', started: 's', attempts: [{ id: 'a2', state: 'reserved' }] }] };
+      const lines: string[] = [];
+      CLN.releaseHeld([await round({ report })], (fn: (q: typeof queue) => unknown) => fn(queue), { now: 'n', log: (l: string) => lines.push(l) });
+      expect(queue.tasks[0]).toMatchObject({ status: 'running', started: 's', attempts: [{ state: 'ended', outcome: 'launch-failed' }] });
+      expect(lines[0]).toContain('resume CX');
+      expect(lines[0]).not.toContain('next fill');
+    });
   });
 
   it('a shell-string clients.<id>.launch is refused, never launched, and setupProblems names it', () => {

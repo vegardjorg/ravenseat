@@ -135,6 +135,20 @@ describe('groupedLines (OQ-GROUP)', () => {
     expect(narrow.find((l: string) => l.includes('One-way door')).length).toBeLessThanOrEqual(60);
   });
 
+  it('a question whose answer adds files says which, whole, right under its row (DECIDE-GRANT-1)', () => {
+    const file = `src/${'deep/'.repeat(20)}hooks.js`;
+    const grant = {
+      text: 'Which client?',
+      recommendation: 'Add hooks.js',
+      choices: ['Add hooks.js', 'Leave it'],
+      if_yes: `Run: ravenseat edit T-9 --add-files ${file} --by owner.`,
+    };
+    const out = DL.groupedLines(items, { width: 80, questionOf: (id: string) => (id === 'Q-1' ? grant : { text: 'Other?' }) });
+    const row = out.findIndex((l: string) => /^ {2}1 +\| Q-1 /.test(l));
+    expect(out[row + 1]).toContain(`File grant: ${file} to T-9`);
+    expect(out.filter((l: string) => l.includes('File grant:'))).toHaveLength(1);
+  });
+
   it('the columns line up over all tables; a narrow width cuts What and Recommendation, never Nr or Id', () => {
     const out = DL.groupedLines(items);
     const bars = out.filter((l: string) => l.startsWith('  ') && l.includes(' | ')).map((l: string) => l.indexOf(' | '));

@@ -1882,6 +1882,66 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-65",
+      "title": "Store register check in the precheck",
+      "explain": "A data folder name missing from lib/store/families.js goes red in the track's own precheck (repo-guards runs the register scan), before delivery.",
+      "kind": "gate",
+      "against": {
+        "signature": "b6803f19d662",
+        "lesson": "npm run test:guards: × every data folder file the queue writes carries a trust mark (DATA-GUARD-<n>) > the register and the code: every data folder name is a family with a mark, every track-denied file is in PROTECTED <d…"
+      },
+      "command": "npx vitest run tests/orchestrator/lib/__tests__/storeRegister.test.ts",
+      "task": "INSP-72",
+      "built": "2026-12-22",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-66",
+      "title": "Data folder joins on any variable name",
+      "explain": "A folder or file joined on a variable that holds the data folder, whatever the variable is called, must have a family in lib/store/families.js.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "a new data folder file written by a module without a register family fails DATA-GUARD-1"
+      },
+      "command": "node --test tests/guards/gate-36.test.mjs",
+      "task": "GATE-36",
+      "built": "2026-12-22",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-67",
+      "title": "Owner flags judged on the running shell's readings",
+      "explain": "A rule that looks for an owner flag in a shell line must ask what the running shell sees, so words inside a quoted value are not taken for an owner call.",
+      "kind": "gate",
+      "against": {
+        "signature": null,
+        "lesson": "an owner decision read from every shell reading treats words inside a quoted value as flags; judge i"
+      },
+      "command": "node --test tests/guards/gate-37.test.mjs",
+      "task": "GATE-37",
+      "built": "2026-12-22",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }

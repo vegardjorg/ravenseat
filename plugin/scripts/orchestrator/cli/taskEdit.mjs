@@ -207,6 +207,8 @@ export function cmdSet() {
   // whose agent may be alive stays open: no second agent can start beside it.
   const gone = ['waiting', 'done', 'cancelled'].includes(status) ? goneOf(id) : null;
   let goneClosed = null;
+  const RQ = require('./lib/doneCheck.js');
+  let roundsClosed = [];
   // REVIEW-GATE-HOLES-1: the reviewers' findings registered and their reports read, before the lock (reviewForDone).
   const review = status === 'done' ? reviewForDone(id) : null;
   const r = edit((queue) => {
@@ -251,6 +253,9 @@ export function cmdSet() {
     const s = L.setStatus(o, status, now);
     if (s.error) die(s.error);
     qa = s.qa;
+    // FIXCAP-ANSWERED-1: "another fix round?" closes with its task (merge sets done here too), and opens again with it.
+    roundsClosed = RQ.closeRoundQuestions(queue, o, { now });
+    RQ.reopenRoundQuestions(queue, o);
     if (gone) {
       const closed = require('./lib/logic/attempt.js').closeGone(o.attempts, gone, { now });
       if (closed !== o.attempts) {
@@ -295,6 +300,7 @@ export function cmdSet() {
     `${id}: ${status}${qa ? ' · label visual: now in the owner QA list (ravenseat qa)' : ''}`,
   );
   for (const l of tolLines) console.log(l);
+  if (roundsClosed.length) console.log(RQ.closedRoundLine(roundsClosed, status));
   if (goneClosed)
     console.log(`${id}: attempt ${goneClosed.attempt}'s agent is gone (${require('./lib/logic/attempt.js').goneWhy(goneClosed)}): ended it (interrupted).`);
   if (holdCleared != null)
@@ -365,6 +371,8 @@ export function cmdCancel() {
   const keep = a.includes('--keep');
   if (keep) keepRefused('cancel');
   let title = null;
+  const RQ = require('./lib/doneCheck.js');
+  let roundsClosed = [];
   // A proposal before the cancel: a decline is the owner's answer to an Approve card, so it gets a decision row.
   let proposal = null;
   editLogged('cancel', (queue) => {
@@ -379,6 +387,7 @@ export function cmdCancel() {
       process.exit(1);
     }
     title = o.title ?? id;
+    roundsClosed = RQ.closeRoundQuestions(queue, o, { now });
     // As set does: the parts folded into a cancelled host unfold back (lib/logic/foldParts.js hostClosed).
     require('./lib/logic/foldParts.js').hostClosed(queue, o, { now });
     autoCleanFocus(queue, `cancel ${id}`);
@@ -401,6 +410,7 @@ export function cmdCancel() {
   if (json) console.log(JSON.stringify({ ok: true, id, log: lastEntry?.nr ?? null, ...(kept ? { keep: kept } : {}) }));
   else {
     console.log(`${id}: cancelled`);
+    if (roundsClosed.length) console.log(RQ.closedRoundLine(roundsClosed, 'cancelled'));
     if (kept) console.log(kept.line);
     focusCleanOut();
     if (undoHint()) console.log(undoHint());
@@ -452,40 +462,13 @@ export function cmdEdit() {
   const bonus = a.includes('--bonus') ? (val('--bonus') ?? '') : null;
   if (bonus != null && !String(bonus).trim())
     die('edit <id> --bonus "<text>": the addition is empty.');
-  // The fields bonus and remarks are only kept by --bonus (and set --remark).
-  delete field.bonus;
-  // Status fields and the pick fields are only changed with their own commands (set, pick, deliver, release).
-  for (const f of [
-    'id',
-    'status',
-    'added_at',
-    'started',
-    'done',
-    'branch',
-    'migr_block',
-    'picked_by',
-    'picked_at',
-    // A registration outside the queue never becomes a task, and vice versa.
-    'external',
-    'external_name',
-    'done_outside_queue',
-    // The attempts are the queue's own record of what ran (lib/logic/attempt.js); only ravenseat attempt close changes one by hand.
-    'attempts',
-    // The plan review (lib/planReview.js) is only recorded by triage --plan.
-    'plan_review',
-    // The owner-edit stamp is written by this command itself (below), never set by hand.
-    'edited_at',
-    // The approval record is written only by `approve` (cli/owner.mjs cmdApprove): an edit --json with approved_by and
-    // approved would pass lib/grantDecision.js ownerApproved without an owner approval (GRANT-FILTER-1 review M1).
-    'approved',
-    'approved_by',
-  ])
-    delete field[f];
+  // Status fields, the pick fields and bonus (--bonus above) are only changed with their own commands and flags.
+  // The list, with the reasons, is lib/taskFields.js QUEUE_OWNED, which add reads too.
+  for (const f of TF.queueOwned('command')) delete field[f];
   // AUD-B4-3: from a track worktree, the owner stamp, the fix-round record, the review items, the wiring, the blockers and
   // the park state are the queue's and the owner's, never the track's (a track could clear its own guards). The main
   // session and the owner keep every field. Asked only when one of them is in the edit.
-  const TRACK_DENIED = ['added_by', 'resumed', 'review_items', 'wiring', 'blocks', 'parked', 'auto_park_skip'];
-  const denied = TRACK_DENIED.filter((f) => Object.hasOwn(field, f));
+  const denied = TF.queueOwned('track').filter((f) => Object.hasOwn(field, f));
   if (denied.length && trackBranchHere())
     die(`Not changed: edit ${id} from a track worktree (${trackBranchHere()}) cannot set ${denied.join(', ')}; the orchestrator or the owner sets them.`);
   // An edit with nothing to write (a mistyped flag, or only fields with their own commands) must not look like it worked.
