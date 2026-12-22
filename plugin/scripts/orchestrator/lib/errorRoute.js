@@ -14,8 +14,8 @@
 //   ci               a red CI run or a known flake.
 //   architecture     a finding of kind architecture or design, or one the reviewer tags `[architecture]`.
 //   security-design  a finding of kind security-design, one tagged `[security-design]` (also `route: security-design`),
-//                    or an access-control or scope-drift finding whose sentence says the fix changes what a guard
-//                    allows or denies.
+//                    or an access-control or scope-drift finding, or one of a class not listed here (a project's own),
+//                    whose sentence says the fix changes what a guard allows or denies.
 //   unknown          anything else. Routed like code, but it keeps its name in the notes, so it can be counted.
 // A finding's class is normalized to the taxonomy by lib/findingLine.js (an unknown id becomes `other`), so the tag in
 // the sentence is the reliable way for a reviewer to ask for an owner call.
@@ -101,7 +101,8 @@ function classifyFinding(kind, text) {
   if (k === 'security-design' || tagged === 'security-design') return 'security-design';
   if (GUARD_KINDS.has(k)) return GUARD_CHANGE.test(t) ? 'security-design' : 'code';
   if (CODE_KINDS.has(k)) return 'code';
-  return 'unknown';
+  // A class only the project knows (docs/queue/failure-classes.json) has no tag rule of its own, so its sentence decides.
+  return GUARD_CHANGE.test(t) ? 'security-design' : 'unknown';
 }
 
 /**
@@ -129,6 +130,13 @@ function route(cls) {
 /** The open findings on a task that call for a fix (a deferred or closed one does not). */
 function openFindings(o) {
   return (Array.isArray(o?.review_items) ? o.review_items : []).filter((x) => x && x.status === 'open' && x.mark !== 'defer');
+}
+
+/** The open findings that go to the owner (architecture and security-design), each with its class as `cls`. */
+function ownerCalls(o) {
+  return openFindings(o)
+    .map((x) => ({ ...x, cls: classifyFinding(x.class, x.text) }))
+    .filter((x) => route(x.cls) === 'owner');
 }
 
 /**
@@ -218,4 +226,4 @@ function deliveryRoute(o, { cfg = {}, cli = 'ravenseat' } = {}) {
   return { route: fix ? 'fix-round' : 'owner', classes, action: fix ? `${cli} resume ${o.id} --reason fix` : null };
 }
 
-module.exports = { DEFAULTS, MODES, CLASSES, setup, classify, route, openFindings, causesOf, resumeCauses, decide, plateauRoute, deliveryRoute };
+module.exports = { DEFAULTS, MODES, CLASSES, setup, classify, route, ownerCalls, causesOf, resumeCauses, decide, plateauRoute, deliveryRoute };

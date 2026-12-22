@@ -85,6 +85,17 @@ describe('decide: at the cap code, ci and unknown go on, the rest asks, the hard
     expect(ER.decide([{ source: 'gate' }, { source: 'finding', class: 'made-up-kind' }], { used: 0, max: 3 }).route).toBe('fix-round');
     // A cap above the hard limit does not lift the limit for an unknown cause.
     expect(ER.decide([{ source: 'weather' }], { used: 8, max: 12 })).toMatchObject({ route: 'owner', reason: 'hard-cap' });
+    // With no recorded cause the task's own higher cap holds, as for code: nothing is named unknown below the cap.
+    expect(ER.decide([], { used: 8, max: 12 })).toMatchObject({ route: 'fix-round', reason: 'below-cap', classes: [] });
+    expect(ER.decide([], { used: 12, max: 12 })).toMatchObject({ route: 'owner', reason: 'hard-cap', classes: ['unknown'] });
+  });
+
+  it('a class only the project knows still asks when its sentence says the fix changes what a guard allows', () => {
+    const own = (text: string) => ({ source: 'finding', class: 'tenant-isolation', text });
+    expect(ER.classify(own('The fix changes what the guard allows.'))).toBe('security-design');
+    expect(ER.classify('FINDING M1 M fix-round tenant-isolation @ a.js:3 | This changes what the push guard denies.')).toBe('security-design');
+    expect(ER.classify(own('A query misses the tenant filter.'))).toBe('unknown');
+    expect(ER.decide([own('The fix changes what the guard allows.')], { used: 0, max: 3 }).route).toBe('owner');
   });
 
   it('unknown together with an architecture cause asks, below and at the cap', () => {

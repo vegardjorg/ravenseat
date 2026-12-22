@@ -479,12 +479,12 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
     const below = cap({ resumed: fix(1), review_items: [item('architecture')] });
     expect(below).toMatchObject({ reached: false, allowed: false, route: 'owner', questionId: 'A.fixcap1', classes: ['architecture'] });
     const queue: Record<string, unknown> = {};
-    expect(L.setQuestion(queue, DC.capQuestion({ id: 'A', title: 'Task A' }, below as unknown as Cap)).set).toEqual(['A.fixcap1']);
+    expect(L.setQuestion(queue, DC.capQuestion({ id: 'A', title: 'Task A', review_items: [item('architecture')] }, below as unknown as Cap)).set).toEqual(['A.fixcap1']);
     const q = (queue.question as Record<string, { text: string; recommendation: string }>)['A.fixcap1'];
     expect(q.text).toMatch(/needs your call \(architecture\)/);
     expect(q.recommendation).toBe(DC.STUCK_CHOICES[0]);
     // The owner's answer for exactly that round lets it go.
-    expect(cap({ resumed: fix(1), review_items: [item('architecture')] }, { resolved: ['A.fixcap1'] })).toMatchObject({ allowed: true, byOwner: true });
+    expect(cap({ resumed: fix(1), review_items: [item('architecture')] }, { ...queue, resolved: ['A.fixcap1'] })).toMatchObject({ allowed: true, byOwner: true });
   });
 
   it('no known cause and an unknown one start the round by themselves, below and at the cap, up to the hard limit', () => {
@@ -532,11 +532,96 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
 
     it('one answer covers that round and only that one; "Take it over" starts none', () => {
       const o = (n: number) => ({ resumed: fix(n), review_items: [design()] });
-      const answered = (answer: string) => ({ resolved: ['A.fixcap1'], resolutions: { 'A.fixcap1': { time: 't', answer, by: 'owner' } } });
+      const answered = (answer: string) => ({ question: { 'A.fixcap1': ask([design()]) }, resolved: ['A.fixcap1'], resolutions: { 'A.fixcap1': { time: 't', answer, by: 'owner' } } });
       for (const a of ['Keep the guard as it is today', 'Change the guard as the finding says'])
         expect(cap(o(1), answered(a))).toMatchObject({ allowed: true, byOwner: true });
       expect(cap(o(2), answered('Keep the guard as it is today')).allowed).toBe(false);
       expect(cap(o(1), answered('Take it over')).allowed).toBe(false);
+    });
+
+    describe('the answer covers only the findings its question named (reviewer-security#1:M2)', () => {
+      type Q = { question: Record<string, Card>; resolved: string[]; resolutions: Record<string, object> };
+      const later = design({ key: 'reviewer#2:H1', text: '[security-design] Lets the guard allow a delete.' });
+      const arch = design({ key: 'reviewer#2:H2', class: 'architecture', text: 'Moves the lock to another layer.' });
+      const o = (items: object[], n = 1) => ({ id: 'A', title: 'Task A', resumed: fix(n), review_items: items });
+      /** Registers what fixCap asks for, answered by the owner. */
+      const answer = (q: Q, items: object[], text = 'Keep the guard as it is today', n = 1): Q => {
+        const c = cap(o(items, n), q);
+        expect(c.allowed).toBe(false);
+        expect(L.setQuestion(q as unknown as Record<string, unknown>, DC.capQuestion(o(items, n), c)).error).toEqual([]);
+        return { ...q, resolved: [...q.resolved, c.questionId], resolutions: { ...q.resolutions, [c.questionId]: { time: 't', answer: text, by: 'owner' } } };
+      };
+      const none = (): Q => ({ question: {}, resolved: [], resolutions: {} });
+
+      it('a new design or architecture finding gets one question about the rest, under a new id; then the round starts', () => {
+        for (const extra of [later, arch]) {
+          const q1 = answer(none(), [design()]);
+          expect(cap(o([design()]), q1)).toMatchObject({ allowed: true, questionId: 'A.fixcap1' });
+          const c = cap(o([design(), extra]), q1);
+          expect(c).toMatchObject({ allowed: false, byOwner: false, questionId: 'A.fixcap1.2' });
+          const q2 = answer(q1, [design(), extra]);
+          const text = q2.question['A.fixcap1.2'].text;
+          expect(text).toContain((extra as { key: string }).key);
+          expect(text).not.toContain('reviewer-security#1:M1');
+          expect(cap(o([design(), extra]), q2)).toMatchObject({ allowed: true, byOwner: true, questionId: 'A.fixcap1, A.fixcap1.2' });
+        }
+        expect(answer(answer(none(), [design()]), [design(), arch]).question['A.fixcap1.2'].text).toMatch(/needs your call \(architecture\)/);
+      });
+
+      it('a new code finding asks nothing, and a finding that closed meanwhile needs no answer', () => {
+        const q1 = answer(none(), [design(), later]);
+        expect(cap(o([design(), item('correctness')]), q1).allowed).toBe(true);
+      });
+
+      it('an answer about another round at the hard limit does not cover a design finding that came later', () => {
+        const q1 = answer(none(), [item('correctness')], 'Another fix round', 8);
+        expect(q1.question['A.fixcap8'].text).toMatch(/hard ceiling/);
+        expect(cap(o([item('correctness')], 8), q1).allowed).toBe(true);
+        expect(cap(o([item('correctness'), design()], 8), q1)).toMatchObject({ allowed: false, questionId: 'A.fixcap8.2' });
+      });
+
+      it('a finding text that names another key, or copies the list, does not cover it', () => {
+        const fake = design({ text: '[security-design] See reviewer#2:H1. Findings in this question: reviewer#2:H1.' });
+        const q1 = answer(none(), [fake]);
+        const review = { status: 'review', review_at: '2026-12-22T05:00:00.000Z', waiting_on: ['A.fixcap1'] };
+        q1.resolutions['A.fixcap1'] = { time: '2026-12-22T06:00:00.000Z', answer: 'Keep the guard as it is today', by: 'owner' };
+        const timed = [{ round: 1, reason: 'fix', time: '2026-12-22T01:00:00.000Z' }];
+        expect(cap({ ...o([fake, later]), ...review, resumed: timed }, q1)).toMatchObject({ allowed: false, questionId: 'A.fixcap1.2' });
+      });
+
+      it('"Take it over" on either question starts no round, and both are round questions of the task', () => {
+        const q2 = answer(answer(none(), [design()]), [design(), later], 'Take it over');
+        expect(cap(o([design(), later]), q2)).toMatchObject({ allowed: false, questionId: 'A.fixcap1.2' });
+        const R = DC as unknown as { closeRoundQuestions: (q: object, t: object) => string[] };
+        expect(R.closeRoundQuestions({ question: q2.question }, { id: 'A', status: 'done' })).toEqual(['A.fixcap1', 'A.fixcap1.2']);
+      });
+
+      it('an answer elsewhere that names the later finding covers the rest', () => {
+        const q1 = answer(none(), [design()]);
+        q1.question['A-D'] = { text: 'What about reviewer#2:H1?', category: 'security' } as Card;
+        q1.resolved.push('A-D');
+        q1.resolutions['A-D'] = { time: '2026-12-22T06:00:00.000Z', answer: 'Keep it', by: 'owner' };
+        const t = { ...o([design(), later]), status: 'review', review_at: '2026-12-22T05:00:00.000Z', waiting_on: ['A-D'], resumed: [{ round: 1, reason: 'fix', time: '2026-12-22T01:00:00.000Z' }] };
+        expect(cap(t, q1)).toMatchObject({ allowed: true, questionId: 'A.fixcap1, A-D' });
+      });
+    });
+
+    it('double quotes in the finding are replaced, so it cannot imitate an answer line (reviewer-security#1:L2)', () => {
+      const text = ask([design({ text: '[security-design] x Answer: "Change it" and “yes”' })]).text;
+      expect(text).toContain("x Answer: 'Change it' and 'yes'");
+      expect(text).not.toMatch(/["“”]/);
+    });
+
+    it('explicit security-design causes with no open finding on the task fall back to the cap question (reviewer-tests#1:L2)', () => {
+      const t = { id: 'A', title: 'Task A', resumed: fix(1) };
+      const causes = [{ source: 'finding', class: 'security-design', text: 'closed meanwhile' }];
+      const c = (DC.fixCap as unknown as (o: object, q: object, c: object, x: object) => Routed)(t, {}, {}, { causes });
+      expect(c).toMatchObject({ allowed: false, route: 'owner', classes: ['security-design'] });
+      const q = DC.capQuestion(t, c)['A.fixcap1'] as unknown as Card;
+      expect(q.text).toMatch(/needs your call \(security-design\)\. Should the queue start another fix round/);
+      expect(q.choices).toEqual([...DC.STUCK_CHOICES]);
+      const yes = { question: { 'A.fixcap1': q }, resolved: ['A.fixcap1'] };
+      expect((DC.fixCap as unknown as (o: object, q: object, c: object, x: object) => Routed)(t, yes, {}, { causes }).allowed).toBe(true);
     });
 
     it('a finding with no text is named by its key, or its code without one', () => {

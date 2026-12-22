@@ -1274,11 +1274,88 @@ describe('resume --reason fix with open review items and no findings file', () =
     expect(r.code).toBe(1);
     expect(fs.readFileSync(file, 'utf8')).toBe(before);
     // With an open item the cap still asks the owner.
-    q.tasks[0].review_items[0] = { ...(q.tasks[0].review_items as object[])[0], status: 'open', disposition: null };
+    q.tasks[0].review_items[0] = { ...(q.tasks[0].review_items as object[])[0], status: 'open', class: 'architecture', disposition: null };
     fs.writeFileSync(file, JSON.stringify(q));
     const capped = p.run(['resume', 'A', '--reason', 'fix']);
     expect(capped.code, capped.all).toBe(8);
     expect(capped.all).toMatch(/FIX-ROUND CAP: A has had 1 fix round/);
+  });
+
+  // ERR-ROUTE-UNKNOWN-1 fix round 1 (reviewer-security#1:M1, #1:M2): one project, one resume after another.
+  it('a design finding this resume registers asks at once; the answer covers the findings it named, a later one gets its own question', () => {
+    const p = reviewed({}, 'FINDINGS H=0 M=1 L=0\nFINDING M1 M fix-round access-control @ lib/A.ts:1 | [security-design] Lets the guard allow a push.');
+    const file = path.join(p.folder, 'queue.json');
+    const change = (f: (o: Task) => void) => {
+      const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+      f(q.tasks.find((x: Task) => x.id === 'A'));
+      fs.writeFileSync(file, JSON.stringify(q));
+    };
+    const questions = () => (JSON.parse(fs.readFileSync(file, 'utf8')).question ?? {}) as Record<string, { text: string }>;
+    change((o) => {
+      o.max_fix_rounds = 1;
+      o.resumed = [{ round: 1, reason: 'fix', time: '2026-01-01T00:00:00.000Z' }];
+    });
+    // The finding is only in the reviewer's report: the resume itself puts it on the task.
+    expect(p.find().review_items ?? []).toEqual([]);
+    const first = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(first.code, first.all).toBe(8);
+    expect(questions()['A.fixcap1'].text).toContain('Finding reviewer#1:M1: Lets the guard allow a push.');
+    expect(p.run(['resolve', 'A.fixcap1', '--choice', '1']).code).toBe(0);
+
+    // A new design finding after the answer: one question about that one only.
+    change((o) => {
+      o.review_items?.push({ ...o.review_items[0], key: 'reviewer#2:H1', code: 'H1', text: '[security-design] Lets the guard allow a delete.' } as Item);
+    });
+    const second = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(second.code, second.all).toBe(8);
+    expect(second.all).toContain('Owner question A.fixcap1.2 registered');
+    expect(questions()['A.fixcap1.2'].text).toContain('Finding reviewer#2:H1: Lets the guard allow a delete.');
+    expect(questions()['A.fixcap1.2'].text).not.toContain('reviewer#1:M1');
+    expect(p.run(['resolve', 'A.fixcap1.2', '--choice', '1']).code).toBe(0);
+    const third = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(third.code, third.all).toBe(0);
+    expect(third.all).toContain("allowed by the owner's answer to A.fixcap1, A.fixcap1.2");
+  });
+
+  it('a round the owner allowed by answering about the finding withdraws the open cap question and prints its id', () => {
+    const p = project();
+    const file = path.join(p.folder, 'queue.json');
+    const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+    closedOnly(q);
+    Object.assign(q.tasks[0], {
+      status: 'review',
+      review_at: '2026-12-18T11:00:00.000Z',
+      max_fix_rounds: 1,
+      resumed: [{ round: 1, reason: 'fix', time: '2026-12-18T10:00:00.000Z' }],
+      waiting_on: ['A.fixcap1', 'A-LOCK'],
+    });
+    q.tasks[0].review_items[0] = { ...q.tasks[0].review_items[0], status: 'open', class: 'architecture', disposition: null };
+    q.question = {
+      'A.fixcap1': { type: 'question', text: 'Another round?', source: 'fix-round cap (A)' },
+      'A-LOCK': { type: 'question', text: 'Which lock should fix reviewer#1:M1?', category: 'architecture' },
+    };
+    q.resolved = ['A-LOCK'];
+    q.resolutions = { 'A-LOCK': { time: '2026-12-18T12:00:00.000Z', answer: 'One lock per file', by: 'owner' } };
+    fs.writeFileSync(file, JSON.stringify(q));
+    const r = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(r.code, r.all).toBe(0);
+    expect(r.all).toContain('Withdrew A.fixcap1 (the owner allowed the round another way, no answer needed).');
+    const after = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(Object.keys(after.question)).toEqual(['A-LOCK']);
+    expect(p.find().waiting_on).not.toContain('A.fixcap1');
+  });
+
+  it('OWNER CALL below the cap names only the cause that goes to the owner, not an unknown one beside it', () => {
+    const p = project();
+    const file = path.join(p.folder, 'queue.json');
+    const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+    closedOnly(q);
+    const open = { ...q.tasks[0].review_items[0], status: 'open', disposition: null };
+    q.tasks[0].review_items = [{ ...open, class: 'architecture' }, { ...open, key: 'reviewer#1:M2', code: 'M2', class: 'mystery' }];
+    fs.writeFileSync(file, JSON.stringify(q));
+    const r = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(r.code, r.all).toBe(8);
+    expect(r.all).toContain('OWNER CALL: A has a cause that needs the owner (architecture);');
   });
 
   // KS-S61 review (reviewer-tests#2:M1): a task back from a park may have its conflict found by the re-entry check, which
