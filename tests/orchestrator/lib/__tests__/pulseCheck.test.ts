@@ -58,6 +58,63 @@ describe('PERF-SMALL-1: the auto-unblock dry run skips the queue copy when nothi
   });
 });
 
+describe('FRICTION-FLOW-1 (FR-176): the FIX ROUTE line only when no round is on its way', () => {
+  const at = (min: number) => new Date(Date.UTC(2026, 11, 22, 12, min)).toISOString();
+  const now = Date.parse(at(60));
+  const finding = (x: object = {}) => ({ key: 'R1-H1', status: 'open', severity: 'H', class: 'correctness', mark: 'fix-round', text: 'x', added: at(10), sha: 'aaa', ...x });
+  const review = (x: object = {}) => task('A', { status: 'review', review_at: at(5), review_sha: 'aaa', review_items: [finding()], ...x });
+  const lines = async (o: object, facts: object = {}) => {
+    const { fixRouteItems } = await import('../../../../plugin/scripts/orchestrator/cli/pulse/collect.mjs');
+    return fixRouteItems({ tasks: [o] }, { now, deliveries: () => [], busy: () => new Set(), rows: () => [], ...facts });
+  };
+  const GIVEN = [expect.stringMatching(/^FIX ROUTE A: .*resume A --reason fix$/)];
+  const fix = (min: number, mode = 'new') => ({ round: 2, reason: 'fix', mode, time: at(min) });
+
+  it('the round is not started: the line is given', async () => {
+    expect(await lines(review())).toEqual(GIVEN);
+    expect(await lines(review({ attempts: [{ id: 'a1', state: 'ended' }] }))).toEqual(GIVEN);
+  });
+
+  it('the round is reserved, running or continued by the warm agent: no line', async () => {
+    for (const state of ['reserved', 'running']) expect(await lines(review({ attempts: [{ id: 'a1', state: 'ended' }, { id: 'a2', state }] }))).toEqual([]);
+    expect(await lines(review({ resumed: [fix(20, 'continue')] }))).toEqual([]);
+  });
+
+  it('the round is delivered (not received, being received, or received): no line', async () => {
+    expect(await lines(review(), { deliveries: (q: any) => q.tasks.map((o: any) => ({ id: o.id })) })).toEqual([]);
+    expect(await lines(review(), { busy: () => new Set(['A']) })).toEqual([]);
+    expect(await lines(review({ resumed: [fix(20)], report_received: Date.parse(at(30)), review_sha: 'bbb' }))).toEqual([]);
+  });
+
+  it('a reviewer of this delivery still runs: no line; when it has answered, the line comes', async () => {
+    const o = review({ review_package: '/p', review_reviewers: ['reviewer-tests'] });
+    const start = { event: 'start', agent_id: 'fake-agent-1', agent_type: 'reviewer-tests', time: at(50), track: 'A' };
+    expect(await lines(o, { rows: () => [start] })).toEqual([]);
+    expect(await lines(o, { rows: () => [start, { ...start, event: 'done', time: at(55) }] })).toEqual(GIVEN);
+  });
+
+  it('the review of the delivered round found something new, or the same again: the next round gets its line', async () => {
+    const received = { resumed: [fix(20)], report_received: Date.parse(at(30)), review_sha: 'bbb' };
+    expect(await lines(review({ ...received, review_items: [finding(), finding({ key: 'R2-H1', added: at(40), sha: 'bbb' })] }))).toEqual(GIVEN);
+    expect(await lines(review({ ...received, review_items: [finding({ sha: 'bbb' })] }))).toEqual(GIVEN);
+    expect(await lines(review({ ...received, review_items: [finding({ reopened: [{ at: at(40) }] })] }))).toEqual(GIVEN);
+  });
+
+  it('a round that ended with no delivery, or only a context round: the line is given', async () => {
+    expect(await lines(review({ resumed: [fix(20)], attempts: [{ id: 'a2', state: 'ended' }], report_received: Date.parse(at(4)) }))).toEqual(GIVEN);
+    expect(await lines(review({ resumed: [{ round: 2, reason: 'context', mode: 'new', time: at(20) }], report_received: Date.parse(at(30)) }))).toEqual(GIVEN);
+  });
+
+  it('failure path: a broken or missing attempt record, or a fact that cannot be read, gives the line as before', async () => {
+    for (const attempts of [undefined, null, 'broken', [null], [{}]]) expect(await lines(review({ attempts }))).toEqual(GIVEN);
+    const fail = () => {
+      throw new Error('cannot be read');
+    };
+    const o = review({ resumed: 'broken', review_package: '/p', review_reviewers: ['reviewer-tests'] });
+    expect(await lines(o, { deliveries: fail, busy: fail, rows: fail })).toEqual(GIVEN);
+  });
+});
+
 // PULSE-WIRING-TEST-1: the pulse's own call sites, with injected doubles and a temporary data folder (no process start:
 // the resume command, the track worktree check, the slot reading and the event log are doubles).
 const { autoReentryStep, autoUnblockStep } = await import('../../../../plugin/scripts/orchestrator/cli/pulseCheck.mjs');

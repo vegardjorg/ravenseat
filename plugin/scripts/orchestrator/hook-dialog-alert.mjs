@@ -72,6 +72,38 @@ const lockPid = (dir) => {
   }
 };
 
+/** The adapter that reads the transcript's rows. */
+const client = () => require('./lib/clients/index.js').clientFor();
+
+/** At most this much of a transcript is read at once: a result row can carry an image. */
+const READ_BYTES = 16 * 1024 * 1024;
+/** How much of a transcript's end holds the open calls: a call can carry a whole file. */
+const TAIL_BYTES = 1024 * 1024;
+
+/** The transcript's text from byte `from` on (the first READ_BYTES of it), or null when it cannot be read. */
+function readFrom(file, from) {
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const buf = Buffer.alloc(Math.max(0, Math.min(fs.fstatSync(fd).size - from, READ_BYTES)));
+    return buf.toString('utf8', 0, fs.readSync(fd, buf, 0, buf.length, from));
+  } catch {
+    return null; // error-ignored: not known, so the wait stays open
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+/** The calls the dialog can be about, and the transcript's size, so the waiter reads only what comes after. */
+function openNow(file) {
+  try {
+    const from = fs.statSync(file).size;
+    return { ...DA.openCalls(readFrom(file, Math.max(0, from - TAIL_BYTES)), { client: client() }), from };
+  } catch {
+    return {}; // error-ignored: no call known, the wait stays open until its alert
+  }
+}
+
 /** The file store of the waits (lib/dialogAlert.js io). Only the hook creates a file; only the waiter changes one. */
 function store(dir) {
   const file = (key) => path.join(dir, `${key}.json`);
@@ -122,6 +154,8 @@ function store(dir) {
         return null;
       }
     },
+    readFrom,
+    client: client(),
     endOf: (key) => {
       try {
         const t = Number(fs.readFileSync(path.join(dir, `${key}.end`), 'utf8'));
@@ -195,7 +229,8 @@ async function hook() {
   // gets no desktop toast and no background process.
   if (!runsQueue(input)) return;
   const dir = waitsDir();
-  DA.startWait(store(dir), input, watchedFile(input));
+  const where = watchedFile(input);
+  DA.startWait(store(dir), input, { ...where, ...openNow(where.watch) });
   if (alive(lockPid(dir))) return;
   // WINHIDE-3: a hook installs no hide default, so the waiter gets the preload through hiddenStart (no windows below it).
   const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--wait'], require('./lib/hideWindows.cjs').hiddenStart({

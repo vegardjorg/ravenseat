@@ -48,7 +48,13 @@ function makeIo({ beforeRelease = null as null | ((io: any) => void), stuck = fa
     remove: (key: string) => {
       if (!stuck) waits.delete(key);
     },
-    mtimeOf: (f: string) => mtimes.get(f) ?? null,
+    mtimeOf: () => null,
+    client: require('../../../../plugin/scripts/orchestrator/lib/clients/index.js').clientFor('claude'),
+    // The call c1 has its result once the clock is past the transcript's time.
+    readFrom: (f: string) =>
+      (mtimes.get(f) ?? Infinity) <= io.clock
+        ? JSON.stringify({ type: 'user', timestamp: new Date(mtimes.get(f)!).toISOString(), message: { content: [{ type: 'tool_result', tool_use_id: 'c1' }] } })
+        : '',
     endOf: () => null,
     appendRow: (row: any) => rows.push(row),
     send: () => {},
@@ -72,7 +78,7 @@ function makeIo({ beforeRelease = null as null | ((io: any) => void), stuck = fa
 
 /** What hook-dialog-alert.mjs does: save the wait, then start a waiter only when no live lock is there. */
 function hookArrives(io: any, watch: string) {
-  DA.startWait(io, { notification: 'permission_prompt' }, { watch, who: 'main' });
+  DA.startWait(io, { notification: 'permission_prompt' }, { watch, who: 'main', calls: ['c1'] });
   // The transcript moves later (the owner answers), so the wait can end.
   io.mtimes.set(watch, io.clock + 5 * MIN);
   return io.lock ? 'no waiter started' : 'waiter started';
