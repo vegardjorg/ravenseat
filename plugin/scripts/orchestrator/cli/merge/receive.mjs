@@ -367,6 +367,7 @@ export function receiveIntake() {
   // A cloud mission is built elsewhere and has no mark, so it is not checked.
   const suspicious = OM.suspicious([reportText, trackReply], o0?.cloud ? null : missionMark(o0));
   for (const l of OM.receiveLines(id, suspicious)) console.log(l);
+  for (const l of require('./lib/planCopy.js').receivePlans({ cls: o0.class, dir: reportPath ? path.dirname(reportPath) : path.join(scratch, id) })) console.log(l);
   if (asked) printQuestion(asked);
   ownerQuestionNote({ result, reportText, reply: trackReply });
   // The choices the track made itself: shown here and in the package so the owner reads them before the merge.
