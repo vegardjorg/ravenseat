@@ -305,7 +305,7 @@ function runsAsAgent(id, hostId) {
 /**
  * Does this client only run read-only here (no file changes, no commits)? An adapter says so with `readOnlyOnly: true`
  * (Codex: CX-0b prints the read-only form only; Antigravity, AGW-1: until build plan B6 verifies its hooks). A missing id is the default; an unknown one is false (its error comes
- * from validate). Used for the add/edit warning on writing work (fix round 1, L4).
+ * from validate). canDeliver below reads it for the add/edit warning on writing work (fix round 1, L4).
  * @param {string|null|undefined} [id]
  */
 function readOnlyOnly(id) {
@@ -314,6 +314,11 @@ function readOnlyOnly(id) {
   } catch {
     return false;
   }
+}
+
+/** Can this client hand in the delivery (lib/taskFields.js deliveryOf)? A read-only one hands in a report, never code. */
+function canDeliver(id, delivery) {
+  return delivery === 'report' || !readOnlyOnly(id);
 }
 
 /**
@@ -387,6 +392,7 @@ module.exports = {
   relayWord,
   runsAsAgent,
   readOnlyOnly,
+  canDeliver,
   commonArgs,
   commonFileName,
   launchThroughClient,

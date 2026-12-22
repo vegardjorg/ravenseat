@@ -1112,8 +1112,11 @@ function missionChecklist(task, { cli = 'ravenseat', tests = null, cls = null, l
   const accept = (Array.isArray(task?.acceptance) ? task.acceptance : []).filter((c) => typeof c === 'string' && c.trim());
   const done = typeof task?.done_when === 'string' && task.done_when.trim() ? task.done_when.trim() : null;
   const testCmd = typeof tests === 'string' && tests.trim() ? tests.trim().split('{files}').join('<files>') : null;
+  // DELIVERY-KIND-1: a task with a delivery field says what to hand in; a report-only one gets no commit and test lines.
+  const handIn = require('./lib/logic/missionDescriptor.js').handInLine(task);
+  const reportOnly = require('./lib/taskFields.js').deliveryOf({ class: cls, delivery: task?.delivery }) === 'report';
   const testPart =
-    cls === 'U'
+    reportOnly
       ? ''
       : testCmd
         ? `, and targeted tests (${CODE}${testCmd}${CODE}) green`
@@ -1131,7 +1134,8 @@ function missionChecklist(task, { cli = 'ravenseat', tests = null, cls = null, l
     testLevel === 'lint'
       ? '- [ ] Verify (test level lint): lint green and only the test files you added or changed green, run once at the end; no gates, no other tests.'
       : own('verify', `- [ ] Verify: ${CODE}${cli} gates --precheck${CODE} green${done ? `, the done command ${CODE}${cutTo(done, 120)}${CODE} exits 0` : ''}${testPart}.`),
-    own('commit', '- [ ] Committed with a pathspec (`git commit -m "..." -- <paths>`), nothing left uncommitted.'),
+    handIn && `- [ ] ${handIn}`,
+    handIn && reportOnly ? null : own('commit', '- [ ] Committed with a pathspec (`git commit -m "..." -- <paths>`), nothing left uncommitted.'),
     own('result', '- [ ] The RESULT line first in the answer and in track-result.md; owner questions registered with `ravenseat question`.'),
     ...(FAILURE_PATHS_CLASSES.includes(cls) && testLevel !== 'lint' ? ['', FAILURE_CHECK_HEADING, ...FAILURE_CHECK] : []),
   ]

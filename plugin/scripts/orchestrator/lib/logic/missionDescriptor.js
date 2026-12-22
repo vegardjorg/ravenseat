@@ -2,7 +2,8 @@
 // logic/missionDescriptor.js: the client-neutral mission descriptor that fill, start and resume build for a track
 // BEFORE any client format.
 //
-// missionDescriptor (task -> descriptor), effortFor (class -> effort), fillRecord (the neutral queue-fill.json fields)
+// missionDescriptor (task -> descriptor), effortFor (class -> effort), fillRecord (the neutral queue-fill.json fields),
+// handInLine (the task's delivery field as the mission line that says what to hand in; missionText.js missionChecklist)
 // and EXPECTS (what the queue expects back from every track).
 //
 // Why: the client adapters (lib/clients/<client>/) turn ONE neutral description of a mission into their own format
@@ -15,6 +16,8 @@
 // =============================================================
 'use strict';
 
+const { deliveryOf } = require('../taskFields.js');
+
 /** What the queue expects back from every track: track-result.md, handover.md and the RESULT line. */
 const EXPECTS = Object.freeze(['report', 'handover', 'result']);
 
@@ -26,6 +29,16 @@ const EXPECTS = Object.freeze(['report', 'handover', 'result']);
 function effortFor(cls) {
   return cls === 'D' || cls === 'D+' ? 'high' : 'medium';
 }
+
+/** What a track hands in per delivery (lib/taskFields.js deliveryOf), for the mission's closing checklist. */
+const HAND_IN = Object.freeze({
+  code: 'Hand in code: commits on your branch, which receive checks and merge takes in.',
+  report: 'Hand in a report: track-result.md, no commit and no merge. Where the mission asks for commits or gates, that does not apply here.',
+  'code-and-report': 'Hand in code and a report: commits on your branch and track-result.md. Without the report the delivery counts as PARTIAL.',
+});
+
+/** The line that tells the track what to hand in, or null for a task without a delivery field (the class text says it). */
+const handInLine = (task) => (task?.delivery == null ? null : HAND_IN[deliveryOf(task)]);
 
 /**
  * The mission descriptor for a track. The optional fields (worktree, model, sandbox, attempt_id, report_file) are left
@@ -54,6 +67,7 @@ function missionDescriptor(task, o) {
     base_sha: o.baseSha ?? null,
     prompt_file: o.promptFile ?? null,
     ...opt('report_file', o.reportFile),
+    delivery: deliveryOf(task),
     expects: [...EXPECTS],
     ...opt('model', o.model),
     effort: o.effort ?? effortFor(task.class),
@@ -82,4 +96,4 @@ function fillRecord(d) {
   };
 }
 
-module.exports = { EXPECTS, effortFor, missionDescriptor, fillRecord };
+module.exports = { EXPECTS, handInLine, effortFor, missionDescriptor, fillRecord };

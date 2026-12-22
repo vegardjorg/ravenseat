@@ -196,4 +196,17 @@ describe('clientWarning (fix round 1, L4)', () => {
     expect(F.clientWarning({ id: 'A', class: 'K' })).toBeNull();
     expect(F.clientWarning({ id: 'A', class: 'K', client: 'nope' })).toBeNull();
   });
+
+  it('goes by the delivery: a read-only client takes a report task of any class and is warned about on code (DELIVERY-KIND-1)', () => {
+    for (const cls of ['K', 'D', 'D+', 'U']) {
+      expect(F.clientWarning({ id: 'A', class: cls, client: second, delivery: 'report' }), cls).toBeNull();
+      for (const delivery of ['code', 'code-and-report'])
+        expect(F.clientWarning({ id: 'A', class: cls, client: second, delivery }), `${cls} ${delivery}`).toMatch(
+          new RegExp(`^WARNING: A: client ${second} only runs read-only here.*delivery is ${delivery}`),
+        );
+    }
+    expect(CL.canDeliver(second, 'report')).toBe(true);
+    expect(CL.canDeliver(second, 'code')).toBe(false);
+    expect(CL.canDeliver(DEFAULT, 'code')).toBe(true);
+  });
 });

@@ -48,6 +48,34 @@ describe('lib/taskFields.js', () => {
   });
 });
 
+// DELIVERY-KIND-1 (owner decision 22.12): what a task hands in is a field of its own; without it the class decides.
+describe('the delivery field (lib/taskFields.js deliveryOf, deliveryErrors)', () => {
+  const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic');
+  const task = (extra: Record<string, unknown>) => ({ id: 'A', title: 'x', domain: 'd', class: 'K', mission: 'm', ...extra });
+
+  it('takes code, report and code-and-report; validate (add, edit) refuses anything else with the three names', () => {
+    expect(F.KNOWN).toContain('delivery');
+    expect(F.dropQueueOwned({ delivery: 'report' })).toEqual([]);
+    for (const delivery of ['code', 'report', 'code-and-report', undefined, null])
+      expect(L.validate(task({ delivery })), String(delivery)).toEqual([]);
+    for (const delivery of ['review', 'Report', '', 7, ['report'], 'constructor'])
+      expect(L.validate(task({ delivery })), String(delivery)).toEqual([
+        `unknown delivery ${JSON.stringify(delivery)} (known: code, report, code-and-report)`,
+      ]);
+  });
+
+  it('without the field class U gives report and every other class code; the field wins over the class', () => {
+    expect(F.deliveryOf({ class: 'U' })).toBe('report');
+    for (const cls of ['K', 'D', 'D+', undefined]) expect(F.deliveryOf({ class: cls })).toBe('code');
+    expect(F.deliveryOf(null)).toBe('code');
+    for (const cls of ['K', 'D', 'D+', 'U'])
+      for (const delivery of ['code', 'report', 'code-and-report']) expect(F.deliveryOf({ class: cls, delivery })).toBe(delivery);
+    // A value that got past validate (a queue file edited by hand) is read as no field.
+    expect(F.deliveryOf({ class: 'U', delivery: 'nope' })).toBe('report');
+    expect(F.deliveryOf({ class: 'K', delivery: 'nope' })).toBe('code');
+  });
+});
+
 // ADD-QUEUE-FIELDS-1: one list of the fields only the queue sets, read by add (drops them) and edit.
 describe('the queue-owned fields (lib/taskFields.js QUEUE_OWNED)', () => {
   const CLI_DIR = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'cli');

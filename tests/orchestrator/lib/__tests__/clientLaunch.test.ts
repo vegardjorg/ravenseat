@@ -132,6 +132,22 @@ describe('lib/clientLaunch.js (CLIENT-LAUNCH-1)', () => {
       });
     }
 
+    // DELIVERY-KIND-1: launchable hands the task's delivery on to readyFor, for a queue task and for its descriptor.
+    it.each([
+      ['U', 'code', false],
+      ['U', 'code-and-report', false],
+      ['K', 'report', true],
+    ])('read-only Codex, class %s with delivery %s: launchable %s', (cls, delivery, ok) => {
+      const reg = fakeRegistry([claude, codexAdapter(launch)]);
+      const t = { id: 'CX', class: cls, client: 'codex', delivery };
+      for (const o of [t, descriptorOf(t)]) {
+        const r = CLN.launchable(o, ON, { clients: reg });
+        expect(r.ok, r.why).toBe(ok);
+        if (!ok) expect(r.why).toContain(`class ${cls} with delivery ${delivery} writes`);
+      }
+      expect(CLN.plan([descriptorOf(t)], ON, { clients: reg }).launch).toHaveLength(ok ? 1 : 0);
+    });
+
     it('an unknown client, and --no-launch', () => {
       const reg = fakeRegistry([claude, codexAdapter(launch)]);
       expect(CLN.launchable({ client: 'nope', class: 'U' }, ON, { clients: reg })).toMatchObject({ ok: false, why: 'unknown client' });
@@ -404,6 +420,10 @@ describe('lib/clientLaunch.js (CLIENT-LAUNCH-1)', () => {
   it('readyFor: read-only takes U only; unknown readiness is refused', () => {
     expect(CLN.readyFor({ id: 'codex', readOnlyOnly: true }, 'U')).toEqual({ ok: true, why: null });
     expect(CLN.readyFor({ id: 'codex', readOnlyOnly: true }, 'K').ok).toBe(false);
+    // DELIVERY-KIND-1: the delivery decides when the task names one, whatever the class.
+    expect(CLN.readyFor({ id: 'codex', readOnlyOnly: true }, 'K', 'report')).toEqual({ ok: true, why: null });
+    expect(CLN.readyFor({ id: 'codex', readOnlyOnly: true }, 'U', 'code').ok).toBe(false);
+    expect(CLN.readyFor({ id: 'codex', readOnlyOnly: true }, 'U', 'code-and-report').why).toContain('delivery code-and-report');
     expect(CLN.readyFor({ id: 'x' }, 'U').ok).toBe(false);
     expect(CLN.readyFor(null, 'U').ok).toBe(false);
   });

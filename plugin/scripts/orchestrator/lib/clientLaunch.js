@@ -9,8 +9,8 @@
 // When a task is launched (launchable, fail closed at every step):
 //   1. its client is known and is not an agent of the running host (a Claude task always keeps the Agent path);
 //   2. clients.<id>.autoLaunch is exactly true (default false, lib/queueConfig.js);
-//   3. the client is ready for the task's class (readyFor): a read-only client (adapter readOnlyOnly, Codex until
-//      CODEX-WRITE-1, Antigravity until build plan B6) only takes class U; a client that does not say what it can do
+//   3. the client is ready for the task's delivery (readyFor): a read-only client (adapter readOnlyOnly, Codex until
+//      CODEX-WRITE-1, Antigravity until build plan B6) only takes delivery report (the default of class U); a client that does not say what it can do
 //      is not ready (unknown readiness never launches a write class);
 //   4. there is a launcher: the adapter's own launch(), else clients.<id>.launch (an argv list, only for this client's
 //      tasks), else tracks.launch. No adapter has launch() today, so lib/clients/index.js launchThroughClient falls
@@ -35,9 +35,6 @@
 // =============================================================
 'use strict';
 
-/** The classes a read-only client may take: investigations and reviews (no file changes, no commits). */
-const READ_ONLY_CLASSES = Object.freeze(['U']);
-
 /** The registry, loaded on first use (select.js calls launchable on a hot path). */
 const registry = () => require('./clients/index.js');
 
@@ -54,17 +51,19 @@ function autoLaunchOn(cfg, id) {
 }
 
 /**
- * Is the client ready for a task of this class? A read-only adapter (readOnlyOnly: true) takes READ_ONLY_CLASSES
- * only; any other adapter has no known readiness here and is refused (fail closed).
+ * Is the client ready for a task of this class and delivery? A read-only adapter (readOnlyOnly: true) takes a task that
+ * hands in a report only (lib/taskFields.js deliveryOf: the delivery field, else class U); any other adapter has no
+ * known readiness here and is refused (fail closed).
  * @returns {{ ok: boolean, why: string|null }}
  */
-function readyFor(adapter, cls) {
+function readyFor(adapter, cls, delivery = null) {
   const id = adapter?.id ?? 'unknown';
   if (!adapter || typeof adapter !== 'object') return { ok: false, why: 'unknown client' };
   if (adapter.readOnlyOnly === true) {
-    return READ_ONLY_CLASSES.includes(cls)
+    const hands = require('./taskFields.js').deliveryOf({ class: cls, delivery });
+    return hands === 'report'
       ? { ok: true, why: null }
-      : { ok: false, why: `${id} runs read-only here and class ${cls ?? '(none)'} writes (only ${READ_ONLY_CLASSES.join(', ')})` };
+      : { ok: false, why: `${id} runs read-only here and class ${cls ?? '(none)'} with delivery ${hands} writes (only delivery report, the default of class U)` };
   }
   return { ok: false, why: `${id}: its readiness for class ${cls ?? '(none)'} is not known, so it is not launched` };
 }
@@ -102,7 +101,7 @@ function launchable(o, cfg, { clients = registry(), hostId = null } = {}) {
   const id = adapter.id;
   if (clients.runsAsAgent(id, hostId)) return { ok: false, agent: true, why: `${id} runs as an agent here` };
   if (!autoLaunchOn(cfg, id)) return { ok: false, why: `clients.${id}.autoLaunch is off` };
-  const ready = readyFor(adapter, o?.class);
+  const ready = readyFor(adapter, o?.class, o?.delivery);
   if (!ready.ok) return { ok: false, why: ready.why };
   const own = launcherCfg(cfg, id);
   if (own.error) return { ok: false, why: own.error };
@@ -310,7 +309,6 @@ function foldEvents(events, text, attemptId) {
 }
 
 module.exports = {
-  READ_ONLY_CLASSES,
   clientSetting,
   autoLaunchOn,
   readyFor,

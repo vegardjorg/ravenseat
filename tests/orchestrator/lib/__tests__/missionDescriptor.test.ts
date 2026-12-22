@@ -9,6 +9,8 @@ import { describe, it, expect } from 'vitest';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const MD = require('../../../../plugin/scripts/orchestrator/lib/logic/missionDescriptor.js');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const MT = require('../../../../plugin/scripts/orchestrator/missionText.js');
 
 const task = { id: 'K3', class: 'K', branch: 'queue/K3', migr_block: 120, title: 'not in the descriptor' };
 
@@ -24,6 +26,7 @@ describe('missionDescriptor', () => {
       branch: 'queue/K3',
       base_sha: 'abc',
       prompt_file: '/s/prompt-K3.md',
+      delivery: 'code',
       expects: ['report', 'handover', 'result'],
       effort: 'medium',
       migr_block: 120,
@@ -72,6 +75,33 @@ describe('missionDescriptor', () => {
     const d = MD.missionDescriptor(task, { client: 'claude' });
     expect(d.expects).not.toBe(MD.EXPECTS);
     expect(Object.isFrozen(MD.EXPECTS)).toBe(true);
+  });
+
+  // DELIVERY-KIND-1: the descriptor carries the delivery, and the mission's closing checklist says what to hand in.
+  it('the descriptor names the delivery: the field, else the class', () => {
+    const of = (t: Record<string, unknown>) => MD.missionDescriptor({ id: 'A', ...t }, { client: 'claude' }).delivery;
+    expect(of({ class: 'U' })).toBe('report');
+    expect(of({ class: 'D' })).toBe('code');
+    expect(of({ class: 'D', delivery: 'report' })).toBe('report');
+    expect(of({ class: 'U', delivery: 'code-and-report' })).toBe('code-and-report');
+  });
+
+  it('the mission text tells the track what to hand in when the task names a delivery', () => {
+    const text = (delivery?: string, cls = 'K'): string => MT.missionChecklist({ id: 'A', class: cls, delivery }, { cls, tests: 'run {files}' });
+    const handIn = (t: string) => t.split('\n').filter((l) => l.includes('Hand in'));
+    expect(handIn(text('code'))).toEqual([expect.stringContaining('Hand in code: commits on your branch')]);
+    expect(handIn(text('code-and-report'))).toEqual([expect.stringContaining('Hand in code and a report: commits on your branch and track-result.md')]);
+    expect(text('code-and-report')).toContain('Committed with a pathspec');
+    const report = text('report');
+    expect(handIn(report)).toEqual([expect.stringContaining('Hand in a report: track-result.md, no commit and no merge')]);
+    // The lines about commits and tests would say the opposite.
+    expect(report).not.toContain('Committed with a pathspec');
+    expect(report).not.toContain('targeted tests');
+    // A class U task that hands in code gets the test line of a code task.
+    expect(text('code', 'U')).toContain('targeted tests');
+    // No field: the mission text is as before.
+    expect(handIn(text())).toEqual([]);
+    expect(text()).toContain('Committed with a pathspec');
   });
 
   it('fillRecord: the neutral queue-fill.json fields', () => {

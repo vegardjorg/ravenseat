@@ -91,6 +91,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Choose the model and effort for one task, with `--model` and `--effort` on `ravenseat add` and `edit` or in the board's Edit form; the open card says what a waiting task will run with and where it comes from.
 - The test weakening warning at receive also names a JS or TS test that was commented out in a file that keeps other tests. It is a warning only.
 - On a wide window the board shows four overview numbers, a Decisions list by day with filter tabs, progress bars and a late mark on Flat cards, and a Timeline with Today, status rows and week and month ranges.
+- A task can say what it hands in with `delivery` (`code`, `report` or `code-and-report`), so a review or an investigation of any class is received as a report without a commit or a merge.
 
 ### Changed
 - Board Settings shows each setting with its name, control and one short line, the rest of the help behind its "?" button, and the rows appear at once while the tidy count fills in after.
