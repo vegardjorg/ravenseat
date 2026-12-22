@@ -173,7 +173,7 @@ let mergeHeadFile = null;
   // MERGE-GATE-GIT-1: where the five marker files are, in one git call (whether one is there is looked at on disk). An
   // answer that is not one line per name: each name is asked on its own, as before.
   const markers = ['MERGE_HEAD', 'rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD', 'REVERT_HEAD'];
-  const all = spawnSync('git', ['rev-parse', ...markers.flatMap((m) => ['--git-path', m])], { encoding: 'utf8' });
+  const all = spawnSync('git', ['rev-parse', ...markers.flatMap((m) => ['--git-path', m])], { encoding: 'utf8', windowsHide: true });
   const paths = all.status === 0 ? all.stdout.split(/\r?\n/).filter((l) => l.trim()) : [];
   if (paths.length === markers.length) mergeHeadFile = path.resolve(paths[0].trim());
   const gitPath = (name) => {
