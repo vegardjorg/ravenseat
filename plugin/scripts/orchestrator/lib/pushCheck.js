@@ -47,12 +47,6 @@ function ciProofShas(text) {
   return out;
 }
 
-/** Can a CI run count as proof here: push.ciProof on and a workflow named, as gateEvidence.js ciProof asks. Pure. */
-function ciProofCounts(cfg) {
-  const s = require('./ciWatch.js').ciProofSetup(cfg);
-  return s.enabled && s.workflows.length > 0;
-}
-
 /**
  * The one line. `base` is the proven commit, or null when none of the unpushed commits is. `full` and `ci`: the ways to a
  * proof set up in the project; only those are offered. Pure.
@@ -82,7 +76,7 @@ function proofNote({ git, folder, cfg, from, to, branch = to, verdict = null, re
     const max = noteCommitsOf(cfg);
     if (!max) return null;
     const full = GE.strictFullVerdict([], { sha: '', cfg }) !== 'off';
-    const ciWay = ciProofCounts(cfg);
+    const ciWay = require('./pushBatch.js').ciProofOn(cfg);
     if (!full && !ciWay) return null;
     const counted = (args) => {
       const n = String(git(['rev-list', '--count', ...args, '--']) ?? '').trim();

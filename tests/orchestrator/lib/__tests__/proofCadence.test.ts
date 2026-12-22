@@ -12,6 +12,7 @@ import path from 'node:path';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const PC = require('../../../../plugin/scripts/orchestrator/lib/pushCheck.js') as any;
+const PB = require('../../../../plugin/scripts/orchestrator/lib/pushBatch.js') as any;
 const GE = require('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js') as any;
 const QC = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js') as any;
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
@@ -69,6 +70,12 @@ describe('push.proofNoteCommits', () => {
     const g = gitWith(500);
     expect(note({ git: g.git, cfg: cfg({ proofNoteCommits: 0 }) })).toBeNull();
     expect(g.calls).toEqual([]);
+  });
+
+  it('setupProblems names a negative, fractional or non-number value, and accepts 0, a whole number and no value', () => {
+    for (const bad of [-1, 2.5, '50', null])
+      expect(PB.setupProblems({ proofNoteCommits: bad })).toEqual(['push.proofNoteCommits must be a whole number >= 0']);
+    for (const good of [{}, { proofNoteCommits: 0 }, { proofNoteCommits: 250 }]) expect(PB.setupProblems(good)).toEqual([]);
   });
 });
 
