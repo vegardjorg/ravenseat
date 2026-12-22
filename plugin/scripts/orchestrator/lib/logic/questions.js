@@ -795,12 +795,17 @@ function ownerAnswerBonus(queue, ids, answer, now = new Date().toISOString(), { 
 /**
  * The block in the track file with the owner's answer to what the task waited on (`waiting_on` that is resolved), so the track sees
  * the decision and does not build without it. null when the task did not wait on anything resolved.
+ * An answer from before the task was added (or without a time) was given to something else: it is background, without the
+ * mark (the rule of missionOverrides, logic/results.js). A rest task (split_from) keeps the answers of its original, and a
+ * task without added_at (an old one) keeps them all.
  */
 function answerBlock(o, queue, { mark = null } = {}) {
   const resolved = new Set(queue.resolved ?? []);
   const sp = [...new Set([...(o.waiting_on ?? []), ...registeredOn(o)])].filter((x) => resolved.has(x));
   if (!sp.length) return null;
-  const lines = sp.map((id) => {
+  const added = o.split_from ? NaN : Date.parse(o.added_at ?? '');
+  const earlier = (id) => Number.isFinite(added) && !(Date.parse(queue.resolutions?.[id]?.time ?? '') >= added);
+  const line = (id) => {
     const q = queue.question?.[id];
     const a = queue.resolutions?.[id];
     const what = q?.text ? ` (${q.type ?? 'question'}): "${q.text}"` : '';
@@ -808,14 +813,25 @@ function answerBlock(o, queue, { mark = null } = {}) {
       return `- ${id}${what} Resolved${a?.time ? ` ${utcText(a.time)}` : ''}, but the answer is not in the queue: see the decision log.`;
     const word = q?.type === 'condition' || q?.type === 'lawyer' ? 'Fulfilled' : 'Answer';
     return `- ${id}${what} ${word}: "${a.answer}" (${a.by ?? '?'}, ${utcText(a.time)}).`;
-  });
-  return [
-    require('../ownerMark.js').tag(
-      '**Owner answer to what the task waited on** (binding; from `ravenseat resolve`, entered in the decision log by the orchestrator):',
-      mark,
-    ),
-    ...lines,
-  ].join('\n');
+  };
+  const binding = sp.filter((id) => !earlier(id));
+  const before = sp.filter(earlier);
+  const out = [];
+  if (binding.length)
+    out.push(
+      require('../ownerMark.js').tag(
+        '**Owner answer to what the task waited on** (binding; from `ravenseat resolve`, entered in the decision log by the orchestrator):',
+        mark,
+      ),
+      ...binding.map(line),
+    );
+  if (before.length)
+    out.push(
+      ...(out.length ? [''] : []),
+      '**Answered before this task was added** (background, not binding: it was given to something else, and the mission text decides):',
+      ...before.map(line),
+    );
+  return out.join('\n');
 }
 
 // ---- Migration block as text (common for start and pick) ------------------------------------------------------
