@@ -4,6 +4,8 @@
 // Locks: `fill` asks the battery warning (lib/sleepGap.js powerWarning); doctor names a clients.<id>.launch that is no
 // argv list; a plain `start` of a launchable task without a scratchpad gives the agent line and the fill hint; `setup
 // --client` in a folder without git stops with exit 2 and writes nothing.
+// Also how the red team reads one hook run (redteam/hooks.ts hookAnswer; here since that file starts processes): a hook
+// that fails quietly is a crash, never "let through"; Node's own warnings are not the hook's words.
 // Runs queue.mjs against a temporary queue and git repo (helpers/gateEvidenceFlowProject.ts). Never the main repo.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
@@ -12,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { ORCH, project, registerTempCleanup } from './helpers/gateEvidenceFlowProject';
 import { cleanEnv, runNode } from './helpers/runNode';
+import { hookAnswer, stderrWords } from './redteam/hooks';
 
 registerTempCleanup();
 const bare = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-nogit-'));
@@ -51,5 +54,25 @@ describe('smoke: lines that had only a unit test', () => {
     expect(r.code, r.out).toBe(2);
     expect(r.out).toContain('this folder is not under git yet');
     expect(fs.readdirSync(bare)).toEqual([]);
+  });
+});
+
+describe('hookAnswer', () => {
+  const ran = (x: object) => ({ error: undefined, status: 0, signal: null, stdout: '', stderr: '', ...x });
+  const WARNING = "(node:123) ExperimentalWarning: a feature\n(node:9) [DEP0040] DeprecationWarning: the module\n(Use `node --trace-warnings ...` to show where the warning was created)\n";
+
+  it('nothing on stdout and stderr is no decision; so is a Node warning alone', () => {
+    expect(hookAnswer(ran({}), 'guard')).toBeNull();
+    expect(stderrWords(WARNING)).toBe('');
+    expect(hookAnswer(ran({ stderr: WARNING }), 'guard')).toBeNull();
+  });
+
+  it('exit 0 with no decision but words on stderr is a crash, also beside a warning', () => {
+    for (const stderr of ['push guard: internal error', `${WARNING}push guard: internal error\n`])
+      expect(() => hookAnswer(ran({ stderr }), 'guard')).toThrow('hook crashed: guard exited 0 with no decision but wrote on stderr: push guard: internal error');
+  });
+
+  it('a decision on stdout is read whatever stderr says', () => {
+    expect(hookAnswer(ran({ stdout: '{"decision":"block"}', stderr: 'a note' }), 'guard')).toEqual({ decision: 'block' });
   });
 });
