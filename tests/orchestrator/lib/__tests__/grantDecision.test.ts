@@ -677,6 +677,73 @@ describe('OWNED-FILES-AUTO-1: tests that import an owned file, and the files nev
     });
   });
 
+  describe('ALIAS-READ-1: the path aliases of main and of the track\'s own copy both count', () => {
+    const TEXT = `${IMPORTS}vi.mock('@s/session');`;
+    const ALIAS = '{ "compilerOptions": { "paths": { "@s/*": ["./src/auth/*"] } } }';
+    const NONE = '{ "compilerOptions": {} }';
+    const wide = { protectedPaths: [...STANDARD, 'src/'] };
+    /** The track's tsconfig.json and main's: null is no file, 'broken' is a read that fails. */
+    const two = (own: string | null, main: string | null) => (p: string, { mainOnly = false } = {}) => {
+      if (p !== 'tsconfig.json') return files({ [P]: TEXT })(p);
+      const text = mainOnly ? main : own;
+      if (text === 'broken') throw new Error('EBUSY');
+      return text;
+    };
+    const plain = { decision: 'grant', rule: 'plausible' };
+
+    it.each([
+      ['on main, taken out in the track', NONE, ALIAS, /auth or RLS code by a path alias on main/],
+      ['on main, tsconfig.json deleted in the track', null, ALIAS, /auth or RLS code by a path alias on main/],
+      ['added by the track', ALIAS, NONE, /auth or RLS code/],
+      ['added by the track, main cannot be read', ALIAS, 'broken', /auth or RLS code/],
+    ])('an alias to auth code %s: granted, and reviewer-security is told', (_label, own, main, why) => {
+      const d = decide(P, two(own, main), wide);
+      expect(d).toMatchObject({ decision: 'grant', rule: 'review-grant', reason: expect.stringMatching(why) });
+      const told = GD.reviewGrants(t(), [P], { protectedPaths: wide.protectedPaths, autoGrant: () => d.reason });
+      expect(GD.reviewGrantBrief(told)).toContain(P);
+    });
+
+    it.each([
+      ['no tsconfig.json in either', null, null],
+      ['main cannot be read', NONE, 'broken'],
+      ['a tsconfig.json on main that does not parse', NONE, '{ broken'],
+    ])('%s: as before', (_label, own, main) => {
+      expect(decide(P, two(own, main), wide)).toMatchObject(plain);
+      expect(decide(P, two(own, main))).toMatchObject({ rule: 'follow-on' });
+    });
+
+    it('main\'s alias alone never turns a grant into a question, also where a review-grant is not given', () => {
+      // A mission that cannot be read gives no review-grant (missionUnread); the plausible grant stays a grant.
+      const task = t({ mission: 'docs/missions/gone.md' });
+      const o = { ...wide, readMission: () => null };
+      expect(decide(P, two(NONE, NONE), o, task)).toMatchObject(plain);
+      expect(decide(P, two(NONE, ALIAS), o, task)).toMatchObject({ decision: 'grant', rule: 'review-grant' });
+      expect(decide(P, two(ALIAS, NONE), o, task)).toMatchObject({ decision: 'ask' });
+    });
+  });
+
+  describe('ALIAS-READ-1: the review-grants of a packed task', () => {
+    const remark = (p: string) => `2026-12-22T00:00:00.000Z ${require('../../../../plugin/scripts/orchestrator/lib/ownedFilesAdd.js').grantedRemark([{ path: p, reason: 'review-grant: a hook' }])}`;
+    const part = (id: string, p: string, extra: Task = {}) => ({ id, status: 'cancelled', remarks: [remark(p)], ...extra });
+    const paths = (list: { path: string }[]) => list.map((g) => g.path);
+
+    it('reads the parts in the queue, the archived ones and the parts of a part, each once', () => {
+      const pack = { id: 'P', merged_from: ['A-RV1', 'B-RV1', 'gone'] };
+      const tasks = [pack, part('A-RV1', 'hooks/a.mjs', { merged_from: ['C-RV1', 'P'] })];
+      const archive = () => [part('B-RV1', 'hooks/b.mjs'), part('C-RV1', 'hooks/c.mjs')];
+      expect(paths(GD.reviewGrants(pack, [], { tasks, archive })).sort()).toEqual(['hooks/a.mjs', 'hooks/b.mjs', 'hooks/c.mjs']);
+    });
+
+    it('an archive that cannot be read throws (receive then asks for the whole diff), and is read only for a part that is not in the queue', () => {
+      const archive = () => {
+        throw new Error('broken');
+      };
+      expect(() => GD.reviewGrants({ id: 'P', merged_from: ['A-RV1'] }, [], { archive })).toThrow('broken');
+      expect(paths(GD.reviewGrants({ id: 'P', merged_from: ['A-RV1'] }, [], { tasks: [part('A-RV1', 'hooks/a.mjs')], archive }))).toEqual(['hooks/a.mjs']);
+      expect(GD.reviewGrants({ id: 'P' }, [], { archive })).toEqual([]);
+    });
+  });
+
   it('the own changelog fragment stays a grant for a task with an auth word in its id', () => {
     expect(decide('changelog.d/AUTH-1.md', files(), {}, t({ id: 'AUTH-1' }))).toMatchObject({ decision: 'grant', rule: 'follow-on' });
   });

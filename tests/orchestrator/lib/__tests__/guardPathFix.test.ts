@@ -47,6 +47,8 @@ describe('pathFixItems: a path fix', () => {
     expect(judge([item(swap('a.test.mjs tests/guards/b.test.mjs', 'a.test.mjs'))]).fixes.get('W1')).toEqual([
       { guard: 'G-42', field: 'command', from: 'tests/guards/b.test.mjs', to: null },
     ]);
+    // A drop names no new file, so it needs no fact about what the merge changed.
+    expect(taken(swap('a.test.mjs tests/guards/b.test.mjs', 'a.test.mjs'), { changed: undefined })).toEqual(['W1']);
     expect(taken(swap('tests/guards/f.test.mjs', 'tests/guards/c.test.mjs'))).toEqual(['W1']);
     expect(taken(swap('scripts/old-check.mjs', 'scripts/new-check.mjs'))).toEqual(['W1']);
   });

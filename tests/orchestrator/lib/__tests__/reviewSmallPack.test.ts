@@ -103,6 +103,19 @@ describe('H7a: find with its own options before the paths', () => {
     expect(finding(`find ${options}${above} -name 'x*' -delete`)).toMatchObject({ decision: 'ask', rule: 'owner-record-write' });
   });
 
+  it.each(['-E ', '-x ', '-LE ', '-f ', '-xf ', '-E -f other -- ', '-Z ', '-D tree -E '])('BSD or unknown options too: find %sasks when a path holds the record', (options) => {
+    expect(finding(`find ${options}${above} -name 'x*' -delete`)).toMatchObject({ decision: 'ask', rule: 'owner-record-write' });
+  });
+
+  it('paths read from a file cannot be checked, so a find that deletes them asks; one that only lists does not', () => {
+    for (const c of ['find -files0-from list -delete', "find -files0-from list -name '*.tmp' -delete"]) expect(finding(c), c).toMatchObject({ decision: 'ask' });
+    expect(finding('find -files0-from list -print')).toBeNull();
+  });
+
+  it('BSD options before another path pass', () => {
+    for (const c of ["find -E src -name '*.tmp' -delete", "find -x -f src -name '*.tmp' -delete", "find -type f -name '*.tmp' -delete", 'find -empty -delete']) expect(finding(c), c).toBeNull();
+  });
+
   it('a normal find passes, also in the repo when its path is another folder, and with no path at all elsewhere', () => {
     const repo = path.resolve('/work/repo');
     for (const c of ["find -L src -name '*.tmp' -delete", 'find -L src -name x -exec rm {} +', "find -L -- src -name '*.tmp' -delete","find -L . -name '*.js'"]) expect(finding(c, repo), c).toBeNull();

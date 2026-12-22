@@ -281,10 +281,18 @@ function globSegment(seg) {
 /**
  * PERM-12B r4: the place ('t' transcript folder, 's' spent record) a write target can reach, or null: the place, inside
  * it, or above it for a remove (any write for 't'); globs match per segment; without cwd a relative path matches ends.
+ * WIN-NAMES-ALL-1: on win32 the names as Windows opens them count too (cmd writes x. to x). Both readings are checked,
+ * since a colon in a glob ([o:]*) is no stream.
  */
 function targetReach(target, kind, { places, cwd, platform }) {
   let form = shellPathForm(target.replace(/^~(?=\/|\\|$)/, () => require('node:os').homedir()), platform);
   if (!isAbsForm(form) && cwd) form = shellPathForm(`${cwd}/${form}`, platform);
+  const opened = require('../pathKey.js').windowsNames(form, platform);
+  return formReach(form, kind, places) ?? (opened === form ? null : formReach(opened, kind, places));
+}
+
+/** targetReach for one reading of the path (a shellPathForm). */
+function formReach(form, kind, places) {
   const glob = GLOB.test(form);
   for (const [name, place] of places) {
     const above = kind === 'remove' || name === 't';
@@ -740,12 +748,24 @@ function writeTargets(cmd, ctx = {}) {
       /^-(?:delete|fprint\w*)$/i.test(optionWord(a.text)) || (/^-(?:exec|execdir|ok|okdir)$/i.test(optionWord(a.text)) && runsWrite(j)));
     if (!writes) return out;
     kind = 'remove';
-    // find's own options come before its paths: -H, -L, -P, -D <what> and -O<number>; one -- may end them
+    // find's own options come before its paths: -H, -L, -P, -D <what> and -O<number>, on BSD and macOS also -E, -X, -d, -s,
+    // -x (together too: -LE) and -f <path>, which is a path itself; one -- may end them
     let from = 0;
-    while (/^-(?:[HLPD]|O\d+)$/.test(optionWord(args[from]?.text))) from += optionWord(args[from].text) === '-D' ? 2 : 1;
+    const named = [];
+    for (let t; (t = optionWord(args[from]?.text)); ) {
+      if (/^-(?:[EHLPXdsx]+|O\d+)$/.test(t)) from++;
+      else if (t === '-D') from += 2;
+      else if (/^-[EHLPXdsx]*f$/.test(t)) {
+        if (args[from + 1]) named.push(args[from + 1]);
+        from += 2;
+      } else break;
+    }
     if (optionWord(args[from]?.text) === '--') from++;
     const k = args.findIndex((a, j) => j >= from && /^[-(!]/.test(optionWord(a.text)));
-    paths = args.slice(from, k < 0 ? args.length : k);
+    paths = [...named, ...args.slice(from, k < 0 ? args.length : k)];
+    // An option not known here (one letter, or a capital first) may hide a path, and -files0-from reads the paths from a file.
+    const hidden = args.find((a, j) => (j === from && /^-(?:.|[A-Z]\w*)$/.test(optionWord(a.text))) || optionWord(a.text) === '-files0-from');
+    if (hidden) paths.push({ text: '.', unread: true });
     if (!paths.length) paths = [{ text: '.', unread: false }];
   }
   if (!kind) return out;

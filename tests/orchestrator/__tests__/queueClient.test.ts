@@ -303,6 +303,16 @@ describe('a codex task is never started as a Claude agent', () => {
     expect(fs.existsSync(path.join(wt, 'left-over.txt'))).toBe(true);
   }, 120_000);
 
+  // e2e-ok: the failing status is git's own, on a real worktree whose index is broken
+  it('a reused worktree git cannot read gives a warning that says so', () => {
+    const p = twoTasks();
+    const wt = worktreeOf(p, 'CX1');
+    p.g(['worktree', 'add', '-q', '-b', 'queue/CX1', wt]);
+    fs.writeFileSync(p.g(['-C', wt, 'rev-parse', '--path-format=absolute', '--git-path', 'index']), 'broken');
+    const r = p.run('pick', 'CX1', '--by', 'owner', '--scratchpad', p.scratch);
+    expect(r.out.match(/^WARNING: CX1 reuses the worktree .*queue-CX1, which could not be checked for uncommitted changes\.$/gm)).toHaveLength(1);
+  }, 120_000);
+
   // e2e-ok: the error text comes from the real prepare-track process, and the worktree it leaves is a real one
   it('a failing prepare-track leaves the worktree and prints its exact error', () => {
     const p = twoTasks();

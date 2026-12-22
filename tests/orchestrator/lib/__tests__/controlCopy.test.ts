@@ -87,6 +87,22 @@ describe('lib/controlCopy.js', () => {
     }
   });
 
+  it('a command continued over two lines with a backslash is read as one, so its password is found', () => {
+    for (const nl of ['\n', '\r\n']) {
+      put('CLAUDE.local.md', ['Run `mytool', ' --user a', ' --password', ' fake-pw1`'].join(` \\${nl}`));
+      expect(start().kept, JSON.stringify(nl)).toEqual([]);
+      put('CLAUDE.local.md', ['Run `mytool', ' --user a', ' --verbose`'].join(` \\${nl}`));
+      expect(start().kept, JSON.stringify(nl)).toEqual(['CLAUDE.local.md']);
+    }
+  });
+
+  it('a password on a line of its own is found also when the line before ends in a backslash', () => {
+    for (const nl of ['\n', '\r\n']) {
+      put('CLAUDE.local.md', `Run:\\${nl}PGPASSWORD=fake-pw1 psql${nl}`);
+      expect(start().kept, JSON.stringify(nl)).toEqual([]);
+    }
+  });
+
   it('a text file with ordinary commands and words about secrets is still copied', () => {
     put('CLAUDE.local.md', "Don't print the token.\nRun `npm test -- --grep x` and `mytool --password-file ./pw.txt`.\nThe `--token` flag takes $TOKEN: mytool --token $TOKEN\n");
     expect(start().kept).toEqual(['CLAUDE.local.md']);
