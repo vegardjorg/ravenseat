@@ -40,7 +40,7 @@
 // for it. spawnSync keeps a fallback limit a little above the budget, for a supervisor that cannot end.
 //
 // Pure except the runs. Tested in lib/__tests__/doneCheck.test.ts (a hanging command leaves no process behind),
-// lib/__tests__/treeRunPipeHeld.test.ts (a leftover process holds the output) and
+// lib/__tests__/processGuard.test.ts (a leftover process holds the output) and
 // __tests__/redteam/rt15-hanging-gate.test.ts (a runner killed without warning takes its command along).
 // =============================================================
 'use strict';
