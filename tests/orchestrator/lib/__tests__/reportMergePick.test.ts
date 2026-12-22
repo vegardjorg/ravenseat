@@ -49,6 +49,26 @@ describe('reportMergeStop: merge of a report delivery (CLW-2B)', () => {
   });
 });
 
+describe('the delivery field decides over the class (DELIVERY-KIND-1 wiring)', () => {
+  it('a class K report task is a report delivery at merge and in the pick text', async () => {
+    const { reportMergeStop } = await checks();
+    const { pickDoneLines, handRunDoneLine } = await run();
+    const o = { ...received, class: 'K', delivery: 'report' };
+    expect(reportMergeStop(o, { commits: 0, cli: 'rs' })).toMatch(/^REPORT DELIVERY: U1 /);
+    expect(pickDoneLines(o, { cli: 'rs' }).join('\n')).not.toContain('deliver U1');
+    expect(handRunDoneLine(o, { attempt: 'a1', cli: 'rs' })).toContain('rs receive U1, then rs set U1 done');
+  });
+
+  it.each(['code', 'code-and-report'])('a class U task with delivery %s takes the code path', async (delivery) => {
+    const { reportMergeStop } = await checks();
+    const { pickDoneLines, handRunDoneLine } = await run();
+    const o = { ...received, delivery };
+    expect(reportMergeStop(o, { commits: 0, cli: 'rs' })).toBeNull();
+    expect(pickDoneLines(o, { cli: 'rs' }).join('\n')).toContain('rs deliver U1');
+    expect(handRunDoneLine(o, { attempt: 'a1', cli: 'rs' })).toContain('rs deliver U1');
+  });
+});
+
 describe('the pick text for class U (CLW-2B)', () => {
   it('class U ends with the report, receive and set done, never deliver or merge', async () => {
     const { pickDoneLines } = await run();
