@@ -1368,6 +1368,24 @@ describe('review-item: a test commit for a reviewer-tests finding, and a before-
     expect(byKey('reviewer#1:M3')?.status).toBe('open');
   });
 
+  it('--round 1 --commit closes a reviewer-tests finding when the commit renames its test to another test file, with real git (REVIEW-FIX-PROOF-1)', () => {
+    const p = project();
+    const dir = path.join(p.worktree, 'lib', '__tests__');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'A.test.ts'), "import { a } from '../A';\n");
+    p.g(['add', '--', 'lib/__tests__/A.test.ts'], p.worktree);
+    p.g(['commit', '-q', '-m', 'test: A'], p.worktree);
+    withItems(p, [item('reviewer-tests#1:M1', { sha: p.g(['rev-parse', 'queue/A']) })]);
+    // Another stem, so the new path alone is no test of lib/A.ts: only the rename git reports can close the finding.
+    p.g(['mv', '--', 'lib/__tests__/A.test.ts', 'lib/__tests__/AMore.test.ts'], p.worktree);
+    p.g(['commit', '-q', '-m', 'test: moved'], p.worktree);
+    const sha = p.g(['rev-parse', 'queue/A']);
+    const r = p.run(['review-item', 'A', '--round', '1', '--commit', sha]);
+    expect(r.code, r.all).toBe(0);
+    expect(r.all).toMatch(/A reviewer-tests#1:M1 closed: fixed .*fixed by a test of lib\/A\.ts: lib\/__tests__\/AMore\.test\.ts/);
+    expect(p.find().review_items?.[0].disposition).toMatchObject({ kind: 'fixed', ref: sha });
+  });
+
   it('--commit on one test finding takes any changed test file; not for another finding, in a --round, or a deleted test (FR-157)', () => {
     const p = project();
     const reviewed = { sha: p.g(['rev-parse', 'queue/A']) }; // the commit the review covered, before the test commits
@@ -1411,7 +1429,7 @@ describe('review-item: a test commit for a reviewer-tests finding, and a before-
     p.g(['add', '--', 'cli/testRun.mjs']);
     p.g(['commit', '-q', '-m', 'feat: testRun']);
     withItems(p, [item('reviewer-tests#1:M1', { file: 'cli/testRun.mjs', text: 'testRun has no test', sha: p.g(['rev-parse', 'queue/A']) })]);
-    const dir= path.join(p.worktree, 'tests', 'orchestrator', 'lib', '__tests__');
+    const dir = path.join(p.worktree, 'tests', 'orchestrator', 'lib', '__tests__');
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'testRun.test.ts'), "import { run } from '../../../../cli/testRun.mjs';\n");
     p.g(['add', '--', 'tests/orchestrator/lib/__tests__/testRun.test.ts'], p.worktree);
