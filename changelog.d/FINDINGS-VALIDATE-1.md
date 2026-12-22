@@ -1,0 +1,1 @@
+Changed: a review report with harmless format slips (a stray dash, commas or spaces in the counts) is read, one without all three severity counts never counts, and the merge stop says what is wrong with it.
