@@ -78,6 +78,27 @@ function setup(config: Record<string, unknown> = {}) {
   return { run, tasks, taskOf, scratch, inReview, g };
 }
 
+describe('setup --client codex through the real entry (setup.mjs)', () => {
+  it('goes to the Codex setup, not the Antigravity package build, and the dry run writes nothing', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'setup-codex-'));
+    temporary.push(dir);
+    const repo = path.join(dir, 'repo');
+    const home = path.join(dir, 'codex-home');
+    fs.mkdirSync(repo);
+    execFileSync('git', ['-C', repo, 'init', '-q', '-b', 'main']);
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'setup.mjs'), '--client', 'codex'], {
+      encoding: 'utf8',
+      cwd: repo,
+      env: { ...process.env, CODEX_HOME: home, QUEUE_ROOT: repo, QUEUE_FOLDER: path.join(dir, 'data') },
+    });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toMatch(/Nothing written\. Add --apply/);
+    expect(fs.existsSync(home)).toBe(false);
+    expect(fs.readdirSync(dir)).toEqual(['repo']);
+    expect(fs.readdirSync(repo)).toEqual(['.git']);
+  }, 60_000);
+});
+
 const task = (id: string, extra: Record<string, unknown> = {}) => ({
   id,
   title: `Task ${id}`,
