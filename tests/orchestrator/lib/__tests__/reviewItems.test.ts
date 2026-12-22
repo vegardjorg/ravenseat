@@ -1099,7 +1099,7 @@ describe('items a green delta review names, and a test-only fix commit (FR-157)'
     const REVIEWED = '2'.repeat(40);
     const NEW = '3'.repeat(40);
     const FORMS = [['round', false], ['single', true]] as const;
-    type Commit = { sha?: string; kept?: string[]; deleted?: string[]; renamed?: [string, string][]; mergeBase?: string | null; message?: string; elsewhere?: string };
+    type Commit = { sha?: string; kept?: string[]; deleted?: string[]; renamed?: [string, string][]; mergeBase?: string | null; message?: string; elsewhere?: string; merge?: boolean };
     const check = async (alone: boolean, over: object, c: Commit) => {
       const { checkCommit } = await cli();
       const sha = c.sha ?? NEW;
@@ -1107,6 +1107,9 @@ describe('items a green delta review names, and a test-only fix commit (FR-157)'
       const kept = [...(c.kept ?? []), ...renamed.map((r) => r[1])];
       const run = (args: string[]) => {
         if (args[0] === 'merge-base') return c.mergeBase === undefined ? REVIEWED : c.mergeBase;
+        // git diff-tree prints nothing for a merge commit without -m; with it, the files once per parent.
+        if (c.merge && !args.includes('-m')) return '';
+        if (c.merge && args.includes('--diff-filter=d')) return [...kept, ...kept].join('\0');
         if (args.includes('--diff-filter=R')) return renamed.map(([from, to]) => `R090\0${from}\0${to}\0`).join('');
         if (args.includes('--diff-filter=d')) return kept.join('\0');
         throw new Error(`not asked for: ${args.join(' ')}`);
@@ -1146,6 +1149,18 @@ describe('items a green delta review names, and a test-only fix commit (FR-157)'
       expect(await check(alone, { file: 'tests/a.test.ts' }, { renamed: moved })).toEqual({ full: NEW, note: null });
       for (const over of [{}, { file: 'tests/a.test.ts' }])
         expect(await check(alone, over, { renamed: [['tests/a.test.ts', 'lib/a.old']] }), JSON.stringify(over)).toHaveProperty('error');
+    });
+
+    it.each(FORMS)('%s form: the finding and git may write the path in another case (Windows), also for a renamed test', async (_n, alone) => {
+      const upper = { file: 'Tests\\A.test.ts' };
+      expect(await check(alone, upper, { kept: ['tests/a.test.ts'] })).toEqual({ full: NEW, note: null });
+      expect(await check(alone, upper, { renamed: [['tests/a.test.ts', 'tests/aMore.test.ts']] })).toEqual({ full: NEW, note: null });
+      expect(await check(alone, upper, { kept: ['lib/a.ts'], deleted: ['tests/a.test.ts'] })).toHaveProperty('error');
+    });
+
+    it.each(FORMS)('%s form: a merge commit that brings the test in closes the finding', async (_n, alone) => {
+      expect(await check(alone, { file: 'tests/a.test.ts' }, { merge: true, kept: ['tests/a.test.ts'] })).toEqual({ full: NEW, note: null });
+      expect(await check(alone, { file: 'tests/a.test.ts' }, { merge: true, renamed: [['tests/a.test.ts', 'tests/aMore.test.ts']] })).toEqual({ full: NEW, note: null });
     });
 
     it.each(FORMS)('%s form: git cannot say which commit is newer, so the finding stays open with that reason', async (_n, alone) => {
