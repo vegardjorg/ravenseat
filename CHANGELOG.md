@@ -136,6 +136,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat merge --batch` makes about a third fewer git calls, so it finishes faster, most on Windows.
 - A merge and its gate runs ask git fewer times, so a merge finishes sooner.
 - Queue agents are stopped less often for reads: one small text file in the data folder can be read from the shell, `ravenseat stats prompts` and `ravenseat <command> --help` pass, and on Windows a PowerShell pipeline that only reads and filters is no longer held as a write.
+- Fewer questions about fix rounds. A failure with an unknown cause gets its next fix round by itself, up to the hard limit (`errorRoute.hardCap`, default 8), and a security design finding asks you the design choice itself instead of whether to run another round.
 
 ### Hardened
 - With another client recorded as the host, the cost and activity readers and the default mission text follow that host and read nothing in Claude's format, while the guard hooks keep reading their own Claude payload.

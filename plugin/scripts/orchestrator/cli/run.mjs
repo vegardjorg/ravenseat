@@ -1763,12 +1763,13 @@ export function cmdResume() {
   // `ravenseat resolve <question> --answer "…"`, which allows exactly one more round (the next one asks again).
   // FIX-REVIEW-1812C-1: after the empty-brief refusal above, so a task with nothing left to fix never asks the owner.
   // ERR-ROUTE-1 (lib/errorRoute.js): the cap routes by the causes. Code and CI causes go on past it with one note line
-  // up to errorRoute.hardCap; architecture, security-design and unknown ask (errorRoute.mode ask: every cap asks).
+  // up to errorRoute.hardCap, unknown causes too; architecture and security-design ask (errorRoute.mode ask: every cap asks).
+  // The causes come from fixTask, read after registerQuietly: a design finding this resume registered must ask now.
   const EROUTE = require('./lib/errorRoute.js');
   if (DC.systemClosedRounds(queue, o).length) { edit((q) => { DC.reopenRoundQuestions(q, q.tasks.find((y) => y.id === id)); }); DC.reopenRoundQuestions(queue, o); }
-  const routeCauses = EROUTE.resumeCauses(o, { from: fromList, cause: causeFlag });
+  const routeCauses = EROUTE.resumeCauses(fixTask, { from: fromList, cause: causeFlag });
   if (reason === 'fix' && !again) {
-    const cap = DC.fixCap(o, queue, CONFIG, { causes: routeCauses });
+    const cap = DC.fixCap(fixTask, queue, CONFIG, { causes: routeCauses });
     if (!cap.allowed && (queue.resolved ?? []).includes(cap.questionId))
       die(`${id}: the owner answered ${cap.questionId} with "${queue.resolutions?.[cap.questionId]?.answer}"; no fix round is started.`);
     if (cap.byOwner) { const gone = DC.withdrawRoundQuestions(queue, o); if (gone.length) { edit((q) => { DC.withdrawRoundQuestions(q, q.tasks.find((y) => y.id === id)); }); console.log(DC.withdrawnRoundLine(gone)); } }
@@ -1786,9 +1787,10 @@ export function cmdResume() {
         if (ob?.block) ob.block.registered = [...new Set([...(ob.block.registered ?? []), cap.questionId])];
       });
       pulseCursor(`resume ${id} fix cap`);
-      const head = cap.reached
-        ? `FIX-ROUND CAP: ${id} has had ${cap.used} fix round(s) (cap ${cap.max})`
-        : `OWNER CALL: ${id} has a cause that needs the owner (${(cap.classes ?? []).filter((c) => c !== 'code' && c !== 'ci').join(', ')})`;
+      // Below the task's own cap only an unknown cause at errorRoute.hardCap or an owner-call cause gets here.
+      const head = cap.reached || cap.reason === 'hard-cap'
+        ? `FIX-ROUND CAP: ${id} has had ${cap.used} fix round(s) (cap ${cap.reached ? cap.max : cap.hardCap})`
+        : `OWNER CALL: ${id} has a cause that needs the owner (${(cap.classes ?? []).filter((c) => EROUTE.route(c) === 'owner').join(', ')})`;
       console.log(
         `${head}; no new round is started by the queue.\n` +
           `Owner question ${cap.questionId} registered (ravenseat question; blocker owner-question). Ask the owner at the end of the ` +
@@ -1817,7 +1819,7 @@ export function cmdResume() {
     const signature = FP.failureSignature({ doneCheck, gateCheck, findingsText });
     plateauFields = { ...(tip ? { tip } : {}), ...(signature ? { signature } : {}) };
     const known = AT.deriveRunning(o.attempts, resumeRows, { taskId: id }).attempts;
-    const p0 = FP.plateauOn(CONFIG) && !DC.fixCap(o, queue, CONFIG, { causes: routeCauses }).byOwner ? FP.plateauOf(o, { tip, signature, attempts: known }) : null;
+    const p0 = FP.plateauOn(CONFIG) && !DC.fixCap(fixTask, queue, CONFIG, { causes: routeCauses }).byOwner ? FP.plateauOf(o, { tip, signature, attempts: known }) : null;
     // AUD-B1-3 (2): --new-agent after a continued round is the fallback for an agent the continue could not reach, so the
     // unchanged tip is no proof that round ran: no "committed nothing" plateau (a same-failure plateau still asks).
     const p = p0?.kind === 'tip' && AT.newAgentAfterContinue(o.resumed, a.includes('--new-agent')) ? null : p0;
@@ -1827,7 +1829,7 @@ export function cmdResume() {
     // Resolved with "Take it over" or "Cancel the task" is no yes to a round (audit P0-10): stop without a new question.
     if (p && (queue.resolved ?? []).includes(p.questionId) && !DC.answerAllowsRound(queue, p.questionId))
       die(`${id}: the owner answered ${p.questionId} with "${queue.resolutions?.[p.questionId]?.answer}"; no fix round is started.`);
-    // ERR-ROUTE-1: the same failure again, with causes that are all code or CI (below errorRoute.hardCap), goes on with
+    // ERR-ROUTE-1: the same failure again, with code, CI or unknown causes only (below errorRoute.hardCap), goes on with
     // one note line. A round that committed nothing (kind tip) is a stalled agent, not an error category: it still asks.
     const plateauGo = p && p.kind !== 'tip' && !(queue.resolved ?? []).includes(p.questionId) ? EROUTE.plateauRoute(routeCauses, { used: DC.fixRoundsUsed(o), cfg: CONFIG }) : null;
     if (plateauGo?.route === 'fix-round') console.log(plateauGo.note);
