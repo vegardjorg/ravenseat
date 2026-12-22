@@ -733,7 +733,7 @@ Each command also gets a **load factor**, for example `load x2.4 now, x1.1 on a 
 timed runs, `x2.4 now` is the latest time divided by the best one, and `x1.1 on a calm machine` is the median of the last
 10 runs on a calm machine divided by the best one. A run is calm when its free memory (`min_free_memory_pct`, else
 `start_free_memory_pct`, the free memory when the run started) was at least `loadGuard.allSlotsFreeMemoryPct` (15 % by
-default). Red runs are left out, and a command needs 3 green timed runs before it gets a factor. A high factor now with a
+default). Red runs are left out, and a command needs 3 green timed runs before it gets a factor, and 3 calm ones before the calm part (else it is not measured, and no LOAD line is given). A high factor now with a
 low calm one gives a `LOAD:` line: the machine was busy, not the gate. A calm factor of 1.5 or more gives a `HINT:`: the
 gate itself became slower. `--json` has `best`, `latest`, `loadNow` and `loadCalm` per command.
 

@@ -1696,7 +1696,7 @@ function gateLoadLines(g) {
     out.push({ text: 'Load, the latest green time against the best (calm: enough free memory):', help: 'stat.health.load', label: 'Load' });
     for (const r of l.rows)
       out.push({
-        text: `${r.command}: x ${oneDecimal(r.loadNow)} now, ${r.loadCalm == null ? 'no calm run yet' : `x ${oneDecimal(r.loadCalm)} calm`}; ${word[r.reading] ?? r.reading}.`,
+        text: `${r.command}: x ${oneDecimal(r.loadNow)} now, ${r.loadCalm == null ? 'under 3 calm runs' : `x ${oneDecimal(r.loadCalm)} calm`}; ${word[r.reading] ?? r.reading}.`,
       });
   }
   const top = Array.isArray(g?.flakyFiles?.top) ? g.flakyFiles.top.slice(0, 5) : [];

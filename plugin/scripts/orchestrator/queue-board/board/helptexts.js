@@ -188,7 +188,7 @@ const HELP_TEXTS = Object.freeze({
   },
   'stat.health.load': {
     tip: 'Latest green check time against its best. Calm is the median on a machine with enough free memory. Calm over 1.5x: the check got slower.',
-    more: { text: 'High now but low calm: the machine was busy. High calm: look at what made the check slower.' },
+    more: { text: 'High now but low calm: the machine was busy. High calm: look at what made the check slower. Not measured: under 3 calm runs.' },
   },
   'stat.health.flakyFiles': {
     tip: 'Test files that went green on a file rerun while the run stayed red, the 5 seen most often in the window.',
