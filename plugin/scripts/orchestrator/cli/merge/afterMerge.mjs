@@ -9,8 +9,8 @@
 //
 // Used by: cli/merge.mjs (cmdMerge), cli/merge/mergeChecks.mjs (tidyAfterMerge on a resume of a done task, stillFinishing),
 //   cli/merge/mergeSteps.mjs (releaseBeforeFill).
-// Tested in: lib/__tests__/mergeLockShort.test.ts,
-//lib/__tests__/queueOrchestrator.test.ts, __tests__/queueMergeResume.test.ts, __tests__/eventRowsCli.test.ts,
+// Tested in: lib/__tests__/mergeLockShort.test.ts, lib/__tests__/queueOrchestrator.test.ts,
+// __tests__/queueMergeResume.test.ts, __tests__/eventRowsCli.test.ts,
 //   lib/__tests__/conflictPredict.test.ts, lib/__tests__/tidy.test.ts, lib/__tests__/queueCloudTracks.test.ts,
 //   lib/__tests__/mergeGuard.test.ts, __tests__/queueBaseGate.test.ts.
 // =============================================================
