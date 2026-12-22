@@ -296,8 +296,9 @@ function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null } = {}) {
       }
       const blocks = blockList(m.content).filter((t) => t.trim());
       if (!blocks.length) continue; // a tool call or thinking block of the same turn
-      const text = { id: typeof m.id === 'string' && m.id ? m.id : null, at: Date.parse(e.timestamp ?? ''), text: blocks.join('\n') };
-      for (const list of [said, texts]) addText(list, text);
+      const id = typeof m.id === 'string' && m.id ? m.id : null;
+      const at = Date.parse(e.timestamp ?? ''); // node-safety-ok: addLine checks it with Number.isFinite
+      for (const list of [said, texts]) addText(list, { id, at, text: blocks.join('\n') });
     } else if (e.type === 'user') {
       if (!onlyToolResults(e.message?.content)) {
         clear(); // HF-FLOW-C: any other user row (notification, compaction summary)
