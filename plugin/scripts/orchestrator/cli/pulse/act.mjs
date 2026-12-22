@@ -476,12 +476,13 @@ export function spawnAutoBatch(ids, { onError = null } = {}) {
  * AUTO-MERGE-REVIEW-1: the ready tasks' facts with the reviewer reports of each task that has chosen reviewers
  * (`reports`), for the automatic merges' check (lib/autonomy.js mergeDoubt). Null when they could not be read: no
  * automatic merge of that task (fail closed). A task whose recorded review is not of its tip needs no transcript read.
+ * `reader` is for a test double.
  */
-function withReports(facts) {
+export function withReports(facts, reader = reviewReportsFor) {
   return facts.map((c) => {
     if (!c.task.review_reviewers?.length || c.task.review_sha !== c.tip) return { ...c, reports: null };
     try {
-      return { ...c, reports: reviewReportsFor(c.task) };
+      return { ...c, reports: reader(c.task) };
     } catch {
       return { ...c, reports: null }; // error-ignored: null is "could not be read", which the check refuses and names
     }
