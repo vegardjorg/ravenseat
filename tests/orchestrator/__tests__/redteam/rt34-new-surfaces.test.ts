@@ -161,7 +161,7 @@ describe('RT-34 (3): the read guard never allows a whole-file Read past its boun
     expect(d.reason).toMatch(/private/i);
   }, 60_000);
 
-  it('a link inside a linked folder, and a link to one file out of the repo, never get an allow', (ctx) => {
+  it('a long file behind a link inside a linked folder never gets an allow', () => {
     const { p, read } = reads();
     const outside = tmp('rt34-nested-');
     lines(path.join(outside, 'deep', 'big.log'), 1200);
@@ -169,11 +169,17 @@ describe('RT-34 (3): the read guard never allows a whole-file Read past its boun
     fs.symlinkSync(outside, path.join(hop, 'next'), 'junction');
     fs.symlinkSync(hop, path.join(p.repo, 'hop'), 'junction');
     expect(read(path.join(p.repo, 'hop', 'next', 'deep', 'big.log')).allowed).toBe(false);
+  }, 60_000);
+
+  it('a link to one long file out of the repo never gets an allow', (ctx) => {
+    const { p, read } = reads();
+    const target = path.join(tmp('rt34-one-'), 'big.log');
+    lines(target, 1200);
     const one = path.join(p.repo, 'one.log');
     try {
-      fs.symlinkSync(path.join(outside, 'deep', 'big.log'), one, 'file');
+      fs.symlinkSync(target, one, 'file');
     } catch (e) {
-      // Windows without developer mode cannot make a file link; the folder links above were checked.
+      // Windows without developer mode cannot make a file link; the folder links are checked in the tests above.
       if ((e as NodeJS.ErrnoException).code === 'EPERM') return ctx.skip();
       throw e;
     }
