@@ -20,6 +20,8 @@ import { project as qaProject, registerTempCleanup, task as qaTask } from '../..
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const T = require('../../../../plugin/scripts/orchestrator/lib/tidy.js');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const QG = require('../../../../plugin/scripts/orchestrator/lib/queueGit.js');
 
 const QUEUE = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
 const WIN = process.platform === 'win32';
@@ -71,6 +73,10 @@ function ageTree(wt: string, when: Date) {
   }
   fs.utimesSync(wt, when, when);
 }
+
+/** The index file of a linked worktree (in the repo's .git/worktrees/<name>/). */
+const indexOf = (wt: string) =>
+  path.resolve(wt, execFileSync('git', ['rev-parse', '--git-path', 'index'], { cwd: wt, stdio: 'pipe', encoding: 'utf8' }).trim());
 
 /** A temporary project: a repo on main with one commit, a data folder, a config, and a folder for worktrees. */
 function project() {
@@ -248,6 +254,38 @@ describe('ravenseat tidy: what is never deleted', () => {
     const w = picture.worktrees.find((x: { path: string }) => x.path.toLowerCase() === fresh.toLowerCase());
     expect(w.merged).toBe(true);
     expect(w.reason).toMatch(/changed recently/);
+  });
+
+  // The next two are known bugs of a similar agent tool: work lost when git status failed, and reads that lock the index.
+  it('a worktree whose git status fails stays, with its unsaved work', () => {
+    const p = project();
+    const wt = p.worktree('broken-10');
+    fs.writeFileSync(path.join(wt, 'unsaved.txt'), 'not committed\n');
+    fs.writeFileSync(indexOf(wt), 'not an index');
+    expect(() => execFileSync('git', ['status', '--porcelain'], { cwd: wt, stdio: 'pipe' })).toThrow();
+    const r = T.execute(p.opts());
+    expect(fs.readFileSync(path.join(wt, 'unsaved.txt'), 'utf8')).toBe('not committed\n');
+    expect(p.branches()).toContain('broken-10');
+    expect(r.skipped.map((s: { reason: string }) => s.reason)).toContain('unknown state (git status failed)');
+  });
+
+  it('the scan and the queue git reader never write a worktree index (no index.lock); a plain git status does', () => {
+    const p = project();
+    const wt = p.worktree('stale-11');
+    // The file's time no longer matches the index, so a plain git status takes index.lock to write the index again.
+    const old = new Date(Date.now() - 3600e3);
+    fs.utimesSync(path.join(wt, 'README.md'), old, old);
+    const index = indexOf(wt);
+    const before = fs.readFileSync(index);
+    expect(QG.makeGit(wt)(['status', '--porcelain'])).toBe('');
+    expect(fs.readFileSync(index).equals(before), 'the queue git reader wrote the index').toBe(true);
+    T.scan(p.opts());
+    expect(fs.readFileSync(index).equals(before), 'the tidy scan wrote the index').toBe(true);
+    // The control: the index really was stale, so the two checks above could fail.
+    const env = { ...process.env };
+    delete env.GIT_OPTIONAL_LOCKS;
+    execFileSync('git', ['status', '--porcelain'], { cwd: wt, stdio: 'pipe', env });
+    expect(fs.readFileSync(index).equals(before)).toBe(false);
   });
 });
 
