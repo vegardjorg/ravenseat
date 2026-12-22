@@ -282,6 +282,8 @@ function skipEvidence({ newTip, trackTip, treeOf, rows, commands, changed = null
   const newest = GE.latest(rows, { sha: trackTip, commands, changed });
   const hit = newest?.ok === true ? newest : null;
   if (!hit) return { skip: false, reason: `no green, clean gate run of the base gate commands on ${short(trackTip)}` };
+  // EVIDENCE-SIMPLIFY-2: only a merge of one task asks this, so its rule for sealed entries applies.
+  if (!GE.mergeMayUse(hit)) return { skip: false, reason: `the green run on ${short(trackTip)} was recorded while another gate run was open` };
   return {
     skip: true,
     reason: `same tree as the track tip ${short(trackTip)}, where ravenseat's own ${hit.kind} gate run was green at ${hit.time ?? '?'}`,

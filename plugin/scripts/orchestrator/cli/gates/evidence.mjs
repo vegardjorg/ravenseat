@@ -106,7 +106,6 @@ export function recordEvidence(
       ...(deltaFields ?? {}),
     });
     // The lock only for the compare and the write (EVIDENCE-LOCK-1); the gate slot is already back (LH-1).
-    // Review r2 F-H2: the window's watch keeps answering while this waits for the lock; recordRun stops it there.
     const result = GE.recordRun({ file, before, entry, tamperReason, waitMs: GE.lockWaitMs(K) });
     // KS-S48 (SPLIT-GATES-1 security L1): recordRun has closed the window, so windowClosed is true from here on even
     // when the coverage line throws (the caller must forget the window either way).

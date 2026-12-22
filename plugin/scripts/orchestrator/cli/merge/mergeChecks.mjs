@@ -53,11 +53,25 @@ let deferred = null;
  * with receive's own query (evidence.mjs trackEvidenceQuery: the pick's { cmd, paths } rows and the track's changed
  * files), so a row a --quick run skipped for its paths is reused at merge when the track touched none of them, and runs
  * again when it did or the changed files are not known. Before, merge asked with the plain command names, so such a
- * receive green was never found and the gate ran a second time. `io` is trackChanged's (unit tests). null: none.
+ * receive green was never found and the gate ran a second time. `io` is trackChanged's (unit tests). null: none, or a
+ * green one this merge must not reuse (reusableAtMerge).
  */
 export function mergeGateEntry(pick, tip, { entries, setupHash, io = {} }) {
   const GE = require('./lib/gateEvidence.js');
-  return GE.latest(entries ?? [], { sha: tip, kinds: ['quick', 'full'], ...trackEvidenceQuery(pick, tip, { io }), setupHash, legacy: false });
+  return reusableAtMerge(GE.latest(entries ?? [], { sha: tip, kinds: ['quick', 'full'], ...trackEvidenceQuery(pick, tip, { io }), setupHash, legacy: false }));
+}
+
+/** The done command's newest entry on `tip` that merge may reuse (reusableAtMerge), or null. */
+export function mergeDoneEntry(entries, { tip, command, task }) {
+  return reusableAtMerge(require('./lib/gateEvidence.js').latestDone(entries, { sha: tip, command, task }));
+}
+
+/**
+ * EVIDENCE-SIMPLIFY-2 (S-b): the newest entry, or null for a green one this merge must not use (lib/gateEvidence.js
+ * mergeMayUse), so the check runs again. A red one is returned as it is: it stops the merge as before.
+ */
+function reusableAtMerge(entry) {
+  return entry?.ok === true && !require('./lib/gateEvidence.js').mergeMayUse(entry) ? null : entry;
 }
 
 /**
@@ -102,13 +116,15 @@ function mergeGateKnown(o, tip) {
  * orchestrator), never from gate_check in queue.json, which a track can write.
  * GATE-STATE-1 (LOG-9): the newest gate decision wins. A trusted run on the tip after the deferral (a time-out that
  * mergeGateKnown reads as "run again") supersedes it, so merge runs the gate; a deferral after the run still stands.
- * The rule is lib/batchMerge.js standingDeferral, which batch merge reads as well.
+ * The rule is lib/batchMerge.js standingDeferral, which batch merge reads as well. EVIDENCE-SIMPLIFY-2: a sealed deferral
+ * is left out here (mergeMayUse), since it would let this merge skip its gate; every run entry stays in, so a newer run
+ * still supersedes. `entries` and `query` can be handed in (unit tests).
  */
-function mergeDeferred(o, tip) {
+export function mergeDeferred(o, tip, { entries = null, query = null } = {}) {
   const GE = require('./lib/gateEvidence.js');
-  return require('./lib/batchMerge.js').standingDeferral(o, tip, GE.readStore(GE.storeFile(FOLDER)).entries, {
-    ...trackEvidenceQuery(trackGates(o, { tip }), tip), setupHash: GE.setupHash(CONFIG.gates),
-  });
+  const all = entries ?? GE.readStore(GE.storeFile(FOLDER)).entries;
+  const q = query ?? { ...trackEvidenceQuery(trackGates(o, { tip }), tip), setupHash: GE.setupHash(CONFIG.gates) };
+  return require('./lib/batchMerge.js').standingDeferral(o, tip, all.filter((e) => e?.kind !== 'deferred' || GE.mergeMayUse(e)), q);
 }
 
 /**
@@ -203,7 +219,9 @@ function repeatedTimeoutOf({ o, branch, entry, entries, commands }) {
  * when the run was tampered. Never twice in a row (M1, repeatedTimeoutOf): a second stop on the same command is red.
  */
 function mergeGateRun(o, { branch, scratch }) {
-  const r = receiveGates(o, { branch, scratch, step: 'merge' });
+  // mergeGateKnown has decided that no recorded run can be reused; receiveGates would take a sealed green one again.
+  console.log('Merge found no green run it can reuse on this tip (one recorded while another gate run was open does not count), so it runs the quick gates now.');
+  const r = receiveGates(o, { branch, scratch, step: 'merge', reuse: false });
   if (r.tampered)
     die(GB.tamperedMessage({ what: 'the check run at merge', reason: r.tampered, ravenseat: CLI, again: `${CLI} merge ${o.id}` }));
   if (r.status === 'off') return { stop: null };
@@ -236,6 +254,8 @@ function mergeGateRun(o, { branch, scratch }) {
       if (t) t.gate_check = mergeGateRecord(r.record, { timedOut: !!unverified });
     });
   if (unverified) return { stop: null, unverified };
+  // This merge's own run: merge-track.mjs (a child) and the base gate step may use it, also when it was sealed.
+  if (r.status !== 'red' && r.record.evidence_id) process.env[require('./lib/gateEvidence.js').OWN_RUNS_ENV] = r.record.evidence_id;
   return { stop: r.status === 'red' ? 'same-tip' : null };
 }
 
@@ -452,6 +472,9 @@ export function retryStagedFastForward({ id, tip, branch = null }) {
   for (const e of rows.reverse()) {
     if (git(['rev-parse', '-q', '--verify', `${e.sha}^1`]) !== before) continue;
     if (!require('./lib/batchMerge.js').mergeOfTip(git, e.sha, tip)) continue;
+    // EVIDENCE-SIMPLIFY-2: a sealed green counts only in the merge that ran it, and this is a new process.
+    if (!require('./lib/gateEvidence.js').mergeMayUse(e))
+      return { landed: false, why: `the green run on the tested merge commit ${short(e.sha)} was recorded while another gate run was open, so the gates run again` };
     const want = (git(['merge-tree', '--write-tree', before, tip]) ?? '').split(/\r?\n/)[0];
     const have = git(['rev-parse', '-q', '--verify', `${e.sha}^{tree}`]);
     if (!want || !have || !foldedTreeMatches({ id, want, have }))
@@ -636,7 +659,7 @@ async function dryRun(o) {
     if (GE_MODE === 'off') green = !!(o.done_check?.ok && o.done_check.tip === tip && o.done_check.command === command);
     else {
       const GE = require('./lib/gateEvidence.js');
-      green = GE.latestDone(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: tip, command, task: id })?.ok === true;
+      green = mergeDoneEntry(GE.readStore(GE.storeFile(FOLDER)).entries, { tip, command, task: id })?.ok === true;
     }
     done = green ? `green at ${short(tip)}: not run again` : `\`${command}\` would run before the merge`;
   }
@@ -667,6 +690,8 @@ export async function mergeChecks() {
       'merge <id> [--dry] [--resume] [--without-migr-push] [--without-fill] [--scratchpad <folder>] [--force] [--allow-guard] [--allow-partial] [--allow-focus] [--allow-catalog] [--allow-secret] [--allow-unreviewed] [--allow-no-test] [--force-red-base] [--force-red-gate]',
     );
   const resume = a.includes('--resume');
+  // Only a run of THIS merge counts as its own (mergeGateRun sets it), never an id from the environment it started in.
+  delete process.env[require('./lib/gateEvidence.js').OWN_RUNS_ENV];
   // The merge guard's override (see lib/mergeGuard.js): passed on to merge-track.mjs, which logs it.
   const allowGuard = a.includes('--allow-guard');
   // One read: each parse of queue.json costs about 50 ms.
@@ -1077,7 +1102,7 @@ export async function mergeChecks() {
       if (last?.ok && last.tip === tipNow && last.command === command) skip = `${last.step}, ${last.at}`;
     } else {
       const GE = require('./lib/gateEvidence.js');
-      const known = GE.latestDone(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: tipNow, command, task: id });
+      const known = mergeDoneEntry(GE.readStore(GE.storeFile(FOLDER)).entries, { tip: tipNow, command, task: id });
       if (known?.ok === true) skip = `${known.step}, ravenseat's own run at ${known.time}`;
     }
     if (skip) console.log(`Done command green at ${String(tipNow).slice(0, 12)} (${skip}); not run again.`);

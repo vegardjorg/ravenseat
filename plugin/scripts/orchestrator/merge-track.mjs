@@ -1081,6 +1081,8 @@ function gateReuseLine() {
     // track's changed files, so a row a --quick run skipped for its paths counts only when the track touched none of them.
     const gateRows = GC.classList(K.gates, gateClass).rows;
     const newest = GE.latest(rows, { sha: TIP, commands: gateRows, changed: pathsFromTop(gateRows) ? trackFiles : null });
+    // EVIDENCE-SIMPLIFY-2: the one rule for a sealed entry (skipEvidence below asks it too). merge --batch reads this answer.
+    const mayUse = GE.mergeMayUse(newest);
     // The merge commit must hold exactly TIP as its second parent (checked by secondParentIsTip before this runs).
     const heldBase = gitOk('merge-base', '--is-ancestor', HEAD_BEFORE, TIP).status === 0;
     if (!heldBase) {
@@ -1104,7 +1106,7 @@ function gateReuseLine() {
       // the last recorded base check is not red or unverified.
       const last = BH.readState(path.join(require('./lib/queueConfig.js').dataFolder(), 'base-health.json'))?.current;
       const baseOpen = last && ['red', 'unverified'].includes(last.status) ? last.status : null;
-      if (shared && shared.length === 0 && newest?.ok === true && !baseOpen)
+      if (shared && shared.length === 0 && newest?.ok === true && mayUse && !baseOpen)
         return (
           `REUSED TIP EVIDENCE ${TIP} | clean merge, none of the track's ${trackFiles.length} file(s) changed on the base since ` +
           `${base0.slice(0, 12)}; ravenseat's own ${newest.kind} gate run on the tip was green at ${newest.time ?? '?'} (${ms()})`
@@ -1115,7 +1117,9 @@ function gateReuseLine() {
         ? 'the file lists could not be read'
         : shared.length
           ? `${shared.length} file(s) changed on both sides or every run depends on (${shared.slice(0, 3).join(', ')})`
-          : `no green trusted run of the track's commands on ${TIP.slice(0, 12)}`;
+          : newest?.ok === true && !mayUse
+            ? `the green run on ${TIP.slice(0, 12)} was recorded while another gate run was open`
+            : `no green trusted run of the track's commands on ${TIP.slice(0, 12)}`;
       return (
         `GATE SCOPE base-delta ${TIP} ${head} | the base moved since ${branch} was last synced (${HEAD_BEFORE.slice(0, 12)} ` +
         `is not in ${TIP.slice(0, 12)}) and ${why}: only the base's changes since the tip are new (${ms()})`

@@ -76,6 +76,18 @@ describe('holderAlive: one pid identity check', () => {
     if (Number.isFinite(own)) expect(own).toBeLessThanOrEqual(Date.now() + 1000);
   });
 
+  it('osStartMs reads a WMI time with its own UTC offset and a ps elapsed time; anything else is unknown', () => {
+    // Central Europe, 25 Oct 2026: 02:30 summer time (+120) comes before 02:30 winter time (+060).
+    expect(PI.dmtfMs('20261025023000.000000+120')).toBe(Date.UTC(2026, 9, 25, 0, 30));
+    expect(PI.dmtfMs('20261025023000.000000+060')).toBe(Date.UTC(2026, 9, 25, 1, 30));
+    expect(PI.dmtfMs('20261025023000.500000-300')).toBe(Date.UTC(2026, 9, 25, 7, 30, 0, 500));
+    expect(PI.dmtfMs('')).toBeNaN();
+    expect(PI.dmtfMs('2026-10-25')).toBeNaN();
+    expect(PI.etimeMs('1-01:01:01')).toBe(90_061_000);
+    expect(PI.etimeMs('00:05')).toBe(5000);
+    expect(PI.etimeMs('bad')).toBeNaN();
+  });
+
   it('heartbeatStale: the holder\'s own old beat, or no beat from a holder older than the limit', () => {
     const now = NOW;
     const maxAgeMs = 90_000;
