@@ -67,6 +67,14 @@ describe('lib/trackLauncher.js (SEAM-5)', () => {
     expect(fs.existsSync(res.launchFile)).toBe(true);
   });
 
+  it('CLIENT-AUDIT-FIX-1: the payload report is the caller\'s, else the descriptor\'s own (the attempt\'s path receive reads), else the track folder', () => {
+    const own = path.join('/s', 'T1', 'a2', 'track-result.md');
+    const d = { task_id: 'T1', track_id: 'T1-r1', attempt_id: 'a2', client: 'codex', class: 'U', report_file: own };
+    expect(TL.buildLaunchPayload(d, { scratchpad: '/s' }).report_file).toBe(own);
+    expect(TL.buildLaunchPayload(d, { scratchpad: '/s', reportFile: '/given.md' }).report_file).toBe('/given.md');
+    expect(TL.buildLaunchPayload({ ...d, report_file: undefined }, { scratchpad: '/s' }).report_file).toBe(path.join('/s', 'T1-r1', 'track-result.md'));
+  });
+
   it('kills a timed-out launcher and reports failure cleanly so caller can roll back', () => {
     const dir = mkTemp();
     const cfg = { tracks: { launch: [process.execPath, '-e', 'setTimeout(() => {}, 60000);'], launchTimeoutSec: 1 } };

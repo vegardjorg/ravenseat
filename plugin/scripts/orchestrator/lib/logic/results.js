@@ -401,7 +401,8 @@ const median = (xs) => {
  * on given days) was smeared over the weeks the tasks happened to finish in. A task without `started` (done outside
  * the queue) falls back to its done time.
  * @returns {{ rows: object[], perClass: object[], total: { n: number, usd: number }, cloudNotMeasured: number,
- *   notMeasured: { id: string, class: string|null, done: string|null, client: string }[], by: 'started' }}
+ *   notMeasured: { id: string, class: string|null, done: string|null, client: string, usage: object|null }[],
+ *   by: 'started' }} usage: the tokens the client's own event stream recorded (costMeasures.js recordedUsage), or null
  */
 function costStatistics(queue, { since = null } = {}) {
   // A cloud track's use is not in the local transcripts, so its measurement is not one: it would pull the medians down.
@@ -411,7 +412,7 @@ function costStatistics(queue, { since = null } = {}) {
   const { queue: measured, notMeasured: unmeasured } = CM.measuredQueue(queue);
   const notMeasured = unmeasured
     .filter((x) => x.status === 'done' && CM.startedSince(x, since))
-    .map((x) => ({ id: x.id, class: x.class, done: x.done, client: x.client }))
+    .map((x) => ({ id: x.id, class: x.class, done: x.done, client: x.client, usage: x.usage ?? null }))
     .sort((a, b) => String(b.done).localeCompare(String(a.done)));
   const rows = (measured.tasks ?? [])
     .filter((o) => o.status === 'done' && !o.cloud && o.cost && Number.isFinite(Number(o.cost.usd)))
