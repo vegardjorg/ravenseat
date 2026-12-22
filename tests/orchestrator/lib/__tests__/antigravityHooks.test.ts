@@ -631,6 +631,27 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
     await refused(made, [root]);
     await refused(root, [made]);
     await refused(outside, [root, made]);
+    // So is a plain repository that a QUEUE variable makes active: it is open too, but no project of the two.
+    await refused(outside, [outside, root, made], { QUEUE_SESSION: 's' });
+  });
+
+  it('two projects open: the project that was checked is the one entered, also for a cwd that is a link or a /c/ spelling', async () => {
+    const { made } = runMade('second-4');
+    // A junction outside both, to a folder in one of them: as written it names no project.
+    const link = path.join(path.dirname(root), 'into-project');
+    fs.mkdirSync(path.join(root, 'linked'), { recursive: true });
+    fs.symlinkSync(path.join(root, 'linked'), link, 'junction');
+    for (const folders of [[root, made], [made, root]]) {
+      expect(await harmlessIn('conv-user', link, folders), folders.join()).toEqual({ answers: passes, entered: [root] });
+    }
+    if (process.platform !== 'win32') return;
+    const gitBash = (dir: string) => `/${dir[0].toLowerCase()}${dir.slice(2).replace(/\\/g, '/')}`;
+    for (const folders of [[root, made], [gitBash(made), gitBash(root)]]) {
+      const { answers, entered } = await harmlessIn('conv-user', gitBash(root), folders);
+      expect(answers).toEqual(passes);
+      expect(entered.map((d) => d.toLowerCase())).toEqual([root.toLowerCase()]);
+    }
+    await refused(gitBash(made), [gitBash(root)]);
   });
 
   it('two projects open and a worktree among the folders, or one folder that names both: denied', async () => {
@@ -663,6 +684,12 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
     const { made } = runMade('second-3');
     await refused(made, [top], { QUEUE_SESSION: 's' });
     await refused(made, [top]);
+    // The project above a worktree of the call counts without a config too, so a run-made one is never the only one left.
+    const bare = path.join(path.dirname(root), 'no-config');
+    const tree = path.join(bare, '.claude', 'worktrees', 'w');
+    for (const dir of [path.join(bare, '.git'), tree]) fs.mkdirSync(dir, { recursive: true });
+    await refused(made, [tree], { QUEUE_SESSION: 's' });
+    expect(await harmlessIn('conv-new', tree, [tree], { QUEUE_SESSION: 's' })).toMatchObject({ entered: [bare] });
     for (const [at, folders] of [[made, [root]], [made, [top]], [outside, [root]]] as [string, string[]][]) {
       const { answers, entered } = await harmlessIn('conv-user', at, folders, { QUEUE_ROOT: root });
       expect(answers, at).toEqual(passes);

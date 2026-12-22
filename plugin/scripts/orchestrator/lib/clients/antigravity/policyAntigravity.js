@@ -163,7 +163,7 @@ const worktreesIn = (form) =>
  * with links resolved, and never a repository of its own there; any other folder names the project it lies in. More than
  * one means that a run may have made one of them, and nothing here can tell which, so the call is denied (lookupRun).
  * Two exceptions. A QUEUE_* variable makes every repository active: then only one with a queue config of its own counts
- * beside another. And the user's own session with two projects open (owner decision 22.12) has the project of its cwd:
+ * beside another, or one above a `.claude/worktrees` of the call. And the user's own session with two projects open (owner decision 22.12) has the project of its cwd:
  * no folder lies in a worktree or leads into another project, and the workspace names that project too.
  */
 function projectsOf({ cwd, workspacePaths }, env) {
@@ -180,22 +180,26 @@ function projectsOf({ cwd, workspacePaths }, env) {
     const main = mainOf(dir);
     if (main && !active.has(keyOf(main))) active.set(keyOf(main), { dir, main });
   }
-  const own = [...active].filter(([, { main }]) => PR.configHome(main).exists);
+  const kept = new Set(above.flat().map(mainOf).map(keyOf)); // the project of a worktree counts without a config too
+  const own = [...active].filter(([key, { main }]) => kept.has(key) || PR.configHome(main).exists);
   if (own.length < 2) return [own[0]?.[1] ?? [...active.values()][0]].filter(Boolean);
 
   const keysOf = (dir) => new Set(formsOf(dir).map(mainOf).filter(Boolean).map(keyOf));
   const plain = (dir) => keysOf(dir).size < 2 && !formsOf(dir).some((form) => worktreesAt(form).length);
   const [here] = foldersOf({ cwd }).flatMap((dir) => [...keysOf(dir)]);
   const opened = foldersOf({ workspacePaths }).some((dir) => keysOf(dir).has(here));
-  if (opened && dirs.every(plain) && own.some(([key]) => key === here)) return [{ dir: cwd, main: mainOf(cwd) }];
+  if (opened && dirs.every(plain) && own.some(([key]) => key === here)) return [active.get(here)]; // what was checked, not the raw cwd
   return own.map(([, project]) => project);
 }
 
 const twoProjects = (projects) =>
   `Ravenseat: the folders of this call name more than one queue project (${projects.map((p) => p.main).join(' and ')}), so it is not clear whose rules apply and it was not run. Run it from a folder in your own project, with only that project open.`;
 
+/** The call's folders, cwd first, each in the one form that is both checked and entered (Git Bash's /c/x is C:\x). */
 const foldersOf = ({ cwd, workspacePaths }) =>
-  [cwd, ...(Array.isArray(workspacePaths) ? workspacePaths : [])].filter((d) => typeof d === 'string' && path.isAbsolute(d));
+  [cwd, ...(Array.isArray(workspacePaths) ? workspacePaths : [])]
+    .filter((d) => typeof d === 'string' && path.isAbsolute(d))
+    .map((d) => path.resolve(PK.abs(d)));
 
 /**
  * The worktrees among the call's folders, as { folder, branch } in lower case (Windows and macOS take any case): the
