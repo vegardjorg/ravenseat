@@ -429,7 +429,7 @@ const length = (min) => statDuration(min);
 /**
  * Whether a chart's advice threshold is crossed (ST-A, review P4 and M5): the reason in words when it is, else null. The
  * advice line then shows inline under the chart; otherwise it waits in the card's "?" (the same text and setting
- * buttons). Self-contained on purpose: lib/__tests__/queueBoardStatsS1.test.ts runs this function alone.
+ * buttons). Self-contained on purpose: lib/__tests__/queueBoardTips.test.ts runs this function alone.
  *   quota       { days: [usd per day], quota }     a day over the daily quota
  *   fixShare    { share }                           fix rounds over 25 % of the phase cost
  *   cacheWrite  { share }                           cache write over 30 % of the token cost
@@ -1926,7 +1926,7 @@ function unlinkedBody(u, days) {
 /**
  * UX-3: the settings Statistics links to, by the name Settings shows for them (the registry row's title, or the own
  * section's heading for helpers). Only settings the gear really shows (lib/settingsRegistry.js CORE, or an own section
- * in board/settings.js OWN_PARTS) belong here: a hidden one would open Settings on nothing. queueBoardStatsS1.test.ts
+ * in board/settings.js OWN_PARTS) belong here: a hidden one would open Settings on nothing. queueBoardTips.test.ts
  * checks both, and that every key the help texts and the advice lines name is here.
  */
 const SETTING_NAMES = Object.freeze({

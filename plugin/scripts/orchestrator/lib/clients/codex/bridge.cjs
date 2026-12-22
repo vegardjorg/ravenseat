@@ -29,7 +29,7 @@
 // NOT VERIFIED (build plan A3, B6): what Codex does with exit code 2, a timeout or a crash (fail closed or open).
 // INERT: no hook registers this file and no setup writes it anywhere (./setupPlan.js only returns data).
 // Tested in lib/__tests__/clientCodexBridge.test.ts and clientCodexSec.test.ts (run() with in-memory streams), and as a
-// child process in clientCodexBridge.e2e.test.ts (main() and, through the test host, serve() with ./fixtures/).
+// child process in antigravityBridge.e2e.test.ts (main() and, through the test host, serve() with ./fixtures/).
 // =============================================================
 'use strict';
 

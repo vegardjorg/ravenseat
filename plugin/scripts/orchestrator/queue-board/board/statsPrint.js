@@ -12,7 +12,7 @@
 // file of its own. Series are told apart by patterns and dashes (SVG attributes), never by colour alone.
 //
 // One of the board's classic scripts in queue-board/board/ (see docs/board.md); loaded right after statistics.js.
-// Tested in queueBoardStatsPrint.test.ts (loading, page style) and queueBoardStatsS1.test.ts (the document, the button).
+// Tested in queueBoardStatsPrint.test.ts (loading, page style) and queueBoardTips.test.ts (the document, the button).
 // =============================================================
 'use strict';
 

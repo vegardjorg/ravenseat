@@ -1,4 +1,4 @@
-// Test host for tests/orchestrator/lib/__tests__/clientCodexBridge.e2e.test.ts: runs the Codex bridge's process path
+// Test host for tests/orchestrator/lib/__tests__/antigravityBridge.e2e.test.ts: runs the Codex bridge's process path
 // (bridge.cjs serve: the fail-closed handlers, run and exitWith) with one of the plugin's policy fixtures, which
 // bridge.cjs main() refuses as a policy (CX-SEC-1: a fixture is no policy host). It lives under tests/, outside the
 // plugin that ships, and takes only a fixture name from the fixed list below, never a path.
