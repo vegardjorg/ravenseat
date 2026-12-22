@@ -6,7 +6,8 @@
 // (`times-YYYY-MM.jsonl`), so repeated full rebuilds never re-parse immutable archive chunks.
 //
 // Used by: queue-board/data/tracks.mjs (createAgentTailCache).
-// Tested in: lib/__tests__/tracksTailCache.test.ts, lib/__tests__/timeLogReaderSsd.test.ts.
+// Tested in: lib/__tests__/tracksTailCache.test.ts, lib/__tests__/timeLogReaderSsd.test.ts,
+// lib/__tests__/timeLogRows.test.ts (a very long log).
 // =============================================================
 'use strict';
 
@@ -20,6 +21,11 @@ const DEFAULT_AGENT_LINE = (line) => {
 };
 
 const DEFAULT_AGENT_ROW = (r) => Boolean(r && !String(r.event ?? '').startsWith('guard-') && (r.event === 'start' || r.event === 'done' || r.agent_id));
+
+/** Appends `rows` to `out` in place. Never push(...rows): a spread of about 130,000 rows is a stack error in Node. */
+const appendAll = (out, rows) => {
+  for (const r of rows) out.push(r);
+};
 
 /**
  * Creates a reusable incremental JSONL tail reader with archive-chunk caching.
@@ -131,7 +137,7 @@ function createTailReader({ readText = null, fsMod = fs, filterLine = null, filt
         }
         archiveChunkCache.set(key, cached);
       }
-      out.push(...cached);
+      appendAll(out, cached);
     }
     return out;
   };
@@ -164,7 +170,7 @@ function createTailReader({ readText = null, fsMod = fs, filterLine = null, filt
           const added = [];
           parseLines(slice.subarray(0, lastNl + 1).toString('utf8'), added);
           if (added.length) {
-            state.rows.push(...added);
+            appendAll(state.rows, added);
             state.rev++;
           }
           state.offset += lastNl + 1;
@@ -213,7 +219,7 @@ function createTailReader({ readText = null, fsMod = fs, filterLine = null, filt
           }
         } else {
           // Default archive-aware reader: cache immutable rotated archive chunks, read only current active file.
-          parsed.push(...readArchiveRows(file, fromMs));
+          appendAll(parsed, readArchiveRows(file, fromMs));
           let curText = '';
           try {
             curText = fsMod.readFileSync(file, 'utf8');
