@@ -253,7 +253,8 @@ The Queue workspace has these tabs:
   of owner questions and the oldest open one; with too few answers it says so) and **Weekly quota** (the
   share of the 7-day limit used against the share of the week gone, from the status line's reading). Then the forecast
   line and four folds, each with a heading (open on a wide screen; on a narrow one only Cost and tokens is open, and
-  the board remembers what you open or close):
+  the board remembers what you open or close). **Print report**, next to the 7d, 14d and 28d buttons, opens the
+  browser's print dialog with every section for that window (choose Save as PDF there for a file):
   - **Cost and tokens:** cost per day, the token mix per day in USD (input, output, cache read, cache write, priced
     per model and per cache write type, so it adds up to the measured cost), the cost per phase and class with the fix
     share, the cache expiry per day with its extra cost in USD (the cache write, minus the read it replaced, of the
@@ -939,7 +940,7 @@ serves only the files in its allow list (`STATIC`), all with the same strict Con
   `core.js` (constants, the state, helpers, toasts), `helptexts.js` (the `HELP_TEXTS` registry), `tips.js` (tips and
   toggletips, see below), `api.js` (key, API calls, fetching, the warning dialog),
   `cards.js` (filters, search, the card), `draw.js` (the columns, the chain, the strip), `views.js` (Focus wiring,
-  grouping, saved views), `menus.js` (help, project lanes, the Filter menu), `statistics.js`, `settings.js` (the
+  grouping, saved views), `menus.js` (help, project lanes, the Filter menu), `statistics.js`, `statsPrint.js` (Print report), `settings.js` (the
   gear), `question.js` (the one renderer for owner questions and answer buttons), `decide.js` (the Decisions tab and the "Waiting on you" button), `checks.js` (the Checks tab), `panel.js` (the detail panel), `edit.js` (cancel, decline, edit, markdown),
   `select.js` (multi-select and the selection bar), `bulk.js` (bulk dialog and undo), `interact.js` (writing, drag, keyboard), `top.js`
   (theme, gear sections, modules, view tabs), `cloud.js` (the Cloud view), `timeline.js` (the Timeline tab), `timelinemove.js` (the Timeline's drag for order), `route.js` (deep links and the count in the
