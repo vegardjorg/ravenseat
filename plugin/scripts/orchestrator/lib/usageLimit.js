@@ -174,17 +174,19 @@ function isActive(rec, now = Date.now()) {
   return Number.isFinite(until) && until > now;
 }
 
+/** The one of two limits with the later reset; `at` stays when the limit began. */
+function laterReset(previous, next) {
+  return Date.parse(next.until) > Date.parse(previous.until) ? { ...next, at: previous.at } : previous;
+}
+
 /**
- * A new limit on top of the saved one: the later reset wins, and `at` stays when the limit began. `last` is the latest
- * hit and `types` every kind of limit hit when there is more than one: a reading must answer for all of them (liftedBy).
+ * A new limit on top of the saved one: the later reset wins (laterReset). `last` is the latest hit and `types` every
+ * kind of limit hit when there is more than one: a reading must answer for all of them (liftedBy).
  */
 function merge(previous, next, now = Date.now()) {
   if (!isActive(previous, now)) return next;
   const types = [...new Set([...typesOf(previous), ...typesOf(next)])];
-  const until = Date.parse(next.until);
-  const later = Number.isFinite(until) && until > new Date(previous.until).getTime(); // previous is active: its time is valid
-  const top = later ? { ...next, at: previous.at } : { ...previous };
-  return { ...top, last: next.at, ...(types.length > 1 ? { types } : {}) };
+  return { ...laterReset(previous, next), last: next.at, ...(types.length > 1 ? { types } : {}) };
 }
 
 // ---- Lifted by a measurement (LIMIT-MARK-MEASURED-1) ---------------------------------------------------------------
