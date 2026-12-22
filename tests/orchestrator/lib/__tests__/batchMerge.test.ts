@@ -96,9 +96,18 @@ function writeObject(repo: string, type: 'blob' | 'tree' | 'commit', body: Buffe
   }
   return sha;
 }
-/** The body of a loose object (these small repos are never packed: a missing file throws). */
+/** MERGE-GIT-ONCE-1: what the writers below need of the template repo, said when it is not there (never a bare ENOENT). */
+const notLoose = (what: string, repo: string) =>
+  new Error(
+    `${what} in ${repo}. These tests write each track's commit by hand (writeObject), which needs loose sha1 objects and loose refs: ` +
+      'the template repo is packed (gc, pack-refs, reftable) or has another object format (sha256). Keep fixtures/gitTemplate.ts loose and sha1, or let track() commit with git.',
+  );
+/** The body of a loose object (these small repos are never packed: notLoose says so when one is). */
 function readObject(repo: string, sha: string): Buffer {
-  const data = inflateSync(fs.readFileSync(path.join(repo, '.git', 'objects', sha.slice(0, 2), sha.slice(2))));
+  const file = path.join(repo, '.git', 'objects', sha.slice(0, 2), sha.slice(2));
+  if (!/^[0-9a-f]{40}$/.test(sha)) throw notLoose(`"${sha}" is not a sha1 object id`, repo);
+  if (!fs.existsSync(file)) throw notLoose(`object ${sha} is no loose object`, repo);
+  const data = inflateSync(fs.readFileSync(file));
   return data.subarray(data.indexOf(0) + 1);
 }
 /** The tree `sha` (null: empty) with `files` (path parts, text) added or replaced; returns the new tree's id. */
@@ -125,7 +134,9 @@ function treeWith(repo: string, sha: string | null, files: [string[], string][])
 }
 /** Branch `branch` from develop with one commit of `files`; the checkout stays on develop. Returns the commit. */
 function commitOnBranch(repo: string, branch: string, files: Record<string, string>, message: string): string {
-  const parent = fs.readFileSync(path.join(repo, '.git', 'refs', 'heads', 'develop'), 'utf8').trim();
+  const develop = path.join(repo, '.git', 'refs', 'heads', 'develop');
+  if (!fs.existsSync(develop)) throw notLoose('refs/heads/develop is no loose ref', repo);
+  const parent = fs.readFileSync(develop, 'utf8').trim();
   const parentTree = /^tree ([0-9a-f]{40})$/m.exec(readObject(repo, parent).toString('utf8'))?.[1] as string;
   const tree = treeWith(repo, parentTree, Object.entries(files).map(([f, text]) => [f.split('/'), text]));
   const who = `queue-test <queue-test@example.invalid> ${Math.floor(Date.now() / 1000)} +0000`;
@@ -276,16 +287,33 @@ function project(extra: Record<string, unknown> = {}) {
  * merged for real once per set; every test that only starts from it gets a copy of the repo and the queue's files
  * (TEST-TOP-SLOW-2: a batch merge is about 60 git processes). The files that name the folder stay the project's own.
  */
-const landedOnce = new Map<string, Promise<{ p: ReturnType<typeof project>; r: { code: number | null; out: string } }>>();
-async function landedProject(ids: string[]) {
+type Landed = { p: ReturnType<typeof project>; r: { code: number | null; out: string }; gitCalls: string[] };
+const landedOnce = new Map<string, Promise<Landed>>();
+/** MERGE-GIT-ONCE-1: every git process of that run, by git's own trace (one file per process; a git started by git is left out). */
+function gitCallsIn(folder: string): string[] {
+  return fs.readdirSync(folder).flatMap((f) => {
+    const start = fs.readFileSync(path.join(folder, f), 'utf8').split('\n').find((l) => l.includes('"event":"start"'));
+    const row = start ? (JSON.parse(start) as { sid: string; argv: string[] }) : null;
+    return row && !row.sid.includes('/') ? [row.argv.slice(1).join(' ')] : [];
+  });
+}
+function landedRun(ids: string[]): Promise<Landed> {
   const key = ids.join(' ');
   if (!landedOnce.has(key))
     landedOnce.set(key, (async () => {
       const p = project();
       for (const id of ids) p.track(id, { [`${id.toLowerCase()}.txt`]: `${id}\n` });
-      return { p, r: await p.run('merge', '--batch') };
+      const trace = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-batch-trace-'));
+      temporary.push(trace);
+      p.env.GIT_TRACE2_EVENT = trace;
+      const r = await p.run('merge', '--batch');
+      delete p.env.GIT_TRACE2_EVENT;
+      return { p, r, gitCalls: gitCallsIn(trace) };
     })());
-  const { p: from, r } = await (landedOnce.get(key) as Promise<{ p: ReturnType<typeof project>; r: { code: number | null; out: string } }>);
+  return landedOnce.get(key) as Promise<Landed>;
+}
+async function landedProject(ids: string[]) {
+  const { p: from, r } = await landedRun(ids);
   const p = project();
   fs.rmSync(p.repo, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   const own = new Set(['runner.mjs', 'probe.cjs', 'queue.config.json']);
@@ -638,6 +666,61 @@ describe('merge --batch: packing', { concurrent: true, timeout: 240_000 }, () =>
     expect(r.out).toMatch(/NOT MERGED: develop moved during the batch/);
     expect(p.firstParent()).toEqual(['moved mid-batch']);
     for (const id of ['A', 'B']) expect(p.find(id).status).toBe('review');
+  });
+
+  it('MERGE-GIT-ONCE-1: a batch of two makes at most 44 git calls (63 before), and asks no fact of the choice twice', async () => {
+    const { r, gitCalls } = await landedRun(['A', 'B']);
+    expect(r.code, r.out).toBe(0);
+    const n = (re: RegExp) => gitCalls.filter((c) => re.test(c)).length;
+    expect(gitCalls.length, gitCalls.join('\n')).toBeLessThanOrEqual(44);
+    expect(n(/diff --name-status/), 'one name-status diff per task, also as a sibling').toBe(2);
+    expect(n(/diff --name-only --no-renames|diff --cached|rev-parse --abbrev-ref HEAD/)).toBe(0);
+    // The base: before the packing, under the merge lock, right before the fast-forward. Never fewer.
+    expect(n(/for-each-ref .*%\(HEAD\) refs\/heads\/develop/)).toBe(3);
+  });
+
+  it('MERGE-GIT-ONCE-1: a base that moves under the lock, after its check there, is seen right before the fast-forward', async () => {
+    const p = project();
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n' });
+    // git status asks core.fsmonitor first. The merge state exists only after the base was checked under the lock, so the
+    // first status after that (the user-work check) moves develop, as a commit made by hand would.
+    const hook = path.join(p.folder, 'move-base.cjs');
+    fs.writeFileSync(
+      hook,
+      [
+        "const fs = require('node:fs'); const { execFileSync } = require('node:child_process');",
+        `const [state, repo] = ${JSON.stringify([path.join(p.folder, 'merge-state---batch.json'), p.repo])};`,
+        "const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_(DIR|INDEX_FILE|WORK_TREE|PREFIX)$/.test(k)));",
+        "const g = (...a) => execFileSync('git', ['-C', repo, ...a], { encoding: 'utf8', env }).trim();",
+        "if (fs.existsSync(state) && !fs.existsSync(__filename + '.done')) {",
+        "  fs.writeFileSync(__filename + '.done', '');",
+        "  g('update-ref', 'refs/heads/develop', g('commit-tree', 'develop^{tree}', '-p', 'develop', '-m', 'moved under the lock'));",
+        '}',
+        'process.exit(1);',
+        '',
+      ].join('\n'),
+    );
+    p.g(['config', 'core.fsmonitor', `node "${hook.replace(/\\/g, '/')}"`]);
+    const r = await p.run('merge', '--batch', 'A', 'B');
+    expect(fs.existsSync(`${hook}.done`), r.out).toBe(true);
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/NOT MERGED: develop is at [0-9a-f]{12}, not at [0-9a-f]{12} where the batch was packed/);
+    expect(p.firstParent()).toEqual(['moved under the lock']);
+    for (const id of ['A', 'B']) expect(p.find(id).status).toBe('review');
+    expect(fs.existsSync(path.join(p.folder, 'merge-state---batch.json'))).toBe(false);
+  });
+
+  it('MERGE-GIT-ONCE-1: a packed template repo fails the hand-written commit with what to do, not with a missing file', () => {
+    const p = project();
+    const refs = path.join(p.repo, '.git', 'refs', 'heads', 'develop');
+    const sha = fs.readFileSync(refs, 'utf8').trim();
+    fs.renameSync(path.join(p.repo, '.git', 'objects', sha.slice(0, 2)), path.join(p.folder, 'packed-away'));
+    expect(() => p.track('A', { 'a.txt': 'A\n' })).toThrow(/is no loose object in .*the template repo is packed .* or has another object format/);
+    fs.writeFileSync(refs, `${'a'.repeat(64)}\n`);
+    expect(() => p.track('A', { 'a.txt': 'A\n' })).toThrow(/is not a sha1 object id in /);
+    fs.rmSync(refs);
+    expect(() => p.track('A', { 'a.txt': 'A\n' })).toThrow(/refs\/heads\/develop is no loose ref in /);
   });
 
   it('BM-LOCK-SHORT-1 (red first): a second merge can take the merge lock while the batch runs its staging gate; the batch still lands', async () => {

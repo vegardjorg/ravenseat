@@ -14,6 +14,17 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const UW = require('../../../../plugin/scripts/orchestrator/lib/mergeUserWork.js');
 
+describe('statusEntries (MERGE-GIT-ONCE-1: one git status gives the staged and the uncommitted files)', () => {
+  it('staged is a change in the index, unmerged files too; a rename counts once, by its new name', () => {
+    const text = ['M  in index.ts', ' M in tree.ts', 'MM both.ts', 'R  new.ts', 'old.ts', ' A intent.ts', 'UU clash.ts', 'D  gone.ts', '?? new folder/x.ts', ''].join('\0');
+    const e = UW.statusEntries(text) as { path: string; staged: boolean; untracked: boolean }[];
+    expect(e.filter((x) => x.staged).map((x) => x.path)).toEqual(['in index.ts', 'both.ts', 'new.ts', 'clash.ts', 'gone.ts']);
+    expect(e.filter((x) => !x.staged).map((x) => x.path)).toEqual(['in tree.ts', 'intent.ts', 'new folder/x.ts']);
+    expect(e.filter((x) => x.untracked).map((x) => x.path)).toEqual(['new folder/x.ts']);
+    expect(UW.statusEntries('')).toEqual([]);
+  });
+});
+
 describe('conflictingLocalPaths (LOG-11)', () => {
   it('an exact clash, in either slash or case spelling, keeps the incoming spelling and the untracked mark', () => {
     const hits = UW.conflictingLocalPaths({

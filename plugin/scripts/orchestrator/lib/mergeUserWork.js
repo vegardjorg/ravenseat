@@ -65,15 +65,31 @@ function conflictingLocalPaths({ dirty, incoming, exists = () => true, platform 
 }
 
 /**
+ * The entries of `git status --porcelain=v1 -z`: { path, untracked, staged }. staged: the index differs from HEAD there
+ * (the first status letter, unmerged files too), the files `git diff --cached --name-only` lists. A rename or copy has
+ * its old name as the next field and counts by its new one. Pure.
+ */
+function statusEntries(text) {
+  const fields = String(text ?? '').split('\0').filter(Boolean);
+  const out = [];
+  for (let i = 0; i < fields.length; i++) {
+    const code = fields[i].slice(0, 2);
+    out.push({ path: fields[i].slice(3), untracked: code === '??', staged: !' ?!'.includes(code[0]) });
+    if (/^[RC]/.test(code)) i++;
+  }
+  return out;
+}
+
+/**
  * The check in `cwd` for a merge of `tip` (the one commit the merge takes; `branch` names it in the text). `tip` may
- * also be a list (merge --batch before its gate: every task tip of the batch, each against its merge base with HEAD). First the
- * stale index entries are cleaned: after `git commit -- <files>` with a pre-commit hook a file can equal HEAD in the
- * working tree while the index holds an older version, and git merge then refuses; only such entries are reset (the
+ * also be a list, each against its merge base with HEAD. `incoming` instead of `tip`: the files the merge changes against
+ * HEAD, when the caller has just read them (merge --batch before its gate: every task of the batch). First the stale index
+ * entries are cleaned: after `git commit -- <files>` with a pre-commit hook a file can equal HEAD in the working tree while the index holds an older version, and git merge then refuses; only such entries are reset (the
  * file's content is HEAD's either way). Then the stops, as merge-track.mjs has always said them.
  * Gives { cleaned: [paths], stop: null | the message (ends with "Nothing was touched." and what to do) }. A git read that
  * fails is a stop too: the check never lets a merge through blind.
  */
-function checkUserWork({ cwd, tip, branch }) {
+function checkUserWork({ cwd, tip = null, incoming = null, branch }) {
   const run = (...a) => spawnSync('git', [...QUOTE_OFF, ...a], { cwd, encoding: 'utf8', maxBuffer: 256 << 20, windowsHide: true });
   const read = (...a) => {
     const r = run(...a);
@@ -82,13 +98,18 @@ function checkUserWork({ cwd, tip, branch }) {
   };
   const cleaned = [];
   try {
-    for (const f of read('diff', '--cached', '--name-only').split('\n').filter(Boolean)) {
+    // MERGE-GIT-ONCE-1: one git status gives both the staged files and the uncommitted ones; it is read again only when a
+    // reset changed the index.
+    const statusNow = () => statusEntries(read('status', '--porcelain=v1', '-z', '--untracked-files=all'));
+    let dirty = statusNow();
+    for (const { path: f } of dirty.filter((e) => e.staged)) {
       if (run('diff', '--quiet', 'HEAD', '--', f).status === 0) {
         run('reset', '-q', '--', f);
         cleaned.push(f);
       }
     }
-    const staged = read('diff', '--cached', '--name-only').split('\n').filter(Boolean);
+    if (cleaned.length) dirty = statusNow();
+    const staged = dirty.filter((e) => e.staged).map((e) => e.path);
     if (staged.length)
       return {
         cleaned,
@@ -100,18 +121,12 @@ function checkUserWork({ cwd, tip, branch }) {
       };
     // The user's uncommitted work in a file the branch changes (a changed tracked file, or an untracked file at a path
     // the branch adds).
-    const theirs = new Set();
-    for (const t of Array.isArray(tip) ? tip : [tip]) {
-      const base = run('merge-base', 'HEAD', t);
-      if (base.status === 0) for (const f of read('diff', '--name-only', '-z', base.stdout.trim(), t).split('\0').filter(Boolean)) theirs.add(f);
-    }
-    const mine = read('status', '--porcelain=v1', '-z', '--untracked-files=all').split('\0').filter(Boolean);
-    const dirty = [];
-    for (let i = 0; i < mine.length; i++) {
-      const code = mine[i].slice(0, 2);
-      const p = mine[i].slice(3);
-      if (code.startsWith('R') || code.startsWith('C')) i++;
-      dirty.push({ path: p, untracked: code === '??' });
+    const theirs = new Set(incoming ?? []);
+    for (const t of incoming ? [] : Array.isArray(tip) ? tip : [tip]) {
+      const d = run('diff', '--name-only', '-z', `HEAD...${t}`);
+      if (d.status === 0) for (const f of d.stdout.split('\0').filter(Boolean)) theirs.add(f);
+      // No merge base with HEAD: nothing to compare (git merge refuses unrelated histories). With one, the diff failed.
+      else if (run('merge-base', 'HEAD', t).status === 0) throw new Error(`git diff HEAD...${t} failed: ${String(d.stderr || d.error?.message || '').trim()}`);
     }
     const blocked = conflictingLocalPaths({ dirty, incoming: [...theirs], exists: (p) => fs.existsSync(path.join(cwd, p)) }).map(
       (x) => `${x.path}${x.untracked ? ' (untracked)' : ''}`,
@@ -134,4 +149,4 @@ function checkUserWork({ cwd, tip, branch }) {
   }
 }
 
-module.exports = { checkUserWork, conflictingLocalPaths, normPath };
+module.exports = { checkUserWork, conflictingLocalPaths, normPath, statusEntries };

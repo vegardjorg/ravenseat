@@ -214,6 +214,7 @@ const short = (sha) => String(sha ?? '').slice(0, 12);
  *   queue: the queue the run read (BM-AUDIT-2, P1-1: given by the caller, else read here once), and entries(): the
  *     evidence store's entries, read on the first call only (lib/batchMerge.js readOnce; a caller such as the pulse
  *     passes its own, so the store is read once per pulse). batchFacts reads neither file again per task.
+ *   branches: the git reads of the task branches (lib/batchMerge.js branchReads, MERGE-GIT-ONCE-1), one per branch.
  */
 function batchShared({ queue = null, entries = null } = {}) {
   const GI = require('./lib/gitIdentity.js');
@@ -226,6 +227,7 @@ function batchShared({ queue = null, entries = null } = {}) {
     helperError: null,
     queue: queue ?? read(),
     entries: entries ?? evidenceReader(),
+    branches: BM.branchReads({ git: gitRun, baseRef: `refs/heads/${BASE}`, readDiff: require('./lib/mergeGuard.js').readDiff }),
   };
   try {
     const HELP = require('./lib/queueHelpers.js');
@@ -298,22 +300,22 @@ function ownerRowsStop(id, { write, queue = null }) {
  */
 function batchFacts(o, tasks, { register, shared = batchShared(), receiving = receiveRunningStop(o.id) }) {
   const branch = o.branch ?? branchFor(o.id);
-  const tip = gitOut(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]);
+  const { tip, ahead } = shared.branches.tipOf(branch);
   // MERGE-RECEIVE-RUNNING-1: a live receive stops the task as early as the identity does (eligibility gives the text).
   // BATCH-RECHECK-1: so does a fix round that is not received yet (the plan, the run and the pulse's MERGE BATCH item).
   const f = { branch, tip, identityStop: shared.identityStop ?? receiving ?? fixRoundStop(o) };
   if (!tip) return f;
-  f.ahead = Number(gitOut(['rev-list', '--count', `refs/heads/${BASE}..${tip}`]) ?? 0);
+  f.ahead = ahead;
   f.blockCode = L.openBlockOf(o)?.code ?? null;
   // The cheap stops (status, a hold, D+, the identity, no commits ahead, PARTIAL, a secret, an open block, migr_block).
   if (!BM.eligibility(o, f).ok) return f;
   // The merge guard on the task's OWN diff (base...tip), as merge-track.mjs runs it: the custom helpers' agent files
   // are protected paths there too (RV-BM1).
   const MG = require('./lib/mergeGuard.js');
-  const nameStatus = gitRun(['diff', '--name-status', '-z', '-M', `refs/heads/${BASE}...${tip}`]);
-  const changes = nameStatus.code === 0 ? MG.readDiff(nameStatus.out) : [];
+  const { ok: diffRead, changes } = shared.branches.changesOf(tip);
   const files = [...new Set(changes.flatMap((c) => c.paths))];
   f.files = files;
+  f.names = BM.changedNames(changes);
   f.migration = o.migr_block ? null : (files.find((p) => MG.isMigrationPath(p, CONFIG.migrations)) ?? null);
   const MH = require('./lib/mergeHooks.js');
   f.mergeHooks = MH.HOOK_STEPS.some((s) => MH.hasHook(CONFIG, s));
@@ -360,7 +362,7 @@ function batchFacts(o, tasks, { register, shared = batchShared(), receiving = re
     stopAll: CONFIG.mergeGuard?.stopAll === true,
     ...(Array.isArray(CONFIG.mergeGuard?.warnOnly) ? { warnOnly: CONFIG.mergeGuard.warnOnly } : {}),
   });
-  if (nameStatus.code !== 0) f.guardStop = 'its diff could not be read';
+  if (!diffRead) f.guardStop = 'its diff could not be read';
   else if (shared.helperError) f.guardStop = shared.helperError;
   // BM-RV12-RED-1: a protected path SEC-EASE-2 eased to a warning also sends the task solo (BM.guardStopText).
   else if (BM.guardStopText(guard)) {
@@ -377,13 +379,13 @@ function batchFacts(o, tasks, { register, shared = batchShared(), receiving = re
     if (files.some((p) => RM.isRatchetBaseline(p))) f.guardStop = BM.baselineStop(RM.raises({ tip, base: `refs/heads/${BASE}`, cwd: GIT_ROOT }));
   }
   // As merge-track.mjs: a copy's source is not changed, so it is no collision (audit 11.12).
-  const touched = [...new Set(changes.flatMap((e) => (e.status === 'C' ? e.paths.slice(1) : e.paths)))];
-  // HF-6: a sibling in review holds only what its branch changed (one git diff per sibling, cached for the whole plan).
-  shared.changedOf ??= MG.branchChangedOf({ cwd: GIT_ROOT, base: BASE });
-  f.foreign = MG.foreignOwners(touched, o, tasks, { sharedPatchCollides: CONFIG.ownership?.sharedPatchCollides !== false, changedOf: shared.changedOf }).map((x) => (typeof x === 'string' ? x : (x.path ?? JSON.stringify(x))));
+  const touched = BM.touchedPaths(changes);
+  // HF-6: a sibling in review holds only what its branch changed (MERGE-GIT-ONCE-1: the diff its own facts read too).
+  const changedOf = (x) => shared.branches.changedOf(x.branch || branchFor(x.id));
+  f.foreign = MG.foreignOwners(touched, o, tasks, { sharedPatchCollides: CONFIG.ownership?.sharedPatchCollides !== false, changedOf }).map((x) => (typeof x === 'string' ? x : (x.path ?? JSON.stringify(x))));
   // A hotspot changed without the task's hotspot_patch (lib/hotspots.js unagreed, the paths merge-track.mjs reads).
   const H = require('./lib/hotspots.js');
-  f.hotspots = H.unagreed(changes.flatMap((e) => (e.status === 'C' ? e.paths.slice(1) : e.paths)), o, H.hotspotsOf(CONFIG));
+  f.hotspots = H.unagreed(touched, o, H.hotspotsOf(CONFIG));
   // The review gate and the review items, as merge reads them (mergeChecks).
   const reports = reviewReports(o);
   if (register) registerReviewItems(o.id, reports);
@@ -425,7 +427,7 @@ function batchFacts(o, tasks, { register, shared = batchShared(), receiving = re
     // BM-AUDIT-2 (P1-1): the added and changed files from the name-status diff above (lib/batchMerge.js addedFiles), not a
     // second git diff of the same range.
     const refused =
-      nameStatus.code !== 0
+      !diffRead
         ? 'its diff could not be read for what must stay out of git'
         : QS.denyReason({ files: BM.addedFiles(changes), cfg: CONFIG, cache: null, cli: CLI });
     if (refused) f.shareStop = refused;
@@ -644,7 +646,7 @@ async function cmdMergeBatch() {
     else if (e.ok && f.gate === 'stale') stale++;
     if (e.ok)
       candidates.push({
-        id: o.id, title: o.title ?? null, feature: o.feature ?? null, domain: o.domain ?? null, project: o.project ?? null, branch: f.branch, tip: f.tip, files: f.files ?? [], head_start: o.head_start ?? null, issue: o.issue ?? null, pick: f.pick ?? null,
+        id: o.id, title: o.title ?? null, feature: o.feature ?? null, domain: o.domain ?? null, project: o.project ?? null, branch: f.branch, tip: f.tip, files: f.files ?? [], names: f.names ?? [], head_start: o.head_start ?? null, issue: o.issue ?? null, pick: f.pick ?? null,
         class: o.class ?? null, migr_block: o.migr_block ?? null, gate: f.gate, gate_class: gateClassOf(o, f.tip), ...(f.wiringBatch?.length ? { wiring: f.wiringBatch } : {}),
       });
     else solo.push({ id: o.id, reason: e.reason });
@@ -670,7 +672,7 @@ async function cmdMergeBatch() {
     process.exitCode = plan ? 0 : 1;
     return;
   }
-  const mainHead = gitOut(['rev-parse', '--verify', `refs/heads/${BASE}`]);
+  const { sha: mainHead, onBase } = BM.baseNow(gitRun, `refs/heads/${BASE}`);
   if (!mainHead) die(`${BASE} has no commit. Nothing was done.`);
   const message = messageWriter();
   if (plan) {
@@ -693,7 +695,8 @@ async function cmdMergeBatch() {
   // Staged changes in the main checkout, or uncommitted work in a file the batch changes, make the fast-forward fail at
   // the end, after hours of gating: said now, before any gate runs (audit 11.12; LOG-11 and BATCH-USERWORK-1: the solo
   // merge's own check and texts, lib/mergeUserWork.js, over every task tip of the batch).
-  const own = batchUserWork(candidates.map((c) => c.tip).filter(Boolean), `the batch (${candidates.map((c) => c.id).join(', ')})`);
+  // MERGE-GIT-ONCE-1: the files each task changes against the base were read with its facts, so git is not asked again.
+  const own = batchUserWork({ onBase, incoming: candidates.flatMap((c) => c.names) }, `the batch (${candidates.map((c) => c.id).join(', ')})`);
   if (own) die(own);
   // BATCH-CLOG-1: a batch whose gate cannot fit in the time limit gives no verdict after all that time, so it is not
   // started (the plan says SOLO for the same reason).
@@ -730,8 +733,8 @@ async function cmdMergeBatch() {
       const result = await runBatchGated({ candidates: pool, setup, mainHead, folder, message, gateSet, track, sawRed });
       track.end(result);
       sawRed ||= result.culprits.length > 0;
-      const rest = landBatch({ result, mainHead, gateSet, gateSec: Math.round((Date.now() - since) / 1000), regateMin: regate ? setup.minSize : null });
-      if (result.tip && containsCommit(result.tip, `refs/heads/${BASE}`)) track.landed();
+      const { rest, landed } = landBatch({ result, mainHead, gateSet, gateSec: Math.round((Date.now() - since) / 1000), regateMin: regate ? setup.minSize : null });
+      if (landed) track.landed();
       pool = candidates.filter((c) => rest.includes(c.id));
     }
   } finally {
@@ -769,13 +772,13 @@ async function cmdBatchStop() {
 /**
  * LOG-11 and BATCH-USERWORK-1: the solo merge's check of the user's own work in the main checkout (lib/mergeUserWork.js
  * checkUserWork: staged changes, or uncommitted work in a file a tip changes, also inside a wholly untracked folder),
- * for `tips` (every task tip before the gate, the batch tip before the fast-forward). Only when the main checkout has
- * the base checked out: otherwise the fast-forward moves the ref alone (update-ref) and no file in the checkout changes.
- * Prints the stale index entries it cleaned. Gives the stop text, or null.
+ * for the files the tasks change (`incoming`, before the gate) or the batch tip (`tip`, before the fast-forward). Only when
+ * the main checkout has the base checked out (`onBase`, lib/batchMerge.js baseNow): otherwise the fast-forward moves the ref
+ * alone (update-ref) and no file in the checkout changes. Prints the stale index entries it cleaned. Gives the stop text, or null.
  */
-function batchUserWork(tips, label) {
-  if (!tips.length || gitOut(['rev-parse', '--abbrev-ref', 'HEAD']) !== BASE) return null;
-  const own = require('./lib/mergeUserWork.js').checkUserWork({ cwd: GIT_ROOT, tip: tips, branch: label });
+function batchUserWork({ onBase, tip = null, incoming = null }, label) {
+  if (!onBase) return null;
+  const own = require('./lib/mergeUserWork.js').checkUserWork({ cwd: GIT_ROOT, tip, incoming, branch: label });
   for (const f of own.cleaned) console.log(`  cleaned stale index for ${f} (equal to HEAD)`);
   return own.stop;
 }
@@ -999,7 +1002,8 @@ async function runBatchGated({ candidates, setup, mainHead, folder, message, gat
 
 /**
  * After the gate: the culprits' blocks, then (green part only) the fast-forward, the base verdict, done, the cleanup.
- * Returns the ids to gate again (finishBatch), else an empty list.
+ * Returns `rest`, the ids to gate again (finishBatch), else an empty list, and `landed`: the batch tip is on the base (its
+ * ff step ended, whatever a later step did).
  */
 function landBatch({ result, mainHead, gateSet = null, gateSec = null, regateMin = null }) {
   const kind = gateSet?.kind ?? 'full';
@@ -1022,7 +1026,7 @@ function landBatch({ result, mainHead, gateSet = null, gateSec = null, regateMin
     console.log(`NOT MERGED: ${result.stop ?? 'nothing landed'}. ${BASE} is untouched at ${short(mainHead)}.`);
     recordBaseRed(result, mainHead, gateSet);
     process.exitCode = 1;
-    return [];
+    return { rest: [], landed: false };
   }
   // BM-LOCK-SHORT-1: the merge lock from here on only (the fast-forward, the verdict, done, the cleanup); the gates ran
   // without it. A merge holding it now lands nothing of the batch: it may move the base, so the next run packs again.
@@ -1048,12 +1052,12 @@ function landBatch({ result, mainHead, gateSet = null, gateSec = null, regateMin
       return null;
     },
   });
-  if (!lockCtl) return [];
+  if (!lockCtl) return { rest: [], landed: false };
   const notMerged = (why) => {
     console.log(`NOT MERGED: ${why}`);
     process.exitCode = 1;
     lockCtl.release();
-    return [];
+    return { rest: [], landed: false };
   };
   // Checked again under the lock, as the start checked them without it: another batch cut off after its gate while this
   // one ran (its state is resumed first), and a git operation left open in the main checkout.
@@ -1069,10 +1073,10 @@ function landBatch({ result, mainHead, gateSet = null, gateSec = null, regateMin
     return notMerged(`git has an unfinished ${busy.map((b) => b.kind).join(', ')} in ${GIT_ROOT}: settle it, then run ${CLI} merge --batch again. ${BASE} is untouched.`);
   // The base must still be where the batch was packed (read under the lock, so no other merge moves it from here to the
   // fast-forward). It is never merged into the batch (BM-1 6.1): the staging is done again by the next run instead.
-  const nowHead = gitOut(['rev-parse', '--verify', `refs/heads/${BASE}`]);
-  if (nowHead !== mainHead)
+  const at = BM.baseNow(gitRun, `refs/heads/${BASE}`);
+  if (at.sha !== mainHead)
     return notMerged(
-      `${BASE} moved during the batch (${short(mainHead)} -> ${short(nowHead)}). The batch is not merged into it ` +
+      `${BASE} moved during the batch (${short(mainHead)} -> ${short(at.sha)}). The batch is not merged into it ` +
         `and it is not merged into the batch: run ${CLI} merge --batch again, which packs on the new ${BASE}.`,
     );
   // The merge state (lib/mergeLock.js, keyed BATCH_KEY) is written BEFORE the fast-forward: a crash anywhere after it
@@ -1102,7 +1106,7 @@ function landBatch({ result, mainHead, gateSet = null, gateSec = null, regateMin
       // WIRE-BATCH-1: the wiring items made in this merge commit; the done step closes them with it.
       ...(c.wired?.length ? { wired: c.wired } : {}),
       diff_lines: TK.diffLinesFromShortstat(gitOut(['diff', '--shortstat', `${c.head_start ?? mainHead}...${c.tip}`]) ?? ''),
-      name: gitOut(['diff', '--name-only', `${mainHead}...${c.tip}`]),
+      name: c.names.join('\n'), // read with the task's facts: both ends are commits, so the diff cannot have changed since
     })),
     started: new Date().toISOString(),
     pid: process.pid,
@@ -1110,9 +1114,10 @@ function landBatch({ result, mainHead, gateSet = null, gateSec = null, regateMin
   if (!ML.writeState(FOLDER, state)) {
     console.log(`NOT MERGED: the batch merge state could not be written in ${FOLDER}, so a cut-off merge could not be resumed. ${BASE} is untouched.`);
     process.exitCode = 1;
-    return [];
+    return { rest: [], landed: false };
   }
-  return finishBatch(state, lockCtl, { regateMin }) ?? [];
+  const rest = finishBatch(state, lockCtl, { regateMin, at }) ?? [];
+  return { rest, landed: state.steps_done.includes('ff') };
 }
 
 /**
@@ -1132,12 +1137,18 @@ function stoppedNow(landed, { resumed = false } = {}) {
   }
   const receiving = new Map(landed.map((c) => [c.id, receiveRunningStop(c.id)]));
   const { tasks, resolved } = read();
+  // MERGE-GIT-ONCE-1: every branch in one fresh read; one that is not in the answer is asked for alone (tipNow's own rules).
+  const tips = BM.tipsNow(gitRun, landed.map((c) => c.branch));
+  const git = (args) => {
+    const known = args[0] === 'rev-parse' ? tips.get(args[args.length - 1].replace(/^refs\/heads\//, '')) : null;
+    return known ? { code: 0, out: known, err: '' } : gitRun(args);
+  };
   return landingStops(landed, {
     tasks,
     resolved,
     receiving: (id) => receiving.get(id),
     reports: (id) => reports.get(id) ?? [],
-    tipOf: (c) => tipNow(c, { resumed, git: gitRun }),
+    tipOf: (c) => tipNow(c, { resumed, git }),
   });
 }
 
@@ -1245,8 +1256,10 @@ export function logReusedOnce(state, { save, log = logEvent }) {
  * BATCH-RECHECK-1: right before the fast-forward, also on a resume, each task is asked once more whether it may land. One
  * that may not stops the whole batch (its gate proved the set, not a part); with at least `regateMin` tasks left their
  * ids are returned, for the caller to gate again.
+ * MERGE-GIT-ONCE-1: `at` is the base as landBatch read it under this same lock (a resume reads it here). The base is read
+ * once more right before the fast-forward, after the checks, so one that moved during them stops the batch the same way.
  */
-function finishBatch(state, lockCtl, { regateMin = null } = {}) {
+function finishBatch(state, lockCtl, { regateMin = null, at = null } = {}) {
   const save = () => ML.writeState(FOLDER, state);
   const mark = (step) => {
     if (!state.steps_done.includes(step)) state.steps_done.push(step);
@@ -1262,21 +1275,23 @@ function finishBatch(state, lockCtl, { regateMin = null } = {}) {
   if (!state.steps_done.includes('ff')) {
     state.current = 'ff';
     save();
-    const head = gitOut(['rev-parse', '--verify', `refs/heads/${BASE}`]);
-    if (head !== state.tip && !(head && containsCommit(state.tip, `refs/heads/${BASE}`))) {
-      if (head !== state.base_before) {
-        // The base moved away from where the batch was packed and the batch is not in it: nothing landed.
-        ML.clearState(FOLDER, BATCH_KEY);
-        console.log(
-          `NOT MERGED: ${BASE} is at ${short(head)}, not at ${short(state.base_before)} where the batch was packed. ` +
-            `${ids.join(', ')} stay in review: run ${CLI} merge --batch again, which packs on the new ${BASE}.`,
-        );
-        process.exitCode = 1;
-        return;
-      }
+    const baseRef = `refs/heads/${BASE}`;
+    const { sha: head, onBase } = at ?? BM.baseNow(gitRun, baseRef);
+    // The base moved away from where the batch was packed and the batch is not in it: nothing landed.
+    const moved = (sha) => {
+      ML.clearState(FOLDER, BATCH_KEY);
+      console.log(
+        `NOT MERGED: ${BASE} is at ${short(sha)}, not at ${short(state.base_before)} where the batch was packed. ` +
+          `${ids.join(', ')} stay in review: run ${CLI} merge --batch again, which packs on the new ${BASE}.`,
+      );
+      process.exitCode = 1;
+    };
+    // The batch tip is built on base_before, so a base still there cannot hold it: only a moved base is asked.
+    if (head === state.base_before || (head !== state.tip && !(head && containsCommit(state.tip, baseRef)))) {
+      if (head !== state.base_before) return moved(head);
       // BATCH-USERWORK-1: the solo merge's check on the batch tip, before the fast-forward moves anything. A stop keeps
       // the state: the batch is green and the base has not moved, so --resume lands it once the checkout is settled.
-      const own = batchUserWork([state.tip], `the batch (${ids.join(', ')})`);
+      const own = batchUserWork({ onBase, tip: state.tip }, `the batch (${ids.join(', ')})`);
       if (own) {
         console.log(`${own}\nThe green batch is kept: ${CLI} merge --batch --resume lands it once that is settled (no gate runs again).`);
         process.exitCode = 1;
@@ -1295,10 +1310,18 @@ function finishBatch(state, lockCtl, { regateMin = null } = {}) {
         process.exitCode = 1;
         return [];
       }
+      const last = BM.baseNow(gitRun, baseRef);
+      if (!last.sha) {
+        // Not known is not moved: the green batch's state stays, as after a failed fast-forward.
+        console.log(`NOT MERGED: git could not read ${BASE} right before the fast-forward. ${BASE} is untouched. ${CLI} merge --batch --resume lands the green batch.`);
+        process.exitCode = 1;
+        return;
+      }
+      if (last.sha !== state.base_before) return moved(last.sha);
       // AUD-B6-3 (audit bolk 6, 2.8): the solo merge's fast-forward (mergeChecks.mjs fastForward: a time limit and a
       // retry on a lock or a busy index) when the base is checked out; else an update-ref from the packed base.
       const ff = BM.landBatchTip(
-        { onBase: gitOut(['rev-parse', '--abbrev-ref', 'HEAD']) === BASE, tip: state.tip, baseRef: `refs/heads/${BASE}`, baseBefore: state.base_before },
+        { onBase: last.onBase, tip: state.tip, baseRef, baseBefore: state.base_before },
         { fastForward, updateRef: (ref, sha, old) => gitRun(['update-ref', ref, sha, old]) },
       );
       if (!ff.ok) {
