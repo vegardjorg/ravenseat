@@ -138,9 +138,8 @@ function spendWhy(spent, key) {
 /**
  * PERM-12B: true when this override-by-owner call (every --by exactly owner) carries a readable --owner-said equal to
  * the owner's latest chat message (ownerLineKey), names no ask-<n>, is no bulk decide and grants no protected file.
- * OWNER-LINE-PLAIN-1: with part true (findings.js: a reversible answer) a clear part of the message counts (ownerLinePart).
  */
-function recordedOwnerAnswer(call, o, ownerSaid, protectedPaths = [], grantDialog = true, part = false) {
+function recordedOwnerAnswer(call, o, ownerSaid, protectedPaths = [], grantDialog = true) {
   if (typeof ownerSaid !== 'string' || !ownerLineKey(ownerSaid)) return false;
   // OWNER-GRANT-LINE-1: a line naming the task id and every granted file is the owner's mark for a protected grant.
   // OWNER-LINE-LLM-1 (FR-132): or the orchestrator's --reading that names the task id (the files need no quoting).
@@ -152,12 +151,7 @@ function recordedOwnerAnswer(call, o, ownerSaid, protectedPaths = [], grantDialo
   // PHONE-PATH-1: a decide --apply file passes only when the line or the reading names every id the file answers.
   if (String(call.name ?? '') === 'decide' && bulkDecideBlocked((call.args ?? []).map(String)) && !applyFileNamed(call, ownerSaid)) return false;
   const { raw } = splitSaid((call.args ?? []).map(String));
-  return quotesLine(raw, ownerSaid, part);
-}
-
-/** OWNER-LINE-PLAIN-1: true when the --owner-said is the owner's line, or (part, a reversible answer only) a clear part of it. */
-function quotesLine(raw, line, part = false) {
-  return raw != null && (sameOwnerLine(raw, line) || (part === true && ownerLinePart(raw, line) != null));
+  return raw != null && sameOwnerLine(raw, ownerSaid);
 }
 
 /**
@@ -174,43 +168,15 @@ function sameOwnerLine(said, line) {
   return a !== '' && a === quoteFolded(line);
 }
 
-/** OWNER-LINE-PLAIN-1: the fewest words and characters of a part quote: one common word of a long message is no quote of it. */
-const PART_MIN_WORDS = 2;
-const PART_MIN_CHARS = 8;
-/** OWNER-LINE-PLAIN-1 r1: a dotted abbreviation before a space ("f.eks.", "bl.a.", "e.g."): short parts, letters only. */
-const ABBREVIATION = /(?<![\p{L}\p{N}_.-])\p{L}{1,3}(?:\.\p{L}{1,3})+\.(?=\s)/gu;
-
 /**
- * OWNER-LINE-PLAIN-1: what an --owner-said quote leaves out of the owner's line ('' when nothing), or null when it is no
- * clear part of it. A clear part is the owner's own words in one piece, at least PART_MIN_WORDS words and PART_MIN_CHARS
- * characters, from the start of a sentence to the end of a word, and not from a question: no "?" ends the sentence the
- * part ends in (a "?" in a later sentence, on a later line or inside a bracket remark is another question). A sentence
- * starts at the start of the line, after . ! ? and a space (not after an abbreviation, "f.eks.") and on a new line that
- * does not go on in lower case, so a "not" before the part is rarely cut off; when it is ("Not no. 3. Then A-1"), what
- * was left out is in the note and the record. The part's own end punctuation is not compared. Pure.
+ * OWNER-LINE-PLAIN-1 r2: true when an --owner-said that is not the owner's line (sameOwnerLine) holds only words that
+ * stand in it in one piece (case and punctuation aside). It passes nothing: it only picks the text that hands the whole
+ * line back (findings.js ownerLinePartDeny), so the call runs again on all of it. Pure.
  */
-function ownerLinePart(said, line) {
-  const part = quoteFolded(said).replace(/[\s.,;!…]+$/u, '');
-  if (part.endsWith('?') || part.length < PART_MIN_CHARS || part.split(' ').filter((w) => /[\p{L}\p{N}]/u.test(w)).length < PART_MIN_WORDS) return null;
-  // Each line folded, the line breaks kept (but none before a "?" that stands alone), so an index means the same below.
-  const text = String(line ?? '')
-    .replace(QUOTE_CHARS, ' ')
-    .split(/[\r\n]+(?!\s*\?)/)
-    .map(ownerLineKey)
-    .filter(Boolean)
-    .join('\n');
-  const whole = text.replace(/\n/g, ' ');
-  // The last dot of an abbreviation ends no sentence.
-  const marks = text.replace(ABBREVIATION, (m) => `${m.slice(0, -1)},`);
-  for (const m of marks.matchAll(/(?<=^|[.!?] )\S|(?<=\n)[^\s\p{Ll}]/gu)) {
-    const at = m.index;
-    const end = at + part.length;
-    if (!whole.startsWith(part, at) || /^(?:[\p{L}\p{N}_]|[-.][\p{L}\p{N}_])/u.test(whole.slice(end))) continue;
-    const sentence = marks.slice(end).split('\n')[0].replace(/\([^()]*\)/g, '');
-    if (/^(?:[^.!?]|\.(?=\S))*\?/.test(sentence)) continue;
-    return [whole.slice(0, at), whole.slice(end).replace(/^[\s.,;!]+/, '')].map((x) => x.trim()).filter(Boolean).join(' ... ');
-  }
-  return null;
+function quotesPart(said, line) {
+  const words = (text) => quoteFolded(text).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean).join(' ');
+  const part = words(said);
+  return part !== '' && !sameOwnerLine(said, line) && ` ${words(line)} `.includes(` ${part} `);
 }
 
 /**
@@ -791,8 +757,7 @@ module.exports = {
   spendOnce,
   recordedOwnerAnswer,
   sameOwnerLine,
-  ownerLinePart,
-  quotesLine,
+  quotesPart,
   readingNamesGrant,
   addOnly,
   protectedGrant,

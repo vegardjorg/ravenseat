@@ -58,7 +58,8 @@ function readApplyFile(call, read = null) {
       const id = e && typeof e === 'object' && typeof e.id === 'string' ? e.id.trim() : '';
       if (!ID_TOKEN.test(id) && !(/[A-Za-z]/.test(id) && queueKnows(call, id)))
         return {
-          why: `its --apply file has the id "${ownerLineKey(id || (e?.id ?? '')).slice(0, 60)}", which is no id in the queue: write the id as the queue shows it and run it with the new --digest`,
+          // r2: only the questions are looked up, so a task id of another shape is never called unknown.
+          why: `its --apply file has the id "${ownerLineKey(id || (e?.id ?? '')).slice(0, 60)}", which is no question in the queue, and the guard cannot tell from its shape whether it is a task: correct it if it is wrong, else answer it in a call of its own; then run the file without it with the new --digest`,
         };
       ids.push(id.toLowerCase());
     }
