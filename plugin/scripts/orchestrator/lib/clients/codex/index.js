@@ -288,8 +288,8 @@ function createConnection({ registry, host = 'codex' } = {}) {
 
 /**
  * CLIENT-EVENTS-1: what a launched run's output file (the `codex exec --json` stream, lib/clientLaunch.js
- * withOutputFile) says, through ./events.js. Codex has no soft-deny event: an `error` or `turn.failed` in the stream is
- * the run's own word that it failed, also when the process exits 0, so it is the `failure`. `usage` comes from
+ * withOutputFile) says, through ./events.js. Codex has no soft-deny event: a `turn.failed`, or an `error`
+ * with no `turn.completed` after it, is the run's own word that it failed, also when the process exits 0: the `failure`. `usage` comes from
  * turn.completed (null when the stream has none: not measured). The state is as the stream left it (no finish(): the
  * queue does not know the exit code of a launched run).
  * @param {string} text the output file's content
