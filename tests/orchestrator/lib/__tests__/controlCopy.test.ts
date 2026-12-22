@@ -76,12 +76,20 @@ describe('lib/controlCopy.js', () => {
       [SETTINGS, json({ permissions: { allow: [`Bash(PGPASSWORD=${pass} psql:*)`] } })],
       [SETTINGS, '{ "env": '],
       ['CLAUDE.local.md', `the token is ${key}\n`],
+      // REVIEW-SMALL-PACK-1 (M2): a command in a text file, alone on its line and in inline code
+      ['CLAUDE.local.md', `Notes\r\nmytool --password ${pass}\r\n`],
+      ['CLAUDE.local.md', `Run \`PGPASSWORD=${pass} psql\` first.\n`],
     ]) {
       put(name, text);
       expect(start().kept, text).toEqual([]);
       expect(copies()).toEqual([]);
       fs.rmSync(path.join(where.mainTree, name));
     }
+  });
+
+  it('a text file with ordinary commands and words about secrets is still copied', () => {
+    put('CLAUDE.local.md', "Don't print the token.\nRun `npm test -- --grep x` and `mytool --password-file ./pw.txt`.\nThe `--token` flag takes $TOKEN: mytool --token $TOKEN\n");
+    expect(start().kept).toEqual(['CLAUDE.local.md']);
   });
 
   it('never prints a diff when the new text holds a secret, and says why', () => {
