@@ -337,7 +337,7 @@ export function runAutoBatch(ids, { say = (l) => console.log(l) } = {}) {
     // as autoBatchStep's forget does with no earlier memory), so the next pulse retries.
     const waits = mergeLockWait(ids);
     if (waits) {
-      const given = BM.giveBackMemory(FOLDER, BM.autoKey(ids, base));
+      const given = BM.writeAutoMemory(FOLDER, {}, { takesBack: BM.autoKey(ids, base) });
       say(`${waits} Nothing was done; ${BM.againText(given, 'the next pulse tries again')}.`);
       return { ran: false, steps: [], left: [], refused: 'the merge lock is held' };
     }
@@ -346,7 +346,7 @@ export function runAutoBatch(ids, { say = (l) => console.log(l) } = {}) {
     // the pulse after the hold starts the batch again.
     const hold = L.mergeHoldLine(queue, CLI);
     if (hold) {
-      const given = BM.giveBackMemory(FOLDER, BM.autoKey(ids, base));
+      const given = BM.writeAutoMemory(FOLDER, {}, { takesBack: BM.autoKey(ids, base) });
       say(`${hold} Nothing was done; ${BM.againText(given, 'the pulse after the hold tries again')}.`);
       return { ran: false, steps: [], left: [], refused: 'merges are held' };
     }
@@ -428,7 +428,7 @@ export function autoRunSteps(ids, { say, key = null, memory = null }) {
       // as runAutoBatch does for a hold seen at the start, so the pulse after the hold starts the batch again.
       if (r.code === L.EXIT_DRAIN) {
         held = true;
-        const given = !key || BM.giveBackMemory(FOLDER, key);
+        const given = !key || BM.writeAutoMemory(FOLDER, {}, { takesBack: key });
         say(`AUTO BATCH: merges are held now; stopped. ${given ? 'The pulse after the hold tries again' : `But ${BM.againText(false)}`}.`);
         break;
       }
@@ -582,7 +582,7 @@ export function startAutoRun(ids, { key, head, now, none, extra = {} }) {
   const before = BM.readAutoMemory(FOLDER) ?? {};
   if (!BM.startMemory(FOLDER, { key, at: new Date(now).toISOString(), ids, ...extra }))
     return { ...none, lines: [`(auto batch: its memory could not be written and read back in ${FOLDER}, so nothing was started)`] };
-  const forget = () => BM.giveBackMemory(FOLDER, key, before);
+  const forget = () => BM.writeAutoMemory(FOLDER, before, { takesBack: key });
   if (BM.autoInline(process.env)) {
     const out = [];
     try {

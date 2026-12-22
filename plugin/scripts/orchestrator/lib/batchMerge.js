@@ -2405,18 +2405,22 @@ function withMemoryLock(folder, fn, waitMs) {
  * started before on the same base head, so merge.maxTracks can pass over a batch that was run once and start the next
  * full one (lib/batchSlots.js decide) without going back and forth between two of them.
  * BATCH-CLOG-1: `runs` (batchRunTracker) stays through every write that does not bring its own, a memory given back too.
+ * cicd-RV127: with `takesBack` (the key of a start) the write takes that start back, so the next pulse may make it again:
+ * `memory` was read before the start, so its `runs` are old and the file's stay; a file that holds another key is another
+ * start's and is left as it is (true). On false the start still counts as made (againText).
  */
-function writeAutoMemory(folder, memory, { waitMs = MEMORY_LOCK_WAIT_MS } = {}) {
+function writeAutoMemory(folder, memory, { waitMs = MEMORY_LOCK_WAIT_MS, takesBack = null } = {}) {
   try {
     fs.mkdirSync(folder, { recursive: true });
     return withMemoryLock(folder, () => {
       // A memory given with its own tried list, or one going back to a key the last one had tried (the pulse's forget,
       // which writes the memory from before its start), is written as it is: a start that was taken back is not a try.
       const prev = readAutoMemory(folder);
-      const back = Array.isArray(prev?.tried) && prev.tried.includes(memory?.key);
+      if (takesBack != null && prev?.key !== takesBack) return true;
+      const back =Array.isArray(prev?.tried) && prev.tried.includes(memory?.key);
       const tried = Array.isArray(memory?.tried) || back ? (memory?.tried ?? []) : triedKeys(prev, memory?.key);
       const { runs: own, ...rest } = memory;
-      const runs = own ?? batchRuns(prev);
+      const runs = (takesBack == null ? own : null) ?? batchRuns(prev);
       const out = { ...rest, ...(tried.length ? { tried } : {}), ...(runs.length ? { runs } : {}) };
       writeWhole(path.join(folder, AUTO_MEMORY), `${JSON.stringify(out, null, 2)}\n`);
       return true;
@@ -2434,21 +2438,7 @@ function startMemory(folder, memory, { read = readAutoMemory } = {}) {
   return writeAutoMemory(folder, memory) && read(folder)?.key === memory.key;
 }
 
-/**
- * cicd-RV127: takes back the start `key`, so the next pulse may make it again: `before` (the memory from before it) goes
- * back, with the `runs` the file has now, never the old ones `before` was read with. A memory that holds another key is
- * another start's and stays. false when it could not be written: the start then still counts as made (againText).
- */
-function giveBackMemory(folder, key, before = {}, { waitMs = MEMORY_LOCK_WAIT_MS } = {}) {
-  const { runs: _old, ...rest } = before;
-  try {
-    return withMemoryLock(folder, () => readAutoMemory(folder)?.key !== key || writeAutoMemory(folder, rest, { waitMs }), waitMs);
-  } catch {
-    return false; // error-ignored: the caller says it (againText)
-  }
-}
-
-/** What a run says about the next try after giveBackMemory: `again`, or that this start could not be taken back. Pure. */
+/** What a run says about the next try after writeAutoMemory with takesBack: `again`, or that the start still counts. Pure. */
 function againText(given, again) {
   return given ? again : `this start could not be taken back in ${AUTO_MEMORY} (its lock was held, or a file error), so the pulse starts these tasks again only when the set or the base changes`;
 }
@@ -2887,7 +2877,6 @@ module.exports = {
   heldOutWhy,
   singleMergesLine,
   startMemory,
-  giveBackMemory,
   againText,
   batchRunTracker,
   batchProgress,

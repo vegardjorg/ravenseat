@@ -110,12 +110,12 @@ describe('criterion 2: the batch run file is changed under the store lock', () =
     // What the pulse read before its start still has the old row; a batch run then wrote its own.
     const before = { key: 'k@0', ids: ['Z'], runs: [row('old')] };
     BM.writeAutoMemory(folder, { key: 'k@1', ids: ['A'], runs: [row('new')] });
-    expect(BM.giveBackMemory(folder, 'k@1', before)).toBe(true);
+    expect(BM.writeAutoMemory(folder, before, { takesBack: 'k@1' })).toBe(true);
     expect(BM.readAutoMemory(folder)).toEqual({ key: 'k@0', ids: ['Z'], runs: [row('new')] });
     // The key is no longer the one given back: another start owns the memory, nothing is written.
-    expect(BM.giveBackMemory(folder, 'k@1')).toBe(true);
+    expect(BM.writeAutoMemory(folder, {}, { takesBack: 'k@1' })).toBe(true);
     expect(BM.readAutoMemory(folder).key).toBe('k@0');
-    expect(BM.giveBackMemory(folder, 'k@0')).toBe(true);
+    expect(BM.writeAutoMemory(folder, {}, { takesBack: 'k@0' })).toBe(true);
     expect(BM.readAutoMemory(folder)).toEqual({ runs: [row('new')] });
   });
 
@@ -125,7 +125,7 @@ describe('criterion 2: the batch run file is changed under the store lock', () =
     const lock = path.join(folder, '.storeLock');
     const got = QL.acquire(lock, { waitMs: 0 });
     expect(got.ok).toBe(true);
-    const given = BM.giveBackMemory(folder, 'k@1', {}, { waitMs: 60 });
+    const given = BM.writeAutoMemory(folder, {}, { takesBack: 'k@1', waitMs: 60 });
     QL.release(lock, got.me);
     expect(given).toBe(false);
     expect(BM.readAutoMemory(folder).key).toBe('k@1');
