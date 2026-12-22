@@ -13,7 +13,7 @@
 //   evaluate           checks the payload's conversationId against the trusted run context and its role, then asks
 //                      the policy callback (./policy.js) and encodes its answer
 // Fails closed: anything it does not understand throws, and the bridge (./bridge.cjs) turns a throw into exit 2.
-// Not wired: no hook is registered anywhere (build plan B6; open question A2). Pure.
+// Wired by ravenseat setup --client antigravity --apply (./bridge.cjs); not tried in a real run yet. Pure.
 // Tested in lib/__tests__/antigravityHooks.test.ts.
 // =============================================================
 'use strict';

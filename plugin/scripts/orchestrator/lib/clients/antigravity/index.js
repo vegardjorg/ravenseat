@@ -352,7 +352,7 @@ function forExecution(execution) {
    *   sandbox           cli only: the command always names --sandbox (not yet checked on Windows, A2)
    *   resume            native only: a fix round continues the agent with send_message (continueLine)
    *   usage             false: events.js can read token use, but the core does not ask this adapter for it yet (B7)
-   *   hooks             false: no hook is registered, and whether hooks fire inside subagents is open (A2). The
+   *   hooks             false: only setup --apply registers them, and whether they fire inside subagents is open (A2). The
    *                     attempt record (lib/logic/attempt.js guardFor) must not claim a hook guard that is not there.
    *   cloud             false: ravenseat cloud starts Claude Code sessions only
    *   structuredOutput  false: the report is the final message as text, with a RESULT line
