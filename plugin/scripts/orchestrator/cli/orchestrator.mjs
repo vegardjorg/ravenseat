@@ -21,7 +21,7 @@ import {
 } from './context.mjs';
 import { cloudPulseLines } from './cloudParts.mjs';
 import { deliveryWarning, findSilent, findSpinning, findWithoutAgent, loadSlotsLine, measureLoad } from './tracks.mjs';
-import { findingsLineNow } from './finding.mjs';
+import { findingsLineNow, lowsReviewLineNow } from './finding.mjs';
 import { inboxLineNow } from './planInbox.mjs';
 import { baseHealthLine, heldPushLine } from './baseHealth.mjs';
 import { conflictLinesNow, ownershipLinesNow } from './conflicts.mjs';
@@ -290,6 +290,9 @@ export function cmdOrchestrator() {
     // Findings the tracks reported outside their scope (ravenseat finding) that nobody has triaged yet.
     const fl = findingsLineNow();
     if (fl) console.log(fl);
+    // The deferred Low findings: a review is due (lib/lowsReview.js), at most every 2 days.
+    const lows = lowsReviewLineNow();
+    if (lows) console.log(lows);
     // Plans the owner captured (ravenseat plan capture, the board's "+ New plan") that nobody has sorted yet.
     const il = inboxLineNow();
     if (il) console.log(il);
