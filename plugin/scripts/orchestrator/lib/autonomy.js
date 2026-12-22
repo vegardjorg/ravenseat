@@ -12,7 +12,8 @@
 //   { kind: 'receive', taskId, headSha, key }     start the same receive the RECEIVE line names
 //   { kind: 'noop', taskId, headSha, key, entry, live }   that key was handled already (live: its receive still runs)
 //   { kind: 'skip', taskId, reason }              never automatic (fail closed); the RECEIVE line stays as today
-// A delivery is received by itself only when ALL hold: the task is running or in review; the RESULT line parses with
+// A delivery is received by itself only when ALL hold: the task is running or in review; its report is not received yet
+// (RECEIVE-RACE-1: a hand receive may have ended after the pulse listed it); the RESULT line parses with
 // status=DONE (and the delivery check read DONE too), gates TARGETED or OK, ownerQuestions=0 exactly, branch= (when
 // given) the task's branch, head= a hex sha that the branch tip (refs/heads/<branch>, read by the caller) starts with;
 // no receive runs or is claimed for it; and it is the first such delivery of this pulse (receive gates run one at a
@@ -95,7 +96,9 @@ const SHORT_SHA = /^[0-9a-f]{7,64}$/;
 const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /** The two receive skips of a delivery that passed every check (lib/autonomyLog.js usageCounters counts it eligible). */
 const RECEIVE_CLAIMED = 'a receive runs or is claimed for it already';
-const ONE_PER_PULSE = 'one automatic receive per pulse; the next pulse takes it';
+/** RECEIVE-RACE-1: a receive (by hand) took the report in after the pulse listed it; the executor hides its RECEIVE line. */
+const RECEIVE_DONE = 'the report is received already';
+const ONE_PER_PULSE ='one automatic receive per pulse; the next pulse takes it';
 
 /** autonomy.transitions from the resolved config: off unless it is exactly one of MODES. */
 function modeOf(config) {
@@ -127,6 +130,8 @@ function receivingIds(runs = [], claims = []) {
 function receiveDoubt(task, d) {
   if (!task) return 'the task is not in the queue';
   if (!['running', 'review'].includes(task.status)) return `the task is ${task.status ?? 'without a status'}`;
+  // The same rule as findDeliveries (assessDelivery), asked again: `task` may be newer than the delivery list.
+  if (Number.isFinite(d?.mtimeMs) && d.mtimeMs <= require('./logic/resume.js').deliveryBase(task)) return RECEIVE_DONE;
   const r = parseResult(d?.line);
   if (!r) return 'no RESULT line could be read';
   if (r.status !== 'DONE') return `status=${r.status ?? 'missing'}`;
@@ -1012,6 +1017,7 @@ module.exports = {
   releaseLock,
   trackWorktreeVerdict,
   RECEIVE_CLAIMED,
+  RECEIVE_DONE,
   ONE_PER_PULSE,
   freshQueue,
   afterDefer,
