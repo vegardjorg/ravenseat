@@ -266,13 +266,16 @@ export function receiveRunningStop(id, { folder = FOLDER, alive = null } = {}) {
 /**
  * BATCH-RECHECK-1: why a task's fix round keeps it out of a batch, or null: its agent runs (conflicts.js liveAttempt),
  * or the last round was started after everything receive has recorded, so what it fixes is not in the received tip. A
- * continue round opens no attempt, so the time is the only sign of it. `ravenseat merge <id>` is not held by this.
+ * continue round opens no attempt, so the time is the only sign of it. `ravenseat merge <id>` is not held by this. A
+ * round whose start time cannot be read counts as open: it is never known to be received.
  */
 export function fixRoundStop(o, { now = Date.now() } = {}) {
-  const ms = (t) => (typeof t === 'number' ? t : Date.parse(t ?? ''));
+  const ms = (t) => (typeof t === 'number' ? t : new Date(t ?? NaN).getTime());
   const last = Array.isArray(o?.resumed) ? o.resumed.at(-1) : null;
   const received = [o?.report_received, o?.review_at, o?.t_receive, o?.gate_check?.at].map(ms).filter(Number.isFinite);
-  const open = ms(last?.time) > Math.max(0, ...received);
+  const started = ms(last?.time);
+  if (last && !Number.isFinite(started)) return `round ${last.round ?? '?'} has no start time that can be read, so it may not be received (${CLI} merge ${o.id} merges it alone)`;
+  const open = started > Math.max(0, ...received);
   if (!open && !require('./lib/logic/conflicts.js').liveAttempt(o, now)) return null;
   return `${last ? `round ${last.round ?? '?'} (started ${last.time ?? '?'})` : 'its agent'} is not finished and received yet (${CLI} receive ${o.id} first)`;
 }
@@ -280,6 +283,24 @@ export function fixRoundStop(o, { now = Date.now() } = {}) {
 /** Open review items that stop a merge, as merge and merge --batch read them on the task: a reason, or null. */
 export function reviewItemsStop(o) {
   return RI.stopOn(CONFIG) && !require('./lib/mergeGuard.js').reviewItemsSoft(o, CONFIG) && RI.refusalLines(o, { cli: CLI }) ? 'open review items' : null;
+}
+
+/**
+ * BATCH-RECHECK-1: the commit a batch task's branch is at now, or null (landingStops then stops the task). `resumed`: a
+ * resume can come long after the gate, so a branch deleted by then has no new commit and counts as the gated tip. Gone is
+ * only what git itself answers: for-each-ref ends 0 with no name and no warning. A git that failed, was cut off by its
+ * time limit (no error text either) or warns about a broken ref is never read as gone.
+ * @param {{ branch: string, tip: string }} c
+ * @param {{ resumed?: boolean, git: (args: string[]) => { code: number, out: string, err: string } }} x
+ */
+export function tipNow(c, { resumed = false, git: run }) {
+  const ref = `refs/heads/${c.branch}`;
+  const at = run(['rev-parse', '-q', '--verify', ref]);
+  if (at.code === 0) return at.out.trim() || null;
+  if (!resumed) return null;
+  const refs = run(['for-each-ref', '--format=%(refname)', ref]);
+  const gone = refs.code === 0 && !refs.err.trim() && !refs.out.split(/\r?\n/).includes(ref);
+  return gone ? c.tip : null;
 }
 
 /**

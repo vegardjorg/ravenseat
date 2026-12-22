@@ -46,7 +46,7 @@ import { registerReviewItems, reviewReports } from './reviewItem.mjs';
 import { receiveIntake, receivePackage } from './merge/receive.mjs';
 import { catalogRulesFor, receiveEvidence } from './merge/receiveChecks.mjs';
 import { receiveRecord } from './merge/receiveRecord.mjs';
-import { fastForward, fixRoundStop, landingStopLines, landingStops, mergeChecks, receiveRunningStop, reviewItemsStop } from './merge/mergeChecks.mjs';
+import { fastForward, fixRoundStop, landingStopLines, landingStops, mergeChecks, receiveRunningStop, reviewItemsStop, tipNow } from './merge/mergeChecks.mjs';
 import { mergeSteps, stagingCopy } from './merge/mergeSteps.mjs';
 import { afterMerge, qaAfterMergeStep, tidyAfterMerge } from './merge/afterMerge.mjs';
 import { GE_MODE, stopOnDrift, trackEvidenceQuery, trackGates } from './merge/evidence.mjs';
@@ -963,7 +963,7 @@ function landBatch({ result, mainHead, gateSet = null, regateMin = null }) {
     },
     onHeld: (got) => {
       console.log(
-        `NOT MERGED: the merge lock is held by ${holderText(got)} at the batch's fast-forward. ${BASE} is untouched at ${short(mainHead)}; ` +
+        `NOT MERGED: the merge lock is held by ${holderText(got)} at the batch's fast-forward. Nothing of the batch is on ${BASE}; ` +
           `${result.landed.map((c) => c.id).join(', ')} stay in review: run ${CLI} merge --batch again once that merge is done.`,
       );
       process.exitCode = 1;
@@ -1032,15 +1032,16 @@ function landBatch({ result, mainHead, gateSet = null, regateMin = null }) {
 /**
  * BATCH-RECHECK-1: landingStops on the queue and the branches as they are now (the caller holds the merge lock). The
  * receive claims are read before the queue, so a receive that ends in between has its record in the read.
+ * `resumed`: see mergeChecks.mjs tipNow (a branch deleted since the gate).
  */
-function stoppedNow(landed) {
+function stoppedNow(landed, { resumed = false } = {}) {
   const receiving = new Map(landed.map((c) => [c.id, receiveRunningStop(c.id)]));
   const { tasks, resolved } = read();
   return landingStops(landed, {
     tasks,
     resolved,
     receiving: (id) => receiving.get(id),
-    tipOf: (c) => gitOut(['rev-parse', '-q', '--verify', `refs/heads/${c.branch}`]),
+    tipOf: (c) => tipNow(c, { resumed, git: gitRun }),
   });
 }
 
@@ -1135,7 +1136,7 @@ function finishBatch(state, lockCtl, { regateMin = null } = {}) {
         process.exitCode = 1;
         return;
       }
-      const stopped = stoppedNow(state.landed);
+      const stopped = stoppedNow(state.landed, { resumed: Boolean(state.resumed) });
       if (stopped.length) {
         const rest = ids.filter((id) => !stopped.some((s) => s.id === id));
         const again = regateMin != null && rest.length >= regateMin;

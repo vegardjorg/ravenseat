@@ -1,6 +1,6 @@
 // =============================================================
 // batchRecheck.test.ts: BATCH-RECHECK-1, the rules of merge --batch's look at each task right before it lands
-// (cli/merge/mergeChecks.mjs landingStops, landingStopLines, fixRoundStop) and its wait for the merge lock
+// (cli/merge/mergeChecks.mjs landingStops, landingStopLines, fixRoundStop, tipNow) and its wait for the merge lock
 // (cli/merge/lock.mjs waitForLock). Pure: the queue, the branch tips, the clock and the lock are handed in; no process.
 // The real entry is in __tests__/batchUserWork.test.ts.
 // =============================================================
@@ -15,7 +15,9 @@ type Checks = {
   ) => Stop[];
   landingStopLines: (x: { stopped: Stop[]; rest: string[]; again: boolean; base: string; cli: string }) => string[];
   fixRoundStop: (o: Task, x?: { now?: number }) => string | null;
+  tipNow: (c: { branch: string; tip: string }, x: { resumed?: boolean; git: (args: string[]) => Git }) => string | null;
 };
+type Git = { code: number; out: string; err: string };
 type Got = { ok: boolean };
 type Lock = {
   LOCK_WAIT_MS: number;
@@ -109,6 +111,35 @@ describe('fixRoundStop: a fix round not received yet keeps a task out of a batch
   });
   it('no round at all', () => {
     expect(M.fixRoundStop(task('A'), { now })).toBeNull();
+  });
+  it('a round whose start time cannot be read counts as open', () => {
+    for (const time of ['not a date', undefined])
+      expect(M.fixRoundStop(task('A', { resumed: [{ round: 2, time }], review_at: T(6) }), { now })).toMatch(/^round 2 has no start time that can be read/);
+  });
+});
+
+describe('tipNow: the commit a batch task\'s branch is at', () => {
+  const c = { branch: 'queue/A', tip: TIP };
+  const NONE: Git = { code: 1, out: '', err: '' };
+  /** `refs` is git's answer to for-each-ref, `at` to rev-parse. */
+  const tip = (resumed: boolean, at: Git, refs: Git = NONE) => M.tipNow(c, { resumed, git: (args) => (args[0] === 'for-each-ref' ? refs : at) });
+
+  it('a branch that is there: its commit, on a resume too', () => {
+    const at = { code: 0, out: `${'b'.repeat(40)}\n`, err: '' };
+    expect(tip(false, at)).toBe('b'.repeat(40));
+    expect(tip(true, at)).toBe('b'.repeat(40));
+  });
+  it('a deleted branch counts as unchanged on a resume only', () => {
+    const gone = { code: 0, out: '', err: '' };
+    expect(tip(true, NONE, gone)).toBe(TIP);
+    expect(tip(true, NONE, { code: 0, out: 'refs/heads/queue/A/other\n', err: '' })).toBe(TIP);
+    expect(tip(false, NONE, gone)).toBeNull();
+  });
+  it('a git that failed, was cut off with no error text, warns or still names the branch is never read as gone', () => {
+    expect(tip(true, NONE, { code: 128, out: '', err: 'fatal: x' })).toBeNull();
+    expect(tip(true, NONE, NONE)).toBeNull();
+    expect(tip(true, NONE, { code: 0, out: '', err: 'warning: ignoring broken ref refs/heads/queue/A' })).toBeNull();
+    expect(tip(true, NONE, { code: 0, out: 'refs/heads/queue/A\n', err: '' })).toBeNull();
   });
 });
 
