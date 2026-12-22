@@ -204,7 +204,8 @@ function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null } = {}) {
     if (e.type === 'queue-operation') {
       if (e.operation === 'enqueue') {
         const known = typeof e.content === 'string'; // an owner message's enqueue row has no text
-        queued.push({ at: Date.parse(e.timestamp ?? ''), text: known ? e.content : '[message]', system: known && isSystem(e.content) });
+        const at = Date.parse(e.timestamp ?? ''); // node-safety-ok: NaN keeps waiting (checked where `waiting` is set)
+        queued.push({ at, text: known ? e.content : '[message]', system: known && isSystem(e.content) });
       } else if (e.operation === 'dequeue' || e.operation === 'remove') {
         const q = takeQueued(queued, e.content, isSystem);
         if (q && !q.system) taken += 1;
@@ -219,7 +220,7 @@ function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null } = {}) {
         continue;
       }
       last = words;
-      lastAt = Date.parse(e.timestamp ?? '');
+      lastAt = Date.parse(e.timestamp ?? ''); // node-safety-ok: NaN is no line in the maxAgeMs check below
       key = keyOf(e, line);
       asked = words === BLIND ? null : said;
       addLine(words, key, asked, e.timestamp);
@@ -235,7 +236,7 @@ function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null } = {}) {
       clear(); // HF-FLOW-C: a mid-turn message answers no finished question
       if (words == null) continue;
       last = words;
-      lastAt = Date.parse(e.attachment.timestamp ?? e.timestamp ?? '');
+      lastAt = Date.parse(e.attachment.timestamp ?? e.timestamp ?? ''); // node-safety-ok: as for a user row above
       key = keyOf(e, line);
       asked = null;
       addLine(words, key, null, e.attachment.timestamp ?? e.timestamp);
