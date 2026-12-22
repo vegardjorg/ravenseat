@@ -92,4 +92,11 @@ describe('a fix round whose agent session cannot be read', () => {
     host('codex');
     expect(FR.continuation(base)).toMatchObject({ mode: 'new', why: expect.stringContaining('session could not be read') });
   });
+  it('a Claude host whose transcript path names no session starts a new agent too', () => {
+    host('claude');
+    const loose = { ...base, transcript: { ...base.transcript, path: path.join('root', 's1', 'agent-a0.jsonl') } };
+    expect(FR.continuation(loose)).toMatchObject({ mode: 'new', why: expect.stringContaining('session could not be read') });
+    // Without an orchestrator session to compare with, the rule does not apply.
+    expect(FR.continuation({ ...loose, orchestratorSession: null }).mode).toBe('continue');
+  });
 });
