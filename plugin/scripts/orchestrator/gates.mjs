@@ -36,7 +36,8 @@
 // Exit 0 when all are green (or no gates are set up), 1 otherwise, and 4 (NOT RUN) for a track's own --quick/--full run
 // where a command ran nothing on purpose and nothing was red (GT-1 item 4, see "NOT RUN" at the run loop), and 3 (NOT
 // COMPLETED) when the no-progress watchdog stopped a command (STALLED: no output and no child CPU for
-// gates.noProgressMin) and nothing else was red (RV-GWD, see STALL_EXIT), or when a test wrapper stopped itself on an
+// gates.noProgressMin) and nothing else was red (RV-GWD, see STALL_EXIT), when test:guards said that it stood still twice
+// (STALLED too, guardsStall), or when a test wrapper stopped itself on an
 // overloaded machine and nothing else was red (OVERLOADED, cli/gates/overload.mjs: no verdict, so no evidence either; the second time in a row on the same code: 1).
 //   --log <file>  writes the whole output of each gate to the file (for debugging without filling the context).
 //   --timeout-sec <n>  (--quick/--full) one time budget for the whole list; a gate over it is red (ravenseat merge passes the
@@ -1931,6 +1932,18 @@ function raiseLease(grantedSec) {
 }
 
 /**
+ * GUARDS-STALL-ROW-1: why `npm run test:guards` has no verdict, or null. scripts/test-phases.mjs (runSteps) stops a silent
+ * step itself and exits 3 with `test:guards: STALLED: <why>. No verdict ...` when it stood still twice. Both must hold, the
+ * line as its last own line (a test can print a copy; the real verdict comes after it). A second time in a row is red for
+ * receive and merge, as any stall (lib/baseHealth.js repeatedTimeout).
+ */
+function guardsStall(command, r) {
+  if (r.status !== 3 || r.timedOut || r.overflow || !/^npm run (?:-s |--silent )?test:guards$/.test(command.trim())) return null;
+  const last = require('./lib/outputTrim.js').stripAnsi(String(r.out ?? '')).split(/\r?\n/).findLast((l) => l.startsWith('test:guards: '));
+  return /^test:guards: STALLED: (.+?)(?:\. No verdict.*)?$/.exec(last ?? '')?.[1].slice(0, 300) ?? null;
+}
+
+/**
  * One gate command of the run (FAILFAST-RERUN-1: a function, so the commands a fail-fast run skipped can run the same
  * way after a green file rerun). Not started after a red one (fail-fast) or after a stall, as in the main loop.
  */
@@ -1961,7 +1974,8 @@ async function gateStep(command) {
     ? { status: 1, out: refused, timedOut: false }
     : await runShell(command, { timeoutMs: deadline ? Math.max(1000, deadline - t0) : null, progressMs: PROGRESS_MS, stallMs: STALL_MS, rowOut, onPick: dynamicBudgetFor(t0) });
   const sec = (Date.now() - t0) / 1000;
-  if (r.stalled) {
+  const ownStall = r.stalled ? null : guardsStall(command, r);
+  if (r.stalled || ownStall) {
     if (rowOut) addFilesToRunRow(rowOut, null, t0);
     durations[command] = sec;
     timedOutAny = true; // not completed: the evidence entry and the time log say timed_out, never a plain red
@@ -1969,9 +1983,10 @@ async function gateStep(command) {
     failedCount++;
     failedGates.push(command);
     const limitMin = Math.round((STALL_MS / progressMinuteMs()) * 100) / 100;
-    const line =
-      `${command.padEnd(width)} STALLED ${Math.round(sec)} s: no output and no child CPU for ${limitMin} min (gates.noProgressMin), stopped; ` +
-      `not completed, not red; last test file seen: ${r.lastTestFile ?? 'none'}`;
+    const line = ownStall
+      ? `${command.padEnd(width)} STALLED ${Math.round(sec)} s: ${ownStall}; it stopped itself, not completed, not red`
+      : `${command.padEnd(width)} STALLED ${Math.round(sec)} s: no output and no child CPU for ${limitMin} min (gates.noProgressMin), stopped; ` +
+        `not completed, not red; last test file seen: ${r.lastTestFile ?? 'none'}`;
     console.log(line);
     writeGateLog(command, `stalled, ${Math.round(sec)} s`, `${r.out}\n${line}\n`);
     if (logFile) fs.appendFileSync(logFile, `\n===== ${command} (stalled, ${Math.round(sec)} s) =====\n${logQuoted(r.out)}\n${line}\n`);
