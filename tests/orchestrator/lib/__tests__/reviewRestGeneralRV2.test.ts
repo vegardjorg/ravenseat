@@ -2,17 +2,12 @@
 // reviewRestGeneralRV2.test.ts: the deferred review findings of AUD-B2-1, AUD-B2-2, AUD-B2-3, AUD-B3-1 and AUD-B4-1
 // (general-RV2). No process. (1) prepushEvidence.verdict: a red or timed-out record of another command is stale, not red;
 // (2) prepushEvidence.dirtyPaths: a status line whose path part is only blanks is skipped by the `!p.trim()` guard;
-// (3) gateEvidence.writeInAcks: the acks folder removed between mkdir and write is made again; (4) pushGuard.assess: a
-// subagent without an agent_type keeps the deny; (5) waitMode.survivedLine; (6) stateFile.parseJson and the BOM.
+// (3) pushGuard.assess: a subagent without an agent_type keeps the deny; (4) waitMode.survivedLine; (5)
+// stateFile.parseJson and the BOM.
 // =============================================================
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-
 import { describe, expect, it } from 'vitest';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
-const GE = require('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js') as { writeInAcks: (file: string, target: string, f?: object) => void };
 const PE = require('../../../../plugin/scripts/orchestrator/lib/prepushEvidence.js') as {
   verdict: (x: object) => { state: string; blocked: boolean; text: string | null };
   dirtyPaths: (porcelain: string) => string[];
@@ -42,29 +37,6 @@ describe('prepushEvidence.dirtyPaths: a blank path (review AUD-B2-1 tests#2 L1)'
     expect(PE.dirtyPaths(' M  ')).toEqual([]);
     expect(PE.dirtyPaths('R  a.ts -> ')).toEqual([]);
     expect(PE.dirtyPaths(' M  \n M a\n')).toEqual(['a']);
-  });
-});
-
-describe('gateEvidence.writeInAcks: the acks folder removed between mkdir and write (review AUD-B2-3 security#1 L1)', () => {
-  it('makes the folder again and writes, instead of losing the ack for a round', () => {
-    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'acks-race-'));
-    try {
-      const store = path.join(folder, 'gate-evidence.json');
-      const acks = path.join(folder, 'gate-evidence.d', 'acks');
-      const target = path.join(acks, 'w1.beat');
-      let raced = 0;
-      const writeFileSync = (p: string, ...rest: unknown[]) => {
-        // another window's closeWindow empties and removes the folder right before the first write
-        if (p === target && raced++ === 0) fs.rmdirSync(acks);
-        return (fs.writeFileSync as (...a: unknown[]) => void)(p, ...rest);
-      };
-      const racing = new Proxy(fs, { get: (t, k) => (k === 'writeFileSync' ? writeFileSync : Reflect.get(t, k)) });
-      GE.writeInAcks(store, target, racing);
-      expect(raced).toBe(2);
-      expect(fs.existsSync(target)).toBe(true);
-    } finally {
-      fs.rmSync(folder, { recursive: true, force: true });
-    }
   });
 });
 

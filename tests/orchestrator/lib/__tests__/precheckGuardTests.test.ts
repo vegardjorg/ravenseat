@@ -201,6 +201,11 @@ describe('autonomi-RV12 (sec L2):only the exact guard run counts as gates.preche
     'npm run test:guards & npm run lint',
     'npm run lint || true && npm run test:guards',
     'npm run lint && npm run test:guards\necho ok',
+    // autonomi-RV18 (sec L1): what stands before it can end the line with exit 0, change the folder or quote it away.
+    'exit 0 && npm run test:guards',
+    'cd other && npm run test:guards',
+    'echo "a && npm run test:guards && b"',
+    'npm run lint && echo "a && npm run test:guards && b"',
   ])('does not count: %s', (command) => {
     expect(guardTestCheck({ files, gates: { raisePaths: RAISE }, scripts: SCRIPTS, checks: [{ command }] })?.command).toBe('npm run test:guards');
   });

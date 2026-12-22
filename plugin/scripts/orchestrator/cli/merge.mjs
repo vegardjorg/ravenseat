@@ -758,7 +758,7 @@ async function cmdBatchStop() {
         onHeld: (got) => ({ held: got.holder ? `${got.holder.command ?? 'merge'} ${got.holder.task ?? '?'} (pid ${got.holder.pid ?? '?'})` : 'another process' }),
       }),
     readState: () => ML.readState(FOLDER, BATCH_KEY),
-    startTimeOf: (pid) => require('./lib/evidenceWitness.js').osStartMs(pid),
+    startTimeOf: (pid) => require('./lib/pidIdentity.js').osStartMs(pid),
     kill: W.killRunTree,
     pause: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
   });
@@ -1228,6 +1228,17 @@ export function tidyBatch({ state, lockCtl, save, tidy = tidyAfterMerge, say = (
 }
 
 /**
+ * BATCH-FAST-1: one gate layer row per reused gate, as the single merge logs it (mergeSteps.mjs logReuse). Once per batch:
+ * the mark is saved before the rows are written, so a resume of the verdict step adds no second row. `log` is for tests.
+ */
+export function logReusedOnce(state, { save, log = logEvent }) {
+  if (!state.reused?.length || state.reuse_logged) return;
+  state.reuse_logged = true;
+  save();
+  log(state.reused.map((r) => require('./lib/timeLogRows.js').gateLayerRow({ layer: r.layer, source: 'merge', track: r.id, sha: r.tip })));
+}
+
+/**
  * The steps after a green batch gate, each recorded in the merge state as it ends so a cut-off run resumes where it
  * stopped: ff (the fast-forward, only from the base the batch was packed on), verdict (the base gate's record), done (per
  * task: `set <id> done` as the solo merge's done step runs it, then the done record afterMerge writes), tidy.
@@ -1312,13 +1323,7 @@ function finishBatch(state, lockCtl, { regateMin = null } = {}) {
     const base = BASE_SETUP.enabled
       ? BM.batchBaseVerdict({ state, setup: BASE_SETUP, health: readHealth(), fullCommands: require('./lib/controls.js').commandsOf(CONFIG.gates?.full) })
       : null;
-    // BATCH-FAST-1: one gate layer row per reused gate, as the single merge logs it (mergeSteps.mjs logReuse); once, so a
-    // resume of this step adds no second row.
-    if (state.reused?.length && !state.reuse_logged) {
-      state.reuse_logged = true;
-      save();
-      logEvent(state.reused.map((r) => require('./lib/timeLogRows.js').gateLayerRow({ layer: r.layer, source: 'merge', track: r.id, sha: r.tip })));
-    }
+    logReusedOnce(state, { save });
     if (base?.status === 'unverified') {
       // As the single merge's tip reuse (mergeSteps.mjs, AUD-B6-4): the tip was not tested in full, so never green.
       const run = { ok: false, failed: null, exit: null, timedOut: false, unverified: true, notCompleted: true, durationSec: null, tail: [] };

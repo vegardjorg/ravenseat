@@ -24,6 +24,14 @@
 //     its body added), an empty body, an expression-bodied arrow, a template-literal it.each table, a return inside a
 //     helper the test calls, or a body that calls only a helper that asserts nothing. A helper that does assert counts
 //     as no assertion, so `if (!ok) return;` before it still warns: a warning for the reviewer, never a stop.
+//   - a commented-out test: a JS/TS test case (it(...) or test(...) with a name string) that ran at the base and is at
+//     the tip only a comment (// or inside /* */) in a test file. Both ends are compared, since a /* */ around a test
+//     leaves its first line unchanged in the diff. A name that still runs somewhere in the diff (moved, re-indented,
+//     rewritten as it.each) gives no warning. It does NOT catch: other languages, a name on its own line after `it(`,
+//     or, when the caller passes no `read`, a /* */ whose test starts outside the hunk.
+//
+// Left out on purpose: a single test that is plainly deleted from a file that keeps others. Merged and rewritten tests
+// look the same in a diff, so a warning would be noisy; it stays out until that noise is measured.
 //
 // A test file (isTestFile): a name like *.test.*, *.spec.*, test_*.py, *_test.py, *_test.go, *_spec.rb, *Test.java …,
 // or a code file under a __tests__/, tests/, test/ or spec/ folder at any depth (fixtures like .json there do not
@@ -108,7 +116,8 @@ function headerPath(raw, prefix) {
 }
 
 /**
- * Parse a unified diff (`git diff`) into files: { from, to, status: 'A'|'D'|'M'|'R', added: [], removed: [] }.
+ * Parse a unified diff (`git diff`) into files: { from, to, status: 'A'|'D'|'M'|'R', added: [], removed: [], hunks: [] };
+ * a hunk is { base: [], tip: [] }, its lines at each end with the context lines in both.
  * Hunk lines are read by the hunk header's counts, so a removed line starting with "--" is never a file header.
  * @param {string} text
  */
@@ -120,6 +129,9 @@ function parseDiff(text) {
   for (const line of String(text ?? '').split(/\r?\n/)) {
     if (oldLeft > 0 || newLeft > 0) {
       const c = line.charAt(0);
+      const hunk = f.hunks[f.hunks.length - 1];
+      if (c !== '+' && c !== '\\') hunk.base.push(line.slice(1));
+      if (c !== '-' && c !== '\\') hunk.tip.push(line.slice(1));
       if (c === '+') {
         f.added.push(line.slice(1));
         // Runs of added lines with no context line between: one stretch of the new file (a removed line does not cut it).
@@ -140,7 +152,7 @@ function parseDiff(text) {
     }
     const start = line.match(/^diff --git (?:"?a\/(.+?)"? "?b\/(.+?)"?)$/);
     if (start || line.startsWith('diff --git ')) {
-      f = { from: start ? norm(start[1]) : null, to: start ? norm(start[2]) : null, status: 'M', added: [], removed: [], blocks: [] };
+      f = { from: start ? norm(start[1]) : null, to: start ? norm(start[2]) : null, status: 'M', added: [], removed: [], blocks: [], hunks: [] };
       files.push(f);
       continue;
     }
@@ -162,6 +174,7 @@ function parseDiff(text) {
       if (p) f.to = p;
     } else if ((m = line.match(/^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/))) {
       f.open = null;
+      f.hunks.push({ base: [], tip: [] });
       oldLeft = m[1] === undefined ? 1 : Number(m[1]);
       newLeft = m[2] === undefined ? 1 : Number(m[2]);
     }
@@ -282,6 +295,122 @@ function silentTests(f, moved) {
   return out;
 }
 
+// ---- Commented-out tests ----
+// Friction: none. Text work on the diff receive already has, plus the file text at both ends only for a test file whose
+// diff touches a comment that can hide a test. One more part of the same WARN line, never a stop, no setting.
+
+/** A name string as a first argument, also when `it(` or a table stands on an earlier line: the name is still in use. */
+const NAME_ARG = /(?:^|\()\s*(['"`])((?:\\.|(?!\1).)*)\1\s*,/g;
+/** A changed line that can put a test in a comment: a block comment sign, or it/test after a line comment sign. */
+const COMMENT_EDIT = /\/\*|\*\/|\/\/.*\b(?:it|test)\b/;
+/** A regular expression literal, and the text before a slash that makes it one (not a division). */
+const REGEX = /\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\[])+\//y;
+const REGEX_BEFORE = /(?:^|[(,=:[!&|?{};>]|\breturn)\s*$/;
+
+/**
+ * Split lines into the code and the comment text of each: { code, comment }. Reads strings, templates and regular
+ * expressions, so a glob with a slash and a star in it opens no comment. Text inside a template over several lines is in neither.
+ */
+function splitComments(lines) {
+  let open = null; // '*' in a block comment, '`' in a template over several lines
+  return lines.map((l) => {
+    let code = '';
+    let comment = '';
+    let i = 0;
+    while (i < l.length) {
+      if (open === '*') {
+        const end = l.indexOf('*/', i);
+        comment += l.slice(i, end < 0 ? l.length : end);
+        if (end < 0) break;
+        open = null;
+        i = end + 2;
+        continue;
+      }
+      const c = l[i];
+      if (open === '`' || c === '`' || c === "'" || c === '"') {
+        const quote = open ?? c;
+        let j = open ? i : i + 1;
+        while (j < l.length && l[j] !== quote) j += l[j] === '\\' ? 2 : 1;
+        const closed = j < l.length;
+        if (closed && !open) code += l.slice(i, j + 1);
+        open = !closed && quote === '`' ? '`' : null;
+        i = j + 1;
+        continue;
+      }
+      if (c === '/' && l[i + 1] === '/') {
+        comment += l.slice(i);
+        break;
+      }
+      if (c === '/' && l[i + 1] === '*') {
+        open = '*';
+        i += 2;
+        continue;
+      }
+      REGEX.lastIndex = i;
+      const re = c === '/' && REGEX_BEFORE.test(code) ? REGEX.exec(l) : null;
+      code += re ? re[0] : c;
+      i += re ? re[0].length : 1;
+    }
+    return { code, comment };
+  });
+}
+
+/** Count the test names in some lines, `by` added per hit: running tests, names in use, and tests inside a comment. */
+function countTests(lines, by, { runs, used, off }) {
+  const add = (map, name) => map.set(name, (map.get(name) ?? 0) + by);
+  for (const { code, comment } of splitComments(lines)) {
+    const live = TEST_HEAD.exec(code);
+    if (live) add(runs, live[2]);
+    for (const m of code.matchAll(NAME_ARG)) add(used, m[2]);
+    const text = comment.replace(/^[\s/*]+/, '');
+    const hidden = TEST_HEAD.exec(text);
+    // Only a whole head, with the comma after the name: a remark such as "it('x') is covered elsewhere" is not a test.
+    if (hidden && /^\s*(?:,|$)/.test(text.slice(hidden[0].length))) add(off, hidden[2]);
+  }
+}
+
+/**
+ * The tests that ran at the base and are only a comment at the tip: { path, name } each. Every count is the tip minus
+ * the base, over the whole diff for the running tests, so a moved test evens out.
+ */
+function commentedTests(files, extra, read) {
+  const scan = (p) => Boolean(p) && JS_FILE.test(p) && isTestFile(p, extra);
+  const touches = (f) => scan(f.to) && [...f.added, ...f.removed].some((l) => COMMENT_EDIT.test(l));
+  if (!files.some(touches)) return [];
+  const runs = new Map();
+  const used = new Map();
+  const offIn = [];
+  for (const f of files) {
+    let ends = f.hunks;
+    if (typeof read === 'function' && f.from && touches(f))
+      try {
+        const base = read('base', f.from);
+        const tip = read('tip', f.to);
+        if (typeof base === 'string' && typeof tip === 'string') ends = [{ base: base.split(/\r?\n/), tip: tip.split(/\r?\n/) }];
+      } catch {
+        // error-ignored: the hunks are used instead, and the caller names the read error
+      }
+    const off = new Map();
+    for (const e of ends) {
+      if (scan(f.from)) countTests(e.base, -1, { runs, used, off });
+      if (scan(f.to)) countTests(e.tip, 1, { runs, used, off });
+    }
+    if (f.to) offIn.push({ path: f.to, off });
+  }
+  const out = [];
+  for (const { path, off } of offIn)
+    for (const [name, gained] of off) {
+      // As many as came back as a comment, but no more than stopped running and are not in use under another form.
+      const n = Math.min(gained, -(runs.get(name) ?? 0), -(used.get(name) ?? 0));
+      for (let i = 0; i < n; i++) out.push({ path, name: name.slice(0, 80) });
+      if (n > 0) {
+        runs.set(name, runs.get(name) + n);
+        used.set(name, used.get(name) + n);
+      }
+    }
+  return out;
+}
+
 /** The extra markers from the config as { family, kind, re }; an invalid expression is left out (doctor reports it). */
 function extraMarkers(list) {
   const out = [];
@@ -302,7 +431,7 @@ function extraMarkers(list) {
  * @param {{ read?: (side: 'base'|'tip', path: string) => string|null }} [io] the file text at the merge base and the tip
  * @returns {{ deleted: { path: string, movedTo: string|null }[], markers: { path: string, family: string,
  *   kind: string, line: string }[], emptied: { path: string, before: number }[], silent: { path: string, name: string,
- *   why: string, line: string }[], testsRemoved: number, testsAdded: number }}
+ *   why: string, line: string }[], commented: { path: string, name: string }[], testsRemoved: number, testsAdded: number }}
  */
 function assess(diffText, setup = {}, io = {}) {
   const extra = setup?.testPaths ?? [];
@@ -360,7 +489,8 @@ function assess(diffText, setup = {}, io = {}) {
       }
       if (before > 0 && after === 0) emptied.push({ path: f.to, before });
     }
-  return { deleted, markers: found, emptied, silent, testsRemoved: deleted.length, testsAdded };
+  const commented = commentedTests(files, extra, io?.read);
+  return { deleted, markers: found, emptied, silent, commented, testsRemoved: deleted.length, testsAdded };
 }
 
 /** "1 skip marker" / "2 skip markers". */
@@ -381,6 +511,8 @@ function parts(r) {
   if (emptied) out.push(count(emptied, 'test file with no assertions left'));
   const silent = r.silent?.length ?? 0;
   if (silent) out.push(`${count(silent, 'silent test')} (returns or only logs before any assertion)`);
+  const commented = r.commented?.length ?? 0;
+  if (commented) out.push(count(commented, 'commented-out test'));
   return out;
 }
 
@@ -402,7 +534,7 @@ function packageSection(r, { max = 30 } = {}) {
   const lines = ['', '## Test weakening', ''];
   const p = parts(r);
   if (!p.length) {
-    lines.push('- None found: no deleted test files, no test file emptied of assertions, no added skip or focus markers in test files, and no added silent tests.');
+    lines.push('- None found: no deleted test files, no test file emptied of assertions, no added skip or focus markers in test files, no added silent tests, and no commented-out tests.');
     return lines;
   }
   lines.push(
@@ -417,6 +549,9 @@ function packageSection(r, { max = 30 } = {}) {
     lines.push(`- no assertions left: \`${e.path}\` (had ${e.before} line(s) with an assertion at the base)`);
   for (const x of (r.silent ?? []).slice(0, max))
     lines.push(`- silent test (${x.why}) in \`${x.path}\`: test '${x.name.replace(/`/g, "'")}'`);
+  const commented = r.commented ?? [];
+  for (const x of commented.slice(0, max)) lines.push(`- commented out in \`${x.path}\`: test '${x.name.replace(/`/g, "'")}'`);
+  if (commented.length > max) lines.push(`- … and ${commented.length - max} more commented-out tests (see diff.patch)`);
   for (const x of r.markers.slice(0, max)) lines.push(`- ${x.kind} (${x.family}) in \`${x.path}\`: \`${x.line.replace(/`/g, "'")}\``);
   if (r.markers.length > max) lines.push(`- … and ${r.markers.length - max} more markers (see diff.patch)`);
   return lines;

@@ -144,8 +144,11 @@ const REG = '.ravenseat/guards.json';
 const OLD = 'tests/guards/insp-53.test.mjs';
 const PARENT = 'tests/guards/insp-46.test.mjs';
 
-/** A repo where track T-1 (deleting OLD or not) is merged into main with --no-ff, main having moved meanwhile. */
-function mergedTrack({ deletes }: { deletes: boolean }) {
+/**
+ * A repo where track T-1 (deleting OLD or not, changing PARENT or not) is merged into main with --no-ff, main having
+ * moved meanwhile. With `touches` false it is main that changes PARENT, not the track.
+ */
+function mergedTrack({ deletes, touches = true }: { deletes: boolean; touches?: boolean }) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-path-fix-'));
   temporary.push(folder);
   const root = path.join(folder, 'repo');
@@ -164,11 +167,12 @@ function mergedTrack({ deletes }: { deletes: boolean }) {
   git('commit', '-q', '-m', 'base');
   git('checkout', '-q', '-b', 'queue/T-1');
   if (deletes) git('rm', '-q', OLD);
-  write(PARENT, 'parent and old\n');
-  git('commit', '-q', '-am', 'track');
+  write(touches ? PARENT : 'track.txt', 'parent and old\n');
+  git('add', '.');
+  git('commit', '-q', '-m', 'track');
   const trackTip = git('rev-parse', 'HEAD');
   git('checkout', '-q', 'main');
-  write('other.txt', 'x\n');
+  write(touches ? 'other.txt' : PARENT, 'x\n');
   git('add', '.');
   git('commit', '-q', '-m', 'main moved');
   git('merge', '-q', '--no-ff', '-m', 'merge', 'queue/T-1');
@@ -203,6 +207,16 @@ describe('merge\'s done step on guards.json (GUARD-PATH-AUTO-1, only the quick g
     expect(queue.tasks[0].wiring[0]).toMatchObject({ status: 'done', commit: git('rev-parse', 'HEAD') });
     expect(lines.join('\n')).toContain(`auto-applied: path fix T-1 W1 (${REG} G-41 command: ${OLD} -> ${PARENT})`);
     expect(git('log', '-1', '--format=%B')).toMatch(/path fix[\s\S]*Queue: orchestrator/);
+  });
+
+  it('GUARD-SWAP-1: a swap to a test only main changed is not made, and the item stays open with the reason', () => {
+    const { ctx, git, queue, lines, registry } = mergedTrack({ deletes: true, touches: false });
+    const before = git('rev-parse', 'HEAD');
+    expect(WA.autoWireStep(ctx).kind).toBe('off');
+    expect(git('rev-parse', 'HEAD')).toBe(before);
+    expect(registry()).toContain(OLD);
+    expect(queue.tasks[0].wiring[0].status).toBe('open');
+    expect(lines.join('\n')).toContain(`W1: waits for the owner's yes, no path fix (G-41 command: ${PARENT} is on the tip, but this merge did not add or change it)`);
   });
 
   it('a path that still exists: the base and the item stay as they are, with the reason', () => {

@@ -1170,6 +1170,35 @@ function runHandSteps(o, { wt, add, scratch, head }) {
   script('prepare-track.mjs', [o.id, '--branch', o.branch, '--scratchpad', scratch], wt);
 }
 
+/** CLW-2B: a class that only reads delivers its report, no commits (receive.mjs reportDelivery): receive, then set done. */
+const reportOnly = (o) => TF.READING_CLASSES.includes(o.class);
+/** The RESULT line such a report starts with; `attempt` is named when the task has one (receive refuses another one's). */
+const doneResult = (attempt) => `RESULT status=DONE${attempt ? ` attempt=${attempt}` : ''}`;
+
+/** Step 4 (done) of pick's instructions, by class. Pure. */
+export function pickDoneLines(o, { attempt = null, migrations = false, cli = 'ravenseat' } = {}) {
+  if (reportOnly(o))
+    return [
+      `  4. Done (class ${o.class}: a report, no commits, nothing to merge): write <scratch>/${o.id}/track-result.md with`,
+      `     ${doneResult(attempt)} as its first line, then ${cli} receive ${o.id}, then ${cli} set ${o.id} done.`,
+    ];
+  return [
+    `  4. Done: orchestrator active -> ${cli} deliver ${o.id} (it merges). No orchestrator -> merge yourself`,
+    `     (merge-track.mjs ${o.branch})${migrations ? ', push the migrations' : ''}, then ${cli} set ${o.id} done.`,
+  ];
+}
+
+/** The closing line of a hand run in another client (printHandRun), by class. Pure. */
+export function handRunDoneLine(o, { attempt = null, report = null, cli = 'ravenseat' } = {}) {
+  const release = `${cli} release ${o.id} gives the task up`;
+  if (reportOnly(o))
+    return (
+      `Done (class ${o.class}: a report, no commits, nothing to merge): when ${report ?? 'the report'} is saved with ` +
+      `${doneResult(attempt)} as its first line, say so in Claude Code (it runs ${cli} receive ${o.id}, then ${cli} set ${o.id} done; ${release}).`
+    );
+  return `When the report is saved, say so in Claude Code (it runs ${cli} deliver ${o.id}; ${release}).`;
+}
+
 /** `ravenseat pick` (the usage is at the top of queue.mjs). */
 export function cmdPick() {
   const id = a[1];
@@ -1226,8 +1255,7 @@ export function cmdPick() {
       `  2. The mission: ravenseat trackFile ${id} --out <scratch>/queue-track.md; make-queue-common.mjs --out <scratch>/queue-common.md;`,
       `     make-mission.mjs --common <scratch>/queue-common.md --track <scratch>/queue-track.md --head <HEAD>`,
       `  3. In the worktree: ${require('./lib/projectRoot.js').cliCommand({ fromWorktree: true })} prepare-track ${id} --branch ${o.branch} --scratchpad "<scratch>"`,
-      `  4. Done: orchestrator active -> ravenseat deliver ${id} (it merges). No orchestrator -> merge yourself`,
-      `     (merge-track.mjs ${o.branch})${MIGR.folder ? ', push the migrations' : ''}, then ravenseat set ${id} done.`,
+      ...pickDoneLines(o, { attempt: r.attempt?.id ?? null, migrations: !!MIGR.folder }),
       '     Never git push without the owner\'s "push".',
       `  If you give up: ravenseat release ${id} (the branch and the migration block are kept).`,
     ].join('\n'),
@@ -1263,7 +1291,7 @@ function printHandRun(o, attempt, { wt, add, scratch, head }) {
       `${report ? `, report ${report}` : ''}). Receive takes no report that names another attempt.`,
   );
   console.log(`The worktree and the mission are ready. Your one step, in ${adapter.id}:\n  ${line}`);
-  console.log(`When the report is saved, say so in Claude Code (it runs ${CLI} deliver ${o.id}; ${CLI} release ${o.id} gives the task up).`);
+  console.log(handRunDoneLine(o, { attempt: attempt.id, report, cli: CLI }));
 }
 
 /**

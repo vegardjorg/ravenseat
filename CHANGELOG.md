@@ -57,6 +57,10 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The warning about a done command that checks nothing now reads `&&` chains around a pipe correctly and no longer appears when `pipefail` is set.
 - An automatic batch merge no longer stops when its lock file is busy for a moment; it goes on while the lock is still its own, and the log names the error code.
 - A queue agent that removes a temporary file and then reads a queue file on the same line is no longer refused.
+- Undoing an Antigravity install on another drive leaves the installed folder whole when a file in it is locked, and the undo can be run again.
+- `ravenseat release` leaves the task's worktree alone while an agent may still work there, and a long line of repeated launchers no longer slows the owner-first check
+- `merge` no longer goes ahead beside a receive of the same task that started at that very moment.
+- Merge and pick say how a read-only task (class U) ends: its report is received and the task is set done, with nothing to merge.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.
@@ -78,6 +82,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The CONTROL FILES CHANGED warning at receive shows which lines changed in `queue.config.json`, `.claude/settings.local.json` and `CLAUDE.local.md` since the track started; a file that holds a secret is never copied or shown.
 - The Statistics tab shows cost by number of fix rounds with the top causes, how build agents start, cost per task in each class, effort compared inside a class only, thinking in USD, files added to running tasks, and the top guard rules first.
 - Choose the model and effort for one task, with `--model` and `--effort` on `ravenseat add` and `edit` or in the board's Edit form; the open card says what a waiting task will run with and where it comes from.
+- The test weakening warning at receive also names a JS or TS test that was commented out in a file that keeps other tests. It is a warning only.
 
 ### Changed
 - Board Settings shows each setting with its name, control and one short line, the rest of the help behind its "?" button, and the rows appear at once while the tidy count fills in after.
@@ -110,6 +115,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - An open Settings asks for new statistics less often while they keep updating (at most once a minute), and not at all while the tab is hidden.
 - The board's start line says when a stored board key was deleted because the key setting is session or off, and stopping a gate run also ends a process its command left behind (macOS and Linux).
 - `ravenseat pick` for a Codex or Antigravity task makes the worktree and the mission itself and prints only the step you do in that client; `ravenseat doctor` prints the full command for your own terminal
+- Gate runs start faster on Windows, and two runs side by side no longer wait for each other's writer check; a merge of one task runs its quick gate again when the recorded result came in while another run was open.
 
 ### Hardened
 - With another client recorded as the host, the cost and activity readers and the default mission text follow that host and read nothing in Claude's format, while the guard hooks keep reading their own Claude payload.
@@ -118,6 +124,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The precheck counts a guard test run only when its exit code cannot be hidden by the rest of the line.
 - The branch delete after a merge keeps a branch named in `productionBranch` or `excludeBranches`, as tidy does.
 - The board deletes its stored key when board.key is session or off, refuses a write without Origin when there is no key, and guards the key file through share paths and hard links too; a failed statistics build no longer shows local folder paths.
+- `ravenseat merge` swaps a deleted path in `.ravenseat/guards.json` by itself only for a file the same merge added or changed; any other swap stays an open wiring item with the reason.
 
 ## 0.33.0 (2026-12-18)
 

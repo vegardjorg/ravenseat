@@ -35,7 +35,8 @@
 // `ravenseat guards ...` item is never applied by the batch.
 //
 // Also path fixes (GUARD-PATH-AUTO-1, owner 18.12): an item on .ravenseat/guards.json that only swaps or drops a path the
-// same merge deleted or renamed is made by autoWireStep in every autonomy mode, through the same staging copy and gate.
+// same merge deleted or renamed is made by autoWireStep in every autonomy mode, through the same staging copy and gate. The
+// new file of a swap must be one the same merge added or changed (GUARD-SWAP-1): no other file shows it took over the check.
 // pathFixItems proves it on the registry before and after; what it cannot prove waits for the owner as before.
 //
 // Pure logic apart from autoWireStep (the caller reads files and asks git). Used by: cli/wiring.mjs,
@@ -252,9 +253,10 @@ function pathSwaps(from, to, { deleted, exists }) {
 /**
  * Whether a change of the registry's text only fixes dead paths inside existing rules. Every path field is judged and then
  * put back; what is left must equal the old registry, so a rule added, removed or moved, or any other field, is caught.
+ * A new file, test or not, must be in `changed`; without that set no swap is taken.
  * @returns {{ fixes: { guard: string, field: string, from: string, to: string|null }[] } | { reason: string }}
  */
-function registryPathFix({ before, after, deleted, exists }) {
+function registryPathFix({ before, after, deleted, changed, exists }) {
   let a;
   let b;
   try {
@@ -275,6 +277,8 @@ function registryPathFix({ before, after, deleted, exists }) {
       if (from === to || typeof from !== 'string' || typeof to !== 'string') continue;
       const swaps = pathSwaps(from, to, { deleted, exists });
       if (!swaps) return { reason: `${g.id} ${field}: not only a path this merge deleted or renamed, swapped for one on the tip` };
+      const idle = swaps.find((s) => s.to && !changed?.has(s.to));
+      if (idle) return { reason: `${g.id} ${field}: ${idle.to} is on the tip, but this merge did not add or change it` };
       fixes.push(...swaps.map((s) => ({ guard: String(g.id), field, ...s })));
       b.guards[i][field] = from;
     }
@@ -286,10 +290,10 @@ function registryPathFix({ before, after, deleted, exists }) {
 /**
  * The open registry items merge may apply without the owner: each judged on the text with the earlier path fixes made.
  * Everything not proven stays the owner's, with the reason. Pure: `readFile` as planApply's, `deleted` the paths the
- * track deleted or renamed away, `exists(path)` whether the merged tip holds the file.
+ * track deleted or renamed away, `changed` those it added or changed, `exists(path)` whether the merged tip holds the file.
  * @returns {{ fixes: Map<string, object[]>, reasons: Map<string, string> }}
  */
-function pathFixItems({ items, reportText, readFile, deleted, exists }) {
+function pathFixItems({ items, reportText, readFile, deleted, changed, exists }) {
   const fixes = new Map();
   const reasons = new Map();
   const full = fullDescriptions(reportText);
@@ -302,7 +306,7 @@ function pathFixItems({ items, reportText, readFile, deleted, exists }) {
     }
     const plan = planApply({ items: [x], reportText, readFile: () => text });
     const after = plan.files.get(REGISTRY)?.after;
-    const r = plan.failures.length ? { reason: plan.failures[0].error } : registryPathFix({ before: text, after, deleted, exists });
+    const r = plan.failures.length ? { reason: plan.failures[0].error } : registryPathFix({ before: text, after, deleted, changed, exists });
     if (r.fixes) {
       fixes.set(x.id, r.fixes);
       text = after;
@@ -312,9 +316,9 @@ function pathFixItems({ items, reportText, readFile, deleted, exists }) {
 }
 
 /**
- * The git facts a path fix is proven with, after the merge: the files the track deleted or renamed away (from its fork
- * point to its tip), and what the base holds at `at`. The landing merge is the first one on the base with the tip as a
- * later parent; none (a squash) or a git error gives null, and the item stays the owner's.
+ * The git facts a path fix is proven with, after the merge: the files the track deleted or renamed away and those it added
+ * or changed (from its fork point to its tip), and what the base holds at `at`. The landing merge is the first one on the
+ * base with the tip as a later parent; none (a squash) or a git error gives null, and the item stays the owner's.
  */
 function pathFactsOf(git, { root, tip, at }) {
   const run = (args) => git(args, { cwd: root });
@@ -324,11 +328,13 @@ function pathFactsOf(git, { root, tip, at }) {
   if (!landing) return null;
   const fork = run(['merge-base', landing[1], tip]);
   if (fork.code !== 0 || !fork.out) return null;
-  // --no-renames: a rename shows its old path as deleted.
-  const gone = run(['diff', '--name-only', '--no-renames', '--diff-filter=D', '-z', fork.out, tip]);
+  // --no-renames: a rename shows its old path as deleted and its new one as added.
+  const names = (filter) => run(['diff', '--name-only', '--no-renames', `--diff-filter=${filter}`, '-z', fork.out, tip]);
+  const gone = names('D');
+  const touched = names('AMT');
   // The whole tree once: a read that fails is no proof that a path is gone.
   const tree = run(['ls-tree', '-r', '-z', at]);
-  if (gone.code !== 0 || tree.code !== 0 || !tree.out) return null;
+  if (gone.code !== 0 || touched.code !== 0 || tree.code !== 0 || !tree.out) return null;
   const all = new Set();
   const regular = new Set();
   for (const row of tree.out.split('\0').filter(Boolean)) {
@@ -337,7 +343,11 @@ function pathFactsOf(git, { root, tip, at }) {
     if (/^100(?:644|755) /.test(row)) regular.add(file);
   }
   // A symlink still counts as there for the old path, so it is no deleted one.
-  return { deleted: new Set(gone.out.split('\0').filter((f) => f && !all.has(f))), exists: (f) => regular.has(f) };
+  return {
+    deleted: new Set(gone.out.split('\0').filter((f) => f && !all.has(f))),
+    changed: new Set(touched.out.split('\0').filter(Boolean)),
+    exists: (f) => regular.has(f),
+  };
 }
 
 /** One path fix for a line: `G-41 command: a -> b` (or `a dropped`). */
@@ -386,7 +396,7 @@ function receiveLines(items, { reportText = null, readers = null, fixCmd = null 
   for (const x of (items ?? []).filter((y) => y?.status === 'open')) {
     const description = descriptionOf(x, full);
     if (isGuardChange(x, description)) {
-      lines.push(`WIRE GUARD ${x.id}: a guard change. merge --batch never applies it, so the task merges solo. The solo merge applies it itself when it only swaps a path in ${REGISTRY} this merge deleted or renamed; any other waits for the owner's yes, and the merge prints the question to ask in chat and the command to run after it.`);
+      lines.push(`WIRE GUARD ${x.id}: a guard change. merge --batch never applies it, so the task merges solo. The solo merge applies it itself when it only drops a path in ${REGISTRY} this merge deleted or renamed, or swaps it for a file this merge added or changed; any other waits for the owner's yes, and the merge prints the question to ask in chat and the command to run after it.`);
       continue;
     }
     if (!x.file) continue; // refusalLines names it already (no valid file: --reject only)
@@ -591,7 +601,7 @@ function autoCommitMessage(id, applied, fixes = new Map()) {
  *   fastForward(sha) -> { ok, why? } the base to that commit
  *   reset()                          the staging copy back to preSha (its own files only)
  * `hits(text)` counts secret-pattern hits (the caller passes askBundle redact). Never throws for a refusal.
- * `pathFacts` ({ deleted, exists }, pathFactsOf): with them a guard registry item is let through when this executor proves
+ * `pathFacts` ({ deleted, changed, exists }, pathFactsOf): with them a guard registry item is let through when this executor proves
  * it a path fix on the staging copy's own text (GUARD-PATH-AUTO-1); without them every protected path is refused.
  * @returns {{ kind: 'applied', sha: string, applied: string[], files: string[] } |
  *   { kind: 'refused'|'red'|'notrun'|'moved', reason: string, sha?: string, failures?: object[] }}

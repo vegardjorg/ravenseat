@@ -30,6 +30,7 @@ import { BASE_SETUP, fileAwayStop, gateRowsNow, guardBeforeMerge, HEALTH_FILE } 
 import { registerQuietly, registerReviewerDanger, registerReviewItems, reviewReports } from '../reviewItem.mjs';
 import { doneCommandRed, GE_MODE, receiveGates, runDoneCommand, stopOnDrift, stopOnOwnerRows, trackEvidenceQuery, trackGates } from './evidence.mjs';
 import { catalogRulesFor, secretWhere, UNREADABLE_STALE_MS, waitGaveUp } from './receiveChecks.mjs';
+import { reportDoneLine } from './receiveRecord.mjs';
 import { containsCommit, gitPathOf, ML, takeMergeLock } from './lock.mjs';
 import { stillFinishing, tidyAfterMerge } from './afterMerge.mjs';
 import { dryPlanLines, unknownFlagLine, unknownFlags } from './mergeFlags.mjs';
@@ -40,6 +41,7 @@ const BH = require('./lib/baseHealth.js');
 // The reviewers' findings as items that stop done, and the merge gate on the chosen reviewers (lib/reviewItems.js).
 const RI = require('./lib/reviewItems.js');
 const RH = require('./lib/logic/reviewHold.js');
+const { READING_CLASSES } = require('./lib/taskFields.js');
 
 /** Set by cmdMerge when mergeGateKnown found no evidence for the tip: the gates run after the base gate check. */
 let gateRunPending = false;
@@ -53,11 +55,25 @@ let deferred = null;
  * with receive's own query (evidence.mjs trackEvidenceQuery: the pick's { cmd, paths } rows and the track's changed
  * files), so a row a --quick run skipped for its paths is reused at merge when the track touched none of them, and runs
  * again when it did or the changed files are not known. Before, merge asked with the plain command names, so such a
- * receive green was never found and the gate ran a second time. `io` is trackChanged's (unit tests). null: none.
+ * receive green was never found and the gate ran a second time. `io` is trackChanged's (unit tests). null: none, or a
+ * green one this merge must not reuse (reusableAtMerge).
  */
 export function mergeGateEntry(pick, tip, { entries, setupHash, io = {} }) {
   const GE = require('./lib/gateEvidence.js');
-  return GE.latest(entries ?? [], { sha: tip, kinds: ['quick', 'full'], ...trackEvidenceQuery(pick, tip, { io }), setupHash, legacy: false });
+  return reusableAtMerge(GE.latest(entries ?? [], { sha: tip, kinds: ['quick', 'full'], ...trackEvidenceQuery(pick, tip, { io }), setupHash, legacy: false }));
+}
+
+/** The done command's newest entry on `tip` that merge may reuse (reusableAtMerge), or null. */
+export function mergeDoneEntry(entries, { tip, command, task }) {
+  return reusableAtMerge(require('./lib/gateEvidence.js').latestDone(entries, { sha: tip, command, task }));
+}
+
+/**
+ * EVIDENCE-SIMPLIFY-2 (S-b): the newest entry, or null for a green one this merge must not use (lib/gateEvidence.js
+ * mergeMayUse), so the check runs again. A red one is returned as it is: it stops the merge as before.
+ */
+function reusableAtMerge(entry) {
+  return entry?.ok === true && !require('./lib/gateEvidence.js').mergeMayUse(entry) ? null : entry;
 }
 
 /**
@@ -102,13 +118,15 @@ function mergeGateKnown(o, tip) {
  * orchestrator), never from gate_check in queue.json, which a track can write.
  * GATE-STATE-1 (LOG-9): the newest gate decision wins. A trusted run on the tip after the deferral (a time-out that
  * mergeGateKnown reads as "run again") supersedes it, so merge runs the gate; a deferral after the run still stands.
- * The rule is lib/batchMerge.js standingDeferral, which batch merge reads as well.
+ * The rule is lib/batchMerge.js standingDeferral, which batch merge reads as well. EVIDENCE-SIMPLIFY-2: a sealed deferral
+ * is left out here (mergeMayUse), since it would let this merge skip its gate; every run entry stays in, so a newer run
+ * still supersedes. `entries` and `query` can be handed in (unit tests).
  */
-function mergeDeferred(o, tip) {
+export function mergeDeferred(o, tip, { entries = null, query = null } = {}) {
   const GE = require('./lib/gateEvidence.js');
-  return require('./lib/batchMerge.js').standingDeferral(o, tip, GE.readStore(GE.storeFile(FOLDER)).entries, {
-    ...trackEvidenceQuery(trackGates(o, { tip }), tip), setupHash: GE.setupHash(CONFIG.gates),
-  });
+  const all = entries ?? GE.readStore(GE.storeFile(FOLDER)).entries;
+  const q = query ?? { ...trackEvidenceQuery(trackGates(o, { tip }), tip), setupHash: GE.setupHash(CONFIG.gates) };
+  return require('./lib/batchMerge.js').standingDeferral(o, tip, all.filter((e) => e?.kind !== 'deferred' || GE.mergeMayUse(e)), q);
 }
 
 /**
@@ -203,7 +221,9 @@ function repeatedTimeoutOf({ o, branch, entry, entries, commands }) {
  * when the run was tampered. Never twice in a row (M1, repeatedTimeoutOf): a second stop on the same command is red.
  */
 function mergeGateRun(o, { branch, scratch }) {
-  const r = receiveGates(o, { branch, scratch, step: 'merge' });
+  // mergeGateKnown has decided that no recorded run can be reused; receiveGates would take a sealed green one again.
+  console.log('Merge found no green run it can reuse on this tip (one recorded while another gate run was open does not count), so it runs the quick gates now.');
+  const r = receiveGates(o, { branch, scratch, step: 'merge', reuse: false });
   if (r.tampered)
     die(GB.tamperedMessage({ what: 'the check run at merge', reason: r.tampered, ravenseat: CLI, again: `${CLI} merge ${o.id}` }));
   if (r.status === 'off') return { stop: null };
@@ -236,6 +256,8 @@ function mergeGateRun(o, { branch, scratch }) {
       if (t) t.gate_check = mergeGateRecord(r.record, { timedOut: !!unverified });
     });
   if (unverified) return { stop: null, unverified };
+  // This merge's own run: merge-track.mjs (a child) and the base gate step may use it, also when it was sealed.
+  if (r.status !== 'red' && r.record.evidence_id) process.env[require('./lib/gateEvidence.js').OWN_RUNS_ENV] = r.record.evidence_id;
   return { stop: r.status === 'red' ? 'same-tip' : null };
 }
 
@@ -252,21 +274,14 @@ export function mergeGateRecord(record, { timedOut = false } = {}) {
  * ends and can still add a reviewer, so a task set to review by hand in between was merged without that review. Receive
  * holds a claim (receiveChecks.mjs claimReceive) from its first write until its process ends; a claim whose process is
  * gone holds nothing, so a merge never waits on a receive that ended or died. One that cannot be read holds only while it
- * is younger than UNREADABLE_STALE_MS (freshUnreadableClaim). Also read by merge --batch (cli/merge.mjs batchFacts).
+ * is younger than UNREADABLE_STALE_MS (readClaims). Also read by merge --batch (cli/merge.mjs batchFacts).
  * `folder` and `alive` can be handed in (unit tests).
  */
 export function receiveRunningStop(id, { folder = FOLDER, alive = null } = {}) {
   const live = alive ?? ((h) => require('./lib/pidIdentity.js').holderAlive({ pid: h.pid, started: h.started ?? null }));
-  let held = null;
-  require('./lib/stuckSweep.js').receiveClaimIds(folder, {
-    alive: (h) => {
-      if (String(h.id) !== String(id) || !live(h)) return false;
-      held = h;
-      return true;
-    },
-  });
+  const { held, starting } = readClaims(id, folder, live);
   if (!held)
-    return freshUnreadableClaim(id, folder)
+    return starting
       ? 'a receive of it may just have started (its claim cannot be read yet); run the merge again in half a minute'
       : null;
   return (
@@ -276,32 +291,38 @@ export function receiveRunningStop(id, { folder = FOLDER, alive = null } = {}) {
 }
 
 /**
- * Is there a claim of a receive of `id` that cannot be read and is younger than UNREADABLE_STALE_MS (receiveChecks.mjs
- * claimFile's own rule)? It is half written, or held open for a moment (Windows). An older one was left by a receive that
- * died. False when the folder or the file is gone.
+ * The claims of a receive of `id`, each read once (RECEIVE-CLAIM-ONE-READ-1: with a second read, a claim whose write
+ * ended in between was skipped by the first and passed by the second, so it held nothing). `held`: the one whose process
+ * lives, or null. `starting`: one cannot be read and is younger than UNREADABLE_STALE_MS (receiveChecks.mjs claimFile's
+ * own rule): half written, or held open for a moment (Windows). An older one was left by a receive that died. Neither
+ * when the folder or the file is gone.
  */
-function freshUnreadableClaim(id, folder) {
+function readClaims(id, folder, live) {
   const dir = path.join(folder, 'receive-claims');
   const end = `--${String(id).replace(/[^\w.-]+/g, '_')}.json`;
   let names = [];
   try {
     names = fs.readdirSync(dir).filter((n) => n.endsWith(end));
   } catch {
-    return false; // error-ignored: no claims folder, so no receive has started
+    return { held: null, starting: false }; // error-ignored: no claims folder, so no receive has started
   }
-  return names.some((n) => {
+  let starting = false;
+  for (const n of names) {
     const file = path.join(dir, n);
+    let claim = null;
     try {
-      require('./lib/stateFile.js').parseJson(fs.readFileSync(file, 'utf8'));
-      return false;
+      claim = require('./lib/stateFile.js').parseJson(fs.readFileSync(file, 'utf8'));
     } catch {
       try {
-        return Date.now() - fs.statSync(file).mtimeMs <= UNREADABLE_STALE_MS;
+        if (Date.now() - fs.statSync(file).mtimeMs <= UNREADABLE_STALE_MS) starting = true;
       } catch {
-        return false; // error-ignored: removed meanwhile, so that receive has ended
+        // error-ignored: removed meanwhile, so that receive has ended
       }
+      continue;
     }
-  });
+    if (String(claim?.id) === String(id) && Number.isInteger(claim.pid) && live(claim)) return { held: claim, starting };
+  }
+  return { held: null, starting };
 }
 
 /**
@@ -452,6 +473,9 @@ export function retryStagedFastForward({ id, tip, branch = null }) {
   for (const e of rows.reverse()) {
     if (git(['rev-parse', '-q', '--verify', `${e.sha}^1`]) !== before) continue;
     if (!require('./lib/batchMerge.js').mergeOfTip(git, e.sha, tip)) continue;
+    // EVIDENCE-SIMPLIFY-2: a sealed green counts only in the merge that ran it, and this is a new process.
+    if (!require('./lib/gateEvidence.js').mergeMayUse(e))
+      return { landed: false, why: `the green run on the tested merge commit ${short(e.sha)} was recorded while another gate run was open, so the gates run again` };
     const want = (git(['merge-tree', '--write-tree', before, tip]) ?? '').split(/\r?\n/)[0];
     const have = git(['rev-parse', '-q', '--verify', `${e.sha}^{tree}`]);
     if (!want || !have || !foldedTreeMatches({ id, want, have }))
@@ -543,6 +567,20 @@ export function gatesNotCompletedAfterMerge({ r, gatesLog, mergeCommit, settleBa
 }
 
 /**
+ * CLW-2B: the merge's stop for a report delivery (receive.mjs reportDelivery: class U, no commits, its last receive took
+ * a finished report), or null. Its branch is at the base, which otherwise reads as "already merged". A recorded merge
+ * (merge_commit, a merge state, a partial delivery, a RESULT that counts commits) had code: the merge's own stops. Pure.
+ * @param {object} o the task
+ * @param {{ commits?: number, state?: object|null, cli?: string }} f commits ahead of the base; state the merge state file
+ */
+export function reportMergeStop(o, { commits, state = null, cli = 'ravenseat' } = {}) {
+  if (commits !== 0 || o?.status !== 'review' || !READING_CLASSES.includes(o.class)) return null;
+  if (!o.report_received || o.result?.status !== 'DONE') return null;
+  if (state || o.merge_commit || o.delivered_partial || Number(o.result.commits) > 0) return null;
+  return reportDoneLine(o.id, { reviewed: !!o.review_reviewers?.length, cli });
+}
+
+/**
  * MERGE-DRY-1: the lines of `merge <id> --dry`. Reads git, the queue and the gate evidence only: no merge lock, no
  * merge, no block, no owner stop, no gate or done command run, no worktree removal, no status change. The stops it names
  * are the ones mergeChecks would hit first (not every override is weighed); the text is mergeFlags.mjs dryPlanLines.
@@ -568,7 +606,9 @@ async function dryRun(o) {
   }
   const waits = require('./lib/logic/conflicts.js').mergeWaitingOn(o, read().resolved);
   if (waits.length) stops.push(`${id} waits on owner question(s) ${waits.join(', ')}.`);
-  if (gi.exists && gi.commits === 0 && !resume) stops.push(`${branch} has no commits ahead of ${BASE} (already merged?).`);
+  const reportStop = gi.exists ? reportMergeStop(o, { commits: gi.commits, state: ML.readState(FOLDER, id), cli: CLI }) : null;
+  if (reportStop) stops.push(reportStop);
+  else if (gi.exists && gi.commits === 0 && !resume) stops.push(`${branch} has no commits ahead of ${BASE} (already merged?).`);
   if ((o.secret_found || L.openBlockOf(o)?.code === 'secret-found') && !a.includes('--allow-secret'))
     stops.push('receive found possible secret(s) in its commits.');
   if (!scratchpadFor(o.scratchpad ?? null) && !a.includes('--without-fill'))
@@ -636,7 +676,7 @@ async function dryRun(o) {
     if (GE_MODE === 'off') green = !!(o.done_check?.ok && o.done_check.tip === tip && o.done_check.command === command);
     else {
       const GE = require('./lib/gateEvidence.js');
-      green = GE.latestDone(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: tip, command, task: id })?.ok === true;
+      green = mergeDoneEntry(GE.readStore(GE.storeFile(FOLDER)).entries, { tip, command, task: id })?.ok === true;
     }
     done = green ? `green at ${short(tip)}: not run again` : `\`${command}\` would run before the merge`;
   }
@@ -667,6 +707,8 @@ export async function mergeChecks() {
       'merge <id> [--dry] [--resume] [--without-migr-push] [--without-fill] [--scratchpad <folder>] [--force] [--allow-guard] [--allow-partial] [--allow-focus] [--allow-catalog] [--allow-secret] [--allow-unreviewed] [--allow-no-test] [--force-red-base] [--force-red-gate]',
     );
   const resume = a.includes('--resume');
+  // Only a run of THIS merge counts as its own (mergeGateRun sets it), never an id from the environment it started in.
+  delete process.env[require('./lib/gateEvidence.js').OWN_RUNS_ENV];
   // The merge guard's override (see lib/mergeGuard.js): passed on to merge-track.mjs, which logs it.
   const allowGuard = a.includes('--allow-guard');
   // One read: each parse of queue.json costs about 50 ms.
@@ -789,6 +831,9 @@ export async function mergeChecks() {
   if (force && ['running', 'picked'].includes(o.status)) logTime(id, 'force-merged', `status ${o.status}${resume ? ', resume' : ''}`);
   const gi = branchInfo(branch);
   if (!gi.exists) die(`Branch ${branch} does not exist.`);
+  // Also with --resume: it would run the last steps of a merge that never was, past the review gate of set done.
+  const reportStop = reportMergeStop(o, { commits: gi.commits, state: state0, cli: CLI });
+  if (reportStop) die(`${reportStop} Nothing was done.`);
   const trackTip = branchTip;
   let tipInBase = containsCommit(trackTip, `refs/heads/${BASE}`);
   // FIXUSER-6 (FR-115): the staged merge's gates were green but its fast-forward failed: the resume lands that tested
@@ -1077,7 +1122,7 @@ export async function mergeChecks() {
       if (last?.ok && last.tip === tipNow && last.command === command) skip = `${last.step}, ${last.at}`;
     } else {
       const GE = require('./lib/gateEvidence.js');
-      const known = GE.latestDone(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: tipNow, command, task: id });
+      const known = mergeDoneEntry(GE.readStore(GE.storeFile(FOLDER)).entries, { tip: tipNow, command, task: id });
       if (known?.ok === true) skip = `${known.step}, ravenseat's own run at ${known.time}`;
     }
     if (skip) console.log(`Done command green at ${String(tipNow).slice(0, 12)} (${skip}); not run again.`);

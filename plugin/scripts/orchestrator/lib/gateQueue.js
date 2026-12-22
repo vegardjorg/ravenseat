@@ -1931,9 +1931,16 @@ function finishRun(file, { pid = process.pid, exit, now = Date.now() } = {}) {
   return writeRun(file, { ...m, status: 'done', exit: code, ended: new Date(now).toISOString() });
 }
 
-/** Removes the run files older than maxAgeMs (a week by default) under <root>/runs. Returns how many. Never throws. */
-function pruneRuns(root, { now = Date.now(), maxAgeMs = 7 * 24 * 60 * 60 * 1000 } = {}) {
+/**
+ * Removes the run files older than maxAgeMs (a week by default) under <root>/runs. Returns how many. Never throws.
+ * TEST-TEMP-TIDY-1: a run leaves four files (mark, output, errors, end), about 4 900 in a week. Only its callers read them,
+ * while it goes, so the files of a run whose mark says done go after doneAgeMs (a day), when none of them is newer.
+ * Nothing is removed (0) unless the root and its runs folder both pass runDirSafe, as in openRunOutput: through a link
+ * or in another user's folder the files are not ours. `uid` is for tests.
+ */
+function pruneRuns(root, { now = Date.now(), maxAgeMs = 7 * 24 * 60 * 60 * 1000, doneAgeMs = 24 * 60 * 60 * 1000, uid } = {}) {
   const dir = path.join(root, RUNS_DIR);
+  if (runDirSafe(root, { uid }) || runDirSafe(dir, { uid })) return 0;
   let n = 0;
   let names = [];
   try {
@@ -1941,10 +1948,22 @@ function pruneRuns(root, { now = Date.now(), maxAgeMs = 7 * 24 * 60 * 60 * 1000 
   } catch {
     return 0;
   }
+  const runOf = (name) => name.replace(/\.(?:json(?:\.\d+\.exit)?|out|err)$/, '');
+  const age = new Map();
+  const newest = new Map();
+  for (const name of names) {
+    try {
+      age.set(name, now - fs.statSync(path.join(dir, name)).mtimeMs);
+    } catch {
+      age.set(name, 0); // error-ignored: not readable now: its run counts as in use
+    }
+    newest.set(runOf(name), Math.min(newest.get(runOf(name)) ?? Infinity, age.get(name)));
+  }
+  const done = new Set([...newest].filter(([run, ms]) => ms > doneAgeMs && readRun(path.join(dir, `${run}.json`))?.status === 'done').map(([run]) => run));
   for (const name of names) {
     const file = path.join(dir, name);
     try {
-      if (now - fs.statSync(file).mtimeMs > maxAgeMs) {
+      if (age.get(name) > maxAgeMs || done.has(runOf(name))) {
         fs.rmSync(file, { force: true });
         n++;
       }

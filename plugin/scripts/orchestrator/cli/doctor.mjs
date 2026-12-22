@@ -1373,8 +1373,13 @@ function checkCleanup() {
  * node command works in PowerShell, cmd and bash; PATH is never changed. Its folder is this copy's, so an update moves it.
  */
 function checkTerminal() {
-  if (CLI.startsWith('node ')) return []; // a vendored install: every hint already prints the node command
-  return [ok('terminal', `\`${CLI}\` is on PATH only inside Claude Code. In your own terminal, from the project folder: node "${path.join(HERE, 'ravenseat.mjs')}" <command> (after a plugin update, run doctor again for the new path)`)];
+  return terminalRows();
+}
+
+/** The row of checkTerminal for the command name `cli` (a test passes its own). */
+export function terminalRows(cli = CLI) {
+  if (cli.startsWith('node ')) return []; // a vendored install: every hint already prints the node command
+  return [ok('terminal', `\`${cli}\` is on PATH only inside Claude Code. In your own terminal, from the project folder: node "${path.join(HERE, 'ravenseat.mjs')}" <command> (after a plugin update, run doctor again for the new path)`)];
 }
 
 /** SHELL-READ-FP-1: the program of each other client in use (lib/clientPresence.js). INFO at most; no row without one. */

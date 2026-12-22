@@ -473,6 +473,14 @@ describe('the Inbox beside the Roadmap (WEEKEND-REVIEW-1)', () => {
     expect(byText(none, /^Open Inbox/)).toBeUndefined();
   });
 
+  it('autonomi-RV17: a Roadmap section with no plans says "Nothing here."', async () => {
+    const r = await room('?room=plans&surface=roadmap', OFF, payloadOf([REGISTER.entries[1]]));
+    byText(r, /^Columns$/)!.click(); // only the column layout keeps the empty sections
+    const empty = [...r.querySelectorAll('.roadmap-section-empty')].map((x) => x.textContent);
+    expect(empty.length).toBeGreaterThan(0);
+    expect(new Set(empty)).toEqual(new Set(['Nothing here.']));
+  });
+
   it('Without project on the Roadmap opens the same rows in the Inbox', async () => {
     const other = plan('PL-IN-E', 'Echo', { project: 'app' });
     const r = await room('?room=plans&surface=roadmap&project=(without-project)', OFF, payloadOf([A, other]));

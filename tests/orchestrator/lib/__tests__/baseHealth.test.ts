@@ -142,6 +142,16 @@ describe('skipEvidence', () => {
     // A later dirty run is no evidence at all, so it decides nothing, as for receive and the push check.
     expect(BH.skipEvidence({ ...base, rows: [green, { ...red, clean: false }] }).skip).toBe(true);
   });
+
+  // EVIDENCE-SIMPLIFY-2: the rule itself (and the merge's own run) is lib/gateEvidence.js mergeMayUse.
+  it('a green recorded while another gate run was open runs the check, also with an older plain green behind it', () => {
+    const base = { newTip: T2, trackTip: T2, treeOf: () => null, commands: ['npm test'] };
+    const sealed = { ...rows()[0], id: 'ge-s', via: 'sealed' };
+    const r = BH.skipEvidence({ ...base, rows: [rows()[0], sealed] });
+    expect(r.skip).toBe(false);
+    expect(r.reason).toContain('while another gate run was open');
+    expect(BH.skipEvidence({ ...base, rows: [sealed, rows()[0]] }).skip).toBe(true);
+  });
 });
 
 describe('the fix task', () => {

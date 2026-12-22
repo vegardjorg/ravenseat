@@ -279,6 +279,32 @@ describe('the wiring spec stops done until each item is closed', () => {
     expect(r.out).toMatch(/WIRE FIX ROUND: W3, W4 .*resume A --reason fix/);
   });
 
+  it('EX-S23: with a real merge conflict the WIRE lines are checked on the base and on the track', () => {
+    const p = project();
+    // The base gets its own lib/A.ts after the track branched, so the trial merge has a conflict.
+    fs.mkdirSync(path.join(p.repo, 'lib'));
+    fs.writeFileSync(path.join(p.repo, 'lib', 'A.ts'), 'export const other = 1;\n');
+    fs.writeFileSync(path.join(p.repo, 'src', 'late.ts'), 'export const late = [];\n');
+    p.g(['add', '--', 'lib/A.ts', 'src/late.ts']);
+    p.g(['commit', '-q', '-m', 'base work']);
+    expect(() => p.g(['merge-tree', '--write-tree', 'develop', 'queue/A'])).toThrow();
+    // W1 fits only the base, W2 only the track, W3 neither.
+    p.report(
+      [
+        RES,
+        '',
+        'WIRE src/late.ts | after `export const late = [];`: `late.push(1);`',
+        'WIRE lib/A.ts | after `export const a = 1;`: `export const b = 2;`',
+        'WIRE src/registry.ts | after `no such anchor`: `x();`',
+        '',
+      ].join('\n'),
+    );
+    const r = p.run(['receive', 'A']);
+    expect(r.code, r.all).toBe(0);
+    expect(r.out).not.toMatch(/WIRE NOT \w+ W[12]\b/);
+    expect(r.out).toContain('WIRE NOT APPLICABLE W3 (src/registry.ts)');
+  });
+
   it('wiring.stop false lets done pass with open items, says so, and is reported as a weakened guard', () => {
     const item: Item = { id: 'W1', file: 'src/routes.ts', text: 'add the A route', status: 'open' };
     const p = project({ wiring: { stop: false } }, { status: 'review', delivered: '2026-01-01T01:00:00.000Z', wiring: [item] });

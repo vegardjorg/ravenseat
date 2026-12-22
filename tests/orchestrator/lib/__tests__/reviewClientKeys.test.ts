@@ -64,6 +64,18 @@ describe('a1: the item keys', () => {
     expect(items[0]).toMatchObject({ key: `${TYPE}#1:codex-H1`, also: [`${TYPE}#1:antigravity-H1`] });
   });
 
+  // EX-S23: a task in review when the client keys came. Fail closed: one more item to close, never a finding closed unseen.
+  it('an old-key item without file:line does not stand for the file report: a second open item, and closing it opens the gate', () => {
+    const report = file('codex', high('-'));
+    const fresh = register([report]);
+    expect(fresh).toMatchObject([{ key: `${TYPE}#1:codex-H1`, line: null }]);
+    const old = closed([{ ...fresh[0], key: `${TYPE}#1:H1` }], `${TYPE}#1:H1`);
+    const items = register([report], old);
+    expect(items.map((x) => [x.key, x.status])).toEqual([[`${TYPE}#1:H1`, 'fixed'], [`${TYPE}#1:codex-H1`, 'open']]);
+    expect(R.mergeGate(task(1, old), { tip: SHA, reports: [report] }).high).toEqual([{ type: TYPE, H: 1 }]);
+    expect(R.mergeGate(task(1, closed(items, `${TYPE}#1:codex-H1`)), { tip: SHA, reports: [report] }).high).toEqual([]);
+  });
+
   it('a commit line and a finding id take the new keys', () => {
     expect(R.parseCommitFixes(`fix\n\nFIXES: ${TYPE}#1:codex-H1, ${TYPE}#1:r2-antigravity-H1`).map((k: string) => k.toLowerCase())).toEqual([
       `${TYPE}#1:codex-h1`, `${TYPE}#1:r2-antigravity-h1`,

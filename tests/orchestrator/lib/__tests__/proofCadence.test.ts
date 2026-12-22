@@ -105,12 +105,25 @@ describe('proofNote', () => {
       asked.push(from);
       return log;
     };
-    expect(note({ git: gitWith(300).git, readLog })).toMatchObject({ count: 149, base: sha(150) });
+    const on = cfg({ ciProof: true, ciProofWorkflows: ['CI'] });
+    expect(note({ git: gitWith(300).git, readLog, cfg: on })).toMatchObject({ count: 149, base: sha(150) });
     expect(asked).toEqual([1_760_000_000_000]);
     const throws = () => {
       throw new Error('no log');
     };
-    expect(note({ git: gitWith(300).git, readLog: throws })).toMatchObject({ count: 300, base: null });
+    expect(note({ git: gitWith(300).git, readLog: throws, cfg: on })).toMatchObject({ count: 300, base: null });
+  });
+
+  it('with push.ciProof off the time log is not read: a ciProof row in it never hides the note', () => {
+    const asked: unknown[] = [];
+    const readLog = (from: number | null) => {
+      asked.push(from);
+      return JSON.stringify({ event: 'gateLayer', layer: 'ciProof', sha: sha(299) });
+    };
+    const n = note({ git: gitWith(300).git, readLog });
+    expect(n).toMatchObject({ count: 300, base: null });
+    expect(n.line).toContain('since the last green full run (');
+    expect(asked).toEqual([]);
   });
 
   it('a proven tip gives no note, whoever read the proof', () => {

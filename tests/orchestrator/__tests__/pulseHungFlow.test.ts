@@ -264,3 +264,17 @@ describe('CI-PROOF-CADENCE-1: push-check and the pulse print the proof note', ()
     expect([check.code, pulse.code]).toEqual([checkOff.code, pulseOff.code]);
   }, 120_000);
 });
+
+// EX-S23 (AUDIT-1812D-FLOW-1 part d): waiting QA alone never makes a quiet pulse longer.
+describe('the QA line in the pulse', () => {
+  registerTempCleanup();
+
+  it('a quiet pulse with QA waiting prints SILENT alone; --include-owner shows the QA line', () => {
+    const waiting = { ...task('A', { status: 'done', done: OLD_ISO }), qa_status: 'waiting', evidence: { type: 'test', ref: ['a.test.ts'] } };
+    const p = configProject([waiting] as never, { qa: { autoCommand: 'node {refs}' }, push: { controlsWarning: false } });
+    const quiet = p.run(['pulse-check']);
+    expect(quiet.code, quiet.error).toBe(0);
+    expect(quiet.out.trim().split(/\r?\n/)).toEqual(['SILENT']);
+    expect(p.run(['pulse-check', '--include-owner']).out).toMatch(/^1 QA entry can be checked automatically: /m);
+  }, 120_000);
+});

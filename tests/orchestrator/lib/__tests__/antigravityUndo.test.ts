@@ -38,7 +38,7 @@ function installed(files: string[], previous: string | null) {
   if (previous) write(path.join(backup, 'previous', previous), 'old');
   write(path.join(backup, 'install.json'), JSON.stringify({ target, pluginName: 'ravenseat', hadPrevious: previous !== null, files, undone: false }));
   const bases = PB.installBases({ projectRoot: project, home: path.join(tmp, 'home') });
-  const undo = (cp?: typeof fs.cpSync) => PB.undoInstall({ backupRoot, id: ID, bases, apply: true, ...(cp ? { cp } : {}) });
+  const undo = (io: { cp?: unknown; rename?: unknown; rm?: unknown } = {}) => PB.undoInstall({ backupRoot, id: ID, bases, apply: true, ...io });
   return { plugins, target, backup, undo };
 }
 
@@ -46,10 +46,12 @@ describe('undoInstall', () => {
   it('while the old folder is copied back, the plugins folder holds no second copy of the plugin', () => {
     const x = installed(['plugin.json'], 'old.txt');
     let beside: string[] = [];
-    x.undo(((...a: Parameters<typeof fs.cpSync>) => {
-      beside = fs.readdirSync(x.plugins);
-      return fs.cpSync(...a);
-    }) as typeof fs.cpSync);
+    x.undo({
+      cp: (...a: Parameters<typeof fs.cpSync>) => {
+        beside = fs.readdirSync(x.plugins);
+        return fs.cpSync(...a);
+      },
+    });
     expect(beside).toEqual([]);
     expect(fs.readdirSync(x.plugins)).toEqual(['ravenseat']);
     expect(fs.readdirSync(x.target)).toEqual(['old.txt']);
@@ -88,5 +90,49 @@ describe('moveFolder', () => {
     write(path.join(tmp, 'a', 'f.txt'), 'x');
     expect(() => PB.moveFolder(path.join(tmp, 'a'), path.join(tmp, 'b'), refuse('EBUSY'))).toThrow('refused');
     expect(fs.readdirSync(tmp)).toEqual(['a']);
+  });
+
+  it('a copy already at the destination is refused and stays as it was', () => {
+    write(path.join(tmp, 'a', 'f.txt'), 'x');
+    write(path.join(tmp, 'b', 'f.txt'), 'kept');
+    expect(() => PB.moveFolder(path.join(tmp, 'a'), path.join(tmp, 'b'), refuse('EXDEV'))).toThrow();
+    expect(fs.readFileSync(path.join(tmp, 'b', 'f.txt'), 'utf8')).toBe('kept');
+    expect(fs.readFileSync(path.join(tmp, 'a', 'f.txt'), 'utf8')).toBe('x');
+  });
+});
+
+// EX-S23 (BATCH-S35 reviewer-security L2): the install folder on another drive than the backup, with a file in it locked.
+describe('undoInstall across drives', () => {
+  const otherDrive = () => {
+    throw Object.assign(new Error('other drive'), { code: 'EXDEV' });
+  };
+  /** Removes one file of `folder`, then fails as on a locked file, the first time; every other remove is real. */
+  const lockedOnce = (folder: string, first: string) => {
+    let locked = true;
+    return (p: string, o: fs.RmOptions) => {
+      if (p !== folder || !locked) return fs.rmSync(p, o);
+      locked = false;
+      fs.rmSync(path.join(folder, first));
+      throw Object.assign(new Error('file is locked'), { code: 'EBUSY' });
+    };
+  };
+
+  it('a locked file while the installed folder goes aside: the folder is whole again, and a retry works', () => {
+    const x = installed(['a.txt', 'plugin.json'], 'old.txt');
+    expect(() => x.undo({ rename: otherDrive, rm: lockedOnce(x.target, 'a.txt') })).toThrow(/could not be moved aside.*file is locked/);
+    expect(fs.readdirSync(x.target).sort()).toEqual(['a.txt', 'plugin.json']);
+    expect(fs.readdirSync(x.backup).sort()).toEqual(['install.json', 'previous']);
+    expect(x.undo({ rename: otherDrive })).toMatchObject({ applied: true });
+    expect(fs.readdirSync(x.target)).toEqual(['old.txt']);
+  });
+
+  it('a failed copy of the backup, then a locked file in the aside copy: the installed folder is still put back whole', () => {
+    const x = installed(['a.txt', 'plugin.json'], 'old.txt');
+    const cp = () => {
+      throw new Error('disk full');
+    };
+    const rm = lockedOnce(path.join(x.backup, 'undo-aside'), 'a.txt');
+    expect(() => x.undo({ cp, rename: otherDrive, rm })).toThrow(/installed folder was put back: disk full/);
+    expect(fs.readdirSync(x.target).sort()).toEqual(['a.txt', 'plugin.json']);
   });
 });

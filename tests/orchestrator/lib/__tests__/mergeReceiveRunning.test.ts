@@ -50,6 +50,20 @@ describe('receiveRunningStop', () => {
     expect(M.receiveRunningStop('D', { folder, alive: () => true })).toBeNull();
   });
 
+  // RECEIVE-CLAIM-ONE-READ-1: the liveness test of a second claim of E runs after p--E.json was read, and ends its write.
+  it('a claim half written when it is read, and whole right after, still holds the merge', () => {
+    claim('E', '{ half');
+    fs.writeFileSync(path.join(folder, 'receive-claims', 'q--E.json'), JSON.stringify({ pid: 202, id: 'E' }));
+    const alive = (h: Claim) => {
+      if (h.pid === 202) claim('E', JSON.stringify({ pid: 201, id: 'E' }));
+      return h.pid === 201;
+    };
+    // Which message depends on the folder's order: read before the write ended, or after it.
+    expect(M.receiveRunningStop('E', { folder, alive })).toMatch(/may just have started|still running \(pid 201/);
+    // Whole now: judged by its pid alone, so a dead one holds nothing although the file is fresh.
+    expect(M.receiveRunningStop('E', { folder, alive: () => false })).toBeNull();
+  });
+
   it('an old claim that cannot be read, or no claims folder, does not hold the merge', () => {
     claim('C', '{ half');
     const old = Date.now() / 1000 - 31;
