@@ -5,13 +5,16 @@
 //     round runs is coalesced; lazyPending: the shared placeholder (status, busy, the text; still with reduced motion);
 //   - api/parts.mjs: the ?part= parse with a 400 that names the known parts, the part answer and "unchanged", a 503 for
 //     a failing part; the Timeline route (api/views.mjs getSchedule ?part=) through it;
-//   - the Settings tab row carries the shared sticky-tabs class (owner 19.12).
-// Pure: the client file runs with a stand-in api and el, no DOM, no server, no process.
+//   - the Settings tab row carries the shared sticky-tabs class (owner 19.12);
+//   - BOARD-LAZY-LOAD-2: the polled state as a delta (parts.mjs stateDelta, views.mjs getState, lazyParts.js
+//     stateAnswer: late or unknown gives the whole state), and /api/since kept per window (views.mjs getSince).
+// The client file runs with a stand-in api and el: no DOM, no server, no process (the since cache reads a temp folder).
 // =============================================================
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
 import { join } from 'path';
-import { answerPart, partBody, partOf } from '../../../../plugin/scripts/orchestrator/queue-board/api/parts.mjs';
+import { answerPart, partBody, partOf, stateDelta } from '../../../../plugin/scripts/orchestrator/queue-board/api/parts.mjs';
 import { viewRoutes } from '../../../../plugin/scripts/orchestrator/queue-board/api/views.mjs';
 
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-require-imports */
@@ -26,7 +29,7 @@ const textOf = (n: any): string => (typeof n === 'string' ? n : `${n.attr?.text 
 function client(still = false) {
   const win = { matchMedia: () => ({ matches: still }) };
   // eslint-disable-next-line no-new-func
-  return new Function('el', 'window', `${source}\nreturn { lazyParts, lazyPending, lazyBusy };`)(stubEl, win) as any;
+  return new Function('el', 'window', `${source}\nreturn { lazyParts, lazyPending, lazyBusy, stateAnswer };`)(stubEl, win) as any;
 }
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
@@ -177,6 +180,169 @@ describe('api/parts.mjs: the server side of a parts route', () => {
     expect(answerPart(json, {}, url('?part=b'), route(() => built++)).status).toBe(400);
     expect(built).toBe(0);
   });
+});
+
+/** A small state: two columns with cards and two other fields. */
+const card = (id: string, title = id) => ({ id, title });
+const stateOf = (over: any = {}) => ({ columns: { queue: [card('A'), card('B')], built: [card('C')] }, title: 'x', inbox: { count: 1 }, ...over });
+
+describe('GET /api/state?version=&delta=1 (the poll, BOARD-LAZY-LOAD-2)', () => {
+  /** The route over a state the test sets, and the page's side (board/lazyParts.js stateAnswer) with what it asked. */
+  function board(first: any) {
+    let now = { version: 'v1', data: first };
+    let last: any = null;
+    const ctx = {
+      demoOn: true,
+      realConfig: {},
+      demoNow: () => ({ on: false, offer: false, setting: true }),
+      json: (_r: unknown, status: number, body: unknown) => (last = { status, body: JSON.parse(JSON.stringify(body)) }),
+      state: () => now,
+    };
+    const routes = viewRoutes(ctx);
+    const get = (path: string) => {
+      routes.getState({}, {}, new URL(`http://x${path}`));
+      return last.body;
+    };
+    const asked: string[] = [];
+    const ask = async (path: string) => {
+      asked.push(path);
+      return get(path);
+    };
+    return { get, ask, asked, set: (version: string, data: any) => (now = { version, data }) };
+  }
+  const query = (version: string) => `?version=${encodeURIComponent(version)}`;
+
+  it('an unchanged version is the tiny answer, a client without delta=1 gets the whole state', () => {
+    const b = board(stateOf());
+    const { version } = b.get('/api/state');
+    expect(b.get(`/api/state${query(version)}&delta=1`)).toEqual({ version, unchanged: true });
+    b.set('v2', stateOf({ title: 'y' }));
+    expect(b.get(`/api/state${query(version)}`).data.title).toBe('y');
+  });
+
+  it('sends only the changed cards, order and fields, and the page ends on the same state', async () => {
+    const b = board(stateOf({ gone: 1 }));
+    const have = b.get('/api/state');
+    const before = structuredClone(have.data);
+    const next = stateOf({ columns: { queue: [card('B', 'new title')], built: [card('C'), card('A'), card('D')] }, inbox: { count: 2 } });
+    b.set('v2', next);
+    const raw = b.get(`/api/state${query(have.version)}&delta=1`);
+    expect(raw.from).toBe(have.version);
+    expect(raw.delta).toEqual({
+      set: { inbox: { count: 2 } },
+      gone: ['gone'],
+      columns: { ids: { queue: ['B'], built: ['C', 'A', 'D'] }, cards: [card('B', 'new title'), card('D')] },
+    });
+    const answer = await client().stateAnswer(b.ask, have, query(have.version));
+    expect(b.asked).toEqual([`/api/state${query(have.version)}&delta=1`]);
+    expect(answer).toEqual({ version: raw.version, data: b.get('/api/state').data });
+    // The state the page had is not changed in place.
+    expect(have.data).toEqual(before);
+  });
+
+  it('a delta that is late (the page has another version now) or names an unknown card: the whole state is asked for', async () => {
+    const full = { version: 'v9', data: stateOf() };
+    const run = async (have: any, delta: any) => {
+      const asked: string[] = [];
+      const answer = await client().stateAnswer(
+        async (path: string) => {
+          asked.push(path);
+          return path.includes('delta=1') ? { version: 'v3', from: 'v2', delta } : full;
+        },
+        have,
+        '?version=v2',
+      );
+      return { asked, answer };
+    };
+    const late = await run({ version: 'v1', data: stateOf() }, { set: {}, gone: [] });
+    expect(late).toEqual({ asked: ['/api/state?version=v2&delta=1', '/api/state'], answer: full });
+    const unknown = await run({ version: 'v2', data: stateOf() }, { set: {}, gone: [], columns: { ids: { queue: ['Z'] }, cards: [] } });
+    expect(unknown.answer).toBe(full);
+  });
+
+  it('a version the server no longer keeps (too far behind, a restart) gets the whole state', () => {
+    const b = board(stateOf());
+    const { version } = b.get('/api/state');
+    for (const v of ['v2', 'v3', 'v4', 'v5']) {
+      b.set(v, stateOf({ title: v }));
+      b.get('/api/state');
+    }
+    expect(b.get(`/api/state${query(version)}&delta=1`)).toMatchObject({ data: { title: 'v5' } });
+  });
+
+  it('cards without a unique id: the columns go whole', () => {
+    const twice = { queue: [card('A'), card('A')], built: [] };
+    expect(stateDelta(stateOf(), stateOf({ columns: twice }))).toEqual({ set: { columns: twice }, gone: [] });
+  });
+
+  it('an unchanged answer is handed on as it is, so the page draws nothing', async () => {
+    const same = { version: 'v1', unchanged: true };
+    expect(await client().stateAnswer(async () => same, { version: 'v1', data: {} }, '?version=v1')).toBe(same);
+  });
+});
+
+describe('GET /api/since: kept per window until something it is built from changes (BOARD-LAZY-LOAD-2)', () => {
+  function since(dir: string) {
+    let built = 0;
+    let last: any = null;
+    const live = { version: 'v1', now: 1_000_000_000_000, fail: false };
+    const ctx = {
+      FILE: join(dir, 'queue.json'),
+      FOLDER: dir,
+      TIME_LOG: join(dir, 'times.jsonl'),
+      now: () => live.now,
+      state: () => {
+        if (live.fail) throw new Error('no state');
+        return { version: live.version };
+      },
+      sinceData: (ask: unknown) => ({ n: ++built, ask }),
+      json: (_r: unknown, status: number, body: unknown) => (last = { status, body }),
+    };
+    const routes = viewRoutes(ctx);
+    const get = (q = '') => {
+      routes.getSince({}, {}, new URL(`http://x/api/since${q}`));
+      return last.body.n;
+    };
+    return { get, live };
+  }
+  const inFolder = (run: (dir: string) => void) => {
+    const dir = mkdtempSync(join(tmpdir(), 'since-'));
+    try {
+      writeFileSync(join(dir, 'queue.json'), '{}');
+      run(dir);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it('the same window again is not built again; another window is; the first is still kept', () =>
+    inFolder((dir) => {
+      const s = since(dir);
+      expect([s.get(), s.get(), s.get('?window=7d'), s.get('?window=7d'), s.get('?from=5'), s.get()]).toEqual([1, 1, 2, 2, 3, 1]);
+    }));
+
+  it('built again after a new state, a queue, time log or seen mark write, and the next minute', () =>
+    inFolder((dir) => {
+      const s = since(dir);
+      expect(s.get()).toBe(1);
+      s.live.version = 'v2';
+      expect(s.get()).toBe(2);
+      let n = 2;
+      for (const f of ['queue.json', 'times.jsonl', 'seen.json']) {
+        writeFileSync(join(dir, f), `${f} changed`);
+        expect(s.get(), f).toBe(++n);
+        expect(s.get(), f).toBe(n);
+      }
+      s.live.now += 60_000;
+      expect(s.get()).toBe(n + 1);
+    }));
+
+  it('a state that cannot be built: no cache, the answer is built each time', () =>
+    inFolder((dir) => {
+      const s = since(dir);
+      s.live.fail = true;
+      expect([s.get(), s.get()]).toEqual([1, 2]);
+    }));
 });
 
 describe('GET /api/schedule?part= (the Timeline in parts)', () => {

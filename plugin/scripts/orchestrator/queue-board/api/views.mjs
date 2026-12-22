@@ -14,18 +14,33 @@
 // Tested in: lib/__tests__/queueBoardState.test.ts, queueBoardServe.test.ts, boardUiInteract.test.ts and boardUiStats.test.ts.
 // =============================================================
 import fs from 'node:fs';
+import path from 'node:path';
 import { createRequire } from 'node:module';
-import { answerPart } from './parts.mjs';
+import { answerPart, stateDelta } from './parts.mjs';
 
 const require = createRequire(import.meta.url);
+const QARCH = require('../../lib/queueArchive.js');
 const QT = require('../../lib/queueTimeline.js');
 const AWAY = require('../../lib/awaySummary.js');
 const F = require('../../lib/queueFollow.js');
 const KK = require('../../lib/queueConfig.js');
 const SEEN = require('../../lib/seenMark.js');
 
-/** GET /api/state. */
-function getState(ctx, req, res, url) {
+/** How many states are kept for a delta (an open board is one or two versions behind), and how many "Since you left" answers. */
+const KEEP_STATES = 4;
+const KEEP_SINCE = 12;
+/** Puts `value` in the Map `kept` and drops the oldest entries over `max`. */
+function keep(kept, key, value, max) {
+  kept.set(key, value);
+  while (kept.size > max) kept.delete(kept.keys().next().value);
+}
+
+/**
+ * GET /api/state[?version=<v>[&delta=1]]: "unchanged" for the version the board has. BOARD-LAZY-LOAD-2: with delta=1 and
+ * a version still in `states`, only what changed since it ({ version, from, delta }, api/parts.mjs stateDelta); otherwise
+ * the whole state, so a board that is too far behind or a restarted server needs no other handling.
+ */
+function getState(ctx, states, req, res, url) {
   const { demoNow, json, state } = ctx;
   try {
     const t = state();
@@ -33,8 +48,14 @@ function getState(ctx, req, res, url) {
     // of the version: a change in it reaches the open board on its next poll.
     const demo = demoNow(ctx.demoOn ? ctx.realConfig : KK.config({ fresh: true }));
     const version = `${t.version}|demo:${demo.on ? 1 : 0}${demo.offer ? 1 : 0}${demo.setting ? 1 : 0}`;
-    if (url.searchParams.get('version') === version) return json(res, 200, { version, unchanged: true });
-    return json(res, 200, { version, data: { ...t.data, demo } });
+    const from = url.searchParams.get('version');
+    if (from === version) return json(res, 200, { version, unchanged: true });
+    const data = { ...t.data, demo };
+    // The first answer of a version stays: a field outside the version (notBuilding) is then sent again, never missed.
+    if (!states.has(version)) keep(states, version, data, KEEP_STATES);
+    const before = url.searchParams.get('delta') === '1' ? states.get(from) : null;
+    if (before) return json(res, 200, { version, from, delta: stateDelta(before, data) });
+    return json(res, 200, { version, data });
   } catch (e) {
     return json(res, 503, {
       ok: false,
@@ -56,13 +77,43 @@ function getFollow(ctx, req, res) {
   }
 }
 
+/** A file's time and size, "none" when it does not exist; any other error throws. */
+function fileStamp(file) {
+  try {
+    const s = fs.statSync(file);
+    return `${s.mtimeMs}:${s.size}`;
+  } catch (e) {
+    if (e?.code === 'ENOENT') return 'none';
+    throw e;
+  }
+}
+/**
+ * What a "Since you left" answer is built from: the window, the state's version (the waiting count), the queue, its
+ * archive, the time log, the seen mark and the config by file stamp, and the minute (the window ends now). Null when one
+ * of them cannot be read: the answer is then built, not taken from the cache.
+ */
+function sinceKey(ctx, ask) {
+  try {
+    const files = [ctx.FILE, QARCH.archiveFile(ctx.FOLDER), ctx.TIME_LOG, path.join(ctx.FOLDER, SEEN.SEEN_FILE), KK.configFile()];
+    return JSON.stringify([ask, ctx.state().version, files.map((f) => [f, fileStamp(f)]), Math.floor((ctx.now?.() ?? Date.now()) / 60_000)]);
+  } catch {
+    return null; // error-ignored: no key means no cache; sinceData reads the same files and names what is wrong
+  }
+}
+
 // "Since you left" (AW-2): ?window=last-seen|24h|7d (else the setting), ?from=<ms> keeps the visit's window.
-function getSince(ctx, req, res, url) {
+// BOARD-LAZY-LOAD-2: an answer is kept per window until something it is built from changes (sinceKey).
+function getSince(ctx, answers, req, res, url) {
   const { json, sinceData } = ctx;
   try {
     const w = url.searchParams.get('window');
     const f = Number(url.searchParams.get('from'));
-    return json(res, 200, sinceData({ choice: AWAY.WINDOWS.includes(w) ? w : null, from: url.searchParams.has('from') && Number.isFinite(f) ? f : null }));
+    const ask = { choice: AWAY.WINDOWS.includes(w) ? w : null, from: url.searchParams.has('from') && Number.isFinite(f) ? f : null };
+    const key = sinceKey(ctx, ask);
+    if (key !== null && answers.has(key)) return json(res, 200, answers.get(key));
+    const answer = sinceData(ask);
+    if (key !== null) keep(answers, key, answer, KEEP_SINCE);
+    return json(res, 200, answer);
   } catch (e) {
     return json(res, 503, { ok: false, message: `Could not build "Since you left" (${e?.code ?? e?.message ?? 'unknown error'}).` });
   }
@@ -254,10 +305,12 @@ const FOLLOW_PAGE = {
 
 /** The handlers bound to the server's context (queue-board.mjs builds ctx once and calls them with the old arguments). */
 export function viewRoutes(ctx) {
+  const states = new Map();
+  const answers = new Map();
   return {
-    getState: (...args) => getState(ctx, ...args),
+    getState: (...args) => getState(ctx, states, ...args),
     getFollow: (...args) => getFollow(ctx, ...args),
-    getSince: (...args) => getSince(ctx, ...args),
+    getSince: (...args) => getSince(ctx, answers, ...args),
     getSchedule: (...args) => getSchedule(ctx, ...args),
     getStatistics: (...args) => getStatistics(ctx, ...args),
     seen: (...args) => seen(ctx, ...args),

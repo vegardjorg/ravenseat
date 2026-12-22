@@ -892,7 +892,7 @@ describe('Statistics sub-tabs (ST-C)', () => {
 // =====================================================================================================================
 describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', () => {
   /* eslint-disable @typescript-eslint/no-explicit-any */
-  type Node = { tag: string; id?: string; attr: Record<string, any>; children: (Node | string)[]; append: (...c: unknown[]) => void; addEventListener: () => void };
+  type Node = { tag: string; id?: string; attr: Record<string, any>; children: (Node | string)[]; append: (...c: unknown[]) => void; addEventListener: () => void; setAttribute: (k: string, v: string) => void; prepend: (...c: unknown[]) => void };
   const flat = (children: unknown[]) => (children.flat(Infinity) as (Node | string)[]).filter((c) => c != null && (c as unknown) !== false);
   // The board's el() builds DOM elements; this one builds plain objects with the same tag, attributes and children.
   const el = (tag: string, attr: Record<string, any> | null, ...children: unknown[]): Node => {
@@ -903,6 +903,9 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
       children: flat(children),
       append: (...c: unknown[]) => n.children.push(...flat(c)),
       addEventListener: () => {},
+      // BOARD-LAZY-LOAD-2: a panel's skeleton is marked busy, a failed panel gets its error line on top.
+      setAttribute: (k: string, v: string) => (n.attr[k] = v),
+      prepend: (...c: unknown[]) => n.children.unshift(...flat(c)),
     };
     return n;
   };
@@ -936,7 +939,7 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
     'getStatistics',
     'window',
     'document',
-    `${source}\nreturn { topRow, statFocusLine, attentionStrip, attentionItems, statHead, statDays, setStatDays, refocusWindow, efficiencySectionOf, qualitySectionOf, statDuration, ATTENTION_ITEMS, sectionTargets, statSectionId, statSectionTab, openStatTab, statState, statUpdating, statLoading, statWaiting, statTabNow, statTabList, refocusTab, concurrencyTooFew };`,
+    `${source}\nreturn { topRow, statFocusLine, attentionStrip, attentionItems, statHead, statDays, setStatDays, refocusWindow, efficiencySectionOf, qualitySectionOf, statDuration, ATTENTION_ITEMS, sectionTargets, statSectionId, statSectionTab, openStatTab, statState, statUpdating, statLoading, statWaiting, partSections, statTabNow, statTabList, refocusTab, concurrencyTooFew };`,
   )(
     el,
     (id: string) => el('button', { class: 'room-help', 'data-toggletip-id': id }),
@@ -1217,6 +1220,25 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
       t.stat = { data: { x: 1 }, version: 'v1', error: null };
     });
 
+    // BOARD-LAZY-LOAD-2: a part that fails says so in its own panel; the other panels stay as they were.
+    it('a failed tab: the error in its panel only, no bar waiting for it; an error of another window is not shown', () => {
+      saved.set('queue-board-stat-days', '28');
+      const tab = S.statTabNow();
+      const part = { days: 28, version: 'v', data: data(), updating: false };
+      t.stat = { data: data(), version: 'v1', error: null, parts: { summary: part }, partErrors: { [tab]: { days: 28, error: 'HTTP 503' } } } as any;
+      const alerts = (n: Node) => all(n, (x) => x.attr.role === 'alert').map(text);
+      const panels: Node[] = S.partSections();
+      const mine = panels.find((p) => p.attr['data-tab'] === tab)!;
+      expect(alerts(mine)).toHaveLength(1);
+      expect(alerts(mine)[0]).toContain('HTTP 503');
+      expect(panels.filter((p) => p !== mine).flatMap(alerts)).toEqual([]);
+      expect(S.statLoading()).toBeNull();
+      (t.stat as any).partErrors[tab].days = 14;
+      expect(S.partSections().flatMap(alerts)).toEqual([]);
+      expect(S.statLoading()).not.toBeNull();
+      t.stat = { data: { x: 1 }, version: 'v1', error: null };
+    });
+
     it('a failed fetch shows even with older figures on the page', () => {
       t.stat = { data: data(), version: 'v1', error: 'HTTP 500' };
       const line = S.statState(t.stat.data);
@@ -1277,7 +1299,9 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
   // FIX-STATS-RACE-1 (H7): getStatistics (board/top.js) runs alone with a stand-in api() whose answers the test releases
   // one by one, so a window pick and a poll can land while a fetch runs.
   const topSource = readFileSync(join(root, 'board', 'top.js'), 'utf8');
-  const fetchBlock = /let fetchingStat = false;[\s\S]*?\r?\nasync function getStatistics\(\) \{[\s\S]*?\r?\n\}/.exec(topSource)?.[0] ?? '';
+  const fetchBlock = /let statLoader = null;[\s\S]*?\r?\nasync function getStatistics\(\) \{[\s\S]*?\r?\n\}/.exec(topSource)?.[0] ?? '';
+  // BOARD-LAZY-LOAD-2: the block runs on the shared loader (board/lazyParts.js), so its source goes in front.
+  const loaderSource = readFileSync(join(root, 'board', 'lazyParts.js'), 'utf8');
   const flush = () => new Promise((r) => setTimeout(r, 0));
   // STATS-INSTANT-1: the fetch is in parts (?part=), so each request is answered by its URL: `answer('summary', …)`
   // releases the open request for that part.
@@ -1292,7 +1316,7 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
       return new Promise((resolve, reject) => open.push({ url, resolve, reject }));
     };
     // eslint-disable-next-line no-new-func
-    const get = new Function('t', 'api', 'statDays', 'draw', 'statTabNow', `${fetchBlock}\nreturn getStatistics;`)(
+    const get = new Function('t', 'api', 'statDays', 'draw', 'statTabNow', `${loaderSource}\n${fetchBlock}\nreturn getStatistics;`)(
       st,
       api,
       () => current,
@@ -1329,7 +1353,7 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
 
   describe('H7: a window pick during a running fetch', () => {
     it('the function is found in top.js', () => {
-      expect(fetchBlock).toContain('statRefetch');
+      expect(fetchBlock).toContain('lazyParts({');
     });
 
     // STATS-INSTANT-1 (acceptance 3): the chosen tab's part first, the others after, each drawn as it arrives.
@@ -1432,15 +1456,37 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
       expect(f.asked[2]).toBe('/api/statistics?days=7&part=summary');
     });
 
-    it('a failed part shows the error once the round is over; the parts that came are kept', async () => {
+    // BOARD-LAZY-LOAD-2: only the tab that failed has the error; the page's own line is for the tiles (summary).
+    it('a failed tab: its own error and no page error; the parts that came are kept, and the error goes when it is back', async () => {
       const f = fetcher(14);
       f.get();
       await f.answer('summary', { data: { windowDays: 14 }, version: 's' });
       await f.answer('cost', new Error('HTTP 503'));
       await f.answerAll(14);
-      expect(f.st.stat.error).toBe('HTTP 503');
+      expect(f.st.stat.error).toBeNull();
+      expect((f.st.stat as any).partErrors).toEqual({ cost: { days: 14, error: 'HTTP 503' } });
       expect(f.st.stat.parts.cost).toBeUndefined();
       expect(f.st.stat.parts.machine.version).toBe('machine-14');
+      f.get();
+      await f.answerAll(14);
+      expect((f.st.stat as any).partErrors).toEqual({});
+      expect(f.st.stat.parts.cost.version).toBe('cost-14');
+    });
+
+    it('a failed summary is the page error at once, with the figures it had; a pick away and back has a version again', async () => {
+      const f = fetcher(14);
+      f.get();
+      await f.answerAll(14);
+      f.get();
+      await f.answer('summary', new Error('HTTP 503'));
+      expect(f.st.stat).toMatchObject({ error: 'HTTP 503', data: { windowDays: 14 }, version: 'summary-14' });
+      await f.answerAll(14, true);
+      f.get();
+      f.pick(28);
+      f.pick(14);
+      expect(f.st.stat.version).toBeNull();
+      await f.answerAll(14, true);
+      expect(f.st.stat).toMatchObject({ error: null, version: 'summary-14' });
     });
 
     it('a poll while a fetch runs is kept and runs after it', async () => {
