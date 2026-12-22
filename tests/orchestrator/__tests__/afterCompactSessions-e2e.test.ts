@@ -442,6 +442,68 @@ describe.runIf(process.platform === 'win32')('autonomi-RV15: ravenseat heavy ref
   }, 60_000);
 });
 
+// WT-RELEASE-1: the decision is unit tested in orchestratorHelp.test.ts; here the three entries that use it, with real git.
+describe('WT-RELEASE-1: a worktree that holds queue/<id> and the next start', () => {
+  const setup = (over: Record<string, unknown> = {}) => {
+    const p = project([task('A', over)]);
+    const tip = p.branch('A');
+    const held = p.worktree('A');
+    const at = (wt: string) => p.g(['branch', '--show-current'], wt);
+    return { p, tip, held, at };
+  };
+
+  it('prepare-track refuses a dirty holder with its path, and detaches a clean one and goes on, with and without --continue', () => {
+    const { p, tip, held, at } = setup();
+    const next = path.join(p.folder, 'wt-next');
+    p.g(['worktree', 'add', '-q', '--detach', next, 'main']);
+    const prepare = (cwd: string, ...extra: string[]) => {
+      const r = spawnSync(process.execPath, [path.join(SCRIPTS, 'prepare-track.mjs'), 'A', '--scratchpad', p.scratch, ...extra], { encoding: 'utf8', env: p.env, cwd });
+      return { code: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
+    };
+    const note = path.join(held, 'note.txt');
+    fs.writeFileSync(note, 'not committed\n');
+    for (const extra of [[], ['--continue']]) {
+      const no = prepare(next, ...extra);
+      expect(no.code, no.out).toBe(1);
+      expect(no.out).toMatch(/DENIES A: .*wt-A.*it has uncommitted or untracked files/);
+      expect(at(held)).toBe('queue/A');
+    }
+    fs.rmSync(note);
+    const yes = prepare(next);
+    expect(yes.code, yes.out).toBe(0);
+    expect(yes.out).toMatch(/READY A: branch queue\/A .*queue\/A was checked out in .*wt-A, which is clean: freed it/);
+    expect([at(held), at(next)]).toEqual(['', 'queue/A']);
+    expect(p.g(['rev-parse', 'queue/A'])).toBe(tip);
+    // The other way round with --continue: the first worktree takes the branch back.
+    const back = prepare(held, '--continue');
+    expect(back.code, back.out).toBe(0);
+    expect([at(held), at(next)]).toEqual(['queue/A', '']);
+  }, 90_000);
+
+  it('set waiting frees a clean holder, but not while an attempt is open', () => {
+    const ended = [{ id: 'A-1', round: 0, state: 'ended', outcome: 'delivered' }];
+    const done = setup({ status: 'review', attempts: ended });
+    const r = done.p.run(['set', 'A', 'waiting']);
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toMatch(/queue\/A was checked out in .*wt-A, which is clean: freed it/);
+    expect(done.at(done.held)).toBe('');
+
+    const live = setup({ status: 'running', attempts: [{ id: 'A-1', round: 0, state: 'running', started: new Date().toISOString() }] });
+    const no = live.p.run(['set', 'A', 'waiting']);
+    expect(no.code, no.error).toBe(0);
+    expect(no.out).toMatch(/NOTE: queue\/A is checked out in .*wt-A: an agent may still run there/);
+    expect(live.at(live.held)).toBe('queue/A');
+  }, 90_000);
+
+  it('release frees a clean holder', () => {
+    const { p, held, at } = setup({ status: 'picked', picked_by: 'me', picked_at: new Date().toISOString() });
+    const r = p.run(['release', 'A']);
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toMatch(/queue\/A was checked out in .*wt-A, which is clean: freed it/);
+    expect(at(held)).toBe('');
+  }, 60_000);
+});
+
 describe('autonomi-RV14: the hints of add and edit in a real repo', () => {
   const files = {
     'lib/widgetCore.js': 'function widgetSize() { return 1; }\nmodule.exports = { widgetSize };\n',

@@ -25,9 +25,10 @@
 //      uncommitted changes or commits not on the base. If the branch already exists with commits ahead of the base
 //      (after `queue.mjs release` or a continuation), it becomes `git switch <branch>` without -B.
 //      With --continue (fix round or continuation in a new agent): the branch MUST exist, and it is always
-//      `git switch <branch>` without reset. Refuses (with the path and `git -C <path> switch --detach`) when the branch is
-//      checked out in another worktree. Own commits are counted on the branch against the base, so it does not matter that
-//      the base is ahead of the branch.
+//      `git switch <branch>` without reset. Own commits are counted on the branch against the base, so it does not matter
+//      that the base is ahead of the branch.
+//      Another worktree that has the branch checked out (WT-RELEASE-1, with and without --continue): a clean one is
+//      detached and named in the READY line; one with changes, and the main checkout, refuses with the path.
 //   6. Writes <scratchpad>/<TRACK>/context-pack.md (CTX-PACK-1, lib/contextPack.js): per owned file of the task its
 //      exports with line numbers, importers, tests with the run command and last 5 commits, capped at about 2,500
 //      tokens. Best effort: a failure is one "context pack skipped (...)" part of the READY line, never a DENIES.
@@ -52,7 +53,9 @@ const require = createRequire(import.meta.url);
 const {
   continueDecision,
   branchDecision,
-  worktreeWithBranch,
+  freeBranchHolders,
+  heldText,
+  holderLines,
   trackLinks,
   missingLinkWarning,
 } = require('./lib/orchestratorHelp.js');
@@ -209,14 +212,7 @@ const measureExists = git('rev-parse', '--verify', '--quiet', `refs/heads/${BRAN
 const measureCommits = measureExists
   ? Number(readOrDeny(git('rev-list', '--count', `${BASE}..refs/heads/${BRANCH}`), `the commits on ${BRANCH}`)) || 0
   : 0;
-// --continue: take over an existing branch without reset, and deny clearly when another worktree holds it.
-const otherWorktree = (() => {
-  if (!CONTINUE) return null;
-  const filePath = worktreeWithBranch(git('worktree', 'list', '--porcelain').out, BRANCH);
-  // Without case on Windows: C:\x and c:\x are one folder, so a drive-letter difference gave a false "other worktree".
-  const key = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
-  return filePath && key(filePath) !== key(WT) ? filePath : null;
-})();
+// --continue: take over an existing branch without reset.
 const b = CONTINUE
   ? continueDecision({
       current,
@@ -228,11 +224,24 @@ const b = CONTINUE
       ownCommits: measureExists
         ? Number(readOrDeny(git('rev-list', '--count', 'HEAD', `^${BASE}`, `^refs/heads/${BRANCH}`), 'the commits only on HEAD')) || 0
         : ownCommits,
-      otherWorktree,
       base: BASE,
     })
   : branchDecision({ current, branch: BRANCH, dirty, ownCommits, measureCommits, base: BASE });
 if (b.action === 'deny') deny(`will not switch to ${BRANCH}: ${b.reason}`);
+// WT-RELEASE-1: only now, when this worktree itself can take the branch, is another worktree that holds it touched.
+if (b.action !== 'keep' && measureExists) {
+  const holders = freeBranchHolders({
+    git: (args) => {
+      const r = git(...args);
+      return r.ok ? r.out : null;
+    },
+    branch: BRANCH,
+    except: WT,
+  });
+  if (holders.held.length)
+    deny(`will not switch to ${BRANCH}: ${holders.held.map((h) => heldText(h, BRANCH)).join('; ')}, then run again`);
+  status.push(...holderLines(holders, BRANCH));
+}
 if (b.action === 'switch') {
   const r = git('switch', BRANCH);
   if (!r.ok)
