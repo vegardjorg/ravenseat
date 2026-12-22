@@ -758,7 +758,7 @@ async function cmdBatchStop() {
         onHeld: (got) => ({ held: got.holder ? `${got.holder.command ?? 'merge'} ${got.holder.task ?? '?'} (pid ${got.holder.pid ?? '?'})` : 'another process' }),
       }),
     readState: () => ML.readState(FOLDER, BATCH_KEY),
-    startTimeOf: (pid) => require('./lib/evidenceWitness.js').osStartMs(pid),
+    startTimeOf: (pid) => require('./lib/pidIdentity.js').osStartMs(pid),
     kill: W.killRunTree,
     pause: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
   });
