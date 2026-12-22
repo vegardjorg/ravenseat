@@ -97,6 +97,22 @@ const alive = () => true;
 const liveSince = (ownMs: number) => (h: Row) =>
   PI.holderAlive(h, { isAlive: () => true, startTimeOf: () => ownMs, uptime: 10 * 86_400, now: NOW, zombie: null });
 
+describe('Antigravity parseUsage on counts that are no counts', () => {
+  it('a negative input ends with the count error, with and without a cache count', () => {
+    for (const more of [{}, { cache_read_tokens: 0 }, { cache_read_tokens: 5 }, { cached_input_tokens: 0 }])
+      expect(() => AGE.parseUsage({ input_tokens: -5, output_tokens: 1, ...more }), JSON.stringify(more)).toThrow('Invalid token count for input');
+    expect(() => AGE.parseUsage({ input_tokens: 5, output_tokens: -1, cache_read_tokens: 9 })).toThrow('Invalid token count for output');
+  });
+
+  it('missing numbers and a cache count over the input answer as before', () => {
+    expect(AGE.parseUsage(null)).toBeNull();
+    expect(() => AGE.parseUsage({})).toThrow('Invalid token count for input');
+    expect(() => AGE.parseUsage({ input_tokens: 5 })).toThrow('Invalid token count for output');
+    expect(AGE.parseUsage({ input_tokens: 5, output_tokens: 1 })).toEqual({ input: 5, output: 1, cached: 0 });
+    expect(AGE.parseUsage({ input_tokens: 5, output_tokens: 1, cache_read_tokens: 9 })).toEqual({ input: 5, output: 1, cached: null });
+  });
+});
+
 describe('acceptance 1: a launched track whose pid is dead and that has no track-result.md shows as gone', () => {
   it('dead pid, no report at the recorded report_file: GONE launched-dead by pid', () => {
     const report = path.join(tmp(), 'track-result.md');

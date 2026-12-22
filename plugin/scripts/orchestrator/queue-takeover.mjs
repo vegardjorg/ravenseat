@@ -21,7 +21,8 @@
 //   6. Orchestrator cursor (<dataFolder>/orchestrator.json): who was last orchestrator and when; expired after 2 h
 //      without an update.
 //   6d. GONE: a running attempt whose agent is gone (quiet for limits.silentMin, its session ended or replaced), one line
-//      per task under the active tasks, with `resume <id> --reason context` (IN-16; read only).
+//      per task under the active tasks, with `resume <id> --reason context` (IN-16; read only). UNKNOWN: a running attempt
+//      of a client without transcripts and without a launch record, one line too (HN-2).
 //   7. Work outside the queue (the short version of `queue.mjs external`): external commits that are not pushed, branches
 //      outside the queue's branchPrefix, uncommitted in mainTree, registrations (external add), consistency and collisions.
 //
@@ -225,22 +226,35 @@ const orchestrator = L.orchestratorStatus(cursor, NOW);
 // ---- 6d. Agents that are gone (IN-16, lib/logic/attempt.js goneAgent): a running attempt quiet for limits.silentMin
 // whose session ended or was replaced (the app closed or restarted). One line per task with the command; read only.
 let gone = [];
+let unknown = [];
 try {
   // HN-2: each attempt's transcript through its own client (transcriptFinder over transcriptsOf); a client without
   // transcripts is unknown, never gone. HN-8: the cursor's session belongs to its recorded `host`, and goneAgent compares
   // it (and the ended sessions) only with attempts of the same client.
   const ACT = require('./lib/trackActivity.js');
-  gone = ACT.goneAttempts({
+  let rows = [];
+  try {
+    rows = TK.readRows(require('./lib/timeLogArchive.js').readText(timeLog()));
+  } catch (e) {
+    if (e?.code !== 'ENOENT') throw e; // no time log yet (no Claude hook has run): no rows; one that cannot be read says nothing
+  }
+  ({ gone, unknown } = ACT.goneReading({
     tasks,
-    rows: TK.readRows(require('./lib/timeLogArchive.js').readText(timeLog())),
+    rows,
     cursor,
     find: ACT.transcriptFinder(MAIN_TREE),
     now: NOW,
     quietMin: L.silentMinFor(queue),
-  });
+  }));
 } catch {
   gone = []; // error-ignored: no time log or transcripts, nothing to say
 }
+// HN-2: an attempt nothing can judge is named once, here and not in the pulse (it would be a line each round). One with a
+// launch record is left out: its process or heartbeat was read, and it is not gone.
+const launched = (x) => tasks.find((o) => o.id === x.id)?.attempts?.find((t) => t.id === x.attempt)?.launched;
+const unknownLines = unknown
+  .filter((x) => !launched(x))
+  .map((x) => `UNKNOWN ${x.id}: ${x.client} keeps no transcript to read, so whether attempt ${x.attempt}'s agent still runs is not known; look in ${x.client} or for its report`);
 const CLI_WORD = require('./lib/projectRoot.js').cliCommand();
 const goneLines = gone.map((x) => require('./lib/logic/attempt.js').goneLine(x.id, x, CLI_WORD, age));
 // Under 15 min since the last change, and an orchestrator has checked in within its 2 hours or a task is running: another
@@ -325,6 +339,7 @@ const report = {
   migrationEnvironment: environmentFile ? { file: environmentFile, environment, allowed: environment != null && allowedEnvironment.includes(environment) } : null,
   activeOnes,
   gone: goneLines,
+  unknown: unknownLines,
   picked,
   qa_list: t.qa,
   waiting: t.waiting,
@@ -389,7 +404,7 @@ if (AS_JSON) {
     );
   }
   if (!activeOnes.length) out.push('  (none)');
-  for (const l of goneLines) out.push(`  ${l}`);
+  for (const l of [...goneLines, ...unknownLines]) out.push(`  ${l}`);
   out.push('');
   // Picked tasks take no agent slot, but own their files; an "old" one is never released automatically (ask the owner).
   out.push('Picked (a person/session is doing them; no agent slot):');

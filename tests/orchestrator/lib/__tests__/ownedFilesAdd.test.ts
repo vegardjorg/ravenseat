@@ -384,6 +384,21 @@ describe('queue.mjs (a temporary queue)', () => {
     expect(r.out).not.toMatch(/N-1: class K with no owned_files: nothing is promised/);
   });
 
+  it('add grants no named file to a task that hands in a report, whatever its class (DELIVERY-KIND-1)', () => {
+    const p = project([]);
+    const mission = 'Read plugin/scripts/orchestrator/lib/new-module.js and say where it is wrong.';
+    const tasks = [
+      { ...task('N-1', 'waiting'), mission },
+      { ...task('N-2', 'waiting'), mission, delivery: 'report' },
+    ];
+    const r = p.ravenseat(['add', '--json', JSON.stringify({ tasks: [tasks[1]] })]);
+    expect(r.code, r.out).toBe(0);
+    const code = p.ravenseat(['add', '--json', JSON.stringify({ tasks: [tasks[0]] })]);
+    expect(code.code, code.out).toBe(0);
+    const files = Object.fromEntries(p.read().tasks.map((t) => [t.id, t.owned_files ?? []]));
+    expect(files).toEqual({ 'N-1': ['plugin/scripts/orchestrator/lib/new-module.js'], 'N-2': [] });
+  });
+
   it('OWNED-FILES-AUTO-1: add puts the test of an owned source in owned_files; one another active task owns keeps the NOTE', () => {
     const p = project([started({ owned_files: ['src/invoice.test.js'] })]);
     const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: p.root, stdio: 'pipe', env: cleanEnv() });

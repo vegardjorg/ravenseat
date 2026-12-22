@@ -901,7 +901,7 @@ function registerFilesQuestions(queue, newOnes) {
     const protectedPaths = autoAcceptContext(queue).protectedPaths;
     for (const n of newOnes) {
       const o = queue.tasks.find((x) => x?.id === n?.id);
-      if (!o || o.class === 'U') continue;
+      if (!o || require('./lib/taskFields.js').deliveryOf(o) === 'report') continue;
       const text = n?.mission == null ? '' : (readMission(n).text ?? '');
       // The same exists / ignored probes as the start check: without them a gitignored path made a false question.
       const probes = pathProbes();
