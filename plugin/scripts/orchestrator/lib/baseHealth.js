@@ -73,7 +73,9 @@ const EXIT_RED_BASE = 9;
 const DONE_WHEN_MAX = DC.DONE_WHEN_MAX;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-const commandList = (v) => (Array.isArray(v) ? v.filter((g) => typeof g === 'string' && g.trim()).map((g) => g.trim()) : []);
+/** The gate rows of a list, { cmd, paths }: strings and rows alike (gateClass.js, the one reader of the gate lists). */
+const rowList = (v) => require('./gateClass.js').gateRows(v);
+const commandList = (v) => rowList(v).map((r) => r.cmd);
 const positiveInt = (v, standard) => (Number.isInteger(v) && v > 0 ? v : standard);
 
 /**
@@ -82,17 +84,20 @@ const positiveInt = (v, standard) => (Number.isInteger(v) && v > 0 ? v : standar
  *   (lib/liteMode.js) has no rule of its own: a lite project usually has no gates, and then the base gate is off; once
  *   `gates.quick` has a command it is on there too, since a red base costs a beginner the most.
  *   commands: config().baseGate.commands, else the quick gates (what tracks run before delivery).
+ *   rows: the same commands as { cmd, paths } rows, for the skip rule (skipEvidence).
  *   sameAsQuick: the commands are exactly the quick gates, so the merge step's own gates run is the base check.
  *   flakyRerun: config().baseGate.flakyRerun (default true): a red check reruns only the failed commands once on the
  *   same sha before the base is frozen (see "The flaky check" at the top).
- * @returns {{ enabled: boolean, commands: string[], sameAsQuick: boolean, timeoutSec: number, tailLines: number,
+ * @returns {{ enabled: boolean, commands: string[], rows: { cmd: string, paths: string[]|null }[], sameAsQuick: boolean, timeoutSec: number, tailLines: number,
  *   flakyRerun: boolean, reason: string }}
  */
 function baseGateSetup(cfg = {}) {
   const own = isObject(cfg?.baseGate) ? cfg.baseGate : {};
-  const quick = commandList(cfg?.gates?.quick);
-  const commands = Array.isArray(own.commands) ? commandList(own.commands) : quick;
-  const sameAsQuick = commands.length === quick.length && commands.every((c, i) => c === quick[i]);
+  const quick = rowList(cfg?.gates?.quick);
+  const rows = Array.isArray(own.commands) ? rowList(own.commands) : quick;
+  const commands = rows.map((r) => r.cmd);
+  // The paths too: the quick gates may skip a row the base gate always runs.
+  const sameAsQuick = JSON.stringify(rows) === JSON.stringify(quick);
   const timeoutSec = positiveInt(own.timeoutSec, DEFAULT_TIMEOUT_SEC);
   const tailLines = DC.DEFAULT_TAIL_LINES; // SETTINGS-CUT-B: baseGate.tailLines and doneCheck.tailLines retired
   let enabled = commands.length > 0;
@@ -101,7 +106,7 @@ function baseGateSetup(cfg = {}) {
     enabled = false;
     reason = 'off: baseGate.enabled is false';
   }
-  return { enabled, commands, sameAsQuick, timeoutSec, tailLines, flakyRerun: own.flakyRerun !== false, reason };
+  return { enabled, commands, rows, sameAsQuick, timeoutSec, tailLines, flakyRerun: own.flakyRerun !== false, reason };
 }
 
 /**
@@ -262,17 +267,19 @@ function gateRows(text) {
  *      caller has already filtered with GE.trusted (cli/baseHealth.mjs gateRowsNow), never the time log's gate rows (any
  *      agent can append one there).
  * Anything less (another tree, a dirty or older run, a row without sha) runs the check.
- * @param {{ newTip: string, trackTip: string, treeOf: (sha: string) => string|null, rows: object[], commands: string[] }} x
+ * `commands` may hold { cmd, paths } rows, `changed` the track's changed files: a row the quick run skipped for its paths
+ * counts only when none of them is under those paths (GE.covers); without `changed` the check runs.
+ * @param {{ newTip: string, trackTip: string, treeOf: (sha: string) => string|null, rows: object[], commands: (string|object)[], changed?: string[]|null }} x
  * @returns {{ skip: boolean, reason: string }}
  */
-function skipEvidence({ newTip, trackTip, treeOf, rows, commands }) {
+function skipEvidence({ newTip, trackTip, treeOf, rows, commands, changed = null }) {
   if (!newTip || !trackTip) return { skip: false, reason: 'the tips are not known' };
   if (newTip !== trackTip) {
     const a = treeOf(newTip);
     const b = treeOf(trackTip);
     if (!a || !b || a !== b) return { skip: false, reason: 'the merge has files the track did not test' };
   }
-  const newest = GE.latest(rows, { sha: trackTip, commands });
+  const newest = GE.latest(rows, { sha: trackTip, commands, changed });
   const hit = newest?.ok === true ? newest : null;
   if (!hit) return { skip: false, reason: `no green, clean gate run of the base gate commands on ${short(trackTip)}` };
   return {

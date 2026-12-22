@@ -68,6 +68,7 @@
 // read as hung. Display only: never an item, never the exit code, and a plain SILENT stays exactly one line.
 // The same way (QUOTA-LABEL-1) `QUOTA: <n> % (<measured, N min old | estimated>; 5-hour window <m> %)` with a calibrated
 // quota or Claude's own reading (quotaLine), so a measured percent reads apart from an estimate.
+// The same way (QA-OFFER-1) the QA line: what `qa auto --run` can check, and what it could not verify.
 //
 // The same way (CI-PROOF-CADENCE-1, lib/pushCheck.js) `PROOF NOTE: <n> unpushed commits ...` above push.proofNoteCommits
 // (100; 0 = off) unpushed commits with no green full run or CI proof. It never pushes, asks or blocks.
@@ -474,8 +475,6 @@ function pulseRound(args, ciRecheckLine) {
   // along); one display line only on a failure or a pause, never an item or the exit code.
   const autoPushLine = pulseRetry({ cfg: CONFIG, folder: FOLDER, root: process.env.QUEUE_GIT ?? MAIN_TREE });
   if (autoPushLine) lines.push(autoPushLine);
-  const qaLine = require('./lib/logic/evidence.js').qaPulseLine(queue, undefined, CLI); // QA-OFFER-1: the offer + the unverified count
-  if (qaLine) lines.push(qaLine);
   const autoSyncLine = pulseAutoSync(); if (autoSyncLine) lines.push(autoSyncLine);
   // JAM-9: what the sweep fixed, and the stuck states that wait on the owner (display, never the exit code).
   // FR-58: first the tracks waiting in the gate queue, whose WAITING line replaced their GONE or SILENT line.
@@ -501,6 +500,8 @@ function pulseRound(args, ciRecheckLine) {
     if (gq) lines.push(gq);
     const ql = quotaLine(queue);
     if (ql) lines.push(ql);
+    const qaLine = require('./lib/logic/evidence.js').qaPulseLine(live ?? queue, undefined, CLI); // QA-OFFER-1: the offer + the unverified count
+    if (qaLine) lines.push(qaLine);
     const hl = heldLine(held);
     if (hl) lines.push(hl);
     // CI-PROOF-CADENCE-1 (lib/pushCheck.js): many unpushed commits with no full run or CI proof; display only.

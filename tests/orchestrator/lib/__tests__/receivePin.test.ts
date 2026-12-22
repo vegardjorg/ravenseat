@@ -117,6 +117,14 @@ describe('dealtWith (AUD-B6-5)', () => {
     expect(R.dealtWith({ report_received: Date.parse(t) + 1, resumed: [{ time: t }] })).toBe(Date.parse(t) + 1);
   });
 
+  it('counts the last start too: a report from before a restart is old', async () => {
+    const R = await load();
+    const started = '2026-12-17T09:00:00.000Z';
+    expect(R.dealtWith({ started })).toBe(Date.parse(started));
+    expect(R.dealtWith({ report_received: 5000, started, resumed: [{ time: '2026-12-17T08:00:00.000Z' }] })).toBe(Date.parse(started));
+    expect(R.dealtWith({ started: 'not a date' })).toBe(0);
+  });
+
   it('leaves report_seen out, and an unreadable resume time or report_received counts as 0', async () => {
     const R = await load();
     expect(R.dealtWith({ report_seen: 9000 })).toBe(0);
