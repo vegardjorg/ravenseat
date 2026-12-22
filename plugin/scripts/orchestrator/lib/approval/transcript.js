@@ -192,6 +192,10 @@ function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null } = {}) {
   // r2 (S2-M1): only a text that is wholly Claude Code's own is system; owner words in it count as waiting.
   const isSystem = (text) => rowWords(text) === null || scheduled.has(text.trim());
   let taken = 0; // owner entries a dequeue or remove took, whose message has not come in yet
+  /** Takes out the owner's entries enqueued at or before `at` (a time that does not parse stays), never a system one. */
+  const dropOwnerUpTo = (at) => {
+    for (let i = queued.length - 1; i >= 0; i -= 1) if (!queued[i].system && (at === Infinity || queued[i].at <= at)) queued.splice(i, 1);
+  };
   for (const line of String(jsonlText ?? '').split('\n')) {
     if (!line || line[0] !== '{') continue;
     let e;
@@ -209,7 +213,7 @@ function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null } = {}) {
       } else if (e.operation === 'dequeue' || e.operation === 'remove') {
         const q = takeQueued(queued, e.content, isSystem);
         if (q && !q.system) taken += 1;
-      }
+      } else if (e.operation === 'popAll') dropOwnerUpTo(Infinity); // the owner took the waiting messages back to edit them
       continue;
     }
     for (const p of scheduledPrompts(e)) scheduled.add(p.trim());
@@ -243,6 +247,9 @@ function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null } = {}) {
       // Its own entry only: one a dequeue or remove already took, else (a lost remove) the one still queued.
       if (taken) taken -= 1;
       else takeQueued(queued, blockList(e.attachment.prompt).join(' '), isSystem);
+      // An older owner entry still here lost its dequeue or remove: this message is newer. The 5 ms: Claude Code can
+      // stamp the enqueue row 1 ms after the message itself.
+      dropOwnerUpTo(lastAt + 5);
     } else if (e.type === 'assistant') {
       // HF-FLOW-C: the main session's own text; an API error or synthetic row is no question.
       const m = e.message;
