@@ -611,6 +611,58 @@ describe('items before the merge, closed without a commit (IN-10 #44, FB-1 #72, 
   });
 });
 
+// REST-PROPOSED-1 (owner 22.12): a rest task the queue makes by itself starts as proposed, so the owner sees it first.
+// One project, in order: a failed add, a new rest task, a later finding, the approval, a finding after it.
+describe('a new review-rest task starts as proposed (REST-PROPOSED-1)', () => {
+  it('is proposed, takes later findings as it is, and only an approval makes it waiting; a failed add leaves the finding open', () => {
+    const p = reviewed();
+    expect(p.run(['review-item', 'A']).code).toBe(0);
+    const file = path.join(p.folder, 'queue.json');
+    const change = (f: (q: { projects?: object; tasks: Task[] }) => void) => {
+      const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+      f(q);
+      fs.writeFileSync(file, JSON.stringify(q));
+    };
+    const rests = () => (JSON.parse(fs.readFileSync(file, 'utf8')).tasks as Task[]).filter((t) => /-RV\d+$/.test(t.id));
+    const low = (key: string) => p.find().review_items?.find((x) => x.key === key);
+
+    // The add refuses (a project the register does not have): the finding stays open, no rest task.
+    change((q) => {
+      q.projects = { known: { name: 'Known' } };
+      q.tasks[0].project = 'unknown-project';
+    });
+    const failed = p.run(['review-item', 'A', '--defer-all-L']);
+    expect(failed.code).not.toBe(0);
+    expect(failed.all).toMatch(/Not closed: the batch task .* could not be added/);
+    expect(low('reviewer#1:L1')).toMatchObject({ status: 'open', disposition: null });
+    expect(rests()).toEqual([]);
+    change((q) => {
+      delete q.projects;
+      delete q.tasks[0].project;
+    });
+
+    const made = p.run(['review-item', 'A', '--defer-all-L']);
+    expect(made.code, made.all).toBe(0);
+    expect(rests()).toMatchObject([{ id: 'A-RV1', status: 'proposed', batched: true, labels: ['review-rest'] }]);
+
+    // The only open rest task is proposed: a later finding goes into it, and it stays proposed.
+    reopenAs(p, 'reviewer#1:L1', ['reviewer#1:L8'], { text: 'a later low' });
+    const later = p.run(['review-item', 'A', 'reviewer#1:L8', '--batch']);
+    expect(later.code, later.all).toBe(0);
+    expect(rests()).toMatchObject([{ id: 'A-RV1', status: 'proposed' }]);
+    expect(String(rests()[0].mission)).toContain('a later low');
+
+    // The approval makes it waiting, and a finding after that leaves it waiting.
+    expect(p.run(['approve', 'A-RV1']).code).toBe(0);
+    expect(rests()).toMatchObject([{ id: 'A-RV1', status: 'waiting' }]);
+    reopenAs(p, 'reviewer#1:L1', ['reviewer#1:L9'], { text: 'one more low' });
+    const last = p.run(['review-item', 'A', 'reviewer#1:L9', '--batch']);
+    expect(last.code, last.all).toBe(0);
+    expect(rests()).toMatchObject([{ id: 'A-RV1', status: 'waiting' }]);
+    expect(String(rests()[0].mission)).toContain('one more low');
+  });
+});
+
 // TOKEN-13 (review rest cicd-RV10): the open-item list prints one row per item and the close syntax once; the --map
 // hint only when two or more items fit.
 describe('--batch with an archived rest task (REVIEWITEM-ARCHIVE-1)', () => {

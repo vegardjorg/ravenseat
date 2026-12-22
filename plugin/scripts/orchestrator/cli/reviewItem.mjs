@@ -409,13 +409,17 @@ function commitFor(o, x) {
 /** The note of a fixed item: the evidence note and the caller's --note, joined. */
 const joinNotes = (...notes) => notes.filter((n) => n && String(n).trim()).join('; ') || null;
 
-/** Adds a task through `ravenseat add --file --approved`, under its own lock and checks. { ok, output } */
+/**
+ * Adds a task through `ravenseat add --file --proposed`, under its own lock and checks. { ok, output }
+ * REST-PROPOSED-1 (owner 22.12): a rest task the queue makes by itself waits for an approval, so the owner sees it
+ * before it is built; later findings still go into it (lib/reviewItems.js openRestTask takes a proposed one).
+ */
 function addTask(task) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-review-rest-'));
   const file = path.join(tmp, 'task.json');
   try {
     fs.writeFileSync(file, JSON.stringify(task));
-    const r = spawnSync(process.execPath, [path.join(HERE, 'queue.mjs'), 'add', '--file', file, '--approved'], {
+    const r = spawnSync(process.execPath, [path.join(HERE, 'queue.mjs'), 'add', '--file', file, '--proposed'], {
       encoding: 'utf8',
       timeout: CHILD_TIMEOUT_MS,
       killSignal: 'SIGKILL',
