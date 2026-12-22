@@ -45,6 +45,27 @@ describe('model: the row first, then the dominant model by output tokens', () =>
     const s = C.splitBy({ queue: { tasks: [task('A', 'a1', 'track')] }, rows, isReviewer });
     expect(s.groups).toEqual([expect.objectContaining({ value: opus, inferred: 0 })]);
   });
+
+  it("a row's own model that comes after a dominant one replaces it; of two own models the later stands", () => {
+    const value = (...own: string[]) =>
+      C.agentSettings(
+        [
+          { event: 'done', time: at(1), agent_id: 'a1', track: 'A', byModel: { [opus]: tok(1), [sonnet]: tok(900) } },
+          ...own.map((model, i) => ({ event: 'done', time: at(2 + i), agent_id: 'a1', track: 'A', model })),
+        ],
+        'model',
+      ).get('a1');
+    expect(value()).toMatchObject({ value: sonnet, source: 'dominant' });
+    expect(value(opus)).toMatchObject({ value: opus, source: 'row' });
+    expect(value(opus, 'claude-haiku-5')).toMatchObject({ value: 'claude-haiku-5', source: 'row' });
+  });
+
+  it('equal output tokens: the model with most tokens in all is dominant; equal there too, the first name', () => {
+    const dominant = (byModel: object) => C.agentSettings([{ event: 'done', time: at(1), agent_id: 'a1', track: 'A', byModel }], 'model').get('a1').value;
+    const t = (output: number, input: number) => ({ tokens: { output, input } });
+    expect(dominant({ 'm-a': t(10, 5), 'm-b': t(10, 900) })).toBe('m-b');
+    expect(dominant({ 'm-b': t(10, 5), 'm-a': t(10, 5) })).toBe('m-a');
+  });
 });
 
 describe('effort: the row first, then the agent definition', () => {
@@ -101,11 +122,12 @@ describe('effort: the row first, then the agent definition', () => {
     expect(s.reviewers[0]).toMatchObject({ type: 'reviewer-gap', value: 'high', runs: 1, inferred: 1 });
   });
 
-  it("the real entry reads the plugin's own agent definitions (track-d declares high)", () => {
-    expect(C.agentDefinitionEfforts()['track-d']).toBe('high');
+  it("the real entry reads the plugin's own agent definitions (track-d declares a level)", () => {
+    const declared = C.agentDefinitionEfforts()['track-d'];
+    expect(['low', 'medium', 'high', 'xhigh', 'max']).toContain(declared);
     const r = [{ event: 'done', time: at(1), agent_id: 'd1', agent_type: 'track-d', track: 'D', model: opus }];
     const s = C.splitBy({ queue: { tasks: [task('D', 'd1', 'track-d')] }, rows: r, isReviewer, key: 'effort' });
-    expect(s.groups).toEqual([expect.objectContaining({ value: 'high', inferred: 1 })]);
+    expect(s.groups).toEqual([expect.objectContaining({ value: declared, inferred: 1 })]);
   });
 });
 

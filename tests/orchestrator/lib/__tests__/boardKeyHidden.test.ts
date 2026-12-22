@@ -440,4 +440,23 @@ describe('board.hideKey false (a weakened guard): the old start line', () => {
       fs.writeFileSync(configFile(), '{}\n');
     }
   }, 90_000);
+
+  // Review reviewer-security#5 L3: with no key either, the Origin is the only check left on a write.
+  it('with board.key off too, a write without the Origin of the board is still refused (403)', async () => {
+    fs.writeFileSync(configFile(), JSON.stringify({ board: { hideKey: false, key: 'off' } }));
+    const b = await startBoard(env, root, { keyFile: false });
+    try {
+      const write = (origin: Record<string, string>) =>
+        fetch(`${b.base}/api/guidance`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', ...origin },
+          body: JSON.stringify({ mode: 'quiet' }),
+        });
+      expect((await write({})).status).toBe(403);
+      expect((await write({ origin: b.base })).status).toBe(200);
+    } finally {
+      await stop(b);
+      fs.writeFileSync(configFile(), '{}\n');
+    }
+  }, 90_000);
 });

@@ -105,6 +105,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat add` drops the fields only the queue sets (such as `blocks`, `started`, `triage`, `bonus`, `remarks` and `merge_waiting_on`) and names them, and an owner answer from before a task was added no longer shows as its mission override.
 - The precheck counts a guard test run only when its exit code cannot be hidden by the rest of the line.
 - The branch delete after a merge keeps a branch named in `productionBranch` or `excludeBranches`, as tidy does.
+- The board deletes its stored key when board.key is session or off, refuses a write without Origin when there is no key, and guards the key file through share paths and hard links too; a failed statistics build no longer shows local folder paths.
 
 ## 0.33.0 (2026-12-18)
 
