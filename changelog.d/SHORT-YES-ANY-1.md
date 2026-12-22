@@ -1,1 +1,1 @@
-Fixed: a short owner answer in any language ("Ja", "Oui") works at the first try with a reading that quotes it, a quote that differs only in case or punctuation passes, and a hold gives the reading to copy.
+Fixed: a short owner answer in any language ("Ja", "Oui") works at the first try with a reading that quotes it, a quote that differs only in case or punctuation passes, a hold gives the reading to copy, and status lines after a question no longer hide it from the answer.

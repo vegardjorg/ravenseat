@@ -351,7 +351,7 @@ describe('acceptance 3: only the whole owner message counts, and a part of it is
     const { f } = run(apply(answers(['A-1']), 'Ja til A-1'), opts(COND, { ownerLineMode: 'ask' }));
     expect(f?.decision).toBe('ask');
     expect(f!.reason).toContain("its --owner-said is only a part of the owner's message");
-    expect(f!.reason).toContain(`${NEXT}. The whole message: "${COND}"`);
+    expect(f!.reason).toContain(`a question or a condition). ${NEXT}. The whole message: "${COND}"`);
   });
 
   it('one reversible answer on a part still runs, as on main: recorded as unverified, and the note prints the whole message', () => {
@@ -451,6 +451,30 @@ describe('acceptance 4: a hold names its real cause and one next step', () => {
     }
     const { notes } = run(`${R} resolve A-1 --choice 1 --by owner --owner-said "${line}"`, opts(line));
     expect(notes).toContain(`--reading "A-1: yes to this call because '${line}'" if that line says yes to this call (if it is a no, undo this call)`);
+  });
+
+  it('approvals.ownerLine ask: the ready --reading ends its sentence before the text says to ask the owner', () => {
+    const { f } = run(`${R} resolve A-1 --choice 1 --by owner --owner-said "Ja"`, opts('Ja', { ownerLineMode: 'ask' }));
+    expect(f?.decision).toBe('ask');
+    expect(f!.reason).toContain('if it is a no or about something else, do not run it. Else ask the owner for a line that names A-1.');
+  });
+
+  it('a merge override with no --owner-said gets the ready flags in the text only: it never passes, and an old line gives none', () => {
+    const now = Date.now();
+    const merge = `${R} merge T-1 --allow-guard`;
+    const line = (min: number) => ({ text: 'Ja', key: 'k', at: now - min * 60_000 }) as never;
+    const spend = { now, ownerSpend: () => expect.unreachable('spent the line') };
+    const { f } = run(merge, opts(line(1), spend));
+    expect(f).toMatchObject({ decision: 'deny', rule: 'owner-flag-line' });
+    expect(f!.reason).toContain('it has no --owner-said');
+    const flags = /--owner-said "Ja" --reading "[^"]*"/.exec(f!.reason)![0];
+    expect(passed(run(`${merge} ${flags}`, opts(line(1), { now })).f)).toBe(true);
+    for (const old of [line(40), null]) {
+      const none = run(merge, opts(old, spend)).f;
+      expect(none?.decision).toBe('deny');
+      expect(none!.reason).not.toContain('--reading');
+      expect(none!.reason).toContain('Ask the owner in chat');
+    }
   });
 
   it.each([

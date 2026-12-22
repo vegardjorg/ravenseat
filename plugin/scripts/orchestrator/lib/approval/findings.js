@@ -610,7 +610,7 @@ function ownerMissingText(call, why, names = [], line = null) {
     spent: "the owner's line already gave its one pass: ask the owner in chat for a new line",
     byhand: 'it is no call an owner line can pass: the owner runs it in their own terminal',
     grant: `it grants a protected file, and no owner line of the last 30 minutes names ${what} and every file it grants: ask the owner for a line that names them`,
-    unconfirmed: `no owner line of the last 30 minutes names ${what}, and its --reading does not cover it: ${ready ?? `add --reading "<ID>: <choice> because '<the owner's words>'"`} or ask the owner for a line that names ${what}`,
+    unconfirmed: `no owner line of the last 30 minutes names ${what}, and its --reading does not cover it: ${ready ? `${ready}. Else` : `add --reading "<ID>: <choice> because '<the owner's words>'" or`} ask the owner for a line that names ${what}`,
   }[why];
   return `OWNER LINE: the guard cannot confirm ${shown} on the owner's chat line: ${fix}.`;
 }
@@ -987,7 +987,9 @@ function findingOf(
       // and so does approvals.ownerLine ask.
       if (flagCall && !mixed && modeOf(ownerLineMode) !== 'ask') {
         const why = !hasSaid ? 'missing' : !line ? 'noline' : needsQuotes ? 'quotes' : !matches && !quotedReal ? 'stale' : 'unnamed';
-        flagDenies.push(ownerFlagLineDeny(call, why, quotedLine ?? newest));
+        // SHORT-YES-ANY-1: with no --owner-said the owner's fresh line is read for the text only (the ready flags), never for a pass.
+        const known = quotedLine ?? newest ?? (hasSaid ? null : ownerLineFrom(ownerLine, memo));
+        flagDenies.push(ownerFlagLineDeny(call, why, lineIsOld(known, now) ? null : known));
         continue;
       }
       // OWNER-LINE-3: a line owner call that the line cannot pass (strict, the default); approvals.ownerLine ask keeps
@@ -1068,7 +1070,7 @@ function findingOf(
                                 ? 'ids'
                                 : 'unconfirmed';
         // The no-dialog hold cuts an ask at 900 characters (noDialog.js), so only a short message is printed in one.
-        const partText = why === 'part' ? [`its --owner-said is ${PART_WHY}.${PART_NEXT}. ${wholeMessageText(partLine, 300)}`] : null;
+        const partText = why === 'part' ? [`its --owner-said is ${PART_WHY}. ${PART_NEXT}. ${wholeMessageText(partLine, 300)}`] : null;
         missing.push(ownerMissingText(call, why, mixed ? unsafeNames(c) : fileWhy ? [fileWhy] : (partText ?? unnamed), quotedLine ?? newest));
       }
       // GRANT-DIALOG-OPT-1: asking only because the call grants a protected file: one line names the setting.

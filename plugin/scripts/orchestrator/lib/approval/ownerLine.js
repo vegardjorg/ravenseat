@@ -378,9 +378,11 @@ function ownWords(text) {
 
 /**
  * HF-FLOW-C (owner 16.12): a bare assent ("yes", "ok", "as recommended") names the ids of the call only when the
- * assistant's last text before that owner line (line.asked, read from the transcript by ownerAnswerOf, never from the
- * call) is a question ("?") that names exactly the call's ids: every id of the call, and no other id. The call needs at
+ * assistant's newest question before that owner line (line.asked, read from the transcript by ownerAnswerOf, never from
+ * the call; "?" in its own words) names exactly the call's ids: every id of the call, and no other id. The call needs at
  * least one readable id, and the verbs rule of lineNamesCall holds on that text. Anything else is false (fail closed).
+ * SHORT-YES-ANY-1 (FR-178): a question about T-1 names T-1.fixcap1 too (namesId), as the owner's own line does, one id of
+ * the call per id asked: "T-1 and T-2?" never covers T-1.fixcap1 with T-1.plateau1.
  */
 function assentNamesCall(line, call) {
   if (!line || typeof line.asked !== 'string' || !isBareAssent(line.text)) return false;
@@ -389,8 +391,8 @@ function assentNamesCall(line, call) {
   const c = callIds(call);
   if (c.unreadable || !c.ids.length) return false;
   const named = askedIds(asked, call, c.ids);
-  // SHORT-YES-ANY-1 (FR-178): a question about T-1 names T-1.fixcap1 too (namesId), as the owner's own line does.
   if (named.size !== c.ids.length || !c.ids.every((id) => namesId(named, id))) return false;
+  if (![...named].every((n) => c.ids.some((id) => namesId(new Set([n]), id)))) return false;
   return lineNamesCall(asked, call, { question: true });
 }
 

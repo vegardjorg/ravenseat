@@ -138,6 +138,53 @@ describe('HF-FLOW-C: a bare assent answers the question right before it', () => 
     });
   });
 
+  // FR-178 (22.12): the orchestrator wrote status lines between its question and the owner's short yes.
+  it.each(['rigid', 'loose'])('SHORT-YES-ANY-1: a question, two status lines and a yes bind a fixcap question registered later (%s)', (ownerAssent) => {
+    withDir((dir) => {
+      const at = (s: number) => ({ timestamp: new Date(Date.now() - s * 1000).toISOString() });
+      const status = [assistant('T-13 is merged.', 'm-2'), toolUse('m-2'), toolResult('ok'), assistant('T-14 runs now, see https://x.example/?id=T-14', 'm-3')];
+      const o = { ...wired(dir), ownerAssent, questionOf: () => ({ choices: ['Continue', 'Stop'], added_at: at(1).timestamp }) };
+      const resolve = (id: string) => AA.overrideFinding(`${R} resolve ${id} --choice 1 --by owner --owner-said "yes"`, o);
+      transcript(dir, [assistant('Give T-12 one last fix round?', 'm-1'), ...status, owner('yes', 'u-1', at(5))]);
+      AA.takeOwnerLineNotes();
+      expect(resolve('T-12.fixcap1')).toBeNull();
+      expect(AA.takeOwnerLineNotes()).toEqual([]);
+      // Only a task that question names counts, never one of a status line.
+      for (const id of ['T-13.fixcap1', 'T-14.fixcap1', 'T-99.fixcap1']) expect(resolve(id)?.decision, id).toBe('deny');
+      // A question the owner has answered before is not asked again: the look-back ends at the previous owner line.
+      transcript(dir, [assistant('Give T-12 one last fix round?', 'm-1'), owner('wait', 'u-2', at(9)), ...status, owner('yes', 'u-3', at(5))]);
+      expect(resolve('T-12.fixcap1')?.decision).toBe('deny');
+      // The newest question wins over an older one.
+      transcript(dir, [assistant('Give T-12 one last fix round?', 'm-1'), assistant('Or give T-15 one?', 'm-4'), ...status, owner('yes', 'u-4', at(5))]);
+      expect(resolve('T-12.fixcap1')?.decision).toBe('deny');
+      expect(resolve('T-15.fixcap1')).toBeNull();
+    });
+  });
+
+  it('SHORT-YES-ANY-1: a question the owner could not have read yet is not looked back to', () => {
+    const at = (s: number) => new Date(Date.now() - s * 1000).toISOString();
+    const said = (text: string, id: string, s: number) => row({ type: 'assistant', timestamp: at(s), message: { id, content: [{ type: 'text', text }] } });
+    const queued = row({ type: 'attachment', uuid: 'u-1', attachment: { type: 'queued_command', humanTurn: true, prompt: 'yes', timestamp: at(20) } });
+    const rows = [said('Approve T-12?', 'm-1', 40), said('T-13 is merged.', 'm-2', 30), said('Approve T-14?', 'm-3', 10), queued];
+    expect(AA.ownerAnswerOf(rows.join('\n')).loose.asked).toBe('Approve T-12?');
+    expect(AA.ownerAnswerOf(rows.join('\n')).asked).toBeUndefined();
+    // No question at all: the newest text, as before.
+    expect(AA.ownerAnswerOf([rows[1], queued].join('\n')).loose.asked).toBe('T-13 is merged.');
+  });
+
+  it('SHORT-YES-ANY-1: every id the question names covers an id of the call, so two rounds of T-1 are no answer to T-1 and T-2', () => {
+    withDir((dir) => {
+      const decide = (ids: string) => AA.overrideFinding(`${R} approve ${ids} --by owner --owner-said "yes"`, wired(dir));
+      transcript(dir, [assistant('Approve T-1 and T-2?'), owner('yes', 'u-1')]);
+      noted(() => decide('T-1.fixcap1 T-1.plateau1'), 'both of T-1');
+      noted(() => decide('T-1 T-1.fixcap1'), 'T-1 and its round');
+      AA.takeOwnerLineNotes();
+      expect(decide('T-1.fixcap1 T-2.plateau1')).toBeNull();
+      expect(decide('T-1 T-2')).toBeNull();
+      expect(AA.takeOwnerLineNotes()).toEqual([]);
+    });
+  });
+
   it('LANG-WORDS-1: the assent word lists hold English words only', () => {
     const NORWEGIAN = ['ja', 'takk', 'jepp', 'jo', 'greit', 'enig', 'kjør', 'gjør', 'det', 'som', 'anbefalt', 'godkjenn', 'godkjent',
       'til', 'på', 'de', 'dem', 'og', 'alle', 'spørsmål', 'punkt', 'begge', 'tre', 'fire', 'fem'];
