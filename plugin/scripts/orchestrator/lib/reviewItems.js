@@ -307,7 +307,9 @@ function greenDeltaCloses(o, reports) {
   for (const type of types) {
     const mine = (reports ?? [])
       .filter((r) => r?.type === type && r.report)
-      .sort((p, q) => Date.parse(p.time) - Date.parse(q.time));
+      .map((r) => ({ r, at: Date.parse(r.time) }))
+      .sort((p, q) => (Number.isFinite(p.at) ? p.at : 0) - (Number.isFinite(q.at) ? q.at : 0)) // no readable time: oldest
+      .map((x) => x.r);
     const newest = mine.at(-1);
     if (!newest) continue;
     // REVIEW-GATE-HOLES-1 (audit 18.12 #4): a file report closes nothing without its review binding, as the merge gate
