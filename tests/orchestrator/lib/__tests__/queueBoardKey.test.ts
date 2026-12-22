@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { afterEach, describe, expect, it } from 'vitest';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -105,6 +106,27 @@ describe('board.key off', () => {
     expect(rows[0].message).toMatch(/owner/);
     expect(BK.doctorRows({})).toEqual([]);
     expect(BK.doctorRows({ board: { key: 'session' } })).toEqual([]);
+  });
+});
+
+describe('the page (board/api.js getKey)', () => {
+  // The client is a classic script, so its one function is taken from the source and run with stand-ins.
+  const source = fs.readFileSync(
+    path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/queue-board/board/api.js'),
+    'utf8',
+  );
+  const body = /function getKey\(\) \{[\s\S]*?\n\}/.exec(source)?.[0];
+  const getKey = (boardKey: string | undefined, stored: string | null) =>
+    vm.runInNewContext(`${body}\ngetKey();`, {
+      location: { hash: '' },
+      sessionStorage: { getItem: () => stored },
+      document: { documentElement: { dataset: { boardKey } } },
+      KEY: 'k',
+    });
+  it('with board.key off it needs no link; else it uses the stored key, or none (the banner)', () => {
+    expect(getKey('off', null)).toBe('off');
+    expect(getKey(undefined, 'abc')).toBe('abc');
+    expect(getKey(undefined, null)).toBe(null);
   });
 });
 

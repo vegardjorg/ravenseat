@@ -666,9 +666,12 @@ const escHtml = (s) =>
     /[&<>"']/g,
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
   );
-/** index.html with the title from queue.config.json inserted ({{TITLE}}). */
+/** index.html with the title from queue.config.json inserted ({{TITLE}}); board.key off marks the page (board/api.js getKey). */
 const readIndex = () =>
-  fs.readFileSync(path.join(CLIENT, 'index.html'), 'utf8').replaceAll('{{TITLE}}', escHtml(TITLE));
+  fs
+    .readFileSync(path.join(CLIENT, 'index.html'), 'utf8')
+    .replace('<html ', KEY == null ? '<html data-board-key="off" ' : '<html ')
+    .replaceAll('{{TITLE}}', escHtml(TITLE));
 
 /** The request's key against KEY (lib/boardKey.js keyMatches: constant time; board.key off lets every call through). */
 const correctKey = (req) => require('./lib/boardKey.js').keyMatches(KEY, req.headers['x-queue-key']);

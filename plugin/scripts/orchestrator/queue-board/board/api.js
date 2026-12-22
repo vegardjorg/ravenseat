@@ -17,6 +17,8 @@ function getKey() {
     // The key leaves the address at once. The rest of the hash (a deep link, #view=…&task=…, board/route.js) stays.
     history.replaceState(null, '', location.pathname + location.search + hashWithoutKey(location.hash));
   }
+  // board.key off: the server marks the page (queue-board.mjs readIndex) and takes any key, so the page needs no link.
+  if (document.documentElement.dataset.boardKey === 'off') return 'off';
   return sessionStorage.getItem(KEY);
 }
 /** The hash without its key part ('#key=abc&task=X' gives '#task=X'; only a key gives ''). */
