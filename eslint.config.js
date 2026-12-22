@@ -54,11 +54,12 @@ const { CLIENT_NAME_CHECKS } = require('./eslint-rules/client-name-checks.js');
 // Known limits (RV83, kept as a choice): both checks read literals only. `detached: flag` (a variable), an options object
 // built elsewhere and passed by name, or `maxConcurrency: n` with n a variable are not caught. Covering them needs data
 // flow that a selector cannot do; hideWindowsHot.test.ts scans the start sites, and the RAM limit is a review point.
-// LINT-PACK-PROD-1 G1: an explicit `windowsHide: false` counts as missing (it is the same as leaving it out).
+// LINT-PACK-PROD-1 G1: an explicit falsy `windowsHide` (false, 0, null, '', undefined) counts as missing (it is the same
+// as leaving it out).
 const DETACHED_HIDE = {
   selector:
     "ObjectExpression:has(> Property[key.name='detached'][value.value=true])" +
-    ":not(:has(> Property[key.name='windowsHide']:not([value.value=false]))):not(:has(> Property[key.name='path']))" +
+    ":not(:has(> Property[key.name='windowsHide']:not([value.raw=/^(?:false|0|null|''|\"\")$/]):not([value.type='Identifier'][value.name='undefined']))):not(:has(> Property[key.name='path']))" +
     ":not(CallExpression[callee.name='hiddenStart'] > ObjectExpression)" +
     ":not(CallExpression[callee.property.name='hiddenStart'] > ObjectExpression)",
   message:

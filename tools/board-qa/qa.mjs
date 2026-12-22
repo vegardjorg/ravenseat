@@ -254,13 +254,14 @@ async function startBoard() {
 }
 
 /** Opens a fresh page on the board in its own context (theme and viewport), with the crash guard on. */
-async function openBoard(link, { theme = 'light', width = 1440, height = 900, trace = false } = {}) {
+async function openBoard(link, { theme = 'light', width = 1440, height = 900, trace = false, started = () => {} } = {}) {
   const context = await browser.newContext({
     viewport: { width, height },
     colorScheme: theme,
     locale: 'en-US',
     deviceScaleFactor: 1,
   });
+  started({ context }); // the caller can write the trace and close it, also when the page never gets ready
   // A step that waits on a missing element fails after 10 s, not Playwright's 30 s.
   context.setDefaultTimeout(10000);
   if (trace) await context.tracing.start({ screenshots: true, snapshots: true, sources: false });
@@ -423,7 +424,7 @@ async function layer2(link) {
     console.log(`  flow ${flow.name} (${flow.file})`);
     let opened = null;
     try {
-      opened = await openBoard(link, { theme: flow.theme, width: flow.width, height: flow.height, trace: true });
+      opened = await openBoard(link, { theme: flow.theme, width: flow.width, height: flow.height, trace: true, started: (x) => { opened = x; } });
       const q = flowApi(flow, opened.page, opened.guard, entry);
       await flow.run(q);
       // An error after the last step (from the closing assertions) fails the flow too.

@@ -52,7 +52,7 @@
     'merge-guard': {
       name: 'Stopped by the merge guard',
       next: (id) =>
-        `Next: read the diff of the protected paths. Not asked for: a fix round (ravenseat resume ${id} --reason fix). Intended: ravenseat merge ${id} --allow-guard.`,
+        `Next: read the diff of the protected paths. Not asked for: a fix round (ravenseat resume ${id} --reason fix). Intended: ask the owner in chat, and on a yes ravenseat merge ${id} --allow-guard --owner-said "<the owner's line>".`,
     },
     'merge-stopped': {
       name: 'Merge stopped',

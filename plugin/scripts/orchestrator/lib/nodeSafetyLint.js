@@ -348,7 +348,8 @@ function readsStdoutUnchecked(b, start, close, name = 'spawnSync') {
 }
 
 /** A BOM strip in source text (a u+FEFF escape, stripBom, a BOM helper). */
-const BOM_STRIP = /uFEFF|\\ufeff|stripBom|BOM/i;
+// A name that only contains "bom" (sbom.json, bomPath) is no strip.
+const BOM_STRIP = /ufeff|(?:strip|remove|drop|without|no)_?bom|(?<![A-Za-z_])bom(?![A-Za-z_.])/i;
 const esc = (name) => name.replace(/\$/g, '\\$');
 
 /** The JSON.parse-over-readFileSync rule: in one expression, and in two steps through a name (G2). */

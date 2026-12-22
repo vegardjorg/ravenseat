@@ -1,0 +1,1 @@
+Fixed: undo of an Antigravity install refuses when an installed file was edited in place, a review key with a longer name before it no longer closes another finding, and a report that says "Nothing left." makes no rest task.

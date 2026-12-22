@@ -89,6 +89,9 @@ describe('lintText: each rule', () => {
 
   it('json-bom: flags a parse straight over readFileSync, skips a BOM strip and other parses', () => {
     expect(rules("const v = JSON.parse(readFileSync(f, 'utf8'));\n")).toEqual(['1:json-bom']);
+    // A name that only contains "bom" between the read and the parse is no strip.
+    expect(rules("const s = readFileSync(f, 'utf8');\nconst bomPath = 'sbom.json';\nconst v = JSON.parse(s);\n")).toEqual(['3:json-bom']);
+    expect(rules("const s = readFileSync(f, 'utf8');\nconst t = stripBom(s);\nconst v = JSON.parse(s);\n")).toEqual([]);
     expect(rules("const v = JSON.parse(\n  fs.readFileSync(f, 'utf8'),\n);\n")).toEqual(['1:json-bom']);
     expect(rules("const v = JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\\uFEFF/, ''));\n")).toEqual([]);
     expect(rules("const v = parseJson(fs.readFileSync(f, 'utf8'));\n")).toEqual([]);
