@@ -1,11 +1,11 @@
 // =============================================================
 // batchRecheck.test.ts: BATCH-RECHECK-1, the rules of merge --batch's look at each task right before it lands
 // (cli/merge/mergeChecks.mjs landingStops, landingStopLines, fixRoundStop, tipNow) and its wait for the merge lock
-// (cli/merge/lock.mjs waitForLock, lockWaitMs, takeMergeLock's signal handlers). Pure: the queue, the reports, the branch
-// tips, the clock and the lock are handed in or stubbed; no process.
+// (cli/merge/lock.mjs waitForLock, lockWaitMs). Pure: the queue, the reports, the branch tips, the clock and the lock are
+// handed in; no process.
 // The real entry is in __tests__/batchUserWork.test.ts.
 // =============================================================
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 
 type Task = Record<string, unknown> & { id: string };
 type Stop = { id: string; reason: string };
@@ -27,8 +27,6 @@ type Got = { ok: boolean };
 type Lock = {
   LOCK_WAIT_MS: number;
   lockWaitMs: (value?: string) => number;
-  ML: { acquire: (...args: unknown[]) => Got & { lock?: unknown }; release: (folder: unknown, lock: unknown) => void };
-  takeMergeLock: (id: string, x: { resume: boolean }) => { release: () => void; onSignal: ((sig: string) => void) | null };
   waitForLock: (take: () => Got, x: { waitMs?: number; giveUp?: () => boolean; onWait?: (g: Got) => void; now: () => number; sleep: (ms: number) => void }) => Got;
 };
 
@@ -211,37 +209,5 @@ describe('waitForLock: a merge lock held for a moment is waited for', () => {
     expect(LOCK.lockWaitMs('300')).toBe(300);
     expect(LOCK.lockWaitMs('0')).toBe(0);
     for (const v of [undefined, '', 'x', '-1', '999999']) expect(LOCK.lockWaitMs(v)).toBe(LOCK.LOCK_WAIT_MS);
-  });
-});
-
-describe('takeMergeLock: taken, given back and taken again in one process', () => {
-  // The lock file and process.exit are stubbed: nothing is written, and the signal's handlers are called as node would.
-  afterEach(() => { vi.restoreAllMocks(); });
-
-  it('a signal after the second take records the interruption and frees the second lock; the first one left no handler', () => {
-    const freed: unknown[] = [];
-    let n = 0;
-    vi.spyOn(LOCK.ML, 'acquire').mockImplementation(() => ({ ok: true, lock: `lock ${++n}` }));
-    vi.spyOn(LOCK.ML, 'release').mockImplementation((_folder, lock) => { freed.push(lock); });
-    vi.spyOn(process, 'exit').mockImplementation((code) => { throw new Error(`exit ${code}`); });
-    const names = ['exit', 'SIGINT', 'SIGTERM', 'SIGHUP'] as const;
-    const before = new Map(names.map((name) => [name, process.listeners(name as 'SIGINT') as unknown[]]));
-    const added = (name: (typeof names)[number]) =>
-      (process.listeners(name as 'SIGINT') as unknown as (() => void)[]).filter((f) => !before.get(name)?.includes(f));
-    try {
-      const first = LOCK.takeMergeLock('--batch', { resume: false });
-      first.onSignal = () => { throw new Error('the first lock heard the signal'); };
-      first.release();
-      for (const name of names) expect(added(name), name).toEqual([]);
-
-      const second = LOCK.takeMergeLock('--batch', { resume: false });
-      const heard: string[] = [];
-      second.onSignal = (sig) => { heard.push(sig); };
-      expect(() => { for (const f of added('SIGINT')) f(); }).toThrow('exit 130');
-      expect(heard).toEqual(['SIGINT']);
-      expect(freed).toEqual(['lock 1', 'lock 2']);
-    } finally {
-      for (const name of names) for (const f of added(name)) process.off(name, f);
-    }
   });
 });

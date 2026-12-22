@@ -8,7 +8,8 @@
 //
 // Used by: cli/merge/mergeChecks.mjs, cli/merge/mergeSteps.mjs, cli/merge/afterMerge.mjs.
 // Tested in: lib/__tests__/mergeLock.test.ts, __tests__/queueMergeResume.test.ts, __tests__/redteam/rt07-interrupted.test.ts,
-//   __tests__/redteam/mergeTipLock.test.ts, lib/__tests__/batchRecheck.test.ts (waitForLock, two takes).
+//   __tests__/redteam/mergeTipLock.test.ts, lib/__tests__/batchRecheck.test.ts (waitForLock),
+//   __tests__/batchUserWork.test.ts (taken twice).
 // =============================================================
 
 import path from 'node:path';

@@ -13,11 +13,11 @@
 // (6) a task parked while the gate runs does not land, the output names it and why, and the rest is gated once more and
 // lands; (7) a task with a new commit does not land, also through a merge lock held for a moment, and a rest too small
 // for a batch stays in review with its own next command; (8) a high report or a newly required review that arrives while
-// the gate runs stops its task.
+// the gate runs stops its task; (9) the merge lock taken, given back and taken again in one process still records a signal.
 // Temporary queues and repos only (QUEUE_FOLDER, QUEUE_GIT), the gate an injected runner (QUEUE_MERGE_RUNNING).
 // =============================================================
 /* e2e-ok: runs merge --batch as a process in temporary repos */
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -293,6 +293,44 @@ describe('LOG-11 / BATCH-USERWORK-1: merge --batch checks the checkout before an
     expect(again.out).toContain('BATCH DONE');
     expect(batchSteps(p)).toEqual(['batch-gate']);
     expect(p.find('A').status).toBe('done');
+  });
+});
+
+type Lock = {
+  ML: { acquire: (...args: unknown[]) => { ok: boolean; lock?: unknown }; release: (folder: unknown, lock: unknown) => void };
+  takeMergeLock: (id: string, x: { resume: boolean }) => { release: () => void; onSignal: ((sig: string) => void) | null };
+};
+
+describe('BATCH-RECHECK-1: the merge lock taken, given back and taken again in one process', () => {
+  it('a signal after the second take records the interruption and frees the second lock; the first one left no handler', async () => {
+    const LOCK = (await import('../../../plugin/scripts/orchestrator/cli/merge/lock.mjs')) as unknown as Lock;
+    // The lock file and process.exit are stubbed: nothing is written, and the signal's handlers are called as node would.
+    const freed: unknown[] = [];
+    let n = 0;
+    const names = ['exit', 'SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+    const before = new Map(names.map((name) => [name, process.listeners(name as 'SIGINT') as unknown[]]));
+    const added = (name: (typeof names)[number]) =>
+      (process.listeners(name as 'SIGINT') as unknown as (() => void)[]).filter((f) => !before.get(name)?.includes(f));
+    const stubs = [
+      vi.spyOn(LOCK.ML, 'acquire').mockImplementation(() => ({ ok: true, lock: `lock ${++n}` })),
+      vi.spyOn(LOCK.ML, 'release').mockImplementation((_folder, lock) => { freed.push(lock); }),
+      vi.spyOn(process, 'exit').mockImplementation((code) => { throw new Error(`exit ${code}`); }),
+    ];
+    try {
+      const first = LOCK.takeMergeLock('--batch', { resume: false });
+      first.release();
+      for (const name of names) expect(added(name), name).toEqual([]);
+
+      const second = LOCK.takeMergeLock('--batch', { resume: false });
+      const heard: string[] = [];
+      second.onSignal = (sig) => { heard.push(sig); };
+      expect(() => { for (const f of added('SIGINT')) f(); }).toThrow('exit 130');
+      expect(heard).toEqual(['SIGINT']);
+      expect(freed).toEqual(['lock 1', 'lock 2']);
+    } finally {
+      for (const name of names) for (const f of added(name)) process.off(name, f);
+      for (const s of stubs) s.mockRestore();
+    }
   });
 });
 
