@@ -3,6 +3,7 @@
 // persistent: the key survives a restart. off: the page and the API work without a key, and the Host and Origin checks
 // still refuse. The key is never put into an assertion message.
 // =============================================================
+/* e2e-ok: the restart and the Host and Origin checks only exist in the real board process; the unit side is queueBoardKey.test.ts */
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
