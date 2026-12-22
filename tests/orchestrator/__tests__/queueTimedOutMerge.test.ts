@@ -114,9 +114,9 @@ async function delivered(p: Project, ...ids: string[]) {
   const q = JSON.parse(fs.readFileSync(file, 'utf8')) as { tasks: { id: string; status: string }[] };
   for (const t of q.tasks) if (ids.includes(t.id)) t.status = 'review';
   fs.writeFileSync(file, JSON.stringify(q));
-  // At once: each run has its own worktree and tip. They no longer read the process table (MERGE-GIT-ONCE-1: a traced run
-  // is 14 git calls and the gate), which was the reason to take them one at a time.
-  for (const r of await Promise.all(ids.map((id) => gatesOnTrack(p, id, GREEN_BUDGET_SEC)))) {
+  // One at a time: two evidence runs at once in one project each read the whole process table (3 s on Windows).
+  for (const id of ids) {
+    const r = await gatesOnTrack(p, id, GREEN_BUDGET_SEC);
     expect(r.code, r.out).toBe(0);
     expect(r.out).toMatch(/Evidence for [0-9a-f]{12}: [\s\S]*ALL GREEN/);
   }
