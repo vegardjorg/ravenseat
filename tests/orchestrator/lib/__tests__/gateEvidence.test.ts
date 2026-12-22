@@ -214,6 +214,41 @@ describe('the store', () => {
   });
 });
 
+// REVIEW-GATE-GRANT-1: a process number is handed on after a restart, so a window left behind must not live on with it.
+describe('a gate window whose process number belongs to another process', () => {
+  /** A store with one window file of this (living) process, open for another hour; `more` is its start time, if any. */
+  const withWindow = (more: Record<string, unknown>) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-gate-windows-'));
+    temporary.push(dir);
+    const file = GE.storeFile(dir);
+    fs.mkdirSync(GE.windowsDir(file), { recursive: true });
+    const w = path.join(GE.windowsDir(file), 'gw-old.json');
+    fs.writeFileSync(w, JSON.stringify({ pid: process.pid, until: new Date(Date.now() + 3_600_000).toISOString(), ...more }));
+    return { file, w };
+  };
+
+  it('is not live, blocks no compaction and is pruned', () => {
+    // Started before the last boot, so the process that has the number now is another one.
+    const { file, w } = withWindow({ started: '2000-01-01T00:00:00.000Z' });
+    expect.soft(GE.liveWindows(file)).toEqual([]);
+    expect(GE.append(file, e(), { env: {} })).toBe(true);
+    expect.soft(GE.readStore(file).entries[0]).not.toHaveProperty('via');
+    GE.pruneWindows(file);
+    expect(fs.existsSync(w)).toBe(false);
+  });
+
+  it.each([
+    ['no start time (an older version wrote it)', {}],
+    ['a start time that cannot be read', { started: 'not a time' }],
+    ['the start time of a run that is going on', { started: new Date().toISOString() }],
+  ])('a window with %s is live while its process number runs', (_label, more) => {
+    const { file, w } = withWindow(more);
+    GE.pruneWindows(file);
+    expect(fs.existsSync(w)).toBe(true);
+    expect(GE.liveWindows(file).map((x) => x.id)).toEqual(['gw-old']);
+  });
+});
+
 describe('the evidence lock a parent gate run holds (GN-1)', () => {
   it('counts only for the same store: another store, the old plain "held", nothing or no store take the lock', () => {
     const mine = path.join(os.tmpdir(), 'rs-gn1', 'one', GE.FILE_NAME);

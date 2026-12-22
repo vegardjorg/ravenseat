@@ -503,6 +503,39 @@ describe('the review binding: tip, commit and round', () => {
     expect(R.mergeGate({ ...round1, review_items: [{ ...other, also: ['reviewer#1:H1'] }] }, { tip: A, reports: [own] }).high).toEqual([]);
   });
 
+  describe('REVIEW-GATE-GRANT-1: only reports of the current commit and round say which HIGHs are open', () => {
+    const own = { type: 'reviewer', time: at(T1, 2), report: high, bound: { sha: A, round: 1 } };
+    const item = R.itemsFromReport(high, { reviewer: 'reviewer', round: 1, sha: A })[0];
+    const closed = { ...item, status: 'closed', disposition: { kind: 'fixed', ref: 'c'.repeat(40) } };
+    const task = { ...round1, review_items: [closed] };
+    const otherHigh = report('FINDINGS H=1 M=0 L=0\nFINDING H1 H fix-round injection @ src/old.ts:3 | raw query');
+    const stops = [{ type: 'reviewer', H: 1 }];
+    const gates = (o: object, reports: object[]) => [R.mergeGate(o, { tip: A, reports }).high, R.doneGate(o, { reports }).high];
+
+    it.each([
+      ['no binding', { bound: null }],
+      ['another commit in the same round', { bound: { sha: B, round: 1 } }],
+      ['an older round', { bound: { sha: A, round: 0 } }],
+      ['no binding, from before the receive', { bound: null, time: at(T1, -5) }],
+    ])('a report with %s adds no open HIGH', (_label, extra) => {
+      const stray = { ...own, report: otherHigh, ...extra };
+      for (const reports of [[own, stray], [stray, own]]) expect(gates(task, reports)).toEqual([[], []]);
+    });
+
+    it('a HIGH of the current commit and round still stops, also when it is not on the task yet', () => {
+      const second = { ...own, report: otherHigh, time: at(T1, 4) };
+      for (const reports of [[own, second], [second, own]]) expect(gates(task, reports)).toEqual([stops, stops]);
+      expect(gates({ ...round1, review_items: [] }, [own])).toEqual([stops, stops]);
+      expect(gates({ ...round1, review_items: [item] }, [own])).toEqual([stops, stops]);
+    });
+
+    it('a report that cannot be read changes nothing', () => {
+      const unread = { ...own, report: null, problem: 'the file could not be read', time: at(T1, 5) };
+      expect(gates(task, [own, unread])).toEqual([[], []]);
+      expect(gates({ ...round1, review_items: [item] }, [own, unread])).toEqual([stops, stops]);
+    });
+  });
+
   it('GATE-ROUND-1 (FR-89): round 2 repeating round 1 rejected H1 merges; a repeat of a fixed H1 or a new open H stops', () => {
     const h1 = 'FINDING H1 H fix-round access-control @ src/a.ts:7 | no check';
     const r1 = report(`FINDINGS H=1 M=0 L=0\n${h1}`);

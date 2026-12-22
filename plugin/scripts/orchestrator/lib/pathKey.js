@@ -9,7 +9,8 @@
 //   key(p, { platform, real })      abs, then the real path of the longest part that exists (a link or junction into a
 //                                   folder compares as that folder), then case folded where the file system folds
 //   keys(p, o)                      both forms a guard checks: the folders resolved with the last part as written, and
-//                                   the whole path resolved (a file link compares both as its name and as its target)
+//                                   the whole path resolved (a file link compares both as its name and as its target);
+//                                   on win32 each also as Windows opens it (windowsNames)
 //   folds(platform)                 win32 and darwin fold case by default (NTFS, APFS); linux does not
 //   rel(p, root, o) / rels(...)     the path below root in key form ("a/b", "" for root itself), or null when outside;
 //                                   rels gives it for every form in keys
@@ -116,15 +117,26 @@ function key(p, { platform = process.platform, real = true } = {}) {
 /**
  * Both comparable forms of a file path, without repeats: the folders resolved with the last part as written (a
  * `CLAUDE.md` that is a link to `AGENTS.md` is still named CLAUDE.md), then the whole path resolved (a link that points
- * at a guarded file is that file). A guard checks each.
+ * at a guarded file is that file). On win32 each of them also as Windows opens it (windowsNames), resolved again: a link
+ * named "x." is followed by that very name, and a dot, space or stream after it is cut from the file behind the link. A
+ * guard checks each; an ordinary path has no more forms than before.
  */
 function keys(p, { platform = process.platform, real = true } = {}) {
   const a = abs(p, { platform });
   if (!real) return [key(a, { platform, real: false })];
-  const parent = path.posix.dirname(a);
-  const leafAsWritten = parent === a ? realOf(a) : `${realOf(parent).replace(/\/$/, '')}/${path.posix.basename(a)}`;
-  const fold = (s) => (folds(platform) ? s.toLowerCase() : s);
-  return [...new Set([fold(leafAsWritten), fold(realOf(a))])];
+  const out = new Set();
+  const add = (x) => {
+    const parent = path.posix.dirname(x);
+    const leafAsWritten = parent === x ? realOf(x) : `${realOf(parent).replace(/\/$/, '')}/${path.posix.basename(x)}`;
+    for (const form of [leafAsWritten, realOf(x)]) {
+      if (out.has(form)) continue;
+      out.add(form);
+      const opened = windowsNames(form, platform);
+      if (opened !== form) add(opened);
+    }
+  };
+  add(a);
+  return [...new Set([...out].map((s) => (folds(platform) ? s.toLowerCase() : s)))];
 }
 
 /** Every form of `p` below `root` (keys), in key form ("" for root itself); empty when it is not inside. */

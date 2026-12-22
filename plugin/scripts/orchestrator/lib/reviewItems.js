@@ -918,11 +918,12 @@ function highsClosed(o, type, round) {
 /**
  * The gate's HIGHs that are not closed on the task (highsClosed). AUDIT-1812D-FLOW-1: the reports' own findings are merged
  * in first, so a HIGH that is not on this copy of the task yet (a client whose file came later) counts as open, never as
- * closed by another client's closed item.
+ * closed by another client's closed item. Only the reports of the gate's own commit and round are merged in: one from an
+ * older commit, or with no binding, is not about this commit, so it opens nothing here (its findings are still items).
  */
 function stillHigh(o, gate, reports) {
   const found = (reports ?? [])
-    .filter((r) => r?.report)
+    .filter((r) => r?.report && boundTo(r, gate.sha, gate.round))
     .flatMap((r) => itemsFromReport(r.report, { reviewer: r.type, round: reportRound(o, r), sha: reviewedSha(o, r.time, r.bound) }));
   const now = { ...o, review_items: mergeItems(o?.review_items, found).items };
   return gate.high.filter((h) => !highsClosed(now, h.type, gate.round));
