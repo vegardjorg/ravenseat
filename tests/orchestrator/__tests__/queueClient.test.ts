@@ -268,6 +268,67 @@ describe('a codex task is never started as a Claude agent', () => {
 // cx0 follow-up (SPOR 06.12 g): a fix round (resume) writes the common protocol in the task's client wording (fix round
 // 1, L2), run for real here instead of reading run.mjs; and the protocol file is named per client, so a Codex round and
 // a Claude round (or fill) in the same scratchpad never share one file.
+// CLIENT-LAUNCH-1 wiring in cli/run.mjs launchDescriptors (CLIENT-LAUNCH-WIRE-1, review M2): with
+// clients.codex.autoLaunch on, fill launches a ready Codex U task through clients.codex.launch (an injected `node -e`
+// one-liner, never a real codex) while the default task keeps its agent line; a failing launcher rolls the task back.
+describe('fill launches a ready codex U task through its client when clients.codex.autoLaunch is on', () => {
+  const launchSetup = (launch: string[]) => {
+    const p = setup({ tracks: { launchPrepareWorktree: false }, clients: { codex: { autoLaunch: true, launch } } });
+    const r = p.run('add', '--approved', '--json', JSON.stringify({ tasks: [task('CX1', { client: 'codex', class: 'U', content_min: 30, value: 10 }), task('CL1')] }));
+    expect(r.code, r.error + r.out).toBe(0);
+    return p;
+  };
+
+  it('launches it with clients.codex.launch; the default task keeps its agent line', () => {
+    const p = launchSetup([process.execPath, '-e', "console.log(JSON.stringify({sessionId:'cx-1'}))"]);
+    const r = p.run('fill', '--scratchpad', p.scratch);
+    expect(r.code, r.error + r.out).toBe(0);
+    expect(r.out).toMatch(/^LAUNCHED CX1 \(/m);
+    expect(r.out).not.toMatch(/LAUNCHED CL1/);
+    expect(r.out).not.toContain('WAITING FOR CLIENT CX1');
+    const agentLines = r.out.split('\n').filter((l) => /You are track /.test(l));
+    expect(agentLines.some((l) => l.includes('You are track CL1 '))).toBe(true);
+    for (const l of agentLines) expect(l).not.toContain('You are track CX1 ');
+    expect(p.taskOf('CX1').status).toBe('running');
+    expect((p.taskOf('CX1').attempts as Record<string, unknown>[]).at(-1)).toMatchObject({ state: 'running', session_id: 'cx-1' });
+    expect(p.taskOf('CL1').status).toBe('running');
+  });
+
+  // FILL-COMMON-PER-CLIENT-1: fill wrote one Claude-worded queue-common.md for every task, so the launched Codex task
+  // got the Claude protocol. Now each client gets its own common file and each prompt its own client's wording.
+  it('fill writes one common protocol per client, and each prompt holds its own client wording', () => {
+    const CODEX = 'as your final message (codex saves it as the report)';
+    const p = launchSetup([process.execPath, '-e', "console.log(JSON.stringify({sessionId:'cx-3'}))"]);
+    const r = p.run('fill', '--scratchpad', p.scratch);
+    expect(r.code, r.error + r.out).toBe(0);
+    expect(fs.readFileSync(path.join(p.scratch, 'queue-common.md'), 'utf8')).not.toContain(CODEX);
+    expect(fs.readFileSync(path.join(p.scratch, 'queue-common-codex.md'), 'utf8')).toContain(CODEX);
+    expect(fs.readFileSync(path.join(p.scratch, 'prompt-CX1.md'), 'utf8')).toContain(CODEX);
+    expect(fs.readFileSync(path.join(p.scratch, 'prompt-CL1.md'), 'utf8')).not.toContain(CODEX);
+  }, 120_000);
+
+  it('a plain start of the launchable task (no --force) writes its mission and launches it', () => {
+    const p = launchSetup([process.execPath, '-e', "console.log(JSON.stringify({sessionId:'cx-2'}))"]);
+    const r = p.run('start', 'CX1', '--scratchpad', p.scratch);
+    expect(r.code, r.error + r.out).toBe(0);
+    expect(r.out).toMatch(/^LAUNCHED CX1 \(/m);
+    expect(r.out).not.toContain('You are track CX1 ');
+    expect(fs.existsSync(path.join(p.scratch, 'prompt-CX1.md'))).toBe(true);
+    expect(p.taskOf('CX1').status).toBe('running');
+    expect((p.taskOf('CX1').attempts as Record<string, unknown>[]).at(-1)).toMatchObject({ state: 'running', session_id: 'cx-2' });
+  });
+
+  it('a failing launcher puts it back to waiting with the attempt closed as launch-failed', () => {
+    const p = launchSetup([process.execPath, '-e', 'process.exit(3)']);
+    const r = p.run('fill', '--scratchpad', p.scratch);
+    expect(r.code).toBe(1);
+    expect(r.error + r.out).toContain('LAUNCH FAILED CX1');
+    expect(p.taskOf('CX1').status).toBe('waiting');
+    expect((p.taskOf('CX1').attempts as Record<string, unknown>[]).at(-1)).toMatchObject({ outcome: 'launch-failed' });
+    expect(p.taskOf('CL1').status).toBe('running');
+  });
+});
+
 describe('resume writes the common protocol per client', () => {
   const CODEX = 'as your final message (codex saves it as the report)';
   it('a codex fix round gets the codex wording in queue-common-codex.md; a default round its own file', () => {
@@ -291,4 +352,16 @@ describe('resume writes the common protocol per client', () => {
     // The codex round's file is untouched by the default round.
     expect(fs.readFileSync(codexFile, 'utf8')).toBe(codexText);
   }, 120_000);
+
+  // CODEX-WORDING-RED-1: B8-5 dropped <CLIENT_REPORT_WITH> from the fix-round Report paragraph only. Both forms keep it.
+  it('the Report paragraph carries <CLIENT_REPORT_WITH> in the fix and the first-round form', () => {
+    const template = fs.readFileSync(path.join(ROOT, 'docs', 'mission-template.md'), 'utf8').replace(/\r\n/g, '\n');
+    const report = (flag: string) => {
+      const start = template.indexOf(`<!-- when: ${flag} -->\n**Report:**`);
+      expect(start, `no ${flag} Report section`).toBeGreaterThan(-1);
+      return template.slice(start, template.indexOf('<!-- /when -->', start));
+    };
+    expect(report('fix')).toContain('<CLIENT_REPORT_WITH>');
+    expect(report('!fix')).toContain('<CLIENT_REPORT_WITH>');
+  });
 });

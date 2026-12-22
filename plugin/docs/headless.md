@@ -90,11 +90,16 @@ a local model.
 **The launch file.** Before each launch Ravenseat writes `launch-<track id>.json` (schema `ravenseat.launch.v1`) in the
 scratchpad folder and passes its path in `RAVENSEAT_LAUNCH_FILE`. It holds `mode` (`local` or `cloud`), `role`,
 `reason`, `task_id`, `track_id`, `attempt_id`, `client`, `class`, `model`, `effort`, `branch`, `base_branch`,
-`base_sha`, `root`, `worktree`, `prompt_file`, `report_file`, `scratchpad` and `paused_accounts`.
+`base_sha`, `root`, `worktree`, `prompt_file`, `report_file`, `scratchpad` and `paused_accounts`. A Codex or
+Antigravity task also gets `output_file` (`client-output-<attempt>.jsonl` next to the report): the launcher writes the
+client's event stream there (`codex exec --json`, `agy --output-format stream-json`). At `receive` Ravenseat reads it:
+a tool refused while the run went on (a soft denial) or the run's own failure makes the delivery PARTIAL with a line,
+and the token use it gives is kept on the attempt. No file there: nothing is said.
 
 **The environment.** The same values come as scalar variables: `RAVENSEAT_TASK_ID`, `RAVENSEAT_PROMPT_FILE`,
 `RAVENSEAT_CLASS`, `RAVENSEAT_WORKTREE`, `RAVENSEAT_BRANCH`, `RAVENSEAT_MODEL`, `RAVENSEAT_EFFORT`,
-`RAVENSEAT_REPORT_FILE`, `RAVENSEAT_ROLE`, `RAVENSEAT_LAUNCH_MODE` (`local` or `cloud`) and `RAVENSEAT_LAUNCH_FILE`.
+`RAVENSEAT_REPORT_FILE`, `RAVENSEAT_OUTPUT_FILE` (empty when the task has no `output_file`), `RAVENSEAT_ROLE`,
+`RAVENSEAT_LAUNCH_MODE` (`local` or `cloud`) and `RAVENSEAT_LAUNCH_FILE`.
 
 **The contract.** The launcher starts the track in the background and exits `0` within the timeout. It may print one
 JSON line on stdout (the last line that starts with `{` counts):

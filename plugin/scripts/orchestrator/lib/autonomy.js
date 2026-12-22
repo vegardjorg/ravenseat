@@ -12,7 +12,8 @@
 //   { kind: 'receive', taskId, headSha, key }     start the same receive the RECEIVE line names
 //   { kind: 'noop', taskId, headSha, key, entry, live }   that key was handled already (live: its receive still runs)
 //   { kind: 'skip', taskId, reason }              never automatic (fail closed); the RECEIVE line stays as today
-// A delivery is received by itself only when ALL hold: the task is running or in review; the RESULT line parses with
+// A delivery is received by itself only when ALL hold: the task is running or in review; its report is not received yet
+// (RECEIVE-RACE-1: a hand receive may have ended after the pulse listed it); the RESULT line parses with
 // status=DONE (and the delivery check read DONE too), gates TARGETED or OK, ownerQuestions=0 exactly, branch= (when
 // given) the task's branch, head= a hex sha that the branch tip (refs/heads/<branch>, read by the caller) starts with;
 // no receive runs or is claimed for it; and it is the first such delivery of this pulse (receive gates run one at a
@@ -95,7 +96,9 @@ const SHORT_SHA = /^[0-9a-f]{7,64}$/;
 const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /** The two receive skips of a delivery that passed every check (lib/autonomyLog.js usageCounters counts it eligible). */
 const RECEIVE_CLAIMED = 'a receive runs or is claimed for it already';
-const ONE_PER_PULSE = 'one automatic receive per pulse; the next pulse takes it';
+/** RECEIVE-RACE-1: a receive (by hand) took the report in after the pulse listed it; the executor hides its RECEIVE line. */
+const RECEIVE_DONE = 'the report is received already';
+const ONE_PER_PULSE ='one automatic receive per pulse; the next pulse takes it';
 
 /** autonomy.transitions from the resolved config: off unless it is exactly one of MODES. */
 function modeOf(config) {
@@ -127,6 +130,8 @@ function receivingIds(runs = [], claims = []) {
 function receiveDoubt(task, d) {
   if (!task) return 'the task is not in the queue';
   if (!['running', 'review'].includes(task.status)) return `the task is ${task.status ?? 'without a status'}`;
+  // The same rule as findDeliveries (assessDelivery), asked again: `task` may be newer than the delivery list.
+  if (Number.isFinite(d?.mtimeMs) && d.mtimeMs <= require('./logic/resume.js').deliveryBase(task)) return RECEIVE_DONE;
   const r = parseResult(d?.line);
   if (!r) return 'no RESULT line could be read';
   if (r.status !== 'DONE') return `status=${r.status ?? 'missing'}`;
@@ -358,19 +363,24 @@ function wireDoubt(item, protectedPaths) {
 
 /**
  * The wire action for one merged task (see the header). Pure. `facts.tip` is the task's merged tip (full sha).
+ * `facts.pathFixes` holds the ids wiringApply.js pathFixItems proved to be path fixes in the guard registry: they go in
+ * every mode, and below full nothing else does (GUARD-PATH-AUTO-1).
  * @param {object} task
- * @param {{ mode?: string, tip?: string, memory?: object[], protectedPaths?: string[] }} facts
+ * @param {{ mode?: string, tip?: string, memory?: object[], protectedPaths?: string[], pathFixes?: Set<string> }} facts
  * @returns {object|null} null: off, or nothing open
  */
 function decideWire(task, facts = {}) {
-  if (facts.mode !== 'full') return null;
+  const fixes = facts.pathFixes instanceof Set ? facts.pathFixes : new Set();
+  if (facts.mode !== 'full' && !fixes.size) return null;
   const open = (Array.isArray(task?.wiring) ? task.wiring : []).filter((x) => x?.status === 'open');
   if (!task || !open.length) return null;
   const taskId = String(task.id ?? '');
   const manual = [];
   const items = [];
   for (const x of open) {
-    const why = wireDoubt(x, facts.protectedPaths);
+    const fix = fixes.has(x.id);
+    if (facts.mode !== 'full' && !fix) continue;
+    const why = fix ? null : wireDoubt(x, facts.protectedPaths);
     if (why) manual.push({ id: x.id, reason: why });
     else items.push(x);
   }
@@ -670,9 +680,11 @@ function afterDefer({ changed, queue, seen, found = [], heldIds = new Set(), rea
 /** The final states of an automatic receive entry; 'started' is the only state that is not final. */
 const RECEIVE_FINAL = Object.freeze(['completed', 'failed', 'lost']);
 
-/** receiveRecord.mjs's own lines at the end of a receive: the SAME-turn header, its agent lines, the no-review line. */
-const SAME_TURN_LINE = /^Start these in the SAME turn:$/;
-const AGENT_LINE = /^(?: {2}subagent_type=\S+ .*· message: |Antigravity dispatch intent \{)/;
+/**
+ * receiveRecord.mjs's own lines at the end of a receive: the agent lines (each adapter knows its own, HN-4:
+ * isDispatchLine, with its dispatchHeader above them when it has one) and the no-review line.
+ */
+const CLIENTS = () => require('./clients/index.js');
 const NO_REVIEW_LINE = /^Class \S+: no review \(/;
 /** receiveRecord.mjs's merge line (never printed for a PARTIAL delivery). */
 const MERGE_LINE = /^Merge \((?:after an approved review, )?from Bash\): /;
@@ -701,28 +713,20 @@ function liftReceiveLines(text, taskId = null) {
     }
   if (m < 0) return none;
   const merge = lines[m].trim();
+  // The agent block right above the merge line: every line some adapter calls its own (HN-4, isDispatchLine).
+  const CL = CLIENTS();
   let i = m - 1;
-  while (i >= 0 && AGENT_LINE.test(lines[i])) i -= 1;
+  while (i >= 0 && CL.dispatchAdapterOf(lines[i])) i -= 1;
   const agents = lines.slice(i + 1, m);
   if (!agents.length) return { reviewers: [], merge, ready: i >= 0 && NO_REVIEW_LINE.test(lines[i]) };
-  const claude = agents.filter((l) => l.startsWith('  subagent_type='));
-  if (claude.length && claude.length !== agents.length) return none; // a mix: not receive's own shape
-  if (claude.length) return i >= 0 && SAME_TURN_LINE.test(lines[i]) ? { reviewers: [lines[i], ...agents], merge, ready: false } : none;
-  // Antigravity (cicd-RV53): its block has no header line, so each intent must be the client's own form, the rest of
-  // the line one JSON object that names a subagent_type (lib/clients/antigravity sameTurnBlock); else nothing is lifted.
-  return agents.every(antigravityIntent) ? { reviewers: agents, merge, ready: false } : none;
-}
-
-/** One `Antigravity dispatch intent {...}` line whose rest is a JSON object with a string subagent_type. Pure. */
-function antigravityIntent(line) {
-  const prefix = 'Antigravity dispatch intent ';
-  if (!String(line).startsWith(prefix)) return false;
-  try {
-    const x = JSON.parse(String(line).slice(prefix.length));
-    return Boolean(x) && typeof x === 'object' && !Array.isArray(x) && typeof x.subagent_type === 'string' && x.subagent_type.length > 0;
-  } catch {
-    return false; // error-ignored: not the client's own form, nothing is lifted
-  }
+  // Every line must be ONE adapter's exact helper form (a mix, or a loose shape, is not receive's own block), and that
+  // adapter's header line must stand right above them when it has one (Claude); Antigravity's intents have none
+  // (cicd-RV53: each must then be one JSON object that names a subagent_type). Else nothing is lifted.
+  const own = CL.dispatchAdapterOf(agents[0], { helper: true });
+  if (!own || !agents.every((l) => own.isDispatchLine(l, { helper: true }))) return none;
+  const header = own.dispatchHeader ?? null;
+  if (!header) return { reviewers: agents, merge, ready: false };
+  return i >= 0 && lines[i] === header ? { reviewers: [lines[i], ...agents], merge, ready: false } : none;
 }
 
 /**
@@ -1018,6 +1022,7 @@ module.exports = {
   releaseLock,
   trackWorktreeVerdict,
   RECEIVE_CLAIMED,
+  RECEIVE_DONE,
   ONE_PER_PULSE,
   freshQueue,
   afterDefer,

@@ -30,8 +30,9 @@ const QUEUE_HOOKS = [
   { file: 'hook-track-end.mjs', events: ['SubagentStop'], what: 'end gate for tracks' },
   {
     file: 'hook-after-compact.mjs',
-    events: ['PreCompact', 'SessionStart'],
-    what: 'recovery after compaction',
+    // CLEAR-WINDOW-1/3: also PostToolUse (the clear window after a push) and SessionEnd (who typed /clear).
+    events: ['PostToolUse', 'PreCompact', 'SessionEnd', 'SessionStart'],
+    what: 'recovery after compaction and the clear window',
   },
   { file: 'hook-session-end.mjs', events: ['SessionEnd'], what: 'session cost at session end' },
   // HOOK-MERGE-1: the context hook also records the thinking level (its former own hook is folded in).

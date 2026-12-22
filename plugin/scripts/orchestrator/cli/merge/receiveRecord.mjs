@@ -21,7 +21,7 @@ import { logEvent } from '../events.mjs';
 import { coveredLine, proposeGate } from '../gate.mjs';
 import { proposeRuleGates } from '../catalog.mjs';
 import { secretWhere } from './receiveChecks.mjs';
-import { stopOnMovedPin, trackGates } from './evidence.mjs';
+import { stopOnMovedPin, trackEvidenceQuery, trackGates } from './evidence.mjs';
 import { batchSlotLine } from './batchSlotLine.mjs';
 
 const GUIDANCE = require('./lib/guidance.js');
@@ -97,26 +97,67 @@ export function partOutput(res, hostId) {
   return lines;
 }
 
+/**
+ * CLW-2 (LOG-8): the closing line of a report delivery (cli/merge/receive.mjs reportDelivery) in place of the merge line.
+ * There is no commit, so `merge` has nothing to take in (it stops on a branch with no commits); the task ends with
+ * `set <id> done`, which still waits for open wiring and review items and runs the merge's review gate
+ * (REVIEW-GATE-HOLES-1: cli/taskEdit.mjs reviewForDone, lib/reviewItems.js doneGate). Pure.
+ * @param {string} id
+ * @param {{ reviewed?: boolean, cli?: string }} [o] reviewed: reviewers were started for it
+ */
+export function reportDoneLine(id, { reviewed = false, cli = 'ravenseat' } = {}) {
+  return (
+    `REPORT DELIVERY: ${id} delivered a report and no commits, so there is nothing to merge (no empty commit, no ` +
+    `${cli} merge). Next: ${reviewed ? 'after an approved review, ' : ''}${cli} set ${id} done --remark "report delivered" ` +
+    `(read the report's owner questions and assumptions first${reviewed ? '; set done runs the review gate, as merge does' : ''}).`
+  );
+}
+
+/**
+ * L2: the open M/L review items the branch's commits claim to fix (`FIXES <key>`), read before the review package is
+ * written so the reviewers see the claims (WEEKEND-REVIEW-1). Only commits in base..tip count (RI.commitsFromLog).
+ * @returns {{ claims: { key: string, sha: string }[], skipped: { key: string, sha: string, reason: string }[] }}
+ */
+export function commitFixesOf(o, base, tip) {
+  const RI = require('./lib/reviewItems.js');
+  if (!base || !tip || !RI.openItems(o).length) return { claims: [], skipped: [] };
+  const range = `${base}..${tip}`;
+  const commits = RI.commitsFromLog(git(['log', '-z', '--format=%H%n%B', range]), (git(['rev-list', range]) ?? '').split(/\s+/).filter(Boolean));
+  if (!commits.some((c) => RI.parseCommitFixes(c.message).length)) return { claims: [], skipped: [] };
+  return RI.commitFixClaims(o, {
+    commits,
+    isAfterItem: (item, sha) =>
+      Boolean(item.sha) && sha !== item.sha && git(['merge-base', '--is-ancestor', item.sha, sha]) !== null,
+    diffFor: (item, sha) =>
+      item.sha
+        ? git(['-c', 'core.quotepath=off', 'diff', '-U0', item.sha, sha, '--', String(item.file).replace(/\\/g, '/')])
+        : null,
+  });
+}
+
 /** The record and the closing lines of `ravenseat receive` (the last step; everything before it is passed in). */
 export function receiveRecord({
   id, o0, gi, folder, scratch, branch, result, asked, openQuestion, trackFound, trackReply, files, reportText,
   gateCheck, doneCheck, recordAttempt, secretScan, evidenceRead, evidenceWarn, reviewerList, reviewers, reviewTip,
   reviewBase, picked, delta, copied, customReviewers, dbObjects, weak, signalRecord, signalNew, dangerValues, redBase,
-  fixKind, catalogCheck, wiringRead, prompts, diff, pin,
+  fixKind, catalogCheck, wiringRead, prompts, diff, pin, commitFixes = { claims: [], skipped: [] }, reportOnly = false,
 }) {
   const DSIG = require('./lib/decisionSignals.js');
   const MDG = require('./lib/mergeDanger.js');
   const DR = require('./lib/deltaReview.js');
   const CC = require('./lib/catalogChecks.js');
+  const RI = require('./lib/reviewItems.js');
   const rules = receiveRules(o0); // VER-1: the rules stamp, read before the lock
   // FOLD-2b: the per-part verdict (lib/logic/foldParts.js receiveParts), printed at the end of receive.
   let partLines = [];
+  let claimed = [];
   const r = edit((queue) => {
     const o = queue.tasks.find((x) => x.id === id);
     // RECEIVE-SNAPSHOT-1 (lib/receivePin.js): under the queue lock, before the first field is set: the branch still at the
     // pinned tip, the same active attempt, the same report. Otherwise the receive is superseded and nothing is written
     // (die exits before edit writes the queue).
     stopOnMovedPin(id, pin, { task: o });
+    claimed = RI.recordClaims(o, commitFixes.claims, new Date().toISOString());
     if (o.status !== 'review') {
       const s = L.setStatus(o, 'review', new Date().toISOString());
       if (s.error) die(s.error);
@@ -224,6 +265,16 @@ export function receiveRecord({
     `${id}: review · ${result ? result.line : 'no RESULT line (read trackReply.md)'}\n` +
       `Package: ${folder} (00-package.md; ${copied.length} file(s), ${dbObjects.length} DB object(s))`,
   );
+  if (claimed.length)
+    console.log(
+      `CLAIMED FIXED (the track's word, not verified): ${claimed.length} review item(s) stay open until a green delta review or ` +
+        `${CLI} review-item closes them: ` +
+        commitFixes.claims.filter((c) => claimed.includes(c.key)).map((c) => `${c.key} (${c.sha.slice(0, 12)})`).join(', '),
+    );
+  if (commitFixes.skipped.length)
+    console.log(
+      `CLAIM SKIPPED: ${commitFixes.skipped.map((s) => `${s.key} (${s.reason})`).join('; ')}`,
+    );
   // The open wiring items: said here, where the merge command is read, since done waits for them.
   const wiringOpen = WI.openItems(r);
   if (wiringOpen.length) {
@@ -272,6 +323,7 @@ export function receiveRecord({
   // The report cap (about 1,500 chars); the long part belongs in track-result.md.
   const capWarning = L.reportCapWarning(trackReply);
   if (capWarning) console.log(capWarning);
+  { const routeLine = require('./lib/findingLine.js').deliveryRouteLine(r, { cfg: CONFIG, cli: CLI }); if (routeLine) console.log(routeLine); }
   if (evidenceRead?.evidence) console.log(`QA evidence: ${L.evidenceText(evidenceRead.evidence)}`);
   if (evidenceWarn) console.log(evidenceWarn);
   // A known bug the track says can happen again (`GATE <failure class>` in track-result.md). Never stops the delivery.
@@ -312,8 +364,9 @@ export function receiveRecord({
     let joinsBatch = false;
     try {
       const GE = require('./lib/gateEvidence.js');
-      const commands = trackGates(r, { tip }).commands;
-      joinsBatch = Boolean(tip && BM.receiveWaived(r, tip, GE.readStore(GE.storeFile(FOLDER)).entries, { commands, setupHash: GE.setupHash(CONFIG.gates) }));
+      // AUDIT-1812C-CORE-1 (H1): the query batch merge asks (trackEvidenceQuery: rows and changed), so this line and the batch agree.
+      const query = trackEvidenceQuery(trackGates(r, { tip }), tip);
+      joinsBatch = Boolean(tip && BM.receiveWaived(r, tip, GE.readStore(GE.storeFile(FOLDER)).entries, { ...query, setupHash: GE.setupHash(CONFIG.gates) }));
     } catch {
       joinsBatch = false; // the store cannot be read: merge runs the gate, so the solo line is the true one
     }
@@ -327,14 +380,17 @@ export function receiveRecord({
         ? require('./lib/controls.js').lightReviewLine(x.reasons, CLI)
         : x.signal
           ? `Review signal: ${x.type} for ${x.reasons.join('; ')} (review.signals in queue.config.json; ${CLI} helpers shows the hit rate).`
-          : `Helper agent ${x.type}: ${x.reasons.join(', ')} (ravenseat helpers off ${x.type} turns it off).`,
+          : x.raised
+            ? `Raised review (${x.type}): ${x.reasons.join('; ')}.`
+            : `Helper agent ${x.type}: ${x.reasons.join(', ')} (ravenseat helpers off ${x.type} turns it off).`,
     );
   if (prompts.length)
     for (const l of L.concurrentBlock(
       // REVIEW-SHA-1 fix round 1 (H1): with a binding, the dispatch line is a pointer message that carries it, so the
       // reviewer's first message binds its report however the orchestrator starts it (the file's content holds it too).
+      // HN-4: neutral helper descriptors (role, prompt, message); the running host's adapter writes the lines.
       prompts.map((p) => ({
-        subagent_type: p.type,
+        role: p.type,
         prompt: p.file,
         bare: customReviewers.has(p.type),
         ...(p.binding ? { message: require('./lib/reviewItems.js').reviewerMessage(p.file, p.binding) } : {}),
@@ -345,13 +401,15 @@ export function receiveRecord({
     console.log(
       `Class ${o0.class}: no review (config().reviewers has none for the class, and no helper agent is on and hits).`,
     );
+  // CLW-2: a report delivery (class U, no commits) has nothing to merge; the line says how it ends instead.
+  if (reportOnly) console.log(reportDoneLine(id, { reviewed: prompts.length > 0, cli: CLI }));
   // A PARTIAL delivery was told above not to be merged, and what to do next.
-  if (result?.status !== 'PARTIAL') console.log(
+  else if (result?.status !== 'PARTIAL') console.log(
     // merge finds the scratchpad in the task or the environment; a folder given only with this command must be given again.
     `Merge (${prompts.length ? 'after an approved review, ' : ''}from Bash): ${CLI} merge ${id}${o0.scratchpad || process.env.QUEUE_SCRATCHPAD ? '' : ` --scratchpad "${scratch}"`}  ` +
       `(by hand: merge-track.mjs ${branch} --wave-base ${o0.head_start ?? '<HEAD at start>'})`,
   );
-  if (result?.status !== 'PARTIAL') { const slot = batchSlotLine(id); if (slot) console.log(slot); }
+  if (result?.status !== 'PARTIAL' && !reportOnly) { const slot = batchSlotLine(id); if (slot) console.log(slot); }
   // The end of a track is a natural checkpoint for the parallelism.
   parallelWarning();
   // IN-9 #61: the open owner questions in one line the orchestrator repeats in the chat (never a blocking dialog).

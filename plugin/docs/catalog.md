@@ -286,6 +286,28 @@ The review package gets the same lines. A catalog without `applies` anywhere giv
 No setting of its own: it is only text, inside the same cap. **Project catalog** in Decisions says it in plain words on the card: "Applies to: D tasks,
 visual".
 
+**Example: a domain guide.** A guide only one kind of task needs, such as the rules for database work, fits as an entry
+with `applies` by domain and no paths. Only tasks in the domain `db` get its invariant in the mission, so the other
+tracks start with a smaller context, and the long guide stays in the plan entry the line points to:
+
+```markdown
+---
+id: D-0012
+title: Database guide for db tasks
+status: proposed
+paths: []
+applies: {"domain": ["db"]}
+invariant: A schema change ships as a new migration file with a rollback step, and every new table has row level access rules.
+plan: PL-DB-GUIDE
+---
+The short why; the full guide (naming, indexes, how to test a migration) is in PL-DB-GUIDE.
+```
+
+The task's mission then shows it as `D-0012 (domain db): A schema change ships as a new migration file ...`. A UI
+task in the same project never sees it. Written this way (by `catalog propose`) the entry is still a proposed choice:
+a db task sees it under the proposed choices, and it binds nothing. It binds only after `catalog accept D-0012 --by
+owner`, which writes `status: accepted` with the owner's record; then it stands under "Design choices that hold".
+
 **The cap and the measurement.** The excerpt stays within 1500 tokens (a token counted as four characters). Items go in in the order binding choices, prefer lines, proposed choices, reuse rows, dependency rows
 while the whole text still fits, so the dependency rows are cut before the reuse rows (only the index's tagged
 blocks, with `catalog.index` on, go before them). The heading says what it used and what was cut:

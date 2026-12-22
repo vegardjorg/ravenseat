@@ -23,7 +23,8 @@
 //   - plans (PG-6, only when the server passes the register): the built plans' estimate against the outcome and the
 //     accuracy record per size (lib/planPostCheck.js section);
 //   - efficiency (EFF-0b): the Efficiency block over the last 28 days, the same numbers as the Efficiency lines of
-//     `ravenseat cost` (costFigures and efficiencyBlock below are the one source for both).
+//     `ravenseat cost` (costFigures and efficiencyBlock below are the one source for both);
+//   - briefs (BR-3): fix rounds per accepted task by the brief set stamped at start, the same 28 days (briefSetSection).
 // The context cap is the compaction window from Claude Code's settings files (`compactWindow`), 300k when none sets it.
 // Pure functions without I/O. Tested in lib/__tests__/statisticsSections.test.ts.
 // =============================================================
@@ -137,9 +138,50 @@ function fiveHourQuota(observed, now = Date.now()) {
   };
 }
 
+/**
+ * ST-B: the cost per merged task all in for [from, to): the measured subagent cost (costEstimate.perMergedChange) plus the
+ * orchestrator's own session cost (costMeasures.orchestratorSplit), over the tasks merged in it. `usd` is null without a
+ * merged task; `share_pct`, `warn` and `warn_pct` are the orchestrator share and its warning (null without a session).
+ */
+function allInCost({ queue, events, rows, from, to }) {
+  const pm = CE.perMergedChange({ queue, events, from, to });
+  let orch = null;
+  try {
+    orch = CM.orchestratorSplit({ rows: rows ?? [], events, from, to, merged: pm.merged });
+  } catch {
+    orch = null; // error-ignored: the tile then shows the subagents' cost only
+  }
+  const orchUsd = orch?.sessions ? Number(orch.usd) || 0 : 0;
+  const total = (Number(pm.total_usd) || 0) + orchUsd;
+  return {
+    merged: pm.merged ?? 0,
+    total_usd: round(total, 2),
+    usd: pm.merged ? round(total / pm.merged, 2) : null,
+    orchestrator_usd: round(orchUsd, 2),
+    share_pct: orch?.sessions ? (orch.share_pct ?? null) : null,
+    warn: Boolean(orch?.sessions && orch.warn),
+    warn_pct: orch?.warn_pct ?? null,
+  };
+}
+
+/** ST-B: the median of the merged root tasks' own cost in [from, to) (costEstimate.taskTotals), null without one. */
+function directMedian({ queue, events, from, to }) {
+  const tasks = (queue?.tasks ?? []).filter((o) => o && !L.isExternalRow(o));
+  const byId = new Map(tasks.map((o) => [o.id, o]));
+  const inWin = (t) => Number.isFinite(t) && t >= from && t < to;
+  const accepted = tasks.filter((o) => o.status === 'done' && inWin(Date.parse(o.done ?? '')) && CE.rootOf(o, byId) === o);
+  const totals = new Map(CE.taskTotals({ queue, events }).map((r) => [r.id, r]));
+  const m = S.median(accepted.map((o) => totals.get(o.id)).filter((r) => r && r.usd > 0).map((r) => r.usd));
+  return m == null ? null : round(m, 2);
+}
+
 /** The top row's own figures (the rest come from queueStatistics and the flow figures). */
-function topFigures({ queue, costQueue = null, events, inOutPerDay, responseTime, observed, now }) {
+function topFigures({ queue, costQueue = null, events, rows = [], inOutPerDay, responseTime, observed, now, windowDays = S.WINDOW_DAYS, growing = null }) {
   const per = (from, to) => CE.perMergedChange({ queue: costQueue ?? queue, events, from, to });
+  const win = S.windowOf(windowDays) * DAY_MS;
+  const cq = costQueue ?? queue;
+  const allIn = allInCost({ queue: cq, events, rows, from: now - win, to: now + 1 });
+  const before = allInCost({ queue: cq, events, rows, from: now - 2 * win, to: now - win });
   const thisWeek = per(now - WEEK_MS, now + 1);
   const lastWeek = per(now - 2 * WEEK_MS, now - WEEK_MS);
   const open = openQuestions(queue);
@@ -148,6 +190,12 @@ function topFigures({ queue, costQueue = null, events, inOutPerDay, responseTime
   const net = (list) => list.reduce((s, r) => s + r.in - r.out, 0);
   const days = inOutPerDay ?? [];
   return {
+    // ST-B: the first top tile, all in over the page's window, with the direct median and the previous window.
+    costAllIn: {
+      ...allIn,
+      direct_median: directMedian({ queue: cq, events, from: now - win, to: now + 1 }),
+      previous: before.usd,
+    },
     costTrend: {
       this: thisWeek.merged ? round(thisWeek.usd_per_merged, 2) : null,
       last: lastWeek.merged ? round(lastWeek.usd_per_merged, 2) : null,
@@ -158,12 +206,16 @@ function topFigures({ queue, costQueue = null, events, inOutPerDay, responseTime
       open: open.length,
       oldest_min: oldestMin,
       warn: (responseTime?.median ?? 0) > WAIT_WARN_MEDIAN_MIN || (oldestMin ?? 0) > WAIT_WARN_OLDEST_MIN,
+      // ST-B: an open question older than the warning (the Needs attention strip names it).
+      oldest_warn: (oldestMin ?? 0) > WAIT_WARN_OLDEST_MIN,
+      oldest_warn_min: WAIT_WARN_OLDEST_MIN,
     },
     quota: weekQuota(observed, now),
     // ST-DATA-1: the 5-hour window on its own too, so the tile shows it when there is no 7-day reading.
     fiveHour: fiveHourQuota(observed, now),
     // The queue grew in both of the last two weeks (the in-versus-out tile turns warn only then).
-    growing: days.length >= 14 && net(days.slice(-14, -7)) > 0 && net(days.slice(-7)) > 0,
+    // ST-B: queueStatistics' two-week figure when given (a 7-day window has too few days for the fallback).
+    growing: typeof growing === 'boolean' ? growing : days.length >= 14 && net(days.slice(-14, -7)) > 0 && net(days.slice(-7)) > 0,
   };
 }
 
@@ -278,6 +330,25 @@ function runningAt(tasks, t, now) {
   return n;
 }
 
+/**
+ * runningAt for many points in time over the same tasks (STATS-28D-SPEED-1): each task's start and end parsed once,
+ * not once per gate row (seconds for a 28-day window on a long queue). `count(t)` gives what runningAt(tasks, t, now) gives.
+ */
+function runningCounter(tasks, now) {
+  const spans = [];
+  for (const o of tasks) {
+    const a = Date.parse(o.started ?? '');
+    if (!Number.isFinite(a)) continue;
+    const end = Date.parse(o.delivered ?? '') || Date.parse(o.done ?? '') || (L.ACTIVE?.has?.(o.status) ? now : NaN);
+    if (Number.isFinite(end)) spans.push(a, end);
+  }
+  return (t) => {
+    let n = 0;
+    for (let i = 0; i < spans.length; i += 2) if (spans[i] <= t && spans[i + 1] > t) n += 1;
+    return n;
+  };
+}
+
 /** p50 and p95 (nearest rank) of a list, or nulls. */
 const spread = (xs) => ({ p50: S.percentile(xs, 50), p95: S.percentile(xs, 95), n: xs.length });
 
@@ -301,7 +372,7 @@ function machineSection({ queue, gateRows, loadRows, days, tz, now }) {
   const waits = new Map(days.map((d) => [d, []]));
   const buckets = { 1: [], 2: [], 3: [], '4+': [] };
   const durations = [];
-  const tasks = (queue?.tasks ?? []).filter((o) => o && !L.isExternalRow(o));
+  const running = runningCounter((queue?.tasks ?? []).filter((o) => o && !L.isExternalRow(o)), now);
   let lowestGateFree = null;
   for (const r of gateRows ?? []) {
     if (r?.event !== 'gate') continue;
@@ -316,7 +387,7 @@ function machineSection({ queue, gateRows, loadRows, days, tz, now }) {
     durations.push(d);
     // The run started duration_s before its row; count the tracks running then (a base gate counts as 1).
     const at = Date.parse(r.time) - d * 1000;
-    const n = Math.max(1, runningAt(tasks, at, now));
+    const n = Math.max(1, running(at));
     buckets[n >= 4 ? '4+' : String(n)].push(d);
   }
   const waitAll = [...waits.values()].flat();
@@ -700,6 +771,50 @@ function efficiencySection({ queue, eventRows, events, now, efficiency = {} }) {
 }
 
 /**
+ * BR-3: fix rounds per accepted task by brief set over the last EFFICIENCY_DAYS days (the "before" data is the same
+ * window). Accepted as in efficiencyBlock (root tasks done in the window; a fix task counts with the task it fixes);
+ * fix rounds as the flow figures count them (eventStatistics.fixRounds). The set is the task's `briefs` stamp
+ * (lib/briefs.js stamp, written at start) without the versions: "before briefs" when the task has no stamp, "no brief"
+ * when it was stamped with none. One row (key fixRoundsByBriefs) for the board's Brief effectiveness fold; no rows
+ * without an accepted task, so the fold stays hidden. Small numbers: a signal, not proof.
+ * @returns {{ groups: { set: string, tasks: number, rounds: number, per_task: number }[], rows: object[] }}
+ */
+function briefSetSection({ queue, now = Date.now() }) {
+  const from = now - EFFICIENCY_DAYS * DAY_MS;
+  const tasks = (queue?.tasks ?? []).filter((o) => o && !L.isExternalRow(o));
+  const byId = new Map(tasks.map((o) => [o.id, o]));
+  const BEFORE = 'before briefs';
+  const by = new Map();
+  for (const o of tasks) {
+    const t = Date.parse(o.done ?? '');
+    if (o.status !== 'done' || !(t >= from && t <= now) || CE.rootOf(o, byId) !== o) continue;
+    const set = !Array.isArray(o.briefs)
+      ? BEFORE
+      : [...new Set(o.briefs.map((b) => String(b).split('@')[0]))].sort().join('+') || 'no brief';
+    const g = by.get(set) ?? { set, tasks: 0, rounds: 0 };
+    g.tasks += 1;
+    g.rounds += ES.fixRounds(o);
+    by.set(set, g);
+  }
+  const groups = [...by.values()]
+    .map((g) => ({ ...g, per_task: round(g.rounds / g.tasks, 2) }))
+    .sort((a, b) => (b.set === BEFORE) - (a.set === BEFORE) || b.tasks - a.tasks || (a.set < b.set ? -1 : a.set > b.set ? 1 : 0));
+  if (!groups.length) return { groups, rows: [] };
+  const text = groups.map((g) => `${g.set} ${g.per_task} (${g.tasks} task${g.tasks === 1 ? '' : 's'})`).join(' · ');
+  return {
+    groups,
+    rows: [
+      {
+        key: 'fixRoundsByBriefs',
+        label: 'Fix rounds per task by brief set',
+        text,
+        help: `Fix rounds per accepted task over the last ${EFFICIENCY_DAYS} days, by the briefs the mission had (stamped at start). "before briefs": started before the stamp. Fewer than about 15 tasks in a set is a signal, not proof.`,
+      },
+    ],
+  };
+}
+
+/**
  * ST-DATA-1: the orchestrator's own cost over the tab's window: the whole lib/costMeasures.js orchestratorSplit answer
  * (by kind, pulse turns and USD, share, per merged task) with a `state`: 'ok', 'empty' (no orchestrator session with
  * usage columns in the window) or 'error' ({ state, error } only). The board names the token and waiting charts
@@ -727,20 +842,36 @@ function orchestratorCost({ queue, rows, events, from, to }) {
  *   `costQueue` (ST-DATA-1): the queue for the cost figures (lib/costMeasures.js measuredQueue), default `queue`;
  *   `cost.orchestrator` is orchestratorCost over the session rows in `eventRows`
  */
-function sections({ queue, costQueue = null, rows, eventRows = null, gateRows = [], loadRows = [], findings = [], observed = null, cap = S.CONTEXT_CAP, statistics, plans = null, efficiency = {}, now = Date.now(), tz = TK.TZ }) {
-  const days = S.daysBackward(now, S.WINDOW_DAYS, tz);
+function sections({ queue, costQueue = null, rows, eventRows = null, gateRows = [], loadRows = [], findings = [], observed = null, cap = S.CONTEXT_CAP, statistics, plans = null, efficiency = {}, now = Date.now(), tz = TK.TZ, windowDays = S.WINDOW_DAYS }) {
+  // ST-B: the page's window (7, 14 or 28 days); Efficiency keeps its own EFFICIENCY_DAYS (ravenseat cost parity).
+  const win = S.windowOf(windowDays);
+  const days = S.daysBackward(now, win, tz);
   const events = TK.usageEvents(rows ?? [], tz);
   // ST-DATA-1: the cost figures read the measured queue (lib/costMeasures.js measuredQueue), the rest the whole queue.
   const cq = costQueue ?? queue;
   return {
+    windowDays: win,
     efficiency: efficiencySection({ queue: cq, eventRows: eventRows ?? rows, events, now, efficiency }),
-    top: topFigures({ queue, costQueue: cq, events, inOutPerDay: statistics?.inOutPerDay, responseTime: statistics?.keyFigures?.responseTime, observed, now }),
+    top: topFigures({
+      queue,
+      costQueue: cq,
+      events,
+      rows: eventRows ?? rows,
+      inOutPerDay: statistics?.inOutPerDay,
+      responseTime: statistics?.keyFigures?.responseTime,
+      observed,
+      now,
+      windowDays: win,
+      growing: statistics?.keyFigures?.growing ?? null,
+    }),
     cost: {
       ...costSection({ queue: cq, rows, events, days, cap, tz, now }),
-      orchestrator: orchestratorCost({ queue: cq, rows: eventRows ?? rows, events, from: now - S.WINDOW_DAYS * DAY_MS, to: now + 1 }),
+      orchestrator: orchestratorCost({ queue: cq, rows: eventRows ?? rows, events, from: now - win * DAY_MS, to: now + 1 }),
     },
     machine: machineSection({ queue, gateRows, loadRows, days, tz, now }),
-    quality: qualitySection({ gateRows, findings, from: now - S.WINDOW_DAYS * DAY_MS, tasks: queue?.tasks ?? [], now }),
+    quality: qualitySection({ gateRows, findings, from: now - win * DAY_MS, tasks: queue?.tasks ?? [], now }),
+    // BR-3: the Brief effectiveness fold (board/statistics.js briefFold); EFFICIENCY_DAYS like the Efficiency block.
+    briefs: briefSetSection({ queue, now }),
     // PG-6 (lib/planPostCheck.js): the built plans against their estimates. Only when the caller passes the register
     // ({ entries, measureFor }) with plans.postCheck on; all time, not the window, since a plan spans weeks.
     ...(plans ? { plans: require('./planPostCheck.js').section({ entries: plans.entries ?? [], queue, events, measureFor: plans.measureFor }) } : {}),
@@ -756,7 +887,9 @@ module.exports = {
   weekQuota,
   fiveHourQuota,
   orchestratorCost,
+  briefSetSection,
   runningAt,
+  runningCounter,
   slimGateRow,
   sections,
   EFFICIENCY_DAYS,

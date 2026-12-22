@@ -1,6 +1,9 @@
-node scripts/orchestrator/queue.mjs resolve <question> [...] [--answer "..."] [--by "..."]   (the owner's answer has come: with
-                                                               a timestamp in `resolutions`, the answer optional; with
-                                                               --answer every task waiting on the question gets
+node scripts/orchestrator/queue.mjs resolve <question> [...] --answer "..." [--by "..."]   (the owner's answer has come: with
+                                                               a timestamp in `resolutions`; --answer or --choice is
+                                                               required on an open question (a bare resolve there is
+                                                               refused and writes nothing; on an answered one it marks
+                                                               it resolved again and keeps the answer);
+                                                               every task waiting on the question gets
                                                                the addition "OWNER_ANSWER <id> (<date>): <answer>" in
                                                                the mission, once)
 node scripts/orchestrator/queue.mjs resolve <question> --choice <n|text> [--answer "note"] [--by "..."]   (picks one of
@@ -11,6 +14,8 @@ resolve ... --early   (answers a checkpoint question, CP-<plan>, before its stag
                       refuses one that is still hidden. Adjust and Stop park the tasks waiting on it, lib/checkpoint.js)
 resolve ... --keep   (with --answer or --choice: also writes the answer as a proposed design choice in the catalog,
                       catalog.captureAnswers; never accepted, the owner runs `catalog accept` later)
+resolve ... --help | -h   (anywhere in the words: prints this text and writes nothing; so does every owner command:
+                          question, resolutions, approve, proposals, qa)
 `waiting_on` takes ONLY registered question ids (letters, digits, ".", "_", "-", at most 40 chars, no
 whitespace) with text and type in `question`. add and edit REJECT (all or nothing) a new id that is not
 registered, unless the add file registers it in { tasks, question }; free text is stopped. edit-many and the board

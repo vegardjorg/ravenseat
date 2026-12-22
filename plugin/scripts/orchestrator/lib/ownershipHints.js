@@ -75,4 +75,240 @@ function hintLines(o, tasks, { ravenseat = 'ravenseat' } = {}) {
   ];
 }
 
-module.exports = { MAX_CHANGED, changedFilesOf, coChangeHints, hintLines };
+// ---- TASKQ-HINTS-1: mirror files, parallel code paths and direct test importers ---------------------------------------
+//
+// plans/reports/task-failure-patterns-2026-12-18.md (TASKQ-REVIEW-1, section 7): C1 (owned files, callers or tests
+// missing), C4 (a mirror or register file forgotten) and C5 (a rule added on one code path, missing on its twin) cause
+// most fix rounds. Two add-time hints for them, both advice only (never a refusal):
+//   - MIRROR_PAIRS, a small static table of files that change together (checked against the code on 18.12): a task that
+//     owns one side and neither owns nor reads the other gets ONE line with a ready `edit --files` fix;
+//   - testImporterLine: the existing test files that import an owned source file directly, top 6 by name, in addition to
+//     startChecks testFileLine (the <stem>.test.* NOTE) and the history-based OWNERSHIP HINT above.
+// A mechanical add (mechanicalAdd: base gate, ci watch, review-item and the other machine writers) gets neither.
+
+/** added_by of a task a machine writes, not a person or the orchestrator: no strict refusal, no new hint lines. */
+const MECHANICAL_BY = /^(?:base gate|ci watch|ravenseat review-item|gate agent|checks agent|inspection agent|kickstart agent)$/i;
+
+/** Is the task written by one of the queue's own machine writers (lib/baseHealth.js, ciWatch.js, reviewItems.js ...)? */
+function mechanicalAdd(task) {
+  return MECHANICAL_BY.test(String(task?.added_by ?? '').trim());
+}
+
+const ORCH = 'plugin/scripts/orchestrator/';
+/**
+ * The files that change together. `a` and `b` are the two sides (repo paths); owning any file of one side and no file
+ * of the other (nor reading one) names the other side's files. At most 10 pairs, each with its one-line reason.
+ */
+const MIRROR_PAIRS = Object.freeze([
+  {
+    a: [`${ORCH}lib/mergeGuard.js`],
+    b: [`${ORCH}lib/controlFiles.js`],
+    why: 'both keep a list of guarded paths (the merge guard and the control-file write guard)',
+  },
+  {
+    a: [`${ORCH}merge-track.mjs`, `${ORCH}cli/merge/mergeSteps.mjs`],
+    b: [`${ORCH}lib/batchMerge.js`, `${ORCH}cli/merge.mjs`],
+    why: 'the solo and the batch merge path: a rule added on one is missing on the other',
+  },
+  {
+    a: ['plugin/hooks/hooks.json'],
+    b: ['plugin/settings.queue.json'],
+    why: 'both ship the same hook set (the plugin install and the queue settings)',
+  },
+  {
+    a: [`${ORCH}lib/store/families.js`],
+    b: [`${ORCH}lib/writeGuard.js`],
+    why: 'a new data file goes in the store register and the write guard',
+  },
+  {
+    a: [`${ORCH}cli/tasks.mjs`],
+    b: [`${ORCH}cli/taskEdit.mjs`],
+    why: 'the add and the edit path run the same task checks',
+  },
+]);
+/** The env variable rule: a new RAVENSEAT_/QUEUE_/CLAUDE_ variable the tests read must be in vitest.config.mjs KEEP_ENV. */
+// A repo file, not a data folder file: lower-case name, so storeRegister.test.ts (DATA-GUARD-1) does not read the
+// `const UPPER = '<x>.mjs'` form as a script the queue writes into the data folder.
+const keepEnvFile = 'vitest.config.mjs';
+const ENV_NAME = /\b(?:RAVENSEAT|QUEUE|CLAUDE)_[A-Z0-9_]+\b/;
+const NEW_WORD = /\bnew\b/i;
+
+const strs = (x) => (Array.isArray(x) ? x.filter((s) => typeof s === 'string' && s.trim()) : []);
+/** The paths the task owns, reads or shares (any of them counts as "has the other side"). */
+const coveredList = (o) =>
+  [...strs(o?.owned_files), ...strs(o?.reads), ...strs(o?.shared_patch), ...strs(o?.hotspot_patch)].map((p) => norm(p.trim()));
+
+/**
+ * The mirror pairs where the task owns one side and has none of the other (owned, read or shared).
+ * Built-in Ravenseat MIRROR_PAIRS and vitest.config.mjs KEEP_ENV apply only when `isPluginSource !== false`;
+ * any project may configure its own `mirrorPairs: [{ a, b, why }]`.
+ * @returns {{ owned: string[], missing: string[], why: string }[]}
+ */
+function mirrorHints(o, { isPluginSource = true, mirrorPairs = null } = {}) {
+  const own = strs(o?.owned_files).map((p) => norm(p.trim()));
+  if (!own.length) return [];
+  const lists = coveredList(o);
+  const has = (f, list) => list.some((g) => fileOverlap(f, g));
+  const custom = Array.isArray(mirrorPairs)
+    ? mirrorPairs.filter((p) => p && Array.isArray(p.a) && Array.isArray(p.b) && typeof p.why === 'string' && p.a.length && p.b.length)
+    : [];
+  const pairs = [...(isPluginSource !== false ? MIRROR_PAIRS : []), ...custom];
+  const out = [];
+  for (const p of pairs)
+    for (const [mine, other] of [[p.a, p.b], [p.b, p.a]]) {
+      const owned = mine.filter((f) => has(f, own));
+      if (!owned.length || other.some((f) => has(f, lists))) continue;
+      out.push({ owned, missing: [...other], why: p.why });
+    }
+  if (isPluginSource !== false) {
+    const text = `${o?.title ?? ''}\n${typeof o?.mission === 'string' ? o.mission : ''}`;
+    const envLine = text.split(/\r?\n/).find((l) => ENV_NAME.test(l) && NEW_WORD.test(l));
+    if (envLine && !has(keepEnvFile, lists))
+      out.push({
+        owned: [envLine.match(ENV_NAME)[0]],
+        missing: [keepEnvFile],
+        why: 'vitest.config.mjs deletes every RAVENSEAT_/QUEUE_/CLAUDE_ variable not in KEEP_ENV from the test run',
+      });
+  }
+  return out;
+}
+
+/** TASKQ-HINTS-1: ONE line for all mirror pairs of a task, with a ready `edit --files` fix, or null. Pure. */
+function mirrorHintLine(o, { ravenseat = 'ravenseat', isPluginSource = true, mirrorPairs = null } = {}) {
+  if (!o?.id || mechanicalAdd(o)) return null;
+  const h = mirrorHints(o, { isPluginSource, mirrorPairs });
+  if (!h.length) return null;
+  const missing = [...new Set(h.flatMap((x) => x.missing))];
+  const files = [...new Set([...strs(o.owned_files).map((p) => p.trim()), ...missing])];
+  return (
+    `MIRROR HINT ${o.id}: ${h.map((x) => `${x.owned.join(', ')} without ${x.missing.join(', ')} (${x.why})`).join('; ')}. ` +
+    `If the change reaches them, own them now: ${ravenseat} edit ${o.id} --files ${files.join(',')}`
+  );
+}
+
+const SOURCE = /\.[cm]?[jt]sx?$/i;
+const TEST = /(?:^|\/)__tests__\/|\.(?:test|spec)\.[cm]?[jt]sx?$/i;
+/** At most this many test importers are named. */
+const MAX_TEST_IMPORTERS = 6;
+const SPEC = /(?:\bfrom\s*|\brequire\s*\(\s*|\bimport\s*\(\s*|\bimport\s+)['"`]([^'"`\n]+)['"`]/g;
+const noExt = (p) => p.replace(/\.[cm]?[jt]sx?$/i, '');
+
+/** Does the test file at `testPath` with this text import `source` directly (a relative specifier that resolves to it)? */
+function importsFile(testPath, text, source) {
+  const path = require('node:path').posix;
+  const dir = path.dirname(testPath);
+  const want = noExt(source);
+  for (const m of String(text ?? '').matchAll(SPEC)) {
+    const spec = m[1];
+    if (!spec.startsWith('.')) continue;
+    const r = path.normalize(path.join(dir, spec));
+    if (r === source || noExt(r) === want) return true;
+  }
+  return false;
+}
+
+/**
+ * TASKQ-HINTS-1 (2): the NOTE naming the existing test files that import an owned source file directly and that the task
+ * does not own, read or share, top 6 by name, or null. The test named like the source (<stem>.test.*) is left out:
+ * startChecks testFileLine names it. The readers are passed in, so this stays pure.
+ * @param {{ readText: (p: string) => string | null, filesWith: (word: string) => string[], ravenseat?: string }} r
+ */
+function testImporterLine(o, { readText, filesWith, ravenseat = 'ravenseat', skip = [] } = {}) {
+  if (!o?.id || mechanicalAdd(o) || typeof readText !== 'function' || typeof filesWith !== 'function') return null;
+  // `skip`: the files startChecks callerHintLine already prints for this task (callerHintPrinted), one line per file.
+  const lists = [...coveredList(o), ...strs(skip).map((p) => norm(p.trim()))];
+  const sources = strs(o.owned_files)
+    .map((p) => norm(p.trim()))
+    .filter((p) => SOURCE.test(p) && !TEST.test(p) && !/[*?[\]]/.test(p));
+  const found = new Set();
+  for (const src of sources) {
+    const stem = noExt(src.split('/').pop());
+    if (stem.length < 3) continue;
+    for (const raw of filesWith(stem) ?? []) {
+      const t = norm(String(raw));
+      if (!t || !TEST.test(t) || lists.some((g) => fileOverlap(t, g))) continue;
+      const base = t.split('/').pop().toLowerCase();
+      if (base.startsWith(`${stem.toLowerCase()}.test.`) || base.startsWith(`${stem.toLowerCase()}.spec.`)) continue;
+      if (importsFile(t, readText(t), src)) found.add(t);
+    }
+  }
+  if (!found.size) return null;
+  const all = [...found].sort();
+  const shown = all.slice(0, MAX_TEST_IMPORTERS);
+  const more = all.length > shown.length ? ` and ${all.length - shown.length} more` : '';
+  return (
+    `NOTE: ${o.id}: test files that import its owned source files directly and the task does not own: ${shown.join(', ')}${more}. ` +
+    `If the change breaks what they test: ${ravenseat} edit ${o.id} --add-files ${shown.join(',')}`
+  );
+}
+
+/**
+ * testImporterLine without the files the caller NOTE (startChecks callerHintLine) already prints for the task, with the
+ * same readers: a test file is named on one line only. Pure.
+ */
+function testImporterNote(o, { readText, filesWith, ravenseat = 'ravenseat' } = {}) {
+  const skip = require('./startChecks.js').callerHintPrinted(o, { readText, filesWith });
+  return testImporterLine(o, { readText, filesWith, ravenseat, skip });
+}
+
+/**
+ * The test importer NOTE lines for tasks, reading the tree at `root` (fs, and `git grep -l -F` for the stem). A hint only:
+ * any failure costs the line, never the add or the edit.
+ * @param {object[]} tasks
+ * @param {{ root: string, ravenseat?: string }} o
+ */
+function testImporterHints(tasks, { root, ravenseat = 'ravenseat' } = {}) {
+  try {
+    if (!root) return [];
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const { spawnSync } = require('node:child_process');
+    const readText = (p) => {
+      try {
+        return fs.readFileSync(path.join(root, p), 'utf8');
+      } catch {
+        return null; // error-ignored: an unreadable file is no importer, the line is a hint
+      }
+    };
+    const cache = new Map();
+    const filesWith = (word) => {
+      if (cache.has(word)) return cache.get(word);
+      // -w -F as cli/add.mjs callerHints, so callerHintPrinted below sees the same files as the caller NOTE.
+      const r = spawnSync('git', ['grep', '-l', '-w', '-F', '-e', word, '--', '*.js', '*.mjs', '*.cjs', '*.ts', '*.tsx', '*.jsx', '*.mts', '*.cts'], {
+        cwd: root,
+        encoding: 'utf8',
+        maxBuffer: 64 * 1024 * 1024,
+        windowsHide: true,
+        // A slow or stuck grep costs the hint, never the add: a timeout leaves status null, so no files.
+        timeout: 10_000,
+      });
+      const out = r.status === 0 && typeof r.stdout === 'string' ? r.stdout.split(/\r?\n/).filter(Boolean) : [];
+      cache.set(word, out);
+      return out;
+    };
+    const lines = [];
+    for (const t of tasks ?? []) {
+      const line = t && typeof t === 'object' ? testImporterNote(t, { readText, filesWith, ravenseat }) : null;
+      if (line) lines.push(line);
+    }
+    return lines;
+  } catch {
+    return []; // error-ignored: advice lines only
+  }
+}
+
+module.exports = {
+  MAX_CHANGED,
+  changedFilesOf,
+  coChangeHints,
+  hintLines,
+  MECHANICAL_BY,
+  mechanicalAdd,
+  MIRROR_PAIRS,
+  mirrorHints,
+  mirrorHintLine,
+  importsFile,
+  testImporterLine,
+  testImporterNote,
+  testImporterHints,
+};

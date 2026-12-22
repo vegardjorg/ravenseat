@@ -484,11 +484,12 @@ export async function mergeSteps({
     if (m.code !== 0 || m.timedOut)
       return { kind: 'fail', r: { code: m.code || 1, timedOut: m.timedOut, out: `${m.out}\nNOT MERGED: the merge ran in a staging copy, so ${untouched}.` } };
     const merged = git(['-C', folder, 'rev-parse', '--verify', 'HEAD']);
-    const second = git(['-C', folder, 'rev-parse', '-q', '--verify', 'HEAD^2']);
-    if (!merged || merged === before || second !== trackTip)
+    // H2 (review 17.12 21:38): a squash commit (merge.strategy squash) has no second parent; its Queue-Tip names the tip.
+    const inCopy = (a) => git(['-C', folder, ...a]);
+    if (!merged || merged === before || !require('./lib/batchMerge.js').mergeOfTip(inCopy, merged, trackTip))
       return {
         kind: 'fail',
-        r: { code: 1, out: `${m.out}\nNOT MERGED: the merge commit in the staging copy (${short(merged)}) does not have ${short(trackTip)} as its second parent; ${untouched}.` },
+        r: { code: 1, out: `${m.out}\nNOT MERGED: the merge commit in the staging copy (${short(merged)}) does not have ${short(trackTip)} as its second parent and is no squash of it; ${untouched}.` },
       };
     // Review 13.12 P2: uncommitted changes in the main tree on a file the fast-forward changes would make it fail after
     // the gate (minutes to hours): said now, before the gate, as merge --batch does.
@@ -803,7 +804,7 @@ export async function mergeSteps({
         const second = git(['rev-parse', '-q', '--verify', `${head}^2`]);
         // Asked once: both are commit shas here, so the answer cannot change between the two branches below.
         const tipInHead = containsCommit(trackTip, head);
-        if (tipInHead && second !== trackTip) {
+        if (tipInHead && second !== trackTip && !(second == null && require('./lib/batchMerge.js').squashCommitTip(git, head) === trackTip)) {
           notAsChecked = true;
           r = {
             code: 1,

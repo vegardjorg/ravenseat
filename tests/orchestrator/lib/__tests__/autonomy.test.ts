@@ -90,6 +90,24 @@ describe('decide: transition #1, auto-receive', () => {
     expect(ids.has('T-2') || ids.has('T-3')).toBe(false);
   });
 
+  it('RECEIVE-RACE-1: a hand receive that finished after the pulse listed the delivery: no second receive', () => {
+    const at = Date.parse('2026-12-17T10:00:00Z');
+    const listed = delivery({ mtimeMs: at });
+    const q = (o: Record<string, unknown>) => ({ tasks: [{ id: 'T-1', status: 'review', branch: 'queue/T-1', ...o }] });
+    expect(AU.decide(q({ report_received: at }), facts({ deliveries: [listed] }))).toEqual([{ kind: 'skip', taskId: 'T-1', reason: AU.RECEIVE_DONE }]);
+    // An older task without report_received: the delivered time counts, as in assessDelivery.
+    expect(AU.decide(q({ delivered: '2026-12-17T10:01:00Z' }), facts({ deliveries: [listed] }))[0].reason).toBe(AU.RECEIVE_DONE);
+    // A fix round's newer report is a new delivery.
+    expect(AU.decide(q({ report_received: at - 1 }), facts({ deliveries: [listed] }))[0].kind).toBe('receive');
+  });
+
+  it('RECEIVE-RACE-1: autoReceiveStep decides on the queue read again after the claims (act.mjs wiring)', () => {
+    const src = fs.readFileSync(path.resolve('plugin/scripts/orchestrator/cli/pulse/act.mjs'), 'utf8');
+    const body = src.slice(src.indexOf('export function autoReceiveStep('), src.indexOf('export function autoDeferStep('));
+    // The claim is removed after the receive has saved its record, so the claims come first and the queue second.
+    expect(body).toMatch(/SW\.receiveClaimIds\(FOLDER\)\);[\s\S]*const live = read\(\);[\s\S]*AU\.decide\(live, /);
+  });
+
   it('one start per pulse: the second qualifying delivery waits for the next pulse', () => {
     const second = delivery({ id: 'T-2', branch: 'queue/T-2', line: line({ branch: 'queue/T-2' }) });
     const out = AU.decide(queue(), facts({ deliveries: [delivery(), second] }));
@@ -374,6 +392,14 @@ describe('attemptOnce: the key is in the state before the start, once', () => {
     const plain = AU.attemptOnce([], AU.entryFor(act, { now: 1 }), () => ({}), () => {}, () => null);
     expect(plain.entries).toHaveLength(1);
   });
+
+  it('BATCH-S26 r3 (gap M1): every pulse step that writes the state twice gives a reread (act.mjs wiring)', () => {
+    const src = fs.readFileSync(path.resolve('plugin/scripts/orchestrator/cli/pulse/act.mjs'), 'utf8');
+    const calls = src.split('AU.attemptOnce(').slice(1).map((s) => s.slice(0, s.indexOf('\n        );')));
+    expect(calls.length).toBeGreaterThanOrEqual(3);
+    for (const c of calls) expect(c).toMatch(/\(\) => AU\.readState\(FOLDER\)/);
+    expect(src).toMatch(/write: \(s\) => AU\.writeState\(folder, s\),\s*read: \(\) => AU\.readState\(folder\)/);
+  });
 });
 
 describe('deferOutcome: a --defer-all-L that moved nothing is no success (cicd-RV30)', () => {
@@ -386,6 +412,8 @@ describe('deferOutcome: a --defer-all-L that moved nothing is no success (cicd-R
     expect(o.patch.status).toBe('failed');
     expect(o.patch.error).toMatch(/nothing was moved: T-1 has no open/);
     expect(AU.deferOutcome({ code: 0, out: '' }).patch.error).toMatch(/no output/);
+    // WEEKEND-REVIEW-1 D5: LOWs that only went to a log, or stayed open, were not deferred.
+    expect(AU.deferOutcome({ code: 0, out: 'T-RV1: 2 deferrable LOW finding(s) logged to findings.jsonl (archived): a, b.' }).patch.status).toBe('failed');
   });
   it('a non-zero exit is failed', () => {
     expect(AU.deferOutcome({ code: 1, out: 'boom' }).patch).toEqual({ status: 'failed', error: 'boom' });
@@ -501,6 +529,23 @@ describe('cicd-RV53: afterDefer, the queues fix, batch, unblock and hold read af
   it('the read again fails: no fix, batch, hold or reentry; unblock reads the pulse\'s queue', () => {
     const s = AU.afterDefer({ changed: true, queue, seen, found, heldIds, read: () => { throw new Error('EBUSY'); }, deliveries: () => [{ id: 'x' }] });
     expect(s).toMatchObject({ queueAfterDefer: null, fresh: null, found: [], unblock: queue, hold: false });
+  });
+  // cicd-RV89 (KS-S37-REST gap L1): the pulse itself passes afterDefer's answers on. A pulse-level run needs a whole
+  // queue, time log and gate queue in a spawned CLI (an end-to-end test); this pins the wiring in the source instead.
+  it('pulseCheck hands steps.unblock, steps.hold and the fresh deliveries to the steps after the defer', () => {
+    const src = fs.readFileSync(path.join(__dirname, '../../../../plugin/scripts/orchestrator/cli/pulseCheck.mjs'), 'utf8');
+    const deferAt = src.indexOf('AU.afterDefer(');
+    expect(deferAt).toBeGreaterThan(0);
+    const after = src.slice(deferAt);
+    expect(after).toMatch(/AU\.afterDefer\(\{[^}]*changed: autoDefer\.changed[^}]*read[^}]*deliveries: findDeliveries/);
+    expect(after).toMatch(/found: freshFound\b[^\n]*=\s*steps\b/);
+    expect(after).toMatch(/autoBatchStep\(fresh, \{ found: freshFound\b/);
+    expect(after).toMatch(/autoUnblockStep\(steps\.unblock\b/);
+    expect(after).toMatch(/unblock\.changed \? read\(\) : steps\.unblock\b/);
+    expect(after).toMatch(/const hold = steps\.hold\s*\?\s*autoHoldStep\(/);
+    expect(after).toMatch(/steps\.hold \? autoReentryStep\(/);
+    // No later step reads the pulse's first queue or its first deliveries again.
+    expect(after).not.toMatch(/autoBatchStep\(seen\b|autoUnblockStep\(queue\b|autoHoldStep\(queue\b|found: found\b/);
   });
 });
 

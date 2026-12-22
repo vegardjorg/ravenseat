@@ -192,20 +192,19 @@ export function costEstimateState(queue, uncommitted, usage) {
   };
 }
 // ---- The orchestrator's routine as a script and cost per task ---------------------------------------------
-// The agent transcripts, from the default client's adapter (lib/clients/claude/transcript.js, the same source as
-// hook-time.mjs). QUEUE_TRANSCRIPTS overrides (tests).
-// Resolved at first use (SPD-6), not at import: the same adapter and folder, without loading the clients for every command.
-let transcriptsAt;
-const transcripts = () => (transcriptsAt ??= (() => {
-  const tr = cl().clientFor().transcripts;
-  return { tr, dir: tr.transcriptsDir(MAIN_TREE) };
-})());
+// The agent transcripts, through the client of the row or attempt (lib/trackActivity.js transcriptFinder over
+// lib/clients/index.js transcriptsOf, HN-2; no row or no client is the legacy client, Claude, as hook-time.mjs writes).
+// QUEUE_TRANSCRIPTS overrides (tests). Made at first use (SPD-6), not at import: each client's folder is read once.
+let finderAt;
 // As in hook-time.mjs: huge transcripts are not analyzed (the time log's last row is used instead).
 const MAX_TRANSCRIPT = 300 * 1024 * 1024;
-/** The path to the transcript for an agent, or null. */
-export function findTranscript(agentId) {
-  const { tr, dir } = transcripts();
-  return tr.findAgentTranscript(dir, agentId);
+/**
+ * The path to the transcript for an agent, or null. `rowOrAttempt` names its client ({ client }): null when that client
+ * keeps no transcript (Codex, Antigravity today), so a reader says unknown instead of reading a Claude path.
+ */
+export function findTranscript(agentId, rowOrAttempt = null) {
+  finderAt ??= require('./lib/trackActivity.js').transcriptFinder(MAIN_TREE);
+  return finderAt(agentId, rowOrAttempt);
 }
 /**
  * One streamed pass over an agent's transcript (TM-1: never the whole file in memory; readLines and
@@ -283,7 +282,7 @@ export function recordKilledAgents(o, to = new Date().toISOString()) {
     const rows = [];
     for (const start of TLR.agentsWithoutDone(readTimeLog({ from }), { from })) {
       if (to && Date.parse(start.time) > Date.parse(to)) continue;
-      const filePath = findTranscript(start.agent_id);
+      const filePath = findTranscript(start.agent_id, start);
       if (!filePath) continue;
       if (Date.now() - fs.statSync(filePath).mtimeMs < KILLED_QUIET_MS) continue;
       const d = readTranscript(filePath);
@@ -544,9 +543,10 @@ export function findSilent(queue, { rows = null } = {}) {
         listProcesses: SNAP.listProcesses,
         detailsFor(x) {
           const o = candidates.find((c) => c.id === x.id);
-          const ids = [...(agents.get(x.id)?.agents ?? [])];
+          const a = agents.get(x.id);
+          const ids = [...(a?.agents ?? [])];
           const newest = ids
-            .map((id) => ({ id, p: findTranscript(id) }))
+            .map((id) => ({ id, p: findTranscript(id, { client: a?.clients?.get(id) ?? null }) }))
             .filter((t) => t.p)
             .map((t) => ({ ...t, ms: fs.statSync(t.p).mtimeMs }))
             .sort((p, q) => q.ms - p.ms)[0];
@@ -607,12 +607,13 @@ export function findSpinning(queue, { silent = [], rows = null } = {}) {
         continue;
       }
       // The agent's newest transcript (a fix round's agent is newer than the first one).
-      const newest = [...(agents.get(o.id)?.agents ?? [])]
-        .map((id) => findTranscript(id))
+      const a = agents.get(o.id);
+      const newest = [...(a?.agents ?? [])]
+        .map((id) => findTranscript(id, { client: a?.clients?.get(id) ?? null }))
         .filter(Boolean)
         .map((p) => ({ p, ms: fs.statSync(p).mtimeMs }))
         .sort((p, q) => q.ms - p.ms)[0];
-      const m = newest ? SP.measure(newest.p) : null;
+      const m = newest ? SP.measure(newest.p, { attempt: SP.attemptClient(o) }) : null;
       if (!m) continue;
       measures[o.id] = m;
       lastCommit[o.id] = lastCommitMs(o);
@@ -688,8 +689,8 @@ export function findGone(queue, tasks = queue?.tasks ?? [], rows = null, { faile
       tasks: open,
       rows: list,
       cursor: readCursor(),
+      // HN-2: each attempt's own client (find gets the attempt; sessionOf the reader transcriptsOf gave it).
       find: findTranscript,
-      sessionOf: (p) => cl().clientFor().transcripts.sessionOfTranscript(p),
       quietMin,
     });
   } catch {
@@ -730,6 +731,7 @@ export function markStarted(queue, o, { agent = null, head = null, scratchpad = 
   if (t.skipped.length) console.error(`${o.id}: skipped taken blocks (${blockList(t.skipped)})`);
   o.status = 'running';
   o.started = new Date().toISOString();
+  o.briefs = require('./lib/briefs.js').stamp(o, { register: queue.projects ?? null, root: MAIN_TREE });
   // AUD-B1-3 (4): a queue start is the queue's agent. A stale picked_by (picked, delivered, set back to waiting by hand)
   // kept the task out of the slot count, the deliveries and the monitor, as resume's unpick says.
   delete o.picked_by;
@@ -846,9 +848,10 @@ export function measureTask(o) {
   const findings = findingsFlag.length
     ? L.batchFindings(findingsFlag.map((f) => L.parseFindings(f)))
     : L.batchFindings(
-        agents
-          .filter((x) => L.REVIEWER_TYPES.includes(x.type) && x.text)
-          .map((x) => L.parseFindings(L.lastAnswer(x.text), { reviewer: x.type })),
+        [
+          ...agents.filter((x) => L.REVIEWER_TYPES.includes(x.type) && x.text).map((x) => ({ type: x.type, text: L.lastAnswer(x.text) })),
+          ...fileAnswers(o),
+        ].map((x) => L.parseFindings(x.text, { reviewer: x.type })),
       );
   const resultText = val('--result') ?? (o.result ? null : lastTrackReply(agents));
   // VER-1: the rules stamp of every agent type that ran on the task (the reviewers too), saved by saveMeasurement.
@@ -896,17 +899,104 @@ export function applyRules(o, rules, { prefer = 'next' } = {}) {
  * A report with FINDING lines (lib/findingLine.js) is handed on as one counts line built from the lines, with the
  * deferrable codes keyed by the reviewer (`reviewer-security:L1`), since the flag carries one line per report and
  * the reviewer's own counts line has no deferrable= any more.
+ * CLW-3: a reviewer run by hand in another client answers in a file (reviewFiles); its report joins the transcripts'.
  */
 export function reviewerFindingsLines(o) {
-  return taskAgents(o)
-    .filter((x) => L.REVIEWER_TYPES.includes(x.type) && x.text)
-    .map((x) => ({ type: x.type, r: L.reportFindings(L.lastAnswer(x.text)) }))
+  return [
+    ...taskAgents(o)
+      .filter((x) => L.REVIEWER_TYPES.includes(x.type) && x.text)
+      .map((x) => ({ type: x.type, r: L.reportFindings(L.lastAnswer(x.text)) })),
+    ...fileAnswers(o).map((x) => ({ type: x.type, r: L.reportFindings(x.text) })),
+  ]
     .filter((x) => x.r)
     .map(({ type, r }) =>
       r.lines
         ? `FINDINGS H=${r.counts.H} M=${r.counts.M} L=${r.counts.L} deferrable=${r.deferrable.map((c) => `${type}:${c}`).join(',') || '-'}`
         : r.line,
     );
+}
+// ---- CLW-3: reviewer reports from files (lib/reviewItems.js fileReportsOf, plan AG B5.2) ----
+/** A report is a few KB; a bigger file in the review folder is not read as one. */
+const FILE_REPORT_MAX_BYTES = 1024 * 1024;
+const RIx = () => require('./lib/reviewItems.js');
+/**
+ * The task's review folder, or null: receive's rev-<id> (the task's review_package, cli/merge/receive.mjs), else
+ * rev-<id> under a scratchpad root (as resume finds it, cli/run.mjs). receive makes it again each round, so a file
+ * report there is of the latest receive; merge and resume (which registers the items first) read it before the next one.
+ */
+export function reviewFolderOf(o) {
+  for (const p of [o?.review_package, ...trackRoots(o).map((r) => path.join(r, `rev-${o?.id}`))]) {
+    try {
+      if (typeof p === 'string' && p && fs.statSync(p).isDirectory()) return p;
+    } catch {
+      /* not there: the next place */
+    }
+  }
+  return null;
+}
+/**
+ * The clients whose reviewer may answer in a file: the registered ones the host does not start as its own agents (run
+ * by hand: Codex, Antigravity). A Claude reviewer's report comes from its transcript only, so a file never stands in
+ * for it. Empty when the registry cannot be read (no file report then).
+ * REVIEW-GATE-HOLES-1 (audit 18.12 #6): runsAsAgent is false when the host cannot be read (an unknown or non-host
+ * RAVENSEAT_HOST or recorded host), which made every client, Claude too, a file client. The host is checked first, and
+ * one that throws gives no file clients (fail closed).
+ */
+export function fileReportClients(registry = null) {
+  try {
+    const C = registry ?? cl();
+    const h = C.host(C.currentHost()).id;
+    return C.clientIds().filter((id) => !C.execution(id).agentOf.includes(h));
+  } catch {
+    return []; // error-ignored: no file reports is the transcripts-only reading of before
+  }
+}
+/**
+ * The file reports in the task's review folder: { name, type, client, text, time } per review-<type>-<client>.md
+ * (lib/reviewItems.js fileReportName), time the file's last write. Plain files only (a link is not followed), at most
+ * FILE_REPORT_MAX_BYTES each. Never throws: a file that cannot be read is no report.
+ */
+export function reviewFiles(o) {
+  const dir = reviewFolderOf(o);
+  if (!dir) return [];
+  const clients = fileReportClients();
+  let names = [];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const name of names.sort()) {
+    const n = RIx().fileReportName(name, clients);
+    if (!n) continue;
+    const file = path.join(dir, name);
+    try {
+      const st = fs.lstatSync(file);
+      if (!st.isFile() || st.size > FILE_REPORT_MAX_BYTES) continue;
+      out.push({ name, ...n, text: fs.readFileSync(file, 'utf8'), time: st.mtime.toISOString() });
+    } catch {
+      /* gone or unreadable since the listing: no report */
+    }
+  }
+  return out;
+}
+/** The known reviewers' answers in file reports, { type, text } each, as the transcript readers above take them. */
+function fileAnswers(o) {
+  return reviewFiles(o)
+    .filter((f) => L.REVIEWER_TYPES.includes(f.type))
+    .map((f) => ({ type: f.type, text: f.text }));
+}
+/**
+ * Every reviewer report of the task for the merge gate and the review items (lib/reviewItems.js): one per reviewer
+ * transcript (reportsOf) plus one per file report (fileReportsOf). cli/reviewItem.mjs reviewReports is this.
+ */
+export function reviewReportsFor(o) {
+  const RI = RIx();
+  return [
+    ...RI.reportsOf(taskAgents(o), o.review_reviewers, L),
+    ...RI.fileReportsOf(reviewFiles(o), o.review_reviewers, L, { clients: fileReportClients() }),
+  ];
 }
 /**
  * Splits the cost into build, review and fix round (lib/costMeasures.js costPhases, the rule is documented there):
@@ -945,7 +1035,7 @@ export function turnWarningLines(o) {
     if (!agents.length) return [];
     const from = Date.now() - C.BASELINE_DAYS * 86_400_000;
     const exclude = new Set(agents.map((a) => a.agent));
-    const baseline = C.turnBaseline(C.agentTurnStats(readTimeLog({ from }), { from, exclude }));
+    const baseline = C.turnBaseline(C.agentTurnStats(readTimeLog({ from }), { from, exclude, types: C.agentTypesFromQueue(read()) }));
     const bare = require('./lib/projectRoot.js').bareAgentType;
     const items = agents.map((a) => ({
       agent: a.agent,
@@ -969,7 +1059,8 @@ export function saveMeasurement(o, m) {
 }
 /**
  * "Cost X: $12.3 (3 agent(s), 25.1 mill. tokens, 140 turns) · findings H=0 M=1 L=2 (1 report(s))"; for a task whose
- * client reports no token use "Cost X: not measured (client codex reports no token use) · ..." (CLW-4).
+ * client reports no token use "Cost X: not measured (client codex reports no token use) · ..." (CLW-4), or with the
+ * tokens its attempts recorded and still no $ (CLIENT-USAGE-COST-1).
  */
 export function measurementLine(o) {
   const C = require('./lib/costMeasures.js');
@@ -977,7 +1068,7 @@ export function measurementLine(o) {
   const k = client ? null : o.cost;
   const head = k
     ? `Cost ${o.id}: $${k.usd} (${k.agents.length} agent(s), ${(k.tokens.sum / 1e6).toFixed(1)} mill. tokens, ${k.turns} turns)`
-    : `Cost ${o.id}: ${client ? C.notMeasuredText(client) : C.NOT_MEASURED}`;
+    : `Cost ${o.id}: ${client ? C.notMeasuredText(client, C.recordedUsage(o)) : C.NOT_MEASURED}`;
   return (
     head +
     (o.findings

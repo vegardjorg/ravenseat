@@ -1,7 +1,7 @@
 // =============================================================
 // afterCompactBudget.test.ts (TOKEN-17): the after-compact text reserves room for its core first (the stop or drain
 // state, the active tasks, the next decision, the owner's last messages, the resume instruction), and the rules, the
-// "Now" part, the other questions and the queue view each have their own cap, so a long question list or a long rule
+// other questions and the queue view each have their own cap, so a long question list or a long rule
 // block never cuts the core. Questions are shown whole (never cut inside a choice); the rest by count and id. The quiet
 // reminder state is forgotten per session after a compaction, so another session's records survive. Pure logic and
 // small temp files only; the hooks as processes are in tests/orchestrator/__tests__/afterCompactSessions-e2e.test.ts.
@@ -18,6 +18,7 @@ const KV = require('../../../../plugin/scripts/orchestrator/lib/contextGuard.js'
   STANDARD: object;
   AFTER_COMPACT_MAX_DRAW: number;
   AFTER_COMPACT_CAPS: Record<string, number>;
+  CHAT_FORMAT_LINE: string;
   activeTasks: (queue: unknown) => Active[];
   afterCompactText: (input: Record<string, unknown>) => string;
 };
@@ -57,7 +58,6 @@ const full = (extra: Record<string, unknown> = {}) =>
     base: 'main',
     compactions: 3,
     g,
-    now: 'n'.repeat(6_000),
     rules: '## Orchestrator rules\n' + Array.from({ length: 200 }, (_, i) => `- rule ${i} ${'r'.repeat(60)}`).join('\n'),
     drain: DRAIN,
     active: ACTIVE,
@@ -69,7 +69,7 @@ const full = (extra: Record<string, unknown> = {}) =>
   });
 
 describe('afterCompactText: the core is reserved first (TOKEN-17)', () => {
-  it('a long question list, a long rule block, a long "Now" and a long queue never cut the stop state or the active tasks', () => {
+  it('a long question list, a long rule block and a long queue never cut the stop state or the active tasks', () => {
     const t = full();
     expect(t.length).toBeLessThanOrEqual(MAX);
     expect(t).toContain(DRAIN);
@@ -83,6 +83,19 @@ describe('afterCompactText: the core is reserved first (TOKEN-17)', () => {
     const coreEnd = t.indexOf('Full state:');
     for (const later of ['## Orchestrator rules', 'Open owner questions', 'The queue (ravenseat show):'])
       expect(t.indexOf(later)).toBeGreaterThan(coreEnd);
+  });
+
+  // COMMS-FORMAT-1: the chat format reminder is one line in the core, inside its cap, also when everything else is long.
+  it('the core carries one chat format reminder line, within its cap, before the capped parts', () => {
+    const line = KV.CHAT_FORMAT_LINE;
+    expect(line).toMatch(/silent on routine substeps; no tables; number questions 1\.\.N/i);
+    expect(line).not.toMatch(/\n/);
+    expect(line.length).toBeLessThanOrEqual(KV.AFTER_COMPACT_CAPS.chat);
+    for (const t of [full(), KV.afterCompactText({ show: '', question: [], unpushed: 0, compactions: 1, g })]) {
+      expect(t.length).toBeLessThanOrEqual(MAX);
+      expect(t.split(line).length - 1).toBe(1);
+      expect(t.indexOf(line)).toBeLessThan(t.indexOf('Full state:'));
+    }
   });
 
   it('a stop message from the owner survives everything long around it', () => {
@@ -130,13 +143,12 @@ describe('afterCompactText: the core is reserved first (TOKEN-17)', () => {
       unpushed: 0,
       compactions: 1,
       g,
-      now: '- current state',
       rules: '## Orchestrator rules\n- one',
       active: [],
     });
     expect(t).toContain('Active tasks: none.');
     expect(t).toContain('Q1: Should we? (recommendation: yes)\n    1. yes\n    2. no');
-    expect(t).toContain('- current state');
+    expect(t).toContain('## Orchestrator rules\n- one');
     expect(t).toContain('ACTIVE (1):\n  X  running  queue/X');
     expect(t).not.toContain('truncated');
     expect(t).not.toContain('Next decision');
@@ -156,7 +168,7 @@ describe('afterCompactText: the core is reserved first (TOKEN-17)', () => {
   });
 
   it('cicd-RV15: the queue view has its own cap, also when the other parts leave more room', () => {
-    const t = full({ question: [], now: '', rules: '', restore: '' });
+    const t = full({ question: [], rules: '', restore: '' });
     const view = t.slice(t.indexOf('The queue (ravenseat show):\n') + 'The queue (ravenseat show):\n'.length);
     expect(view.length).toBeLessThanOrEqual(KV.AFTER_COMPACT_CAPS.show);
     expect(view).toMatch(/truncated; run ravenseat show\)$/);
@@ -248,7 +260,7 @@ describe('the handover block (HANDOVER-PRUNE-1)', () => {
 
   it('survives a full budget: right after the resume instruction, whole, and the text stays under the cap', () => {
     const b = block({ data: bigData });
-    const t = full({ handover: b, now: undefined });
+    const t = full({ handover: b });
     expect(t.length).toBeLessThanOrEqual(MAX);
     expect(t).toContain(b);
     expect(t.indexOf(b)).toBeGreaterThan(t.indexOf('RESUME NOW'));
@@ -262,12 +274,14 @@ describe('the handover block (HANDOVER-PRUNE-1)', () => {
     expect(t).toContain('`ravenseat handover show` (the rules and notes).');
   });
 
-  it('a block beside an old note still present (now given): the note mode stays, with the note in Full state', () => {
+  // HANDOVER-LOG-RETIRE-1: the old note has no mode any more; a stray `now` input changes nothing.
+  it('a stray `now` (the retired note) is ignored: handover mode, handover show in Full state, no note text', () => {
     const b = block();
-    const t = full({ handover: b, now: '## Now\n- active: A' });
+    const t = full({ handover: b, now: '## Now\n- active: OLD-NOTE' });
     expect(t).toContain(b);
-    expect(t).toContain('`ravenseat handover now` (the note).');
-    expect(t).not.toContain('`ravenseat handover show` (the rules and notes).');
+    expect(t).toContain('`ravenseat handover show` (the rules and notes).');
+    expect(t).not.toContain('OLD-NOTE');
+    expect(t).not.toMatch(/handover (now|archive|write)|handover-ongoing/);
   });
 
   it('many long active tasks never push out the questions and unpushed lines (fix round 2, M1)', () => {

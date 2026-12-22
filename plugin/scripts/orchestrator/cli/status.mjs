@@ -10,12 +10,44 @@
 // --agents  the active tasks (queue.json) and where each one is now (slot, line, lock, run).
 // No flag or --all: every part (--all also lists the finished runs already read). --json: the same object the lines come
 // from (lib/statusView.js), for the board. Read-only: it never takes a slot, removes a ticket or marks a run as read.
+//
+// --bar (DX-1): one short line for tmux, Starship or an editor status bar, e.g. "rs 3 run 2 review 1 owner", from
+// <dataFolder>/queue-counts.json only (cli/context.mjs writeCounts leaves it after every queue write). It never opens
+// queue.json and never writes; no counts file (no queue) prints nothing and exits 0.
 // =============================================================
 import fs from 'node:fs';
+import path from 'node:path';
 import { a, CLI, FILE, FOLDER, read, require } from './context.mjs';
+
+const count = (x) => (Number.isInteger(x) && x >= 0 ? x : null);
+
+/**
+ * The status bar line from <folder>/queue-counts.json, or '' when there is no counts file or it cannot be read.
+ * Reads that one file only (`readFile` is injectable for the test). The `owner` part ("1 owner") is the open owner
+ * questions as pulse-check's FOR THE OWNER line counts them (queue.question less queue.resolved); writeCounts in
+ * cli/context.mjs writes it (cicd-RV78 wiring). A counts file without it, or 0, shows no owner part.
+ */
+export function barLine(folder, { readFile = fs.readFileSync } = {}) {
+  let c;
+  try {
+    c = JSON.parse(readFile(path.join(folder, 'queue-counts.json'), 'utf8'));
+  } catch {
+    return ''; // error-ignored: no queue (or a broken counts file), so the bar shows nothing
+  }
+  const running = count(c?.running);
+  const review = count(c?.review);
+  if (running === null || review === null) return '';
+  const owner = count(c?.owner);
+  return `rs ${running} run ${review} review${owner ? ` ${owner} owner` : ''}`;
+}
 
 /** `ravenseat status`: see the top of the file. Exit 0; a part that cannot be read says so in its own lines. */
 export function cmdStatus() {
+  if (a.includes('--bar')) {
+    const line = barLine(FOLDER);
+    if (line) console.log(line);
+    return;
+  }
   const SV = require('./lib/statusView.js');
   const PR = require('./lib/pulseRuns.js');
   const parts = SV.partsOf(a);

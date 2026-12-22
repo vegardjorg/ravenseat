@@ -13,6 +13,9 @@
 //   branches                 which of main, dev, production and the like exist, locally or on a remote (BRANCH_NAMES)
 //   packs                    the stacks the manifests show (lib/reviewPacks.js detectStacks)
 //   dailyUsd                 usage per day (USD, API equivalent) of the last 14 days before today, from the time log
+//   freeMemGb, cpuBusyPct    free memory and CPU load at this moment (live readings; null with QUEUE_MACHINE set)
+//   otherProcesses           the three programs using the most memory now ({ name, gb }), what else was running
+//   claudeSettings           cleanupPeriodDays and subagentPromptCacheTtl as Claude Code's settings files set them
 // Branch protection is not read: it needs a network call, and the fit check stays local.
 //
 // Coverage rule: a basic row or a row that can weaken a guard has advise() or a reason in NO_ADVICE why it has none,
@@ -42,6 +45,7 @@ const ADVISED_KEYS = Object.freeze([
   'review.packs',
   'push.controlsWarning',
   'limits.dailyBudget',
+  'gateQueue.slots',
 ]);
 
 // ---- Why a basic or weakening row has no advice ----------------------------------------------------
@@ -206,15 +210,148 @@ function detectedPacks(root) {
   }
 }
 
+// ---- Live load: free memory, CPU, what else runs (TUNE-OFFER, owner 10.12: slots from measured load) ----
+
+/** CPU busy share (0 to 100, whole) between two os.cpus() samples; null when they cannot be compared. Pure. */
+function cpuBusyPct(before, after) {
+  if (!Array.isArray(before) || !Array.isArray(after) || before.length !== after.length || !before.length) return null;
+  let busy = 0;
+  let total = 0;
+  before.forEach((b, i) => {
+    const sum = (t) => Object.values(t ?? {}).reduce((s, v) => s + (Number(v) || 0), 0);
+    const all = sum(after[i]?.times) - sum(b?.times);
+    total += all;
+    busy += all - ((Number(after[i]?.times?.idle) || 0) - (Number(b?.times?.idle) || 0));
+  });
+  return total > 0 ? Math.min(100, Math.max(0, Math.round((busy / total) * 100))) : null;
+}
+
 /**
- * Every fact the advice reads, from the disk, git and the time log. Reads only.
- * @param {{ root: string, config: object, timeLogText?: string, today?: string }} a
+ * The `n` programs using the most memory, one entry per name (".exe" off), in GB with one decimal. Pure. `list` is
+ * lib/loadSlots.js parseProcessList's form ({ name, mb }).
  */
-function readFacts({ root, config, timeLogText = '', today = null }) {
+function topByName(list, n = 3) {
+  const per = new Map();
+  for (const p of list ?? []) {
+    const name = String(p.name).replace(/\.exe$/i, '').toLowerCase();
+    if (name && Number.isFinite(p.mb)) per.set(name, (per.get(name) ?? 0) + p.mb);
+  }
+  return [...per.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, n)
+    .map(([name, mb]) => ({ name, gb: Math.round((mb / 1024) * 10) / 10 }));
+}
+
+/** Free memory, CPU load over about 200 ms and the top programs, now. Reads only; a failed part is null or []. */
+function readLoad() {
+  const os = require('node:os');
+  const before = os.cpus();
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200); // a short synchronous pause between two samples
+  const busy = cpuBusyPct(before, os.cpus());
+  // lib/loadSlots.js reads the listing (one tasklist or ps call, fail-open: null); every process, then summed per name.
+  const procs = topByName(require('./loadSlots.js').topProcesses({ limit: 100000, fake: '' }) ?? []);
+  return { freeMemGb: Math.round((os.freemem() / 1024 ** 3) * 10) / 10, cpuBusyPct: busy, otherProcesses: procs };
+}
+
+// ---- Claude Code's own settings (read only; offers() below) ----------------------------------------------
+
+/** The Claude Code settings the offers read. */
+const CLAUDE_KEYS = Object.freeze(['cleanupPeriodDays', 'subagentPromptCacheTtl']);
+
+/**
+ * Each of CLAUDE_KEYS as the first settings file that sets it gives it (files highest precedence first, each
+ * { name, text }), with that file's name; null where none does. A file that is not valid JSON is skipped. Pure.
+ */
+function claudeSettingsFrom(files) {
+  const values = Object.fromEntries(CLAUDE_KEYS.map((k) => [k, null]));
+  const from = Object.fromEntries(CLAUDE_KEYS.map((k) => [k, null]));
+  for (const f of files ?? []) {
+    let obj = null;
+    try {
+      obj = JSON.parse(f.text);
+    } catch {
+      continue; // error-ignored: a broken or missing settings file sets nothing
+    }
+    if (!obj || typeof obj !== 'object') continue;
+    for (const k of CLAUDE_KEYS) if (values[k] == null && obj[k] != null) [values[k], from[k]] = [obj[k], f.name];
+  }
+  return { values, from };
+}
+
+/** claudeSettingsFrom on .claude/settings.local.json, .claude/settings.json and the user's settings.json. Reads only. */
+function readClaudeSettings(root, env = process.env, home = require('node:os').homedir()) {
+  const userFile = require('./codeMode.js').userSettingsFile(env);
+  const read = (p) => {
+    try {
+      return fs.readFileSync(p, 'utf8');
+    } catch {
+      return null;
+    }
+  };
+  const files = [
+    { name: '.claude/settings.local.json', text: read(path.join(root, '.claude', 'settings.local.json')) },
+    { name: '.claude/settings.json', text: read(path.join(root, '.claude', 'settings.json')) },
+    { name: 'user settings', text: read(userFile) },
+  ];
+  const shown = userFile.startsWith(home) ? '~' + userFile.slice(home.length).replace(/\\/g, '/') : userFile;
+  return { ...claudeSettingsFrom(files), userFile: shown };
+}
+
+/** The offers for Claude Code's user settings: what to add and why. Each is shown at most once per setup or tune run. */
+const CLAUDE_OFFERS = Object.freeze([
+  {
+    key: 'cleanupPeriodDays',
+    suggest: 365,
+    because:
+      'Claude Code deletes session transcripts after 30 days by default, and with them the cost and time history ' +
+      'ravenseat cost and stats read; 365 keeps a year of it on disk',
+  },
+  {
+    key: 'subagentPromptCacheTtl',
+    suggest: '1h',
+    because:
+      'track agents that wait on a gate longer than 5 minutes lose their prompt cache and pay to write it again; a ' +
+      '1-hour cache write costs 2x the input price against 1.25x, so ravenseat cost shows whether your mix gains ' +
+      '(code.claude.com/docs/en/prompt-caching.md)',
+  },
+]);
+
+/**
+ * The Claude Code settings to offer: each of CLAUDE_OFFERS that no settings file sets (a value the owner set is their
+ * choice, never argued with). Accept-only: nothing is written here; /ravenseat:tune adds the key on a yes. Pure.
+ * @returns {{ key: string, file: string, suggest: unknown, suggestText: string, because: string, line: string, edit: string }[]}
+ */
+function offers(facts) {
+  const cs = facts?.claudeSettings;
+  if (!cs?.values) return [];
+  const file = cs.userFile || '~/.claude/settings.json';
+  return CLAUDE_OFFERS.filter((o) => cs.values[o.key] == null).map((o) => {
+    const suggestText = `"${o.key}": ${JSON.stringify(o.suggest)}`;
+    return {
+      key: o.key,
+      file,
+      suggest: o.suggest,
+      suggestText,
+      because: o.because,
+      line: `Offer: ${suggestText} in ${file}, because ${o.because}.`,
+      edit: `add ${suggestText} to ${file} (top level; keep every other key)`,
+    };
+  });
+}
+
+/**
+ * Every fact the advice reads, from the disk, git and the time log. Reads only. `live` adds the load right now (free
+ * memory, CPU, the top programs); it is off with QUEUE_MACHINE set, so tests get fixed facts.
+ * @param {{ root: string, config: object, timeLogText?: string, today?: string, env?: object, live?: boolean }} a
+ */
+function readFacts({ root, config, timeLogText = '', today = null, env = process.env, live = !env.QUEUE_MACHINE }) {
   const MA = require('./machineAdvice.js');
   const TK = require('./timeCost.js');
   const machine = MA.readMachine();
+  const load = live ? readLoad() : { freeMemGb: null, cpuBusyPct: null, otherProcesses: [] };
   return {
+    ...load,
+    claudeSettings: readClaudeSettings(root, env),
     platform: process.platform,
     memGb: machine.memGb,
     cores: machine.cores,
@@ -285,12 +422,16 @@ function differences({ facts, config, queue = {}, cli = 'ravenseat', rows = R.SE
 }
 
 /** The text of `ravenseat settings advise`. */
-function adviseLines(diffs, { cli = 'ravenseat' } = {}) {
-  if (!diffs.length) return ['Every advised setting fits this machine and project. Nothing to change.'];
+function adviseLines(diffs, { cli = 'ravenseat', offers: offered = [] } = {}) {
+  const offerLines = offered.length
+    ? ['', `${offered.length} Claude Code setting(s) to offer (accept-only; skip is fine):`, ...offered.map((o) => `  ${o.line}`)]
+    : [];
+  if (!diffs.length) return ['Every advised setting fits this machine and project. Nothing to change.', ...offerLines];
   const lines = [`${diffs.length} setting(s) differ from the advice for this machine and project (nothing was changed):`];
   for (const d of diffs) {
     lines.push('', `${d.title} (${d.key}): now ${d.nowText}.`, `  ${d.line}`, `  ${d.command}`);
   }
+  lines.push(...offerLines);
   lines.push('', `One at a time with a recommendation: /ravenseat:tune. Read only: ${cli} settings advise --json.`);
   return lines;
 }
@@ -321,4 +462,10 @@ module.exports = {
   readFacts,
   differences,
   adviseLines,
+  cpuBusyPct,
+  topByName,
+  readClaudeSettings,
+  claudeSettingsFrom,
+  CLAUDE_OFFERS,
+  offers,
 };

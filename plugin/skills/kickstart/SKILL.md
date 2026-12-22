@@ -1,6 +1,7 @@
 ---
 name: kickstart
 description: Help the user get a small set of automatic checks for their project, one step at a time, in plain words. Shows what is there and what is missing, and proposes the next step as a task they approve. Use when the user asks about CI, tests, gates or "what checks do I have", or follows a hint about missing checks.
+disable-model-invocation: true
 ---
 
 # Kickstart: a small set of checks, one step at a time

@@ -50,6 +50,7 @@ function makeGit(cwd) {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'ignore'],
         maxBuffer: 256 * 1024 * 1024,
+        windowsHide: true, // WINHIDE-1: no console window below a detached start
       });
     } catch {
       return null;

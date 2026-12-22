@@ -3,8 +3,8 @@
 // import put its 14 pure tests in the E2E fork pool). The first valid case is its fix: the pure file after the split.
 import { describe, expect, it } from 'vitest';
 import { RuleTester } from 'eslint';
-import rule, { BASELINE, configs, plugin, REPO_ROOT, repoPath, textParser, topLevelAlternatives } from './no-spawn-in-unit-tests.mjs';
-import { UNIT_SIGNS } from '../scripts/test-pools.mjs';
+import rule, { BASELINE, codeMask, configs, plugin, REPO_ROOT, repoPath, signMatches, textParser, topLevelAlternatives } from './no-spawn-in-unit-tests.mjs';
+import { isUnitFile, UNIT_SIGNS } from '../scripts/test-pools.mjs';
 
 RuleTester.describe = describe;
 RuleTester.it = it;
@@ -16,6 +16,8 @@ const tester = new RuleTester({ languageOptions: { parser: textParser } });
 // A package import in a code string is written with ${FROM}: scripts/test-pools.mjs reads the plain form in this file's
 // text as a real import and would move this RuleTester file out of the unit pool.
 const FROM = 'from';
+// The spy sign, built: the pool split puts a rule test that names the vi object with a dot in the fork pool.
+const SPY = ['vi', 'spyOn'].join('.');
 const GRANT_BEFORE = [
   "import { afterEach, describe, expect, it } from 'vitest';",
   `import { execFileSync } ${FROM} 'node:child_process';`,
@@ -46,6 +48,11 @@ tester.run('no-spawn-in-unit-tests', rule, {
     { code: 'const m = /a/.exec(s); const t = cp.spawnSync;', filename: `${LIB}/x.test.ts` },
     // P2 (review 13.12): a reason with a * in it is still a mark (a glob, a footnote).
     { code: `/* e2e-ok: spawns git over **/*.ts fixtures */\n${GRANT_BEFORE}`, filename: `${LIB}/globReason.test.ts` },
+    // LINT-SIGN-CODE-1 (KS-S41, INSP-53): a sign word in a comment or a string is prose, as in the pool split.
+    { code: `// a plain swap: ${SPY} moves a file to the E2E pool\nconst x = 1;`, filename: `${LIB}/x.test.ts` },
+    { code: `/* ${SPY}(fs) and spawnSync( */ const s = '${SPY}(fs)'; const d = "execSync(1)";`, filename: `${LIB}/x.test.ts` },
+    { code: 'const t = `a ' + SPY + ' b ${x}`; const r = /process\\.chdir/;', filename: `${LIB}/x.test.ts` },
+    { code: `// see 'node:child_process' and from '../helpers/x'\nconst x = 1;`, filename: `${LIB}/x.test.ts` },
   ],
   invalid: [
     // The original problem: today's grantDecision.test.ts head.
@@ -69,6 +76,17 @@ tester.run('no-spawn-in-unit-tests', rule, {
     { code: 'const x = 1;', filename: LIB + '/' + BASELINE[0], options: [{ baseline: BASELINE }], errors: [{ messageId: 'stale', line: 1 }] },
     // A baseline entry covers only its own file.
     { code: 'runNode(["x"]);', filename: `${LIB}/newThing.test.ts`, options: [{ baseline: BASELINE }], errors: [{ messageId: 'sign' }] },
+    // LINT-SIGN-CODE-1: the sign in code is reported at its own place, also after a comment and a string that name it.
+    {
+      code: `/* ${SPY} */ const s = '${SPY}'; ${SPY}(fs, 'readFileSync');`,
+      filename: `${LIB}/x.test.ts`,
+      errors: [{ messageId: 'sign', line: 1, column: 38, data: { sign: SPY } }],
+    },
+    // A module name string and a DOM docblock stay signs, as in the pool split.
+    { code: `const r = createRequire(import.meta.url);\nr('child_process');`, filename: `${LIB}/x.test.ts`, errors: [{ messageId: 'sign', line: 2 }] },
+    { code: '/** @vitest-environment jsdom */\nconst x = 1;', filename: `${LIB}/x.test.ts`, errors: [{ messageId: 'sign', line: 1 }] },
+    // A baseline file whose last sign is in a comment is in the unit pool: a stale entry.
+    { code: `// once used ${SPY} here\nconst x = 1;`, filename: LIB + '/' + BASELINE[0], options: [{ baseline: BASELINE }], errors: [{ messageId: 'stale' }] },
   ],
 });
 
@@ -114,6 +132,25 @@ describe('the signs come from scripts/test-pools.mjs', () => {
     expect(BASELINE).not.toContain('grantDecision.test.ts');
     expect(BASELINE).not.toContain('receiveDedup.test.ts');
     expect(plugin.meta.version).toMatch(/^0\.0\.0-[0-9a-f]{12}$/);
+  });
+
+  it('LINT-SIGN-CODE-1: the mask keeps every position, and the rule and the pool split agree on what is a sign', () => {
+    const samples = [
+      `// ${SPY} in a comment\nconst x = 1;`,
+      `const s = '${SPY}(fs)';`,
+      'const t = `a ' + SPY + ' ${b}`;',
+      `${SPY}(fs, 'x');`,
+      `import { spawnSync } ${FROM} 'node:child_process';`,
+      `const r = createRequire(import.meta.url);\nr('child_process');`,
+      `const m = 'child_process is a word here';`,
+      '/** @vitest-environment jsdom */\nconst x = 1;',
+      "const r = /a\\/b['\"]/g; const half = x / 2; spawnSync('q');",
+      `import { p } ${FROM} '../../__tests__/redteam/project';`,
+    ];
+    for (const text of samples) {
+      expect(codeMask(text)).toHaveLength(text.length);
+      expect(signMatches(text).length > 0, text).toBe(!isUnitFile(`${LIB}/x.test.ts`, text));
+    }
   });
 
   it('P2 (review 13.12): the repo path comes from the repo root, not from where eslint was started', () => {

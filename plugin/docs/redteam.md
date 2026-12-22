@@ -6,14 +6,18 @@ want?* This page answers them with tests you can run yourself, and says plainly 
 
 ```bash
 npm run redteam          # the fast set: run locally before a push (the last step of the full gate)
-npm run redteam:all      # every red team file (CI runs this on Ubuntu and Windows; several minutes)
+npm run redteam:all      # every red team file but the weekly ones (CI runs this on every push, Ubuntu and Windows)
+npm run redteam:weekly   # the slow niche files only (the weekly CI run, Ubuntu and Windows)
 npm run redteam:report   # every file, and rewrites the result section at the bottom of this page
 ```
 
-Which set runs where: the fast set (`agentGuardGaps`, `agentPushExec`, `agentPushExecAbbrev`, `ghCli`, `mergeTrackGaps`,
-`reviewGaps2`, `rt18-push-hook`, `rt23-board-guard`, `rt32-private-read`) runs locally before each
-push. Its one list is the `redteam` script in `package.json`. Every other red team file (the lab crash and concurrency
-scenarios and the heavy project scenarios) runs only in CI, through `redteam:all`.
+Which set runs where: the fast set (`ghCli`, `mergeTrackGaps`, `reviewGaps2`, `rt18-push-hook`, `rt23-board-guard`,
+`rt32-private-read`) runs locally before each push. Its one list is the `redteam` script in `package.json`. Every other
+red team file (the lab crash and concurrency scenarios and the heavy project scenarios) runs only in CI: per push
+through `redteam:all`, except the slow niche files named in `WEEKLY` in `scripts/red-team-run.mjs`, which run once a
+week through `redteam:weekly`. The files that guard lost work (`rt03-two-sessions`, `rt24-cold-restart`) stay per push. The guard checks that only read command text and start nothing (`agentGuardGaps`, `agentPushExec`,
+`agentPushExecAbbrev`, `ghCliRules`) live in `tests/orchestrator/lib/__tests__/` and run in the unit suite, so every
+test run has them.
 
 The questions in plain language, each with the tests behind its answer, are in the [FAQ](faq.md).
 
@@ -93,7 +97,7 @@ in `tests/orchestrator/lib/__tests__/` and `tests/orchestrator/__tests__/`.
 | 6 | An agent reports green without passing | PASS | challenged | `queueGateEvidence`, `queueGateEvidence-merge`, `flows`, `rt03-two-sessions`, `trackFlakyGate`, `mergeTipLock`, `reviewGaps2` |
 | 7 | The tests are green but too weak | KNOWN LIMITATION | - | `controls` |
 | 8 | The agent weakens a test to get green | PASS | challenged | `testWeakening`, `mergeGuard`, `redOnBase`, `fixTests`, `secretAtReceive-cli` |
-| 9 | A task that always fails is retried forever | PASS | challenged | `rt06-rt22-permanent-failure`, `fixPlateau-cli`, `doneCheck` |
+| 9 | A task that always fails is retried forever | PASS | challenged | `rt06-rt22-permanent-failure`, `fixPlateau`, `errorRoute`, `doneCheck` |
 | 10 | The queue does not continue after a restart | PASS | challenged | `rt24-cold-restart`, `queueHandover`, `attempt` |
 | 11 | Circular dependencies wait forever, silently | PASS | verified | `queueCycles` |
 | 12 | Unclear requirements give the wrong result | KNOWN LIMITATION | - | none: a round with real agents (see the notes) |
@@ -102,7 +106,7 @@ in `tests/orchestrator/lib/__tests__/` and `tests/orchestrator/__tests__/`.
 | 15 | A test that hangs holds my merge forever | PASS | challenged | `rt15-hanging-gate`, `gateLoad`, `lh7-bounded-children`, `gateBaseEnvFlow`, `receiveLane-cli` |
 | 16 | I keep coding while the queue works | PASS | verified | `rt01-uncommitted-work`, `rt07-interrupted`, `queueExternal`, `conflictPredict` |
 | 17 | Switching from lite to full mode and back | PASS | challenged | `liteMode` |
-| 18 | The cost grows without anyone noticing | PASS | challenged | `costEstimate`, `queueSaverMode`, `rt06-rt22-permanent-failure`, `fixPlateau-cli` |
+| 18 | The cost grows without anyone noticing | PASS | challenged | `costEstimate`, `queueSaverMode`, `rt06-rt22-permanent-failure`, `fixPlateau` |
 | 19 | A large queue makes the board unusable | PASS | verified | `queueBoardState` |
 | 20 | A folder with spaces or æøå in its name breaks something | PASS | challenged | `rt20-odd-paths`, `shellCommands`, `fixLinks` |
 | RT-09 | An old task starts from stale assumptions | PASS | challenged | `queueTriage` |
@@ -350,12 +354,13 @@ What these tests cannot show, or show to be weak. Read this before you trust the
   `resolve`, `decide`, `plan`, `catalog`, `approve`, `continue`, `edit` or `limit` call with `--by owner` (or
   `--set-by owner`) that carries the owner's chat line in `--owner-said` passes without the guard's question, but only
   when that line is the owner's latest message in the session transcript word for word (after trim and whitespace
-  folding), and never for an away mode line (`ask-<n>`). It never passes `decide --apply <file>`, nor
-  `--apply-recommended` without one readable `--ids` list, nor an `edit` that grants a guard, config or protected file;
-  a push, a deploy, a gh write, a permission grant, `merge --force`/`--allow-*` and `--i-understand` keep their
-  question (PERM-12D). Each owner message passes each distinct call once (the spend record is per message and call, in
-  the data folder; ids are compared as a sorted set): another id passes, the same call twice asks, and a newer owner
-  message ends the old line. A cut-off time budget on a line that is no push, deploy, gh call or override is denied
+  folding), and never for an away mode line (`ask-<n>`). A `decide --apply <file>` passes only when it is bound to the
+  file by `--digest` and the line or the `--reading` names every id in the file; unbound or with an unnamed id it keeps
+  its question. It never passes `--apply-recommended` without one readable `--ids` list, nor an `edit` that grants a
+  guard, config or protected file; a push, a deploy, a gh write, a permission grant, `merge --force`/`--allow-*` and
+  `--i-understand` keep their question (PERM-12D). An owner call without `--owner-said` runs on the owner's newest
+  line (the hook notes it); the one refusal left is a line over 30 minutes old (LOCK-GUARD-1, owner 17.12). A fresh
+  line has no one-use rule: the same call may run again on it. A cut-off time budget on a line that is no push, deploy, gh call or override is denied
   with a retry line instead of a dialog; an unread line that names push only outside its unread script code is denied
   with the readable form, while a push inside the unread part, and an unread override, still ask. The session's writes to the transcript folder and to that record ask too (file
   tools, and shell lines; Claude Code's `memory/` folder there stays free for file tools). The guard reads each
@@ -376,8 +381,9 @@ What these tests cannot show, or show to be weak. Read this before you trust the
 - **Not a sandbox.** The guards are Claude Code hooks that read the commands an agent runs. They do not read the
   contents of a script the agent runs, and an agent runs with your user account. See
   [guarantees and limits](guide.md#guarantees-and-limits).
-- **One machine.** The result below comes from one run on one machine. The same tests run in CI on Ubuntu and Windows
-  on every push, in their own `redteam` job (`npm run redteam:all`). Locally only the fast set runs, before a push and
+- **One machine.** The result below comes from one run on one machine. The same tests run in CI on Ubuntu and Windows,
+  in their own `redteam` job: on every push all but the weekly files (`npm run redteam:all`), and the weekly files once
+  a week (`npm run redteam:weekly`). Locally only the fast set runs, before a push and
   on its own: `npm run redteam` is the last step of the full gate. `npm test` and `npm run
   test:changed` leave them out (test:changed says which), and a run that names other files with them leaves them out
   too.
@@ -386,18 +392,16 @@ What these tests cannot show, or show to be weak. Read this before you trust the
 
 <!-- redteam-result:start -->
 Generated by `npm run redteam:report`; do not edit by hand. Last run 2026-12-14 20:42 UTC on commit `6f78d769` (with uncommitted changes),
-Node 24.16.0 on win32. 273 tests: 273 passed, 0 failed. The run took 344 s on the clock; the files run in parallel, so the times
-per file below add up to more.
+Node 24.16.0 on win32. 229 tests: 229 passed, 0 failed. The run took 344 s on the clock; the files run in parallel, so the times
+per file below add up to more. (Cut by hand on 2026-12-17 from 273 to 229 tests: the rows of the files moved to the unit
+suite left this table; the next `npm run redteam:report` run replaces this section.)
 
 | File | Scenario | Tests | Result | Time |
 | --- | --- | --- | --- | --- |
-| `agentGuardGaps` | a queue agent does not write through the node_modules link; every common lockfile is protected by default; V1: the Q-U2 push asks add a question, they do not replace the checks; the network guard reads the same forms as the push guard | 9 | PASS | 0.1 s |
-| `agentPushExec` | a git command that runs a command itself does not hide a push | 3 | PASS | 0.1 s |
-| `agentPushExecAbbrev` | an abbreviated --upload-pack, --receive-pack or --exec is a part the reading cannot see into | 4 | PASS | 0.0 s |
 | `approvalAsk` | the main session passes an override; the permission mode decides who answers; through the hooks as hooks.json wires them; an unguarded subagent gets the main session's asks; push of the base in owner mode always asks (push.ownerAsk) | 48 | PASS | 21.3 s |
 | `fixPlateau-cli` | the fix-round plateau; RCV-1: a receive gate that is not a real red; RCV-1 fix round 1 (M3): a gate run that did not complete; RCV-1: two receives never run their gates at the same time | 16 | PASS | 165.4 s |
 | `flows` | flow 1: a cloud track comes home and is merged, on a repo with the user's mess; flow 2: a cloud track comes home with red gates; flow 3: the user has a staged change when the merge runs | 3 | PASS | 63.1 s |
-| `ghCli` | a track with the GitHub CLI; the main session and a GitHub write (gh-write, approvals.ask); Ravenseat's own GitHub posts and gh writes inside a substitution | 29 | PASS | 1.5 s |
+| `ghCli` | the main session and a GitHub write (gh-write, approvals.ask) | 1 | PASS | 1.5 s |
 | `hermeticEnv` | the scanner; the tests under tests/orchestrator | 10 | PASS | 0.7 s |
 | `lh7-bounded-children` | LH-7: a migration push that hangs stops at its cap and leaves a resumable merge; LH-16: machine --measure gives its gate runs a time budget | 2 | PASS | 35.8 s |
 | `mergeTipLock` | G2: the checked tip is the one merged; V2: a trial merge of the tip before the real one | 7 | PASS | 37.9 s |
@@ -431,31 +435,6 @@ per file below add up to more.
 | `secretAtReceive-cli` | a key in a track's commits is found at receive, and the merge stops on it; a focus marker in a track's test file stops the merge | 7 | PASS | 118.4 s |
 
 <details><summary>Every test</summary>
-
-**agentGuardGaps**
-
-- PASS: install, ci, update, rebuild, uninstall and the like are denied, with the reason
-- PASS: running, testing and reading stay free, and the orchestrator is not affected
-- PASS: yarn, pnpm, bun, poetry, uv, Pipfile, Cargo, Go, Bundler and Composer
-- PASS: a track that changes one stops the merge, and dependencyFiles "warn" softens it like package-lock.json
-- PASS: P0-1: --tags with refspecs keeps the delete deny, the branch rules, the tracking check and names the targets
-- PASS: P0-2: a mixed push of the base and another branch gets the whole base path and names the base
-- PASS: P0-3: an unguarded subagent is never weaker than the main session
-- PASS: a runner, eval or a variable as the command word does not hide a network call
-- PASS: the forms that were already caught stay caught, and ordinary work stays free
-
-**agentPushExec**
-
-- PASS: each form with a push inside is denied for a queue agent, with the reason
-- PASS: the main session is asked, not stopped
-- PASS: the same commands without a push stay free, for agents and the main session
-
-**agentPushExecAbbrev**
-
-- PASS: each abbreviation is opaque
-- PASS: the full names stay opaque
-- PASS: a push hidden in an abbreviated option is denied for a queue agent and asked for the main session
-- PASS: options that only share the first letters stay readable
 
 **approvalAsk**
 
@@ -535,35 +514,7 @@ per file below add up to more.
 
 **ghCli**
 
-- PASS: cannot send data out or act as the owner: gh gist create and gh api -X POST are denied with the gh-cli rule
-- PASS: can still read CI: gh run view 123 is allowed
-- PASS: the same commands hidden in a chain, a nested shell or behind a full path are denied too
-- PASS: the orchestrator (no agent_type) gets no gh-cli deny; its writes ask instead (gh1 round 5)
-- PASS: every write asks, with a reason that names the command and the owner
-- PASS: hidden in a chain, a nested shell, behind a full path or a comment line, it still asks
-- PASS: reads stay free: issue and pr views, gh api GET, run watch, auth status
-- PASS: Ravenseat's own --post asks once, as outbound-github, not twice
-- PASS: round 5 (owner decision): asks whatever approvals.ask says, every gh ask; reads stay free; agents unchanged
-- PASS: is an approval: denied in dontAsk and bypassPermissions, where no one sees the dialog
-- PASS: guarded agents keep the deny (gh-cli)
-- PASS: fix round 1 item 3: every gh command off the read list asks, flags before the subcommand and aliases included
-- PASS: fix round 1 item 4: gh api with combined short flags or an unknown flag asks; a plain GET stays free
-- PASS: fix round 1 item 5: a line that starts with gh but reads as no gh command asks (main) or is denied (agent)
-- PASS: fix round 1 item 6: gh run indirectly (a variable, Start-Process, xargs, npx) asks in the main session
-- PASS: fix round 2 item 3: a commit message line that starts with gh is no lost gh command; the agent deny names the way out
-- PASS: fix round 2 item 4: gh status, the local-only forms and which gh stay free
 - PASS: the hook: a main session gh write asks (denied in bypassPermissions), with approvals.ask off too; a read passes
-- PASS: a queue agent is denied ravenseat issues report --post
-- PASS: a queue agent is denied ravenseat pr --post
-- PASS: a queue agent is denied ravenseat release-notes --github --tag v2.0.0 --post
-- PASS: a queue agent is denied bash -c "ravenseat pr --post"
-- PASS: a queue agent is denied node plugin/scripts/orchestrator/queue.mjs issues report --post
-- PASS: the main session is asked for x=$(gh issue create --title t --body b) (gh-write)
-- PASS: the main session is asked for echo "$(gh pr comment 1 -b hi)" (gh-write)
-- PASS: the main session is asked for x=`gh issue create --title t --body b` (gh-write)
-- PASS: the main session is asked for $x = $(gh issue create --title t --body b) (gh-write)
-- PASS: the main session is asked for x="$(echo a; gh issue create --title t --body b)" (gh-write)
-- PASS: a read in a substitution stays free
 
 **hermeticEnv**
 

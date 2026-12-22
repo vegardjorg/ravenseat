@@ -33,7 +33,9 @@
 
 const TK = require('./timeCost.js');
 
-const entries = () => require('./clients/index.js').clientFor().entries;
+// The transcript's row reader (HN-3a, form S): the reader of the client the transcript belongs to (the `client` option:
+// the row or the id; timeCost.entriesFor). Without the option the default reader, as before; a client without a reader
+// reads nothing and the result says measured: false (never Claude's format by assumption).
 
 /** A recommendation marker, English and Norwegian. */
 const RECOMMEND = /\bI recommend\b|\bRecommendation:|\brecommended\b|\bjeg anbefaler\b|\bAnbefaling:|\banbefalt\b/i;
@@ -97,7 +99,8 @@ function emptyDay(day) {
 /**
  * The numbers per day (see the header) from transcript text held in memory (tests, small files).
  * @param {string} text the transcript (JSONL); half lines are skipped
- * @param {{ now?: number, days?: number, tz?: string, decisionRows?: object[] }} [o]
+ * @param {{ now?: number, days?: number, tz?: string, decisionRows?: object[], client?: unknown,
+ *   sourceOf?: (rowOrId: unknown) => object|null }} [o]  client: the transcript's client (HN-3a; left out: the default)
  */
 function analyze(text, o = {}) {
   const a = analyzer(o);
@@ -138,8 +141,8 @@ function analyzeFile(file, { chunkBytes = CHUNK_BYTES, ...o } = {}) {
 }
 
 /** The incremental analysis behind analyze and analyzeFile: line(text) per JSONL line, then result(). */
-function analyzer({ now = Date.now(), days = 7, tz = TK.TZ, decisionRows = [] } = {}) {
-  const E = entries();
+function analyzer({ now = Date.now(), days = 7, tz = TK.TZ, decisionRows = [], client, sourceOf = null } = {}) {
+  const E = TK.entriesFor(client, { sourceOf });
   const firstDay = TK.dayFor(new Date(now - (Math.max(1, days) - 1) * DAY_MS).toISOString(), tz);
   const byDay = new Map();
   const dayOf = (iso) => {
@@ -178,7 +181,7 @@ function analyzer({ now = Date.now(), days = 7, tz = TK.TZ, decisionRows = [] } 
   let minAt = null;
   let maxAt = null;
   const line = (text) => {
-    if (!text.trim()) return;
+    if (!E || !text.trim()) return;
     const raw = E.parse(text);
     if (raw === undefined) return;
     const e = E.entry(raw);
@@ -256,7 +259,7 @@ function analyzer({ now = Date.now(), days = 7, tz = TK.TZ, decisionRows = [] } 
     const dayAt = (ms) => TK.dayFor(new Date(ms).toISOString(), tz);
     const last = maxAt == null ? null : dayAt(maxAt);
     const span = last && last >= firstDay ? { from: [dayAt(minAt), firstDay].sort()[1], to: last } : null;
-    return { firstDay, span, days: list, total };
+    return { firstDay, span, days: list, total, ...(E ? {} : { measured: false }) };
   }
 }
 

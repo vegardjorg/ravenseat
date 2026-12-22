@@ -4,7 +4,11 @@
 //
 // Usage (queue.config.json gates.precheck): node scripts/precheck-guards.mjs {changed}
 //
-// Runs hermeticEnv (HE-1), renameGuard, noRawQueueSeed (SEED-QUEUE-2) and the e2eFiles count ratchet (E2E-RATCHET-1:
+// Runs hermeticEnv (HE-1), renameGuard, noRawQueueSeed (SEED-QUEUE-2), GATE-23 path lists on changed plugin/scripts
+// files (PRECHECK-GUARDS-QUOTEPATH-1), the settings doc row and sink register row on changed files
+// (PRECHECK-REGISTERS-1: checkRegisters, which loads the two plugin registers from the repo only when triggered), the
+// skillSize and ownInstructionBudget limits on a changed SKILL.md, CLAUDE.queue.md or mission template
+// (LINT-PACK-PROD-1 G3: checkInstructionBudgets) and the e2eFiles count ratchet (E2E-RATCHET-1:
 // the repo's E2E test files against e2eFiles.baseline.json, scripts/lib/e2eFiles.mjs) as plain text scans, with no vitest and no child
 // process, so a small diff takes well under a second. These guards used to be caught only at receive, each costing a fix
 // round (PRECHECK-GUARDS-1). The scans, allow lists and baselines are the ones the guard tests use (scripts/lib/
@@ -13,14 +17,363 @@
 // Exit 0: green. Exit 1: a guard failed (the message names the file, line and the fix).
 // =============================================================
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { checkE2eFiles } from './lib/e2eFiles.mjs';
-import { rawRenameLines, rawQueueSeedCount, readHermeticBaseline, readQueueSeedBaseline, readRenameAllowed, scanHermetic } from './lib/repoGuardScans.mjs';
+import {
+  ORCH_DIR,
+  PATH_LIST_ALLOWED,
+  PATH_LIST_SCAN,
+  SETTINGS_DOC,
+  SINK_SKIP_DIRS,
+  missingDocRows,
+  unlistedSinks,
+  rawRenameLines,
+  rawQueueSeedCount,
+  readHermeticBaseline,
+  readQueueSeedBaseline,
+  readRenameAllowed,
+  scanHermetic,
+  scanPathLists,
+} from './lib/repoGuardScans.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CODE = /\.(ts|mts|cts|js|mjs|cjs)$/;
+
+/** The full path of a repo-relative file inside `repo`, or null when it leaves the repo. */
+function inside(repo, rel) {
+  const root = path.resolve(repo);
+  const full = path.resolve(root, rel);
+  return full.startsWith(root + path.sep) ? full : null;
+}
+
+/**
+ * GATE-23 (path lists) on the given files: the same scan and ALLOWED list as tests/guards/gate-23.test.mjs, only on
+ * files under plugin/scripts that exist (PRECHECK-GUARDS-QUOTEPATH-1). A runner imported from another module is read
+ * from `repo`; a module that is missing makes its runner count as unsafe (fail closed, as in the test).
+ * @param {string[]} files
+ * @param {string} [repo]
+ * @param {{ realpath?: (p: string) => string }} [io] passed to canonRels (a test swaps realpath)
+ * @returns {string[]}
+ */
+export function checkPathLists(files, repo = REPO, io = {}) {
+  const problems = [];
+  const readModule = (rel) => {
+    const full = inside(repo, rel);
+    try {
+      return full ? fs.readFileSync(full, 'utf8') : '';
+    } catch {
+      return ''; // error-ignored: a missing module gives no definition, so its runner counts as unsafe
+    }
+  };
+  const canon = canonAll(repo, files, io);
+  for (const rel of canon.rels) {
+    if (!rel.startsWith(`${PATH_LIST_SCAN}/`) || !/\.(m?js|cjs)$/.test(rel)) continue;
+    if (rel.split('/').some((seg) => seg === 'node_modules' || seg.startsWith('.'))) continue;
+    const full = inside(repo, rel);
+    if (!full || !fs.existsSync(full)) continue;
+    for (const f of scanPathLists(fs.readFileSync(full, 'utf8'), rel, readModule)) {
+      if (PATH_LIST_ALLOWED.has(f.key)) continue;
+      problems.push(`gate-23 (path lists): ${rel}:${f.line} ${f.key.split(' | ')[1]}`);
+    }
+  }
+  if (problems.length) {
+    problems.push(
+      '  Fix: add -c core.quotepath=off (or -z) to the git call or its runner, so a non-ASCII path is not C-quoted; ' +
+        'or add an entry with a reason to PATH_LIST_ALLOWED in scripts/lib/repoGuardScans.mjs (tests/guards/gate-23.test.mjs).',
+    );
+  }
+  return [...canon.problems, ...problems];
+}
+
+/** True when a path.relative result stays inside its base (not empty, no `..` step out, not another drive). */
+const staysInside = (rel) => Boolean(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+
+/**
+ * The repo-relative segments with each name's case as it is on disk (exact name first), or null when one is missing.
+ * cicd-RV115 (PRECHECK-CANON-2 security L1): then the same name in another Unicode normal form (NFC from git, NFD on
+ * disk), then ignoring case in either form, so a real file is found instead of blocking the precheck with ENOCANON.
+ */
+function caseOnDisk(root, segs, readdir = fs.readdirSync) {
+  const out = [];
+  let cur = root;
+  const nfc = (s) => s.normalize('NFC');
+  for (const seg of segs) {
+    const names = readdir(cur);
+    const pick = names.includes(seg)
+      ? seg
+      : (names.find((n) => nfc(n) === nfc(seg)) ?? names.find((n) => nfc(n).toLowerCase() === nfc(seg).toLowerCase()));
+    if (!pick) return null;
+    out.push(pick);
+    cur = path.join(cur, pick);
+  }
+  return out.join('/');
+}
+
+/**
+ * The canonical repo-relative paths of an argv path (forward slashes, the case on disk): its own place in the repo
+ * (`a/../b`, an absolute path and another letter case on Windows all give the same form), and, when it is a link to
+ * another file in the repo, that file's place too. A link that points out of the repo keeps its own place, so it is
+ * still checked (fail closed). Empty when it does not exist or leaves the repo. Every guard here reads its files
+ * through this, so the register triggers, the path lists and the hermetic, rename and seed scans see one form
+ * (review PRECHECK-REGISTERS-1 security L2, KS-S62 r2).
+ * Fails closed (KS-S62 r3 security L1): when the root or the path cannot be resolved (realpath or a directory read
+ * throws), it throws an Error whose message is the problem line `precheck: cannot resolve <raw>: <reason>`, never an
+ * empty list, so a volume where realpath fails cannot make every scan pass with nothing checked. canonAll collects it.
+ * Only a path that is really absent (ENOENT or ENOTDIR, and no dangling link at that place) is a silent skip, as a
+ * deleted file in the change list; any other stat error (EACCES, EPERM, EIO, ELOOP), a dangling link, or a path inside
+ * the repo whose spelling on disk cannot be found (an 8.3 short name, another Unicode normal form) throws the line too
+ * (KS-S62 r3 fix round 1, security L1 and L2).
+ * `realpath`, `stat`, `lstat` and `readdir` are the fs functions, swappable for a test (as e2eFiles.mjs `read`).
+ * @param {string} repo
+ * @param {string} raw
+ * @param {{ realpath?: (p: string) => string, stat?: Function, lstat?: Function, readdir?: Function }} [io]
+ * @returns {string[]}
+ */
+export function canonRels(
+  repo,
+  raw,
+  { realpath = fs.realpathSync.native, stat = fs.statSync, lstat = fs.lstatSync, readdir = fs.readdirSync } = {},
+) {
+  try {
+    const rootLex = path.resolve(repo);
+    const root = realpath(rootLex);
+    const lexical = path.resolve(root, String(raw));
+    if (!presentOnDisk(lexical, stat, lstat)) return [];
+    const out = new Set();
+    // The own place: against the real root, or the root as given (an absolute argv path in that spelling).
+    for (const base of [root, rootLex]) {
+      const rel = path.relative(base, lexical);
+      if (!staysInside(rel)) continue;
+      const fixed = caseOnDisk(root, rel.split(path.sep), readdir);
+      // Inside the repo but no spelling on disk: never skipped silently (fail closed).
+      if (!fixed) throw Object.assign(new Error('no spelling on disk'), { code: 'ENOCANON' });
+      out.add(fixed);
+      break;
+    }
+    // The target of a link, when it is in the repo too.
+    const real = path.relative(root, realpath(lexical));
+    if (staysInside(real)) out.add(real.split(path.sep).join('/'));
+    return [...out];
+  } catch (e) {
+    throw new Error(`precheck: cannot resolve ${String(raw)}: ${e?.code ?? String(e?.message ?? e).split('\n')[0]}`);
+  }
+}
+
+const ABSENT = new Set(['ENOENT', 'ENOTDIR']);
+
+/**
+ * True when the path exists (its target, through links); false only when it is really absent. Any other stat error,
+ * and a link whose target is gone (stat ENOENT but lstat finds the link), throws, so canonRels names it.
+ */
+function presentOnDisk(full, stat, lstat) {
+  try {
+    stat(full);
+    return true;
+  } catch (e) {
+    if (!ABSENT.has(e?.code)) throw e;
+  }
+  try {
+    lstat(full);
+  } catch (e) {
+    if (ABSENT.has(e?.code)) return false;
+    throw e;
+  }
+  throw Object.assign(new Error('dangling link'), { code: 'EDANGLING' });
+}
+
+/** True for the problem line canonRels throws. */
+const UNRESOLVED = /^precheck: cannot resolve /;
+
+/**
+ * canonRels over every argv path, each repo path once, plus one problem line per path that cannot be resolved
+ * (fail closed: such a path is never skipped silently).
+ * @returns {{ rels: string[], problems: string[] }}
+ */
+function canonAll(repo, files, io) {
+  const rels = new Set();
+  const problems = [];
+  for (const raw of files) {
+    try {
+      for (const rel of canonRels(repo, raw, io)) rels.add(rel);
+    } catch (e) {
+      problems.push(String(e?.message ?? e));
+    }
+  }
+  return { rels: [...rels], problems };
+}
+
+const SETTINGS_SRC = `${ORCH_DIR}/lib/settingsRegistry.js`;
+const SINK_SRC = `${ORCH_DIR}/lib/sinkRegister.js`;
+
+/**
+ * The registers with no import edge (PRECHECK-REGISTERS-1; INSP-66, INSP-68), on the given files:
+ * - a changed settings row (lib/settings/*.js, lib/settingsRegistry.js) or a changed SETTINGS_DOC: every registry key
+ *   has its row in SETTINGS_DOC (settingsRegistry.test.ts);
+ * - a changed orchestrator module that writes files and reads agent text has its row in lib/sinkRegister.js
+ *   (sinkRegister.test.ts).
+ * The registers are loaded from `repo` only when a file triggers them; one that cannot be loaded is a guard message
+ * (fail closed), never a stack trace.
+ * @param {string[]} files
+ * @param {string} [repo]
+ * @returns {string[]}
+ */
+export function checkRegisters(files, repo = REPO, io = {}) {
+  const { rels, problems } = canonAll(repo, files, io);
+  const settingsChanged = rels.some(
+    (rel) => rel === SETTINGS_SRC || rel === SETTINGS_DOC || /^plugin\/scripts\/orchestrator\/lib\/settings\/[^/]+\.js$/.test(rel),
+  );
+  const modules = rels.filter((rel) => {
+    if (!rel.startsWith(`${ORCH_DIR}/`) || !/\.(c?js|mjs)$/.test(rel)) return false;
+    // The same skip list as sinkRegister.test.ts sources(): a dot folder is scanned there, so it is scanned here too.
+    return !rel.split('/').some((seg) => SINK_SKIP_DIRS.includes(seg));
+  });
+  const load = (rel) => {
+    try {
+      return { mod: createRequire(path.join(path.resolve(repo), 'package.json'))(path.join(path.resolve(repo), ...rel.split('/'))) };
+    } catch (e) {
+      problems.push(`registers: cannot load ${rel}: ${String(e?.message ?? e).split('\n')[0]}`);
+      return null;
+    }
+  };
+
+  if (settingsChanged) {
+    const reg = load(SETTINGS_SRC);
+    let doc = null;
+    try {
+      doc = fs.readFileSync(path.join(path.resolve(repo), ...SETTINGS_DOC.split('/')), 'utf8');
+    } catch (e) {
+      problems.push(`registers: cannot read ${SETTINGS_DOC}: ${String(e?.message ?? e).split('\n')[0]}`);
+    }
+    if (reg && doc != null) {
+      const rows = Array.isArray(reg.mod?.SETTINGS) ? reg.mod.SETTINGS : null;
+      if (!rows) problems.push(`registers: ${SETTINGS_SRC} has no SETTINGS list`);
+      const missing = rows ? missingDocRows(doc, rows) : [];
+      if (missing.length) {
+        for (const m of missing) problems.push(`settings doc: ${m}`);
+        problems.push(
+          `  Fix: add the row to the table of its category in ${SETTINGS_DOC} in the same change as the registry row ` +
+            '(edit --add-files when the doc is not owned); tests/orchestrator/lib/__tests__/settingsRegistry.test.ts checks it.',
+        );
+      }
+    }
+  }
+
+  if (modules.length) {
+    const sr = load(SINK_SRC);
+    const reg = sr?.mod;
+    if (sr && !(reg?.WRITES instanceof RegExp && reg?.AGENT_TEXT instanceof RegExp && Array.isArray(reg?.SINKS))) {
+      problems.push(`registers: ${SINK_SRC} has no WRITES, AGENT_TEXT and SINKS`);
+    } else if (sr) {
+      const texts = modules.map((rel) => ({ file: rel.slice(ORCH_DIR.length + 1), text: fs.readFileSync(inside(repo, rel), 'utf8') }));
+      const unlisted = unlistedSinks(texts, reg);
+      if (unlisted.length) {
+        for (const u of unlisted) problems.push(`sink register: ${ORCH_DIR}/${u}`);
+        problems.push(
+          `  Fix: route the stored text through lib/storeText.js and add the module's row to ${SINK_SRC} (a metadata row ` +
+            'when it stores no agent text); tests/orchestrator/lib/__tests__/sinkRegister.test.ts checks it.',
+        );
+      }
+    }
+  }
+  return problems;
+}
+
+/**
+ * LINT-PACK-PROD-1 G3: the budgets of tests/orchestrator/lib/__tests__/skillSize.test.ts and ownInstructionBudget.test.ts
+ * (every red quick gate on 0.31 and 0.32 was one of them, after a green precheck). The numbers are the tests' own; a
+ * test in scripts/__tests__/precheckInstructionBudget.test.mjs fails when a test's number moves and this one does not.
+ * Not here: the writing-style byte count (it needs projectFiles.forMode; the test still runs at receive).
+ */
+export const INSTRUCTION_BUDGETS = Object.freeze({
+  coreSkillBytes: 5500, // skillSize: queue, setup and add-to-queue SKILL.md at most this many bytes
+  claudeQueueChars: 6800, // ownInstructionBudget: plugin/CLAUDE.queue.md under this many characters
+  skillLines: 500, // each SKILL.md under this many lines
+  descriptionChars: 6500, // the skill descriptions together under this many characters
+  trackTextChars: 16550, // the common track text (missionText.js from plugin/docs/mission-template.md), largest class
+});
+const CORE_SKILLS = ['queue', 'setup', 'add-to-queue'];
+const SKILL_MD = /^plugin\/skills\/[^/]+\/SKILL\.md$/;
+const TRACK_TEXT_SRC = ['plugin/docs/mission-template.md', `${ORCH_DIR}/missionText.js`];
+
+/** The description in a SKILL.md front matter (a folded or indented value counts with its continuation lines). */
+function skillDescription(text) {
+  const front = /^---\n([\s\S]*?)\n---/.exec(text)?.[1] ?? '';
+  return /^description:\s*(.*(?:\n[ \t]+.*)*)/m.exec(front)?.[1] ?? '';
+}
+
+/**
+ * The instruction budgets (G3) when a file they measure changed: a SKILL.md, plugin/CLAUDE.queue.md, or the mission
+ * template and missionText.js. Plain reads and length counts; the track text loads missionText.js from `repo`. A file
+ * that cannot be read is a guard message (fail closed).
+ * @param {string[]} files
+ * @param {string} [repo]
+ * @returns {string[]}
+ */
+export function checkInstructionBudgets(files, repo = REPO, io = {}) {
+  const { rels, problems } = canonAll(repo, files, io);
+  const B = INSTRUCTION_BUDGETS;
+  const root = path.resolve(repo);
+  const read = (rel) => {
+    try {
+      return fs.readFileSync(path.join(root, ...rel.split('/')), 'utf8');
+    } catch (e) {
+      problems.push(`instruction budget: cannot read ${rel}: ${e?.code ?? String(e?.message ?? e).split('\n')[0]}`);
+      return null;
+    }
+  };
+  const lf = (t) => t.replace(/\r\n/g, '\n');
+  const fix = (test) => `  Fix: shorten the text, or raise the budget in ${test} with the owner's yes (and in INSTRUCTION_BUDGETS, scripts/precheck-guards.mjs).`;
+  const before = problems.length;
+
+  if (rels.some((r) => SKILL_MD.test(r))) {
+    let names = [];
+    try {
+      names = fs.readdirSync(path.join(root, 'plugin', 'skills'));
+    } catch (e) {
+      problems.push(`instruction budget: cannot list plugin/skills: ${e?.code ?? e}`);
+    }
+    let descriptions = 0;
+    for (const d of names) {
+      const rel = `plugin/skills/${d}/SKILL.md`;
+      if (!fs.existsSync(path.join(root, 'plugin', 'skills', d, 'SKILL.md'))) continue;
+      const text = read(rel);
+      if (text == null) continue;
+      if (CORE_SKILLS.includes(d) && Buffer.byteLength(lf(text)) > B.coreSkillBytes)
+        problems.push(`skillSize: ${rel} is ${Buffer.byteLength(lf(text))} bytes, at most ${B.coreSkillBytes}`);
+      const lines = text.split('\n').length;
+      if (lines >= B.skillLines) problems.push(`ownInstructionBudget: ${rel} has ${lines} lines, under ${B.skillLines}`);
+      descriptions += skillDescription(lf(text)).length;
+    }
+    if (descriptions >= B.descriptionChars)
+      problems.push(`ownInstructionBudget: the skill descriptions are ${descriptions} chars together, under ${B.descriptionChars}`);
+  }
+  if (rels.includes('plugin/CLAUDE.queue.md')) {
+    const text = read('plugin/CLAUDE.queue.md');
+    const n = text == null ? 0 : [...lf(text)].length;
+    if (n >= B.claudeQueueChars) problems.push(`ownInstructionBudget: plugin/CLAUDE.queue.md is ${n} chars, under ${B.claudeQueueChars}`);
+  }
+  if (rels.some((r) => TRACK_TEXT_SRC.includes(r))) {
+    const template = read('plugin/docs/mission-template.md');
+    if (template != null) {
+      try {
+        const MT = createRequire(path.join(root, 'package.json'))(path.join(root, ...`${ORCH_DIR}/missionText.js`.split('/')));
+        const common = MT.makeQueueCommon(template, '<ROOT>/scratch', { projectName: 'theProject' }, undefined, { tools: MT.toolCatalog({}) });
+        const largest = Math.max(...[null, ...MT.CLASSES].map((k) => [...MT.filterClass(common, k)].length));
+        if (largest >= B.trackTextChars) problems.push(`ownInstructionBudget: the common track text is ${largest} chars, under ${B.trackTextChars}`);
+      } catch (e) {
+        problems.push(`instruction budget: cannot build the track text: ${String(e?.message ?? e).split('\n')[0]}`);
+      }
+    }
+  }
+  if (problems.length > before) {
+    const tests = 'tests/orchestrator/lib/__tests__/skillSize.test.ts or ownInstructionBudget.test.ts';
+    problems.push(fix(tests));
+  }
+  return problems;
+}
 
 /**
  * The guard failures for the given repo-relative files (forward slashes). Files that do not exist are skipped.
@@ -28,12 +381,19 @@ const CODE = /\.(ts|mts|cts|js|mjs|cjs)$/;
  * @param {string} [repo]
  * @param {{ e2e?: boolean }} [opts] e2e: also run the e2eFiles count ratchet. It counts the whole repo, not the given
  *   files, so the command (every precheck) turns it on; a caller that checks single files in a throw-away repo leaves it off.
+ *   The other keys (realpath, stat, lstat, readdir) go to canonRels, for a test.
  * @returns {string[]}
  */
-export function checkFiles(files, repo = REPO, { e2e = false } = {}) {
+export function checkFiles(files, repo = REPO, { e2e = false, ...io } = {}) {
   const problems = [];
   // e2eFiles: the count ratchet; a missing or broken baseline is a guard message from checkE2eFiles, never a stack trace.
-  const e2eProblems = e2e ? checkE2eFiles(repo, files) : [];
+  // GATE-23 path lists need no baseline, so they run (and report) even when a baseline below is unreadable.
+  const e2eProblems = [
+    ...checkPathLists(files, repo, io),
+    ...checkRegisters(files, repo, io),
+    ...checkInstructionBudgets(files, repo, io),
+    ...(e2e ? checkE2eFiles(repo, files) : []),
+  ];
   // A missing or corrupt baseline is a guard message, never a raw stack trace (review M2 of round 1).
   const baseline = (name, read) => {
     try {
@@ -46,9 +406,11 @@ export function checkFiles(files, repo = REPO, { e2e = false } = {}) {
   const hermeticBase = baseline('hermeticEnv.baseline.json', readHermeticBaseline);
   const seedBase = baseline('rawQueueSeed.baseline.json', readQueueSeedBaseline);
   const renameAllowed = baseline('renameAllowed.baseline.json', readRenameAllowed);
-  if (!hermeticBase || !seedBase || !renameAllowed) return [...problems, ...e2eProblems];
-  for (const raw of files) {
-    const rel = String(raw).replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!hermeticBase || !seedBase || !renameAllowed) return onceUnresolved([...problems, ...e2eProblems]);
+  // canonRels: one form for `..`, absolute and case spellings; a path that leaves the repo is never read.
+  const canon = canonAll(repo, files, io);
+  problems.push(...canon.problems);
+  for (const rel of canon.rels) {
     if (!CODE.test(rel) || /(^|\/)(node_modules|\.git|\.claude)\//.test(rel)) continue;
     // Containment: an argv path that leaves the repo (../x, an absolute path elsewhere) is skipped, never read.
     const root = path.resolve(repo);
@@ -94,16 +456,36 @@ export function checkFiles(files, repo = REPO, { e2e = false } = {}) {
       }
     }
   }
-  return [...problems, ...e2eProblems];
+  return onceUnresolved([...problems, ...e2eProblems]);
+}
+
+/** The problems with each `precheck: cannot resolve` line once (checkPathLists, checkRegisters and checkFiles each name it). */
+function onceUnresolved(problems) {
+  const seen = new Set();
+  return problems.filter((p) => !UNRESOLVED.test(p) || (!seen.has(p) && seen.add(p)));
+}
+
+/**
+ * INSP-64: the red output lines. The first line names the first problem ("REPO GUARDS RED: e2eFiles: ..."), so the
+ * first error line a gate row keeps (orchestratorHelp.firstErrorLine, the test:guards gate) is the failure itself.
+ * A bare header made every repo guard red (e2eFiles, hermeticEnv, renameGuard, noRawQueueSeed) one signature.
+ * @param {string[]} problems checkFiles' problems, at least one
+ * @returns {string[]}
+ */
+export function redLines(problems) {
+  return [
+    `REPO GUARDS RED: ${problems[0]}`,
+    `(the same checks the guard tests make, caught here before commit; ${problems.length} line(s):)`,
+    ...problems,
+  ];
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const problems = checkFiles(process.argv.slice(2), REPO, { e2e: true });
   if (problems.length) {
-    console.error('REPO GUARDS RED (the same checks the guard tests make, caught here before commit):');
-    for (const p of problems) console.error(p);
+    for (const l of redLines(problems)) console.error(l);
     process.exit(1);
   }
-  console.log('repo guards green (hermeticEnv, renameGuard, noRawQueueSeed, e2eFiles)');
+  console.log('repo guards green (hermeticEnv, renameGuard, noRawQueueSeed, gate-23 path lists, settings doc and sink registers, instruction budgets, e2eFiles)');
 }

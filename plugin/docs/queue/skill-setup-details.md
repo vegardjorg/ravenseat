@@ -10,6 +10,12 @@ You set up the CURRENT project. Ask the user where a step says ASK. Do not push 
 Extra instructions from the user: **$ARGUMENTS** (empty = none).
 `<dataFolder>` is the `dataFolder` in `queue.config.json`, default `scripts/.queue`.
 
+**Fast path:** a first setup is steps 0 to 3 of the core and asks ONE question (the core's step 1: Recommended, Local
+or Full mode). Everything else starts on a safe default: lite mode, the checks setup detects, guided, 3 tracks at
+once. The core's "Later" sections (safety basics, parallel tracks and spending, what the project has, checks that are
+off, bringing in the user's own work) wait until the first task is done, the user asks, or `/ravenseat:tune`; do not
+ask them in a first setup unless the user picked full mode.
+
 ## 0. Check
 
 - `node --version` is 20 or newer. Note the main integration branch (often `main`, sometimes `develop` or `staging`).
@@ -24,6 +30,9 @@ Extra instructions from the user: **$ARGUMENTS** (empty = none).
 - If `queue.config.json` already exists and `ravenseat setup --dry` does not say it is `still on the example values`,
   the project is set up: say so, run `ravenseat show`, and stop unless the user asks for more. Otherwise go on: setup
   fills in only the fields still on the example's values and names them.
+- After a plugin update (`ravenseat show`, `ravenseat doctor` or the board says setup is behind), run
+  `ravenseat setup --upgrade`: it brings settings, permissions and the project copies up to date in one run. It stops
+  and names the restart when this session still runs the old plugin version. Then `ravenseat show`, and stop.
 
 ## 1. Write the project files
 
@@ -39,6 +48,9 @@ Then run `ravenseat setup` with `--claude-md` and/or `--settings` for what the u
 A user who keeps Ravenseat local (out of the shared files) gets `--claude-md local` (the line goes to `CLAUDE.local.md`)
 and `--settings local` (`.claude/settings.local.json`); offer that as the third answer. A later plain `--settings`
 keeps that choice and names the file it used.
+In a first setup this is the core's ONE question with three answers: Recommended (the shared files, lite mode, the
+checks setup found, guided, 3 tracks at once), Local (the same in the personal files) and Full mode (the recommended
+files, then the full-mode questions in "2."). No answer: write nothing and stop.
 The queue's data lives in `<dataFolder>`. When the user wants it somewhere else (for example `.ravenseat/data`), add
 `--data-folder <dir>` to both runs: a new `queue.config.json` gets it, and `.gitignore` and `setup-base/` use it at once.
 These are setup flags, not settings.
@@ -92,6 +104,7 @@ Lite:
 
 ```
 ravenseat init --lite
+ravenseat limit maxConcurrent 3
 ravenseat add "Demo task" --mission "Write a one-paragraph note about the repository layout."
 ravenseat show
 ravenseat set T-001 cancelled
@@ -106,6 +119,7 @@ Windows PowerShell and cmd quote differently):
 
 ```
 ravenseat init --full
+ravenseat limit maxConcurrent 3
 ravenseat plan areas
 ravenseat add --file <dataFolder>/demo-task.json
 ravenseat show
@@ -141,6 +155,10 @@ and a quick gate takes minutes to an hour, so one slot keeps about 3 tracks movi
   tasks start once the day's measured spend reaches it (running ones finish). On a subscription the plan's own limits
   apply and the user may skip this; the figure is measured as API-equivalent, so a number still works as a brake.
   On no answer, change nothing.
+
+### Solo, team or unattended (one question)
+
+ASK one question with three answers and run `ravenseat setup --preset <name> --dry` first to show key, old and new value: **solo** (recommended for one developer at the keyboard: the defaults, writes nothing), **team** (`push.ciWatch github`, `push.pr draft`; prints `setup --ci` and `share on` as next commands, never runs them) or **unattended** (`approvals.mode night`, `limits.dailyBudget 20`; prints the `settings advise` and `notify.command` hints). On a yes run it without `--dry`; it writes existing settings through `settings set` only, and a value that weakens a guard is skipped with one line unless the user adds `--i-understand --by owner`. No answer: no change.
 
 ### What the project has, and what to add (one question)
 

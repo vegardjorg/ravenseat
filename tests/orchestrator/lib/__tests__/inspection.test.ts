@@ -270,4 +270,90 @@ describe('the lines and the board data', () => {
     expect(board.entries[0]).toMatchObject({ name: 'npm run scan', count: 2, incidents: 2, status: 'built', proposal: 'INSP-1', unregistered: true });
     expect(I.lines(null, { setup: I.setupOf({ inspection: { mode: 'off' } }), cli: 'ravenseat' }).join('\n')).toContain('off');
   });
+
+  it('WEEKEND-REVIEW-1 (G3): a CI step that keeps failing without an excerpt is kept by its name; green lines and names that say less are not', () => {
+    const ci = (n: number, name: string, excerpt = '') => ({ time: day(n), event: 'ciWatch', sha: `abc123${n}`, verdict: 'check', task: `CI-${n}`, failures: [{ name, excerpt }] });
+    const step = 'ci: Test / unit / npm test';
+    const r = scan(null, [ci(1, step), ci(2, step), ci(3, 'ci: Test / unit / npm run lint')]);
+    expect(r.due.map((e: { name: string }) => e.name)).toEqual([step]);
+    expect(r.due[0]).toMatchObject({ incidents: 2, excerpt: '' });
+    // Another step is another entry; the workflow alone could be any failure in it.
+    expect(scan(null, [ci(1, 'ci: Test'), ci(2, 'ci: Test')]).due).toEqual([]);
+    // A green pass line as the excerpt is never proposed, whatever the name says.
+    expect(scan(null, [ci(1, step, '✓ a passing test'), ci(2, step, '✓ a passing test')]).due).toEqual([]);
+    // A gate command without an excerpt could be any failure of it.
+    expect(scan(null, [red('A-1', 2, 'npm test', ''), red('B-2', 1, 'npm test', '')]).due).toEqual([]);
+  });
+
+  it('WEEKEND-REVIEW-1 (G3): heldFrom leaves out the task\'s own test file also in a project with gates.guardDir', () => {
+    const opts = { stacks: ['Python'], guardDir: 'checks' };
+    const t = I.proposalTask({ id: 'INSP-5', entry: { id: 'x', name: 'n', excerpt: 'e', count: 2, incidents: 2, sources: ['ci'], tasks: [] }, cli: 'ravenseat', lite: false, registryFile: 'g.json', ...opts });
+    expect(t.owned_files).toEqual(['checks/insp-5_test.py']);
+    expect(I.heldFrom(t, { question: {} }, opts)).toBeNull();
+    expect(I.heldFrom({ ...t, owned_files: [...t.owned_files, 'a.py'] }, { question: {} }, opts)).toMatchObject({ files: ['a.py'] });
+  });
+
+  it('CHECKS-ENGINE-STATE-1 (K1, K2, K9):batch-packed INSP is built not rejected, empty/green excerpts dropped, BYO gateTestFile respects non-Node', () => {
+    const mkGate = (track: string, time: string, cmd: string, err: string) => ({
+      event: 'gate',
+      time,
+      track,
+      branch: `queue/${track}`,
+      gates: [cmd],
+      failed: [cmd],
+      errors: { [cmd]: err },
+    });
+    const rows = [
+      mkGate('A', day(2), 'npm run scan', 'Error: boom'),
+      mkGate('B', day(1), 'npm run scan', 'Error: boom'),
+      // Empty excerpt and green pass line are ignored so unrelated runs never collide.
+      mkGate('C', day(2), 'npm run lint', ''),
+      mkGate('D', day(1), 'npm run lint', ''),
+      mkGate('E', day(2), 'npm test', '✓ passing test'),
+      mkGate('F', day(1), 'npm test', '✓ passing test'),
+    ];
+    const r = scan(null, rows);
+    expect(r.due).toHaveLength(1);
+    const id = r.due[0].id;
+    I.recordProposal(r.state, id, 'INSP-53', day(0));
+    const packed = scan(r.state, rows, [
+      { id: 'INSP-53', status: 'cancelled', remarks: 'merged into KS-S41' },
+      { id: 'KS-S41', status: 'done', merged_from: ['INSP-53'] },
+    ]);
+    expect(packed.state.entries[id].status).toBe('built');
+    // Non-Node BYO repo does not hardcode tests/guards/*.test.mjs or print "a test in null".
+    const byo = I.proposalTask({ id: 'INSP-9', entry: r.due[0], cli: 'ravenseat', lite: false, registryFile: '.ravenseat/guards.json', stacks: ['Python'] });
+    expect(byo.owned_files).toEqual([]);
+    expect(byo.new_files).toBeUndefined();
+    expect(byo.mission).not.toContain('a test in null');
+    expect(byo.mission).toContain("project's test suite");
+    // BOLK3-REVIEW-1: batch-packed INSP transitions approved -> built when host finishes, and prose remarks do not fabricate done.
+    const r2 = scan(null, rows);
+    const id2 = r2.due[0].id;
+    I.recordProposal(r2.state, id2, 'INSP-54', day(0));
+    const step1 = scan(r2.state, rows, [
+      { id: 'INSP-54', status: 'cancelled', remarks: 'packed into KS-S42.' },
+      { id: 'KS-S42', status: 'waiting', merged_from: ['INSP-54'] },
+    ]);
+    expect(step1.state.entries[id2].status).toBe('approved');
+    const step2 = scan(step1.state, rows, [
+      { id: 'INSP-54', status: 'cancelled', remarks: 'packed into KS-S42.' },
+      { id: 'KS-S42', status: 'done', merged_from: ['INSP-54'] },
+    ]);
+    expect(step2.state.entries[id2].status).toBe('built');
+    const prose = scan(r2.state, rows, [
+      { id: 'INSP-54', status: 'cancelled', remarks: 'cancelled; will be merged into a future task' },
+    ]);
+    expect(prose.state.entries[id2].status).toBe('rejected');
+    // Remarks-only fallback (no merged_from) resolves auto-generated batch IDs like KS-S42, and rejects lowercase prose like phase-2.
+    const remarksOnly = scan(r2.state, rows, [
+      { id: 'INSP-54', status: 'cancelled', remarks: '2026-12-20 packed into KS-S42.' },
+      { id: 'KS-S42', status: 'done' },
+    ]);
+    expect(remarksOnly.state.entries[id2].status).toBe('built');
+    const lowerProse = scan(r2.state, rows, [
+      { id: 'INSP-54', status: 'cancelled', remarks: 'cancelled; merged into phase-2' },
+    ]);
+    expect(lowerProse.state.entries[id2].status).toBe('rejected');
+  });
 });

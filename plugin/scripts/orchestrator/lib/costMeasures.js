@@ -36,7 +36,8 @@
 //   8. NOT MEASURED (usageNotMeasured, measuredQueue, notMeasuredLine; CLW-4): a task run in a client that reports no
 //      token use (adapter capabilities.usage false) has an unknown cost, shown as "not measured", never $0.
 //
-// Pure functions without I/O (8 asks the client registry for its static capabilities). Must not require queueLogic.js (logic/results.js requires this file). Tested in
+// Pure functions without I/O (8 asks the client registry for its static capabilities; 7 reads the plugin's agent
+// definitions once, agentDefinitionEfforts). Must not require queueLogic.js (logic/results.js requires this file). Tested in
 // lib/__tests__/costMeasures.test.ts.
 // =============================================================
 'use strict';
@@ -47,6 +48,8 @@ const TK = require('./timeCost.js');
 const BASELINE_DAYS = 14;
 const MIN_N = 5;
 const FACTOR = 2;
+/** A warning also needs this many tokens per turn over the median (a small type's ratio is noise, not cost). */
+const MIN_RISE = 50;
 /** `ravenseat cost` compares the agents of the last RECENT_HOURS with the BASELINE_DAYS before them. */
 const RECENT_HOURS = 24;
 const DAY_MS = 86_400_000;
@@ -69,6 +72,9 @@ function median(xs) {
 const fmt = (x) => Math.round(Number(x)).toLocaleString('en-US');
 const usd = (x) => `$${Number(x).toFixed(2)}`;
 
+let es;
+/** lib/eventStatistics.js, loaded on first use (the shared counter rule, counterStep). */
+const ES = () => (es ??= require('./eventStatistics.js'));
 let bare;
 const bareAgentType = (t) => (bare ??= require('./projectRoot.js').bareAgentType)(t);
 
@@ -98,7 +104,7 @@ function perTurn({ turns, output, thinking_tokens: thinking = null, thinking_tur
  * @returns {{ agent: string, type: string, time: string, turns: number, output_per_turn: number|null,
  *   thinking_per_turn: number|null, version: string|null }[]}
  */
-function agentTurnStats(rows, { from = -Infinity, to = Infinity, exclude = null } = {}) {
+function agentTurnStats(rows, { from = -Infinity, to = Infinity, exclude = null, types = null } = {}) {
   const last = new Map();
   for (const r of rows ?? []) {
     if (r?.event !== 'done' || !r.tokens) continue;
@@ -120,7 +126,7 @@ function agentTurnStats(rows, { from = -Infinity, to = Infinity, exclude = null 
     if (!p.turns) continue;
     out.push({
       agent,
-      type: bareAgentType(r.agent_type) ?? 'unknown',
+      type: bareAgentType(r.agent_type) ?? types?.get(agent) ?? 'unknown',
       time: r.time,
       ...p,
       version: typeof r.cc_version === 'string' && r.cc_version ? r.cc_version : null,
@@ -154,7 +160,8 @@ function turnBaseline(stats, { minN = MIN_N } = {}) {
 }
 
 /**
- * The warnings: an item whose output or thinking per turn is over `factor` times its type's baseline median.
+ * The warnings: an item whose output or thinking per turn is over `factor` times its type's baseline median and at
+ * least MIN_RISE tokens per turn above it (STATS-MEASURE-1, B7: the ratio alone warned on 16 against 6).
  * @param {{ agent?: string|null, type: string, output_per_turn: number|null, thinking_per_turn: number|null,
  *   version?: string|null }[]} items
  * @returns {{ agent: string|null, type: string, metric: 'output'|'thinking', value: number, median: number, n: number,
@@ -167,6 +174,8 @@ function turnWarnings(items, baseline, { factor = FACTOR } = {}) {
       const value = x[`${metric}_per_turn`];
       const base = baseline?.[x.type]?.[metric];
       if (value == null || !(base?.median > 0) || !(value > factor * base.median)) continue;
+      // B7: a jump of a few tokens (triage thinking 16 against a median of 6) is a ratio, not a cost; it stays quiet.
+      if (!(value - base.median >= MIN_RISE)) continue;
       out.push({
         agent: x.agent ?? null,
         type: x.type,
@@ -765,7 +774,8 @@ function usageNumbers(r) {
  * The orchestrator sessions' own cost in [from, to), from the usage columns of their session rows. A session is the
  * orchestrator when any of its rows says so (as eventStatistics.sessionCosts). The columns are cumulative per session:
  * the rows are ordered by `usage_at` (the read the numbers come from; a later row can carry an older read), and the
- * window gets the growth of the rows read in it (a drop = a new count: its value). cache_write is net of cache_expiry,
+ * window gets the growth of the rows read in it (eventStatistics.counterStep on the USD: a reset = a new count, its
+ * value; a small dip adds nothing). cache_write is net of cache_expiry,
  * so cache_read + cache_write + cache_expiry + output + input = usd.
  * @param {{ rows: object[], events?: object[], from: number, to: number, merged?: number, warnPct?: number }} x
  *   events = timeCost.usageEvents (every subagent's cost, for the share); merged = the merged tasks of the window
@@ -794,16 +804,18 @@ function orchestratorSplit({ rows, events = [], from, to, merged = 0, warnPct = 
   let sessions = 0;
   for (const [id, list] of per) {
     if (!orch.has(id)) continue;
-    list.sort((a, b) => a.t - b.t);
-    const previous = Object.fromEntries(keys.map((k) => [k, 0]));
+    list.sort((a, b) => a.t - b.t || a.n.usd - b.n.usd);
+    const hwm = Object.fromEntries(keys.map((k) => [k, 0]));
     let seen = false;
     for (const { t, n } of list) {
-      // A drop in the USD means the count started over (another transcript for the id): every number starts over.
-      const reset = n.usd < previous.usd;
+      // STATS-MEASURE-1 (B1): the USD decides, by the shared rule (eventStatistics.counterStep): a fall to a small share
+      // of the high-water mark means the count started over (another transcript for the id) and every number starts
+      // over; a small dip adds nothing and keeps every mark (it used to add the whole cumulative value again).
+      const { reset } = ES().counterStep(hwm.usd, n.usd);
       for (const k of keys) {
-        const growth = reset ? n[k] : Math.max(0, n[k] - previous[k]);
+        const growth = reset ? n[k] : Math.max(0, n[k] - hwm[k]);
         if (inWindow(t)) sum[k] += growth;
-        previous[k] = n[k];
+        hwm[k] = reset ? n[k] : Math.max(hwm[k], n[k]);
       }
       if (inWindow(t)) seen = true;
     }
@@ -909,18 +921,20 @@ const typeEntry = (type) => ({
  * turn (the reads only a 1 h cache keeps; experiment F-CACHE-TTL-1; null for a type with no row that records it); and
  * the output tokens split into thinking, text and tool arguments (the events with an output_split, from rows written
  * since COST-ORCH-1; an estimate, see timeCost.analyzeTranscript). `orchestrator` (orchestratorSplit's result) adds the
- * orchestrator's own cost as type "orchestrator" when it has sessions in the window. Sorted by USD, highest first.
+ * orchestrator's own cost as type "orchestrator" when it has sessions in the window. `types` (agentTypesFromQueue) gives
+ * the type of an event without one. Sorted by USD, highest first.
  * @returns {{ type: string, agents: number, usd: number, input_usd: number, cache_read_usd: number,
  *   cache_write_usd: number, output_usd: number, output_tokens: number, tokens: { input: number, cache_read: number,
  *   cache_written_5m: number, cache_written_1h: number, cache_read_after_5m: number|null },
  *   split: { thinking: number, text: number, tool_args: number, tokens: number }|null }[]}
  */
-function agentTypeCost(events, { from = -Infinity, to = Infinity, orchestrator = null } = {}) {
+function agentTypeCost(events, { from = -Infinity, to = Infinity, orchestrator = null, types = null } = {}) {
   const per = new Map();
   for (const h of events ?? []) {
     const t = Date.parse(h?.time ?? '');
     if (!Number.isFinite(t) || t < from || t >= to) continue;
-    const type = h.type ?? 'unknown';
+    // STATS-ROLES-ATTRIB-1: an event without agent_type takes the type the task's cost.agents gives (agentTypesFromQueue).
+    const type = (h.type && h.type !== 'unknown' ? h.type : types?.get(h.agent)) ?? 'unknown';
     if (!per.has(type)) per.set(type, typeEntry(type));
     const p = per.get(type);
     p.agents.add(h.agent);
@@ -1026,28 +1040,92 @@ function agentTypeLines(list, label, { max = 12 } = {}) {
 /** The value no row recorded. */
 const UNRECORDED = 'unrecorded';
 
-/** One row's value of `key`; for `model` a row without it but with one model in byModel counts that model. */
+// STATS-ROLES-ATTRIB-1: a value read from a fallback is marked with its source ('row' the row's own field or its one
+// byModel model, 'dominant' byModel's model with the most output tokens, 'definition' the agent type's definition), so
+// the card can say "inferred"; a row's own value always beats a fallback. 'unrecorded' stays only when no source has it.
+const SOURCE_RANK = { dominant: 1, row: 2 };
+
+/**
+ * One row's value of `key` and its source, or null. For `model` a row without it falls back to byModel: its one model
+ * (source 'row'), else the model with the most output tokens (source 'dominant'; ties by all tokens, then by name).
+ * @returns {{ value: string, source: 'row'|'dominant' }|null}
+ */
 function rowValue(r, key) {
   const v = r?.[key];
-  if (v != null && v !== '') return String(v);
+  if (v != null && v !== '') return { value: String(v), source: 'row' };
   if (key === 'model' && r?.byModel && typeof r.byModel === 'object') {
-    const models = Object.keys(r.byModel);
-    if (models.length === 1) return models[0];
+    const models = Object.entries(r.byModel);
+    if (models.length === 1) return { value: models[0][0], source: 'row' };
+    const sum = (t) => Object.values(t ?? {}).reduce((s, x) => s + (Number(x) || 0), 0);
+    const best = models
+      .map(([m, x]) => ({ m, out: Number(x?.tokens?.output) || 0, all: sum(x?.tokens) }))
+      .sort((a, b) => b.out - a.out || b.all - a.all || a.m.localeCompare(b.m))[0];
+    if (best) return { value: best.m, source: 'dominant' };
   }
   return null;
 }
 
-/** Per agent id its value of `key` (the latest row that records it) and its track label, from the time log rows. */
+/**
+ * Per agent id its value of `key` (the latest row that records it, a row's own value before a dominant model of a
+ * later row), the value's source and its track label, from the time log rows.
+ * @returns {Map<string, { value: string|null, source: string|null, track: string|null }>}
+ */
 function agentSettings(rows, key = 'model') {
   const out = new Map();
   for (const r of rows ?? []) {
     if (!r?.agent_id) continue;
-    const p = out.get(r.agent_id) ?? { value: null, track: null };
+    const p = out.get(r.agent_id) ?? { value: null, source: null, track: null };
     const v = rowValue(r, key);
-    if (v != null) p.value = v;
+    if (v != null && SOURCE_RANK[v.source] >= (SOURCE_RANK[p.source] ?? 0)) {
+      p.value = v.value;
+      p.source = v.source;
+    }
     if (r.track) p.track = String(r.track);
     out.set(r.agent_id, p);
   }
+  return out;
+}
+
+/** The plugin's own agent definitions folder (plugin/agents). */
+const PLUGIN_AGENTS = require('node:path').resolve(__dirname, '..', '..', '..', 'agents');
+const definitionCache = new Map();
+
+/**
+ * The effort each agent definition in `dir` declares (`<name>.md` frontmatter `effort:`, read through
+ * timeCost.rowSettings so only a valid level counts), as { name: effort }; read once per folder and cached. A missing
+ * folder or an unreadable file gives no entry (the effort then stays unrecorded), never a throw.
+ * @param {string} [dir] the plugin's agents folder by default
+ * @returns {Record<string, string>}
+ */
+function agentDefinitionEfforts(dir = PLUGIN_AGENTS) {
+  if (definitionCache.has(dir)) return definitionCache.get(dir);
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const out = {};
+  let names = [];
+  try {
+    names = fs.readdirSync(dir).filter((f) => f.endsWith('.md'));
+  } catch {
+    names = []; // error-ignored: no definitions folder means no definition effort; the value stays unrecorded
+  }
+  for (const f of names) {
+    try {
+      const effort = TK.rowSettings({ agentText: fs.readFileSync(path.join(dir, f), 'utf8') }).effort;
+      if (effort) out[f.slice(0, -3)] = effort;
+    } catch {
+      // error-ignored: an unreadable definition gives no effort for that type; it stays unrecorded
+    }
+  }
+  definitionCache.set(dir, out);
+  return out;
+}
+
+/** Per agent id its type in the measured tasks' cost.agents (the fallback for a time log row without agent_type). */
+function agentTypesFromQueue(queue) {
+  const out = new Map();
+  for (const o of queue?.tasks ?? [])
+    for (const x of Array.isArray(o?.cost?.agents) ? o.cost.agents : [])
+      if (x?.agent && x.type && x.type !== 'unknown') out.set(x.agent, bareAgentType(x.type) ?? String(x.type));
   return out;
 }
 
@@ -1058,9 +1136,24 @@ function agentSettings(rows, key = 'model') {
  *   defectsOf?: (task: object) => number }} input  defectsOf: the post-merge defects of a merged task
  *   (eventStatistics.rightFirstTime's definition), 0 when not given.
  */
-function splitBy({ queue, rows, isReviewer, key = 'model', from = null, defectsOf = () => 0 }) {
+function splitBy({ queue, rows, isReviewer, key = 'model', from = null, defectsOf = () => 0, definitions = null }) {
   const info = agentSettings(rows, key);
-  const valueOf = (agent) => info.get(agent)?.value ?? UNRECORDED;
+  // STATS-ROLES-ATTRIB-1: effort falls back to what the agent type's definition declares (`definitions`, { type: effort },
+  // the plugin's agents/*.md by default); `inferred` counts the values that came from a fallback.
+  let defs = definitions;
+  const fallback = (type) => {
+    if (key !== 'effort' || !type) return null;
+    defs ??= agentDefinitionEfforts();
+    const v = defs[bareAgentType(String(type))];
+    return v ? { value: v, source: 'definition' } : null;
+  };
+  const settingOf = (x) => {
+    const p = info.get(x.agent);
+    if (p?.value != null) return { value: p.value, source: p.source };
+    return fallback(x.type) ?? { value: UNRECORDED, source: null };
+  };
+  const valueOf = (x) => settingOf(x).value;
+  const inferredOf = (x) => (['dominant', 'definition'].includes(settingOf(x).source) ? 1 : 0);
   const groups = new Map();
   const fixes = new Map();
   const reviewers = new Map();
@@ -1074,11 +1167,12 @@ function splitBy({ queue, rows, isReviewer, key = 'model', from = null, defectsO
     const isFix = (x) => x.phase === 'fix' || (TK.roundOf(info.get(x.agent)?.track) ?? 0) > 0;
     const builders = workers.filter((x) => !isFix(x));
     const top = [...(builders.length ? builders : workers)].sort((x, y) => (Number(y.usd) || 0) - (Number(x.usd) || 0))[0];
-    const value = top ? valueOf(top.agent) : UNRECORDED;
+    const value = top ? valueOf(top) : UNRECORDED;
     const cls = String(o.class ?? '?');
     const gk = `${value}\u0000${cls}`;
-    const g = groups.get(gk) ?? { value, class: cls, tasks: 0, merged: 0, usd: 0, fix_rounds: 0, causes: {}, H: 0, M: 0 };
+    const g = groups.get(gk) ?? { value, class: cls, tasks: 0, inferred: 0, merged: 0, usd: 0, fix_rounds: 0, causes: {}, H: 0, M: 0 };
     g.tasks += 1;
+    if (top) g.inferred += inferredOf(top);
     if (merged) g.merged += 1;
     g.usd += Number(o.cost.usd) || agents.reduce((s, x) => s + (Number(x.usd) || 0), 0);
     const resumedFix = (Array.isArray(o.resumed) ? o.resumed : []).filter((r) => r?.reason === 'fix');
@@ -1092,10 +1186,11 @@ function splitBy({ queue, rows, isReviewer, key = 'model', from = null, defectsO
     // Fix rounds by their own value: was another fix round needed after this one?
     const lastFix = Math.max(0, ...resumedFix.map((r) => Number(r.round) || 0));
     for (const x of workers.filter(isFix)) {
-      const v = valueOf(x.agent);
-      const f = fixes.get(v) ?? { value: v, rounds: 0, usd: 0, again: 0 };
+      const v = valueOf(x);
+      const f = fixes.get(v) ?? { value: v, rounds: 0, inferred: 0, usd: 0, again: 0 };
       const n = TK.roundOf(info.get(x.agent)?.track);
       f.rounds += 1;
+      f.inferred += inferredOf(x);
       f.usd += Number(x.usd) || 0;
       if (n != null && lastFix > n) f.again += 1;
       fixes.set(v, f);
@@ -1103,10 +1198,11 @@ function splitBy({ queue, rows, isReviewer, key = 'model', from = null, defectsO
     // Reviewers per type and value; the defects after merge count once per task the reviewer type and value saw.
     const seen = new Set();
     for (const x of agents.filter((y) => isReviewer(y.type))) {
-      const v = valueOf(x.agent);
+      const v = valueOf(x);
       const rk = `${x.type}\u0000${v}`;
-      const r = reviewers.get(rk) ?? { type: x.type, value: v, runs: 0, reviewed: 0, H: 0, M: 0, tasks: 0, defects: 0 };
+      const r = reviewers.get(rk) ?? { type: x.type, value: v, runs: 0, inferred: 0, reviewed: 0, H: 0, M: 0, tasks: 0, defects: 0 };
       r.runs += 1;
+      r.inferred += inferredOf(x);
       if (x.findings && typeof x.findings === 'object') {
         r.reviewed += 1;
         r.H += Number(x.findings.H) || 0;
@@ -1141,6 +1237,7 @@ function splitBy({ queue, rows, isReviewer, key = 'model', from = null, defectsO
         type: r.type,
         value: r.value,
         runs: r.runs,
+        inferred: r.inferred,
         reviewed: r.reviewed,
         H: r.H,
         M: r.M,
@@ -1227,8 +1324,39 @@ function usageNotMeasured(task, reportsUsage = clientReportsUsage) {
   return id ?? require('./clients/index.js').clientIds()[0];
 }
 
-/** "not measured (client codex reports no token use)": the text for one such task. */
-function notMeasuredText(client) {
+/**
+ * CLIENT-USAGE-COST-1: the token use a launched client's own event stream recorded on the task's attempts
+ * (attempts[].usage, source 'client-events', CLIENT-EVENTS-1), summed: { input, output, cached, attempts }, or null when
+ * no attempt has whole counts. `cached` sums the attempts that know it (null when none does); it is a part of input.
+ */
+function recordedUsage(task) {
+  const count = (v) => Number.isSafeInteger(v) && v >= 0;
+  let input = 0;
+  let output = 0;
+  let cached = null;
+  let attempts = 0;
+  for (const a of Array.isArray(task?.attempts) ? task.attempts : []) {
+    const u = a?.usage;
+    if (!u || u.source !== 'client-events' || !count(u.input) || !count(u.output)) continue;
+    input += u.input;
+    output += u.output;
+    if (count(u.cached)) cached = (cached ?? 0) + u.cached;
+    attempts += 1;
+  }
+  return attempts ? { input, output, cached, attempts } : null;
+}
+
+/** "12,345 input (9,000 cached), 678 output tokens": recorded token counts as text. */
+function usageTokensText(u) {
+  return `${fmt(u.input)} input${u.cached == null ? '' : ` (${fmt(u.cached)} cached)`}, ${fmt(u.output)} output tokens`;
+}
+
+/**
+ * "not measured (client codex reports no token use)": the text for one such task. With `usage` (recordedUsage) the
+ * tokens the run recorded are named, and the $ stays not measured: there is no price source for that client's models.
+ */
+function notMeasuredText(client, usage = null) {
+  if (usage) return `${NOT_MEASURED} in dollars (client ${client} recorded ${usageTokensText(usage)}; no price source)`;
   return `${NOT_MEASURED} (client ${client} reports no token use)`;
 }
 
@@ -1248,7 +1376,7 @@ function measuredQueue(queue, { drop = true, reportsUsage = clientReportsUsage }
       tasks.push(o);
       continue;
     }
-    notMeasured.push({ id: o.id, class: o.class ?? null, status: o.status ?? null, started: o.started ?? null, done: o.done ?? null, client });
+    notMeasured.push({ id: o.id, class: o.class ?? null, status: o.status ?? null, started: o.started ?? null, done: o.done ?? null, client, usage: recordedUsage(o) });
     if (drop) continue;
     const { cost: _cost, ...rest } = o;
     tasks.push(rest);
@@ -1278,8 +1406,18 @@ function notMeasuredLine(notMeasured, { since = null } = {}) {
   const per = new Map();
   for (const x of done) per.set(x.client, (per.get(x.client) ?? 0) + 1);
   const clients = [...per].map(([c, n]) => `${c} ${n}`).join(', ');
+  // CLIENT-USAGE-COST-1: the tokens their own event streams recorded, summed; still no dollars (no price source).
+  const used = done.map((x) => x.usage).filter(Boolean);
+  const sum = used.length
+    ? {
+        input: used.reduce((s, u) => s + u.input, 0),
+        output: used.reduce((s, u) => s + u.output, 0),
+        cached: used.some((u) => u.cached != null) ? used.reduce((s, u) => s + (u.cached ?? 0), 0) : null,
+      }
+    : null;
   return (
     `Not measured: ${done.length} task(s) ran in a client that reports no token use (${clients}). ` +
+    (sum ? `${used.length} of them recorded ${usageTokensText(sum)} (no price source). ` : '') +
     'Their cost and agent time are unknown, never $0, so they are left out of the figures below.'
   );
 }
@@ -1674,12 +1812,15 @@ module.exports = {
   wasteLines,
   NOT_MEASURED,
   usageNotMeasured,
+  recordedUsage,
   notMeasuredText,
   measuredQueue,
   startedSince,
   notMeasuredLine,
   UNRECORDED,
   agentSettings,
+  agentDefinitionEfforts,
+  agentTypesFromQueue,
   splitBy,
   splitLines,
   ORCH_WARN_PCT,

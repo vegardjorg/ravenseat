@@ -4,7 +4,7 @@
 //
 // Why: many projects keep their backlog in GitHub issues, and typing them into the queue again is friction. The import
 // is deliberately small: GitHub only (through the owner's own `gh` login), read only, and only when the owner runs the
-// command (never on a timer, never at start). There is no sync: the queue's files stay the source of truth, and an
+// command (never at start; the opt-in timer issues.poll, off by default, only lists, see "The timer" below). There is no sync: the queue's files stay the source of truth, and an
 // issue becomes a PROPOSAL the owner accepts as usual:
 //   - a plan entry in the Inbox (the default; the owner sorts it like any captured plan), or
 //   - a task in the proposed state (added_by "issue import agent", so `add` makes it a proposal and auto-accept never
@@ -69,20 +69,46 @@ function cleanTitle(t) {
   return r.withheld ? '' : r.text.trim();
 }
 
+/** At most this many labels per issue, each at most LABEL_MAX characters (L5). */
+const LABELS_MAX = 20;
+const LABEL_MAX = 50;
+/** A GitHub login (a bot's is app/<name> or <name>[bot]); anything else is no author (L5). */
+const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,38})(?:\[bot\])?$|^app\/[A-Za-z0-9][A-Za-z0-9_.-]{0,38}$/;
+
+/** One label: one line, no control characters, cut at LABEL_MAX; '' when nothing is left. */
+const cleanLabel = (l) =>
+  String(l)
+    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, LABEL_MAX)
+    .trim();
+
+/** The labels of gh's JSON or of the poll file: strings or { name }, cleaned, no empty ones, at most LABELS_MAX. */
+function cleanLabels(v) {
+  if (!Array.isArray(v)) return [];
+  return v
+    .map((l) => (isObject(l) ? l.name : l))
+    .filter((l) => typeof l === 'string')
+    .map(cleanLabel)
+    .filter(Boolean)
+    .slice(0, LABELS_MAX);
+}
+
+/** A login as GitHub writes it, or null. */
+const cleanLogin = (v) => (typeof v === 'string' && LOGIN.test(v) ? v : null);
+
 /** One issue from gh's JSON as { number, title, labels, state, author, body? }, or null. */
 function normalize(x, { withBody = false } = {}) {
   if (!isObject(x) || !Number.isInteger(x.number) || x.number <= 0) return null;
   const title = cleanTitle(x.title);
   if (!title) return null;
-  const labels = Array.isArray(x.labels)
-    ? x.labels.map((l) => (isObject(l) ? l.name : l)).filter((l) => typeof l === 'string' && l.trim()).map((l) => l.trim())
-    : [];
   const out = {
     number: x.number,
     title,
-    labels,
-    state: String(x.state ?? '').toLowerCase() || null,
-    author: isObject(x.author) && typeof x.author.login === 'string' ? x.author.login : null,
+    labels: cleanLabels(x.labels),
+    state: String(x.state ?? '').toLowerCase().replace(/[^a-z_]/g, '').slice(0, 20) || null,
+    author: isObject(x.author) ? cleanLogin(x.author.login) : null,
   };
   if (withBody) out.body = typeof x.body === 'string' ? x.body : '';
   return out;
@@ -115,20 +141,33 @@ function parseIssue(stdout) {
  */
 function failure(r = {}) {
   const text = `${r.err ?? ''}\n${r.out ?? ''}`;
-  if (r.missing)
-    return { kind: 'missing', message: 'gh (the GitHub CLI) is not installed or not on PATH', fix: 'install it from https://cli.github.com and run gh auth login' };
-  if (/gh auth login|not logged in|authentication required|HTTP 401|bad credentials|token .*invalid|invalid .*token/i.test(text))
-    return {
-      kind: 'auth',
-      message: 'gh is not signed in, or GitHub rejected its token',
-      fix: 'run gh auth login (ravenseat doctor says whether a GH_TOKEN or GITHUB_TOKEN in the environment is the one rejected)',
-    };
-  if (/could not resolve to an? (?:issue|repository)|HTTP 404|not found/i.test(text))
-    return { kind: 'not-found', message: 'GitHub has no such issue or repo (or this login cannot see it)', fix: 'check the number and the origin remote' };
-  if (/error connecting|could not resolve host|timed? ?out|network|dial tcp|no such host|ECONN|ETIMEDOUT/i.test(text))
-    return { kind: 'network', message: 'GitHub could not be reached', fix: 'check the network and try again' };
-  return { kind: 'other', message: `gh exited with code ${r.code ?? '?'}`, fix: 'run the same gh issue command by hand to see why' };
+  const of = (kind) => ({ kind, ...FAILURES[kind]() });
+  if (r.missing) return of('missing');
+  if (/gh auth login|not logged in|authentication required|HTTP 401|bad credentials|token .*invalid|invalid .*token/i.test(text)) return of('auth');
+  if (/could not resolve to an? (?:issue|repository)|HTTP 404|not found/i.test(text)) return of('not-found');
+  if (/error connecting|could not resolve host|timed? ?out|network|dial tcp|no such host|ECONN|ETIMEDOUT/i.test(text)) return of('network');
+  const code = Number.isInteger(r.code) ? r.code : '?';
+  return { kind: 'other', message: `gh exited with code ${code}`, fix: FAILURES.other().fix };
 }
+
+/**
+ * The words of each failure kind, fixed here (FIX-ISSUES-POLL-1 H3): the poll file keeps only the kind that counts, and
+ * the line the pulse and decide print is built from this table, never from text read back from the file.
+ */
+const FAILURES = Object.freeze({
+  missing: () => ({ message: 'gh (the GitHub CLI) is not installed or not on PATH', fix: 'install it from https://cli.github.com and run gh auth login' }),
+  auth: () => ({
+    message: 'gh is not signed in, or GitHub rejected its token',
+    fix: 'run gh auth login (ravenseat doctor says whether a GH_TOKEN or GITHUB_TOKEN in the environment is the one rejected)',
+  }),
+  'not-found': () => ({ message: 'GitHub has no such issue or repo (or this login cannot see it)', fix: 'check the number and the origin remote' }),
+  network: () => ({ message: 'GitHub could not be reached', fix: 'check the network and try again' }),
+  other: () => ({ message: 'gh failed', fix: 'run the same gh issue command by hand to see why' }),
+  'no-repo': (cli = 'ravenseat') => ({ message: 'the origin remote is not a GitHub repo', fix: `turn the timer off (${cli} settings set issues.poll.enabled off) or set the remote` }),
+});
+
+/** A failure kind the table knows, else 'other'. */
+const failureKind = (k) => (typeof k === 'string' && Object.hasOwn(FAILURES, k) ? k : 'other');
 
 /** issues.labelMap as { on, map: [{ label, key, target }], problems }. Off (empty) unless configured. */
 function labelMapSetup(cfg = {}) {
@@ -282,7 +321,276 @@ function bodyReference({ repo, number, body, now = new Date().toISOString(), sca
   return { status: 'stored', text, cut };
 }
 
+// ---- The timer (issues.poll, ISSUES-POLL-1) -----------------------------------------------------------------------------
+// Opt-in, off by default: when on, the orchestrator pulse starts `ravenseat issues poll --if-due --quiet` in the
+// background once the interval has passed (cli/issues.mjs issuesPulseLines). The fetch is the same read-only `gh issue
+// list` on the owner's own login, with gh's prompts off; it writes one local file under the data folder
+// (issues/poll.json, never committed): per issue the number, title, labels, author, created/updated, the link and the
+// owner's state (seen, dismissed, imported). No body. "New" = open, not seen, not dismissed, not imported. The pulse
+// and `ravenseat decide` print one informational line next to "Waiting on you" while any is new (never an owner
+// question); `ravenseat issues review` lists them and marks them seen.
+
+/** The interval choices, shortest first, and their length in minutes. */
+const POLL_INTERVALS = Object.freeze({ '15m': 15, '30m': 30, '1h': 60, '3h': 180, '6h': 360, '12h': 720, '24h': 1440 });
+const POLL_DEFAULT_INTERVAL = '1h';
+/** The poll file, under BODY_DIR in the data folder. */
+const POLL_FILE = 'poll.json';
+/** gh's answer is read for at most this many open issues per fetch. */
+const POLL_LIMIT = 100;
+/** A poll fetch waits on gh at most this long (it runs in the background, so the pulse never waits on it). */
+const POLL_TIMEOUT_MS = 15_000;
+const POLL_FIELDS = 'number,title,labels,state,author,createdAt,updatedAt';
+/** The environment of a poll's gh: no prompt, no terminal login, no credential manager dialog. */
+const POLL_ENV = Object.freeze({ GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GH_NO_UPDATE_NOTIFIER: '1' });
+
+/**
+ * issues.poll as { enabled, interval, minutes, problems }. Fails closed to off: anything but `true` is off, and an
+ * interval that is not one of POLL_INTERVALS falls back to the default with a problem line.
+ */
+function pollSetup(cfg = {}) {
+  const own = isObject(cfg?.issues) && isObject(cfg.issues.poll) ? cfg.issues.poll : {};
+  const problems = [];
+  let interval = own.interval ?? POLL_DEFAULT_INTERVAL;
+  if (!Object.hasOwn(POLL_INTERVALS, interval)) {
+    problems.push(`issues.poll.interval is ${JSON.stringify(interval)}, expected one of ${Object.keys(POLL_INTERVALS).join(', ')}`);
+    interval = POLL_DEFAULT_INTERVAL;
+  }
+  return { enabled: own.enabled === true, interval, minutes: POLL_INTERVALS[interval], problems };
+}
+
+/** The `gh issue list` of a poll: open issues with their dates. */
+const pollArgs = (repo) => ['issue', 'list', '--repo', repo, '--state', 'open', '--limit', String(POLL_LIMIT), '--json', POLL_FIELDS];
+
+const isoOrNull = (v) => (typeof v === 'string' && Number.isFinite(Date.parse(v)) ? new Date(Date.parse(v)).toISOString() : null);
+
+/** gh's poll answer as [{ number, title, labels, author, createdAt, updatedAt }], or null when it is not a list. */
+function parsePollList(stdout) {
+  let j;
+  try {
+    j = JSON.parse(String(stdout));
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(j)) return null;
+  const out = [];
+  for (const x of j) {
+    const n = normalize(x);
+    if (!n) continue;
+    out.push({ number: n.number, title: n.title, labels: n.labels, author: n.author, createdAt: isoOrNull(x.createdAt), updatedAt: isoOrNull(x.updatedAt) });
+  }
+  return out;
+}
+
+/** A fresh store (no file yet). */
+function emptyStore() {
+  return { version: 1, repo: null, fetchedAt: null, lastTry: null, lastError: null, issues: {} };
+}
+
+/** At most this many issues are read back from the poll file (POLL_LIMIT per fetch, closed ones kept). */
+const STORE_ISSUES_MAX = 1000;
+/** A task or plan id an issue was imported as. */
+const IMPORTED_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
+
+/**
+ * One issue of the poll file, rebuilt field by field, or null (FIX-ISSUES-POLL-1 H3). The file is data: the title,
+ * labels and author are cleaned again, and the link is built from the store's repo and the number, never read back.
+ */
+function cleanStoredIssue(key, v, repo) {
+  if (!isObject(v) || !Number.isInteger(v.number) || v.number <= 0 || v.number >= 1e9 || String(v.number) !== key) return null;
+  const title = cleanTitle(v.title);
+  if (!title) return null;
+  return {
+    number: v.number,
+    title,
+    labels: cleanLabels(v.labels),
+    author: cleanLogin(v.author),
+    createdAt: isoOrNull(v.createdAt),
+    updatedAt: isoOrNull(v.updatedAt),
+    url: repo ? (IL.issueView({ repo, number: v.number })?.url ?? null) : null,
+    open: v.open === true,
+    firstSeenAt: isoOrNull(v.firstSeenAt),
+    seen: v.seen === true,
+    dismissed: v.dismissed === true,
+    imported: typeof v.imported === 'string' && IMPORTED_ID.test(v.imported) ? v.imported : null,
+  };
+}
+
+/**
+ * The poll file's text as a store; anything unreadable is a fresh store (the file is a cache, the fetch rebuilds it).
+ * Every field is checked and rebuilt (H3): a repo that is not owner/name is none, times are ISO or null, a failure keeps
+ * its kind only (failureLine words it from the fixed table), and the issues go through cleanStoredIssue. A UTF-8 byte
+ * order mark is dropped first (L8).
+ */
+function parseStore(text) {
+  let j;
+  try {
+    const s = String(text ?? '');
+    j = JSON.parse(s.charCodeAt(0) === 0xfeff ? s.slice(1) : s);
+  } catch {
+    return emptyStore();
+  }
+  if (!isObject(j)) return emptyStore();
+  const repo = IL.goodRepo(j.repo) ? j.repo : null;
+  const issues = {};
+  if (isObject(j.issues))
+    for (const [key, v] of Object.entries(j.issues).slice(0, STORE_ISSUES_MAX)) {
+      const one = cleanStoredIssue(key, v, repo);
+      if (one) issues[key] = one;
+    }
+  const e = isObject(j.lastError) ? j.lastError : null;
+  const kind = e ? failureKind(e.kind) : null;
+  const out = {
+    version: 1,
+    repo,
+    fetchedAt: isoOrNull(j.fetchedAt),
+    lastTry: isoOrNull(j.lastTry),
+    lastError: e ? { kind, ...FAILURES[kind](), at: isoOrNull(e.at), shown: e.shown === true } : null,
+    issues,
+  };
+  const kickedAt = isoOrNull(j.kickedAt);
+  if (kickedAt) out.kickedAt = kickedAt;
+  return out;
+}
+
+/** True when a poll is due: on, and never tried, a bad timestamp, or the interval has passed since the last try. */
+function pollDue(store, nowMs, setup) {
+  if (!setup?.enabled) return false;
+  const last = Date.parse(store?.lastTry ?? '');
+  if (!Number.isFinite(last)) return true;
+  return nowMs - last >= setup.minutes * 60_000;
+}
+
+/**
+ * The store after a good fetch. Issues in the answer are open and keep the owner's seen and dismissed state; an issue
+ * no longer in the answer is no longer open (closed, or past the fetch limit). `linked(number)` gives the task or plan
+ * id an issue was imported as, or null. A different repo starts the list over.
+ */
+function mergeFetched(store, list, { repo, now, linked = () => null }) {
+  const before = store.repo === repo ? store.issues : {};
+  const issues = {};
+  const inAnswer = new Set();
+  for (const x of list) {
+    const key = String(x.number);
+    inAnswer.add(key);
+    const old = isObject(before[key]) ? before[key] : {};
+    issues[key] = {
+      number: x.number,
+      title: x.title,
+      labels: x.labels,
+      author: x.author,
+      createdAt: x.createdAt,
+      updatedAt: x.updatedAt,
+      url: IL.issueView({ repo, number: x.number })?.url ?? null,
+      open: true,
+      firstSeenAt: old.firstSeenAt ?? now,
+      seen: old.seen === true,
+      dismissed: old.dismissed === true,
+      imported: linked(x.number) ?? old.imported ?? null,
+    };
+  }
+  for (const [key, old] of Object.entries(before)) if (!inAnswer.has(key) && isObject(old)) issues[key] = { ...old, open: false };
+  return { ...store, version: 1, repo, fetchedAt: now, lastTry: now, lastError: null, issues };
+}
+
+/** The store after a failed fetch: the issues stay; the failure is said once per kind (shown stays true for the same kind). */
+function markFailed(store, f, now) {
+  const kind = failureKind(f?.kind);
+  const same = store.lastError?.kind === kind;
+  return { ...store, lastTry: now, lastError: { kind, ...FAILURES[kind](), at: now, shown: same ? store.lastError.shown === true : false } };
+}
+
+/** The new issues: open, not seen, not dismissed, not imported; lowest number first. */
+function newIssues(store) {
+  return Object.values(store?.issues ?? {})
+    .filter((x) => isObject(x) && x.open === true && x.seen !== true && x.dismissed !== true && !x.imported)
+    .sort((p, q) => p.number - q.number);
+}
+
+/** What `issues review` lists: open, not dismissed, not imported (new ones and the ones left for later). */
+function reviewIssues(store) {
+  return Object.values(store?.issues ?? {})
+    .filter((x) => isObject(x) && x.open === true && x.dismissed !== true && !x.imported)
+    .sort((p, q) => p.number - q.number);
+}
+
+/** "You have N new issues on GitHub: <cli> issues review", or null when none is new. Information, not a question. */
+function newCountLine(store, cli = 'ravenseat') {
+  const n = newIssues(store).length;
+  if (!n) return null;
+  return `You have ${n} new ${n === 1 ? 'issue' : 'issues'} on GitHub: ${cli} issues review`;
+}
+
+/**
+ * The one quiet line about a failed fetch, or null (once per kind of failure; a good fetch clears it). Worded from the
+ * fixed table by kind (H3): no text from the poll file reaches the pulse or decide.
+ */
+function failureLine(store, cli = 'ravenseat') {
+  const e = store?.lastError;
+  if (!isObject(e) || e.shown === true) return null;
+  const w = FAILURES[failureKind(e.kind)](cli);
+  return `GitHub issues not fetched: ${w.message}. Fix: ${w.fix}. (Said once; the timer keeps trying.)`;
+}
+
+/**
+ * The store with each issue the queue or the plan register links to marked imported and seen (H2), so an import shows
+ * at once in the pulse, decide, the brief and the board, and a link made by hand (`add --issue`) too. `linked(number)`
+ * gives the task or plan id, or null. Returns { store, changed } (changed: numbers newly marked).
+ */
+function markLinked(store, linked) {
+  const issues = { ...(store?.issues ?? {}) };
+  const changed = [];
+  for (const [key, x] of Object.entries(issues)) {
+    if (!isObject(x) || x.imported) continue;
+    let id = null;
+    try {
+      id = linked(x.number);
+    } catch {
+      id = null; // error-ignored: an unreadable queue links nothing
+    }
+    if (typeof id !== 'string' || !IMPORTED_ID.test(id)) continue;
+    issues[key] = { ...x, seen: true, imported: id };
+    changed.push(x.number);
+  }
+  return { store: { ...store, issues }, changed };
+}
+
+/** The store with the given numbers marked seen, and dismissed too for 'dismissed' ('later' = seen, kept in review). */
+function markIssues(store, numbers, what) {
+  const issues = { ...store.issues };
+  const done = [];
+  const unknown = [];
+  for (const n of numbers) {
+    const key = String(n);
+    if (!isObject(issues[key])) {
+      unknown.push(n);
+      continue;
+    }
+    issues[key] = { ...issues[key], seen: true, ...(what === 'dismissed' ? { dismissed: true } : {}) };
+    done.push(n);
+  }
+  return { store: { ...store, issues }, done, unknown };
+}
+
 module.exports = {
+  POLL_INTERVALS,
+  POLL_DEFAULT_INTERVAL,
+  POLL_FILE,
+  POLL_TIMEOUT_MS,
+  POLL_ENV,
+  pollSetup,
+  pollArgs,
+  parsePollList,
+  emptyStore,
+  parseStore,
+  pollDue,
+  mergeFetched,
+  markFailed,
+  newIssues,
+  reviewIssues,
+  newCountLine,
+  failureLine,
+  markIssues,
+  markLinked,
   DEFAULT_LIMIT,
   MAX_LIMIT,
   ADDED_BY,

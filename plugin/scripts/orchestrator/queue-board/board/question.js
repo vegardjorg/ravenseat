@@ -9,9 +9,10 @@
 // So the type names, the order of the choices (as written: the number on a button is the --choice number), the
 // recommended one ("As recommended", filled) and the button words are the same wherever the owner answers.
 //
-// The card reads top to bottom (owner 10.12, DEC-UI): a bold "Context" block (why it is asked, then the question), a
-// bold "Recommended" block, what follows from the answer, one muted line (what it unlocks, what waits, the source), then
-// ONE filled "As recommended" and ONE outline "Answer with a comment" (an optional comment; only "Own answer" needs text).
+// The card reads top to bottom (owner 10.12, DEC-UI; UXD-3, owner 17.12): the question, then the bold "Context" (why
+// it is asked), a bold "Recommended" block, what follows from the answer, one muted line (what it unlocks, what waits,
+// the source), then every choice as its own button (the recommended one filled) and a quiet "Other / Comment" (an
+// optional comment; only "Own answer" needs text).
 //
 // One of the board's classic scripts in queue-board/board/ (see docs/board.md). They load in order with defer and share
 // the page's global scope; the Plans scripts (IIFEs, loaded later) use window.QueueQuestion.
@@ -56,7 +57,7 @@ function recommendationBlock(text, noRecommendation = null) {
 }
 
 /**
- * The card's first block (M3, owner 10.12): a bold "Context" label, the background (why it is asked) and the question.
+ * The card's first block (M3, owner 10.12; UXD-3): the question, then a bold "Context" label and the background.
  * `title: false` leaves the question out (the surface has its own heading). Null when there is nothing to show.
  */
 function contextBlock(item, { title = true } = {}) {
@@ -64,12 +65,13 @@ function contextBlock(item, { title = true } = {}) {
     ? el('p', { class: `decide-title sp-ask${item.text === null ? ' missing' : ''}`, text: item.title })
     : null;
   if (!ask && !item.background) return null;
+  // UXD-3 (owner 17.12): the question first, then the bold "Context" label with why it is asked (only when there is a why).
   return el(
     'div',
     { class: 'sp-context-block' },
-    el('p', { class: 'sp-context-label', text: QD()?.CONTEXT_LABEL ?? 'Context' }),
-    item.background ? el('p', { class: 'sp-why', text: item.background }) : null,
     ask,
+    item.background ? el('p', { class: 'sp-context-label', text: QD()?.CONTEXT_LABEL ?? 'Context' }) : null,
+    item.background ? el('p', { class: 'sp-why', text: item.background }) : null,
   );
 }
 
@@ -245,11 +247,14 @@ function answerButtons(item, { keys = false, onOption, onFree, extra = [], focus
   );
 }
 
+/** The quiet last button of an owner question with options: another answer in words, or a choice with a comment. */
+const OTHER_COMMENT = 'Other / Comment';
+
 /**
- * The answers of an owner question with options (owner 10.12, M1/M2). With a recommendation: ONE filled "As
- * recommended" (the recommended choice, or the recommendation's text without choices) and ONE outline "Answer with a
- * comment", which opens the optional comment (answerForm). The other choices are under the comment field; their number
- * keys still answer straight away. Without one: every choice as an equal outline button, then "Answer with a comment".
+ * The answers of an owner question with options (owner 10.12, M1/M2; UXD-3, owner 17.12). Every choice is its own
+ * button in its written order (the number is its --choice number): the recommended one filled, the others outline, so
+ * no option hides behind the comment field. Then the secondary "Other / Comment", which opens the optional comment
+ * (answerForm): a choice with a note, or the owner's own answer. Without a recommendation every choice is outline.
  */
 function questionAnswers(item, { keys, onOption, onFree, extra, focus }) {
   const rec = item.options.findIndex((o) => o.recommended);
@@ -272,17 +277,18 @@ function questionAnswers(item, { keys, onOption, onFree, extra, focus }) {
   };
   const comment = el('button', {
     type: 'button',
-    class: 'button button-outline',
+    class: 'button button-muted decide-other',
     'data-focus': `decide:${focus}:free`,
     'aria-keyshortcuts': keys && rec < 0 ? 'Enter' : null,
-    'aria-label': `${item.free.label}: ${item.id}`,
-    text: item.free.label,
+    'aria-label': `${OTHER_COMMENT}: ${item.id}`,
+    title: 'Your own answer, or a choice with a comment',
+    text: OTHER_COMMENT,
     onclick: () => onFree?.(),
   });
   return el(
     'div',
     { class: 'decide-options', role: 'group', 'aria-label': `Answers for ${item.id}` },
-    rec >= 0 ? optionButton(item.options[rec], rec, true) : item.options.map((o, i) => optionButton(o, i, false)),
+    item.options.map((o, i) => optionButton(o, i, i === rec)),
     comment,
     extra,
   );

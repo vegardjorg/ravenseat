@@ -98,6 +98,7 @@ const ROWS = Object.freeze([
   row('board.port', 'board', 'integer', 'Board port',
     'The local port the board listens on (2000 by default). Change it when another program already uses that port.'),
   row('board.title', 'board', 'text', 'Board title', 'The title in the board\'s header and browser tab.'),
+  row('board.editor', 'board', 'choice', 'Open files in an editor', 'Off (the default) keeps file paths on the board plain text. vscode, cursor or zed makes a file:line in a review finding, a merge conflict file and an owned file in the detail panel a link that opens it in that editor.', { choices: ['off', 'vscode', 'cursor', 'zed'] }),
   row('board.hideKey', 'board', 'onoff', 'Keep the board key from Claude',
     'The board opens itself in your browser with its key and prints the link without it; ravenseat board open opens ' +
     'it again. A write without the Origin of the board (a script, not the browser) is refused.', {
@@ -127,6 +128,19 @@ const ROWS = Object.freeze([
     'Ravenseat looks for a newer version on GitHub at most once a day (a plain GET that sends nothing about you): the ' +
     'board shows a banner, and ravenseat show and doctor one line. It never stops any work. The old name ' +
     'board.updateCheck still works; DISABLE_UPDATES and CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC also turn it off.'),
+  // ISSUES-POLL-1 (owner 18.12). Friction: none while off (the default: no gh call at all). On: a background, read-only
+  // `gh issue list` once per interval on your own login (prompts off, short timeout), never a dialog and never a stop;
+  // the pulse and decide get one informational line while issues are new. Advice, not a guard: off weakens nothing.
+  row('issues.poll.enabled', 'board', 'onoff', 'Fetch GitHub issues on a timer',
+    'On: the orchestrator pulse fetches the repo\'s open GitHub issues in the background once per interval (read only, ' +
+    'your own gh login) into a local file, and says "You have N new issues on GitHub: ravenseat issues review" next to ' +
+    'Waiting on you. Off (the default): nothing is fetched; ravenseat issues list still works by hand.'),
+  row('issues.poll.interval', 'board', 'choice', 'How often to fetch GitHub issues',
+    'The time between two fetches while issues.poll.enabled is on: from every 15 minutes to once a day.',
+    {
+      choices: ['15m', '30m', '1h', '3h', '6h', '12h', '24h'],
+      choiceLabels: { '15m': 'Every 15 minutes', '30m': 'Every 30 minutes', '1h': 'Every hour', '3h': 'Every 3 hours', '6h': 'Every 6 hours', '12h': 'Every 12 hours', '24h': 'Once a day' },
+    }),
   row('features.statistics', 'board', 'onoff', 'Statistics tab',
     'The Statistics tab on the board. On by default; off only hides the tab, and the time log is written as before.'),
   row('features.follow', 'board', 'onoff', 'Follow-up entries',

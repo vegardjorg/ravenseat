@@ -1,0 +1,4 @@
+node scripts/orchestrator/queue.mjs diff <id> [--stat] [--name-only]
+     (what a task changed, straight from git: <baseBranch>...<branch> while the branch has work on it (running, review),
+      the merge commit's two sides (<merge>^1...<merge>^2) once it is merged; the same rule as ask. No pager, colour only
+      in a terminal. An unknown or never-started task: one line, exit 1. Read-only. cli/diff.mjs)

@@ -8,6 +8,9 @@
 // sets ERRORS_OPEN to null here in the same commit; that turns the assert on. While the gap is open the case says so in
 // a diagnostic and returns, so it never throws (a todo that throws prints a failure block CI reads as the red,
 // tests/guards/todoQuietInTap.test.mjs).
+// TEST-WINHIDE-GAPS-1: the gap is closed (ERRORS_OPEN null), so the case is no todo any more: its dead todo option made
+// todoQuietInTap.test.mjs run this whole file a second time. Every spawn here passes windowsHide (node --test run alone
+// has no hide preload).
 //
 // Run: node --test tests/guards/precheckErrorLineE2e.test.mjs
 import { test } from 'node:test';
@@ -36,7 +39,7 @@ function scrubbedEnv(extra) {
   return { ...env, ...extra };
 }
 
-test('a red precheck run logs the first error line of the check in its gate row', { todo: ERRORS_OPEN ?? false }, (t) => {
+test('a red precheck run logs the first error line of the check in its gate row', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-insp33-'));
   const timeLog = `${root}-times.jsonl`;
   t.after(() => {
@@ -44,7 +47,7 @@ test('a red precheck run logs the first error line of the check in its gate row'
     fs.rmSync(timeLog, { force: true });
   });
   const env = scrubbedEnv({ QUEUE_ROOT: root, QUEUE_CONFIG: path.join(root, 'queue.config.json'), QUEUE_TIME_LOG: timeLog });
-  const git = (...a) => spawnSync('git', ['-C', root, ...a], { encoding: 'utf8', env });
+  const git = (...a) => spawnSync('git', ['-C', root, ...a], { encoding: 'utf8', env, windowsHide: true });
   git('init', '-q', '-b', 'main');
   git('config', 'user.email', 't@example.com');
   git('config', 'user.name', 'test');
@@ -58,7 +61,7 @@ test('a red precheck run logs the first error line of the check in its gate row'
   git('checkout', '-q', '-b', 'queue/X');
   fs.writeFileSync(path.join(root, 'bad.js'), 'const b = ;\n');
 
-  const r = spawnSync(process.execPath, [GATES, '--precheck'], { cwd: root, encoding: 'utf8', env, timeout: 60_000 });
+  const r = spawnSync(process.execPath, [GATES, '--precheck'], { cwd: root, encoding: 'utf8', env, timeout: 60_000, windowsHide: true });
   assert.equal(r.status, 1, `the precheck is not red on a syntax error:\n${r.stdout}\n${r.stderr}`);
   const rows = fs.readFileSync(timeLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   const row = rows.find((x) => x.event === 'gate' && x.kind === 'precheck');

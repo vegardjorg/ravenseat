@@ -16,7 +16,8 @@ const { row, BASIC, QUEUE, offWeakens, onWeakens, rankWeakens, WHY_ONE_TYPE, WHY
 
 // ---- advise(facts, { now, config }) for `ravenseat settings advise` (ST-1, lib/settingsAdvise.js) ----
 // Each gives { suggest, because } or null (no opinion). The facts are read by settingsAdvise.readFacts: memGb, cores,
-// platform, gateSec { quick, full } (medians from the time log), migrationsDir, ciHosts, branches, packs, dailyUsd.
+// platform, gateSec { quick, full } (medians from the time log), migrationsDir, ciHosts, branches, packs, dailyUsd,
+// and the live load: freeMemGb, cpuBusyPct, otherProcesses.
 const known = (n) => Number.isFinite(n) && n > 0;
 
 /** The fixed estimate from RAM and CPU (lib/machineAdvice.js), as `ravenseat machine` gives it. */
@@ -83,6 +84,41 @@ function adviseGateQueue(f, { config } = {}) {
   };
 }
 
+// What one heavy gate run takes (lib/machineAdvice.js HEAVY_GB and MARGIN_GB for memory; a test run with workers keeps
+// about four cores busy), for the gate slot advice below.
+const SLOT_GB = 2;
+const SLOT_MARGIN_GB = 3;
+const SLOT_CORES = 4;
+
+/**
+ * gateQueue.slots from the load measured now (TUNE-OFFER, owner 10.12: from free RAM, CPU and recent gate times, and
+ * what else was running; never a flat rule from the core count): the heavy gates that fit in the free memory (less a
+ * margin) and the idle cores, at least 1. No opinion without a live reading, with the gate queue off, or when the
+ * recent gates are all lighter than gateQueue.heavyAfterSec (no gate then waits for a slot).
+ */
+function adviseGateSlots(f, { config } = {}) {
+  if (config?.gateQueue?.enabled === false) return null;
+  if (!known(f.cores) || !known(f.memGb) || !Number.isFinite(f.freeMemGb) || !Number.isFinite(f.cpuBusyPct)) return null;
+  const heavy = config?.gateQueue?.heavyAfterSec ?? 120;
+  const times = [f.gateSec?.quick, f.gateSec?.full].filter(known);
+  const slowest = times.length ? Math.max(...times) : null;
+  if (slowest != null && slowest < heavy) return null;
+  const byMem = Math.floor((f.freeMemGb - SLOT_MARGIN_GB) / SLOT_GB);
+  const idleCores = f.cores * (1 - Math.min(100, Math.max(0, f.cpuBusyPct)) / 100);
+  const byCpu = Math.floor(idleCores / SLOT_CORES);
+  const n = Math.max(1, Math.min(byMem, byCpu));
+  const others = (f.otherProcesses ?? []).filter((p) => p?.name).map((p) => `${p.name} ${p.gb} GB`);
+  return {
+    suggest: n,
+    because:
+      `measured now, ${f.freeMemGb} of ${f.memGb} GB is free and the CPU is ${f.cpuBusyPct} % busy` +
+      (others.length ? ` (also running: ${others.join(', ')})` : '') +
+      `; a heavy gate takes about ${SLOT_GB} GB and ${SLOT_CORES} cores, so ${n} fit side by side` +
+      (slowest != null ? `, and your gates take a median of ${Math.round(slowest)} s` : ', with no gate times in the time log yet') +
+      '; a reading of one moment, so run the fit check again when the machine is quieter or busier',
+  };
+}
+
 const PRODUCTION_NAMES = Object.freeze(['production', 'prod', 'release', 'live']);
 const DEV_BASES = Object.freeze(['dev', 'develop', 'development']);
 
@@ -135,6 +171,7 @@ const ROWS = Object.freeze([
     'Folders linked into each agent worktree instead of being installed again (node_modules by default).'),
   row('excludeBranches', 'project', 'list', 'Branches outside the queue',
     'Branches never counted as queue branches, in addition to the base branch.'),
+  ...require('../worktreeSetup.js').PENDING_ROWS, // ECO-3: worktree.copyFiles (the row lives with its code)
   // Friction: a task that owns a file uncommitted in the main tree is skipped by next and fill and refused by start
   // (cli/run.mjs; only --force). On by default: another session is working in that file. Not a guard (no weakens): it
   // protects unsaved work in the main tree, which the merge would meet as a conflict, not a security risk.
@@ -149,6 +186,9 @@ const ROWS = Object.freeze([
     'Where the queue, the plan register and the logs live, relative to the project root (gitignored).', { edit: 'file' }),
   row('timeLog', 'project', 'text', 'Time log', 'The file the time hook writes usage per agent to.', { edit: 'file' }),
   row('largeFileMb', 'project', 'number', 'Large file limit (MB)', 'Doctor warns about tracked files larger than this.'),
+  row('sessionLog.warnMb', 'project', 'number', 'Session log warning (MB)',
+    'When the orchestrator session\'s own log grows past this size, you get one line a day advising a restart of ' +
+    'Claude Code with continue, so compactions stay cheap. 200 by default; 0 = off.'),
   // Tidy (lib/tidy.js, cli/tidy.mjs, roadmap 1b). afterMerge deletes by itself after a merge, and a delete cannot be
   // undone even when the branch is merged (an ignored file, a local note, a build left in the folder is gone), so it is
   // off and the owner turns it on. minAgeHours keeps a fresh worktree with no commits
@@ -322,7 +362,8 @@ const ROWS = Object.freeze([
     { advise: adviseGateQueue }),
   row('gateQueue.slots', 'load', 'integer', 'Heavy gate slots',
     'How many heavy gate runs the whole machine runs at once (1 by default), so parallel tracks do not slow each other ' +
-    'down. Raise it when the machine has room.'),
+    'down. Raise it when the machine has room.',
+    { advise: adviseGateSlots }),
   row('gateQueue.heavyAfterSec', 'load', 'integer', 'Heavy after (seconds)',
     'A gate counts as heavy when the longest of its last 8 complete runs of the same kind took at least this long.'),
   row('gateQueue.agingMin', 'load', 'integer', 'Longest wait in the gate queue (minutes)',
@@ -422,6 +463,12 @@ const ROWS = Object.freeze([
     'Roles tracks.launch may start: track (default), reviewer, triage.', { edit: 'file' }),
   row('tracks.launchPrepareWorktree', 'load', 'onoff', 'Prepare worktree before launching track',
     'On (default): create or reuse the task worktree before calling tracks.launch. Off: the launcher prepares its own checkout.'),
+  row('clients.codex.autoLaunch', 'load', 'onoff', 'Launch Codex tasks in the background', 'Off (default): a Codex task waits for a hand run (ravenseat pick). On: fill launches a ready Codex task (read-only, class U only) through clients.codex.launch or tracks.launch; Claude tasks keep their Agent line.'),
+  row('clients.antigravity.autoLaunch', 'load', 'onoff', 'Launch Antigravity tasks in the background', 'Off (default): an Antigravity task waits for a hand run. On: fill launches a ready Antigravity task (read-only, class U only) through clients.antigravity.launch or tracks.launch.'),
+  row('clients.codex.launch', 'load', 'list', 'Codex task launcher command',
+    'Optional argv list (string[], no shell string) for Codex tasks only, used instead of tracks.launch when clients.codex.autoLaunch is on. Empty/null = tracks.launch.', { edit: 'file' }),
+  row('clients.antigravity.launch', 'load', 'list', 'Antigravity task launcher command',
+    'Optional argv list (string[], no shell string) for Antigravity tasks only, used instead of tracks.launch when clients.antigravity.autoLaunch is on. Empty/null = tracks.launch.', { edit: 'file' }),
   // AM-1 (owner decision 08.12): the user's plain on/off for the refusal of `run --once --auto-merge` while tracks.launch
   // is on (cli/runOnce.mjs autoMergeRefusal). Friction while off (default): an unattended tick receives and fills but
   // never merges launched tracks, so the owner merges them by hand after a look. On is a weakened guard (onWeakens):

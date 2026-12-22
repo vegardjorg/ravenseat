@@ -49,6 +49,9 @@ const WRITTEN = [
   // PARK-MERGE-1A: a hand continue of an auto park keeps the next auto park off while the same wait is open
   // (lib/autoUnblock.js skipStamp, skipActive).
   'auto_park_skip',
+  // HOOKS-2: the quoted notes of the project's task.added hooks (lib/lifecycle.js taskAdded); shown to the owner only.
+  'hook_notes',
+  'briefs',
 ];
 
 const KNOWN = Object.freeze([...new Set([...AUTHOR, ...WRITTEN])]);

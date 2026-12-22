@@ -349,7 +349,7 @@ function realLinkFolderIn(wt) {
 const label = (w) => `${path.basename(w.path)}${w.branch ? ` (${w.branch})` : ''}`;
 
 /** Computes the criteria for a registered worktree, cheapest first, and returns the shouldCleanUp answer. */
-export function assess(w, { against = 'HEAD', minAgeHours = 0, main, abandon = false, unlockAgentLocked = false, unlock = null }) {
+export function assess(w, { against = 'HEAD', minAgeHours = 0, main, abandon = false, unlockAgentLocked = false, unlock = null, branchTip = null, squashConfig = undefined }) {
   // TIDY-LOCK-1: with --unlock-agent-locked an agent lock canUnlockAgentLock lets go no longer keeps the worktree; any
   // other lock (a manual one) does, and so does a refused agent lock (its reason is named).
   const u = unlockAgentLocked && w.locked ? (unlock ?? agentUnlockFor(w, { main })) : null;
@@ -365,7 +365,13 @@ export function assess(w, { against = 'HEAD', minAgeHours = 0, main, abandon = f
   if (w.prunable || !fs.existsSync(w.path))
     return { cleanup: false, reason: 'the folder does not exist (git worktree prune)' };
   // --abandon (a cancelled task): not merged is fine, since the branch keeps the commits. Uncommitted work still stops it.
-  input.merged = abandon || (!!w.head && git(['merge-base', '--is-ancestor', w.head, against], main).ok);
+  // GITFLOW-2B: or squash-merged (merge.strategy squash: the Queue-Tip trailer on `against`, lib/tidy.js squashMergedIn).
+  // branchTip: a detached worktree at an older commit of the branch asks for the branch's tip (cleanupDetachedOf).
+  input.merged =
+    abandon ||
+    (!!w.head &&
+      (git(['merge-base', '--is-ancestor', w.head, against], main).ok ||
+        T.squashMergedIn((args) => git(args, main), w.head, against, { cfg: squashConfig, branchTip })));
   if (!input.merged) return shouldCleanUp(input);
   input.forNew = forNewTime(w.path, minAgeHours);
   if (input.forNew) return shouldCleanUp(input);
@@ -443,10 +449,10 @@ function removeTrackLinks(filePath, main, before, name, unlinked = []) {
  * Cleans up one registered worktree when assess says so: links first, then `git worktree remove` without --force, then
  * the leftovers. The result carries `unlinked` (the links removed before the remove, CLEANUP-1's removal row).
  */
-export function cleanupRegistered(w, { against, minAgeHours, main, abandon = false, unlockAgentLocked = false, unlock = null, removeImpl = removeUnlocked }) {
+export function cleanupRegistered(w, { against, minAgeHours, main, abandon = false, unlockAgentLocked = false, unlock = null, removeImpl = removeUnlocked, branchTip = null, squashConfig = undefined }) {
   const name = label(w);
   const u = unlockAgentLocked && w.locked ? (unlock ?? agentUnlockFor(w, { main })) : null;
-  const v = assess(w, { against, minAgeHours, main, abandon, unlockAgentLocked, unlock: u });
+  const v = assess(w, { against, minAgeHours, main, abandon, unlockAgentLocked, unlock: u, branchTip, squashConfig });
   if (!v.cleanup) return { status: 'skipped', message: `${name}: ${v.reason}` };
   // TIDY-LOCK-1: an agent lock canUnlockAgentLock let go is lifted right before the removal, and put back with the
   // original reason when the worktree is still registered afterwards (any refusal or stop below).
@@ -492,10 +498,16 @@ function removeUnlocked(w, { main, name, reason }) {
  * Cleans up the worktree that has `branch` checked out. Called by merge-track.mjs after a successful merge (against = 'HEAD').
  * Returns { status: 'removed' | 'skipped' | 'leftovers' | 'error', message }. Throws only on unexpected errors.
  */
-export function cleanupWorktree(branch, { against = 'HEAD', minAgeHours = 0, main = mainTree() } = {}) {
+export function cleanupWorktree(branch, { against = 'HEAD', minAgeHours = 0, main = mainTree(), squashConfig = undefined } = {}) {
   const w = worktreeList(main).find((x) => x.branch === branch);
   if (!w) return { status: 'skipped', message: `no worktree for ${branch}` };
-  return cleanupRegistered(w, { against, minAgeHours, main });
+  return cleanupRegistered(w, { against, minAgeHours, main, squashConfig });
+}
+
+/** GITFLOW-2B: the branch's tip (the commit a squash merge names in Queue-Tip), or null. */
+function branchTipOf(branch, main) {
+  const r = git(['rev-parse', '--verify', '-q', `refs/heads/${branch}`], main);
+  return r.ok && r.out ? r.out : null;
 }
 
 /**
@@ -503,13 +515,14 @@ export function cleanupWorktree(branch, { against = 'HEAD', minAgeHours = 0, mai
  * up once it is merged. The mission template has an agent run `git switch --detach` when it delivers, so looking for the branch
  * name misses them. assess still stops on uncommitted work or anything not merged. No start commit: nothing is known, nothing is touched.
  */
-export function cleanupDetachedOf(branch, { start, against = 'HEAD', main = mainTree() } = {}) {
+export function cleanupDetachedOf(branch, { start, against = 'HEAD', main = mainTree(), squashConfig = undefined } = {}) {
   if (!start) return [];
   const within = (x, y) => git(['merge-base', '--is-ancestor', x, y], main).ok;
   const root = path.join(main, '.claude', 'worktrees');
-  return worktreeList(main)
-    .filter((w) => w.detached && w.head && isUnder(w.path, root) && within(w.head, branch) && !within(w.head, start))
-    .map((w) => cleanupRegistered(w, { against, minAgeHours: 0, main }));
+  const found = worktreeList(main).filter((w) => w.detached && w.head && isUnder(w.path, root) && within(w.head, branch) && !within(w.head, start));
+  // GITFLOW-2B: a squash merge names the branch's tip, not the older commit a detached worktree may hold.
+  const branchTip = found.length ? branchTipOf(branch, main) : null;
+  return found.map((w) => cleanupRegistered(w, { against, minAgeHours: 0, main, branchTip, squashConfig }));
 }
 
 /** What the owner does when a folder git does not list may still be a worktree. */
@@ -646,10 +659,11 @@ function mainProgram() {
     const within = (x, y) => git(['merge-base', '--is-ancestor', x, y], main).ok;
     const found = require('./lib/queueGit.js').worktreesOfBranch(worktreeList(main), within, branch, against);
     if (!found.length) results.push({ status: 'skipped', message: `no worktree for ${branch}` });
+    const branchTip = found.length ? branchTipOf(branch, main) : null; // GITFLOW-2B: what a squash merge names
     for (const w of found) {
-      if (execute) results.push(cleanupRegistered(w, { against, minAgeHours: 0, main, abandon }));
+      if (execute) results.push(cleanupRegistered(w, { against, minAgeHours: 0, main, abandon, branchTip }));
       else {
-        const v = assess(w, { against, minAgeHours: 0, main, abandon });
+        const v = assess(w, { against, minAgeHours: 0, main, abandon, branchTip });
         results.push({
           status: v.cleanup ? 'would remove' : 'skipped',
           message: `${label(w)}: ${v.reason}`,

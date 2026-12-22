@@ -13,6 +13,12 @@
 // stop with a status line window at 100 % also counts.
 // A limit without a usable reset time gets a short default pause.
 //
+// PER CLIENT (HN-6, plans/host-neutral-2026-12.md, form P): decide reads through the adapter of the client that fired
+// the hook (default: the hook surface's client, lib/clients/hookSurface.js). An adapter may offer
+// usageLimitFrom(input, { tail }) -> { resetsAt (Unix s)|null, type|null } | null (source 'client'); without it a client
+// with transcript entries reads its transcript as above; any other client has no reader and decide gives null, so the
+// pause comes only from capacity.providerCommand. A status line reading counts only when that client wrote it.
+//
 // WHAT THIS CANNOT DO: wake a stopped session. Claude Code itself waits and continues an interactive session after the
 // reset in most setups. The agents' own transcripts do not show the limit, so the signal comes from the main session.
 //
@@ -25,8 +31,21 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-/** The client adapter (0w W2b1): the transcript rows are its format (clientFor().entries), asked on first use. */
-const client = () => require('./clients/index.js').clientFor();
+/**
+ * The client adapter (0w W2b1, HN-6 form P): the transcript rows are its format (its entries), asked on first use. The
+ * default is the client whose hooks call this library (lib/clients/hookSurface.js); a bridge passes its own.
+ */
+const hookClient = () => require('./clients/hookSurface.js').hookClient();
+
+/** The adapter's transcript entries reader, or null when the client has none. Never throws. */
+function entriesOf(adapter) {
+  try {
+    const e = adapter?.entries;
+    return e && typeof e.parse === 'function' && typeof e.entry === 'function' ? e : null;
+  } catch {
+    return null; // error-ignored: an entries part that cannot load is a client without transcript rows
+  }
+}
 
 /** The file name in the data folder. */
 const FILE = 'usage-limit.json';
@@ -45,11 +64,13 @@ const number = (x) => (typeof x === 'number' && Number.isFinite(x) ? x : null);
  * The limit a transcript entry reports, or null. Only a rejected quota counts; a warning or a plain 429 does not.
  * @returns {{ resetsAt: number|null, type: string|null } | null}
  */
-function fromEntry(entry) {
+function fromEntry(entry, adapter = hookClient()) {
+  const E = entriesOf(adapter);
+  if (!E) return null;
   const q = entry?.quotaLimits;
   const info = entry?.apiErrorParams?.rate_limit_info;
-  // The 2.1.317+ system row (F1) may carry the code as its error instead of apiError (clientFor().entries reads both).
-  const err = client().entries.entry(entry).apiError;
+  // The 2.1.317+ system row (F1) may carry the code as its error instead of apiError (the adapter's entries read both).
+  const err = E.entry(entry).apiError;
   const rejected =
     q?.status === 'rejected' ||
     info?.status === 'rejected' ||
@@ -66,15 +87,16 @@ function fromEntry(entry) {
  * are skipped. An API error row is either form (clientFor().entries): the assistant entry, or since Claude Code 2.1.317
  * the system api_error row (F1, 0w W2b1; before that the new row was skipped and an older entry decided).
  */
-function fromTranscriptTail(text) {
-  const E = client().entries;
+function fromTranscriptTail(text, adapter = hookClient()) {
+  const E = entriesOf(adapter);
+  if (!E) return null;
   const lines = String(text ?? '').split('\n');
   for (let i = lines.length - 1; i >= 0; i--) {
     if (!lines[i].trim()) continue;
     const entry = E.parse(lines[i]);
     if (entry === undefined) continue;
     const e = E.entry(entry);
-    if (e.kind === 'assistant' || e.apiError?.form === 'system') return fromEntry(entry);
+    if (e.kind === 'assistant' || e.apiError?.form === 'system') return fromEntry(entry, adapter);
   }
   return null;
 }
@@ -106,25 +128,39 @@ function readTail(file) {
 /**
  * Does this StopFailure mean the usage limit? Returns the record to save, or null.
  * @param {{ error?: string }|null} input the hook payload as clientFor().hooks.read gives it (error: rate_limit ...)
- * @param {{ tail?: string, observed?: object|null, now?: number }} [o] the transcript's end and the status line reading
- * @returns {{ until: string, at: string, type: string|null, source: 'transcript'|'statusline'|'default' } | null}
+ * @param {{ tail?: string, observed?: object|null, now?: number, adapter?: object }} [o] the transcript's end, the
+ *   status line reading (used only when this client wrote it, lib/rateLimits.js writerOf) and the client that fired the
+ *   hook (default: the hook surface's client)
+ * @returns {{ until: string, at: string, type: string|null, source: 'client'|'transcript'|'statusline'|'default' } | null}
  */
-function decide(input, { tail = '', observed = null, now = Date.now() } = {}) {
+function decide(input, { tail = '', observed = null, now = Date.now(), adapter = hookClient() } = {}) {
   const record = (untilMs, type, source) => ({
     until: new Date(untilMs).toISOString(),
     at: new Date(now).toISOString(),
     type,
     source,
   });
-  const found = fromTranscriptTail(tail);
-  if (found) {
-    const ms = found.resetsAt !== null ? found.resetsAt * 1000 : null;
-    return ms !== null && ms > now
-      ? record(ms, found.type, 'transcript')
-      : record(now + DEFAULT_PAUSE_MS, found.type, 'default');
+  const fromFound = (found, source) => {
+    const ms = number(found.resetsAt) !== null ? found.resetsAt * 1000 : null;
+    const type = typeof found.type === 'string' ? found.type : null;
+    return ms !== null && ms > now ? record(ms, type, source) : record(now + DEFAULT_PAUSE_MS, type, 'default');
+  };
+  // The adapter's own reader decides alone when it has one (HN-6): never the Claude transcript rows for another client.
+  if (typeof adapter?.usageLimitFrom === 'function') {
+    let own = null;
+    try {
+      own = adapter.usageLimitFrom(input, { tail });
+    } catch {
+      own = null; // error-ignored: the hook must not fail; an unreadable payload saves no pause
+    }
+    return own && typeof own === 'object' ? fromFound(own, 'client') : null;
   }
+  const found = fromTranscriptTail(tail, adapter);
+  if (found) return fromFound(found, 'transcript');
   // No entry to read: a rate_limit stop with a window at 100 % that has not reset. The later reset is the one that counts.
+  // Only this client's own status line reading counts (a reading of another client is not this session's window).
   if (input?.error !== 'rate_limit') return null;
+  if (!observed || !adapter || require('./rateLimits.js').writerOf(observed) !== adapter.id) return null;
   const full = ['five_hour', 'seven_day']
     .map((type) => ({ type, w: observed?.[type] }))
     .filter(({ w }) => number(w?.used_percentage) !== null && w.used_percentage >= 100 && number(w?.resets_at) !== null && w.resets_at * 1000 > now)

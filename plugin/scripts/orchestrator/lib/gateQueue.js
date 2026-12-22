@@ -39,7 +39,7 @@
 //     after two looks one beat interval apart, so a sleep or clock jump never takes a live holder. The evidence lock
 //     holder declares its own ceiling (LH-T2c: about 3 x the run's budget + 10 min, ceilingSec 0 only for a run without a
 //     budget): not taken over by age before it while it lives and beats. A `ravenseat heavy` run naming a few test
-//     files gets the FAST LANE (<root>/fast, gateQueue.fastSlots/fastMaxFiles/fastMaxMin, heavyLane, startLaneCap).
+//     files (vitest, jest, pytest, go test, cargo test, dotnet test: RUNNERS, ECO-2) gets the FAST LANE (<root>/fast, gateQueue.fastSlots/fastMaxFiles/fastMaxMin, heavyLane, startLaneCap).
 //     An older Ravenseat sharing the store does not read ceilingSec: it still takes a live evidence lock holder after
 //     MAX_HELD_MS (6 h), as it always did.
 //   - LH-T2b: one process at a time takes over a stale slot (the guard <slot>.takeover, takeOver), and it renames the slot
@@ -1317,39 +1317,179 @@ const TEST_FILE = /(^|[\\/])[^\\/.][^\\/]*\.(test|spec)\.[cm]?[jt]sx?$/i;
 const LAUNCHER = /^(npx|pnpm|yarn|bunx|npm|exec|node|--)$/i;
 /** A shell word that chains or redirects another command: never fast. */
 const CHAIN = /[;&|<>`$()]/;
-/** vitest flags whose next word is their value (a name filter, a folder, a reporter), not a test file. */
-const VALUE_FLAG = /^(?:-t|--testNamePattern|--root|-r|--dir|--reporter|--config|-c|--project|--pool|--environment|--outputFile)$/;
 
 /**
- * Is this `ravenseat heavy` command a small targeted run? A vitest run (`vitest run`, never watch) that names 1 to
- * fastMaxFiles test files and nothing else positional (no folder or name filter, which can match a whole suite), with
- * no chained command. Pure.
+ * ECO-2 fix 2 (owner design answer 17.12, sec r2 M1): per tool, a short allow list of flags that take no value, written
+ * exactly as allowed. Any other flag, or a flag with a value, makes the run not targeted: it goes to the machine queue
+ * (heavy --now refuses it), so no per-tool arity rule can be wrong (vitest --bail <n>, jest array options, go --exec,
+ * cargo --lib/--bins/--tests over the whole workspace). Only vitest keeps its value flags from before ECO-2
+ * (VITEST_VALUE_FLAG, VITEST_INLINE: AUD-B3-6 and LH-T2 rely on them).
+ */
+const VITEST_NO_VALUE = Object.freeze(['--run', '--passWithNoTests', '--no-coverage', '--no-color', '--no-file-parallelism', '--no-isolate']);
+const JEST_NO_VALUE = Object.freeze(['-i', '--runInBand', '--ci', '--passWithNoTests', '--no-cache', '--detectOpenHandles', '--forceExit', '--runTestsByPath']);
+const PYTEST_NO_VALUE = Object.freeze(['-q', '-qq', '-v', '-vv', '-x', '-s', '--lf', '--ff', '--no-header']);
+const GO_TEST_NO_VALUE = Object.freeze(['-v', '-short', '-race', '-failfast', '-cover', '-json']);
+const CARGO_TEST_NO_VALUE = Object.freeze(['--release', '--no-fail-fast', '-q', '--quiet', '--locked', '--offline']);
+const DOTNET_TEST_NO_VALUE = Object.freeze(['--no-build', '--no-restore', '--nologo']);
+/** vitest flags whose next word is their one value (a name filter, a folder, a reporter), not a test file (AUD-B3-6). */
+const VITEST_VALUE_FLAG = /^(?:-t|--testNamePattern|--root|-r|--dir|--reporter|--config|-c|--project|--pool|--environment|--outputFile)$/;
+/** vitest flags given as one name=value word, so no next word is taken (--reporter=dot, --bail=1). */
+const VITEST_INLINE = /^(?:--testNamePattern|--root|--dir|--reporter|--config|--project|--pool|--environment|--outputFile|--bail)=[^=]+$/;
+
+/**
+ * Fix 3 (sec r3 M2, fail closed): a target word counts only when it is literal, so no glob or regex character (* ? + [ ]
+ * { } ...) can widen it (jest reads a path as a regex, a shell expands a glob). A pytest node id may end in one
+ * [param] part, in argv form only (a typed line goes through a shell that may glob it).
+ */
+const LITERAL_TARGET = /^[\w./\\:@-]+$/;
+const PYTEST_PARAM_ID = /^[\w./\\:@-]+::[\w.:@-]+\[[\w.,@-]+\]$/;
+const isLiteralTarget = (w, paramIdOk) => LITERAL_TARGET.test(w) || (paramIdOk && PYTEST_PARAM_ID.test(w));
+
+/** A flag word as a runner reads it: 'bool' (no value, or its value in the same word), 'value' (takes the next word) or null (not allowed). */
+function flagKind(runner, word) {
+  if (runner.noValue.includes(word)) return 'bool';
+  if (runner.valueFlag?.test(word)) return 'value';
+  if (runner.inline?.test(word)) return 'bool';
+  return null;
+}
+
+/** The word after which a runner's subcommand follows (`go test`, `cargo test`, `dotnet test`). */
+const subcommandAt = (re, sub) => (list) => {
+  const at = list.findIndex((w, k) => re.test(w) && list[k + 1] === sub);
+  return at < 0 ? null : { at, start: at + 2 };
+};
+/**
+ * A go package that is one folder below the repo root (./pkg/x), or with a trailing /... its subpackages (./pkg/x/...),
+ * never the whole module (./..., ..., all, std) and never ... inside a segment (./a..., a pattern go widens). Fix 1 (sec L1).
+ */
+const GO_PACKAGE = (w) => {
+  const base = w.replace(/\/\.\.\.$/, '');
+  return /^\.\/[\w@-][\w.@/-]*$/.test(base) && !base.includes('...') && !/(^|\/)\.\.?(\/|$)/.test(base.slice(2));
+};
+
+/**
+ * ECO-2: the targeted form of each test runner heavy --now and the fast lane accept. Per runner: where it stands in the
+ * words (`at`, `start` = the first word of its own arguments), the words allowed before it (launcher), its allow list of
+ * flags without a value (noValue, one constant per tool; any other flag makes no targeted run), the flags whose value is a target (targetFlag, checked
+ * with targetValue) and the rule for a positional target. Each target counts toward the same max-files limit.
+ */
+const RUNNERS = Object.freeze([
+  {
+    name: 'vitest',
+    find: (list) => {
+      const at = list.findIndex((w) => /(^|[\\/])vitest(\.[cm]?js)?$/i.test(w));
+      return at < 0 || list[at + 1] !== 'run' ? null : { at, start: at + 2 };
+    },
+    launcher: LAUNCHER,
+    noValue: VITEST_NO_VALUE,
+    valueFlag: VITEST_VALUE_FLAG,
+    inline: VITEST_INLINE,
+    target: (w) => TEST_FILE.test(w),
+  },
+  {
+    name: 'jest',
+    find: (list) => {
+      const at = list.findIndex((w) => /(^|[\\/])jest(\.[cm]?js)?$/i.test(w));
+      return at < 0 ? null : { at, start: at + 1 };
+    },
+    launcher: LAUNCHER,
+    noValue: JEST_NO_VALUE,
+    // cicd-RV85 (ECO-2 sec #5 L1): without --runTestsByPath jest reads a target as an unanchored regex, so `e.test.ts`
+    // matches every file ending in e.test.ts (and . any character); with it each word is one exact path. Fail closed.
+    needs: '--runTestsByPath',
+    // fix 4 (sec r4 M1): jest reads a positional word as a regex, where \S, \w or \b match every test file; so a target
+    // with a backslash is not targeted (fail closed; vitest, pytest and dotnet read backslash paths literally)
+    target: (w) => !w.includes('\\') && TEST_FILE.test(w),
+  },
+  {
+    name: 'pytest',
+    find: (list) => {
+      const at = list.findIndex((w) => /(^|[\\/])py\.?test(\.exe)?$/i.test(w));
+      return at < 0 ? null : { at, start: at + 1 };
+    },
+    // python -m pytest, py -m pytest, uv run pytest, poetry run pytest, pipenv run pytest
+    launcher: /^(?:python[\d.]*(?:\.exe)?|py|-m|uv|poetry|pipenv|run|--)$/i,
+    noValue: PYTEST_NO_VALUE,
+    // a test file (test_x.py, x_test.py) with an optional ::node id, never a folder
+    target: (w) => /^(?:[^\\/:]+[\\/])*(?:test_[^\\/:]*|[^\\/:]+_test)\.py(?:::[\w.\-[\],]+)*$/i.test(w),
+  },
+  {
+    name: 'go test',
+    find: subcommandAt(/(^|[\\/])go(\.exe)?$/i, 'test'),
+    launcher: /^--$/,
+    noValue: GO_TEST_NO_VALUE,
+    target: GO_PACKAGE,
+  },
+  {
+    name: 'cargo test',
+    find: subcommandAt(/(^|[\\/])cargo(\.exe)?$/i, 'test'),
+    launcher: /^--$/,
+    noValue: CARGO_TEST_NO_VALUE,
+    // the crate or test target it names: -p <crate>, --package <crate>, --test <name> (its own word after the flag)
+    targetFlag: /^(?:-p|--package|--test)$/,
+    targetValue: (v) => /^[\w.-]+(?:@[\w.+-]+)?$/.test(v),
+    // Fix 1 and 2 (sec M2): no positional target; a test name filter substring-matches every crate.
+    target: () => false,
+  },
+  {
+    name: 'dotnet test',
+    find: subcommandAt(/(^|[\\/])dotnet(\.exe)?$/i, 'test'),
+    launcher: /^--$/,
+    noValue: DOTNET_TEST_NO_VALUE,
+    // one test project; a solution or a folder can be the whole suite
+    target: (w) => /^(?:[^\\/]+[\\/])*[^\\/]+\.(?:cs|fs|vb)proj$/i.test(w),
+  },
+]);
+
+/**
+ * Is this `ravenseat heavy` command a small targeted run? A run of one of RUNNERS (vitest run, jest, pytest, go test,
+ * cargo test, dotnet test; never a watch mode) that names 1 to maxFiles targets (test files, packages, a crate, a test
+ * project) and nothing else positional (no folder or name filter, which can match a whole suite), with no chained
+ * command. Pure.
  */
 function isTargetedRun(words, maxFiles) {
   const argv = words.length !== 1;
   const list = (argv ? words.map(String) : String(words[0]).trim().split(/\s+/)).map((w) => w.replace(/^["']|["']$/g, ''));
   if (!list.length) return false;
-  const at = list.findIndex((w) => /(^|[\\/])vitest(\.[cm]?js)?$/i.test(w));
-  if (at < 0 || list[at + 1] !== 'run') return false;
-  // AUD-B3-6 (log review 17.12, 22 refusals): the value of a vitest flag (-t <name>, --root <dir>) is no test file. As
-  // its own argv word heavy quotes it (cli/heavy.mjs shellWord), so | ; & < > ( ) in it are text. Fix round 2 (sec M2):
-  // a quote, backslash, $, backtick or % anywhere in the word as given (before the quote strip above) can end or expand
-  // that quoting in cmd.exe, so such a value makes no targeted run.
-  const isValue = (k) => argv && k > at + 1 && VALUE_FLAG.test(list[k - 1]);
+  // The runner that comes first in the words: a runner name later on is an argument (a -t value), not the command.
+  let runner = null;
+  let hit = null;
+  for (const r of RUNNERS) {
+    const h = r.find(list);
+    if (h && (!hit || h.at < hit.at)) [runner, hit] = [r, h];
+  }
+  if (!runner) return false;
+  const { at, start } = hit;
+  // AUD-B3-6 (log review 17.12, 22 refusals): the value of a runner flag (-t <name>, --root <dir>, --filter <expr>) is no
+  // test file. As its own argv word heavy quotes it (cli/heavy.mjs shellWord), so | ; & < > ( ) in it are text. Fix
+  // round 2 (sec M2): a quote, backslash, $, backtick or % anywhere in the word as given (before the quote strip above)
+  // can end or expand that quoting in cmd.exe, so such a value makes no targeted run.
+  const isValue = (k) => argv && k > start && flagKind(runner, list[k - 1]) === 'value';
   if (list.some((w, k) => (isValue(k) ? /[`$"'\\%]/.test(String(words[k])) : CHAIN.test(w)))) return false;
-  if (!list.slice(0, at).every((w) => LAUNCHER.test(w))) return false;
-  let files = 0;
-  for (let k = at + 2; k < list.length; k++) {
+  if (!list.slice(0, at).every((w) => runner.launcher.test(w))) return false;
+  if (runner.needs && !list.slice(start).includes(runner.needs)) return false;
+  let targets = 0;
+  for (let k = start; k < list.length; k++) {
     const w = list[k];
-    if (w.startsWith('-')) {
-      if (/^--watch\b|^-w$/.test(w)) return false;
-      if (VALUE_FLAG.test(w)) k++;
+    // fix 3 (sec r3 M1, fail closed): a `--` after the runner start is never targeted (vitest and dotnet do not read the
+    // words after it as targets, cargo hands them to its harness).
+    if (w === '--') return false;
+    if (w.startsWith('-') && w.length > 1) {
+      if (runner.targetFlag?.test(w)) {
+        const value = list[++k];
+        if (value == null || !runner.targetValue(value)) return false;
+        targets++;
+        continue;
+      }
+      const kind = flagKind(runner, w);
+      if (!kind) return false; // not on the tool's allow list (sec M1, owner design answer 17.12)
+      if (kind === 'value' && ++k >= list.length) return false;
       continue;
     }
-    if (!TEST_FILE.test(w)) return false;
-    files++;
+    if (!isLiteralTarget(w, argv && runner.name === 'pytest') || !runner.target(w)) return false;
+    targets++;
   }
-  return files >= 1 && files <= maxFiles;
+  return targets >= 1 && targets <= maxFiles;
 }
 
 /**
@@ -1602,7 +1742,7 @@ function supersededBy(file) {
   try {
     const raw = fs.readFileSync(`${file}${SUPERSEDED_EXT}`, 'utf8');
     try {
-      return JSON.parse(raw) ?? {};
+      return require('./stateFile.js').parseJson(raw) ?? {}; // without a leading BOM
     } catch {
       return {};
     }

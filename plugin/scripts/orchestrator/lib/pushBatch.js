@@ -9,7 +9,8 @@
 // How merged tasks are counted (cheap, and the same in push-check, the push guard and the board):
 //   the first-parent line of <remote>/<baseBranch>..<baseBranch> (one `git log --first-parent`), where a commit with two
 //   or more parents and the subject "Merge branch '<branchPrefix><id>' ..." is a merged task (the message `ravenseat merge`
-//   writes with `git merge --no-ff --no-edit`; logic/commits.js queueIdFromMerge). Distinct ids, so a task merged twice
+//   writes with `git merge --no-ff --no-edit`; logic/commits.js queueIdFromMerge), or any commit with the trailer
+//   "Queue-Task: <id>" (GITFLOW-1, taskIdFromCommit: also a squash merge with one parent). Distinct ids, so a task merged twice
 //   counts once. The queue state (queue.json) is not read: the merge commits on the line ARE the tasks that are done
 //   via ravenseat merge and not yet on the remote, and git answers that in one call without parsing the queue. Commits are the
 //   secondary figure (`git rev-list --count`, everything the push sends, also the track commits under the merges).
@@ -48,9 +49,68 @@ function queueIdFromMerge(subject, prefix) {
   return m ? m[1] : null;
 }
 
+// ---- GITFLOW-1: the Queue-Task trailer ------------------------------------------------------------------------------
+// Every queue merge commit carries the trailer "Queue-Task: <id>" (merge-track.mjs, the batch merge). It is the stable
+// carrier of the task id: a squash merge (one parent) or a conventional commit subject still names the task. The old
+// subject rule (two parents and "Merge branch '<prefix><id>'") stays as the fallback for the merges made before it.
+// The same rules as logic/commits.js (a test holds them equal), kept here so the push guard hook stays light.
+
+/** The trailer key. */
+const TASK_TRAILER_KEY = 'Queue-Task';
+/** The git log placeholder for the trailer's values, comma separated on one line (git's own trailer parser). */
+const TASK_TRAILER_FORMAT = '%(trailers:key=Queue-Task,valueonly,separator=%x2c)';
+const TASK_ID_SAFE = /^[^\s',]+$/;
+const TASK_TRAILER_LINE = /^Queue-Task:[ \t]*(\S+)[ \t]*$/i;
+
+/**
+ * The task id from the Queue-Task trailer, or null. `trailer` is the value of TASK_TRAILER_FORMAT (git parsed it; the
+ * first value wins); without it, `body` (the full message, %B) is read: only its closing paragraph, never the subject.
+ */
+function taskIdFromTrailer(trailer, body) {
+  if (trailer != null) {
+    const first = String(trailer)
+      .split(/[,\n]/)
+      .map((s) => s.trim())
+      .find(Boolean);
+    return first && TASK_ID_SAFE.test(first) ? first : null;
+  }
+  const para = String(body ?? '').replace(/\s+$/, '').split(/\r?\n[ \t]*\r?\n/);
+  if (para.length < 2) return null;
+  for (const line of para[para.length - 1].split(/\r?\n/)) {
+    const m = TASK_TRAILER_LINE.exec(line.trim());
+    if (m && TASK_ID_SAFE.test(m[1])) return m[1];
+  }
+  return null;
+}
+
+/**
+ * The queue task a commit carries: the Queue-Task trailer first (any number of parents), then the old subject rule for
+ * a commit with two or more parents. null for anything else.
+ * @param {{ subject?: string, body?: string, trailer?: string, parents?: string[] }} c
+ * @param {string} [prefix]
+ */
+function taskIdFromCommit(c, prefix) {
+  const fromTrailer = taskIdFromTrailer(c?.trailer, c?.body);
+  if (fromTrailer) return fromTrailer;
+  return (c?.parents?.length ?? 0) >= 2 ? queueIdFromMerge(c?.subject, prefix) : null;
+}
+
+/** The message with "Queue-Task: <id>" in its closing trailer block (once; the subject untouched). No id: unchanged. */
+function withTaskTrailer(message, id) {
+  const text = String(message ?? '').replace(/\s+$/, '');
+  if (!id || !TASK_ID_SAFE.test(String(id))) return text;
+  const line = `${TASK_TRAILER_KEY}: ${id}`;
+  if (taskIdFromTrailer(null, text) === String(id)) return text;
+  const para = text.split(/\n\s*\n/);
+  const last = para.length > 1 ? para[para.length - 1] : '';
+  const isTrailers = last && last.split('\n').every((l) => /^[A-Za-z0-9-]+:[ \t]*\S/.test(l));
+  return `${text}${isTrailers ? '\n' : '\n\n'}${line}`;
+}
+
 /** The defaults for config().push (lib/queueConfig.js STANDARD.push holds the same values). */
 const DEFAULTS = Object.freeze({ mode: 'owner', minTasks: 10, warnTasks: 50 });
-const MODES = ['owner', 'threshold'];
+// PPM-1: per-merge = a background step pushes after each merge (lib/autoPush.js); opt-in, owner stays the default.
+const MODES = ['owner', 'threshold', 'per-merge'];
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const count = (v, standard) => (Number.isInteger(v) && v >= 0 ? v : standard);
@@ -59,15 +119,16 @@ const count = (v, standard) => (Number.isInteger(v) && v >= 0 ? v : standard);
  * The push setup from the configuration, with the defaults for missing or invalid values (a wrong value never stops a
  * push; `ravenseat doctor` names it).
  * warnTasks is fixed at 50 since SETTINGS-CUT-B (push.warnTasks and push.maxAgeHours are retired settings).
- * @returns {{ mode: 'owner'|'threshold', minTasks: number, warnTasks: number }}
+ * PPM-1: only in mode per-merge the setup also has localGate (push.prepushRequired not off and push.prepush naming a
+ * command): then a missing local full gate still blocks (batchVerdict); owner and threshold keep their three fields.
+ * @returns {{ mode: 'owner'|'threshold'|'per-merge', minTasks: number, warnTasks: number, localGate?: boolean }}
  */
 function pushSetup(cfg = {}) {
   const own = isObject(cfg?.push) ? cfg.push : {};
-  return {
-    mode: MODES.includes(own.mode) ? own.mode : DEFAULTS.mode,
-    minTasks: count(own.minTasks, DEFAULTS.minTasks),
-    warnTasks: DEFAULTS.warnTasks,
-  };
+  const mode = MODES.includes(own.mode) ? own.mode : DEFAULTS.mode;
+  const setup = { mode, minTasks: count(own.minTasks, DEFAULTS.minTasks), warnTasks: DEFAULTS.warnTasks };
+  if (mode === 'per-merge') setup.localGate = own.prepushRequired !== false && typeof own.prepush === 'string' && own.prepush.trim() !== '';
+  return setup;
 }
 
 /**
@@ -78,7 +139,7 @@ function setupProblems(push) {
   if (push === undefined || push === null) return [];
   if (!isObject(push)) return ['push must be an object'];
   const out = [];
-  if (push.mode !== undefined && !MODES.includes(push.mode)) out.push(`push.mode is "${push.mode}", expected owner or threshold`);
+  if (push.mode !== undefined && !MODES.includes(push.mode)) out.push(`push.mode is "${push.mode}", expected owner, threshold or per-merge`);
   if (push.minTasks !== undefined && !(Number.isInteger(push.minTasks) && push.minTasks >= 0)) out.push('push.minTasks must be a whole number >= 0');
   if (push.ownerAsk !== undefined && typeof push.ownerAsk !== 'boolean') out.push('push.ownerAsk must be true or false');
   return out;
@@ -95,8 +156,7 @@ function summarize(rows, { prefix, commits = null } = {}) {
   const list = rows ?? [];
   const ids = [];
   for (const r of list) {
-    if ((r?.parents?.length ?? 0) < 2) continue;
-    const id = queueIdFromMerge(r.subject, prefix);
+    const id = taskIdFromCommit(r, prefix);
     if (id && !ids.includes(id)) ids.push(id);
   }
   // Oldest first in the result (the order they were merged).
@@ -116,14 +176,18 @@ function summarize(rows, { prefix, commits = null } = {}) {
 const US = String.fromCharCode(0x1f);
 const RS = String.fromCharCode(0x1e);
 
-/** Parses `git log --format=%x1e%H%x1f%P%x1f%ct%x1f%s`: rows newest first. */
+/** The log format readBatch reads: sha, parents, committer time, subject and the Queue-Task trailer (GITFLOW-1). */
+const BATCH_FORMAT = `${RS}%H${US}%P${US}%ct${US}%s${US}${TASK_TRAILER_FORMAT}`;
+
+/** Parses `git log --format=BATCH_FORMAT` (the trailer field optional): rows newest first. */
 function parseRows(out) {
   return String(out ?? '')
     .split(RS)
     .filter((r) => r.includes(US))
     .map((r) => {
-      const [sha, parents = '', ct = '', subject = ''] = r.split(US);
-      return { sha: sha.trim(), parents: parents.trim().split(' ').filter(Boolean), time: Number(ct.trim()) * 1000, subject: subject.trim() };
+      const [sha, parents = '', ct = '', subject = '', trailer] = r.split(US);
+      const row = { sha: sha.trim(), parents: parents.trim().split(' ').filter(Boolean), time: Number(ct.trim()) * 1000, subject: subject.trim() };
+      return trailer === undefined ? row : { ...row, trailer: trailer.trim() };
     });
 }
 
@@ -134,7 +198,7 @@ function parseRows(out) {
  * @param {{ from: string, to: string, prefix?: string, withCommits?: boolean }} o
  */
 function readBatch(git, { from, to, prefix, withCommits = true }) {
-  const out = git(['log', '--first-parent', `--format=${RS}%H${US}%P${US}%ct${US}%s`, `${from}..${to}`, '--']);
+  const out = git(['log', '--first-parent', `--format=${BATCH_FORMAT}`, `${from}..${to}`, '--']);
   if (out == null) return null;
   let commits = null;
   if (withCommits) {
@@ -310,6 +374,7 @@ function ciProofOn(cfg) {
 
 /**
  * The verdict for the batch.
+ * PPM-1, mode per-merge: a missing full gate is not BLOCKED unless setup.localGate, and no minTasks (READY at once).
  * @param {{ batch: ReturnType<typeof summarize>|null, setup: ReturnType<typeof pushSetup>, health?: 'green'|'red'|'unknown',
  *   fullGate?: 'green'|'red'|'missing'|'off', blocked?: string[] }} x  blocked = push-check's own failing
  *   checks, as texts; fullGate = the trusted full-gate verdict for the tip (lib/gateEvidence.js; 'off' = not required);
@@ -320,7 +385,10 @@ function ciProofOn(cfg) {
 function batchVerdict({ batch, setup, health = 'unknown', fullGate = 'off', blocked = [], deltaBase = null, failing = null, ciProof = false }) {
   const n = batch?.taskCount ?? 0;
   if (!batch || batch.firstParent === 0) return { verdict: 'NOTHING', reason: 'nothing to push' };
-  const gateText = fullGateText(fullGate, batch.tip, deltaBase, failing, ciProof);
+  // PPM-1: in mode per-merge remote CI runs the full suite, so a missing local full gate blocks nothing (a red one still
+  // does), unless the setup asks for a local gate (pushSetup localGate: push.prepushRequired with push.prepush set).
+  const perMergeSkip = setup?.mode === 'per-merge' && setup.localGate !== true && fullGate === 'missing';
+  const gateText = perMergeSkip ? null : fullGateText(fullGate, batch.tip, deltaBase, failing, ciProof);
   const why = [
     ...(health === 'red' ? [`base is red at ${String(batch.tip ?? '').slice(0, 7)}`] : []),
     ...(gateText ? [gateText] : []),
@@ -335,6 +403,8 @@ function batchVerdict({ batch, setup, health = 'unknown', fullGate = 'off', bloc
       verdict: 'LARGE',
       reason: `${n} merged tasks unpushed (${large} or more): a large batch makes a red CI harder to bisect`,
     };
+  // PPM-1: per-merge has no batch size; anything unpushed is ready for the background push.
+  if (setup.mode === 'per-merge') return { verdict: 'READY', reason: `${n} merged task(s) unpushed (push mode per-merge)` };
   if (n >= setup.minTasks) return { verdict: 'READY', reason: `${n} of ${setup.minTasks} merged tasks` };
   return { verdict: 'NOT_YET', reason: `${n} of ${setup.minTasks} merged tasks` };
 }
@@ -484,7 +554,7 @@ function ageText(at, now = Date.now()) {
 function boardBatch({ batch, setup, health = 'unknown', fullGate = 'off', blocked = [], now = Date.now(), deltaBase = null }) {
   if (!batch) return null;
   const v = batchVerdict({ batch, setup, health, fullGate, blocked, now, deltaBase });
-  const counts = setup.minTasks > 0 ? `${batch.taskCount} of ${setup.minTasks}` : `${batch.taskCount}`;
+  const counts = setup.minTasks > 0 && setup.mode !== 'per-merge' ? `${batch.taskCount} of ${setup.minTasks}` : `${batch.taskCount}`;
   const text =
     v.verdict === 'NOTHING'
       ? 'nothing to push'
@@ -751,11 +821,12 @@ const CHAT_WORD_INTENT =
   '"ingen push", "push on green", "wait") before it pushes, and a stop line from you after a push also holds CI-fix re-pushes.';
 
 /**
- * PUSH-CHAT-2 (review L1): the line when the use of the word could not be recorded (after one retry). This push goes on
- * (the owner's word is still the newest line), but the re-push cover is not recorded, so a later re-push after a newer
- * line of the owner's asks.
+ * PUSH-CHAT-2 (review L1), KS-S41: the line when the full record of the use failed (after one retry) but its marker was
+ * written. This push goes on and the marker still spends the word on green; only the read hint is missing, so a re-push
+ * of a word that has left the transcript tail asks.
  */
-const CHAT_WORD_UNRECORDED = 'The use of your chat "push" could not be recorded, so the CI-fix re-push cover is off: a later re-push after a newer line of yours asks.';
+const CHAT_WORD_UNRECORDED =
+  'The read hint for your chat "push" could not be saved (its use is recorded), so a CI-fix re-push after the word has left the recent chat asks.';
 
 /**
  * The state after a decision: the word recorded with the tip (skip), or spent (spend). `wordOffset` is the byte offset
@@ -832,9 +903,9 @@ function wordRowAt(fs, file, offset, size, active) {
  * the time log's tail. Never throws: any error, a missing transcript or folder asks (fail closed).
  * @param {{ cfg: object, transcript?: string|null, folder?: string|null, tip?: string|null, timeLog?: string|null,
  *   now?: number, cli?: string, fsImpl?: object }} x
- * @returns {{ skip: true, line: string, commit: () => true|string } | { skip: false, why: string }} `commit` records the
+ * @returns {{ skip: true, line: string, commit: () => true|string|false } | { skip: false, why: string }} `commit` records the
  *   use (call it only when the push goes on): true when recorded; after a failed write and one retry, the line to print
- *   (the push goes on, the re-push cover is not recorded). Anything else: ask.
+ *   when the marker alone was written (the push goes on), or false when not even the marker was (ask).
  */
 function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, timeLog = null, now = Date.now(), cli = 'ravenseat', fsImpl = null }) {
   if (!chatWordOn(cfg)) return { skip: false, why: 'push.chatWord is off' };
@@ -872,6 +943,13 @@ function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, time
         mark = e?.code === 'ENOENT' ? null : CHAT_WORD_BAD_MARK;
       }
     }
+    // OWNER-RECORD-PROTECT-1 r1 (gap H1): no marker means "never used" only while the spent store's log holds no row for
+    // the word and the store is whole; a lost store counts every word said at or before the loss as spent (spend.js).
+    const spendLib = require('./approval/spend.js');
+    const ledgerKey = scan.word ? chatWordMarkName(scan.word.key) : null;
+    if (ledgerKey && mark === null && spendLib.spentKeyUsed(folder, ledgerKey, Date.parse(scan.word.at), { now })) {
+      return { skip: false, why: 'your "push" counts as used: its record in owner-said-spent/ was lost' };
+    }
     const ci = (a) => {
       const ciState = require('./baseHealth.js').readCiState(folder);
       let rows = [];
@@ -902,25 +980,34 @@ function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, time
       fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`);
       fs.mkdirSync(markDir, { recursive: true });
       fs.writeFileSync(markFile, `${JSON.stringify(chatWordMark({ mark, decision, tip, now }), null, 2)}\n`);
+      spendLib.recordSpentKey(folder, ledgerKey, { now }); // OWNER-RECORD-PROTECT-1 r1: the log row shows a lost marker
     };
     // A spend only makes the guard stricter: written at once. A use is written by `commit` (fix round 1 M2), which the
     // hook calls only when the push goes on with no other question or deny, so an asked or refused push uses nothing.
     if (decision.spend) write();
     if (!decision.skip) return { skip: false, why: decision.why };
     // PUSH-CHAT-2 (review L1): true when the use is recorded. A failed write (EBUSY or EPERM on Windows) is tried once
-    // more; when it fails again the push still goes on (the word is the owner's newest line), and commit returns the one
-    // line to print (CHAT_WORD_UNRECORDED): with no marker, a later re-push after a newer owner line asks. The hook treats
-    // any answer but true and a string as a failure and asks (fail closed).
+    // more. KS-S41 (HOOK-CHATWORD-1 review security L1): then the marker alone is written, since it is what spends the
+    // word once CI is green; with it the push goes on and commit returns the one line to print (CHAT_WORD_UNRECORDED: the
+    // read hint is missing, so a re-push of a word no longer in the chat tail asks). With no marker the word could never
+    // be spent and would cover every later push for 24 h, so commit returns false and the hook asks (fail closed).
     const commit = () => {
       for (let attempt = 0; attempt < 2; attempt += 1) {
         try {
           write();
           return true;
         } catch {
-          // error-ignored: tried once more, then reported to the caller as the unrecorded line
+          // error-ignored: tried once more, then the marker alone below
         }
       }
-      return CHAT_WORD_UNRECORDED;
+      try {
+        fs.mkdirSync(markDir, { recursive: true });
+        fs.writeFileSync(markFile, `${JSON.stringify(chatWordMark({ mark, decision, tip, now }), null, 2)}\n`);
+        spendLib.recordSpentKey(folder, ledgerKey, { now });
+        return CHAT_WORD_UNRECORDED;
+      } catch {
+        return false; // error-ignored: no marker, so the hook asks the owner question (fail closed)
+      }
     };
     return { skip: true, line: chatWordLine(decision.word, cli), commit };
   } catch (e) {
@@ -968,7 +1055,7 @@ function proofWordDenyText(why) {
  * closed: deny).
  * @param {{ cfg: object, transcript?: string|null, folder?: string|null, timeLog?: string|null, now?: number,
  *   cli?: string, fsImpl?: object }} x
- * @returns {{ deny: null, line?: string, commit?: () => true|string } | { deny: string }}
+ * @returns {{ deny: null, line?: string, commit?: () => true|string|false } | { deny: string }}
  */
 function proofWordCheck({ cfg = {}, transcript = null, folder = null, timeLog = null, now = Date.now(), cli = 'ravenseat', fsImpl = null } = {}) {
   if (!wordNeeded(cfg)) return { deny: null };
@@ -1044,6 +1131,12 @@ module.exports = {
   openMergeHolds,
   verdictWord,
   queueIdFromMerge,
+  TASK_TRAILER_KEY,
+  TASK_TRAILER_FORMAT,
+  BATCH_FORMAT,
+  taskIdFromTrailer,
+  taskIdFromCommit,
+  withTaskTrailer,
   guardQuestion,
   ownerAskOn,
   ownerQuestion,

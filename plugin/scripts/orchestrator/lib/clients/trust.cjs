@@ -7,7 +7,8 @@
 // test folder on the way (NOT_HOST_DIRS, case folded), and a file when it exists. Two options keep each bridge's own
 // rule: `allowMissing` (Codex: a path that does not exist yet passes here, requiring it fails, so the bridge exits 2)
 // and `refuseWorktree` (Antigravity: a policy in a git worktree is refused, inWorktree). exitWith ends a bridge process
-// once stdout and stderr have flushed. Starts no process, opens no network, writes no file.
+// once stdout and stderr have flushed. trustedProjectPath is the project-root variant for a user hook's script
+// (HOOKS-1, lib/userHooks.js): inside the real project root, a file, in no git worktree. Starts no process, opens no network, writes no file.
 // Tested in lib/__tests__/clientTrust.test.ts, and through both bridges in clientCodexHardening, clientCodexSec and
 // antigravitySecurity.
 // =============================================================
@@ -108,6 +109,32 @@ function trustedPolicyPath(file, root = TRUSTED_ROOT, { allowMissing = false, re
   return refuseWorktree && inWorktree(real) ? null : real;
 }
 
+/**
+ * The project-root variant (HOOKS-1, owner 17.12: a user hook's script): the real path of file when it is an existing
+ * FILE whose REAL path lies inside the real project root (a junction or symlink that leads out is judged by where it
+ * leads) and in no git worktree (a track can write the files there), else null. A relative file is taken from the root.
+ * No naming rule: a hook may be any script the project keeps (.ravenseat/hooks/ by convention).
+ * @param {unknown} file
+ * @param {string} root the project root (the main tree)
+ * @returns {string|null}
+ */
+function trustedProjectPath(file, root) {
+  if (typeof file !== 'string' || !file || file.includes('\0') || typeof root !== 'string' || !root) return null;
+  const real = realPath(path.resolve(root, file));
+  const realRoot = realPath(path.resolve(root));
+  if (!real || !realRoot) return null;
+  const rel = path.relative(realRoot, real);
+  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return null;
+  let stat = null;
+  try {
+    stat = fs.statSync(real, { throwIfNoEntry: false }) ?? null;
+  } catch {
+    return null;
+  }
+  if (!stat?.isFile()) return null;
+  return inWorktree(real) ? null : real;
+}
+
 /** End the process with code once stdout and stderr have flushed (at most FLUSH_MS), whatever handles are still open. */
 function exitWith(code) {
   process.exitCode = code;
@@ -128,4 +155,4 @@ function exitWith(code) {
   }
 }
 
-module.exports = { TRUSTED_ROOT, POLICY_HOST, NOT_HOST_DIRS, FLUSH_MS, realPath, isPolicyHost, inWorktree, trustedPolicyPath, exitWith };
+module.exports = { TRUSTED_ROOT, POLICY_HOST, NOT_HOST_DIRS, FLUSH_MS, realPath, isPolicyHost, inWorktree, trustedPolicyPath, trustedProjectPath, exitWith };

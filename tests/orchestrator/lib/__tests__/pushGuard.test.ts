@@ -1684,6 +1684,12 @@ describe('FR-7: queue agents may run the read-only queue commands', () => {
     for (const c of [`${R} plan new P-9 --title x`, `${R} plan edit P-1 --status done`, `${R} plan accept P-1`, `${R} plan undo`])
       expect(answer(c), c).toBe('deny queue-command');
   });
+  it('HOOK-SAFE-TRIM-1: read-only follow (bare and show <id>) is free; writing follow sub-words and inspection stay denied', () => {
+    for (const c of [`${R} follow`, `${R} follow show F-1`])
+      for (const ctx of [TRACK, { ...TRACK, agentType: 'researcher' }]) expect(answer(c, ctx), c).toBeNull();
+    for (const c of [`${R} follow add --file a.json`, `${R} follow log F-1 --text x`, `${R} follow report F-1`, `${R} follow close F-1`, `${R} inspection`])
+      expect(answer(c), c).toBe('deny queue-command');
+  });
   it('AUD-B1-1: a track runs `test <id> <files>` (agents/track.md names it); the deny list names it too', () => {
     for (const c of [`${R} test T-1 tests/a.test.ts`, `${R} test T-1 tests/a.test.ts tests/b.test.ts`, `${R} help`, R])
       for (const ctx of [TRACK, RELAXED]) expect(answer(c, ctx), c).toBeNull();

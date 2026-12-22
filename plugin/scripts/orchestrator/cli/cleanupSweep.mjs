@@ -11,7 +11,9 @@
 //   branches        merged <branchPrefix>* and worktree-agent-* branches with no worktree (report: ravenseat tidy)
 //   runs            <dataFolder>/runs/<command>-<id>.* (report count; lib/waitMode.js sweep removes them, called here)
 //   run-keys        <dataFolder>/runs/key-<key>.run pointers (nothing removed them before CLEANUP-1)
-//   gate-logs       <dataFolder>/gate-logs/<run>-<n>.log (DEVTEST-LOG-1's keep rule: the last 20 runs, none over 7 days)
+//   gate-logs       <dataFolder>/gate-logs/<run>-<n>.log (DEVTEST-LOG-1's keep rule: the last 20 runs, none over 3 days)
+//   run-leftovers   <dataFolder>/runs/* the two rules above do not own, finished and older than 24 h (LOG-PRUNE-1)
+//   changelog-archive <dataFolder>/changelog-archive-<YYYY-MM>.jsonl over 90 days or a 20 MB cap, never the newest
 //   tmp             *.tmp files of interrupted atomic writes in <dataFolder> and its direct subfolders; never the
 //                   .journal folder or a file an open store journal names (B7-TIDY-SWEEP-SAFE: its recovery needs it)
 //   clean-gate      <dataFolder>/clean-gate copies and prove-*.patch files of runs that are gone, older than 1 h
@@ -66,6 +68,11 @@ const { ACTIVE } = require('../lib/logic/base.js');
 const ENDED = new Set(['done', 'cancelled']);
 /** Keep rules (gate-logs: lib/gateLogKeep.js, shared with gates.mjs). */
 const GK = require('../lib/gateLogKeep.js');
+/** changelog-archive month pruning (LOG-PRUNE-1). */
+const CA = require('../lib/changelogArchive.js');
+const PI = require('../lib/pidIdentity.js');
+/** Leftovers in runs/ outside the runs and run-keys rules go after this (LOG-PRUNE-1, owner 17.12). */
+const RUN_LEFTOVER_KEEP_MS = 24 * 60 * 60 * 1000;
 const TMP_KEEP_MS = 60 * 60 * 1000;
 const RUN_NAME = /^([a-z]+-[a-z0-9]+)\.json$/;
 const KEY_NAME = /^key-(.+)\.run$/;
@@ -371,6 +378,110 @@ function gateLogRule(ctx, { execute, now }) {
 }
 
 /**
+ * The newest mtime of a file, or of a folder and everything in it (links are not followed). NaN when it is gone.
+ * Not lib/trackActivity.js newestMtime: that one follows links (statSync), skips SKIP_DIRS and stops at maxEntries with
+ * the newest seen so far, so a large or linked run folder could look older than it is; a delete decision needs all.
+ */
+function newestMtime(p, depth = 0) {
+  const st = lstat(p);
+  if (!st) return NaN;
+  let t = st.mtimeMs;
+  if (st.isDirectory() && depth < 8) for (const n of list(p)) t = Math.max(t, newestMtime(path.join(p, n), depth + 1) || 0);
+  return t;
+}
+
+/**
+ * LOG-PRUNE-1: why a leftover in runs/ stays although it is old (an active run), or null. A run is active while a
+ * <stem>.lockState lock exists, while its <stem>.pid names a live process (started by the pid file's time), or, for a
+ * folder, while it holds a .lockState.
+ */
+function leftoverActive(dir, stem, full, st, alive) {
+  if (fs.existsSync(path.join(dir, `${stem}.lockState`))) return 'its run holds a lock';
+  const pidFile = path.join(dir, `${stem}.pid`);
+  const pst = lstat(pidFile);
+  if (pst?.isFile()) {
+    // An unreadable pid file, or one without a positive whole number (0, NaN, text), names no process: not live.
+    let pid = 0;
+    try {
+      pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+    } catch {
+      pid = 0;
+    }
+    if (Number.isInteger(pid) && pid > 0 && alive({ pid, started: pst.mtimeMs })) return 'its run is still running';
+  }
+  if (st.isDirectory() && list(full).some((n) => n.endsWith('.lockState'))) return 'its run holds a lock';
+  return null;
+}
+
+/**
+ * LOG-PRUNE-1 (owner 17.12): what lies in runs/ beside the runs and run-keys rules' files (loose logs such as
+ * auto-batch-<ms>.log, a run's .out/.err/.pid/.done whose meta file is gone, finished run folders) goes once it, and
+ * every file of its stem, is older than RUN_LEFTOVER_KEEP_MS. Never a run with its meta file (the runs rule), a key
+ * pointer, a lock, a dot file (waitMode's .swept marker), a link, or an active run (leftoverActive).
+ */
+function runLeftoverRule(ctx, { execute, now }) {
+  const out = emptyResult();
+  const dir = WM.runsFolder(ctx.folder);
+  const alive = typeof ctx.pidAlive === 'function' ? ctx.pidAlive : PI.holderAlive;
+  const names = list(dir);
+  const metas = new Set(names.map((n) => RUN_NAME.exec(n)?.[1]).filter(Boolean));
+  const stemOf = (n) => n.split('.')[0];
+  const newest = new Map();
+  for (const n of names) {
+    const t = newestMtime(path.join(dir, n));
+    if (Number.isFinite(t)) newest.set(stemOf(n), Math.max(newest.get(stemOf(n)) ?? 0, t));
+  }
+  for (const n of names) {
+    if (n.startsWith('.') || RUN_NAME.test(n) || KEY_NAME.test(n) || n.endsWith('.lockState')) continue;
+    const stem = stemOf(n);
+    if (metas.has(stem)) continue; // the runs rule's (waitMode removes a run's files with its meta)
+    const full = path.join(dir, n);
+    const st = lstat(full);
+    if (!st) continue;
+    out.found += 1;
+    if (st.isSymbolicLink()) {
+      keep(out, 'a link');
+      continue;
+    }
+    if (!(now - (newest.get(stem) ?? now) > RUN_LEFTOVER_KEEP_MS)) {
+      keep(out, 'younger than 24 h');
+      continue;
+    }
+    const active = leftoverActive(dir, stem, full, st, alive);
+    if (active) {
+      keep(out, active);
+      continue;
+    }
+    const reason = st.isDirectory() ? 'a finished run folder older than 24 h' : 'a finished run file older than 24 h';
+    if (!execute) out.remove.push({ path: full, reason });
+    else {
+      fs.rmSync(full, { recursive: true, force: true });
+      out.removed.push({ path: full, reason });
+    }
+  }
+  return out;
+}
+
+/** LOG-PRUNE-1: changelog-archive month files by age and size (lib/changelogArchive.js pruneVerdicts). */
+function changelogArchiveRule(ctx, { execute, now }) {
+  const out = emptyResult();
+  const { months, currentSize } = CA.archiveMonths(ctx.folder);
+  out.found = months.length;
+  for (const v of CA.pruneVerdicts(months, { now, currentSize })) {
+    if (v.keep) {
+      keep(out, v.reason);
+      continue;
+    }
+    if (!execute) out.remove.push({ path: v.file, reason: v.reason });
+    else {
+      fs.rmSync(v.file, { force: true });
+      out.removed.push({ path: v.file, reason: v.reason });
+    }
+  }
+  return out;
+}
+
+/**
  * B7-TIDY-SWEEP-SAFE (audit bolk 7, 1.4): every path an open store journal (<dataFolder>/.journal/<txid>.json) names in
  * targets[].tmp or targets[].trash, lower case and resolved. Those files are a commit's staged content, waiting for its
  * recovery (lib/store/index.js transaction and scan); deleting one loses that recovery for queue.json for good. A journal
@@ -510,20 +621,47 @@ function processRule(ctx) {
 
 /** The review packages and scratch folders of ended tasks: they live in the session scratchpad, outside the project. */
 function scratchFacts(ctx) {
+  if (ctx._scratchFacts) return ctx._scratchFacts;
   const roots = new Set();
   const reviews = [];
   for (const o of ctx.tasks ?? []) {
     if (typeof o?.review_package !== 'string' || !o.review_package) continue;
     roots.add(path.dirname(o.review_package));
-    if (ENDED.has(o.status) && fs.existsSync(o.review_package)) reviews.push(o.review_package);
   }
-  const scratch = [];
-  for (const root of roots)
-    for (const o of ctx.tasks ?? []) {
-      if (!o?.id || !ENDED.has(o.status)) continue;
-      for (const p of [path.join(root, o.id), path.join(root, `prompt-${o.id}.md`)]) if (fs.existsSync(p)) scratch.push(p);
+  // Read each unique scratchpad root once via readdirSync instead of O(R * N) existsSync syscalls (PERF-HOTPATH-1).
+  const dirEntries = new Map();
+  for (const root of roots) {
+    try {
+      dirEntries.set(root, new Set(fs.readdirSync(root)));
+    } catch {
+      dirEntries.set(root, null);
     }
-  return { reviews, scratch };
+  }
+  const hasEntry = (root, name) => {
+    const set = dirEntries.get(root);
+    return set ? set.has(name) : false;
+  };
+  const seenReviews = new Set();
+  const scratch = [];
+  for (const o of ctx.tasks ?? []) {
+    if (!o || !ENDED.has(o.status)) continue;
+    if (typeof o.review_package === 'string' && o.review_package && !seenReviews.has(o.review_package)) {
+      const root = path.dirname(o.review_package);
+      if (hasEntry(root, path.basename(o.review_package))) {
+        seenReviews.add(o.review_package);
+        reviews.push(o.review_package);
+      }
+    }
+    if (!o.id) continue;
+    for (const root of roots) {
+      if (hasEntry(root, o.id)) scratch.push(path.join(root, o.id));
+      const pf = `prompt-${o.id}.md`;
+      if (hasEntry(root, pf)) scratch.push(path.join(root, pf));
+    }
+  }
+  const res = { reviews, scratch };
+  ctx._scratchFacts = res;
+  return res;
 }
 
 function reviewRule(ctx) {
@@ -583,11 +721,29 @@ export const RULES = Object.freeze([
   {
     kind: 'gate-logs',
     where: '<dataFolder>/gate-logs/<run>-<n>.log',
-    keep: 'the last 20 runs (QUEUE_GATE_LOG_KEEP_RUNS), none older than 7 days',
+    keep: `the last ${GK.KEEP_RUNS} runs (QUEUE_GATE_LOG_KEEP_RUNS), none older than ${GK.KEEP_DAYS} days`,
     safety: 'only plain files with the gate log name',
     owner: 'this sweep (gates.mjs also prunes at a run start)',
     action: 'remove',
     run: gateLogRule,
+  },
+  {
+    kind: 'run-leftovers',
+    where: '<dataFolder>/runs/* that the runs and run-keys rules do not own (loose logs, run files without a meta file, run folders)',
+    keep: 'anything whose stem has a file younger than 24 h, an active run (a lock, a live pid), a run with its meta file, key pointers, locks, dot files and links',
+    safety: 'pid checked with its start time (lib/pidIdentity.js holderAlive); never a .lockState or a run the runs rule owns',
+    owner: 'this sweep',
+    action: 'remove',
+    run: runLeftoverRule,
+  },
+  {
+    kind: 'changelog-archive',
+    where: '<dataFolder>/changelog-archive-<YYYY-MM>[.n].jsonl month files',
+    keep: `the newest month file and the current changelog-archive.jsonl always; others under ${CA.ARCHIVE_KEEP_DAYS} days while all together stay under ${CA.ARCHIVE_CAP_BYTES / 1024 / 1024} MB (oldest go first)`,
+    safety: 'only month files lib/timeLogArchive.js archives lists (plain files with the archive name)',
+    owner: 'this sweep (lib/changelogArchive.js pruneVerdicts)',
+    action: 'remove',
+    run: changelogArchiveRule,
   },
   {
     kind: 'tmp',
@@ -719,7 +875,9 @@ export function contextFor({ main, now = Date.now() } = {}) {
   const folder = KK.dataFolder();
   let tasks = null;
   try {
-    tasks = JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')).tasks ?? [];
+    const raw = fs.readFileSync(path.join(folder, 'queue.json'), 'utf8').replace(/^\uFEFF/, '');
+    const q = JSON.parse(raw);
+    tasks = require('../lib/queueArchive.js').withArchive(q, folder).tasks ?? q.tasks ?? [];
   } catch {
     // tasks stays null: the worktree rule then touches nothing
   }

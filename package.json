@@ -1,6 +1,6 @@
 {
   "name": "ravenseat",
-  "version": "0.32.0",
+  "version": "0.33.0",
   "private": true,
   "author": "Vegard Cowie Jørgensen",
   "license": "MIT",
@@ -12,8 +12,9 @@
   "scripts": {
     "test": "node scripts/test-phases.mjs",
     "lint": "eslint . --cache --cache-strategy content --cache-location node_modules/.cache/eslint/",
-    "redteam": "vitest run tests/orchestrator/__tests__/redteam/agentGuardGaps.test.ts tests/orchestrator/__tests__/redteam/agentPushExec.test.ts tests/orchestrator/__tests__/redteam/agentPushExecAbbrev.test.ts tests/orchestrator/__tests__/redteam/ghCli.test.ts tests/orchestrator/__tests__/redteam/mergeTrackGaps.test.ts tests/orchestrator/__tests__/redteam/reviewGaps2.test.ts tests/orchestrator/__tests__/redteam/rt18-push-hook.test.ts tests/orchestrator/__tests__/redteam/rt23-board-guard.test.ts tests/orchestrator/__tests__/redteam/rt32-private-read.test.ts",
-    "redteam:all": "vitest run tests/orchestrator/__tests__/redteam",
+    "redteam": "vitest run tests/orchestrator/__tests__/redteam/ghCli.test.ts tests/orchestrator/__tests__/redteam/mergeTrackGaps.test.ts tests/orchestrator/__tests__/redteam/reviewGaps2.test.ts tests/orchestrator/__tests__/redteam/rt18-push-hook.test.ts tests/orchestrator/__tests__/redteam/rt23-board-guard.test.ts tests/orchestrator/__tests__/redteam/rt32-private-read.test.ts",
+    "redteam:all": "node scripts/red-team-run.mjs push",
+    "redteam:weekly": "node scripts/red-team-run.mjs weekly",
     "redteam:report": "node scripts/redteam-report.mjs",
     "prepush": "node scripts/test-phases.mjs --consistency-only && vitest run --project unit && npm run redteam && node scripts/test-changed.mjs --prepush --base origin/main",
     "docs:checks": "node scripts/checks-doc-table.mjs",

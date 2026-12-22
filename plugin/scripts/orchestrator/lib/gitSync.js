@@ -164,7 +164,184 @@ function conflictLines({ remoteRef, base, tip, conflicts, max = 30 }) {
   ];
 }
 
+// ---- GITFLOW-3: the pulse keeps the base current by itself ------------------------------------------------------------
+// WHY: sync brings the base up to date only when someone runs it, so after a colleague's push new tracks start from an
+// old base. The one safe case (nothing unpushed, so a pure fast-forward) runs by itself from the pulse
+// (cli/sync.mjs pulseAutoSync, at most one fetch per AUTO_FETCH_EVERY_MS) and from `ravenseat sync --auto`. Every other
+// case changes nothing and gives one line that names `ravenseat sync`. Never a rebase, a merge commit, a force or a
+// push: the only git commands are fetch (no "+", so git refuses a rewritten remote), rev-parse, rev-list and
+// `merge --ff-only` (git's own fast-forward, which refuses to overwrite uncommitted files).
+
+/** At most one fetch from the pulse per this many milliseconds. */
+const AUTO_FETCH_EVERY_MS = 10 * 60 * 1000;
+
+/** Is a fetch due? Never fetched, an unreadable time or one in the future: due. Pure. */
+function autoFetchDue(lastFetchAt, now = Date.now(), every = AUTO_FETCH_EVERY_MS) {
+  const t = lastFetchAt == null ? NaN : Date.parse(String(lastFetchAt));
+  if (!Number.isFinite(t) || t > now) return true;
+  return now - t >= every;
+}
+
+const firstErr = (s) => String(s ?? '').trim().split(/\r?\n/).filter(Boolean)[0] ?? '';
+
+/**
+ * SYNC-BATCH-LOCK-1 (review 18.12 M4): the environment of every background git call: no terminal prompt and no Git
+ * Credential Manager window on Windows (a prompt would hold the merge lock until the time limit). Pure.
+ */
+const GIT_NO_PROMPT_ENV = Object.freeze({ GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' });
+const quietGitEnv = (env = {}) => ({ ...env, ...GIT_NO_PROMPT_ENV });
+
+/**
+ * SYNC-BATCH-LOCK-1 (review 18.12 H7): the one reading of "a merge of any kind is under way", for every caller.
+ * `merge --batch` gates under batch-run.lock without the merge lock, so the merge lock alone misses it. Inputs (read by
+ * the caller): mergeLock the live .mergeLock holder (lib/mergeLock.js heldBy), batchRun and autoBatch the live holders of
+ * batch-run.lock and auto-batch.lock (lib/batchMerge.js readAutoLock), states the merge-state-*.json names in the data
+ * folder (a merge or batch cut off after its gate, waiting for --resume), selfPid this process (a merge lock it holds
+ * itself is not someone else's merge). Returns the reason, or null when nothing runs. Pure.
+ * @returns {string|null}
+ */
+function mergeBusyReason({ mergeLock = null, batchRun = null, autoBatch = null, states = [], selfPid = null } = {}) {
+  if (batchRun) return 'a batch merge is running (batch-run.lock)';
+  if (autoBatch) return 'an automatic batch merge is running (auto-batch.lock)';
+  if (mergeLock && !(selfPid != null && mergeLock.pid === selfPid))
+    return `a merge is running (the merge lock is held${mergeLock.command ? ` by ${mergeLock.command}${mergeLock.task ? ` ${mergeLock.task}` : ''}` : ''})`;
+  const open = (Array.isArray(states) ? states : []).filter((n) => /^merge-state-.+\.json$/.test(String(n)));
+  if (open.length) return `a merge was cut off and waits for --resume (${open[0]})`;
+  return null;
+}
+
+/**
+ * One pulse round of the automatic sync. All I/O is handed in, so the rules are tested without a repo.
+ *   git(args) -> { status, stdout, stderr } in the main checkout; gitRemote(args) the same for the fetch, and it must
+ *   carry a time limit (cli/sync.mjs gitTimed with AUTO_GIT_TIMEOUT_MS; local/no-unbounded-spawn); default git;
+ *   checkout() -> { head: the checked-out branch, busy: [{ kind }] git operations in progress };
+ *   takeLock() -> { ok, release() } the merge lock (never waits);
+ *   record({ from, to, behind, ahead, mode, remoteRef }) after the base moved (the git-sync row, the health reset);
+ *   surfaceOk() -> false when the git hooks or config differ from the accepted baseline (a fetch or fast-forward runs
+ *   hooks and config; checked before the fetch);
+ *   mergeBusy({ ownLock }) -> a reason or null: any merge of the merge family under way (mergeBusyReason); asked before
+ *   the fetch and again under the lock (ownLock true: the merge lock this round holds is not counted).
+ * state: no-remote | throttled | merge-busy | fetch-failed | rewritten | up-to-date | hint | synced | failed.
+ * `fetched` true: a fetch ran; `spent` true: no fetch, but the round counts (both: the caller keeps the time for the
+ * throttle). `line`: one line or null (merge-busy never has one).
+ * @returns {{ state: string, fetched: boolean, changed: boolean, line: string|null, spent?: boolean }}
+ */
+function autoSync({
+  git,
+  gitRemote = git,
+  remote,
+  base,
+  cli = 'ravenseat',
+  hasRemote = true,
+  checkout = () => ({ head: base, busy: [] }),
+  takeLock = () => ({ ok: false }),
+  record = () => {},
+  surfaceOk = () => true,
+  mergeBusy = () => null,
+  now = Date.now(),
+  lastFetchAt = null,
+  every = AUTO_FETCH_EVERY_MS,
+}) {
+  const res = (state, line = null, x = {}) => ({ state, fetched: false, changed: false, line, ...x });
+  // A name that starts with "-" would be read by git as an option; sync itself refuses it with its own message.
+  if ([remote, base].some((n) => !n || String(n).startsWith('-'))) return res('no-remote');
+  if (!hasRemote) return res('no-remote');
+  if (!autoFetchDue(lastFetchAt, now, every)) return res('throttled');
+  const remoteRef = `${remote}/${base}`;
+  // SYNC-BATCH-LOCK-1 (owner 18.12, no friction): a merge of any kind under way: skip quietly, no fetch, no line; the
+  // next pulse tries again (fetched false, so no throttle time is kept).
+  if (mergeBusy({ ownLock: false })) return res('merge-busy');
+  // SYNC-BATCH-LOCK-1 (review 18.12 H6): the git surface is checked before any git call that runs hooks or config,
+  // the fetch included. `spent`: the round counts for the throttle, so the line comes at most once per fetch interval.
+  if (!surfaceOk())
+    return res(
+      'hint',
+      `SYNC: ${remoteRef} not fetched or brought in by itself: the git hooks or config differ from the accepted baseline. ${cli} sync brings it in.`,
+      { spent: true },
+    );
+  const f = gitRemote(['fetch', '--no-tags', remote, `refs/heads/${base}:refs/remotes/${remoteRef}`]);
+  if (f.status !== 0) {
+    if (/non-fast-forward|\[rejected\]/i.test(String(f.stderr ?? '')))
+      return res(
+        'rewritten',
+        `SYNC: ${remoteRef} was rewritten on ${remote} (not a fast-forward of the last fetched tip); nothing was changed. ` +
+          `Look at it by hand; ${cli} sync never follows rewritten history.`,
+        { fetched: true },
+      );
+    // Offline, no access: no line every round (the next due fetch tries again); push-check says it when it matters.
+    return res('fetch-failed', null, { fetched: true });
+  }
+  const tip = (ref) => {
+    const r = git(['rev-parse', '-q', '--verify', `${ref}^{commit}`]);
+    const s = r.status === 0 ? String(r.stdout ?? '').trim() : '';
+    return /^[0-9a-f]{40}([0-9a-f]{24})?$/i.test(s) ? s : null;
+  };
+  const countOf = (range) => {
+    const r = git(['rev-list', '--count', range]);
+    return parseCount(r.status === 0 ? r.stdout : null);
+  };
+  const remoteTip = tip(`refs/remotes/${remoteRef}`);
+  const baseTip = tip(`refs/heads/${base}`);
+  if (!remoteTip || !baseTip) return res('fetch-failed', null, { fetched: true });
+  const behind = countOf(`${baseTip}..${remoteTip}`);
+  const ahead = behind ? countOf(`${remoteTip}..${baseTip}`) : 0;
+  const hint = (why, state = 'hint') =>
+    res(state, `SYNC: ${remoteRef} has ${behind ?? 'an unknown number of'} new commit(s); not brought in by itself: ${why}. ${cli} sync brings them in.`, { fetched: true });
+  if (behind === null || ahead === null) return hint('git could not count the commits either way', 'failed');
+  if (behind === 0) return res('up-to-date', null, { fetched: true });
+  if (ahead > 0) return hint(`${base} has ${ahead} unpushed commit(s), so it needs a merge`);
+  const co = checkout() ?? {};
+  if (co.head !== base) return hint(`the main checkout is on ${co.head ?? 'an unknown branch'}, not ${base}`);
+  if (co.busy?.length) return hint(`a git ${co.busy[0].kind ?? 'operation'} is in progress in the main checkout`);
+  const lock = takeLock() ?? { ok: false };
+  // A merge took the lock since the first look: skip quietly, as above.
+  if (!lock.ok) return res('merge-busy', null, { fetched: true });
+  try {
+    // Under the lock, everything that may have changed since the first look: a batch that started gating (it holds
+    // batch-run.lock, not the merge lock; our own merge lock is not counted), the base tip, and (review 18.12 M5) the
+    // branch checked out and a git operation in progress.
+    if (mergeBusy({ ownLock: true })) return res('merge-busy', null, { fetched: true });
+    if (tip(`refs/heads/${base}`) !== baseTip) return hint(`${base} moved while this was checked`);
+    const again = checkout() ?? {};
+    if (again.head !== base) return hint(`the main checkout is on ${again.head ?? 'an unknown branch'}, not ${base}`);
+    if (again.busy?.length) return hint(`a git ${again.busy[0].kind ?? 'operation'} is in progress in the main checkout`);
+    const m = git(['merge', '--ff-only', '-q', remoteTip]);
+    const after = tip(`refs/heads/${base}`);
+    if (m.status === 0 && after === remoteTip) {
+      record({ from: baseTip, to: remoteTip, behind, ahead, mode: 'fast-forward', remoteRef });
+      return res(
+        'synced',
+        `SYNCED (auto): ${base} fast-forwarded ${short(baseTip)} -> ${short(remoteTip)} (${behind} commit(s) from ${remoteRef}).`,
+        { fetched: true, changed: true },
+      );
+    }
+    if (after !== baseTip)
+      return res('failed', `SYNC: the automatic fast-forward of ${base} stopped at ${short(after)}; check it before the next merge (${cli} sync).`, {
+        fetched: true,
+        changed: true,
+      });
+    const err = String(m.stderr ?? '');
+    return hint(
+      /overwritten|untracked working tree|local changes/i.test(err)
+        ? 'uncommitted files in the main checkout are in the way'
+        : `git refused the fast-forward (${firstErr(err) || `exit ${m.status}`})`,
+    );
+  } finally {
+    try {
+      lock.release?.();
+    } catch {
+      /* error-ignored: a lock left behind is taken over as stale by the next merge (its pid is gone) */
+    }
+  }
+}
+
 module.exports = {
+  AUTO_FETCH_EVERY_MS,
+  autoFetchDue,
+  autoSync,
+  GIT_NO_PROMPT_ENV,
+  quietGitEnv,
+  mergeBusyReason,
   ORCHESTRATOR_TRAILER,
   HISTORY_MAX,
   EXIT_CONFLICT,

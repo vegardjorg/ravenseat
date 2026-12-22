@@ -14,13 +14,18 @@
 //   * The order per worktree is the owner's manual order: first the shared links (config().sharedLinks, node_modules
 //     by default) are removed as links, then the whole folder is searched for any other link (junction or symlink,
 //     never followed); one found means the folder is skipped and named. Only then the folder is deleted, then
-//     `git worktree prune`, then `git branch -d` (never -D: git refuses a branch that is not merged). Never
+//     `git worktree prune`, then `git branch -d` (git refuses a branch that is not merged). -D only for a squash-merged branch
+//     (GITFLOW-2B: merge.strategy squash, its tip named by a Queue-Tip trailer on the base) still at that tip. Never
 //     `git worktree remove` (it can follow links on some setups and leaves half folders, cleanup-worktree.mjs header).
 //   * A link is removed with fs.unlinkSync and, on Windows, a non-recursive fs.rmdirSync as the fallback: the same as
 //     `cmd /c rmdir <junction>` without a shell, so a path with `&` cannot be split into a second command. Neither
 //     follows the link. The links' targets are counted before and after; a changed count stops everything.
 //   * Branches: the ones with the queue's branch prefix that are merged, have no worktree and belong to no active
-//     task, deleted with `git branch -d`. Never the base branch, the production branch or excludeBranches.
+//     task, deleted with `git branch -d` (a squash-merged one with -D, as above). Never the base branch, the production
+//     branch or excludeBranches.
+//     CANCEL-BRANCH-1 (scan option finished, `ravenseat tidy`): a done or cancelled task's branch with no worktree
+//     whose every commit is on the base as a patch (git cherry) goes too, with `git branch -D` (-d refuses a
+//     cherry-picked branch); one with a commit the base lacks stays, listed with the count (finishedKept).
 //   * Demo folders (names ending in -demo or -shots next to the worktrees' parent folders) are not worktrees: a list
 //     of their own, removed only with --demo --execute, by the same link rules.
 //   * Clean-gate copies (GOS-1, <dataFolder>/clean-gate): tidy only counts what is there and never deletes it
@@ -47,6 +52,7 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const GF = require('./gitFacts.js');
+const { escapeRe } = require('./escapeRe.js');
 
 const WIN = process.platform === 'win32';
 /** The statuses in which a task owns its branch and worktree (lib/logic/base.js ACTIVE, copied so this file loads no config). */
@@ -76,6 +82,72 @@ function gitIn(cwd) {
     if (GF.changesFacts(args)) GF.invalidate();
     return { ok: r.status === 0, out: (r.stdout || '').trim(), error: (r.stderr || '').trim() };
   };
+}
+
+/**
+ * GITFLOW-2B: merge.strategy squash writes a task as one commit with one parent, so its tip is no ancestor of the base
+ * and `merge-base --is-ancestor` / `git branch -d` say "not merged". This asks lib/batchMerge.js squashedInto instead:
+ * true only under merge.strategy squash and only when `base`'s first-parent line holds a one-parent commit whose
+ * Queue-Tip trailer is `tip`. With `branchTip` (a detached worktree at an older commit of the branch), the branch tip is
+ * the one asked, and `tip` must be its ancestor. `git` as gitIn's ({ ok, out }); `cfg` undefined reads config(). Fail
+ * closed: anything unreadable is false, so the ancestry answer stands.
+ */
+function squashMergedIn(git, tip, base, { cfg, branchTip = null } = {}) {
+  if (!tip || !base) return false;
+  try {
+    const BM = require('./batchMerge.js');
+    let k = cfg;
+    if (k === undefined) k = require('./queueConfig.js').config();
+    if (BM.mergeStrategyOf(k) !== 'squash') return false;
+    const asked = branchTip || tip;
+    const read = (args) => {
+      const r = git(args);
+      return r.ok ? r.out : null;
+    };
+    if (!BM.squashedInto(read, asked, base, k)) return false;
+    return asked === tip || git(['merge-base', '--is-ancestor', tip, asked]).ok;
+  } catch {
+    return false; // error-ignored: no config or no batchMerge, the ancestry answer stands (fail closed: kept)
+  }
+}
+
+/**
+ * GITFLOW-2B: `git branch -d`, or for a squash-merged branch (`squashTip`, the tip squashMergedIn accepted) `git branch
+ * -D`, and that only while the branch still points at that tip (a commit added after the scan keeps the branch).
+ * Returns gitIn's { ok, out, error }.
+ */
+function deleteBranch(git, name, squashTip = null) {
+  if (!squashTip) return git(['branch', '-d', name]);
+  return forceDeleteAtTip(git, name, squashTip, 'the branch moved after its squash merge');
+}
+
+/**
+ * TIDY-CANCEL-SAFE-1 (review 18.12 #2 M3): `git branch -D` only while the branch still points at `tip`, read right before
+ * the delete (a commit added after the scan keeps the branch). No tip known: nothing is deleted. Returns gitIn's shape.
+ */
+function forceDeleteAtTip(git, name, tip, moved = 'the branch moved after the scan') {
+  if (!tip) return { ok: false, out: '', error: 'its tip was not read, so -D is not used' };
+  const at = git(['rev-parse', '--verify', '-q', `refs/heads/${name}`]);
+  if (!at.ok || at.out !== tip) return { ok: false, out: '', error: moved };
+  return git(['branch', '-D', name]);
+}
+
+/**
+ * GITFLOW-2B, the merge's own branch (cli/merge/afterMerge.mjs): `git branch -d`, and when git refuses, `git branch -D`
+ * only when lib/batchMerge.js squashedInto finds the branch's tip in a squash commit on `base` (merge.strategy squash).
+ * `run(args)` gives git's stdout or null on a failure (cli/context.mjs git). Returns { deleted, squash }.
+ */
+function deleteMergedBranch(run, branch, { base, cfg } = {}) {
+  if (run(['branch', '-d', branch]) != null) return { deleted: true, squash: false };
+  const tip = run(['rev-parse', '--verify', '-q', `refs/heads/${branch}`]);
+  let squashed = false;
+  try {
+    squashed = !!tip && require('./batchMerge.js').squashedInto(run, tip, base, cfg);
+  } catch {
+    squashed = false; // error-ignored: fail closed, the branch stays
+  }
+  if (squashed && run(['branch', '-D', branch]) != null) return { deleted: true, squash: true };
+  return { deleted: false, squash: false };
 }
 
 /** The one spelling of a path (git prints the long real path; the temp folder can be an 8.3 short path). */
@@ -338,6 +410,26 @@ function protectedBranches({ base, production, exclude, mainBranch }) {
 }
 
 /**
+ * TIDY-CANCEL-SAFE-1 (review 18.12 #2 H1): the one "may tidy delete this branch" check every tidy branch delete asks.
+ * null when it may, else the reason it is kept. Never a protected branch (keep: protectedBranches), never a branch a
+ * worktree has checked out (checkedOut), never one another task that is not done or cancelled names (its branch, its
+ * <prefix><id> or its cloud branch; selfId is the task whose branch it is), and only under the queue prefix unless
+ * anyPrefix (the branch of a worktree tidy itself just removed, deleted with -d or at a verified squash tip). Pure.
+ * @returns {string | null}
+ */
+function branchKeepReason(branch, { prefix = 'queue/', keep = null, checkedOut = null, tasks = [], selfId = null, anyPrefix = false } = {}) {
+  if (!branch || typeof branch !== 'string') return 'no branch';
+  if (keep && keep.has(branch)) return 'a protected branch';
+  if (!anyPrefix && (!prefix || !branch.startsWith(prefix) || branch.length === prefix.length)) return `outside the queue prefix ${prefix}`;
+  if (checkedOut && checkedOut.has(branch)) return 'a worktree has it checked out';
+  for (const t of tasks ?? []) {
+    if (!t || FINISHED.has(t.status) || (selfId != null && t.id === selfId)) continue;
+    if ([t.branch, t.id ? `${prefix}${t.id}` : null, t.cloud?.branch].includes(branch)) return `task ${t.id ?? '?'} (${t.status ?? '?'}) uses it`;
+  }
+  return null;
+}
+
+/**
  * The first reason a worktree stays, cheapest facts first, or null when it can be removed. Pure: every fact is given.
  * Facts: isMain, isCurrent, missing, locked, baseCheckedOut, activeTask, merged, recent, dirty (count, or -1 unknown).
  */
@@ -350,7 +442,7 @@ function keepReason(f) {
   if (f.activeTask) return `used by the active task ${f.activeTask}`;
   if (!f.merged) return 'not merged';
   if (typeof f.dirty !== 'number' || f.dirty < 0) return 'unknown state (git status failed)';
-  if (f.dirty > 0) return `uncommitted changes (${f.dirty})`;
+  if (f.dirty > 0) return `uncommitted changes (${f.dirty})${f.dataOnly ? ', only data or log files' : ''}`;
   if (f.recent) return 'changed recently (below tidy.minAgeHours)';
   return null;
 }
@@ -370,9 +462,18 @@ function scan(o) {
   const now = o.now ?? Date.now();
   const sharedLinks = sharedLinksOf(o.sharedLinks);
   const git = gitIn(main);
-  const list = gitIn(main)(['worktree', 'list', '--porcelain']);
-  if (!list.ok) throw new Error(`git worktree list failed: ${list.error}`);
-  const listed = parseWorktrees(list.out).filter((w) => !w.bare);
+  // BOARD-SETTINGS-FAST-1: callers running scan() + idleAgentWorktrees() back-to-back can pass `sharedFacts`
+  // to reuse `git worktree list` and ancestry/squash lookups without changing unlockAgentLocked or age rules.
+  const shared = o.sharedFacts && typeof o.sharedFacts === 'object' ? o.sharedFacts : null;
+  let listed;
+  if (shared && Array.isArray(shared.listed)) {
+    listed = shared.listed;
+  } else {
+    const list = git(['-c', 'core.quotepath=off', 'worktree', 'list', '--porcelain']);
+    if (!list.ok) throw new Error(`git worktree list failed: ${list.error}`);
+    listed = parseWorktrees(list.out).filter((w) => !w.bare);
+    if (shared) shared.listed = listed;
+  }
   // TIDY-FAST-1: `only` (one target path) inspects the main checkout and that worktree, not every worktree in the
   // repo (git status and merge-base per worktree made tidy --execute O(N^2) over 100+ worktrees).
   // onlyBranch (tidyBranch): the main checkout and the worktrees with that branch, so tidy.afterMerge does not probe
@@ -385,9 +486,41 @@ function scan(o) {
   // TIDY-FAST-1: untracked files that never block removal of a merged worktree (a track's own report).
   const ignoreUntracked = new Set((o.ignoreUntracked ?? IGNORE_UNTRACKED).map((x) => String(x).replace(/\\/g, '/')));
   const mainPath = all[0]?.path ?? main;
+  // CANCEL-BRANCH-1: the data folder as a path inside a checkout (null when it lives outside the repo).
+  const dataRelRaw = o.dataFolder ? path.relative(canonical(mainPath), canonical(o.dataFolder)).replace(/\\/g, '/') : '';
+  const dataRel = dataRelRaw && !dataRelRaw.startsWith('..') && !path.isAbsolute(dataRelRaw) ? dataRelRaw : null;
   const mainBranch = all[0]?.branch ?? null;
   const keep = protectedBranches({ base, production: o.production, exclude: o.exclude, mainBranch });
-  const isAncestor = (rev) => !!rev && git(['merge-base', '--is-ancestor', rev, base]).ok;
+  const ancestorCache = shared ? (shared.ancestorCache ??= new Map()) : null;
+  const isAncestor = (rev) => {
+    if (!rev) return false;
+    const key = `${base}\0${rev}`;
+    if (ancestorCache?.has(key)) return ancestorCache.get(key);
+    const ok = git(['merge-base', '--is-ancestor', rev, base]).ok;
+    ancestorCache?.set(key, ok);
+    return ok;
+  };
+  // GITFLOW-2B: a squash-merged tip (merge.strategy squash) counts as merged; the config is read once, on first need.
+  let squashCfg;
+  const cfgOf = () => {
+    if (squashCfg === undefined) {
+      try {
+        squashCfg = o.config !== undefined ? o.config : require('./queueConfig.js').config();
+      } catch {
+        squashCfg = null; // error-ignored: no config, the default merge strategy, so nothing counts as squashed
+      }
+    }
+    return squashCfg;
+  };
+  const squashCache = shared ? (shared.squashCache ??= new Map()) : null;
+  const squashed = (rev) => {
+    if (!rev) return false;
+    const key = `${base}\0${rev}`;
+    if (squashCache?.has(key)) return squashCache.get(key);
+    const ok = squashMergedIn(git, rev, base, { cfg: cfgOf() });
+    squashCache?.set(key, ok);
+    return ok;
+  };
   // TIDY-LOCK-1: the agent transcripts' times, read once and only when an agent lock may be lifted.
   let transcripts = null;
   const transcriptMsOf = (id) => {
@@ -411,6 +544,8 @@ function scan(o) {
             minAgeHours: o.agentMinAgeHours ?? AGENT_MIN_AGE_HOURS,
           })
         : null;
+    const ancestor = isMain ? null : isAncestor(w.head);
+    const squashTip = isMain || ancestor ? null : squashed(w.head) ? w.head : null;
     const f = {
       path: w.path,
       branch: w.branch,
@@ -426,7 +561,9 @@ function scan(o) {
       agentLock: w.locked && isAgentLock(w.lockReason) ? w.lockReason : null,
       baseCheckedOut: !!w.branch && keep.has(w.branch),
       activeTask: isMain ? null : activeTaskFor({ branch: w.branch, wtPath: w.path }, o.tasks, prefix),
-      merged: isMain ? null : isAncestor(w.head),
+      merged: isMain ? null : ancestor || !!squashTip,
+      // GITFLOW-2B: the tip a squash merge holds (merged only by its Queue-Tip trailer), so its branch goes with -D.
+      squashTip,
       dirty: null,
       recent: false,
       bytes: 0,
@@ -448,7 +585,10 @@ function scan(o) {
       // Only an untracked line (`?? <path>`) on the allowlist is left out, and only on a merged worktree; a tracked
       // change or any other untracked file still counts.
       const harmless = (l) => f.merged && l.startsWith('?? ') && ignoreUntracked.has(l.slice(3).trim().replace(/^"|"$/g, ''));
-      f.dirty = s.ok ? s.out.split('\n').filter(Boolean).filter((l) => !harmless(l)).length : -1;
+      const changed = s.ok ? s.out.split('\n').filter(Boolean).filter((l) => !harmless(l)) : null;
+      f.dirty = changed ? changed.length : -1;
+      // CANCEL-BRANCH-1: a merged worktree whose only changes are data or log files is named as such (still kept).
+      f.dataOnly = !!changed && changed.length > 0 && f.merged === true && changed.every((l) => isDataOrLogPath(statusPath(l), dataRel));
       // TIDY-STALE-1: the age walk only for a worktree every other rule lets go (recent is the last reason in keepReason,
       // so the reason is the same), and it stops at the first file inside the age window.
       if (minAgeHours > 0 && keepReason({ ...f, recent: false }) === null) {
@@ -463,7 +603,8 @@ function scan(o) {
     return f;
   });
 
-  if (o.only) {
+  // TIDY-CANCEL-SAFE-1 (L1): onlyBranch (tidyBranch) reads only the worktrees too, so it skips the branch lists below.
+  if (o.only || o.onlyBranch) {
     const removable = worktrees.filter((w) => w.removable);
     return { worktrees, branches: [], demos: [], cleanCopies: null, totals: { worktrees: removable.length, worktreeBytes: 0, capped: false, branches: 0, demos: 0, demoBytes: 0 } };
   }
@@ -472,8 +613,41 @@ function scan(o) {
   const checkedOut = new Set(all.map((w) => w.branch).filter(Boolean));
   const merged = git(['branch', '--format=%(refname:short)', '--merged', base, '--list', `${prefix}*`]);
   const branches = (merged.ok ? merged.out.split('\n').map((s) => s.trim()).filter(Boolean) : [])
-    .filter((b) => !checkedOut.has(b) && !keep.has(b) && !activeTaskFor({ branch: b }, o.tasks, prefix))
+    .filter((b) => !branchKeepReason(b, { prefix, keep, checkedOut, tasks: o.tasks }))
     .map((name) => ({ name }));
+  // GITFLOW-2B: under merge.strategy squash, also the unmerged ones whose tip a squash commit on the base holds.
+  if (require('./batchMerge.js').mergeStrategyOf(cfgOf()) === 'squash') {
+    const rest = git(['branch', '--format=%(refname:short)|%(objectname)', '--no-merged', base, '--list', `${prefix}*`]);
+    for (const line of rest.ok ? rest.out.split('\n') : []) {
+      const [name, tip] = line.trim().split('|');
+      if (!name || !tip || branchKeepReason(name, { prefix, keep, checkedOut, tasks: o.tasks })) continue;
+      if (squashed(tip)) branches.push({ name, squashTip: tip });
+    }
+  }
+
+  // CANCEL-BRANCH-1 (o.finished, `ravenseat tidy`): the branches of done and cancelled tasks that still exist and are not
+  // in the merged list. Every commit on the base as a patch: removable (force, git branch -D); else kept and listed.
+  const finishedKept = [];
+  if (o.finished) {
+    const run = (args) => {
+      const r = git(args);
+      return r.ok ? r.out : null;
+    };
+    const existing = git(['branch', '--format=%(refname:short)', '--list', `${prefix}*`]);
+    const exists = new Set(existing.ok ? existing.out.split('\n').map((s) => s.trim()).filter(Boolean) : []);
+    const listed = new Set(branches.map((b) => b.name));
+    for (const t of o.stateTasks ?? o.tasks ?? []) {
+      if (!t || !FINISHED.has(t.status)) continue;
+      const name = typeof t.branch === 'string' && t.branch ? t.branch : t.id ? `${prefix}${t.id}` : null;
+      if (!name || !exists.has(name) || listed.has(name) || branchKeepReason(name, { prefix, keep, tasks: o.tasks, selfId: t.id ?? null })) continue;
+      listed.add(name);
+      // M3: the tip the verdict judged; execute deletes with -D only while the branch is still there.
+      const tip = run(['rev-parse', '--verify', '-q', `refs/heads/${name}`]);
+      const v = finishedBranchVerdict({ branch: name, base, run, inWorktree: checkedOut.has(name) });
+      if (v.action === 'delete') branches.push({ name, force: v.flag === '-D', ...(v.flag === '-D' ? { tip } : {}), why: `${t.status} task ${t.id}: ${v.why}` });
+      else if (v.action === 'keep' && v.unique > 0) finishedKept.push({ name, task: t.id ?? null, status: t.status, unique: v.unique });
+    }
+  }
 
   // Demo folders next to the worktrees (their parent folders), never a worktree themselves.
   const parents = new Map();
@@ -512,7 +686,7 @@ function scan(o) {
     demoBytes: demos.reduce((n, d) => n + d.bytes, 0),
     stateFiles: stateFiles.length,
   };
-  return { worktrees, branches, demos, cleanCopies, stateFiles, totals };
+  return { worktrees, branches, finishedKept, demos, cleanCopies, stateFiles, totals };
 }
 
 /** TIDY-STALE-1: the task statuses whose merge state is over (nothing is left to resume). */
@@ -907,6 +1081,96 @@ function madeByQueue(mainPath, prefix) {
     (agentsHome != null && within(w.path, agentsHome) && !same(w.path, agentsHome));
 }
 
+// ---- CANCEL-BRANCH-1: the branch of a done or cancelled task ---------------------------------------------------------
+// A cancelled task's queue branch with nothing on it the base lacks only piles up: `set <id> cancelled` deletes it
+// (dropCancelledBranch) and `tidy --execute` does the same for every done or cancelled task whose branch still exists
+// (scan's `finished` option). Only a branch no worktree uses, and either an ancestor of the base (git branch -d) or one
+// whose every commit is on the base as a patch (`git cherry <base> <branch>` shows only "-" lines: git branch -D, since
+// -d refuses a cherry-picked branch). A branch with a commit the base lacks stays, listed with the count.
+
+/** `git cherry <base> <branch>` output as counts: the commits ahead, and those whose patch the base lacks ("+"). Pure. */
+function cherryCounts(text) {
+  const lines = String(text ?? '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  return { ahead: lines.length, unique: lines.filter((l) => !l.startsWith('-')).length };
+}
+
+/**
+ * What to do with a finished task's branch. run(args) is git giving stdout, or null when the command failed.
+ * inWorktree: true when a worktree has the branch checked out, null when that could not be read (both keep it).
+ * @returns {{ action: 'none'|'keep'|'delete', flag?: '-d'|'-D', unique?: number, why: string }}
+ */
+function finishedBranchVerdict({ branch, base, run, inWorktree }) {
+  if (!branch || !base || branch === base || run(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) == null)
+    return { action: 'none', why: 'no such branch' };
+  if (inWorktree !== false) return { action: 'keep', why: inWorktree ? 'a worktree uses it' : 'its worktrees could not be read' };
+  if (run(['merge-base', '--is-ancestor', branch, base]) != null) return { action: 'delete', flag: '-d', unique: 0, why: `no commits ahead of ${base}` };
+  const cherry = run(['cherry', base, branch]);
+  if (cherry == null) return { action: 'keep', why: 'git cherry failed' };
+  const c = cherryCounts(cherry);
+  if (c.ahead > 0 && c.unique === 0) return { action: 'delete', flag: '-D', unique: 0, why: `every commit is already on ${base} as a patch` };
+  return { action: 'keep', unique: c.unique, why: `unmerged commits: ${c.unique}` };
+}
+
+/**
+ * `set <id> cancelled`: deletes the task's branch when finishedBranchVerdict allows it, and says so in one line through
+ * log. Returns { dropped, verdict, line? }; when nothing is deleted the caller prints its "Left behind" line as before.
+ * run(args): git giving stdout or null (cli/context.mjs git).
+ */
+function dropCancelledBranch({ branch, base, run, log = () => {}, prefix = 'queue/', production = null, exclude = [], tasks = [], selfId = null }) {
+  // core.quotepath=off: a worktree path with non-ASCII letters stays readable (gate-23), whatever runner run is.
+  const list = run(['-c', 'core.quotepath=off', 'worktree', 'list', '--porcelain']);
+  const worktrees = list == null ? null : parseWorktrees(list);
+  // M15 (review 18.12): a detached worktree (a PARTIAL track after `git switch --detach`) on one of the branch's
+  // commits the base lacks holds the branch too (the same rule as lib/queueGit.js worktreesOfBranch), so the branch is
+  // kept and the caller names the worktree in its "Left behind" line.
+  const within = (x, y) => run(['merge-base', '--is-ancestor', x, y]) != null;
+  const holds = (w) => w.branch === branch || (w.detached && !!w.head && !!branch && within(w.head, branch) && (!base || !within(w.head, base)));
+  const inWorktree = worktrees == null ? null : worktrees.some(holds);
+  // TIDY-CANCEL-SAFE-1 (review 18.12 #2 H1, owner 18.12 [om-bda5340012e9]): a branch tidy may not delete (outside the
+  // prefix, protected, the main checkout's, or named by another open task) is kept with one line; cancel still succeeds.
+  const tipOf = () => {
+    const t = branch ? run(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) : null;
+    return t == null ? null : String(t).trim();
+  };
+  const tip = tipOf();
+  if (tip) {
+    const keep = protectedBranches({ base, production, exclude, mainBranch: worktrees?.[0]?.branch ?? null });
+    const why = branchKeepReason(branch, { prefix, keep, tasks, selfId });
+    if (why) {
+      const line = `Kept branch ${branch}: ${why}, so cancel does not delete it.`;
+      log(line);
+      return { dropped: false, kept: why, verdict: { action: 'keep', why }, line };
+    }
+  }
+  const verdict = finishedBranchVerdict({ branch, base, run, inWorktree });
+  if (verdict.action !== 'delete') return { dropped: false, verdict };
+  // M3: -D only while the branch is still at the tip the verdict judged.
+  if (verdict.flag === '-D' && (!tip || tipOf() !== tip)) return { dropped: false, verdict: { action: 'keep', why: 'the branch moved during the check' } };
+  if (run(['branch', verdict.flag, branch]) == null) return { dropped: false, verdict };
+  const line = `Deleted branch ${branch} (${verdict.why}; git branch ${verdict.flag}).`;
+  log(line);
+  return { dropped: true, verdict, line };
+}
+
+/** CANCEL-BRANCH-1: a path a worktree's status names that is data or a log (the data folder, *.log, *.jsonl, logs/). Pure. */
+function isDataOrLogPath(p, dataRel = null) {
+  const s = String(p ?? '').replace(/\\/g, '/').replace(/^"|"$/g, '');
+  if (!s) return false;
+  if (/\.(log|jsonl)$/i.test(s) || /(^|\/)logs?(\/|$)/i.test(s)) return true;
+  return !!dataRel && (s === dataRel || s.startsWith(`${dataRel}/`));
+}
+
+/** The path of one `git status --porcelain` line (the new name of a rename). Pure. */
+function statusPath(line) {
+  const m = /^[ MADRCUT?!]{1,2} (.*)$/.exec(String(line ?? ''));
+  const rest = m ? m[1] : '';
+  const arrow = rest.indexOf(' -> ');
+  return arrow >= 0 ? rest.slice(arrow + 4) : rest;
+}
+
 /**
  * Removes the removable worktrees and branches of a scan (scan() is run again first, so the facts are fresh). Each
  * worktree: links, check for other links, folder, git worktree prune, git branch -d. Then the merged branches with no
@@ -953,18 +1217,26 @@ function execute(o) {
       continue;
     }
     git(['worktree', 'prune']);
-    removed.push({ kind: 'worktree', name: w.path });
-    if (w.branch && !keep.has(w.branch)) {
-      const d = git(['branch', '-d', w.branch]);
+    removed.push({ kind: 'worktree', name: w.path, ...(r.leftover ? { leftover: r.leftover } : {}) });
+    // cicd-RV71: a delete that stopped part way left the moved-aside sibling; it is named among the kept, never lost.
+    if (r.leftover) skipped.push({ kind: 'leftover folder', name: r.leftover, reason: `${r.reason}; delete it by hand once the program that holds the file is closed` });
+    const why = w.branch ? branchKeepReason(w.branch, { prefix: o.prefix ?? 'queue/', keep, tasks: o.tasks, anyPrefix: true }) : null;
+    if (w.branch && why) skipped.push({ kind: 'branch', name: w.branch, reason: `kept: ${why}` });
+    else if (w.branch) {
+      const d = deleteBranch(git, w.branch, w.squashTip);
       if (d.ok) removed.push({ kind: 'branch', name: w.branch });
       else skipped.push({ kind: 'branch', name: w.branch, reason: `git branch -d refused: ${d.error.split('\n')[0]}` });
     }
   }
   if (!stopped)
     for (const b of picture.branches) {
-      const d = git(['branch', '-d', b.name]);
+      // CANCEL-BRANCH-1: -D only for a finished task's branch whose every commit scan found on the base as a patch.
+      // GITFLOW-2B: -D for a squash-merged branch only while it is still at the squashed tip (deleteBranch).
+      // TIDY-CANCEL-SAFE-1 (M3): the finished task's -D also only while the branch is at the tip scan judged.
+      const flag = b.force || b.squashTip ? '-D' : '-d';
+      const d = b.squashTip ? deleteBranch(git, b.name, b.squashTip) : b.force ? forceDeleteAtTip(git, b.name, b.tip) : git(['branch', flag, b.name]);
       if (d.ok) removed.push({ kind: 'branch', name: b.name });
-      else skipped.push({ kind: 'branch', name: b.name, reason: `git branch -d refused: ${d.error.split('\n')[0]}` });
+      else skipped.push({ kind: 'branch', name: b.name, reason: `git branch ${flag} refused: ${d.error.split('\n')[0]}` });
     }
   // TIDY-STALE-1: the merge-state files of finished tasks and the empty lock folders (data folder files, no links).
   const s = removeStaleStateFiles(picture.stateFiles);
@@ -1149,8 +1421,10 @@ function tidyWorktree(target, o) {
   const git = gitIn(o.main);
   git(['worktree', 'prune']);
   const keep = protectedBranches({ base: o.base, production: o.production, exclude: o.exclude, mainBranch: picture.worktrees[0]?.branch });
-  if (w.branch && !keep.has(w.branch)) {
-    const d = git(['branch', '-d', w.branch]);
+  const why = w.branch ? branchKeepReason(w.branch, { prefix: o.prefix ?? 'queue/', keep, tasks: o.tasks, anyPrefix: true }) : null;
+  if (w.branch && why && why !== 'a protected branch') out.branch = `kept: ${why}`;
+  else if (w.branch && !why) {
+    const d = deleteBranch(git, w.branch, w.squashTip);
     out.branch = d.ok ? 'deleted' : `kept: git branch -d refused: ${d.error.split('\n')[0]}`;
   }
   return { ...out, status: 'removed', reason: 'removed' };
@@ -1168,7 +1442,6 @@ function tidyWorktree(target, o) {
 const SCRATCH_MIN_AGE_DAYS = 7;
 const DAY_MS = 24 * 3600e3;
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** The entries one task id owns in its scratchpad root: [pattern, 'folder' | 'file']. */
 function scratchPatterns(id) {
@@ -1373,8 +1646,10 @@ function removeIdleAgentWorktrees(o) {
     }
     git(['worktree', 'prune']);
     removed.push({ kind: 'agent worktree', name: w.path });
-    if (w.branch && !keep.has(w.branch)) {
-      const d = git(['branch', '-d', w.branch]);
+    const why = w.branch ? branchKeepReason(w.branch, { prefix: o.prefix ?? 'queue/', keep, tasks: o.tasks, anyPrefix: true }) : null;
+    if (w.branch && why) skipped.push({ kind: 'branch', name: w.branch, reason: `kept: ${why}` });
+    else if (w.branch) {
+      const d = deleteBranch(git, w.branch, w.squashTip);
       if (d.ok) removed.push({ kind: 'branch', name: w.branch });
       else skipped.push({ kind: 'branch', name: w.branch, reason: `git branch -d refused: ${d.error.split('\n')[0]}` });
     }
@@ -1422,6 +1697,9 @@ module.exports = {
   removeWorktreeFolder,
   execute,
   tidyBranch,
+  squashMergedIn,
+  deleteBranch,
+  deleteMergedBranch,
   tidyWorktree,
   SWEEP_MARKER,
   SWEEP_EVERY_MINUTES,
@@ -1438,4 +1716,11 @@ module.exports = {
   AGENT_IDLE_HOURS,
   idleAgentWorktrees,
   removeIdleAgentWorktrees,
+  cherryCounts,
+  finishedBranchVerdict,
+  dropCancelledBranch,
+  branchKeepReason,
+  forceDeleteAtTip,
+  isDataOrLogPath,
+  statusPath,
 };

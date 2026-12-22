@@ -113,6 +113,35 @@ describe('the task', () => {
     expect(named).not.toHaveProperty('new_files');
     expect(G.gateTestFile('GATE 7/x')).toBe('tests/guards/gate-7-x.test.mjs');
   });
+  it('WEEKEND-REVIEW-1 (H2): every Node stack name owns a test file, also Node/TypeScript and a mixed repo', () => {
+    for (const stacks of [['Node'], ['Node/TypeScript'], ['Node/TypeScript', 'Python'], ['Python', 'Node']]) {
+      expect(G.gateTestFile('GATE-7', { stacks }), stacks.join()).toBe('tests/guards/gate-7.test.mjs');
+      const t = G.gateTask({ id: 'GATE-7', title: 'x', stacks });
+      expect(t.owned_files, stacks.join()).toEqual(['tests/guards/gate-7.test.mjs']);
+    }
+    expect(G.gateTestFile('GATE-7', { stacks: ['Python'] })).toBeNull();
+  });
+  it('WEEKEND-REVIEW-1: gates.guardDir is a known key: a default, file only (INTERNAL) and in the schema', () => {
+    /* eslint-disable @typescript-eslint/no-require-imports */
+    const { STANDARD } = require('../../../../plugin/scripts/orchestrator/lib/queueConfig');
+    const { INTERNAL } = require('../../../../plugin/scripts/orchestrator/lib/settingsRegistry');
+    const schema = require('../../../../plugin/schema/queue.config.schema.json');
+    /* eslint-enable @typescript-eslint/no-require-imports */
+    expect(STANDARD.gates).toHaveProperty('guardDir', null);
+    expect(INTERNAL).toContain('gates.guardDir');
+    expect(schema.properties.gates.properties).toHaveProperty('guardDir');
+  });
+  it('WEEKEND-REVIEW-1: with gates.guardDir the file ending follows the stack', () => {
+    const file = (stacks: string[] | null, ext?: string) => G.gateTestFile('GATE-7', { stacks, guardDir: 'checks', ext });
+    expect(file(['Python'])).toBe('checks/gate-7_test.py');
+    expect(file(['Go'])).toBe('checks/gate-7_test.go');
+    expect(file(['Rust'])).toBe('checks/gate-7.rs');
+    expect(file(['.NET'])).toBe('checks/gate-7Tests.cs');
+    expect(file(['Python', 'Node/TypeScript'])).toBe('checks/gate-7.test.mjs');
+    expect(file(null)).toBe('checks/gate-7.test.mjs');
+    expect(file(['Python'], '.spec.py')).toBe('checks/gate-7.spec.py');
+    expect(G.gateTask({ id: 'GATE-7', title: 'x', stacks: ['Python'], guardDir: 'checks' }).new_files).toEqual(['checks/gate-7_test.py']);
+  });
   it('a new place extends the mission once', () => {
     const mission = G.extendedMission({ mission: 'M' }, { from: 'T-2' });
     expect(mission).toContain('Also seen in: task T-2');

@@ -67,10 +67,12 @@ describe('vitest.config.mjs: one hermetic environment for the whole test run', (
   });
 
   it('the defaults win over planted values, and the time zone is fixed', () => {
-    const env = childEnv({ TZ: 'UTC', QUEUE_GATE_QUEUE: 'on', QUEUE_WAIT: 'on', QUEUE_LOAD: 'free=1' });
+    const env = childEnv({ TZ: 'UTC', QUEUE_GATE_QUEUE: 'on', QUEUE_WAIT: 'on', QUEUE_LOAD: 'free=1', QUEUE_GATE_DETACH: 'on' });
     expect(env.TZ).toBe('Europe/Oslo');
     expect(env.QUEUE_GATE_QUEUE).toBe('off');
     expect(env.QUEUE_WAIT).toBe('off');
+    // TESTRAM-2: no detached gate worker outlives a test run.
+    expect(env.QUEUE_GATE_DETACH).toBe('off');
     expect(env.QUEUE_LOAD).toBe('free=100');
   });
 
@@ -97,5 +99,44 @@ describe('vitest.config.mjs: one hermetic environment for the whole test run', (
     expect(env.RAVENSEAT_HIDE_WINDOWS).toBe('off');
     expect(env.RAVENSEAT_TEST_RUNS).toBe('off');
     expect(env.HERMETIC_UNRELATED).toBe('kept');
+  });
+
+  // TEST-HYGIENE-BUGS-1 (audit 18.12, 1.2): RAVENSEAT_TEST_LOAD was not in KEEP_ENV, so the clean-up removed it before
+  // poolFor read process.env, and RAVENSEAT_TEST_LOAD=off never turned the load adaptation off. The child is spawned
+  // after poolFor ran, and nothing between them sets the name, so the child seeing it means poolFor saw it too.
+  it('RAVENSEAT_TEST_LOAD=off and a gate row file reach poolFor and the run log (kept, not removed)', () => {
+    const rowOut = path.join(DIR, 'row.txt');
+    const env = childEnv({ RAVENSEAT_TEST_LOAD: 'off', RAVENSEAT_GATE_ROW_OUT: rowOut });
+    expect(env.RAVENSEAT_TEST_LOAD).toBe('off');
+    expect(env.RAVENSEAT_GATE_ROW_OUT).toBe(rowOut);
+  });
+
+  it('cross-check: every RAVENSEAT_TEST_* and RAVENSEAT_GATE_* name the config and the scripts it loads read is in KEEP_ENV', () => {
+    const text = (rel) => fs.readFileSync(path.join(REPO, rel), 'utf8');
+    const config = text('vitest.config.mjs');
+    const keep = new Set([...(/const KEEP_ENV = new Set\(\[([\s\S]*?)\]\)/.exec(config)?.[1] ?? '').matchAll(/'([A-Z0-9_]+)'/g)].map((m) => m[1]));
+    expect(keep.has('RAVENSEAT_HIDE_WINDOWS'), 'KEEP_ENV is read from the config').toBe(true);
+    // The config's own imports (and the reporter's), the files whose reads happen in the vitest process.
+    const loaded = [...config.matchAll(/from '\.\/(scripts\/[\w-]+\.mjs)'/g)].map((m) => m[1]);
+    expect(loaded).toEqual(expect.arrayContaining(['scripts/test-env.mjs', 'scripts/test-load.mjs', 'scripts/test-pools.mjs', 'scripts/test-sequencer.mjs']));
+    const files = ['vitest.config.mjs', ...loaded, 'scripts/test-run-reporter.mjs', 'scripts/test-runs.mjs'];
+    // Names the config sets itself after the clean-up (the pool counts for the run log) are written, not read from the caller.
+    const setHere = new Set([...config.matchAll(/process\.env\.(RAVENSEAT_\w+)\s*=(?!=)/g)].map((m) => m[1]));
+    const read = new Set(files.flatMap((f) => [...text(f).matchAll(/\benv(?:\.|\[')(RAVENSEAT_(?:TEST|GATE)_[A-Z0-9_]+)/g)].map((m) => m[1])));
+    expect(read.has('RAVENSEAT_TEST_LOAD'), 'the scan finds the load switch').toBe(true);
+    const missing = [...read].filter((n) => !keep.has(n) && !setHere.has(n)).sort();
+    expect(missing, 'read by the test run but removed by the KEEP_ENV clean-up').toEqual([]);
+  });
+});
+
+describe('cleanEnv: a test child gets no detached gate worker unless the test asks for one (TESTRAM-2)', () => {
+  it('QUEUE_GATE_DETACH is off by default, carried from the run, and an explicit on in `set` wins', () => {
+    expect(cleanEnv({}, {}).QUEUE_GATE_DETACH).toBe('off');
+    expect(cleanEnv({}, { QUEUE_GATE_DETACH: 'off' }).QUEUE_GATE_DETACH).toBe('off');
+    // Carried through (TESTRAM-2 review tests#3 L1): a run that set it on hands it to its test children.
+    expect(cleanEnv({}, { QUEUE_GATE_DETACH: 'on' }).QUEUE_GATE_DETACH).toBe('on');
+    expect(cleanEnv({}).QUEUE_GATE_DETACH).toBe('off');
+    expect(cleanEnv({ QUEUE_GATE_DETACH: 'on' }).QUEUE_GATE_DETACH).toBe('on');
+    expect(cleanEnv({ QUEUE_GATE_DETACH: undefined }).QUEUE_GATE_DETACH).toBeUndefined();
   });
 });

@@ -220,6 +220,42 @@ function batchGroups(queue) {
   return out;
 }
 
+/** The statuses of a task whose review is over: its items can no longer move. */
+const FINISHED = ['done', 'cancelled'];
+
+/**
+ * FR-150 (pack side): the review items a task holds for a task not yet done, as "SOURCE KEY" strings (empty when none).
+ * An item placed with --batch or --task keeps its source task's pointer (disposition ref = this task); packing this
+ * task cancels it, so while the source is still open (in review, running, waiting) the pointer would name a cancelled
+ * task and the item would land on no live task. Seen 18.12: cicd-RV115 packed into KS-S63 while QA-OFFER-1 and
+ * FIX-CORE-GAPS-2 (in review) had LOWs deferred to it. Items from a done or cancelled source stay packable: their
+ * text is in the rest task's mission, which the pack carries. Pure.
+ * @param {object[]} tasks @param {string} id @returns {string[]}
+ */
+function heldOpenItems(tasks, id) {
+  const out = [];
+  for (const s of tasks ?? []) {
+    if (!s || s.id === id || FINISHED.includes(s.status) || !Array.isArray(s.review_items)) continue;
+    for (const x of s.review_items)
+      if (x?.status === 'closed' && ['batch', 'task'].includes(x.disposition?.kind) && x.disposition?.ref === id)
+        out.push(`${s.id} ${x.key}`);
+  }
+  return out;
+}
+
+/** A group with only the rows `tasks`: its sum and readiness counted again (the rest of the group as it was). */
+function regroup(g, tasks) {
+  const sum = tasks.reduce((s, r) => s + r.content_min, 0);
+  return {
+    ...g,
+    tasks,
+    count: tasks.length,
+    sum,
+    ready: !!g.measure && sum >= g.measure.min,
+    over: !!g.measure && sum > g.measure.max,
+  };
+}
+
 /** The statuses of work the loop still has outside the batch queue (something to start, build or merge). */
 const LIVE_STATUSES = ['waiting', 'running', 'review', 'picked'];
 
@@ -269,17 +305,37 @@ function batchId(pid, register, used, taken = () => false) {
  * Deterministic; changes nothing.
  * FILL-MSG-1: `taken(id)` says an id is taken outside the queue file (the caller: a mission file <dataFolder>/mission/<id>.md
  * already exists), so --auto --execute never proposes an id it would then refuse as "mission file already exists".
+ * `left`: an array that gets each rest of a ready group that is not proposed, { pid, class, parts, sum, why }.
  * @param {object} queue
- * @param {{ taken?: (id: string) => boolean }} [o]
+ * @param {{ taken?: (id: string) => boolean, maxFiles?: number|null, checkCycles?: boolean, left?: object[]|null }} [o]
  * @returns {{ id: string|null, pid: string, class: string, parts: string[], sum: number, out: boolean }[]}
  */
-function batchSuggestion(queue, { taken = () => false } = {}) {
+function batchSuggestion(queue, { taken = () => false, maxFiles = null, checkCycles = false, left = null } = {}) {
   const register = queue.projects ?? {};
   const perId = new Map((queue.tasks ?? []).map((o) => [o.id, o]));
   // An archived task's id is taken too (add refuses it; audit 11.12).
   const used = new Set([...perId.keys(), ...Object.keys(queue.archived ?? {})]);
   const out = [];
-  for (const g of batchGroups(queue)) {
+  const fileCap = Number.isInteger(maxFiles) && maxFiles > 0 ? maxFiles : null;
+  const filesOf = (id) => {
+    const task = perId.get(id);
+    const owned = (task?.owned_files ?? []).map((p) => String(p ?? '').replace(/\\/g, '/').replace(/^\.\//, '')).filter(Boolean);
+    const bonus = (task ? bonusFiles(task) : []).map((p) => String(p ?? '').replace(/\\/g, '/').replace(/^\.\//, '')).filter(Boolean);
+    return [...new Set([...owned, ...bonus])];
+  };
+  const leave = (g, b) =>
+    left?.push({
+      pid: g.pid,
+      class: g.class,
+      parts: b.parts,
+      sum: b.sum,
+      why: `${b.sum} min is under the ${g.measure.min} min floor${b.capped ? `, and more would pass the file cap of ${fileCap}` : ''}`,
+    });
+  // FR-150: a task that holds review items of a task not yet done is left out (batchPack would refuse it anyway); it
+  // is proposed again once its sources are done.
+  const held = (r) => heldOpenItems(queue.tasks, r.id).length > 0;
+  for (const g0 of batchGroups(queue)) {
+    const g = g0.tasks.some(held) ? regroup(g0, g0.tasks.filter((r) => !held(r))) : g0;
     if (!g.ready || g.invalid) continue;
     // Split on open owner questions (normally none: the batch queue does not accept such), in order of first occurrence.
     const perSp = new Map();
@@ -290,25 +346,66 @@ function batchSuggestion(queue, { taken = () => false } = {}) {
     }
     for (const rows of perSp.values()) {
       const packages = [];
-      let cur = { parts: [], sum: 0 };
-      for (const r of rows) {
-        if (cur.parts.length && cur.sum + r.content_min > g.measure.max && cur.sum >= g.measure.min) {
-          packages.push(cur);
-          cur = { parts: [], sum: 0 };
+      if (fileCap == null) {
+        let cur = { parts: [], sum: 0, files: new Set() };
+        for (const r of rows) {
+          if (cur.parts.length && cur.sum + r.content_min > g.measure.max && cur.sum >= g.measure.min) {
+            packages.push(cur);
+            cur = { parts: [], sum: 0, files: new Set() };
+          }
+          cur.parts.push(r.id);
+          cur.sum += r.content_min;
         }
-        cur.parts.push(r.id);
-        cur.sum += r.content_min;
+        if (cur.parts.length && cur.sum >= g.measure.min) packages.push(cur);
+        else leave(g, cur);
+      } else {
+        // Hard fileCap bin-packing: never emit a multi-part package whose unique owned + bonus files exceed fileCap.
+        // As above, a package under the lower target may pass the upper one (two 70 min K tasks), never the file cap.
+        const open = [];
+        for (const r of rows) {
+          const rFiles = filesOf(r.id);
+          const roomy = open.filter((b) => new Set([...b.files, ...rFiles]).size <= fileCap);
+          const fit = roomy.find((b) => b.sum + r.content_min <= g.measure.max) ?? roomy.find((b) => b.sum < g.measure.min);
+          if (fit) {
+            fit.parts.push(r.id);
+            fit.sum += r.content_min;
+            for (const f of rFiles) fit.files.add(f);
+          } else {
+            // Every open package still under the lower target refused this task for its files only.
+            const short = open.filter((b) => b.sum < g.measure.min);
+            for (const b of short) b.capped = true;
+            open.push({ parts: [r.id], sum: r.content_min, files: new Set(rFiles), capped: short.length > 0 });
+          }
+        }
+        for (const b of open) {
+          if (b.sum >= g.measure.min) packages.push(b);
+          else leave(g, b);
+        }
       }
-      if (cur.parts.length && cur.sum >= g.measure.min) packages.push(cur);
       for (const p of packages) {
         const alone = p.parts.length === 1;
         const id = alone ? null : batchId(g.pid, register, used, taken);
         if (id) used.add(id);
-        out.push({ id, pid: g.pid, class: g.class, parts: p.parts, sum: p.sum, out: alone });
+        out.push({ id, pid: g.pid, class: g.class, parts: p.parts, sum: p.sum, ...(fileCap != null ? { files: p.files.size } : {}), out: alone });
       }
     }
   }
-  return out;
+  if (!checkCycles || !out.length) return out;
+  const kept = [];
+  let probe = structuredClone(queue);
+  for (const p of out) {
+    if (p.out) {
+      kept.push(p);
+      continue;
+    }
+    const trial = structuredClone(probe);
+    const r = batchPack(trial, p.parts, { newId: p.id, title: null, mission: 'probe', by: 'probe' });
+    if (!r.error.length) {
+      kept.push(p);
+      probe = trial;
+    } else left?.push({ pid: p.pid, class: p.class, parts: p.parts, sum: p.sum, why: r.error.join('; ') });
+  }
+  return kept;
 }
 
 /**
@@ -344,7 +441,16 @@ function batchPack(queue, ids, { newId, title, mission, by, now = new Date().toI
     else if (isExternalRow(o)) error.push(`${id} is a record outside the queue`);
     else if (o.status !== 'waiting' && o.status !== 'proposed')
       error.push(`${id} has status ${o.status} (only pending and proposed tasks can be packed)`);
-    else parts.push(o);
+    else {
+      // FR-150: never cancel a task whose deferred items still point at it from a task not yet done.
+      const held = heldOpenItems(tasks, id);
+      if (held.length)
+        error.push(
+          `${id} holds review item(s) from a task not yet done (${held.slice(0, 5).join(', ')}${held.length > 5 ? ', ...' : ''}); ` +
+            'packing would leave them pointing at a cancelled task: pack it after those tasks are done',
+        );
+      else parts.push(o);
+    }
   }
   if (parts.some((o) => o.class === 'D+')) error.push('D+ is never combined with others');
   // CX-0a fix round 1 (H1): the parts must run in the same client, and the pack carries it (below), so a batched task

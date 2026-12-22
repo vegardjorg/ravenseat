@@ -15,8 +15,10 @@
 // =============================================================
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import { answerPart } from './parts.mjs';
 
 const require = createRequire(import.meta.url);
+const QT = require('../../lib/queueTimeline.js');
 const AWAY = require('../../lib/awaySummary.js');
 const F = require('../../lib/queueFollow.js');
 const KK = require('../../lib/queueConfig.js');
@@ -67,8 +69,17 @@ function getSince(ctx, req, res, url) {
 }
 
 // The Timeline tab (T-A): the schedule played forward, read only. "unchanged" when the client has this version.
+// BOARD-LAZY-LOAD-1: ?part=bars|band|backtest (lib/queueTimeline.js TIMELINE_PARTS, data/statistics.mjs schedulePart)
+// answers one part through api/parts.mjs; without ?part= the whole payload, as before.
 function getSchedule(ctx, req, res, url) {
   const { json, scheduleData } = ctx;
+  if (url?.searchParams?.has('part'))
+    return answerPart(json, res, url, {
+      known: QT.TIMELINE_PARTS,
+      what: 'timeline',
+      build: (part) => ctx.schedulePart(part),
+      failText: 'Could not build the timeline',
+    });
   try {
     const d = scheduleData();
     if (url.searchParams.get('version') === d.version) return json(res, 200, { version: d.version, unchanged: true });
@@ -81,11 +92,36 @@ function getSchedule(ctx, req, res, url) {
   }
 }
 
-/** GET /api/statistics. */
-function getStatistics(ctx, req, res, url) {
+/**
+ * ST-B: the window of GET /api/statistics?days=: 7, 14 or 28, anything else (missing, "abc", "30") falls back to 14.
+ * The same rule as lib/queueStatistics.js windowOf, kept here so the route stays a plain read of the query.
+ */
+const STAT_WINDOWS = [7, 14, 28];
+const statDays = (url) => {
+  const v = Number(url?.searchParams?.get('days'));
+  return STAT_WINDOWS.includes(v) ? v : 14;
+};
+
+/** STATS-INSTANT-1: the parts of ?part= (data/statistics.mjs STAT_PARTS: the tiles first, then one per tab). */
+const STAT_PARTS = ['summary', 'cost', 'flow', 'quality', 'machine'];
+
+/**
+ * GET /api/statistics[?days=7|14|28][&part=summary|cost|flow|quality|machine]: one result per window (data/statistics.mjs
+ * caches each). With a part (STATS-INSTANT-1) only that part, answered from the last result at once while a fresh one is
+ * built ("updating": true), its own version for "unchanged". Without one the whole answer, as before.
+ */
+async function getStatistics(ctx, req, res, url) {
   const { json, statistics } = ctx;
+  // BOARD-LAZY-LOAD-1: the part answer through the shared helper (api/parts.mjs).
+  if (url.searchParams.has('part'))
+    return answerPart(json, res, url, {
+      known: STAT_PARTS,
+      what: 'statistics',
+      build: (part) => ctx.statisticsPart(statDays(url), part),
+      failText: 'Could not build the statistics',
+    });
   try {
-    const s = statistics();
+    const s = statistics(statDays(url));
     if (url.searchParams.get('version') === s.version)
       return json(res, 200, { version: s.version, unchanged: true });
     return json(res, 200, { version: s.version, data: s.data });
@@ -228,4 +264,4 @@ export function viewRoutes(ctx) {
   };
 }
 
-export { FOLLOW_PAGE };
+export { FOLLOW_PAGE, STAT_PARTS, statDays };

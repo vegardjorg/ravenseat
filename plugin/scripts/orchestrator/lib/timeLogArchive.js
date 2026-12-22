@@ -56,6 +56,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { renameWithRetry } = require('./stateFile.js');
+const { escapeRe } = require('./escapeRe.js');
 
 const MODES = Object.freeze(['monthly', 'off']);
 const DAY_MS = 86_400_000;
@@ -99,7 +100,6 @@ const parts = (log) => {
   const ext = path.extname(log);
   return { dir: path.dirname(log), stem: path.basename(log, ext), ext };
 };
-const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** The lock folder the rotators share. */
 function lockDir(log) {

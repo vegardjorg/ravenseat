@@ -5,7 +5,7 @@ priority: medium
 when: client-format-changed
 content_min: 5
 action: ask
-why: Ravenseat reads Claude Code's transcripts for the time and cost log, the usage limit pause and the end gate. The newest transcript has rows it reads differently than expected: a row type it does not know, an assistant turn without token usage, or an API error of an unknown kind. Nothing is stopped and the queue keeps working on what it can read, but costs or limits may be counted short until Ravenseat knows the new form. The card names the version and the row types, never content. It goes away when the rows read as expected again, usually after an update of Ravenseat; client.canary off hides it.
+why: Ravenseat reads Claude Code's transcripts for the time and cost log, the usage limit pause and the end gate. The newest transcript has rows it reads differently than expected: a row type it does not know, an assistant turn without token usage, or an API error of an unknown kind. Nothing is stopped and the queue keeps working on what it can read, but costs or limits may be counted short until Ravenseat knows the new form. The card names the version and the row types, never content. It goes away when the rows read as expected again, usually after an update of Ravenseat.
 ---
 
 ## Ask Claude

@@ -27,10 +27,17 @@ const CLI = path.join(DIR, 'cli');
 const MODULES = fs.readdirSync(CLI).filter((f) => f.endsWith('.mjs'));
 const text = (f: string) => fs.readFileSync(path.join(CLI, f), 'utf8');
 
+// The command dispatch starts at the `// ---- Commands` marker. Above it, queue.mjs may run a side call that is not a
+// command branch (the stuck sweep's piggyback, JAM-9); those calls are read on their own (PIGGYBACK below).
+const MARK = SOURCE.indexOf('// ---- Commands');
+const HEAD = SOURCE.slice(0, MARK);
+const COMMANDS = SOURCE.slice(MARK);
+const CALL = /\(await import\('\.\/cli\/([\w.]+\.mjs)'\)\)\.(\w+)\(\);/g;
+
 /** Each dispatch branch: the command word(s) in its test, the module it loads and the function it calls. */
 const BRANCHES = [
-  ...SOURCE.matchAll(
-    /(?:^if|^\} else if) \(([\s\S]*?)\) \{\n(?:\s*\/\/[^\n]*\n)*\s*(await )?\(await import\('\.\/cli\/([\w.]+\.mjs)'\)\)\.(\w+)\(\);\n/gm,
+  ...COMMANDS.matchAll(
+    /(?:^if|^\} else if) \(([\s\S]*?)\) \{[ \t]*\n?(?:\s*\/\/[^\n]*\n)*\s*(await )?\(await import\('\.\/cli\/([\w.]+\.mjs)'\)\)\.(\w+)\(\);\n/gm,
   ),
 ].map((m) => ({
   words: [...m[1].matchAll(/command === '([A-Za-z-]+)'/g)].map((w) => w[1]),
@@ -38,10 +45,37 @@ const BRANCHES = [
   file: m[3],
   fn: m[4],
 }));
+/** The side calls before the dispatch (not command branches): module and function, checked like a branch. */
+const PIGGYBACK = [...HEAD.matchAll(CALL)].map((m) => ({ file: m[1], fn: m[2] }));
+
+/**
+ * How module `file` (under cli/) exports function `fn`: its own `export (async )?function fn(`, or a re-export
+ * `export { ..., fn, ... } from './x.mjs'` followed one level to the module that defines it. Null when neither.
+ */
+function exportOf(file: string, fn: string): { async: boolean; from: string } | null {
+  const src = fs.readFileSync(path.join(CLI, file), 'utf8');
+  const own = new RegExp(`^export (async )?function ${fn}\\(`, 'm').exec(src);
+  if (own) return { async: Boolean(own[1]), from: file };
+  for (const m of src.matchAll(/^export \{([^}]*)\} from '(\.\.?\/[\w./]+\.mjs)';/gm)) {
+    const names = m[1].split(',').map((n) => n.trim().split(/\s+as\s+/));
+    const hit = names.find((n) => (n[1] ?? n[0]) === fn);
+    if (!hit) continue;
+    const target = path.posix.join(path.posix.dirname(file), m[2]);
+    const def = new RegExp(`^export (async )?function ${hit[0]}\\(`, 'm').exec(fs.readFileSync(path.join(CLI, target), 'utf8'));
+    return def ? { async: Boolean(def[1]), from: target } : null;
+  }
+  return null;
+}
+
+/** The sibling cli/ modules a module's source loads: `from './x.mjs'` or `import('./x.mjs')`. */
+function usesIn(src: string): string[] {
+  return [...src.matchAll(/(?:from |import\()'\.\/([\w.]+\.mjs)'/g)].map((m) => m[1]);
+}
 const H = require('../../../plugin/scripts/orchestrator/lib/cliHelp') as { QUEUE_COMMANDS: string[] };
 
 describe('the dispatch in queue.mjs', () => {
   it('every QUEUE_COMMANDS word has a branch that calls a module function', () => {
+    expect(MARK, 'queue.mjs has the // ---- Commands marker').toBeGreaterThan(0);
     const dispatched = new Set(BRANCHES.flatMap((b) => b.words));
     for (const c of H.QUEUE_COMMANDS) expect(dispatched.has(c), c).toBe(true);
     expect(BRANCHES.length).toBeGreaterThanOrEqual(H.QUEUE_COMMANDS.length);
@@ -50,28 +84,54 @@ describe('the dispatch in queue.mjs', () => {
   it('each call names a cli/ module that exports the function (async ones are awaited)', () => {
     for (const b of BRANCHES) {
       expect(MODULES, `${b.words.join('/')}: ${b.file}`).toContain(b.file);
-      const src = text(b.file);
-      const def = new RegExp(`^export (async )?function ${b.fn}\\(`, 'm').exec(src);
+      const def = exportOf(b.file, b.fn);
       expect(def, `${b.words.join('/')}: ${b.file} exports ${b.fn}`).toBeTruthy();
-      expect(b.awaited, `${b.words.join('/')}: ${b.fn} is ${def![1] ? 'async' : 'sync'}`).toBe(Boolean(def![1]));
+      expect(b.awaited, `${b.words.join('/')}: ${b.fn} is ${def!.async ? 'async' : 'sync'}`).toBe(def!.async);
     }
+  });
+
+  it('each side call before the dispatch (stuck piggyback) names a cli/ module that exports a sync function', () => {
+    expect(PIGGYBACK.length).toBeGreaterThan(0);
+    for (const p of PIGGYBACK) {
+      expect(MODULES, p.file).toContain(p.file);
+      const def = exportOf(p.file, p.fn);
+      expect(def, `${p.file} exports ${p.fn}`).toBeTruthy();
+      // The call is not awaited, so the function must be sync.
+      expect(def!.async, `${p.fn} is sync`).toBe(false);
+    }
+  });
+
+  it('a module that neither defines nor re-exports the function is not accepted', () => {
+    expect(exportOf('pulseCheck.mjs', 'stuckPiggybackReport')).toEqual({ async: false, from: 'pulse/act.mjs' });
+    expect(exportOf('pulseCheck.mjs', 'noSuchFunctionHere')).toBeNull();
+    // Named in a re-export list, but under another name than the one called: not accepted.
+    expect(exportOf('pulseCheck.mjs', 'stuckPiggybackRepor')).toBeNull();
   });
 
   it('loads a command module only in its branch: the only cli/ module imported at the top is context.mjs', () => {
     const top = [...SOURCE.matchAll(/^import [^\n]* from '\.\/cli\/([\w.]+\.mjs)';$/gm)].map((m) => m[1]);
     expect(top).toEqual(['context.mjs']);
-    // Every dynamic import of a cli/ module in queue.mjs is a dispatch branch the regex above understood.
-    const dynamic = [...SOURCE.matchAll(/import\('\.\/cli\/([\w.]+\.mjs)'\)/g)].length;
-    expect(dynamic).toBe(BRANCHES.length);
+    // Every dynamic import of a cli/ module in queue.mjs is a dispatch branch the regex above understood, or one of
+    // the side calls before the dispatch (counted on their own, so neither can hide an extra import).
+    const dynamic = (s: string) => [...s.matchAll(/import\('\.\/cli\/([\w.]+\.mjs)'\)/g)].length;
+    expect(dynamic(COMMANDS)).toBe(BRANCHES.length);
+    expect(dynamic(HEAD)).toBe(PIGGYBACK.length);
   });
 
   it('every cli/ module is used', () => {
-    const imported = new Set(['context.mjs', ...BRANCHES.map((b) => b.file)]);
-    for (const f of MODULES) for (const m of text(f).matchAll(/from '\.\/([\w.]+\.mjs)'/g)) imported.add(m[1]);
+    const imported = new Set(['context.mjs', ...BRANCHES.map((b) => b.file), ...PIGGYBACK.map((p) => p.file)]);
+    // A cli/ module loads another one statically (`from './x.mjs'`) or on demand (`import('./x.mjs')`).
+    for (const f of MODULES) for (const m of usesIn(text(f))) imported.add(m);
     // The other entry scripts next to queue.mjs that load a cli/ module themselves (push-check.mjs --watch-ci).
     for (const f of fs.readdirSync(DIR).filter((x) => x.endsWith('.mjs') && x !== 'queue.mjs'))
       for (const m of fs.readFileSync(path.join(DIR, f), 'utf8').matchAll(/import\('\.\/cli\/([\w.]+\.mjs)'\)/g)) imported.add(m[1]);
     for (const f of MODULES) expect(imported.has(f), f).toBe(true);
+  });
+
+  it('the use scan sees static and dynamic relative imports, and nothing else', () => {
+    expect(usesIn(`import { a } from './a.mjs';\nconst b = (await import('./b.mjs')).b;\n`)).toEqual(['a.mjs', 'b.mjs']);
+    // A module named only in a comment or a string that is not an import is not counted as used.
+    expect(usesIn(`// see './c.mjs'\nconst p = './d.mjs';\nimport x from '../lib/e.mjs';\n`)).toEqual([]);
   });
 
   it('each dispatched module loads on its own, as the first cli/ module of a fresh process (no import cycle trap)', async () => {

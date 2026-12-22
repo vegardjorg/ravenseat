@@ -104,18 +104,18 @@ function focusActions(k) {
       type: 'button',
       class: 'button button-outline',
       text: 'Remove from focus',
-      title: `Takes step T${c.index + 1} (this task) out of the focus. You see what changes before it is saved.`,
+      title: `Takes step ${c.index + 1} (this task) out of the focus. You see what changes before it is saved.`,
       onclick: () => changeFocus({ action: 'remove', steps: [`task:${k.id}`] }),
     });
   if (c.kind === 'step')
     return el('p', {
       class: 'sp-meta focus-cover',
-      text: `In focus through step T${c.index + 1}: ${c.title}. Change that step on the Focus tab.`,
+      text: `In focus through step ${c.index + 1}: ${c.title}. Change that step on the Focus tab.`,
     });
   if (c.kind === 'dragged')
     return el('p', {
       class: 'sp-meta focus-cover',
-      text: `In focus because ${c.by} in step T${c.index + 1} waits on it.`,
+      text: `In focus because ${c.by} in step ${c.index + 1} waits on it.`,
     });
   return null;
 }
@@ -344,7 +344,7 @@ function focusCounts(f) {
       : null,
     f.active && f.dragged_with
       ? el('span', {
-          text: `${f.dragged_with} dragged along`,
+          text: `${f.dragged_with} pulled along`,
           title:
             'Tasks outside the steps that something in focus waits on. They get the focus task\'s step.',
         })
@@ -582,22 +582,15 @@ function drawFocusLine() {
     closeFocusMore(false);
     focusLine.className = 'focusLine';
     const none = 'No focus: the queue starts the most valuable work per minute first.';
-    focusLine.replaceChildren(
-      el(
-        'div',
-        { class: 'focus-row' },
-        el('span', { class: 'stripe-name', text: 'Focus' }),
-        el('span', {
-          class: 'focus-text',
-          text: none,
-          title:
-            `${none} With a focus you decide the order: "Auth first, then Payments" makes everything in Auth start ` +
-            'before anything in Payments, regardless of score.',
-        }),
-        draft,
-        toPlan('Set focus', 'Open Focus and drag areas or projects into In focus.'),
-      ),
+    // UX-1: with no focus the focus part of the status line is one small "Set focus" pill; the explanation is its
+    // tooltip, so the line takes no more room than the pill.
+    const pill = toPlan(
+      'Set focus',
+      `${none} With a focus you decide the order: "Auth first, then Payments" makes everything in Auth start ` +
+        'before anything in Payments, regardless of score. Opens Focus, where you drag areas or projects into In focus.',
     );
+    pill?.classList.add('focus-pill');
+    focusLine.replaceChildren(el('div', { class: 'focus-row' }, draft, pill));
     return;
   }
   // The warning (B18): on the other tabs the red band shows "What happens now" with the buttons that settle it, never
@@ -720,7 +713,7 @@ function groupFor(k, g) {
     return { key: 't:outside', title: 'Outside focus', orderState: [9990, 0, ''] };
   return {
     key: `t:${pl.step}`,
-    title: `T${pl.step + 1} ${f.stage?.[pl.step]?.title ?? ''}`,
+    title: `Step ${pl.step + 1} ${f.stage?.[pl.step]?.title ?? ''}`,
     orderState: [pl.step, 0, ''],
   };
 }
@@ -819,7 +812,8 @@ document.addEventListener('visibilitychange', () => {
 });
 
 /**
- * The quick filters: the built-in views, shown under "Quick filters" in the Filter menu (QA-1d), which cannot be
+ * The preset views: the built-in views, shown under "Preset views" in the Filter menu (QA-1d; UX-1 renamed it from
+ * "Quick filters", the name of the toggle row over the columns), which cannot be
  * deleted. `special` is a filter on the cards in queue, proposed and the batch queue. `explain` is the short line shown
  * under the name in the menu (B28, UX review M3: not only in a tooltip); `title` is the longer tooltip. "Waiting on me"
  * is gone from here: it opened Decisions, which the "Waiting on you" button at the top already does, and a quick
@@ -836,7 +830,7 @@ const BUILT_IN = [
     name: 'Ready in focus',
     special: 'readyFocus',
     explain: 'Ready tasks in any focus step.',
-    title: 'Ready tasks in the focus steps, including those dragged along.',
+    title: 'Ready tasks in the focus steps, including those pulled along.',
   },
   {
     name: 'Outside focus, ready',
@@ -932,13 +926,43 @@ function clearQuick() {
   saveLocally(QUICK_STORAGE, []);
 }
 
+/** The board views (UX-1): the status line and the quick filter row show only on these. */
+const BOARD_VIEWS = ['flat', 'lanes', 'graph'];
+
+/**
+ * UX-1: the one status line (#status-line: the focus line on the left, Next up on the right) shows only on the board
+ * views. Before the first state it stays in the layout on them, so the board does not jump down when the data comes.
+ */
+function drawStatusLine() {
+  const line = $('status-line');
+  if (line) line.hidden = !BOARD_VIEWS.includes(t.view);
+}
+
+/** Does anything narrow the board: a preset or saved filter, a checked filter, the search or a quick toggle? */
+function anythingFilters() {
+  return !!t.special || !!t.viewName || countFilters() > 0 || !!t.filter.search || quickCount() > 0;
+}
+
 /** The row: shown in Flat, Project lanes and Dependencies. Called from draw(). */
 function drawQuickFilters() {
+  drawStatusLine();
   const row = $('quick-filters');
   if (!row) return;
-  row.hidden = !t.data || !['flat', 'lanes', 'graph'].includes(t.view);
+  row.hidden = !t.data || !BOARD_VIEWS.includes(t.view);
   if (row.hidden) return;
-  const focused = row.contains(document.activeElement) ? document.activeElement.dataset.quick : null;
+  const focused = row.contains(document.activeElement)
+    ? (document.activeElement.dataset.quick ?? (document.activeElement.classList.contains('quick-clear') ? 'clear' : null))
+    : null;
+  // UX-1: one Clear all for the whole filter row while anything filters (the same as Clear all in the Filter menu).
+  const clear = anythingFilters()
+    ? el('button', {
+        type: 'button',
+        class: 'link-button quick-clear',
+        text: 'Clear all',
+        title: 'Empty the search, the checked filters, the preset or saved filter and these toggles, and show every card again',
+        onclick: () => clearAll({ focus: 'search' }),
+      })
+    : null;
   row.replaceChildren(
     ...QUICK_FILTERS.map((q) =>
       el('button', {
@@ -956,8 +980,10 @@ function drawQuickFilters() {
         },
       }),
     ),
+    ...(clear ? [clear] : []), ...[typeof sortChip === 'function' ? sortChip() : null].filter(Boolean),
   );
-  if (focused) row.querySelector(`[data-quick="${focused}"]`)?.focus();
+  if (focused === 'clear') (clear ?? row.querySelector('[data-quick]'))?.focus();
+  else if (focused) row.querySelector(`[data-quick="${CSS.escape(focused)}"]`)?.focus();
 }
 
 function ownViews() {
@@ -1011,7 +1037,7 @@ function saveView(name) {
   const n = name.trim().slice(0, 60);
   if (!n) return message('Write a name for the saved filter.', true);
   if (BUILT_IN.some((v) => v.name === n))
-    return message(`"${n}" is a quick filter. Choose another name.`, true);
+    return message(`"${n}" is a preset view. Choose another name.`, true);
   const fresh = {
     name: n,
     view: t.view,
@@ -1041,11 +1067,12 @@ function deleteView(v) {
 }
 
 /**
- * "Show all" at the top of the Filter menu (and the empty state's and chain line's Show all): removes the quick or
- * saved filter, the checked filters and the search, so every card shows again. Focus goes to the Filter button, the
- * control that changed.
+ * UX-1 "Clear all": the one action that empties everything that narrows the board in one go: the preset or saved
+ * filter, the checked filters, the search and the quick toggles (clearQuick). The Filter menu's Clear all (it replaced
+ * Show all and Reset), the filter row's Clear all, and the empty state's and chain line's Show all all come here.
+ * Focus goes to the Filter button (the control that changed), or to the search box from the filter row.
  */
-function showAll() {
+function clearAll({ focus = 'filter' } = {}) {
   closeFilter(false);
   t.special = null;
   t.viewName = null;
@@ -1053,9 +1080,15 @@ function showAll() {
   saveFilter();
   t.filter.search = '';
   $('search').value = '';
+  clearQuick();
   drawFilter();
   draw();
-  filterButton.focus();
+  (focus === 'search' ? $('search') : filterButton).focus();
+}
+
+/** The old name, kept for the callers outside this file (draw.js: the empty state's and chain line's Show all). */
+function showAll() {
+  clearAll();
 }
 
 /**
@@ -1148,7 +1181,8 @@ function presetSections() {
     el(
       'section',
       { class: 'filter-section', 'aria-labelledby': 'filter-quick' },
-      el('div', { class: 'filter-section-header' }, el('h3', { id: 'filter-quick', text: 'Quick filters' })),
+      // UX-1: "Preset views" (it was "Quick filters", the same name as the toggle row over the columns).
+      el('div', { class: 'filter-section-header' }, el('h3', { id: 'filter-quick', text: 'Preset views' })),
       el(
         'ul',
         { class: 'filter-list' },

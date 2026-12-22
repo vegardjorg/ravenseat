@@ -98,10 +98,10 @@ describe('GUARD-LOG-2: the hooks write a guard row', () => {
     expect(rows(dir)).toEqual([expect.objectContaining({ event: 'guard-deny', guard: 'owner-first', rule: 'push', agent_type: 'main', track: null })]);
   });
 
-  // OWNER-FIRST-SOFT-1 (review H1): the push guard's Bash path passes the owner-first note on as additionalContext. It
-  // needs the WIRE line in hook-push-guard.mjs (applied at merge), so it is skipped until the guard calls ownerFirstNote.
-  const guardSrc = fs.readFileSync(path.join(ORCH, 'hook-push-guard.mjs'), 'utf8');
-  it.runIf(guardSrc.includes('ownerFirstNote'))('hook-push-guard: a routine fill while the owner waits runs with the OWNER FIRST note', () => {
+  // OWNER-FIRST-SOFT-1 (review H1): the push guard's Bash path passes the owner-first note on as additionalContext. The
+  // WIRE line is in hook-push-guard.mjs now, so this runs always: it skipped itself on the guard's source text, and a
+  // refactor that dropped the call would have turned the regression test off instead of red (TEST-HYGIENE-BUGS-1).
+  it('hook-push-guard: a routine fill while the owner waits runs with the OWNER FIRST note', () => {
     const dir = project();
     const tr = path.join(dir, 't.jsonl');
     fs.writeFileSync(

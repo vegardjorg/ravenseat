@@ -476,11 +476,12 @@ function triageMessage(id, promptPath, { planReview = null, judged = null } = {}
  * One triage step's plan review part and agent (cli/triage.mjs writeTriageSteps): `step` is a triageCandidates entry
  * ({ id, plan, zones }). planReview is null without a plan part; the agent's message carries the matching budget.
  * `judged` ({ head, mission }, TOKEN-12): the request tag in the message (triageMessage).
- * @returns {{ planReview: { zones: object[] }|null, agent: { id: string, subagent_type: string, prompt: string, message: string } }}
+ * The agent is a neutral helper descriptor (HN-4): `role`, which the running host's adapter turns into its own line.
+ * @returns {{ planReview: { zones: object[] }|null, agent: { id: string, role: string, prompt: string, message: string } }}
  */
 function triageStep(step, promptPath, { judged = null } = {}) {
   const planReview = step?.plan ? { zones: step.zones ?? [] } : null;
-  return { planReview, agent: { id: step.id, subagent_type: TRIAGE, prompt: promptPath, message: triageMessage(step.id, promptPath, { planReview, judged }) } };
+  return { planReview, agent: { id: step.id, role: TRIAGE, prompt: promptPath, message: triageMessage(step.id, promptPath, { planReview, judged }) } };
 }
 
 /**
@@ -575,6 +576,80 @@ function verdictStatistics(queue, { since = null } = {}) {
   return out;
 }
 
+/** Paths whose tasks must NEVER skip LLM triage (security, auth, migrations, hooks, guards, config, middleware). */
+const PRETRIAGE_SENSITIVE_RE =
+  /(?:auth|login|signin|oauth|mfa|session|secret|guard|hook|policy|policies|migr|migration|migrations|schema|permission|middleware|settings\.json|queue\.config)/i;
+/** The whole added_by, never a prefix: a task id such as GATE-20 is the track that added it, not a mechanical source. */
+const MECHANICAL_ADDED_BY_RE = /^(?:review-rest|(?:ravenseat )?review-item|base[- ]gate|ci[- ]watch|lint|gate|auto)$/i;
+
+/**
+ * L1: fail-closed deterministic pre-triage for clear mechanical / doc / test-only tasks.
+ * Returns `{ ready: true, reason }` ONLY when ALL safety invariants hold; everything else returns `{ ready: false, reason }`
+ * so ambiguous, multi-file, security-sensitive, directory/glob-owned, or plan-review tasks always go to the LLM triage helper.
+ * Pure (git callbacks required, also for doc/test tasks: fail closed when missing or unverifiable).
+ */
+function deterministicPreTriage(o, queue, { now = Date.now(), config = {}, planNeed = false, commitsSince = null, headAt = null } = {}) {
+  const no = (reason) => ({ ready: false, reason });
+  if (!o || o.status !== 'waiting') return no('not waiting');
+  if (planNeed) return no('needs plan review');
+  const { holdOf } = require('./logic/base.js');
+  if (holdOf(o) || o.parked) return no('held or parked');
+  if (isObject(o.triage) && (o.triage.verdict === 'stale' || o.triage.verdict === 'done'))
+    return no(`the last verdict is ${o.triage.verdict}; the owner decides`);
+  if (o.class === 'D+') return no('class D+ always requires full triage');
+  const L = lazyL();
+  if (L.hasMigr(o)) return no('has migration');
+  if (L.openQuestion(o, queue?.resolved).length) return no('has open owner question');
+  if (Array.isArray(o.owner_db) && o.owner_db.length) return no('owns DB objects');
+  if (Array.isArray(o.hotspot_patch) && o.hotspot_patch.length) return no('has hotspot_patch');
+  const rawOwned = (Array.isArray(o.owned_files) ? o.owned_files : []).map((p) => String(p ?? '').trim().replace(/\\/g, '/').replace(/^\.\//, '')).filter(Boolean);
+  if (!rawOwned.length) return no('no owned_files');
+  if (rawOwned.some((f) => f.endsWith('/') || /[*?[\]{}]/.test(f))) return no('owned_files contains a directory or glob');
+  const owned = [...new Set(rawOwned)];
+  const extraPaths = ['shared_patch', 'reads']
+    .flatMap((k) => (Array.isArray(o[k]) ? o[k] : []))
+    .map((p) => String(p ?? '').trim().replace(/\\/g, '/').replace(/^\.\//, ''))
+    .filter(Boolean);
+  const allPaths = [...new Set([...owned, ...extraPaths])];
+  if (owned.length > 3) return no(`touches ${owned.length} files (> 3)`);
+  const MG = require('./mergeGuard.js');
+  const prot = MG.withPaths(MG.resolveProtectedPaths(config?.protectedPaths).list);
+  if (allPaths.some((f) => MG.isProtected(f, prot))) return no('touches protected path');
+  const RS = require('./reviewSignals.js');
+  const { matchesAny } = require('./queueHelpers.js');
+  if (allPaths.some((f) => PRETRIAGE_SENSITIVE_RE.test(f) || matchesAny(f, RS.BUILTIN.auth.paths)))
+    return no('touches sensitive/security/config path');
+
+  const allDocsOrTests = owned.every((f) => RS.isTestPath(f) || /\.md$/i.test(f));
+  if (allDocsOrTests && !extraPaths.length) {
+    // The same checks as the code skip: age, dependencies, and no commit on an owned file since the check.
+    if (typeof headAt !== 'function' || typeof commitsSince !== 'function')
+      return no('git history callbacks required to verify base commits');
+    const code = codeVerdict(o, queue, { now, setup: { skipMaxAgeHours: skipHoursOf(config) }, planNeed, headAt, commitsSince });
+    if (!code.skip) return no(code.why);
+    return { ready: true, reason: `deterministic pre-triage: ${owned.length} test/doc file(s) only, no sensitive paths` };
+  }
+
+  const mechanicalSource = MECHANICAL_ADDED_BY_RE.test(String(o.added_by ?? '').trim());
+  const lowRiskClass = o.class === 'K' || o.class === 'U';
+  if (owned.length === 1 && !extraPaths.length && (lowRiskClass || mechanicalSource)) {
+    if (typeof headAt !== 'function' || typeof commitsSince !== 'function')
+      return no('git history callbacks required to verify base commits');
+    const baseMs = lastEdit(o, queue, { files: false });
+    if (!Number.isFinite(baseMs)) return no('missing added_at/edited_at timestamp');
+    const baseSha = headAt(new Date(baseMs).toISOString());
+    if (!baseSha) return no('could not resolve base sha at last edit');
+    const n = commitsSince(baseSha, owned);
+    if (n == null) return no('could not verify base commits on owned file');
+    if (n > 0) return no(`${n} commit(s) touched ${owned[0]} since last edit`);
+    return {
+      ready: true,
+      reason: `deterministic pre-triage: single-file ${mechanicalSource ? 'mechanical' : `class ${o.class}`} task (${owned[0]})`,
+    };
+  }
+  return no('requires LLM triage');
+}
+
 /** The rule in words, for `ravenseat helpers` and the board ("When: ..."). */
 function whenText(setup) {
   const parts = [];
@@ -595,6 +670,7 @@ module.exports = {
   continuation,
   needsTriage,
   codeVerdict,
+  deterministicPreTriage,
   pathspec,
   codeGitFor,
   applyCodeVerdicts,

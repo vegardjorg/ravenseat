@@ -1,0 +1,293 @@
+// =============================================================
+// approval/transcript.js: the owner's latest chat message from the session transcript (PERM-12B r1): the frames
+// that are not the owner's, hand-backs, loop rows and the owner answer with its time. Reads only the named file.
+// Split out of lib/approvalAsk.js (SPLIT-APPROVAL-1), which re-exports the public names; no behaviour change.
+// =============================================================
+'use strict';
+
+const NAMES = require('../productNames.js');
+const { escapeRe } = require('./calls.js');
+const { hashOf } = require('./ownerSaid.js');
+const { ASSENT_KEEP_MS } = require('./assent.js');
+
+// ---- PERM-12B r1: the owner's latest chat message, from the session transcript --------------------------------------
+
+/** How much of the transcript's end the guard reads for the owner's latest message (a cut start line is skipped). */
+const OWNER_LINE_TAIL = 1024 * 1024;
+
+/**
+ * The owner's latest chat message in a transcript's JSONL text (the rule of clients/claude/ownerPending.js), or null,
+ * also when a newer owner message still waits in the input queue (fail closed). Pure.
+ */
+function ownerLineOf(jsonlText) {
+  return ownerAnswerOf(jsonlText)?.text ?? null;
+}
+
+/** OWNER-LINE-3 (FR-102): how a subagent hand-back can read when it arrives as a turn of its own. */
+const HANDBACK_TEXT = /^\s*(?:\[Subagent hand-back\]|Another Claude session sent a message)/i;
+
+/**
+ * OWNER-LINE-3 (FR-102): the owner's words of a human-shaped row, or null when the row is Claude Code's own: a task
+ * notification, a hand-back (<agent-message>, "Another Claude session sent a message"), a teammate message, a loop
+ * prompt, a meta or scheduled turn, or nothing but system reminders. Such a row arrives as a user turn and was read as
+ * the owner's newest message, so a call that quoted the real newest line fell through to a dialog.
+ * r1 (S-L1): a hand-back's plain text ("[Subagent hand-back]", "Another Claude session sent a message") can also be
+ * pasted by the owner, so it is not skipped (an older line would stay the newest): it gives BLIND, no line known.
+ */
+const BLIND = Symbol('blind');
+/** r3 (H1): a text block that is one system reminder as a whole (Claude Code adds it as a block of its own). */
+const WHOLE_REMINDER = /^\s*<system-reminder>[\s\S]*<\/system-reminder>\s*$/;
+/** r3 (H1): a row that is one system block from its first tag to its last (lib/clients/claude/entries.js, the tags). */
+const WHOLE_SYSTEM = /^\s*<(task-notification|agent-message|teammate-message)\b[^>]*>[\s\S]*<\/\1\s*>\s*$/i;
+/**
+ * r3 (M1): the away loop's prompt, the pulse-check call alone: `[Run] [`][npx] [<cli>] pulse-check --flag [value] ...[`][.]`.
+ * Flags and their values only, so no owner word fits in it.
+ */
+const PULSE_CALL =
+  `(?:run\\s+)?(\`?)(?:npx\\s+)?(?:${escapeRe(NAMES.CLI_NAME)}\\s+)?pulse-check(?:\\s+--[a-z][\\w-]*(?:[ =][^\\s\`-][^\\s\`]*)?)*\\1\\.?`;
+let loopForms = null;
+/**
+ * r3 (M1): the whole-row loop prompt forms: the rescue pulse prompt word for word (lib/rescuePulse.js loopLines, its
+ * end, checklist and scratchpad as patterns), the pulse-check call alone, and a /loop line with either. Built once;
+ * when rescuePulse.js cannot load, only the call forms are known (the rescue prompt then counts as owner words: a deny).
+ */
+function loopPromptForms() {
+  if (loopForms) return loopForms;
+  let rescue = null;
+  try {
+    const MARK = (s) => `\u0001${s}\u0001`;
+    const { prompt } = require('../rescuePulse.js').loopLines({ now: 0, hours: 1, cli: NAMES.CLI_NAME, checklist: MARK('C'), scratch: MARK('S') });
+    rescue = escapeRe(prompt)
+      .replace(escapeRe(` --scratchpad ${MARK('S')}`), '(?: --scratchpad [^`\\n]+)?')
+      // cicd-RV48 (S4-L1): the checklist slot is the checklist path only (it always ends docs/pulse-checklist.md, no
+      // comma, semicolon, ! or ?, no dot before a space), so owner words such as "x. nei, park T-1." never fit in it.
+      .replace(escapeRe(MARK('C')), '(?:[^\\n,;!?.]|\\.(?!\\s))*?docs/pulse-checklist\\.md')
+      .replace(escapeRe('1970-01-01T01:00Z'), '\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}Z');
+  } catch {
+    rescue = null; // error-ignored: the rescue prompt is then not known as a loop prompt (fail closed)
+  }
+  const one = rescue ? `(?:${rescue}|${PULSE_CALL})` : PULSE_CALL;
+  loopForms = new RegExp(`^\\s*(?:/loop\\s+\\d+[smhd]\\s+)?${one}\\s*$`, 'i');
+  return loopForms;
+}
+/** r3 (M1): a loop prompt is a whole row in a known loop form that runs pulse-check --until; anything else is no loop prompt. */
+const isLoopRow = (text) => /--until\b/.test(text) && loopPromptForms().test(text);
+
+/** OWNER-LINE-LLM-1: every system tag of a block, open or close, with its name (lower case) and whether it closes. */
+const SYSTEM_TAG_ALL = /<(\/?)(task-notification|agent-message|teammate-message|system-reminder)\b[^>]*>/gi;
+
+/**
+ * OWNER-LINE-LLM-1 (owner line in the same message as an agent report): a text block's owner words, outside the system
+ * frames: the text before its first system tag and after its last one. Only Claude Code writes those two ends (the
+ * frame opens before any report body and closes after it, the trust WHOLE_SYSTEM already places in a row's last tag),
+ * so a report body that forges tags can only ever stand between them, and the text between is never read. BLIND (fail
+ * closed) when the first tag closes, the last tag opens, or nothing outside the frames is left.
+ */
+function outsideFrames(block) {
+  const tags = [...String(block).matchAll(SYSTEM_TAG_ALL)];
+  if (!tags.length) return block;
+  const first = tags[0];
+  const last = tags[tags.length - 1];
+  if (first[1] === '/' || last[1] !== '/') return BLIND;
+  const words = [block.slice(0, first.index), block.slice(last.index + last[0].length)].map((s) => s.trim()).filter(Boolean);
+  return words.length ? words.join(' ') : BLIND;
+}
+
+/** PUSH-FRICTION-1 (AUD-B3-5 review L2): outsideFrames for another reader (lib/pushBatch.js chatRowWords): null is BLIND. */
+function ownerTextOutsideFrames(block) {
+  const words = outsideFrames(block);
+  return words === BLIND ? null : words;
+}
+
+/** The text blocks of a message's content (a string is one block); images and tool results add nothing. */
+function blockList(content) {
+  if (typeof content === 'string') return [content];
+  if (!Array.isArray(content)) return [];
+  return content.filter((c) => c && c.type === 'text' && typeof c.text === 'string').map((c) => c.text);
+}
+
+/**
+ * r3: the owner's words of a row's content: null when the row is Claude Code's own (only reminder blocks, one system
+ * block as a whole, or a loop prompt as a whole); BLIND when a block's system tags leave no owner words outside the
+ * frames (H1: text between system tags is never salvaged, a hand-back body can forge close tags; OWNER-LINE-LLM-1:
+ * outsideFrames keeps the text before the first and after the last tag) or the text opens like a plain hand-back; else
+ * the row's owner words without its whole reminder and system blocks.
+ */
+function rowWords(content) {
+  const blocks = blockList(content);
+  // r4 (M1): each block on its own: a whole reminder or a whole system block is Claude Code's; any other block is the
+  // owner's, or BLIND when it also holds a system tag. The greedy whole match never spans two blocks.
+  const kept = blocks.filter((b) => !WHOLE_REMINDER.test(b) && !WHOLE_SYSTEM.test(b));
+  if (blocks.length && !kept.length) return null; // only system reminders and system blocks
+  const own = kept.map(outsideFrames);
+  if (own.some((b) => b === BLIND)) return BLIND;
+  const text = own.join(' ');
+  if (isLoopRow(text)) return null;
+  if (HANDBACK_TEXT.test(text)) return BLIND;
+  return text;
+}
+
+function ownerWords(e, content) {
+  if (e.isMeta === true || e.turnOrigin === 'task_notification' || e.turnOrigin === 'scheduled') return null;
+  return rowWords(content);
+}
+
+/** HF-FLOW-C: a user row that holds only tool results (the main session's own tool calls coming back). */
+const onlyToolResults = (content) =>
+  Array.isArray(content) && content.length > 0 && content.every((c) => c && typeof c === 'object' && c.type === 'tool_result');
+
+/**
+ * ownerLineOf with the message's key: `{ text, key }`, key `uuid:<uuid>` or `row:<sha256 of the row>`.
+ * HF-FLOW-C: plus `asked`, the main session's last assistant text right before that owner row (the text blocks of its
+ * newest assistant message), when there is one. Fail closed: anything between that text and the owner row other than
+ * the session's own tool results clears it (a hand-back, a task notification, a system or reminder row, a compaction, an
+ * API error row, a non-owner turn), and a mid-turn queued owner message never has one.
+ */
+function ownerAnswerOf(jsonlText, { now = Date.now() } = {}) {
+  let last = null;
+  let key = null;
+  let asked = null;
+  let said = null;
+  let saidId = null;
+  const clear = () => {
+    said = null;
+    saidId = null;
+  };
+  const keyOf = (e, line) => (typeof e.uuid === 'string' && e.uuid ? `uuid:${e.uuid}` : `row:${hashOf(line)}`);
+  // OWNER-YES-1 (loose): the main session's texts since the last owner line ({ id, at, text }, one per message), and the
+  // owner lines in order ({ text, key, asked, looseAsked, at }). Unlike `said`, a hand-back or notification row does not
+  // clear the texts: the question is still the session's own words. A line's looseAsked is the newest text written at or
+  // before the line's own time (a mid-turn message's enqueue time), so text the owner could not have read never counts.
+  // A BLIND row, a compaction and an API error clear them (fail closed).
+  const texts = [];
+  const lines = [];
+  const addLine = (words, k, rigidAsked, atText) => {
+    if (words === BLIND) {
+      [texts.length, lines.length] = [0, 0];
+      return;
+    }
+    const at = Date.parse(atText ?? '');
+    const seen = texts.filter((t) => !Number.isFinite(at) || !Number.isFinite(t.at) || t.at <= at);
+    lines.push({ text: words, key: k, asked: rigidAsked, looseAsked: seen.length ? seen[seen.length - 1].text : null, at });
+    texts.length = 0;
+    if (lines.length > 20) lines.shift();
+  };
+  // HF2-OWNER (B3b): the owner entries still in the input queue, as their enqueue times (oldest first). One a lost
+  // dequeue left behind stops counting after ownerPending's QUEUED_MAX_MS (a real one comes in at the next tool result
+  // or turn end); a time that does not parse keeps counting (fail closed: no line).
+  const queued = [];
+  for (const line of String(jsonlText ?? '').split('\n')) {
+    if (!line || line[0] !== '{') continue;
+    let e;
+    try {
+      e = JSON.parse(line);
+    } catch {
+      continue; // the first line of a tail read is usually cut
+    }
+    if (!e || typeof e !== 'object' || e.isSidechain === true) continue;
+    if (e.type === 'queue-operation') {
+      // r2 (S2-M1): only a row that is wholly Claude Code's own is skipped; owner words in it count as waiting.
+      if (typeof e.content === 'string' && rowWords(e.content) === null) continue;
+      if (e.operation === 'enqueue') queued.push(Date.parse(e.timestamp ?? ''));
+      else if (e.operation === 'dequeue' || e.operation === 'remove') queued.shift();
+      continue;
+    }
+    if (e.type === 'user' && e.origin?.kind === 'human' && e.isCompactSummary !== true) {
+      const words = ownerWords(e, e.message?.content);
+      if (words == null) {
+        clear(); // HF-FLOW-C: a hand-back, notification or reminder row: no question stands before the next line
+        continue;
+      }
+      last = words;
+      key = keyOf(e, line);
+      asked = words === BLIND ? null : said;
+      addLine(words, key, asked, e.timestamp);
+      clear();
+      queued.length = 0;
+    } else if (
+      e.type === 'attachment' &&
+      e.attachment?.type === 'queued_command' &&
+      (e.attachment.origin?.kind === 'human' || e.attachment.humanTurn === true)
+    ) {
+      const words = ownerWords(e.attachment, e.attachment.prompt);
+      clear(); // HF-FLOW-C: a mid-turn message answers no finished question
+      if (words == null) continue;
+      last = words;
+      key = keyOf(e, line);
+      asked = null;
+      addLine(words, key, null, e.attachment.timestamp ?? e.timestamp);
+      queued.shift();
+    } else if (e.type === 'assistant') {
+      // HF-FLOW-C: the main session's own text; an API error or synthetic row is no question.
+      const m = e.message;
+      if (!m || typeof m !== 'object' || e.isApiErrorMessage === true || m.model === '<synthetic>') {
+        clear();
+        texts.length = 0; // OWNER-YES-1: no question stands across an API error either
+        continue;
+      }
+      const blocks = blockList(m.content).filter((t) => t.trim());
+      if (!blocks.length) continue; // a tool call or thinking block of the same turn
+      const id = typeof m.id === 'string' && m.id ? m.id : null;
+      said = id && id === saidId && said != null ? `${said}\n${blocks.join('\n')}` : blocks.join('\n');
+      saidId = id;
+      const prev = texts[texts.length - 1];
+      if (prev && id && prev.id === id) prev.text = `${prev.text}\n${blocks.join('\n')}`;
+      else texts.push({ id, at: Date.parse(e.timestamp ?? ''), text: blocks.join('\n') });
+      if (texts.length > 20) texts.shift();
+    } else if (e.type === 'user') {
+      if (!onlyToolResults(e.message?.content)) clear(); // HF-FLOW-C: any other user row (notification, compaction summary)
+      if (e.isCompactSummary === true) [texts.length, lines.length] = [0, 0]; // OWNER-YES-1: a compaction ends both
+    } else if (e.type === 'system' && e.subtype === 'compact_boundary') {
+      clear();
+      [texts.length, lines.length] = [0, 0];
+    }
+  }
+  // S-L1: a newest row that only looks like a hand-back (BLIND) is no line at all (fail closed).
+  const maxMs = require('../clients/claude/ownerPending.js').QUEUED_MAX_MS;
+  const waiting = queued.some((t) => !Number.isFinite(t) || !Number.isFinite(now) || now - t <= maxMs);
+  if (waiting || last == null || last === BLIND) return null;
+  const out = asked ? { text: last, key, asked } : { text: last, key };
+  // OWNER-YES-1: the loose reading, only when it has something (approvals.assent loose uses it; rigid never reads it).
+  const newest = lines[lines.length - 1];
+  const earlier = [];
+  for (let i = lines.length - 2; i >= 0; i -= 1) {
+    const l = lines[i];
+    if (!Number.isFinite(l.at) || !Number.isFinite(now) || now - l.at > ASSENT_KEEP_MS || l.at > now) break;
+    // FIX-APPROVAL-IDS-1 (M5): each older line keeps its own time (the loop above only keeps lines with one), so a
+    // question registered after it is late for it (ownerCall.js lateQuestions), and spend.js spendKeyAt reads it.
+    earlier.push({ text: l.text, key: l.key, ...(l.asked ? { asked: l.asked } : {}), looseAsked: l.looseAsked, at: l.at });
+  }
+  const looseAsked = newest && newest.key === key ? newest.looseAsked : null;
+  if (looseAsked || earlier.length) out.loose = { asked: looseAsked, earlier };
+  // LOCK-GUARD-1 (owner 17.12 freshness rule): the newest line's time, so an owner call on a line over 30 min old is denied.
+  if (newest && newest.key === key && Number.isFinite(newest.at)) out.at = newest.at;
+  return out;
+}
+
+/**
+ * The owner's latest chat message from the end of the transcript file (transcript_path), or null. Never throws.
+ * `host` is currentHost's { env, cursor } (default: this process; HN-3b).
+ */
+function ownerLineOfTranscript(file, { host } = {}) {
+  return ownerAnswerOfTranscript(file, { host })?.text ?? null;
+}
+
+/** r2: ownerLineOfTranscript with the message's key (ownerAnswerOf), or null. Never throws. */
+function ownerAnswerOfTranscript(file, { host } = {}) {
+  if (typeof file !== 'string' || !file) return null;
+  try {
+    // The owner's session is the host's (lib/hostSession.js, HN-3b); a host without transcripts knows no owner line.
+    const tail = require('../hostSession.js').hostPart('transcripts', host)?.readTail(file, OWNER_LINE_TAIL) ?? null;
+    return tail ? ownerAnswerOf(tail.text) : null;
+  } catch {
+    return null; // error-ignored: no owner line known; the question stays (fail closed)
+  }
+}
+
+module.exports = {
+  ownerLineOf,
+  ownerTextOutsideFrames,
+  ownerAnswerOf,
+  ownerLineOfTranscript,
+  ownerAnswerOfTranscript,
+};

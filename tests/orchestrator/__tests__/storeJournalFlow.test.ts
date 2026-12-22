@@ -218,19 +218,23 @@ describe('store transactions through the CLI', () => {
     expect(p.journal()).toEqual([]);
   });
 
-  it('handover archive finishes a stopped commit of the note and its archive first', () => {
-    const p = project();
+  // HANDOVER-LOG-RETIRE-1: the free-text note is retired, so handover archive and write open no store transaction: one
+  // retired line, exit 0, and a stopped commit of the old note is left for doctor --fix (the note is not touched).
+  it('handover archive and write are retired: one line, exit 0, the old note and its journal left alone', () => {
+    const p = project({ store: { journalRecover: 'report' } });
     fs.writeFileSync(path.join(p.data, 'handover-ongoing.md'), '# Handover\n\n## Now\n- old note\n');
-    stopAfterJournal(p.data, ['handover', 'handover-archive'], (tx) => {
-      tx.put('handover', '# Handover\n\n## Now\n- new note\n');
-      tx.append('handover-archive', '2026-11.md', '- moved line\n');
-    });
-    const r = p.run(['handover', 'archive']);
-    expect(r.code, r.all).toBe(0);
-    expect(fs.readFileSync(path.join(p.data, 'handover-ongoing.md'), 'utf8')).toContain('new note');
-    expect(fs.readFileSync(path.join(p.data, 'handover-archive', '2026-11.md'), 'utf8')).toContain('moved line');
-    expect(p.journal()).toEqual([]);
-  });
+    stopAfterJournal(p.data, ['handover'], (tx) => tx.put('handover', '# Handover\n\n## Now\n- journal note\n'));
+    const src = path.join(p.data, 'new-note.md');
+    fs.writeFileSync(src, '# Handover\n\n## Now\n- written note\n');
+    for (const args of [['handover', 'archive'], ['handover', 'write', '--from', src]]) {
+      const r = p.run(args);
+      expect(r.code, r.all).toBe(0);
+      expect(r.all).toMatch(/retired.*handover\.json/);
+    }
+    expect(fs.readFileSync(path.join(p.data, 'handover-ongoing.md'), 'utf8')).toBe('# Handover\n\n## Now\n- old note\n');
+    expect(fs.existsSync(path.join(p.data, 'handover-archive'))).toBe(false);
+    expect(p.journal().length).toBe(1);
+  }, 120_000);
 
   // rest6 item 2: catalog accept writes the ledger and the decision file in one transaction, so a stopped commit on
   // the ledger (store.journalRecover report) makes it refuse instead of writing a record past the kept journal.
@@ -295,22 +299,6 @@ describe('store transactions through the CLI', () => {
     expect(p.journal().length).toBe(1);
     expect(Object.keys(JSON.parse(fs.readFileSync(path.join(p.data, 'catalog-accepted.json'), 'utf8')).decisions)).toEqual(['D-0001']);
     expect(fs.readFileSync(path.join(dir, file), 'utf8')).toBe(before);
-  }, 120_000);
-
-  // Fix round 1, finding 10: handover write goes through the store, so past a stopped commit of the note (report) it
-  // refuses with the doctor --fix line and leaves the note as it is.
-  it('handover write refuses past a stopped commit of the note (store.journalRecover report)', () => {
-    const p = project({ store: { journalRecover: 'report' } });
-    fs.writeFileSync(path.join(p.data, 'handover-ongoing.md'), '# Handover\n\n## Now\n- old note\n');
-    stopAfterJournal(p.data, ['handover'], (tx) => tx.put('handover', '# Handover\n\n## Now\n- journal note\n'));
-    const src = path.join(p.data, 'new-note.md');
-    fs.writeFileSync(src, '# Handover\n\n## Now\n- written note\n');
-    const r = p.run(['handover', 'write', '--from', src]);
-    expect(r.code, r.all).not.toBe(0);
-    expect(r.all).toMatch(/Run ravenseat doctor --fix to finish it/);
-    expect(r.all).not.toMatch(/\n\s+at /);
-    expect(fs.readFileSync(path.join(p.data, 'handover-ongoing.md'), 'utf8')).toBe('# Handover\n\n## Now\n- old note\n');
-    expect(p.journal().length).toBe(1);
   }, 120_000);
 });
 

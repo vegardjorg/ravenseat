@@ -71,18 +71,19 @@ describe('applyOnFailure (the vendored install, setup writes it)', () => {
     expect(HF.applyOnFailure(h, 'block')).toEqual([]);
   });
 
-  it('allow: "continue" on the three guards', () => {
+  it('allow: "continue" on the push and write guard, the read guard stays "block" (SEC-EASE-3A)', () => {
     const h = hooks();
-    expect(HF.applyOnFailure(h, 'allow')).toEqual(['hook-push-guard.mjs', 'hook-read-guard.mjs']);
+    expect(HF.applyOnFailure(h, 'allow')).toEqual(['hook-push-guard.mjs', 'hook-read-guard.mjs (block)']);
     expect(onFailureByScript(h)['hook-push-guard.mjs']).toBe('continue');
-    expect(onFailureByScript(h)['hook-read-guard.mjs']).toBe('continue');
+    expect(onFailureByScript(h)['hook-read-guard.mjs']).toBe('block');
     expect(onFailureByScript(h)['hook-write-guard.mjs']).toBe('continue');
+    expect(HF.applyOnFailure(h, 'allow')).toEqual([]);
   });
 
-  it('mismatches names a guard whose onFailure differs from the setting, or is missing', () => {
+  it('mismatches names a guard whose onFailure differs from what the setting gives it, or is missing', () => {
     expect(HF.mismatches(hooks(), 'block')).toEqual(['hook-push-guard.mjs', 'hook-read-guard.mjs', 'hook-write-guard.mjs']);
     expect(HF.mismatches(readJson('hooks/hooks.json').hooks, 'block')).toEqual([]);
-    expect(HF.mismatches(readJson('hooks/hooks.json').hooks, 'allow')).toEqual(['hook-push-guard.mjs', 'hook-read-guard.mjs', 'hook-write-guard.mjs']);
+    expect(HF.mismatches(readJson('hooks/hooks.json').hooks, 'allow')).toEqual(['hook-push-guard.mjs', 'hook-write-guard.mjs']);
   });
 });
 

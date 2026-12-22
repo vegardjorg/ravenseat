@@ -1,0 +1,499 @@
+// =============================================================
+// clients/antigravity/packageBuild.js: the Antigravity plugin folder built from ./setupPlan.js's plan and the plugin's
+// own skills and agents, a dry run that lists what an install would write, and an install with a backup and an undo
+// (AG-HOST-SETUP-1, level 3 groundwork: no real `agy` run is needed or made).
+//
+//   portMarkdown   pure: one skill or agent file in Antigravity's form. Front matter keeps name and description, maps
+//                  model (opus pro, sonnet flash, haiku flash_lite) and the tools list (TOOL_MAP, names from facts.js);
+//                  every tool, key or placeholder it cannot map is a PORT-NOTES line, never dropped without one
+//   planPackage    pure apart from reading the plugin: the files of the package as { rel: text } and the notes
+//   buildPackage   writes the package to a build folder (only an empty one or an earlier build is replaced)
+//   installPackage without apply: the list of files an install would write, nothing written. With apply: the target
+//                  (a `.agents/plugins/<name>` or `~/.gemini/config/plugins/<name>` folder) is checked (fail closed: a
+//                  link on the way, a folder outside the two bases, a folder holding a link, the build folder itself),
+//                  the old folder is copied to a backup with a manifest first, then the build is copied in
+//   undoInstall    restores the folder an install replaced from its backup (or removes a new one); also needs apply
+//   cli            `ravenseat setup --client antigravity [--scope workspace|global] [--apply] [--undo <id>]`; wired from
+//                  setup.mjs by a WIRE line (the task does not own setup.mjs). --apply refuses to install while the
+//                  bridge cannot load a policy host (policyHostReady; owner decision 18.12); build and dry run still work
+// The hooks in hooks.json run ./bridge.cjs from the Ravenseat plugin itself (the bridge trusts only a policy in its own
+// folder, so it is never copied). FORMAT UNVERIFIED: the layout, the hook format and the front matter follow facts.js
+// (2026-12-07) and stay unverified until AGW-3's real run; PORT-NOTES.md says so at the top.
+// Tested in tests/orchestrator/lib/__tests__/antigravityPackage.test.ts (temp folders, no process).
+// =============================================================
+'use strict';
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { PLUGIN_LAYOUT } = require('./facts.js');
+const { buildHookPlan, buildPluginPlan } = require('./setupPlan.js');
+const PK = require('../../pathKey.js');
+const { renameWithRetry } = require('../../stateFile.js');
+
+const NOTES_FILE = 'PORT-NOTES.md';
+const UNVERIFIED =
+  'Format unverified: the layout, the hook format and the skill and agent front matter follow the setup plan ' +
+  '(facts.js, 2026-12-07) and stay unverified until the first real agy run (AGW-3).';
+
+/** Claude Code tool names and their Antigravity names (each one in facts.js TOOLS; the unit test checks it). */
+const TOOL_MAP = Object.freeze({
+  // The names the mission addendum (./index.js missionAddendum) tells the agent to use (AUDIT-1812E-AFTER-1).
+  Read: 'read_file',
+  Write: 'write_file',
+  Edit: 'edit_file',
+  // AGW-FIX-1: agy 1.6.1 has no search or list tool (Grep, Glob, LS get a note; the agent searches with run_command).
+  MultiEdit: 'edit_file',
+  Bash: 'run_command',
+  Task: 'invoke_subagent',
+  Agent: 'invoke_subagent',
+  SendMessage: 'send_message',
+  AskUserQuestion: 'ask_question',
+  TodoWrite: 'update_steps',
+});
+/** Claude-only names a body text may name (distinctive identifiers only, so plain words such as Read are left alone). */
+const BODY_NAMES = Object.freeze([
+  'SubagentHandback', 'ToolSearch', 'WebFetch', 'WebSearch', 'NotebookEdit', 'ExitPlanMode', 'BashOutput', 'KillShell',
+  'SlashCommand', 'MultiEdit', 'SendMessage', 'AskUserQuestion', 'TodoWrite',
+]);
+const MODEL_MAP = Object.freeze({ opus: 'pro', sonnet: 'flash', haiku: 'flash_lite', inherit: 'inherit' });
+const KEPT_KEYS = new Set(['name', 'description']);
+const TOOL_KEYS = new Set(['tools', 'allowed-tools']);
+const SCOPES = Object.freeze(['workspace', 'global']);
+
+const note = (kind, name, text) => ({ kind, name, note: text });
+
+/** The front matter as [key, value] pairs and the body; a file without front matter has none. */
+function splitFrontMatter(text) {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(text);
+  if (!m) return { pairs: null, body: text };
+  const pairs = m[1].split(/\r?\n/).map((line) => {
+    const kv = /^([A-Za-z][\w-]*):\s?(.*)$/.exec(line);
+    return kv ? [kv[1], kv[2]] : [null, line];
+  });
+  return { pairs, body: text.slice(m[0].length) };
+}
+
+/** The Antigravity tool names for a Claude tools value, and a note for each name it cannot map. */
+function mapTools(value, kind, name) {
+  const mapped = [];
+  const notes = [];
+  for (const tool of String(value).split(/[\s,]+/).filter(Boolean)) {
+    const to = Object.prototype.hasOwnProperty.call(TOOL_MAP, tool) ? TOOL_MAP[tool] : null;
+    if (to && !mapped.includes(to)) mapped.push(to);
+    if (!to) notes.push(note(kind, name, `Claude-only tool ${tool} has no Antigravity counterpart: left out of tools, check by hand`));
+  }
+  return { mapped, notes };
+}
+
+/**
+ * One skill or agent markdown file in Antigravity's form, and the notes for what it could not carry over. Pure.
+ * @param {string} text the Claude Code file
+ * @param {{ kind: 'skill'|'agent', name: string, pluginRoot?: string }} o pluginRoot replaces ${CLAUDE_PLUGIN_ROOT}
+ */
+function portMarkdown(text, { kind, name, pluginRoot }) {
+  if (typeof text !== 'string') throw new TypeError('portMarkdown needs the file text');
+  const notes = [];
+  const { pairs, body } = splitFrontMatter(text);
+  const out = [];
+  if (pairs) {
+    for (const [key, value] of pairs) {
+      if (key === null) {
+        if (value.trim()) notes.push(note(kind, name, `front matter line kept as is (not key: value): ${value.trim().slice(0, 60)}`));
+        if (value.trim()) out.push(value);
+      } else if (KEPT_KEYS.has(key)) out.push(`${key}: ${value}`);
+      else if (key === 'model') {
+        const to = MODEL_MAP[value.trim()];
+        if (to) out.push(`model: ${to}`);
+        else notes.push(note(kind, name, `model ${value.trim()} has no Antigravity tier: left out`));
+      } else if (TOOL_KEYS.has(key)) {
+        const t = mapTools(value, kind, name);
+        notes.push(...t.notes);
+        // AGW-FIX-1: a YAML list; agy plugin validate --strict rejects `tools: a, b` (a string, not []string).
+        out.push(t.mapped.length ? ['tools:', ...t.mapped.map((n) => `  - ${n}`)].join('\n') : 'tools: []');
+      } else notes.push(note(kind, name, `front matter key ${key} is Claude Code only: left out (value ${value.trim().slice(0, 40)})`));
+    }
+  }
+  let ported = body;
+  if (ported.includes('${CLAUDE_PLUGIN_ROOT}')) {
+    if (typeof pluginRoot === 'string' && pluginRoot) {
+      ported = ported.split('${CLAUDE_PLUGIN_ROOT}').join(pluginRoot.replace(/\\/g, '/'));
+      notes.push(note(kind, name, '${CLAUDE_PLUGIN_ROOT} replaced with the Ravenseat plugin folder'));
+    } else notes.push(note(kind, name, '${CLAUDE_PLUGIN_ROOT} left as is (no plugin folder given)'));
+  }
+  if (ported.includes('$ARGUMENTS')) notes.push(note(kind, name, '$ARGUMENTS is Claude Code\'s argument placeholder: left as is, Antigravity\'s form unverified'));
+  for (const tool of BODY_NAMES) {
+    if (!new RegExp(`\\b${tool}\\b`).test(ported)) continue;
+    const to = TOOL_MAP[tool];
+    notes.push(note(kind, name, to ? `the text names Claude's ${tool} (Antigravity: ${to}); left as text` : `the text names Claude-only ${tool}; no Antigravity counterpart, left as text`));
+  }
+  const textOut = pairs ? `---\n${out.join('\n')}\n---\n${ported}` : ported;
+  return { text: textOut, notes };
+}
+
+const isDir = (p) => {
+  try {
+    return fs.lstatSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+};
+
+/** The files under dir as sorted forward-slash relative paths; a link anywhere throws (fail closed). */
+function listFiles(dir, base = dir) {
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    const full = path.join(dir, entry.name);
+    if (entry.isSymbolicLink()) throw new Error(`A link inside ${base} is refused: ${path.relative(base, full)}`);
+    if (entry.isDirectory()) out.push(...listFiles(full, base));
+    else if (entry.isFile()) out.push(path.relative(base, full).split(path.sep).join('/'));
+  }
+  return out;
+}
+
+/** The names the plugin has on disk (skill folders, agent files without .md). */
+function onDisk(pluginRoot) {
+  const skillsDir = path.join(pluginRoot, 'skills');
+  const agentsDir = path.join(pluginRoot, 'agents');
+  const skills = isDir(skillsDir) ? fs.readdirSync(skillsDir).filter((n) => isDir(path.join(skillsDir, n))).sort() : [];
+  const agents = isDir(agentsDir) ? fs.readdirSync(agentsDir).filter((n) => n.endsWith('.md')).map((n) => n.slice(0, -3)).sort() : [];
+  return { skills, agents };
+}
+
+/**
+ * The package as files (relative path to text) and notes. Every skill folder and agent file on disk is ported; a name
+ * the plan lists that the plugin lacks, a skill without SKILL.md, and a name the plan does not list each get a note.
+ * @param {{ plan: object, pluginRoot: string, rulesSource?: string }} o plan: buildPluginPlan()'s answer
+ */
+function planPackage({ plan, pluginRoot, rulesSource }) {
+  if (!plan || !plan.files || typeof plan.files !== 'object') throw new Error('A plugin plan from buildPluginPlan() is required');
+  if (typeof pluginRoot !== 'string' || !path.isAbsolute(pluginRoot)) throw new Error('An absolute pluginRoot is required');
+  const files = {};
+  const notes = [];
+  const planned = { skill: plan.files[PLUGIN_LAYOUT.skillsDir] ?? [], agent: plan.files[PLUGIN_LAYOUT.agentsDir] ?? [] };
+  const disk = onDisk(pluginRoot);
+
+  for (const name of disk.skills) {
+    const dir = path.join(pluginRoot, 'skills', name);
+    if (!fs.existsSync(path.join(dir, 'SKILL.md'))) {
+      notes.push(note('skill', name, 'no SKILL.md in the skill folder: not ported, check by hand'));
+      continue;
+    }
+    if (!planned.skill.includes(name)) notes.push(note('skill', name, 'not in the plan\'s skill list (setupPlan.js SKILLS): ported anyway'));
+    for (const rel of listFiles(dir)) {
+      const raw = fs.readFileSync(path.join(dir, rel), 'utf8');
+      const ported = rel.endsWith('.md') ? portMarkdown(raw, { kind: 'skill', name, pluginRoot }) : { text: raw, notes: [] };
+      files[`${PLUGIN_LAYOUT.skillsDir}/${name}/${rel}`] = ported.text;
+      notes.push(...ported.notes);
+    }
+  }
+  for (const name of disk.agents) {
+    if (!planned.agent.includes(name)) notes.push(note('agent', name, 'not in the plan\'s agent list (setupPlan.js AGENTS): ported anyway'));
+    const ported = portMarkdown(fs.readFileSync(path.join(pluginRoot, 'agents', `${name}.md`), 'utf8'), { kind: 'agent', name, pluginRoot });
+    files[`${PLUGIN_LAYOUT.agentsDir}/${name}.md`] = ported.text;
+    notes.push(...ported.notes);
+  }
+  for (const name of planned.skill.filter((n) => !disk.skills.includes(n))) notes.push(note('skill', name, 'in the plan but not in the plugin: not ported'));
+  for (const name of planned.agent.filter((n) => !disk.agents.includes(n))) notes.push(note('agent', name, 'in the plan but not in the plugin: not ported'));
+
+  files[PLUGIN_LAYOUT.manifest] = `${JSON.stringify(plan.files[PLUGIN_LAYOUT.manifest], null, 2)}\n`;
+  files[PLUGIN_LAYOUT.hooks] = `${JSON.stringify(plan.files[PLUGIN_LAYOUT.hooks], null, 2)}\n`;
+  const rules = plan.files[PLUGIN_LAYOUT.rules];
+  const source = rulesSource ?? path.join(pluginRoot, 'scripts', 'orchestrator', 'lib', 'clients', 'antigravity', rules.source);
+  const rulesText = `${fs.readFileSync(source, 'utf8').trimEnd()}\n\nRavenseat CLI: \`node "${String(rules.cliPath).replace(/\\/g, '/')}"\`\n`;
+  if (Buffer.byteLength(rulesText) > rules.maxBytes) throw new Error(`The rule file is over Antigravity's ${rules.maxBytes} byte cap`);
+  files[PLUGIN_LAYOUT.rules] = rulesText;
+  notes.push(note('hooks', PLUGIN_LAYOUT.hooks, 'the hook commands run bridge.cjs from the Ravenseat plugin; the policy needs a host module with resolveContext and decide (policy.js exports createPolicy), until then every hook fails closed'));
+
+  const lines = notes.map((n) => `- ${n.kind} ${n.name}: ${n.note}`);
+  files[NOTES_FILE] = `# PORT-NOTES (Ravenseat for Antigravity)\n\n${UNVERIFIED}\n\n## Notes\n\n${lines.length ? lines.join('\n') : '- none'}\n`;
+  return { files, notes, unverified: true };
+}
+
+/** True when dir is missing, empty, or an earlier build of this plugin (PORT-NOTES.md and plugin.json with its name). */
+function isReplaceableBuild(dir, pluginName) {
+  if (!fs.existsSync(dir)) return true;
+  const st = fs.lstatSync(dir);
+  if (!st.isDirectory()) return false;
+  if (fs.readdirSync(dir).length === 0) return true;
+  try {
+    const manifest = JSON.parse(fs.readFileSync(path.join(dir, PLUGIN_LAYOUT.manifest), 'utf8'));
+    return fs.existsSync(path.join(dir, NOTES_FILE)) && manifest?.name === pluginName;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Writes the package to outDir (absolute; only a missing or empty folder or an earlier build is replaced).
+ * @returns {{ outDir: string, files: string[], notes: object[], unverified: true }}
+ */
+function buildPackage({ plan, pluginRoot, outDir, rulesSource }) {
+  if (typeof outDir !== 'string' || !path.isAbsolute(outDir)) throw new Error('An absolute build folder is required');
+  const pluginName = plan?.files?.[PLUGIN_LAYOUT.manifest]?.name;
+  const pkg = planPackage({ plan, pluginRoot, rulesSource });
+  if (!isReplaceableBuild(outDir, pluginName)) throw new Error(`The build folder is not empty and holds no earlier build: ${outDir}`);
+  if (fs.existsSync(outDir)) listFiles(outDir);
+  fs.rmSync(outDir, { recursive: true, force: true });
+  for (const [rel, text] of Object.entries(pkg.files)) {
+    const file = path.join(outDir, ...rel.split('/'));
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text);
+  }
+  return { outDir, files: Object.keys(pkg.files).sort(), notes: pkg.notes, unverified: true };
+}
+
+/** Do two folders overlap (one is the other or inside it)? lib/pathKey.js form: real paths, case folded where the OS folds. */
+const overlap = (a, b, platform) => PK.inside(a, b, { platform }) || PK.inside(b, a, { platform });
+
+/** The two folders an install may write to: the workspace's `.agents/plugins` and the global `~/.gemini/config/plugins`. */
+function installBases({ projectRoot, home }) {
+  return { workspace: path.join(projectRoot, '.agents', 'plugins'), global: path.join(home, '.gemini', 'config', 'plugins') };
+}
+
+/**
+ * Throws unless target is `<base>/<pluginName>` for one of bases, with no link on the way from the base's parent down
+ * (a junction or symlink could lead the write elsewhere) and no link inside an existing target. Fail closed.
+ */
+function checkTarget(target, { pluginName, bases, buildDir, platform = process.platform }) {
+  if (typeof target !== 'string' || !path.isAbsolute(target) || /[\r\n\0]/.test(target)) throw new Error('The install folder must be an absolute path');
+  if (target.split(/[\\/]+/).some((p) => p === '.' || p === '..')) throw new Error('The install folder must be a plain path (no . or ..)');
+  if (!/^[a-z][a-z0-9-]*$/.test(String(pluginName))) throw new Error('A plugin name in kebab-case is required');
+  const base = Object.values(bases).find((b) => PK.key(path.join(b, pluginName), { platform }) === PK.key(target, { platform }));
+  if (!base) throw new Error('The install folder must be .agents/plugins/<name> in the project or ~/.gemini/config/plugins/<name>');
+  // The path as written and every resolved form (PK.keys): a junction into or out of .claude/worktrees is caught either way,
+  // and before the link walk below, so a worktree reads as a worktree (AG-HOST-SETUP-TEST-1).
+  const forms = [PK.key(target, { platform, real: false }), ...PK.keys(target, { platform })];
+  if (forms.some((k) => k.split('/').some((p, i, a) => p === '.claude' && a[i + 1] === 'worktrees'))) throw new Error('The install folder cannot be in a worktree');
+  if (buildDir && overlap(buildDir, target, platform)) {
+    throw new Error('The install folder and the build folder must not overlap');
+  }
+  // From the folder above the base down to the target: an existing part must be a real folder, not a link.
+  let dir = path.dirname(path.dirname(base));
+  const parts = path.relative(dir, target).split(path.sep).filter(Boolean);
+  for (const part of [null, ...parts]) {
+    if (part) dir = path.join(dir, part);
+    let st = null;
+    try {
+      st = fs.lstatSync(dir);
+    } catch {
+      st = null;
+    }
+    if (st && (st.isSymbolicLink() || !st.isDirectory())) throw new Error(`A link or file on the way to the install folder is refused: ${dir}`);
+  }
+  if (fs.existsSync(target)) listFiles(target);
+  return target;
+}
+
+/** A build folder from buildPackage: plugin.json, hooks.json and PORT-NOTES.md, and no link. */
+function checkBuild(buildDir) {
+  if (typeof buildDir !== 'string' || !path.isAbsolute(buildDir) || !isDir(buildDir)) throw new Error('The build folder is missing');
+  for (const f of [PLUGIN_LAYOUT.manifest, PLUGIN_LAYOUT.hooks, NOTES_FILE]) {
+    if (!fs.existsSync(path.join(buildDir, f))) throw new Error(`The build folder has no ${f}: build it first`);
+  }
+  return listFiles(buildDir);
+}
+
+/** rmSync of an install folder: retries a busy file (EBUSY, EPERM on Windows while a reader holds it). */
+const RM = Object.freeze({ recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+
+const stamp = (now) => new Date(now ?? Date.now()).toISOString().replace(/[:.]/g, '-');
+
+/**
+ * Without apply: what an install would do (nothing is written). With apply: backup of the old folder and a manifest in
+ * backupRoot/<id>, then the build copied to target. A failed copy puts the old folder back.
+ * @param {{ buildDir: string, target: string, backupRoot: string, bases: object, pluginName: string, apply?: boolean,
+ *   now?: number, platform?: string, cp?: typeof fs.cpSync }} o cp: the folder copy (fs.cpSync; a test passes a failing one)
+ */
+function installPackage({ buildDir, target, backupRoot, bases, pluginName, apply = false, now, platform = process.platform, cp = fs.cpSync }) {
+  const files = checkBuild(buildDir);
+  checkTarget(target, { pluginName, bases, buildDir, platform });
+  if (typeof backupRoot !== 'string' || !path.isAbsolute(backupRoot)) throw new Error('An absolute backup folder is required');
+  if (overlap(backupRoot, target, platform) || overlap(backupRoot, buildDir, platform)) {
+    throw new Error('The backup folder must be outside the install and build folders');
+  }
+  const hadPrevious = fs.existsSync(target);
+  const id = stamp(now);
+  const backupDir = path.join(backupRoot, id);
+  const preview = { applied: false, target, files, replaces: hadPrevious, backup: hadPrevious ? backupDir : null, id };
+  if (!apply) return preview;
+  if (fs.existsSync(backupDir)) throw new Error(`A backup with this id exists already: ${backupDir}`);
+
+  fs.mkdirSync(backupDir, { recursive: true });
+  const previousFiles = hadPrevious ? listFiles(target) : [];
+  if (hadPrevious) {
+    cp(target, path.join(backupDir, 'previous'), { recursive: true, errorOnExist: true, force: false });
+    const copied = listFiles(path.join(backupDir, 'previous'));
+    if (copied.join('\n') !== previousFiles.join('\n')) throw new Error('The backup is incomplete: nothing was installed');
+  }
+  const manifest = { target, pluginName, hadPrevious, previousFiles, files, at: new Date(now ?? Date.now()).toISOString(), undone: false };
+  try {
+    fs.rmSync(target, RM);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    cp(buildDir, target, { recursive: true, errorOnExist: true, force: false });
+    // The record only after the copy (AUDIT-1812E-AFTER-1): undo never sees an install that did not happen.
+    fs.writeFileSync(path.join(backupDir, 'install.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+  } catch (e) {
+    fs.rmSync(target, RM);
+    if (hadPrevious) fs.cpSync(path.join(backupDir, 'previous'), target, { recursive: true });
+    throw new Error(`The install failed and the old folder was put back: ${e.message}`);
+  }
+  return { ...preview, applied: true, backup: backupDir };
+}
+
+/**
+ * Puts back what the install with this id replaced (removes the folder it made when there was none). Without apply only
+ * says what it would do. The target is checked again (fail closed).
+ */
+function undoInstall({ backupRoot, id, bases, pluginName = 'ravenseat', apply = false, platform = process.platform, cp = fs.cpSync }) {
+  if (typeof id !== 'string' || !/^[0-9TZ-]+$/.test(id)) throw new Error('An install id (the backup folder name) is required');
+  const backupDir = path.join(backupRoot, id);
+  let manifest;
+  try {
+    manifest = JSON.parse(fs.readFileSync(path.join(backupDir, 'install.json'), 'utf8'));
+  } catch {
+    throw new Error(`No install record for ${id}`);
+  }
+  if (manifest.undone) throw new Error(`The install ${id} is undone already`);
+  const { target, hadPrevious } = manifest;
+  // The plugin name is the caller's (pinned), never the record's: a changed record cannot widen the folders undo touches.
+  if (manifest.pluginName !== pluginName) throw new Error(`The install record is for another plugin than ${pluginName}`);
+  checkTarget(target, { pluginName, bases, platform });
+  const previous = path.join(backupDir, 'previous');
+  if (hadPrevious && !isDir(previous)) throw new Error('The backup copy is missing: nothing was changed');
+  // A link in the backup copy throws here (listFiles), before anything is removed or copied (fail closed).
+  if (hadPrevious) listFiles(previous);
+  // Fail closed on a folder changed since the install (files added or removed): undo would throw that work away.
+  const now = fs.existsSync(target) ? listFiles(target) : [];
+  if ([...now].sort().join('\n') !== [...(manifest.files ?? [])].sort().join('\n')) throw new Error('The install folder changed since the install: undo it by hand from the backup');
+  const preview = { applied: false, target, restores: hadPrevious, removes: !hadPrevious };
+  if (!apply) return preview;
+  // The installed folder is moved aside first, so a failed copy of the backup puts it back (nothing is lost).
+  const aside = `${target}.undo-${id}`;
+  if (fs.existsSync(aside)) throw new Error(`A folder from an earlier undo is in the way: ${aside}`);
+  const present = fs.existsSync(target);
+  if (present) renameWithRetry(target, aside);
+  try {
+    if (hadPrevious) cp(previous, target, { recursive: true, errorOnExist: true, force: false });
+  } catch (e) {
+    fs.rmSync(target, RM);
+    if (present) renameWithRetry(aside, target);
+    throw new Error(`The undo failed and the installed folder was put back: ${e.message}`);
+  }
+  if (present) fs.rmSync(aside, RM);
+  fs.writeFileSync(path.join(backupDir, 'install.json'), `${JSON.stringify({ ...manifest, undone: true }, null, 2)}\n`);
+  return { ...preview, applied: true };
+}
+
+/** The linked worktrees of the repo (the main checkout, the first entry, is no worker's folder), from a git runner. */
+function linkedWorktrees(git) {
+  const roots = [];
+  for (const line of String(git(['worktree', 'list', '--porcelain']) ?? '').split('\n')) {
+    if (line.startsWith('worktree ')) roots.push(line.slice(9).trim());
+  }
+  return roots.slice(1).filter((p) => path.isAbsolute(p));
+}
+
+/**
+ * Can ./bridge.cjs load this policy as a host (it exports resolveContext and decide)? False when it cannot be loaded.
+ * Today policy.js exports createPolicy only, so this is false and --apply refuses (owner decision 18.12).
+ */
+function policyHostReady(file) {
+  try {
+    // test-pick: computed load of the policy module the hook plan names (checked only for its two exports)
+    const m = require(file);
+    return typeof m?.resolveContext === 'function' && typeof m?.decide === 'function';
+  } catch {
+    return false;
+  }
+}
+
+const USAGE = 'Use: ravenseat setup --client antigravity [--scope workspace|global] [--shell cmd|powershell] [--apply], or ravenseat setup --client antigravity --undo <id> [--apply]';
+
+/**
+ * `ravenseat setup --client antigravity`: builds the package (data folder), then lists what an install would write;
+ * --apply installs (backup first), --undo <id> puts an install back. Returns the exit code (0 ok, 1 refused, 2 usage).
+ */
+function cli({ args, pluginRoot, projectRoot, dataFolder, home = os.homedir(), platform = process.platform, git, out = console.log, err = console.error, now, policyReady = policyHostReady }) {
+  const flags = args.filter((a) => a.startsWith('--'));
+  const known = ['--client', '--scope', '--shell', '--apply', '--undo', '--dry'];
+  const bad = flags.filter((f) => !known.includes(f));
+  const valueOf = (flag) => (args.includes(flag) ? String(args[args.indexOf(flag) + 1] ?? '') : null);
+  if (bad.length) {
+    err(`setup --client: unknown option ${bad.join(' ')}. ${USAGE}`);
+    return 2;
+  }
+  if (valueOf('--client') !== 'antigravity') {
+    err(`setup --client: only antigravity is supported. ${USAGE}`);
+    return 2;
+  }
+  const scope = valueOf('--scope') ?? 'workspace';
+  if (!SCOPES.includes(scope)) {
+    err(`setup --client: --scope is workspace or global. ${USAGE}`);
+    return 2;
+  }
+  const apply = args.includes('--apply') && !args.includes('--dry');
+  const data = path.resolve(projectRoot, dataFolder);
+  const bases = installBases({ projectRoot, home });
+  const backupRoot = path.join(data, 'antigravity', 'backups');
+  try {
+    if (args.includes('--undo')) {
+      const r = undoInstall({ backupRoot, id: valueOf('--undo'), bases, apply, platform });
+      out(`${r.applied ? '' : '[DRY] '}${r.restores ? 'restore the earlier folder' : 'remove the installed folder'}: ${r.target}`);
+      if (!r.applied) out('Nothing changed. Add --apply to undo.');
+      return 0;
+    }
+    const pluginName = 'ravenseat';
+    const orch = path.join(pluginRoot, 'scripts', 'orchestrator');
+    const version = JSON.parse(fs.readFileSync(path.join(pluginRoot, '.claude-plugin', 'plugin.json'), 'utf8')).version;
+    const policy = path.join(orch, 'lib', 'clients', 'antigravity', 'policy.js');
+    const hookPlan = buildHookPlan({
+      node: process.execPath,
+      bridge: path.join(orch, 'lib', 'clients', 'antigravity', 'bridge.cjs'),
+      policy,
+      platform,
+      shell: valueOf('--shell') ?? undefined,
+      worktrees: git ? linkedWorktrees(git) : [],
+    });
+    const plan = buildPluginPlan({ pluginName, version, hookPlan, cliPath: path.join(orch, 'ravenseat.mjs'), platform });
+    const buildDir = path.join(data, 'antigravity', 'build', pluginName);
+    const built = buildPackage({ plan, pluginRoot, outDir: buildDir });
+    out(`Built the Antigravity package: ${built.files.length} files, ${built.notes.length} port notes (${path.join(buildDir, NOTES_FILE)}).`);
+    out(UNVERIFIED);
+    const target = path.join(scope === 'global' ? bases.global : bases.workspace, pluginName);
+    // Owner decision 18.12: no install while the bridge cannot load the policy (its hooks would deny every tool call).
+    if (apply && !policyReady(policy)) {
+      err('setup --client antigravity: not installed: there is no policy host yet that the hook bridge can load (resolveContext and decide), so every Antigravity tool call would be denied. The build and the dry run still work.');
+      return 1;
+    }
+    const r = installPackage({ buildDir, target, backupRoot, bases, pluginName, apply, now, platform });
+    if (!r.applied) {
+      out(`[DRY] install to ${target}: ${r.files.length} files${r.replaces ? `, the folder there is backed up to ${r.backup} first` : ''}.`);
+      for (const f of r.files) out(`  ${f}`);
+      out('Nothing written there. Add --apply to install.');
+      return 0;
+    }
+    out(`Installed to ${target}${r.replaces ? ` (backup ${r.backup})` : ''}. Undo: ravenseat setup --client antigravity --undo ${r.id} --apply`);
+    return 0;
+  } catch (e) {
+    err(`setup --client antigravity: ${e.message}`);
+    return 1;
+  }
+}
+
+module.exports = {
+  TOOL_MAP,
+  MODEL_MAP,
+  NOTES_FILE,
+  UNVERIFIED,
+  portMarkdown,
+  planPackage,
+  buildPackage,
+  installBases,
+  checkTarget,
+  installPackage,
+  undoInstall,
+  linkedWorktrees,
+  policyHostReady,
+  cli,
+};

@@ -108,6 +108,22 @@ describe('filterClass with when sections (TOKEN-15)', () => {
   });
 });
 
+describe('toolCatalog: the targeted test line (WEEKEND-REVIEW-1)', () => {
+  const line = (o: object) => MT.toolCatalog(o).split('\n').find((l) => l.startsWith('- targeted tests:')) ?? null;
+  const pkg = { devDependencies: { vitest: '1' } };
+
+  it('tests.runFiles wins over the vitest default, with or without {files}', () => {
+    expect(line({ pkg, runFiles: 'npm run test:unit -- {files}' })).toBe('- targeted tests: `npm run test:unit -- <files>`');
+    expect(line({ runFiles: 'pytest -q' })).toBe('- targeted tests: `pytest -q <files>`');
+  });
+
+  it('no tests.runFiles: vitest projects get the default, others no line', () => {
+    expect(line({ pkg })).toBe('- targeted tests: `npx vitest run <files>`');
+    expect(line({ pkg: {} })).toBeNull();
+    expect(line({ pkg, runFiles: 'npx vitest run {files}', heavy: true })).toBe(line({ pkg, heavy: true }));
+  });
+});
+
 describe('the real template (TOKEN-15)', () => {
   it('a task without gate or evidence labels has no gate task or QA evidence section; one with them has it', () => {
     const plain = MT.filterClass(COMMON, 'K', PLAIN);
@@ -128,7 +144,11 @@ describe('the real template (TOKEN-15)', () => {
       for (const w of ALWAYS) expect(fix, `${w} in a ${cls} fix round`).toContain(w);
       expect(fix).not.toMatch(/<!--|<CLIENT_|<[A-Z_]{4,}>/);
       // The long first-round forms are gone.
-      expect(fix).not.toContain("`grep -n '^#'` on the file first");
+      expect(fix).not.toContain('the Grep tool on `^#` first');
+      // B8-5: the fix round reports through draft-result too, with no --force.
+      expect(fix).toContain('ravenseat draft-result');
+      expect(fix).toContain('--judgement "<folder>/judgement.json"');
+      expect(fix).toContain('no `--force`');
       expect(fix).not.toContain('"id":"<new id>"');
       // Tools: the gate, test and always lines stay; the package name lists go.
       expect(fix).toContain('- targeted tests: `npx vitest run <files>`');
@@ -136,6 +156,26 @@ describe('the real template (TOKEN-15)', () => {
       expect(fix).not.toContain('- npm run:');
       expect(MT.filterClass(COMMON, cls, PLAIN)).toContain('- npm run: docs:checks, lint, redteam');
     }
+  });
+
+  // B8-5 review (tests L3): the first-round Report text is pinned too, not only the fix round's.
+  it('the first-round report goes through draft-result with no --force and names the judgement fields', () => {
+    for (const cls of ['K', 'D', 'D+', 'U']) {
+      const first = MT.filterClass(COMMON, cls, PLAIN);
+      expect(first).toContain('ravenseat draft-result');
+      expect(first).toContain('--judgement "<folder>/judgement.json"');
+      expect(first).toContain('(no `--force`)');
+      expect(first).toContain('(status, summary, ownerQuestions, assumptions, deviations, evidence, wire, gate, door, blast, probe, edge, acceptance, notRun, threatModel, selfReview, redFirst)');
+      // The field mapping: append, door, blast, acceptance and gate each say what goes in them.
+      expect(first).toContain('`append` (append-only files');
+      expect(first).toContain('`door` (`one-way`: hard to undo, or `two-way`)');
+      expect(first).toContain('`blast` (one word: what breaks if wrong)');
+      expect(first).toContain('`acceptance` says for each one, in order, how');
+      expect(first).toContain('gets a `gate` entry `GATE <failure class> @ <file:line>`');
+      expect(first).not.toMatch(/<!--|<CLIENT_|<[A-Z_]{4,}>/);
+    }
+    // A D+ security task's threat model goes in threatModel.
+    expect(MT.filterClass(COMMON, 'D+', { ...PLAIN, security: true })).toContain('they go in `threatModel` in `judgement.json`');
   });
 
   it('a fix-round mission is at least 40 % shorter; the chars before and after are printed', () => {
@@ -187,7 +227,7 @@ describe('the real template (TOKEN-15)', () => {
     const fix = MT.filterClass(common, 'K', FIX);
     expect(fix).toContain('**Gate tasks');
     expect(fix).toContain('**QA evidence:**');
-    expect(fix).toContain("`grep -n '^#'` on the file first");
+    expect(fix).toContain('the Grep tool on `^#` first');
     for (const w of ALWAYS) expect(fix).toContain(w);
   });
 });
@@ -238,7 +278,7 @@ describe('readFirstSizes in tiers (TOKEN-15, TOKEN-15B)', () => {
       '- small.js (lines: 40; must read, see lines 12, 30-35)',
       '- plan.md:10-40 (lines: 500 in all; relevant range, widen it when callers or side effects need it)',
       '- doc.md § 2 (line 3–9) (lines: 20 in all; relevant range, widen it when callers or side effects need it)',
-      '- big.js (lines: 900; other reference: `grep -n` first, then Read a range)',
+      '- big.js (lines: 900; other reference: search it first, then Read a range)',
     ]);
   });
 
@@ -257,7 +297,7 @@ describe('readFirstSizes in tiers (TOKEN-15, TOKEN-15B)', () => {
       '- plan.md:10-40 (lines: 500 in all; must read: this range)',
       '- small.js (lines: 40; must read)',
       '- src.js:5 (lines: 50 in all; relevant range, widen it when callers or side effects need it)',
-      '- big.js (lines: 900; other reference: `grep -n` first, then Read a range)',
+      '- big.js (lines: 900; other reference: search it first, then Read a range)',
     ]);
   });
 
@@ -306,5 +346,29 @@ describe('splitProtocol (TOKEN-15B): a static prefix per class, the per-track pa
     expect(SP.splitProtocol(t, 'K', { fix: true })).toEqual({ prefix: '## P\n\n**Static:** text.', rest: '**Ownership:**\n\nshort\n\nTrack __TRACK__.' });
     expect(SP.splitProtocol(t, 'K', { fix: false }).rest).toBe('**Ownership:**\n\nlong\n\nTrack __TRACK__.');
     expect(() => SP.splitProtocol('<!-- when: fix -->\nx', 'K')).toThrow();
+  });
+});
+
+describe('B8-5: the guard lines and the reading lines the Claude addendum gives', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const M = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/mission.js') as { missionAddendum: () => { template: Record<string, string> } };
+  const t = M.missionAddendum().template;
+
+  it('GUARDS names the state-file refusal with `git commit -F` and the literal-argument rule', () => {
+    const flat = t.GUARDS.replace(/\n\s*/g, ' ');
+    expect(flat).toContain('`gate-evidence`, `owner-log` or `claim-cache`');
+    expect(flat).toContain('`git commit -F <file>`');
+    expect(flat).toContain('A `ravenseat` call stands alone with literal arguments: no `$VAR`, `cd`, `#`');
+    expect(flat).toContain('`edit <id> --add-files` too');
+  });
+
+  it('READING teaches the Grep tool, never Bash `grep -n`', () => {
+    expect(t.READING).toContain('the Grep tool');
+    expect(t.READING).not.toContain('`grep -n');
+    expect(t.READING).not.toContain('grep … | head');
+  });
+
+  it('the shared protocol names no Bash `grep -n` for a track (first round and fix round)', () => {
+    for (const flags of [PLAIN, FIX]) expect(MT.filterClass(COMMON, 'K', flags)).not.toContain('`grep -n');
   });
 });

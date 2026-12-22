@@ -106,6 +106,98 @@ function readDenied(abs, { root, cfg, platform = process.platform } = {}) {
   return null;
 }
 
+/**
+ * The read: false entry a Grep `glob` targets relative to `abs`, or null.
+ * Catches literal prefixes (`vault/**`, `private/*.md` under `docs`), `**` globs (`**\/vault/**`), brace expansions
+ * (`{src,vault}/**`), and narrow wildcard segments (`vau?t/**`, `v[a]ult/**`) without blocking unrelated code globs
+ * (`*.ts`, `src/**`). A glob with several patterns is judged pattern by pattern; an exclusion (`!vault/**`) is never a hit.
+ * Known limit: a broad glob (`*`, `**`) is not a hit, but it does reach the private paths: a ripgrep glob overrides
+ * `.gitignore`.
+ */
+function globDenied(globStr, { abs, root, cfg, platform = process.platform } = {}) {
+  const noRead = entries(cfg).filter((e) => !e.read);
+  if (!noRead.length || !globStr || !abs || !root) return null;
+  const SR = require('./secretReads.js');
+  const fold = (s) => (PK.folds(platform) ? s.toLowerCase() : s);
+  // Base prefixes of `abs` relative to repo root (including '' when `abs` is the repo root or a worktree root).
+  const basePrefixes = [];
+  const rawRels = PK.rels(abs, root, { platform });
+  for (const r of rawRels) {
+    if (r === '') {
+      if (!basePrefixes.includes('')) basePrefixes.push('');
+      continue;
+    }
+    const wtRoot = /^\.claude\/worktrees\/[^/]+$/.test(r);
+    if (wtRoot) {
+      if (!basePrefixes.includes('')) basePrefixes.push('');
+      continue;
+    }
+    const wtSub = /^\.claude\/worktrees\/[^/]+\/(.+)$/.exec(r);
+    const form = wtSub ? wtSub[1] : r;
+    if (!basePrefixes.includes(form)) basePrefixes.push(form);
+  }
+  if (!basePrefixes.length) return null;
+  const GENERIC_SEGMENTS = ['src', 'lib', 'tests', 'docs'];
+  for (const rawCand of SR.globCandidates(globStr)) {
+    const cand = rawCand.replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/\/+$/, '');
+    if (!cand) continue;
+    // 1) Literal path prefix before the first glob metacharacter, resolved against `abs`.
+    const metaIdx = cand.search(/[*?[\]{}]/);
+    const lit = (metaIdx < 0 ? cand : cand.slice(0, metaIdx)).replace(/\/+$/, '');
+    if (lit && !lit.endsWith('/')) {
+      const litPath = metaIdx < 0 || cand[metaIdx] === '/' ? lit : lit.slice(0, Math.max(0, lit.lastIndexOf('/')));
+      if (litPath) {
+        const hit = readDenied(path.resolve(abs, litPath), { root, cfg, platform });
+        if (hit) return hit;
+      }
+    }
+    // 2) Segment-level matching against each read:false entry reachable under `abs`.
+    const segs = cand.split('/').filter(Boolean);
+    for (const e of noRead) {
+      const ep = fold(e.path);
+      for (const base of basePrefixes) {
+        let relEntry = null;
+        if (base === '') relEntry = ep;
+        else if (ep === base) return e;
+        else if (ep.startsWith(`${base}/`)) relEntry = ep.slice(base.length + 1);
+        if (!relEntry) continue;
+        const entrySegs = relEntry.split('/');
+        // Explicit path/subpath mention after `**/` or anywhere in the glob.
+        const candFold = fold(cand);
+        const strippedStar = candFold.replace(/^(?:\*\*\/)+/, '');
+        if (
+          strippedStar === relEntry ||
+          strippedStar.startsWith(`${relEntry}/`) ||
+          candFold.includes(`/${relEntry}/`) ||
+          candFold.endsWith(`/${relEntry}`)
+        ) {
+          return e;
+        }
+        // Narrow wildcard segment targeting the private entry's path segments (e.g. `vau?t/**`, `v[a]ult/notes.txt`).
+        if (segs[0] !== '**' && segs.length >= entrySegs.length) {
+          let allMatch = true;
+          let anyNarrow = false;
+          for (let i = 0; i < entrySegs.length; i++) {
+            const gSeg = segs[i];
+            if (gSeg === '**' || gSeg === '*') {
+              allMatch = false;
+              break;
+            }
+            const re = SR.globBaseToRegex(gSeg);
+            if (!re.test(entrySegs[i])) {
+              allMatch = false;
+              break;
+            }
+            if (!GENERIC_SEGMENTS.every((g) => re.test(g))) anyNarrow = true;
+          }
+          if (allMatch && anyNarrow) return e;
+        }
+      }
+    }
+  }
+  return null;
+}
+
 /** cloudHidden and the private paths as one list (each folder once, with a trailing /). */
 function cloudHiddenOf(cfg) {
   const own = Array.isArray(cfg?.cloudHidden) ? cfg.cloudHidden.filter((x) => typeof x === 'string' && x) : [];
@@ -133,4 +225,4 @@ function removeEntry(list, p) {
   return (Array.isArray(list) ? list : []).filter((e) => readEntry(e).path !== target);
 }
 
-module.exports = { projectPath, entries, problems, matching, readDenied, cloudHiddenOf, addEntry, removeEntry };
+module.exports = { projectPath, entries, problems, matching, readDenied, globDenied, cloudHiddenOf, addEntry, removeEntry };

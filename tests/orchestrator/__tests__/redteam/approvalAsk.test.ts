@@ -14,8 +14,16 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { project, task } from './project';
-import { decide } from './hooks';
+import { decide as runHooks, isHeld } from './hooks';
 import { seedQueue } from '../helpers/seedQueue';
+
+/**
+ * The hooks on the ask path (approvals.dialog on, CQ_TEST_DIALOG=on): every hook case in this file is about the ask
+ * itself, so it says so (TEST-REDTEAM-DIALOG-2). The shipped default turns each ask into a held deny: the
+ * 'approvals.dialog off' case below, and the default of redteam/hooks.ts.
+ */
+const decide = (p: Parameters<typeof runHooks>[0], tool: string, input: Record<string, unknown>, agent?: string, extra: Record<string, unknown> = {}) =>
+  runHooks(p, tool, input, agent, extra, { dialog: 'on' });
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const AA = require('../../../../plugin/scripts/orchestrator/lib/approvalAsk.js');
@@ -136,15 +144,18 @@ describe('through the hooks as hooks.json wires them', () => {
     }
   };
 
-  it('merge --allow-guard from the main session asks with the tip, logs guard-ask, and denies in bypassPermissions', () => {
-    const p = project({ config: { approvals: { ask: true } }, tasks: [task('A')] });
+  // REDTEAM-PERM-1: on the default config (approvals.ask off, queueWork on), not approvals.ask true: the same hold.
+  // --force-red-gate, as OWNER-GUARD-NODIALOG-1 made a bare --allow-guard a deny with an owner-line pointer (no ask);
+  // that deny is held in redteam/permissionRules.test.ts.
+  it('merge --force-red-gate from the main session asks with the tip, logs guard-ask, and denies in bypassPermissions', () => {
+    const p = project({ tasks: [task('A')] });
     p.g(['branch', 'queue/A']);
     const tip = p.g(['rev-parse', '--short=7', 'queue/A']);
-    const d = decide(p, 'Bash', { command: 'ravenseat merge A --allow-guard' }, undefined, { permission_mode: 'default' });
+    const d = decide(p, 'Bash', { command: 'ravenseat merge A --force-red-gate' }, undefined, { permission_mode: 'default' });
     expect(d.decision).toBe('ask');
     expect(d.reason).toContain('ravenseat merge A');
     expect(d.reason).toContain(`track tip ${tip}`);
-    const bypass = decide(p, 'Bash', { command: 'ravenseat merge A --allow-guard' }, undefined, { permission_mode: 'bypassPermissions' });
+    const bypass = decide(p, 'Bash', { command: 'ravenseat merge A --force-red-gate' }, undefined, { permission_mode: 'bypassPermissions' });
     expect(bypass.decision).toBe('deny');
     expect(bypass.reason).toMatch(/your own terminal/);
     expect(decide(p, 'PowerShell', { command: 'ravenseat merge A --force-red-gate' }, undefined, { permission_mode: 'dontAsk' }).decision).toBe('deny');
@@ -154,11 +165,27 @@ describe('through the hooks as hooks.json wires them', () => {
       ['guard-deny', 'push', 'override-flag', 'main'],
       ['guard-deny', 'push', 'override-flag', 'main'],
     ]);
-    expect(JSON.stringify(logged)).not.toContain('--allow-guard');
+    expect(JSON.stringify(logged)).not.toContain('--force-red-gate');
   }, 60_000);
 
-  it('the ordinary merge, receive and settings set from the main session pass without a question', () => {
+  // TEST-REDTEAM-DIALOG-2: the same override with the shipped default (approvals.dialog off, no CQ_TEST_DIALOG): no
+  // dialog, a held deny naming the rule and the owner question, logged as a deny.
+  it('approvals.dialog off (the shipped default): merge --force-red-gate is a held deny with the owner question, never an ask', () => {
     const p = project({ tasks: [task('A')] });
+    p.g(['branch', 'queue/A']);
+    const d = runHooks(p, 'Bash', { command: 'ravenseat merge A --force-red-gate' }, undefined, { permission_mode: 'default' });
+    expect(d.decision).toBe('deny');
+    expect(d.reason).toMatch(/^Held \(override-flag\): /m);
+    expect(d.reason).toContain('Ask the owner in chat');
+    expect(d.outputs.filter((o) => o?.permissionDecision === 'deny').every((o) => isHeld(o?.permissionDecisionReason))).toBe(true);
+  }, 60_000);
+
+  // REDTEAM-PERM-1 review (tests L2): on the default config and on an approvals.ask true project alike.
+  it.each([
+    ['the default config', undefined],
+    ['approvals.ask true', { approvals: { ask: true } }],
+  ])('the ordinary merge, receive and settings set from the main session pass without a question (%s)', (_name, config) => {
+    const p = project({ ...(config ? { config } : {}), tasks: [task('A')] });
     for (const command of ['ravenseat merge A', 'ravenseat receive A', 'ravenseat settings set push.minTasks 5'])
       expect(decide(p, 'Bash', { command }, undefined, { permission_mode: 'auto' }).decision, command).toBeNull();
   }, 60_000);
@@ -205,20 +232,21 @@ describe('through the hooks as hooks.json wires them', () => {
   }, 60_000);
 
   // EX-S18 (PERM-12 review): the layers of queueWorkInForce through the real hook, approvals.ask off throughout.
-  it('the default config asks on merge --allow-guard; queue.json permissions win over the config, both ways', () => {
+  // --force-red-gate keeps the queueWork ask (a bare --allow-guard is the OWNER-GUARD-NODIALOG-1 deny).
+  it('the default config asks on merge --force-red-gate; queue.json permissions win over the config, both ways', () => {
     const p = project({ config: { approvals: { ask: false } }, tasks: [task('A')] });
-    const merge = () => decide(p, 'Bash', { command: 'ravenseat merge A --allow-guard' }).decision;
+    const merge = () => decide(p, 'Bash', { command: 'ravenseat merge A --force-red-gate' }).decision;
     expect(merge()).toBe('ask'); // the default: permissions.enabled and queueWork on
     seedQueue(p.folder, { extra: { permissions: { queueWork: false, queueRead: false } } });
     expect(merge()).toBeNull(); // queue.json turns the groups off over config true
     const c = project({ config: { approvals: { ask: false }, permissions: { queueWork: false, queueRead: false } }, tasks: [task('A')] });
     seedQueue(c.folder, { extra: { permissions: { queueWork: true } } });
-    expect(decide(c, 'Bash', { command: 'ravenseat merge A --allow-guard' }).decision).toBe('ask'); // and on over config false
+    expect(decide(c, 'Bash', { command: 'ravenseat merge A --force-red-gate' }).decision).toBe('ask'); // and on over config false
   }, 60_000);
 
   it('a switch turned off by hand while the written rules remain still asks; a broken record fails closed to ask', () => {
     const p = project({ config: { approvals: { ask: false }, permissions: { queueWork: false, queueRead: false } }, tasks: [task('A')] });
-    const merge = () => decide(p, 'Bash', { command: 'ravenseat merge A --allow-guard' }).decision;
+    const merge = () => decide(p, 'Bash', { command: 'ravenseat merge A --force-red-gate' }).decision;
     expect(merge()).toBeNull(); // no record: the switches alone
     const record = path.join(p.folder, 'permissions-managed.json');
     const written = RULES.rulesFor({ switches: { enabled: true, queueWork: true } }).allow;
@@ -231,26 +259,16 @@ describe('through the hooks as hooks.json wires them', () => {
   }, 60_000);
 });
 
-describe('writtenGroupsOf: the groups a permissions-managed.json record still holds (EX-S18)', () => {
-  it('names each group by its own rules, and nothing for an empty, foreign or broken record', () => {
-    const work = RULES.rulesFor({ switches: { enabled: true, queueWork: true } }).allow;
-    const read = RULES.rulesFor({ switches: { enabled: true, queueRead: true } }).allow;
-    expect(AA.writtenGroupsOf({ allow: [work[0]] })).toEqual({ queueWork: true, queueRead: false });
-    expect(AA.writtenGroupsOf({ allow: [read[0]] })).toEqual({ queueWork: false, queueRead: true });
-    for (const r of [null, {}, { allow: [] }, { allow: 'x' }, { allow: ['Bash(npm run build)', 3] }])
-      expect(AA.writtenGroupsOf(r)).toEqual({ queueWork: false, queueRead: false });
-    // queueWorkOn: the record adds its groups even with the master switch off
-    expect(AA.queueWorkOn({ permissions: { enabled: false } }, null, { allow: [work[0]] })).toEqual({ queueWork: true, queueRead: false });
-    expect(AA.queueWorkOn({ permissions: { enabled: false } }, null, null)).toBe(false);
-  });
-});
+// writtenGroupsOf and queueWorkOn start no hook: lib/__tests__/permissionRulesModel.test.ts (REDTEAM-PERM-1).
 
 // V1 (P0-3, owner decision Q-U2): the user's own subagents (agentGuard.enabled false, the default) get the main
 // session's rules, never weaker ones. Before V1 they fell between the two: no queue agent rule and no main-session ask.
+// REDTEAM-PERM-1: one subagent type through the hook; every other type takes the same path (lib/__tests__/agentGuard.test.ts
+// OTHERS, and P0-3 in lib/__tests__/agentGuardGaps.test.ts).
 describe('an unguarded subagent gets the main session\'s asks', () => {
   it('an override, a gh write and a control file write ask; a queue agent stays denied', () => {
     const p = project({ config: { approvals: { ask: true } }, tasks: [task('A')] });
-    for (const agent of ['general-purpose', 'Explore', 'my-own-helper']) {
+    for (const agent of ['general-purpose']) {
       expect(decide(p, 'Bash', { command: 'ravenseat merge A --allow-guard' }, agent).decision, agent).toBe('ask');
       expect(decide(p, 'Bash', { command: 'gh pr merge 5 --squash' }, agent).decision, agent).toBe('ask');
       expect(decide(p, 'Write', { file_path: path.join(p.repo, 'CLAUDE.md'), content: 'x' }, agent).decision, agent).toBe('ask');
@@ -258,7 +276,7 @@ describe('an unguarded subagent gets the main session\'s asks', () => {
     }
     expect(decide(p, 'Bash', { command: 'ravenseat merge A --allow-guard' }, 'track').decision).toBe('deny');
     expect(decide(p, 'Write', { file_path: path.join(p.repo, 'lib', 'a.ts'), content: 'x' }, 'general-purpose').decision).toBeNull();
-  }, 120_000);
+  }, 60_000);
 });
 
 describe('push of the base in owner mode always asks (push.ownerAsk)', () => {

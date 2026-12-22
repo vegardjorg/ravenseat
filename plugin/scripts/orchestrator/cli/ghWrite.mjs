@@ -102,12 +102,14 @@ function visibilityOf(run) {
   return v;
 }
 
-/** The merged task ids on the first-parent line from..to (from null: the whole line), in merge order. */
+/**
+ * The merged task ids on the first-parent line from..to (from null: the whole line), in merge order.
+ * cicd-RV98: read with pushBatch's BATCH_FORMAT, so the Queue-Task trailer (GITFLOW-1) names the task first and a
+ * squash merge or a conventional commit subject still counts; the old subject rule stays only as the fallback.
+ */
 function mergedIds(from, to) {
-  const RS = String.fromCharCode(0x1e);
-  const US = String.fromCharCode(0x1f);
   const range = from ? `${from}..${to}` : to;
-  const out = gitRead(['log', '--first-parent', `--format=${RS}%H${US}%P${US}%ct${US}%s`, range, '--']);
+  const out = gitRead(['log', '--first-parent', `--format=${PB.BATCH_FORMAT}`, range, '--']);
   if (out == null) return null;
   return PB.summarize(PB.parseRows(out), { prefix: PREFIX }).tasks;
 }

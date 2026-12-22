@@ -2,8 +2,8 @@
 // work.js: efficient work in the Plans room (see docs/board.md).
 // Vanilla JS, no build step, no CDN. All text is set with textContent (via h.el), never innerHTML.
 //
-//   - Keyboard in the list: j and k move, Enter opens the panel, / jumps to the search, 1 to 4 set the priority (Now,
-//     Later, Owner, Drop; Now asks for a category and Drop for a reason in the row menu), c copies the start line (for
+//   - Keyboard in the list: j and k move, Enter opens the panel, / jumps to the search, 1 to 4 do nothing here
+//     (UXD-6: they answer an Inbox proposal on the Roadmap and never change a priority at once), c copies the start line (for
 //     all chosen when something is selected), x marks the row for multi select, Esc clears the selection, f opens
 //     the Filter menu (also on the Roadmap; P4, plans/filter.js).
 //   - Ctrl+K (Cmd+K): the command line. Jumps to a module, project or entry (the matches show the breadcrumb, recently
@@ -20,6 +20,9 @@
 
 (function () {
   const V = window.QueuePlanView;
+  // UXD-6: the Now categories to offer; "before prod" only with plans.launch on.
+  const categories = () =>
+    Object.entries(V.CATEGORY).filter(([k]) => k !== 'for-prod' || window.QueueFeatures?.on?.('plans.launch') !== false);
   const KEY = 'queue-board-key'; // same as board.js (sessionStorage)
   const RECENT_STORAGE = 'queue-board-plans-recent';
   const CHANGED_MS = 12_000; // how long "changed by session" shows
@@ -323,7 +326,7 @@
               h,
               'Category',
               m.category,
-              Object.entries(V.CATEGORY),
+              categories(),
               (v) => (m.category = v),
               'option-cat',
             ),
@@ -564,12 +567,12 @@
       const cat = p.priority === 'now' ? (p.now_category ?? []) : [];
       content = [
         h.el('p', { class: 'plans-menu-title', text: 'Priority' }),
-        ...Object.entries(V.CATEGORY).map(([k, text]) =>
+        ...categories().map(([k, text]) =>
           point(`${V.PRIORITY.now.symbol} Now · ${text}`, cat.length === 1 && cat[0] === k, () =>
             selectPriority(h, p, 'now', k),
           ),
         ),
-        point(`${V.PRIORITY.owner.symbol} Owner`, p.priority === 'owner', () =>
+        point(`${V.PRIORITY.owner.symbol} ${V.PRIORITY.owner.text}`, p.priority === 'owner', () =>
           selectPriority(h, p, 'owner'),
         ),
         point(`${V.PRIORITY.later.symbol} Later`, p.priority === 'later', () =>
@@ -642,7 +645,9 @@
       list,
       h.el('p', {
         class: 'plans-palette-help',
-        text: 'Arrow up and down select, Enter goes, Esc closes.',
+        text:
+          'Arrow up and down select, Enter goes, Esc closes. In the room: j and k move, / searches, f filters, n is a new plan, ' +
+          'and 1 to 4 answer an Inbox proposal (Accept, Edit, Decline, Merge) on the Roadmap; in Plan entries they do nothing.',
       }),
       status,
     );
@@ -772,7 +777,8 @@
         h.message('Select an entry first (Prepare for queue applies to one entry).', true);
         return;
       }
-      const r = V.prepare(p, d);
+      // UXD-6: no legal warning with plans.legal off
+      const r = V.prepare(window.QueueFeatures?.on?.('plans.legal') === false ? { ...p, legal: null } : p, d);
       h.copy(r.line);
       if (r.warnings.length) h.message(`${r.line}\nMark: ${r.warnings.join(' ')}`, true);
     } else if (k.id === 'overview') h.use({ surface: 'overview' });
@@ -800,21 +806,25 @@
       return;
     }
     if (tl.entry) return;
+    const isInbox = tl.surface === 'inbox';
     if (t.type === 'search') {
       e.preventDefault();
-      const f = h.room.querySelector('[data-focus="search"]');
+      const f = h.room.querySelector(isInbox ? '[data-focus="inbox-search"]' : '[data-focus="search"]');
       f?.focus();
       f?.select?.();
       return;
     }
     if (t.type !== 'move') return;
-    const cards = [...h.room.querySelectorAll('[data-roadmap-entry]')];
-    const ids = cards.map((c) => c.dataset.roadmapEntry);
-    const now = active?.closest?.('[data-roadmap-entry]')?.dataset.roadmapEntry ?? null;
+    const attr = isInbox ? 'inboxEntry' : 'roadmapEntry';
+    const sel = isInbox ? '[data-inbox-entry]' : '[data-roadmap-entry]';
+    const linkSel = isInbox ? '.plans-inbox-title' : '.roadmap-card-link';
+    const cards = [...h.room.querySelectorAll(sel)];
+    const ids = cards.map((c) => c.dataset[attr]);
+    const now = active?.closest?.(sel)?.dataset?.[attr] ?? null;
     const next = V.neighborEntry(ids, now, t.direction);
     if (!next) return;
     e.preventDefault();
-    const button = cards[ids.indexOf(next)]?.querySelector('.roadmap-card-link');
+    const button = cards[ids.indexOf(next)]?.querySelector(linkSel);
     button?.focus();
     button?.scrollIntoView?.({ block: 'nearest' });
   }
@@ -848,17 +858,17 @@
       }
       return;
     }
-    // n opens "+ New plan" (P6, plans/capture.js) where its button is: the Roadmap and Plan entries.
+    // n opens "+ New plan" (P6, plans/capture.js) where its button is: the Roadmap, Inbox and Plan entries.
     if (t.type === 'new') {
-      if ((tl.surface === 'roadmap' && !tl.entry) || tl.surface === 'entries') {
+      if (((tl.surface === 'roadmap' || tl.surface === 'inbox') && !tl.entry) || tl.surface === 'entries') {
         e.preventDefault();
         h.openCapture?.();
       }
       return;
     }
-    // P7: on the Roadmap and the plan page, 1 to 4 belong to the Inbox row with focus (plans/triage.js): 1 Accept,
+    // P7: on the Roadmap, Inbox and plan page, 1 to 4 belong to the Inbox row with focus (plans/triage.js): 1 Accept,
     // 2 Edit, 3 Decline, 4 Merge. The row is the card or the proposal block that holds focus, or the open plan page.
-    if (t.type === 'priority' && tl.surface === 'roadmap') {
+    if (t.type === 'priority' && (tl.surface === 'roadmap' || tl.surface === 'inbox')) {
       const holder =
         active?.closest?.('[data-triage]') ??
         active?.closest?.('[data-roadmap-entry]')?.querySelector?.('[data-triage]') ??
@@ -867,7 +877,7 @@
       if (id && h.triageKey?.(id, e.key)) e.preventDefault();
       return;
     }
-    if (tl.surface === 'roadmap') {
+    if (tl.surface === 'roadmap' || tl.surface === 'inbox') {
       roadmapKey(h, t, e, tl, active);
       return;
     }
@@ -900,19 +910,11 @@
       f?.focus();
       f?.select?.();
     } else if (t.type === 'priority') {
-      const p = rowId ? h.entryFor(rowId) : null;
-      if (!p) return;
-      e.preventDefault();
-      const r = V.priorityFromKey(p, t.val);
-      if (r.unchanged)
-        h.message(`${p.id} already has the priority ${V.PRIORITY[t.val]?.text ?? t.val}.`);
-      else if (r.menu === 'now') {
-        if (rowId !== tl.entry) h.selectEntry(rowId);
-        openMenu(h, p.id);
-      } else if (r.menu === 'drop') {
-        if (rowId !== tl.entry) h.selectEntry(rowId);
-        openMenu(h, p.id, 'drop');
-      } else saveDirect(h, { action: 'priority', ...r.group });
+      // UXD-6: 1 to 4 do nothing on Plan entries. They answer an Inbox proposal on the Roadmap, where the proposal
+      // block (and its Undo) is drawn; Plan entries draws no such block, so they never accept or change a priority
+      // here. The priority is set in the row menu; a short hint says so.
+      if (rowId) h.message('1 to 4 answer Inbox proposals on the Roadmap. Set the priority in the row menu.');
+      return;
     } else if (t.type === 'copy') {
       e.preventDefault();
       if (a.marked.size) copySelected(h);

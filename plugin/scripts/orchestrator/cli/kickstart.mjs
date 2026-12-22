@@ -98,6 +98,7 @@ function overview() {
   if (require('./lib/guidance.js').readQuiet(KK.dataFolder())) console.log(`Guidance is quiet (${CLI} guidance guided). Showing this because you asked.\n`);
   console.log(`Project: ${facts.stacks.length ? facts.stacks.join(', ') : 'no known stack found'}`);
   if (facts.checks.length) console.log(`Checks found: ${facts.checks.map((c) => `${c.command} (${c.source})`).join(', ')}`);
+  if (facts.sharedLinks?.length) console.log('Proposal, sharedLinks (not written): ' + facts.sharedLinks.map((l) => l.path + ' (' + l.why + ')').join(', '));
   if (facts.workspace)
     console.log(
       `Workspace (${facts.workspace.tools.join(', ')}): ${facts.workspace.packages
@@ -118,7 +119,8 @@ function overview() {
   for (const s of list.filter((x) => x.state === 'later' && x.key === 'ci' && !x.task)) console.log(`\nCI: ${s.why}`);
   if (knownBugs.open || knownBugs.done)
     console.log(`\nGates from known bugs: ${knownBugs.proposed} waiting for your yes, ${knownBugs.open - knownBugs.proposed} approved, ${knownBugs.done} done (${CLI} gate list).`);
-  console.log(`\nNothing here starts by itself, and you can stop at any step. ${CLI} doctor has the full health check.`);
+  console.log(`\nOptional stack check packs (opt-in only): ${CLI} checks packs --apply`);
+  console.log(`Nothing here starts by itself, and you can stop at any step. ${CLI} doctor has the full health check.`);
 }
 
 function gates() {

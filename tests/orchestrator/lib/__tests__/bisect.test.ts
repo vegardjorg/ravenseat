@@ -35,6 +35,11 @@ describe('culpritOf', () => {
     expect(B.culpritOf({ sha: 'c', parents: ['p1'], subject: "Merge branch 'queue/T-3'" }, tasks)).toBeNull();
     expect(B.culpritOf({ sha: 'c', parents: ['p1', 'p2'], subject: "Merge branch 'other/T-3'" }, tasks)).toBeNull();
   });
+  it('the Queue-Task trailer names the task, also on a one-parent commit and before the subject (GITFLOW-1)', () => {
+    expect(B.culpritOf({ sha: 'd', parents: ['p1'], subject: 'feat: squash', trailer: 'T-3' }, tasks)).toEqual({ id: 'T-3', title: 'third', files: ['lib/c.js'], known: true });
+    expect(B.culpritOf({ sha: 'd', parents: ['p1', 'p2'], subject: "Merge branch 'queue/GONE-1'", trailer: 'T-3' }, tasks)?.id).toBe('T-3');
+    expect(B.culpritOf({ sha: 'd', parents: ['p1'], subject: 'fix: by hand', trailer: '' }, tasks)).toBeNull();
+  });
   it('a custom branch prefix', () => {
     expect(B.culpritOf({ sha: 'b', parents: ['p1', 'p2'], subject: "Merge branch 'q-T-3'" }, tasks, 'q-')?.id).toBe('T-3');
   });

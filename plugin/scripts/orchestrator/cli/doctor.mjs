@@ -365,6 +365,7 @@ function checkConfig() {
   // SEAM-4 & SEAM-5: external commands must be argv lists (no shell strings) with bounded timeouts.
   wrong.push(...require('./lib/mergeHooks.js').setupProblems(own.merge?.hooks));
   wrong.push(...require('./lib/trackLauncher.js').setupProblems(own.tracks));
+  wrong.push(...require('./lib/clientLaunch.js').setupProblems(own.clients));
   wrong.push(...require('./lib/capacityProvider.js').setupProblems(own.capacity));
   wrong.push(...require('./lib/eventStream.js').setupProblems(own.events));
   // The push keys have value rules beyond the type (lib/pushBatch.js setupProblems).
@@ -1153,7 +1154,9 @@ function mcpConfigured() {
  */
 function mcpInstructionsMeasured() {
   try {
-    const T = require('./lib/clients/index.js').clientFor().transcripts;
+    // The host session's transcripts (lib/hostSession.js, HN-3b); a host without them is not measured (null).
+    const T = require('./lib/hostSession.js').hostPart('transcripts');
+    if (!T) return null;
     const file = T.newestTranscript(T.transcriptsDir(MAIN_TREE));
     if (!file) return null;
     const head = T.readSlice(file, 0, MCP_HEAD_BYTES);
@@ -1422,9 +1425,11 @@ export async function cmdDoctor() {
     ['deps', checkDepsAudit], ['links', checkLinks], ['guards', checkGuards], ['guard-decisions', checkGuardDecisions],
     // AUTO-MERGE-1: merge.autoAgreed in one INFO row (lib/autoAgreed.js doctorRow); neither value is a weakened guard.
     ['auto-agreed', () => [require('./lib/autoAgreed.js').doctorRow(CONFIG)]],
+    ['user-hooks', () => require('./lib/userHooks.js').doctorRows(CONFIG, MAIN_TREE)], // HOOKS-1
     ['canary', checkCanary], ['code mode', checkCodeMode], ['mcp-instructions', checkMcpInstructions],
     // BOARD-KEY-1: board.key off is one WARN (any local process, an agent too, can act as the owner on the board).
     ['board key', () => require('./lib/boardKey.js').doctorRows(CONFIG).map((r) => warn(r.name, r.message, r.fix))],
+    ['unused-context', () => require('./lib/doctorSummary.js').unusedContextRows(require('./lib/doctorSummary.js').readContextFacts({ root: MAIN_TREE }), { cli: CLI }).map((r) => info(r.name, r.message, r.fix))],
     ...REPO_CHECKS.map((fn) => [fn.name, fn]),
     ['cloud', checkCloud], ['machine', checkMachine],
     ['limit', () => require('./lib/limitHint.js').doctorRows({ config: CONFIG, queue: readJson(FILE)?.value })],
@@ -1475,6 +1480,7 @@ export async function cmdDoctor() {
   const { rows: checks, hidden } = require('./lib/guidance.js').filterDoctor(every, require('./lib/guidance.js').readQuiet(FOLDER), {
     all: a.includes('--all'),
   });
+  if (a.includes('--bundle')) return (await import('./doctorBundle.mjs')).cmdDoctorBundle(checks);
   const failed = checks.some((c) => c.status === 'FAIL');
   if (a.includes('--json')) console.log(JSON.stringify({ ok: !failed, checks, advice_hidden: hidden, ...(fixed ? { fixed } : {}), ...(journalFixed.length ? { journal: journalFixed } : {}) }, null, 2));
   else {
@@ -1483,6 +1489,7 @@ export async function cmdDoctor() {
     const n = (s) => checks.filter((c) => c.status === s).length;
     console.log(`\n${n('OK')} OK, ${n('WARN')} WARN, ${n('INFO')} INFO, ${n('FAIL')} FAIL${failed ? ' (exit 1)' : ''}. ${fixed && !CONFIG.configError ? `Changed: ${fixed}.` : fixed ? `${fixed}.` : 'Nothing was changed.'}`);
     if (hidden) console.log(`${hidden} advice line(s) not shown: guidance is quiet (${CLI} doctor --all shows them).`);
+    for (const l of require('./lib/doctorSummary.js').summaryLines(checks, { cli: CLI })) console.log(l);
   }
   if (failed) process.exit(1);
 }

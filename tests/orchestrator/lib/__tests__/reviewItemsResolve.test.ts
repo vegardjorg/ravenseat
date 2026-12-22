@@ -42,6 +42,17 @@ describe('resolveItemPath', () => {
     expect(RP.resolveItemPath('other/place/pushBatch.js', BASE)).toMatchObject({ path: null, how: 'dropped' });
   });
 
+  it('KS-S39: a "." segment and backslashes are read in the owned_files spelling (ownedFilesAdd norm)', () => {
+    expect(RP.resolveItemPath('plugin/./scripts/orchestrator/cli/merge.mjs', BASE)).toMatchObject({ path: 'plugin/scripts/orchestrator/cli/merge.mjs', how: 'exact' });
+    expect(RP.resolveItemPath('cli\\merge.mjs', BASE)).toMatchObject({ path: 'plugin/scripts/orchestrator/cli/merge.mjs', how: 'resolved' });
+  });
+
+  it('KS-S37-REST: "a//b" collapses and a trailing "/" stays a folder (the canonical norm, not the old copy)', () => {
+    expect(RP.resolveItemPath('plugin/scripts//orchestrator/cli/merge.mjs', BASE)).toMatchObject({ path: 'plugin/scripts/orchestrator/cli/merge.mjs', how: 'exact' });
+    expect(RP.resolveItemPath('./plugin/scripts/orchestrator/cli/', BASE)).toEqual({ path: 'plugin/scripts/orchestrator/cli/', from: 'plugin/scripts/orchestrator/cli/', how: 'exact' });
+    expect(RP.resolveItemPath('cli/./merge.mjs', null)).toEqual({ path: 'cli/merge.mjs', from: 'cli/merge.mjs', how: 'kept' });
+  });
+
   it('without the base list (git could not list it) nothing is guessed', () => {
     expect(RP.resolveItemPath('pushBatch.js', null)).toEqual({ path: 'pushBatch.js', from: 'pushBatch.js', how: 'kept' });
   });

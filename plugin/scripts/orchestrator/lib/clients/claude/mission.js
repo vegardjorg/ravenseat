@@ -74,11 +74,12 @@ function missionAddendum(ctx = {}) {
       AUTOLOAD: '- `CLAUDE.md` and memory files are loaded automatically: never read them.',
       // Reading and context: how to read in excerpts with the client's tools, and the prompt cache.
       READING: [
-        "- Documents the mission points to: `grep -n '^#'` on the file first, then only the pointed sections with",
+        // B8-5: the Grep tool, not Bash grep (a Bash grep naming a guarded word or a backtick is refused, ~35 a night).
+        "- Documents the mission points to: the Grep tool on `^#` first, then only the pointed sections with",
         '  `offset`/`limit`. If `(line A–B)` follows the pointer, read exactly that range.',
-        '- Files over about 300 lines: `grep -n` first, then Read with `offset`/`limit`. Never read whole neighbouring files',
+        '- Files over about 300 lines: Grep first, then Read with `offset`/`limit`. Never read whole neighbouring files',
         '  "for context", and never the same file in full twice.',
-        "- Keep Bash output short: `grep … | head`, `sed -n 'a,bp'`, never `cat` of large files. Read gate logs in excerpts.",
+        '- Search with Grep and Glob, not Bash `grep`/`find`; keep Bash output short (`| head`). Read gate logs in excerpts.',
         '- Make independent calls in the same turn. No sleep, poll or wait loops (the prompt cache expires after 5 minutes);',
         '  if a call answers `IN_PROGRESS`, continue with the command it prints.',
         '- `ravenseat gates` in the foreground with Bash timeout 600000, never `run_in_background`. On a `RUNNING` line, run',
@@ -92,10 +93,15 @@ function missionAddendum(ctx = {}) {
         '  `npm install` and `npx` of a package not in `package.json` or `node_modules/.bin` are denied: use "Tools here"',
         '  or name it in the report.',
         ...wrap(
-          `- The push guard also denies every \`git push\` and every queue command except \`${allowedQueueCommands().join(', ')}\`` +
+          `- It also denies every \`git push\` and every queue command except \`${allowedQueueCommands().join(', ')}\`` +
             ' (no `merge`, `set`, other `edit`, `approve`, `resolve`, `undo`, `--allow-guard`, `--force` or `--by owner`).' +
-            ' `--add-files` adds only a free file.',
+            ' `--add-files`: free files only.',
         ),
+        // B8-5: the two most common track refusals (push:state-file, push:queue-command).
+        '- A Bash line naming `gate-evidence`, `owner-log` or `claim-cache` is refused (state file): Read or Grep it, and',
+        '  `git commit -F <file>` for a message that names one.',
+        '- A `ravenseat` call stands alone with literal arguments: no `$VAR`, `cd`, `#`, `&&` or `>`',
+        '  (`edit <id> --add-files` too).',
       ].join('\n'),
       // Decide or ask: how a question that blocks the whole track reaches the orchestrator.
       ASK_BLOCKING: '; SendMessage to the orchestrator only when\n  the question blocks the whole track',

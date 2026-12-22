@@ -2,10 +2,11 @@
 // clients/antigravity/facts.js: the Antigravity facts the adapter builds on (hook events, tool names, models,
 // workspace modes, the `agy` CLI flags, the plugin layout), each with source and date.
 //
-// TO BE CHECKED: none of these was run against an installed Antigravity or `agy` (AG-INT-1 did not run either; the
-// prototype found no `agy` on PATH on 2026-12-07). Check them against the installed version's docs and `agy --help`
-// before anything is registered or installed, and set SOURCE.checkedAgainstHelp to the version and the date when done.
-// The open questions A1-A5 in plans/antigravity-orchestrator-build-plan-2026-12-07.md say which of them matter first.
+// Checked: CLI_FLAGS against `agy --help` of agy 1.6.1 on 2026-12-19 (AGW-2, AGW-3); every flag there is in the help.
+// TOOLS against the tools agy 1.6.1 declares (AGW-3 hand run, 2026-12-19).
+// TO BE CHECKED: HOOK_EVENTS, MODELS, WORKSPACE_MODES and PLUGIN_LAYOUT. `agy --help` does not list them, so
+// they still come from the docs only; check them against a running Antigravity (AGW-3, open questions A1-A5 in
+// plans/antigravity-orchestrator-build-plan-2026-12-07.md) before anything is registered or installed.
 //
 // Source: plans/antigravity-orchestrator-research-2026-12-07.md and the prototype in plans/antigravity-adapter-prototype/
 // (facts.js, 2026-12-07), which read Antigravity's built-in docs and the web docs listed in SOURCE. The URLs are
@@ -34,29 +35,28 @@ const SOURCE = Object.freeze({
     'https://antigravity.google/docs/sandbox.md',
     'https://antigravity.google/docs/permissions.md',
   ]),
-  checkedAgainstHelp: null,
+  checkedAgainstHelp: 'agy 1.6.1, 2026-12-19 (CLI_FLAGS only)',
+  toolsCheckedAgainst: 'agy 1.6.1, 2026-12-19 (AGW-3 hand run: the tools the client declares)',
 });
 
 /** The hook events Antigravity documents (no PreCompact, no SubagentStart: see the build plan, B3). */
 const HOOK_EVENTS = Object.freeze(['SessionStart', 'PreToolUse', 'PostToolUse', 'PreInvocation', 'PostInvocation', 'Stop']);
 
-/** Antigravity's tool names, grouped by what the queue cares about. */
+/**
+ * Antigravity's tool names, grouped by what the queue cares about: exactly the 17 tools agy 1.6.1 declares (AGW-3 hand
+ * run, 2026-12-19). The older doc names (grep_search, find_by_name, list_dir, write_to_file, replace_file_content,
+ * multi_replace_file_content, view_file, view_file_outline, view_code_item, update_focus) are gone: 1.6.1 has no search
+ * or list tool, an agent searches with run_command. swarm starts subagents, so it is a subagent tool (delegation guard).
+ */
 const TOOLS = Object.freeze({
   shell: Object.freeze(['run_command']),
   taskControl: Object.freeze(['manage_task']),
-  write: Object.freeze(['write_file', 'edit_file', 'write_to_file', 'replace_file_content', 'multi_replace_file_content']),
-  read: Object.freeze([
-    'read_file',
-    'view_file',
-    'view_file_outline',
-    'view_code_item',
-    'grep_search',
-    'find_by_name',
-    'list_dir',
-  ]),
-  subagent: Object.freeze(['define_subagent', 'invoke_subagent', 'send_message', 'manage_subagents', 'run_workflow']),
-  bookkeeping: Object.freeze(['update_focus', 'update_steps', 'list_plugin_accounts', 'search_marketplace']),
+  write: Object.freeze(['write_file', 'edit_file']),
+  read: Object.freeze(['read_file']),
+  subagent: Object.freeze(['define_subagent', 'invoke_subagent', 'send_message', 'manage_subagents', 'run_workflow', 'swarm']),
+  bookkeeping: Object.freeze(['update_steps']),
   wait: Object.freeze(['schedule', 'ask_question']),
+  other: Object.freeze(['search_web', 'list_resources', 'read_resource']),
 });
 
 /** The model tiers invoke_subagent takes. */
@@ -65,7 +65,13 @@ const MODELS = Object.freeze(['inherit', 'flash_lite', 'flash', 'pro']);
 /** invoke_subagent's Workspace modes (what each does in practice is open question A1). */
 const WORKSPACE_MODES = Object.freeze(['inherit', 'share', 'branch']);
 
-/** The `agy` headless flags (to be checked against `agy --help`). */
+/**
+ * The `agy` headless flags, checked against `agy --help` (agy 1.6.1, 2026-12-19, AGW-3): `-p` is the short alias for
+ * `--print`; `--output-format` takes text, json or stream-json; `--sandbox` runs with terminal restrictions;
+ * `--agent` picks the agent for the session. New in 1.6.1: `--add-dir` (one more folder in the workspace),
+ * `--json-schema` (structured final answer), `--mode`, `--effort`, `--settings`, and `agy plugin validate --strict
+ * --json` (pluginValidate, the check a built package must pass). Data only: dispatch still uses the first six.
+ */
 const CLI_FLAGS = Object.freeze({
   bin: 'agy',
   prompt: '-p',
@@ -73,6 +79,12 @@ const CLI_FLAGS = Object.freeze({
   streamJson: 'stream-json',
   sandbox: '--sandbox',
   agent: '--agent',
+  addDir: '--add-dir',
+  jsonSchema: '--json-schema',
+  mode: '--mode',
+  effort: '--effort',
+  settings: '--settings',
+  pluginValidate: Object.freeze(['plugin', 'validate', '--strict', '--json']),
 });
 
 /** The plugin folder layout. A native plugin has hooks.json at the plugin root; a rule file is capped at 24 KB. */

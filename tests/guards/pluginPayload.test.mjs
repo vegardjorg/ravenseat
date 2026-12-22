@@ -107,6 +107,7 @@ function pluginFiles() {
     cwd: ROOT,
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
+    windowsHide: true,
   });
   assert.equal(r.status, 0, `git ls-files failed: ${r.stderr}`);
   const seen = new Set();

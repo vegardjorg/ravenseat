@@ -303,7 +303,9 @@ describe('runNode: a time limit and a clean environment for a nested run', () =>
       RAVENSEAT_TRACK: 'REAL-1',
       RAVENSEAT_HIDE_WINDOWS: 'off',
     } as NodeJS.ProcessEnv;
+    // TESTRAM-2 (5ad76bf7a): cleanEnv also carries QUEUE_GATE_DETACH, default off (no detached gate worker from a child).
     expect(cleanEnv({ QUEUE_ROOT: 'C:/tmp/x', PATH: undefined }, from)).toEqual({
+      QUEUE_GATE_DETACH: 'off',
       QUEUE_GATE_QUEUE: 'off',
       QUEUE_ROOT: 'C:/tmp/x',
       RAVENSEAT_HIDE_WINDOWS: 'off',
@@ -318,6 +320,6 @@ describe('runNode: a time limit and a clean environment for a nested run', () =>
     const env = cleanEnv({ QUEUE_ROOT: folder }, { ...process.env, RAVENSEAT_GATE_PARENT: '4242', QUEUE_SESSION: 's' });
     const r = runNode(script, [], { env, timeoutMs: 30_000 });
     expect(r.code, r.out).toBe(0);
-    expect(r.stdout).toBe('QUEUE_GATE_QUEUE,QUEUE_ROOT');
+    expect(r.stdout).toBe('QUEUE_GATE_DETACH,QUEUE_GATE_QUEUE,QUEUE_ROOT');
   }, 60_000);
 });

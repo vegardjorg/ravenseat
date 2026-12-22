@@ -751,7 +751,8 @@ function resolveWaitsLines(list, { max = 10 } = {}) {
  * Resolve with an answer writes the answer into the mission: a bonus "OWNER_ANSWER <sp> (<date>): <answer>" on each task that
  * waits on the question and is not done, cancelled or external (same mechanism as `queue.mjs edit --bonus`, so
  * the track block and the prompt get the decision). Idempotent: if the same answer for the same question is already there, it is
- * not added again. Without an answer nothing happens. Mutates the queue.
+ * not added again. Without an answer nothing happens. Mutates the queue. A hook's answer (opts.by hook:<name>) is written
+ * as "HOOK_ANSWER <sp> (hook:<name>): <answer>" instead, so a mission never shows it as the owner's word.
  * @returns {{ id: string, sp: string }[]} the additions that were made
  */
 /**
@@ -766,10 +767,13 @@ function registeredOn(o) {
   return out;
 }
 
-function ownerAnswerBonus(queue, ids, answer, now = new Date().toISOString()) {
+function ownerAnswerBonus(queue, ids, answer, now = new Date().toISOString(), { by = null } = {}) {
   const s = answer == null ? '' : String(answer).trim();
   if (!s) return [];
   const date = String(now).slice(0, 10);
+  // HOOKS-3: an answer a user hook gave (by hook:<name>) is never written as the owner's: HOOK_ANSWER, with the hook.
+  const hook = typeof by === 'string' && /^hook:\S/.test(by) ? by : null;
+  const head = (sp) => (hook ? `HOOK_ANSWER ${sp} (${hook})` : `OWNER_ANSWER ${sp} (${date})`);
   const added = [];
   for (const sp of [...new Set(ids ?? [])]) {
     for (const o of queue?.tasks ?? []) {
@@ -778,11 +782,11 @@ function ownerAnswerBonus(queue, ids, answer, now = new Date().toISOString()) {
       const fromFor = (Array.isArray(o.bonus) ? o.bonus : []).some(
         (t) =>
           typeof t?.text === 'string' &&
-          t.text.startsWith(`OWNER_ANSWER ${sp} (`) &&
+          t.text.startsWith(hook ? `${head(sp)}: ` : `OWNER_ANSWER ${sp} (`) &&
           t.text.endsWith(`): ${s}`),
       );
       if (fromFor) continue;
-      if (!addToBonus(o, `OWNER_ANSWER ${sp} (${date}): ${s}`, now)) added.push({ id: o.id, sp });
+      if (!addToBonus(o, `${head(sp)}: ${s}`, now)) added.push({ id: o.id, sp });
     }
   }
   return added;

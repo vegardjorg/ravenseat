@@ -154,6 +154,170 @@ function inboxRows(reg, tasks = [], projects = {}) {
   });
 }
 
+/** Common words excluded from inbox token similarity matching (L4). */
+const STOP_WORDS = new Set([
+  'the', 'and', 'for', 'with', 'that', 'this', 'from', 'into', 'when', 'where', 'what', 'which', 'should', 'could',
+  'would', 'about', 'after', 'before', 'only', 'also', 'more', 'less', 'make', 'add', 'fix', 'use', 'using', 'used',
+  'plan', 'task', 'tasks', 'queue', 'file', 'files', 'code', 'check', 'need', 'needs', 'not', 'are', 'but', 'have',
+]);
+
+/** Normalized significant words (length >= 3, Unicode-aware, splits on `-`/`_`/`/`, deduplicated) for L4 pre-matching. */
+function significantWords(text) {
+  const out = new Set();
+  for (const w of String(text ?? '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .split(/\s+/)) {
+    if (w.length < 3 || STOP_WORDS.has(w)) continue;
+    out.add(w);
+  }
+  return out;
+}
+
+/** Jaccard similarity and overlap count between two word sets. */
+function wordOverlap(aSet, bSet) {
+  if (!aSet.size || !bSet.size) return { shared: 0, score: 0 };
+  let shared = 0;
+  for (const w of aSet) if (bSet.has(w)) shared++;
+  const union = aSet.size + bSet.size - shared;
+  return { shared, score: union > 0 ? shared / union : 0 };
+}
+
+/**
+ * L4: deterministic Inbox pre-matching (no LLM). Computes duplicate candidates (against other Inbox entries and sorted
+ * plans), suggested project from project keys/titles, item age & staleness, and duplicate clusters within the Inbox.
+ * Pure, no I/O.
+ */
+function prematchInbox(reg, tasks = [], projects = {}, { now = Date.now(), staleDays = 30 } = {}) {
+  const allEntries = (reg?.entries ?? []).filter((p) => p && p.priority !== 'drop');
+  const inboxList = inboxSummary(reg, tasks).ids;
+  const inboxSet = new Set(inboxList);
+  const byId = new Map(allEntries.map((p) => [p.id, p]));
+  const wordsById = new Map();
+  for (const p of allEntries) {
+    wordsById.set(p.id, significantWords(`${p.title ?? ''} ${p.summary ?? ''}`));
+  }
+  const projectList = Object.entries(projects ?? {})
+    .filter(([k]) => k !== PROJECT)
+    .map(([key, val]) => ({
+      key,
+      title: String(val?.title ?? '').toLowerCase(),
+      words: significantWords(`${key.replace(/[-_]/g, ' ')} ${val?.title ?? ''}`),
+    }));
+
+  const items = [];
+  const edgeMap = new Map();
+  let staleCount = 0;
+  let duplicateCount = 0;
+
+  for (const id of inboxList) {
+    const p = byId.get(id);
+    if (!p) continue;
+    const words = wordsById.get(id) ?? new Set();
+    const rawText = `${p.title ?? ''} ${p.summary ?? ''}`.toLowerCase();
+    const atMs = Date.parse(p.inbox?.at ?? '');
+    const ageDays = Number.isFinite(atMs) ? Math.max(0, Math.floor((now - atMs) / 86_400_000)) : null;
+    const stale = ageDays != null && ageDays >= staleDays;
+    if (stale) staleCount++;
+
+    // Duplicate candidates across all active plans (both inbox and sorted).
+    const duplicates = [];
+    for (const other of allEntries) {
+      if (other.id === id) continue;
+      const oWords = wordsById.get(other.id) ?? new Set();
+      const { shared, score } = wordOverlap(words, oWords);
+      if (score >= 0.45 || (shared >= 3 && score >= 0.25)) {
+        duplicates.push({
+          id: other.id,
+          title: other.title,
+          score: Math.round(score * 100) / 100,
+          shared,
+          inInbox: inboxSet.has(other.id),
+        });
+        if (inboxSet.has(other.id)) {
+          const pair = id < other.id ? `${id}\0${other.id}` : `${other.id}\0${id}`;
+          if (!edgeMap.has(pair)) edgeMap.set(pair, { a: id < other.id ? id : other.id, b: id < other.id ? other.id : id, score: Math.round(score * 100) / 100 });
+        }
+      }
+    }
+    duplicates.sort((x, y) => y.score - x.score || y.shared - x.shared || x.id.localeCompare(y.id));
+    if (duplicates.length) duplicateCount++;
+
+    // Deterministic project suggestion by word-bounded project key/title token match (floor >= 2, tie-break by key).
+    const rawTokens = new Set(
+      rawText
+        .replace(/[^\p{L}\p{N}-]+/gu, ' ')
+        .split(/\s+/)
+        .filter(Boolean),
+    );
+    const hasPhrase = (phrase) => {
+      if (!phrase) return false;
+      const parts = phrase
+        .replace(/[^\p{L}\p{N}]+/gu, ' ')
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean);
+      if (!parts.length) return false;
+      if (parts.length === 1) return rawTokens.has(parts[0]) || words.has(parts[0]);
+      const normalized = ` ${rawText.replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
+      return normalized.includes(` ${parts.join(' ')} `);
+    };
+    let suggestedProject = null;
+    let bestProjScore = 1;
+    for (const proj of projectList) {
+      let s = 0;
+      if (proj.key.length >= 3 && hasPhrase(proj.key.toLowerCase())) s += 3;
+      if (proj.title.length >= 4 && hasPhrase(proj.title)) s += 2;
+      for (const pw of proj.words) if (words.has(pw)) s += pw.length >= 8 ? 2 : 1;
+      if (s > bestProjScore || (s === bestProjScore && suggestedProject && proj.key.localeCompare(suggestedProject.project) < 0)) {
+        bestProjScore = s;
+        suggestedProject = { project: proj.key, score: s };
+      }
+    }
+
+    items.push({
+      id,
+      title: p.title,
+      at: p.inbox?.at ?? null,
+      ageDays,
+      stale,
+      hasProposal: Boolean(p.proposal),
+      suggestedProject,
+      duplicates: duplicates.slice(0, 5),
+    });
+  }
+
+  // Group inbox-to-inbox duplicate edges into connected clusters.
+  const adj = new Map();
+  for (const e of edgeMap.values()) {
+    if (!adj.has(e.a)) adj.set(e.a, []);
+    if (!adj.has(e.b)) adj.set(e.b, []);
+    adj.get(e.a).push(e.b);
+    adj.get(e.b).push(e.a);
+  }
+  const visited = new Set();
+  const clusters = [];
+  for (const id of inboxList) {
+    if (visited.has(id) || !adj.has(id)) continue;
+    const comp = [];
+    const stack = [id];
+    visited.add(id);
+    while (stack.length) {
+      const cur = stack.pop();
+      comp.push(cur);
+      for (const nxt of adj.get(cur) ?? []) {
+        if (!visited.has(nxt)) {
+          visited.add(nxt);
+          stack.push(nxt);
+        }
+      }
+    }
+    if (comp.length >= 2) clusters.push({ members: comp.sort() });
+  }
+
+  return { total: items.length, staleCount, duplicateCount, items, clusters };
+}
+
 module.exports = {
   TITLE_MAX,
   TEXT_SOFT,
@@ -166,4 +330,5 @@ module.exports = {
   inboxSummary,
   inboxLine,
   inboxRows,
+  prematchInbox,
 };

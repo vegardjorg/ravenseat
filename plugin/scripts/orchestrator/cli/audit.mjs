@@ -4,8 +4,10 @@
 // Every rule about units, states, verdicts, findings, the diff and SARIF is in lib/auditLedger.js; this module owns the
 // files and calls that module. Design: plans/ext-review-security-audit-skill-2026-12-06.md sections 3.2 to 3.6.
 //
-//   ravenseat audit init [<lens>] [<path>...] [--max-files N] [--max-lines N] [--json]
-//        a new run: `git ls-tree -r HEAD` under the scope, files grouped by folder into parts (a folder whose whole
+//   ravenseat audit init [<lens>] [<path>...] [--max-files N] [--max-lines N] [--exclude <glob>]... [--json]
+//        a new run: `git ls-tree -r HEAD` under the scope minus non-code files (DEFAULTS.excludeExtensions: style
+//        sheets, images, fonts, .md, .lock, .map) and every --exclude glob (repeatable; recorded in run.json
+//        `excluded` so a re-run is comparable), files grouped by folder into parts (a folder whose whole
 //        subtree fits the cap, about 40 files or 4,000 lines, is one part; a bigger folder keeps its own files and
 //        splits into its subfolders), one unit per part x checklist section. Each part gets a `tree` hash of its blob
 //        ids. A re-run of the same lens carries a unit whose tree and checklist items are unchanged (`carried`, listed),
@@ -65,7 +67,50 @@ export const DEFAULTS = Object.freeze({
   tokenBudget: 150_000,
   minSteps: 3,
   unitTokens: 2000,
+  // Files no audit lens reads as code (style sheets, images, fonts, docs, lock files, source maps): left out of the
+  // parts, so one large style sheet never makes a part oversized or inflates the token estimate (AU-5).
+  excludeExtensions: Object.freeze(['css', 'scss', 'less', 'svg', 'png', 'jpg', 'jpeg', 'gif', 'ico', 'webp', 'woff', 'woff2', 'ttf', 'md', 'lock', 'map']),
 });
+
+/**
+ * A regular expression for one --exclude glob: `*` within a segment, `**` across folders, `?` one character. A
+ * pattern without a slash matches the file or folder name anywhere (`*.css`, `vendor`); one with a slash matches
+ * from the repo root (`docs/**`, `plugin/x`); a matched folder takes its whole subtree.
+ */
+export function excludeRegex(glob) {
+  const g = String(glob || '').trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+  if (!g) throw fail('--exclude needs a glob such as "*.css" or "docs/**"');
+  let r = '';
+  for (let i = 0; i < g.length; i++) {
+    const c = g[i];
+    if (c === '*' && g[i + 1] === '*') {
+      i++;
+      if (g[i + 1] === '/') {
+        i++;
+        r += '(?:.*/)?';
+      } else r += '.*';
+    } else if (c === '*') r += '[^/]*';
+    else if (c === '?') r += '[^/]';
+    else r += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(`${g.includes('/') ? '^' : '(?:^|/)'}${r}(?:/.*)?$`, 'i');
+}
+
+/** Splits tracked paths into kept and excluded (by the default extension list and the --exclude globs). */
+export function excludeFiles(paths, { extensions = DEFAULTS.excludeExtensions, globs = [] } = {}) {
+  const ext = new Set(extensions.map((e) => String(e).toLowerCase().replace(/^\./, '')));
+  const res = globs.map(excludeRegex);
+  const kept = [];
+  const excluded = [];
+  for (const p of paths) {
+    const base = p.slice(p.lastIndexOf('/') + 1);
+    const dot = base.lastIndexOf('.');
+    const e = dot > 0 ? base.slice(dot + 1).toLowerCase() : '';
+    if ((e && ext.has(e)) || res.some((re) => re.test(p))) excluded.push(p);
+    else kept.push(p);
+  }
+  return { kept, excluded };
+}
 
 const LENS_NAME_RE = /^[a-z][a-z0-9-]{1,30}$/;
 const ITEM_ID_RE = /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+$/;
@@ -335,7 +380,7 @@ function checklistFor(root, run) {
 
 // ---------------------------------------------------------------- init
 
-export function auditInit({ root, dataDir, lens = DEFAULTS.lens, paths = [], now = Date.now(), maxFiles, maxLines, config = {} } = {}) {
+export function auditInit({ root, dataDir, lens = DEFAULTS.lens, paths = [], exclude = [], now = Date.now(), maxFiles, maxLines, config = {} } = {}) {
   const cl = loadChecklist({ root, lens });
   const limits = {
     maxFiles: Number(maxFiles ?? config.maxFiles ?? DEFAULTS.maxFiles),
@@ -350,8 +395,16 @@ export function auditInit({ root, dataDir, lens = DEFAULTS.lens, paths = [], now
     scope.push(n);
   }
   const base = git(root, ['rev-parse', 'HEAD']).trim();
-  const entries = A.parseLsTree(git(root, ['ls-tree', '-r', '-z', 'HEAD', '--', ...scope]));
-  if (!entries.length) throw fail(`no tracked files under ${scope.join(', ') || 'the repo'} at HEAD`);
+  const tracked = A.parseLsTree(git(root, ['ls-tree', '-r', '-z', 'HEAD', '--', ...scope]));
+  if (!tracked.length) throw fail(`no tracked files under ${scope.join(', ') || 'the repo'} at HEAD`);
+  const globs = [...new Set(exclude.map((g) => String(g).trim()).filter(Boolean))];
+  const split = excludeFiles(
+    tracked.map((e) => e.path),
+    { globs },
+  );
+  const keep = new Set(split.kept);
+  const entries = tracked.filter((e) => keep.has(e.path));
+  if (!entries.length) throw fail(`every tracked file under ${scope.join(', ') || 'the repo'} is excluded (${split.excluded.length} files); narrow --exclude`);
   const dirty = git(root, ['status', '--porcelain', '--untracked-files=no', '--', ...scope]).trim() !== '';
   const blob = new Map(entries.map((e) => [e.path, e.blob]));
   const parts = partition(
@@ -412,6 +465,8 @@ export function auditInit({ root, dataDir, lens = DEFAULTS.lens, paths = [], now
     created: iso(now),
     status: 'open',
     limits,
+    // What init left out, so a re-run is comparable: the extension list, the --exclude globs and the files.
+    excluded: { extensions: [...DEFAULTS.excludeExtensions], globs, files: [...split.excluded].sort() },
     parts: partInfo,
   };
   writeJson(path.join(dir, 'run.json'), run);
@@ -420,7 +475,7 @@ export function auditInit({ root, dataDir, lens = DEFAULTS.lens, paths = [], now
   appendLog(dir, [
     { t: iso(now), run: id, event: 'run-start', base, dirty, prior: run.prior, units: units.length, carried, parts: parts.length },
   ]);
-  return { run, units, carried, oversized: parts.filter((p) => p.oversized).map((p) => p.part), dir };
+  return { run, units, carried, oversized: parts.filter((p) => p.oversized).map((p) => p.part), excluded: split.excluded.length, dir };
 }
 
 // ---------------------------------------------------------------- next
@@ -887,7 +942,9 @@ export function auditSarif({ root, dataDir, runId, lens, out } = {}) {
 
 const HELP_TEXT = [
   'Use: ravenseat audit <init|next|record|resume|diff|report|sarif> ...',
-  '  init [<lens>] [<path>...] [--max-files N] [--max-lines N]   a new run (default lens: security)',
+  '  init [<lens>] [<path>...] [--max-files N] [--max-lines N] [--exclude <glob>]...',
+  '                                                              a new run (default lens: security; style sheets, images,',
+  '                                                              fonts, .md, .lock and .map files are always left out)',
   '  next [--n N] [--tokens T] [--unit <id>]                     hand out planned units (cap and token budget)',
   '  record <file>                                               record the agent answers (whole or nothing)',
   '  resume [--shallow]                                          units handed out but not answered back to planned',
@@ -911,23 +968,33 @@ export async function cmdAudit() {
     return n;
   };
   const print = (obj, text) => console.log(json ? JSON.stringify(obj, null, 2) : text);
-  const withValue = ['--run', '--lens', '--n', '--tokens', '--unit', '--out', '--max-files', '--max-lines'];
+  const withValue = ['--run', '--lens', '--n', '--tokens', '--unit', '--out', '--max-files', '--max-lines', '--exclude'];
   try {
     if (sub === 'init') {
       const args = positional(2, withValue);
       const hasLens = args.length && LENS_NAME_RE.test(args[0]) && fs.existsSync(path.join(SHIPPED, `${args[0]}.json`));
+      // Only the value right after each --exclude: a scope path after it stays a scope path. A trailing --exclude or
+      // one followed by another flag is a usage error, never dropped silently.
+      const exclude = [];
+      a.forEach((x, i) => {
+        if (x !== '--exclude') return;
+        const v = a[i + 1];
+        if (v === undefined || String(v).startsWith('--')) die('audit init: --exclude needs a glob, e.g. --exclude "*.css" or --exclude "docs/**"', 1);
+        exclude.push(v);
+      });
       const r = auditInit({
         ...base,
         lens: hasLens ? args[0] : lens,
         paths: hasLens ? args.slice(1) : args,
         maxFiles: num('--max-files'),
         maxLines: num('--max-lines'),
+        exclude,
       });
       print(
-        { run: r.run.id, units: r.units.length, carried: r.carried, parts: Object.keys(r.run.parts).length, oversized: r.oversized, dir: r.dir },
+        { run: r.run.id, units: r.units.length, carried: r.carried, parts: Object.keys(r.run.parts).length, oversized: r.oversized, excluded: r.excluded, dir: r.dir },
         [
           `${r.run.id}: ${r.units.length} units (${Object.keys(r.run.parts).length} parts x ${r.units.length / Object.keys(r.run.parts).length} sections), carried ${r.carried}` +
-            `${r.run.prior ? ` from ${r.run.prior}` : ''}; checklist ${r.run.checklist.version}${r.run.dirty ? '; NOTE: uncommitted changes, units hash HEAD' : ''}.`,
+            `${r.run.prior ? ` from ${r.run.prior}` : ''}; ${r.excluded} files left out (non-code or --exclude); checklist ${r.run.checklist.version}${r.run.dirty ? '; NOTE: uncommitted changes, units hash HEAD' : ''}.`,
           ...(r.oversized.length ? [`Over the part cap (one folder's own files): ${r.oversized.join(', ')}`] : []),
           `Next: ${C.CLI} audit next`,
         ].join('\n'),

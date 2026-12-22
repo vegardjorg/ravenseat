@@ -118,6 +118,9 @@ describe('AUTO-PARK-3: an approved file grant resumes the parked task with no ha
 
   // AUD-B3-5 (B11): a picked grant that granted no file (every file refused, --by not the owner) was skipped here, and
   // continuePlan then unparked the task with no file; a partial grant listed every file as granted.
+  // Test change on record (general-RV3, AUD-B3-5 reviewer-tests L2): the old assertion "an approve not applied returns
+  // []" was inverted on purpose. That [] was the bug: with no answer row the park was lifted by the next continuePlan.
+  // The not-applied answer is now a row ({ approved: false, notApplied: true }) that keeps the park, pinned below.
   it('B11: an approve that granted no file keeps the task parked, also after later pulses', () => {
     const q = answered([parkedTask({ owned_files: ['lib/shared.ts', 'lib/G.ts'] })]);
     const g = AU.grantAnswer(q, 'g1', { picked: 'Add the files', applied: false, granted: [], now: iso(NOW - 60_000) });
@@ -166,6 +169,22 @@ describe('AUTO-PARK-3: an approved file grant resumes the parked task with no ha
     // --by Owner and the board in any case are the owner; anyone else is not.
     expect(['owner', 'Owner', ' OWNER ', 'theBoard', 'theboard'].map((b) => AU.isOwnerAnswerBy(b))).toEqual([true, true, true, true, true]);
     expect(['orchestrator', '', null, 'owner2'].map((b) => AU.isOwnerAnswerBy(b))).toEqual([false, false, false, false]);
+  });
+
+  // general-RV3 (AUD-B3-5 reviewer-tests L1): B13's goal, end to end in pure logic: an operational answer (ask-<n>,
+  // Q-<id>-FILES) is logged at resolve, so the archive pass takes its resolution; an unlogged product answer stays.
+  it('B13: the archive takes a resolved ask-3 and Q-T-1-FILES; an unlogged product answer stays in the queue', () => {
+    const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic') as any;
+    const QAR = require('../../../../plugin/scripts/orchestrator/lib/queueArchive') as any;
+    const old = iso(NOW - 30 * 86_400_000);
+    const queue: any = { tasks: [], resolved: [], resolutions: {}, question: {} };
+    for (const id of ['ask-3', 'Q-T-1-FILES', 'Q-9']) expect(L.resolve(queue, [id], { answer: 'yes', by: 'owner', now: old }).error).toEqual([]);
+    expect(['ask-3', 'Q-T-1-FILES', 'Q-9'].map((id) => queue.resolutions[id].logged)).toEqual([true, true, false]);
+    // Only resolutions here (no question text), so a candidate is a resolution that moves.
+    expect(QAR.questionCandidates(queue, { days: 7, now: NOW }).sort()).toEqual(['Q-T-1-FILES', 'ask-3']);
+    // The control: once the product answer is logged, it moves too.
+    queue.resolutions['Q-9'].logged = true;
+    expect(QAR.questionCandidates(queue, { days: 7, now: NOW }).sort()).toEqual(['Q-9', 'Q-T-1-FILES', 'ask-3']);
   });
 
   it('grantInfoLine names the files, why and the recommendation; null without a grant', () => {

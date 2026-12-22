@@ -429,19 +429,6 @@
     });
   }
 
-  /**
-   * The landing rule (B24): the board opens in Decisions only when a decision is new since the last visit (a key that
-   * was not there when the owner last saw the room). `seen` is null on a first visit (or when the browser keeps no
-   * storage): then anything waiting counts as new, as before. Otherwise the board opens the queue view used last.
-   */
-  function landInDecisions(keys, seen) {
-    const now = keys ?? [];
-    if (!now.length) return false;
-    if (!Array.isArray(seen)) return true;
-    const before = new Set(seen);
-    return now.some((k) => !before.has(k));
-  }
-
   function qaItem(o, p, f) {
     return {
       key: `check:${o.id}`,
@@ -1129,7 +1116,7 @@
     const auto = new Set((queue?.auto_accepted ?? []).map((x) => `${x?.id} ${x?.at}`));
     for (const [sp, r] of Object.entries(queue?.resolutions ?? {}))
       if (r && today(r.time))
-        out.push({ verb: 'decide', id: sp, what: r.answer == null ? 'resolved' : String(r.answer), at: r.time, by: r.by ?? null });
+        out.push({ verb: 'decide', id: sp, what: (r.answer == null ? 'resolved' : String(r.answer)) + (/^hook:/.test(String(r.by ?? '')) ? ' (answered by your hook ' + String(r.by).slice(5) + ')' : ''), at: r.time, by: r.by ?? null });
     for (const o of queue?.tasks ?? []) {
       if (today(o.approved) && !auto.has(`${o.id} ${o.approved}`))
         out.push({ verb: 'approve', id: o.id, what: 'approved', at: o.approved, by: o.approved_by ?? null });
@@ -1284,7 +1271,6 @@
     freeAnswer,
     questionItem,
     fromPlanDecision,
-    landInDecisions,
     addFilesList,
     missingFilesItem,
     FLAG_NOTE,

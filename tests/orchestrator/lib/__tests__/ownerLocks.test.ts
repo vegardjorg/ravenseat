@@ -196,7 +196,8 @@ describe('acceptance 1: an owner message never holds a non-push step to the next
 
 const OB = require('../../../../plugin/scripts/orchestrator/lib/opsBatch.js');
 const AW = require('../../../../plugin/scripts/orchestrator/lib/awayMode.js');
-const SOURCE = join(__dirname, '../../../../plugin/scripts/orchestrator/lib/approvalAsk.js');
+// SPLIT-APPROVAL-1: approvalAsk.js only re-exports; the guard's code (and its rules) lives in lib/approval/*.js.
+const SOURCE_DIR = join(__dirname, '../../../../plugin/scripts/orchestrator/lib/approval');
 
 /** The default setup (approvals.ask off, both Permission prompts groups on) with the owner's newest chat line. */
 const opts = (line: string | null, extra: Record<string, unknown> = {}) => ({
@@ -270,6 +271,8 @@ const RULE_CHAT: Record<string, string> = {
   'override-owner-command': 'surface / owner-log accept and helpers approve with --by owner become override-by-owner: CHAT_CASES',
   'owner-line-old': "LOCK-GUARD-1 (owner 17.12 freshness rule): the deny's fix is a fresh owner chat line (tested above)",
   'owner-line': 'the pass itself',
+  'owner-line-one-pass': "OWNER-SPENT-DENY-1: the deny's fix is one batched decide on the line, or a new owner line (ownerSpentDeny.test.ts)",
+  'owner-flag-line': "OWNER-GUARD-NODIALOG-1: the deny's fix is an owner chat line naming the task, quoted in --owner-said (ownerGuardNoDialog.test.ts)",
 };
 const KEPT: Record<string, string> = {
   'override-board-key': "the board's key in a file Claude reads; no owner decision to answer",
@@ -279,7 +282,8 @@ const KEPT: Record<string, string> = {
   'owner-record-write': 'a write of the owner record (CRITICAL owner-record)',
 };
 function guardRules(): string[] {
-  const text = readFileSync(SOURCE, 'utf8');
+  const files = fs.readdirSync(SOURCE_DIR).filter((f) => f.endsWith('.js'));
+  const text = files.map((f) => readFileSync(join(SOURCE_DIR, f), 'utf8')).join('\n');
   const out = new Set<string>();
   for (const m of text.matchAll(/\brule(?::\s*|\s*=\s*(?:rule\s*\?\?\s*)?)'([a-z][a-z-]*)'/g)) out.add(m[1]);
   return [...out].sort();
@@ -443,7 +447,8 @@ describe('PHONE-PATH-1 (2): away and dontAsk modes name the chat path, and a lat
   });
 
   it('a critical item (a merge override) names no chat path in any mode', () => {
-    const f = AA.overrideFinding(`${R} merge Q-1 --allow-guard`, opts('merge Q-1'));
+    // OWNER-GUARD-NODIALOG-1: --allow-guard takes the owner line now (ownerGuardNoDialog.test.ts); a force stays critical.
+    const f = AA.overrideFinding(`${R} merge Q-1 --force-red-gate`, opts('merge Q-1'));
     expect(f?.decision).toBe('ask');
     expect(f.reason).not.toContain(AA.CHAT_PATH_NOTE);
     expect(AA.forMode(f, 'dontAsk').reason).not.toContain('Ask the owner in chat');
@@ -536,6 +541,20 @@ describe('PHONE-PATH-1 (3): grants and decide --apply pass on a chat line that n
     }
   });
 
+  // B8-5 (r7 tests review L2): each other-ids flag on its own, in both orders and both forms, takes the file shortcut away.
+  it.each([[['--seen', '1']], [['--seen=1']], [['--ids', 'Q-3']], [['--ids=Q-3']], [['--apply-recommended']]])(
+    'applyFileIds: %j beside a bound --apply file gives null',
+    (extra) => {
+      const bytes = Buffer.from(JSON.stringify([{ id: 'Q-1', answer: '1' }]));
+      const digest = OB.boundEntries(bytes, undefined).digest;
+      const read = () => bytes;
+      const base = ['--apply', 'answers.json', '--digest', digest];
+      expect(AA.applyFileIds({ name: 'decide', args: base }, { read })).toEqual(['q-1']);
+      expect(AA.applyFileIds({ name: 'decide', args: [...base, ...extra] }, { read })).toBeNull();
+      expect(AA.applyFileIds({ name: 'decide', args: [...extra, ...base] }, { read })).toBeNull();
+    },
+  );
+
   it('r4 (security M1): a line "yes Q-1" and a bound file answering Q-1..Q-6 keeps the one dialog', () => {
     const dir = mkdtempSync(join(tmpdir(), 'phone-path-bulk-'));
     try {
@@ -614,6 +633,16 @@ describe('LOCK-GUARD-1 r4: FILE GRANT resolve, unverified --owner-said, the reda
     'show --file x.json',
     '--reading x question Q-9 --text y --action "1=T-1:plugin/hooks/hooks.json"',
     '--weird question Q-9',
+    // B8-5 (r7 tests review): plan and catalog subcommands not in SAME_LINE_SAFE_SUBS, the bare command, and the
+    // --file=x form beside an answer call, also on an allowlisted word.
+    'plan accept PL-1',
+    'plan set x',
+    'plan',
+    'catalog add x',
+    'catalog accept DEC-1',
+    'show --file=x.json',
+    'resolve --file=x.json',
+    'fill --file x',
   ])('r7: neighbour %s keeps the dialog, before and after the answer call', (n) => {
     for (const line of both(n)) expect(AA.overrideFinding(line, wiredAt([owner(NAMING, 'u-1')]).o)?.decision, line).toBe('ask');
   });
@@ -637,11 +666,39 @@ describe('LOCK-GUARD-1 r4: FILE GRANT resolve, unverified --owner-said, the reda
     ['owner-log accept Q-1 --by owner', 'owner-log accept Q-1, they are mine'],
   ])('r6/r7 (item 3, H2): %s passes only on the owner line naming it, never on --reading or a made-up line', (call, naming) => {
     expect(AA.overrideFinding(`${R} ${call}`, wiredAt([owner('hvordan går det?', 'u-1')]).o)?.decision).toBe('ask');
-    expect(AA.overrideFinding(`${R} ${call} --reading "x"`, wiredAt([owner('hvordan går det?', 'u-1')]).o)?.decision).toBe('ask');
+    // B8-5 (r7 L1): a reading that covers the call (as the surface accept test above), so only the trust rule asks.
+    const covering = `${call.replace(/ --by owner$/, '')}: yes because 'hvordan går det?'`;
+    expect(AA.overrideFinding(`${R} ${call} --reading "${covering}"`, wiredAt([owner('hvordan går det?', 'u-1')]).o)?.decision).toBe('ask');
     expect(AA.overrideFinding(`${R} ${call} --owner-said "${naming}"`, wiredAt([owner('hvordan går det?', 'u-1')]).o)?.decision).toBe('ask');
     expect(AA.overrideFinding(`${R} ${call}`, wiredAt([owner(naming, 'u-1')]).o)?.decision ?? 'none').not.toMatch(/deny|ask/);
     // No owner line at all: as before (the guard sends no deny).
     expect(AA.overrideFinding(`${R} ${call}`, wiredAt([assistant('x')]).o)?.decision).not.toBe('deny');
+  });
+
+  // B8-5 (LOCK-GUARD-1 r7 M1): queueCall skips a node option's value, so a queue call behind `node --title x` or a
+  // preload is still read as a neighbour and keeps the dialog.
+  it.each([
+    'node --title x plugin/scripts/orchestrator/queue.mjs question --file q.json',
+    'node -r ./pre.cjs plugin/scripts/orchestrator/queue.mjs question --file q.json',
+    'node --title=x plugin/scripts/orchestrator/queue.mjs question --file q.json',
+  ])('r7 M1: %s beside the answer call keeps the dialog', (n) => {
+    for (const line of [`${n} && ${ANSWER}`, `${ANSWER} && ${n}`]) expect(AA.overrideFinding(line, wiredAt([owner(NAMING, 'u-1')]).o)?.decision, line).toBe('ask');
+  });
+
+  it('r7 M1: queueCall reads the script after a node option and its value', () => {
+    const SC = require('../../../../plugin/scripts/orchestrator/lib/shellCommands.js');
+    const words = (s: string) => s.split(' ');
+    expect(SC.queueCall(words('node --title x plugin/scripts/orchestrator/queue.mjs question --file q.json'), 0)).toEqual({ name: 'question', args: ['--file', 'q.json'] });
+    expect(SC.queueCall(words('node --require ./pre.cjs plugin/scripts/orchestrator/queue.mjs show'), 0)).toEqual({ name: 'show', args: [] });
+    expect(SC.queueCall(words('node --no-warnings plugin/scripts/orchestrator/queue.mjs show'), 0)).toEqual({ name: 'show', args: [] });
+    expect(SC.queueCall(words('node --check plugin/scripts/orchestrator/queue.mjs'), 0)).toBeNull();
+    // B8-5 review (tests L4): the edges. A value option as the last word, a bare node, and the --x=v form.
+    expect(SC.queueCall(words('node --title'), 0)).toBeNull();
+    expect(SC.queueCall(words('node -r'), 0)).toBeNull();
+    expect(SC.queueCall(['node'], 0)).toBeNull();
+    expect(SC.queueCall(words('node --title=x plugin/scripts/orchestrator/queue.mjs show'), 0)).toEqual({ name: 'show', args: [] });
+    // The word after a value option is its value, as node reads it: here the script is the title, so no queue call.
+    expect(SC.queueCall(words('node --title plugin/scripts/orchestrator/queue.mjs show'), 0)).toBeNull();
   });
 
   it('r6 (item 4): decide --apply-recommended --ids Q-1 --by owner with no --owner-said passes on a line naming Q-1', () => {
@@ -695,6 +752,19 @@ describe('PHONE-PATH-1 (5): a leading "!" owner message is the owner\'s own comm
     expect(clean(AA.overrideFinding(`${call} --owner-said "${line}"`, opts(line)))).toBe(true);
   });
 
+  // FR-138 (17.12): a "!" line with a dotted task id is the owner's newest line, with and without --owner-said.
+  it('a "!" line with a dotted id passes the call it names', () => {
+    const line = `!${R} resolve LOCK-GUARD-1.plateau1 --choice 1`;
+    const call = `${R} resolve LOCK-GUARD-1.plateau1 --choice 1 --by owner`;
+    expect(clean(AA.overrideFinding(`${call} --owner-said "${line}"`, opts(line)))).toBe(true);
+    // Read from the transcript: the "!" message is the newest owner line and matches (no fallback note).
+    matched(`${call} --owner-said "${line}"`, wired([owner(line, 'u-1')]));
+    // With no --owner-said the guard takes that line itself (its note names the line) and the call runs.
+    AA.takeOwnerLineNotes();
+    expect(AA.overrideFinding(call, wired([owner(line, 'u-1')]))?.decision ?? 'none').not.toMatch(/deny|ask/);
+    expect(AA.takeOwnerLineNotes().join(' ')).toContain('LOCK-GUARD-1.plateau1');
+  });
+
   it('a "!" line passes only the command it names; another command on it runs with a note (LOCK-GUARD-1)', () => {
     const line = `!${R} resolve Q-1 --choice 1`;
     AA.takeOwnerLineNotes();
@@ -709,11 +779,388 @@ describe('PREPUSH-CLEAN-1 (3): small dialog leaks', () => {
     expect(AA.forMode(f, 'dontAsk')?.reason).toContain('Ask the owner in chat');
   });
 
+  // B8-5 (LOCK-GUARD-1 r6 review): the same through the guard itself, not a hand-made finding.
+  it('hasChatPath through overrideFinding: a real decide --apply-recommended without --by, refused in dontAsk with the chat path', () => {
+    const f = AA.overrideFinding(`${R} decide --apply-recommended --ids Q-1`, opts(null));
+    expect(f?.decision).toBe('ask');
+    const denied = AA.forMode(f, 'dontAsk');
+    expect(denied?.decision).toBe('deny');
+    expect(denied?.reason).toContain('Ask the owner in chat');
+  });
+
   it("singleQuotedLiteral: a '$5' line repeated inside the single-quoted --reading stays literal", () => {
     const line = `${R} approve T-1 --by owner --owner-said '$5' --reading 'T-1: approve because $5'`;
     expect(AA.singleQuotedLiteral('$5', line)).toBe(true);
     // The same text unquoted or in double quotes elsewhere keeps it built.
     expect(AA.singleQuotedLiteral('$5', `${line} "$5"`)).toBe(false);
     expect(AA.singleQuotedLiteral('$5', `${line} $5`)).toBe(false);
+  });
+});
+
+describe('READING-BIND-1 (review H4): a merge override --reading must name the task and quote the owner line', () => {
+  const G = '--allow' + '-guard';
+  const U = '--allow' + '-unreviewed';
+  const merge = (flag: string, line: string, reading: string) =>
+    `${R} merge DX-1 ${flag} --owner-said "${line}" --reading "${reading}"`;
+
+  it.each([G, U])('%s: an unrelated owner line with a reading for another task (or any reading) is refused', (flag) => {
+    const line = 'INSP-61 snooze';
+    for (const reading of ['x', "INSP-61: snooze because 'INSP-61 snooze'", "DX-1: merge because 'go ahead'", 'DX-1: merge']) {
+      const f = AA.overrideFinding(merge(flag, line, reading), opts(line));
+      expect(f?.decision, reading).toBe('deny');
+    }
+  });
+
+  it.each([G, U])("%s: a reading naming the task with the owner's own words passes", (flag) => {
+    const line = 'ok, go ahead with that one';
+    const f = AA.overrideFinding(merge(flag, line, "DX-1: merge past the guard because 'go ahead with that one'"), opts(line));
+    expect(f?.decision).toBe('allow');
+  });
+
+  it("r1 (L1): a short or part-word quote ('ok', 'go a') does not bind the reading to the line", () => {
+    const line = 'ok, go ahead with that one';
+    for (const reading of ["DX-1, X-1: go because 'ok'", "DX-1: merge because 'ok'", "DX-1: merge because 'o ahead with'", "DX-1: merge because 'go a'"]) {
+      expect(AA.overrideFinding(merge(G, line, reading), opts(line))?.decision, reading).toBe('deny');
+    }
+    const OS = require('../../../../plugin/scripts/orchestrator/lib/approval/ownerSaid.js');
+    expect(OS.readingBindsLine("DX-1: merge because 'go ahead'", line, ['dx-1'])).toBe(true);
+    expect(OS.readingBindsLine("DX-1: merge because 'ok'", line, ['dx-1'])).toBe(false);
+  });
+
+  it('a line naming the task still passes with no reading; a reading never stands in for a missing id on a quote-less line', () => {
+    const line = 'DX-1 merge it';
+    expect(AA.overrideFinding(`${R} merge DX-1 ${G} --owner-said "${line}"`, opts(line))?.decision).toBe('allow');
+    const plain = 'yes';
+    expect(AA.overrideFinding(merge(G, plain, 'DX-1: merge because yes'), opts(plain))?.decision).toBe('deny');
+  });
+});
+
+// OWNER-LATE-Q-1 (FR-116 class, friction review 18.12 F3): the orchestrator asks in chat first and receive registers
+// the queue question later, so the owner's "As recommend" came before the question. A line (or the orchestrator's
+// question it answers) that names the question id or its task id still answers it; a later question nobody named
+// stays refused (OWNER-SPENT-DECIDE-1).
+describe('OWNER-LATE-Q-1: a line answers a later question only when it or the asked question names it', () => {
+  const OC = require('../../../../plugin/scripts/orchestrator/lib/approval/ownerCall.js');
+  const ND = require('../../../../plugin/scripts/orchestrator/lib/noDialog.js');
+  const later = () => new Date(Date.now() + 1000).toISOString();
+  const withQuestions = (rows: string[], recs: Record<string, unknown>) => {
+    const o: Record<string, unknown> = wired(rows);
+    o.questionOf = (id: string) => Object.entries(recs).find(([k]) => k.toLowerCase() === id.toLowerCase())?.[1] ?? null;
+    return o;
+  };
+  const resolve = (id: string, said: string) =>
+    `${R} resolve ${id} --choice 1 --by owner --owner-said "${said}" --reading "${id}: choice 1 because '${said}'"`;
+  const lateDeny = (f: { decision?: string; reason?: string } | null) => {
+    expect(f?.decision).toBe('deny');
+    expect(f?.reason).toMatch(/was asked after this owner line/);
+  };
+
+  it('the asked question names the task: the later Q-<task>-FILES question is answered by "As recommend"', () => {
+    const o = withQuestions([assistant('T-7 needs two more files: add them? Recommend: yes.'), owner('As recommend', 'u-l1')], {
+      'Q-T-7-FILES': { choices: ['Add the files', 'Leave them out'], added_at: later() },
+    });
+    passes(resolve('Q-T-7-FILES', 'As recommend'), o);
+  });
+
+  it('the line names the question id, a dotted question by its task, or the task of its action', () => {
+    const recs = {
+      'Q-9': { choices: ['Yes', 'No'], added_at: later() },
+      'T-5.fixcap2': { choices: ['Continue', 'Stop'], added_at: later() },
+      'Q-77': { choices: ['Add it', 'No'], actions: { 'Add it': { task: 'T-3' } }, added_at: later() },
+    };
+    passes(resolve('Q-9', 'Q-9 yes'), withQuestions([owner('Q-9 yes', 'u-l2')], recs));
+    passes(resolve('T-5.fixcap2', 'T-5 continue'), withQuestions([owner('T-5 continue', 'u-l3')], recs));
+    passes(resolve('Q-77', 'T-3 yes, add it'), withQuestions([owner('T-3 yes, add it', 'u-l4')], recs));
+  });
+
+  it('acceptance 1: a later question neither the line nor the asked question named is refused (fails closed)', () => {
+    const recs = {
+      'Q-10': { choices: ['Yes', 'No'], added_at: later() },
+      'Q-T-10-FILES': { choices: ['Add the files', 'Leave them out'], added_at: later() },
+      'Q-88': { choices: ['Add it', 'No'], actions: { 'Add it': { task: 'T-4' } }, added_at: later() },
+    };
+    const o = withQuestions([assistant('Q-8 and T-1: go ahead? Recommend: yes.'), owner('As recommend', 'u-l5')], recs);
+    lateDeny(AA.overrideFinding(resolve('Q-10', 'As recommend'), o));
+    // "T-1" never names T-10, and a word inside a reading is no owner line.
+    lateDeny(AA.overrideFinding(resolve('Q-T-10-FILES', 'As recommend'), o));
+    lateDeny(AA.overrideFinding(resolve('Q-88', 'As recommend'), o));
+    lateDeny(AA.overrideFinding(`${R} decide --apply-recommended --ids "Q-10" --by owner --owner-said "As recommend"`, o));
+    // The refusal never becomes a dialog, with approvals.dialog off or on.
+    const f = AA.overrideFinding(resolve('Q-10', 'As recommend'), o);
+    expect(ND.held(f.decision, f.reason, { cfg: { approvals: { dialog: 'on' } }, env: {} }).decision).toBe('deny');
+  });
+
+  it('lateNamed and questionTaskIds read only literal names', () => {
+    const line = { text: 'As recommend', key: 'k', asked: 'T-7 needs files; and Q-3: go ahead?' };
+    expect(OC.lateNamed(line, 'q-t-7-files', null)).toBe(true);
+    expect(OC.lateNamed(line, 'q-3', null)).toBe(true);
+    expect(OC.lateNamed(line, 'q-t-70-files', null)).toBe(false);
+    expect(OC.lateNamed({ text: 'ok', key: 'k' }, 'q-3', null)).toBe(false);
+    expect(OC.lateNamed({ text: 'T-2 go', key: 'k' }, 't-2.plateau1', null)).toBe(true);
+    expect(OC.lateNamed(null, 'q-3', null)).toBe(false);
+    expect(OC.questionTaskIds('Q-AB-1-FILES', { task: 'X-1', actions: { a: { task: 'Y-2' }, b: null } }).sort()).toEqual(['ab-1', 'x-1', 'y-2']);
+    expect(OC.questionTaskIds('Q-8', { actions: 'bad' })).toEqual([]);
+    const lineAt = { text: 'Q-2 yes', key: 'k', at: Date.parse('2026-12-18T10:00:00Z') };
+    const qOf = (id: string) => ({ 'Q-1': { added_at: '2026-12-18T10:01:00Z' }, 'Q-2': { added_at: '2026-12-18T10:01:00Z' } } as Record<string, unknown>)[id.toUpperCase()] ?? null;
+    expect(OC.lateQuestions({ name: 'decide', args: ['--apply-recommended', '--ids', 'Q-1,Q-2'] }, lineAt, qOf)).toEqual(['Q-1']);
+  });
+
+  // Review 18.12 H2: the asked text counts only as a question to the owner (ownWords and a "?", as assentNamesCall reads
+  // it), so a status line that only mentions an id never exempts a later FILE GRANT question.
+  it('H2: a status line that only mentions the id does not exempt a later FILE GRANT question; a real question does', () => {
+    const grant = () => ({
+      'Q-T-7-FILES': { choices: ['Add the files', 'Leave them out'], actions: { 'Add the files': { task: 'T-7', addFiles: ['plugin/hooks/hooks.json'] } }, added_at: later() },
+    });
+    lateDeny(AA.overrideFinding(resolve('Q-T-7-FILES', 'yes'), withQuestions([assistant('T-7 merged; Q-T-7-FILES comes next.'), owner('yes', 'u-h2a')], grant())));
+    // An id shown only in code or quotes, with a "?" outside them, names nothing either.
+    lateDeny(AA.overrideFinding(resolve('Q-T-7-FILES', 'yes'), withQuestions([assistant('Shall I go on? Log: `T-7 needs Q-T-7-FILES`'), owner('yes', 'u-h2b')], grant())));
+    expect(OC.lateNamed({ text: 'yes', key: 'k', asked: 'T-7 merged; Q-3 next.' }, 'q-3', null)).toBe(false);
+    expect(OC.lateNamed({ text: 'yes', key: 'k', asked: 'Next? "Q-3" was shown.' }, 'q-3', null)).toBe(false);
+    // A real question answered by a bare yes still answers the later question (OWNER-LATE-Q-1 kept).
+    expect(OC.lateNamed({ text: 'yes', key: 'k', asked: 'T-7 needs two files: add them?' }, 'q-t-7-files', null)).toBe(true);
+    expect(OC.lateQuestions(
+      { name: 'resolve', args: ['Q-T-7-FILES', '--choice', '1'] },
+      { text: 'yes', key: 'k', at: Date.now(), asked: 'T-7 needs two files: add them?' },
+      () => ({ added_at: later() }),
+    )).toEqual([]);
+    // The owner's own words still name it, whatever the asked text is.
+    expect(OC.lateNamed({ text: 'Q-3 yes', key: 'k', asked: 'Status: done.' }, 'q-3', null)).toBe(true);
+  });
+
+  // Fix round 1 (reviewer-security M1): a "?" anywhere made the whole asked text count, so a status sentence beside a
+  // question still named the later grant. Only the sentences that end in "?" count now.
+  it('H2 r1: an id in a status sentence beside a question names nothing; the question sentence itself does', () => {
+    const grant = () => ({
+      'Q-T-7-FILES': { choices: ['Add the files', 'Leave them out'], actions: { 'Add the files': { task: 'T-7', addFiles: ['plugin/hooks/hooks.json'] } }, added_at: later() },
+    });
+    // The exploit: the id sits in a status sentence, the "?" in the next one.
+    lateDeny(AA.overrideFinding(
+      resolve('Q-T-7-FILES', 'As recommend'),
+      withQuestions([assistant('T-7 merged; Q-T-7-FILES comes next. Recommend: go on?'), owner('As recommend', 'u-h2r1a')], grant()),
+    ));
+    expect(OC.lateNamed({ text: 'As recommend', key: 'k', asked: 'T-7 merged; Q-T-7-FILES comes next. Recommend: go on?' }, 'q-t-7-files', null)).toBe(false);
+    // Separate sentences on separate lines: the same.
+    expect(OC.lateNamed({ text: 'yes', key: 'k', asked: 'Q-3 is queued\nShall I go on?' }, 'q-3', null)).toBe(false);
+    // A "?" inside a URL ends no sentence and makes nothing a question.
+    expect(OC.lateNamed({ text: 'yes', key: 'k', asked: 'Q-3 see https://x.example/a?y=1 for it' }, 'q-3', null)).toBe(false);
+    expect(OC.lateNamed({ text: 'yes', key: 'k', asked: 'Q-3 is at https://x.example/q?' }, 'q-3', null)).toBe(false);
+    // The question sentence naming the id still answers it (OWNER-LATE-Q-1), also with a status sentence before it.
+    expect(OC.lateNamed({ text: 'As recommend', key: 'k', asked: 'T-6 merged. T-7 needs two files: add them? Recommend: yes.' }, 'q-t-7-files', null)).toBe(true);
+    expect(OC.lateNamed({ text: 'yes', key: 'k', asked: 'Go on with T-5.fixcap2?' }, 't-5.fixcap2', null)).toBe(true);
+    passes(
+      resolve('Q-T-7-FILES', 'As recommend'),
+      withQuestions([assistant('T-6 merged. T-7 needs two files: add them? Recommend: yes.'), owner('As recommend', 'u-h2r1b')], {
+        'Q-T-7-FILES': { choices: ['Add the files', 'Leave them out'], added_at: later() },
+      }),
+    );
+    expect(OC.askedQuestions('A. B? (C?)\nD. "E?" F')).toBe('B? \n (C?)');
+  });
+
+  it('findings.js:820 check: a literal-id FILE GRANT decide that keeps its ask is a deny with approvals.dialog off', () => {
+    const o = withQuestions([assistant('Q-8: add plugin/hooks/hooks.json? Recommend: yes.'), owner('As recommend', 'u-l6')], {
+      'Q-8': { choices: ['Add it', 'No'], actions: { 'Add it': { task: 'T-1', addFiles: ['plugin/hooks/hooks.json'] } } },
+    });
+    const f = AA.overrideFinding(`${R} decide --apply-recommended --ids "Q-8" --by owner --owner-said "As recommend"`, o);
+    expect(f?.decision).toBe('ask');
+    expect(ND.held(f.decision, f.reason, { cfg: { approvals: { dialog: 'off' } }, env: {} }).decision).toBe('deny');
+  });
+});
+
+// FIX-APPROVAL-IDS-1 (review 18.12 H10, M5, M9). Why: answerIds read "explain" anywhere in --ids as "applies nothing"
+// (decide only explains when --ids STARTS with it), gave a digest-bound decide --apply no ids at all, and kept the ids
+// "all except 2" and --except leave out; older owner lines lost their time. So a FILE GRANT question could be answered
+// past the guard, a line could answer a question asked after it, and an excluded id was spent.
+describe('FIX-APPROVAL-IDS-1: every decide form names its ids to the guard; older lines keep their time; excluded ids stay out', () => {
+  const OC = require('../../../../plugin/scripts/orchestrator/lib/approval/ownerCall.js');
+  const TR = require('../../../../plugin/scripts/orchestrator/lib/approval/transcript.js');
+  const FILE_Q = { choices: ['Add it', 'No'], actions: { 'Add it': { task: 'T-1', addFiles: ['plugin/hooks/hooks.json'] } } };
+  const later = () => new Date(Date.now() + 1000).toISOString();
+  /** The push guard's own options over a transcript, a data folder (with the list decide printed last, if given) and questions. */
+  const setup = (rows: string[], recs: Record<string, unknown>, list: string[] | null = null) => {
+    const dir = tempDir('ids');
+    const data = join(dir, 'data');
+    fs.mkdirSync(data, { recursive: true });
+    if (list) writeFileSync(join(data, 'decide-last-list.json'), J({ at: 'x', from: 'decide', ids: list }));
+    writeFileSync(join(dir, 'session.jsonl'), `${rows.join('\n')}\n`);
+    const o: Record<string, unknown> = { ask: false, queueWork: true, boardPort: 2000, ...AA.ownerAnswerOptions(join(dir, 'session.jsonl'), () => data) };
+    o.questionOf = (id: string) => Object.entries(recs).find(([k]) => k.toLowerCase() === id.toLowerCase())?.[1] ?? null;
+    return { o, data, dir };
+  };
+  const markers = (data: string) => {
+    try {
+      // DECIDE-ZERO-REFUND-2: the spent markers only (the log and the receipts/ folder are no markers).
+      return fs.readdirSync(join(data, 'owner-said-spent')).filter((n) => n !== 'ledger' && n !== 'receipts').sort();
+    } catch {
+      return [];
+    }
+  };
+  const ASKED = assistant('Q-8 and Q-9: add plugin/hooks/hooks.json? Recommend: yes for both.');
+  const L = 'As recommend';
+  const decide = (ids: string, reading: string, extra = '') =>
+    `${R} decide --apply-recommended --ids "${ids}"${extra} --by owner --owner-said "${L}" --reading "${reading}"`;
+  const NAMED = (ids: string) => `${ids}: recommended, adds plugin/hooks/hooks.json, because '${L}'`;
+
+  it('answerIds reads --ids as decide does: explain only at the start, exclusions dropped exactly, unmappable words null', () => {
+    const list = () => ({ ids: ['Q-1', 'Q-2', 'Q-3'] });
+    const d = (...args: string[]) => ({ name: 'decide', args: ['--apply-recommended', ...args] });
+    expect(OC.answerIds(d('--ids', 'Q-1,explain', '--partial'), list)).toContain('q-1');
+    expect(OC.answerIds(d('--ids', 'explain 2'), list)).toEqual([]);
+    expect(OC.answerIds(d('--ids', 'all', '--except', 'Q-2'), list).sort()).toEqual(['q-1', 'q-3']);
+    expect(OC.answerIds(d('--ids', 'all except 2,3'), list)).toEqual(['q-1']);
+    expect(OC.answerIds(d('--ids', 'Q-1,Q-2', '--except', '2'), list)).toEqual(['q-1']);
+    // bulkPlan skips by exact id: --except q-1 does not skip Q-1, so the guard keeps it (never fewer than decide applies).
+    expect(OC.answerIds(d('--ids', 'Q-1', '--except', 'q-1'), list)).toEqual(['q-1']);
+    // "1 except 2" is no "all except" form: decide applies 2 too, and so the guard keeps it.
+    expect(OC.answerIds(d('--ids', '1 except 2'), list)).toContain('q-2');
+    // Acceptance 1: forms that yield no ids are null (fail closed).
+    for (const args of [['--ids', 'all except 1-3'], ['--ids', '4'], ['--ids', 'all', '--except', '9'], ['--ids', '$IDS'], ['--ids=Q-1'], []])
+      expect(OC.answerIds(d(...args), list), args.join(' ')).toBeNull();
+    expect(OC.answerIds(d('--ids', 'all'), null)).toBeNull();
+    // A decide that answers nothing: a list, Seen.
+    expect(OC.answerIds({ name: 'decide', args: [] }, list)).toEqual([]);
+    expect(OC.answerIds({ name: 'decide', args: ['--seen', 'Q-1', '--by', 'owner'] }, list)).toEqual([]);
+  });
+
+  it('answerIds: decide --apply <file> --digest names the ids of the bound file; unbound or unreadable is null', () => {
+    const dir = tempDir('apply');
+    const file = join(dir, 'answers.json').replace(/\\/g, '/');
+    writeFileSync(file, J([{ id: 'Q-8', answer: 'recommended' }, { id: 'Q-9', answer: '1' }]));
+    const digest = OB.boundEntries(readFileSync(file), undefined).digest;
+    expect(OC.answerIds({ name: 'decide', args: ['--apply', file, '--digest', digest, '--by', 'owner'] })).toEqual(['q-8', 'q-9']);
+    expect(OC.answerIds({ name: 'decide', args: ['--apply', file, '--by', 'owner'] })).toBeNull();
+    expect(OC.answerIds({ name: 'decide', args: ['--apply', join(dir, 'none.json'), '--digest', digest, '--by', 'owner'] })).toBeNull();
+  });
+
+  it('acceptance 1 (H10): "<id>,explain" --partial goes through the FILE GRANT guard', () => {
+    const { o } = setup([ASKED, owner(L, 'u-i1')], { 'Q-8': FILE_Q });
+    // decide applies Q-8 here ("explain" is only an id it refuses): a reading that does not name the file is no pass.
+    const f = AA.overrideFinding(decide('Q-8,explain', `Q-8: recommended because '${L}'`, ' --partial'), o);
+    expect(f?.decision).toBe('deny');
+    expect(f.reason).toMatch(/Q-8/);
+    expect(f.reason).toMatch(/plugin\/hooks\/hooks\.json/);
+  });
+
+  it('acceptance 1 (H10): a digest-bound decide --apply goes through the FILE GRANT guard and lateQuestions', () => {
+    const dir = tempDir('apply-guard');
+    const file = join(dir, 'answers.json').replace(/\\/g, '/');
+    writeFileSync(file, J([{ id: 'Q-8', answer: 'recommended' }]));
+    const digest = OB.boundEntries(readFileSync(file), undefined).digest;
+    const apply = (line: string) => `${R} decide --apply "${file}" --digest ${digest} --by owner --owner-said "${line}"`;
+    // Before: the guard read no ids from the file, so no grant files, and the line passed it. Now the FILE GRANT
+    // question keeps the one dialog (a bulk file over a grant is never a line pass), with or without the file named.
+    for (const line of ['yes Q-8', 'yes Q-8, add plugin/hooks/hooks.json']) {
+      const a = setup([ASKED, owner(line, `u-i2-${line.length}`)], { 'Q-8': FILE_Q });
+      expect(AA.overrideFinding(apply(line), a.o)?.decision, line).toBe('ask');
+    }
+    // A plain question named on the line: it passes as before.
+    const b = setup([ASKED, owner('yes Q-8', 'u-i3')], { 'Q-8': { choices: ['Yes', 'No'] } });
+    expect(AA.overrideFinding(apply('yes Q-8'), b.o)).toBeNull();
+    // A question registered after the line is late for the file's ids too.
+    const c = setup([owner('yes', 'u-i4')], { 'Q-8': { choices: ['Yes', 'No'], added_at: later() } });
+    const late = AA.overrideFinding(`${apply('yes')} --reading "Q-8: as recommended because 'yes'"`, c.o);
+    expect(late?.decision).toBe('deny');
+    expect(late.reason).toMatch(/Q-8 was asked after this owner line/);
+  });
+
+  it('acceptance 1: a decide whose ids yield none is a deny, never a pass, and spends nothing', () => {
+    const { o, data } = setup([ASKED, owner(L, 'u-i5')], { 'Q-8': FILE_Q, 'Q-9': FILE_Q });
+    for (const ids of ['all', '1-2']) {
+      const f = AA.overrideFinding(decide(ids, NAMED(`${ids} (Q-8, Q-9)`)), o);
+      expect(f?.decision, ids).toBe('deny');
+      expect(f.reason, ids).toMatch(/cannot read which questions/);
+    }
+    const listed = setup([ASKED, owner(L, 'u-i6')], { 'Q-8': FILE_Q, 'Q-9': FILE_Q }, ['Q-8', 'Q-9']);
+    // Out of range, and nothing left after the exclusions: decide would apply 0 answers, so the guard spends no key.
+    for (const [ids, extra] of [['3', ''], ['all except 1-2', ''], ['Q-8', ' --except Q-8']]) {
+      const f = AA.overrideFinding(decide(ids, NAMED(`${ids} (Q-8, Q-9)`), extra), listed.o);
+      expect(f?.decision, ids).toBe('deny');
+    }
+    expect(markers(data)).toEqual([]);
+    expect(markers(listed.data)).toEqual([]);
+  });
+
+  it('acceptance 2 (M5): an older owner line keeps its time, so a question asked after it is late', () => {
+    const rows = [owner('ja', 'u-o1', 10), assistant('ok', 9), owner('vent litt', 'u-o2', 1)];
+    const got = TR.ownerAnswerOf(rows.join('\n'));
+    expect(got.loose.earlier[0].key).toBe('uuid:u-o1');
+    expect(Number.isFinite(got.loose.earlier[0].at)).toBe(true);
+    expect(got.loose.earlier[0].at).toBeLessThan(got.at);
+    // Q-10 came between the two lines: the older "ja" (quoted, with a reading) cannot answer it.
+    const between = new Date(Date.now() - 5 * 60_000).toISOString();
+    const { o } = setup(rows, { 'Q-10': { choices: ['Yes', 'No'], added_at: between } });
+    const f = AA.overrideFinding(`${R} resolve Q-10 --choice 1 --by owner --owner-said "ja" --reading "Q-10: choice 1 because 'ja'"`, o);
+    expect(f?.decision).toBe('deny');
+    expect(f.reason).toMatch(/Q-10 was asked after this owner line/);
+    // A question asked before the older line is still answered by it.
+    const before = setup(rows, { 'Q-10': { choices: ['Yes', 'No'], added_at: new Date(Date.now() - 20 * 60_000).toISOString() } });
+    passes(`${R} resolve Q-10 --choice 1 --by owner --owner-said "ja" --reading "Q-10: choice 1 because 'ja'"`, before.o);
+  });
+
+  it('acceptance 3 (M9): an id the owner excluded is never answered or spent', () => {
+    for (const [ids, extra] of [['all except 2', ''], ['all', ' --except Q-9']]) {
+      const { o, data } = setup([ASKED, owner(L, `u-x-${extra ? 'f' : 'w'}`)], { 'Q-8': FILE_Q, 'Q-9': FILE_Q }, ['Q-8', 'Q-9']);
+      // The reading names Q-8 and the file only: enough, since Q-9 is left out.
+      expect(AA.overrideFinding(decide(ids, NAMED(`${ids} (Q-8)`), extra), o), ids).toBeNull();
+      expect(markers(data).length, ids).toBe(1);
+      // Q-9 was not spent: the same line still answers it once; Q-8 was.
+      expect(AA.overrideFinding(decide('Q-9', NAMED('Q-9')), o), ids).toBeNull();
+      expect(AA.overrideFinding(decide('Q-8', NAMED('Q-8')), o)?.decision, ids).toBe('deny');
+    }
+  });
+
+  // Fix round 1 (tests review M1): the log-mode old-line pass must not take a call whose ids the guard cannot read.
+  it('M1: an old line (over 30 min) in approvals.ownerLine log never passes a decide with unreadable ids', () => {
+    const now = Date.now();
+    const text = 'ja, ta anbefalingene';
+    const line = { text, key: 'uuid:u-old', at: now - 31 * 60_000 };
+    const range = `${R} decide --apply-recommended --ids 1-3 --by owner --owner-said "${text}"`;
+    const f = AA.overrideFinding(range, opts(line as unknown as string, { now, ownerLineMode: 'log' }));
+    expect(f?.decision).toBe('deny');
+    // With the list printed, the same range on the old line runs with the log-mode note (the pass this guard narrows).
+    const listed = AA.overrideFinding(range, opts(line as unknown as string, { now, ownerLineMode: 'log', decideList: () => ({ ids: ['Q-1', 'Q-2', 'Q-3'] }) }));
+    expect(listed?.decision ?? 'none').not.toMatch(/deny|ask/);
+  });
+
+  // L1: unread ids never pass in the other modes or line states either.
+  it('L1: approvals.ownerLine ask keeps the dialog for unread ids; an unmatched or missing line is no pass', () => {
+    const text = 'ja, ta anbefalingene';
+    const range = (said: string) => `${R} decide --apply-recommended --ids 1-3 --by owner --owner-said "${said}"`;
+    expect(AA.overrideFinding(range(text), opts(text, { ownerLineMode: 'ask' }))?.decision).toBe('ask');
+    // --owner-said that is not the owner's line: the line still owns the call, so the unread ids are a deny.
+    expect(AA.overrideFinding(range('something the owner never wrote'), opts(text))?.decision).toBe('deny');
+    // No owner line at all: no line can pass it, so it keeps the one dialog it had before (never a pass).
+    expect(AA.overrideFinding(range(text), opts(null))?.decision).toBe('ask');
+  });
+
+  const boundFile = () => {
+    const file = join(tempDir('apply-paths'), 'answers.json');
+    writeFileSync(file, J([{ id: 'Q-8', answer: 'recommended' }]));
+    return { file, digest: OB.boundEntries(readFileSync(file), undefined).digest };
+  };
+
+  // L2: a Windows backslash path. Only on win32: elsewhere a backslash is no separator, so /tmp/x reads as the
+  // relative name \tmp\x, which does not exist there (decide reads it the same way, so null is right off Windows).
+  it.skipIf(process.platform !== 'win32')('L2: applyFileIds reads a backslash --apply path to the bound ids (win32)', () => {
+    const { file, digest } = boundFile();
+    const back = file.replace(/\//g, '\\');
+    expect(OC.answerIds({ name: 'decide', args: ['--apply', back, '--digest', digest, '--by', 'owner'] })).toEqual(['q-8']);
+  });
+
+  it('L2: applyFileIds reads a relative --apply path to the bound ids', () => {
+    const { file, digest } = boundFile();
+    const rel = path.relative(process.cwd(), file);
+    expect(OC.answerIds({ name: 'decide', args: ['--apply', rel, '--digest', digest, '--by', 'owner'] })).toEqual(['q-8']);
+  });
+
+  it('M11 (FIX-APPROVAL-LOCKOUT-1 wiring): a FILE GRANT decide refused on one spent id burns none of its other ids', () => {
+    const { o, data } = setup([ASKED, owner(L, 'u-m1')], { 'Q-8': FILE_Q, 'Q-9': FILE_Q });
+    // Q-9 is spent first; Q-8 sorts before it, so a key-by-key spend would burn Q-8 before it met Q-9.
+    expect(AA.overrideFinding(decide('Q-9', NAMED('Q-9')), o)).toBeNull();
+    const before = markers(data);
+    expect(before.length).toBe(1);
+    expect(AA.overrideFinding(decide('Q-8,Q-9', NAMED('Q-8 and Q-9')), o)?.decision).toBe('deny');
+    expect(markers(data)).toEqual(before);
+    // Q-8 still has its one pass on this line.
+    expect(AA.overrideFinding(decide('Q-8', NAMED('Q-8')), o)).toBeNull();
   });
 });

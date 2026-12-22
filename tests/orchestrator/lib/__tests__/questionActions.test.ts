@@ -8,10 +8,10 @@
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'child_process';
-import { mkdtempSync, rmSync, readFileSync } from 'fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
+import { cleanEnvNoGit, runNode } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -28,7 +28,48 @@ const QA = require('../../../../plugin/scripts/orchestrator/lib/questionActions.
   };
   ungrantedFiles: (queue: unknown, id: string) => { question: string; answered: boolean; choice: string | null; option: number; files: string[] }[];
   answerRefusal: (id: string, pending: unknown[], o?: { cli?: string }) => string | null;
+  grantOfText: (text: unknown) => { task: string; addFiles: string[] } | null;
+  grantChoice: (text: unknown) => boolean;
+  effectiveActions: (q: unknown) => Record<string, { task: string; addFiles: string[] }> | null;
+  ACTION_MAX_FILES: number;
 };
+
+// KS-S61 (review of RESOLVE-GRANT-APPLY-1, reviewer-tests L2): the FILE GRANT text and choice patterns (GRANT_TEXT,
+// GRANT_CHOICE in lib/questionActions.js) on the shapes their branches name, pure.
+describe('grantOfText and grantChoice: the edges of the FILE GRANT patterns', () => {
+  it('a possessive task id, a sentence-final period and an upper-case verb still read the task and the file', () => {
+    expect(QA.grantOfText("Grant src/a.js to KS-1's fix round?")).toEqual({ task: 'KS-1', addFiles: ['src/a.js'] });
+    expect(QA.grantOfText('Grant src/a.js to KS-1’s track?')).toEqual({ task: 'KS-1', addFiles: ['src/a.js'] });
+    expect(QA.grantOfText('Grant src/a.js to KS-1.')).toEqual({ task: 'KS-1', addFiles: ['src/a.js'] });
+    expect(QA.grantOfText('Grant src/a.js to KS-1. Then it can fix both.')).toEqual({ task: 'KS-1', addFiles: ['src/a.js'] });
+    expect(QA.grantOfText('ADD src/a.js and lib/b.ts TO KS-1?')).toEqual({ task: 'KS-1', addFiles: ['src/a.js', 'lib/b.ts'] });
+    // A dot inside the id is part of it (KS-1.2), not the end of the sentence.
+    expect(QA.grantOfText('Grant src/a.js to KS-1.2?')).toEqual({ task: 'KS-1.2', addFiles: ['src/a.js'] });
+  });
+
+  it(`at most ACTION_MAX_FILES files: one more reads as no grant (fail closed), and a bad path anywhere too`, () => {
+    const files = (n: number) => Array.from({ length: n }, (_, i) => `src/f${i}.js`);
+    expect(QA.grantOfText(`Grant ${files(QA.ACTION_MAX_FILES).join(', ')} to KS-1?`)?.addFiles).toHaveLength(QA.ACTION_MAX_FILES);
+    expect(QA.grantOfText(`Grant ${files(QA.ACTION_MAX_FILES + 1).join(', ')} to KS-1?`)).toBeNull();
+    expect(QA.grantOfText('Grant src/a.js and ../b.js to KS-1?')).toBeNull();
+    expect(QA.grantOfText('Grant access to KS-1?')).toBeNull(); // no word that looks like a path
+  });
+
+  it('grantChoice: Grant, Add the files, Add both files, ADD 2 PROTECTED PATHS; not Add a test or Leave as findings', () => {
+    for (const c of ['Grant the file', 'grant', 'Add the files', 'Add both files', 'ADD 2 PROTECTED PATHS', 'add all paths'])
+      expect(QA.grantChoice(c), c).toBe(true);
+    for (const c of ['Add a test', 'Leave as findings', 'Granted already', '', null]) expect(QA.grantChoice(c), String(c)).toBe(false);
+  });
+
+  it('effectiveActions: stored actions win; two granting choices read as none (no guess)', () => {
+    const stored = { 'Grant the file': { task: 'KS-2', addFiles: ['x/y.js'] } };
+    expect(QA.effectiveActions({ text: 'Grant src/a.js to KS-1?', choices: ['Grant the file', 'No'], actions: stored })).toBe(stored);
+    expect(QA.effectiveActions({ text: 'Grant src/a.js to KS-1?', choices: ['Grant the file', 'Grant it later'] })).toBeNull();
+    expect(QA.effectiveActions({ text: 'Grant src/a.js to KS-1?', choices: ['Grant the file', 'No'] })).toEqual({
+      'Grant the file': { task: 'KS-1', addFiles: ['src/a.js'] },
+    });
+  });
+});
 
 // FR-63: resume --answer refuses while a question that grants files to the task has not put them in owned_files.
 describe('ungrantedFiles and answerRefusal (FR-63)', () => {
@@ -184,16 +225,22 @@ describe('queue.mjs: resolve applies the picked option\'s action', () => {
     expect(r.out).not.toMatch(/ACTION/);
   });
 
-  it('not the owner, or a question that was already answered: nothing is applied', () => {
+  // Test change on record (RESOLVE-GRANT-APPLY-1, acceptance 3): a grant answer that adds nothing used to be stored with
+  // a "not applied" line; now the resolve is refused, so the grant is never closed while its files are not owned.
+  it('not the owner, or a question that was already answered: nothing is applied and the grant stays open', () => {
     const notOwner = run(['resolve', 'Q-OF1-FILES', '--choice', '1', '--by', 'orchestrator']);
-    expect(notOwner.code).toBe(0);
+    expect(notOwner.code).toBe(1);
     expect(owned()).toEqual(['src/a.js']);
-    expect(notOwner.out).toMatch(/not applied: only an answer --by owner/);
+    expect(notOwner.error).toMatch(/Nothing resolved: ACTION Q-OF1-FILES: not applied: only an answer --by owner/);
+    expect(readQueue().resolutions?.['Q-OF1-FILES']).toBeUndefined();
 
+    // Answered before (a "no" first): a later grant pick applies nothing and is refused too.
+    expect(run(['resolve', 'Q-OF1-FILES', '--choice', '2', '--by', 'owner']).code).toBe(0);
     const again = run(['resolve', 'Q-OF1-FILES', '--choice', '1', '--by', 'owner']);
-    expect(again.code).toBe(0);
+    expect(again.code).toBe(1);
     expect(owned()).toEqual(['src/a.js']);
-    expect(again.out).toMatch(/answered before/);
+    expect(again.error).toMatch(/answered before/);
+    expect(readQueue().resolutions?.['Q-OF1-FILES']?.answer).toBe('Keep as is');
   });
 
   it('filesQuestionCommand is a valid question whose first option adds the files', () => {
@@ -226,5 +273,208 @@ describe('queue.mjs: resolve applies the picked option\'s action', () => {
     const late = run(['question', 'Q-OF1-FILES', '--action', '1=OF-1:src/e.js']);
     expect(late.code).toBe(1);
     expect(late.error).toMatch(/already answered/);
+  });
+});
+
+// AUD-B3-5 (B11) through the real CLI: cmdResolve (cli/owner.mjs) reads the FILE GRANT action result with grantResultOf
+// and passes it into grantAnswer (the pure rules are in autoParkGrant.test.ts). A parked task waiting on a grant card
+// whose every file is refused stays parked (GRANT NOT APPLIED); a partial grant lists only the granted file.
+describe('queue.mjs resolve: a FILE GRANT answer reads what the action granted', () => {
+  const QUEUE_MJS = join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const AUTO_BY = (require('../../../../plugin/scripts/orchestrator/lib/logic/conflicts.js') as { AUTO_PARK_BY: string }).AUTO_PARK_BY;
+  const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+  let folder: string;
+
+  const run = (args: string[]) =>
+    runNode(QUEUE_MJS, args, {
+      cwd: folder,
+      env: cleanEnvNoGit({ QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: join(folder, 'times.jsonl') }),
+    });
+  const task = (id: string) =>
+    (JSON.parse(readFileSync(join(folder, 'queue.json'), 'utf8')).tasks as (Task & { parked?: unknown; grant_resume?: { files: string[] } })[]).find(
+      (o) => o.id === id,
+    );
+  // G: in review, waits on the grant card g1. OTHER: running, owns the files the grant must refuse.
+  const seed = (files: string[], otherOwns: string[]) => {
+    const grant = card({
+      text: `Add ${files.join(', ')} to G?`,
+      recommendation: 'Add the files',
+      choices: ['Add the files', 'Leave them out'],
+      actions: { 'Add the files': { task: 'G', addFiles: files } },
+    });
+    const { file, queue } = seedQueue(folder, {
+      tasks: [
+        { id: 'G', title: 'Task G', domain: 'd-G', class: 'K', status: 'review', mission: 'm', owned_files: ['lib/G.ts'], branch: 'queue/G', waiting_on: ['g1'] },
+        { id: 'OTHER', title: 'Task OTHER', domain: 'd-O', class: 'K', status: 'running', mission: 'm', owned_files: otherOwns },
+      ],
+      extra: { question: { g1: grant } },
+    });
+    // add refuses the queue's own park name, so the auto park goes on G after the seed (as the pulse would set it).
+    queue.tasks.find((o: { id: string }) => o.id === 'G').parked ={ by: AUTO_BY, at: ago(15), reason: 'waits on the owner', wait_on: ['g1'], wait_kind: 'owner' };
+    writeFileSync(file, `${JSON.stringify(queue, null, 2)}\n`);
+  };
+
+  beforeEach(() => {
+    folder = mkdtempSync(join(tmpdir(), 'queue-resolve-grant-'));
+  });
+  afterEach(() => rmSync(folder, { recursive: true, force: true }));
+
+  // Test change on record (RESOLVE-GRANT-APPLY-1, acceptance 3): a refused or partial grant used to close the card
+  // (GRANT NOT APPLIED, or GRANT APPROVED for the part); now the resolve is refused and nothing is stored or added, so
+  // the card stays open and the task stays parked (the pure park rules stay in autoParkGrant.test.ts).
+  it('every file refused: nothing resolved, the task stays parked with no grant_resume', () => {
+    seed(['lib/x.ts', 'lib/y.ts'], ['lib/x.ts', 'lib/y.ts']);
+    const r = run(['resolve', 'g1', '--choice', 'Add the files', '--by', 'owner']);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toMatch(/Nothing resolved: ACTION g1: .*NOT ADDED/);
+    expect(r.out).not.toMatch(/GRANT APPROVED/);
+    const g = task('G');
+    expect(g?.owned_files).toEqual(['lib/G.ts']);
+    expect(g?.parked).toMatchObject({ by: AUTO_BY, wait_on: ['g1'] });
+    expect(g?.grant_resume).toBeUndefined();
+  });
+
+  it('a partial grant: nothing resolved and no file added, since lib/y.ts would stay unowned', () => {
+    seed(['lib/x.ts', 'lib/y.ts'], ['lib/y.ts']);
+    const r = run(['resolve', 'g1', '--choice', 'Add the files', '--by', 'owner']);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toMatch(/The file grant stays open: lib\/y\.ts is not in G's owned_files/);
+    const g = task('G');
+    expect(g?.owned_files).toEqual(['lib/G.ts']);
+    expect(g?.grant_resume).toBeUndefined();
+  });
+});
+
+// RESOLVE-GRANT-APPLY-1 (FR-146) end to end: a FILE GRANT registered without --action ("Grant <file> to <task> ...?",
+// choices "Grant the file" / "Leave as findings") answered with resolve --choice 1 --by owner or decide
+// --apply-recommended adds the file in the same call, so no second `edit --add-files --by owner` is needed. The pure
+// reading is in resolveGrantInfer.test.ts.
+describe('queue.mjs: resolve and decide apply a FILE GRANT registered without --action', () => {
+  const QUEUE_MJS = join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
+  const FILE = 'src/board/hooks.mjs';
+  let folder: string;
+  const run = (args: string[]) =>
+    runNode(QUEUE_MJS, args, {
+      cwd: folder,
+      env: cleanEnvNoGit({ QUEUE_FOLDER: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: join(folder, 'times.jsonl') }),
+    });
+  const readQ = (): Queue => JSON.parse(readFileSync(join(folder, 'queue.json'), 'utf8'));
+  const ownedKs = () => readQ().tasks.find((t) => t.id === 'KS-1')?.owned_files;
+
+  beforeEach(() => {
+    folder = mkdtempSync(join(tmpdir(), 'queue-grant-apply-'));
+    seedQueue(folder, {
+      tasks: [{ id: 'KS-1', title: 'Review rest', domain: 'd', class: 'K', status: 'review', mission: 'm', owned_files: ['src/a.js'], branch: 'queue/KS-1' }],
+      extra: {
+        question: {
+          'KS-1': card({
+            text: `Grant ${FILE} to KS-1 for the two security findings?`,
+            category: 'security',
+            recommendation: 'Grant the file',
+            choices: ['Grant the file', 'Leave as findings'],
+            track: 'KS-1',
+          }),
+        },
+      },
+    });
+  });
+  afterEach(() => rmSync(folder, { recursive: true, force: true }));
+
+  it('acceptance 1: resolve --choice 1 --by owner adds the file in the same call and says so', () => {
+    const r = run(['resolve', 'KS-1', '--choice', '1', '--by', 'owner']);
+    expect(r.code, r.out).toBe(0);
+    expect(ownedKs()).toEqual(['src/a.js', FILE]);
+    expect(r.out).toMatch(/ACTION KS-1: added src\/board\/hooks\.mjs to KS-1 owned_files/);
+    expect(readQ().resolutions?.['KS-1']?.answer).toBe('Grant the file');
+  });
+
+  it('acceptance 2: decide --apply-recommended does the same', () => {
+    const r = run(['decide', '--apply-recommended', '--ids', 'KS-1']);
+    expect(r.out).toMatch(/Applied KS-1/);
+    expect(ownedKs()).toEqual(['src/a.js', FILE]);
+    expect(readQ().resolutions?.['KS-1']?.answer).toBe('Grant the file');
+  });
+
+  it('acceptance 3 and 4: not the owner: refused, nothing stored, no file added', () => {
+    const r = run(['resolve', 'KS-1', '--choice', '1', '--by', 'orchestrator']);
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/Nothing resolved/);
+    expect(ownedKs()).toEqual(['src/a.js']);
+    expect(readQ().resolutions?.['KS-1']).toBeUndefined();
+  });
+
+  /** Re-seeds KS-1 with the given questions (the grant card is KS-1's own unless replaced). */
+  const reseed = (questions: Record<string, Record<string, unknown>>) =>
+    seedQueue(folder, {
+      tasks: [{ id: 'KS-1', title: 'Review rest', domain: 'd', class: 'K', status: 'review', mission: 'm', owned_files: ['src/a.js'], branch: 'queue/KS-1' }],
+      extra: { question: questions },
+    });
+
+  it('a grant among several ids with one --choice: refused, answer it on its own, nothing stored for any id', () => {
+    reseed({
+      'KS-1': card({ text: `Grant ${FILE} to KS-1?`, recommendation: 'Grant the file', choices: ['Grant the file', 'Leave as findings'], track: 'KS-1' }),
+      'Q-PLAIN': card({ text: 'Keep the retry?', recommendation: 'Yes', choices: ['Yes', 'No'] }),
+    });
+    const r = run(['resolve', 'KS-1', 'Q-PLAIN', '--choice', '1', '--by', 'owner']);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toMatch(/Nothing resolved: KS-1 is a file grant; answer it on its own/);
+    expect(ownedKs()).toEqual(['src/a.js']);
+    expect(readQ().resolutions?.['KS-1']).toBeUndefined();
+    expect(readQ().resolutions?.['Q-PLAIN']).toBeUndefined();
+  });
+
+  it('a grant-shaped pick whose path cannot be read: refused (register its action first), nothing stored', () => {
+    reseed({ 'KS-1': card({ text: 'Grant ../x.js to KS-1?', recommendation: 'Grant the file', choices: ['Grant the file', 'Leave as findings'], track: 'KS-1' }) });
+    const r = run(['resolve', 'KS-1', '--choice', '1', '--by', 'owner']);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toMatch(/Nothing resolved: KS-1 reads as a file grant .*Register its action first/);
+    expect(ownedKs()).toEqual(['src/a.js']);
+    expect(readQ().resolutions?.['KS-1']).toBeUndefined();
+  });
+
+  // KS-S61 (review of RESOLVE-GRANT-APPLY-1, reviewer-tests L1 and reviewer-gap L2): the refused grant through decide.
+  it('decide --apply-recommended on a grant whose file another task owns: Failed with the reason, nothing stored, no file', () => {
+    seedQueue(folder, {
+      tasks: [
+        { id: 'KS-1', title: 'Review rest', domain: 'd', class: 'K', status: 'review', mission: 'm', owned_files: ['src/a.js'], branch: 'queue/KS-1' },
+        { id: 'OT-1', title: 'Other', domain: 'd', class: 'K', status: 'running', mission: 'm', owned_files: [FILE], branch: 'queue/OT-1' },
+      ],
+      extra: {
+        question: {
+          'KS-1': card({ text: `Grant ${FILE} to KS-1?`, recommendation: 'Grant the file', choices: ['Grant the file', 'Leave as findings'], track: 'KS-1' }),
+        },
+      },
+    });
+    const r = run(['decide', '--apply-recommended', '--ids', 'KS-1']);
+    expect(r.out).toMatch(/Failed KS-1: .*resolve KS-1 .*Nothing resolved/);
+    expect(r.out).not.toMatch(/Applied KS-1/);
+    expect(ownedKs()).toEqual(['src/a.js']);
+    expect(readQ().resolutions?.['KS-1']).toBeUndefined();
+  });
+
+  it('a grant with a STORED action among several ids is refused too, since resolve applies an action for one id only', () => {
+    reseed({
+      'KS-1': card({
+        text: 'Which files may KS-1 have?',
+        recommendation: 'Both',
+        choices: ['Both', 'None'],
+        track: 'KS-1',
+        actions: { Both: { task: 'KS-1', addFiles: [FILE] } },
+      }),
+      'Q-PLAIN': card({ text: 'Keep the retry?', recommendation: 'Yes', choices: ['Yes', 'No'] }),
+    });
+    const r = run(['resolve', 'Q-PLAIN', 'KS-1', '--choice', '1', '--by', 'owner']);
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toMatch(/Nothing resolved: KS-1 is a file grant; answer it on its own/);
+    expect(ownedKs()).toEqual(['src/a.js']);
+    expect(readQ().resolutions?.['Q-PLAIN']).toBeUndefined();
+  });
+
+  it('acceptance 4: the non-grant choice (Leave as findings) adds no file', () => {
+    const r = run(['resolve', 'KS-1', '--choice', '2', '--by', 'owner']);
+    expect(r.code, r.out).toBe(0);
+    expect(ownedKs()).toEqual(['src/a.js']);
+    expect(r.out).not.toMatch(/ACTION/);
   });
 });

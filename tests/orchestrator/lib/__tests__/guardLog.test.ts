@@ -167,6 +167,62 @@ describe('outsideCliFindings: what receive and doctor report as changed outside 
   });
 });
 
+// KS-S42 (review B7-SETTINGS-PRUNE-PERMS gap#2 L1, tests#2 L1): receive's outsideCliLines (cli/merge/receiveChecks.mjs)
+// hands its inputs to outsideCliReport. The success path is also spawned in tests/orchestrator/__tests__/receiveChecks.test.ts;
+// here the Note on a failed check, which reverting the catch to `return []` would turn silent.
+describe('outsideCliReport: the receive flow for config changed outside the CLI', () => {
+  it('a finding: one row appended with the file value and where, and the CONFIG CHANGED line', () => {
+    const appended: unknown[] = [];
+    const cfg = { tracks: { launch: ['node', 'launch.mjs'] } };
+    const lines = GL.outsideCliReport({ load: () => ({ weakened: [], cfg, own: cfg, rows: [] }), append: (r: unknown) => appended.push(r), where: 'receive', cli: 'ravenseat' });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^CONFIG CHANGED OUTSIDE THE CLI: tracks\.launch was changed/);
+    expect(appended).toEqual([expect.objectContaining({ event: 'config-changed-outside-cli', key: 'tracks.launch', where: 'receive' })]);
+  });
+
+  // cicd-RV79 (review KS-S42, reviewer-security L1): a command key's value can carry a token inline, so its row holds a
+  // hash of the value, never the value; the hash still keeps the same value from being reported twice.
+  it('a command key is logged as a hash of the value, never the value, and still reported once', () => {
+    const cfg = { merge: { hooks: { preGate: 'deploy --token fake-token-123' } } };
+    const appended: Record<string, unknown>[] = [];
+    GL.outsideCliReport({ load: () => ({ weakened: [], cfg, own: cfg, rows: [] }), append: (r: Record<string, unknown>) => appended.push(r) });
+    expect(appended).toHaveLength(1);
+    expect(JSON.stringify(appended)).not.toContain('fake-token-123');
+    expect(appended[0]).not.toHaveProperty('to');
+    expect(appended[0].to_sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(GL.outsideCliFindings({ weakened: [], cfg, own: cfg, rows: appended })).toEqual([]);
+    // A changed value is reported again; a row written before the hash (with `to`) still covers its value.
+    const changed = { merge: { hooks: { preGate: 'deploy --token fake-token-456' } } };
+    expect(GL.outsideCliFindings({ weakened: [], cfg: changed, own: changed, rows: appended })).toHaveLength(1);
+    const oldRow = { event: 'config-changed-outside-cli', key: 'merge.hooks.preGate', to: changed.merge.hooks.preGate };
+    expect(GL.outsideCliFindings({ weakened: [], cfg: changed, own: changed, rows: [oldRow] })).toEqual([]);
+    // A weakened setting that is no command keeps its plain value (no secret, and views show it).
+    expect(GL.outsideCliRow('secretScan.enabled', false)).toMatchObject({ to: false });
+  });
+
+  it('nothing changed: no line and no row', () => {
+    const append = () => {
+      throw new Error('no row expected');
+    };
+    expect(GL.outsideCliReport({ load: () => ({ weakened: [], cfg: {}, own: {}, rows: [] }), append })).toEqual([]);
+  });
+
+  it('a failed check (load or append throws) is a Note naming the error, never silent and never a throw', () => {
+    const load = () => {
+      throw new Error('time log unreadable');
+    };
+    expect(GL.outsideCliReport({ load, append: () => {} })).toEqual([
+      'Note: the check for config changed outside the CLI did not run (time log unreadable).',
+    ]);
+    const cfg = { tracks: { launch: ['node', 'x.mjs'] } };
+    const append = () => {
+      throw new Error('disk full');
+    };
+    expect(GL.outsideCliReport({ load: () => ({ weakened: [], cfg, own: cfg, rows: [] }), append })[0]).toMatch(/^Note: .*did not run \(disk full\)\.$/);
+    expect(GL.outsideCliFailedText('plain')).toBe('Note: the check for config changed outside the CLI did not run (plain).');
+  });
+});
+
 describe('every merge override is counted', () => {
   it('unreviewed, no-test and catalog overrides count next to the others (0l bolk 4)', () => {
     const rows = ['unreviewed-overridden', 'no-test-overridden', 'catalog-overridden'].map((event) => ({

@@ -19,6 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { seedQueue } from './helpers/seedQueue';
+import * as GI from '../../../plugin/scripts/orchestrator/lib/githubIssues.js';
 
 type Task = Record<string, unknown> & { id: string; status: string };
 
@@ -50,7 +51,7 @@ const issue = (n: number, over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-type GhState = { issues?: Record<string, unknown>[]; mode?: 'ok' | 'missing' | 'auth' };
+type GhState = { issues?: Record<string, unknown>[]; mode?: 'ok' | 'missing' | 'auth' | 'timeout' | 'garbage' };
 
 function project(config: Record<string, unknown> = {}, { lite = false } = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-issues-'));
@@ -71,6 +72,7 @@ function project(config: Record<string, unknown> = {}, { lite = false } = {}) {
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', ...(lite ? { mode: 'lite' } : {}), ...config }));
   const state = path.join(folder, 'gh-state.json');
   const calls = path.join(folder, 'gh-calls.log');
+  const envLog = path.join(folder, 'gh-env.log');
   const gh = path.join(folder, 'gh.mjs');
   fs.writeFileSync(
     gh,
@@ -78,8 +80,12 @@ function project(config: Record<string, unknown> = {}, { lite = false } = {}) {
       "import fs from 'node:fs';",
       'export default (args, o = {}) => {',
       `  fs.appendFileSync(${JSON.stringify(calls)}, args.join(' ') + '\\n');`,
+      // The environment and time limit each call got (the poll's gh runs with prompts off).
+      `  fs.appendFileSync(${JSON.stringify(envLog)}, JSON.stringify({ args: args.slice(0, 2), prompt: (o.env || {}).GH_PROMPT_DISABLED ?? null, timeoutMs: o.timeoutMs ?? null }) + '\\n');`,
       `  const s = JSON.parse(fs.readFileSync(${JSON.stringify(state)}, 'utf8'));`,
       "  if (s.mode === 'missing') return { missing: true, code: null, out: '', err: '' };",
+      "  if (s.mode === 'timeout') return { code: null, out: '', err: '', timedOut: true };",
+      "  if (s.mode === 'garbage' && args[0] === 'issue') return { code: 0, out: 'this is not json', err: '' };",
       "  if (args[0] === '--version') return { code: 0, out: 'gh version 2.60.0', err: '' };",
       "  if (s.mode === 'auth') return { code: 4, out: '', err: 'To get started with GitHub CLI, please run:  gh auth login' };",
       "  if (args[0] === 'auth') {",
@@ -128,8 +134,153 @@ function project(config: Record<string, unknown> = {}, { lite = false } = {}) {
       return [];
     }
   };
-  return { folder, repo, rs, setGh, queue, plansText, ghCalls, configFile };
+  const ghEnv = () => {
+    try {
+      return fs
+        .readFileSync(envLog, 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((l) => JSON.parse(l) as { args: string[]; prompt: string | null; timeoutMs: number | null });
+    } catch {
+      return [];
+    }
+  };
+  return { folder, repo, rs, setGh, queue, plansText, ghCalls, ghEnv, configFile, git: g };
 }
+
+// ISSUES-POLL-1: the timer's command and its line next to Waiting on you (smoke tests; the pure parts are in
+// lib/__tests__/githubIssues.test.ts).
+describe('ravenseat issues poll / review (issues.poll)', () => {
+  const pollFile = (folder: string) => path.join(folder, 'issues', 'poll.json');
+
+  it('with issues.poll off: no gh call from poll, decide or the pulse, and no file', () => {
+    const p = project();
+    p.setGh({ issues: [issue(12)] });
+    const r = p.rs(['issues', 'poll', '--if-due']);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toMatch(/issues\.poll is off/);
+    expect(p.rs(['decide']).out).not.toMatch(/issues on GitHub/);
+    p.rs(['orchestrator', 'pulse']);
+    expect(p.ghCalls()).toEqual([]);
+    expect(fs.existsSync(pollFile(p.folder))).toBe(false);
+  });
+
+  it('due: fetches into the local file (no body), the new count shows next to Waiting on you, review clears it', () => {
+    const p = project({ issues: { poll: { enabled: true, interval: '15m' } } });
+    p.setGh({ issues: [issue(12, { createdAt: '2026-12-17T10:00:00Z' }), issue(13)] });
+    const r = p.rs(['issues', 'poll', '--if-due']);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toMatch(/2 open in acme\/tool, 2 new/);
+    const text = fs.readFileSync(pollFile(p.folder), 'utf8');
+    expect(text).not.toContain('MUST-NOT-BE-STORED');
+    expect(text).not.toContain('evil.example');
+    expect(JSON.parse(text).issues['12']).toMatchObject({ number: 12, author: 'someone', url: 'https://github.com/acme/tool/issues/12', seen: false });
+    // Not due again inside the interval: no second gh call.
+    expect(p.rs(['issues', 'poll', '--if-due']).out).toMatch(/not due yet/);
+    expect(p.ghCalls().filter((l) => l.startsWith('issue list'))).toHaveLength(1);
+    // cicd-RV106: the poll hands gh its short time limit and the prompt-off env (POLL_TIMEOUT_MS, POLL_ENV).
+    expect(p.ghEnv().filter((c) => c.args[0] === 'issue')).toEqual([{ args: ['issue', 'list'], prompt: '1', timeoutMs: GI.POLL_TIMEOUT_MS }]);
+    const d = p.rs(['decide']).out;
+    expect(d).toMatch(/aiting on you/);
+    expect(d).toMatch(/You have 2 new issues on GitHub: ravenseat issues review/);
+    const rv = p.rs(['issues', 'review']);
+    expect(rv.out).toMatch(/NEW #12/);
+    expect(rv.out).toMatch(/reporter text/);
+    expect(p.rs(['decide']).out).not.toMatch(/issues on GitHub/);
+    expect(p.rs(['issues', 'dismiss', '13']).out).toMatch(/Dismissed: #13/);
+    expect(p.rs(['issues', 'review']).out).not.toMatch(/#13/);
+  });
+
+  // cicd-RV106 (reviewer-tests#3:L1): later keeps an issue in review without counting it as new; a bad or unknown
+  // number stops with its own exit code.
+  it('later, a non-numeric argument (exit 2) and an unknown number (exit 1)', () => {
+    const p = project({ issues: { poll: { enabled: true, interval: '15m' } } });
+    p.setGh({ issues: [issue(12)] });
+    expect(p.rs(['issues', 'poll', '--if-due']).code).toBe(0);
+    expect(p.rs(['issues', 'later', '#12']).out).toMatch(/Left for later: #12/);
+    expect(p.rs(['decide']).out).not.toMatch(/issues on GitHub/);
+    const rv = p.rs(['issues', 'review']).out;
+    expect(rv).toMatch(/#12/);
+    expect(rv).not.toMatch(/NEW #12/);
+    const bad = p.rs(['issues', 'later', 'abc']);
+    expect(bad.code).toBe(2);
+    expect(bad.out).toMatch(/abc is not an issue number/);
+    const unknown = p.rs(['issues', 'dismiss', '99']);
+    expect(unknown.code).toBe(1);
+    expect(unknown.out).toMatch(/Not in the fetched list: #99/);
+  });
+
+  // cicd-RV106 (reviewer-tests#4:M1): a fetch kicked under KICK_HOLD_MS ago counts as running: a due pulse starts none.
+  it('the pulse starts no fetch while a recent kick holds, even when a poll is due', () => {
+    const p = project({ issues: { poll: { enabled: true, interval: '15m' } } });
+    p.setGh({ issues: [issue(12)] });
+    const kickedAt = new Date(Date.now() - 10_000).toISOString();
+    fs.mkdirSync(path.dirname(pollFile(p.folder)), { recursive: true });
+    fs.writeFileSync(pollFile(p.folder), JSON.stringify({ ...GI.emptyStore(), kickedAt }));
+    p.rs(['orchestrator', 'pulse']);
+    expect(JSON.parse(fs.readFileSync(pollFile(p.folder), 'utf8')).kickedAt).toBe(kickedAt);
+    expect(p.ghCalls()).toEqual([]);
+  });
+
+  it('a gh failure is quiet: exit 0, one line once, never a stop', () => {
+    const p = project({ issues: { poll: { enabled: true } } });
+    p.setGh({ mode: 'auth' });
+    const r = p.rs(['issues', 'poll', '--quiet']);
+    expect(r.code).toBe(0);
+    expect(r.out.trim()).toBe('');
+    const first = p.rs(['decide']);
+    expect(first.code).toBe(0);
+    expect(first.out).toMatch(/GitHub issues not fetched: gh is not signed in/);
+    expect(first.out).not.toContain('gh auth login  ');
+    expect(p.rs(['decide']).out).not.toMatch(/GitHub issues not fetched/);
+  });
+
+  // Review M2: each failure kind is recorded with its own line, exit 0, and counts as a try (not due again at once).
+  it.each([
+    ['no-repo', /not fetched: the origin remote is not a GitHub repo/, 0],
+    ['timeout', /not fetched: gh did not answer in time/, 1],
+    ['garbage', /not fetched: gh answered something that is not an issue list/, 1],
+  ] as const)('a %s failure: exit 0, one clear line, recorded, and a second --if-due is not due yet', (kind, line, listCalls) => {
+    const p = project({ issues: { poll: { enabled: true, interval: '15m' } } });
+    if (kind === 'no-repo') p.git(['remote', 'set-url', 'origin', 'https://gitlab.example/acme/tool.git']);
+    else p.setGh({ mode: kind, issues: [issue(12)] });
+    const r = p.rs(['issues', 'poll', '--if-due']);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toMatch(line);
+    const store = JSON.parse(fs.readFileSync(pollFile(p.folder), 'utf8'));
+    expect(store.lastError.kind).toBe(kind === 'no-repo' ? 'no-repo' : kind === 'timeout' ? 'network' : 'other');
+    expect(Object.keys(store.issues ?? {})).toEqual([]);
+    expect(p.rs(['issues', 'poll', '--if-due']).out).toMatch(/not due yet/);
+    expect(p.ghCalls().filter((l) => l.startsWith('issue list'))).toHaveLength(listCalls);
+  });
+
+  // Review M1: the pulse itself (cli/orchestrator.mjs) starts the background fetch once, with gh prompts off.
+  it('the pulse with issues.poll on: kicks one background fetch, a second pulse starts none', async () => {
+    const p = project({ issues: { poll: { enabled: true, interval: '15m' } } });
+    p.setGh({ issues: [issue(12), issue(13)] });
+    expect(p.rs(['orchestrator', 'pulse']).code).not.toBeNull();
+    const first = JSON.parse(fs.readFileSync(pollFile(p.folder), 'utf8'));
+    expect(Number.isFinite(Date.parse(first.kickedAt))).toBe(true);
+    p.rs(['orchestrator', 'pulse']);
+    // The kicked child runs detached; wait (bounded) for its fetch to land in the file.
+    const fetched = () => {
+      try {
+        return Boolean(JSON.parse(fs.readFileSync(pollFile(p.folder), 'utf8')).fetchedAt);
+      } catch {
+        return false;
+      }
+    };
+    for (let i = 0; i < 150 && !fetched(); i++) await new Promise((res) => setTimeout(res, 200));
+    expect(fetched()).toBe(true);
+    const store = JSON.parse(fs.readFileSync(pollFile(p.folder), 'utf8'));
+    expect(Object.keys(store.issues).sort()).toEqual(['12', '13']);
+    expect(p.ghCalls().filter((l) => l.startsWith('issue list'))).toHaveLength(1);
+    expect(p.ghEnv().filter((c) => c.args[0] === 'issue')).toEqual([expect.objectContaining({ prompt: '1' })]);
+    // The next pulse shows the count next to Waiting on you and starts no second fetch.
+    expect(p.rs(['orchestrator', 'pulse']).out).toMatch(/You have 2 new issues on GitHub/);
+    expect(p.ghCalls().filter((l) => l.startsWith('issue list'))).toHaveLength(1);
+  }, 90_000);
+});
 
 describe('ravenseat issues list', () => {
   it('lists open issues and where each would go', () => {
@@ -415,12 +566,13 @@ describe('the merge commit of a linked task', () => {
     // stderr, so the reason was lost.
     expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
     expect(message).toMatch(/^Merge branch 'queue\/A'/);
-    expect(message).toMatch(/\n\nRefs: #12$/);
+    // GITFLOW-1: the Queue-Task trailer follows in the same trailer block.
+    expect(message).toMatch(/\n\nRefs: #12\nQueue-Task: A$/);
     expect(message).not.toMatch(/Closes|Fixes/i);
   });
 
   it('names the repo for an issue elsewhere, leaves it out with no link, and ignores the retired issues.refsTrailer', () => {
-    expect(mergeRepo({}, { repo: 'other/lib', number: 7 }).message).toMatch(/Refs: other\/lib#7$/);
+    expect(mergeRepo({}, { repo: 'other/lib', number: 7 }).message).toMatch(/Refs: other\/lib#7\nQueue-Task: A$/);
     expect(mergeRepo({ issues: { refsTrailer: false } }, { repo: 'acme/tool', number: 12 }).message).toMatch(/Refs:/);
     expect(mergeRepo({}, null).message).not.toMatch(/Refs:/);
   });

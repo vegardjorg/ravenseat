@@ -264,3 +264,159 @@ describe('AUD-B5-1: the pulse never hides a failed resume and never prints GONE 
     expect(goneLines([{ ...gone[0], id: 'W' }], { waiting: new Set(['W']) })).toEqual([]);
   });
 });
+
+// WEEKEND-REVIEW-1 Q1: the sweep resumes a GONE track by itself only when findSilent's filters hold for it too.
+const { mergeLockStrict, reportStrict, resumableGone } = await import('../../../../plugin/scripts/orchestrator/cli/pulse/collect.mjs');
+
+describe('WEEKEND-REVIEW-1: resumableGone, the GONE tracks the sweep may resume by itself', () => {
+  const since = '2026-12-17T10:00:00.000Z';
+  const gone = [{ id: 'G-1', attempt: 'a1', agent: 'x', sign: 'session-ended', quietMs: 3_600_000 }];
+  const queueWith = (extra: Record<string, unknown> = {}) => ({
+    tasks: [
+      task('G-1', { status: 'running', branch: 'queue/G-1', started: since, attempts: [{ id: 'a1', state: 'running', reserved: since }], ...extra }),
+      task('OTHER-1', { status: 'review' }),
+    ],
+  });
+  const pick = (over: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) =>
+    resumableGone(queueWith(extra) as any, gone, {
+      found: [],
+      branches: () => ['queue/G-1'],
+      busy: () => new Set<string>(),
+      mergeLock: () => null,
+      reportOf: () => null,
+      ...over,
+    } as any).map((x: any) => x.id);
+  const unreadable = () => {
+    throw new Error('fake-unreadable');
+  };
+  const written = (text: string) => ({ path: '/s/G-1/track-result.md', mtimeMs: Date.parse(since) + 60_000, text });
+
+  it('a gone track nobody works on is kept; with an empty list nothing is read', () => {
+    expect(pick()).toEqual(['G-1']);
+    expect(resumableGone(queueWith() as any, [], { found: [], branches: unreadable } as any)).toEqual([]);
+  });
+
+  it.each([
+    ['found as a delivery in this pulse', { found: [{ id: 'G-1' }] }, {}],
+    ['a delivery report since the start', { reportOf: () => written('RESULT status=DONE branch=queue/G-1 commits=1\n') }, {}],
+    ['another report since the start', { reportOf: () => written('RESULT status=BLOCKED branch=queue/G-1 commits=0\n') }, {}],
+    ['being received or merged by a run', { busy: () => new Set(['G-1']) }, {}],
+    ['holding the merge lock', { mergeLock: () => ({ task: 'G-1', command: 'merge' }) }, {}],
+    ['maybe in a batch that holds the merge lock', { mergeLock: () => ({ task: 'batch', command: 'merge' }) }, {}],
+    ['no worktree on its branch', { branches: () => [] }, {}],
+    ['picked by a person', {}, { picked_by: 'owner' }],
+    ['a cloud track', {}, { cloud: { state: 'running' } }],
+  ])('not resumed: %s', (_what, over, extra) => {
+    expect(pick(over, extra)).toEqual([]);
+  });
+
+  it('another task merging does not hold it back; an old report from before the start does not either', () => {
+    expect(pick({ mergeLock: () => ({ task: 'OTHER-1', command: 'merge' }) })).toEqual(['G-1']);
+    expect(pick({ reportOf: () => ({ ...written('RESULT status=DONE'), mtimeMs: Date.parse(since) - 1 }) })).toEqual(['G-1']);
+  });
+
+  it.each(['branches', 'busy', 'mergeLock', 'reportOf'])('state that cannot be read (%s): not resumed', (reader) => {
+    expect(pick({ [reader]: unreadable })).toEqual([]);
+  });
+
+  it('a merge lock that is there and cannot be read holds every track back; none, or a stale readable one, does not (REVIEW-GUARDS-FIX-1)', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-gonelock-'));
+    try {
+      const picked = () => pick({ mergeLock: () => mergeLockStrict(root) });
+      expect(picked()).toEqual(['G-1']);
+      const lock = path.join(root, '.mergeLock');
+      const token = path.join(lock, 'owner-1.json');
+      fs.mkdirSync(lock);
+      expect(picked()).toEqual([]);
+      for (const text of ['', '{"pid": 1']) {
+        fs.writeFileSync(token, text);
+        expect(picked(), `token: ${text}`).toEqual([]);
+      }
+      fs.writeFileSync(token, JSON.stringify({ generation: 1, pid: 2 ** 30, hostname: os.hostname(), started: since, nonce: 'n', task: 'G-1', command: 'merge' }));
+      expect(picked()).toEqual(['G-1']);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
+  it('reportStrict: a missing report is null, one that cannot be read throws', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-gone-'));
+    try {
+      const o = { id: 'G-1', scratchpad: root, attempts: [] };
+      expect(reportStrict(o as any)).toBeNull();
+      fs.mkdirSync(path.join(root, 'G-1'));
+      const file = path.join(root, 'G-1', 'track-result.md');
+      fs.writeFileSync(file, 'RESULT status=DONE\n');
+      expect(reportStrict(o as any)?.text).toContain('status=DONE');
+      const locked = { ...fs, readFileSync: () => { throw Object.assign(new Error('fake-locked'), { code: 'EBUSY' }); } };
+      expect(() => reportStrict(o as any, locked as any)).toThrow(/cannot be read/);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+});
+
+// PPM-2: the pulse's part of push mode per-merge (cli/autoPush.mjs pulseAutoPush, pure): a failed background push is
+// retried once its backoff is due, and the pulse prints one line only on a failure or a pause.
+const { pulseAutoPush } = await import('../../../../plugin/scripts/orchestrator/cli/autoPush.mjs');
+const APL = require('../../../../plugin/scripts/orchestrator/lib/autoPush.js') as any;
+
+describe('PPM-2: the pulse retries a failed background push once its backoff is due', () => {
+  const now = Date.parse('2026-12-17T12:00:00.000Z');
+  const ago = (ms: number) => new Date(now - ms).toISOString();
+  const mode = 'per-merge';
+
+  it('a failure past its backoff: retry, with the failure line', () => {
+    const r = pulseAutoPush({ mode, state: { status: 'failed', attempts: 1, at: ago(APL.BACKOFF_MS + 1000) }, now });
+    expect(r.retry).toBe(true);
+    expect(r.line).toBe('Push: failed (failure 1 of 3), retrying now.');
+  });
+
+  it('a failure inside its backoff: no retry, the line says when', () => {
+    const r = pulseAutoPush({ mode, state: { status: 'failed', attempts: 2, at: ago(60_000) }, now });
+    expect(r.retry).toBe(false);
+    expect(r.line).toBe('Push: failed, will retry in 4 min.');
+  });
+
+  it('MAX_FAILURES failures in a row: paused, no retry, the paused line', () => {
+    const r = pulseAutoPush({ mode, state: { status: 'failed', attempts: 3, at: ago(APL.BACKOFF_MS * 10) }, now });
+    expect(r).toEqual({ retry: false, line: 'Push: paused: remote is ahead, pull and push by hand' });
+  });
+
+  it('a block (secret, red base, hold) is a line and no retry; a running push (lock held) is quiet', () => {
+    expect(pulseAutoPush({ mode, state: { status: 'blocked', reason: 'secret-found' }, now })).toEqual({ retry: false, line: 'Push: blocked: secret found' });
+    expect(pulseAutoPush({ mode, state: { status: 'pushing' }, lockBusy: true, now })).toEqual({ retry: false, line: null });
+    expect(pulseAutoPush({ mode, state: { status: 'failed', attempts: 1, at: ago(APL.BACKOFF_MS * 2) }, lockBusy: true, now })).toEqual({ retry: false, line: null });
+  });
+
+  it('PPM-2 r1 M2: a pushing state with the push lock free is a dead worker: retried, with a line', () => {
+    const r = pulseAutoPush({ mode, state: { status: 'pushing', sha: 'a1' }, lockBusy: false, now });
+    expect(r.retry).toBe(true);
+    expect(r.line).toMatch(/stopped mid-round/);
+  });
+
+  it('PPM-2 r1 L1: a lifted merge-hold, base-red or push-check wait is retried; a secret or a remote ahead never is', () => {
+    for (const reason of ['merge-hold', 'base-red', 'push-check-blocked']) {
+      expect(pulseAutoPush({ mode, state: { status: 'blocked', reason }, lifted: true, now }).retry).toBe(true);
+      expect(pulseAutoPush({ mode, state: { status: 'blocked', reason }, lifted: false, now }).retry).toBe(false);
+    }
+    for (const reason of ['secret-found', 'remote-ahead', 'unsafe-push'])
+      expect(pulseAutoPush({ mode, state: { status: 'blocked', reason }, lifted: true, now }).retry).toBe(false);
+  });
+
+  it('PPM-2 r1 M1: a wait on push-check\'s verdict prints "push per merge waits: <why>"', () => {
+    const state = { status: 'blocked', reason: 'push-check-blocked', error: 'push per merge waits: CI is red at abc1234' };
+    expect(pulseAutoPush({ mode, state, now })).toEqual({ retry: false, line: 'Push: push per merge waits: CI is red at abc1234' });
+  });
+
+  it('an ok push prints nothing; a pending tip newer than the pushed one is taken along', () => {
+    expect(pulseAutoPush({ mode, state: { status: 'ok', sha: 'a1' }, now })).toEqual({ retry: false, line: null });
+    expect(pulseAutoPush({ mode, state: { status: 'ok', sha: 'a1', pending_tip: 'a1' }, now })).toEqual({ retry: false, line: null });
+    expect(pulseAutoPush({ mode, state: { status: 'ok', sha: 'a1', pending_tip: 'b2' }, now })).toEqual({ retry: true, line: null });
+  });
+
+  it('owner or threshold mode, or no state: nothing at all', () => {
+    for (const m of ['owner', 'threshold']) expect(pulseAutoPush({ mode: m, state: { status: 'failed', attempts: 1, at: ago(APL.BACKOFF_MS * 2) }, now })).toEqual({ retry: false, line: null });
+    expect(pulseAutoPush({ mode, state: null, now })).toEqual({ retry: false, line: null });
+  });
+});

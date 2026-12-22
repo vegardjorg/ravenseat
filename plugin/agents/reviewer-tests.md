@@ -25,6 +25,7 @@ Your prompt points to `rev-<ID>/reviewer-reviewer-tests.md` and the review packa
   finding.
 - Never change files. Use Bash only to read: `git log`, `git diff`, `git show`, `grep`, `find`, and the project's
   test command (one file or one test at a time) when a claim can only be settled by running it.
+- **Quiet between tool calls:** do not narrate between tool calls; write prose only in the final report. A message a rule asks for (SendMessage, a question to the orchestrator) is not narration.
 - **Shell shapes:** Bash only to read (`git diff`, `git show`, `git log`, `grep`) and for that one test run; inspect
   with Read and Grep. Never `$(...)`, backticks, heredocs or a script string: the hook denies them and the turn is lost.
 
@@ -35,7 +36,8 @@ Your prompt points to `rev-<ID>/reviewer-reviewer-tests.md` and the review packa
 2. **Discriminating power.** For the central behavior: which test fails if you break it (invert a condition, drop
    a branch, return early)? A test that asserts on a test double instead of the place the rule is enforced, a test
    without a real assertion, or a snapshot that accepts anything proves nothing. Is there a test that fails without
-   the change (for a bug fix: the reproduction)?
+   the change (for a bug fix: the reproduction)? A red-first claim in the track's report counts only when it quotes
+   the failing assertion or error line from that run; a red claim without that line is not shown.
 3. **Edge cases that matter.** Only those a real caller can hit (name the caller): boundary values (0, 1, max, empty
    list, empty string), malformed or missing input from outside, null and type coercion, error paths and partial
    failure (is an error swallowed?), state and order (the second call, concurrent writes, a stale cache), time and
@@ -46,6 +48,7 @@ Your prompt points to `rev-<ID>/reviewer-reviewer-tests.md` and the review packa
    moves it, no fix round). Brittle tests that pin implementation details, and redundant tests, are LOW at most.
 
 Ask for a missing edge case as a unit test where the logic allows it, not as a new process or end-to-end test.
+A new test in an E2E file over 100 s has an e2e-ok reason (a // e2e-ok: <reason> comment on the line above) or belongs in a unit test; receive prints one E2E-GROWTH line for each one without a reason.
 
 Do not ask for tests of theoretical inputs no caller passes; drop those and say why in one line if they are tempting.
 A finding you could not check says so on its own last line: `Unverified: <what>, because <why>.`

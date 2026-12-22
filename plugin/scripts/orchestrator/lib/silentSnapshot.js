@@ -164,12 +164,16 @@ const cut = (s, n) => {
   return x.length > n ? `${x.slice(0, n - 1)}…` : x;
 };
 
-/** The client's transcript reader (lib/clients/claude/entries.js): the core never reads the row format itself. */
-const entries = () => require('./clients/index.js').clientFor().entries;
+/**
+ * The transcript reader of the attempt's client (HN-3a, form S: timeCost.entriesFor; lib/clients/claude/entries.js for
+ * Claude): the core never reads the row format itself. `client` left out: the default reader, as before. Null for a
+ * client without a reader (the snapshot then says no transcript, never Claude's format by assumption).
+ */
+const entries = ({ client, sourceOf = null } = {}) => require('./timeCost.js').entriesFor(client, { sourceOf });
 
-/** The transcript rows as the adapter's events; a line that is not JSON (a cut first line) is left out. */
-function parseRows(text) {
-  const E = entries();
+/** The transcript rows as the reader's events (`E`: entries()); a line that is not JSON (a cut first line) is left out. */
+function parseRows(text, E) {
+  if (!E) return [];
   const rows = [];
   for (const line of String(text ?? '').split('\n')) {
     if (!line.trim()) continue;
@@ -185,7 +189,7 @@ function partsOf(e) {
   return e.text ? [{ kind: 'text', text: e.text }] : [];
 }
 
-const resultText = (p) => entries().resultText(p.content);
+const resultText = (E, p) => E.resultText(p.content);
 
 /** A short, redacted summary of a tool call's input. */
 function inputSummary(input) {
@@ -207,18 +211,22 @@ const clock = (r) => {
 
 /**
  * The newest `maxRows` lines of the transcript, one per text, tool call or tool result, each cut to `maxChars` and
- * redacted. Rows that are not JSON are skipped.
+ * redacted. Rows that are not JSON are skipped. `client`: the attempt or client id the transcript belongs to (HN-3a;
+ * left out: the default reader); a client without a reader gives no lines.
+ * @param {string} text
+ * @param {{ maxRows?: number, maxChars?: number, client?: unknown, sourceOf?: (rowOrId: unknown) => object|null }} [o]
  * @returns {string[]}
  */
-function transcriptTail(text, { maxRows = 40, maxChars = 240 } = {}) {
+function transcriptTail(text, { maxRows = 40, maxChars = 240, client, sourceOf = null } = {}) {
   const lines = [];
-  for (const e of parseRows(text)) {
+  const E = entries({ client, sourceOf });
+  for (const e of parseRows(text, E)) {
     const who = e.kind === 'unknown' ? (e.type ?? 'row') : e.kind;
     for (const p of partsOf(e)) {
       if (p.kind === 'text' && typeof p.text === 'string' && p.text.trim())
         lines.push(`${clock(e)} ${who}: ${cut(redactText(p.text), maxChars)}`);
       else if (p.kind === 'tool') lines.push(`${clock(e)} tool ${p.name ?? '?'} ${cut(inputSummary(p.input), maxChars)}`);
-      else if (p.kind === 'result') lines.push(`${clock(e)} result: ${cut(redactText(resultText(p)), maxChars)}`);
+      else if (p.kind === 'result') lines.push(`${clock(e)} result: ${cut(redactText(resultText(E, p)), maxChars)}`);
     }
   }
   return lines.slice(-maxRows);
@@ -230,13 +238,17 @@ const isNotification = (t) => /<task-notification>/.test(t) || /^\s*Background c
 /**
  * The background jobs the agent started (a tool call with run_in_background) that never reported back: no later task
  * notification names the job id or the tool call id, and no later call stopped it. Newest last, at most MAX_JOBS.
+ * `client` and `sourceOf` as in transcriptTail (HN-3a).
+ * @param {string} text
+ * @param {{ client?: unknown, sourceOf?: (rowOrId: unknown) => object|null }} [o]
  * @returns {{ id: string, tool: string, time: string|null, command: string }[]}
  */
-function openBackgroundJobs(text) {
+function openBackgroundJobs(text, { client, sourceOf = null } = {}) {
   const started = new Map(); // tool_use id -> job
   const order = [];
   const heard = [];
-  for (const e of parseRows(text)) {
+  const E = entries({ client, sourceOf });
+  for (const e of parseRows(text, E)) {
     if (e.notification && e.text) heard.push(e.text);
     for (const p of partsOf(e)) {
       if (p.kind === 'tool') {
@@ -252,10 +264,10 @@ function openBackgroundJobs(text) {
           }
         }
       } else if (p.kind === 'result' && started.has(p.id)) {
-        const m = /\b(?:ID|agentId|task id):\s*([A-Za-z0-9_-]+)/i.exec(resultText(p));
+        const m = /\b(?:ID|agentId|task id):\s*([A-Za-z0-9_-]+)/i.exec(resultText(E, p));
         if (m) started.get(p.id).id = m[1];
       } else if (p.kind === 'text' && typeof p.text === 'string' && isNotification(p.text)) heard.push(p.text);
-      else if (p.kind === 'result' && isNotification(resultText(p))) heard.push(resultText(p));
+      else if (p.kind === 'result' && isNotification(resultText(E, p))) heard.push(resultText(E, p));
     }
   }
   const all = heard.join('\n');
@@ -280,6 +292,7 @@ function shortPathWin(p) {
       encoding: 'utf8',
       timeout: 3000,
       windowsVerbatimArguments: true,
+      windowsHide: true,
     });
     const out = String(r.stdout ?? '').trim().split(/\r?\n/)[0];
     return r.status === 0 && out ? out : null;
@@ -548,9 +561,10 @@ function readEnd(file, bytes = READ_BYTES) {
  * is off or anything failed (it never throws: the silence warning must still print).
  * @param {{ dataFolder: string, hit: { id: string, branch: string, last_activity: string, silent_ms: number },
  *   worktree?: string|null, transcript?: string|null, agent?: string|null, config?: object, now?: number,
- *   processes?: () => { list: object[], note: string|null } }} x
+ *   processes?: () => { list: object[], note: string|null }, client?: unknown }} x  client: the attempt (or its client
+ *   id) the transcript belongs to (HN-3a); left out: the default reader
  */
-function capture({ dataFolder, hit, worktree = null, transcript = null, agent = null, config = {}, now = Date.now(), processes = listProcesses }) {
+function capture({ dataFolder, hit, worktree = null, transcript = null, agent = null, config = {}, now = Date.now(), processes = listProcesses, client }) {
   try {
     const s = settingsFrom(config);
     if (!s.enabled || !dataFolder || !hit?.id) return null;
@@ -566,8 +580,8 @@ function capture({ dataFolder, hit, worktree = null, transcript = null, agent = 
         worktree,
         agent,
         now,
-        tail: text ? transcriptTail(text) : [],
-        jobs: text ? openBackgroundJobs(text) : [],
+        tail: text ? transcriptTail(text, { client }) : [],
+        jobs: text ? openBackgroundJobs(text, { client }) : [],
         processes: relevantProcesses(procs.list, { needles: [...pathForms(worktree), hit.branch] }),
         processNote: procs.note,
       },

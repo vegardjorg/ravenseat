@@ -5,7 +5,8 @@
 // Called by Claude Code hooks in .claude/settings.json (SubagentStart and SubagentStop). Reads hook JSON from stdin and
 // writes one line to the time log (config().timeLog in mainTree, default scripts/.queue/times.jsonl; QUEUE_TIME_LOG
 // overrides) in the log-time.mjs format:
-//   start:  { time, wave, track, event: "start", agent_id, agent_type }
+//   start:  { time, wave, track, event: "start", agent_id, agent_type, client } (HN-8: client is the hook's adapter id;
+//           an older row without it reads as the legacy client, lib/clients/index.js source())
 //   done: { ..., event: "done", cumulative: true, duration_s, active_s, idle_gaps, toolCall, modelTurns, model,
 //             byModel { <model>: { turns, tokens, cost_usd } }, tools { <name>: { calls, errors } },
 //             api_errors { rate_limit, overloaded, other }, cache_expiry, cache_expiry_usd (the extra cost of the
@@ -34,24 +35,48 @@
 // "track <ID>"); otherwise the agent id. The start row gets the task id when the transcript already has the mission; then
 // the first reviewer start gives `t_review` in the task (queue.mjs merge, timeCost.firstReviewStart).
 //
+// RECEIVE-STOP-1: on SubagentStop of a queue track with a DONE report (autonomy.transitions safe or full) the hook also
+// starts the pulse's auto-receive step in a detached child (`--auto-receive <id>`); see autoReceiveFromStop below.
+// Tested in tests/orchestrator/lib/__tests__/hookTimeAutoReceive.test.ts.
+//
 // The hook must NEVER block or delay the agent: everything is wrapped in try/catch, it always exits with exit 0
 // (exit 2 would stop the agent), and a guard exits after 20 s regardless.
 // =============================================================
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
+/**
+ * True when this file is the process's entry (the hook, or `node hook-time.mjs ...`), false when a test imports it for
+ * its exported functions (RECEIVE-STOP-1): an import must never read stdin or exit the importing process.
+ */
+const IS_ENTRY = (() => {
+  try {
+    const norm = (p) => {
+      const r = fs.realpathSync(path.resolve(p));
+      return process.platform === 'win32' ? r.toLowerCase() : r;
+    };
+    return Boolean(process.argv[1]) && norm(process.argv[1]) === norm(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+})();
 // Not a queue project (no queue.config.json): do nothing. A plugin's hooks run in every project the user opens.
-if (!require('./lib/projectRoot.js').queueActive()) process.exit(0);
+if (IS_ENTRY && !require('./lib/projectRoot.js').queueActive()) process.exit(0);
 const T = require('./lib/timeCost.js');
 // The time log's monthly rotation and the reading across its archives (owner decision B5).
 const TA = require('./lib/timeLogArchive.js');
-const { dataFolder, timeLog } = require('./lib/queueConfig.js');
+const { config, dataFolder, timeLog } = require('./lib/queueConfig.js');
 
-const guard = setTimeout(() => process.exit(0), 20000);
-guard.unref();
+if (IS_ENTRY) {
+  // The detached --auto-receive child (RECEIVE-STOP-1) gets more time: it reads the queue and git before its start.
+  const guard = setTimeout(() => process.exit(0), process.argv.includes('--auto-receive') ? 120000 : 20000);
+  guard.unref();
+}
 
 const MAX_TRANSCRIPT = 300 * 1024 * 1024; // skips statistics for huge transcripts
 
@@ -83,7 +108,209 @@ export const analyser = (text) => T.analyzeTranscript(text, { idleGapMin: idleGa
 /** The transcript file as a stream of lines (lib/clients/claude/transcript.js readLines, through the adapter). */
 const linesOf = (file) => require('./lib/clients/index.js').clientFor().transcripts.readLines(file);
 
+// ---- RECEIVE-STOP-1: auto-receive from SubagentStop ----------------------------------------------------------------
+// Why: a track's end wakes the orchestrator before the next pulse, so it ran `ravenseat receive` by hand (a main-session
+// turn per delivery). Now, when the stopping agent is a queue track whose track-result.md has a RESULT line with
+// status=DONE and autonomy.transitions is safe or full, this hook starts the pulse's own auto-receive step detached
+// (cli/pulse/act.mjs autoReceiveStep: its auto-transitions.lock, its once-memory in auto-transitions.json, its
+// receiveDoubt checks and its wait-mode receive run), never inline: the hook returns at once. A held receive lock (a
+// pulse in its auto steps), a receive that runs or is claimed for the task (a hand receive), a held task, a PARTIAL or
+// RED report, a non-track agent or autonomy off start nothing. The decision is logged as autonomy step `receive` with
+// session `subagent-stop` (lib/autonomyLog.js keeps no other source field).
+
+/** The session name the stop-started auto-receive's decisions are logged under (the source). */
+export const RECEIVE_SOURCE = 'subagent-stop';
+
+/**
+ * HN-8: the base time log row for one SubagentStart or SubagentStop, in the shared shape (lib/logic/attempt.js agentRow):
+ * `client` is the id of the adapter whose hook this is, so the gone reader compares this agent id only with ids of the
+ * same client. The track is the mission's label, else the agent id's first 12 characters.
+ * @param {{ client: string, input: { agent?: { id?: string|null, type?: string|null } }, event: 'start'|'done',
+ *   wave: string, track?: string|null, time?: string }} o
+ */
+export function hookRow({ client, input, event, wave, track = null, time = new Date().toISOString() }) {
+  return require('./lib/logic/attempt.js').agentRow({
+    client,
+    agentId: input?.agent?.id ?? null,
+    // bare name: "ravenseat:track" is logged as "track"
+    agentType: require('./lib/projectRoot.js').bareAgentType(input?.agent?.type) ?? null,
+    event,
+    time,
+    wave,
+    track,
+  });
+}
+/** lib/autonomy.js LOCK_FILE (not exported there): the lock autoReceiveStep takes. */
+const AUTO_LOCK_FILE = 'auto-transitions.lock';
+
+/**
+ * Whether a SubagentStop may start the detached auto-receive. Pure.
+ * @param {{ agentType?: string|null, trackId?: string|null, task?: object|null, reportText?: string|null,
+ *   mode?: string|null, lockHeld?: boolean, receiving?: Iterable<string>, held?: boolean }} f
+ * @returns {{ start: boolean, reason: string|null }}
+ */
+export function stopReceiveDecision(f = {}) {
+  const no = (reason) => ({ start: false, reason });
+  const types = require('./lib/contextGuard.js').TRACK_AGENT_TYPES;
+  if (!f.agentType || !types.has(f.agentType)) return no('not a track agent');
+  if (f.mode !== 'safe' && f.mode !== 'full') return no(`autonomy.transitions ${f.mode || 'off'}`);
+  if (!f.trackId || !f.task || f.task.id !== f.trackId) return no('no queue task for this agent');
+  if (!['running', 'review'].includes(f.task.status)) return no(`the task is ${f.task.status ?? 'without a status'}`);
+  if (f.held) return no('the task is held');
+  const r = require('./lib/logic/results.js').parseResult(f.reportText ?? '');
+  if (!r) return no('no RESULT line in track-result.md');
+  if (r.status !== 'DONE') return no(`status=${r.status ?? 'missing'}`);
+  // A RED report (or no gate word) is never received by itself: the same set as lib/autonomy.js GATES_OK.
+  if (!['TARGETED', 'OK'].includes(String(r.gates ?? '').toUpperCase())) return no(`gates=${r.gates ?? 'missing'}`);
+  if (f.lockHeld) return no('the receive lock is held (a pulse runs its automatic steps)');
+  if (new Set(f.receiving ?? []).has(f.trackId)) return no('a receive runs or is claimed for it already');
+  return { start: true, reason: null };
+}
+
+/** True while <folder>/auto-transitions.lock exists and is younger than lib/autonomy.js LOCK_STALE_MS. */
+export function receiveLockHeld(folder, { now = Date.now(), staleMs = require('./lib/autonomy.js').LOCK_STALE_MS } = {}) {
+  try {
+    return now - fs.statSync(path.join(folder, AUTO_LOCK_FILE)).mtimeMs < staleMs;
+  } catch (e) {
+    return e?.code !== 'ENOENT'; // fail closed: a lock that cannot be read counts as held
+  }
+}
+
+/**
+ * The detached child's arguments after node (cicd-RV95 L3): this script, --auto-receive <id> and, when known,
+ * --scratchpad <root>. Pure; autoReceiveIdOf reads them back.
+ */
+export function autoReceiveArgs({ id, scratchpad = null, script = fileURLToPath(import.meta.url) } = {}) {
+  return [script, '--auto-receive', String(id), ...(scratchpad ? ['--scratchpad', scratchpad] : [])];
+}
+
+/** The task id the child runs for (the word after --auto-receive), or null when the argument is absent. Pure. */
+export function autoReceiveIdOf(argv = process.argv) {
+  const i = argv.indexOf('--auto-receive');
+  if (i < 0) return null;
+  const id = argv[i + 1];
+  return typeof id === 'string' && id && !id.startsWith('--') ? id : '';
+}
+
+/**
+ * Starts the detached `--auto-receive <id>` child (AUTORECEIVE-CWD-1). Its output and any start error go to one log
+ * file in the runs folder. A spawn error (thrown at once or emitted later as 'error') is one line in that log, never a
+ * throw into the hook. Returns the log path. `spawnFn` is a test double's seam.
+ * @param {{ id: string, scratchpad?: string|null, cwd: string }} what
+ * @param {{ runs: string, spawnFn?: Function, now?: number }} o
+ */
+export function startAutoReceive({ id, scratchpad = null, cwd }, { runs, spawnFn = spawn, now = Date.now() }) {
+  fs.mkdirSync(runs, { recursive: true });
+  const logPath = path.join(runs, `stop-receive-${id}-${now}.log`);
+  const note = (e) => {
+    try {
+      fs.appendFileSync(logPath, `auto-receive ${id}: spawn error in ${cwd}: ${String(e?.message ?? e).split('\n')[0]}\n`);
+    } catch {
+      // error-ignored: the log line is the only report; a hook must never stop on it
+    }
+  };
+  const log = fs.openSync(logPath, 'a');
+  try {
+    const args = autoReceiveArgs({ id, scratchpad });
+    const HW = require('./lib/hideWindows.cjs');
+    const child = spawnFn(process.execPath, args, HW.hiddenStart({ cwd, detached: true, stdio: ['ignore', log, log], env: process.env, windowsHide: true }));
+    child?.on?.('error', note);
+    child?.unref?.();
+  } catch (e) {
+    note(e);
+  } finally {
+    fs.closeSync(log);
+  }
+  return logPath;
+}
+
+/** The real facts and the detached start; a test passes its own. */
+function stopReceiveDeps() {
+  return {
+    // AUTORECEIVE-CWD-1: the child runs in the main checkout. From a track worktree the pulse's receive step returns
+    // early (act.mjs fromTrackWorktree), so a SubagentStop whose cwd is a worktree would receive nothing.
+    main: () => require('./lib/projectRoot.js').roots().main,
+    mode: () => require('./lib/autonomy.js').modeOf(config()),
+    queue: () => require('./lib/hookQueueRead.js').queueOf(dataFolder()),
+    report: (task) =>
+      require('./lib/logic/resume.js').findTrackReport(task.id, [task.scratchpad, process.env.QUEUE_SCRATCHPAD].filter(Boolean)).report,
+    lockHeld: () => receiveLockHeld(dataFolder()),
+    receiving: () => require('./lib/stuckSweep.js').receiveClaimIds(dataFolder()),
+    held: (task) => Boolean(require('./lib/logic/base.js').holdOf(task)),
+    start(what) {
+      startAutoReceive(what, { runs: require('./lib/waitMode.js').runsFolder(dataFolder()) });
+    },
+  };
+}
+
+/**
+ * The SubagentStop step: decides from cheap reads and, when it may, starts ONE detached child (`--auto-receive <id>`)
+ * that runs autoReceiveStep. Returns the decision (with `started`). Never throws.
+ * @param {{ agent: { type?: string|null }, cwd?: string|null }} input the hook payload (core names)
+ * @param {{ trackId?: string|null, deps?: object }} o
+ */
+export function autoReceiveFromStop(input, { trackId = null, deps = null } = {}) {
+  try {
+    const d = deps ?? stopReceiveDeps();
+    const agentType = require('./lib/projectRoot.js').bareAgentType(input?.agent?.type) ?? null;
+    const base = { agentType, trackId, mode: d.mode() };
+    // The cheap refusals first (agent type, autonomy, a track id): no queue or report read for a reviewer or with
+    // autonomy off. The placeholder task and report only let those three checks speak.
+    const first = stopReceiveDecision({ ...base, task: { id: trackId, status: 'running' }, reportText: 'RESULT status=DONE gates=OK' });
+    if (!first.start) return { ...first, started: false };
+    // rounds: a fix round's transcript names "X-r2"; the task is X.
+    const task = require('./lib/hookQueueRead.js').taskOf(d.queue(), trackId, { rounds: true });
+    const id = task?.id ?? trackId;
+    const report = task ? d.report(task) : null;
+    const verdict = stopReceiveDecision({
+      ...base,
+      trackId: id,
+      task,
+      reportText: report?.text ?? null,
+      held: task ? d.held(task) : false,
+      lockHeld: d.lockHeld(),
+      receiving: d.receiving(),
+    });
+    if (!verdict.start) return { ...verdict, started: false };
+    // The main checkout, never the hook's cwd (a track worktree there makes the child's receive step a no-op).
+    let main = null;
+    try {
+      main = d.main?.() || null;
+    } catch {
+      main = null; // error-ignored: no main tree resolved; the hook's cwd is the last resort
+    }
+    d.start({ id, scratchpad: report?.folder ? path.dirname(report.folder) : null, cwd: main || input?.cwd || process.cwd() });
+    return { ...verdict, started: true };
+  } catch (e) {
+    return { start: false, reason: `error: ${String(e?.message ?? e).split('\n')[0]}`, started: false };
+  }
+}
+
+/**
+ * The detached child (`node hook-time.mjs --auto-receive <id> [--scratchpad <root>]`): the pulse's own auto-receive
+ * step for this one delivery (held tasks left out, as the pulse does), then its decisions into the autonomy log.
+ */
+async function autoReceiveChild(id) {
+  const ctx = await import('./cli/context.mjs');
+  const { findDeliveries } = await import('./cli/tracks.mjs');
+  const act = await import('./cli/pulse/act.mjs');
+  const queue = ctx.read();
+  const B = require('./lib/logic/base.js');
+  const seen = { ...queue, tasks: (queue.tasks ?? []).filter((o) => o.id === id && !B.holdOf(o)) };
+  const found = findDeliveries(seen).filter((x) => x.id === id);
+  const scratch = ctx.val('--scratchpad') ? path.resolve(ctx.val('--scratchpad')) : '<scratchpad>';
+  const r = act.autoReceiveStep(seen, { found, scratch });
+  for (const l of r.lines) console.log(l);
+  for (const l of act.autonomyLogLines({ session: RECEIVE_SOURCE })) console.log(l);
+}
+
 async function main() {
+  const childId = autoReceiveIdOf(process.argv);
+  if (childId !== null) {
+    // An --auto-receive with no id receives nothing (an empty id matches no task).
+    if (childId) await autoReceiveChild(childId);
+    return;
+  }
   // Manual analysis of a transcript (for checking): node hook-time.mjs --analyser <file>. It prints analyzeTranscript's
   // default fields (the same as every other reader); the done row adds output_split and cache_read_after_5m.
   const i = process.argv.indexOf('--analyser');
@@ -92,7 +319,8 @@ async function main() {
     return;
   }
   // The payload in the core's names (lib/clients/claude/hookInput.js, through the adapter).
-  const input = require('./lib/clients/index.js').clientFor().hooks.read(JSON.parse((await readStdin()) || '{}'));
+  const adapter = require('./lib/clients/index.js').clientFor();
+  const input = adapter.hooks.read(JSON.parse((await readStdin()) || '{}'));
   const event = input.event === 'SubagentStart' ? 'start' : input.event === 'SubagentStop' ? 'done' : null;
   if (!event) return;
   // QUEUE_TIME_LOG overrides the log file (tests), as in log-time.mjs and queue.mjs (timeLog() reads it).
@@ -147,16 +375,7 @@ async function main() {
   } catch {
     stat = null;
   }
-  const summaryId = String(input.agent.id ?? '').slice(0, 12) || 'unknown';
-  const row = {
-    schema_v: 1,
-    time: new Date().toISOString(),
-    wave,
-    track: stat?.track ?? summaryId,
-    event,
-    agent_id: input.agent.id ?? null,
-    agent_type: require('./lib/projectRoot.js').bareAgentType(input.agent.type) ?? null, // bare name: "ravenseat:track" is logged as "track"
-  };
+  const row = hookRow({ client: adapter.id, input, event, wave, track: stat?.track ?? null });
   Object.assign(row, T.runSettingsFor?.({ agentType: input.agent.type, root: input.cwd || process.cwd(), hookEffort: input.effort?.level ?? null, observedTtl: stat?.cache_ttl ?? null }));
   if (event === 'done' && stat) {
     const { track: _track, ...counts } = stat;
@@ -167,6 +386,17 @@ async function main() {
       `${counts.cache_expiry} cache-expiry, about $${counts.cost_usd} (cumulative)`;
   }
   TA.appendText(log, JSON.stringify(row) + '\n');
+  // RECEIVE-STOP-1: a track that ended with a DONE report under autonomy safe or full starts the detached auto-receive.
+  if (event === 'done') autoReceiveFromStop(input, { trackId: stat?.track ?? null });
+  // RESILIENCE-CLEANUP-1: close any open dialog wait on this subagent transcript immediately when SubagentStop fires,
+  // instead of leaving it open until the parent SessionEnd.
+  if (event === 'done' && tp) {
+    try {
+      require('./lib/dialogAlert.js').endSubagentWait(path.join(dataFolder(), 'dialog-waits'), tp);
+    } catch {
+      // error-ignored: best-effort end marker; waiter still closes via mtime or SessionEnd
+    }
+  }
   // COST-ORCH-1: one step of the parent (main) session's own usage from its transcript (lib/eventRows.js
   // updateSessionUsage, at most 16 MB per call), so its session rows carry tokens, cost by kind and pulse turns.
   try {
@@ -181,6 +411,7 @@ async function main() {
   }
 }
 
-main()
-  .catch(() => undefined) // error-ignored: a time log hook must never stop or delay an agent
-  .finally(() => process.exit(0));
+if (IS_ENTRY)
+  main()
+    .catch(() => undefined) // error-ignored: a time log hook must never stop or delay an agent
+    .finally(() => process.exit(0));

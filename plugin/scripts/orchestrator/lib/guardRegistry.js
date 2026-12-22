@@ -14,8 +14,9 @@
 //   kind       gate | instruction | review | none ("none" records a decision that a failure needs no guard)
 //   against    { signature, lesson, class?, area? }: the failure signature it guards against (lib/failureSignature.js),
 //              a free text lesson for one that came from elsewhere, and/or the failure class (lib/failureClasses.js, the
-//              project's own classes too) with the area it covers (`guards add --class <id> --area <area>`; no area, or
-//              --area '*', covers the whole project). The repeat count reads class and area (lib/findingRepeats.js
+//              project's own classes too) with the area it covers (`guards add --class <id> --area <area>`; --area '*'
+//              covers the whole project; without --area the entry has no area key and covers no area. An older entry with
+//              area null is the whole project, as it was when it was written). The repeat count reads class and area (lib/findingRepeats.js
 //              guardsFrom: a new incident of the class there after the guard was built is "guard failed"). The file is
 //              tracked, so an entry holds the class, the area and its one sentence only, never an excerpt (0i 3.11).
 //              class and area are written only when a class is given, so an older entry keeps its shape.
@@ -29,8 +30,8 @@
 //   measures   { runs, redRuns, caughtSince, lastRed }: reserved for measurements, null in the file. Ravenseat fills them
 //              when it shows the registry (withMeasures, from the gate rows of the time log) and never writes them back,
 //              so the tracked file does not change on every gate run. For a gate entry with a command:
-//                runs         gate runs of the command since it was built
-//                redRuns      red runs of the command in the whole time log
+//                runs         gate runs of the command since it was built (a tests/guards file: also of the whole suite)
+//                redRuns      red runs of the command in the whole time log (of the suite: only when its output names the file)
 //                caughtSince  red runs since it was built (each one a time the guard caught something)
 //                lastRed      the time of the last red run
 //                proof        the newest sabotage run (`guards prove`, lib/guardProve.js): { result: CATCHES | PARTIAL |
@@ -57,8 +58,17 @@ const LESSON_MAX = 300;
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$/;
 /** An area is a path or a folder as the finding log names it: one plain line of at most this many characters. */
 const AREA_MAX = 200;
-/** The area for the whole project (stored as null: a guard without an area covers every area). */
+/** The area for the whole project (stored explicitly as '*', so it is distinct from an entry without an area). */
 const PROJECT_AREA = '*';
+/**
+ * The area an entry covers: '*' (the whole project), a path, or null (not given, so it covers no area). Before '*' was
+ * stored as it is, the whole project was written as `area: null`: a null in the file is still that, and only an entry
+ * without the key has no area (WEEKEND-REVIEW-1 G1).
+ */
+const areaOf = (against) => {
+  if (!isObject(against) || !('area' in against)) return null;
+  return against.area === null ? PROJECT_AREA : text(against.area) || null;
+};
 /** The source a gate task proposed from the finding log carries (lib/findingRepeats.js proposalTask). */
 const LOG_SOURCE = /^finding-log ([a-z0-9-]+)@(.+)$/;
 
@@ -170,6 +180,8 @@ function entryErrors(input, registry, { classes } = {}) {
   if (fx) error.push(fx);
   if (input?.command != null && input.command !== '' && (typeof input.command !== 'string' || /[\r\n]/.test(input.command)))
     error.push('command must be one line');
+  if (input?.runner != null && input.runner !== '' && (typeof input.runner !== 'string' || /[\r\n]/.test(input.runner)))
+    error.push('runner must be one line');
   if (input?.task != null && input.task !== '') {
     if (!TASK_ID.test(String(input.task))) error.push(`task ${input.task} is not a task id`);
     else if ((registry?.guards ?? []).some((g) => g?.task === input.task && g?.status !== 'retired'))
@@ -209,9 +221,11 @@ function addGuard(registry, input, { now = new Date().toISOString(), classes, id
       signature: text(against.signature) || null,
       lesson: lesson ? lesson.slice(0, LESSON_MAX) : null,
       // Only with a class, so an entry without one keeps the shape it had (see the header).
-      ...(cls ? { class: cls, area: area && area !== PROJECT_AREA ? area : null } : {}),
+      // No area given: no key, never null, which is the old form of the whole project (areaOf).
+      ...(cls ? { class: cls, ...(area ? { area } : {}) } : {}),
     },
     command: text(input.command) || null,
+    ...(text(input.runner) ? { runner: text(input.runner) } : {}),
     // Only when given (see the header), with forward slashes.
     ...(text(input.fixture) ? { fixture: text(input.fixture).replace(/\\/g, '/') } : {}),
     task: text(input.task) || null,
@@ -295,7 +309,7 @@ function fromTask({ task, entry }) {
     against: {
       signature: entry?.id ?? null,
       lesson: entry ? `${entry.name}${entry.excerpt ? `: ${entry.excerpt}` : ''}`.slice(0, LESSON_MAX) : null,
-      ...(m ? { class: m[1], area: m[2] === PROJECT_AREA ? null : m[2] } : {}),
+      ...(m ? { class: m[1], area: m[2] } : {}),
     },
   };
 }
@@ -305,35 +319,82 @@ const ms = (t) => {
   return Number.isFinite(v) ? v : null;
 };
 
+const GUARD_TEST_FILE = /(?:^|[\s'"`])tests[\\/]guards[\\/][^\s'"`]+/i;
+const GUARD_SUITE_RUNNER = /\btest:guards\b|test-phases\.\w+\s+.*--guards\b|(?:^|\s)tests[\\/]guards[\\/]?(?:\*|\s|$)/i;
+
+/**
+ * CHECKS-ENGINE-STATE-1 (K3): true when a gate command `gateCmd` runs `guard` — exact match, explicit `guard.runner`,
+ * or a guards suite wrapper (e.g. `npm run test:guards`) covering a single `tests/guards/<file>` guard command.
+ */
+function commandMatches(guard, gateCmd) {
+  const cmd = text(guard?.command);
+  const g = text(gateCmd);
+  if (!cmd || !g) return false;
+  if (cmd === g) return true;
+  if (text(guard?.runner) && text(guard.runner) === g) return true;
+  if (GUARD_TEST_FILE.test(cmd) && GUARD_SUITE_RUNNER.test(g)) return true;
+  return false;
+}
+
+/** Does the output `excerpt` name the guard file `base` (as a whole file name, with any path before it)? */
+function namesFile(excerpt, base) {
+  const at = text(excerpt).split(/[\\/\s'"`():]+/);
+  return !!base && at.includes(base);
+}
+
 /** The measures of one entry from the gate rows (see the header); the stored ones for anything that is not a gate. */
-function measuresFor(guard, rows) {
+function measuresFor(guard, rows, { proofMap = null, gateRows = null } = {}) {
   const stored = isObject(guard?.measures) ? guard.measures : {};
   // The newest sabotage run (lib/guardProve.js), only when there is one, so an entry without keeps its shape.
-  const p = guard?.id ? require('./guardProve.js').latestProof(guard.id, rows) : null;
+  const p = guard?.id
+    ? proofMap
+      ? (proofMap.get(guard.id) ?? null)
+      : require('./guardProve.js').latestProof(guard.id, rows)
+    : null;
   const proof = p ? { proof: p } : {};
-  if (guard?.kind !== 'gate' || !text(guard.command)) return { ...emptyMeasures(), ...stored, ...proof };
+  const cmd = text(guard?.command);
+  if (guard?.kind !== 'gate' || !cmd) return { ...emptyMeasures(), ...stored, ...proof };
+  const runner = text(guard?.runner);
+  const guardFile = GUARD_TEST_FILE.exec(cmd)?.[0].split(/[\\/]/).pop() ?? null;
+  const exact = (gateCmd) => {
+    const g = text(gateCmd);
+    return !!g && (cmd === g || (!!runner && runner === g));
+  };
+  const inSuite = (gateCmd) => !!guardFile && GUARD_SUITE_RUNNER.test(text(gateCmd));
+  const matches = (gateCmd) => exact(gateCmd) || inSuite(gateCmd);
+  // WEEKEND-REVIEW-1 (G2): a red suite is red for one of its files, not all: only for the guard its excerpt names.
+  const redFor = (r) => (gateCmd) => exact(gateCmd) || (inSuite(gateCmd) && namesFile(r.errors?.[gateCmd], guardFile));
   const since = ms(guard.built) ?? 0;
   let runs = 0;
   let redRuns = 0;
   let caughtSince = 0;
   let lastRed = null;
-  for (const r of rows ?? []) {
-    if (r?.event !== 'gate' || !Array.isArray(r.gates) || !r.gates.includes(guard.command)) continue;
+  let lastRedMs = -Infinity;
+  const scan = gateRows ?? (rows ?? []).filter((r) => r?.event === 'gate' && Array.isArray(r.gates));
+  for (const r of scan) {
+    if (!r.gates.some(matches)) continue;
     const t = ms(r.time);
-    const red = Array.isArray(r.failed) && r.failed.includes(guard.command);
+    const red = Array.isArray(r.failed) && r.failed.some(redFor(r));
     const after = t != null && t >= since;
     if (after) runs++;
     if (!red) continue;
     redRuns++;
     if (after) caughtSince++;
-    if (t != null && (lastRed == null || t > ms(lastRed))) lastRed = r.time;
+    if (t != null && t > lastRedMs) {
+      lastRed = r.time;
+      lastRedMs = t;
+    }
   }
   return { ...emptyMeasures(), ...stored, runs, redRuns, caughtSince, lastRed, ...proof };
 }
 
 /** Copies of the entries with the measures filled in (the registry is not changed). */
 function withMeasures(registry, rows) {
-  return (registry?.guards ?? []).map((g) => ({ ...g, measures: measuresFor(g, rows) }));
+  const list = registry?.guards ?? [];
+  if (!list.length) return [];
+  const proofMap = require('./guardProve.js').latestProofsMap(rows);
+  const gateRows = (rows ?? []).filter((r) => r?.event === 'gate' && Array.isArray(r.gates));
+  return list.map((g) => ({ ...g, measures: measuresFor(g, rows, { proofMap, gateRows }) }));
 }
 
 /** One line of measures, or null when there are none. */
@@ -360,7 +421,9 @@ function lines(registry, rows, { cli = 'ravenseat', file = DEFAULT_FILE } = {}) 
   for (const g of list) {
     out.push(`  ${g.id}  [${g.kind}] ${g.title} (${g.status}, built ${g.built}${g.task ? ` by ${g.task}` : ''})`);
     out.push(`      ${g.explain}`);
-    const cls = g.against?.class ? `class ${g.against.class} ${g.against.area ? `in ${g.against.area}` : 'across the project'}` : null;
+    const area = areaOf(g.against);
+    const scope = area === PROJECT_AREA ? 'across the project' : area ? `in ${area}` : '(no area)';
+    const cls = g.against?.class ? `class ${g.against.class} ${scope}` : null;
     const against = [cls, g.against?.lesson, g.against?.signature ? `signature ${g.against.signature}` : null].filter(Boolean).join('; ');
     if (against) out.push(`      against: ${against}`);
     if (g.command) out.push(`      command: ${g.command}`);
@@ -404,6 +467,8 @@ module.exports = {
   withoutFixture,
   fixtureLine,
   fromTask,
+  areaOf,
+  commandMatches,
   measuresFor,
   withMeasures,
   measureText,

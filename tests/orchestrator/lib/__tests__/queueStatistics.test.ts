@@ -356,7 +356,16 @@ const S3 = require('../../../../plugin/scripts/orchestrator/lib/queueStatistics'
     queue: Queue3,
     option?: { now?: number },
   ) => Record<string, { work: number | null; cycle: number | null; count: number }>;
-  statistics: (queue: Queue3, rows: Row[], option?: { now?: number }) => Stat3;
+  statistics: (queue: Queue3, rows: Row[], option?: { now?: number; windowDays?: number }) => Stat3 & {
+    windowDays: number;
+    doneDays: number;
+    donePerDay: unknown[];
+    costPerDay: unknown[];
+    keyFigures: { growing: boolean };
+  };
+  WINDOWS: number[];
+  windowOf: (x: unknown) => number;
+  growingTwoWeeks: (queue: Queue3, now?: number) => boolean;
 };
 
 describe('percentile and ageBounds (aging work over p85)', () => {
@@ -413,7 +422,7 @@ describe('in versus out and time from question to answer', () => {
     ...field,
   });
 
-  it('added and finished per day for 14 days; the key figure is the average per day over the last 7, net > 0 = queue grows', () => {
+  it('added and finished per day for 14 days; the key figure is the average per day over the window, net > 0 = queue grows', () => {
     const queue: Queue3 = {
       tasks: [
         done('F1', '2026-09-30'),
@@ -430,8 +439,38 @@ describe('in versus out and time from question to answer', () => {
     expect(s.inOutPerDay.at(-1)).toEqual({ day: '2026-09-30', in: 3, out: 1 });
     expect(s.inOutPerDay.at(-2)).toEqual({ day: '2026-09-29', in: 1, out: 1 });
     expect(s.inOutPerDay.find((r) => r.day === '2026-09-20')?.in).toBe(1);
-    // Last 7 days: 5 added (F1, F2, V1, V2, V3) and 2 finished.
-    expect(s.keyFigures.inOut).toEqual({ in: 0.7, out: 0.3, net: 0.4 });
+    // ST-B: the whole 14-day window: 6 added (F1, F2, V1, V2, V3, V4) and 2 finished.
+    expect(s.keyFigures.inOut).toEqual({ in: 0.4, out: 0.1, net: 0.3 });
+    // The 7-day window: 5 added and 2 finished over 7 days.
+    const w7 = S3.statistics(queue, [], { now: NOW, windowDays: 7 });
+    expect(w7.inOutPerDay).toHaveLength(7);
+    expect(w7.keyFigures.inOut).toEqual({ in: 0.7, out: 0.3, net: 0.4 });
+  });
+
+  it('ST-B: the window is 7, 14 or 28 days; anything else is 14', () => {
+    expect(S3.WINDOWS).toEqual([7, 14, 28]);
+    expect([7, '28', 14, null, undefined, '', 'abc', 30, 0].map((x) => S3.windowOf(x))).toEqual([7, 28, 14, 14, 14, 14, 14, 14, 14]);
+    for (const w of [7, 28]) {
+      const s = S3.statistics({ tasks: [] }, [], { now: NOW, windowDays: w });
+      expect(s.windowDays).toBe(w);
+      expect(s.doneDays).toBe(w);
+      expect(s.inOutPerDay).toHaveLength(w);
+      expect(s.donePerDay).toHaveLength(w);
+      expect(s.costPerDay).toHaveLength(w);
+      expect((s as unknown as { costPerMergedDay: unknown[] }).costPerMergedDay).toHaveLength(w);
+    }
+    expect(S3.statistics({ tasks: [] }, [], { now: NOW, windowDays: 30 }).windowDays).toBe(14);
+  });
+
+  it('ST-B: growing is more added than done in both of the last two weeks, whatever the window', () => {
+    const grows: Queue3 = { tasks: [waiting('A', '2026-09-20'), waiting('B', '2026-09-28')] };
+    expect(S3.statistics(grows, [], { now: NOW, windowDays: 7 }).keyFigures.growing).toBe(true);
+    expect(S3.growingTwoWeeks(grows, NOW)).toBe(true);
+    // Only the last week grew: not two weeks running.
+    expect(S3.growingTwoWeeks({ tasks: [waiting('B', '2026-09-28')] }, NOW)).toBe(false);
+    // The older week has one added and one done (added long before): net 0.
+    const oldDone = { ...done('F', '2026-09-21'), added_at: day('2026-09-01') };
+    expect(S3.growingTwoWeeks({ tasks: [waiting('A', '2026-09-20'), oldDone, waiting('B', '2026-09-28')] }, NOW)).toBe(false);
   });
 
   it('median time from question to answer only with enough resolutions; from when the question existed', () => {
@@ -462,6 +501,7 @@ describe('in versus out and time from question to answer', () => {
   it('an old queue.json without the new fields gives numbers without error', () => {
     const s = S3.statistics({ tasks: [done('F1', '2026-09-30')] }, [], { now: NOW });
     expect(s.keyFigures.responseTime).toBeNull();
+    // ST-B: one done over the 14-day window.
     expect(s.keyFigures.inOut.out).toBe(0.1);
   });
 });
@@ -553,6 +593,248 @@ describe('ST-DATA-1: the orchestrator part of the cost per day', () => {
     const err = SX.statistics({ tasks: [] }, [], { now: NOW, sessionRows: broken });
     expect(err.orchestratorDays).toMatchObject({ state: 'error', error: 'unreadable rows' });
     expect(err.orchestratorDays.note).toContain('could not be computed');
+  });
+  /* eslint-enable @typescript-eslint/no-explicit-any */
+});
+
+// BOARD-COST-PER-MERGE-DAY-1: the 'Cost per merged task per day' series beside Cost per day, from the same day buckets.
+describe('BOARD-COST-PER-MERGE-DAY-1: cost per merged task per day', () => {
+  /* eslint-disable @typescript-eslint/no-explicit-any */
+  const SX = S as any;
+  const tok = (output: number) => ({ input: 0, output, cache_read: 0, cache_written: 0, cache_written_5m: 0, cache_written_1h: 0 });
+  const usage = (iso: string, id: string, output: number) => ({
+    time: iso,
+    event: 'done',
+    agent_id: id,
+    agent_type: 'track',
+    tokens: tok(output),
+    model: 'claude-opus-5-5',
+  });
+  const done = (id: string, iso: string) => ({ id, class: 'K', status: 'done', done: iso });
+  const byDay = (stat: any) => Object.fromEntries(stat.costPerMergedDay.map((r: any) => [r.day, r]));
+
+  it("each day is that day's total cost (orchestrator part included) divided by the tasks merged that day", () => {
+    const rows = [usage('2026-09-29T09:00:00Z', 'a1', 200_000)];
+    const sessionRows = [
+      { time: '2026-09-29T08:00:00Z', usage_at: '2026-09-29T08:00:00Z', event: 'session', session_id: 'S1', orchestrator: true, usd: 1, own_usd: 1 },
+      { time: '2026-09-29T12:00:00Z', usage_at: '2026-09-29T12:00:00Z', event: 'session', session_id: 'S1', orchestrator: true, usd: 3, own_usd: 3 },
+    ];
+    const queue = { tasks: [done('A', '2026-09-29T10:00:00Z'), done('B', '2026-09-29T11:00:00Z')] };
+    const stat = SX.statistics(queue, rows, { now: NOW, sessionRows });
+    const bar = stat.costPerDay.find((r: any) => r.day === '2026-09-29');
+    const total = Math.round((bar.usd + bar.orchestrator) * 100) / 100;
+    expect(bar.orchestrator).toBeGreaterThan(0);
+    expect(byDay(stat)['2026-09-29']).toEqual({ day: '2026-09-29', cost: total, merged: 2, perTask: Math.round((total / 2) * 100) / 100, noMerge: false });
+    expect(stat.costPerMergedDay).toHaveLength(stat.costPerDay.length);
+    expect(stat.costPerMergedDay.map((r: any) => r.day)).toEqual(stat.costPerDay.map((r: any) => r.day));
+  });
+
+  it("a day with cost and no merge is marked 'no merge' with no value, never a divide by zero", () => {
+    const stat = SX.statistics({ tasks: [] }, [usage('2026-09-28T09:00:00Z', 'a1', 100_000)], { now: NOW });
+    const d = byDay(stat)['2026-09-28'];
+    expect(d.cost).toBeGreaterThan(0);
+    expect(d).toMatchObject({ merged: 0, perTask: null, noMerge: true });
+    expect(stat.costPerMergedDay.every((r: any) => r.perTask === null || Number.isFinite(r.perTask))).toBe(true);
+    // A day with neither cost nor merge is empty, not marked.
+    expect(byDay(stat)['2026-09-27']).toMatchObject({ cost: 0, merged: 0, perTask: null, noMerge: false });
+  });
+
+  it('a merge with no cost record is $0 per task, shown', () => {
+    const stat = SX.statistics({ tasks: [done('A', '2026-09-30T08:00:00Z')] }, [], { now: NOW });
+    expect(byDay(stat)['2026-09-30']).toMatchObject({ cost: 0, merged: 1, perTask: 0, noMerge: false });
+  });
+
+  it("a merge at 23:59 and one at 00:01 land on different days in the board's time zone", () => {
+    // Oslo is UTC+2 in September: 21:59Z is 23:59 on 28.09, 22:01Z is 00:01 on 29.09.
+    const queue = { tasks: [done('A', '2026-09-28T21:59:00Z'), done('B', '2026-09-28T22:01:00Z')] };
+    const stat = SX.statistics(queue, [], { now: NOW });
+    expect(byDay(stat)['2026-09-28'].merged).toBe(1);
+    expect(byDay(stat)['2026-09-29'].merged).toBe(1);
+  });
+
+  it('the pure helper never divides by zero', () => {
+    expect(
+      SX.costPerMergedDays(
+        [{ day: 'd1', usd: 2, night: 0, orchestrator: 1 }, { day: 'd2', usd: 0, night: 0, orchestrator: null }],
+        [{ day: 'd1', sum: 0 }, { day: 'd2', sum: 3 }],
+      ),
+    ).toEqual([
+      { day: 'd1', cost: 3, merged: 0, perTask: null, noMerge: true },
+      { day: 'd2', cost: 0, merged: 3, perTask: 0, noMerge: false },
+    ]);
+  });
+  /* eslint-enable @typescript-eslint/no-explicit-any */
+});
+
+// ST-B: statisticsSections.sections follows the page's window: the day lists, the Quality window (findings, catch report)
+// and the all-in cost tile read windowDays; anything but 7, 14 or 28 is 14.
+describe('ST-B: the sections follow the window', () => {
+  /* eslint-disable @typescript-eslint/no-explicit-any */
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const SX = require('../../../../plugin/scripts/orchestrator/lib/statisticsSections') as { sections: (o: any) => any };
+  const daysAgo = (n: number) => new Date(NOW - n * 86_400_000).toISOString();
+  // A finding 10 days ago: inside the 14- and 28-day windows, outside the 7-day one.
+  const findings = [{ time: daysAgo(10), caught_by: 'reviewer', severity: 'M' }];
+  const run = (windowDays?: number) => SX.sections({ queue: { tasks: [] }, rows: [], findings, now: NOW, tz: 'UTC', windowDays });
+
+  it('the day lists, the Quality window and the findings counted are the window\'s', () => {
+    for (const w of [7, 14, 28]) {
+      const s = run(w);
+      expect(s.windowDays).toBe(w);
+      expect(s.cost.tokenMix).toHaveLength(w);
+      expect(s.machine.gateWait).toHaveLength(w);
+      expect(s.quality.catches.days).toBe(w);
+      expect(s.quality.findings.sources.length, `window ${w}`).toBe(w === 7 ? 0 : 1);
+    }
+  });
+
+  it('no window or another value is 14', () => {
+    for (const w of [undefined, 30, 0]) {
+      const s = run(w);
+      expect(s.windowDays).toBe(14);
+      expect(s.cost.tokenMix).toHaveLength(14);
+    }
+  });
+  /* eslint-enable @typescript-eslint/no-explicit-any */
+});
+
+// STATS-28D-SPEED-1: the faster Statistics build gives the same figures as the old one. Each changed lookup is compared
+// with the old code (kept here as the reference) on one generated fixture: the right-first-time figures (indexed lists),
+// the tracks running at a gate's start (parsed spans) and the night share (the hour remembered per quarter hour).
+describe('STATS-28D-SPEED-1: the same figures as the old build', () => {
+  /* eslint-disable @typescript-eslint/no-explicit-any */
+  /* eslint-disable @typescript-eslint/no-require-imports */
+  const ES = require('../../../../plugin/scripts/orchestrator/lib/eventStatistics') as any;
+  const SX = require('../../../../plugin/scripts/orchestrator/lib/statisticsSections') as any;
+  const QL = require('../../../../plugin/scripts/orchestrator/lib/queueLogic') as any;
+  /* eslint-enable @typescript-eslint/no-require-imports */
+  const OWNER_BY = new Set(['owner', 'theBoard']);
+  const fixesOf = (o: any) => (Array.isArray(o?.fixes) ? o.fixes : typeof o?.fixes === 'string' && o.fixes ? [o.fixes] : []);
+
+  // A small deterministic generator, so the fixture is the same on every run.
+  let seed = 42;
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+  const pick = <T,>(xs: T[]): T => xs[Math.floor(rnd() * xs.length)];
+  const at = (h: number) => new Date(NOW - h * 3_600_000).toISOString();
+  const ids = Array.from({ length: 40 }, (_, i) => `T-${i}`);
+  const tasks: any[] = ids.map((id, i) => {
+    const o: any = { id, status: pick(['done', 'done', 'active', 'delivered', 'queued']), started: rnd() < 0.9 ? at(600 - i * 12) : undefined };
+    if (rnd() < 0.7) o.delivered = at(590 - i * 12 - Math.floor(rnd() * 20));
+    if (o.status === 'done') o.done = at(580 - i * 12);
+    const kind = rnd();
+    if (kind < 0.15) o.fixes = pick(ids);
+    else if (kind < 0.3) o.fixes = [pick(ids), pick(ids), pick(ids)];
+    else if (kind < 0.4) o.qa_original = pick([...ids, id]);
+    if (rnd() < 0.1) o.qa_note = 'deviation';
+    if (rnd() < 0.2) o.fix_rounds = Math.floor(rnd() * 3);
+    return o;
+  });
+  // Every 1.5 h, naming mostly the task running then (task j runs from 600 - 12j to 580 - 12j hours ago).
+  const changelog = Array.from({ length: 400 }, (_, i) => {
+    const h = 620 - i * 1.5;
+    const near = () => pick([ids[Math.max(0, Math.min(39, Math.round((600 - h) / 12)))], pick(ids)]);
+    return {
+      nr: i + 1,
+      at: at(h),
+      by: pick(['owner', 'theBoard', 'agent', ' owner ']),
+      changes: Array.from({ length: 1 + Math.floor(rnd() * 3) }, () =>
+        pick([
+          { id: near(), field: 'status', before: 'done', after: 'active' },
+          { id: near(), field: 'status', before: 'active', after: 'done' },
+          { id: near(), field: 'title', before: 'a', after: 'b' },
+        ]),
+      ),
+    };
+  });
+  const queue = { tasks, changelog };
+  const plans = { entries: ids.slice(0, 12).map((id, i) => ({ id: `F-${i}`, finding: { causes: [id, pick(ids), id] } })) };
+  const merged = tasks.filter((o) => o.status === 'done');
+
+  /** The old right-first-time loop (before STATS-28D-SPEED-1), the figures it counts. */
+  function oldRightFirstTime() {
+    const log = changelog;
+    const findings = plans.entries;
+    let right = 0;
+    let defects = 0;
+    let interventions = 0;
+    let known = 0;
+    const misses: any[] = [];
+    for (const o of merged) {
+      const fixTasks = tasks.filter((t) => t.id !== o.id && (fixesOf(t).includes(o.id) || t.qa_original === o.id));
+      const caused = findings.filter((p) => p.finding.causes.includes(o.id));
+      const qa = o.qa_status === 'deviation' || (typeof o.qa_note === 'string' && !!o.qa_note);
+      const reopened = log.some((e) => e.changes.some((c: any) => c?.id === o.id && c.field === 'status' && c.before === 'done' && c.after !== 'done'));
+      const d = fixTasks.length + caused.length;
+      defects += d;
+      if (!ES.fixRounds?.(o) && !qa && !reopened && !d) right += 1;
+      else misses.push({ id: o.id, reopened, defects: [...fixTasks.map((t) => t.id), ...caused.map((p) => p.id)] });
+      const start = Date.parse(o.started ?? o.picked_at ?? '');
+      const end = Date.parse(o.done ?? '');
+      if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
+      known += 1;
+      interventions += log.filter((e) => {
+        const t = Date.parse(e.at ?? '');
+        return OWNER_BY.has(String(e.by ?? '').trim()) && t >= start && t <= end && e.changes.some((c: any) => c?.id === o.id);
+      }).length;
+    }
+    return { right, defects, interventions, known, misses };
+  }
+
+  it('right first time: the same defects, misses (in order), reopenings and owner interventions', () => {
+    const now = ES.rightFirstTime(merged, queue, plans);
+    const old = oldRightFirstTime();
+    expect(merged.length).toBeGreaterThan(5);
+    expect(old.interventions).toBeGreaterThan(0);
+    expect(old.misses.some((m: any) => m.reopened)).toBe(true);
+    expect(old.defects).toBeGreaterThan(0);
+    expect(now.defects).toBe(old.defects);
+    expect(now.interventions).toBe(old.interventions);
+    expect(now.interventions_known).toBe(old.known);
+    expect(now.misses.map((m: any) => ({ id: m.id, reopened: m.reopened, defects: m.defects }))).toEqual(old.misses);
+    if (ES.fixRounds) expect(now.right).toBe(old.right);
+  });
+
+  it('tracks running at a gate start: runningCounter gives what runningAt gave, for every point', () => {
+    const count = SX.runningCounter(tasks, NOW);
+    for (let h = -5; h <= 640; h += 1.5) {
+      const t = NOW - h * 3_600_000;
+      expect(count(t), `at ${h} h ago`).toBe(SX.runningAt(tasks, t, NOW));
+    }
+    expect(count(NaN)).toBe(SX.runningAt(tasks, NaN, NOW));
+  });
+
+  it('the night share: nightTest answers as inNightWindow for every minute across a change of daylight saving time', () => {
+    const cases: [string, string, string][] = [
+      ['23-06', 'Europe/Oslo', '2026-10-24T18:00:00Z'], // summer time ends 25.10 at 01:00 UTC
+      ['22-07', 'Europe/Oslo', '2026-03-28T18:00:00Z'], // summer time starts 29.03 at 01:00 UTC
+      ['01-05', 'Asia/Kolkata', '2026-06-01T18:00:00Z'], // a half-hour offset
+      ['02-04', 'Australia/Lord_Howe', '2026-10-03T12:00:00Z'], // a half-hour change of offset (04.10)
+    ];
+    for (const [spec, tz, from] of cases) {
+      const w = QL.parseNightWindow(spec);
+      const night = (S as any).nightTest(w, tz);
+      const start = Date.parse(from);
+      for (let t = start; t < start + 18 * 3_600_000; t += 60_000)
+        expect(night(t), `${spec} ${tz} ${new Date(t).toISOString()}`).toBe(QL.inNightWindow(w, t, tz));
+    }
+  });
+
+  it('a 28-day statistics build over the same rows gives the same night share per day as the old per-row test', () => {
+    const tokens = { input: 0, output: 1000, cache_read: 0, cache_written: 0, cache_written_5m: 0, cache_written_1h: 0 };
+    const one = TK.costUsd(tokens, 'claude-opus-5-5');
+    const rows: Row[] = [];
+    for (let h = 0.25; h < 28 * 24; h += 0.75)
+      rows.push({ event: 'done', agent_type: 'track', agent_id: `a${h}`, track: 'K1', time: new Date(NOW - h * 3_600_000).toISOString(), tokens, model: 'claude-opus-5-5' });
+    const stat = (S as any).statistics({ tasks: [], limits: { nightWindow: '23-06' } }, rows, { now: NOW, tz: 'Europe/Oslo', windowDays: 28 }) as Stat;
+    const w = QL.parseNightWindow('23-06');
+    const want = new Map<string, number>();
+    for (const r of rows) {
+      const day = (TK as any).dayFor(String(r.time), 'Europe/Oslo');
+      if (QL.inNightWindow(w, Date.parse(String(r.time)), 'Europe/Oslo')) want.set(day, (want.get(day) ?? 0) + one);
+    }
+    expect(stat.costPerDay).toHaveLength(28);
+    expect(stat.costPerDay.some((d) => d.night > 0)).toBe(true);
+    for (const d of stat.costPerDay) expect(d.night, d.day).toBeCloseTo(want.get(d.day) ?? 0, 6);
   });
   /* eslint-enable @typescript-eslint/no-explicit-any */
 });

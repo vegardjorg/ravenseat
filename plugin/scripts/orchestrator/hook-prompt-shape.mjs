@@ -7,6 +7,10 @@
 // the dialog it replaces would wait for the owner. QUEUE_PROMPT_SHAPE=off turns it off. Never in the way otherwise:
 // a parse error or a missing command lets the call through.
 //
+// QUEUE-LOCK-1: it also denies a reader (grep, rg, findstr, Select-String, cat, Get-Content ...) on a path inside the
+// data folder (lib/storeHolder.js dataReadDeny), with the way to the same data (ravenseat info, show --filter, the Read
+// tool): a long read held queue.json open and stopped every queue write. Only paths that resolve into the data folder.
+//
 // HOOK-MERGE-1 (GUARD-INVENTORY 4.3): the check is promptShapeDeny below, and hook-push-guard.mjs runs it in its own
 // process for every Bash call, so a Bash call no longer starts a node process for this hook alone. Run as a script, this
 // file is still the whole hook (the same decision and message), for an install whose settings still list it.
@@ -42,6 +46,10 @@ export function promptShapeDeny(p, o = {}) {
   if (tool?.name !== 'Bash' && tool?.name !== 'PowerShell') return null;
   const main = !(typeof p?.agent?.id === 'string' && p.agent.id !== '');
   const shell = tool.name === 'PowerShell' ? 'powershell' : 'bash';
+  // QUEUE-LOCK-1: a reader (grep, cat, Get-Content ...) on a file in the data folder holds it open while it runs, and a
+  // long one stopped every queue write (18.12). Denied with the way to the same data; only paths inside the data folder.
+  const dataRead = dataReadOf(tool.input?.command, { shell, cwd: p?.cwd, hasQueue, dataFolder: o.dataFolder });
+  if (dataRead) return dataRead;
   const shape = require('./lib/promptShape.js').shapeOf(tool.input?.command, { shell, main });
   if (!shape) return null;
   if (!hasQueue()) return null;
@@ -55,6 +63,25 @@ export function promptShapeDeny(p, o = {}) {
     // GUARD-LOG-2: the rule on the guard row is the shape's kind as a word ("command-substitution", "heredoc").
     rule: require('./lib/guardLog.js').promptShapeRule(shape.kind),
   };
+}
+
+/**
+ * The data folder read deny (lib/storeHolder.js dataReadDeny), or null. The data folder comes from the config
+ * (queueConfig dataFolder) and is read only when the line has a reader word on a path; fails open on any error.
+ * o.dataFolder (tests): the data folder's absolute path, or a function that gives it.
+ */
+function dataReadOf(command, o) {
+  try {
+    if (typeof command !== 'string' || !command) return null;
+    const SH = require('./lib/storeHolder.js');
+    const folder = () => (typeof o.dataFolder === 'function' ? o.dataFolder() : (o.dataFolder ?? require('./lib/queueConfig.js').dataFolder()));
+    // The cheap look first (no config read); the queue check and the data folder only for a line that may match.
+    const probe = SH.dataReadDeny(command, { dataFolder: '/', cwd: '/', shell: o.shell, platform: 'linux' });
+    if (!probe || !o.hasQueue()) return null;
+    return SH.dataReadDeny(command, { dataFolder: folder(), cwd: typeof o.cwd === 'string' && o.cwd ? o.cwd : process.cwd(), shell: o.shell });
+  } catch {
+    return null; // error-ignored: the read check fails open, as the shape check does
+  }
 }
 
 /** DIALOG-SHAPE-2 (owner 16.12): the last line of every shape deny, the default and the hidden switch that changes it. */
@@ -80,7 +107,7 @@ function shapeOnInConfig() {
  * Exported for the tests; `qc` (tests) the queueConfig module to use.
  */
 export function approvalSetup(qc = null) {
-  const AA = require('./lib/approvalAsk.js');
+  const AA = require('./lib/approval/setup.js');
   const QC = qc ?? require('./lib/queueConfig.js');
   const k = QC.config();
   let queue = null;

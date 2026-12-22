@@ -1,6 +1,7 @@
 ---
 name: add-helper
 description: Add a project agent file as a custom helper agent (optional reviewer): scan, read, report, approve only on the owner's yes. Reviews a helper marked "Needs review" or "Changed since approval". Use on "add this as a helper agent", "add this agent as a helper", "legg til denne som hjelpeagent", "review the helper agent <name>", or when `ravenseat helpers` or the board shows a helper needing review.
+disable-model-invocation: true
 ---
 
 # Add (or review) a custom helper agent

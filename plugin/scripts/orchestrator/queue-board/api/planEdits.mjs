@@ -149,8 +149,11 @@ async function planBulk(ctx, b) {
       }
     }
     log(`failed${written.length ? `, undone ${written.length - notUndone.length}` : ''}`);
+    // The Inbox's bulk Drop (plans/triage.js, from: 'inbox') writes without a preview, so its words name none.
     const reason = outdated
-      ? 'The plan register has changed since the preview. Review and preview again.'
+      ? b.from === 'inbox'
+        ? 'The plans changed. Check your selection and try again.'
+        : 'The plan register has changed since the preview. Review and preview again.'
       : errorText(r, `queue.mjs ${args[1]} failed`);
     return {
       status: 409,
@@ -277,7 +280,9 @@ function lawyerPackageWrite(ctx, b) {
 // owner's approve like a track's proposal, and the plan entry becomes in-queue through the link. dry = preview
 // (`add --dry`: every check under the lock, nothing written); otherwise --expect-changed with the queue's version from
 // the preview, so a queue changed meanwhile gives 409 with outdated: true. The task goes in a temporary file, never on
-// the command line. Off with features.plans.
+// the command line. Off with features.plans. ECO-6: without `plan` it is the board's "Add task" (board/addtask.js):
+// the same call without --plan and --proposed (the owner's own action: a waiting task), with an optional
+// form.project, on also with the Plans room off.
 const PLAN_ID = /^PL-[A-Za-z0-9ÆØÅæøå-]{1,60}$/;
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$/;
 const DOMAIN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$/;
@@ -316,8 +321,12 @@ function formFiles(x) {
 export function planToTaskCall(b) {
   const error = [];
   const form = b?.form && typeof b.form === 'object' ? b.form : {};
-  const plan = String(b?.plan ?? '');
-  if (!PLAN_ID.test(plan)) error.push('invalid plan entry');
+  // ECO-6: no plan (null, undefined or '') is the board's "Add task" in the top bar: the same checked call and the
+  // same `add`, only without the plan link and --proposed (a waiting task). A plan that is given must still be a plan entry id.
+  const plan = b?.plan == null || b.plan === '' ? null : String(b.plan);
+  if (plan !== null && !PLAN_ID.test(plan)) error.push('invalid plan entry');
+  const project = String(form.project ?? '').trim();
+  if (project && !DOMAIN.test(project)) error.push('Project: one short word (letters, digits, dot, dash or underscore)');
   const id = String(form.id ?? '').trim();
   if (!TASK_ID.test(id)) error.push('Id: letters, digits, dot, dash or underscore, up to 41, starting with a letter or digit');
   const title = oneLine(form.title);
@@ -337,15 +346,15 @@ export function planToTaskCall(b) {
   error.push(...f.error);
   if (b?.dry !== true && !expectValid(b?.expect)) error.push('invalid expect');
   if (error.length) return { error };
-  const task = { id, title, class: cls, domain, mission, owned_files: f.files };
+  const task = { id, title, class: cls, domain, mission, owned_files: f.files, ...(project ? { project } : {}) };
   const expect = b.dry === true || b.expect == null ? null : String(b.expect);
   const args = (file) => [
     'add',
     '--file',
     file,
-    '--plan',
-    plan,
-    '--proposed',
+    // A plan entry's task is a proposal; the board's own "Add task" (no plan) is the owner's action on the keyed board,
+    // so it is added as waiting (ECO-6 acceptance 1).
+    ...(plan ? ['--plan', plan, '--proposed'] : []),
     '--answer-json',
     '--by',
     'theBoard',
@@ -358,9 +367,12 @@ export function planToTaskCall(b) {
 async function planToTask(ctx, b) {
   const { FEATURES, queueJson, tmpDir } = ctx;
   const no = (message, status = 400) => ({ status, answer: { ok: false, message } });
-  if (!FEATURES.plans) return no('The Plans room is off (features.plans in queue.config.json).', 403);
+  // The plan link needs the Plans room; the board's "Add task" (no plan, ECO-6) does not.
+  const withPlan = !(b?.plan == null || b.plan === '');
+  if (withPlan && !FEATURES.plans) return no('The Plans room is off (features.plans in queue.config.json).', 403);
   const c = planToTaskCall(b);
   if (c.error.length) return no(c.error.join('\n'));
+  const forPlan = c.plan ? ` for ${c.plan}` : '';
   const tmp = path.join(tmpDir(), `queue-board-${process.pid}-${crypto.randomUUID()}.json`);
   fs.writeFileSync(tmp, JSON.stringify(c.task));
   const clock = () => new Date().toLocaleTimeString('en-GB');
@@ -388,7 +400,7 @@ async function planToTask(ctx, b) {
     ctx.clearQuick?.();
     if (!ok) {
       const outdated = r.code === 6 || r.data?.outdated === true;
-      console.log(`${clock()} plan to task ${c.task.id} (${c.plan}): failed`);
+      console.log(`${clock()} ${c.plan ? 'plan to task' : 'add task'} ${c.task.id}${c.plan ? ` (${c.plan})` : ''}: failed`);
       return {
         status: outdated ? 409 : 400,
         answer: {
@@ -400,9 +412,9 @@ async function planToTask(ctx, b) {
         },
       };
     }
-    console.log(`${clock()} plan to task ${c.task.id} (${c.plan}): ok`);
+    console.log(`${clock()} ${c.plan ? 'plan to task' : 'add task'} ${c.task.id}${c.plan ? ` (${c.plan})` : ''}: ok`);
     const row = (r.data.added ?? []).find((x) => x?.id === c.task.id);
-    const status = row?.status ?? 'proposed';
+    const status = row?.status ?? (c.plan ? 'proposed' : 'waiting');
     return {
       status: 200,
       answer: {
@@ -412,8 +424,10 @@ async function planToTask(ctx, b) {
         status,
         message:
           status === 'proposed'
-            ? `Added ${c.task.id} for ${c.plan} as a proposed task. It starts when approved (Approve on the board, or ravenseat approve ${c.task.id}).`
-            : `Added ${c.task.id} for ${c.plan}; your auto-accept rules approved it, so it waits in the queue.`,
+            ? `Added ${c.task.id}${forPlan} as a proposed task. It starts when approved (Approve on the board, or ravenseat approve ${c.task.id}).`
+            : c.plan
+              ? `Added ${c.task.id}${forPlan}; your auto-accept rules approved it, so it waits in the queue.`
+              : `Added ${c.task.id}; it waits in the queue.`,
       },
     };
   } finally {

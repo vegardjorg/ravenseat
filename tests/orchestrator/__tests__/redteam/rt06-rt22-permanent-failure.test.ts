@@ -5,7 +5,8 @@
 // Why: the promise is progress. A task whose gate is red every round must not loop, must not ask the owner twice for the
 // same thing, and must not hold back work that does not depend on it. A runs as a real local track: its quick gate is red
 // whenever its file is there, so every fix round is red too. B waits on A; C, D and E are independent. The fix-round cap
-// is 2 here (the default is 3), so the scenario stays short.
+// is 2 here (the default is 3), so the scenario stays short. A red gate is a code error (ERR-ROUTE-1), so the rounds go
+// on past the cap up to errorRoute.hardCap; the second case locks errorRoute.mode 'ask', where the cap itself asks.
 // =============================================================
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
@@ -97,4 +98,31 @@ describe('RT-06 and RT-22: a task that never passes stops at the cap, and the in
     expect(p.g(['log', '-1', '--format=%s', 'queue/A'])).toBe('fix: A round 3');
     expectUserThingsIntact(before, { untracked: ['.claude/'], branches: ['queue/A'] });
   }, 240_000);
+
+  it("errorRoute.mode 'ask' keeps the old cap: the red receive at the cap asks, with no round past it", () => {
+    const p = project({
+      gates: [redForA()],
+      config: { maxFixRounds: 1, fixPlateau: false, errorRoute: { mode: 'ask' } },
+      tasks: [task('A')],
+    });
+    const queue = () => JSON.parse(fs.readFileSync(path.join(p.folder, 'queue.json'), 'utf8'));
+    const scratch = p.localDelivers('A');
+    const wt = path.join(p.repo, '.claude', 'worktrees', 'agent-A');
+    const first = p.run('receive', 'A');
+    expect(first.out).toContain('RESUME A-r1 (fix)');
+    p.g(['switch', '-q', 'queue/A'], wt);
+    fs.appendFileSync(path.join(wt, 'lib', 'A.ts'), 'fix round 1\n');
+    p.g(['commit', '-q', '-am', 'fix: A round 1'], wt);
+    fs.mkdirSync(path.join(scratch, 'A-r1'), { recursive: true });
+    const f = path.join(scratch, 'A-r1', 'track-result.md');
+    fs.writeFileSync(f, 'RESULT status=DONE branch=queue/A commits=1 migr=- gates=OK probe=- ownerQuestions=0 edge=-\n');
+    const later = Date.now() / 1000 + 120;
+    fs.utimesSync(f, later, later);
+    const capped = p.run('receive', 'A');
+    expect(capped.code, capped.out).toBe(8);
+    expect(capped.out).toContain('FIX-ROUND CAP: A has had 1 fix round(s) (cap 1)');
+    expect(capped.out).not.toContain('past the cap');
+    expect(fs.existsSync(path.join(scratch, 'prompt-A-r2.md'))).toBe(false);
+    expect(Object.keys(queue().question ?? {}).filter((k) => k.startsWith('A.'))).toEqual(['A.fixcap1']);
+  }, 120_000);
 });

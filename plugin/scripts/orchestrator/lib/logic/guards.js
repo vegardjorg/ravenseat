@@ -937,15 +937,15 @@ function parseLoadLimit(name, s) {
 
 // ---- Wind-down guard -----------------------------------------------------------------------------
 
-/** The running handover note in the data folder (same path as contextGuard.HANDOVER_NOTE). */
-function handoverNote() {
+/** The handover file in the data folder (handover.json: owner rules and notes, lib/queueHandover.js). */
+function handoverFile() {
   let folder = 'scripts/.queue';
   try {
     folder = String(cfg().dataFolder || folder);
   } catch {
     // no config: the default folder
   }
-  return `${folder.replace(/\\/g, '/').replace(/\/+$/, '')}/handover-ongoing.md`;
+  return `${folder.replace(/\\/g, '/').replace(/\/+$/, '')}/handover.json`;
 }
 
 /**
@@ -974,8 +974,8 @@ function windDownGuard(cursor, now = Date.now(), { off = windDownOff() } = {}) {
     summary: 'windDown (compact the session)',
     message:
       `WIND_DOWN: the orchestrator session "${cursor.session ?? '?'}" went into wind-down ${from}${context}. New starts ` +
-      'still go on (a note, not a stop), but compact soon: finish receiving, review, fix rounds and merge, update ' +
-      `the handover note (${handoverNote()}) and ask the owner to compact now (the hook message has ` +
+      'still go on (a note, not a stop), but compact soon: finish receiving, review, fix rounds and merge, save new owner rules and notes with ' +
+      `ravenseat handover rule|note (${handoverFile()}) and ask the owner to compact now (the hook message has ` +
       'a ready /compact line); the wind-down is lifted by itself after the compaction. A new session only as ' +
       'a last resort (the session has hung): `ravenseat orchestrator pulse --session "<new name>"` resets the wind-down. ' +
       'Only the hard context stop (STOP_ORCHESTRATOR) refuses.',

@@ -81,7 +81,46 @@ describe('antigravity adapter: registry and the cli form', () => {
   it('facts carry a source and a date', () => {
     expect(AG.facts.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(typeof AG.facts.docs).toBe('string');
-    expect(AG.facts.checkedAgainstHelp).toBeNull();
+    // AGW-2, AGW-3: CLI_FLAGS were checked against `agy --help` (1.6.1, 2026-12-19); hook events and models still wait.
+    expect(AG.facts.checkedAgainstHelp).toBe('agy 1.6.1, 2026-12-19 (CLI_FLAGS only)');
+  });
+
+  it('the cli flags are the ones agy 1.6.1 --help lists (AGW-2, AGW-FIX-1)', () => {
+    const { CLI_FLAGS } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/facts.js'); // eslint-disable-line @typescript-eslint/no-require-imports
+    expect(CLI_FLAGS).toEqual({
+      bin: 'agy',
+      prompt: '-p',
+      outputFormat: '--output-format',
+      streamJson: 'stream-json',
+      sandbox: '--sandbox',
+      agent: '--agent',
+      addDir: '--add-dir',
+      jsonSchema: '--json-schema',
+      mode: '--mode',
+      effort: '--effort',
+      settings: '--settings',
+      pluginValidate: ['plugin', 'validate', '--strict', '--json'],
+    });
+  });
+
+  it('TOOLS are exactly the 17 tools agy 1.6.1 declares; the old doc names are gone (AGW-FIX-1)', () => {
+    const { TOOLS } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/facts.js'); // eslint-disable-line @typescript-eslint/no-require-imports
+    const all: string[] = Object.values(TOOLS as Record<string, string[]>).flat();
+    expect(new Set(all).size).toBe(all.length);
+    expect([...all].sort()).toEqual(
+      [
+        'read_file', 'write_file', 'edit_file', 'run_command', 'manage_task', 'update_steps', 'invoke_subagent',
+        'define_subagent', 'manage_subagents', 'send_message', 'schedule', 'run_workflow', 'swarm', 'ask_question',
+        'search_web', 'list_resources', 'read_resource',
+      ].sort(),
+    );
+    const gone = ['grep_search', 'find_by_name', 'list_dir', 'write_to_file', 'replace_file_content', 'multi_replace_file_content',
+      'view_file', 'view_file_outline', 'view_code_item', 'update_focus'];
+    for (const name of gone) expect(all).not.toContain(name);
+    // The guards key on these groups: both file write tools are write tools, swarm is behind the delegation guard.
+    expect(TOOLS.write).toEqual(['write_file', 'edit_file']);
+    expect(TOOLS.subagent).toContain('swarm');
+    expect(JSON.stringify(AG.missionAddendum())).not.toMatch(new RegExp(gone.join('|')));
   });
 });
 
@@ -179,6 +218,81 @@ describe('antigravity dispatch on the descriptors the core builds (reviewer M1)'
   });
 });
 
+// AGW-1: the hand-run line is an instruction a person follows, not the raw intent JSON; the adapter is read-only here.
+describe('antigravity hand-run line and read-only (AGW-1)', () => {
+  const task = { id: 'AG9', class: 'K', branch: 'queue/AG9', migr_block: null };
+  const SHA = '0123456789abcdef0123456789abcdef01234567';
+  const pick = (over: object = {}) =>
+    MD.missionDescriptor(task, { client: 'antigravity', worktree: '.claude/worktrees/queue-AG9', promptFile: '<scratch>/prompt-AG9.md', baseSha: SHA, ...over });
+
+  it('pick and resume print role, model, workspace, worktree, mission file and report on one line, no JSON object', () => {
+    const d = pick();
+    const x = AG.dispatch(d);
+    for (const line of [AG.startLine(d), AG.resumeLine(d)]) {
+      expect(line).not.toMatch(/dispatch intent|\{"/);
+      expect(line).not.toMatch(/[\r\n\u2028\u2029]/);
+      expect(line).toContain(`invoke_subagent with TypeName ${x.subagent.TypeName}, Role "Ravenseat track AG9", Model ${x.model}, Workspace inherit, write tools off`);
+      expect(line).toContain('and follow it, read-only (no file changes, no commits)');
+      expect(line).toContain('in the worktree ".claude/worktrees/queue-AG9"');
+      expect(line).toContain('read the mission file "<scratch>/prompt-AG9.md"');
+      expect(line).toContain(`Save the final reply as ${JSON.stringify(x.report)}`);
+      expect(line).toMatch(/Read-only here until build plan B6/);
+      expect(line).not.toMatch(/attempt=/);
+    }
+    expect(AG.startLine(d)).toMatch(/^Antigravity, run AG9 by hand \(native; not an agent of this session\): /);
+    expect(AG.resumeLine(d)).toMatch(/^Antigravity, run the fix round AG9 by hand/);
+  });
+
+  it('read-only for every task until B6 (fix round 1, M1): a writing role or an asked-for share workspace still prints inherit', () => {
+    for (const over of [{ role: 'track-d' }, { role: 'researcher' }, { workspaceMode: 'share' }, { role: 'triage' }]) {
+      const d = { ...pick(), ...over };
+      for (const line of [AG.startLine(d), AG.resumeLine(d)]) {
+        expect(line).toMatch(/Workspace inherit, write tools off/);
+        expect(line).not.toMatch(/Workspace (share|branch)/);
+      }
+    }
+    // The intent the orchestrator's own lines carry is unchanged (B4 decides the writing form there).
+    expect(AG.dispatch(pick()).subagent.Workspace).toBe('share');
+  });
+
+  it('carries the attempt and its base, and refuses an attempt id that is not a plain word', () => {
+    const line = AG.startLine(pick({ attemptId: 'a2' }));
+    expect(line).toContain(`and add attempt=a2 to it (attempt a2 from base ${SHA})`);
+    expect(AG.startLine(pick({ attemptId: 'a2', baseSha: 'not-a-sha' }))).not.toContain('from base');
+    expect(() => AG.startLine(pick({ attemptId: 'a2" x' }))).toThrow(/attempt_id/);
+  });
+
+  it('a path with a quote stays one quoted field', () => {
+    const line = AG.startLine(pick({ worktree: 'C:\\w "x"\\queue-AG9' }));
+    expect(line).toContain('in the worktree "C:\\\\w \\"x\\"\\\\queue-AG9"');
+  });
+
+  it('the cli form names the agy command, the prompt by its mission file', () => {
+    const cli = AG.forExecution('cli');
+    const d = fixture();
+    const line = cli.startLine(d);
+    const x = cli.dispatch(d);
+    expect(line).toContain(`in a terminal run ${x.command} ${x.args.slice(0, -1).join(' ')} <the prompt>`);
+    expect(line).toContain(`read the mission file ${JSON.stringify(d.prompt_file)}`);
+    expect(line).not.toMatch(/\{"|\n/);
+  });
+
+  it('the same-turn block keeps the intent JSON the queue reads back (lib/autonomy.js AGENT_LINE)', () => {
+    const x = AG.dispatch(pick());
+    expect(AG.sameTurnBlock([x])[0]).toBe(`Antigravity dispatch intent ${JSON.stringify(x)}`);
+  });
+
+  it('readOnlyOnly: add and edit warn on writing work, not on class U', () => {
+    const F = require('../../../../plugin/scripts/orchestrator/lib/taskFields.js'); // eslint-disable-line @typescript-eslint/no-require-imports
+    expect(AG.readOnlyOnly).toBe(true);
+    expect(AG.forExecution('cli').readOnlyOnly).toBe(true);
+    expect(CL.readOnlyOnly('antigravity')).toBe(true);
+    for (const cls of ['K', 'D', 'D+'])
+      expect(F.clientWarning({ id: 'A', class: cls, client: 'antigravity' })).toMatch(/^WARNING: A: client antigravity only runs read-only here/);
+    expect(F.clientWarning({ id: 'A', class: 'U', client: 'antigravity' })).toBeNull();
+  });
+});
+
 describe('antigravity stream-json reducer', () => {
   const run = (list: object[], id = 'a1') => list.reduce((s, ev) => events.reduce(s, events.parse(JSON.stringify(ev))), events.initial(id));
 
@@ -237,7 +351,7 @@ describe('antigravity stream-json reducer', () => {
 
 describe('antigravity work kinds and tool paths', () => {
   it('callKind classifies bookkeeping, waits, reads and work', () => {
-    expect(work.callKind({ name: 'update_focus', args: { focus: 'Testing' } })).toEqual({ kind: 'bookkeeping' });
+    expect(work.callKind({ name: 'update_steps', args: { Steps: ['Testing'] } })).toEqual({ kind: 'bookkeeping' });
     expect(work.callKind({ name: 'schedule', args: { DurationSeconds: 60 } })).toEqual({ kind: 'wait' });
     expect(work.callKind({ name: 'manage_task', args: { Action: 'status', TaskId: 't1' } })).toEqual({ kind: 'wait' });
     expect(work.callKind({ name: 'run_command', args: { CommandLine: 'Start-Sleep -Seconds 5' } })).toEqual({ kind: 'wait' });
@@ -251,7 +365,7 @@ describe('antigravity work kinds and tool paths', () => {
 
   it('targets resolves relative paths, keeps outside paths for the policy, and refuses a write without a target', () => {
     expect(targets('write_file', { Path: 'src/app.js' }, cwd)).toEqual([path.resolve(cwd, 'src/app.js')]);
-    expect(targets('replace_file_content', { TargetFile: '../outside.json' }, cwd)).toEqual([path.resolve(cwd, '../outside.json')]);
+    expect(targets('edit_file', { TargetFile: '../outside.json' }, cwd)).toEqual([path.resolve(cwd, '../outside.json')]);
     expect(targets('run_command', { CommandLine: 'ls' }, cwd)).toEqual([]);
     expect(() => targets('edit_file', {}, cwd)).toThrow(/Missing target path/);
     expect(() => targets('write_file', { Path: 42 }, cwd)).toThrow(/non-empty string/);

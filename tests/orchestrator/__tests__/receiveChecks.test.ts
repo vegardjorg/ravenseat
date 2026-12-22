@@ -137,7 +137,9 @@ describe('receive: a command key changed outside the CLI', () => {
     const rows = fs.readFileSync(p.env.QUEUE_TIME_LOG as string, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
     const logged = rows.filter((x) => x.event === 'config-changed-outside-cli' && x.key === 'tracks.launch');
     expect(logged).toHaveLength(1);
-    expect(logged[0].to).toEqual(['node', 'launch.mjs']);
+    // cicd-RV79: a command key's row keeps a hash of the value, never the value (it can carry a token).
+    expect(logged[0]).not.toHaveProperty('to');
+    expect(logged[0].to_sha256).toMatch(/^[0-9a-f]{64}$/);
   }, 60_000);
 });
 
@@ -508,7 +510,8 @@ describe("receive's gate run outlives its caller and runs once per tip (FIXUSER-
 
   it('a stopped caller leaves the run going; a second call follows it, and the evidence is recorded once', async () => {
     const p = project({}, { gates: { quick: [SLOW] } });
-    const env = { ...p.env, QUEUE_GATE_QUEUE_DIR: path.join(p.folder, 'gate-queue') } as NodeJS.ProcessEnv;
+    // vitest.config.mjs turns the detached run off for test runs (TESTRAM-2); this test is about it, so it turns it on.
+    const env = { ...p.env, QUEUE_GATE_QUEUE_DIR: path.join(p.folder, 'gate-queue'), QUEUE_GATE_DETACH: 'on' } as NodeJS.ProcessEnv;
     const argv = [GATES, '--quick', '--evidence', '--cwd', p.worktree, '--track', 'A'];
     const caller = spawn(process.execPath, argv, { cwd: p.worktree, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let out = '';
@@ -529,4 +532,50 @@ describe("receive's gate run outlives its caller and runs once per tip (FIXUSER-
     const entries = GE.readStore(GE.storeFile(p.folder)).entries.filter((e: { sha?: string }) => e.sha === tip);
     expect(entries.map((e: { ok?: boolean }) => e.ok)).toEqual([true]);
   }, 90_000);
+});
+
+describe('SSD runaway-log watchdog in waitRunner.js (TIMELOG-READER-SSD-1)', () => {
+  const WAIT_RUNNER = path.join(ROOT, 'scripts', 'orchestrator', 'lib', 'waitRunner.js');
+
+  it('terminates a child that exceeds QUEUE_MAX_RUN_LOG_BYTES and marks doneFile logOverflow=true', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-ssd-watch-'));
+    temporary.push(dir);
+    const outPath = path.join(dir, 'run.out');
+    const errPath = path.join(dir, 'run.err');
+    const donePath = path.join(dir, 'run.done');
+    const pidPath = path.join(dir, 'run.pid');
+    const outFd = fs.openSync(outPath, 'w');
+    const errFd = fs.openSync(errPath, 'w');
+    try {
+      const r = spawnSync(
+        process.execPath,
+        [
+          WAIT_RUNNER,
+          donePath,
+          pidPath,
+          '20',
+          '-',
+          'ssd-test',
+          '--',
+          '-e',
+          'const chunk = "X".repeat(8192); setInterval(() => process.stdout.write(chunk), 5);',
+        ],
+        {
+          stdio: ['ignore', outFd, errFd],
+          env: cleanEnv({ QUEUE_MAX_RUN_LOG_BYTES: '65536', QUEUE_LOG_WATCH_MS: '50' }),
+          timeout: 15_000,
+          windowsHide: true,
+        },
+      );
+      expect(r.status).toBe(0);
+    } finally {
+      fs.closeSync(outFd);
+      fs.closeSync(errFd);
+    }
+    const done = JSON.parse(fs.readFileSync(donePath, 'utf8'));
+    expect(done.exit).toBe(1);
+    expect(done.logOverflow).toBe(true);
+    expect(done.logBytes).toBeGreaterThan(65_536);
+    expect(fs.readFileSync(outPath, 'utf8')).toContain('SSD protection');
+  }, 20_000);
 });

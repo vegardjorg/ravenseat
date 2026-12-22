@@ -27,7 +27,8 @@
 // <file:line>`, `GATE: <words>`) is still read: the words are the title and the class is `other`.
 //
 // Pure: no I/O (secretScan.js is required for matchLine only). Used by: lib/logic/results.js (parseFindings,
-// reportFindings), lib/knownBugGate.js (parseGate). Tested in: lib/__tests__/findingLine.test.ts.
+// reportFindings), lib/knownBugGate.js (parseGate), cli/merge/receiveRecord.mjs (deliveryRouteLine, which also requires
+// lib/errorRoute.js, pure). Tested in: lib/__tests__/findingLine.test.ts.
 // =============================================================
 'use strict';
 
@@ -60,6 +61,8 @@ const LEAD = /^(?:>[ \t]*)*(?:(?:[-*+]|\d{1,3}[.)])[ \t]+)?/;
  * markdown reviewers write around it is taken off first, the same tolerance results.js fixedLine has for RESULT and
  * FINDINGS: `>` quotes, a list mark or number, bold around the word (`**FINDING**`) or around the whole line, and
  * backticks around the whole line. The body itself is never changed here; parseBody reads it as before.
+ * Not stripped, so no line (a counts line that claims them stops auto-defer): backticks outside the bold
+ * (`**FINDING ...**` in backticks), `**FINDING:**` and an unclosed `**` (reviewFindings.test.ts pins them).
  */
 function findingBody(raw) {
   let s = String(raw).trim().replace(LEAD, '');
@@ -133,7 +136,7 @@ function parseBody(raw, classes, seen) {
   // FIXUSER-2 (FR-120): `FINDING M1 F fix-round ...` (a wrong severity field) or `FINDING M1 fix-round ...` (none) reads
   // the severity from the code's letter, and the item says so (severity_note), instead of being stored unparsed.
   const fromCode = severityFromCode(given);
-  const head = fromCode ? fromCode.head : given;
+  const head = withoutStrayDash(fromCode ? fromCode.head : given);
   const severity = /^[HML]$/.test(head[1] ?? '') ? head[1] : null;
   const fail = (error) => ({ error, severity });
   if (head.length < 4) return fail('too few fields: want <code> <H|M|L> <mark> <class> @ <place> | <sentence>');
@@ -164,6 +167,19 @@ function parseBody(raw, classes, seen) {
       ...(fromCode ? { severity_note: fromCode.note } : {}),
     },
   };
+}
+
+/**
+ * FINDINGS-VALIDATE-1: a "-" too many between the mark and the place, the one slip in real reports that loses nothing:
+ * `<class> - @ <place>` and `- <class> @ <place>` read as `<class> @ <place>`, and `<class> - |` (no "@") as no place.
+ * Only with one plain class word beside the dash; any other extra word stays malformed.
+ */
+function withoutStrayDash(head) {
+  const [a, b, at] = head.slice(3);
+  const word = (x) => /^[a-z][a-z0-9-]*$/.test(x ?? '');
+  if (at === '@' && ((word(a) && b === '-') || (a === '-' && word(b)))) return [...head.slice(0, 3), a === '-' ? b : a, ...head.slice(5)];
+  if (head.length === 5 && word(a) && b === '-') return [...head.slice(0, 4), '@', '-'];
+  return head;
 }
 
 /**
@@ -266,8 +282,9 @@ const countText = (c) => `H=${c.H} M=${c.M} L=${c.L}`;
 /**
  * JAM-FALSE-1 (FR-125): the H/M/L counts on the rest of a FINDINGS line, read as numbers or null. `H=0 M=1 L=3` and the
  * short form a reviewer sometimes writes, `L3` (a letter and its number as one word), are the same count; `=` wins when a
- * line has both. A word like `L3,L4` (the old deferrable= list) or `L3x` is no count. Used by lib/logic/results.js
- * countsLine.
+ * line has both. A word like `L3,L4` (the old deferrable= list) or `L3x` is no count. With `=`, spaces around it and a
+ * comma or semicolon between the counts are read too (`H = 0, M=1`). Used by lib/logic/results.js countsLine and
+ * lib/reviewItems.js missingCounts.
  * @param {string} rest the FINDINGS line after the word
  * @returns {{ H: number|null, M: number|null, L: number|null }}
  */
@@ -275,7 +292,7 @@ function countsOfLine(rest) {
   const out = { H: null, M: null, L: null };
   const s = String(rest ?? '');
   for (const m of s.matchAll(/(?:^|\s)([HMLhml])(\d{1,6})(?=\s|$)/g)) out[m[1].toUpperCase()] = Number(m[2]);
-  for (const m of s.matchAll(/(?:^|\s)([HMLhml])=(\d{1,6})(?=\s|$)/g)) out[m[1].toUpperCase()] = Number(m[2]);
+  for (const m of s.matchAll(/(?:^|[\s,;])([HMLhml])[ \t]*=[ \t]*(\d{1,6})(?=[\s,;]|$)/g)) out[m[1].toUpperCase()] = Number(m[2]);
   return out;
 }
 
@@ -379,4 +396,23 @@ function contractLines(classes = FC.coreClasses()) {
   ];
 }
 
-module.exports = { contractLines, CATCHABLE_LINE, catchableOn, catchableWarning, MAX_LINES, MAX_TEXT, MARKS, maskText, parsePlace, parseFindingLines, findingsOf, deferrableOf, parseGateLine, countsOfLine };
+/**
+ * ERR-ROUTE-2: receive's line for a delivery's open findings (lib/errorRoute.js deliveryRoute), the same words as the
+ * pulse's FIX ROUTE / OWNER CALL (cli/pulse/collect.mjs fixRouteItems). Code and CI kinds give the ready
+ * `resume <id> --reason fix` under ACTION, no owner question; any other kind (or errorRoute.mode ask) one owner call with
+ * a recommendation. Null without fix-round findings, or while an open blocker already says what comes next.
+ * @param {object} o the task after receive
+ * @param {{ cfg?: object, cli?: string }} [x]
+ * @returns {string|null}
+ */
+function deliveryRouteLine(o, { cfg = {}, cli = 'ravenseat' } = {}) {
+  if (!o || (Array.isArray(o.blocks) ? o.blocks : []).some((b) => b && !b.to)) return null;
+  const r = require('./errorRoute.js').deliveryRoute(o, { cfg, cli });
+  if (!r) return null;
+  return r.route === 'fix-round'
+    ? `ACTION ${o.id}: the open findings are ${r.classes.join(', ')} (errorRoute auto): a fix round, no owner question. Next: ${r.action}`
+    : `OWNER CALL ${o.id}: an open finding needs the owner's call (${r.classes.join(', ')}). Recommend: read it and answer; ` +
+        `${cli} resume ${o.id} --reason fix registers the owner question and starts no round.`;
+}
+
+module.exports = { deliveryRouteLine, contractLines, CATCHABLE_LINE, catchableOn, catchableWarning, MAX_LINES, MAX_TEXT, MARKS, maskText, parsePlace, parseFindingLines, findingsOf, deferrableOf, parseGateLine, countsOfLine };

@@ -42,13 +42,13 @@ describe('the dep-audit-found card', () => {
     expect(card({ depAudit: summary() })).toBeDefined();
   });
 
-  it('low for development-only or moderate holes, medium for a high or critical one in code that ships, never high', () => {
+  it('low for development-only or moderate holes, high (red marker) for a high or critical one in code that ships', () => {
     expect(card({ depAudit: summary() }).priority).toBe('low');
     expect(card({ depAudit: summary() }).quiet).toBeUndefined();
     const raised = card({ depAudit: summary({ highProd: 1 }) });
-    expect(raised.priority).toBe('medium');
+    expect(raised.priority).toBe('high');
     const r = C.buildReport({ facts: { ...base, depAudit: summary({ highProd: 3 }) }, catalog, now: 'x' });
-    expect(r.important).toBe(C.buildReport({ facts: base, catalog, now: 'x' }).important);
+    expect(r.important).toBe(C.buildReport({ facts: base, catalog, now: 'x' }).important + 1);
   });
 
   it('the detail: age, counts, the worst with the fixing version, the accepted ones; the list is on the card', () => {

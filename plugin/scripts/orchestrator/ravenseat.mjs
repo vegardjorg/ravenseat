@@ -28,6 +28,8 @@ import { createRequire } from 'node:module';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HELP = createRequire(import.meta.url)('./lib/cliHelp.js');
+// WINHIDE-1: every process call from here on (a queue command runs in this process) defaults to windowsHide.
+createRequire(import.meta.url)('./lib/hideWindows.cjs').installHideDefault();
 
 // Short names for scripts whose file name is long or starts with "queue-".
 const ALIASES = HELP.ALIASES;

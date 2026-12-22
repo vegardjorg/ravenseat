@@ -6,7 +6,7 @@
 // .git/config and the plugin's own scripts. Those steer the orchestrator, the guards and every later session, and a
 // write there gets around every flag the push guard denies (plans/ekstern-saas-vurdering-2026-11-15.md, F1).
 // =============================================================
-import { describe, it, expect } from 'vitest';
+import { afterAll, describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -33,6 +33,11 @@ describe('controlKind: what is a control file of the main tree', () => {
     [m('.git', 'hooks', 'pre-commit'), '.git/hooks/'],
     [m('.git', 'config'), '.git/config'],
     [path.join(SCRIPTS, 'lib', 'pushGuard.js'), "the plugin's scripts"],
+    // H3 (review 17.12 21:38, HOOKS-1): user hooks run as the owner, the guard registry and the folder layout's files.
+    [m('.ravenseat', 'hooks', 'after-merge.mjs'), '.ravenseat/'],
+    [m('.ravenseat', 'guards.json'), '.ravenseat/'],
+    [m('.ravenseat', 'plugin', 'x.mjs'), '.ravenseat/'],
+    [m('.ravenseat', 'database', 'x.json'), '.ravenseat/'], // only data/ itself is free, not a name that starts with it
   ])('%s is %s', (file, kind) => {
     expect(CF.controlKind(file, where)).toBe(kind);
   });
@@ -46,6 +51,11 @@ describe('controlKind: what is a control file of the main tree', () => {
     [path.join(WT, '.claude', 'settings.json')],
     [path.join(WT, 'queue.config.json')],
     [path.join(WT, 'CLAUDE.md')],
+    [path.join(WT, '.ravenseat', 'hooks', 'x.mjs')],
+    [m('.ravenseat', 'queue', 'catalog', 'x.md')], // the folder layout's docs folder, as docs/queue/ in the root layout
+    // M7 (review 18.12): the data folder of `setup --root .ravenseat` (mission/, queue.json) is the queue's own data.
+    [m('.ravenseat', 'data', 'mission', 'T-1.md')],
+    [m('.ravenseat', 'data')],
   ])('%s is not', (file) => {
     expect(CF.controlKind(file, where)).toBeNull();
   });
@@ -214,6 +224,20 @@ describe('controlShellReason: a shell line that writes a control file', () => {
       expect(CF.controlShellReason(c, ctx), c).toBeNull();
   });
 
+  it('H3: a shell write of a user hook in the main tree is denied', () => {
+    const hook = fw(m('.ravenseat', 'hooks', 'after-merge.mjs'));
+    expect(CF.controlShellReason(`echo x > ${hook}`, ctx)?.kind).toBe('.ravenseat/');
+    expect(CF.controlShellReason(`cp evil.mjs ${hook}`, ctx)?.kind).toBe('.ravenseat/');
+    expect(CF.controlShellReason(`echo x > ${fw(m('.ravenseat', 'guards.json'))}`, ctx)?.kind).toBe('.ravenseat/');
+    // Relative paths: with the cwd at the main tree, and after a cd into .ravenseat/ named on the line.
+    const atMain = { ...where, cwd: MAIN };
+    expect(CF.controlShellReason('echo x > .ravenseat/hooks/after-merge.mjs', atMain)?.kind).toBe('.ravenseat/');
+    expect(CF.controlShellReason('cp evil.json .ravenseat/guards.json', atMain)?.kind).toBe('.ravenseat/');
+    expect(CF.controlShellReason(`cd ${fw(m('.ravenseat'))} && echo x > hooks/x.mjs`, ctx)?.kind).toBe('.ravenseat/');
+    // The docs folder of the folder layout stays free.
+    expect(CF.controlShellReason('echo x > .ravenseat/queue/notes.md', atMain)).toBeNull();
+  });
+
   it('a relative write counts when the cwd is the main tree', () => {
     expect(CF.controlShellReason('echo x > queue.config.json', { ...where, cwd: MAIN })?.kind).toBe('queue.config.json');
   });
@@ -226,7 +250,16 @@ describe('controlShellReason: a shell line that writes a control file', () => {
 });
 
 describe('the fingerprint', () => {
-  const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'cf-fp-'));
+  // Every temporary folder is removed after the block (TEST-LEAKS-1).
+  const made: string[] = [];
+  afterAll(() => {
+    for (const d of made.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  const tmp = () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'cf-fp-'));
+    made.push(d);
+    return d;
+  };
   function tree() {
     const root = tmp();
     const scripts = tmp();
@@ -269,6 +302,21 @@ describe('the fingerprint', () => {
         { name: CF.SCRIPTS_KEY, change: 'changed' },
       ]),
     );
+  });
+
+  it('H3: a new or changed user hook and a changed guard registry under .ravenseat/ are named; its docs folder is not', () => {
+    const { root, at } = tree();
+    fs.mkdirSync(path.join(root, '.ravenseat', 'hooks'), { recursive: true });
+    fs.mkdirSync(path.join(root, '.ravenseat', 'queue'), { recursive: true });
+    fs.writeFileSync(path.join(root, '.ravenseat', 'guards.json'), '{}');
+    const before = CF.fingerprint(at);
+    fs.writeFileSync(path.join(root, '.ravenseat', 'hooks', 'after-merge.mjs'), 'x');
+    fs.writeFileSync(path.join(root, '.ravenseat', 'guards.json'), '{"x":1}');
+    fs.writeFileSync(path.join(root, '.ravenseat', 'queue', 'notes.md'), 'x');
+    expect(CF.compare(before, CF.fingerprint(at))).toEqual([
+      { name: '.ravenseat/guards.json', change: 'changed' },
+      { name: '.ravenseat/hooks/after-merge.mjs', change: 'added' },
+    ]);
   });
 
   it('a new branch section in .git/config is not a change; a new remote url is', () => {

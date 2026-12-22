@@ -29,6 +29,7 @@ const KK = require('./queueConfig.js');
 const L = require('./queueLogic.js');
 const GU = require('./guidance.js');
 const PR = require('./queueProposals.js');
+const { escapeRe } = require('./escapeRe.js');
 // SU-2: the plain words a new user types for each row (money, timeout, database), for the board's search in Settings.
 // Text only, kept next to the registry; a row without an entry is still found by its own words.
 const KEYWORDS = require('./settings/keywords.json');
@@ -377,6 +378,7 @@ function settingsView({ config, queue = {}, migrations = true, rows = R.SETTINGS
       category: r.category,
       title: r.title,
       explanation: r.explanation,
+      tip: r.tip ?? null,
       keywords: Array.isArray(KEYWORDS[r.key]) ? KEYWORDS[r.key] : [],
       level: r.level,
       fullOnly,
@@ -403,7 +405,7 @@ function settingsView({ config, queue = {}, migrations = true, rows = R.SETTINGS
       tunable: R.isTunable(r.key),
       protects: r.protects,
       whyNot: r.whyNot,
-      changes: r.changes,
+      changes: require('./settings/push.js').changesFor(r, config),
       // What the row needs to have any effect, and whether it has none now (M3): requires, inactive, inactiveBecause,
       // inactiveNow, inactiveWhy. Shown on the board and in the CLI, never hidden.
       ...requiresOf(r, { config, queue }),
@@ -1007,7 +1009,6 @@ function doctorRows({ config, queue = {}, own = {}, cli = 'ravenseat', history =
 
 // ---- The shared writer --------------------------------------------------------------------------
 
-const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const SCALAR = '"(?:[^"\\\\]|\\\\.)*"|-?\\d[\\d.eE+-]*|true|false|null';
 
 /** The index of the brace or bracket that closes the one at `at`, skipping strings; -1 when there is none. */

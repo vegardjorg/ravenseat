@@ -49,7 +49,7 @@ Part of the `parallel-wave` skill. The core states each step in one or two lines
    - `OWNER ACTED: ...`: the owner answered on the board: run a normal round, starting with
      `ravenseat resolutions --unlogged`. `answer <id>` in that line means the round is ready and needs its agent:
      `ravenseat resume <id> --reason context`, then start the agent line.
-   - `TRACKS NEED A LOOK: ...` (exit 11): a track never started or has gone silent: `ravenseat show` says what to do
+   - `TRACKS NEED A LOOK: ...` (exit 0): a track never started or has gone silent: `ravenseat show` says what to do
      for each; do it, then start `ravenseat wait` again (each finding wakes it once).
    - `TIMEOUT, nothing changed` (exit 0, after 8 h; not a failure): start it once more, then stop.
    - A chat answer does not wake it. It only works while this session is open (also via Remote Control) and costs no

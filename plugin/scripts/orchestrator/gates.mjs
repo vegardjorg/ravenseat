@@ -156,6 +156,11 @@
 // See docs/orchestration.md.
 // =============================================================
 
+// SPLIT-GATES-1: this file is the entry point and the run's flow (the order of the waits, the commands, the verdict);
+// its parts live in cli/gates/: health.mjs (--health), precheck.mjs (--precheck, changedFiles), runner.mjs (one gate
+// command: runShell), gateLogs.mjs (DEVTEST-LOG-1), evidence.mjs (the evidence entry, external CI),
+// flaky.mjs (the file and command reruns) and output.mjs (the pure text helpers).
+
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -163,15 +168,47 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import * as EV from './cli/gates/evidence.mjs';
+import { evidenceFile } from './cli/gates/evidence.mjs';
+import * as FLK from './cli/gates/flaky.mjs';
+import { makeGateLogs } from './cli/gates/gateLogs.mjs';
+import { healthMode } from './cli/gates/health.mjs';
+import { closingText, logQuoted, medianFullSec, progressMinuteMs, redDigestLines } from './cli/gates/output.mjs';
+import * as PRE from './cli/gates/precheck.mjs';
+import { makeRunShell } from './cli/gates/runner.mjs';
+
 const require = createRequire(import.meta.url);
 const { config } = require('./lib/queueConfig.js');
 const { firstErrorLine, gateType, resultLine } = require('./lib/orchestratorHelp.js');
 const TL = require('./lib/timeLogRows.js');
-const TR = require('./lib/treeRun.js');
 // The per-process memo for git path questions (git() and commonGitDir below).
 const GF = require('./lib/gitFacts.js');
-const { hiddenWindowsEnv } = require('./lib/hideWindows.cjs');
+const { hiddenWindowsEnv, hiddenStart, installHideDefault } = require('./lib/hideWindows.cjs');
+// WINHIDE-1: every process call in this run defaults to windowsHide, however the run was started.
+installHideDefault();
 const { timeLog } = require('./lib/queueConfig.js');
+const TR = require('./lib/treeRun.js');
+
+/**
+ * Ends a gate command and everything it started: its guard (lib/treeRun.js) and the command share one process group on
+ * POSIX, and on Windows taskkill /T takes the tree.
+ * AUD-B2-3 (claim 8a): once the guard has exited (exitCode or signalCode set; 'close' can come much later while a
+ * grandchild holds the pipes), its pid may already belong to another process. Windows: no kill at all (taskkill /T /F on
+ * a reused pid would end a stranger's tree; what is left of ours gets its pipes destroyed by the caller's grace timer).
+ * POSIX: only the group signal, never the bare-pid fallback: a group id is not reused while a member of the group lives.
+ */
+function killTree(child) {
+  if (child.exitCode != null || child.signalCode != null) {
+    if (process.platform === 'win32') return;
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch {
+      // error-ignored: the group is gone too
+    }
+    return;
+  }
+  TR.killTree(child.pid);
+}
 
 const args = process.argv.slice(2);
 const quick = args.includes('--quick');
@@ -183,52 +220,8 @@ const precheck = args.includes('--precheck');
 const delta = args.includes('--delta');
 /** A --delta run's base and class (set before the first command): { base, back, cls }. */
 let DELTA = null;
-/** The inspection queue's last state, read-only (no scan, no proposal): `ravenseat inspection` scans. Never stops --health. */
-function inspectionLines() {
-  try {
-    const KC = config();
-    const I = require('./lib/inspection.js');
-    const GR = require('./lib/guardRegistry.js');
-    const read = (file) => {
-      try {
-        return fs.readFileSync(file, 'utf8');
-      } catch {
-        return null;
-      }
-    };
-    const state = JSON.parse(read(path.join(require('./lib/queueConfig.js').dataFolder(), 'inspection.json')) ?? 'null');
-    const registry = GR.parse(read(path.join(KC.root, KC.inspection?.registryFile || GR.DEFAULT_FILE))).registry;
-    console.log('');
-    for (const l of I.lines(state, { setup: I.setupOf(KC), registry, cli: require('./lib/projectRoot.js').cliCommand() })) console.log(l);
-  } catch {
-    // error-ignored: the summary is extra; the gate health above is the answer
-  }
-}
-// --health: read-only, runs no gate (lib/gateHealth.js). Before the mode check and the gate queue: it needs no slot.
-if (args.includes('--health')) {
-  const GH = require('./lib/gateHealth.js');
-  let text = '';
-  try {
-    // All the monthly archives (lib/timeLogArchive.js): "never red over 50 runs" needs the whole history.
-    text = require('./lib/timeLogArchive.js').readText(timeLog(), { from: null });
-  } catch {
-    text = ''; // no log yet
-  }
-  // A run counts as calm from the load guard's "all slots open" level (null on macOS by default: the default level).
-  let calm = null;
-  try {
-    calm = Number(config().loadGuard?.allSlotsFreeMemoryPct);
-  } catch {
-    calm = null; // no readable config: the default level
-  }
-  const h = GH.gateHealth(GH.rowsFromText(text), { calmFreePct: calm > 0 ? calm : GH.CALM_FREE_PCT });
-  if (args.includes('--json')) console.log(JSON.stringify(h, null, 2));
-  else {
-    for (const l of GH.healthLines(h)) console.log(l);
-    inspectionLines();
-  }
-  process.exit(0);
-}
+// --health: read-only, runs no gate (cli/gates/health.mjs). Before the mode check and the gate queue: it needs no slot.
+if (args.includes('--health')) healthMode(args, { readTimeLog: () => require('./lib/timeLogArchive.js').readText(timeLog(), { from: null }) });
 if ([quick, full, precheck, delta].filter(Boolean).length !== 1) {
   // TOKEN-7: the right form in one line first (lib/cliHelp.js gatesUsageHint), then the full usage block.
   console.error(require('./lib/cliHelp.js').gatesUsageHint(args, require('./lib/projectRoot.js').cliCommand()));
@@ -302,12 +295,24 @@ async function runDetached(GQD) {
       const out = GQD.openRunOutput(files.out);
       const err = GQD.openRunOutput(files.err);
       try {
-        child = spawn(process.execPath, [fileURLToPath(import.meta.url), ...args], {
-          cwd: process.cwd(),
-          env: { ...process.env, [GQD.WORKER_ENV]: files.mark },
-          detached: true,
-          windowsHide: true,
-          stdio: ['ignore', out, err],
+        // WINHIDE-1: hiddenStart passes the preload on, so the worker's own git and node calls open no window either.
+        child = spawn(
+          process.execPath,
+          [fileURLToPath(import.meta.url), ...args],
+          hiddenStart({
+            cwd: process.cwd(),
+            env: { ...process.env, [GQD.WORKER_ENV]: files.mark },
+            detached: true,
+            windowsHide: true,
+            stdio: ['ignore', out, err],
+          }),
+        );
+        // Audit 18.12 (10): a spawn that fails (ENOENT, EACCES, too many processes) emits 'error' after spawn() returned;
+        // with no listener that throws in this caller. The listener keeps it a no-worker case: the pid check below runs
+        // the gates in this process, and a worker that started and is gone ends as "not completed" in the follow loop.
+        child.on('error', (e) => {
+          // error-ignored: handled by the pid check and the follow loop below; one line so the cause is not lost
+          console.error(`gates: the detached gate worker could not start or failed (${e?.message ?? e})`);
         });
       } finally {
         fs.closeSync(out);
@@ -360,89 +365,8 @@ async function runDetached(GQD) {
   }
 }
 
-// ---- Gate logs (DEVTEST-LOG-1): each command's full output, by default ------------------------------------------------
-// Owner 12.12: a full gate went red with 0 failed tests and its output was lost, as only --log kept it. Now every run
-// writes each command's full output (first runs, reruns, precheck checks) to <dataFolder>/gate-logs/<run id>-<n>.log,
-// --log or not; the time log row (`log_files`, the commands still red) and the red closing line name the files.
-// Keep rule: the last 20 runs, none older than 7 days (lib/gateLogKeep.js; pruneGateLogs runs it at a run's first log,
-// and the shared cleanup, cli/cleanupSweep.mjs, sweeps gate-logs/ with the same rule). The output is redacted before it is written. Fail open: a log that
-// cannot be written is no log.
-const GATE_LOG_RUN = `${new Date(RUN_T0).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')}-${process.pid}`;
-const gateLogFiles = new Map(); // command -> the file of its latest run
-let gateLogCount = 0;
-// The gate log files of the precheck commands that were not green, for the row and the red line (--precheck).
-const precheckRedLogs = [];
-let gateLogDir; // undefined: not asked yet; null: no gate logs in this run
-/**
- * The gate log folder, or null when it would put a file into the tree this run checks: a data folder inside that tree
- * that git does not ignore (a project whose dataFolder is tracked, a test project). An untracked file there would make
- * the run's own tree unclean and show up as a changed file of the precheck. Asked once.
- */
-function gateLogFolder() {
-  if (gateLogDir !== undefined) return gateLogDir;
-  gateLogDir = null;
-  try {
-    const dir = path.join(require('./lib/queueConfig.js').dataFolder(), 'gate-logs');
-    const inside = (tree) => {
-      const rel = path.relative(tree, dir);
-      return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-    };
-    for (const tree of new Set([cwd, runCwd])) {
-      if (!inside(tree)) continue;
-      // exit 0: ignored. 1: not ignored, 128: not a repo or an error; both leave the logs out.
-      const r = spawnSync('git', ['-C', tree, 'check-ignore', '-q', '--no-index', path.join(dir, 'x.log')], { encoding: 'utf8', timeout: 10000, windowsHide: true });
-      if (r.status !== 0) return gateLogDir;
-    }
-    gateLogDir = dir;
-  } catch {
-    gateLogDir = null; // error-ignored: no gate logs, the run is not affected
-  }
-  return gateLogDir;
-}
-/**
- * Review M1 (light): before a run's first gate log, the keep rule of lib/gateLogKeep.js (the one cli/cleanupSweep.mjs
- * sweeps with too): files older than 7 days go, and of the rest only the newest runs stay. This run's own files are not
- * written yet, so it keeps one run fewer (reserve 1). Fail open.
- */
-function pruneGateLogs(dir, now = Date.now()) {
-  try {
-    const GK = require('./lib/gateLogKeep.js');
-    for (const v of GK.verdicts(GK.listGateLogs(dir), { now, reserve: 1 }))
-      if (!v.keep) {
-        try {
-          fs.rmSync(v.file.full, { force: true });
-        } catch {
-          // error-ignored: removed by the next run
-        }
-      }
-  } catch {
-    // error-ignored: housekeeping never changes the run
-  }
-}
-/** Writes one command run's full output to its own gate log file and gives the path, or null when it cannot. */
-function writeGateLog(command, what, text) {
-  try {
-    const dir = gateLogFolder();
-    if (!dir) return null;
-    fs.mkdirSync(dir, { recursive: true });
-    if (gateLogCount === 0) pruneGateLogs(dir);
-    const file = path.join(dir, `${GATE_LOG_RUN}-${++gateLogCount}.log`);
-    // Review M1 (security): redacted before it is written (lib/askBundle.js redact, which also takes the project's own
-    // secret literals, lib/secretLiterals.js), as the gate excerpt is (lib/failureSignature.js gateExcerpt): a token a
-    // command printed never lands in clear text in gate-logs/. The command line itself is redacted too.
-    const { redact } = require('./lib/askBundle.js');
-    const body = `gates ${process.argv.slice(2).join(' ')}\nin ${runCwd}\n===== ${command} (${what}) =====\n${logQuoted(text)}`;
-    fs.writeFileSync(file, redact(body).text);
-    gateLogFiles.set(command, file);
-    return file;
-  } catch {
-    return null; // error-ignored: the gate's result never depends on its log
-  }
-}
-/** The gate log files of these commands (the latest run of each), for the time log row and the red closing line. */
-function gateLogsOf(commands) {
-  return [...new Set(commands.map((c) => gateLogFiles.get(c)).filter(Boolean))];
-}
+// ---- Gate logs (DEVTEST-LOG-1): each command's full output, by default (cli/gates/gateLogs.mjs) ------------------------
+const { writeGateLog, gateLogsOf } = makeGateLogs({ runT0: RUN_T0, cwd: () => cwd, runCwd: () => runCwd });
 // queue.config.json exists but does not parse: stop (H3); empty default gates would report a green run.
 require('./lib/queueConfig.js').stopIfConfigUnreadable(K);
 
@@ -548,6 +472,8 @@ function logRun({ kind, ran, notRun = [], failed, durationSec, exit, timedOut = 
     // empty error excerpt still says where the output is. Only on a row that is not green.
     const logs = exit !== 0 ? (logFiles ?? gateLogsOf(row.failed ?? failed ?? [])) : [];
     if (logs.length) row.log_files = logs;
+    // ECO-4: the paths rows this --quick run skipped (no change under their paths), so the time log says which rows ran.
+    if (kind === 'quick' && PATH_PLAN.skipped.length) row.path_skipped = PATH_PLAN.skipped.map((s) => s.cmd);
     appendTimeRows(file, row);
     // The finding log (lib/findingSources.js): one row per red command, from the row just built (no extra run). A
     // failed write is one warning on stderr, so the gate's own output and exit code stay as they are. The precheck is
@@ -633,8 +559,6 @@ function reuseKeys() {
 let START = startState();
 // The gate command running now, for the signal handlers. Up here because --precheck runs before the code further down.
 let runningChild = null;
-/** A gate command that prints more than this is stopped and red (the limit spawnSync's maxBuffer used to give). */
-const MAX_OUTPUT = 256 << 20;
 
 /**
  * Is the gate folder the MAIN checkout (not a linked worktree)? git-dir and git-common-dir are the same folder there.
@@ -651,16 +575,6 @@ function inMainTree() {
     return process.platform === 'win32' ? abs.toLowerCase() : abs;
   };
   return norm(dir) === norm(common);
-}
-
-/** The evidence store file (lib/gateEvidence.js) in the data folder, or null when the data folder cannot be found. */
-function evidenceFile() {
-  try {
-    const { dataFolder } = require('./lib/queueConfig.js');
-    return require('./lib/gateEvidence.js').storeFile(dataFolder());
-  } catch {
-    return null;
-  }
 }
 
 /**
@@ -774,87 +688,27 @@ function evidenceBefore(want) {
 }
 
 /**
- * Records this run as trusted gate evidence (lib/gateEvidence.js), in this process after every gate command has exited,
- * when the orchestrator's side ran it (evidenceWanted). The entry needs the sha (HEAD did not move during the run) and
- * the cleanliness at the start; it carries the setup hash of the configured gates and `writer: "orchestrator"`.
- * `before` is the store's text from before the run; a change during the run makes the entry red (tampered), and so does
- * `tamperReason` (git hooks or config changed). `coverage` is what the run could see beyond the commit.
- * Fail open: a write error only means no evidence, so the caller runs the gate again or asks.
- * @returns {{ recorded: boolean, tampered: boolean, reason?: string, covered?: string }}
+ * Records this run as trusted gate evidence (cli/gates/evidence.mjs recordEvidence), with this run's state; forgets the
+ * run's window once recordRun closed it.
  */
-function recordEvidence({ kind, ran, failed, exit, timedOut = false, want, before, coverage = null, tamperReason = null, flaky = [], flakyFiles = [], quarantined = [], zeroTests = [], testsSeen = null, failingFiles = null, deltaFields = null }) {
-  try {
-    if (!want?.wanted) return { recorded: false, tampered: false };
-    const GE = require('./lib/gateEvidence.js');
-    const file = evidenceFile();
-    // EVIDENCE-LOCK-1: no window, no evidence (never a compare against a store this run never saw).
-    if (!file || !before) return { recorded: false, tampered: false };
-    const head = headNow();
-    const sha = START.sha && head.sha === START.sha ? START.sha : null;
-    const branch = head.branch;
-    const track = option('--track') ?? TL.trackFromBranch(branch, K.branchPrefix);
-    const entry = GE.entry({
-      kind,
-      sha,
-      setupHash: GE.setupHash(K.gates),
-      // A clean copy holds exactly the commit, whatever the worktree had uncommitted (lib/gateClean.js).
-      clean: cleanRun ? true : START.clean,
-      ...(cleanRun ? { runner: 'clean', cleanCopy: cleanRun } : {}),
-      exit,
-      gates: ran,
-      failed,
-      timedOut,
-      // RV-GWD: a stalled command is not completed either, so it is named with the time-outs (lib/baseHealth.js
-      // timeoutOnly: unverified, never red, unless a command was red before). The ones not started after it are not
-      // (r1 L1: they never ran, so a later budget stop on one of them is a first stop, not a second: repeatedTimeout).
-      // r2: they stay in `failed` (cli/baseHealth.mjs flakyRecheck reruns entry.failed after a merge, so none is ever
-      // taken for green unrun) and are named apart in notStarted (not_started, which timeoutOnly does not count as red).
-      // lib/gateEvidence.js entry writes not_started only once wired (WIRE in RV-GWD's track result); until then a stall
-      // with commands after it reads red there (fail closed).
-      timedOutGates: [...new Set([...timedOutGates, ...stalledGates])],
-      notStarted: [...skippedAfterStall, ...skippedAfterRed],
-      flaky,
-      flakyFiles,
-      quarantined,
-      zeroTests,
-      testsSeen,
-      failingFiles,
-      track,
-      branch,
-      mainTree: want.mainTree,
-      coverage,
-      // --delta (DP-1): { base, cleanAfter, changed }.
-      ...(deltaFields ?? {}),
-    });
-    // The lock only for the compare and the write (EVIDENCE-LOCK-1); the gate slot is already back (LH-1).
-    // Review r2 F-H2: the window's watch keeps answering while this waits for the lock; recordRun stops it there.
-    const result = GE.recordRun({ file, before, entry, tamperReason, waitMs: GE.lockWaitMs(K) });
-    evidenceWindow = null; // recordRun closed it
-    return { ...result, covered: result.recorded ? GE.coverageLine(entry) : '', entry: result.recorded ? entry : null };
-  } catch {
-    // error-ignored: no evidence is the safe direction (receive runs the gate again, the push check asks)
-    return { recorded: false, tampered: false };
-  }
+function recordEvidence(fields) {
+  const { windowClosed, ...result } = EV.recordEvidence(fields, {
+    K,
+    start: START,
+    headNow,
+    trackOption: option('--track'),
+    cleanRun,
+    timedOutGates,
+    stalledGates,
+    notStarted: [...skippedAfterStall, ...skippedAfterRed],
+  });
+  if (windowClosed) evidenceWindow = null; // recordRun closed it
+  return result;
 }
 
-/**
- * What this run could see beyond the commit, for the evidence entry (lib/gateCoverage.js). Read before the first gate
- * command and only when this run records evidence. core.fsmonitor is off for these git calls: they must not start a
- * program someone planted. null when git cannot tell where the worktree's root is.
- */
+/** What this run could see beyond the commit, for the evidence entry (cli/gates/evidence.mjs coverageNow). */
 function coverageNow(want) {
-  if (!want.wanted) return null;
-  try {
-    const top = (git('rev-parse', '--show-toplevel') || '').trim();
-    if (!top) return null;
-    return require('./lib/gateCoverage.js').readCoverage({
-      top: path.resolve(top),
-      links: require('./lib/orchestratorHelp.js').trackLinks(K.sharedLinks),
-      git: (...a) => git('-C', top, '-c', 'core.fsmonitor=false', ...a),
-    });
-  } catch {
-    return null; // error-ignored: the entry is then without the counts, which reads as unknown
-  }
+  return EV.coverageNow(want, { git, K });
 }
 
 // Before --precheck too: its commands run in their own process group on POSIX, so Ctrl-C reaches them only through here.
@@ -974,65 +828,9 @@ function headNow() {
   return { sha: sha || null, branch: branch || null };
 }
 
-/** Lines of git output (paths with "/"), or [] for null. */
-function lines(s) {
-  if (s == null) return [];
-  return s
-    .split(/\r?\n/)
-    .map((l) => l.trim().split('\\').join('/'))
-    .filter(Boolean);
-}
-
-/**
- * The changed files against the base branch, relative to the gate folder: committed since the fork point (merge-base
- * of HEAD and the base), staged, unstaged and untracked (not ignored). Deleted files are left out (nothing to check).
- * --track-base/--track-tip (the merge step's arguments, lib/trackDiff.js) give a merged track's own diff instead.
- * Returns { base, files } or { error }.
- */
+/** The changed files against the base branch, relative to the gate folder (cli/gates/precheck.mjs changedFiles). */
 function changedFiles() {
-  const wanted = option('--base') || K.baseBranch;
-  const candidates = [wanted, `${K.remote}/${wanted}`];
-  const ref = candidates.find((c) => git('rev-parse', '--verify', '--quiet', `${c}^{commit}`) != null);
-  if (!ref) return { error: `the base branch ${wanted} was not found (also not ${K.remote}/${wanted}); use --base <ref>` };
-  const fork = (git('merge-base', 'HEAD', ref) || '').trim();
-  if (!fork) return { error: `no merge base between HEAD and ${ref}` };
-  const tracked = git('diff', '--name-only', '--relative', '--diff-filter=d', fork);
-  const untracked = git('ls-files', '--others', '--exclude-standard');
-  if (tracked == null || untracked == null) return { error: 'git diff failed in the gate folder' };
-  let files = [...new Set([...lines(tracked), ...lines(untracked)])];
-  const trackBase = option('--track-base');
-  if (trackBase) {
-    const own = require('./lib/trackDiff.js').trackChangedFiles({
-      git: (...a) => git(...a),
-      trackBase,
-      trackTip: option('--track-tip'),
-      changed: files,
-    });
-    if (own == null) return { error: `git diff ${trackBase}... failed` };
-    files = lines(own.join('\n'));
-  }
-  return { base: ref, files: files.filter((f) => fs.existsSync(path.join(cwd, f))).sort() };
-}
-
-/**
- * Ends a gate command and everything it started: its guard (lib/treeRun.js) and the command share one process group on
- * POSIX, and on Windows taskkill /T takes the tree.
- * AUD-B2-3 (claim 8a): once the guard has exited (exitCode or signalCode set; 'close' can come much later while a
- * grandchild holds the pipes), its pid may already belong to another process. Windows: no kill at all (taskkill /T /F on
- * a reused pid would end a stranger's tree; what is left of ours gets its pipes destroyed by the caller's grace timer).
- * POSIX: only the group signal, never the bare-pid fallback: a group id is not reused while a member of the group lives.
- */
-function killTree(child) {
-  if (child.exitCode != null || child.signalCode != null) {
-    if (process.platform === 'win32') return;
-    try {
-      process.kill(-child.pid, 'SIGKILL');
-    } catch {
-      // error-ignored: the group is gone too
-    }
-    return;
-  }
-  TR.killTree(child.pid);
+  return PRE.changedFiles({ git, cwd, K, option });
 }
 
 /** The track this gate run is for (RAVENSEAT_TRACK, --track, or the branch), found once. */
@@ -1077,164 +875,29 @@ function baseCommand(command) {
   return r;
 }
 
-/** GT-1: how much of a command's first output is read for its pick line (a pick line comes before any test runs). */
-const PICK_SCAN_CHARS = 64 * 1024;
 /**
- * Runs one shell command, with a time limit when `timeoutMs` is given. Resolves to { status, out, timedOut }.
- * Async, so the event loop stays free for the memory sampling and the signal handlers. GT-1: `onPick(pick)` is called
- * once, at the command's first pick line, and gives the new time left in ms (or null to keep the limit).
+ * Runs one shell command (cli/gates/runner.mjs makeRunShell), made at its first use: a function, so --precheck (which
+ * runs before the code further down) can use it. Resolves to { status, out, timedOut, stalled, overflow, lastTestFile }.
  */
-function runShell(command, { timeoutMs = null, progressMs = null, stallMs = null, rowOut = null, onPick = null } = {}) {
-  const filled = baseCommand(command);
-  if (filled.command == null) return Promise.resolve({ status: 1, out: `GATE SETUP: ${filled.error}.`, timedOut: false, stalled: false, lastTestFile: null });
-  const shellCommand = filled.command;
-  return new Promise((resolve) => {
-    let out = '';
-    let timedOut = false;
-    let full = false;
-    let grace = null;
-    let timer = null;
-    let settled = false;
-    // GATE-WD: the no-progress watchdog (gates.noProgressMin). Every chunk of output re-arms it; a command silent for
-    // stallMs is stopped as STALLED (not completed, never red), so a hung run frees the gate slot long before its budget.
-    // RV-GWD: rising child CPU is progress too (a silent step that computes is not hung). At half the limit of silence
-    // the CPU of the command's process tree is sampled (lib/gateQueue.js treeCpuMs), at the limit once more; a tree that
-    // used at least STALL_CPU_SHARE of one core in between re-arms the watchdog as output does. No reading (the tree is
-    // gone, the listing failed) is no progress: the stall stands.
-    let stalled = false;
-    let watchdog = null;
-    let probe = null;
-    let armed = 0; // bumped by every re-arm, so a sample or a check from before newer progress is dropped
-    let baseline = null; // Promise of the sample at half the limit ({ ms, at } or null), for the current `armed`
-    let lastTestFile = null;
-    // DP-4: one "still running" line every progressMs while the command runs (null: none, as for --precheck).
-    // The minutes come from the tick count, not from Date.now(): a timer can fire a few ms early, and floor() of the
-    // elapsed time then said "4 min" on the 5-minute tick (CI-bfc0945).
-    const minute = progressMinuteMs();
-    let ticks = 0;
-    const ticker = progressMs
-      ? setInterval(() => console.log(`  still running, ${Math.round((++ticks * progressMs) / minute)} min: ${command}`), progressMs)
-      : null;
-    // Under a guard (lib/treeRun.js): it runs the command through the shell in its own process group and ends that whole
-    // tree when this process dies without warning (a crash, SIGKILL, a closed terminal), since this budget dies with it.
-    // Detached: its own group on POSIX (so killTree ends the guard and the command together), and outside this process's
-    // job object on Windows (which would end the guard with this process, but never what the shell started).
-    const child = spawn(process.execPath, TR.guardShellArgs(shellCommand), {
-      cwd: runCwd, // the gate folder, or the clean copy (lib/gateClean.js)
-      detached: true,
-      // Hidden windows passed on to the gate command and its children (lib/hideWindows.cjs: windowsHide here does not reach what the run starts).
-      // The process guard's meta (lib/processGuard.js): the guard registers itself, lowers its priority and tags the track.
-      // QUICK-FAIL (FR-26): rowOut, where scripts/test-runs.mjs notes the test run log row a --quick command wrote.
-      env: hiddenWindowsEnv(guardEnv(rowOut ? { ...gateCommandEnv(), RAVENSEAT_GATE_ROW_OUT: rowOut } : gateCommandEnv(), command, onPick ? Math.max(timeoutMs ?? 0, MAX_BUDGET_SEC * 1000) : timeoutMs)), // scrubbed (lib/gateEnv.js): the check runs the track's code. With its own temp folder (lib/gateTemp.js)
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'], // no stdin: a command that reads it gets end of file instead of hanging
-    });
-    runningChild = child;
-    // GQ-1 item 3: the command and its process tree, so a silent one is judged by its child CPU too.
-    slotProgress?.command(command, child.pid);
-    const finish = (status) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      clearTimeout(grace);
-      clearTimeout(watchdog);
-      clearTimeout(probe);
-      if (ticker) clearInterval(ticker);
-      runningChild = null;
-      resolve({ status, out, timedOut, stalled, overflow: full, lastTestFile });
-    };
-    const stop = () => {
-      killTree(child);
-      // A process outside the tree can keep the pipes open: the run must still end.
-      grace = setTimeout(() => {
-        child.stdout.destroy();
-        child.stderr.destroy();
-        finish(null);
-      }, 5000);
-    };
-    const sampleCpu = async () => {
-      const ms = await GQ.treeCpuMs(child.pid);
-      return Number.isFinite(ms) ? { ms, at: Date.now() } : null;
-    };
-    const arm = () => {
-      if (stallMs == null || settled || timedOut || stalled) return;
-      const mine = ++armed;
-      baseline = null;
-      clearTimeout(watchdog);
-      clearTimeout(probe);
-      probe = setTimeout(() => {
-        if (mine === armed && !settled) baseline = sampleCpu();
-      }, Math.max(1, Math.floor(stallMs / 2)));
-      watchdog = setTimeout(() => void judge(mine), Math.max(1, stallMs));
-    };
-    // The limit of silence is reached: busy (CPU rose since the half-way sample) re-arms, otherwise STALLED.
-    const judge = async (mine) => {
-      const moved = () => mine !== armed || settled || timedOut || stalled;
-      if (moved()) return;
-      const before = baseline ? await baseline : null;
-      if (moved()) return;
-      const after = before ? await sampleCpu() : null;
-      if (moved()) return;
-      if (cpuProgress(before, after)) return arm();
-      stalled = true;
-      stop();
-    };
-    // GT-1: the first pick line of the command's output (lib/gateBudget.js pickFromLine), read only in its first
-    // PICK_SCAN_CHARS; onPick gives the new time left (ms) or null, and the time-out timer is set again to it.
-    let pickText = onPick ? '' : null;
-    const scanPick = (d) => {
-      pickText += d;
-      const lines = pickText.split(/\r?\n/);
-      const whole = pickText.length > PICK_SCAN_CHARS ? lines : lines.slice(0, -1);
-      for (const line of whole) {
-        const pick = GBUD.pickFromLine(line);
-        if (!pick) continue;
-        pickText = null;
-        const left = onPick(pick);
-        if (left != null && timer && !timedOut && !stalled && !settled) {
-          clearTimeout(timer);
-          timer = setTimeout(onTime, Math.max(1, left));
-        }
-        return;
-      }
-      if (pickText.length > PICK_SCAN_CHARS) pickText = null;
-      else pickText = lines[lines.length - 1];
-    };
-    const add = (d) => {
-      slotProgress?.output();
-      arm();
-      if (pickText != null) scanPick(d);
-      const seen = lastTestFileIn(d);
-      if (seen) lastTestFile = seen;
-      if (full) return;
-      out += d;
-      if (out.length <= MAX_OUTPUT) return;
-      full = true;
-      out += `\n(stopped: more than ${MAX_OUTPUT >> 20} MB of output)`;
-      killTree(child);
-    };
-    child.stdout.setEncoding('utf8');
-    child.stderr.setEncoding('utf8');
-    child.stdout.on('data', add);
-    child.stderr.on('data', add);
-    function onTime() {
-      if (stalled) return;
-      timedOut = true;
-      clearTimeout(watchdog);
-      clearTimeout(probe);
-      stop();
-    }
-    if (timeoutMs != null) timer = setTimeout(onTime, Math.max(1, timeoutMs));
-    arm();
-    child.on('error', (e) => add(`\n${e.message}`));
-    child.on('close', (status) => finish(status));
+// The made runShell sits on the function itself, not in a `let`: --precheck calls runShell before a `let` here would be
+// initialised (a temporal dead zone), while a function declaration and its properties are there from the start.
+function runShell(command, options) {
+  runShell.made ??= makeRunShell({
+    killTree,
+    baseCommand,
+    runCwd: () => runCwd, // the gate folder, or the clean copy (lib/gateClean.js)
+    // Hidden windows passed on to the gate command and its children (lib/hideWindows.cjs: windowsHide here does not reach what the run starts).
+    // The process guard's meta (lib/processGuard.js): the guard registers itself, lowers its priority and tags the track.
+    // QUICK-FAIL (FR-26): rowOut, where scripts/test-runs.mjs notes the test run log row a --quick command wrote.
+    // Scrubbed (lib/gateEnv.js): the check runs the track's code. With its own temp folder (lib/gateTemp.js).
+    envFor: (cmd, { rowOut, timeoutMs, onPick }) =>
+      hiddenWindowsEnv(guardEnv(rowOut ? { ...gateCommandEnv(), RAVENSEAT_GATE_ROW_OUT: rowOut } : gateCommandEnv(), cmd, onPick ? Math.max(timeoutMs ?? 0, MAX_BUDGET_SEC * 1000) : timeoutMs)),
+    setRunningChild: (child) => {
+      runningChild = child;
+    },
+    slotProgress: () => slotProgress,
   });
-}
-
-/** The last test file a chunk of runner output names (vitest or jest per-file lines, FAIL lines), or null. */
-function lastTestFileIn(text) {
-  const all = String(text).match(/[\w./\\@-]+\.(?:test|spec)\.[cm]?[jt]sx?/g);
-  return all ? all[all.length - 1] : null;
+  return runShell.made(command, options);
 }
 
 /**
@@ -1247,173 +910,11 @@ function noProgressMs() {
   return Number.isFinite(min) && min > 0 ? min * progressMinuteMs() : null;
 }
 
-/**
- * RV-GWD: the CPU share of one core that counts as progress for the watchdog (5 %, as lib/gateQueue.js MIN_CPU_SHARE for
- * STUCK): a hung test that only waits stays far under it, a step that computes goes far over.
- */
-const STALL_CPU_SHARE = 0.05;
-
-/**
- * RV-GWD: did the process tree use at least STALL_CPU_SHARE of one core between two samples ({ ms, at } from
- * lib/gateQueue.js treeCpuMs)? A missing sample is no progress. Pure.
- */
-function cpuProgress(before, after) {
-  if (!before || !after || !(after.at > before.at)) return false;
-  return after.ms - before.ms >= STALL_CPU_SHARE * (after.at - before.at);
-}
-
-/**
- * RV-GWD r1: a gate command's output as it goes into the --log file, with every line that would read as gates.mjs's own
- * NOT COMPLETED verdict quoted ("> NOT COMPLETED:"). A stall exits 3 too, and the readers of an exit 3 look for that
- * line in the log (cli/merge/mergeChecks.mjs notCompletedWhy, receiveChecks waitGaveUp): a test that printed one and then
- * hung must not pass for a wait that gave up (no repeatedTimeout there). `^` with the m flag also matches after \r and
- * U+2028, as those readers' /^NOT COMPLETED:/m does; leading blanks (not \n) are kept before the quote mark. Pure.
- */
-function logQuoted(text) {
-  return String(text ?? '').replace(/^([^\S\n]*)(NOT COMPLETED:)/gm, '$1> $2');
-}
-
-/**
- * OUT-TRIM-2: the short digest of a red command's output, appended to the --log file after the raw output. The readers
- * of a red run (receive's gates-<id>.md, merge's base report, the fix brief) take only the log's TAIL (lib/doneCheck.js
- * tailOf, 40 lines by default), where a long vitest run's raw output leaves a summary and the last FAIL block's stack;
- * the digest puts every FAIL name (packed several to a line when there are many) and the first unique error lines
- * there, trimmed by lib/outputTrim.js trim (ANSI stripped, pass lines dropped), and names the full log by path. Never
- * hides a failure: the raw output stays above it in the same log, and a red command whose output shows neither a FAIL
- * name nor an error line gets no digest (its raw tail is the whole story, as before). Pure; [] for no digest.
- */
-const DIGEST_ERRORS = 8;
-const DIGEST_NAMES_ONE_PER_LINE = 10;
-const DIGEST_LINE_CHARS = 360;
-function redDigestLines(command, output, logPath, stillRedFiles = null) {
-  let res;
-  try {
-    res = require('./lib/outputTrim.js').trim(String(output ?? ''), { logPath });
-  } catch {
-    return []; // error-ignored: the raw output is in the log already, the digest is only a shortcut
-  }
-  let names = [...new Set(res.failNames)];
-  if (!names.length && !res.errors.length) return [];
-  // After a file rerun that accounted for every file (stillRedFiles), a file green on it is left out of the names; when
-  // none of the names matches a still-red file (another path form), all stay: a name is never lost to a guess.
-  let leftOut = 0;
-  if (Array.isArray(stillRedFiles) && stillRedFiles.length) {
-    const slash = (s) => String(s).replace(/\\/g, '/');
-    const red = stillRedFiles.map(slash);
-    const kept = names.filter((n) => {
-      const file = slash(n.split(' > ')[0]);
-      return red.some((f) => file === f || file.endsWith(`/${f}`));
-    });
-    if (kept.length) {
-      leftOut = names.length - kept.length;
-      names = kept;
-    }
-  }
-  const lines = [`===== red gate digest: ${command} (lib/outputTrim.js; the full output is above in this log) =====`];
-  // LOG-FULL-1: the kind line first (format in lib/outputTrim.js kindLine; GATE-RPC-1 and FAILFAST-RERUN-1 read it), then
-  // the test file of each unhandled error vitest named, one per line as the FAIL names, so a file rerun can pick it.
-  if (res.kindLine) lines.push(res.kindLine);
-  for (const f of res.kind?.unhandledFiles ?? []) lines.push(`UNHANDLED ${f}`);
-  if (leftOut) lines.push(`(${leftOut} FAIL name(s) of files green on the file rerun left out)`);
-  if (names.length <= DIGEST_NAMES_ONE_PER_LINE) for (const n of names) lines.push(`FAIL ${n}`);
-  else {
-    // Many: every name still, packed to lines that fit the tail reader's line cut (lib/doneCheck.js LINE_MAX 400).
-    let cur = '';
-    for (const n of names) {
-      const next = cur ? `${cur} ; ${n}` : `FAIL ${n}`;
-      if (cur && next.length > DIGEST_LINE_CHARS) {
-        lines.push(cur);
-        cur = `FAIL ${n}`;
-      } else cur = next;
-    }
-    if (cur) lines.push(cur);
-  }
-  if (res.errors.length) {
-    const total = res.errors.reduce((n, e) => n + e.count, 0);
-    lines.push(`Errors (${res.errors.length} unique of ${total}):`);
-    for (const e of res.errors.slice(0, DIGEST_ERRORS)) lines.push(`  ${e.count > 1 ? `${e.count}x ` : ''}${e.line}`);
-    if (res.errors.length > DIGEST_ERRORS) lines.push(`  +${res.errors.length - DIGEST_ERRORS} more unique error line(s) in the full log`);
-  }
-  lines.push(
-    `Digest: ${names.length} FAIL name(s), ${res.errors.length} unique error line(s); ${res.dropped} passing or noise line(s) left out` +
-      `${logPath ? `; full log: ${logPath}` : ''}`,
-  );
-  return lines;
-}
-
-/** The length of a minute for the progress lines (DP-4): 60 s, or QUEUE_GATE_MINUTE_MS in the tests. */
-function progressMinuteMs() {
-  const t = Number(process.env.QUEUE_GATE_MINUTE_MS);
-  return Number.isFinite(t) && t > 0 ? t : 60_000;
-}
-
-/**
- * The median seconds of the last `n` green full runs in the time log text (gate rows of kind full, exit 0, not NOT
- * RUN), with how many there were; null when there are none (DP-4).
- */
-function medianFullSec(text, n = 5) {
-  const rows = require('./lib/gateHealth.js')
-    .rowsFromText(text)
-    .filter((r) => r.event === 'gate' && r.kind === 'full' && r.exit === 0 && Number.isFinite(r.duration_s) && !(Array.isArray(r.not_run) && r.not_run.length))
-    .slice(-n);
-  if (!rows.length) return null;
-  const s = rows.map((r) => r.duration_s).sort((a, b) => a - b);
-  const mid = Math.floor(s.length / 2);
-  return { sec: s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2, runs: s.length };
-}
-
-/** One precheck command: runShell, and the output in its gate log file and the --log file. */
-async function runCommand(command, { timeoutMs }) {
-  const r = await runShell(command, { timeoutMs });
-  const own = writeGateLog(command, `exit ${r.status ?? 'unknown'}${r.timedOut ? ', timeout' : ''}`, r.out);
-  if (own && (r.status !== 0 || r.timedOut)) precheckRedLogs.push(own);
-  if (logFile) fs.appendFileSync(logFile, `\n===== ${command} (exit ${r.status ?? 'unknown'}${r.timedOut ? ', timeout' : ''}) =====\n${logQuoted(r.out)}`);
-  return r;
-}
-
-/** --precheck. Exit 0 green (or nothing to check), 1 red, 3 a check over its time budget, 2 setup error. */
-async function precheckMode() {
-  const P = require('./lib/gatePrecheck.js');
-  const json = args.includes('--json');
-  const exists = (rel) => fs.existsSync(path.join(cwd, rel)) || fs.existsSync(path.join(K.root, rel));
-  const checks = P.checksFrom(K.gates, exists);
-  const ch = changedFiles();
-  if (ch.error) {
-    if (json) console.log(JSON.stringify({ ok: false, status: 'ERROR', error: ch.error }));
-    else console.error(`precheck: ${ch.error}`);
-    return 2;
-  }
-  if (logFile) fs.writeFileSync(logFile, `gates --precheck in ${cwd} against ${ch.base}\n${ch.files.join('\n')}\n`);
-  const t0 = Date.now();
-  const r = await P.runPrecheck({ checks, changed: ch.files, run: runCommand, root: cwd });
-  const totalSec = (Date.now() - t0) / 1000;
-  const exit = r.ok ? 0 : r.status === 'TIMEOUT' ? 3 : 1;
-  const ran = r.results.filter((x) => ['GREEN', 'RED', 'TIMEOUT'].includes(x.status));
-  logRun({
-    kind: 'precheck',
-    ran: ran.map((x) => x.name),
-    failed: ran.filter((x) => x.status !== 'GREEN').map((x) => x.name),
-    durationSec: totalSec,
-    exit,
-    timedOut: r.status === 'TIMEOUT',
-    durations: Object.fromEntries(ran.map((x) => [x.name, x.sec])),
-    errors: P.rowErrors(r.results),
-    logFiles: precheckRedLogs,
-  });
-  if (json)
-    console.log(
-      JSON.stringify(
-        { ok: r.ok, status: r.status, stoppedAt: r.stoppedAt, base: ch.base, changed: ch.files, totalSec, checks: r.results },
-        null,
-        2,
-      ),
-    );
-  else {
-    for (const l of P.precheckLines(r, { changedCount: ch.files.length, base: ch.base, totalSec })) console.log(l);
-    if (!r.ok && logFile) console.log(`full log: ${logFile}`);
-    if (!r.ok && precheckRedLogs.length) console.log(`full output: ${precheckRedLogs.join(' ; ')}`);
-  }
-  return exit;
+/** --precheck (cli/gates/precheck.mjs). Exit 0 green (or nothing to check), 1 red, 3 a check over its time budget, 2 setup error. */
+function precheckMode() {
+  // A precheck command's output in the --log file, quoted (RV-GWD r1, logQuoted).
+  const logCommand = (command, r) => logFile && fs.appendFileSync(logFile, `\n===== ${command} (exit ${r.status ?? 'unknown'}${r.timedOut ? ', timeout' : ''}) =====\n${logQuoted(r.out)}`);
+  return PRE.precheckMode({ args, cwd, K, logFile, changed: changedFiles, runShell, writeGateLog, logRun, logCommand });
 }
 
 // ---- --quick / --full ---------------------------------------------------------------------------------------------------
@@ -1427,14 +928,95 @@ if (GATE_CLASS != null && (mode !== 'quick' || !require('./lib/gateClass.js').CL
   console.error(`gates: --class needs --quick and one of ${require('./lib/gateClass.js').CLASSES.join(', ')}.`);
   process.exit(2);
 }
-const gates = GATE_CLASS
-  ? require('./lib/gateClass.js').classList(K.gates, GATE_CLASS).commands
-  : (Array.isArray(K.gates?.[gateList]) ? K.gates[gateList] : []).filter((g) => typeof g === 'string' && g.trim());
+// ECO-4 (lib/gatePaths.js): a row may be { cmd, paths } beside the plain string. The list's rows are read here (with
+// --class from the list classList picks), so an object row is never dropped.
+const GATE_SOURCE = GATE_CLASS ? require('./lib/gateClass.js').classList(K.gates, GATE_CLASS).from : `gates.${gateList}`;
+const GATE_ROWS = require('./lib/gatePaths.js').rowsOf(
+  GATE_SOURCE === 'gates.quick' ? K.gates?.quick : GATE_CLASS ? K.gates?.byClass?.[GATE_CLASS] : K.gates?.[gateList],
+  GATE_SOURCE,
+);
+if (GATE_ROWS.errors.length) {
+  for (const e of GATE_ROWS.errors) console.error(`gates: config error in queue.config.json: ${e}.`);
+  process.exit(2);
+}
+/**
+ * ECO-4: the files the change touches, for the paths rows of a --quick run (deleted files count: removing a file under a
+ * path still runs its row). With --track-base (the merge step): the track's own diff trackBase...trackTip. Otherwise the
+ * fork point against the base branch to the working tree, plus untracked files. null with a reason when it cannot tell
+ * or HEAD has no change of its own (the base branch itself): then every row runs.
+ */
+function pathGateFiles() {
+  // The config's paths are relative to the project root (K.root). The list is read relative to the gate folder, so the
+  // gate folder must sit at the same place in its checkout as the root in the project's (both at the top in the usual
+  // case, a worktree included). In doubt (another place, or git cannot tell): no row is skipped.
+  const prefixAt = (dir) => {
+    const r = spawnSync('git', ['-C', dir, 'rev-parse', '--show-prefix'], { encoding: 'utf8', windowsHide: true });
+    return r.status === 0 ? String(r.stdout).trim() : null;
+  };
+  if (!require('./lib/gatePaths.js').sameRoot(K.root ? prefixAt(K.root) : null, prefixAt(cwd)))
+    return { files: null, reason: 'the gate folder is not at the project root in its checkout, so the paths cannot be compared' };
+  const trackBase = option('--track-base');
+  const base = require('./lib/trackDiff.js').gateBase({ git, trackBase, head: START.sha, baseBranch: K.baseBranch, remote: K.remote });
+  if (!base) return { files: null, reason: 'no change against the base branch to compare' };
+  // -z (KS-S46 review L1): git C-quotes a name with a quote, backslash, tab or newline even with core.quotepath=off, so a
+  // text line would never match its path; NUL-separated names come out exactly as they are.
+  const lines = (t) => String(t ?? '').split('\0').filter(Boolean);
+  // --no-renames: a moved file counts at its old place and its new one, so a move out of a path still runs its row.
+  if (trackBase) {
+    const own = git('diff', '--name-only', '-z', '--no-renames', '--relative', `${trackBase}...${option('--track-tip') || 'HEAD'}`);
+    return own == null ? { files: null, reason: 'git diff of the track failed' } : { files: lines(own) };
+  }
+  const tracked = git('diff', '--name-only', '-z', '--no-renames', '--relative', base);
+  const untracked = git('ls-files', '-z', '--others', '--exclude-standard');
+  if (tracked == null || untracked == null) return { files: null, reason: 'git diff failed in the gate folder' };
+  return { files: [...new Set([...lines(tracked), ...lines(untracked)])] };
+}
+/** The paths plan for the commit in START (pathGateFiles reads START.sha): { files, plan }. */
+function pathPlanNow() {
+  const GP = require('./lib/gatePaths.js');
+  const files = mode === 'quick' && GP.hasPaths(GATE_ROWS.rows) ? pathGateFiles() : null;
+  // The full gate and the delta push proof run every row (planRows skips only on 'quick').
+  return { files, plan: GP.planRows(GATE_ROWS.rows, { mode, files: files?.files ?? null, unknownReason: files?.reason ?? null }) };
+}
+const printPathLines = (lines) => {
+  for (const l of lines) {
+    console.log(l);
+    if (logFile) fs.appendFileSync(logFile, `${l}\n`);
+  }
+};
+// The changed files (pathGateFiles) are read inside pathPlanNow, so they and the plan are always made together.
+let PATH_PLAN = pathPlanNow().plan;
+printPathLines(PATH_PLAN.lines);
+// The commands to run. Kept as one array (refreshPathPlan changes it in place), since code below holds it.
+const gates = [...PATH_PLAN.run];
+/**
+ * GATE-PATHS-WIRE-1 (review 18.12 M6): START is read again after a wait in the gate queue or for the evidence lock, so
+ * the commit can have moved; the paths plan (which rows a --quick run skips) is made again for that commit, so the
+ * recorded path_skipped and the commands that run are about the commit the run checks. Only a --quick run with paths
+ * rows has a plan to remake. Prints the plan's lines again when the plan changed.
+ */
+function refreshPathPlan() {
+  if (mode !== 'quick' || !require('./lib/gatePaths.js').hasPaths(GATE_ROWS.rows)) return;
+  const next = pathPlanNow();
+  const same = JSON.stringify(next.plan.run) === JSON.stringify(PATH_PLAN.run) && JSON.stringify(next.plan.skipped) === JSON.stringify(PATH_PLAN.skipped);
+  PATH_PLAN = next.plan;
+  gates.splice(0, gates.length, ...PATH_PLAN.run);
+  if (!same) printPathLines([`GATE PATHS: the commit changed during the wait (now ${String(START.sha ?? '?').slice(0, 12)}); the paths plan was made again.`, ...PATH_PLAN.lines]);
+}
+/** Reads START again (after a wait) and remakes the paths plan for it. */
+function refreshStart() {
+  START = startState();
+  refreshPathPlan();
+}
+// Every row skipped: the run goes on with no command, so it still records its evidence entry (ran none, path_skipped
+// once wired), and receive and merge read a green run on this tip, not a run that left nothing.
+if (gates.length === 0 && PATH_PLAN.skipped.length)
+  console.log(`GATES SKIPPED: all ${PATH_PLAN.skipped.length} gate row(s) --${mode} have paths, and the change touches none of them.`);
 if (gates.length === 0 && mode === 'delta') {
   console.log('DELTA: no quick gates are set up in queue.config.json, so a delta run has nothing to run; use --full.');
   process.exit(2);
 }
-if (gates.length === 0) {
+if (gates.length === 0 && !PATH_PLAN.skipped.length) {
   console.log('no gates set up in queue.config.json');
   process.exit(0);
 }
@@ -1470,85 +1052,23 @@ if (mode === 'delta' && !evidenceWanted().wanted) {
 // counts nothing, and says so. QUEUE_CI_GH: a module whose default export (args) => { code, out } replaces gh (the
 // tests, as for ravenseat push-check --watch-ci; never set it otherwise).
 if (mode === 'full' && require('./lib/gateEvidence.js').modeOf(K) === 'external' && evidenceWanted().wanted) {
-  const GE = require('./lib/gateEvidence.js');
-  const names = GE.externalNames(K);
-  let reason = null;
-  if (!names.length) reason = GE.externalCheck([], { sha: START.sha, names }).reason;
-  else if (START.clean !== true) reason = 'the tree has uncommitted tracked changes, so a CI run on the commit does not cover it';
-  else if (!START.sha) reason = 'no commit to ask about';
-  else {
-    const out = await ghRunList(START.sha);
-    if (out.error) reason = out.error;
-    else {
-      const c = GE.externalCheck(out.runs, { sha: START.sha, names });
-      if (c.ok) {
-        const file = evidenceFile();
-        const entry = GE.externalEntry({
-          sha: START.sha,
-          setupHash: GE.setupHash(K.gates),
-          gates,
-          checks: c.checks,
-          branch: (git('rev-parse', '--abbrev-ref', 'HEAD') || '').trim() || null,
-        });
-        if (file && GE.append(file, entry, { waitMs: GE.lockWaitMs(K) })) {
-          console.log(`EXTERNAL CI GREEN: ${c.reason}; recorded as the full gate for that commit (gateEvidence.mode external). Nothing ran here.`);
-          process.exit(0);
-        }
-        reason = 'the evidence store could not be written';
-      } else reason = c.reason;
-    }
-  }
-  console.log(`EXTERNAL CI: ${reason}. The full gate runs here.`);
+  const ext = await EV.externalFullCheck({ K, start: START, gates, git, cwd });
+  console.log(ext.line);
+  if (ext.recorded) process.exit(0);
 }
 
-// FULL-HINT (FR-50): when only tests and docs changed since the newest full run on the first-parent line (the same plan
-// --delta and the push check read, lib/gateEvidence.js deltaPlan), a --delta run proves this tip in about a minute.
-// One line, then the full run goes on (no stop). Only where --delta could run: evidence recorded, deltaProof on, a
-// clean committed tip. Any error reading the store or git just leaves the line out.
+// FULL-HINT (FR-50, cli/gates/evidence.mjs fullDeltaHint): only tests and docs changed since the newest full run, so a
+// --delta run proves this tip in about a minute. One line, then the full run goes on (no stop). Only where --delta could
+// run: evidence recorded, deltaProof on, a clean committed tip.
 if (mode === 'full' && START.sha && START.clean === true && evidenceWanted().wanted) {
   try {
-    const GE = require('./lib/gateEvidence.js');
-    const file = evidenceFile();
-    if (file && GE.deltaProofOn(K)) {
-      const plan = GE.deltaPlan(GE.readStore(file).entries, { sha: START.sha, cfg: K, git: (a) => git(...a) });
-      if (plan.ok) {
-        // Review L2 (fix round 2): a red base is worded apart: --delta proves the tip only when that run's failing files
-        // pass in it, so the line says "can prove" and names the rerun.
-        const since = `only tests and docs changed since the ${plan.red ? 'red' : 'green'} full run at ${plan.base.slice(0, 12)}, ${plan.back} commit(s) back`;
-        const hint = plan.red
-          ? `FULL: delta can prove this: ravenseat gates --delta (${since}; it proves the tip only if that run's failing files pass now). The full run goes on.`
-          : `FULL: delta proves this: ravenseat gates --delta (${since}). The full run goes on.`;
-        console.log(hint);
-        if (logFile) fs.appendFileSync(logFile, `${hint}\n`);
-      }
+    const hint = EV.fullDeltaHint({ K, start: START, git });
+    if (hint) {
+      console.log(hint);
+      if (logFile) fs.appendFileSync(logFile, `${hint}\n`);
     }
   } catch {
     /* error-ignored: the hint is advice only; the full run goes on without it */
-  }
-}
-
-/** gh run list for a sha: { runs } or { error }. The real gh, or the QUEUE_CI_GH test module. Never throws. */
-async function ghRunList(sha) {
-  const args = ['run', 'list', '--commit', sha, '--json', 'databaseId,name,workflowName,status,conclusion,headSha', '--limit', '100'];
-  try {
-    let r;
-    if (process.env.QUEUE_CI_GH) {
-      const { pathToFileURL } = await import('node:url');
-      const mod = await import(pathToFileURL(path.resolve(process.env.QUEUE_CI_GH)).href);
-      r = await mod.default(args);
-    } else {
-      // Through cli/ghRun.mjs: a 20 s limit, so a gh that does not answer cannot hold the gate run (ARK-1 T3).
-      const { ghSpawn } = await import('./cli/ghRun.mjs');
-      const x = ghSpawn(args, { cwd });
-      if (x.missing) return { error: 'gh (the GitHub CLI) was not found' };
-      if (x.timedOut) return { error: 'gh run list did not answer within 20 s' };
-      r = { code: x.code ?? 1, out: x.out };
-    }
-    if (r?.code !== 0) return { error: `gh run list failed (exit ${r?.code ?? '?'})` };
-    const runs = JSON.parse(String(r.out ?? ''));
-    return Array.isArray(runs) ? { runs } : { error: 'gh run list gave no list' };
-  } catch (e) {
-    return { error: `gh run list could not be read (${e?.message ?? e})` };
   }
 }
 
@@ -1739,7 +1259,7 @@ async function takeSlot() {
   if (slot && QUEUE_SETUP.stuckMin > 0) slotProgress = GQ.startProgress(slot);
   waitSec = (waitSec ?? 0) + got.waitSec;
   if (got.failedOpen) console.log(`GATE QUEUE: ${QUEUE_SETUP.root} cannot be used, so this run goes without the queue.`);
-  if (got.waitSec >= 1) START = startState();
+  if (got.waitSec >= 1) refreshStart();
 }
 
 if (NEEDS_SLOT) await takeSlot();
@@ -1899,7 +1419,7 @@ if (evidenceWanted().wanted && evidenceFile()) {
     // GATE-COUNT-1: recorded as lock_wait_sec; the slot wait after it goes into waitSec (takeSlot) as before.
     if (Number.isFinite(got.waitSec)) lockWaitSec = got.waitSec;
     holdLock(got.slot);
-    if (got.waitSec >= 1) START = startState();
+    if (got.waitSec >= 1) refreshStart();
     // EVIDENCE-LOCK-1: the window opens and the lock goes back before the wait for the slot again.
     openEvidenceWindow();
     if (gaveBack) {
@@ -2154,11 +1674,6 @@ const outputByCommand = new Map(); // FLAKY-Q: the last red output per command, 
 // (failingTestFiles: the summary last, nothing cut short, the counts adding up), else null ("not known"). Shown only:
 // never a rerun or evidence.
 const shownByCommand = new Map();
-// QUICK-FAIL review M1: a rerun's result line names its failing test files when the output is vitest's (never a passing line).
-function rerunFirst(command, out, runCwd) {
-  const DC = require('./lib/deltaClass.js');
-  return DC.vitestOutput(out) ? DC.quickFirstText(DC.failingTestFiles(out)) : firstErrorLine(gateType(command), out, runCwd);
-}
 function noteFailing(command, output, cacheBefore = null) {
   outputByCommand.set(command, output);
   if (mode !== 'full' && mode !== 'quick') return;
@@ -2174,54 +1689,9 @@ function noteFailing(command, output, cacheBefore = null) {
   if (DC.vitestOutput(output)) shownByCommand.set(command, files ?? (bails ? null : DC.failingTestFiles(output)));
   else shownByCommand.delete(command);
 }
-/** QUICK-FAIL: a new file name for a --quick command's test run log note (scripts/test-runs.mjs gateRowNote). */
-let rowOutCount = 0;
-function newRowOut() {
-  return path.join(require('node:os').tmpdir(), `ravenseat-gate-row-${process.pid}-${Date.now()}-${++rowOutCount}.jsonl`);
-}
-/**
- * QUICK-FAIL (FR-26): adds a red --quick command's failing test files (failed_files, the first 50, and failed_file_count)
- * to the test run log row the command wrote (scripts/test-runs.mjs), then removes the note. The note is written by the
- * command, so only a file named test-runs.jsonl (or the RAVENSEAT_TEST_RUNS_LOG the command got) is touched, only a row
- * written since the command started, and only by adding fields (lib/deltaClass.js addRunRowFields). Fail open: never a
- * changed result.
- */
+/** QUICK-FAIL (FR-26): the red files into the command's test run log row (cli/gates/flaky.mjs addFilesToRunRow). */
 function addFilesToRunRow(rowOut, files, since) {
-  if (!rowOut) return;
-  try {
-    let notes = '';
-    try {
-      notes = fs.readFileSync(rowOut, 'utf8');
-    } catch {
-      return; // the command logged no row
-    }
-    if (!Array.isArray(files) || !files.length) return;
-    const DC = require('./lib/deltaClass.js');
-    const namedLog = gateCommandEnv().RAVENSEAT_TEST_RUNS_LOG;
-    const named = namedLog ? path.resolve(namedLog) : null;
-    for (const raw of notes.split('\n')) {
-      let note = null;
-      try {
-        note = JSON.parse(raw);
-      } catch {
-        continue;
-      }
-      const file = typeof note?.file === 'string' ? path.resolve(note.file) : null;
-      if (!file || typeof note.line !== 'string' || (path.basename(file) !== 'test-runs.jsonl' && file !== named)) continue;
-      const before = fs.readFileSync(file, 'utf8');
-      const after = DC.addRunRowFields(before, note.line, { failed_file_count: files.length, failed_files: files.slice(0, 50) }, { since: since - 1000 });
-      // Written only when no other run appended in between (everyone else only appends to the log).
-      if (after != null && fs.statSync(file).size === Buffer.byteLength(before)) fs.writeFileSync(file, after);
-    }
-  } catch {
-    // error-ignored: the log is a convenience; the gate's result never depends on it
-  } finally {
-    try {
-      fs.rmSync(rowOut, { force: true });
-    } catch {
-      // error-ignored: a temp file
-    }
-  }
+  FLK.addFilesToRunRow(rowOut, files, since, { namedLog: () => gateCommandEnv().RAVENSEAT_TEST_RUNS_LOG });
 }
 /** A file of the folder the commands ran in (runCwd), or null. */
 function readRunFile(name) {
@@ -2445,7 +1915,7 @@ async function gateStep(command) {
   const t0 = Date.now();
   const refused = dbRefusal(command);
   const vitestCacheBefore = (mode === 'full' || mode === 'quick') && !refused ? require('./lib/deltaClass.js').readVitestResults(runCwd) : null;
-  const rowOut = mode === 'quick' && !refused ? newRowOut() : null;
+  const rowOut = mode === 'quick' && !refused ? FLK.newRowOut() : null;
   commandPick = null;
   const r = refused
     ? { status: 1, out: refused, timedOut: false }
@@ -2552,15 +2022,9 @@ const addRerunSec = (name, sec) => {
   rerunDurations[name] = (rerunDurations[name] ?? 0) + sec;
 };
 
-// GL-1b: GL-1 meant to stop only the blind rerun of a HEAVY quick command (the 276-file test-changed run, 9-30 min), but
-// it stopped every one, also the flaky rerun of a cheap command (a linter, a small script). A red --quick command whose
-// failing files are not known is rerun whole once again when its first run took under this many seconds: a second run
-// then costs at most a minute, while the heavy commands this guards against take several. QUEUE_GATE_QUICK_RERUN_MAX_SEC
-// sets it in the tests only (0: every command counts as heavy).
-const QUICK_COMMAND_RERUN_MAX_SEC = (() => {
-  const t = Number(process.env.QUEUE_GATE_QUICK_RERUN_MAX_SEC);
-  return process.env.QUEUE_GATE_QUICK_RERUN_MAX_SEC != null && Number.isFinite(t) && t >= 0 ? t : 60;
-})();
+// GL-1b (cli/gates/flaky.mjs quickRerunMaxSec): a red --quick command whose failing files are not known is rerun whole
+// once again only when its first run took under this many seconds.
+const QUICK_COMMAND_RERUN_MAX_SEC = FLK.quickRerunMaxSec();
 // The red quick commands too heavy for a whole rerun (their first run took the threshold or longer, or has no time).
 const quickHeavy = mode === 'quick' ? failedGates.filter((c) => !(durations[c] < QUICK_COMMAND_RERUN_MAX_SEC)) : [];
 const quickHeavyText = () => quickHeavy.map((c) => `${c} (${Math.round(durations[c] ?? 0)} s)`).join(' ; ');
@@ -2620,65 +2084,42 @@ if (mode === 'quick' && !FILE_PLAN && quickHeavy.length && failedGates.length &&
   console.log(text);
   if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
 }
+// The parts of this run a rerun reads (cli/gates/flaky.mjs runFileRerun, runCommandRerun); read when a rerun starts.
+const rerunRun = () => ({
+  start,
+  startSha: START.sha,
+  failedGates,
+  budgetSec,
+  budgetSource,
+  runShell,
+  progressMs: PROGRESS_MS,
+  stallMs: STALL_MS,
+  width,
+  writeGateLog,
+  logFile,
+  // A rerun's output in the --log file, quoted (RV-GWD r1, logQuoted); one writer per rerun kind, as before the split.
+  logFileRerun: (what, out) => logFile && fs.appendFileSync(logFile, `\n===== ${what} =====\n${logQuoted(out)}`),
+  logCommandRerun: (what, out) => logFile && fs.appendFileSync(logFile, `\n===== ${what} =====\n${logQuoted(out)}`),
+  runCwd: () => runCwd,
+  rerunState,
+  changedFiles,
+  skippedTail,
+  addRerunSec,
+  noteFailing,
+  noteZeroTests,
+});
 if (FILE_PLAN?.runs.length) {
   LAYERS.add('flakyRerunFiles'); // GATE-COUNT-1
-  console.log(
-    `FLAKY CHECK: running only the ${FILE_PLAN.files.length} red test file(s) once more on the same commit ` +
-      `${String(START.sha).slice(0, 12)}: ${TF.filesText(FILE_PLAN.files)}`,
-  );
-  const firstSec = (Date.now() - start) / 1000;
-  const t1 = Date.now();
-  // A fresh budget for the rerun, as the command rerun gets.
-  const rerunDeadline = GQ.budgetDeadline(t1, budgetSec);
-  const results = [];
-  for (const run of FILE_PLAN.runs) {
-    const t0 = Date.now();
-    // stallMs as on the main run: a hung rerun ends as STALLED instead of holding the slot for its whole budget (audit P0-7).
-    const r = await runShell(run.rerun, { timeoutMs: rerunDeadline ? Math.max(1000, rerunDeadline - t0) : null, progressMs: PROGRESS_MS, stallMs: STALL_MS });
-    const sec = (Date.now() - t0) / 1000;
-    addRerunSec(run.command, sec);
-    results.push(r);
-    const out = `${r.out}${r.timedOut ? `\n(stopped after the time budget of ${budgetSec} s: ${budgetSource})` : ''}`;
-    const green = TF.runGreen(r); // AUD-B2-3: a stalled or overflowed rerun is never green
-    console.log(
-      resultLine(
-        { name: `${run.rerun} (rerun)`, status: green ? 'GREEN' : r.timedOut ? 'TIMEOUT' : 'RED', sec, first: green ? '' : rerunFirst(run.command, out, runCwd) },
-        width,
-      ),
-    );
-    // The file rerun's log is its own; the command's first-run log stays the one the row and the red line name.
-    writeGateLog(run.rerun, `rerun of ${run.command}, exit ${r.status ?? 'unknown'}, ${Math.round(sec)} s`, out);
-    if (logFile) fs.appendFileSync(logFile, `\n===== ${run.rerun} (rerun, exit ${r.status ?? 'unknown'}, ${Math.round(sec)} s) =====\n${logQuoted(out)}`);
-  }
-  const result = TF.fileOutcome({
-    runs: FILE_PLAN.runs,
-    results,
-    startSha: START.sha,
-    after: rerunState(),
-    firstSec,
-    rerunSec: (Date.now() - t1) / 1000,
-  });
-  const at = String(START.sha).slice(0, 12);
-  const trackChanged = changedFiles().files ?? null; // FLK-2: the track's diff against its base, null when unknown
+  const result = await FLK.runFileRerun(FILE_PLAN, rerunRun());
+  flakyFiles = result.flakyFiles;
   if (result.ok) {
-    // REV-L2: `flaky` keeps its meaning (the commands that were red, then green: the gate health view, flakyObserved
-    // and receive read it as commands); the files go in `flaky_files`.
-    flakyGates = [...new Set(FILE_PLAN.runs.map((r) => r.command))];
-    flakyFiles = result.flaky;
+    flakyGates = result.flakyGates;
     failedGates.length = 0;
     failedCount = 0;
-    for (const f of flakyFiles) console.log(TF.fileFlakyLine(f, { at, changed: trackChanged }));
     fileRerunGreen = true;
   } else {
-    if (result.stopped.length) timedOutAny = true;
-    if (result.accounted && result.red.length) fileRerunRed = result.red;
-    // SEC-M2: a partial rerun (some files green, some red again) still names the green ones as flaky; the run stays red.
-    flakyFiles = result.passed ?? [];
-    for (const f of flakyFiles) console.log(TF.fileFlakyLine(f, { at, partial: true, changed: trackChanged }));
-    // FAILFAST-RERUN-1 (A2): the red stands, and the commands fail-fast skipped are not started.
-    const text = `Not flaky: ${result.reason}. The run stays red.${skippedTail()}`;
-    console.log(text);
-    if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
+    if (result.stopped) timedOutAny = true;
+    if (result.red) fileRerunRed = result.red;
   }
 }
 
@@ -2713,45 +2154,6 @@ if (fileRerunGreen && skippedAfterRed.length) {
   if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
 }
 
-/**
- * A finding per flaky test file (rf1), only in a run that records evidence (the main checkout, --evidence): a track's
- * own run is a trial. Through `ravenseat finding`, so it is deduplicated on the title (the file) and its count goes up
- * when the file is flaky again. Fail open: a finding that cannot be filed is one NOTE, never a changed result.
- */
-function fileFlakyFindings(files, { green }) {
-  if (!WANT.wanted || !files.length) return;
-  let projects = [];
-  try {
-    const q = JSON.parse(fs.readFileSync(path.join(require('./lib/queueConfig.js').dataFolder(), 'queue.json'), 'utf8'));
-    projects = Object.keys(q?.projects ?? {});
-  } catch {
-    projects = [];
-  }
-  // As the base gate's flaky finding (cli/baseHealth.mjs fileFlaky): the only registered project, or the track's; none
-  // registered is a NOTE, never a new project made for a finding.
-  if (!projects.length) {
-    console.log(`NOTE: no registered project to file the flaky finding under (${require('./lib/projectRoot.js').cliCommand()} project <pid>); the time log has the row.`);
-    return;
-  }
-  const at = String(START.sha).slice(0, 12);
-  for (const f of files) {
-    const r = spawnSync(
-      process.execPath,
-      [
-        require('node:url').fileURLToPath(new URL('./queue.mjs', import.meta.url)),
-        'finding',
-        `Flaky test file: ${f}`.slice(0, 200),
-        '--detail',
-        `Red in a --${mode} gate run, then green on a rerun of only the red test files on the same commit ${at}. ` +
-          `${green ? 'Counted as green' : 'The run stayed red for other files'}. Make the test deterministic.`,
-        ...(projects.length === 1 ? ['--project', projects[0]] : []),
-      ],
-      { cwd, encoding: 'utf8', env: { ...process.env, QUEUE_LOCK_WAIT_MS: '5000' }, windowsHide: true, timeout: 60_000 },
-    );
-    if (r.status !== 0) console.log(`NOTE: the flaky finding for ${f} could not be filed; the time log has the row.`);
-  }
-}
-
 // ---- The flaky check on a track's gate (lib/trackFlaky.js, gates.flakyRerun) ----
 // Only the red commands, once, on the same commit; never in the main checkout (the base gate's own flaky check covers
 // that), never on a dirty tree. Before the tamper checks below, so they cover the rerun too. No loop: one rerun at most.
@@ -2775,66 +2177,13 @@ const RERUN = TF.rerunPlan({
 // Said only where a rerun was possible but not allowed: off and the main checkout are quiet (the base gate speaks there).
 if (RERUN.reason && TF.setup(K).enabled && WANT.mainTree !== true) console.log(`No flaky rerun: ${RERUN.reason}.`);
 if (RERUN.commands.length) {
-  console.log(
-    `FLAKY CHECK: running the ${RERUN.commands.length} red gate(s) once more on the same commit ` +
-      `${String(START.sha).slice(0, 12)}: ${RERUN.commands.join(' ; ')}`,
-  );
-  const firstSec = (Date.now() - start) / 1000;
-  const t1 = Date.now();
-  // A fresh budget for the rerun, as the base gate's rerun gets (lib/baseHealth.js runBaseGate).
-  const rerunDeadline = GQ.budgetDeadline(t1, budgetSec);
-  const stillRed = [];
-  const stoppedOnRerun = [];
-  let rerunTimedOut = false;
-  for (const command of RERUN.commands) {
-    const t0 = Date.now();
-    const r = await runShell(command, { timeoutMs: rerunDeadline ? Math.max(1000, rerunDeadline - t0) : null, progressMs: PROGRESS_MS, stallMs: STALL_MS });
-    const sec = (Date.now() - t0) / 1000;
-    addRerunSec(command, sec);
-    // A rerun only follows a real red (a time-out is never rerun), so a stop here leaves the command red: the first run
-    // failed. Only the verdict line names the stop; timedOutGates (the closing line's TIMEOUT count) stays first-run only.
-    if (r.timedOut) {
-      rerunTimedOut = true;
-      stoppedOnRerun.push(command);
-    }
-    const out = `${r.out}${r.timedOut ? `\n(stopped after the time budget of ${budgetSec} s: ${budgetSource})` : ''}`;
-    const green = TF.runGreen(r); // AUD-B2-3: a stalled or overflowed rerun is never green
-    if (!green) {
-      stillRed.push(command);
-      noteFailing(command, r.out);
-    }
-    else noteZeroTests(command, r.out);
-    console.log(
-      resultLine(
-        { name: `${command} (rerun)`, status: green ? 'GREEN' : r.timedOut ? 'TIMEOUT' : 'RED', sec, first: green ? '' : rerunFirst(command, out, runCwd) },
-        width,
-      ),
-    );
-    // The rerun's log becomes the command's latest (a command still red is red on this run); the first run's file stays.
-    writeGateLog(command, `rerun, exit ${r.status ?? 'unknown'}, ${Math.round(sec)} s`, out);
-    if (logFile)
-      fs.appendFileSync(logFile, `\n===== ${command} (rerun, exit ${r.status ?? 'unknown'}, ${Math.round(sec)} s) =====\n${logQuoted(out)}`);
-  }
-  const result = TF.outcome({
-    first: { failed: failedGates, durationSec: firstSec },
-    rerun: { failed: stillRed, timedOut: stoppedOnRerun, durationSec: (Date.now() - t1) / 1000 },
-    startSha: START.sha,
-    after: rerunState(),
-  });
+  const result = await FLK.runCommandRerun(RERUN.commands, rerunRun());
   if (result.ok) {
     flakyGates = result.flaky;
     failedGates.length = 0;
     failedCount = 0;
-    timedOutAny = rerunTimedOut;
-    for (const c of flakyGates)
-      console.log(`FLAKY: \`${c}\` was red, then green on a rerun on the same commit ${String(START.sha).slice(0, 12)}; counted as green.`);
-  } else {
-    // A time-out on the rerun is still a time-out in the row and the evidence entry (timed_out), as on the first run.
-    if (rerunTimedOut) timedOutAny = true;
-    const text = `Not flaky: ${result.reason}. The run stays red.`;
-    console.log(text);
-    if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
-  }
+    timedOutAny = result.rerunTimedOut;
+  } else if (result.rerunTimedOut) timedOutAny = true;
 }
 
 const QUAR = require('./lib/quarantine.js').applyToRun({ config: K, folder: require('./lib/queueConfig.js').dataFolder(), failed: failedGates, filesOf: (c) => { const f = failingByCommand.get(c); if (!Array.isArray(f)) return null; const still = f.filter((x) => !fileRerunRed || fileRerunRed.includes(x)); return still.length ? still : null; }, outputOf: (c) => outputByCommand.get(c) ?? null, notEligible: (c) => timedOutGates.has(c) || stalledGates.has(c) || skippedAfterStall.includes(c) || Boolean(dbRefusal(c)), timedOut: timedOutAny }); for (const t of QUAR.lines) { console.log(t); if (logFile) fs.appendFileSync(logFile, `\n${t}\n`); } if (QUAR.green) { failedGates.length = 0; failedCount = 0; fileRerunRed = null; LAYERS.add('quarantine'); }
@@ -2884,6 +2233,8 @@ const deltaProblem =
 const recorded = recordEvidence({
   kind: mode,
   ran: gates,
+  // ECO-4: the paths rows a --quick run skipped (recorded once cli/gates/evidence.mjs passes it on, see the WIRE lines).
+  pathSkipped: PATH_PLAN.skipped.map((s) => s.cmd),
   // RV-GWD r2: a command not started after a stall stays in failed (see recordEvidence: timedOutGates, notStarted).
   failed: failedGates,
   exit: failedCount === 0 && !deltaProblem ? 0 : stallOnly() && !deltaProblem ? STALL_EXIT : 1,
@@ -2930,7 +2281,7 @@ logRun({
   errors,
 });
 // REV-L3: a finding per flaky test file only now, after the tamper and git surface checks: a tampered run files none.
-if (!recorded.tampered && !surfaceChange) fileFlakyFindings(flakyFiles, { green: failedCount === 0 });
+if (!recorded.tampered && !surfaceChange) FLK.fileFlakyFindings(flakyFiles, { green: failedCount === 0, want: WANT, startSha: START.sha, mode, cwd });
 // Probably load, not the code. Only a remark: the exit code above is already decided and stays as it is.
 const loadRemark = GL.loadLine({ red: failedCount > 0 || timedOutAny, minFreePct: minFreeMemoryPct, limitPct: LOAD_LIMIT });
 if (loadRemark) {
@@ -2985,7 +2336,7 @@ else
         `reaches most of the suite, so the full run is left to ${require('./lib/projectRoot.js').cliCommand()} receive and ` +
         `the full suite before push. Not green and not red (${total} s)`
       : failedCount === 0
-      ? `ALL GREEN: ${gates.length} gate(s) --${mode} in ${total} s${flakyFiles.length ? ` (flaky: green on a rerun of only ${TF.filesText(flakyFiles)})` : flakyGates.length ? ` (flaky: green on a rerun of ${flakyGates.join(' ; ')})` : ''}${QUAR.green ? ` (quarantined: ${[...QUAR.files, ...QUAR.loadNotes.map((c) => `load note on ${c}`)].join(', ')})` : ''}`
+      ? `ALL GREEN: ${gates.length} gate(s) --${mode} in ${total} s${flakyFiles.length ? ` (flaky: green on a rerun of only ${TF.filesText(flakyFiles)})` : flakyGates.length ? ` (flaky: green on a rerun of ${flakyGates.join(' ; ')})` : ''}${QUAR.green ? ` (quarantined: ${[...QUAR.files, ...QUAR.loadNotes.map((c) => `load note on ${c}`)].join(', ')})` : ''}${PATH_PLAN.skipped.length ? ` (skipped, no change under their paths: ${PATH_PLAN.skipped.map((s) => s.cmd).join(' ; ')})` : ''}`
       : closingLine(),
   );
 // OUT-TRIM-2: a digest per command still red (redDigestLines), in the log only: its readers take the log's tail, and
@@ -3041,33 +2392,24 @@ if (mode === 'quick' && failedCount && !surfaceChange && !recorded.tampered) {
     if (logFile) fs.appendFileSync(logFile, `\n${t}\n`);
   }
 }
+require('./lib/ciAnnotations.js').emit({ failed: failedCount ? failedGates : [], outputOf: (c) => outputByCommand.get(c), roots: [runCwd, cwd, K.root] });
 process.exit(exitCode);
 
-/**
- * The closing line of a run that is not green (GT-1): a time-out is said as one. `TIMEOUT: n of m gate(s) --quick
- * stopped at the time budget (900 s)` when only time-outs kept it from green; `RED: x of m gate(s) --quick failed and
- * y stopped at the time budget (900 s)` beside a real failure. Only the words change: the exit code and the recorded
- * fields stay "not green" (a time-out says nothing about the code, but nothing proved it green either).
- */
+/** The closing line of a run that is not green (GT-1, cli/gates/output.mjs closingText). */
 function closingLine() {
-  // DEVTEST-LOG-1: the gate log files of the commands still red, with or without --log (that file stays named first).
-  const own = gateLogsOf(failedGates);
-  const log = `${logFile ? `, full log: ${logFile}` : ''}${own.length ? `, full output: ${own.join(' ; ')}` : ''}`;
-  if (stalledGates.size) {
-    // GATE-WD: a stall is said as one, apart from a real failure (not green; exit STALL_EXIT when nothing else failed, see stallOnly).
-    // The words "stalled (no output for gates.noProgressMin)" stay as they are: lib/batchMerge.js STALL_LINE matches them.
-    const notDone = failedGates.filter((c) => timedOutGates.has(c) || stalledGates.has(c) || skippedAfterStall.includes(c)).length;
-    const redOnes = failedCount - notDone;
-    const skipped = skippedAfterStall.length ? `, ${skippedAfterStall.length} not started after it` : '';
-    const head = redOnes ? `RED: ${redOnes} of ${gates.length} gate(s) --${mode} failed and ` : 'STALLED: ';
-    return `${head}${[...stalledGates].join(' ; ')} stalled (no output for gates.noProgressMin)${skipped}; not completed, the slot was freed (${total} s)${log}`;
-  }
-  const stopped = failedGates.filter((c) => timedOutGates.has(c)).length;
-  const red = failedCount - stopped;
-  const budget = `the time budget (${budgetSec} s, ${budgetSource})`;
-  if (!stopped) return `RED: ${failedCount} of ${gates.length} gate(s) --${mode} failed (${total} s)${log}`;
-  if (!red)
-    return `TIMEOUT: ${stopped} of ${gates.length} gate(s) --${mode} stopped at ${budget}; not green, but nothing failed before the stop (${total} s)${log}`;
-  return `RED: ${red} of ${gates.length} gate(s) --${mode} failed and ${stopped} stopped at ${budget} (${total} s)${log}`;
+  return closingText({
+    failedGates,
+    failedCount,
+    timedOutGates,
+    stalledGates,
+    skippedAfterStall,
+    gateCount: gates.length,
+    mode,
+    total,
+    budgetSec,
+    budgetSource,
+    logFile,
+    ownLogs: gateLogsOf(failedGates),
+  });
 }
 

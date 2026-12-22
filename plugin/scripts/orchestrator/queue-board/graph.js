@@ -12,6 +12,10 @@
 // mark() also fills the chain status line in the top area and switches the legend's "faded" entry (QA-1e Q6); the
 // status line's "Clear selection" calls ctx.resetChain and its hidden-member causes come from ctx.chainCauses.
 // All text is set with textContent; the colors are the CSS variables from theme.css (light and dark).
+// UXD-4: the legend and the Show switches sit in folds (Legend, Display), the zoom has minus, plus and Fit buttons, the
+// chain line is a pill shown only while a chain is picked, a question node opens a popover in place (with a link to
+// Decisions), and one warning stripe shows when the queue sweep (lib/queueSweep.js, ctx.data.sweep) finds a dependency
+// cycle or a task that waits on one that never runs. Tested in tests/orchestrator/lib/__tests__/queueBoardViewsUnit.test.ts.
 // =============================================================
 'use strict';
 
@@ -33,6 +37,12 @@
   const LABEL_GAP = 3;
   /** The y of a task's label (its top) below a circle with radius r: clear of the ring at every size. */
   const labelY = (r) => r + RING_GAP + RING_STROKE_MAX / 2 + LABEL_GAP;
+  /** The outer edge of a node with radius r: the ring at its thickest stroke (a selected or focused node). */
+  const ringEdge = (r) => r + RING_GAP + RING_STROKE_MAX / 2;
+  // BOARD-DEPS-ARROW-1: the space between an arrow's tip and the ring, and the head's size in px (markerUnits
+  // userSpaceOnUse, so a thicker edge stroke never makes the head reach into the node).
+  const ARROW_GAP = 2;
+  const ARROW_SIZE = 12; // about the old 9 x the 1.4 stroke
 
   // The view's options (saved in the browser). Neighbors is on by default, the rest off.
   const option = readOption();
@@ -49,6 +59,99 @@
   // The chain status line and the legend's "faded" entry: built by draw(), updated in place by mark() (QA-1e Q6).
   let statusEl = null;
   let fadedItem = null;
+  // UXD-4: the Legend and Display folds are closed by default; their open state lives as long as the page, so a redraw
+  // keeps them as the user left them. questionFor: the question whose popover is open (kept across a redraw).
+  let legendOpen = false;
+  let displayOpen = false;
+  // BOARD-DEPS-SPACE-1: the lock stripe's Show list, open or closed for as long as the page lives.
+  let sweepOpen = false;
+  let questionEl = null;
+  let questionFor = null;
+
+  // UXD-4 (G-10): the sweep kinds that lock the queue: a ring of tasks waiting on each other, or a task waiting on one
+  // that never runs by itself (lib/queueSweep.js dependency-cycle and dead-dependency).
+  const SWEEP_KINDS = new Set(['dependency-cycle', 'dead-dependency']);
+
+  /**
+   * The warning stripe's words from the sweep findings (state `sweep`, lib/queueSweep.js sweepFindings), or null when
+   * the sweep found no dependency cycle or deadlock. Pure, so the test reads it without a DOM.
+   */
+  function sweepStripe(findings) {
+    const list = (Array.isArray(findings) ? findings : []).filter((f) => f && SWEEP_KINDS.has(f.kind));
+    if (!list.length) return null;
+    const cycles = list.filter((f) => f.kind === 'dependency-cycle').length;
+    const dead = list.length - cycles;
+    const parts = [
+      cycles ? plural(cycles, 'dependency cycle', 'dependency cycles') : null,
+      dead ? plural(dead, 'task that waits on work that never runs', 'tasks that wait on work that never runs') : null,
+    ].filter(Boolean);
+    const more = list.length > 1 ? ` (and ${list.length - 1} more)` : '';
+    // The count already names the kind, so the first finding drops its own "dependency cycle: " lead-in (UXD-4 r1).
+    const first = String(list[0].text ?? '').replace(/^dependency cycle:\s*/i, '');
+    const detail = first ? `${first.charAt(0).toUpperCase()}${first.slice(1)}${more}.` : '';
+    return {
+      text: `Queue locked: ${parts.join(' and ')}.${detail ? ` ${detail}` : ''}`,
+      // BOARD-DEPS-SPACE-1: the stripe shows only the counts on one line; the findings sit behind its Show link.
+      short: `Queue locked: ${parts.join(' and ')}`,
+      items: list.map((f) => `${f.text}${f.fix ? ` Fix: ${f.fix}` : ''}`),
+      title: list.map((f) => `${f.text}${f.fix ? `\nFix: ${f.fix}` : ''}`).join('\n\n'),
+    };
+  }
+
+  /**
+   * BOARD-DEPS-SPACE-1: the longest chain in one short line, "Longest chain: 3 tasks, A → C" (one task: its id alone,
+   * no arrow), with every title in the tooltip. `path` is the chain's ids in order, `nodes` the layout's nodes (for the
+   * titles). null for an empty chain. Pure, so the test reads it without a DOM.
+   */
+  function chainSummary(path, nodes) {
+    const ids = Array.isArray(path) ? path.filter(Boolean) : [];
+    if (!ids.length) return null;
+    const perId = new Map((nodes ?? []).map((n) => [n.id, n]));
+    const ends = ids.length === 1 ? ids[0] : `${ids[0]} → ${ids[ids.length - 1]}`;
+    const named = ids.map((id) => {
+      const t = perId.get(id)?.title;
+      return t ? `${t} (${id})` : id;
+    });
+    return {
+      text: `Longest chain: ${plural(ids.length, 'task', 'tasks')}, ${ends}`,
+      title: `Longest chain:\n${named.join('\n→ ')}`,
+    };
+  }
+
+  /**
+   * The stripe element, or null (no lock found, or the server sends no sweep). BOARD-DEPS-SPACE-1: one line with the
+   * counts and a Show link; Show opens the list of findings (each with its fix) under it, in place, no redraw.
+   */
+  function sweepEl() {
+    const w = sweepStripe(ctx.data?.sweep);
+    if (!w) return null;
+    const el = ctx.el;
+    const list = el(
+      'ul',
+      { class: 'graph-sweep-list', id: 'graph-sweep-list', hidden: !sweepOpen },
+      w.items.map((t) => el('li', { text: t })),
+    );
+    const button = el('button', {
+      type: 'button',
+      class: 'link-button graph-sweep-show',
+      text: sweepOpen ? 'Hide' : 'Show',
+      'aria-expanded': sweepOpen ? 'true' : 'false',
+      'aria-controls': 'graph-sweep-list',
+      onclick: () => {
+        sweepOpen = !sweepOpen;
+        list.hidden = !sweepOpen;
+        button.textContent = sweepOpen ? 'Hide' : 'Show';
+        button.setAttribute('aria-expanded', sweepOpen ? 'true' : 'false');
+      },
+    });
+    return el(
+      'div',
+      { class: 'graph-sweep', role: 'note', title: w.title },
+      el('span', { class: 'graph-sweep-text', text: w.short }),
+      button,
+      list,
+    );
+  }
 
   function readOption() {
     let v = null;
@@ -138,16 +241,29 @@
   /**
    * The lead (deps H3 step 1, M2): one sentence that names things, from queueGraph.graphLead ("Answering "<question>"
    * unlocks the most: 4 tasks. Longest chain: A, B, C and D."), then the counts, muted. It replaces the count line,
-   * which led with numbers. A full row of its own.
+   * which led with numbers.
+   * BOARD-DEPS-SPACE-1: one line that shares its row with the option row: the longest chain by its count and its first
+   * and last id (chainSummary), the counts, then the question sentence; it ends in an ellipsis when the row is too
+   * narrow, and the tooltip holds the full lead with every title.
    */
   function recap(lead, o) {
     const el = ctx.el;
+    const chain = chainSummary(lead.critical?.path, o.nodes);
+    // The question sentence without its "Longest chain: <titles>" tail (the chain has its own short part now).
+    const question = lead.lead ? lead.lead.replace(/\s*Longest chain: [\s\S]*$/, '') || null : null;
+    const sep = () => el('span', { class: 'graph-lead-sep', 'aria-hidden': 'true', text: ' · ' });
+    const parts = [
+      chain ? el('span', { class: 'graph-lead-text', text: chain.text }) : null,
+      lead.counts ? el('span', { class: 'graph-lead-counts', text: lead.counts }) : null,
+      question ? el('span', { class: 'graph-lead-question', text: question }) : null,
+    ].filter(Boolean);
+    const title = [question, chain?.title, lead.counts].filter(Boolean).join('\n\n');
     return el(
       'p',
-      { class: 'graph-lead' },
-      lead.lead ? el('span', { class: 'graph-lead-text', text: lead.lead }) : null,
-      lead.counts ? el('span', { class: 'graph-lead-counts', text: lead.counts }) : null,
-      o.cycles.length
+      { class: 'graph-lead', title: title || null },
+      parts.flatMap((p, i) => (i ? [sep(), p] : [p])),
+      // UXD-4: when the server sends the sweep, its stripe is the one warning; the layout's badge is the fallback.
+      o.cycles.length && !Array.isArray(ctx.data?.sweep)
         ? el('span', {
             class: 'badge old',
             text: plural(o.cycles.length, 'cycle', 'cycles'),
@@ -177,7 +293,7 @@
       class: 'legend-idle',
       'aria-hidden': 'true',
     });
-    return el(
+    const list = el(
       'ul',
       { class: 'graph-draw', 'aria-label': 'Legend' },
       chunk('t-ready', 'ready now'),
@@ -185,8 +301,8 @@
       chunk('t-active', 'in progress'),
       // deps M4: review has its own ring and word, so it is never read as "in progress".
       chunk('t-review', 'in review'),
-      // The batch queue has its own badge (dotted ring and "S").
-      chunk('t-batch', 'in the batch queue (packed into a track)'),
+      // The batch queue has its own badge (dotted ring and "B", Batch).
+      chunk('t-batch', 'B: in the batch queue (packed into a track)'),
       chunk('t-sp', 'owner question'),
       // deps M3: the signs the legend never named. The fill is the project, the arrows point from what must finish
       // first to what waits, a line from a "?" square is a wait on that question (solid: only a blocked ring is
@@ -207,6 +323,20 @@
       has('done') ? chunk('t-done', 'pale: done', { 'data-legend': 'done' }) : null,
       fadedItem,
     );
+    // UXD-4: the entries sit behind a Legend button (a native fold, closed by default).
+    return fold('graph-legend', 'Legend', 'What the colours, rings and lines mean', legendOpen, (v) => (legendOpen = v), list);
+  }
+
+  /** A native fold (details) with a button-like summary; `remember` keeps its open state across a redraw. */
+  function fold(cls, label, title, open, remember, ...content) {
+    const box = ctx.el(
+      'details',
+      { class: `graph-fold ${cls}`, open },
+      ctx.el('summary', { class: 'button button-outline graph-fold-button', text: label, title }),
+      ...content,
+    );
+    box.addEventListener('toggle', () => remember(box.open));
+    return box;
   }
 
   /**
@@ -218,7 +348,12 @@
    */
   function chainStatus(id, chain) {
     if (!statusEl) return;
-    if (!id || !chain) {
+    // UXD-4: a floating pill over the graph, shown only while a chain is picked (no empty row reserved above the graph).
+    const show = !!id && !!chain;
+    // BOARD-QA-1912-1: only the hidden attribute; board.css makes [hidden] win over the pill's display (no inline style,
+    // which the style-src 'self' policy refuses).
+    statusEl.hidden = !show;
+    if (!show) {
       statusEl.replaceChildren();
       return;
     }
@@ -239,8 +374,11 @@
     );
   }
 
-  /** The option row. Empty graph (`empty`): only "Show standalone", the one switch that can make it non-empty. */
-  function optionRow(empty = false) {
+  /**
+   * The option row: Combined / Per project, the Display fold (the Show switches), the zoom (minus, plus, Fit) and the
+   * Legend fold (`legendFold`). Empty graph (`empty`): only "Show standalone", the one switch that can make it non-empty.
+   */
+  function optionRow(empty = false, legendFold = null) {
     const el = ctx.el;
     const toggle = (key, text) =>
       el(
@@ -270,7 +408,9 @@
           ctx.drawOnNew();
         },
       });
-    if (empty) return el('div', { class: 'graph-option' }, toggle('freeOnes', 'Show standalone'));
+    // UX-3: the view's "?" toggletip (the board's, board/tips.js), last in the option row.
+    const help = typeof toggletip === 'function' ? toggletip('graph.page', { label: 'Dependencies' }) : null;
+    if (empty) return el('div', { class: 'graph-option' }, toggle('freeOnes', 'Show standalone'), help);
     return el(
       'div',
       { class: 'graph-option' },
@@ -280,24 +420,84 @@
         modeButton('combined', 'Combined'),
         modeButton('project', 'Per project'),
       ),
-      toggle('freeOnes', 'Show standalone'),
-      toggle('finished', 'Show finished'),
-      toggle('neighbors', 'Show neighbors'),
-      el('button', {
-        type: 'button',
-        class: 'button button-outline',
-        text: 'Fit',
-        title: 'Show the whole graph',
-        onclick: () => customize(),
-      }),
+      fold(
+        'graph-display',
+        'Display',
+        'Which tasks the graph shows',
+        displayOpen,
+        (v) => (displayOpen = v),
+        el(
+          'div',
+          { class: 'graph-fold-body' },
+          toggle('freeOnes', 'Show standalone'),
+          toggle('finished', 'Show finished'),
+          toggle('neighbors', 'Show neighbors'),
+        ),
+      ),
+      el(
+        'div',
+        { class: 'toggles graph-zoom', role: 'group', 'aria-label': 'Zoom' },
+        el('button', {
+          type: 'button',
+          class: 'button button-outline',
+          text: '−',
+          'aria-label': 'Zoom out',
+          title: 'Zoom out',
+          onclick: () => zoomBy(1 / ZOOM_STEP),
+        }),
+        el('button', {
+          type: 'button',
+          class: 'button button-outline',
+          text: '+',
+          'aria-label': 'Zoom in',
+          title: 'Zoom in',
+          onclick: () => zoomBy(ZOOM_STEP),
+        }),
+        el('button', {
+          type: 'button',
+          class: 'button button-outline',
+          text: 'Fit',
+          title: 'Show the whole graph',
+          onclick: () => customize(),
+        }),
+      ),
+      legendFold,
+      help,
     );
   }
 
+  /** One press of the zoom buttons scales by this much, around the middle of the surface. */
+  const ZOOM_STEP = 1.25;
+  /** The zoom range (the wheel and the buttons share it). */
+  const clampZoom = (v) => Math.min(4, Math.max(0.05, v));
+
+  /** Zooms to scale `fresh` around the point (mx, my) of the surface; only the transform changes. */
+  function zoomAt(mx, my, fresh) {
+    if (!snippet) return;
+    snippet = {
+      s: fresh,
+      x: mx - ((mx - snippet.x) * fresh) / snippet.s,
+      y: my - ((my - snippet.y) * fresh) / snippet.s,
+    };
+    use();
+  }
+
+  /** The minus and plus buttons: zoom by `factor` around the middle of the surface. */
+  function zoomBy(factor) {
+    if (!snippet || !surface) return;
+    zoomAt((surface.clientWidth || 0) / 2, (surface.clientHeight || 0) / 2, clampZoom(snippet.s * factor));
+  }
+
   // ---- The graph itself ----
-  /** Curved path with an arrowhead from the edge of the predecessor to the edge of the successor. */
+  /**
+   * Curved path with an arrowhead from the edge of the predecessor to the edge of the successor. BOARD-DEPS-ARROW-1:
+   * the path ends ARROW_GAP short of the successor's outer edge (the ring at its thickest, ringEdge), and the marker is
+   * anchored at its tip (refX 10), so the whole head stands in front of the ring instead of under it. A gray neighbor
+   * (smaller r, no ring) and a question's square get the same gap from the same edge.
+   */
   function filePath(a, b) {
     const x1 = a.x + a.r;
-    const x2 = b.x - b.r - 4;
+    const x2 = b.x - ringEdge(b.r) - ARROW_GAP;
     const middle = x1 + Math.max(30, (x2 - x1) / 2);
     const back = x2 - x1 < 30 ? x2 - Math.max(30, (x2 - x1) / 2) : middle;
     return `M${x1} ${a.y}C${middle} ${a.y} ${back} ${b.y} ${x2} ${b.y}`;
@@ -371,13 +571,14 @@
       n.state === 'qa'
         ? s('circle', { class: 'qa-dot', cx: n.r + 3, cy: -n.r - 1, r: 3 })
         : null,
-      // The batch queue gets a small "S" badge at the top right.
+      // The batch queue gets a small "B" (Batch) badge at the top right.
       n.state === 'batch'
         ? s(
             'g',
             { class: 'batch-badge', transform: `translate(${n.r + 2} ${-n.r - 2})` },
+            s('title', { text: 'Batch' }),
             s('circle', { r: 6.5 }),
-            s('text', { y: 3.5, text: 'S' }),
+            s('text', { y: 3.5, text: 'B' }),
           )
         : null,
       n.label
@@ -449,11 +650,13 @@
           {
             id: 'graph-arrow',
             viewBox: '0 0 10 10',
-            refX: 1,
+            // BOARD-DEPS-ARROW-1: anchored at the tip, so the path's end (just before the ring) is where the head points.
+            refX: 10,
             refY: 5,
             // deps M3: large enough to read the direction without knowing the left-to-right convention.
-            markerWidth: 9,
-            markerHeight: 9,
+            markerUnits: 'userSpaceOnUse',
+            markerWidth: ARROW_SIZE,
+            markerHeight: ARROW_SIZE,
             orient: 'auto-start-reverse',
           },
           s('path', { class: 'arrow', d: 'M0 0L10 5L0 10z' }),
@@ -504,15 +707,7 @@
         if (!snippet) return;
         e.preventDefault();
         const r = surface.getBoundingClientRect();
-        const mx = e.clientX - r.left;
-        const my = e.clientY - r.top;
-        const fresh = Math.min(4, Math.max(0.05, snippet.s * Math.exp(-e.deltaY * 0.0015)));
-        snippet = {
-          s: fresh,
-          x: mx - ((mx - snippet.x) * fresh) / snippet.s,
-          y: my - ((my - snippet.y) * fresh) / snippet.s,
-        };
-        use();
+        zoomAt(e.clientX - r.left, e.clientY - r.top, clampZoom(snippet.s * Math.exp(-e.deltaY * 0.0015)));
       },
       { passive: false },
     );
@@ -542,10 +737,10 @@
     surface.addEventListener('pointerup', end);
     surface.addEventListener('pointercancel', end);
 
-    // Click (not after a drag) and Enter: a task opens the panel and selects the chain; a question opens
-    // its card in Decisions, where it is answered.
+    // Click (not after a drag) and Enter: a task opens the panel and selects the chain; a question shows a popover in
+    // place (UXD-4), with a Decide link to its card in Decisions, where it is answered.
     const opened = (g) => {
-      if (g.dataset.sp) ctx.openDecisions(`decide:${g.dataset.sp}`);
+      if (g.dataset.sp) showQuestion(g.dataset.id);
       else ctx.openPanel(g.dataset.id);
     };
     surface.addEventListener('click', (e) => {
@@ -563,6 +758,63 @@
         opened(g);
       }
     });
+  }
+
+  /**
+   * The question popover (UXD-4): a click on a "?" node shows the question in place, with what it unlocks and a Decide
+   * button that opens its card in Decisions. Close or Esc gives the focus back to the node. The node id is kept, so a
+   * redraw (a new queue version) shows it again while the question is still in the graph.
+   */
+  function showQuestion(id, takeFocus = true) {
+    const n = cache.setup?.nodes.find((x) => x.id === id && x.art === 'question');
+    closeQuestion(false);
+    if (!n || !surface) return;
+    const el = ctx.el;
+    const [first, ...rest] = window.QueueGraph.nodeWords(n, cache.setup).lines;
+    questionFor = id;
+    questionEl = el(
+      'div',
+      { class: 'graph-question', role: 'dialog', 'aria-label': `Owner question ${n.sp}`, 'data-sp': n.sp },
+      el('p', { class: 'graph-question-text', text: n.text ?? first ?? n.sp }),
+      rest.length ? el('p', { class: 'graph-question-meta', text: rest.join(' · ') }) : null,
+      el(
+        'div',
+        { class: 'graph-question-actions' },
+        el('button', {
+          type: 'button',
+          class: 'button button-filled button-small',
+          text: 'Decide',
+          title: 'Open this question in Decisions to answer it',
+          onclick: () => ctx.openDecisions(`decide:${n.sp}`),
+        }),
+        el('button', {
+          type: 'button',
+          class: 'button button-outline button-small',
+          text: 'Close',
+          onclick: () => closeQuestion(true),
+        }),
+      ),
+    );
+    questionEl.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      closeQuestion(true);
+    });
+    // A press inside the popover never starts a pan of the graph under it.
+    questionEl.addEventListener('pointerdown', (e) => e.stopPropagation());
+    surface.append(questionEl);
+    if (takeFocus) questionEl.querySelector('button')?.focus({ preventScroll: true });
+  }
+
+  /** Closes the question popover; `refocus` gives the focus back to its node. */
+  function closeQuestion(refocus) {
+    const id = questionFor;
+    questionEl?.remove();
+    questionEl = null;
+    questionFor = null;
+    if (refocus && id && make)
+      make.querySelector(`.node[data-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
   }
 
   /** The chain from the board (queueBoard's chain): selected, before and after are highlighted; so are blocking questions. */
@@ -658,26 +910,32 @@
       surface = null;
       statusEl = null;
       fadedItem = null;
+      questionEl = null;
+      questionFor = null;
       const text = 'No task here waits on another task or on a question.';
       c.main.append(
-        el('div', { class: 'graph-top' }, optionRow(true)),
+        el('div', { class: 'graph-top' }, sweepEl(), optionRow(true)),
         window.QueueEmpty ? window.QueueEmpty(text) : el('p', { class: 'empty', text }),
       );
       return;
     }
-    // Empty until mark() fills it; always in the layout with its fixed height (a full row of its own).
-    statusEl = el('p', { class: 'graph-chain-status', role: 'status', 'aria-live': 'polite' });
-    const top = el(
-      'div',
-      { class: 'graph-top' },
-      recap(lead, o),
-      legend(o),
-      optionRow(),
-      statusEl,
-    );
+    // UXD-4: the chain pill floats over the graph and shows only while mark() has a chain (no reserved empty row).
+    statusEl = el('p', {
+      class: 'graph-chain-status graph-chain-pill',
+      role: 'status',
+      'aria-live': 'polite',
+      hidden: true,
+    });
+    const top = el('div', { class: 'graph-top' }, sweepEl(), recap(lead, o), optionRow(false, legend(o)));
+    const keepQuestion = questionFor;
+    const inQuestion = !!document.activeElement?.closest?.('.graph-question');
+    questionEl = null;
+    questionFor = null;
     c.main.append(top, drawSvg(o));
+    surface.append(statusEl);
     if (snippet) use();
     else customize();
+    if (keepQuestion) showQuestion(keepQuestion, inQuestion);
     if (focus)
       make.querySelector(`.node[data-id="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
   }
@@ -686,6 +944,8 @@
     draw,
     mark,
     labelY,
+    sweepStripe,
+    chainSummary,
     get calculations() {
       return calculations;
     },

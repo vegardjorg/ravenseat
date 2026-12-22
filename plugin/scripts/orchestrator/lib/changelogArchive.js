@@ -1,10 +1,11 @@
 // =============================================================
 // lib/changelogArchive.js: the queue changelog entries that fall out of the last CHANGELOG_MAX (lib/logic/edit.js), kept
-// for good in changelog-archive.jsonl and its month files (LOG-CHANGELOG-1, reports/LOG-AUDIT-1.md finding 2).
+// in changelog-archive.jsonl and its month files (LOG-CHANGELOG-1, reports/LOG-AUDIT-1.md finding 2).
 //
 // WHY: the archive is the only record of queue changes past the last 20, and it grew about 3.3 MB a day with no cap:
 // a review-item change repeated the whole review_items array twice (before and after), about 8.5 of its 14.2 MB. The
-// owner's answer (LOG-AUDIT-1-Q2, 16.12): never delete these rows; keep all, compacted, split by month.
+// owner's answer (LOG-AUDIT-1-Q2, 16.12): keep all, compacted, split by month; since LOG-PRUNE-1 (17.12) old months go
+// (PRUNING below).
 //
 // COMPACT FORM: a change whose `before` and `after` are both arrays is written as { ...the rest, added, removed }: the
 // items of `after` that `before` does not hold, and the items of `before` that `after` does not hold (compared as JSON
@@ -16,7 +17,12 @@
 // MONTHS: rows are appended through lib/store/logBackend.js append with rotate 'monthly' (lib/timeLogArchive.js): the
 // first write of a new UTC month renames changelog-archive.jsonl to changelog-archive-<YYYY-MM>.jsonl (the month of its
 // last write; a second one for the same month gets .2), then appends. A rename moves rows, it never drops or rewrites
-// one. Nothing here deletes a file or a row. Undo is not affected: it reads queue.json and changelog-groups/.
+// one. Undo is not affected: it reads queue.json and changelog-groups/.
+//
+// PRUNING (LOG-PRUNE-1, owner 17.12, replaces LOG-AUDIT-1-Q2's keep-all): pruneVerdicts says which month files go: those
+// that ended more than ARCHIVE_KEEP_DAYS ago, then the oldest first while the month files and the current file together
+// are over ARCHIVE_CAP_BYTES. The newest month file and the current changelog-archive.jsonl always stay. Nothing here
+// deletes: cli/cleanupSweep.mjs (kind 'changelog-archive') removes what the verdicts drop.
 //
 // Pure apart from appendDropped (one append) and the statistics read below (readSince). Used by: cli/context.mjs write;
 // queue-board/data/statistics.mjs and cli/cost.mjs (statisticsQueue, ST-DATA-1). Family: 'changelog-archive'
@@ -49,15 +55,18 @@ function missingFrom(a, b) {
   return out;
 }
 
-/** One change in the compact form (see COMPACT FORM). A change that is not array to array comes back as it is. */
+/** One change in the compact form (see COMPACT FORM). Every other change comes back as it is, long texts too (owner 21.12). */
 function compactChange(change) {
-  if (!change || typeof change !== 'object' || !Array.isArray(change.before) || !Array.isArray(change.after)) return change;
-  const { before, after, ...rest } = change;
-  const added = missingFrom(after, before);
-  const removed = missingFrom(before, after);
-  // Only the order changed (focus.order): the delta would be empty, so the change is kept whole.
-  if (!added.length && !removed.length && JSON.stringify(before) !== JSON.stringify(after)) return change;
-  return { ...rest, added, removed };
+  if (!change || typeof change !== 'object') return change;
+  if (Array.isArray(change.before) && Array.isArray(change.after)) {
+    const { before, after, ...rest } = change;
+    const added = missingFrom(after, before);
+    const removed = missingFrom(before, after);
+    // Only the order changed (focus.order): the delta would be empty, so the change is kept whole.
+    if (!added.length && !removed.length && JSON.stringify(before) !== JSON.stringify(after)) return change;
+    return { ...rest, added, removed };
+  }
+  return change;
 }
 
 /** One changelog entry with its changes in the compact form; the entry itself is never changed. */
@@ -77,6 +86,51 @@ function appendDropped(folder, entries, { now = Date.now() } = {}) {
   if (!Array.isArray(entries) || !entries.length) return;
   const text = entries.map((e) => JSON.stringify(compactEntry(e))).join('\n') + '\n';
   require('./store/logBackend.js').append(archiveFile(folder), text, { rotate: 'monthly', now });
+}
+
+// ---- Pruning (LOG-PRUNE-1, see PRUNING above) -------------------------------------------------------------------------
+
+/** Month files that ended longer ago than this go. */
+const ARCHIVE_KEEP_DAYS = 90;
+/** The month files and the current file together stay under this; the oldest month files go first. */
+const ARCHIVE_CAP_BYTES = 20 * 1024 * 1024;
+
+/**
+ * The month files next to the archive, oldest first ({ file, month, n, endMs, size }, lib/timeLogArchive.js archives),
+ * and the current file's size (0 when it is missing).
+ * @param {string} folder the data folder
+ */
+function archiveMonths(folder) {
+  const file = archiveFile(folder);
+  let currentSize = 0;
+  try {
+    currentSize = require('node:fs').statSync(file).size;
+  } catch {
+    // error-ignored: no current file yet
+  }
+  return { months: require('./timeLogArchive.js').archives(file), currentSize };
+}
+
+/**
+ * The verdict per month file: { file, keep, reason }. Pure. `list` is oldest first; its last entry (the newest month)
+ * always stays.
+ * @param {{ file: string, endMs: number, size: number }[]} list
+ * @param {{ now?: number, currentSize?: number, keepDays?: number, capBytes?: number }} [o]
+ */
+function pruneVerdicts(list, { now = Date.now(), currentSize = 0, keepDays = ARCHIVE_KEEP_DAYS, capBytes = ARCHIVE_CAP_BYTES } = {}) {
+  const last = list.length - 1;
+  const out = list.map((m, i) => {
+    if (i === last) return { file: m.file, keep: true, reason: 'the newest month' };
+    if (now - m.endMs > keepDays * 86_400_000) return { file: m.file, keep: false, reason: `older than ${keepDays} days` };
+    return { file: m.file, keep: true, reason: `under ${keepDays} days and the size cap` };
+  });
+  let total = (Number(currentSize) || 0) + list.reduce((s, m, i) => s + (out[i].keep ? Number(m.size) || 0 : 0), 0);
+  for (let i = 0; i < last && total > capBytes; i += 1) {
+    if (!out[i].keep) continue;
+    out[i] = { file: list[i].file, keep: false, reason: 'over the size cap (oldest first)' };
+    total -= Number(list[i].size) || 0;
+  }
+  return out;
 }
 
 // ---- Reading for the statistics (ST-DATA-1) --------------------------------------------------------------------------
@@ -217,6 +271,10 @@ module.exports = {
   compactChange,
   compactEntry,
   appendDropped,
+  ARCHIVE_KEEP_DAYS,
+  ARCHIVE_CAP_BYTES,
+  archiveMonths,
+  pruneVerdicts,
   STAT_LEAD_MS,
   statsKeep,
   readSince,

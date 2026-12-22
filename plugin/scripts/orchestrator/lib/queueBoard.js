@@ -36,6 +36,43 @@ const WI = require('./wiringItems.js');
 const PR = require('./planReview.js');
 // Green, but no tests ran (GS-1): the small caveat on the card and in the panel.
 const ZT = require('./zeroTests.js');
+// UXD-2: the open review items and a merge conflict in the panel's Blockers part, and the card's Conflict pill.
+const RI = require('./reviewItems.js');
+
+/** UXD-2: a stored merge_conflict as { files: [names] } for the board (a file entry is { file, ... } or a string). */
+function mergeConflictRow(mc) {
+  if (!mc) return null;
+  const files = (Array.isArray(mc.files) ? mc.files : []).map((f) => String(f?.file ?? f));
+  return { files };
+}
+
+/** G-10: the gate kinds a card shows (board/cards.js gateActivityText); heavy runs and others are left out. */
+const CARD_GATE_KINDS = new Set(['quick', 'full']);
+
+/**
+ * UXD-2B (G-10): the live gate activity per task id from the machine queue's lanes (lib/pulseRuns.js gateLanes(),
+ * read by the caller): Map id -> { kind: 'quick'|'full', state: 'running'|'queued', elapsedSec } with a whole
+ * elapsedSec (time held for a running gate, time waited for a queued one). A running gate wins over a waiting one; among
+ * equals the longest. Only quick and full gates; nothing for a task with no gate in a lane. Pure.
+ */
+function gateActivityMap(gl) {
+  const out = new Map();
+  if (!gl || gl.enabled === false) return out;
+  const sec = (v) => (Number.isFinite(Number(v)) && v !== null ? Math.max(0, Math.round(Number(v))) : null);
+  const put = (x, state, elapsed) => {
+    if (!x || typeof x.track !== 'string' || !x.track || !CARD_GATE_KINDS.has(x.kind)) return;
+    const row = { kind: x.kind, state, elapsedSec: elapsed };
+    const had = out.get(x.track);
+    if (had && (had.state === 'running') > (state === 'running')) return;
+    if (had && had.state === state && (had.elapsedSec ?? -1) >= (elapsed ?? -1)) return;
+    out.set(x.track, row);
+  };
+  for (const l of Array.isArray(gl.lanes) ? gl.lanes : []) {
+    for (const h of l?.holders ?? []) put(h, 'running', sec(h.ageSec ?? (Number.isFinite(h.ageMin) ? h.ageMin * 60 : null)));
+    for (const w of l?.waiters ?? []) put(w, 'queued', sec(w.waitSec ?? (Number.isFinite(w.waitMin) ? w.waitMin * 60 : null)));
+  }
+  return out;
+}
 
 /** How far past the neighbor a card or a lane lands at the top or bottom (in priority points). */
 const STEP = 10;
@@ -359,8 +396,11 @@ function buildBoard(
     captureAnswers = null,
     // PG-5: the accepted sensitive zones a task meets (catalogZones.zonesOnDisk()'s function); null: no zone badges.
     zonesFor = null,
+    // UXD-2B (G-10): the machine queue's lanes (lib/pulseRuns.js gateLanes(), read by the server); null: no gate field.
+    gateLanes = null,
   } = {},
 ) {
+  const gateFor = gateActivityMap(gateLanes);
   // SILENT tracks per id, for the small badge on the card (queueLogic.silentTracks, measured by the server).
   const silentFor = new Map(
     (silent ?? []).map((x) => [
@@ -530,6 +570,13 @@ function buildBoard(
       silent: silentFor.get(o.id) ?? null,
       // The merge gate as progress: the chosen reviewers that reported after receive, and any HIGH (only in Review).
       reviews: o.status === 'review' ? (reviewsFor.get(o.id) ?? null) : null,
+      // UXD-2B (G-10): the gate that runs or waits for this task now ({ kind, state: running|queued, elapsedSec }), for
+      // the card's status slot (board/cards.js gateActivityText); only while there is one.
+      ...(gateFor.has(o.id) ? { gate: gateFor.get(o.id) } : {}),
+      // UXD-2: the open review items as one line each and the merge conflict (a resolved one is deleted from the task),
+      // only in Review and only when there are any, so the response does not grow for other cards.
+      ...(o.status === 'review' && RI.openItems(o).length ? { review_items: RI.openItems(o).map(RI.itemLine) } : {}),
+      ...(o.status === 'review' && o.merge_conflict ? { merge_conflict: mergeConflictRow(o.merge_conflict) } : {}),
       // "Unlocks N" and the chain (only when they exist, so the response does not grow for cards without a chain).
       unlocks: lockState.count
         ? { count: lockState.count, minutes: lockState.minutes, direct: lockState.direct }

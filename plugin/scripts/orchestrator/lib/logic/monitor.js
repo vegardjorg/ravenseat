@@ -89,8 +89,10 @@ function infoView(o, { fixedBy = [], costEstimate = null } = {}) {
   // cost: its estimate gets no ~$ (the class median is other clients' cost), and its cost line says not measured.
   const CM = require('../costMeasures.js');
   const unmeasured = CM.usageNotMeasured(o);
+  // CLIENT-USAGE-COST-1: the tokens a launched run recorded on its attempts are named; the $ stays not measured.
+  const recorded = unmeasured ? CM.recordedUsage(o) : null;
   if (unmeasured && costEstimate)
-    out.push(`estimate: ${require('../startChecks.js').estimateText(o, estimate(o))} · cost ${CM.notMeasuredText(unmeasured)}`);
+    out.push(`estimate: ${require('../startChecks.js').estimateText(o, estimate(o))} · cost ${CM.notMeasuredText(unmeasured, recorded)}`);
   else if (costEstimate && Number.isFinite(costEstimate.usd))
     out.push(
       // A D or D+ without its own size counts 30 content minutes: said as a guess (PS-3, lib/startChecks.js).
@@ -117,7 +119,7 @@ function infoView(o, { fixedBy = [], costEstimate = null } = {}) {
     for (const l of WI.itemLines(o)) out.push(`  ${l}`);
   }
   if (o.result?.line) out.push(`result: ${o.result.line}`);
-  if (unmeasured && (o.cost || o.status === 'done')) out.push(`cost: ${CM.notMeasuredText(unmeasured)}`);
+  if (unmeasured && (o.cost || o.status === 'done' || recorded)) out.push(`cost: ${CM.notMeasuredText(unmeasured, recorded)}`);
   else if (o.cost)
     out.push(
       `cost: $${o.cost.usd} (${o.cost.agents?.length ?? 0} agent(s), ${o.cost.turns ?? '?'} turns)`,
@@ -463,6 +465,7 @@ const BLOCK_CODES = [
   { code: 'no-agent', text: 'marked running without an agent' },
   { code: 'silent', text: 'the agent went silent' },
   { code: 'secret-found', text: 'receive found a possible secret in the track\'s commits' },
+  { code: 'user-hook', text: 'your own hook stopped the merge (before.merge) or the start (worktree.created)' },
   { code: 'other', text: 'something else (say what in the note)' },
 ];
 const BLOCK_NOTE_MAX = 200;
@@ -500,21 +503,59 @@ function closeBlock(o, { now = Date.now() } = {}) {
 }
 
 /**
+ * Closes the open block of a task that goes done (setStatus; mutates `o`), at the time it really ended (openBlockEnd),
+ * so the closed block counts the same time as the statistics give one left open. @returns the closed block, or null.
+ */
+function closeBlockAtDone(o, { now = Date.now() } = {}) {
+  const from = Date.parse(openBlockOf(o)?.from ?? '');
+  return closeBlock(o, { now: Number.isFinite(from) ? openBlockEnd(o, from, now) : now });
+}
+
+/**
+ * STATS-MEASURE-1 (B2): where a block left open on a done task really ended: the first step the task took out of the
+ * blocked state after the block opened (a fix round or a continuation, `resumed[].time`; a new attempt reserved or
+ * started; a new delivery, receive or review, `delivered` / `t_receive` / `review_at`), and at the latest its done time.
+ * Before, only merge closed blocks, so a `set done` or a bulk done left gate-red and track-question blocks open, and they
+ * counted up to the done time (most had a fix round started seconds after the block). Pure.
+ * @param {object} o the done task
+ * @param {number} from the block's start (ms)
+ * @param {number} finished the task's done time (ms)
+ * @returns {number} ms
+ */
+function openBlockEnd(o, from, finished) {
+  let end = finished;
+  const step = (x) => {
+    const t = Date.parse(x ?? '');
+    if (Number.isFinite(t) && t > from && t < end) end = t;
+  };
+  for (const r of Array.isArray(o?.resumed) ? o.resumed : []) step(r?.time);
+  for (const a of Array.isArray(o?.attempts) ? o.attempts : []) {
+    step(a?.reserved);
+    step(a?.started);
+  }
+  step(o?.delivered);
+  step(o?.t_receive);
+  step(o?.review_at);
+  return end;
+}
+
+/**
  * Per code: how many blocks overlap the last `days` days and the blocked time inside that window (an open block counts
- * up to now). Sorted by time, then count; codes without blocks are left out.
+ * up to now; one left open on a done task up to openBlockEnd). Sorted by time, then count; codes without blocks are left out.
  * @returns {{ code: string, count: number, ms: number, open: number }[]}
  */
 function blockerSummary(queue, { now = Date.now(), days = 7 } = {}) {
   const windowFrom = now - days * 86_400_000;
   const per = new Map();
   for (const o of queue?.tasks ?? []) {
-    // A block left open on a finished task stops counting when the task was done (it no longer blocks anything).
+    // A block left open on a finished task stops counting at the task's first step out of it (openBlockEnd), at the
+    // latest when the task was done (it no longer blocks anything).
     const finished = o?.status === 'done' && o.done ? Date.parse(o.done) : NaN;
     for (const b of Array.isArray(o?.blocks) ? o.blocks : []) {
       const from = Date.parse(b?.from ?? '');
       const cancelled = o?.status === 'cancelled';
       const open = !b?.to && !Number.isFinite(finished) && !cancelled;
-      const to = b?.to ? Date.parse(b.to) : Number.isFinite(finished) ? finished : cancelled ? from : now;
+      const to = b?.to ? Date.parse(b.to) : Number.isFinite(finished) ? openBlockEnd(o, from, finished) : cancelled ? from : now;
       if (!Number.isFinite(from) || !Number.isFinite(to) || to < windowFrom || from > now) continue;
       const r = per.get(b.code) ?? { code: b.code, count: 0, ms: 0, open: 0 };
       r.count += 1;
@@ -604,7 +645,9 @@ module.exports = {
   stuckBlockOf,
   openBlock,
   closeBlock,
+  closeBlockAtDone,
   blockerSummary,
+  openBlockEnd,
   blockerLines,
   highestBlockNr,
   nextMigrGuard,

@@ -8,7 +8,7 @@ in `scripts/orchestrator/lib/clients/<client>/`, registered in `lib/clients/inde
 |---|---|---|---|
 | Claude Code | `claude` (the default) | as an agent of the orchestrator (`fill`, `start`) | in use |
 | Codex CLI | `codex` | by hand: `ravenseat pick <id>` prints the `codex exec` command | read-only first (CX-0b) |
-| Antigravity | | | waits (owner 06.12) |
+| Antigravity | `antigravity` | by hand: `ravenseat pick <id>` prints the `invoke_subagent` instruction | read-only until its hooks are verified |
 
 A task names its client with `"client"` (or `"runner"`, the same field); see
 [Tasks for another client](queue.md#tasks-for-another-client).
@@ -54,5 +54,28 @@ The adapter (`lib/clients/codex/`) is pure: it builds text and an argument list 
 as read on 2026-11-03 (`plans/client-adapter-plan.md`) and were not run here. Check them against `codex --help` and
 `codex exec --help` of the installed version first; the facts live in `lib/clients/codex/facts.js`.
 
+Hooks setup (CODEX-HOST-SETUP-1): ravenseat setup --client codex lists the hook entries it would add to hooks.json in the Codex folder (CODEX_HOME, else ~/.codex) and writes nothing; --apply merges them in (your own entries stay, the old file is backed up to ravenseat-backups/<id>/ there) and ravenseat setup --client codex --undo <id> --apply restores it byte for byte. --apply refuses until the hook bridge can load a Codex policy host, and the file and format are NOT VERIFIED (lib/clients/codex/facts.js HOOKS).
 Not yet: a runner that starts Codex in the background, writing tracks (`workspace-write`), Codex as a reviewer, and
 any handling of `AGENTS.md` (protected first, TTM-3).
+
+## Antigravity
+
+The adapter (`lib/clients/antigravity/`) is pure as well: it builds a dispatch intent and never starts a process,
+registers a hook or writes a file.
+
+- The line `pick` prints (and `resume` for a fix round) is an instruction to follow by hand, on one line: in
+  Antigravity call `invoke_subagent` with the role (`TypeName`, `Role`) and the model, `Workspace` inherit and write
+  tools off, in the task's worktree; the prompt is "read the mission file and follow it, read-only", with the RESULT
+  line first and the attempt id when `pick` reserved one; save the final reply as the report file the line names.
+- Read-only for now, for every task: no Ravenseat hook guards an Antigravity run yet, and whether hooks fire inside
+  its subagents is open (build plan B6). So the printed line never gives write tools or a `share`/`branch` workspace,
+  whatever the role, and `add` and `edit` warn when an Antigravity task has class K, D or D+, as for Codex. Class U fits.
+- A fix round: `resume` prints a new hand run with the round's mission (the line above). Only when `resume` can name
+  the agent that delivered does it print a `send_message` line to continue that agent instead (`continueLine`).
+- The orchestrator's own same-turn lines keep the intent as JSON (`Antigravity dispatch intent {...}`), since the
+  queue reads them back.
+- Capabilities: `sandbox` no (the `agy --sandbox` form is not the registered one), `resume` yes (the `send_message`
+  line above), `usage` no, `hooks` no, `cloud` no.
+
+**To be checked:** nothing here has run against a real Antigravity yet; what is still unverified is listed in the
+adapter's `readiness` and the facts in `lib/clients/antigravity/facts.js`.

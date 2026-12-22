@@ -51,7 +51,8 @@
   /** The priorities in display order (like queuePlan.PRIORITIES). The symbol always sits together with the text. */
   const PRIORITY = {
     now: { text: 'Now', symbol: '●' },
-    owner: { text: 'Owner', symbol: '◆' },
+    // UXD-6: plain words; the register value stays 'owner'
+    owner: { text: 'Needs decision', symbol: '◆' },
     later: { text: 'Later', symbol: '○' },
     drop: { text: 'Drop', symbol: '✕' },
   };
@@ -124,6 +125,7 @@
     // Plans. The overview is still a surface, but no tab: it sits under More views (`more`) with the
     // maps. A web address without surface is still Plan entries, so old links and saved views work as before.
     { id: 'roadmap', text: 'Roadmap' },
+    { id: 'inbox', text: 'Inbox' },
     { id: 'overview', text: 'Overview', more: true },
     { id: 'entries', text: 'Plan entries' },
     { id: 'doc', text: 'Documents and agreements' },
@@ -652,13 +654,14 @@
   function breadcrumbs(state, data) {
     if (state.surface === 'doc') return docBreadcrumbs(state, data);
     if (JB_SURFACES.includes(state.surface)) return jbBreadcrumbs(state, data);
-    // the Roadmap: Plans › Roadmap, and on the plan page › the plan's title (Roadmap then takes you back).
-    if (state.surface === 'roadmap') {
+    // the Roadmap / Inbox: Plans › Roadmap|Inbox, and on the plan page › the plan's title.
+    if (state.surface === 'roadmap' || state.surface === 'inbox') {
       const entry = state.entry ? (data.entries ?? []).find((p) => p.id === state.entry) : null;
       const base = { sortKey: null, copy: null, filter: null, entry: null };
+      const label = state.surface === 'inbox' ? 'Inbox' : 'Roadmap';
       return [
         { ...base, level: 'room', text: 'Plans', state: { surface: 'roadmap', entry: null } },
-        { ...base, level: 'surface', sortKey: 'roadmap', text: 'Roadmap', state: { entry: null } },
+        { ...base, level: 'surface', sortKey: state.surface, text: label, state: { entry: null } },
         ...(entry ? [{ ...base, level: 'entry', sortKey: entry.id, text: entry.title || entry.id, entry: entry.id }] : []),
       ];
     }
@@ -1510,11 +1513,13 @@
       symbol: '●',
     },
     { id: 'now-important', priority: 'now', category: 'important', text: 'Now: important', symbol: '●' },
-    { id: 'owner', priority: 'owner', category: null, text: 'Owner', symbol: '◆' },
+    { id: 'owner', priority: 'owner', category: null, text: 'Needs decision', symbol: '◆' },
     { id: 'later', priority: 'later', category: null, text: 'Later', symbol: '○' },
     { id: 'drop', priority: 'drop', category: null, text: 'Drop', symbol: '✕', folded: true },
   ];
   const MAP_COLUMN_IDS = MAP_COLUMNS.map((k) => k.id);
+  /** UXD-6: the columns hidden while the launch module (plans.launch) is off, and the column their entries show in. */
+  const HIDDEN_WITHOUT_LAUNCH = { 'now-for-prod': 'now-important' };
   /** The Now categories in the order an entry with several categories is placed (the first one it has). */
   const NOW_ORDER = ['security', 'for-prod', 'important'];
   /** The deadline band shows the next 90 days. */
@@ -1523,9 +1528,13 @@
   const DRAFT_MAX = 300;
   const REASON_MAX = 500;
 
-  /** The column from the id (null when it is unknown). */
-  function mapColumn(id) {
-    return MAP_COLUMNS.find((k) => k.id === id) ?? null;
+  /**
+   * The column from the id (null when it is unknown). With `launch: false` a hidden column gives the column its
+   * entries show in (UXD-6), so a screen reader names the column that is on screen.
+   */
+  function mapColumn(id, { launch = true } = {}) {
+    const shown = launch === false ? (HIDDEN_WITHOUT_LAUNCH[id] ?? id) : id;
+    return MAP_COLUMNS.find((k) => k.id === shown) ?? null;
   }
 
   /**
@@ -1577,7 +1586,10 @@
    * chip has the entry, whether it is moved in the draft, and the column it came from. The order in the cells is the list's.
    * @returns {{ columns: object[], rows: { oid, title, count, cells: Record<string, object[]> }[], withoutPriority: object[] }}
    */
-  function mapGrid(entries, modules = [], draft = {}) {
+  function mapGrid(entries, modules = [], draft = {}, { launch = true } = {}) {
+    // UXD-6: with the launch module off (plans.launch) there is no "Now: before prod" column; its entries show in
+    // "Now: important" (the register is not changed).
+    const shown = (id) => (launch === false ? (HIDDEN_WITHOUT_LAUNCH[id] ?? id) : id);
     const rowSequence = [...(modules ?? []).map((m) => m.oid), WITHOUT_MODULE];
     const titles = new Map((modules ?? []).map((m) => [m.oid, m.title]));
     titles.set(WITHOUT_MODULE, 'Without area');
@@ -1596,11 +1608,11 @@
         if (!rowSequence.includes(oid)) rowSequence.splice(rowSequence.length - 1, 0, oid);
         rows.set(oid, Object.fromEntries(MAP_COLUMN_IDS.map((k) => [k, []])));
       }
-      rows.get(oid)[to].push({ entry: p, moved: to !== from, from });
-      count[to] += 1;
+      rows.get(oid)[shown(to)].push({ entry: p, moved: to !== from, from });
+      count[shown(to)] += 1;
     }
     return {
-      columns: MAP_COLUMNS.map((k) => ({ ...k, count: count[k.id] })),
+      columns: MAP_COLUMNS.filter((k) => shown(k.id) === k.id).map((k) => ({ ...k, count: count[k.id] })),
       rows: rowSequence
         .filter((oid) => rows.has(oid))
         .map((oid) => {
@@ -1652,11 +1664,16 @@
     return out;
   }
 
-  /** The neighbor column to the left (-1) or right (+1), or null at the edge (the keyboard). */
-  function columnNeighbor(id, direction) {
-    const i = MAP_COLUMN_IDS.indexOf(id);
+  /**
+   * The neighbor column to the left (-1) or right (+1), or null at the edge (the keyboard). With `launch: false` the
+   * hidden "Now: before prod" column is skipped (UXD-6).
+   */
+  function columnNeighbor(id, direction, { launch = true } = {}) {
+    const ids = launch === false ? MAP_COLUMN_IDS.filter((k) => !HIDDEN_WITHOUT_LAUNCH[k]) : MAP_COLUMN_IDS;
+    const here = launch === false ? (HIDDEN_WITHOUT_LAUNCH[id] ?? id) : id;
+    const i = ids.indexOf(here);
     if (i < 0) return null;
-    return MAP_COLUMN_IDS[i + (direction < 0 ? -1 : 1)] ?? null;
+    return ids[i + (direction < 0 ? -1 : 1)] ?? null;
   }
 
   /**
@@ -2816,12 +2833,14 @@
 
   /** The count the surface picker shows for every surface (Legal: open points; Decisions: open; Launch: remaining). */
   function surfaceCount(d) {
+    const entries = d?.entries ?? [];
     return {
       // the overview shows how many are waiting on you (owner questions and legal points).
       overview: waitingOnYou(d).total,
-      // the Roadmap shows the plans that are not dropped.
-      roadmap: (d?.entries ?? []).filter((p) => p.priority !== 'drop').length,
-      entries: (d?.entries ?? []).length,
+      // PLANS-INBOX-UX-1: Roadmap counts active/planned non-dropped items; Inbox has its own dedicated tab & counter.
+      roadmap: entries.filter((p) => p.priority !== 'drop' && horizonFor(p) !== 'inbox').length,
+      inbox: entries.filter((p) => horizonFor(p) === 'inbox').length,
+      entries: entries.length,
       doc: (d?.documents ?? []).length,
       jur: (d?.jur_points ?? []).filter((x) => LEGAL_OPEN.has(x.status)).length,
       decision: (d?.decisions?.openOnes ?? []).length,
@@ -3143,6 +3162,17 @@
    * @param {object} p the plan as /api/plans sends it (proposal: { at, by, fields, merge?, outline? })
    * @param {{ projects?: object, entries?: object[] }} d the payload (project titles, the other plans' titles)
    */
+  const PROPOSAL_TITLES = new WeakMap();
+  function entryTitlesMap(entries) {
+    if (!Array.isArray(entries) || !entries.length) return null;
+    let map = PROPOSAL_TITLES.get(entries);
+    if (!map) {
+      map = new Map(entries.map((q) => [q.id, q.title ?? q.id]));
+      PROPOSAL_TITLES.set(entries, map);
+    }
+    return map;
+  }
+
   function proposalText(p, d = {}) {
     const x = p?.proposal;
     if (!x || typeof x !== 'object' || !x.fields || typeof x.fields !== 'object') return null;
@@ -3158,10 +3188,9 @@
     }
     if (typeof f.maturity === 'string') parts.push(MATURITY[f.maturity] ?? f.maturity);
     if (typeof f.size === 'string') parts.push(`size ${f.size}`);
-    const titles = new Map((d?.entries ?? []).map((q) => [q.id, q.title ?? q.id]));
-    const merge = (Array.isArray(x.merge) ? x.merge : [])
-      .filter((id) => typeof id === 'string')
-      .map((id) => ({ id, title: titles.get(id) ?? null }));
+    const mergeIds = Array.isArray(x.merge) ? x.merge.filter((id) => typeof id === 'string') : [];
+    const titles = mergeIds.length ? entryTitlesMap(d?.entries) : null;
+    const merge = mergeIds.map((id) => ({ id, title: titles?.get(id) ?? null }));
     const reason = typeof f.priority_reason === 'string' ? f.priority_reason.trim() : '';
     const summary = typeof f.summary === 'string' ? f.summary.trim() : '';
     return {
@@ -4334,8 +4363,9 @@
    * plans in roadmap order, with the built share in words as the note.
    * @returns {{ id: string, title: string, entries: object[], count: number, note?: string }[]}
    */
-  function roadmapSections(entries, { group = 'horizon', modules = [], keepEmpty = false, order = 'horizon' } = {}) {
-    const list = entries ?? [];
+  function roadmapSections(entries, { group = 'horizon', modules = [], keepEmpty = false, order = 'horizon', includeInbox = true } = {}) {
+    const raw = entries ?? [];
+    const list = includeInbox ? raw : raw.filter((p) => horizonFor(p) !== 'inbox');
     if (group === 'area') {
       // order 'given' (P4): a sort other than Roadmap order was chosen, so the plans keep the order they came in.
       // P5: a plan found only in its document (docHit) stays below the plans whose own words match.

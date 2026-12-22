@@ -191,7 +191,7 @@ export async function cmdUndoMerge() {
   const tasks = read().tasks;
   const later = UM.laterWork({ rows, index: found.index, id, prefix: PREFIX, filesOf: (r) => byFile.get(r.sha) ?? [], ownFiles: files, tasks });
   const waiting = UM.waitingOn(tasks, id);
-  for (const l of UM.planLines({ id, sha, subject: row.subject, source: found.source, base: BASE, files, later, waiting, baseGate: BASE_SETUP.enabled }))
+  for (const l of UM.planLines({ id, sha, subject: row.subject, parents: row.parents.length, source: found.source, base: BASE, files, later, waiting, baseGate: BASE_SETUP.enabled }))
     console.log(l);
   if (dry) {
     console.log('--dry: nothing was done.');
@@ -209,11 +209,11 @@ export async function cmdUndoMerge() {
 
   // 6. The revert, as one new commit.
   const oldTip = git(['rev-parse', `refs/heads/${BASE}`]);
-  const rv = gitRun(['revert', '-m', '1', '--no-commit', sha]);
+  const rv = gitRun(UM.revertArgs(sha, row.parents.length));
   if (rv.code !== 0) {
     const conflicted = String(git(['diff', '--name-only', '--diff-filter=U']) ?? '').split(/\r?\n/).filter(Boolean);
     const aborted = gitRun(['revert', '--abort']).code === 0;
-    die(UM.conflictLines({ id, sha, files: conflicted, root: GIT_ROOT, aborted }).join('\n'));
+    die(UM.conflictLines({ id, sha, parents: row.parents.length, files: conflicted, root: GIT_ROOT, aborted }).join('\n'));
   }
   if (gitRun(['diff', '--cached', '--quiet']).code === 0) {
     gitRun(['revert', '--abort']);
@@ -225,7 +225,7 @@ export async function cmdUndoMerge() {
   // GIT-SIGN-1: with commit.gpgsign on, a time limit and one line that names signing (lib/commitSign.js).
   const signed = require('./lib/commitSign.js').commitRun(['commit', '-q', '-F', '-'], {
     cwd: GIT_ROOT,
-    input: UM.commitMessage({ id, sha, subject: row.subject }),
+    input: UM.commitMessage({ id, sha, subject: row.subject, parents: row.parents.length }),
     cfg: CONFIG,
     prefix: ['-c', 'core.quotepath=off'],
     what: 'the revert commit',

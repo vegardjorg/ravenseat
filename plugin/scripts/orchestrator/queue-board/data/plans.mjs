@@ -29,6 +29,22 @@ const PRIVACY = require('../../lib/queuePlanView.js');
 const KK = require('../../lib/queueConfig.js');
 const QARCH = require('../../lib/queueArchive.js');
 
+/** No file: the stamp of a missing or unreadable file. */
+export const NO_STAMP = '0';
+
+/**
+ * A file's stamp for a cache key: its time and size (`<mtimeMs>:<size>`, so a rewrite in the same millisecond still
+ * changes it), NO_STAMP when it is missing or cannot be read. Never throws. Shared with data/state.mjs (cicd-RV76).
+ */
+export function stampOf(f) {
+  try {
+    const st = fs.statSync(f);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return NO_STAMP;
+  }
+}
+
 /** plansData(ctx): the builders bound to the server's context, with their caches in this closure. */
 export function plansData(ctx) {
   const { FEATURES } = ctx;
@@ -78,14 +94,6 @@ export function plansData(ctx) {
     parsedReg = { stamp, reg };
     return reg;
   }
-  const stampOf = (f) => {
-    try {
-      const st = fs.statSync(f);
-      return `${st.mtimeMs}:${st.size}`;
-    } catch {
-      return '0';
-    }
-  };
   /** The owner's catalog record (an accepted zone lands there): its time and size, or '-' when no zone is read. */
   function zonesStamp() {
     if (ctx.demoOn || !FEATURES.plans) return '-';

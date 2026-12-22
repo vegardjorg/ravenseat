@@ -1,0 +1,82 @@
+// =============================================================
+// hostWakeSchedule.test.ts: HN-5 (plans/host-neutral-2026-12.md section 3): the wakeup after `ravenseat wait` and the
+// rescue pulse schedule are host adapter text (wakeLines, scheduleLines).
+//
+// Locks:
+//   - each adapter (claude, codex, antigravity) has wakeLines and scheduleLines; the Claude schedule lines are the
+//     /loop and CronCreate lines `rescue on` printed before the split, byte for byte;
+//   - Codex claims no wake method and no schedule tool (unknown until a real run); Antigravity names its documented
+//     tools (run_command with WaitMsBeforeAsync, schedule) and says they are not tried in a real run;
+//   - no readiness flag turned true with this text (a flag flips only with a recorded real run).
+// Pure: no process, no CLI. The CLI wiring (cli/wait.mjs, cli/rescuePulse.mjs) is in __tests__/waitModeFlow.test.ts (HN-5 block).
+// =============================================================
+import { describe, expect, it } from 'vitest';
+
+/* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+const LIB = '../../../../plugin/scripts/orchestrator/lib';
+const REG = require(`${LIB}/clients/index.js`) as any;
+const R = require(`${LIB}/rescuePulse.js`) as any;
+
+const loop = R.loopLines({ everyMin: 5, hours: 2, now: Date.parse('2026-12-19T10:00:00Z'), cli: 'ravenseat', checklist: 'docs/pulse-checklist.md' });
+const ctx = { cli: 'ravenseat', command: 'ravenseat wait --pulse' };
+
+describe('HN-5: wakeLines and scheduleLines per host adapter', () => {
+  it('every adapter in the registry has wakeLines and scheduleLines, with lines of text', () => {
+    for (const id of ['claude', 'codex', 'antigravity']) {
+      const a = REG.clientFor(id);
+      expect(typeof a.wakeLines).toBe('function');
+      expect(typeof a.scheduleLines).toBe('function');
+      const w = a.wakeLines(ctx);
+      expect(w.length).toBeGreaterThan(0);
+      for (const l of w) expect(typeof l).toBe('string');
+      const s = a.scheduleLines(loop);
+      expect(s.start.length).toBeGreaterThan(0);
+      expect(s.start.join('\n')).toContain(loop.prompt);
+      expect(typeof s.stop).toBe('string');
+    }
+  });
+
+  it('claude: the /loop and CronCreate lines rescue on printed before HN-5, byte for byte', () => {
+    const s = REG.clientFor('claude').scheduleLines(loop);
+    expect(s.start).toEqual([
+      "Start it in the orchestrator session with Claude Code's /loop:",
+      `  ${loop.loop}`,
+      `Without /loop: CronCreate, cron "${loop.cron}", recurring, with this prompt:`,
+      `  ${loop.prompt}`,
+    ]);
+    expect(s.stop).toBe('CronDelete the job (CronList shows its id), or end the /loop');
+    expect(REG.clientFor('claude').wakeLines(ctx).join(' ')).toContain('run ravenseat wait --pulse with run_in_background');
+  });
+
+  it('codex: the wake method is unknown and no schedule tool is claimed', () => {
+    const c = REG.clientFor('codex');
+    const w = c.wakeLines(ctx).join(' ');
+    expect(w).toContain('unknown for a Codex host');
+    expect(w).toContain('ravenseat resolutions --unlogged');
+    const s = c.scheduleLines(loop);
+    // The prompt is lib/rescuePulse.js's (its LOOP END sentence still names CronDelete and /loop: a follow-up there).
+    const all = `${w} ${s.start.join(' ').replace(loop.prompt, '')} ${s.stop}`;
+    for (const claimed of ['run_in_background', 'CronCreate', '/loop', 'run_command', 'schedule tool']) expect(all).not.toContain(claimed);
+  });
+
+  it('antigravity: the documented tools, said as not tried in a real run', () => {
+    const g = REG.clientFor('antigravity');
+    const w = g.wakeLines(ctx).join(' ');
+    expect(w).toContain('start ravenseat wait --pulse with run_command and WaitMsBeforeAsync 500');
+    expect(w).toContain('not tried in a real run');
+    const s = g.scheduleLines(loop);
+    expect(s.start[0]).toContain('schedule tool');
+    expect(s.start[0]).toContain('not tried in a real run');
+    expect(`${s.start.join(' ').replace(loop.prompt, '')} ${s.stop}`).not.toMatch(/CronCreate|CronDelete|\/loop/);
+  });
+
+  it('every readiness flag except codex execEventsVerified is false: the wake and schedule text flips nothing without a recorded real run', () => {
+    expect(REG.clientFor('codex').readiness.automaticWakeupVerified).toBe(false);
+    expect(REG.clientFor('antigravity').readiness.automaticWakeupVerified).toBe(false);
+    for (const id of ['codex', 'antigravity']) {
+      // CXW-2: codex execEventsVerified was turned true by a recorded real run, not by this text.
+      for (const [flag, value] of Object.entries(REG.clientFor(id).readiness))
+        expect([id, flag, value]).toEqual([id, flag, id === 'codex' && flag === 'execEventsVerified']);
+    }
+  });
+});

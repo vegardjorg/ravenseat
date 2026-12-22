@@ -418,19 +418,97 @@ export function trackGates(o, { tip }) {
   return pick;
 }
 
+/** trackChanged per tip, base and root: receive asks for the same tip more than once per run. */
+const trackChangedMemo = new Map();
+
+/**
+ * GATE-PATHS-WIRE-1 (review 18.12 H3): the files the track changed at `tip` (git diff --name-only -z --no-renames
+ * refs/heads/BASE...tip, as trackGates reads them; a moved file counts at both places), for the evidence match of a gate
+ * row a --quick run skipped for its paths (lib/gateEvidence.js covers). null, never [], when it is not known: no tip, git
+ * failed, an empty diff, or the project root is not at the top of its checkout (the config's paths are relative to the
+ * root, git's names to the top; lib/gatePaths.js sameRoot, as gates.mjs). null makes every skipped row uncovered, so the
+ * gate runs (fail closed). `io.base`: another base commit (the one a run's own skip read, trackPlan's base);
+ * `io.git(args)`, `io.prefix(dir)`, `io.top(dir)` and `io.gitRoot` can be handed in (unit tests). When root and GIT_ROOT differ,
+ * both must share one --show-toplevel, or null (cicd-RV100).
+ * @returns {string[]|null}
+ */
+export function trackChanged(tip, io = {}) {
+  if (typeof tip !== 'string' || !tip) return null;
+  const root = CONFIG.root ?? GIT_ROOT;
+  const from = typeof io.base === 'string' && io.base ? io.base : `refs/heads/${BASE}`;
+  const key = [tip, from, root].join('\u0000');
+  if (!io.git && trackChangedMemo.has(key)) return trackChangedMemo.get(key);
+  const run = (dir, args) => {
+    const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', windowsHide: true, timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
+    return r.status === 0 ? String(r.stdout) : null;
+  };
+  const prefixOf = io.prefix ?? ((dir) => {
+    const out = run(dir, ['rev-parse', '--show-prefix']);
+    return out == null ? null : out.trim();
+  });
+  const gitRoot = io.gitRoot ?? GIT_ROOT;
+  const gitAt = io.git ?? ((args) => run(gitRoot, args));
+  // cicd-RV100 (reviewer-security#1:L1): the diff runs in GIT_ROOT, the prefix check reads root; when they are not the
+  // same folder, both must sit in one checkout (one --show-toplevel), or git's names may not be relative to root.
+  const topOf = io.top ?? ((dir) => {
+    const out = run(dir, ['rev-parse', '--show-toplevel']);
+    return out == null ? null : out.trim();
+  });
+  const norm = (p) => {
+    const r = path.resolve(p);
+    return process.platform === 'win32' ? r.toLowerCase() : r;
+  };
+  const oneCheckout = () => {
+    if (norm(root) === norm(gitRoot)) return true;
+    const a = topOf(root);
+    const b = topOf(gitRoot);
+    return Boolean(a && b && norm(a) === norm(b));
+  };
+  let files = null;
+  if (require('./lib/gatePaths.js').sameRoot(prefixOf(root), '') && oneCheckout()) {
+    const out = gitAt(['diff', '--name-only', '-z', '--no-renames', `${from}...${tip}`]);
+    const list = out == null ? [] : String(out).split('\0').filter(Boolean);
+    files = list.length ? list : null;
+  }
+  if (!io.git) trackChangedMemo.set(key, files);
+  return files;
+}
+
+/**
+ * The evidence query for one track's quick gates at `tip`: the pick's rows ({ cmd, paths }, so a path-skipped row can
+ * count) and the track's changed files (trackChanged; null when unknown). Spread into GE.latest's query.
+ */
+export function trackEvidenceQuery(pick, tip, { base = null, io = {} } = {}) {
+  return evidenceQuery(pick?.rows ?? pick?.commands ?? [], tip, { base, io });
+}
+
+/** As trackEvidenceQuery for a row list: git is asked only when some row carries a paths list. `io`: trackChanged's. */
+function evidenceQuery(rows, sha, { base = null, io = {} } = {}) {
+  const GP = require('./lib/gatePaths.js');
+  const list = Array.isArray(rows) ? rows : [];
+  const withPaths = GP.hasPaths(list.filter((r) => r && typeof r === 'object'));
+  return { commands: list, changed: withPaths ? trackChanged(sha, { ...io, base }) : null };
+}
+
 /**
  * HF-7 (flow audit 12.12): after a fix round the branch was gated before at review_sha; only the fix round's changes are
  * new. review_sha counts as the gate's base only when it has ravenseat's own trusted GREEN quick or full run under the
  * current gate setup for `commands`, is not the tip, and is an ancestor of the tip (git in `cwd`). A round that fixes a
  * red gate runs the whole pick again. Returns the sha or null.
  */
-export function reviewedBase(o, { tip, commands, cwd = GIT_ROOT }) {
+export function reviewedBase(o, { tip, commands, cwd = GIT_ROOT }, io = {}) {
   if (typeof o?.review_sha !== 'string' || !o.review_sha || o.review_sha === tip || !tip) return null;
-  const GE = require('./lib/gateEvidence.js');
-  const trust = { setupHash: GE.setupHash(CONFIG.gates), legacy: false };
-  const green = GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: o.review_sha, kinds: ['quick', 'full'], commands, ...trust })?.ok === true;
-  if (!green) return null;
-  return spawnSync('git', ['-C', cwd, 'merge-base', '--is-ancestor', o.review_sha, tip], { encoding: 'utf8', windowsHide: true, timeout: 15000 }).status === 0 ? o.review_sha : null;
+  // RCV-UNIT-1: the store's green read and git's ancestor check can be handed in, so a unit test drives each rule.
+  const greenOn = io.green ?? ((sha) => {
+    const GE = require('./lib/gateEvidence.js');
+    const trust = { setupHash: GE.setupHash(CONFIG.gates), legacy: false };
+    // GATE-PATHS-WIRE-1: rows and the changed files of review_sha itself (the run there skipped by its own diff).
+    return GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, { sha, kinds: ['quick', 'full'], ...evidenceQuery(commands, sha), ...trust })?.ok === true;
+  });
+  const isAncestor = io.isAncestor ?? ((sha) =>
+    spawnSync('git', ['-C', cwd, 'merge-base', '--is-ancestor', sha, tip], { encoding: 'utf8', windowsHide: true, timeout: 15000 }).status === 0);
+  if (greenOn(o.review_sha) !== true) return null;
+  return isAncestor(o.review_sha) === true ? o.review_sha : null;
 }
 
 /**
@@ -470,7 +548,7 @@ export function trackPlan(o, { tip, cwd = null }) {
   const TD = require('./lib/trackDiff.js');
   const pick = trackGates(o, { tip });
   const at = cwd ?? GIT_ROOT;
-  const reviewed = pick.commands.length ? reviewedBase(o, { tip, commands: pick.commands, cwd: at }) : null;
+  const reviewed = pick.commands.length ? reviewedBase(o, { tip, commands: pick.rows ?? pick.commands, cwd: at }) : null;
   // gates.mjs asks git in the track's worktree, where HEAD is the tip; here HEAD is read as the tip wherever git runs.
   const g = (...args) => {
     const r = spawnSync('git', ['-C', at, ...args.map((x) => (x === 'HEAD' ? tip : x))], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
@@ -558,8 +636,10 @@ export function receiveGates(o, { branch, scratch, reuse = true, step = 'receive
   const storeFile = GE.storeFile(FOLDER);
   // Only the orchestrator's own entries for this exact control setup (legacy: false), see the comment above.
   const trust = { setupHash: GE.setupHash(CONFIG.gates), legacy: false };
+  // GATE-PATHS-WIRE-1: the rows with their paths and the track's changed files, so a path-skipped row can count.
+  const query = trackEvidenceQuery(pick, tip);
   const known = reuse
-    ? GE.latest(GE.readStore(storeFile).entries, { sha: tip, kinds: ['quick', 'full'], commands, ...trust })
+    ? GE.latest(GE.readStore(storeFile).entries, { sha: tip, kinds: ['quick', 'full'], ...query, ...trust })
     : null;
   if (known?.ok === true) {
     const covered = GE.coverageLine(known);
@@ -656,8 +736,11 @@ export function receiveGates(o, { branch, scratch, reuse = true, step = 'receive
   // RECEIVE-SNAPSHOT-1: a commit during the run: the result is about a tip that is no longer the delivery.
   stopOnMovedPin(o.id, pin);
   // Written by THIS run (not before it started; a second of slack for the clock's resolution), or none.
+  // GATE-PATHS-WIRE-1: this run skipped by the diff from the plan's base (review_sha after a fix round), so its entry is
+  // matched with that diff; the reuse above stays on the whole BASE...tip diff (stricter).
+  const runQuery = plan.base ? trackEvidenceQuery(pick, tip, { base: plan.base }) : query;
   const ownEntry = () => {
-    const found = GE.latest(GE.readStore(storeFile).entries, { sha: tip, kinds: ['quick'], commands, ...trust });
+    const found = GE.latest(GE.readStore(storeFile).entries, { sha: tip, kinds: ['quick'], ...runQuery, ...trust });
     return found && Date.parse(found.time) >= t0 - 1000 ? found : null;
   };
   // FR-111/FR-113: a green exit whose entry the plain read missed (another receive's write was renaming the store or

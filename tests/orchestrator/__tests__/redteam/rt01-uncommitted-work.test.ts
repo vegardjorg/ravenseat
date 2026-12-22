@@ -52,4 +52,23 @@ describe('RT-01: my uncommitted work survives a whole task', () => {
 
     expectUserThingsIntact(before, LOCAL);
   }, 240_000);
+
+  // Folded in from flows.test.ts (flow 3, REDTEAM-SLIM-1). git merge refuses to merge on top of staged changes: the merge
+  // must stop before it and leave the staging as it was. Nothing lands, A is not done, and the index is never reset.
+  it('the user has a staged change when the merge runs: the merge stops, and the staging is as it was', () => {
+    const p = project();
+    userMess(p.repo, { staged: true });
+    const scratch = p.localDelivers('A');
+    const before = snapshot(p.repo, p.folder);
+
+    expect(p.run('receive', 'A', '--scratchpad', scratch).code).toBe(0);
+    const m = p.run('merge', 'A', '--scratchpad', scratch);
+    expect(m.code).not.toBe(0);
+    expect(m.out).toMatch(/STOP in the step merge/);
+    // Stopped before git merge ran: with core.autocrlf, git's own save and restore rewrote the user's files.
+    expect(m.out).toMatch(/staged changes that are not committed: staged\.txt.*\n.*Nothing was touched/);
+    expect(p.taskOf('A')?.status).not.toBe('done');
+
+    expectUserThingsIntact(before, LOCAL);
+  }, 240_000);
 });

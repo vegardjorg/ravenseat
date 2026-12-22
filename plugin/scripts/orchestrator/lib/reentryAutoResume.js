@@ -105,7 +105,9 @@ function decideReentry(queue, facts) {
     }
     // ERR-ROUTE-1 (lib/errorRoute.js): the conflict is code, so past the cap the round goes on (errorRoute.mode auto)
     // up to errorRoute.hardCap; an architecture, security-design or unknown cause on the task waits for the owner.
-    const cap = DC.fixCap(o, queue, cfg, { causes: [...ER.causesOf(o), { source: 'merge-conflict' }] });
+    // ERR-ROUTE-MC-1: the same causes `resume <id> --reason fix` computes (ER.resumeCauses adds the open merge conflict),
+    // so the pulse never prepares a round that resume then routes to the owner (exit 8).
+    const cap = DC.fixCap(o, queue, cfg, { causes: ER.resumeCauses(o) });
     if (!cap.allowed || cap.byOwner) {
       const why = !cap.reached
         ? `a cause needs the owner first (${(cap.classes ?? []).join(', ')})`
@@ -156,7 +158,8 @@ function promptOf(out) {
 }
 
 /**
- * The step: expire, then prepare. `d` is injected: { mode, memory, write(entries), run(args) -> { code, out },
+ * The step: expire, then prepare. `d` is injected: { mode, memory, write(entries), read() -> entries|null (optional),
+ * run(args) -> { code, out },
  * attemptOf(id) -> attempt|null (after the resume), noAgent() -> list, ttlMin, slotsFree, busy, heldIds, cfg, now, cli,
  * scratchArgs }. Each key is written before its command runs (AU.attemptOnce), so a key acts once.
  * @returns {{ items: string[], lines: string[], decisions: object[], changed: boolean, entries: object[] }}
@@ -212,6 +215,9 @@ function runStep(queue, d) {
         return { status: 'done', attempt: at?.state === 'reserved' ? at.id : null, round: at?.round ?? null };
       },
       (s) => d.write(s),
+      // autonomi-RV12: the second write reads the state again when the caller gives `read`, so an entry another step
+      // wrote while the resume ran is kept (AU.attemptOnce falls back to the in-memory state on null).
+      typeof d.read === 'function' ? () => d.read() : null,
     );
     state = res.entries;
     changed = changed || res.ok;

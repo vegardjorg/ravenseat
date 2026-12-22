@@ -28,6 +28,7 @@ const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic') as {
   ) => { block: Block; closed: Block | null; kept: boolean } | { error: string };
   closeBlock: (o: Task, option?: { now?: number }) => Block | null;
   blockerSummary: (queue: { tasks: Task[] }, option?: { now?: number; days?: number }) => Row[];
+  setStatus: (o: Task, status: string, now?: string) => unknown;
   blockerLines: (summary: Row[], option?: { days?: number }) => string[];
 };
 
@@ -58,6 +59,7 @@ describe('blocker reasons (pure)', () => {
       'no-agent',
       'silent',
       'secret-found',
+      'user-hook',
       'other',
     ]);
   });
@@ -114,6 +116,30 @@ describe('blocker reasons (pure)', () => {
     expect(lines[1]).toMatch(/^\s+gate-red\s+2\s+26 h 0 min$/);
     expect(lines[2]).toContain('(1 open)');
     expect(L.blockerLines([], { days: 3 })).toEqual(['No blockers recorded in the last 3 days.']);
+  });
+
+  it('STATS-MEASURE-1: a task that goes done with an open block closes it at done, and no further days count', () => {
+    const o: Task = { id: 'A', status: 'review', blocks: [{ code: 'gate-red', from: iso(NOW - 3 * H) }] };
+    L.setStatus(o, 'done', iso(NOW - H));
+    expect(o.blocks).toEqual([{ code: 'gate-red', from: iso(NOW - 3 * H), to: iso(NOW - H) }]);
+    for (const now of [NOW, NOW + 48 * H])
+      expect(L.blockerSummary({ tasks: [o] }, { now, days: 7 })).toEqual([{ code: 'gate-red', count: 1, ms: 2 * H, open: 0 }]);
+  });
+
+  it('STATS-MEASURE-1: the block ends at the first step out of it when a fix round ran before done, closed or left open', () => {
+    const task = (): Task => ({
+      id: 'A',
+      status: 'review',
+      // The first round came before the block and does not end it.
+      resumed: [{ time: iso(NOW - 40 * H) }, { time: iso(NOW - 29 * H) }, { time: iso(NOW - 10 * H) }],
+      blocks: [{ code: 'gate-red', from: iso(NOW - 30 * H) }],
+    });
+    const closed = task();
+    L.setStatus(closed, 'done', iso(NOW));
+    expect(closed.blocks![0].to).toBe(iso(NOW - 29 * H));
+    // An old done task whose block was never closed gives the same time.
+    const old = { ...task(), status: 'done', done: iso(NOW) };
+    for (const o of [closed, old]) expect(L.blockerSummary({ tasks: [o] }, { now: NOW, days: 7 })[0].ms).toBe(H);
   });
 });
 
@@ -260,4 +286,65 @@ describe('queue.mjs block, unblock, blockers and merge (against a temporary repo
     expect(json.blockers.map((r) => r.code).sort()).toEqual(['gate-red', 'merge-conflict', 'merge-stopped', 'owner-question']);
     expect(run('blockers', '--days', '0').code).not.toBe(0);
   });
+});
+
+// HOOKS-2: the before.merge step (lib/lifecycle.js beforeMergeStep) with a real git repo and a real hook script run by
+// the real runner. Its { block } answer stops the step with the USER HOOK line afterMerge turns into the user-hook
+// blocker, and the base branch does not move. merge-track.mjs calls the step the same way (the WIRE line before
+// checkBaselinesAtMerge and git merge), so a stop there exits 4 before git touches anything. The pure cases are in
+// userHooksSync.test.ts.
+const USER_HOOK = `let input = '';
+process.stdin.on('data', (c) => (input += c));
+process.stdin.on('end', () => {
+  const { task } = JSON.parse(input);
+  if (task.files.some((f) => f.startsWith('db/')))
+    return console.log(JSON.stringify({ block: 'a db change needs a ticket id; files: ' + task.files.join(',') }));
+  console.log(JSON.stringify({ note: 'ok' }));
+});
+`;
+
+describe('user-hook blocker: before.merge with a real repo and hook (HOOKS-2)', () => {
+  it('a blocking hook stops the step and the base branch does not move', () => {
+    const LC = require('../../../../plugin/scripts/orchestrator/lib/lifecycle.js');
+    const gitEnv: Record<string, string | undefined> = { ...process.env };
+    for (const k of Object.keys(gitEnv)) if (k.startsWith('GIT_')) delete gitEnv[k];
+    const g = (cwd: string, ...args: string[]) => execFileSync('git', [...ID, '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', windowsHide: true, env: gitEnv }).trim();
+    const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-hooks-e2e-')));
+    temporary.push(repo);
+    g(repo, 'init', '-q', '-b', 'main');
+    fs.mkdirSync(path.join(repo, '.ravenseat', 'hooks'), { recursive: true });
+    fs.writeFileSync(path.join(repo, '.ravenseat', 'hooks', 'rules.cjs'), USER_HOOK);
+    fs.writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+    g(repo, 'add', '-A');
+    g(repo, 'commit', '-q', '-m', 'base');
+    g(repo, 'switch', '-q', '-c', 'queue/A-1');
+    fs.mkdirSync(path.join(repo, 'db'));
+    fs.writeFileSync(path.join(repo, 'db', 'm1.sql'), 'select 1;\n');
+    g(repo, 'add', '-A');
+    g(repo, 'commit', '-q', '-m', 'track');
+    const tip = g(repo, 'rev-parse', 'HEAD');
+    g(repo, 'switch', '-q', 'main');
+    const mainBefore = g(repo, 'rev-parse', 'main');
+
+    const folder = path.join(repo, '.queue');
+    const err: string[] = [];
+    const r = LC.beforeMergeStep(
+      { branch: 'queue/A-1', tip, prefix: 'queue/' },
+      {
+        cfg: { baseBranch: 'main', hooks: { 'before.merge': [{ cmd: [process.execPath, '.ravenseat/hooks/rules.cjs'], timeoutSec: 60 }] } },
+        root: repo,
+        folder,
+        gitCwd: repo,
+        log: () => {},
+        error: (l: string) => err.push(l),
+      },
+    );
+    expect(r.stop).toBe(`blocked by your hook ${path.basename(process.execPath)} .ravenseat/hooks/rules.cjs: "a db change needs a ticket id; files: db/m1.sql"`);
+    expect(err.join('\n')).toContain('USER HOOK: blocked by your hook');
+    expect(LC.mergeHookStop({ ok: false, step: 'merge', code: 4, out: err.join('\n'), branch: 'queue/A-1' })?.note).toBe(r.stop);
+    expect(g(repo, 'rev-parse', 'main')).toBe(mainBefore);
+    expect(spawnSync('git', ['merge-base', '--is-ancestor', tip, 'main'], { cwd: repo, windowsHide: true, env: gitEnv }).status).toBe(1);
+    // one hooks.log row for the run
+    expect(fs.readFileSync(path.join(folder, 'hooks.log'), 'utf8').trim().split('\n')).toHaveLength(1);
+  }, 60_000);
 });

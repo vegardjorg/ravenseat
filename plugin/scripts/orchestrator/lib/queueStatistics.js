@@ -26,6 +26,10 @@ const CE = require('./costEstimate.js');
 /** The charts show the last 14 days; "finished" in the key figures the last 7. */
 const WINDOW_DAYS = 14;
 const DONE_DAYS = 7;
+/** ST-B: the windows the Statistics page offers (7d | 14d | 28d); anything else falls back to WINDOW_DAYS. */
+const WINDOWS = Object.freeze([7, 14, 28]);
+/** The window in days for a request value ("7", 28, null …): one of WINDOWS, else WINDOW_DAYS. */
+const windowOf = (x) => (x != null && x !== '' && WINDOWS.includes(Number(x)) ? Number(x) : WINDOW_DAYS);
 /** The context cap for a track when no Claude Code settings file sets autoCompactWindow (setup --settings writes 300k). */
 const CONTEXT_CAP = 300_000;
 /** The classes in fixed order (the charts are stacked in this order). */
@@ -204,6 +208,21 @@ function orchestratorNote(orch) {
 }
 
 /**
+ * BOARD-COST-PER-MERGE-DAY-1: the cost per merged task per day, from the same day buckets as costPerDay and donePerDay.
+ * `cost` is the day's whole bar (the subagents plus the orchestrator part), `merged` the tasks that reached done that
+ * local date. A day with cost and no merge has no value and `noMerge` (never a divide by zero); a merge with no cost
+ * record is $0 per task; a day with neither is empty.
+ */
+function costPerMergedDays(costPerDay, donePerDay) {
+  const merged = new Map((donePerDay ?? []).map((r) => [r.day, Number(r.sum) || 0]));
+  return (costPerDay ?? []).map((r) => {
+    const cost = round((Number(r.usd) || 0) + (Number(r.orchestrator) || 0), 2);
+    const n = merged.get(r.day) ?? 0;
+    return { day: r.day, cost, merged: n, perTask: n > 0 ? round(cost / n, 2) : null, noMerge: n === 0 && cost > 0 };
+  });
+}
+
+/**
  * The whole statistics for the board.
  * @param {object} queue the queue (queue.json)
  * @param {object[]} rows the time log (timeCost.readRows); the "done" rows are enough
@@ -213,9 +232,31 @@ function orchestratorNote(orch) {
  *   costQueue: the queue for the cost figure (lib/costMeasures.js measuredQueue: without the tasks of a client that
  *   reports no usage); `queue` without it
  */
-function statistics(queue, rows, { now = Date.now(), tz = TK.TZ, cap = CONTEXT_CAP, sessionRows = null, costQueue = null } = {}) {
+/** A quarter of an hour (ms): every time zone's offset and change of offset falls on one, so the hour is the same within it. */
+const QUARTER_MS = 900_000;
+/**
+ * L.inNightWindow(window, t, tz) remembered per quarter hour (STATS-28D-SPEED-1: it formats a date in the time zone for
+ * every usage row of the window, most of a 28-day build's cost figures). The same answer; a time that is no number is
+ * asked as before.
+ */
+function nightTest(window, tz) {
+  const seen = new Map();
+  return (t) => {
+    if (!Number.isFinite(t)) return L.inNightWindow(window, t, tz);
+    const q = Math.floor(t / QUARTER_MS);
+    let v = seen.get(q);
+    if (v === undefined) {
+      v = L.inNightWindow(window, q * QUARTER_MS, tz);
+      seen.set(q, v);
+    }
+    return v;
+  };
+}
+
+function statistics(queue, rows, { now = Date.now(), tz = TK.TZ, cap = CONTEXT_CAP, sessionRows = null, costQueue = null, windowDays = WINDOW_DAYS } = {}) {
   const g = { ...L.DEFAULT_LIMITS, ...(queue?.limits ?? {}) };
-  const days = daysBackward(now, WINDOW_DAYS, tz);
+  const win = windowOf(windowDays);
+  const days = daysBackward(now, win, tz);
   const inWindow = new Set(days);
   const last7 = new Set(days.slice(-DONE_DAYS));
   const today = days[days.length - 1];
@@ -237,9 +278,10 @@ function statistics(queue, rows, { now = Date.now(), tz = TK.TZ, cap = CONTEXT_C
     if (addedAt.has(d)) addedAt.set(d, addedAt.get(d) + 1);
   }
   const inOutPerDay = days.map((d) => ({ day: d, in: addedAt.get(d), out: perDay.get(d).sum }));
-  const last = inOutPerDay.slice(-DONE_DAYS);
-  const inSum = last.reduce((s, r) => s + r.in, 0);
-  const outSum = last.reduce((s, r) => s + r.out, 0);
+  // ST-B: the average per day over the whole window the page picked (7, 14 or 28 days).
+  const inSum = inOutPerDay.reduce((s, r) => s + r.in, 0);
+  const outSum = inOutPerDay.reduce((s, r) => s + r.out, 0);
+  const growing = growingTwoWeeks(queue, now, tz);
 
   // ---- Time from question to answer (responseTimes). Shown only with enough resolutions with a time. ----
   const responseTimes = responseTimesOf(queue);
@@ -275,11 +317,12 @@ function statistics(queue, rows, { now = Date.now(), tz = TK.TZ, cap = CONTEXT_C
   // ---- Usage (the time log): per day, with the night share ----
   const window = L.parseNightWindow(g.nightWindow) ?? L.parseNightWindow(L.DEFAULT_LIMITS.nightWindow);
   const cost = new Map(days.map((d) => [d, { day: d, usd: 0, night: 0 }]));
+  const night = nightTest(window, tz);
   for (const h of TK.usageEvents(rows ?? [], tz)) {
     const row = cost.get(h.day);
     if (!row) continue;
     row.usd += h.usd;
-    if (L.inNightWindow(window, Date.parse(h.time), tz)) row.night += h.usd;
+    if (night(Date.parse(h.time))) row.night += h.usd; // node-safety-ok: nightTest passes a NaN on unchanged
   }
   // ST-DATA-1: the orchestrator's own cost per day beside the subagents' (usd above is the subagents only).
   const orch = orchestratorPerDay(sessionRows, days, tz);
@@ -307,14 +350,22 @@ function statistics(queue, rows, { now = Date.now(), tz = TK.TZ, cap = CONTEXT_C
   const costPerMerged = CE.perMergedChange({
     queue: costQueue ?? queue,
     events: TK.usageEvents(rows ?? [], tz),
-    from: now - WINDOW_DAYS * 86_400_000,
+    from: now - win * 86_400_000,
     to: now + 1,
   });
 
   const dailyBudget = Number(g.dailyBudget);
+  const donePerDay = [...perDay.values()];
+  const costPerDay = [...cost.values()].map((r) => ({
+    day: r.day,
+    usd: round(r.usd, 2),
+    night: round(r.night, 2),
+    // The orchestrator's own cost that day (null: no reading that day); usd stays the subagents only.
+    orchestrator: orch.byDay.has(r.day) ? round(orch.byDay.get(r.day), 2) : null,
+  }));
   return {
-    windowDays: WINDOW_DAYS,
-    doneDays: DONE_DAYS,
+    windowDays: win,
+    doneDays: win,
     nightWindow: g.nightWindow,
     keyFigures: {
       finished: finished.filter((o) => last7.has(TK.dayFor(o.done, tz))).length,
@@ -329,12 +380,14 @@ function statistics(queue, rows, { now = Date.now(), tz = TK.TZ, cap = CONTEXT_C
         g.dailyBudget != null && Number.isFinite(dailyBudget) && dailyBudget > 0
           ? dailyBudget
           : null,
-      // Per day on average over the last 7 days; net > 0 means the queue is growing.
+      // Per day on average over the window; net > 0 means the queue is growing.
       inOut: {
-        in: round(inSum / DONE_DAYS, 1),
-        out: round(outSum / DONE_DAYS, 1),
-        net: round((inSum - outSum) / DONE_DAYS, 1),
+        in: round(inSum / win, 1),
+        out: round(outSum / win, 1),
+        net: round((inSum - outSum) / win, 1),
       },
+      // ST-B: more added than done in both of the last two weeks (always 14 days, whatever the window).
+      growing,
       // The batch queue is counted separately (waiting to be packed, not to be started).
       batchQueue: batchQueueNumber(queue),
       responseTime:
@@ -342,7 +395,7 @@ function statistics(queue, rows, { now = Date.now(), tz = TK.TZ, cap = CONTEXT_C
           ? { median: round(median(responseTimes)), count: responseTimes.length }
           : null,
     },
-    donePerDay: [...perDay.values()],
+    donePerDay,
     inOutPerDay,
     perClass: CLASSES.map((cls) => {
       const k = perClass.get(cls);
@@ -354,13 +407,9 @@ function statistics(queue, rows, { now = Date.now(), tz = TK.TZ, cap = CONTEXT_C
         estimateAverage: k.estimate.length ? round(average(k.estimate)) : null,
       };
     }),
-    costPerDay: [...cost.values()].map((r) => ({
-      day: r.day,
-      usd: round(r.usd, 2),
-      night: round(r.night, 2),
-      // The orchestrator's own cost that day (null: no reading that day); usd stays the subagents only.
-      orchestrator: orch.byDay.has(r.day) ? round(orch.byDay.get(r.day), 2) : null,
-    })),
+    costPerDay,
+    // BOARD-COST-PER-MERGE-DAY-1: each day's whole cost / the tasks merged that day (the chart after Cost per day).
+    costPerMergedDay: costPerMergedDays(costPerDay, donePerDay),
     // The state of the orchestrator part: ok, empty (no session usage logged), too-few (fewer than ORCH_MIN_DAYS days)
     // or error (the board says which).
     orchestratorDays: { state: orch.state, days: orch.days, min_days: ORCH_MIN_DAYS, error: orch.error ?? null, note: orchestratorNote(orch) },
@@ -378,8 +427,33 @@ function statistics(queue, rows, { now = Date.now(), tz = TK.TZ, cap = CONTEXT_C
     models: [...models.entries()]
       .map(([model, count]) => ({ model, count }))
       .sort((a, b) => b.count - a.count),
-    metrics: transcriptMetrics(rows, now),
+    metrics: transcriptMetrics(rows, now, win),
   };
+}
+
+/**
+ * ST-B: true when more tasks were added than finished in each of the last two weeks (days 14 to 8 back and the last 7),
+ * entries outside the queue left out. Independent of the page's window, so a 7-day page still sees two weeks.
+ */
+function growingTwoWeeks(queue, now = Date.now(), tz = TK.TZ) {
+  const days = daysBackward(now, 14, tz);
+  const first = new Set(days.slice(0, 7));
+  const second = new Set(days.slice(7));
+  const net = [0, 0];
+  for (const o of queue?.tasks ?? []) {
+    if (!o || L.isExternalRow(o)) continue;
+    if (o.added_at) {
+      const d = TK.dayFor(o.added_at, tz);
+      if (first.has(d)) net[0] += 1;
+      else if (second.has(d)) net[1] += 1;
+    }
+  }
+  for (const o of doneInWindow(queue, days, tz)) {
+    const d = TK.dayFor(o.done, tz);
+    if (first.has(d)) net[0] -= 1;
+    else if (second.has(d)) net[1] -= 1;
+  }
+  return net[0] > 0 && net[1] > 0;
 }
 
 /** The number of tools the Statistics tab lists (top by calls). */
@@ -389,9 +463,9 @@ const METRICS_TOOLS = 10;
  * error rate, the API errors, the active time and the killed agents, the last WINDOW_DAYS days. Kept apart from
  * `statistics` to keep merges simple.
  */
-function transcriptMetrics(rows, now = Date.now()) {
+function transcriptMetrics(rows, now = Date.now(), windowDays = WINDOW_DAYS) {
   const m = require('./transcriptMetrics.js').metricsSummary(rows ?? [], {
-    from: now - WINDOW_DAYS * 86_400_000,
+    from: now - windowOf(windowDays) * 86_400_000,
     to: now + 1,
   });
   return { ...m, tools: m.tools.slice(0, METRICS_TOOLS) };
@@ -400,6 +474,9 @@ function transcriptMetrics(rows, now = Date.now()) {
 module.exports = {
   WINDOW_DAYS,
   DONE_DAYS,
+  WINDOWS,
+  windowOf,
+  growingTwoWeeks,
   CONTEXT_CAP,
   CLASSES,
   AGE_PERCENTILE,
@@ -417,4 +494,6 @@ module.exports = {
   transcriptMetrics,
   ORCH_MIN_DAYS,
   orchestratorPerDay,
+  costPerMergedDays,
+  nightTest,
 };

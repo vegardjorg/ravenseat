@@ -346,9 +346,9 @@ describe('the merge gate and the review items', () => {
       /track worktree/,
     );
 
-    const c1 = p.run(['review-item', 'A', 'reviewer#1:M1', '--commit', fixSha]);
+    const c1 = p.run(['review-item', 'A', 'reviewer#1:M1', '--commit', fixSha, '--fixed-elsewhere', 'the track commit fixes it, its message names no key']);
     expect(c1.code, c1.all).toBe(0);
-    const c0 = p.run(['review-item', 'A', 'reviewer#1:H1', '--commit', fixSha]);
+    const c0 = p.run(['review-item', 'A', 'reviewer#1:H1', '--commit', fixSha, '--fixed-elsewhere', 'the track commit fixes it, its message names no key']);
     expect(c0.code, c0.all).toBe(0);
     const c3 = p.run(['review-item', 'A', '--defer-all-L']);
     expect(c3.code, c3.all).toBe(0);
@@ -697,7 +697,7 @@ describe('items closed with commits: a round, a fix in another file, a map (IN-1
     // A commit that changes another file: only the item without a file closes; the two on lib/A.ts are named.
     fs.writeFileSync(path.join(p.worktree, 'lib', 'other.ts'), 'export const o = 1;\n');
     p.g(['add', '--', 'lib/other.ts'], p.worktree);
-    p.g(['commit', '-q', '-m', 'chore: other'], p.worktree);
+    p.g(['commit', '-q', '-m', 'chore: other, reviewer#1:L2'], p.worktree);
     const other = p.g(['rev-parse', 'queue/A']);
     const r1 = p.run(['review-item', 'A', '--round', '1', '--commit', other]);
     expect(r1.code, r1.all).toBe(0);
@@ -709,7 +709,8 @@ describe('items closed with commits: a round, a fix in another file, a map (IN-1
     fs.writeFileSync(path.join(p.worktree, 'lib', 'A.ts'), 'export const a = Number(1);\n');
     p.g(['commit', '-q', '-am', 'fix: A'], p.worktree);
     const fix = p.g(['rev-parse', 'queue/A']);
-    const r2 = p.run(['review-item', 'A', '--round', '1', '--commit', fix]);
+    p.g(['commit', '-q', '--amend', '-m', 'fix: A (reviewer#1:M1, reviewer#1:L1)'], p.worktree);
+    const r2 = p.run(['review-item', 'A', '--round', '1', '--commit', p.g(['rev-parse', 'queue/A'])]);
     expect(r2.code, r2.all).toBe(0);
     expect(r2.all).toMatch(/A reviewer#1:M1 closed: fixed/);
     expect(r2.all).toMatch(/A reviewer#1:L1 closed: fixed/);
@@ -766,7 +767,7 @@ describe('items closed with commits: a round, a fix in another file, a map (IN-1
     q.tasks.push({ ...a, id: 'T', title: 'Task T', status: 'waiting', branch: undefined, started: undefined, owned_files: ['lib/t.ts'], review_items: [] });
     fs.writeFileSync(file, JSON.stringify(q));
     fs.writeFileSync(path.join(p.worktree, 'lib', 'A.ts'), 'export const a = Number(3);\n');
-    p.g(['commit', '-q', '-am', 'fix: A again'], p.worktree);
+    p.g(['commit', '-q', '-am', 'fix: A again (reviewer#1:M3, reviewer#1:L6)'], p.worktree);
     const fix = p.g(['rev-parse', 'queue/A']);
     const rowsBefore = p.findingRows().length;
     // The registration each call makes rewrites the file in the queue's own form: compare the tasks from here on.
@@ -804,6 +805,36 @@ describe('items closed with commits: a round, a fix in another file, a map (IN-1
   });
 });
 
+describe('--defer-all-L on a review-rest task (WEEKEND-REVIEW-1 D5)', () => {
+  it('places the LOWs in one new rest task, whose own LOWs then stay open: never wont-fix, never a chain', () => {
+    const p = reviewed();
+    const file = path.join(p.folder, 'queue.json');
+    const label = (labels: string[]) => {
+      const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+      q.tasks.find((t: Task) => t.id === 'A').labels = labels;
+      q.tasks = q.tasks.filter((t: Task) => t.id === 'A');
+      fs.writeFileSync(file, JSON.stringify(q));
+    };
+    label(['review-rest']);
+    const d = p.run(['review-item', 'A', '--defer-all-L']);
+    expect(d.code, d.all).toBe(0);
+    expect(d.all).toMatch(/1 deferrable LOW finding\(s\) placed in A-RV1 \(new review-rest task\)/);
+    expect(p.find().review_items?.find((x) => x.key === 'reviewer#1:L1')?.disposition).toMatchObject({ kind: 'batch', ref: 'A-RV1' });
+    expect(p.find('A-RV1')).toMatchObject({ labels: ['review-rest', 'rest-of-rest'] });
+
+    // The rest of a rest: no open rest task to take it, and no new one is made.
+    reopenAs(p, 'reviewer#1:L1', ['reviewer#1:L7']);
+    label(['review-rest', 'rest-of-rest']);
+    const again = p.run(['review-item', 'A', '--defer-all-L']);
+    expect(again.code, again.all).toBe(0);
+    expect(again.all).toMatch(/1 deferrable LOW finding\(s\) stay open: .*reviewer#1:L7/);
+    expect(again.all).not.toMatch(/ placed in /);
+    expect(p.run(['review-item', 'A', 'reviewer#1:L7', '--batch']).all).toMatch(/Not closed: A is a review-rest task/);
+    expect(p.find().review_items?.find((x) => x.key === 'reviewer#1:L7')).toMatchObject({ status: 'open', disposition: null });
+    expect(p.find('A-RV1')).toBeUndefined();
+  });
+});
+
 describe('a fix round after the review (IN-10 #45, #41)', () => {
   it('--defer-all-L skips a LOW whose line a later branch commit changed, and a green delta review closes the fixed M', () => {
     const p = reviewed();
@@ -816,7 +847,7 @@ describe('a fix round after the review (IN-10 #45, #41)', () => {
     // The resume detached the old worktree (WT-FREE-B); the new agent's prepare-track --continue re-attaches it.
     p.g(['switch', '-q', 'queue/A'], p.worktree);
     fs.writeFileSync(path.join(p.worktree, 'lib', 'A.ts'), 'export const a = Number(1);\n');
-    p.g(['commit', '-q', '-am', 'fix: A'], p.worktree);
+    p.g(['commit', '-q', '-am', 'fix: A', '-m', 'FIXES reviewer#1:M1, reviewer#1:L1'], p.worktree);
     const fix = p.g(['rev-parse', 'queue/A']);
 
     // L1 sits on the changed line: skipped and named, not moved to a batch task.
@@ -830,6 +861,12 @@ describe('a fix round after the review (IN-10 #45, #41)', () => {
     p.report(`${RES}\n\n# Report A, fix round\n`);
     const r2 = p.run(['receive', 'A']);
     expect(r2.code, r2.all).toBe(0);
+    // WEEKEND-REVIEW-1: the FIXES line closes nothing. The items carry the claim, stay open, and the reviewers see it.
+    expect(r2.all).toMatch(/CLAIMED FIXED \(the track's word, not verified\): 2 review item\(s\) stay open/);
+    for (const key of ['reviewer#1:M1', 'reviewer#1:L1'])
+      expect(p.find().review_items?.find((x) => x.key === key)).toMatchObject({ status: 'open', disposition: null, claimed_fixed: { sha: fix } });
+    const previous = fs.readFileSync(path.join(String(p.find().review_package), 'previous-findings.md'), 'utf8');
+    expect(previous).toMatch(/not verified[\s\S]*- reviewer#1:M1: claimed fixed in /);
     p.reviewer('rev2', 'reviewer', 'FINDINGS H=0 M=0 L=0', after(p.find().review_at, 1));
     const l = p.run(['review-item', 'A']);
     expect(l.code, l.all).toBe(0);
@@ -1013,5 +1050,282 @@ describe('PARTIAL: receive and merge follow one rule (PARTIAL-AGREE-1)', () => {
     const m = p.run(['merge', 'A', '--without-fill']);
     expect(m.code).not.toBe(0);
     expect(m.all).toMatch(/open review item/);
+  });
+});
+
+// FIX-BRIEF-FINDINGS-1 (seen 18.12): with open review items and no findings file, resume --reason fix said "Round cause:
+// unclear (no findings with a severity and no red check)" and wrote a brief with only the generic fix-round text. Now
+// the open H/M items go into the brief and the round's findings file, and give the cause (cli/run.mjs openFixItems).
+describe('resume --reason fix with open review items and no findings file', () => {
+  it('writes the open M item into the fix brief and gives review-M as the round cause, not unclear', () => {
+    const p = project();
+    const file = path.join(p.folder, 'queue.json');
+    const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const item = (key: string, severity: string, line: number, text: string, status = 'open') => ({
+      key,
+      code: key.split(':')[1],
+      status,
+      severity,
+      mark: 'mechanical',
+      // A code kind (lib/errorRoute.js): the round goes on without an owner call.
+      class: 'correctness',
+      file: 'lib/A.ts',
+      line,
+      text,
+      reviewer: 'reviewer',
+      round: 1,
+      disposition: null,
+    });
+    q.tasks[0].review_items = [
+      item('reviewer-tests#1:M1', 'M', 7, 'the new branch has no test that fails without the fix'),
+      item('reviewer#1:L1', 'L', 2, 'an open low one, listed after the M (FIXBRIEF-EMPTY-1)'),
+      item('reviewer#1:M2', 'M', 3, 'a closed one that stays out too', 'closed'),
+    ];
+    fs.writeFileSync(file, JSON.stringify(q));
+    const r = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(r.code, r.all).toBe(0);
+    expect(r.all).toMatch(/Round cause: review-M \(1 MEDIUM finding\(s\) in the open review items: reviewer-tests#1:M1, reviewer#1:L1\)/);
+    expect(r.all).not.toMatch(/Round cause: unclear/);
+    expect((p.find().resumed as { cause?: string }[] | undefined)?.at(-1)?.cause).toBe('review-M');
+    const scratch = path.join(p.folder, 'scratch');
+    const prompt = fs.readFileSync(path.join(scratch, 'prompt-A-r1.md'), 'utf8');
+    expect(prompt).toContain('- reviewer-tests#1:M1 M mechanical lib/A.ts:7: the new branch has no test that fails without the fix');
+    // FIXBRIEF-EMPTY-1 (FR-144): every open item is listed, the LOW too, after the MEDIUM; a closed one stays out.
+    const lowAt = prompt.indexOf('- reviewer#1:L1 L mechanical lib/A.ts:2: an open low one');
+    expect(lowAt).toBeGreaterThan(prompt.indexOf('- reviewer-tests#1:M1 M'));
+    expect(prompt).not.toContain('reviewer#1:M2');
+    expect(prompt).not.toMatch(/There are no review findings for this round/);
+    // The items are the round's findings file too, so a --new-agent retry and the delta review read them.
+    expect(fs.readFileSync(path.join(scratch, 'findings-A-r1.md'), 'utf8')).toContain('reviewer-tests#1:M1');
+  });
+
+  it('refuses with one line when the reviewed task has no open item, no findings file and no red check (FR-144)', () => {
+    const p = project();
+    const file = path.join(p.folder, 'queue.json');
+    const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+    q.tasks[0].review_items = [
+      { key: 'reviewer#1:M1', code: 'M1', status: 'closed', severity: 'M', mark: 'mechanical', file: 'lib/A.ts', line: 1, text: 'placed', reviewer: 'reviewer', round: 1, disposition: { kind: 'batch', ref: 'batch' } },
+    ];
+    fs.writeFileSync(file, JSON.stringify(q));
+    const r = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(r.code).not.toBe(0);
+    expect(r.all).toMatch(/NO FIX ROUND: A has no open review item, no findings file, no red gate or done command/);
+    expect(r.all).not.toMatch(/Round cause/);
+    expect(p.find().resumed ?? []).toEqual([]);
+    expect(fs.existsSync(path.join(p.folder, 'scratch', 'prompt-A-r1.md'))).toBe(false);
+  });
+
+  const closedOnly = (q: { tasks: Record<string, unknown>[] }) => {
+    q.tasks[0].review_items = [
+      { key: 'reviewer#1:M1', code: 'M1', status: 'closed', severity: 'M', mark: 'mechanical', file: 'lib/A.ts', line: 1, text: 'placed', reviewer: 'reviewer', round: 1, disposition: { kind: 'batch', ref: 'batch' } },
+    ];
+  };
+
+  // KS-S61 review (reviewer-tests#2:M1): a task back from a park may have its conflict found by the re-entry check, which
+  // runs after the refusal point, so a re-entry is never refused.
+  it('a reviewed task with every item closed but back from a park (reentry) is not refused', () => {
+    const p = project();
+    const file = path.join(p.folder, 'queue.json');
+    const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+    closedOnly(q);
+    q.tasks[0].reentry = { at: new Date().toISOString(), by: 'continue' };
+    fs.writeFileSync(file, JSON.stringify(q));
+    const r = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(r.all).not.toMatch(/NO FIX ROUND/);
+    expect(r.code, r.all).toBe(0);
+    expect(fs.existsSync(path.join(p.folder, 'scratch', 'prompt-A-r1.md'))).toBe(true);
+  });
+
+  // KS-S61 review (tests#2:L1): open LOW items only: the brief lists them and the cause line names them.
+  it('open LOW items only: the brief lists them and the cause line names them, not "no findings with a severity"', () => {
+    const p = project();
+    const file = path.join(p.folder, 'queue.json');
+    const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+    q.tasks[0].review_items = [
+      { key: 'reviewer#1:L1', code: 'L1', status: 'open', severity: 'L', mark: 'fix-round', class: 'correctness', file: 'lib/A.ts', line: 4, text: 'a low one the round fixes', reviewer: 'reviewer', round: 1, disposition: null },
+    ];
+    fs.writeFileSync(file, JSON.stringify(q));
+    const r = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(r.code, r.all).toBe(0);
+    expect(r.all).toMatch(/Round cause: unclear \(1 open LOW review item\(s\) only: reviewer#1:L1\)/);
+    expect(r.all).not.toMatch(/no findings with a severity/);
+    expect(fs.readFileSync(path.join(p.folder, 'scratch', 'prompt-A-r1.md'), 'utf8')).toContain('- reviewer#1:L1 L fix-round lib/A.ts:4: a low one the round fixes');
+  });
+});
+
+// FIXBRIEF-EMPTY-1 (FR-145, FR-147): review-item closes a reviewer-tests finding with the commit that adds its test, and
+// --map moves a before-merge LOW to a task with --note (kind task, never a rejection).
+describe('review-item: a test commit for a reviewer-tests finding, and a before-merge LOW moved by --map', () => {
+  const item = (key: string, over: Record<string, unknown> = {}) => ({
+    key,
+    code: key.split(':')[1],
+    status: 'open',
+    severity: 'M',
+    mark: 'mechanical',
+    class: 'correctness',
+    file: 'lib/A.ts',
+    line: 1,
+    text: 'the new branch has no test',
+    reviewer: key.split('#')[0],
+    round: 1,
+    disposition: null,
+    ...over,
+  });
+  const withItems = (p: Project, items: object[], more: object[] = []) => {
+    const file = path.join(p.folder, 'queue.json');
+    const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+    q.tasks[0].review_items = items;
+    q.tasks.push(...more);
+    fs.writeFileSync(file, JSON.stringify(q));
+  };
+
+  it('--round 1 --commit closes a reviewer-tests finding when the commit adds a test file of the named file (FR-145)', () => {
+    const p = project();
+    withItems(p, [
+      item('reviewer-tests#1:M1'),
+      item('reviewer-tests#1:M2', { file: 'lib/c.ts', text: 'c has no test' }),
+      item('reviewer#1:M3', { text: 'not a tests finding: the file rule stands' }),
+    ]);
+    fs.mkdirSync(path.join(p.worktree, 'lib', '__tests__'), { recursive: true });
+    fs.writeFileSync(path.join(p.worktree, 'lib', '__tests__', 'A.test.ts'), "import { a } from '../A';\n");
+    p.g(['add', '--', 'lib/__tests__/A.test.ts'], p.worktree);
+    p.g(['commit', '-q', '-m', 'test: A'], p.worktree);
+    const sha = p.g(['rev-parse', 'queue/A']);
+    const r = p.run(['review-item', 'A', '--round', '1', '--commit', sha]);
+    expect(r.code, r.all).toBe(0);
+    expect(r.all).toMatch(/A reviewer-tests#1:M1 closed: fixed .*fixed by a test of lib\/A\.ts: lib\/__tests__\/A\.test\.ts/);
+    expect(r.all).toMatch(/not closed: reviewer-tests#1:M2 .*does not change lib\/c\.ts/);
+    expect(r.all).toMatch(/not closed: reviewer#1:M3 .*does not change lib\/A\.ts/);
+    const byKey = (k: string) => p.find().review_items?.find((x) => x.key === k);
+    expect(byKey('reviewer-tests#1:M1')?.disposition).toMatchObject({ kind: 'fixed', ref: sha });
+    expect(byKey('reviewer-tests#1:M2')?.status).toBe('open');
+    expect(byKey('reviewer#1:M3')?.status).toBe('open');
+  });
+
+  it('a unique stem: a test in another folder (tests/orchestrator/lib/__tests__/testRun.test.ts) closes a finding on cli/testRun.mjs through git ls-files (FR-145, KS-S61 review tests#4:M1)', () => {
+    const p = project();
+    // The named file is tracked on the base (git ls-files in the repo lists it); the fix commit adds only the test, in a
+    // folder that is not the named file's, so only the unique-stem rule (checkCommit -> repoFiles) can close the item.
+    fs.mkdirSync(path.join(p.repo, 'cli'), { recursive: true });
+    fs.writeFileSync(path.join(p.repo, 'cli', 'testRun.mjs'), 'export const run = 1;\n');
+    p.g(['add', '--', 'cli/testRun.mjs']);
+    p.g(['commit', '-q', '-m', 'feat: testRun']);
+    withItems(p, [item('reviewer-tests#1:M1', { file: 'cli/testRun.mjs', text: 'testRun has no test' })]);
+    const dir = path.join(p.worktree, 'tests', 'orchestrator', 'lib', '__tests__');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'testRun.test.ts'), "import { run } from '../../../../cli/testRun.mjs';\n");
+    p.g(['add', '--', 'tests/orchestrator/lib/__tests__/testRun.test.ts'], p.worktree);
+    p.g(['commit', '-q', '-m', 'test: testRun'], p.worktree);
+    const sha = p.g(['rev-parse', 'queue/A']);
+    const r = p.run(['review-item', 'A', '--round', '1', '--commit', sha]);
+    expect(r.code, r.all).toBe(0);
+    expect(r.all).toMatch(
+      /A reviewer-tests#1:M1 closed: fixed .*fixed by a test of cli\/testRun\.mjs: tests\/orchestrator\/lib\/__tests__\/testRun\.test\.ts/,
+    );
+    expect(p.find().review_items?.find((x) => x.key === 'reviewer-tests#1:M1')?.disposition).toMatchObject({
+      kind: 'fixed',
+      ref: sha,
+    });
+  });
+
+  it('cicd-RV115: a same-stem file added only on the branch makes the stem ambiguous, so a test in another folder does not close it (KS-S61 tests#4:L1)', () => {
+    const p = project();
+    fs.mkdirSync(path.join(p.repo, 'cli'), { recursive: true });
+    fs.writeFileSync(path.join(p.repo, 'cli', 'testRun.mjs'), 'export const run = 1;\n');
+    p.g(['add', '--', 'cli/testRun.mjs']);
+    p.g(['commit', '-q', '-m', 'feat: testRun']);
+    withItems(p, [item('reviewer-tests#1:M1', { file: 'cli/testRun.mjs', text: 'testRun has no test' })]);
+    // The branch adds a second non-test testRun (only in its own tree, never in the main tree's index) and the test.
+    fs.mkdirSync(path.join(p.worktree, 'lib'), { recursive: true });
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'testRun.js'), 'module.exports = 2;\n');
+    const dir = path.join(p.worktree, 'tests', 'orchestrator', 'lib', '__tests__');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'testRun.test.ts'), "import { run } from '../../../../cli/testRun.mjs';\n");
+    p.g(['add', '--', 'lib/testRun.js', 'tests/orchestrator/lib/__tests__/testRun.test.ts'], p.worktree);
+    p.g(['commit', '-q', '-m', 'test: testRun'], p.worktree);
+    const sha = p.g(['rev-parse', 'queue/A']);
+    const r = p.run(['review-item', 'A', '--round', '1', '--commit', sha]);
+    // Red before: the main tree's index alone saw one testRun, so the unique-stem rule closed the item.
+    expect(r.all).not.toMatch(/reviewer-tests#1:M1 closed/);
+    expect(p.find().review_items?.find((x) => x.key === 'reviewer-tests#1:M1')?.status).toBe('open');
+  });
+
+  it('--map moves a before-merge LOW to a task with --note, as kind task; without --note the map changes nothing (FR-147)', () => {
+    const p = project();
+    const file = path.join(p.folder, 'queue.json');
+    const a0 = JSON.parse(fs.readFileSync(file, 'utf8')).tasks[0];
+    const t = { ...a0, id: 'T', title: 'Task T', status: 'waiting', branch: undefined, started: undefined, owned_files: ['lib/t.ts'], review_items: [] };
+    withItems(p, [item('reviewer#1:L1', { severity: 'L', mark: 'before-merge', file: null, line: null, text: 'a WIRE line on a file the track only reads' })], [t]);
+    const refused = p.run(['review-item', 'A', '--map', 'reviewer#1:L1=T']);
+    expect(refused.code).not.toBe(0);
+    expect(refused.all).toMatch(/Nothing changed.*\n.*needs one sentence, --note/);
+    const r = p.run(['review-item', 'A', '--map', 'reviewer#1:L1=T', '--note', 'the WIRE line lands with T']);
+    expect(r.code, r.all).toBe(0);
+    expect(r.all).toMatch(/A reviewer#1:L1 closed: task T \(the WIRE line lands with T\)/);
+    expect(p.find().review_items?.[0]?.disposition).toMatchObject({ kind: 'task', ref: 'T', note: 'the WIRE line lands with T' });
+    expect(JSON.stringify(p.find('T').bonus)).toContain('reviewer#1:L1');
+    expect(p.findingRows().at(-1)?.disposition?.kind).toBe('task');
+  });
+});
+
+// CLW-3: a reviewer run by hand in another client answers in a file in the review folder (<scratch>/rev-<id>,
+// review_package): review-<type>-<client>.md, with the binding line of its prompt copied in. The rules are unit tested
+// in lib/__tests__/reviewFileReports.test.ts; these smoke tests run them through receive and merge.
+describe('reviewer FINDINGS from a file feed the merge gate (CLW-3)', () => {
+  /** Task A received, and a writer for the hand-run reviewer's answer file (mtime after the receive). */
+  const received = () => {
+    const p = project({ review: { missingStop: true } });
+    p.report(`${RES}\n\n# Report A\n`);
+    const rec = p.run(['receive', 'A']);
+    expect(rec.code, rec.all).toBe(0);
+    const binding = p.promptOf('reviewer').match(/Review binding: commit [0-9a-f]{40}, review round \d+/)?.[0] ?? '';
+    expect(binding).not.toBe('');
+    const answer = (name: string, text: string) => {
+      const file = path.join(String(p.find().review_package), name);
+      fs.writeFileSync(file, text);
+      const t = Date.now() / 1000 + 120;
+      fs.utimesSync(file, t, t);
+    };
+    return { p, binding, answer };
+  };
+
+  it('an unbound file report is not counted; a bound HIGH in review-reviewer-codex.md stops the merge and becomes an item', () => {
+    const { p, binding, answer } = received();
+    answer('review-reviewer-codex.md', 'FINDINGS H=0 M=0 L=0');
+    const unbound = p.run(['merge', 'A', '--without-fill']);
+    expect(unbound.code).not.toBe(0);
+    expect(unbound.all).toMatch(/reviewer answered in review-reviewer-codex\.md with no review binding line/);
+    answer('review-reviewer-codex.md', `${binding}\n\nFINDINGS H=1 M=0 L=0\nFINDING H1 H fix-round access-control @ lib/A.ts:1 | no check`);
+    const tip = p.g(['rev-parse', 'develop']);
+    const m = p.run(['merge', 'A', '--without-fill']);
+    expect(m.code).not.toBe(0);
+    expect(m.all).toMatch(/HIGH finding\(s\) in the newest review: reviewer H=1/);
+    expect(p.g(['rev-parse', 'develop'])).toBe(tip);
+    expect((p.find().review_items ?? []).map((x) => x.key)).toContain('reviewer#1:H1');
+  });
+
+  it('a bound clean file report passes the gate; a file of a client the host runs as an agent is ignored', () => {
+    const { p, binding, answer } = received();
+    answer('review-reviewer-claude.md', `${binding}\n\nFINDINGS H=0 M=0 L=0`);
+    expect(p.run(['merge', 'A', '--without-fill']).all).toMatch(/no FINDINGS report after the last receive from reviewer/);
+    answer('review-reviewer-antigravity.md', `${binding}\n\nFINDINGS H=0 M=0 L=0`);
+    const m = p.run(['merge', 'A', '--without-fill']);
+    expect(m.code, m.all).toBe(0);
+    expect(m.all).not.toMatch(/no FINDINGS report/);
+    expect(p.find().status).toBe('done');
+  });
+});
+
+// REVIEW-GATE-HOLES-1 (audit 18.12 #5): a hand `set <id> done` (the end of a report delivery, class U) runs the merge's
+// review gate and registers the findings first, so a bound HIGH stops it as it stops merge. Pure rules:
+// lib/__tests__/reviewGateHoles.test.ts.
+describe('set done runs the review gate', () => {
+  it('a bound HIGH stops set done, with the finding registered as an open item', () => {
+    const p = reviewed({}, 'FINDINGS H=1 M=0 L=0\nFINDING H1 H fix-round access-control @ lib/A.ts:1 | no check');
+    const s = p.run(['set', 'A', 'done']);
+    expect(s.code).not.toBe(0);
+    expect(s.all).toContain('A is not set done: HIGH finding');
+    expect(p.find().status).toBe('review');
+    expect((p.find().review_items ?? []).map((x) => [x.key, x.status])).toEqual([['reviewer#1:H1', 'open']]);
   });
 });

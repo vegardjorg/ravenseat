@@ -20,7 +20,7 @@
 const HELP_TEXTS = Object.freeze({
   // ---- TIP-1: the Statistics windows (the review's defaults Q1 and Q2) ----
   'stat.window': {
-    tip: 'Statistics counts the last 14 days, unless a card names another window.',
+    tip: 'Statistics counts the window picked here (7, 14 or 28 days; 14 by default), unless a card shows its own window as a chip.',
     help: 'statistics',
   },
   'stat.efficiency.window': {
@@ -35,33 +35,34 @@ const HELP_TEXTS = Object.freeze({
       settings: ['limits.dailyBudget', 'limits.nightRun'],
     },
   },
+  'stat.chart.costPerMergedDay': {
+    tip: "Each day's cost (orchestrator included) / the tasks merged that day, at the tokens' list price (API equivalent), not the invoice. Cost and no merge: 'no merge'.",
+    more: {
+      text: 'A rising line means each merged task costs more: look for fix rounds, large tasks or work that never merged.',
+    },
+  },
   'stat.chart.costPhases': {
     tip: "Each class's measured cost split in build, review and fix rounds. A task gets its phase cost when ravenseat set marks it done.",
     more: {
       text: 'Over a quarter in fix rounds: the tasks are too large or the done command is unclear; split D tasks.',
-      settings: ['maxFixRounds'],
     },
   },
   'stat.chart.tokens': {
-    tip: 'Cost per token kind per day. Cache read is cheap; cache write is context sent again after a pause or a new agent.',
+    tip: 'Cost per token kind per day. Cache write is context sent again after a pause or a new agent; a cache expiry is a pause longer than the cache lasts.',
     more: {
-      text: 'Cache write over 30 % of the cost: the context is written again. Smaller tasks or fewer pauses help.',
-      settings: ['cost.contextThresholdK'],
+      text: 'Cache write over 30 % of the cost: the context is written again. Smaller tasks or fewer pauses (on a check slot or on you) help.',
+      settings: ['gateQueue.slots'],
     },
-  },
-  'stat.chart.cacheExpiry': {
-    tip: 'Cache expiries per day. A pause longer than the cache lifetime writes the whole context again, at the cache write price.',
-    more: { text: 'Many expiries: agents wait, on a gate slot or on an answer from you.', settings: ['gateQueue.slots'] },
   },
   'stat.chart.context': {
     tip: "Each dot is one track's context at its end. The cap is autoCompactWindow (settings.json) or the 300k default; near is over 80 % of it.",
-    more: { text: 'More than 1 in 5 near the cap: make the tasks smaller.', settings: ['fixRound.continueMaxContextK'] },
+    more: { text: 'More than 1 in 5 near the cap: make the tasks smaller.' },
   },
   'stat.chart.dialogNights': {
     tip: 'Minutes a permission dialog waited inside the night window, per night, from the time log. An alert is a notification sent while it waited.',
     more: {
       text: 'Many minutes most nights: the night stops on a dialog; let more run without asking, or get alerted sooner.',
-      settings: ['notify.afterMin', 'limits.nightWindow'],
+      settings: ['limits.nightWindow'],
     },
   },
   'stat.chart.queue': {
@@ -78,16 +79,144 @@ const HELP_TEXTS = Object.freeze({
   'stat.chart.machine': {
     tip: 'Fills and starts the load guard delayed (limited) or stopped per day because free memory was low.',
     more: {
-      text: 'Often limited or stopped: fewer tracks at a time, or a lower free memory level for all slots.',
-      settings: ['limits.maxConcurrent', 'loadGuard.allSlotsFreeMemoryPct'],
+      text: 'Often limited or stopped: fewer tracks at a time, or close other programs to free memory.',
+      settings: ['limits.maxConcurrent'],
     },
   },
   'stat.chart.gateWait': {
-    tip: 'How long a gate run waited for a free gate slot, per day. p50 is the typical wait; p95 is the slowest 1 in 20.',
-    more: { text: 'Wait p95 longer than the gate itself: more gate slots, if the machine has the memory.', settings: ['gateQueue.slots'] },
+    tip: 'How long a check run waited for a free check slot, per day. Typical is the middle wait (p50); slow is the slowest 1 in 20 (p95).',
+    more: { text: 'The slow wait longer than a typical check: more check slots, if the machine has the memory.', settings: ['gateQueue.slots'] },
   },
   'stat.chart.concurrency': {
-    tip: 'The typical (p50) gate time by the number of tracks running when the gate started (from the queue: started to delivered).',
-    more: { text: 'The gate time more than doubles from 2 to 4 tracks: lower the most at a time.', settings: ['limits.maxConcurrent'] },
+    tip: 'The typical check time by the number of tracks running when the check started. Under 5 runs it says too few.',
+    more: { text: 'The check time more than doubles from 2 to 4 tracks: lower the most at a time.', settings: ['limits.maxConcurrent'] },
   },
+  // ---- UX-3: one "?" toggletip in the header of every board page (the TIP-1 rollout) ----
+  'board.columns': {
+    tip: 'Cards move left to right: In queue, In progress, Review and Built. Ready now can start at once; Next up is what the queue starts in the next free slot.',
+    help: 'work',
+  },
+  'board.card': {
+    tip: 'A card is one task. Its letter is the risk class: K Small, D Medium, D+ Heavy, U Investigation.',
+    more: { text: 'The badges on a card say what it waits on or what is special about it; the legend in the help lists each one.' },
+    help: 'legend',
+  },
+  'panel.task': {
+    tip: 'The task panel: the actions first, then the mission the agent works from, and the technical facts under Details. Esc closes it.',
+    help: 'panel',
+  },
+  'decide.page': {
+    tip: 'What waits on you: owner questions, QA, proposals and stuck work, one card each. Number keys pick a choice, Enter takes the recommendation.',
+    help: 'waiting',
+  },
+  'plans.page': {
+    tip: 'The plan register: area, project and plan entry in the list, the details on the right. The copy buttons give the start line for /plans.',
+    help: 'plans',
+  },
+  'checks.page': {
+    tip: 'What your project has for checking its code (CI, gates, scripts, hooks), read from your files. Nothing here was run, so it shows what is set up.',
+    help: 'checks',
+  },
+  'timeline.page': {
+    tip: 'What ran, what runs now, and the queue played forward. Bars are rough; a step shows its typical finish and a safe estimate (85 %).',
+    help: 'timeline',
+  },
+  'graph.page': {
+    tip: 'Each circle is a task and each ? square an owner question. Arrows point from what must finish first to what waits. Select a task to light up its chain.',
+    more: { text: 'A B badge marks a task in the batch queue: it is packed into one track with others.' },
+  },
+  // ---- ST-B: the price note in the Statistics header ----
+  'stat.price': {
+    tip: 'Every $ here is the API list price of the measured tokens, not what your plan bills. On Pro or Max the quota is the real limit.',
+    help: 'statistics',
+  },
+  // ---- ST-C: the "?" on the figure cards of the Statistics sub-tabs (each figure's own definition is its tip) ----
+  'stat.card.delivery': {
+    tip: 'How often merged work needs another round: fix rounds, a red main branch, merge conflicts and defects found after merge. A rate over fewer than 5 tasks says too few.',
+    more: { text: 'Many fix rounds or defects after merge: smaller tasks and a clearer done command help most.' },
+  },
+  'stat.card.autonomy': {
+    tip: 'How much runs without you: your edits while a task ran, the longest stretch with no action from you, and what got fixed without you.',
+    more: { text: 'Many edits during tasks: write the mission sharper before the start, so the track does not need you.' },
+  },
+  'stat.card.reviewers': {
+    tip: 'What the reviewers and other controls caught, by level, and how often a reviewer run led to a fix round.',
+    more: { text: 'An optional reviewer that finds nothing for 20 runs costs time and tokens: turn it off.', settings: ['helpers'] },
+  },
+  'stat.card.gates': {
+    tip: 'Per check command: runs, red and flaky ones, the typical and the slow time (1 in 20). Under 5 runs a time says too few.',
+    more: { text: 'Never red and slow: move it from the quick gate to the full gate.', settings: ['gates.quick', 'gates.full'] },
+  },
+  'stat.card.models': {
+    tip: 'The measured cost per model over the window. A model without its own price is priced as the named one.',
+    more: { text: 'A large share on the strongest model for small tasks: a lighter model for those roles saves cost.' },
+  },
+  // ---- ST-INSIGHT-ROLES: the Roles & models card and the 1 h cache line ----
+  'stat.roles.card': {
+    tip: 'Agents per role, or tasks per model or effort, with cost and fix rate in the window. Fix rate is fix rounds per task: 40 % is 4 rounds in 10 tasks.',
+    more: {
+      text: 'A cheaper model or effort with a much higher fix rate can cost more than it saves. Under 5 shows too few.',
+    },
+  },
+  'stat.roles.cache1h': {
+    tip: 'Subagents write their cache for 1 hour at twice the 5 min price. It pays off only when reads come after a gap of more than 5 min.',
+    more: { text: 'The verdict: under 10 % of reads after 5 min, the 5 min cache is likely cheaper; 10 % or more, the 1h cache pays off.' },
+  },
+  'stat.roles.thinking': {
+    tip: "Thinking share of output: the part of each role's output tokens spent thinking, not on text or tool calls. An estimate.",
+    more: { text: 'A role that mostly thinks may do as well at a lower effort; check its fix rate in Roles and models first.' },
+  },
+  // ---- ST-INSIGHT-AUTONOMY: the Automatic steps and Agreement tables under Autonomy and your time ----
+  'stat.autonomy.steps': {
+    tip: 'Per automatic step (receive, defer, fix and others) in the window: runs that completed, runs that failed, and tasks someone had already started by hand.',
+    more: { text: 'Often failed: look at ravenseat autonomy for the reasons. Often by hand first: the step may be safe to leave to the queue.' },
+  },
+  'stat.autonomy.agreement': {
+    tip: 'Per question category: how often your answer was the recommendation, and the median time from asked to answered. Under 5 answers shows too few.',
+    more: {
+      text: 'Over 90 % followed: the category is a candidate for more autonomy. Approve, QA and bulk answers do not count.',
+    },
+  },
+  // ---- ST-INSIGHT-HEALTH: the health signals (tokens per turn, CI after push, check load, slow guards, compactions) ----
+  'stat.health.turnCheck': {
+    tip: 'Median output and thinking tokens per turn per agent type, the last hours against the days before. Over 2x warns: often a model or Claude Code update.',
+    more: { text: 'The same jump for several agent types at once points outside the work. ravenseat cost shows the same check.' },
+  },
+  'stat.health.ci': {
+    tip: 'Green CI runs over green and red ones after a push, from the CI watch. No run, a time-out and an infrastructure failure are counted apart.',
+    more: { text: 'Green local checks but red CI: the local gates miss something CI checks; compare the two.' },
+  },
+  'stat.health.load': {
+    tip: 'Latest green check time against its best. Calm is the median on a machine with enough free memory. Calm over 1.5x: the check got slower.',
+    more: { text: 'High now but low calm: the machine was busy. High calm: look at what made the check slower.' },
+  },
+  'stat.health.flakyFiles': {
+    tip: 'Test files that went green on a file rerun while the run stayed red, the 5 seen most often in the window.',
+    more: { text: 'A file that shows up often: fix its timing or shared state before it hides a real red.' },
+  },
+  'stat.health.slowGuards': {
+    tip: 'Guard runs that took 5 s or more (the hook limit is 30 s). A slow guard holds up every tool call it checks.',
+    more: { text: 'Many slow runs: the machine is loaded, or a guard reads too much; ravenseat doctor lists them too.' },
+  },
+  'stat.health.compactions': {
+    tip: 'Context compactions in the window: tracks and main sessions apart, the orchestrator among the main sessions. Each loses detail and writes the cache again.',
+    more: { text: 'Many main-session compactions: shorter sessions or a smaller brief keep the context.' },
+  },
+  'stat.health.unlinked': {
+    tip: 'Agent cost whose label names no queue task, split by why: no agent type, no task id in the mission, or a label that is no task.',
+    more: { text: 'Give every agent a task id in its mission, so its cost lands on the task.' },
+  },
+  // ---- STATS-THINKING-BOX-1: the Thinking share card, and the track class labels' meaning (one map for every chart) ----
+  'stat.thinking.card': {
+    tip: "The part of each role's output tokens spent thinking, an estimate. The dashed line is a suggested cap per model: opus 50 %, sonnet 40 %, haiku 30 %, else 50 %.",
+    more: {
+      text: 'The caps are a starting point, not measured. A role over its cap may do as well at a lower effort or a lighter model; check its fix rate in Roles and models after a try.',
+      settings: ['models'],
+    },
+  },
+  // The key of D+ is stat.class.Dp (a key has no "+"); statistics.js classTip maps the label to its key.
+  'stat.class.K': { tip: 'K: a code track, the usual size (about 90 to 120 min).' },
+  'stat.class.D': { tip: 'D: a database, contract or access change (about 40 min), with extra review.' },
+  'stat.class.Dp': { tip: 'D+: a high-risk D change (25 to 30 min), with a security review.' },
+  'stat.class.U': { tip: 'U: an investigation, no code (about 60 min).' },
 });

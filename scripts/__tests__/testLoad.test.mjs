@@ -22,12 +22,15 @@ import {
   LOAD_LEVELS,
   LOCAL_MAX_WORKERS,
   LOW_FREE_PCT,
+  MEM_ONE_FORK_PCT,
+  MEM_TWO_FORKS_PCT,
   adaptOn,
   ciMaxWorkers,
   fixedArgs,
   fixedLine,
   loadLine,
   loadPlan,
+  memoryCap,
   poolFor,
   resolveWorkers,
   vitestLoadArgs,
@@ -117,33 +120,88 @@ describe('the one load decision: workers and e2e forks together (TEST-EFF-1)', (
   });
 });
 
+// Plenty of free memory (50 %): no memory cap, so the tests below see the core rule alone.
+const CALM = { freeMem: 8e9, totalMem: 16e9 };
+const freeAt = (pct) => ({ freeMem: pct * 1e8, totalMem: 100e8 });
+
+describe('poolFor: the memory cap (TESTRAM-1)', () => {
+  it('locally, with no count named: 2 forks under 30 % free, 1 under 18 %, and the reason says why', () => {
+    expect(MEM_TWO_FORKS_PCT).toBe(30);
+    expect(MEM_ONE_FORK_PCT).toBe(18);
+    expect(poolFor({ argv: ['run'], env: {}, cores: 8, ...freeAt(31) })).toMatchObject({ maxForks: 4, forks: 4, reason: null });
+    expect(poolFor({ argv: ['run'], env: {}, cores: 8, ...freeAt(30) })).toMatchObject({ maxForks: 4, forks: 4, reason: null });
+    expect(poolFor({ argv: ['run'], env: {}, cores: 8, ...freeAt(29) })).toMatchObject({ maxForks: 2, forks: 2, workers: 4, reason: 'free memory 29 %: 2 e2e forks' });
+    expect(poolFor({ argv: ['run'], env: {}, cores: 8, ...freeAt(18) })).toMatchObject({ maxForks: 2, forks: 2 });
+    expect(poolFor({ argv: ['run'], env: {}, cores: 8, ...freeAt(17.4) })).toMatchObject({ maxForks: 1, forks: 1, reason: 'free memory 17 %: 1 e2e fork' });
+    expect(poolFor({ argv: [], env: {}, cores: 16, ...freeAt(9) })).toMatchObject({ maxForks: 1, forks: 1 });
+  });
+
+  it('acceptance 1: under 18 % free memory a local run never gets more than 1 fork, whatever the cores', () => {
+    for (const cores of [1, 2, 4, 8, 16, 64]) {
+      for (const pct of [0, 5, 12, 17.99]) {
+        expect(poolFor({ argv: ['run', 'a.test.ts'], env: {}, cores, ...freeAt(pct) }).maxForks).toBe(1);
+      }
+    }
+  });
+
+  it('an explicit count on the command line wins over the cap', () => {
+    expect(poolFor({ argv: ['run', '--maxWorkers=4'], env: {}, cores: 8, ...freeAt(10) })).toMatchObject({ maxForks: 4, forks: 4, reason: null });
+    expect(poolFor({ argv: ['run', '--poolOptions.forks.maxForks=3'], env: {}, cores: 8, ...freeAt(10) })).toMatchObject({ maxForks: 3, forks: 3, reason: null });
+    expect(poolFor({ argv: ['run', '--pool-options.forks.max-forks', '2'], env: {}, cores: 8, ...freeAt(5) })).toMatchObject({ maxForks: 2, reason: null });
+  });
+
+  it('a malformed count is no named count: --maxWorkers=abc and maxForks=abc both keep the cap (cicd-RV83)', () => {
+    expect(poolFor({ argv: ['run', '--maxWorkers=abc'], env: {}, cores: 8, ...freeAt(10) })).toMatchObject({ maxForks: 1, forks: 1 });
+    expect(poolFor({ argv: ['run', '--poolOptions.forks.maxForks=abc'], env: {}, cores: 8, ...freeAt(10) })).toMatchObject({ maxForks: 1, forks: 1 });
+  });
+
+  it('never raises the forks: fewer cores already below the cap keep their count', () => {
+    expect(poolFor({ argv: [], env: {}, cores: 2, ...freeAt(20) })).toMatchObject({ forks: 1, reason: null });
+  });
+
+  it('RAVENSEAT_TEST_LOAD=off turns the cap off; an unreadable measurement caps nothing', () => {
+    expect(poolFor({ argv: [], env: { RAVENSEAT_TEST_LOAD: 'off' }, cores: 8, ...freeAt(5) })).toMatchObject({ forks: 4, reason: null });
+    expect(poolFor({ argv: [], env: { RAVENSEAT_TEST_LOAD: 'OFF' }, cores: 8, ...freeAt(5) })).toMatchObject({ forks: 4 });
+    expect(memoryCap({ env: {}, freeMem: Number.NaN, totalMem: 100 })).toBe(null);
+    expect(memoryCap({ env: {}, freeMem: 1, totalMem: 0 })).toBe(null);
+    expect(memoryCap({ env: {}, freeMem: -1, totalMem: 100 })).toBe(null);
+  });
+
+  it('acceptance 2: CI keeps today\'s pool sizes at any free memory', () => {
+    for (const pct of [5, 17, 25, 60]) {
+      expect(poolFor({ argv: [], env: { CI: 'true' }, cores: 4, ...freeAt(pct) })).toEqual({ maxWorkers: '50%', maxForks: null, workers: 2, forks: null });
+      expect(poolFor({ argv: [], env: { CI: 'true', RAVENSEAT_CI_MAX_WORKERS: '100%' }, cores: 4, ...freeAt(pct) })).toEqual({ maxWorkers: '100%', maxForks: null, workers: 4, forks: null });
+    }
+  });
+});
+
 describe('poolFor: the forks follow the workers (vitest.config.mjs)', () => {
   it('locally: half the cores and E2E_LOCAL_FORKS when nothing is named', () => {
     expect(LOCAL_MAX_WORKERS).toBe('50%');
     expect(E2E_LOCAL_FORKS).toBe(4);
-    expect(poolFor({ argv: ['run'], env: {}, cores: 8 })).toEqual({ maxWorkers: '50%', maxForks: 4, workers: 4, forks: 4 });
-    expect(poolFor({ argv: [], env: {}, cores: 16 })).toMatchObject({ workers: 8, forks: 4 });
+    expect(poolFor({ argv: ['run'], env: {}, ...CALM, cores: 8 })).toEqual({ maxWorkers: '50%', maxForks: 4, workers: 4, forks: 4, reason: null });
+    expect(poolFor({ argv: [], env: {}, ...CALM, cores: 16 })).toMatchObject({ workers: 8, forks: 4 });
   });
 
   it('a lowered --maxWorkers lowers the forks (vitest takes maxForks before maxWorkers)', () => {
-    expect(poolFor({ argv: ['run', '--maxWorkers=2', 'a.test.mjs'], env: {}, cores: 8 })).toMatchObject({ maxForks: 2, workers: 2, forks: 2 });
-    expect(poolFor({ argv: ['run', '--maxWorkers', '1'], env: {}, cores: 8 })).toMatchObject({ maxForks: 1, forks: 1 });
-    expect(poolFor({ argv: ['run', '--maxWorkers=25%'], env: {}, cores: 8 })).toMatchObject({ workers: 2, forks: 2 });
+    expect(poolFor({ argv: ['run', '--maxWorkers=2', 'a.test.mjs'], env: {}, ...CALM, cores: 8 })).toMatchObject({ maxForks: 2, workers: 2, forks: 2 });
+    expect(poolFor({ argv: ['run', '--maxWorkers', '1'], env: {}, ...CALM, cores: 8 })).toMatchObject({ maxForks: 1, forks: 1 });
+    expect(poolFor({ argv: ['run', '--maxWorkers=25%'], env: {}, ...CALM, cores: 8 })).toMatchObject({ workers: 2, forks: 2 });
     // a raised --maxWorkers keeps the e2e cap
-    expect(poolFor({ argv: ['run', '--maxWorkers=8'], env: {}, cores: 8 })).toMatchObject({ workers: 8, forks: 4 });
+    expect(poolFor({ argv: ['run', '--maxWorkers=8'], env: {}, ...CALM, cores: 8 })).toMatchObject({ workers: 8, forks: 4 });
     // fewer cores: the default workers already lower the forks
-    expect(poolFor({ argv: [], env: {}, cores: 2 })).toMatchObject({ workers: 1, forks: 1 });
+    expect(poolFor({ argv: [], env: {}, ...CALM, cores: 2 })).toMatchObject({ workers: 1, forks: 1 });
   });
 
   it('an explicit --poolOptions.forks.maxForks (the load plan) wins', () => {
     const argv = ['run', ...vitestLoadArgs(loadPlan({ cpuPct: 95, freeMemoryPct: 50, cores: 8 }))];
-    expect(poolFor({ argv, env: {}, cores: 8 })).toMatchObject({ maxForks: 1, workers: 2, forks: 1 });
+    expect(poolFor({ argv, env: {}, ...CALM, cores: 8 })).toMatchObject({ maxForks: 1, workers: 2, forks: 1 });
   });
 
   it('fixed testChanged.workers lower the forks the same way', () => {
     const f = fixedArgs(rootWith({ testChanged: { workers: 2 } }));
     expect(f.forks).toBe(2);
-    expect(poolFor({ argv: f.args, env: {}, cores: 8 }).forks).toBe(f.forks);
+    expect(poolFor({ argv: f.args, env: {}, ...CALM, cores: 8 }).forks).toBe(f.forks);
   });
 
   it('CI is unchanged: RAVENSEAT_CI_MAX_WORKERS or 50 %, and vitest keeps its own fork count', () => {
@@ -165,11 +223,11 @@ describe('poolFor: the forks follow the workers (vitest.config.mjs)', () => {
   });
 
   it('reads the kebab and mixed spellings vitest accepts (Test-speed-RV1)', () => {
-    expect(poolFor({ argv: ['run', '--max-workers=2'], env: {}, cores: 8 })).toMatchObject({ workers: 2, forks: 2 });
-    expect(poolFor({ argv: ['run', '--max-workers', '1'], env: {}, cores: 8 })).toMatchObject({ workers: 1, forks: 1 });
-    expect(poolFor({ argv: ['run', '--pool-options.forks.max-forks=1'], env: {}, cores: 8 })).toMatchObject({ maxForks: 1, forks: 1 });
+    expect(poolFor({ argv: ['run', '--max-workers=2'], env: {}, ...CALM, cores: 8 })).toMatchObject({ workers: 2, forks: 2 });
+    expect(poolFor({ argv: ['run', '--max-workers', '1'], env: {}, ...CALM, cores: 8 })).toMatchObject({ workers: 1, forks: 1 });
+    expect(poolFor({ argv: ['run', '--pool-options.forks.max-forks=1'], env: {}, ...CALM, cores: 8 })).toMatchObject({ maxForks: 1, forks: 1 });
     // A positional word that looks like the flag is no flag.
-    expect(poolFor({ argv: ['run', 'maxWorkers=1'], env: {}, cores: 8 })).toMatchObject({ workers: 4, forks: 4 });
+    expect(poolFor({ argv: ['run', 'maxWorkers=1'], env: {}, ...CALM, cores: 8 })).toMatchObject({ workers: 4, forks: 4 });
   });
 });
 
@@ -184,11 +242,14 @@ describe('vitest.config.mjs loads with the pool and string globs only (TEST-EFF-
     ].join('\n');
     const env = { ...process.env };
     delete env.CI;
+    // TESTRAM-1 fix round 1: the memory cap off in the child and here, so two live free-memory reads never differ.
+    env.RAVENSEAT_TEST_LOAD = 'off';
     const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { cwd: root, env, encoding: 'utf8', timeout: 60_000 });
     expect(r.status, r.stderr).toBe(0);
     const out = JSON.parse(r.stdout.trim().split('\n').at(-1));
     expect(out).toMatchObject({ bad: [], nested: false, maxWorkers: LOCAL_MAX_WORKERS, n: 3 });
-    expect(out.forks).toBe(poolFor({ argv: [], env: {} }).forks);
+    expect(out.forks).toBe(poolFor({ argv: [], env }).forks);
+    expect(out.forks).toBe(Math.max(1, Math.min(E2E_LOCAL_FORKS, resolveWorkers(LOCAL_MAX_WORKERS))));
   });
 
   // PHASE-EXCLUDE (review 13.12): vitest gives --exclude to the root config only, so the projects listed the file anyway.

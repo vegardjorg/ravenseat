@@ -53,6 +53,9 @@ function outcomeOf(status) {
   return ACCEPTED.has(status) ? 'accepted' : null;
 }
 
+/** CHECKS-ENGINE-STATE-1 (K1) + SEC-LOGIC-ROUND3-1: a packed proposal's status is its host's ('unknown' = host not found). */
+const { buildPackedIndex, packedStatus } = require('./logic/packedHost.js');
+
 /** The task field for a recipe: its id and db mark only, or null (no recipe, a hint, or an id that is not one). */
 function recipeRef(recipe) {
   if (!isObject(recipe) || typeof recipe.id !== 'string' || !RECIPE_ID.test(recipe.id)) return null;
@@ -61,15 +64,17 @@ function recipeRef(recipe) {
 
 /** The proposals in the tasks: { class, recipe, db, outcome }, one per task id (the first wins). */
 function proposalsOf(tasks) {
+  const list = Array.isArray(tasks) ? tasks : [];
+  const packedIdx = buildPackedIndex(list);
   const seen = new Set();
   const out = [];
-  for (const t of Array.isArray(tasks) ? tasks : []) {
+  for (const t of list) {
     if (!isObject(t) || !Array.isArray(t.labels) || !t.labels.includes('gate') || !t.labels.includes(LABEL)) continue;
     const id = String(t.id ?? '');
     if (!id || seen.has(id)) continue;
     seen.add(id);
     const m = SOURCE.exec(String(t.source ?? ''));
-    const outcome = outcomeOf(t.status);
+    const outcome = outcomeOf(packedStatus(t, list, null, packedIdx));
     if (!m || !outcome) continue;
     const ref = recipeRef(t.recipe);
     out.push({ class: m[1], recipe: ref?.id ?? null, db: ref?.db === true, outcome });

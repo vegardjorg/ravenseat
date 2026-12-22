@@ -3,7 +3,8 @@
 //
 // The gear and the Checks tab: POST /api/limit, /api/setting (one registry row, with the weakening rule),
 // /api/guidance, /api/checks, /api/helper, /api/helper-add, /api/proposals, /api/proposals-undo and
-// /api/update-dismiss and /api/setup-record (the update banner); GET /api/settings and /api/checks.
+// /api/update-dismiss and /api/setup-record (the update banner); GET /api/settings (?part=tidy: the slow tidy count
+// alone, BOARD-SETTINGS-UX-1; ?part=stats: today's usage and the models, BOARD-SETTINGS-SPEED-2) and /api/checks.
 //
 // Moved out of queue-board.mjs unchanged (SPLIT-1). A handler that needs the server takes its context `ctx` first:
 // the live paths and caches as getters (demo mode switches them), the data builders and the write plumbing
@@ -16,6 +17,7 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import { idOrNull } from './writeTools.mjs';
+import { partOf } from './parts.mjs';
 import { recordSetupVersion } from '../../setup.mjs';
 
 const require = createRequire(import.meta.url);
@@ -30,6 +32,7 @@ const QUICK_GATE = require('../../lib/quickGate.js');
 const R = require('../../lib/settingsRegistry.js');
 const SV = require('../../lib/settingsView.js');
 const T = require('../../lib/queueBoard.js');
+const TK = require('../../lib/timeCost.js');
 const U = require('../../lib/queueUpdate.js');
 
 // The update banner's X (board/start.js): the same dismissal as `ravenseat update dismiss` (lib/queueUpdate.js), so
@@ -237,14 +240,62 @@ async function getChecks(ctx, req, res, url) {
   return json(res, r.ok ? 200 : 503, r);
 }
 
-/** GET /api/settings. */
-function getSettings(ctx, req, res) {
-  const { CONFIG, MAIN_TREE, json, setup, statistics, tidySummary } = ctx;
+/** The parts GET /api/settings?part=<name> sends alone, after the first answer (board/settings.js settingsLater). */
+export const SETTINGS_PARTS = Object.freeze(['tidy', 'stats']);
+
+/**
+ * BOARD-SETTINGS-SPEED-2: the two figures Settings takes from the statistics, today's usage (the daily budget row) and
+ * the model in the last tracks (Setup). The whole statistics model took 4.5 s cold on this repo (19.12), so it is no
+ * longer built for the first answer. It comes from the server's background build (data/statistics.mjs statisticsPart, a
+ * worker thread), so the server keeps answering meanwhile.
+ * SETTINGS-STATS-WAIT-1: figures being rebuilt are sent at once with `updating: true` (the page marks them and asks
+ * again), and figures kept after a failed build with `stale: { error, since }`; neither builds anything here (it took
+ * 7 to 13 s on this repo). The first build is waited for, and its error is the answer's error. usageToday is null when
+ * the figures were built on another day, or on a day they do not say: an old amount is never "used today".
+ */
+async function settingsStats(ctx) {
+  const part = typeof ctx.statisticsPart === 'function' ? await ctx.statisticsPart(undefined, 'cost') : null;
+  const old = Boolean(part?.updating || part?.stale);
+  const built = part?.data ?? null;
+  // A current part without the figures, or no background build at all (a test's context): the whole model, from its cache.
+  const data = old || (built && Object.hasOwn(built, 'keyFigures') && Object.hasOwn(built, 'models')) ? built : ctx.statistics().data;
+  // The last day of the figures is the day they were built (lib/queueStatistics.js costPerDay).
+  const day = data?.costPerDay?.at(-1)?.day ?? null;
+  const today = day ? day === TK.dayFor(new Date().toISOString()) : !old;
+  return {
+    usageToday: today ? (data?.keyFigures?.usageToday ?? null) : null,
+    models: data?.models ?? null,
+    ...(part?.updating ? { updating: true } : {}),
+    ...(part?.stale ? { stale: part.stale } : {}),
+  };
+}
+
+/**
+ * GET /api/settings. BOARD-SETTINGS-UX-1: the tidy count (data/setup.mjs tidySummary: git status in every worktree,
+ * about 2.7 s on this repo whenever its five-minute cache is cold) no longer holds the answer. The full answer says
+ * `tidy: { pending: true, command }`, and GET /api/settings?part=tidy sends `{ ok, tidy }` alone, which the board asks
+ * for after it has drawn the rows (board/settings.js settingsLater). BOARD-SETTINGS-SPEED-2: the same for the
+ * statistics (4.5 s cold, every other part under 20 ms): `stats: { pending: true }` and `usageToday: null`, and
+ * ?part=stats sends `{ ok, usageToday, models, updating?, stale? }` (settingsStats; board/settings.js settingsLater). An unknown part is a 400 that names
+ * the known ones. Nothing else is cached here: the queue file and the config are read on every call, so a changed
+ * value always shows on the next load.
+ */
+function getSettings(ctx, req, res, url) {
+  const { CONFIG, MAIN_TREE, json, setup, tidySummary } = ctx;
+  // BOARD-LAZY-LOAD-1: ?part= read and refused through the shared helper (api/parts.mjs); the answers keep their shape.
+  const asked = partOf(url, SETTINGS_PARTS, 'settings');
+  if (asked.error) return json(res, asked.error.status, asked.error.body);
+  const part = asked.part;
+  if (part === 'stats')
+    return settingsStats(ctx).then(
+      (s) => json(res, 200, { ok: true, ...s }),
+      (e) => json(res, 503, { ok: false, message: `Could not read the statistics (${e?.code ?? e?.message ?? 'unknown error'}).` }),
+    );
   try {
     const queue = JSON.parse(fs.readFileSync(ctx.FILE, 'utf8'));
-    const stat = statistics().data;
     // Fresh: `settings set` and `mode` change queue.config.json through the CLI, so the file is what counts.
     const config = KK.config({ fresh: true });
+    if (part === 'tidy') return json(res, 200, { ok: true, tidy: tidySummary(queue, config) });
     const mode = config.mode === 'lite' ? 'lite' : 'full';
     const migrations = !!config.migrations?.folder;
     return json(res, 200, {
@@ -262,11 +313,14 @@ function getSettings(ctx, req, res) {
       },
       guidance: require('../../lib/guidance.js').modeOf(queue),
       checksPanel: require('../../lib/guidance.js').checksPanelOn(queue),
-      usageToday: stat.keyFigures.usageToday,
+      // Today's usage and Setup's model line come from the statistics, sent by ?part=stats after the rows (see above).
+      usageToday: null,
+      stats: { pending: true },
       night: L.nightGuard(queue),
-      setup: setup(queue, stat),
-      // Settings > Project: what `ravenseat tidy --execute` would remove (the doctor's count) and the command.
-      tidy: tidySummary(queue, config),
+      setup: setup(queue, {}),
+      // Settings > Git & Push: what `ravenseat tidy --execute` would remove (the doctor's count) and the command, sent
+      // by ?part=tidy after the rows (see above).
+      tidy: { pending: true, command: `${require('../../lib/projectRoot.js').cliCommand()} tidy` },
       // The "Helper agents" tab: one row per helper with the switch, when it runs and the measurement.
       // A custom helper is checked against its approved sha256 (Needs review, Changed since approval).
       helpers: HELP.helperRows(CONFIG, queue, { hashes: HF.currentHashes(CONFIG, queue, MAIN_TREE) }),

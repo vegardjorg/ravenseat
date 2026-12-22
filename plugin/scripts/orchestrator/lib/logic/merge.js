@@ -366,13 +366,6 @@ const FILL_NOTE =
   'and run fill yourself afterwards. ravenseat show and the pulse warn about tracks STARTED WITHOUT AGENT.';
 
 /**
- * The agent list the orchestrator starts in ONE turn (in parallel), for the reviewers, triage helpers and other agents
- * already in the default client's own format (lib/clients/claude/dispatch.js sameTurnBlock for Claude: one line per
- * agent with subagent_type and the message). Tracks go through lib/clients/index.js sameTurnLines from their
- * descriptors instead.
- * @param {{ subagent_type: string, prompt: string, message?: string|null, bare?: boolean }[]} agents
- */
-/**
  * The last line after a red gate. A NOTE above it can say the old worktree still holds the branch, and then the new agent
  * cannot start until it is freed, so "start now" alone was wrong (test round 5, Q3).
  */
@@ -384,8 +377,16 @@ function fixRoundLine(output, ravenseat, id) {
   );
 }
 
-function concurrentBlock(agents) {
-  return require('../clients/index.js').clientFor().sameTurnBlock(agents);
+/**
+ * The helper agents (reviewers, triage) the orchestrator starts in ONE turn, in the running host's own format (HN-4):
+ * host(currentHost()) turns the neutral descriptors into its lines (Claude: "Start these in the SAME turn:" and one
+ * `subagent_type=` line each). A host that cannot host throws, as lib/clients/index.js sameTurnLines does.
+ * @param {{ role?: string, subagent_type?: string, prompt: string, message?: string|null, bare?: boolean }[]} agents
+ * @param {{ hostAdapter?: object|null }} [opts] hostAdapter: the host's adapter (tests)
+ */
+function concurrentBlock(agents, { hostAdapter = null } = {}) {
+  if (!agents?.length) return [];
+  return require('../clients/index.js').sameTurnLines([], agents, { hostAdapter });
 }
 
 /** The warning `receive` gives when the track's answer is over the report cap (null otherwise). */

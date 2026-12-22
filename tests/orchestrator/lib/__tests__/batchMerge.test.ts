@@ -51,14 +51,15 @@ function spawnAsync(cmd: string, args: string[], options: { cwd: string; env: No
 // The tests wait on child processes, not on this worker's CPU: more of them at once than vitest's default 5. Read when
 // the run starts, after this file is collected; reset by vitest after the file. LOAD-3 (owner 11.12): 6, not 32 (see
 // queueBaseGate.test.ts: 32 at once in the heavy files reached about 575 node processes and 1 GB free).
-vi.setConfig({ maxConcurrency: 6 });
+vi.setConfig({ maxConcurrency: 3 });
 
 // TEST-HEAVY-1-RV1: the speedup above rests on vitest 3.2.4 reading maxConcurrency from vi.setConfig at collection. A
-// later vitest that ignores it would fall back to 5 at once and only slow the file, silently. So 6 tests (over the
-// default 5) meet at a barrier: they all pass only when at least 6 run at the same time; at 5 the barrier runs out.
+// later vitest that ignores it would fall back to 5 at once and only slow the file, silently. So BARRIER_SIZE tests meet
+// at a barrier: they all pass only when that many run at the same time. Since TESTRAM-1 the cap is 3 (below vitest's
+// default 5), so the barrier now proves the tests really run concurrently, not that the cap is read.
 // The describe itself is NOT concurrent, so vitest runs it alone, before the concurrent describes below (it groups a
 // suite's children by their concurrent flag, in order): the slow tests never hold the slots the barrier needs.
-const BARRIER_SIZE = 6;
+const BARRIER_SIZE = 3;
 let arrived = 0;
 let openBarrier: () => void = () => {};
 const barrier = new Promise<void>((resolve) => { openBarrier = resolve; });
@@ -301,8 +302,9 @@ describe('merge --batch: one gate run for N merges (red first)', { concurrent: t
     p.writeQueue();
     expect((await p.run('merge', '--batch')).code).toBe(0);
     const a = p.find('A').merge_commit as string;
-    expect(p.g(['log', '-1', '--format=%B', a])).toBe("Merge branch 'queue/A' into develop\n\nRefs: acme/tool#12");
-    expect(p.g(['log', '-1', '--format=%B', p.find('B').merge_commit as string])).toBe("Merge branch 'queue/B' into develop");
+    // GITFLOW-1: the batch merge carries the Queue-Task trailer as the solo merge does.
+    expect(p.g(['log', '-1', '--format=%B', a])).toBe("Merge branch 'queue/A' into develop\n\nRefs: acme/tool#12\nQueue-Task: A");
+    expect(p.g(['log', '-1', '--format=%B', p.find('B').merge_commit as string])).toBe("Merge branch 'queue/B' into develop\n\nQueue-Task: B");
   });
 
   it('a batch cut off after its gate is finished by merge --batch --resume, and a new batch waits for it', async () => {
@@ -760,7 +762,8 @@ describe('WIRE-BATCH-1: merge --batch applies exact-text wiring (temp repos)', {
   });
 
   it('a free-text item keeps its task solo with the reason; a guards add item is never applied by the batch', async () => {
-    const p = project();
+    // ERR-ROUTE-MC-1: open wiring keeps a task solo only when done would wait (wiring.stop on); the standard is "warn".
+    const p = project({ wiring: { stop: true } });
     p.track('A', { 'a.txt': 'A\n' });
     p.track('B', { 'b.txt': 'B\n' });
     p.track('X', { 'x.txt': 'X\n' });
@@ -2006,7 +2009,8 @@ describe('AUD-B6-3: the baseline check, the lock identity, the release on exit a
     const git = (tipText: string) => (...args: string[]) => {
       if (args[0] === 'diff') return { status: 0, stdout: `M\0${BL}\0` };
       if (args[0] === 'merge-base') return { status: 0, stdout: 'fork\n' };
-      if (args[0] === 'show') return { status: 0, stdout: args[1].startsWith('fork:') ? body(5) : tipText };
+      // The fork and the current base (RATCHET-MAIN-1 reads it again) hold the old count; only the tip changes it.
+      if (args[0] === 'show') return { status: 0, stdout: args[1].startsWith('fork:') || args[1].startsWith('refs/heads/main:') ? body(5) : tipText };
       return { status: 1, stdout: '' };
     };
     const o = { id: 'X', status: 'review', class: 'K' };
@@ -2086,5 +2090,413 @@ describe('AUD-B6-3: the baseline check, the lock identity, the release on exit a
     expect(finish).toMatch(/BM\.landBatchTip\(/);
     expect(finish).toMatch(/\{ fastForward, updateRef/);
     expect(finish).not.toMatch(/'--ff-only'/);
+  });
+});
+
+// GITFLOW-2: merge.strategy squash and git.commitStyle conventional, in temporary repos. merge-track.mjs is run the way
+// `ravenseat merge` runs it (a child in the repo); a commit-msg hook holds commitlint's config-conventional header rules
+// (commitlint itself is not installed here; the rules are written out, as in mergeStrategy.test.ts). The pure rules are
+// in mergeStrategy.test.ts.
+describe('GITFLOW-2: squash merges and conventional subjects (temp repos)', { concurrent: true, timeout: 240_000 }, () => {
+  const MERGE_TRACK = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'merge-track.mjs');
+  type P = ReturnType<typeof project>;
+  const mergeTrack = async (p: P, id: string) => {
+    // The repo's own setting, so merge-track.mjs's git calls write the same line endings these checks read.
+    p.g(['config', 'core.autocrlf', 'false']);
+    const r = await spawnAsync(process.execPath, [MERGE_TRACK, `queue/${id}`, '--keep-worktree'], { env: p.env, cwd: p.repo, timeout: 120_000 });
+    return { code: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
+  };
+  /** A commit-msg hook with commitlint's default header rules; each header it accepts is appended to accepted.txt. */
+  const commitlintHook = (p: P) => {
+    const marker = path.join(p.folder, 'accepted.txt');
+    const check = path.join(p.folder, 'commitlint-check.cjs');
+    fs.writeFileSync(
+      check,
+      [
+        "const fs = require('node:fs');",
+        "const header = fs.readFileSync(process.argv[2], 'utf8').split(/\\r?\\n/)[0];",
+        "const m = /^(\\w+)(?:\\(([^()]+)\\))?!?: (.+)$/.exec(header);",
+        'const bad = [];',
+        "if (!m) bad.push('header-format');",
+        'else {',
+        '  const [, type, scope, subject] = m;',
+        "  if (!['build','chore','ci','docs','feat','fix','perf','refactor','revert','style','test'].includes(type)) bad.push('type-enum');",
+        "  if (scope && scope !== scope.toLowerCase()) bad.push('scope-case');",
+        "  if (subject.endsWith('.')) bad.push('subject-full-stop');",
+        "  const word = subject.split(' ')[0];",
+        "  if (subject === word.charAt(0).toUpperCase() + word.slice(1).toLowerCase() + subject.slice(word.length)) bad.push('subject-case');",
+        "  if (subject === subject.toUpperCase()) bad.push('subject-case');",
+        '}',
+        "if (header.length > 100) bad.push('header-max-length');",
+        "if (bad.length) { console.error('commitlint: ' + bad.join(', ') + ' in \"' + header + '\"'); process.exit(1); }",
+        `fs.appendFileSync(${JSON.stringify(marker)}, header + '\\n');`,
+        '',
+      ].join('\n'),
+    );
+    const hook = path.join(p.repo, '.git', 'hooks', 'commit-msg');
+    fs.mkdirSync(path.dirname(hook), { recursive: true });
+    const fwd = (s: string) => s.replace(/\\/g, '/');
+    fs.writeFileSync(hook, `#!/bin/sh\nexec "${fwd(process.execPath)}" "${fwd(check)}" "$1"\n`);
+    fs.chmodSync(hook, 0o755);
+    return () => (fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8').split('\n').filter(Boolean) : []);
+  };
+  const parentsOf = (p: P, ref: string) => p.g(['rev-list', '--parents', '-n', '1', ref]).split(/\s+/).slice(1);
+  const read = (p: P) => (args: string[]) => {
+    try {
+      return p.g(args);
+    } catch {
+      return null;
+    }
+  };
+
+  it('A1: the default strategy is the merge commit as before (two parents, the merge subject, no Queue-Tip)', async () => {
+    const p = project();
+    const tip = p.track('EX1', { 'a.txt': 'A\n' });
+    const r = await mergeTrack(p, 'EX1');
+    expect(r.code, r.out).toBe(0);
+    expect(parentsOf(p, 'develop')).toEqual([p.start, tip]);
+    expect(p.g(['log', '-1', '--format=%B', 'develop'])).toBe("Merge branch 'queue/EX1' into develop\n\nQueue-Task: EX1");
+  });
+
+  it('A1 and A2: squash plus conventional is one commit with one parent, a commitlint-clean subject, Queue-Task and Queue-Tip', async () => {
+    const p = project({ merge: { strategy: 'squash' }, git: { commitStyle: 'conventional' } });
+    const tip = p.track('EX2', { 'a.txt': 'A\n', 'b.txt': 'B\n' });
+    const accepted = commitlintHook(p);
+    const r = await mergeTrack(p, 'EX2');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('Squashed and committed (merge.strategy squash)');
+    expect(p.g(['rev-list', '--count', `${p.start}..develop`])).toBe('1');
+    expect(parentsOf(p, 'develop')).toEqual([p.start]);
+    expect(p.g(['log', '-1', '--format=%B', 'develop'])).toBe(`feat(dom): task EX2 (EX2)\n\nQueue-Task: EX2\nQueue-Tip: ${tip}`);
+    expect(accepted()).toEqual(['feat(dom): task EX2 (EX2)']);
+    // The tree is the tip's (the branch held the base), so the base health tree check holds.
+    expect(p.g(['rev-parse', 'develop^{tree}'])).toBe(p.g(['rev-parse', `${tip}^{tree}`]));
+    expect(p.g(['status', '--porcelain'])).toBe('');
+    // Ancestry from the trailer (git merge-base --is-ancestor says no for a squash), only under squash.
+    expect(BM.squashedInto(read(p), tip, 'refs/heads/develop', { merge: { strategy: 'squash' } })).toBe(true);
+    expect(BM.squashedInto(read(p), tip, 'refs/heads/develop', {})).toBe(false);
+    expect(BM.squashCommitTip(read(p), 'develop')).toBe(tip);
+    expect(PB.taskIdFromCommit({ subject: 'x', body: p.g(['log', '-1', '--format=%B', 'develop']), parents: parentsOf(p, 'develop') })).toBe('EX2');
+  });
+
+  // H5 (review 18.12): a resumed squash merge resolved its merge commit to the unmerged track tip (git's ancestry path
+  // is empty for a squash, so mergeCommitFor fell back to the tip): the plan diff, merge_commit and the base-health sha
+  // were all the tip's. Red first: before the fix mergeCommitFor gave the tip and the landed commit was not preferred.
+  it('H5: the resume finds the squash commit, never the unmerged tip, and prefers the commit the retry landed', async () => {
+    const SQUASH = { merge: { strategy: 'squash' } };
+    const p = project(SQUASH);
+    const tip = p.track('EX5', { 'a.txt': 'A\n' });
+    const r = await mergeTrack(p, 'EX5');
+    expect(r.code, r.out).toBe(0);
+    const squash = p.g(['rev-parse', 'develop']);
+    expect(squash).not.toBe(tip);
+    // A later commit on the base, so the squash commit is no longer its tip.
+    p.g(['commit', '--allow-empty', '-q', '-m', 'later work']);
+    const later = p.g(['rev-parse', 'develop']);
+    expect(later).not.toBe(squash);
+    expect(BM.mergeCommitOf(read(p), tip, 'develop', SQUASH)).toBe(squash);
+    // Under the default strategy the trailer proves nothing: the tip is not in the base.
+    expect(BM.mergeCommitOf(read(p), tip, 'develop', {})).toBe(null);
+    // A normal ancestor still gives base's first-parent commit after it (here: later work after the squash).
+    expect(BM.mergeCommitOf(read(p), squash, 'develop', SQUASH)).toBe(later);
+    const resume = (o: Record<string, unknown>) => BM.resumeMergeCommit({ read: read(p), tip, base: 'develop', cfg: SQUASH, ...o });
+    expect(resume({})).toBe(squash);
+    expect(resume({ recorded: tip })).toBe(squash);
+    expect(resume({ recorded: squash })).toBe(squash);
+    expect(resume({ landed: later, recorded: squash })).toBe(later);
+  });
+
+  it('A2: conventional with the merge strategy: a fix subject from the Fixed fragment, the hook accepts the merge commit', async () => {
+    const p = project({ git: { commitStyle: 'conventional' } });
+    const tip = p.track('EX3', { 'a.txt': 'A\n', 'changelog.d/EX3.md': 'Fixed: The lock holds.\n' });
+    const accepted = commitlintHook(p);
+    const r = await mergeTrack(p, 'EX3');
+    expect(r.code, r.out).toBe(0);
+    expect(parentsOf(p, 'develop')).toEqual([p.start, tip]);
+    expect(p.g(['log', '-1', '--format=%s', 'develop'])).toBe('fix(dom): task EX3 (EX3)');
+    // The merge commit, then the changelog fold's amend: the hook accepted both.
+    expect(accepted().length).toBeGreaterThanOrEqual(1);
+    expect(new Set(accepted())).toEqual(new Set(['fix(dom): task EX3 (EX3)']));
+  });
+
+  it('A3: a commit-msg hook that refuses the squash subject leaves the base unchanged and says what to do', async () => {
+    const p = project({ merge: { strategy: 'squash' } });
+    p.track('EX4', { 'a.txt': 'A\n', 'changelog.d/EX4.md': 'Added: A thing.\n' });
+    const accepted = commitlintHook(p);
+    const r = await mergeTrack(p, 'EX4');
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain('NOT MERGED (squash): git commit refused the squash commit');
+    expect(r.out).toContain('commitlint: header-format in "Task EX4 (EX4)"');
+    expect(r.out).toContain('git.commitStyle "conventional"');
+    expect(r.out).toContain(`develop is unchanged at ${p.start.slice(0, 12)}`);
+    expect(accepted()).toEqual([]);
+    expect(p.g(['rev-parse', 'develop'])).toBe(p.start);
+    expect(p.g(['status', '--porcelain', '--untracked-files=all'])).toBe('');
+    expect(p.g(['show', 'HEAD:CHANGELOG.md'])).toBe(fs.readFileSync(path.join(p.repo, 'CHANGELOG.md'), 'utf8').trim());
+    expect(fs.existsSync(path.join(p.repo, '.git', 'SQUASH_MSG'))).toBe(false);
+  });
+
+  it('M1: a squash with a changelog fragment folds it into CHANGELOG.md inside the one-parent commit and removes the fragment', async () => {
+    const p = project({ merge: { strategy: 'squash' } });
+    const tip = p.track('EX6', { 'a.txt': 'A\n', 'changelog.d/EX6.md': 'Added: Squashed fragments fold.\n' });
+    const r = await mergeTrack(p, 'EX6');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('CHANGELOG FOLDED');
+    expect(p.g(['rev-list', '--count', `${p.start}..develop`])).toBe('1');
+    expect(parentsOf(p, 'develop')).toEqual([p.start]);
+    expect(p.g(['log', '-1', '--format=%B', 'develop'])).toBe(`Task EX6 (EX6)\n\nQueue-Task: EX6\nQueue-Tip: ${tip}`);
+    expect(p.g(['show', 'develop:CHANGELOG.md'])).toContain('Squashed fragments fold.');
+    expect(p.g(['ls-tree', '--name-only', 'develop', '--', 'changelog.d/EX6.md'])).toBe('');
+    expect(p.g(['show', 'develop:a.txt'])).toBe('A');
+    expect(p.g(['status', '--porcelain', '--untracked-files=all'])).toBe('');
+    expect(fs.existsSync(path.join(p.repo, '.git', 'SQUASH_MSG'))).toBe(false);
+  });
+
+  it('L1: squashing a task that is already squashed into the base adds no change: the base stays and the squash is undone', async () => {
+    const p = project({ merge: { strategy: 'squash' } });
+    p.track('EX7', { 'a.txt': 'A\n' });
+    const first = await mergeTrack(p, 'EX7');
+    expect(first.code, first.out).toBe(0);
+    const after = p.g(['rev-parse', 'develop']);
+    const again = await mergeTrack(p, 'EX7');
+    expect(again.code, again.out).toBe(1);
+    expect(again.out).toContain('NOT MERGED (squash): queue/EX7');
+    expect(again.out).toContain('adds no change to develop (it is already in it)');
+    expect(again.out).toContain(`develop is unchanged at ${after.slice(0, 12)}`);
+    expect(again.out).toContain('What to do: nothing to merge');
+    expect(p.g(['rev-parse', 'develop'])).toBe(after);
+    expect(p.g(['status', '--porcelain', '--untracked-files=all'])).toBe('');
+    expect(fs.existsSync(path.join(p.repo, '.git', 'SQUASH_MSG'))).toBe(false);
+  });
+
+  it('M2: a squash through a conflict merge-track resolves itself is one commit with one parent and the resolved content', async () => {
+    const p = project({ merge: { strategy: 'squash' } });
+    fs.writeFileSync(path.join(p.repo, 'notes.txt'), 'one\ntwo\nthree\n');
+    p.g(['add', '--', 'notes.txt']);
+    p.g(['commit', '-q', '-m', 'notes']);
+    const base = p.g(['rev-parse', 'develop']);
+    const tip = p.track('EX8', { 'notes.txt': 'one\ntwo\nthree\nfrom the track\n' });
+    fs.writeFileSync(path.join(p.repo, 'notes.txt'), 'one\ntwo\nthree\nfrom develop\n');
+    p.g(['commit', '-q', '-am', 'develop moves']);
+    const before = p.g(['rev-parse', 'develop']);
+    expect(before).not.toBe(base);
+    const r = await mergeTrack(p, 'EX8');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('Resolved automatically: notes.txt');
+    expect(r.out).toContain('Squashed and committed (merge.strategy squash)');
+    expect(parentsOf(p, 'develop')).toEqual([before]);
+    expect(p.g(['log', '-1', '--format=%B', 'develop'])).toBe(`Task EX8 (EX8)\n\nQueue-Task: EX8\nQueue-Tip: ${tip}`);
+    const notes = p.g(['show', 'develop:notes.txt']);
+    expect(notes).toContain('from the track');
+    expect(notes).toContain('from develop');
+    expect(notes).not.toMatch(/^(<{7}|={7}|>{7})/m);
+    expect(p.g(['status', '--porcelain', '--untracked-files=all'])).toBe('');
+    expect(fs.existsSync(path.join(p.repo, '.git', 'SQUASH_MSG'))).toBe(false);
+  });
+
+  it('A3: a squash that conflicts leaves the base unchanged and names the fix round', async () => {
+    const p = project({ merge: { strategy: 'squash' } });
+    p.track('EX5', { 'shared.txt': 'from EX5\n' });
+    fs.writeFileSync(path.join(p.repo, 'shared.txt'), 'from develop\n');
+    p.g(['commit', '-q', '-am', 'develop moves']);
+    const before = p.g(['rev-parse', 'develop']);
+    const r = await mergeTrack(p, 'EX5');
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain('MUST BE RESOLVED BY HAND');
+    expect(r.out).toMatch(/resume <id> --reason fix/);
+    expect(p.g(['rev-parse', 'develop'])).toBe(before);
+    expect(p.g(['status', '--porcelain', '--untracked-files=all'])).toBe('');
+  });
+
+  it('batch: pack with strategy squash writes one-parent commits on the chain, each with its Queue-Tip', () => {
+    const p = project();
+    const tipA = p.track('A', { 'a.txt': 'A\n' });
+    const tipB = p.track('B', { 'b.txt': 'B\n' });
+    const git = (args: string[], o: { input?: string; env?: Record<string, string> } = {}) => {
+      const r = spawnSync('git', ['-C', p.repo, ...ID, ...args], { encoding: 'utf8', input: o.input, env: { ...cleanEnv({}), ...(o.env ?? {}) } });
+      return { code: r.status ?? 1, out: r.stdout ?? '', err: r.stderr ?? '' };
+    };
+    const candidates = [{ id: 'A', branch: 'queue/A', tip: tipA }, { id: 'B', branch: 'queue/B', tip: tipB }];
+    const packed = BM.pack({ git, base: p.start, into: 'develop', candidates, strategy: 'squash' });
+    expect(packed.chain.map((c: { id: string }) => c.id)).toEqual(['A', 'B']);
+    const [a, b] = packed.chain as { commit: string }[];
+    expect(parentsOf(p, a.commit)).toEqual([p.start]);
+    expect(parentsOf(p, b.commit)).toEqual([a.commit]);
+    expect(p.g(['log', '-1', '--format=%B', b.commit])).toBe(`Squash branch 'queue/B'\n\nQueue-Task: B\nQueue-Tip: ${tipB}`);
+    expect(BM.squashCommitTip(read(p), a.commit)).toBe(tipA);
+    // The default packing is unchanged: two parents and the merge subject.
+    const merged = BM.pack({ git, base: p.start, into: 'develop', candidates });
+    expect(parentsOf(p, merged.chain[0].commit)).toEqual([p.start, tipA]);
+    expect(p.g(['log', '-1', '--format=%B', merged.chain[0].commit])).toBe("Merge branch 'queue/A' into develop");
+  });
+});
+
+// H2 (review 17.12 21:38): the staged merge (mergeSteps.mjs stagedIn) and its fast-forward retry asked only for the
+// second parent, so a squash commit (one parent, the Queue-Tip trailer) was NOT MERGED every time. mergeOfTip is the one
+// check for both forms (fake git, no repo).
+describe('H2: mergeOfTip accepts a merge commit or a squash commit of exactly the checked tip', () => {
+  const TIP = 'a'.repeat(40);
+  const OTHER = 'c'.repeat(40);
+  const SHA = 'd'.repeat(40);
+  const BASE = 'b'.repeat(40);
+  const fakeGit = (second: string | null, log: string | null) => (args: string[]) => {
+    if (args[0] === 'rev-parse') return second;
+    if (args[0] === 'log') return log;
+    return null;
+  };
+  const squashLog = (tip: string) => `${SHA}\0${BASE}\0Add a thing (T-1)\n\nQueue-Task: T-1\nQueue-Tip: ${tip}\n`;
+  it('a merge commit counts only with the tip as its second parent', () => {
+    expect(BM.mergeOfTip(fakeGit(TIP, null), SHA, TIP)).toBe(true);
+    expect(BM.mergeOfTip(fakeGit(OTHER, squashLog(TIP)), SHA, TIP)).toBe(false);
+  });
+  const SQUASH = { merge: { strategy: 'squash' } };
+  it('a squash commit counts with one parent and Queue-Tip = the tip', () => {
+    expect(BM.mergeOfTip(fakeGit(null, squashLog(TIP)), SHA, TIP, SQUASH)).toBe(true);
+    expect(BM.mergeOfTip(fakeGit(null, squashLog(OTHER)), SHA, TIP, SQUASH)).toBe(false);
+    expect(BM.mergeOfTip(fakeGit(null, `${SHA}\0${BASE}\0plain commit\n`), SHA, TIP, SQUASH)).toBe(false);
+  });
+  // M12 (review 18.12): under merge.strategy merge a one-parent commit with a Queue-Tip trailer let main fast-forward to
+  // a commit done's ancestry check then refused. Red first: before the fix these were true.
+  it('M12: the squash form needs merge.strategy squash (the default and a typo do not trust the trailer)', () => {
+    expect(BM.mergeOfTip(fakeGit(null, squashLog(TIP)), SHA, TIP, {})).toBe(false);
+    expect(BM.mergeOfTip(fakeGit(null, squashLog(TIP)), SHA, TIP, { merge: { strategy: 'merge' } })).toBe(false);
+    expect(BM.mergeOfTip(fakeGit(null, squashLog(TIP)), SHA, TIP, { merge: { strategy: 'Squash' } })).toBe(false);
+    // A real merge commit is unchanged by the strategy.
+    expect(BM.mergeOfTip(fakeGit(TIP, null), SHA, TIP, {})).toBe(true);
+  });
+  it('fails closed on no commit, no tip or nothing readable', () => {
+    expect(BM.mergeOfTip(fakeGit(null, null), SHA, TIP, SQUASH)).toBe(false);
+    expect(BM.mergeOfTip(fakeGit(null, null), SHA, TIP)).toBe(false);
+    expect(BM.mergeOfTip(fakeGit(TIP, null), null, TIP)).toBe(false);
+    expect(BM.mergeOfTip(fakeGit(TIP, null), SHA, null)).toBe(false);
+  });
+});
+
+// M13 (review 18.12): a manual sync checked HEAD, a git operation in progress and the git surface only BEFORE it waited
+// for a batch and took the merge lock, so a branch switch during the wait got the fast-forward. Red first: before the
+// fix there was no check under the lock (no lockOutsideBatch, and cmdSync did not call one).
+describe('M13: sync checks the checkout again under the merge lock, after the batch wait', () => {
+  const run = ({ dryRun = false, busy = [] as boolean[], refuse = false } = {}) => {
+    const calls: string[] = [];
+    let n = 0;
+    const r = (() => {
+      try {
+        return BM.lockOutsideBatch({
+          dryRun,
+          waitForBatch: () => calls.push('wait'),
+          takeLock: () => {
+            const k = ++n;
+            calls.push(`lock${k}`);
+            return () => calls.push(`release${k}`);
+          },
+          batchBusy: () => busy.shift() ?? false,
+          recheck: () => {
+            calls.push('recheck');
+            if (refuse) throw new Error('on another branch');
+          },
+        });
+      } catch (e) {
+        return e as Error;
+      }
+    })();
+    return { calls, r };
+  };
+  it('the recheck runs after the lock is taken, also after a batch that started in between', () => {
+    expect(run().calls).toEqual(['wait', 'lock1', 'recheck']);
+    expect(run({ busy: [true, false] }).calls).toEqual(['wait', 'lock1', 'release1', 'wait', 'lock2', 'recheck']);
+  });
+  it('a refusal under the lock stops before anything else; a dry run does not wait but still checks', () => {
+    const refused = run({ refuse: true });
+    expect(refused.r).toBeInstanceOf(Error);
+    expect(refused.calls.at(-1)).toBe('recheck');
+    expect(run({ dryRun: true, busy: [true] }).calls).toEqual(['lock1', 'recheck']);
+  });
+  it('cmdSync wires it with refuseUnsafe as the recheck', () => {
+    const src = fs.readFileSync(path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/cli/sync.mjs'), 'utf8');
+    const body = src.slice(src.indexOf('export function cmdSync'));
+    expect(body).toMatch(/BM\.lockOutsideBatch\(\{[\s\S]*?recheck: \(\) => refuseUnsafe\(\{ dryRun \}\)/);
+    expect(body.indexOf('BM.lockOutsideBatch(')).toBeLessThan(body.indexOf('fetchRemote(remoteRef)'));
+  });
+});
+
+// H5 (review 18.12) fix round 1: the resume's merge commit comes from resumeMergeCommit in mergeChecks.mjs (with the
+// commit the fast-forward retry landed first) and mergeCommitFor in lock.mjs delegates to mergeCommitOf. Restoring the
+// old inline logic in either file must go red here.
+describe('H5: merge --resume is wired to resumeMergeCommit and mergeCommitOf', () => {
+  const ORCH = path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/cli/merge');
+  const src = (f: string) => fs.readFileSync(path.join(ORCH, f), 'utf8').replace(/\r\n/g, '\n');
+  it('mergeChecks.mjs sets resumeCommit from resumeMergeCommit with the landed sha, the recorded commit, the tip and the base', () => {
+    const s = src('mergeChecks.mjs');
+    const at = s.indexOf('if (resume)\n    resumeCommit =');
+    expect(at).toBeGreaterThan(-1);
+    const stmt = s.slice(at, s.indexOf(';', at));
+    expect(stmt).toMatch(/\.resumeMergeCommit\(\{/);
+    expect(stmt).toMatch(/landed: resumedGate\?\.sha \?\? null/);
+    expect(stmt).toMatch(/recorded[,\s]/);
+    expect(stmt).toMatch(/tip: trackTip/);
+    expect(stmt).toMatch(/base: BASE/);
+    // The old fallback to mergeCommitFor (which gave the unmerged tip for a squash) is gone from the resume.
+    expect(stmt).not.toMatch(/mergeCommitFor/);
+    // The retry's landed commit is set before the resume commit is chosen.
+    expect(s.indexOf("resumedGate = { kind: 'green', sha: ff.sha }")).toBeGreaterThan(-1);
+    expect(s.indexOf("resumedGate = { kind: 'green', sha: ff.sha }")).toBeLessThan(at);
+  });
+  it('lock.mjs mergeCommitFor delegates to batchMerge mergeCommitOf (the squash lookup)', () => {
+    const s = src('lock.mjs');
+    const body = s.slice(s.indexOf('export function mergeCommitFor'));
+    const fn = body.slice(0, body.indexOf('\n}') + 2);
+    expect(fn).toMatch(/require\('\.\/lib\/batchMerge\.js'\)\.mergeCommitOf\(git, tip, base\)/);
+    expect(fn).not.toMatch(/return first \?\? tip/);
+  });
+});
+
+// GATE-PATHS-WIRE-1 merge side (review 18.12 H3): receive reuses a --quick run that skipped a { cmd, paths } row whose
+// paths the track did not touch (evidence.mjs trackEvidenceQuery). Merge and batch merge asked with the plain command
+// names, so that green was never found: solo merge ran the gate again and the batch read 'missing' and dropped the task.
+describe('H3: merge and batch merge reuse green path-skipped evidence as receive does', () => {
+  const tip = 'd'.repeat(40);
+  const setupHash = 'fake-setup-h3';
+  const WEB = { cmd: 'npm --prefix apps/web test', paths: ['apps/web/'] };
+  const rows = [{ cmd: 'npm run lint', paths: null }, WEB];
+  const pick = { commands: rows.map((r) => r.cmd), rows };
+  const green = {
+    id: 'run-h3', time: '2026-12-18T10:00:00.000Z', writer: 'orchestrator', sha: tip, kind: 'quick', clean: true,
+    setup_hash: setupHash, gates: ['npm run lint'], path_skipped: [WEB.cmd], ok: true,
+  };
+  const task = { id: 'H3', status: 'review' };
+  const io = (out: string | null) => ({ git: () => out, prefix: () => '' });
+
+  it('acceptance 2: solo merge (mergeGateEntry) finds the green path-skipped run, and not when the paths changed', async () => {
+    const MC = await import('../../../../plugin/scripts/orchestrator/cli/merge/mergeChecks.mjs');
+    expect(MC.mergeGateEntry(pick, tip, { entries: [green], setupHash, io: io('README.md\0apps/api/x.ts\0') })).toBe(green);
+    // A touched path, a failed or an empty diff: no reuse (the gate runs), never a free green.
+    expect(MC.mergeGateEntry(pick, tip, { entries: [green], setupHash, io: io('apps/web/src/a.ts\0') })).toBeNull();
+    expect(MC.mergeGateEntry(pick, tip, { entries: [green], setupHash, io: io(null) })).toBeNull();
+    expect(MC.mergeGateEntry(pick, tip, { entries: [green], setupHash, io: io('') })).toBeNull();
+    // Another setup is not trusted.
+    expect(MC.mergeGateEntry(pick, tip, { entries: [green], setupHash: 'other', io: io('README.md\0') })).toBeNull();
+  });
+
+  it('acceptance 3: batch merge (tipGate) keeps the task green with rows and changed; names only read it as stale', () => {
+    expect(BM.tipGate(task, tip, [green], { commands: rows, changed: ['README.md'], setupHash })).toBe('green');
+    // The old query (plain names, no changed list) never counts a skip: the fallback read it as 'stale' (capped per
+    // batch by mergeBatch.maxStale, over the cap sent solo), never 'green'.
+    expect(BM.tipGate(task, tip, [green], { commands: pick.commands, setupHash })).toBe('stale');
+    // Acceptance 6: a changed file under the paths, or an unknown list, is never green (the batch gate decides).
+    expect(BM.tipGate(task, tip, [green], { commands: rows, changed: ['apps/web/a.ts'], setupHash })).toBe('stale');
+    expect(BM.tipGate(task, tip, [green], { commands: rows, changed: null, setupHash })).toBe('stale');
+    // A red run with the same skip stays red.
+    expect(BM.tipGate(task, tip, [{ ...green, ok: false, failed: ['npm run lint'] }], { commands: rows, changed: ['README.md'], setupHash })).toBe('red');
+  });
+
+  it('a receive deferral recorded by command name still matches a row query, and a newer path-skipped green supersedes it', () => {
+    const deferral = {
+      id: 'def-h3', time: '2026-12-18T09:00:00.000Z', by: 'receive', writer: 'orchestrator', sha: tip, kind: 'deferred',
+      state: 'deferred', ok: null, ran: false, task: 'H3', gate_setup: setupHash, commands: pick.commands, reason: 'wide',
+    };
+    expect(BM.standingDeferral(task, tip, [deferral], { commands: rows, setupHash })).toBe(deferral);
+    expect(BM.receiveWaived(task, tip, [deferral], { commands: rows, changed: ['README.md'], setupHash })).toBe('deferred');
+    expect(BM.standingDeferral(task, tip, [deferral, green], { commands: rows, changed: ['README.md'], setupHash })).toBeNull();
+    expect(BM.receiveWaived(task, tip, [deferral, green], { commands: rows, changed: ['README.md'], setupHash })).toBeNull();
   });
 });

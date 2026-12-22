@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // =============================================================
-// hook-read-guard.mjs: PreToolUse hook (matcher Read), read guard for the track and review agents.
+// hook-read-guard.mjs: PreToolUse hook (matcher Read|Grep), read & secret guard for the track and review agents.
 // See docs/orchestration.md.
 //
 // Why: files that are loaded automatically (CLAUDE.md, the memory) still get read with Read, and large files are read
@@ -15,6 +15,15 @@
 //     The denial tells the agent what to do instead (Grep, then offset and limit). For those two rules it also carries
 //     the file's outline (Markdown headings, JS/TS top-level declarations and exports, SQL create statements, with line
 //     numbers, at most 60; lib/readOutline.js). readGuard.outline false gives the text without it; it fails open.
+//   - CTX-READ-LIMIT-1: instead of that denial, a whole-file Read (no offset, no limit) of a noise file (lockfiles, *.log,
+//     *.jsonl, queue.json, queue-archive.json, tool-results/*.txt, readGuard.trimPatterns) over readGuard.trimLines (400),
+//     or of any text file over blockLines, runs trimmed: allow + updatedInput with limit (the tail of a log or .jsonl) +
+//     a note "trimmed to lines A-B of M" (with the outline for a long file). lib/readTrim.js; readGuard.trim false
+//     turns it off; it fails open. An ordinary code file under blockLines keeps the denial (never cut silently).
+//     The allow is only given when the file's real path is inside the project root or the agent's own session
+//     tool-results folder (trimAllowed) and no Read deny or ask rule in the settings files covers it (readRuleBlocks;
+//     an unreadable settings file counts as a match): otherwise the Read gets today's answer and Claude Code's own
+//     checks run. Both go through the one gate lib/readTrim.js mayAllow.
 //   - For track and track-d a Read that is let through gives a SOFT read hint (additionalContext, never block) when a file
 //     over about 300 lines is read whole (READ_HINT_MAX_LINES), or the same file is read whole a second time. The logic lives
 //     in readHint.js; the state in <Temp>/queue-read-hint/<agent_id>.json (READ_HINT_STATE overrides).
@@ -66,11 +75,11 @@ const guard = setTimeout(() => {
   } catch {
     mode = 'block'; // fail-closed: an unreadable setting reads as the default
   }
-  if (mode === 'allow') process.exit(0);
+  if (mode === 'allow' && !require('./lib/hookFailure.js').FAIL_CLOSED.includes('hook-read-guard.mjs')) process.exit(0);
   const reason =
     `read-guard (hook-read-guard.mjs): the check did not finish in ${Math.round(BUDGET_MS / 1000)} s (a busy machine or ` +
     'a stalled hook), so the read was stopped instead of let through unchecked. Try the same read again; if it keeps ' +
-    'happening, run `ravenseat doctor` (guards.onHookFailure "allow" lets such reads through).';
+    'happening, run `ravenseat doctor` (the read guard stops such reads whatever guards.onHookFailure says).';
   let text;
   try {
     text = JSON.stringify(require('./lib/clients/claude/hookInput.js').deny('PreToolUse', reason));
@@ -166,11 +175,11 @@ function decideFailed(error) {
   } catch {
     mode = 'block'; // fail-closed: an unreadable setting reads as the default
   }
-  if (mode === 'allow') return;
+  if (mode === 'allow' && !require('./lib/hookFailure.js').FAIL_CLOSED.includes('hook-read-guard.mjs')) return;
   const kind = String(error?.code ?? error?.name ?? 'Error').replace(/[^\w.-]/g, '').slice(0, 40) || 'Error';
   const reason =
     `read-guard (hook-read-guard.mjs): its check failed with an internal error (${kind}), so the read was stopped ` +
-    'instead of let through unchecked. Run `ravenseat doctor` and report it; guards.onHookFailure "allow" lets such reads through.';
+    'instead of let through unchecked. Run `ravenseat doctor` and report it; the read guard stops such reads whatever guards.onHookFailure says.';
   let text;
   try {
     text = JSON.stringify(require('./lib/clients/claude/hookInput.js').deny('PreToolUse', reason));
@@ -205,14 +214,32 @@ async function main() {
   HINT_LINES = Number(process.env.READ_HINT_MAX_LINES) || H.HINT_LINES;
   // AUD-B3-7 (C2): a built-in type skips the queue.json read for the type list (lib/trackGuard.js queueAgentTypes).
   const rules = V.readRules(undefined, undefined, { agentType });
-  if (!rules.types.has(agentType)) return;
-  const ti = input.tool.input || {};
-  const filePath = typeof ti.file_path === 'string' ? ti.file_path : '';
-  if (!filePath) return;
-  const abs = path.isAbsolute(filePath) ? filePath : path.resolve(input.cwd || process.cwd(), filePath);
-  // A private path the owner closed to the agents (privatePaths read:false): deny before anything else.
+  const inReadTypes = rules.types.has(agentType);
   const cfg = require('./lib/queueConfig.js').config();
-  const closed = require('./lib/privatePaths.js').readDenied(abs, { root: cfg.root, cfg });
+  const AG = require('./lib/agentGuard.js');
+  const guardedByAgentGuard =
+    !inReadTypes && AG.isGuarded(input.agent.type, { queueTypes: rules.types, policy: AG.policyOf(cfg), subagent: Boolean(input.agent?.id) });
+  if (!inReadTypes && !guardedByAgentGuard) return;
+  const ti = input.tool.input || {};
+  const isGrep = input.tool.name === 'Grep';
+  const rawPath = isGrep
+    ? typeof ti.path === 'string' && ti.path.trim()
+      ? ti.path
+      : input.cwd || process.cwd()
+    : typeof ti.file_path === 'string'
+      ? ti.file_path
+      : '';
+  if (!rawPath) return;
+  const abs = path.isAbsolute(rawPath) ? rawPath : path.resolve(input.cwd || process.cwd(), rawPath);
+  // A private path the owner closed to the agents (privatePaths read:false): deny before anything else.
+  // For Grep, also check `glob` (e.g. `vault/**`, `**/vault/**`, `{src,vault}/**`, `vau?t/**`) while deciding === true.
+  // Known limit: a Grep above a private path is not denied. With no glob, ripgrep honors `.gitignore` (setup and doctor
+  // add the privatePaths entries there) and skips it; with a broad glob (`*`, `**`) it does not, since a glob overrides
+  // the ignore rules, so such a Grep does search the private files.
+  const PP = require('./lib/privatePaths.js');
+  const closed =
+    PP.readDenied(abs, { root: cfg.root, cfg }) ||
+    (isGrep && ti.glob ? PP.globDenied(ti.glob, { abs, root: cfg.root, cfg }) : null);
   if (closed) {
     process.stdout.write(
       JSON.stringify(
@@ -226,7 +253,15 @@ async function main() {
     logDeny(input, 'private-path');
     return;
   }
-  deciding = false; // the privatePaths decision is made; the read-hygiene rules below fail open
+  // guards.secretReads (lib/secretReads.js): log or block direct Read/Grep calls on .env / *.pem / *.key files.
+  // Keep `deciding = true` while mode === 'block' so an internal error fails closed (HOOK-FAILCLOSED-1); log/off fail open.
+  const SR = require('./lib/secretReads.js');
+  const srMode = SR.modeOf(cfg);
+  if (srMode !== 'block') deciding = false;
+  if (checkSecretRead(input, abs, cfg, SR, srMode, isGrep ? ti.glob : null)) return;
+  deciding = false; // privatePaths and blocking secretReads decisions are made; read-hygiene rules below fail open
+  // Grep and non-queue subagents guarded via agentGuard.enabled get privatePaths + secretReads above, not read-hygiene caps.
+  if (isGrep || !inReadTypes) return;
 
   // readGuard.enabled false (lib/trackGuard.js readRules): no denial and no read hint; the private paths above still hold.
   if (rules.enabled === false) {
@@ -244,6 +279,11 @@ async function main() {
     maxLines: MAX,
     rules,
   });
+  // CTX-READ-LIMIT-1: a noise file or a file over blockLines read whole is trimmed instead (allow + limit + a note),
+  // never an auto-loaded denial; an ordinary code file under blockLines keeps its denial. Fails open to the rules above.
+  if (!answer || answer.rule === 'large-file' || answer.rule === 'long-file') {
+    if (trimRead(input, abs, ti, countLines, rules, cfg)) return;
+  }
   if (!answer) {
     logToolOutputRead(input, abs, ti);
     readHint(input, agentType, abs, ti, countLines);
@@ -265,6 +305,54 @@ function denyText(answer, abs, cfg) {
   } catch {
     return answer.reason; // error-ignored: the outline only adds text and must never change a denial
   }
+}
+
+/**
+ * CTX-READ-LIMIT-1: let a whole-file Read of a noise file (lockfile, log, .jsonl, queue.json, a saved tool output,
+ * readGuard.trimPatterns) or of any text file over blockLines run trimmed (lib/readTrim.js): allow + updatedInput with
+ * limit (and offset for the tail of a log) + a note "trimmed to lines A-B of M", with the outline for a long file.
+ * Returns true when it answered. Fails open: any error answers nothing and the guard goes on as before.
+ */
+function trimRead(input, abs, ti, countLines, rules, cfg) {
+  let text;
+  let plan;
+  try {
+    const T = require('./lib/readTrim.js');
+    plan = T.planTrim({
+      filePath: abs,
+      offset: ti.offset,
+      limit: ti.limit,
+      countLines,
+      blockLines: rules.blockLines,
+      settings: T.trimSettings(cfg?.readGuard),
+    });
+    if (!plan) return false;
+    // Security review H1 and r2 M1: "allow" skips Claude Code's own permission checks, so only inside the root (real
+    // path) or the agent's own tool-results, and only when no Read deny or ask rule in the settings files matches (an
+    // unreadable rule file counts as a match); anything else gets today's answer.
+    const configDir = require('./lib/clients/claude/folder.js').claudeDir();
+    const scope = { root: cfg?.root, cwd: input.cwd, session: input.session, configDir, home: os.homedir(), fs };
+    if (!T.mayAllow(abs, scope)) return false;
+    let note = T.trimNote(plan, abs);
+    if (plan.kind === 'long') {
+      try {
+        note = require('./lib/readOutline.js').withOutline(note, abs, { enabled: cfg?.readGuard?.outline !== false });
+      } catch {
+        // error-ignored: the outline only adds text
+      }
+    }
+    text = JSON.stringify(T.trimAnswer(ti, plan, note));
+  } catch {
+    return false; // error-ignored: fail open to today's rules
+  }
+  process.stdout.write(text);
+  logToolOutputRead(input, abs, ti);
+  try {
+    require('./lib/guardLog.js').recordHook({ guard: 'read', rule: `trim-${plan.kind}`, decision: 'log', input });
+  } catch {
+    // error-ignored: measurement only
+  }
+  return true;
 }
 
 /** A saved large tool output in Claude Code's session layout: projects/<project>/<session>/tool-results/<id>.txt. */
@@ -291,6 +379,42 @@ function logToolOutputRead(input, abs, ti) {
     require('./lib/timeLogArchive.js').appendText(QC.timeLog(), `${JSON.stringify(row)}\n`);
   } catch {
     // error-ignored: measurement only, the read goes on
+  }
+}
+
+/**
+ * guards.secretReads for Read and Grep tools (lib/secretReads.js fileRule/globRule): logs or blocks a guarded agent
+ * reading or grepping a .env (excluding .example/.sample/.template) or *.pem/*.key file so Read/Grep do not silently
+ * bypass Bash logging. Returns true when it denied the call. Fails closed when mode === 'block', fails open in log/off.
+ */
+function checkSecretRead(input, abs, cfg, SR = require('./lib/secretReads.js'), mode = SR.modeOf(cfg), glob = null) {
+  if (mode === 'off') return false;
+  const run = () => {
+    let rule = SR.fileRule(abs);
+    if (!rule && glob) rule = SR.globRule(glob);
+    if (!rule) {
+      try {
+        const real = fs.realpathSync.native ? fs.realpathSync.native(abs) : fs.realpathSync(abs);
+        if (real && real !== abs) rule = SR.fileRule(real);
+      } catch {
+        // file may not exist yet; lexical check already ran
+      }
+    }
+    if (!rule) return false;
+    const decision = mode === 'block' ? 'deny' : 'log';
+    if (mode === 'block') process.stdout.write(JSON.stringify(HK.deny('PreToolUse', SR.blockReason(rule))));
+    try {
+      require('./lib/guardLog.js').recordHook({ guard: 'secrets', rule, decision, input });
+    } catch {
+      // error-ignored: measurement only
+    }
+    return mode === 'block';
+  };
+  if (mode === 'block') return run();
+  try {
+    return run();
+  } catch {
+    return false; // error-ignored: log mode fails open after privatePaths
   }
 }
 

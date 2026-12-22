@@ -401,10 +401,36 @@ function detect(facts = {}, { cli = 'ravenseat', setup = setupFrom({}) } = {}) {
     }
   }
 
+  // gone: a running attempt whose session is over (lib/logic/attempt.js goneAgent) and not waiting in the gate queue.
+  // Takes precedence over silent (same order as hungItems) so a dead session gets a clear GONE recovery under silent.
+  const goneIds = new Set();
+  for (const g of facts.gone ?? []) {
+    if (waitingForGate(g.id, facts.gate)) continue;
+    goneIds.add(g.id);
+    const o = tasks.find((x) => x.id === g.id);
+    // Delivered, being received or merged, picked by a person, or not in the queue: no resume (its GONE line stays).
+    if (!o || o.picked_by || receiving.has(g.id) || merging.has(g.id) || (facts.deliveries ?? []).some((d) => d.id === g.id)) continue;
+    const taskScratch = scratch || (typeof o.scratchpad === 'string' && o.scratchpad ? o.scratchpad : null);
+    const taskWithScratch = taskScratch ? ['--scratchpad', taskScratch] : [];
+    const round = require('./logic/attempt.js').current(o)?.round ?? o.resumed?.length ?? '';
+    out.push({
+      state: 'silent',
+      task: g.id,
+      // Share the silent:<id>:<started>:<round> key so a failed resume on silent does not retry again on gone (same round).
+      key: `silent:${g.id}:${o.started ?? ''}:${round}`,
+      text: `session ended while attempt was running (quiet ${ageText(Number(g.quietMs ?? 0))}) and no gate run of its own`,
+      next: `${cli} explain ${g.id}, then ${cli} resume ${g.id} --reason context${taskScratch ? ` --scratchpad ${taskScratch}` : ''}`,
+      action: taskScratch ? { kind: 'sync', args: ['resume', g.id, '--reason', 'context', ...taskWithScratch] } : null,
+      why: taskScratch ? null : 'resume needs --scratchpad',
+    });
+  }
+
   // silent (a track in the gate queue is not silent: the caller filters it with waitingForGate first)
   for (const s of facts.silent ?? []) {
-    if (waitingForGate(s.id, facts.gate)) continue;
+    if (goneIds.has(s.id) || waitingForGate(s.id, facts.gate)) continue;
     const o = tasks.find((x) => x.id === s.id);
+    const taskScratch = scratch || (typeof o?.scratchpad === 'string' && o.scratchpad ? o.scratchpad : null);
+    const taskWithScratch = taskScratch ? ['--scratchpad', taskScratch] : [];
     out.push({
       state: 'silent',
       task: s.id,
@@ -412,10 +438,10 @@ function detect(facts = {}, { cli = 'ravenseat', setup = setupFrom({}) } = {}) {
       key: `silent:${s.id}:${o?.started ?? ''}:${o ? (require('./logic/attempt.js').current(o)?.round ?? o.resumed?.length ?? '') : ''}`,
       // The silence snapshot (lib/silentSnapshot.js) stays named: this line replaces the SILENT line that carried it.
       text: `no sign of life for ${ageText(Number(s.silent_ms ?? 0))} and no gate run of its own${s.snapshot ? ` (Evidence: ${s.snapshot})` : ''}`,
-      next: `${cli} explain ${s.id}, then ${cli} resume ${s.id} --reason context${scratch ? ` --scratchpad ${scratch}` : ''}`,
+      next: `${cli} explain ${s.id}, then ${cli} resume ${s.id} --reason context${taskScratch ? ` --scratchpad ${taskScratch}` : ''}`,
       // resume writes the round's prompt in the scratchpad: without one it is only the line
-      action: scratch ? { kind: 'sync', args: ['resume', s.id, '--reason', 'context', ...withScratch] } : null,
-      why: scratch ? null : 'resume needs --scratchpad',
+      action: taskScratch ? { kind: 'sync', args: ['resume', s.id, '--reason', 'context', ...taskWithScratch] } : null,
+      why: taskScratch ? null : 'resume needs --scratchpad',
     });
   }
 
@@ -578,18 +604,25 @@ function heartbeatStale(at, { now = Date.now(), setup = setupFrom({}), cli = 'ra
  * A prepared round is left out (it is a later round, never a first start). Never throws.
  * @returns {{ id: string, age_ms: number, commits: number|null, worktree: string|null, dirty: number|null }[]}
  */
-function noAgentFacts(list, { base = 'main', git } = {}) {
+function noAgentFacts(list, { base = 'main', git, ahead = null } = {}) {
   const out = [];
   if (typeof git !== 'function') return out;
   let porcelain = null;
   for (const x of list ?? []) {
     if (!x?.id || !x.branch || x.prepared) continue;
     try {
-      const n = git(['rev-list', '--count', `refs/heads/${base}..refs/heads/${x.branch}`]);
-      let commits = n == null || String(n).trim() === '' ? null : Number(String(n).trim());
-      // AUD-B5-1: prepare-track makes the branch, so a first start no agent took often has none: rev-list fails on
-      // the missing ref. The base resolves and the branch does not: the branch has no commits (not "unknown").
-      if (commits == null && missingBranch(git, base, x.branch)) commits = 0;
+      // WINHIDE-2: `ahead(branch)` (cli/pulse/collect.mjs roundAhead) answers from the pulse round's one for-each-ref:
+      // a count, null (unknown), or undefined when no snapshot is open (then git is asked per branch, as before).
+      const known = typeof ahead === 'function' ? ahead(x.branch) : undefined;
+      let commits;
+      if (known !== undefined) commits = known;
+      else {
+        const n = git(['rev-list', '--count', `refs/heads/${base}..refs/heads/${x.branch}`]);
+        commits = n == null || String(n).trim() === '' ? null : Number(String(n).trim());
+        // AUD-B5-1: prepare-track makes the branch, so a first start no agent took often has none: rev-list fails on
+        // the missing ref. The base resolves and the branch does not: the branch has no commits (not "unknown").
+        if (commits == null && missingBranch(git, base, x.branch)) commits = 0;
+      }
       porcelain ??= git(['worktree', 'list', '--porcelain']) ?? '';
       const block = String(porcelain).split(/\r?\n\r?\n/).find((b) => b.split(/\r?\n/).includes(`branch refs/heads/${x.branch}`));
       const worktree = block ? block.split(/\r?\n/)[0].replace(/^worktree /, '') || null : null;
@@ -633,9 +666,10 @@ function liveReceiveCount(runs, claims = []) {
  * claimReceive: one `<project>--<id>.json` with pid and start time per receive, from the claim until it ends). A receive
  * in another session's foreground, waiting for the receive lane or running its gate, has no wait-mode run, only this
  * claim: it counts as received, so the sweep starts no second one. A claim whose process is gone, or that cannot be
- * read, does not count. `alive` is lib/pidIdentity.js holderAlive (tests pass their own). Never throws.
+ * read, does not count. `alive` is lib/pidIdentity.js holderAlive (tests pass their own). `onError(e)` hears a claim or
+ * folder that cannot be read. Never throws.
  */
-function receiveClaimIds(folder, { alive = null } = {}) {
+function receiveClaimIds(folder, { alive = null, onError = null } = {}) {
   try {
     const dir = path.join(folder, 'receive-claims');
     if (!fs.existsSync(dir)) return [];
@@ -646,12 +680,13 @@ function receiveClaimIds(folder, { alive = null } = {}) {
       try {
         const held = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
         if (held?.id != null && Number.isInteger(held.pid) && isAlive(held)) ids.push(String(held.id));
-      } catch {
-        // error-ignored: a claim being written or removed right now is not a live receive
+      } catch (e) {
+        onError?.(e); // error-ignored: a claim being written or removed right now is not a live receive
       }
     }
     return ids;
-  } catch {
+  } catch (e) {
+    onError?.(e);
     return []; // error-ignored: no claims folder that can be read, so no claim holds an id
   }
 }
@@ -731,7 +766,11 @@ function act(planned, { deps = {}, memory = {}, now = Date.now(), cli = 'ravense
         what = `started ${cli} ${a.args.join(' ')} in the background`;
       } else if (a.kind === 'sync') {
         const r = deps.runSync(a.args) ?? {};
-        const tail = String(r.out ?? '').trim().split('\n').filter(Boolean).slice(-3).join(' | ');
+        const outLines = String(r.out ?? '').trim().split(/\r?\n/).filter(Boolean);
+        const tailLines = outLines.slice(-3);
+        const promptLine = outLines.find((l) => /^(?:AGENT:|RESUME\b)/.test(l.trim()));
+        if (promptLine && !tailLines.includes(promptLine)) tailLines.unshift(promptLine);
+        const tail = tailLines.join(' | ');
         // AUD-B5-1: a command that exits non-zero (or is killed: code null) failed; it is STUCK, never FIXED.
         if ('code' in r && r.code !== 0) {
           mem.done[f.key] = at;

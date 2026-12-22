@@ -356,6 +356,13 @@ describe('a real merge conflict: the context for the fix round', () => {
     expect(L.resumeBlock({ o, round: 1, reason: 'context' })).not.toContain('CONFLICTED');
     expect(L.resumeBlock({ o: { ...o, merge_conflict: undefined }, round: 1, reason: 'fix' })).not.toContain('CONFLICTED');
     expect(CP.briefLines(undefined, { branch: 'queue/A' })).toEqual([]);
+    // GITFLOW-1: a one-parent commit on f.txt with the Queue-Task trailer (a squash merge of S) names S too, not as
+    // a hand commit; the old two-parent merge of B is still named from its subject.
+    fs.appendFileSync(path.join(s.dir, 'f.txt'), 'six\n');
+    s.g('add', '--', 'f.txt');
+    s.g('commit', '-q', '-m', 'feat: the squashed S\n\nQueue-Task: S');
+    const mc2 = CP.mergeConflictContext({ out, task: { id: 'A' }, tasks: all, run: s.run, base: 'main', branch: 'queue/A' });
+    expect(mc2.files).toEqual([{ file: 'f.txt', tasks: ['S', 'B', 'E'], commits: [] }]);
   });
 
   it('falls back to the unmerged paths when the output has no list, and names other commits', () => {

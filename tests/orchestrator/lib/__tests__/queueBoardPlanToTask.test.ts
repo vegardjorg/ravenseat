@@ -245,6 +245,19 @@ describe('planToTaskCall (the checked body)', () => {
   });
 });
 
+describe('planBulk (the handler): the register changed since the owner looked', () => {
+  const body = { action: 'priority', ids: ['PL-A'], priority: 'drop', reason: 'x', dry: false, expect: '2026-12-01T10:00:00.000Z' };
+  const ctx: Any = { queueJson: async () => ({ ok: false, code: 6, out: '', data: { ok: false, outdated: true } }) };
+
+  it('the Inbox, which has no preview, gets words that do not name one; the preview dialogs keep theirs', async () => {
+    const inbox = await planEditRoutes(ctx).planBulk({ ...body, from: 'inbox' });
+    expect(inbox.status).toBe(409);
+    expect(inbox.answer).toMatchObject({ outdated: true, message: 'The plans changed. Check your selection and try again.' });
+    const other = await planEditRoutes(ctx).planBulk(body);
+    expect(other.answer.message).toBe('The plan register has changed since the preview. Review and preview again.');
+  });
+});
+
 describe('planToTask (the handler)', () => {
   function route(answer: (args: string[]) => Any, features: Record<string, boolean> = { plans: true }) {
     const calls: { args: string[]; task: Any; tmp: string }[] = [];

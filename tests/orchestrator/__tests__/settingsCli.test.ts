@@ -279,7 +279,12 @@ describe('ravenseat settings set: the weakening pattern', () => {
     const after = JSON.parse(fs.readFileSync(configFile(), 'utf8').replace(/^﻿/, ''));
     expect(after.learning.idleGuardDays).toBe(3);
     expect(after.learning.idleGuardInfo).toBe(true);
-    expect(fs.readdirSync(path.dirname(configFile())).sort()).toEqual(before);
+    expect(after.mode).toBe('full');
+    // No temp file of the tmp-and-rename write (lib/store/fileBackend.js tmpName: <file>.<pid>.<hex>.tmp) is left, and
+    // nothing else was added next to the file (KS-S42, review tests#2 L2: say what the listing compare stands for).
+    const listing = fs.readdirSync(path.dirname(configFile()));
+    expect(listing.filter((n) => /^queue\.config\.json\.\d+\.[0-9a-f]+\.tmp$/.test(n))).toEqual([]);
+    expect(listing.sort()).toEqual(before);
   });
 
   it('(e) queue.config.json keeps its order, indentation, one-line lists and _comment keys', async () => {
@@ -568,6 +573,28 @@ describe('ravenseat settings advise (read only)', () => {
     expect(one.line).toMatch(/^Recommend: 4, because /);
     expect(json.facts).toMatchObject({ memGb: 16, cores: 4, migrationsDir: 'supabase/migrations' });
     expect(snapshot()).toEqual(before);
+  });
+
+  // TUNE-OFFER: the Claude Code settings offers reach the text and --json output; a key a file sets is not offered.
+  it('offers the Claude Code settings no file sets, in the text and as json.offers, and writes nothing', async () => {
+    const claudeDir = path.join(root, 'claude-home');
+    fs.mkdirSync(claudeDir, { recursive: true });
+    fs.writeFileSync(path.join(claudeDir, 'settings.json'), '{"cleanupPeriodDays": 90}');
+    env.RAVENSEAT_CLAUDE_DIR = claudeDir;
+    const before = snapshot();
+    const r = await ravenseat(['settings', 'advise']);
+    expect(r.code, r.err).toBe(0);
+    expect(r.out).toContain('Claude Code setting(s) to offer (accept-only; skip is fine)');
+    expect(r.out).toMatch(/Offer: "subagentPromptCacheTtl": "1h" in .*, because /);
+    expect(r.out).not.toContain('Offer: "cleanupPeriodDays"');
+    const j = await ravenseat(['settings', 'advise', '--json']);
+    expect(j.code, j.err).toBe(0);
+    const json = JSON.parse(j.out);
+    expect(json.offers.map((o: { key: string }) => o.key)).toEqual(['subagentPromptCacheTtl']);
+    expect(json.offers[0]).toMatchObject({ suggest: '1h', suggestText: '"subagentPromptCacheTtl": "1h"' });
+    expect(json.facts).toMatchObject({ freeMemGb: null, cpuBusyPct: null, otherProcesses: [] });
+    expect(snapshot()).toEqual(before);
+    delete env.RAVENSEAT_CLAUDE_DIR;
   });
 
   it('settings set --via advise records setting-changed with via advise', async () => {

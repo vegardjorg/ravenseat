@@ -220,14 +220,15 @@ const orchestrator = L.orchestratorStatus(cursor, NOW);
 // whose session ended or was replaced (the app closed or restarted). One line per task with the command; read only.
 let gone = [];
 try {
-  const TR = require('./lib/clients/index.js').clientFor().transcripts;
-  const dir = TR.transcriptsDir(MAIN_TREE);
-  gone = require('./lib/trackActivity.js').goneAttempts({
+  // HN-2: each attempt's transcript through its own client (transcriptFinder over transcriptsOf); a client without
+  // transcripts is unknown, never gone. HN-8: the cursor's session belongs to its recorded `host`, and goneAgent compares
+  // it (and the ended sessions) only with attempts of the same client.
+  const ACT = require('./lib/trackActivity.js');
+  gone = ACT.goneAttempts({
     tasks,
     rows: TK.readRows(require('./lib/timeLogArchive.js').readText(timeLog())),
     cursor,
-    find: (agent) => TR.findAgentTranscript(dir, agent),
-    sessionOf: (p) => TR.sessionOfTranscript(p),
+    find: ACT.transcriptFinder(MAIN_TREE),
     now: NOW,
     quietMin: L.silentMinFor(queue),
   });
@@ -247,11 +248,12 @@ const possibleLive =
 const windDown = L.windDownGuard(cursor, NOW);
 
 // ---- 6c. Handover note (<dataFolder>/handover-<time>.md, written by the previous orchestrator) ----
+// HANDOVER-LOG-RETIRE-1: the retired free-text note handover-ongoing.md is never read (handover.json is the handover).
 let note = null;
 try {
   const files = fs
     .readdirSync(QUEUE_FOLDER)
-    .filter((f) => /^handover-.*\.md$/.test(f))
+    .filter((f) => /^handover-.*\.md$/.test(f) && f !== 'handover-ongoing.md')
     .map((f) => ({ f, ms: fs.statSync(path.join(QUEUE_FOLDER, f)).mtimeMs }))
     .sort((a, b) => b.ms - a.ms);
   if (files.length) {

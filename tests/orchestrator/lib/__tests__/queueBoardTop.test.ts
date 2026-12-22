@@ -181,15 +181,27 @@ describe('the top: the markup in the top', () => {
   it('row 1 has the room tabs, title, status and the gear; row 2 has the tabs, the search and the grouping', () => {
     const row1 = top.slice(top.indexOf('top-row1'), top.indexOf('top-row2'));
     const row2 = top.slice(top.indexOf('top-row2'));
-    for (const id of ['room-option', 'show-decisions', 'status', 'settings']) expect(row1).toContain(`id="${id}"`);
+    // UX-1: the visible Search / Go to (Ctrl+K) button for the command palette sits in row 1 too.
+    for (const id of ['room-option', 'show-decisions', 'palette-open', 'status', 'settings'])
+      expect(row1).toContain(`id="${id}"`);
     // CHK-UI-C: the "Waiting on you" button is gone; the count is on the Decisions tab.
     expect(html).not.toContain('id="inbox"');
     expect(html).not.toContain('Waiting on you');
-    expect(row1).toContain('class="title"');
+    // BOARD-TITLE-OFF-1: the page name stays for screen readers, hidden for the eye.
+    expect(row1).toContain('class="title hidden-for-eye"');
     for (const id of ['tabs', 'search', 'filter-button', 'grouping'])
       expect(row2).toContain(`id="${id}"`);
     // QA-1d: the Selection button (id="views") and "Select all matches" (id="mark-match") are folded into Filter.
     for (const id of ['views', 'mark-match']) expect(row2).not.toContain(`id="${id}"`);
+  });
+
+  it('UX-1: under the top there is no #next-step row, and the focus line and the strip are one status line', () => {
+    expect(html).not.toContain('next-step');
+    expect(js).not.toMatch(/id: 'next-step'/);
+    expect(css).not.toMatch(/\.next-step\b/);
+    expect(html).toMatch(
+      /<div id="status-line" class="status-line">\s*<div id="focusLine"[^>]*><\/div>\s*<div id="stripe"[^>]*><\/div>\s*<\/div>/,
+    );
   });
 
   it('help and theme are out of the top, and board.js does not look up the buttons that are gone', () => {
@@ -198,7 +210,7 @@ describe('the top: the markup in the top', () => {
     // They live in the gear now: the help button above the settings tabs, the theme choice in the Chat and board tab (B8).
     // SU-1: "Show only what I changed" (changedList) is the alternative to the tabs, right after the head; SU-2: so are
     // the search hits, all three drawn by settingsBody.
-    expect(js).toMatch(/helpSection\(\),\s*registryHead\(d\),\s*settingsBody\(d\),/);
+    expect(js).toMatch(/settingsHelpButton\(\),[\s\S]{0,1500}?registryHead\(d\),\s*settingsBody\(d\),/);
     expect(js).toMatch(/function settingsBody\(d\) \{[\s\S]{0,600}?settingsTabs\(now\)/);
     expect(js).toMatch(/theme: \{\s*draw: \(\) => \{\s*const s = themeSection\(\);/);
   });
@@ -217,7 +229,7 @@ describe('the top: the markup in the top', () => {
     expect(order[0]).toBeLessThan(order[1]);
     expect(order[1]).toBeLessThan(order[2]);
     // B8: the mascot choice is the last thing in Settings, while loading and as the last part of the last tab.
-    expect(js).toMatch(/themeSection\(\),\s*mascotSection\(\),\s*\);/);
+    expect(js).toMatch(/themeSection\(\),\s*mascotRow\(\),\s*\);/);
     expect(js).toMatch(/'cat:cloud', 'mascot'\],?\s*\}/);
     expect(js).toMatch(/QueueMascotView\?\.newState\(t\.data\)/);
     const mascot = readFileSync(join(folder, 'mascot.js'), 'utf8');

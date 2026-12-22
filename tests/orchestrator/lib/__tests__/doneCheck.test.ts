@@ -19,6 +19,7 @@ type Task = Record<string, unknown> & { id: string };
 type Run = { ok: boolean; exit: number | null; timedOut: boolean; durationSec: number; tail: string[] };
 type Cap = { used: number; max: number; reached: boolean; questionId: string; allowed: boolean; byOwner: boolean };
 /* eslint-disable @typescript-eslint/no-require-imports */
+const PI = require('../../../../plugin/scripts/orchestrator/lib/pidIdentity.js') as { holderAlive: (h: { pid: number; started: number }) => boolean };
 const DC = require('../../../../plugin/scripts/orchestrator/lib/doneCheck.js') as {
   DONE_WHEN_MAX: number;
   doneWhenErrors: (o: object) => string[];
@@ -119,26 +120,28 @@ describe('runDoneWhen: the command in the worktree, green on exit 0', () => {
     const script = path.join(dir, 'hang.cjs');
     fs.writeFileSync(
       script,
-      `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\n` +
+      // The pid with its start time, so the check below judges this process, never a later one that got its pid.
+      `require('fs').writeFileSync(${JSON.stringify(pidFile)}, JSON.stringify({ pid: process.pid, started: Date.now() - Math.round(process.uptime() * 1000) }));\n` +
         'setInterval(() => {}, 1000);\nsetTimeout(() => process.exit(0), 60000);\n',
     );
     const r = DC.runDoneWhen({ command: `node "${script}" && node -e "0"`, cwd: dir, timeoutSec: 3 });
     expect(r.timedOut).toBe(true);
     expect(fs.existsSync(pidFile), 'the hanging node had started').toBe(true);
-    const pid = Number(fs.readFileSync(pidFile, 'utf8'));
-    const alive = () => {
-      try {
-        process.kill(pid, 0);
-        return true;
-      } catch {
-        return false;
-      }
-    };
+    const holder = JSON.parse(fs.readFileSync(pidFile, 'utf8')) as { pid: number; started: number };
+    // TEST-HYGIENE-BUGS-1 (audit 18.12 1.4): lib/pidIdentity.js judges the pid (EPERM is alive, a reused pid is not this
+    // process), and the clean-up kill goes only to that process and never throws past the real assertion.
+    const alive = () => PI.holderAlive(holder);
     // A moment for the kill to land, then the started node must be gone.
     const until = Date.now() + 5000;
     while (alive() && Date.now() < until) await new Promise((res) => setTimeout(res, 100));
     const leaked = alive();
-    if (leaked) process.kill(pid, 'SIGKILL'); // clean up after a red run
+    if (leaked) {
+      try {
+        process.kill(holder.pid, 'SIGKILL'); // clean up after a red run
+      } catch {
+        // error-ignored: it ended between the check and the kill
+      }
+    }
     expect(leaked, 'the node the command started outlived the time budget').toBe(false);
   }, 30_000);
 

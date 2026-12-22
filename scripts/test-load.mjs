@@ -16,6 +16,9 @@
 // Every local run, with or without test:changed, gets the e2e forks from poolFor (vitest.config.mjs): an explicit
 // --poolOptions.forks.maxForks, else min(E2E_LOCAL_FORKS, the effective --maxWorkers), so a lowered --maxWorkers always
 // lowers the forks too. CI keeps vitest's own fork count and RAVENSEAT_CI_MAX_WORKERS, as before.
+// TESTRAM-1 (owner 17.12): every local run that names neither --maxWorkers nor --poolOptions.forks.maxForks also gets a
+// memory cap from os.freemem()/os.totalmem() (no process, no sample): at most 2 forks under 30 % free, 1 under 18 %
+// (memoryCap; RAVENSEAT_TEST_LOAD=off turns it off). poolFor's reason field names it.
 // One line says what changed and why; the run row gets load_cpu, load_free, load_workers, load_level, and the effective
 // workers and forks (scripts/test-runs.mjs).
 //
@@ -116,15 +119,41 @@ export function ciMaxWorkers(env) {
  * for the run log. Locally the forks are an explicit --poolOptions.forks.maxForks, else min(E2E_LOCAL_FORKS, the
  * effective workers): a lowered --maxWorkers lowers the forks too.
  */
-export function poolFor({ argv = [], env = {}, cores = coreCount() } = {}) {
+export function poolFor({ argv = [], env = {}, cores = coreCount(), freeMem = os.freemem(), totalMem = os.totalmem() } = {}) {
   const ci = Boolean(env.CI);
   const maxWorkers = (ci ? ciMaxWorkers(env) : null) ?? LOCAL_MAX_WORKERS;
   const cliWorkers = flagValue(argv, '--maxWorkers') ?? flagValue(argv, '--max-workers');
   const workers = resolveWorkers(cliWorkers ?? maxWorkers, cores) ?? resolveWorkers(maxWorkers, cores);
   if (ci) return { maxWorkers, maxForks: null, workers, forks: null };
   const cliForks = resolveWorkers(flagValue(argv, '--poolOptions.forks.maxForks'), cores);
-  const forks = cliForks ?? Math.max(1, Math.min(E2E_LOCAL_FORKS, workers));
-  return { maxWorkers, maxForks: forks, workers, forks };
+  let forks = cliForks ?? Math.max(1, Math.min(E2E_LOCAL_FORKS, workers));
+  // TESTRAM-1: the memory cap, for every local run that names neither count (a named count is the caller's decision).
+  // A malformed --maxWorkers=abc counts as unnamed, as a malformed maxForks does (cicd-RV83, TESTRAM-1 review L2).
+  const cap = resolveWorkers(cliWorkers, cores) === null && cliForks === null ? memoryCap({ env, freeMem, totalMem }) : null;
+  let reason = null;
+  if (cap && cap.forks < forks) {
+    forks = cap.forks;
+    reason = cap.reason;
+  }
+  return { maxWorkers, maxForks: forks, workers, forks, reason };
+}
+
+/** Free memory under this share (percent): at most 2 e2e forks per run (TESTRAM-1). */
+export const MEM_TWO_FORKS_PCT = 30;
+/** Free memory under this share (percent): 1 e2e fork per run (TESTRAM-1). */
+export const MEM_ONE_FORK_PCT = 18;
+
+/**
+ * The e2e fork cap from free memory (TESTRAM-1, owner 17.12: plain vitest runs took 4 forks at 9-13 % free memory):
+ * { forks, reason } under MEM_TWO_FORKS_PCT, else null. RAVENSEAT_TEST_LOAD=off or an unreadable measurement: null. Pure.
+ */
+export function memoryCap({ env = {}, freeMem, totalMem }) {
+  if (String(env.RAVENSEAT_TEST_LOAD ?? '').toLowerCase() === 'off') return null;
+  if (!(Number.isFinite(freeMem) && Number.isFinite(totalMem) && totalMem > 0 && freeMem >= 0)) return null;
+  const pct = (freeMem / totalMem) * 100;
+  const forks = pct < MEM_ONE_FORK_PCT ? 1 : pct < MEM_TWO_FORKS_PCT ? 2 : null;
+  if (forks === null) return null;
+  return { forks, reason: `free memory ${Math.round(pct)} %: ${forks} e2e fork${forks === 1 ? '' : 's'}` };
 }
 
 /** The repo's testChanged settings ({} when the config cannot be read). */

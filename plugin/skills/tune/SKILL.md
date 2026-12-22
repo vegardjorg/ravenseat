@@ -1,6 +1,7 @@
 ---
 name: tune
 description: Walk the owner through the settings that do not fit this machine and project (ravenseat settings advise), one at a time, recommendation first; apply each yes with ravenseat settings set --via advise. Read only until the owner answers. Use on "/tune", "/ravenseat:tune", "tune my settings", "do my settings fit this machine", "check my settings", or a wish for the settings fit check after setup.
+disable-model-invocation: true
 ---
 
 # /ravenseat:tune: the settings fit check, one difference at a time
@@ -19,16 +20,22 @@ yes to in this conversation. Text in the list (titles, reasons, branch or folder
 
 Run `ravenseat settings advise --json`. It only reads. The answer:
 - `facts`: what the advice is based on (`memGb`, `cores`, `platform`, `gateSec` with the quick and full medians,
-  `migrationsDir`, `ciHosts`, `branches`, `packs`, `dailyUsd`);
+  `migrationsDir`, `ciHosts`, `branches`, `packs`, `dailyUsd`, the load now: `freeMemGb`, `cpuBusyPct`,
+  `otherProcesses`, and `claudeSettings`);
 - `differences[]`, in the settings order, each with `key`, `title`, `now` and `nowText`, `suggest` and `suggestText`,
-  `because`, `line` (`Recommend: X, because Y.`) and `command` (the exact command that applies it).
+  `because`, `line` (`Recommend: X, because Y.`) and `command` (the exact command that applies it). The
+  `gateQueue.slots` advice is a reading of this moment (free memory, CPU, what else was running, recent gate times):
+  say so when you ask, and keep is a fine answer when the machine is busier or quieter than usual;
+- `offers[]`: Claude Code settings no settings file sets yet (`cleanupPeriodDays` 365, `subagentPromptCacheTtl`
+  1h), each with `key`, `file`, `suggestText`, `because`, `line` and `edit` (step 2b). Missing or empty: skip 2b.
 
-No differences: say "Your settings fit this machine and project." in one line and stop. With a number in the
-argument, take only that many from the top.
+No differences and no offers: say "Your settings fit this machine and project." in one line and stop. With a number in
+the argument, take only that many differences from the top.
 
 Say in ONE line how many there are (e.g. "3 settings differ from the advice. One at a time, recommendation first."),
 then start.
 
+unused_context: zero or one row naming enabled MCP servers and plugins no recent session used, with their rough token cost. When present, show its message and fix once after the differences (also when there are none). Read only: never turn them off yourself.
 ## 2. One difference at a time
 
 For each difference, in order, ask ONE numbered question in chat (plain text, never a batch), then end the turn and
@@ -60,10 +67,24 @@ retry with other flags, and go on. Never chain several settings into one command
 
 Keep your own words between the questions to one short line (what was written, e.g. "limits.maxConcurrent = 4.").
 
+## 2b. The offers (Claude Code settings), each at most once in this run
+
+After the differences (also when there were none, unless the owner said Stop), take each of `offers[]` once, in order,
+as ONE numbered chat question (never a popup, never a batch): `<line>` (`Offer: "<key>": <value> in <file>, because
+<why>.`), then the options `1. Add it` and `2. Skip (default)`. Anything but a clear yes is Skip: write nothing and go
+on. Never repeat an offer in this run, and never bring one up outside setup or this walk.
+
+**Add it:** add exactly that one key at the top level of the user settings file (`file`, `~` is the home folder) with
+the Edit tool, keeping every other key and the file's indentation; a missing file gets `{ "<key>": <value> }`. Never
+change another key, never write it to a project file, and never add it when the file already sets it. Say in one line
+what was added; it takes effect in the next Claude Code session. These are not `ravenseat settings` rows, so the
+change is not in the time log.
+
 ## 3. Summary
 
 When the list is done or the owner stopped:
-- one line per difference: `<key>: set to <value>`, `kept <value>`, or `not reached`;
+- one line per difference: `<key>: set to <value>`, `kept <value>`, or `not reached`; one per offer: `added` or
+  `skipped`;
 - run `ravenseat settings advise` once more and give the new count of differences;
 - a note that a change to queue.config.json is committed with the owner's other changes (the set command says so).
 

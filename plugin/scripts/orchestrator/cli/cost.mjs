@@ -375,6 +375,7 @@ export function cmdCost() {
     for (const l of CM.turnCheckLines(turns)) console.log(cut(l, WIDTH));
     for (const l of CM.effectLines(measures)) console.log(cut(l, WIDTH));
     for (const l of TT.turnsToolsLines(turnsTools, label)) console.log(cut(l, WIDTH));
+    for (const l of TW.partialReadLines(turnsTools.partial, TURN_MAX_FILE)) console.log(l);
     for (const l of CM.skippedForSizeLines(turnsTools.oversized, TURN_MAX_FILE)) console.log(l);
     for (const l of ES.flowLines(flow, label)) console.log(cut(l, WIDTH));
     for (const l of SX.efficiencyLines(efficiency, label)) console.log(cut(l, WIDTH));
@@ -413,7 +414,7 @@ export function cmdCost() {
     if (s.notMeasured.length) {
       console.log(`Not measured (${s.notMeasured.length}; the client reports no token use):`);
       for (const x of s.notMeasured.slice(0, max))
-        console.log(`  ${x.id.padEnd(12)} ${String(x.class).padEnd(2)} ${CM.notMeasuredText(x.client)}`);
+        console.log(`  ${x.id.padEnd(12)} ${String(x.class).padEnd(2)} ${CM.notMeasuredText(x.client, x.usage)}`);
     }
   }
 }
@@ -472,12 +473,26 @@ function transcriptMetricsSince(from) {
 
 // ---- Turns and tools (lib/turnTools.js): the transcripts of the window, read once each ----
 /**
+ * A byte limit from the environment (a whole number above 0), else the default. Test seam only (KS-S39 r2:
+ * costBigFile.test.ts runs the command with small limits); not a setting.
+ */
+const envBytes = (name, dflt) => {
+  const n = Number(process.env[name]);
+  return Number.isInteger(n) && n > 0 ? n : dflt;
+};
+/**
  * The bytes read at most per `ravenseat cost` (newest transcripts first); the rest is counted as skipped. Measured
  * 2026-11-13: about 1 GB of transcripts took several minutes on a loaded machine, so the budget keeps the command short.
  */
-const TURN_READ_BUDGET = 256 * 1024 ** 2;
-/** One transcript larger than this is skipped (as hook-time.mjs does). */
-const TURN_MAX_FILE = 300 * 1024 * 1024;
+const TURN_READ_BUDGET = envBytes('RAVENSEAT_COST_READ_BUDGET', 256 * 1024 ** 2);
+/**
+ * One transcript larger than this is read in part (COST-BIGFILE-1): from the first row of the window on, at most this
+ * many bytes and never past the read budget (lib/transcriptWindow.js). It was skipped before, as hook-time.mjs still does.
+ */
+const TURN_MAX_FILE = envBytes('RAVENSEAT_COST_MAX_FILE', 300 * 1024 * 1024);
+
+/** COST-BIGFILE-1: the window reads of a large transcript (readEach, wasteFiles, ...; unit tested in transcriptWindow.test.ts). */
+const TW = require('./lib/transcriptWindow.js');
 
 /** The context threshold (cost.contextThresholdK, a positive number; anything else = the default). */
 function contextThresholdK() {
@@ -535,23 +550,13 @@ function turnsAndToolsFor({ rows, from, to }) {
   };
   const scan = { files: 0, bytes: 0, skipped: 0 };
   const bare = require('./lib/projectRoot.js').bareAgentType;
+  const partial = [];
   // One transcript at a time (a generator), so only one is held in memory while the report adds it up.
   function* transcripts() {
-    for (const f of files) {
-      if (f.size > TURN_MAX_FILE || scan.bytes + f.size > TURN_READ_BUDGET) {
-        scan.skipped++;
-        continue;
-      }
-      let detail;
-      try {
-        // OPT-11: strict, so a read error part way is skipped as unreadable, never counted as the whole transcript.
-        detail = TK.analyzeTranscript(TR.readLines(f.file, { strict: true }), { detail: true }).detail;
-      } catch {
-        scan.skipped++;
-        continue; // error-ignored: an unreadable transcript is counted as skipped
-      }
-      scan.files++;
-      scan.bytes += f.size;
+    // COST-BIGFILE-1: a file over TURN_MAX_FILE is read from the window start on (TW.readEach), not skipped.
+    // OPT-11: strict, so a read error part way is skipped as unreadable, never counted as the whole transcript.
+    const analyze = (f, start) => TK.analyzeTranscript(TR.readLines(f.file, { strict: true, start }), { detail: true }).detail;
+    for (const { f, out: detail } of TW.readEach(files, { from, maxFile: TURN_MAX_FILE, budget: TURN_READ_BUDGET, scan, partial, analyze })) {
       const group = f.main
         ? orchestrators.has(f.session) ? 'orchestrator' : 'main session'
         : (bare(typeOf.get(f.agent) ?? metaType(f)) ?? 'unknown');
@@ -569,8 +574,9 @@ function turnsAndToolsFor({ rows, from, to }) {
     sessionUsd,
     scan,
   });
-  // A main transcript over TURN_MAX_FILE is read by no section: named in the output, never dropped silently.
-  return { ...result, oversized: CM.skippedForSize(files, TURN_MAX_FILE) };
+  // COST-BIGFILE-1: a transcript over TURN_MAX_FILE read in part is named with its bytes (`partial`); one that could not
+  // be read at all (no budget left, a read error) is still named as skipped for size, never dropped silently.
+  return { ...result, partial, oversized: CM.skippedForSize(TW.unreadOversized(files, partial), TURN_MAX_FILE) };
 }
 
 /**
@@ -583,8 +589,10 @@ function wasteFor({ rows, from, to }) {
     rows,
     from,
     to,
-    files: windowTranscripts(from),
-    readLines: (f) => TR.readLines(f.file, { strict: true }),
+    // COST-BIGFILE-1: a main transcript over TURN_MAX_FILE counts with the part it reads (from the window start on), so
+    // the size and budget checks in CM see the bytes read; one that cannot be cut keeps its size and stays skipped.
+    files: TW.wasteFiles(windowTranscripts(from), from, { maxFile: TURN_MAX_FILE, budget: TURN_READ_BUDGET }),
+    readLines: (f) => TR.readLines(f.file, { strict: true, start: f.start ?? 0 }),
     maxFile: TURN_MAX_FILE,
     budget: TURN_READ_BUDGET,
   });
@@ -669,31 +677,21 @@ function cmdCostPolls() {
   const parts = [];
   // Subagents first, so the read budget goes to agent polling; one transcript at a time.
   for (const main of [false, true]) {
-    const s = main ? mainScan : scan;
-    for (const f of files) {
-      if (Boolean(f.main) !== main) continue;
-      if (f.size > TURN_MAX_FILE || scan.bytes + mainScan.bytes + f.size > TURN_READ_BUDGET) {
-        s.skipped++;
-        continue;
-      }
-      try {
-        parts.push(
-          PG.analyzePolls(TR.readLines(f.file, { strict: true }), {
-            session: f.session,
-            agent: f.agent ?? null,
-            main,
-            since: from,
-            type: main ? 'orchestrator' : (bare(typeOf.get(f.agent) ?? metaType(f)) ?? 'unknown'),
-            track: main ? null : (trackOf.get(f.agent) ?? null),
-          }),
-        );
-      } catch {
-        s.skipped++;
-        continue; // error-ignored: an unreadable transcript is counted as skipped
-      }
-      s.files++;
-      s.bytes += f.size;
-    }
+    // COST-BIGFILE-1: a file over TURN_MAX_FILE is read from the window start on (TW.readEach), not skipped; both scans
+    // share one budget (used).
+    const analyze = (f, start) =>
+      PG.analyzePolls(TR.readLines(f.file, { strict: true, start }), {
+        session: f.session,
+        agent: f.agent ?? null,
+        main,
+        since: from,
+        type: main ? 'orchestrator' : (bare(typeOf.get(f.agent) ?? metaType(f)) ?? 'unknown'),
+        track: main ? null : (trackOf.get(f.agent) ?? null),
+      });
+    const mine = files.filter((f) => Boolean(f.main) === main);
+    const used = () => scan.bytes + mainScan.bytes;
+    for (const { out } of TW.readEach(mine, { from, maxFile: TURN_MAX_FILE, budget: TURN_READ_BUDGET, scan: main ? mainScan : scan, used, analyze }))
+      parts.push(out);
   }
   const rep = PG.sumPolls(parts, { scan, mainScan });
   if (a.includes('--json')) {
@@ -809,7 +807,19 @@ export function cmdStats() {
     for (const l of ES.promptLines(s, 'last 7 days')) console.log(l);
     return;
   }
-  if (a[1] === 'rounds') { const RC = require('./lib/roundCause.js'); const s = RC.causeSummary(require('./lib/queueArchive.js').withArchive(read(), FOLDER).tasks); if (a.includes('--json')) console.log(JSON.stringify(s, null, 2)); else for (const l of RC.causeLines(s)) console.log(l); return; }
+  if (a[1] === 'rounds') {
+    const RC = require('./lib/roundCause.js');
+    const FR = require('./lib/fixRound.js');
+    const tasks = require('./lib/queueArchive.js').withArchive(read(), FOLDER).tasks;
+    const s = RC.causeSummary(tasks);
+    // FIXCAUSE-1: fix rounds per root cause, over --days n when given (otherwise all time). The --json shape is unchanged.
+    const rdays = a.includes('--days') ? Number(val('--days')) : null;
+    if (rdays != null && (!Number.isInteger(rdays) || rdays < 1 || rdays > 365)) die('--days must be a whole number 1-365');
+    const root = FR.rootCauseSummary(tasks, { from: rdays != null ? Date.now() - rdays * 86_400_000 : null });
+    if (a.includes('--json')) console.log(JSON.stringify(s, null, 2));
+    else for (const l of [...RC.causeLines(s), ...FR.rootCauseLines(root, rdays != null ? `last ${rdays} days` : 'all time')]) console.log(l);
+    return;
+  }
   if (a[1] !== 'comms') die('Use: ravenseat stats comms [--days n] [--transcript <path>] [--json] | ravenseat stats prompts');
   const days = a.includes('--days') ? Number(val('--days')) : 7;
   if (!Number.isInteger(days) || days < 1 || days > 365) die('--days must be a whole number 1-365');

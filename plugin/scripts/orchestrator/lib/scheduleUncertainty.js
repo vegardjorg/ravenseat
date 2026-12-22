@@ -40,6 +40,8 @@ const S = require('./queueStatistics.js');
 const CE = require('./costEstimate.js');
 const TK = require('./timeCost.js');
 const L = require('./queueLogic.js');
+const CL = require('./clients/index.js');
+const { cfg } = require('./logic/base.js');
 
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
@@ -102,17 +104,30 @@ const stepKey = (st) => (st.step != null ? `step:${st.step}` : `none:${st.title}
  * The band played `runs` times: per step the drawn ends of its scheduled tasks (the last one), and of the scored set.
  * @returns {{ ends: Map<string, number[]>, steps: object[], whole: number[], scored: number[] }}
  */
-function play(queue, { now, tz, runs, seed, quotaSlots = null, loadSlots = null, scoredIds = null, minSample = MIN_SAMPLE }) {
+function play(queue, { now, tz, runs, seed, quotaSlots = null, loadSlots = null, scoredIds = null, minSample = MIN_SAMPLE, host = null, config = null, responseTimes = null }) {
   const model = SC.ratioModel(queue, { now });
   const pools = poolsOf(queue, { now });
   const rng = F.seededRandom(seed);
   const minutesOf = drawer(pools, minSample, rng);
+  const resolvedHost = host ?? CL.currentHost();
+  const resolvedConfig = config ?? cfg();
+  const resolvedResponseTimes = Array.isArray(responseTimes) ? responseTimes : S.responseTimesOf(queue);
   const ends = new Map();
   const whole = [];
   const scored = [];
   let steps = [];
   for (let i = 0; i < runs; i += 1) {
-    const s = SC.schedule(queue, { now, tz, model, quotaSlots, loadSlots, minutesOf });
+    const s = SC.schedule(queue, {
+      now,
+      tz,
+      model,
+      quotaSlots,
+      loadSlots,
+      minutesOf,
+      host: resolvedHost,
+      config: resolvedConfig,
+      responseTimes: resolvedResponseTimes,
+    });
     if (i === 0) steps = s.steps;
     const byId = new Map(s.tasks.map((r) => [r.id, msOf(r.end)]));
     let wholeEnd = null;
@@ -216,6 +231,16 @@ function uncertainty(queue, option = {}) {
  * t is running; otherwise waiting. Cancelled, proposed and external tasks, owner questions and the focus are left out
  * (their history is not kept). Returns the copy and the ids open at t that have been done since (the step to score).
  */
+const HEAVY_TASK_KEYS = new Set(['mission', 'attempts', 'review_items', 'changelog', 'cost']);
+
+function slimTaskCopy(o0) {
+  const o = {};
+  for (const [k, v] of Object.entries(o0)) {
+    if (!HEAVY_TASK_KEYS.has(k)) o[k] = v;
+  }
+  return o;
+}
+
 function asOf(queue, t) {
   const tasks = [];
   const scored = [];
@@ -226,12 +251,25 @@ function asOf(queue, t) {
     const done = o0.status === 'done' ? msOf(o0.done) : null;
     if (o0.status === 'done' && done == null) continue;
     if (!(o0.status === 'done' || OPEN.has(o0.status))) continue;
-    const o = JSON.parse(JSON.stringify(o0));
-    o.waiting_on = [];
     if (done != null && done <= t) {
-      tasks.push(o);
+      // Done before `t`: keep only the fields ratioModel/poolsOf/depends_on read (avoids deep-cloning blobs).
+      tasks.push({
+        id: o0.id,
+        status: 'done',
+        class: o0.class,
+        content_min: o0.content_min,
+        cloud: o0.cloud,
+        estimate: o0.estimate,
+        size: o0.size,
+        added_at: o0.added_at,
+        started: o0.started,
+        done: o0.done,
+        waiting_on: [],
+      });
       continue;
     }
+    const o = slimTaskCopy(o0);
+    o.waiting_on = [];
     const started = msOf(o0.started);
     delete o.done;
     delete o.delivered;
@@ -244,8 +282,15 @@ function asOf(queue, t) {
     tasks.push(o);
     if (done != null) scored.push({ id: o.id, done });
   }
-  const copy = { ...JSON.parse(JSON.stringify({ ...(queue ?? {}), tasks: [] })), tasks };
-  delete copy.focus;
+  const src = queue ?? {};
+  const copy = {
+    projects: src.projects ?? {},
+    question: src.question,
+    night: src.night,
+    limits: { ...(src.limits ?? {}) },
+    resolved: Array.isArray(src.resolved) ? [...src.resolved] : [],
+    tasks,
+  };
   return { copy, scored };
 }
 
@@ -264,6 +309,8 @@ function backtest(queue, option = {}) {
   let byEnd = 0;
   let skipped = 0;
   const anchor = Math.floor(now / DAY) * DAY + 12 * 60 * MIN;
+  const host = CL.currentHost();
+  const config = cfg();
   for (let k = 1; k <= days; k += 1) {
     const t = anchor - k * DAY;
     if (t >= now) continue;
@@ -273,7 +320,7 @@ function backtest(queue, option = {}) {
       skipped += 1;
       continue;
     }
-    const p = play(copy, { now: t, tz, runs, seed: option.seed ?? SEED, scoredIds: scored.map((x) => x.id) });
+    const p = play(copy, { now: t, tz, runs, seed: option.seed ?? SEED, scoredIds: scored.map((x) => x.id), host, config });
     if (!p.scored.length) {
       skipped += 1;
       continue;

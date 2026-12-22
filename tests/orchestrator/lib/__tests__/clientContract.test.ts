@@ -6,8 +6,9 @@
 // passes here. The registry gives the default client for a missing id and a clear error for an unknown one. B1: each
 // client declares its execution facts, and host(), worker(id) and source(row) name the three roles apart.
 // =============================================================
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -178,6 +179,106 @@ describe('host, worker and source (B1)', () => {
     expect(CL.execution('codex')).toEqual({ host: false, agentOf: [], legacySource: false });
     expect(CL.commonArgs('codex')).toEqual(['--client', 'codex']);
     expect(CL.commonArgs(undefined)).toEqual([]);
+  });
+});
+
+// HN-1 (owner 18.12): the running host is RAVENSEAT_HOST, else the host the takeover recorded in orchestrator.json,
+// else the default; host(currentHost()) still refuses a client without host: true.
+describe('currentHost and the takeover host (HN-1)', () => {
+  const nonHosts = adapters.filter((a) => !CL.execution(a.id).host);
+  const defaultId = adapters[0].id;
+  const saved = { host: process.env.RAVENSEAT_HOST, folder: process.env.QUEUE_FOLDER };
+  let dir = '';
+  const writeCursor = (cursor: object) =>
+    fs.writeFileSync(path.join(dir, 'orchestrator.json'), JSON.stringify(cursor), 'utf8');
+  const restore = (k: string, v: string | undefined) => {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  };
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hn1-'));
+    delete process.env.RAVENSEAT_HOST;
+    process.env.QUEUE_FOLDER = dir;
+  });
+  afterEach(() => {
+    restore('RAVENSEAT_HOST', saved.host);
+    restore('QUEUE_FOLDER', saved.folder);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('there is a client that cannot host, to check the refusal with', () => {
+    expect(nonHosts.length).toBeGreaterThan(0);
+  });
+
+  it('reads the host in orchestrator.json; RAVENSEAT_HOST wins; the default otherwise', () => {
+    // No cursor, a cursor without host, a broken cursor: the default.
+    expect(CL.currentHost()).toBe(defaultId);
+    writeCursor({ session: 's', updated: new Date().toISOString() });
+    expect(CL.currentHost()).toBe(defaultId);
+    fs.writeFileSync(path.join(dir, 'orchestrator.json'), '{ not json', 'utf8');
+    expect(CL.currentHost()).toBe(defaultId);
+    // The recorded host, read from the data folder (QUEUE_FOLDER), trimmed and lowercased.
+    writeCursor({ session: 's', host: ' Codex ' });
+    expect(CL.currentHost()).toBe('codex');
+    // RAVENSEAT_HOST overrides the cursor; an empty one does not count.
+    process.env.RAVENSEAT_HOST = 'antigravity';
+    expect(CL.currentHost()).toBe('antigravity');
+    process.env.RAVENSEAT_HOST = '  ';
+    expect(CL.currentHost()).toBe('codex');
+    // The same through the parameters (no file, no process env).
+    expect(CL.currentHost({ env: {}, cursor: null })).toBe(defaultId);
+    expect(CL.currentHost({ env: {}, cursor: { host: 'claude' } })).toBe('claude');
+    expect(CL.currentHost({ env: { RAVENSEAT_HOST: 'codex' }, cursor: { host: 'claude' } })).toBe('codex');
+    expect(CL.currentHost({ env: {}, cursor: { host: 42 } })).toBe(defaultId);
+    expect(CL.currentHost({ env: {}, folder: path.join(dir, 'missing') })).toBe(defaultId);
+  });
+
+  it('the takeover records the host: --host, else RAVENSEAT_HOST, else the same session\'s, else the default', () => {
+    expect(CL.cursorHost({ env: {} })).toBe(defaultId);
+    expect(CL.cursorHost({ flag: ' CLAUDE ', env: {} })).toBe('claude');
+    expect(CL.cursorHost({ env: { RAVENSEAT_HOST: 'claude' } })).toBe('claude');
+    // The same session keeps the recorded host; a new session (or an expired cursor) is the default again.
+    expect(CL.cursorHost({ env: {}, previous: { host: 'claude' }, sameSession: true })).toBe('claude');
+    expect(CL.cursorHost({ env: {}, previous: { host: 'antigravity' }, sameSession: false })).toBe(defaultId);
+    // What the takeover writes is what currentHost reads back.
+    writeCursor({ session: 's', host: CL.cursorHost({ flag: defaultId, env: {} }) });
+    expect(CL.currentHost()).toBe(defaultId);
+    expect(CL.host(CL.currentHost())).toBe(adapters[0]);
+  });
+
+  it('never: a client without host: true is accepted as host, from the flag, the variable, the cursor or a hand edit', () => {
+    for (const a of nonHosts) {
+      const refused = new RegExp(`Client "${a.id}" cannot host the orchestrator here`);
+      // The takeover refuses to record it, whichever way it comes.
+      expect(() => CL.cursorHost({ flag: a.id, env: {} })).toThrow(refused);
+      expect(() => CL.cursorHost({ env: { RAVENSEAT_HOST: a.id } })).toThrow(refused);
+      expect(() => CL.cursorHost({ env: {}, previous: { host: a.id }, sameSession: true })).toThrow(refused);
+      // A cursor or a variable that names it anyway: host() refuses, nothing starts as an agent, helpers are refused.
+      for (const set of [() => writeCursor({ session: 's', host: a.id }), () => { process.env.RAVENSEAT_HOST = a.id; }]) {
+        delete process.env.RAVENSEAT_HOST;
+        writeCursor({ session: 's' });
+        set();
+        expect(CL.currentHost()).toBe(a.id);
+        expect(() => CL.host(CL.currentHost())).toThrow(refused);
+        for (const w of adapters) expect(CL.runsAsAgent(w.id)).toBe(false);
+        expect(CL.runsAsAgent(undefined)).toBe(false);
+        expect(() => CL.sameTurnLines([], [{ subagent_type: 'x', message: 'm' }])).toThrow(refused);
+      }
+    }
+    // An unknown id is refused the same way (the clientFor error).
+    expect(() => CL.cursorHost({ flag: 'no-such-client', env: {} })).toThrow(/Unknown client "no-such-client"/);
+    process.env.RAVENSEAT_HOST = 'no-such-client';
+    expect(CL.runsAsAgent('claude')).toBe(false);
+  });
+
+  it('the default host keeps today\'s flow: helpers join the default client, its tasks start as agents', () => {
+    writeCursor({ session: 's', host: defaultId });
+    const d = fixture(defaultId);
+    const helper = adapters[0].dispatch(d);
+    expect(CL.sameTurnLines([d], [helper])).toEqual(adapters[0].sameTurnBlock([adapters[0].dispatch(d), helper]));
+    expect(CL.runsAsAgent(undefined)).toBe(true);
+    expect(CL.runsAsAgent('codex')).toBe(false);
   });
 });
 

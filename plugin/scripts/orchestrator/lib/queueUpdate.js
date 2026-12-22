@@ -204,7 +204,7 @@
   function cliLine({ mode, installed, latest, update }) {
     const how =
       mode === 'plugin'
-        ? `${update || `claude plugin update ${PLUGIN}@${MARKETPLACE}`}, then ravenseat setup --settings`
+        ? `${update || `claude plugin update ${PLUGIN}@${MARKETPLACE}`}, then ravenseat setup --upgrade`
         : 'git pull in your Ravenseat folder, then node scripts/install.mjs <your project folder> --overwrite';
     return `ravenseat ${latest} is out (you have ${installed}): ${how}`;
   }
@@ -410,7 +410,7 @@
       const reload = { text: 'Run /reload-plugins in Claude Code, or start a new session.', command: '/reload-plugins' };
       const setup = {
         text: `Refresh the project settings (the status line path holds the version). It also updates the project files you have not edited${editedTail(edited)}:`,
-        command: 'ravenseat setup --settings',
+        command: 'ravenseat setup --upgrade',
       };
       if (how?.kind === 'pin-local' && how.refresh)
         return [
@@ -444,7 +444,7 @@
   function setupBehindLine({ mode, installed, setupVersion, edited = null }) {
     if (!setupVersion) return null;
     if (notice({ mode, installed, setupVersion })?.setup !== 'run') return null;
-    return `Setup is behind: ravenseat ${installed} is installed, the project was set up for ravenseat ${setupVersion}. Run: ravenseat setup --settings${editedTail(edited)}`;
+    return `Setup is behind: ravenseat ${installed} is installed, the project was set up for ravenseat ${setupVersion}. Run: ravenseat setup --upgrade${editedTail(edited)}`;
   }
 
   /**

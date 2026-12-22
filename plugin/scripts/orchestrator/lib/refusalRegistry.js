@@ -14,12 +14,32 @@
 // that is not listed here, an entry has no file or written why, or an owner-aimed entry is not irreversible.
 // =============================================================
 
-/** The sources scanned for deny sites (repo-relative). */
-const SOURCES = Object.freeze([
+/** The sources scanned for deny sites (repo-relative), besides the approval folder below. */
+const FIXED_SOURCES = Object.freeze([
   'plugin/scripts/orchestrator/hook-owner-first.mjs',
   'plugin/scripts/orchestrator/hook-prompt-shape.mjs',
   'plugin/scripts/orchestrator/lib/approvalAsk.js',
 ]);
+/** SPLIT-APPROVAL-1: approvalAsk.js only re-exports; its code (and every deny site) lives in this folder, all scanned. */
+const APPROVAL_DIR = 'plugin/scripts/orchestrator/lib/approval';
+
+let sources = null;
+/**
+ * The sources: the fixed ones and every .js file in lib/approval/, read from the folder so a new module is scanned
+ * without a list to keep (read on first use only: the hook that loads this file never asks). Throws when the folder
+ * cannot be read: the scan fails rather than pass on fewer sources.
+ */
+function sourcesOf() {
+  if (!sources) {
+    const files = require('node:fs')
+      .readdirSync(require('node:path').join(__dirname, 'approval'))
+      .filter((f) => f.endsWith('.js'))
+      .sort()
+      .map((f) => `${APPROVAL_DIR}/${f}`);
+    sources = Object.freeze([...FIXED_SOURCES, ...files]);
+  }
+  return sources;
+}
 
 /**
  * The deny reasons. key: the marker word; file: where it is given; why: the reason it may refuse; aim: 'owner' for a
@@ -37,7 +57,7 @@ const REFUSALS = Object.freeze([
   },
   {
     key: 'owner-line-old',
-    file: 'plugin/scripts/orchestrator/lib/approvalAsk.js',
+    file: 'plugin/scripts/orchestrator/lib/approval/findings.js',
     why: "a --by owner call whose newest owner chat line is over 30 minutes old: an old line never approves a later step; the reason says to ask the owner in chat",
     aim: 'owner',
     irreversible: false,
@@ -66,21 +86,35 @@ const REFUSALS = Object.freeze([
   },
   {
     key: 'permission-mode',
-    file: 'plugin/scripts/orchestrator/lib/approvalAsk.js',
+    file: 'plugin/scripts/orchestrator/lib/approval/awayBridge.js',
     why: 'an approval ask in dontAsk or bypassPermissions, where no one sees the dialog: the reason says how the owner runs it',
     aim: 'dialog',
     irreversible: false,
   },
   {
     key: 'away-queued',
-    file: 'plugin/scripts/orchestrator/lib/approvalAsk.js',
+    file: 'plugin/scripts/orchestrator/lib/approval/awayBridge.js',
     why: 'an approval ask while the owner is away: queued for the owner as ask-<n>; the reason says to go on with other work',
     aim: 'dialog',
     irreversible: false,
   },
   {
+    key: 'owner-line-one-pass',
+    file: 'plugin/scripts/orchestrator/lib/approval/ownerCall.js',
+    why: 'an owner call whose owner line already gave its one pass and would keep a dialog: the reason names one batched decide --apply-recommended for every answer of the line, or a new owner line',
+    aim: 'dialog',
+    irreversible: false,
+  },
+  {
+    key: 'owner-flag-line',
+    file: 'plugin/scripts/orchestrator/lib/approval/ownerCall.js',
+    why: 'a merge --allow-guard / --allow-unreviewed with no owner line to pass on (no --owner-said, a quote that is none of the owner lines, or a line that does not name the task) would keep a dialog: the reason says to ask the owner in chat for a line naming the task and run the merge once with --owner-said',
+    aim: 'dialog',
+    irreversible: false,
+  },
+  {
     key: 'time-budget',
-    file: 'plugin/scripts/orchestrator/lib/approvalAsk.js',
+    file: 'plugin/scripts/orchestrator/lib/approval/findings.js',
     why: 'the push guard ran out of time on a line that is not critical-shaped: nothing ran, the reason says to run it again',
     aim: 'dialog',
     irreversible: false,
@@ -123,4 +157,12 @@ function mayDeny(entry) {
   return entry.irreversible === true || (typeof entry.ownerDecision === 'string' && OWNER_MARK.test(entry.ownerDecision));
 }
 
-module.exports = { SOURCES, REFUSALS, REMOVED, refusalOf, mayDeny };
+module.exports = {
+  get SOURCES() {
+    return sourcesOf();
+  },
+  REFUSALS,
+  REMOVED,
+  refusalOf,
+  mayDeny,
+};

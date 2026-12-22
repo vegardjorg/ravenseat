@@ -7,8 +7,15 @@
 // percentage as a calibration point for usd_per_100 (lib/queueCapacity.js), so the owner does not have to read the
 // percentage off the usage page by hand. Manual calibration stays as the override.
 //
+// PER HOST (HN-6, plans/host-neutral-2026-12.md): the windows come from the client's adapter. An adapter may offer
+// rateWindows(input) -> { five_hour, seven_day } | null; without it a client whose hooks run (capabilities.hooks) reads
+// its status line payload (hooks.status(input).limits, Claude today); any other client has no reader. The saved reading
+// names the client that wrote it, and readObserved gives it only to a host that has a reader and wrote it: a host
+// without one (Codex, Antigravity today) reads null, "not measured", never the Claude numbers. A reading without a
+// client field (written before HN-6) is the default client's.
+//
 // Kept apart from queueCapacity.js on purpose: the status line runs every few seconds and must not load queueLogic.js.
-// Pure functions (no I/O beyond readObserved), tested in lib/__tests__/rateLimits.test.ts.
+// Pure functions (no I/O beyond readObserved), tested in lib/__tests__/rateLimits.test.ts and hostUsageQuota.test.ts.
 // =============================================================
 'use strict';
 
@@ -17,6 +24,8 @@ const path = require('node:path');
 
 /** The file name in the data folder. */
 const FILE = 'rate-limits.json';
+/** The start of every answer that has no reading for the host. */
+const NOT_MEASURED = 'not measured';
 /** A reading is written at most this often when the percentages have not changed. */
 const WRITE_INTERVAL_MS = 15 * 60 * 1000;
 /** A reading older than this is not used for calibration (the percentage keeps moving while tracks run). */
@@ -33,17 +42,66 @@ function windowFrom(w) {
 }
 
 /**
- * The reading to save from the status line input, or null when it has no quota fields.
+ * The adapter's quota reader (input -> { five_hour, seven_day } | null), or null when the client has none: its own
+ * rateWindows, else its status line payload when its hooks run (capabilities.hooks), else nothing ("not measured").
+ * @param {object|null} adapter
+ * @returns {((input: object) => object|null) | null}
+ */
+function windowsReader(adapter) {
+  if (!adapter) return null;
+  if (typeof adapter.rateWindows === 'function') return (input) => adapter.rateWindows(input);
+  if (adapter.capabilities?.hooks !== true) return null;
+  try {
+    const hooks = adapter.hooks;
+    return typeof hooks?.status === 'function' ? (input) => hooks.status(input)?.limits ?? null : null;
+  } catch {
+    return null; // error-ignored: a hooks part that cannot load is a client without a reader
+  }
+}
+
+/**
+ * The reading to save from the status line input, or null when it has no quota fields or the client has no reader.
  * @param {object} input the status line's stdin JSON
  * @param {number} [now]
+ * @param {{ adapter?: object }} [opts] the client whose status line sent it (default: the hook surface's client,
+ *   lib/clients/hookSurface.js; the status line is that client's)
  */
-function fromStatusInput(input, now = Date.now()) {
-  // The payload in the core's names (lib/clients/claude/hookInput.js status, through the adapter; no queueLogic.js).
-  const limits = require('./clients/index.js').clientFor().hooks.status(input)?.limits;
+function fromStatusInput(input, now = Date.now(), { adapter = require('./clients/hookSurface.js').hookClient() } = {}) {
+  const read = windowsReader(adapter);
+  if (!read) return null;
+  let limits = null;
+  try {
+    limits = read(input);
+  } catch {
+    limits = null; // error-ignored: an unreadable payload saves nothing
+  }
   const fiveHour = windowFrom(limits?.five_hour);
   const sevenDay = windowFrom(limits?.seven_day);
   if (!fiveHour && !sevenDay) return null;
-  return { time: new Date(now).toISOString(), five_hour: fiveHour, seven_day: sevenDay };
+  return { time: new Date(now).toISOString(), five_hour: fiveHour, seven_day: sevenDay, client: adapter.id };
+}
+
+/** The client that wrote a reading: its client field, else the default client (readings from before HN-6). */
+function writerOf(observed) {
+  const c = typeof observed?.client === 'string' ? observed.client.trim().toLowerCase() : '';
+  return c || require('./clients/index.js').clientIds()[0];
+}
+
+/**
+ * The reading when it is the host's own, else null ("not measured"): the host (currentHost) must have a reader
+ * (windowsReader) and must be the client that wrote it. Never throws.
+ * @param {object|null} observed
+ * @param {{ env?: object, cursor?: object|null, folder?: string }} [opts] currentHost's options
+ */
+function forHost(observed, opts) {
+  if (!observed || typeof observed !== 'object') return null;
+  try {
+    const host = require('./hostSession.js').hostClient(opts);
+    if (!host || !windowsReader(host)) return null;
+    return writerOf(observed) === host.id ? observed : null;
+  } catch {
+    return null; // error-ignored: an unknown host reads nothing, never another client's numbers
+  }
 }
 
 /** Should `next` be written over `previous`? When the percentages changed, or the previous one is older than the interval. */
@@ -56,13 +114,21 @@ function shouldWrite(previous, next, now = Date.now()) {
   return !Number.isFinite(t) || now - t >= WRITE_INTERVAL_MS;
 }
 
-/** The saved reading in `folder`, or null. */
-function readObserved(folder) {
+/**
+ * The saved reading in `folder` when it is the running host's (forHost), else null ("not measured").
+ * @param {string} folder the data folder (also where the orchestrator cursor names the host)
+ * @param {{ anyClient?: boolean, env?: object, cursor?: object|null }} [opts] anyClient: the file as it is, whoever wrote
+ *   it (the status line's own compare before a write; the usage limit hook, which matches the client itself)
+ */
+function readObserved(folder, { anyClient = false, env, cursor } = {}) {
+  let raw;
   try {
-    return JSON.parse(fs.readFileSync(path.join(folder, FILE), 'utf8'));
+    raw = require('./stateFile.js').parseJson(fs.readFileSync(path.join(folder, FILE), 'utf8'));
   } catch {
     return null;
   }
+  if (anyClient) return raw;
+  return forHost(raw, { folder, ...(env !== undefined ? { env } : {}), ...(cursor !== undefined ? { cursor } : {}) });
 }
 
 const WINDOW_NAME = { seven_day: ['7-day', 'quota week'], five_hour: ['5-hour', '5-hour window'] };
@@ -75,7 +141,9 @@ const WINDOW_NAME = { seven_day: ['7-day', 'quota week'], five_hour: ['5-hour', 
  */
 function observedWindow(observed, key, { now = Date.now(), maxAgeMs = MAX_AGE_MS } = {}) {
   const [name, span] = WINDOW_NAME[key] ?? [key, key];
-  const w = observed?.[key];
+  if (!observed || typeof observed !== 'object')
+    return { error: `${NOT_MEASURED}: no ${name} percentage for this host (none saved yet, or the host has no quota reader)` };
+  const w = observed[key];
   if (!w || number(w.used_percentage) === null) return { error: `the status line has saved no ${name} percentage yet` };
   const t = Date.parse(observed.time);
   if (!Number.isFinite(t)) return { error: 'the saved reading has no valid time' };
@@ -92,8 +160,12 @@ function observedPercent(observed, opts = {}) {
 
 module.exports = {
   FILE,
+  NOT_MEASURED,
   WRITE_INTERVAL_MS,
   MAX_AGE_MS,
+  windowsReader,
+  writerOf,
+  forHost,
   fromStatusInput,
   shouldWrite,
   readObserved,

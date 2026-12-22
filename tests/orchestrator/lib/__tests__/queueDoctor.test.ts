@@ -234,7 +234,7 @@ describe('ravenseat doctor', () => {
     const r = p.run();
     expect(r.code).toBe(1);
     expect(r.out).toMatch(
-      /wrong type in queue\.config\.json: push\.mode is "auto", expected owner or threshold; push\.minTasks must be a whole number >= 0/,
+      /wrong type in queue\.config\.json: push\.mode is "auto", expected owner, threshold or per-merge; push\.minTasks must be a whole number >= 0/,
     );
     expect(r.out).toMatch(/^WARN {2}config {5}unknown key\(s\) ignored: push\.minTask$/m);
   }, 60_000);

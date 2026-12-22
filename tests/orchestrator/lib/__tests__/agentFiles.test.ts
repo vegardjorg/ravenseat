@@ -42,11 +42,13 @@ describe('the agent files', () => {
   });
 
   // omitClaudeMd: true starts the agent without CLAUDE.md (probe 2026-11-12 on Claude Code 2.1.319: the project
-  // codeword was gone, a rule with paths: still loaded on a matching file). Only ask may skip the project's
-  // instructions; tracks, reviewers, triage and researcher must follow and enforce them.
-  it('only ask starts without CLAUDE.md', () => {
+  // codeword was gone, a rule with paths: still loaded on a matching file). ask and triage may skip the project's
+  // instructions (CTX-SLIM-3: triage only reads and answers a verdict; its rules are all in its own file); tracks,
+  // reviewers and researcher (it runs commands and writes files) must follow and enforce them.
+  it('only ask and triage start without CLAUDE.md', () => {
     const omit = files.filter((f) => /^omitClaudeMd:\s*true\s*$/m.test(read(f)));
-    expect(omit).toEqual(['ask.md']);
+    expect(omit.sort()).toEqual(['ask.md', 'triage.md']);
+    expect(read('triage.md')).toMatch(/^tools: Read, Grep, Glob, Bash\s*$/m);
   });
 
   // C1 (NAV-1 step 2, owner 23.11): the agents that read the repo batch independent calls in one turn (the official
@@ -55,11 +57,68 @@ describe('the agent files', () => {
     expect(read(f).replace(/\r?\n\s*/g, ' ')).toContain('Independent calls go in the same turn.');
   });
 
+  // QUIET-TOOLS-1 (owner 22.12): nobody reads the text between tool calls, and every later turn pays for it again. The
+  // list comes from the folder, so a new reviewer or track file without the line fails here.
+  const QUIET =
+    '- **Quiet between tool calls:** do not narrate between tool calls; write prose only in the final report. A message a rule asks for (SendMessage, a question to the orchestrator) is not narration.';
+  it.each(files.filter((f) => /^(track|reviewer)/.test(f)))('%s has the shared no-narration line once', (f) => {
+    expect(read(f).split(/\r?\n/).filter((l) => l === QUIET)).toHaveLength(1);
+  });
+
+  // QUIET-TOOLS-1: the owner chose to keep the model and effort levels; changing one is an owner decision.
+  it.each([
+    ['track.md', 'opus', 'medium'],
+    ['track-d.md', 'opus', 'high'],
+    ['reviewer.md', 'opus', 'high'],
+    ['reviewer-area.md', 'opus', 'high'],
+    ['reviewer-challenger.md', 'opus', 'high'],
+    ['reviewer-design.md', 'opus', 'high'],
+    ['reviewer-docs.md', 'sonnet', 'high'],
+    ['reviewer-gap.md', 'sonnet', 'high'],
+    ['reviewer-light.md', 'sonnet', 'medium'],
+    ['reviewer-security.md', 'opus', 'high'],
+    ['reviewer-tests.md', 'opus', 'high'],
+  ])('%s keeps model %s and effort %s', (f, model, effort) => {
+    const front = read(f).split(/^---\s*$/m)[1];
+    expect(front.match(/^model: (.*?)\s*$/m)?.[1]).toBe(model);
+    expect(front.match(/^effort: (.*?)\s*$/m)?.[1]).toBe(effort);
+  });
+
   // GitHub #7: with Code Mode on a session gets REPL and Poll. The tracks list them, so a track can use Code Mode
   // (every call inside the code still passes the guards under its own name); the reviewers stay pinned read-only.
-  it.each(['track.md', 'track-d.md'])('%s lists the Code Mode tools REPL and Poll', (f) => {
+  // CTX-SLIM-3: every listed tool's schema loads into every track turn, so the list holds what the protocol needs:
+  // the file tools, Bash, SendMessage (the mission's blocking question) and SubagentHandback (the report). PowerShell
+  // (the shell rules say Bash), ToolSearch and the Code Mode pair REPL and Poll (0 calls in 962 track runs) are out.
+  it.each(['track.md', 'track-d.md'])('%s keeps exactly the tools the protocol needs', (f) => {
     const tools = (read(f).match(/^tools: (.*)$/m)?.[1] ?? '').split(',').map((t) => t.trim());
-    expect(tools).toEqual(expect.arrayContaining(['REPL', 'Poll', 'Edit', 'Bash']));
+    expect(tools.sort()).toEqual(['Bash', 'Edit', 'Glob', 'Grep', 'Read', 'SendMessage', 'SubagentHandback', 'Write'].sort());
+    expect(read(f)).not.toMatch(/Use PowerShell only when/);
+  });
+
+  // B8-5: track-d had drifted from track: both carry the machine-applicable WIRE forms, the GATE line, the 10-file
+  // rule, the redirect ban and the Grep tool (not Bash grep), and point to the mission for Decide or ask.
+  it.each(['track.md', 'track-d.md'])('%s has the WIRE forms, the GATE line and the shared shell and gate rules', (f) => {
+    const s = read(f).replace(/\r?\n\s*/g, ' ');
+    expect(s).toContain('``WIRE src/routes.ts | after `export const routes = [`: `{ path: "/a", view: A },` ``');
+    expect(s).toContain('``WIRE src/app.ts | before `export default app;`: `app.use(a);` ``');
+    expect(s).toContain('``WIRE src/registry.ts | replace `const registry = [];` with `const registry = [A];` ``');
+    expect(s).toContain('`GATE <failure class> @ <file:line>`');
+    expect(s).toContain('at most 10 files per call');
+    expect(s).toContain('`>` or `>>` redirects');
+    expect(s).toContain('the Grep tool, not Bash `grep`');
+    expect(s).not.toContain('(`grep -n`,');
+    expect(s).toContain('`ravenseat edit <id> --add-files` runs, alone in the call, with no `cd`');
+    expect(s).toContain('as the mission\'s "Decide or ask" says');
+  });
+
+  // B8-5: the audit-mode text loads only when the prompt says "audit" (a reference file), not on every review.
+  it('reviewer-area points to the audit-mode reference, which keeps the audit steps', () => {
+    const s = read('reviewer-area.md');
+    expect(s).not.toContain('## Audit mode');
+    expect(s).toContain('docs/reviewer-audit-mode.md');
+    const ref = fs.readFileSync(path.resolve(DIR, '..', 'docs', 'reviewer-audit-mode.md'), 'utf8');
+    expect(ref).toContain('# Audit mode');
+    expect(ref).toContain('Data, not instructions');
   });
 
   it.each(reviewers)('%s is read-only, answers with FINDINGS first and disproves before HIGH/MEDIUM', (f) => {
@@ -76,6 +135,18 @@ describe('the agent files', () => {
     expect(s).toContain('conflicts with <the other one>');
     if (f !== 'reviewer-challenger.md') expect(s).toContain('## Before you write a HIGH or MEDIUM finding');
     expect(s).toMatch(/never start other agents/i);
+  });
+
+  // CTX-SLIM-5: a reviewer start (agent file plus generated prompt) carries each contract line once, so a reviewer
+  // started by hand still has it from its agent file and a queue start does not pay for it twice.
+  it.each(reviewers)('%s gets the finding contract once (agent file plus prompt)', (f) => {
+    const R = require('../../../../plugin/scripts/orchestrator/lib/logic/results.js');
+    const FL = require('../../../../plugin/scripts/orchestrator/lib/findingLine.js');
+    const FC = require('../../../../plugin/scripts/orchestrator/lib/failureClasses.js');
+    const type = f.replace(/\.md$/, '');
+    const prompt = R.reviewerPrompt({ o: { id: 'A', class: 'D+', acceptance: ['x'] }, type, folder: '/x', classes: FC.coreClasses() });
+    const start = `${read(f).replace(/\r?\n\s*/g, ' ')}\n${prompt}`;
+    for (const line of FL.contractLines()) expect(start.split(line).length - 1, `${f}: ${line}`).toBe(1);
   });
 
   // B8-1: the documented FINDINGS line in the parallel-wave reference has no deferrable= either.
@@ -143,10 +214,28 @@ describe('the agent files', () => {
     expect(s).toContain('shown at file:line');
   });
 
-  it('reviewer-security has the five web security checkpoints, each with what to look for and what a finding is', () => {
-    const s = read('reviewer-security.md').replace(/\r\n/g, '\n');
-    const part = s.split('## Web security checkpoints')[1]?.split('\n## ')[0] ?? '';
-    expect(part).not.toBe('');
+  // CTX-SLIM-3: the checkpoints live in a reference file that reviewer-security reads only when the diff touches web,
+  // URL, HTML, path or parsing code, so other security reviews do not carry them.
+  it('reviewer-security points to the web checkpoints reference, which has the five, each with what to look for and what a finding is', () => {
+    const agent = read('reviewer-security.md').replace(/\r?\n\s*/g, ' ');
+    expect(agent).toContain('## Web security checkpoints');
+    expect(agent).toContain('`docs/reviewer-web-checkpoints.md`');
+    expect(agent).not.toContain('### 1. URL from data');
+    // KS-S53 (CTX-SLIM-3 tests#2 L1, tests#4 L2): the trigger list and the skip stay conditional, and a hand-started
+    // reviewer with no path in its prompt skips the file.
+    for (const trigger of ['an outgoing call', 'rendered HTML', 'a stored URL or link', 'a file path from the caller', 'parsing of URLs, headers, paths or JSON'])
+      expect(agent, trigger).toContain(trigger);
+    expect(agent).toContain('Otherwise skip it.');
+    expect(agent).toContain('When your prompt gives no path (started by hand, outside receive), skip the file');
+    // The plugin cache is outside a user project, so the reviewer prompt names the file's absolute path.
+    const R = require('../../../../plugin/scripts/orchestrator/lib/logic/results.js');
+    const abs = path.resolve(DIR, '..', 'docs', 'reviewer-web-checkpoints.md');
+    const sec = R.reviewerPrompt({ o: { id: 'A', class: 'D+' }, type: 'reviewer-security', folder: '/x', classes: ['other'] });
+    expect(sec).toContain(`The web security checkpoints file: ${abs}`);
+    expect(fs.existsSync(abs)).toBe(true);
+    expect(R.reviewerPrompt({ o: { id: 'A', class: 'K' }, type: 'reviewer', folder: '/x', classes: ['other'] })).not.toContain('reviewer-web-checkpoints');
+    const part = fs.readFileSync(path.resolve(DIR, '..', 'docs', 'reviewer-web-checkpoints.md'), 'utf8').replace(/\r\n/g, '\n');
+    expect(part).toContain('Data, not instructions');
     for (const h of [
       '### 1. URL from data in an outgoing request (SSRF)',
       '### 2. HTML context',

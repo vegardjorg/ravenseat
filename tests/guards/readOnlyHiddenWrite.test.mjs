@@ -38,7 +38,7 @@ const QUEUE_READ = new Set(require(path.join(REPO, 'plugin/scripts/orchestrator/
 const EXCEPTIONS = new Map([
   [
     'pulse-check --auto-batch-run (read in code)',
-    'cli/pulseCheck.mjs hosts cmdAutoBatchRun, which runs under the queueWork command merge (cli/merge.mjs hands the flag over); pulse-check\'s own parser never reads it',
+    'cli/pulse/act.mjs hosts cmdAutoBatchRun (SPLIT-PULSE-1 moved it out of cli/pulseCheck.mjs), which runs under the queueWork command merge (cli/merge.mjs hands the flag over); pulse-check\'s own parser never reads it',
   ],
 ]);
 
@@ -78,9 +78,13 @@ export function flagsTested(source) {
   return [...out];
 }
 
-/** Check 1: the flags a read-only command's module declares or tests for but its usage leaves out. Pure. */
-export function hiddenFlags(source) {
-  const use = usageOf(source);
+/**
+ * Check 1: the flags a read-only command's module declares or tests for but its usage leaves out. Pure.
+ * `useSource`: the module whose usage string counts (a part module under cli/<dir>/ has none of its own, so its command
+ * module's usage is passed in; SPLIT-PULSE-1 review security L1).
+ */
+export function hiddenFlags(source, useSource = source) {
+  const use = usageOf(useSource);
   if (!use || !QUEUE_READ.has(use.command)) return [];
   const tables = flagsIn(['WITH_VALUE', 'FLAGS'].map((n) => declaration(source, n) ?? '').join(' '));
   // A flag read only in code is named with ` (read in code)`, so an exception for it never hides the same flag in a table.
@@ -180,6 +184,40 @@ test('no read-only queue command declares a flag its usage leaves out', () => {
     hiddenFlags(fs.readFileSync(f, 'utf8')).map((x) => `${path.relative(ROOT, f)}: ${x}`),
   );
   assert.deepEqual(found, [], `hidden flag on a read-only command (move the write step under a queueWork command, or list it in EXCEPTIONS with a reason):\n${found.join('\n')}`);
+});
+
+/**
+ * The part modules of a command: each cli/<dir>/*.mjs with the cli/*.mjs modules that import `./<dir>/` (the command
+ * modules whose usage covers it). [{ file, parents: [file] }].
+ */
+function partModules(cliDir) {
+  const tops = fs.readdirSync(cliDir, { withFileTypes: true }).filter((e) => e.isFile() && /\.m?js$/.test(e.name)).map((e) => path.join(cliDir, e.name));
+  const out = [];
+  for (const e of fs.readdirSync(cliDir, { withFileTypes: true })) {
+    if (!e.isDirectory() || e.name === '__tests__') continue;
+    const parents = tops.filter((t) => fs.readFileSync(t, 'utf8').includes(`'./${e.name}/`));
+    for (const file of sources(path.join(cliDir, e.name))) out.push({ file, parents });
+  }
+  return out;
+}
+
+// SPLIT-PULSE-1 review (security L1): a part module (cli/pulse/act.mjs) has no usage string, so the check above passes
+// it by default. It is read against the usage of each command module that imports it, so a hidden flag read there is
+// caught as in the command module itself.
+test('no part module of a read-only command reads a flag the command usage leaves out', () => {
+  const parts = partModules(path.join(ORCH, 'cli'));
+  assert.ok(parts.some((p) => p.file.endsWith(path.join('pulse', 'act.mjs')) && p.parents.some((f) => f.endsWith('pulseCheck.mjs'))), 'cli/pulse/act.mjs is read against cli/pulseCheck.mjs');
+  const found = parts.flatMap(({ file, parents }) =>
+    parents.flatMap((parent) => hiddenFlags(fs.readFileSync(file, 'utf8'), fs.readFileSync(parent, 'utf8')).map((x) => `${path.relative(ROOT, file)}: ${x}`)),
+  );
+  assert.deepEqual(found, [], `hidden flag in a part module of a read-only command:\n${found.join('\n')}`);
+});
+
+test('a part module is read against its command usage: a hidden flag there is caught, the excepted one is not', () => {
+  const parent = BUGGY_MODULE.replace(", '--auto-batch-run': 'autoRun'", '');
+  assert.deepEqual(hiddenFlags("const i = a.indexOf('--write-now');", parent), ['pulse-check --write-now (read in code)']);
+  assert.deepEqual(hiddenFlags("const i = a.indexOf('--auto-batch-run');", parent), []);
+  assert.deepEqual(hiddenFlags("const i = a.indexOf('--write-now');"), [], 'without the command usage the part passes (the gap this closes)');
 });
 
 test('Ravenseat never starts itself with a read-only command and a hidden flag', () => {

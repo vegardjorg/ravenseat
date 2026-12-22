@@ -153,6 +153,13 @@ const MODES = ['own', 'external', 'off'];
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const commandList = (v) => (Array.isArray(v) ? v.filter((g) => typeof g === 'string' && g.trim()).map((g) => g.trim()) : []);
+/**
+ * GATE-PATHS-OBJ-1 (review 18.12 H2): a configured gate list (gates.quick, gates.full, a class list) as { cmd, paths }
+ * rows, through the one normaliser lib/gateClass.js shares (gateRows), so an ECO-4 object row { cmd, paths } is never
+ * dropped. commandList stays for the lists an entry stores (always strings).
+ */
+const gateRowList = (v) => require('./gateClass.js').gateRows(v);
+const gateCommands = (v) => gateRowList(v).map((r) => r.cmd);
 /** The zero-test hits of a run as stored in an entry (lib/zeroTests.js): { command, runner, signal }, short strings. */
 const zeroTestsList = (v) =>
   (Array.isArray(v) ? v : [])
@@ -172,8 +179,11 @@ const zeroTestsList = (v) =>
  */
 function setupHash(gates) {
   const sha = (x) => crypto.createHash('sha256').update(JSON.stringify(x)).digest('hex');
-  const quick = commandList(gates?.quick);
-  const full = commandList(gates?.full);
+  // GATE-PATHS-OBJ-1: a string row hashes as before (so a string-only setup keeps its hash); an object row with paths
+  // hashes with them, so a changed paths list is another setup.
+  const hashRows = (list) => gateRowList(list).map((r) => (r.paths ? { cmd: r.cmd, paths: r.paths } : r.cmd));
+  const quick = hashRows(gates?.quick);
+  const full = hashRows(gates?.full);
   const v1 = sha({ v: 1, quick, full });
   return `${v1}.q${sha({ v: 2, quick }).slice(0, 32)}.f${sha({ v: 2, full }).slice(0, 32)}`;
 }
@@ -341,6 +351,7 @@ function entry(r) {
   // would let deltaPlan miss a failing file), so the red base is refused.
   const failingFiles = commandList(r.failingFiles);
   if (r.kind === 'full' && !e.ok && failingFiles.length && failingFiles.length <= 200) e.failing_files = failingFiles;
+  if (r.kind === 'quick' && commandList(r.pathSkipped).length) e.path_skipped = commandList(r.pathSkipped);
   if (r.kind === 'delta') {
     e.base = r.base;
     e.clean_after = r.cleanAfter === true;
@@ -1407,7 +1418,7 @@ function externalEntry({ sha, setupHash: hash, gates, checks, branch = null }) {
     ok: true,
     exit: 0,
     clean: true,
-    gates: commandList(gates),
+    gates: gateCommands(gates),
     failed: [],
     main_tree: true,
     runner: RUNNER_EXTERNAL,
@@ -1488,10 +1499,32 @@ function coverageLine(e) {
   return parts.join(', ');
 }
 
-/** Did the entry run every one of `commands`? */
-function covers(e, commands) {
+/**
+ * Did the entry run every one of `commands`? `commands` holds strings or { cmd, paths } rows (gateClass gateRows); an
+ * object row is never dropped (GATE-PATHS-OBJ-1, review 18.12 H2).
+ * H3: a row a --quick run skipped for its paths (the entry's path_skipped) counts as covered only when the row itself
+ * carries its paths, the caller passes the changed files of the commit (`changed`, the real git diff against the base)
+ * and none of them matches those paths (lib/gatePaths.js fileMatches, the rule the skip itself used). A plain string,
+ * an unknown changed list (null) or a changed file under the paths: not covered, so the gate runs. Pure.
+ * GATE-PATHS-WIRE-1 (review 18.12 security L1, L2): an empty list counts as unknown too (a diff that failed or came
+ * back empty must never read as "nothing under the paths"). The names must be relative to the project root, as the
+ * config's paths are: the caller passes null when the root is not at the top of its checkout (lib/gatePaths.js sameRoot;
+ * cli/merge/evidence.mjs trackChanged).
+ * @param {object} e
+ * @param {unknown[]} commands
+ * @param {{ changed?: string[]|null }} [o]
+ */
+function covers(e, commands, { changed = null } = {}) {
   const ran = new Set(commandList(e?.gates));
-  return commandList(commands).every((c) => ran.has(c));
+  // H6 (review 18.12): only a --quick run skips rows for their paths; a full or delta entry's path_skipped is never read.
+  const skipped = new Set(e?.kind === 'quick' ? commandList(e?.path_skipped) : []);
+  const files = Array.isArray(changed) ? changed.filter((f) => typeof f === 'string') : null;
+  const untouched = (paths) => {
+    if (!files || !files.length || files.length !== changed.length) return false;
+    const GP = require('./gatePaths.js');
+    return !files.some((f) => GP.fileMatches(paths, f));
+  };
+  return gateRowList(commands).every((r) => ran.has(r.cmd) || (Array.isArray(r.paths) && skipped.has(r.cmd) && untouched(r.paths)));
 }
 
 /**
@@ -1499,9 +1532,10 @@ function covers(e, commands) {
  * it is trusted for the caller's setup (trusted: the writer, `setupHash`, `legacy`). Green or red: the newest decides.
  * null when there is none.
  * @param {object[]} entries
- * @param {{ sha: string|null, kinds?: string[], commands?: string[], setupHash?: string|null, legacy?: boolean }} q
+ * `commands` may hold { cmd, paths } rows and `changed` the commit's changed files (covers: a path-skipped row).
+ * @param {{ sha: string|null, kinds?: string[], commands?: unknown[], changed?: string[]|null, setupHash?: string|null, legacy?: boolean }} q
  */
-function latest(entries, { sha, kinds = ['quick', 'full'], commands = [], setupHash: want = null, legacy = true, external = null }) {
+function latest(entries, { sha, kinds = ['quick', 'full'], commands = [], changed = null, setupHash: want = null, legacy = true, external = null }) {
   if (!sha) return null;
   const list = (entries ?? []).filter(
     (e) =>
@@ -1509,7 +1543,7 @@ function latest(entries, { sha, kinds = ['quick', 'full'], commands = [], setupH
       e.sha === sha &&
       e.clean === true &&
       kinds.includes(e.kind) &&
-      covers(e, commands) &&
+      covers(e, commands, { changed }) &&
       trusted(e, { setupHash: want, legacy, external }),
   );
   return list.length ? list[list.length - 1] : null;
@@ -1519,9 +1553,9 @@ function latest(entries, { sha, kinds = ['quick', 'full'], commands = [], setupH
  * The verdict for a commit: "green" (the newest matching entry is green), "red" (it is red) or "missing" (none).
  * "off" when there are no commands to require (no gates set up of that kind). The query is latest's.
  */
-function verdict(entries, { sha, kinds = ['quick', 'full'], commands = [], setupHash: want = null, legacy = true, external = null }) {
-  if (!commandList(commands).length) return 'off';
-  const e = latest(entries, { sha, kinds, commands, setupHash: want, legacy, external });
+function verdict(entries, { sha, kinds = ['quick', 'full'], commands = [], changed = null, setupHash: want = null, legacy = true, external = null }) {
+  if (!gateRowList(commands).length) return 'off';
+  const e = latest(entries, { sha, kinds, commands, changed, setupHash: want, legacy, external });
   if (!e) return 'missing';
   return e.ok === true ? 'green' : 'red';
 }
@@ -1544,7 +1578,7 @@ function fullGateVerdict({ folder, sha, cfg }) {
  * with an empty list). Pure.
  */
 function verdictFor(entries, { sha, cfg }) {
-  const commands = commandList(cfg?.gates?.full);
+  const commands = gateCommands(cfg?.gates?.full);
   // Mode off (the track's word counts) requires no full gate either: 'off', so the push guard's question and push-check's
   // BLOCKED no longer come from a missing entry (off switches, owner request 02.12.2026).
   if (!commands.length || modeOf(cfg) === 'off') return 'off';
@@ -1562,7 +1596,7 @@ function verdictFor(entries, { sha, cfg }) {
  * verdictFor, but legacy entries never count, so only an orchestrator run with the current setup hash speaks. Pure.
  */
 function strictFullVerdict(entries, { sha, cfg }) {
-  const commands = commandList(cfg?.gates?.full);
+  const commands = gateCommands(cfg?.gates?.full);
   if (!commands.length || modeOf(cfg) === 'off') return 'off';
   return verdict(entries, {
     sha,
@@ -1593,7 +1627,7 @@ function newestFullBase(entries, { ancestors, cfg }) {
     const v = strictFullVerdict(entries, { sha: list[i], cfg });
     if (v === 'green') return { sha: list[i], back: i, verdict: 'green', failing: null };
     if (v === 'red') {
-      const e = latest(entries, { sha: list[i], kinds: ['full'], commands: commandList(cfg?.gates?.full), setupHash: setupHash(cfg?.gates), legacy: false });
+      const e = latest(entries, { sha: list[i], kinds: ['full'], commands: gateCommands(cfg?.gates?.full), setupHash: setupHash(cfg?.gates), legacy: false });
       const failing = Array.isArray(e?.failing_files) && e.failing_files.length ? e.failing_files.map(String) : null;
       // rf1 SEC-M2: the files its file rerun found flaky (green alone while the others stayed red).
       const flaky = Array.isArray(e?.flaky_files) && e.flaky_files.length ? e.flaky_files.map(String) : null;
@@ -1674,7 +1708,7 @@ function deltaProofOn(cfg) {
  */
 function deltaCheck(entries, { sha, cfg, git }) {
   const at = String(sha ?? '').slice(0, 7);
-  const quick = commandList(cfg?.gates?.quick);
+  const quick = gateCommands(cfg?.gates?.quick);
   if (!quick.length) return { ok: false, why: 'no quick gates are set up, so there is no delta run' };
   const d = latest(entries, { sha, kinds: ['delta'], commands: quick, setupHash: setupHash(cfg?.gates), legacy: false });
   // dp1 item 15 (owner decision): a change that is only plain docs (the root allow list, no test file) since a GREEN full
@@ -1878,7 +1912,7 @@ function pushProof({ folder, sha, cfg, git = null, gh = null }) {
           ? latest(entries, {
               sha,
               kinds: ['full'],
-              commands: commandList(cfg?.gates?.full),
+              commands: gateCommands(cfg?.gates?.full),
               setupHash: setupHash(cfg?.gates),
               external: modeOf(cfg) === 'external' ? externalNames(cfg) : null,
             })
@@ -1961,8 +1995,13 @@ function pushProof({ folder, sha, cfg, git = null, gh = null }) {
  * without either flag; only the orchestrator's side records evidence.
  * AUD-B3-6 (B17): the checks read the command without its text (withoutTextArgs): a search (`grep "gate-evidence"`) and
  * a message (`git commit -m "fix owner-log"`) name no file they write.
+ * SHELL-DENY-FAMILIES-1: the state files and folders a shell write may not touch come from the register
+ * (lib/store/families.js, every track-denied family: files and dirs), so a new family needs no second list here.
+ * @param {string} command
+ * @param {{ dataFolder?: string|null, families?: object[] }} [o] dataFolder: the data folder (default: QUEUE_FOLDER or
+ *   the dataFolder setting); families: a register list in its place (tests)
  */
-function tamperReason(command) {
+function tamperReason(command, o = {}) {
   const c = withoutTextArgs(String(command ?? ''));
   // Read the names as the shell does (review 2026-11-11, S3): lower case (Windows and macOS file names), without quotes
   // and PowerShell backticks (`gate-"evidence".json` is the same word), and with each backslash both dropped (a Bash
@@ -1995,11 +2034,24 @@ function tamperReason(command) {
       'a queue agent runs its gates without --evidence, --cwd and --in (the evidence comes from ravenseat receive and ravenseat merge, ' +
       'not from the track); run `ravenseat gates --precheck` in your own worktree'
     );
-  const state = stateWrite(forms);
+  const denied = o.families ? deniedOf(o.families) : registerDenied();
+  const state = stateWrite(forms, denied.nameRe);
   if (state)
     return (
       `${state} is the queue's trusted state; a queue agent changes it only through the ravenseat commands, never with a ` +
       "shell write (queue.config.json is the owner's). Reading it is fine"
+    );
+  const dir = dirWrite(forms, denied.dirs, o.dataFolder === undefined ? dataFolderSetting() : o.dataFolder);
+  if (dir?.dir)
+    return (
+      `the ${dir.dir}/ folder of the data folder is the queue's trusted state; a queue agent changes it only through the ravenseat ` +
+      'commands, never with a shell write. Reading it is fine'
+    );
+  if (dir?.unread)
+    return (
+      `a shell write under the data folder through a path part the guard cannot read (${dir.unread}) may reach a track-denied ` +
+      `folder (${denied.dirs.map((d) => `${d}/`).join(', ')}); a queue agent changes them only through the ravenseat commands. ` +
+      'Name the path plainly, or write outside the data folder'
     );
   return null;
 }
@@ -2007,22 +2059,150 @@ function tamperReason(command) {
 /**
  * AUD-B3-6 (B17, 71 state-file refusals in the time log): a simple command's words, or null when the command is a
  * search that writes nothing. A search (grep, egrep, fgrep, rg, findstr, Select-String, git grep, git log) is left out
- * unless it writes (a redirect to a file, rg --pre, git log --output, git grep -O). The value of a text flag becomes q:
+ * only when searchOnly reads every flag as read-only (an allow-list, AUD-B3-6F). The value of a text flag becomes q:
  * git commit, tag, merge and stash -m/--message, vitest and jest -t/--testNamePattern, and the queue CLI's text flags.
  * A value that holds a redirect or starts with "-" stays (it may be a flag or a write).
  */
-const SEARCH_WORDS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'findstr', 'select-string', 'sls']);
 const CLI_TEXT_FLAG = /^--(?:detail|text|context|title|if-yes|if-no|recommendation|choice|reason)$/i;
 const unquotedPart = (w) => w.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '');
 const baseName = (w) => String(w ?? '').replace(/\\/g, '/').split('/').pop().toLowerCase().replace(/\.(?:exe|cmd|mjs)$/, '');
 
-/** Do these words write a file: a redirect to a file (not 2>&1 or a null device) or a search option that runs or writes? */
-function wordsWrite(words) {
+/**
+ * AUD-B3-6F (sec M1 round 3: the skip trusted a deny-list of writing flags): an ALLOW-list per search program. Only the
+ * flags listed here (they read and print, none writes a file or runs a program of the caller's choosing) keep a search
+ * skippable; any other flag (rg --pre and --hostname-bin, git log --output, --ext-diff, --textconv and --show-signature,
+ * git grep -O, a flag no list knows) keeps the words, which are then checked. A flag's value after = is not read here.
+ */
+const longFlags = (names) => new RegExp(`^--(?:${names})(?:=|$)`);
+const GREP_LONG = longFlags(
+  'extended-regexp|fixed-strings|basic-regexp|perl-regexp|regexp|file|ignore-case|no-ignore-case|word-regexp|line-regexp|null-data|' +
+    'no-messages|invert-match|max-count|byte-offset|line-number|no-line-number|line-buffered|with-filename|no-filename|label|only-matching|' +
+    'quiet|silent|binary-files|text|directories|devices|recursive|dereference-recursive|include|exclude|exclude-from|exclude-dir|' +
+    'files-without-match|files-with-matches|count|initial-tab|null|before-context|after-context|context|colou?r|no-group-separator|' +
+    'group-separator|help|version',
+);
+const RG_LONG = longFlags(
+  'regexp|file|after-context|before-context|context|case-sensitive|ignore-case|smart-case|count|count-matches|colou?r|colors|column|' +
+    'no-column|heading|no-heading|with-filename|no-filename|line-number|no-line-number|files|files-with-matches|files-without-match|' +
+    'fixed-strings|no-fixed-strings|glob|iglob|glob-case-insensitive|hidden|no-hidden|no-ignore|no-ignore-vcs|no-ignore-dot|' +
+    'no-ignore-parent|no-ignore-global|no-ignore-exclude|no-ignore-files|ignore-file|ignore-file-case-insensitive|follow|invert-match|' +
+    'json|max-count|max-depth|max-columns|max-columns-preview|max-filesize|multiline|multiline-dotall|only-matching|passthru|pcre2|' +
+    'engine|quiet|replace|sort|sortr|stats|text|binary|threads|type|type-not|type-list|type-add|unrestricted|vimgrep|word-regexp|' +
+    'line-regexp|trim|null|null-data|no-messages|byte-offset|no-config|encoding|crlf|one-file-system|pretty|path-separator|' +
+    'field-match-separator|field-context-separator|context-separator|no-context-separator|search-zip|include-zero|no-require-git|' +
+    'block-buffered|line-buffered|mmap|no-mmap|no-unicode|help|version',
+);
+const GIT_GREP_LONG = longFlags(
+  'cached|no-index|untracked|no-exclude-standard|exclude-standard|recurse-submodules|text|no-textconv|ignore-case|max-depth|recursive|' +
+    'no-recursive|word-regexp|invert-match|full-name|extended-regexp|basic-regexp|perl-regexp|fixed-strings|line-number|column|' +
+    'files-with-matches|name-only|files-without-match|null|only-matching|count|colou?r|no-colou?r|break|heading|show-function|' +
+    'function-context|threads|and|or|not|all-match|quiet|after-context|before-context|context|max-count',
+);
+const GIT_LOG_LONG = longFlags(
+  'oneline|format|pretty|abbrev-commit|no-abbrev-commit|abbrev|no-abbrev|stat|shortstat|numstat|name-only|name-status|patch|no-patch|' +
+    'graph|decorate|no-decorate|decorate-refs|decorate-refs-exclude|all|branches|tags|remotes|since|after|until|before|author|committer|' +
+    'grep|all-match|invert-grep|regexp-ignore-case|extended-regexp|basic-regexp|fixed-strings|perl-regexp|max-count|skip|merges|' +
+    'no-merges|min-parents|max-parents|first-parent|reverse|date|follow|diff-filter|colou?r|no-colou?r|no-ext-diff|no-textconv|' +
+    'full-history|simplify-merges|simplify-by-decoration|ancestry-path|topo-order|date-order|author-date-order|left-right|left-only|' +
+    'right-only|cherry|cherry-pick|cherry-mark|boundary|relative-date|parents|children|source|word-diff|word-diff-regex|color-words|' +
+    'unified|ignore-all-space|ignore-space-change|ignore-space-at-eol|ignore-blank-lines|function-context|find-renames|find-copies|' +
+    'find-copies-harder|no-renames|raw|summary|compact-summary|dirstat|full-index|no-walk|walk-reflogs|encoding|notes|no-notes|' +
+    'show-notes|log-size|pickaxe-all|pickaxe-regex|minimal|patience|histogram|diff-algorithm|src-prefix|dst-prefix|no-prefix|relative|' +
+    'text|exit-code|stat-width|stat-count|mailmap|use-mailmap|no-mailmap|single-worktree|reflog|exclude|glob|not',
+);
+const GIT_DIFF_LONG = longFlags(
+  'stat|shortstat|numstat|name-only|name-status|cached|staged|patch|no-patch|raw|summary|compact-summary|dirstat|' +
+    'check|colou?r|no-colou?r|no-ext-diff|no-textconv|word-diff|word-diff-regex|color-words|unified|ignore-all-space|' +
+    'ignore-space-change|ignore-space-at-eol|ignore-blank-lines|function-context|find-renames|find-copies|' +
+    'find-copies-harder|no-renames|full-index|minimal|patience|histogram|diff-algorithm|src-prefix|dst-prefix|' +
+    'no-prefix|relative|text|exit-code|stat-width|stat-count|diff-filter|merge-base|quiet|no-index|abbrev|no-abbrev',
+);
+const GIT_SHOW_LONG = longFlags(
+  'oneline|format|pretty|abbrev-commit|no-abbrev-commit|abbrev|no-abbrev|stat|shortstat|numstat|name-only|name-status|' +
+    'patch|no-patch|date|diff-filter|colou?r|no-colou?r|no-ext-diff|no-textconv|word-diff|word-diff-regex|color-words|' +
+    'unified|ignore-all-space|ignore-space-change|ignore-space-at-eol|ignore-blank-lines|function-context|find-renames|' +
+    'find-copies|find-copies-harder|no-renames|raw|summary|compact-summary|dirstat|full-index|encoding|notes|no-notes|' +
+    'show-notes|minimal|patience|histogram|diff-algorithm|src-prefix|dst-prefix|no-prefix|relative|text|stat-width|' +
+    'stat-count|quiet',
+);
+/** Select-String's read-only parameters (PowerShell lets a parameter be cut short, and -Name:value is one word). */
+const SLS_PARAMS = [
+  'pattern', 'path', 'literalpath', 'simplematch', 'casesensitive', 'context', 'notmatch', 'allmatches', 'list', 'quiet', 'raw',
+  'encoding', 'include', 'exclude', 'noemphasis', 'culture', 'inputobject', 'erroraction', 'warningaction', 'verbose', 'debug',
+];
+const slsParam = (w) => {
+  const name = w.slice(1).split(':')[0].toLowerCase();
+  return name.length > 0 && SLS_PARAMS.some((p) => p.startsWith(name));
+};
+/** Per search program: is this flag word on the allow-list (a short cluster by its letters, a long flag by its name)? */
+const SEARCH_FLAG = {
+  grep: (w) => (w.startsWith('--') ? GREP_LONG.test(w) : /^-[A-Za-z0-9]/.test(w)),
+  rg: (w) => (w.startsWith('--') ? RG_LONG.test(w) : /^-[A-Za-z0-9]/.test(w)),
+  // git grep -O (--open-files-in-pager) runs a program: a short cluster that holds O keeps the words.
+  'git grep': (w) => (w.startsWith('--') ? GIT_GREP_LONG.test(w) : /^-[A-Za-z0-9]/.test(w) && !/O/.test(w)),
+  // git log -O<file> only reads, but the cluster rule stays as git grep's: one rule for both git searches.
+  'git log': (w) => (w.startsWith('--') ? GIT_LOG_LONG.test(w) : /^-[A-Za-z0-9]/.test(w) && !/O/.test(w)),
+  // HOOK-SAFE-TRIM-1: git diff / git show with strict read-only flag allow-lists (never --output, --ext-diff, --textconv).
+  'git diff': (w) => (w.startsWith('--') ? GIT_DIFF_LONG.test(w) : /^-[A-Za-z0-9]/.test(w) && !/O/.test(w)),
+  'git show': (w) => (w.startsWith('--') ? GIT_SHOW_LONG.test(w) : /^-[A-Za-z0-9]/.test(w) && !/O/.test(w)),
+  // findstr's options are /X words and none writes; a "-x" word is its search text.
+  findstr: () => true,
+  'select-string': slsParam,
+};
+const SEARCH_PROGRAM = new Map([
+  ['grep', 'grep'],
+  ['egrep', 'grep'],
+  ['fgrep', 'grep'],
+  ['rg', 'rg'],
+  ['findstr', 'findstr'],
+  ['select-string', 'select-string'],
+  ['sls', 'select-string'],
+]);
+const GIT_READ_SUBS = new Set(['grep', 'log', 'diff', 'show']);
+/** git's global options a skippable search may carry (-C <dir> takes the next word); -c, --exec-path, --git-dir and the rest keep it. */
+const GIT_GLOBAL_OK = /^(?:-C|--no-pager|-P|--no-optional-locks|--literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs|--no-replace-objects)$/;
+
+/** Is there a redirect other than 2>&1 or one to the null device? Fail closed: any other > form (>&f, &>, >|, 2>f) is one. */
+function wordsRedirect(words) {
   const t = words.map(unquotedPart).join(' ');
-  if (/(?:^|\s)(?:--pre|--output|--open-files-in-pager|--ext-diff|--textconv)(?:=|\s|$)|(?:^|\s)-[A-Za-z]*O/.test(t)) return true;
-  // Fix round 2 (sec M1): one fail-closed rule. Only 2>&1 and a redirect to the null device are no write; any other
-  // redirect form (>&file, &>, >|, 2>file, a > left over) keeps the words.
   return />/.test(t.replace(/(?:^|\s)\d?>>?\s*(?:\/dev\/null|nul|\$null)(?=\s|$)|(?:^|\s)2>&1(?=\s|$)/gi, ' '));
+}
+
+/**
+ * AUD-B3-6F: may this simple command be skipped as a search that writes nothing? Only a search program run directly
+ * (no NAME= prefix: an env value can name a program, as GIT_EXTERNAL_DIFF or GIT_PAGER), git with allowed global
+ * options only, every flag before `--` on the program's allow-list, and no redirect but 2>&1 or the null device.
+ * Anything it cannot read this way is not skipped (it is checked).
+ */
+function searchOnly(words) {
+  const first = baseName(words[0]);
+  let program = SEARCH_PROGRAM.get(first);
+  let from = 1;
+  if (first === 'git') {
+    let j = 1;
+    while (j < words.length && words[j].replace(/["'\\]/g, '').startsWith('-')) {
+      if (!GIT_GLOBAL_OK.test(words[j])) return false;
+      j += words[j] === '-C' ? 2 : 1;
+    }
+    const sub = (words[j] ?? '').toLowerCase();
+    program = GIT_READ_SUBS.has(sub) ? `git ${sub}` : undefined;
+    from = j + 1;
+  }
+  if (!program || wordsRedirect(words)) return false;
+  const flagOk = SEARCH_FLAG[program];
+  for (let j = from; j < words.length; j++) {
+    // The word as the shell passes it: "--pre" and \-\-pre are the flag too.
+    const w = words[j].replace(/["'\\]/g, '');
+    if (w === '--') break;
+    // A word that starts with a variable ("$OPT") can be any flag once expanded: it is not read, so not skipped.
+    if (/^\$/.test(w)) return false;
+    // autonomi-RV12 (sec M1): a word whose unquoted part holds a glob or brace (* ? [ { }) can expand into a flag
+    // (`--{pre,x}`, a file named -O…) or is a PowerShell script block: not read, so not skipped. findstr is exempt: its
+    // options are /X words and it reads every other word as search text or a file.
+    if (program !== 'findstr' && /[*?[{}]/.test(unquotedPart(words[j]))) return false;
+    if (w.startsWith('-') && w !== '-' && !flagOk(w)) return false;
+  }
+  return true;
 }
 
 function textArgsOf(words) {
@@ -2030,18 +2210,15 @@ function textArgsOf(words) {
   while (k < words.length && /^[A-Za-z_]\w*=/.test(words[k])) k++;
   const cmd = baseName(words[k]);
   let sub = null;
-  let gitConfig = false;
   if (cmd === 'git') {
     let j = k + 1;
-    while (j < words.length && words[j].startsWith('-')) {
-      if (/^(?:-c|--config-env)(?:=|$)/.test(words[j])) gitConfig = true;
-      j += /^-[Cc]$/.test(words[j]) ? 2 : 1;
-    }
+    while (j < words.length && words[j].startsWith('-')) j += /^-[Cc]$/.test(words[j]) ? 2 : 1;
     sub = (words[j] ?? '').toLowerCase();
   }
-  const search = SEARCH_WORDS.has(cmd) || (cmd === 'git' && (sub === 'grep' || sub === 'log'));
-  // Fix round 2 (sec M1): a search is skipped only without an env prefix (NAME=) or git -c, which can run a program.
-  if (search) return k > 0 || gitConfig || wordsWrite(words) ? words : null;
+  // AUD-B3-6F (sec M1): a search is skipped only when searchOnly reads all of it as read-only; an env prefix (NAME=)
+  // is never skipped (k > 0), since its value can name a program the search runs.
+  const search = SEARCH_PROGRAM.has(cmd) || (cmd === 'git' && GIT_READ_SUBS.has(sub));
+  if (search) return k === 0 && searchOnly(words) ? null : words;
   const names = words.map(baseName);
   const cli = new RegExp(`^(?:${CLI_PATTERN}|queue)$`);
   const gitMessage = cmd === 'git' && /^(?:commit|tag|merge|stash)$/.test(sub);
@@ -2053,10 +2230,13 @@ function textArgsOf(words) {
         ? CLI_TEXT_FLAG
         : null;
   if (!flag) return words;
-  // Fix round 2 (sec M2): a value is hidden only when it is one plain word or one quoted span with no backslash and no
-  // quote inside; anything else stays and is checked.
-  const safe = (v) =>
-    v !== undefined && /^(?:"[^"\\']*"|'[^'"\\]*'|[^"'\\]*)$/.test(v) && !/[<>]/.test(unquotedPart(v)) && !v.replace(/["']/g, '').startsWith('-');
+  // Fix round 2 (sec M2), AUD-B3-6F (tests L3): a value is hidden only when every shell reads it as the same one word:
+  // a plain word, a "…" span or a '…' span. An apostrophe inside "…" and a backslash (a Windows path) are fine; what
+  // is not hidden is a \" (bash reads it as a quote inside, PowerShell and cmd.exe as the end of the span), a quote of
+  // the other kind inside '…', a backslash before anything but a letter, digit, _ . or - in a plain word, a < or >
+  // outside quotes, and a value that starts with "-" (it may be a flag). Anything else stays and is checked.
+  const SAFE_VALUE = /^(?:"(?:[^"\\]|\\\\|\\(?!["\\]))*"|'[^'"]*'|(?:[^"'\\]|\\[\w.-])*)$/;
+  const safe = (v) => v !== undefined && SAFE_VALUE.test(v) && !/[<>]/.test(unquotedPart(v)) && !v.replace(/["']/g, '').startsWith('-');
   const out = [];
   for (let j = 0; j < words.length; j++) {
     const x = words[j];
@@ -2151,44 +2331,225 @@ function shellForms(command) {
 }
 
 /**
- * The queue's state files a shell write is checked for (lib/writeGuard.js covers the file tools). cicd-RV55 (DATA-GUARD-1
- * review): also the track-denied files PROTECTED added since (the owner mark key, the gate budget history, the test
- * quarantine, the secret scan ignore list, the chat push word hint, the GitHub post preview), so a shell write is no way around the file tools'
- * deny; reading them stays fine. The whole name is the capture.
+ * The queue's state files a shell write is checked for (lib/writeGuard.js covers the file tools), and its folders.
+ * SHELL-DENY-FAMILIES-1 (ISSUES-POLL-GUARD-1 review M1): no list of its own any more. The names are every file of a
+ * track-denied family in the register (lib/store/families.js: its file, the .prev copy when it keeps one, its exact
+ * match names), plus queue.config.json (the owner's config, no data folder family); the folders are their dirs. So a
+ * family marked track-denied is refused to a shell write the day it is added; reading it stays fine. Among them: queue.json,
+ * base-health.json, permissions-managed.json (PLF-28), owner-mark.key, gate-budget-runs.jsonl and the issues/ folder.
  */
-const STATE_NAME =
-  '((?:queue|base-health|ci-health|queue\\.config|permissions-managed|permissions-deny-managed|quarantine|secret-scan-ignore|push-chat-word|outbound-preview)\\.json|owner-mark\\.key|gate-budget-runs\\.jsonl)';
-/** The name as a word of its own (after a space, a path separator, = : ( , or the start), not my-queue.json. */
-const STATE_WORD = new RegExp(`(?:^|[\\s/=:(,;|&<>])${STATE_NAME}`);
+const { escapeRe: escRe } = require('./escapeRe.js');
+const SHELL_ONLY_NAMES = ['queue.config.json'];
+
 /**
- * A redirection (>, >>, >|, also &>, *> and one with a file descriptor: 1>, 2>>) whose target is one of them; => is
- * not, and >&2 targets no file. A digit before > used to pass (`echo {} 1> queue.json`; audit P0-5, as awayMode.js B3).
+ * The shell side's denied set of a register list: `nameRe` (the whole name is the capture, the longest name first so a
+ * .prev copy is captured whole) and `dirs` (lower case). Pure. A RegExp match in a track-denied family cannot be read as
+ * a name: storeRegister.test.ts refuses such a family.
  */
-const STATE_REDIRECT = new RegExp(`(?:^|[^=>-])(?:&|\\*)?>>?\\|?\\s*(?:\\S*[/=:(])?${STATE_NAME}`);
+function deniedOf(list) {
+  const files = new Set(SHELL_ONLY_NAMES);
+  const dirs = new Set();
+  for (const f of list ?? []) {
+    if (f?.root !== 'data' || f.trust !== 'track-denied') continue;
+    if (f.file) files.add(f.file.toLowerCase());
+    if (f.file && f.backup === 'prev') files.add(`${f.file}.prev`.toLowerCase());
+    for (const m of f.match ?? []) if (typeof m === 'string') files.add(m.toLowerCase());
+    if (f.dir) dirs.add(f.dir.toLowerCase());
+  }
+  const names = [...files].sort((a, b) => b.length - a.length).map(escRe);
+  return { nameRe: `(${names.join('|')})`, dirs: [...dirs] };
+}
+let registerDeniedMemo = null;
+/** The register's denied set (lib/store/families.js is pure and requires nothing: no cycle). */
+function registerDenied() {
+  registerDeniedMemo ??= deniedOf(require('./store/families.js').all());
+  return registerDeniedMemo;
+}
+
+/**
+ * The name as a word of its own (after a space, a path separator, = : ( , or the start), not my-queue.json; and a
+ * redirection (>, >>, >|, also &>, *> and one with a file descriptor: 1>, 2>>) whose target is one of them; => is not,
+ * and >&2 targets no file. A digit before > used to pass (`echo {} 1> queue.json`; audit P0-5, as awayMode.js B3).
+ */
+const stateWordRe = (name) => new RegExp(`(?:^|[\\s/=:(,;|&<>])${name}`);
+const stateRedirectRe = (name) => new RegExp(`(?:^|[^=>-])(?:&|\\*)?>>?\\|?\\s*(?:\\S*[/=:(])?${name}`);
 /** Commands and calls that write, move, copy over or remove a file (sh, cmd, PowerShell, node, git). */
 const WRITE_WORDS = [
-  'tee', 'cp', 'mv', 'rm', 'ln', 'dd', 'truncate', 'install', 'sponge', 'del', 'erase', 'copy', 'move', 'ren', 'rename',
+  'tee', 'cp', 'mv', 'rm', 'ln', 'dd', 'touch', 'truncate', 'install', 'sponge', 'del', 'erase', 'copy', 'move', 'ren', 'rename',
   'set-content', 'add-content', 'out-file', 'clear-content', 'remove-item', 'move-item', 'copy-item', 'new-item',
   'rename-item', 'writefile(?:sync)?', 'appendfile(?:sync)?', 'writealltext', 'rmsync', 'unlink(?:sync)?', 'renamesync',
   'copyfile(?:sync)?',
+  // SHELLWRITES-PREFIX-1 (outside audit 18.12): cmd's folder removal.
+  'rmdir',
 ];
-const WRITES = new RegExp(
+/**
+ * SHELLWRITES-PREFIX-1: PowerShell's short write aliases and cmd's rd. WRITE-WORDS-ALIAS-FP-1 (pre-push audit 18.12):
+ * they count only where a command starts (line start, after ; & | ( { or a new line), so a script variable named RI,
+ * sc or mi inside node -e text is no write; ri on a queue file as a command still is.
+ */
+const ALIAS_WRITE_WORDS = ['ri', 'rd', 'sc', 'ac', 'ni', 'mi', 'cpi', 'rni', 'clc'];
+const ALIAS_WRITES = new RegExp(`(?:^|[;&|({\\n])\\s*(?:${ALIAS_WRITE_WORDS.join('|')})(?=\\s|$)`, 'i');
+const WRITES_WORDS = new RegExp(
   `\\b(?:${WRITE_WORDS.join('|')})\\b|\\bsed\\s+(?:-[a-z]*i|--in-place)|\\bperl\\s+-[a-z]*i|\\bgit\\s+(?:checkout|restore|rm|mv)\\b`,
 );
+const WRITES = { test: (s) => WRITES_WORDS.test(s) || ALIAS_WRITES.test(s) };
 
 /**
  * The state file a shell command writes, or null: the name in a redirection target, or the name next to a writing
  * command or call. Text only, like the rest of tamperReason: a write it cannot read (a script file, an encoded name) goes
  * through, and a project's own file with the same name elsewhere counts too (see decision B2 in plans/review-2026-11-11.md).
  */
-function stateWrite(forms) {
+function stateWrite(forms, nameRe) {
+  const redirect = stateRedirectRe(nameRe);
+  const word = stateWordRe(nameRe);
   for (const f of forms) {
-    const r = STATE_REDIRECT.exec(f);
+    const r = redirect.exec(f);
     if (r) return r[1];
-    const w = STATE_WORD.exec(f);
+    const w = word.exec(f);
     if (w && WRITES.test(f)) return w[1];
   }
   return null;
+}
+
+/** The data folder setting (QUEUE_FOLDER, else queue.config.json dataFolder), or null when it cannot be read. */
+function dataFolderSetting() {
+  try {
+    return process.env.QUEUE_FOLDER || require('./queueConfig.js').config().dataFolder || null;
+  } catch {
+    return null; // error-ignored: the default name .queue and the QUEUE_FOLDER variable forms are still checked
+  }
+}
+
+/**
+ * The data folder as the text of a command can name it (lower case, "/" separators), as RegExp sources: the default
+ * name .queue, the QUEUE_FOLDER variable ($QUEUE_FOLDER, ${QUEUE_FOLDER}, $env:QUEUE_FOLDER, %QUEUE_FOLDER%) and the
+ * configured folder (a relative setting as written, an absolute one by its last two folders). Pure.
+ */
+function dataFolderForms(folder) {
+  const out = ['\\.queue', '\\$\\{?(?:env:)?queue_folder\\}?', '%queue_folder%'];
+  const p = String(folder ?? '').toLowerCase().replace(/\\/g, '/').replace(/\/+$/, '').replace(/^(?:\.\/)+/, '');
+  const segs = p.split('/').filter(Boolean);
+  const tail = /^(?:[a-z]:)?\//.test(p) ? segs.slice(-2) : segs;
+  if (tail.length && !tail.some((s) => s === '..' || s === '.')) out.push(tail.map(escRe).join('/'));
+  return out;
+}
+
+/** Writes in a command: a redirect to a file (not to the null device, not >&2), or a writing command or call. */
+const ANY_REDIRECT = /(?:^|[^=>-])(?:&|\*)?>>?\|?\s*(?!\/dev\/null(?:\s|$)|nul(?:\s|$)|\$null(?:\s|$)|&)\S/;
+/**
+ * A folder of the data folder entered by cd, pushd, Set-Location, chdir() and the like: the target, or each one.
+ * SHELLWRITES-PREFIX-1: options before it are skipped (-L, -LiteralPath, cmd's /d), and a PowerShell value joined to its
+ * parameter by a colon (-Path:.queue) is read as the target.
+ */
+const ENTER = /(?:^|[\s;&|(])(?:cd|pushd|chdir|set-location|push-location|sl)[\s(]+(?:(?:-[^\s:]+|\/d)\s+)*(?:-[^\s:]+:)?(\S+)/gi;
+
+/**
+ * SHELL-DENY-FAMILIES-1: the track-denied folder (a dir family of the register) a shell command writes in, or null. A
+ * folder family denies a write target under <data>/<dir>/ at any depth, and the folder itself (rm -r): the path names
+ * the data folder (dataFolderForms) and then the folder, in a redirect target or next to a writing command or call,
+ * also as joined words (path.join(QUEUE_FOLDER, 'issues', ...), Join-Path $env:QUEUE_FOLDER issues). A command that
+ * enters the data folder (cd) is read with the folder relative to it, and one that enters the folder itself counts any
+ * write. A folder of the same name elsewhere (a project's own issues/) stays free. Text only, as stateWrite.
+ * Fix round 2: fail closed on a path part right after the data folder that is no plain name (a glob or brace: * ? [ ] { },
+ * or a name that ends in a dot or, before a separator, a space: Windows drops those), and every cd target is joined onto
+ * the folder entered before it (cd .queue/runs; cd ../issues), with the relative words read from there.
+ * Fix round 3: one plain rule instead of a list of odd characters. In a written path (a redirect target, or a word next
+ * to a writing command), in a path rebased after a cd and in the cd target itself, every part after the data folder must
+ * be a plain name ([a-z0-9._-], not ending in a dot); any other part, a .. left after normalPaths included, fails closed.
+ * While the folder entered lies in the data folder, a relative word naming the folder after = : ( or a space
+ * (dd of=issues/x, -Path:issues/x, writeFileSync('issues/x')) counts too, as in fix round 1.
+ * @returns {{ dir: string } | { unread: string } | null}
+ */
+function dirWrite(forms, dirs, folder) {
+  if (!dirs?.length) return null;
+  const segs = dataFolderForms(folder);
+  const SEG = `(?:${segs.join('|')})`;
+  const DIR = `(${dirs.map(escRe).join('|')})`;
+  const END = '(?=/|\\s|$|[;|&)>,])';
+  // A tail after <data>/ as a word of its own (index 0, with a writing command) and as a redirect target (index 1).
+  const at = (tail, flags = '') => [
+    new RegExp(`(?:^|[\\s/=:(,;|&<>])${SEG}/${tail}`, flags),
+    new RegExp(`(?:^|[^=>-])(?:&|\\*)?>>?\\|?\\s*(?:\\S*[/=:(])?${SEG}/${tail}`, flags),
+  ];
+  const named = at(`${DIR}${END}`);
+  const written = at('([^\\s;|&<>(),]*)', 'g');
+  // process.env.QUEUE_FOLDER reads as env.queue_folder: the bare variable name counts as the folder here. A PowerShell
+  // parameter name between the two (Join-Path -Path .queue -ChildPath issues, -ChildPath:issues) is read past.
+  const joined = new RegExp(`(?:^|[\\s/=:(,;|&<>.])(?:${SEG}|queue_folder)\\)?\\s*[,\\s]\\s*(?:-[a-z]+(?::|\\s+))?${DIR}(?=[\\s,/)]|$)`);
+  const relWord = new RegExp(`(?:^|[\\s=:(,;|&<>])${DIR}${END}`);
+  const relRedirect = new RegExp(`(?:^|[^=>-])(?:&|\\*)?>>?\\|?\\s*${DIR}${END}`);
+  const inData = new RegExp(`(?:^|/)${SEG}(?:/|$)`);
+  const inDir = new RegExp(`(?:^|/)${SEG}/${DIR}(?:/|$)`);
+  const afterData = new RegExp(`(?:^|/)${SEG}/(.*)$`);
+  const check = (f) => {
+    const writes = WRITES.test(f);
+    const hit = (pair) => pair[1].exec(f) ?? (writes ? pair[0].exec(f) : null);
+    const n = hit(named) ?? (writes ? joined.exec(f) : null);
+    if (n) return { dir: n[1] };
+    for (const re of writes ? written : written.slice(1)) {
+      for (const m of f.matchAll(re)) {
+        const u = oddPart(m[1]);
+        if (u) return { unread: u };
+      }
+    }
+    return null;
+  };
+  for (const f of forms.map(normalPaths)) {
+    const found = check(f);
+    if (found) return found;
+    const writes = WRITES.test(f) || ANY_REDIRECT.test(f);
+    // Each cd target joined onto the folder entered before it, then read as the file system would (normalPaths).
+    let cwd = '';
+    for (const m of f.matchAll(ENTER)) {
+      const target = m[1].replace(/[);,]+$/, '');
+      cwd = normalPaths(ABSOLUTE.test(target) || !cwd ? target : `${cwd}/${target}`).replace(/\/+$/, '');
+      const d = inDir.exec(cwd);
+      if (d && writes) return { dir: d[1] };
+      if (!inData.test(cwd)) continue;
+      const odd = writes ? oddPart(afterData.exec(cwd)?.[1] ?? '') : null;
+      if (odd) return { unread: odd };
+      const rel = relRedirect.exec(f) ?? (WRITES.test(f) ? relWord.exec(f) : null);
+      if (rel) return { dir: rel[1] };
+      const r = check(rebased(f, cwd));
+      if (r) return r;
+    }
+  }
+  return null;
+}
+
+/** The first part of a path tail (a/b/c) that is no plain name ([a-z0-9._-], not ending in a dot), or null. Pure. */
+function oddPart(tail) {
+  return String(tail).split('/').find((p) => p !== '' && (!/^[a-z0-9._-]+$/i.test(p) || p.endsWith('.'))) ?? null;
+}
+
+/** A path word that does not depend on the current folder: /x, C:/x, a variable ($X, %X%) or the home folder (~). */
+const ABSOLUTE = /^(?:\/|[a-z]:|\$|%|~)/;
+
+/** The command form with every relative word read from the folder `cwd` (a redirect's > kept in front). Pure. */
+function rebased(f, cwd) {
+  return f
+    .split(/(\s+)/)
+    .map((tok) => {
+      const [, op = '', p] = /^((?:\d|&|\*)?>>?\|?)?(.*)$/s.exec(tok);
+      // A flag, an fd target (2>&1), a separator or a bare {} (echo {} > x) is no path.
+      if (!p || /^\s/.test(tok) || ABSOLUTE.test(p) || /^[-&]/.test(p) || /^[;|()]+$/.test(p) || p === '{}') return tok;
+      return op + normalPaths(`${cwd}/${p}`);
+    })
+    .join('');
+}
+
+/**
+ * Fix round 1 (review M1): the path words of a command form as the file system reads them, so a path the folder check
+ * must see is not hidden by its spelling: repeated separators collapsed (.queue//issues, .queue\\issues), ./ parts
+ * dropped (.queue/./issues, ./issues), and name/.. resolved (.queue/x/../issues) until the text stops changing (fix
+ * round 2: no cap on the passes; each pass makes the text shorter, so it ends). Only ever adds matches (fail closed).
+ * Pure.
+ */
+function normalPaths(f) {
+  let t = String(f).replace(/\/{2,}/g, '/').replace(/(^|[\s/=:(,;|&<>])(?:\.\/)+/g, '$1');
+  const up = /(^|[\s/=:(,;|&<>])(?!\.\.(?:\/|\s|$))[^/\s=:(,;|&<>]+\/\.\.(?:\/|(?=\s|$))/g;
+  for (let next = t.replace(up, '$1'); next !== t; next = t.replace(up, '$1')) t = next;
+  return t;
 }
 
 /**

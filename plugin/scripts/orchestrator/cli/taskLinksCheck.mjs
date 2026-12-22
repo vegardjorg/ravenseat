@@ -5,7 +5,8 @@
 // them through helpers it is given. This module gives it the real ones:
 //   readFile(rel)   the text of a repo-relative file, from this tree first and then the main tree (the same roots as
 //                   the mission's repoFileExists), or null when it is missing, outside the roots or too large;
-//   isIgnored(rel)  `git check-ignore -q` in the root the file was found in, once per path (cached per run).
+//   isIgnored(rel)  `git check-ignore -q` in the root the file was found in, cached per run; WINHIDE-2: a dry
+//                   pass collects the paths first, and one `git check-ignore --stdin` per root answers them all.
 // Both are read-only: no lock, no write, no git command that writes. A helper that throws gives "missing" or "not
 // ignored", never an error: a link check must never stop add, edit or doctor.
 //
@@ -85,13 +86,73 @@ function linkContext() {
       const at = locate(rel);
       let yes = false;
       if (at) {
-        const r = spawnSync('git', ['check-ignore', '-q', '--', rel], { cwd: at.root, stdio: 'ignore' });
+        const r = spawnSync('git', ['check-ignore', '-q', '--', rel], { cwd: at.root, stdio: 'ignore', windowsHide: true });
         yes = r.status === 0;
       }
       ignored.set(rel, yes);
       return yes;
     },
+    // WINHIDE-2: the answers for many paths with one `git check-ignore --stdin` per root (not one spawn per path);
+    // isIgnored then answers from the cache. A failed batch caches nothing, so isIgnored asks per path as before.
+    prime: (rels) => {
+      const byRoot = new Map();
+      for (const rel of new Set(rels)) {
+        if (ignored.has(rel)) continue;
+        const at = locate(rel);
+        if (!at) {
+          ignored.set(rel, false);
+          continue;
+        }
+        if (!byRoot.has(at.root)) byRoot.set(at.root, []);
+        byRoot.get(at.root).push(rel);
+      }
+      for (const [root, list] of byRoot) {
+        for (const [rel, yes] of checkIgnoreBatch(list, (input) => spawnSync('git', ['check-ignore', '-z', '--stdin'], { cwd: root, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, maxBuffer: 16 * 1024 * 1024 }))) ignored.set(rel, yes);
+      }
+    },
   };
+}
+
+const slashPath = (p) => String(p).replace(/\\/g, '/').replace(/^(\.\/)+/, '');
+
+/**
+ * WINHIDE-2: the gitignore answer of every path in `rels` from one `git check-ignore -z --stdin` call (`run(input)`
+ * gives spawnSync's result). Exit 0: the paths it printed are ignored, the rest not; exit 1: none is ignored; anything
+ * else (no git, not a repo, a crash): an empty map, so the caller asks per path as before.
+ * @param {string[]} rels
+ * @param {(input: string) => { status: number|null, stdout?: string }} run
+ * @returns {Map<string, boolean>}
+ */
+export function checkIgnoreBatch(rels, run) {
+  const out = new Map();
+  if (!rels.length) return out;
+  let r;
+  try {
+    r = run(`${rels.join('\0')}\0`);
+  } catch {
+    return out; // error-ignored: the per-path read answers
+  }
+  if (r?.status !== 0 && r?.status !== 1) return out;
+  const hit = new Set(r.status === 0 ? String(r.stdout ?? '').split('\0').filter(Boolean).map(slashPath) : []);
+  for (const rel of rels) out.set(rel, hit.has(slashPath(rel)));
+  return out;
+}
+
+/**
+ * The link context with the gitignore answers of every path the tasks ask about read in one batch: a dry pass of
+ * taskLinks records the paths (answering "not ignored"), prime reads them with one git call per root, and the real pass
+ * answers from the cache. A path the dry pass did not see still gets its own read.
+ */
+function primedContext(walk) {
+  const ctx = linkContext();
+  const asked = [];
+  try {
+    walk({ ...ctx, isIgnored: (rel) => (asked.push(rel), false) });
+  } catch {
+    // error-ignored: the real pass meets the same tasks and handles them as before
+  }
+  ctx.prime(asked);
+  return ctx;
 }
 
 /**
@@ -102,10 +163,9 @@ function linkContext() {
  */
 export function linkProblems(tasks) {
   try {
-    const ctx = linkContext();
-    return (tasks ?? [])
-      .filter((t) => t && typeof t === 'object')
-      .map((t) => ({ id: t.id, plan: t.plan ?? null, problems: TL.taskLinks(t, ctx).problems }));
+    const list = (tasks ?? []).filter((t) => t && typeof t === 'object');
+    const ctx = primedContext((dry) => list.forEach((t) => TL.taskLinks(t, dry)));
+    return list.map((t) => ({ id: t.id, plan: t.plan ?? null, problems: TL.taskLinks(t, ctx).problems }));
   } catch {
     return []; // error-ignored: a link check never stops add or edit
   }
@@ -129,7 +189,7 @@ export function missionLinkLines(tasks) {
   const linked = (tasks ?? []).filter((t) => t && typeof t === 'object' && linksSomewhere(t));
   if (!linked.length) return out;
   try {
-    const ctx = linkContext();
+    const ctx = primedContext((dry) => linked.forEach((t) => TL.taskLinks(t, dry)));
     for (const t of linked) {
       const lines = TL.missionLines(TL.taskLinks(t, ctx));
       if (lines.length) out.set(t.id, lines);
@@ -162,7 +222,7 @@ export function checkLinks() {
   } catch {
     return []; // no queue yet, or a broken one: the queue row says so
   }
-  const ctx = linkContext();
+  const ctx = primedContext((dry) => TL.doctorTotals(tasks, (t) => TL.taskLinks(t, dry)));
   const totals = TL.doctorTotals(tasks, (t) => TL.taskLinks(t, ctx));
   const message = TL.doctorMessage(totals);
   if (!message) return [];

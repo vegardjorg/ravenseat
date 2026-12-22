@@ -195,7 +195,8 @@ function drawSafety() {
     class: 'setting-meta',
     text:
       'Every guard setting, also the hidden ones that Settings does not list. This page changes nothing: ' +
-      'copy a command to change a guard; one that weakens it asks you to confirm.',
+      // cicd-RV76 (SEC-EASE-4 review design L3): there is no copy button, so the text no longer promises one.
+      'each guard shows the command that changes it, to run in a terminal; one that weakens a guard asks you to confirm.',
   });
   let body;
   if (!d || d.loading) body = el('p', { class: 'empty', role: 'status', text: 'Fetching the guard settings …' });

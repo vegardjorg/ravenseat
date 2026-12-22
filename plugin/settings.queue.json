@@ -45,14 +45,15 @@
     "PreToolUse": [
       { "matcher": "Bash|PowerShell|Monitor", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-push-guard.mjs"], "timeout": 30, "onFailure": "block" }] },
       { "matcher": "^(?!(?:Bash|PowerShell|Monitor)$).*", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-owner-first.mjs"], "timeout": 10 }] },
-      { "matcher": "Read", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-read-guard.mjs"], "timeout": 30, "onFailure": "block" }] },
+      { "matcher": "Read|Grep", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-read-guard.mjs"], "timeout": 30, "onFailure": "block" }] },
       { "matcher": "Write|Edit|NotebookEdit", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-write-guard.mjs"], "timeout": 30, "onFailure": "block" }] }
     ],
     "PostToolUse": [
+    { "matcher": "Bash|PowerShell", "hooks": [{ "type": "command", "if": "Bash(*)", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-after-compact.mjs"], "timeout": 10 }, { "type": "command", "if": "PowerShell(*)", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-after-compact.mjs"], "timeout": 10 }] },
       { "matcher": "*", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-track-context.mjs"], "timeout": 10 }] }
     ],
     "SessionStart": [
-      { "matcher": "compact", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-after-compact.mjs"], "timeout": 30 }] }
+      { "matcher": "compact|clear", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-after-compact.mjs"], "timeout": 30 }] }
     ],
     "SubagentStart": [
       { "matcher": "*", "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-time.mjs"], "timeout": 30 }] }
@@ -79,6 +80,7 @@
       { "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-usage-limit.mjs"], "timeout": 10 }] }
     ],
     "SessionEnd": [
+      { "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-after-compact.mjs"], "timeout": 10 }] },
       { "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-dialog-alert.mjs"], "timeout": 10 }] },
       { "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PROJECT_DIR}/scripts/orchestrator/hook-session-end.mjs"], "timeout": 10 }] }
     ],

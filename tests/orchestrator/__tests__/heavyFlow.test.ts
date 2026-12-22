@@ -23,6 +23,7 @@ const HERE = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orc
 const QUEUE = path.join(HERE, 'queue.mjs');
 const HOOK = path.join(HERE, 'hook-push-guard.mjs');
 const VITEST = path.join(path.dirname(require.resolve('vitest/package.json')), 'vitest.mjs');
+const { hiddenWindowsEnv } = require(path.join(HERE, 'lib', 'hideWindows.cjs'));
 
 const temporary: string[] = [];
 afterAll(() => {
@@ -54,12 +55,12 @@ function project(config: Record<string, unknown> = {}, queueOn = true) {
   };
   delete env.QUEUE_GIT;
   const heavy = (...args: string[]) => {
-    const r = spawnSync(process.execPath, [QUEUE, 'heavy', ...args], { encoding: 'utf8', env, cwd: folder, timeout: 50_000 });
+    const r = spawnSync(process.execPath, [QUEUE, 'heavy', ...args], { encoding: 'utf8', env, cwd: folder, timeout: 50_000, windowsHide: true });
     return { code: r.status, out: (r.stdout ?? '') + (r.stderr ?? '') };
   };
   const hook = (command: string, agent: string | null = 'track') => {
     const payload = { tool_name: 'Bash', tool_input: { command }, cwd: folder, ...(agent ? { agent_type: agent, agent_id: 'a1' } : {}) };
-    const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(payload), encoding: 'utf8', env, cwd: folder });
+    const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(payload), encoding: 'utf8', env, cwd: folder, windowsHide: true });
     return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput ?? {} : null;
   };
   return { folder, env, queueRoot, heavy, hook };
@@ -87,6 +88,7 @@ describe('ravenseat heavy', () => {
       env: { ...p.env, CHECK_DIR: p.queueRoot },
       cwd: p.folder,
       timeout: 50_000,
+      windowsHide: true,
     });
     expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
   });
@@ -96,7 +98,7 @@ describe('ravenseat heavy', () => {
     const dir = path.join(p.queueRoot, 'slot-0');
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'holder.json'), JSON.stringify({ pid: process.pid, project: 'other', kind: 'full', started: new Date().toISOString(), beatSec: 30, staleSec: 300 }));
-    const child = spawn(process.execPath, [QUEUE, 'heavy', '--', nodeLine('process.exit(0)')], { env: p.env, cwd: p.folder });
+    const child = spawn(process.execPath, [QUEUE, 'heavy', '--', nodeLine('process.exit(0)')], { env: p.env, cwd: p.folder, windowsHide: true });
     let out = '';
     child.stdout.on('data', (d) => (out += d));
     child.stderr.on('data', (d) => (out += d));
@@ -199,16 +201,19 @@ function nowProject() {
     fs.writeFileSync(path.join(dir, 'holder.json'), JSON.stringify(holder));
   }
   // The child vitest must not think it runs inside this vitest; NO_COLOR is removed so the colours of a real run stay.
+  // NODE_OPTIONS keeps only the hide preload (TEST-WINHIDE-GAPS-1): the temp vitest.config.mjs below does not add it,
+  // so without it the nested vitest and its workers opened console windows on Windows.
   const { NO_COLOR: _noColor, ...base } = process.env;
   const env: Record<string, string | undefined> = {
     ...base,
-    FORCE_COLOR: '1', CI: '', VITEST: '', VITEST_MODE: '', VITEST_POOL_ID: '', VITEST_WORKER_ID: '', NODE_OPTIONS: '',
+    FORCE_COLOR: '1', CI: '', VITEST: '', VITEST_MODE: '', VITEST_POOL_ID: '', VITEST_WORKER_ID: '',
+    NODE_OPTIONS: hiddenWindowsEnv({ RAVENSEAT_HIDE_WINDOWS: process.env.RAVENSEAT_HIDE_WINDOWS }, process.platform).NODE_OPTIONS ?? '',
     QUEUE_FOLDER: data, QUEUE_CONFIG: configFile, QUEUE_ROOT: folder, QUEUE_TIME_LOG: path.join(folder, 'time.jsonl'),
     QUEUE_GATE_QUEUE: 'on', QUEUE_GATE_QUEUE_DIR: queueRoot,
   };
   delete env.QUEUE_GIT;
   const heavy = (...args: string[]) => {
-    const r = spawnSync(process.execPath, [QUEUE, 'heavy', ...args], { encoding: 'utf8', env, cwd: folder, timeout: 90_000 });
+    const r = spawnSync(process.execPath, [QUEUE, 'heavy', ...args], { encoding: 'utf8', env, cwd: folder, timeout: 90_000, windowsHide: true });
     return { code: r.status, out: r.stdout ?? '', err: r.stderr ?? '' };
   };
   return { folder, queueRoot, heavy };
@@ -222,10 +227,13 @@ describe('ravenseat heavy --now (TOKEN-16)', () => {
       path.join(p.folder, 'one.test.js'),
       ["describe('math', () => {", ...passing, "  it('adds wrong', () => { expect(2 + 2).toBe(5); });", '});', ''].join('\n'),
     );
+    // Globals through a config file: --globals is not on isTargetedRun's flag allow list (sec M1), so on the line it
+    // would make --now refuse the run (exit 2). The config needs no import, so the temp folder needs no node_modules.
+    fs.writeFileSync(path.join(p.folder, 'vitest.config.mjs'), 'export default { test: { globals: true } };\n');
     const t0 = Date.now();
-    const r = p.heavy('--now', '--', 'node', VITEST, 'run', '--globals', 'one.test.js');
+    const r = p.heavy('--now', '--', 'node', VITEST, 'run', 'one.test.js');
     expect(r.code).toBe(1);
-    expect(r.err).toContain('NO SLOT: a targeted run');
+    expect(r.err).toContain('DIRECT RUN (--now): a targeted run');
     expect(r.err).not.toMatch(/GATE QUEUE: waiting|FAST LANE/);
     expect(r.out).toContain('FAIL  one.test.js > math > adds wrong');
     expect(r.out).toContain('expected 4 to be 5');

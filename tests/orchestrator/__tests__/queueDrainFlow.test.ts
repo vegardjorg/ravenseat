@@ -170,7 +170,9 @@ describe('plain phrases: "stop new tasks" means pause --drain', () => {
     expect(at).toBeGreaterThan(-1);
     const near = lines.slice(at, at + 10).join('\n');
     expect(near).toMatch(/I'm leaving/);
-    expect(near).toMatch(/"Now"/);
+    // HANDOVER-LOG-RETIRE-1: leaving saves owner instructions in handover.json, not in the retired note's "Now" part.
+    expect(near).toMatch(/handover rule/);
+    expect(near).not.toMatch(/"Now"|handover write/);
     expect(near).toMatch(/all saved/);
     expect(near).toMatch(/"back"/);
     expect(near).toMatch(/ravenseat since/);

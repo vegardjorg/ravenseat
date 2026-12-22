@@ -11,7 +11,7 @@
 //   - STOP: the diff touches a protected path (config().protectedPaths) that is not in the task's owned_files or
 //     shared_patch. `--allow-guard` overrides; merge-track.mjs logs it in the time log (event "guard-overridden").
 //     SEC-EASE-2: only on the stop floor (inStopFloor); any other protected path is a WARNING (mergeGuard.stopAll true
-//     restores the stop on every protected path).
+//     restores the stop on every protected path). A custom helper's agent file (withPaths extra) stops as the floor does.
 //   - WARNING: other files outside owned_files + shared_patch (ownership drift). Migrations in the task's migr_block
 //     count as owned. If the task has no ownership at all, no drift warning: nothing was promised, so nothing drifted.
 //     Those files come back as `unlisted`, so a queue task without owned_files still shows what its merge changes.
@@ -74,6 +74,7 @@ const CORE_PROTECTED = [
   'GEMINI.md',
   '.gemini/',
   '**/.gemini/',
+  '.ravenseat/', // HOOKS-1: user hooks (.ravenseat/hooks/) run as the owner; no track may plant or change one
 ];
 
 // SEC-EASE-2 (owner 17.12, Q-SEC-EASE): the merge STOPS only for the stop floor: CORE_PROTECTED (.claude/, CLAUDE.md,
@@ -202,16 +203,33 @@ function resolveProtectedPaths(value, defaults = defaultProtected()) {
 /**
  * The protected paths plus extra exact paths (the custom helpers' agent files, queueHelpers.customPaths). `base`
  * undefined = the defaults. The extra paths are protected even when the project emptied or changed the list.
+ * BM-HELPER-RED-1 (owner 17.12: restore the hard stop): the extra paths also STOP the merge like the stop floor, also
+ * outside it (a rewritten helper agent file steers every later review). The list carries them in a non-enumerable
+ * `hardPaths` property, so merge-track.mjs and the batch (cli/merge.mjs), which both build their list here, stop alike.
  * @param {string[]|undefined} base
  * @param {string[]} extra
  */
 function withPaths(base, extra = []) {
   const out = [...(Array.isArray(base) ? base : defaultProtected())];
+  const hard = [];
   for (const p of extra ?? []) {
     const n = norm(p);
-    if (n && !out.map(norm).includes(n)) out.push(n);
+    if (!n) continue;
+    if (!out.map(norm).includes(n)) out.push(n);
+    if (!hard.includes(n)) hard.push(n);
   }
+  Object.defineProperty(out, HARD_PATHS, { value: Object.freeze(hard), enumerable: false });
   return out;
+}
+
+/** The property withPaths sets on its list: the extra exact paths that always stop (BM-HELPER-RED-1). */
+const HARD_PATHS = 'hardPaths';
+
+/** Is `p` one of the list's hard extra paths (withPaths), compared as the guard compares: normalised, without case? */
+function inHardPaths(p, protectedPaths) {
+  const hard = Array.isArray(protectedPaths?.[HARD_PATHS]) ? protectedPaths[HARD_PATHS] : [];
+  const n = norm(p).toLowerCase();
+  return hard.some((h) => norm(h).toLowerCase() === n);
 }
 
 /**
@@ -389,7 +407,7 @@ function taskIdFromBranch(branch, branchPrefix = 'queue/') {
 }
 
 /** The migration folders of the usual tools, at any depth: a project with no migration flow configured has them too. */
-const MIGRATION_PATH = /(^|\/)(migrations|db\/migrate|alembic\/versions|drizzle)\//i;
+const MIGRATION_PATH = /(^|\/)(migrations|db\/migrate|alembic\/versions|drizzle|flyway|liquibase)\/|(^|\/)prisma\/schema\.prisma$/i;
 
 /** Is the path a migration file, in a usual folder or in config().migrations.folder? */
 function isMigrationPath(p, migrations = null) {
@@ -454,7 +472,10 @@ function autoOwnsNewTest(p, ownedFiles, newTestFiles = NEW_TEST_FILES) {
  *   newTestFiles: the OWN-2 patterns (default NEW_TEST_FILES; the parameter is for tests). An added file (status A) that matches, is off the floor and would otherwise drift goes in autoOwned when the
  *   task's owned_files hold at least one non-test entry (isTestEntry). A task that owns only tests gets no allowance.
  * @returns {{ violations: { path: string, reason: string }[], drift: string[], unlisted: string[], warned: string[],
- *   guardWarned: { path: string, reason: string }[], autoOwned: string[], stop: boolean, overridden: boolean }}
+ *   guardWarned: { path: string, reason: string }[], eased: string[], autoOwned: string[], stop: boolean, overridden: boolean }}
+ *   eased: the guardWarned paths that warn only because of SEC-EASE-2 (stopAll true would stop them; not warnOnly, not
+ *   mode "warn"), plus (cicd-RV95) a dependency file under dependencyFiles "warn" and a path only a config-widened
+ *   warnOnly pattern softens (the default WARN_ONLY test folders stay out). The batch plan (lib/batchMerge.js guardStopText) sends such a task solo (SAFETY-ALWAYS-ON-1).
  */
 function assessGuard({
   changes,
@@ -481,6 +502,7 @@ function assessGuard({
   const unlisted = [];
   const warned = [];
   const guardWarned = [];
+  const eased = [];
   const autoOwned = [];
   const seen = new Set();
   for (const e of changes || []) {
@@ -491,9 +513,13 @@ function assessGuard({
       if (e.status === 'C' && i === 0) return;
       if (seen.has(p)) return;
       seen.add(p);
+      if (require('./worktreeSetup.js').isCopiedFile(p)) { violations.push({ path: p, reason: 'a worktree.copyFiles file (a local secret copy); it is never committed' }); return; }
       if (isOwned(p)) return;
-      if (dependencyFiles === 'warn' && isProtected(p, protectedPaths) && isDependencyFile(p)) warned.push(p);
-      else if (isProtected(p, protectedPaths) || inStopFloor(p)) {
+      if (dependencyFiles === 'warn' && isProtected(p, protectedPaths) && isDependencyFile(p)) {
+        warned.push(p);
+        // cicd-RV95 (BM-RV12-RED-1 security L1): a dependency file the config eases to a warning goes solo as well.
+        if (mode !== 'warn') eased.push(p);
+      } else if (isProtected(p, protectedPaths) || inStopFloor(p)) {
         let reason = "protected path, not in the task's owned_files/shared_patch";
         if (move && e.status === 'R')
           reason += i === 1 ? ` (renamed from ${e.paths[0]})` : ` (renamed to ${e.paths[1]})`;
@@ -502,13 +528,22 @@ function assessGuard({
         // SEC-EASE-2: off the stop floor every protected path warns, unless stopAll (mergeGuard.stopAll) or a dependency
         // file under dependencyFiles "stop". Under mode "warn" only the stop floor stops: the agent files and dependency
         // files warn there as they did before SEC-EASE-2 (review L1).
+        // BM-HELPER-RED-1: a custom helper's agent file (withPaths' hard extra paths) stops as the floor does.
         const hard =
           inStopFloor(p) ||
+          inHardPaths(p, protectedPaths) ||
           (mode !== 'warn' &&
             ((inList(p, AGENT_STEER) && isProtected(p, protectedPaths)) || (dependencyFiles !== 'warn' && isDependencyFile(p))));
         const soft = !hard && (mode === 'warn' || !stopAll || inList(p, warnOnly || []));
-        if (soft && !stopAll && mode !== 'warn' && !inList(p, warnOnly || []))
+        if (soft && !stopAll && mode !== 'warn' && !inList(p, warnOnly || [])) {
           reason += ', outside the merge stop floor: a warning (mergeGuard.stopAll true makes it a stop)';
+          // BM-RV12-RED-1: a warning only SEC-EASE-2 made (stopAll would stop it). The batch plan sends such a task solo.
+          eased.push(p);
+        } else if (soft && mode !== 'warn' && inList(p, warnOnly || []) && !inList(p, WARN_ONLY)) {
+          // cicd-RV95 (BM-RV12-RED-1 security L1): a path only a config-widened mergeGuard.warnOnly pattern softens (not
+          // the default test folders) is eased too, so a broad pattern cannot carry protected paths into a batch.
+          eased.push(p);
+        }
         (soft ? guardWarned : violations).push({ path: p, reason });
       } else if (!migrBlock && (protectedPaths || []).length > 0 && isMigrationPath(p, migrations)) {
         // A migration changes a database, so it never goes in with an ordinary task. An empty list turns the guard off.
@@ -523,6 +558,7 @@ function assessGuard({
     unlisted,
     warned,
     guardWarned,
+    eased,
     autoOwned,
     stop: violations.length > 0 && !allowGuard,
     overridden: violations.length > 0 && Boolean(allowGuard),

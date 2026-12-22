@@ -1,7 +1,23 @@
 {
   "about": "E2E-RATCHET-1: at most this many E2E test files (the vitest e2e include list minus the unit pool, scripts/lib/e2eFiles.mjs). A new E2E file replaces one, or raises max with a { file, reason } entry in the same change; a deletion lowers max. Read by scripts/precheck-guards.mjs.",
-  "max": 373,
+  "max": 363,
   "reasons": [
+    {
+      "file": "tests/orchestrator/lib/__tests__/pulseSpawnCount.test.ts",
+      "reason": "TEST-HYGIENE-BUGS-1 (audit 18.12 1.3, unit-pool poisoning): the file replaces lib/queueGit.js makeGit before the pulse modules load and cli/context.mjs fixes its folder and git reader at load, so it needs a module graph of its own; on the shared unit thread it used vi.resetModules, which emptied the cache under every other file there. Now an isolated e2e fork (vi.stubEnv); no process starts"
+    },
+    {
+      "file": "tests/orchestrator/lib/__tests__/autoPushRun.test.ts",
+      "reason": "PPM-2 (mission asks for this new E2E file against a local bare remote): the background push runs git fetch and git push in the main tree, and two smoke runs go through a spawned queue.mjs merge to its detached worker; the pulse's retry decision (pulseAutoPush) is unit tested in lib/__tests__/pulseCheck.test.ts"
+    },
+    {
+      "file": "tests/orchestrator/lib/__tests__/queueBoardPlansCuts.test.ts",
+      "reason": "UXD-6 (owner yes 17.12): the plans hub cuts are about the drawn hub (no Legal or Before prod text when the flags are off, one Decisions tab, one Add to queue button, Tools fold), which needs the board mounted in jsdom"
+    },
+    {
+      "file": "tests/orchestrator/__tests__/diffCli.test.ts",
+      "reason": "DX-1 (mission asks for this new E2E file): ravenseat diff runs git against a temporary repo with a branch and a merged task, and lite add --mission - needs a spawned queue.mjs with stdin; status --bar is unit tested in lib/__tests__/statusBar.test.ts"
+    },
     {
       "file": "tests/orchestrator/__tests__/flakyRecheck-e2e.test.ts",
       "reason": "FLAKY-RECHECK-TEST-1 (mission asks for a new E2E file, AUD-B2-1 review M1): flakyRecheck runs only in a spawned queue.mjs merge whose real gates.mjs step goes red on a temporary repo, in a gate queue slot; recheckBase itself is unit tested"
@@ -21,6 +37,10 @@
     {
       "file": "tests/orchestrator/__tests__/afterCompactSessions-e2e.test.ts",
       "reason": "TOKEN-17 (merged 14.12 alongside E2E-RATCHET-1): two real sessions and two compactions through the hook scripts; a unit test cannot cover the per-session quiet forget across processes"
+    },
+    {
+      "file": "tests/orchestrator/__tests__/redteam/rt34-new-surfaces.test.ts",
+      "reason": "TEST-REDTEAM-GAPS-1 (owner 18.12 'Ja takk' on the test audit; the mission names this new file): the hook harness's fail-closed cases and the December blind spots (no-dialog live guards, read trim allow boundary, real user hook scripts, the background push worker, receive SUMMARY), each through the real hook or CLI process"
     }
   ]
 }

@@ -8,7 +8,7 @@
 // re-pushes (batch/ and the base) go on until CI is green on the base, then the next push needs the word again.
 // The files are temporary (os.tmpdir()), never the real transcripts.
 // =============================================================
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -28,9 +28,16 @@ function v(x: Record<string, unknown>) {
   return PB.batchVerdict({ batch, setup: SETUP, ...x } as never);
 }
 
+// Every temporary folder chat() makes is removed after the file (TEST-LEAKS-1).
+const roots: string[] = [];
+afterAll(() => {
+  for (const d of roots.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
 /** A temporary data folder and transcript with these owner lines (text, minutes ago). */
 function chat(lines: Array<[string, number]>) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pwo-'));
+  roots.push(root);
   const folder = path.join(root, 'data');
   fs.mkdirSync(folder);
   const transcript = path.join(root, 'session.jsonl');
@@ -51,6 +58,11 @@ describe('acceptance 1: no push command or push suggestion without the owner\'s 
     expect(PB.nextStep({ verdict: v({}), batch, setup: SETUP })).toBeNull();
     const th = { ...SETUP, mode: 'threshold' };
     expect(PB.nextStep({ verdict: PB.batchVerdict({ batch, setup: th }), batch, setup: th })).toBeNull();
+    // KS-S41 (PUSH-WORD-ONLY-1 review tests L2): push-check passes pushWord true in threshold mode (the real caller), and
+    // then the line says the orchestrator does not push by itself; the owner's word is what overrides minTasks.
+    expect(PB.nextStep({ verdict: PB.batchVerdict({ batch, setup: th }), batch, setup: th, pushWord: true })).toMatch(
+      /^Next: the orchestrator does not push by itself below minTasks .*When the owner has said "push"/,
+    );
     // A step that pushes nothing still prints.
     expect(ci({ fullGate: 'missing', deltaBase: 'd'.repeat(40) })).toContain('ravenseat gates --delta');
     expect(PB.nextStep({ verdict: v({ fullGate: 'missing' }), batch, setup: SETUP, fullGate: 'missing' })).toContain('ravenseat gates --full');

@@ -121,16 +121,16 @@
     return `${ASK_PREFIX}${rest || 'PLAN'}`.slice(0, TASK_ID_MAX - suffix.length).replace(/-+$/, '') + suffix;
   }
 
-  const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   /**
    * Did the dry add refuse this id because it is taken? `add` says "id <id> already exists" for a task in the queue
    * (logic/validate.js) and "<id>: the id belongs to an archived task" for an archived one (cli/tasks.mjs).
+   * Plain substring checks: the words are literal, so no regex (and no escape helper) is needed here.
    */
   function idTaken(answer, id) {
     if (answer?.can !== false) return false;
-    const e = escapeRe(id);
-    const re = new RegExp(`id ${e} already exists|${e}: the id belongs to an archived task`);
-    return (Array.isArray(answer?.error) ? answer.error : []).some((x) => re.test(String(x)));
+    const queued = `id ${id} already exists`;
+    const archived = `${id}: the id belongs to an archived task`;
+    return (Array.isArray(answer?.error) ? answer.error : []).some((x) => String(x).includes(queued) || String(x).includes(archived));
   }
 
   /**
@@ -506,15 +506,42 @@
       if (st.preview) body.push(previewEl(h, st.preview));
       const gs = groups(rows, st.showAll);
       if (!gs.length) body.push(el('p', { class: 'plans-cleanup-hint', text: 'Nothing to clean up: no entry has a verdict.' }));
-      for (const g of gs)
+      for (const g of gs) {
+        const cap = window.QueuePlanView?.BULK_MAX ?? 100;
+        const pickIds = g.rows.map((r) => r.id).slice(0, cap);
+        const allPicked = pickIds.length > 0 && pickIds.every((id) => st.selected.has(id));
         body.push(
           el(
             'section',
             { class: 'plans-cleanup-group', 'aria-label': `${g.label} (${g.rows.length})` },
-            el('h3', { class: 'plans-cleanup-group-heading', text: `${g.label} (${g.rows.length})` }),
+            el(
+              'div',
+              { class: 'plans-cleanup-group-head' },
+              el('h3', { class: 'plans-cleanup-group-heading', text: `${g.label} (${g.rows.length})` }),
+              pickIds.length > 1
+                ? el('button', {
+                    type: 'button',
+                    class: 'link-button',
+                    'data-focus': `cleanup-group:${g.verdict}`,
+                    text: allPicked
+                      ? 'Unselect group'
+                      : g.rows.length > cap
+                        ? `Select first ${cap}`
+                        : `Select all ${pickIds.length}`,
+                    disabled: st.busy || !!st.preview,
+                    onclick: () => {
+                      const next = new Set(st.selected);
+                      if (allPicked) for (const id of pickIds) next.delete(id);
+                      else for (const id of pickIds) if (next.size < cap) next.add(id);
+                      h.setCleanup({ selected: next }, { focus: `cleanup-group:${g.verdict}` });
+                    },
+                  })
+                : null,
+            ),
             el('ul', { class: 'plans-cleanup-list' }, g.rows.map((r) => rowEl(h, r))),
           ),
         );
+      }
       if (okCount)
         body.push(
           el('button', {

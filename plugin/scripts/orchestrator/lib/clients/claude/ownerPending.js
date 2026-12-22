@@ -148,8 +148,37 @@ function ownerPending(jsonlText, { now = Date.now() } = {}) {
 // Fix round 2 (tests M1, sec L1): command position is a line start, a separator or then/do, followed by any run of
 // env assignments and launchers (env, command, time, timeout N, nohup, exec, sudo, npx [-y], pnpm exec, node with its
 // flags, cmd /c).
-const LAUNCHER = String.raw`(?:[A-Za-z_]\w*=\S*|env|command|time|nohup|exec|sudo|timeout\s+\S+|npx(?:\s+-y)?|pnpm\s+exec|node(?:\.exe)?(?:\s+-\S+)*|cmd(?:\.exe)?\s+\/c)\s+`;
-const STEP_HEAD = String.raw`(?:^|[;&|(\n]|\b(?:then|do)\s)\s*(?:${LAUNCHER})*`;
+// AUD-B3-6F (sec L1, tests M1 round 3): each launcher with its own flags (an allow-list per launcher, so a flag's
+// value is never taken for the program): env -i / -u NAME / -C DIR, command -p, time -p, exec -a NAME, sudo -u USER,
+// timeout -s SIG N, npx --yes / -p PKG, pnpm exec|dlx, npm exec [--], yarn [exec|dlx], pnpx, bunx, xargs -I {} / -n N,
+// nice -n N, cmd /d /s /c, and an unquoted pwsh or powershell [-NoProfile …] -Command|-c script.
+const LAUNCHER = [
+  String.raw`[A-Za-z_]\w*=\S*`,
+  String.raw`env(?:\s+(?:-[uC]\s*[^\s-]\S*|--(?:unset|chdir)[=\s]\S+|-[iv0S]+|--(?:ignore-environment|null|debug|split-string)))*`,
+  String.raw`command(?:\s+-[pvV]+)?`,
+  String.raw`time(?:\s+-[pv]+|\s+--(?:portability|verbose))*`,
+  'nohup',
+  String.raw`exec(?:\s+-a\s+\S+|\s+-[cl]+)*`,
+  // autonomi-RV12 (sec L1): an option value never starts with a dash (a lone - aside), so `-u -u -u …` has one reading
+  // (flags) and the match cannot backtrack exponentially in the hook.
+  String.raw`sudo(?:\s+(?:-[ugCDhpRrT]\s+(?:[^\s-]\S*|-(?=\s))|--[\w-]+=\S+|-[A-Za-z]+))*`,
+  String.raw`timeout(?:\s+(?:-[sk]\s+(?:[^\s-]\S*|-(?=\s))|--[\w-]+(?:=\S+)?|-[A-Za-z]+))*\s+\S+`,
+  String.raw`npx(?:\s+(?:-p\s+\S+|--package(?:=|\s+)\S+|-y|--yes|--no|--no-install|-q|--quiet))*`,
+  String.raw`pnpm\s+(?:exec|dlx)`,
+  String.raw`npm\s+exec(?:\s+--yes|\s+-y)*(?:\s+--)?`,
+  String.raw`yarn(?:\s+(?:exec|dlx))?`,
+  'pnpx',
+  'bunx',
+  String.raw`xargs(?:\s+(?:-[IdLnPsE]\s+(?:[^\s-]\S*|-(?=\s))|-[A-Za-z0-9]+|--[\w-]+(?:=\S+)?))*`,
+  String.raw`nice(?:\s+(?:-n\s+\S+|-\d+|--adjustment=\S+))*`,
+  String.raw`node(?:\.exe)?(?:\s+-\S+)*`,
+  String.raw`cmd(?:\.exe)?(?:\s+\/[a-bd-jl-zA-BD-JL-Z](?::\S*)?)*\s+\/[cCkK]`,
+  String.raw`(?:pwsh|powershell)(?:\.exe)?(?:\s+-(?![cC](?:ommand)?\b)[A-Za-z]+(?:\s+(?!-)[^\s"']\S*)?)*\s+-[cC](?:ommand)?`,
+]
+  .map((l) => `(?:${l})`)
+  .join('|');
+const LAUNCHER_RUN = String.raw`(?:${LAUNCHER})\s+`;
+const STEP_HEAD = String.raw`(?:^|[;&|(\n]|\b(?:then|do)\s)\s*(?:${LAUNCHER_RUN})*`;
 // B8-2: `ravenseat queue <step>` (ravenseat.mjs routes it to queue.mjs) is the same step.
 const STEP_PROGRAM = /(?:["']?[^\s"';&|()]*[\\/])?(?:ravenseat(?:\.mjs|\.cmd)?|queue\.mjs)["']?\s+(?:queue\s+)?(fill|start|merge|receive|resume|approve|triage|batch\s+pack|wait)\b/;
 const STEP = new RegExp(STEP_HEAD + STEP_PROGRAM.source);
@@ -205,22 +234,27 @@ const OWNER_FIRST_LINE =
 
 /**
  * OWNER-ACK (owner 11.12): a message from the owner that has come in (not one still waiting in the input queue) gets
- * a visible receipt before any other tool call: one line of text that says it was received and what happens with it.
- * Owner: "Now I send in questions and there is no confirmation that you have seen them."
+ * a visible receipt before any other tool call. Since COMMS-FORMAT-1 (below) the receipt is the answer itself, or, when
+ * no answer can come yet, one short line of what happens and when; never a separate line saying it was received. Owner: "Now I send in questions and there is no confirmation that you have seen them."
  *
  * ACK-HOOK-3 (owner 12.12: every receipt seen twice): Claude Code writes the text of the current assistant message to
  * the transcript only after PreToolUse (FR-86; the 12.12 transcript had 30+ denies whose message held a receipt line
  * stamped after the owner's message, so the line was not in the file when the hook read it). The hook therefore cannot
  * tell "receipt, then tool call" from "tool call alone", and denies the first call for a message once either way. The
  * reason says so: a receipt already written in this message counts, so the call is repeated without writing it again.
+ *
+ * COMMS-FORMAT-1 (owner 17.12: 158 of 1,247 messages opened with an empty "Received"/"Got it"): the answer itself is
+ * the receipt. Only a reply that cannot answer yet gets one short line of what happens and when. OWNER FIRST (an
+ * answer before queue steps) is unchanged.
  */
 function ackReason(p, tool) {
   const quote = String(p.text || '').replace(/\s+/g, ' ').slice(0, 300);
   return (
     `OWNER ACK: the owner wrote at ${p.at} ("${quote}") and the transcript shows no receipt yet. If this message already` +
     ` has a line to the owner before ${tool || 'this tool call'}, it counts (the hook cannot see text from the current` +
-    ' message): do NOT write it again, just repeat the call. Otherwise write one line to the owner first: that the message' +
-    ' is received and what you do with it now (answer, or when). This reminder comes once per owner message.'
+    ' message): do NOT write it again, just repeat the call. Otherwise the answer itself is the receipt: answer the owner' +
+    ' with no separate line saying it was received; only when you cannot answer yet, write one short line of what happens' +
+    ' and when. This reminder comes once per owner message.'
   );
 }
 
@@ -246,7 +280,8 @@ function ackMode(value, env) {
 
 /** The receipt reminder of ack remind: one context line with the owner's message, given at prompt submit (no deny). */
 const ACK_REMIND_LINE =
-  'OWNER ACK (remind): this is a message from the owner. Start your answer with one line to the owner: that it is ' +
-  'received and what you do with it now (answer, or when). Write it once, before or with your first tool call.';
+  'OWNER ACK (remind): this is a message from the owner. The answer itself is the receipt: when you answer it in this ' +
+  'message, write no separate line saying it was received. Only when you cannot answer yet, start with one short line ' +
+  'of what happens and when, once, before or with your first tool call.';
 
 module.exports = { QUEUED_MAX_MS, ownerPending, isQueueStep, isQueueAgent, denyReason, ackReason, ackMode, ACK_REMIND_LINE, OWNER_FIRST_LINE, SAME_MESSAGE_LINE };

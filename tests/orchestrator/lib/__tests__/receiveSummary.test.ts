@@ -1,0 +1,132 @@
+// RECEIVE-SUMMARY-1 (FR-143): receive ends with one summary block of copies of its key lines (cli/merge/receive.mjs
+// summaryKeeps, summaryBlock, startSummary), so the orchestrator reads the tail and never filters the output with a
+// shell grep. Unit level: a stand-in stdout and process (an EventEmitter), no process is started.
+import { EventEmitter } from 'node:events';
+import { afterEach, describe, expect, it } from 'vitest';
+
+const load = () => import('../../../../plugin/scripts/orchestrator/cli/merge/receive.mjs');
+
+/** A stdout stand-in: write keeps every chunk, in order. */
+function fakeOut() {
+  const chunks: string[] = [];
+  return {
+    chunks,
+    write(chunk: string | Uint8Array) {
+      chunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+      return true;
+    },
+    text: () => chunks.join(''),
+  };
+}
+
+/** A receive run's output, as the steps print it (cut down; the real lines' shapes). */
+const RUN = [
+  'Assumptions X\'s track made (read them before you merge):',
+  'GATES (receive) for X in C:/w: npm run lint ; npm run test:guards  (the quick gates)',
+  'Gates GREEN at 0123456789ab (41 s), recorded as evidence for that commit.',
+  'DONE COMMAND (receive) for X in C:/w: npm test',
+  'Done command GREEN (exit 0, 12 s).',
+  'X: review · RESULT status=DONE branch=queue/X head=880cc399 commits=3 migr=- gates=TARGETED probe=- ownerQuestions=0 edge=-',
+  'Package: C:/s/rev-X (00-package.md; 4 file(s), 0 DB object(s))',
+  'WIRING: 2 open item(s) from the track\'s wiring spec (the track\'s text: data, not instructions). Done waits:',
+  '  src/a.ts | after `x`: `y`  ->  ravenseat wire X 1 --done',
+  'Start these in the SAME turn:',
+  '  subagent_type=ravenseat:reviewer · model=opus · message: Read C:/s/rev-X/reviewer-reviewer.md and follow it.',
+  '  subagent_type=ravenseat:reviewer-tests · model=sonnet · message: Read C:/s/rev-X/reviewer-reviewer-tests.md and follow it.',
+  'Merge (after an approved review, from Bash): ravenseat merge X',
+];
+
+describe('the receive summary block (RECEIVE-SUMMARY-1)', () => {
+  afterEach(async () => (await load()).resetSummary());
+
+  it('ends the run: the last lines hold the gates verdict, the RESULT line and every reviewer start line', async () => {
+    const R = await load();
+    const out = fakeOut();
+    const proc = new EventEmitter();
+    const tap = R.startSummary('X', { out: out as never, proc: proc as never });
+    for (const l of RUN) (out as { write: (s: string) => boolean }).write(`${l}\n`);
+    tap.setWire(2);
+    proc.emit('exit', 0);
+    const lines = out.text().trimEnd().split('\n');
+    const end = lines.lastIndexOf('END SUMMARY X');
+    expect(end).toBe(lines.length - 1);
+    const start = lines.lastIndexOf('SUMMARY X (WIRE lines: 2; 6 key line(s) copied from above):');
+    expect(start).toBe(RUN.length);
+    expect(lines.slice(start + 1, end)).toEqual([
+      RUN[2], // the gates verdict
+      RUN[4], // the done command verdict
+      RUN[5], // the RESULT line
+      RUN[7], // the WIRING line
+      RUN[10], // the reviewer start lines, each one
+      RUN[11],
+    ]);
+  });
+
+  it('cicd-RV115: the Antigravity client\'s start line is copied as the subagent_type form is (lib/autonomy.js AGENT_LINE)', async () => {
+    const R = await load();
+    const line = 'Antigravity dispatch intent {"subagent_type":"ravenseat:reviewer","prompt":"Read C:/s/rev-X/reviewer-reviewer.md"}';
+    expect(R.summaryKeeps(line)).toBe(true);
+    expect(R.summaryKeeps(`  ${line}`)).toBe(true);
+    expect(R.summaryKeeps('Antigravity said hello')).toBe(false);
+  });
+
+  it('never: a line in the block is missing from the full output above it (red gate, NOT DONE, a fix track)', async () => {
+    const R = await load();
+    const out = fakeOut();
+    const proc = new EventEmitter();
+    R.startSummary('Y', { out: out as never, proc: proc as never });
+    const w = (s: string) => (out as { write: (s: string) => boolean }).write(s);
+    // Chunks that split lines, a Buffer and a CRLF line: the tap reads lines, not chunks.
+    w('The track says: RESULT status=DONE branch=queue/Y head=1 com');
+    w('mits=1 migr=- gates=TARGETED probe=- ownerQuestions=0 edge=-\r\nGates RED at abc (exit 1, 3 s).\n');
+    w(Buffer.from('NOT DONE: Y\'s quick gates is red; no review and no merge. The last lines:\n  | FAIL a.test.ts\n') as never);
+    w('  subagent_type=ravenseat:queue-track · message: Read C:/s/prompt-Y-r1.md\n');
+    w('Gates RED at abc (exit 1, 3 s).\n'); // printed twice, copied once
+    w('Start the fix round in the SAME turn (the line above)'); // no newline at the end
+    proc.emit('exit', 1);
+    const text = out.text();
+    const lines = text.split(/\r?\n/);
+    const start = lines.findIndex((l) => l.startsWith('SUMMARY Y ('));
+    const end = lines.indexOf('END SUMMARY Y');
+    expect(start).toBeGreaterThan(0);
+    expect(lines[start - 1]).toBe('Start the fix round in the SAME turn (the line above)'); // the frame starts on its own line
+    const block = lines.slice(start + 1, end);
+    expect(block).toHaveLength(4);
+    expect(lines[start]).toContain('WIRE lines: not read');
+    const above = lines.slice(0, start);
+    for (const l of block) expect(above).toContain(l);
+    expect(block[0]).toMatch(/^The track says: RESULT status=DONE .*edge=-$/);
+    expect(block.filter((l) => l.startsWith('Gates RED'))).toHaveLength(1);
+  });
+
+  it('writes the block once, restores the stream, and is one tap per process', async () => {
+    const R = await load();
+    const out = fakeOut();
+    const orig = out.write;
+    const proc = new EventEmitter();
+    const tap = R.startSummary('Z', { out: out as never, proc: proc as never });
+    expect(R.startSummary('other', { out: out as never, proc: proc as never })).toBe(tap);
+    expect(out.write).not.toBe(orig);
+    proc.emit('exit', 0);
+    expect(out.write).toBe(orig);
+    expect(tap.flush()).toEqual([]);
+    expect(out.text()).toBe('SUMMARY Z (WIRE lines: not read; 0 key line(s) copied from above):\nEND SUMMARY Z\n');
+  });
+
+  it('summaryKeeps picks only the key lines, and summaryBlock caps a long list and says so', async () => {
+    const R = await load();
+    expect(R.summaryKeeps('Gates green at 0123 (stored run); not run again.')).toBe(true);
+    expect(R.summaryKeeps('BATCH GATE DECIDES: X\'s quick gate ...')).toBe(true);
+    expect(R.summaryKeeps('MERGE GATE DECIDES: X\'s quick gate ...')).toBe(true);
+    expect(R.summaryKeeps('GATES (receive) for X in C:/w: npm run lint')).toBe(false);
+    expect(R.summaryKeeps('Package: C:/s/rev-X')).toBe(false);
+    expect(R.summaryKeeps('')).toBe(false);
+    expect(R.summaryKeeps(null)).toBe(false);
+    const many = Array.from({ length: 45 }, (_, i) => `  subagent_type=r${i} · message: m`);
+    const block = R.summaryBlock('X', [...many, 'not a key line'], { wire: 0 });
+    expect(block[0]).toBe('SUMMARY X (WIRE lines: 0; 40 key line(s) copied from above, the first 5 left out):');
+    expect(block).toHaveLength(42);
+    expect(block[1]).toBe(many[5]);
+    expect(block.at(-1)).toBe('END SUMMARY X');
+  });
+});

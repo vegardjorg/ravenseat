@@ -198,18 +198,20 @@ function nowFlag(args) {
 /**
  * Where heavy starts a run: { now: false } in the queue (no --now), { now: true, line } at once for a targeted run, or
  * { refused: { code: 2, line } } for --now on a line that is not one (nothing ran, no slot was taken).
- * @param {{ now: boolean, targeted: boolean, max?: number }} x targeted: the words after `--` are one targeted vitest
- *   run (lib/gateQueue.js isTargetedRun with TARGETED_MAX: vitest run, 1 to max test files, no chain, pipe or redirect)
+ * @param {{ now: boolean, targeted: boolean, max?: number }} x targeted: the words after `--` are one targeted run
+ *   (lib/gateQueue.js isTargetedRun with TARGETED_MAX: vitest run, jest, pytest, go test, cargo test or dotnet test
+ *   with 1 to max targets, no chain, pipe or redirect)
  */
 function nowPlan({ now, targeted, max = TARGETED_MAX }) {
   if (!now) return { now: false };
-  if (targeted) return { now: true, line: `NO SLOT: a targeted run of at most ${max} test files starts at once (--now), with the short output.` };
+  if (targeted) return { now: true, line: `DIRECT RUN (--now): a targeted run of at most ${max} test files starts at once, with the short output.` };
   return {
     refused: {
       code: 2,
       line:
-        `ravenseat heavy --now: only a targeted vitest run (vitest run with 1 to ${max} test files, no pipe, chain or ` +
-        'redirect) starts without a slot; this line is not one, so nothing ran. Drop --now to run it in the machine queue.',
+        // cicd-RV94 L2: the same runners isTargetedRun accepts, not vitest alone.
+        `ravenseat heavy --now: only a targeted vitest run (or jest, pytest, go test, cargo test or dotnet test) with 1 to ${max} ` +
+        'test files, no pipe, chain or redirect, starts without a slot; this line is not one, so nothing ran. Drop --now to run it in the machine queue.',
     },
   };
 }

@@ -194,3 +194,41 @@ describe.concurrent('ravenseat sync', () => {
     expect(fs.existsSync(p.timeLog) ? fs.readFileSync(p.timeLog, 'utf8') : '').not.toContain('git-sync');
   }, 60_000);
 });
+
+// SYNC-BATCH-LOCK-1 (review 18.12 H7; review M1): the real `sync --auto` against real lock files in the data folder, so a
+// wrong lock name or folder, or a merge lock of its own read as someone else's (selfPid), shows here.
+describe.concurrent('ravenseat sync --auto and the merge family', () => {
+  // The writer merge --batch itself uses, so the file name and format are the real ones; this process is the live holder.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const BM = require('../../../plugin/scripts/orchestrator/lib/batchMerge.js');
+
+  it('(5) a batch gating (a live batch-run.lock): no fetch, no SYNC line, main unchanged, no throttle time kept', async () => {
+    const p = setup();
+    const before = p.tip(p.repo);
+    const fetchedBefore = p.tip(p.repo, 'refs/remotes/origin/main');
+    p.colleague({ 'dep.txt': 'bumped\n' }, 'chore(deps): bump');
+    expect(BM.takeAutoLock(p.folder, { name: BM.BATCH_RUN_LOCK, key: 'T-1 T-2' })).toMatchObject({ ok: true });
+    const r = await p.sync('--auto');
+    expect(r.status, r.out).toBe(0);
+    // A hand-run --auto says the one line (owner 18.12: a manual sync during a batch says one line); never a SYNC line.
+    expect(r.out.trim()).toBe('A merge is under way: main was not changed; the pulse tries again (or ravenseat sync waits for it).');
+    expect(r.out).not.toMatch(/SYNC/);
+    expect(p.tip(p.repo)).toBe(before);
+    expect(p.tip(p.repo, 'refs/remotes/origin/main')).toBe(fetchedBefore); // no fetch ran
+    expect(fs.existsSync(path.join(p.folder, 'git-sync-auto.json'))).toBe(false);
+    expect(fs.existsSync(p.timeLog) ? fs.readFileSync(p.timeLog, 'utf8') : '').not.toContain('git-sync');
+  }, 60_000);
+
+  it('(6) nothing busy: synced under its own merge lock (not read as a merge in the way), the throttle time kept', async () => {
+    const p = setup();
+    const before = p.tip(p.repo);
+    const theirs = p.colleague({ 'dep.txt': 'bumped\n' }, 'chore(deps): bump');
+    const r = await p.sync('--auto');
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).toContain(`SYNCED (auto): main fast-forwarded ${before.slice(0, 12)} -> ${theirs.slice(0, 12)}`);
+    expect(p.tip(p.repo)).toBe(theirs);
+    const kept = JSON.parse(fs.readFileSync(path.join(p.folder, 'git-sync-auto.json'), 'utf8'));
+    expect(kept).toMatchObject({ state: 'synced' });
+    expect(Number.isFinite(Date.parse(kept.fetched_at))).toBe(true);
+  }, 60_000);
+});

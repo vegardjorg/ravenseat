@@ -27,8 +27,10 @@ const MT = require('../../../../plugin/scripts/orchestrator/missionText.js') as 
 const R = require('../../../../plugin/scripts/orchestrator/lib/logic/resume.js') as {
   resumeBlock: (p: Record<string, unknown>) => string;
 };
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const HC = require('../../../../plugin/scripts/orchestrator/lib/heavyCommand.js') as { heavyMatch: (command: string) => { label: string } | null };
 
-const PLUGIN = path.resolve(__dirname, '..', '..', '..', '..', 'plugin');
+const PLUGIN =path.resolve(__dirname, '..', '..', '..', '..', 'plugin');
 const TEMPLATE = fs.readFileSync(path.join(PLUGIN, 'docs', 'mission-template.md'), 'utf8').replace(/\r\n/g, '\n');
 const CONFIG = { projectName: 'Example', baseBranch: 'main', gates: { quick: ['npm run lint', 'node t.mjs --gate'], full: ['npm test'] } };
 const TOOLS = MT.toolCatalog({
@@ -63,6 +65,36 @@ function mission(trackBlock: string): string {
   const checklist = MT.missionChecklist(TASK, { tests: 'npx vitest run {files}', cls: 'K', testLevel: level });
   return [prefix, rest, lint, body, checklist].filter(Boolean).join('\n\n');
 }
+
+describe('toolCatalog: the targeted test line asks the heavy guard (SETTINGS-STATS-WAIT-1)', () => {
+  const line = (o: object) => MT.toolCatalog(o).split('\n').find((l) => l.startsWith('- targeted tests:')) ?? null;
+
+  it('a tests.runFiles the heavy guard counts as heavy is wrapped in ravenseat heavy', () => {
+    for (const [runFiles, shown] of [
+      ['npm test', 'npm test <files>'],
+      ['npm test -- {files}', 'npm test -- <files>'],
+      ['npm run test:unit -- {files}', 'npm run test:unit -- <files>'],
+      ['npx jest {files}', 'npx jest <files>'],
+    ]) {
+      expect(line({ runFiles, heavy: true }), runFiles).toBe(`- targeted tests: \`ravenseat heavy -- ${shown}\``);
+      // The guard lets the printed line through.
+      expect(HC.heavyMatch(`ravenseat heavy -- ${shown.replace('<files>', 'a.test.ts')}`), runFiles).toBeNull();
+      // heavyQueue off, or no machine queue: the plain command, as before.
+      expect(line({ runFiles, heavy: false }), runFiles).toBe(`- targeted tests: \`${shown}\``);
+    }
+  });
+
+  it('a command the guard never counts as heavy is not wrapped; a vitest run keeps its two forms', () => {
+    expect(line({ runFiles: 'pytest -q {files}', heavy: true })).toBe('- targeted tests: `pytest -q <files>`');
+    const vitest = '- targeted tests: `npx vitest run <files>` (short output, no slot: `ravenseat heavy --now -- npx vitest run <files>`; at most 10 files; more: `ravenseat heavy -- npx vitest run <files>`)';
+    expect(line({ runFiles: 'npx vitest run {files}', heavy: true })).toBe(vitest);
+    expect(line({ pkg: { devDependencies: { vitest: '1' } }, heavy: true })).toBe(vitest);
+  });
+
+  it('no tests.runFiles and no vitest: no test line', () => {
+    expect(line({ pkg: {}, heavy: true })).toBeNull();
+  });
+});
 
 describe('test level lint (HOTFIX-LEVEL-1)', () => {
   it('resume at level lint writes the header line and no gate line; testLevelOf reads only the header', () => {

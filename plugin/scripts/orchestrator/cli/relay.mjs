@@ -2,7 +2,8 @@
 // cli/relay.mjs: `ravenseat relay`, an owner decision for a track that is already running (RELAY-1).
 //
 //   ravenseat relay <id> "<owner chat line>" --by owner
-//        prints the message for the orchestrator to send to the running track with SendMessage:
+//        prints the message for the orchestrator to send to the running track with the host's message tool
+//        (lib/clients/index.js relayWord: SendMessage for Claude Code, HN-4):
 //        `Owner (mark <m>): <line>`, where <m> is the owner mark of the task's current mission (task and round,
 //        lib/ownerMark.js). The tool computes the mark from the local key; the key is never printed. The owner's words
 //        are recorded on the task (bonus and remarks, so a later round's mission carries them under its own mark) and
@@ -65,7 +66,7 @@ export function cmdRelay() {
 
   console.log(
     `RELAY ${id} (round ${r.round}): recorded on the task (bonus and remarks${lastEntry ? `, changelog no. ${lastEntry.nr}` : ''}). ` +
-      'Send the next line to the running track with SendMessage, exactly as it is:',
+      `Send the next line to the running track with ${require('./lib/clients/index.js').relayWord()}, exactly as it is:`,
   );
   console.log(r.message);
 }

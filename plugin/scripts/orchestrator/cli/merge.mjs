@@ -48,11 +48,12 @@ import { catalogRulesFor, receiveEvidence } from './merge/receiveChecks.mjs';
 import { receiveRecord } from './merge/receiveRecord.mjs';
 import { fastForward, mergeChecks } from './merge/mergeChecks.mjs';
 import { mergeSteps, stagingCopy } from './merge/mergeSteps.mjs';
-import { afterMerge, tidyAfterMerge } from './merge/afterMerge.mjs';
-import { GE_MODE, stopOnDrift, trackGates } from './merge/evidence.mjs';
+import { afterMerge, qaAfterMergeStep, tidyAfterMerge } from './merge/afterMerge.mjs';
+import { GE_MODE, stopOnDrift, trackEvidenceQuery, trackGates } from './merge/evidence.mjs';
 import { containsCommit, gitPathOf, ML, takeMergeLock } from './merge/lock.mjs';
 import * as BLOCKS from './merge/blocks.mjs';
 import { parseMergeArgs, unknownFlagLine } from './merge/mergeFlags.mjs';
+import { triggerAutoPush } from './autoPush.mjs';
 
 const BM = require('./lib/batchMerge.js');
 const RH = require('./lib/logic/reviewHold.js');
@@ -243,9 +244,11 @@ export function evidenceReader() {
  */
 export function evidenceGate(o, tip, entries) {
   if (GE_MODE === 'off' || !tip) return null;
-  const commands = trackGates(o, { tip }).commands;
-  if (!commands.length) return null;
-  return BM.tipGate(o, tip, entries(), { commands, setupHash: require('./lib/gateEvidence.js').setupHash(CONFIG.gates) });
+  const pick = trackGates(o, { tip });
+  if (!pick.commands.length) return null;
+  // AUDIT-1812C-CORE-1 (H1): receive's own query (evidence.mjs trackEvidenceQuery: the { cmd, paths } rows and the track's
+  // changed files), so a green tip whose quick gate skipped a row for its paths is not read as stale.
+  return BM.tipGate(o, tip, entries(), { ...trackEvidenceQuery(pick, tip), setupHash: require('./lib/gateEvidence.js').setupHash(CONFIG.gates) });
 }
 
 /**
@@ -309,16 +312,17 @@ function batchFacts(o, tasks, { register, shared = batchShared() }) {
   // The quick gates on the tip: ravenseat's own evidence (gateEvidence own/external), else receive's gate_check (off).
   const GE = require('./lib/gateEvidence.js');
   // GL-6: the same list receive ran for this track (evidence.mjs trackGates), so its green evidence is not called stale.
-  const commands = trackGates(o, { tip }).commands;
+  const pick = trackGates(o, { tip });
   // EX-S10 (review BM-2 L4): under off, only receive's gate_check ON THIS TIP counts as green; a missing or older one
   // is 'missing' (the task merges solo, where mergeChecks reads it as before), never a free green in the batch.
   if (GE_MODE === 'off') f.gate = GE.mergeStop(o.gate_check, tip) ? 'red' : o.gate_check?.tip === tip && o.gate_check?.ok === true ? 'green' : 'missing';
-  else if (!commands.length) f.gate = 'off';
+  else if (!pick.commands.length) f.gate = 'off';
   else {
     // RV-BM2: a receive gate deferred (wide) or stopped at its budget with nothing red, on this tip: the batch gate decides,
     // as receive's BATCH GATE DECIDES line says (lib/batchMerge.js receiveWaived). HF-1: so does a green entry on exactly
     // this tip under an older gate setup ('stale', capped per batch with staleCap).
-    f.gate = BM.tipGate(o, tip, shared.entries(), { commands, setupHash: GE.setupHash(CONFIG.gates) });
+    // AUDIT-1812C-CORE-1 (H1): with receive's query (trackEvidenceQuery: rows and changed), as mergeChecks asks it.
+    f.gate = BM.tipGate(o, tip, shared.entries(), { ...trackEvidenceQuery(pick, tip), setupHash: GE.setupHash(CONFIG.gates) });
   }
   const doneWhen = typeof o.done_when === 'string' ? o.done_when.trim() : '';
   if (!doneWhen) f.done = 'off';
@@ -347,7 +351,13 @@ function batchFacts(o, tasks, { register, shared = batchShared() }) {
   });
   if (nameStatus.code !== 0) f.guardStop = 'its diff could not be read';
   else if (shared.helperError) f.guardStop = shared.helperError;
-  else if (guard.stop) f.guardStop = guard.violations.slice(0, 3).map((v) => v.path).join(', ');
+  // BM-RV12-RED-1: a protected path SEC-EASE-2 eased to a warning also sends the task solo (BM.guardStopText).
+  else if (BM.guardStopText(guard)) {
+    // cicd-RV95 (security L2): an eased path is no stop in merge-track.mjs (it warns and merges), so the text says so and
+    // f.guardEased lets the batch reason tell the two apart.
+    f.guardEased = !guard.stop;
+    f.guardStop = guard.stop ? BM.guardStopText(guard) : `${BM.guardStopText(guard)} (a protected path eased to a warning; the solo merge warns and merges it)`;
+  }
   else {
     // AUD-B6-3 (audit bolk 6, 2.2): the solo merge's ratchet check (merge-track.mjs checkBaselinesAtMerge) in its
     // non-exiting form. A granted baseline is owned, so the guard above passes it; a raise sends the task solo, where the
@@ -378,7 +388,7 @@ function batchFacts(o, tasks, { register, shared = batchShared() }) {
   if (!f.reviewStop && RI.stopOn(CONFIG) && !MG.reviewItemsSoft(fresh, CONFIG) && RI.refusalLines(fresh, { cli: CLI })) f.reviewStop = 'open review items';
   const WI = require('./lib/wiringItems.js');
   if (WI.stopOn(CONFIG) && WI.refusalLines(fresh, { cli: CLI, base: BASE })) {
-    f.wiringOpen = Math.max(1, (fresh.wiring ?? []).filter((x) => x?.status === 'open').length);
+    if (WI.doneStopOn(CONFIG)) f.wiringOpen = Math.max(1, (fresh.wiring ?? []).filter((x) => x?.status === 'open').length);
     // WIRE-BATCH-1: open items that are all exact text go in the batch (made on its merge tree before the gate); a
     // free-text item, a guard change or a protected path keeps the task solo, with the reason (lib/wiringApply.js).
     const WA = require('./lib/wiringApply.js');
@@ -607,10 +617,17 @@ async function cmdMergeBatch() {
     else if (e.ok && f.gate === 'stale') stale++;
     if (e.ok)
       candidates.push({
-        id: o.id, branch: f.branch, tip: f.tip, files: f.files ?? [], head_start: o.head_start ?? null, issue: o.issue ?? null, pick: f.pick ?? null,
+        id: o.id, title: o.title ?? null, feature: o.feature ?? null, domain: o.domain ?? null, project: o.project ?? null, branch: f.branch, tip: f.tip, files: f.files ?? [], head_start: o.head_start ?? null, issue: o.issue ?? null, pick: f.pick ?? null,
         class: o.class ?? null, migr_block: o.migr_block ?? null, ...(f.wiringBatch?.length ? { wiring: f.wiringBatch } : {}),
       });
     else solo.push({ id: o.id, reason: e.reason });
+  }
+  // HOOKS-5: the project's before.merge hooks run for each batch task, as merge-track runs them for a solo merge; a task
+  // they stop leaves the batch before any gate runs. The plan (the pulse) runs no hook.
+  if (!plan && candidates.length) {
+    const hooked = require('./lib/lifecycle.js').batchBeforeMerge(candidates, { gitCwd: GIT_ROOT });
+    candidates.splice(0, candidates.length, ...hooked.keep);
+    solo.push(...hooked.stopped);
   }
   for (const s of solo) say(BM.soloLine(s, CLI));
   if (candidates.length < setup.minSize) {
@@ -630,7 +647,7 @@ async function cmdMergeBatch() {
   if (!mainHead) die(`${BASE} has no commit. Nothing was done.`);
   const message = messageWriter();
   if (plan) {
-    const p = BM.pack({ git: gitRun, base: mainHead, into: BASE, candidates, maxSize: setup.maxSize, unionFiles: setup.unionFiles, message });
+    const p = BM.pack({ strategy: BM.mergeStrategyOf(CONFIG), git: gitRun, base: mainHead, into: BASE, candidates, maxSize: setup.maxSize, unionFiles: setup.unionFiles, message });
     say(`BATCH ${p.chain.map((c) => c.id).join(' ') || '(none)'} on ${BASE} ${short(mainHead)}: one gate run for ${p.chain.length} merge(s).`);
     for (const c of p.chain) if (c.union.length) say(`UNION ${c.id}: ${c.union.join(', ')} (append-only, both sides kept)`);
     for (const w of p.waiting) say(`NEXT BATCH ${w.id}: ${w.reason}`);
@@ -815,7 +832,7 @@ async function runBatchGated({ candidates, setup, mainHead, folder, message, gat
   const baseGreen = gateSet.kind === 'full' && baseFullGreen(mainHead);
   try {
     return BM.runBatch({
-      git: gitRun, base: mainHead, into: BASE, candidates, setup, gate, filesRun, filesOf: (c) => c.files, log: (l) => console.log(l), message, baseGreen,
+      strategy: BM.mergeStrategyOf(CONFIG), git: gitRun, base: mainHead, into: BASE, candidates, setup, gate, filesRun, filesOf: (c) => c.files, log: (l) => console.log(l), message, baseGreen,
     });
   } finally {
     copy.remove();
@@ -1072,6 +1089,12 @@ function finishBatch(state, lockCtl) {
   }
   lockCtl.onSignal = null;
   ML.clearState(FOLDER, BATCH_KEY);
+  // PPM-2: the batch is recorded, so the merge lock goes back now and push mode per-merge pushes the base in the
+  // background (modes owner and threshold: nothing); a push failure never fails the batch.
+  lockCtl.release?.();
+  const push = triggerAutoPush({ cfg: CONFIG, folder: FOLDER, root: GIT_ROOT });
+  if (push.line) console.log(push.line);
+  qaAfterMergeStep(); // QA-OFFER-1: qa.auto once for the whole batch, after the lock is back
   console.log(
     `BATCH DONE: ${ids.length} task(s) on ${BASE} at ${short(state.tip)} with ${state.gate_runs ?? '?'} ${state.gate_kind ?? 'full'} gate run(s). Next: ${CLI} fill.`,
   );

@@ -43,6 +43,46 @@ const HOT = require('./lib/hotspots.js');
 /** The values of a repeated flag (`--choice A --choice B`): the argument right after each occurrence. */
 const repeated = (flag) => a.flatMap((x, i) => (x === flag ? [a[i + 1] ?? ''] : []));
 
+/** RESOLVE-HELP-1: the words that ask for a command's help instead of running it. */
+export const HELP_WORDS = ['--help', '-h'];
+
+/** RESOLVE-HELP-1: whether the words as typed ask for help (--help or -h anywhere, even after a flag). Pure. */
+export function helpAsked(typed) {
+  return (Array.isArray(typed) ? typed : []).some((w) => HELP_WORDS.includes(String(w)));
+}
+
+/**
+ * RESOLVE-HELP-1: every command in this file starts here. A help request prints the command's usage (usage/<command>.txt)
+ * and exits 0 before anything is read or written, so `resolve <id> --help` never closes a question (18.12).
+ */
+function helpExit(command) {
+  if (!helpAsked(process.argv.slice(2))) return;
+  const lines = require('./usage/index.js').commandLines(command, CLI);
+  console.log(lines ? lines.join('\n') : `${CLI} help ${command}`);
+  process.exit(0);
+}
+
+/**
+ * RESOLVE-HELP-1: a resolve with neither --answer nor --choice would close an open question with no answer. Allowed only
+ * when every id already has a resolution (it marks an answered question or a met condition resolved again, the
+ * "resolved-blocks" repair that queueDiagnose and resolveWaitsLines print). Returns the refusal, or null. Pure.
+ * @param {string[]} typed the command's words
+ * @param {{ resolutions?: Record<string, unknown> } | null} queue the queue as it is under the lock
+ * @param {string[]} ids the question ids resolve read
+ */
+export function noAnswerError(typed, queue = null, ids = []) {
+  // The exact words, as cmdResolve reads them (a.includes): an `--answer=x` form is no answer there, so none here.
+  const words = (Array.isArray(typed) ? typed : []).map(String);
+  if (words.includes('--answer') || words.includes('--choice')) return null;
+  const res = queue?.resolutions ?? {};
+  const open = (Array.isArray(ids) ? ids : []).filter((id) => !Object.hasOwn(res, id));
+  if (Array.isArray(ids) && ids.length && !open.length) return null;
+  return (
+    `Nothing resolved: ${open.length ? `${open.join(', ')} ${open.length === 1 ? 'has' : 'have'} no answer yet; ` : ''}` +
+    'give --answer "..." or --choice <n|text>; a resolve with neither would close the question with no answer.'
+  );
+}
+
 /** RESOLVE-SAID-1: the resolve flags that take a value; their value is never a question id. */
 const RESOLVE_VALUE_FLAGS = ['--answer', '--by', '--choice', '--owner-said', '--note'];
 
@@ -70,8 +110,9 @@ function strayIdError(queue, ids, typed) {
 
 /** `ravenseat resolve` (the usage is at the top of queue.mjs). */
 export function cmdResolve() {
+  helpExit('resolve');
   const sp = positional(1, RESOLVE_VALUE_FLAGS);
-  if (!sp.length) die('resolve <question> [...] [--answer "..."] [--choice <n|text>] [--keep] [--early] [--by "..."]');
+  if (!sp.length) die('resolve <question> [...] (--answer "..." | --choice <n|text>) [--keep] [--early] [--by "..."]');
   // PARK-MERGE-1B: a --by reserved for the queue's own auto park is refused before anything is resolved, so a Stop,
   // Adjust or Rewrite answer is never stored with its park left out.
   const reservedBy = val('--by') == null ? null : require('./lib/logic/focus.js').reservedByError(val('--by'));
@@ -100,6 +141,12 @@ export function cmdResolve() {
     // --early: answer a checkpoint (PG-4) before its stage is done; without it resolve refuses one that is still hidden.
     const slip = questionIdSlip(queue, sp, a); if (slip) die(slip);
     const stray = strayIdError(queue, sp, process.argv.slice(2)); if (stray) die(stray);
+    // RESOLVE-HELP-1: under the lock, so the check reads the resolutions as they are now.
+    const bare = noAnswerError(a, queue, sp); if (bare) die(bare);
+    // RESOLVE-GRANT-APPLY-1 (FR-146): a FILE GRANT registered without --action gets the action its text names, written
+    // on the question under this lock, so the grant is applied below and the park rules (autoUnblock) read it too.
+    const grantStop = grantPrecheck(queue, sp, choice, before);
+    if (grantStop) die(grantStop);
     const s = L.resolve(queue, sp, { answer, choice, by: val('--by') ?? null, early: a.includes('--early'), now });
     if (s.error.length) die(`Nothing resolved:\n  ${s.error.join('\n  ')}`);
     // RESOLVE-SAID-1: an owner answer keeps the owner's chat line (--owner-said) on each resolution written now.
@@ -109,6 +156,10 @@ export function cmdResolve() {
     const AU = require('./lib/autoUnblock.js');
     // OWN-APPLY: the picked option's action, before the continue below (AUTO-PARK-3: a grant's park reads whether it applied).
     const action = before ? applyChoiceAction(queue, sp[0], before, choice, now) : null;
+    // RESOLVE-GRANT-APPLY-1: never closed as granted while a file of the grant is still not owned (not the owner, in a
+    // track, answered before, refused): nothing is stored, and the refusal says why.
+    const ungranted = before ? grantMissing(queue, before.q, choice) : null;
+    if (ungranted) die(`Nothing resolved: ${action?.line ?? `ACTION ${sp[0]}: not applied.`}\n  ${ungranted}`);
     // AUTO-PARK-3: the answer to a FILE GRANT a parked task waits on: approve marks it for its next round (the resume
     // below), decline keeps it parked with the reason. Before continuePlan, which then leaves both parks alone.
     const picked = before && choice != null ? L.pickChoice(before.q, choice).choice : null;
@@ -120,7 +171,7 @@ export function cmdResolve() {
     for (const l of AU.continueLines(AU.continuePlan(queue, { now }), { cli: CLI })) console.log(l);
     // The answer (with a choice: the choice's text and the note) is written into the mission of every task that waits
     // on the question (idempotent).
-    const added = L.ownerAnswerBonus(queue, sp, s.answer, now);
+    const added = L.ownerAnswerBonus(queue, sp, s.answer, now, { by: val('--by') ?? null });
     // An answer to an intake triage question (lib/queueTriage.js): close, keep or rewrite, as the owner chose.
     const triage = s.answer == null ? [] : sp.map((q) => T.ownerChoice(queue, q, s.answer, { by: val('--by') ?? null, now })).filter(Boolean);
     // An answer to a checkpoint (lib/checkpoint.js): Continue lets the rest start, Adjust and Stop park it.
@@ -146,8 +197,8 @@ export function cmdResolve() {
   );
   if (added.length)
     console.log(
-      `The answer is added to the mission (OWNER_ANSWER bonus) for: ${[...new Set(added.map((x) => x.id))].join(', ')}. ` +
-        'If a track is already running: send it with SendMessage.',
+      `The answer is added to the mission (${/^hook:/.test(String(val('--by') ?? '')) ? 'HOOK_ANSWER' : 'OWNER_ANSWER'} bonus) for: ${[...new Set(added.map((x) => x.id))].join(', ')}. ` +
+        `If a track is already running: send it with ${require('./lib/clients/index.js').relayWord()}.`,
     );
   for (const t of r.triage) {
     if (t.error) console.log(`Triage ${t.id}: ${t.error}`);
@@ -193,6 +244,58 @@ function grantResume(id, scratch) {
     `START GRANT ${id}: the grant is applied, but its next round was not prepared (resume exit ${r.status ?? '?'}${said ? `: ${cut(said, 200)}` : ''}). ` +
       `Next: ${CLI} resume ${id} --reason context${scratch ? ` --scratchpad ${scratch}` : ''}`,
   );
+}
+
+/**
+ * RESOLVE-GRANT-APPLY-1 (FR-146): before the answer is stored, under the lock. A FILE GRANT picked with --choice on
+ * several ids, or a grant choice whose files cannot be read from the question, is refused (the text); a FILE GRANT
+ * registered without --action gets the action its text names (lib/questionActions.js effectiveActions) on the question
+ * and on `before`, so applyChoiceAction adds the files in this same call. null when the resolve may go on.
+ */
+function grantPrecheck(queue, sp, choice, before) {
+  if (choice == null) return null;
+  // Several ids, one --choice: `before` (and so applyChoiceAction) is read for one id only, so a grant among them, a
+  // stored --action one too, would be closed with its files left out. Refused for both on purpose (KS-S61, review of
+  // RESOLVE-GRANT-APPLY-1 gap L1); a plain question among them resolves as before once the grant is answered alone.
+  if (sp.length > 1) {
+    for (const id of sp) {
+      const q = queue.question?.[id] ?? null;
+      const picked = q ? L.pickChoice(q, choice).choice : null;
+      if (picked != null && (QACT.actionFor(q, picked) || QACT.grantWithoutAction(q, picked)))
+        return `Nothing resolved: ${id} is a file grant; answer it on its own (${CLI} resolve ${id} --choice ${choice} --by owner), so its files are added in the same call.`;
+    }
+    return null;
+  }
+  const q = before?.q;
+  if (!q) return null;
+  const picked = L.pickChoice(q, choice).choice;
+  if (picked != null && QACT.grantWithoutAction(q, picked))
+    return (
+      `Nothing resolved: ${sp[0]} reads as a file grant ("${picked}"), but the task and files in its text cannot be read, so no file would be added. ` +
+      `Register its action first (${CLI} question ${sp[0]} --action "<n>=<task>:<files>"), or answer another choice.`
+    );
+  const stored = queue.question?.[sp[0]];
+  const eff = q.actions == null ? QACT.effectiveActions(q) : null;
+  if (eff && stored && typeof stored === 'object') {
+    q.actions = L.cloneJson(eff);
+    stored.actions = L.cloneJson(eff);
+  }
+  return null;
+}
+
+/**
+ * RESOLVE-GRANT-APPLY-1: after the action ran, the files of the picked grant its task does not own yet; the reason
+ * line when any is missing (the resolve is then refused, so a grant is never closed with its files left out), else null.
+ */
+function grantMissing(queue, q, choice) {
+  const picked = choice == null ? null : L.pickChoice(q, choice).choice;
+  const act = picked == null ? null : QACT.actionFor(q, picked);
+  if (!act) return null;
+  const o = (queue.tasks ?? []).find((t) => t?.id === act.task);
+  const owned = new Set(Array.isArray(o?.owned_files) ? o.owned_files : []);
+  const missing = act.addFiles.filter((f) => !owned.has(f));
+  if (!missing.length) return null;
+  return `The file grant stays open: ${missing.join(', ')} is not in ${act.task}'s owned_files, and a grant is never closed with its files left out. Answer --by owner outside a track (the owner's line names the question and the files), or pick another choice.`;
 }
 
 /**
@@ -314,6 +417,7 @@ function keepAnswers(sp, { keep, answered }) {
 
 /** `ravenseat resolutions` (the usage is at the top of queue.mjs). */
 export function cmdResolutions() {
+  helpExit('resolutions');
   if (a.includes('--mark-logged')) {
     const sp = positional(1);
     const r = edit((queue) => {
@@ -354,6 +458,7 @@ export function cmdResolutions() {
 
 /** `ravenseat question` (the usage is at the top of queue.mjs). */
 export function cmdQuestion() {
+  helpExit('question');
   const file = val('--file');
   // The card fields (section 6.1 of plans/autonomi-nivaa-utredning.md): the flag and the field it sets.
   const card = [['--category', 'category'], ['--if-yes', 'if_yes'], ['--if-no', 'if_no'], ['--why-now', 'why_now']];
@@ -482,6 +587,7 @@ function writeActions(queue, ids, earlier, wanted) {
 
 /** `ravenseat approve` (the usage is at the top of queue.mjs). */
 export function cmdApprove() {
+  helpExit('approve');
   const ids = positional(1, ['--by']);
   if (!ids.length) die('approve <id> [...] [--by "<who>"]');
   const by = val('--by') ?? null;
@@ -508,6 +614,7 @@ export function cmdApprove() {
 
 /** `ravenseat proposals` (the usage is at the top of queue.mjs). */
 export function cmdProposals() {
+  helpExit('proposals');
   // ---- Auto-accept of agent proposals by the owner's rules (lib/queueProposals.js) ----
   const [under, arg] = positional(1, ['--classes', '--max-estimate', '--max-value', '--max', '--by']);
   const showRules = (queue) => {
@@ -593,6 +700,7 @@ export function cmdProposals() {
 
 /** `ravenseat qa` (the usage is at the top of queue.mjs). */
 export function cmdQa() {
+  helpExit('qa');
   // ---- Visual QA: only the owner sets qa ok / qa deviation (qa auto --run closes green auto evidence) ----
   const under = a[1];
   if (!under) {
@@ -605,7 +713,7 @@ export function cmdQa() {
       (n, p) => n + p.features.reduce((m, f) => m + f.tasks.length, 0),
       0,
     );
-    const total = count + split.manual.length + split.auto.length;
+    const total = count + split.manual.length + split.auto.length + split.unverified.length;
     if (!total) console.log('The QA list is empty.');
     else console.log(`QA list: ${total} finished task(s) waiting on QA.\n`);
     const ageFor = (o) => (o.done ? `done ${L.ageText(Date.now() - Date.parse(o.done))} ago` : '');
@@ -631,6 +739,14 @@ export function cmdQa() {
       for (const o of split.auto)
         console.log(`  ${o.id.padEnd(12)} ${cut(L.evidenceText(o.evidence), WIDTH - 15)}`);
     }
+    // QA-OFFER-1: auto entries a run could not verify wait here for the owner, with the reason; qa auto skips them.
+    if (split.unverified.length) {
+      console.log(`\nNot verified automatically, left for manual QA (${split.unverified.length}):`);
+      for (const o of split.unverified)
+        console.log(
+          `  ${o.id.padEnd(12)} ${cut(`${o.qa_auto.reason} (${o.qa_auto.at}) · ${L.evidenceText(o.evidence)}`, WIDTH - 15)}`,
+        );
+    }
     if (total)
       console.log(
         '\nApprove: ravenseat qa ok <id...> · deviation: ravenseat qa deviation <id> "<what is wrong, and where>"',
@@ -653,18 +769,41 @@ export function cmdQa() {
   } else if (under === 'auto') {
     // QA entries with an auto evidence type (config().qa.autoTypes). Without --run only the list; with --run the
     // configured command (qa.autoCommand) runs from the project root per entry, and the green ones are closed
-    // (qa_ok_by "auto"). Red stays in the QA list with a remark.
+    // (qa_ok_by "auto"). Red, timed out or without a command: flagged unverified and left for manual QA, with a remark.
+    // QA-OFFER-1: an entry a run could not verify (qa_auto.state unverified) waits for manual QA and is skipped here,
+    // so it is never rechecked; only --again with its id (or a new merge of the task) runs it again.
+    const QAE = require('./lib/logic/evidence.js');
     const chosen = positional(2);
     const run = a.includes('--run');
-    const candidates = L.qaSplit(read()).auto.filter((o) => !chosen.length || chosen.includes(o.id));
+    const again = a.includes('--again');
+    if (again && !chosen.length) die('qa auto --run <id...> --again (name the entries to check again)');
+    const split = L.qaSplit(read());
+    const pool = again ? [...split.auto, ...split.unverified] : split.auto;
+    const candidates = pool.filter((o) => !chosen.length || chosen.includes(o.id));
+    const skipped = split.unverified.filter((o) => !again && (!chosen.length || chosen.includes(o.id)));
     if (!candidates.length) console.log('No QA entries with auto evidence are waiting.');
+    // A missing qa.autoCommand is the project's setup, not the entry's: nothing runs and nothing is flagged.
+    if (run && candidates.length && QAE.qaConfig().autoCommand == null) die(L.evidenceCommand(candidates[0]).error);
+    const approved = [];
+    const left = [];
+    const flag = (o, green, reason) =>
+      edit((queue) => {
+        const u = L.qaAutoOutcome(queue, o.id, green, undefined, undefined, { reason, again });
+        if (u.error) die(u.error);
+        return u;
+      });
     for (const o of candidates) {
       if (!run) {
         console.log(`${o.id.padEnd(12)} ${L.evidenceText(o.evidence)}`);
         continue;
       }
       const k = L.evidenceCommand(o);
-      if (k.error) die(k.error);
+      if (k.error) {
+        flag(o, false, `no command: ${k.error}`);
+        left.push(o.id);
+        console.log(`${o.id.padEnd(12)} not verified (${k.error}), left for manual QA`);
+        continue;
+      }
       // The evidence command runs what the track delivered: the same scrubbed environment as the gates (lib/gateEnv.js),
       // and the same budget as a track's own gate run (gates.timeoutSec, null = baseGate.timeoutSec, 900 s), through
       // lib/treeRun.js, which ends the whole process tree at the budget (ARK-1 T3). A run over it is red.
@@ -675,16 +814,23 @@ export function cmdQa() {
         spawn: require('./lib/gateEnv.js').trackCodeSpawn(process.env, { storeFile: require('./lib/gateEvidence.js').storeFile(FOLDER), root: GIT_ROOT }),
       });
       const green = s.status === 0 && !s.timedOut;
-      const redText = s.timedOut ? `timed out after ${budgetSec} s` : `exit ${s.status ?? '?'}`;
-      edit((queue) => {
-        const u = L.qaAutoOutcome(queue, o.id, green);
-        if (u.error) die(u.error);
-        return u;
-      });
+      const redText = s.timedOut
+        ? `timed out after ${budgetSec} s`
+        : s.status == null && s.error
+          ? `could not start: ${s.error.message ?? s.error}`
+          : `exit ${s.status ?? '?'}`;
+      flag(o, green, green ? null : redText);
+      (green ? approved : left).push(o.id);
       console.log(
-        `${o.id.padEnd(12)} ${green ? 'green, QA ok (auto)' : `red (${redText}), stays in the QA list`} · ${L.evidenceText(o.evidence)}`,
+        `${o.id.padEnd(12)} ${green ? 'green, QA ok (auto)' : `red (${redText}), left for manual QA`} · ${L.evidenceText(o.evidence)}`,
       );
     }
+    if (run && candidates.length) console.log(QAE.qaAutoSummary(approved, left));
+    if (skipped.length)
+      console.log(
+        `Not verified before, left for manual QA (skipped; ${CLI} qa auto --run <id> --again checks one again): ` +
+          skipped.map((o) => `${o.id} (${o.qa_auto.reason})`).join(', '),
+      );
     if (candidates.length && !run) console.log(`\nRun and close the green ones: ${CLI} qa auto --run [<id...>]`);
   } else if (under === 'ok') {
     const ids = positional(2, ['--by']);
@@ -722,7 +868,7 @@ export function cmdQa() {
     );
   } else {
     die(
-      'qa [ok <id...> | deviation <id> "<text>" | evidence <id> <type>[=<ref>] | auto [--run] [<id...>]]',
+      'qa [ok <id...> | deviation <id> "<text>" | evidence <id> <type>[=<ref>] | auto [--run] [<id...>] [--again]]',
     );
   }
 }

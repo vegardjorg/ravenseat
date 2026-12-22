@@ -10,18 +10,20 @@
 //
 // Speed: the base repo (fixtures/gitTemplate.ts copyRepo) and its bare remotes are built once per worker and copied
 // per test, so a test spends two git calls (add, commit) on setup instead of eight.
+// Last describe: the fixture this file stands on, copyRepoWithOrigin with spec.extraBranch (TEST-HYGIENE-BUGS-1), here
+// so the E2E ratchet (e2eFiles.baseline.json) gets no new file for two git checks.
 // =============================================================
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import {
   DEADLINE_MS, isQuietFile, isTestFake, matchLine, question, safeTestPrefix, scanPush, scanRange, sortLines,
 } from '../../../../plugin/scripts/orchestrator/lib/secretScan';
-import { cleanGitEnv, copyRepo } from '../../__tests__/fixtures/gitTemplate';
+import { cleanGitEnv, copyRepo, copyRepoWithOrigin } from '../../__tests__/fixtures/gitTemplate';
 
 // Fake keys in the providers' formats, joined at run time.
 const AWS = ['AK', 'IA', 'QX7TFAKE', 'KEY4PUSH'].join('');
@@ -108,7 +110,19 @@ function repo(files: Record<string, string>, { push = true } = {}) {
   return { work, remote, g };
 }
 
-process.env.QUEUE_SECRET_SCANNER = 'builtin';
+/** Gives an environment name back as it was: removed when it was unset (assigning undefined would store "undefined"). */
+function restoreEnv(name: string, prev: string | undefined) {
+  if (prev === undefined) delete process.env[name];
+  else process.env[name] = prev;
+}
+
+// The built-in scanner for every test here, set before the tests and given back after the file, never at collect time
+// (TEST-HYGIENE-BUGS-1, audit 18.12 1.3).
+const SCANNER_BEFORE = process.env.QUEUE_SECRET_SCANNER;
+beforeAll(() => {
+  process.env.QUEUE_SECRET_SCANNER = 'builtin';
+});
+afterAll(() => restoreEnv('QUEUE_SECRET_SCANNER', SCANNER_BEFORE));
 
 describe('scanPush (temporary repos)', () => {
   it('hit: the added line of the unpushed commit, with its line number', () => {
@@ -216,7 +230,7 @@ describe('scanPush (temporary repos)', () => {
       if (usedGitleaksOrRanOutOfTime(out, Date.now() - t0)) expect(out?.hits.length).toBeGreaterThan(0);
       expect(question(out)).not.toContain('MIIEowIBAAKCAQEA');
     } finally {
-      process.env.QUEUE_SECRET_SCANNER = prev;
+      restoreEnv('QUEUE_SECRET_SCANNER', prev);
     }
   }, 30_000);
 });
@@ -407,7 +421,7 @@ describe('test fakes (IN-11): the fixed prefix under test paths is let through a
       }
       expect(JSON.stringify(out)).not.toContain(FAKE_JWT);
     } finally {
-      process.env.QUEUE_SECRET_SCANNER = prev;
+      restoreEnv('QUEUE_SECRET_SCANNER', prev);
     }
   // Wall time: a cold gitleaks start can pass the 6 s whole-scan deadline (secretScan.DEADLINE_MS caps every caller),
   // and the scan then falls back to the built-in scanner. One retry covers a slow first start; a real fault fails all three.
@@ -463,4 +477,113 @@ describe('hook-push-guard.mjs: secret check and deploy commands', () => {
     expect(run(r.work, cfg, { tool_input: { command: 'vercel dev' } })).toBeNull();
     expect(run(r.work, {}, { tool_input: { command: 'vercel --prod' } })).toBeNull();
   }, 30_000);
+});
+
+// Moved from redteam/secretAtReceive-cli.test.ts (REDTEAM-SLIM-1), which built a whole project per permutation: the scan
+// receive runs on a track's commits (cli/merge/receiveChecks.mjs receiveSecretScan: scanRange from the base to the branch,
+// with secretScan.testPrefix) and the lines receive prints for it (secretScanLines). The end-to-end stop (receive opens
+// secret-found, merge refuses) stays in that file.
+describe('the scan at receive: the permutations and receive\'s lines (secretScan.atReceive)', () => {
+  const load = () => import('../../../../plugin/scripts/orchestrator/cli/merge/receiveChecks.mjs');
+  const atReceive = (work: string, extra: Record<string, unknown> = {}) =>
+    scanRange({ cwd: work, from: 'origin/main', to: 'main', testPrefix: 'fake-', ...extra });
+
+  it('a hit: file:line and the rule, never the value, in the scan and in the SECRET line', async () => {
+    const { secretScanLines } = await load();
+    const r = repo({ 'lib/client.ts': `export const token = '${GH}';\n` });
+    const out = atReceive(r.work);
+    expect(out?.hits).toMatchObject([{ file: 'lib/client.ts', line: 1, rule: 'github-token' }]);
+    expect(JSON.stringify(out)).not.toContain(GH);
+    const lines = secretScanLines('A', out);
+    expect(lines.join('\n')).toMatch(/^SECRET: .*lib\/client\.ts:1 \(github-token\)/m);
+    expect(lines.join('\n')).toContain('--allow-secret');
+    expect(lines.join('\n')).not.toContain(GH);
+  });
+
+  it('a fix round that takes the key out of the branch history: the next scan finds nothing', async () => {
+    const { secretScanLines } = await load();
+    const r = repo({ 'lib/client.ts': `export const token = '${GH}';\n` });
+    fs.writeFileSync(path.join(r.work, 'lib', 'client.ts'), 'export const token = process.env.API_TOKEN;\n');
+    r.g(r.work, 'add', '--', 'lib/client.ts');
+    r.g(r.work, 'commit', '-q', '--amend', '-m', 'more');
+    const out = atReceive(r.work);
+    expect(out?.hits).toEqual([]);
+    expect(secretScanLines('A', out)).toEqual([]);
+  });
+
+  it('test and fixture files get the push check\'s exceptions: a generic name = value there is quiet, elsewhere a hit', () => {
+    const line = `const API_KEY = '${GENERIC_VALUE}';\n`;
+    expect(atReceive(repo({ 'lib/__tests__/client.test.ts': line }).work)?.hits).toEqual([]);
+    expect(atReceive(repo({ 'lib/config.ts': line }).work)?.hits).toMatchObject([{ file: 'lib/config.ts', line: 1, rule: 'generic-secret' }]);
+  });
+
+  it('a fake- value in a test path passes, named, never silent; testPrefix "" turns that off (IN-11)', async () => {
+    const { secretScanLines } = await load();
+    const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
+    const FAKE_JWT = [b64({ alg: 'HS256' }), b64({ sub: 'fake-user' }), 'c2lnLW5vdC1yZWFs__--'].join('.');
+    const r = repo({ 'lib/__tests__/client.test.ts': `const token = 'fake-${FAKE_JWT}';\n` });
+    const on = secretScanLines('A', atReceive(r.work)).join('\n');
+    expect(on).toContain('SECRET (test fake, allowed): lib/__tests__/client.test.ts:1 (jwt)');
+    expect(on).toMatch(/1 test fake\(s\) allowed/);
+    expect(on).not.toMatch(/SECRET: /);
+    expect(on).not.toContain(FAKE_JWT);
+    const off = secretScanLines('A', atReceive(r.work, { testPrefix: '' })).join('\n');
+    expect(off).toMatch(/^SECRET: .*lib\/__tests__\/client\.test\.ts:1 \(jwt\)/m);
+    expect(off).not.toMatch(/test fake/);
+  });
+
+  it('an incomplete scan warns and blocks nothing; no scan (atReceive off) prints nothing', async () => {
+    const { secretScanLines } = await load();
+    const r = repo({ 'lib/client.ts': `export const token = '${GH}';\n` });
+    const big = atReceive(r.work, { setup: { maxBytes: 10 } });
+    expect(big?.incomplete).toBeTruthy();
+    const lines = secretScanLines('A', big).join('\n');
+    expect(lines).toMatch(/secret scan at receive did not finish/i);
+    expect(lines).not.toMatch(/^SECRET: /m);
+    expect(secretScanLines('A', null)).toEqual([]);
+  });
+});
+
+// TEST-HYGIENE-BUGS-1 (audit 18.12 part 1.7): copyRepoWithOrigin took spec.extraBranch into its cache key but never
+// made the branch, so a test that asked for it got a repo without it. Locks: the extra branch is in the copy with its
+// own commit on top of the base branch, the base branch stays checked out with its own files, and origin has only the
+// base branch (the extra one is local, not pushed).
+describe('fixtures/gitTemplate copyRepoWithOrigin: spec.extraBranch', () => {
+  const made: string[] = [];
+  afterAll(() => {
+    for (const d of made) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: cleanGitEnv(), stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, windowsHide: true }).trim();
+  const base = () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-git-tpl-test-'));
+    made.push(d);
+    return d;
+  };
+
+  it('makes the extra branch in the copy with its own commit; the base branch stays checked out and origin has only the base', () => {
+    const b = base();
+    const repo = path.join(b, 'repo');
+    const origin = path.join(b, 'origin');
+    copyRepoWithOrigin(repo, origin, {
+      branch: 'main',
+      files: { 'README.md': 'start\n' },
+      message: 'start',
+      extraBranch: { name: 'queue/X', files: { 'x.txt': 'x\n' }, message: 'work on X' },
+    });
+    expect(git(repo, 'branch', '--list', '--format=%(refname:short)').split('\n').sort()).toEqual(['main', 'queue/X']);
+    expect(git(repo, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('main');
+    expect(git(repo, 'log', '-1', '--format=%s', 'queue/X')).toBe('work on X');
+    expect(git(repo, 'rev-parse', 'queue/X~1')).toBe(git(repo, 'rev-parse', 'main'));
+    expect(git(repo, 'show', 'queue/X:x.txt')).toBe('x');
+    expect(fs.existsSync(path.join(repo, 'x.txt')), 'the base branch is checked out, without the extra file').toBe(false);
+    expect(git(origin, 'branch', '--list', '--format=%(refname:short)')).toBe('main');
+  });
+
+  it('without extraBranch the copy has only the base branch (unchanged)', () => {
+    const b = base();
+    const repo = path.join(b, 'repo');
+    copyRepoWithOrigin(repo, path.join(b, 'origin'), { branch: 'main', files: { 'README.md': 'plain\n' }, message: 'start' });
+    expect(git(repo, 'branch', '--list', '--format=%(refname:short)')).toBe('main');
+  });
 });

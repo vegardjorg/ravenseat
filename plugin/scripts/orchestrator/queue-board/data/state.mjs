@@ -19,6 +19,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
+// cicd-RV76 (UXD-3 review gap L1): one stampOf for both data modules (time and size, NO_STAMP when missing).
+import { NO_STAMP, stampOf } from './plans.mjs';
 
 const require = createRequire(import.meta.url);
 const CS = require('../../lib/cloudSetup.js');
@@ -43,6 +45,142 @@ const SF = require('../../lib/stateFile.js');
 const PB = require('../../lib/stuckPiggyback.js');
 const DSEEN = require('../../lib/decideSeen.js');
 const KNOWN = require('../../lib/knownBugGate.js');
+// UXD-3: away mode and its approved asks, the pulse's auto-transition log, the why-now and file grant lines of a question.
+const AW = require('../../lib/awayMode.js');
+const ALOG = require('../../lib/autonomyLog.js');
+const DEC = require('../../lib/queueDecisions.js');
+const DL = require('../../lib/decideLines.js');
+const QACT = require('../../lib/questionActions.js');
+
+
+/**
+ * BOARD-GATE-LANES-2: the part of the gate lanes the board cache keys on: per lane, each holder and waiter as track, kind
+ * and whole minute held or waited (the card's elapsed time then moves once a minute). Null lanes or the queue off: ''.
+ * Pure.
+ */
+export function gateLanesKey(gl) {
+  if (!gl || gl.enabled === false || !Array.isArray(gl.lanes)) return '';
+  const min = (s, m) => {
+    const sec = Number.isFinite(Number(s)) && s !== null ? Number(s) : Number.isFinite(m) ? m * 60 : null;
+    return sec == null ? null : Math.floor(sec / 60);
+  };
+  return JSON.stringify(
+    gl.lanes.map((l) => [
+      l?.name ?? null,
+      (l?.holders ?? []).map((h) => [h?.track ?? null, h?.kind ?? null, min(h?.ageSec, h?.ageMin)]),
+      (l?.waiters ?? []).map((w) => [w?.track ?? null, w?.kind ?? null, min(w?.waitSec, w?.waitMin)]),
+    ]),
+  );
+}
+
+/**
+ * FIX-ISSUES-POLL-1 M17: the part of the GitHub issues timer the board cache keys on: issues.poll.enabled and the poll
+ * file's stamp (issues/poll.json under the data folder; time and size). Off or demo mode: '' (no file is read).
+ * @param {{ FOLDER: string, demoOn?: boolean }} ctx
+ * @param {object} cfg the config read fresh
+ */
+export function issuesKeyOf(ctx, cfg) {
+  if (ctx?.demoOn) return '';
+  const GI = require('../../lib/githubIssues.js');
+  let on = false;
+  try {
+    on = GI.pollSetup(cfg).enabled;
+  } catch {
+    on = false; // error-ignored: a broken setting reads as off, as the panel does
+  }
+  if (!on) return '';
+  return JSON.stringify([true, stampOf(path.join(ctx.FOLDER, GI.BODY_DIR, GI.POLL_FILE))]);
+}
+
+/** How far back the auto-merges and auto-defers go to the board (the board shows today's, or the band's window). */
+const AUTO_DAYS_MS = 7 * 86_400_000;
+
+/**
+ * UXD-3 (G-9): the pulse's auto-merges and auto-defers (auto-transitions.log.jsonl, lib/autonomyLog.js) as "Decided
+ * for you" rows, newest first, at most `max`: kind merge (started) and defer (done). Pure on the rows and the queue.
+ * @returns {{ source: 'auto', id: string, title: string|null, what: string, category: string, who: string, why: string,
+ *   at: string, undo: string, undo_parts: object }[]}
+ */
+export function autoDecidedRows(rows, queue, { now = Date.now(), max = 50 } = {}) {
+  const tasks = new Map((queue?.tasks ?? []).map((o) => [o.id, o]));
+  const out = [];
+  for (const r of Array.isArray(rows) ? rows : []) {
+    const at = Date.parse(r?.time ?? '');
+    if (!Number.isFinite(at) || at < now - AUTO_DAYS_MS || at > now + 60_000 || !r.task) continue;
+    const merge = r.kind === 'merge' && r.outcome === 'started';
+    const defer = r.kind === 'defer' && String(r.outcome ?? '').startsWith('done');
+    if (!merge && !defer) continue;
+    const o = tasks.get(r.task);
+    out.push({
+      source: 'auto',
+      id: r.task,
+      title: o?.title ?? null,
+      what: o?.title ?? r.task,
+      category: merge ? 'Auto-merge' : 'Auto-defer',
+      who: 'Done by the pulse (autonomy.transitions)',
+      why: merge ? 'merged without you' : `the L review items were deferred${String(r.outcome).length > 5 ? ` (${String(r.outcome).slice(6).trim()})` : ''}`,
+      at: r.time,
+      undo: DEC.undoText(o),
+      undo_parts: DEC.undoParts(o),
+    });
+  }
+  return out.sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, max);
+}
+
+/**
+ * UXD-3 (G-7): the why-now and file grant lines of the owner questions that have one ({ id: { whyNow, grant } }),
+ * the same lines `ravenseat decide` prints. Pure.
+ */
+export function questionLinesOf(questions) {
+  const out = {};
+  for (const [id, q] of Object.entries(questions && typeof questions === 'object' && !Array.isArray(questions) ? questions : {})) {
+    const whyNow = DL.whyNowOf(q);
+    const grant = QACT.grantInfoLine(q);
+    if (whyNow || grant) out[id] = { whyNow, grant };
+  }
+  return out;
+}
+
+/** BOARD-DECIDE-TIDY-1: the most rows "Earlier decisions" gets, and the longest text per field (the state stays small). */
+export const EARLIER_MAX = 300;
+const EARLIER_TEXT = 300;
+
+/**
+ * BOARD-DECIDE-TIDY-1: the answered questions for "Earlier decisions" on Decisions (board/decide.js earlierPart), newest
+ * first: { id, at, question, answer, by, said }. Read from the queue's own resolutions (an answer is the log entry the
+ * moment it is given, logged or not); the question text is one line, or null when the question is archived. Pure.
+ */
+export function earlierDecisionsOf(queue, { max = EARLIER_MAX } = {}) {
+  const line = (x) => (x == null ? null : String(x).replace(/\s+/g, ' ').trim().slice(0, EARLIER_TEXT) || null);
+  const res = queue?.resolutions && typeof queue.resolutions === 'object' ? queue.resolutions : {};
+  const out = [];
+  for (const [id, r] of Object.entries(res)) {
+    if (!r || typeof r !== 'object' || r.answer == null) continue;
+    out.push({
+      id,
+      at: typeof r.time === 'string' ? r.time : null,
+      question: line(queue?.question?.[id]?.text),
+      answer: line(r.answer),
+      by: line(r.by),
+      said: line(r.owner_said),
+    });
+  }
+  return out.sort((a, b) => String(b.at ?? '').localeCompare(String(a.at ?? '')) || a.id.localeCompare(b.id)).slice(0, max);
+}
+
+/**
+ * UXD-3 (G-5): away mode for the Decisions head: on (the switch, approvals.mode queue, or the night window) and how many
+ * queued asks the owner answered "Run it" that wait for `away apply` (lib/awayMode.js applyPlan run). Pure on its inputs.
+ */
+export function awayView(away, asks, queue) {
+  let ready = 0;
+  try {
+    ready = AW.applyPlan(asks ?? {}, queue).run.length;
+  } catch {
+    ready = 0; // error-ignored: display only
+  }
+  return { on: away?.on === true, why: away?.why ?? null, ready };
+}
 
 /**
  * GRANT-FILTER-2: what the board says about one task in review's protected files, with the same decision receive uses
@@ -417,16 +555,39 @@ export function stateData(ctx) {
   // git status is read again every minute; the state is rebuilt when what it found changes (AUD-B4-4), when a live list
   // or the night pause changes, and otherwise every CLOCK_STEP_MS for the parts that only follow the clock.
   let quick = null;
+  /** UXD-3: the auto-transition log's rows, read again only when the file's time changes (it may hold 2 MB). */
+  let autoLogCache = { stamp: null, rows: [] };
+  /** The pulse's auto-merges and auto-defers for "Decided for you" (autoDecidedRows); [] when the log cannot be read. */
+  function autoRowsNow(queue) {
+    try {
+      const stamp = stampOf(path.join(ctx.FOLDER, ALOG.LOG_FILE));
+      if (autoLogCache.stamp !== stamp) autoLogCache = { stamp, rows: stamp !== NO_STAMP ? ALOG.readRows(ctx.FOLDER) : [] };
+      return autoDecidedRows(autoLogCache.rows, queue, { now: ctx.now?.() ?? Date.now() });
+    } catch {
+      return []; // error-ignored: display only, `ravenseat autonomy` names a log it cannot read
+    }
+  }
   /** AUD-B4-4: how often the state is built again with nothing changed, for the clock-only parts (aging, deadlines). */
   const CLOCK_STEP_MS = 600_000;
+  /**
+   * STATS-INSTANT-2: the statistics for the daily budget ({ version, data } with data.keyFigures.usageToday): the last
+   * answer built, never a build on this poll (a fresh one runs in the background and its new version rebuilds the state
+   * on a later poll). Null until the first build is in: today's usage then counts as 0 for those few seconds.
+   * ctx.statistics() when the context has no statisticsLast (a test's context).
+   */
+  function budgetStatistics() {
+    return typeof ctx.statisticsLast === 'function' ? ctx.statisticsLast() : ctx.statistics();
+  }
   function state() {
     const fresh = KK.config({ fresh: true }); // the gear changes it through the CLI, so the file is what counts
     const mtime = SF.mtimeOrZero(ctx.FILE);
     const g = ctx.uncommitted();
     const logo = ctx.findLogo() != null;
     const mascotFile = MASCOT_MODE !== 'off' && ctx.isFile(MASCOT_FILE);
+    // STATS-INSTANT-2: the first state warms the Statistics tab's default window in the background (no-op after that).
+    ctx.statisticsWarm?.();
     // With a daily quota, "Next up" needs today's usage (the time log, via the cached statistics).
-    const stat = quick?.budget ? ctx.statistics().version : null;
+    const stat = quick?.budget ? (budgetStatistics()?.version ?? null) : null;
     const update = ctx.updateNotice();
     const updateKey = JSON.stringify(update);
     // The base health: the file's time and the base tip (read with git status, at most once a minute) are in the key.
@@ -462,6 +623,15 @@ export function stateData(ctx) {
     const doorOn = DOOR.on(fresh);
     // U4: the cards marked Seen (`ravenseat decide --seen`, lib/decideSeen.js) leave the inbox; the file's time is in the key.
     const seenStamp = ctx.demoOn ? 0 : DSEEN.seenStamp(ctx.FOLDER);
+    // UXD-3: away mode (the switch, the mode, the night window) and the asks file's time, and the auto-transition log's
+    // time, are in the key, so "N approved ready" and an auto-merge show on the next poll. Never in demo mode.
+    const awayNow = ctx.demoOn ? { on: false, why: null } : AW.awayFor(fresh, ctx.FOLDER);
+    const awayKey = JSON.stringify([awayNow.on, awayNow.why, ctx.demoOn ? 0 : stampOf(path.join(ctx.FOLDER, AW.ASKS_FILE))]);
+    const autoStamp = ctx.demoOn ? 0 : stampOf(path.join(ctx.FOLDER, ALOG.LOG_FILE));
+    // FIX-ISSUES-POLL-1 M17: issues.poll.enabled and the poll file's time (issues/poll.json) are in the key and in the
+    // data, so a finished background fetch, an import, a Dismiss or a Later gives a new state version and the board's
+    // GitHub issues row fetches /api/issues again on the next poll (board/decide.js getIssuesPanel, once per version).
+    const issuesKey = issuesKeyOf(ctx, fresh);
     // AUD-B4-4: the key holds what git status found, never when it was read (tracks.mjs stamps a new time on every
     // 60 s read even when nothing changed, so an idle board rebuilt everything each minute). The live lists the cards
     // show (silent, spinning, no agent, permission waits, tool trouble; each cached or one small file) and the night
@@ -470,12 +640,20 @@ export function stateData(ctx) {
     // follows a 10-minute step.
     const gitKey = JSON.stringify([g.uncommitted, g.pushedHead, g.sincePush, g.error]);
     const live = liveNow(mtime);
-    const liveKey = JSON.stringify([live.silent, live.spinning, live.withoutAgent, live.approval, live.toolTrouble, live.night]);
+    // BOARD-GATE-LANES-2 (review 18.12 #2 H2): the machine queue's gate lanes (lib/pulseRuns.js gateLanes, a few small
+    // lock folders) are read on every poll and part of the key, so a gate that starts, moves or ends shows on the next
+    // poll. The key holds who runs or waits and the whole minute, not the seconds: a running gate rebuilds the board once
+    // a minute, not every poll. Never in demo mode (the demo has no machine queue). ctx.gateLanesNow: a test's lanes.
+    const gateLanes = ctx.demoOn ? null : typeof ctx.gateLanesNow === 'function' ? ctx.gateLanesNow() : require('../../lib/pulseRuns.js').gateLanes();
+    const liveKey = JSON.stringify([live.silent, live.spinning, live.withoutAgent, live.approval, live.toolTrouble, live.night, gateLanesKey(gateLanes)]);
     // ctx.now: a test's clock; the server passes none.
     const clockStep = Math.floor((ctx.now?.() ?? Date.now()) / CLOCK_STEP_MS);
     if (
       quick &&
       quick.seenStamp === seenStamp &&
+      quick.awayKey === awayKey &&
+      quick.autoStamp === autoStamp &&
+      quick.issuesKey === issuesKey &&
       quick.notBuildingKey === notBuilding.key &&
       quick.doorOn === doorOn &&
       quick.listening === listening &&
@@ -500,7 +678,7 @@ export function stateData(ctx) {
       branches[branch] = ctx.branchInfo(branch);
     }
     const budget = queue.limits?.dailyBudget != null;
-    const s = budget ? ctx.statistics() : null;
+    const s = budget ? budgetStatistics() : null;
     // The board shows the queue as if done focus stages were already taken out (queueLogic.focusWithoutDone; nothing
     // is written, that is done by queue.mjs focus clean and receive/set/fill). The whole board is computed on the same
     // focus, so the stage numbers on the cards match the focus line.
@@ -534,11 +712,12 @@ export function stateData(ctx) {
         approval: live.approval,
         // Tracks that auto mode refused, or that fail the same tool again and again (one small file, not cached either).
         toolTrouble: live.toolTrouble,
+        gateLanes,
         // OF-2: deliveries that change protected paths they do not own (a Decisions card with one Approve each).
         // GRANT-FILTER-2: a path the grant decision grants is not on it.
         missingFiles: reviewFilesNow.missing,
         baseRed: baseHealth?.status === 'red',
-        dailyUsage: s?.data.keyFigures.usageToday,
+        dailyUsage: s?.data?.keyFigures?.usageToday,
         // Suitability with the same rules as queue.mjs cloud-package (queueLogic.cloudSuitable).
         cloud: {
           pushedHead: g.pushedHead,
@@ -562,6 +741,7 @@ export function stateData(ctx) {
       limitHint,
       // JAM-9c: the stuck sweep's pulse watchdog (null = the pulse runs, or no full sweep has run yet); the status line.
       stuckPulse,
+      sweep: require('../../lib/queueSweep.js').sweepFindings(queue, { blockerParts: () => [] }).filter((f) => f.kind === 'dependency-cycle' || f.kind === 'dead-dependency'),
       // The push batch (lib/pushBatch.js boardBatch): "4 of 10 tasks, NOT YET"; null without a remote ref.
       pushBatch,
       // The checks overview: the steps of `ravenseat kickstart`; null until the first answer is in.
@@ -591,6 +771,21 @@ export function stateData(ctx) {
         ...data.inbox,
         decided_for_you: [...reviewFilesNow.grants, ...(data.inbox.decided_for_you ?? [])].sort((a, b) => String(b.at).localeCompare(String(a.at))),
       };
+    // UXD-3 (G-5, G-7, G-9): what the Decisions room shows beside the cards (board/decide.js): away mode and the approved
+    // asks waiting for Apply, the tasks held back by an uncommitted file or waiting on a cancelled task (the head's
+    // warning), the why-now and file grant lines of the questions, and the pulse's auto-merges and auto-defers.
+    if (!ctx.demoOn) {
+      data.away = awayView(awayNow, AW.readAsks(ctx.FOLDER), queue);
+      data.autoDecided = autoRowsNow(queue);
+    }
+    try {
+      data.heldBack = L.uncommittedSkipped(queue, g.uncommitted ?? []);
+      data.waitingOnCancelled = L.waitingOnCancelled(queue);
+      data.questionLines = questionLinesOf(queue.question);
+      data.earlierDecisions = earlierDecisionsOf(queue);
+    } catch (e) {
+      console.error(`the Decisions lines failed: ${e?.message ?? e}`);
+    }
     // Each step gets status and rests; a step with only rests shows them in the title and the label (the focus line
     // reads the label, the cards and the panel the title), not as an empty step.
     if (focusEval && Array.isArray(data.focus?.stage))
@@ -609,6 +804,8 @@ export function stateData(ctx) {
           return { ...t, ...extra, title: `${t.title} (done)`, label: `${t.label ?? t.title} (done)` };
         return { ...t, ...extra };
       });
+    // M17: in the data before the version is taken, so the version moves with the poll file.
+    data.issuesKey = issuesKey;
     const version = crypto.createHash('sha1').update(JSON.stringify(data)).digest('hex').slice(0, 16);
     // The "Not building" entries for Decisions (board/decide.js notBuildingPart): drafts first, then decided ones.
     data.notBuilding = notBuilding.list;
@@ -616,6 +813,9 @@ export function stateData(ctx) {
     data.catalogGroups = notBuilding.groups ?? [];
     quick = {
       seenStamp,
+      awayKey,
+      autoStamp,
+      issuesKey,
       mtime,
       gitKey,
       liveKey,
@@ -686,6 +886,7 @@ export function stateData(ctx) {
       notBuildingCache = { key: null, list: [] };
       checksReport = { time: 0, report: null };
       changedCache = new Map();
+      autoLogCache = { stamp: null, rows: [] };
       quick = null;
     },
   };

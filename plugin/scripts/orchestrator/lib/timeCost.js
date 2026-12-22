@@ -238,15 +238,44 @@ const emptyTokens = () => ({
   cache_written_1h: 0,
 });
 
-// The client adapter's row reader (clientFor().entries, lib/clients/claude/entries.js), looked up once on first use:
-// every transcript field timeCost reads (usage, content blocks, API errors, message id, model, version, cwd, the
-// mission text) comes through it (0w W2b2), so a format change is fixed in one place.
-let entriesOf = null;
-const E = () => (entriesOf ??= require('./clients/index.js').clientFor().entries);
+// The client adapter's row reader (its entries, lib/clients/claude/entries.js for Claude): every transcript field
+// timeCost reads (usage, content blocks, API errors, message id, model, version, cwd, the mission text) comes through
+// it (0w W2b2), so a format change is fixed in one place. With no client named it is the host's reader (HN-10,
+// lib/hostSession.js hostClient), asked per call so a takeover by another host is seen; null when the host has none
+// (Codex and Antigravity today) or the host id is unknown: the callers say "not measured".
+const rowsOf = (a) => (a?.entries && typeof a.entries.parse === 'function' && typeof a.entries.entry === 'function' ? a.entries : null);
+const E = () => rowsOf(require('./hostSession.js').hostClient());
 
-/** Adds one turn's API usage (as Claude Code wrote it) to a token set (the same rules for the total and each model). */
-function addUsage(tokens, u) {
-  addCounts(tokens, E().usage(u));
+/**
+ * The row reader of the client a row, attempt or agent belongs to (form S in plans/host-neutral-2026-12.md, HN-3a).
+ * `client` is the record itself (its `client` field) or the client id. WHY: a mixed history (Claude rows next to Codex
+ * or Antigravity rows) must be read with each row's own adapter, never in Claude's format by assumption.
+ *   undefined           the host's reader (E() above, HN-10): null for a host without one.
+ *   null, '', no field  the legacy source (lib/clients/index.js source): rows written before the field existed.
+ *   an id               that client's `entries`; null when the id is unknown, the adapter has no `entries` (Codex and
+ *                       Antigravity today) or sets capabilities.entries false: the caller says "not measured".
+ * Never throws.
+ * @param {string|null|undefined|{ client?: string|null }} client
+ * @param {{ sourceOf?: (rowOrId: unknown) => object|null }} [o] sourceOf: the adapter lookup (default source; tests)
+ * @returns {object|null}
+ */
+function entriesFor(client, { sourceOf = null } = {}) {
+  if (client === undefined && !sourceOf) return E();
+  try {
+    const a = (sourceOf ?? require('./clients/index.js').source)(client ?? null);
+    if (!a || a.capabilities?.entries === false) return null;
+    return rowsOf(a);
+  } catch {
+    return null; // error-ignored: an adapter that cannot load has no rows the core can read
+  }
+}
+
+/**
+ * Adds one turn's API usage (as the client wrote it) to a token set (the same rules for the total and each model).
+ * `rows` is the reader of the turn's client (entriesFor); the default reader when left out.
+ */
+function addUsage(tokens, u, rows = E()) {
+  if (rows) addCounts(tokens, rows.usage(u)); // no reader (a host without one): nothing added, never Claude's names
 }
 
 /** Adds a usage in the adapter's names (entries.usage) to a token set. */
@@ -267,12 +296,13 @@ function addCounts(tokens, n) {
  * The kind of an API error row in a transcript, or null when the row is not one. Claude Code wrote a failed API call
  * as an assistant entry (isApiErrorMessage, the HTTP status, a short code, model "<synthetic>" and "API Error: 529
  * Overloaded ..." as text), and since 2.1.317 also as a system api_error row (F1). Both forms are read by the client
- * adapter (clientFor().entries, lib/clients/claude/entries.js, 0w W2b1): 429, rate limit or the usage limit code
+ * host's adapter (its entries, lib/clients/claude/entries.js, 0w W2b1): 429, rate limit or the usage limit code
  * (usage_limit_reached, in both forms since W2b2) -> rate_limit, 529 or overloaded -> overloaded, anything else -> other.
+ * A host without a reader gives null.
  * @returns {'rate_limit'|'overloaded'|'other'|null}
  */
 function apiErrorKind(r) {
-  return E().entry(r).apiError?.kind ?? null;
+  return E()?.entry(r).apiError?.kind ?? null;
 }
 
 // ---- Output split (COST-ORCH-1): thinking, text and tool call arguments ------------------------------------------
@@ -356,11 +386,24 @@ function splitOutput(split, output, thinking, chars) {
  * `text` is the whole JSONL text OR an iterable of its lines (TM-1: the hook and the CLI pass
  * lib/clients/claude/transcript.js readLines, so a transcript is streamed, never held whole). `onEntry(line, row, entry)`
  * is called once per parsed row (transcriptDigest uses it to keep the rows it needs in the same pass).
+ * `client` (HN-3a, form S): the row, attempt or client id the transcript belongs to; it is read with that client's reader
+ * (entriesFor). Left out: the default reader, as before. A client without a reader gives the result of an empty
+ * transcript with `measured: false` and cost_usd null (not measured, never Claude's figures).
  * @param {string|Iterable<string>} text
  * @param {{ idleGapMin?: number, detail?: boolean, outputSplit?: boolean,
- *   onEntry?: (line: string, row: object, entry: object) => void }} [option]
+ *   onEntry?: (line: string, row: object, entry: object) => void, client?: unknown,
+ *   sourceOf?: (rowOrId: unknown) => object|null }} [option]
  */
-function analyzeTranscript(text, { idleGapMin = IDLE_GAP_MIN, detail = false, outputSplit = false, onEntry = null } = {}) {
+function analyzeTranscript(text, option = {}) {
+  const { client, sourceOf = null, ...rest } = option ?? {};
+  const rows = entriesFor(client, { sourceOf });
+  // No reader: the empty result (no row is read, so no reader is needed for it).
+  if (!rows) return { ...analyzeRows([], null, { ...rest, onEntry: null }), measured: false, cost_usd: null };
+  return analyzeRows(text, rows, rest);
+}
+
+/** analyzeTranscript with the reader chosen (`rows`: the client's entries). */
+function analyzeRows(text, rows, { idleGapMin = IDLE_GAP_MIN, detail = false, outputSplit = false, onEntry = null } = {}) {
   const idleMs = (Number(idleGapMin) > 0 ? Number(idleGapMin) : IDLE_GAP_MIN) * 60_000;
   const turns = new Map(); // message.id -> { usage, ts, model }
   const tool = new Set();
@@ -386,7 +429,6 @@ function analyzeTranscript(text, { idleGapMin = IDLE_GAP_MIN, detail = false, ou
   const cwds = new Map();
   // COST-ORCH-1: the characters of each turn's visible output (text blocks, tool call arguments), for output_split.
   const outChars = new Map(); // message.id -> { text, tool, seen: Set }
-  const rows = E();
   for (const line of linesOf(text)) {
     if (!line.trim()) continue;
     const r = rows.parse(line);
@@ -395,15 +437,26 @@ function analyzeTranscript(text, { idleGapMin = IDLE_GAP_MIN, detail = false, ou
     const e = rows.entry(r);
     if (onEntry) onEntry(line, r, e);
     const ts = e.timestamp ? (e.at ?? NaN) : NaN;
+    // TIMECOST-FIRST-TS-1: Claude Code 2.1.347+ writes non-message metadata rows (snapshots, attachments, queue ops)
+    // carrying old parent-session timestamps before or between turns. Only real messages anchor `first`, and
+    // non-message rows older than the current clock are ignored, while in-session progress/system heartbeats still
+    // advance `last` and `previousEntry` so long test runs do not look like idle gaps.
     if (!Number.isNaN(ts)) {
-      if (first === null) first = ts;
-      last = ts;
-      // Active time: a long gap between two consecutive entries is idle (a stalled run, a wait, a sleep).
-      if (previousEntry !== null && ts - previousEntry > idleMs) {
-        idleMsSum += ts - previousEntry;
-        idleGaps++;
+      if (first === null) {
+        if (e.hasMessage) {
+          first = ts;
+          last = ts;
+          previousEntry = ts;
+        }
+      } else if (e.hasMessage || ts >= previousEntry) {
+        if (last === null || ts > last) last = ts;
+        // Active time: a long gap between two consecutive entries is idle (a stalled run, a wait, a sleep).
+        if (previousEntry !== null && ts - previousEntry > idleMs) {
+          idleMsSum += ts - previousEntry;
+          idleGaps++;
+        }
+        if (previousEntry === null || ts > previousEntry) previousEntry = ts;
       }
-      previousEntry = ts;
     }
     // Claude Code writes its version on every entry; the last one is the version the agent ended on. Kept to tell a
     // change on the client or model side (a jump in thinking per turn on one version) from a change in the work.
@@ -615,9 +668,10 @@ function linesOf(text) {
  * readers give the same result on this text as on the whole transcript. lines = the rows read (0: an empty or
  * missing file, the caller treats it as no transcript).
  * @param {string|Iterable<string>} lines
- * @param {{ idleGapMin?: number }} [option]
+ * `client` and `sourceOf` as in analyzeTranscript (HN-3a): a client without a reader gives lines 0 (no transcript).
+ * @param {{ idleGapMin?: number, client?: unknown, sourceOf?: (rowOrId: unknown) => object|null }} [option]
  */
-function transcriptDigest(lines, { idleGapMin = IDLE_GAP_MIN } = {}) {
+function transcriptDigest(lines, { idleGapMin = IDLE_GAP_MIN, client, sourceOf = null } = {}) {
   let firstUser = null;
   let lastAnswer = null;
   let n = 0;
@@ -627,16 +681,16 @@ function transcriptDigest(lines, { idleGapMin = IDLE_GAP_MIN } = {}) {
     if (e.kind === 'assistant' && e.parts?.some((p) => (p.kind === 'text' && String(p.text ?? '').trim()) || (p.kind === 'tool' && p.handback)))
       lastAnswer = line;
   };
-  const stat = analyzeTranscript(lines, { idleGapMin, onEntry });
+  const stat = analyzeTranscript(lines, { idleGapMin, onEntry, client, sourceOf });
   return { stat, text: [firstUser, lastAnswer].filter((x) => x !== null).join('\n'), lines: n };
 }
 
 /**
  * Is this user entry a background task notification? The adapter decides (entries.entry().notification: the origin
- * fields, or the text when they are missing).
+ * fields, or the text when they are missing). A host without a reader gives false.
  */
 function isNotification(r) {
-  return E().entry(r).notification;
+  return E()?.entry(r).notification ?? false;
 }
 
 // ---- Main session usage, read in steps (COST-ORCH-1) -------------------------------------------------------------
@@ -734,12 +788,15 @@ function nextPrompt(s, pulse) {
  * Never mutates `prev`; a broken or missing state starts empty.
  * @param {object|null} prev  emptySessionUsage() or an earlier result
  * @param {Iterable<string>} lines
- * @param {{ idleGapMin?: number }} [o]
+ * `client` and `sourceOf` as in analyzeTranscript (HN-3a): a session of a client without a reader stays at `prev`
+ * (nothing read, nothing guessed).
+ * @param {{ idleGapMin?: number, client?: unknown, sourceOf?: (rowOrId: unknown) => object|null }} [o]
  */
-function sessionUsageStep(prev, lines, { idleGapMin = IDLE_GAP_MIN } = {}) {
+function sessionUsageStep(prev, lines, { idleGapMin = IDLE_GAP_MIN, client, sourceOf = null } = {}) {
   const s = prev && typeof prev === 'object' && prev.tokens ? JSON.parse(JSON.stringify(prev)) : emptySessionUsage();
   const idleMs = (Number(idleGapMin) > 0 ? Number(idleGapMin) : IDLE_GAP_MIN) * 60_000;
-  const rows = E();
+  const rows = entriesFor(client, { sourceOf });
+  if (!rows) return s;
   for (const line of linesOf(lines)) {
     if (!line.trim()) continue;
     const r = rows.parse(line);
@@ -1226,6 +1283,7 @@ module.exports = {
   apiErrorKind,
   emptyTokens,
   addUsage,
+  entriesFor,
   trackFromText,
   analyzeTranscript,
   transcriptDigest,

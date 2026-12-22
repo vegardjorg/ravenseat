@@ -407,11 +407,23 @@ describe('red first r3: the answer binds the exact line, ids are never reused, a
     expect(writeHook(p, path.join(p.folder, 'queued-asks.json'), { agent_id: 'a1', agent_type: 'track' }).permissionDecision).toBe('deny');
   });
 
-  it('H1: a shell write of either file is denied; reading them is not', () => {
+  // AWAYMODE-RED-1: the away guard denies writes only. A shell read of a data-folder file is denied since QUEUE-LOCK-1
+  // by the data-folder read guard (lib/storeHolder.js dataReadDeny: a long read holds the file and every queue write
+  // fails on Windows), with the Read tool as the way on; that deny is the read guard's, never the away write guard's.
+  it('H1: a shell write of either file is denied; a shell read meets only the data-folder read guard', () => {
     const p = project();
     expect(p.push('echo {} > queued-asks.json').permissionDecision).toBe('deny');
     expect(p.push(`node -e "require('fs').writeFileSync('away.json','{}')"`).permissionDecision).toBe('deny');
-    expect(p.push('cat queued-asks.json').permissionDecision).toBeUndefined();
+    const read = p.push('cat queued-asks.json');
+    expect(read.permissionDecision).toBe('deny');
+    expect(read.permissionDecisionReason).toMatch(/^DATA FOLDER GUARD: cat on queued-asks\.json/);
+    expect(read.permissionDecisionReason).toContain('or the Read tool');
+    // cicd-RV116 (reviewer-tests#2:L3): the away write guard itself still lets reads through (the old toBeUndefined);
+    // the deny above is the read guard's, never the away guard's text.
+    expect(read.permissionDecisionReason).not.toContain("away mode's own record");
+    for (const line of ['cat queued-asks.json', 'Get-Content away.json', 'type queued-asks.json', 'cat ./data/away.json'])
+      expect(AW.shellWritesFile(line), line).toBeNull();
+    expect(AW.shellWritesFile('cat x > queued-asks.json')).toBe('queued-asks.json');
   });
 
   it('H1: a record whose line was changed after the answer is not run (the answer binds command, cwd and tool)', () => {

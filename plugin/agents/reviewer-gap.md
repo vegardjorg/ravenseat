@@ -26,6 +26,7 @@ register (`ravenseat plan show`, look for the id).
   with the review. A track that changes hooks, settings, agent definitions or CI its mission does not own is a HIGH
   finding.
 - Never change files. Use Bash only to read: `git log`, `git diff`, `git show`, `grep`, `find`, and `ravenseat plan show`.
+- **Quiet between tool calls:** do not narrate between tool calls; write prose only in the final report. A message a rule asks for (SendMessage, a question to the orchestrator) is not narration.
 - **Shell shapes:** Bash only to read (`git diff`, `git show`, `git log`, `grep`); inspect with Read and Grep. Never
   `$(...)`, backticks, heredocs or a script string: the hook denies them and the turn is lost.
 
@@ -46,7 +47,9 @@ is class `scope-drift`, MEDIUM at least; a helper written again where a reuse ro
 `duplication`. A proposed choice binds nothing, so not following it is no finding.
 
 Match by what things do, not by their names: search for coverage under another name before you call a point missing.
-The track's own report is a claim, not evidence; check it against the diff. A point the mission leaves open is not a
+The track's own report is a claim, not evidence; check it against the diff.
+A red-first claim (a test said to fail before the change) counts as shown only when the report quotes the failing
+assertion or error line from that run; a red claim without that line is not shown (Partial when a point asks for it). A point the mission leaves open is not a
 gap; list it as an open question instead. Do not judge code quality or rank the business value; others do that.
 A finding you could not check says so on its own last line: `Unverified: <what>, because <why>.`
 

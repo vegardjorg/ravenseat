@@ -174,13 +174,18 @@ function decide(causes, { used, max, cfg = {} }) {
 
 /**
  * The causes of a `resume <id> --reason fix`: the task's own (causesOf), `--from done_when` (receive's red done command
- * or quick gate), and `--cause gate-red` (code) or `--cause gate-infra` (a red CI or infrastructure run: ci).
+ * or quick gate), `--cause gate-red` (code) or `--cause gate-infra` (a red CI or infrastructure run: ci), and an open
+ * merge conflict on the task (code, once).
  */
 function resumeCauses(o, { from = [], cause = null } = {}) {
   const out = causesOf(o);
   if ((Array.isArray(from) ? from : []).includes('done_when') && !out.some((c) => c.source === 'done_when')) out.push({ source: 'done_when' });
   if (cause === 'gate-red') out.push({ source: 'gate' });
   if (cause === 'gate-infra') out.push({ source: 'ci' });
+  // ERR-ROUTE-MC-1: an open merge conflict (merge_conflict on the task; a resolved one is deleted, batchMerge.js and
+  // parkReentry.js) is code, so resume routes it the same way the pulse does (lib/reentryAutoResume.js).
+  const mc = o?.merge_conflict;
+  if (mc && typeof mc === 'object' && !out.some((c) => c.source === 'merge-conflict')) out.push({ source: 'merge-conflict' });
   return out;
 }
 

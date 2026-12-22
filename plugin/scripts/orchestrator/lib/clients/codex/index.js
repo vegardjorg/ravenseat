@@ -22,6 +22,8 @@
 // (build plan B1), and readiness, what is still unverified. The hook codec (./hooks.js, ./policy.js, ./patchPaths.js,
 // ./bridge.cjs, ./setupPlan.js) and the exec event reader (./events.js) sit next to this file, not in its exports, so
 // capabilities.hooks stays false and the registry never loads them. Tested in lib/__tests__/clientCodexConnection.test.ts.
+// CLIENT-EVENTS-1: readOutput reads a launched run's output file through ./events.js (loaded on first use); receive
+// calls it through lib/trackActivity.js outputResult. Tested in lib/__tests__/clientEvents.test.ts.
 // =============================================================
 'use strict';
 
@@ -167,25 +169,95 @@ function resumeLine(d) {
   return `Codex has no resume here; run ${d.track_id} again by hand${label ? ` (${label.slice(0, -2)})` : ''} ${SHELLS}: ${printable(dispatch(d))}`;
 }
 
-/** The commands for one turn: one block that says they are run by hand, not started as agents. */
-function sameTurnBlock(list) {
-  if (!list.length) return [];
-  return ['Run these by hand (Codex, read-only sandbox; not agents of this session):', ...list.map((x) => `  ${printable(x)}`)];
+/**
+ * A helper as the core hands it over (HN-4, neutral descriptor): `role` (or the older `subagent_type`) and the prompt
+ * file, no command. A track from dispatch always has a command.
+ */
+const isHelper = (x) => Boolean(x) && typeof x === 'object' && !('command' in x) && typeof (x.role ?? x.subagent_type) === 'string';
+
+/** The header when a Codex session hosts the orchestrator and starts helpers (reviewers, triage). Unverified shape (HN-9). */
+const HELPER_HEADER = 'Start these helpers in the SAME turn (Codex host):';
+
+/** One helper line: the role, a model when one is set, and the message (or the prompt file whose content is the message). */
+function helperLine(x) {
+  const model = x.model ? ` · model=${x.model}` : '';
+  return `  role=${x.role ?? x.subagent_type}${model} · message: ${x.message ? x.message : `the content of ${x.prompt}`}`;
 }
 
 /**
- * What is not verified on a real Codex yet (build plan A1 to A5); every flag turns true only after a recorded probe.
+ * The commands for one turn: one block that says they are run by hand, not started as agents. Helpers (a Codex host's
+ * reviewers and triage, HN-4) get a block of their own under HELPER_HEADER.
+ */
+function sameTurnBlock(list) {
+  if (!list?.length) return [];
+  const helpers = list.filter(isHelper);
+  const tracks = list.filter((x) => !isHelper(x));
+  return [
+    ...(tracks.length ? ['Run these by hand (Codex, read-only sandbox; not agents of this session):', ...tracks.map((x) => `  ${printable(x)}`)] : []),
+    ...(helpers.length ? [HELPER_HEADER, ...helpers.map(helperLine)] : []),
+  ];
+}
+
+/**
+ * Is this one of the lines sameTurnBlock prints (HN-4)? `helper: true` asks for a helper line only (what autonomy lifts
+ * after receive); without it a track command line counts too.
+ */
+function isDispatchLine(line, { helper = false } = {}) {
+  const l = String(line ?? '');
+  if (/^ {2}role=\S+ .*· message: /.test(l)) return true;
+  // A track line is the exact command dispatch prints (`  codex exec --sandbox read-only ...`), not any line naming codex.
+  return !helper && l.startsWith(`  ${FLAGS.bin} ${FLAGS.exec} ${FLAGS.sandbox} ${FLAGS.readOnly} `);
+}
+
+/** How a running Codex track is told something: it has no message tool here, so by hand in its own session. */
+function relayWord() {
+  return 'a message you paste into its Codex session';
+}
+
+/**
+ * HN-5: how a Codex host is woken when `ravenseat wait` exits (cli/wait.mjs). Unknown: whether an interactive Codex
+ * session wakes on a background exit is not tried (readiness.automaticWakeupVerified), so no method is claimed here.
+ * @param {{ cli: string }} ctx
+ * @returns {string[]}
+ */
+function wakeLines({ cli }) {
+  return [
+    'Wakeup: unknown for a Codex host (not tried in a real run: does a Codex session wake when a background command exits?). ' +
+      `Do not count on it: check the board, or run ${cli} resolutions --unlogged, yourself.`,
+  ];
+}
+
+/**
+ * HN-5: how a Codex host runs the rescue pulse (cli/rescuePulse.mjs). No Codex schedule is known (not tried in a real
+ * run), so the prompt is run by hand at each interval.
+ * @param {{ prompt: string }} l lib/rescuePulse.js loopLines
+ * @returns {{ start: string[], stop: string }}
+ */
+function scheduleLines(l) {
+  return {
+    start: [
+      'No recurring schedule is known for a Codex host (not tried in a real run). Run this prompt in the orchestrator session at each interval:',
+      `  ${l.prompt}`,
+    ],
+    stop: 'stop running the prompt (no Codex schedule is known)',
+  };
+}
+
+/**
+ * What is verified on a real Codex (build plan A1 to A5); every flag turns true only after a recorded probe.
  *   hookBridgeRegistered     no Codex hook runs ./bridge.cjs (no setup writes ./setupPlan.js's plan)
  *   hookPayloadVerified      the payload and answer shapes in ./hooks.js are read from docs, not seen
  *   nativeExecutionVerified  a Codex host starting an agent in a given worktree (A1) is not tried
- *   execEventsVerified       the `codex exec --json` stream in ./events.js is read from docs, not seen
+ *   execEventsVerified       true (CXW-2): the `codex exec --json` stream ./events.js reads matched one real read-only
+ *                            turn of codex-cli 0.179.0, recorded in tests/fixtures/clients/codex/exec-json-0.179.0-ok.jsonl;
+ *                            the success path only (no turn.failed or error stream recorded yet)
  *   automaticWakeupVerified  a Codex host waking up after an owner answer (A5, B8) is not tried
  */
 const readiness = Object.freeze({
   hookBridgeRegistered: false,
   hookPayloadVerified: false,
   nativeExecutionVerified: false,
-  execEventsVerified: false,
+  execEventsVerified: true,
   automaticWakeupVerified: false,
 });
 
@@ -214,6 +286,32 @@ function createConnection({ registry, host = 'codex' } = {}) {
   });
 }
 
+/**
+ * CLIENT-EVENTS-1: what a launched run's output file (the `codex exec --json` stream, lib/clientLaunch.js
+ * withOutputFile) says, through ./events.js. Codex has no soft-deny event: an `error` or `turn.failed` in the stream is
+ * the run's own word that it failed, also when the process exits 0, so it is the `failure`. `usage` comes from
+ * turn.completed (null when the stream has none: not measured). The state is as the stream left it (no finish(): the
+ * queue does not know the exit code of a launched run).
+ * @param {string} text the output file's content
+ * @param {{ attemptId?: string }} [o]
+ * @returns {{ client: string, state: string, denials: string[], failure: string|null, usage: object|null, lines: number,
+ *   bad: number, firstError: string|null }}
+ */
+function readOutput(text, { attemptId = 'a0' } = {}) {
+  const r = require('../../clientLaunch.js').foldEvents(require('./events.js'), text, attemptId);
+  const s = r.state;
+  return {
+    client: 'codex',
+    state: s.state,
+    denials: [],
+    failure: s.state === 'failed' ? (s.error ?? 'Codex reported an error') : null,
+    usage: s.usage ?? null,
+    lines: r.lines,
+    bad: r.bad,
+    firstError: r.firstError,
+  };
+}
+
 module.exports = {
   id: 'codex',
   // Only the read-only form exists so far (CX-0b): add/edit warn on writing work (lib/taskFields.js clientWarning).
@@ -226,9 +324,15 @@ module.exports = {
   startLine,
   resumeLine,
   sameTurnBlock,
+  dispatchHeader: HELPER_HEADER,
+  isDispatchLine,
+  relayWord,
+  wakeLines,
+  scheduleLines,
   missionAddendum: M.missionAddendum,
   missionPrompt: M.missionPrompt,
   quoteArg,
   readiness,
   createConnection,
+  readOutput,
 };

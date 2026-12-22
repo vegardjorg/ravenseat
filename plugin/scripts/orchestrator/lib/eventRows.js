@@ -8,7 +8,8 @@
 // that countable. The rows (all with `time` and `event`):
 //   fixRound      { task, reason, round, from? }            ravenseat resume (cli/run.mjs), also when receive or merge
 //                                                            resumes by itself; reason fix or context; from = the
-//                                                            reviewer types that caused it (ravenseat resume --from)
+//                                                            reviewer types that caused it (ravenseat resume --from);
+//                                                            rootCause? = lib/fixRound.js ROOT_CAUSES keys (--root-cause)
 //   mergeConflict { task, files, branch, guard? }           ravenseat merge stopped in the merge step (cli/merge.mjs);
 //                                                            files = "Conflicts in N files." from merge-track.mjs (null
 //                                                            when not printed); guard: true when the merge guard stopped
@@ -76,9 +77,10 @@ const round2 = (x) => Math.round(x * 100) / 100;
 
 // ---- Flow rows --------------------------------------------------------------------------------------------------
 
-function fixRoundRow({ time, task, reason, round, from = [] }) {
+function fixRoundRow({ time, task, reason, round, from = [], rootCause = [] }) {
   const row = { schema_v: EVENT_SCHEMA_VERSION, time: iso(time), event: 'fixRound', task, reason: reason ?? null, round: Number.isInteger(round) ? round : null };
   if (Array.isArray(from) && from.length) row.from = [...from];
+  if (Array.isArray(rootCause) && rootCause.length) row.rootCause = [...rootCause];
   return row;
 }
 
@@ -225,10 +227,15 @@ const SESSION_INTERVAL_MS = 10 * 60 * 1000;
 /** The state keeps at most this many sessions (the most recent). */
 const SESSION_KEEP = 40;
 
-/** The reading from the status line input, or null when it has no session id or no cost. */
-function sessionReading(input, now = Date.now()) {
+/**
+ * The reading from the status line input, or null when it has no session id or no cost. `client` (form P in
+ * plans/host-neutral-2026-12.md): the adapter whose hook payload this is; the hook surface client
+ * (lib/clients/hookSurface.js hookClient, HN-10; the status line's) when left out. A client without hooks.status gives null.
+ */
+function sessionReading(input, now = Date.now(), client = require('./clients/hookSurface.js').hookClient()) {
   // The payload in the core's names (lib/clients/claude/hookInput.js status, through the adapter).
-  const s = require('./clients/index.js').clientFor().hooks.status(input);
+  if (typeof client?.hooks?.status !== 'function') return null;
+  const s = client.hooks.status(input);
   const id = typeof s?.session === 'string' && s.session ? s.session : null;
   const usd = num(s?.cost?.total_cost_usd);
   if (!id || usd == null) return null;
@@ -408,10 +415,20 @@ function* completeLines(readLines, file, start, end, size, pos) {
  * Never throws.
  * @param {string} folder  the data folder
  * @param {{ session: string, transcript: string, idleGapMin?: number, now?: number, maxBytes?: number,
- *   readLines?: (file: string, o: { start: number }) => Iterable<string> }} x
+ *   readLines?: (file: string, o: { start: number }) => Iterable<string>, client?: unknown }} x  client (HN-3a, form S):
+ *   the row or client id the session belongs to; its adapter reads the transcript. Left out: the host's own session
+ *   (lib/hostSession.js hostClient, HN-10). A client without transcripts or entries does nothing (null): not measured,
+ *   never read as Claude.
  */
-function updateSessionUsage(folder, { session, transcript, idleGapMin, now = Date.now(), maxBytes = SESSION_USAGE_STEP_BYTES, readLines = null }) {
+function updateSessionUsage(folder, { session, transcript, idleGapMin, now = Date.now(), maxBytes = SESSION_USAGE_STEP_BYTES, readLines = null, client }) {
   if (!folder || !session || !transcript) return null;
+  const TK = require('./timeCost.js');
+  let read = readLines;
+  // timeCost's entriesFor(undefined) is the host's reader too, so the rows and the lines come from one adapter.
+  if (!TK.entriesFor(client)) return null;
+  const adapter = client !== undefined ? require('./clients/index.js').source(client ?? null) : require('./hostSession.js').hostClient();
+  read ??= adapter?.transcripts?.readLines ?? null;
+  if (typeof read !== 'function') return null;
   const lock = path.join(folder, SESSION_USAGE_LOCK);
   if (!takeUsageLock(lock, Date.now())) return null; // the lock's age is real time, never the caller's `now`
   try {
@@ -422,11 +439,12 @@ function updateSessionUsage(folder, { session, transcript, idleGapMin, now = Dat
     // Another file for the session, or a file that shrank (rewritten): start over.
     if (!entry || entry.file !== transcript || !(entry.offset <= size)) entry = { file: transcript, offset: 0, usage: null };
     if (entry.offset >= size) return null;
-    const read = readLines ?? require('./clients/index.js').clientFor().transcripts.readLines;
     const pos = { offset: entry.offset };
     const end = Math.min(size, entry.offset + Math.max(1, Number(maxBytes) || SESSION_USAGE_STEP_BYTES));
-    const TK = require('./timeCost.js');
-    const usage = TK.sessionUsageStep(entry.usage, completeLines(read, transcript, entry.offset, end, size, pos), { idleGapMin });
+    const usage = TK.sessionUsageStep(entry.usage, completeLines(read, transcript, entry.offset, end, size, pos), {
+      idleGapMin,
+      ...(client !== undefined ? { client } : {}),
+    });
     if (pos.offset === entry.offset) return null;
     const next = { file: transcript, offset: pos.offset, usage, time: new Date(now).toISOString() };
     const all = { ...state.sessions, [session]: next };

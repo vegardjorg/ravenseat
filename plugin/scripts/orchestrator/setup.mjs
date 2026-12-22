@@ -6,6 +6,9 @@
 // Usage:
 //   ravenseat setup [--dry] [--update | --overwrite] [--claude-md] [--settings [--adopt-permissions]] [--ci] [--data-folder <dir>] [--root .ravenseat] [--target <dir>]
 //   ravenseat setup --record [--dry] [--target <dir>]   only the setup record (step 7), nothing else (IN-13)
+//   ravenseat setup --preset <solo|team|unattended> [--dry] [--i-understand --by owner] [--target <dir>]
+//      one answer that fills existing settings for the project's shape (lib/setupPresets.js, presetRun), each key
+//      through `settings set`; a value that weakens a guard is skipped unless the owner confirm is given
 //
 // First, the git prechecks (gitPrechecks): a missing repo, first commit or identity is named in one PRECHECK line that
 // asks the owner once; setup itself never runs git init, git config or git commit.
@@ -17,6 +20,8 @@
 //      the project's files show (fillConfigFromProject), and --data-folder <dir> as its dataFolder (also used for
 //      .gitignore and setup-base in the same run). An existing one keeps every field the owner changed; projectName,
 //      the gates and the areas still on the example's values get the project's own (fillExampleFields).
+//      A new config gets "$schema" (editor autocomplete and checks, lib/configSchema.js); an existing one only with
+//      --settings and only when the key is missing. An existing "$schema" is never replaced.
 //   --root .ravenseat (IN-5, opt-in): steps 1 to 3 write into .ravenseat/ instead (.ravenseat/queue.config.json with
 //      dataFolder .ravenseat/data, .ravenseat/CLAUDE.queue.md, .ravenseat/queue/ for the docs), and step 5 writes
 //      @.ravenseat/CLAUDE.queue.md. lib/projectRoot.js configHome decides; an existing root config wins (setupHome).
@@ -462,6 +467,14 @@ export function setupProject(o) {
   // own branch and checks, so a first run does not start on the example's values.
   const exampleText = fs.readFileSync(path.join(PLUGIN_ROOT, 'queue.config.example.json'), 'utf8');
   copy(path.join(PLUGIN_ROOT, 'queue.config.example.json'), configTo, false, false);
+  // ECO-1 (lib/configSchema.js): "$schema" for editor autocomplete and checks, in a new config, or on --settings when the
+  // key is missing; an existing "$schema" is never replaced.
+  const CS = require('./lib/configSchema.js');
+  const schemaStep = (text, isNew) => {
+    const s = CS.setupSchemaStep({ text, isNew, settings: !!o.settings, ref: CS.schemaRef(configTo, t, PLUGIN_ROOT) });
+    if (s.note) log.notes.push(s.note);
+    return s;
+  };
   if (configIsNew) {
     const filled = fillConfigFromProject(exampleText, t);
     let text = filled.text;
@@ -470,12 +483,13 @@ export function setupProject(o) {
       text = setJsonValue(text, 'dataFolder', dataFolder);
       filled.notes.push(`queue.config.json: dataFolder ${dataFolder} (--data-folder; the time log is in it)`);
     }
-    write(configTo, text);
+    write(configTo, schemaStep(text, true).text);
     log.notes.push(...filled.notes);
   } else {
     // A config copied by hand from the example (IN-2b): the fields still on the example's values get the project's own.
     const filled = fillExampleFields(fs.readFileSync(configTo, 'utf8'), exampleText, t);
-    if (filled.fields.length) write(configTo, filled.text);
+    const s = schemaStep(filled.text, false);
+    if (filled.fields.length || s.added) write(configTo, s.text);
     log.notes.push(...filled.notes);
   }
   // The configuration the later steps use: with --dry the new config is not on disk, so the data folder is laid over.
@@ -1048,7 +1062,7 @@ export function removeRetiredHooks(hooks, hookKey, retired = RETIRED_HOOKS) {
 const isOurStatusLine = (s) => String(s?.command ?? '').replace(/\\/g, '/').includes('scripts/orchestrator/statusline.mjs');
 
 /** The status line command of the running plugin: its absolute path (a plugin cannot set the status line itself). */
-const pluginStatusCommand = () => `node "${path.join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'statusline.mjs').split(path.sep).join('/')}"`;
+const pluginStatusCommand = (target, dry = false) => require('./lib/upgradeFlow.js').stableStatusCommand({ dataDir: path.dirname(setupRecordFile(target)), projectDir: target, pluginRoot: PLUGIN_ROOT, dry });
 
 /** The matcher of a hook group as compared: none, '' and '*' all mean every tool or source. */
 const matcherKey = (m) => (m == null || m === '' || m === '*' ? '*' : String(m));
@@ -1106,7 +1120,7 @@ export function mergeSettings(target, o = {}) {
     } else if ((shared !== undefined && !isOurs(shared)) || (own !== undefined && !isOurs(own))) {
       changes.push('statusLine: kept your own (the queue status line is scripts/orchestrator/statusline.mjs)');
     } else {
-      const command = pluginStatusCommand();
+      const command = pluginStatusCommand(target, o.dry);
       // In local mode the shared file is left as it is; the local status line wins over it.
       if (own?.command !== command || (!inLocal && shared !== undefined)) {
         wanted.push(`statusLine=${command} (in .claude/settings.local.json)`);
@@ -1307,7 +1321,7 @@ export function removeLocalHookDuplicates(target, { dry = false, home = os.homed
 export function refreshStatusLine(target, { dry = false } = {}) {
   if (!runsFromPlugin()) return [];
   const notes = [];
-  const command = pluginStatusCommand();
+  const command = pluginStatusCommand(target, dry);
   // Only what the board's banner calls stale (staleStatusLines: a plugin-cache path with another version folder); a
   // clone or a pinned copy (.../ravenseat/plugin/scripts/...) is the owner's choice and stays.
   const stale = new Set(require('./lib/projectFiles.js').staleStatusLines(PLUGIN_ROOT, target).map((s) => s.file));
@@ -1341,6 +1355,59 @@ function staleNote(target) {
   if (message) console.log(`  NOTE: ${message}.\n  ${stale.changed.length ? PF.STALE_FIX : 'Run ravenseat setup again to add the new files.'}`);
 }
 
+/**
+ * B7-SETUP-PRESETS: `setup --preset <solo|team|unattended> [--dry] [--i-understand --by owner]` (lib/setupPresets.js).
+ * Reads the values in force from the target's configuration and queue.json, prints key, old and new value, and (not
+ * with dry) writes each changed key through `ravenseat settings set` in the target, the path a hand change takes. A
+ * weakening value is skipped with one line unless `confirmed`. `write` replaces the settings set call (tests).
+ * Returns { lines, failed }.
+ */
+export function presetRun(target, { name, dry = false, confirmed = false, write = null, env = process.env } = {}) {
+  const SP = require('./lib/setupPresets.js');
+  const config = require('./lib/queueConfig.js').config({ root: target });
+  const folder = env.QUEUE_FOLDER || path.join(target, config.dataFolder ?? 'scripts/.queue');
+  let queue = {};
+  try {
+    queue = JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8').replace(new RegExp('^\\uFEFF'), '')) ?? {};
+  } catch {
+    queue = {}; // error-ignored: no queue.json yet (a new project) holds no own values; every row reads its default
+  }
+  const plan = SP.planPreset(name, { config, queue, confirmed });
+  const settingsSet = (key, raw, { weak }) => {
+    const r = spawnSync(process.execPath, [path.join(HERE, 'ravenseat.mjs'), 'settings', 'set', key, raw, ...(weak ? ['--i-understand', '--by', 'owner'] : [])], {
+      cwd: target,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    for (const l of String(r.stdout ?? '').split('\n').filter(Boolean)) console.log(`    ${l}`);
+    return { ok: r.status === 0, text: String(r.stderr || r.stdout || r.error?.message || '') };
+  };
+  return SP.applyPreset(plan, { dry, write: write ?? settingsSet });
+}
+
+/**
+ * The `setup --preset` arguments, pure: { name, dry, confirmed, target } or { error } (a usage error, exit 2). confirmed
+ * needs both --i-understand and `--by owner`; --target without a folder, a stray flag, or no name after --preset (also a
+ * flag in its place) is a usage error.
+ * @param {string[]} args  process.argv.slice(2)
+ */
+export function presetArgs(args) {
+  const flags = new Set(args.filter((a) => a.startsWith('--')));
+  const usage = `setup: use ravenseat setup --preset <${require('./lib/setupPresets.js').NAMES.join('|')}> [--dry] [--i-understand --by owner] [--target <dir>]`;
+  const other = [...flags].filter((f) => !['--preset', '--target', '--dry', '--i-understand', '--by'].includes(f));
+  if (other.length) return { error: `${usage}; run ${other.join(' ')} on its own` };
+  const valueOf = (flag) => (args.includes(flag) ? String(args[args.indexOf(flag) + 1] ?? '') : null);
+  const name = valueOf('--preset');
+  if (!name || name.startsWith('--')) return { error: usage };
+  const t = valueOf('--target');
+  if (t !== null && (!t || t.startsWith('--'))) return { error: `${usage}; --target needs a folder` };
+  const by = (valueOf('--by') ?? '').trim();
+  return { name, dry: flags.has('--dry'), confirmed: flags.has('--i-understand') && by === 'owner', target: t === null ? null : path.resolve(t) };
+}
+
+/** The exit code of a preset run: 1 when a write failed or the preset is unknown, else 0. */
+export const presetExit = (out) => (out?.failed ? 1 : 0);
+
 // ---- command line (not when imported by install.mjs) ----
 const started = process.argv[1] ? pathToFileURL(path.resolve(process.argv[1])).href : '';
 const isMain =
@@ -1349,10 +1416,25 @@ if (isMain) {
   const args = process.argv.slice(2);
   const flags = new Set(args.filter((a) => a.startsWith('--')));
   const i = args.indexOf('--target');
-  const known = ['--dry', '--overwrite', '--update', '--claude-md', '--settings', '--adopt-permissions', '--ci', '--target', '--data-folder', '--root', '--record'];
+  if (args.includes('--client')) {
+    // AUDIT-1812E-AFTER-1: outside a git folder the plain no-project message (never a build in the plugin folder); git
+    // runs in the project root with no console window.
+    const PRc = require('./lib/projectRoot.js');
+    if (PRc.noProjectFolder()) {
+      console.error('setup: this folder is not under git yet, so there is no project to set up. The queue needs git: ask Claude to run "git init" and make a first commit, then run setup again.');
+      process.exit(2);
+    }
+    const projectRoot = PRc.roots().main;
+    const gitIn = (a) => require('node:child_process').execFileSync('git', a, { encoding: 'utf8', cwd: projectRoot, windowsHide: true });
+    // CODEX-HOST-SETUP-1: Codex gets its hook file (in the user's Codex folder), dry run unless --apply.
+    const CXS = require('./lib/clients/codex/setupApply.js');
+    if (CXS.handles(args)) process.exit(CXS.cli({ args, pluginRoot: PLUGIN_ROOT, projectRoot, dataFolder: require('./lib/queueConfig.js').dataFolder(), git: gitIn }));
+    process.exit(require('./lib/clients/antigravity/packageBuild.js').cli({ args, pluginRoot: PLUGIN_ROOT, projectRoot, dataFolder: require('./lib/queueConfig.js').dataFolder(), git: gitIn }));
+  }
+  const known = ['--dry', '--overwrite', '--update', '--claude-md', '--settings', '--adopt-permissions', '--ci', '--target', '--data-folder', '--root', '--record', '--upgrade', '--preset', '--i-understand', '--by'];
   const unknown = [...flags].filter((f) => !known.includes(f));
   if (unknown.length) {
-    console.error(`setup: unknown option ${unknown.join(' ')}. Use: ravenseat setup [--dry] [--update | --overwrite] [--claude-md [local]] [--settings [local] [--adopt-permissions]] [--ci] [--data-folder <dir>] [--root .ravenseat] [--target <dir>], or ravenseat setup --record`);
+    console.error(`setup: unknown option ${unknown.join(' ')}. Use: ravenseat setup [--dry] [--update | --overwrite] [--claude-md [local]] [--settings [local] [--adopt-permissions]] [--ci] [--data-folder <dir>] [--root .ravenseat] [--target <dir>], or ravenseat setup --record, or ravenseat setup --upgrade [--dry] [--target <dir>], or ravenseat setup --preset <solo|team|unattended> [--dry], or ravenseat setup --client codex|antigravity [--apply]`);
     process.exit(2);
   }
   // --adopt-permissions (PERM-5, owner answer Q3): takes the old `Bash(ravenseat <sub>:*)` hand rules under the
@@ -1361,6 +1443,22 @@ if (isMain) {
     console.error('setup: --adopt-permissions goes with --settings (it changes the permission rules setup --settings writes): ravenseat setup --settings --adopt-permissions');
     process.exit(2);
   }
+  // B7-SETUP-PRESETS: one answer that fills existing keys (presetRun); nothing else of setup runs with it.
+  if (flags.has('--preset')) {
+    const p = presetArgs(args);
+    if (p.error) {
+      console.error(p.error);
+      process.exit(2);
+    }
+    const out = presetRun(p.target ?? require('./lib/projectRoot.js').roots().main, p);
+    for (const l of out.lines) console.log(l);
+    process.exit(presetExit(out));
+  }
+  if ((flags.has('--i-understand') || flags.has('--by')) && !flags.has('--preset')) {
+    console.error('setup: --i-understand --by owner goes with --preset (it confirms a preset value that weakens a guard).');
+    process.exit(2);
+  }
+  if (flags.has('--upgrade')) process.exit(require('./lib/upgradeFlow.js').cli({ args, pluginRoot: PLUGIN_ROOT, steps: { setupProject, mergeSettings, removeLocalHookDuplicates, syncPermissions, settingsChoice, recordSetupVersion, setupRecordFile, copyPairs } }));
   // --record (IN-13 #1): only the setup record (<dataFolder>/setup.json, recordSetupVersion), the unedited copies and a
   // stale queue status line (refreshStatusLine, B7-UPGRADE-HOOKS), nothing else. The last step
   // of /ravenseat:setup and the board's "Record setup" button run it, so a setup done in the chat counts and the

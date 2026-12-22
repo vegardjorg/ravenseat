@@ -66,7 +66,7 @@ describe('cliNotice: the cache only, never the network', () => {
     writeCache({ checkedAt: NOW - HOUR, latest: '0.4.0' });
     const n = notice();
     expect(n.line).toBe(
-      'ravenseat 0.4.0 is out (you have 0.3.0): claude plugin update ravenseat@ravenseat, then ravenseat setup --settings',
+      'ravenseat 0.4.0 is out (you have 0.3.0): claude plugin update ravenseat@ravenseat, then ravenseat setup --upgrade',
     );
     expect(n.version).toBe('0.4.0');
     expect(n.refresh).toBe(false);
@@ -75,7 +75,7 @@ describe('cliNotice: the cache only, never the network', () => {
     writeCache({ checkedAt: NOW - HOUR, latest: '0.4.0' });
     const n = notice({ how: 'claude plugin update ravenseat@ravenseat-pinned, then /reload-plugins' });
     expect(n.line).toBe(
-      'ravenseat 0.4.0 is out (you have 0.3.0): claude plugin update ravenseat@ravenseat-pinned, then /reload-plugins, then ravenseat setup --settings',
+      'ravenseat 0.4.0 is out (you have 0.3.0): claude plugin update ravenseat@ravenseat-pinned, then /reload-plugins, then ravenseat setup --upgrade',
     );
   });
   it('is synchronous: it returns the answer, not a promise', () => {

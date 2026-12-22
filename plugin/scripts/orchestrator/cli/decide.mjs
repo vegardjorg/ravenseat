@@ -20,6 +20,7 @@ import path from 'node:path';
 import { baseRedLine } from './baseHealth.mjs';
 import { a, branchFor, branchInfo, CLI, CONFIG, cut, FOLDER, HERE, L, PREFIX, read, require, S, uncommittedPaths, val, WIDTH } from './context.mjs';
 import { findSilent, findSpinning, findWithoutAgent } from './tracks.mjs';
+import { issuesPulseLines } from './issues.mjs';
 
 const T = require('./lib/queueBoard.js');
 const DEC = require('./lib/queueDecisions.js');
@@ -103,7 +104,8 @@ export function decisionJson(inbox, { listening = false, ravenseat = CLI, baseRe
     // What was decided without the owner (queueDecisions.decidedForYou), with this CLI's name in the undo commands. Not
     // in count: it is there to be seen and undone.
     decided_for_you: decidedForYou ?? inbox?.decided_for_you ?? [],
-    // Answers given but not entered in the decision log yet (the orchestrator does that).
+    // Answers the orchestrator has not picked up yet (resolutions --unlogged). Kept for scripts; never shown to the owner
+    // (BOARD-DECIDE-TIDY-1: an answer counts as logged when it is given).
     unlogged: (inbox?.unlogged ?? []).map((x) => x.sp),
   };
 }
@@ -216,8 +218,7 @@ export function decisionLines(j, { width = WIDTH, max = Infinity, ravenseat = CL
     if (!j.decided.length) out.push('');
     out.push(`Decided for you: ${j.decided_for_you.length} (${ravenseat} decide --today).`);
   }
-  if (j.unlogged.length)
-    out.push(`Not in the decision log yet: ${j.unlogged.join(', ')} (${ravenseat} resolutions --unlogged).`);
+  // BOARD-DECIDE-TIDY-1: no line about answers waiting for the decision log: an answer is logged when it is given.
   return out;
 }
 
@@ -313,7 +314,11 @@ export function markSeenIds(queue, ids) {
  */
 const LAST_LIST_FILE = 'decide-last-list.json';
 /** The cap of one queue.mjs child per applied decision (LH-T6): a hung child must not hold the whole bulk apply. */
-const CHILD_TIMEOUT_MS = 120_000;
+// QUEUE_DECIDE_CHILD_TIMEOUT_MS exists for the tests and can only shorten it (as QUEUE_LOCK_WAIT_MS does).
+const CHILD_TIMEOUT_MS = (() => {
+  const n = Number(process.env.QUEUE_DECIDE_CHILD_TIMEOUT_MS);
+  return process.env.QUEUE_DECIDE_CHILD_TIMEOUT_MS && Number.isFinite(n) && n > 0 ? Math.min(n, 120_000) : 120_000;
+})();
 function saveLastList(j) {
   saveListIds(j.items.map((x) => x.id), 'decide');
 }
@@ -422,6 +427,42 @@ export function pickIds(idsText, exceptText, { current, printed, printedFrom = '
  * (pickIds: "1-5,7", "all", "all except 4"); `--ids "explain 2"` prints item 2 in full and applies nothing.
  * Friction: none; it only runs on the owner's own bulk answer and writes nothing the single commands would not.
  */
+/**
+ * DECIDE-ZERO-REFUND-2 (review gap M2: every exit, one place): what this decide applied, counted where it is written
+ * (runChild, a Seen mark, a "leave as is" answer). `unsure`: a child stopped at its time cap may have applied its answer.
+ */
+const APPLIED = { n: 0, unsure: false };
+
+/**
+ * Settles the owner line's spend once when this process ends, whatever exit it takes (process.exit or a return):
+ * nothing applied gives the line back, anything applied (or unsure) keeps it spent. Only for the decide forms that write.
+ */
+function settleOnExit() {
+  let settled = false;
+  process.on('exit', () => {
+    if (settled) return;
+    settled = true;
+    settleOwnerSpend(APPLIED.n > 0 || APPLIED.unsure);
+  });
+}
+
+/**
+ * DECIDE-ZERO-REFUND-2: settles the one-use spend receipt the push guard wrote for this very call (spend.js, keyed by
+ * the call's callKey): `applied` false gives the owner line back (nothing was applied), true only deletes the receipt.
+ * Never throws; without a receipt (no spend, or already settled) it does nothing.
+ */
+function settleOwnerSpend(applied) {
+  try {
+    const args = a[0] === 'decide' ? a.slice(1) : a;
+    const text = require('./lib/approval/ownerCall.js').callKey({ name: 'decide', args });
+    const SP = require('./lib/approval/spend.js');
+    const n = applied ? SP.dropReceipt(FOLDER, text) : SP.refundReceipt(FOLDER, text);
+    if (!applied && n > 0) console.error('Nothing was applied, so your owner line is not used up: it can answer once more.');
+  } catch {
+    // error-ignored: the line stays spent, as before this change
+  }
+}
+
 function applyRecommended(j, queue) {
   if (!String(val('--ids') ?? '').trim()) {
     console.error(`Usage: ${CLI} decide --apply-recommended --ids <id,...|1-5,7|all|"all except 4"|"explain 2"> [--except <id,...>] [--partial]`);
@@ -457,6 +498,7 @@ function applyRecommended(j, queue) {
     if (s.error) console.error(`Failed to record Seen (${s.error}): ${seen.join(', ')}`);
     failed += s.refused.length + (s.error ? seen.length : 0);
     done.push(...s.marked);
+    APPLIED.n += s.marked.length;
   }
   for (const p of apply) {
     if (runChild(p)) done.push(p.id);
@@ -481,8 +523,11 @@ function runChild(p, { env = null } = {}) {
       ...(env ? { env: { ...process.env, ...env } } : {}),
     });
     console.log(`Applied ${p.id}: ${DEC.cliText(p.args, CLI)}`);
+    APPLIED.n += 1;
     return true;
   } catch (e) {
+    // A child stopped at its time cap may have applied its answer: the owner line stays spent then (fail closed).
+    if (e.code === 'ETIMEDOUT') APPLIED.unsure = true;
     const why = e.code === 'ETIMEDOUT' ? `stopped after ${CHILD_TIMEOUT_MS / 1000} s (its time cap); run it again on its own` : String(e.stderr || e.message).trim().split('\n')[0];
     console.error(`Failed ${p.id}: ${DEC.cliText(p.args, CLI)}: ${why}`);
     return false;
@@ -559,10 +604,14 @@ function applyAnswers(j, queue) {
     }
     const x = j.items.find((it) => it.id === p.id);
     if (p.action?.type === 'keep' && DS.seenable(x)) seen.push(p.id);
-    else console.log(`Left ${p.id} as is: "${p.label}" writes nothing.`);
+    else {
+      console.log(`Left ${p.id} as is: "${p.label}" writes nothing.`);
+      APPLIED.n += 1; // the owner's answer was carried out (it writes nothing): the line stays spent
+    }
   }
   if (seen.length) {
     const s = markSeenIds(queue, seen);
+    APPLIED.n += s.marked.length;
     for (const id of s.marked) console.log(`Seen ${id}: hidden until its facts change.`);
     for (const r of s.refused) console.error(`Failed ${r.id}: ${r.why}`);
     if (s.error) console.error(`Failed to record Seen (${s.error}): ${seen.join(', ')}`);
@@ -656,6 +705,7 @@ function seenCommand(queue) {
     process.exit(1);
   }
   const s = markSeenIds(queue, pick.ids);
+  APPLIED.n += s.marked.length;
   for (const id of s.marked) console.log(`Seen ${id}: hidden until its facts change.`);
   for (const r of s.refused) console.error(`Refused ${r.id}: ${r.why}`);
   if (s.error) console.error(`Could not record Seen (${s.error}).`);
@@ -666,6 +716,8 @@ function seenCommand(queue) {
 export function cmdDecide() {
   // mergeDanger.show off (lib/doorShow.js): a door and blast radius stored before is not shown.
   const queue = require('./lib/doorShow.js').hideStored(read(), CONFIG);
+  // DECIDE-ZERO-REFUND-2 (gap M2): every write form settles the owner line's spend on exit, by what it applied.
+  if (['--seen', '--apply-recommended', '--apply'].some((f) => a.includes(f))) settleOnExit();
   if (a.includes('--seen')) {
     seenCommand(queue);
     return;
@@ -701,6 +753,12 @@ export function cmdDecide() {
   }
   const max = Number(val('--max'));
   console.log(decisionLines(j, { max: Number.isInteger(max) && max > 0 ? max : Infinity, grouped: !a.includes('--full') }).join('\n'));
+  // ISSUES-POLL-1: the new GitHub issues next to Waiting on you (information, not counted as a decision; never fetches).
+  const issueLines = issuesPulseLines();
+  if (issueLines.length) console.log(['', ...issueLines].join('\n'));
+  // QA-OFFER-1: QA entries a qa auto run could not verify wait for the owner's manual QA (information, not a decision).
+  const qaLine = require('./lib/logic/evidence.js').qaUnverifiedLine(queue, undefined, CLI);
+  if (qaLine) console.log(`\n${qaLine}`);
   // AUTO-2 (lib/awayMode.js): the lines queued while the owner was away, and the one command that runs the approved ones.
   try {
     const s = require('./lib/awayMode.js').summary(CONFIG, FOLDER);

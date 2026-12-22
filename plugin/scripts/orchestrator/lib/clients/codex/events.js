@@ -10,10 +10,15 @@
 // types are counted, not dropped silently. A line over 1 MiB or bad JSON throws.
 //
 // Only the exec JSONL stream: the app-server stream and the private rollout files need other readers.
-// NOT VERIFIED against an installed codex (build plan A3): the event names and fields come from the prototype's reading
-// of the Codex non-interactive docs (7 Dec 2026). The adapter today (./index.js) prints a command without --json.
+// CXW-2 (build plan A3): checked against one real read-only turn of codex-cli 0.179.0 (19 Dec 2026), recorded in
+// tests/fixtures/clients/codex/exec-json-0.179.0-ok.jsonl. The event names and the fields read here match; the real stream adds item.id,
+// item.phase, usage.cache_write_input_tokens and usage.reasoning_output_tokens, which this reader ignores. Warnings and
+// log lines go to stderr, not into the stream. The adapter today (./index.js) prints a command without --json.
 //
-// INERT: nothing outside the tests calls it. Pure, no I/O. Tested in lib/__tests__/clientCodexEvents.test.ts.
+// INERT: nothing outside the tests calls it. Pure, no I/O. Tested in lib/__tests__/clientCodexEvents.test.ts and, on the
+// recorded stream, lib/__tests__/clientCodexExecFixture.test.ts.
+// HN-8: agentRow(state, o) is the time log row a future bridge appends (thread id as agent_id, client codex); no bridge
+// writes it yet. Tested in lib/__tests__/goneClient.test.ts.
 // =============================================================
 'use strict';
 
@@ -111,4 +116,16 @@ function finish(state, { exitCode, signal = null }) {
   return state;
 }
 
-module.exports = { MAX_LINE_BYTES, parse, usage, initial, reduce, finish };
+/**
+ * HN-8: the time log row a Codex bridge writes for this run (lib/logic/attempt.js agentRow): `agent_id` is the thread id
+ * from thread.started and `client` is codex, so the gone reader compares it only with Codex ids. Throws before the
+ * thread started (no id yet). The thread id field (thread_id) is confirmed by the CXW-2 recording.
+ * @param {{ session: string|null }} state
+ * @param {{ event: 'start'|'done', time: string, wave?: string, track?: string|null, agentType?: string }} o
+ */
+function agentRow(state, { event, time, wave, track = null, agentType = 'track' }) {
+  if (typeof state?.session !== 'string' || !state.session) throw new Error('No Codex thread id yet');
+  return require('../../logic/attempt.js').agentRow({ client: 'codex', agentId: state.session, agentType, event, time, wave, track });
+}
+
+module.exports = { MAX_LINE_BYTES, parse, usage, initial, reduce, finish, agentRow };

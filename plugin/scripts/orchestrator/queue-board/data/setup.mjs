@@ -3,7 +3,8 @@
 //
 // The update banner (the installed version read once at start, the published one fetched at most once a day,
 // updateNotice for the state), the setup panel of GET /api/settings (migrations, orchestrator, models, install, hooks
-// and skills), the tidy line (cached five minutes) and readJson.
+// and skills), the tidy line (cached five minutes) and readJson. UXD-5 (G-11): update.drift, setup.duplicateHooks and
+// tidy.scratch / tidy.idleAgents for board/settings.js healthLines, each only when there is something to say.
 //
 // Moved out of queue-board.mjs unchanged (SPLIT-1b). setupData(ctx) builds the functions once; the caches live in its
 // closure and resetSetup() drops the tidy line (demo mode). The live paths and ctx.demoOn are getters on ctx; the
@@ -11,10 +12,11 @@
 //
 // Used by: queue-board.mjs (builds ctx; the server start calls refreshLatest), queue-board/api/settings.mjs and
 // queue-board/data/state.mjs (updateNotice).
-// Tested in: lib/__tests__/queueUpdate.test.ts, queueBoardSettingsGroups.test.ts, helperCustom.test.ts and the other
+// Tested in: lib/__tests__/queueUpdate.test.ts, queueBoardSetup.test.ts, queueBoardSettingsGroups.test.ts, helperCustom.test.ts and the other
 // tests that start the board server.
 // =============================================================
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 
@@ -22,6 +24,57 @@ const require = createRequire(import.meta.url);
 const T = require('../../lib/queueBoard.js');
 const L = require('../../lib/queueLogic.js');
 const U = require('../../lib/queueUpdate.js');
+
+/**
+ * HOOKS-3B: the Setup row naming the project's own hooks (config.hooks) that may approve, from lib/userHookPowers.js
+ * setupLine; null when none may (the row is left out) or when the hooks cannot be read. Pure.
+ * @param {object} config the queue configuration
+ * @returns {string|null}
+ */
+export function userHookPowers(config) {
+  try {
+    const { hooks } = require('../../lib/userHooks.js').readHooks(config);
+    return require('../../lib/userHookPowers.js').setupLine(hooks);
+  } catch {
+    return null; // error-ignored: no row
+  }
+}
+
+/**
+ * UXD-5 (G-11): the update notice with the version drift (lib/pluginInstall.js versionDrift) as `drift`, only when there
+ * is any. No notice but a drift gives { drift } alone (board/start.js draws the drift lines without the other parts); no
+ * drift gives the notice unchanged, so the shape stays as before when all is well. Pure.
+ * @param {object|null} notice lib/queueUpdate.js notice
+ * @param {object[]} drift versionDrift's list
+ * @returns {object|null}
+ */
+export function withDrift(notice, drift) {
+  const list = Array.isArray(drift) ? drift.filter((d) => d && (d.kind === 'restart' || d.kind === 'repo')) : [];
+  if (!list.length) return notice ?? null;
+  return { ...(notice ?? {}), drift: list };
+}
+
+/**
+ * UXD-5 (G-11): the tidy row's health fields from lib/tidy.js scratchCandidates and idleAgentWorktrees:
+ * { scratch?: { bytes, size, count }, idleAgents?: { bytes, size, count } }, each only when there is something to remove
+ * (board/settings.js healthLines shows a line only over 100 MB). An idle agent worktree counts only when removable;
+ * its bytes come from `sizeOf(path)` (lib/tidy.js folderSize). Pure apart from sizeOf.
+ * @param {object[]} scratch scratchCandidates' list ({ bytes, capped })
+ * @param {object[]} idle idleAgentWorktrees' list ({ path, removable })
+ * @param {{ sizeText: Function, sizeOf?: Function }} io
+ */
+export function tidyHealth(scratch, idle, { sizeText, sizeOf = () => ({ bytes: 0, capped: false }) }) {
+  const out = {};
+  const pack = (items) => {
+    const bytes = items.reduce((n, x) => n + (Number(x.bytes) || 0), 0);
+    return { bytes, size: sizeText(bytes, items.some((x) => x.capped)), count: items.length };
+  };
+  const s = Array.isArray(scratch) ? scratch.filter(Boolean) : [];
+  if (s.length) out.scratch = pack(s);
+  const a = (Array.isArray(idle) ? idle : []).filter((w) => w?.removable).map((w) => ({ ...w, ...sizeOf(w.path) }));
+  if (a.length) out.idleAgents = pack(a);
+  return out;
+}
 
 /** setupData(ctx): the builders bound to the server's context, with their caches in this closure. */
 export function setupData(ctx) {
@@ -66,10 +119,29 @@ export function setupData(ctx) {
     });
     if (r) latestPublished = r.latest;
   }
+  // UXD-5 (G-11): the version drift (lib/pluginInstall.js versionDrift) for a plugin install, read at most once a minute
+  // (it reads Claude Code's plugin files and the repo's plugin.json, which a merge can change). [] on any error.
+  const DRIFT_CACHE_MS = 60_000;
+  let driftCache = null;
+  function driftNow() {
+    if (INSTALL.mode !== 'plugin') return [];
+    if (driftCache && Date.now() - driftCache.at < DRIFT_CACHE_MS) return driftCache.value;
+    let value = [];
+    try {
+      const PI = require('../../lib/pluginInstall.js');
+      value = PI.versionDrift(PI.readFacts({ env: process.env, projectDir: MAIN_TREE, codeRoot: INSTALL.pluginRoot ?? HERE }));
+    } catch {
+      value = []; // error-ignored: no drift line
+    }
+    driftCache = { at: Date.now(), value };
+    return value;
+  }
   /** What the banner says now (null = nothing). The setup record is read on every state build (a tiny file). */
   const updateNotice = () =>
     // In demo mode the demo banner has the top; the update notice comes back on the real board.
-    ctx.demoOn ? null : U.notice({
+    ctx.demoOn ? null : withDrift(noticeNow(), driftNow());
+  const noticeNow = () =>
+    U.notice({
       mode: INSTALL.mode,
       installed: INSTALL.version,
       latest: latestPublished,
@@ -104,6 +176,7 @@ export function setupData(ctx) {
     try {
       const TIDY = require('../../lib/tidy.js');
       const minAge = Number(config.tidy?.minAgeHours);
+      const sharedFacts = {};
       const t = TIDY.scan({
         main: ctx.GIT_ROOT,
         base: String(config.baseBranch ?? 'main'),
@@ -115,8 +188,36 @@ export function setupData(ctx) {
         exclude: config.excludeBranches ?? [],
         dataFolder: ctx.FOLDER,
         sizes: 'removable',
+        lazyStatus: true,
+        sharedFacts,
       }).totals;
       value = { worktrees: t.worktrees, branches: t.branches, size: TIDY.sizeText(t.worktreeBytes, t.capped), command, at: new Date().toISOString() };
+      // UXD-5 (G-11): old task scratch and idle agent worktrees (tidy --scratch, --idle-agents), only when there are.
+      try {
+        let all = queue.tasks ?? [];
+        try {
+          all = require('../../lib/queueArchive.js').withArchive({ tasks: all }, ctx.FOLDER).tasks ?? all;
+        } catch {
+          // error-ignored: the live tasks only
+        }
+        const scratch = TIDY.scratchCandidates({ tasks: all, terminalSince: queue.terminal_since ?? {} });
+        const idle = TIDY.idleAgentWorktrees({
+          main: ctx.GIT_ROOT,
+          base: String(config.baseBranch ?? 'main'),
+          prefix: config.branchPrefix ?? 'queue/',
+          tasks: queue.tasks ?? [],
+          sharedLinks: config.sharedLinks,
+          production: config.productionBranch ?? null,
+          exclude: config.excludeBranches ?? [],
+          dataFolder: ctx.FOLDER,
+          sizes: false,
+          lazyStatus: true,
+          sharedFacts,
+        });
+        Object.assign(value, tidyHealth(scratch, idle, { sizeText: TIDY.sizeText, sizeOf: (p) => TIDY.folderSize(p) }));
+      } catch {
+        // error-ignored: no health lines; the count above stands
+      }
     } catch (e) {
       value = { error: String(e?.message ?? e).split('\n')[0], command };
     }
@@ -124,10 +225,24 @@ export function setupData(ctx) {
     return value;
   }
 
+  /**
+   * The config as it is on disk now (lib/queueConfig.js config({ fresh: true })); the start config when it cannot be read
+   * or does not parse (configError), so a broken file does not hide a setting the board already had.
+   */
+  function freshConfig() {
+    try {
+      const cfg = require('../../lib/queueConfig.js').config({ fresh: true });
+      return cfg?.configError ? CONFIG : cfg;
+    } catch {
+      return CONFIG; // error-ignored: the start config
+    }
+  }
+
   /** The setup in the settings panel (read only, from the real sources). */
   function setup(queue, stat) {
     // The migrations are shown only when the project has turned on the migration flow (config().migrations.folder).
-    const m = CONFIG.migrations ?? {};
+    // FIX-GCM-PROMPT-1: read fresh, as the other board readers do (tracks.mjs), so a change after the board started shows.
+    const m = freshConfig().migrations ?? {};
     let migrations = null;
     if (m.folder) {
       let files = [];
@@ -149,7 +264,18 @@ export function setupData(ctx) {
     const src = T.setupSources(HERE, ctx.GIT_ROOT, (f) => fs.existsSync(f));
     const settings = readJson(src.hooksFile);
     const manifest = src.manifest ? readJson(src.manifest) : null;
+    // UXD-5 (G-11): queue hooks a local settings file runs again next to the plugin (doctor's hooks row); plugin only.
+    let duplicateHooks = null;
+    if (src.mode === 'plugin') {
+      try {
+        const cli = require('../../lib/projectRoot.js').cliCommand();
+        duplicateHooks = require('../../lib/setupSources.js').duplicateHooksWarning(MAIN_TREE, os.homedir(), cli, process.env);
+      } catch {
+        duplicateHooks = null; // error-ignored: no row
+      }
+    }
     return {
+      ...(duplicateHooks ? { duplicateHooks } : {}),
       baseBranch: BASE,
       migrations,
       orchestrator: { ...L.orchestratorStatus(cursor), updated: cursor?.updated ?? null },
@@ -160,6 +286,7 @@ export function setupData(ctx) {
         version: manifest?.version ?? null,
       },
       hooks: settings ? T.hooksCoverage(settings) : null,
+      userHookPowers: userHookPowers(CONFIG),
       skills: T.skillsCoverage((name) =>
         fs.existsSync(path.join(src.skillsFolder, name, 'SKILL.md')),
       ),
@@ -178,6 +305,7 @@ export function setupData(ctx) {
     /** Every cache of this module back to its start value (demo mode switched the paths behind them). */
     resetSetup() {
       tidyCache = null;
+      driftCache = null;
     },
   };
 }

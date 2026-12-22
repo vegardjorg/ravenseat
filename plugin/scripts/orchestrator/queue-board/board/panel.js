@@ -174,11 +174,16 @@ function closePanel(o) {
   t.help = false;
   // An open task form goes with the panel (QA-1c Q5): reopening the card starts without it, as a fresh panel does.
   t.taskForm = null;
+  panelMoreFor = null;
+  qaCommentFor = null;
+  qaDraft = '';
   panel.hidden = true;
   background.hidden = true;
   panelChanges++;
   document.body.classList.remove('panel-float');
   panel.replaceChildren();
+  // UXD-1: the chain dimming came with the open card (openPanel selectChain), so it goes with the panel.
+  if (t.chain) resetChain();
   drawGearExpanded();
   // Inert off before focus moves back (an inert element cannot get focus).
   window.QueueA11y.setInert(
@@ -216,11 +221,12 @@ function facts(dt, dd) {
   if (dd == null || dd === '' || (Array.isArray(dd) && !dd.length)) return [];
   return [el('dt', { text: dt }), el('dd', null, dd)];
 }
+const fileCode = (text) => window.QueueEditorLink?.code(text) ?? el('code', { text });
 const list2 = (values, code) =>
   el(
     'ul',
     null,
-    values.map((v) => el('li', null, code ? el('code', { text: v }) : v)),
+    values.map((v) => el('li', null, code ? fileCode(v) : v)),
   );
 
 /** The title of an area (oid) from the board, "Without area" for without-area, or null when the card has no area. */
@@ -245,7 +251,7 @@ function placementFacts(k, idButton) {
     stage = pl.out
       ? `Outside focus: ${pl.reason ? boardReason(pl.reason) : 'waiting until focus is done'}`
       : 'Outside focus (fills available capacity after the focus steps)';
-  else stage = `T${pl.step + 1} ${f.stage?.[pl.step]?.title ?? ''}`.trim();
+  else stage = `Step ${pl.step + 1} ${f.stage?.[pl.step]?.title ?? ''}`.trim();
   if (pl.nr && pl.by)
     stage += ` · no. ${pl.nr} of ${pl.by} ready ${f?.active && pl.step != null ? 'in the step' : 'here'}`;
   const sd = k.score_parts;
@@ -269,7 +275,7 @@ function placementFacts(k, idButton) {
   // "[object HTMLElement]" in the panel.
   return [
     ...facts('Placement', stage),
-    ...facts('Dragged along by', pl.dragged_by ? idButton(pl.dragged_by) : null),
+    ...facts('Pulled along by', pl.dragged_by ? idButton(pl.dragged_by) : null),
     ...facts(
       'Score',
       el('span', { text: formula, title: 'Higher score is started first within the same step.' }),
@@ -370,6 +376,172 @@ let panelDetailsOpen = store.getItem(PANEL_DETAILS_STORAGE) === 'open';
 const PANEL_HISTORY_STORAGE = 'queue-board-panel-history';
 let panelHistoryOpen = store.getItem(PANEL_HISTORY_STORAGE) === 'open';
 
+// UXD-2: the full mission is folded by default, remembered per viewer like Details. "More" (the rest of the actions)
+// and the QA comment box hold their open state for the card on screen, so a redraw (polling) does not close them.
+const PANEL_MISSION_STORAGE = 'queue-board-panel-mission';
+let panelMissionOpen = store.getItem(PANEL_MISSION_STORAGE) === 'open';
+let panelMoreFor = null;
+let qaCommentFor = null;
+// The QA deviation text being written, kept across redraws (polling) for the card in qaCommentFor.
+let qaDraft = '';
+// The card qaDraft was written for, so closing and reopening the box on that card keeps the text.
+let qaDraftFor = null;
+
+/** The short status word for the header pill (the long one is its tooltip). */
+function statusWord(k, col) {
+  if (col === 'blocked') return 'Blocked';
+  if (k.batched) return 'Batch queue';
+  return (
+    {
+      waiting: k.ready ? 'Ready now' : 'Waiting',
+      proposed: 'Proposed',
+      running: 'Running',
+      picked: 'Picked',
+      external: 'Outside the queue',
+      review: 'In review',
+      done: 'Built',
+    }[k.status] ?? k.status
+  );
+}
+
+/**
+ * (1) The header's second line: the status pill, the project and feature, the size, and the plan entry and GitHub
+ * issue as links. Only what the task has; the long status text is the pill's tooltip.
+ */
+function panelMeta(k, col, p, status) {
+  const sized = (k.status === 'proposed' || k.class === 'D' || k.class === 'D+') && k.content_min == null;
+  const issue = k.issue && /^https:\/\/github\.com\//.test(k.issue.url) ? k.issue : null;
+  return el(
+    'p',
+    { class: 'panel-meta' },
+    el('span', { class: `badge panel-status${col === 'blocked' ? ' tone-warn' : ''}`, text: statusWord(k, col), title: status }),
+    ' ',
+    el('span', { class: 'panel-project', text: [p?.title ?? k.project, k.feature].filter(Boolean).join(' · ') }),
+    ' · ',
+    el('span', {
+      class: 'panel-size',
+      text: `${k.class ? `${k.class} · ` : ''}${sized ? 'size not set' : `${k.estimate} min`}`,
+      title: sized ? 'No estimated size set; it counts as 30 min until you set it (Edit)' : 'Estimated work minutes for an agent, not wall-clock time',
+    }),
+    // The plan entry: a click switches to Plans with the entry open.
+    k.plan ? ' ' : null,
+    k.plan
+      ? el('button', {
+          type: 'button',
+          class: 'badge plan-entry-badge',
+          text: k.plan,
+          'aria-label': ['Plan entry', k.plan, window.QueuePlans?.title(k.plan)].filter(Boolean).join(' '),
+          title: `Plan entry ${k.plan}: open in Plans`,
+          onclick: () => {
+            closePanel();
+            window.QueuePlans?.openEntry(k.plan);
+          },
+        })
+      : null,
+    // The GitHub issue (GH-2): a real link, opening in a new tab. The URL comes from the server (lib/issueLink.js
+    // issueView, the stored repo and number), never from issue text; only github.com is drawn.
+    issue ? ' ' : null,
+    issue
+      ? el('a', {
+          class: 'issue-link',
+          href: issue.url,
+          target: '_blank',
+          rel: 'noopener noreferrer',
+          text: `${issue.label} on GitHub`,
+        })
+      : null,
+  );
+}
+
+/**
+ * "Waiting on" in the blockers part: each owner question as a link that opens it in Decisions (its key there is
+ * decide:<question id>), with the question text; a resolved one is plain text.
+ */
+function waitingOnLinks(k, spText) {
+  const all = [...(k.waiting_on ?? []), ...(k.merge_waiting_on ?? []).map((v) => ({ ...v, beforeMerge: true }))];
+  if (!all.length) return null;
+  return el(
+    'ul',
+    null,
+    all.map((v) => {
+      const text = `${v.sp}${v.beforeMerge ? ' (before merge)' : ''}${v.resolved ? ' (resolved)' : ''}` + (spText.get(v.sp) ? `: ${spText.get(v.sp)}` : '');
+      return el(
+        'li',
+        null,
+        v.resolved
+          ? text
+          : el('button', {
+              type: 'button',
+              class: 'link-button',
+              text,
+              title: 'Open the question in Decisions',
+              onclick: () => openDecisions(`decide:${v.sp}`),
+            }),
+      );
+    }),
+  );
+}
+
+/** G-8: the open review items (k.review_items, one line each) and the merge conflict's files (k.merge_conflict). */
+function reviewFacts(k) {
+  const items = Array.isArray(k.review_items) ? k.review_items.map(String) : [];
+  const files = Array.isArray(k.merge_conflict?.files) ? k.merge_conflict.files.map(String) : [];
+  return facts('Merge conflict', k.merge_conflict ? (files.length ? list2(files, true) : 'The merge conflicted') : null).concat(
+    facts('Review items', items.length ? list2(items) : null),
+    // The wiring spec's open items, read-only (ravenseat wiring <id> <item> --commit <sha> or --reject closes one).
+    facts('Open wiring', k.wiring_open?.length ? list2(k.wiring_open) : null),
+  );
+}
+
+/**
+ * (2) What stands in the way: waiting on (links to Decisions), the blockers, the checkpoint, the hold, the merge
+ * conflict, the open review items and wiring, then the action that clears it (Unhold, Clear block, the QA buttons).
+ * Null when nothing stands in the way and there is no such action.
+ */
+function blockersSection(k, col, spText, active) {
+  const rows = [
+    ...facts('Waiting on', waitingOnLinks(k, spText)),
+    ...(col === 'queue' && k.blockers.length ? facts('Blockers', list2(k.blockers.map(boardReason))) : []),
+    // PG-4: the staged plan's checkpoint, the same words as the card's badge tooltip (cards.js checkpointText).
+    ...facts('Checkpoint', k.checkpoint ? checkpointText(k.checkpoint) : null),
+    // A review card's hold reason is beside Take off hold (review); the owner's hold beside Unhold.
+    ...facts('On hold', k.parked && k.status !== 'review' ? waitText(k.parked) : null),
+    ...reviewFacts(k),
+    // PG-5: the sensitive zones the task meets (one line per zone), up here so they are seen before an action, not only
+    // in the folded Technical details.
+    ...facts('Sensitive zone', k.zone ? list2(k.zone.fact.split('\n')) : null),
+  ];
+  if (!rows.length && !active.length) return null;
+  return el(
+    'section',
+    { class: 'panel-blockers', 'aria-label': 'Blockers' },
+    rows.length ? el('dl', { class: 'facts' }, rows) : null,
+    active.length ? el('div', { class: 'actions panel-active' }, active) : null,
+  );
+}
+
+/** (5) The full mission, folded by default, without the file path in its heading. */
+function missionFold(k, d) {
+  const box = el(
+    'details',
+    { class: 'panel-details mission' },
+    el('summary', null, 'The mission'),
+    d?.mission ? markdown(d.mission.text) : el('p', { class: 'empty', text: d?.error ?? 'Fetching the mission …' }),
+  );
+  box.open = panelMissionOpen;
+  box.addEventListener('toggle', () => {
+    panelMissionOpen = box.open;
+    store.setItem(PANEL_MISSION_STORAGE, box.open ? 'open' : 'closed');
+  });
+  return box;
+}
+
+/** (6) "Reviews run by hand" in its own fold, closed by default (it is technical: packs, imports and commits). */
+function xreviewFold(section) {
+  if (!section) return null;
+  return el('details', { class: 'panel-details panel-xreview-fold' }, el('summary', null, 'Reviews run by hand'), section);
+}
+
 /** "+45 min", "+2 h", "+3 h 10 min", "+2 d 4 h": the time since the step before. */
 function historyGap(ms) {
   const min = Math.max(0, Math.round(ms / 60_000));
@@ -441,13 +613,13 @@ function xreviewSection(d) {
   const imports = Array.isArray(x?.imports) ? x.imports : [];
   const findings = Array.isArray(x?.findings) ? x.findings : [];
   if (!packs.length && !imports.length) return null;
-  const sha = (s) => el('code', { text: String(s ?? '').slice(0, 12) });
+  // UXD-2: the short commit (7 characters) on screen, the full one in the tooltip.
+  const sha = (s) => el('code', { text: String(s ?? '').slice(0, 7), title: String(s ?? '') });
   const when = (iso) => el('time', { datetime: String(iso ?? ''), text: iso ? localTime(iso) : '?' });
   const sev = (s) => `H ${s?.H ?? 0}, M ${s?.M ?? 0}, L ${s?.L ?? 0}`;
   return el(
     'section',
-    { class: 'panel-details panel-xreview', 'aria-label': 'Reviews run by hand' },
-    el('h3', { class: 'panel-xreview-title', text: 'Reviews run by hand' }),
+    { class: 'panel-xreview', 'aria-label': 'Reviews run by hand' },
     el(
       'ul',
       { class: 'history-list' },
@@ -473,7 +645,7 @@ function xreviewSection(d) {
               el(
                 'span',
                 { class: 'history-text' },
-                f.file ? el('code', { text: `${f.file}${Number.isInteger(f.line) ? `:${f.line}` : ''}` }) : null,
+                f.file ? fileCode(`${f.file}${Number.isInteger(f.line) ? `:${f.line}` : ''}`) : null,
                 ` ${String(f.excerpt ?? '')}`,
               ),
               el('span', { class: 'history-gap', text: f.verdict ?? 'open' }),
@@ -575,7 +747,7 @@ function drawPanel(fresh) {
   const details = el(
     'details',
     { class: 'panel-details' },
-    el('summary', null, 'Details', el('span', { class: 'panel-details-hint', text: status })),
+    el('summary', null, 'Technical details', el('span', { class: 'panel-details-hint', text: 'score, files, branch' })),
     el(
       'dl',
       { class: 'facts' },
@@ -585,38 +757,9 @@ function drawPanel(fresh) {
           (k.aging ? ' · older than usual for the class' : ''),
       ),
       k.aging ? facts('Age', agingText(k)) : [],
-      facts('On hold', k.parked ? waitText(k.parked) : null),
-      facts('Project', `${p?.title ?? k.project} (${k.project})`),
-      facts('Feature', k.feature),
-      // Link to the plan entry (switches to Plans with the entry open).
-      facts(
-        'Plan entry',
-        k.plan
-          ? el('button', {
-              type: 'button',
-              class: 'link-button',
-              text: [k.plan, window.QueuePlans?.title(k.plan)].filter(Boolean).join(' '),
-              onclick: () => {
-                closePanel();
-                window.QueuePlans?.openEntry(k.plan);
-              },
-            })
-          : null,
-      ),
-      // The GitHub issue (GH-2): a real link and a tab stop, opening in a new tab. The URL comes from the server
-      // (lib/issueLink.js issueView, the stored repo and number), never from issue text; only github.com is drawn.
-      facts(
-        'Issue',
-        k.issue && /^https:\/\/github\.com\//.test(k.issue.url)
-          ? el('a', {
-              class: 'issue-link',
-              href: k.issue.url,
-              target: '_blank',
-              rel: 'noopener noreferrer',
-              text: `${k.issue.label} on GitHub`,
-            })
-          : null,
-      ),
+      // UXD-2: project, feature, plan entry and issue are in the header; hold, waiting on, blockers, checkpoint and
+      // open wiring in the blockers part; acceptance and dependencies under the summary.
+      facts('Visual check', k.visual ? 'Needs a manual visual check after merge (the QA list)' : null),
       // The task's own reading material, narrowing the plan entry: the path, then the anchor and the role as badges.
       // Text only (el with text), so a path or an anchor can never become markup.
       facts(
@@ -649,33 +792,11 @@ function drawPanel(fresh) {
           )
         : [],
       facts('Area', areaTitle(k.area)),
-      facts('Depends on', depends_on.length ? depends_on : null),
       facts('Unlocks', unlocksOf),
-      facts(
-        'Waiting on',
-        k.waiting_on.length
-          ? list2(
-              k.waiting_on.map(
-                (v) =>
-                  `${v.sp}${v.resolved ? ' (resolved)' : ''}` +
-                  (spText.get(v.sp) ? `: ${spText.get(v.sp)}` : ''),
-              ),
-            )
-          : null,
-      ),
-      col === 'queue' && k.blockers.length ? facts('Blockers', list2(k.blockers)) : [],
-      // PG-4: the staged plan's checkpoint, the same words as the card's badge tooltip (cards.js checkpointText).
-      facts('Checkpoint', k.checkpoint ? checkpointText(k.checkpoint) : null),
-      // PG-5: the sensitive zones the task meets, the same words as the card's badge tooltip (one line per zone).
-      facts('Sensitive zone', k.zone ? list2(k.zone.fact.split('\n')) : null),
-      // The finish line, read-only (locked once the task has started; ravenseat edit --accept / --by owner changes it).
-      facts('Acceptance', k.acceptance?.length ? list2(k.acceptance) : null),
       facts('Done command', k.done_when ? el('code', { text: k.done_when }) : null),
       // The pre-start plan review (advisory by default) and the riskiest assumption the track tests first.
       facts('Plan review', k.plan_review || null),
       facts('Riskiest assumption', k.risk_first || null),
-      // The wiring spec's open items, read-only (ravenseat wiring <id> <item> --commit <sha> or --reject closes one).
-      facts('Open wiring', k.wiring_open?.length ? list2(k.wiring_open) : null),
       facts('Owner files', k.owned_files.length ? list2(k.owned_files, true) : null),
       facts('DB', k.owner_db.length ? list2(k.owner_db, true) : null),
       facts('Branch', branch),
@@ -700,8 +821,18 @@ function drawPanel(fresh) {
     store.setItem(PANEL_DETAILS_STORAGE, details.open ? 'open' : 'closed');
   });
   const history = historySection(d);
-  const xreview = xreviewSection(d);
+  const xreview = xreviewFold(xreviewSection(d));
+  const acts = actionsFor(k, col);
+  // (2) What stands in the way, and the one action that clears it (UXD-2: before the action row and the mission).
+  const blockers = blockersSection(k, col, spText, acts.active);
+  // (4) What the task must deliver and what it builds on, under the short summary.
+  const finish = facts('Acceptance', k.acceptance?.length ? list2(k.acceptance) : null).concat(
+    facts('Depends on', depends_on.length ? depends_on : null),
+  );
 
+  // UXD-2 (owner 17.12), the panel in this order: (1) the header with the status, project, size and links;
+  // (2) blockers and the active action; (3) the action row (2-3 main buttons and More); (4) the summary, the
+  // acceptance criteria and the dependencies; (5) the full mission, folded; (6) the technical details, folded.
   // replaceChildren writes a null part as the text "null" (seen while the task is fetched, with no description or
   // summary yet), so the parts are put through a list without the empty ones.
   const parts = [
@@ -713,30 +844,25 @@ function drawPanel(fresh) {
         null,
         el('span', { class: 'summary-id', text: k.id }),
         el('h2', { id: 'panel-title', text: k.title }),
+        panelMeta(k, found.col, p, status),
       ),
+      // UX-3: the panel's "?" toggletip (what the panel holds), before Close.
+      toggletip('panel.task', { label: 'the task panel' }),
       el(
         'button',
         { type: 'button', class: 'button-icon', 'aria-label': 'Close', onclick: closePanel },
         icon('close'),
       ),
     ),
+    blockers,
+    acts.row,
     description
       ? el('p', { class: 'panel-summary panel-description', text: description })
       : summary
         ? el('p', { class: 'panel-summary' }, inline(summary))
         : null,
-    actionsFor(k, col),
-    el(
-      'section',
-      { class: 'mission', 'aria-label': 'The mission' },
-      el('h3', {
-        class: 'mission-title',
-        text: d?.mission?.path ? `The mission (${d.mission.path})` : 'The mission',
-      }),
-      d?.mission
-        ? markdown(d.mission.text)
-        : el('p', { class: 'empty', text: d?.error ?? 'Fetching the mission …' }),
-    ),
+    finish.length ? el('dl', { class: 'facts panel-finish' }, finish) : null,
+    missionFold(k, d),
     details,
     history,
     xreview,
@@ -746,75 +872,80 @@ function drawPanel(fresh) {
   panel.scrollTop = scroll;
 }
 
+/**
+ * G-4: the owner's hold and the open block, each with its reason and the one button that clears it, or null. Only when
+ * the field exists, so a card without either gets nothing. Unhold = `ravenseat edit <id> --unhold`, Clear block =
+ * `ravenseat unblock <id>` (the board's actions unhold and unblock). A secret-found block is never cleared from here:
+ * that stays a terminal step (unblock also clears the scan's record).
+ */
+function holdBlockActions(k) {
+  const parts = [];
+  if (k.held)
+    parts.push(
+      el('p', { class: 'none', text: `Held by the owner: ${k.held.reason}` }),
+      el('button', {
+        type: 'button',
+        class: 'button button-muted',
+        text: 'Unhold',
+        title: 'Clears the hold: the task can start again (ravenseat edit --unhold).',
+        onclick: () => action({ type: 'unhold', id: k.id }, `${k.id}: the hold is cleared`),
+      }),
+    );
+  if (k.open_block && k.open_block !== 'secret-found')
+    parts.push(
+      el('p', { class: 'none', text: k.block ? blockText(k) : `Blocked by ${k.open_block}` }),
+      el('button', {
+        type: 'button',
+        class: 'button button-muted',
+        text: 'Clear block',
+        title: `Closes the open block ${k.open_block} (ravenseat unblock).`,
+        onclick: () => action({ type: 'unblock', id: k.id }, `${k.id}: ${k.open_block} closed`),
+      }),
+    );
+  return parts.length ? parts : null;
+}
+
+/**
+ * The task's actions (UXD-2): `active` holds what clears a blocker (Unhold, Clear block, the QA buttons; drawn in the
+ * blockers part), `row` the action row: 2-3 main buttons, then "More" with the rest (Pick myself, Send to cloud, hold,
+ * batch, select, Move to project, and Cancel task last, in the danger style). A proposed card's main button is Approve.
+ */
 function actionsFor(k, col) {
-  const box = el('div', { class: 'actions', 'aria-label': 'Actions' });
+  const main = [];
+  const active = [];
+  const notes = [];
+  // Behind "More": a fold, closed until clicked; it stays open for this card across redraws (panelMoreFor).
+  const box = el('div', { class: 'panel-more-items' });
+  if (k.status === 'proposed')
+    main.push(
+      el('button', {
+        type: 'button',
+        class: 'button button-filled',
+        text: 'Approve',
+        title: 'Approve the proposal: it joins the queue and can start (ravenseat approve).',
+        onclick: () => action({ type: 'approve', id: k.id }, `${k.id} is approved`),
+      }),
+    );
+  // Edit, Cancel task or Decline, and an open form (waiting and proposed), or the CLI hint (running and review).
+  const edit = [].concat(taskEditActions(k) ?? []);
+  const buttons = edit.filter((x) => x.tagName === 'BUTTON');
+  const forms = edit.filter((x) => x.tagName !== 'BUTTON');
+  const [editButton, stopButton] = buttons;
+  if (editButton) main.push(editButton);
+  // Decline answers a proposal, so it stays beside Approve; Cancel task goes last behind More.
+  if (stopButton && k.status === 'proposed') main.push(stopButton);
   if (col === 'queue') {
-    const name = el('input', {
-      id: 'pick-name',
-      type: 'text',
-      value: store.getItem('queue-board-name') ?? '',
-      autocomplete: 'off',
-    });
-    box.append(
+    main.push(
       el('button', {
         type: 'button',
         class: 'button button-muted',
         text: 'To the top of the queue',
         onclick: () => move({ id: k.id, top: true }, `${k.id} is at the top of the queue`),
       }),
-      el(
-        'div',
-        { class: 'field' },
-        el('label', { for: 'pick-name', text: 'Who is picking?' }),
-        name,
-      ),
-      el('button', {
-        type: 'button',
-        class: 'button button-filled',
-        text: 'Pick',
-        onclick: () => {
-          const by = name.value.trim();
-          if (!by) return message('Write who is picking.', true);
-          store.setItem('queue-board-name', by);
-          action({ type: 'pick', id: k.id, by }, `${k.id} is picked by ${by}`);
-        },
-      }),
     );
+    box.append(pickGroup(k));
     // Send the task to a cloud session (paste the package), and register that it is started there.
-    if (k.cloud?.suitable) {
-      const session = el('input', {
-        id: 'cloud-session',
-        type: 'text',
-        autocomplete: 'off',
-        placeholder: 'https://claude.ai/code/…',
-      });
-      box.append(
-        el('button', {
-          type: 'button',
-          class: 'button button-muted',
-          text: 'Copy cloud package',
-          onclick: () => copyCloudPackage([k.id]),
-        }),
-        el(
-          'div',
-          { class: 'field' },
-          el('label', { for: 'cloud-session', text: 'Link to the cloud session (optional)' }),
-          session,
-        ),
-        el('button', {
-          type: 'button',
-          class: 'button button-muted',
-          text: 'Started in cloud',
-          onclick: () =>
-            action(
-              { type: 'cloud-start', id: k.id, execution: session.value.trim() || undefined },
-              `${k.id} is started in the cloud`,
-            ),
-        }),
-      );
-      const field = cloudPackageField([k.id]);
-      if (field) box.append(field);
-    }
+    if (k.cloud?.suitable) box.append(cloudGroup(k));
   } else if (k.in_cloud) {
     // The cloud session is done (branch checked with git fetch by queue.mjs cloud done), or is canceled.
     const branch = el('input', {
@@ -823,13 +954,8 @@ function actionsFor(k, col) {
       autocomplete: 'off',
       placeholder: k.branch,
     });
-    box.append(
-      el(
-        'div',
-        { class: 'field' },
-        el('label', { for: 'cloud-branch', text: 'Branch the cloud pushed (empty = ' + k.branch + ')' }),
-        branch,
-      ),
+    // Main: Completed in cloud. Behind More: another branch name, Cancel cloud and the package.
+    main.push(
       el('button', {
         type: 'button',
         class: 'button button-filled',
@@ -840,12 +966,14 @@ function actionsFor(k, col) {
             `${k.id} is completed in the cloud and waiting for merge`,
           ),
       }),
-      el('button', {
-        type: 'button',
-        class: 'button button-muted',
-        text: 'Copy cloud package',
-        onclick: () => copyCloudPackage([k.id]),
-      }),
+    );
+    box.append(
+      el(
+        'div',
+        { class: 'field' },
+        el('label', { for: 'cloud-branch', text: 'Branch the cloud pushed (empty = ' + k.branch + ')' }),
+        branch,
+      ),
       el('button', {
         type: 'button',
         class: 'button button-outline',
@@ -854,10 +982,18 @@ function actionsFor(k, col) {
           action({ type: 'cloud-cancel', id: k.id }, `${k.id}: the cloud session is aborted, waiting again`),
       }),
     );
+    box.append(
+      el('button', {
+        type: 'button',
+        class: 'button button-muted',
+        text: 'Copy cloud package',
+        onclick: () => copyCloudPackage([k.id]),
+      }),
+    );
     const field = cloudPackageField([k.id]);
     if (field) box.append(field);
   } else if (k.status === 'picked') {
-    box.append(
+    main.push(
       el('button', {
         type: 'button',
         class: 'button button-muted',
@@ -867,50 +1003,163 @@ function actionsFor(k, col) {
       }),
     );
   } else if (k.status === 'done' && (k.qa_status === 'waiting' || k.qa_status === 'deviation')) {
+    active.push(...qaButtons(k));
+  }
+  // G-4: the owner's hold and the open block, with Unhold and Clear block (only when there is one).
+  const holdBlock = holdBlockActions(k);
+  if (holdBlock) active.push(...holdBlock);
+  // B21: "Add to focus" / "Remove from focus" in the row ("Add to focus at …" behind More), or what step covers the
+  // task as a note (views.js focusActions).
+  const inFocus = [].concat(focusActions(k) ?? []);
+  for (const x of inFocus) {
+    if (x.tagName !== 'BUTTON') notes.push(x);
+    else if (x.textContent === 'Add to focus at …') box.append(x);
+    else main.push(x);
+  }
+  // Select and act (same dialog with preview as the selection menu). A review card's hold is a main action.
+  const mark = markButtons(k, col);
+  if (mark && col === 'review') main.push(...mark);
+  else if (mark) box.append(...mark); // the select group: select, chain, feature, hold and the batch queue
+  if (MARKABLE_COLUMNS.has(col))
     box.append(
       el('button', {
         type: 'button',
-        class: 'button button-filled',
-        text: 'QA ok',
-        title: 'Mark the visual check as passed; the task leaves the QA list',
-        onclick: () => action({ type: 'qa-ok', id: k.id }, `${k.id}: QA ok`),
+        class: 'button button-outline',
+        text: 'Move to project …',
+        title: 'Move the task to another project or feature. You see the change before it is saved.',
+        onclick: () => openBulk('project', [k.id]),
       }),
     );
-    if (k.qa_status === 'waiting') {
-      const text = el('textarea', { id: 'qa-text', rows: 3 });
-      box.append(
-        el(
-          'div',
-          { class: 'field' },
-          el('label', { for: 'qa-text', text: 'What is wrong, and where?' }),
-          text,
-        ),
-        el('button', {
-          type: 'button',
-          class: 'button button-fare',
-          text: 'QA deviation',
-          onclick: () => {
-            const s = text.value.trim();
-            if (!s) return message('Write what is wrong, and where.', true);
-            action(
-              { type: 'qa-deviation', id: k.id, text: s },
-              `${k.id}: QA deviation, fix task added to the queue`,
-            );
-          },
-        }),
-      );
-    }
+  // Cancel task and its form last behind More (the button in the danger style); the open Edit form under the row.
+  if (stopButton && k.status !== 'proposed') box.append(stopButton);
+  for (const x of forms) {
+    if (x.classList.contains('task-cli-hint') || (t.taskForm?.mode === 'cancel' && k.status !== 'proposed')) box.append(x);
+    else notes.push(x);
   }
-  // B21: "Add to focus" / "Remove from focus", or what step covers the task (views.js focusActions).
-  const inFocus = focusActions(k);
-  if (inFocus) box.append(...[].concat(inFocus)); // one element, or two buttons for a task outside the focus
-  // Cancel, decline and edit (waiting and proposed), or the CLI hint for running and review.
-  const edit = taskEditActions(k);
-  if (edit) box.append(...[].concat(edit));
-  // Select and act (same dialog with preview as the selection menu).
-  const mark = markButtons(k, col);
-  if (mark) box.append(mark);
-  if (!box.children.length)
-    box.append(el('p', { class: 'none', text: 'No actions for this status.' }));
-  return box;
+  const row = el('div', { class: 'actions panel-actions', 'aria-label': 'Actions' }, main);
+  if (box.children.length) {
+    const more = el('details', { class: 'panel-more' }, el('summary', { class: 'button button-outline', text: 'More' }), box);
+    more.open = panelMoreFor === k.id;
+    more.addEventListener('toggle', () => {
+      panelMoreFor = more.open ? k.id : null;
+    });
+    row.append(more);
+  }
+  row.append(...notes);
+  if (!row.children.length && !active.length) row.append(el('p', { class: 'none', text: 'No actions for this status.' }));
+  return { active, row: row.children.length ? row : null };
+}
+
+/** "Pick myself" behind More: who picks, then Pick (a person takes the task instead of an agent). */
+function pickGroup(k) {
+  const name = el('input', {
+    id: 'pick-name',
+    type: 'text',
+    value: store.getItem('queue-board-name') ?? '',
+    autocomplete: 'off',
+  });
+  return el(
+    'fieldset',
+    { class: 'panel-more-group' },
+    el('legend', { text: 'Pick myself' }),
+    el('div', { class: 'field' }, el('label', { for: 'pick-name', text: 'Who is picking?' }), name),
+    el('button', {
+      type: 'button',
+      class: 'button button-muted',
+      text: 'Pick',
+      onclick: () => {
+        const by = name.value.trim();
+        if (!by) return message('Write who is picking.', true);
+        store.setItem('queue-board-name', by);
+        action({ type: 'pick', id: k.id, by }, `${k.id} is picked by ${by}`);
+      },
+    }),
+  );
+}
+
+/** "Send to cloud" behind More: copy the package, the session link (optional), and Started in cloud. */
+function cloudGroup(k) {
+  const session = el('input', {
+    id: 'cloud-session',
+    type: 'text',
+    autocomplete: 'off',
+    placeholder: 'https://claude.ai/code/…',
+  });
+  return el(
+    'fieldset',
+    { class: 'panel-more-group' },
+    el('legend', { text: 'Send to cloud' }),
+    el('button', {
+      type: 'button',
+      class: 'button button-muted',
+      text: 'Copy cloud package',
+      onclick: () => copyCloudPackage([k.id]),
+    }),
+    el('div', { class: 'field' }, el('label', { for: 'cloud-session', text: 'Link to the cloud session (optional)' }), session),
+    el('button', {
+      type: 'button',
+      class: 'button button-muted',
+      text: 'Started in cloud',
+      onclick: () =>
+        action({ type: 'cloud-start', id: k.id, execution: session.value.trim() || undefined }, `${k.id} is started in the cloud`),
+    }),
+    cloudPackageField([k.id]),
+  );
+}
+
+/** QA ok, and QA deviation, whose comment box opens on click (qaCommentFor), not before. */
+function qaButtons(k) {
+  const out = [
+    el('button', {
+      type: 'button',
+      class: 'button button-filled',
+      text: 'QA ok',
+      title: 'Mark the visual check as passed; the task leaves the QA list',
+      onclick: () => action({ type: 'qa-ok', id: k.id }, `${k.id}: QA ok`),
+    }),
+  ];
+  if (k.qa_status !== 'waiting') return out;
+  const open = qaCommentFor === k.id;
+  out.push(
+    el('button', {
+      type: 'button',
+      class: 'button button-outline',
+      id: 'qa-deviation-button',
+      text: 'QA deviation',
+      'aria-expanded': String(open),
+      title: 'Write what is wrong, and where; a fix task is added to the queue',
+      onclick: () => {
+        // cicd-RV76 (UXD-2 review design L3): closing and opening the box again on the same card keeps the text;
+        // only another card starts with an empty box.
+        if (!open && qaDraftFor !== k.id) qaDraft = '';
+        qaDraftFor = k.id;
+        qaCommentFor = open ? null : k.id;
+        drawPanel(true);
+        // cicd-RV76 (UXD-2 review design#2 L1): after closing, focus goes back to the QA deviation button, not the page.
+        panel.querySelector(open ? '#qa-deviation-button' : '#qa-text')?.focus();
+      },
+    }),
+  );
+  if (!open) return out;
+  const text = el('textarea', { id: 'qa-text', rows: 3 });
+  text.value = qaDraft;
+  text.addEventListener('input', () => {
+    qaDraft = text.value;
+  });
+  out.push(
+    el('div', { class: 'field' }, el('label', { for: 'qa-text', text: 'What is wrong, and where?' }), text),
+    el('button', {
+      type: 'button',
+      class: 'button button-fare',
+      text: 'Send QA deviation',
+      onclick: () => {
+        const s = text.value.trim();
+        if (!s) return message('Write what is wrong, and where.', true);
+        qaCommentFor = null;
+        qaDraft = '';
+        action({ type: 'qa-deviation', id: k.id, text: s }, `${k.id}: QA deviation, fix task added to the queue`);
+      },
+    }),
+  );
+  return out;
 }

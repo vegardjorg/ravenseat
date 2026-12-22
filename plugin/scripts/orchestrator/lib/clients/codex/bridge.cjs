@@ -35,6 +35,7 @@
 
 const hooks = require('./hooks.js');
 const trust = require('../trust.cjs');
+const jsonAnswer = require('../jsonAnswer.cjs');
 
 const MAX_BYTES = 1024 * 1024;
 const DEADLINE_MS = 4000;
@@ -77,17 +78,12 @@ function withDeadline(promise, ms, onTimeout) {
   return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
 
-/** The whole input as one buffer, refused over maxBytes. */
-async function readBounded(input, maxBytes) {
-  let size = 0;
-  const chunks = [];
-  for await (const chunk of input) {
-    const bytes = Buffer.from(chunk);
-    size += bytes.length;
-    if (size > maxBytes) throw new Error('Hook input exceeds the size limit');
-    chunks.push(bytes);
-  }
-  return Buffer.concat(chunks);
+/**
+ * The whole input as text, refused over maxBytes or when it has not ended in timeoutMs (the run's deadline). The one
+ * copy is ../jsonAnswer.cjs (HOOKS-1), shared with antigravity/bridge.cjs and the user hooks.
+ */
+function readBounded(input, maxBytes, timeoutMs = DEADLINE_MS) {
+  return jsonAnswer.readBounded(input, { maxBytes, timeoutMs });
 }
 
 /**
@@ -98,7 +94,7 @@ async function run({ input, output, error, policyModule, timeoutMs = DEADLINE_MS
   try {
     const answer = await withDeadline(
       (async () => {
-        const raw = checkPayload(JSON.parse((await readBounded(input, maxBytes)).toString('utf8')));
+        const raw = checkPayload(jsonAnswer.parseObject(await readBounded(input, maxBytes, timeoutMs), { maxBytes }));
         // The resolver binds the Codex session and agent to a trusted Ravenseat attempt or orchestrator record.
         const runContext = await policyModule.resolveContext(raw);
         return hooks.evaluate(raw, { policy: policyModule.decide, runContext });

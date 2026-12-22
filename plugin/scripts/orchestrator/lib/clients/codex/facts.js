@@ -1,11 +1,15 @@
 // =============================================================
 // clients/codex/facts.js: the Codex CLI facts the adapter builds its command from, each with source and date.
 //
-// TO BE CHECKED: none of these was run against an installed codex in this change (the track did not run codex). Check
-// each one against `codex --help` and `codex exec --help` of the installed version before the owner relies on the
-// printed command, and update VERIFIED with the version and the date when done. A wrong flag makes codex stop with a
-// usage error before it reads anything, so a mistake here costs a rerun, never a write: the sandbox flag is the one
-// that matters, and the command always names it.
+// CHECKED (CXW-1, 2026-12-19): every value in FLAGS matches `codex --help` and `codex exec --help` of codex-cli 0.179.0
+// (exec subcommand, -s/--sandbox with possible value read-only, -C/--cd <DIR>, -o/--output-last-message <FILE>).
+// TO BE CHECKED: only the flag names and values above are confirmed. The behaviour claims in the FLAGS comment below
+// are not in the help text: that exec's sandbox default is read-only; that read-only mode runs only read-only
+// commands, writes nothing and has no network; and that the codex process, not the sandboxed agent, writes the
+// --output-last-message file (so it works in read-only mode). None of them changes the command it builds.
+// Recheck after a codex upgrade and update SOURCE.checkedAgainstHelp. A wrong flag makes codex stop with a usage
+// error before it reads anything, so a mistake here costs a rerun, never a write.
+// NOT VERIFIED: HOOKS (the hook file and its shape) is not in the help text and has not met a real codex.
 //
 // Source: plans/client-adapter-plan.md (checked against the Codex docs 2026-11-03) and
 // plans/runner-support-research-2026-12-06.md, section 3 ("Codex CLI"), owner 06.12 (read-only Codex first).
@@ -16,7 +20,7 @@
 /** Where the facts come from and when they were last checked against an installed codex (null: not yet). */
 const SOURCE = Object.freeze({
   docs: 'plans/client-adapter-plan.md (Codex docs, 2026-11-03)',
-  checkedAgainstHelp: null,
+  checkedAgainstHelp: 'codex-cli 0.179.0, 2026-12-19',
 });
 
 /**
@@ -38,4 +42,19 @@ const FLAGS = Object.freeze({
   lastMessage: '--output-last-message',
 });
 
-module.exports = { SOURCE, FLAGS };
+/**
+ * Where Codex reads its hooks, for ./setupApply.js (CODEX-HOST-SETUP-1). NOT VERIFIED (build plan A4, B6): the folder,
+ * the file and the shape come from ./setupPlan.js, the prototype's reading of the Codex hook docs (7 Dec 2026), not from
+ * the help text or a real run. `verified` stays false until a real codex has run a hook from a file setup wrote; setup
+ * prints that on every run. Whether the hooks fire inside Codex subagents is a separate open probe.
+ *   homeEnv   the environment variable that moves Codex's folder; when unset or empty, homeDir under the user's home
+ *   file      the hook file in that folder, JSON: { "hooks": { "<Event>": [ { "hooks": [ { "type": "command", ... } ] } ] } }
+ */
+const HOOKS = Object.freeze({
+  homeEnv: 'CODEX_HOME',
+  homeDir: '.codex',
+  file: 'hooks.json',
+  verified: false,
+});
+
+module.exports = { SOURCE, FLAGS, HOOKS };

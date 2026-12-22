@@ -32,7 +32,7 @@ import { configSavedLine, guardWeakening, logWeakened } from './settings.mjs';
 import { linkProblems, linkProblemsJson, printLinkWarning } from './taskLinksCheck.mjs';
 import { notBuildingLines } from './notBuilding.mjs';
 import { issueArg } from './issues.mjs';
-import { expandOwnedGlobs, newPathsThatExist, takenIdHints } from './add.mjs';
+import { callerHints, expandOwnedGlobs, newPathsThatExist, takenIdHints } from './add.mjs';
 
 // Loaded on first use (SPD-6): only `add` needs these, so init, mode and classify skip them. The paths stay static
 // strings, so scripts/test-changed.mjs still follows them; require caches, so a second call costs a lookup.
@@ -207,6 +207,22 @@ export function cmdMode() {
   if (want === 'lite') console.log(LM.switchLine(CLI));
 }
 
+/** The most a lite add takes from stdin (DX-1): a mission, not a file dump. */
+export const STDIN_MAX_BYTES = 20 * 1024;
+/**
+ * Lite add's stdin text (DX-1): the trailing newlines cut, refused when empty or over STDIN_MAX_BYTES.
+ * @returns {{ text: string, firstLine: string, error?: undefined } | { error: string }}
+ */
+export function stdinText(raw, max = STDIN_MAX_BYTES) {
+  const s0 = String(raw ?? '');
+  const s = s0.charCodeAt(0) === 0xfeff ? s0.slice(1) : s0; // a BOM from PowerShell's pipe is not part of the text
+  if (Buffer.byteLength(s, 'utf8') > max) return { error: `stdin is over ${Math.round(max / 1024)} kB; put the mission in a file (--mission <path>)` };
+  const text = s.replace(/(\r?\n)+$/, '');
+  if (!text.trim()) return { error: 'stdin is empty (--mission - reads the mission from stdin)' };
+  const firstLine = text.split(/\r?\n/).find((l) => l.trim())?.trim() ?? '';
+  return { text, firstLine };
+}
+
 /** `ravenseat add` (the usage is at the top of queue.mjs). */
 export function cmdAdd() {
   const LITE = LM.isLite(CONFIG);
@@ -224,14 +240,28 @@ export function cmdAdd() {
     '--description', '--issue', '--risk-first', '--no-criteria-reason', '--expect-changed', '--reason',
   ])[0];
   let source = val('--file') ? fs.readFileSync(val('--file'), 'utf8') : val('--json');
-  if (!source && quickTitle != null) {
+  // DX-1: lite `--mission -` (and a title `-`) reads the text from stdin; with no title, the first line is the title.
+  // Stdin is read only when `-` is given, so a plain add never waits on an open pipe.
+  const missionDash = val('--mission') === '-';
+  let title = quickTitle;
+  let mission = val('--mission');
+  if (!source && LITE && (missionDash || quickTitle === '-')) {
+    const s = stdinText(fs.readFileSync(0, 'utf8'));
+    if (s.error) refuse(`Nothing added: ${s.error}`, read().projects);
+    if (missionDash) mission = s.text;
+    if (quickTitle == null || quickTitle === '-') {
+      title = s.firstLine;
+      if (!missionDash && s.text !== s.firstLine) mission = s.text;
+    }
+  }
+  if (!source && title != null) {
     if (!LITE)
       die(
         `add requires --file <task.json> or --json '{...}' in full mode (a title alone works in lite mode: ${CLI} mode lite)`,
       );
     const q = LM.quickTask({
-      title: quickTitle,
-      mission: val('--mission'),
+      title,
+      mission,
       priority: val('--priority'),
       files: val('--files'),
       depends: val('--depends'),
@@ -275,6 +305,9 @@ export function cmdAdd() {
   // GRANT-FILTER-1 review M1 (round 2): who approved a task is written only by `approve --by` (cli/owner.mjs
   // cmdApprove), never by the add's JSON: lib/grantDecision.js ownerApproved reads it, so a task cannot approve itself.
   for (const n of newOnes) if (n && typeof n === 'object') delete n.approved_by;
+  // WEEKEND-REVIEW-1: the rounds and their owner answers are the queue's own record; reviewers get the answers stored
+  // with `by` owner as mission overrides (lib/logic/results.js missionOverrides), so an add never brings its own.
+  for (const n of newOnes) if (n && typeof n === 'object') delete n.resumed;
   if (combined && !newOnes.length && !Object.keys(newQuestion ?? {}).length)
     refuse('Nothing to add (both tasks and question are empty).', read().projects);
   // --accept "<criterion>" (repeatable): the acceptance criteria of the ONE task added (lib/doneCheck.js; locked once
@@ -355,7 +388,8 @@ export function cmdAdd() {
   const addErrors = [];
   for (const n of newOnes) {
     if (!n || typeof n !== 'object') continue;
-    const { errors } = sc().addCheckLines(withMissionText(n), { config: CONFIG, baseFiles, lite: LITE, ravenseat: CLI });
+    // TASKQ-HINTS-1: a track's proposal is never strict (the owner decides the rest on approval).
+    const { errors } = sc().addCheckLines(withMissionText(n), { config: CONFIG, baseFiles, lite: LITE, ravenseat: CLI, proposal: Boolean(track) });
     for (const e of errors) addErrors.push(`${n.id ?? '(without id)'}: ${e}`);
   }
   if (addErrors.length) refuse(`Nothing added${newOnes.length > 1 ? ` (${newOnes.length} tasks checked together, none written)` : ''}:\n  ${addErrors.join('\n  ')}`, read().projects);
@@ -618,7 +652,15 @@ export function cmdAdd() {
   // PLAN-1: the add checks' lines (lib/startChecks.js addCheckLines): a missing owned file that may be new, a new_files
   // entry that exists, the test file of an owned source file, files shared with another task without a depends_on path,
   // a temporary path, an efficiency task without its measurement. Not for a track's proposal (as the start checks).
-  const addLines = track ? [] : addCheckAfter(newOnes, baseFiles);
+  // TASKQ-HINTS-1: and the test files that import an owned source file directly (lib/ownershipHints.js testImporterHints).
+  const addLines = track
+    ? []
+    : [
+        ...addCheckAfter(newOnes, baseFiles),
+        ...callerHints(newOnes.map(withMissionText), { ravenseat: CLI }),
+        ...(LITE ? [] : require('./lib/ownershipHints.js').testImporterHints(newOnes.map(withMissionText), { root: GIT_ROOT, ravenseat: CLI })),
+      ];
+  for (const l of require('./lib/lifecycle.js').taskAdded(newOnes.filter((n) => added.result.some((r) => r.id === n.id)), { edit })) (a.includes('--answer-json') ? console.error : console.log)(l);
   // --answer-json (the board and scripts): one JSON line instead of the text, with the link problems in it.
   if (a.includes('--answer-json')) {
     console.log(
@@ -698,6 +740,7 @@ export function cmdAdd() {
     const cw = TF.clientWarning(n);
     if (cw) console.log(cw);
   }
+  for (const n of newOnes) { const w = require('./lib/doneCheck.js').doneWhenWarning(n.id, n.done_when, { root: GIT_ROOT }); if (w) console.log(w); }
   for (const line of descriptionWarning) console.log(line);
   for (const line of notBuilding) console.log(line);
   if (largeBatch) console.log(largeBatch);
@@ -734,7 +777,14 @@ export function cmdAdd() {
         if (!(noFiles && l.startsWith(`WARNING: ${n.id}: class `) && l.includes('with no owned_files'))) console.log(l);
     // FEEDBACK #77: invisible or control characters in the mission (a bidi override the author meant as escape text),
     // one line naming the code points (lib/helperScan.js hiddenCharWarning). The mission file is read when it is one.
-    { const mn = require('./missionText.js').mustNeverWarning(n, { gates: CONFIG.gates, protectedPaths }); if (mn) console.log(mn); }
+    // TASKQ-HINTS-1: an orchestrator-written guard task already got the same WARNING from addCheckLines (guardWordLine).
+    {
+      const mn = require('./missionText.js').mustNeverWarning(n, { gates: CONFIG.gates, protectedPaths });
+      if (mn && !addLines.some((l) => l.startsWith(`WARNING: ${n.id}: a guard task (`))) console.log(mn);
+    }
+    // TASKQ-HINTS-1: not in lite mode, and not for a mechanical add (lib/startChecks.js failurePathsWanted).
+    if (!track && sc().failurePathsWanted(n, { lite: LITE }))
+      for (const l of require('./missionText.js').failurePathsCheck(n, readMission(n).text).lines) console.log(l);
     const hidden = require('./lib/helperScan.js').hiddenCharWarning(n.id, readMission(n).text, 'mission');
     if (hidden) console.log(hidden);
   }

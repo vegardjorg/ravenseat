@@ -12,7 +12,9 @@
 //   - one context point per build agent, "near the cap" over 80 % of the cap,
 //   - the machine section counts limited and stopped fills per day, the gate queue wait, and buckets the gate time by
 //     the tracks running when the gate started,
-//   - the quality section has the gate health and the findings per source and severity, deferred and fixed.
+//   - the quality section has the gate health and the findings per source and severity, deferred and fixed,
+//   - ST-B: the all-in cost per merged task over the page window (usd null without a merged task, the orchestrator
+//     share and its warning, the window before), the direct median, the 24 h open-question warning and top.growing.
 // =============================================================
 import { describe, it, expect } from 'vitest';
 
@@ -79,6 +81,66 @@ describe('top figures', () => {
     expect(q.pace_pct).toBe(120);
     expect(q.warn).toBe(true);
     expect(X.weekQuota({ seven_day: { used_percentage: 60, resets_at: (now - 1000) / 1000 } }, now)).toBeNull();
+  });
+});
+
+describe('ST-B: the top tiles\' backend figures over the page window', () => {
+  const D = 24 * H;
+  // A and B merged 9 h ago (measured 3 and 1 USD), P 10 days ago (5 USD): P is in the 14-day window, and in the
+  // window before when the page shows 7 days.
+  const queue = { tasks: [task('A', { cost: { usd: 3 } }), task('B', { cost: { usd: 1 } }), task('P', { done: iso(10 * D), cost: { usd: 5 } })] };
+  // One orchestrator session: its own cost 1 then 3 (cumulative), both read in the window: 3 USD.
+  const session = (min: number, own: number) => ({ time: iso(min), usage_at: iso(min), event: 'session', session_id: 'S', orchestrator: true, usd: own, own_usd: own });
+  const sessions = [session(120, 1), session(60, 3)];
+  const top = (q: object, extra: Record<string, unknown> = {}) =>
+    X.sections({ queue: q, rows: [], statistics: S.statistics(q, [], { now }), now, ...extra }).top;
+
+  it('costAllIn without a merged task: usd null, the orchestrator still in the total and the share', () => {
+    const c = top({ tasks: [] }, { eventRows: sessions }).costAllIn;
+    expect(c).toMatchObject({ merged: 0, usd: null, total_usd: 3, orchestrator_usd: 3, direct_median: null, previous: null });
+    // No subagent cost at all: the orchestrator is the whole measured cost, over the 30 % warning.
+    expect(c).toMatchObject({ share_pct: 100, warn: true, warn_pct: 30 });
+    // No session: no share and no warning.
+    expect(top({ tasks: [] }).costAllIn).toMatchObject({ usd: null, total_usd: 0, share_pct: null, warn: false });
+  });
+
+  it('costAllIn: the subagents plus the orchestrator per merged task, the direct median and the window before', () => {
+    const c = top(queue, { eventRows: sessions, windowDays: 7 }).costAllIn;
+    // 7 days: A and B merged (3 + 1) plus the orchestrator's 3 = 7 over 2 tasks; P (5) is the window before.
+    expect(c).toMatchObject({ merged: 2, total_usd: 7, usd: 3.5, orchestrator_usd: 3, direct_median: 2, previous: 5 });
+    // 14 days: P is in the window; nothing merged in the 14 days before it.
+    const w = top(queue, { eventRows: sessions }).costAllIn;
+    expect(w).toMatchObject({ merged: 3, total_usd: 12, usd: 4, direct_median: 3, previous: null });
+  });
+
+  it('costAllIn: the share stays under the warning when the subagents cost most', () => {
+    // A Haiku track for A with 20M output tokens: 10 USD at the Haiku 5 price (0.5 per 1M).
+    const rows = [{ time: iso(60), event: 'done', agent_id: 'h1', agent_type: 'track', track: 'A', model: 'claude-haiku-5-5', tokens: { output: 20_000_000 } }];
+    const c = X.sections({ queue, rows, eventRows: [...rows, ...sessions], statistics: S.statistics(queue, rows, { now }), now, windowDays: 7 }).top.costAllIn;
+    expect(c.total_usd).toBeCloseTo(13, 2);
+    expect(c.usd).toBeCloseTo(6.5, 2);
+    expect(c.share_pct).toBeCloseTo(23.1, 1);
+    expect(c.warn).toBe(false);
+  });
+
+  it('waiting.oldest_warn: an open question warns only past 24 h', () => {
+    const waitingSince = (min: number) => ({ tasks: [task('W', { status: 'waiting', waiting_on: ['Q1'], added_at: iso(min), done: undefined })] });
+    const at = top(waitingSince(24 * H)).waiting;
+    expect(at).toMatchObject({ oldest_min: 1440, oldest_warn: false, oldest_warn_min: 1440 });
+    expect(top(waitingSince(24 * H + 1)).waiting.oldest_warn).toBe(true);
+    expect(top({ tasks: [] }).waiting).toMatchObject({ open: 0, oldest_min: null, oldest_warn: false });
+  });
+
+  it('top.growing: queueStatistics\' two-week figure wins; without it, net > 0 in both of the last two weeks', () => {
+    const grow = (statistics: object) => X.sections({ queue: { tasks: [] }, rows: [], statistics, now }).top.growing;
+    const days = (n: number, first: { in: number; out: number }, last: { in: number; out: number }) =>
+      Array.from({ length: n }, (_, i) => (i < n - 7 ? first : last));
+    expect(grow({ inOutPerDay: [], keyFigures: { growing: true } })).toBe(true);
+    expect(grow({ inOutPerDay: days(14, { in: 2, out: 1 }, { in: 2, out: 1 }), keyFigures: { growing: false } })).toBe(false);
+    expect(grow({ inOutPerDay: days(14, { in: 2, out: 1 }, { in: 2, out: 1 }), keyFigures: {} })).toBe(true);
+    // The week before shrank: not growing. Fewer than 14 days: too few for the fallback.
+    expect(grow({ inOutPerDay: days(14, { in: 0, out: 1 }, { in: 2, out: 1 }), keyFigures: {} })).toBe(false);
+    expect(grow({ inOutPerDay: days(13, { in: 2, out: 1 }, { in: 2, out: 1 }), keyFigures: {} })).toBe(false);
   });
 });
 
@@ -322,5 +384,45 @@ describe('ST-DATA-1: kept gate fields, the gate window, the orchestrator cost an
     expect(out.cost.expensive.map((e: { id: string }) => e.id)).toEqual(['A']);
     const whole = X.sections({ queue, rows: [], statistics: S.statistics(queue, [], { now }), now });
     expect(whole.cost.expensive.map((e: { id: string }) => e.id)).toEqual(['A', 'CX']);
+  });
+});
+
+// BR-3: fix rounds per accepted task, grouped by the brief set stamped at start (versions left out of the set name).
+describe('BR-3: fix rounds per task by brief set', () => {
+  const fix = (round: number) => ({ reason: 'fix', round });
+  const queue = {
+    tasks: [
+      task('B1', { resumed: [fix(1), fix(2)] }),
+      task('B2'),
+      task('N1', { briefs: ['R@aaaaaa', 'P@bbbbbb'], resumed: [fix(1)] }),
+      task('N2', { briefs: ['P@cccccc', 'R@aaaaaa'] }),
+      task('N3', { briefs: [] }),
+      // Not counted: a fix task (counts with the task it fixes), one not done, one done before the 28-day window.
+      task('F1', { fixes: 'N1', briefs: ['R@aaaaaa'] }),
+      task('W1', { status: 'running', briefs: ['R@aaaaaa'] }),
+      task('O1', { done: iso(40 * 24 * H), briefs: ['G@dddddd'] }),
+      // A non-fix resume is not a fix round.
+      task('N4', { briefs: ['G@eeeeee', 'R@aaaaaa', 'P@bbbbbb'], resumed: [{ reason: 'continue', round: 1 }] }),
+    ],
+  };
+
+  it('one row with its own key; each set with its tasks and fix rounds per task, the largest set first', () => {
+    const b = X.briefSetSection({ queue, now });
+    expect(b.groups).toEqual([
+      { set: 'before briefs', tasks: 2, rounds: 2, per_task: 1 },
+      { set: 'P+R', tasks: 2, rounds: 1, per_task: 0.5 },
+      { set: 'G+P+R', tasks: 1, rounds: 0, per_task: 0 },
+      { set: 'no brief', tasks: 1, rounds: 0, per_task: 0 },
+    ]);
+    expect(b.rows).toHaveLength(1);
+    expect(b.rows[0].key).toBe('fixRoundsByBriefs');
+    expect(b.rows[0].label).toBe('Fix rounds per task by brief set');
+    expect(b.rows[0].text).toBe('before briefs 1 (2 tasks) · P+R 0.5 (2 tasks) · G+P+R 0 (1 task) · no brief 0 (1 task)');
+  });
+
+  it('has no rows without an accepted task, so the board hides the fold; sections carries it', () => {
+    expect(X.briefSetSection({ queue: { tasks: [task('W', { status: 'running' })] }, now }).rows).toEqual([]);
+    const all = X.sections({ queue, rows: [], statistics: S.statistics(queue, [], { now }), now });
+    expect(all.briefs.rows[0].key).toBe('fixRoundsByBriefs');
   });
 });

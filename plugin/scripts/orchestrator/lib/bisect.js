@@ -18,7 +18,7 @@
 //   5. the links are removed first (a junction removed with the copy could empty the main folder), then the copy.
 // merge --batch (lib/batchMerge.js) finds a culprit inside a batch that is not merged yet, with gate runs on rebuilt
 // chains; here the merges are already on the base, so git's own bisect over the first-parent line is the tool. Its
-// merge-subject reader (lib/pushBatch.js queueIdFromMerge) is shared with lib/undoMerge.js.
+// task reader (lib/pushBatch.js taskIdFromCommit: the Queue-Task trailer, then the merge subject) is shared with lib/undoMerge.js.
 //
 // Pure parts: parseFirstBad, culpritOf, resultLines, and (BISECT-BASE-1) sharedRed, baseRedHow, confirmOnBase: the base
 // check lib/batchMerge.js runBatch runs before a batch culprit is blamed (BASE-RED). The I/O is runBisect (git and the
@@ -31,7 +31,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { queueIdFromMerge } = require('./pushBatch.js');
+const { taskIdFromCommit, TASK_TRAILER_FORMAT } = require('./pushBatch.js');
 
 const short = (sha) => String(sha ?? '').slice(0, 12);
 /** How far back the good end goes when none is given: this many first-parent commits before the bad end. */
@@ -47,15 +47,16 @@ function parseFirstBad(text) {
 }
 
 /**
- * The queue task of a commit on the base's first-parent line, or null (a commit by hand): a merge whose subject is a
- * queue branch merge, else a task whose recorded merge_commit is this sha. Pure.
- * @param {{ sha: string, parents: string[], subject: string }} row
+ * The queue task of a commit on the base's first-parent line, or null (a commit by hand): the Queue-Task trailer
+ * (GITFLOW-1, also a one-parent squash merge) or a merge whose subject is a queue branch merge, else a task whose
+ * recorded merge_commit is this sha. Pure.
+ * @param {{ sha: string, parents: string[], subject: string, trailer?: string }} row
  * @param {object[]} tasks the queue's tasks (with the archive)
  * @returns {{ id: string, title: string, files: string[], known: boolean } | null}
  */
 function culpritOf(row, tasks = [], prefix = 'queue/') {
   const list = Array.isArray(tasks) ? tasks : [];
-  const fromSubject = row?.parents?.length > 1 ? queueIdFromMerge(row.subject, prefix) : null;
+  const fromSubject = row ? taskIdFromCommit(row, prefix) : null;
   const task = fromSubject ? list.find((t) => t?.id === fromSubject) : list.find((t) => t?.merge_commit && t.merge_commit === row?.sha);
   const id = fromSubject ?? task?.id ?? null;
   if (!id) return null;
@@ -218,10 +219,11 @@ function runBisect({ gitRoot, cmd, base = 'main', good = null, bad = null, tasks
     for (let i = 0; i < 64; i++) {
       const first = parseFirstBad(text);
       if (first) {
-        const row = main(['log', '-1', '--format=%H%x1f%P%x1f%s', first]).out.split('\x1f');
+        const row = main(['log', '-1', `--format=%H%x1f%P%x1f%s%x1f${TASK_TRAILER_FORMAT}`, first]).out.split('\x1f');
         const parents = (row[1] ?? '').trim() ? row[1].trim().split(/\s+/) : [];
-        const subject = row[2] ?? '';
-        return result({ ok: true, sha: first, subject, steps, culprit: culpritOf({ sha: first, parents, subject }, tasks, prefix) });
+        const subject = (row[2] ?? '').trim();
+        const trailer = (row[3] ?? '').trim();
+        return result({ ok: true, sha: first, subject, steps, culprit: culpritOf({ sha: first, parents, subject, trailer }, tasks, prefix) });
       }
       if (/only 'skip'ped commits left to test/.test(text)) {
         const candidates = [...text.matchAll(/^([0-9a-f]{40})$/gm)].map((m) => m[1]);

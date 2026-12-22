@@ -64,10 +64,40 @@ let activeSink = null;
 /** How much of the command the slot records. */
 const SHOWN_CHARS = 120;
 
-/** A word as the shell reads it back: quoted when it has a space or a quote of its own. */
-function shellWord(w) {
-  if (/^[\w@%+=:,./\\-]+$/.test(w)) return w;
-  return `"${String(w).replace(/"/g, '\\"')}"`;
+/**
+ * A word as the shell reads it back as the same one word (the push guard read it as one), or null when the shell cannot
+ * be given it safely. AUD-B3-6F (sec M2): it used to escape only the double quote as \", which cmd.exe does not read
+ * as an escape, so a value with a " in it ended the quoted span there and its & or > ran. Now:
+ *   - sh (not Windows): in '…', an apostrophe as '\'' (sh reads nothing inside '…');
+ *   - cmd.exe (Windows): in "…", trailing backslashes doubled (so the program's argv parser does not read \" at the
+ *     end); a word with a " of its own has no safe cmd.exe form and gives null (the caller refuses the line).
+ */
+export function shellWord(w, platform = process.platform) {
+  const s = String(w);
+  const win = platform === 'win32';
+  // A backslash is plain only for cmd.exe; sh reads it as an escape. autonomi-RV12 (sec M2): a % is never plain for
+  // cmd.exe, and has no safe form there either.
+  if (win ? /^[\w@+=:,./\\-]+$/.test(s) : /^[\w@%+=:,./-]+$/.test(s)) return s;
+  if (!win) return `'${s.replace(/'/g, "'\\''")}'`;
+  // cmd.exe ends the line at a line break, even inside "…". H5 (review 17.12 21:38): it expands %VAR% and %VAR:~m,n%
+  // before it reads quotes, bare or in "…", so a cut of a value that holds a " (NODE_OPTIONS) closed the span: no safe form.
+  if (/["%\r\n]/.test(s)) return null;
+  return `"${s.replace(/(\\+)$/, '$1$1')}"`;
+}
+
+/**
+ * The words after `--` as the one line heavy starts (pure). One word: a whole command line in quotes, run as it is.
+ * Several through a shell: each word through shellWord; a word without a safe form gives { unsafe: word } (the caller
+ * refuses the line with exit 2). Several without a shell (a `node` argv start): the words JSON-quoted, only for the
+ * slot's display and the length check, since the argv goes to the program as it is.
+ * @returns {{ line: string } | { unsafe: string }}
+ */
+export function heavyLine(words, { shell = true, platform = process.platform } = {}) {
+  if (words.length === 1) return { line: String(words[0]) };
+  const quoted = words.map((w) => shellWord(w, platform));
+  const bad = shell ? words.findIndex((w, i) => quoted[i] === null) : -1;
+  if (bad >= 0) return { unsafe: String(words[bad]) };
+  return { line: quoted.map((q, i) => q ?? JSON.stringify(words[i])).join(' ') };
 }
 
 /** The command for holder.json: environment assignments masked (they can hold a token), cut to SHOWN_CHARS. */
@@ -212,11 +242,20 @@ export async function cmdHeavy() {
     console.error(`ravenseat heavy: no command. ${USE}`);
     process.exit(2);
   }
-  // One word: a whole command line in quotes, run as it is. Several: joined back as the shell would read them.
-  const asTyped = words.length === 1 ? words[0] : words.map(shellWord).join(' ');
   // Plain `node ...` argv starts without a shell; anything else through it. A line too long to start is refused
   // before a slot is taken, with its length, the limit and the fix (FR-27).
   const plan = HC.runPlan(words);
+  // One word: a whole command line in quotes, run as it is. Several: joined back as the shell would read them.
+  // AUD-B3-6F (sec M2): a word the shell cannot be given as the same one word is refused before anything starts.
+  const joined = heavyLine(words, { shell: plan.shell });
+  if ('unsafe' in joined) {
+    console.error(
+      `ravenseat heavy: the word ${JSON.stringify(joined.unsafe.slice(0, 60))} holds a double quote, a % or a line break, which cmd.exe ` +
+        'cannot be given as one word, so nothing ran. Fix: drop the quote or % from the value, or pass the whole command as one quoted word.',
+    );
+    process.exit(2);
+  }
+  const asTyped = joined.line;
   // HEAVY-EXIT: a program path that is not there is refused before the slot; on Windows the path goes to cmd.exe with
   // backslashes. A `node` argv start has no shell to misread it.
   const start = plan.shell ? startLine(asTyped) : { command: asTyped };

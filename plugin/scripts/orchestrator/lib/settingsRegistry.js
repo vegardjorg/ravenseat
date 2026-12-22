@@ -134,7 +134,22 @@ const CATEGORIES = Object.freeze([
 // push.prepush and push.prepushTimeoutSec (B7-SETTINGS-PRUNE-PERMS, audit 2.7): the pre-push command and its time limit
 // (lib/prepushEvidence.js). In STANDARD so doctor does not call them unknown; a command is edited in the file only, so
 // no row: `settings set` and the board never write a command line.
-const INTERNAL = Object.freeze(['board.updateCheck', 'modules', 'projectModuleSuggestion', 'push.prepush', 'push.prepushTimeoutSec']);
+// hooks (HOOKS-1): the user's lifecycle hook commands, a free-form map of event to argv lists (lib/userHooks.js,
+// plugin/docs/queue/user-hooks.md). In STANDARD so doctor does not call it unknown; commands are edited in the file only.
+// mirrorPairs (CONTEXTPACK-CALLERS-1): project-specific mirror file pairs (`[{ a, b, why }]`, lib/ownershipHints.js).
+// In STANDARD so doctor does not call it unknown; edited in queue.config.json directly, no board UI row needed.
+// gates.guardDir (WEEKEND-REVIEW-1): the folder for a gate task's new test file (lib/knownBugGate.js gateTestFile). Set
+// once per project, in the file only, so no row.
+const INTERNAL = Object.freeze([
+  'board.updateCheck',
+  'modules',
+  'projectModuleSuggestion',
+  'push.prepush',
+  'push.prepushTimeoutSec',
+  'hooks',
+  'mirrorPairs',
+  'gates.guardDir',
+]);
 
 /** queue.json keys with no counterpart in STANDARD (the limits are checked against LIMIT_NAME and LIMIT_EXTRA instead). */
 const QUEUE_ONLY = Object.freeze(['guidance', 'checksPanel.mode', 'checksPanel.marker']);
@@ -202,12 +217,104 @@ const AREAS = Object.freeze([
   AUTONOMY, // Merge and push: autonomy.transitions (GATE-AUTO-RECV, above)
 ]);
 
-/** Every row, the area files one after the other. */
-const SETTINGS = Object.freeze(AREAS.flatMap((area) => area.ROWS));
+/**
+ * The tooltip of a row (BOARD-SETTINGS-TIPS-1, owner 19.12: "Tooltips on all relevant settings. Night window is not
+ * self explanatory."): what it does, what the value means, the default and what a change does, in one or two plain
+ * sentences of at most 200 characters (board/tips.js TIP_MAX). Kept here, one text per key, so the board (the row's
+ * title, control and "?") and later `ravenseat settings` show the same words; the area files under settings/ need no
+ * edit. "Default: <value>." names the value `ravenseat settings` shows as the default; the registry test compares it
+ * with the code's default (DEFAULT_LIMITS for the limits) and fails for a public row without a tip.
+ */
+const TIPS = Object.freeze({
+  mode: 'Lite runs the core loop with one task type; full adds classes, focus, the batch queue and deeper review. Switching changes which settings apply. Default: full.',
+  baseBranch: 'The branch every track merges into and batches are pushed from. Change it in queue.config.json. Default: main.',
+  remote: 'The git remote that pushes and cloud sessions use. Change it only when your remote has another name. Default: origin.',
+  branchPrefix: 'Each queue task runs on a branch named prefix + task id. A new prefix applies to tasks started after the change. Default: queue/.',
+  productionBranch: 'The branch that goes live; doctor warns when it is the same as the base branch. Empty means unknown and nothing is checked. Default: none.',
+  sharedLinks: 'Folders linked into every agent worktree instead of installed again. Remove one to give each track its own copy. Default: node_modules.',
+  repos: "Short names for other repos' folders, so a task can wait for a task in another repo's queue (only read). Empty turns it off. Default: none.",
+  'limits.maxConcurrent': 'How many agents the queue runs at once; picked tasks do not count. Higher runs more in parallel and loads the machine and quota more. Default: 5 (a new queue starts at 3).',
+  'limits.dailyBudget': "A USD cap on today's usage (API equivalent). When it is reached no new tasks start; running ones finish. off = no cap. Default: off.",
+  'limits.nightRun': 'On: new tasks also start in the night window. Off: no new tasks start inside it; what is running finishes. Default: on.',
+  'limits.nightWindow': 'Local time, start-end in whole hours: 23-06 is 23:00 to 06:00 over midnight. Inside it, Night run off pauses new tasks and approvals.mode night queues questions, no dialogs. Default: 23-06.',
+  'approvals.mode': 'ask: a guard question is a dialog. queue: never a dialog, the line waits as an owner question. night: queue inside the night window, ask outside it. Default: ask.',
+  'usageLimit.pause': "At the subscription's usage limit no new tracks or fix rounds start until the reset time. Off: they keep starting. Default: on.",
+  models: "Which model each agent uses (opus, sonnet, haiku, fable), by agent name. Empty uses the model in each agent's own file. Default: none.",
+  'gateQueue.slots': 'How many heavy gate runs the machine runs at once. More slots finish gates sooner, but parallel tracks slow each other down. Default: 1.',
+  'tracks.autoMerge': 'On: the tick merges launched tracks like in-chat ones, without the agent guards or a look at the code first. Off: --auto-merge is refused for them. Default: off.',
+  'gates.quick': 'The commands a track runs before it delivers, edited in queue.config.json (ravenseat kickstart gates --apply sets them up). Default: none.',
+  'gates.full': 'The commands receive and merge run. Empty runs nothing and counts as green, so set it up with ravenseat kickstart gates --apply. Default: none.',
+  'gates.precheck': "Fast checks before the full gate that stop at the first red one. Empty uses the project's standard checks; [] turns the precheck off. Default: none.",
+  'gates.timeoutSec': "Seconds a track's own gate run may take before it counts as red. Empty uses the base gate's time limit; 0 means no limit. Default: none.",
+  'tests.runFiles': 'The command ravenseat test runs for named test files, e.g. npx vitest run {files}. Empty: ravenseat test refuses. Default: none.',
+  'gates.failFast': 'On: a full gate stops at its first red or timed-out command; the rest are SKIPPED and the run stays red. Off: every command runs. Default: off.',
+  'baseGate.enabled': 'After each merge the new base tip is checked, and a red base stops further merges until it is green. false skips the check (doctor reports it). Default: auto.',
+  'gates.redOnBaseStrict': 'On: merge stops on a fix task without a test that fails on the base (--allow-no-test merges past it, logged). Off: one warning at receive. Default: off.',
+  'testWeakening.enabled': 'On: receive warns about deleted or moved test files and added skip or focus markers. Off: no such warning. Default: on.',
+  protectedPaths: 'Paths a track may change only when its task owns them: hooks, settings, agents, queue scripts, test configs. Edit the list in queue.config.json; the core floor always stays.',
+  'secretScan.enabled': 'On: the added lines of a push are scanned for secrets, and a hit asks first, naming the file and line. Off: no scan. Default: on.',
+  'secretScan.atReceive': "On: receive scans a track's own commits for secrets, and a hit blocks the merge until a clean receive. Off: receive does not scan. Default: off.",
+  deployCommands: 'The push guard asks before any command that starts with one of these, such as a deploy script. Empty: no deploy check. Default: none.',
+  'approvals.ask': 'On: Claude Code asks you before the main session overrides a guard (--allow-*, --force*, --by owner and the like). Off: your yes in the chat counts. Default: off.',
+  'push.mode': 'Who pushes the base branch: owner (only when you say push), threshold (when a batch is ready) or per-merge (after each merge). Default: owner.',
+  'push.pr': 'draft: ravenseat pr opens one draft pull request per batch, after a preview and your yes. off: the command refuses. Default: off.',
+  'push.ciWatch': 'github: after a batch push the CI runs are followed, and a failure becomes a fix task. off: nothing is followed. Default: off.',
+  'push.ciProof': 'On: a tip where every workflow in push.ciProofWorkflows already finished green counts as the full gate. Off: only a local full gate or delta proof counts. Default: off.',
+  'push.ciProofWorkflows': 'The GitHub workflow names whose runs must be green on exactly the tip for the CI proof. Empty: no CI proof. Default: none.',
+  'push.prepushRequired': 'On: with CI proof on and push.prepush set, a push is blocked until ravenseat prepush ran green on the tip. Off: push-check only shows it. Default: on.',
+  'migrations.folder': 'The folder with numbered database migrations. Empty turns the whole migration flow off. Default: none.',
+  'gates.byClass': 'Quick gate commands per task class (U, K, D, D+); a class without an entry runs gates.quick. Empty: every class runs gates.quick. Default: none.',
+  'gates.raisePaths': 'Paths whose change runs a track on the D+ gate list whatever its class. Empty: the protected paths do that. Default: none.',
+  helpers: 'Optional reviewers on top of the fixed ones. Switch each one on or off in the Helper agents tab or with ravenseat helpers on|off.',
+  'planReview.classes': 'The task classes that get a plan review. A task in an accepted sensitive zone gets it whatever its class. Default: D+.',
+  guidance: 'guided: advice about CI, gates and checks. quiet: no advice; guards and facts stay. Only for you. Default: guided.',
+  'ownerQuestions.mode': 'remind: questions are listed in the chat with a waiting count, never a blocking dialog while work can run. dialog: a dialog as soon as one appears. Default: remind.',
+  'issues.poll.enabled': "On: the open GitHub issues are fetched in the background once per interval (read only, your gh login), and new ones are named. Off: nothing is fetched. Default: off.",
+  'issues.poll.interval': 'The time between two GitHub issue fetches while the timer is on, from every 15 minutes to once a day. Default: 1h.',
+  'cloud.collect': 'When a cloud session finishes. off: you run the steps. ask: the orchestrator asks. auto: it fetches and runs the local gates without asking. Default: ask.',
+  'cloud.send': 'auto: ravenseat fill sends suitable tasks to your cloud routine by itself, up to cloud.maxSessions. off: you start cloud sessions yourself. Default: off.',
+  'share.queueData': 'On: queue.json and the plan register are kept in git as a backup. Turn it on with ravenseat share on, which explains first. Default: off.',
+  'history.archiveDoneAfterDays': 'Done and cancelled tasks untouched this many days move to queue-archive.json, where info and statistics still find them. None keeps all. Default: 30.',
+});
 
-/** The row for a key, or null. */
+/** The row with its tooltip (TIPS) as the field `tip`; a row without one is returned as it is. Keeps advise() hidden. */
+function withTip(r) {
+  const tip = TIPS[r.key];
+  if (!tip) return r;
+  const out = Object.defineProperties({}, Object.getOwnPropertyDescriptors(r));
+  Object.defineProperty(out, 'tip', { value: tip, enumerable: true });
+  return Object.freeze(out);
+}
+
+/** Every row, the area files one after the other. */
+const SETTINGS = Object.freeze(AREAS.flatMap((area) => area.ROWS).map(withTip));
+
+/** The keys under `models` that are no agent: the class routing (lib/modelRouting.js) and two statistics names. */
+const NOT_AGENTS = new Set(['byclass', 'effortbyclass', 'orchestrator', 'unknown']);
+
+/** The agent name in a `models.<agent>` key, or null (class routing, a dotted or malformed name, any other key). */
+function modelAgent(key) {
+  const name = /^models\.([a-z][a-z0-9_-]{0,59})$/i.exec(String(key ?? ''))?.[1];
+  return name && !NOT_AGENTS.has(name.toLowerCase()) && !(name in {}) ? name : null;
+}
+
+/**
+ * The row of one agent's model (STATS-THINKING-BOX-1, owner 22.12: "Allow models.<agent> in /api/setting"), so the board
+ * and `ravenseat settings set` can write one name of the `models` object, which itself stays edited in the file. Made
+ * on request and never in SETTINGS: the agents are the project's, so there is no fixed list of rows. `none` counts as
+ * not set (lib/clients/claude/dispatch.js modelFor). Friction: none; a model choice weakens no guard.
+ */
+function modelRow(agent) {
+  const { row } = require('./settings/rowKit.js');
+  return row(`models.${agent}`, 'limits', 'choice', `Model for ${agent}`,
+    `The model new ${agent} agents start with. none = the model in the agent's own file.`,
+    { choices: ['fable', 'opus', 'sonnet', 'haiku', 'none'] });
+}
+
+/** The row for a key, or null. models.<agent> has a row of its own (modelRow), though it is not in SETTINGS. */
 function rowFor(key) {
-  return SETTINGS.find((r) => r.key === key) ?? null;
+  const agent = modelAgent(key);
+  return agent ? modelRow(agent) : (SETTINGS.find((r) => r.key === key) ?? null);
 }
 
 /**
@@ -239,15 +346,17 @@ const CORE = Object.freeze([
   'helpers', 'planReview.classes',
   // Board and talk.
   'ownerQuestions.mode', 'guidance', 'history.archiveDoneAfterDays',
+  // ISSUES-POLL-1 (owner 18.12: "a setting, open and reachable on the board"): the issue timer's switch and interval.
+  'issues.poll.enabled', 'issues.poll.interval',
   // Data out: what leaves the machine.
   'cloud.send', 'cloud.collect', 'share.queueData',
 ]);
 
 const CORE_SET = new Set(CORE);
 
-/** True for a public row (in CORE); every other row is internal (read, never listed). */
+/** True for a public row (in CORE, or one agent's part of the public `models`); every other row is internal (read, never listed). */
 function isPublic(key) {
-  return CORE_SET.has(key);
+  return CORE_SET.has(key) || modelAgent(key) !== null;
 }
 
 /** The public rows, in registry order. */
@@ -311,4 +420,5 @@ module.exports = {
   TUNABLE,
   isTunable,
   ADVISED_SETTINGS,
+  TIPS,
 };

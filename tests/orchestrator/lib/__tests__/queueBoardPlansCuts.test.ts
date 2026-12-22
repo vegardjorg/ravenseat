@@ -1,0 +1,498 @@
+/* e2e-ok: draws the real Plans room (plans/*.js) in jsdom to prove what the owner sees; no process is started */
+/**
+ * @vitest-environment jsdom
+ */
+// =============================================================
+// queueBoardPlansCuts.test.ts: the Plans hub quick cuts (UXD-6, plans/ui-ux-dypdykk-clutter-og-manglende-funksjoner
+// -2026-12-17.md section 1.5).
+//
+// What the tests prove, with the real board scripts (plans/*.js) drawn in jsdom on a payload from V.plansData:
+//   - with plans.legal and plans.launch off, Plans shows no Legal tab (room or detail panel), no Legal resolution or
+//     Before prod filter (Filter menu, quick filters, document shortcuts) and no legal or health-law text (art. 9,
+//     DPIA, the legal points on the plan page); with them on, the Legal tab is back,
+//   - Plans has no Decisions tab of its own (an old surface=decision link falls back), and the owner questions link to
+//     the app's Decisions room,
+//   - 1 to 4 on Plan entries never change a priority at once: they do what they do on the Roadmap (an Inbox
+//     proposal's Accept, Edit, Decline, Merge) or nothing, and the shortcut help says so,
+//   - a plan page has exactly one primary "Add to queue", and it opens the existing Add to queue dialog (read.js),
+//   - the plain-word and clutter cuts: no per-row Copy, no permanent "Unregistered: none", Clean up plans and
+//     Unregistered docs under Tools, the deadline band closed by default, "Spec / Docs", "Needs decision".
+// =============================================================
+import { afterAll, describe, it, expect, beforeEach, vi } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+
+/* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+const V = require('../../../../plugin/scripts/orchestrator/lib/queuePlanView.js') as any;
+type Any = any;
+/* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+
+const CLIENT = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue-board');
+const SCRIPTS = ['documents', 'map', 'structure', 'read', 'legal', 'overview', 'work', 'roadmap', 'filter', 'capture', 'triage', 'cleanup', 'plans'].map(
+  (n) => [n, fs.readFileSync(path.join(CLIENT, 'plans', `${n}.js`), 'utf8')] as const,
+);
+
+const REGISTER = {
+  version: 1,
+  entries: [
+    {
+      id: 'PL-HEALTH',
+      title: 'Health export',
+      priority: 'owner',
+      maturity: 'ready',
+      size: 'M',
+      deadline: '2026-12-30',
+      sources: [{ path: 'docs/health.md', role: 'plan' }],
+      legal: {
+        affects: ['patients'],
+        privacy: { art9: true, dpia: 'needed' },
+        points: [{ id: 'J-ART9', question: 'Is this an art. 9 surface?', status: 'open', blocks: 'prod' }],
+      },
+      created: '2026-11-01',
+    },
+    {
+      id: 'PL-NOW',
+      title: 'Release work',
+      priority: 'now',
+      now_category: ['for-prod'],
+      maturity: 'ready',
+      sources: [{ path: 'docs/now.md', role: 'plan' }],
+      created: '2026-11-02',
+    },
+  ],
+  archive: {},
+  changelog: [],
+};
+
+const PAYLOAD = {
+  ...V.plansData(REGISTER, { tasks: [], projects: {} }, { now: new Date('2026-12-17T10:00:00Z') }),
+  exists: true,
+};
+
+let flags: Record<string, boolean> = {};
+let posts: string[] = [];
+
+// TEST-LEAKS-1: the board scripts add their listeners on window and document each time room() runs them, and the
+// jsdom window lives for the whole file, so they piled up (108). Every listener added there is recorded, and room()
+// takes the previous run's off before it draws again.
+type Listener = [EventTarget, string, EventListenerOrEventListenerObject, boolean | AddEventListenerOptions | undefined];
+const listeners: Listener[] = [];
+for (const target of [window, document] as EventTarget[]) {
+  const add = target.addEventListener.bind(target);
+  target.addEventListener = (type: string, fn: EventListenerOrEventListenerObject | null, opts?: boolean | AddEventListenerOptions) => {
+    if (fn) listeners.push([target, type, fn, opts]);
+    add(type, fn, opts);
+  };
+}
+function dropListeners() {
+  for (const [target, type, fn, opts] of listeners.splice(0)) target.removeEventListener(type, fn, opts);
+}
+// The same for timers: each run starts plans.js's listen() loop, which sets itself a new timeout forever, so the loops
+// piled up and fired after the jsdom window was gone ("document is not defined"). Every pending timeout is recorded,
+// and room() and the end of the file clear them.
+const pending = new Set<ReturnType<typeof setTimeout>>();
+const realSetTimeout = globalThis.setTimeout;
+(globalThis as Any).setTimeout = (fn: (...a: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+  const id = realSetTimeout((...a: unknown[]) => {
+    pending.delete(id);
+    fn(...a);
+  }, ms, ...args);
+  pending.add(id);
+  return id;
+};
+function dropTimers() {
+  for (const id of pending) clearTimeout(id);
+  pending.clear();
+}
+afterAll(() => {
+  dropListeners();
+  dropTimers();
+  (globalThis as Any).setTimeout = realSetTimeout;
+});
+
+/** Loads the Plans room at `search` with the given module switches, and waits until the register is drawn. */
+async function room(search: string, on: Record<string, boolean>, payload: Any = PAYLOAD) {
+  flags = on;
+  posts = [];
+  dropListeners();
+  dropTimers();
+  document.body.replaceChildren();
+  document.body.className = '';
+  for (const id of ['room-option', 'room-plans', 'room-queue', 'show-decisions']) {
+    const b = document.createElement(id === 'room-option' ? 'div' : 'button');
+    b.id = id;
+    document.body.append(b);
+  }
+  const top = document.createElement('h1');
+  top.className = 'top title';
+  document.body.append(top);
+  const r = document.createElement('main');
+  r.id = 'plans-room';
+  document.body.append(r);
+  history.replaceState(null, '', `/${search}`);
+  sessionStorage.setItem('queue-board-key', 'fake-key');
+  localStorage.clear();
+  const w = window as Any;
+  for (const k of Object.keys(w).filter((x) => /^QueuePlan/.test(x) && x !== 'QueuePlanView')) delete w[k];
+  w.QueuePlanView = V;
+  w.QueueFeatures = { on: (name: string) => flags[name] ?? true };
+  w.QueueA11y = { tabMeasure: () => null };
+  (globalThis as Any).CSS ??= { escape: (x: string) => x };
+  (globalThis as Any).fetch = vi.fn(async (url: string, init: Any) => {
+    if (init?.method === 'POST') posts.push(url);
+    if (String(url).startsWith('/api/plans'))
+      return { ok: true, status: 200, json: async () => ({ data: payload, version: 'v1' }) };
+    return { ok: true, status: 200, json: async () => ({ unregistered: [], groups: [] }) };
+  });
+  for (const [, src] of SCRIPTS) new Function('window', src)(w);
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+  await new Promise((ok) => setTimeout(ok, 0));
+  return r;
+}
+
+const OFF = { 'plans.legal': false, 'plans.launch': false };
+const buttons = (r: HTMLElement) => [...r.querySelectorAll('button, summary')].map((b) => (b.textContent ?? '').trim());
+
+beforeEach(() => {
+  vi.useRealTimers();
+});
+
+describe('1. plans.legal and plans.launch off: no legal or launch surface, filter or text', () => {
+  it('Plan entries with a plan open: no Legal tab, no Decisions tab, no legal text', async () => {
+    const r = await room('?room=plans&surface=entries&entry=PL-HEALTH&tab=legal', OFF);
+    expect(r.querySelector('.plans-detail')).not.toBeNull();
+    const roomTabs = [...r.querySelectorAll('.plans-surfaces [role="tab"]')].map((b) => b.textContent ?? '');
+    expect(roomTabs.some((t) => /^Legal|^Launch|^Decisions/.test(t))).toBe(false);
+    const detailTabs = [...r.querySelectorAll('.plans-tabs [role="tab"]')].map((b) => (b.textContent ?? '').replace(/\d+$/, ''));
+    expect(detailTabs).toEqual(['Summary', 'Spec / Docs', 'Queue', 'History']);
+    // tab=legal in an old link falls back to the summary
+    expect(r.querySelector('.plans-tabs [aria-selected="true"]')?.id).toBe('plans-tab-summary');
+    const text = r.textContent ?? '';
+    for (const bad of [/art\. 9/i, /DPIA/, /legal point/i, /paying customer/i, /To lawyer/, /Legal resolution/, /Before prod/i])
+      expect({ hit: text.match(new RegExp(`.{0,80}${bad.source}.{0,40}`, bad.flags))?.[0] }, String(bad)).toEqual({ hit: undefined });
+  });
+
+  it('the Filter menu has no Legal resolution and no Before prod (quick filter or Now category)', async () => {
+    const r = await room('?room=plans&surface=entries', OFF);
+    const filter = [...r.querySelectorAll('button')].find((b) => /^Filter/.test(b.textContent ?? '')) as HTMLButtonElement;
+    expect(filter).toBeTruthy();
+    filter.click();
+    const menu = r.querySelector('.plans-filter-menu') as HTMLElement;
+    expect(menu).not.toBeNull();
+    expect(menu.textContent).toContain('Waiting on');
+    expect(menu.textContent).not.toMatch(/Legal resolution|Before prod|before prod/i);
+    // the switch is the only difference: with the modules on, both are back
+    const on = await room('?room=plans&surface=entries', { 'plans.legal': true, 'plans.launch': true });
+    ([...on.querySelectorAll('button')].find((b) => /^Filter/.test(b.textContent ?? '')) as HTMLButtonElement).click();
+    expect(on.querySelector('.plans-filter-menu')?.textContent).toMatch(/Legal resolution/);
+    expect(on.querySelector('.plans-filter-menu')?.textContent).toMatch(/Before prod/);
+  });
+
+  it('the plan page has no legal points, and the document shortcuts drop To lawyer and Before prod', async () => {
+    const page = await room('?room=plans&surface=roadmap&entry=PL-HEALTH', OFF);
+    expect(page.querySelector('.plans-page')).not.toBeNull();
+    expect({ hit: (page.textContent ?? '').match(/.{0,80}(art\. 9|DPIA|legal point|J-ART9).{0,40}/i)?.[0] }).toEqual({ hit: undefined });
+    const W = window as Any;
+    const featureOn = (n: string) => OFF[n as keyof typeof OFF] ?? true;
+    expect(W.QueuePlanFilter.quickFilters(featureOn).map((q: Any) => q.id)).not.toContain('for-prod');
+    expect(W.QueuePlanFilter.quickFilters(() => true).map((q: Any) => q.id)).toContain('for-prod');
+    expect(W.QueuePlanFilter.optionShown('waiting', 'lawyer', featureOn)).toBe(false);
+    expect(W.QueuePlanFilter.optionShown('cat', 'for-prod', featureOn)).toBe(false);
+    expect(W.QueuePlanFilter.optionShown('waiting', 'owner', featureOn)).toBe(true);
+    const docs = fs.readFileSync(path.join(CLIENT, 'plans', 'documents.js'), 'utf8');
+    expect(docs).toMatch(/name: 'To lawyer'[^\n]*feature: 'plans\.legal'/);
+    expect(docs).toMatch(/name: 'Before prod'[^\n]*feature: 'plans\.launch'/);
+  });
+
+  it('a visible Now plan with the before prod category: no "before prod" label anywhere with plans.launch off', async () => {
+    const r = await room('?room=plans&surface=entries&entry=PL-NOW', OFF);
+    const row = r.querySelector('.plans-middle .plans-entry[data-entry="PL-NOW"]') as HTMLElement;
+    expect(row).not.toBeNull();
+    expect(row.querySelector('.plans-pri > span:last-child')?.textContent).toBe('Now');
+    expect({ hit: (r.textContent ?? '').match(/.{0,60}before prod.{0,30}/i)?.[0] }).toEqual({ hit: undefined });
+    // the Spec / Docs tab has no second Add to queue (the one primary button sits above the tabs)
+    (r.querySelector('#plans-tab-doc') as HTMLButtonElement).click();
+    expect([...r.querySelectorAll('.plans-detail button')].filter((b) => b.textContent === 'Add to queue').length).toBe(1);
+    // with plans.launch on the category is named again
+    const on = await room('?room=plans&surface=entries&entry=PL-NOW', { 'plans.legal': true, 'plans.launch': true });
+    expect(on.querySelector('.plans-middle .plans-entry[data-entry="PL-NOW"] .plans-pri > span:last-child')?.textContent).toBe('Now · before prod');
+  });
+
+  it('the Priority map has no "Now: before prod" column with plans.launch off; its plan sits under Now: important', async () => {
+    const r = await room('?room=plans&surface=entries&show=map', OFF);
+    const table = r.querySelector('table.map') as HTMLTableElement;
+    expect(table).not.toBeNull();
+    const heads = [...table.querySelectorAll('thead th')].map((x) => (x.textContent ?? '').replace(/\d+$/, ''));
+    expect(heads.some((x) => /before prod/i.test(x))).toBe(false);
+    expect(heads.some((x) => /Needs decision/.test(x))).toBe(true);
+    expect(table.querySelector('[data-column="now-for-prod"]')).toBeNull();
+    expect(table.querySelector('[data-column="now-important"]')?.textContent).toContain('PL-NOW');
+    expect(table.textContent).not.toMatch(/before prod/i);
+    const on = await room('?room=plans&surface=entries&show=map', { 'plans.legal': true, 'plans.launch': true });
+    expect(on.querySelector('table.map thead')?.textContent).toMatch(/Now: before prod/);
+  });
+
+  it('with plans.legal on the Legal tab and the row mark are back', async () => {
+    const r = await room('?room=plans&surface=entries&entry=PL-HEALTH&tab=legal', { 'plans.legal': true, 'plans.launch': true });
+    const detailTabs = [...r.querySelectorAll('.plans-tabs [role="tab"]')].map((b) => (b.textContent ?? '').replace(/\d+$/, ''));
+    expect(detailTabs).toContain('Legal');
+    expect(detailTabs).not.toContain('Decisions');
+    expect(r.querySelector('.plans-tabs [aria-selected="true"]')?.id).toBe('plans-tab-legal');
+    expect(r.textContent).toMatch(/art\. 9 data/);
+  });
+});
+
+describe('2. no Decisions tab of its own; 1 to 4 do the same kind of thing everywhere', () => {
+  it('surface=decision falls back, and no Decisions tab even with every module on', async () => {
+    const r = await room('?room=plans&surface=decision', { 'plans.legal': true, 'plans.launch': true });
+    const roomTabs = [...r.querySelectorAll('.plans-surfaces [role="tab"]')].map((b) => b.textContent ?? '');
+    expect(roomTabs.some((t) => /^Decisions/.test(t))).toBe(false);
+    expect(roomTabs.some((t) => /^Legal/.test(t))).toBe(true);
+    expect(r.querySelector('.jb-row, [aria-label*="Decisions" i].plans-surface')).toBeNull();
+  });
+
+  it('the open owner questions link to the Decisions room', async () => {
+    const r = await room('?room=plans&surface=entries&entry=PL-HEALTH', OFF);
+    // the payload has no open owner questions, so no link; the link opens the board's Decisions tab
+    expect(r.querySelector('.plans-decisions-link')).toBeNull();
+    const plans = fs.readFileSync(path.join(CLIENT, 'plans', 'plans.js'), 'utf8');
+    expect(plans).toContain("$('show-decisions')?.click()");
+    expect(plans).toContain("text: 'Answer in Decisions'");
+  });
+
+  it('2 on a Plan entries row changes no priority and posts nothing', async () => {
+    const r = await room('?room=plans&surface=entries&entry=PL-HEALTH', OFF);
+    // the open entry is the row the keys act on (work.js keyPress: the focused row, else the selected entry)
+    expect(r.querySelector('.plans-detail')).not.toBeNull();
+    for (const key of ['1', '2', '3', '4']) document.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+    await new Promise((ok) => setTimeout(ok, 0));
+    expect(posts).toEqual([]);
+    expect(r.querySelector('.plans-row-menu')).toBeNull();
+  });
+
+  it('1 to 4 on Plan entries never reach the Inbox triage (no proposal block is drawn there), and the help says so', async () => {
+    const r = await room('?room=plans&surface=entries&entry=PL-NOW', OFF);
+    const triage = (window as Any).QueuePlanTriage;
+    const seen: string[] = [];
+    const key = triage?.key;
+    if (triage) triage.key = (...a: Any[]) => (seen.push(String(a[2])), false);
+    for (const k of ['1', '2', '3', '4']) document.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
+    if (triage) triage.key = key;
+    expect(seen).toEqual([]);
+    expect(posts).toEqual([]);
+    expect(r.querySelector('.plans-row-menu, [role="dialog"]')).toBeNull();
+    const work = fs.readFileSync(path.join(CLIENT, 'plans', 'work.js'), 'utf8');
+    expect(work).not.toMatch(/priorityFromKey/);
+    expect(work).toMatch(/1 to 4 answer an Inbox proposal \(Accept, Edit, Decline, Merge\) on the Roadmap; in Plan entries they do nothing/);
+  });
+
+  it('an owner question under Waiting on you opens the Decisions room, not a Plans tab', async () => {
+    const decisions = { ...(PAYLOAD.decisions ?? {}), openOnes: [{ id: 'SP-1', text: 'Which export?', entries: ['PL-HEALTH'] }] };
+    const r = await room('?room=plans&surface=overview', OFF, { ...PAYLOAD, decisions });
+    let opened = 0;
+    document.getElementById('show-decisions')!.addEventListener('click', () => (opened += 1));
+    const answer = r.querySelector('[data-focus="answer:owner:SP-1"]') as HTMLButtonElement;
+    expect(answer).not.toBeNull();
+    // without board/decide.js the Decisions tab is clicked
+    answer.click();
+    expect(opened).toBe(1);
+    // with it, the room opens on the question's card (decide.js card key decide:<id>)
+    const again = await room('?room=plans&surface=overview', OFF, { ...PAYLOAD, decisions });
+    const keys: unknown[] = [];
+    (window as Any).openDecisions = (key: unknown) => keys.push(key);
+    (again.querySelector('[data-focus="answer:owner:SP-1"]') as HTMLButtonElement).click();
+    delete (window as Any).openDecisions;
+    expect(keys).toEqual(['decide:SP-1']);
+    expect(new URLSearchParams(location.search).get('surface')).not.toBe('decision');
+    expect(fs.readFileSync(path.join(CLIENT, 'plans', 'overview.js'), 'utf8')).not.toMatch(/surface: 'decision'/);
+  });
+});
+
+describe('3. one primary Add to queue on a plan page, opening the existing dialog', () => {
+  it('the plan page has exactly one Add to queue, filled, and it opens the Add to queue dialog', async () => {
+    const r = await room('?room=plans&surface=roadmap&entry=PL-NOW', OFF);
+    const page = r.querySelector('.plans-page') as HTMLElement;
+    expect(page).not.toBeNull();
+    const adds = [...page.querySelectorAll('button')].filter((b) => b.textContent === 'Add to queue');
+    expect(adds.length).toBe(1);
+    expect(adds[0].className).toMatch(/button-filled/);
+    expect(adds[0].getAttribute('aria-haspopup')).toBe('dialog');
+    // no other filled button and no Turn into tasks on the page
+    expect([...page.querySelectorAll('.button-filled')].length).toBe(1);
+    expect(buttons(page)).not.toContain('Turn into tasks');
+    adds[0].click();
+    const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
+    expect(dialog).not.toBeNull();
+    expect(dialog.querySelector('h2')?.textContent).toBe('Add to queue: PL-NOW');
+    expect((dialog.querySelector('#plans-to-task-title') as HTMLInputElement).value).toBe('Release work');
+  });
+
+  it('the detail panel: Add to queue is the one primary action; the Claude prompt is under More', async () => {
+    const r = await room('?room=plans&surface=entries&entry=PL-NOW', OFF);
+    const actions = r.querySelector('.plans-actions') as HTMLElement;
+    expect([...actions.querySelectorAll('.button-filled')].map((b) => b.textContent)).toEqual(['Add to queue']);
+    const more = actions.querySelector('details') as HTMLDetailsElement;
+    expect(more.querySelector('summary')?.textContent).toBe('More');
+    expect(buttons(more)).toContain('Copy Claude prompt');
+    expect(buttons(actions)).not.toContain('Copy start line');
+    expect(buttons(actions)).not.toContain('Prepare for queue');
+  });
+});
+
+describe('clutter and plain words', () => {
+  it('no per-row Copy, no permanent Unregistered line, Tools holds the secondary tools', async () => {
+    const r = await room('?room=plans&surface=entries', OFF);
+    expect(r.querySelector('.plans-middle')).not.toBeNull();
+    expect(r.querySelectorAll('.plans-middle .plans-copy').length).toBe(0);
+    expect(r.textContent).not.toContain('Unregistered: none');
+    expect(r.querySelector('.plans-toolbar .plans-cleanup-open')).toBeNull();
+    const tools = r.querySelector('.plans-more-views') as HTMLDetailsElement;
+    expect(tools.querySelector('summary')?.textContent).toBe('Tools');
+    expect(buttons(tools)).toEqual(
+      expect.arrayContaining(['Clean up plans', 'Unregistered docs', 'Priority map', 'Tree map', 'Dependencies']),
+    );
+  });
+
+  it('Clean up plans: Select all and Unselect group keep the focus on their own button (WEEKEND-REVIEW-1)', async () => {
+    const r = await room('?room=plans&surface=entries', OFF);
+    const rows = ['PL-HEALTH', 'PL-NOW'].flatMap((id) => [{ id, title: id, verdict: 'stale', label: 'stale?', evidence: 'old' }]);
+    const extra = ['PL-X', 'PL-Y'].map((id) => ({ id, title: id, verdict: 'dead-path', label: 'source missing', evidence: 'gone' }));
+    (globalThis as Any).fetch = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ ok: true, rows: [...rows, ...extra] }) }));
+    [...r.querySelectorAll('button')].find((b) => b.textContent === 'Clean up plans')!.click();
+    for (let i = 0; i < 4; i++) await new Promise((ok) => setTimeout(ok, 0));
+    const group = () => r.querySelector('[data-focus="cleanup-group:stale"]') as HTMLButtonElement;
+    expect(group()?.textContent).toBe('Select all 2');
+    group().click();
+    expect(group().textContent).toBe('Unselect group');
+    expect(document.activeElement).toBe(group());
+    group().click();
+    expect(group().textContent).toBe('Select all 2');
+    expect(document.activeElement).toBe(group());
+  });
+
+  it('the deadline band is a closed pill by default', async () => {
+    const r = await room('?room=plans&surface=entries', OFF);
+    const band = r.querySelector('.deadlineBand') as HTMLDetailsElement;
+    expect(band).not.toBeNull();
+    expect(band.open).toBe(false);
+  });
+
+  it('Needs decision, Spec / Docs, Check before adding to the queue, Recently changed, Change n', async () => {
+    const r = await room('?room=plans&surface=entries&entry=PL-HEALTH', OFF);
+    expect(r.querySelector('.plans-detail .plans-pri')?.textContent).toContain('Needs decision');
+    const all = SCRIPTS.map(([, src]) => src).join('\n');
+    expect(all).not.toMatch(/Check before packing|Recent changed|'Depended on by'|`nr\. /);
+    expect(fs.readFileSync(path.join(CLIENT, 'plans', 'documents.js'), 'utf8')).toMatch(/'Depends on',\s*h\.list\(\s*x\.depends_on_docs/);
+  });
+});
+
+describe('the Inbox beside the Roadmap (WEEKEND-REVIEW-1)', () => {
+  const plan = (id: string, title: string, extra: Any = {}) => ({
+    id,
+    title,
+    priority: 'later',
+    maturity: 'idea',
+    sources: [],
+    created: '2026-12-01',
+    inbox: { by: 'owner', at: '2026-12-01T10:00:00Z' },
+    ...extra,
+  });
+  const payloadOf = (entries: Any[]) => ({
+    ...V.plansData({ version: 1, entries, archive: {}, changelog: [] }, { tasks: [], projects: {} }, { now: new Date('2026-12-17T10:00:00Z') }),
+    exists: true,
+  });
+  const settle = async () => {
+    for (let i = 0; i < 4; i++) await new Promise((ok) => setTimeout(ok, 0));
+  };
+  /** The next answers: a write succeeds, and the register then holds `entries`. */
+  function answerWith(entries: Any[]) {
+    const data = payloadOf(entries);
+    (globalThis as Any).fetch = vi.fn(async (url: string, init: Any) => ({
+      ok: true,
+      status: 200,
+      json: async () => (init?.method !== 'POST' && String(url).startsWith('/api/plans') ? { data, version: 'v2' } : { ok: true, message: 'Saved.' }),
+    }));
+  }
+  const byText = (r: HTMLElement, text: RegExp) => [...r.querySelectorAll('button')].find((b) => text.test((b.textContent ?? '').trim()));
+  const A = plan('PL-IN-A', 'Alpha export');
+  const B = plan('PL-IN-B', 'Beta export');
+  const C = plan('PL-IN-C', 'Gamma import');
+  const drop = async (r: HTMLElement, id: string) => {
+    (r.querySelector(`[data-inbox-entry="${id}"] [data-action="decline"]`) as HTMLButtonElement).click();
+    byText(r, /^Drop it$/)!.click();
+    await settle();
+  };
+  const focused = () => (document.activeElement as HTMLElement | null)?.dataset?.focus;
+
+  it('Drop on a row moves focus to the next title, on the last row to the one before, and on an emptied list to its heading', async () => {
+    const r = await room('?room=plans&surface=inbox', OFF, payloadOf([A, B, C]));
+    const ids = () => [...r.querySelectorAll('[data-inbox-entry]')].map((x) => x.getAttribute('data-inbox-entry'));
+    expect(ids()).toEqual(['PL-IN-A', 'PL-IN-B', 'PL-IN-C']);
+    answerWith([A, C]);
+    await drop(r, 'PL-IN-B');
+    expect(ids()).toEqual(['PL-IN-A', 'PL-IN-C']);
+    expect(focused()).toBe('roadmap:PL-IN-C');
+    answerWith([A]);
+    await drop(r, 'PL-IN-C');
+    expect(focused()).toBe('roadmap:PL-IN-A');
+    answerWith([REGISTER.entries[1]]);
+    await drop(r, 'PL-IN-A');
+    expect(ids()).toEqual([]);
+    expect(focused()).toBe('inbox-heading');
+  });
+
+  it('a bulk Drop moves focus to the first row left after the dropped ones', async () => {
+    const r = await room('?room=plans&surface=inbox', OFF, payloadOf([A, B, C]));
+    for (const id of ['PL-IN-A', 'PL-IN-B']) (r.querySelector(`[data-focus="inbox-check:${id}"]`) as HTMLInputElement).click();
+    answerWith([C]);
+    byText(r, /^Drop selected \(2\)$/)!.click();
+    await settle();
+    expect(focused()).toBe('roadmap:PL-IN-C');
+  });
+
+  it('the Roadmap says how many more are in the Inbox also when it has matches of its own, and opens exactly those', async () => {
+    const own = { ...REGISTER.entries[1], title: 'Release export' };
+    // found by its source path on the Roadmap, but the Inbox search does not read sources
+    const bySource = plan('PL-IN-D', 'Delta', { sources: [{ path: 'docs/export.md', role: 'plan' }] });
+    const r = await room('?room=plans&surface=roadmap&q=export', OFF, payloadOf([own, A, B, C, bySource]));
+    expect(r.querySelector('.roadmap-body')?.textContent).toContain('Release export');
+    const more = byText(r, /more in Inbox$/)!;
+    expect(more?.textContent).toBe('2 more in Inbox');
+    more.click();
+    expect([...r.querySelectorAll('[data-inbox-entry]')].map((x) => x.getAttribute('data-inbox-entry'))).toEqual(['PL-IN-A', 'PL-IN-B']);
+  });
+
+  it('with only Inbox matches, Open Inbox counts what the Inbox lists, and is not offered for an empty list', async () => {
+    const both = plan('PL-IN-D', 'Delta', { sources: [{ path: 'docs/export.md', role: 'plan' }] });
+    const r = await room('?room=plans&surface=roadmap&q=export', OFF, payloadOf([REGISTER.entries[1], A, both]));
+    const open = byText(r, /^Open Inbox/)!;
+    expect(open.textContent).toBe('Open Inbox (1)');
+    open.click();
+    expect(r.querySelectorAll('[data-inbox-entry]').length).toBe(1);
+    const none = await room('?room=plans&surface=roadmap&q=export', OFF, payloadOf([REGISTER.entries[1], both]));
+    expect(byText(none, /^Open Inbox/)).toBeUndefined();
+  });
+
+  it('Without project on the Roadmap opens the same rows in the Inbox', async () => {
+    const other = plan('PL-IN-E', 'Echo', { project: 'app' });
+    const r = await room('?room=plans&surface=roadmap&project=(without-project)', OFF, payloadOf([A, other]));
+    const open = byText(r, /^Open Inbox/)!;
+    expect(open.textContent).toBe('Open Inbox (1)');
+    open.click();
+    expect([...r.querySelectorAll('[data-inbox-entry]')].map((x) => x.getAttribute('data-inbox-entry'))).toEqual(['PL-IN-A']);
+  });
+});
+
+describe('the jsdom window between runs (TEST-LEAKS-1)', () => {
+  it('drawing the room again keeps the same number of window and document listeners, never a pile', async () => {
+    // A warm-up run first: a late async draw from the test before (any order, --sequence.shuffle) may still add its
+    // install() listeners during it.
+    await room('?room=plans&surface=entries', OFF);
+    await room('?room=plans&surface=entries', OFF);
+    const once = listeners.length;
+    expect(once).toBeGreaterThan(0);
+    await room('?room=plans&surface=entries', OFF);
+    await room('?room=plans&surface=entries', OFF);
+    expect(listeners.length).toBe(once);
+  });
+});

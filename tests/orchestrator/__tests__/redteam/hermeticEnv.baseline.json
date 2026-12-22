@@ -157,7 +157,6 @@
     "lib/__tests__/rootFolder.test.ts": 1,
     "lib/__tests__/scopeDriftOptIn.test.ts": 1,
     "lib/__tests__/scopeNotes.test.ts": 1,
-    "lib/__tests__/scriptSyntax.test.ts": 1,
     "lib/__tests__/secretReads.test.ts": 1,
     "lib/__tests__/secretScan.test.ts": 7,
     "lib/__tests__/shellCommands.test.ts": 1,

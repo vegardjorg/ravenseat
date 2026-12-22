@@ -27,10 +27,72 @@ const ES = require('../../lib/eventStatistics.js');
 const BH = require('../../lib/baseHealth.js');
 const PB = require('../../lib/pushBatch.js');
 const TA = require('../../lib/timeLogArchive.js');
+const { createAgentTailCache } = require('../../lib/timeLogReader.js');
+const PE = require('../../lib/prepushEvidence.js');
+const KK = require('../../lib/queueConfig.js');
+
+export { createAgentTailCache };
+
+/**
+ * UXD-1 G-1: the board's Push: verdict, put together from the same pieces push-check.mjs uses (lib/pushBatch.js
+ * blockedTexts with the open merge holds, batchVerdict and nextStep; lib/baseHealth.js ciPushBlockIn; lib/prepushEvidence.js
+ * check), so the line says BLOCKED with the reason and the next command `ravenseat push-check` gives. The git facts
+ * (batch, external commits, behind, the push proof) come in; the small files (queue.json, ci-health.json, the pre-push
+ * record) are read here on every call, so a new CI red, merge hold or pre-push run shows at once.
+ * What the board leaves out: push-check's one gh recheck of an open CI red, and the owner's push word (the board reads no
+ * transcript), so a CI proof push step is never named, as in push-check before the word.
+ * `mergeHold` (G-6) is the queue's merge hold ({ since, until, reason }) while it holds, for the Review header; only then.
+ * @returns {{ verdict: string|null, reason?: string, tasks?: number, minTasks?: number, text: string|null, next?: string,
+ *   mergeHold?: object }|null} null = no batch and no merge hold
+ */
+export function pushVerdict({ batch, cfg, folder, queue: given, health = 'unknown', proof = null, external = 0, behind = 0, remote = 'origin', base = 'main', now = Date.now() }) {
+  // `queue` (tests) stands in for <folder>/queue.json; the server always reads the file.
+  let queue = given ?? null;
+  if (given === undefined)
+    try {
+      queue = JSON.parse(fs.readFileSync(path.join(String(folder), 'queue.json'), 'utf8'));
+    } catch {
+      queue = null; // error-ignored: no queue, so no merge hold and no held merge
+    }
+  const hold = L.mergeHoldOf(queue, now);
+  const mergeHold = hold ? { mergeHold: { since: hold.since, until: hold.until, reason: hold.reason ?? null } } : {};
+  if (!batch) return hold ? { verdict: null, text: null, ...mergeHold } : null;
+  const setup = PB.pushSetup(cfg);
+  const ciBlock = BH.ciPushBlockIn(folder);
+  const prepush = PE.check({ cfg, folder, sha: batch.tip, proof });
+  const blocked = [
+    ...PB.blockedTexts({ external, behind, from: `${remote}/${base}`, to: base, mode: setup.mode, mergeHolds: PB.openMergeHolds(queue) }),
+    ...(ciBlock ? [ciBlock.text] : []),
+    ...(prepush.blocked ? [prepush.text] : []),
+  ];
+  const fullGate = proof?.verdict ?? 'off';
+  const deltaBase = proof?.deltaBase ?? null;
+  const ciProof = PB.ciProofOn(cfg);
+  const verdict = PB.batchVerdict({ batch, setup, health, fullGate, blocked, deltaBase, failing: proof?.failing ?? null, ciProof });
+  const next = PB.nextStep({ verdict, batch, setup, health, fullGate, blocked, deltaBase, ciProof, remote, base, now, tip: batch.tip, pushWord: false });
+  // The words boardBatch uses ("4 of 10 tasks, NOT YET"), with push-check's reason and next command.
+  const counts = setup.minTasks > 0 && setup.mode !== 'per-merge' ? `${batch.taskCount} of ${setup.minTasks}` : `${batch.taskCount}`;
+  const text =
+    verdict.verdict === 'NOTHING'
+      ? 'nothing to push'
+      : `${counts} tasks, ${PB.verdictWord(verdict.verdict)}${verdict.verdict === 'BLOCKED' ? ` (${verdict.reason})` : ''}${next ? `. ${next}` : ''}`;
+  return {
+    verdict: verdict.verdict,
+    reason: verdict.reason,
+    tasks: batch.taskCount,
+    minTasks: setup.minTasks,
+    text,
+    ...(next ? { next } : {}),
+    ...mergeHold,
+  };
+}
 
 /** tracksData(ctx): the builders bound to the server's context, with their caches in this closure. */
 export function tracksData(ctx) {
   const { CONFIG, MAIN_TREE, BASE, REMOTE, REAL } = ctx;
+  const agentTail = createAgentTailCache();
+  let mappingCache = { key: null, value: null };
+  const agentRowsFor = (tasks) => agentTail.read(ctx.TIME_LOG, { from: TA.activeFrom(tasks) });
 
   // ---- Git (uncommitted files in the main tree, the branches <branchPrefix><id>) ----------------------------------
   const realGitRead = G.makeGit(REAL.GIT_ROOT);
@@ -93,7 +155,7 @@ export function tracksData(ctx) {
         reportOf: (o) => L.findTrackReport(o.id, o.scratchpad ? [o.scratchpad] : []).report,
         rows: () => {
           try {
-            return TK.readRows(TA.readText(ctx.TIME_LOG, { from: TA.activeFrom(queue.tasks) }));
+            return agentRowsFor(queue.tasks).rows;
           } catch {
             return [];
           }
@@ -126,12 +188,10 @@ export function tracksData(ctx) {
     if (!running.length) return null;
     const AW = require('../../lib/approvalWait.js');
     const ACT = require('../../lib/trackActivity.js');
-    let rows = [];
-    try {
-      rows = TK.readRows(TA.readText(ctx.TIME_LOG, { from: TA.activeFrom(queue.tasks) }));
-    } catch {
-      rows = []; // no time log yet: the mission in the transcript can still tie the agent to its task
-    }
+    const tail = agentRowsFor(queue.tasks);
+    const cacheKey = `${ctx.TIME_LOG}|${tail.rev}|${running.join(',')}`;
+    if (mappingCache.key === cacheKey && mappingCache.value) return mappingCache.value;
+    const rows = tail.rows;
     const agentTask = new Map();
     for (const [id, x] of ACT.agentsByTask(rows, running)) for (const a of x.agents) agentTask.set(a, id);
     const endedAt = new Map();
@@ -145,7 +205,9 @@ export function tracksData(ctx) {
       const p = ACT.findTranscript(root, agentId);
       return p ? AW.missionTask(AW.readHead(p), running, TK) : null;
     };
-    return { agentTask, taskOf, endedAt, root, ACT };
+    const value = { agentTask, taskOf, endedAt, root, ACT };
+    mappingCache = { key: cacheKey, value };
+    return value;
   }
 
   /** The running tasks whose agent auto mode refused, or that fails the same tool again and again (lib/toolTrouble.js). */
@@ -194,17 +256,22 @@ export function tracksData(ctx) {
   // reports H>0. The card shows the same verdict as "reviews k/n" before anyone runs merge. The reviewer transcripts are
   // read only when the agents or the receive change (the key), and only the reviewer types: a track transcript is never
   // opened here. review.requireFindings false: no badge, like no gate.
-  let reviewsCache = { key: null, list: [] };
+  let reviewsCache = { fastKey: null, key: null, list: [] };
   /**
    * The rows of a reviewer's transcript the review progress reads (the mission row and the last answer row, as JSONL
    * text: lib/timeCost.js transcriptDigest), streamed in chunks and never held whole (TM-1, lib/clients/claude/transcript.js
    * readLines). Null when it is missing, empty or over 50 MB (the CLI reads up to 300 MB, cli/tracks.mjs readTranscript;
    * the board must not stall on one, so a reviewer with a larger transcript shows as missing here, never as reported).
+   * HN-3a (form S): `row` is the agent's time log row; its client's reader reads the file (no `client` field: the legacy
+   * source, Claude), and a client without transcripts or entries shows the reviewer as missing, never read as Claude.
    */
-  function readSmallTranscript(filePath) {
+  function readSmallTranscript(filePath, row = null) {
     try {
       if (!filePath || fs.statSync(filePath).size > 50 * 1024 * 1024) return null;
-      const d = TK.transcriptDigest(require('../../lib/clients/index.js').clientFor().transcripts.readLines(filePath));
+      const C = require('../../lib/clients/index.js');
+      const tr = C.source(row ?? null)?.transcripts;
+      if (typeof tr?.readLines !== 'function') return null;
+      const d = TK.transcriptDigest(tr.readLines(filePath), { client: row ?? null });
       return d.lines ? d.text : null;
     } catch {
       return null;
@@ -219,12 +286,18 @@ export function tracksData(ctx) {
     if (!tasks.length) return [];
     try {
       const ACT = require('../../lib/trackActivity.js');
-      let rows = [];
+      let tail = { rows: [], rev: 0 };
       try {
-        rows = TK.readRows(TA.readText(ctx.TIME_LOG, { from: TA.activeFrom(tasks) }));
+        tail = agentRowsFor(tasks);
       } catch {
         /* no time log: no reviewer has reported */
       }
+      const fastKey = JSON.stringify([
+        tail.rev,
+        tasks.map((o) => [o.id, o.review_at ?? o.t_receive ?? null, o.review_reviewers, o.started ?? o.picked_at ?? o.added_at ?? null]),
+      ]);
+      if (reviewsCache.fastKey === fastKey) return reviewsCache.list;
+      const rows = tail.rows;
       const per = tasks.map((o) => {
         const { secure, uncertainOnes } = L.agentsForTask(rows, o.id, { from: o.started ?? o.picked_at ?? o.added_at ?? null });
         const agents = [...secure, ...uncertainOnes.map((x) => ({ ...x, uncertain: true }))].filter(
@@ -235,13 +308,16 @@ export function tracksData(ctx) {
       const key = JSON.stringify(
         per.map(({ o, agents }) => [o.id, o.review_at ?? o.t_receive ?? null, o.review_reviewers, agents.map((x) => [x.agent, x.row?.time])]),
       );
-      if (reviewsCache.key === key) return reviewsCache.list;
+      if (reviewsCache.key === key) {
+        reviewsCache.fastKey = fastKey;
+        return reviewsCache.list;
+      }
       const root = ACT.transcriptsRoot(MAIN_TREE);
       const list = [];
       for (const { o, agents } of per) {
         const read = [];
         for (const x of agents) {
-          const text = readSmallTranscript(ACT.findTranscript(root, x.agent));
+          const text = readSmallTranscript(ACT.findTranscript(root, x.agent), x.row ?? null);
           if (!text || (x.uncertain && !L.missionNamesTask(text, o.id))) continue;
           read.push({ ...x, text });
         }
@@ -251,7 +327,7 @@ export function tracksData(ctx) {
         });
         if (p) list.push({ id: o.id, ...p });
       }
-      reviewsCache = { key, list };
+      reviewsCache = { fastKey, key, list };
       return list;
     } catch (e) {
       console.error(`the review progress failed: ${e?.message ?? e}`);
@@ -275,7 +351,7 @@ export function tracksData(ctx) {
           const now = Date.now();
           let rows = [];
           try {
-            rows = TK.readRows(TA.readText(ctx.TIME_LOG, { from: TA.activeFrom(candidates) }));
+            rows = agentRowsFor(candidates).rows;
           } catch {
             /* no time log: the other sources still count */
           }
@@ -327,7 +403,7 @@ export function tracksData(ctx) {
         const ACT = require('../../lib/trackActivity.js');
         let rows = [];
         try {
-          rows = TK.readRows(TA.readText(ctx.TIME_LOG, { from: TA.activeFrom(candidates) }));
+          rows = agentRowsFor(candidates).rows;
         } catch {
           /* no time log: no agents to measure */
         }
@@ -343,7 +419,8 @@ export function tracksData(ctx) {
             .filter(Boolean)
             .map((p) => ({ p, ms: fs.statSync(p).mtimeMs }))
             .sort((p, q) => q.ms - p.ms)[0];
-          const m = newest ? SP.measure(newest.p) : null;
+          // HN-3a: the transcript is read with the client of the track's newest attempt (SP.attemptClient).
+          const m = newest ? SP.measure(newest.p, { attempt: SP.attemptClient(o) }) : null;
           if (!m) continue;
           measures[o.id] = m;
           const s = String(gitRead(['log', '-1', '--format=%ct', `refs/heads/${o.branch}`, '--']) ?? '').trim();
@@ -374,40 +451,50 @@ export function tracksData(ctx) {
   }
 
   // ---- The push batch (merged tasks not on <remote>/<baseBranch>, lib/pushBatch.js) ------------------------------------
-  const PUSH_SETUP = PB.pushSetup(CONFIG);
-  let pushBatchCache = { time: 0, batch: null, blocked: [], fullGate: 'off' };
-  /** What push-check would stop on besides the base: external commits and a remote ahead of us, and the full gate on the tip. */
-  function pushStops(from, to, batch) {
-    if (!batch) return { blocked: [], fullGate: 'off' };
+  let pushBatchCache = { time: 0, batch: null, external: 0, behind: 0, proof: null };
+  let verdictCache = { key: null, value: null };
+  /** The git facts push-check stops on besides the base: external commits, a remote ahead of us, the proof on the tip. */
+  function pushFacts(from, to, batch, cfg) {
+    if (!batch) return { external: 0, behind: 0, proof: null };
     const raw = G.readFirstParents(gitRead, { from, to }) ?? [];
     const plan = L.pushPlan(G.classify(gitRead, raw, { from }).reverse());
     const behind = Number(String(gitRead(['rev-list', '--count', `${to}..${from}`]) ?? '0').trim()) || 0;
     // dp1 r1 #10: the push proof push-check reads (a full run on the tip, or a delta proof), so the board agrees.
-    const proof = require('../../lib/gateEvidence.js').pushProof({ folder: ctx.FOLDER, sha: batch.tip, cfg: CONFIG, git: gitRead });
-    return {
-      blocked: PB.blockedTexts({ external: plan.externalOnes.length, behind, from: `${REMOTE}/${BASE}`, to: BASE, mode: PUSH_SETUP.mode }),
-      fullGate: proof.verdict,
-      deltaBase: proof.deltaBase ?? null,
-    };
+    const proof = require('../../lib/gateEvidence.js').pushProof({ folder: ctx.FOLDER, sha: batch.tip, cfg, git: gitRead });
+    return { external: plan.externalOnes.length, behind, proof };
   }
-  /** { verdict, tasks, minTasks, text } or null (no remote ref yet, or git failed). git is read at most once a minute. */
-  function pushBatchNow(baseHealth) {
+  /**
+   * The Push: line (pushVerdict) or null (no remote ref yet and no merge hold, or git failed). git is read at most once a
+   * minute; the config (UXD-1: fresh, as push-check reads it), the base health of the tip, the CI red, the merge holds
+   * and the pre-push record on every call.
+   */
+  function pushBatchNow() {
     try {
+      const cfg = KK.config({ fresh: true });
       if (Date.now() - pushBatchCache.time > 60_000) {
         const from = `refs/remotes/${REMOTE}/${BASE}`;
         const to = `refs/heads/${BASE}`;
         const batch = PB.readBatch(gitRead, { from, to, prefix: BRANCH_PREFIX, withCommits: false });
-        pushBatchCache = { time: Date.now(), batch, ...pushStops(from, to, batch) };
+        pushBatchCache = { time: Date.now(), batch, ...pushFacts(from, to, batch, cfg) };
       }
-      // The health is the base gate's verdict for the tip (red blocks); unknown when the gate is off.
-      return PB.boardBatch({
-        batch: pushBatchCache.batch,
-        setup: PUSH_SETUP,
-        health: baseHealth?.status ?? 'unknown',
-        fullGate: pushBatchCache.fullGate,
-        blocked: pushBatchCache.blocked,
-        deltaBase: pushBatchCache.deltaBase ?? null,
-      });
+      const { batch, external, behind, proof } = pushBatchCache;
+      // The state is asked for on every poll: the files are only read again when one of them, the push setup, the git
+      // facts or the minute (a merge hold ends by itself) changed.
+      const folder = ctx.FOLDER;
+      const stamp = (f) => {
+        try {
+          return fs.statSync(path.join(folder, f)).mtimeMs;
+        } catch {
+          return 0; // error-ignored: a missing file has no time
+        }
+      };
+      const key = JSON.stringify([folder, pushBatchCache.time, cfg.push ?? null, Math.floor(Date.now() / 60_000), ...['queue.json', BH.CI_FILE, PE.FILE, 'base-health.json'].map(stamp)]);
+      if (verdictCache.key === key) return verdictCache.value;
+      // The health as push-check reads it: base-health.json's verdict for exactly the tip (red blocks).
+      const health = batch?.tip ? BH.verdict(BH.readState(path.join(folder, 'base-health.json')), batch.tip) : 'unknown';
+      const value = pushVerdict({ batch, cfg, folder, health, proof, external, behind, remote: REMOTE, base: BASE });
+      verdictCache = { key, value };
+      return value;
     } catch {
       return null;
     }
@@ -442,12 +529,15 @@ export function tracksData(ctx) {
     /** Every cache of this module back to its start value (demo mode switched the paths behind them). */
     resetTracks() {
       // noAgentCache is not reset, as before the split.
+      agentTail.reset();
+      mappingCache = { key: null, value: null };
       gitStatus = { time: 0, uncommitted: [], error: false, pushedHead: null, sincePush: [] };
       silentCache = { time: 0, key: null, list: [] };
       reviewsCache = { key: null, list: [] };
       spinCache = { time: 0, key: null, list: [] };
       baseTipCache = { time: 0, tip: null };
-      pushBatchCache = { time: 0, batch: null, blocked: [], fullGate: 'off' };
+      pushBatchCache = { time: 0, batch: null, external: 0, behind: 0, proof: null };
+      verdictCache = { key: null, value: null };
       revertedCache = { time: 0, commits: new Set() };
     },
   };

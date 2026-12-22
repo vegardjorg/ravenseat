@@ -24,6 +24,9 @@ const ER = require('../../../../plugin/scripts/orchestrator/lib/errorRoute.js') 
   plateauRoute: (causes: unknown[], x: { used: number; cfg?: object }) => Decision;
   deliveryRoute: (o: object, x?: object) => { route: string; classes: string[]; action: string | null } | null;
 };
+const DC = require('../../../../plugin/scripts/orchestrator/lib/doneCheck.js') as {
+  fixCap: (o: object, queue: object, cfg?: object, x?: { causes?: unknown[] }) => Record<string, unknown>;
+};
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 describe('classify and route: each class both ways', () => {
@@ -144,6 +147,24 @@ describe('the causes on a task and the delivery route', () => {
     expect(ER.classify({ source: 'merge-conflict' })).toBe('code');
   });
 
+  it('ERR-ROUTE-MC-1: an open merge conflict on the task is a code cause of the resume, once; fixCap at the cap allows the round', () => {
+    const mc = { source: 'reentry', tip_sha: 'abc', files: [{ file: 'src/a.js' }] };
+    const resumed = [1, 2, 3].map((round) => ({ round, reason: 'fix' }));
+    const o = { id: 'A', merge_conflict: mc, resumed };
+    const causes = ER.resumeCauses(o);
+    expect(causes).toEqual([{ source: 'merge-conflict' }]);
+    expect(causes.map((x) => ER.classify(x))).toEqual(['code']);
+    // With other causes it is added once, after them; no conflict record (deleted once resolved), no cause.
+    expect(ER.resumeCauses(o, { cause: 'gate-red' })).toEqual([{ source: 'gate' }, { source: 'merge-conflict' }]);
+    expect(ER.resumeCauses({ id: 'A' })).toEqual([]);
+    expect(ER.resumeCauses({ id: 'A', merge_conflict: null })).toEqual([]);
+    // At the cap (3 of 3) the merge conflict is code, so the round goes on; without it there is no cause and resume asks.
+    const cap = DC.fixCap(o, { tasks: [o] }, {}, { causes });
+    expect(cap).toMatchObject({ reached: true, allowed: true, route: 'fix-round', classes: ['code'] });
+    const bare = { id: 'A', resumed };
+    expect(DC.fixCap(bare, { tasks: [bare] }, {}, { causes: ER.resumeCauses(bare) })).toMatchObject({ allowed: false, route: 'owner' });
+  });
+
   it('the plateau goes on for code and ci below the hard ceiling, asks otherwise', () => {
     const p = ER.plateauRoute([{ source: 'gate' }], { used: 2 });
     expect(p.route).toBe('fix-round');
@@ -168,5 +189,45 @@ describe('the causes on a task and the delivery route', () => {
     });
     expect(ER.deliveryRoute({ id: 'A', review_items: [] })).toBeNull();
     expect(ER.deliveryRoute({ id: 'A', review_items: [finding({})] }, { cfg: { errorRoute: { mode: 'ask' } } })?.route).toBe('owner');
+  });
+});
+
+// TEST-CONSOLIDATE-2 (merged in): receive's line for a delivery's open findings
+// (lib/findingLine.js deliveryRouteLine, ERR-ROUTE-2, built on deliveryRoute above). Locks: (1) code-kind fix-round
+// findings give one ACTION line with the ready `resume <id> --reason fix`, no owner question; (2) an architecture finding
+// (or the [security-design] tag) gives one OWNER CALL line with a recommendation and no resume command to run;
+// (3) errorRoute.mode 'ask' always gives the owner call; (4) no fix-round findings, a deferred or closed one, or an open
+// blocker give no line.
+describe('deliveryRouteLine', () => {
+  const FL = require('../../../../plugin/scripts/orchestrator/lib/findingLine.js') as {
+    deliveryRouteLine: (o: object, x?: { cfg?: object; cli?: string }) => string | null;
+  };
+  const item = (x: object) => ({ key: 'r#1:M1', code: 'M1', severity: 'M', mark: 'fix-round', class: 'correctness', text: 'Drops the error.', status: 'open', ...x });
+  const task = (items: object[], extra: object = {}) => ({ id: 'A', status: 'review', review_items: items, ...extra });
+
+  it('code findings: the ready resume line under ACTION, no owner question', () => {
+    const line = FL.deliveryRouteLine(task([item({})]), { cli: 'rs' });
+    expect(line).toBe('ACTION A: the open findings are code (errorRoute auto): a fix round, no owner question. Next: rs resume A --reason fix');
+  });
+
+  it('an architecture finding or a [security-design] tag: one owner call with a recommendation', () => {
+    const arch = FL.deliveryRouteLine(task([item({}), item({ code: 'M2', class: 'architecture' })]));
+    expect(arch).toMatch(/^OWNER CALL A: an open finding needs the owner's call \(code, architecture\)\. Recommend: /);
+    expect(arch).not.toContain('Next:');
+    const tagged = FL.deliveryRouteLine(task([item({ text: '[security-design] Lets the guard allow a push.' })]));
+    expect(tagged).toContain('(security-design)');
+  });
+
+  it("mode 'ask': the owner call, even for code findings", () => {
+    expect(FL.deliveryRouteLine(task([item({})]), { cfg: { errorRoute: { mode: 'ask' } } })).toMatch(/^OWNER CALL A:/);
+  });
+
+  it('no line without fix-round findings or while a blocker is open', () => {
+    expect(FL.deliveryRouteLine(task([]))).toBeNull();
+    expect(FL.deliveryRouteLine(task([item({ mark: 'defer', severity: 'L' })]))).toBeNull();
+    expect(FL.deliveryRouteLine(task([item({ status: 'closed' })]))).toBeNull();
+    expect(FL.deliveryRouteLine(task([item({})], { blocks: [{ code: 'gate-red', from: 'x' }] }))).toBeNull();
+    expect(FL.deliveryRouteLine(task([item({})], { blocks: [{ code: 'gate-red', from: 'x', to: 'y' }] }))).toMatch(/^ACTION A:/);
+    expect(FL.deliveryRouteLine(null as unknown as object)).toBeNull();
   });
 });

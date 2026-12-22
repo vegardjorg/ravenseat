@@ -516,3 +516,198 @@ describe('PLAN-1: addCheckLines (add and the queue-wide task-checks)', () => {
     expect(SC.addCheckLines(t, { ...o, config: { planChecks: { addChecks: false } } })).toEqual({ errors: [], lines: [] });
   });
 });
+
+describe('TASKQ-ADD-1: strict add for orchestrator-written tasks', () => {
+  const base = ['lib/a.js', 'lib/__tests__/a.test.ts', 'lib/b.js'];
+  // A clean orchestrator-written task: every strict check passes.
+  const clean = (extra: Record<string, unknown> = {}) =>
+    task({
+      added_by: 'orchestrator-1512',
+      owned_files: ['lib/a.js'],
+      mission: 'Change lib/a.js.',
+      acceptance: ['The answer is refused when empty (test)'],
+      ...extra,
+    });
+  const strictOf = (t: object, o: Record<string, unknown> = {}) =>
+    SC.addCheckLines(t, { baseFiles: base, ravenseat: 'rs', ...o }).errors.filter((e: string) => e.startsWith('strict add'));
+
+  it('a clean orchestrator-written task passes', () => {
+    expect(strictOf(clean())).toEqual([]);
+    expect(SC.strictAdd(clean())).toBe(true);
+    expect(SC.strictAdd(clean({ added_by: 'owner' }))).toBe(false);
+    expect(SC.strictAdd(clean(), { lite: true })).toBe(false);
+  });
+  it('(a) no acceptance is refused with the field to add; a no_criteria_reason passes', () => {
+    const e = strictOf(clean({ acceptance: [] }));
+    expect(e).toHaveLength(1);
+    expect(e[0]).toMatch(/^strict add \(added_by orchestrator-1512\): no acceptance\. Fix: add "acceptance": \[/);
+    expect(e[0].split('\n')).toHaveLength(1);
+    expect(strictOf(clean({ acceptance: undefined, no_criteria_reason: 'a spike' }))).toEqual([]);
+  });
+  it('(b) a criterion naming no check method is refused, naming which one and the forms', () => {
+    const e = strictOf(clean({ acceptance: ['Works on Windows', 'The line is shown (test)', 'npm run lint is green'] }));
+    expect(e).toHaveLength(1);
+    expect(e[0]).toMatch(/: A1, A3 name no check method\. Fix: end each with \(test\), .*\(cmd: <command>\) or \(review: /);
+    expect(strictOf(clean({ acceptance: ['Lint is green (cmd: npm run lint)', 'Docs say it (review: docs/x.md)'] }))).toEqual([]);
+  });
+  it('(c) a test file the mission names and the task does not own is refused; owned or read is fine', () => {
+    const t = clean({ mission: 'Change lib/a.js and add a case to lib/__tests__/a.test.ts.' });
+    const e = strictOf(t);
+    expect(e).toHaveLength(1);
+    expect(e[0]).toMatch(/the mission names test file\(s\) the task does not own: lib\/__tests__\/a\.test\.ts\. Fix: add them to "owned_files"/);
+    expect(strictOf({ ...t, owned_files: ['lib/a.js', 'lib/__tests__/a.test.ts'] })).toEqual([]);
+    expect(strictOf({ ...t, reads: ['lib/__tests__/a.test.ts'] })).toEqual([]);
+  });
+  it('(d) a new file not in new_files is refused, from owned_files or a "(new)" mark; listed in new_files passes', () => {
+    const owned = clean({ owned_files: ['lib/a.js', 'lib/fresh.js'] });
+    const e = strictOf(owned);
+    expect(e).toHaveLength(1);
+    expect(e[0]).toMatch(/new file\(s\) not in new_files: lib\/fresh\.js\. Fix: add "new_files": \["lib\/fresh\.js"\]/);
+    expect(strictOf({ ...owned, new_files: ['lib/fresh.js'] })).toEqual([]);
+    const marked = clean({ mission: 'Change lib/a.js and write lib/other.js (new).' });
+    expect(strictOf(marked)[0]).toMatch(/new file\(s\) not in new_files: lib\/other\.js/);
+  });
+  it('(e) TASKQ-HINTS-1: a guard task without a never / must not / fails closed criterion is added with a warning, never refused', () => {
+    const g = clean({ title: 'Push guard for chat lines', acceptance: ['A push line is refused (test)'] });
+    const r = SC.addCheckLines(g, { baseFiles: base, ravenseat: 'rs' });
+    expect(r.errors).toEqual([]);
+    const w = r.lines.filter((l: string) => l.startsWith('WARNING: T1: a guard task ('));
+    expect(w).toEqual([
+      'WARNING: T1: a guard task ("guard" in the title) has no acceptance criterion that says what must never happen. ' +
+        'Add one with never, must not or fails closed (for example "a command it cannot read fails closed"), or an "invariant" field. Added anyway.',
+    ]);
+    expect(SC.guardWordLine({ ...g, acceptance: ['An unknown line is never allowed (test)'] })).toBeNull();
+    expect(SC.guardWordLine({ ...g, acceptance: ['The guard fails closed on a parse error (test)'] })).toBeNull();
+    expect(SC.guardWordLine({ ...g, invariant: 'no push without the owner' })).toBeNull();
+    // Only for the strict (orchestrator-written) add; missionText.js mustNeverWarning covers the rest.
+    expect(SC.guardWordLine({ ...g, added_by: 'owner' })).toBeNull();
+    expect(SC.guardWordLine(g, { proposal: true })).toBeNull();
+    expect(SC.guardReason(task({ class: 'D+' }))).toBe('class D+');
+    expect(SC.guardReason(task({ labels: ['security'] }))).toBe('label security');
+    expect(SC.guardReason(task())).toBeNull();
+  });
+  it('failure path: the same task written by the owner, or without added_by, only warns', () => {
+    const bad = clean({ acceptance: ['Works on Windows'], owned_files: ['lib/a.js', 'lib/fresh.js'], title: 'Guard x' });
+    // (b) and (d); (e) is a warning since TASKQ-HINTS-1.
+    expect(strictOf(bad).length).toBeGreaterThanOrEqual(2);
+    for (const by of ['owner', undefined, 'TASKQ-ADD-1']) {
+      const r = SC.addCheckLines({ ...bad, added_by: by }, { baseFiles: base, ravenseat: 'rs' });
+      expect(r.errors).toEqual([]);
+      expect(r.lines.some((l: string) => l.includes('fail AC2') || l.includes('fails AC2'))).toBe(true);
+    }
+  });
+  it('TASKQ-HINTS-1: a mechanical add (base gate, ci watch, review-item) or a track proposal gets no strict refusal and no new lines', () => {
+    // Six content points and one side of a mirror pair: the split WARNING and the MIRROR HINT fire for a non-mechanical add.
+    const mission = Array.from({ length: 6 }, (_, i) => `${i + 1}. Point ${i + 1}.`).join('\n');
+    const bad = clean({
+      acceptance: [],
+      mission,
+      owned_files: ['lib/a.js', 'lib/fresh.js', 'plugin/scripts/orchestrator/cli/tasks.mjs'],
+      title: 'Guard x',
+      class: 'K',
+    });
+    expect(strictOf(bad).length).toBeGreaterThanOrEqual(2);
+    const control = SC.addCheckLines({ ...bad, added_by: 'owner' }, { baseFiles: base, ravenseat: 'rs' }).lines;
+    expect(control.filter((l: string) => /^MIRROR HINT|a K task with/.test(l))).toHaveLength(2);
+    // Every MECHANICAL_BY name, read from the regex itself, so a new machine writer is covered too.
+    const OH = require('../../../../plugin/scripts/orchestrator/lib/ownershipHints.js');
+    const names = String(OH.MECHANICAL_BY.source).replace(/^\^\(\?:/, '').replace(/\)\$$/, '').split('|');
+    expect(names).toContain('base gate');
+    expect(names.length).toBeGreaterThanOrEqual(7);
+    for (const by of names) {
+      const t = { ...bad, added_by: by };
+      expect(OH.mechanicalAdd(t)).toBe(true);
+      expect(SC.strictAdd(t)).toBe(false);
+      const r = SC.addCheckLines(t, { baseFiles: base, ravenseat: 'rs' });
+      expect(r.errors).toEqual([]);
+      expect(r.lines.filter((l: string) => /^MIRROR HINT|a guard task \(|a K task with/.test(l))).toEqual([]);
+    }
+    expect(SC.strictAddErrors(bad, { baseFiles: base, proposal: true })).toEqual([]);
+  });
+  it('must not: a strict refusal never fires for a lite-mode add', () => {
+    const bad = clean({ acceptance: [], owned_files: ['lib/a.js', 'lib/fresh.js'], title: 'Guard x' });
+    expect(SC.addCheckLines(bad, { baseFiles: base, lite: true })).toEqual({ errors: [], lines: [] });
+    expect(SC.strictAddErrors(bad, { baseFiles: base, lite: true })).toEqual([]);
+  });
+});
+
+describe('TASKQ-HINTS-1: the split warning and the edit checks', () => {
+  const points = (n: number) => Array.from({ length: n }, (_, i) => `${i + 1}. Point ${i + 1}.`).join('\n');
+  it('warns once for a K task over 5 numbered content points or 8 owned files, never refuses', () => {
+    const mission = `# X\n\n## Content\n${points(6)}\n   1. a sub point\n\n## Tests\n1. one\n2. two`;
+    expect(SC.contentPoints(mission)).toBe(6);
+    expect(SC.contentPoints(points(4))).toBe(4);
+    const t = task({ id: 'S1', mission, owned_files: Array.from({ length: 9 }, (_, i) => `lib/f${i}.js`) });
+    expect(SC.splitLine(t)).toBe(
+      'WARNING: S1: a K task with 6 numbered content points (over 5) and 9 owned files (over 8): large tasks take more fix ' +
+        'rounds. Consider splitting it into two tasks with a depends_on. Added anyway.',
+    );
+    const r = SC.addCheckLines(t, { ravenseat: 'rs' });
+    expect(r.errors).toEqual([]);
+    expect(r.lines.filter((l: string) => l.includes('a K task with'))).toHaveLength(1);
+  });
+  it('stays quiet at the limits, for another class and for a mechanical add', () => {
+    expect(SC.splitLine(task({ mission: points(5), owned_files: Array.from({ length: 8 }, (_, i) => `f${i}.js`) }))).toBeNull();
+    expect(SC.splitLine(task({ class: 'D', mission: points(9) }))).toBeNull();
+    expect(SC.splitLine(task({ mission: points(9), added_by: 'base gate' }))).toBeNull();
+  });
+  it('failurePathsWanted: add skips the "Failure paths" check in lite mode', () => {
+    expect(SC.failurePathsWanted(task())).toBe(true);
+    expect(SC.failurePathsWanted(task({ added_by: 'orchestrator' }))).toBe(true);
+    expect(SC.failurePathsWanted(task(), { lite: true })).toBe(false);
+  });
+  it('failurePathsWanted: add skips the "Failure paths" check for a mechanical add', () => {
+    for (const by of ['base gate', 'ci watch', 'ravenseat review-item', 'gate agent', 'checks agent', 'inspection agent', 'kickstart agent'])
+      expect(SC.failurePathsWanted(task({ added_by: by }))).toBe(false);
+    expect(SC.failurePathsWanted(task({ added_by: 'owner' }))).toBe(true);
+  });
+  it('editCheckLines says the strict refusals as warnings, so an edit is never refused', () => {
+    const t = task({ id: 'E1', added_by: 'orchestrator', acceptance: [], title: 'Guard x', owned_files: ['lib/a.js'] });
+    expect(SC.addCheckLines(t, { ravenseat: 'rs' }).errors.length).toBeGreaterThan(0);
+    const lines = SC.editCheckLines(t, { ravenseat: 'rs' });
+    expect(lines.some((l: string) => /^WARNING: E1: strict add .*no acceptance.*\(an edit is not refused on it\)$/.test(l))).toBe(true);
+    expect(lines.some((l: string) => l.startsWith('WARNING: E1: a guard task ('))).toBe(true);
+    expect(lines.every((l: string) => /^(WARNING|NOTE|MIRROR HINT)/.test(l))).toBe(true);
+  });
+});
+
+describe('TASKQ-ADD-1: the caller-file hint', () => {
+  const tree: Record<string, string> = {
+    'lib/x.js': "'use strict';\nfunction buildPlan() {}\nfunction tiny() {}\nmodule.exports = { buildPlan, tiny };\n",
+    'lib/y.mjs': 'export function renderRow(r) { return r; }\nexport const LIMIT = 3;\n',
+    'cli/run.mjs': "const { buildPlan } = require('../lib/x.js');\nbuildPlan();\n",
+    'cli/owned.mjs': "import { buildPlan } from '../lib/x';\nbuildPlan();\n",
+    'cli/read.mjs': "const X = require('../lib/x.js');\nX.buildPlan();\n",
+    'cli/other.mjs': 'function buildPlan() {}\n',
+    'tests/x.test.ts': "const X = require('../lib/x.js');\nX.buildPlan();\n",
+  };
+  const readText = (p: string) => tree[p] ?? null;
+  const filesWith = (w: string) => Object.keys(tree).filter((p) => new RegExp(`\\b${w}\\b`).test(tree[p]));
+  const t = task({
+    id: 'H1',
+    owned_files: ['lib/x.js', 'lib/y.mjs', 'cli/owned.mjs'],
+    reads: ['cli/read.mjs'],
+    mission: 'Make buildPlan skip parked tasks. Leave tiny alone.',
+  });
+
+  it('lists an importer that is not owned, read or shared, and leaves out the owned and the read one', () => {
+    const line = SC.callerHintLine(t, { readText, filesWith, ravenseat: 'rs' });
+    expect(line).toBe(
+      'NOTE: H1: files that import buildPlan (named in the mission) and the task does not own, read or share: ' +
+        'cli/run.mjs, tests/x.test.ts. If the track must change a caller: rs edit H1 --add-files cli/run.mjs,tests/x.test.ts',
+    );
+  });
+  it('is quiet when the mission names no export, or only a short one, and never refuses through addCheckLines', () => {
+    expect(SC.callerHintLine({ ...t, mission: 'Make the plan faster; tiny too.' }, { readText, filesWith })).toBeNull();
+    expect(SC.callerHintLine({ ...t, shared_patch: ['cli/run.mjs', 'tests/'] }, { readText, filesWith })).toBeNull();
+    expect(SC.callerHintLine(t, {})).toBeNull();
+  });
+  it('reads the export forms: export function/const, export { a as b }, exports.x, module.exports = { ... }', () => {
+    expect(SC.exportedNames(tree['lib/y.mjs']).sort()).toEqual(['LIMIT', 'renderRow']);
+    expect(SC.exportedNames("export { a as alpha, beta };\nexports.gamma = 1;\nmodule.exports = { delta, eps: 2 };").sort()).toEqual(
+      ['alpha', 'beta', 'delta', 'eps', 'gamma'],
+    );
+    expect(SC.importsStem("from '../lib/x'", 'x')).toBe(true);
+    expect(SC.importsStem("require('../lib/xy.js')", 'x')).toBe(false);
+  });
+});

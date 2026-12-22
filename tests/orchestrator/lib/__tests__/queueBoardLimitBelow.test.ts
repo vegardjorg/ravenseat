@@ -5,12 +5,20 @@
 // --below-use says it is on purpose. Before, the board showed the refusal with a CLI command to copy and had no way to
 // set it anyway. Now /api/limit marks that refusal (belowUse: true), the field keeps the refusal in sight with one
 // "Set it anyway" button, and only that button's call passes --below-use to `ravenseat limit`.
-import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
+//
+// BOARD-SETTINGS-UX-1 (owner 19.12: "Way too much text in settings on board. Should be tooltips or accordion dropdown.
+// Also settings load slow"), the blocks at the end: a Settings row shows its name, its control and at most one short
+// line; the rest of its help (what it protects against, what off costs, what it needs, the default and where it is
+// saved) folds open under its "?" button, which works by keyboard (a native button; Escape closes it and gives focus
+// back). No text and no key is lost. The slow part, the tidy count (git status in every worktree), no longer holds the
+// rows: GET /api/settings says pending, and the tidy row fills in from /api/settings?part=tidy after the rows.
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { clientSource } from './boardClient';
+import { clientSource, mountBoard, resetBoardWindow } from './boardClient';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 // @ts-expect-error: a plain .mjs module without types
 import { settingRoutes, belowUseRefusal } from '../../../../plugin/scripts/orchestrator/queue-board/api/settings.mjs';
 import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
@@ -117,6 +125,9 @@ describe('the limit field offers "Set it anyway" for the below-use refusal (boar
   const refusal = { ok: false, belowUse: true, guardConfirmed: false, message: 'maxConcurrent 1 is below what is in use now: 3 running. Fill starts nothing new for it until that drops.' };
 
   beforeAll(async () => {
+    // The first call takes the window's snapshot and starts tracking listeners and timers, so the Settings blocks
+    // below can put the window back before they mount their own board.
+    resetBoardWindow();
     const CLIENT = join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue-board');
     const html = readFileSync(join(CLIENT, 'index.html'), 'utf8');
     document.documentElement.innerHTML = html.replace(/<!doctype[^>]*>/i, '').replace(/<\/?html[^>]*>/g, '');
@@ -184,4 +195,494 @@ describe('the limit field offers "Set it anyway" for the below-use refusal (boar
       { path: '/api/limit', body: { name: 'maxConcurrent', val: '1', belowUse: true } },
     ]);
   });
+});
+
+// ---- BOARD-SETTINGS-UX-1: less text on the Settings page, and the rows before the slow tidy count ----
+
+/* eslint-disable @typescript-eslint/no-require-imports */
+const R = require('../../../../plugin/scripts/orchestrator/lib/settingsRegistry.js');
+const SV = require('../../../../plugin/scripts/orchestrator/lib/settingsView.js');
+/* eslint-enable @typescript-eslint/no-require-imports */
+
+const uxQueue = { created: new Date(Date.now() - 86_400_000).toISOString(), limits: {}, tasks: [], projects: {}, areas: {}, question: [], resolutions: [], changelog: [] };
+// A changed row too, so the changed line with its Reset is drawn (state, not help: it stays in sight).
+const uxConfig = KK.merge(KK.STANDARD, { mode: 'full', secretScan: { enabled: false } });
+const uxView = SV.settingsView({ config: uxConfig, queue: uxQueue, migrations: false, publicOnly: true });
+const HELPER = {
+  name: 'reviewer-extra',
+  title: 'Extra reviewer',
+  source: 'builtin',
+  enabled: false,
+  text: 'Reads the diff for a second opinion. It costs one more agent run when it hits.',
+  when: 'Runs when the task touches the payment folder.',
+  fixedIn: [],
+};
+const BARE_HELPER = { name: 'bare', title: 'Bare helper', source: 'builtin', enabled: false, text: 'Does one thing.', when: '', fixedIn: [] };
+const TIDY = { worktrees: 2, branches: 1, size: '5 MB', command: 'ravenseat tidy', at: new Date().toISOString() };
+
+/** The /api/settings answer, built as queue-board/api/settings.mjs getSettings builds it, with the tidy count pending. */
+function uxAnswer() {
+  return {
+    ok: true,
+    mode: 'full',
+    field: T.settings(uxQueue, { migrations: false, mode: 'full' }),
+    registry: {
+      ...uxView,
+      internal: SV.settingsView({ config: uxConfig, queue: uxQueue, migrations: false, rows: R.SETTINGS.filter((r: { key: string }) => !R.isPublic(r.key)) }).categories.flatMap(
+        (c: { rows: unknown[] }) => c.rows,
+      ),
+    },
+    guidance: 'guided',
+    checksPanel: true,
+    usageToday: 0,
+    night: { active: false },
+    setup: { rules: [], rulesSource: 'docs/orchestration.md' },
+    tidy: { pending: true, command: 'ravenseat tidy' },
+    helpers: [HELPER, BARE_HELPER],
+    autoAccept: PR.boardData(uxConfig.proposals?.autoAccept, uxQueue),
+  };
+}
+
+/** Visible: no hidden ancestor and no closed details on the way up. */
+function visible(n: Element): boolean {
+  for (let x: Element | null = n; x; x = x.parentElement) {
+    if ((x as HTMLElement).hidden) return false;
+    if (x.tagName === 'DETAILS' && !(x as HTMLDetailsElement).open) return false;
+  }
+  return true;
+}
+/**
+ * The help paragraphs a reader sees in a row: not the error, not the changed line (state with Reset), not the value
+ * line of a row without a control (.registry-now) and not a list row's entries with where to change them (its control).
+ */
+const shownLines = (row: Element) =>
+  [...row.querySelectorAll('p')].filter(
+    (p) =>
+      visible(p) &&
+      p.closest('.setting-field, .registry-field') === row &&
+      !p.classList.contains('setting-error') &&
+      !p.classList.contains('registry-changed-line') &&
+      !p.classList.contains('registry-now') &&
+      !p.closest('.registry-list'),
+  );
+/** Every tab panel and fold open, so each row is looked at as a reader who opened it sees it. */
+const openAll = () => {
+  for (const p of document.querySelectorAll('[role=tabpanel]')) (p as HTMLElement).hidden = false;
+  for (const d of document.querySelectorAll('details')) (d as HTMLDetailsElement).open = true;
+};
+
+describe('BOARD-SETTINGS-UX-1 Settings rows (board)', () => {
+  const calls: string[] = [];
+  let settingsFails = false;
+
+  beforeAll(async () => {
+    resetBoardWindow();
+    mountBoard({
+      scripts: ['a11y.js', '../lib/queueGraph.js', 'graph.js', 'plan.js', 'performance.js', '../lib/queueUpdate.js', 'board/'],
+      before: () => {
+        const state = { version: 'v1', data: { ...T.board(uxQueue), gitError: null, logo: false, update: null } };
+        (window as any).fetch = async (filePath: string) => {
+          if (filePath.startsWith('/api/settings')) {
+            calls.push(filePath);
+            if (settingsFails) return { ok: false, status: 503, json: async () => ({ ok: false, message: 'Could not read the settings (EACCES).' }) };
+            if (filePath.includes('part=tidy')) return { ok: true, status: 200, json: async () => ({ ok: true, tidy: TIDY }) };
+            return { ok: true, status: 200, json: async () => uxAnswer() };
+          }
+          if (filePath.startsWith('/api/state'))
+            return { ok: true, status: 200, json: async () => (filePath.includes(`version=${state.version}`) ? { version: state.version, unchanged: true } : state) };
+          return { ok: true, status: 200, json: async () => ({}) };
+        };
+      },
+    });
+    await flush();
+    (document.getElementById('settings') as HTMLButtonElement).click();
+    await flush();
+  }, 60_000);
+
+  it('acceptance 1: every registry row has its name and its control, and at most one short help line in sight', () => {
+    openAll();
+    const rows = [...document.querySelectorAll('.registry-field')];
+    expect(rows.length).toBeGreaterThan(20);
+    for (const row of rows) {
+      const key = row.getAttribute('data-key') ?? '';
+      expect(R.rowFor(key), key).toBeTruthy();
+      expect(row.querySelector('label, .registry-title')?.textContent, key).toBeTruthy();
+      expect(row.querySelector('input, select, textarea, .registry-now, .registry-list'), key).not.toBeNull();
+      const lines = shownLines(row);
+      expect(lines.length, `${key}: ${lines.map((p) => p.textContent).join(' | ')}`).toBeLessThanOrEqual(1);
+      for (const p of lines) expect((p.textContent ?? '').length, `${key}: ${p.textContent}`).toBeLessThanOrEqual(200);
+    }
+  });
+
+  it('acceptance 1: the own sections (Guidance, Checks, Helper agents, Auto-accept) show one short line each', () => {
+    openAll();
+    for (const id of ['setting-guidance', 'setting-checks', 'setting-helpers', 'setting-auto-accept']) {
+      const section = document.getElementById(id)?.closest('section') as HTMLElement;
+      expect(section, id).toBeTruthy();
+      const own = [...section.querySelectorAll('p.setting-explanation')].filter((p) => visible(p) && !p.closest('.setting-field'));
+      expect(own.length, id).toBeLessThanOrEqual(1);
+      for (const p of own) expect((p.textContent ?? '').length, `${id}: ${p.textContent}`).toBeLessThanOrEqual(200);
+    }
+    for (const row of document.querySelectorAll('.helper-row')) expect(shownLines(row).length, row.getAttribute('data-helper') ?? '').toBeLessThanOrEqual(1);
+  });
+
+  it('acceptance 2: a native "?" button opens the fold; Escape closes it and gives focus back', () => {
+    const row = document.querySelector('.registry-field[data-key="secretScan.enabled"]') as HTMLElement;
+    expect(row).not.toBeNull();
+    const button = row.querySelector('.registry-help-toggle') as HTMLButtonElement;
+    expect(button.tagName).toBe('BUTTON');
+    expect(button.type).toBe('button');
+    expect(button.tabIndex).toBe(0);
+    const region = document.getElementById(button.getAttribute('aria-controls') ?? '') as HTMLElement;
+    expect(region.hidden).toBe(true);
+    expect(button.getAttribute('aria-expanded')).toBe('false');
+    // Enter and Space on a native button fire its click.
+    button.click();
+    expect(region.hidden).toBe(false);
+    expect(button.getAttribute('aria-expanded')).toBe('true');
+    expect(region.textContent).toMatch(/Protects against:/);
+    region.querySelector('p')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(region.hidden).toBe(true);
+    expect(button.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(button);
+    button.click();
+    // Focus came back to the button, so its tooltip shows: the first Escape only hides that (board/tips.js, capture),
+    // the next one closes the fold.
+    expect(document.querySelector('[role="tooltip"]:not([hidden])')).not.toBeNull();
+    button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(document.querySelector('[role="tooltip"]:not([hidden])')).toBeNull();
+    expect(region.hidden).toBe(false);
+    button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(region.hidden).toBe(true);
+  });
+
+  it('acceptance 2: an own section folds its help the same way (Helper agents)', () => {
+    const section = document.getElementById('setting-helpers')?.closest('section') as HTMLElement;
+    const button = section.querySelector('.settings-section-head .registry-help-toggle') as HTMLButtonElement;
+    expect(button).not.toBeNull();
+    const region = document.getElementById(button.getAttribute('aria-controls') ?? '') as HTMLElement;
+    expect(region.hidden).toBe(true);
+    button.click();
+    expect(region.textContent).toMatch(/approved it for the file as it is now/);
+    button.click();
+    expect(region.hidden).toBe(true);
+  });
+
+  it("acceptance 3: every sentence of a row's explanation, what it protects against and its default stay in the row", () => {
+    for (const c of uxView.categories)
+      for (const r of c.rows) {
+        const row = document.querySelector(`.registry-field[data-key="${r.key}"]`);
+        if (!row) continue; // drawn in its own section: the next tests
+        const all = (row.textContent ?? '').replace(/\s+/g, ' ');
+        for (const s of String(r.explanation ?? '').split(/(?<=[.!?])\s+(?=[A-Z"'(`])/).filter(Boolean))
+          expect(all, `${r.key}: ${s}`).toContain(s.replace(/\s+/g, ' ').trim());
+        if (r.protects) expect(all, r.key).toContain(`Protects against: ${r.protects}`);
+        expect(all, r.key).toMatch(r.changed ? /Changed from the default/ : /default: /);
+      }
+  });
+
+  it('acceptance 3: every row is drawn under its own registry key, and a public row is never dropped', () => {
+    const drawn = new Set([...document.querySelectorAll('.registry-field')].map((x) => x.getAttribute('data-key')));
+    for (const key of drawn) expect(R.rowFor(key), String(key)).toBeTruthy();
+    // The keys with their own section in the gear (board/settings.js OWN_SECTION and ownSection).
+    const ownSection = (k: string) =>
+      ['guidance', 'checksPanel.mode', 'board.mascot', 'features.cloud', 'helpers'].includes(k) ||
+      k.startsWith('proposals.autoAccept.') ||
+      k.startsWith('cloud.');
+    for (const c of uxView.categories) for (const r of c.rows) expect(drawn.has(r.key) || ownSection(r.key), r.key).toBe(true);
+  });
+
+  it('acceptance 3: the own sections keep their whole text (Guidance, Checks, Helper agents, Auto-accept, a helper row)', () => {
+    const text = (id: string) => (document.getElementById(id)?.closest('section')?.textContent ?? '').replace(/\s+/g, ' ');
+    expect(text('setting-guidance')).toContain('If no check is set up, nothing reminds you.');
+    expect(text('setting-checks')).toContain('Guidance in the Board & Interface tab stops other advice.');
+    expect(text('setting-helpers')).toContain('a later change to the file turns it off.');
+    expect(text('setting-auto-accept')).toContain('or protected paths, whatever is set here.');
+    const helper = document.querySelector('[data-helper="reviewer-extra"]')?.textContent ?? '';
+    for (const s of [...HELPER.text.split(/(?<=\.) /), HELPER.when]) expect(helper).toContain(s);
+  });
+
+  it('a row with no more help shows no "?" and no empty fold', () => {
+    const bare = document.querySelector('[data-helper="bare"]') as HTMLElement;
+    expect(bare).not.toBeNull();
+    expect(bare.querySelector('.registry-help-toggle')).toBeNull();
+    expect(bare.querySelector('.registry-more')).toBeNull();
+  });
+
+  it('the rows are drawn before the tidy count; the count fills in from /api/settings?part=tidy', () => {
+    expect(calls[0]).toBe('/api/settings');
+    expect(calls.indexOf('/api/settings?part=tidy')).toBeGreaterThan(0);
+    const tidy = document.querySelector('[data-part="tidy"]') as HTMLElement;
+    expect(tidy.textContent).toMatch(/2 merged, clean worktree\(s\) \(5 MB\) and 1 merged branch/);
+  });
+
+  it('a failing settings answer shows the error state, never an empty list', async () => {
+    settingsFails = true;
+    try {
+      (document.getElementById('settings') as HTMLButtonElement).click(); // closes
+      (document.getElementById('settings') as HTMLButtonElement).click(); // opens again
+      await flush();
+      const panel = document.getElementById('panel') as HTMLElement;
+      expect(panel.textContent).toMatch(/Could not read the settings: Could not read the settings \(EACCES\)\./);
+      expect(panel.querySelector('.registry-field')).toBeNull();
+    } finally {
+      settingsFails = false;
+    }
+  });
+});
+
+describe('BOARD-SETTINGS-UX-1 GET /api/settings: the rows first, the tidy count after, never a stale value (server)', () => {
+  let folder: string;
+  beforeEach(() => {
+    folder = mkdtempSync(join(tmpdir(), 'settings-ux-'));
+  });
+  afterEach(() => rmSync(folder, { recursive: true, force: true }));
+
+  function routes() {
+    let tidyCalls = 0;
+    const ctx = {
+      FILE: join(folder, 'queue.json'),
+      CONFIG: KK.merge(KK.STANDARD, {}),
+      MAIN_TREE: folder,
+      json: (_res: unknown, status: number, body: any) => ({ status, body }),
+      setup: () => ({ rules: [] }),
+      statistics: () => ({ data: { keyFigures: { usageToday: 0 }, models: {} } }),
+      tidySummary: () => {
+        tidyCalls += 1;
+        return { worktrees: 1, branches: 0, size: '1 MB', command: 'ravenseat tidy' };
+      },
+    };
+    const r = settingRoutes(ctx);
+    return { get: (query = '') => r.getSettings({}, {}, new URL(`http://localhost/api/settings${query}`)), tidyCalls: () => tidyCalls };
+  }
+
+  it('the full answer does not run the tidy count; ?part=tidy runs it and sends it alone', () => {
+    seedQueue(folder);
+    const r = routes();
+    const full = r.get();
+    expect(full.status).toBe(200);
+    expect(full.body.tidy).toMatchObject({ pending: true });
+    expect(full.body.tidy.command).toMatch(/ tidy$/);
+    expect(full.body.registry.categories.length).toBeGreaterThan(0);
+    expect(r.tidyCalls()).toBe(0);
+    expect(r.get('?part=tidy')).toEqual({ status: 200, body: { ok: true, tidy: { worktrees: 1, branches: 0, size: '1 MB', command: 'ravenseat tidy' } } });
+    expect(r.tidyCalls()).toBe(1);
+  });
+
+  it('a value changed in the queue file between two loads shows on the next load', () => {
+    const r = routes();
+    seedQueue(folder, { extra: { checksPanel: { mode: 'off' } } });
+    expect(r.get().body.checksPanel).toBe(false);
+    seedQueue(folder, { extra: { checksPanel: { mode: 'on' } } });
+    expect(r.get().body.checksPanel).toBe(true);
+  });
+
+  it('an unreadable queue file gives the error answer (503 with a message), never an empty list', () => {
+    const r = routes();
+    expect(r.get()).toEqual({ status: 503, body: { ok: false, message: 'Could not read the settings (ENOENT).' } });
+    expect(r.get('?part=tidy').status).toBe(503);
+  });
+});
+
+// ---- BOARD-SETTINGS-SPEED-2: the statistics (4.5 s cold on this repo) after the rows too ----
+// The ?part=stats route alone is in queueBoardSettingsSpeed.test.ts (a unit file); these need a queue file or jsdom.
+
+describe('BOARD-SETTINGS-SPEED-2 GET /api/settings builds no statistics for the first answer (server)', () => {
+  let folder: string;
+  beforeEach(() => {
+    folder = mkdtempSync(join(tmpdir(), 'settings-speed-'));
+  });
+  afterEach(() => rmSync(folder, { recursive: true, force: true }));
+
+  function routes(statistics: () => any) {
+    const setupStats: unknown[] = [];
+    const r = settingRoutes({
+      FILE: join(folder, 'queue.json'),
+      CONFIG: KK.merge(KK.STANDARD, {}),
+      MAIN_TREE: folder,
+      json: (_res: unknown, status: number, body: any) => ({ status, body }),
+      setup: (_q: unknown, stat: unknown) => {
+        setupStats.push(stat);
+        return { rules: [] };
+      },
+      statistics,
+      tidySummary: () => ({}),
+    });
+    return { get: (query = '') => r.getSettings({}, {}, new URL(`http://localhost/api/settings${query}`)), setupStats };
+  }
+
+  it('the first answer says stats pending, usageToday null, and Setup gets no models', () => {
+    seedQueue(folder);
+    const r = routes(() => {
+      throw new Error('the first answer must not build the statistics');
+    });
+    const full = r.get();
+    expect(full.status).toBe(200);
+    expect(full.body.stats).toEqual({ pending: true });
+    expect(full.body.usageToday).toBeNull();
+    expect(full.body.registry.categories.length).toBeGreaterThan(0);
+    expect(r.setupStats).toEqual([{}]);
+  });
+
+  it('a setting saved while the stats part is pending shows on the next load', async () => {
+    const r = routes(() => ({ data: { keyFigures: { usageToday: 1 }, models: [] } }));
+    seedQueue(folder, { extra: { checksPanel: { mode: 'off' } } });
+    expect(r.get().body.checksPanel).toBe(false);
+    seedQueue(folder, { extra: { checksPanel: { mode: 'on' } } }); // saved while ?part=stats runs
+    expect((await r.get('?part=stats')).status).toBe(200);
+    expect(r.get().body.checksPanel).toBe(true);
+  });
+});
+
+describe('BOARD-SETTINGS-SPEED-2 Settings fills in the statistics after the rows (board)', () => {
+  const calls: string[] = [];
+  /** The pending ?part=stats answers, resolved by the tests. */
+  const waiting: { resolve: (v: any) => void }[] = [];
+
+  beforeAll(async () => {
+    resetBoardWindow();
+    mountBoard({
+      scripts: ['a11y.js', '../lib/queueGraph.js', 'graph.js', 'plan.js', 'performance.js', '../lib/queueUpdate.js', 'board/'],
+      before: () => {
+        const state = { version: 'v1', data: { ...T.board(uxQueue), gitError: null, logo: false, update: null } };
+        (window as any).fetch = async (filePath: string) => {
+          if (filePath.startsWith('/api/settings')) {
+            calls.push(filePath);
+            if (filePath.includes('part=stats')) return new Promise((resolve) => waiting.push({ resolve }));
+            if (filePath.includes('part=tidy')) return { ok: true, status: 200, json: async () => ({ ok: true, tidy: TIDY }) };
+            return { ok: true, status: 200, json: async () => ({ ...uxAnswer(), usageToday: null, stats: { pending: true } }) };
+          }
+          if (filePath.startsWith('/api/state'))
+            return { ok: true, status: 200, json: async () => (filePath.includes(`version=${state.version}`) ? { version: state.version, unchanged: true } : state) };
+          return { ok: true, status: 200, json: async () => ({}) };
+        };
+      },
+    });
+    await flush();
+  }, 60_000);
+
+  const usage = () => document.querySelector('[data-part="usage-today"]')?.textContent;
+  const setupText = () => document.querySelector('[data-part="setup"]')?.textContent ?? '';
+  const reopen = async () => {
+    const gear = document.getElementById('settings') as HTMLButtonElement;
+    if (document.querySelector('[data-part="setup"]')) gear.click(); // closes
+    gear.click();
+    await flush();
+  };
+
+  it('the rows show at once with "loading", then today\'s usage and the models fill in', async () => {
+    await reopen();
+    expect(calls[0]).toBe('/api/settings');
+    expect(calls).toContain('/api/settings?part=stats');
+    expect(document.querySelectorAll('.registry-field').length).toBeGreaterThan(20);
+    expect(usage()).toBe('used today: loading …');
+    expect(setupText()).toContain('Model in the last tracks');
+    expect(setupText()).toContain('loading …');
+    waiting.shift()!.resolve({ ok: true, status: 200, json: async () => ({ ok: true, usageToday: 2.5, models: [{ model: 'opus', count: 4 }] }) });
+    await flush();
+    expect(usage()).toMatch(/^used today: .*2\.5/);
+    expect(setupText()).toContain('opus (4)');
+  });
+
+  it('a failing ?part=stats shows its error in both places; the rest of the panel stays usable', async () => {
+    await reopen();
+    waiting.shift()!.resolve({ ok: false, status: 503, json: async () => ({ ok: false, message: 'Could not read the statistics (EACCES).' }) });
+    await flush();
+    expect(usage()).toMatch(/^used today: could not read it \(.*EACCES/);
+    expect(setupText()).toMatch(/could not read it \(.*EACCES/);
+    expect(document.querySelectorAll('.registry-field').length).toBeGreaterThan(20);
+    expect((document.getElementById('g-maxConcurrent') as HTMLInputElement | null)?.disabled ?? false).toBe(false);
+  });
+
+  it('a part that comes after a reload is left alone: the newer load wins', async () => {
+    await reopen();
+    const old = waiting.shift()!;
+    await reopen();
+    old.resolve({ ok: true, status: 200, json: async () => ({ ok: true, usageToday: 99, models: [{ model: 'stale', count: 1 }] }) });
+    await flush();
+    expect(usage()).toBe('used today: loading …');
+    expect(setupText()).not.toContain('stale');
+    waiting.shift()!.resolve({ ok: true, status: 200, json: async () => ({ ok: true, usageToday: 3, models: [] }) });
+    await flush();
+    expect(usage()).toMatch(/^used today: .*3/);
+    expect(setupText()).toContain('not logged yet');
+  });
+
+  // SETTINGS-STATS-WAIT-1: the last figures come at once, marked, and the page asks again until the new ones are ready.
+  const answer = (body: object) => waiting.shift()!.resolve({ ok: true, status: 200, json: async () => ({ ok: true, ...body }) });
+  const asks = () => calls.filter((c) => c.includes('part=stats')).length;
+  const old = [{ model: 'opus', count: 4 }];
+  /** Runs `test` with the page's timers in hand (setImmediate, which flush uses, stays real). */
+  const withTimers = async (test: () => Promise<void>) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await test();
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+
+  it('figures being updated show with an updating mark, and the new ones replace them when they are ready', () =>
+    withTimers(async () => {
+      await reopen();
+      answer({ usageToday: 2.5, models: old, updating: true });
+      await flush();
+      expect(usage()).toMatch(/^used today: .*2\.50 \(updating …\)$/);
+      expect(setupText()).toContain('opus (4) (updating …)');
+      const before = asks();
+      vi.advanceTimersByTime(10_000);
+      await flush();
+      expect(asks()).toBe(before + 1);
+      answer({ usageToday: 4.25, models: [{ model: 'opus', count: 5 }] });
+      await flush();
+      expect(usage()).toMatch(/^used today: .*4\.25$/);
+      expect(setupText()).toContain('opus (5)');
+      expect(setupText()).not.toContain('updating');
+      vi.advanceTimersByTime(60_000);
+      await flush();
+      expect(asks()).toBe(before + 1);
+    }));
+
+  it('figures from another day (usage null) say updating, never an amount', () =>
+    withTimers(async () => {
+      await reopen();
+      answer({ usageToday: null, models: old, updating: true });
+      await flush();
+      expect(usage()).toBe('used today: updating …');
+      expect(setupText()).toContain('opus (4) (updating …)');
+    }));
+
+  it('figures kept after a failed build say why, and a failed ask keeps the last figures', () =>
+    withTimers(async () => {
+      await reopen();
+      answer({ usageToday: 2.5, models: old, stale: { error: 'worker stopped', since: '2026-12-20T10:00:00Z' } });
+      await flush();
+      expect(usage()).toMatch(/2\.50 \(not updated: worker stopped\)$/);
+      expect(setupText()).toContain('opus (4) (not updated: worker stopped)');
+      await reopen();
+      answer({ usageToday: null, models: old, stale: { error: 'worker stopped' } });
+      await flush();
+      expect(usage()).toBe('used today: not known (not updated: worker stopped)');
+      await reopen();
+      answer({ usageToday: 2.5, models: old, updating: true });
+      await flush();
+      vi.advanceTimersByTime(10_000);
+      await flush();
+      waiting.shift()!.resolve({ ok: false, status: 503, json: async () => ({ ok: false, message: 'Could not read the statistics (EACCES).' }) });
+      await flush();
+      expect(usage()).toMatch(/2\.50 \(not updated: .*EACCES/);
+      expect(setupText()).toContain('opus (4) (not updated: ');
+    }));
+
+  it('a closed Settings asks no more', () =>
+    withTimers(async () => {
+      await reopen();
+      answer({ usageToday: 2.5, models: old, updating: true });
+      await flush();
+      const before = asks();
+      (document.getElementById('settings') as HTMLButtonElement).click(); // closes
+      vi.advanceTimersByTime(60_000);
+      await flush();
+      expect(asks()).toBe(before);
+    }));
 });

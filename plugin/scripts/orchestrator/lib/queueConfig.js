@@ -53,6 +53,8 @@ const STANDARD = Object.freeze({
   branchPrefix: 'queue/',
   // Folders (relative to the root) linked into each agent worktree instead of being installed again.
   sharedLinks: ['node_modules'],
+  // Project-specific mirror file pairs for ownership hints (`[{ a, b, why }]`, lib/ownershipHints.js).
+  mirrorPairs: [],
   // The gates tracks run before delivery (gates.mjs). Each is a shell command; empty list = no gate.
   gates: {
     quick: [],
@@ -74,6 +76,9 @@ const STANDARD = Object.freeze({
     // A known bug that can happen again (lib/knownBugGate.js): 'propose' = a task the owner approves, 'auto' = approved at
     // once (it uses tokens without asking), 'off' = nothing.
     fromKnownBugs: 'propose',
+    // The folder a gate task's new test file goes in (lib/knownBugGate.js gateTestFile), e.g. 'tests/checks/'. null =
+    // tests/guards/ in a Node project and no fixed file in another. The file ending follows the project's stack.
+    guardDir: null,
     // Red on base (lib/redOnBase.js): at receive, the track's new or changed test files run on the tip (they must pass)
     // and, with the track's code change taken away, one at a time (at least one must fail: the FAIL_TO_PASS idea). A
     // warning, never a stop. null = off. "<command>" with {files} where the quoted files go (else at the end), e.g.
@@ -227,6 +232,9 @@ const STANDARD = Object.freeze({
   // The branch that goes live (production). null = unknown. `ravenseat doctor` warns when it is the same as baseBranch: every
   // batch push would then go straight to production. Nothing else reads it yet.
   productionBranch: null,
+  // The restart advice (SESSION-SIZE-WARN-1, lib/sessionLogSize.js DEFAULT_MB): one line a day when the orchestrator's own
+  // session log passes warnMb MB. 0 = off.
+  sessionLog: { warnMb: 200 },
   // Commands that deploy (e.g. "vercel --prod", "fly deploy"). The push guard ASKS before any command that starts with
   // one of them, from an agent or the main session (a simple prefix match after env prefixes; never complete, so keep
   // production credentials out of the shell too). Empty = off.
@@ -296,6 +304,7 @@ const STANDARD = Object.freeze({
   // GIT-SIGN-1 (lib/commitSign.js): trailers = "Token: value" lines (e.g. "Signed-off-by: Name <mail>") added to
   // ravenseat's merge commits; signTimeoutSec = the time limit of a ravenseat commit when commit.gpgsign is on (5..600).
   commits: { trailers: [], signTimeoutSec: 60 },
+  git: { commitStyle: 'plain' },
   // The fix-round cap per task (`resume --reason fix`, also the one receive starts after a red done command). At the cap
   // the task becomes an owner question instead of another round. The task field `max_fix_rounds` overrides it.
   // null (settings set maxFixRounds none) = no cap: the queue never asks (lib/doneCheck.js maxFixRoundsFor).
@@ -411,7 +420,7 @@ const STANDARD = Object.freeze({
   // (the done gate as always) and adds <id>-REST waiting with the unfinished rest; false = the task stays in review.
   // merge.hooks (SEAM-4, lib/mergeHooks.js): optional argv-only commands at named merge steps (preGate, postGate,
   // postPush) with bounded timeoutSec (1..300, default 60). Exit 0 pass, 2 hold (opens owner question), other fail.
-  merge: { autoBatch: 0, maxTracks: 0, partialStop: false, autoAgreed: true, partialSplit: true, hooks: { preGate: null, postGate: null, postPush: null, timeoutSec: 60 } },
+  merge: { strategy: 'merge', autoBatch: 0, maxTracks: 0, partialStop: false, autoAgreed: true, partialSplit: true, hooks: { preGate: null, postGate: null, postPush: null, timeoutSec: 60 } },
   // GATE-AUTO-RECV (lib/autonomy.js, PL-AUTONOMY-1 step 2): transitions "off" (default in the trial period) = pulse-check
   // only names the next command; "safe" | "full" = it receives a DONE delivery whose RESULT head= equals its branch tip
   // itself (once per task, head and kind; <dataFolder>/auto-transitions.json). Any other value reads as off. Not a guard.
@@ -536,6 +545,9 @@ const STANDARD = Object.freeze({
   // The mission's blocks: the "Tools here" block (tc1, missionText.js toolCatalog, about 150 tokens that spare denied npx
   // tries) and the riskiest-assumption block (DR-2, lib/riskFirst.js, only when it applies) are always on since
   // SETTINGS-CUT-B2 (mission.toolCatalog and mission.riskFirst in RETIRED_SETTINGS).
+  // outline (CTX-SYMBOL-MAP-1, make-mission.mjs outlineSection): the mission lists "Where things are in your files", the
+  // lib/readOutline.js outline of the owned files over 150 lines (at most 50 lines). false = no such section.
+  mission: { outline: true },
   // Door and blast radius (MS-1, lib/mergeDanger.js) are always shown since SETTINGS-CUT-B (lib/doorShow.js).
   // The checks before a task starts (PS-1..4, lib/startChecks.js), each a WARNING or NOTE only, never a stop (so all on):
   // missionPaths = paths the mission names outside owned_files / shared_patch / reads (add and start), emptyOwnership = a
@@ -613,6 +625,11 @@ const STANDARD = Object.freeze({
     // A denial of a large or long file carries the file's outline (headings, top-level declarations, line numbers;
     // lib/readOutline.js). It only adds text and fails open; false gives the denial text without it.
     outline: true,
+    // The trim (CTX-READ-LIMIT-1, lib/readTrim.js): a whole-file Read of a noise file (lockfile, log, queue data, saved
+    // tool output, or trimPatterns) or a file over blockLines returns trimLines lines instead of a denial. false = deny.
+    trim: true,
+    trimLines: 400,
+    trimPatterns: [],
   },
   // Merge guard (lib/mergeGuard.js): paths a track may only change when its task owns them (owned_files or
   // shared_patch). Otherwise merge-track.mjs stops before the merge (exit 4; --allow-guard overrides). These paths can
@@ -634,6 +651,7 @@ const STANDARD = Object.freeze({
     '.github/',
     '.vscode/', // tasks.json with runOn folderOpen runs when the folder is opened
     '.mcp.json',
+    '.ravenseat/', // user hooks and the opt-in config home (HOOKS-1); also on the merge stop floor
     'CLAUDE.md', // instructions to the orchestrator session (any folder: Claude Code loads nested ones too)
     'CLAUDE.local.md',
     // Other tools' instruction files (TTM-3): they steer Codex, Cursor, Copilot and other agents the way CLAUDE.md and
@@ -674,6 +692,9 @@ const STANDARD = Object.freeze({
     // The same catalog in the opt-in one-folder layout (IN-5, lib/projectRoot.js configHome). The config and the rules
     // there are covered by the bare names above and on the floor (lib/mergeGuard.js CORE_PROTECTED).
     '.ravenseat/queue/catalog/',
+    // The category briefs (lib/briefs.js, BR-1): the checklists a track works under; a track never edits its own rules.
+    'docs/queue/briefs/',
+    '.ravenseat/queue/briefs/',
     'package.json',
     'package-lock.json',
     // Every common lockfile: a changed lockfile changes what the main tree installs.
@@ -829,9 +850,12 @@ const STANDARD = Object.freeze({
   // onPush (GH-3, cli/ghWrite.mjs): what `ravenseat issues report --post` does to a linked issue after a push: "off"
   // (nothing; the command refuses), "comment" or "close", with a fixed template, after a preview and the owner's y/N.
   // Off by default: it sends data out, often to a public repo.
+  // poll (ISSUES-POLL-1): an opt-in timer for the open-issue list (lib/githubIssues.js "The timer"); off by default,
+  // interval one of 15m, 30m, 1h, 3h, 6h, 12h, 24h.
   issues: {
     labelMap: {},
     onPush: 'off',
+    poll: { enabled: false, interval: '1h' },
   },
   repos: {}, // XREPO-DEP-1 (lib/crossRepo.js): short name -> other repo folder, relative to the main tree; depends_on "<repo>:<id>" waits until that task is done there (read-only)
   // Load guard (queueLogic.loadGuard): `next`, `start` and `fill` refuse new starts (exit 7) while free memory
@@ -898,6 +922,7 @@ const STANDARD = Object.freeze({
     launchPrepareWorktree: true,
     autoMerge: false,
   },
+  clients: { codex: { autoLaunch: false, launch: null }, antigravity: { autoLaunch: false, launch: null } }, // CLIENT-LAUNCH-1 (lib/clientLaunch.js): autoLaunch launches this client's ready tasks in the background; launch is an argv list for this client only (else tracks.launch)
   // The pause at the subscription's usage limit (lib/usageLimit.js): the StopFailure hook saves the reset time, and no new
   // tracks or fix rounds start until then (exit 12). pause false turns it off. scope "account" (UL-2): a limit of a
   // launched track's named account pauses only that account (the launcher gets paused_accounts), not the queue.
@@ -946,6 +971,9 @@ const STANDARD = Object.freeze({
     autoCommand: null,
     // Labels that require evidence: receive warns when such a task delivers without an EVIDENCE line. [] = never warn.
     evidenceLabels: ['visual'],
+    // QA-OFFER-1 (lib/logic/evidence.js QA_STANDARD.auto): what a merge and the pulse do with waiting auto entries.
+    // 'offer' prints one line with the command, 'auto' runs them after a merge (one at a time), 'off' stays silent.
+    auto: 'offer',
   },
   // Branches never counted as queue branches (in addition to baseBranch).
   excludeBranches: ['main', 'master'],
@@ -1032,6 +1060,7 @@ const STANDARD = Object.freeze({
     // The key stays out of Claude's view (0l bolk 5): the board opens itself in the browser with the key and prints
     // the link without it; `ravenseat board open` opens it again. false prints the link with the key (weakened).
     hideKey: true,
+    editor: 'off',
     // The Timeline tab (roadmap TIDSLINJE T-A): the schedule (lib/queueSchedule.js) as a read-only chart and table.
     // Display only. Off in lite unless set (resolveOwn below). Read fresh by the board server.
     timeline: true,
@@ -1047,6 +1076,8 @@ const STANDARD = Object.freeze({
     command: null,
   },
   // The modules that can be switched off (FEATURES above): { "cloud": true } turns one on. Unknown keys are ignored.
+  hooks: {}, // HOOKS-1 user hooks: { "<event>": [{ "cmd": [...], "timeoutSec": 30 }] } (lib/userHooks.js, plugin/docs/queue/user-hooks.md)
+  worktree: { copyFiles: [] }, // ECO-3: gitignored local files copied into each new agent worktree (lib/worktreeSetup.js); a setup step is the worktree.created hook
   features: FEATURES,
 });
 
@@ -1297,9 +1328,9 @@ function timeLogLeftBehind(own, root) {
   return `timeLog is still ${log} while dataFolder is ${folder}: the time rows go to a folder the project no longer uses`;
 }
 
-/** Absolute path to the time log (QUEUE_TIME_LOG overrides). */
-function timeLog() {
-  return process.env.QUEUE_TIME_LOG ?? path.join(config().root, config().timeLog);
+/** Absolute path to the time log: QUEUE_TIME_LOG, else <QUEUE_FOLDER>/times.jsonl, else <k.root>/<k.timeLog>; null without a root or timeLog. */
+function timeLog(env = process.env, k = config()) {
+  return env.QUEUE_TIME_LOG ?? (env.QUEUE_FOLDER != null ? path.join(env.QUEUE_FOLDER, 'times.jsonl') : k?.root && k?.timeLog ? path.resolve(k.root, k.timeLog) : null);
 }
 
 /**

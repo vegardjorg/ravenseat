@@ -1,0 +1,1016 @@
+// =============================================================
+// approval/findings.js: the push guard's finding for a command: the outbound and override text, the strict data
+// words line, the time budget answer, the old owner line checks and findingOf itself.
+// Split out of lib/approvalAsk.js (SPLIT-APPROVAL-1), which re-exports the public names; no behaviour change.
+// =============================================================
+'use strict';
+
+const NAMES = require('../productNames.js');
+const SC = require('../shellCommands.js');
+const { TAIL, MERGE, valueOf, idsOf, callAt, overrideOf, ownerFlagOf, OWNER_ANSWER_COMMANDS, singleQuotedLiteral } = require('./calls.js');
+const { OWNER_SAID_FLAG, readingOf, readingBindsLine, flagOwnerCall } = require('./ownerSaid.js');
+const { groupsOf } = require('./setup.js');
+const { CHAT_PATH_NOTE } = require('./awayBridge.js');
+const { callIds, readingCovers, lineNamesCall, assentNamesCall } = require('./ownerLine.js');
+const { assentMode, ASSENT_KEEP_MS, looseAssentNamesCall, lineMode } = require('./assent.js');
+const { grantText, GRANT_TOKEN, ALWAYS_RULES, QUEUE_WORK_TOKEN, queueWorkNote, coveringGroup, answerGroup, keptRule, trustCall, unsafeNeighbour, bulkDecideBlocked, recommendedOwnerCall, grantDialogOn, GRANT_DIALOG_NOTE } = require('./grants.js');
+const { bareOwnerLine, callKey, variantKey, ownerLineFrom, recordedOwnerAnswer, addOnly, protectedGrant, questionGrantFiles, questionGrantMarked, lineOwnerCall, chatCall, ownerLineSpentDeny, ownerFlagLineDeny } = require('./ownerCall.js');
+const { ownerLineLateDeny, ownerLineIdsDeny, answerIds, lateQuestions, spendKeys, spendAll, keysSpentWhy, wordGrant, wordGrantDeny } = require('./ownerCall.js');
+const { ownerLineNote, callShown } = require('./lineNotes.js');
+const { autoSaidRecord, unverifiedSaidRecord, chatApplied } = require('./spend.js');
+
+/** lineMode of a value or a reader; a reader that throws is the default (strict). */
+function modeOf(value) {
+  try {
+    return lineMode(typeof value === 'function' ? value() : value);
+  } catch {
+    return 'strict'; // error-ignored: the safe default stands
+  }
+}
+
+/** The reason for a GitHub write: the saved preview's summary, or that no preview matches. */
+function outboundText(call, o, outboundPreview) {
+  const shown = `\`${NAMES.CLI_NAME} ${call.name === 'issues' ? 'issues report' : call.name} --post\``;
+  let p = null;
+  try {
+    p = typeof outboundPreview === 'function' ? outboundPreview() : null;
+  } catch {
+    p = null; // no summary; the question stays
+  }
+  if (!p || p.kind !== o.kind) {
+    return `${shown}: a write to GitHub, from the main session. There is no preview to match, so the command will refuse; run it without --post first and read what it lists.`;
+  }
+  return `${shown}: a write to GitHub, from the main session. It ${require('../ghOutbound.js').dialogSummary(p)}`;
+}
+
+/**
+ * A JSON file's summary through sum (BOM stripped) and the short sha256 of the bytes it summed (APPLY-DIGEST-1: the
+ * `--digest` the command checks), or the fallback text when it cannot be read.
+ */
+function jsonFileText(file, sum, fallback) {
+  try {
+    const OB = require('../opsBatch.js');
+    const bytes = require('node:fs').readFileSync(require('node:path').resolve(String(file)));
+    const r = OB.boundEntries(bytes, undefined);
+    return r.error ? fallback : `${sum(r.entries)} (file sha256 ${r.digest})`;
+  } catch {
+    return fallback;
+  }
+}
+/**
+ * APPLY-DIGEST-1: what the dialog says about the binding between the shown content and the run. `s` = the reader's text
+ * (with "file sha256 <hex>" when it read the file), `given` = the call's --digest (opsBatch.digestArg).
+ */
+function digestText(s, given) {
+  // Anchored at the end: jsonFileText appends it there, so an answer text quoting the same words never counts.
+  const shown = / \(file sha256 ([0-9a-f]{12})\)$/.exec(s)?.[1] ?? null;
+  if (given === undefined)
+    return ` Not bound to this content: the command runs what the file holds when it runs${shown ? `; add --digest ${shown} to bind it` : ''}.`;
+  const g = String(given).trim().toLowerCase();
+  if (!/^[0-9a-f]{12,64}$/.test(g)) return ` The --digest value is not a sha256: the command will refuse.`;
+  if (shown && g.slice(0, shown.length) !== shown) return ` The file does not match --digest ${g.slice(0, 12)} now: the command will refuse.`;
+  return ` Bound by --digest ${g.slice(0, 12)}: the command refuses when the file no longer matches.`;
+}
+/** PERM-10: what a `decide --apply <file>` round approves (ids and answers cut to 40 characters, never a note). */
+const answerFileText = (file) =>
+  jsonFileText(file, (j) => require('../queueDecisions.js').answerSummary(j), 'an answer file the guard could not read');
+/**
+ * PERM-APPLY-1: what an `apply --file <ops.json>` batch approves (ids and operations only).
+ * APPLY-DIGEST-1: the dialog reads the file when it asks and cli/decide.mjs reads it again when it runs (the same for
+ * `decide --apply`). The text names the short sha256 of the bytes it read; with `--digest <hex>` the command refuses
+ * before anything runs when the file no longer matches (digestText says whether the call is bound).
+ */
+const opsFileText = (file) =>
+  jsonFileText(file, (j) => require('../opsBatch.js').opsSummary(j), 'an operations file the guard could not read');
+
+/** The text of the reason for one override. */
+function callText(call, o, tip, answersOf = answerFileText, opsOf = opsFileText) {
+  const ids = idsOf(call.args ?? []);
+  const shown = [NAMES.CLI_NAME, call.name === 'merge-track' ? 'merge' : call.name, ...ids].filter(Boolean).join(' ');
+  const flags = o.flags.length ? ` with ${o.flags.join(', ')}` : '';
+  const at = tip ? ` (track tip ${String(tip).slice(0, 7)})` : '';
+  if (o.rule === 'permission-grant') return `\`${shown}\`${flags}: ${grantText(o)}`;
+  // PERM-APPLY-1 and PERM-10: one dialog for a whole batch or /decide round, listing what it approves.
+  const byOwner = o.rule === 'override-by-owner';
+  const file = byOwner && call.name === 'apply' ? valueOf(call.args ?? [], '--file') : null;
+  const answerFile = !file && byOwner && call.name === 'decide' ? valueOf(call.args ?? [], '--apply') : null;
+  if (file || answerFile) {
+    let s;
+    try {
+      s = String(file ? opsOf(file) : answersOf(answerFile));
+    } catch {
+      s = `an ${file ? 'operations' : 'answer'} file the guard could not read`;
+    }
+    return `\`${shown}\`${flags}: acting as the owner on ${s}, from the main session.${digestText(s, require('../opsBatch.js').digestArg(call.args ?? []))}`;
+  }
+  const what = {
+    'override-flag': 'an override of a merge stop',
+    'override-weaken': 'a confirmed weakening of a guard',
+    'override-by-owner': 'acting as the owner',
+    'override-owner-command': "the owner's own acceptance",
+    'override-board-key': "the board's key (every owner action on the board) in a file Claude can read",
+  }[o.rule];
+  return `\`${shown}\`${flags}${at}: ${what}, from the main session.`;
+}
+
+/** A line that names the queue CLI and an override token, for the parts the reading cannot see into. */
+const OVERRIDE_TOKEN = /--allow-|--force|--i-understand|--key-file|--post\b|--apply-recommended\b|--(?:set-)?by[\s=]+["']?(?:owner|theboard)\b|\b(?:surface|owner-log)\s+accept\b|\bhelpers\s+approve\b|\bsettings\s+set\s+\S*permissions\./i;
+// pg2 R3: the CLI word ends there (?![-\w]), so a file name such as `ravenseat-flow.html` or a folder `cq-wt` is no call.
+const QUEUE_SHAPED = new RegExp(`(^|[\\s"'\`(;&|\\\\/])((?:${NAMES.CLI_PATTERN})(?:\\.mjs|\\.cmd)?|queue\\.mjs|queue-board\\.mjs|merge-track\\.mjs)\\b(?![-\\w])`, 'i');
+/**
+ * pg2 R3: an unread line asks when the CLI word and an override token share a quote-aware segment (a pipe joins its
+ * segments), when a queue call has a built argument, or anywhere in the line when the CLI word may sit in code the
+ * reading cannot follow (eval/iex, `npx -c`, an opaque command, a heredoc, an unsure part other than a loop keyword).
+ */
+const EVAL_LINE = (text) =>
+  /(^|[\s;&|({'"`])(?:eval|iex|invoke-expression)\b/i.test(text) || /\b(?:npx|pnpx|bunx|exec)\b[^;&|]*\s(?:-c|--call)(?:\s|=)/i.test(text);
+function opaqueCodeLine(text, read) {
+  if (!QUEUE_SHAPED.test(text)) return false;
+  if (EVAL_LINE(text) || /<<-?\s*['"]?[A-Za-z_]/.test(text)) return true;
+  if (read.unsure.some((x) => !/^a shell keyword the reading does not follow /.test(x))) return true;
+  return read.commands.some((c) => c.opaque && QUEUE_SHAPED.test(c.t.slice(c.i0).join(' ')));
+}
+function quoteAwareSegments(text) {
+  const out = [];
+  for (const seg of SC.segments(text)) {
+    if (seg.afterPipe && out.length) out[out.length - 1] += ` | ${seg.text}`;
+    else out.push(seg.text);
+  }
+  return out;
+}
+// The a23dc05c CLI word test (no word end), for the lines the reading did not fully see.
+const QUEUE_SHAPED_OLD = new RegExp(`(^|[\\s"'\`(;&|\\\\/])((?:${NAMES.CLI_PATTERN})(?:\\.mjs|\\.cmd)?|queue\\.mjs|queue-board\\.mjs|merge-track\\.mjs)\\b`, 'i');
+/** pg2 fix round 2: a line not fully read (SC.fullyRead) keeps the old rule: CLI word and token anywhere. */
+function overrideUnreadShaped(command, read) {
+  const text = String(command ?? '');
+  if (!OVERRIDE_TOKEN.test(text)) return false;
+  if (!SC.fullyRead(text, read)) return QUEUE_SHAPED_OLD.test(text);
+  if (opaqueCodeLine(text, read)) return true;
+  if (quoteAwareSegments(text).some((seg) => QUEUE_SHAPED.test(seg) && OVERRIDE_TOKEN.test(seg))) return true;
+  return read.commands.some((c) => (callAt(c.t, c.i0)?.args ?? []).some((a) => SC.isBuiltWord(a) && !singleQuotedLiteral(a, text)));
+}
+
+/** The task ids of the queue calls in a line (the same ids the reason names), at most three. For away mode's record. */
+function taskIdsOf(command) {
+  try {
+    const read = SC.commandList(String(command ?? ''));
+    const ids = read.commands.flatMap((c) => {
+      const call = callAt(c.t, c.i0);
+      return call ? idsOf(call.args ?? []) : [];
+    });
+    return [...new Set(ids)].slice(0, 3);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The board's API from a shell line: the key header, or the board's port on a loopback address with /api/.
+ * @param {string} command @param {number} [boardPort]
+ */
+function boardApi(command, boardPort = 2000) {
+  const s = String(command ?? '');
+  if (/x-queue-key/i.test(s)) return true;
+  const re = /(?:localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|\[::1\]|0\.0\.0\.0):(\d{1,5})\/api\//gi;
+  for (const m of s.matchAll(re)) if (Number(m[1]) === Number(boardPort)) return true;
+  return false;
+}
+
+// ---- GUARD-ARGV: a heredoc note that is only an argument ---------------------------------------------------------
+// A word `"$(cat <<'EOF' … EOF)"` given to a queue call (or git commit -m) is one argv word of data in bash. A strict
+// POSIX reading (dataWordsLine) rewrites such words as one plain word (the text, else TEXT) so overrideFinding can judge
+// the line. Fail closed: anything outside the narrow grammar, or that PowerShell or bash 3.2 would read another way,
+// keeps today's reading. Why: plans/reports/stops-2026-12-09.md R1.
+
+/** A word that needs no quoting and holds nothing the reading treats as built (no $, @, %). */
+const DATA_PLAIN = /^[A-Za-z0-9_.:/+,=-]+$/;
+/** Quote characters PowerShell reads as quotes and bash does not. */
+const SMART_QUOTES = /[‘-‟]/;
+
+/** On darwin only (bash 3.2): whether this heredoc body could end `$( )` or its double quote early (fail closed). */
+function bash3Unsafe(text, platform) {
+  if (platform !== 'darwin') return false;
+  if (text.includes('"')) return true;
+  let depth = 0;
+  for (const c of text) {
+    if (c === '(') depth++;
+    else if (c === ')' && --depth < 0) return true;
+  }
+  if (depth) return true;
+  depth = 0;
+  for (let k = 0; k < text.length; k++) {
+    const c = text[k];
+    if (c === '\\') k++;
+    else if (c === "'") {
+      k = text.indexOf("'", k + 1);
+      if (k < 0) return true;
+    } else if (c === '`' || (c === '$' && '({['.includes(text[k + 1] ?? ''))) return true;
+    else if (c === '(') depth++;
+    else if (c === ')' && --depth < 0) return true;
+  }
+  return depth !== 0;
+}
+
+/** `$(cat <<'D' … D)` at s[i]: { end, value } (end past the `)`), or null. */
+function catHeredocAt(s, i, platform = process.platform) {
+  const head = /^\$\([ \t]*cat[ \t]+<<(-?)[ \t]*(?:'([A-Za-z_][\w-]*)'|"([A-Za-z_][\w-]*)"|([A-Za-z_]\w*))[ \t]*\n/.exec(s.slice(i));
+  if (!head) return null;
+  const tabs = head[1] === '-';
+  const delim = head[2] ?? head[3] ?? head[4];
+  const body = [];
+  let at = i + head[0].length;
+  for (;;) {
+    const nl = s.indexOf('\n', at);
+    if (nl < 0) return null; // no closing line followed by `)`
+    const raw = s.slice(at, nl);
+    if (raw.includes('\r')) return null;
+    at = nl + 1;
+    const line = tabs ? raw.replace(/^\t+/, '') : raw;
+    if (line === delim) break;
+    body.push(line);
+  }
+  const text = body.join('\n');
+  // An unquoted delimiter expands $, ` and \ in the body: then it is not a known text.
+  if (head[4] != null && /[$`\\]/.test(text)) return null;
+  if (bash3Unsafe(text, platform)) return null;
+  const close = /^[ \t\n]*\)/.exec(s.slice(at));
+  if (!close) return null;
+  return { end: at + close[0].length, value: text.replace(/\n+$/, '') };
+}
+
+/** One plain word for a known heredoc text: the text when it is a plain word, else TEXT. */
+const plainOf = (x) => (DATA_PLAIN.test(x.trim()) && !x.trim().startsWith('-') ? x.trim() : 'TEXT');
+
+/** The flags a heredoc text may not start with (OVERRIDE_TOKEN's flags), any case, as a prefix (fail closed). */
+const OVERRIDE_START = /^--(?:allow-|force|i-understand|key-file|post|apply-recommended|by|set-by)/i;
+
+/** A heredoc text that starts with `-`: -TEXT, or null when it starts like an override flag. */
+const dashPlainOf = (x) => (OVERRIDE_START.test(x.trimStart()) ? null : '-TEXT');
+
+/** A `$` at s[i] in word w (inQuotes: inside double quotes): the index past it, or 0 when the reading stops. */
+function dollarAt(s, i, w, inQuotes, platform) {
+  const n = s[i + 1];
+  if (n === '(') {
+    if (!inQuotes) return 0; // an unquoted $( ) is split into words: not one known word
+    const h = catHeredocAt(s, i, platform);
+    if (!h) return 0;
+    if (!w.subs) w.lit = w.value;
+    w.subs++;
+    w.value += h.value;
+    return h.end;
+  }
+  if (n === "'" || n === '"') return 0; // $'…' and $"…" (in quotes, `"$"` is rare enough to leave to today's reading)
+  if (n === '{') {
+    const e = s.indexOf('}', i + 2);
+    if (e < 0 || /["'`$(\\]/.test(s.slice(i + 2, e))) return 0;
+    w.built = true;
+    return e + 1;
+  }
+  const v = /^\$(?:[A-Za-z_]\w*|[0-9?#@*!$-])/.exec(s.slice(i));
+  if (v) {
+    w.built = true;
+    return i + v[0].length;
+  }
+  w.value += '$';
+  return i + 1;
+}
+
+/**
+ * The simple commands of a line read the strict POSIX way: [{ words: [{ start, end, value, built, subs, lit }] }], or
+ * null outside the grammar. Redirections are left out.
+ */
+function strictCommands(s, platform) {
+  const commands = [];
+  let words = [];
+  let w = null;
+  let target = false; // the next word is a redirection's file
+  let sep = ''; // the separator before the command being read: '|' for a pipe ('|' or '|&'), else ';' '&&' '\n' …
+  const endWord = (at) => {
+    if (w) {
+      w.end = at;
+      if (target) target = false;
+      else words.push(w);
+    }
+    w = null;
+  };
+  const endCommand = (at) => {
+    endWord(at);
+    if (target) return false; // a redirection with no file
+    if (words.length) commands.push({ words, after: sep });
+    words = [];
+    return true;
+  };
+  let i = 0;
+  while (i < s.length) {
+    const c = s[i];
+    if (SMART_QUOTES.test(c)) return null;
+    if (c === ' ' || c === '\t') {
+      endWord(i);
+      i++;
+      continue;
+    }
+    if (c === '\n' || c === ';' || c === '|' || (c === '&' && s[i + 1] !== '>')) {
+      if (!endCommand(i)) return null;
+      const two = (c === '|' && (s[i + 1] === '|' || s[i + 1] === '&')) || (c === '&' && s[i + 1] === '&');
+      sep = c === '|' && s[i + 1] !== '|' ? '|' : two ? s.slice(i, i + 2) : c;
+      i += two ? 2 : 1;
+      continue;
+    }
+    if (c === '<' || c === '>' || c === '&') {
+      // A redirection: an fd number right before it belongs to it; it takes the next word as its file unless >&N.
+      if (s.startsWith('<<', i) || s.startsWith('<#', i) || s.startsWith('<(', i) || s.startsWith('>(', i)) return null;
+      if (w && !(/^\d+$/.test(w.value) && !w.built && !w.subs)) endWord(i);
+      w = null;
+      const r = /^(?:&>>?|[<>]>?\|?)(&(?:\d+|-))?/.exec(s.slice(i));
+      if (!r) return null;
+      i += r[0].length;
+      if (!r[1]) target = true;
+      continue;
+    }
+    if ('(){}`#*?[]'.includes(c)) return null;
+    if (c === '@' && (s[i + 1] === "'" || s[i + 1] === '"')) return null;
+    w = w ?? { start: i, end: i, value: '', built: false, subs: 0, lit: null };
+    if (c === "'") {
+      const e = s.indexOf("'", i + 1);
+      if (e < 0 || SMART_QUOTES.test(s.slice(i + 1, e))) return null;
+      w.value += s.slice(i + 1, e);
+      i = e + 1;
+      continue;
+    }
+    if (c === '\\') {
+      const n = s[i + 1];
+      if (n == null || `"'\`$#\n\r \t\\`.includes(n)) return null;
+      w.value += n;
+      i += 2;
+      continue;
+    }
+    if (c === '$') {
+      i = dollarAt(s, i, w, false, platform);
+      if (!i) return null;
+      continue;
+    }
+    if (c === '"') {
+      let j = i + 1;
+      for (;;) {
+        const q = s[j];
+        if (q == null || SMART_QUOTES.test(q) || q === '`') return null;
+        if (q === '"') break;
+        if (q === '\\') {
+          // bash and PowerShell end the string at the same quote only when no backslash stands before ", $ or `.
+          if (s[j + 1] === '\\') {
+            w.value += '\\';
+            j += 2;
+            continue;
+          }
+          if (s[j + 1] == null || `"$\`\n\r`.includes(s[j + 1])) return null;
+          w.value += '\\';
+          j++;
+          continue;
+        }
+        if (q === '$') {
+          j = dollarAt(s, j, w, true, platform);
+          if (!j) return null;
+          continue;
+        }
+        w.value += q;
+        j++;
+      }
+      i = j + 1;
+      continue;
+    }
+    w.value += c;
+    i++;
+  }
+  return endCommand(s.length) ? commands : null;
+}
+
+/** The programs that may only read the output of a queue call behind a pipe (`… 2>&1 | tail -5`). */
+const INERT_TAIL = new Set(['tail', 'head', 'cut', 'grep']);
+
+/** A word with only literal text (no heredoc, nothing built at run time). */
+const lit = (x) => Boolean(x) && !x.subs && !x.built;
+
+/** A command after a pipe that is one of INERT_TAIL by its plain name, with only literal words. */
+const inertTail = (words, after) => after === '|' && INERT_TAIL.has(words[0].value) && words.every((x) => !x.subs && !x.built);
+
+/** The line with each data-only heredoc note as one plain word, or null (none, or the strict reading stops). Pure. */
+function dataWordsLine(command, platform = process.platform) {
+  const s = String(command ?? '');
+  if (!/<</.test(s) || /(^|\s)--%(\s|$)/.test(s)) return null;
+  let commands = null;
+  try {
+    commands = strictCommands(s, platform);
+  } catch {
+    commands = null; // fail closed: today's reading
+  }
+  if (!commands) return null;
+  const edits = [];
+  const parts = [];
+  for (const { words, after } of commands) {
+    const t = words.map((x) => x.value);
+    // The command name must be literal text: a heredoc there could be `heavy`, which runs the words after `--`.
+    const named = callAt(
+      words.map((x) => (x.subs || x.built ? '\u0000' : x.value)),
+      0,
+    );
+    const call = named && !String(named.name).includes('\u0000') ? named : null;
+    const isCommit = lit(words[0]) && lit(words[1]) && SC.commandWord(t[0]) === 'git' && t[1] === 'commit';
+    // GUARD-ARGV r1 H1: nothing else in the line may rebind `cat`.
+    if (!call && !isCommit && !inertTail(words, after)) return null;
+    parts.push({ words, t, call, isCommit });
+  }
+  for (const { words, t, call, isCommit } of parts) {
+    for (let k = 1; k < words.length; k++) {
+      const x = words[k];
+      if (!x.subs || x.built || words.slice(0, k).some((y) => y.built)) continue;
+      const queue = Boolean(call) && call.name !== 'heavy' && !t.slice(1, k).includes('--');
+      const commit = !call && isCommit && ['-m', '--message', '-am'].includes(t[k - 1]);
+      const m = /^(--?[A-Za-z][\w-]*)=([\s\S]*)$/.exec(x.value);
+      let plain = null;
+      if (queue && !/^\s*-/.test(x.value)) plain = plainOf(x.value);
+      else if (queue && m && x.lit != null && x.lit.length > m[1].length) plain = `${m[1]}=${plainOf(m[2])}`;
+      else if (queue) plain = dashPlainOf(x.value);
+      else if (commit) plain = 'TEXT';
+      if (plain != null) edits.push({ start: x.start, end: x.end, plain });
+    }
+  }
+  if (!edits.length) return null;
+  let out = s;
+  for (const e of edits.sort((a, b) => b.start - a.start)) out = out.slice(0, e.start) + e.plain + out.slice(e.end);
+  return out;
+}
+
+/**
+ * The approval ask for a main session shell line, or null: { decision: 'ask', rule, reason, approval: true }.
+ * o: ask, queueWork (queueWorkOn), boardPort, tipOf(id), platform, ownerLine (the owner's latest chat message, or a
+ * reader), ownerSpend(key) (true only on first use). Without ownerLine and ownerSpend no owner call passes.
+ * ownerLineMode (OWNER-LINE-3, the hidden row approvals.ownerLine, a value or a reader): 'strict' (missing = the
+ * default) once denied a line owner call whose line did not name it (the owner-line-stale deny, gone);
+ * LOCK-GUARD-1: an unnamed line passes with a note (takeOwnerLineNotes), a spent
+ * one passes, a newest line over 30 min old is denied ({ rule: 'owner-line-old' }, owner 17.12; o.now sets the clock) and
+ * no line keeps the dialog; 'ask' keeps the dialog. ownerRecord(entry): the record of a line taken for a call with no
+ * --owner-said. protectedGrantDialog (GRANT-DIALOG-OPT-1, the advanced row
+ * approvals.protectedGrantDialog, a value or a reader): 'off' lets a protected-file grant pass on the owner line;
+ * 'on' (missing = the default) keeps its dialog, whose reason then names the setting (GRANT_DIALOG_NOTE).
+ * ownerAssent (OWNER-YES-1, the hidden row approvals.assent, a value or a reader): 'loose' widens the owner line (a short
+ * assent covers the ids its question part named, an older line stays usable 30 min); anything else, a missing option too, is 'rigid' (HF-FLOW-C as before). The push guard passes 'loose'
+ * for a missing key, the setting's default.
+ */
+function overrideFinding(command, o = {}) {
+  if (typeof o.ownerLine === 'function') {
+    const memo = { done: false, value: null };
+    const read = o.ownerLine;
+    o = { ...o, ownerLine: () => ownerLineFrom(read, memo) };
+  }
+  o = { ...o, spent: new Map() };
+  // ASK-OFF: with ask exactly false only ALWAYS_RULES ask, plus (PERM-12) QUEUE_WORK_RULES under a group in force.
+  if (o.ask === false) o = { ...o, outboundOnly: true, queueWork: groupsOf(o.queueWork) };
+  const plain = dataWordsLine(command, o.platform ?? process.platform);
+  if (plain != null) {
+    const clean = findingOf(plain, o, true);
+    if (clean !== UNREAD) return clean;
+  }
+  // PLF-29: an alias or shell function next to the CLI word and an override token is one unread queue call.
+  if ((!o.outboundOnly || (o.queueWork && QUEUE_WORK_TOKEN.test(command))) && aliasWrapsQueue(command)) {
+    return {
+      decision: 'ask',
+      rule: 'override-unread',
+      approval: true,
+      reason: `Approval: A queue command with an override flag behind an alias or a shell function that the guard cannot read, from the main session.${o.outboundOnly ? ` ${queueWorkNote(o.queueWork.queueWork ? 'queueWork' : 'queueRead')}` : ''} ${TAIL}`,
+    };
+  }
+  return findingOf(command, o, false);
+}
+
+/** PERM-12D: the line text that looks like a push, a deploy or a migration (the critical shapes the time budget keeps asking for). */
+const CRITICAL_SHAPED = [
+  (t) => /git/i.test(t) && /\bpush\b(?!-)|send-pack/i.test(t), // lib/pushGuard.js pushShaped
+  (t) => /\bdb\s+push\b|\bdeploy\b|\bmigrat\w*|\bprod(?:uction)?\b/i.test(t),
+  (t) => /(^|[\s;&|("'`\\/{])gh(\.exe)?(?=$|[\s;&|)"'`}])/i.test(t), // a gh call (hook-push-guard.mjs GH_SHAPED)
+  (t) => OVERRIDE_TOKEN.test(t) || QUEUE_WORK_TOKEN.test(t) || /\bsettings\s+set\b/i.test(t),
+];
+
+/** Whether the hook keeps a decision once the time budget ran out: a deny or ask stands, an allow does not. */
+function keepsDecisionAfterBudget(decision, budgetOut) {
+  return Boolean(decision) && !(budgetOut && decision === 'allow');
+}
+
+/** PERM-12D: the answer when the push guard ran out of time: a critical-shaped line asks, any other is denied. */
+function timeBudgetAnswer(command, budgetText) {
+  const t = String(command ?? '');
+  if (CRITICAL_SHAPED.some((f) => f(t))) return { decision: 'ask', reason: budgetText };
+  return { decision: 'deny', reason: `Guard timed out, run the same command again. ${budgetText}` }; // refusal: time-budget
+}
+
+/** PLF-29: the ways a line can define a name that runs other words later (matched anywhere; a false match only asks). */
+const WRAPPER_DEFS = [
+  /(^|[\s;&|({])(?:alias|set-alias|new-alias|sal|nal)\s/i, // bash alias; PowerShell Set-Alias / New-Alias and their short names
+  /(^|[\s;&|({])(?:function|filter|workflow)\s+[^\s;&|]/i, // bash `function m`; PowerShell function / filter / workflow
+  // KS-S30 (autonomi-RV1 L2): `{` is a boundary only, never part of the name, so a long run of `{` cannot start a match
+  // at every `{` and backtrack in quadratic time.
+  /(^|[\s;&|({])[^\s;&|(){}<>'"`$=]+\s*\(\s*\)/, // POSIX `m()`, `m ()` (any body: { }, ( ), if …)
+  /function:/i, // PowerShell's function drive: Set-Item / New-Item function:m, ${function:m} = { … }
+];
+
+/** Queue commands that run the words they are given (heavy -- <cmd>, run): their quoted words may be code. */
+const RUNS_WORDS = new Set(['heavy', 'run']);
+
+/**
+ * KS-S30 (autonomi-RV1 L1): a line the strict POSIX reading takes in full where every command is a queue call by a
+ * literal name, with only literal words, and none runs the words it is given. Such a line defines nothing: an alias,
+ * `function` or `m()` would be a command of its own (or outside the strict grammar), so a wrapper word in it is quoted
+ * text (`ravenseat note Q-1 "the function m needs --allow-guard"`). Fails closed: any error is false.
+ */
+function onlyLiteralQueueCalls(text) {
+  try {
+    const commands = strictCommands(text, process.platform);
+    if (!commands || !commands.length) return false;
+    return commands.every(({ words }) => {
+      if (!words.every(lit)) return false;
+      const call = callAt(words.map((x) => x.value), 0);
+      return Boolean(call) && !RUNS_WORDS.has(String(call.name ?? ''));
+    });
+  } catch {
+    return false; // error-ignored: fail closed, the wrapper rule reads the line as written
+  }
+}
+
+/** PLF-29: an alias or a shell function definition, in a line that names the queue CLI and has an override token. */
+function aliasWrapsQueue(command) {
+  const text = String(command ?? '');
+  if (!OVERRIDE_TOKEN.test(text)) return false;
+  if (!WRAPPER_DEFS.some((re) => re.test(text))) return false;
+  if (!QUEUE_SHAPED_OLD.test(text)) return false;
+  return !onlyLiteralQueueCalls(text);
+}
+
+/** LOCK-GUARD-1 (owner 17.12 freshness rule): true when the line has a time and is over 30 min old (or in the future). */
+function lineIsOld(line, now) {
+  const at = line?.at;
+  if (!Number.isFinite(at) || !Number.isFinite(now)) return false;
+  return now - at > ASSENT_KEEP_MS || at > now + ASSENT_KEEP_MS;
+}
+
+/** LOCK-GUARD-1 (owner 17.12 freshness rule): the deny for owner calls whose newest owner line is over 30 min old. */
+function ownerLineOldDeny(found, now) {
+  const shown = [...new Set(found.map(({ call }) => callShown(call)))].join(', ');
+  const mins = Math.max(...found.map(({ at }) => Math.floor((now - at) / 60000)));
+  return {
+    decision: 'deny', // refusal: owner-line-old
+    rule: 'owner-line-old',
+    reason:
+      `OWNER LINE GUARD: ${shown} runs on the owner's word, and the owner's newest chat line is ${mins} minutes old (over 30). ` +
+      'An old line never approves a later step: ask the owner in chat, then run the call on their fresh answer.',
+  };
+}
+
+/** SEC-EASE-1 (approvals.ownerLine log): the one note line for an owner call that ran on an owner line over 30 min old. */
+function ownerLineOldNote(call, at, now) {
+  const mins = Math.floor((now - at) / 60000);
+  return (
+    `OWNER LINE (note): ${callShown(call)} ran on the owner's newest chat line, which is ${mins} minutes old (over 30); ` +
+    'tell the owner what ran.'
+  );
+}
+
+/**
+ * DIALOG-ZERO-1 (owner 18.12, "no dialogs"): what an owner call that asks with approvals.ask off lacks for a pass on the
+ * owner's line, first in the ask's reason, so the no-dialog deny NO-DIALOG-1 makes of it (lib/noDialog.js held, the
+ * default) names it. why: 'alone' (a neighbour not known safe; names), 'noline', 'old', 'trust', 'bulk', 'byhand',
+ * 'grant' (a protected-file grant the line does not name), 'unconfirmed'. Never throws.
+ */
+function ownerMissingText(call, why, names = []) {
+  let ids = [];
+  try {
+    const c = callIds(call);
+    ids = c.unreadable ? [] : c.ids.map((id) => String(id).toUpperCase());
+  } catch {
+    ids = []; // error-ignored: the reason keeps the placeholder
+  }
+  const shown = callShown(call);
+  const what = ids.length ? ids.join(', ') : 'what it acts on';
+  const fix = {
+    alone: `run the owner call alone on its own line: ${[...new Set(names)].join(', ') || 'a queue call'} beside it is not known safe`,
+    noline: `no owner chat line is known: ask the owner in chat, then run it with --owner-said "<their line, word for word>"`,
+    old: "the owner's newest chat line is over 30 minutes old: ask the owner in chat for a fresh line that names it",
+    trust: `no owner line of the last 30 minutes names it, and a trust-setting call passes only on the owner's own line that names it (never on --reading)`,
+    bulk: `no owner line of the last 30 minutes names every id it answers: name the ids (--ids ${what}) in the owner's line or bind the file with --digest`,
+    byhand: 'it is no call an owner line can pass: the owner runs it in their own terminal',
+    grant: `it grants a protected file, and no owner line of the last 30 minutes names ${what} and every file it grants: ask the owner for a line that names them`,
+    unconfirmed: `no owner line of the last 30 minutes names ${what}, and its --reading does not cover it: add --reading "<ID>: <choice> because '<the owner's words>'" or ask the owner for a line that names ${what}`,
+  }[why];
+  return `OWNER LINE: the guard cannot confirm ${shown} on the owner's chat line: ${fix}.`;
+}
+
+/**
+ * DECIDE-APPLY-NODIALOG-1: does the shell that runs the line see a --by / --set-by owner flag as a flag? commandList
+ * reads a line several ways (fail closed), and the reading without backslash escapes splits a JSON value at its `\"`,
+ * so owner words inside the value look like flags there. Only the readings of the running shell count (kinds: 'posix'
+ * for the Bash tool, 'ps' for the PowerShell tool); with the tool not known, any shell that sees one counts. A shell with no
+ * reading of its own, or readings without kinds, counts as seeing it (fail closed). Pure.
+ * @param {{ readings?: object[][], kinds?: string[] }} read @param {string} [tool]
+ */
+function ownerFlagSeen(read, tool) {
+  const lists = read?.readings;
+  const kinds = read?.kinds;
+  if (!Array.isArray(lists) || !Array.isArray(kinds) || kinds.length !== lists.length) return true;
+  const shells = tool === 'Bash' ? ['posix'] : tool === 'PowerShell' ? ['ps'] : ['posix', 'ps'];
+  const hasOwnerFlag = (list) =>
+    list.some((x) => {
+      const q = x && Array.isArray(x.t) ? callAt(x.t, x.i0) : null;
+      return Boolean(q) && ownerFlagOf((q.args ?? []).map(String)) != null;
+    });
+  const sees = (sh) => {
+    const own = lists.filter((_, i) => kinds[i] === sh || kinds[i] === 'both');
+    return own.length === 0 || own.some(hasOwnerFlag);
+  };
+  // AUDIT-1812E-HOTFIX-1: with the tool not known, any shell that sees the flag counts (fail closed).
+  return shells.some(sees);
+}
+
+/** findingOf's answer for a rewritten line that still has something unread: judge the line as written instead. */
+const UNREAD = Symbol('unread');
+
+/** overrideFinding for one line as given; cleanOnly: return UNREAD instead of reading a line with an unread part. */
+function findingOf(
+  command,
+  {
+    boardPort = 2000,
+    tipOf,
+    outboundPreview,
+    answersOf,
+    opsOf,
+    outboundOnly = false,
+    queueWork = false,
+    ownerLine = null,
+    ownerSpend = null,
+    ownerLineMode = undefined,
+    spent = new Map(),
+    protectedPaths = [],
+    protectedGrantDialog = 'on',
+    ownerAssent = undefined,
+    ownerRecord = null,
+    now = Date.now(),
+    onChatApply = null,
+    questionOf = null,
+    decideList = null,
+    tool = undefined,
+  } = {},
+  cleanOnly = false,
+) {
+  const oldCalls = [];
+  const spentCalls = []; // OWNER-SPENT-DENY-1
+  const lateCalls = []; // OWNER-SPENT-DECIDE-1
+  const wordDenies = []; // OWNER-SPENT-DECIDE-1 (H4W)
+  const unreadCalls = []; // FIX-APPROVAL-IDS-1 (H10)
+  const flagDenies = []; // OWNER-GUARD-NODIALOG-1
+  const missing = []; // DIALOG-ZERO-1: what each asking owner call lacks for a pass on the owner line
+  let spentLine = null;
+  const read = SC.commandList(String(command ?? ''));
+  const grantDialog = grantDialogOn(protectedGrantDialog);
+  const loose = assentMode(ownerAssent) === 'loose';
+  let grantNote = false;
+  const texts = [];
+  let rule = null;
+  const groups = groupsOf(queueWork);
+  const via = new Set();
+  const memo = { done: false, value: null };
+  const used = new Set();
+  let passed = 0;
+  let lineOnlyPassed = false;
+  let chatAll = true; // PHONE-PATH-1: every asking call has the chat path (chatCall)
+  const passedCalls = [];
+  // r5-r7 (security M1/H1): does the line hold a queue call beside this one that is not known safe (unsafeNeighbour)?
+  // Judged within each shell reading that holds the call, so the same command read two ways (OWNER-LINE-LLM-1 r3 P0-4)
+  // is no neighbor of itself.
+  const readingLists = Array.isArray(read.readings) && read.readings.length ? read.readings : [read.commands];
+  // DIALOG-ZERO-1: the names of the unsafe neighbours, for the reason's missing part (ownerMissingText).
+  const unsafeNames = (entry) =>
+    (readingLists.some((r) => r.includes(entry)) ? readingLists.filter((r) => r.includes(entry)) : [read.commands]).flatMap((r) =>
+      r.flatMap((x) => {
+        if (x === entry) return [];
+        const q = callAt(x.t, x.i0);
+        if (!q) return [];
+        // The raw words after the CLI name: queueCall reads a leading flag as `help` and drops it (r6, LOCK-GUARD-2).
+        const args = (q.args ?? []).length;
+        return unsafeNeighbour(x.t.slice(Math.max(0, x.t.length - args - 1))) ? [String(q.name ?? 'a queue call')] : [];
+      }),
+    );
+  const unsafeBeside = (entry) => unsafeNames(entry).length > 0;
+  let ownerSeen = null; // DECIDE-APPLY-NODIALOG-1: ownerFlagSeen, read once per line
+  for (const c of read.commands) {
+    const call = callAt(c.t, c.i0);
+    let o = call ? overrideOf(call) : null;
+    if (o?.rule === 'override-by-owner' && !(ownerSeen ??= ownerFlagSeen(read, tool))) o = overrideOf(call, { ownerFlag: false });
+    if (!o) continue;
+    // PUSH-FRICTION-1 (P1-5): the line the call was read from, so a single-quoted word is read as the literal it is.
+    call.line = String(command ?? '');
+    if (outboundOnly && !ALWAYS_RULES.has(o.rule)) {
+      const covering = keptRule(o, call) ? coveringGroup(call.name, groups) : null;
+      const group = covering ?? (o.rule === 'override-by-owner' || recommendedOwnerCall(call, o) ? answerGroup(call.name, groups) : null);
+      if (!group) continue;
+      // LOCK-GUARD-1 (owner 17.12, item 3): an owner call with no --owner-said is read as if it quoted the owner's newest
+      // chat line (autoSaid); the hook takes the line itself and records it with the call (recordAutoSaid, a note).
+      const ownerCall = OWNER_ANSWER_COMMANDS.has(String(call.name ?? ''));
+      const hasSaid = (call.args ?? []).some((x) => String(x).startsWith(OWNER_SAID_FLAG));
+      // SEC-EASE-1: decide --apply-recommended with one literal --ids list and no --by is read the same way (FR-136).
+      const autoSaid = ownerCall && !hasSaid && (o.rule === 'override-by-owner' || recommendedOwnerCall(call, o));
+      const mayPass = ownerCall && (hasSaid || autoSaid);
+      const newest = mayPass ? ownerLineFrom(ownerLine, memo) : null;
+      const said = (text) => (autoSaid ? { ...call, args: [...(call.args ?? []), OWNER_SAID_FLAG, text] } : call);
+      // LOCK-GUARD-1 r4 (security M1, M2): a bulk decide and a protected grant (edit/add, or a resolve whose question
+      // grants protected files) never take the note branch below: they keep the one dialog.
+      const isBulk = String(call.name ?? '') === 'decide' && bulkDecideBlocked((call.args ?? []).map(String));
+      const qFiles = grantDialog ? questionGrantFiles(call, protectedPaths, questionOf, decideList) : [];
+      // r5-r7 (security M1/H1, one rule for the class): the guard reads queue.json once, before the line runs, so an
+      // owner answer call next to a queue call not known safe (SAME_LINE_SAFE; any --file input, an unknown or unreadable
+      // call) keeps the one dialog.
+      const mixed = ownerCall && unsafeBeside(c);
+      const trusted = trustCall(call);
+      // OWNER-GUARD-NODIALOG-1 (FR-91): a merge --allow-guard / --allow-unreviewed passes on the owner's fresh line,
+      // once per line and call; otherwise it is a deny with a pointer, never the dialog and never a pass on a note.
+      const flagCall = flagOwnerCall(call, o);
+      const isGrant = protectedGrant(call, protectedPaths) || qFiles.length > 0 || mixed;
+      // FIX-APPROVAL-IDS-1 (H10, acceptance 1): an answer call whose question ids the guard cannot read, or that would
+      // apply none (answerIds null), never passes on an owner line: the FILE GRANT check, lateQuestions and the
+      // once-per-id spend all read those ids.
+      const unread = ownerCall && answerIds(call, decideList) === null;
+      // LOCK-GUARD-1 (owner 17.12 freshness rule): an owner call whose newest owner line is over 30 min old is denied
+      // (an old "ok" never approves a later step). A protected-file grant keeps its dialog; a line with no time passes on.
+      // SEC-EASE-1 (approvals.ownerLine log): the old line is a warning line and the call runs; strict keeps the deny.
+      const logMode = modeOf(ownerLineMode) === 'log';
+      // SEC-EASE-1 review M3: in log a bulk decide and a trust-setting call on an old line pass on no line (where strict
+      // denied them): they keep the one dialog.
+      const oldKeep = logMode && mayPass && !!newest && lineIsOld(newest, now) && (isBulk || trusted);
+      if (mayPass && newest && lineIsOld(newest, now) && !isGrant && (!logMode || flagCall)) {
+        oldCalls.push({ call, at: newest.at });
+        continue;
+      }
+      if (mayPass && newest && lineIsOld(newest, now) && !isGrant && logMode && !isBulk && !trustCall(call) && !flagCall && !unread) {
+        passed += 1;
+        passedCalls.push({ key: variantKey(call), t: JSON.stringify(c.t), ck: callKey(call) });
+        if (!covering) lineOnlyPassed = true;
+        if (hasSaid) unverifiedSaidRecord(ownerRecord, call);
+        else autoSaidRecord(ownerRecord, call, newest);
+        ownerLineNote(ownerLineOldNote(call, newest.at, now));
+        continue;
+      }
+      // FIX-APPROVAL-IDS-1 (M5): an older line keeps its own time, so lateQuestions judges it by when it was said.
+      const asLine = (e) => ({
+        text: e.text,
+        key: e.key,
+        ...(e.asked ? { asked: e.asked } : {}),
+        ...(Number.isFinite(e.at) ? { at: e.at } : {}),
+        loose: { asked: e.looseAsked ?? null },
+      });
+      let line = null;
+      let cur = call;
+      let matches = false;
+      let byLine = false;
+      let byReading = false;
+      // A quote of a real owner line (any of the window) that does not name the call: the --reading fix, not a stale note.
+      let quotedReal = false;
+      // LOCK-GUARD-1 (item 2): a line that names the call, or the call's --reading, passes on ANY owner line of the last
+      // 30 minutes (the newest, then the older ones ownerAnswerOf keeps), in either assent mode: a later "ok" or a
+      // follow-up question does not make it stale. The model states its reading; the owner's words are logged with it.
+      for (const cand of newest ? [newest, ...(newest.loose?.earlier ?? []).map(asLine)] : []) {
+        const c2 = said(cand.text);
+        if (!recordedOwnerAnswer(c2, o, cand.text, protectedPaths, grantDialog)) continue;
+        quotedReal = true;
+        const named = lineNamesCall(cand.text, c2);
+        // r7 (security H2): a trust-setting call passes only on the owner's own line, never on the --reading.
+        if (!named && (trusted || !readingCovers(c2))) continue;
+        // READING-BIND-1 (review H4): a merge override passes on a reading only when it names the merge's task ids and
+        // quotes words that occur in this owner line; any reading on an unrelated line never stands in for the id.
+        if (!named && flagCall) {
+          const ids = callIds(c2);
+          if (ids.unreadable || !readingBindsLine(readingOf(c2), cand.text, ids.ids)) continue;
+        }
+        [line, cur, matches, byLine, byReading] = [cand === newest ? newest : cand, c2, true, named, !named];
+        break;
+      }
+      if (!matches && newest) {
+        line = newest;
+        cur = said(newest.text);
+        matches = recordedOwnerAnswer(cur, o, line.text, protectedPaths, grantDialog);
+        // LANG-WORDS-1: no older line for a bare assent: every older line has a newer owner message after it.
+      }
+      // OWNER-SPENT-DECIDE-1 (orchestrator 18.12, the owner's one-line answers): a line answers only questions asked
+      // before it; an answer (resolve or decide) to a question registered after the line is a deny, never a dialog.
+      // OWNER-LATE-Q-1: a line that, or whose asked question, names the late id or its task still answers it. An older
+      // line of the window without a time of its own is judged by the newest line's time (it is older still: fail closed).
+      const lateLine = line && !Number.isFinite(line.at) && Number.isFinite(newest?.at) ? { ...line, at: newest.at } : line;
+      const late = line && modeOf(ownerLineMode) !== 'ask' ? lateQuestions(call, lateLine, questionOf, decideList) : [];
+      if (late.length) {
+        lateCalls.push({ call, late });
+        continue;
+      }
+      // FIX-APPROVAL-IDS-1 (H10): unread ids on a call the line could pass are a deny, never a dialog; a call the line
+      // never passes (a bulk decide: an unbound --apply file, several --ids; no --by owner) keeps its one dialog as
+      // before, and so does approvals.ownerLine ask. None of them ever passes (named and the note branch check unread).
+      if (unread && line && !isBulk && modeOf(ownerLineMode) !== 'ask' && lineOwnerCall(cur, o, protectedPaths, grantDialog)) {
+        unreadCalls.push(call);
+        continue;
+      }
+      // HF-FLOW-C: a bare assent names the ids of the question it answers (assentNamesCall). It passes ONE call: its
+      // spend key is the owner message alone, so a second call on the same "yes" is spent.
+      const byAssent = matches && !byLine && !byReading && assentNamesCall(line, call);
+      // OWNER-YES-1 (loose): a short assent covers every id the question part named, one call per command and id set.
+      const byLoose = loose && matches && !byLine && !byReading && !byAssent && looseAssentNamesCall(line, call);
+      // r4 (security M2): a resolve that grants protected files passes only on a line (or reading) naming its id and files.
+      const qBlocked = qFiles.length > 0 && !(line && questionGrantMarked(call, qFiles, line.text));
+      const named = !oldKeep && !qBlocked && !mixed && !unread && (trusted ? byLine || byAssent : byLine || byReading || byAssent || byLoose);
+      const looseKey = () => {
+        const c = callIds(call);
+        return `${line.key}\u0000assent\u0000${c.name}\u0000${[...c.ids].sort().join(',')}`;
+      };
+      // r3 (M1): a protected grant spends the line once per task (line + task ids), whatever files it names.
+      const grantKey = () => `${line.key}\u0000grant\u0000${[...callIds(call).ids].sort().join(',')}`;
+      const key = !line
+        ? null
+        : byAssent
+          ? `${line.key}\u0000assent`
+          : byLoose
+            ? looseKey()
+            : isGrant
+              ? grantKey()
+              : `${line.key}\u0000${callKey(call)}`;
+      // OWNER-SPENT-DECIDE-1: a FILE GRANT answer (resolve or decide alike) spends the line once per question id.
+      const keys = line ? spendKeys(qFiles.length ? call : null, line.key, key) : [key];
+      const pass = (note) => {
+        passed += 1;
+        passedCalls.push({ key: variantKey(call), t: JSON.stringify(c.t), ck: callKey(call) });
+        // OWNER-GUARD-NODIALOG-1: a passed merge override is the guard's explicit allow on a bare line (no prompt).
+        if (!covering || flagCall) lineOnlyPassed = true;
+        if (autoSaid && line) autoSaidRecord(ownerRecord, call, line);
+        if (note) ownerLineNote(note);
+      };
+      // DECIDE-ZERO-REFUND-2: a decide's spend leaves a one-use receipt (its callKey), so a decide that applies nothing
+      // gives the line back (cli/decide.mjs).
+      const receipt = String(call.name ?? '').toLowerCase() === 'decide' ? callKey(call) : null;
+      if (named && !keys.some((k) => used.has(k)) && spendAll(ownerSpend, keys, spent, receipt)) {
+        for (const k of keys) used.add(k);
+        pass(null);
+        continue;
+      }
+      // LOCK-GUARD-1 (item 2, owner 17.12 freshness rule): a fresh line has no one-use rule for local reversible queue
+      // calls: the same call on the same owner line runs again, silently (git push keeps its own one use in lib/pushGuard.js).
+      if (named && line && !isGrant && !flagCall) {
+        pass(null);
+        continue;
+      }
+      // OWNER-SPENT-DENY-1 (FR-90, owner 17.12 NO-DIALOG-1): the line named the call but already gave its one pass (a
+      // spent record, or the EEXIST loser of a parallel call), and the call would keep a dialog: a deny that names one
+      // batched decide instead. It never passes. approvals.ownerLine ask keeps the dialog the owner chose. r1 (gap M2):
+      // a second call on a key an earlier call of the same command took (used) is spent too. A spend that could not be
+      // recorded is a deny that says so (spendWhy).
+      const spentWhy = !line ? null : keysSpentWhy(spent, used, keys);
+      if (named && line && spentWhy && modeOf(ownerLineMode) !== 'ask') {
+        spentCalls.push({ call, why: spentWhy });
+        spentLine = spentLine ?? line;
+        continue;
+      }
+      // OWNER-SPENT-DECIDE-1 (H4W, the owner's choice: no new dialog): a FILE GRANT decide by decide's own words whose
+      // line or reading does not name every id and file is a deny naming them; a literal-id grant keeps its one dialog.
+      if (qBlocked && line && !mixed && wordGrant(call) && modeOf(ownerLineMode) !== 'ask') {
+        wordDenies.push(wordGrantDeny(call, qFiles));
+        continue;
+      }
+      // OWNER-GUARD-NODIALOG-1: no line passes the merge override (no --owner-said, no owner line, a quote that is none
+      // of the owner's lines, a line that does not name the task): a deny with a pointer. A mixed line keeps its dialog,
+      // and so does approvals.ownerLine ask.
+      if (flagCall && !mixed && modeOf(ownerLineMode) !== 'ask') {
+        const why = !hasSaid ? 'missing' : !line ? 'noline' : !matches && !quotedReal ? 'stale' : 'unnamed';
+        flagDenies.push(ownerFlagLineDeny(call, why));
+        continue;
+      }
+      // OWNER-LINE-3: a line owner call that the line cannot pass (strict, the default); approvals.ownerLine ask keeps
+      // the dialog below. LOCK-GUARD-1 (owner and orchestrator 17.12: an owner-line deny aimed at the main session is a
+      // lock; only the irreversible may refuse): a stale, spent or unnamed call runs with a note that names it; no line at
+      // all, every protected-file grant (isGrant) and every bulk decide (isBulk, r4 security M1: also a digest-bound
+      // --apply whose ids the line does not name) keep the one dialog, and so does an ask-<n>.
+      // r6 (item 3): a trust-setting call (trustCall) keeps the dialog too.
+      if (mayPass && modeOf(ownerLineMode) !== 'ask' && line && !isGrant && !isBulk && !unread && !trustCall(call) && lineOwnerCall(cur, o, protectedPaths, grantDialog)) {
+        const why = !matches && !quotedReal ? 'stale' : !named ? (readingOf(call) != null ? 'readingshort' : 'unnamed') : 'spent';
+        // r4 (security M3): an --owner-said that is none of the owner's lines is recorded as unverified.
+        if (why === 'stale' && hasSaid) unverifiedSaidRecord(ownerRecord, call);
+        {
+          pass(
+            why === 'stale' || why === 'spent'
+              ? `OWNER LINE (note): the --owner-said of ${callShown(call)} is not one of the owner's chat lines of the last 30 minutes; it ran on your word: tell the owner what ran.`
+              : `OWNER LINE (note): ${callShown(call)} ran, but no owner line of the last 30 minutes names what it acts on${why === 'readingshort' ? ' and its --reading does not say how it reads them' : ''}; next time add --reading "<ID>: <choice> because '<the owner's words>'", and tell the owner what ran.`,
+          );
+          continue;
+        }
+      }
+      // SEC-EASE-1 (FR-101, owner 17.12): an add --by owner only writes a queue row (it starts nothing; approval comes
+      // later), so where it would ask (no owner line at all, an id the guard cannot read) it runs instead. An add that
+      // grants a protected file, or whose files are read at run time or cannot be read, keeps its dialog; so does a
+      // mixed line. approvals.ownerLine ask brings the dialog back.
+      if (addOnly(call, o, protectedPaths) && !mixed && modeOf(ownerLineMode) !== 'ask') continue;
+      // r6 (item 3): a trust-setting call on a line that does not name it asks even where no allow rule covers it.
+      if (!covering && !(trustCall(call) && line)) continue;
+      // DIALOG-ZERO-1 (owner 18.12, "no dialogs"): an owner call the line cannot confirm names what is missing first in
+      // its reason; NO-DIALOG-1 (lib/noDialog.js held, approvals.dialog off, the default) makes the ask a deny that keeps
+      // it, and approvals.dialog on, away mode and approvals.ownerLine ask keep their handling of the ask.
+      if (o.rule === 'override-by-owner' || recommendedOwnerCall(call, o)) {
+        const grants = protectedGrant(call, protectedPaths) || qFiles.length > 0;
+        const why = mixed
+          ? 'alone'
+          : !ownerCall
+            ? 'byhand'
+            : oldKeep
+              ? 'old'
+              : !newest
+                ? 'noline'
+                : trusted
+                  ? 'trust'
+                  : isBulk
+                    ? 'bulk'
+                    : grants
+                      ? 'grant'
+                      : 'unconfirmed';
+        missing.push(ownerMissingText(call, why, mixed ? unsafeNames(c) : []));
+      }
+      // GRANT-DIALOG-OPT-1: asking only because the call grants a protected file: one line names the setting.
+      if (mayPass && grantDialog && !lineOwnerCall(call, o, protectedPaths) && lineOwnerCall(call, o, protectedPaths, false)) grantNote = true;
+      via.add(group);
+    }
+    if (!(outboundOnly && chatCall(call, o, protectedPaths))) chatAll = false;
+    rule = rule ?? o.rule;
+    const id = MERGE.has(call.name) ? idsOf(call.args ?? [])[0] : null;
+    let tip = null;
+    try {
+      tip = id && typeof tipOf === 'function' ? tipOf(id) : null;
+    } catch {
+      tip = null; // no tip in the reason; the question stays
+    }
+    texts.push(o.rule === 'outbound-github' ? outboundText(call, o, outboundPreview) : callText(call, o, tip, answersOf, opsOf));
+  }
+  if (oldCalls.length) return ownerLineOldDeny(oldCalls, now);
+  if (lateCalls.length) return ownerLineLateDeny(lateCalls);
+  if (unreadCalls.length) return ownerLineIdsDeny(unreadCalls);
+  if (spentCalls.length) return ownerLineSpentDeny(spentCalls, spentLine);
+  if (wordDenies.length) return wordDenies[0];
+  if (flagDenies.length) return flagDenies[0];
+  if (!outboundOnly && boardApi(command, boardPort)) {
+    rule = rule ?? 'override-board-api';
+    chatAll = false;
+    texts.push("A call to the board's API, from the main session: the board is the owner's, and it runs every owner action.");
+  }
+  const text = String(command ?? '');
+  const evals =
+    /(^|[\s;&|(])(?:eval|iex|invoke-expression)\b/i.test(text) || /\b(?:npx|pnpx|bunx|exec)\b[^;&|]*\s(?:-c|--call)(?:\s|=)/i.test(text)
+      ? ['eval of built text']
+      : [];
+  const builtArgs = read.commands.some((c) => (callAt(c.t, c.i0)?.args ?? []).some((a) => SC.isBuiltWord(a) && !singleQuotedLiteral(a, text)))
+    ? ['a queue command argument known only at run time']
+    : [];
+  const unread = [...read.unsure, ...read.commands.map((c) => c.opaque).filter(Boolean), ...evals, ...builtArgs];
+  if (cleanOnly && (unread.length || (OVERRIDE_TOKEN.test(text) && !SC.fullyRead(text, read)))) return UNREAD;
+  const always = !outboundOnly || /--post\b/i.test(text) || GRANT_TOKEN.test(text);
+  // With a group in force, an unread line asks on any QUEUE_WORK_TOKEN without the queueWorkCovers check the read form
+  // makes (PERM-12 review L3): the command the token belongs to is the part the guard could not read, so whether an
+  // allow rule covers it is unknown. Fail closed on purpose: at worst one extra question on a line the owner can rewrite.
+  if (!texts.length && unread.length && overrideUnreadShaped(command, read) && (always || (groups && QUEUE_WORK_TOKEN.test(text)))) {
+    rule = 'override-unread';
+    if (!always) via.add(groups.queueWork ? 'queueWork' : 'queueRead');
+    texts.push(`A queue command with an override flag that the guard cannot read (${[...new Set(unread)].join('; ')}), from the main session.`);
+  }
+  // PERM-12D: a fully read bare line of passed owner calls, one of them LINE_ONLY: the guard's explicit allow.
+  if (
+    !texts.length &&
+    lineOnlyPassed &&
+    !cleanOnly &&
+    !unread.length &&
+    passed === read.commands.length &&
+    SC.fullyRead(text, read) &&
+    bareOwnerLine(text, passed)
+  ) {
+    chatApplied(onChatApply, passedCalls);
+    return {
+      decision: 'allow',
+      rule: 'owner-line',
+      reason: "The owner's latest chat message, quoted word for word in --owner-said, is the owner's answer for this call (approvals.ask off).",
+    };
+  }
+  if (!texts.length) {
+    chatApplied(onChatApply, passedCalls);
+    return null;
+  }
+  for (const group of via) texts.push(queueWorkNote(group));
+  if (grantNote) texts.push(GRANT_DIALOG_NOTE);
+  // PHONE-PATH-1: the chat path first, in the dialog and in every deny forMode makes of it (away, dontAsk).
+  if (chatAll && rule !== 'override-unread' && !unread.length) texts.push(CHAT_PATH_NOTE);
+  // DIALOG-ZERO-1: what is missing comes first, so the no-dialog deny (cut to its length) always keeps it.
+  const lacks = missing.length ? `${[...new Set(missing)].join(' ')} ` : '';
+  return { decision: 'ask', rule, approval: true, reason: `Approval: ${lacks}${[...new Set(texts)].join(' ')} ${TAIL}` };
+}
+
+module.exports = {
+  taskIdsOf,
+  boardApi,
+  overrideFinding,
+  keepsDecisionAfterBudget,
+  timeBudgetAnswer,
+};

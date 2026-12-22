@@ -33,10 +33,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 /**
- * The client adapter (0w W2b1): the transcript rows (clientFor().entries) and the subagent file names
- * (clientFor().transcripts) are its format. Asked on first use, so the read guard pays only for what it calls.
+ * The client adapter (0w W2b1): the transcript rows (its entries) and the subagent file names (its transcripts) are
+ * its format. Asked on first use, so the read guard pays only for what it calls.
+ * HN-3b (form P, plans/host-neutral-2026-12.md): the readers also take the adapter as a `client` option, so a Codex or
+ * Antigravity bridge passes its own; the Claude hooks pass none and get this default: the hook surface client
+ * (lib/clients/hookSurface.js hookClient, HN-10 round 2), never the host, so the guards read their own payload under
+ * any host. A passed adapter without transcripts or entries reads nothing.
  */
-const client = () => require('./clients/index.js').clientFor();
+const defaultClient = () => require('./clients/hookSurface.js').hookClient();
 
 /** Agent types the context guard applies to (the queue's track agents). */
 const CONTEXT_TYPES = new Set(['track', 'track-d']);
@@ -86,9 +90,12 @@ const TAIL_BYTES = 4 * 1024 * 1024; // the last usage count is at the end of the
  * the compaction (e.g. 346k), and the guard gave a false notice, or stopped the first message after /compact when the
  * old value was above the stop limit. If we hit the boundary before a usage row, the size is unknown until the next answer:
  * return null (no action). The next assistant answer has the correct, small value.
+ * @param {string} text @param {{ client?: object }} [o] the adapter (default: the default client)
  */
-function lastContext(text) {
-  const E = client().entries;
+function lastContext(text, { client = defaultClient() } = {}) {
+  const E = client?.entries;
+  // AUDIT-1812E-AFTER-1: a client without a transcript reader (Codex, Antigravity today): the size is unknown.
+  if (!E || typeof E.parse !== 'function') return null;
   const lines = String(text || '').split('\n');
   for (let i = lines.length - 1; i >= 0; i--) {
     const l = lines[i];
@@ -128,13 +135,13 @@ const SHORT_TAIL_BYTES = 256 * 1024;
  * that tail gives null and the file is larger than it. Same value as lastContext(readTail(file)) in both cases (a
  * compaction boundary in the short tail is also the first stop in the long one). Throws what readTail throws.
  * @param {string} filePath
- * @param {{ short?: number, long?: number }} [o]
+ * @param {{ short?: number, long?: number, client?: object }} [o] client: the adapter (default: the default client)
  */
-function lastContextFromFile(filePath, { short = SHORT_TAIL_BYTES, long = TAIL_BYTES } = {}) {
-  const n = lastContext(readTail(filePath, short));
+function lastContextFromFile(filePath, { short = SHORT_TAIL_BYTES, long = TAIL_BYTES, client } = {}) {
+  const n = lastContext(readTail(filePath, short), { client });
   if (n !== null) return n;
   if (fs.statSync(filePath).size <= short) return null;
-  return lastContext(readTail(filePath, long));
+  return lastContext(readTail(filePath, long), { client });
 }
 
 /** Reads the first `bytes` of a file as text (the mission is at the top of the transcript). */
@@ -156,12 +163,14 @@ function readHeader(filePath, bytes = 64 * 1024) {
  * fires inside a subagent; the subagent's lives in `<session-folder>/<session id>/subagents/agent-<agent id>.jsonl`
  * (the same file SubagentStop gives as the agent's transcript). Returns null when it does not exist, so the guard
  * never measures the main session's context by mistake.
- * @param {object|null} input the hook payload as clientFor().hooks.read gives it (0w W2b1; was the raw payload)
+ * @param {object|null} input the hook payload as the adapter's hooks.read gives it (0w W2b1; was the raw payload)
  * @param {(p: string) => boolean} [exists]
+ * @param {{ client?: object }} [o] the adapter (default: the default client); one without transcripts gives null
  */
-function subagentTranscript(input, exists = fs.existsSync) {
+function subagentTranscript(input, exists = fs.existsSync, { client = defaultClient() } = {}) {
   if (!input || !input.agent?.id) return null;
-  const TR = client().transcripts;
+  const TR = client?.transcripts;
+  if (!TR) return null;
   const id = String(input.agent.id);
   const candidates = [];
   if (input.agent.transcript) candidates.push(String(input.agent.transcript));
@@ -197,15 +206,16 @@ const COUNT_CHUNK = 8 * 1024 * 1024;
  *
  * @param {string} filePath
  * @param {{ pos?: number, n?: number }} [prev]
- * @param {{ fsImpl?: typeof fs, chunk?: number, count?: (text: string) => number }} [o]
- *   fsImpl/chunk can be replaced in tests (to see how many bytes are read); count defaults to contextGuard.countCompactions.
+ * @param {{ fsImpl?: typeof fs, chunk?: number, count?: (text: string) => number, client?: object }} [o]
+ *   fsImpl/chunk can be replaced in tests (to see how many bytes are read); count defaults to contextGuard.countCompactions
+ *   with `client` (the adapter, default: the default client).
  * @returns {{ pos: number, n: number, read: number }} read = bytes read in this call
  */
 function countCompactionsFrom(filePath, prev = {}, o = {}) {
   const f = o.fsImpl ?? fs;
   const chunk = o.chunk ?? COUNT_CHUNK;
   // Lazy: contextGuard pulls in queueLogic, which the read guard (also a user of this file) does not need.
-  const count = o.count ?? require('./contextGuard.js').countCompactions;
+  const count = o.count ?? ((text) => require('./contextGuard.js').countCompactions(text, { client: o.client ?? defaultClient() }));
   let pos = Number.isFinite(prev.pos) && prev.pos >= 0 ? prev.pos : 0;
   let n = Number.isFinite(prev.n) && prev.n >= 0 ? prev.n : 0;
   const fd = f.openSync(filePath, 'r');

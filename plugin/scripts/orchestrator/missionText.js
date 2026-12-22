@@ -7,7 +7,8 @@
 //
 //   makeQueueCommon(template, scratch, k, addendum) the shared part of the mission template (docs/queue/mission-template.md), filled for queue and
 //                                project (k = config(): projectName, baseBranch, gates, architectureRules) and for the
-//                                client (addendum = its missionAddendum function; Claude Code when it is left out)
+//                                client (addendum = its missionAddendum function; the host's when it is left out)
+//   commitStyleSections(text, on)  keeps or drops the <!-- when: conventional --> sections (git.commitStyle, GITFLOW-2C)
 //   toolCatalog({ pkg, bin, cli })  the "Tools here" block (tc1, mission.toolCatalog), from package.json and .bin names
 //   fillClient(text, pieces, eol) fills the <CLIENT_*> placeholders from addendum.template
 //   filterClass(text, k, flags)  keeps only the <!-- class: … --> … <!-- /class --> sections that apply to class k, and
@@ -18,23 +19,32 @@
 //   missionFlags({ task, body, cls })  those flags: fix round, gate task, QA evidence, security (unknown task = all on;
 //                                security also for an owned raise-path file, guardFileHit, PROC-GUARD-1)
 //   mustNeverWarning(task, cfg)  add's warning for a guard task without a "must never" criterion (warn only)
+//   failurePathsCheck(task, text)  add's check that a K, D or D+ mission has a "Failure paths" section with a test per
+//                                line (warn, or errors in refuse mode; TASKQ-MISSION-1); failurePaths(text) reads it
 //   classFromBlock(body)        the class in a track block ("class D+" in the ## TRACK line, or a CLASS: line)
 //   sectionPointers(text, read)   appends "(line A–B)" after "file.md § N" and "file.md#heading"
 //   readFirstPaths(text, exists)  the existing repo paths a mission names, for the block at its top (readFirstBlock)
 //   readFirstList(text, exists, o)  the same list with the task's links first, placed paths and private lines
 //                                (roadmap 0p2 B3), under the one cap; privateBlock(list) writes the private lines
 //   missionChecklist(task, o)    the 8-line checklist at the very end of every mission (U5): owned files, do-not list,
-//                                acceptance and the verify command; the task's client can replace lines (CX-SEC-1)
+//                                acceptance and the verify command; the task's client can replace lines (CX-SEC-1);
+//                                K, D and D+ also get the recurring failure-path checklist (TASKQ-MISSION-1)
 // No I/O here (the read and exists functions and the config are injected; repoFileExists and repoFileRoot make the
 // real ones); tests: __tests__/missionText.test.ts, __tests__/missionReadFirst.test.ts and
 // lib/__tests__/missionLinks.test.ts.
 // =============================================================
 
+const HC = require('./lib/heavyCommand.js');
+
 const CLASSES = ['K', 'D', 'D+', 'U'];
 
-// The default client's mission addendum (the registry's first adapter, today's Claude text); a caller for another
-// client passes its own adapter's missionAddendum.
-const defaultAddendum = (ctx) => require('./lib/clients/index.js').clientFor().missionAddendum(ctx);
+// The host's mission addendum (lib/hostSession.js hostClient, HN-10; today's Claude text when no other host is
+// recorded); a caller for another client passes its own adapter's missionAddendum. An unknown host id has no adapter:
+// the addendum is empty, so the <CLIENT_*> placeholders stay and make-queue-common.mjs warns about them.
+const defaultAddendum = (ctx) => {
+  const a = require('./lib/hostSession.js').hostClient();
+  return (typeof a?.missionAddendum === 'function' ? a.missionAddendum(ctx) : null) ?? {};
+};
 
 // Split/join, never String.replace (a replacement containing "$'" duplicates text).
 const swap = (s, from, to) => s.split(from).join(to);
@@ -90,13 +100,15 @@ function makeQueueCommon(template, scratch, k = {}, missionAddendum = defaultAdd
   let s = template.slice(start).replace(/\r\n/g, '\n');
   // Client pieces first: they sit in the template text.
   s = fillClient(s, addendum.template, '\n');
+  // GITFLOW-2C: the commit-subject line only under git.commitStyle conventional (resolved here: a project setting).
+  s = commitStyleSections(s, k?.git?.commitStyle === 'conventional');
   // Saver mode: the track reads only its own part of the source, in excerpts.
   s = swap(
     s,
     '<READ_ALSO>',
     [
-      'The source the track block names: read only the part that applies to this track (`grep -n` on the id or',
-      `  heading, then excerpts${addendum.readExcerpts ?? ''}).`,
+      'The source the track block names: read only the part that applies to this track (search it for the id',
+      `  or heading, then excerpts${addendum.readExcerpts ?? ''}).`,
       ...(rules.length
         ? ['- The project architecture rules (binding, from `queue.config.json`):', ...rules.map((r) => `  - ${r}`)]
         : []),
@@ -161,6 +173,20 @@ function makeQueueCommon(template, scratch, k = {}, missionAddendum = defaultAdd
     '',
   ].join('\n');
   return header + s.replace(/^## Common protocol[^\n]*\n/, '');
+}
+
+// GITFLOW-2C: a `<!-- when: conventional -->` … `<!-- /when -->` section (no nesting inside). It is a project setting,
+// not a task flag, so makeQueueCommon resolves it before the per-track filter: whenHolds counts an unknown name as on,
+// and a left-in marker would give every default project the line.
+const CONVENTIONAL_SECTION = /^[ \t]*<!--\s*when:\s*conventional\s*-->[ \t]*\n([\s\S]*?)^[ \t]*<!--\s*\/when\s*-->[ \t]*(?:\n|$)/gm;
+
+/**
+ * Keeps the inner lines of every conventional section (markers removed) when `on`, else drops the whole section. Pure.
+ * @param {string} text LF text
+ * @param {boolean} on config().git.commitStyle === 'conventional'
+ */
+function commitStyleSections(text, on) {
+  return String(text).replace(CONVENTIONAL_SECTION, (_all, inner) => (on ? inner : ''));
 }
 
 // The "Tools here" lines that only list package names (toolCatalog): a fix round leaves them out.
@@ -232,8 +258,8 @@ function testLevelOf(header) {
 
 /**
  * PROC-GUARD-1 (process review 17.12, proposal 1): the first owned file of the task on a raise path, or null. The raise
- * list is the one the gate class reads (lib/gateClass.js gatesForTask): gates.raisePaths when a list, else
- * protectedPaths (undefined: the defaults), plus the floor. 6 of 6 multi-round guard tasks were class K while they
+ * list is the one the gate class reads (lib/gateClass.js raiseList, SEC-EASE-2): gates.raisePaths when a list,
+ * protectedPaths (undefined: the defaults) when gates.raisePaths is true, else none; the floor always. 6 of 6 multi-round guard tasks were class K while they
  * owned such files, so their missions had no threat model. Pure apart from loading the path rules.
  * @param {{ owned_files?: string[] }|null} task
  * @param {{ gates?: object|null, protectedPaths?: string[] }} [cfg]
@@ -300,6 +326,81 @@ function mustNeverWarning(task, cfg = {}) {
     `WARNING: ${task.id ?? '?'}: a guard task (${why}) has no acceptance criterion that says what must never happen. ` +
     'Add one with never, must not or fails closed (for example "a command it cannot read fails closed"), or an "invariant" field. Added anyway.'
   );
+}
+
+// ---- TASKQ-MISSION-1: the "Failure paths" section of a K, D or D+ mission ----
+// Why: missing failure-path tests were the most common reason review sent a track back (TASKQ-REVIEW-1, report
+// plans/reports/task-failure-patterns-2026-12-18.md, change 2: 64 task-rounds). The section lists each way the change can
+// fail as `<trigger> -> <refusal or result> (test: <file or kind>)`; add only sees that it is there and that each line
+// names a test. Whether the test is at the right level stays mission text and review.
+const FAILURE_PATHS_CLASSES = ['K', 'D', 'D+'];
+const FP_HEADING = /^\s*#{1,6}\s+failure[ -]paths\b.*$/i;
+const FP_LABEL = /^\s*(?:\*\*)?failure[ -]paths\b[^:*\n]*(?:\*\*)?\s*:\s*(?:\*\*)?\s*(.*)$/i;
+const FP_END = /^\s*(?:#{1,6}\s|\*\*[^*]+\*\*)/;
+const FP_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/;
+const FP_TEST = /\(\s*[^()]*\btests?\b[^()]*\)|[\w./\\-]+\.(?:test|spec)\.[cm]?[jt]sx?\b|__tests__[/\\]/i;
+const FP_NONE = /^(?:none|n\/a)\b\s*(?:\(\s*\S[^)]*\)|[:-]\s*\S)/i;
+
+/**
+ * The "Failure paths" section of a mission: { found, lines: [{ text, test }], none }. A heading (`## Failure paths`)
+ * or a label line (`**Failure paths:** ...`, its own text the first line) starts it; the next heading or bold label
+ * ends it. A list item is one line, an indented line after it continues it. `none` = the only line is
+ * `none (<why>)` or `n/a: <why>`. Pure.
+ * @param {string|null|undefined} text
+ */
+function failurePaths(text) {
+  const all = typeof text === 'string' ? text.replace(/\r\n/g, '\n').split('\n') : [];
+  const at = all.findIndex((l) => FP_HEADING.test(l) || FP_LABEL.test(l));
+  if (at < 0) return { found: false, lines: [], none: false };
+  const items = [];
+  const label = FP_HEADING.test(all[at]) ? null : all[at].match(FP_LABEL);
+  if (label && label[1].trim()) items.push(label[1].trim());
+  for (const line of all.slice(at + 1)) {
+    if (FP_END.test(line)) break;
+    if (!line.trim()) continue;
+    const item = line.match(FP_ITEM);
+    if (item) items.push(item[1].trim());
+    else if (/^\s/.test(line) && items.length) items[items.length - 1] += ` ${line.trim()}`;
+    else items.push(line.trim());
+  }
+  const none = items.length === 1 && FP_NONE.test(items[0]);
+  return { found: true, lines: items.map((t) => ({ text: t, test: FP_TEST.test(t) || none })), none };
+}
+
+/**
+ * The findings for add: [] for a U task (or any class outside K, D, D+; no class counts as K), a task with no mission
+ * text, or a section with a test per line. `text` is the mission as add read it (a mission file); null falls back to
+ * an inline `task.mission`. Pure.
+ * @returns {{ rule: 'FP1'|'FP2', detail: string }[]}
+ */
+function failurePathsFindings(task, text) {
+  if (!task || typeof task !== 'object') return [];
+  const cls = typeof task.class === 'string' && task.class.trim() ? task.class.trim().toUpperCase() : 'K';
+  if (!FAILURE_PATHS_CLASSES.includes(cls)) return [];
+  const body = typeof text === 'string' ? text : typeof task.mission === 'string' ? task.mission : null;
+  if (body === null || !body.trim()) return [];
+  const fp = failurePaths(body);
+  if (!fp.found) return [{ rule: 'FP1', detail: `class ${cls} mission has no "Failure paths" section` }];
+  if (!fp.lines.length) return [{ rule: 'FP2', detail: 'the "Failure paths" section names no failure path' }];
+  const bad = fp.lines.map((l, i) => (l.test ? 0 : i + 1)).filter(Boolean);
+  if (!bad.length) return [];
+  return [{ rule: 'FP2', detail: `"Failure paths" line ${bad.join(', ')} names no test` }];
+}
+
+/**
+ * add's check, in the shape of lib/criteriaLint.js criteriaLint: { errors, lines }. warn (the default): one WARNING
+ * line; refuse (strict add, TASKQ-ADD-1): the same text as one error (the caller prefixes the task id).
+ * @param {object|null} task
+ * @param {string|null} text the mission text (null: the inline mission)
+ * @param {{ mode?: 'warn'|'refuse' }} [o]
+ */
+function failurePathsCheck(task, text, { mode = 'warn' } = {}) {
+  const findings = failurePathsFindings(task, text);
+  if (!findings.length) return { errors: [], lines: [] };
+  const what = findings.map((f) => `${f.rule} ${f.detail}`).join('; ');
+  const fix = 'add one line per way the change can fail: `<trigger> -> <refusal or result> (test: <file or kind>)`, or `none (<why>)`';
+  if (mode === 'refuse') return { errors: [`failure paths: ${what}; ${fix}`], lines: [] };
+  return { errors: [], lines: [`WARNING: ${task.id ?? '?'}: ${what}. Before the start, ${fix}. Added anyway.`] };
 }
 
 /** The flags as one short text for make-mission's line ("fix round; no gate, evidence"). */
@@ -873,7 +974,7 @@ function readFirstSizes(block, linesOf, big = BIG_FILE_LINES, { must = [] } = {}
     if (x.tier === TIER_MUST && x.ranged) return `${x.line} (lines: ${x.size} in all; ${TIER_MUST}: this range)`;
     if (x.tier === TIER_MUST) return `${x.line} (lines: ${x.size}; ${TIER_MUST}${x.see.length ? `, see lines ${x.see.join(', ')}` : ''})`;
     if (x.tier === TIER_RANGE) return `${x.line} (lines: ${x.size} in all; ${TIER_RANGE}, widen it when callers or side effects need it)`;
-    return `${x.line} (lines: ${x.size}; ${TIER_REF}: ${CODE}grep -n${CODE} first, then Read a range)`;
+    return `${x.line} (lines: ${x.size}; ${TIER_REF}: search it first, then Read a range)`;
   };
   const tiers = [TIER_MUST, TIER_RANGE, TIER_REF].flatMap((t) => kept.filter((x) => x.tier === t).map(note));
   return [lines[0], ...tiers, ...other].join('\n');
@@ -947,17 +1048,26 @@ const capped = (names, cap = TOOL_CAP) =>
  * vitest is a dependency, `node --check` and read-only git. Pure: the caller reads package.json and the .bin folder.
  * Fix round 1 item 3: never a command the mission forbids. The whole-suite scripts (`test`, `test:*`, `gates*`) are left
  * out, since a track runs the gates instead; with heavy (processGuard.heavyQueue not off and the machine queue set up)
- * a run of more than 10 files is wrapped in `<cli> heavy --`, as the heavy guard asks (TSP-4: up to 10 run at once).
- * @param {{ pkg?: object|null, bin?: string[], cli?: string, heavy?: boolean }} [o]
+ * a run the heavy guard counts as heavy is wrapped in `<cli> heavy --` (TSP-4: up to 10 vitest files run at once).
+ * @param {{ pkg?: object|null, bin?: string[], cli?: string, heavy?: boolean, runFiles?: string|null }} [o] runFiles: tests.runFiles
  * @returns {string} the block, ending in '\n'
  */
-function toolCatalog({ pkg = null, bin = [], cli = 'ravenseat', heavy = false } = {}) {
+function toolCatalog({ pkg = null, bin = [], cli = 'ravenseat', heavy = false, runFiles = null } = {}) {
   const keys = (o) => (o && typeof o === 'object' && !Array.isArray(o) ? Object.keys(o).filter((n) => TOOL_NAME.test(n)).sort() : []);
   const scripts = keys(pkg?.scripts).filter((n) => !/^(test|gates?)(:|$)/i.test(n));
-  // TSP-4: a targeted run of at most 10 test files runs at once (lib/heavyCommand.js); only a larger one is wrapped.
-  const plain = 'npx vitest run <files>';
   const dev = keys(pkg?.devDependencies);
   const deps = new Set(['dependencies', 'devDependencies', 'optionalDependencies'].flatMap((f) => keys(pkg?.[f])));
+  // The project's own command for named files (tests.runFiles) wins; without {files} the files are appended.
+  const own = typeof runFiles === 'string' ? runFiles.trim() : '';
+  const line = own.includes('{files}') ? own.replaceAll('{files}', '<files>') : own && `${own} <files>`;
+  const plain = line || (deps.has('vitest') ? 'npx vitest run <files>' : null);
+  // SETTINGS-STATS-WAIT-1: the heavy guard itself says what is heavy (lib/heavyCommand.js), asked with real file names in
+  // the line. Heavy with one file (npm test, jest): the line is the wrapped command. Heavy only with more than
+  // TARGETED_MAX files (TSP-4, a vitest run): the plain line, and the two wrapped forms beside it.
+  const isHeavy = (n) => heavy && plain && HC.heavyMatch(plain.replaceAll('<files>', Array(n).fill('a.test.ts').join(' '))) !== null;
+  const always = isHeavy(1);
+  const wrap = !always && isHeavy(HC.TARGETED_MAX + 1);
+  const shown = always ? `${cli} heavy -- ${plain}` : plain;
   // .bin holds a shim per platform (x, x.cmd, x.ps1): one name each, and none that devDependencies already names.
   const bins = [...new Set((Array.isArray(bin) ? bin : []).map((n) => String(n).replace(/\.(cmd|ps1|exe)$/i, '')))]
     .filter((n) => TOOL_NAME.test(n) && !dev.includes(n))
@@ -969,7 +1079,7 @@ function toolCatalog({ pkg = null, bin = [], cli = 'ravenseat', heavy = false } 
     ...(dev.length ? [`- devDependencies: ${capped(dev)}`] : []),
     ...(bins.length ? [`- node_modules/.bin: ${capped(bins)}`] : []),
     `- gates: ${code(`${cli} gates --precheck`)} (every class; receive runs the quick gate, its commands in the line above)`,
-    ...(deps.has('vitest') ? [`- targeted tests: ${code(plain)}${heavy ? ` (short output, no slot: ${code(`${cli} heavy --now -- ${plain}`)}; at most 10 files; more: ${code(`${cli} heavy -- ${plain}`)})` : ''}`] : []),
+    ...(shown ? [`- targeted tests: ${code(shown)}${wrap ?` (short output, no slot: ${code(`${cli} heavy --now -- ${plain}`)}; at most 10 files; more: ${code(`${cli} heavy -- ${plain}`)})` : ''}`] : []),
     `- always: ${code('node --check <file>')}, read-only git (${code('status')}, ${code('diff')}, ${code('log')}, ${code('show')}, ${code('grep')}, ${code('blame')})`,
     '- a tool that is missing: name it in the report; the owner can install it or add it to `guards.agentPackages`.',
     '',
@@ -1025,10 +1135,23 @@ function missionChecklist(task, { cli = 'ravenseat', tests = null, cls = null, l
       : own('verify', `- [ ] Verify: ${CODE}${cli} gates --precheck${CODE} green${done ? `, the done command ${CODE}${cutTo(done, 120)}${CODE} exits 0` : ''}${testPart}.`),
     own('commit', '- [ ] Committed with a pathspec (`git commit -m "..." -- <paths>`), nothing left uncommitted.'),
     own('result', '- [ ] The RESULT line first in the answer and in track-result.md; owner questions registered with `ravenseat question`.'),
+    ...(FAILURE_PATHS_CLASSES.includes(cls) && testLevel !== 'lint' ? ['', FAILURE_CHECK_HEADING, ...FAILURE_CHECK] : []),
   ]
     .filter((line) => typeof line === 'string')
     .join('\n');
 }
+
+// TASKQ-MISSION-1: the recurring review findings (TASKQ-REVIEW-1 report, classes C1-C11), in the report's rank order,
+// for K, D and D+ tracks at the end of the prompt. At most 15 lines with the heading, and short: every prompt carries it,
+// fix rounds too (missionFlags.test.ts keeps a fix-round mission 40 % shorter than the full one).
+const FAILURE_CHECK_HEADING = '**Recurring review findings (rank order):**';
+const FAILURE_CHECK = Object.freeze([
+  '- [ ] Tests importing your files pass; the caller calls the new code.',
+  '- [ ] Lists, help and docs name the change.',
+  '- [ ] Each "Failure paths" line and refusal has a test, one via the real entry.',
+  '- [ ] A failing git, fs or spawn fails closed, never reads as empty.',
+  '- [ ] Every site of a changed rule changed; new tests red without it.',
+]);
 
 /**
  * The checklist lines of the task's client (its missionAddendum().checklist), or null for a task without a client, a
@@ -1081,6 +1204,7 @@ module.exports = {
   repoFileRoot,
   gateText,
   makeQueueCommon,
+  commitStyleSections,
   fillClient,
   filterClass,
   splitProtocol,
@@ -1092,6 +1216,11 @@ module.exports = {
   missionFlags,
   guardFileHit,
   mustNeverWarning,
+  FAILURE_PATHS_CLASSES,
+  FAILURE_CHECK_HEADING,
+  failurePaths,
+  failurePathsFindings,
+  failurePathsCheck,
   flagText,
   classFromBlock,
   sectionArea,

@@ -19,9 +19,23 @@ const { answerBlock } = require('./questions.js');
 const { COLLISION_STATUSES } = require('./commits.js');
 const { setStatus } = require('./pick.js');
 
-// The default client's mission addendum for trackBlock (the registry's first adapter, today's Claude text); a caller
-// for another client passes its own adapter's missionAddendum.
-const defaultAddendum = (ctx) => require('../clients/index.js').clientFor().missionAddendum(ctx);
+// The mission addendum for trackBlock is the TASK's client's (HN-4: worker(task.client), never the host's): a task
+// without a client is the default client (today's Claude text). An unknown client (validate names the error) falls
+// back to the host's addendum (lib/hostSession.js hostClient, HN-10), so trackBlock never throws on it; with no host
+// adapter either (an unknown host id) the addendum is empty and trackBlock uses neutral words. A caller may still
+// pass its own.
+function addendumFor(o) {
+  let a;
+  try {
+    a = require('../clients/index.js').worker(o?.client);
+  } catch {
+    a = require('../hostSession.js').hostClient(); // error-ignored: an unknown client gets the host's text; validate reports it
+  }
+  return (ctx) => (typeof a?.missionAddendum === 'function' ? a.missionAddendum(ctx) : {}) ?? {};
+}
+
+/** The end of the ownership line when the addendum has none (no client and no host adapter). */
+const REPORT_OUTSIDE = 'if you need to, say it in the report instead of editing it.';
 
 /**
  * Collisions between work outside the queue and the owned files of tasks that are running, picked, in review or waiting.
@@ -308,7 +322,7 @@ function missingProject(tasks, register) {
  * @param {object} queue the queue (for answerBlock)
  * @param {{ text: string, warning?: string|null, cloud?: boolean,
  *   addendum?: (ctx: { cloud: boolean }) => { reportOutside: string } }} v `cloud`: the track runs as a cloud session.
- *   `addendum`: the client's missionAddendum (lib/clients/<client>/mission.js; default Claude Code), which says how the
+ *   `addendum`: the client's missionAddendum (lib/clients/<client>/mission.js; default the task's own client, addendumFor), which says how the
  *   track reports a path someone else owns (Claude: SendMessage, or "stop" in the cloud).
  *   `catalog`: the excerpt of the project catalog as lines (lib/catalogExcerpt.js); left out, it is read from the main
  *   tree's docs/queue/catalog/ (always on); null or [] = none (a fix round's short mission).
@@ -350,18 +364,27 @@ function riskLines(o, rf) {
 
 // `mark`: the owner mark for this mission (lib/ownerMark.js, roadmap 0æ N4); null = none, the block as before.
 // `riskFirst`: { zones } for the riskiest-assumption block; left out, read from the catalog.
-function trackBlock(o, queue, { text, warning = null, cloud = false, addendum = defaultAddendum, catalog, mark = null, riskFirst } = {}) {
+// `briefs`: the category briefs section as lines (lib/briefs.js); left out, read from the main tree's docs/queue/briefs/
+// when the catalog is too (a full mission), none when catalog is null or [] (a fix round's short mission); null or [] = none.
+function trackBlock(o, queue, { text, warning = null, cloud = false, addendum = addendumFor(o), catalog, mark = null, riskFirst, briefs } = {}) {
   const list = (x) => (Array.isArray(x) && x.length ? x.join(', ') : 'none');
   // The part of the project catalog that meets the task's files (bolk B4 of the scope drift plan): empty and free
   // without a catalog, capped with a catalog, and the same text for every client.
   const excerpt = catalog === undefined ? (require('../catalogExcerpt.js').forTask(o, { which: 'mission' })?.lines ?? []) : catalog || [];
-  const reportFrom = addendum({ cloud }).reportOutside;
+  const reportFrom = addendum({ cloud })?.reportOutside || REPORT_OUTSIDE;
   const answer = answerBlock(o, queue, { mark });
   const bonus = bonusBlock(o, { mark });
   // The done command (lib/doneCheck.js): the track runs it itself before it reports, the orchestrator runs it again.
   const done = require('../doneCheck.js').doneWhenBlock(o);
   // The acceptance criteria (fixed before the start; the mission states them as requirements, not who checks them).
   const accept = require('../doneCheck.js').acceptanceBlock(o);
+  // The category briefs (BR-1): chosen from the task's fields only, capped; none without a briefs folder.
+  const brief =
+    briefs === undefined
+      ? catalog === undefined
+        ? (require('../briefs.js').forTask(o, { register: queue?.projects ?? null })?.lines ?? [])
+        : []
+      : briefs || [];
   return [
     `## TRACK ${o.id} (${o.title}; source: ${o.source ?? 'see the mission'}; class ${o.class}, estimate ${estimate(o)} min)`,
     '',
@@ -381,6 +404,7 @@ function trackBlock(o, queue, { text, warning = null, cloud = false, addendum = 
     '',
     ...(done ? [done, ''] : []),
     ...(accept ? [accept, ''] : []),
+    ...(brief.length ? [...brief, ''] : []),
     ...require('./foldParts.js').partsMissionLines(o, queue),
     // The riskiest assumption first (DR-2): only with a risk_first value or a zone hit (always on since SETTINGS-CUT-B2).
     ...riskLines(o, riskFirst),

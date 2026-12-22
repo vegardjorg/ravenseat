@@ -40,6 +40,7 @@ const KIND = Object.freeze({
   hooks: '.git/hooks/',
   gitConfig: '.git/config',
   scripts: "the plugin's scripts",
+  ravenseat: '.ravenseat/',
 });
 /** What each kind steers, for the denial. */
 const WHAT = Object.freeze({
@@ -49,6 +50,7 @@ const WHAT = Object.freeze({
   [KIND.hooks]: "a git hook, which runs at the orchestrator's next git command",
   [KIND.gitConfig]: 'the shared git config (remotes, hooks path, programs git runs)',
   [KIND.scripts]: "the plugin's own scripts, which are the guards",
+  [KIND.ravenseat]: "Ravenseat's own project folder (user hooks that run as the owner, the guard registry, the opt-in config home)",
 });
 /** The key the plugin's scripts folder has in the fingerprint: one hash for the whole folder. */
 const SCRIPTS_KEY = 'plugin-scripts/';
@@ -90,6 +92,11 @@ function relKind(rel) {
   if (/^\.claude\/worktrees(\/|$)/i.test(rel)) return null;
   if (/^queue\.config\.json$/i.test(rel)) return KIND.config;
   if (/^\.claude\//i.test(rel)) return KIND.claude;
+  // H3 (review 17.12 21:38, HOOKS-1): .ravenseat/hooks/ runs as the owner at the next hook event, guards.json steers the
+  // guards. Its queue/ folder is the docs folder of the folder layout (docs/queue/ in the root layout): not control.
+  // M7 (review 18.12): its data/ folder holds the queue's data (mission/ …) under `setup --root .ravenseat`: not control.
+  if (/^\.ravenseat\/(queue|data)(\/|$)/i.test(rel)) return null;
+  if (/^\.ravenseat\//i.test(rel)) return KIND.ravenseat;
   if (/^\.git\/config$/i.test(rel)) return KIND.gitConfig;
   if (/^\.git\/hooks\//i.test(rel)) return KIND.hooks;
   if (/^\.git\//i.test(rel)) return null;
@@ -160,7 +167,7 @@ const REDIRECT = /(?:^|[^=>-])(?:&|\*)?>>?\|?\s*([^\s;|&<>()]+)/g;
 const SPLIT = /[\s=(),;|&<>{}[\]+]+/;
 
 /** The variables read as their value, when the hook knows it. */
-const VARS = ['CLAUDE_PROJECT_DIR', 'QUEUE_ROOT'];
+const VARS = ['RAVENSEAT_PROJECT_DIR', 'CLAUDE_PROJECT_DIR', 'QUEUE_ROOT'];
 
 /** The line with the known variables filled in (bash, PowerShell and cmd forms). */
 function withVars(command, env) {
@@ -317,7 +324,7 @@ function controlShellReason(command, { cwd, mainTree, scriptsDir = null, configF
     for (const w of [...words, ...form.split(SPLIT)]) {
       if (!isAbsolute(w, platform)) continue;
       const n = norm(w, platform);
-      if (n === main || n === `${main}/.claude` || n === `${main}/.git` || n === `${main}/.git/hooks`) bases.push(w);
+      if ([main, `${main}/.claude`, `${main}/.git`, `${main}/.git/hooks`, `${main}/.ravenseat`, `${main}/.ravenseat/hooks`].includes(n)) bases.push(w);
     }
     const resolve = (w) => (isAbsolute(w, platform) ? [w] : bases.map((b) => path.join(absOf(b, platform), w)));
     const kindOf = (w) => {
@@ -462,6 +469,15 @@ function fingerprint({ mainTree, scriptsDir = null, configFile = null, now = new
   const inClaude = filesUnder(claude, new Set(['worktrees']));
   if (inClaude.length > MAX_FILES) files['.claude/'] = groupHash(claude, inClaude);
   else for (const f of inClaude) files[`.claude/${f}`] = fileHash(path.join(claude, f));
+  // H3 (HOOKS-1): the user hooks (run as the owner) and the guard registry. The rest of .ravenseat/ (its docs folder,
+  // a data folder, a plugin copy the scripts entry already covers) changes through the queue's own commands.
+  const rs = path.join(mainTree, '.ravenseat');
+  const inHooks = filesUnder(path.join(rs, 'hooks'));
+  if (inHooks.length > MAX_FILES) files['.ravenseat/hooks/'] = groupHash(path.join(rs, 'hooks'), inHooks);
+  else for (const f of inHooks) files[`.ravenseat/hooks/${f}`] = fileHash(path.join(rs, 'hooks', f));
+  // The guard registry, named through its tree family (lib/store/families.js 'guards', root tree): a project file.
+  const registry = require('./store/families.js').family('guards').file;
+  if (fs.existsSync(path.join(mainTree, registry))) files[registry] = fileHash(path.join(mainTree, registry));
   const dotGit = path.join(mainTree, '.git');
   try {
     if (fs.statSync(dotGit).isDirectory()) {

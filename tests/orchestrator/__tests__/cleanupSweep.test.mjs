@@ -7,8 +7,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, test } from 'vitest';
 
-import { RULES, LOG, MARKER, reportLines, sweep } from '../../../plugin/scripts/orchestrator/cli/cleanupSweep.mjs';
+import { contextFor, RULES, LOG, MARKER, reportLines, sweep, taskByBranch } from '../../../plugin/scripts/orchestrator/cli/cleanupSweep.mjs';
 import { cacheOnlyFolder } from '../../../plugin/scripts/orchestrator/cleanup-worktree.mjs';
+import { seedQueue } from './helpers/seedQueue';
 
 const made = [];
 afterEach(() => {
@@ -348,9 +349,36 @@ describe('B7-TIDY-SWEEP-SAFE', () => {
   });
 });
 
+describe('contextFor (RESILIENCE-CLEANUP-1)', () => {
+  test('merges archived tasks from queue-archive.json so ended archived worktrees are recognized', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-sweep-ctx-'));
+    made.push(dir);
+    const prev = process.env.QUEUE_FOLDER;
+    try {
+      const { file } = seedQueue(dir, {
+        projects: { live: { title: 'Live', prefixes: ['LIVE-'] } },
+        tasks: [{ id: 'LIVE-1', title: 'Live task', class: 'K', domain: 'client', source: 'test', mission: 'x', status: 'running' }],
+      });
+      // A BOM first, as an editor on Windows may leave it: contextFor still reads the queue.
+      fs.writeFileSync(file, String.fromCharCode(0xfeff) + fs.readFileSync(file, 'utf8'));
+      fs.writeFileSync(
+        path.join(dir, 'queue-archive.json'),
+        JSON.stringify({ version: 1, tasks: [{ id: 'ARCH-1', status: 'cancelled', branch: 'queue/ARCH-1' }] }),
+      );
+      process.env.QUEUE_FOLDER = dir;
+      const ctx = contextFor({ main: dir });
+      expect(ctx.tasks?.map((t) => t.id)).toEqual(['LIVE-1', 'ARCH-1']);
+      expect(taskByBranch(ctx).get('queue/ARCH-1')).toMatchObject({ id: 'ARCH-1', status: 'cancelled' });
+    } finally {
+      if (prev === undefined) delete process.env.QUEUE_FOLDER;
+      else process.env.QUEUE_FOLDER = prev;
+    }
+  });
+});
+
 describe('the registry', () => {
   test('every kind the queue leaves behind has exactly one rule, with where, keep, safety and owner', () => {
-    const kinds = ['worktrees', 'branches', 'runs', 'run-keys', 'gate-logs', 'tmp', 'clean-gate', 'processes', 'review-folders', 'scratch'];
+    const kinds = ['worktrees', 'branches', 'runs', 'run-keys', 'gate-logs', 'run-leftovers', 'changelog-archive', 'tmp', 'clean-gate', 'processes', 'review-folders', 'scratch'];
     expect(RULES.map((r) => r.kind).sort()).toEqual([...kinds].sort());
     for (const r of RULES) {
       for (const field of ['where', 'keep', 'safety', 'owner']) expect(typeof r[field]).toBe('string');

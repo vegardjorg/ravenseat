@@ -7,6 +7,7 @@
 // or shell one: a literal command in `commands` (gh, curl, npm, ...), git with a literal subcommand in `gitRemote`
 // (fetch, push, pull, clone, ls-remote), `shell: true`, or any execSync (always a shell). Also a call of a git helper
 // (`gitHelpers`: git, gitRun, runGit) whose argument array starts with a remote subcommand: use gitRemote.
+// Options written as hiddenStart({...}) are read as the object inside (LINT-GUARD-2).
 // Not reported: async spawn (it does not block), an options value that is not an object literal or has a spread (the
 // caller decides), a local git or node child (they end), and the bounded helpers themselves (`helpers`).
 'use strict';
@@ -30,6 +31,36 @@ const str = (n) => (n?.type === 'Literal' && typeof n.value === 'string' ? n.val
 
 function prop(obj, name) {
   return obj.properties.find((p) => p.type === 'Property' && !p.computed && (p.key.name ?? p.key.value) === name);
+}
+
+/**
+ * The name a call's callee is read by for hiddenStart: a plain or dotted name, also a computed member with a fixed
+ * string (hw['hiddenStart'], hw[`hiddenStart`]), through an optional call (hw?.hiddenStart) or a comma expression
+ * ((0, hw.hiddenStart)) (cicd-RV109, review KS-S53 security L1). Known limit: an alias (const hs = hw.hiddenStart)
+ * is a call the caller decides, as a variable is.
+ */
+function hiddenStartName(call) {
+  let c = call.callee;
+  if (c.type === 'SequenceExpression') c = c.expressions[c.expressions.length - 1];
+  if (c.type === 'ChainExpression') c = c.expression;
+  if (c.type === 'Identifier') return c.name;
+  if (c.type !== 'MemberExpression') return null;
+  if (!c.computed) return c.property.type === 'Identifier' ? c.property.name : null;
+  const p = c.property;
+  if (p.type === 'TemplateLiteral' && p.expressions.length === 0) return p.quasis[0].value.cooked;
+  return str(p);
+}
+
+/**
+ * LINT-GUARD-2: the options as written. A direct hiddenStart({...}) (lib/hideWindows.cjs, it adds windowsHide and env
+ * only) stands for the object inside it, and hiddenStart() for an empty one; hiddenStart(name) stays a variable.
+ */
+function optionsOf(node) {
+  const call = node?.type === 'ChainExpression' ? node.expression : node;
+  if (call?.type !== 'CallExpression' || hiddenStartName(call) !== 'hiddenStart') return node;
+  const inner = call.arguments[0];
+  if (inner == null) return { type: 'ObjectExpression', properties: [] };
+  return inner;
 }
 
 /** The name of the function a node sits in (a declaration, or a const set to a function). */
@@ -94,7 +125,7 @@ module.exports = {
         if (gitHelpers.has(callee) && node.callee.type === 'Identifier') {
           const sub = gitSub(node.arguments[0]);
           if (sub && gitRemote.has(sub)) {
-            const o = node.arguments[1];
+            const o = optionsOf(node.arguments[1]);
             const bounded = o?.type === 'ObjectExpression' ? o.properties.some((p) => p.type === 'SpreadElement') || prop(o, 'timeout') : o != null;
             if (!bounded && !enclosingNames(node).some((n) => helpers.has(n))) context.report({ node, messageId: 'helper', data: { callee, sub } });
           }
@@ -103,7 +134,7 @@ module.exports = {
         if (!SYNC.has(callee)) return;
         const [cmd, second, third] = node.arguments;
         const args = second?.type === 'ArrayExpression' ? second : null;
-        const options = callee === 'execSync' ? second : args ? third : second;
+        const options = optionsOf(callee === 'execSync' ? second : args ? third : second);
         if (options && options.type !== 'ObjectExpression') return; // a variable: the caller decides
         if (options && (options.properties.some((p) => p.type === 'SpreadElement') || prop(options, 'timeout'))) return;
         const name = str(cmd);

@@ -203,10 +203,11 @@ describe('a protected path no longer raises a track to D+ (gates.raisePaths)', (
   });
 });
 
-describe('the batch gate and the solo gate read one raise rule (review gap M1)', () => {
+describe('the batch kind (gateKindFor fed by raiseList + protectedHit) agrees with the solo gate (review gap M1)', () => {
   const gates = { quick: ['npm test'], byClass: { K: ['npm run lint'], 'D+': ['npm test', 'npm run redteam'] } };
-  // What cli/merge.mjs batchGateSet hands lib/batchMerge.js gateKindFor once its WIRE line lands: raised from
-  // GC.raiseList and GC.protectedHit, the same pair gatesForTask uses.
+  // Checks two library paths against each other: lib/gateClass.js gatesForTask (the solo gate) and lib/batchMerge.js
+  // gateKindFor given the `raised` field built from GC.raiseList + GC.protectedHit, the pair cli/merge.mjs batchGateSet
+  // uses. batchGateSet itself is not exported (it reads the module CONFIG), so its own wiring is not checked here.
   const batchKind = (files: string[], cfg: { gates: object; protectedPaths?: string[] }) => {
     const hit = GC.protectedHit(files, GC.raiseList(cfg.gates, cfg.protectedPaths).raise);
     return BM.gateKindFor([{ id: 'A', class: 'K', migr_block: null, raised: hit ? `${hit.path} (${hit.entry})` : null }], { ciProof: true, workflows: ['ci.yml'] }).kind;

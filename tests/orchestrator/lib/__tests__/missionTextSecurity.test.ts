@@ -50,15 +50,27 @@ describe('the security flag follows the owned guard files (PROC-GUARD-1, proposa
     expect(text).not.toMatch(/^8\. Self-check/m);
   });
 
-  it('the hit uses the gate class rule: raisePaths when a list, else protectedPaths, the floor always', () => {
+  it('the hit uses the gate class rule: raisePaths when a list, protectedPaths when raisePaths is true, the floor always', () => {
     expect(MT.guardFileHit(GUARD_TASK, CFG)).toBe(`${O}/lib/approvalAsk.js`);
     expect(MT.guardFileHit({ owned_files: [`${O}/hook-write-guard.mjs`] }, CFG)).toBe(`${O}/hook-write-guard.mjs`);
     expect(MT.guardFileHit(PLAIN_TASK, CFG)).toBe(null);
-    // no raisePaths: the project's protectedPaths (here a short list), plus the floor (queue.config.json)
-    expect(MT.guardFileHit(PLAIN_TASK, { protectedPaths: [`${O}/lib/`] })).toBe(`${O}/lib/viewText.js`);
+    // SEC-EASE-2 (owner 17.12): no raisePaths list means only the floor raises, so protectedPaths alone does not;
+    // gates.raisePaths true restores the old raise on every protected path. The floor (queue.config.json) always counts.
+    expect(MT.guardFileHit(PLAIN_TASK, { protectedPaths: [`${O}/lib/`] })).toBe(null);
+    expect(MT.guardFileHit(PLAIN_TASK, { gates: { raisePaths: true }, protectedPaths: [`${O}/lib/`] })).toBe(`${O}/lib/viewText.js`);
     expect(MT.guardFileHit({ owned_files: ['queue.config.json'] }, { protectedPaths: [] })).toBe('queue.config.json');
-    // no config at all: the default protected paths, which cover the orchestrator folder (the stronger reading)
-    expect(MT.guardFileHit(GUARD_TASK)).toBe(`${O}/lib/approvalAsk.js`);
+    // MTS-RED-1 review (tests L1): raisePaths true with protectedPaths unset reads the default protected paths
+    // (lib/mergeGuard.js withPaths(undefined), queueConfig STANDARD.protectedPaths), as the gate class does.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const std: string[] = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js').STANDARD.protectedPaths;
+    const dir = std.find((p) => p.endsWith('/') && !p.includes('*'));
+    expect(dir, 'a plain folder in the default protected paths').toBeTruthy();
+    const inDefault = `${dir}ks-s48-probe.txt`;
+    expect(MT.guardFileHit({ owned_files: [inDefault] }, { gates: { raisePaths: true } })).toBe(inDefault);
+    expect(MT.guardFileHit({ owned_files: [inDefault] }, { gates: { raisePaths: true }, protectedPaths: [] })).toBe(MT.guardFileHit({ owned_files: [inDefault] }, {}));
+    // no config at all: only the floor, which does not cover the plugin's orchestrator folder (same as the gate class)
+    expect(MT.guardFileHit(GUARD_TASK)).toBe(null);
+    expect(MT.guardFileHit({ owned_files: ['scripts/orchestrator/merge.mjs'] })).toBe('scripts/orchestrator/merge.mjs');
     expect(MT.guardFileHit({ owned_files: [] }, CFG)).toBe(null);
     expect(MT.guardFileHit(null, CFG)).toBe(null);
   });

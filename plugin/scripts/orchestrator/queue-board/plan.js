@@ -4,8 +4,9 @@
 // The Focus tab (B19): one ordered list "In focus" holds the steps in order (step 1 first; the queue takes everything
 // ready in a step before anything in the next). Each step row folds open to show its tasks, with a status per task
 // (planBasis step_tasks from the server). Below the list, "Not in focus" is the rest (not started while the rest waits)
-// and "On pause" is projects on pause, each a section of its own. The focus settings (name, rest, until, drag along,
-// when done, Clear focus, Areas) sit in a fold below the lists, closed by default. The saved focus still has a
+// and "On pause" is projects on pause, each a section of its own. The focus settings (name, other tasks, until,
+// auto-include prerequisites, when done, Areas) sit in a fold below the lists, closed by default; Clear focus is in the
+// toolbar while the focus has steps, and each step row has up, down and remove buttons (UXD-4). The saved focus still has a
 // `now_count` (the old split between Now and Next); it stays in the data and is sent back unchanged, but is not drawn
 // (owner question 1, 2026-11-18).
 // Areas, projects and features are dragged between the sections with mouse or keyboard (Space lifts, the arrow keys
@@ -33,8 +34,8 @@
       key: 'later',
       name: 'Not in focus',
       help:
-        'Everything outside the steps. With "rest waits" nothing starts from here until the focus changes; with ' +
-        '"fill free slots" only when the focus has nothing ready.',
+        'Everything outside the steps. When Other tasks "waits fully", nothing starts from here until the focus ' +
+        'changes; when it "fills free slots", only when the focus has nothing ready.',
     },
     {
       key: 'waiting',
@@ -51,7 +52,7 @@
   const DONE_TITLE = {
     done: 'Every task in this step is done. The queue takes the step out of the focus by itself.',
     'done-with-rests':
-      'Nothing here is left to start. Rests keep the step in the focus until they are settled: QA waiting on you, ' +
+      'Nothing here is left to start. Remaining items keep the step in the focus until they are settled: QA waiting on you, ' +
       'proposals, the batch queue or owner questions.',
   };
   // B19: the status word per task in an opened step (planBasis step_tasks `state`) and its badge tone. Tones keep one
@@ -87,6 +88,16 @@
   // draws compact rows. 12 rows fit on a laptop screen beside the rest of the step.
   const TASK_CAP = 12;
 
+  // UXD-4: "How focus works" (board/views.js focusHowBox) is closed by default. views.js reads its remembered choice
+  // when it loads, after this file, and opens the box unless the stored value is 'closed'; so a browser that never chose
+  // gets 'closed' stored here first. Opening the box once is remembered as before. Blocked storage: nothing happens.
+  const FOCUS_HOW_KEY = 'queue-board-focus-how';
+  try {
+    if (localStorage.getItem(FOCUS_HOW_KEY) == null) localStorage.setItem(FOCUS_HOW_KEY, 'closed');
+  } catch {
+    /* blocked storage: the box keeps its old default */
+  }
+
   // A press outside an open step menu closes it (as the board's other menus do).
   document.addEventListener('pointerdown', (e) => {
     if (s.menu && !e.target?.closest?.('.plan-step-menu-space')) {
@@ -97,6 +108,8 @@
 
   // ---- Helpers ----
   const el = (...a) => s.ctx.el(...a);
+  /** UXD-4: opens a task in the board's side panel (the context's openPanel, else board/panel.js's global one). */
+  const openTask = (id) => (s.ctx.openPanel ?? window.openPanel)?.(id);
   const data = () => s.ctx.data;
   const typeFor = (key) => key.slice(0, key.indexOf(':'));
   const restFor = (key) => key.slice(key.indexOf(':') + 1);
@@ -268,18 +281,22 @@
    */
   function forecastBox(f) {
     if (!f?.text) return null;
+    // UXD-4: the method (runs, window) is a tooltip on the forecast, not text in view; only a plain note stays visible.
+    const method = f.enough && f.remaining
+      ? `Simulated ${f.runs} times, drawing a day's throughput from the last ${f.windowDays} days (zero days ` +
+        'included). The saved focus counts, not the draft.'
+      : null;
     const how = !f.enough
       ? 'Needs a few done tasks in the window before it can say anything.'
       : f.remaining
-        ? `Monte Carlo: ${f.runs} runs drawing a day's throughput from the last ${f.windowDays} days (zero days ` +
-          'included). The saved focus counts, not the draft.'
+        ? null
         : 'Nothing left in the focus.';
     return el(
       'section',
       { class: 'plan-forecast', 'aria-labelledby': 'plan-forecast-title' },
       el('h3', { id: 'plan-forecast-title', class: 'plan-forecast-title', text: 'Forecast' }),
-      el('p', { class: 'plan-forecast-text', text: f.text }),
-      el('p', { class: 'plan-forecast-how', text: how }),
+      el('p', { class: 'plan-forecast-text', text: f.text, title: method }),
+      how ? el('p', { class: 'plan-forecast-how', text: how }) : null,
     );
   }
 
@@ -311,6 +328,22 @@
           'what changes before anything is saved.',
         onclick: openPicker,
       }),
+      // UXD-4: Clear focus sits in the toolbar while the focus has steps (it was hidden in the closed settings fold).
+      current().steps.length
+        ? el('button', {
+            type: 'button',
+            class: 'button button-outline button-small plan-clear-focus',
+            text: 'Clear focus',
+            title:
+              'Moves all steps to Not in focus in the draft. Saving without steps means no focus: the queue goes by ' +
+              'its usual priority. Discard undoes it.',
+            onclick: () => {
+              draft().steps = [];
+              s.ctx.status('All steps are out of the focus in the draft. Discard undoes it; Save focus applies it.');
+              s.ctx.drawOnNew();
+            },
+          })
+        : null,
       el('button', {
         type: 'button',
         class: 'button button-outline button-small',
@@ -350,7 +383,7 @@
     const open = s.settingsOpen;
     const summary = [
       p.name ? `"${p.name}"` : null,
-      p.rest === 'fill' ? 'the rest fills free slots' : 'the rest waits',
+      p.rest === 'fill' ? 'other tasks fill free slots' : 'other tasks wait',
       p.to ? `until ${p.to}` : null,
     ]
       .filter(Boolean)
@@ -396,11 +429,11 @@
             '"Fill free slots" starts them only when the focus has nothing ready. A new focus starts with the ' +
             'setting Outside focus in Settings, Plans and focus (fill unless you changed it).',
         },
-        el('span', { text: 'Rest' }),
+        el('span', { text: 'Other tasks' }),
         el(
           'select',
           {
-            'aria-label': 'Rest of the queue',
+            'aria-label': 'Other tasks in the queue',
             onchange: (e) => setField('rest', e.target.value),
           },
           el('option', { value: 'wait', text: 'waits fully', selected: p.rest === 'wait' }),
@@ -441,7 +474,7 @@
           checked: p.drag_with,
           onchange: (e) => setField('drag_with', e.target.checked),
         }),
-        el('span', { text: 'Drag dependencies along' }),
+        el('span', { text: 'Auto-include prerequisites' }),
       ),
       el(
         'label',
@@ -476,19 +509,6 @@
     const actions = el(
       'div',
       { class: 'plan-settings-actions' },
-      el('button', {
-        type: 'button',
-        class: 'button button-outline button-small',
-        text: 'Clear focus',
-        disabled: !p.steps.length,
-        title:
-          'Moves all steps to Not in focus in the draft. Saving without steps means no focus: the queue goes by score and ' +
-          'projectBonus.',
-        onclick: () => {
-          draft().steps = [];
-          s.ctx.drawOnNew();
-        },
-      }),
       // Owner question 6: areas are setup, not daily focus work, so "Areas …" lives with the settings.
       el('button', {
         type: 'button',
@@ -657,7 +677,7 @@
       parts.push(
         el('span', {
           class: 'plan-dragged',
-          text: `↳ ${t.dragged} dragged along`,
+          text: `↳ ${t.dragged} pulled along`,
           title:
             'Tasks here that something in focus waits on. They get the focus task\'s step, even if they sit outside the steps.',
         }),
@@ -678,7 +698,7 @@
       stepNr
         ? el('span', {
             class: 'plan-step',
-            text: `T${stepNr}`,
+            text: `Step ${stepNr}`,
             title: `Step ${stepNr}: everything here starts before anything in step ${stepNr + 1}`,
           })
         : null,
@@ -699,6 +719,7 @@
         : stepNr && DONE_TITLE[i.status]
           ? el('span', { class: 'badge', text: 'done', title: DONE_TITLE[i.status] })
           : null,
+      stepNr ? stepButtons(key, stepNr, p.steps.length, i) : null,
       stepNr ? stepMenu(key, stepNr, p.steps.length, i) : null,
     );
     // B19: a step in In focus folds open to show its tasks.
@@ -753,6 +774,59 @@
   }
 
   /**
+   * UXD-4: up, down and remove on each In focus row. Each is one press, with no confirm dialog: the change goes into the
+   * draft like a drag (Discard undoes it, nothing is saved before "Save focus"). The focus stays on the same button of
+   * the moved step after the redraw (or on the next step's remove button after a remove), and the live status says what
+   * happened. Up is off on step 1 and down on the last step.
+   */
+  function stepButtons(key, stepNr, n, i) {
+    const ids = {
+      up: `plan-step-up-${key}`,
+      down: `plan-step-down-${key}`,
+      remove: `plan-step-remove-${key}`,
+    };
+    const act = (what) => {
+      if (what === 'remove') {
+        const steps = draft().steps;
+        const next = steps[steps.indexOf(key) + 1] ?? steps[steps.indexOf(key) - 1] ?? null;
+        move(key, 'later');
+        if (typeFor(key) === 'task') s.taskKeys.add(key);
+        s.openSteps.delete(key);
+        s.refocus = next ? `plan-step-remove-${next}` : null;
+        s.ctx.status(`${i.title} is out of the focus in the draft. Discard undoes it; Save focus applies it.`);
+      } else {
+        const now = what === 'up' ? stepNr - 1 : stepNr + 1;
+        move(key, 'focus', now - 1);
+        // At either end the same button is off now: the focus goes to the other arrow, never to a disabled button.
+        s.refocus = now === 1 ? ids.down : now === n ? ids.up : ids[what];
+        s.ctx.status(`${i.title} is step ${now} of ${n} now. The change is in the draft until you press "Save focus".`);
+      }
+      s.ctx.drawOnNew();
+    };
+    const button = (what, text, label, disabled) =>
+      el('button', {
+        type: 'button',
+        id: ids[what],
+        class: `button-icon plan-step-button plan-step-${what}`,
+        'aria-label': `${label}: step ${stepNr}, ${i.title}`,
+        title: label,
+        disabled,
+        text,
+        onclick: (e) => {
+          e.stopPropagation();
+          act(what);
+        },
+      });
+    return el(
+      'span',
+      { class: 'plan-step-buttons', role: 'group', 'aria-label': `Step ${stepNr}` },
+      button('up', '↑', 'Move up one step', stepNr === 1),
+      button('down', '↓', 'Move down one step', stepNr === n),
+      button('remove', '×', 'Remove from focus', false),
+    );
+  }
+
+  /**
    * The step menu (QA-1b): a small button at the end of an In focus row that opens Move to top and Move to bottom, so
    * a step goes to either end of 50 steps in two clicks instead of a long drag. It is one tab stop per row (the items
    * are reached with the arrow keys inside the open menu, as on the Selection menu). Both moves go into the draft, as
@@ -770,7 +844,7 @@
         class: 'button-icon plan-step-menu-button',
         'aria-haspopup': 'menu',
         'aria-expanded': open ? 'true' : 'false',
-        'aria-label': `Move step T${stepNr}, ${i.title}`,
+        'aria-label': `Move step ${stepNr}, ${i.title}`,
         title: 'Move this step to the top or the bottom of the focus.',
         onclick: (e) => {
           e.stopPropagation();
@@ -815,7 +889,7 @@
           {
             class: 'plan-step-menu',
             role: 'menu',
-            'aria-label': `Move step T${stepNr}`,
+            'aria-label': `Move step ${stepNr}`,
             onkeydown: (e) => {
               const items = [...e.currentTarget.querySelectorAll('[role="menuitem"]:not([disabled])')];
               const at = items.indexOf(document.activeElement);
@@ -892,7 +966,7 @@
               class: `plan-tasks-list${capped ? ' is-capped' : ''}`,
               tabindex: capped ? '0' : null,
               'aria-label': capped
-                ? `Tasks in step T${stepNr}: ${tasks.length} tasks. The list scrolls.`
+                ? `Tasks in step ${stepNr}: ${tasks.length} tasks. The list scrolls.`
                 : null,
             },
             tasks.map((x) => {
@@ -902,8 +976,18 @@
                 null,
                 el('code', { class: 'plan-tasks-id', text: x.id }),
                 ' ',
-                // The title stays on one line in a capped list (equal rows); the full text is in the tooltip.
-                el('span', { class: 'plan-tasks-title', text: x.title ?? '', title: x.title || null }),
+                // The title stays on one line in a capped list (equal rows); the full text is in the tooltip. UXD-4: it
+                // is a button that opens the task in the side panel, as a card does.
+                el('button', {
+                  type: 'button',
+                  class: 'link-button plan-tasks-title plan-tasks-open',
+                  text: x.title || x.id,
+                  title: `${x.title ? `${x.title}. ` : ''}Open ${x.id} in the side panel.`,
+                  onclick: (e) => {
+                    e.stopPropagation();
+                    openTask(x.id);
+                  },
+                }),
                 ' ',
                 el('span', { class: `badge${tone ? ` ${tone}` : ''}`, text: word, title: why }),
               );
@@ -1432,7 +1516,7 @@
       const x = info(key);
       const main = x.type === 'task' ? restFor(key) : x.title;
       const sub = x.type === 'task' ? x.title : x.type === 'feature' ? x.pid : x.type === 'project' ? restFor(key) : '';
-      return option(key, main, sub, `T${i + 1}`);
+      return option(key, main, sub, `Step ${i + 1}`);
     });
   }
 
@@ -1821,42 +1905,71 @@
         { class: 'plan-area-list' },
         d.plan.projects
           .filter((pr) => pr.movable)
-          .map((pr) =>
-            el(
+          .map((pr) => {
+            // UXD-4 r1: a choice alone saves nothing (arrow keys on a closed select fire change per press); the Move
+            // button saves it, checked by the dry run first, with no confirm dialog per move.
+            const current = areas.some((o) => o.oid === pr.area) ? pr.area : '';
+            const move = el('button', {
+              type: 'button',
+              class: 'button button-muted button-small',
+              text: 'Move',
+              // cicd-RV76 (UXD-4 review design#2 L1): each row's Move names its project for a screen reader.
+              'aria-label': `Move ${pr.pid}`,
+              title: 'Moves the project to the chosen area. Saved at once; choose again to move it back.',
+              disabled: true,
+              onclick: () => areaAction({ action: 'move', pid: pr.pid, oid: select.value || null }, { direct: true }),
+            });
+            const select = el(
+              'select',
+              {
+                'aria-label': `Area for ${pr.pid}`,
+                title: 'The area to move the project to. Press Move to save.',
+                onchange: () => {
+                  move.disabled = select.value === current;
+                },
+              },
+              el('option', { value: '', text: 'No area', selected: current === '' }),
+              areas.map((o) =>
+                el('option', {
+                  value: o.oid,
+                  text: o.title ?? o.oid,
+                  selected: o.oid === pr.area,
+                }),
+              ),
+            );
+            return el(
               'li',
               { class: 'plan-area-row' },
               el('span', { class: 'plan-name', text: pr.title ?? pr.pid }),
               el('code', { text: pr.pid }),
-              el(
-                'select',
-                {
-                  'aria-label': `Area for ${pr.pid}`,
-                  title: 'Move the project to another area. You see the change before it is saved.',
-                  onchange: (e) =>
-                    areaAction({ action: 'move', pid: pr.pid, oid: e.target.value || null }),
-                },
-                el('option', {
-                  value: '',
-                  text: 'No area',
-                  selected: !areas.some((o) => o.oid === pr.area),
-                }),
-                areas.map((o) =>
-                  el('option', {
-                    value: o.oid,
-                    text: o.title ?? o.oid,
-                    selected: o.oid === pr.area,
-                  }),
-                ),
-              ),
-            ),
-          ),
+              select,
+              move,
+            );
+          }),
       ),
       buttons([['Close', closeDialog, 'button-outline']]),
     ];
     showDialog(content);
   }
 
-  async function areaAction(b) {
+  /** Saves an area change checked by a dry run (`expect` = the dry run's queue version), then shows Areas again. */
+  async function areaSave(b, expect) {
+    try {
+      const r = await s.ctx.api('/api/area', { ...b, expect });
+      s.ctx.message(r.message || 'Saved');
+      await s.ctx.update(true);
+    } catch (e) {
+      s.ctx.message(e.message, true);
+      if (e.answer?.outdated) await s.ctx.update(true);
+    }
+    openAreas();
+  }
+
+  /**
+   * An area change: the dry run first. `direct` (UXD-4, the project's area menu): saved at once with the dry run's
+   * version, no confirm dialog per choice. Otherwise the lines are shown and saved on Save.
+   */
+  async function areaAction(b, { direct = false } = {}) {
     let answer;
     try {
       answer = await s.ctx.api('/api/area', { ...b, dry: true });
@@ -1867,6 +1980,7 @@
       s.ctx.message(answer.error.join('\n'), true);
       return openAreas();
     }
+    if (direct) return areaSave(b, answer.changed);
     showDialog(
       [
         el('h2', { id: 'plan-dialog-title', text: 'Edit area' }),
@@ -1877,21 +1991,7 @@
         ),
         buttons([
           ['Cancel', openAreas, 'button-outline'],
-          [
-            'Save',
-            async () => {
-              try {
-                const r = await s.ctx.api('/api/area', { ...b, expect: answer.changed });
-                s.ctx.message(r.message || 'Saved');
-                await s.ctx.update(true);
-              } catch (e) {
-                s.ctx.message(e.message, true);
-                if (e.answer?.outdated) await s.ctx.update(true);
-              }
-              openAreas();
-            },
-            'button-filled',
-          ],
+          ['Save', () => areaSave(b, answer.changed), 'button-filled'],
         ]),
       ],
       '.button-filled',

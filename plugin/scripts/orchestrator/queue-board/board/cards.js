@@ -153,7 +153,8 @@ function reviewsBadge(r) {
   parts.push(stops ? 'merge stops until then' : 'the merge gate passes');
   return {
     class: stops ? 'badge tone-warn reviews-badge' : 'badge reviews-badge',
-    text: `reviews ${r.done}/${r.total}${high ? ` H=${high}` : ''}`,
+    // UXD-2: plain words, "1/2 reviews · 1 critical", not "reviews 1/2 H=1".
+    text: `${r.done}/${r.total} reviews${high ? ` · ${high} critical` : ''}`,
     title: parts.join('; '),
   };
 }
@@ -174,171 +175,158 @@ function blockText(k) {
   return `Blocked by ${b.code} for ${b.age}${b.note ? `: ${b.note}` : ''}. ravenseat unblock ${k.id} closes it.`;
 }
 
-function footerFor(k, col) {
-  const footer = [];
-  if (col === 'blocked') {
-    // The code and how long it has stood (the same text as ravenseat blockers), and where the task would otherwise be.
-    if (k.block)
-      footer.push(
-        el('span', { class: 'badge tone-warn block-badge', text: `${k.block.code} · ${k.block.age}`, title: blockText(k) }),
-      );
-    if (k.status === 'picked' && k.picked_by) footer.push(el('span', { text: `picked by ${k.picked_by}` }));
-    else footer.push(el('span', { text: HOME_TEXT[k.home] ?? k.status }));
-  } else if (col === 'queue') {
-    if (k.ready) footer.push(el('span', { class: 'badge ready-badge', text: 'Ready now' }));
-    else {
-      // PG-4: the rest of a staged plan waits on one checkpoint question. The badge says so in words; the question's
-      // own blocker line ("waiting on answer: CP-…") is then left out, the other blockers stay.
-      const cp = k.checkpoint;
-      const others = cp ? k.blockers.filter((b) => !String(b).endsWith(`: ${cp.sp}`)) : k.blockers;
-      if (cp) footer.push(checkpointBadge(cp));
-      // B21: an outside-focus card shows its reason without the CLI hint, and "Add to focus" right after it.
-      const h = boardReason(others[0] ?? '');
-      const more = others.length > 1 ? ` (+${others.length - 1})` : '';
-      if (others.length)
-        footer.push(
-          el('span', { class: 'blocker', text: h + more, title: others.map(boardReason).join('\n') }),
-        );
-      if (focusCover(k).kind === 'outside')
-        footer.push(
-          el('button', {
-            type: 'button',
-            class: 'button button-outline button-small focus-add',
-            tabindex: '-1', // roving tabindex on the card title; the panel has the same action for the keyboard
-            text: 'Add to focus',
-            title: 'Adds this task as its own step, last in the focus. You see what changes before it is saved.',
-            onclick: (e) => {
-              e.stopPropagation();
-              changeFocus({ action: 'add', steps: [`task:${k.id}`] });
-            },
-          }),
-          // QA-1b: the other half of a split button: the same add at a chosen place (First, After a step, Last).
-          // The visible "at …" is part of the accessible name (WCAG 2.5.3, label in name).
-          el('button', {
-            type: 'button',
-            class: 'button button-outline button-small focus-add-at',
-            tabindex: '-1',
-            text: 'at …',
-            'aria-label': 'Add to focus at …',
-            title: 'Choose where the task goes in the focus: first, after a step you pick, or last.',
-            onclick: (e) => {
-              e.stopPropagation();
-              pickFocus([`task:${k.id}`]);
-            },
-          }),
-        );
-    }
-  } else if (col === 'proposed') {
-    footer.push(el('span', { text: k.added_by ? `proposed by ${k.added_by}` : 'proposed' }));
-  } else if (col === 'batch') {
-    // Not started alone; the orchestrator packs the group into a track (queue.mjs batch pack).
-    footer.push(
-      el('span', {
-        text: k.status === 'proposed' ? 'proposed in the batch queue' : 'packed into a track',
-      }),
-    );
-  } else if (col === 'inProgress') {
-    // A card in a cloud session gets a small cloud badge instead of "picked by cloud".
-    if (k.in_cloud)
-      footer.push(
-        el('span', {
-          class: 'badge cloud-badge',
-          text: 'Cloud',
-          title: k.cloud_session?.execution ? `Cloud session: ${k.cloud_session.execution}` : 'Running in a cloud session',
-        }),
-      );
-    const who = k.in_cloud
-      ? 'in the cloud'
-      : k.status === 'picked'
-        ? `picked by ${k.picked_by ?? '?'}`
-        : k.status === 'external'
-          ? `outside the queue: ${k.external_name ?? '?'}`
-          : 'running';
-    footer.push(el('span', { text: who }));
-    if (k.start)
-      footer.push(
-        el('span', {
-          'data-start': k.start,
-          class: k.aging ? 'age-over' : null,
-          title: k.aging ? 'Running longer than 85 % of finished tasks of this class' : null,
-          text: age(k.start),
-        }),
-      );
-    if (k.old) footer.push(el('span', { class: 'badge old', text: 'old', title: 'Picked over 72 hours ago with no commits on its branch' }));
-    // SILENT: the agent has a worktree, but no commit, file change or transcript write for a while.
-    if (k.silent)
-      footer.push(
-        el('span', {
-          class: 'badge tone-warn silent-badge',
-          text: 'silent',
-          title: silentText(k),
-        }),
-      );
-  } else if (col === 'review') {
-    if (k.delivered)
-      footer.push(
-        el(
-          'span',
-          {
-            class: k.aging ? 'age-over' : null,
-            title: k.aging ? 'Waiting in review longer than 85 % of finished tasks of this class' : null,
-          },
-          // The age alone in its own [data-start] span: the clock updates it in place (U4), so the card is not rebuilt.
-          'delivered ',
-          el('span', { 'data-start': k.delivered, text: age(k.delivered) }),
-          ' ago',
-        ),
-      );
-    // The merge gate as progress (lib/reviewItems.js progress): the chosen reviewers that reported after receive.
-    // Warn while one is missing or the newest report has a HIGH: merge stops on either.
-    if (k.reviews) footer.push(el('span', reviewsBadge(k.reviews)));
-    if (k.zero_tests) footer.push(zeroTestsBadge(k));
-  } else if (col === 'built') {
-    if (k.qa_status === 'waiting')
-      footer.push(el('span', { class: 'badge qa', text: 'Waiting for QA' }));
-    else if (k.qa_status === 'deviation')
-      footer.push(el('span', { class: 'badge deviation', text: 'QA deviation' }));
-    // A verified task gets no badge: only what the owner should notice stands out on the card.
-    if (k.verification === 'unverified')
-      footer.push(el('span', { class: 'badge deviation', title: 'No gates, no done command and no agent review ran', text: 'Merged, not verified' }));
-    else if (k.verification === 'audited')
-      footer.push(el('span', { class: 'badge qa', title: 'An agent reviewed the change, but no check ran', text: 'Audited' }));
-    if (k.zero_tests) footer.push(zeroTestsBadge(k));
-    if (k.done) footer.push(el('span', {}, 'done ', el('span', { 'data-start': k.done, text: age(k.done) }), ' ago'));
-  }
-  // PG-5: a task in an accepted sensitive zone, on every open card (the server gives none for a done one).
-  if (k.zone) footer.push(zoneBadge(k.zone));
-  return footer;
+/**
+ * UXD-2: "On hold" as one plain label for both kinds of hold: the owner's hold (`held`, PULSE-HOLD-2) and the parking
+ * (`parked`, Put on hold). The tooltip says why and where to clear it (the side panel), never a raw CLI line.
+ */
+function holdLabel(k) {
+  if (!k.held && !k.parked) return null;
+  const title = k.held
+    ? `Held by the owner: ${k.held.reason}. Unhold clears it, in the side panel.`
+    : waitText(k.parked);
+  return el('span', { class: 'badge wait-badge', text: 'On hold', title });
+}
+
+/** LONG_MIN: from this many estimated minutes the card shows its size (UXD-2: size only when long). */
+const LONG_MIN = 120;
+
+/** G-10: a running gate as "quick gate · 1m 40s" (k.gate: { kind, state: running|queued, elapsedSec }), or null. */
+function gateActivityText(g) {
+  if (!g || !g.kind) return null;
+  const sec = g.elapsedSec == null ? NaN : Number(g.elapsedSec);
+  const time = Number.isFinite(sec) && sec >= 0 ? ` · ${Math.floor(sec / 60)}m ${Math.round(sec % 60)}s` : '';
+  return g.state === 'queued' ? `waits for a ${g.kind} gate slot${time}` : `${g.kind} gate${time}`;
+}
+
+/** G-8: the merge conflict pill (k.merge_conflict: { files }), the only conflict mark a card carries. */
+function conflictPill(k) {
+  const files = Array.isArray(k.merge_conflict?.files) ? k.merge_conflict.files : [];
+  if (!k.merge_conflict) return null;
+  return el('span', {
+    class: 'badge tone-warn conflict-badge',
+    text: 'Conflict',
+    title: files.length ? `The merge conflicted in ${files.join(', ')}. The side panel lists them.` : 'The merge conflicted. The side panel says where.',
+  });
+}
+
+/** Who works on a running card: the client name when it is not Claude (G-8), the person who picked it, or "running". */
+function whoText(k) {
+  if (k.in_cloud) return null;
+  if (k.status === 'picked') return `picked by ${k.picked_by ?? '?'}`;
+  if (k.status === 'external') return `outside the queue: ${k.external_name ?? '?'}`;
+  return k.client ?? 'running';
 }
 
 /**
- * "Sensitive zone" or "May touch a zone" (PG-5, lib/catalogZones.js boardZone): a neutral badge, since nothing is wrong
- * yet. It says a change here is expensive to undo; the tooltip names the zone, why it matched and its reason.
+ * The card's ONE status signal (UXD-2): the most important thing to notice, or a calm line where nothing is wrong. The
+ * rest (plan, issue, visual, unlocks, zone, Audited, zero tests, Add to focus) is in the side panel. Priority per column:
+ *   blocked:    the block code and age, else where it would be
+ *   queue:      On hold, else (not ready) the checkpoint or the first blocker; a ready card shows nothing
+ *   proposed:   On hold, else who proposed it
+ *   batch:      On hold, else packed into a track
+ *   inProgress: silent, old, the gate it runs (G-10), Cloud, else who runs it and for how long
+ *   review:     Conflict, the reviews while merge stops, On hold, else how long ago it was delivered
+ *   built:      Waiting for QA, QA deviation, Merged, not verified, else how long ago it was done
  */
-function zoneBadge(z) {
-  return el('span', { class: 'badge zone-badge', text: z.badge, title: z.title });
+function statusSignal(k, col) {
+  if (col === 'blocked') {
+    // The code and how long it has stood (the same text as ravenseat blockers), or where the task would otherwise be.
+    if (k.block)
+      return el('span', { class: 'badge tone-warn block-badge', text: `${k.block.code} · ${k.block.age}`, title: blockText(k) });
+    if (k.status === 'picked' && k.picked_by) return el('span', { text: `picked by ${k.picked_by}` });
+    return el('span', { text: HOME_TEXT[k.home] ?? k.status });
+  }
+  if (col === 'queue' || col === 'proposed' || col === 'batch') {
+    const hold = holdLabel(k);
+    if (hold) return hold;
+  }
+  if (col === 'queue') {
+    if (k.ready) return null;
+    // PG-4: the rest of a staged plan waits on one checkpoint question. The badge says so in words.
+    if (k.checkpoint) return checkpointBadge(k.checkpoint);
+    // B21: the reason without the CLI hint (the panel lists them all, and has Add to focus).
+    const others = k.blockers ?? [];
+    if (!others.length) return null;
+    const more = others.length > 1 ? ` (+${others.length - 1})` : '';
+    return el('span', { class: 'blocker', text: boardReason(others[0]) + more, title: others.map(boardReason).join('\n') });
+  }
+  if (col === 'proposed') return el('span', { text: k.added_by ? `proposed by ${k.added_by}` : 'proposed' });
+  if (col === 'batch')
+    // Not started alone; the orchestrator packs the group into a track (queue.mjs batch pack).
+    return el('span', { text: k.status === 'proposed' ? 'proposed in the batch queue' : 'packed into a track' });
+  if (col === 'inProgress') {
+    // SILENT: the agent has a worktree, but no commit, file change or transcript write for a while.
+    if (k.silent) return el('span', { class: 'badge tone-warn silent-badge', text: 'silent', title: silentText(k) });
+    if (k.old) return el('span', { class: 'badge old', text: 'old', title: 'Picked over 72 hours ago with no commits on its branch' });
+    const gate = gateActivityText(k.gate);
+    if (gate) return el('span', { class: 'gate-activity', text: gate, title: 'The gate this task runs now' });
+    // A card in a cloud session: one Cloud badge (no "in the cloud" text beside it).
+    if (k.in_cloud)
+      return el('span', {
+        class: 'badge cloud-badge',
+        text: 'Cloud',
+        title: k.cloud_session?.execution ? `Cloud session: ${k.cloud_session.execution}` : 'Running in a cloud session',
+      });
+    return el(
+      'span',
+      {
+        class: k.aging ? 'age-over' : null,
+        title: k.aging ? 'Running longer than 85 % of finished tasks of this class' : null,
+      },
+      whoText(k),
+      // The age alone in its own [data-start] span: the clock updates it in place (U4), so the card is not rebuilt.
+      k.start ? ' · ' : null,
+      k.start ? el('span', { 'data-start': k.start, text: age(k.start) }) : null,
+    );
+  }
+  if (col === 'review') {
+    const conflict = conflictPill(k);
+    if (conflict) return conflict;
+    // The merge gate as progress (lib/reviewItems.js progress), only while merge stops on it.
+    if (k.reviews && reviewsBadge(k.reviews).class.includes('tone-warn')) return el('span', reviewsBadge(k.reviews));
+    const hold = holdLabel(k);
+    if (hold) return hold;
+    if (!k.delivered) return k.client ? el('span', { text: k.client }) : null;
+    return el(
+      'span',
+      {
+        class: k.aging ? 'age-over' : null,
+        title: k.aging ? 'Waiting in review longer than 85 % of finished tasks of this class' : null,
+      },
+      k.client ? `${k.client} · delivered ` : 'delivered ',
+      el('span', { 'data-start': k.delivered, text: age(k.delivered) }),
+      ' ago',
+    );
+  }
+  if (col === 'built') {
+    if (k.qa_status === 'waiting') return el('span', { class: 'badge qa', text: 'Waiting for QA' });
+    if (k.qa_status === 'deviation') return el('span', { class: 'badge deviation', text: 'QA deviation' });
+    // A verified or audited task gets no badge: only what the owner should notice stands out on the card.
+    if (k.verification === 'unverified')
+      return el('span', { class: 'badge deviation', title: 'No gates, no done command and no agent review ran', text: 'Merged, not verified' });
+    if (k.done) return el('span', {}, 'done ', el('span', { 'data-start': k.done, text: age(k.done) }), ' ago');
+  }
+  return null;
+}
+
+/** The card footer: the one status signal, or nothing. */
+function footerFor(k, col) {
+  const signal = statusSignal(k, col);
+  return signal ? [signal] : [];
 }
 
 /**
  * "Waiting on checkpoint" (PG-4, lib/checkpoint.js): a neutral badge, since nothing is wrong. The tooltip says whether
- * the question is open (answer it under Waiting on you) or opens when the named stage tasks are done.
+ * the question is open (answer it in Decisions) or opens when the named stage tasks are done.
  */
 function checkpointText(cp) {
-  if (cp.open) return `${cp.sp} is open: answer it under Waiting on you (Continue, Adjust or Stop).`;
+  if (cp.open) return `${cp.sp} is open: answer it in Decisions (Continue, Adjust or Stop).`;
   const n = cp.pending.length;
   return `${cp.sp} opens when ${cp.pending.join(', ')} ${n === 1 ? 'is' : 'are'} done (the first part).`;
 }
 
 function checkpointBadge(cp) {
   return el('span', { class: 'badge checkpoint-badge', text: 'Waiting on checkpoint', title: checkpointText(cp) });
-}
-
-/**
- * Green, but no tests ran (GS-1, lib/zeroTests.js): a small neutral badge, calm on purpose. It is a caveat, not a stop,
- * so it gets no warning tone; the tooltip names the gate and the signal, and the panel says the same as a fact.
- */
-function zeroTestsBadge(k) {
-  return el('span', { class: 'badge zero-tests-badge', text: k.zero_tests.badge, title: k.zero_tests.title });
 }
 
 function summaryEl(k, col) {
@@ -360,19 +348,21 @@ function summaryEl(k, col) {
       : col === 'batch'
         ? 'in the batch queue, packed into a track'
         : k.status;
-  // "Unlocks N": not on Built, where the card itself is done.
-  const lockState = col !== 'built' ? k.unlocks : null;
-  const lockText = lockState
-    ? `Unlocks ${lockState.count} ${lockState.count === 1 ? 'task' : 'tasks'} (${duration(lockState.minutes)} estimated) via the chain`
-    : null;
+  // UXD-2: in Project lanes the lane names the project, so the card leaves its project chip out.
+  const inLane = t.view === 'lanes';
+  // UXD-2: one checkbox per card. With the "Suitable for cloud" filter on, a cloud-suitable card's box is the cloud box
+  // (the bundle), not a second box beside the select box; selecting still works with x and Ctrl-click.
+  const cloudBox = col === 'queue' && cloudFilterOn() && k.cloud?.suitable;
+  // UXD-2: risk or size only when it matters: the D+ (Heavy) badge, which counts against the D+ limit, and the minutes
+  // of a long task (LONG_MIN or more). "Heavy" is the class name only; a long K task is not called heavy.
+  const long = (k.estimate ?? 0) >= LONG_MIN;
   // The button (the title) is described by the metadata and the footer. What is otherwise only in tooltips
-  // (all the blockers, unlocks, older than usual) is added as hidden text among the metadata.
+  // (all the blockers, older than usual) is added as hidden text among the metadata.
   const metaId = `summary-meta-${col}-${k.id}`;
   const footerId = `summary-footer-${col}-${k.id}`;
   const hiddenText = [
     col === 'queue' && !k.ready && k.blockers.length > 1 ? statusText : null,
     col === 'batch' ? statusText : null,
-    lockText,
     k.aging ? 'Older than usual for the class' : null,
     k.silent ? silentText(k) : null,
     col === 'blocked' ? blockText(k) : null,
@@ -400,104 +390,39 @@ function summaryEl(k, col) {
     el(
       'div',
       { class: 'summary-header' },
-      // The checkbox sits outside the button and outside the metadata (it has its own label).
-      canBeMarked ? markBox(k) : null,
+      // The checkbox sits outside the button and outside the metadata (it has its own label). The cloud box (with its
+      // "Cloud" text) comes after the metadata, as before UXD-2, so it never pushes the id to a second line.
+      canBeMarked && !cloudBox ? markBox(k) : null,
       el(
         'span',
         { class: 'summary-meta', id: metaId },
         el('span', { class: 'summary-id', text: k.id }),
         // The project's short name as text, with the project color as a small dot in front of it (board.css,
-        // .summary-project::before, so the text stays the same). Shown in every view and grouping (QA-1e Q8): it used
-        // to drop out in Project lanes and in Flat grouped by area or feature, where the lane or group header already
-        // names the project, but a card that changes its header when the view changes read as a glitch, and a card
-        // is often read on its own (dragged, in the panel's context, scrolled past its header).
-        el('span', {
-          class: 'summary-project',
-          text: k.project,
-          title: p?.title ?? k.project,
-        }),
-        // The plan entry the card belongs to. A click switches to Plans with the entry open. The badge is not a
-        // tab stop of its own (roving tabindex); with the keyboard the way goes via "Plan entry" in detailPanel.
-        k.plan
-          ? el('button', {
-              type: 'button',
-              class: 'badge plan-entry-badge',
-              tabindex: '-1',
-              text: k.plan,
-              title: `Plan entry ${k.plan}: open in Plans`,
-              onclick: (e) => {
-                e.stopPropagation();
-                window.QueuePlans?.openEntry(k.plan);
-              },
-            })
-          : null,
-        // The GitHub issue (GH-2) as a link that opens in a new tab. The server builds the URL from the stored repo and
-        // number (lib/issueLink.js issueView), never from issue text; only a github.com URL is drawn. Not a tab stop of
-        // its own (roving tabindex), like the plan badge; with the keyboard the panel has the same link.
-        k.issue && /^https:\/\/github\.com\//.test(k.issue.url)
-          ? el('a', {
-              class: 'badge issue-badge',
-              href: k.issue.url,
-              target: '_blank',
-              rel: 'noopener noreferrer',
-              tabindex: '-1',
-              text: k.issue.label,
-              title: `${k.issue.label} on GitHub (opens in a new tab)`,
-              onclick: (e) => e.stopPropagation(),
-            })
-          : null,
-        // The class as plain text; only D+ is a badge (the heavy tone), since it counts against the D+ limit.
-        k.class
+        // .summary-project::before). UXD-2 (owner 17.12): left out inside a Project lane, whose header names it.
+        inLane
+          ? null
+          : el('span', {
+              class: 'summary-project',
+              text: k.project,
+              title: p?.title ?? k.project,
+            }),
+        // UXD-2: the plan entry, the GitHub issue, the visual check, "unlocks N", the zone, Audited and zero tests are in
+        // the side panel (its header and Details), not on the card. Risk or size only when it matters: D+ as a badge (it
+        // counts against the D+ limit), the minutes from LONG_MIN.
+        k.class === 'D+'
           ? el('span', {
-              class: `summary-class${k.class === 'D+' ? ' badge class-dplus' : ''}`,
+              class: 'summary-class badge class-dplus',
               text: k.class,
               title: window.QueueA11y.classLabel(k.class),
               'aria-label': window.QueueA11y.classLabel(k.class),
             })
           : null,
-        // A proposal with no size of its own (an imported GitHub issue): the owner sizes it at approval. A D or D+ task
-        // added without content_min (PS-3, lib/startChecks.js) says the same whatever its status.
-        (k.status === 'proposed' || k.class === 'D' || k.class === 'D+') && k.content_min == null
-          ? el('span', { class: 'summary-estimate', text: 'size not set', title: 'No content minutes set; it counts as 30 min until you set it (Edit)' })
-          : el('span', { class: 'summary-estimate', text: `${k.estimate} min`, title: 'Estimated work minutes for an agent, not wall-clock time' }),
-        // "visual" as an eye icon. The word stays as hidden text, so the screen reader says the same as before.
-        k.visual
-          ? el(
-              'span',
-              { class: 'summary-visual', title: 'Needs a manual visual check after merge (the QA list)' },
-              icon('eye'),
-              el('span', { class: 'hidden-for-eye', text: 'visual' }),
-            )
+        long
+          ? el('span', { class: 'summary-estimate', text: `${k.estimate} min`, title: 'Estimated work minutes for an agent, not wall-clock time' })
           : null,
-        k.parked
-          ? el('span', {
-              class: 'badge wait-badge',
-              text: 'on hold',
-              title: waitText(k.parked),
-            })
-          : null,
-        // PULSE-HOLD-2: the owner holds the task (pulse-check --hold): it does not start and pulse-check leaves it alone.
-        // `held` ({ reason, from }) comes from the board row (lib/queueBoard.js, lib/logic/base.js holdOf).
-        k.held
-          ? el('span', {
-              class: 'badge wait-badge',
-              text: 'HELD',
-              title: `Held by the owner: ${k.held.reason}. Clear it: ravenseat pulse-check --unhold ${k.id} or ravenseat edit ${k.id} --unhold`,
-            })
-          : null,
-        // The arrow is decoration (aria-hidden); the text says it.
-        lockState
-          ? el(
-              'span',
-              { class: 'badge locks', title: lockText },
-              icon('unlocks'),
-              `unlocks ${lockState.count}`,
-            )
-          : null,
-        col === 'queue' && !k.ready ? icon('lock', 'blocked') : null,
         hiddenText ? el('span', { class: 'hidden-for-eye', text: hiddenText }) : null,
       ),
-      col === 'queue' && cloudFilterOn() && k.cloud?.suitable ? cloudSelect(k) : null,
+      cloudBox ? cloudSelect(k) : null,
     ),
     el(
       'p',
@@ -525,9 +450,10 @@ function summarySignature(k, col) {
   return JSON.stringify([
     k,
     col,
-    // The project's title (the name chip's tooltip). The chip itself no longer depends on the view or the grouping
-    // (QA-1e Q8), so neither is in the key: switching them reuses the card node.
+    // The project's title (the name chip's tooltip). The grouping is not in the key: switching it reuses the card node.
     project(k.project)?.title ?? null,
+    // UXD-2: a card in a Project lane leaves its project chip out, so the lane view is in the key.
+    t.view === 'lanes',
     col === 'queue' && cloudFilterOn() && k.cloud?.suitable ? t.cloudSelected.has(k.id) : null,
     // The age text is not in the key (U4): every age sits in a [data-start] span that the clock (start.js) and
     // syncSummary update in place, so a minute passing rebuilds no card.

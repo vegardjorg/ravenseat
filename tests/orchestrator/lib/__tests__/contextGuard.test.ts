@@ -60,7 +60,6 @@ const KV = require('../../../../plugin/scripts/orchestrator/lib/contextGuard') a
     g?: G;
   }) => Decision;
   COMPACT_COMMAND: string;
-  HANDOVER_NOTE: string;
   compactMode: (queue: unknown) => Mode;
   COMPACT_FOCUS: string;
   compactFocus: (input: { customInstructions: unknown; on: boolean }) => string;
@@ -79,7 +78,22 @@ const KV = require('../../../../plugin/scripts/orchestrator/lib/contextGuard') a
     now?: string | null;
     rules?: string | null;
     ownerQuestions?: { mode?: string; format?: string };
+    restore?: string;
+    base?: string;
+    clear?: boolean;
   }) => string;
+  rebindAfterClear: (
+    cursor: Cursor | null,
+    input: { from?: string | null; to?: string | null; now?: number },
+  ) => { cursor: Cursor | null; changed: boolean };
+  applyClearRebind: (input: {
+    cursor: Cursor | null;
+    bound: boolean;
+    from?: string | null;
+    to?: string | null;
+    now?: number;
+    write: (c: Cursor) => unknown;
+  }) => { cursor: Cursor | null; rebound: boolean };
   orchestratorRules: (text: string) => string | null;
   readOrchestratorRules: (files: string[]) => string | null;
   withWindDown: (m: Cursor, input: { sessionId: string; n: number; now?: number }) => Cursor;
@@ -220,7 +234,7 @@ describe('assess: the thresholds', () => {
     expect(text).not.toMatch(/Infinity/);
   });
 
-  it('hookOutput: block only at stop; wind-down gives an instruction with the note path', () => {
+  it('hookOutput: block only at stop; wind-down says to save owner rules in handover.json, never the old note', () => {
     expect(
       KV.hookOutput({ action: 'none', setWindDown: false }, { n: 1, orchestrator: false }),
     ).toBeNull();
@@ -234,8 +248,10 @@ describe('assess: the thresholds', () => {
     expect(by).not.toHaveProperty('decision');
     const ctx = (by as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput
       .additionalContext;
-    expect(ctx).toContain(KV.HANDOVER_NOTE);
-    expect(KV.HANDOVER_NOTE).toMatch(/\/handover-ongoing\.md$/);
+    expect(ctx).toContain('handover.json');
+    expect(ctx).toMatch(/handover rule "<text>"/);
+    expect(ctx).not.toContain('handover-ongoing');
+    expect(KV).not.toHaveProperty('HANDOVER_NOTE');
     expect(ctx).toMatch(/start NO new tasks/);
   });
 });
@@ -322,7 +338,8 @@ describe('COMPACT: /compact with focus before wind-down', () => {
     const ctx = u.hookSpecificOutput.additionalContext;
     expect(ctx).toMatch(/finish/i);
     expect(ctx).toMatch(/cannot run \/compact yourself/);
-    expect(ctx).toContain(KV.HANDOVER_NOTE);
+    expect(ctx).toContain('handover.json');
+    expect(ctx).not.toContain('handover-ongoing');
     // After many compactions: the same message, never rotation.
     expect(out(300_000, 6).systemMessage).toContain(KV.COMPACT_COMMAND);
   });
@@ -331,7 +348,7 @@ describe('COMPACT: /compact with focus before wind-down', () => {
     const u = out(300_000, 0, 'auto');
     expect(u.systemMessage).toMatch(/automatic/i);
     expect(u.systemMessage).toContain(KV.COMPACT_COMMAND);
-    expect(u.hookSpecificOutput.additionalContext).toContain(KV.HANDOVER_NOTE);
+    expect(u.hookSpecificOutput.additionalContext).toContain('handover.json');
     expect(u.hookSpecificOutput.additionalContext).toMatch(/automatic/i);
   });
 
@@ -423,6 +440,65 @@ describe('COMPACT: /compact with focus before wind-down', () => {
     expect(KV.withoutWindDown(cursor({ session_id: 's1' }), 's1').changed).toBe(false);
   });
 
+  // CLEAR-WINDOW-2 (H3): /clear of the bound orchestrator hands the cursor to the fresh session at once.
+  it('rebindAfterClear: the cursor that held the pushing session names the fresh one, without the old wind-down', () => {
+    const by = { from: iso(NOW), context: 360_000, session_id: 's-old' };
+    const m = cursor({ session_id: 's-old', session_id_time: NOW - MIN, windDown: by });
+    expect(KV.rebindAfterClear(m, { from: 's-old', to: 's-new', now: NOW })).toEqual({
+      cursor: cursor({ session_id: 's-new', session_id_time: NOW }),
+      changed: true,
+    });
+    // Another session holds the cursor, the same id, or a missing id or cursor: unchanged.
+    const other = cursor({ session_id: 'x' });
+    expect(KV.rebindAfterClear(other, { from: 's-old', to: 's-new', now: NOW })).toEqual({ cursor: other, changed: false });
+    expect(KV.rebindAfterClear(m, { from: 's-old', to: 's-old', now: NOW }).changed).toBe(false);
+    expect(KV.rebindAfterClear(m, { from: 's-old', to: null, now: NOW }).changed).toBe(false);
+    expect(KV.rebindAfterClear(null, { from: 's-old', to: 's-new', now: NOW })).toEqual({ cursor: null, changed: false });
+  });
+
+  // CLEAR-WINDOW-2 r1: the hook step around the rebind: the write, a write that fails, and an unbound clear.
+  it('applyClearRebind: writes the re-bound cursor; a failed write or an unbound clear keeps the old cursor', () => {
+    const m = cursor({ session_id: 's-old' });
+    const written: unknown[] = [];
+    const ok = KV.applyClearRebind({ cursor: m, bound: true, from: 's-old', to: 's-new', now: NOW, write: (c: unknown) => written.push(c) });
+    expect(ok).toEqual({ cursor: cursor({ session_id: 's-new', session_id_time: NOW }), rebound: true });
+    expect(written).toEqual([ok.cursor]);
+    // The write throws (an unwritable orchestrator.json): no throw, the old cursor stays and nothing counts as re-bound.
+    const failed = KV.applyClearRebind({
+      cursor: m,
+      bound: true,
+      from: 's-old',
+      to: 's-new',
+      now: NOW,
+      write: () => {
+        throw new Error('EPERM');
+      },
+    });
+    expect(failed).toEqual({ cursor: m, rebound: false });
+    // An unbound clear (the cursor held another session): no rebind, no write.
+    const calls: unknown[] = [];
+    expect(KV.applyClearRebind({ cursor: m, bound: false, from: 's-old', to: 's-new', now: NOW, write: (c: unknown) => calls.push(c) })).toEqual({ cursor: m, rebound: false });
+    expect(calls).toEqual([]);
+  });
+
+  // CLEAR-WINDOW-2 (M2): a clear is no compaction: its own text, no "compacted" and no "continues by itself".
+  it('afterCompactText with clear: clear-specific heading and resume line, the given current state, no compaction text', () => {
+    for (const mode of ['auto', 'manual'] as Mode[]) {
+      const t = KV.afterCompactText({ show: 'Q', question: [], unpushed: 0, compactions: 0, mode, g, clear: true, base: 'main', restore: 'State at the clear, branch main:' });
+      expect(t).toMatch(/^\[hook-after-compact\] The owner cleared the context with \/clear in the clear window after a push of main/);
+      expect(t).not.toMatch(/has been compacted|continues by itself|time for a new compaction|before the compaction/);
+      expect(t).toContain('After /clear no turn starts by itself');
+      expect(t).toContain('owner message from before the clear');
+      expect(t).toContain('State at the clear, branch main:');
+    }
+    // WEEKEND-REVIEW-1: an idle clear had no push: the text says idle.
+    const idle = KV.afterCompactText({ show: 'Q', question: [], unpushed: 0, compactions: 0, mode: 'auto', g, clear: true, idle: true, base: 'main' });
+    expect(idle).toMatch(/^\[hook-after-compact\] The owner cleared the context with \/clear while the queue was idle; /);
+    expect(idle).not.toContain('after a push');
+    // Without clear the compaction text is unchanged.
+    expect(KV.afterCompactText({ show: '', question: [], unpushed: 0, compactions: 1, mode: 'auto', g })).toMatch(/has been compacted/);
+  });
+
   it('afterCompactText: queue state, open questions and unpushed commits, within the cap', () => {
     const t = KV.afterCompactText({
       show: 'ACTIVE (1):\n  X  running  queue/X',
@@ -440,9 +516,11 @@ describe('COMPACT: /compact with focus before wind-down', () => {
     expect(t).toMatch(/compaction no\. 1/);
     expect(t).toMatch(/wind-down.*revoked/i);
     expect(t).toMatch(/manual/);
-    // The resume instruction: the note, pulse, receive, fill, without waiting for the owner.
+    // The resume instruction: handover.json, pulse, receive, fill, without waiting for the owner; never the old note.
     expect(t).toMatch(/RESUME/);
-    expect(t).toContain(KV.HANDOVER_NOTE);
+    expect(t).toContain('handover.json');
+    expect(t).toContain('ravenseat handover show');
+    expect(t).not.toMatch(/handover-ongoing|handover (now|archive|write)|Keep the note updated/);
     expect(t).toContain('ravenseat orchestrator pulse');
     expect(t).toContain('ravenseat receive');
     expect(t).toContain('ravenseat fill');
@@ -492,6 +570,12 @@ describe('COMPACT: /compact with focus before wind-down', () => {
       expect((KV.hookOutput({ action: 'notice', setWindDown: false }, { n: 200_000, orchestrator: false, g, mode: 'auto' }) as any).systemMessage).toBeUndefined();
     });
 
+    it('CLEAR-WINDOW-2: the silence exempts the owner-asked clear window offer, without owner talk', () => {
+      const auto = KV.afterCompactText({ show: '', question: [], unpushed: 0, compactions: 2, mode: 'auto', g });
+      expect(auto).toContain('The one exception is the "Clear window:" line after a push');
+      expect(auto).not.toMatch(OWNER_TALK);
+    });
+
     it('the rule block carries the rule in one line', () => {
       const md = readFileSync(join(__dirname, '..', '..', '..', '..', 'plugin', 'CLAUDE.queue.md'), 'utf8');
       const line = (KV.orchestratorRules(md) as string).split('\n').filter((l: string) => l.includes('**Compaction is silent'));
@@ -537,14 +621,18 @@ describe('COMPACT: /compact with focus before wind-down', () => {
       }
     });
 
-    it('stays inside the existing cap (12,000 chars) with a full "Now", many questions and a long queue; the block is never cut', () => {
+    it('stays inside the existing cap (12,000 chars) with many questions and a long queue; the block is never cut', () => {
       const block = realBlock();
       const many = Array.from({ length: 40 }, (_, i) => ({ sp: `Q-${i}`, text: 'q'.repeat(120), recommendation: 'yes' }));
-      const t = KV.afterCompactText({ show: 'x'.repeat(50_000), question: many, unpushed: 3, compactions: 2, g, now: 'n'.repeat(5_000), rules: block });
+      const t = KV.afterCompactText({ show: 'x'.repeat(50_000), question: many, unpushed: 3, compactions: 2, g, rules: block });
       expect(t.length).toBeLessThanOrEqual(12_000);
       expect(t).toContain(block);
-      // The block comes before the "Now" part and the questions, so a cut at the cap never reaches it.
-      expect(t.indexOf(block)).toBeLessThan(t.indexOf('The handover note, "Now" part'));
+      // The block comes before the questions, so a cut at the cap never reaches it.
+      expect(t.indexOf(block)).toBeLessThan(t.indexOf('Q-0'));
+      // HANDOVER-LOG-RETIRE-1: a stray `now` input (the retired note's "Now" part) is ignored.
+      const stray = KV.afterCompactText({ show: '', question: [], unpushed: 0, compactions: 1, g, now: 'OLD-NOW-PART' } as never);
+      expect(stray).not.toContain('OLD-NOW-PART');
+      expect(stray).not.toContain('"Now" part');
     });
 
     it('no rules given (no file): no block, as before', () => {
@@ -1039,6 +1127,8 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
     expect(readCursor().windDown).toBeDefined();
     expect(after('s2')).toBeNull(); // another session
     expect(after('s1', 'startup')).toBeNull(); // not a compaction
+    // HANDOVER-LOG-RETIRE-1: an old handover-ongoing.md on disk is never read, also without handover.json.
+    writeFileSync(join(folder, 'handover-ongoing.md'), '# Note\n\n## Now\n- OLD-NOTE-NO-JSON\n');
     const out = after('s1');
     expect(out.hookSpecificOutput.hookEventName).toBe('SessionStart');
     const ctx = out.hookSpecificOutput.additionalContext as string;
@@ -1048,6 +1138,9 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
     expect(ctx).toMatch(/Last round \(from queue\.json\):[\s\S]*Unpushed: unknown/);
     expect(ctx).toMatch(/RESUME/);
     expect(ctx.length).toBeLessThanOrEqual(12_000);
+    expect(ctx).not.toContain('OLD-NOTE-NO-JSON');
+    expect(ctx).not.toContain('handover-ongoing');
+    expect(readFileSync(join(folder, 'handover-ongoing.md'), 'utf8')).toContain('OLD-NOTE-NO-JSON');
     expect(readCursor().windDown).toBeUndefined();
     expect(run('queue.mjs', ['next']).code).toBe(0);
 
@@ -1274,7 +1367,7 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
       writeFileSync(configFile, JSON.stringify({ ownerQuestions: { ack: 'remind' } }));
       extraEnv = { QUEUE_ROOT: folder, QUEUE_CONFIG: configFile };
       const out = hookWith({}, 'Hvorfor stoppet køen?');
-      expect(context(out)).toMatch(/^OWNER ACK \(remind\): .*received and what you do with it now/);
+      expect(context(out)).toMatch(/^OWNER ACK \(remind\): .*the answer itself is the receipt/i);
       expect(out.decision).toBeUndefined();
       expect(out.systemMessage).toBeFalsy();
       expect(hookWith({ session_id: 's-tn' }, '<task-notification><task-id>x</task-id>')).toBeNull();

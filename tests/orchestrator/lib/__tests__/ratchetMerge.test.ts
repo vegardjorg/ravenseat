@@ -249,12 +249,17 @@ describe('ratchetRaises and raisedBaselines (the counts a branch raises)', () =>
 
 describe('checkBaselinesAtMerge (the merge step, with a fake git)', () => {
   const BL = 'tests/guards/x.baseline.json';
-  /** A fake git: the diff (name-status), the merge base and two versions of the baseline; `tipText` null = unreadable. */
-  const fakeGit = (tipText: string | null, status = 'M') => (...args: string[]) => {
+  /**
+   * A fake git: the diff (name-status), the merge base and three versions of the baseline; `tipText` null = unreadable;
+   * `mainText` (RATCHET-MAIN-1) is the current base tip's version (HEAD or refs/heads/main), default the fork's, null =
+   * unreadable.
+   */
+  const fakeGit = (tipText: string | null, status = 'M', mainText: string | null = text(BASE)) => (...args: string[]) => {
     if (args[0] === 'diff') return { status: 0, stdout: `${status}\0${BL}\0M\0src/a.js\0` };
     if (args[0] === 'merge-base') return { status: 0, stdout: 'fork\n' };
     if (args[0] === 'show') {
       if (args[1] === `fork:${BL}`) return { status: 0, stdout: text(BASE) };
+      if (args[1] === `HEAD:${BL}` || args[1] === `refs/heads/main:${BL}`) return mainText == null ? { status: 128, stdout: '' } : { status: 0, stdout: mainText };
       return tipText == null ? { status: 128, stdout: '' } : { status: 0, stdout: tipText };
     }
     return { status: 1, stdout: '' };
@@ -447,5 +452,77 @@ describe('checkBaselinesAtMerge (the merge step, with a fake git)', () => {
     // Fails closed as the merge step does: a diff git cannot give is a stop with the reason.
     expect(failed[0].raises[0]).toMatch(/git diff HEAD\.\.\.tip failed/);
     expect(q.lines).toEqual([]);
+  });
+
+  // RATCHET-MAIN-1: the 17.12 case (e2eFiles max 361 -> 362, the owner-approved raise committed on main first).
+  const E2E = { about: 'e2e files', max: 361, reasons: ['UXD-2'] };
+  const onMain = canon({ ...E2E, max: 362, reasons: ['UXD-2', 'PPM-2'] });
+  const e2eGit = (tipText: string, mainText: string | null) => (...a: string[]) => {
+    if (a[0] === 'show' && a[1] === `fork:${BL}`) return { status: 0, stdout: canon(E2E) };
+    return fakeGit(tipText, 'M', mainText)(...a);
+  };
+
+  it('RATCHET-MAIN-1: a raise main already carries (merged count <= main) merges without --allow-guard', () => {
+    const exits: number[] = [];
+    const q = quiet();
+    let r: unknown;
+    let batch: unknown;
+    try {
+      r = RM.checkBaselinesAtMerge({ branch: 'queue/X', tip: 't', git: e2eGit(onMain, onMain), exit: (c: number) => exits.push(c) });
+      batch = RM.raises({ tip: 't', base: 'refs/heads/main', git: e2eGit(onMain, onMain) });
+    } finally {
+      q.restore();
+    }
+    expect(r).toEqual([]);
+    expect(batch).toEqual([]);
+    expect(exits).toEqual([]);
+    // Pure: the same raise against the fork alone still names it, so main is what decides.
+    expect(RM.ratchetRaises(canon(E2E), onMain)).toEqual(['max: 361 -> 362']);
+    expect(RM.raisesOverMain(canon(E2E), onMain, onMain)).toEqual([]);
+  });
+
+  it('RATCHET-MAIN-1: a raise above main still stops; a lowered count still merges; no main text keeps the fork raise', () => {
+    const exits: number[] = [];
+    const q = quiet();
+    let above: { path: string; raises: string[] }[] = [];
+    let lowered: unknown;
+    let noMain: { path: string; raises: string[] }[] = [];
+    try {
+      above = RM.checkBaselinesAtMerge({ branch: 'b', tip: 't', git: e2eGit(canon({ ...E2E, max: 363 }), onMain), exit: (c: number) => exits.push(c) });
+      lowered = RM.checkBaselinesAtMerge({ branch: 'b', tip: 't', git: e2eGit(canon({ ...E2E, max: 360 }), onMain), exit: (c: number) => exits.push(c) });
+      noMain = RM.checkBaselinesAtMerge({ branch: 'b', tip: 't', git: e2eGit(onMain, null), exit: (c: number) => exits.push(c) });
+    } finally {
+      q.restore();
+    }
+    // 361 -> 363 on the branch and 361 -> 362 on main land as 364 (both raises applied): above main's 362.
+    expect(above).toEqual([{ path: BL, raises: ['max: 362 -> 364'] }]);
+    expect(lowered).toEqual([]);
+    expect(noMain).toEqual([{ path: BL, raises: ['max: 361 -> 362'] }]);
+    expect(exits).toEqual([4, 4]);
+    // A tip that is not canonical keeps its stop even when main carries the value.
+    expect(RM.raisesOverMain(canon(E2E), onMain, onMain.replace(/\n/g, '\r\n'))).toEqual(['baseline not in canonical form (CRLF line ends)']);
+  });
+
+  // GUARD-RESTS-1 fix round 2 (reviewer-tests#2 M1): the fail-closed branches of raisesOverMain, pure.
+  it('RATCHET-MAIN-1: a merge mergeRatchet cannot resolve keeps the branch raise (fails closed)', () => {
+    const base = canon({ about: 'x', max: 361 });
+    // Both sides changed the reason text differently: no three-way value, so main cannot excuse the raise.
+    const main = canon({ about: 'main text', max: 362 });
+    const tip = canon({ about: 'branch text', max: 362 });
+    expect(RM.mergeRatchet(base, main, tip).ok).toBe(false);
+    expect(RM.raisesOverMain(base, main, tip)).toEqual(['max: 361 -> 362']);
+    // Both sides added the same key with different counts: the same.
+    const addMain = canon({ about: 'x', max: 361, extra: 1 });
+    const addTip = canon({ about: 'x', max: 361, extra: 2 });
+    expect(RM.raisesOverMain(base, addMain, addTip)).toEqual(['extra: added (2)']);
+  });
+
+  it('RATCHET-MAIN-1: main carrying one raised key does not excuse a raise of another key', () => {
+    const base = canon({ about: 'x', files: { 'a.ts': 1, 'b.ts': 1 } });
+    const main = canon({ about: 'x', files: { 'a.ts': 2, 'b.ts': 1 } });
+    const tip = canon({ about: 'x', files: { 'a.ts': 2, 'b.ts': 2 } });
+    expect(RM.raisesOverMain(base, main, tip)).toEqual(['files.b.ts: 1 -> 2']);
+    // The control: without the b.ts raise, the a.ts raise main carries is none.
+    expect(RM.raisesOverMain(base, main, main)).toEqual([]);
   });
 });

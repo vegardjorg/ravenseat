@@ -3,8 +3,9 @@
 // orchestrator/cli/pulseCheck.mjs) each ask fromTrackWorktree() before they take auto-transitions.lock or spawn the
 // queue command (that command runs with cwd MAIN_TREE, so its own track check never sees the caller). Before, no test
 // held the guard, and it read only the branch name: a track agent that detached its branch at handover passed it.
+// SPLIT-PULSE-2: the executors moved to cli/pulse/act.mjs; the source check reads there (or pulseCheck.mjs).
 //
-// Pure: the verdict (lib/autonomy.js trackWorktreeVerdict) on given git answers, and the source order in pulseCheck.mjs
+// Pure: the verdict (lib/autonomy.js trackWorktreeVerdict) on given git answers, and the source order in cli/pulse/act.mjs
 // (no git, no process). Run: node --test tests/guards/pulseTrackWorktreeGuard.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -47,13 +48,29 @@ test('missing git answers (not a git tree) are no track worktree', () => {
   assert.equal(AU.trackWorktreeVerdict(), false);
 });
 
-test('each autonomy step in pulseCheck.mjs asks fromTrackWorktree() before its lock and its spawn', () => {
-  const src = fs.readFileSync(path.join(REPO, 'plugin/scripts/orchestrator/cli/pulseCheck.mjs'), 'utf8');
+// SPLIT-PULSE-2: the executors live in cli/pulse/act.mjs (the pulse's every write); a step is looked up in act.mjs
+// first, then in pulseCheck.mjs, so moving one back and forth keeps it held. The body runs to the top-level `}` that
+// closes the function (an `export function` too).
+const SOURCES = ['plugin/scripts/orchestrator/cli/pulse/act.mjs', 'plugin/scripts/orchestrator/cli/pulseCheck.mjs'].map((f) => ({
+  file: f,
+  src: fs.readFileSync(path.join(REPO, f), 'utf8'),
+}));
+
+/** The source of top-level function `name` (from `function name(` to its closing `}` at column 0), or null. */
+function bodyOf(name) {
+  for (const { src } of SOURCES) {
+    const at = src.indexOf(`\nfunction ${name}(`) >= 0 ? src.indexOf(`\nfunction ${name}(`) : src.indexOf(`\nexport function ${name}(`);
+    if (at < 0) continue;
+    const end = src.indexOf('\n}\n', at + 1);
+    return src.slice(at, end > 0 ? end + 2 : undefined);
+  }
+  return null;
+}
+
+test('each autonomy step asks fromTrackWorktree() before its lock and its spawn', () => {
   for (const name of ['autoReceiveStep', 'autoDeferStep', 'autoFixStep', 'autoHoldStep', 'autoReentryStep']) {
-    const at = src.indexOf(`function ${name}(`);
-    assert.ok(at > 0, `${name} is in pulseCheck.mjs`);
-    const next = src.indexOf('\nfunction ', at + 1);
-    const body = src.slice(at, next > 0 ? next : undefined);
+    const body = bodyOf(name);
+    assert.ok(body, `${name} is in cli/pulse/act.mjs or cli/pulseCheck.mjs`);
     const iGuard = body.indexOf('if (fromTrackWorktree()) return');
     // Every lock of the step comes after the guard, not only the first one.
     assert.ok(!body.slice(0, Math.max(iGuard, 0)).includes('AU.takeLock('), `${name}: no lock before the guard`);
@@ -62,5 +79,21 @@ test('each autonomy step in pulseCheck.mjs asks fromTrackWorktree() before its l
     assert.ok(iGuard > 0, `${name} asks fromTrackWorktree()`);
     assert.ok(iLock > iGuard, `${name}: the guard comes before AU.takeLock`);
     for (const i of spawns) assert.ok(i > iGuard, `${name}: the guard comes before its spawn`);
+  }
+});
+
+// SPLIT-PULSE-1 review (security L2): the other writes in act.mjs that a track worktree must not make are held too:
+// runItems marks RUN lines said (PR.runItems), autoOneStep starts the auto merge run (startAutoRun) and
+// autoReceiveEndStep ends an auto receive under auto-transitions.lock.
+test('the other track-sensitive writes in cli/pulse/act.mjs ask fromTrackWorktree() before they write', () => {
+  // PL-FINDING-211: startAutoRun itself asks too, so the batch path of autoBatchStep (no guard of its own) is held.
+  const cases = { runItems: 'PR.runItems(', autoOneStep: 'startAutoRun(', autoReceiveEndStep: 'AU.takeLock(', startAutoRun: 'BM.writeAutoMemory(' };
+  for (const [name, write] of Object.entries(cases)) {
+    const body = bodyOf(name);
+    assert.ok(body, `${name} is in cli/pulse/act.mjs or cli/pulseCheck.mjs`);
+    const iGuard = body.indexOf('fromTrackWorktree()) return');
+    const iWrite = body.indexOf(write);
+    assert.ok(iGuard > 0, `${name} asks fromTrackWorktree()`);
+    assert.ok(iWrite > iGuard, `${name}: the guard comes before ${write}`);
   }
 });

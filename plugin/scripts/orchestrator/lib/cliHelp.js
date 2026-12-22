@@ -92,7 +92,7 @@ const LITE_GROUPS = [
 const QUEUE_COMMANDS = [
   'activeOnes', 'add', 'approve', 'archive', 'area', 'areas', 'ask', 'attempt', 'audit', 'autonomy', 'away', 'base', 'batch', 'bisect', 'block', 'blockers', 'calibrate', 'cancel', 'capacity', 'catalog', 'changelog', 'checks', 'classify', 'cloud', 'cloud-bundles',
   'cloud-package', 'compact', 'conflicts', 'continue', 'controls', 'cost', 'decide', 'deliver', 'deliveries', 'diagnose', 'doctor', 'draft-result', 'edit', 'edit-many', 'explain', 'external',
-  'fill', 'finding', 'focus', 'fold', 'follow', 'forecast', 'gate', 'guards', 'guidance', 'handover', 'heavy', 'helpers', 'idle-ok', 'info', 'init', 'inspection', 'issues', 'instructions', 'kickstart', 'limit', 'machine', 'merge', 'migr', 'mode', 'next', 'next-migr',
+  'fill', 'finding', 'focus', 'fold', 'follow', 'forecast', 'gate', 'guards', 'guidance', 'handover', 'heavy', 'helpers', 'hooks', 'idle-ok', 'info', 'init', 'inspection', 'issues', 'instructions', 'kickstart', 'limit', 'machine', 'merge', 'migr', 'mode', 'next', 'next-migr',
   'orchestrator', 'owner-log', 'park', 'pause', 'pick', 'pickable', 'pin-local', 'plan', 'pr', 'private', 'project', 'projects', 'proposals', 'pulse-check', 'qa', 'question', 'rank', 'receive', 'relay',
   'release', 'release-notes', 'rescue', 'resolutions', 'resolve', 'resume', 'review-item', 'run', 'schedule', 'secrets', 'set', 'settings', 'share', 'show', 'since', 'start', 'state', 'stats', 'status', 'store', 'surface', 'sweep', 'sync', 'task-checks', 'test', 'tidy', 'trackFile', 'triage', 'unblock', 'undo', 'unlock', 'update', 'wait', 'wiring', 'xreview',
 ];
@@ -312,18 +312,6 @@ function gatesUsageHint(args = [], ravenseat = 'ravenseat') {
   return `gates: give one mode: ${ravenseat} gates --precheck (a track's cheap checks), --quick, --full, --delta or --health.`;
 }
 
-/**
- * TOKEN-7: the usage error of `handover write` without --from, in one line. `rest`: the words after `handover write`.
- * A bare word is taken as the file the caller meant (the exact form back); --text gets the reason (the note's text
- * comes from a file); otherwise the form with what it does.
- */
-function handoverWriteHint(rest = [], ravenseat = 'ravenseat') {
-  if (rest.includes('--text')) return `handover write takes a file, not --text: write the text to a file, then ${ravenseat} handover write --from <file> [--append].`;
-  const file = rest.find((x) => !String(x).startsWith('-'));
-  if (file !== undefined) return `Use: ${ravenseat} handover write --from ${file}${rest.includes('--append') ? ' --append' : ''} (the file goes after --from).`;
-  return `Use: ${ravenseat} handover write --from <file> [--append] (the file replaces the note; --append adds it at the end).`;
-}
-
 /** Every word ravenseat accepts as a command: the queue commands, the aliases, the scripts and help. */
 function knownCommands(scripts = []) {
   return [...QUEUE_COMMANDS, ...Object.keys(ALIASES), ...scripts, 'help'];
@@ -347,6 +335,5 @@ module.exports = {
   intentHint,
   undoHint,
   gatesUsageHint,
-  handoverWriteHint,
   knownCommands,
 };

@@ -30,11 +30,11 @@ applies only when it comes up (a hung orchestrator, compaction). Never switch th
 Run these in parallel where possible:
 
 1. `ravenseat takeover`: one status picture with
-   - at the TOP: the wind-down flag (the previous orchestrator passed about 350k context) and the newest handover note
-     `<dataFolder>/handover-*.md` (normally the running `handover-ongoing.md`). If a note is newer than the last
-     pulse of the previous session, run `ravenseat handover archive` and then `ravenseat handover now` before the report: the
-     "Now" part has active tasks, review packages, open owner questions and the next command. Never read the whole note
-     or `handover-archive/`; grep them only when you need an old detail.
+   - at the TOP: the wind-down flag (the previous orchestrator passed about 350k context) and the newest rotation
+     handover `<dataFolder>/handover-<time>.md`, if a previous orchestrator wrote one (the retired
+     `handover-ongoing.md` is skipped). The owner's rules and notes are in `<dataFolder>/handover.json`: run
+     `ravenseat handover show` before the report. Active tasks, review packages and open owner questions come from
+     queue.json (this picture, `ravenseat show`, `ravenseat decide`).
    - when the queue was last changed, and a warning if another orchestrator may still be alive
    - branch, HEAD, commits ahead of the remote, and any leftover `index.lock`
    - every active task with commits on `queue/<id>` and an assessment: DELIVERED, WORKING, EMPTY, NO AGENT or UNCERTAIN
@@ -130,21 +130,22 @@ Follow `parallel-wave` ("The loop") unchanged. Specific to taking over:
   `--trailer "Queue: orchestrator"`.
 - **Shared working tree:** always commit with `git commit -- <files>`, and never touch files another session has
   uncommitted.
-- **Running handover note:** keep `<dataFolder>/handover-ongoing.md` up to date after every merge and every owner
-  decision (active tasks with branch, worktree and prompt; review packages; open owner questions in plain language;
-  decisions; scratchpad path; next command), with `ravenseat handover write --from <file>` (the whole note) or
-  `--append` (a log entry) rather than editing the file by hand. Then both compaction and an emergency rotation are cheap. The note has
-  two parts: a `## Now` section at the top (the current state, at most 40 lines, rewritten in place) and a dated log
-  below it. `ravenseat handover archive` moves log entries older than 24 h to `handover-archive/<year-month>.md`; run it
-  at every compaction. After compaction only the "Now" part is injected.
+- **Handover (handover.json):** save an owner instruction to remember at once with `ravenseat handover rule "<text>"`
+  and a short-lived item the queue cannot show (a scratchpad path, a promise to the owner) with
+  `ravenseat handover note "<text>" --until <date>`; `handover show` lists them, `handover drop <n>` removes one.
+  Active tasks, review packages, open questions and the last merge live in queue.json, so there is nothing else to
+  keep. After compaction the rules, the notes and the last round built from queue.json are injected. The free-text
+  note `handover-ongoing.md` is retired: `handover now|write|archive` only print one line that says so. The one
+  exception is `handover migrate`: run only by hand on the owner's call, it reads an old note once into handover.json
+  and never writes it; no hook, pulse, takeover or other automatic path runs it.
 - **Compaction is the default:** at about 300k context `hook-context.mjs` gives the owner a ready `/compact`
-  line to paste (the PreCompact hook adds the focus) (you cannot run `/compact` yourself). Update the note, finish the step you are in, and do not start
+  line to paste (the PreCompact hook adds the focus) (you cannot run `/compact` yourself). Save any new owner rule in handover.json, finish the step you are in, and do not start
   long new operations in the middle. After compaction `hook-after-compact.mjs` injects a resume instruction and the
   queue state; trust it over the summary and resume without waiting for the owner. Mode: `ravenseat compact auto|manual`
   (auto = Claude Code compacts itself at 300k: `autoCompactEnabled` on, the default, and `autoCompactWindow` 300000;
   manual also needs `autoCompactEnabled: false`, or Claude Code still compacts at 300k on its own).
 - **Wind-down (about 350k, emergency brake):** when the hook says WIND_DOWN, start nothing new (`next`/`start`/`fill`
-  give exit 6). Finish what is started (receive, review, fix rounds, merge, `set … done`), update the note and ask
+  give exit 6). Finish what is started (receive, review, fix rounds, merge, `set … done`), save any new owner rule with `handover rule` and ask
   the owner to compact now. Delivered tracks always get through.
 - **Emergency rotation:** only when the session has hung or is broken: ask the owner for a new `/ravenseat:queue` in a new
   window. The rotation no longer needs a quiet window: the new session adopts the running tracks (step 5 of the
@@ -154,7 +155,7 @@ Follow `parallel-wave` ("The loop") unchanged. Specific to taking over:
 ## Follow-up entries
 
 What we follow over time lives in the queue with a start, an end and a fixed report template, not only in the
-memory or the handover note (`<dataFolder>/follow.json`, the same lock as the queue; the rules in
+memory or the handover (`<dataFolder>/follow.json`, the same lock as the queue; the rules in
 `lib/queueFollow.js`).
 - **Add an entry** (`ravenseat follow add --file <json>`, id `F-…`) for internal tests, variables to watch over time and
   trial periods after an owner decision (for example automatic compaction). The entry has `why`, `start` and `end`,
@@ -199,8 +200,75 @@ owner click, and the guard cannot read it (in auto mode it gives the guard's `un
 - Fixed lookups, never your own scripts: `ravenseat info <id> [--field <name>]`, `ravenseat activeOnes`,
   `ravenseat edit <id> --bonus "<text>"`. No `node -e` against `queue.json`.
 - The orchestrator does not build: if something needs more than about 3 calls beyond merging, start a focused agent.
-- One line to the owner per routine event (delivered, merged, started). Detailed only for owner questions, push or
-  errors.
+- Routine events stay silent; merges get one line per round (see "Chat format"). Detailed only for owner questions,
+  push or errors.
 - Short agent answers: tracks and reviewers answer with at most about 1,500 characters. Read
   `rev-<id>/trackReport.md` only when RESULT says PARTIAL, RED or ownerQuestions>0.
 - Measure: `ravenseat cost --since 24h` (USD per merged change, then cost per task and class); `ravenseat calibrate` (estimate accuracy per class).
+
+## Chat format (CLI, desktop and phone)
+
+The owner reads the chat in an 80-column terminal, on the desktop app and on a phone (about 40 columns). Every
+message has to read well on all three. Keep the tone warm and calm, never chatty: a short human opening or one dry
+line fits ("Clean run overnight: 12 merged."), stiff phrases do not.
+
+**Layout:**
+- Never use Markdown tables in chat: they break on a phone and in a terminal. Use short bullets (`-`) or numbered
+  blocks (`1.`), with a blank line between numbered items.
+- At most 1-2 short sentences per item; no paragraph over 3 lines.
+- Write `ID - 3-6 plain words` (`B7-1 - Clean duplicate hooks`), never a bare id.
+
+**When to write.** Stay silent on routine substeps: pulse ticks, `SILENT`, reviewer 1 of N done, wiring in progress,
+receives, waiting behind another intake, a fix round started, "Noted". Write only on:
+1. an owner message: answer it, line 1 first;
+2. a decision the owner must make: template A;
+3. a stop or failure that concerns the owner (red main, a blocked queue, a security finding): 1-3 lines with what
+   stopped and what happens now;
+4. merges: one line per round (template B), plus what needs the owner.
+
+**No throat-clearing:** never start with "Received your request...", "Got it, applying...", "Noted." or "My assessment
+is below". Line 1 is the verdict, result or action. The answer itself is the receipt: no separate "Received" line.
+If a hook forces a text turn before acting, write only "On it.".
+
+**A, owner questions** (one word answers from a phone):
+
+```text
+Need your OK (2):
+
+1. B7-1 - Clean duplicate hooks on upgrade
+   Rec: Yes - stops double hook runs.
+
+2. AUD-B3-5 - Allow 4th fix round?
+   Rec: Yes - 1 small test left.
+
+Reply: "yes all", "1, 2", or "2: no"
+```
+
+Add an `If no:` line only when the consequence is not obvious.
+
+**B, merges:** `Merged: B7-1 (hook cleanup), B7-2 (worktree tidy).`
+
+**C, receipt after the owner's answer, ONE message:**
+
+```text
+Done - recorded 1-3 as recommended.
+Started B7-3 and B7-4.
+```
+
+**D, status, only when asked:**
+
+```text
+Queue: 4 running, 2 in review, 18 waiting.
+
+Merged (2):
+- B7-1 - Clean duplicate hooks
+- B7-2 - Safe worktree cleanup
+
+Running (1):
+- B7-3 - Settings prune fix
+
+Waiting on you: none.
+```
+
+**Analyses:** line 1 the verdict, then 3-5 bullets, about 600 characters in all; the rest goes in a file, named with
+its full path.

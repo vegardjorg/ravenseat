@@ -12,8 +12,8 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { basename, dirname, join } from 'path';
 // @ts-expect-error: plain ESM script without types
-import { denyRecordFile, fillConfigFromProject, gitPrechecks, gitWouldCommit, mergeSettings, PLUGIN_ROOT, PLUGIN_SOURCE_NOTE, refreshCopies, refreshStatusLine, removeLocalHookDuplicates, removeRetiredHooks, RETIRED_HOOKS, settingsChoice, setupProject, setupRecordFile } from '../../../plugin/scripts/orchestrator/setup.mjs';
-import { cleanEnv } from './helpers/runNode';
+import { copyPairs, denyRecordFile, fillConfigFromProject, gitPrechecks, gitWouldCommit, mergeSettings, PLUGIN_ROOT, PLUGIN_SOURCE_NOTE, recordSetupVersion, refreshCopies, refreshStatusLine, removeLocalHookDuplicates, removeRetiredHooks, RETIRED_HOOKS, settingsChoice, setupProject, setupRecordFile, syncPermissions } from '../../../plugin/scripts/orchestrator/setup.mjs';
+import { cleanEnv, cleanEnvNoGit } from './helpers/runNode';
 import * as PB from '../../../plugin/scripts/orchestrator/lib/pushBatch';
 
 type Hook = { type?: string; command: string; args?: string[]; timeout?: number };
@@ -67,11 +67,12 @@ describe('setup.mjs mergeSettings', () => {
   // C2 (guards.onHookFailure, lib/hookFailure.js): the vendored install writes the push and write guard's onFailure from
   // the project's setting, on a new install and on an older one whose guard hooks have none. HOOK-FAILCLOSED-1 (c): the
   // read guard too, and an older read guard's 10 s timeout goes to 30 s.
+  // SEC-EASE-3A: the read guard always gets "block", whatever the setting.
   it.each([
     [undefined, 'continue'],
     ['block', 'block'],
     ['allow', 'continue'],
-  ])('guards.onHookFailure %s writes onFailure "%s" on the three guards', (setting, want) => {
+  ])('guards.onHookFailure %s writes onFailure "%s" on the push and write guard, "block" on the read guard', (setting, want) => {
     if (setting) writeFileSync(join(target, 'queue.config.json'), JSON.stringify({ guards: { onHookFailure: setting } }));
     mkdirSync(join(target, '.claude'));
     const file = join(target, '.claude', 'settings.json');
@@ -88,14 +89,14 @@ describe('setup.mjs mergeSettings', () => {
       }),
     );
     const notes = mergeSettings(target, { hooks: true }).join('\n');
-    expect(notes).toContain(`onFailure ${want}: hook-push-guard.mjs, hook-read-guard.mjs`);
+    expect(notes).toContain(`onFailure ${want}: hook-push-guard.mjs, hook-read-guard.mjs${want === 'block' ? '' : ' (block)'}`);
     const after: Settings = JSON.parse(readFileSync(file, 'utf8'));
     const by: Record<string, unknown> = {};
     for (const g of after.hooks.PreToolUse)
       for (const h of g.hooks) by[/(hook-[\w-]+\.mjs)/.exec(line(h))?.[1] ?? line(h)] = (h as Hook & { onFailure?: string }).onFailure;
     expect(by['hook-push-guard.mjs']).toBe(want);
     expect(by['hook-write-guard.mjs']).toBe(want);
-    expect(by['hook-read-guard.mjs']).toBe(want);
+    expect(by['hook-read-guard.mjs']).toBe('block');
     const readGuard = after.hooks.PreToolUse.flatMap((g) => g.hooks).find((h) => line(h).includes('hook-read-guard.mjs'));
     expect(readGuard?.timeout).toBe(30);
     // A second run changes nothing.
@@ -146,7 +147,8 @@ describe('setup.mjs mergeSettings', () => {
     });
     // The project's own hook is left as it is, and hook-track-context.mjs is not added a second time.
     expect(after.hooks.PostToolUse[0].hooks[1]).toEqual(own);
-    expect(after.hooks.PostToolUse).toHaveLength(1);
+    // Only one group carries hook-track-context.mjs (CLEAR-WINDOW-1 adds its own git push group next to it).
+    expect(after.hooks.PostToolUse.filter((g) => JSON.stringify(g).includes('hook-track-context.mjs'))).toHaveLength(1);
     expect(scriptsPerEvent(after).SubagentStop).toEqual(['hook-time.mjs', 'hook-track-end.mjs']);
     // A second run changes nothing.
     const before = readFileSync(file, 'utf8');
@@ -256,11 +258,12 @@ describe('setup.mjs mergeSettings', () => {
   const read = () => JSON.parse(readFileSync(settingsFile(), 'utf8'));
   const localFile = () => join(target, '.claude', 'settings.local.json');
   const readLocal = () => JSON.parse(readFileSync(localFile(), 'utf8'));
-  const pluginCommand = `node "${join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'statusline.mjs').split('\\').join('/')}"`;
+  // B7-UPGRADE-SIMPLIFY: the stable command runs <dataFolder>/statusline-run.mjs, so it names no plugin version.
+  const pluginCommand = () => `node "${join(dirname(setupRecordFile(target)), 'statusline-run.mjs').split('\\').join('/')}" scripts/orchestrator/statusline.mjs`;
 
   it('statusLine: a plugin install writes the absolute path to the personal settings, a vendored one the $CLAUDE_PROJECT_DIR form', () => {
     mergeSettings(target, { keys: true });
-    expect(readLocal().statusLine).toMatchObject({ type: 'command', command: pluginCommand, padding: 0 });
+    expect(readLocal().statusLine).toMatchObject({ type: 'command', command: pluginCommand(), padding: 0 });
     // Never in the committed file: the path holds the user name and the version.
     expect(read().statusLine).toBeUndefined();
     expect(readFileSync(settingsFile(), 'utf8')).not.toContain('statusline.mjs');
@@ -289,7 +292,7 @@ describe('setup.mjs mergeSettings', () => {
     // The personal file's other settings stay.
     expect(readLocal()).toMatchObject({
       permissions: { allow: ['Bash(ls)'] },
-      statusLine: { type: 'command', command: pluginCommand, padding: 1 },
+      statusLine: { type: 'command', command: pluginCommand(), padding: 1 },
     });
     // A second run changes nothing and reports nothing about it.
     expect(mergeSettings(target, { keys: true }).join('\n')).not.toContain('statusLine=');
@@ -345,7 +348,7 @@ describe('setup.mjs mergeSettings', () => {
     writeFileSync(localFile(), JSON.stringify({ statusLine: { type: 'command', command: 'node "C:\\old\\ravenseat\\1.0.0\\scripts\\orchestrator\\statusline.mjs"' } }));
     const notes = mergeSettings(target, { keys: true }).join('\n');
     expect(notes).not.toContain('kept your own');
-    expect(readLocal().statusLine.command).toBe(pluginCommand);
+    expect(readLocal().statusLine.command).toBe(pluginCommand());
   });
 
   it('refreshStatusLine (setup --record): a stale queue status line gets this plugin`s command; your own and a current one stay', () => {
@@ -355,7 +358,7 @@ describe('setup.mjs mergeSettings', () => {
     expect(refreshStatusLine(target, { dry: true }).join('\n')).toContain('would be refreshed');
     expect(readLocal().statusLine.command).toContain('/old/');
     expect(refreshStatusLine(target).join('\n')).toContain('statusLine refreshed');
-    expect(readLocal()).toEqual({ permissions: { allow: ['Bash(ls)'] }, statusLine: { type: 'command', command: pluginCommand, padding: 1 } });
+    expect(readLocal()).toEqual({ permissions: { allow: ['Bash(ls)'] }, statusLine: { type: 'command', command: pluginCommand(), padding: 1 } });
     expect(refreshStatusLine(target)).toEqual([]);
     writeFileSync(localFile(), JSON.stringify({ statusLine: { type: 'command', command: 'my-line.sh' } }));
     expect(refreshStatusLine(target)).toEqual([]);
@@ -491,7 +494,7 @@ describe('setup.mjs records the plugin version it set up (for the setup notice o
     expect(JSON.parse(readFileSync(local, 'utf8')).statusLine.command).toBe(old);
     const out = execFileSync(process.execPath, [setupScript, '--record', '--target', target], { encoding: 'utf8', env: cleanEnv() });
     expect(out).toContain('statusLine refreshed');
-    expect(JSON.parse(readFileSync(local, 'utf8')).statusLine.command).toBe(`node "${join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'statusline.mjs').split('\\').join('/')}"`);
+    expect(JSON.parse(readFileSync(local, 'utf8')).statusLine.command).toBe(`node "${join(dirname(recordFile()), 'statusline-run.mjs').split('\\').join('/')}" scripts/orchestrator/statusline.mjs`);
   });
 
   it('--record with another write flag is refused (it records, nothing else)', () => {
@@ -758,6 +761,29 @@ describe('setup.mjs command line --root', () => {
     expect(r.stderr).not.toMatch(/unknown option/);
     expect(r.status).toBe(0);
     rmSync(target, { recursive: true, force: true });
+  });
+
+  // KS-S56 (RV97, KS-S52 reviewer-tests#2 L1): the isMain glue of --preset, run once for real: a usage error is exit 2
+  // with presetArgs' text, and a dry run reaches presetRun with the target and exits by presetExit, writing nothing.
+  it('--preset: a usage error exits 2; --dry --target prints the plan, exits 0 and writes nothing', () => {
+    const target = mkdtempSync(join(tmpdir(), 'queue-setup-presetcli-'));
+    try {
+      const setupScript = join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'setup.mjs');
+      const bad = spawnSync(process.execPath, [setupScript, '--preset'], { encoding: 'utf8', env: cleanEnv() });
+      expect(bad.status).toBe(2);
+      expect(bad.stderr).toMatch(/^setup: use ravenseat setup --preset <solo\|team\|unattended>/);
+      writeFileSync(join(target, 'queue.config.json'), '{ "dataFolder": "data" }\n');
+      mkdirSync(join(target, 'data'));
+      writeFileSync(join(target, 'data', 'queue.json'), '{ "tasks": [] }\n');
+      const before = readFileSync(join(target, 'queue.config.json'), 'utf8');
+      const dry = spawnSync(process.execPath, [setupScript, '--preset', 'team', '--dry', '--target', target], { encoding: 'utf8', env: cleanEnv() });
+      expect(dry.status, dry.stderr).toBe(0);
+      expect(dry.stdout).toMatch(/^\[DRY\] Preset team/);
+      expect(dry.stdout).toContain('(would write)');
+      expect(readFileSync(join(target, 'queue.config.json'), 'utf8')).toBe(before);
+    } finally {
+      rmSync(target, { recursive: true, force: true });
+    }
   });
 });
 
@@ -1308,4 +1334,100 @@ describe('setup.mjs: the shipped permissions.deny rules', () => {
   });
 
   const denyRecord = () => denyRecordFile(target);
+});
+
+// cicd-RV83 / KS-S52 fix round 1: the real paths the unit tests stand in for. setupProject with git, $schema through
+// setupProject, a second real `setup --upgrade`, and a worktree.copyFiles file kept out of a commit and a review package.
+describe('real paths: $schema, a second upgrade, and copied files with real git', () => {
+  const req = createRequire(import.meta.url);
+  let target: string;
+  let home: string;
+  const saved = process.env.QUEUE_FOLDER;
+  const env = cleanEnvNoGit();
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'core.autocrlf=false', ...args], { cwd, env, encoding: 'utf8' });
+  beforeEach(() => {
+    target = mkdtempSync(join(tmpdir(), 'queue-setup-real-'));
+    home = mkdtempSync(join(tmpdir(), 'queue-setup-real-home-'));
+    delete process.env.QUEUE_FOLDER;
+    git(target, 'init', '-q', '-b', 'main');
+  });
+  afterEach(() => {
+    rmSync(target, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+    if (saved === undefined) delete process.env.QUEUE_FOLDER;
+    else process.env.QUEUE_FOLDER = saved;
+  });
+  const config = () => JSON.parse(readFileSync(join(target, 'queue.config.json'), 'utf8'));
+
+  it('setupProject: a new config gets $schema; an existing one only with --settings, and an own $schema is kept', () => {
+    setupProject({ target, home, env: {} });
+    expect(typeof config().$schema).toBe('string');
+    writeFileSync(join(target, 'queue.config.json'), '{\n  "projectName": "demo"\n}\n');
+    setupProject({ target, home, env: {} });
+    expect(config().$schema).toBeUndefined();
+    setupProject({ target, settings: true, home, env: {} });
+    expect(typeof config().$schema).toBe('string');
+    writeFileSync(join(target, 'queue.config.json'), '{\n  "$schema": "./mine.json",\n  "projectName": "demo"\n}\n');
+    setupProject({ target, settings: true, home, env: {} });
+    expect(config().$schema).toBe('./mine.json');
+  });
+
+  it('setup --upgrade with the real setupProject and commit check: the second run changes nothing', () => {
+    const UF = req('../../../plugin/scripts/orchestrator/lib/upgradeFlow.js');
+    setupProject({ target, home, env: {} });
+    writeFileSync(join(target, 'CLAUDE.queue.md'), '# old rules\n');
+    mkdirSync(join(target, 'scripts', '.queue'), { recursive: true });
+    writeFileSync(setupRecordFile(target), JSON.stringify({ pluginVersion: '0.0.1', at: '2026-01-01T00:00:00.000Z', settings: 'shared' }));
+    const steps = { setupProject, mergeSettings, removeLocalHookDuplicates, syncPermissions, settingsChoice, recordSetupVersion, setupRecordFile, copyPairs };
+    const run = () => UF.runUpgrade({ target, pluginRoot: PLUGIN_ROOT, steps, facts: null, home, env: { CLAUDE_CONFIG_DIR: join(home, '.claude') } });
+    const first = run();
+    expect(first.exit).toBe(0);
+    expect(first.changed.length).toBeGreaterThan(0);
+    const second = run();
+    expect(second.exit).toBe(0);
+    expect(second.changed).toEqual([]);
+    expect(second.lines.join('\n')).toContain('Nothing to change');
+    expect(second.lines.some((l: string) => l.trim().startsWith('commit:'))).toBe(false);
+  });
+
+  it('a copied file never reaches a commit, and a force-added one never reaches the review package', () => {
+    const WS = req('../../../plugin/scripts/orchestrator/lib/worktreeSetup.js');
+    const RI = req('../../../plugin/scripts/orchestrator/lib/reviewIndex.js');
+    const list = ['.env.local'];
+    const secret = 'fake-pass=hunter2';
+    writeFileSync(join(target, '.gitignore'), '.env.local\n');
+    writeFileSync(join(target, 'README.md'), 'demo\n');
+    git(target, 'add', '-A');
+    git(target, 'commit', '-q', '-m', 'base');
+    writeFileSync(join(target, '.env.local'), `${secret}\n`);
+    const wt = join(home, 'wt');
+    git(target, 'worktree', 'add', '-q', '-b', 'feat', wt);
+    // The real copy, with git's own answers (ignored and untracked).
+    expect(WS.copyFiles({ main: target, worktree: wt, list }).copied).toEqual(['.env.local']);
+    expect(readFileSync(join(wt, '.env.local'), 'utf8')).toContain(secret);
+    // KS-S56 (RV97 L2): copyFiles' own refusal, not only .gitignore plus `git add -A`: a listed file git does not
+    // ignore is never copied, so a later `git add -A` could not pick it up.
+    writeFileSync(join(target, 'notes.local'), `${secret}\n`);
+    const plain = WS.copyFiles({ main: target, worktree: wt, list: ['notes.local'] });
+    expect(plain.copied).toEqual([]);
+    expect(plain.refused).toEqual([{ path: 'notes.local', reason: 'git does not ignore it in the worktree' }]);
+    expect(existsSync(join(wt, 'notes.local'))).toBe(false);
+    writeFileSync(join(wt, 'feature.txt'), 'work\n');
+    git(wt, 'add', '-A');
+    git(wt, 'commit', '-q', '-m', 'work');
+    expect(git(target, 'diff', '--name-only', 'main...feat').trim().split('\n')).toEqual(['feature.txt']);
+    // An agent that force-adds it: the branch diff holds it, the review package built from the real diff does not.
+    git(wt, 'add', '-f', '.env.local');
+    git(wt, 'commit', '-q', '-m', 'oops');
+    const diff = git(target, '-c', 'core.quotepath=off', 'diff', 'main...feat');
+    expect(diff).toContain(secret);
+    const pkg = join(home, 'pkg');
+    const { entries } = RI.writeReviewIndex({ folder: pkg, diff: WS.stripCopiedFromDiff(diff, list) });
+    expect(entries.map((e: { file: string }) => e.file)).toEqual(['feature.txt']);
+    const files = (dir: string): string[] =>
+      req('node:fs').readdirSync(dir, { withFileTypes: true }).flatMap((e: { name: string; isDirectory: () => boolean }) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]));
+    for (const f of files(pkg)) expect(readFileSync(f, 'utf8'), f).not.toContain(secret);
+    expect(WS.copiedFileViolations([{ status: 'A', paths: ['.env.local'] }], list)).toHaveLength(1);
+  });
 });

@@ -30,6 +30,15 @@ const axisMoney = (v) => `$${counts(v, Number.isInteger(v) ? 0 : Number.isIntege
 /** The line a chart draws instead of empty axes when it has no value above zero (ST-A). */
 const emptyChart = (text) => el('p', { class: 'empty graph-empty', text: text ?? 'No data in the window yet.' });
 const CLASS_CSS = { K: 's-K', D: 's-D', 'D+': 's-Dp', U: 's-U' };
+/**
+ * STATS-THINKING-BOX-1: the one-line meaning of a track class label (K, D, D+, U) for its hover tip, from the one map in
+ * helptexts.js (HELP_TEXTS 'stat.class.<K|D|Dp|U>'), so every chart and table says the same. Null for an unknown label.
+ */
+function classTip(label) {
+  const id = { K: 'K', D: 'D', 'D+': 'Dp', U: 'U' }[String(label ?? '')];
+  const map = typeof HELP_TEXTS === 'object' && HELP_TEXTS ? HELP_TEXTS : null;
+  return id && map && Object.prototype.hasOwnProperty.call(map, `stat.class.${id}`) ? (map[`stat.class.${id}`]?.tip ?? null) : null;
+}
 const counts = (x, d = 0) =>
   Number(x ?? 0).toLocaleString('en-GB', { minimumFractionDigits: d, maximumFractionDigits: d });
 /**
@@ -42,11 +51,19 @@ const usd = (x) => {
 };
 const date = (day) => `${day.slice(8, 10)}.${day.slice(5, 7)}`;
 const thousand = (x) => `${counts(Number(x ?? 0) / 1000)}k`;
-/** "25 min", "1 h 38 min". */
+/** "25 min", "1 h 38 min" (the board's other rooms; Statistics reads statDuration). */
 function duration(min) {
   if (min == null) return 'no data';
   const m = Math.round(min);
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
+}
+/** ST-B: the one duration form of the Statistics tab: under 60 min "38 min", under 48 h "1.6 h", else "2.1 d". */
+function statDuration(min) {
+  if (min == null || !Number.isFinite(Number(min))) return 'no data';
+  const m = Number(min);
+  if (Math.round(m) < 60) return `${Math.round(m)} min`;
+  if (m < 48 * 60) return `${counts(m / 60, 1)} h`;
+  return `${counts(m / 1440, 1)} d`;
 }
 /** A nice cap for the axis: 1, 2, 2.5 or 5 × 10^n, at least x. */
 function roundUp(x) {
@@ -171,10 +188,12 @@ const labelStep = () => (GW < 450 ? 4 : 2);
 /**
  * Stacked bars per day. `series`: [{ key, css }]; `stroke`: horizontal line (quota); `line` (optional): one more
  * series drawn as a solid line with points over the bars ({ key, css }), such as "Added" over the finished bars.
+ * `mark` (optional): (row) => a short text drawn upright in a day's slot instead of a bar ("no merge"), or null.
  */
-function barGraphAt({ rows, series, tipsFor, format, stroke, summary, line, empty }) {
+function barGraphAt({ rows, series, tipsFor, format, stroke, summary, line, empty, mark }) {
   // No value above zero (a quota line alone is no data): the empty line, not three gridlines and 0/1/2 ticks.
-  if (!rows.some((r) => series.some((se) => (r[se.key] ?? 0) > 0) || (line && (r[line.key] ?? 0) > 0))) return emptyChart(empty);
+  if (!rows.some((r) => series.some((se) => (r[se.key] ?? 0) > 0) || (line && (r[line.key] ?? 0) > 0) || (mark && mark(r))))
+    return emptyChart(empty);
   const B = GW;
   const H = 200;
   const V = 52;
@@ -222,6 +241,12 @@ function barGraphAt({ rows, series, tipsFor, format, stroke, summary, line, empt
     }
     // A hidden surface over the whole height, so the tooltip also exists on empty days.
     g.append(s('rect', { x, y: TO, width: width, height: ph, class: 'match' }));
+    const m = mark ? mark(r) : null;
+    if (m) {
+      const mx = x + width / 2 + 4;
+      const my = TO + ph - 4;
+      g.append(s('text', { x: mx, y: my, class: 'graph-mark', transform: `rotate(-90 ${mx} ${my})`, text: m }));
+    }
     svg.append(g);
     if ((rows.length - 1 - i) % labelStep() === 0)
       svg.append(
@@ -302,6 +327,8 @@ function horizontalGraphAt({ groups, max, axisEnd, strokes = [], summary, format
           'text-anchor': 'end',
           class: r.strong ? 'label-strong' : null,
           text: r.label,
+          // STATS-THINKING-BOX-1: a class label's meaning on hover (classTip).
+          ...(r.labelTip ? tips(r.labelTip) : {}),
         }),
       );
       const chunk = s('g', tips(r.tips));
@@ -385,9 +412,8 @@ function lineGraphAt({ rows, series, tipsFor, format, summary, empty }) {
   return svg;
 }
 
-/** "3 d" for long times (response time on owner questions), otherwise as duration. */
-const length = (min) =>
-  min == null ? 'no data' : min >= 48 * 60 ? `${counts(min / 1440, 1)} d` : duration(min);
+/** The response time on owner questions: the tab's one duration form (statDuration). */
+const length = (min) => statDuration(min);
 
 /**
  * Whether a chart's advice threshold is crossed (ST-A, review P4 and M5): the reason in words when it is, else null. The
@@ -412,7 +438,7 @@ function chartCrossed(kind, x) {
   if (kind === 'nearCap') return x.total > 0 && x.near / x.total > 0.2 ? `${x.near} of ${x.total} tracks near the cap.` : null;
   if (kind === 'gateWait')
     return x.waitP95 != null && x.gateP50 != null && x.waitP95 > x.gateP50
-      ? `The slow wait (p95 ${x.waitP95} s) is longer than a gate (p50 ${x.gateP50} s).`
+      ? `The slow wait (${x.waitP95} s) is longer than a typical check (${x.gateP50} s).`
       : null;
   if (kind === 'queueGrows') {
     if (x.done.length < 14 || x.added.length < 14) return null;
@@ -457,10 +483,11 @@ function graph(title, content, explanation, o = {}) {
       ? el(
           'ul',
           { class: 'explanation', 'aria-hidden': 'true' },
-          explanation.map(([css, text, stroke]) =>
+          explanation.map(([css, text, stroke, tip]) =>
             el(
               'li',
-              null,
+              // STATS-THINKING-BOX-1: a class entry (K, D, D+, U) carries its meaning as a hover tip.
+              tip ? tips(tip) : null,
               el('span', {
                 // 'line' is a solid line in the chart ("Added"), true a dashed one (estimate, quota, cap, "Done").
                 class: `${stroke === 'line' ? 'draw-line draw-solid' : stroke ? 'draw-line' : 'draw-dot'} ${css}`,
@@ -471,6 +498,8 @@ function graph(title, content, explanation, o = {}) {
         )
       : null,
     !empty && o.inline ? el('p', { class: 'graph-remark', text: o.inline }) : null,
+    // ST-INSIGHT-ROLES: more visible figure lines, each with its own "?" (`help`, a HELP_TEXTS key) read as the tip.
+    ...(empty ? [] : (o.lines ?? []).filter((x) => x?.text).map((x) => remarkLine(x))),
     !empty && o.crossed && entry?.more?.text ? crossedLine(o.crossed, entry.more) : null,
   );
 }
@@ -512,47 +541,175 @@ function dayValuesFold(content) {
 function tile(name, val, under, detail, tone) {
   return el(
     'div',
-    { class: tone ? `tile tile-${tone}` : 'tile' },
+    // BOARD-STATS-COMPACT-1: one compact line (name and value); the lines under it are read by a screen reader in place
+    // and shown to the eye in the tile's tooltip (hover, or keyboard focus: tabindex), with the name, as it may be cut.
+    { class: tone ? `tile tile-${tone}` : 'tile', tabindex: '0', 'data-tip': tileTip(name, under, detail) },
     el('p', { class: 'tile-name', text: name }),
     // A value in words ("too few answers yet", "no reading") has no digit: the smaller text style, so it does not wrap
     // over two big lines next to the numbers.
     el('p', { class: /\d/.test(String(val)) ? 'tile-value' : 'tile-value tile-value-text', text: val }),
-    under ? el('p', { class: 'tile-under', text: under }) : null,
-    detail ? el('p', { class: 'tile-under tile-detail', text: detail }) : null,
+    under ? el('p', { class: 'tile-under hidden-for-eye', text: under }) : null,
+    detail ? el('p', { class: 'tile-under tile-detail hidden-for-eye', text: detail }) : null,
   );
+}
+/** BOARD-STATS-COMPACT-1: a tile's tooltip, "Name: the line under · the detail line". */
+function tileTip(name, under, detail) {
+  const rest = [under, detail].filter(Boolean).join(' · ');
+  return rest ? `${name}: ${rest}` : String(name);
+}
+
+/** ST-B: a percentage with one decimal only when it has one ("42 %", "12.5 %"). */
+const pctText = (x) => `${counts(x, Number.isInteger(Number(x)) ? 0 : 1)} %`;
+/** ST-B: "Tue 4 Nov" for YYYY-MM-DD (the forecast's dates, read as UTC noon so no zone moves the day). */
+function dayShort(day) {
+  const d = new Date(`${day}T12:00:00Z`);
+  if (!Number.isFinite(d.getTime())) return String(day ?? '');
+  const wd = d.toLocaleDateString('en-GB', { weekday: 'short', timeZone: 'UTC' });
+  const dm = d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+  return `${wd} ${dm}`;
 }
 
 /**
- * "Cost per merged change" (keyFigures.costPerMerged from lib/costEstimate.js): the value, the total over the merged
- * count, and a detail line with the week over week trend (S2) and the secondary, estimate-based per content minute
- * figure. Where the cost went (merged, cancelled, open, no task) is in the Cost and tokens section.
+ * ST-B tile 1: cost per merged task, all in (sections.top.costAllIn: the subagents and the orchestrator's own cost over
+ * the tasks merged in the window). Subline: the direct median and the orchestrator share; detail: the trend against the
+ * window before (an arrow and the figure, never only a color). An older server without costAllIn: keyFigures.costPerMerged.
  */
-function costTile(p, windowDays, trend = null) {
-  if (!p.merged)
-    return tile(
-      'Cost per merged change',
-      'no data',
-      `no task merged in the last ${windowDays} days (${usd(p.total_usd)} measured)`,
-    );
+function costAllInTile(d) {
+  const name = 'Cost per merged task';
+  const w = d.windowDays;
+  const c = d.sections?.top?.costAllIn;
+  if (!c) {
+    const p = d.keyFigures?.costPerMerged;
+    if (!p?.merged) return tile(name, 'no data', `no task merged in the last ${w} days`);
+    return tile(name, usd(p.usd_per_merged), `${usd(p.total_usd)} / ${counts(p.merged)} merged (subagents only)`);
+  }
+  if (!c.merged) return tile(name, 'no data', `no task merged in the last ${w} days (${usd(c.total_usd)} measured)`);
+  const under =
+    [
+      c.direct_median != null ? `direct median ${usd(c.direct_median)}` : null,
+      c.share_pct != null ? `orchestrator ${pctText(c.share_pct)}` : null,
+    ]
+      .filter(Boolean)
+      .join(' · ') || `${usd(c.total_usd)} / ${counts(c.merged)} merged`;
+  const trend =
+    c.previous != null
+      ? `${c.usd > c.previous ? '↑' : c.usd < c.previous ? '↓' : '→'} ${usd(c.previous)} the ${w} days before`
+      : null;
+  return tile(name, usd(c.usd), `all in · ${under}`, trend);
+}
+
+/** ST-B tile 2: done against added per day over the window, with the direction in words and an arrow. */
+function doneAddedTile(d) {
+  const io = d.keyFigures?.inOut;
+  const growing = Boolean(d.sections?.top?.growing);
+  if (!io) return tile('Done vs added per day', 'no data', `last ${d.windowDays} days`);
+  const way =
+    io.net > 0
+      ? `↑ growing by ${counts(io.net, 1)} a day`
+      : io.net < 0
+        ? `↓ shrinking by ${counts(-io.net, 1)} a day`
+        : '→ as many done as added';
   return tile(
-    'Cost per merged change',
-    usd(p.usd_per_merged),
-    `${usd(p.total_usd)} all measured cost / ${counts(p.merged)} merged, last ${windowDays} days` +
-      (p.source === 'task-cost' ? ' (task cost only, no usage in the time log)' : ''),
-    (trend ? `${trend}. ` : '') +
-      (p.usd_per_content_min != null
-        ? `Estimate-based, secondary: ${usd(p.usd_per_content_min)} per content minute.`
-        : ''),
+    'Done vs added per day',
+    `${counts(io.out, 1)} / ${counts(io.in, 1)}`,
+    `done / added · ${way}`,
+    growing ? 'More added than done two weeks running.' : null,
+    growing ? 'warn' : null,
   );
 }
 
-/** "Blockers last 7 days": a plain table (code, count, time) from queueLogic.blockerSummary, top first. */
-function blockerTable(rows) {
+/** Fewer merged tasks than this and Right first time says "too few" instead of a rate. */
+const RIGHT_MIN = 5;
+/** ST-B tile 3: right first time (the flow figures over the window); under RIGHT_MIN merged it says too few. */
+function rightFirstTile(d) {
+  const r = d.flow?.rightFirstTime;
+  if (!r || !r.merged) return tile('Right first time', 'no data', 'no merged task in the window');
+  if (r.merged < RIGHT_MIN || r.rate_pct == null)
+    return tile('Right first time', 'too few', `${r.right} of ${r.merged} merged (a rate needs ${RIGHT_MIN})`);
+  return tile('Right first time', pctText(r.rate_pct), `${r.right} of ${r.merged} merged: no fix round, QA deviation, reopen or defect`);
+}
+
+/** ST-B tile 4: the open owner questions now, the oldest wait and the median answer time; a button opens Decisions. */
+function openQuestionsTile(d) {
+  const w = d.sections?.top?.waiting;
+  if (!w) return tile('Open questions', 'no data', 'the question figures could not be built');
+  const box = tile(
+    'Open questions',
+    counts(w.open),
+    [w.oldest_min != null ? `oldest waits ${statDuration(w.oldest_min)}` : 'none waiting', w.median != null ? `median answer ${statDuration(w.median)}` : null]
+      .filter(Boolean)
+      .join(' · '),
+    null,
+    w.warn ? 'warn' : null,
+  );
+  if (typeof openDecisions === 'function')
+    box.append(
+      el('button', {
+        type: 'button',
+        class: 'link-button tile-link',
+        text: 'Open',
+        'aria-label': 'Open Decisions',
+        'data-tip': 'Open Decisions',
+        onclick: () => openDecisions(),
+      }),
+    );
+  return box;
+}
+
+/**
+ * ST-B: the forecast in one short form: { day, safe, tasks, cost, scope } from lib/queueForecast.js (null when there is
+ * no forecast or not enough data for one).
+ */
+function focusDone(f) {
+  if (!f?.enough || !f.p50?.date) return null;
+  return {
+    scope: f.focus ? 'Focus' : 'Queue',
+    day: dayShort(f.p50.date),
+    safe: f.p85?.date ? dayShort(f.p85.date) : null,
+    tasks: f.remaining ?? 0,
+    cost: f.expectedCost ?? null,
+  };
+}
+/** "~Tue 4 Nov (likely; safe by Thu 6 Nov · 14 tasks · ~$42.00)". */
+function focusDoneText(x) {
+  const parts = [x.safe ? `safe by ${x.safe}` : null, `${counts(x.tasks)} task${x.tasks === 1 ? '' : 's'}`, x.cost != null ? `~${usd(x.cost)}` : null];
+  return `~${x.day} (likely; ${parts.filter(Boolean).join(' · ')})`;
+}
+
+/**
+ * ST-B tile 5: the quota, the 5-hour and the 7-day percentage with the week's pace. With no reading at all the tile
+ * becomes "Focus done by" (the forecast), and the line under the row is then left out (no figure twice).
+ */
+function quotaTile(d) {
+  const q = d.sections?.top?.quota;
+  const five = d.sections?.top?.fiveHour;
+  const fiveOk = five?.state === 'ok' && five.used_pct != null;
+  if (q || fiveOk) {
+    const value = [fiveOk ? `${pctText(five.used_pct)} 5h` : null, q ? `${pctText(q.used_pct)} 7d` : null].filter(Boolean).join(' · ');
+    const under = q
+      ? `${pctText(q.elapsed_pct)} of the week gone` + (q.pace_pct != null ? ` · pace ${pctText(q.pace_pct)}` : '')
+      : 'no 7-day reading yet';
+    return tile('Quota', value, under, q?.warn ? 'At this pace the quota runs out before it resets.' : null, q?.warn ? 'warn' : null);
+  }
+  const fd = focusDone(d.forecast);
+  if (fd) return tile(`${fd.scope} done by`, `~${fd.day}`, focusDoneText(fd).replace(`~${fd.day} `, ''));
+  return tile('Focus done by', 'no forecast', d.forecast?.reason ?? 'no quota reading and no forecast yet');
+}
+
+/** The page window as a whole number of days for a card title (ST-C-WINDOW-1); 14 when the answer has none. */
+function windowDaysOf(days) {
+  const n = Math.round(Number(days));
+  return Number.isFinite(n) && n > 0 ? n : 14;
+}
+
+/** "Blockers last N days" (the page window): a plain table (code, count, time) from queueLogic.blockerSummary, top first. */
+function blockerTable(rows, windowDays) {
   const list = Array.isArray(rows) ? rows : [];
+  const days = windowDaysOf(windowDays);
   return el(
     'section',
     { class: 'blocker-stat', 'aria-labelledby': 'blocker-stat-title' },
-    el('h4', { id: 'blocker-stat-title', class: 'stat-card-title', text: 'Blockers last 7 days' }),
+    el('h4', { id: 'blocker-stat-title', class: 'stat-card-title', text: `Blockers last ${days} days` }),
     list.length
       ? el(
           'table',
@@ -577,36 +734,95 @@ function blockerTable(rows) {
                 null,
                 el('th', { scope: 'row', text: r.code }),
                 el('td', { text: `${counts(r.count)}${r.open ? ` (${r.open} open)` : ''}` }),
-                el('td', { text: duration(Math.round(r.ms / 60_000)) }),
+                el('td', { text: statDuration(Math.round(r.ms / 60_000)) }),
               ),
             ),
           ),
         )
-      : el('p', { class: 'empty', text: 'No blockers recorded in the last 7 days (ravenseat block <id> <code>).' }),
+      : el('p', { class: 'empty', text: `No blockers recorded in the last ${days} days (ravenseat block <id> <code>).` }),
+  );
+}
+
+/** BOARD-GUARD-PAGE-1: the page the Guard decisions card shows (1-based); kept while the page is open, clamped on each draw. */
+let guardPage = 1;
+
+/**
+ * BOARD-GUARD-PAGE-1: one page of `total` entries, `size` a page. The page clamps to 1..pages, so a refresh that
+ * shrinks the list lands on its last page. `start`/`end` slice the list; `pages` is 1 for an empty list.
+ */
+function guardPageOf(total, page, size = 10) {
+  const n = Math.max(0, Math.floor(Number(total)) || 0);
+  const pages = Math.max(1, Math.ceil(n / size));
+  const p = Math.min(pages, Math.max(1, Math.floor(Number(page)) || 1));
+  return { page: p, pages, start: (p - 1) * size, end: Math.min(n, p * size), total: n };
+}
+
+/** BOARD-GUARD-PAGE-1: Previous and Next under the table and "Page n of m (k entries)"; null with one page. */
+function guardPager(pg, go) {
+  if (pg.pages <= 1) return null;
+  return el(
+    'div',
+    { class: 'toggles guard-pager', role: 'group', 'aria-label': 'Guard decisions pages' },
+    el('button', {
+      type: 'button',
+      class: 'toggles-button',
+      'data-page': 'prev',
+      'aria-label': `Previous page of guard decisions (page ${pg.page - 1})`,
+      disabled: pg.page <= 1,
+      text: 'Previous',
+      onclick: () => go(pg.page - 1, 'prev'),
+    }),
+    el('span', { class: 'graph-remark', role: 'status', text: `Page ${pg.page} of ${pg.pages} (${plural(pg.total, 'entry', 'entries')})` }),
+    el('button', {
+      type: 'button',
+      class: 'toggles-button',
+      'data-page': 'next',
+      'aria-label': `Next page of guard decisions (page ${pg.page + 1})`,
+      disabled: pg.page >= pg.pages,
+      text: 'Next',
+      onclick: () => go(pg.page + 1, 'next'),
+    }),
   );
 }
 
 /**
- * "Guard decisions last 7 days": deny and ask per track from lib/guardLog.js counts (the doctor's decisions row), the
- * rules seen, and the override events in the same window. Never the command or the path: the log holds neither.
+ * "Guard decisions last N days" (the page window): deny and ask per track from lib/guardLog.js counts (the doctor's
+ * decisions row), the rules seen, and the override events in the same window. Never the command or the path: the log
+ * holds neither. BOARD-GUARD-PAGE-1: 10 rows a page in the server's order; the overrides and slow lines count all.
+ * `page` is the wanted page (clamped here); `onPage` hears the page drawn, so the caller keeps it through redraws.
  */
-function guardTable(g) {
+function guardTable(g, windowDays, page = 1, onPage = null) {
   const list = Array.isArray(g?.byTrack) ? g.byTrack : [];
   const over = Array.isArray(g?.overrides) ? g.overrides : [];
-  return el(
+  const days = windowDaysOf(windowDays);
+  const pg = list.length ? guardPageOf(list.length, page) : null;
+  onPage?.(pg ? pg.page : 1);
+  const card = el(
     'section',
     { class: 'blocker-stat guard-stat', 'aria-labelledby': 'guard-stat-title' },
-    el('h4', { id: 'guard-stat-title', class: 'stat-card-title', text: 'Guard decisions last 7 days' }),
+    el('h4', { id: 'guard-stat-title', class: 'stat-card-title', text: `Guard decisions last ${days} days` }),
     list.length
       ? metricsTableOf(
           ['Track', 'Denied', 'Asked', 'Rules'],
-          list.map((x) => [x.track, counts(x.deny), counts(x.ask), (x.rules ?? []).join(', ') || '-']),
+          list.slice(pg?.start ?? 0, pg?.end ?? 0).map((x) => [x.track, counts(x.deny), counts(x.ask), (x.rules ?? []).join(', ') || '-']),
         )
-      : el('p', { class: 'empty', text: 'No guard decisions logged in the last 7 days (guardLog.enabled).' }),
+      : el('p', { class: 'empty', text: `No guard decisions logged in the last ${days} days (guardLog.enabled).` }),
+    pg
+      ? guardPager(pg, (to, which) => {
+          const next = guardTable(g, windowDays, to, onPage);
+          card.replaceWith?.(next);
+          // Keep the focus on the pressed side; at an end it is disabled, so the other button takes it.
+          const btn = next.querySelector?.(`[data-page="${which}"]`);
+          (btn && !btn.disabled ? btn : next.querySelector?.(`[data-page="${which === 'next' ? 'prev' : 'next'}"]`))?.focus?.();
+        })
+      : null,
     ...(over.length
       ? [el('p', { class: 'graph-remark', text: `Overrides: ${over.map((x) => `${x.event} ${x.count}`).join(', ')}` })]
       : []),
+    // ST-INSIGHT-HEALTH: the slow guard runs (guard-slow rows, and deny or ask rows that took as long).
+    ...(g?.slow?.count ? [remarkLine({ text: slowGuardText(g.slow), help: 'stat.health.slowGuards', label: 'Slow guard runs' })] : []),
   );
+  return card;
 }
 
 /**
@@ -647,132 +863,278 @@ function promptCard(p, windowDays) {
   );
 }
 
-/** A plain table (the blocker table's style): the header cells and the rows (first cell is the row header). */
-function metricsTableOf(head, rows) {
+/**
+ * A plain table (the blocker table's style): the header cells and the rows (first cell is the row header).
+ * `labelledBy`: the id of the heading that names the table (aria-labelledby), so table navigation announces it.
+ */
+function metricsTableOf(head, rows, { labelledBy = null } = {}) {
   return el(
     'table',
-    { class: 'blocker-table metrics-table' },
+    { class: 'blocker-table metrics-table', ...(labelledBy ? { 'aria-labelledby': labelledBy } : {}) },
     el('thead', null, el('tr', null, head.map((h) => el('th', { scope: 'col', text: h })))),
     el(
       'tbody',
       null,
       rows.map(([first, ...rest]) =>
-        el('tr', null, el('th', { scope: 'row', text: first }), rest.map((v) => el('td', { text: v }))),
+        el(
+          'tr',
+          null,
+          el('th', { scope: 'row', text: first }),
+          // A cell is its text, or { text, tip } for a value with a hover tip (a class label, STATS-THINKING-BOX-1).
+          rest.map((v) => (v && typeof v === 'object' ? el('td', { text: v.text, ...(v.tip ? tips(v.tip) : {}) }) : el('td', { text: v }))),
+        ),
       ),
     ),
   );
 }
 
+/** ST-C: a count with its word, "1 task" and "3 tasks", never "task(s)". */
+const plural = (n, one, many = `${one}s`) => `${counts(n)} ${Number(n) === 1 ? one : many}`;
+/** ST-C: a figure's value: '-' without one, one decimal only when it has one. */
+const figureValue = (x, unit = '') => (x == null ? '-' : `${counts(x, Number.isInteger(x) ? 0 : 1)}${unit}`);
+
 /**
- * The flow figures from lib/eventStatistics.js flowStatistics (the same as the Flow lines in ravenseat cost), split in
- * two tables (S5): `quality` (first pass, fix rounds, merge conflicts, base red, triage, right first time, post-merge
- * defects, inflow, with the reviewer hit rate table and the hints) and `autonomy` (owner interventions, verified tasks
- * per intervention, the longest stretch, corrected without the owner, pushes).
+ * ST-C: the rows a figure table shows. A row is { name, value, detail, tip, of, rate }: `of` is the count the figure
+ * rests on. A row whose `of` is 0 is left out (a zero denominator says nothing), and a rate (`rate`) over fewer than
+ * `min` says "too few" instead of a number. Self-contained on purpose: queueBoardStatsUnit.test.ts runs it alone.
  */
-function flowTable(f, part = 'quality') {
-  const v = (x, unit = '') => (x == null ? '-' : `${counts(x, Number.isInteger(x) ? 0 : 1)}${unit}`);
-  const triage = Object.entries(f.triage ?? {})
-    .map(([k, n]) => `${k} ${n}`)
-    .join(', ');
-  const rows = [
-    ['First pass', v(f.firstPass.rate_pct, ' %'), `${f.firstPass.first_pass} of ${f.firstPass.merged} merged tasks with 0 fix rounds`],
-    ['Fix rounds per task', v(f.fixRounds.per_task), `${f.fixRounds.started} fix round(s) started, ${f.fixRounds.continuations} continuation(s)`],
-    ['Merge conflicts per week', v(f.mergeConflicts.per_week), `${f.mergeConflicts.count} conflict(s), ${f.mergeConflicts.files} file(s)`],
-    ['Base red', v(f.baseGate.red), `of ${f.baseGate.verdicts} verdict(s), ${f.baseGate.red_tips} red tip(s)`],
-    // CI-1: the skip rule's hits against the gates that ran again after a merge, and the gate queue wait (the sentence
-    // comes from the server, the same as in ravenseat cost). An older server without the field leaves the row out.
-    ...(f.gatesTwice
-      ? [['Gates run twice', f.gatesTwice.merges ? `${f.gatesTwice.ran_again} of ${f.gatesTwice.merges}` : '-', `${f.gatesTwice.text} ${f.gatesTwice.meaning}`]]
-      : []),
-    ['Triage', triage || '-', 'verdicts from ravenseat triage'],
-  ];
-  const own = [];
-  // The quality figures (lib/eventStatistics.js header); older server data without them shows the rows above only.
-  const r = f.rightFirstTime;
-  if (r)
-    rows.push(
-      ['Right first time', v(r.rate_pct, ' %'), `${r.right} of ${r.merged} merged: no fix round, QA deviation, reopen or post-merge defect`],
-      ['Post-merge defects per 10 merged', v(r.defects_per_10), `${r.defects} fix task(s) or finding(s) naming a merged task`],
-    );
-  if (r)
-    own.push(
-      [
-        'Owner interventions per 10 merged',
-        v(r.interventions_per_10),
-        `${r.interventions} owner edit(s) while the task ran` +
-          (r.interventions_known < r.merged ? `, ${r.merged - r.interventions_known} task(s) unknown (changelog too short)` : ''),
-      ],
-    );
-  const au = f.autonomy;
-  if (au) {
-    const c = au.corrected;
-    own.push(
-      [
-        'Verified tasks per owner intervention',
-        au.verified_per_intervention == null ? 'no interventions' : v(au.verified_per_intervention),
-        `${au.verified} merged task(s) right first time or with every defect fixed`,
-      ],
-      ['Longest stretch without the owner', v(au.longest_stretch_h, ' h'), 'work running, no owner action'],
-      [
-        'Corrected without the owner',
-        `${c.without_owner} of ${c.total}`,
-        `fix rounds ${c.fix_rounds.without_owner}/${c.fix_rounds.total}, red done commands ` +
-          `${c.done_when.without_owner}/${c.done_when.total}, base red fix tasks ${c.base_fix.without_owner}/${c.base_fix.total}`,
-      ],
-    );
+function figureRowsShown(rows, min = 5) {
+  const out = [];
+  for (const r of Array.isArray(rows) ? rows : []) {
+    if (!r || r.of === 0) continue;
+    out.push(r.rate && r.of != null && r.of < min ? { ...r, value: 'too few', detail: `${r.of} so far, a rate needs ${min}` } : r);
   }
-  const i = f.inflow;
-  if (i) {
-    const by = Object.entries(i.by ?? {})
-      .filter(([, n]) => n)
-      .map(([k, n]) => `${k} ${n}`)
-      .join(', ');
-    rows.push(['Inflow', v(i.added), `${by || 'nothing added'}; added/done last ${i.weeks.length} weeks ${i.weeks.map((w) => `${w.in}/${w.out}`).join(', ')}`]);
-  }
-  own.push([
-    'Pushes per week',
-    v(f.pushes.per_week),
-    f.pushes.count
-      ? `${f.pushes.count} push(es), ${v(f.pushes.tasks_per_push)} tasks per push`
-      : 'no push in the window, so no tasks per push yet',
-  ]);
-  const auto = part === 'autonomy';
-  const hints = auto ? [] : [...(f.reviewers?.hints ?? []), ...(i?.hint ? [i.hint] : [])];
-  const id = auto ? 'autonomy-stat-title' : 'flow-stat-title';
+  return out;
+}
+
+/** ST-C: a card title with its "?" toggletip (a HELP_TEXTS key: what the figures mean, what to do). */
+function cardTitle(id, text, help) {
+  return el('h4', { id, class: 'stat-card-title' }, text, help ? ' ' : null, help ? toggletip(help, { label: text }) : null);
+}
+
+/**
+ * ST-C: a card of figures: one row per figure that holds (figureRowsShown), the value and a short count; the definition
+ * is the name's tip (tips.js shows it on hover and on focus). `after` goes under the table.
+ */
+function figureCard(id, title, help, rows, ...after) {
+  const shown = figureRowsShown(rows);
   return el(
     'section',
-    { class: 'blocker-stat', 'aria-labelledby': id },
-    el('h4', { id, class: 'stat-card-title', text: auto ? 'How much runs without you?' : 'Is it right the first time?' }),
-    scrollBox(el(
-      'table',
-      { class: 'blocker-table' },
-      el(
-        'thead',
-        null,
-        el(
-          'tr',
-          null,
-          el('th', { scope: 'col', text: 'Figure' }),
-          el('th', { scope: 'col', text: 'Value' }),
-          el('th', { scope: 'col', text: 'Detail' }),
-        ),
-      ),
-      el(
-        'tbody',
-        null,
-        (auto ? own : rows).map(([name, val, detail]) =>
-          el('tr', null, el('th', { scope: 'row', text: name }), el('td', { text: val }), el('td', { text: detail })),
-        ),
-      ),
-    )),
-    ...(!auto && f.reviewers?.rows?.length ? [scrollBox(reviewerTable(f.reviewers))] : []),
-    ...hints.map((h) => el('p', { class: 'graph-remark', text: `Hint: ${h}.` })),
+    { class: 'stat-card', 'aria-labelledby': id },
+    cardTitle(id, title, help),
+    shown.length
+      ? scrollBox(
+          el(
+            'table',
+            { class: 'blocker-table metrics-table stat-figures' },
+            el('thead', null, el('tr', null, ['Figure', 'Value', 'Detail'].map((h) => el('th', { scope: 'col', text: h })))),
+            el(
+              'tbody',
+              null,
+              shown.map((r) =>
+                el(
+                  'tr',
+                  null,
+                  el('th', { scope: 'row' }, r.tip ? el('span', { class: 'stat-term', tabindex: '0', 'data-tip': r.tip, text: r.name }) : r.name),
+                  el('td', { text: r.value }),
+                  el('td', { text: r.detail ?? '' }),
+                ),
+              ),
+            ),
+          ),
+        )
+      : // cicd-RV108: with tables under it, the empty line speaks only for the figures, not the whole card.
+        el('p', { class: 'empty', text: after.some(Boolean) ? 'No figures measured in the window yet.' : 'Nothing measured in the window yet.' }),
+    ...after,
   );
 }
 
 /**
- * The reviewer hit rate under the Flow table: per reviewer type the runs, the runs with findings, the fix rounds the
- * orchestrator attributed to it (ravenseat resume --from) and the dismissed ones (lib/eventStatistics.js reviewerStatistics).
+ * ST-C: Delivery quality (lib/eventStatistics.js flowStatistics, the Flow lines of ravenseat cost): fix rounds per task,
+ * main broken after a merge, merge conflicts per week and defects after merge. First pass and right first time are a
+ * top tile, so they are not here.
+ */
+function deliveryCard(f, ci = null) {
+  const r = f.rightFirstTime;
+  // ST-INSIGHT-HEALTH: the CI pass rate after a push (the ciWatch rows), last.
+  const ciRowShown = ciPassRow(ci);
+  const merged = f.firstPass?.merged ?? r?.merged ?? null;
+  const triage = Object.entries(f.triage ?? {})
+    .filter(([, n]) => n)
+    .map(([k, n]) => `${k} ${n}`)
+    .join(', ');
+  const rows = [
+    {
+      name: 'Fix rounds per task',
+      value: figureValue(f.fixRounds?.per_task),
+      detail: `${plural(f.fixRounds?.started ?? 0, 'round')} over ${plural(merged ?? 0, 'task')}`,
+      of: merged,
+      rate: true,
+      tip: 'Fix rounds started / merged tasks in the window. A continuation of a round does not count again.',
+    },
+    {
+      name: 'Main broken after merge',
+      value: figureValue(f.baseGate?.red),
+      detail: `of ${plural(f.baseGate?.verdicts ?? 0, 'check')} on main`,
+      of: f.baseGate?.verdicts,
+      tip: 'Times the checks went red on the base branch after a merge, of the checks run there.',
+    },
+    {
+      name: 'Merge conflicts per week',
+      value: figureValue(f.mergeConflicts?.per_week),
+      detail: `${plural(f.mergeConflicts?.count ?? 0, 'conflict')} in ${plural(f.mergeConflicts?.files ?? 0, 'file')}`,
+      tip: 'Merges that stopped on a conflict, per week of the window.',
+    },
+    ...(r
+      ? [
+          {
+            name: 'Defects after merge per 10 merged',
+            value: figureValue(r.defects_per_10),
+            detail: plural(r.defects ?? 0, 'defect'),
+            of: r.merged,
+            rate: true,
+            tip: 'Fix tasks or findings that name a merged task, per 10 merged tasks.',
+          },
+        ]
+      : []),
+    ...(triage ? [{ name: 'Triage verdicts', value: triage, detail: '', tip: 'The verdicts ravenseat triage gave in the window.' }] : []),
+    ...(ciRowShown ? [ciRowShown] : []),
+  ];
+  return figureCard('quality-stat-title', 'Delivery quality', 'stat.card.delivery', rows);
+}
+
+/**
+ * ST-C: Autonomy and your time: your edits during a task, the longest run without you, what got fixed without you.
+ * ST-INSIGHT-AUTONOMY: `a` (sections.autonomy) adds the Automatic steps and Agreement tables under the figures.
+ */
+function autonomyCard(f, a = null, days = null) {
+  const r = f?.rightFirstTime;
+  const au = f?.autonomy;
+  const rows = [];
+  if (r)
+    rows.push({
+      name: 'Your edits during a task, per 10 merged',
+      value: figureValue(r.interventions_per_10),
+      detail:
+        plural(r.interventions ?? 0, 'edit') +
+        (r.interventions_known < r.merged ? `, ${plural(r.merged - r.interventions_known, 'task')} unknown` : ''),
+      of: r.interventions_known,
+      rate: true,
+      tip: "Your or the board's changes to a task while it ran (from the changelog), per 10 merged tasks.",
+    });
+  if (au) {
+    const c = au.corrected;
+    rows.push(
+      {
+        name: 'Longest run without you',
+        value: figureValue(au.longest_stretch_h, ' h'),
+        detail: 'work running, no action from you',
+        tip: 'The longest stretch in the window with work running and no action from you.',
+      },
+      {
+        name: 'Tasks per edit of yours',
+        value: au.verified_per_intervention == null ? 'no edits' : figureValue(au.verified_per_intervention),
+        detail: plural(au.verified ?? 0, 'verified task'),
+        of: au.verified,
+        tip: 'Merged tasks right first time or with every defect fixed, per edit of yours.',
+      },
+      ...(c
+        ? [
+            {
+              name: 'Fixed without you',
+              value: `${counts(c.without_owner)} of ${counts(c.total)}`,
+              detail: `fix rounds ${c.fix_rounds.without_owner}/${c.fix_rounds.total} · done commands ${c.done_when.without_owner}/${c.done_when.total} · main ${c.base_fix.without_owner}/${c.base_fix.total}`,
+              of: c.total,
+              tip: 'Fix rounds, red done commands and red main branch fixes that got done with no action from you.',
+            },
+          ]
+        : []),
+    );
+  }
+  if (f?.pushes)
+    rows.push({
+      name: 'Pushes per week',
+      value: figureValue(f.pushes.per_week),
+      detail: f.pushes.count ? `${plural(f.pushes.count, 'push', 'pushes')}, ${figureValue(f.pushes.tasks_per_push)} tasks each` : 'no push in the window',
+      tip: 'Pushes per week of the window, and the tasks each one carried.',
+    });
+  return figureCard('autonomy-stat-title', 'Autonomy and your time', 'stat.card.autonomy', rows, ...autonomyTables(a, days));
+}
+
+/** ST-INSIGHT-AUTONOMY: minutes in words for a median answer time: '-', "12 min", "3.5 h" or "2.0 days". */
+function answerTime(min) {
+  if (min == null || !Number.isFinite(Number(min))) return '-';
+  const m = Number(min);
+  if (m < 60) return `${counts(Math.round(m))} min`;
+  if (m < 48 * 60) return `${counts(m / 60, 1)} h`;
+  return `${counts(m / 1440, 1)} days`;
+}
+
+/** ST-INSIGHT-AUTONOMY: the step's name as a word ("receive" → "Receive"). */
+function stepName(s) {
+  const t = String(s ?? '-');
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
+/**
+ * ST-INSIGHT-AUTONOMY: the two tables under Autonomy and your time (data/statistics.mjs autonomySection): Automatic
+ * steps (per step completed, failed and done by hand first) and Agreement with recommendations (per category the share
+ * of followed answers, the answers and the median answer time; under `min` answers the share says too few). Each part
+ * shows its empty or error line in place of its table; a part the data lacks (an older server) is left out.
+ */
+function autonomyTables(a, days) {
+  if (!a) return [];
+  const inDays = `in the last ${days ?? 14} days`;
+  const sub = (id, text, help) => el('h5', { id, class: 'stat-card-title' }, text, ' ', toggletip(help, { label: text }));
+  const out = [];
+  const s = a.steps;
+  if (s) {
+    out.push(sub('autonomy-steps-title', 'Automatic steps', 'stat.autonomy.steps'));
+    if (s.state === 'error') out.push(el('p', { class: 'graph-remark', text: 'Could not read the automatic steps log; reload the board.' }));
+    else if (!s.rows?.length) out.push(el('p', { class: 'graph-remark', text: `No automatic step completed, failed or was done by hand first ${inDays}.` }));
+    else
+      out.push(
+        scrollBox(
+          metricsTableOf(
+            ['Step', 'Completed', 'Failed', 'By hand first'],
+            s.rows.map((r) => [stepName(r.step), counts(r.completed ?? 0), counts(r.failed ?? 0), counts(r.manualFirst ?? 0)]),
+            { labelledBy: 'autonomy-steps-title' },
+          ),
+        ),
+      );
+  }
+  const g = a.agreement;
+  if (g) {
+    const min = g.min ?? 5;
+    out.push(sub('autonomy-agreement-title', 'Agreement with recommendations', 'stat.autonomy.agreement'));
+    if (g.state === 'error') out.push(el('p', { class: 'graph-remark', text: 'Could not read the time log; reload the board.' }));
+    else if (!g.rows?.length) out.push(el('p', { class: 'graph-remark', text: `No answered question with a recommendation ${inDays}.` }));
+    else {
+      out.push(
+        scrollBox(
+          metricsTableOf(
+            ['Category', 'Followed', 'Answers', 'Median answer time'],
+            g.rows.map((r) => [
+              String(r.title ?? r.category ?? '-'),
+              r.pct == null ? 'too few' : `${counts(r.pct)} %`,
+              counts(r.answered ?? 0),
+              answerTime(r.median_answer_min),
+            ]),
+            { labelledBy: 'autonomy-agreement-title' },
+          ),
+        ),
+      );
+      if (g.rows.some((r) => r.pct == null))
+        out.push(el('p', { class: 'graph-remark', text: `Under ${min} answers in a category: too few for a share.` }));
+    }
+  }
+  return out;
+}
+
+/**
+ * The reviewer hit rate: per reviewer type the runs, the runs with findings, the fix rounds the orchestrator attributed
+ * to it (ravenseat resume --from) and the dismissed ones (lib/eventStatistics.js reviewerStatistics). A reviewer with no
+ * run in the window is left out (ST-C: no zero rows).
  */
 function reviewerTable(rv) {
   const head = ['Reviewer', 'Runs', 'With findings', 'Led to a fix', 'Dismissed'];
@@ -781,77 +1143,627 @@ function reviewerTable(rv) {
     { class: 'blocker-table' },
     el('caption', {
       text:
-        `Reviewer hit rate: fix rounds attributed ${rv.attributed} of ${rv.fix_rounds}` +
+        `Fix rounds traced to a reviewer: ${counts(rv.attributed)} of ${counts(rv.fix_rounds)}` +
         (rv.fix_rounds && !rv.attributed ? ' (ravenseat resume --from records which reviewer caused one)' : ''),
     }),
     el('thead', null, el('tr', null, head.map((h) => el('th', { scope: 'col', text: h })))),
     el(
       'tbody',
       null,
-      rv.rows.map((x) =>
-        el(
-          'tr',
-          null,
-          el('th', { scope: 'row', text: x.type }),
-          [x.runs, x.with_findings, x.fixes, x.dismissed].map((n) => el('td', { text: String(n) })),
+      rv.rows
+        .filter((x) => x.runs > 0)
+        .map((x) =>
+          el(
+            'tr',
+            null,
+            el('th', { scope: 'row', text: x.type }),
+            [x.runs, x.with_findings, x.fixes, x.dismissed].map((n) => el('td', { text: counts(n) })),
+          ),
         ),
+    ),
+  );
+}
+
+/**
+ * ST-C: Roles and models (queueStatistics.transcriptMetrics, the same numbers as `ravenseat cost`): the cost per model.
+ * A model without its own price says what it was priced as (the data's family). Null without models, so no empty card.
+ */
+function modelsCard(m) {
+  if (!m?.agents || !m.perModel?.length) return null;
+  return el(
+    'section',
+    { class: 'stat-card', 'aria-labelledby': 'models-stat-title', 'data-card': 'roles-models' },
+    cardTitle('models-stat-title', 'Roles and models', 'stat.card.models'),
+    scrollBox(
+      metricsTableOf(
+        ['Model', 'Turns', 'Cost', 'Share'],
+        m.perModel.map((x) => [
+          x.known ? x.model : `${x.model} (priced as ${x.family ?? 'the default'})`,
+          counts(x.turns),
+          usd(x.usd),
+          x.share == null ? '-' : `${counts(x.share, 1)} %`,
+        ]),
       ),
     ),
   );
 }
 
 /**
- * "Agents: models, tools and errors" (queueStatistics.transcriptMetrics, the same numbers as `ravenseat cost`): cost per
- * model, the top tools with their error rate, the API errors, the active time and the killed agents. Nothing when
- * the time log has no done rows in the window.
+ * ST-INSIGHT-ROLES: one row of the Roles and models table: name, runs, cost and fix rate. Under `min` runs the fix rate
+ * says too few, never a percent; the orchestrator (it has no fix rate) and a row without one always show a dash.
+ * FIX-STATS-INSIGHTS-2 (M13): the too-few test counts what the fix rate rests on, the finished tasks (`tasks`, a role
+ * row), not the agents; a row without `tasks` (Model and Effort: runs are tasks there) uses its runs.
  */
-function transcriptMetricsSection(m, windowDays) {
+function rolesRowCells(r, min = 5) {
+  const runs = Number(r?.runs) || 0;
+  const basis = r?.tasks != null ? Number(r.tasks) || 0 : runs;
+  const rate =
+    r?.name === 'orchestrator' || (r?.fix_rate == null && basis >= min) ? '-' : basis < min ? 'too few' : `${Math.round(Number(r.fix_rate) * 100)} %`;
+  return [r?.name === 'orchestrator' ? 'Orchestrator' : String(r?.name ?? '-'), counts(runs), usd(Number(r?.usd) || 0), rate];
+}
+
+/** ST-INSIGHT-ROLES: the view the Roles and models card shows ('role', 'model' or 'effort'); kept while the page is open. */
+let rolesView = 'role';
+
+/**
+ * ST-INSIGHT-ROLES: the Roles and models card (data/statistics.mjs rolesAndModels): per agent role, model or effort the
+ * runs, cost and fix rate, the orchestrator as its own role row. Three small buttons switch the view. Each view shows
+ * its error or empty line in place of the table. Null when the data has neither part (an older server).
+ */
+function rolesModelsCard(c, days, view = rolesView) {
+  if (!c?.roles && !c?.models) return null;
+  const VIEWS = [
+    ['role', 'Role'],
+    ['model', 'Model'],
+    ['effort', 'Effort'],
+  ];
+  const part = view === 'role' ? c.roles : c.models;
+  const rows = view === 'role' ? part?.rows : part?.[view];
+  let body;
+  // The error text stays in the data (and the server log): the card says what to do, never the internals.
+  if (!part || part.state === 'error') body = el('p', { class: 'graph-remark', text: 'Could not build this view; reload the board.' });
+  else if (!rows?.length) body = el('p', { class: 'graph-remark', text: `No agent runs in the last ${days ?? 14} days.` });
+  else {
+    const label = VIEWS.find((v) => v[0] === view)?.[1] ?? 'Role';
+    // The Role view counts agents (sessions for the orchestrator); Model and Effort count tasks (costMeasures.splitBy).
+    const unit = view === 'role' ? 'Agents' : 'Tasks';
+    const few = rows.some((r) => r?.name !== 'orchestrator' && (Number(r?.tasks ?? r?.runs) || 0) < 5);
+    // FIX-STATS-INSIGHTS-2 (M13): a role's fix rate rests on its finished tasks, so the line names tasks in every view.
+    body = [
+      scrollBox(metricsTableOf([label, unit, 'Cost', 'Fix rate'], rows.map((r) => rolesRowCells(r)))),
+      few ? el('p', { class: 'graph-remark', text: `Under 5 ${view === 'role' ? 'finished tasks' : 'tasks'}: too few for a fix rate.` }) : null,
+    ];
+  }
+  const card = el(
+    'section',
+    { class: 'stat-card', 'aria-labelledby': 'roles-stat-title', 'data-card': 'roles-models', 'data-view': view },
+    cardTitle('roles-stat-title', 'Roles and models', 'stat.roles.card'),
+    el(
+      'div',
+      { class: 'toggles', role: 'group', 'aria-label': 'Roles and models view' },
+      VIEWS.map(([key, text]) =>
+        el('button', {
+          type: 'button',
+          class: 'toggles-button',
+          'aria-pressed': key === view ? 'true' : 'false',
+          'data-view': key,
+          text,
+          onclick: () => {
+            rolesView = key;
+            const next = rolesModelsCard(c, days, key);
+            card.replaceWith(next);
+            next.querySelector?.(`[data-view="${key}"]`)?.focus?.();
+          },
+        }),
+      ),
+    ),
+    body,
+  );
+  return card;
+}
+
+/**
+ * ST-INSIGHT-ROLES: the 1 h cache line under the tokens card: tokens written at 1 h, the share of reads after a 5 min
+ * gap and the verdict. Null when nothing was written at 1 h.
+ */
+function cache1hText(x) {
+  const written = Number(x?.written) || 0;
+  if (written <= 0) return null;
+  const tokens = written >= 1e6 ? `${counts(written / 1e6, 1)}M` : thousand(written);
+  if (x.read_after_5m_pct == null) return `1h cache: ${tokens} tokens written, reads after 5 min not recorded yet.`;
+  const verdict = x.verdict === '5m' ? '5m likely cheaper' : '1h pays off';
+  return `1h cache: ${tokens} tokens written, ${counts(x.read_after_5m_pct, Number.isInteger(Number(x.read_after_5m_pct)) ? 0 : 1)} % read after 5 min: ${verdict}.`;
+}
+
+/**
+ * ST-INSIGHT-ROLES: the tokens card's extra lines, visible text each with its own "?" (the tip is the HELP_TEXTS entry,
+ * so the toggletip shows and announces it): the 1 h cache line. STATS-THINKING-BOX-1: the thinking share has its own
+ * card (thinkingCard). Lines without text are left out.
+ */
+function tokenCardLines(roles) {
+  return [{ text: cache1hText(roles?.cache1h), help: 'stat.roles.cache1h', label: '1h cache' }].filter((x) => x.text);
+}
+
+// ---- STATS-THINKING-BOX-1: the Thinking share of output card -------------------------------------------------------
+/**
+ * The suggested cap of the thinking share per model family, in percent of the role's output tokens. A starting point,
+ * not measured: round values, lower for the lighter models (they are picked for short, direct work). The help text
+ * (stat.thinking.card) says the same. A model the table does not know gets THINKING_CAP_DEFAULT.
+ */
+const THINKING_CAP = Object.freeze({ opus: 50, sonnet: 40, haiku: 30 });
+const THINKING_CAP_DEFAULT = 50;
+/** The lighter model a role can try (models.<agent>, the names lib/settings/project.js lists); none below haiku. */
+const LIGHTER_MODEL = Object.freeze({ opus: 'sonnet', sonnet: 'haiku' });
+/** 'opus', 'sonnet' or 'haiku' from a model id ("claude-opus-4-1" gives 'opus'), else null. */
+function modelFamily(model) {
+  const m = String(model ?? '').toLowerCase();
+  return ['opus', 'sonnet', 'haiku'].find((f) => m.includes(f)) ?? null;
+}
+
+/**
+ * The card's rows: per role that records a thinking share its label (name, then model and effort when the data has
+ * them), the share, the cap for its model, whether it is over, and the lighter model to try (null for the orchestrator,
+ * whose model is the main session's, for agents without a recorded type, or without a known model). Null when no role
+ * records it.
+ */
+function thinkingRows(roles) {
+  if (roles?.state !== 'ok') return null;
+  const out = [];
+  for (const r of roles.rows ?? []) {
+    if (r?.thinking_pct == null || !Number.isFinite(Number(r.thinking_pct))) continue;
+    const name = r.name === 'orchestrator' ? 'Orchestrator' : String(r.name ?? '-');
+    const family = modelFamily(r.model);
+    const cap = family ? THINKING_CAP[family] : THINKING_CAP_DEFAULT;
+    const pct = Number(r.thinking_pct);
+    const extra = [r.model ?? null, r.effort ?? null].filter(Boolean).join(', ');
+    // A setting other than the measured model is a change its runs do not show yet: wait for them, offer nothing more.
+    const pending = r.model_set && family && modelFamily(r.model_set) !== family ? r.model_set : null;
+    out.push({
+      role: String(r.name ?? ''),
+      name,
+      label: extra ? `${name} (${extra})` : name,
+      pct,
+      cap,
+      over: pct > cap,
+      model: family,
+      set: r.model_set ?? null,
+      pending,
+      next: !['orchestrator', 'unknown'].includes(r.name) && family && !pending ? (LIGHTER_MODEL[family] ?? null) : null,
+    });
+  }
+  return out.length ? out : null;
+}
+
+/**
+ * What "Try it for all over the cap" does with `rows` (thinkingRows): `change` the roles over the cap with a lighter
+ * model to try, `good` the roles under the cap (their value is already good, left out), `reason` why the button is off
+ * (null when it can run).
+ */
+function thinkingPlan(rows) {
+  const list = rows ?? [];
+  const over = list.filter((r) => r.over);
+  const change = over.filter((r) => r.next);
+  const good = list.filter((r) => !r.over);
+  let reason = null;
+  if (!over.length) reason = 'Every role is under its cap: its value is already good.';
+  else if (!change.length) reason = 'No role over the cap has a lighter model to try here; change it in Settings.';
+  return { change, good, reason };
+}
+
+/**
+ * Sends the changes one by one through the Settings write path (`write(key, value)`, the /api/setting route and its
+ * guard). A refusal stops the run and takes back what was already set, so nothing is half applied; `applied` then holds
+ * only a change that could not be taken back. A write the owner cancelled (null) counts as a refusal.
+ * Returns { ok, applied, error }.
+ */
+async function thinkingApply(change, write) {
+  const applied = [];
+  for (const r of change) {
+    let error = null;
+    try {
+      if (!(await write(`models.${r.role}`, r.next))) error = 'Cancelled.';
+    } catch (e) {
+      error = String(e?.message ?? e);
+    }
+    if (error) return { ok: false, applied: await thinkingUndo(applied, write), error };
+    applied.push(r);
+  }
+  return { ok: true, applied, error: null };
+}
+/** Puts the roles in `applied` back to the value they had ('none': the agent's own file). Returns those it could not. */
+async function thinkingUndo(applied, write) {
+  const left = [];
+  for (const r of [...applied].reverse()) {
+    try {
+      if (!(await write(`models.${r.role}`, r.set ?? 'none'))) left.push(r);
+    } catch {
+      left.push(r); // error-ignored: the caller names the roles that keep the new value
+    }
+  }
+  return left;
+}
+/** The board's write for one models.<agent> value: the Settings route (/api/setting) with its guard and weaken dialog. */
+function thinkingWrite(key, value) {
+  return writeWithWeaken('/api/setting', { key, value }, null);
+}
+
+/** The roles and models of a list of changes: "track to sonnet, security to haiku". */
+function thinkingWhat(list) {
+  return list.map((r) => `${r.name} to ${r.next}`).join(', ');
+}
+/** What the card says after a run: the roles and models it changed. */
+function thinkingDone(applied) {
+  return `Model per agent changed: ${thinkingWhat(applied)}. New agents use it; the bars follow as they run.`;
+}
+/** What the card says after a refusal: the reason, and any role that could not be put back. */
+function thinkingRefused(r) {
+  if (!r.applied.length) return `Not changed: ${r.error}`;
+  return `Stopped: ${r.error} Still changed, could not be put back: ${thinkingWhat(r.applied)}.`;
+}
+
+/**
+ * The Thinking share of output card: a bar per role, a dashed line at its model's suggested cap, "over cap" in text on
+ * a bar over it, a quiet suggestion with Try it per such role and one Try it for all button. `o.write` (tests) replaces
+ * the board's write; `o.status` the text of the last run. Without any recorded share: "Not recorded yet", no buttons.
+ */
+function thinkingCard(roles, o = {}) {
+  const title = cardTitle('thinking-stat-title', 'Thinking share of output', 'stat.thinking.card');
+  const attrs = { class: 'stat-card', 'aria-labelledby': 'thinking-stat-title', 'data-card': 'thinking' };
+  if (roles?.state === 'error')
+    return el('section', attrs, title, el('p', { class: 'graph-remark', text: 'Could not build this view; reload the board.' }));
+  const rows = thinkingRows(roles);
+  if (!rows) return el('section', attrs, title, el('p', { class: 'graph-remark', text: 'Not recorded yet.' }));
+  const write = o.write ?? thinkingWrite;
+  const status = el('p', {
+    class: o.status?.error ? 'setting-error' : 'graph-remark',
+    role: o.status?.error ? 'alert' : 'status',
+    text: o.status?.text ?? '',
+    hidden: o.status?.text ? null : true,
+  });
+  let card;
+  // Draws the card again after a run: the values now in force (`applied` set, or put back) and what to say.
+  const redraw = (now, next) => {
+    const drawn = { ...roles, rows: roles.rows.map((r) => (now.has(r.name) ? { ...r, model_set: now.get(r.name) } : r)) };
+    card.replaceWith?.(thinkingCard(drawn, { ...o, ...next }));
+  };
+  const run = async (change, buttons) => {
+    for (const b of buttons) b.disabled = true;
+    const r = await thinkingApply(change, write);
+    redraw(new Map(r.applied.map((x) => [x.role, x.next])), {
+      status: r.ok ? { text: thinkingDone(r.applied) } : { text: thinkingRefused(r), error: true },
+      undo: r.applied.length ? r.applied : null,
+    });
+    return r;
+  };
+  // Undo puts back the value each role had before the run, through the same route.
+  const undo = o.undo
+    ? el('button', {
+        type: 'button',
+        class: 'link-button thinking-undo',
+        text: 'Undo',
+        'aria-label': `Undo: ${thinkingWhat(o.undo)}`,
+        onclick: async () => {
+          undo.disabled = true;
+          const left = await thinkingUndo(o.undo, write);
+          const back = o.undo.filter((x) => !left.includes(x));
+          redraw(new Map(back.map((x) => [x.role, x.set])), {
+            status: left.length
+              ? { text: `Could not undo: ${thinkingWhat(left)}.`, error: true }
+              : { text: `Undone: ${back.map((x) => `${x.name} to ${x.set ?? "the model in the agent's own file"}`).join(', ')}.` },
+            undo: left.length ? left : null,
+          });
+          return left;
+        },
+      })
+    : null;
+  const chart = horizontalGraph({
+    groups: rows.map((r) => ({
+      rows: [
+        {
+          label: r.label,
+          strong: true,
+          parts: [{ val: r.pct, css: r.over ? 's-over' : 's-output' }],
+          text: r.over ? `${counts(r.pct)} % over cap` : `${counts(r.pct)} %`,
+          tips: `${r.label}: ${counts(r.pct)} % of its output is thinking; suggested cap ${r.cap} %${r.over ? ', over the cap' : ''}`,
+        },
+      ],
+      strokes: [{ val: r.cap, css: 'line-cap', tips: `Suggested cap ${r.cap} %` }],
+    })),
+    max: 100,
+    axisEnd: 100,
+    format: (v) => `${counts(v)} %`,
+    summary:
+      'Thinking share of output per role, with the suggested cap: ' +
+      rows.map((r) => `${r.name} ${counts(r.pct)} % (cap ${r.cap} %${r.over ? ', over' : ''})`).join(', ') +
+      '.',
+    empty: 'Not recorded yet.',
+  });
+  const plan = thinkingPlan(rows);
+  const buttons = [];
+  const advice = rows
+    .filter((r) => r.over)
+    .map((r) => {
+      const one = r.next
+        ? el('button', {
+            type: 'button',
+            class: 'link-button thinking-try',
+            text: 'Try it',
+            'aria-label': `Try it: ${r.name} to ${r.next}`,
+            'data-role': r.role,
+            onclick: () => run([r], buttons),
+          })
+        : settingButton('models');
+      if (r.next) buttons.push(one);
+      return el(
+        'p',
+        { class: 'graph-advice thinking-advice' },
+        el('span', { class: 'graph-advice-q', text: `${r.name}: ${counts(r.pct)} % over the ${r.cap} % cap. ` }),
+        r.pending
+          ? `Already set to ${r.pending}; the bar follows as new agents run. `
+          : `You can try a lower effort or another model for this role${r.next ? ` (${r.next})` : ''}. `,
+        one,
+      );
+    });
+  const confirmBox = el('div', { class: 'thinking-confirm' });
+  // The confirm step inline (no dialog): what it sets, and the roles left out because their value is already good.
+  const confirmAll = () => {
+    const extra = [];
+    const go = el('button', {
+      type: 'button',
+      class: 'button button-muted',
+      text: `Change ${plural(plan.change.length, 'role')}`,
+      onclick: () => run(plan.change, [...buttons, ...extra]),
+    });
+    const cancel = el('button', {
+      type: 'button',
+      class: 'button button-outline',
+      text: 'Cancel',
+      onclick: () => {
+        confirmBox.replaceChildren?.();
+        all.focus?.();
+      },
+    });
+    extra.push(go, cancel);
+    confirmBox.replaceChildren?.(
+      el('p', { class: 'graph-remark', text: `This sets ${thinkingWhat(plan.change)}.` }),
+      plan.good.length
+        ? el('p', { class: 'graph-remark', text: `Left out, the value is already good: ${plan.good.map((r) => `${r.name} (${counts(r.pct)} %)`).join(', ')}.` })
+        : null,
+      el('div', { class: 'thinking-confirm-buttons' }, go, cancel),
+    );
+    go.focus?.();
+    return { go, cancel };
+  };
+  const all = el('button', {
+    type: 'button',
+    class: 'button button-muted thinking-all',
+    text: 'Try it for all over the cap',
+    disabled: plan.reason ? true : null,
+    'aria-describedby': plan.reason ? 'thinking-all-why' : null,
+    onclick: () => confirmAll(),
+  });
+  buttons.push(all);
+  card = el(
+    'section',
+    attrs,
+    title,
+    chart,
+    el('ul', { class: 'explanation', 'aria-hidden': 'true' }, el('li', null, el('span', { class: 'draw-line line-cap' }), 'Suggested cap (a starting point, not measured)')),
+    advice,
+    el(
+      'div',
+      { class: 'thinking-actions' },
+      all,
+      plan.reason ? el('span', { id: 'thinking-all-why', class: 'graph-remark', text: plan.reason }) : null,
+    ),
+    confirmBox,
+    status,
+    undo,
+  );
+  return card;
+}
+
+/** A remark line under a chart: the text, then its "?" when `help` is a HELP_TEXTS key. */
+function remarkLine(x) {
+  return el('p', { class: 'graph-remark' }, x.text, x.help ? ' ' : null, x.help ? toggletip(x.help, { label: x.label ?? x.text }) : null);
+}
+
+/** ST-INSIGHT-ROLES: the Needs attention item of the 1 h cache (the data sets `attention`: under 10 % read after 5 min, at least 1M written). */
+function cache1hAttention(x) {
+  if (!x?.attention) return null;
+  return {
+    text: `The 1h cache: only ${counts(x.read_after_5m_pct, Number.isInteger(Number(x.read_after_5m_pct)) ? 0 : 1)} % of reads come after 5 min, so the 5m cache is likely cheaper.`,
+    label: `1h cache ${counts(x.read_after_5m_pct, Number.isInteger(Number(x.read_after_5m_pct)) ? 0 : 1)} % read after 5 min`,
+    tab: 'cost',
+  };
+}
+
+/**
+ * ST-C: the Tool errors fold's body: the tools that fail more than 5 % of their calls, the API errors, the agents the
+ * per-turn watchdog stopped and the active time. Null when the time log has no done rows in the window.
+ */
+function toolErrorsBody(m) {
   if (!m?.agents) return null;
-  const pct = (x) => (x == null ? '' : `${counts(x, 1)} %`);
   const e = m.apiErrors ?? {};
+  const failing = (m.tools ?? []).filter((x) => (x.errorRate ?? 0) > 5);
   const facts = [
-    m.time?.rowsWithActive
-      ? `Active time ${duration(m.time.active_s / 60)} of ${duration(m.time.duration_s / 60)} wall time ` +
-        `(${counts(m.time.idle_gaps)} idle gaps left out).`
-      : null,
     e.rate_limit || e.overloaded || e.other
       ? `API errors: ${counts(e.rate_limit)} rate limit, ${counts(e.overloaded)} overloaded, ${counts(e.other)} other.`
+      : 'No API errors.',
+    m.killed ? `The per-turn watchdog stopped ${plural(m.killed, 'agent')}.` : 'The per-turn watchdog stopped no agent.',
+    m.time?.rowsWithActive
+      ? `Active time ${statDuration(m.time.active_s / 60)} of ${statDuration(m.time.duration_s / 60)} wall time ` +
+        `(${plural(m.time.idle_gaps, 'idle gap')} left out).`
       : null,
-    m.killed ? `${counts(m.killed)} killed agents measured from their transcripts.` : null,
   ].filter(Boolean);
-  return el(
-    'section',
-    { class: 'blocker-stat', 'aria-labelledby': 'metrics-stat-title' },
-    el('h4', {
-      id: 'metrics-stat-title',
-      class: 'stat-card-title',
-      text: `Agents last ${windowDays} days: models, tools and errors`,
-    }),
-    m.perModel?.length
-      ? metricsTableOf(
-          ['Model', 'Turns', 'Cost', 'Share'],
-          m.perModel.map((x) => [
-            x.known ? x.model : `${x.model} (priced as Opus 5.5)`,
-            counts(x.turns),
-            usd(x.usd),
-            pct(x.share),
-          ]),
+  return [
+    failing.length
+      ? scrollBox(
+          metricsTableOf(
+            ['Tool', 'Calls', 'Errors', 'Error rate'],
+            failing.map((x) => [x.name, counts(x.calls), counts(x.errors), `${counts(x.errorRate, 1)} %`]),
+          ),
         )
-      : null,
-    m.tools?.length
-      ? // Only the tools that fail more than 5 % of the time (S4): the rest answer nothing one could change.
-        (() => {
-          const failing = m.tools.filter((x) => (x.errorRate ?? 0) > 5);
-          return failing.length
-            ? metricsTableOf(
-                ['Tool', 'Calls', 'Errors', 'Error rate'],
-                failing.map((x) => [x.name, counts(x.calls), counts(x.errors), pct(x.errorRate)]),
-              )
-            : el('p', { class: 'graph-remark', text: 'No tool failed more than 5 % of its calls.' });
-        })()
-      : null,
+      : el('p', { class: 'graph-remark', text: 'No tool failed more than 5 % of its calls.' }),
     ...facts.map((text) => el('p', { class: 'graph-remark', text })),
+  ];
+}
+
+// ---- ST-INSIGHT-HEALTH: the health signals (the per-turn token check, the CI pass rate, the check load and flaky files,
+// slow guard runs, the compactions apart and the cost with no task by reason). Each reads its part of the data with its
+// `state` ('ok', 'empty', 'error'); tested in queueBoardStatsHealth.test.ts. ----
+
+/** One decimal only when the number has one ("2", "2.4"). */
+const oneDecimal = (x) => counts(x, Number.isInteger(Number(x)) ? 0 : 1);
+
+/**
+ * The per-turn check's Needs attention item: one line for all its warnings (the first one's agent type, metric, factor
+ * and Claude Code version, then how many more), null when none fires.
+ */
+function turnSpikeAttention(t) {
+  const w = t?.state === 'ok' && Array.isArray(t.warnings) ? t.warnings : [];
+  if (!w.length) return null;
+  const x = w[0];
+  return {
+    text:
+      `${x.type} ${x.metric} per turn is ${oneDecimal(x.ratio)}x its ${t.days}-day median` +
+      (x.version ? ` on Claude Code ${x.version}` : '') +
+      (w.length > 1 ? ` (and ${plural(w.length - 1, 'more warning')})` : '') +
+      ': a model or Claude Code update may have changed it.',
+    // The per-type table sits in the Machine tab's Tool errors fold; openStatTab opens and scrolls to it.
+    tab: 'errors',
+  };
+}
+
+/** The per-turn table for the Tool errors fold: per agent type the recent median against the baseline; null without data. */
+function turnCheckBody(t) {
+  if (!t) return null;
+  if (t.state === 'error') return [el('p', { class: 'empty', text: 'Could not build the per-turn check; reload the board.' })];
+  if (t.state !== 'ok') return [el('p', { class: 'empty', text: `Per turn: no agent finished in the last ${t.recent_hours ?? 24} h.` })];
+  const v = (x) => (x == null ? '-' : counts(x));
+  const before = (b) => (b?.median == null ? `too few (${counts(b?.n ?? 0)})` : `${counts(b.median)} (${counts(b.n)})`);
+  return [
+    remarkLine({
+      text: `Tokens per turn, the last ${t.recent_hours} h against the ${t.days} days before (median; agents in brackets):`,
+      help: 'stat.health.turnCheck',
+      label: 'Tokens per turn',
+    }),
+    scrollBox(
+      metricsTableOf(
+        ['Agent type', 'Agents', 'Output', 'Output before', 'Thinking', 'Thinking before'],
+        (t.perType ?? []).map((p) => [p.type, counts(p.recent?.n), v(p.recent?.output), before(p.baseline?.output), v(p.recent?.thinking), before(p.baseline?.thinking)]),
+      ),
+    ),
+    ...(t.versions?.length
+      ? [el('p', { class: 'graph-remark', text: `Claude Code in the last ${t.recent_hours} h: ${t.versions.map((x) => `${x.version} (${plural(x.agents, 'agent')})`).join(', ')}.` })]
+      : []),
+  ];
+}
+
+/** Delivery quality's CI row: green / (green + red) after a push; no run, time-out and infrastructure apart. Null without data. */
+function ciPassRow(ci) {
+  if (!ci) return null;
+  const name = 'CI pass rate after push';
+  const tip = HELP_TEXTS['stat.health.ci']?.tip ?? null;
+  if (ci.state === 'error') return { name, value: '-', detail: 'could not read the CI rows', tip };
+  const apart = [
+    ci.none ? `${counts(ci.none)} with no run` : null,
+    ci.timeout ? `${counts(ci.timeout)} timed out` : null,
+    ci.infra ? `${counts(ci.infra)} infrastructure` : null,
+  ].filter(Boolean);
+  // FIX-STATS-INSIGHTS-2 (M12): pushes in the window but none judged (every run timed out, hit an outage or never ran)
+  // is its own state; with `of` 0 figureRowsShown would drop the row and the window would look like no pushes at all.
+  if (!(Number(ci.judged) > 0) && apart.length)
+    return { name, value: 'none judged', detail: `no run ended green or red; ${apart.join(', ')}`, of: null, tip };
+  return {
+    name,
+    value: ci.rate_pct == null ? '-' : `${counts(ci.rate_pct)} %`,
+    detail: `${counts(ci.green)} green of ${plural(ci.judged ?? 0, 'push', 'pushes')}` + (apart.length ? `; apart: ${apart.join(', ')}` : ''),
+    of: ci.judged ?? 0,
+    rate: true,
+    tip,
+  };
+}
+
+/** Gate health's load and flaky file lines ({ text, help } for remarkLine); none without data. */
+function gateLoadLines(g) {
+  const out = [];
+  const l = g?.load;
+  const word = { slower: 'the check itself got slower', busy: 'a busy machine, not a slower check', ok: 'as usual' };
+  if (l?.state === 'error') out.push({ text: 'Could not build the check load; reload the board.' });
+  else if (l?.state === 'ok' && l.rows?.length) {
+    // cicd-RV108: one line per command, so many commands stay easy to scan.
+    out.push({ text: 'Load, the latest green time against the best (calm: enough free memory):', help: 'stat.health.load', label: 'Load' });
+    for (const r of l.rows)
+      out.push({
+        text: `${r.command}: x ${oneDecimal(r.loadNow)} now, ${r.loadCalm == null ? 'no calm run yet' : `x ${oneDecimal(r.loadCalm)} calm`}; ${word[r.reading] ?? r.reading}.`,
+      });
+  }
+  const top = Array.isArray(g?.flakyFiles?.top) ? g.flakyFiles.top.slice(0, 5) : [];
+  if (top.length)
+    out.push({
+      text: `Flaky files (green on a file rerun while the run stayed red), most often: ${top.map((f) => `${f.file} (${counts(f.count)})`).join(', ')}.`,
+      help: 'stat.health.flakyFiles',
+      label: 'Flaky files',
+    });
+  return out;
+}
+
+/** Guard decisions' slow line (lib/guardLog.js counts().slow): how many, from what time, per guard and the slowest; null when none. */
+function slowGuardText(s) {
+  if (!s?.count) return null;
+  const by = Object.entries(s.byGuard ?? {})
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([k, n]) => `${k} ${counts(n)}`)
+    .join(', ');
+  return (
+    `Slow guard runs: ${counts(s.count)} took ${oneDecimal((s.thresholdMs ?? 0) / 1000)} s or more` +
+    (by ? ` (${by})` : '') +
+    `, the slowest ${counts((s.maxMs ?? 0) / 1000, 1)} s.`
   );
+}
+
+/** The context fold's compaction line: the tracks' and the main sessions' apart (the orchestrator's among them); null without data. */
+function compactionLine(s) {
+  if (!s) return null;
+  if (s.state === 'error') return { text: 'Could not count the compactions; reload the board.' };
+  if (s.state !== 'ok') return { text: 'No compactions in the window.', help: 'stat.health.compactions', label: 'Compactions' };
+  return {
+    text:
+      `Compactions: ${plural(s.tracks, 'track compaction')}, ${plural(s.session, 'main-session compaction')}` +
+      (s.session ? ` (${counts(s.orchestrator)} orchestrator, ${counts(s.session - s.orchestrator)} other)` : '') +
+      '.',
+    help: 'stat.health.compactions',
+    label: 'Compactions',
+  };
+}
+
+/**
+ * Whether the Most expensive tasks fold is drawn: with an expensive task, or for the cost with no task when it has
+ * reasons or failed (its error line must show); an empty split with no expensive task draws no fold.
+ */
+function expensiveFoldShown(c) {
+  return Boolean(c?.expensive?.length) || c?.unlinked?.state === 'ok' || c?.unlinked?.state === 'error';
+}
+
+/** The cost with no task by reason (in the Most expensive tasks fold): the line and a table; null without data. */
+function unlinkedBody(u, days) {
+  if (!u) return null;
+  if (u.state === 'error') return [el('p', { class: 'empty', text: 'Could not split the cost with no task; reload the board.' })];
+  if (u.state !== 'ok') return [el('p', { class: 'empty', text: `No cost without a task in the last ${days} days.` })];
+  return [
+    remarkLine({
+      text: `Cost with no task in the last ${days} days: ${usd(u.usd)} over ${plural(u.agents, 'agent')}, by reason:`,
+      help: 'stat.health.unlinked',
+      label: 'Cost with no task',
+    }),
+    scrollBox(
+      metricsTableOf(
+        ['Reason', 'Cost', 'Agents', 'Agent types'],
+        (u.reasons ?? []).map((r) => [String(r.text ?? r.reason), usd(r.usd), counts(r.agents), (r.types ?? []).map((x) => `${x.type} ${usd(x.usd)}`).join(', ') || '-']),
+      ),
+    ),
+  ];
 }
 
 // ---- The reworked tab (plans/stats-vurdering-2026-11-18.md S2 to S7): a top row of five numbers, then the sections
@@ -859,13 +1771,36 @@ function transcriptMetricsSection(m, windowDays) {
 // buttons open the gear on the setting to change (openSettings, then focusSetting on the row); its advice shows inline
 // only when the chart's own threshold is crossed (chartCrossed). The tables keep their "Does this look bad?" line. ----
 
-/** A quiet button that opens Settings on one registry row (the gear's own deep link, board/settings.js). */
+/**
+ * UX-3: the settings Statistics links to, by the name Settings shows for them (the registry row's title, or the own
+ * section's heading for helpers). Only settings the gear really shows (lib/settingsRegistry.js CORE, or an own section
+ * in board/settings.js OWN_PARTS) belong here: a hidden one would open Settings on nothing. queueBoardStatsS1.test.ts
+ * checks both, and that every key the help texts and the advice lines name is here.
+ */
+const SETTING_NAMES = Object.freeze({
+  'limits.dailyBudget': 'Daily quota (USD)',
+  'limits.nightRun': 'Night run',
+  'limits.nightWindow': 'Night window (local time)',
+  'limits.maxConcurrent': 'Concurrent tracks',
+  'gateQueue.slots': 'Heavy gate slots',
+  'gates.quick': 'Quick gate',
+  'gates.full': 'Full gate',
+  helpers: 'Helper agents',
+  models: 'Model per agent',
+});
+
+/**
+ * A quiet button that opens Settings on one registry row (the gear's own deep link, board/settings.js), named as
+ * Settings names it. A key Settings does not show gets no button (null), never a button that does nothing.
+ */
 function settingButton(key) {
+  const name = typeof key === 'string' && Object.prototype.hasOwnProperty.call(SETTING_NAMES, key) ? SETTING_NAMES[key] : null;
+  if (!name) return null;
   return el('button', {
     type: 'button',
     class: 'link-button graph-setting',
-    text: key,
-    'aria-label': `Open the setting ${key}`,
+    text: name,
+    'aria-label': `Open ${name} in Settings`,
     onclick: async () => {
       await openSettings();
       focusSetting(settingTarget(key));
@@ -921,120 +1856,472 @@ function dotStripAt({ points, cap, summary }) {
 }
 
 /**
- * A section of the tab: a fold with a 14/600 heading (no capitals). Which are open is remembered per viewer
- * (localStorage, via the store wrapper); the default is all open, and on a phone only Cost and tokens (S7).
+ * ST-C: the four sub-tabs under the tiles (layer 2), Cost and tokens first. One panel shows at a time, as on the Checks
+ * tab; the choice is kept in this browser (localStorage via the store wrapper) and so through every redraw.
  */
-const STAT_FOLDS = 'queue-board-stat-folds';
-function statSection(id, title, ...content) {
-  let saved = null;
+const STAT_TABS = Object.freeze([
+  { key: 'cost', label: 'Cost and tokens' },
+  { key: 'flow', label: 'Flow and speed' },
+  { key: 'quality', label: 'Quality and autonomy' },
+  { key: 'machine', label: 'Machine and health' },
+]);
+const STAT_TAB_KEY = 'queue-board-stat-tab';
+/**
+ * M22: saves a choice and says whether the store kept it. Blocked storage (the store wrapper drops the write, or it
+ * throws) gives false: the caller then keeps the choice in memory for as long as the page is open.
+ */
+function keptInStore(key, value) {
   try {
-    saved = JSON.parse(store.getItem(STAT_FOLDS) ?? 'null');
+    store.setItem(key, value);
+    return store.getItem(key) === value;
   } catch {
-    saved = null; // a broken value: the default
+    return false; // error-ignored: no storage, kept in memory instead
   }
-  const open = saved && typeof saved[id] === 'boolean' ? saved[id] : GW >= 560 || id === 'cost';
+}
+/** M22: the tab chosen on this page when the store could not keep it (null: the store holds the choice). */
+let statTabMem = null;
+/** The tab shown: the saved one when it is a tab, else Cost and tokens. */
+function statTabNow() {
+  // M22: a choice the store could not keep (blocked storage) is held in memory, so it holds through a redraw.
+  if (STAT_TABS.some((x) => x.key === statTabMem)) return statTabMem;
+  let v = null;
+  try {
+    v = store.getItem(STAT_TAB_KEY);
+  } catch {
+    v = null; // error-ignored: no storage, the default
+  }
+  return STAT_TABS.some((x) => x.key === v) ? v : 'cost';
+}
+/** ST-B: the element id of a tab's panel (or a deep-dive fold); the Needs attention links find it by this id. */
+const statSectionId = (id) => `stat-section-${id}`;
+/** The tab button's id. */
+const statTabId = (id) => `stat-tab-${id}`;
+/** The section id (the tab) a panel was built for, from its element id; null for anything else. */
+const statSectionTab = (fold) => /^stat-section-(.+)$/.exec(fold?.id ?? '')?.[1] ?? null;
+/** ST-C: a tab's panel (role tabpanel, labelled by its tab); hidden unless it is the chosen tab. */
+function statSection(id, title, ...content) {
+  return el(
+    'section',
+    {
+      class: 'stat-section stat-panel',
+      id: statSectionId(id),
+      role: 'tabpanel',
+      'aria-labelledby': statTabId(id),
+      'data-title': title,
+      tabindex: '0',
+      'data-tab': id,
+      hidden: id !== statTabNow() || null,
+    },
+    ...content,
+  );
+}
+
+/** The tab button that keeps focus through a redraw (the refresh rebuilds the page); null: none. */
+let statFocusTab = null;
+/**
+ * ST-C: the tablist (WAI-ARIA, roving tabindex): Left and Right (wrapping), Home and End move the focus between the
+ * tabs; Enter or Space (a button's click) selects. A screen this narrow wraps the tabs onto two lines.
+ */
+function statTabList(now = statTabNow()) {
+  return el(
+    'div',
+    {
+      // sticky-tabs (BOARD-STATS-COMPACT-1): the row stays at the top of the page while it scrolls, as Settings' tabs.
+      class: 'toggles stat-tabs sticky-tabs',
+      role: 'tablist',
+      'aria-label': 'Statistics sections',
+      onkeydown: (e) => {
+        const tabs = [...e.currentTarget.querySelectorAll('[role="tab"]')];
+        const i = tabs.indexOf(document.activeElement);
+        if (i < 0) return;
+        const j = window.QueueA11y.tabMeasure(tabs.length, i, e.key);
+        if (j == null) return;
+        e.preventDefault();
+        // Roving tabindex: the focused tab is the one in the Tab order (selection stays with Enter or Space).
+        tabs.forEach((t, k) => t.setAttribute('tabindex', k === j ? '0' : '-1'));
+        tabs[j].focus();
+      },
+    },
+    STAT_TABS.map((x) =>
+      el('button', {
+        type: 'button',
+        role: 'tab',
+        id: statTabId(x.key),
+        class: 'toggles-button stat-tab',
+        'data-tab': x.key,
+        'aria-selected': x.key === now ? 'true' : 'false',
+        'aria-controls': statSectionId(x.key),
+        tabindex: x.key === now ? '0' : '-1',
+        text: x.label,
+        onclick: (e) => chooseStatTab(x.key, e.currentTarget),
+        onfocus: () => {
+          statFocusTab = x.key;
+        },
+        onblur: (e) => {
+          // M21: focus moved on (a relatedTarget), or a click on a spot that takes no focus: the tab still on the page
+          // once the event is over and no longer the active element. A blur from the redraw removing the tab, or from
+          // the browser window losing focus (the tab stays the active element), keeps it for refocusTab.
+          if (e.relatedTarget) statFocusTab = null;
+          else {
+            const tab = e.currentTarget;
+            queueMicrotask(() => {
+              if (tab?.isConnected && document.activeElement !== tab && statFocusTab === x.key) statFocusTab = null;
+            });
+          }
+        },
+      }),
+    ),
+  );
+}
+/**
+ * Selects a tab: kept in the store, its panel shown and the others hidden in place (no refetch), the charts fitted to
+ * the panel now that it has a width, and the focus on the tab. `from` is any element in the page's root (the tab or a
+ * panel).
+ */
+function chooseStatTab(key, from = null) {
+  if (!STAT_TABS.some((x) => x.key === key)) return;
+  statTabMem = keptInStore(STAT_TAB_KEY, key) ? null : key;
+  const root = (from?.closest?.('.stat-tabs') ?? from)?.parentElement ?? document;
+  for (const b of root.querySelectorAll('.stat-tabs [role="tab"]')) {
+    const on = b.getAttribute('data-tab') === key;
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+    b.setAttribute('tabindex', on ? '0' : '-1');
+  }
+  for (const p of root.querySelectorAll('.stat-panel')) p.hidden = p.getAttribute('data-tab') !== key;
+  fitCharts(root.querySelector(`.stat-panel[data-tab="${key}"]`));
+  root.querySelector(`.stat-tabs [data-tab="${key}"]`)?.focus();
+}
+/** After a redraw: the focus back on the tab it was on, when the redraw dropped it (on the body). */
+function refocusTab(root) {
+  if (statFocusTab == null) return;
+  const a = document.activeElement;
+  if (!a || a === document.body) root?.querySelector?.(`.stat-tabs [data-tab="${statFocusTab}"]`)?.focus?.();
+}
+
+/**
+ * ST-C: a deep-dive block (layer 3) at the bottom of a tab: a fold, closed when the page loads. One opened stays open
+ * through the redraws while the page is open (not saved: the next visit starts closed again).
+ */
+const statFoldsOpen = new Set();
+function deepFold(id, title, ...content) {
   const fold = el(
     'details',
-    { class: 'stat-section', id: `stat-section-${id}`, open: open || null },
-    el('summary', null, el('h3', { class: 'stat-section-title', id: `stat-section-${id}-title`, text: title })),
+    { class: 'stat-fold stat-deep', id: statSectionId(id), open: statFoldsOpen.has(id) || null },
+    el('summary', null, title),
     ...content,
   );
   fold.addEventListener('toggle', () => {
-    let all = {};
-    try {
-      all = JSON.parse(store.getItem(STAT_FOLDS) ?? '{}') ?? {};
-    } catch {
-      all = {};
-    }
-    all[id] = fold.open;
-    store.setItem(STAT_FOLDS, JSON.stringify(all));
+    if (fold.open) statFoldsOpen.add(id);
+    else statFoldsOpen.delete(id);
   });
   return fold;
 }
 
-/** The five numbers on top (S2): cost per merged change, finished against new, right first time, waiting on you, quota. */
+/**
+ * ST-B: the five tiles on top, always five and in this order: cost per merged task all in, done against added per day,
+ * right first time, open questions, quota (or Focus done by without a reading). None of their figures shows again lower
+ * on the page (COST_DETAIL and the tab cards leave them out).
+ */
 function topRow(d) {
-  const n = d.keyFigures;
-  const top = d.sections?.top ?? {};
-  const out = [];
-  // 1. Cost per merged change, with the week over week trend as text (an arrow, never only a color).
-  const ct = top.costTrend;
-  const trend =
-    ct?.this != null && ct?.last != null
-      ? `${ct.this > ct.last ? '↑' : ct.this < ct.last ? '↓' : '→'} this week ${usd(ct.this)}, the week before ${usd(ct.last)}`
-      : null;
-  if (n.costPerMerged) out.push(costTile(n.costPerMerged, d.windowDays, trend));
-  // 2. Finished against new per day, warn only when the queue grew in both of the last two weeks.
-  if (n.inOut)
-    out.push(
-      tile(
-        'Finished against new',
-        `${counts(n.inOut.out, 1)} out / ${counts(n.inOut.in, 1)} in`,
-        `per day, last ${d.doneDays} days · ` +
-          (n.inOut.net > 0
-            ? `↑ the queue grows by ${counts(n.inOut.net, 1)} a day`
-            : n.inOut.net < 0
-              ? `↓ the queue shrinks by ${counts(-n.inOut.net, 1)} a day`
-              : '→ as many in as out'),
-        top.growing ? 'The queue grew in both of the last two weeks.' : null,
-        top.growing ? 'warn' : null,
-      ),
-    );
-  // 3. Right first time (the flow figures).
-  const r = d.flow?.rightFirstTime;
-  out.push(
-    tile(
-      'Right first time',
-      r?.rate_pct == null ? 'no data' : `${counts(r.rate_pct, Number.isInteger(r.rate_pct) ? 0 : 1)} %`,
-      r ? `${r.right} of ${r.merged} merged, last 14 days: no fix round, QA deviation, reopen or defect` : 'no merged task yet',
-    ),
-  );
-  // 4. Waiting on you: shown also with too few answers (says so instead of hiding the tile).
-  const w = top.waiting;
-  if (w)
-    out.push(
-      tile(
-        'Waiting on you',
-        w.median != null ? length(w.median) : 'too few answers yet',
-        w.median != null
-          ? `median from question to answer, ${w.answered} answers`
-          : `${w.answered} of ${d.responseMin ?? 5} answers with a time needed for a median`,
-        `${counts(w.open)} open question${w.open === 1 ? '' : 's'} now` +
-          (w.oldest_min != null ? `, the oldest waiting ${length(w.oldest_min)}` : ''),
-        w.warn ? 'warn' : null,
-      ),
-    );
-  // 5. The quota: the week's when the status line saved one, else the daily quota, else what is missing.
-  const q = top.quota;
-  // ST-DATA-1: one line on the 5-hour window (lib/statisticsSections.js fiveHourQuota); no reading, no line.
-  const fiveHour = top.fiveHour?.line ?? null;
-  const withFive = (detail) => [detail, fiveHour].filter(Boolean).join(' ') || null;
-  if (q)
-    out.push(
-      tile(
-        'Weekly quota',
-        `${counts(q.used_pct)} % used`,
-        `${counts(q.elapsed_pct)} % of the quota week gone` +
-          (q.pace_pct != null ? `; at this pace the week ends at about ${counts(q.pace_pct)} %` : ''),
-        withFive(q.warn ? 'At this pace the quota runs out before it resets.' : null),
-        q.warn ? 'warn' : null,
-      ),
-    );
-  else if (n.dailyBudget)
-    out.push(
-      tile(
-        'Usage today',
-        usd(n.usageToday),
-        `of ${usd(n.dailyBudget)} daily quota (${Math.round((n.usageToday / n.dailyBudget) * 100)} %)`,
-        withFive(null),
-        n.usageToday > n.dailyBudget ? 'warn' : null,
-      ),
-    );
-  else out.push(tile('Weekly quota', 'no reading', 'the status line has saved no quota reading yet (Pro or Max only)', withFive(null)));
+  const out = [costAllInTile(d), doneAddedTile(d), rightFirstTile(d), openQuestionsTile(d), quotaTile(d)];
   return el('section', { class: 'keyFigures', 'aria-label': 'Key figures' }, out);
 }
 
-/** Section A: what the days cost, where the money goes, the token mix, cache expiry, context and the top tasks. */
+/**
+ * ST-B: the line under the tiles, "Focus done by: ~Tue 4 Nov (likely; safe by …)", from the forecast. Null when there is
+ * none, or when the quota tile already became "Focus done by" (no reading), so the figure never shows twice.
+ */
+function statFocusLine(d) {
+  const fd = focusDone(d.forecast);
+  if (!fd) return null;
+  const top = d.sections?.top;
+  if (!top?.quota && !(top?.fiveHour?.state === 'ok' && top.fiveHour.used_pct != null)) return null;
+  return el('p', { class: 'stat-forecast', text: `${fd.scope} done by: ${focusDoneText(fd)}` });
+}
+
+/**
+ * ST-B: the Needs attention items. Each function returns null (nothing to say) or { text, label?, tab }: the line, its
+ * short chip label (BOARD-STATS-COMPACT-1; attentionLabel cuts one from the text when none is given) and the sub-tab
+ * its link opens (a Statistics section id, or 'decisions' for the Decisions room). Later tasks add items at the END.
+ */
+const ATTENTION_ITEMS = [
+  // The 7-day quota runs out before it resets at this pace (weekQuota.warn: pace over 100 % after the first hours).
+  (d) => {
+    const q = d.sections?.top?.quota;
+    return q?.warn
+      ? { text: `Quota pace ${pctText(q.pace_pct)}: at this rate the weekly quota runs out before it resets.`, label: `Quota pace ${pctText(q.pace_pct)}`, tab: 'cost' }
+      : null;
+  },
+  // More added than done in each of the last two weeks.
+  (d) => (d.sections?.top?.growing ? { text: 'More tasks added than done two weeks running: the queue grows.', label: 'Queue grows 2 weeks', tab: 'flow' } : null),
+  // An open owner question older than the open-question warning.
+  (d) => {
+    const w = d.sections?.top?.waiting;
+    return w?.oldest_warn
+      ? {
+          text: `An owner question has waited ${statDuration(w.oldest_min)} (the warning is at ${statDuration(w.oldest_warn_min)}).`,
+          label: `Question waits ${statDuration(w.oldest_min)}`,
+          tab: 'decisions',
+        }
+      : null;
+  },
+  // The orchestrator's share of all measured cost over orchestratorSplit's warn_pct.
+  (d) => {
+    const c = d.sections?.top?.costAllIn;
+    return c?.warn
+      ? {
+          text: `The orchestrator is ${pctText(c.share_pct)} of all measured cost (the warning is at ${pctText(c.warn_pct)}).`,
+          label: `Orchestrator ${pctText(c.share_pct)} of cost`,
+          tab: 'cost',
+        }
+      : null;
+  },
+  // ST-INSIGHT-ROLES: the 1 h cache is written at twice the price, but few reads come after 5 min.
+  (d) => cache1hAttention(d.sections?.cost?.roles?.cache1h),
+  // ST-INSIGHT-HEALTH: output or thinking per turn over 2x its baseline (a model or Claude Code update).
+  (d) => turnSpikeAttention(d.sections?.machine?.turnCheck),
+];
+/** The items that fire now (an item that throws counts as quiet). */
+function attentionItems(d) {
+  return ATTENTION_ITEMS.map((f) => {
+    try {
+      return f(d);
+    } catch {
+      return null; // error-ignored: one broken item never hides the others
+    }
+  }).filter((x) => x && x.text);
+}
+/** The names the strip's links say. */
+const STAT_TAB_NAMES = Object.freeze({
+  ...Object.fromEntries(STAT_TABS.map((x) => [x.key, x.label])),
+  decisions: 'Decisions',
+  errors: 'per-turn table',
+});
+/**
+ * Opens a sub-tab: Decisions, or a Statistics tab (selected, its tab focused). A deep-dive fold's id opens the fold and
+ * selects the tab it sits in.
+ */
+function openStatTab(tab) {
+  if (tab === 'decisions') {
+    if (typeof openDecisions === 'function') openDecisions();
+    return;
+  }
+  const target = document.getElementById(statSectionId(tab));
+  if (!target) return;
+  const panel = target.closest?.('.stat-panel') ?? target;
+  if (target !== panel) {
+    // Remember it now: the toggle event comes later, and a redraw before it must keep the fold open.
+    target.open = true;
+    statFoldsOpen.add(tab);
+  }
+  chooseStatTab(panel.getAttribute('data-tab') ?? tab, panel);
+  if (target !== panel) target.scrollIntoView?.({ block: 'start' });
+}
+/**
+ * Whether an item's link has somewhere to go: Decisions needs its opener, a section needs to be drawn on the page.
+ * `targets` is the Set of section ids drawn this time (null: not known, the link stays).
+ */
+function attentionTargetOk(tab, targets) {
+  if (tab === 'decisions') return typeof openDecisions === 'function';
+  return targets == null || targets.has(tab);
+}
+/** BOARD-STATS-COMPACT-1: chips shown in the one row before the rest fold into "+N more". */
+const ATTENTION_SHOWN = 3;
+/** "+N more" pressed: the rest of the chips show (the row wraps) through the redraws while the page is open. */
+let attentionAllOpen = false;
+/**
+ * A chip's short label: the item's own, else its text up to the first ": " or " (" (the figure is in that part), else
+ * the whole text (the chip cuts it with an ellipsis; the tooltip has it all).
+ */
+function attentionLabel(x) {
+  if (x?.label) return String(x.label);
+  const s = String(x?.text ?? '');
+  const cuts = [s.indexOf(': '), s.indexOf(' (')].filter((i) => i > 0);
+  return cuts.length ? s.slice(0, Math.min(...cuts)) : s;
+}
+/**
+ * One chip: the short label to the eye, the full text to a screen reader in place and to the eye in the tooltip (hover
+ * or keyboard focus), and an "Open" link to its tab when that is on the page.
+ */
+function attentionChip(x, targets, hidden) {
+  const where = `Open ${STAT_TAB_NAMES[x.tab] ?? x.tab}`;
+  return el(
+    'li',
+    { class: 'stat-attention-chip', hidden: hidden || null },
+    el(
+      'span',
+      { class: 'stat-attention-label', tabindex: '0', 'data-tip': x.text },
+      el('span', { 'aria-hidden': 'true', text: attentionLabel(x) }),
+      el('span', { class: 'hidden-for-eye', text: x.text }),
+    ),
+    ...(attentionTargetOk(x.tab, targets)
+      ? [el('button', { type: 'button', class: 'link-button stat-attention-open', text: 'Open', 'aria-label': where, 'data-tip': where, onclick: () => openStatTab(x.tab) })]
+      : []),
+  );
+}
+/**
+ * The Needs attention strip: null (nothing drawn, 0 px) when no item fires, else ONE row of chips (BOARD-STATS-COMPACT-1):
+ * the first ATTENTION_SHOWN, then "+N more" (its tooltip names the rest; a press shows them, the row then wraps). An
+ * item's link is left out when its target is missing (the chip stays), so no button leads nowhere.
+ */
+function attentionStrip(d, targets = null) {
+  const items = attentionItems(d);
+  if (!items.length) return null;
+  const rest = items.slice(ATTENTION_SHOWN);
+  const chips = items.map((x, i) => attentionChip(x, targets, i >= ATTENTION_SHOWN && !attentionAllOpen));
+  const more = rest.length
+    ? el('button', {
+        type: 'button',
+        class: 'stat-attention-more',
+        'aria-expanded': attentionAllOpen ? 'true' : 'false',
+        'aria-controls': 'stat-attention-list',
+        'data-tip': `Also: ${rest.map(attentionLabel).join('; ')}`,
+        text: attentionAllOpen ? 'Show less' : `+${rest.length} more`,
+        onclick: (e) => {
+          attentionAllOpen = !attentionAllOpen;
+          const b = e.currentTarget;
+          b.setAttribute('aria-expanded', attentionAllOpen ? 'true' : 'false');
+          b.textContent = attentionAllOpen ? 'Show less' : `+${rest.length} more`;
+          b.closest('.stat-attention')?.classList.toggle('is-all', attentionAllOpen);
+          chips.slice(ATTENTION_SHOWN).forEach((c) => {
+            c.hidden = !attentionAllOpen;
+          });
+        },
+      })
+    : null;
+  return el(
+    'section',
+    { class: attentionAllOpen && rest.length ? 'stat-attention is-all' : 'stat-attention', 'aria-labelledby': 'stat-attention-title' },
+    el('h3', { id: 'stat-attention-title', class: 'stat-attention-title', text: 'Needs attention' }),
+    el('ul', { id: 'stat-attention-list', class: 'stat-attention-list' }, chips, more ? el('li', { class: 'stat-attention-chip stat-attention-rest' }, more) : null),
+  );
+}
+
+/** ST-B: the windows the header offers and the key the choice is kept under (this browser only). */
+const STAT_WINDOWS = Object.freeze([7, 14, 28]);
+const STAT_DAYS_KEY = 'queue-board-stat-days';
+/** M22: the window picked on this page when the store could not keep it (null: the store holds the choice). */
+let statDaysMem = null;
+/** The window the page shows: the saved choice when it is 7, 14 or 28, else 14. */
+function statDays() {
+  // M22: a pick the store could not keep (blocked storage) is held in memory, so the window still switches.
+  if (STAT_WINDOWS.includes(statDaysMem)) return statDaysMem;
+  let v = null;
+  try {
+    v = Number(store.getItem(STAT_DAYS_KEY));
+  } catch {
+    v = null; // error-ignored: no storage, the default
+  }
+  return STAT_WINDOWS.includes(v) ? v : 14;
+}
+/** The window button that keeps focus through the redraws a pick causes (null: none). */
+let statFocusDays = null;
+/**
+ * Picks a window: saved and fetched again. The old figures stay on the page until the new ones arrive (no flash of
+ * "Fetching"); the version is dropped so the answer is never "unchanged". The pressed button keeps the focus.
+ */
+function setStatDays(n) {
+  if (!STAT_WINDOWS.includes(n) || n === statDays()) return;
+  statDaysMem = keptInStore(STAT_DAYS_KEY, String(n)) ? null : n;
+  t.stat.version = null;
+  statFocusDays = n;
+  if (typeof draw === 'function') draw();
+  if (typeof getStatistics === 'function') getStatistics();
+}
+/**
+ * After a redraw: the focus back on the window button just pressed, when the redraw dropped it (on the body). Kept for
+ * the redraw when the new figures arrive (a version again), then let go.
+ */
+function refocusWindow(root) {
+  if (statFocusDays == null) return;
+  const a = document.activeElement;
+  if (!a || a === document.body) root?.querySelector?.(`.stat-window [data-days="${statFocusDays}"]`)?.focus?.();
+  if (t.stat.data && t.stat.version) statFocusDays = null;
+}
+/** The 7d | 14d | 28d segmented control (role group, aria-pressed), the same .toggles as the other switches. */
+function windowPicker() {
+  const now = statDays();
+  return el(
+    'div',
+    { class: 'toggles stat-window', role: 'group', 'aria-label': 'Statistics window' },
+    STAT_WINDOWS.map((n) =>
+      el('button', {
+        type: 'button',
+        class: 'toggles-button',
+        'aria-pressed': n === now ? 'true' : 'false',
+        'data-days': String(n),
+        text: `${n}d`,
+        onclick: () => setStatDays(n),
+      }),
+    ),
+  );
+}
+/**
+ * The header: Statistics with its "?", the window choice and the short price note (STATS-THINKING-BOX-1: no "?" of its
+ * own; the Cost tab's tips already say it is the API list price).
+ */
+function statHead() {
+  return el(
+    'div',
+    { class: 'stat-head' },
+    el('h2', { class: 'decide-heading', text: 'Statistics' }),
+    toggletip('stat.window', { label: 'Statistics' }),
+    windowPicker(),
+    el('span', { class: 'stat-price', text: 'API list price, not your bill' }),
+  );
+}
+
+/**
+ * STATS-THINKING-BOX-1: whether the page still waits on figures for window `days`: the tiles (summary) or the chosen
+ * tab `tab` are missing, are for another window, or are marked updating. `parts` is t.stat.parts; without parts (an
+ * older server, the whole answer at once) it waits until the answer has a version. Pure, for the unit test.
+ */
+function statWaiting(parts, days, tab, version) {
+  if (!parts) return !version;
+  return ['summary', tab].some((name) => {
+    const p = parts[name];
+    return !p?.data || p.days !== days || Boolean(p.updating);
+  });
+}
+
+/**
+ * STATS-THINKING-BOX-1: the one loading indicator, right under the window buttons: a moving bar with the window it
+ * loads, in place of the old "Updating …" lines and the bar on each tab. Gone in the same render the part for the
+ * chosen window arrives; a failed fetch or refresh shows its error line instead (statState, statUpdating), never a bar.
+ */
+function statLoading() {
+  if (t.stat.error) return null;
+  if (Object.values(t.stat.parts ?? {}).some((p) => p?.stale?.error)) return null;
+  const days = statDays();
+  const tab = typeof statTabNow === 'function' ? statTabNow() : 'cost';
+  if (!statWaiting(t.stat.parts ?? null, days, tab, t.stat.version)) return null;
+  const text = `Fetching the ${days}-day figures …`;
+  return typeof lazyPending === 'function'
+    ? lazyPending(text, { class: 'stat-loading' })
+    : el('p', { class: 'stat-state stat-loading', role: 'status', 'aria-busy': 'true', text });
+}
+/** A visible chip for a card whose window does not follow the header (Efficiency: 28 days, as ravenseat cost). */
+const windowChip = (days) => el('span', { class: 'stat-chip', text: `${days}d` });
+/**
+ * ST-C: the Efficiency rows the Cost detail fold shows (the CLI keeps all). Cost per task, first pass and right first time
+ * are a top tile; the build/review/fix split, your edits and the reviewer hit rate are cards on the tabs, so they are
+ * left out: no figure twice on the page.
+ */
+const COST_DETAIL = Object.freeze(['leadTime', 'overhead', 'unlinked']);
+/** ST-C: board words for the server's percentile jargon ("p50 3 h" reads "typical 3 h"). */
+const plainWords = (text) =>
+  String(text ?? '')
+    .replace(/\bp50\b/g, 'typical')
+    .replace(/\bp85\b/g, 'most within')
+    .replace(/\bp95\b/g, 'slow');
+/** ST-C: actual against estimate in words: 0.92 "8 % under estimate", 1.1 "10 % over estimate". */
+function estimateWords(ratio) {
+  if (ratio == null || !Number.isFinite(Number(ratio))) return null;
+  const p = Math.round((Number(ratio) - 1) * 100);
+  return p === 0 ? 'as estimated' : `${Math.abs(p)} % ${p < 0 ? 'under' : 'over'} estimate`;
+}
+
+/** ST-C tab Cost and tokens: what the days cost, where the money goes, the tokens, the models; three deep-dive folds. */
 function costSectionOf(d) {
   const n = d.keyFigures;
   const c = d.sections?.cost;
@@ -1046,9 +2333,14 @@ function costSectionOf(d) {
   const nightTotal = d.costPerDay.reduce((a, r) => a + r.night, 0);
   const nightShare = subTotal ? Math.round((nightTotal / subTotal) * 100) : 0;
   const orchNote = d.orchestratorDays?.note ?? null;
+  // cicd-RV75: the legend entry only when a bar carries an orchestrator part (not on 'empty' nor on 'error').
+  const orchShown = d.costPerDay.some((r) => (r.orchestrator ?? 0) > 0);
+  // cicd-RV75: the tasks of a client that reports no token use are left out of these figures; one visible line says so.
+  const notMeasured = d.notMeasured?.count ? d.notMeasured.line ?? null : null;
+  const notes = [orchNote, notMeasured].filter(Boolean).map((t) => ` ${t}`).join('');
   const cards = [
     graph(
-      'What do the days cost?',
+      'Cost per day',
       barGraph({
         rows: d.costPerDay.map((r) => ({
           day: r.day,
@@ -1060,7 +2352,7 @@ function costSectionOf(d) {
         series: [
           { key: 'dayPart', css: 's-day' },
           { key: 'night', css: 's-night' },
-          { key: 'orchestrator', css: 's-review' },
+          { key: 'orchestrator', css: 's-orchestrator' },
         ],
         format: axisMoney,
         tipsFor: (r) =>
@@ -1070,36 +2362,73 @@ function costSectionOf(d) {
           `Cost per day in the last ${d.windowDays} days: ${usd(costTotal)} in total, orchestrator ${usd(orchTotal)} of it, ` +
           `${nightShare} % of the subagents' cost at night (${night})` +
           (n.dailyBudget ? `, daily quota ${usd(n.dailyBudget)}.` : '.') +
-          (orchNote ? ` ${orchNote}` : ''),
+          notes,
         empty: `No cost logged in the last ${d.windowDays} days.`,
       }),
       [
         ['s-day', 'Day'],
         ['s-night', `Night (${night})`],
-        // No orchestrator reading in the window: no legend entry for a series that is not there.
-        ...(d.orchestratorDays?.state === 'empty' ? [] : [['s-review', 'Orchestrator']]),
+        // No orchestrator bar in the window (no reading, or it failed): no legend entry for a series that is not there.
+        ...(orchShown ? [['s-orchestrator', 'Orchestrator']] : []),
         ...(n.dailyBudget ? [['line-quota', 'Daily quota', true]] : []),
       ],
       {
         help: 'stat.chart.costDays',
-        // The orchestrator note (too few days, error) as visible text, not only in the chart's aria-label.
-        inline: `${nightShare} % at night.` + (orchNote ? ` ${orchNote}` : ''),
+        // The orchestrator note (too few days, error) and the not-measured line as visible text, not only in the
+        // chart's aria-label.
+        inline: `${nightShare} % at night.${notes}`,
         // The bars carry the orchestrator part, so "days over quota" counts the same total.
         crossed: chartCrossed('quota', { days: d.costPerDay.map((r) => r.usd + (r.orchestrator ?? 0)), quota: n.dailyBudget }),
       },
     ),
   ];
+  // BOARD-COST-PER-MERGE-DAY-1: right after Cost per day, the same window: each day's whole cost / the tasks merged
+  // that day. A day with cost and no merge has no bar and a "no merge" mark (never a divide by zero).
+  const perMerged = d.costPerMergedDay;
+  if (Array.isArray(perMerged)) {
+    const mergedSum = perMerged.reduce((a, r) => a + r.merged, 0);
+    const mergedCost = perMerged.reduce((a, r) => a + (r.merged > 0 ? r.cost : 0), 0);
+    const noMergeDays = perMerged.filter((r) => r.noMerge).length;
+    cards.push(
+      graph(
+        'Cost per merged task per day',
+        barGraph({
+          rows: perMerged.map((r) => ({ ...r, perTaskBar: r.perTask ?? 0 })),
+          series: [{ key: 'perTaskBar', css: 's-day' }],
+          format: axisMoney,
+          mark: (r) => (r.noMerge ? 'no merge' : null),
+          tipsFor: (r) =>
+            r.merged > 0
+              ? `${date(r.day)}: ${usd(r.perTask)} per merged task (cost ${usd(r.cost)}, ${r.merged} merged)`
+              : r.noMerge
+                ? `${date(r.day)}: no merge (cost ${usd(r.cost)})`
+                : `${date(r.day)}: no cost, no merge`,
+          summary:
+            `Cost per merged task per day in the last ${d.windowDays} days: ` +
+            (mergedSum ? `${usd(mergedCost / mergedSum)} per task on the days with a merge (${mergedSum} merged)` : 'no merged task') +
+            (noMergeDays ? `, ${plural(noMergeDays, 'day')} with cost and no merge.` : '.'),
+          empty: `No cost or merged task in the last ${d.windowDays} days.`,
+        }),
+        [['s-day', 'Per merged task']],
+        {
+          help: 'stat.chart.costPerMergedDay',
+          inline: noMergeDays ? `${plural(noMergeDays, 'day')} with cost and no merge.` : undefined,
+        },
+      ),
+    );
+  }
   if (c) {
     // Where does the money go: build, review and fix round per class (the tasks' measured cost.phases).
     cards.push(
       graph(
-        'Where does the money go?',
+        'Where the money goes',
         c.phases.length
           ? horizontalGraph({
               groups: c.phases.map((p) => ({
                 rows: [
                   {
                     label: p.class,
+                    labelTip: classTip(p.class),
                     strong: true,
                     parts: [
                       { val: p.build, css: 's-work' },
@@ -1107,7 +2436,7 @@ function costSectionOf(d) {
                       { val: p.fix, css: 's-fix' },
                     ],
                     text: usd(p.build + p.review + p.fix),
-                    tips: `${p.class}, ${p.tasks} task(s): build ${usd(p.build)}, review ${usd(p.review)}, fix rounds ${usd(p.fix)}`,
+                    tips: `${p.class}, ${plural(p.tasks, 'task')}: build ${usd(p.build)}, review ${usd(p.review)}, fix rounds ${usd(p.fix)}`,
                   },
                 ],
               })),
@@ -1123,12 +2452,12 @@ function costSectionOf(d) {
         [['s-work', 'Build'], ['s-review', 'Review'], ['s-fix', 'Fix rounds']],
         {
           help: 'stat.chart.costPhases',
-          inline: c.fixShare != null ? `Fix rounds ${c.fixShare} %.` : null,
+          inline: c.fixShare != null ? `Rework share ${c.fixShare} % (fix rounds).` : null,
           crossed: chartCrossed('fixShare', { share: c.fixShare }),
         },
       ),
       graph(
-        'What do we pay for in tokens?',
+        'Tokens and cache efficiency',
         barGraph({
           rows: c.tokenMix,
           series: [
@@ -1148,31 +2477,67 @@ function costSectionOf(d) {
         [['s-input', 'Input'], ['s-output', 'Output'], ['s-cache-read', 'Cache read'], ['s-cache-write', 'Cache write']],
         {
           help: 'stat.chart.tokens',
-          inline: c.cacheWriteShare != null ? `Cache write ${c.cacheWriteShare} %.` : null,
+          // ST-C: the cache expiries inline, only when there were any (their own chart is gone).
+          inline:
+            [
+              c.cacheWriteShare != null ? `Cache write ${c.cacheWriteShare} %.` : null,
+              (() => {
+                const rows = Array.isArray(c.cacheExpiry) ? c.cacheExpiry : [];
+                const n = rows.reduce((a, r) => a + (r.count ?? 0), 0);
+                const u = rows.reduce((a, r) => a + (r.usd ?? 0), 0);
+                return n > 0 ? `${plural(n, 'cache expiry', 'cache expiries')}${u > 0 ? `, about ${usd(u)} extra` : ''}.` : null;
+              })(),
+            ]
+              .filter(Boolean)
+              .join(' ') || null,
+          // ST-INSIGHT-ROLES: the 1 h vs 5 min cache line with its own "?".
+          lines: tokenCardLines(c.roles),
           crossed: chartCrossed('cacheWrite', { share: c.cacheWriteShare }),
         },
       ),
-      graph(
-        'How much does waiting cost?',
-        barGraph({
-          rows: c.cacheExpiry,
-          series: [{ key: 'count', css: 's-expiry' }],
-          format: (v) => counts(v, v % 1 ? 1 : 0),
-          tipsFor: (r) => `${date(r.day)}: ${r.count} cache expiries` + (r.usd ? `, about ${usd(r.usd)}` : ''),
-          summary: `Cache expiries per day, last ${d.windowDays} days, subagents only: ${c.cacheExpiry.reduce((a, r) => a + r.count, 0)} in total.`,
-          empty: `No cache expiries in the last ${d.windowDays} days.`,
-        }),
-        [['s-expiry', 'Cache expiries']],
-        {
-          help: 'stat.chart.cacheExpiry',
-          inline: (() => {
-            const u = c.cacheExpiry.reduce((a, r) => a + (r.usd ?? 0), 0);
-            return u > 0 ? `About ${usd(u)} extra.` : null;
-          })(),
-        },
+    );
+    // STATS-THINKING-BOX-1: the thinking share per role in its own card (only with the roles part of the data).
+    if (c.roles) cards.push(thinkingCard(c.roles));
+  }
+  // ST-INSIGHT-ROLES: role, model and effort with the fix rate; the older per-model card only without that data.
+  const models = rolesModelsCard(c, d.windowDays) ?? modelsCard(d.metrics);
+  if (models) cards.push(models);
+  const folds = [];
+  // ST-INSIGHT-HEALTH: the cost with no task by reason sits in the same fold, so it shows even without an expensive task.
+  const unlinked = unlinkedBody(c?.unlinked, d.windowDays);
+  if (expensiveFoldShown(c))
+    folds.push(
+      deepFold(
+        'expensive',
+        // cicd-RV108: with no expensive task the fold holds only the cost with no task, and says so.
+        c?.expensive?.length ? 'Most expensive tasks' : 'Cost with no task',
+        c?.expensive?.length
+          ? scrollBox(
+              metricsTableOf(
+                ['Task', 'Class', 'Cost', 'Fix rounds', 'Context max'],
+                c.expensive.slice(0, 5).map((x) => [x.id, { text: x.class ?? '-', tip: classTip(x.class) }, usd(x.usd), counts(x.fix_rounds), x.context_max ? thousand(x.context_max) : '-']),
+              ),
+            )
+          : null,
+        unlinked,
+        // The unlinked cost is a row of Cost detail (no figure twice): this line splits the rest.
+        n.costPerMerged?.source === 'time-log'
+          ? el('p', {
+              class: 'graph-remark',
+              text:
+                `Of the measured cost: merged ${usd(n.costPerMerged.parts.merged)}, cancelled ${usd(n.costPerMerged.parts.cancelled)}, ` +
+                `still open ${usd(n.costPerMerged.parts.open)}.`,
+            })
+          : null,
       ),
-      graph(
-        'Do the tracks come near the cap?',
+    );
+  if (c)
+    folds.push(
+      deepFold(
+        'context',
+        'Context cap and compactions',
+        graph(
+        'Tracks near the context cap',
         c.context.points.length
           ? dotStrip({
               points: c.context.points,
@@ -1186,37 +2551,16 @@ function costSectionOf(d) {
           inline:
             `${c.context.near} of ${c.context.points.length} near the cap` +
             (c.context.source === 'default' ? ' (the 300k default)' : ` (autoCompactWindow in ${c.context.source})`) +
-            (c.context.compactions ? `, ${c.context.compactions} compacted.` : '.'),
+            // ST-INSIGHT-HEALTH: with the split, the compactions are a line of their own below (also on an empty chart).
+            (!c.context.compactionSplit && c.context.compactions ? `, ${plural(c.context.compactions, 'compaction')}.` : '.'),
           crossed: chartCrossed('nearCap', { near: c.context.near, total: c.context.points.length }),
         },
-      ),
-    );
-  }
-  const list = [el('div', { class: 'graphs' }, cards)];
-  if (c?.expensive?.length)
-    list.push(
-      el(
-        'section',
-        { class: 'stat-card', 'aria-labelledby': 'expensive-stat-title' },
-        el('h4', { id: 'expensive-stat-title', class: 'stat-card-title', text: 'The most expensive tasks' }),
-        scrollBox(
-          metricsTableOf(
-            ['Task', 'Class', 'Cost', 'Fix rounds', 'Context max'],
-            c.expensive.map((x) => [x.id, x.class ?? '-', usd(x.usd), counts(x.fix_rounds), x.context_max ? thousand(x.context_max) : '-']),
-          ),
         ),
-        n.costPerMerged?.source === 'time-log'
-          ? el('p', {
-              class: 'graph-remark',
-              text:
-                `Of the measured cost: merged ${usd(n.costPerMerged.parts.merged)}, cancelled ${usd(n.costPerMerged.parts.cancelled)}, ` +
-                `still open ${usd(n.costPerMerged.parts.open)}, no task ${usd(n.costPerMerged.parts.unattributed)}.`,
-            })
-          : null,
+        compactionLine(c.context.compactionSplit) ? remarkLine(compactionLine(c.context.compactionSplit)) : null,
       ),
     );
-  if (d.metrics?.agents) list.push(transcriptMetricsSection(d.metrics, d.windowDays));
-  return statSection('cost', 'Cost and tokens', ...list);
+  folds.push(efficiencySectionOf(d));
+  return statSection('cost', 'Cost and tokens', el('div', { class: 'graphs stat-row' }, cards), ...folds);
 }
 
 /**
@@ -1227,12 +2571,11 @@ function costSectionOf(d) {
  */
 function plansFollowUp(p) {
   if (!p?.rows?.length) return null;
-  const hours = (m) => (m == null ? '-' : duration(m));
+  const hours = (m) => (m == null ? '-' : statDuration(m));
   const success = (r) => (r.question ? r.success ?? 'not answered' : '-');
   return el(
     'section',
-    { class: 'stat-card', 'aria-labelledby': 'plans-stat-title' },
-    el('h4', { id: 'plans-stat-title', class: 'stat-card-title', text: 'Did the plans hold?' }),
+    { class: 'stat-card', 'aria-label': 'Did the plans hold?' },
     scrollBox(
       metricsTableOf(
         ['Plan', 'Size', 'Estimate', 'Tasks + fix rounds', 'Estimated time', 'Measured time', 'Cost', 'Success'],
@@ -1266,7 +2609,7 @@ function plansFollowUp(p) {
     el('p', {
       class: 'graph-remark',
       text:
-        `${p.total} built plan(s), the last finished first. Actual is the tasks plus their fix rounds; 1.00 × is as ` +
+        `${plural(p.total, 'built plan')}, the last finished first. Actual is the tasks plus their fix rounds; 1.00 × is as ` +
         'estimated. A plan with a decision section asks once whether its success measure was met.',
     }),
     adviceLine('Far over the estimate for one size again and again: size those plans one step up, or split them.'),
@@ -1282,25 +2625,25 @@ function dialogNightsGraph(dn) {
   const rows = dn.perNight.map((p) => ({ day: p.night, minutes: p.minutes, waits: p.waits, alerted: p.alerted }));
   const nights = rows.length;
   const figure = graph(
-      'How long do dialogs wait at night?',
+      'Dialog waits at night',
       dn.waits
         ? barGraph({
             rows,
             series: [{ key: 'minutes', css: 's-night' }],
             format: (v) => counts(v, v % 1 ? 1 : 0),
-            tipsFor: (r) => `Night of ${date(r.day)}: ${r.minutes} min waiting, ${r.waits} wait(s), ${r.alerted} with an alert`,
+            tipsFor: (r) => `Night of ${date(r.day)}: ${r.minutes} min waiting, ${plural(r.waits, 'wait')}, ${r.alerted} with an alert`,
             summary:
               `Minutes a dialog waited inside the night window ${dn.nightWindow}, per night, last ${nights} nights: ` +
-              `${dn.minutes} min over ${dn.waits} wait(s), ${dn.alerted} with an alert.`,
+              `${dn.minutes} min over ${plural(dn.waits, 'wait')}, ${dn.alerted} with an alert.`,
           })
         : emptyChart(`No dialog waited inside the night window ${dn.nightWindow} in the last ${nights} nights.`),
       [['s-night', `Dialog minutes (night ${dn.nightWindow})`]],
       {
         help: 'stat.chart.dialogNights',
         inline:
-          `${counts(dn.minutes)} min over ${counts(dn.waits)} wait(s); ${counts(dn.alerted)} got an alert` +
+          `${counts(dn.minutes)} min over ${plural(dn.waits, 'wait')}; ${counts(dn.alerted)} got an alert` +
           (dn.capped ? `; ${counts(dn.capped)} stopped at the cap` : '') +
-          (dn.skipped ? `; ${counts(dn.skipped)} broken row(s) skipped` : '') +
+          (dn.skipped ? `; ${plural(dn.skipped, 'broken row')} skipped` : '') +
           '.',
       },
   );
@@ -1308,7 +2651,40 @@ function dialogNightsGraph(dn) {
   return figure;
 }
 
-/** Section B: does the queue shrink, how long does a task take, do the estimates hold, what stops work. */
+/**
+ * ST-C: permission prompts and night dialog waits. Both zero: one green line. Otherwise the card of the one that is not
+ * zero, and the green line for the other. Null when the server sent neither figure.
+ */
+function waitsBlock(d) {
+  const p = d.prompts;
+  const dn = d.dialogNights;
+  const days = p?.days ?? d.windowDays;
+  const promptsZero = !!p && !p.prompts;
+  const nightsZero = !!dn?.perNight && !dn.waits;
+  const ok = (text) => el('p', { class: 'stat-ok', text });
+  if (promptsZero && nightsZero)
+    return ok(`No permission prompts in the main session and no dialog waits at night in the last ${days} days.`);
+  if (p === undefined && !dn?.perNight) return null;
+  return el(
+    'div',
+    { class: 'graphs stat-row' },
+    promptsZero ? ok(`No permission prompts in the main session in the last ${days} days.`) : promptCard(p, d.windowDays),
+    nightsZero ? ok(`No dialog waited inside the night window ${dn.nightWindow} in the last ${dn.perNight.length} nights.`) : dialogNightsGraph(dn),
+  );
+}
+
+/**
+ * M20: the "Check time by parallel tracks" text when no bucket has five timed runs: each bucket with runs and its count,
+ * and the five a typical time needs (never "No timed check runs" while there are some).
+ */
+function concurrencyTooFew(buckets) {
+  const some = (buckets ?? []).filter((b) => b?.n);
+  if (!some.length) return 'No timed check runs in the window yet.';
+  const rows = some.map((b) => `${b.tracks} track${b.tracks === '1' ? '' : 's'}: ${plural(b.n, 'run')}`).join(', ');
+  return `Too few timed check runs for a typical time (it needs 5 per row): ${rows}.`;
+}
+
+/** ST-C tab Flow and speed: done and added, task cycle time, blockers beside guard decisions, prompts; Did the plans hold? */
 function flowSectionOf(d) {
   const n = d.keyFigures;
   const inOut = d.inOutPerDay ?? [];
@@ -1316,7 +2692,7 @@ function flowSectionOf(d) {
   const doneTotal = rows.reduce((a, r) => a + r.sum, 0);
   const inTotal = rows.reduce((a, r) => a + r.in, 0);
   const shrink = graph(
-    'Does the queue shrink?',
+    'Done and added per day',
     barGraph({
       rows,
       series: ['K', 'D', 'D+', 'U'].map((k) => ({ key: k, css: CLASS_CSS[k] })),
@@ -1326,7 +2702,7 @@ function flowSectionOf(d) {
       summary: `Finished per day, stacked per class, against added, last ${d.windowDays} days: ${doneTotal} finished and ${inTotal} added.`,
       empty: `Nothing finished or added in the last ${d.windowDays} days.`,
     }),
-    [...['K', 'D', 'D+', 'U'].map((k) => [CLASS_CSS[k], k]), ['s-in', 'Added', 'line']],
+    [...['K', 'D', 'D+', 'U'].map((k) => [CLASS_CSS[k], k, null, classTip(k)]), ['s-in', 'Added', 'line']],
     {
       help: 'stat.chart.queue',
       crossed: chartCrossed('queueGrows', { added: rows.map((r) => r.in), done: rows.map((r) => r.sum) }),
@@ -1342,25 +2718,26 @@ function flowSectionOf(d) {
             rows: [
               {
                 label: `${k.class} median`,
+                labelTip: classTip(k.class),
                 strong: true,
                 parts: [
                   { val: k.work.median ?? 0, css: 's-work' },
                   { val: k.review.median ?? 0, css: 's-review' },
                 ],
-                text: duration(sum(k)),
-                tips: `${k.class}, median of ${k.count}: work ${duration(k.work.median)} + review and merge ${duration(k.review.median)}`,
+                text: statDuration(sum(k)),
+                tips: `${k.class}, median of ${k.count}: work ${statDuration(k.work.median)} + review and merge ${statDuration(k.review.median)}`,
               },
             ],
             strokes:
               k.estimateAverage != null
-                ? [{ val: k.estimateAverage, css: 'line-estimate', tips: `${k.class}: estimated average ${duration(k.estimateAverage)}` }]
+                ? [{ val: k.estimateAverage, css: 'line-estimate', tips: `${k.class}: estimated average ${statDuration(k.estimateAverage)}` }]
                 : [],
           })),
           max: Math.max(1, ...classes.flatMap((k) => [sum(k), k.estimateAverage ?? 0])),
-          format: (v) => duration(v),
+          format: (v) => statDuration(v),
           summary:
             'Median time from start to done per class: ' +
-            classes.map((k) => `${k.class} ${duration(sum(k))}`).join(', ') +
+            classes.map((k) => `${k.class} ${statDuration(sum(k))}`).join(', ') +
             '. The line is the estimated average.',
           empty: 'No finished tasks with all the times yet.',
         })
@@ -1368,75 +2745,111 @@ function flowSectionOf(d) {
     [['s-work', 'Work'], ['s-review', 'Review and merge'], ['line-estimate', 'Estimated average', true]],
     {
       help: 'stat.chart.taskTime',
+      // ST-C: plain words, "Median 17 min · 8 % under estimate".
       inline:
-        `Median ${duration(n.cycleMedian)} over ${n.cycleCount} tasks` +
-        (n.accuracy == null ? '' : `; actual over estimate ${counts(n.accuracy, 2)} ×`) +
-        (d.excluded.class ? `; ${d.excluded.class} without all times left out.` : '.'),
+        [
+          n.cycleCount ? `Median ${statDuration(n.cycleMedian)} over ${plural(n.cycleCount, 'task')}` : null,
+          estimateWords(n.accuracy),
+          d.excluded?.class ? `${plural(d.excluded.class, 'task')} without all times left out` : null,
+        ]
+          .filter(Boolean)
+          .join(' · ') || null,
     },
   );
+  const plans = plansFollowUp(d.sections?.plans);
   return statSection(
     'flow',
-    'Flow',
-    el('div', { class: 'graphs' }, shrink, time, dialogNightsGraph(d.dialogNights)),
-    plansFollowUp(d.sections?.plans),
-    blockerTable(d.blockers),
-    promptCard(d.prompts, d.windowDays),
-    // The batch queue is work status, not statistics: one quiet line here instead of a tile.
-    n.batchQueue?.count
-      ? el('p', {
-          class: 'graph-remark',
-          text: `In the batch queue: ${counts(n.batchQueue.count)} tasks, ${counts(n.batchQueue.minutes)} content minutes in ${n.batchQueue.groups} group(s), ${n.batchQueue.readyOnes} ready for packing.`,
-        })
-      : null,
+    'Flow and speed',
+    el('div', { class: 'graphs stat-row' }, shrink, time),
+    el('div', { class: 'graphs stat-row' }, blockerTable(d.blockers, d.windowDays), guardTable(d.guards, d.windowDays, guardPage, (p) => (guardPage = p))),
+    waitsBlock(d),
+    plans ? deepFold('plans', 'Did the plans hold?', plans) : null,
   );
 }
 
-/** Section C: right first time, what the controls catch, which gates are worth the time, autonomy. */
+/**
+ * ST-C: Reviewers and controls: what the controls caught (by source and level), the deferred findings fixed, the catch
+ * report's top lines and the reviewer hit rate with its hints. Null when there is none of it.
+ */
+function reviewersCard(q, f) {
+  const sources = q?.findings?.sources ?? [];
+  const rv = f?.reviewers;
+  const ran = (rv?.rows ?? []).some((x) => x.runs > 0);
+  if (!sources.length && !ran) return null;
+  return el(
+    'section',
+    { class: 'stat-card', 'aria-labelledby': 'findings-stat-title' },
+    cardTitle('findings-stat-title', 'Reviewers and controls', 'stat.card.reviewers'),
+    sources.length
+      ? scrollBox(metricsTableOf(['Caught by', 'High', 'Medium', 'Low'], sources.map((x) => [x.source, counts(x.H), counts(x.M), counts(x.L)])))
+      : null,
+    q?.findings?.deferred
+      ? el('p', { class: 'graph-remark', text: `Deferred findings fixed: ${counts(q.findings.deferredFixed)} of ${counts(q.findings.deferred)}.` })
+      : null,
+    // GF-2: the top lines of the catch report (lib/findingStats.js); `ravenseat finding stats` prints all of it.
+    ...(q?.catches?.lines ?? []).map((t) => el('p', { class: 'graph-remark', text: t })),
+    ran ? scrollBox(reviewerTable(rv)) : null,
+    ...(rv?.hints ?? []).map((h) => el('p', { class: 'graph-remark', text: `Hint: ${h}.` })),
+    adviceLine('An optional reviewer without a fix in 20 runs can be turned off.', ['helpers']),
+  );
+}
+
+/**
+ * ST-C: Gate health: per check command the runs, the red and flaky ones, the typical and the slow time (too few under
+ * five runs), and the gates run twice. Null without a gate run in the window.
+ */
+function gateHealthCard(q, f) {
+  const g = q?.gates;
+  if (!g?.runs) return null;
+  const time = (c, x) => (c.runs < 5 ? 'too few' : x == null ? '-' : `${x} s`);
+  const twice = f?.gatesTwice;
+  return el(
+    'section',
+    { class: 'stat-card', 'aria-labelledby': 'gates-stat-title' },
+    cardTitle('gates-stat-title', 'Gate health', 'stat.card.gates'),
+    scrollBox(
+      metricsTableOf(
+        ['Command', 'Runs', 'Red', 'Flaky', 'Typical', 'Slow'],
+        g.commands.filter((c) => c.runs > 0).map((c) => [c.command, counts(c.runs), counts(c.red), counts(c.flaky), time(c, c.p50), time(c, c.p95)]),
+      ),
+    ),
+    el('p', {
+      class: 'graph-remark',
+      text:
+        `${plural(g.runs, 'check run')}, the slowest first. ` +
+        (g.neverRed.length
+          ? `Never red in ${g.minRuns} or more runs: ${g.neverRed.join(', ')}.`
+          : `No command has gone ${g.minRuns} runs without a red one.`),
+    }),
+    // CI-1: the skip rule's hits against the gates that ran again after a merge (the sentence comes from the server).
+    twice?.merges ? el('p', { class: 'graph-remark', text: `Checks run twice: ${counts(twice.ran_again)} of ${plural(twice.merges, 'merge')}. ${twice.text}` }) : null,
+    // ST-INSIGHT-HEALTH: the load (slower check or busy machine) and the top flaky files.
+    ...gateLoadLines(g).map(remarkLine),
+    adviceLine('Flaky: rerun them once before red counts. Never red and slow: consider moving it from the quick gate to the full gate.', ['gates.quick', 'gates.full']),
+  );
+}
+
+/** ST-C: the Brief effectiveness fold (EX-S3 fills it): rows of [figure, value]; hidden while empty. */
+function briefFold(b) {
+  if (!b?.rows?.length) return null;
+  return deepFold('briefs', 'Brief effectiveness', scrollBox(metricsTableOf(['Figure', 'Value'], b.rows.map((r) => [String(r.label ?? r[0] ?? ''), String(r.text ?? r[1] ?? '')]))));
+}
+
+/** ST-C tab Quality and autonomy: delivery quality beside your time, reviewers beside gate health; Brief effectiveness. */
 function qualitySectionOf(d) {
   const q = d.sections?.quality;
   const list = [];
-  if (d.flow) list.push(flowTable(d.flow, 'quality'), flowTable(d.flow, 'autonomy'));
-  if (q?.findings?.sources?.length)
-    list.push(
-      el(
-        'section',
-        { class: 'stat-card', 'aria-labelledby': 'findings-stat-title' },
-        el('h4', { id: 'findings-stat-title', class: 'stat-card-title', text: 'Do the controls catch anything?' }),
-        scrollBox(metricsTableOf(['Caught by', 'H', 'M', 'L'], q.findings.sources.map((x) => [x.source, String(x.H), String(x.M), String(x.L)]))),
-        el('p', { class: 'graph-remark', text: `Deferred findings fixed: ${q.findings.deferredFixed} of ${q.findings.deferred}.` }),
-        // GF-2: the top lines of the catch report (lib/findingStats.js); `ravenseat finding stats` prints all of it.
-        ...(q.catches?.lines ?? []).map((t) => el('p', { class: 'graph-remark', text: t })),
-        adviceLine('A reviewer type without a fix in 20 runs can be turned off.', ['reviewers']),
-      ),
-    );
-  if (q?.gates?.runs)
-    list.push(
-      el(
-        'section',
-        { class: 'stat-card', 'aria-labelledby': 'gates-stat-title' },
-        el('h4', { id: 'gates-stat-title', class: 'stat-card-title', text: 'Which gates are worth the time?' }),
-        scrollBox(
-          metricsTableOf(
-            ['Command', 'Runs', 'Red', 'Flaky', 'p50', 'p95'],
-            q.gates.commands.map((c) => [c.command, counts(c.runs), counts(c.red), counts(c.flaky), c.p50 == null ? '-' : `${c.p50} s`, c.p95 == null ? '-' : `${c.p95} s`]),
-          ),
-        ),
-        el('p', {
-          class: 'graph-remark',
-          text:
-            `${q.gates.runs} gate runs, slowest p95 first. ` +
-            (q.gates.neverRed.length
-              ? `Never red in ${q.gates.minRuns} or more runs: ${q.gates.neverRed.join(', ')}.`
-              : `No command has gone ${q.gates.minRuns} runs without a red one.`),
-        }),
-        adviceLine('Flaky: rerun them once before red counts. Never red and slow: consider moving it to the full gate.', ['gates.flakyRerun']),
-      ),
-    );
+  const a = d.sections?.autonomy ?? null;
+  if (d.flow) list.push(el('div', { class: 'graphs stat-row' }, deliveryCard(d.flow, q?.ci), autonomyCard(d.flow, a, d.windowDays)));
+  else if (a) list.push(el('div', { class: 'graphs stat-row' }, autonomyCard({}, a, d.windowDays)));
+  const lower = [reviewersCard(q, d.flow), gateHealthCard(q, d.flow)].filter(Boolean);
+  if (lower.length) list.push(el('div', { class: 'graphs stat-row' }, lower));
   if (!list.length) list.push(el('p', { class: 'empty', text: 'No flow figures, findings or gate runs yet.' }));
-  return statSection('quality', 'Quality', ...list);
+  list.push(briefFold(d.sections?.briefs));
+  return statSection('quality', 'Quality and autonomy', ...list);
 }
 
-/** Section D: is the machine the bottleneck, do the tracks wait on a gate slot, do more tracks pay off. */
+/** ST-C tab Machine and health: starts held back, the wait for a check slot, check time by tracks; two deep-dive folds. */
 function machineSectionOf(d) {
   const m = d.sections?.machine;
   const list = [];
@@ -1446,9 +2859,9 @@ function machineSectionOf(d) {
     list.push(
       el(
         'div',
-        { class: 'graphs' },
+        { class: 'graphs stat-row' },
         graph(
-          'Is the machine the bottleneck?',
+          'Starts held back by memory',
           barGraph({
             rows: m.load,
             series: [
@@ -1467,11 +2880,11 @@ function machineSectionOf(d) {
             help: 'stat.chart.machine',
             inline:
               (minFree.length ? `Lowest free memory ${Math.min(...minFree)} %` : 'No free memory reading yet') +
-              (m.lowestGateFree != null ? `, during a gate ${m.lowestGateFree} %.` : '.'),
+              (m.lowestGateFree != null ? `, during a check ${m.lowestGateFree} %.` : '.'),
           },
         ),
         graph(
-          'Do the tracks wait on a gate slot?',
+          'Wait for a check slot',
           lineGraph({
             rows: m.gateWait.map((r) => ({ day: r.day, p50: r.p50 ?? 0, p95: r.p95 ?? 0, n: r.n })),
             series: [
@@ -1479,41 +2892,43 @@ function machineSectionOf(d) {
               { key: 'p95', css: 's-p95' },
             ],
             format: (v) => `${counts(v)} s`,
-            tipsFor: (r) => `${date(r.day)}: ${r.n} gate runs, wait p50 ${r.p50} s, p95 ${r.p95} s`,
-            summary: `Gate queue wait per day: p50 ${m.waitAll.p50 ?? 0} s and p95 ${m.waitAll.p95 ?? 0} s over ${m.waitAll.n} runs.`,
-            empty: `No gate waited for a slot in the last ${d.windowDays} days.`,
+            tipsFor: (r) => `${date(r.day)}: ${plural(r.n, 'check run')}, typical wait ${r.p50} s, slow ${r.p95} s`,
+            summary: `Wait for a check slot per day: typical ${m.waitAll.p50 ?? 0} s and slow ${m.waitAll.p95 ?? 0} s over ${plural(m.waitAll.n, 'run')}.`,
+            empty: `No check waited for a slot in the last ${d.windowDays} days.`,
           }),
-          [['s-p50', 'p50', 'line'], ['s-p95', 'p95', 'line']],
+          [['s-p50', 'Typical', 'line'], ['s-p95', 'Slow (1 in 20)', 'line']],
           {
             help: 'stat.chart.gateWait',
-            inline: `Over ${m.waitAll.n} runs: wait p95 ${m.waitAll.p95 ?? 0} s, gate time p50 ${m.gateAll.p50 ?? 0} s.`,
+            inline: `Over ${plural(m.waitAll.n, 'run')}: slow wait ${m.waitAll.p95 ?? 0} s, a typical check ${m.gateAll.p50 ?? 0} s.`,
             crossed: chartCrossed('gateWait', { waitP95: m.waitAll.p95, gateP50: m.gateAll.p50 }),
           },
         ),
         graph(
-          'Do more tracks pay off?',
+          'Check time by parallel tracks',
           m.byConcurrency.some((b) => b.n)
             ? horizontalGraph({
                 groups: [
                   {
+                    // ST-C: under five runs a typical time says too few, not a number.
                     rows: m.byConcurrency.map((b) => ({
                       label: `${b.tracks} track${b.tracks === '1' ? '' : 's'}`,
-                      parts: [{ val: b.p50 ?? 0, css: 's-gate' }],
-                      text: b.n ? `${b.p50} s` : 'no runs',
-                      tips: `${b.tracks} running: gate time p50 ${b.p50 ?? '-'} s over ${b.n} runs`,
+                      parts: [{ val: b.n >= 5 ? b.p50 ?? 0 : 0, css: 's-gate' }],
+                      text: !b.n ? 'no runs' : b.n < 5 ? 'too few' : `${b.p50} s`,
+                      tips: `${b.tracks} running: typical check time ${b.p50 ?? '-'} s over ${plural(b.n, 'run')}`,
                     })),
                   },
                 ],
-                max: Math.max(1, ...m.byConcurrency.map((b) => b.p50 ?? 0)),
+                max: Math.max(1, ...m.byConcurrency.map((b) => (b.n >= 5 ? b.p50 ?? 0 : 0))),
                 format: (v) => `${counts(v)} s`,
                 summary:
-                  'Gate time p50 by tracks running at the same time: ' +
-                  m.byConcurrency.map((b) => `${b.tracks}: ${b.n ? `${b.p50} s` : 'no runs'}`).join(', ') +
+                  'Typical check time by tracks running at the same time: ' +
+                  m.byConcurrency.map((b) => `${b.tracks}: ${!b.n ? 'no runs' : b.n < 5 ? 'too few runs' : `${b.p50} s`}`).join(', ') +
                   '.',
-                empty: 'No timed gate runs in the window yet.',
+                // M20: every bucket under five runs draws no bar; say so with the run counts, not "no runs".
+                empty: concurrencyTooFew(m.byConcurrency),
               })
-            : emptyChart('No timed gate runs in the window yet.'),
-          [['s-gate', 'Gate time p50']],
+            : emptyChart('No timed check runs in the window yet.'),
+          [['s-gate', 'Typical check time']],
           { help: 'stat.chart.concurrency' },
         ),
       ),
@@ -1521,14 +2936,26 @@ function machineSectionOf(d) {
         class: 'graph-remark',
         text: d.sections.settings?.machineSampleMin
           ? `Machine samples every ${d.sections.settings.machineSampleMin} min while the board runs.`
-          : 'Readings come from fill, start and gate runs.',
+          : 'Readings come from fill, start and check runs.',
       }),
     );
-  }
-  // Guard decisions at the very bottom, folded (a weekly look, not a daily one).
-  list.push(el('details', { class: 'stat-fold' }, el('summary', { text: 'Guard decisions last 7 days' }), guardTable(d.guards)));
-  if (d.stuckWeeks && Object.keys(d.stuckWeeks).length) list.push(el('details', { class: 'stat-fold' }, el('summary', { text: 'Stuck sweep fixes per week' }), metricsTableOf(['Week', 'Fixes'], Object.entries(d.stuckWeeks).sort(([a], [b]) => (a < b ? 1 : -1)).slice(0, 8).map(([w, c]) => [w, Object.entries(c).map(([s, n]) => `${s} ${n}`).join(', ')]))));
-  return statSection('machine', 'Machine', ...list);
+  } else list.push(el('p', { class: 'empty', text: 'No machine readings in the window yet.' }));
+  const errors = toolErrorsBody(d.metrics);
+  // ST-INSIGHT-HEALTH: the per-turn token table in the same fold.
+  const turns = turnCheckBody(m?.turnCheck);
+  if (errors || turns) list.push(deepFold('errors', 'Tool errors, API errors and the per-turn watchdog', [...(errors ?? []), ...(turns ?? [])]));
+  const weeks = Object.entries(d.stuckWeeks ?? {})
+    .sort(([a], [b]) => (a < b ? 1 : -1))
+    .slice(0, 8);
+  if (weeks.length)
+    list.push(
+      deepFold(
+        'stuck',
+        'Stuck sweep fixes per week, last 8 weeks',
+        metricsTableOf(['Week', 'Fixes'], weeks.map(([w, c]) => [w, Object.entries(c).map(([s, n]) => `${s} ${n}`).join(', ')])),
+      ),
+    );
+  return statSection('machine', 'Machine and health', ...list);
 }
 
 /**
@@ -1541,23 +2968,17 @@ function machineSectionOf(d) {
 function efficiencySectionOf(d, error = null) {
   const body = (text, busy = false) =>
     el('p', { class: 'empty', role: 'status', 'aria-busy': busy ? 'true' : null, text });
+  // ST-C: a closed deep-dive fold at the bottom of Cost and tokens, its window as a chip in the summary.
+  const fold = (days, ...content) => deepFold('efficiency', ['Cost detail ', days ? windowChip(days) : null], ...content);
   if (!d)
-    return statSection(
-      'efficiency',
-      'Efficiency',
-      error ? body(`Could not build the efficiency figures: ${error}`) : body('Fetching the efficiency figures …', true),
-    );
+    return fold(null, error ? body(`Could not build the cost detail: ${error}`) : body('Fetching the cost detail …', true));
   const e = d.sections?.efficiency;
   if (!d.sections || !e || e.error)
-    return statSection(
-      'efficiency',
-      'Efficiency',
-      body(`Could not build the efficiency figures${e?.error ? `: ${e.error}` : ' (see the board server log)'}.`),
-    );
-  if (e.empty)
-    return statSection('efficiency', 'Efficiency', body(`No task accepted and no cost measured in the last ${e.days} days yet.`));
+    return fold(null, body(`Could not build the cost detail${e?.error ? `: ${e.error}` : ' (see the board server log)'}.`));
+  if (e.empty) return fold(e.days, body(`No task accepted and no cost measured in the last ${e.days} days yet.`));
   const rows = [];
-  for (const x of e.items) {
+  // ST-C: only lead time, overhead and the unlinked cost; every other item is a tile or a card already (COST_DETAIL).
+  for (const x of e.items.filter((i) => COST_DETAIL.includes(i.key))) {
     const helpId = `eff-help-${x.key}`;
     const help = el(
       'tr',
@@ -1583,19 +3004,23 @@ function efficiencySectionOf(d, error = null) {
         'tr',
         { class: x.key === 'unlinked' ? 'eff-row eff-unlinked' : 'eff-row', 'data-key': x.key },
         el('th', { scope: 'row' }, x.label + (x.estimate ? ' (estimate)' : ''), ' ', toggle),
-        el('td', { text: x.text }),
-        el('td', { text: [x.tokens, x.detail].filter(Boolean).join(' · ') || '-' }),
+        el('td', { text: plainWords(x.text) }),
+        el('td', { text: plainWords([x.tokens, x.detail].filter(Boolean).join(' · ')) || '-' }),
       ),
       help,
     );
   }
-  return statSection(
-    'efficiency',
-    'Efficiency',
+  return fold(
+    e.days,
     el(
       'section',
       { class: 'stat-card', 'aria-labelledby': 'efficiency-stat-title' },
-      el('h4', { id: 'efficiency-stat-title', class: 'stat-card-title', text: `Is the work worth what it costs? Last ${e.days} days` }),
+      el(
+        'h4',
+        { id: 'efficiency-stat-title', class: 'stat-card-title' },
+        `Last ${e.days} days, the same as ravenseat cost `,
+        toggletip('stat.efficiency.window', { label: 'Cost detail' }),
+      ),
       scrollBox(
         el(
           'table',
@@ -1608,47 +3033,139 @@ function efficiencySectionOf(d, error = null) {
           el('tbody', null, rows),
         ),
       ),
-      el('p', {
-        class: 'graph-remark',
-        text: '$ is list price from the tokens, not the invoice. The same figures as the Efficiency lines of ravenseat cost.',
-      }),
       adviceLine('Unlinked cost above 25 %: give every track a task id; no session rows: turn the status line on (ravenseat setup --settings).'),
     ),
   );
 }
 
-function drawStatistics() {
-  const d = t.stat.data;
-  GW = graphWidth();
-  // B30: a one-line header with the "?", drawn while the figures load too.
-  main.append(
-    el('div', { class: 'stat-head' }, el('h2', { class: 'decide-heading', text: 'Statistics' }), roomHelp('statistics', 'Statistics')),
+/** ST-C: the four tab panels under the tiles, in tab order (the Cost detail fold sits at the bottom of Cost and tokens). */
+function lowerSections(d) {
+  return [costSectionOf(d), flowSectionOf(d), qualitySectionOf(d), machineSectionOf(d)].filter(Boolean);
+}
+/** The Set of section ids (tabs) drawn: the targets the Needs attention links may open. */
+function sectionTargets(lower) {
+  const out = new Set();
+  for (const p of lower) {
+    const tab = statSectionTab(p);
+    if (tab) out.add(tab);
+    // ST-INSIGHT-HEALTH: the deep-dive folds drawn inside a panel are targets too (an item may open one, as 'errors').
+    const folds = typeof p?.querySelectorAll === 'function' ? p.querySelectorAll('details.stat-deep') : [];
+    for (const f of folds) {
+      const id = statSectionTab(f);
+      if (id) out.add(id);
+    }
+  }
+  return out;
+}
+/**
+ * ST-B: the line under the header while the figures on the page are not the latest. A failed fetch says so even with
+ * older figures on the page (role alert); after a window pick, until the new window's answer arrives (the pick drops
+ * the version, the answer sets it), it says the page is updating (role status). Null when the figures are current.
+ */
+function statState(d) {
+  if (!d) return null;
+  const shown = Number(d.windowDays) || 14;
+  if (t.stat.error)
+    return el('p', {
+      class: 'stat-state stat-state-error',
+      role: 'alert',
+      text: `Could not update the statistics: ${t.stat.error}. The figures below are from the last answer (${shown} days).`,
+    });
+  // STATS-THINKING-BOX-1: waiting for the picked window is the bar under the window buttons (statLoading), not a line.
+  return null;
+}
+
+// ---- STATS-INSTANT-1: the frame first, each part as it arrives ---------------------------------------------------
+/** The tab panel builders, by tab (each reads only its own part: data/statistics.mjs statPart). */
+const STAT_SECTION_OF = Object.freeze({ cost: costSectionOf, flow: flowSectionOf, quality: qualitySectionOf, machine: machineSectionOf });
+/** A placeholder block (the Checks view's skeleton classes: the board's tokens, still for reduced motion). */
+function statSkeleton(rows = 4) {
+  const row = (wide) => el('span', { class: `checks-skeleton-row${wide ? ' checks-skeleton-mid' : ''}` });
+  return el(
+    'div',
+    { class: 'checks-skeleton', 'aria-hidden': 'true' },
+    el('span', { class: 'checks-skeleton-bar checks-skeleton-heading' }),
+    el('div', { class: 'checks-skeleton-table' }, ...Array.from({ length: rows }, (_, i) => row(i % 2 === 1))),
   );
-  if (!d) {
-    main.append(
-      el('p', {
-        class: 'empty',
-        text: t.stat.error ? `Could not build the statistics: ${t.stat.error}` : 'Fetching the statistics …',
-      }),
-      // EFF-0b: the Efficiency block has its own loading and error state.
-      efficiencySectionOf(null, t.stat.error ?? null),
-    );
+}
+/** The five tiles' frame while the summary is on its way: their names, "…" for the value. */
+function topRowSkeleton() {
+  const names = ['Cost per merged task', 'Done vs added per day', 'Right first time', 'Open questions', 'Quota'];
+  return el('section', { class: 'keyFigures', 'aria-label': 'Key figures', 'aria-busy': 'true' }, names.map((n) => tile(n, '…', 'fetching')));
+}
+/** A tab's panel while its part is on its way: the same panel (id, role, label), busy, with a status line and placeholders. */
+function sectionSkeleton(tab) {
+  const label = STAT_TABS.find((x) => x.key === tab)?.label ?? tab;
+  const panel = statSection(tab, label, el('p', { class: 'empty', role: 'status', text: `Fetching ${label} …` }), statSkeleton());
+  panel.setAttribute('aria-busy', 'true');
+  return panel;
+}
+/** The data of one part for the shown window's page: the part the server sent, else null (its skeleton is drawn). */
+function statPartData(name) {
+  const p = t.stat.parts?.[name];
+  if (p?.data) return p.data;
+  // The whole answer (an older server, or a test that sets t.stat.data alone) holds every part.
+  return name === 'summary' || !t.stat.parts ? (t.stat.data ?? null) : null;
+}
+/** The four tab panels: each from its own part, or its skeleton while the part is on its way. */
+function partSections() {
+  return STAT_TABS.map((x) => {
+    const d = statPartData(x.key);
+    // STATS-THINKING-BOX-1: no bar per tab; the one loading bar sits under the window buttons (statLoading).
+    return d ? STAT_SECTION_OF[x.key](d) : sectionSkeleton(x.key);
+  });
+}
+/**
+ * A failed server refresh: its reason and the time of the figures shown (role alert). STATS-THINKING-BOX-1: a refresh
+ * on its way is the bar under the window buttons (statLoading), so no "Updating …" line here.
+ */
+function statUpdating() {
+  const parts = Object.values(t.stat.parts ?? {});
+  if (t.stat.error) return null;
+  // The server's refresh failed: its reason and the time of the figures shown (not "Updating …" forever).
+  const stale = parts.find((p) => p?.stale?.error)?.stale;
+  if (stale) {
+    const when = new Date(stale.since);
+    const at = Number.isNaN(when.getTime()) ? 'the last answer' : when.toLocaleString();
+    return el('p', { class: 'stat-state stat-state-error', role: 'alert', text: `Could not refresh: ${stale.error}; showing data from ${at}.` });
+  }
+  return null;
+}
+
+function drawStatistics() {
+  const d = statPartData('summary');
+  GW = graphWidth();
+  // B30: a one-line header with the "?", drawn while the figures load too. ST-B: with the window choice and price note.
+  main.append(statHead());
+  // STATS-THINKING-BOX-1: the one loading bar, right under the window buttons (null once the chosen window is in).
+  const loading = statLoading();
+  if (loading) main.append(loading);
+  refocusWindow(main);
+  const anyPart = d || STAT_TABS.some((x) => statPartData(x.key));
+  if (!anyPart && t.stat.error) {
+    main.append(el('p', { class: 'empty', role: 'alert', text: `Could not build the statistics: ${t.stat.error}` }));
     return;
   }
+  // STATS-INSTANT-1: the frame at once (tiles, tabs and a skeleton per panel), each part filled in as it arrives.
+  // ST-B: the sections first, so the strip links only to the ones on the page.
+  const lower = partSections();
+  const targets = sectionTargets(lower);
   main.append(
-    topRow(d),
-    // The forecast (lib/queueForecast.js, the same as `ravenseat forecast` and the box in Focus).
-    ...(d.forecast?.text ? [el('p', { class: 'stat-forecast', text: `Forecast: ${d.forecast.text}` })] : []),
-    efficiencySectionOf(d),
-    costSectionOf(d),
-    flowSectionOf(d),
-    qualitySectionOf(d),
-    machineSectionOf(d),
+    // ST-B: append() turns null into "null", so the state line, the strip (null when nothing fires) and the Focus
+    // line are filtered.
+    ...(d
+      ? [statState(d) ?? statUpdating(), attentionStrip(d, targets), topRow(d), statFocusLine(d)]
+      : [loading ? null : el('p', { class: 'empty', role: 'status', text: 'Fetching the statistics …' }), topRowSkeleton()]
+    ).filter(Boolean),
+    // ST-C: the four sub-tabs under the tiles, then their panels (one shown).
+    statTabList(),
+    ...lower,
     // append() turns null into the text "null", so the remark is only added when it exists.
-    ...(d.timeLogError
+    ...(d?.timeLogError
       ? [el('p', { class: 'graph-remark', text: `Could not find the time log (${d.timeLogError}); cost and context missing.` })]
       : []),
   );
   // Now that the cards are on the page: each chart at its own card's width.
   fitCharts(main);
+  refocusTab(main);
 }

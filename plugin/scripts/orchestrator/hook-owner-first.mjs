@@ -236,7 +236,7 @@ export function ownerFirstNote(p, { lineNotes = true } = {}) {
   try {
     // AUD-B3-7 (C4): this hook's own process (main below) runs no owner call check, so it has no line notes to take and
     // does not load lib/approvalAsk.js for them (about 12 ms on every non-shell tool call).
-    if (lineNotes) line = require('./lib/approvalAsk.js').takeOwnerLineNotes();
+    if (lineNotes) line = require('./lib/approval/lineNotes.js').takeOwnerLineNotes();
   } catch {
     line = []; // error-ignored: the step's own note stands
   }
@@ -261,7 +261,7 @@ export function ownerFirstDeny(p) {
   // spend the owner line for it (lib/approvalAsk.js holdOwnerSpend); the retry after the answer passes on the same line.
   if (d && p?.transcript) {
     try {
-      require('./lib/approvalAsk.js').holdOwnerSpend(p.transcript);
+      require('./lib/approval/spend.js').holdOwnerSpend(p.transcript);
     } catch {
       // error-ignored: without the hold the line is spent as before; the refusal stands
     }

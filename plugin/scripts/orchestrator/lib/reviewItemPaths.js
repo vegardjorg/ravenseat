@@ -12,12 +12,12 @@
 // =============================================================
 'use strict';
 
-/** A path with slashes, no "./" in front, no "/" at the end. */
-const norm = (p) =>
-  String(p ?? '')
-    .trim()
-    .replace(/\\/g, '/')
-    .replace(/^(\.\/)+/, '');
+/**
+ * The owned_files spelling of a path (cicd-RV66: the one canonical helper, lib/ownedFilesAdd.js norm, not a copy):
+ * forward slashes, no "." or empty segment, a trailing "/" kept for a folder, a leading "/" and ".." kept for the checks
+ * below. Required lazily, so this module stays light for callers that never resolve a path.
+ */
+const norm = (p) => require('./ownedFilesAdd.js').norm(p);
 
 /**
  * The repo path for one finding file, or null to leave it out of owned_files. `baseFiles` not a list (git could not list

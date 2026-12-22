@@ -72,6 +72,8 @@ const dTask = (extra: Record<string, unknown> = {}) => ({
   mission: 'Change lib/store.js, see https://example.com/x.js, and look in src/widgets/ and README.md.',
   ...extra,
 });
+/** TASKQ-MISSION-1: a "Failure paths" section, so add's FP1 line stays out of a test about another warning. */
+const FP_NONE = '\nFailure paths: none (a test fixture).';
 
 describe('the checks before a task starts, at add and start', () => {
   it('add warns about named paths, empty ownership and the missing size, and adds the task', () => {
@@ -82,6 +84,8 @@ describe('the checks before a task starts, at add and start', () => {
     expect(r.out).not.toContain('example.com');
     expect(r.out).toContain('WARNING: D1: class D with no owned_files');
     expect(r.out).toContain('WARNING: D1: class D without content_min (size not set)');
+    // TASKQ-MISSION-1: no "Failure paths" section is its own line (the tests below set one, so it stays out of theirs).
+    expect(r.out).toContain('WARNING: D1: FP1 class D mission has no "Failure paths" section');
     const t = p.tasks().find((x) => x.id === 'D1')!;
     expect(t.content_min).toBeNull();
   });
@@ -89,7 +93,7 @@ describe('the checks before a task starts, at add and start', () => {
   it('a task that owns what its mission names gets no path line', () => {
     const p = setup();
     // PLAN-1: lib/store.js is not on the base branch, so it is marked new (without new_files it gets the owned-path line).
-    const r = p.run('add', '--json', JSON.stringify(dTask({ owned_files: ['lib/store.js', 'src/widgets/'], new_files: ['lib/store.js'], reads: ['README.md'], content_min: 40, acceptance: ['The store keeps one row (test)'] })));
+    const r = p.run('add', '--json', JSON.stringify(dTask({ mission: dTask().mission + FP_NONE, owned_files: ['lib/store.js', 'src/widgets/'], new_files: ['lib/store.js'], reads: ['README.md'], content_min: 40, acceptance: ['The store keeps one row (test)'] })));
     expect(r.code, r.error).toBe(0);
     expect(r.out).not.toContain('WARNING: D1');
     expect(p.tasks()[0].content_min).toBe(40);
@@ -97,7 +101,7 @@ describe('the checks before a task starts, at add and start', () => {
 
   it('a D task without criteria gets the line at add and start; --no-criteria-reason is stored and quiets it (PS-7)', () => {
     const p = setup();
-    const owned = { owned_files: ['lib/store.js', 'src/widgets/'], new_files: ['lib/store.js'], reads: ['README.md'], content_min: 40 };
+    const owned = { mission: dTask().mission + FP_NONE, owned_files: ['lib/store.js', 'src/widgets/'], new_files: ['lib/store.js'], reads: ['README.md'], content_min: 40 };
     const r = p.run('add', '--json', JSON.stringify(dTask(owned)));
     expect(r.code, r.error).toBe(0);
     expect(r.out).toContain('WARNING: D1: class D with no acceptance and no done_when');

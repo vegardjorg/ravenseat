@@ -480,8 +480,16 @@ function read(root, { since = null, includeArchive = false } = {}) {
     parseFile(f, out);
   }
   // The latest follow-up per key wins (the file order is the write order).
-  const latest = new Map();
-  for (const u of out.updates) latest.set(u.item, u);
+  // RV-RECURSION-STOP-1: scope review-item follow-ups by (task, item) or unique row id F-<n> so a common review item
+  // key like `reviewer-security#2:M1` never collides across tasks; keep legacy unscoped lookup only for old rows.
+  const latestById = new Map();
+  const latestByTask = new Map();
+  const latestLegacy = new Map();
+  for (const u of out.updates) {
+    if (ID.test(String(u.item))) latestById.set(u.item, u);
+    else if (typeof u.task === 'string' && u.task) latestByTask.set(`${u.task}\u0000${u.item}`, u);
+    else latestLegacy.set(u.item, u);
+  }
   // The stage follow-ups (GF-1 import) by row id; a stage the row was written with is never replaced.
   const stageOf = new Map();
   for (const u of out.stages) if (STAGES.includes(u.stage)) stageOf.set(u.item, u.stage);
@@ -491,7 +499,10 @@ function read(root, { since = null, includeArchive = false } = {}) {
   const rows = out.rows
     .filter((r) => sinceMs == null || !Number.isFinite(sinceMs) || Date.parse(r.time) >= sinceMs)
     .map((r) => {
-      const u = (r.item != null && latest.get(r.item)) || latest.get(r.id);
+      const u =
+        latestById.get(r.id) ||
+        (r.task != null && r.item != null ? latestByTask.get(`${r.task}\u0000${r.item}`) : null) ||
+        (r.item != null ? latestLegacy.get(r.item) : null);
       let merged = u ? { ...r, fixed_by: u.fixed_by } : r;
       if (verdictOf.has(r.id)) merged = { ...merged, verdict: verdictOf.get(r.id) };
       return merged.stage == null && stageOf.has(r.id) ? { ...merged, stage: stageOf.get(r.id) } : merged;
@@ -589,8 +600,10 @@ function setFixedBy(root, item, commit, o = {}) {
   if (!key || !TOKEN.test(key)) throw fail('item', 'is required (an item key or a row id)');
   const fixedBy = sha('sha', commit);
   if (!fixedBy) throw fail('sha', 'is required');
+  const task = o.task != null ? String(o.task).trim() : '';
+  if (o.task != null && (!task || !TOKEN.test(task))) throw fail('task', 'must be a valid task id');
   const file = fileOf(root);
-  const row = { update: 'fixed_by', item: key, fixed_by: fixedBy, time: utc(o.now ?? Date.now()) };
+  const row = { update: 'fixed_by', item: key, ...(task ? { task } : {}), fixed_by: fixedBy, time: utc(o.now ?? Date.now()) };
   withLock(file, () => require('./store/logBackend.js').append(file, row, { rotate: 'monthly', now: o.now ?? Date.now() }), o.waitMs);
   return row;
 }

@@ -96,6 +96,36 @@ describe('trackTaskFor and trackBlock', () => {
   });
 });
 
+// M3 (review 18.12): the track restore swaps the owned line by position and stays under 9,500 characters, keeping the tail.
+describe('trackRestoreText', () => {
+  const task = { id: 'A-3', title: 'dollars', branch: 'queue/A-3', acceptance: ['a works'], done_when: 'npx vitest run tests/a.test.ts' };
+  const block = CR.trackBlock({ ...task, owned_files: [] }, { branch: 'queue/A-3', status: [' M x.js'], commits: ['abc123 one'] });
+
+  it('keeps $ patterns in paths as written', () => {
+    const files = "- Owned files (3): routes/$id.tsx, a/$$b.ts, c/$&-$'-$`.ts";
+    const t = CR.trackRestoreText({ block, files });
+    expect(t).toContain(files);
+    expect(t).not.toContain(CR.OWNED_NONE);
+    expect(t.startsWith('[hook-after-compact] Your queue track after the compaction')).toBe(true);
+    expect(t.endsWith(CR.SHELL_GIT_BLOCK)).toBe(true);
+  });
+
+  it('caps the total at 9,500 characters by cutting only the file lines; the tail and the shell block stay', () => {
+    const owned = Array.from({ length: 600 }, (_, i) => `src/a/very/long/folder/name/owned-${i}.tsx`);
+    const files = `- Owned files (${owned.length}): ${owned.join(', ')}\n- Mission: prompt-A-3.md`;
+    expect(files.length).toBeGreaterThan(CR.TRACK_RESTORE_MAX);
+    const t = CR.trackRestoreText({ block, files });
+    expect(t.length).toBeLessThanOrEqual(CR.TRACK_RESTORE_MAX);
+    for (const w of ['- Acceptance: 1. a works', '- Done command: `npx vitest run tests/a.test.ts`', '- git status --short:', ' M x.js', 'abc123 one'])
+      expect(t, w).toContain(w);
+    expect(t.endsWith(CR.SHELL_GIT_BLOCK)).toBe(true);
+    expect(t).toContain('owned-0.tsx');
+    expect(t).toContain('the full list is in your mission');
+    // A short list is not cut.
+    expect(CR.trackRestoreText({ block, files: '- Owned files (1): a.ts' })).not.toContain('cut here');
+  });
+});
+
 describe('snapshot', () => {
   let folder: string;
   beforeEach(() => {

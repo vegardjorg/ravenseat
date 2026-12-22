@@ -36,13 +36,37 @@ describe('parseLog', () => {
 describe('findMerge', () => {
   const rows = UM.parseLog(LOG);
   it('the merge_commit on the task wins', () => {
-    expect(UM.findMerge({ id: 'A-1', recorded: S(2), rows, prefix: 'queue/' })).toEqual({ sha: S(2), source: 'merge_commit', index: 3 });
+    expect(UM.findMerge({ id: 'A-1', recorded: S(2), rows, prefix: 'queue/' })).toEqual({ sha: S(2), source: 'merge_commit', index: 3, single: false });
   });
   it('without merge_commit: the newest merge of the task in the merge log', () => {
-    expect(UM.findMerge({ id: 'B-1', recorded: null, rows, prefix: 'queue/' })).toEqual({ sha: S(3), source: 'merge log', index: 2 });
+    expect(UM.findMerge({ id: 'B-1', recorded: null, rows, prefix: 'queue/' })).toEqual({ sha: S(3), source: 'merge log', index: 2, single: false });
   });
   it('a recorded commit that is not on the line keeps index -1 (the caller refuses)', () => {
-    expect(UM.findMerge({ id: 'A-1', recorded: S(6), rows, prefix: 'queue/' })).toEqual({ sha: S(6), source: 'merge_commit', index: -1 });
+    expect(UM.findMerge({ id: 'A-1', recorded: S(6), rows, prefix: 'queue/' })).toEqual({ sha: S(6), source: 'merge_commit', index: -1, single: false });
+  });
+  // GITFLOW-1: the Queue-Task trailer (the fourth field of LOG_FORMAT) finds a one-parent squash merge and a merge with
+  // another subject; the old subject rule still finds an old merge without the trailer.
+  it('the Queue-Task trailer finds a one-parent commit (single) and a merge with a changed subject', () => {
+    const log = [
+      `${S(7)}\x1f${S(6)}\x1ffeat: squash of D-1\x1fD-1`,
+      `${S(6)}\x1f${S(5)} ${S(9)}\x1fchore(queue): merge E-1\x1fE-1`,
+      `${S(5)}\x1f${S(4)}\x1ffeat: a hand commit\x1f`,
+      `${S(4)}\x1f${S(3)} ${S(8)}\x1fMerge branch 'queue/F-1' into develop\x1f`,
+    ].join('\n');
+    const r = UM.parseLog(log);
+    expect(r[0]).toEqual({ sha: S(7), parents: [S(6)], subject: 'feat: squash of D-1', trailer: 'D-1' });
+    expect(UM.findMerge({ id: 'D-1', rows: r, prefix: 'queue/' })).toEqual({ sha: S(7), source: 'merge log', index: 0, single: true });
+    expect(UM.findMerge({ id: 'D-1', recorded: S(7), rows: r, prefix: 'queue/' })?.single).toBe(true);
+    expect(UM.findMerge({ id: 'E-1', rows: r, prefix: 'queue/' })).toEqual({ sha: S(6), source: 'merge log', index: 1, single: false });
+    expect(UM.findMerge({ id: 'F-1', rows: r, prefix: 'queue/' })).toEqual({ sha: S(4), source: 'merge log', index: 3, single: false });
+    // The later work names a trailer task too, and a hand commit stays a commit.
+    const w = UM.laterWork({ rows: r, index: 3, id: 'F-1', prefix: 'queue/', filesOf: () => ['a.js'], ownFiles: ['a.js'], tasks: [] });
+    expect(w.tasks.map((t: { id: string }) => t.id)).toEqual(['E-1', 'D-1']);
+    expect(w.commits.map((c: { sha: string }) => c.sha)).toEqual([S(5)]);
+  });
+  it('revertArgs: -m 1 only for a merge', () => {
+    expect(UM.revertArgs('abc', 2)).toEqual(['revert', '-m', '1', '--no-commit', 'abc']);
+    expect(UM.revertArgs('abc', 1)).toEqual(['revert', '--no-commit', 'abc']);
   });
   it('nothing found: null', () => {
     expect(UM.findMerge({ id: 'Z-9', recorded: null, rows, prefix: 'queue/' })).toBeNull();
@@ -113,6 +137,9 @@ describe('refusal', () => {
   it('a task in review can be undone (a partial merge)', () => {
     expect(UM.refusal({ ...ok, status: 'review' })).toBeNull();
   });
+  it('a one-parent commit with the task trailer (single) is not refused (GITFLOW-1)', () => {
+    expect(UM.refusal({ ...ok, parents: 1, found: { ...ok.found, single: true } })).toBeNull();
+  });
 });
 
 describe('the texts', () => {
@@ -150,6 +177,16 @@ describe('the texts', () => {
     expect(text).toMatch(/git revert --abort/);
     expect(text).toMatch(new RegExp(`git revert -m 1 ${S(2)}`));
     expect(text).toMatch(/Nothing was changed/);
+  });
+  it('a one-parent commit is reverted without -m 1 in every text (GITFLOW-1)', () => {
+    const plan = UM.planLines({ id: 'D-1', sha: S(7), subject: 's', source: 'merge log', base: 'develop', files: [], later: { tasks: [], commits: [] }, parents: 1 }).join('\n');
+    expect(plan).toMatch(/git revert 777777777777 as ONE/);
+    const m = UM.commitMessage({ id: 'D-1', sha: S(7), subject: 's', parents: 1 });
+    expect(m.split('\n')[0]).toBe(`Undo D-1: revert commit ${S(7).slice(0, 12)}`);
+    expect(m).toMatch(/with git revert \(ravenseat undo D-1\)/);
+    const c = UM.conflictLines({ id: 'D-1', sha: S(7), root: '/repo', aborted: true, parents: 1 }).join('\n');
+    expect(c).toMatch(new RegExp(`git revert ${S(7)}`));
+    expect(c).not.toMatch(/-m 1/);
   });
 });
 

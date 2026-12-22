@@ -103,15 +103,13 @@ function redacted(s) {
  * @param {{ fromStart?: boolean, max?: number, each?: number, total?: number }} [o]
  * @returns {string[]}
  */
-function ownerMessages(text, { fromStart = false, max = OWNER_MAX, each = OWNER_EACH, total = OWNER_TOTAL } = {}) {
+function ownerMessages(text, { fromStart = false, max = OWNER_MAX, each = OWNER_EACH, total = OWNER_TOTAL, host } = {}) {
   const lines = String(text ?? '').split('\n');
   if (!fromStart) lines.shift(); // a partial line at the cut
-  let E;
-  try {
-    E = require('./clients/index.js').clientFor().entries;
-  } catch {
-    return [];
-  }
+  // The host session's adapter (lib/hostSession.js, HN-3b; `host` is currentHost's { env, cursor }); a host without
+  // entries gives no owner messages.
+  const E = require('./hostSession.js').hostPart('entries', host);
+  if (!E) return [];
   const found = [];
   for (let i = lines.length - 1; i >= 0 && found.length < max; i--) {
     const l = lines[i];
@@ -228,6 +226,34 @@ function trackBlock(task, facts = {}) {
   return text.length <= TRACK_MAX ? text : `${text.slice(0, TRACK_MAX - 1)}…`;
 }
 
+/** M3 (review 18.12): the whole track restore stays under Claude Code's 10,000-character additionalContext limit. */
+const TRACK_RESTORE_MAX = 9_500;
+/** The owned line trackBlock writes for a task built without its owned files. */
+const OWNED_NONE = '- Owned files: none';
+
+/**
+ * COMPACT-INJECT-1 + M3: the track's restore text. The block's "none" owned line is swapped for the full file lines
+ * (by position, never String.replace, so a path with `$&`, `$'` or `$$` stays as written), and only the file lines are
+ * cut when the total would pass `max`: the block's tail (acceptance, done command, git status, last commits) and the
+ * shell block always stay whole. Pure.
+ * @param {{ block: string, files: string, shell?: string, max?: number }} o
+ */
+function trackRestoreText({ block, files, shell = SHELL_GIT_BLOCK, max = TRACK_RESTORE_MAX }) {
+  const b = String(block ?? '');
+  const at = b.indexOf(OWNED_NONE);
+  const head = at >= 0 ? b.slice(0, at) : `${b}\n`;
+  const tail = at >= 0 ? b.slice(at + OWNED_NONE.length) : '';
+  const prefix = '[hook-after-compact] ';
+  const end = `${tail}\n\n${shell}`;
+  let list = String(files ?? '');
+  const room = max - prefix.length - head.length - end.length;
+  if (list.length > room) {
+    const note = '… (the file lines are cut here to stay under the context limit; the full list is in your mission)';
+    list = `${list.slice(0, Math.max(0, room - note.length))}${note}`;
+  }
+  return `${prefix}${head}${list}${end}`;
+}
+
 /** The active wait runs in <dataFolder>/runs/: a run file without its .done.json. Newest first, at most RUNS_MAX. */
 function activeRuns(folder) {
   let names = [];
@@ -332,6 +358,9 @@ module.exports = {
   gitFacts,
   trackTaskFor,
   trackBlock,
+  TRACK_RESTORE_MAX,
+  OWNED_NONE,
+  trackRestoreText,
   activeRuns,
   snapshotLines,
   writeSnapshot,

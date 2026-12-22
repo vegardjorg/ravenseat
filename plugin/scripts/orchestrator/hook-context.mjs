@@ -15,16 +15,16 @@
 //   - Sessions that are not the active orchestrator: STOP (400k) stops the message (decision: block).
 //   - The active orchestrator (cursor <dataFolder>/orchestrator.json is bound to this session, see below):
 //     WIND_DOWN (350k, the emergency brake) sets `windDown` in the cursor and asks the model to finish (intake, review,
-//     fix rounds, merge, set done) without starting new ones, update the running handover note
-//     <dataFolder>/handover-ongoing.md and ask the owner to compact now (ready-made /compact line). `queue.mjs
+//     fix rounds, merge, set done) without starting new ones, save what queue.json cannot show in handover.json
+//     (`handover rule|note`; the free-text note is retired) and ask the owner to compact now (ready-made /compact line). `queue.mjs
 //     next/start/fill` then refuses (exit 6) until the session is compacted. Hard stop only at STOP_ORCHESTRATOR (550k).
 //   - COMPACT (280k): the active orchestrator gets a proposal to compact (systemMessage with a ready-made
-//     /compact line the owner pastes in; the model cannot run /compact itself) and a reminder to update the note
-//     and finish the step it is in. No wind-down, and no fixed limit on the number of compactions: the cycle
+//     /compact line the owner pastes in; the model cannot run /compact itself) and a reminder to save new owner rules
+//     in handover.json and finish the step it is in. No wind-down, and no fixed limit on the number of compactions: the cycle
 //     starts again after every compaction. A new session is only an emergency measure.
 //     Why compaction over a new session: the token cost is about equal (both cost about one turn), while rotation
 //     costs the owner work and waiting, and the background agents belong to the session that started them (notices and
-//     fix rounds are lost on rotation). Everything important lives in files (queue.json, mission, track-result.md, the note), so a
+//     fix rounds are lost on rotation). Everything important lives in files (queue.json, mission, track-result.md, handover.json), so a
 //     compacted session is in practice a new session that keeps its agents. Quality safeguards: decisions written to file
 //     at once, focus in the /compact line, and the queue state and a resume instruction are added back by
 //     hook-after-compact.mjs (SessionStart, matcher compact).
@@ -66,6 +66,10 @@
 //
 // "!" LINE (PHONE-PATH-1): an owner message that starts with "!" and the CLI name ("!ravenseat resolve Q-1 --choice 1",
 // typed on the phone) gets one context line: it is the owner's own command line, run with --owner-said (bangAdvice).
+//
+// MORNING BRIEF (BRIEF-1): the first owner message in the main session after 4 hours without one gets the morning brief (lib/morningBrief.js, the `ravenseat since --brief` lines) as context, once, with
+// "show this brief to the owner as it is, first"; the seen mark moves to now. Never in a track. See morningBriefAdvice.
+// With issues.poll on, the brief carries the "You have N new issues on GitHub" line from the timer's poll file (ISSUES-POLL-2).
 //
 // Fails OPEN: any internal error gives no output and exit 0, so the hook never blocks normal work.
 // =============================================================
@@ -289,8 +293,56 @@ export function bangAdvice(input) {
     const prompt = String(input?.prompt || '');
     if (!prompt.trim() || KV.isSystemMessage(prompt)) return null;
     if (require('./lib/ownerWait.js').inTrackSession(input)) return null;
-    const AA = require('./lib/approvalAsk.js');
+    const AA = require('./lib/approval/bangLine.js');
     return AA.bangLine(prompt) ? { additionalContext: AA.BANG_LINE_NOTE } : null;
+  } catch {
+    return null; // error-ignored: advice only, the hook fails open
+  }
+}
+
+/**
+ * BRIEF-1: the morning brief, once, on the first owner message after 4 hours (MB.AUTO_BRIEF_HOURS) without one
+ * (lib/morningBrief.js autoBriefStep: the last owner message time in <dataFolder>/owner-active.json, the seen mark
+ * moves to now). Main session only: never in a track, a system message or a loop prompt. The brief is the same as
+ * `ravenseat since --brief` without the unpushed count (no git call in a hook). Null otherwise or on any error.
+ */
+function morningBriefAdvice(input, queueJson) {
+  try {
+    const prompt = String(input.prompt || '');
+    const owner =
+      !!prompt.trim() &&
+      !KV.isSystemMessage(prompt) &&
+      !require('./lib/clients/claude/entries.js').isLoopPrompt(prompt) &&
+      !require('./lib/ownerWait.js').inTrackSession(input);
+    const MB = require('./lib/morningBrief.js');
+    const build = (from) => {
+      const now = Date.now();
+      const live = queueJson();
+      if (!live) return [];
+      const AWAY = require('./lib/awaySummary.js');
+      let queue = live;
+      try {
+        queue = require('./lib/queueArchive.js').withArchive(live, QUEUE_FOLDER);
+      } catch {
+        queue = live; // no archive: the live queue
+      }
+      let rows = [];
+      try {
+        const log = require('./lib/queueConfig.js').timeLog();
+        rows = require('./lib/timeCost.js').readRows(require('./lib/timeLogArchive.js').readText(log, { from }));
+      } catch {
+        rows = []; // no time log: the lines from it are left out
+      }
+      const w = AWAY.resolveWindow({ from, now });
+      const groups = MB.waitingGroups(live, now);
+      const summary = AWAY.awaySummary({ queue, rows, from: w.from, to: w.to, waiting: null, max: 0 });
+      const cli = require('./lib/projectRoot.js').cliCommand();
+      // ISSUES-POLL-2: the new GitHub issues line from the timer's poll file (issues.poll off: no read, no line; no gh).
+      const issues = MB.issuesLine({ config: config(), folder: QUEUE_FOLDER, cli });
+      return MB.morningBrief({ queue, rows, summary, from: w.from, to: w.to, groups, issues }, { cli });
+    };
+    const text = MB.autoBriefStep({ folder: QUEUE_FOLDER, owner, build });
+    return text ? { additionalContext: text } : null;
   } catch {
     return null; // error-ignored: advice only, the hook fails open
   }
@@ -368,10 +420,11 @@ export async function main(given = null) {
   const waiting = require('./lib/skillHint.js').addTo(waitingReminder(input, queueJson), { input, folder: QUEUE_FOLDER }); // U5: + skill hint
   const ack = ackRemind(input); // TOKEN-2: ownerQuestions.ack remind, the receipt reminder (never a deny)
   const bang = bangAdvice(input); // PHONE-PATH-1: a "!" owner message is the owner's own command line
+  const brief = morningBriefAdvice(input, queueJson); // BRIEF-1: the morning brief, once on the owner's return
   if (n == null || n < Math.min(g.notice, g.windDown, g.compact)) {
     if (n != null) onceAt(sessionId, { action: 'none' });
     if (bind.changed) writeCursor(bind.cursor);
-    const out = merge(merge(merge(merge(merge(merge(null, pause), away), instructions), waiting), ack), bang);
+    const out = merge(merge(merge(merge(merge(merge(merge(null, brief), pause), away), instructions), waiting), ack), bang);
     if (out) process.stdout.write(JSON.stringify(out));
     return;
   }
@@ -399,7 +452,7 @@ export async function main(given = null) {
   const warning = onceAt(sessionId, { ...b, key: `${b.action}:${compactions}:${mode}` })
     ? KV.hookOutput(b, { n, orchestrator: bind.orchestrator, g, compactions, mode })
     : null;
-  const out = merge(merge(merge(warning, pause), away), instructions);
+  const out = merge(merge(merge(merge(warning, brief), pause), away), instructions);
   const withWaiting = merge(merge(merge(out, waiting), ack), bang);
   if (withWaiting) process.stdout.write(JSON.stringify(withWaiting));
 }

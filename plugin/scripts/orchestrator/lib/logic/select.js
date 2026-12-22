@@ -28,14 +28,15 @@ const CL = require('../clients/index.js');
  * (CX-0a, owner 06.12: a Claude orchestrator only starts the default client's tasks; another client runs a track by hand
  * through pick and deliver, with the command `pick` prints). An unknown client is named as such (fail closed: add and
  * edit refuse one, but a hand-edited queue file can still hold it). Whether a client starts as an agent of the host is
- * the worker's explicit execution facts (lib/clients/index.js runsAsAgent, B1), never its place in the registry.
+ * the worker's explicit execution facts (lib/clients/index.js runsAsAgent, B1), never its place in the registry, checked
+ * against the running host: CL.currentHost() (HN-1: RAVENSEAT_HOST, else the host the takeover recorded, else the default).
  * Friction: such a task never starts by itself and holds no agent slot. No setting turns this off: the author gave the
  * task to that client, and an agent of the orchestrator would run it in the wrong client.
  * @returns {string|null}
  */
-function clientWait(o) {
+function clientWait(o, host = CL.currentHost()) {
   const id = clientOf(o);
-  if (CL.runsAsAgent(id)) return null;
+  if (CL.runsAsAgent(id, host)) return null;
   return CL.clientIds().includes(id)
     ? `waiting for ${id}: not started as an agent here; the owner picks and runs it by hand (ravenseat pick ${o.id} --by "<who>" prints the command)`
     : `unknown client "${id}": never started (fix it with ravenseat edit ${o.id})`;
@@ -57,7 +58,7 @@ function heldText(id, hold) {
  * `skip`: ids that must not be chosen now (the tasks waiting on an intake triage verdict, lib/queueTriage.js); the
  * next ones in the order take their slots, so the parallelism is kept.
  */
-function selectNext(queue, now = Date.now(), { uncommitted = [], load = null, skip = null } = {}) {
+function selectNext(queue, now = Date.now(), { uncommitted = [], load = null, skip = null, host = null, config = null } = {}) {
   // The unblock lane (guards.js unblocks): the fix task for a red base (added by the base gate or the CI watch) and a task
   // with the label `unblock` are the way out of a stop, so waiting for a free slot could wait for ever. They go ahead of
   // the slot count, the load-aware slots and the review WIP limit. The hard stops (the machine is full, budget,
@@ -79,6 +80,11 @@ function selectNext(queue, now = Date.now(), { uncommitted = [], load = null, sk
   // Common ranking (parked, paused and outside focus are out; then focusStep, score, id). Without focus and
   // without parked this is exactly the old filter (pause) and the old sorting (score, id).
   const k = rankingContext(queue, now);
+  // BOARD-TIMELINE-SLIM-1: hoist currentHost() and config out of the per-task filter (avoids 650k+ orchestrator.json reads in Timeline).
+  const resolvedHost = host ?? CL.currentHost();
+  const clientLaunch = require('../clientLaunch.js');
+  const resolvedConfig = config ?? cfg();
+  const waitForClient = (o) => clientWait(o, resolvedHost);
   const candidates = tasks
     .filter(
       (o) =>
@@ -87,7 +93,7 @@ function selectNext(queue, now = Date.now(), { uncommitted = [], load = null, sk
         // PULSE-HOLD-2: a task the owner holds (pulse-check --hold) never starts; the next task gets the slot.
         !holdOf(o) &&
         // A task for another client never takes an agent slot (clientWait); the next task gets the slot.
-        clientWait(o) == null &&
+        clientLaunch.fillWait(o, resolvedConfig, waitForClient) == null && // CLIENT-LAUNCH-1: a launchable client task takes a fill slot; clientWait itself is unchanged
         blockers(o, tasks, queue.resolved).length === 0 &&
         !uncommittedCollision(o, uncommitted),
     )
@@ -370,6 +376,10 @@ function state(
   // The review WIP limit (JAM-3): the reason for a ready task that is not a fix or unblock task.
   const reviewLine = spaceUse(queue).reviewLine;
   const rk = rankingContext(queue, now);
+  const host = CL.currentHost();
+  const clientLaunch = require('../clientLaunch.js');
+  const config = cfg();
+  const waitForClient = (o) => clientWait(o, host);
   const blocked = waiting
     .filter((o) => !canStartIds.has(o.id))
     .map((o) => {
@@ -380,7 +390,7 @@ function state(
       const u = h.length ? null : uncommittedCollision(o, uncommitted);
       if (u) h.push(`file ${u.path} is uncommitted in the main tree`);
       // A task for another client (CX-0a): its own reason, before a start guard's, since no guard would start it.
-      const cw = h.length ? null : clientWait(o);
+      const cw = h.length ? null : clientLaunch.fillWait(o, config, waitForClient);
       if (cw) h.push(cw);
       const own = guard
         ? guardBlocker

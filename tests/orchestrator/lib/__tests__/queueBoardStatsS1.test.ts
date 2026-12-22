@@ -12,9 +12,10 @@
 //   - the money axes say "$".
 // The board's scripts are not mounted: helptexts.js, tips.js, core.js's el() and statistics.js run alone in jsdom.
 // =============================================================
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
+import { createRequire } from 'module';
 import { CLIENT } from './boardClient';
 
 const statSource = readFileSync(join(CLIENT, 'board', 'statistics.js'), 'utf8');
@@ -31,6 +32,9 @@ type Stats = {
   // ST-DATA-1: the cost section and the key figures, for the orchestrator part and the 5-hour line.
   costSectionOf: (d: unknown) => HTMLElement;
   topRow: (d: unknown) => HTMLElement;
+  // UX-3: the Open in Settings links.
+  SETTING_NAMES: Record<string, string>;
+  settingButton: (key: string) => HTMLButtonElement | null;
 };
 let S: Stats;
 
@@ -41,11 +45,13 @@ beforeAll(() => {
     elSource,
     // core.js's store, as the board has it (no saved folds): statSection reads it.
     'const store = { getItem: () => null, setItem: () => {} };',
+    // core.js's board state: the document toggle listener reads its view (ST-C's folds fire toggle events here).
+    "const t = { view: 'board' };",
     statSource,
   ].join('\n');
   // A strict indirect eval keeps its top-level names to itself, so the trailer hands them out.
   (0, eval)(
-    `${src}\n;globalThis.__stats = { HELP_TEXTS, graph, barGraph, lineGraph, horizontalGraph, axisMoney, costSectionOf, topRow };`,
+    `${src}\n;globalThis.__stats = { HELP_TEXTS, graph, barGraph, lineGraph, horizontalGraph, axisMoney, costSectionOf, topRow, SETTING_NAMES, settingButton };`,
   );
   S = (globalThis as any).__stats;
 });
@@ -83,9 +89,10 @@ describe('graph(): one "?" per card, advice only when crossed', () => {
     const advice = loud.querySelector('.graph-advice')!;
     expect(advice.textContent).toContain('1 day over the daily quota.');
     expect(advice.textContent).toContain(S.HELP_TEXTS['stat.chart.costDays'].more!.text);
+    // UX-3: the buttons carry the name Settings shows, never the raw key.
     expect([...advice.querySelectorAll('.graph-setting')].map((b) => b.textContent)).toEqual([
-      'limits.dailyBudget',
-      'limits.nightRun',
+      'Daily quota (USD)',
+      'Night run',
     ]);
   });
 
@@ -142,8 +149,9 @@ describe('graph(): one "?" per card, advice only when crossed', () => {
 
 describe('the registry holds every chart card', () => {
   it('every help key in statistics.js exists, with a tip and a "what to do" text', () => {
+    // ST-C: the cache expiry chart became an inline line of the token card, so ten charts are left.
     const keys = [...statSource.matchAll(/help: '(stat\.[A-Za-z.]+)'/g)].map((m) => m[1]);
-    expect(keys.length).toBeGreaterThanOrEqual(11);
+    expect(keys.length).toBeGreaterThanOrEqual(10);
     for (const key of keys) {
       expect(S.HELP_TEXTS, key).toHaveProperty([key]);
       expect(S.HELP_TEXTS[key].more?.text, key).toBeTruthy();
@@ -151,8 +159,70 @@ describe('the registry holds every chart card', () => {
   });
 });
 
-// ST-DATA-1: the cost per day chart stacks the orchestrator's own part (s-review) with its legend entry, left out without
-// a reading; the orchestrator note is visible text; "days over the daily quota" counts the bars' total; the 5-hour
+// UX-3: every "Open in Settings" link in Statistics (the help texts' more.settings and the advice lines' keys) names a
+// setting the gear really shows: a public registry row (lib/settingsRegistry.js CORE) or one an own section of
+// board/settings.js covers (OWN_PARTS covers). The button says the row's title, never the raw key; a hidden setting has
+// no button at all.
+describe('UX-3: the Open in Settings links lead somewhere', () => {
+  const R = createRequire(import.meta.url)('../../../../plugin/scripts/orchestrator/lib/settingsRegistry.js');
+  const settingsSource = readFileSync(join(CLIENT, 'board', 'settings.js'), 'utf8');
+  // The own sections' exact keys (covers: (k) => k === '<key>'), the ones a Statistics link may name besides CORE.
+  const ownKeys = new Set([...settingsSource.matchAll(/covers: \(k\) => k === '([^']+)'/g)].map((m) => m[1]));
+  const shown = (key: string) => R.isPublic(key) || ownKeys.has(key);
+  const linked = () => {
+    const fromHelp = Object.values(S.HELP_TEXTS).flatMap((e) => e.more?.settings ?? []);
+    const fromAdvice = [...statSource.matchAll(/adviceLine\('(?:[^'\\]|\\.)*',\s*\[([^\]]*)\]\)/g)].flatMap((m) =>
+      [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]),
+    );
+    return [...new Set([...fromHelp, ...fromAdvice])];
+  };
+
+  it('the own sections were found (the regex still reads settings.js)', () => {
+    expect(ownKeys.has('helpers')).toBe(true);
+  });
+
+  it('every linked key is a setting Settings shows, with a name, and the name is the row title', () => {
+    const keys = linked();
+    expect(keys.length).toBeGreaterThanOrEqual(6);
+    expect(keys).toEqual(expect.arrayContaining(['helpers', 'gates.quick', 'gates.full']));
+    for (const key of keys) {
+      expect(shown(key), `${key} is not shown in Settings`).toBe(true);
+      expect(S.SETTING_NAMES, key).toHaveProperty([key]);
+      expect(S.SETTING_NAMES[key], key).toBe(R.rowFor(key)?.title);
+    }
+  });
+
+  it('every named setting is shown in Settings, and no name is a raw key', () => {
+    for (const [key, name] of Object.entries(S.SETTING_NAMES)) {
+      expect(shown(key), key).toBe(true);
+      expect(name, key).not.toMatch(/^[A-Za-z]+(\.[A-Za-z0-9]+)+$/);
+      expect(name, key).not.toBe(key);
+    }
+  });
+
+  it('a button shows the name; a hidden setting such as loadGuard.allSlotsFreeMemoryPct gets no button', () => {
+    const b = S.settingButton('limits.maxConcurrent')!;
+    expect(b.textContent).toBe('Concurrent tracks');
+    expect(b.getAttribute('aria-label')).toBe('Open Concurrent tracks in Settings');
+    for (const hidden of ['loadGuard.allSlotsFreeMemoryPct', 'maxFixRounds', 'gates.flakyRerun', 'notify.afterMin', 'reviewers']) {
+      expect(R.isPublic(hidden), hidden).toBe(false);
+      expect(S.settingButton(hidden), hidden).toBeNull();
+    }
+  });
+
+  it('the toggletip of a chart lists only shown settings, by name', () => {
+    const button = S.graph('Machine', costBars([1, 2]), [], { help: 'stat.chart.machine' }).querySelector('button[data-toggletip-id]') as HTMLButtonElement;
+    document.body.append(button);
+    button.click();
+    const popup = document.getElementById(button.getAttribute('aria-controls')!)!;
+    expect([...popup.querySelectorAll('.graph-setting')].map((x) => x.textContent)).toEqual(['Concurrent tracks']);
+    button.click();
+    button.remove();
+  });
+});
+
+// ST-DATA-1: the cost per day chart stacks the orchestrator's own part (s-orchestrator) with its legend entry, left out
+// without bars; the orchestrator note is visible text; "days over the daily quota" counts the bars' total; the 5-hour
 // window line shows in the quota tile and the "no reading" tile, and not without a reading.
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const costData = (orchestrator: (number | null)[], orchestratorDays: Record<string, unknown>, dailyBudget: number | null = null) => ({
@@ -166,9 +236,11 @@ const costCard = (d: any) => S.costSectionOf(d).querySelector('figure.graph') as
 const legend = (card: HTMLElement) => [...card.querySelectorAll('.explanation li')].map((li) => li.textContent);
 
 describe('ST-DATA-1: the cost per day chart with the orchestrator part', () => {
-  it('a day with orchestrator 2 stacks an s-review bar, with the "Orchestrator" legend entry', () => {
+  it('a day with orchestrator 2 stacks an s-orchestrator bar, with the "Orchestrator" legend entry', () => {
     const card = costCard(costData([2, null], { state: 'ok', days: 2, note: null }));
-    expect(card.querySelectorAll('svg rect.s-review')).toHaveLength(1);
+    expect(card.querySelectorAll('svg rect.s-orchestrator')).toHaveLength(1);
+    // cicd-RV75 (design#2 L2): not the moss of "Review" in the phase chart of the same tab.
+    expect(card.querySelector('svg rect.s-review')).toBeNull();
     expect(legend(card)).toContain('Orchestrator');
     expect(card.querySelector('svg')!.getAttribute('aria-label')).toContain('orchestrator $2.00');
   });
@@ -176,9 +248,31 @@ describe('ST-DATA-1: the cost per day chart with the orchestrator part', () => {
   it('no orchestrator reading (empty): no series and no legend entry; the note is visible text', () => {
     const note = 'Orchestrator cost: no session usage logged yet.';
     const card = costCard(costData([null, null], { state: 'empty', days: 0, note }));
-    expect(card.querySelector('svg rect.s-review')).toBeNull();
+    expect(card.querySelector('svg rect.s-orchestrator')).toBeNull();
     expect(legend(card)).not.toContain('Orchestrator');
     expect(card.querySelector('.graph-remark')!.textContent).toBe(`33 % at night. ${note}`);
+    expect(card.querySelector('svg')!.getAttribute('aria-label')).toContain(note);
+  });
+
+  // cicd-RV75 (design#3 L1, tests#3 L2): a reading that failed draws no orchestrator bars, so no legend entry either;
+  // the note says why.
+  it('a failed orchestrator reading (error): no bars, no legend entry, the note is visible', () => {
+    const note = 'Orchestrator cost: the session log could not be read.';
+    const card = costCard(costData([null, null], { state: 'error', days: 0, note }));
+    expect(card.querySelector('svg rect.s-orchestrator')).toBeNull();
+    expect(legend(card)).not.toContain('Orchestrator');
+    expect(card.querySelector('.graph-remark')!.textContent).toContain(note);
+  });
+
+  // cicd-RV75 (design#2 L1, gap#2 L1): tasks of a client that reports no token use are left out of the cost figures,
+  // and the card says so in one visible line.
+  it('the not-measured line shows under the cost per day chart, and nothing without one', () => {
+    const line = 'Not measured: 2 task(s) ran in a client that reports no token use (codex 2).';
+    const withLine = costCard({ ...costData([2, null], { state: 'ok', days: 2, note: null }), notMeasured: { count: 2, line } });
+    expect(withLine.querySelector('.graph-remark')!.textContent).toContain(line);
+    expect(withLine.querySelector('svg')!.getAttribute('aria-label')).toContain(line);
+    const without = costCard({ ...costData([2, null], { state: 'ok', days: 2, note: null }), notMeasured: { count: 0, line: null } });
+    expect(without.querySelector('.graph-remark')!.textContent).toBe('33 % at night.');
   });
 
   it('too few days: the note shows next to the night share, not only in the aria-label', () => {
@@ -194,27 +288,672 @@ describe('ST-DATA-1: the cost per day chart with the orchestrator part', () => {
   });
 });
 
-describe('ST-DATA-1: the 5-hour window in the quota tile', () => {
+// ST-B: the tile is "Quota" (5h % and 7d % with the pace); with no reading at all it becomes "Focus done by".
+describe('ST-DATA-1 / ST-B: the 5-hour window in the quota tile', () => {
   const tiles = (top: Record<string, unknown>, keyFigures: Record<string, unknown> = {}) =>
     [...S.topRow({ keyFigures, windowDays: 14, sections: { top } }).querySelectorAll('.tile')].map((t) => t.textContent ?? '');
-  const quotaTile = (all: string[]) => all.find((t) => t.includes('Weekly quota') || t.includes('Usage today'))!;
-  const five = { state: 'ok', line: '5-hour window 42 %' };
+  const quotaTile = (all: string[]) => all[4];
+  const five = { state: 'ok', used_pct: 42, line: '5-hour window 42 %' };
 
-  it('shows next to the weekly quota', () => {
+  it('shows next to the weekly quota, with the pace', () => {
     const t = quotaTile(tiles({ quota: { used_pct: 30, elapsed_pct: 40, pace_pct: 75, warn: false }, fiveHour: five }));
-    expect(t).toContain('30 % used');
-    expect(t).toContain('5-hour window 42 %');
+    expect(t.startsWith('Quota')).toBe(true);
+    expect(t).toContain('42 % 5h · 30 % 7d');
+    expect(t).toContain('pace 75 %');
   });
 
-  it('shows in the "no reading" tile when there is no 7-day reading', () => {
+  it('shows alone when there is no 7-day reading', () => {
     const t = quotaTile(tiles({ quota: null, fiveHour: five }));
-    expect(t).toContain('no reading');
-    expect(t).toContain('5-hour window 42 %');
+    expect(t).toContain('42 % 5h');
+    expect(t).toContain('no 7-day reading yet');
   });
 
-  it('no 5-hour reading: no line', () => {
+  it('no reading at all: the tile becomes Focus done by, without a 5h figure', () => {
     const t = quotaTile(tiles({ quota: null, fiveHour: { state: 'empty', line: null } }));
-    expect(t).not.toContain('5-hour');
+    expect(t).toContain('done by');
+    expect(t).not.toContain('5h');
+  });
+
+  // cicd-RV75 (ST-DATA-1 tests#3 L1): the old "Usage today" branch with withFive(null) is now quotaTile; a 7-day reading
+  // with no 5-hour reading (null, or a failed one) shows the 7-day figure alone, with no 5h part.
+  it('a 7-day reading with fiveHour null or failed: the weekly figure alone, no 5h part', () => {
+    const quota = { used_pct: 30, elapsed_pct: 40, pace_pct: 75, warn: false };
+    // A failed reading that still carries a number (review KS-S53 tests#3 L1): only state 'ok' shows the 5h part.
+    for (const fiveHour of [null, { state: 'error', used_pct: null, line: null }, { state: 'error', used_pct: 42, line: null }]) {
+      const t = quotaTile(tiles({ quota, fiveHour }));
+      expect(t.startsWith('Quota')).toBe(true);
+      expect(t).toContain('30 % 7d');
+      expect(t).not.toContain('5h');
+    }
+  });
+});
+
+// =============================================================
+// ST-C: the Statistics tab's layers 2 and 3 in the DOM (here, not in a file of its own, so the E2E file count holds;
+// the pure parts are in the unit file queueBoardStatsUnit.test.ts):
+//   - below the tiles four sub-tabs form a keyboard-usable tablist, Cost and tokens first; the chosen tab survives a
+//     redraw (it is kept in the store), and a Needs attention link opens its tab,
+//   - every deep-dive block is a closed fold, and no figure name shows twice on the page,
+//   - a zero-denominator row is hidden and a rate over fewer than 5 says too few,
+//   - the empty and error states.
+// Its own evaluation: a store that keeps values, the board state t, and a11y.js as window.QueueA11y.
+// =============================================================
+describe('ST-C: the four sub-tabs, their folds and figures', () => {
+  const saved = new Map<string, string>();
+  let T: Record<string, any>;
+
+  beforeAll(() => {
+    (window as any).QueueA11y = createRequire(import.meta.url)('../../../../plugin/scripts/orchestrator/queue-board/a11y.js');
+    (globalThis as any).__stcStore = { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) };
+    const src = [
+      readFileSync(join(CLIENT, 'board', 'helptexts.js'), 'utf8'),
+      readFileSync(join(CLIENT, 'board', 'tips.js'), 'utf8'),
+      elSource,
+      'const store = globalThis.__stcStore;',
+      "const t = { view: 'statistics', stat: { data: null, version: 'v1', error: null } };",
+      // core.js's main (STATS-INSTANT-1: drawStatistics draws into it).
+      "const main = document.createElement('main');",
+      statSource,
+    ].join('\n');
+    (0, eval)(
+      `${src}\n;globalThis.__stcTabs = { HELP_TEXTS, statTabList, lowerSections, topRow, openStatTab, chooseStatTab, refocusTab, qualitySectionOf, machineSectionOf, efficiencySectionOf, waitsBlock, deliveryCard, autonomyTables, drawStatistics, attentionStrip, statFocusLine, costSectionOf, flowSectionOf, t, main };`,
+    );
+    T = (globalThis as any).__stcTabs;
+  });
+
+  beforeEach(() => {
+    saved.clear();
+    document.body.innerHTML = '';
+  });
+
+  const items = ['costAllIn', 'costDirect', 'firstPass', 'rightFirstTime', 'leadTime', 'overhead', 'interventions', 'reviewerHit', 'split', 'unlinked'];
+  const LABELS: Record<string, string> = {
+    costAllIn: 'Cost per accepted task, all in',
+    costDirect: 'Cost per accepted task, direct (median)',
+    firstPass: 'First-pass acceptance',
+    rightFirstTime: 'Right first time',
+    leadTime: 'Lead time',
+    overhead: 'Orchestration overhead',
+    interventions: 'Owner interventions per task',
+    reviewerHit: 'Reviewer hit rate',
+    split: 'Build / review / fix',
+    unlinked: 'Unlinked cost',
+  };
+
+  /** A full data set: every tab has its cards and every fold has something in it. */
+  const data = (over: Record<string, any> = {}): any => ({
+    windowDays: 14,
+    nightWindow: '23-06',
+    keyFigures: {
+      dailyBudget: null,
+      inOut: { in: 1.5, out: 2, net: -0.5 },
+      cycleMedian: 17,
+      cycleCount: 12,
+      accuracy: 0.92,
+      costPerMerged: { source: 'time-log', parts: { merged: 10, cancelled: 1, open: 2, unattributed: 3 } },
+    },
+    costPerDay: [
+      { day: '2026-12-01', usd: 3, night: 1, orchestrator: 1 },
+      { day: '2026-12-02', usd: 2, night: 0, orchestrator: null },
+    ],
+    orchestratorDays: { state: 'ok', days: 2, note: null },
+    donePerDay: [
+      { day: '2026-12-01', K: 1, D: 0, 'D+': 0, U: 0, sum: 1 },
+      { day: '2026-12-02', K: 0, D: 1, 'D+': 0, U: 0, sum: 1 },
+    ],
+    inOutPerDay: [{ in: 1 }, { in: 2 }],
+    perClass: [{ class: 'K', count: 3, work: { median: 10 }, review: { median: 5 }, estimateAverage: 20 }],
+    excluded: { class: 0 },
+    blockers: [{ code: 'WAIT', count: 2, open: 1, ms: 600_000 }],
+    guards: { byTrack: [{ track: 'A', deny: 1, ask: 0, rules: ['r1'] }], overrides: [] },
+    prompts: { days: 14, prompts: 0, work_hours: 3 },
+    dialogNights: { perNight: [{ night: '2026-12-01', minutes: 0, waits: 0, alerted: 0 }], waits: 0, minutes: 0, alerted: 0, nightWindow: '23-06' },
+    metrics: {
+      agents: 3,
+      perModel: [{ model: 'claude-new', family: 'opus-5-5', known: false, usd: 4, turns: 10, share: 100 }],
+      tools: [{ name: 'Bash', calls: 10, errors: 2, errorRate: 20 }],
+      apiErrors: { rate_limit: 1, overloaded: 0, other: 0 },
+      killed: 1,
+      time: { rowsWithActive: 0 },
+    },
+    stuckWeeks: { '2026-W49': { delivered: 2 } },
+    flow: {
+      rightFirstTime: { rate_pct: 80, right: 8, merged: 10, defects_per_10: 1, defects: 1, interventions_per_10: 2, interventions: 2, interventions_known: 10 },
+      firstPass: { rate_pct: 70, first_pass: 7, merged: 10 },
+      fixRounds: { per_task: 0.3, started: 3, continuations: 0 },
+      mergeConflicts: { per_week: 1, count: 1, files: 2 },
+      baseGate: { red: 1, verdicts: 6, red_tips: 1 },
+      triage: {},
+      pushes: { per_week: 1, count: 2, tasks_per_push: 5 },
+      autonomy: {
+        verified: 8,
+        verified_per_intervention: 4,
+        longest_stretch_h: 6,
+        corrected: { without_owner: 3, total: 4, fix_rounds: { without_owner: 2, total: 3 }, done_when: { without_owner: 1, total: 1 }, base_fix: { without_owner: 0, total: 0 } },
+      },
+      reviewers: { rows: [{ type: 'security', runs: 6, with_findings: 2, fixes: 1, dismissed: 0 }, { type: 'idle', runs: 0, with_findings: 0, fixes: 0, dismissed: 0 }], attributed: 1, fix_rounds: 3, hints: [] },
+      gatesTwice: { merges: 4, ran_again: 1, text: 'One merge ran its gates again.', meaning: '' },
+    },
+    forecast: null,
+    sections: {
+      top: {
+        costAllIn: { merged: 10, usd: 11.82, total_usd: 118.2, direct_median: 7.5, share_pct: 20, warn: false, warn_pct: 35, previous: 13 },
+        waiting: { open: 2, oldest_min: 90, median: 30, warn: false, oldest_warn: false, oldest_warn_min: 1440 },
+        quota: { used_pct: 30, elapsed_pct: 40, pace_pct: 75, warn: false },
+        fiveHour: { state: 'ok', used_pct: 42 },
+        growing: false,
+      },
+      cost: {
+        phases: [{ class: 'K', tasks: 2, build: 1, review: 0.5, fix: 0.2 }],
+        fixShare: 12,
+        tokenMix: [{ day: '2026-12-01', input: 1, output: 1, cache_read: 0.2, cache_write: 0.3 }],
+        cacheWriteShare: 12,
+        cacheExpiry: [{ day: '2026-12-01', count: 2, usd: 0.5 }],
+        context: { points: [{ track: 'A', end: 100_000 }], cap: 300_000, near: 0, source: 'default', compactions: 1 },
+        expensive: ['T1', 'T2', 'T3', 'T4', 'T5', 'T6'].map((id, i) => ({ id, class: 'K', usd: 10 - i, fix_rounds: 0, context_max: 0 })),
+      },
+      quality: {
+        findings: { sources: [{ source: 'review', H: 1, M: 0, L: 2 }], deferred: 2, deferredFixed: 1 },
+        gates: {
+          runs: 9,
+          commands: [
+            { command: 'npm test', runs: 6, red: 1, flaky: 0, p50: 10, p95: 20 },
+            { command: 'npm run lint', runs: 3, red: 0, flaky: 0, p50: 4, p95: 5 },
+            { command: 'npm run never', runs: 0, red: 0, flaky: 0, p50: null, p95: null },
+          ],
+          neverRed: [],
+          minRuns: 10,
+        },
+      },
+      machine: {
+        load: [{ day: '2026-12-01', rows: 2, limited: 1, stopped: 0, min_free: 30 }],
+        gateWait: [{ day: '2026-12-01', p50: 1, p95: 3, n: 4 }],
+        waitAll: { p50: 1, p95: 3, n: 4 },
+        gateAll: { p50: 30 },
+        byConcurrency: [
+          { tracks: '1', n: 3, p50: 20 },
+          { tracks: '2', n: 6, p50: 30 },
+        ],
+        lowestGateFree: 25,
+      },
+      settings: {},
+      efficiency: { days: 28, items: items.map((k) => ({ key: k, label: LABELS[k], text: `p50 ${k}`, help: 'how' })) },
+      plans: {
+        rows: [{ id: 'P1', size: 'M', estimate_tasks: 2, tasks: 2, fix_rounds: 0, estimate_min: 60, measured_min: 50, usd: 3, question: false }],
+        accuracy: [],
+        total: 1,
+      },
+    },
+    ...over,
+  });
+
+  /** The page as drawStatistics puts it together: tiles, the tablist, the four panels. */
+  const page = (d = data()) => {
+    const root = document.createElement('main');
+    root.append(T.topRow(d), T.statTabList(), ...T.lowerSections(d));
+    document.body.append(root);
+    return root;
+  };
+  const tabs = (root: Element) => [...root.querySelectorAll('[role="tab"]')] as HTMLButtonElement[];
+  const panels = (root: Element) => [...root.querySelectorAll('[role="tabpanel"]')] as HTMLElement[];
+  const shown = (root: Element) => panels(root).filter((p) => !p.hidden).map((p) => p.getAttribute('data-tab'));
+  const key = (target: Element, k: string) => target.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+
+  describe('the tablist below the tiles', () => {
+    it('right after the tiles, Cost and tokens first and chosen, each tab controlling its panel', () => {
+      const root = page();
+      const list = root.querySelector('[role="tablist"]')!;
+      expect(list.previousElementSibling!.classList.contains('keyFigures')).toBe(true);
+      expect(tabs(root).map((b) => b.textContent)).toEqual(['Cost and tokens', 'Flow and speed', 'Quality and autonomy', 'Machine and health']);
+      expect(tabs(root).map((b) => b.getAttribute('aria-selected'))).toEqual(['true', 'false', 'false', 'false']);
+      expect(tabs(root).map((b) => b.getAttribute('tabindex'))).toEqual(['0', '-1', '-1', '-1']);
+      for (const b of tabs(root)) {
+        const p = document.getElementById(b.getAttribute('aria-controls')!)!;
+        expect(p.getAttribute('role')).toBe('tabpanel');
+        expect(p.getAttribute('aria-labelledby')).toBe(b.id);
+      }
+      expect(shown(root)).toEqual(['cost']);
+    });
+
+    it('Left/Right (wrapping), Home and End move the focus; they do not select', () => {
+      const root = page();
+      const [cost, flow, quality, machine] = tabs(root);
+      cost.focus();
+      key(cost, 'ArrowRight');
+      expect(document.activeElement).toBe(flow);
+      key(flow, 'End');
+      expect(document.activeElement).toBe(machine);
+      key(machine, 'ArrowRight');
+      expect(document.activeElement).toBe(cost);
+      key(cost, 'ArrowLeft');
+      expect(document.activeElement).toBe(machine);
+      key(machine, 'Home');
+      expect(document.activeElement).toBe(cost);
+      key(cost, 'ArrowRight');
+      key(flow, 'ArrowRight');
+      expect(document.activeElement).toBe(quality);
+      expect(shown(root)).toEqual(['cost']);
+    });
+
+    it('Enter or Space (the button click) selects: the panel shows, the tab is selected and focused, the choice is saved', () => {
+      const root = page();
+      tabs(root)[2].click();
+      expect(shown(root)).toEqual(['quality']);
+      expect(tabs(root).map((b) => b.getAttribute('aria-selected'))).toEqual(['false', 'false', 'true', 'false']);
+      expect(tabs(root).map((b) => b.getAttribute('tabindex'))).toEqual(['-1', '-1', '0', '-1']);
+      expect(document.activeElement).toBe(tabs(root)[2]);
+      expect(saved.get('queue-board-stat-tab')).toBe('quality');
+    });
+
+    it('the chosen tab survives a refresh (the page is built again); a bad saved value falls back to Cost and tokens', () => {
+      page();
+      T.chooseStatTab('machine', document.querySelector('.stat-tabs'));
+      document.body.innerHTML = '';
+      const again = page();
+      expect(shown(again)).toEqual(['machine']);
+      expect(tabs(again)[3].getAttribute('aria-selected')).toBe('true');
+      saved.set('queue-board-stat-tab', 'efficiency');
+      document.body.innerHTML = '';
+      expect(shown(page())).toEqual(['cost']);
+    });
+  });
+
+  describe('closed deep-dive folds, no figure twice', () => {
+    it('each tab ends in its closed folds; every fold on the page is closed when it loads', () => {
+      const root = page();
+      const folds = (tab: string) =>
+        [...root.querySelectorAll(`[data-tab="${tab}"].stat-panel > details.stat-deep`)].map((f) => f.querySelector('summary')!.textContent);
+      expect(folds('cost')).toEqual(['Most expensive tasks', 'Context cap and compactions', 'Cost detail 28d']);
+      expect(folds('flow')).toEqual(['Did the plans hold?']);
+      expect(folds('quality')).toEqual([]);
+      expect(folds('machine')).toEqual(['Tool errors, API errors and the per-turn watchdog', 'Stuck sweep fixes per week, last 8 weeks']);
+      const all = [...root.querySelectorAll('details')] as HTMLDetailsElement[];
+      expect(all.length).toBeGreaterThan(6);
+      expect(all.filter((f) => f.open)).toEqual([]);
+      // The top 5 only.
+      expect(root.querySelectorAll('#stat-section-expensive tbody tr')).toHaveLength(5);
+    });
+
+    it('no card, fold, tile or figure name shows twice across the four tabs', () => {
+      const root = page();
+      const first = (n: Element) => (n.firstChild?.textContent ?? '').trim();
+      const names = [
+        ...[...root.querySelectorAll('.tile-name, .graph-title')].map((n) => n.textContent!.trim()),
+        ...[...root.querySelectorAll('.stat-card-title, details.stat-deep > summary')].map(first),
+        ...[...root.querySelectorAll('table.stat-figures tbody th, .eff-row th')].map(first),
+      ].filter(Boolean);
+      expect(names.length).toBeGreaterThan(25);
+      expect(names.filter((n, i) => names.indexOf(n) !== i)).toEqual([]);
+      const text = root.textContent ?? '';
+      // A tile's figure is never a row lower down; the build/review/fix split, your edits and the reviewer hit rate are
+      // cards, so Cost detail keeps lead time, overhead and the unlinked cost only.
+      for (const gone of ['First pass', 'First-pass acceptance', 'Cost per accepted task', 'Owner interventions per task', 'Reviewer hit rate', 'Build / review / fix', 'Inflow', 'batch queue'])
+        expect(text, gone).not.toContain(gone);
+      expect(text.split('Right first time')).toHaveLength(2);
+      // Unlinked cost: one figure row (Cost detail); its advice line names it once more, which is no figure.
+      expect(text.split('Unlinked cost')).toHaveLength(3);
+      expect(root.querySelectorAll('.eff-unlinked')).toHaveLength(1);
+      // The page window (14 days here) titles the card, never a fixed 7 days (ST-C-WINDOW-1).
+      expect(text.split('Guard decisions last 14 days')).toHaveLength(2);
+      expect(text).not.toContain('Guard decisions last 7 days');
+      expect(text.split('2 cache expiries')).toHaveLength(2);
+      expect([...root.querySelectorAll('.eff-row')].map((r) => r.getAttribute('data-key'))).toEqual(['leadTime', 'overhead', 'unlinked']);
+    });
+
+    it('ST-C-WINDOW-1: a 28-day page titles Blockers and Guard decisions in the Flow tab with 28 days', () => {
+      const flow = page(data({ windowDays: 28 })).querySelector('[data-tab="flow"].stat-panel')!.textContent ?? '';
+      expect(flow).toContain('Blockers last 28 days');
+      expect(flow).toContain('Guard decisions last 28 days');
+      expect(flow).not.toContain('Blockers last 14 days');
+      expect(flow).not.toContain('Guard decisions last 14 days');
+    });
+
+    it('plain words: no "(s)", no p50 or p95 in the tables and lines, the model is priced as the data says', () => {
+      const text = page().textContent ?? '';
+      expect(text).not.toMatch(/\(s\)|\(es\)/);
+      expect(text).not.toMatch(/\bp(50|95)\b/);
+      expect(text).toContain('Median 17 min over 12 tasks · 8 % under estimate');
+      expect(text).toContain('claude-new (priced as opus-5-5)');
+      expect(text).toContain('The per-turn watchdog stopped 1 agent.');
+    });
+  });
+
+  describe('zero rows hidden, too few under 5', () => {
+    it('a figure with a zero denominator is left out; a rate over fewer than 5 says too few', () => {
+      const f = data().flow;
+      const card = T.deliveryCard({ ...f, firstPass: { ...f.firstPass, merged: 3 }, baseGate: { red: 0, verdicts: 0, red_tips: 0 } });
+      const rows = [...card.querySelectorAll('tbody tr')].map((r: Element) => [...r.children].map((c) => c.textContent));
+      expect(rows.map((r) => r[0])).not.toContain('Main broken after merge');
+      expect(rows.find((r) => r[0] === 'Fix rounds per task')![1]).toBe('too few');
+      expect(rows.find((r) => r[0] === 'Fix rounds per task')![2]).toBe('3 so far, a rate needs 5');
+    });
+
+    it('a check command under 5 runs, a reviewer and a command with no run, and a track count under 5 runs', () => {
+      const root = page();
+      const gate = [...root.querySelectorAll('[aria-labelledby="gates-stat-title"] tbody tr')].map((r) => [...r.children].map((c) => c.textContent));
+      expect(gate).toEqual([
+        ['npm test', '6', '1', '0', '10 s', '20 s'],
+        ['npm run lint', '3', '0', '0', 'too few', 'too few'],
+      ]);
+      expect(root.querySelector('[aria-labelledby="findings-stat-title"]')!.textContent).not.toContain('idle');
+      expect(root.querySelector('[data-help="stat.chart.concurrency"]')!.textContent).toContain('too few');
+    });
+  });
+
+  describe('empty and error states', () => {
+    it('both waits zero: one green line; a prompt or a night wait: its card', () => {
+      expect(T.waitsBlock(data()).textContent).toBe('No permission prompts in the main session and no dialog waits at night in the last 14 days.');
+      const busy = T.waitsBlock(data({ prompts: { days: 14, prompts: 4, work_hours: 2, per_hour: 2 } }));
+      expect(busy.querySelector('.prompt-stat')).not.toBeNull();
+      expect(busy.querySelector('.stat-ok')!.textContent).toContain('No dialog waited');
+    });
+
+    it('no figures: the quality and machine tabs say so; the cost detail says why it is missing', () => {
+      const bare = { windowDays: 14 };
+      expect(T.qualitySectionOf(bare).textContent).toContain('No flow figures, findings or gate runs yet.');
+      expect(T.machineSectionOf(bare).textContent).toContain('No machine readings in the window yet.');
+      expect(T.efficiencySectionOf(null, 'boom').textContent).toContain('Could not build the cost detail: boom');
+      expect(T.efficiencySectionOf({ sections: { efficiency: { error: 'x' } } }).textContent).toContain('Could not build the cost detail: x');
+      expect(T.efficiencySectionOf({ sections: { efficiency: { empty: true, days: 28 } } }).textContent).toContain('No task accepted');
+    });
+
+    it('every card "?" names a help text that exists', () => {
+      const keys = [...statSource.matchAll(/'(stat\.card\.[A-Za-z]+)'/g)].map((m) => m[1]);
+      expect(new Set(keys).size).toBe(5);
+      for (const k of keys) expect(T.HELP_TEXTS, k).toHaveProperty([k]);
+    });
+  });
+
+  // ST-INSIGHT-AUTONOMY: the two tables through the real metricsTableOf and el() (queueBoardStatsUnit.test.ts
+  // checks the content with a stub el), so aria-labelledby is read on the DOM and names the h5 above the table.
+  describe('autonomy tables', () => {
+    it('each table carries aria-labelledby, and the id names the h5 heading with the table title', () => {
+      const box = document.createElement('div');
+      document.body.append(box);
+      box.append(
+        ...T.autonomyTables(
+          {
+            steps: { state: 'ok', rows: [{ step: 'receive', completed: 2, failed: 1, manualFirst: 1 }] },
+            agreement: { state: 'ok', min: 5, rows: [{ category: 'dependency', title: 'New libraries', answered: 5, followed: 4, pct: 80, median_answer_min: 30 }] },
+          },
+          14,
+        ),
+      );
+      const tables = [...box.querySelectorAll('table')];
+      expect(tables.map((x) => x.getAttribute('aria-labelledby'))).toEqual(['autonomy-steps-title', 'autonomy-agreement-title']);
+      const titles = ['Automatic steps', 'Agreement with recommendations'];
+      tables.forEach((x, i) => {
+        const h = document.getElementById(x.getAttribute('aria-labelledby')!);
+        expect(h?.tagName).toBe('H5');
+        expect(h!.textContent).toContain(titles[i]);
+      });
+    });
+  });
+
+  // Review fix round 1 (M1, M2): the state that lives through the poll redraw (the page is built again every refresh).
+  describe('through a redraw', () => {
+    it('a focused tab gets the focus back after the rebuild (refocusTab)', () => {
+      const root = page();
+      tabs(root)[1].focus();
+      expect(document.activeElement).toBe(tabs(root)[1]);
+      document.body.innerHTML = '';
+      expect(document.activeElement).toBe(document.body);
+      const again = page();
+      T.refocusTab(again);
+      expect(document.activeElement).toBe(tabs(again)[1]);
+    });
+
+    it('focus moved on to something else (a blur with a relatedTarget) is not pulled back to the tab', () => {
+      const root = page();
+      const other = document.createElement('button');
+      document.body.append(other);
+      tabs(root)[2].focus();
+      other.focus();
+      expect(document.activeElement).toBe(other);
+      document.body.innerHTML = '';
+      const again = page();
+      T.refocusTab(again);
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it('a fold opened by hand stays open over a redraw; closed again, it is closed after the next one', () => {
+      const fold = () => document.getElementById('stat-section-context') as HTMLDetailsElement;
+      page();
+      expect(fold().open).toBe(false);
+      fold().open = true;
+      fold().dispatchEvent(new Event('toggle'));
+      document.body.innerHTML = '';
+      page();
+      expect(fold().open).toBe(true);
+      fold().open = false;
+      fold().dispatchEvent(new Event('toggle'));
+      document.body.innerHTML = '';
+      page();
+      expect(fold().open).toBe(false);
+    });
+  });
+
+  // STATS-INSTANT-1: the frame before any data, each part filled as it arrives, and a panel from its part the same as
+  // from the whole answer (the parts are cut by data/statistics.mjs statPart).
+  describe('STATS-INSTANT-1: the frame first, then the parts', () => {
+    let statPart: (data: unknown, name: string) => any;
+    beforeAll(async () => {
+      ({ statPart } = await import('../../../../plugin/scripts/orchestrator/queue-board/data/statistics.mjs'));
+    });
+    const draw = (stat: Record<string, unknown>) => {
+      T.t.stat = { data: null, version: null, error: null, ...stat };
+      T.main.textContent = '';
+      T.drawStatistics();
+      return T.main as HTMLElement;
+    };
+    const panel = (root: Element, tab: string) => root.querySelector(`[role="tabpanel"][data-tab="${tab}"]`) as HTMLElement;
+    const part = (name: string, d = data()) => ({ days: 14, version: `${name}-v`, data: statPart(d, name), updating: false });
+
+    it('before the first answer: the header, the window choice, the tabs, five tile frames and a skeleton per panel', () => {
+      const root = draw({});
+      expect(root.querySelector('h2')!.textContent).toBe('Statistics');
+      expect(root.querySelectorAll('.stat-window button')).toHaveLength(3);
+      expect(tabs(root).map((b) => b.textContent)).toEqual(['Cost and tokens', 'Flow and speed', 'Quality and autonomy', 'Machine and health']);
+      expect(panels(root)).toHaveLength(4);
+      for (const p of panels(root)) {
+        expect(p.getAttribute('aria-busy')).toBe('true');
+        expect(p.querySelector('.checks-skeleton')).not.toBeNull();
+        expect(p.querySelector('[role="status"]')!.textContent).toContain('Fetching');
+      }
+      expect(shown(root)).toEqual(['cost']);
+      const tiles = root.querySelector('.keyFigures')!;
+      expect(tiles.getAttribute('aria-busy')).toBe('true');
+      expect([...tiles.querySelectorAll('.tile-name')].map((x) => x.textContent)).toEqual([
+        'Cost per merged task',
+        'Done vs added per day',
+        'Right first time',
+        'Open questions',
+        'Quota',
+      ]);
+      // STATS-THINKING-BOX-1: one loading indicator, right after the header with the window buttons.
+      const loading = root.querySelectorAll('.stat-loading');
+      expect(loading).toHaveLength(1);
+      expect(loading[0].previousElementSibling?.classList.contains('stat-head')).toBe(true);
+      expect(loading[0].textContent).toBe('Fetching the 14-day figures …');
+      expect(root.textContent).not.toContain('Fetching the statistics …');
+      expect(root.textContent).not.toContain('Could not');
+    });
+
+    it('each panel fills as its part arrives; the others keep their skeleton and never take its data', () => {
+      let root = draw({ parts: { machine: part('machine') } });
+      expect(panel(root, 'machine').getAttribute('aria-busy')).toBeNull();
+      expect(panel(root, 'machine').querySelector('.checks-skeleton')).toBeNull();
+      for (const tab of ['cost', 'flow', 'quality']) expect(panel(root, tab).getAttribute('aria-busy')).toBe('true');
+      expect(root.querySelector('.keyFigures')!.getAttribute('aria-busy')).toBe('true');
+      // The summary arrives: the tiles are drawn, the tabs without a part still wait.
+      root = draw({ parts: { machine: part('machine'), summary: part('summary') }, data: statPart(data(), 'summary'), version: 'summary-v' });
+      expect(root.querySelector('.keyFigures')!.getAttribute('aria-busy')).toBeNull();
+      expect(root.querySelectorAll('.keyFigures .tile')).toHaveLength(5);
+      expect(panel(root, 'cost').getAttribute('aria-busy')).toBe('true');
+    });
+
+    it('never: a figure goes missing; each panel and the summary show from their part what they show from the whole answer', () => {
+      const d = data();
+      d.sections.top.quota.warn = true;
+      const whole = T.lowerSections(d);
+      for (const [i, tab] of ['cost', 'flow', 'quality', 'machine'].entries()) {
+        const fromPart = draw({ parts: { [tab]: part(tab, d) } });
+        expect(panel(fromPart, tab).textContent, tab).toBe(whole[i].textContent);
+        expect(panel(fromPart, tab).querySelectorAll('svg, table, .stat-card').length, tab).toBe(whole[i].querySelectorAll('svg, table, .stat-card').length);
+      }
+      const s = statPart(d, 'summary');
+      expect(T.topRow(s).textContent).toBe(T.topRow(d).textContent);
+      expect(T.attentionStrip(s)!.textContent).toBe(T.attentionStrip(d)!.textContent);
+      expect(T.statFocusLine(s)?.textContent).toBe(T.statFocusLine(d)?.textContent);
+    });
+
+    // STATS-THINKING-BOX-1: a rebuild is the one bar under the window buttons (a status), no second "Updating" line.
+    it('an answer that is being rebuilt shows the one loading bar (a status, not an alert) over the last figures', () => {
+      const p = { ...part('summary'), updating: true };
+      const root = draw({ parts: { summary: p }, data: p.data, version: p.version });
+      const lines = root.querySelectorAll('.stat-loading');
+      expect(lines).toHaveLength(1);
+      expect(lines[0].getAttribute('role')).toBe('status');
+      expect(root.textContent).not.toContain('Updating');
+      expect(root.querySelectorAll('.keyFigures .tile')).toHaveLength(5);
+    });
+
+    it('the part for the chosen window arrives: the bar is gone in the same render, and no panel carries its own bar', () => {
+      const root = draw({ parts: { summary: part('summary'), cost: part('cost') }, data: statPart(data(), 'summary'), version: 'summary-v' });
+      expect(root.querySelector('.stat-loading')).toBeNull();
+      expect(root.querySelector('.lazy-pending')).toBeNull();
+    });
+
+    it('a failure before any part arrived: the header and one alert line, no skeletons that never fill', () => {
+      const root = draw({ error: 'HTTP 503' });
+      expect(root.querySelector('h2')!.textContent).toBe('Statistics');
+      expect(root.querySelector('[role="alert"]')!.textContent).toBe('Could not build the statistics: HTTP 503');
+      expect(root.querySelector('.checks-skeleton')).toBeNull();
+    });
+  });
+
+  // Last: a fold opened stays open for the rest of the session (on purpose), so this runs after the closed-fold checks.
+  describe('a Needs attention link', () => {
+    it('opens its tab; a fold id opens the fold in its tab, and it stays open over a redraw', () => {
+      const root = page();
+      T.openStatTab('flow');
+      expect(shown(root)).toEqual(['flow']);
+      expect(document.activeElement).toBe(tabs(root)[1]);
+      T.openStatTab('efficiency');
+      expect(shown(root)).toEqual(['cost']);
+      expect((document.getElementById('stat-section-efficiency') as HTMLDetailsElement).open).toBe(true);
+      document.body.innerHTML = '';
+      page();
+      expect((document.getElementById('stat-section-efficiency') as HTMLDetailsElement).open).toBe(true);
+    });
+  });
+});
+
+// =============================================================
+// FIX-STATS-INSIGHTS-2 (external review 18.12, plans/ext-review-1812-verify.md H1, M12, M13):
+//   - the 1 h cache verdict counts only subagent roles that wrote at 1 h, never the orchestrator row,
+//   - a role's fix rate says too few from its finished tasks, not its agents,
+//   - a window where every CI run timed out (none judged) shows the CI row as its own state, not no row.
+// =============================================================
+describe('FIX-STATS-INSIGHTS-2: the 1 h cache verdict, the fix rate basis and the all-timeout CI row', () => {
+  let B: Record<string, any>;
+  let D: Record<string, any>;
+  const DAY = 86_400_000;
+  const now = Date.now();
+  const ago = (d: number) => new Date(now - d * DAY).toISOString();
+
+  beforeAll(async () => {
+    const src = [
+      readFileSync(join(CLIENT, 'board', 'helptexts.js'), 'utf8'),
+      readFileSync(join(CLIENT, 'board', 'tips.js'), 'utf8'),
+      elSource,
+      'const store = { getItem: () => null, setItem: () => {} };',
+      "const t = { view: 'board' };",
+      statSource,
+    ].join('\n');
+    (0, eval)(`${src}\n;globalThis.__insights2 = { ciPassRow, deliveryCard, rolesModelsCard, rolesRowCells, cache1hAttention };`);
+    B = (globalThis as any).__insights2;
+    D = await import('../../../../plugin/scripts/orchestrator/queue-board/data/statistics.mjs');
+  });
+
+  // Six track agents over three finished tasks; each agent wrote 300k at 1 h and read half its cache after 5 min.
+  const events = [1, 2, 3, 4, 5, 6].map((i) => ({
+    time: ago(1),
+    type: 'track',
+    agent: `a${i}`,
+    usd: 2,
+    tokens: { output: 1000, cache_read: 10_000, cache_written_1h: 300_000 },
+    cache_read_after_5m: 5_000,
+  }));
+  // The main session: a large cache read, none after 5 min (it is never governed by subagentPromptCacheTtl).
+  const orchestrator = {
+    state: 'ok',
+    sessions: 3,
+    usd: 4,
+    by_kind: { input: 1, cache_read: 1, cache_write: 1, cache_expiry: 0, output: 1 },
+    tokens: { input: 1, output: 1, cache_read: 50_000_000, cache_written_5m: 0, cache_written_1h: 2_000_000, cache_read_after_5m: 0 },
+  };
+  const task = (id: string) => ({
+    id,
+    status: 'done',
+    class: 'K',
+    started: ago(1),
+    cost: { usd: 3, agents: [{ agent: `${id}-a`, type: 'track', usd: 3 }], phases: { fix_rounds: 1 } },
+  });
+  const input = () => ({
+    events,
+    rows: [],
+    queue: { tasks: [task('A'), task('B'), task('C')] },
+    orchestrator,
+    from: now - 14 * DAY,
+    to: now + 1,
+    isReviewer: () => false,
+  });
+
+  it('H1: an orchestrator row with no read after 5 min never turns the subagents\' 1 h verdict into a 5m advice', () => {
+    const { roles } = D.rolesAndModels(input());
+    expect(roles.cache1h).toMatchObject({ written: 1_800_000, read_after_5m_pct: 50, verdict: '1h', attention: false });
+    expect(B.cache1hAttention(roles.cache1h)).toBeNull();
+    // A role that wrote nothing at 1 h ran with the 5 min cache: its reads do not count either.
+    const five = { name: 'security', tokens: { cache_written_1h: 0, cache_read: 1_000_000, cache_read_after_5m: 0 } };
+    const sub = { name: 'track', tokens: { cache_written_1h: 2e6, cache_read: 1000, cache_read_after_5m: 500 } };
+    expect(D.cache1hLine([sub, five])).toMatchObject({ read_after_5m_pct: 50, verdict: '1h', attention: false });
+    // The subagents themselves under 10 % still give the advice.
+    const low = { name: 'track', tokens: { cache_written_1h: 2e6, cache_read: 1000, cache_read_after_5m: 50 } };
+    expect(D.cache1hLine([low, { name: 'orchestrator', tokens: orchestrator.tokens }])).toMatchObject({ written: 2e6, verdict: '5m', attention: true });
+  });
+
+  it('M13: the role row carries its finished tasks, and too few is read from them, not from the agents', () => {
+    const { roles } = D.rolesAndModels(input());
+    const track = roles.rows.find((r: any) => r.name === 'track');
+    expect(track).toMatchObject({ runs: 6, tasks: 3, fix_rate: 1 });
+    expect(roles.rows.find((r: any) => r.name === 'orchestrator').tasks).toBeNull();
+    // Six agents, three tasks: too few, never a percent from three tasks.
+    expect(B.rolesRowCells(track)).toEqual(['track', '6', '$12.00', 'too few']);
+    expect(B.rolesRowCells({ name: 'x', runs: 2, tasks: 5, usd: 1, fix_rate: 0.2 })[3]).toBe('20 %');
+    // A Model or Effort row (no tasks field: its runs are tasks) keeps its runs as the basis.
+    expect(B.rolesRowCells({ name: 'opus', runs: 5, usd: 1, fix_rate: 0.2 })[3]).toBe('20 %');
+    const card = B.rolesModelsCard({ roles }, 14, 'role');
+    expect(card.textContent).toContain('Under 5 finished tasks: too few for a fix rate.');
+    // Never: a figure goes missing; the Agents column still shows the agents.
+    const cells = [...card.querySelectorAll('tbody tr')].map((r: Element) => [...r.children].map((c) => c.textContent));
+    expect(cells.find((r) => r[0] === 'track')).toEqual(['track', '6', '$12.00', 'too few']);
+    expect(cells.find((r) => r[0] === 'Orchestrator')![1]).toBe('3');
+  });
+
+  it('M12: a window where every CI run timed out shows the CI row as none judged, not as no row', () => {
+    const allOut = D.ciPassRate(
+      ['timeout', 'timeout', 'timeout', 'infra'].map((verdict) => ({ time: ago(1), event: 'ciWatch', verdict })),
+      { from: now - 14 * DAY, to: now + 1 },
+    );
+    expect(allOut).toMatchObject({ state: 'ok', judged: 0, timeout: 3, infra: 1, rate_pct: null });
+    expect(B.ciPassRow(allOut)).toMatchObject({ value: 'none judged', detail: 'no run ended green or red; 3 timed out, 1 infrastructure', of: null });
+    const flow = { fixRounds: { per_task: null, started: 0 }, firstPass: { merged: 0 }, baseGate: { verdicts: 0 }, mergeConflicts: { per_week: 0, count: 0, files: 0 } };
+    const rows = [...B.deliveryCard(flow, allOut).querySelectorAll('tbody tr')].map((r: Element) => [...r.children].map((c) => c.textContent));
+    expect(rows.find((r) => r[0] === 'CI pass rate after push')).toEqual(['CI pass rate after push', 'none judged', 'no run ended green or red; 3 timed out, 1 infrastructure']);
+    // A window with judged pushes keeps its rate; one with nothing at all keeps no row.
+    expect(B.ciPassRow({ state: 'ok', green: 4, red: 1, timeout: 2, judged: 5, rate_pct: 80 })).toMatchObject({ value: '80 %', of: 5 });
+    expect(B.ciPassRow({ state: 'empty', green: 0, red: 0, none: 0, timeout: 0, infra: 0, judged: 0, rate_pct: null }).of).toBe(0);
   });
 });
 /* eslint-enable @typescript-eslint/no-explicit-any */

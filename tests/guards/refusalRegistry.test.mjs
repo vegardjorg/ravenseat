@@ -2,7 +2,7 @@
 // refusalRegistry.test.mjs: every deny the owner-message guards can give is listed, with a written reason
 // (LOCK-GUARD-1, owner 17.12: "Its not a bank, its git, rollback a click away").
 //
-// It scans the sources in lib/refusalRegistry.js SOURCES for deny sites (`decision: 'deny'`, a hook's
+// It scans the sources in lib/refusalRegistry.js SOURCES for deny sites (`decision: 'deny'` in any quote, a hook's
 // `return { reason ... }` refusal, a `.deny(` that sends one on) and fails when:
 //   1. a deny site has no `refusal: <key>` marker (or `refusal-emit: <what>` for a site that only sends a reason on);
 //   2. a marker names a key that is not in the registry, or one of the removed owner locks;
@@ -23,8 +23,11 @@ const require = createRequire(import.meta.url);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const RR = require('../../plugin/scripts/orchestrator/lib/refusalRegistry.js');
 
-/** A line that is a deny site: a deny decision, a hook refusal object, or a deny sent on. A guard log row is no site. */
-const SITE = [/decision:\s*'deny'/, /\breturn\s*\{\s*reason\b/, /\.deny\(/];
+/**
+ * A line that is a deny site: a deny decision, a hook refusal object, or a deny sent on. A guard log row is no site.
+ * GUARD-SCAN-FIX-1: the deny decision in any quote (single, double, template literal), with a quoted key too.
+ */
+const SITE = [/\bdecision['"]?\s*:\s*(['"`])deny\1/,/\breturn\s*\{\s*reason\b/, /\.deny\(/];
 /** A hook refusal object written over two lines: `return {` then `reason:` (the marker may sit between them). */
 const OPEN_RETURN = /\breturn\s*\{\s*$/;
 const MARK = /\brefusal:\s*([a-z][a-z0-9-]*)/;
@@ -120,6 +123,10 @@ test('red on a deny site with no marker (each shape)', () => {
     "return { reason: 'x', rule: 'y' };",
     "return {\n  reason: 'x',\n  rule: 'y',\n};",
     "process.stdout.write(JSON.stringify(H.deny('PreToolUse', r)));",
+    // GUARD-SCAN-FIX-1: double quotes, a template literal and a quoted key were never seen.
+    'const out = { decision: "deny", why: x };',
+    'const out = { decision: `deny`, why: x };',
+    'const out = { "decision": "deny", why: x };',
   ]) {
     const problems = registryProblems([{ file: 'planted.js', text }], [], []);
     assert.equal(problems.length, 1, `${text}\n${problems.join('\n')}`);

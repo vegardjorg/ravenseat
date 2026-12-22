@@ -686,13 +686,14 @@ function registerNow(folder, id, { register = registerQuestion, cwd = process.cw
 
 /** Starts the detached child that registers the question; the hook does not wait for it. */
 function spawnRegister(folder, id, { cwd = process.cwd(), env = process.env } = {}) {
-  const c = require('node:child_process').spawn(process.execPath, [__filename, '--register', folder, id], {
+  // WINHIDE-3: this file runs as its own entry (--register) with no hide default installed: hiddenStart passes the preload on.
+  const c = require('node:child_process').spawn(process.execPath, [__filename, '--register', folder, id], require('./hideWindows.cjs').hiddenStart({
     cwd,
     env,
     detached: true,
     stdio: 'ignore',
     windowsHide: true,
-  });
+  }));
   c.on('error', () => {
     // error-ignored: the record stays question:false; the same line queued again tries once more
   });
@@ -887,13 +888,16 @@ function movedTip(rec, { prefix = 'queue/', gitTip } = {}) {
 /**
  * Re-assesses a queued line with the push guard, as the main session at home, right before it runs (REV-H1): a line
  * the guard now denies, or asks something else about (a moved merge tip, another rule), is not run. The same ask the
- * owner answered, or no finding at all, lets it run.
+ * owner answered, or no finding at all, lets it run. `client` is the adapter that builds the payload and reads the answer
+ * (HN-3b, form P: a bridge passes its own; default: the hook surface client, lib/clients/hookSurface.js hookClient,
+ * HN-10, the format hook-push-guard.mjs reads). One without hooks cannot check: not run.
  * @returns {{ ok: boolean, why?: string }}
  */
-function reassess(rec, { env = process.env, hook = path.join(__dirname, '..', 'hook-push-guard.mjs'), timeoutMs = 30_000 } = {}) {
+function reassess(rec, { env = process.env, hook = path.join(__dirname, '..', 'hook-push-guard.mjs'), timeoutMs = 30_000, client } = {}) {
   const cwd = rec.cwd || process.cwd();
   // The payload and the answer go through the client adapter (lib/clients/claude/hookInput.js, coupling gate).
-  const HK = require('./clients/index.js').clientFor().hooks;
+  const HK = (client ?? require('./clients/hookSurface.js').hookClient())?.hooks;
+  if (!HK || typeof HK.toolCall !== 'function') return { ok: false, why: 'the guard could not check it again' };
   const payload = HK.toolCall({ session: 'away-apply', tool: rec.tool || 'Bash', input: { command: rec.command }, cwd });
   const r = require('node:child_process').spawnSync(process.execPath, [hook], {
     input: JSON.stringify(payload),

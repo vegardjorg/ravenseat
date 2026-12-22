@@ -138,21 +138,22 @@
 
   // ---- Legend ----
 
-  /** The risk classes, with short name and explanation (same split as the add-to-queue skill). */
+  /** The risk classes, with short name and explanation (same split as the add-to-queue skill). UXD-2: the short names
+   *  are the Edit picker's plain words (Small, Medium, Heavy, Investigation); the explanation keeps what each means. */
   const CLASSES = [
     {
       class: 'K',
-      name: 'ordinary code',
+      name: 'small',
       explanation: 'Code in the application or the tools, and read-only database calls.',
     },
     {
       class: 'D',
-      name: 'database',
+      name: 'medium',
       explanation: 'Database migrations and changes to database functions or access rules.',
     },
     {
       class: 'D+',
-      name: 'database with new table or privacy',
+      name: 'heavy',
       explanation:
         'New table, retention or anonymization, edge without login, or a change in a shared feature. ' +
         'At most a fixed number at once.',
@@ -160,7 +161,7 @@
     { class: 'U', name: 'investigation', explanation: 'Investigation and proposals without code.' },
   ];
 
-  /** Readable label for the class badge, e.g. "Risk class D+: database with new table or privacy". */
+  /** Readable label for the class badge, e.g. "Risk class D+: heavy". */
   function classLabel(cls) {
     const k = CLASSES.find((x) => x.class === cls);
     return k ? `Risk class ${k.class}: ${k.name}` : `Risk class ${cls}`;

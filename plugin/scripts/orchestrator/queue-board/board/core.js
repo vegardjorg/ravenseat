@@ -103,7 +103,7 @@ const t = {
   showMore: false,
   // The viewer's own open or close choice per fold in a column (name → true open, false closed), kept for the visit.
   // Without a choice the fold follows its default (foldOpenByDefault in draw.js): Blocked open with 20 cards or fewer,
-  // Proposed closed, the batch queue open. The content of a closed fold is built only when it is opened (section()).
+  // Proposed and the batch queue closed (UXD-2). The content of a closed fold is built only when it is opened (section()).
   folds: new Map(),
   // The card that is the tab stop in each column or cell (area key → card id).
   roving: new Map(),

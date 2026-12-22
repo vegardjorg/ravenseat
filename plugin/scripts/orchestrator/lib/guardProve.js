@@ -33,6 +33,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { escapeRe } = require('./escapeRe.js');
 
 const EVENT = 'guardProve';
 const RESULTS = Object.freeze(['CATCHES', 'PARTIAL', 'BLIND']);
@@ -128,6 +129,21 @@ function rowsFromText(raw) {
   return out;
 }
 
+/** Newest proof row per guard id in a single O(R) pass over `rows`. Pure. */
+function latestProofsMap(rows) {
+  const bestByGuard = new Map();
+  for (const r of rows ?? []) {
+    if (r?.event !== EVENT || typeof r.guard !== 'string' || !RESULTS.includes(r.result)) continue;
+    const prev = bestByGuard.get(r.guard);
+    if (!prev || String(r.time ?? '') >= String(prev.time ?? '')) bestByGuard.set(r.guard, r);
+  }
+  const out = new Map();
+  for (const [id, best] of bestByGuard) {
+    out.set(id, { result: best.result, time: best.time ?? null, head: best.head ?? null, source: best.source ?? null });
+  }
+  return out;
+}
+
 /** The newest proof row of one guard in `rows` (any rows; others are skipped), or null. Pure. */
 function latestProof(id, rows) {
   let best = null;
@@ -145,9 +161,10 @@ function latestProof(id, rows) {
 function facts(registry, rows) {
   const blind = [];
   const partial = [];
+  const proofs = latestProofsMap(rows);
   for (const g of registry?.guards ?? []) {
     if (!g?.id || g.status === 'retired') continue;
-    const p = latestProof(g.id, rows);
+    const p = proofs.get(g.id) ?? null;
     if (!p) continue;
     const item = { id: g.id, title: g.title ?? '', time: p.time };
     if (p.result === 'BLIND') blind.push(item);
@@ -172,7 +189,6 @@ function gitDefault(args, cwd) {
   return spawnSync('git', ['-c', 'core.fsmonitor=false', ...args], { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 64 << 20 });
 }
 
-const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
  * The commit that holds the gate task's fix and its parent: { sha, parent } or null. The merge is found under any branch
@@ -347,6 +363,7 @@ module.exports = {
   proofRow,
   rowsFromText,
   latestProof,
+  latestProofsMap,
   facts,
   blindLine,
   taskCommit,

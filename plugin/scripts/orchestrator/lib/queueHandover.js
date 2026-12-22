@@ -1,7 +1,14 @@
 // =============================================================
-// queueHandover.js: the ongoing handover note in two parts. See docs/orchestration.md.
+// queueHandover.js: the handover, <dataFolder>/handover.json (HANDOVER-PRUNE-1: owner rules and short-lived notes,
+// pruned in code), and the last round built from queue.json. See docs/orchestration.md.
 //
-// Why: <dataFolder>/handover-ongoing.md (contextGuard.HANDOVER_NOTE) grows to thousands of lines when the orchestrator
+// HANDOVER-LOG-RETIRE-1: the free-text note <dataFolder>/handover-ongoing.md is retired. No hook or command reads or
+// writes it; `handover now|write|archive` print RETIRED_LINE and exit 0. The one exception is `handover migrate`, an
+// owner-run, read-only import of an old note's rule and Important bullets into handover.json (the old file is left as it
+// is). Of the pure note functions below, migrateNote still uses split; nowPart, archive and archiveAddition are no
+// longer called by any command (kept with their tests, untouched, as HANDOVER-PRUNE-1 left them).
+//
+// The history: handover-ongoing.md grows to thousands of lines when the orchestrator
 // logs every merge and decision in it, and a takeover or a compaction that reads the whole note pays for every one of
 // those tokens on every turn for the rest of the cycle. The note is therefore split into:
 //   - "Now" (at most 40 lines: active tracks, open owner questions, push status, next step) and the active trial or
@@ -355,7 +362,9 @@ const BLOCK_MAX = 1_500;
 /** The last round's share of the block; the rules and notes get the rest. */
 const LAST_ROUND_MAX = 520;
 const JSON_SUBS = Object.freeze(['rule', 'note', 'drop', 'show', 'migrate']);
-/** The one-line stub `migrate` leaves in place of the old note (and nothing else after it). */
+/** The retired free-text note; only `handover migrate` reads it, once, on the owner's call (never written). */
+const OLD_NOTE = 'handover-ongoing.md';
+/** The one-line stub an earlier `migrate` left in place of the old note (and nothing else after it). */
 const RE_RETIRED_STUB = /^# Handover note \(retired [^\n]*\)\s*$/;
 
 const oneLine = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
@@ -656,14 +665,18 @@ function writeHandover(folder, data) {
   require('./store/fileBackend.js').writeText(handoverFile(folder), `${JSON.stringify(data, null, 2)}\n`);
 }
 
-const DEPRECATED_HINT =
-  'Note: `handover now|write` (the free-text note) is retired next release. The last round now comes from queue.json; ' +
-  'keep owner instructions with `handover rule "<text>"` and short-lived items with `handover note "<text>" --until <date>`.';
+/** HANDOVER-LOG-RETIRE-1: the one line `handover now|write|archive` print (exit 0, nothing read or written). */
+const RETIRED_LINE =
+  'handover now|write|archive: the free-text note is retired; the handover is handover.json (`handover rule "<text>"`, ' +
+  '`handover note "<text>" --until <date>`, `handover show`) and the last round comes from queue.json. Nothing was written.';
+/** The sub-commands of the retired free-text note (HANDOVER-LOG-RETIRE-1). */
+const RETIRED_SUBS = Object.freeze(['now', 'write', 'archive']);
 
 /**
- * `ravenseat handover rule|note|drop|show|migrate` (args = the words after `handover`). Writes go under `withLock` (the
- * queue lock) with an atomic write. Answer: true when it handled the sub-command, false otherwise (then the caller goes
- * on with archive|now|write; for now|write it prints the retirement hint to stderr first). Errors go through `die`.
+ * `ravenseat handover rule|note|drop|show|migrate` (args = the words after `handover`), and the retired
+ * `now|write|archive`, which log RETIRED_LINE and touch nothing. Writes go under `withLock` (the queue lock) with an
+ * atomic write. Answer: true when it handled the sub-command, false otherwise (the caller prints the usage). Errors go
+ * through `die`.
  * o: { folder, cli, withLock, die, config, now, log }
  */
 function handoverJsonCommand(args, o) {
@@ -671,9 +684,9 @@ function handoverJsonCommand(args, o) {
   const log = o.log ?? ((s) => console.log(s));
   const now = o.now ?? new Date();
   const cli = o.cli ?? 'ravenseat';
-  if (sub === 'now' || sub === 'write') {
-    (o.warn ?? ((s) => console.error(s)))(DEPRECATED_HINT);
-    return false;
+  if (RETIRED_SUBS.includes(sub)) {
+    log(RETIRED_LINE);
+    return true;
   }
   if (!JSON_SUBS.includes(sub)) return false;
   const current = () => readHandover(o.folder, now)?.data ?? normalizeHandover(null, now).data;
@@ -710,16 +723,22 @@ function handoverJsonCommand(args, o) {
     });
     return true;
   }
-  // migrate: the old note's rule and important bullets into handover.json, the rest to the archive, the note retired.
+  // migrate (HANDOVER-LOG-RETIRE-1: read only): an old note's rule and Important bullets into handover.json. The old
+  // file is never changed, archived or deleted; the whole text (also past the 200-character cut) stays in it. A second
+  // run adds nothing (mergeItems merges by text).
   o.withLock(() => {
     const path = require('node:path');
-    let text = '';
+    let text = null;
     try {
-      text = require('node:fs').readFileSync(path.join(o.folder, 'handover-ongoing.md'), 'utf8');
+      text = require('node:fs').readFileSync(path.join(o.folder, OLD_NOTE), 'utf8');
     } catch {
-      o.die('No handover-ongoing.md to migrate.');
+      text = null;
     }
-    // A second run on the retired stub: nothing to move, and the stub line must not go to the archive again.
+    if (text === null) {
+      log(`handover migrate: No old handover note to migrate (handover.json is the handover; ${cli} handover show).`);
+      return;
+    }
+    // A note an earlier migrate retired: nothing to read.
     if (RE_RETIRED_STUB.test(text)) {
       log(`handover migrate: the note is already retired (handover.json is the handover now; ${cli} handover show).`);
       return;
@@ -727,16 +746,8 @@ function handoverJsonCommand(args, o) {
     const m = migrateNote(text, now);
     const data = mergeItems(current(), m);
     writeHandover(o.folder, data);
-    const ST = require('./store/index.js');
-    ST.openStore({ folder: o.folder, journalRecover: o.config?.store?.journalRecover }).transaction(['handover', 'handover-archive'], (tx) => {
-      // Fix round 2 (M4): the whole old note goes to the archive word for word (the rule and Important bullets too),
-      // so nothing past the 200-character cut is lost before the stub replaces the note.
-      const cur = tx.text('handover') ?? text;
-      if (cur.trim()) tx.append('handover-archive', `${month(now)}.md`, archiveAddition(cur.endsWith('\n') ? cur : `${cur}\n`, now));
-      tx.put('handover', `# Handover note (retired ${dayStamp(now)}: see handover.json and handover-archive/${month(now)}.md)\n`);
-    });
     const over = [data.rules.length > RULES_CAP && `${data.rules.length} rules (soft cap ${RULES_CAP})`, data.notes.length > NOTES_CAP && `${data.notes.length} notes (soft cap ${NOTES_CAP})`].filter(Boolean);
-    log(`handover migrate: ${m.rules.length} rules and ${m.notes.length} notes read; handover.json has ${data.rules.length} rules, ${data.notes.length} notes; the whole old note went to handover-archive/${month(now)}.md.`);
+    log(`handover migrate: ${m.rules.length} rules and ${m.notes.length} notes read; handover.json has ${data.rules.length} rules, ${data.notes.length} notes; the old note was left as it is.`);
     if (over.length) log(`Over the soft cap: ${over.join(', ')}. Drop the old ones (${cli} handover show, then drop <n>).`);
   });
   return true;
@@ -749,7 +760,8 @@ module.exports = {
   ITEM_MAX,
   BLOCK_MAX,
   JSON_SUBS,
-  DEPRECATED_HINT,
+  RETIRED_LINE,
+  RETIRED_SUBS,
   ageWords,
   normalizeHandover,
   addItem,

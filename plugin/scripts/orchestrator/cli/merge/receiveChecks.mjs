@@ -38,7 +38,7 @@ import {
 import { controlWhere, gitLarge, gitShowAt, logTime, readTimeLog, syncAttempts } from '../tracks.mjs';
 import { catalogRules, stackChoicesNow } from '../catalog.mjs';
 import {
-  brokenGate, doneCommandRed, ensureTrackWorktree, GE_MODE, receiveGates, runDoneCommand, stopOnMovedPin, tipFor, trackCwd, trackGates,
+  brokenGate, doneCommandRed, ensureTrackWorktree, GE_MODE, receiveGates, runDoneCommand, stopOnMovedPin, tipFor, trackCwd, trackEvidenceQuery, trackGates,
   trackPlan, trackWordGates,
 } from './evidence.mjs';
 
@@ -51,7 +51,7 @@ const GB = require('./lib/gitSurfaceBaseline.js');
  * then the done command. A red one does not return (a fix round, exit 1 or 8; an owner question, exit 8; tampered: the
  * owner's stop). Returns { gateCheck, recordAttempt, doneCheck } for the package and the record.
  */
-export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, trackFound, result, asked = null, reportText = '', trackReply = '', gi = null, pin = null, freshPackage = null }) {
+export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, trackFound, result, asked = null, reportText = '', trackReply = '', gi = null, pin = null, freshPackage = null, reportOnly = false }) {
   // RECEIVE-SNAPSHOT-1 (lib/receivePin.js): every check reads the tip receive pinned at its start, never the branch again.
   const tip = tipFor(branch, pin?.tip);
   // The quick gates bound to the delivered tip (receiveGates), BEFORE the done command and any reviewer: the track's own
@@ -64,15 +64,18 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
   // second receive of the same id stops at once and names the live run to wait for.
   claimReceive(id);
   // FR-29: a branch no worktree holds gets one (git worktree add, prepare-track --continue) before anything runs on it.
-  if (result?.status !== 'PARTIAL' && (quickCommands(o0, branch, tip).length || String(o0.done_when ?? '').trim()))
+  // CLW-2 (receive.mjs reportDelivery): a report delivery has no commits, so its tip is the base and no quick gate has
+  // anything to check; the done command, the task's own definition of done, still runs below.
+  if (result?.status !== 'PARTIAL' && ((!reportOnly && quickCommands(o0, branch, tip).length) || String(o0.done_when ?? '').trim()))
     ensureTrackWorktree(o0, { branch, scratch });
-  if (result?.gates != null && result.status !== 'PARTIAL' && !trackSaidGreen)
+  if (reportOnly) console.log(`No quick gate for ${id}: a report delivery (class U, no commits) has no code to check.`);
+  else if (result?.gates != null && result.status !== 'PARTIAL' && !trackSaidGreen)
     console.log(`The track's RESULT gates=${result.gates} is self-reported (informational only; receive checks the tip itself).`);
   // RCV-1 (plans/reports/stops-2026-12-09.md, R3): a quick gate that would be wide (receiveChecks.wideProbe) is not run
   // here; the batch gate decides. Otherwise the gate runs in the receive lane: gateQueue.slots receive gates at a time.
   const partialGates = require('./lib/stuckSweep.js').partialGatesReceive({ result, reportText, trackReply, asked, trackFound, gi, tip: tip /* EX-S10: the pinned delivered tip */ });
   let gateCheck =
-    result?.status === 'PARTIAL' && !partialGates.run
+    reportOnly || (result?.status === 'PARTIAL' && !partialGates.run)
       ? { status: 'off' }
       : trackSaidGreen
         ? trackWordGates(branch, tip)
@@ -98,6 +101,7 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
       now: new Date().toISOString(),
       report: trackFound.report?.path ?? null,
       handover: trackFound.handover?.path ?? null,
+      usage: result?.client_usage ?? null,
     });
   };
   if (gateCheck.status === 'red') {
@@ -224,13 +228,22 @@ function quickCommands(o, branch, tip = null) {
 const rerunGates = () => a.includes('--rerun-gates');
 
 /** Does ravenseat's own green run on this tip and gate setup exist? Then receiveGates reuses it and runs nothing. */
-function greenKnown(branch, commands, pinned = null) {
+function greenKnown(o, branch, pinned = null) {
   if (rerunGates()) return false;
   const GE = require('./lib/gateEvidence.js');
   const tip = tipFor(branch, pinned);
   if (!tip) return false;
   const trust = { setupHash: GE.setupHash(CONFIG.gates), legacy: false };
-  return GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: tip, kinds: ['quick', 'full'], commands, ...trust })?.ok === true;
+  return GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: tip, kinds: ['quick', 'full'], ...quickQuery(o, tip), ...trust })?.ok === true;
+}
+
+/**
+ * GATE-PATHS-WIRE-1 (review 18.12 H3): the evidence query for this track's quick gates at `tip`: the pick's { cmd, paths }
+ * rows and the track's changed files (evidence.mjs trackEvidenceQuery; null when unknown), so a row a --quick run skipped
+ * for its paths counts only when the track touched none of them.
+ */
+function quickQuery(o, tip) {
+  return trackEvidenceQuery(trackGates(o, { tip }), tip);
 }
 
 /**
@@ -242,7 +255,7 @@ function greenKnown(branch, commands, pinned = null) {
 function budgetStop(id, gateCheck) {
   // gateEvidence.mode off: merge reads only gate_check (mergeStop stops on ok === false) and runs no gate of its own, so
   // a record with ok null would merge with no gate verdict at all. There the old rule stays: a budget stop is red.
-  if (gateCheck.tampered || GE_MODE === 'off') return null;
+  if (!budgetStopApplies({ tampered: gateCheck.tampered, mode: GE_MODE })) return null;
   const BH = require('./lib/baseHealth.js');
   const rec = gateCheck.record ?? {};
   const log = String(gateCheck.log ?? '');
@@ -269,6 +282,23 @@ function budgetStop(id, gateCheck) {
         `so no new verdict was recorded. Run ${CLI} receive ${id} --rerun-gates again when the machine is quieter.`,
     );
   return { ...gateCheck, status: 'timeout', record: { ...rec, ok: null, timed_out: true, state: 'timeout', reason: why } };
+}
+
+/**
+ * May budgetStop turn a red run into the state `timeout` at all? Not for a run that changed what runs (tampered), and
+ * not with gateEvidence.mode off: merge reads only gate_check there, so a budget stop stays red (RCV-UNIT-1: the pure
+ * core of the mode-off rule, unit tested).
+ */
+export function budgetStopApplies({ tampered = null, mode = null } = {}) {
+  return !tampered && mode !== 'off';
+}
+
+/**
+ * May wideGateDeferred defer at all? Only with a wideProbe command, outside gateEvidence.mode off (no batch gate or merge
+ * run would decide there) and without --rerun-gates (RCV-UNIT-1: the pure core, unit tested).
+ */
+export function wideDeferAllowed({ wide = '', mode = null, rerun = false } = {}) {
+  return !!wide && mode !== 'off' && !rerun;
 }
 
 /**
@@ -304,7 +334,7 @@ const WIDE_PROBE_LINES = 20_000;
  * or above `share` (receiveChecks.wideShare, a number over 0 and at most 1; otherwise WIDE_SHARE). The first such line
  * counts; a narrow pick line, or no line at all, is not wide.
  */
-function wideLine(lines, share) {
+export function wideLine(lines, share) {
   const min = typeof share === 'number' && share > 0 && share <= 1 ? share : WIDE_SHARE;
   for (const raw of lines ?? []) {
     const l = String(raw).trim();
@@ -334,10 +364,10 @@ function wideGateDeferred(o, { branch, tip: pinned = null, scratch = null }) {
   const wide = typeof CONFIG.receiveChecks?.wideProbe === 'string' ? CONFIG.receiveChecks.wideProbe.trim() : '';
   // gateEvidence.mode off: no batch gate or merge run would decide (merge reads only gate_check), so the gate runs here.
   // LOG-10: --rerun-gates asks for a run now, so nothing is deferred.
-  if (!wide || GE_MODE === 'off' || rerunGates()) return null;
+  if (!wideDeferAllowed({ wide, mode: GE_MODE, rerun: rerunGates() })) return null;
   const tip = tipFor(branch, pinned);
   const commands = quickCommands(o, branch, tip);
-  if (!commands.length || greenKnown(branch, commands, tip)) return null;
+  if (!commands.length || greenKnown(o, branch, tip)) return null;
   const cwd = trackCwd(branch, tip);
   // No worktree with the branch: receiveGates says so and stops.
   if (!tip || !cwd || !fs.existsSync(cwd)) return null;
@@ -525,8 +555,12 @@ function deferredSetup(commands) {
  * entry has no `setup_hash` (the setup is in `gate_setup`) and no `track`, so latest, verdict, trusted readers and the
  * tamper check never see it, as with a done entry. Not written: merge finds no record and runs the gate (safe side).
  */
-function recordDeferral(o, record) {
+export function recordDeferral(o, record, io = {}) {
   const GE = require('./lib/gateEvidence.js');
+  // RCV-UNIT-1: the store write and the time log row can be handed in, so a unit test drives both outcomes.
+  const append = io.append ?? ((entry) => GE.append(GE.storeFile(FOLDER), entry, { waitMs: GE.lockWaitMs(CONFIG) }));
+  const logRow = io.logRow ?? ((row) => require('./lib/timeLogRows.js').logLayer(TIME_LOG, row));
+  const say = io.say ?? console.log;
   const e = {
     id: `def-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 10)}`,
     time: record.at, by: 'receive', writer: GE.WRITER, sha: record.tip, kind: 'deferred', state: 'deferred', ok: null,
@@ -536,15 +570,16 @@ function recordDeferral(o, record) {
     // and solo merge can let it stand over exactly that red and no other (lib/batchMerge.js receiveWaived, WIRE).
     ...(record.supersedes ? { supersedes: String(record.supersedes), load_files: [...(record.load_files ?? [])] } : {}),
   };
-  if (!GE.append(GE.storeFile(FOLDER), e, { waitMs: GE.lockWaitMs(CONFIG) })) {
-    console.log(`NOTE: the deferral of ${o.id}'s quick gate could not be recorded in the evidence store; merge will run the gate.`);
-    return;
+  if (!append(e)) {
+    say(`NOTE: the deferral of ${o.id}'s quick gate could not be recorded in the evidence store; merge will run the gate.`);
+    return false;
   }
   // GATE-COUNT-2: the deferral layer acted with no gates.mjs run, so it gets its own time log row (measurement only).
   // Only once the store holds the deferral (review L1): a failed append means merge runs the gate, so nothing was deferred.
-  require('./lib/timeLogRows.js').logLayer(TIME_LOG, {
+  logRow({
     layer: 'deferral', source: 'receive', track: String(o.id), sha: record.tip, reason: `deferred to ${record.deferred}`,
   });
+  return true;
 }
 
 /** The longest recordWaitGaveUp waits for the evidence lock (GATE-WAIT-1 light review L1). */
@@ -558,10 +593,10 @@ const WAIT_GAVE_UP_APPEND_MS = 5_000;
  * (this task, tip, gate setup and command list, while no newer trusted run on the tip decides). Not written (no tip, no
  * commands, the store locked): the batch finds no waiver and the task merges solo, where the gate runs (safe side).
  */
-function recordWaitGaveUp(id, gateCheck, why) {
+export function recordWaitGaveUp(id, gateCheck, why, io = {}) {
   const tip = gateCheck?.record?.tip;
   const commands = Array.isArray(gateCheck?.commands) ? gateCheck.commands : [];
-  if (!tip || !commands.length) return;
+  if (!tip || !commands.length) return null;
   const GE = require('./lib/gateEvidence.js');
   const BM = require('./lib/batchMerge.js');
   const e = {
@@ -572,8 +607,13 @@ function recordWaitGaveUp(id, gateCheck, why) {
   // GATE-WAIT-1 light review L1: the wait that gave up may have been for this same evidence lock, so a second full
   // lockWaitMs would stall receive again for a write that likely fails too. A short wait; missing, merge runs the gate.
   const waitMs = Math.min(GE.lockWaitMs(CONFIG), WAIT_GAVE_UP_APPEND_MS);
-  if (!GE.append(GE.storeFile(FOLDER), e, { waitMs }))
-    console.log(`NOTE: ${id}'s gate wait that gave up could not be recorded in the evidence store; merge will run the gate.`);
+  // RCV-UNIT-1: the store write can be handed in (a unit test reads the entry and drives a refused write).
+  const append = io.append ?? ((entry, opts) => GE.append(GE.storeFile(FOLDER), entry, opts));
+  if (!append(e, { waitMs })) {
+    (io.say ?? console.log)(`NOTE: ${id}'s gate wait that gave up could not be recorded in the evidence store; merge will run the gate.`);
+    return null;
+  }
+  return e;
 }
 
 /** The receive lane: a folder of its own in the gate queue's root, so it never meets the slots gates.mjs takes. */
@@ -877,7 +917,7 @@ function redGateReused(o, { branch, scratch, tip: pinned = null }) {
   if (!tip) return null;
   const GE = require('./lib/gateEvidence.js');
   const trust = { setupHash: GE.setupHash(CONFIG.gates), legacy: false };
-  const known = GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: tip, kinds: ['quick', 'full'], commands, ...trust });
+  const known = GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: tip, kinds: ['quick', 'full'], ...quickQuery(o, tip), ...trust });
   if (!known || known.ok !== false || known.kind !== 'quick' || known.tampered || known.timed_out) return null;
   const folder = scratch ?? FOLDER;
   const text = redRunLog(o, known, folder);
@@ -962,7 +1002,7 @@ function priorRedFiles(o, { branch, scratch, tip }) {
   if (!commands.length) return null;
   const GE = require('./lib/gateEvidence.js');
   const trust = { setupHash: GE.setupHash(CONFIG.gates), legacy: false };
-  const known = GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: tip, kinds: ['quick'], commands, ...trust });
+  const known = GE.latest(GE.readStore(GE.storeFile(FOLDER)).entries, { sha: tip, kinds: ['quick'], ...quickQuery(o, tip), ...trust });
   if (!known || known.ok !== false || known.tampered || known.timed_out) return null;
   const text = redRunLog(o, known, scratch ?? FOLDER);
   // GATE-LOWS-S24-1: the run's gate commands, so a forged header for a command the run does not have reads as unknown.
@@ -1117,7 +1157,7 @@ function receiveGatesInLane(o, { branch, scratch, pin = null }) {
   const GQ = require('./lib/gateQueue.js');
   const tip = tipFor(branch, pin?.tip);
   const commands = quickCommands(o, branch, tip);
-  const runs = commands.length && !greenKnown(branch, commands, tip);
+  const runs = commands.length && !greenKnown(o, branch, tip);
   const fast = runs ? fastLaneFor(o, { branch, commands, tip }) : null;
   if (fast?.line) console.log(fast.line);
   const lane = runs && !fast?.fast ? takeReceiveLane(o.id) : null;
@@ -1541,8 +1581,16 @@ export function controlFileLines(id, before, others = []) {
  * config-changed-outside-cli, as lines. `where` names the command that found it. Never throws.
  */
 export function outsideCliLines(where) {
+  let GL;
   try {
-    const GL = require('./lib/guardLog.js');
+    GL = require('./lib/guardLog.js');
+  } catch (e) {
+    // A check, never a stop; but a failed check is named, not silent (B7-SETTINGS-PRUNE-PERMS review M1).
+    return [`Note: the check for config changed outside the CLI did not run (${e?.message ?? e}).`];
+  }
+  // KS-S42: the flow (findings, one row each, the line, the Note on a failure) is GL.outsideCliReport, unit tested in
+  // tests/orchestrator/lib/__tests__/guardLog.test.ts; here only the inputs are read.
+  const load = () => {
     const SV = require('./lib/settingsView.js');
     const queue = fs.existsSync(path.join(FOLDER, 'queue.json')) ? read() : { tasks: [] };
     // The six always-on guards are never weakened, whatever the file says (SAFETY-ALWAYS-ON-1, lib/alwaysOn.js); doctor
@@ -1559,13 +1607,8 @@ export function outsideCliLines(where) {
     } catch {
       own = undefined; // error-ignored: without the file's own text the resolved values are compared, as before
     }
-    const found = GL.outsideCliFindings({ weakened, cfg: CONFIG, own, rows: readTimeLog() });
-    if (!found.length) return [];
-    const TA = require('./lib/timeLogArchive.js');
-    for (const f of found) TA.appendText(TIME_LOG, `${JSON.stringify(GL.outsideCliRow(f.key, f.value, { where }))}\n`);
-    return [GL.outsideCliText(found.map((f) => f.key), CLI)];
-  } catch (e) {
-    // A check, never a stop; but a failed check is named, not silent (B7-SETTINGS-PRUNE-PERMS review M1).
-    return [`Note: the check for config changed outside the CLI did not run (${e?.message ?? e}).`];
-  }
+    return { weakened, cfg: CONFIG, own, rows: readTimeLog() };
+  };
+  const append = (row) => require('./lib/timeLogArchive.js').appendText(TIME_LOG, `${JSON.stringify(row)}\n`);
+  return GL.outsideCliReport({ load, append, where, cli: CLI });
 }

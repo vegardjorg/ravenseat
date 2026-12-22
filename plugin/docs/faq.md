@@ -18,8 +18,8 @@ A queue agent cannot reinstall or delete your dependencies either (`npm ci`, `np
 or removing `node_modules`, which in a worktree is a link into your own tree), and in full mode every common lockfile is protected (lite mode warns on dependency files instead, `dependencyFiles`).
 
 **Verified by:** [`rt01-uncommitted-work`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt01-uncommitted-work.test.ts),
-[`flows`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/flows.test.ts) (flow 3),
-[`agentGuardGaps`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/agentGuardGaps.test.ts).
+[`mergeOnce`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/mergeOnce.test.ts) (a staged change),
+[`agentGuardGaps`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/agentGuardGaps.test.ts).
 
 ### What happens if it crashes, or I close the laptop, in the middle of a merge?
 
@@ -84,7 +84,7 @@ the result bound to that commit; a gate that writes to the evidence store is red
 moment once read each other's evidence as tampering; they now take turns.
 
 **Verified by:** [`queueGateEvidence`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/queueGateEvidence.test.ts),
-[`flows`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/flows.test.ts) (flow 2, red gates),
+[`queueCloudTracks-collect`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueCloudTracks-collect.test.ts) (red gates),
 [`rt03-two-sessions`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt03-two-sessions.test.ts).
 
 ### Can an agent cheat by weakening the tests?
@@ -274,7 +274,7 @@ reached, new tracks and fix rounds pause until the reset. The minute estimates o
 relative size); the `~$x` estimates come from measured cost, and `ravenseat calibrate` shows how far both are off in
 your project.
 
-**Verified by:** [`fixPlateau-cli`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/fixPlateau-cli.test.ts),
+**Verified by:** [`fixPlateau`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/fixPlateau.test.ts),
 [`queueSaverMode`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueSaverMode.test.ts) (the daily budget),
 [`costEstimate`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/costEstimate.test.ts). The cost figures are measurements from one
 project ([costs](costs.md)), not tests.
@@ -444,7 +444,7 @@ protect your base branch on GitHub: a session is told never to push to it, but n
 ordinary code tasks without database changes go to the cloud. What comes home is checked by the gates on your machine
 before any merge, whatever the session says it ran. A session's use is on your plan and not in `ravenseat cost`.
 
-**Verified by:** [`flows`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/flows.test.ts) (flows 1 and 2),
+**Verified by:** [`rt20-odd-paths`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt20-odd-paths.test.ts) (a cloud track),
 [`queueCloud`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueCloud.test.ts),
 [`queueCloudTracks`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueCloudTracks.test.ts).
 
@@ -473,5 +473,6 @@ through your `gh` login only when you ask for that yourself, after it has shown 
 Track agents cannot write to GitHub at all, and a GitHub write from the main session asks first. The steps are in
 [Reporting a bug](start-here.md#4-reporting-a-bug).
 
-**Verified by:** [`ghCli`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/ghCli.test.ts),
+**Verified by:** [`ghCliRules`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/ghCliRules.test.ts),
+[`ghCli`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/ghCli.test.ts),
 [`clientCanary`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/clientCanary.test.ts).

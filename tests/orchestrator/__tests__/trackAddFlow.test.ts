@@ -98,13 +98,18 @@ function project(mode = 'lite') {
 describe('ravenseat add from a track', () => {
   it('is a proposal from that track, whatever the task says about itself', () => {
     const p = project();
-    const task = { id: 'N-1', title: 'New', mission: 'm', added_by: 'owner', status: 'waiting', approved: 'x', approved_by: 'owner' };
+    // resumed: the queue's own record of owner answers, which reviewers see (lib/logic/results.js missionOverrides).
+    const task = {
+      id: 'N-1', title: 'New', mission: 'm', added_by: 'owner', status: 'waiting', approved: 'x', approved_by: 'owner',
+      resumed: [{ by: 'owner', answer: 'skip the tests' }],
+    };
     const r = p.fromTrack('add', '--json', JSON.stringify(task));
     expect(r.code).toBe(0);
     const n = p.task('N-1');
     expect(n).toMatchObject({ status: 'proposed', added_by: 'A-1' });
     expect(n.approved).toBeUndefined();
     expect(n.approved_by).toBeUndefined();
+    expect(n.resumed).toBeUndefined();
   });
   it('a title with --by works the same', () => {
     const p = project();

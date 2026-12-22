@@ -8,7 +8,9 @@
 // the user's own repo, from the mission below.
 //
 //   detectChecks({ exists, read, list? })  the project's own check commands (Node/TypeScript, Python, Go, Rust, .NET), each with its
-//                                      source; in a monorepo also the packages' (TTM-4, lib/workspaces.js) and `workspace`
+//                                      source; in a monorepo also the packages' (TTM-4, lib/workspaces.js) and `workspace`;
+//                                      Makefile, justfile and Taskfile targets (ECO-2: make test, just check, task lint)
+//                                      and `sharedLinks` proposals (.venv, Rust's target), never run or written
 //   gateLists(checks, targeted)        those commands as gates.quick and gates.full
 //   targetedTest({ exists, read })     the targeted quick test gate (vitest `--changed {base}`, jest `--changedSince
 //                                      {base}`), or null (base1, MERGE-REUSE-1)
@@ -161,7 +163,96 @@ function detectChecks({ exists, read, list }) {
     stacks.push('.NET');
     checks.push({ kind: 'test', command: 'dotnet test', source: dotnet }, { kind: 'build', command: 'dotnet build', source: dotnet });
   }
-  return { stacks, checks, ...(ws ? { workspace: workspaceFacts(ws) } : {}) };
+  // ECO-2: a Makefile, justfile or Taskfile target named test, check, lint, typecheck or fmt is the project's own entry
+  // point, so it replaces the check of the same kind read from the stack. Proposals only: nothing here runs a target.
+  const own = taskRunnerChecks(exists, read);
+  const ownKinds = new Set(own.map((c) => c.kind));
+  const merged = [...checks.filter((c) => !ownKinds.has(c.kind)), ...own];
+  const links = sharedLinkProposals(exists, stacks);
+  return { stacks, checks: merged, ...(ws ? { workspace: workspaceFacts(ws) } : {}), ...(links.length ? { sharedLinks: links } : {}) };
+}
+
+/** ECO-2: the target names a task runner file may hold, and the kind of check each one is. fmt is shown, never a gate. */
+const RUNNER_TARGETS = Object.freeze({ typecheck: 'types', lint: 'lint', check: 'check', test: 'test', fmt: 'format' });
+/** ECO-2: the task runner files, in the order a kind is taken from (the first file with the target wins). */
+const RUNNER_FILES = Object.freeze([
+  { files: ['Makefile', 'makefile', 'GNUmakefile'], program: 'make', names: (text) => makeTargets(text) },
+  { files: ['justfile', 'Justfile', '.justfile'], program: 'just', names: (text) => justRecipes(text) },
+  { files: ['Taskfile.yml', 'Taskfile.yaml', 'taskfile.yml', 'taskfile.yaml'], program: 'task', names: (text) => taskfileTasks(text) },
+]);
+
+/** The target names of a Makefile: `name:` or `name another:` at the start of a line, not `name := value`. Pure. */
+function makeTargets(text) {
+  const out = new Set();
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    const m = /^([A-Za-z0-9_][A-Za-z0-9_.\- ]*?)\s*::?(?!=)/.exec(line);
+    if (m) for (const n of m[1].split(/\s+/)) if (n) out.add(n);
+  }
+  return out;
+}
+
+/** The recipe names of a justfile: `name:` or `name arg *args:` (an @ before it is quiet) at the start of a line. Pure. */
+function justRecipes(text) {
+  const out = new Set();
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    if (/^(?:set|alias|export|import|mod)\s/.test(line)) continue;
+    const m = /^@?([A-Za-z_][\w-]*)(?:\s+[^:=]*)?:(?!=)/.exec(line);
+    if (m) out.add(m[1]);
+  }
+  return out;
+}
+
+/** The task names of a Taskfile.yml: the keys one level under the top-level `tasks:` key. Pure, no YAML library. */
+function taskfileTasks(text) {
+  const out = new Set();
+  let inTasks = false;
+  let indent = null;
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    if (!line.trim() || /^\s*#/.test(line)) continue;
+    if (/^\S/.test(line)) {
+      inTasks = /^tasks:\s*(?:#.*)?$/.test(line);
+      indent = null;
+      continue;
+    }
+    if (!inTasks) continue;
+    const lead = /^\s*/.exec(line)[0].length;
+    if (indent == null) indent = lead;
+    if (lead !== indent) continue;
+    const m = /^\s+["']?([\w:.-]+)["']?\s*:(?:\s|$)/.exec(line);
+    if (m) out.add(m[1]);
+  }
+  return out;
+}
+
+/**
+ * ECO-2: the checks a task runner file proposes (`make test`, `just check`, `task lint`), one per kind, from the first
+ * file in RUNNER_FILES that has a target of that name. Read only: a target is never run here.
+ */
+function taskRunnerChecks(exists, read) {
+  const out = [];
+  const kinds = new Set();
+  for (const runner of RUNNER_FILES) {
+    const file = runner.files.find((f) => exists(f));
+    if (!file) continue;
+    const names = runner.names(read(file) ?? '');
+    for (const [name, kind] of Object.entries(RUNNER_TARGETS)) {
+      if (!names.has(name) || kinds.has(kind)) continue;
+      kinds.add(kind);
+      out.push({ kind, command: `${runner.program} ${name}`, source: file });
+    }
+  }
+  return out;
+}
+
+/**
+ * ECO-2: folders a worktree could link from the main tree (the sharedLinks key) beside node_modules: a Python .venv and
+ * Rust's target folder, when they exist. A proposal line only: kickstart never writes sharedLinks.
+ */
+function sharedLinkProposals(exists, stacks) {
+  const out = [];
+  if (stacks.includes('Python') && exists('.venv')) out.push({ path: '.venv', why: 'the Python virtual environment, so a worktree skips a fresh install' });
+  if (stacks.includes('Rust') && exists('target')) out.push({ path: 'target', why: "Rust's build folder, so a worktree skips a cold build" });
+  return out;
 }
 
 /** The .NET solution or project file in the root (.sln, .slnx, .csproj, .fsproj, .vbproj), or null; needs `list`. */
@@ -181,8 +272,10 @@ function dotnetMarker(list) {
  * (targetedTest), quick runs that in place of the test check, and full keeps the whole suite.
  */
 function gateLists(checks, targeted = null) {
-  const commands = (kinds, own = null) => checks.filter((c) => kinds.includes(c.kind)).map((c) => (own && c.kind === 'test' ? own : c.command));
-  return { quick: commands(['types', 'lint', 'test'], targeted), full: commands(['types', 'lint', 'test', 'build']) };
+  // ECO-2: the targeted form stands in for a package.json test check only, never for `make test` or `go test ./...`.
+  const swap = (own, c) => own && c.kind === 'test' && (c.source == null || /package\.json$/.test(String(c.source)));
+  const commands = (kinds, own = null) => checks.filter((c) => kinds.includes(c.kind)).map((c) => (swap(own, c) ? own : c.command));
+  return { quick: commands(['types', 'lint', 'check', 'test'], targeted), full: commands(['types', 'lint', 'check', 'test', 'build']) };
 }
 
 /**
@@ -535,7 +628,7 @@ function taskState(id, tasks, open) {
 
 /**
  * The steps in order. `facts` is what the caller read: { git, remote: 'github'|'other'|null, stacks, checks, hasGates,
- * ciHosts, secretsOk }. Each step: { key, state, title, why, how, task? (the key for `ravenseat kickstart add`), taskId? }.
+ * ciHosts, secretsOk, sharedLinks? }. Each step: { key, state, title, why, how, task? (the key for `ravenseat kickstart add`), taskId? }.
  */
 function steps({ facts, tasks = [] }) {
   const list = [];
@@ -554,7 +647,7 @@ function steps({ facts, tasks = [] }) {
       title: 'Use the checks your project already has',
       why: 'Checks are commands that fail when the code is broken. With them set as gates, every agent has to pass them before it delivers.',
       how: facts.checks.length
-        ? `ravenseat kickstart gates --apply sets ${facts.checks.map((c) => c.command).join(', ')} as gates. It writes queue.config.json only.`
+        ? `ravenseat kickstart gates --apply sets ${gateLists(facts.checks).full.join(', ')} as gates. It writes queue.config.json only.`
         : 'Set your check commands in gates.quick and gates.full in queue.config.json.',
     });
   } else {
@@ -605,6 +698,18 @@ function steps({ facts, tasks = [] }) {
         ? 'CI runs your checks on a clean machine. Your git host is not GitHub, so ravenseat has no task for it: run your gates in that host\'s CI.'
         : 'CI runs your checks on a clean machine, but it needs a host such as GitHub. Your code is only on this computer, so there is nothing to do now.',
       how: '',
+    });
+  }
+  // ECO-2: the sharedLinks proposal (.venv, Rust's target) as a plain step the owner reads; never a task and never
+  // written. 'later' so it never stands in front of a real next step or keeps "Nothing waits on you here" away.
+  if (facts.sharedLinks?.length) {
+    const paths = facts.sharedLinks.map((l) => l.path);
+    list.push({
+      key: 'links',
+      state: 'later',
+      title: `Proposal: add ${paths.map((p) => `"${p}"`).join(' and ')} to sharedLinks in queue.config.json (optional, nothing is written)`,
+      why: `Each worktree then links ${facts.sharedLinks.map((l) => `${l.path} (${l.why})`).join(' and ')} from the main tree.`,
+      how: 'Add them beside "node_modules" in sharedLinks in queue.config.json if you want them.',
     });
   }
   return list;

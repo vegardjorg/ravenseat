@@ -9,7 +9,7 @@
 //
 //   readWorkspaces({ exists, read, list?, max? })   the layout, or null when the project has none:
 //     tools     where the layout comes from, in this order: the package manager ('pnpm' for pnpm-workspace.yaml; 'npm',
-//               'yarn' or 'bun' for package.json `workspaces`, by the lockfile), then 'nx' (nx.json), 'turbo' (turbo.json)
+//               'yarn', 'bun' or 'pnpm' (pnpm-lock.yaml) for package.json `workspaces`, by the lockfile), then 'nx' (nx.json), 'turbo' (turbo.json)
 //     patterns  the package globs (pnpm-workspace.yaml `packages`, or package.json `workspaces` as an array or as
 //               { packages: [...] }); with only nx.json, its workspaceLayout appsDir/libsDir (apps/*, libs/* by default)
 //     packages  [{ dir, name, scripts, deps }] for the first `max` folders (MAX_PACKAGES, 200) with a package.json (or a
@@ -122,8 +122,12 @@ function expand(patterns, { list }) {
   return [...keep].filter((d) => !drop.has(d)).sort();
 }
 
-/** The package manager a package.json `workspaces` belongs to, by the lockfile. */
-const managerOf = (exists) => (exists('yarn.lock') ? 'yarn' : exists('bun.lockb') || exists('bun.lock') ? 'bun' : 'npm');
+/**
+ * The package manager a package.json `workspaces` belongs to, by the lockfile. ECO-2: pnpm-lock.yaml gives pnpm (before
+ * yarn), so a pnpm repo without pnpm-workspace.yaml is not run with npm.
+ */
+const managerOf = (exists) =>
+  exists('pnpm-lock.yaml') ? 'pnpm' : exists('yarn.lock') ? 'yarn' : exists('bun.lockb') || exists('bun.lock') ? 'bun' : 'npm';
 
 /**
  * The workspace layout (see the header), or null when there is none.
@@ -166,4 +170,4 @@ function readWorkspaces({ exists, read, list, max = MAX_PACKAGES }) {
   return { tools, patterns, packages, total: matched.length, more: matched.length - packages.length };
 }
 
-module.exports = { MAX_PACKAGES, LAYOUT_FILES, readWorkspaces, pnpmPatterns, packageJsonPatterns };
+module.exports = { MAX_PACKAGES, LAYOUT_FILES, readWorkspaces, pnpmPatterns, packageJsonPatterns, managerOf };

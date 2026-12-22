@@ -11,7 +11,7 @@
 //        A chat answer in the session does not wake it: only a logged owner action in the queue does.
 //        The start point is the end of the changelog when it starts, so old actions never fire; --since <log-nr> sets it.
 //        Every --check-min minutes (default 5, 0 = off) it also runs the checks `ravenseat show` runs: a track no agent took, or
-//        a silent one, gives "TRACKS NEED A LOOK: ..." and exit 11. Each finding wakes it once (<dataFolder>/wait-tracks-seen.json),
+//        a silent one, gives "TRACKS NEED A LOOK: ..." and exit 0. Each finding wakes it once (<dataFolder>/wait-tracks-seen.json),
 //        so starting it again does not loop on a track the owner has chosen to leave. An owner answer through ravenseat resume
 //        (the board) counts as an action; the waiter then says the round still needs its agent.
 //
@@ -40,9 +40,13 @@
 //        The pure check is lib/pulseWake.js; the runs and the gate queue are read by lib/pulseRuns.js (shared with pulse-check).
 //
 // Why: the orchestrator only runs when an agent finishes or the owner types in the session, so an answer given on the
-// board sits unseen while everything waits on the owner. Claude Code starts a new turn when a run_in_background Bash
-// command exits; this command is that exit. It only works while the Claude Code session is open (also via Remote
-// Control), and costs no tokens while it waits.
+// board sits unseen while everything waits on the owner. The host wakes the session when this command exits (Claude
+// Code starts a new turn when a run_in_background command exits); it only works while the host session is open (also
+// via Remote Control), and costs no tokens while it waits. How a host runs it and is woken is that host adapter's
+// wakeLines (HN-5; the host is lib/hostSession.js hostClient: RAVENSEAT_HOST, else the takeover's, else Claude Code).
+// The start prints them under the "Waiting for the owner" line only when the host's wakeup is not verified
+// (readiness.automaticWakeupVerified not true; Claude Code has no readiness: its wakeup is the proven path, so nothing
+// extra is printed and its output is as before), and a neutral line when the host has no wakeLines (wakeAdvice).
 //
 // One waiter at a time: <dataFolder>/.waitLock (a lib/queueLock.js lock, token with pid and startedAt). A second
 // `ravenseat wait` while a live one runs prints "ALREADY WAITING (pid n) as <mode>: <next step>" and exits 0 (HF-FLOW-A:
@@ -71,8 +75,8 @@ const PI = require('./lib/pidIdentity.js');
 
 /** The exit code for TIMEOUT: 0, a normal end (FB-1 #69; it was 10, which woke the session as a failure). */
 export const EXIT_TIMEOUT = 0;
-/** The exit code when a track needs a look. */
-export const EXIT_TRACKS = 11;
+/** The exit code when a track needs a look: 0, a normal wake (same as EXIT_TIMEOUT; non-zero woke the session as an error). */
+export const EXIT_TRACKS = 0;
 const TRACKS_SEEN = path.join(FOLDER, 'wait-tracks-seen.json');
 const QL = require('./lib/queueLock.js');
 /** The waiter lock, a lib/queueLock.js folder (LAGRING step 6: one lock implementation). */
@@ -188,6 +192,21 @@ export function alreadyWaitingLine(holder, { pulse = false, cli = CLI } = {}) {
 }
 
 /**
+ * HN-5: the wakeup advice the start prints for the running host: its adapter's wakeLines when its wakeup is not
+ * verified (readiness.automaticWakeupVerified not true), none for a host whose wakeup is proven (no readiness: Claude
+ * Code), and a neutral line for a host without wakeLines. Exported for tests.
+ * @param {object|null} hostAdapter lib/hostSession.js hostClient()
+ * @param {{ cli?: string, pulse?: boolean }} [o]
+ * @returns {string[]}
+ */
+export function wakeAdvice(hostAdapter, { cli = CLI, pulse = false } = {}) {
+  if (typeof hostAdapter?.wakeLines !== 'function')
+    return [`Wakeup: unknown for this host. Do not count on it: check the board, or run ${cli} resolutions --unlogged, yourself.`];
+  if (!hostAdapter.readiness || hostAdapter.readiness.automaticWakeupVerified === true) return [];
+  return hostAdapter.wakeLines({ cli, command: `${cli} wait${pulse ? ' --pulse' : ''}` });
+}
+
+/**
  * The lock for this waiter. A `wait --pulse` that finds a plain waiter asks it to hand over and takes the lock once it
  * has gone (up to HANDOVER_MS). Returns takeLock's { me } or { held }.
  */
@@ -215,7 +234,7 @@ function takeLockOrHandover(startedAt, pulse) {
 
 // ---- The event pulse (--pulse) ------------------------------------------------------------------------------------
 
-/** The exit code when the pulse found work: 0, a normal end (not pulse-check's 13 nor the track check's 11). */
+/** The exit code when the pulse found work: 0, a normal end (not pulse-check's 13). */
 export const EXIT_PULSE = 0;
 const PULSE_SEEN = path.join(FOLDER, 'wait-pulse-seen.json');
 const PR = require('./lib/pulseRuns.js');
@@ -337,6 +356,7 @@ export function cmdWait() {
     `Waiting for the owner (pid ${process.pid}, after changelog no. ${base.nr}, ` +
       `debounce ${debounceMs / 1000} s, timeout ${timeoutMs / 3_600_000} h${pulse ? `, pulse every ${checkMs / 60_000} min` : ''}).`,
   );
+  for (const l of wakeAdvice(require('./lib/hostSession.js').hostClient(), { pulse })) console.log(l);
   // The questions open now are known to the session already: only one opened later is a QUESTION item.
   const pulseBase = { questions: new Set() };
   if (pulse) {

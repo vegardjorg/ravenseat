@@ -6,7 +6,7 @@
 // stale lock are moved aside and checked once more (moveAsideIfStale), never removed by path; the races run below.
 //
 // Real files in a temp folder (no git, no process). Run: node --test tests/guards/autonomyStaleLockTakeover.test.mjs
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -17,7 +17,17 @@ import { createRequire } from 'node:module';
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const AU = createRequire(import.meta.url)(path.join(REPO, 'plugin/scripts/orchestrator/lib/autonomy.js'));
 const LOCK = 'auto-transitions.lock';
-const temp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'au-lock-'));
+// The temp folders go after the file (TEST-HYGIENE-BUGS-1: 8 were left per run); the rs- prefix is one the temp sweep
+// knows (redteam/project.ts SWEEP_NAME), for a killed run.
+const made = [];
+after(() => {
+  for (const d of made.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+const temp = () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-au-lock-'));
+  made.push(d);
+  return d;
+};
 const writeLock = (d, token) => fs.writeFileSync(path.join(d, LOCK), JSON.stringify({ pid: 1, at: new Date().toISOString(), token }));
 const tokenIn = (d) => JSON.parse(fs.readFileSync(path.join(d, LOCK), 'utf8')).token;
 // AUD-B6-6: old enough to be stale (the lock outlives a 120 s pulse child, so its stale age is above that).

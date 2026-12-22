@@ -34,6 +34,7 @@ type Task = {
   evidence?: Evidence;
   remarks?: string[];
   done?: string;
+  qa_auto?: QaAuto;
 };
 type Queue = { tasks: Task[]; projects?: Record<string, { title?: string }> };
 type Group = { pid: string; features: { feature: string; tasks: Task[] }[] };
@@ -43,7 +44,10 @@ type Qa = {
   manualTypes: string[];
   autoCommand: string | Record<string, string> | null;
   evidenceLabels: string[];
+  auto: 'offer' | 'auto' | 'off';
 };
+type QaAuto = { state: string; reason: string; at: string; done: string | null };
+type Outcome = { error: string } | { closed: boolean; unverified?: boolean };
 
 const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic.js') as {
   qaConfig: (qa?: unknown) => Qa;
@@ -52,11 +56,27 @@ const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic.js') a
   evidenceRequired: (o: Task, qa?: Qa) => boolean;
   evidenceWarning: (x: { o: Task; evidence?: Evidence | null; evidenceError?: string | null }, qa?: Qa) => string | null;
   evidenceText: (e: Evidence | null | undefined, qa?: Qa) => string;
-  qaSplit: (queue: Queue, qa?: Qa) => { look: Group[]; manual: Task[]; auto: Task[] };
+  qaSplit: (queue: Queue, qa?: Qa) => { look: Group[]; manual: Task[]; auto: Task[]; unverified: Task[] };
   evidenceCommand: (o: Task, qa?: Qa) => { command: string } | { error: string };
-  qaAutoOutcome: (queue: Queue, id: string, green: boolean, now?: string, qa?: Qa) => { error: string } | { closed: boolean };
+  qaAutoOutcome: (
+    queue: Queue,
+    id: string,
+    green: boolean,
+    now?: string,
+    qa?: Qa,
+    opt?: { reason?: string | null; again?: boolean },
+  ) => Outcome;
   setStatus: (o: Task, s: string, now?: string) => { qa?: boolean; error?: string };
   validate: (o: Task, all: Task[]) => string[];
+};
+// The qa.auto helpers are not in the queueLogic.js facade: owner.mjs and the merge and pulse wiring require evidence.js.
+const E = require('../../../../plugin/scripts/orchestrator/lib/logic/evidence.js') as {
+  qaUnverified: (o: Task) => boolean;
+  qaAutoSummary: (approved: string[], left: string[]) => string;
+  qaAutoOffer: (queue: Queue, qa?: Qa, cli?: string) => string | null;
+  qaAfterMerge: (queue: Queue, opt?: { qa?: Qa; cli?: string }) => { line: string | null; run: boolean };
+  qaPulseLine: (queue: Queue, qa?: Qa, cli?: string) => string | null;
+  qaUnverifiedLine: (queue: Queue, qa?: Qa, cli?: string) => string | null;
 };
 
 const ISO = '2026-10-28T10:00:00.000Z';
@@ -81,9 +101,18 @@ describe('the defaults in config().qa', () => {
       manualTypes: ['manual'],
       autoCommand: null,
       evidenceLabels: ['visual'],
+      auto: 'offer',
     });
-    // The same defaults as queueConfig.STANDARD (the file the projects edit).
-    expect(require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js').STANDARD.qa).toEqual(QA);
+    // The same defaults as queueConfig.STANDARD (the file the projects edit); qa.auto defaults to offer there too once
+    // its config row lands (QA-OFFER-1 owner question), and until then from QA_STANDARD.
+    expect({ auto: 'offer', ...require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js').STANDARD.qa }).toEqual(QA);
+  });
+
+  it('qa.auto: offer, auto or off; anything else falls back to offer', () => {
+    expect(L.qaConfig({ auto: 'auto' }).auto).toBe('auto');
+    expect(L.qaConfig({ auto: 'off' }).auto).toBe('off');
+    expect(L.qaConfig({ auto: 'sometimes' }).auto).toBe('offer');
+    expect(L.qaConfig({ auto: null }).auto).toBe('offer');
   });
 
   it('own types replace the lists; a broken value falls back to the default', () => {
@@ -196,14 +225,18 @@ describe('the QA list by evidence and automatic closing', () => {
     });
   });
 
-  it('green closes the entry (qa_ok_by auto); red stays with a remark', () => {
+  it('green closes the entry (qa_ok_by auto); red stays, flagged unverified with a remark', () => {
     const q = queue();
-    expect(L.qaAutoOutcome(q, 'A-1', false, ISO)).toEqual({ closed: false });
+    expect(L.qaAutoOutcome(q, 'A-1', false, ISO)).toEqual({ closed: false, unverified: true });
     const a = q.tasks.find((o) => o.id === 'A-1')!;
     expect(a.qa_status).toBe('waiting');
-    expect(a.remarks).toEqual([`${ISO} QA auto red: test src/a.test.ts`]);
-    expect(L.qaAutoOutcome(q, 'A-1', true, ISO)).toEqual({ closed: true });
+    expect(a.remarks).toEqual([`${ISO} QA auto red (red), left for manual QA: test src/a.test.ts`]);
+    // Flagged: never closed without --again.
+    expect(L.qaAutoOutcome(q, 'A-1', true, ISO)).toMatchObject({ error: expect.stringMatching(/--again/) });
+    expect(a.qa_status).toBe('waiting');
+    expect(L.qaAutoOutcome(q, 'A-1', true, ISO, QA, { again: true })).toEqual({ closed: true });
     expect(a).toMatchObject({ qa_status: 'ok', qa_ok: ISO, qa_ok_by: 'auto', qa_note: 'green test src/a.test.ts' });
+    expect(a.qa_auto).toBeUndefined();
     expect(L.qaAutoOutcome(q, 'A-1', true, ISO)).toMatchObject({ error: expect.stringMatching(/not waiting on QA/) });
     expect(L.qaAutoOutcome(q, 'S-1', true, ISO)).toMatchObject({ error: expect.stringMatching(/no test evidence/) });
     expect(L.qaAutoOutcome(q, 'NONE', true, ISO)).toMatchObject({ error: 'unknown task NONE' });
@@ -213,6 +246,107 @@ describe('the QA list by evidence and automatic closing', () => {
     const o = task({ status: 'review', qa_status: undefined, evidence: { type: 'test', ref: ['a.test.ts'] } });
     expect(L.setStatus(o, 'done', ISO).qa).toBe(true);
     expect(L.qaSplit({ tasks: [o] }).auto.map((x) => x.id)).toEqual(['V-1']);
+  });
+});
+
+// ---- QA-OFFER-1: qa.auto offer | auto | off, the unverified flag and the summary line --------------------------------
+describe('qa.auto: the offer, the unverified flag and the summary', () => {
+  const ev = { type: 'test', ref: ['src/a.test.ts'] };
+  const queue = (): Queue => ({
+    tasks: [
+      task({ id: 'A-1', evidence: ev, done: ISO }),
+      task({ id: 'A-2', evidence: ev, done: ISO }),
+      task({ id: 'S-1', evidence: { type: 'screenshot', ref: [] } }),
+    ],
+  });
+
+  it('offer (the default) gives the one line and runs nothing; auto asks for the run; off is silent', () => {
+    expect(QA.auto).toBe('offer');
+    expect(E.qaAfterMerge(queue(), { qa: QA })).toEqual({
+      line: '2 QA entries can be checked automatically: ravenseat qa auto --run',
+      run: false,
+    });
+    expect(E.qaAfterMerge(queue(), { qa: L.qaConfig({ auto: 'auto' }) })).toEqual({ line: null, run: true });
+    expect(E.qaAfterMerge(queue(), { qa: L.qaConfig({ auto: 'off' }) })).toEqual({ line: null, run: false });
+    // Nothing waiting with auto evidence: no line and no run in any mode.
+    const none: Queue = { tasks: [task({ id: 'S-1' })] };
+    expect(E.qaAfterMerge(none, { qa: QA })).toEqual({ line: null, run: false });
+    expect(E.qaAfterMerge(none, { qa: L.qaConfig({ auto: 'auto' }) })).toEqual({ line: null, run: false });
+    expect(E.qaAutoOffer({ tasks: [task({ evidence: ev })] }, QA, 'cq')).toBe(
+      '1 QA entry can be checked automatically: cq qa auto --run',
+    );
+  });
+
+  it('a red or timed-out run flags the entry with reason and time; qaSplit keeps it out of auto from then on', () => {
+    const q = queue();
+    L.qaAutoOutcome(q, 'A-1', false, ISO, QA, { reason: 'timed out after 900 s' });
+    const a = q.tasks.find((o) => o.id === 'A-1')!;
+    expect(a.qa_auto).toEqual({ state: 'unverified', reason: 'timed out after 900 s', at: ISO, done: ISO });
+    expect(a.qa_status).toBe('waiting');
+    const s = L.qaSplit(q);
+    expect(s.auto.map((o) => o.id)).toEqual(['A-2']);
+    expect(s.unverified.map((o) => o.id)).toEqual(['A-1']);
+    // The offer counts only what a run would check.
+    expect(E.qaAutoOffer(q, QA)).toMatch(/^1 QA entry can be checked/);
+  });
+
+  it('never: a flagged entry closed or rechecked without --again; a new merge (a new done time) clears the flag', () => {
+    const q = queue();
+    L.qaAutoOutcome(q, 'A-1', false, ISO, QA, { reason: 'exit 1' });
+    const a = q.tasks.find((o) => o.id === 'A-1')!;
+    expect(L.qaAutoOutcome(q, 'A-1', true, ISO, QA)).toMatchObject({ error: expect.stringMatching(/exit 1.*--again/) });
+    expect(L.qaAutoOutcome(q, 'A-1', false, ISO, QA)).toMatchObject({ error: expect.stringMatching(/--again/) });
+    expect(a.qa_status).toBe('waiting');
+    expect(a.remarks).toHaveLength(1);
+    // A new merge of the task: set done writes a new done time, so the old flag no longer counts.
+    a.done = '2026-10-29T10:00:00.000Z';
+    expect(E.qaUnverified(a)).toBe(false);
+    expect(L.qaSplit(q).auto.map((o) => o.id)).toEqual(['A-1', 'A-2']);
+    expect(L.qaAutoOutcome(q, 'A-1', true, ISO, QA)).toEqual({ closed: true });
+  });
+
+  it('the summary names the approved count and the ids left for manual QA; the pulse line shows the unverified count', () => {
+    expect(E.qaAutoSummary(['A-2'], ['A-1', 'R-1'])).toBe('1 approved, 2 left for manual QA: A-1, R-1');
+    expect(E.qaAutoSummary(['A-1'], [])).toBe('1 approved, 0 left for manual QA');
+    const q = queue();
+    L.qaAutoOutcome(q, 'A-1', false, ISO, QA, { reason: 'exit 1' });
+    expect(E.qaPulseLine(q, QA)).toBe(
+      '1 QA entry can be checked automatically: ravenseat qa auto --run · 1 QA entry was not verified automatically, left for manual QA: ravenseat qa',
+    );
+    expect(E.qaPulseLine(q, L.qaConfig({ auto: 'off' }))).toMatch(/^1 QA entry was not verified/);
+    expect(E.qaPulseLine({ tasks: [] }, QA)).toBeNull();
+    expect(E.qaUnverifiedLine(q, QA, 'cq')).toBe('1 QA entry was not verified automatically, left for manual QA: cq qa');
+    expect(E.qaUnverifiedLine({ tasks: [] }, QA)).toBeNull();
+  });
+});
+
+// ---- QA-OFFER-1: the call sites (merge, batch merge, pulse, decide) ------------------------------------------------
+// A merge or a pulse cannot run in a unit test (git, locks, tracks), so each call site is pinned in its source: the
+// helper is called, in the right place (after the merge lock is back and the push started). Removing the wiring is red.
+describe('qa.auto wiring at the call sites', () => {
+  const ORCH = join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
+  const src = (f: string) => readFileSync(join(ORCH, f), 'utf8').replace(/\r\n/g, '\n');
+  const after = (text: string, first: string, then: string) => {
+    const i = text.indexOf(first);
+    expect(i, first).toBeGreaterThan(-1);
+    expect(text.indexOf(then, i), then).toBeGreaterThan(i);
+  };
+
+  it('a solo merge offers or runs after the lock is back (afterMerge), through qaAfterMerge', () => {
+    const s = src('cli/merge/afterMerge.mjs');
+    after(s, 'lockCtl.release?.();\n  const push = triggerAutoPush', 'qaAfterMergeStep();');
+    expect(s).toMatch(/export function qaAfterMergeStep\(\) \{[\s\S]*?\.qaAfterMerge\(read\(\), \{ cli: CLI \}\)[\s\S]*?'qa', 'auto', '--run'/);
+  });
+
+  it('a batch merge offers or runs once, after BATCH lock release (merge.mjs)', () => {
+    const s = src('cli/merge.mjs');
+    expect(s).toMatch(/import \{[^}]*\bqaAfterMergeStep\b[^}]*\} from '\.\/merge\/afterMerge\.mjs'/);
+    after(s, 'ML.clearState(FOLDER, BATCH_KEY);\n  // PPM-2', 'qaAfterMergeStep();');
+  });
+
+  it('the pulse carries qaPulseLine; decide shows the unverified count', () => {
+    after(src('cli/pulseCheck.mjs'), 'function pulseRound(', '.qaPulseLine(queue, undefined, CLI)');
+    after(src('cli/decide.mjs'), 'export function cmdDecide()', '.qaUnverifiedLine(queue, undefined, CLI)');
   });
 });
 
@@ -292,11 +426,26 @@ describe('queue.mjs qa evidence and qa auto', () => {
     const r = run(['qa', 'auto', '--run']);
     expect(r.code).toBe(0);
     expect(r.out).toMatch(/G-1 +green, QA ok \(auto\)/);
-    expect(r.out).toMatch(/R-1 +red \(exit 1\), stays in the QA list/);
+    expect(r.out).toMatch(/R-1 +red \(exit 1\), left for manual QA/);
+    expect(r.out).toMatch(/^1 approved, 1 left for manual QA: R-1$/m);
     expect(find('G-1')).toMatchObject({ qa_status: 'ok', qa_ok_by: 'auto' });
     expect(find('R-1').qa_status).toBe('waiting');
-    expect(find('R-1').remarks?.[0]).toMatch(/QA auto red: test red\.mjs/);
+    expect(find('R-1').qa_auto).toMatchObject({ state: 'unverified', reason: 'exit 1' });
+    expect(find('R-1').remarks?.[0]).toMatch(/QA auto red \(exit 1\), left for manual QA: test red\.mjs/);
     expect(find('S-1').qa_status).toBe('waiting');
+
+    // The next run skips the flagged entry (never rechecked); the qa list shows it with the reason.
+    const again = run(['qa', 'auto', '--run']);
+    expect(again.out).toMatch(/No QA entries with auto evidence are waiting/);
+    expect(again.out).toMatch(/skipped.*R-1 \(exit 1\)/);
+    expect(find('R-1').remarks).toHaveLength(1);
+    expect(run(['qa']).out).toMatch(/Not verified automatically, left for manual QA \(1\):\n +R-1 +exit 1/);
+    // Only --again with the id checks it again.
+    expect(run(['qa', 'auto', '--run', '--again']).code).toBe(1);
+    writeFileSync(join(folder, 'red.mjs'), 'process.exit(0);\n');
+    const forced = run(['qa', 'auto', '--run', 'R-1', '--again']);
+    expect(forced.out).toMatch(/^1 approved, 0 left for manual QA$/m);
+    expect(find('R-1')).toMatchObject({ qa_status: 'ok', qa_ok_by: 'auto' });
   });
 
   it('qa auto --run stops a command that hangs at the gate budget and keeps the entry red (ARK-1 T3)', () => {
@@ -307,8 +456,9 @@ describe('queue.mjs qa evidence and qa auto', () => {
     const r = run(['qa', 'auto', '--run']);
     expect(Date.now() - started).toBeLessThan(30_000);
     expect(r.code).toBe(0);
-    expect(r.out).toMatch(/R-1 +red \(timed out after 2 s\), stays in the QA list/);
+    expect(r.out).toMatch(/R-1 +red \(timed out after 2 s\), left for manual QA/);
     expect(find('R-1').qa_status).toBe('waiting');
+    expect(find('R-1').qa_auto).toMatchObject({ state: 'unverified', reason: 'timed out after 2 s' });
   }, 60_000);
 
   it('qa auto --run without a configured command refuses and changes nothing', () => {

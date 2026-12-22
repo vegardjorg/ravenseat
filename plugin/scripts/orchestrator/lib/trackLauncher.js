@@ -12,15 +12,16 @@
 //     and passes its path in RAVENSEAT_LAUNCH_FILE (safer than stdin pipes on Windows).
 //   - Scalar env vars (allowlisted via lib/outsideEnv.js + tracks.launchEnvPass):
 //       RAVENSEAT_TASK_ID, RAVENSEAT_PROMPT_FILE, RAVENSEAT_CLASS, RAVENSEAT_WORKTREE, RAVENSEAT_BRANCH,
-//       RAVENSEAT_MODEL, RAVENSEAT_EFFORT, RAVENSEAT_REPORT_FILE, RAVENSEAT_ROLE, RAVENSEAT_LAUNCH_MODE,
-//       RAVENSEAT_LAUNCH_FILE.
+//       RAVENSEAT_MODEL, RAVENSEAT_EFFORT, RAVENSEAT_REPORT_FILE, RAVENSEAT_OUTPUT_FILE, RAVENSEAT_ROLE,
+//       RAVENSEAT_LAUNCH_MODE, RAVENSEAT_LAUNCH_FILE.
 //   - Supports mode "local" and mode "cloud" (cloud send passes package path in RAVENSEAT_PROMPT_FILE and parses
 //     optional stdout JSON { sessionId?, sessionUrl?, pid?, external_id?, note?, account? }).
 //   - Exit 0 = started. Non-zero / timeout / spawn error => ok: false so the caller rolls back the task to waiting
 //     and closes the attempt as launch-failed (never leaves an orphaned running task).
 //   - Liveness: not judged here. markLaunched (lib/logic/attempt.js) records pid and heartbeat_file on the attempt;
 //     launchedLiveness was removed (LIVE-WIRE, PL-FINDING-8) because nothing called it. A dead launched process as a
-//     GONE sign belongs in lib/trackActivity.js goneAttempts and lib/logic/attempt.js goneAgent.
+//     GONE sign is judged in lib/trackActivity.js goneAttempts (launchedLife: pid_started, report_file, output_file)
+//     and lib/logic/attempt.js goneAgent.
 //
 // Safety boundary: receive + gates + merge stay the binding safety boundary for every producer.
 // Tested in lib/__tests__/trackLauncher.test.ts.
@@ -157,6 +158,8 @@ function buildLaunchEnv(payload, launchFile, cfg, { from = process.env } = {}) {
       RAVENSEAT_MODEL: payload.model ?? '',
       RAVENSEAT_EFFORT: payload.effort ?? '',
       RAVENSEAT_REPORT_FILE: payload.report_file ?? '',
+      // CLIENT-EVENTS-1: where the launcher writes a Codex/Antigravity run's event stream (lib/clientLaunch.js withOutputFile).
+      RAVENSEAT_OUTPUT_FILE: payload.output_file ?? '',
       RAVENSEAT_ROLE: payload.role ?? 'track',
       RAVENSEAT_LAUNCH_MODE: payload.mode ?? 'local',
       RAVENSEAT_LAUNCH_FILE: launchFile ?? '',

@@ -7,6 +7,7 @@
 //   capacity.acknowledgeMultiAccountTerms  boolean (default false)
 //
 // Strictly fail-open: errors, bad JSON or timeouts never stop ravenseat fill or capacity.
+// RAVENSEAT_CLIENT is the client given, else the running host (currentHost, HN-6), never a fixed 'claude'.
 // Multi-account terms warning (HL-0 must-hold): shown in doctor (and setup) when capacity.providerCommand or
 // tracks.launch is configured; never a hard block; acknowledgeMultiAccountTerms downgrades WARN to INFO (--all).
 //
@@ -100,16 +101,34 @@ function parseCapacityJson(stdout, { activeCount = 0, now = Date.now() } = {}) {
   return { ok: true, error: null, cap: { limit, message, raw: d } };
 }
 
+/**
+ * The client id the provider is told (RAVENSEAT_CLIENT): the one given, else the running host (lib/clients/index.js
+ * currentHost, HN-6), never a fixed 'claude' (a Codex or Antigravity host gets its own quota answer).
+ * @param {string|null|undefined} client
+ * @param {{ env?: object, cursor?: object|null, folder?: string }} [opts] currentHost's options
+ */
+function providerClient(client, opts = {}) {
+  const given = typeof client === 'string' ? client.trim() : '';
+  if (given) return given;
+  return require('./clients/index.js').currentHost(opts);
+}
+
 /** Executes capacity.providerCommand with allowlisted env and bounded timeout (strictly fail-open). */
-function readCapacityProvider(cfg, { root = process.cwd(), client = 'claude', activeCount = 0, envFrom = process.env, now = Date.now() } = {}) {
+function readCapacityProvider(cfg, { root = process.cwd(), client = null, activeCount = 0, envFrom = process.env, now = Date.now() } = {}) {
   const c = providerConfig(cfg);
   if (c.error) return { enabled: true, ok: false, error: c.error, cap: null };
   if (!c.argv) return { enabled: false, ok: true, error: null, cap: null };
+  let clientId;
+  try {
+    clientId = providerClient(client, { env: envFrom });
+  } catch {
+    clientId = ''; // error-ignored: fail-open; the provider then gets no client name instead of a wrong one
+  }
   const env = outsideEnv({
     from: envFrom,
     extra: {
       RAVENSEAT_ROLE: 'capacity',
-      RAVENSEAT_CLIENT: client ?? 'claude',
+      RAVENSEAT_CLIENT: clientId,
       RAVENSEAT_ACTIVE_TRACKS: String(activeCount),
     },
   });
@@ -163,6 +182,7 @@ module.exports = {
   providerConfig,
   setupProblems,
   parseCapacityJson,
+  providerClient,
   readCapacityProvider,
   multiAccountTermsWarning,
 };

@@ -2,8 +2,8 @@
 // queue-board/api/actions.mjs: the card and inbox actions and the cloud reads.
 //
 // POST /api/action: the card and inbox actions (pause, continue, resolve, QA ok, approve, pick, release, the batch
-// queue, the cloud actions, the board switches, requeue, flag-stuck and add-files), and the cloud reads GET /api/cloudPackage
-// and /api/cloud-bundles.
+// queue, the cloud actions, the board switches, requeue, flag-stuck, add-files and the GitHub issues row), the cloud reads
+// GET /api/cloudPackage and /api/cloud-bundles, and GET /api/issues (the issues the timer fetched, ISSUES-POLL-2).
 //
 // Moved out of queue-board.mjs unchanged (SPLIT-1). A handler that needs the server takes its context `ctx` first:
 // the live paths and caches as getters (demo mode switches them), the data builders and the write plumbing
@@ -13,12 +13,17 @@
 // Used by: queue-board.mjs (write() and the GET routes).
 // Tested in: lib/__tests__/queueBoardServe.test.ts, __tests__/redteam/rt23-board-guard.test.ts, __tests__/approvalLive.test.ts and the other board tests that start the server.
 // =============================================================
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import path from 'node:path';
 import { idOrNull, pidOrNull, cleanText } from './writeTools.mjs';
 
 const require = createRequire(import.meta.url);
 const CATALOG = require('../../lib/catalog.js');
 const DEC = require('../../lib/queueDecisions.js');
+const GI = require('../../lib/githubIssues.js');
+const HW = require('../../lib/hideWindows.cjs');
 const KK = require('../../lib/queueConfig.js');
 const L = require('../../lib/queueLogic.js');
 const OFA = require('../../lib/ownedFilesAdd.js');
@@ -117,6 +122,9 @@ function action(ctx, b, c) {
       `batch pack ${ids.join(' ')} → ${newId}`,
     );
   }
+  // UXD-3: Decide's away pill (Apply approved, Turn off) runs the same away commands as the CLI.
+  if (type === 'away-apply') return run(['away', 'apply', '--by', 'theBoard'], 'away apply --by theBoard');
+  if (type === 'away-off') return run(['away', 'off', '--by', 'theBoard'], 'away off');
   // The gear's Cloud section: the same commands Claude Code runs. cloud set checks the value.
   if (type === 'cloud-switch') {
     if (typeof b.on !== 'boolean') return no('invalid cloud switch');
@@ -140,8 +148,25 @@ function action(ctx, b, c) {
     }
     return run(['cloud', 'set', key, value], `cloud set ${key} ${value}`);
   }
+  // UXD-1: the Review header's Lift merge hold and the drain badge's Resume queue.
+  if (type === 'merges-lift') return run(['pause', '--merges', '--off'], 'pause --merges --off');
+  if (type === 'queue-resume') return run(['resume'], 'resume (drain lifted)');
+  // ISSUES-POLL-2: the GitHub issues row in Waiting on you runs the same commands as the terminal (cli/issues.mjs):
+  // import proposes (nothing starts), dismiss and later only mark the poll file.
+  if (type === 'issues-import' || type === 'issues-dismiss' || type === 'issues-later') {
+    const numbers = issueNumbers(b.numbers);
+    if (!numbers) return no('invalid issue numbers');
+    if (type !== 'issues-import') {
+      const sub = type === 'issues-dismiss' ? 'dismiss' : 'later';
+      return run(['issues', sub, ...numbers.map(String)], `issues ${sub} ${numbers.map((n) => `#${n}`).join(' ')}`);
+    }
+    const as = String(b.as ?? 'plan');
+    if (as !== 'plan' && as !== 'task') return no('import as plan or task');
+    return run(['issues', 'import', ...numbers.map(String), '--as', as], `issues import ${numbers.map((n) => `#${n}`).join(' ')} as ${as}`);
+  }
   const id = idOrNull(b.id);
   if (!id) return no('invalid id');
+  if (type === 'decide-seen') return run(['decide', '--seen', id, '--by', 'owner'], 'decide --seen ' + id);
   // "Started in cloud", "Completed in cloud" and "Cancel cloud" go via queue.mjs cloud … (the suitability, the git check of
   // the branch and the limit on cloud sessions are there).
   if (type === 'cloud-start') {
@@ -210,6 +235,11 @@ function action(ctx, b, c) {
   if (type === 'release') return run(['release', id], `release ${id}`);
   if (type === 'qa-ok') return run(['qa', 'ok', id, '--by', 'owner'], `qa ok ${id}`);
   if (type === 'approve') return run(['approve', id, '--by', 'owner'], `approve ${id}`);
+  // UXD-1: the panel's review hold, Unhold and Clear block. A secret-found block is closed only in the terminal.
+  if (type === 'review-hold') return run(['park', id, '--by', 'theBoard'], 'park ' + id + ' (review hold)');
+  if (type === 'review-continue') return run(['continue', id, '--by', 'theBoard'], 'continue ' + id + ' (review hold)');
+  if (type === 'unhold') return run(['edit', id, '--unhold', '--by', 'theBoard'], 'edit ' + id + ' --unhold');
+  if (type === 'unblock') return L.openBlockOf(o)?.code === 'secret-found' ? no('a secret-found block is closed in the terminal (ravenseat unblock), never from the board') : run(['unblock', id], 'unblock ' + id);
   if (type === 'track-answer') {
     const text = cleanText(b.text, 2000);
     if (!text) return no('write your answer');
@@ -248,11 +278,105 @@ async function getCloudBundles(ctx, req, res) {
   }
 }
 
+// ---- GitHub issues in Waiting on you (ISSUES-POLL-2) -------------------------------------------------------------------
+// GET /api/issues: the issues the timer fetched (issues.poll, the poll file issues/poll.json under the data folder) that
+// are not handled yet, for the one row in Decisions' head. Information only: never counted as waiting. The board never
+// calls gh itself: when a fetch is due it starts the same detached `issues poll --if-due --quiet` the pulse starts.
+
+/** At most this many issue numbers in one action. */
+const ISSUE_NUMBERS_MAX = 100;
+/** At most this many issues in the panel's answer (the rest is counted). */
+const PANEL_MAX = 50;
+/** A kicked fetch counts as running this long, so the board's polls start one fetch (as cli/issues.mjs KICK_HOLD_MS). */
+const KICK_HOLD_MS = 60_000;
+let lastKick = 0;
+
+/** A list of positive whole issue numbers (1 to ISSUE_NUMBERS_MAX, no repeats), or null. */
+export function issueNumbers(v) {
+  if (!Array.isArray(v) || !v.length || v.length > ISSUE_NUMBERS_MAX) return null;
+  const out = [];
+  for (const x of v) {
+    const n = typeof x === 'number' ? x : /^\d{1,9}$/.test(String(x)) ? Number(x) : NaN;
+    if (!Number.isSafeInteger(n) || n <= 0) return null;
+    if (!out.includes(n)) out.push(n);
+  }
+  return out;
+}
+
+/**
+ * The panel's answer from the poll store and issues.poll (pure): off = { enabled: false } and nothing else. On: the
+ * new count and its line, and the issues to go through (lib/githubIssues.js reviewIssues), each marked new or not.
+ */
+export function issuesPanel(store, setup, cli = 'ravenseat') {
+  if (!setup?.enabled) return { enabled: false, count: 0, line: null, issues: [], more: 0 };
+  const fresh = new Set(GI.newIssues(store).map((x) => x.number));
+  const list = GI.reviewIssues(store);
+  const issues = list.slice(0, PANEL_MAX).map((x) => ({
+    number: x.number,
+    title: String(x.title ?? ''),
+    labels: Array.isArray(x.labels) ? x.labels.map(String) : [],
+    author: x.author ?? null,
+    url: typeof x.url === 'string' && /^https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9_.][A-Za-z0-9_.-]*\/issues\/\d+$/.test(x.url) ? x.url : null,
+    new: fresh.has(x.number),
+  }));
+  return {
+    enabled: true,
+    repo: store?.repo ?? null,
+    fetchedAt: store?.fetchedAt ?? null,
+    count: fresh.size,
+    line: GI.newCountLine(store, cli),
+    issues,
+    more: Math.max(0, list.length - issues.length),
+  };
+}
+
+/** Starts `queue.mjs issues poll --if-due --quiet` detached (argv, no shell, hidden window, gh prompts off). Never throws. */
+function kickPoll(ctx) {
+  try {
+    const child = spawn(process.execPath, [ctx.QUEUE_MJS, 'issues', 'poll', '--if-due', '--quiet'], HW.hiddenStart({
+      cwd: ctx.ROOT,
+      detached: true,
+      stdio: 'ignore',
+      env: { ...process.env, ...GI.POLL_ENV, QUEUE_WAIT: 'off', RAVENSEAT_SURFACE: 'board' },
+    }));
+    child.on('error', () => {});
+    child.unref();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** GET /api/issues. A missing or broken poll file is an empty list (the timer rebuilds it). The demo shows none. */
+async function getIssues(ctx, req, res) {
+  const { json } = ctx;
+  if (ctx.demoOn) return json(res, 200, { ok: true, ...issuesPanel(null, null) });
+  let setup;
+  try {
+    setup = GI.pollSetup(KK.config({ fresh: true }));
+  } catch {
+    setup = null;
+  }
+  if (!setup?.enabled) return json(res, 200, { ok: true, ...issuesPanel(null, null) });
+  let store;
+  try {
+    store = GI.parseStore(fs.readFileSync(path.join(ctx.FOLDER, GI.BODY_DIR, GI.POLL_FILE), 'utf8'));
+  } catch {
+    store = GI.emptyStore();
+  }
+  const now = Date.now();
+  const kickedAt = Date.parse(store.kickedAt ?? '');
+  const held = now - lastKick < KICK_HOLD_MS || (Number.isFinite(kickedAt) && now - kickedAt < KICK_HOLD_MS);
+  if (!held && GI.pollDue(store, now, setup) && kickPoll(ctx)) lastKick = now;
+  return json(res, 200, { ok: true, ...issuesPanel(store, setup) });
+}
+
 /** The handlers bound to the server's context (queue-board.mjs builds ctx once and calls them with the old arguments). */
 export function actionRoutes(ctx) {
   return {
     action: (...args) => action(ctx, ...args),
     getCloudPackage: (...args) => getCloudPackage(ctx, ...args),
     getCloudBundles: (...args) => getCloudBundles(ctx, ...args),
+    getIssues: (...args) => getIssues(ctx, ...args),
   };
 }

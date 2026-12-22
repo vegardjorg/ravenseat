@@ -468,8 +468,11 @@ textarea {
    surface color on error (6.2:1 light, 10.1:1 dark); the accessible name of the tab says it in words. */
 .room-option .toggles-button.has-marker[data-count]::after {
   content: attr(data-count);
-  top: calc(-1 * var(--distance-xs));
-  right: calc(-1 * var(--distance-sm));
+  /* BOARD-QA-1912-1 (M1): in the flow as the tab's last flex item, raised to the top, so the count never hangs over
+     the next tab or, in a narrow window, over the word itself. The tab grows by the badge only while it has a count. */
+  position: static;
+  align-self: flex-start;
+  margin-top: calc(-1 * var(--distance-xs));
   width: auto;
   min-width: 16px;
   height: 16px;
@@ -1756,6 +1759,94 @@ a.issue-link:hover {
   overflow-wrap: anywhere;
 }
 
+/* UXD-2: the side panel reads top down. The header's meta line (status pill, project, size, plan and issue), then
+   the blockers with their own actions (hold, block, QA), then the main row: 2-3 buttons and "More" for the rest. */
+.panel-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--distance-xs) var(--distance-sm);
+  margin: var(--distance-xs) 0 0;
+  font-size: var(--text-sm);
+  color: var(--color-on-surface-variant);
+}
+
+.panel-meta .panel-status {
+  font-weight: 600;
+}
+
+.panel-blockers {
+  margin: var(--distance-md) 0 0;
+}
+
+.panel-blockers .facts {
+  margin: 0 0 var(--distance-sm);
+}
+
+/* The blockers' action row sits right above the main row: one line between them, not two. */
+.panel-blockers .actions {
+  border-bottom: 0;
+}
+
+.panel-actions {
+  margin-top: var(--distance-md);
+}
+
+.panel-blockers + .panel-actions {
+  margin-top: 0;
+}
+
+/* "More": a closed fold whose summary looks like a secondary button (no disclosure marker, the label centered) at the
+   end of the row; open, it takes the whole width with its group under the button. */
+.panel-more {
+  flex: 0 0 auto;
+}
+
+.panel-more[open] {
+  flex: 1 1 100%;
+}
+
+.panel-more > summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  list-style: none;
+}
+
+.panel-more > summary::-webkit-details-marker {
+  display: none;
+}
+
+.panel-more > summary::marker {
+  content: '';
+}
+
+.panel-more-items {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--distance-sm);
+  padding: var(--distance-sm) 0 0;
+}
+
+.panel-more-group {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--distance-sm);
+  margin: 0;
+  padding: var(--distance-sm) var(--distance-md) var(--distance-md);
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-lg);
+}
+
+.panel-more-group legend {
+  padding: 0 var(--distance-xs);
+  font-weight: 600;
+}
+
 /* The button levels (one look per job, so the main action stands out and the rest stays calm):
    - primary .button-filled: filled primary, at most one per view or dialog;
    - secondary .button-outline and .button-muted: the card surface, a 1 px outline, the plain text color;
@@ -1912,40 +2003,61 @@ a.issue-link:hover {
 
 .keyFigures {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: var(--distance-md);
-  margin-bottom: var(--distance-lg);
+  /* ST-B: five tiles fit one row from about 900 px. */
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: var(--distance-sm);
+  margin-bottom: var(--distance-md);
 }
 
+/* BOARD-STATS-COMPACT-1: a key figure is one line, name then value (about 30 px, a quarter of the old four-line tile).
+   The lines under it are .hidden-for-eye (a screen reader reads them in place) and show in the tile's tooltip
+   (data-tip, on hover or keyboard focus). position: relative holds that screen-reader text inside the tile. */
 .tile {
-  padding: var(--distance-md);
-  border-radius: var(--radius-lg);
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: var(--distance-sm);
+  min-width: 0;
+  padding: var(--distance-xs) var(--distance-sm);
+  border-radius: var(--radius-md);
   background: var(--color-surface-container-lowest);
   border: 1px solid var(--color-outline-variant);
+}
+
+.tile:focus-visible {
+  outline: var(--focus);
+  outline-offset: 2px;
 }
 
 .tile p {
   margin: 0;
 }
 
+/* The name gives way first (cut with an ellipsis; the tooltip starts with the whole name), the value never wraps. */
 .tile-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: var(--text-xs);
+  line-height: 20px;
   color: var(--color-on-surface-variant);
 }
 
 .tile-value {
-  margin: var(--distance-xs) 0 !important;
-  font-size: var(--text-xl);
-  line-height: 36px;
+  flex: none;
+  font-size: var(--text-sm);
+  line-height: 20px;
   font-weight: 600;
+  white-space: nowrap;
   color: var(--color-primary);
 }
 
-/* A value in words ("too few answers yet"): smaller than a number, so it stays on one or two short lines. Two classes,
-   so it also wins over the phone size of .tile-value below. */
+/* A value in words ("too few", "no data"): the name's size, so it reads as a state, not a figure. */
 .tile-value.tile-value-text {
-  font-size: var(--text-md);
-  line-height: 24px;
+  font-size: var(--text-xs);
+  font-weight: 400;
 }
 
 .tile-under {
@@ -2035,6 +2147,12 @@ a.issue-link:hover {
   font-size: var(--text-xs);
 }
 
+/* BOARD-COST-PER-MERGE-DAY-1: the upright "no merge" mark in a day's slot; the day's hover surface under it keeps the tip. */
+.graph-svg text.graph-mark {
+  fill: var(--color-on-surface-variant);
+  pointer-events: none;
+}
+
 .graph-svg text.label-strong {
   fill: var(--color-on-surface);
   font-weight: 600;
@@ -2088,6 +2206,10 @@ a.issue-link:hover {
 }
 .s-day {
   --s: var(--color-category-ocean-blue);
+}
+/* The orchestrator's own part of the cost per day (cicd-RV75): petrol, not the moss "Review" has in the phase chart. */
+.s-orchestrator {
+  --s: var(--color-category-petrol);
 }
 /* Night in a muted blue (S2): purple is kept for D+ only (design language). */
 .s-night {
@@ -2276,10 +2398,6 @@ a.issue-link:hover {
 @media (max-width: 720px) {
   .keyFigures {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .tile-value {
-    font-size: var(--text-lg);
-    line-height: 28px;
   }
 }
 
@@ -2880,6 +2998,92 @@ body.with-option-line .toaster {
   display: none;
 }
 
+/* UX-1: the focus line and the strip share one status line: the focus on the left (it gives way, the steps that do not
+   fit go into "+N more"), Next up on the right. Shown only on Flat, Project lanes and Dependencies (board/views.js
+   drawStatusLine). The two keep their own surface and padding; the line owns the one border under them. */
+.status-line {
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  background: var(--color-surface-container-lowest);
+  border-bottom: 1px solid var(--color-outline-variant);
+}
+
+.status-line[hidden] {
+  display: none;
+}
+
+.status-line > .focusLine {
+  flex: 0 1 auto;
+  min-width: 0;
+  min-height: 0;
+  justify-content: center;
+  border-bottom: none;
+}
+
+.status-line > .stripe {
+  flex: 1 1 auto;
+  min-width: 0;
+  justify-content: center;
+  border-bottom: none;
+}
+
+/* BOARD-QA-1912-1 (L1): on a wide screen Next up keeps the width of its chips (up to 40 % of the line) and the focus
+   line wraps its text instead, so the next task's name is not cut ("UI-2 St...") while the focus line has room. */
+@media (min-width: 721px) {
+  .status-line > .stripe {
+    flex: 0 0 auto;
+    max-width: 40%;
+  }
+  .status-line > .focusLine {
+    flex: 1 1 0;
+  }
+}
+
+/* With no focus set the focus part is only the small "Set focus" pill. */
+.focus-pill {
+  border-radius: var(--radius-lg);
+  white-space: nowrap;
+}
+
+body.room-plans .status-line {
+  display: none;
+}
+
+/* The command palette's button in row 1: the shortcut as a small key cap after the words. */
+.palette-open {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--distance-xs);
+  white-space: nowrap;
+}
+
+.palette-open kbd {
+  font: inherit;
+  font-size: var(--text-xs);
+  padding: 0 var(--distance-xs);
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius);
+  color: var(--color-on-surface-variant);
+}
+
+.top-row2[hidden] {
+  display: none;
+}
+
+/* On a phone the status line may wrap (focus above Next up), and the palette button drops its key cap. */
+@media (max-width: 720px) {
+  .status-line {
+    flex-wrap: wrap;
+  }
+
+  .palette-open kbd {
+    display: none;
+  }
+}
+
 /* One row of fixed height (B27): "Next up" on the left and, while a card is chosen, the chain line on the right of the
    same row. Opening a card used to add a second row and push the whole board 38 px down. The "Next up" chips give
    way (they shrink and clip); the chain line keeps its text. */
@@ -3324,8 +3528,7 @@ body.with-option-line .toaster {
   .graphs {
     grid-template-columns: 1fr;
   }
-  .stripe,
-  .next-step {
+  .stripe {
     padding-left: var(--distance-md);
     padding-right: var(--distance-md);
   }
@@ -3414,6 +3617,12 @@ body.with-option-line .toaster {
     flex: none;
     padding: 0 var(--distance-sm);
   }
+  /* BOARD-QA-1912-1 (M5): the view tabs wrap to a second line instead of scrolling, so no tab is cut ("Timeli")
+     without a cue and every view stays one tap away. */
+  .top-row2 .toggles {
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
   .top-row2 .top-fill {
     display: none;
   }
@@ -3477,14 +3686,22 @@ body.with-option-line .toaster {
 
 /* deps H3 step 1, M2: the lead sentence names the question that unlocks the most and the longest chain; the counts
    follow, muted. A full row of its own, so it never squeezes the legend or the options. */
+/* BOARD-DEPS-SPACE-1: one line that shares its row with the option row when the width allows; too long, it ends in
+   an ellipsis (the tooltip holds it all), so the graph starts higher. */
 .graph-lead {
-  flex-basis: 100%;
+  flex: 1 1 24rem;
+  min-width: 0;
   margin: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--distance-xs) var(--distance-md);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   color: var(--color-on-surface);
+}
+
+.graph-lead-sep,
+.graph-lead-question {
+  font-size: var(--text-sm);
+  color: var(--color-on-surface-variant);
 }
 
 .graph-lead-text {
@@ -3631,6 +3848,25 @@ body.with-option-line .toaster {
   margin: 0;
 }
 
+/* BOARD-QA-1912-1: the hidden attribute wins over display: flex, so an empty pill never flashes. */
+.graph-chain-status[hidden] {
+  display: none;
+}
+
+.graph-sweep { flex-basis: 100%; margin: 0; padding: var(--distance-xs) var(--distance-md); border-radius: var(--radius); background: var(--color-error-container); color: var(--color-on-error-container); font-size: var(--text-sm); font-weight: 600; }
+/* BOARD-DEPS-SPACE-1: the lock stripe is one line (the counts and Show); the findings open under it on Show. */
+.graph-sweep { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--distance-sm); }
+.graph-sweep-text { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.graph-sweep .link-button { margin: 0; color: inherit; font-weight: 600; }
+.graph-sweep-list { flex-basis: 100%; margin: var(--distance-xs) 0 0; padding-left: var(--distance-lg); font-weight: 400; }
+.graph-sweep-list[hidden] { display: none; }
+.graph-surface { position: relative; } .graph-chain-pill { position: absolute; z-index: 2; top: var(--distance-sm); left: 50%; transform: translateX(-50%); width: auto; max-width: calc(100% - 2 * var(--distance-lg)); height: auto; padding: var(--distance-xs) var(--distance-md); border: 1px solid var(--color-outline-variant); border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: 0 2px 8px rgb(0 0 0 / 0.16); cursor: auto; }
+.graph-question { position: absolute; z-index: 3; top: var(--distance-lg); right: var(--distance-lg); max-width: min(90%, 30rem); padding: var(--distance-md); border: 1px solid var(--color-outline-variant); border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: 0 4px 12px rgb(0 0 0 / 0.2); cursor: auto; } .graph-question-text { margin: 0 0 var(--distance-xs); font-weight: 600; } .graph-question-meta { margin: 0 0 var(--distance-sm); font-size: var(--text-sm); color: var(--color-on-surface-variant); } .graph-question-actions { display: flex; gap: var(--distance-sm); }
+.graph-fold { position: relative; } .graph-fold > summary { list-style: none; display: inline-flex; align-items: center; }
+/* BOARD-DEPS-SPACE-1: Display and Legend centre their text like Combined and Fit: the fold is a flex item of its own
+   (no line box around the summary) and the summary has a fixed 36 px height with a matching line height, so the text
+   sits in the middle even where a browser lays out a summary without flex. */
+.graph-fold { display: inline-flex; flex-direction: column; } .graph-fold > summary.graph-fold-button { box-sizing: border-box; height: 36px; min-height: 36px; padding-block: 0; line-height: 34px; justify-content: center; } .graph-fold > summary::-webkit-details-marker { display: none; } .graph-fold-body { display: flex; flex-direction: column; } .graph-fold[open] > .graph-draw, .graph-fold[open] > .graph-fold-body { position: absolute; z-index: 4; top: calc(100% + var(--distance-xs)); right: 0; width: max-content; max-width: min(90vw, 30rem); flex-direction: column; padding: var(--distance-sm) var(--distance-md); border: 1px solid var(--color-outline-variant); border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: 0 4px 12px rgb(0 0 0 / 0.2); }
 .graph-option {
   display: flex;
   flex-wrap: wrap;
@@ -4095,8 +4331,9 @@ body.with-option-line .toaster {
 }
 
 /* ---- Multi-select, the selection menu, the bulk action dialog and "Undo" ---- */
+@media (hover: hover) { body:not(.with-option-line) .summary[data-markable]:not(:hover):not(:focus-within):not(.marked) .mark-box { opacity: 0; } }
 
-/* The checkbox on the card: always visible on a card that can be selected, so selecting is not hidden behind a hover.
+/* The checkbox on the card: on every card that can be selected (on a mouse it fades in on hover or focus, UXD-2 below).
    It is absolutely positioned in the card's left padding with room to the card edge (the box is centered in its target),
    and the header of a markable card makes room for it, so it never touches the id. On a mouse the target is 24 x 36 px
    (WCAG 2.2 target size); on touch it is 44 px with wider room (see @media (hover: none) below). */
@@ -4125,6 +4362,14 @@ body.with-option-line .toaster {
 /* The card padding is 12 px, so the header keeps the id 32 px from the card edge, clear of the 4 + 24 px checkbox. */
 .summary[data-markable] .summary-header {
   padding-left: calc(var(--distance-md) + var(--distance-xs));
+}
+
+/* UXD-2: a calm card on a mouse. The checkbox shows on hover, on keyboard focus inside the card, on a marked card and
+   while the selection line is open; it keeps its place (opacity only), so nothing moves. Touch keeps it visible. */
+@media (hover: hover) {
+  body:not(.with-option-line) .summary[data-markable]:not(:hover):not(:focus-within):not(.marked) .mark-box {
+    opacity: 0;
+  }
 }
 
 @media (hover: none) {
@@ -4513,9 +4758,11 @@ body.with-option-line .board {
   display: none;
 }
 
+/* BOARD-QA-1912-1 (M4): "nothing in the focus is ready" is a calm warning, not a failure: the tone-warn pair, the same
+   as the Focus tab's box and the Decisions chip (.decide-focus.warn), so the one state reads the same everywhere. */
 .focusLine.notice {
-  background: var(--color-error-container);
-  color: var(--color-on-error-container);
+  background: var(--color-tone-warn);
+  color: var(--color-on-tone-warn);
 }
 
 /* QA-1d: one row, always. The name and "Edit focus" keep their size, the step list takes the rest and hides what
@@ -4624,6 +4871,13 @@ body.with-option-line .board {
   gap: var(--distance-xs) var(--distance-sm);
   color: var(--color-on-surface-variant);
 }
+/* BOARD-QA-1912-1 (M5): a count that does not fit ends in an ellipsis ("rest fills fr…"), so the cut shows; the whole
+   text is its tooltip and stands in the "+N more" popover. */
+.focus-tall > * {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 /* The "+N more" popover: every step, in order, under the line (the filter menu's frame and shadow). */
 .focus-more {
@@ -4713,7 +4967,7 @@ body.with-option-line .board {
 .focusLine.notice .focus-tall,
 .focusLine.notice .focus-text,
 .focusLine.notice .focus-arrow {
-  color: var(--color-on-error-container);
+  color: var(--color-on-tone-warn);
 }
 
 .focus-warning {
@@ -5016,6 +5270,217 @@ body.with-option-line .board {
   align-items: center;
   gap: var(--distance-sm);
   margin-bottom: var(--distance-md);
+}
+
+/* ST-B: the header wraps on a narrow screen; the window choice and the price note follow the heading. */
+.stat-head {
+  flex-wrap: wrap;
+}
+
+.stat-price {
+  font-size: var(--text-xs);
+  color: var(--color-on-surface-variant);
+}
+
+/* ST-B: the line under the header while the figures are not the latest (updating after a pick, or a failed fetch). */
+.stat-state {
+  margin: 0 0 var(--distance-sm);
+  color: var(--color-on-surface-variant);
+}
+.stat-state-error {
+  color: var(--color-error);
+}
+
+/* A card whose window does not follow the header (Efficiency: 28 days): a small framed chip after its title. */
+.stat-chip {
+  display: inline-block;
+  padding: 0 var(--distance-xs);
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius);
+  font-size: var(--text-xs);
+  font-weight: 400;
+  color: var(--color-on-surface-variant);
+}
+
+/* The Needs attention strip: drawn only when an item fires (no element at all otherwise). BOARD-STATS-COMPACT-1: ONE
+   row, the title then the chips; a chip cuts a long label with an ellipsis (the tooltip has the whole line), and the
+   chips past the third wait behind "+N more" (.is-all: shown, the row then wraps). */
+.stat-attention {
+  display: flex;
+  align-items: center;
+  gap: var(--distance-sm);
+  min-width: 0;
+  margin-bottom: var(--distance-sm);
+  padding: var(--distance-xs) var(--distance-sm);
+  border-radius: var(--radius-md);
+  background: var(--color-tone-warn);
+  color: var(--color-on-tone-warn);
+}
+
+.stat-attention-title {
+  flex: none;
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: 20px;
+  font-weight: 600;
+}
+
+.stat-attention-list {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: var(--distance-xs);
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.stat-attention.is-all .stat-attention-list {
+  flex-wrap: wrap;
+}
+
+.stat-attention-chip {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: var(--distance-xs);
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 24em;
+  padding: 0 var(--distance-sm);
+  border: 1px solid currentColor;
+  border-radius: var(--radius-md);
+  font-size: var(--text-xs);
+  line-height: 20px;
+}
+
+.stat-attention-chip[hidden] {
+  display: none;
+}
+
+.stat-attention-rest {
+  flex: none;
+  border-style: dashed;
+}
+
+.stat-attention-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stat-attention-label:focus-visible {
+  outline: var(--focus);
+  outline-offset: 2px;
+}
+
+.stat-attention .link-button,
+.stat-attention-more {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* ST-C: the four sub-tabs under the tiles (the Checks tab's underlined tablist) and their panels, one shown. */
+.toggles.stat-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  margin-top: var(--distance-lg);
+  border-bottom: 1px solid var(--color-outline-variant);
+}
+
+/* BOARD-STATS-COMPACT-1: one class for a tab row that stays at the top while its page scrolls (the Statistics sub-tabs
+   and the Settings tabs). The scroll box is the page itself (.board, under the board's top bar, or the side .panel), so
+   the row never goes under the top bar. A sticky box stops at the scroll box's padding edge: top is minus that padding
+   (--sticky-pad), so the row sits flush at the top and nothing scrolls through the gap above it. Its background is the
+   page's (--sticky-bg), so the content never shows through. */
+.sticky-tabs {
+  position: sticky;
+  top: calc(-1 * var(--sticky-pad, 0px));
+  z-index: 3;
+  background: var(--sticky-bg, var(--color-surface-container-low));
+}
+
+.board.statistics {
+  --sticky-pad: var(--distance-lg);
+  --sticky-bg: var(--color-surface-container-low);
+}
+
+.panel {
+  --sticky-pad: var(--distance-lg);
+  --sticky-bg: var(--color-surface);
+}
+.stat-tabs .toggles-button {
+  min-height: 36px;
+}
+.stat-panel {
+  margin-top: var(--distance-md);
+  border-radius: var(--radius-md);
+}
+.stat-panel[hidden] {
+  display: none;
+}
+.stat-panel:focus-visible {
+  outline: var(--focus);
+  outline-offset: 2px;
+}
+/* A row of two or three compact cards; a card in a row needs no top margin of its own. */
+.graphs.stat-row + .graphs.stat-row,
+.stat-panel > .stat-ok {
+  margin-top: var(--distance-md);
+}
+.stat-row > .stat-card,
+.stat-row > .blocker-stat,
+.stat-row > .stat-ok {
+  margin-top: 0;
+}
+/* Nothing to worry about (no prompts, no night waits): one quiet green line. */
+.stat-ok {
+  margin: 0;
+  padding: var(--distance-sm) var(--distance-md);
+  border-radius: var(--radius-lg);
+  background: var(--color-tone-ok);
+  color: var(--color-on-tone-ok);
+}
+/* A figure's name whose definition is its tip: a dotted underline says there is one. */
+.stat-term {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  cursor: help;
+}
+.stat-term:focus-visible {
+  outline: var(--focus);
+  outline-offset: 2px;
+}
+/* The deep-dive folds at the bottom of a tab: closed when the page loads. */
+.stat-deep > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--distance-sm);
+  font-weight: 600;
+  color: var(--color-on-surface);
+}
+.stat-deep > summary:focus-visible {
+  outline: var(--focus);
+  outline-offset: 2px;
+  border-radius: var(--radius-md);
+}
+.stat-deep[open] > summary {
+  margin-bottom: var(--distance-sm);
+}
+
+/* The Open questions tile's way to Decisions. */
+.tile-link {
+  flex: none;
+  font-size: var(--text-xs);
+  line-height: 20px;
 }
 
 /* The Plans room's "?" sits last in its one-line header. */
@@ -5657,58 +6122,6 @@ body.with-option-line .board {
     min-width: 0;
     width: auto;
   }
-}
-
-/* ---- The "Next step" bar (GitHub #3, board/decide.js drawNextStep) ----
-   One row right under the top bar on every tab but Decisions. The primary container pair the update banner uses, so it
-   reads in light and dark mode at AA contrast (the theme's container/on-container pair); the button keeps its own
-   outline colors (on-surface on the lowest surface). Long titles are cut with an ellipsis, the full words stay in the
-   text for a screen reader. */
-.next-step {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: var(--distance-md);
-  padding: var(--distance-xs) var(--distance-lg);
-  background: var(--color-primary-container);
-  color: var(--color-on-primary-container);
-  border-bottom: 1px solid var(--color-outline-variant);
-  font-size: var(--text-sm);
-}
-
-.next-step[hidden] {
-  display: none;
-}
-
-/* Only the title shrinks (with an ellipsis); "Recommended: X" keeps its words. The line's title has the full text. */
-.next-step-line {
-  flex: 1 1 auto;
-  display: flex;
-  align-items: baseline;
-  gap: var(--distance-xs);
-  min-width: 0;
-  margin: 0;
-  white-space: nowrap;
-}
-
-.next-step-text {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-weight: 600;
-}
-
-.next-step-note {
-  flex: none;
-}
-
-.next-step-note::before {
-  content: '· ';
-}
-
-.next-step-button {
-  flex: none;
 }
 
 /* ---- The update banner (a newer ravenseat version, or setup not run after an update; lib/queueUpdate.js) ---- */
@@ -6964,6 +7377,52 @@ body.stale .summary.stuck::before {
 .checks-panel .checks-table .button {
   margin: 0;
 }
+/* BOARD-QA-1912-1 (H1): in a narrow window a panel row stacks instead of squeezing into columns: the name on a line of
+   its own, then the level, category, state, effort and the action wrap under it, so a badge never breaks one letter per
+   line and the action stays on screen. The column heads stay for a screen reader only. */
+@media (max-width: 720px) {
+  .checks-panel .checks-table,
+  .checks-panel .checks-table tbody {
+    display: block;
+  }
+  .checks-panel .checks-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .checks-panel .checks-table tbody tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--distance-xs) var(--distance-sm);
+    padding: var(--distance-sm) 0;
+    border-top: 1px solid var(--color-outline-variant);
+  }
+  .checks-panel .checks-table tbody tr > th,
+  .checks-panel .checks-table tbody tr > td {
+    display: block;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    overflow-wrap: normal;
+  }
+  .checks-panel .checks-table tbody tr > th,
+  .checks-panel .checks-table .checks-detail > td {
+    flex-basis: 100%;
+    order: -1;
+    overflow-wrap: anywhere;
+  }
+  .checks-panel .checks-table tbody tr > td:empty {
+    display: none;
+  }
+  .checks-panel .checks-table tbody[hidden],
+  .checks-panel .checks-table tbody tr[hidden] {
+    display: none;
+  }
+}
 /* A row's details (lists, the text for Claude) under the row, on the quiet surface so it reads as part of it. */
 .checks-detail > td {
   background: var(--color-surface-container-low);
@@ -7005,6 +7464,10 @@ body.stale .summary.stuck::before {
 .checks-detail[hidden] {
   display: none;
 }
+.checks-more-menu { position: relative; display: inline-block; }
+.checks-more-menu > summary { list-style: none; cursor: pointer; padding: 0 var(--distance-xs); }
+.checks-more-menu > summary::-webkit-details-marker { display: none; }
+.checks-more-items { position: absolute; right: 0; top: 100%; z-index: 2; display: grid; gap: var(--distance-xs); padding: var(--distance-sm); background: var(--color-surface); border: 1px solid var(--color-outline-variant); border-radius: var(--radius-md); white-space: nowrap; }
 .checks-badge {
   margin-left: var(--distance-xs);
 }
@@ -7702,6 +8165,23 @@ body.stale .summary.stuck::before {
   fill: var(--color-on-surface);
 }
 
+/* BOARD-QA-1912-1 (M2): a label on the hatched "waits on you" part is the warn pair's text with a halo of the warn
+   surface, so the stripes never run through the letters (the on-tone-warn / tone-warn pair, AA in light and dark). A
+   label outside its bar gets a halo of the chart's surface, so a grid line or a neighbour bar never runs through it. */
+.tl-svg .tl-bar-text.on-wait,
+.tl-svg .tl-bar-text.outside {
+  paint-order: stroke;
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+.tl-svg .tl-bar-text.on-wait {
+  fill: var(--color-on-tone-warn);
+  stroke: var(--color-tone-warn);
+}
+.tl-svg .tl-bar-text.outside {
+  stroke: var(--color-surface-container-lowest);
+}
+
 .tl-now line,
 .tl-now-mark {
   stroke: var(--color-error);
@@ -8362,4 +8842,42 @@ html[data-motion='off'] :is(.board-tip, .toggletip) {
   .toggletip {
     border: 1px solid CanvasText;
   }
+}
+
+/* ---- ECO-6: a file path that opens in the editor (board/editorlink.js, board.editor) ---- */
+/* The primary colour (light and dark from the palette), underlined so it reads as a link, the board's focus ring. */
+.editor-link {
+  color: var(--color-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  border-radius: var(--radius);
+}
+
+.editor-link code {
+  color: inherit;
+}
+
+.editor-link:hover {
+  text-decoration-thickness: 2px;
+}
+
+.editor-link:focus-visible {
+  outline: var(--focus);
+  outline-offset: 2px;
+}
+
+/* STATS-THINKING-BOX-1: the one Statistics loading bar under the window buttons, and the Thinking share card's actions. */
+.stat-loading {
+  margin: 0 0 var(--distance-sm);
+}
+.thinking-actions,
+.thinking-confirm-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--distance-sm);
+  margin-top: var(--distance-sm);
+}
+.thinking-confirm:empty {
+  display: none;
 }

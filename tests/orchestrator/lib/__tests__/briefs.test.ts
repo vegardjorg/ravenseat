@@ -1,0 +1,255 @@
+// BR-1: category briefs (lib/briefs.js). Chosen from task fields only, capped at 3 blocks / 600 tokens with a heading
+// that names what was cut, nothing added without a briefs folder, and the review package lists the ids. Pure: temp
+// folders only, no process is started.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+
+import { afterEach, describe, expect, it } from 'vitest';
+
+const require = createRequire(import.meta.url);
+const LIB = path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/lib');
+const B = require(path.join(LIB, 'briefs.js'));
+const EXT = require(path.join(LIB, 'logic/external.js'));
+const QC = require(path.join(LIB, 'queueConfig.js'));
+const REPO = path.resolve(__dirname, '../../../..');
+
+const temps: string[] = [];
+afterEach(() => {
+  for (const t of temps.splice(0)) fs.rmSync(t, { recursive: true, force: true });
+});
+
+/** A temp tree with docs/queue/briefs/ holding the given files (name: text). */
+function tree(files: Record<string, string>): string {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'briefs-'));
+  temps.push(root);
+  const dir = path.join(root, 'docs', 'queue', 'briefs');
+  fs.mkdirSync(dir, { recursive: true });
+  for (const [n, t] of Object.entries(files)) fs.writeFileSync(path.join(dir, n), t);
+  return root;
+}
+
+const brief = (front: string, body = '1. Do the thing.') => `---\n${front}\n---\n${body}\n`;
+const task = (x: Record<string, unknown> = {}) => ({ id: 'T-1', title: 'A task', class: 'K', ...x });
+
+describe('parseBrief', () => {
+  it('takes the id from the file name, drops blank lines and caps the body at 12 lines', () => {
+    const body = Array.from({ length: 15 }, (_, i) => `${i + 1}. item`).join('\n\n');
+    const b = B.parseBrief('V-visual.md', brief('title: visible UI\nalways: true', body));
+    expect(b).toMatchObject({ id: 'V', title: 'visible UI', always: true, cutLines: 3 });
+    expect(b.body).toHaveLength(B.MAX_BODY_LINES);
+    expect(B.parseBrief('x.md', 'no frontmatter')).toBeNull();
+    expect(B.parseBrief('lower-case.md', brief('always: true'))).toBeNull();
+    expect(B.parseBrief('R-x.md', brief('always: true', ''))).toBeNull();
+  });
+});
+
+describe('selection from task fields only', () => {
+  const root = () =>
+    tree({
+      'V-visual.md': brief('title: visible UI\napplies: {"label": ["visual"]}', '1. Screenshot before and after.'),
+      'D-db.md': brief('title: database\napplies: {"class": ["D", "D+"]}', '1. Write the migration file.'),
+      'X-none.md': brief('title: never', '1. No applies and no always: never chosen.'),
+    });
+
+  it('a label or class on the task chooses the block; the mission text and title never do', () => {
+    const r = root();
+    const byText = task({ title: 'visual database UI', mission: 'A visual change to the D database' });
+    expect(B.forTask(byText, { root: r })).toBeNull();
+    const s = B.forTask(task({ labels: ['visual'] }), { root: r });
+    expect(s.ids).toEqual(['V']);
+    expect(s.lines.join('\n')).toContain('Brief V: visible UI (label visual)');
+    expect(B.forTask(task({ class: 'D+' }), { root: r }).ids).toEqual(['D']);
+    expect(B.forTask(task({ class: 'D', labels: ['visual'] }), { root: r }).ids).toEqual(['V', 'D']);
+  });
+});
+
+describe('the cap: 3 blocks and 600 tokens, the heading names the cut', () => {
+  it('over 3 blocks: the most specific match wins and the heading names the rest', () => {
+    const r = tree({
+      'A-one.md': brief('always: true'),
+      'B-two.md': brief('always: true'),
+      'C-cls.md': brief('applies: {"class": ["K"]}'),
+      'L-lab.md': brief('applies: {"label": ["gate"]}'),
+      'M-dom.md': brief('applies: {"domain": ["queue"]}'),
+    });
+    const s = B.forTask(task({ labels: ['gate'], domain: 'queue' }), { root: r });
+    expect(s.ids).toEqual(['L', 'M', 'C']);
+    expect(s.cut).toEqual([
+      { id: 'A', reason: 'over 3 blocks' },
+      { id: 'B', reason: 'over 3 blocks' },
+    ]);
+    expect(s.lines[0]).toMatch(/^\*\*Briefs for this task\*\* \(L, M, C; about \d+ of at most 600 tokens; cut: A \(over 3 blocks\), B \(over 3 blocks\)\)/);
+  });
+
+  it('over 600 tokens: a block that does not fit is cut and named', () => {
+    const long = Array.from({ length: 12 }, () => `- ${'x'.repeat(150)}`).join('\n');
+    const r = tree({ 'A-big.md': brief('always: true', long), 'B-big.md': brief('always: true', long) });
+    const s = B.forTask(task(), { root: r });
+    expect(s.ids).toEqual(['A']);
+    expect(s.tokens).toBeLessThanOrEqual(B.MAX_TOKENS);
+    expect(s.cut).toEqual([{ id: 'B', reason: 'over 600 tokens' }]);
+    expect(s.lines[0]).toContain('cut: B (over 600 tokens)');
+  });
+});
+
+describe('the mission', () => {
+  const o = task({ owned_files: ['a.js'] });
+  const q = { tasks: [o] };
+
+  it('without a briefs folder nothing is added: the mission is byte-identical', () => {
+    const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'briefs-none-'));
+    temps.push(empty);
+    expect(B.forTask(o, { root: empty })).toBeNull();
+    const none = EXT.trackBlock(o, q, { text: 'Mission text.', catalog: [], briefs: [] });
+    expect(EXT.trackBlock(o, q, { text: 'Mission text.', catalog: [], briefs: null })).toBe(none);
+    // A short mission (catalog null or []) reads no briefs from disk either.
+    expect(EXT.trackBlock(o, q, { text: 'Mission text.', catalog: [] })).toBe(none);
+    expect(none).not.toContain('Briefs for this task');
+  });
+
+  it('the section lands before the mission text', () => {
+    const s = B.forTask(o, { root: tree({ 'R-ready.md': brief('title: ready\nalways: true') }) });
+    const block = EXT.trackBlock(o, q, { text: 'Mission text.', catalog: [], briefs: s.lines });
+    expect(block).toMatch(/\*\*Briefs for this task\*\* \(R;[^\n]*\n\nBrief R: ready \(always\)\n1\. Do the thing\.\n\nMission text\./);
+  });
+});
+
+describe('the review package and the shipped briefs', () => {
+  it('packageText lists the ids the mission had, and is empty without briefs', () => {
+    const r = tree({ 'R-ready.md': brief('title: ready\nalways: true'), 'V-v.md': brief('title: visible\napplies: {"label": ["visual"]}') });
+    const t = B.packageText(task({ labels: ['visual'] }), { root: r });
+    expect(t).toContain('## Briefs the track got');
+    expect(t).toContain('- V: visible (label visual)');
+    expect(t).toContain('- R: ready (always)');
+    expect(B.packageText(task(), { root: tree({}) })).toBe('');
+  });
+
+  // M1 (review 18.12): receive passes the queue, so a brief chosen by a project the task gets through its id prefix is
+  // listed in the package as it was in the mission.
+  it('packageText takes the projects register from the queue, as the mission does', () => {
+    const r = tree({ 'W-web.md': brief('title: web\napplies: {"project": ["web"]}') });
+    const queue = { tasks: [], projects: { web: { prefixes: ['WEB-'] } } };
+    const t = task({ id: 'WEB-1' });
+    expect(B.forTask(t, { root: r, register: queue.projects }).ids).toEqual(['W']);
+    expect(B.packageText(t, { root: r, queue })).toContain('- W: web (');
+    expect(B.packageText(t, { root: r })).toBe('');
+    expect(B.packageText(t, { root: r, queue, register: null })).toBe('');
+  });
+
+  it('R and P in this repo parse, are always on, and fit the cap together', () => {
+    const s = B.forTask(task(), { root: REPO });
+    expect(s.ids.sort()).toEqual(['P', 'R']);
+    expect(s.cut).toEqual([]);
+    expect(s.tokens).toBeLessThanOrEqual(B.MAX_TOKENS);
+  });
+
+  // BR-2: G (label gate), V (label visual) and S (domain guards, hooks, push) in this repo; each fits with R and P.
+  it('G, V and S in this repo are chosen by their field and fit the cap with R and P', () => {
+    const cases: [Record<string, unknown>, string][] = [
+      [{ labels: ['gate'] }, 'G'],
+      [{ labels: ['visual'] }, 'V'],
+      [{ domain: 'guards' }, 'S'],
+      [{ domain: 'hooks' }, 'S'],
+      [{ domain: 'push' }, 'S'],
+    ];
+    for (const [fields, id] of cases) {
+      const s = B.forTask(task(fields), { root: REPO });
+      expect(s.ids, JSON.stringify(fields)).toEqual([id, 'P', 'R']);
+      expect(s.cut).toEqual([]);
+      expect(s.tokens).toBeLessThanOrEqual(B.MAX_TOKENS);
+    }
+    // A plain task gets none of them; the mission text never chooses one.
+    expect(B.forTask(task({ domain: 'board', title: 'gate visual guards' }), { root: REPO }).ids.sort()).toEqual(['P', 'R']);
+  });
+
+  it('the briefs files in this repo have no cut lines', () => {
+    for (const b of B.readBriefs(B.dirIn(REPO))) expect(b.cutLines, b.id).toBe(0);
+  });
+});
+
+// BR-3: the brief ids and versions a task got, stamped at start, so fix rounds can be counted per brief set.
+describe('stamp', () => {
+  it('gives id@version for each brief the mission gets; the version follows the text', () => {
+    const r = tree({ 'R-ready.md': brief('title: ready\nalways: true'), 'V-v.md': brief('title: visible\napplies: {"label": ["visual"]}') });
+    const one = B.stamp(task({ labels: ['visual'] }), { root: r });
+    expect(one).toHaveLength(2);
+    expect(one[0]).toMatch(/^V@[0-9a-f]{6}$/);
+    expect(one[1]).toMatch(/^R@[0-9a-f]{6}$/);
+    expect(B.stamp(task({ labels: ['visual'] }), { root: r })).toEqual(one);
+    fs.writeFileSync(path.join(r, 'docs', 'queue', 'briefs', 'V-v.md'), brief('title: visible\napplies: {"label": ["visual"]}', '1. Changed.'));
+    const two = B.stamp(task({ labels: ['visual'] }), { root: r });
+    expect(two[0]).not.toBe(one[0]);
+    expect(two[1]).toBe(one[1]);
+  });
+
+  it('is [] without briefs or when a brief cannot be read', () => {
+    expect(B.stamp(task(), { root: tree({}) })).toEqual([]);
+    const root = tree({});
+    const broken = { ...fs, readdirSync: () => ['R-x.md'], readFileSync: () => { throw new Error('locked'); } };
+    expect(B.stamp(task(), { root, fsLike: broken })).toEqual([]);
+  });
+});
+
+// M2 (review 18.12): only regular files inside the briefs folder are read; a link out of it never leaks a line.
+describe('readBriefs stays in its folder', () => {
+  /** A symlink (a junction for a folder on Windows); false when the system does not allow one (no rights). */
+  function link(target: string, at: string, type: 'file' | 'junction' = 'file'): boolean {
+    try {
+      fs.symlinkSync(target, at, type);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  it('a symlink in the briefs folder never reads a file outside it', () => {
+    const r = tree({ 'R-ready.md': brief('title: ready\nalways: true') });
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'briefs-outside-'));
+    temps.push(outside);
+    const secret = path.join(outside, 'S-secret.md');
+    fs.writeFileSync(secret, brief('title: secret\nalways: true', 'fake-secret-line'));
+    const dir = B.dirIn(r);
+    const made = link(secret, path.join(dir, 'S-secret.md'));
+    // A fake fs where the link exists whatever the system allows: lstat says link, realpath points outside.
+    const fake = {
+      ...fs,
+      readdirSync: () => ['R-ready.md', 'S-secret.md'],
+      lstatSync: (p: string) => (p.endsWith('S-secret.md') ? { isSymbolicLink: () => true, isFile: () => false, size: 10 } : fs.lstatSync(p)),
+      realpathSync: (p: string) => (p.endsWith('S-secret.md') ? secret : fs.realpathSync(p)),
+      readFileSync: (p: string, e: BufferEncoding) => fs.readFileSync(p.endsWith('S-secret.md') ? secret : p, e),
+    };
+    for (const fsLike of made ? [fs, fake] : [fake]) {
+      const got = B.readBriefs(dir, fsLike);
+      expect(got.map((b: { id: string }) => b.id)).toEqual(['R']);
+      expect(JSON.stringify(got)).not.toContain('fake-secret-line');
+    }
+  });
+
+  it('a file whose real path is outside, a folder by the brief name, or a file over 64 KB is left out', () => {
+    const r = tree({ 'R-ready.md': brief('title: ready\nalways: true'), 'B-big.md': brief('always: true', `1. ${'x'.repeat(70 * 1024)}`) });
+    const dir = B.dirIn(r);
+    fs.mkdirSync(path.join(dir, 'D-dir.md'));
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'briefs-outside-'));
+    temps.push(outside);
+    fs.writeFileSync(path.join(outside, 'H-hard.md'), brief('always: true', 'fake-outside-line'));
+    // Not a link by lstat, but realpath resolves outside (a link higher up, or a junction): left out.
+    const fake = {
+      ...fs,
+      realpathSync: (p: string) => (p.endsWith('H-hard.md') ? path.join(outside, 'H-hard.md') : fs.realpathSync(p)),
+      readdirSync: () => ['B-big.md', 'D-dir.md', 'H-hard.md', 'R-ready.md'],
+      lstatSync: (p: string) => (p.endsWith('H-hard.md') ? fs.lstatSync(path.join(dir, 'R-ready.md')) : fs.lstatSync(p)),
+    };
+    const got = B.readBriefs(dir, fake);
+    expect(got.map((b: { id: string }) => b.id)).toEqual(['R']);
+    expect(JSON.stringify(got)).not.toContain('fake-outside-line');
+    expect(B.readBriefs(dir).map((b: { id: string }) => b.id)).toEqual(['R']);
+  });
+});
+
+describe('protected', () => {
+  it('the briefs folder is a protected path', () => {
+    expect(QC.STANDARD.protectedPaths).toEqual(expect.arrayContaining(['docs/queue/briefs/', '.ravenseat/queue/briefs/']));
+  });
+});

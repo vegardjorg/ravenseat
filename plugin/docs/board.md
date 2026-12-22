@@ -148,26 +148,28 @@ and the line's counts under them; the arrow keys, Home and End move between the 
 closes it with focus back on the button. The first step (the current one) is always shown. **Edit focus** stays at
 the right end. What fits is measured again when the window or the line changes width.
 
-**Filter only changes what you see.** The Filter menu starts with **Quick filters**: the built-in ones (Focus now,
+**Filter only changes what you see.** The Filter menu starts with **Preset views**: the built-in ones (Focus now,
 Ready in focus, Outside focus ready, On hold, Sort, New since last visit), each with a short explanation under its
-name. A quick filter resets the search and the checked filters. Under them, **Saved** holds your own filters (the
+name. A preset view resets the search and the checked filters. Under them, **Saved** holds your own filters (the
 search, the checked filters, the grouping and the view), saved in this browser with **Save current as…** and removed
 with **Delete**; picking one brings all of that back. (They lived in a separate Selection menu before; the storage is
 the same, so filters saved there are still under Saved.) Then come the sections Show, Projects and Plan entry; a
 section with nothing to choose (Plan entry before any task has one) is left out. When anything narrows the board, the
 first row of the menu has **Select all N matches** (it selects every shown card that can be changed together, for the
-selection menu; **All N matches selected** when they are) and **Show all**, which clears the quick or saved filter,
-the checked filters and the search. The Filter button says what is in use: **Filter**, **Filter · 2** (two boxes
-checked) or **Filter · Ready in focus** (the name of a quick or saved filter, cut with an ellipsis, with the full text
+selection bar; **All N matches selected** when they are) and **Clear all**, which clears the preset view or saved
+filter, the checked filters, the search and the quick filter buttons over the columns in one go. The same **Clear all**
+ends the menu, and the row of quick filter buttons has one too while anything filters. The Filter button says what is
+in use: **Filter**, **Filter · 2** (two boxes checked) or **Filter · Ready in focus** (the name of a preset view or
+saved filter, cut with an ellipsis, with the full text
 in its tooltip and the count in its accessible name). Pausing a project changes the queue for
 everyone, so it is not in Filter: **Pause** and **Continue** sit in each project's lane header (Project lanes), with
 the same warning as before when something is in progress, and the line under Projects in Filter has **Show project
 lanes**, which switches the view and puts focus on the first Pause. A paused project still says "paused" in Filter.
-Arrow up and down move between the quick filters, the saved filters and the checkboxes, Esc closes the menu with
+Arrow up and down move between the preset views, the saved filters and the checkboxes, Esc closes the menu with
 focus back on Filter (Esc in the name field closes only the field). What waits on you is the **Waiting on you**
 button at the top, not a filter. The word "selection" on the board means the ticked cards only.
 
-<p align="center"><img src="../../assets/screenshots/light-19-filter-menu.jpg" alt="The Filter menu: quick filters with a line each, saved filters, and the Show and Projects sections" width="800"></p>
+<p align="center"><img src="../../assets/screenshots/light-19-filter-menu.jpg" alt="The Filter menu: preset views with a line each, saved filters, and the Show and Projects sections" width="800"></p>
 
 The Queue workspace has these tabs:
 - **Flat:** the columns **In queue** (ready now, blocked, proposed by agents and the batch queue), **In progress**,
@@ -175,8 +177,8 @@ The Queue workspace has these tabs:
   its details and actions (to the top of the queue, pick, put on hold, add to the batch queue, edit, cancel task,
   and decline for a proposal). Drag cards to reorder them. Under **Ready now**, **Blocked**, **Proposed** and **Batch queue** are folds: a button with an arrow before the name and
   the count ("Blocked (5)"), opened and closed with a click, Enter or Space. Blocked is open from the start when it
-  has 20 cards or fewer and closed above that (its cards are then built only when you open it), Proposed is closed,
-  and the batch queue is open; your own choice holds for the rest of the visit. Clicking a card with a chain
+  has 20 cards or fewer and closed above that (its cards are then built only when you open it), Proposed and the
+  batch queue are closed; your own choice holds for the rest of the visit. Clicking a card with a chain
   highlights the tasks before and after it and fades the rest. The chain line above the columns says so ("Showing
   the chain of <id> (<n> tasks): 2 before, 1 after · the rest is faded", with **Clear selection**) and why any of them are not
   visible, with a button where one helps: "2 in the closed Blocked group" (Show), "hidden by the search" (Clear
@@ -215,7 +217,7 @@ The Queue workspace has these tabs:
   step whose task list holds more than 12 tasks shows about 12 at a time in its own scroll area, which is a tab stop
   with a label and a hint under it. On the cards, a task outside every step has **Add to focus** in the detail panel,
   on its card right after the reason (which then leaves out the `ravenseat focus` hint) and, for several ticked cards,
-  in the selection menu: each goes in as its own `task:<id>` step, last in the list, in one change. Beside each one,
+  in the selection bar: each goes in as its own `task:<id>` step, last in the list, in one change. Beside each one,
   **Add to focus at …** (on the card the **at …** half of the button) opens the same picker with the task or tasks
   already chosen, so only the position is picked; it sends the same change with `at` (First is 1, after step k is
   k+1, Last leaves it out). A task that is its own step has **Remove from focus**, which
@@ -261,7 +263,7 @@ The Queue workspace has these tabs:
     usage today and the section **Agents last 14 days: models, tools and errors** (only tools with an error rate over
     5 %, the same numbers as `ravenseat cost`).
   - **Flow:** done per day (day and night; night is a muted blue, purple is only for D+), added versus finished, time
-    per class against the estimate, the table **Blockers last 7 days** (the same numbers as `ravenseat blockers`)
+    per class against the estimate, the table **Blockers** over the page window (the same numbers as `ravenseat blockers`)
     and **How much runs without you?** (owner interventions per 10 merged, verified tasks per intervention, the longest
     stretch without the owner, failures corrected without the owner, pushes per week).
   - **Quality:** **Is it right the first time?** (first pass, fix rounds, merge conflicts, base red, triage, right
@@ -336,15 +338,13 @@ the panel shows `ravenseat set <id> cancelled --remark "<why>"` instead. In **De
 
 **Select several cards.** Every card in In queue, proposed and the batch queue has a checkbox at its top left.
 Select with the box, x on the card, Ctrl/Cmd-click, Shift-click (everything from the previous selected), Ctrl/Cmd+A
-or **Select all N matches** at the top of the Filter menu, or a whole group from its header. On a wide screen with a mouse the **selection menu** opens
-next to the box you checked last, like a context menu: the count and the summed estimate on top (and how many are
-hidden by the filter), then **Move to project**, **Feature**, **Put on hold**, **Take off hold** (when one is on hold),
-**Move as block**, **Add to batch queue** / **Take out of batch queue**, **Pack into track** (two or more, all in the
-batch queue), **Label** and, below a line, **Clear selection**. It follows the next box you check, also in another
-column, moves along when you scroll and stays inside the window. Arrow up and down, Home and End move between the
-rows, Enter picks one, Esc closes the menu and puts focus back on the checkbox (Esc again clears the selection), and
-Shift+F10 on a card opens it again. On a narrow screen (below 600 px) or a touch screen the same actions sit in a bar
-at the bottom. Every action shows what changes before it is saved, and **Undo** stands for 30 seconds afterwards.
+or **Select all N matches** at the top of the Filter menu, or a whole group from its header. The **selection bar** then
+opens at the bottom of the window, on every screen size (it no longer floats next to the checkbox, where it covered the
+cards around it): the count and the summed estimate (and how many are hidden by the filter), then **Move to project**,
+**Feature**, **Put on hold**, **Take off hold** (when one is on hold), **Move as block**, **Add to batch queue** /
+**Take out of batch queue**, **Pack into track** (two or more, all in the batch queue; in the warning style, since
+packing cannot be undone), **Label** and **Clear selection**. Shift+F10 on a card moves focus into the bar. Every
+action shows what changes before it is saved, and **Undo** stands for 30 seconds afterwards.
 
 **Decisions** (the tab next to Plans and Queue; the count is on **Waiting on you**, which opens it) is the owner's main view: everything that waits on
 the owner as one list, one card per decision, most impact first (minutes unlocked in focus step 1 first, then what
@@ -358,10 +358,9 @@ shows the listening status; **Decided today** (closed) is at the bottom, with **
 proposals your rules approved and choices an agent made that receive spotted, each with how to undo it, never in the
 count ([queue.md](queue.md#decided-for-you)). A delivery card (Check, or a stopped review) shows the track's door and
 blast radius and a reviewer who disagrees; a one-way door has the badge **One-way door: hard to undo** and comes first in
-its group. Display only, never a guard ([queue.md](queue.md#door-and-blast-radius)). The board opens on Decisions only when a
-decision is new since your last visit in this browser (it remembers what the room showed, `queue-board-decisions-seen`
-in the browser's storage; without that storage every visit counts as the first); otherwise it opens the queue view you
-used last.
+its group. Display only, never a guard ([queue.md](queue.md#door-and-blast-radius)). The board stays on the queue view you
+used last instead of jumping to Decisions automatically; the Decisions tab carries a red count badge whenever anything waits
+on you, so you can open it when you choose.
 With two or more cards in **Check** or **Approve**, each card has a checkbox and the group gets **Select all** and
 **QA ok for selected** or **Approve selected**, one write for all of them (`ravenseat qa ok` / `approve` with the ids).
 **Sort** under the groups lists tasks without a project, with an uncertain proposal or with a project that conflicts
@@ -441,11 +440,11 @@ marked and the heading it sits under. A line under the toolbar says how many the
 **Inbox proposals**: after `/plans inbox`, each Inbox row on the Roadmap and on its plan page says what Claude suggests ("Claude suggests: App · Now (important) · Investigated · size M"), why, the new summary, the plan it looks like and a folded **Suggested outline**. Nothing is applied until you choose: **Accept** (key `1`, saves at once), **Edit** (key `2`, a small form with the proposal's values, then Accept), **Decline** (key `3`, drops it with an optional reason, or merges it into any other plan) and **Merge into PL-…** (key `4`, when a duplicate was found). The keys work on the row with focus and on the open plan page. Each save goes through the board's write guard, a register changed since you looked answers in words (409), and the toast offers **Undo**. A row without a proposal offers Edit and Drop. `plans.inboxTriage` (`on-request`) and `plans.inboxAutoApply` (off) are in Settings.
 
 The toolbar has the same **Filter** and **Sort** menus as the Tasks room, on the Roadmap and on Plan entries. The
-Filter button says what is in use ("Filter", "Filter · 2", "Filter · Inbox"); its menu has **Show all**, **Quick
-filters** (Waiting on you, Inbox, Being built, Ready to become tasks, Before prod, Security, Stale, Dropped by
+Filter button says what is in use ("Filter", "Filter · 2", "Filter · Inbox"); its menu has **Clear all**, **Preset
+views** (Waiting on you, Inbox, Being built, Ready to become tasks, Before prod, Security, Stale, Dropped by
 Claude), **Saved** (your own filters, with **Delete** and **Save current as…**, kept in this browser; views saved in
 the old left column carry over), then the sections with counts (Horizon, Area, Priority and the rest, Has tasks)
-and **Reset**. **Sort** offers Roadmap order (the default), Recently changed, Recently added, Deadline, Title and
+and **Clear all** again (the filter and the search). **Sort** offers Roadmap order (the default), Recently changed, Recently added, Deadline, Title and
 Most blocked; the choice is kept in your browser and a saved filter keeps its sort. Below 600 px the two become one
 **Filter and sort** button with a tray that also holds Group by and Compact. `f` opens the Filter menu, Escape
 closes it with focus back on its button, and the arrow keys move between its rows.
@@ -942,7 +941,7 @@ serves only the files in its allow list (`STATIC`), all with the same strict Con
   `cards.js` (filters, search, the card), `draw.js` (the columns, the chain, the strip), `views.js` (Focus wiring,
   grouping, saved views), `menus.js` (help, project lanes, the Filter menu), `statistics.js`, `settings.js` (the
   gear), `question.js` (the one renderer for owner questions and answer buttons), `decide.js` (the Decisions tab and the "Waiting on you" button), `checks.js` (the Checks tab), `panel.js` (the detail panel), `edit.js` (cancel, decline, edit, markdown),
-  `select.js` (multi-select and the selection menu), `bulk.js` (bulk dialog and undo), `interact.js` (writing, drag, keyboard), `top.js`
+  `select.js` (multi-select and the selection bar), `bulk.js` (bulk dialog and undo), `interact.js` (writing, drag, keyboard), `top.js`
   (theme, gear sections, modules, view tabs), `cloud.js` (the Cloud view), `timeline.js` (the Timeline tab), `timelinemove.js` (the Timeline's drag for order), `route.js` (deep links and the count in the
   tab title), `keys.js` (the shortcuts and the `?` overview), `palette.js` (the Ctrl+K palette), `search.js` (the structured search's suggestions and hint) and `start.js` (update banner, logo and
   the start). They share the page's global scope, so a top-level name in one is visible in the others, as when they

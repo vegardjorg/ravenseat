@@ -462,8 +462,8 @@ function drawMenuMarkers() {
 
 function setView(v) {
   t.view = v;
-  // 'decisions' (board/decide.js) and 'checks' (board/checks.js) are not VIEWS tabs and are not saved: the board picks
-  // Decisions on load when anything waits on the owner. The queue view the owner had is kept for the way back.
+  // 'decisions' (board/decide.js) and 'checks' (board/checks.js) are not VIEWS tabs and are not saved: the board
+  // always opens on a queue view (board/decide.js, Landing). The one the owner had is kept for the way back.
   if (v !== 'decisions' && v !== 'checks') {
     store.setItem('queue-board-view', v);
     if (t.decide) t.decide.queueView = v;
@@ -478,9 +478,14 @@ function setView(v) {
     tab.tabIndex = x === stop ? 0 : -1;
   }
   tabIntoView($(`show-${stop}`));
-  // The view tabs stay in place on Decisions and Checks (hiding them would move the top), but muted: none is chosen
-  // there, so none has the tint (CHK-UI, board.css .toggles.is-muted).
-  $('tabs').classList.toggle('is-muted', v === 'decisions' || v === 'checks');
+  // UX-1: row 2 (the view tabs, the search and the grouping) is hidden on Decisions and Checks, as on Plans: it was a
+  // greyed but clickable row there. The top keeps its two fixed rows (board.css .top), so nothing below moves.
+  const room = v === 'decisions' || v === 'checks';
+  $('tabs').classList.toggle('is-muted', room);
+  const row2 = $('tabs').closest('.top-row2');
+  if (row2) row2.hidden = room;
+  // The status line (focus and Next up) follows the view at once, not only on the next draw (board/views.js).
+  if (typeof drawStatusLine === 'function') drawStatusLine();
   if (v === 'statistics') {
     closeFilter(false);
     getStatistics();
@@ -525,23 +530,78 @@ $('tabs').addEventListener('focusout', (e) => {
 });
 
 // The statistics are fetched when the view is open (the server caches; "unchanged" when nothing is new).
+// FIX-STATS-RACE-1 (H7): a call while a fetch runs (a window pick, a poll) is kept in statRefetch, not dropped; the
+// answer of a window that is no longer the chosen one is dropped, and the fetch runs again for the chosen window.
+// STATS-INSTANT-1: in parts (/api/statistics?part=): the tiles (summary) and the chosen tab first, the other tabs once
+// the chosen tab answers,
+// each kept in t.stat.parts with its window and version and drawn as it arrives. The summary is t.stat.data and
+// t.stat.version too (a window pick drops that version: the "Updating to the N-day window" line).
 let fetchingStat = false;
+let statRefetch = false;
+/** The order the parts are asked in: [the tiles and the chosen tab (asked at once), the other tabs (after the chosen tab)]. */
+function statPartOrder() {
+  const tabs = ['cost', 'flow', 'quality', 'machine'];
+  const now = typeof statTabNow === 'function' ? statTabNow() : 'cost';
+  const tab = tabs.includes(now) ? now : 'cost';
+  return [['summary', tab], tabs.filter((x) => x !== tab)];
+}
 async function getStatistics() {
-  if (fetchingStat || !t.key) return;
+  if (!t.key) return;
+  if (fetchingStat) {
+    statRefetch = true;
+    return;
+  }
   fetchingStat = true;
-  try {
-    const q = t.stat.version ? `?version=${encodeURIComponent(t.stat.version)}` : '';
-    const answer = await api(`/api/statistics${q}`);
-    t.stat.error = null;
-    if (!answer.unchanged) {
-      t.stat.data = answer.data;
-      t.stat.version = answer.version;
-      if (t.view === 'statistics') draw();
+  statRefetch = false;
+  const reqDays = statDays();
+  const hadError = t.stat.error != null;
+  const parts = (t.stat.parts ??= {});
+  let failed = null;
+  // One part: asked with its version when the page has it for this window, kept and drawn when it is new or its
+  // "updating" mark changed. The answer of a window that is no longer the chosen one is dropped.
+  const one = async (name) => {
+    const have = parts[name];
+    const version = name === 'summary' ? t.stat.version : have?.days === reqDays ? have.version : null;
+    try {
+      const v = version ? `&version=${encodeURIComponent(version)}` : '';
+      const answer = await api(`/api/statistics?days=${reqDays}&part=${name}${v}`);
+      if (reqDays !== statDays()) return;
+      const updating = Boolean(answer.updating);
+      // A refresh that failed on the server: the last figures stay, with the reason and their time (stale).
+      const stale = answer.stale ?? null;
+      if (!answer.unchanged) {
+        parts[name] = { days: reqDays, version: answer.version, data: answer.data, updating, stale };
+        if (name === 'summary') {
+          t.stat.data = answer.data;
+          t.stat.version = answer.version;
+        }
+        if (t.view === 'statistics') draw();
+      } else if (have && (have.updating !== updating || have.stale?.error !== stale?.error)) {
+        have.updating = updating;
+        have.stale = stale;
+        if (t.view === 'statistics') draw();
+      }
+    } catch (e) {
+      if (reqDays === statDays()) failed = e;
     }
-  } catch (e) {
-    t.stat.error = e.message;
-    if (t.view === 'statistics' && !t.stat.data) draw();
+  };
+  try {
+    const [[summary, tab], rest] = statPartOrder();
+    // The other tabs are asked as soon as the chosen tab answers (not when the tiles do too), so each part that is
+    // ready draws at once. The window changed meanwhile: the rest is not asked for the old one (the finally fetches again).
+    const tiles = one(summary);
+    const tabThenRest = one(tab).then(() => (reqDays === statDays() ? Promise.all(rest.map(one)) : null));
+    await Promise.all([tiles, tabThenRest]);
+    if (reqDays !== statDays()) return;
+    if (failed) {
+      t.stat.error = failed.message;
+      if (t.view === 'statistics') draw();
+    } else if (hadError) {
+      t.stat.error = null;
+      if (t.view === 'statistics') draw(); // recovery: the red banner goes
+    }
   } finally {
     fetchingStat = false;
+    if (statRefetch || reqDays !== statDays()) getStatistics();
   }
 }

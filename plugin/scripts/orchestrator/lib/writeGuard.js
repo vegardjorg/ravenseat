@@ -15,6 +15,8 @@
 //     catalog-index.json, claim-cache.json, permissions-managed.json, permissions-deny-managed.json, owner-mark.key,
 //     gate-budget-runs.jsonl, quarantine.json and secret-scan-ignore.json in the data folder only (a project may have its
 //     own queue.json elsewhere); catalog-accepted.json also its .prev copy.
+//   - every file under the issues folder directly under the data folder (ISSUES-POLL-GUARD-1: poll.json and the issue
+//     bodies); a folder entry with anywhere: false denies only that folder under the data folder, never a project's own.
 //   - The register (lib/store/families.js) marks each of them `trust: 'track-denied'`; storeRegister.test.ts fails when a
 //     track-denied file is missing here (DATA-GUARD-1), so a new trusted state file cannot ship unguarded.
 // Guarded agents: every subagent (owner decision B3, lib/agentGuard.js): track and track-d and the given types
@@ -44,6 +46,7 @@ const PROTECTED = Object.freeze([
     next: 'ravenseat gates --precheck (it records the run; ravenseat receive reruns the quick gate on your delivered tip)',
   },
   { re: /^prepush-evidence\.json(?:\..*\.tmp)?$/i, anywhere: true, what: 'the pre-push record', how: 'only ravenseat prepush writes it', next: 'put a missing or red pre-push run in track-result.md; the orchestrator runs ravenseat prepush' },
+  { re: /^git-surface-watched\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the watched git names', how: 'only gate and merge runs write it (lib/gitSurfaceBaseline.js watch)', next: 'put the git change in track-result.md' },
   {
     re: /^queue\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the queue', how: 'change it with the ravenseat commands (ravenseat report, ravenseat status ...)',
     next: 'read a task with ravenseat show <id>; put what should change in track-result.md, or ask with ravenseat question',
@@ -92,6 +95,12 @@ const PROTECTED = Object.freeze([
     re: /^permissions-deny-managed\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the record of the deny rules Ravenseat wrote', how: 'only ravenseat setup --settings writes it',
     next: 'put the deny rule you need in track-result.md; the owner runs ravenseat setup --settings',
   },
+  // The status line trampoline (lib/upgradeFlow.js, B7-UPGRADE-SIMPLIFY): the statusLine setting runs it as code in the
+  // owner's session, so a track that wrote it would run its own code there.
+  {
+    re: /^statusline-run\.mjs(?:\..*\.tmp)?$/i, anywhere: false, what: "the status line trampoline (it runs in the owner's status line)", how: 'only ravenseat setup writes it',
+    next: 'put the change in track-result.md; the owner runs ravenseat setup --upgrade',
+  },
   // DATA-GUARD-1: the register (lib/store/families.js) marks these track-denied, and storeRegister.test.ts fails on a
   // track-denied file this list does not deny. The key of the owner mark (lib/ownerMark.js): a written key would make the
   // next missions' marks ones the writer knows.
@@ -119,6 +128,27 @@ const PROTECTED = Object.freeze([
   {
     re: /^outbound-preview\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the preview of a GitHub post', how: 'only ravenseat gh writes it, in the main session (lib/ghOutbound.js)',
     next: 'put the GitHub post you propose in track-result.md; the orchestrator previews and the owner posts it',
+  },
+  // ISSUES-POLL-GUARD-1 (FIX-ISSUES-POLL-1 review H3): the issues folder directly under the data folder (the timer poll
+  // file poll.json and the imported issue bodies, cli/issues.mjs; main session only). `re` matches no name (a folder
+  // entry only); anywhere: false keeps a project's own issues/ folder free.
+  {
+    re: /(?!)/, dir: /^issues$/i, anywhere: false, what: 'part of the GitHub issues store (the poll file and the issue bodies)', how: 'only ravenseat issues writes it, in the main session (cli/issues.mjs)',
+    next: 'put the issue finding in track-result.md; the orchestrator runs ravenseat issues',
+  },
+  // AG-HOST-SETUP-1 r2: the Antigravity package folder directly under the data folder (the build and the install backups
+  // that undo copies back into the Antigravity folder, lib/clients/antigravity/packageBuild.js). `re` matches no name (a
+  // folder entry only), so a project's own install.json or PORT-NOTES.md stays free.
+  {
+    re: /(?!)/, dir: /^antigravity$/i, anywhere: false, what: 'part of the Antigravity package (its build or an install backup)', how: 'only ravenseat setup --client antigravity writes it, in the main session (lib/clients/antigravity/packageBuild.js)',
+    next: 'put the change you propose to the Antigravity package in track-result.md; the orchestrator runs ravenseat setup --client antigravity',
+  },
+  // CODEX-HOST-SETUP-1 r1: the Codex setup folder directly under the data folder (backups/<id>/previous, the user's old
+  // Codex hook file, and backups/<id>/apply.json, which undo restores from, lib/clients/codex/setupApply.js). A folder
+  // entry only, so a project's own apply.json stays free.
+  {
+    re: /(?!)/, dir: /^codex$/i, anywhere: false, what: 'part of the Codex setup (a backup of the Codex hook file or its apply record)', how: 'only ravenseat setup --client codex --apply writes it, in the main session (lib/clients/codex/setupApply.js)',
+    next: 'put the change you propose to the Codex hook setup in track-result.md; the orchestrator runs ravenseat setup --client codex',
   },
 ]);
 
@@ -157,7 +187,17 @@ function assessWrite({ agentType, filePath, folder, guardedTypes = new Set(), ag
     const name = path.posix.basename(k);
     const inFolder = dataKey != null && path.posix.dirname(k) === dataKey;
     const folders = path.posix.dirname(k).split('/');
-    hit = PROTECTED.find((p) => (p.re.test(name) || (p.dir != null && folders.some((s) => p.dir.test(s)))) && (p.anywhere || inFolder));
+    // ISSUES-POLL-GUARD-1: the first folder below the data folder, when the file sits under one (any depth), else null.
+    const base = dataKey == null ? null : dataKey.endsWith('/') ? dataKey : `${dataKey}/`;
+    const rel = base != null && k.startsWith(base) ? k.slice(base.length) : null;
+    const top = rel != null && rel.includes('/') ? rel.split('/')[0] : null;
+    hit = PROTECTED.find((p) => {
+      if (p.re.test(name) && (p.anywhere || inFolder)) return true;
+      if (p.dir == null) return false;
+      // anywhere: a folder of that name at any depth; else only the folder directly under the data folder, so a project
+      // folder of the same name elsewhere stays free.
+      return p.anywhere ? folders.some((s) => p.dir.test(s)) : top != null && p.dir.test(top);
+    });
     if (hit) break;
   }
   if (!hit) return null;

@@ -170,6 +170,27 @@ describe('ravenseat undo <id>: the plan and the revert', () => {
     expect(r.out).toMatch(/merge log/);
   });
 
+  it('GITFLOW-1: a one-parent commit with the Queue-Task trailer (a squash merge) is reverted without -m 1', () => {
+    const p = project();
+    fs.writeFileSync(path.join(p.repo, 'lib', 'a.js'), "exports.name = () => 'S';\n");
+    p.g(['add', '--', 'lib/a.js']);
+    p.g(['commit', '-q', '-m', 'feat: the squashed S-1\n\nQueue-Task: S-1']);
+    const s = p.tip();
+    p.tasks.push({ id: 'S-1', status: 'done', title: 'S-1 title', class: 'D', value: 5, files: ['lib/a.js'], done: '2026-11-01T00:00:00.000Z' } as Task);
+    p.writeQueue();
+    const dry = p.run(['undo', 'S-1', '--dry']);
+    expect(dry.code, dry.out).toBe(0);
+    expect(dry.out).toMatch(new RegExp(`git revert ${s.slice(0, 12)} as ONE`));
+    const r = p.run(['undo', 'S-1', '--yes']);
+    expect(r.code, r.out).toBe(0);
+    const after = p.tip();
+    expect(p.g(['rev-parse', `${after}^`])).toBe(s);
+    expect(p.g(['log', '-1', '--format=%s', after])).toBe(`Undo S-1: revert commit ${s.slice(0, 12)}`);
+    expect(p.g(['log', '-1', '--format=%B', after])).not.toMatch(/-m 1/);
+    expect(fs.readFileSync(path.join(p.repo, 'lib', 'a.js'), 'utf8')).toBe("exports.name = () => 'a';\n");
+    expect(p.find('S-1').status).toBe('waiting');
+  });
+
   it('a revert that turns the base red exits 9 with a base fix task, as a red merge does', () => {
     const p = project();
     p.merged('A-1', { 'lib/b.js': "exports.b = () => 'b';\n" });

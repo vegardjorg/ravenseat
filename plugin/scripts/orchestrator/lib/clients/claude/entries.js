@@ -151,7 +151,12 @@ function isLoopPrompt(text) {
   return typeof text === 'string' && /pulse-check\b[^\n]*--until\b/.test(text);
 }
 
-/** The scheduled prompt texts a row shows: the text of a turnOrigin "scheduled" user row, or each CronCreate prompt. */
+/**
+ * The scheduled prompt texts a row shows: the text of a turnOrigin "scheduled" user row, or each CronCreate prompt.
+ * HN-5: this is Claude Code's scheduled-turn rule (form C), the counterpart of ./index.js scheduleLines (/loop,
+ * CronCreate). Another host says what its scheduled turn looks like in its own `entries`; Codex and Antigravity have none
+ * yet, so a host-session reader (lib/hostSession.js hostPart('entries')) finds no scheduled turn there.
+ */
 function scheduledPrompts(r) {
   if (!r || typeof r !== 'object') return [];
   if (r.type === 'user' && r.turnOrigin === 'scheduled') {

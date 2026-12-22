@@ -932,6 +932,8 @@ const AGENT_QUEUE_COMMANDS = Object.freeze({
   // AUD-B3-6 (log review 17.12, point 6: 3 refusals): `projects` only prints the project overview (cli/projects.mjs
   // cmdProjects reads queue.json and takes no argument).
   projects: (args) => readOnlyArgs(args, {}),
+  // HOOK-SAFE-TRIM-1: `follow` (no args) and `follow show <id>` only read follow.json (cli/orchestrator.mjs).
+  follow: (args) => readOnlyArgs(args, { words: (w) => w.length === 0 || (w[0] === 'show' && w.length === 2) }),
   setup: (args) =>
     args.includes('--dry') &&
     readOnlyArgs(args, {
@@ -941,7 +943,7 @@ const AGENT_QUEUE_COMMANDS = Object.freeze({
     }),
 });
 /** For the reasons: the allowed commands as text. */
-const AGENT_QUEUE_LIST = 'prepare-track, gates, show, info, help, blockers, finding, draft-result, question, block, deliver, plan show|get|cleanup, catalog show|check|find, settings [--json] (no set), stats, doctor (no --fix), projects, setup --dry, heavy -- <command>, test <id> <files>, add (on its own, from your own track branch, with no cd), edit <your id> --add-files a,b';
+const AGENT_QUEUE_LIST = 'prepare-track, gates, show, info, help, blockers, finding, draft-result, question, block, deliver, plan show|get|cleanup, catalog show|check|find, settings [--json] (no set), stats, doctor (no --fix), projects, follow [show <id>], setup --dry, heavy -- <command>, test <id> <files>, add (on its own, from your own track branch, with no cd), edit <your id> --add-files a,b';
 
 /**
  * GUARD-MSG-1 (acceptance 1): a queue-command, unread-queue or unread-command deny ends with one line `Next: <step>`, the
@@ -2159,7 +2161,7 @@ function assess(command, context = {}) {
   // --by owner, the owner's own acceptances and the board's API get Claude Code's permission dialog. A queue agent is
   // denied all of them above; V1 (P0-3): an unguarded subagent gets the main session's dialog.
   if (!guarded && context.approvals) {
-    const override = require('./approvalAsk.js').overrideFinding(command, context.approvals);
+    const override = require('./approvalAsk.js').overrideFinding(command, { ...context.approvals, tool: context.tool ?? context.approvals.tool });
     if (override) findings.push(override);
   }
   // gh1 item 3: the main session's own GitHub writes (ghWriteFinding). Round 5 (owner decision): they ask whatever
@@ -2364,6 +2366,8 @@ module.exports = {
   npxDir,
   // The pattern match of push.allowBranches, for cli/ghWrite.mjs (`ravenseat pr` checks its batch branch the same way).
   allowedBranch,
+  // PPM-1: the push argv parser, so lib/autoPush.js verifyPushArgs judges the background push with these same rules.
+  pushTemplate,
   pushVerdictReason,
   AGENT_PUSH_REASON,
   AGENT_QUEUE_COMMANDS,

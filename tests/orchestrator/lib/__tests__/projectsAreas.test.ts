@@ -160,10 +160,14 @@ describe('project <pid> --delete (#23)', () => {
 
 describe('the smoke test cleans up after itself (#23)', () => {
   const ROOT = join(__dirname, '..', '..', '..', '..');
-  const skill = readFileSync(join(ROOT, 'plugin', 'skills', 'setup', 'SKILL.md'), 'utf8');
+  // COMPACT-SLIM-1 (2dd5f4263): SKILL.md is a short core that has the reader Read reference.md first; the smoke test
+  // steps live there now.
+  const core = readFileSync(join(ROOT, 'plugin', 'skills', 'setup', 'SKILL.md'), 'utf8');
+  const skill = readFileSync(join(ROOT, 'plugin', 'skills', 'setup', 'reference.md'), 'utf8');
   const install = readFileSync(join(ROOT, 'INSTALL.md'), 'utf8');
 
   it('the full smoke test cancels EX-1 and deletes the example project unless the owner keeps it', () => {
+    expect(core).toMatch(/First Read `\$\{CLAUDE_PLUGIN_ROOT\}\/skills\/setup\/reference\.md`/);
     const full = skill.slice(skill.indexOf('ravenseat init --full'));
     expect(full.indexOf('ravenseat set EX-1 cancelled')).toBeGreaterThan(-1);
     expect(full.indexOf('ravenseat project example --delete')).toBeGreaterThan(full.indexOf('ravenseat set EX-1 cancelled'));
@@ -174,6 +178,7 @@ describe('the smoke test cleans up after itself (#23)', () => {
 
   // U1 (P1-3): a single-quoted --json '{...}' breaks in Windows PowerShell and cmd; a file written with Write does not.
   it('the smoke test adds the demo task from a file, not a quoted --json', () => {
+    expect(core).not.toMatch(/add --json '/);
     expect(skill).not.toMatch(/add --json '/);
     expect(skill).toMatch(/ravenseat add --file \S+demo-task\.json/);
   });

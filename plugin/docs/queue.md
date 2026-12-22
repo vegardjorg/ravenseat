@@ -47,6 +47,18 @@ run (a removed helper, a renamed module, the budget ran out, no test command) is
 a warning only, never a stop, and there is no setting. Code: `lib/testRegression.js`, called from
 `cli/merge/receiveChecks.mjs` (`regressionCheck`).
 
+## Category briefs
+
+Short checklists you keep in `docs/queue/briefs/` (`.ravenseat/queue/briefs/` in the one-folder layout), one Markdown
+file per brief: a frontmatter with `id` (else the file name up to the first `-`), `title`, and either `applies` (the
+catalog's dimensions and matching: class, domain, project, feature, label) or `always: true`, then at most 12 lines.
+A track's mission gets a "Briefs for this task" section after the acceptance criteria, chosen from the task's fields
+only (never from the mission text). At most 3 briefs and 600 tokens; over that the most specific match wins (label,
+feature, project, domain, class, then always) and the heading names what was cut. The review package lists the ids
+the track got, so a finding can cite "brief R item 2". Always on with these fixed limits, no setting; without the
+folder nothing is added. The folder is a protected path: a track never edits its own rules. This repo ships R (ready
+check), P (project standard work), G (label gate), V (label visual) and S (domain guards, hooks, push). Code: `lib/briefs.js`.
+
 ## Where each section went
 
 Every section of the former single page, in its old order, and its place now.

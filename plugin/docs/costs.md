@@ -304,9 +304,9 @@ parallel and a 5-minute subagent cache. The changes went in together, so how muc
   about 300k: it commits, writes a handover note, and a fresh agent continues. A track may compact once; at the second
   compaction it delivers PARTIAL. A SubagentStop gate (`hook-track-end.mjs`) sends a track back once if it stops with
   neither a commit nor a RESULT line.
-- The orchestrator's handover note grew to thousands of lines that every takeover read in full. So it has a short
-  "Now" part and a dated log; `ravenseat handover archive` moves old log entries to a monthly archive, and only "Now" is read
-  after compaction and at takeover. A status line (`ravenseat setup --settings`) shows context, cost, quota and running
+- The orchestrator's handover note grew to thousands of lines that every takeover read in full. It is retired: the
+  handover is now `handover.json` (the owner's rules and short-lived notes, pruned in code, at most 1,500 characters
+  after compaction) plus the last round built from queue.json. A status line (`ravenseat setup --settings`) shows context, cost, quota and running
   tracks while you work.
 - Prompt cache expiry while waiting was about 23% of the spend in the first measured day (29 to 30 September, with a
   5-minute subagent cache). So there are no sleep or polling loops, and setup gives subagents a 1-hour cache. That

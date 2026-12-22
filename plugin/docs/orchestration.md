@@ -43,7 +43,7 @@ branch (`queue/<ID>`), with a self-contained mission file.
 8. When the round ends with only owner items left (questions, proposals, QA) and no agent running, the orchestrator
    starts `ravenseat wait` with `run_in_background`. Claude Code starts a new turn when a background command exits, so an
    answer on the board (`OWNER ACTED: ...`) starts the next round, beginning with `ravenseat resolutions --unlogged`. On
-   `TIMEOUT, nothing changed` (8 h, exit 0: a normal end, not a failure) it is started once more, then the loop stops. A chat answer in the session does not wake it; only a logged owner action (the board, `resolve --by owner`) does. Every `--check-min` minutes (default 5, 0 = off) it also runs the track checks: `TRACKS NEED A LOOK: ...`, exit 11, once per finding. This only works while the Claude Code session
+   `TIMEOUT, nothing changed` (8 h, exit 0: a normal end, not a failure) it is started once more, then the loop stops. A chat answer in the session does not wake it; only a logged owner action (the board, `resolve --by owner`) does. Every `--check-min` minutes (default 5, 0 = off) it also runs the track checks: `TRACKS NEED A LOOK: ...`, exit 0, once per finding. This only works while the Claude Code session
    is open (also via Remote Control); it costs no tokens while it waits. The board's **Decisions** room says
    "Orchestrator listening" while the waiter's heartbeat (`<dataFolder>/wait-heartbeat.json`) is fresh.
 
@@ -354,14 +354,14 @@ context size. The system keeps both small:
   and there is no switch to turn it off. `autoCompactWindow` is set to 300000. Automatic compaction is
   the default (`ravenseat compact auto`) and uses Claude Code's own compaction (`autoCompactEnabled`, on by default). For
   `ravenseat compact manual`, turn that off too, or Claude Code still compacts at 300k.
-- **Handover note in two parts.** `<dataFolder>/handover-ongoing.md` has a `## Now` section at the top (the current
-  state, at most 40 lines, rewritten in place) and a dated log below it. `ravenseat handover archive [--dry]` moves log
-  entries older than 24 h to `handover-archive/<year-month>.md` (an active trial or follow-up section stays) and warns
-  when "Now" is too long or missing; run it at every compaction. `ravenseat handover now` prints only the "Now" part.
-  `ravenseat handover write --from <file> [--append]` writes the note (or adds the file to its end) in a store
-  transaction, so a write never lands past a commit of the note that stopped part way. After
-  compaction `hook-after-compact.mjs` injects only that part, and `/ravenseat:queue` reads only that part at takeover; the
-  rest is read with grep when needed.
+- **Handover: handover.json and queue.json.** `<dataFolder>/handover.json` holds the owner's rules to remember
+  (`ravenseat handover rule "<text>"`) and short-lived notes the queue cannot show (`ravenseat handover note "<text>"
+  --until <date>`), pruned in code; `ravenseat handover show` lists them and `drop <n>` removes one. The last round
+  (active tasks, the newest merge, open questions, unpushed commits) is built from queue.json. After compaction
+  `hook-after-compact.mjs` injects both, and nothing else. The free-text note `handover-ongoing.md` is retired: no hook
+  or command reads or writes it, `ravenseat handover now|write|archive` print one line that says so (exit 0), and
+  `ravenseat handover migrate` is a one-time, read-only import of an old note's rule and Important bullets into
+  handover.json. An old note on disk is left as it is.
 - **Status line.** `statusline.mjs` shows `ctx 142k 71% | $3.21 | 5h 23% 7d 41% | tracks 2 (+1 review)`: context,
   session cost, the 5-hour and 7-day quota, and running tracks (the count is cached on the queue file's mtime, so
   it is cheap). A plugin cannot set `statusLine` itself, so `ravenseat setup --settings` writes it to

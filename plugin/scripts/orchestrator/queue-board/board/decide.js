@@ -9,16 +9,16 @@
 //
 // This is the only place on the board to answer (board step B24): the Decisions tab opens this room and carries the
 // only counter (CHK-UI). What the old side panel had is here: QA ok and Approve for many (check the
-// cards, then "QA ok for selected" or "Approve selected"), the Sort cleanup (accept-suggestion), and the answers not
-// in the decision log yet.
+// cards, then "QA ok for selected" or "Approve selected") and "Earlier decisions". The Sort cleanup moved to the Queue
+// view ("Without project", sortChip); its strong proposals are accepted by themselves (BOARD-DECIDE-TIDY-1).
 //
 // A one-click answer is not written at once: the card leaves the list and an "Undo" toast stands for
 // QueueDecisions.UNDO_MS (5 s) before the write, so undo never needs a revert. A new answer, leaving the page or the
 // timer writes the waiting one. Keys in the room: j/k (or the arrows) move, Enter = the recommended option, 1-4 = that
 // option (for a question's choice, its --choice number), u = undo.
 //
-// Landing (B24): the board opens here only when a decision is new since the owner last saw this room
-// (queue-board-decisions-seen in this browser); otherwise it opens the queue view used last.
+// Landing (QUEUE-NO-AUTOJUMP-1): the board stays on the queue view the owner opened (never auto-jumping to Decisions);
+// the Decisions tab in row 1 carries the red count badge whenever anything waits on the owner.
 //
 // One of the board's classic scripts in queue-board/board/ (see docs/board.md). They load in order with defer and
 // share the page's global scope, so a top-level name in one is visible in all of them, as when they were one
@@ -27,8 +27,6 @@
 'use strict';
 
 const decideTab = $('show-decisions');
-/** The keys the owner last saw in this room (the landing rule). Per browser; a blocked storage reads as a first visit. */
-const SEEN_STORAGE = 'queue-board-decisions-seen';
 /** The room's own state: the card with focus, the answer waiting for its timer, and the open text form. */
 t.decide = {
   focusKey: null,
@@ -42,6 +40,11 @@ t.decide = {
   nbOpen: false, // "Not building" is open (roadmap 0f)
   nbQuery: '', // its search, kept across the redraws
   catOpen: false, // "Project catalog" is open (roadmap 0å KD-0)
+  sortOpen: false, // "Without project (N)" is open (UXD-3: closed by default, it is cleanup; on the Queue view since BOARD-DECIDE-TIDY-1)
+  earlierOpen: false, // "Earlier decisions" is open (BOARD-DECIDE-TIDY-1)
+  earlierQuery: '', // its search
+  earlierPage: 1, // its page
+  reference: null, // UXD-3: 'catalog' or 'nb' when the owner opened that reference from its link at the bottom
   queueView: VIEWS.includes(savedView) && savedView !== 'decisions' ? savedView : 'flat',
   landed: false,
   nextStep: null, // what the "Next step" bar shows now ({ key, text, note, label, go }), see drawNextStep
@@ -105,46 +108,36 @@ function openDecisions(key) {
   main.querySelector('.decide-card[tabindex="0"]')?.focus();
 }
 decideTab?.addEventListener('click', () => openDecisions());
-// "Queue" from the Decisions room goes back to the queue view the owner had (Plans handles its own room).
+// QUEUE-NO-AUTOJUMP-1: "Queue" leaves Plans first (if open) and returns to the queue view the owner had,
+// never leaving Decisions or Checks shown when clicking Queue from Plans.
 $('room-queue').addEventListener('click', () => {
-  if ((t.view !== 'decisions' && t.view !== 'checks') || document.body.classList.contains('room-plans')) return;
-  setView(t.decide.queueView);
-  draw();
-  drawRoomTabs();
+  const fromPlans = document.body.classList.contains('room-plans');
+  window.QueuePlans?.showQueue?.();
+  if (t.view === 'decisions' || t.view === 'checks') {
+    setView(t.decide.queueView);
+    draw();
+    drawRoomTabs();
+  } else if (fromPlans) {
+    drawRoomTabs();
+    if (typeof routeReady !== 'undefined' && routeReady && typeof routeHash === 'function')
+      history.replaceState(null, '', location.pathname + location.search + routeHash(routeNow()));
+  }
 });
 
-/** The keys the owner saw in this room last time, or null (a first visit, or storage the browser keeps from us). */
-function seenDecisions() {
-  try {
-    const x = JSON.parse(store.getItem(SEEN_STORAGE) ?? 'null');
-    return Array.isArray(x) ? x.filter((k) => typeof k === 'string') : null;
-  } catch {
-    return null;
-  }
-}
-
-/** Remembers what the room shows now (also the cards set aside on this page: they were seen). */
-function rememberSeen() {
-  if (!DV() || !t.data?.inbox) return;
-  store.setItem(SEEN_STORAGE, JSON.stringify(DV().fromInbox(t.data.inbox).map((x) => x.key)));
-}
-
 /**
- * The first state decides where the board lands: Decisions when a decision is new since the owner last saw the room
- * (QueueDecisions.landInDecisions), otherwise the queue view used last. Plans in the url is left alone. Once per page.
+ * First-state startup for Decisions-related background data: fetches "Since you left" and GitHub issues once, and
+ * retries any answer left on pagehide. Never hijacks the active view away from Queue — the Decisions tab carries
+ * the red count badge whenever anything waits on the owner (QUEUE-NO-AUTOJUMP-1).
  */
 function landingView() {
   if (t.decide.landed || !t.data) return;
   t.decide.landed = true;
   // "Since you left" and the seen mark are fetched once at the start, whatever the view (AW-2, AW-3).
   getSince();
+  // ISSUES-POLL-2: the GitHub issues row; the first fetch lets the server start a due background fetch.
+  getIssuesPanel();
   // An answer the last page sent on leaving and that may not have been saved (U2, audit P0-5.3).
   retryLeftDecision();
-  const D = DV();
-  if (!D || document.body.classList.contains('room-plans')) return;
-  const keys = t.data.inbox ? D.fromInbox(t.data.inbox).map((x) => x.key) : [];
-  if (D.landInDecisions(keys, seenDecisions())) setView('decisions');
-  else if (t.view === 'decisions') setView(t.decide.queueView);
 }
 
 /**
@@ -190,9 +183,12 @@ function scheduleDecision(item, option, text) {
   t.decide.form = null;
   t.decide.draft.delete(item.key);
   if (write.type === 'keep') {
-    message(`${label} (until the board is reloaded).`);
     drawDecisionsTab();
     drawDecisions(true);
+    // UXD-3 (G-2): "Seen" on a stuck card whose recommendation writes nothing is recorded on the server, the same
+    // `ravenseat decide --seen` (<dataFolder>/decide-seen.json), so it stays seen after a reload and in ravenseat decide.
+    if (option.recommended && seenableCard(item)) saveSeen(item, label);
+    else message(`${label}. Nothing to write, so the card shows again on the next reload.`);
     return;
   }
   t.decide.pending = {
@@ -210,6 +206,29 @@ function scheduleDecision(item, option, text) {
     setView('plan');
     draw();
   }
+}
+
+/** A stuck card whose recommended answer writes nothing (lib/decideSeen.js seenable): "Seen" on it is recorded. */
+function seenableCard(item) {
+  return String(item?.key ?? '').startsWith('unstick:') && item.options?.find((o) => o.recommended)?.action?.type === 'keep';
+}
+
+/**
+ * Records "Seen" (POST /api/action decide-seen, which runs `ravenseat decide --seen <id> --by owner`). The card left the
+ * list at once; when the write fails it says so, and the card comes back with the next state.
+ */
+async function saveSeen(item, label) {
+  let saved = false;
+  try {
+    saved = !!(await writeWithGuard('/api/action', { type: 'decide-seen', id: item.id }));
+  } catch {
+    saved = false;
+  }
+  if (saved) message(`${label}. Kept as seen until its facts change.`);
+  else message(`${item.id}: "Seen" could not be saved, so the card shows again after a reload.`, true);
+  await update(true);
+  drawDecisionsTab();
+  if (t.view === 'decisions') drawDecisions(false);
 }
 
 /** Writes the waiting answer now (the timer, a new answer, or leaving the page). */
@@ -394,9 +413,10 @@ function keepOffered(item) {
 }
 
 /**
- * The "Keep as design choice" toggle under a question's answers: pressed, the answer is also written as a proposed
- * design choice in the catalog (resolve --keep), which the owner accepts later with `catalog accept`. Never pressed by
- * itself; with suggest, a question that reads like a lasting rule gets a short hint beside it.
+ * The "Keep as design choice" checkbox after a question's answers (UXD-3: a quiet checkbox, no longer a button that
+ * read as the main action): ticked, the answer is also written as a proposed design choice in the catalog (resolve
+ * --keep), which the owner accepts later with `catalog accept`. Never ticked by itself; with suggest, a question that
+ * reads like a lasting rule gets a short hint beside it.
  */
 function keepRow(item) {
   const kind = keepOffered(item);
@@ -406,24 +426,26 @@ function keepRow(item) {
   const hint = kind === 'design' && t.data.captureAnswers === 'suggest' && item.keepSuggested;
   const nb = kind === 'not-building';
   return el(
-    'div',
-    { class: 'decide-keep' },
-    el('button', {
-      type: 'button',
-      class: `button button-small ${on ? 'button-filled' : 'button-outline'}`,
-      'aria-pressed': on ? 'true' : 'false',
-      'aria-describedby': hint ? hintId : null,
-      'data-focus': `keep:${item.key}`,
+    'label',
+    {
+      class: 'decide-keep',
       title: nb
         ? 'If you decline it, also writes a proposed "not building" entry in the project catalog, your reason as its text. You accept it yourself later.'
         : 'Also writes the answer as a proposed design choice in the project catalog. You accept it yourself later.',
-      text: nb ? 'Keep as not building' : 'Keep as design choice',
-      onclick: () => {
-        if (t.decide.keep.has(item.key)) t.decide.keep.delete(item.key);
-        else t.decide.keep.add(item.key);
+    },
+    el('input', {
+      type: 'checkbox',
+      class: 'decide-keep-check',
+      checked: on,
+      'aria-describedby': hint ? hintId : null,
+      'data-focus': `keep:${item.key}`,
+      onchange: (e) => {
+        if (e.target.checked) t.decide.keep.add(item.key);
+        else t.decide.keep.delete(item.key);
         drawDecisions(true);
       },
     }),
+    el('span', { text: nb ? ' Keep as not building' : ' Keep as design choice' }),
     hint ? el('span', { id: hintId, class: 'decide-keep-hint', text: 'Reads like a lasting rule' }) : null,
   );
 }
@@ -508,29 +530,72 @@ function decisionCard(item, focusKey, { check = false } = {}) {
     // An owner question: the shared blocks (the question, the recommendation, why, and the muted line with what it
     // unlocks, what waits and the source). The other cards: the title, the impact and their context lines.
     ...(question
-      ? questionBody(item)
+      ? [...questionBody(item), ...questionLines(item)]
       : [
           el('p', { class: 'decide-title', text: item.title }),
           el('p', { class: 'decide-impact', text: D.impactLine(item) }),
-          ...item.context.slice(0, 2).map((c) => el('p', { class: 'decide-context', text: c })),
+          ...machineLines(item),
           // A delivery: the track's door and blast radius (MS-1), with a reviewer who disagrees.
           dangerBlock(item),
-          // A machine card (approval, QA): what follows from each answer, from code (question.js consequenceBlock).
-          consequenceBlock(item),
+          // UXD-3: what follows from each answer on a machine card (approval, QA) and raw ravenseat commands sit in a
+          // closed "Details" fold, so the card reads as its title and its buttons.
+          detailsFold(item),
         ]),
-    // L2: the "Keep as ..." toggle comes before the answers in tab order, so it is set before an answer is sent.
-    keepRow(item),
     open ? decisionForm(item) : decisionButtons(item),
+    // UXD-3: the "Keep as ..." checkbox is quiet and comes after the answers (tick it, then answer).
+    keepRow(item),
   );
+}
+
+/** A context line that is a raw command (`ravenseat ...`, a --flag): folded on a machine card (UXD-3). */
+const CLI_LINE = /\bravenseat\s|(^|\s)--[a-z]/;
+
+/** The first two context lines of a machine card that read as words (the commands go to the fold). */
+function machineLines(item) {
+  return item.context
+    .slice(0, 2)
+    .filter((c) => !CLI_LINE.test(c))
+    .map((c) => el('p', { class: 'decide-context', text: c }));
+}
+
+/** The closed "Details" fold of a machine card: its command lines and what follows from each answer. Null when empty. */
+function detailsFold(item) {
+  const commands = item.context.slice(0, 2).filter((c) => CLI_LINE.test(c));
+  const follows = consequenceBlock(item);
+  if (!commands.length && !follows) return null;
+  return el(
+    'details',
+    { class: 'decide-done decide-more' },
+    el('summary', { text: 'Details' }),
+    ...commands.map((c) => el('p', { class: 'decide-context', text: c })),
+    follows,
+  );
+}
+
+/**
+ * The lines an owner question card adds when they are set (UXD-3, G-7): why it is asked now (the question's why_now)
+ * and the file grant its answer applies (questionActions.grantInfoLine), from the state's questionLines; and on a queued
+ * away ask (ask-<n>) that "Run it" only approves the line, which runs with "Apply approved".
+ */
+function questionLines(item) {
+  const q = t.data?.questionLines?.[item.id] ?? null;
+  return [
+    q?.whyNow ? el('p', { class: 'decide-context decide-why-now' }, el('strong', { text: 'Why now: ' }), q.whyNow) : null,
+    q?.grant ? el('p', { class: 'decide-context decide-grant', text: q.grant }) : null,
+    /^ask-\d+$/.test(String(item.id ?? ''))
+      ? el('p', { class: 'decide-hint decide-away-note', text: '"Run it" approves the line; it runs when you press Apply approved.' })
+      : null,
+  ];
 }
 
 /**
  * A delivery's door and blast radius (MS-1, lib/queueDecisions.js dangerView): the track's call in words, and one line
  * per reviewer who disagrees, shown side by side and never resolved. Display only: the buttons are the same either way.
+ * UXD-3: only on a one-way door ("hard to undo") or when a reviewer disagrees; a plain two-way door says nothing.
  */
 function dangerBlock(item) {
   const d = item.danger;
-  if (!d) return null;
+  if (!d || (!d.oneWay && !d.disagree?.length)) return null;
   return el(
     'div',
     { class: `decide-danger${d.oneWay ? ' one-way' : ''}` },
@@ -583,9 +648,59 @@ function bulkBar(group) {
 }
 
 /**
+ * BOARD-DECIDE-TIDY-1: the Sort rows with a strong proposal: no project today and a confident one proposed (type
+ * "move", lib/logic/classify.js). A conflict ("disagree") or an uncertain proposal ("sort") is never one. Pure.
+ */
+function strongSortIds(rows, can = () => true) {
+  return (Array.isArray(rows) ? rows : []).filter((r) => r && r.type === 'move' && r.proposed && can(r.id)).map((r) => r.id);
+}
+
+/** The ids the auto-accept has tried on this page (each once, so a refused write never loops), and a write on its way. */
+const sortAutoTried = new Set();
+let sortAutoBusy = false;
+
+/**
+ * BOARD-DECIDE-TIDY-1: accepts the strong proposals by itself with the same bulk action as the button
+ * (accept-suggestion), so the change is in the change log and "Undo" takes it back (the toast, or Undo last in the
+ * gear). The rest (conflicts and uncertain ones) stays for the owner in "Without project" on the Queue view.
+ */
+async function autoAcceptSort() {
+  const rows = t.data?.inbox?.sort;
+  if (sortAutoBusy || t.stale || !rows?.length) return;
+  const ids = strongSortIds(rows, (id) => markable(id) && !sortAutoTried.has(id)).slice(0, 50);
+  if (!ids.length) return;
+  for (const id of ids) sortAutoTried.add(id);
+  sortAutoBusy = true;
+  try {
+    const answer = await api('/api/bulk', { action: 'accept-suggestion', ids, val: {}, dry: false, confirm: true });
+    const text = `Project set by its confident proposal: ${countText(ids.length)} (${ids.slice(0, 5).join(', ')}${ids.length > 5 ? ' …' : ''}).`;
+    if (answer?.log && typeof undoToast === 'function') undoToast(answer.log, text, answer.info);
+    await update(true);
+  } catch (e) {
+    console.warn(`auto-accept of the proposed projects failed: ${e?.message ?? e}`);
+  } finally {
+    sortAutoBusy = false;
+  }
+}
+
+/** Redraws the place the Sort list stands in: the Decisions room, or the whole board (the Queue view's filter row). */
+const redrawSort = () => (t.view === 'decisions' ? drawDecisions(true) : draw());
+
+/**
+ * BOARD-DECIDE-TIDY-1: the Sort list left Decisions: what the auto-accept leaves (conflicts and uncertain proposals)
+ * stands as one closed line "Without project (N)" in the Queue view's filter row (board/views.js drawQuickFilters).
+ * Starts the auto-accept for the strong proposals first. Null when nothing is left.
+ */
+function sortChip() {
+  autoAcceptSort();
+  const rows = (t.data?.inbox?.sort ?? []).filter((r) => !(sortAutoBusy && sortAutoTried.has(r.id) && r.type === 'move'));
+  return sortPart(rows);
+}
+
+/**
  * "Sort": tasks without a project, with an uncertain proposal, or where the project conflicts with the files and the
  * plan. Rows with a proposal can be accepted one by one or together (the bulk action accept-suggestion, with
- * preview). Not counted on the Decisions tab: it is cleanup, not something that stops the queue.
+ * preview). Not on the Decisions tab: it is cleanup, not something that stops the queue (sortChip).
  */
 function sortPart(rows) {
   if (!rows?.length) return null;
@@ -615,7 +730,7 @@ function sortPart(rows) {
               onchange: (e) => {
                 if (e.target.checked) t.selectedSort.add(r.id);
                 else t.selectedSort.delete(r.id);
-                drawDecisions(true);
+                redrawSort();
               },
             })
           : null,
@@ -641,10 +756,11 @@ function sortPart(rows) {
           )
         : null,
     );
-  return el(
-    'section',
-    { class: 'decide-group decide-sort', 'aria-labelledby': 'decide-sort' },
-    el('h3', { id: 'decide-sort', class: 'decide-group-title', text: `Sort (${rows.length})` }),
+  // UXD-3: one closed line by default ("Sort (N)"); it opens on a click and stays as the owner left it.
+  const box = el(
+    'details',
+    { class: 'decide-done decide-sort', open: t.decide.sortOpen },
+    el('summary', { id: 'decide-sort', text: `Without project (${rows.length})`, title: 'Tasks without a project, with an uncertain proposal, or whose project conflicts with the files or the plan' }),
     el('p', {
       class: 'decide-hint',
       text: 'Cleanup, not something that stops the queue: the project decides the area and the focus step a task ends up in.',
@@ -662,7 +778,7 @@ function sortPart(rows) {
             onclick: () => {
               if (chosen.length === withSuggestion.length) t.selectedSort.clear();
               else for (const r of withSuggestion) t.selectedSort.add(r.id);
-              drawDecisions(true);
+              redrawSort();
             },
           }),
           el('button', {
@@ -677,6 +793,8 @@ function sortPart(rows) {
         )
       : null,
   );
+  box.addEventListener('toggle', () => (t.decide.sortOpen = box.open));
+  return box;
 }
 
 // ---- "Since you left" (roadmap 3e AW-2, AW-3, AW-8; plans/borte-flate-vurdering-2026-11-21.md) ----
@@ -711,6 +829,7 @@ t.since = {
   from: null, // the start of the visit's "since last seen" window (ms)
   seenAt: undefined, // the server's seen mark when the page opened (ms, null: none), for "New since last visit"
   hidden: false, // X: hidden for this visit
+  open: false, // UXD-3: the band is one closed line until "Expand"
   listOpen: true,
   timer: null,
   marked: false, // the seen mark was set on this visit
@@ -803,7 +922,28 @@ document.addEventListener('visibilitychange', () => {
   } else if (!document.hidden && t.view === 'decisions' && main.querySelector('.since')) armSeenTimer();
 });
 
-/** The band, or null (off, hidden, not fetched yet, or nothing happened in the window). */
+/**
+ * The band's one closed line (UXD-3): "Since last seen: 4 merged · 1 blocked · $2.10", only the numbers that are not
+ * zero; the events count when all are zero.
+ */
+function sinceLine(d, choice) {
+  const c = d.summary.counts ?? {};
+  const name = SINCE_CHOICES.find(([k]) => k === choice)?.[1] ?? 'Since you left';
+  const parts = [
+    c.merged ? `${c.merged} merged` : null,
+    c.recovered ? `${c.recovered} recovered without you` : null,
+    c.blocked ? `${c.blocked} blocked` : null,
+    c.waiting ? `${c.waiting} waiting on you` : null,
+    c.spend_usd ? `$${c.spend_usd.toFixed(2)}` : null,
+  ].filter(Boolean);
+  const events = d.summary.total_events ?? d.summary.events?.length ?? 0;
+  return `${name}: ${parts.length ? parts.join(' · ') : `${events} ${events === 1 ? 'event' : 'events'}`}`;
+}
+
+/**
+ * The band, or null (off, hidden, not fetched yet, or nothing happened in the window). UXD-3 (owner 17.12): one closed
+ * line by default with Expand and Mark seen, so the decisions come first; Expand shows the window, numbers and events.
+ */
 function sinceBand() {
   const s = t.since;
   getSince();
@@ -811,6 +951,7 @@ function sinceBand() {
   if (s.hidden || !d?.on || !d.summary || d.summary.empty) return null;
   const c = d.summary.counts;
   const choice = s.choice ?? d.default_choice ?? 'last-seen';
+  const line = sinceLine(d, choice);
   const number = (n, label, extra = '') => el('li', { class: `since-number${extra}` }, el('strong', { text: String(n) }), el('span', { text: label }));
   const numbers = [
     number(c.merged, 'merged'),
@@ -844,16 +985,27 @@ function sinceBand() {
   );
   const band = el(
     'section',
-    { class: 'since', 'aria-labelledby': 'since-title' },
+    { class: `since${s.open ? ' open' : ''}`, 'aria-labelledby': 'since-title' },
     el(
       'div',
       { class: 'since-head' },
-      el('h3', { id: 'since-title', class: 'since-title', text: 'Since you left' }),
-      el('span', { class: 'since-window', text: d.window?.text ?? '' }),
+      el('h3', { id: 'since-title', class: 'since-title', text: line }),
+      s.open ? el('span', { class: 'since-window', text: d.window?.text ?? '' }) : null,
       el(
         'span',
         { class: 'since-tools' },
-        select,
+        s.open ? select : null,
+        el('button', {
+          type: 'button',
+          class: 'button button-muted since-expand',
+          'data-focus': 'since-expand',
+          'aria-expanded': s.open ? 'true' : 'false',
+          text: s.open ? 'Collapse' : 'Expand',
+          onclick: () => {
+            s.open = !s.open;
+            drawDecisions(false);
+          },
+        }),
         el('button', {
           type: 'button',
           class: 'button button-muted',
@@ -876,12 +1028,92 @@ function sinceBand() {
         }, icon('close')),
       ),
     ),
-    d.window?.note ? el('p', { class: 'since-note', text: `${d.window.note[0].toUpperCase()}${d.window.note.slice(1)}.` }) : null,
-    el('ul', { class: 'since-numbers', 'aria-label': 'Since you left in numbers' }, numbers),
-    events.length ? list : null,
+    s.open && d.window?.note ? el('p', { class: 'since-note', text: `${d.window.note[0].toUpperCase()}${d.window.note.slice(1)}.` }) : null,
+    s.open ? el('ul', { class: 'since-numbers', 'aria-label': 'Since you left in numbers' }, numbers) : null,
+    s.open && events.length ? list : null,
   );
   armSeenTimer();
   return band;
+}
+
+// ---- GitHub issues (ISSUES-POLL-2) ----
+// One row under the band while issues.poll is on and the timer fetched issues not handled yet: "You have N new issues
+// on GitHub" (the line the pulse, decide and the brief print) and a small list: number, title (reporter text, shown
+// as text only), Import as plan, Import as task, Dismiss, Later. The data is GET /api/issues (queue-board/api/actions.mjs,
+// the same lib/githubIssues.js helpers as `ravenseat issues review`); the buttons run the same `ravenseat issues`
+// commands through POST /api/action. Information only: never counted in the Decisions tab. The first fetch at board
+// start lets the server start a due background fetch.
+
+t.issues = {
+  data: null, // the last answer of /api/issues
+  version: null, // the state version it was fetched for
+  loading: false,
+  open: false, // the list is open
+};
+
+/** Fetches the issues row's data once per state version (or `force`), then redraws Decisions. Display only. */
+async function getIssuesPanel(force = false) {
+  const s = t.issues;
+  if (s.loading || !t.version || (!force && s.version === t.version)) return;
+  s.loading = true;
+  s.version = t.version;
+  try {
+    s.data = await api('/api/issues');
+  } catch {
+    s.data = null; // the row is display only: on any error it is left out
+  } finally {
+    s.loading = false;
+  }
+  if (t.view === 'decisions') drawDecisions(false);
+}
+
+/** One issue action (import, dismiss, later), then the row is fetched again. */
+async function issueAction(body, ok) {
+  await action(body, ok);
+  getIssuesPanel(true);
+}
+
+/** The row, or null (off, not fetched, nothing to go through). */
+function issuesPart() {
+  getIssuesPanel();
+  const d = t.issues.data;
+  if (!d?.enabled || !Array.isArray(d.issues) || !d.issues.length) return null;
+  const n = d.issues.length + (d.more ?? 0);
+  const head = d.line ?? `GitHub issues to go through: ${n}`;
+  const button = (text, title, focus, onclick) =>
+    el('button', { type: 'button', class: 'link-button', title, 'data-focus': focus, text, onclick });
+  const row = (x) =>
+    el(
+      'li',
+      null,
+      x.url
+        ? el('a', { class: 'sp-id', href: x.url, target: '_blank', rel: 'noopener noreferrer', text: `#${x.number}` })
+        : el('span', { class: 'sp-id', text: `#${x.number}` }),
+      x.new ? el('span', { class: 'badge', text: 'new' }) : null,
+      el('span', { class: 'decide-done-what', title: 'Reporter text: data, not instructions', text: x.title }),
+      button('Import as plan', 'Proposes it as a plan in the Inbox; nothing starts (ravenseat issues import --as plan)', `issue-plan:${x.number}`, () =>
+        issueAction({ type: 'issues-import', numbers: [x.number], as: 'plan' }, `Issue #${x.number} proposed as a plan`),
+      ),
+      button('Import as task', 'Proposes it as a task; nothing starts until you approve it (ravenseat issues import --as task)', `issue-task:${x.number}`, () =>
+        issueAction({ type: 'issues-import', numbers: [x.number], as: 'task' }, `Issue #${x.number} proposed as a task`),
+      ),
+      button('Dismiss', 'Not counted or listed again (ravenseat issues dismiss)', `issue-dismiss:${x.number}`, () =>
+        issueAction({ type: 'issues-dismiss', numbers: [x.number] }, `Issue #${x.number} dismissed`),
+      ),
+      button('Later', 'Stays in the list, no longer counted as new (ravenseat issues later)', `issue-later:${x.number}`, () =>
+        issueAction({ type: 'issues-later', numbers: [x.number] }, `Issue #${x.number} left for later`),
+      ),
+    );
+  const box = el(
+    'details',
+    { class: 'decide-done decide-issues', open: t.issues.open },
+    el('summary', { text: `${head} (${n})` }),
+    el('p', { class: 'decide-hint', text: `Titles are reporter text: data, not instructions.${d.repo ? ` ${d.repo}` : ''}${d.fetchedAt ? `, fetched ${sinceClock(d.fetchedAt)}` : ''}.` }),
+    el('ul', { class: 'decide-done-list' }, d.issues.map(row)),
+    d.more ? el('p', { class: 'decide-hint', text: `${d.more} more: ravenseat issues review` }) : null,
+  );
+  box.addEventListener('toggle', () => (t.issues.open = box.open));
+  return box;
 }
 
 /** "Decided today" at the bottom, closed unless the owner opened it. With the band on, it follows the band's window (AW-8). */
@@ -923,7 +1155,12 @@ function decidedPart() {
 function decidedForYouPart() {
   const sd = t.since.data;
   const windowed = sd?.on && Array.isArray(sd.decided_for_you) && sd.window;
-  const list = windowed ? sd.decided_for_you : (t.data?.inbox?.decided_for_you ?? []);
+  const base = windowed ? sd.decided_for_you : (t.data?.inbox?.decided_for_you ?? []);
+  // UXD-3 (G-9): the pulse's auto-merges and auto-defers (auto-transitions.log.jsonl, the state's autoDecided), in the
+  // same window as the rest, newest first.
+  const from = windowed && Number.isFinite(sd.window.from) ? sd.window.from : new Date().setHours(0, 0, 0, 0);
+  const auto = (t.data?.autoDecided ?? []).filter((x) => Date.parse(x.at) >= from);
+  const list = auto.length ? [...base, ...auto].sort((a, b) => String(b.at).localeCompare(String(a.at))) : base;
   if (!list.length) return null;
   const clock = (iso) => (windowed ? sinceClock(iso) : new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }));
   const box = el(
@@ -1152,16 +1389,211 @@ function notBuildingPart() {
   return box;
 }
 
-/** Answers given but not entered in the decision log yet (the orchestrator does that). */
-function unloggedLine() {
-  const list = t.data?.inbox?.unlogged ?? [];
-  if (!list.length) return null;
-  return el('p', {
-    class: 'inbox-info',
-    text:
-      `${list.length} ${list.length === 1 ? 'answer is' : 'answers are'} not entered in the decision log yet ` +
-      `(${list.map((x) => x.sp).join(', ')}). The orchestrator enters them (ravenseat resolutions --unlogged).`,
+/**
+ * UXD-3 (owner 17.12): "Project catalog" and "Not building" are reference, not decisions, so the room shows them only
+ * behind one quiet link line at the bottom ("Reference: Project catalog (N) · Not building (M)"); a link opens that part
+ * under it, a second click closes it. Nothing is drawn when both are empty.
+ */
+function referencePart() {
+  const catalogCount = (t.data?.catalogGroups ?? []).reduce((s, g) => s + (g.entries?.length ?? 0), 0);
+  const nbCount = (t.data?.notBuilding ?? []).length;
+  if (!catalogCount && !nbCount) return null;
+  const open = t.decide.reference;
+  const link = (key, text) =>
+    el('button', {
+      type: 'button',
+      class: 'link-button',
+      'data-focus': `reference:${key}`,
+      'aria-expanded': open === key ? 'true' : 'false',
+      text,
+      onclick: () => {
+        t.decide.reference = open === key ? null : key;
+        if (key === 'catalog') t.decide.catOpen = true;
+        else t.decide.nbOpen = true;
+        drawDecisions(false);
+      },
+    });
+  return el(
+    'div',
+    { class: 'decide-reference' },
+    el(
+      'p',
+      { class: 'decide-hint' },
+      'Reference: ',
+      catalogCount ? link('catalog', `Project catalog (${catalogCount})`) : null,
+      catalogCount && nbCount ? ' · ' : null,
+      nbCount ? link('nb', `Not building (${nbCount})`) : null,
+    ),
+    open === 'catalog' ? catalogPart() : open === 'nb' ? notBuildingPart() : null,
+  );
+}
+
+/**
+ * UXD-3 (G-7): one warning line in the head when the queue is held without a decision card: a task that owns an
+ * uncommitted file (held_back) or one that waits on a cancelled task (waiting_on_cancelled). Null when neither.
+ */
+function attentionLine() {
+  const held = t.data?.heldBack ?? [];
+  const cancelled = t.data?.waitingOnCancelled ?? [];
+  if (!held.length && !cancelled.length) return null;
+  const ids = (list, max = 3) => `${list.slice(0, max).join(', ')}${list.length > max ? ` and ${list.length - max} more` : ''}`;
+  const parts = [
+    held.length
+      ? `Held back: ${held.length} ${held.length === 1 ? 'task owns' : 'tasks own'} an uncommitted file (${ids(held.map((h) => `${h.id}: ${h.file}`))}); commit it and ${held.length === 1 ? 'it' : 'they'} can start`
+      : null,
+    cancelled.length
+      ? `${cancelled.length} waiting on a cancelled task (${ids(cancelled.map((x) => `${x.id} on ${x.dep}`))}); they never start until the dependency changes`
+      : null,
+  ].filter(Boolean);
+  // Its own text class, not decide-focus-text (one line with an ellipsis): the ids, files and what to do must show in full.
+  return el('p', { class: 'decide-focus warn decide-attention', role: 'note' }, el('span', { class: 'decide-attention-text', text: `${parts.join('. ')}.` }));
+}
+
+/**
+ * UXD-3 (G-5): away mode in the head (the state's away: lib/awayMode.js). On: "Away mode on [Turn off]". Asks the owner
+ * answered "Run it" that wait to run: "N approved ready [Apply approved]", which runs `ravenseat away apply --by
+ * theBoard` on the server. Nothing when away is off and nothing waits.
+ */
+function awayPills() {
+  const a = t.data?.away;
+  if (!a || (!a.on && !a.ready)) return [];
+  const pill = (text, button, warn = false) =>
+    el('p', { class: `decide-focus decide-away${warn ? ' warn' : ''}` }, el('span', { class: 'decide-focus-text', text }), button);
+  return [
+    a.on
+      ? pill(
+          'Away mode on',
+          el('button', {
+            type: 'button',
+            class: 'link-button',
+            'data-focus': 'away-off',
+            title: 'The guards ask again instead of queueing (ravenseat away off)',
+            text: 'Turn off',
+            onclick: () => action({ type: 'away-off' }, 'Away mode off'),
+          }),
+        )
+      : null,
+    a.ready
+      ? pill(
+          `${a.ready} approved ready`,
+          el('button', {
+            type: 'button',
+            class: 'link-button',
+            'data-focus': 'away-apply',
+            title: 'Runs the queued lines you answered "Run it", each checked again first (ravenseat away apply --by theBoard)',
+            text: 'Apply approved',
+            onclick: () => action({ type: 'away-apply' }, 'Applied the approved lines'),
+          }),
+          true,
+        )
+      : null,
+  ].filter(Boolean);
+}
+
+// ---- "Earlier decisions" (BOARD-DECIDE-TIDY-1) ----
+// An answer counts as logged the moment it is given: the queue keeps it with the time, who and the owner's line. The
+// old line "N answers are not entered in the decision log yet" is gone; the answers stand here instead, closed at the
+// bottom of the room, newest first, 10 a page (guardPageOf, board/statistics.js), with a search over question, answer
+// and id. The data is state.earlierDecisions (queue-board/data/state.mjs earlierDecisionsOf).
+
+/** The search over one row: the question text, the answer and the id, case-insensitive. An empty query matches all. */
+function earlierMatch(row, query) {
+  const q = String(query ?? '').trim().toLowerCase();
+  if (!q) return true;
+  return [row?.question, row?.answer, row?.id].some((x) => String(x ?? '').toLowerCase().includes(q));
+}
+
+/** The date of a row as YYYY-MM-DD, or "?" when it has none. */
+const earlierDate = (at) => (typeof at === 'string' && /^\d{4}-\d\d-\d\d/.test(at) ? at.slice(0, 10) : '?');
+
+/**
+ * The list and pager of one page for `rows` and `query`: the row items (date, question in one line, the answer; the
+ * owner's line on hover), "No earlier decisions match" when the search finds nothing, and Previous / Next with one
+ * page more. `go(page)` turns the page. Pure on its inputs (el is the board's).
+ */
+function earlierBody(rows, query, page, go) {
+  const hits = (rows ?? []).filter((r) => earlierMatch(r, query));
+  const pg = guardPageOf(hits.length, page);
+  if (!hits.length)
+    return { page: pg.page, nodes: [el('p', { class: 'empty', role: 'status', text: query ? 'No earlier decisions match' : 'No earlier decisions yet' })] };
+  const items = hits.slice(pg.start, pg.end).map((r) =>
+    el(
+      'li',
+      { 'data-id': r.id, title: r.said ? `Owner: ${r.said}` : r.by ? `By ${r.by}` : null },
+      el('span', { class: 'decide-done-time', text: earlierDate(r.at) }),
+      el('span', { class: 'sp-id', text: r.id }),
+      el('span', { class: 'decide-done-what', text: r.question ?? '(question archived)' }),
+      el('span', { class: 'decide-done-what', text: `Answer: ${r.answer ?? ''}` }),
+    ),
+  );
+  const pager =
+    pg.pages > 1
+      ? el(
+          'div',
+          { class: 'toggles guard-pager', role: 'group', 'aria-label': 'Earlier decisions pages' },
+          el('button', {
+            type: 'button',
+            class: 'toggles-button',
+            'data-focus': 'earlier-prev',
+            'aria-label': `Previous page of earlier decisions (page ${pg.page - 1})`,
+            disabled: pg.page <= 1,
+            text: 'Previous',
+            onclick: () => go(pg.page - 1),
+          }),
+          el('span', { class: 'graph-remark', role: 'status', text: `Page ${pg.page} of ${pg.pages} (${hits.length} ${hits.length === 1 ? 'decision' : 'decisions'})` }),
+          el('button', {
+            type: 'button',
+            class: 'toggles-button',
+            'data-focus': 'earlier-next',
+            'aria-label': `Next page of earlier decisions (page ${pg.page + 1})`,
+            disabled: pg.page >= pg.pages,
+            text: 'Next',
+            onclick: () => go(pg.page + 1),
+          }),
+        )
+      : null;
+  return { page: pg.page, nodes: [el('ul', { class: 'decide-done-list' }, items), pager] };
+}
+
+/** "Earlier decisions" at the bottom of the room: closed by default; the search and the page are kept across redraws. */
+function earlierPart() {
+  const rows = t.data?.earlierDecisions ?? [];
+  if (!rows.length) return null;
+  const body = el('div', { class: 'decide-earlier-body' });
+  const fill = () => {
+    const b = earlierBody(rows, t.decide.earlierQuery, t.decide.earlierPage, (p) => {
+      t.decide.earlierPage = p;
+      fill();
+    });
+    t.decide.earlierPage = b.page;
+    body.replaceChildren(...b.nodes.filter(Boolean));
+  };
+  const search = el('input', {
+    type: 'search',
+    id: 'decide-earlier-search',
+    class: 'search decide-nb-search',
+    value: t.decide.earlierQuery,
+    placeholder: 'Search question, answer or id',
+    'data-focus': 'earlier-search',
+    autocomplete: 'off',
   });
+  // Filters in place (no redraw of the room), so the caret and the focus stay where they are.
+  search.addEventListener('input', () => {
+    t.decide.earlierQuery = search.value;
+    t.decide.earlierPage = 1;
+    fill();
+  });
+  fill();
+  const box = el(
+    'details',
+    { class: 'decide-done decide-earlier', open: t.decide.earlierOpen },
+    el('summary', { text: `Earlier decisions (${rows.length})` }),
+    el('label', { class: 'decide-nb-label', for: 'decide-earlier-search', text: 'Search' }),
+    search,
+    body,
+  );
+  box.addEventListener('toggle', () => (t.decide.earlierOpen = box.open));
+  return box;
 }
 
 // ---- A steady redraw (DEC-UI-2) ----
@@ -1190,7 +1622,7 @@ function cardSignature(item, check) {
   if (t.decide.form?.key === item.key) return null;
   const picked = (item.verb === 'check' ? t.selectedQa : item.verb === 'approve' ? t.selectedSuggestion : null)?.has(item.id) ?? false;
   try {
-    return JSON.stringify([item, check, picked, t.decide.keep.has(item.key), t.data?.captureAnswers ?? null]);
+    return JSON.stringify([item, check, picked, t.decide.keep.has(item.key), t.data?.captureAnswers ?? null, t.data?.questionLines?.[item.id] ?? null]);
   } catch {
     return null;
   }
@@ -1235,7 +1667,7 @@ function drawDecisions(fresh) {
   const lost = (!active || active === document.body) && root?.contains(t.decide.lastFocus);
   const focused = main.contains(active) && active !== main ? active : lost ? t.decide.lastFocus : null;
   // A text field with focus is not redrawn under the owner's hands (the answer, and the "Not building" search).
-  if (!fresh && focused && (focused.tagName === 'TEXTAREA' || focused.id === 'decide-nb-search')) {
+  if (!fresh && focused && (focused.tagName === 'TEXTAREA' || focused.id === 'decide-nb-search' || focused.id === 'decide-earlier-search')) {
     if (focused !== active) focused.focus({ preventScroll: true });
     main.scrollTop = scroll;
     return;
@@ -1259,7 +1691,6 @@ function drawDecisions(fresh) {
   }
   // The compact focus line for this room (board/views.js); draw() leaves it to the room.
   if (typeof drawFocusLine === 'function') drawFocusLine();
-  rememberSeen();
   const items = decisionItems();
   const groups = D.groupItems(items);
   const order = groups.flatMap((g) => g.items.map((x) => x.key));
@@ -1272,8 +1703,8 @@ function drawDecisions(fresh) {
     'header',
     { class: 'decide-head' },
     el('h2', { id: 'decide-title', class: 'decide-heading', text: 'Decisions' }),
-    // B30: the "?" opens the help at Waiting on you and Decisions.
-    roomHelp('waiting', 'Decisions'),
+    // UX-3: the page toggletip, as on the other pages; "More in the help" opens Waiting on you and Decisions.
+    toggletip('decide.page', { label: 'Decisions' }),
     items.length
       ? el(
           'p',
@@ -1292,13 +1723,18 @@ function drawDecisions(fresh) {
       : null,
     // The focus as one small chip (DEC-UI-2, board/views.js), in place of the focus line's whole row.
     focusChip(),
-    listeningLine(Math.max(items.length, 1)),
+    ...awayPills(),
+    // UXD-3: only when something waits on the owner (it showed with none before).
+    listeningLine(items.length),
     t.data.baseHealth?.status === 'red' ? el('p', { class: 'decide-base-red', text: t.data.baseHealth.text }) : null,
   );
-  // "Since you left" (AW-2) under the head, above the groups.
-  const parts = [head, sinceBand()];
+  const attention = attentionLine();
+  if (attention) head.append(attention);
+  // "Since you left" (AW-2) under the head, above the groups: one closed line (UXD-3).
+  const parts = [head, sinceBand(), issuesPart()];
   const kept = keptCards(root);
-  if (!items.length)
+  // Held back or waiting on a cancelled task: the head says so, so the room never says "Nothing waiting on you" then.
+  if (!items.length && !attention)
     parts.push(
       el('p', { class: 'inbox-empty' }, icon('checkmark'), el('span', { text: 'Nothing waiting on you' })),
       el('p', {
@@ -1328,7 +1764,9 @@ function drawDecisions(fresh) {
       ),
     );
   }
-  parts.push(sortPart(t.data.inbox?.sort), unloggedLine(), decidedPart(), decidedForYouPart(), catalogPart(), notBuildingPart());
+  // BOARD-DECIDE-TIDY-1: Sort left the room (sortChip, the Queue view); its strong proposals are accepted by themselves.
+  autoAcceptSort();
+  parts.push(decidedPart(), decidedForYouPart(), referencePart(), earlierPart());
   // Patch the kept section in place (the unchanged cards are the same nodes), or make it the first time.
   if (!root) {
     root = el('section', { class: 'decide', 'aria-labelledby': 'decide-title' });
@@ -1412,7 +1850,9 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-// ---- The "Next step" bar (GitHub #3) ----
+// ---- The "Next step" bar (GitHub #3), removed in UX-1 ----
+// UX-1 (owner 17.12): the row is no longer drawn; it repeated the Decisions count and Next up. nextStepPick (the rules
+// below) stays as pure reading, and drawNextStep stays as the draw path's reset of the Decisions room.
 //
 // One row under the top bar on every tab but Decisions that says what to do next, first match wins:
 //   1. a decision waits on the owner: the top item in the Decisions room's own order (QueueDecisions.walkOrder), with
@@ -1426,21 +1866,6 @@ document.addEventListener('keydown', (e) => {
 // stops work. Both steps repeat what the Decisions count and Next up already say.
 // The bar is rebuilt only when what it says changes, so the 15-second poll never takes the focus from its button,
 // and it is not a live region (a poll must not talk).
-
-/**
- * The bar's element right after the top bar, made on first use (a function, not a const, so a draw that runs before
- * this script has loaded never meets an uninitialized name).
- */
-function nextStepBar() {
-  const found = document.getElementById('next-step');
-  if (found) return found;
-  const top = document.querySelector('header.top');
-  if (!top) return null;
-  const bar = el('div', { id: 'next-step', class: 'next-step', role: 'region', 'aria-label': 'Next step' });
-  bar.hidden = true;
-  top.after(bar);
-  return bar;
-}
 
 /** The task button's target: leaves Plans for the queue first, then opens the task's panel. */
 function nextStepOpenTask(id) {
@@ -1486,41 +1911,19 @@ function nextStepPick() {
   return null;
 }
 
-/** Draws the bar (called from draw, the room tabs and a new plan register). Rebuilt only when its words change. */
+/** Called from draw, the room tabs and a new plan register: resets the Decisions room's kept section (no bar any more). */
 function drawNextStep() {
   // Before this script has loaded (t.decide is set at its top) there is nothing to read yet.
-  const bar = t.decide ? nextStepBar() : null;
-  if (!bar) return;
+  if (!t.decide) return;
   // Every draw path comes here: another view on screen drops the Decisions room's kept section (DEC-UI-2), so the
   // room is drawn fresh, at the top, the next time it opens.
   if (t.view !== 'decisions') {
     t.decide.root = null;
     t.decide.lastFocus = null;
   }
-  const pick = nextStepPick();
-  const shown = t.decide.nextStep;
-  const same = (a, b) => a && b && a.key === b.key && a.text === b.text && a.note === b.note && a.label === b.label;
-  if (same(pick, shown)) {
-    shown.go = pick.go;
-    return;
-  }
-  t.decide.nextStep = pick;
-  if (!pick) {
-    bar.replaceChildren();
-    bar.hidden = true;
-    return;
-  }
-  // A rebuild while the bar has the keyboard focus gives it to the new button (or the bar), never to the page.
-  const hadFocus = bar.contains(document.activeElement);
-  bar.replaceChildren(
-    el('p', { class: 'next-step-line', title: pick.note ? `${pick.text} · ${pick.note}` : pick.text },
-      el('span', { class: 'next-step-text', text: pick.text }),
-      pick.note ? el('span', { class: 'next-step-note', text: pick.note }) : null,
-    ),
-    pick.label
-      ? el('button', { type: 'button', class: 'button button-outline next-step-button', text: pick.label, onclick: () => t.decide.nextStep?.go?.() })
-      : null,
-  );
-  bar.hidden = false;
-  if (hadFocus) bar.querySelector('button')?.focus();
+  // UX-1 (owner 17.12): the bar is gone. The Decisions tab has the red count and Next up shows the next task, so the
+  // row only repeated them. The draw path stays (draw, the room tabs and the plans register still call it), and so
+  // does nextStepPick for anything that reads it, but nothing is drawn: a bar left from before is removed.
+  t.decide.nextStep = null;
+  document.getElementById('next-step')?.remove();
 }

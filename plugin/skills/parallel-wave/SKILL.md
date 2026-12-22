@@ -17,6 +17,28 @@ pitfalls), `loop-details.md`, `review-and-fix-rounds.md`, `gate-from-incident.md
 (compaction, emergency rotation), `push-and-external.md`, `queue-model.md` (commands, task fields, classes, limits,
 projects, picking, visual QA, board), `cloud.md` (cloud sessions, owner leaving).
 
+## Plain language first
+
+The owner need not type commands. Read requests in any language as queue actions and use the matching skill:
+- "add it to the queue", "queue it" → `add-to-queue`.
+- "build X" when X is bigger than one track → `add-to-queue`, which may first offer to shape it.
+- "what's in the queue", "what is next" → `ravenseat show`; "start the queue", "take over" → `queue`.
+- "I'll do one myself", "give me something from the queue" → `pick`; "show the board" → `board`.
+- "I'm leaving", "back", "cut to 2 tracks", "stop new tasks" → the plain phrases in `${CLAUDE_PLUGIN_ROOT}/docs/queue.md`.
+- "what about plan X", "update the plan" → `plans`.
+- "add this as a helper agent", "review the helper agent X" → the owner runs `/add-helper` themselves (it is
+  owner-invoked only); say so, never run it.
+- A task planned and agreed in this chat: offer to queue it in the same turn, add it on yes; if
+  the owner said always queue planned work, add it unasked and say so.
+Run the `ravenseat` commands yourself; show the owner the result, not the command.
+
+## Skills
+
+Plugin install: `/ravenseat:<name>`; vendored: `/<name>`. ALWAYS `/parallel-wave` for parallel agents.
+- `/queue`: run as orchestrator (fill, receive, review, merge, collect owner questions; chat in the queue skill's "Chat format").
+- A custom helper agent shown as "Needs review" or "Changed since approval": tell the owner to review it with
+  `/add-helper` (owner-invoked) BEFORE it is on. Never `ravenseat helpers approve|on` one without the owner's yes in this chat.
+
 ## Lite mode
 
 When `ravenseat mode` says lite, follow `references/lite-mode.md` instead of the loop below; the fixed rules still apply.
@@ -45,6 +67,7 @@ When `ravenseat mode` says lite, follow `references/lite-mode.md` instead of the
   Add `--reading "<per id, e.g. Q-1: choice 1, Q-2: no>"` when the line names no ids ("as recommended", "1-5,7", "all except 2", "yes").
   The dialog (`/ravenseat:decide`) only when the owner asks for it, or when nothing can run without the answer.
   Each gets context, pros and cons, and a recommendation.
+- **`--choice <n>`** only for a question that lists choices; for any other question record the answer with `--answer "…"`.
 - **Reminder:** end a round with `N waiting on you: <ids>` only when pulse or receive prints it (the set changed;
   `ownerQuestions.reminder`); never a hand-made owner list.
 - **Away mode:** a deny with `Queued for the owner as ask-<n>` is final for that line: never retry it another way,
@@ -92,6 +115,6 @@ A repeatable failure that got past the gates becomes a proposed gate task: `refe
 
 ## Context
 
-Compact, never rotate: at about 300k take the `/compact` line the hook offers after the current step, and keep
-`<dataFolder>/handover-ongoing.md` current with `ravenseat handover write`. A hung session: emergency rotation in
+Compact, never rotate: at about 300k take the `/compact` line the hook offers after the current step. The handover is
+`<dataFolder>/handover.json` (`ravenseat handover rule|note`) plus queue.json; no free-text note. A hung session: emergency rotation in
 `references/compaction-and-rotation.md`.

@@ -39,8 +39,8 @@
 //                track-denied  a queue agent never writes it: lib/writeGuard.js PROTECTED names every file (and folder)
 //                              of the family, the test checks it
 //                owner-record  the owner's own record, closed to every agent by its owner module's guard. Only two
-//                              modules close one: lib/awayMode.js (guardsFile names the file) and lib/approvalAsk.js (its
-//                              SPENT_DIR, ownerRecordWriteFinding); the test calls that guard for every name, so a
+//                              modules close one: lib/awayMode.js (guardsFile names the file) and lib/approval/spend.js
+//                              (its SPENT_DIR, ownerRecordWriteFinding); the test calls that guard for every name, so a
 //                              module that only mentions the file does not count
 //              Tree families (root 'tree') leave it out: the merge guard's protectedPaths cover them.
 //
@@ -91,6 +91,7 @@ const LOCK_ORDER = Object.freeze(['queue', 'store']);
 
 /** @type {object[]} */
 const LIST = [
+  { name: 'diagnostics', trust: 'public', kind: 'blob', backend: 'file-only', writers: ['main'], onCorrupt: 'skip', share: 'never', owner: 'cli/doctorBundle.mjs', match: [/^diagnostics-\d{4}-\d{2}-\d{2}\.json$/], note: 'doctor --bundle: one redacted diagnostics file the owner attaches to a GitHub issue (cli/doctorBundle.mjs, DX-2)' },
   // ---- The queue and what is written with it ----------------------------------------------------------------------
   { name: 'queue', trust: 'track-denied', file: 'queue.json', writers: ['main', 'track', 'board'], backup: 'tiers', onCorrupt: 'fail', lock: 'queue', note: 'the queue (cli/context.mjs read/write, lib/stateFile.js)' },
   { name: 'queue-snapshots', trust: 'public', dir: 'snapshots', kind: 'collection', note: 'rolling copies of queue.json (lib/stateSnapshots.js)' },
@@ -128,16 +129,20 @@ const LIST = [
   { name: 'base-health-reports', trust: 'public', kind: 'cache', match: [/^base-health-.+\.md$/], note: 'the base gate output next to the base health, base-health-<x>.md (lib/baseHealth.js)' },
   { name: 'ci-health', trust: 'track-denied', file: 'ci-health.json', kind: 'cache', note: 'the CI verdict after a push (lib/baseHealth.js CI_FILE, JAM-2)' },
   { name: 'git-surface', trust: 'track-denied', file: 'git-surface.json', kind: 'cache', onCorrupt: 'empty', share: 'never', owner: 'lib/gitSurfaceBaseline.js', note: 'the accepted git baseline; only the owner changes it (lib/gitSurfaceBaseline.js)' },
+  // KS-S56 (RV92 3B): public until lib/writeGuard.js PROTECTED denies git-surface-watched.json (storeRegister.test.ts
+  // keeps the two lists equal); then track-denied, together. Until then watch.finish writes back names a run took out.
+  { name: 'git-surface-watched', trust: 'track-denied', file: 'git-surface-watched.json', kind: 'cache', onCorrupt: 'broken', share: 'never', owner: 'lib/gitSurfaceBaseline.js', note: 'the hook and config names a gate or track run wrote, names only (SEC-EASE-3B); unreadable reads as the whole surface; a run that shrinks it gets the names written back' },
   { name: 'permissions-managed', trust: 'track-denied', file: 'permissions-managed.json', share: 'never', owner: 'lib/permissionSync.js', note: 'the record of the permission rules Ravenseat wrote (lib/permissionSync.js RECORD_NAME, PERM-5)' },
   { name: 'permissions-deny-managed', trust: 'track-denied', file: 'permissions-deny-managed.json', share: 'never', owner: 'setup.mjs', note: 'the record of the deny rules setup added (setup.mjs denyRecordFile, HOOK-FAILCLOSED-1)' },
   { name: 'away-loop', trust: 'public', file: 'away-loop.json', writers: ['main', 'hook'], share: 'never', owner: 'lib/ownerWait.js', note: 'the away loop: its --until, tick count and why it ended (pulse-check --until, hook-context.mjs, FL-5)' },
+  { name: 'owner-active', trust: 'public', file: 'owner-active.json', writers: ['hook'], share: 'never', owner: 'lib/morningBrief.js', note: 'the last owner message time, for the one-time morning brief on the owner return (hook-context.mjs, BRIEF-1)' },
   { name: 'rescue-pulse', trust: 'public', file: 'rescue-pulse.json', writers: ['main', 'hook'], share: 'never', owner: 'lib/rescuePulse.js', note: 'the rescue pulse: the loop marker (RESCUE-1; the stall offer is folded into the stuck sweep, GUARD-FOLD-B2)' },
   { name: 'away-state', trust: 'owner-record', file: 'away.json', writers: ['main'], onCorrupt: 'empty', empty: { on: false }, share: 'never', owner: 'lib/awayMode.js', note: 'the away switch (ravenseat away on|off, AUTO-2); only ravenseat away writes it, under the store lock' },
   { name: 'queued-asks', trust: 'owner-record', file: 'queued-asks.json', writers: ['main', 'hook'], backup: 'prev', onCorrupt: 'restorePrev', empty: {}, share: 'never', owner: 'lib/awayMode.js', note: 'main-session guard asks queued while the owner is away, ask-<n> bound to the exact line (lib/awayMode.js, under the store lock)' },
   { name: 'away-bind-key', trust: 'owner-record', file: 'away-bind.key', kind: 'cache', onCorrupt: 'skip', writers: ['main', 'hook'], share: 'never', owner: 'lib/awayMode.js', note: 'the key of the away-mode bind (HMAC of each queued ask, AUTO-2c); made once, never shared' },
   { name: 'away-bind-spent', trust: 'owner-record', file: 'away-bind.spent', writers: ['main', 'hook'], onCorrupt: 'broken', share: 'never', owner: 'lib/awayMode.js', note: 'the ids away apply claimed, sealed with the bind key (AUTO-2d); no .prev copy; a missing or broken one spends every known id' },
-  { name: 'owner-said-spent', trust: 'owner-record', dir: 'owner-said-spent', kind: 'collection', writers: ['main', 'hook'], onCorrupt: 'skip', share: 'never', owner: 'lib/approvalAsk.js', note: 'the owner chat lines a guard pass has used, one file each, so none is used twice (lib/approvalAsk.js SPENT_DIR, PERM-12B)' },
-  { name: 'owner-said-auto', trust: 'public', file: 'owner-said-auto.jsonl', kind: 'log', writers: ['hook'], onCorrupt: 'skip', share: 'never', owner: 'lib/approvalAsk.js', note: 'the owner lines the push guard took for --by owner calls with no --owner-said, redacted; a record for the owner, never proof of an answer (lib/approvalAsk.js AUTO_SAID_FILE, LOCK-GUARD-1)' },
+  { name: 'owner-said-spent', trust: 'owner-record', dir: 'owner-said-spent', kind: 'collection', writers: ['main', 'hook'], onCorrupt: 'skip', share: 'never', owner: 'lib/approval/spend.js', note: 'the owner chat lines a guard pass has used, one file each, so none is used twice (lib/approval/spend.js SPENT_DIR, PERM-12B)' },
+  { name: 'owner-said-auto', trust: 'public', file: 'owner-said-auto.jsonl', kind: 'log', writers: ['hook'], onCorrupt: 'skip', share: 'never', owner: 'lib/approval/spend.js', note: 'the owner lines the push guard took for --by owner calls with no --owner-said, redacted; a record for the owner, never proof of an answer (lib/approval/spend.js AUTO_SAID_FILE, LOCK-GUARD-1)' },
   { name: 'guard-asks', trust: 'public', file: 'guard-asks.json', writers: ['hook'], share: 'never', owner: 'lib/guardLog.js', note: 'guard asks per session and pattern, command shape only (askHint, guards.askRepeatHint, FL-9)' },
   { name: 'held-line', trust: 'public', file: 'held-line.json', kind: 'cache', note: 'the tip the held-push line was last said for, so it comes once per new tip (cli/baseHealth.mjs, IN-20 FL-4)' },
   { name: 'waiting-line', trust: 'public', file: 'waiting-line.json', kind: 'cache', writers: ['main', 'hook'], share: 'never', owner: 'lib/ownerWait.js', note: 'the open-question ids the waiting-on-you line was last printed for, per session, so pulse and receive repeat it only when the set changes (lib/ownerWait.js quietSays, OQ-QUIET)' },
@@ -150,6 +155,10 @@ const LIST = [
   { name: 'changelog-archive', trust: 'public', file: 'changelog-archive.jsonl', kind: 'log', writers: ['main'], onCorrupt: 'skip', share: 'never', match: [MONTH_ARCHIVE('changelog-archive')], owner: 'lib/changelogArchive.js', note: 'queue changelog entries past the last 20 (lib/logic/edit.js), array fields as { added, removed }, and its monthly archives; never deleted (lib/changelogArchive.js)' },
   { name: 'test-runs', trust: 'public', file: 'test-runs.jsonl', kind: 'log', writers: ['main', 'track'], onCorrupt: 'skip', note: 'test run rows (cut at 512 KB)' },
   { name: 'small-logs', trust: 'public', kind: 'log', onCorrupt: 'skip', share: 'never', match: ['cleanup-log.jsonl', 'stall-idle-ok.log.jsonl'], note: 'small append-only logs: the cleanup sweep (cli/cleanupSweep.mjs LOG) and the idle-ok marks (lib/stallFingerprint.js IDLE_LOG)' },
+  // ---- User hooks (lib/userHooks.js, lib/lifecycle.js, HOOKS-1) -------------------------------------------------------
+  { name: 'hooks-log', trust: 'public', file: 'hooks.log', kind: 'log', writers: ['main'], onCorrupt: 'skip', share: 'never', owner: 'lib/userHooks.js', note: 'one row per user hook run: event, hook, exit, time, quoted note; the last 500 rows (lib/userHooks.js LOG_FILE)' },
+  { name: 'hooks-pending', trust: 'public', dir: 'hooks-pending', kind: 'collection', writers: ['main'], onCorrupt: 'skip', share: 'never', owner: 'lib/userHooks.js', note: 'one payload file per detached hook run, removed by the runner; names no command (the runner reads the commands from the config) (lib/userHooks.js PENDING_DIR)' },
+  { name: 'hooks-state', trust: 'public', file: 'hooks-state.json', kind: 'cache', writers: ['main'], onCorrupt: 'empty', share: 'never', owner: 'lib/lifecycle.js', note: 'what the user hooks last fired for: pushed shas, the owner.needed hour, the idle period (lib/lifecycle.js)' },
   // ---- GitHub writes (cli/ghWrite.mjs, lib/ghOutbound.js) ------------------------------------------------------------
   { name: 'gh-write-ledger', trust: 'public', file: 'issue-reports.json', writers: ['main'], share: 'never', owner: 'cli/ghWrite.mjs', note: 'the GitHub write log: which issue reports were posted, so none is posted twice (cli/ghWrite.mjs)' },
   { name: 'gh-outbound-preview', trust: 'track-denied', file: 'outbound-preview.json', writers: ['main'], kind: 'cache', share: 'never', owner: 'lib/ghOutbound.js', note: 'the preview of a GitHub post awaiting --post (lib/ghOutbound.js)' },
@@ -174,7 +183,11 @@ const LIST = [
   { name: 'release-notes', trust: 'public', dir:'release-notes', kind: 'blob', backend: 'file-only', note: 'release notes drafts' },
   { name: 'ask', trust: 'public', dir: 'ask', kind: 'blob', backend: 'file-only', note: 'ask bundles per task' },
   { name: 'xreview', trust: 'public', dir: 'xreview', kind: 'blob', backend: 'file-only', writers: ['main'], share: 'never', note: 'change packages for a review run by hand, <id>-<sha12>.md (cli/xreview.mjs)' },
-  { name: 'issues', trust: 'public', dir: 'issues', kind: 'blob', backend: 'file-only', note: 'issue bodies (cli/issues.mjs)' },
+  // FIX-ISSUES-POLL-1 H3: written by the main session only (cli/issues.mjs refuses on a queue branch) and never shared.
+  // The poll file is read as data (lib/githubIssues.js parseStore rebuilds every field, failureLine words a failure from
+  // a fixed table, the link is built from the repo and the number). track-denied (ISSUES-POLL-GUARD-1): lib/writeGuard.js
+  // PROTECTED denies the issues folder directly under the data folder (storeRegister.test.ts keeps the two lists equal).
+  { name: 'issues', trust: 'track-denied', dir: 'issues', kind: 'blob', backend: 'file-only', writers: ['main'], share: 'never', note: 'issue bodies (issues import --with-body) and the timer poll file poll.json (cli/issues.mjs)' },
   { name: 'suggestions', trust: 'public', dir: 'suggestions', kind: 'collection', note: 'suggestions' },
   { name: 'setup-base', trust: 'public', dir: 'setup-base', kind: 'blob', backend: 'file-only', share: 'never', owner: 'lib/setupMerge.js', note: 'the plugin text setup last wrote per copy, the base of the three-way merge of setup --update (lib/setupMerge.js)' },
   { name: 'setup-merge', trust: 'public', dir: 'setup-merge', kind: 'blob', backend: 'file-only', share: 'never', owner: 'lib/setupMerge.js', note: 'merges with conflict markers saved for the owner by setup --update (lib/setupMerge.js)' },
@@ -183,8 +196,9 @@ const LIST = [
   // ---- The transaction journal (step 7) ------------------------------------------------------------------------------
   { name: 'journal', trust: 'public', dir: '.journal', kind: 'collection', share: 'never', onCorrupt: 'skip', owner: 'lib/store/index.js', note: 'a commit of store.transaction() in progress, <txid>.json; one left behind is recovered (lib/store/index.js)' },
   // ---- Locks ------------------------------------------------------------------------------------------------------
-  { name: 'locks', trust: 'public', kind: 'lock', share: 'never', onCorrupt: 'skip', match: ['.lockState', '.storeLock', '.mergeLock', '.waitLock', 'merge.lock', 'wait.lock', /\.lock$/], note: 'locks: lib/queueLock.js folders (queue, store, merge, waiter) and the lock files of older versions' },
+  { name: 'locks', trust: 'public', kind: 'lock', share: 'never', onCorrupt: 'skip', match: ['.lockState', '.storeLock', '.mergeLock', '.waitLock', '.pushLock', 'merge.lock', 'wait.lock', /\.lock$/], note: 'locks: lib/queueLock.js folders (queue, store, merge, waiter), the background push lock .pushLock (lib/autoPush.js LOCK_NAME, apart from .mergeLock) and the lock files of older versions' },
   { name: 'receive-claims', trust: 'public', dir: 'receive-claims', kind: 'lock', share: 'never', onCorrupt: 'skip', owner: 'cli/merge/receiveChecks.mjs', note: 'one receive per track: <project>--<id>.json with pid and start time, removed when that receive ends (HF-8b)' },
+  { name: 'statusline-run', trust: 'track-denied', file: 'statusline-run.mjs', kind: 'cache', writers: ['main'], share: 'never', owner: 'lib/upgradeFlow.js', note: "the status line trampoline the statusLine setting runs; it picks the active plugin install (lib/upgradeFlow.js TRAMPOLINE, B7-UPGRADE-SIMPLIFY); runs as code in the owner's session, so tracks may not write it" },
   { name: 'queue-counts', trust: 'public', file: 'queue-counts.json', kind: 'cache', share: 'never', onCorrupt: 'empty', owner: 'cli/context.mjs', note: 'track counts keyed by queue.json mtime and size, read by the status line (OWNER-KEYS-READ); rebuilt when stale' },
   // ---- Small state files and caches (one family each would be noise; they hold one small JSON each) ------------------
   {
@@ -206,6 +220,12 @@ const LIST = [
       'session-usage.json', 'stall-fingerprint.json', 'stall-watch.json', 'stuck-sweep.json', 'tidy-auto.json', 'tidy-sweep.json',
       // QUEUE-SWEEP-1: the last pulse run of the queue sweep (cli/sweep.mjs STAMP_FILE).
       'queue-sweep.json',
+      // CLEAR-WINDOW-1: the last base push and the clear window offer (lib/clearWindow.js STATE_FILE).
+      'clear-window.json',
+      // CLEAR-WINDOW-3: the session that typed /clear, from SessionEnd(clear), used once (lib/clearHolder.js CLEAR_END_FILE).
+      'clear-end.json',
+      // SESSION-SIZE-WARN-1: the day the session log size warning was last shown (lib/sessionLogSize.js STATE_FILE).
+      'session-log-warn.json',
     ],
     note: 'one small JSON each: cursors, caches and per-feature state',
   },
@@ -213,6 +233,14 @@ const LIST = [
   { name: 'changelog-groups', trust: 'public', dir: 'changelog-groups', kind: 'collection', writers: ['main'], onCorrupt: 'skip', share: 'never', owner: 'lib/changelogGroups.js', note: 'one file per ravenseat apply batch, <group>.jsonl: every changelog entry of the batch, so undo has the ones past the last 20 in queue.json; pruned when the group has left the changelog (lib/changelogGroups.js)' },
   // ---- PUSH-CHAT-1 ----------------------------------------------------------------------------------------------------
   { name: 'push-chat-word', trust: 'track-denied', file: 'push-chat-word.json', writers: ['hook'], onCorrupt: 'skip', share: 'never', owner: 'lib/pushBatch.js', note: "where the owner's active chat push word sits in the transcript, and the spent keys; a read hint, the word is always read back (lib/pushBatch.js CHAT_WORD_FILE)" },
+  // ---- PPM-1 ----------------------------------------------------------------------------------------------------------
+  { name: 'push-async', trust: 'public', file: 'push-async.json', kind: 'cache', onCorrupt: 'skip', share: 'never', owner: 'lib/autoPush.js', note: 'the background push of push mode per-merge: status (pushing, ok, failed, blocked), sha, attempts, the pending tip; display only, every push decision is read again (lib/autoPush.js STATUS_FILE)' },
+  // ---- GITFLOW-3 ------------------------------------------------------------------------------------------------------
+  { name: 'git-sync-auto', trust: 'public', file: 'git-sync-auto.json', kind: 'cache', writers: ['main'], onCorrupt: 'skip', share: 'never', owner: 'cli/sync.mjs', note: "the pulse's fetch throttle for the automatic fast-forward sync: the last fetch time and its state; a throttle only, every sync decision reads git again (cli/sync.mjs AUTO_STATE, GITFLOW-3)" },
+  // ---- AG-HOST-SETUP-1 ------------------------------------------------------------------------------------------------
+  { name: 'antigravity-package', trust: 'track-denied', dir: 'antigravity', kind: 'blob', backend: 'file-only', writers: ['main'], onCorrupt: 'skip', share: 'never', owner: 'lib/clients/antigravity/packageBuild.js', note: 'ravenseat setup --client antigravity: the built plugin package (build/<name>/, with PORT-NOTES.md) and the install backups (backups/<id>/install.json and previous/); undo re-checks the install folder and needs --apply (lib/clients/antigravity/packageBuild.js)' },
+  // ---- CODEX-HOST-SETUP-1 ---------------------------------------------------------------------------------------------
+  { name: 'codex-setup', trust: 'track-denied', dir: 'codex', kind: 'blob', backend: 'file-only', writers: ['main'], onCorrupt: 'skip', share: 'never', owner: 'lib/clients/codex/setupApply.js', note: "ravenseat setup --client codex --apply: the backups of the user's Codex hook file (backups/<id>/previous) and the apply record undo reads (backups/<id>/apply.json); undo restores only from here and needs --apply (lib/clients/codex/setupApply.js)" },
 ];
 
 const FAMILIES = LIST.map((f) => Object.freeze({ ...BASE, ...f, writers: Object.freeze([...(f.writers ?? BASE.writers)]), match: Object.freeze([...(f.match ?? [])]) }));

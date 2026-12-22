@@ -23,7 +23,7 @@ const SHORTCUTS = [
     keys: [
       ['?', 'This overview'],
       ['/', 'Go to the search'],
-      ['Ctrl K', 'Command palette: go to a view, a card or a setting (J7)'],
+      ['Ctrl K', 'Command palette: go to a view, a card or a setting'],
       ['g d', 'Decisions'],
       ['g q', 'Queue (the view you had)'],
       ['g c', 'Checks'],

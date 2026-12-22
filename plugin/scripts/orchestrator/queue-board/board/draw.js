@@ -317,10 +317,13 @@ function batchButtons(g, summary) {
 /** Blocked is open from the start up to this many cards (UX review K1); above it, it starts closed (400+ cards). */
 const FOLD_OPEN_LIMIT = 20;
 
-/** Whether a fold starts open when the viewer has made no choice: Blocked up to FOLD_OPEN_LIMIT cards, Proposed never, the batch queue always. */
+/**
+ * Whether a fold starts open when the viewer has made no choice: Blocked up to FOLD_OPEN_LIMIT cards, Proposed and the
+ * batch queue never (UXD-2: the batch queue is a dashboard of its own inside In queue; its heading keeps the count).
+ */
 function foldOpenByDefault(name, count) {
   if (name === 'blocked') return count <= FOLD_OPEN_LIMIT;
-  return name !== 'proposed';
+  return name !== 'proposed' && name !== 'batch';
 }
 
 /** Is the fold open: the viewer's own choice for the visit (t.folds), otherwise the default for this many cards. */
@@ -408,8 +411,10 @@ function columnHeader(col, summary) {
     { class: 'col-header' },
     el('h2', { text: shownColumns().find((k) => k.key === col).name }),
     counter,
-    // B30: the queue room has no header of its own, so its "?" sits in the In queue column header.
-    col === 'queue' ? roomHelp('work', 'the queue') : null,
+    // B30, UX-3: the queue room has no header of its own, so its "?" toggletips sit in the In queue column header (flat
+    // and Project lanes both draw it): the board, and how to read a card.
+    col === 'queue' ? toggletip('board.columns', { label: 'the board' }) : null,
+    col === 'queue' ? toggletip('board.card', { label: 'the cards' }) : null,
     col === 'queue' ? cloudBundleLine() : null,
   );
   if (col === 'inProgress') {
@@ -436,7 +441,53 @@ function columnHeader(col, summary) {
         }),
       );
   }
+  if (col === 'review') header.append(...reviewHeaderParts());
   return header;
+}
+
+/**
+ * The Review column header's extras (UXD-1), each only when it says something: G-3 the review count against maxReview
+ * ("4 of 6 · 2 held"; only when limits.maxReview is set), and G-6 the merge hold ("Merges held until 14:30") with Lift
+ * (`ravenseat pause --merges --off`). Nothing in the normal state.
+ */
+function reviewHeaderParts() {
+  const out = [];
+  const maxReview = t.data.limits?.maxReview;
+  if (maxReview != null) {
+    const held = t.data.wip?.reviewHeld?.length ?? 0;
+    const counted = Math.max(0, (t.data.columns?.review ?? []).length - held);
+    const text = `${counted} of ${maxReview}${held ? ` · ${held} held` : ''}`;
+    out.push(
+      el('span', {
+        class: `wip${counted >= maxReview ? ' full' : ''}`,
+        text,
+        title: `${text}. Tasks in review against the review limit (maxReview); a task on hold does not count.`,
+      }),
+    );
+  }
+  const hold = t.data.pushBatch?.mergeHold;
+  if (hold?.until) {
+    const until = new Date(hold.until);
+    const at = Number.isFinite(until.getTime())
+      ? until.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      : String(hold.until);
+    out.push(
+      el('span', {
+        class: 'badge old',
+        text: `Merges held until ${at}`,
+        title: `Merges wait while the push is tested${hold.reason ? ` (${hold.reason})` : ''}; it ends by itself at ${at}.`,
+      }),
+      el('button', {
+        type: 'button',
+        class: 'button button-outline button-small',
+        text: 'Lift',
+        'aria-label': 'Lift merge hold',
+        title: 'Lifts the merge hold: merges go again (ravenseat pause --merges --off).',
+        onclick: () => action({ type: 'merges-lift' }, 'The merge hold is lifted'),
+      }),
+    );
+  }
+  return out;
 }
 
 // ---- Card motion (queue-board/motion.js) ----
@@ -758,7 +809,7 @@ function draw() {
   }
 
   for (const [key, top] of scrolling) {
-    const e = main.querySelector(`[data-scroll="${key}"]`);
+    const e = main.querySelector(`[data-scroll="${CSS.escape(key)}"]`);
     if (e) e.scrollTop = top;
   }
   [main.scrollTop, main.scrollLeft] = mainScroll;
@@ -854,7 +905,7 @@ function closedFoldFor(k, col) {
   const name = col === 'queue' && !k.ready ? 'blocked' : col === 'proposed' || col === 'batch' ? col : null;
   if (!name) return null;
   const scope = t.view === 'lanes' ? main.querySelector(`.lane[data-pid="${CSS.escape(k.project)}"]`) : main;
-  const f = scope?.querySelector(`.section[data-section="${name}"]`);
+  const f = scope?.querySelector(`.section[data-section="${CSS.escape(name)}"]`);
   return f && f.querySelector('.fold-button')?.getAttribute('aria-expanded') === 'false' ? f : null;
 }
 
@@ -916,6 +967,17 @@ function drawStripe() {
     next.append(
       name('Next up'),
       el('span', { class: 'badge old', text: n.text, title: n.message ?? n.text }),
+      // G-6: a drained queue gets Resume beside its badge (`ravenseat resume` with no id lifts the drain).
+      n.stop === 'drain'
+        ? el('button', {
+            type: 'button',
+            class: 'button button-outline button-small',
+            text: 'Resume',
+            'aria-label': 'Resume queue',
+            title: 'Lifts the drain: new tracks start again (ravenseat resume).',
+            onclick: () => action({ type: 'queue-resume' }, 'The drain is lifted'),
+          })
+        : '',
     );
   else if (n.startable.length) {
     const shown = kept(n.startable);

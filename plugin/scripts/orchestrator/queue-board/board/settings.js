@@ -1,8 +1,11 @@
 // =============================================================
-// settings.js: the settings (the gear) in six tabs by goal (B8, SU-2): Cost and speed, Checks, Safety, Agents and
-// review, Git and push, Chat and board. A search box above the tabs finds a setting by its words and the plain words
+// settings.js: the settings (the gear) in four tabs by goal (B8, SU-2, UXD-5): Run & Cost, Quality & Safety, Git & Push,
+// Board & Interface, and under them one closed "Diagnostics & config file" fold with every read-only or file-only row
+// (UXD-5). Help is the "?" in the panel header, not a row in every tab. A search box above the tabs finds a setting by its words and the plain words
 // users type (SU-2, settingsSearch); each row shows its title, control and one short line, the rest behind its "?"
-// (SU-2, helpToggle), while the warnings stay in sight. Each tab holds some of the settings registry's seventeen categories (registryCategory: basic rows first, the
+// (SU-2, helpToggle; BOARD-SETTINGS-UX-1: the own sections too, and what a row protects against, what off costs and
+// what it needs; the marks, the changed line with Reset and the weakening dialog stay). The tidy count fills in after
+// the rows (settingsLater, board/lazyParts.js), since it runs git in every worktree. Each tab holds some of the settings registry's seventeen categories (registryCategory: basic rows first, the
 // Advanced ones folded under them, the full-only ones behind one line in lite, where each is saved) and the own
 // sections whose real switch belongs to those categories; the mode line and the banner for the weakened guards sit
 // above the tabs. "Logo and mascot" is the last thing in the last tab. A change that weakens a guard opens the warning
@@ -59,6 +62,103 @@ async function getSettings() {
   if (t.setting === null) return; // closed meanwhile
   t.setting = answer;
   drawSettings();
+  // BOARD-SETTINGS-UX-1: the tidy count runs git status in every worktree (seconds when its five-minute cache is cold),
+  // so the server sends it pending and the rows are drawn first; the count fills in its own row when it comes. Not
+  // awaited: openSettingsAt focuses its control at once, not after the count.
+  // BOARD-SETTINGS-SPEED-2: the same for the statistics (today's usage and the model in the last tracks, seconds cold).
+  // BOARD-LAZY-LOAD-1: both through the shared helper (board/lazyParts.js), keyed by this answer.
+  if (answer?.tidy?.pending || answer?.stats?.pending) settingsLater(answer);
+}
+
+/** The later parts of a Settings answer, by name: how each is put into the answer and drawn in place. */
+const SETTINGS_LATER = {
+  tidy: (d, e) => tidyLanded(d, e.error ? { error: e.error, command: d.tidy.command } : (e.data?.tidy ?? null)),
+  stats: (d, e) => statsLanded(d, statsOf(d, e)),
+};
+/** How long the page waits before it asks again for statistics that are being updated (ms). */
+const STATS_AGAIN_MS = 4000;
+/**
+ * Asks the pending parts of the Settings answer `d` (GET /api/settings?part=tidy|stats, both at once). A Settings
+ * closed or reloaded meanwhile is left alone (the key is the answer), so a reload's newer answer always wins.
+ * SETTINGS-STATS-WAIT-1: statistics marked updating are asked for again until the new figures are ready.
+ */
+function settingsLater(d) {
+  const parts = lazyParts({
+    api: (u) => api(u),
+    url: (part) => `/api/settings?part=${part}`,
+    // Nothing once Settings is closed or reloaded: a repeat ask held back by a running one never draws into the new answer.
+    order: () => [t.setting === d ? ['tidy', 'stats'].filter((n) => d[n]?.pending || d[n]?.updating) : []],
+    key: () => t.setting,
+    read: (a) => a,
+    follow: false,
+    draw: (part, e) => {
+      SETTINGS_LATER[part](d, e);
+      if (part === 'stats' && d.stats.updating)
+        setTimeout(() => {
+          if (t.setting === d) parts.fetch();
+        }, STATS_AGAIN_MS);
+    },
+  });
+  return parts.fetch();
+}
+
+/**
+ * The stats part's entry (board/lazyParts.js) as d.stats: the figures with their updating or stale mark. An ask that
+ * fails after figures were shown keeps them with the reason; without figures it is the error alone.
+ */
+function statsOf(d, e) {
+  if (!e.error) return { usageToday: e.data?.usageToday ?? null, models: e.data?.models ?? null, updating: e.updating, stale: e.stale };
+  if (!d.stats?.updating) return { error: e.error };
+  return { ...d.stats, updating: false, stale: { error: e.error } };
+}
+
+/** The visible mark on figures that are not the newest: being updated, or kept after a failed build. '' when current. */
+function statsMark(stats) {
+  if (stats?.updating) return ' (updating …)';
+  return stats?.stale ? ` (not updated: ${stats.stale.error ?? 'unknown error'})` : '';
+}
+
+/**
+ * Today's usage and the models for the Settings answer `d`: the "used today" text and the Setup section are filled in
+ * place (no full redraw, so focus and open folds stay). An error shows in both places. The same figures again draw
+ * nothing.
+ */
+function statsLanded(d, stats) {
+  const same = JSON.stringify(d.stats) === JSON.stringify(stats);
+  d.stats = stats;
+  if (same) return;
+  if (!stats.error) {
+    d.usageToday = stats.usageToday;
+    if (d.setup) d.setup.models = stats.models;
+  }
+  for (const x of panel.querySelectorAll('[data-part="usage-today"]')) x.textContent = usageTodayText(d);
+  const old = panel.querySelector('[data-part="setup"]');
+  const now = settingsShape(OWN_PARTS.setup.draw(d));
+  if (old && now) old.replaceWith(now);
+}
+
+/**
+ * The "used today" text of the daily budget row: loading while ?part=stats runs, its error when it failed. No amount for
+ * today (the last figures are from another day) is said as that, never as $0.00.
+ */
+function usageTodayText(d) {
+  if (d.stats?.pending) return 'used today: loading …';
+  if (d.stats?.error) return `used today: could not read it (${d.stats.error})`;
+  if (d.usageToday == null) return d.stats?.updating ? 'used today: updating …' : `used today: not known${statsMark(d.stats)}`;
+  return `used today: ${usd(d.usageToday)}${statsMark(d.stats)}`;
+}
+
+/**
+ * The tidy count for Settings > Git & Push, from GET /api/settings?part=tidy, put into the Settings answer it belongs
+ * to and drawn in place of the "Counting" row (no full redraw, so focus and open folds stay). An error shows the
+ * row's own error text.
+ */
+function tidyLanded(d, tidy) {
+  if (!tidy) return;
+  d.tidy = tidy;
+  const now = settingsShape(tidySection(tidy));
+  const old = panel.querySelector('[data-part="tidy"]');
+  if (old && now) old.replaceWith(now);
 }
 
 function drawSettings() {
@@ -68,6 +168,7 @@ function drawSettings() {
     'div',
     { class: 'panel-header' },
     el('div', null, el('h2', { id: 'panel-title', text: 'Settings' })),
+    settingsHelpButton(),
     el(
       'button',
       { type: 'button', class: 'button-icon', 'aria-label': 'Close', onclick: closePanel },
@@ -78,25 +179,23 @@ function drawSettings() {
     // While loading (or on an error): the parts that need no server, and "Logo and mascot" still last.
     panel.replaceChildren(
       header,
-      helpSection(),
       el('p', {
         class: 'empty',
         text: d?.error ? `Could not read the settings: ${d.error}` : 'Fetching the settings …',
       }),
       themeSection(),
-      mascotSection(),
+      mascotRow(),
     );
+    settingsShape(panel);
     return;
   }
   panel.replaceChildren(
     header,
-    // Help, the mode, the weakened guards and the search are seen from every tab.
-    helpSection(),
+    // The mode, the weakened guards and the search are seen from every tab; Help is the "?" in the header (UXD-5).
     registryHead(d),
     settingsBody(d),
-    // The last row in every tab: "Show demo board" (board/demo.js).
-    demoSettingsSection(),
   );
+  settingsShape(panel);
   drawSearchStatus();
   panel.scrollTop = scroll;
 }
@@ -124,6 +223,78 @@ function settingsBody(d) {
         x.parts.map((p) => parts.draw(p)),
       ),
     ),
+    // UXD-5: drawn after every tab, so the read-only and file-only rows the categories set aside are all in it.
+    parts.diagnostics(),
+  );
+}
+
+/**
+ * UXD-5: the "?" by the panel title opens "How to use the board" (it was a Help row on top of every tab). The id is
+ * where "Back to menu" in the help puts focus (B9).
+ */
+function settingsHelpButton() {
+  return el('button', {
+    id: 'settings-open-help',
+    type: 'button',
+    class: 'room-help settings-help',
+    text: '?',
+    'aria-label': 'How to use the board',
+    title: 'How to use the board',
+    onclick: () => openHelp({ fromSettings: true }),
+  });
+}
+
+/** UXD-5: the keyboard shortcut overview (board/keys.js), once, in Board & Interface (it was in the Help row of every tab). */
+function keysSection() {
+  return el(
+    'section',
+    { id: 'setting-keys', class: 'setting', 'aria-label': 'Keyboard shortcuts' },
+    el('button', {
+      type: 'button',
+      class: 'button button-outline',
+      text: 'Keyboard shortcuts',
+      'aria-keyshortcuts': 'Shift+?',
+      onclick: () => {
+        closePanel();
+        window.QueueKeys?.open();
+      },
+    }),
+  );
+}
+
+/**
+ * UXD-5: "Logo and mascot" in one row: the logo or mascot switch and how often the mascot talks, side by side; the
+ * "hide the picture" field (board/top.js hideMascotField) stays under it. The speech choice is locked as before when
+ * the server turned the mascot off or the picture is hidden.
+ */
+function mascotRow() {
+  const m = window.QueueMascotView;
+  if (!m) return el('div', { hidden: true });
+  const locked = m.locked() || m.isHidden();
+  // Why the speech choice is locked, visible beside it and tied to it (aria-describedby), as the old mascot section did.
+  const why = m.locked()
+    ? 'Turned off for this board (board.mascot in queue.config.json or --mascot off).'
+    : m.isHidden()
+      ? 'The picture is hidden in this browser; show it again to choose how often the mascot talks.'
+      : null;
+  const speech = el(
+    'select',
+    {
+      id: 'mascot-speech',
+      disabled: locked,
+      'aria-label': 'How often the mascot talks',
+      'aria-describedby': why ? 'mascot-speech-why' : null,
+      onchange: (e) => m.setMode(e.target.value),
+    },
+    m.MODE_OPTIONS.map(({ val, text }) => el('option', { value: val, text, selected: val === m.mode() })),
+  );
+  return el(
+    'section',
+    { id: 'setting-mascot', class: 'setting', 'aria-labelledby': 'setting-mascot-title' },
+    el('h3', { id: 'setting-mascot-title', class: 'setting-title', text: 'Logo and mascot' }),
+    el('div', { class: 'setting-control' }, figureSwitch(), speech),
+    why ? el('p', { id: 'mascot-speech-why', class: 'setting-meta', text: why }) : null,
+    hideMascotField(m),
   );
 }
 
@@ -159,16 +330,19 @@ function guidanceSection(d) {
       box.disabled = false;
     }
   });
+  const help = sectionHelp(
+    'guidance',
+    'setting-guidance',
+    'Guidance',
+    'Stops advice about CI, gates and lockfiles, the light review, intake triage and gate proposals. The secret check, merge guard, base gate and the limits on agents stay on. If no check is set up, nothing reminds you.',
+  );
   return el(
     'section',
     { class: 'setting', 'aria-labelledby': 'setting-guidance' },
-    el('h3', { id: 'setting-guidance', class: 'setting-title', text: 'Guidance' }),
+    help.head,
     el('label', { for: 'guidance-quiet' }, box, ' I run my own setup'),
-    el('p', {
-      id: 'guidance-help',
-      class: 'setting-explanation',
-      text: 'Stops advice about CI, gates and lockfiles, the light review, intake triage and gate proposals. The secret check, merge guard, base gate and the limits on agents stay on. If no check is set up, nothing reminds you.',
-    }),
+    help.short,
+    help.region,
     error,
   );
 }
@@ -181,7 +355,8 @@ function guidanceSection(d) {
 function tidySection(x) {
   if (!x) return null;
   let text;
-  if (x.off) text = 'The count is off (tidy.doctor). The command lists merged worktrees and branches left behind.';
+  if (x.pending) text = 'Counting merged worktrees and branches …';
+  else if (x.off) text ='The count is off (tidy.doctor). The command lists merged worktrees and branches left behind.';
   else if (x.error) text = `Could not count them: ${x.error}.`;
   else if (!x.worktrees && !x.branches) text = 'Nothing to tidy: no merged, clean worktrees or merged branches are left behind.';
   else
@@ -192,9 +367,49 @@ function tidySection(x) {
     'section',
     { class: 'setting', 'aria-labelledby': 'setting-tidy', 'data-part': 'tidy' },
     el('h3', { id: 'setting-tidy', class: 'setting-title', text: 'Tidy' }),
-    el('p', { class: 'setting-explanation' }, text, ' ', cliChip(x.command)),
+    // BOARD-LAZY-LOAD-1: while the count runs, the shared placeholder (board/lazyParts.js) carries the text.
+    x.pending ? lazyPending(text) : null,
+    el('p', { class: 'setting-explanation' }, ...(x.pending ? [] : [text, ' ']), cliChip(x.command)),
     x.at ? el('p', { class: 'setting-meta', text: `Counted ${age(x.at)} ago, also by ravenseat doctor.` }) : null,
+    // G-11: old scratch or idle agent worktrees over 100 MB, only when there are; nothing when all is tidy.
+    healthLines({ tidy: x }).map((line) => el('p', { class: 'setting-meta tidy-health', text: line })),
   );
+}
+
+/** G-11: the size from which old scratch or idle agent worktrees are worth a line (100 MB). */
+const HEALTH_BYTES = 100 * 1024 * 1024;
+
+/**
+ * G-11 (UXD-5): upgrade and tidy health as plain lines, only for what is wrong, so all is well gives []:
+ *   update.drift          lib/pluginInstall.js versionDrift: [{ kind: 'restart', running, installed } | { kind: 'repo', installed, repo }]
+ *   setup.duplicateHooks  (or update.duplicateHooks) lib/setupSources.js duplicateHooksWarning: { message, fix } or null
+ *   tidy.scratch, tidy.idleAgents  { bytes, size?, count? }: a line only over 100 MB (HEALTH_BYTES)
+ * The update banner (board/start.js) shows the update lines, the Setup and Tidy rows their own. Each field is optional:
+ * a server that does not send one gives no line.
+ */
+function healthLines(o = {}) {
+  const out = [];
+  for (const x of Array.isArray(o.update?.drift) ? o.update.drift : []) {
+    if (x?.kind === 'restart')
+      out.push(`This session runs ravenseat ${x.running}, but ${x.installed} is installed: restart Claude Code (claude --continue keeps the session).`);
+    else if (x?.kind === 'repo')
+      out.push(`The repo is on ravenseat ${x.repo}, but ${x.installed} is installed: the fixes on the base branch do not run yet. Update the plugin.`);
+  }
+  const dup = o.setup?.duplicateHooks ?? o.update?.duplicateHooks;
+  if (dup?.message) out.push(`Duplicate hooks: ${dup.message}.${dup.fix ? ` Fix: ${dup.fix}.` : ''}`);
+  const tidy = o.tidy ?? {};
+  const base = tidy.command ?? 'ravenseat tidy';
+  for (const [key, what, flag] of [
+    ['scratch', 'Old task scratch', '--scratch'],
+    ['idleAgents', 'Idle agent worktrees', '--idle-agents'],
+  ]) {
+    const x = tidy[key];
+    const bytes = Number(x?.bytes);
+    if (!Number.isFinite(bytes) || bytes <= HEALTH_BYTES) continue;
+    const size = x.size ?? `${Math.round(bytes / (1024 * 1024))} MB`;
+    out.push(`${what}: ${size}${x.count ? ` in ${x.count}` : ''} can be removed. ${base} ${flag} lists it first.`);
+  }
+  return out;
 }
 
 /** The opt-out for the Checks tab (`ravenseat checks on|off`). It is not a guard: gates and guards run as before. */
@@ -226,16 +441,19 @@ function checksSwitchSection(d) {
       box.disabled = false;
     }
   });
+  const help = sectionHelp(
+    'checks-panel',
+    'setting-checks',
+    'Checks',
+    'What your project has for checking its code, and suggestions for what to add. Off changes no gates or guards. Guidance in the Board & Interface tab stops other advice.',
+  );
   return el(
     'section',
     { class: 'setting', 'aria-labelledby': 'setting-checks' },
-    el('h3', { id: 'setting-checks', class: 'setting-title', text: 'Checks' }),
+    help.head,
     el('label', { for: 'checks-panel' }, box, ' Show the Checks tab'),
-    el('p', {
-      id: 'checks-panel-help',
-      class: 'setting-explanation',
-      text: 'What your project has for checking its code, and suggestions for what to add. Off changes no gates or guards. Guidance in the Chat and board tab stops other advice.',
-    }),
+    help.short,
+    help.region,
     error,
   );
 }
@@ -286,27 +504,36 @@ function motionSwitchSync() {
  * The tabs and what each one holds, in order. A part is a registry category ('cat:<id>', lib/settingsRegistry.js
  * CATEGORIES, all seventeen used once) or an own section (OWN_PARTS). An own section goes next to the settings it is the
  * real control for, and their registry rows are then left out, so each setting is in one place with its real control.
- * Auto-accept sits in "Cost and speed" next to its registry rows (category limits). "Logo and mascot" is the last part
- * of the last tab: the very bottom of Settings (owner decision). The id 'helpers' is the old Helper agents tab, so a
- * viewer who had it open lands on Agents and review.
+ * Auto-accept sits in "Run & Cost" next to its registry rows (category limits). "Logo and mascot" is the last part
+ * of the last tab (owner decision); only the Diagnostics & config file fold is under it.
  */
-// SU-2 (UX user stories, recommendation 4): the tabs follow what a user wants to do, not the system's parts. Cost and
-// speed (limits, machine load, auto-accept), Checks, Safety (file, command and secret guards, private paths, history and
-// undo), Agents and review (helpers, review, scope), Git and push (project, merge and push, tidy, setup) and Chat and
-// board (guidance, the chat and question rows of Board and advice, plans, cloud, theme, mascot). The ids stay as before,
-// so a remembered tab and every link into a tab still work; only the names and the parts moved.
+// SU-2 (UX user stories, recommendation 4): the tabs follow what a user wants to do, not the system's parts.
+// UXD-5: six unbalanced tabs (Safety had no control of its own) became four: Run & Cost (limits, load, auto-accept, the
+// agents and their review), Quality & Safety (gates, tests, Checks, learning and every guard), Git & Push (project,
+// merge and push, tidy, private paths, history and undo) and Board & Interface. The ids 'queue', 'project' and 'board'
+// stay; an old remembered id ('checks', 'guards', 'helpers') opens the first tab (settingsTab).
 const SETTINGS_TABS = [
-  { id: 'queue', text: 'Cost and speed', parts: ['cat:limits', 'cat:load', 'autoAccept'] },
-  { id: 'checks', text: 'Checks', parts: ['cat:gates', 'cat:tests', 'checks', 'cat:learning'] },
-  { id: 'guards', text: 'Safety', parts: ['cat:files', 'cat:guards', 'cat:permissions', 'cat:private', 'cat:history', 'undo'] },
-  { id: 'helpers', text: 'Agents and review', parts: ['helpers', 'cat:review', 'helperAdd', 'cat:scope'] },
-  { id: 'project', text: 'Git and push', parts: ['cat:project', 'cat:push', 'tidy', 'setup', 'rules'] },
+  { id: 'queue', text: 'Run & Cost', parts: ['cat:limits', 'cat:load', 'autoAccept', 'helpers', 'cat:review', 'cat:scope'] },
+  {
+    id: 'quality',
+    text: 'Quality & Safety',
+    parts: ['cat:gates', 'cat:tests', 'checks', 'cat:learning', 'cat:files', 'cat:guards', 'cat:permissions'],
+  },
+  { id: 'project', text: 'Git & Push', parts: ['cat:project', 'cat:push', 'tidy', 'cat:private', 'cat:history', 'undo'] },
   {
     id: 'board',
-    text: 'Chat and board',
-    parts: ['guidance', 'cat:board', 'theme', 'motion', 'blocked', 'cat:plans', 'modules', 'cloud', 'cat:cloud', 'mascot'],
+    text: 'Board & Interface',
+    parts: ['guidance', 'cat:board', 'theme', 'motion', 'blocked', 'cat:plans', 'keys', 'demo', 'cloud', 'cat:cloud', 'mascot'],
   },
 ];
+
+/**
+ * UXD-5: the one closed "Diagnostics & config file" fold under the tabs: what is read, not set here (Add a custom
+ * helper, the helper runs, Modules, Setup, Rules from the skill), then every registry row that is read only or changed
+ * in queue.config.json (configRow), grouped by category.
+ */
+const DIAG_TITLE = 'Diagnostics & config file';
+const DIAG_PARTS = ['helperAdd', 'helperRuns', 'modules', 'setup', 'rules'];
 
 /**
  * The own sections: draw gives the section (or null when the server sends nothing for it), covers says which registry
@@ -325,6 +552,9 @@ const OWN_PARTS = {
     draw: (d) => autoAcceptSection(d.autoAccept, d),
   },
   helperAdd: { draw: () => helperAddForm() },
+  helperRuns: { draw: (d) => helperRunsSection(d) },
+  keys: { draw: () => keysSection() },
+  demo: { draw: () => demoSettingsSection() },
   // A module with its own registry row (features.<name>, with a real switch) is not listed again.
   modules: { draw: (d) => modulesSection((name) => !!registryRow(d, `features.${name}`)) },
   tidy: { draw: (d) => tidySection(d.tidy) },
@@ -332,9 +562,11 @@ const OWN_PARTS = {
     draw: (d) =>
       el(
         'section',
-        { class: 'setting', 'aria-labelledby': 'setting-setup' },
+        { class: 'setting', 'aria-labelledby': 'setting-setup', 'data-part': 'setup' },
         el('h3', { id: 'setting-setup', class: 'setting-title', text: 'Setup (read only)' }),
-        el('dl', { class: 'facts' }, setupFacts(d.setup)),
+        el('dl', { class: 'facts' }, setupFacts(d.setup, d.stats)),
+        // G-11: duplicate hooks only when the server found some; nothing when the setup is fine.
+        healthLines({ setup: d.setup }).map((x) => el('p', { class: 'setting-error', text: x })),
       ),
   },
   rules: {
@@ -368,7 +600,7 @@ const OWN_PARTS = {
     // one section with one heading.
     merge: 'cloud',
   },
-  mascot: { covers: (k) => k === 'board.mascot', at: () => 'figure-switch', draw: () => mascotSection() },
+  mascot: { covers: (k) => k === 'board.mascot', at: () => 'figure-switch', draw: () => mascotRow() },
 };
 
 /**
@@ -382,7 +614,26 @@ function settingsParts(d) {
   const covered = (key) => Object.entries(OWN_PARTS).some(([name, p]) => own[name] && p.covers?.(key));
   const v = d.registry;
   const labels = v?.labels ?? {};
+  // UXD-5: the read-only and file-only rows each category sets aside, for the Diagnostics fold: [{ c, rows }].
+  const config = [];
   return {
+    /** The closed Diagnostics & config file fold: the DIAG_PARTS, then the set-aside rows by category; null when empty. */
+    diagnostics() {
+      const sections = DIAG_PARTS.map((p) => own[p]).filter(Boolean);
+      for (const { c, rows } of config)
+        sections.push(
+          el(
+            'section',
+            { class: 'setting settings-category', 'aria-labelledby': `setting-diag-${c.id}`, 'data-category': c.id },
+            el('h3', { id: `setting-diag-${c.id}`, class: 'setting-title', text: c.title }),
+            rows.map((r) => registryField(r, d, labels)),
+          ),
+        );
+      if (!sections.length) return null;
+      const box = foldable('diagnostics', 'all', DIAG_TITLE, sections);
+      box.id = 'settings-diagnostics';
+      return box;
+    },
     draw(part) {
       if (!part.startsWith('cat:')) return own[part];
       const id = part.slice(4);
@@ -397,7 +648,7 @@ function settingsParts(d) {
             )
           : null;
       const c = v.categories.find((x) => x.id === id);
-      const drawn = c ? registryCategory(c, d, labels, covered) : null;
+      const drawn = c ? registryCategory(c, d, labels, covered, (rows) => config.push({ c, rows })) : null;
       // A category whose own section is drawn and takes its other rows (merge): the rows go under that section's
       // heading, which then carries the category, and the category draws nothing of its own.
       const host = Object.entries(OWN_PARTS).find(([name, p]) => p.merge === id && own[name])?.[0];
@@ -494,7 +745,7 @@ function settingsTabs(now) {
   return el(
     'div',
     {
-      class: 'toggles settings-tabs',
+      class: 'toggles settings-tabs sticky-tabs',
       role: 'tablist',
       'aria-label': 'Settings',
       onkeydown: (e) => {
@@ -529,19 +780,22 @@ function settingsTabs(now) {
  */
 function helpersSection(d) {
   const rows = Array.isArray(d.helpers) ? d.helpers : [];
+  const help = sectionHelp(
+    'helpers-section',
+    'setting-helpers',
+    'Helper agents',
+    'Optional reviewers on top of the fixed ones for the class (D: reviewer, D+: reviewer and reviewer-security). ' +
+      'One runs for a task when it is on and one of its conditions hits. The conditions are in queue.config.json ' +
+      '(helpers), or for a custom helper set with ravenseat helpers when; the switch here is saved in the queue. ' +
+      'A custom helper (an agent file of the project) can only be switched on after Claude has reviewed it and you have ' +
+      'approved it for the file as it is now; a later change to the file turns it off.',
+  );
   return el(
     'section',
     { class: 'setting', 'aria-labelledby': 'setting-helpers' },
-    el('h3', { id: 'setting-helpers', class: 'setting-title', text: 'Helper agents' }),
-    el('p', {
-      class: 'setting-explanation',
-      text:
-        'Optional reviewers on top of the fixed ones for the class (D: reviewer, D+: reviewer and reviewer-security). ' +
-        'One runs for a task when it is on and one of its conditions hits. The conditions are in queue.config.json ' +
-        '(helpers), or for a custom helper set with ravenseat helpers when; the switch here is saved in the queue. ' +
-        'A custom helper (an agent file of the project) can only be switched on after Claude has reviewed it and you have ' +
-        'approved it for the file as it is now; a later change to the file turns it off.',
-    }),
+    help.head,
+    help.short,
+    help.region,
     rows.length
       ? rows.map((h) => helperRow(h))
       : el('p', { class: 'empty', text: 'No helper agents in the setup (helpers in queue.config.json).' }),
@@ -570,7 +824,8 @@ function helperRow(h) {
   // approve: that is Claude's review and the owner's yes (ravenseat helpers approve), so the switch is off and disabled
   // until then, with the reason next to it.
   const locked = custom && h.canEnable === false;
-  const described = [`${id}-text`, `${id}-when`, `${id}-measure`];
+  // UXD-5: the runs and cost (helperMeasure) moved to the Diagnostics & config file fold (helperRunsSection).
+  const described = [`${id}-text`, `${id}-when`];
   if (custom) described.splice(1, 0, `${id}-review`);
   const box = el('input', {
     id,
@@ -585,6 +840,14 @@ function helperRow(h) {
   const fixed = h.fixedIn?.length
     ? ` Also a fixed reviewer for class ${h.fixedIn.join(', ')} (reviewers), so the switch does not stop it there.`
     : '';
+  // BOARD-SETTINGS-UX-1: the first sentence of what it does stays in sight; the rest and when it runs fold under the
+  // "?" by its name (none when there is nothing more). The ids stay, so the switch's aria-describedby still reads both.
+  const help = splitHelp(h.text);
+  const when = `${h.when ?? ''}${fixed}`.trim();
+  const more = helpToggle(id, h.title, [
+    help.rest ? el('p', { class: 'setting-explanation', text: help.rest }) : null,
+    when ? el('p', { id: `${id}-when`, class: 'setting-meta', text: when }) : null,
+  ]);
   return el(
     'div',
     { class: `setting-field helper-row${locked ? ' helper-locked' : ''}`, 'data-helper': h.name },
@@ -600,13 +863,27 @@ function helperRow(h) {
         el('code', { text: h.name }),
       ),
       el('span', { class: 'helper-state', 'aria-hidden': 'true', text: h.enabled ? 'On' : 'Off' }),
+      more.button,
     ),
     custom ? helperBadges(h) : null,
-    el('p', { id: `${id}-text`, class: 'setting-explanation', text: h.text }),
+    el('p', { id: `${id}-text`, class: 'setting-explanation', text: help.short }),
     custom ? helperReview(h, `${id}-review`, locked) : null,
-    el('p', { id: `${id}-when`, class: 'setting-meta', text: h.when + fixed }),
-    helperMeasure(h, `${id}-measure`),
+    more.region,
     error,
+  );
+}
+
+/** UXD-5: what each helper has cost (runs, minutes, tokens, USD, share, findings), in the Diagnostics fold. */
+function helperRunsSection(d) {
+  const rows = Array.isArray(d.helpers) ? d.helpers : [];
+  if (!rows.length) return null;
+  return el(
+    'section',
+    { class: 'setting', 'aria-labelledby': 'setting-helper-runs' },
+    el('h3', { id: 'setting-helper-runs', class: 'setting-title', text: 'Helper agent runs' }),
+    rows.map((h) =>
+      el('div', { class: 'setting-field', 'data-helper-runs': h.name }, el('p', { class: 'helper-title', text: h.title }), helperMeasure(h, `helper-${h.name}-measure`)),
+    ),
   );
 }
 
@@ -777,6 +1054,26 @@ function registryRow(d, key) {
 }
 
 /**
+ * UXD-5: is a key a setting Settings draws (a public registry row, or one an own section covers)? An internal key
+ * (d.registry.internal, such as gateQueue.enabled) is not: a link to it would lead nowhere.
+ */
+function settingShown(d, key) {
+  for (const c of d?.registry?.categories ?? []) if (c.rows.some((r) => r.key === key)) return true;
+  return !!ownTarget(key);
+}
+
+/**
+ * UXD-5: a row with no control here, read only or changed in queue.config.json (or with the queue command); it goes
+ * to the Diagnostics & config file fold. Not a limit (its field is the control), not a row with an own section, and
+ * not a full-only row (that has its own fold in the category).
+ */
+function configRow(r, d) {
+  if (r.hidden || ownSection(r.key)) return false;
+  if (r.key.startsWith('limits.') && (d?.field ?? []).some((x) => `limits.${x.name}` === r.key)) return false;
+  return r.edit !== 'set';
+}
+
+/**
  * Rows that have their own section in the gear (with its own switch and wording): the category shows the value and
  * where to change it, so there are never two switches for one setting.
  */
@@ -820,6 +1117,7 @@ function registryHead(d) {
     settingsSearchBox(d),
     changedToggle(v),
     safetyLink(),
+    typeof hooksLink === 'function' ? hooksLink() : null,
   );
 }
 
@@ -941,7 +1239,7 @@ function settingsSearchBox(d) {
   let timer = null;
   const run = () => {
     settingsQuery = input.value;
-    $('settings-body')?.replaceWith(settingsBody(d));
+    $('settings-body')?.replaceWith(settingsShape(settingsBody(d)));
     drawSearchStatus();
   };
   input.addEventListener('input', () => {
@@ -991,6 +1289,8 @@ const SEARCH_SECTIONS = [
     keywords: ['dark mode', 'light mode', 'colors', 'contrast', 'appearance'] },
   { part: 'motion', id: 'setting-motion', title: 'Board animations', what: 'Cards slide to their new place when the queue changes.',
     keywords: ['animation', 'motion', 'reduced motion', 'movement', 'transitions'] },
+  { part: 'keys', id: 'setting-keys', title: 'Keyboard shortcuts', what: 'The overview of the board’s keyboard shortcuts.',
+    keywords: ['shortcuts', 'keys', 'hotkeys', 'keyboard'] },
   { part: 'undo', id: 'setting-undo', title: 'Undo last', what: 'Takes back the last change made on the board.',
     keywords: ['undo', 'revert', 'go back', 'mistake', 'take back'] },
   { part: 'tidy', id: 'setting-tidy', title: 'Tidy', what: 'Merged worktrees and branches that can be removed, and the command.',
@@ -1005,7 +1305,7 @@ const SEARCH_SECTIONS = [
   { part: 'rules', id: 'setting-rules', title: 'Rules from the skill', what: 'The rules the queue skill gives the agents (read only).',
     keywords: ['rules', 'skill', 'instructions', 'agent rules'], when: (d) => !!d.setup },
 ];
-const tabOfPart = (part) => SETTINGS_TABS.find((x) => x.parts.includes(part))?.text ?? '';
+const tabOfPart = (part) => (DIAG_PARTS.includes(part) ? DIAG_TITLE : (SETTINGS_TABS.find((x) => x.parts.includes(part))?.text ?? ''));
 
 /** One hit for an own section: where it lives and a link that opens it in its tab. */
 function sectionHit(s) {
@@ -1082,7 +1382,7 @@ function searchResults(d, query) {
         : el(
             'section',
             { class: 'setting settings-hit', 'aria-label': row.title },
-            el('p', { class: 'setting-meta settings-hit-where', text: `${tabOfCategory(row.category)} › ${groups[row.category] ?? ''}` }),
+            el('p', { class: 'setting-meta settings-hit-where', text: `${configRow(row, d) ? DIAG_TITLE : tabOfCategory(row.category)} › ${groups[row.category] ?? ''}` }),
             registryField(row, d, labels),
           ),
     ),
@@ -1179,18 +1479,97 @@ async function resetAndFocus(r, reset, button) {
  * tab and focuses its control. An internal one (SETTINGS-HIDE-1) with no own section has no control here: its name is
  * plain text with the command that shows it.
  */
+// BOARD-SETTINGS-TIPS-1 (owner 19.12: "rød boks på toppen, må ha x i hjørnet og minimere til en linje med overskrift
+// bare"): the x in the corner folds the banner to its heading line, still in its red tone; the heading line opens it
+// again. Remembered in this browser per board (localStorage is per origin, and each board has its own port) as the
+// banner's content: a guard weakened later, or another value, no longer matches, so the banner shows in full again.
+const WEAKENED_FOLD_KEY = 'queue-board-settings-weakened-folded';
+
+/** The banner's content as one string: the weakened keys and their values, in a fixed order. */
+function weakenedSignature(list) {
+  return (list ?? [])
+    .map((w) => `${w.key}=${w.valueText}`)
+    .sort()
+    .join('|');
+}
+
+/** True when the banner for `list` was folded and its content has not changed since. No banner: storage is not read. */
+function weakenedFolded(list) {
+  if (!list?.length) return false;
+  return store.getItem(WEAKENED_FOLD_KEY) === weakenedSignature(list);
+}
+
+function rememberWeakenedFold(list, folded) {
+  store.setItem(WEAKENED_FOLD_KEY, folded ? weakenedSignature(list) : '');
+}
+
 function weakenedBanner(list) {
-  return el(
+  const folded = weakenedFolded(list);
+  const heading = `${list.length === 1 ? 'One guard is' : `${list.length} guards are`} weaker than the default`;
+  const listId = 'settings-weakened-list';
+  // Folding or opening draws the banner again in place and keeps focus on the control that does the opposite.
+  const flip = (fold) => {
+    rememberWeakenedFold(list, fold);
+    const now = weakenedBanner(list);
+    $('settings-weakened')?.replaceWith(now);
+    now.querySelector(fold ? '.settings-weakened-open' : '.settings-weakened-close')?.focus();
+  };
+  const plain = (b) => {
+    for (const [k, v] of [['color', 'inherit'], ['font', 'inherit'], ['background', 'none'], ['border', '0'], ['padding', '0'], ['cursor', 'pointer'], ['text-align', 'start']])
+      b.style.setProperty(k, v);
+    return b;
+  };
+  const title = el(
+    'p',
+    { id: 'settings-weakened-title', class: 'settings-weakened-title' },
+    folded
+      ? plain(
+          el('button', {
+            type: 'button',
+            class: 'settings-weakened-open',
+            text: heading,
+            'aria-expanded': 'false',
+            'aria-controls': listId,
+            onclick: () => flip(false),
+          }),
+        )
+      : heading,
+  );
+  if (folded) title.querySelector('button').style.setProperty('font-weight', '600');
+  const close = folded
+    ? null
+    : el(
+        'button',
+        {
+          type: 'button',
+          class: 'button-icon settings-weakened-close',
+          'aria-label': 'Collapse',
+          'aria-expanded': 'true',
+          'aria-controls': listId,
+          'data-tip': 'Fold to one line. It opens again when another guard is weakened.',
+          onclick: () => flip(true),
+        },
+        icon('close'),
+      );
+  if (close) close.style.setProperty('color', 'inherit');
+  const head = el('div', { class: 'settings-weakened-head' }, title, close);
+  for (const [k, v] of [['display', 'flex'], ['align-items', 'flex-start'], ['justify-content', 'space-between'], ['gap', 'var(--distance-sm)']])
+    head.style.setProperty(k, v);
+  // Folded, a click anywhere on the line opens it (the heading button is the keyboard's way in).
+  const banner = el(
     'div',
-    { id: 'settings-weakened', class: 'settings-weakened', role: 'note', 'aria-labelledby': 'settings-weakened-title' },
-    el('p', {
-      id: 'settings-weakened-title',
-      class: 'settings-weakened-title',
-      text: `${list.length === 1 ? 'One guard is' : `${list.length} guards are`} weaker than the default`,
-    }),
+    {
+      id: 'settings-weakened',
+      class: 'settings-weakened',
+      role: 'note',
+      'aria-labelledby': 'settings-weakened-title',
+      'data-folded': folded ? 'true' : null,
+      onclick: folded ? (e) => (e.target.closest?.('button') ? null : flip(false)) : null,
+    },
+    head,
     el(
       'ul',
-      null,
+      { id: listId, hidden: folded },
       list.map((w) =>
         w.internal && !ownTarget(w.key)
           ? el('li', null, w.title, ` (${w.key} ${w.valueText}; internal, see ravenseat settings ${w.key})`)
@@ -1198,6 +1577,8 @@ function weakenedBanner(list) {
       ),
     ),
   );
+  if (folded) banner.style.setProperty('cursor', 'pointer');
+  return banner;
 }
 
 const cssId = (key) => String(key).replace(/[^A-Za-z0-9_-]/g, '-');
@@ -1207,8 +1588,15 @@ const cssId = (key) => String(key).replace(/[^A-Za-z0-9_-]/g, '-');
  * Columns, Cloud, Auto-accept, Helper agents, Logo and mascot): that row is left out, so a setting is never in two
  * places, and a category with no rows left is not drawn (Cloud: all of it is in the Cloud section).
  */
-function registryCategory(all, d, labels, covered = () => false) {
-  const c = { ...all, rows: all.rows.filter((r) => !covered(r.key)) };
+function registryCategory(all, d, labels, covered = () => false, aside = null) {
+  let rows = all.rows.filter((r) => !covered(r.key));
+  // UXD-5: a read-only or file-only row goes to the Diagnostics & config file fold (aside), so a tab holds controls.
+  if (aside) {
+    const set = rows.filter((r) => configRow(r, d));
+    if (set.length) aside(set);
+    rows = rows.filter((r) => !set.includes(r));
+  }
+  const c = { ...all, rows };
   if (!c.rows.length) return null;
   const id = `setting-cat-${c.id}`;
   const title = el('h3', { id, class: 'setting-title', text: c.title });
@@ -1284,12 +1672,13 @@ function registryBadges(r, labels) {
  * M3: "Has effect only when <title> (<key>) is on." for a row with requires, each parent linked to its row (a click
  * opens the fold it sits in); null for a row without. Shown whether the parent is on or off, so the tie is never hidden.
  */
-function requiresLine(r) {
+function requiresLine(r, d) {
   if (!r.requires?.length) return null;
   const parts = r.requires.flatMap((q, i) => [
     i ? ' and ' : null,
-    // The parent may sit in a closed fold or in another tab: the link switches to it and focuses its control.
-    settingLink(q.key, q.title),
+    // The parent may sit in a closed fold or in another tab: the link switches to it and focuses its control. UXD-5: a
+    // parent Settings does not draw (an internal key, such as gateQueue.enabled) is plain text, never a dead link.
+    settingShown(d, q.key) ? settingLink(q.key, q.title) : q.title,
     ` (${q.key}) is ${q.want}`,
   ]);
   return el(
@@ -1376,8 +1765,15 @@ function registryField(r, d, labels) {
   const isSwitch = control.tagName === 'INPUT';
   const hasInput = isSwitch || !!control.querySelector('select,input');
   const help = splitHelp(r.explanation, !!r.canWeaken);
+  // BOARD-SETTINGS-UX-1 (owner 19.12: "way too much text"): what it protects against, what off costs and what it needs
+  // moved from under the row into the "?" with the rest; the marks (Weakened, No effect now), the changed line with its
+  // Reset and the weakening dialog still say it where it matters.
   const more = helpToggle(id, r.title, [
     help.rest ? el('p', { class: 'setting-explanation', text: help.rest }) : null,
+    protectsLine(r),
+    // L6: on a row that can weaken a guard, what turning it off costs, after what it protects against.
+    help.off ? el('p', { class: 'setting-meta registry-off', text: help.off }) : null,
+    requiresLine(r, d),
     el('p', { class: 'setting-meta', text: meta }),
   ]);
   return el(
@@ -1389,17 +1785,21 @@ function registryField(r, d, labels) {
       'div',
       { class: 'registry-head' },
       isSwitch ? control : null,
-      hasInput ? el('label', { for: id, text: r.title }) : el('span', { class: 'registry-title', text: r.title }),
+      // BOARD-SETTINGS-TIPS-1: the row's tooltip (registry TIPS) on its title for the pointer, and on its control and
+      // "?" for the keyboard; a row with neither makes its title the tab stop, so every tip is reachable by key.
+      hasInput
+        ? el('label', { for: id, text: r.title, 'data-tip': r.tip || null })
+        : el('span', {
+            class: 'registry-title',
+            text: r.title,
+            'data-tip': r.tip || null,
+            tabindex: r.tip && !more.button ? '0' : null,
+          }),
       registryBadges(r, labels),
-      more.button,
+      tipOn(more.button, r.tip),
     ),
-    // SU-2: one short line stays in sight; the rest is behind the "?". The warnings stay in sight too: Protects against,
-    // Has effect only when, the marks (Weakened, No effect now) and the changed line with its Reset.
-    el('p', { id: `${id}-help`, class: 'setting-explanation', text: help.short }),
-    protectsLine(r),
-    // L6: on a row that can weaken a guard, what turning it off costs stays in sight, after what it protects against.
-    help.off ? el('p', { class: 'setting-meta registry-off', text: help.off }) : null,
-    requiresLine(r),
+    // SU-2: one short line stays in sight; the rest is behind the "?" (BOARD-SETTINGS-UX-1: the warnings too).
+    help.short ? el('p', { id: `${id}-help`, class: 'setting-explanation', text: help.short }) : null,
     isSwitch ? null : control,
     r.changed ? changedLine(r, settable ? (text, button) => send(text, button, () => {}) : null) : null,
     more.region,
@@ -1420,6 +1820,7 @@ const HELP_NOTE = /^(?:(?:On|Off) by default\.|Needs [^ ]+[ ,.]|Empty = )/;
 // Fix round 2 (L1): only "Off: ..." and "Off (default): ..." say what off costs; "Off by default, like ...", "Off in
 // lite" and "Off also hides those." are not that, and stay behind the "?".
 const HELP_OFF = /^Off(?::| \()/;
+const SHORT_MAX = 160; // characters of the short line in sight (BOARD-SETTINGS-UX-1)
 function splitHelp(text, keepOff = false) {
   const s = String(text ?? '').trim();
   const parts = s.split(/(?<=[.!?])\s+(?=[A-Z"'(`])/);
@@ -1427,7 +1828,13 @@ function splitHelp(text, keepOff = false) {
   if (first < 0) first = 0;
   const others = parts.filter((_, i) => i !== first);
   const off = keepOff ? others.filter((p) => HELP_OFF.test(p) && !HELP_NOTE.test(p)) : [];
-  return { short: parts[first] ?? '', off: off.join(' '), rest: others.filter((p) => !off.includes(p)).join(' ') };
+  const short = parts[first] ?? '';
+  const rest = others.filter((p) => !off.includes(p)).join(' ');
+  // BOARD-SETTINGS-UX-1: a first sentence over SHORT_MAX characters is cut at a word with " …"; the whole sentence
+  // then opens the "?" fold, so the line stays one short line and no word is lost.
+  if (short.length <= SHORT_MAX) return { short, off: off.join(' '), rest };
+  const cut = short.slice(0, SHORT_MAX);
+  return { short: `${cut.slice(0, Math.max(cut.lastIndexOf(' '), 1)).replace(/[,;:]$/, '')} …`, off: off.join(' '), rest: [short, rest].filter(Boolean).join(' ') };
 }
 
 /** The rows whose "?" is open, so a redraw after a save keeps them open (this page view only). */
@@ -1440,10 +1847,25 @@ const helpOpen = new Set();
  * the long text, while the short line, the warnings and the control stay in sight. No setting: the help is the same for
  * everyone and costs no tokens.
  */
+// BOARD-SETTINGS-UX-1: nothing to fold gives { button: null, region: null }, so a row with no more help has no "?" and
+// no empty fold. Escape in the open region (or on its button) closes it and puts focus on the "?", as a toggletip does;
+// it is stopped there, so the same Escape does not also close the panel. On a closed region Escape goes on as before.
 function helpToggle(id, title, content) {
+  const parts = [content].flat(Infinity).filter((x) => x != null && x !== false && x !== '');
+  if (!parts.length) return { button: null, region: null };
   const regionId = `${id}-more`;
   const open = helpOpen.has(regionId);
-  const region = el('div', { id: regionId, class: 'registry-more', hidden: !open }, content);
+  const region = el('div', { id: regionId, class: 'registry-more', hidden: !open }, parts);
+  const escape = (e) => {
+    if (e.key !== 'Escape' || region.hidden) return;
+    e.preventDefault();
+    e.stopPropagation();
+    region.hidden = true;
+    button.setAttribute('aria-expanded', 'false');
+    helpOpen.delete(regionId);
+    button.focus();
+  };
+  region.addEventListener('keydown', escape);
   const button = el('button', {
     type: 'button',
     class: 'button-icon registry-help-toggle',
@@ -1460,8 +1882,26 @@ function helpToggle(id, title, content) {
       if (now) helpOpen.add(regionId);
       else helpOpen.delete(regionId);
     },
+    onkeydown: escape,
   });
   return { button, region };
+}
+
+/**
+ * BOARD-SETTINGS-UX-1: an own section's help (Guidance, Checks, Helper agents, Auto-accept) as one short line in sight
+ * and the rest under a "?" by the title (helpToggle, splitHelp). Returns { head, short, region }: head is the title
+ * with the "?" (or the title alone when there is no rest), short the line with `shortId` (aria-describedby points to
+ * it), region the fold (null when empty). No word of the text is dropped: short and rest are the whole text.
+ */
+function sectionHelp(id, titleId, title, text, shortId = `${id}-help`) {
+  const help = splitHelp(text);
+  const more = helpToggle(id, title, help.rest ? el('p', { class: 'setting-explanation', text: help.rest }) : null);
+  const h3 = el('h3', { id: titleId, class: 'setting-title', text: title });
+  return {
+    head: more.button ? el('div', { class: 'registry-head settings-section-head' }, h3, more.button) : h3,
+    short: el('p', { id: shortId, class: 'setting-explanation', text: help.short }),
+    region: more.region,
+  };
 }
 
 /**
@@ -1493,6 +1933,92 @@ function listEntries(r) {
   );
 }
 
+// ---- BOARD-SETTINGS-TIPS-1 (owner 19.12): tooltips, wide choice lists and switches that keep their pill shape ----
+// The styles are set through the element's style object (CSSOM), which the board's style-src 'self' policy allows (an
+// inline style attribute it refuses); the sizes are the ones board.css gives input.switch and the controls.
+
+/** board/tips.js TIP_MAX: a tip longer than this belongs in a toggletip. */
+const SETTING_TIP_MAX = 200;
+
+/** Puts `tip` on `node` as data-tip (the shared tooltip engine, board/tips.js); nothing without a node or a text. */
+function tipOn(node, tip) {
+  if (node && tip) node.setAttribute('data-tip', tip);
+  return node;
+}
+
+/**
+ * The tip of a choice list: the chosen option's words first, never cut, then the row's tip when both fit in
+ * SETTING_TIP_MAX. A long option text the column cannot show is always readable here.
+ */
+function selectTipText(select, tip = '') {
+  const chosen = select.options?.[select.selectedIndex]?.textContent ?? '';
+  const now = chosen ? `Now: ${chosen}.` : '';
+  const both = [now, tip ?? ''].filter(Boolean).join(' ');
+  return both.length <= SETTING_TIP_MAX ? both : now || String(tip ?? '');
+}
+
+/**
+ * Owner 19.12 ("Bredere valg bokser ... Nå forsvinner teksten"): a choice list takes the whole width of its row's
+ * control column (board.css gave every control 140 px, which cut Project and Git mode words). Its tip names the
+ * chosen words (selectTipText) and follows a change.
+ */
+function wideSelect(select, tip = '') {
+  if (!select) return select;
+  select.style.setProperty('width', '100%');
+  select.style.setProperty('min-width', '0');
+  select.style.setProperty('max-width', '100%');
+  select.style.setProperty('flex', '1 1 0%');
+  const set = () => select.setAttribute('data-tip', selectTipText(select, tip));
+  set();
+  select.addEventListener('change', set);
+  return select;
+}
+
+/**
+ * Owner 19.12 ("Logo og mascot slider er en sirkel"): `.setting-control input` gives every input in a control row a
+ * 44 px minimum height, so a switch there (Logo and mascot) grew as tall as it is wide, a circle. A switch keeps
+ * input.switch's own 44 x 24 px and sits in the middle of its row, whatever the row holds.
+ */
+function pillSwitch(input) {
+  for (const [k, v] of [
+    ['width', '44px'],
+    ['min-width', '44px'],
+    ['height', '24px'],
+    ['min-height', '24px'],
+    ['padding', '0'],
+    ['flex', 'none'],
+    ['align-self', 'center'],
+  ])
+    input.style.setProperty(k, v);
+  return input;
+}
+
+/**
+ * The Logo and mascot row (mascotRow): the logo or mascot switch on its own line and the speech choice under it at the
+ * full width of the row, so neither the tall list nor the switch squeezes the other.
+ */
+function mascotShape(row) {
+  const speech = row?.querySelector?.('#mascot-speech');
+  if (!speech) return row;
+  row.style.setProperty('flex-wrap', 'wrap');
+  wideSelect(speech, 'How often the mascot talks.');
+  speech.style.setProperty('flex', '1 1 100%');
+  return row;
+}
+
+/**
+ * Every switch in `root` keeps its pill shape, a control row may shrink so its choice list fits (min-width 0), every
+ * choice list in a control row is wide, and the Logo and mascot row puts its speech choice on a line of its own.
+ */
+function settingsShape(root) {
+  if (!root?.querySelectorAll) return root;
+  for (const s of root.querySelectorAll('input.switch')) pillSwitch(s);
+  for (const c of root.querySelectorAll('.setting-control')) c.style.setProperty('min-width', '0');
+  for (const c of root.querySelectorAll('#setting-mascot .setting-control')) mascotShape(c);
+  for (const s of root.querySelectorAll('.setting-control select:not([data-tip])')) wideSelect(s);
+  return root;
+}
+
 /**
  * The control of a row with edit "set" and no own section: a switch for on/off, a choice list, or a text field with Save.
  * All go to /api/setting (= `ravenseat settings set`). A weaker option does not change anything by itself: the control is
@@ -1501,7 +2027,7 @@ function listEntries(r) {
 function registryControl(r, id, send) {
   const described = { 'aria-describedby': `${id}-help` };
   if (r.type === 'onoff') {
-    const box = el('input', { id, type: 'checkbox', role: 'switch', class: 'switch', checked: r.value === true, ...described });
+    const box = el('input', { id, type: 'checkbox', role: 'switch', class: 'switch', checked: r.value === true, 'data-tip': r.tip || null, ...described });
     box.addEventListener('change', () => {
       const value = box.checked ? 'on' : 'off';
       send(value, box, () => (box.checked = r.value === true));
@@ -1517,7 +2043,7 @@ function registryControl(r, id, send) {
       r.options.map((o, i) => el('option', { value: o, selected: o === now, text: r.optionLabels?.[i] ?? o })),
     );
     select.addEventListener('change', () => send(select.value, select, () => (select.value = now)));
-    return el('div', { class: 'setting-control' }, select);
+    return el('div', { class: 'setting-control' }, wideSelect(select, r.tip));
   }
   const input = el('input', {
     id,
@@ -1525,6 +2051,7 @@ function registryControl(r, id, send) {
     value: r.value == null ? '' : String(r.value),
     inputmode: r.type === 'integer' || r.type === 'number' ? 'numeric' : null,
     autocomplete: 'off',
+    'data-tip': r.tip || null,
     ...described,
   });
   const save = el('button', {
@@ -1601,7 +2128,10 @@ function settingField(f, d, o = {}) {
           inputmode: f.type === 'integer' ? 'numeric' : null,
           autocomplete: 'off',
           'aria-describedby': `${id}-help`,
+          'data-tip': o.row?.tip || null,
         });
+  // BOARD-SETTINGS-TIPS-1: an on/off limit (Night run) is a choice list: as wide as the row, its words in the tip.
+  if (f.type === 'onoff') wideSelect(control, o.row?.tip);
   const save = el('button', {
     type: 'button',
     class: 'button button-muted',
@@ -1615,6 +2145,8 @@ function settingField(f, d, o = {}) {
       save.click();
     }
   });
+  // UXD-1: an on/off select (Night run) saves on change, like the other selects in the gear; Save stays for the keyboard.
+  if (f.type === 'onoff') control.addEventListener('change', () => saveLimit(f, control.value, error));
   // SU-1 item 1: a limit drawn from its registry row (o.row) says its default once while unchanged; changed, it says
   // what it is now and gets the changed line with Reset, which saves through the limit's own path (/api/limit).
   const changed = o.row?.changed === true;
@@ -1623,29 +2155,44 @@ function settingField(f, d, o = {}) {
     !changed ? `default: ${f.standard}` : null,
     // SAVER_MODE: the recommended ceiling that keeps the weekly quota from running out early.
     f.saverMode ? `recommended: at most ${f.saverMode}` : null,
-    f.name === 'dailyBudget' ? `used today: ${usd(d.usageToday)}` : null,
+    // BOARD-SETTINGS-SPEED-2: its own span, which statsLanded fills in when ?part=stats comes.
+    f.name === 'dailyBudget' ? el('span', { 'data-part': 'usage-today', text: usageTodayText(d) }) : null,
     f.name === 'nightRun' && d.night?.stop ? 'night pause now' : null,
     o.storeText ?? null,
   ]
     .filter(Boolean)
-    .join(' · ');
+    .flatMap((x, i) => (i ? [' · ', x] : [x]));
   // SU-2: a limit drawn from its registry row gets the short line and the "?" like every other row (its meta line, with
   // the recommended ceiling and today's use, stays in sight); an older server's plain field keeps its whole text.
+  // BOARD-SETTINGS-UX-1: the meta line (now, default, recommended, used today, where it is saved) folds in with the rest.
   const help = o.row ? splitHelp(f.explanation) : { short: f.explanation, rest: '' };
-  const more = o.row && help.rest ? helpToggle(id, f.title, el('p', { class: 'setting-explanation', text: help.rest })) : null;
+  const metaLine = el('p', { class: 'setting-meta' }, ...meta);
+  const more = o.row
+    ? helpToggle(id, f.title, [help.rest ? el('p', { class: 'setting-explanation', text: help.rest }) : null, metaLine])
+    : null;
   return el(
     'div',
     { id: o.rowId ?? null, class: `setting-field${o.rowId ? ' registry-field' : ''}`, 'data-key': o.rowId ? `limits.${f.name}` : null },
-    o.badges
-      ? el('div', { class: 'registry-head' }, el('label', { for: id, text: f.title }), o.badges, more?.button ?? null)
-      : el('label', { for: id, text: f.title }),
+    limitHead(id, f.title, o.row?.tip, o.badges ?? null, more?.button ?? null),
     el('p', { id: `${id}-help`, class: 'setting-explanation', text: help.short }),
     more?.region ?? null,
     el('div', { class: 'setting-control' }, control, save),
     changed ? changedLine(o.row, (text) => saveLimit(f, text, error)) : null,
-    el('p', { class: 'setting-meta', text: meta }),
+    o.row ? null : metaLine,
     error,
   );
+}
+
+/**
+ * The head of a limit field: its label, its badges and its "?" help toggle. The toggle shows whenever the row has one,
+ * with or without badges (audit 19.12: the four base limits on Run & Cost have no badges, and their "?" with the help
+ * and the meta line, used today, recommended, default, night pause now, could never be opened). No badges and no
+ * toggle: the plain label, as an older server's field always had.
+ */
+function limitHead(id, title, tip, badges, button) {
+  const label = el('label', { for: id, text: title, 'data-tip': tip || null });
+  if (!badges && !button) return label;
+  return el('div', { class: 'registry-head' }, label, badges, tipOn(button, tip));
 }
 
 /**
@@ -1666,13 +2213,19 @@ function autoAcceptSection(a, d) {
     'aria-describedby': 'aa-help',
   });
   // Switching auto-accept on weakens a guard (its registry row): the switch stays off, the warning dialog opens, and
-  // only a completed slide saves the rules with it on.
+  // only a completed slide saves the rules with it on. UXD-1: switching it off strengthens the guard, so it saves at
+  // once, with no dialog and no Save click.
   const row = registryRow(d, 'proposals.autoAccept.enabled');
   enabled.addEventListener('change', async () => {
-    if (!enabled.checked || !row?.confirmFor?.includes('on')) return;
+    if (!enabled.checked) {
+      saveAutoAccept({ enabled, classes, maxEstimate, maxValue }, error);
+      return;
+    }
+    if (!row?.confirmFor?.includes('on')) return;
     enabled.checked = false;
     if (!(await confirmWeaken(row, 'on'))) return;
     enabled.checked = true;
+    rules.open = true;
     saveAutoAccept({ enabled, classes, maxEstimate, maxValue }, error, 'weaken');
   });
   const classes = (a.allowedClasses ?? ['K', 'U']).map((k) =>
@@ -1698,20 +2251,39 @@ function autoAcceptSection(a, d) {
     'aria-label': 'Save the auto-accept rules',
     onclick: () => saveAutoAccept({ enabled, classes, maxEstimate, maxValue }, error),
   });
+  // UXD-5: the rules fold while the switch is off (they do nothing then); open while it is on. A link to one of them
+  // (focusSetting) opens the fold.
+  const rules = el(
+    'details',
+    { id: 'aa-rules', class: 'settings-fold aa-rules', open: !!r.enabled },
+    el('summary', { text: 'Rules: classes, max estimate and max value' }),
+    el(
+      'fieldset',
+      { class: 'aa-classes' },
+      el('legend', { text: 'Classes' }),
+      classes.map((box) => el('label', { for: box.id }, box, ` ${box.value}`)),
+    ),
+    el('label', { for: 'aa-max-estimate', text: 'Max estimate (minutes)' }),
+    el('div', { class: 'setting-control' }, maxEstimate),
+    el('label', { for: 'aa-max-value', text: 'Max value (1-10)' }),
+    el('div', { class: 'setting-control' }, maxValue, save),
+  );
   const log = Array.isArray(a.log) ? a.log : [];
+  const help = sectionHelp(
+    'aa',
+    'setting-auto-accept',
+    'Auto-accept proposals',
+    'Proposals from agents that fit these rules are approved by the queue itself (when added, and at the ' +
+      'orchestrator pulse) and logged below, where you can undo them. Empty max = no cap. Never D or D+, never a ' +
+      'task waiting on you, with a legal or owner label, a plan entry with open legal points, or protected paths, ' +
+      'whatever is set here.',
+  );
   return el(
     'section',
     { class: 'setting auto-accept', 'aria-labelledby': 'setting-auto-accept' },
-    el('h3', { id: 'setting-auto-accept', class: 'setting-title', text: 'Auto-accept proposals' }),
-    el('p', {
-      id: 'aa-help',
-      class: 'setting-explanation',
-      text:
-        'Proposals from agents that fit these rules are approved by the queue itself (when added, and at the ' +
-        'orchestrator pulse) and logged below, where you can undo them. Empty max = no cap. Never D or D+, never a ' +
-        'task waiting on you, with a legal or owner label, a plan entry with open legal points, or protected paths, ' +
-        'whatever is set here.',
-    }),
+    help.head,
+    help.short,
+    help.region,
     el(
       'div',
       { class: 'setting-field' },
@@ -1721,16 +2293,7 @@ function autoAcceptSection(a, d) {
         enabled,
         el('label', { for: 'aa-enabled', text: 'Auto-accept proposals' }),
       ),
-      el(
-        'fieldset',
-        { class: 'aa-classes' },
-        el('legend', { text: 'Classes' }),
-        classes.map((box) => el('label', { for: box.id }, box, ` ${box.value}`)),
-      ),
-      el('label', { for: 'aa-max-estimate', text: 'Max estimate (minutes)' }),
-      el('div', { class: 'setting-control' }, maxEstimate),
-      el('label', { for: 'aa-max-value', text: 'Max value (1-10)' }),
-      el('div', { class: 'setting-control' }, maxValue, save),
+      rules,
       el('p', {
         class: 'setting-meta',
         text: `now: ${r.enabled ? 'on' : 'off'} · classes ${r.classes.join(', ') || 'none'} · default: off, K, 60 min`,
@@ -1845,15 +2408,18 @@ async function saveLimit(f, val, errorEl, extra = null) {
   }
 }
 
-function setupFacts(o) {
+/** `stats`: the Settings answer's stats part (BOARD-SETTINGS-SPEED-2): pending or failed, the model line says so. */
+function setupFacts(o, stats) {
   const orch = o.orchestrator ?? {};
   const orchestrator = orch.updated
     ? `${orch.session ?? '?'}: ${orch.active ? 'active' : (orch.reason ?? 'not active')}, last pulse ${age(orch.updated)} ago` +
       (orch.event ? ` (${orch.event})` : '')
     : 'no marker (no orchestrator has reported in)';
-  const model = o.models?.length
-    ? o.models.map((m) => `${m.model} (${m.count})`).join(', ')
-    : 'not logged yet';
+  const model = stats?.pending
+    ? 'loading …'
+    : stats?.error
+      ? `could not read it (${stats.error})`
+      : (o.models?.length ? o.models.map((m) => `${m.model} (${m.count})`).join(', ') : 'not logged yet') + statsMark(stats);
   // Plugin install: the hooks are in the plugin's hooks/hooks.json and the skills in its skills/ folder.
   // Vendored install: they are in the project's .claude/settings.json and .claude/skills/<name>/SKILL.md.
   const plugin = o.install?.mode === 'plugin';
@@ -1896,5 +2462,7 @@ function setupFacts(o) {
     ...facts('Queue system hooks', hooks),
     ...facts('Queue system skills', skills),
   );
+  // HOOKS-3B: the project's own hooks that may approve (data/setup.mjs userHookPowers); no row when none may.
+  if (o.userHookPowers) rows.push(...facts('Your hooks that can approve', o.userHookPowers));
   return rows;
 }

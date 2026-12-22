@@ -15,8 +15,12 @@
 //   - off with updates.check false (the old name board.updateCheck false still works), DISABLE_UPDATES or
 //     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC. Off never stops any work.
 //
-// `ravenseat update`                  what is known: installed, the newest seen, when it was checked, what is dismissed
-// `ravenseat update check`            FX-7: asks now (past the 24-hour cache) and prints the update steps for this install
+// `ravenseat update`                  what is known: installed, the newest seen, when it was checked, what is dismissed;
+//                                     with a newer version known, the two update steps (upgradeStepLines)
+// `ravenseat update check`            FX-7: asks now (past the 24-hour cache) and prints the update steps for this install:
+//                                     a plugin install gets exactly two (B7-UPGRADE-SIMPLIFY, lib/upgradeFlow.js
+//                                     upgradeSteps): `claude plugin update <key> --scope <scope>`, then restart Claude
+//                                     Code and run `ravenseat setup --upgrade`
 // `ravenseat update dismiss [<ver>]`  hides the notice for that version (default: the newest known) in show, doctor and on
 //                                     the board (the same `dismissed` field the board's X writes) until a newer one is out
 // `ravenseat update refresh`          internal: the background refresh show starts (silent, exit 0)
@@ -185,7 +189,26 @@ async function cmdUpdateCheck() {
   }
   console.log(`What changed: ${n.newVersion.changelog}`);
   console.log('To update:');
-  n.newVersion.steps.forEach((s, i) => console.log(`  ${i + 1}. ${s.text}${s.command ? ` ${s.command}` : ''}`));
+  if (inst.mode === 'plugin') for (const l of upgradeStepLines(inst)) console.log(`  ${l}`);
+  else n.newVersion.steps.forEach((s, i) => console.log(`  ${i + 1}. ${s.text}${s.command ? ` ${s.command}` : ''}`));
+}
+
+/**
+ * B7-UPGRADE-SIMPLIFY (audit bolk 7, 4.2 point 3): the two update steps for the copy that runs here, with the exact
+ * plugin key and scope (lib/upgradeFlow.js upgradeSteps): `claude plugin update <key> --scope <scope>`, then restart and
+ * `ravenseat setup --upgrade`. Reads local files only; never throws (the plain user-install steps on an error).
+ * @returns {string[]}
+ */
+export function upgradeStepLines(inst = installInfo()) {
+  const UF = require('./lib/upgradeFlow.js');
+  let facts = null;
+  try {
+    const PI = require('./lib/pluginInstall.js');
+    facts = PI.readFacts({ env: process.env, projectDir: MAIN_TREE, codeRoot: inst.pluginRoot ?? HERE });
+  } catch {
+    facts = null; // error-ignored: the plain user-install steps
+  }
+  return UF.upgradeSteps(facts, { cli: CLI });
 }
 
 /** `ravenseat update [check | dismiss [<version>] | refresh]` (the usage is at the top of queue.mjs). */
@@ -235,4 +258,9 @@ export async function cmdUpdate() {
   );
   if (U.dismissedVersion(fs, UPDATE_FILE)) console.log(`Dismissed: ${state.dismissed} (ravenseat update dismiss).`);
   if (off) console.log(`The check is off: ${off}.`);
+  // A newer version is known: the two steps that take this install there (B7-UPGRADE-SIMPLIFY).
+  if (inst.mode === 'plugin' && known?.latest && U.parse(inst.version) && U.compare(known.latest, inst.version) === 1) {
+    console.log('To update:');
+    for (const l of upgradeStepLines(inst)) console.log(`  ${l}`);
+  }
 }

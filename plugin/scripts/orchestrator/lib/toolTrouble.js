@@ -53,10 +53,14 @@ const recent = (list, now) =>
  * @param {{ id: string, edits: number, repeats: number }|null} [loop] a failure's signature id with the agent's edit
  *   count and the threshold (lib/loopHint.js): the agent's `loop` entry for that id is stepped. Only the id, the counts
  *   and the times are kept, never the error text. Entries go with the agent's events (the same window).
+ * @param {object|null} [meta]
+ * @param {object} [client] the adapter that reads the payload (HN-3b, form P: a Codex or Antigravity bridge passes its
+ *   own; default: the hook surface client, lib/clients/hookSurface.js hookClient, HN-10). One without hooks reads
+ *   nothing, so the state stays as it is.
  */
-function record(state, input, now = Date.now(), loop = null, meta = null) {
+function record(state, input, now = Date.now(), loop = null, meta = null, client = require('./clients/hookSurface.js').hookClient()) {
   // The payload in the core's names (lib/clients/claude/hookInput.js, through the adapter).
-  const h = require('./clients/index.js').clientFor().hooks.read(input);
+  const h = typeof client?.hooks?.read === 'function' ? client.hooks.read(input) : null;
   const id = h?.agent.id;
   const agent = typeof id === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(id) ? id : null;
   const kind = h?.event === 'PermissionDenied' ? 'denied' : h?.event === 'PostToolUseFailure' ? 'failed' : null;
@@ -123,14 +127,15 @@ const LOCK_WAIT_MS = 4000;
  * as before, without it. Returns the state written, or the one read when nothing changed.
  * @param {string} folder the data folder
  * @param {object} input the hook's stdin as sent
- * @param {{ now?: number, lockWaitMs?: number, loop?: { id: string, edits: number, repeats: number }|null }} [o] loop: see record
+ * @param {{ now?: number, lockWaitMs?: number, loop?: { id: string, edits: number, repeats: number }|null, meta?: object|null,
+ *   client?: object }} [o] loop, meta and client (the adapter, HN-3b): see record
  */
-function update(folder, input, { now = Date.now(), lockWaitMs = LOCK_WAIT_MS, loop = null, meta = null } = {}) {
+function update(folder, input, { now = Date.now(), lockWaitMs = LOCK_WAIT_MS, loop = null, meta = null, client } = {}) {
   let ran = false;
   const step = () => {
     ran = true;
     const before = read(folder);
-    const after = record(before, input, now, loop, meta);
+    const after = record(before, input, now, loop, meta, client);
     if (after !== before) write(folder, after);
     return after;
   };

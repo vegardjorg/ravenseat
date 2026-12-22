@@ -18,7 +18,7 @@ const HELP = [
     text: [
       'The tabs at the top left are the rooms: Queue holds the cards, Decisions what waits on you, Plans the plan ' +
         'register, and Checks (when it is on) what your project has for checking its code. In Queue the columns are ' +
-        'In queue, In progress, Review and Built; Blocked gets a column of its own when that is switched on in Settings.',
+        'In queue, In progress, Review and Built.',
       'The view tabs under the rooms show the queue in other ways: Flat, Project lanes, Focus, Dependencies and ' +
         'Statistics (Cloud when the cloud is on). The gear at the top right opens Settings, where this help lives, and ' +
         'the "?" in a room\'s header opens the help at that room.',
@@ -85,12 +85,12 @@ const HELP = [
         'Within a step the points apply. A step is an area, a project or a feature. The most specific wins: a project ' +
         'with a step of its own takes precedence over its area\'s step. "Rest waits" means nothing outside the steps ' +
         'starts; "fill free slots" starts them only when the focus has nothing ready. Tasks that something in focus waits ' +
-        'on are dragged along. The focus applies until you change it, or until the end date. The focus line at the top ' +
+        'on are pulled along. The focus applies until you change it, or until the end date. The focus line at the top ' +
         'turns red when the focus has nothing ready, and says which answer unlocks the most.',
       'The Focus tab shows the focus as one ordered list, In focus (the steps in order, each one opens to show its ' +
         'tasks), then Not in focus (the rest) and On pause (projects on pause). Drag areas, projects and features ' +
         'between them, or lift with Space, move with the arrow keys (up and down in In focus, left and right between ' +
-        'the sections) and drop with Space (Esc cancels). The name, the rest, the end date, dragging along, what ' +
+        'the sections) and drop with Space (Esc cancels). The name, the rest, the end date, pulling along, what ' +
         'happens when the focus is done and Areas sit in Focus settings below the lists. The changes are a draft until ' +
         'you press "Save focus"; then you first see what changes and what the queue starts next.',
     ],
@@ -99,10 +99,9 @@ const HELP = [
     id: 'plans',
     title: 'Plans and Queue',
     text: [
-      'The switch at the top left changes workspace. Plans opens on the Overview, with one card per area. "Plan entries" ' +
-        'is the plan register: area › project › entry in the list (click to fold), the details on the right, and the ' +
-        'filters with counts on the left (on a narrower screen behind the "Filters" button). The copy buttons give the ' +
-        'start line for /plans.',
+      'The switch at the top left changes workspace. Plans opens on the Roadmap (Waiting on you, Now, Next, Later, Done), ' +
+        'with a dedicated Inbox tab for unsorted findings and captured plans, and "Plan entries" for the full register. ' +
+        'Use the Filter, Sort and Tools menus to narrow or clean up entries.',
       'A badge like PL-ALONE-1 on a card opens the entry in Plans; the Queue tab in the entry\'s details lists its ' +
         'tasks, and a click shows the card here.',
     ],
@@ -124,25 +123,24 @@ const HELP = [
     title: 'Checks',
     text: [
       'Checks shows what your project has for checking its code (CI, gates, scripts, git hooks and config), read from ' +
-        'your files. Ravenseat did not run any of it, so it shows what is set up, not that it works. "Read again" reads ' +
-        'the files again; the time next to it says when they were read.',
-      'The strip at the top has one row per group, the worst first (Broken, Needs you, Warning, Due, OK, Off), with the ' +
-        'next step. The tabs under it (Suggestions, In place, Guards and failures, Secret reads) each show one group; ' +
+        'your files. Ravenseat did not run any of it, so it shows what is set up, not that it works. "Rescan config" ' +
+        'reads the files again; the time next to it says when they were read.',
+      'The tab row (Suggestions, In place, Guards and failures, Secret reads) carries a status dot and count per group; ' +
         'the arrow keys move between them, and the address keeps the tab (#view=checks&sub=guards).',
-      'How a suggestion becomes work, in four steps: "Add investigation to queue" puts an investigation in the queue ' +
-        '(the click is your yes); an agent writes a plan with recommendation, cost, risk and build steps and changes no ' +
-        'files; you choose which steps become tasks; the queue builds the ones you approve. "Turn on" and "Use as ' +
-        'gates" need no agent: your click writes the change to queue.config.json. "Set aside" hides a suggestion until ' +
-        'you bring it back. The tab can be turned off in Settings.',
+      'How a suggestion becomes work: "Add investigation to queue" adds an investigation task to the queue (your click ' +
+        'is your yes); an agent writes a plan with recommendation, cost, risk and build steps without changing code, and ' +
+        'you approve which build steps become tasks. "Build as gate" and "Propose update task" add a proposed task that ' +
+        'waits for your approval. "Turn on" and "Use as gates" write the change directly to queue.config.json. "Set ' +
+        'aside" hides a suggestion until you bring it back. The tab can be turned off in Settings.',
     ],
   },
   {
     id: 'statistics',
     title: 'Statistics',
     text: [
-      'Statistics shows throughput, lead time and usage over the last days: the key figures, the forecast, the charts ' +
-        'of done and added per day, the blockers and guard decisions of the last 7 days, and the flow. The legend for ' +
-        'the badges on the cards is at the bottom, as here.',
+      'Statistics shows the tiles and Needs attention at the top, then four tabs: Cost and tokens, Flow and speed, Quality ' +
+        'and autonomy, Machine and health, each ending in closed folds for the detail. The legend for ' +
+        'the badges on the cards is in this help, under Legend.',
     ],
   },
   {
@@ -150,13 +148,17 @@ const HELP = [
     id: 'filters',
     title: 'Filter, tabs and grouping',
     text: [
-      'The Filter menu starts with Quick filters (Focus now, Ready in focus, On hold, Sort, New since last visit …) and ' +
+      'The Filter menu starts with Preset views (Focus now, Ready in focus, On hold, Sort, New since last visit …) and ' +
         'Saved: your own filters (search, filter, grouping and view), saved in this browser with "Save current as…". ' +
         'Under them are the filter sections. The Filter button says what is in use ("Filter · 2", or the name of the ' +
-        'quick or saved filter), and "Show all" at the top of the menu clears it. With a search or filter on, the first ' +
-        'row is "Select all N matches". The tabs (Flat, Project lanes, Focus …) are the views; the arrow keys move ' +
-        'between them, Enter selects. The grouping beside the tabs splits the cards by area and project, project and ' +
-        'feature, or focus step.',
+        'preset view or saved filter). "Clear all" (at the top of the menu, and in the row of toggles over the columns) ' +
+        'empties the search, the checked filters, the preset view and the toggles in one go. With a search or filter ' +
+        'on, the first row is "Select all N matches". The tabs (Flat, Project lanes, Focus …) are the views; the arrow ' +
+        'keys move between them, Enter selects. The grouping beside the tabs splits the cards by area and project, ' +
+        'project and feature, or focus step.',
+      'Search examples: class:D+ finds the heavy database tasks, project:auth the tasks in one project, label:visual ' +
+        'the tasks with that label. Plain words search the id, the title and the feature. Search / Go to (Ctrl+K) at ' +
+        'the top jumps to a task, a view or a setting.',
     ],
   },
   {
@@ -164,12 +166,12 @@ const HELP = [
     title: 'Bulk actions',
     text: [
       'Select cards with the checkbox, x on the card, Ctrl/Cmd-click or Shift-click, Ctrl/Cmd+A or "Select all N ' +
-        'matches" at the top of the Filter menu. The group header selects the whole group. The selection menu next to the box you checked last (a bar ' +
-        'at the bottom on a narrow or touch screen) moves to a project, puts on hold, moves as a block, adds to the ' +
+        'matches" at the top of the Filter menu. The group header selects the whole group. The selection bar at the bottom of the screen (Esc clears ' +
+        'the selection and the bar) moves to a project, puts on hold, moves as a block, adds to the ' +
         'batch queue or sets a label.',
       'You always see what changes before it is saved, everything happens together or not at all, and "Undo" is ready ' +
-        'afterward. In the menu the arrow keys move, Esc closes it and Shift+F10 on a card opens it again. Esc clears ' +
-        'the selection.',
+        'afterward: the preview comes by itself a moment after you change a field. Shift+F10 on a card moves the focus ' +
+        'into the bar. "Pack into track" is marked as a warning: it cannot be undone.',
     ],
   },
   {
@@ -548,21 +550,22 @@ function drawFilter() {
     ['Filter', name ? `${name} in use` : null, n ? `${n} active` : null].filter(Boolean).join(', '),
   );
   filterButton.title = name
-    ? `Filter: "${name}" is in use${n ? `, ${n} filters checked` : ''}. Quick filters, saved filters and the filter sections.`
+    ? `Filter: "${name}" is in use${n ? `, ${n} filters checked` : ''}. Preset views, saved filters and the filter sections.`
     : n
-      ? `Filter: ${n} checked. Quick filters, saved filters and the filter sections.`
-      : 'Quick filters, saved filters and the filter sections. They change what you see, not the queue.';
+      ? `Filter: ${n} checked. Preset views, saved filters and the filter sections.`
+      : 'Preset views, saved filters and the filter sections. They change what you see, not the queue.';
   filterButton.classList.toggle('active', n > 0 || !!name || !!t.special);
   if (!filterMenu.hidden) drawFilterMenu();
 }
 
 /**
  * The first row of the Filter menu when anything narrows the board: "Select all N matches" (Q9, it used to sit in the
- * top bar) and "Show all" (clears the quick or saved filter, the checked filters and the search). Null otherwise.
+ * top bar) and "Clear all" (UX-1, clearAll in board/views.js: the preset or saved filter, the checked filters, the
+ * search and the quick toggles in one go; it replaced "Show all" here and "Reset" at the bottom). Null otherwise.
  */
 function filterTopRow() {
   const mm = markMatchState();
-  const anything = !!t.special || !!t.viewName || countFilters() > 0 || !!t.filter.search;
+  const anything = anythingFilters();
   if (!mm && !anything) return null;
   return el(
     'div',
@@ -588,10 +591,11 @@ function filterTopRow() {
       ? el('button', {
           type: 'button',
           class: 'button button-outline button-small',
-          'data-focus': 'show-all',
-          text: 'Show all',
-          title: 'Remove the quick or saved filter, the checked filters and the search, and show every card again',
-          onclick: showAll,
+          'data-focus': 'clear-all',
+          text: 'Clear all',
+          title:
+            'Empty the search, the checked filters, the preset view or saved filter and the quick toggles, and show every card again',
+          onclick: () => clearAll(),
         })
       : null,
   );
@@ -678,17 +682,19 @@ function drawFilterMenu() {
       el('button', {
         type: 'button',
         class: 'button button-outline',
-        'data-focus': 'reset',
-        text: 'Reset',
-        disabled: countFilters() === 0,
-        onclick: () => {
-          for (const set of Object.values(t.filter.selected)) set.clear();
-          changedFilter();
-        },
+        // UX-1: the old Reset (only the checkboxes) is the same Clear all as at the top of the menu.
+        'data-focus': 'clear-all-bottom',
+        text: 'Clear all',
+        // cicd-RV76 (UX-1 review design L1): its own accessible name, so a screen reader tells it from the top one.
+        'aria-label': 'Clear all, at the end of the menu',
+        title:
+          'Empty the search, the checked filters, the preset view or saved filter and the quick toggles, and show every card again',
+        disabled: !anythingFilters(),
+        onclick: () => clearAll(),
       }),
     ),
   );
-  // QA-1d: the top row, then Quick filters and Saved (board/views.js), then the filter sections and Reset.
+  // QA-1d: the top row, then Preset views and Saved (board/views.js), then the filter sections and Clear all.
   // replaceChildren() turns null into the text "null", so the top row is added only when it exists.
   const top = filterTopRow();
   filterMenu.replaceChildren(...(top ? [top] : []), ...presetSections(), ...parts);

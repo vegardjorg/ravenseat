@@ -1,5 +1,5 @@
 {
-  "description": "Ravenseat: context, read, write and push guards, compaction re-injection, the subagent time log, the session cost row at session end, the track end gate and the alert when a dialog has waited past notify.afterMin. Every hook exits at once in projects without queue.config.json. Exec form (command + args): node is spawned directly, without a shell, which saves the Git Bash start on Windows on every call.",
+  "description": "Ravenseat: context, read, write and push guards, compaction re-injection (and after a /clear in the clear window that follows a push), the subagent time log, the session cost row at session end, the track end gate and the alert when a dialog has waited past notify.afterMin. Every hook exits at once in projects without queue.config.json. Exec form (command + args): node is spawned directly, without a shell, which saves the Git Bash start on Windows on every call.",
   "hooks": {
     "PreToolUse": [
       {
@@ -26,7 +26,7 @@
         ]
       },
       {
-        "matcher": "Read",
+        "matcher": "Read|Grep",
         "hooks": [
           {
             "type": "command",
@@ -61,11 +61,30 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(*)",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/orchestrator/hook-after-compact.mjs"],
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "if": "PowerShell(*)",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/orchestrator/hook-after-compact.mjs"],
+            "timeout": 10
+          }
+        ]
       }
     ],
     "SessionStart": [
       {
-        "matcher": "compact",
+        "matcher": "compact|clear",
         "hooks": [
           {
             "type": "command",
@@ -170,6 +189,7 @@
       }
     ],
     "SessionEnd": [
+      { "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/orchestrator/hook-after-compact.mjs"], "timeout": 10 }] },
       {
         "hooks": [
           {

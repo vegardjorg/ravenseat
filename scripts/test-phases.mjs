@@ -272,7 +272,7 @@ async function spawnPhase(name, { last = true, infraRerun = false, infraNote = n
   const t0 = Date.now();
   const env = { ...process.env, RAVENSEAT_TEST_RUN_OUT: out, RAVENSEAT_TEST_PHASE_OUT: causeOut };
   if (process.stdout.isTTY && env.FORCE_COLOR === undefined && env.NO_COLOR === undefined) env.FORCE_COLOR = '1';
-  const child = spawn(process.execPath, [SELF, '--phase', name], { cwd: ROOT, stdio: ['inherit', 'pipe', 'pipe'], env });
+  const child = spawn(process.execPath, [SELF, '--phase', name], { cwd: ROOT, stdio: ['inherit', 'pipe', 'pipe'], env, windowsHide: true });
   const filter = phaseOutput({ label: name === 'consistency' ? CONSISTENCY_LABEL : null });
   const lines = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
   lines.on('line', (l) => {
@@ -463,7 +463,7 @@ export function redteamScriptFiles(text = null) {
 /** `vitest run <args>` as before (a filtered or sharded run). Gives the exit code. */
 function plainVitest(args) {
   const bin = path.join(ROOT, 'node_modules', 'vitest', 'vitest.mjs');
-  return spawnSync(process.execPath, [bin, 'run', ...args], { cwd: ROOT, stdio: 'inherit' }).status ?? 1;
+  return spawnSync(process.execPath, [bin, 'run', ...args], { cwd: ROOT, stdio: 'inherit', windowsHide: true }).status ?? 1;
 }
 
 async function main(argv) {
@@ -476,7 +476,7 @@ async function main(argv) {
   if (argv.length === 1 && argv[0] === '--guards') {
     const g = runGuards();
     if (g !== 0) return g;
-    return runSteps(guardExtraSteps({ changed: guardCodeFilesChanged() }), { run: (s) => spawnSync(process.execPath, s.args, { cwd: ROOT, stdio: 'inherit' }).status ?? 1 });
+    return runSteps(guardExtraSteps({ changed: guardCodeFilesChanged() }), { run: (s) => spawnSync(process.execPath, s.args, { cwd: ROOT, stdio: 'inherit', windowsHide: true }).status ?? 1 });
   }
   if (argv.length) return plainVitest(argv);
   const live = startLiveLog();
@@ -540,7 +540,20 @@ function pruneLiveLogs(dir) {
 function runGuards() {
   const files = fs.readdirSync(path.join(ROOT, 'tests', 'guards')).filter((f) => f.endsWith('.test.mjs')).sort().map((f) => path.join('tests', 'guards', f));
   if (!files.length) return 1;
-  return spawnSync(process.execPath, ['--test', ...files], { cwd: ROOT, stdio: 'inherit' }).status ?? 1;
+  return spawnSync(process.execPath, ['--test', ...files], guardsSpawnOptions()).status ?? 1;
+}
+
+/**
+ * TEST-WINHIDE-GAPS-1: the options of the node --test child of `npm run test:guards`. windowsHide hides that child only;
+ * node --test starts one more process per file, and the guard files call git and node again, so the env also carries
+ * the hide preload (hiddenWindowsEnv: on Windows only, RAVENSEAT_HIDE_WINDOWS=off turns it off). Required here, never at
+ * load (DEVTEST-ISOLATE-1).
+ * @param {Record<string, string | undefined>} [env]
+ * @param {string} [platform]
+ */
+export function guardsSpawnOptions(env = process.env, platform = process.platform) {
+  const { hiddenWindowsEnv } = require('../plugin/scripts/orchestrator/lib/hideWindows.cjs');
+  return { cwd: ROOT, stdio: 'inherit', windowsHide: true, env: hiddenWindowsEnv(env, platform) };
 }
 
 /**
@@ -555,6 +568,9 @@ export const GUARD_REGISTER_TESTS = [
   'tests/orchestrator/lib/__tests__/sinkRegister.test.ts',
   'tests/orchestrator/lib/__tests__/settingsRegistry.test.ts',
   'tests/orchestrator/lib/__tests__/ownInstructionBudget.test.ts',
+  // TESTRAM-2: a SKILL.md over budget broke main after a green precheck (82bf52722). Not in CONSISTENCY_TESTS, so the
+  // full run still runs it once (in its main suite).
+  'tests/orchestrator/lib/__tests__/skillSize.test.ts',
 ];
 
 /**
@@ -565,7 +581,8 @@ export const GUARD_REGISTER_TESTS = [
 export function guardExtraSteps({ root = ROOT, registers = GUARD_REGISTER_TESTS, changed = [], exists = (f) => fs.existsSync(path.join(root, f)) } = {}) {
   const files = registers.filter(exists);
   const steps = [];
-  if (files.length) steps.push({ name: 'the register tests', args: [path.join(root, 'node_modules', 'vitest', 'vitest.mjs'), 'run', ...files] });
+  // One worker (TESTRAM-2): a handful of small read-only files, and test:guards runs in every quick gate.
+  if (files.length) steps.push({ name: 'the register tests', args: [path.join(root, 'node_modules', 'vitest', 'vitest.mjs'), 'run', '--maxWorkers=1', ...files] });
   steps.push({ name: 'the repo guards (scripts/precheck-guards.mjs)', args: [path.join(root, 'scripts', 'precheck-guards.mjs'), ...changed] });
   return steps;
 }
@@ -594,7 +611,8 @@ export function runSteps(steps, { run, now = Date.now, say = console.log }) {
  */
 const CODE_FILE = /\.(ts|mts|cts|js|mjs|cjs)$/;
 function guardCodeFilesChanged() {
-  const git = (args) => spawnSync('git', args, { cwd: ROOT, encoding: 'utf8', timeout: 10000, windowsHide: true });
+  // cicd-RV115 (PRECHECK-CANON-2 security L2): core.quotepath=off, so a non-ASCII path is listed as it is, not C-quoted.
+  const git = (args) => spawnSync('git', ['-c', 'core.quotepath=off', ...args], { cwd: ROOT, encoding: 'utf8', timeout: 10000, windowsHide: true });
   const base = ['origin/main', 'main'].find((b) => git(['rev-parse', '-q', '--verify', `${b}^{commit}`]).status === 0);
   const out = new Set();
   for (const args of [base ? ['diff', '--name-only', `${base}...HEAD`] : null, ['diff', '--name-only', 'HEAD']]) {

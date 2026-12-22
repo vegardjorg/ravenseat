@@ -23,6 +23,8 @@ const TK = require('./timeCost.js');
 
 /** The defaults of the fixRound settings (queueConfig.js STANDARD.fixRound holds the same values). */
 const DEFAULTS = Object.freeze({ continueWithinMin: 60, continueMaxContextK: 200 });
+/** From this age a 5m prompt cache is cold: continuation still follows the setting, with one line of advice. */
+const FIVE_MIN_CACHE_COLD_MIN = 5;
 
 /** The fixRound settings from the config: numbers >= 0, otherwise the default. */
 function fixRoundSetup(config) {
@@ -62,6 +64,7 @@ function lastTrackAgent(rows, taskId) {
     if (!x.ours) continue;
     if (!best || x.lastT >= best.lastMs) {
       const end = x.last.event === 'done' ? x.last.context?.end : null;
+      const ttl = x.last.event === 'done' && (x.last.cache_ttl === '5m' || x.last.cache_ttl === '1h') ? x.last.cache_ttl : null;
       best = {
         agent,
         track: x.track,
@@ -69,21 +72,29 @@ function lastTrackAgent(rows, taskId) {
         stopped: x.last.event === 'done',
         killed: x.last.event === 'done' && x.last.killed === true,
         context: typeof end === 'number' && Number.isFinite(end) ? end : null,
+        ...(ttl ? { cacheTtl: ttl } : {}),
       };
     }
   }
   return best;
 }
 
-/** The session a subagent transcript belongs to (the default client's path rule, lib/clients/claude/transcript.js). */
-const sessionOfTranscript = (p) => require('./clients/index.js').clientFor().transcripts.sessionOfTranscript(p);
+/**
+ * The session a subagent transcript belongs to, by the host's path rule (lib/hostSession.js hostPart, HN-10;
+ * lib/clients/claude/transcript.js for Claude). null when the host keeps no transcripts the core can read (Codex and
+ * Antigravity today) or the host id is unknown: no session read in Claude's format.
+ */
+const sessionOfTranscript = (p) => {
+  const tr = require('./hostSession.js').hostPart('transcripts');
+  return typeof tr?.sessionOfTranscript === 'function' ? tr.sessionOfTranscript(p) : null;
+};
 
 /**
  * Continue the agent that delivered, or start a new one? See the rule at the top.
  * @param {{ reason: string, agent: ReturnType<typeof lastTrackAgent>, transcript: { path: string, mtimeMs: number }|null,
  *   orchestratorSession: string|null, worktree: string|null, canContinue: boolean, cloud: boolean, newAgent: boolean,
  *   setup: ReturnType<typeof fixRoundSetup>, now: number }} x
- * @returns {{ mode: 'continue'|'new', why: string, agent?: string, ageMin?: number, contextK?: number|null }}
+ * @returns {{ mode: 'continue'|'new', why: string, agent?: string, ageMin?: number, contextK?: number|null, advice?: string }}
  */
 function continuation(x) {
   const fresh = (why) => ({ mode: 'new', why });
@@ -104,6 +115,8 @@ function continuation(x) {
   const lastMs = Math.max(agent.lastMs ?? -Infinity, x.transcript.mtimeMs ?? -Infinity);
   const ageMin = Math.max(0, Math.round((x.now - lastMs) / 60_000));
   if (ageMin > setup.continueWithinMin) return fresh(`last active ${ageMin} min ago (over ${setup.continueWithinMin})`);
+  // WEEKEND-REVIEW-1 (owner 21.12): the setting rules; a cold 5m cache is only advice.
+  const cold = (x.cacheTtl ?? agent.cacheTtl) === '5m' && ageMin >= FIVE_MIN_CACHE_COLD_MIN;
   const contextK = agent.context != null ? Math.round(agent.context / 1000) : null;
   if (contextK != null && setup.continueMaxContextK > 0 && contextK > setup.continueMaxContextK)
     return fresh(`context about ${contextK}k (over ${setup.continueMaxContextK}k)`);
@@ -113,6 +126,9 @@ function continuation(x) {
     ageMin,
     contextK,
     why: `last active ${ageMin} min ago${contextK != null ? `, context about ${contextK}k` : ''}`,
+    ...(cold
+      ? { advice: 'ADVICE: the prompt cache is 5m, so this agent is cold; --new-agent or a lower fixRound.continueWithinMin starts a fresh one.' }
+      : {}),
   };
 }
 
@@ -122,8 +138,14 @@ function continuation(x) {
  * agent runs the test files that failed or that its fix touches, the precheck, and the done command when set. `quick`
  * only says whether receive has a quick gate to run. missionText.js GATE_NOISE_LINE matches this line and the old one.
  */
-function gateLines({ quick = [], done = null } = {}) {
-  const parts = ['the test files that failed or that your fix touches (`npx vitest run <files>`)', 'the precheck (`ravenseat gates --precheck`)'];
+function gateLines({ quick = [], done = null, runFiles = null } = {}) {
+  const testHint =
+    runFiles === ''
+      ? ''
+      : runFiles
+        ? ` (\`${String(runFiles).replace('{files}', '<files>')}\`)`
+        : ' (`npx vitest run <files>`)';
+  const parts = [`the test files that failed or that your fix touches${testHint}`, 'the precheck (`ravenseat gates --precheck`)'];
   if (done) parts.push(`the done command \`${done}\``);
   const list = `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
   const receive = quick.length ? ' Do not run the quick gate yourself: `ravenseat receive` runs it once on your delivered tip.' : '';
@@ -173,7 +195,173 @@ function continueMessage({ id, round, briefFile }) {
   );
 }
 
+// ---- FIXCAUSE-1: the root cause of a fix round (what the first delivery missed), a short key chosen at resume.
+// Kept apart from roundCause.js CAUSES (RES-CAUSE-1: what started the round, e.g. review-H or gate-red) and from the
+// error routing (ERR-ROUTE-1: code vs architecture). Saved as `resumed[].rootCause` (an array of keys).
+
+/** The root cause keys, in display order, with what each means. */
+const ROOT_CAUSES = Object.freeze({
+  ownership: 'a file the task did not own',
+  'failure-path': 'an error or edge path not handled',
+  'mirror-file': 'a parallel copy not changed',
+  'caller-wiring': 'a caller or entry point not wired',
+  'guard-bypass': 'a security check a shape got around',
+  'test-gap': 'tests did not prove the behaviour',
+  'mission-gap': 'the mission left it out',
+  'ci-only': 'red only in CI',
+  other: 'none of the above',
+});
+const ROOT_CAUSE_KEYS = Object.freeze(Object.keys(ROOT_CAUSES));
+
+/**
+ * The root cause flag's value: `<key>[,<key>]`, deduplicated, in the given order. An unknown or empty key is refused
+ * with the list of keys. A missing value (null or undefined) is no cause: `{ ok: true, keys: [] }`.
+ * @returns {{ ok: true, keys: string[] } | { ok: false, error: string }}
+ */
+function parseRootCause(value) {
+  if (value == null) return { ok: true, keys: [] };
+  const parts = String(value).split(',').map((x) => x.trim());
+  const bad = parts.filter((x) => !ROOT_CAUSE_KEYS.includes(x));
+  if (bad.length || !parts.length)
+    return {
+      ok: false,
+      error: `unknown root cause ${bad.map((x) => (x ? `"${x}"` : '(empty)')).join(', ')}; use one or more of: ${ROOT_CAUSE_KEYS.join(', ')}`,
+    };
+  return { ok: true, keys: [...new Set(parts)] };
+}
+
+/** Default parallel mirror-file pairs whose single-sided edits suggest a mirror-file fix round. */
+const DEFAULT_MIRROR_PAIRS = Object.freeze([
+  ['plugin/hooks/hooks.json', 'plugin/settings.queue.json'],
+]);
+
+const INFER_RULES = Object.freeze([
+  { key: 'guard-bypass', classes: ['security'], re: /\b(?:guard[- ]bypass|bypass(?:es|ed)?|fail[- ]open|injection|ssrf|xss|path traversal|privatepaths?|secretreads?)\b/i },
+  { key: 'mirror-file', classes: [], re: /\b(?:mirror[- ]file|mirror copy|twin file|parallel copy|out of sync)\b/i },
+  { key: 'caller-wiring', classes: ['wiring'], re: /\b(?:caller[- ]wiring|not wired|unwired|dead code|never called|missing caller|entry point)\b/i },
+  { key: 'ownership', classes: [], re: /\b(?:not owned|owned_files|outside (?:its |the )?ownership|protected path)\b/i },
+  { key: 'mission-gap', classes: ['gap'], re: /\b(?:mission[- ]gap|missing from mission|acceptance criteria|not implemented)\b/i },
+  { key: 'test-gap', classes: ['tests', 'test-weakening'], re: /\b(?:test[- ]gap|missing test|no test|untested|did not test|test weakening)\b/i },
+  { key: 'failure-path', classes: ['error-handling', 'boundary', 'async'], re: /\b(?:failure[- ]path|unhandled|error path|edge case|throws on|invalid date|byte[- ]order mark)\b/i },
+  { key: 'ci-only', classes: [], re: /\b(?:ci[- ]only|only in ci|github actions)\b/i },
+]);
+
+/**
+ * FIXROUND-META-1: deterministic root-cause fallback when `--root-cause` is omitted on a fix round.
+ * Reads structured open review items, findings text, single-sided mirror-file diffs, and red check tails.
+ * Never invents `other` when nothing clearly matches. Pure, no I/O.
+ * @returns {{ keys: string[], source: 'inferred', why: string[] }}
+ */
+function inferRootCauses({ items = [], findingsText = '', changedFiles = [], mirrorPairs = null, doneCheck = null, gateCheck = null, reason = 'fix' } = {}) {
+  if (reason !== 'fix') return { keys: [], source: 'inferred', why: [] };
+  const found = new Map();
+  const hit = (key, note) => {
+    if (!ROOT_CAUSE_KEYS.includes(key) || found.has(key)) return;
+    found.set(key, note);
+  };
+  const openItems = Array.isArray(items) ? items : [];
+  for (const item of openItems) {
+    const cls = String(item?.class ?? '').trim().toLowerCase();
+    const itemText = String(item?.text ?? '');
+    let matchedByClass = false;
+    for (const r of INFER_RULES) {
+      if (cls && r.classes.includes(cls)) {
+        hit(r.key, `review item class ${cls}`);
+        matchedByClass = true;
+      }
+    }
+    for (const r of INFER_RULES) {
+      if (matchedByClass && r.classes.length > 0) continue;
+      if (itemText && r.re.test(itemText)) hit(r.key, `review item mentions ${r.key}`);
+    }
+  }
+  const text = String(findingsText ?? '');
+  if (!found.size && text.trim()) {
+    for (const r of INFER_RULES) {
+      if (r.re.test(text)) hit(r.key, `findings mention ${r.key}`);
+    }
+  }
+  const normFile = (p) => String(p ?? '').replace(/\\/g, '/').replace(/^\.\//, '');
+  const normChanged = new Set((Array.isArray(changedFiles) ? changedFiles : []).map(normFile));
+  const pairs = [...DEFAULT_MIRROR_PAIRS, ...(Array.isArray(mirrorPairs) ? mirrorPairs : [])];
+  for (const pair of pairs) {
+    if (Array.isArray(pair) && pair.length >= 2) {
+      const touched = pair.filter((p) => normChanged.has(normFile(p)));
+      if (touched.length > 0 && touched.length < pair.length) {
+        hit('mirror-file', `changed ${touched[0]} without its mirror`);
+      }
+    } else if (pair && typeof pair === 'object' && Array.isArray(pair.a) && Array.isArray(pair.b) && pair.a.length && pair.b.length) {
+      const hitA = pair.a.find((p) => normChanged.has(normFile(p)));
+      const hitB = pair.b.find((p) => normChanged.has(normFile(p)));
+      if (Boolean(hitA) !== Boolean(hitB)) {
+        hit('mirror-file', `changed ${hitA ?? hitB} without its mirror`);
+      }
+    }
+  }
+  const checkTail = [...(Array.isArray(doneCheck?.tail) ? doneCheck.tail : []), ...(Array.isArray(gateCheck?.tail) ? gateCheck.tail : [])].join('\n');
+  if (checkTail) {
+    if (/\b(?:ci[- ]only|only in ci|github actions)\b/i.test(checkTail)) hit('ci-only', 'red check mentions CI');
+    else if (!found.size && (/\bAssertionError\b/.test(checkTail) || /^\s*FAIL\s+\S/m.test(checkTail))) hit('test-gap', 'red test failure');
+  }
+  const keys = ROOT_CAUSE_KEYS.filter((k) => found.has(k));
+  return { keys, source: 'inferred', why: keys.map((k) => found.get(k)) };
+}
+
+/** The one line resume prints when no root cause was given (no refusal, no prompt). */
+function rootCauseHint(flag = '--root-cause') {
+  return `No root cause recorded. Next time add ${flag} <key>[,<key>]: ${ROOT_CAUSE_KEYS.join(', ')}.`;
+}
+
+/**
+ * Fix rounds counted per root cause over a window: a round with two keys counts once under each; a fix round without
+ * the field counts as `unrecorded`. Only rounds with reason fix (or no reason) and a time inside [from, to) count; a
+ * window bound that is null is open.
+ * @param {{ id: string, resumed?: object[] }[]} tasks
+ * @returns {{ total: number, per: { cause: string, rounds: number, tasks: number }[] }}
+ */
+function rootCauseSummary(tasks, { from = null, to = null } = {}) {
+  const per = new Map();
+  let total = 0;
+  for (const t of Array.isArray(tasks) ? tasks : []) {
+    for (const r of Array.isArray(t?.resumed) ? t.resumed : []) {
+      if (!r || (r.reason != null && r.reason !== 'fix')) continue;
+      const ms = Date.parse(r.time ?? '');
+      if ((from != null || to != null) && !Number.isFinite(ms)) continue;
+      if (from != null && ms < from) continue;
+      if (to != null && ms >= to) continue;
+      total += 1;
+      const keys = (Array.isArray(r.rootCause) ? r.rootCause : [r.rootCause]).filter((k) => ROOT_CAUSE_KEYS.includes(k));
+      for (const k of keys.length ? [...new Set(keys)] : ['unrecorded']) {
+        const p = per.get(k) ?? { cause: k, rounds: 0, tasks: new Set() };
+        p.rounds += 1;
+        p.tasks.add(t.id);
+        per.set(k, p);
+      }
+    }
+  }
+  const order = [...ROOT_CAUSE_KEYS, 'unrecorded'];
+  return {
+    total,
+    per: order.filter((k) => per.has(k)).map((k) => ({ ...per.get(k), tasks: per.get(k).tasks.size })),
+  };
+}
+
+/** The summary as lines (for ravenseat stats rounds). */
+function rootCauseLines(summary, label = 'all time') {
+  if (!summary?.total) return [`Fix rounds by root cause (${label}): none recorded.`];
+  const out = [`Fix rounds by root cause (${label}, ${summary.total} round(s); a round with two causes counts under each):`];
+  for (const x of summary.per) out.push(`  ${x.cause.padEnd(13)} ${String(x.rounds).padStart(3)} round(s) in ${x.tasks} task(s)`);
+  return out;
+}
+
 module.exports = {
+  ROOT_CAUSES,
+  ROOT_CAUSE_KEYS,
+  parseRootCause,
+  inferRootCauses,
+  rootCauseHint,
+  rootCauseSummary,
+  rootCauseLines,
   DEFAULTS,
   fixRoundSetup,
   lastTrackAgent,

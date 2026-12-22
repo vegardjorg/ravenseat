@@ -217,7 +217,8 @@ const ROWS = Object.freeze([
     'What Claude Code does when the push guard or the write guard process fails (cannot start, crashes, times out, ' +
     'prints invalid output): block refuses the call ("onFailure": "block" on those two hooks), allow lets it run. ' +
     'The guards\' own decisions are unchanged. A vendored install gets the value from setup; the plugin\'s ' +
-    'hooks/hooks.json always blocks. The read guard and the measurement hooks never block on failure.', {
+    'hooks/hooks.json always blocks. The read guard always blocks when it fails, whatever this says (a private file must ' +
+    'not reach an agent); the measurement hooks never block on failure.', {
       level: 'advanced',
       choices: ['block', 'allow'],
       choiceLabels: { block: 'Refuse the call', allow: 'Let the call run unchecked' },
@@ -462,6 +463,21 @@ const ROWS = Object.freeze([
     'A denied whole-file Read of a large file also lists the file\'s headings and top-level declarations with their line ' +
     'numbers (Markdown, JS/TS, SQL; at most 60), so the agent can read with offset and limit straight away. Off: the ' +
     'denial text without it.'),
+  // Friction: none, it turns a denial into a shorter read; a Read with offset or limit is never touched. On by default
+  // (CTX-READ-LIMIT-1, lib/readTrim.js).
+  row('readGuard.trim', 'files', 'onoff', 'Trim long reads',
+    'A whole-file Read of a lockfile, a log, the queue\'s own data, a saved tool output or a file over the read stop ' +
+    'returns only its first lines (the last lines for a log) with a note, instead of being stopped. Off: such a read is ' +
+    'stopped as before.'),
+  row('readGuard.trimLines', 'files', 'integer', 'Trimmed read (lines)',
+    'How many lines a trimmed read returns (400 by default).'),
+  row('readGuard.trimPatterns', 'files', 'list', 'More files to trim',
+    'More file patterns, relative to the project root, that count as noise and are read trimmed from the top.'),
+  // Friction: none, it stops nothing and only adds up to 50 lines to the mission; it fails open to the mission without
+  // it. On by default (CTX-SYMBOL-MAP-1): it spares the track a Grep round to find where to read in its own files.
+  row('mission.outline', 'files', 'onoff', 'Outline of owned files in the mission',
+    'The mission lists the headings and top-level declarations, with line numbers, of the task\'s owned files over 150 ' +
+    'lines (at most 50 lines in all), so the track can read with offset and limit straight away. Off: no such section.'),
   row('reads.mode', 'files', 'choice', 'Read ownership',
     'A task that reads a file an active task changes: wait until it is done, or start and name the overlap.',
     {

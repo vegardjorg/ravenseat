@@ -15,6 +15,13 @@
 // The open form lives in t.taskForm ({ id, mode: edit|cancel|decline, values }), so a redraw (polling) keeps it open.
 const TASK_EDIT_STATUSES = new Set(['waiting', 'proposed']);
 const TASK_CLASSES = ['K', 'D', 'D+', 'U'];
+// UX-3, UXD-2: the class picker says what each letter means in plain words; the stored value stays the letter.
+const TASK_CLASS_NAMES = Object.freeze({
+  K: 'Small',
+  D: 'Medium',
+  'D+': 'Heavy',
+  U: 'Investigation',
+});
 function taskEditActions(k) {
   if (['running', 'picked', 'review'].includes(k.status))
     return el(
@@ -37,12 +44,13 @@ function taskEditActions(k) {
       class: 'button button-outline',
       text: 'Edit',
       'aria-expanded': String(f?.mode === 'edit'),
-      title: 'Change the value, the content minutes, the class and the description. "Undo" is ready afterwards.',
+      title: 'Change the value, the estimated size, the class and the description. "Undo" is ready afterwards.',
       onclick: () => open('edit'),
     }),
     el('button', {
       type: 'button',
-      class: 'button button-outline',
+      // UXD-2: Cancel task has the danger style, so it no longer looks like Edit (Decline is a plain answer to a proposal).
+      class: stop === 'decline' ? 'button button-outline' : 'button button-fare',
       text: stop === 'decline' ? 'Decline' : 'Cancel task',
       'aria-expanded': String(f?.mode === stop),
       title:
@@ -119,7 +127,7 @@ function editForm(k, f) {
   const klass = el(
     'select',
     { id: 'edit-class' },
-    TASK_CLASSES.map((c) => el('option', { value: c, text: c })),
+    TASK_CLASSES.map((c) => el('option', { value: c, text: `${c} ${TASK_CLASS_NAMES[c]}` })),
   );
   klass.value = v.class ?? k.class ?? 'K';
   klass.addEventListener('change', keep('class'));
@@ -149,7 +157,7 @@ function editForm(k, f) {
       el(
         'div',
         { class: 'field' },
-        el('label', { for: 'edit-content', text: 'Content minutes' }),
+        el('label', { for: 'edit-content', text: 'Estimated size (min)' }),
         content,
       ),
       el('div', { class: 'field' }, el('label', { for: 'edit-class', text: 'Class' }), klass),
@@ -358,8 +366,46 @@ function markButtons(k, col) {
           }),
     );
   }
-  if (!parts.length) return null;
-  return el('div', { class: 'mark-actions', 'aria-label': 'Select and combine' }, parts);
+  const groups = [];
+  if (parts.length)
+    groups.push(el('div', { class: 'mark-actions', role: 'group', 'aria-label': 'Select and combine' }, parts));
+  // G-3: a review card is held and continued at once (park / continue), in its own group with its own labels, so it
+  // is not mistaken for the queue's hold buttons above, which open the preview first.
+  const review = reviewHoldButtons(k);
+  if (review) groups.push(el('div', { class: 'mark-actions', role: 'group', 'aria-label': 'Review hold' }, review));
+  return groups.length ? groups : null;
+}
+
+/**
+ * G-3: Put on hold (review) for a card in review (`ravenseat park`: it no longer counts against maxReview and merges
+ * skip it), and for a held one its reason with Take off hold (review) (`ravenseat continue`). The reason is shown here,
+ * beside the button, because the panel's "On hold" fact sits in the Details fold, closed by default. Null for every
+ * other status.
+ */
+function reviewHoldButtons(k) {
+  if (k.status !== 'review') return null;
+  if (k.parked)
+    return [
+      k.parked.reason ? el('p', { class: 'none', text: `On hold: ${k.parked.reason}` }) : null,
+      el('button', {
+        type: 'button',
+        class: 'button button-muted',
+        text: 'Take off hold (review)',
+        title: 'Acts at once: the task counts against the review limit again and can be merged.',
+        onclick: () => action({ type: 'review-continue', id: k.id }, `${k.id} is off hold`),
+      }),
+    ].filter(Boolean);
+  return [
+    el('button', {
+      type: 'button',
+      class: 'button button-muted',
+      text: 'Put on hold (review)',
+      title:
+        'Acts at once: the task stays in review, but no longer counts against the review limit, and merges skip it ' +
+        'until you take it off hold.',
+      onclick: () => action({ type: 'review-hold', id: k.id }, `${k.id} is on hold in review`),
+    }),
+  ];
 }
 
 // ---- Simple markdown (headings, lists, code blocks, tables as code, **bold** and `code`) ----

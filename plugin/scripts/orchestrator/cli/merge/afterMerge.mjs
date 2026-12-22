@@ -30,6 +30,7 @@ import { logEvent } from '../events.mjs';
 import { cleanupDetachedOf, cleanupWorktree } from '../../cleanup-worktree.mjs';
 import { tidyOptions } from '../tidy.mjs';
 import { containsCommit, gitPathOf, ML } from './lock.mjs';
+import { triggerAutoPush } from '../autoPush.mjs';
 
 const ER = require('./lib/eventRows.js');
 const CP = require('./lib/conflictPredict.js');
@@ -116,6 +117,7 @@ export function afterMerge({
   const printBase = () => {
     for (const l of baseLines) console.log(l);
   };
+  { const UHS = require('./lib/lifecycle.js').mergeHookStop({ ok: res.ok, step: res.stop?.step, code: mergeCode, out: mergeOut, excerpt: res.stop?.excerpt, branch }); if (UHS) { for (const l of UHS.lines) console.log(l); ML.clearState(FOLDER, id); mergeBlock(id, 'user-hook', UHS.note); console.log('Full log: ' + logFile); process.exit(4); } }
   if (!res.ok && res.stop.step === 'merge' && mergeCode === 4) {
     // The merge guard: nothing was merged. Say what to do instead of a raw exit code. Two causes share exit 4: protected
     // paths the task does not own, and files another active task owns (OWNERSHIP in the excerpt).
@@ -209,6 +211,7 @@ export function afterMerge({
       // Never resume on top of commits nobody checked: the merge is undone first, and receive runs again.
       ML.clearState(FOLDER, id);
     } else if (res.stop.step === 'fill') {
+      { const push = triggerAutoPush({ cfg: CONFIG, folder: FOLDER, root: GIT_ROOT }); if (push.line) console.log(push.line); }
       console.log(`${id} is merged${keepReview ? ' and stays in review' : ' and done'}; only fill did not start new tracks. Nothing of the merge is left to resume: run ${CLI} fill when the queue may start tracks again.`);
     } else if (containsCommit(trackTip, `refs/heads/${BASE}`)) {
       const left = ML.remainingSteps(plan.step, mstate.steps_done);
@@ -246,6 +249,7 @@ export function afterMerge({
     printBase();
     process.exit(1);
   }
+  require('./lib/lifecycle.js').emit('after.merge', { task: { id, title: o.title, class: o.class, branch, mergeSha: mergeCommit ?? mstate.merge_commit ?? null, files: o.owned_files ?? [] } }); // HOOKS-1, detached, fail-open
   // The timestamps and the size. t_review is the first reviewer start after t_receive (hook-time writes
   // the start row with the task id from the path rev-<id>); the tests run with an injected runner, without a real merge.
   // What the merge was checked by (lib/controls.js): res.ok means the gates and the done command that exist were green.
@@ -322,6 +326,12 @@ export function afterMerge({
   // IN-20 FL-4: the held-push line in push mode owner (once per new tip, never a question). A partial merge too.
   const held = heldPushLine();
   if (held) console.log(held);
+  // PPM-2: the merge is recorded, so its lock goes back now and push mode per-merge starts the background push (modes
+  // owner and threshold: nothing). The push never holds this merge: a failure is a line in push-check and the pulse.
+  lockCtl.release?.();
+  const push = triggerAutoPush({ cfg: CONFIG, folder: FOLDER, root: GIT_ROOT });
+  if (push.line) console.log(push.line);
+  qaAfterMergeStep();
   // When fill started tracks, the very last line says so (a background merge read with tail still shows it).
   const reminder = L.startReminderLine(res.filled);
   if (reminder) console.log(reminder);
@@ -330,6 +340,22 @@ export function afterMerge({
   if (baseSettled && BH.verdict(BH.readState(HEALTH_FILE), mergeCommit) === 'red') process.exit(BH.EXIT_RED_BASE);
   // HF2-GATE (B1e): merged with the done step left, as any merge whose done step is refused (WAIT-EXIT-1): exit 19.
   if (splitStuck) process.exit(require('./lib/mergedExit.js').MERGED_ACTION_EXIT);
+}
+
+/**
+ * QA-OFFER-1: qa.auto after a merge, called once the merge lock is back (solo merge here, batch in cli/merge.mjs).
+ * offer: the one offer line, nothing runs; auto: `qa auto --run` (one entry at a time, it skips unverified ones); off:
+ * nothing. A failure here never fails the merge.
+ */
+export function qaAfterMergeStep() {
+  try {
+    const next = require('./lib/logic/evidence.js').qaAfterMerge(read(), { cli: CLI });
+    if (next.line) console.log(next.line);
+    if (next.run)
+      spawnSync(process.execPath, [path.join(HERE, 'queue.mjs'), 'qa', 'auto', '--run'], { stdio: 'inherit', windowsHide: true });
+  } catch (e) {
+    console.log(`QA auto: skipped after the merge: ${e?.message ?? e}`);
+  }
 }
 
 /** A cloud track's branch on the remote: a session cannot delete it, and an old one would get in the way of a new attempt. cloud.deleteBranch false keeps it. */
@@ -344,7 +370,8 @@ function deleteCloudBranch(branch) {
       cwd: GIT_ROOT,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+      // FIX-GCM-PROMPT-1: no Git Credential Manager window either (GCM_INTERACTIVE=never).
+      env: require('./lib/gitSync.js').quietGitEnv(process.env),
       timeout: DELETE_TIMEOUT_MS,
       windowsHide: true,
     });
@@ -360,7 +387,8 @@ function deleteCloudBranch(branch) {
 
 /**
  * Best effort after a whole merge; it never changes the merge's result. A resume never ran merge-track's worktree
- * cleanup, so it runs here. The queue's own branch goes with `git branch -d`, which refuses anything not merged; a
+ * cleanup, so it runs here. The queue's own branch goes with `git branch -d`, which refuses anything not merged (a
+ * squash-merged one with -D, lib/tidy.js deleteMergedBranch); a
  * branch the owner named (a picked task's own) stays. `keepTrack` (a partial merge): the track's branch, its worktrees and
  * its cloud branch stay, since the rest of the task is continued on them; only other merged agent branches go.
  */
@@ -372,13 +400,13 @@ export function tidyAfterMerge(branch, { resume, start, keepTrack = false }) {
     return;
   }
   try {
-    for (const r of cleanupDetachedOf(branch, { start, against: BASE, main: GIT_ROOT })) console.log(`Worktree: ${r.status}: ${r.message}`);
+    for (const r of cleanupDetachedOf(branch, { start, against: BASE, main: GIT_ROOT, squashConfig: CONFIG }))console.log(`Worktree: ${r.status}: ${r.message}`);
   } catch (e) {
     console.log(`Worktree: the cleanup failed, the merge stands: ${e?.message ?? e}`);
   }
   if (resume) {
     try {
-      const r = cleanupWorktree(branch, { against: BASE, main: GIT_ROOT });
+      const r = cleanupWorktree(branch, { against: BASE, main: GIT_ROOT, squashConfig: CONFIG });
       console.log(`Worktree: ${r.status}: ${r.message}`);
     } catch (e) {
       console.log(`Worktree: the cleanup failed, the merge stands: ${e?.message ?? e}`);
@@ -406,5 +434,7 @@ export function tidyAfterMerge(branch, { resume, start, keepTrack = false }) {
   if (gone.length) console.log(`Agent branches: ${gone.length} merged one(s) deleted.`);
   deleteCloudBranch(branch);
   if (!branch.startsWith(CONFIG.branchPrefix ?? 'queue/')) return;
-  console.log(git(['branch', '-d', branch]) == null ? `Branch: ${branch} kept (git branch -d refused).` : `Branch: ${branch} deleted (merged).`);
+  // GITFLOW-2B: a squash-merged branch (merge.strategy squash, Queue-Tip on the base) goes with -D (lib/tidy.js).
+  const d = require('./lib/tidy.js').deleteMergedBranch(git, branch, { base: BASE, cfg: CONFIG });
+  console.log(d.deleted ? `Branch: ${branch} deleted (${d.squash ? 'squash-merged' : 'merged'}).` : `Branch: ${branch} kept (git branch -d refused).`);
 }

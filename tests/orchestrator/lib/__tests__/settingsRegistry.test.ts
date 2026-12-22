@@ -222,12 +222,13 @@ describe('every row is complete', () => {
     expect(shown.indexOf('baseGate.timeoutSec')).toBeLessThan(shown.indexOf('gates.timeoutSec'));
   });
 
-  it('the split groups are not nearly all Advanced: each has a basic row, and none holds more than 25 rows', () => {
+  it('the split groups are not nearly all Advanced: each has a basic row, and none holds more than 25 rows (files 26)', () => {
     // Agent guards (29 rows, all Advanced) was split too (owner decision 2026-11-18): File and read guards and Command
-    // and secret guards, each with its main switch under Basic.
+    // and secret guards, each with its main switch under Basic. Files may hold 26 since READ-TRIM-SETTINGS-1 (the three
+    // readGuard trim rows, owner 18.12; all internal, so the public Files table stays short).
     for (const id of ['gates', 'tests', 'learning', 'review', 'scope', 'files', 'guards']) {
       const mine = ROWS.filter((r) => r.category === id);
-      expect(mine.length, id).toBeLessThanOrEqual(25);
+      expect(mine.length, id).toBeLessThanOrEqual(id === 'files' ? 26 : 25);
       expect(mine.some((r) => r.level === 'basic'), id).toBe(true);
     }
   });
@@ -817,7 +818,7 @@ describe('loadGuard.minFreeDiskGb (FR-22)', () => {
 // (read, never listed). The ratchet: the public count may only go down. A cut that removes a public row lowers the
 // number here in the same commit; raising it needs the owner's yes.
 // GUARD-RETIRE-B5b (owner answer GUARD-REGISTRY-2-COST, 14.12): the retired cost guard's public row left: 47 -> 46.
-const PUBLIC_MAX = 46; // +1 owner 15.12: push.prepushRequired, the on/off switch for the pre-push block
+const PUBLIC_MAX = 48; // +2 ISSUES-POLL-1 (owner 18.12, "a setting, open and reachable on the board"): issues.poll.enabled and .interval // +1 owner 15.12: push.prepushRequired, the on/off switch for the pre-push block
 // PARTIAL-SPLIT-1 (owner yes 15.12): 414 -> 415 for the internal row merge.partialSplit.
 // GATE-AUTO-RECV (PL-AUTONOMY-1 step 2): 416 -> 417 for the internal row autonomy.transitions, the one key its mission names.
 // SETTINGS-CUT-B1R (bundle B1, the rest): metrics.idleGapMin, queue.missionInlineMax and awayLoop.maxHours: 417 -> 414.
@@ -830,7 +831,7 @@ const PUBLIC_MAX = 46; // +1 owner 15.12: push.prepushRequired, the on/off switc
 // PUSH-CHAT-1 (owner 16.12, "Push in chat, yes"; mission mark om-24ce1462777d): +1 for the internal row push.chatWord.
 // OWNER-YES-1 (owner 17.12, "Make a hidden setting ... Default loose"; mission mark om-dcee76a67f4e): +1 for the
 // internal row approvals.assent (added by its wiring at merge).
-const ROWS_MAX = 391; // +1 owner 17.12: approvals.dialog (NO-DIALOG-1);+1 owner 15.12: push.prepushRequired; +1 owner 16.12: locks (LOCK-SOFT-2); +1 owner 16.12: guards.promptShape (DIALOG-SHAPE-2); +1 owner 16.12: approvals.ownerLine (OWNER-LINE-3); +1 owner 16.12: approvals.protectedGrantDialog (GRANT-DIALOG-OPT-1); +1 owner 16.12: push.chatWord (PUSH-CHAT-1); +1 owner 17.12: approvals.assent (OWNER-YES-1)
+const ROWS_MAX = 407; // +4 CLIENT-LAUNCH-WIRE-1 (orchestrator fix round 1, owner answer relayed 19.12): clients.codex|antigravity.autoLaunch and .launch // +1 owner 18.12 via orchestrator fix round (AUDIT-1812D-SMALL-1): qa.auto // +4 owner 18.12: readGuard.trim, .trimLines, .trimPatterns, sessionLog.warnMb (READ-TRIM-SETTINGS-1) // +1 owner 18.12 ("Som anbefalt"): mission.outline (CTX-SYMBOL-MAP-1-SETTING) // +2 ISSUES-POLL-1 (owner 18.12): issues.poll.enabled and .interval, public on the board // +1 owner 18.12 ("As recommend 1-4"): worktree.copyFiles (KS-S45) // +1 owner 18.12 ("Yes, raise setting ratchet"): board.editor (ECO-6) // +2 GITFLOW-2: merge.strategy, git.commitStyle // +1 owner 17.12: approvals.dialog (NO-DIALOG-1);+1 owner 15.12: push.prepushRequired; +1 owner 16.12: locks (LOCK-SOFT-2); +1 owner 16.12: guards.promptShape (DIALOG-SHAPE-2); +1 owner 16.12: approvals.ownerLine (OWNER-LINE-3); +1 owner 16.12: approvals.protectedGrantDialog (GRANT-DIALOG-OPT-1); +1 owner 16.12: push.chatWord (PUSH-CHAT-1); +1 owner 17.12: approvals.assent (OWNER-YES-1)
 
 describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () => {
   it(`the ratchet: at most ${PUBLIC_MAX} public settings`, () => {
@@ -898,6 +899,36 @@ describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () 
       expect(R.rowFor(k), k).toBeTruthy();
       expect(R.isPublic(k), k).toBe(false);
     }
+  });
+});
+
+// ISSUES-POLL-1 (owner 18.12): the issue timer is on the board's settings page as an on/off toggle and an interval
+// select (15m to 24h), and a value from either saves through the shared writer.
+describe('issues.poll on the board (ISSUES-POLL-1)', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const SV = require('../../../../plugin/scripts/orchestrator/lib/settingsView.js') as any;
+  it('the board lists an on/off toggle (off) and an interval select (1h), both public Board and advice rows', () => {
+    const on = ROWS.find((x) => x.key === 'issues.poll.enabled') as Row;
+    const every = ROWS.find((x) => x.key === 'issues.poll.interval') as Row;
+    expect(on).toMatchObject({ category: 'board', type: 'onoff', store: 'config' });
+    expect(every).toMatchObject({ category: 'board', type: 'choice', store: 'config' });
+    expect(every.choices).toEqual(['15m', '30m', '1h', '3h', '6h', '12h', '24h']);
+    expect(standardOf(on)).toBe(false);
+    expect(standardOf(every)).toBe('1h');
+    expect(R.isPublic('issues.poll.enabled') && R.isPublic('issues.poll.interval')).toBe(true);
+    expect(SV.optionsOf(on)).toEqual(['on', 'off']);
+  });
+  it('a value saves: on and 3h parse and land in queue.config.json under issues.poll; a bad interval is refused', () => {
+    const on = ROWS.find((x) => x.key === 'issues.poll.enabled') as Row;
+    const every = ROWS.find((x) => x.key === 'issues.poll.interval') as Row;
+    const v1 = SV.parseValue(on, 'on');
+    const v2 = SV.parseValue(every, '3h');
+    expect(v1.error).toBeUndefined();
+    expect(v2.error).toBeUndefined();
+    expect(SV.parseValue(every, '5m').error).toBeTruthy();
+    let text = SV.setJsonText('{"baseBranch":"main"}\n', ['issues', 'poll', 'enabled'], v1.value);
+    text = SV.setJsonText(text, ['issues', 'poll', 'interval'], v2.value);
+    expect(JSON.parse(text)).toEqual({ baseBranch: 'main', issues: { poll: { enabled: true, interval: '3h' } } });
   });
 });
 
@@ -975,4 +1006,370 @@ describe('tunable settings: the TUNABLE list and its ratchet (SETTINGS-TUNE-1)',
     expect(JSON.parse(next).locks).toEqual({ mode: 'hard' });
     expect(R.isTunable('locks')).toBe(true);
   });
+});
+
+// GUARD-SCAN-FIX-1 (outside audit 17.12): a retired setting (QC.RETIRED_SETTINGS, the one list) that plugin code still
+// reads or prints. A read keeps a setting alive that `settings set` no longer accepts, and a printed name tells the user
+// to set a key that is ignored (lib/clientCanary.js said "settings set client.canary off"). Seen forms, outside comment
+// lines: a property chain `.<a>.<b>` or `?.<a>?.<b>` that ends on the key, and `settings set|get|explain|reset <key>`.
+// Known gaps (a reviewer checks them by hand): a bracket read (cfg['client']['canary']), a key built from parts.
+describe('no retired setting is read or printed in plugin code (GUARD-SCAN-FIX-1)', () => {
+  /* eslint-disable @typescript-eslint/no-require-imports */
+  const fs = require('node:fs');
+  const path = require('node:path');
+  /* eslint-enable @typescript-eslint/no-require-imports */
+  const SCRIPTS = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts');
+  // lib/queueConfig.js holds RETIRED_SETTINGS and names each key there; it is the list, not a use.
+  const LIST_FILE = 'orchestrator/lib/queueConfig.js';
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  /**
+   * Real uses a track does not own, each with the WIRE line that removes it: `'<file> <key>': [<uses>, <why>]`.
+   * autonomi-RV13 (BATCH-S27 reviewer-gap L1): excused by file, key AND count, so a second use in the same file fails,
+   * and an entry whose uses are gone fails too (drop it once the WIRE line is applied). Any other use fails.
+   * The clientCanary.js entry (GUARD-SCAN-FIX-1) left: its WIRE line is on main, the file no longer names client.canary.
+   */
+  const KNOWN_USES: Record<string, [number, string]> = {
+    // Seen by the quoted form (autonomi-RV13 L2): the board still draws a row and a section for the retired board.mascot
+    // (queue-board/board/settings.js OWN_ROWS and OWN_SECTION). Not this track's file: a finding (GUARD-RESTS-1).
+    'orchestrator/queue-board/board/settings.js board.mascot': [2, 'the board settings tab keeps a row and a section for the retired board.mascot (finding, GUARD-RESTS-1)'],
+  };
+
+  /**
+   * The hits `excuses` does not cover, as "<file>:<line> <key>", plus one line per excuse that no longer matches its
+   * count (a stale or a short excuse). `hits`: [{ rel, key, line }]. Pure.
+   */
+  function unexcused(hits: { rel: string; key: string; line: number }[], excuses: Record<string, [number, string]>): string[] {
+    const by = new Map<string, { rel: string; key: string; line: number }[]>();
+    for (const h of hits) by.set(`${h.rel} ${h.key}`, [...(by.get(`${h.rel} ${h.key}`) ?? []), h]);
+    const out: string[] = [];
+    for (const [id, list] of by) {
+      if (Object.hasOwn(excuses, id) && list.length === excuses[id][0]) continue;
+      if (Object.hasOwn(excuses, id)) out.push(`${id}: excused ${excuses[id][0]} use(s), found ${list.length}`);
+      else for (const h of list) out.push(`${h.rel}:${h.line} ${h.key}`);
+    }
+    for (const id of Object.keys(excuses)) if (!by.has(id)) out.push(`${id}: excused but no longer used; drop the KNOWN_USES entry`);
+    return out;
+  }
+
+  /**
+   * The retired keys `text` reads or prints: [{ key, line }]. Comment lines are skipped. Pure.
+   * autonomi-RV13 (BATCH-S27 reviewer-gap L2): a quoted dotted key ('client.canary', "client.canary", `client.canary`,
+   * as in get('client.canary') or a printed key) is a use too.
+   */
+  function retiredUses(text: string, keys: string[]): { key: string; line: number }[] {
+    const res = keys.map((key) => {
+      const segs = key.split('.').map(esc);
+      const chain = `(?:\\?\\.|\\.)${segs.join('(?:\\?\\.|\\.)')}(?![\\w$])`;
+      const printed = `\\bsettings\\s+(?:set|get|explain|reset)\\s+${esc(key)}(?![\\w.$-])`;
+      const quoted = key.includes('.') ? `|['"\`]${esc(key)}['"\`]` : '';
+      return { key, re: new RegExp(`${chain}|${printed}${quoted}`) };
+    });
+    // One pass per line first: most lines name no retired key.
+    const any = new RegExp(res.map((r) => `(?:${r.re.source})`).join('|'));
+    const out: { key: string; line: number }[] = [];
+    String(text)
+      .split('\n')
+      .forEach((l, i) => {
+        if (/^\s*(?:\/\/|\/?\*)/.test(l) || !any.test(l)) return;
+        for (const { key, re } of res) if (re.test(l)) out.push({ key, line: i + 1 });
+      });
+    return out;
+  }
+
+  const walk = (dir: string): string[] =>
+    fs.readdirSync(dir, { withFileTypes: true }).flatMap((e: { name: string; isDirectory: () => boolean }) => {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) return e.name === 'node_modules' || e.name === '__tests__' ? [] : walk(p);
+      return /\.(?:js|mjs|cjs)$/.test(e.name) ? [p] : [];
+    });
+
+  it('red on a planted read or printed name of a retired key; green on a live key, a comment and a longer key', () => {
+    const keys = ['client.canary', 'push.heldLine'];
+    expect(retiredUses("const on = cfg.client?.canary !== false;", keys)).toEqual([{ key: 'client.canary', line: 1 }]);
+    expect(retiredUses("if (config()?.push?.heldLine) x();", keys)).toEqual([{ key: 'push.heldLine', line: 1 }]);
+    expect(retiredUses('const fix = `${cli} settings set client.canary off hides this row`;', keys)).toEqual([{ key: 'client.canary', line: 1 }]);
+    expect(retiredUses('const fix = "run ravenseat settings get push.heldLine";', keys)).toEqual([{ key: 'push.heldLine', line: 1 }]);
+    expect(retiredUses('// cfg.client.canary was retired (SETTINGS-CUT-B)', keys)).toEqual([]);
+    expect(retiredUses(' * settings set client.canary off', keys)).toEqual([]);
+    expect(retiredUses('const a = cfg.client.canaryRows; const b = cfg.push.heldLines; settings set client.canaryX on', keys)).toEqual([]);
+    expect(retiredUses('const a = cfg.client.waitingLine;', keys)).toEqual([]);
+    // autonomi-RV13 L2: a quoted dotted key is a use; a longer quoted key is not.
+    expect(retiredUses("const v = get('client.canary');", keys)).toEqual([{ key: 'client.canary', line: 1 }]);
+    expect(retiredUses('const k = "push.heldLine";', keys)).toEqual([{ key: 'push.heldLine', line: 1 }]);
+    expect(retiredUses('const k = `client.canary`;', keys)).toEqual([{ key: 'client.canary', line: 1 }]);
+    expect(retiredUses("const k = 'client.canaryRows'; const j = 'xclient.canary';", keys)).toEqual([]);
+  });
+
+  it('autonomi-RV13 L1: an excuse covers its file, key and count only; a second use or a stale excuse fails', () => {
+    const one = { rel: 'a.js', key: 'client.canary', line: 3 };
+    const excuses: Record<string, [number, string]> = { 'a.js client.canary': [1, 'WIRE x'] };
+    expect(unexcused([one], excuses)).toEqual([]);
+    expect(unexcused([one, { ...one, line: 9 }], excuses)).toEqual(['a.js client.canary: excused 1 use(s), found 2']);
+    expect(unexcused([], excuses)).toEqual(['a.js client.canary: excused but no longer used; drop the KNOWN_USES entry']);
+    expect(unexcused([{ ...one, rel: 'b.js' }], excuses)).toEqual(['b.js:3 client.canary', 'a.js client.canary: excused but no longer used; drop the KNOWN_USES entry']);
+  });
+
+  it('no file under plugin/scripts reads or prints a key of QC.RETIRED_SETTINGS', () => {
+    const keys = Object.keys(QC.RETIRED_SETTINGS);
+    const files = walk(SCRIPTS);
+    expect(files.length).toBeGreaterThan(100);
+    const hits: { rel: string; key: string; line: number }[] = [];
+    for (const f of files) {
+      const rel = path.relative(SCRIPTS, f).split(path.sep).join('/');
+      if (rel === LIST_FILE) continue;
+      for (const h of retiredUses(fs.readFileSync(f, 'utf8'), keys)) hits.push({ rel, ...h });
+    }
+    expect(unexcused(hits, KNOWN_USES), 'a retired setting is ignored; drop the read or the printed name (lib/queueConfig.js RETIRED_SETTINGS)').toEqual([]);
+  });
+});
+
+describe('the read trim and session log settings (READ-TRIM-SETTINGS-1)', () => {
+  /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+  const RT = require('../../../../plugin/scripts/orchestrator/lib/readTrim.js') as any;
+  const SL = require('../../../../plugin/scripts/orchestrator/lib/sessionLogSize.js') as any;
+  /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
+  const KEYS = ['readGuard.trim', 'readGuard.trimLines', 'readGuard.trimPatterns', 'sessionLog.warnMb'];
+
+  it('each is a settings row with a title and plain help text', () => {
+    for (const k of KEYS) {
+      const row = (R.SETTINGS as Row[]).find((r) => r.key === k);
+      expect(row, k).toBeTruthy();
+      expect(row!.title.length, k).toBeGreaterThan(0);
+      expect(row!.explanation.length, k).toBeGreaterThan(20);
+    }
+    // KS-S58 (review tests#2 L1): the type and the group of each row, so a wrong one (trimLines as text) is caught.
+    const shape = (k: string) => {
+      const row = (R.SETTINGS as Row[]).find((r) => r.key === k)!;
+      return [row.type, row.category];
+    };
+    expect(shape('readGuard.trim')).toEqual(['onoff', 'files']);
+    expect(shape('readGuard.trimLines')).toEqual(['integer', 'files']);
+    expect(shape('readGuard.trimPatterns')).toEqual(['list', 'files']);
+    expect(shape('sessionLog.warnMb')).toEqual(['number', 'project']);
+  });
+
+  it('sessionLog.warnMb 0 turns the warning off, as a number or as the text a settings edit stores', () => {
+    expect(SL.thresholdBytes({ sessionLog: { warnMb: 0 } })).toBe(0);
+    expect(SL.thresholdBytes({ sessionLog: { warnMb: '0' } })).toBe(0);
+    expect(SL.thresholdBytes({ sessionLog: { warnMb: 50 } })).toBe(50 * 1024 * 1024);
+    expect(SL.thresholdBytes({ sessionLog: { warnMb: -1 } })).toBe(SL.thresholdBytes({}));
+  });
+
+  it('the STANDARD defaults are the ones readTrim.js and sessionLogSize.js use built in', () => {
+    const built = RT.trimSettings({});
+    expect(QC.STANDARD.readGuard.trim).toBe(built.trim);
+    expect(QC.STANDARD.readGuard.trimLines).toBe(RT.TRIM_LINES);
+    expect(QC.STANDARD.readGuard.trimPatterns).toEqual([]);
+    expect(RT.trimSettings(QC.STANDARD.readGuard)).toEqual(built);
+    expect(QC.STANDARD.sessionLog.warnMb).toBe(SL.DEFAULT_MB);
+    expect(SL.thresholdBytes(QC.STANDARD)).toBe(SL.thresholdBytes({}));
+  });
+});
+
+// SETTINGS-DEAD-KEYS-1 (P4 second half, plans/lint-regler-fra-12-rapporter-2026-12-18.md): the other direction of the
+// retired check above. (1) A dead row: a registry row whose key no code reads, so `settings set` takes a value that
+// changes nothing. (2) A dead board link: the gear's own sections (OWN_PARTS covers/at, OWN_SECTION, ownSection in
+// queue-board/board/settings.js) name a key that is no row, so the link and the "change it there" line point at nothing.
+// Verified on HEAD ef493185b: 0 dead rows (testChanged.adaptLoad and .testTimeoutSec are read by the repo's own
+// scripts/test-load.mjs, so scripts/ is a reader too); the one dead board link is board.mascot (finding GUARD-RESTS-1,
+// excused with a ratchet). The report's lib/clientCanary.js:77 hit is gone on HEAD (the GUARD-SCAN-FIX-1 WIRE line).
+// Known gap: a row is alive when its last key part appears as a whole word in reader code, so a generic leaf (mode,
+// on, max) is never called dead; a reviewer checks those by hand.
+describe('no dead settings row and no dead board link (SETTINGS-DEAD-KEYS-1)', () => {
+  /* eslint-disable @typescript-eslint/no-require-imports */
+  const fs = require('node:fs');
+  const path = require('node:path');
+  /* eslint-enable @typescript-eslint/no-require-imports */
+  const REPO = path.resolve(__dirname, '..', '..', '..', '..');
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const walk = (dir: string): string[] =>
+    fs.readdirSync(dir, { withFileTypes: true }).flatMap((e: { name: string; isDirectory: () => boolean }) => {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) return e.name === 'node_modules' || e.name === '__tests__' ? [] : walk(p);
+      return /\.(?:js|mjs|cjs)$/.test(e.name) ? [p] : [];
+    });
+  // The files that only define or list the keys: a mention there is no read.
+  const DEFINES = (rel: string) =>
+    rel === 'plugin/scripts/orchestrator/lib/settingsRegistry.js' || rel.startsWith('plugin/scripts/orchestrator/lib/settings/');
+  /** `text` without the object literal that starts at `head` (up to its closing `\n});`). Pure. */
+  function cut(text: string, head: string): string {
+    const a = text.indexOf(head);
+    if (a < 0) throw new Error(`not found: ${head}`);
+    return text.slice(0, a) + text.slice(text.indexOf('\n});', a));
+  }
+  const codeLines = (text: string) =>
+    text
+      .split('\n')
+      .filter((l) => !/^\s*(?:\/\/|\/?\*)/.test(l))
+      .join('\n');
+
+  /** The row keys whose last part no reader text names as a whole word. Pure. */
+  function deadRows(rowKeys: string[], readers: string): string[] {
+    return rowKeys.filter((k) => !new RegExp(`(?<![\\w$])${esc(k.split('.').pop() as string)}(?![\\w$])`).test(readers));
+  }
+
+  /** The keys the gear's own sections link to: { exact, prefixes }. `text` is queue-board/board/settings.js. Pure. */
+  function boardLinks(text: string): { exact: string[]; prefixes: string[] } {
+    const block = (head: string) => {
+      const a = text.indexOf(head);
+      if (a < 0) throw new Error(`not found: ${head}`);
+      return text.slice(a, text.indexOf('\n}', a));
+    };
+    const parts = block('const OWN_PARTS = {');
+    const section = block('const OWN_SECTION = {');
+    const fn = block('function ownSection(key) {');
+    const exact = new Set<string>();
+    const prefixes = new Set<string>();
+    for (const m of parts.matchAll(/\bk === '([^']+)'/g)) exact.add(m[1]);
+    for (const m of parts.matchAll(/'([a-z]\w*(?:\.\w+)+)':/g)) exact.add(m[1]);
+    for (const m of section.matchAll(/^\s*(?:'([^']+)'|(\w+)):/gm)) exact.add(m[1] ?? m[2]);
+    for (const m of (parts + fn).matchAll(/\.startsWith\('([^']+)'\)/g)) prefixes.add(m[1]);
+    return { exact: [...exact], prefixes: [...prefixes] };
+  }
+
+  /** The dead links: an exact key that is no row (nor under an object row), a prefix no row starts or holds. Pure. */
+  function deadLinks(links: { exact: string[]; prefixes: string[] }, keys: { key: string; object: boolean }[]): string[] {
+    return [
+      ...links.exact.filter((k) => !coveredBy(k, keys)),
+      ...links.prefixes
+        .filter((p) => !keys.some((r) => r.key.startsWith(p) || (r.object && p.startsWith(`${r.key}.`))))
+        .map((p) => `${p}*`),
+    ];
+  }
+
+  // Dead board links a track does not own, each with its reason; an entry that is no longer dead fails (drop it).
+  const KNOWN_DEAD_LINKS: Record<string, string> = {
+    'board.mascot': 'retired setting still drawn by the gear (finding GUARD-RESTS-1; same use as KNOWN_USES above)',
+  };
+
+  it('red on a seeded dead row and a seeded dead board link; green on live ones', () => {
+    const readers = 'const t = cfg.gates?.timeoutMin;\nif (x.helpers) y();';
+    expect(deadRows(['gates.timeoutMin', 'helpers', 'gates.zzSeededDeadKey'], readers)).toEqual(['gates.zzSeededDeadKey']);
+    // A longer word is no read of the key.
+    expect(deadRows(['gates.timeout'], readers)).toEqual(['gates.timeout']);
+    const board = [
+      'const OWN_PARTS = {',
+      "  a: { covers: (k) => k === 'helpers', at: () => 'x' },",
+      "  b: { covers: (k) => k.startsWith('cloud.'), at: (k) => ({ 'cloud.collect': 'c' })[k] },",
+      "  c: { covers: (k) => k === 'board.zzSeeded' },",
+      '};',
+      'const OWN_SECTION = {',
+      "  guidance: 'Guidance',",
+      "  'zz.seeded': 'Gone',",
+      '};',
+      'function ownSection(key) {',
+      "  if (key.startsWith('zzPrefix.')) return 'X';",
+      '}',
+    ].join('\n');
+    const links = boardLinks(board);
+    expect(links.exact.sort()).toEqual(['board.zzSeeded', 'cloud.collect', 'guidance', 'helpers', 'zz.seeded']);
+    const keys = [
+      { key: 'helpers', object: false },
+      { key: 'guidance', object: false },
+      { key: 'cloud', object: true },
+    ];
+    expect(deadLinks(links, keys)).toEqual(['board.zzSeeded', 'zz.seeded', 'zzPrefix.*']);
+  });
+
+  it('every registry row is read somewhere in plugin or scripts code (outside the registry and the STANDARD list)', () => {
+    const texts: string[] = [];
+    for (const f of [...walk(path.join(REPO, 'plugin')), ...walk(path.join(REPO, 'scripts'))]) {
+      const rel = path.relative(REPO, f).split(path.sep).join('/');
+      if (DEFINES(rel)) continue;
+      let t = fs.readFileSync(f, 'utf8');
+      if (rel === 'plugin/scripts/orchestrator/lib/queueConfig.js') {
+        t = cut(cut(t, 'const STANDARD = Object.freeze({'), 'const RETIRED_SETTINGS = Object.freeze({');
+      }
+      texts.push(codeLines(t));
+    }
+    expect(texts.length).toBeGreaterThan(100);
+    expect(deadRows(ROWS.map((r) => r.key), texts.join('\n')), 'a row no code reads: drop it or read it').toEqual([]);
+  });
+
+  it('every key the gear links to from its own sections is a registry row', () => {
+    const text = fs.readFileSync(path.join(REPO, 'plugin/scripts/orchestrator/queue-board/board/settings.js'), 'utf8');
+    const links = boardLinks(text);
+    expect(links.exact.length).toBeGreaterThan(4);
+    const dead = deadLinks(links, ROW_KEYS());
+    expect(dead.filter((k) => !Object.hasOwn(KNOWN_DEAD_LINKS, k)), 'a board link to a key that is no row').toEqual([]);
+    expect(Object.keys(KNOWN_DEAD_LINKS).filter((k) => !dead.includes(k)), 'no longer dead: drop the KNOWN_DEAD_LINKS entry').toEqual([]);
+  });
+});
+
+// =============================================================
+// BOARD-SETTINGS-TIPS-1 (owner 19.12): the tooltip of every public row (TIPS, one text per key). The board pieces that
+// show them (wide choice lists, pill switches, the folding weakened banner, the Checks polish) are checked under jsdom
+// in boardSettingsTips.test.ts.
+// =============================================================
+describe('BOARD-SETTINGS-TIPS-1: setting tooltips', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any
+  const V = require('../../../../plugin/scripts/orchestrator/lib/settingsView.js') as any;
+
+  const DEFAULT_RE = /Default: (.+?)(?: \(|\.$)/;
+  const view = V.settingsView({ config: {}, queue: {} });
+  const viewRows = new Map<string, { standardText: string }>(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    view.categories.flatMap((c: any) => c.rows).map((r: any) => [r.key, r]),
+  );
+
+  describe('the tips in the registry', () => {
+    it('every public row has a tip (a row whose title says it all would be listed here; none is today)', () => {
+      const missing = R.PUBLIC_SETTINGS.filter((r: Row & { tip?: string }) => !r.tip).map((r: Row) => r.key);
+      expect(missing, 'a public setting without a tooltip: add it to TIPS in lib/settingsRegistry.js').toEqual([]);
+    });
+
+    it('every tip is a key with a row, plain text of at most 200 characters (board/tips.js TIP_MAX), no em dash', () => {
+      for (const [key, tip] of Object.entries(R.TIPS as Record<string, string>)) {
+        expect(R.rowFor(key), key).not.toBeNull();
+        expect(R.rowFor(key).tip, key).toBe(tip);
+        expect(tip.length, key).toBeLessThanOrEqual(200);
+        expect(tip, key).not.toMatch(/—|<|>/);
+      }
+    });
+
+    it('a default a tip names is the default the code gives (settings view, and DEFAULT_LIMITS for the limits)', () => {
+      const wrong: string[] = [];
+      for (const [key, tip] of Object.entries(R.TIPS as Record<string, string>)) {
+        const named = DEFAULT_RE.exec(tip)?.[1];
+        if (named == null) continue;
+        const std = viewRows.get(key)?.standardText;
+        if (named !== std) wrong.push(`${key}: tip says ${named}, code ${std}`);
+        if (key.startsWith('limits.')) {
+          const v = BASE.DEFAULT_LIMITS[key.slice('limits.'.length)];
+          const text = v === null || v === false ? 'off' : v === true ? 'on' : String(v);
+          if (named !== text) wrong.push(`${key}: tip says ${named}, DEFAULT_LIMITS ${text}`);
+        }
+      }
+      expect(wrong).toEqual([]);
+    });
+
+    it('a changed default in the code turns the comparison red (the check is not empty)', () => {
+      const named = DEFAULT_RE.exec(R.TIPS['limits.nightWindow'])?.[1];
+      expect(named).toBe(BASE.DEFAULT_LIMITS.nightWindow);
+      expect(named).not.toBe('22-07');
+      expect(DEFAULT_RE.exec(R.TIPS['limits.maxConcurrent'])?.[1]).toBe(String(BASE.DEFAULT_LIMITS.maxConcurrent));
+    });
+
+    it('Night window says local time, the start-end format over midnight, and what happens inside it', () => {
+      const tip = R.rowFor('limits.nightWindow').tip;
+      expect(tip).toMatch(/local time/i);
+      expect(tip).toMatch(/start-end/);
+      expect(tip).toMatch(/midnight/);
+      expect(tip).toMatch(/Night run off pauses new tasks/);
+      expect(tip).toMatch(/approvals\.mode night queues questions, no dialogs/);
+      expect(R.rowFor('limits.nightRun').tip).toMatch(/night window/);
+      expect(R.rowFor('approvals.mode').tip).toMatch(/night window/);
+    });
+
+    it('a row with a tip keeps everything else, also the hidden advise()', () => {
+      const all = R.SETTINGS as (Row & { tip?: string; advise?: unknown })[];
+      for (const r of all.filter((x) => x.tip)) {
+        expect(Object.isFrozen(r), r.key).toBe(true);
+        expect(Object.keys(r).filter((k) => k !== 'tip').every((k) => k in r)).toBe(true);
+        if (typeof r.advise === 'function') expect(Object.keys(r)).not.toContain('advise');
+      }
+      expect(all.filter((x) => typeof x.advise === 'function').length).toBeGreaterThan(0);
+    });
+  });
+
 });

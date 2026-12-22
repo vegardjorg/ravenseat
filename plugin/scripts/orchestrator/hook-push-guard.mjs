@@ -433,13 +433,15 @@ function batchQuestion(cwd, k, { chatWord = false } = {}) {
  * (`chat.transcript`) still counts (lib/pushBatch.js chatWordCheck: the owner's newest line holds "push", under 24 h, not
  * spent by a green CI; intent is the model's call); `chat.said` then gets the one line to show and the `commit` that records the use, which the caller runs only
  * when the push goes on (no other question or deny). Anything it cannot read asks as before, with the reason appended.
+ * PUSHQ-SEAM-1: `readGit(cwd, args)` is the git seam (default: this hook's memoized git), so a test runs the function
+ * with a fake git instead of pinning its source text.
  */
-function ownerPushQuestion(cwd, k, chat = {}) {
+export function ownerPushQuestion(cwd, k, chat = {}, readGit = git) {
   const PB = require('./lib/pushBatch.js');
   if (!PB.ownerAskOn(k)) return null;
   let batch = null;
   try {
-    batch = PB.readBatch((args) => git(cwd, args), {
+    batch = PB.readBatch((args) => readGit(cwd, args), {
       from: `refs/remotes/${k.remote}/${k.baseBranch}`,
       to: `refs/heads/${k.baseBranch}`,
       prefix: k.branchPrefix,
@@ -448,19 +450,21 @@ function ownerPushQuestion(cwd, k, chat = {}) {
   } catch {
     batch = null; // asked without the count
   }
-  const tip = git(cwd, ['rev-parse', '-q', '--verify', `refs/heads/${k.baseBranch}`]);
+  const tip = readGit(cwd, ['rev-parse', '-q', '--verify', `refs/heads/${k.baseBranch}`]);
   const question = PB.ownerQuestion({ cfg: k, batch, base: k.baseBranch, tip });
   if (!question || !PB.chatWordOn(k)) return question;
   let folder = null;
   let timeLog = null;
   try {
     folder = typeof chat.folderOf === 'function' ? chat.folderOf() : null;
-    timeLog = process.env.QUEUE_TIME_LOG ?? (k.root && k.timeLog ? path.resolve(k.root, k.timeLog) : null);
+    timeLog = require('./lib/queueConfig.js').timeLog(process.env, k);
   } catch {
     folder = folder ?? null; // error-ignored: no folder, so chatWordCheck asks
   }
   const cli = require('./lib/projectRoot.js').cliCommand();
   const word = PB.chatWordCheck({ cfg: k, transcript: chat.transcript ?? null, folder, tip, timeLog, cli });
+  // PUSH-CHAT-2 (cicd-RV89): no intent sentence here, on purpose: the word did not count, so this push is asked as
+  // before and nothing is recorded; only a counted word's line (pushBatch.js chatWordLine) carries the intent sentence.
   if (!word.skip) return `${question} (Your chat "push" did not count: ${word.why}.)`;
   // Fix round 3: with no way to record the use, the question stays (fail closed).
   if (typeof chat.said !== 'function') return question;
@@ -978,7 +982,7 @@ export function decideShell(p, ctx = {}) {
           } catch {
             folder = null; // error-ignored: no folder, so proofWordCheck denies (fail closed)
           }
-          const timeLog = process.env.QUEUE_TIME_LOG ?? (k.root && k.timeLog ? path.resolve(k.root, k.timeLog) : null);
+          const timeLog = require('./lib/queueConfig.js').timeLog(process.env, k);
           const w = require('./lib/pushBatch.js').proofWordCheck({ cfg: k, transcript: p.transcript ?? null, folder, timeLog, cli: require('./lib/projectRoot.js').cliCommand() });
           if (!w.deny && w.line && !chatLine) {
             chatLine = w.line;
@@ -1056,8 +1060,9 @@ export function decideShell(p, ctx = {}) {
   });
   // PUSH-CHAT-1: the chat word line, and its use recorded, only when the push goes on without a dialog (no other
   // question, no deny): an asked or refused push leaves the word as it was (fix round 1 M2). A use that cannot be
-  // recorded after its retry (lib/pushBatch.js CHAT_WORD_UNRECORDED) still goes on and prints that line too
-  // (HOOK-CHATWORD-1); any other answer asks the owner question after all (fix round 2 L1, fail closed).
+  // recorded in full after its retry but whose marker was written (lib/pushBatch.js CHAT_WORD_UNRECORDED) still goes on
+  // and prints that line too (HOOK-CHATWORD-1); any other answer (false: no marker, so the word could never be spent)
+  // asks the owner question after all (fix round 2 L1, KS-S41, fail closed).
   // PUSH-FRICTION-1 (P0-2): a call a folded check refuses (owner-first, prompt shape; ctx.denies) never runs, so the
   // word is not used for it.
   const refused = Array.isArray(ctx.denies) && ctx.denies.length > 0;

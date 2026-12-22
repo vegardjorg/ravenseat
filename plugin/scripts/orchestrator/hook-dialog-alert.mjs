@@ -197,12 +197,15 @@ async function hook() {
   const dir = waitsDir();
   DA.startWait(store(dir), input, watchedFile(input));
   if (alive(lockPid(dir))) return;
-  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--wait'], {
+  // WINHIDE-3: a hook installs no hide default, so the waiter gets the preload through hiddenStart (no windows below it).
+  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--wait'], require('./lib/hideWindows.cjs').hiddenStart({
     detached: true,
     stdio: 'ignore',
     windowsHide: true,
     cwd: process.cwd(),
-  });
+  }));
+  // FIX-DETACHED-ERROR-1: a failed start (ENOENT) must not throw in the hook; the alert then just has no waiter.
+  child.on('error', () => {});
   child.unref();
 }
 
@@ -247,16 +250,17 @@ async function waiter() {
       if (alive(lockPid(dir))) return false; // another waiter runs
       try {
         // Rename, not remove: only one waiter's rename of the dead lock succeeds, so a second waiter can no longer
-        // delete the lock the first one has just taken (audit 11.12).
+        // delete the lock the first one has just taken (audit 11.12). Retry on transient Windows EPERM/EBUSY.
+        const SF = require('./lib/stateFile.js');
         const gone = `${lock}.dead-${process.pid}`;
-        fs.renameSync(lock, gone);
+        SF.renameWithRetry(lock, gone);
         const held = Number(String(fs.readFileSync(gone, 'utf8')).trim());
         if (alive(held)) {
           // Another waiter took it over between the check and the rename: give it back.
-          fs.renameSync(gone, lock);
+          SF.renameWithRetry(gone, lock);
           return false;
         }
-        fs.rmSync(gone, { force: true });
+        fs.rmSync(gone, { force: true, maxRetries: 5, retryDelay: 50 });
         fs.writeFileSync(lock, String(process.pid), { flag: 'wx' });
         return true;
       } catch {
@@ -265,7 +269,7 @@ async function waiter() {
     }
   };
   const release = () => {
-    if (lockPid(dir) === process.pid) fs.rmSync(lock, { force: true });
+    if (lockPid(dir) === process.pid) fs.rmSync(lock, { force: true, maxRetries: 5, retryDelay: 50 });
   };
   if (!acquire()) return;
   try {

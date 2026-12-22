@@ -83,18 +83,27 @@
         { text: 'List', pressed: layout === 'list', onclick: () => h.setPref({ layout: 'list' }) },
       ]),
       narrow ? null : density(),
-      // the count leaves out the dropped ones (as the Roadmap tab does); they are folded at the bottom.
+      // the count leaves out dropped and inbox items (Inbox has its own dedicated tab).
       h.el('span', {
         class: 'roadmap-count',
-        text: plural(match.filter((p) => p.priority !== 'drop').length, 'plan', 'plans'),
+        text: plural(match.filter((p) => p.priority !== 'drop' && V.horizonFor(p) !== 'inbox').length, 'plan', 'plans'),
       }),
     );
   }
 
-  /** The muted line: the status in words, the area, the next step and the warnings, joined with " · ". */
+  /**
+   * UXD-6: with plans.legal off (the board's module switch) the plan shows no legal text, so the entry is read as if
+   * it had no legal points: no "open legal point" note and no legal warning before adding to the queue.
+   */
+  const legalOff = () => window.QueueFeatures?.on?.('plans.legal') === false;
+  const noLegal = (p) => (legalOff() && p ? { ...p, legal_open: 0, legal: null } : p);
+  const notes = (p) => V.planNotes(noLegal(p));
+
+  /** The muted line: the status in words, the area (or project when no areas exist), the next step and the warnings. */
   function cardLine(p, d) {
     const s = V.planStatus(p);
-    return [s.text, V.areaTitle(p, d.modules ?? []), s.next, ...V.planNotes(p)].filter(Boolean).join(' · ');
+    const place = V.areaTitle(p, d.modules ?? []) || p.project || null;
+    return [s.text, place, s.next, ...notes(p)].filter(Boolean).join(' · ');
   }
 
   /**
@@ -157,6 +166,7 @@
         type: 'button',
         class: 'roadmap-card-link',
         text: p.title || p.id,
+        title: p.title || p.id,
         'data-focus': `roadmap:${p.id}`,
         'aria-describedby': [lineId, bar ? progressId : null, hit ? hitId : null].filter(Boolean).join(' '),
         onclick: () => h.use({ entry: p.id }),
@@ -165,7 +175,7 @@
         ? null
         : h.el('p', {
             class: `roadmap-card-sentence${sentence.from === 'document' ? ' from-document' : ''}${sentence.text ? '' : ' none'}`,
-            title: sentence.from === 'document' ? 'From the plan document' : null,
+            title: sentence.from === 'document' ? 'From the plan document' : sentence.text || null,
             text: sentence.text ?? 'No summary yet',
           }),
       h.el('p', { class: 'roadmap-card-line', id: lineId, text: cardLine(p, d) }),
@@ -213,7 +223,7 @@
       shown || !sec.count
         ? h.el(
             'ul',
-            { class: 'roadmap-cards' },
+            { class: 'roadmap-cards', 'data-scroll': `roadmap-col:${sec.id}` },
             sec.entries.slice(0, shown).map((p) => card(h, d, p, compact)),
           )
         : null,
@@ -229,7 +239,7 @@
   function docStatus(h, match) {
     const ds = h.docSearch?.();
     if (!ds) return null;
-    const text = V.docSearchText(match.filter((p) => p.docHit).length, ds);
+    const text = V.docSearchText(match.filter((p) => p.docHit && V.horizonFor(p) !== 'inbox').length, ds);
     return text ? h.el('p', { class: 'roadmap-doc-status', role: 'status', text }) : null;
   }
 
@@ -316,7 +326,72 @@
       keepEmpty: layout === 'columns' && !active,
       // P4: with a Sort other than Roadmap order, the plans keep the sorted order inside each section
       order: V.cleanSort(h.sort?.()) === 'roadmap' ? 'horizon' : 'given',
+      // PLANS-INBOX-UX-1: Inbox has its own full-width tab, so Roadmap keeps 5-6 readable columns at 1440 px.
+      includeInbox: false,
     });
+    // The Inbox searches fewer fields than the Roadmap and has no other filters, so the count is what the Inbox lists
+    // for the same search and project (plans/triage.js inboxView), never the Roadmap's own.
+    const chosen = t.filter?.project?.length === 1 ? t.filter.project[0] : '';
+    const inboxFilter = { query: t.search ?? '', project: chosen === V.WITHOUT_PROJECT ? 'none' : chosen };
+    const inboxMatch = match.filter((p) => V.horizonFor(p) === 'inbox').length;
+    const inboxOnly = inboxMatch ? (window.QueuePlanTriage?.inboxView(d, inboxFilter).filtered.length ?? 0) : 0;
+    const openInbox = () => (h.openInbox ? h.openInbox(inboxFilter) : h.use({ surface: 'inbox', entry: null }));
+    if (!sections.length) {
+      if (inboxOnly > 0 && !h.docSearch?.()?.busy) {
+        const n = V.countFilters(t.filter);
+        wrap.append(
+          h.el(
+            'div',
+            { class: 'empty' },
+            h.el('p', {
+              // "matching" only when the Inbox lists as many as match here (it does not know the other filters)
+              text: active
+                ? `${inboxOnly === inboxMatch ? plural(inboxOnly, 'matching plan is', 'matching plans are') : plural(inboxOnly, 'plan is', 'plans are')} in the Inbox tab.`
+                : `All ${plural(inboxOnly, 'plan is', 'plans are')} in the Inbox tab.`,
+            }),
+            h.el(
+              'div',
+              { class: 'roadmap-empty-actions' },
+              h.el('button', {
+                type: 'button',
+                class: 'button button-outline',
+                text: `Open Inbox (${inboxOnly})`,
+                onclick: openInbox,
+              }),
+              t.search
+                ? h.el('button', {
+                    type: 'button',
+                    class: 'button button-outline',
+                    text: 'Clear search',
+                    'data-focus': 'search',
+                    onclick: () => h.use({ search: '' }),
+                  })
+                : null,
+              n
+                ? h.el('button', {
+                    type: 'button',
+                    class: 'button button-outline',
+                    text: 'Clear filter',
+                    onclick: () => h.use({ filter: V.emptyFilter() }),
+                  })
+                : null,
+            ),
+          ),
+        );
+        return wrap;
+      }
+      const none = empty(h, d);
+      if (none) wrap.append(none);
+      return wrap;
+    }
+    if (inboxOnly > 0)
+      wrap.append(
+        h.el(
+          'p',
+          { class: 'roadmap-doc-status' },
+          h.el('button', { type: 'button', class: 'link-button', text: `${inboxOnly} more in Inbox`, 'data-focus': 'roadmap-inbox', onclick: openInbox }),
+        ),
+      );
     wrap.append(
       h.el(
         'div',
@@ -335,14 +410,14 @@
 
   function head(h, p) {
     const s = V.planStatus(p);
-    const notes = V.planNotes(p);
+    const noteList = notes(p);
     return h.el(
       'div',
       { class: 'plans-page-head' },
       h.el('button', {
         type: 'button',
         class: 'link-button plans-page-back',
-        text: 'Back to the roadmap',
+        text: h.state()?.surface === 'inbox' ? 'Back to the inbox' : 'Back to the roadmap',
         'data-focus': 'page-back',
         onclick: () => h.use({ entry: null }),
       }),
@@ -350,7 +425,7 @@
       h.el('h2', { tabindex: '-1', 'data-focus': 'page-title', text: p.title || p.id }),
       h.el('p', { class: 'plans-page-status', text: s.next ? `${s.text}. Next: ${s.next}.` : `${s.text}.` }),
       progress(h, p, { full: true, cls: 'plans-page-progress' }),
-      notes.length ? h.el('p', { class: 'plans-page-notes', text: notes.join(' · ') }) : null,
+      noteList.length ? h.el('p', { class: 'plans-page-notes', text: noteList.join(' · ') }) : null,
     );
   }
 
@@ -373,70 +448,32 @@
     ];
   }
 
-  /** The id of the Turn into tasks hand-off (the button's aria-controls). */
-  const handoffId = (p) => `plans-page-handoff-${String(p.id).replace(/[^A-Za-z0-9_-]/g, '-')}`;
-
-  /**
-   * P8, from plan to tasks (section 7.4): "See tasks" when the plan has tasks (the Queue filtered on the plan), or
-   * "Turn into tasks" when it is shaped and has none. Turn into tasks writes nothing: it opens one line on how Claude
-   * splits the plan and the /add-to-queue line to copy, since the board cannot start a session. Its open state is the
-   * roadmap's fold state (h.isExpanded), so a redraw from the 15 second poll keeps it open.
-   */
-  function toTasksButton(h, p, step) {
-    if (step.kind === 'see')
-      return h.el('button', {
-        type: 'button',
-        class: 'toggles-button',
-        text: 'See tasks',
-        title: `Opens the Queue with only the tasks of ${p.id} (plan:${p.id} in the search)`,
-        'data-focus': `plan-see-tasks:${p.id}`,
-        onclick: () => h.showPlanTasks?.(p.id),
-      });
-    if (step.kind !== 'turn') return null;
-    const key = `turn:${p.id}`;
-    const open = h.isExpanded(key);
+  /** P8: "See tasks" when the plan has tasks (the Queue filtered on the plan). */
+  function seeTasksButton(h, p, step) {
+    if (step.kind !== 'see') return null;
     return h.el('button', {
       type: 'button',
       class: 'toggles-button',
-      text: 'Turn into tasks',
-      'aria-expanded': open ? 'true' : 'false',
-      'aria-controls': handoffId(p),
-      // the roadmap's fold toggle puts the focus back on `roadmap-more:<key>` after its redraw
-      'data-focus': `roadmap-more:${key}`,
-      onclick: () => h.toggleExpanded(key),
+      text: 'See tasks',
+      title: `Opens the Queue with only the tasks of ${p.id} (plan:${p.id} in the search)`,
+      'data-focus': `plan-see-tasks:${p.id}`,
+      onclick: () => h.showPlanTasks?.(p.id),
     });
   }
 
-  /** The opened Turn into tasks: what happens, the line for Claude Code, and the checks before packing. */
-  function handoff(h, p, step) {
-    if (step.kind !== 'turn' || !h.isExpanded(`turn:${p.id}`)) return null;
-    return h.el(
-      'div',
-      { class: 'plans-page-handoff', id: handoffId(p), role: 'region', 'aria-label': 'Turn into tasks' },
-      h.el('p', {
-        text:
-          'Claude splits the plan into queue tasks in Claude Code. Nothing is added from here; tasks Claude proposes ' +
-          'wait for your approval in Decisions.',
-      }),
-      h.cliChip(step.line),
-      step.warnings.length
-        ? h.el(
-            'ul',
-            { class: 'plans-page-warnings' },
-            step.warnings.map((w) => h.el('li', { text: w })),
-          )
-        : null,
-    );
-  }
-
-  /** The actions: from plan to tasks (P8), open the entry in the full Plan entries view; the CLI lines are chips under More. */
+  /**
+   * The actions (UXD-6): one primary "Add to queue" that opens the Add to queue dialog (plans/read.js), "See tasks" when
+   * the plan has tasks, and Open in Plan entries. The Claude Code lines (Copy Claude prompt) sit under More: they are
+   * a second way, never the main action.
+   */
   function actions(h, d, p) {
-    const prep = V.prepare(p, d);
+    const prep = V.prepare(noLegal(p), d);
     const step = V.planToTasks(p, d);
     return h.el(
       'div',
       { class: 'plans-page-actions' },
-      toTasksButton(h, p, step),
+      h.addTaskButton?.(p) ?? null,
+      seeTasksButton(h, p, step),
       h.el('button', {
         type: 'button',
         class: 'toggles-button',
@@ -447,9 +484,9 @@
         'details',
         { class: 'plans-page-more' },
         h.el('summary', { text: 'More' }),
-        h.el('p', { class: 'plans-page-hint', text: 'Work on the plan in Claude Code:' }),
+        h.el('p', { class: 'plans-page-hint', text: 'Copy Claude prompt: work on the plan in Claude Code' }),
         h.cliChip(V.entryLine(p, d)),
-        h.el('p', { class: 'plans-page-hint', text: 'Turn it into queue tasks:' }),
+        h.el('p', { class: 'plans-page-hint', text: 'Or let Claude split it into queue tasks' }),
         h.cliChip(prep.line),
         prep.warnings.length
           ? h.el(
@@ -459,7 +496,6 @@
             )
           : null,
       ),
-      handoff(h, p, step),
     );
   }
 
@@ -484,7 +520,7 @@
 
   /** P8: why a plan without tasks has none yet, and what turns it into tasks. */
   const NO_TASKS_HINT = {
-    turn: 'The plan is shaped: Turn into tasks hands it to Claude, which splits it into queue tasks.',
+    turn: 'The plan is shaped: Add to queue makes a task you approve (or let Claude split it, under More).',
     shape: 'It becomes tasks once it is shaped: work on the plan with Claude first (under More).',
   };
 
@@ -527,16 +563,22 @@
     );
   }
 
-  /** Open owner questions and legal points, only when there are any. */
+  /**
+   * Open owner questions and legal points, only when there are any. The legal points only with plans.legal on
+   * (UXD-6); the questions are answered in the app's one Decisions room (the link under them).
+   */
   function questions(h, d, p) {
     const open = (p.ownerQuestions ?? []).filter((q) => !q.resolved).length;
-    if (!open && !p.legal_open) return null;
+    const legal = p.legal_open && h.legalOn?.() !== false ? p.legal_open : 0;
+    if (!open && !legal) return null;
+    const title = legal ? 'Questions and legal points' : 'Questions';
     return h.el(
       'section',
-      { class: 'plans-page-questions', 'aria-label': 'Questions and legal points' },
-      h.el('h3', { text: 'Questions and legal points' }),
+      { class: 'plans-page-questions', 'aria-label': title },
+      h.el('h3', { text: title }),
       open ? h.tabContent('decisions', p, d) : null,
-      p.legal_open ? h.tabContent('legal', p, d) : null,
+      open ? (h.decisionsLink?.() ?? null) : null,
+      legal ? h.tabContent('legal', p, d) : null,
     );
   }
 

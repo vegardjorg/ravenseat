@@ -91,7 +91,14 @@ const subjectFor = (branch, into = 'main') =>
  * @param {{ branch: string, issue?: object|null }} c the task's branch and its stored issue link
  */
 function messageFor(c, { into = 'main', originRepo = null, config = {} } = {}) {
-  const subject = subjectFor(c.branch, into);
+  // GITFLOW-2: git.commitStyle conventional gives "<type>(<area>): <title> (<id>)" for a task with a title; a squash
+  // (c.squash, merge.strategy squash) gives the task's own subject and the Queue-Tip trailer. Plain merge: as before.
+  const conventional = commitStyleOf(config) === 'conventional' && c?.id && c?.title;
+  const subject = conventional
+    ? conventionalSubject(c)
+    : c?.squash
+      ? squashSubject(c)
+      : subjectFor(c.branch, into);
   let message = subject;
   if (c?.issue) {
     try {
@@ -101,7 +108,256 @@ function messageFor(c, { into = 'main', originRepo = null, config = {} } = {}) {
     }
   }
   // GIT-SIGN-1: commits.trailers (e.g. Signed-off-by) on ravenseat's merge commit, after the Refs trailer.
-  return require('./commitSign.js').withTrailers(message, config);
+  const out = require('./pushBatch.js').withTaskTrailer(require('./commitSign.js').withTrailers(message, config), c?.id);
+  return c?.squash ? withTipTrailer(out, c.tip) : out;
+}
+
+// ---- GITFLOW-2: merge.strategy and git.commitStyle ------------------------------------------------------------------
+// WHY: a repo with GitHub's "Require linear history" refuses the queue's two-parent merge commits, and many teams want
+// one commit per task; a repo with commitlint, semantic-release or release-please refuses a subject that is not
+// conventional. Both are opt-in; the defaults (merge, plain) keep every message and every parent exactly as before.
+// A squash commit has one parent, so "is the track tip in the base" (git merge-base --is-ancestor) is no longer true;
+// the commit carries "Queue-Tip: <the squashed tip>" beside Queue-Task, and squashedInto answers from that trailer.
+
+/** The trailer that names the track tip a squash commit holds (the squash counterpart of the second parent). */
+const TIP_TRAILER_KEY = 'Queue-Tip';
+const SHA = /^[0-9a-f]{40,64}$/;
+/** The conventional types this writes (commitlint's config-conventional type-enum holds all three). */
+const CONVENTIONAL_TYPES = Object.freeze(['feat', 'fix', 'chore']);
+/** The longest subject this writes (commitlint's default header-max-length is 100; 72 fits git's one-line views). */
+const SUBJECT_MAX = 72;
+
+/** merge.strategy: 'squash' only when set so; anything else (unset, a typo) is the default 'merge'. Pure. */
+const mergeStrategyOf = (cfg) => (cfg?.merge?.strategy === 'squash' ? 'squash' : 'merge');
+/** git.commitStyle: 'conventional' only when set so; anything else is the default 'plain'. Pure. */
+const commitStyleOf = (cfg) => (cfg?.git?.commitStyle === 'conventional' ? 'conventional' : 'plain');
+
+/**
+ * A documentation-only path for the conventional type "chore": Markdown, reStructuredText or AsciiDoc anywhere, or
+ * anything under a top-level docs/. Pure. Not lib/reviewItems.js isDocPath on purpose (cicd-RV77): that one asks "did
+ * the task touch the docs the review asked for" (a README* or any docs/ folder, at any depth) and must not count a
+ * notes.md beside the code; this one asks "is every changed file documentation", where a notes.md is. The difference
+ * is pinned in mergeStrategy.test.ts.
+ */
+const isDocPath = (p) => {
+  const n = norm(p);
+  return /^docs\//i.test(n) || /\.(md|mdx|markdown|rst|adoc)$/i.test(n);
+};
+
+/**
+ * The conventional type of a task: fix for a bug (task kind/type "bug", a title that starts with "fix", or a "Fixed:"
+ * line in its changelog fragment), chore when every changed file is documentation, feat otherwise. Pure.
+ * @param {{ title?: string, kind?: string, type?: string, files?: string[], fragment?: string|(() => string|null) }} c
+ */
+function conventionalType(c) {
+  const frag = typeof c?.fragment === 'function' ? c.fragment() : c?.fragment;
+  const bug = [c?.kind, c?.type].some((v) => String(v ?? '').toLowerCase() === 'bug');
+  if (bug || /^\s*fix(e[sd])?\b/i.test(String(c?.title ?? '')) || /^\s*Fixed:/m.test(String(frag ?? ''))) return 'fix';
+  const files = Array.isArray(c?.files) ? c.files.filter(Boolean) : [];
+  if (files.length && files.every(isDocPath)) return 'chore';
+  return 'feat';
+}
+
+/** The scope: the task's feature, else its domain, else its project, as lower-case words joined by "-"; '' when none. Pure. */
+function conventionalArea(c) {
+  for (const v of [c?.feature, c?.domain, c?.project]) {
+    const s = String(v ?? '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    if (s) return s.slice(0, 24).replace(/-+$/, '');
+  }
+  return '';
+}
+
+/**
+ * The title as a commit subject: one line, no trailing full stop, a leading "Word" lower-cased, cut so
+ * `head + title + tail` fits `max`. Pure. The case rule mirrors commitlint's sentence-case test (the first
+ * space-separated word, its first letter upper and the rest lower): a first word that is one capital letter ("A", "I"),
+ * a capital with no other capitals after it ("Add", "A,"), or a capital then lower case is lower-cased; an acronym
+ * with more capitals ("API", "CI", "I/O") stays, since commitlint does not read it as sentence case.
+ */
+function subjectTitle(title, room) {
+  let t = String(title ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[.\s]+$/, '');
+  const word = t.split(' ')[0];
+  if (/^[A-Z][a-z]/.test(t) || (/^[A-Z]/.test(word) && word.slice(1) === word.slice(1).toLowerCase())) t = t[0].toLowerCase() + t.slice(1);
+  if (t.length > room) t = t.slice(0, Math.max(room, 1)).replace(/[\s,;:.-]+$/, '');
+  return t || 'update';
+}
+
+/**
+ * GITFLOW-2: "<type>(<area>): <title> (<id>)", at most SUBJECT_MAX characters (the title is cut, the id is kept);
+ * without an area "<type>: <title> (<id>)". Passes commitlint's config-conventional header rules. Pure.
+ * @param {{ id: string, title: string, feature?: string, domain?: string, project?: string, files?: string[], fragment?: any }} c
+ */
+function conventionalSubject(c) {
+  const area = conventionalArea(c);
+  const head = `${conventionalType(c)}${area ? `(${area})` : ''}: `;
+  const tail = c?.id ? ` (${c.id})` : '';
+  return `${head}${subjectTitle(c?.title, SUBJECT_MAX - head.length - tail.length)}${tail}`;
+}
+
+/** The plain subject of a squash commit: "<title> (<id>)" (cut to SUBJECT_MAX), else "Squash branch '<branch>'". Pure. */
+function squashSubject(c) {
+  if (!c?.title) return `Squash branch '${c?.branch ?? ''}'`;
+  const tail = c?.id ? ` (${c.id})` : '';
+  const t = String(c.title).replace(/\s+/g, ' ').trim();
+  const room = SUBJECT_MAX - tail.length;
+  return `${t.length > room ? t.slice(0, room).trimEnd() : t}${tail}`;
+}
+
+/** The message with "Queue-Tip: <tip>" in its trailer block (added once; a tip that is no full sha adds nothing). Pure. */
+function withTipTrailer(message, tip) {
+  const text = String(message ?? '').replace(/\s+$/, '');
+  if (!SHA.test(String(tip ?? ''))) return text;
+  const line = `${TIP_TRAILER_KEY}: ${tip}`;
+  const para = text.split(/\n\s*\n/);
+  const last = para.length > 1 ? para[para.length - 1] : '';
+  if (last.split('\n').includes(line)) return text;
+  const isTrailers = last && last.split('\n').every((l) => /^[A-Za-z0-9-]+:[ \t]*\S/.test(l));
+  return `${text}${isTrailers ? '\n' : '\n\n'}${line}`;
+}
+
+/** The Queue-Tip value of a full commit message's closing trailer block, or null. Pure. */
+function squashTipOf(message) {
+  const para = String(message ?? '').replace(/\s+$/, '').split(/\r?\n[ \t]*\r?\n/);
+  if (para.length < 2) return null;
+  for (const l of para[para.length - 1].split(/\r?\n/)) {
+    const m = /^Queue-Tip:[ \t]*([0-9a-f]{40,64})[ \t]*$/i.exec(l.trim());
+    if (m) return m[1].toLowerCase();
+  }
+  return null;
+}
+
+/**
+ * GITFLOW-2: does `ref`'s first-parent line hold a squash commit of `tip` (one parent, the Queue-Tip trailer = tip)?
+ * Only with merge.strategy squash (the default never trusts a trailer for ancestry). `read(args)` runs git and gives
+ * its stdout, or null on a failure (cli/context.mjs git). Fail closed: anything unreadable is false.
+ */
+function squashedInto(read, tip, ref, cfg) {
+  let k = cfg;
+  if (k === undefined) {
+    try {
+      k = require('./queueConfig.js').config();
+    } catch {
+      return false; // error-ignored: no config, no squash, the ancestry answer stands
+    }
+  }
+  return squashCommitOf(read, tip, ref, k) != null;
+}
+
+/**
+ * H5 (review 18.12): the squash commit of `tip` on `ref`'s first-parent line (one parent, Queue-Tip = tip), or null.
+ * Only with merge.strategy squash (`cfg` as squashedInto: undefined reads the config). Fail closed.
+ */
+function squashCommitOf(read, tip, ref, cfg) {
+  let k = cfg;
+  if (k === undefined) {
+    try {
+      k = require('./queueConfig.js').config();
+    } catch {
+      return null; // error-ignored: no config, no squash
+    }
+  }
+  if (mergeStrategyOf(k) !== 'squash' || !SHA.test(String(tip ?? '')) || !ref) return null;
+  const out = read(['log', '--first-parent', '-n', '1', '--fixed-strings', `--grep=${TIP_TRAILER_KEY}: ${tip}`, '--format=%H%x00%P%x00%B', String(ref)]);
+  if (squashTipAt(out) !== tip) return null;
+  return String(out).split('\0')[0].trim();
+}
+
+/** Is `ancestor` in `ref`'s history: git's ancestry, or (merge.strategy squash) a squash commit of it. Fail closed. */
+function containsVia(read, ancestor, ref, cfg) {
+  return !!ancestor && !!ref && (read(['merge-base', '--is-ancestor', ancestor, ref]) !== null || squashedInto(read, ancestor, ref, cfg));
+}
+
+/**
+ * The commit that brought `tip` into the branch `base` (cli/merge/lock.mjs mergeCommitFor): the first commit on base's
+ * first-parent line that descends from the tip (a merge, by hand or a fast-forward: then base IS the tip), or, when git's
+ * ancestry says no, the squash commit that holds the tip (H5, review 18.12: the raw tip was returned for a squash, so a
+ * resumed squash merge recorded the unmerged tip as its merge commit). null when the tip is not in base.
+ */
+function mergeCommitOf(read, tip, base, cfg) {
+  if (!tip || !base) return null;
+  const ref = `refs/heads/${base}`;
+  if (read(['merge-base', '--is-ancestor', tip, ref]) === null) return squashCommitOf(read, tip, ref, cfg);
+  const list = read(['rev-list', '--first-parent', '--ancestry-path', '--reverse', `${tip}..${ref}`]);
+  const first = String(list ?? '').split(/\r?\n/).filter(Boolean)[0];
+  return first ?? tip;
+}
+
+/**
+ * SYNC-BATCH-LOCK-1 / M13 (review 18.12): a manual `ravenseat sync` that changes the base waits for a running batch
+ * before the merge lock and once more under it, then checks the checkout again UNDER the lock (`recheck`: HEAD on the
+ * base, no git operation in progress, the git surface; it stops the process on a refusal). The first look ran before
+ * the wait, so a branch switch or a rebase started meanwhile would otherwise get the fast-forward. A dry run does not
+ * wait (it changes nothing). Returns the lock's release.
+ * @param {{ dryRun: boolean, waitForBatch: () => void, takeLock: () => () => void, batchBusy: () => unknown, recheck: () => void }} o
+ */
+function lockOutsideBatch({ dryRun, waitForBatch, takeLock, batchBusy, recheck }) {
+  if (!dryRun) waitForBatch();
+  let release = takeLock();
+  while (!dryRun && batchBusy()) {
+    release();
+    waitForBatch();
+    release = takeLock();
+  }
+  recheck();
+  return release;
+}
+
+/**
+ * H5 (review 18.12): the merge commit a `merge --resume` works from: the commit the fast-forward retry just landed
+ * (`landed`, the tested staged merge), else the recorded one while it is still in base and holds the tip, else the one
+ * found (mergeCommitOf). `read` as in squashedInto. The recorded commit must be in base by git's own ancestry: a merge
+ * or squash commit always is, while a squashed tip recorded by an older resume is not (so it is never kept).
+ */
+function resumeMergeCommit({ read, landed = null, recorded = null, tip, base, cfg }) {
+  if (landed) return landed;
+  const ref = `refs/heads/${base}`;
+  if (recorded && read(['merge-base', '--is-ancestor', recorded, ref]) !== null && containsVia(read, tip, recorded, cfg)) return recorded;
+  return mergeCommitOf(read, tip, base, cfg);
+}
+
+/** The tip of one `%H%x00%P%x00%B` record when the commit has exactly one parent and carries Queue-Tip, else null. Pure. */
+function squashTipAt(out) {
+  const [sha, parents, body] = String(out ?? '').split('\0');
+  if (!SHA.test(String(sha ?? '').trim())) return null;
+  if (String(parents ?? '').trim().split(/\s+/).filter(Boolean).length !== 1) return null;
+  return squashTipOf(body);
+}
+
+/** GITFLOW-2: the tip the commit `sha` squashed (one parent, Queue-Tip), or null. `read` as in squashedInto. */
+function squashCommitTip(read, sha) {
+  if (!sha) return null;
+  return squashTipAt(read(['log', '-1', '--format=%H%x00%P%x00%B', String(sha)]));
+}
+
+/**
+ * H2 (review 17.12 21:38): is the commit `sha` exactly the merge of the checked `tip`? A merge commit: its second parent
+ * is the tip. A squash commit (GITFLOW-2): no second parent, one parent and Queue-Tip = the tip. The staged merge and
+ * its fast-forward retry asked only for the second parent, so every squash stopped there. `read` as in squashedInto.
+ * Fail closed: anything unreadable is false.
+ * M12 (review 18.12): the squash form counts only with merge.strategy squash (`cfg`, the queue config; undefined reads
+ * it, as squashedInto does). Under the default strategy a one-parent commit with a Queue-Tip trailer is not the tip's
+ * merge: done's ancestry check (containsCommit) would refuse it after the base had moved there.
+ */
+function mergeOfTip(read, sha, tip, cfg) {
+  if (!sha || !SHA.test(String(tip ?? ''))) return false;
+  const second = read(['rev-parse', '-q', '--verify', `${sha}^2`]);
+  if (second) return second === tip;
+  let k = cfg;
+  if (k === undefined) {
+    try {
+      k = require('./queueConfig.js').config();
+    } catch {
+      return false; // error-ignored: no config, no squash, so a one-parent commit is not the merge
+    }
+  }
+  if (mergeStrategyOf(k) !== 'squash') return false;
+  return squashCommitTip(read, sha) === tip;
 }
 
 /**
@@ -140,12 +396,13 @@ function standingWaitGaveUp(o, tip, entries, q = {}) {
  * The newest receive entry of `kind` (state `state`, ok null, ran false, writer orchestrator) for this task, tip, setup
  * hash and command list, while no trusted quick/full run on the tip came after it and no gate-red block is open. Pure.
  */
-function standingReceiveEntry(o, tip, entries, { commands = [], setupHash = null } = {}, kind, state) {
+function standingReceiveEntry(o, tip, entries, { commands = [], changed = null, setupHash = null } = {}, kind, state) {
   if (!tip || !o?.id) return null;
   if ((o.blocks ?? []).some((b) => b && b.code === 'gate-red' && !b.to)) return null;
   const GE = require('./gateEvidence.js');
   const list = Array.isArray(entries) ? entries : [];
-  const want = (commands ?? []).join('\n');
+  // Receive records the command names; the query may hold { cmd, paths } rows (GATE-PATHS-WIRE-1), matched by name.
+  const want = require('./gateClass.js').commandsOf(commands).join('\n');
   let at = -1;
   list.forEach((e, i) => {
     if (
@@ -157,7 +414,7 @@ function standingReceiveEntry(o, tip, entries, { commands = [], setupHash = null
   if (at < 0) return null;
   // GATE-STATE-1 review L2: "newer" is any trusted run AFTER the entry in store order, asked of the entries after it, so
   // the rule never rests on GE.latest handing back the same object reference (lastIndexOf did).
-  const newer = GE.latest(list.slice(at + 1), { sha: tip, kinds: ['quick', 'full'], commands, setupHash, legacy: false });
+  const newer = GE.latest(list.slice(at + 1), { sha: tip, kinds: ['quick', 'full'], commands, changed, setupHash, legacy: false });
   return newer ? null : list[at];
 }
 
@@ -177,15 +434,16 @@ function standingReceiveEntry(o, tip, entries, { commands = [], setupHash = null
  * @param {{ commands: string[], setupHash: string }} q the track's quick commands and the current setup hash
  * @returns {'deferred'|'timeout'|null}
  */
-function receiveWaived(o, tip, entries, { commands = [], setupHash = null } = {}) {
+function receiveWaived(o, tip, entries, { commands = [], changed = null, setupHash = null } = {}) {
   if (!tip) return null;
   const GE = require('./gateEvidence.js');
-  const known = GE.latest(entries ?? [], { sha: tip, kinds: ['quick', 'full'], commands, setupHash, legacy: false });
+  const q = { commands, changed, setupHash };
+  const known = GE.latest(entries ?? [], { sha: tip, kinds: ['quick', 'full'], commands, changed, setupHash, legacy: false });
   if (known?.ok === true) return null;
-  if (known && !require('./baseHealth.js').timeoutOnly({ entry: known }).only && standingDeferral(o, tip, entries, { commands, setupHash })?.supersedes !== known.id) return null;
-  if (standingDeferral(o, tip, entries, { commands, setupHash })) return 'deferred';
+  if (known && !require('./baseHealth.js').timeoutOnly({ entry: known }).only && standingDeferral(o, tip, entries, q)?.supersedes !== known.id) return null;
+  if (standingDeferral(o, tip, entries, q)) return 'deferred';
   if (known) return 'timeout';
-  return standingWaitGaveUp(o, tip, entries, { commands, setupHash }) ? 'timeout' : null;
+  return standingWaitGaveUp(o, tip, entries, q) ? 'timeout' : null;
 }
 
 /**
@@ -238,15 +496,18 @@ function recordWaived(o, tip) {
  * @param {object} o the task
  * @param {string|null} tip its branch tip
  * @param {object[]} entries the evidence store's entries
- * @param {{ commands: string[], setupHash: string }} q the quick commands and the current setup hash
+ * GATE-PATHS-WIRE-1 (review 18.12 H3): `commands` may hold { cmd, paths } rows and `changed` the track's changed files
+ * (cli/merge/evidence.mjs trackEvidenceQuery, as receive asks), so a row a --quick run skipped for its paths counts as
+ * covered when the track touched none of them, and the task's green evidence is 'green', not 'missing'.
+ * @param {{ commands: unknown[], changed?: string[]|null, setupHash: string }} q the quick commands and the current setup hash
  * @returns {'green'|'red'|'missing'|'deferred'|'timeout'|'stale'}
  */
-function tipGate(o, tip, entries, { commands, setupHash }) {
+function tipGate(o, tip, entries, { commands, changed = null, setupHash }) {
   const GE = require('./gateEvidence.js');
   const kinds = ['quick', 'full'];
-  const known = GE.latest(entries, { sha: tip, kinds, commands, setupHash, legacy: false });
+  const known = GE.latest(entries, { sha: tip, kinds, commands, changed, setupHash, legacy: false });
   if (known?.ok === true) return 'green';
-  const waived = receiveWaived(o, tip, entries, { commands, setupHash });
+  const waived = receiveWaived(o, tip, entries, { commands, changed, setupHash });
   if (waived) return waived;
   if (known) return 'red';
   // Any orchestrator entry on the tip that ran gate commands, whatever setup it ran under. Not "every command of today's
@@ -272,6 +533,20 @@ function staleCap(gate, taken, max = DEFAULTS.maxStale) {
  */
 function awaitingReceiveReason(o) {
   return require('./logic/pick.js').awaitingReceive(o) ? `delivered but not received yet (ravenseat receive ${o.id} first)` : null;
+}
+
+/**
+ * The batch plan's guard stop (f.guardStop) from lib/mergeGuard.js assessGuard's result, or null. SAFETY-ALWAYS-ON-1
+ * and BM-RV12-RED-1: the plan stops on the guard's violations AND on the protected paths SEC-EASE-2 eased to a warning
+ * (guard.eased), so a task that changes a protected path it does not own merges solo, where merge-track.mjs shows the
+ * warning (or the stop) for that task alone. Test-folder warnings (warnOnly) stay in the batch. At most three paths. Pure.
+ * @param {{ stop?: boolean, violations?: { path: string }[], eased?: string[] }|null|undefined} guard
+ * @returns {string|null}
+ */
+function guardStopText(guard) {
+  if (!guard) return null;
+  const paths = guard.stop ? (guard.violations ?? []).map((v) => v.path) : (guard.eased ?? []);
+  return paths.length ? paths.slice(0, 3).join(', ') : null;
 }
 
 /**
@@ -317,7 +592,7 @@ function eligibility(o, f = {}) {
   // does 'stale' (tipGate: green on exactly this tip under an older setup hash), capped per batch by staleCap.
   if (f.done === 'red') return no('the done command was red on its tip');
   if (f.done === 'missing') return no('the done command has not run green on its tip');
-  if (f.guardStop) return no(`the merge guard stops its own diff: ${f.guardStop}`);
+  if (f.guardStop) return no(f.guardEased ? `the merge guard warns on a protected path, so it merges solo: ${f.guardStop}` : `the merge guard stops its own diff: ${f.guardStop}`);
   if (f.foreign?.length) return no(`it changes file(s) another active task owns: ${f.foreign.slice(0, 3).join(', ')}`);
   if (f.hotspots?.length) return no(`it changes hotspot(s) not agreed in its hotspot_patch: ${f.hotspots.slice(0, 3).join(', ')}`);
   if (f.shareStop) return no(f.shareStop);
@@ -442,7 +717,10 @@ function pack(x) {
 /** HF-4: how many start points pack() tries at most (each is one trial merge per candidate). */
 const PACK_STARTS = 6;
 
-function packFrom({ git, base, candidates, maxSize = DEFAULTS.maxSize, unionFiles = DEFAULTS.unionFiles, into = 'main', message }) {
+function packFrom({ git, base, candidates, maxSize = DEFAULTS.maxSize, unionFiles = DEFAULTS.unionFiles, into = 'main', message, strategy = 'merge' }) {
+  // GITFLOW-2: merge.strategy squash writes each task as one commit with one parent (the chain) and the Queue-Tip
+  // trailer; the default keeps the two-parent merge commit.
+  const squash = strategy === 'squash';
   let head = base;
   const chain = [];
   const waiting = [];
@@ -466,7 +744,9 @@ function packFrom({ git, base, candidates, maxSize = DEFAULTS.maxSize, unionFile
       waiting.push({ id: c.id, reason: `the trial merge failed: ${m.error}` });
       continue;
     }
-    const subject = message ? message(c) : subjectFor(c.branch, into);
+    // GITFLOW-2: the changelog fragment and the files feed a conventional subject's type; read only when asked.
+    const mc = { ...c, fragment: () => fragmentText(git, c.tip, c.id), ...(squash ? { squash: true } : {}) };
+    const subject = message ? message(mc) : squash ? messageFor(mc, { into }) : subjectFor(c.branch, into);
     // P1-4 (review 13.12): the task's own changelog fragment folded into CHANGELOG.md in its merge commit, as the solo merge does.
     const f = foldFragment(git, { tree: m.tree, tip: c.tip, id: c.id });
     // WIRE-BATCH-1: the task's exact-text wiring made on its merge tree, so the batch gate tests it and the merge commit
@@ -476,7 +756,9 @@ function packFrom({ git, base, candidates, maxSize = DEFAULTS.maxSize, unionFile
       waiting.push({ id: c.id, reason: `its wiring could not be applied on the batch (${w.error}); merge it solo`, wiring: true });
       continue;
     }
-    const r = git(['commit-tree', w?.tree ?? f.tree ?? m.tree, '-p', head, '-p', c.tip, '-F', '-'], { input: `${subject}\n` });
+    const parents = squash ? ['-p', head] : ['-p', head, '-p', c.tip];
+    const text = squash ? withTipTrailer(subject, c.tip) : subject;
+    const r = git(['commit-tree', w?.tree ?? f.tree ?? m.tree, ...parents, '-F', '-'], { input: `${text}\n` });
     const commit = r.out.trim();
     if (r.code !== 0 || !/^[0-9a-f]{40,64}$/.test(commit)) {
       waiting.push({ id: c.id, reason: `the merge commit could not be written: ${(r.err || '').trim().split('\n')[0]}` });
@@ -497,6 +779,13 @@ function packFrom({ git, base, candidates, maxSize = DEFAULTS.maxSize, unionFile
  * or a CHANGELOG.md that is no regular file, leaves the tree as it is with a NOT FOLDED line.
  * @returns {{ tree: string|null, line: string|null }} tree null: unchanged
  */
+/** GITFLOW-2: the text of the task's changelog fragment at `tip` (changelog.d/<id>.md), or null. */
+function fragmentText(git, tip, id) {
+  if (!id || !tip) return null;
+  const r = git(['show', `${tip}:changelog.d/${id}.md`]);
+  return r?.code === 0 ? String(r.out ?? '') : null;
+}
+
 function foldFragment(git, { tree, tip, id }) {
   const CF = require('./changelogFrag.js');
   const none = { tree: null, line: null };
@@ -873,7 +1162,7 @@ function findCulprit({ base, chain, failing = [], filesRed = null, gateRed, file
  * @returns {{ landed: object[], tip: string|null, waiting: object[], culprits: object[], gateRuns: number, fileRuns: number,
  *   stop: string|null }}
  */
-function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), gate, filesRun = null, filesOf = () => [], log = () => {}, message, baseGreen = false }) {
+function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), gate, filesRun = null, filesOf = () => [], log = () => {}, message, baseGreen = false, strategy = 'merge' }) {
   let pool = [...(candidates ?? [])];
   let baseKnownGreen = Boolean(baseGreen);
   const culprits = [];
@@ -882,7 +1171,7 @@ function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), g
   let fileRuns = 0;
   const baseMemo = new Map(); // BISECT-BASE-1: one base check per batch
   for (let round = 1; round <= setup.maxRounds; round++) {
-    const packed = pack({ git, base, candidates: pool, maxSize: setup.maxSize, unionFiles: setup.unionFiles, into, message });
+    const packed = pack({ git, base, candidates: pool, maxSize: setup.maxSize, unionFiles: setup.unionFiles, into, message, strategy });
     // The tasks that wait for the next batch: those of this packing (a culprit's absence can free a conflict).
     waiting = packed.waiting;
     const ids = packed.chain.map((c) => c.id);
@@ -1945,7 +2234,28 @@ module.exports = {
   setupOf,
   subjectFor,
   messageFor,
+  TIP_TRAILER_KEY,
+  CONVENTIONAL_TYPES,
+  SUBJECT_MAX,
+  mergeStrategyOf,
+  commitStyleOf,
+  conventionalType,
+  isDocPath,
+  conventionalArea,
+  conventionalSubject,
+  squashSubject,
+  withTipTrailer,
+  squashTipOf,
+  squashedInto,
+  squashCommitOf,
+  containsVia,
+  mergeCommitOf,
+  resumeMergeCommit,
+  lockOutsideBatch,
+  squashCommitTip,
+  mergeOfTip,
   eligibility,
+  guardStopText,
   parseMergeTree,
   isUnionFile,
   mergeTree,

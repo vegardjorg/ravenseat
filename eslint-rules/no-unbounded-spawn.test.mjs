@@ -12,6 +12,7 @@ const tester = new RuleTester({ languageOptions: { ecmaVersion: 'latest', source
 
 tester.run('no-unbounded-spawn', rule, {
   valid: [
+    "spawnSync('gh', ['pr'], hw['other']({ cwd }));",
     // The fix (ARK-1 T3): gh through the bounded helper.
     `const r = ghSpawn(['pr', 'view'], { cwd, timeoutMs: 30000 });`,
     `spawnSync('gh', ['run', 'list'], { encoding: 'utf8', timeout: 30000 });`,
@@ -26,8 +27,18 @@ tester.run('no-unbounded-spawn', rule, {
     `spawnSync('gh', args, { ...base });`,
     `git(['fetch', REMOTE], { timeout: 120000 });`,
     `spawnSync('sh', ['-c', cmd], { shell: false });`,
+    // LINT-GUARD-2: the object inside a direct hiddenStart(...) is read as the options; one with a timeout passes, a
+    // variable inside it stays the caller's.
+    `spawnSync('gh', ['pr', 'view'], hiddenStart({ encoding: 'utf8', timeout: 30000 }));`,
+    `spawnSync('gh', ['pr', 'view'], hw.hiddenStart({ ...base }));`,
+    `spawnSync('gh', ['pr', 'view'], hiddenStart(opts));`,
+    `spawnSync('git', ['status'], hiddenStart({ encoding: 'utf8' }));`,
+    `git(['fetch', REMOTE], hiddenStart({ timeout: 120000 }));`,
   ],
   invalid: [
+    { code: "spawnSync('gh', ['pr'], (0, hw.hiddenStart)({ cwd }));", errors: [{ messageId: 'unbounded' }] },
+    { code: "spawnSync('gh', ['pr'], hw?.hiddenStart({ cwd }));", errors: [{ messageId: 'unbounded' }] },
+    { code: "spawnSync('gh', ['pr', 'view'], hw['hiddenStart']({ cwd }));", errors: [{ messageId: 'unbounded' }] },
     // The original bug (ARK-1 T3): gh with no time limit holds the merge when it never answers.
     { code: `const r = spawnSync('gh', ['pr', 'view', branch], { encoding: 'utf8' });`, errors: [{ messageId: 'unbounded' }] },
     { code: `spawnSync('git', ['-C', dir, 'fetch', REMOTE], { encoding: 'utf8' });`, errors: [{ messageId: 'unbounded' }] },
@@ -37,5 +48,11 @@ tester.run('no-unbounded-spawn', rule, {
     // cloud done's fetch and the cloud branch delete through the plain git helper (networkTimeLimits part 2).
     { code: `git(['fetch', REMOTE, branch]);`, errors: [{ messageId: 'helper' }] },
     { code: `git(['push', REMOTE, '--delete', branch], { cwd });`, errors: [{ messageId: 'helper' }] },
+    // LINT-GUARD-2 (audit 17.12): hiddenStart({...}) hid the options object, so a spawn with no timeout passed.
+    { code: `spawnSync('gh', ['pr', 'view'], hiddenStart({ encoding: 'utf8' }));`, errors: [{ messageId: 'unbounded' }] },
+    { code: `execFileSync('npx', ['vitest'], hw.hiddenStart({ cwd }));`, errors: [{ messageId: 'unbounded' }] },
+    { code: `spawnSync(cmd, hiddenStart({ shell: true }));`, errors: [{ messageId: 'unbounded' }] },
+    { code: `execSync('npm test', hiddenStart());`, errors: [{ messageId: 'unbounded' }] },
+    { code: `git(['fetch', REMOTE], hiddenStart({ cwd }));`, errors: [{ messageId: 'helper' }] },
   ],
 });

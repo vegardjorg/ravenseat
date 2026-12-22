@@ -163,7 +163,7 @@ one). It marks the units in progress and prints their files and items; `stop` an
 the same part go to ONE agent, so the files are read once.
 
 **A4. Agents (read only, in parallel, in the same turn).** `subagent_type: ravenseat:reviewer-area` (vendored:
-`reviewer-area`), Opus. The prompt per agent: "audit", the run id, the lens, its units exactly as `audit next`
+`reviewer-area`), Opus. The prompt per agent: "audit", the path ${CLAUDE_PLUGIN_ROOT}/docs/reviewer-audit-mode.md, the run id, the lens, its units exactly as `audit next`
 printed them, the threat model lines for its part, and "Answer in your audit format: the AUDIT line first, one json
 block." Note the token count the Agent tool reports for each agent: it is the run's cost.
 

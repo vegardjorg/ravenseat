@@ -1,0 +1,3387 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/vegardjorg/ravenseat/main/plugin/schema/queue.config.schema.json",
+  "title": "Ravenseat queue.config.json",
+  "type": "object",
+  "description": "The project settings of the work queue. Missing keys get their defaults (lib/queueConfig.js).",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "The JSON Schema editors use for autocomplete and checks. The queue ignores it."
+    },
+    "add": {
+      "type": "object",
+      "properties": {
+        "largeBatchWarn": {
+          "description": "Retired: ignored, now always 5. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always 5. ravenseat settings prune removes it."
+        }
+      }
+    },
+    "agentGuard": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Guard every agent type. On: the push, network, queue command and state file guards apply to every subagent, also general-purpose, Explore and your own. Off (default): only the queue's own agent types, which are always guarded; your own subagents get the main session's rules.",
+          "default": false,
+          "type": "boolean"
+        },
+        "except": {
+          "description": "Agent types not guarded. Agent types the guards leave out, without case and with or without a plugin prefix. The queue's own types stay guarded.",
+          "default": [],
+          "type": "array"
+        },
+        "queueRules": {
+          "description": "Queue agent rules. Queue agents never push, use no git aliases, run only the allowed queue commands, never run a migration and never touch the gate evidence. Off: they get the main session's push rules instead.",
+          "default": true,
+          "type": "boolean"
+        }
+      }
+    },
+    "agentPushBlock": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Git push block in track worktrees. A git pre-push hook stops a push from a track's worktree, also one the text guard never saw (a script the agent ran). It runs in front of any pre-push hook you have; your own pushes from the main checkout are not affected. Always on: the code ignores an off value in queue.config.json, and doctor names it in one INFO line.",
+          "default": true,
+          "type": "boolean"
+        }
+      }
+    },
+    "approvals": {
+      "type": "object",
+      "properties": {
+        "ask": {
+          "description": "Ask before the main session overrides. Off by default. On: Claude Code asks you before the main session merges with --allow-* or --force*, passes --i-understand or --by owner, accepts the git surface, an owner row or a helper, calls the board's API or writes a control file directly; in dontAsk and bypassPermissions it is denied instead (run the command yourself in your terminal). Either way the queue's agents are denied all of these, the main session's own GitHub writes (gh, and the --post of issues report, pr and release-notes) ask, and an owner-mode push asks (push.ownerAsk). Off, your yes in the chat is your word: add --owner-said \"<your chat line>\" to a --by owner command and the change log keeps the line that confirmed it, for troubleshooting later; without it nothing is refused.",
+          "default": false,
+          "type": "boolean"
+        },
+        "assent": {
+          "description": "Short owner yes. loose (default): a short yes (yes, as recommended, yes to both, as recommended on 2 questions) approves the ids named in the question part of the last message, for 30 minutes while newer messages do not name those ids or say no or wait. rigid: the yes covers a call only when the whole last message named exactly its ids.",
+          "default": "loose",
+          "enum": [
+            "loose",
+            "rigid"
+          ]
+        },
+        "dialog": {
+          "description": "Guard questions as dialogs. off (default, owner 17.12): no guard opens Claude Code's permission dialog; a step that would ask is refused with one line naming the owner question to put in the chat, and the orchestrator asks there and waits. on: those steps open the dialog as before. Hard denials stay denials either way.",
+          "default": "off",
+          "enum": [
+            "off",
+            "on"
+          ]
+        },
+        "mode": {
+          "description": "When you are away. ask: every guard question in the main session is Claude Code's dialog (as before). queue: no dialog ever; the guard denies the line and queues it as an owner question ask-<n> with the exact command, and the orchestrator works on with everything else. night: queue inside the night window (limits.nightWindow), ask outside it. `ravenseat away on|off` switches queue on and off by hand whatever this says. You answer the questions in /ravenseat:decide or on the board, and `ravenseat away apply --by owner` runs the approved lines once.",
+          "default": "ask",
+          "enum": [
+            "ask",
+            "night",
+            "queue"
+          ]
+        },
+        "ownerLine": {
+          "description": "Owner calls with a stale owner line. log: a --by owner call whose --owner-said is not your newest chat line, does not name the ids it acts on, or quotes a line over 30 minutes old runs, and one note line records it. strict: the same, except that a line over 30 minutes old is refused with text. ask: such a call opens Claude Code's dialog as before.",
+          "default": "log",
+          "enum": [
+            "log",
+            "strict",
+            "ask"
+          ]
+        },
+        "protectedGrantDialog": {
+          "description": "Dialog on protected-file grants. off (default, owner 17.12): a --by owner grant of a protected file (edit --add-files, --files or --json, add --file, resolve of a file-grant question) passes on your chat line like any other owner call. on: such a grant asks in Claude Code's dialog even when --owner-said quotes your latest chat line, and the dialog names this setting. add --file (its task file is read at run time), a folder, a glob, a path that is not plain, a file list known only at run time, a bulk decide, an ask-<n> line and the critical steps (push, deploy, migration) still ask.",
+          "default": "off",
+          "enum": [
+            "on",
+            "off"
+          ]
+        }
+      }
+    },
+    "architectureRules": {
+      "description": "Architecture rules. Short rules written into every mission and cloud mission, in the project's own words.",
+      "default": [],
+      "type": "array"
+    },
+    "areas": {
+      "description": "Areas. The areas of the product in the plan register. Projects with no area need no entry: they show as without-area. The old name modules still works.",
+      "default": [
+        {
+          "oid": "example",
+          "title": "Example",
+          "description": "Example area, give it a new name or delete it"
+        }
+      ],
+      "type": "array"
+    },
+    "attempts": {
+      "type": "object",
+      "properties": {
+        "reservationTtlMin": {
+          "description": "Reservation expires after (minutes). A reservation with no start for this long counts as expired, and the next start takes a new attempt.",
+          "default": 30,
+          "type": "integer"
+        }
+      }
+    },
+    "autonomy": {
+      "type": "object",
+      "properties": {
+        "transitions": {
+          "description": "Deterministic steps pulse-check takes by itself. off (the default): pulse-check only names the next command. safe or full: a DONE delivery whose RESULT line has head= equal to its branch tip, gates TARGETED or OK and no owner questions is received by pulse-check itself (the same receive, once per task and head); anything else keeps its RECEIVE line.",
+          "default": "off",
+          "enum": [
+            "off",
+            "safe",
+            "full"
+          ]
+        }
+      }
+    },
+    "awayLoop": {
+      "type": "object",
+      "properties": {
+        "maxHours": {
+          "description": "Retired: ignored, now always 10. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always 10. ravenseat settings prune removes it."
+        },
+        "offer": {
+          "description": "Offer an away loop. When you say you are leaving, the orchestrator asks once whether to keep the queue moving with a recurring check (ravenseat pulse-check --until <now + hours>). It ends itself then, or when you write again. Off: no offer.",
+          "default": false,
+          "type": "boolean"
+        }
+      }
+    },
+    "baseBranch": {
+      "description": "Base branch. The integration branch: every track is merged here, and this is what is pushed in batches.",
+      "default": "main",
+      "type": "string"
+    },
+    "baseGate": {
+      "type": "object",
+      "properties": {
+        "commands": {
+          "description": "Base gate commands. Empty = the quick gates. A list runs after the quick gates (for example the full gate).",
+          "default": null
+        },
+        "enabled": {
+          "description": "Base gate after merge. After a merge the base branch's new tip is checked; a red base stops further merges until it is green again.",
+          "default": "auto",
+          "enum": [
+            "auto",
+            true,
+            false
+          ]
+        },
+        "flakyRerun": {
+          "description": "Rerun a red base gate once. A red base gate reruns only the failed commands once on the same commit; green then is a flaky finding.",
+          "default": true,
+          "type": "boolean"
+        },
+        "tailLines": {
+          "description": "Retired: ignored, now always 40. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always 40. ravenseat settings prune removes it."
+        },
+        "timeoutSec": {
+          "description": "Gate time limit (seconds). The timeout for the whole base gate that runs after a merge, shared by its commands (900 by default); a track's own gate run uses it too unless gates.timeoutSec is set. Raise it when your gates keep timing out.",
+          "default": 900,
+          "type": "integer"
+        }
+      }
+    },
+    "board": {
+      "type": "object",
+      "properties": {
+        "blockedColumn": {
+          "description": "Retired: ignored, now always no Blocked column. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always no Blocked column. ravenseat settings prune removes it."
+        },
+        "demoOffer": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "editor": {
+          "description": "Open files in an editor. Off (the default) keeps file paths on the board plain text. vscode, cursor or zed makes a file:line in a review finding, a merge conflict file and an owned file in the detail panel a link that opens it in that editor.",
+          "default": "off",
+          "enum": [
+            "off",
+            "vscode",
+            "cursor",
+            "zed"
+          ]
+        },
+        "hideKey": {
+          "description": "Keep the board key from Claude. The board opens itself in your browser with its key and prints the link without it; ravenseat board open opens it again. A write without the Origin of the board (a script, not the browser) is refused.",
+          "default": true,
+          "type": "boolean"
+        },
+        "mascot": {
+          "description": "Retired: ignored, now always chatty (each viewer picks in the gear; queue-board.mjs --mascot still overrides). ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always chatty (each viewer picks in the gear; queue-board.mjs --mascot still overrides). ravenseat settings prune removes it."
+        },
+        "nextStepHints": {
+          "description": "Retired: ignored, now always no tab hints. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always no tab hints. ravenseat settings prune removes it."
+        },
+        "palette": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "panelMode": {
+          "description": "Retired: ignored, now always float. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always float. ravenseat settings prune removes it."
+        },
+        "port": {
+          "description": "Board port. The local port the board listens on (2000 by default). Change it when another program already uses that port.",
+          "default": 2000,
+          "type": "integer"
+        },
+        "quickFilters": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "shortcuts": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "showCloud": {
+          "description": "Retired: ignored, now always the Cloud tab comes with features.cloud. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always the Cloud tab comes with features.cloud. ravenseat settings prune removes it."
+        },
+        "sinceLast": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "sinceLastWindow": {
+          "description": "Retired: ignored, now always last-seen (each viewer can switch on the band). ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always last-seen (each viewer can switch on the band). ravenseat settings prune removes it."
+        },
+        "structuredSearch": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "timeline": {
+          "description": "Timeline tab. A Timeline tab: what ran in the last day and what runs now, then the plan played forward as rough bars per focus step (or per project), with a now line, a table view, and the tasks that cannot start with the reason. Read only. On in full mode, off in lite.",
+          "default": true,
+          "type": "boolean"
+        },
+        "timelineDrag": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "timelineDragPreview": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "timelineHorizonDays": {
+          "description": "Retired: ignored, now always 3. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always 3. ravenseat settings prune removes it."
+        },
+        "timelineRows": {
+          "description": "Retired: ignored, now always step (each viewer can switch on the tab). ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always step (each viewer can switch on the tab). ravenseat settings prune removes it."
+        },
+        "timelineUncertainty": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "title": {
+          "description": "Board title. The title in the board's header and browser tab.",
+          "default": "Queue board",
+          "type": "string"
+        },
+        "titleCount": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "updateCheck": {
+          "default": true,
+          "type": "boolean"
+        }
+      }
+    },
+    "branchPrefix": {
+      "description": "Branch prefix. Queue tasks run on branches named <prefix><task id>.",
+      "default": "queue/",
+      "type": "string"
+    },
+    "capacity": {
+      "type": "object",
+      "properties": {
+        "acknowledgeMultiAccountTerms": {
+          "description": "Acknowledge external multi-account terms warning. Acknowledges the provider terms-of-service warning shown in doctor when tracks.launch or capacity.providerCommand is configured.",
+          "default": false,
+          "type": "boolean"
+        },
+        "planName": {
+          "description": "Subscription name. The subscription name used in the capacity text.",
+          "default": null
+        },
+        "providerCommand": {
+          "description": "External capacity provider command. Optional argv list (string[], no shell string) returning ravenseat.capacity.v1 JSON to cap fill slots. Strictly fail-open.",
+          "default": null
+        },
+        "providerTimeoutSec": {
+          "description": "Capacity provider timeout (seconds). Per-call time limit for capacity.providerCommand (1 to 30 seconds, default 10).",
+          "default": 10,
+          "type": "integer"
+        },
+        "resetClock": {
+          "description": "Weekly quota reset time. The time the weekly quota resets, \"HH:MM\".",
+          "default": null
+        },
+        "resetDay": {
+          "description": "Weekly quota reset day. The day the weekly quota resets, 0-6 with 0 = Sunday. Empty = the reset from Claude's own reading (the status line); without one the day is unknown.",
+          "default": null
+        },
+        "timeZone": {
+          "description": "Weekly quota time zone. The IANA time zone of the reset, like \"Europe/Berlin\". Empty = the machine's own.",
+          "default": null
+        }
+      }
+    },
+    "catalog": {
+      "type": "object",
+      "properties": {
+        "captureAnswers": {
+          "description": "Owner answers into the catalog. explicit: `resolve --keep` and \"Keep as design choice\" in Decisions turn your answer into a proposed design choice that you accept yourself. suggest: also marks the questions that read like a lasting rule. off: never, and `catalog propose` refuses too.",
+          "default": "explicit",
+          "enum": [
+            "off",
+            "explicit",
+            "suggest"
+          ]
+        },
+        "checkStop": {
+          "description": "Stop the merge on a rule in mode stop. A rule with `mode: stop` of a choice the owner accepted stops the merge when an added line breaks it (`merge --allow-catalog` overrides, logged). Off by default: the rule is then a warning.",
+          "default": false,
+          "type": "boolean"
+        },
+        "checks": {
+          "description": "Check rules of the design choices. Receive tries the `check:` rule of each design choice on the delivery's added lines in the choice's paths. An accepted choice gives a CATALOG line, a proposed one a NOTE. It stops nothing unless catalog.checkStop is on.",
+          "default": true,
+          "type": "boolean"
+        },
+        "depsExcerpt": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "doctor": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "excerptTokens": {
+          "description": "Retired: ignored, now always 1500. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always 1500. ravenseat settings prune removes it."
+        },
+        "gateAfter": {
+          "description": "Retired: ignored, now always 3 (only with learning.proposals on). ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always 3 (only with learning.proposals on). ravenseat settings prune removes it."
+        },
+        "index": {
+          "description": "Code index for the catalog excerpt. Builds an index of the code's exports (JS/TS) at receive and for each mission, cached by file sha in the data folder. The excerpt then gets the helpers tagged `@shared` in the task's folders, and the review package the new names that are close to an existing export (V1b). `ravenseat catalog find` works without it.",
+          "default": false,
+          "type": "boolean"
+        },
+        "missionExcerpt": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "planLinks": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "reviewExcerpt": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "stackFacts": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        }
+      }
+    },
+    "claudeFingerprint": {
+      "description": "Claude setup fingerprint. Receive warns when your own Claude setup (~/.claude) changed while a track ran. Only hashes are stored.",
+      "default": true,
+      "type": "boolean"
+    },
+    "client": {
+      "type": "object",
+      "properties": {
+        "canary": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "shapeLog": {
+          "description": "Retired: ignored, now always off (the shape log is gone). ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always off (the shape log is gone). ravenseat settings prune removes it."
+        },
+        "waitingLine": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        }
+      }
+    },
+    "clients": {
+      "type": "object",
+      "properties": {
+        "antigravity": {
+          "type": "object",
+          "properties": {
+            "autoLaunch": {
+              "description": "Launch Antigravity tasks in the background. Off (default): an Antigravity task waits for a hand run. On: fill launches a ready Antigravity task (read-only, class U only) through clients.antigravity.launch or tracks.launch.",
+              "default": false,
+              "type": "boolean"
+            },
+            "launch": {
+              "description": "Antigravity task launcher command. Optional argv list (string[], no shell string) for Antigravity tasks only, used instead of tracks.launch when clients.antigravity.autoLaunch is on. Empty/null = tracks.launch.",
+              "default": null
+            }
+          }
+        },
+        "codex": {
+          "type": "object",
+          "properties": {
+            "autoLaunch": {
+              "description": "Launch Codex tasks in the background. Off (default): a Codex task waits for a hand run (ravenseat pick). On: fill launches a ready Codex task (read-only, class U only) through clients.codex.launch or tracks.launch; Claude tasks keep their Agent line.",
+              "default": false,
+              "type": "boolean"
+            },
+            "launch": {
+              "description": "Codex task launcher command. Optional argv list (string[], no shell string) for Codex tasks only, used instead of tracks.launch when clients.codex.autoLaunch is on. Empty/null = tracks.launch.",
+              "default": null
+            }
+          }
+        }
+      }
+    },
+    "cloud": {
+      "type": "object",
+      "properties": {
+        "bundleMax": {
+          "description": "Tasks per session. At most this many tasks in one cloud session, run one after another (4 by default).",
+          "default": 4,
+          "type": "integer"
+        },
+        "collect": {
+          "description": "When a session has finished. off: you run the steps. ask: the orchestrator asks. auto: it fetches and runs the local gates without asking.",
+          "default": "ask",
+          "enum": [
+            "off",
+            "ask",
+            "auto"
+          ]
+        },
+        "deleteBranch": {
+          "description": "Remove the branch after the merge. The session's branch is removed from the remote after the merge.",
+          "default": true,
+          "type": "boolean"
+        },
+        "fireUrl": {
+          "description": "Routine URL. The scheduled task `cloud send` fires with start routine. The token is only ever in the environment.",
+          "default": null
+        },
+        "maxSessions": {
+          "description": "Sessions at once. Cloud sessions at once. They all count against your plan's usage limits.",
+          "default": 3,
+          "type": "integer"
+        },
+        "offerOnLeave": {
+          "description": "Offer sessions when I leave. The orchestrator offers cloud-go once when you say you are leaving.",
+          "default": true,
+          "type": "boolean"
+        },
+        "send": {
+          "description": "Send suitable tasks automatically. off: you start cloud sessions yourself (cloud-start or cloud send). auto: ravenseat fill sends suitable tasks to your cloud routine automatically up to cloud.maxSessions when cloud.start is routine, the base is pushed and fireUrl and RAVENSEAT_CLOUD_TOKEN are set (--local-only skips it for one fill).",
+          "default": "off",
+          "enum": [
+            "off",
+            "auto"
+          ]
+        },
+        "sendClasses": {
+          "description": "Classes for automatic cloud send. Which task classes cloud.send auto may send to a cloud routine (K and U by default; cloudSuitable never allows D or D+ regardless of this list).",
+          "default": [
+            "K",
+            "U"
+          ],
+          "type": "array"
+        },
+        "start": {
+          "description": "How a session starts. terminal: cloud-start in your terminal. routine: a scheduled task (see `ravenseat cloud setup`).",
+          "default": "terminal",
+          "enum": [
+            "terminal",
+            "routine"
+          ]
+        }
+      }
+    },
+    "cloudHidden": {
+      "description": "Paths hidden from the cloud. Paths a cloud session cannot see (for example gitignored folders); a mission that points there is stopped.",
+      "default": [],
+      "type": "array"
+    },
+    "codeMode": {
+      "type": "object",
+      "properties": {
+        "policy": {
+          "description": "Say when Claude Code's Code Mode is on. Doctor shows one INFO row while Code Mode is on (CLAUDE_CODE_EXPERIMENTAL_CODE_MODE in the environment or in ~/.claude/settings.json; Ravenseat only reads it, never sets it): what it means for the guards and the cost figures. warn shows the row, off hides it.",
+          "default": "warn",
+          "enum": [
+            "warn",
+            "off"
+          ]
+        }
+      }
+    },
+    "commits": {
+      "type": "object",
+      "properties": {
+        "signTimeoutSec": {
+          "description": "Commit signing time limit (seconds). With commit.gpgsign on, a ravenseat commit is stopped after this long with one COMMIT SIGNING line, so a signing prompt in a hidden shell cannot hang a merge. 5 to 600; another value means 60.",
+          "default": 60,
+          "type": "integer"
+        },
+        "trailers": {
+          "description": "Trailers on merge commits. Lines in \"Token: value\" form (for example \"Signed-off-by: Name <mail>\") added once each to ravenseat's merge commit messages. A line in another form is left out, and doctor names it. Empty = none.",
+          "default": [],
+          "type": "array"
+        }
+      }
+    },
+    "communication": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "description": "Writing style. How the orchestrator writes to you (the style lines in your CLAUDE.queue.md). coworker: answer first, short, plain words, plus a calm coworker's voice used sparingly. engineer: the same rules, all technical. default: no style lines.",
+          "default": "coworker",
+          "enum": [
+            "default",
+            "coworker",
+            "engineer"
+          ]
+        }
+      }
+    },
+    "compact": {
+      "type": "object",
+      "properties": {
+        "focus": {
+          "description": "Retired: ignored, now always on (a typed /compact <focus> is still used instead). ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on (a typed /compact <focus> is still used instead). ravenseat settings prune removes it."
+        }
+      }
+    },
+    "contextGuard": {
+      "type": "object",
+      "properties": {
+        "blockOtherChats": {
+          "description": "Stop other chats at 400k. Chats that are not the orchestrator are stopped at 400k context instead of only getting the notice.",
+          "default": false,
+          "type": "boolean"
+        },
+        "stopOrchestratorK": {
+          "description": "Orchestrator stop (thousand tokens). The orchestrator's messages are blocked from this context size until the session is compacted (\"continue:\" sends one anyway). 0 = off. The CONTEXT_STOP_ORCHESTRATOR variable wins.",
+          "default": 550,
+          "type": "integer"
+        },
+        "windDownK": {
+          "description": "Orchestrator wind-down (thousand tokens). From this context size the orchestrator starts no new tasks (start, fill and next refuse with exit 6) until the session is compacted. 0 = off, and a wind-down set earlier no longer refuses. The CONTEXT_WIND_DOWN variable wins.",
+          "default": 350,
+          "type": "integer"
+        }
+      }
+    },
+    "controlFiles": {
+      "type": "object",
+      "properties": {
+        "fingerprint": {
+          "description": "Control file fingerprint. Fill and start record a short hash of each main tree control file; receive warns (CONTROL FILES CHANGED) about a change that no commit explains. Only hashes are stored. Always on: the code ignores an off value in queue.config.json, and doctor names it in one INFO line.",
+          "default": true,
+          "type": "boolean"
+        },
+        "guard": {
+          "description": "Control file write guard. Queue agents may not write the main tree's queue.config.json, .claude/, CLAUDE*.md, .git/hooks/, .git/config or the plugin's scripts, with the file tools or the shell. Their own worktree copies stay free; the main session is not affected. Always on: the code ignores an off value in queue.config.json, and doctor names it in one INFO line.",
+          "default": true,
+          "type": "boolean"
+        }
+      }
+    },
+    "cost": {
+      "type": "object",
+      "properties": {
+        "contextThresholdK": {
+          "description": "Context threshold (thousand tokens). In ravenseat cost, the share of cost from turns whose context is above this many thousand tokens. A measurement only.",
+          "default": 200,
+          "type": "integer"
+        }
+      }
+    },
+    "costGuard": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "description": "Retired: ignored, now always off (the cost guard is retired; limits.dailyBudget still applies). ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always off (the cost guard is retired; limits.dailyBudget still applies). ravenseat settings prune removes it."
+        }
+      }
+    },
+    "dataFolder": {
+      "description": "Data folder. Where the queue, the plan register and the logs live, relative to the project root (gitignored).",
+      "default": "scripts/.queue",
+      "type": "string"
+    },
+    "dbGuard": {
+      "type": "object",
+      "properties": {
+        "localOnly": {
+          "description": "Probe gates only against a local database. Off by default. On: a database probe gate (pg_prove, supabase test db, sqlx test) whose database URL or host is not localhost, 127.0.0.1, ::1 or a Docker service name is refused, red with one line.",
+          "default": false,
+          "type": "boolean"
+        }
+      }
+    },
+    "decisionSignals": {
+      "type": "object",
+      "properties": {
+        "bigDiffLines": {
+          "description": "Retired: ignored, now always 300. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always 300. ravenseat settings prune removes it."
+        },
+        "deleteMin": {
+          "description": "Retired: ignored, now always 3. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always 3. ravenseat settings prune removes it."
+        },
+        "enabled": {
+          "description": "Spot choices at receive. Receive reads the diff for a new package, a migration or schema file, deleted files and choices with no Assumptions, and marks each one not asked when no owner question names it. One line, a time log row and an entry in Decided for you. Never a stop. Off: none of it.",
+          "default": true,
+          "type": "boolean"
+        }
+      }
+    },
+    "dependencyFiles": {
+      "description": "Dependency files. A task that changes a dependency file it does not own: stop like a protected path, or warn.",
+      "default": "stop",
+      "enum": [
+        "stop",
+        "warn"
+      ]
+    },
+    "deployCommands": {
+      "description": "Deploy commands. The push guard asks before any command that starts with one of these. Empty = off.",
+      "default": [],
+      "type": "array"
+    },
+    "deps": {
+      "type": "object",
+      "properties": {
+        "audit": {
+          "description": "Dependency audit against OSV.dev. manual: `ravenseat catalog deps --audit` asks OSV.dev about the public packages in your lockfiles (ecosystem, name and version only), when you run it, and the Checks tab shows a card for what it found. off: the command refuses and there is no card. Nothing is ever checked automatically.",
+          "default": "manual",
+          "enum": [
+            "manual",
+            "off"
+          ]
+        },
+        "auditStop": {
+          "description": "Stop a merge on a vulnerable package (later). Reserved for a later step: a merge that adds or changes a package with a known high hole would stop. Not wired yet, so it does nothing today. Off, since it can stop work.",
+          "default": false,
+          "type": "boolean"
+        },
+        "privateScopes": {
+          "description": "Private package names the audit never sends. Names or prefixes that never leave this machine, besides what the lockfile shows is private (workspace, file:, link:, git, a local path, another registry): \"@acme\" holds back @acme/ui, \"github.com/acme\" a Go module path, \"acme-*\" a prefix. Use it for internal packages published under a public registry name.",
+          "default": [],
+          "type": "array"
+        }
+      }
+    },
+    "doctor": {
+      "type": "object",
+      "properties": {
+        "installCheck": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        }
+      }
+    },
+    "documentFolders": {
+      "description": "Document folders. The folders the plan register looks for documents in.",
+      "default": [
+        "docs"
+      ],
+      "type": "array"
+    },
+    "documents": {
+      "type": "object",
+      "properties": {
+        "secretsManifest": {
+          "description": "Vendors in use. A file listing the vendors actually in use. Empty = no filtering.",
+          "default": null
+        },
+        "vendorSwitches": {
+          "description": "Planned vendor switches. Planned switches from one vendor to another.",
+          "default": [],
+          "type": "array"
+        },
+        "vendors": {
+          "description": "Vendors. Vendors and subprocessors checked against documents. Empty = off.",
+          "default": [],
+          "type": "array"
+        }
+      }
+    },
+    "doneCheck": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Run the done command. Receive and merge run a task's done command (done_when) in the track's worktree; red is a fix round. Off: it is not run anywhere, and receive and merge say so in one line.",
+          "default": true,
+          "type": "boolean"
+        },
+        "tailLines": {
+          "description": "Retired: ignored, now always 40. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always 40. ravenseat settings prune removes it."
+        },
+        "timeoutSec": {
+          "description": "Done command time limit (seconds). The timeout for one run of the task's done command; a run that takes longer is red.",
+          "default": 600,
+          "type": "integer"
+        }
+      }
+    },
+    "events": {
+      "type": "object",
+      "properties": {
+        "filter": {
+          "description": "Event stream filter. Event names forwarded to events.onEventCommand. Empty list forwards every event.",
+          "default": [],
+          "type": "array"
+        },
+        "onEventCommand": {
+          "description": "External event stream command. Optional argv list (string[], no shell string) invoked asynchronously and non-blocking with ravenseat.event.v1 NDJSON on stdin.",
+          "default": null
+        },
+        "timeoutSec": {
+          "description": "Event stream timeout (seconds). Per-invocation time limit for events.onEventCommand (1 to 30 seconds, default 5).",
+          "default": 5,
+          "type": "integer"
+        }
+      }
+    },
+    "excludeBranches": {
+      "description": "Branches outside the queue. Branches never counted as queue branches, in addition to the base branch.",
+      "default": [
+        "main",
+        "master"
+      ],
+      "type": "array"
+    },
+    "features": {
+      "type": "object",
+      "properties": {
+        "cloud": {
+          "description": "Cloud sessions. Tracks in cloud sessions: the Cloud tab, the cloud filter and the cloud commands.",
+          "default": false,
+          "type": "boolean"
+        },
+        "focus": {
+          "description": "Focus tab. The Focus tab on the board, with the focus steps and their tasks. On in full mode. Off in lite, which has no focus steps, so the tab would stay empty. The ravenseat focus command works either way.",
+          "default": true,
+          "type": "boolean"
+        },
+        "follow": {
+          "description": "Follow-up entries. The follow-up page, the follow commands and their lines in show and pulse.",
+          "default": false,
+          "type": "boolean"
+        },
+        "plans": {
+          "description": "Plans room. The Plans room on the board. On by default in both modes; the CLI plan register always works.",
+          "default": true,
+          "type": "boolean"
+        },
+        "plans.documents": {
+          "description": "Documents surface. The Documents and agreements surface in Plans, with the documents the plan register tracks. Off by default; it shows only while features.plans is on.",
+          "default": false,
+          "type": "boolean"
+        },
+        "plans.inbox": {
+          "description": "Retired: ignored, now always on while features.plans is on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on while features.plans is on. ravenseat settings prune removes it."
+        },
+        "plans.launch": {
+          "description": "Launch surface. The Launch surface in Plans, with what stands between the plan and launch. Off by default; it shows only while features.plans is on.",
+          "default": false,
+          "type": "boolean"
+        },
+        "plans.legal": {
+          "description": "Legal surface. The Legal surface in Plans, with the legal points of the plan register. Off by default: turn it on when the project keeps legal points. It shows only while features.plans is on.",
+          "default": false,
+          "type": "boolean"
+        },
+        "statistics": {
+          "description": "Statistics tab. The Statistics tab on the board. On by default; off only hides the tab, and the time log is written as before.",
+          "default": true,
+          "type": "boolean"
+        }
+      }
+    },
+    "fixPlateau": {
+      "description": "Ask when a fix round stalls. Before a fix round, ask when the previous one committed nothing or the check fails the same way. Off by default: the fix-round cap still bounds the rounds.",
+      "default": false,
+      "type": "boolean"
+    },
+    "fixRound": {
+      "type": "object",
+      "properties": {
+        "continueMaxContextK": {
+          "description": "Continue only under this context (thousand tokens). A fix round goes to a new agent when the one that delivered had more context than this at its last stop. 0 = no cap.",
+          "default": 200,
+          "type": "integer"
+        },
+        "continueWithinMin": {
+          "description": "Continue the agent for a fix round (minutes). A fix round goes to the agent that delivered when it stopped at most this many minutes ago (warm cache). 0 = always a new agent.",
+          "default": 60,
+          "type": "integer"
+        }
+      }
+    },
+    "focus": {
+      "type": "object",
+      "properties": {
+        "continueWhenEmpty": {
+          "description": "Retired: ignored, now always off (a focus can still say --continue-when-empty on). ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always off (a focus can still say --continue-when-empty on). ravenseat settings prune removes it."
+        },
+        "restDefault": {
+          "description": "Retired: ignored, now always fill (a focus can still say --rest wait). ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always fill (a focus can still say --rest wait). ravenseat settings prune removes it."
+        }
+      }
+    },
+    "fold": {
+      "type": "object",
+      "properties": {
+        "auto": {
+          "description": "Fold related work into tasks. At add, a new waiting task whose files fall inside a waiting task's owned files is folded in as a part; a weaker fit prints a FOLD SUGGESTION. At fill, such items are swept into a task just before it starts; a running task never takes a fold. At a fix round the open deferred LOW findings ride the round. Off: no fold, as before.",
+          "default": false,
+          "type": "boolean"
+        }
+      }
+    },
+    "gateEvidence": {
+      "type": "object",
+      "properties": {
+        "external": {
+          "description": "External checks that count. The GitHub check names (workflow or job) whose green run on the same commit counts as the full gate in mode external. Empty = none counts, and the full gate runs here.",
+          "default": [],
+          "type": "array"
+        },
+        "mode": {
+          "description": "Gate evidence. Who is trusted that the checks passed: Ravenseat running them itself (own), your CI (external), or the track's own word (off). Own is the default, because a track could write a green result it never got. Own: receive and merge run the gates themselves and check your answers and edits against the owner log. External: a green CI check on the same commit counts as the full gate. Off: the track's own word counts.",
+          "default": "own",
+          "enum": [
+            "own",
+            "external",
+            "off"
+          ]
+        }
+      }
+    },
+    "gateQueue": {
+      "type": "object",
+      "properties": {
+        "agingMin": {
+          "description": "Longest wait in the gate queue (minutes). Base runs go first in the gate queue. A run that has waited this long counts as a base run, so it is never starved.",
+          "default": 10,
+          "type": "integer"
+        },
+        "enabled": {
+          "description": "Queue for heavy gates. A heavy gate run waits for a slot shared by the whole machine, across worktrees and projects.",
+          "default": true,
+          "type": "boolean"
+        },
+        "fastMaxFiles": {
+          "description": "Fast lane: most test files. A targeted vitest run naming at most this many test files gets the fast lane.",
+          "default": 5,
+          "type": "integer"
+        },
+        "fastMaxMin": {
+          "description": "Fast lane: longest run (minutes). A run in the fast lane that runs longer than this is ended (exit 124) with a line saying to run it in the normal line.",
+          "default": 5,
+          "type": "integer"
+        },
+        "fastSlots": {
+          "description": "Fast lane slots. Slots of their own for `ravenseat heavy` on a vitest run that names a few test files, so a short targeted run never waits behind quick or full gates. 0 = no fast lane (QUEUE_FAST_LANE=off does the same for one run).",
+          "default": 1,
+          "type": "integer"
+        },
+        "heavyAfterSec": {
+          "description": "Heavy after (seconds). A gate counts as heavy when the longest of its last 8 complete runs of the same kind took at least this long.",
+          "default": 120,
+          "type": "integer"
+        },
+        "maxWaitMin": {
+          "description": "Longest wait for a gate slot or the evidence lock (minutes). A gate run that waits this long for a slot or the evidence lock ends NOT COMPLETED (not green, not red) and names who held it. The wait does not count against the run's time budget. 0 = the budget, counted from the wait's start, ends the wait.",
+          "default": 30,
+          "type": "integer"
+        },
+        "priority": {
+          "description": "Order in the gate queue. Who takes the next free gate slot. classes: base runs, then receives, then track runs, and a run that waited agingMin counts as base. merge-first: merges, base gates and receives always go before track runs. fifo: first come, first served. In every mode the slot wait is reported apart and does not count against the run's time budget (it still ends at maxWaitMin, NOT COMPLETED, never red). A running gate is never stopped.",
+          "default": "classes",
+          "enum": [
+            "classes",
+            "merge-first",
+            "fifo"
+          ]
+        },
+        "slots": {
+          "description": "Heavy gate slots. How many heavy gate runs the whole machine runs at once (1 by default), so parallel tracks do not slow each other down. Raise it when the machine has room.",
+          "default": 1,
+          "type": "integer"
+        },
+        "staleMin": {
+          "description": "Slot stale after (minutes). A run holding a slot touches it every 30 s. A slot whose heartbeat has stopped this long is taken over by the next run, also when the holder's process still exists. 0 = no heartbeat, a slot is taken over after 3 hours.",
+          "default": 5,
+          "type": "integer"
+        },
+        "stuckMin": {
+          "description": "Gate holder stuck after (minutes). A run holding a gate slot with no output and no child CPU this long is shown as STUCK with its pid and command. Nothing is stopped automatically. 0 = never.",
+          "default": 20,
+          "type": "integer"
+        }
+      }
+    },
+    "gateTemp": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Temp folder per gate run. Each gate run gets its own temp folder, removed afterwards, so what the tests leave goes with it.",
+          "default": true,
+          "type": "boolean"
+        }
+      }
+    },
+    "gates": {
+      "type": "object",
+      "properties": {
+        "brokenVerdict": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "budgetCeilingSec": {
+          "description": "Gate time limit ceiling (seconds). The most a quick gate command's time limit from its pick (gates.dynamicBudget) can grow to; never under the command's own limit.",
+          "default": 5400,
+          "type": "integer"
+        },
+        "byClass": {
+          "description": "Quick gate per risk class. Optional command lists per task class ({ \"U\": [...], \"K\": [...], \"D\": [...], \"D+\": [...] }) for the quick gate receive and merge run on one track. A class with no entry runs gates.quick. A track whose changes touch a protected path runs the D+ list. The full gate, the base gate and pre-push never read it.",
+          "default": {},
+          "type": "object"
+        },
+        "clean": {
+          "type": "object",
+          "properties": {
+            "copy": {
+              "description": "How the clean copy is made. Worktree: git worktree add --detach, which keeps .git for tests that call git and handles Git LFS. Archive: git archive, a plain copy of the files with no .git.",
+              "default": "worktree",
+              "enum": [
+                "worktree",
+                "archive"
+              ]
+            },
+            "dependencies": {
+              "description": "Dependencies in the clean copy. Link: the shared folders (sharedLinks, such as node_modules) are linked into the copy, about 2 seconds. Install: a frozen install from the commit's lockfile (npm ci, pnpm, yarn or bun), 25 to 60 seconds, and it runs install scripts. Auto: install only when the commit's lockfile differs from the one the linked folder was installed from.",
+              "default": "link",
+              "enum": [
+                "link",
+                "install",
+                "auto"
+              ]
+            },
+            "include": {
+              "description": "Ignored files copied into the clean copy. Ignored files or folders the tests need, copied from the worktree into the clean copy (for example .env.test). Never an absolute path, .., .git, a key or token file, or an env file that may hold real keys: the gate runs with secrets taken out of its environment, and a file must not bring them back.",
+              "default": [],
+              "type": "array"
+            },
+            "keepOnRed": {
+              "description": "Keep a red clean copy. Keep the copy of a red clean run for inspection. The next clean run or the doctor removes it after gates.clean.sweepAfterHours.",
+              "default": false,
+              "type": "boolean"
+            },
+            "kinds": {
+              "description": "Gate runs that use a fresh copy of the repo. full: the gate on the delivered tip before merge (receive). base: the gate on the merge commit. push: the full gate in the main checkout before a batch push. A track's own run in its worktree never uses it.",
+              "default": [
+                "full"
+              ],
+              "type": "array"
+            },
+            "sweepAfterHours": {
+              "description": "Remove old clean copies after (hours). A clean copy whose run has ended is removed after this many hours by the next clean run or the doctor, links first. A copy that cannot be removed stays and the doctor warns.",
+              "default": 1,
+              "type": "integer"
+            }
+          }
+        },
+        "deltaProof": {
+          "description": "Faster push proof when only tests or docs changed. When only tests and docs changed since a commit with a green full gate, `ravenseat gates --delta` runs the quick gates against that commit (the changed tests) and the push check accepts it, saying what was proven. Off: a full run on exactly the tip is needed.",
+          "default": true,
+          "type": "boolean"
+        },
+        "dynamicBudget": {
+          "description": "Gate time limit from the pick size. A quick gate command that prints its pick (scripts/test-changed.mjs --gate) gets the pick x the p90 seconds per file of the test run log (77 s with too few runs) x a load factor, or for a full-suite pick the p90 of the full runs x 1.25 (75 min with too few), between its own time limit and the ceiling below. A fixed gates.timeoutSec stays fixed. Off: the fixed limit only.",
+          "default": true,
+          "type": "boolean"
+        },
+        "failFast": {
+          "description": "Stop a full gate at its first red command. On: a `gates --full` run starts no command after the first red or timed-out one; each skipped command gets a SKIPPED line, the run stays red and gets no flaky rerun. Off (the default): every command runs.",
+          "default": false,
+          "type": "boolean"
+        },
+        "fixWithoutTestWarning": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "flakyRerun": {
+          "description": "Rerun red gate commands once. A red gate in a track reruns only its red commands once on the same commit. Green then counts as flaky.",
+          "default": true,
+          "type": "boolean"
+        },
+        "flakyRerunFiles": {
+          "description": "Rerun only the red test files of a full run. A red full gate run (also in the main checkout) reruns only its failing test files once on the same commit, never the whole suite. Green then counts as flaky-green, with the files named on screen, in push-check and as findings. Off: a red full run stays red.",
+          "default": true,
+          "type": "boolean"
+        },
+        "flakyRerunMaxFiles": {
+          "description": "Most red test files to rerun. Above this many failing test files a full run is not rerun (\"too many red files to call it flaky\") and the red stands. At least 1.",
+          "default": 10,
+          "type": "integer"
+        },
+        "fromKnownBugs": {
+          "description": "Gates from known bugs. A known bug that can happen again becomes a gate task: propose (you approve), auto or off.",
+          "default": "propose",
+          "enum": [
+            "propose",
+            "auto",
+            "off"
+          ]
+        },
+        "full": {
+          "description": "Full gate. The full set of commands receive and merge run. Empty = nothing runs and the gate counts as green, so set it up with `ravenseat kickstart gates --apply`.",
+          "default": [],
+          "type": "array"
+        },
+        "guardDir": {
+          "default": null
+        },
+        "noProgressMin": {
+          "description": "Gate no-progress limit (minutes). A gate step with no output for this long is stopped as STALLED (not completed, not red), the gate slot is freed and the rest of the run is not started. 0 = off.",
+          "default": 10,
+          "type": "integer"
+        },
+        "precheck": {
+          "description": "Precheck. The fail-fast checks before the full gate. Empty = the standard checks the project has; [] = no precheck.",
+          "default": null
+        },
+        "precheckBudgetSec": {
+          "description": "Precheck time limit (seconds). The timeout per precheck when the check sets none.",
+          "default": 120,
+          "type": "integer"
+        },
+        "progress": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "quarantine": {
+          "description": "Flaky-test quarantine. report: a gate red only in test files the owner listed in quarantine.json in the queue data folder (reason, owner, expiry) ends green with a note naming them, and a vitest worker RPC timeout with no failing test is a load note. An expired entry counts as red and pulse names it. off: every red blocks.",
+          "default": "off",
+          "enum": [
+            "off",
+            "report"
+          ]
+        },
+        "quick": {
+          "description": "Quick gate. The commands a track runs before delivery. Set them up with `ravenseat kickstart gates --apply`.",
+          "default": [],
+          "type": "array"
+        },
+        "raisePaths": {
+          "description": "Paths that raise a track to D+. Optional list of paths (folders end in /, globs allowed) whose change runs a track on the D+ list whatever its class. Empty (null): the protected paths. Set it when protectedPaths covers most of the code, so a small change there does not run the full D+ gate. The core floor (.claude/, CLAUDE.md, queue.config.json ...) always raises; the merge guard keeps reading protectedPaths.",
+          "default": null
+        },
+        "redOnBase": {
+          "description": "Prove that new tests catch the bug. Off until you set a test command, since Ravenseat must know how to run one test file. On: at receive, a track's new tests must pass with the change and at least one must fail without it, which shows the test really catches the bug. Only a warning, because a pure refactor rightly has no failing test. The two fix rows in this group need it.",
+          "default": null
+        },
+        "redOnBaseStrict": {
+          "description": "A fix needs a proven red test. Off by default: a fix task without a test that fails on the base gets one warning at receive. On: merge stops on it, and the owner can merge past it with --allow-no-test, which is logged. Needs gates.redOnBase.",
+          "default": false,
+          "type": "boolean"
+        },
+        "runner": {
+          "description": "Where the full gate runs. Worktree: the full gate before merge runs in the track's worktree, where untracked and ignored files and the shared node_modules can change the result (the evidence line says so). Clean: it runs in a fresh copy of the exact commit with dependencies linked (or installed) from the lockfile, so a green gate means this commit passed. Clean adds about 2 seconds with linked dependencies and can turn red when tests need an ignored local file; list those in gates.clean.include.",
+          "default": "worktree",
+          "enum": [
+            "worktree",
+            "clean"
+          ]
+        },
+        "targeted": {
+          "description": "Targeted quick gates ({base}). A gate command may hold `--changed {base}` (e.g. `npx vitest run --changed {base} --passWithNoTests`). In a quick or delta run with a base commit it gets that commit, so only the tests the change reaches run; a full run, or a run with no base, leaves that part out and runs the whole suite. Off: always the whole suite.",
+          "default": true,
+          "type": "boolean"
+        },
+        "testCovers": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "timeoutSec": {
+          "description": "Gate time limit for a track's own run (seconds). The timeout for the gate run a track starts itself; a gate over it is red. Empty = the gate time limit above (baseGate.timeoutSec); 0 = no limit.",
+          "default": null
+        }
+      }
+    },
+    "git": {
+      "type": "object",
+      "properties": {
+        "commitStyle": {
+          "description": "Merge commit subjects. plain (default): the queue subject. conventional: <type>(<area>): <title> (<id>), accepted by commitlint config-conventional.",
+          "default": "plain",
+          "enum": [
+            "plain",
+            "conventional"
+          ]
+        }
+      }
+    },
+    "gitSurface": {
+      "description": "Git hooks and config. Git hooks and git settings that run code (core.hooksPath and similar) are compared with what you accepted. Stop: a change stops receive and merge until you accept it. Warn: only a warning. Off: no check. The default is warn: a normal global git setting (core.editor, a system gitconfig) is a difference too, and a stop on it only cost time; stop brings the hard stop back.",
+      "default": "warn",
+      "enum": [
+        "stop",
+        "warn",
+        "off"
+      ]
+    },
+    "gitignoreCheck": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Project .gitignore check. Off by default. On: doctor checks that the project's own .gitignore, not only your global one, ignores what Ravenseat keeps local.",
+          "default": false,
+          "type": "boolean"
+        }
+      }
+    },
+    "guardLog": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Guard decision log. Every deny and ask from the push, write and read guard is one row in the time log: guard, rule, agent type, task and time, never the command. Doctor and the board count them per track.",
+          "default": true,
+          "type": "boolean"
+        }
+      }
+    },
+    "guards": {
+      "type": "object",
+      "properties": {
+        "agentNetwork": {
+          "description": "Agents and the network. Guarded agents' network calls (curl, wget, Invoke-WebRequest, gh writes, a pipe into a shell, npx of an unknown package): deny, ask (a question each time), or off (they run).",
+          "default": "deny",
+          "enum": [
+            "deny",
+            "ask",
+            "off"
+          ]
+        },
+        "agentPackages": {
+          "description": "Packages agents may run with npx. npm package names a guarded agent may run with npx although the project does not have them (not in package.json or node_modules/.bin), e.g. [\"cowsay\"]. Only npm name characters (a-z 0-9 @ / . _ -). The list only lifts the npx deny; an install stays denied.",
+          "default": [],
+          "type": "array"
+        },
+        "askRepeatHint": {
+          "description": "Hint when a guard asks the same again. When the push or write guard asks the same kind of question (the guard, the rule and the command shape) for the Nth time in one session, the question gets one extra line: what repeated, how often, and the smallest fix (the guard's own setting when the step is expected, or \"queue a fix\" for a false alarm; an allow rule in settings never stops a guard's question). Once per pattern per session. 0 = off.",
+          "default": 3,
+          "type": "number"
+        },
+        "onHookFailure": {
+          "description": "When a guard itself fails. What Claude Code does when the push guard or the write guard process fails (cannot start, crashes, times out, prints invalid output): block refuses the call (\"onFailure\": \"block\" on those two hooks), allow lets it run. The guards' own decisions are unchanged. A vendored install gets the value from setup; the plugin's hooks/hooks.json always blocks. The read guard always blocks when it fails, whatever this says (a private file must not reach an agent); the measurement hooks never block on failure.",
+          "default": "allow",
+          "enum": [
+            "block",
+            "allow"
+          ]
+        },
+        "promptShape": {
+          "description": "Deny dialog-prone command shapes. On (default): a shell command whose shape makes Claude Code open a permission dialog (command substitution, a heredoc, a script that writes files, a redirect into a file, a hand worktree removal, a hand process kill in the main session) is denied at once with the way around, so unattended work does not wait for your click. Off: these commands go to Claude Code's dialog as before.",
+          "default": true,
+          "type": "boolean"
+        },
+        "secretReads": {
+          "description": "Agents reading secrets. A guarded agent that prints secrets in a shell command (cat, type, Get-Content, head, tail or less of a .env file or a .pem/.key file, printenv, env or set with no arguments, Get-ChildItem env:): log (allowed, one row in the time log, shown on the Checks tab), block (denied, the agent is told to reference the variable instead, for example psql \"$DATABASE_URL\"), or off. The value would also land in the transcript (~/.claude/projects).",
+          "default": "log",
+          "enum": [
+            "block",
+            "log",
+            "off"
+          ]
+        },
+        "stateFiles": {
+          "description": "State file write guard. Queue agents may not write the queue's state files (queue.json, gate-evidence.json, base-health.json, the owner log and the catalog records) with Write or Edit; they change them through the ravenseat commands. Always on: the code ignores an off value in queue.config.json, and doctor names it in one INFO line.",
+          "default": true,
+          "type": "boolean"
+        },
+        "unreadCommand": {
+          "description": "Commands with a hidden program. A shell line whose program is only known at run time (a variable or $( ) as the command word, for example $x$y built from pieces) and has no push word left: agents (denied for queue agents, the main session runs it), all (also a question in the main session), or off (such a line runs; only one with the word push in it is stopped).",
+          "default": "agents",
+          "enum": [
+            "all",
+            "agents",
+            "off"
+          ]
+        }
+      }
+    },
+    "helpers": {
+      "type": "object",
+      "properties": {
+        "reviewer-challenger": {
+          "type": "object",
+          "properties": {
+            "classes": {
+              "default": [
+                "U"
+              ],
+              "type": "array"
+            },
+            "enabled": {
+              "default": true,
+              "type": "boolean"
+            },
+            "labels": {
+              "default": [
+                "bug"
+              ],
+              "type": "array"
+            }
+          }
+        },
+        "reviewer-design": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "type": "boolean"
+            },
+            "labels": {
+              "default": [
+                "visual"
+              ],
+              "type": "array"
+            },
+            "paths": {
+              "default": [],
+              "type": "array"
+            }
+          }
+        },
+        "reviewer-docs": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "default": false,
+              "type": "boolean"
+            },
+            "mostlyPaths": {
+              "default": [
+                "docs/",
+                "*.md"
+              ],
+              "type": "array"
+            }
+          }
+        },
+        "reviewer-gap": {
+          "type": "object",
+          "properties": {
+            "acceptance": {
+              "description": "Gap review for acceptance criteria. A task with acceptance criteria gets the gap reviewer at receive, even while reviewer-gap is off, with one reason line (\"acceptance: 3 criteria\"). It checks each criterion MET or NOT MET. Off: only the helper's own conditions.",
+              "default": true,
+              "type": "boolean"
+            },
+            "enabled": {
+              "default": false,
+              "type": "boolean"
+            },
+            "minMissionItems": {
+              "default": 8,
+              "type": "integer"
+            },
+            "plan": {
+              "default": true,
+              "type": "boolean"
+            }
+          }
+        },
+        "reviewer-light": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "type": "boolean"
+            },
+            "whenControlsMissing": {
+              "default": [
+                "K"
+              ],
+              "type": "array"
+            }
+          }
+        },
+        "reviewer-tests": {
+          "type": "object",
+          "properties": {
+            "classes": {
+              "default": [
+                "D",
+                "D+"
+              ],
+              "type": "array"
+            },
+            "enabled": {
+              "default": false,
+              "type": "boolean"
+            },
+            "labels": {
+              "default": [
+                "bug"
+              ],
+              "type": "array"
+            }
+          }
+        },
+        "triage": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "history": {
+      "type": "object",
+      "properties": {
+        "archiveDoneAfterDays": {
+          "description": "Archive done tasks after (days). Done and cancelled tasks untouched for this many days move from queue.json to queue-archive.json in the data folder, where info, explain, plans and statistics still find them. None keeps them all in queue.json.",
+          "default": 30,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "rotateTimeLog": {
+          "description": "Time log rotation. Monthly moves the time log to one archive per month next to it (times-2026-10.jsonl) on the first write of a new month; every reader that needs older rows reads the archives too. Off keeps one file that only grows.",
+          "default": "monthly",
+          "enum": [
+            "monthly",
+            "off"
+          ]
+        }
+      }
+    },
+    "hooks": {
+      "default": {},
+      "type": "object"
+    },
+    "hotspots": {
+      "description": "Hotspots. Shared config blocks parallel tracks break each other on; only an agreed change gets through. Empty = off.",
+      "default": [],
+      "type": "array"
+    },
+    "identity": {
+      "type": "object",
+      "properties": {
+        "allow": {
+          "description": "Accepted test-like identities. Git addresses the identity guard accepts although they look like a test identity. A missing identity is refused.",
+          "default": [],
+          "type": "array"
+        }
+      }
+    },
+    "indexFile": {
+      "description": "Document index. The index file make-index maintains. Empty turns the index off.",
+      "default": "docs/INDEX.md",
+      "type": "string"
+    },
+    "injection": {
+      "type": "object",
+      "properties": {
+        "ownerMark": {
+          "description": "Owner mark on missions. Each mission gets a mark of its own on the owner answers and orchestrator additions in it. Receive flags, as Suspicious content, a report that claims owner approval without that mark. A warning, never a stop. Off: no mark.",
+          "default": true,
+          "type": "boolean"
+        }
+      }
+    },
+    "inspection": {
+      "type": "object",
+      "properties": {
+        "minRepeats": {
+          "description": "Repeats before a proposal. How many separate tasks, branch days or CI commits must fail the same way before it is proposed.",
+          "default": 2,
+          "type": "integer"
+        },
+        "mode": {
+          "description": "Propose a guard for a failure that repeats. When the same failure shows up in the gates or CI again and again, Ravenseat proposes one task to build a guard for it; you approve or decline. On by default, since a proposal only waits for your answer. Off: no such proposals, and the Checks card with recipes for failures that keep coming back (and its Build as gate button) is hidden too. Nothing is stopped either way.",
+          "default": "on",
+          "enum": [
+            "on",
+            "off"
+          ]
+        },
+        "registryFile": {
+          "description": "Guard registry file. The tracked list of guards and what each one guards against, relative to the project root.",
+          "default": ".ravenseat/guards.json",
+          "type": "string"
+        },
+        "windowDays": {
+          "description": "Inspection window (days). Only failures from this many recent days count toward a proposal (30 by default), so a failure fixed for good long ago is not proposed again.",
+          "default": 30,
+          "type": "integer"
+        }
+      }
+    },
+    "instructionSize": {
+      "type": "object",
+      "properties": {
+        "maxChars": {
+          "description": "Instruction characters in all. Advice when everything loaded at the start of a session has more characters than this. 40,000 is where Claude Code itself warns.",
+          "default": 40000,
+          "type": "integer"
+        },
+        "maxLines": {
+          "description": "Lines per instruction file. Advice when a file loaded in every session (CLAUDE.md, a rule without paths:, an import) has more lines than this. 200 is the target in the Claude Code docs.",
+          "default": 200,
+          "type": "integer"
+        },
+        "mode": {
+          "description": "Instruction size advice. warn: doctor, the Checks tab and one chat message say when the instructions Claude loads in every session grow past the limits below. off: none of it. Quiet guidance hides the advice either way.",
+          "default": "warn",
+          "enum": [
+            "warn",
+            "off"
+          ]
+        }
+      }
+    },
+    "issues": {
+      "type": "object",
+      "properties": {
+        "labelMap": {
+          "description": "Issue label map. Routes `ravenseat issues import` by label, for example { \"ready-for-agent\": \"task\", \"bug\": \"K\" }. Empty = off: every import is a plan in the Inbox. An imported task is always proposed, never accepted for you.",
+          "default": {},
+          "type": "object"
+        },
+        "onPush": {
+          "description": "Issues after a push. What `ravenseat issues report --post` does to the issues your pushed tasks link to: off, comment (task, title, merge commit, checks) or close (the same comment, then close). Always a preview first and your yes; a secret blocks it.",
+          "default": "off",
+          "enum": [
+            "off",
+            "comment",
+            "close"
+          ]
+        },
+        "poll": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "description": "Fetch GitHub issues on a timer. On: the orchestrator pulse fetches the repo's open GitHub issues in the background once per interval (read only, your own gh login) into a local file, and says \"You have N new issues on GitHub: ravenseat issues review\" next to Waiting on you. Off (the default): nothing is fetched; ravenseat issues list still works by hand.",
+              "default": false,
+              "type": "boolean"
+            },
+            "interval": {
+              "description": "How often to fetch GitHub issues. The time between two fetches while issues.poll.enabled is on: from every 15 minutes to once a day.",
+              "default": "1h",
+              "enum": [
+                "15m",
+                "30m",
+                "1h",
+                "3h",
+                "6h",
+                "12h",
+                "24h"
+              ]
+            }
+          }
+        },
+        "refsTrailer": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        }
+      }
+    },
+    "largeFileMb": {
+      "description": "Large file limit (MB). Doctor warns about tracked files larger than this.",
+      "default": 5,
+      "type": "number"
+    },
+    "learning": {
+      "type": "object",
+      "properties": {
+        "areaRepeats": {
+          "description": "Repeats in one area. How many incidents of a class in one area (separate tasks) make it due. A fix without a proven test counts twice.",
+          "default": 2,
+          "type": "integer"
+        },
+        "ciParityLift": {
+          "description": "Point out a guard that CI skips. When a gate guard's kind of check (tests, types, lint) is not run in CI, the cards tests-in-ci and quality-in-ci are put first in their priority and name the guard. They are never raised to the red marker. On by default, since it only changes the order. Off: the usual order, and no guard is weaker.",
+          "default": true,
+          "type": "boolean"
+        },
+        "dbProbes": {
+          "description": "Database probe recipes. Off by default: a probe gate is heavy, needs a running database and can change data when it points at the wrong one. On: for access control and migration failures that keep coming back, the Checks tab shows a recipe for database probes (pgTAP, supabase test db, testcontainers), only when a local or throwaway database is found. A gate built from it must check that its database host is local before it writes, and roll back. Turn on dbGuard.localOnly too, so such a gate is refused when it points at a shared database.",
+          "default": false,
+          "type": "boolean"
+        },
+        "fixtureCheck": {
+          "description": "Note a gate guard with no red fixture. ravenseat doctor gives one INFO row for active gate guards in the registry with no red fixture: a test file that is red without the guard, named with ravenseat guards fixture <G-n> <path>. Doctor only checks that the file exists and never runs it. On by default, since it stops nothing. Off: no row, and no guard is weaker.",
+          "default": true,
+          "type": "boolean"
+        },
+        "guardFailedMarker": {
+          "description": "Red marker when a guard did not hold. A failure class back where a guard for it was in place lights the red marker on the Checks tab, until a new guard or a fix with a proven test is in place there. It stops nothing. On by default: it is rare, and a guard that no longer holds is worth seeing. checksPanel.marker hides the dot for every reason.",
+          "default": true,
+          "type": "boolean"
+        },
+        "idleGuardDays": {
+          "description": "Note a guard that has never run (days). ravenseat guards and ravenseat doctor give one INFO line for a gate guard with 0 runs since it was built, this many days after it was built. 7 by default, since a guard that never runs protects nothing. It is INFO only and never stops anything. 0 turns it off: no line (the registry still shows 0 runs), and no guard is weaker. The old learning.idleGuardInfo false in queue.config.json still turns it off.",
+          "default": 7,
+          "type": "integer"
+        },
+        "packageSuggestAt": {
+          "description": "Suggest a package agents keep asking for. ravenseat doctor gives one INFO line for a package queue agents tried to run with npx this many times in the last 7 days although the project does not have it (the push guard's npx-unknown rows), with the install command to consider, e.g. npm i -D eslint. A suggestion only: nothing is installed. 3 by default; 0 = off.",
+          "default": 3,
+          "type": "integer"
+        },
+        "projectRepeats": {
+          "description": "Repeats across the project. How many incidents of a class in the whole project make it due when no single area is. An untested fix counts twice.",
+          "default": 3,
+          "type": "integer"
+        },
+        "proposals": {
+          "description": "Propose guards from the finding log. A class that keeps coming back in one area becomes one proposed gate task (you approve it). It shares one cap of three open proposals with the inspection queue and the gate lines. Off by default, like every opt-in check, since each proposal asks for your time.",
+          "default": false,
+          "type": "boolean"
+        },
+        "quickGateCard": {
+          "description": "Suggest adding a built guard to the quick gate. A gate guard in the registry whose command is not in gates.quick gets a card on the Checks tab: one click (or ravenseat checks quick-add <G-n>) adds that command at the end of gates.quick, so every track runs it. Nothing runs from the card, and the write can only add a command, never remove or replace one. On by default, since you still decide. Off: no card, and no guard is weaker.",
+          "default": true,
+          "type": "boolean"
+        },
+        "recipeDamping": {
+          "description": "Stop offering recipes you keep declining. A recipe whose gate proposals are seldom accepted is listed on the Checks tab with its numbers, but no longer offered on the card. On by default, so a recipe you keep saying no to stops asking. It stops nothing, and ravenseat checks recipe <id> show offers one again. Off: every recipe that fits is offered.",
+          "default": true,
+          "type": "boolean"
+        },
+        "recipeMinAccepted": {
+          "description": "Accepted share that keeps a recipe (percent). A recipe below this share of accepted proposals, after enough are decided, is damped. 1 to 100.",
+          "default": 30,
+          "type": "integer"
+        },
+        "recipeMinProposals": {
+          "description": "Decided proposals before damping. How many of a recipe's proposals must be accepted or declined before it can be damped. Waiting ones do not count.",
+          "default": 5,
+          "type": "integer"
+        },
+        "recipeMinProposalsDb": {
+          "description": "Decided proposals before damping a database recipe. The same for a database probe recipe. Higher, since they are few and often declined for their cost.",
+          "default": 10,
+          "type": "integer"
+        },
+        "repeats": {
+          "description": "Count failures that come back. Counts failures of the same kind in the same part of the code, across tasks, from the finding log. It prints nothing and stops nothing; the Checks tab uses it to say that a guard did not hold and to suggest recipes. On by default, since it costs no tokens. Off also hides those.",
+          "default": true,
+          "type": "boolean"
+        },
+        "windowDays": {
+          "description": "Repeat window (days). Only findings this recent count toward a repeat. A guard can be older.",
+          "default": 90,
+          "type": "integer"
+        }
+      }
+    },
+    "links": {
+      "type": "object",
+      "properties": {
+        "addWarn": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "doctor": {
+          "description": "Task links in doctor. Doctor shows one INFO row with counts for open tasks: dead links, anchors without a heading, gitignored sources and tasks with nothing to read. Counts only, never content. It stops nothing.",
+          "default": true,
+          "type": "boolean"
+        }
+      }
+    },
+    "loadGuard": {
+      "type": "object",
+      "properties": {
+        "adaptive": {
+          "description": "Load-aware slots. Above the hard limit, the number of parallel slots follows the load instead of always being the maximum.",
+          "default": true,
+          "type": "boolean"
+        },
+        "allSlotsCpuPct": {
+          "description": "CPU for all slots (%). With minSlotsCpuPct also set, CPU load scales the slots too. Empty = CPU is not measured.",
+          "default": null
+        },
+        "allSlotsFreeMemoryPct": {
+          "description": "Free memory for all slots (%), project default. At or above this much free memory every slot is open; between it and the hard limit the slots scale down.",
+          "default": 15,
+          "type": "integer"
+        },
+        "idleFloorFreeMemoryPct": {
+          "description": "Free memory floor with no track running (%). With no track running, one track may start even below the minimum free memory, unless free memory is below this floor. Empty = no exception: the minimum stops also when nothing runs.",
+          "default": 5,
+          "type": "integer"
+        },
+        "labelOutside": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "minFreeDiskGb": {
+          "description": "Minimum free disk (GB). No new tracks start while the drive that holds the worktrees has less free disk than this; the line says how much is free and to run ravenseat tidy --execute. A disk that cannot be read never holds. 0 or empty = off.",
+          "default": 5,
+          "type": "integer"
+        },
+        "minFreeMemoryPct": {
+          "description": "Minimum free memory (%), project default. The project default for the hard load limit. Empty = off (the default on macOS, which counts the cache as used).",
+          "default": 10,
+          "type": "integer"
+        },
+        "minSlots": {
+          "description": "Slots at the load limit. The number of slots kept open at the hard limit.",
+          "default": 1,
+          "type": "integer"
+        },
+        "minSlotsCpuPct": {
+          "description": "CPU at the load limit (%). The CPU load at which only the minimum slots stay open. Empty = CPU is not measured.",
+          "default": null
+        },
+        "topProcesses": {
+          "description": "Name what uses the memory. Under a LOAD line (and a red gate run's LOAD line), the top 5 processes by memory now: name, MB and pid. It never stops or closes anything. Off = no list and no process listing.",
+          "default": true,
+          "type": "boolean"
+        }
+      }
+    },
+    "locks": {
+      "description": "File locks. mode soft (default): two tasks that own the same ordinary file both start, with a SOFT LOCK note, and merge one at a time; an overlap on a hard path (a migration, a protected path, a hotspot, CLAUDE*.md, README.md or an entry of hard) still blocks. mode hard: every file overlap blocks. hard: null = the built-in list (package and lock files, snapshots and generated files); a list replaces it.",
+      "default": {
+        "mode": "soft",
+        "hard": null,
+        "protectedHard": false
+      },
+      "type": "object"
+    },
+    "loopHint": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "repeats": {
+          "description": "Retired: ignored, now always 3. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always 3. ravenseat settings prune removes it."
+        }
+      }
+    },
+    "maxFixRounds": {
+      "description": "Fix rounds before an owner question. At this many fix rounds a task becomes an owner question instead of another round. none = no cap, never asks.",
+      "default": 3,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "merge": {
+      "type": "object",
+      "properties": {
+        "autoAgreed": {
+          "description": "Agreed work goes on without an owner yes. On: a PARTIAL delivery of an agreed task merges its finished part as partial-auto (logged; the task stays in review for the rest), a track may add its own test files and the files its mission names, also existing ones in the protected code folder (logged), and a track's question about a small technical choice is refused so the track decides it. Push always needs the owner. Off: merge stops on PARTIAL until --allow-partial, those files need the owner, and every question is registered.",
+          "default": true,
+          "type": "boolean"
+        },
+        "autoBatch": {
+          "description": "Auto batch merge above this many ready tasks. With more than this many tasks ready to merge (received, the quick gate green on the tip, no open block), the pulse starts one run by itself: merge --batch --plan, the batch, then the cost-solo merges in delivery order, under a lock and once per set of tasks. 0 = off (the default for now; set 3 once RV-BM1 and RV-BM2 are merged): the pulse only names MERGE BATCH.",
+          "default": 0,
+          "type": "integer"
+        },
+        "hooks": {
+          "description": "Commands at named merge steps. Optional argv-only commands (string[]) run before the merge commit on the track tip (preGate: a hold or fail leaves the base untouched), after gates and before done on the merge commit (postGate: a hold blocks push-check until answered), and asynchronously after a detected push (postPush), with a per-hook timeoutSec (1 to 300, default 60). Receives allowlisted RAVENSEAT_* env vars and JSON on stdin; exit 0 passes, 2 holds with an owner question (answered once, the step passes on the next run), any other code fails.",
+          "default": {
+            "preGate": null,
+            "postGate": null,
+            "postPush": null,
+            "timeoutSec": 60
+          },
+          "type": "object"
+        },
+        "maxTracks": {
+          "description": "Small batches: merge at this many green tracks. Closes a batch once it holds this many tasks ready to merge (received, the quick gate green on the tip, no open block), oldest delivery first: the pulse runs that batch alone (its plan, one full gate, a fast-forward of the base), and the next batch starts from the new base head. A class K task whose green receive gate ran on a branch that already contains the base head counts alone. Pulse and receive name the batch and the slots left. 0 = off (the default): merge.autoBatch decides as before. Wins over merge.autoBatch when both are set; cut to mergeBatch.maxSize.",
+          "default": 0,
+          "type": "integer"
+        },
+        "partialSplit": {
+          "description": "A partial merge closes the task and splits the rest. On: after a green merge of a PARTIAL delivery (partial-auto or --allow-partial) the task is set done the same way as any merge (open review and WIRE items still hold it), and <id>-REST is added in waiting with the original mission plus the report's \"Not done\" part and the handover. Tasks that depend on it are released; one the rest names waits on <id>-REST. Off: the task stays in review until a finished delivery.",
+          "default": true,
+          "type": "boolean"
+        },
+        "partialStop": {
+          "description": "Merge stops on an unfinished delivery. Merge stops when the last receive was a PARTIAL delivery; --allow-partial goes past it once, logged. Off: merge goes on with a WARNING line, and the task stays in review until a finished delivery. While merge.autoAgreed is on (the default), agreed work merges as partial-auto instead, so this stop holds only tasks that are not agreed.",
+          "default": false,
+          "type": "boolean"
+        },
+        "strategy": {
+          "description": "Merge strategy. merge (default): one merge commit per task. squash: one commit per task with one parent (for a linear history), with Queue-Task and Queue-Tip trailers.",
+          "default": "merge",
+          "enum": [
+            "merge",
+            "squash"
+          ]
+        }
+      }
+    },
+    "mergeDanger": {
+      "type": "object",
+      "properties": {
+        "show": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        }
+      }
+    },
+    "mergeGuard": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "description": "Merge stops on protected paths. A merge that changes a protected path the task does not own stops (exit 4; --allow-guard goes past it once, logged). Always on: the code ignores an off value in queue.config.json, and doctor names it in one INFO line.",
+          "default": "stop",
+          "enum": [
+            "stop",
+            "warn"
+          ]
+        }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "properties": {
+        "idleGapMin": {
+          "description": "Retired: ignored, now always 5. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always 5. ravenseat settings prune removes it."
+        },
+        "machineSampleMin": {
+          "description": "Machine sample (minutes). While the board runs, free memory and CPU are written to the time log every this many minutes, for the Machine section of Statistics. 0 = off. A measurement only: it never limits or stops work.",
+          "default": 0,
+          "type": "integer"
+        }
+      }
+    },
+    "migrations": {
+      "type": "object",
+      "properties": {
+        "allowedEnvironment": {
+          "description": "Allowed environments. The environments a migration push may go to. Merge pushes migrations only when the linked environment file names one of them, so a wrong link cannot reach the wrong database.",
+          "default": [],
+          "type": "array"
+        },
+        "blockSize": {
+          "description": "Migration numbers per task. How many numbers a task that touches migrations reserves.",
+          "default": 10,
+          "type": "integer"
+        },
+        "environmentFile": {
+          "description": "Linked environment file. The file that says which environment is linked, checked before a migration push.",
+          "default": null
+        },
+        "filePattern": {
+          "description": "Migration file pattern. A regular expression whose first group is the migration number.",
+          "default": "^(\\d+)_.*\\.sql$",
+          "type": "string"
+        },
+        "folder": {
+          "description": "Migrations folder. The folder with numbered migrations. Empty turns the whole migration flow off.",
+          "default": null
+        },
+        "pushCommand": {
+          "description": "Apply migrations command (database). The command merge runs to apply migrations to the database (for example supabase db push); not git push. Empty = merge never applies them.",
+          "default": null
+        },
+        "pushTimeoutSec": {
+          "description": "Migration push time limit (seconds). Merge stops the migration push after this long (300 by default) and keeps the merge state, so ravenseat merge <id> --resume continues once the cause is fixed.",
+          "default": 300,
+          "type": "integer"
+        }
+      }
+    },
+    "mirrorPairs": {
+      "default": [],
+      "type": "array"
+    },
+    "mission": {
+      "type": "object",
+      "properties": {
+        "outline": {
+          "description": "Outline of owned files in the mission. The mission lists the headings and top-level declarations, with line numbers, of the task's owned files over 150 lines (at most 50 lines in all), so the track can read with offset and limit straight away. Off: no such section.",
+          "default": true,
+          "type": "boolean"
+        },
+        "riskFirst": {
+          "description": "Retired: ignored, now always on (the block shows only for a risk_first value or a zone). ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on (the block shows only for a risk_first value or a zone). ravenseat settings prune removes it."
+        },
+        "toolCatalog": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        }
+      }
+    },
+    "mode": {
+      "description": "Mode. Lite runs the core loop with one task type; full adds classes, focus, the batch queue and deeper review. Switch with `ravenseat mode lite|full`.",
+      "default": "full",
+      "enum": [
+        "full",
+        "lite"
+      ]
+    },
+    "models": {
+      "description": "Model per agent. Agent name to model (opus, sonnet, haiku, fable). Empty = the model in each agent's own file.",
+      "default": {},
+      "type": "object"
+    },
+    "modules": {
+      "default": null
+    },
+    "notBuilding": {
+      "type": "object",
+      "properties": {
+        "match": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        }
+      }
+    },
+    "notify": {
+      "type": "object",
+      "properties": {
+        "afterMin": {
+          "description": "Alert after (minutes). How long a dialog waits before its one alert, 1 to 1440 minutes. Has effect only when notify.enabled is on.",
+          "default": 5,
+          "type": "number"
+        },
+        "command": {
+          "description": "Alert command. A command that gets the alert, for example a push to your phone: the program and its arguments as a list, run without a shell, with the text (fixed words and minutes, nothing from the queue) as the last argument. Empty: the desktop only.",
+          "default": null
+        },
+        "enabled": {
+          "description": "Alert on a waiting dialog. When a dialog in the main session (a permission prompt, or Claude waiting for your input) has waited notify.afterMin minutes, one alert per dialog goes to the desktop and to notify.command, and the wait is counted in the time log. Off: no alert and no count.",
+          "default": true,
+          "type": "boolean"
+        }
+      }
+    },
+    "ownerFirst": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Hold queue steps until the owner has an answer. On: a queue step (fill, start, merge, receive ...) or a track start in the main session is denied while a message from you has no answer yet; the deny names the one next step. Off: queue steps run on. RAVENSEAT_OWNER_FIRST=off also turns it off.",
+          "default": true,
+          "type": "boolean"
+        }
+      }
+    },
+    "ownerLog": {
+      "type": "object",
+      "properties": {
+        "check": {
+          "description": "Check owner rows against the owner log. Receive and merge stop when a task relies on an owner row (an answer, edit or approval) that no ravenseat command recorded; ravenseat owner-log accept <id> --by owner confirms it. Off: no check; the gates still run.",
+          "default": true,
+          "type": "boolean"
+        }
+      }
+    },
+    "ownerQuestions": {
+      "type": "object",
+      "properties": {
+        "ack": {
+          "description": "Receipt line for each owner message. off: no receipt rule; queue steps still wait until your message has an answer. remind: each message from you comes with a reminder to start the answer with one line saying it was received and what happens with it; no tool call is denied. strict: the first tool call after your message is denied once until that line is written (OWNER-ACK), one extra model round per message. true in an old config means strict.",
+          "default": "off",
+          "enum": [
+            "off",
+            "remind",
+            "strict"
+          ]
+        },
+        "format": {
+          "description": "Retired: ignored, now always brief. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always brief. ravenseat settings prune removes it."
+        },
+        "mode": {
+          "description": "Owner questions. remind: the orchestrator lists each owner question in the chat and ends each round with \"N waiting on you\", never a blocking dialog while anything can run. dialog: it asks with a dialog as soon as a question appears.",
+          "default": "remind",
+          "enum": [
+            "remind",
+            "dialog"
+          ]
+        },
+        "popup": {
+          "description": "Owner questions as a popup. Off: an AskUserQuestion popup in the main session of a queue project is denied, and the question is asked in the chat with \"Recommend: X\" instead. On (or ownerFirst.enabled off): the popup runs.",
+          "default": false,
+          "type": "boolean"
+        },
+        "reminder": {
+          "description": "Owner question reminders. ladder: a question is shown in full once (again after compaction, on new facts or when you ask); later rounds give one line, \"N waiting on you: <ids>, I recommend ...\". full: in full every round. off: no reminder line.",
+          "default": "ladder",
+          "enum": [
+            "ladder",
+            "full",
+            "off"
+          ]
+        }
+      }
+    },
+    "ownership": {
+      "type": "object",
+      "properties": {
+        "foreignStop": {
+          "description": "Merge stops on files another task owns. A merge that changes a file another active task (running, in review or picked) owns: stop (exit 4; --allow-guard goes past it once, logged) or warn (a WARNING block in the merge output, and the merge goes on).",
+          "default": "stop",
+          "enum": [
+            "stop",
+            "warn"
+          ]
+        },
+        "sharedPatchCollides": {
+          "description": "Shared edits wait for files another task owns. A path in a task's shared_patch collides with another active task's owned_files: the second task waits to start, and a merge that patches a file another active task owns stops. Off: shared_patch is compared only with shared_patch.",
+          "default": true,
+          "type": "boolean"
+        }
+      }
+    },
+    "permissions": {
+      "type": "object",
+      "properties": {
+        "checkpoints": {
+          "default": true,
+          "type": "boolean"
+        },
+        "enabled": {
+          "default": true,
+          "type": "boolean"
+        },
+        "folders": {
+          "default": true,
+          "type": "boolean"
+        },
+        "gitLocal": {
+          "default": true,
+          "type": "boolean"
+        },
+        "queueRead": {
+          "default": true,
+          "type": "boolean"
+        },
+        "queueWork": {
+          "default": true,
+          "type": "boolean"
+        },
+        "tests": {
+          "default": false,
+          "type": "boolean"
+        }
+      }
+    },
+    "permissionsCheck": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Broad permissions check. Off by default. On: doctor names the broad rules in the tracked .claude/settings.json: any shell command, network tools, rm, git push, WebFetch without a domain, and defaultMode bypassPermissions or acceptEdits.",
+          "default": false,
+          "type": "boolean"
+        }
+      }
+    },
+    "planBackup": {
+      "description": "Plan backup script. A script that backs up the plan register (`plan backup`).",
+      "default": null
+    },
+    "planChecks": {
+      "type": "object",
+      "properties": {
+        "criteriaClasses": {
+          "description": "Retired: ignored, now always D and D+ (a K task that is visual, touches security or is over 60 minutes too). ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always D and D+ (a K task that is visual, touches security or is over 60 minutes too). ravenseat settings prune removes it."
+        },
+        "emptyOwnership": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "maxTaskMin": {
+          "description": "Retired: ignored, now always 180. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always 180. ravenseat settings prune removes it."
+        },
+        "missionPaths": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "ownerQuestionCount": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "ownershipProse": {
+          "description": "Mission ownership text against the task files. At add and start, an \"Owned files:\" (or \"Owns:\", \"Ownership:\") statement in the mission that names a path the task does not own, or words that are no path such as \"their tests\", gets one warning. Refuse: add stops with the same line until they agree (a track's proposal is never stopped). Off: no such line.",
+          "default": "warn",
+          "enum": [
+            "warn",
+            "refuse",
+            "off"
+          ]
+        },
+        "sizeNotSet": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        }
+      }
+    },
+    "planReview": {
+      "type": "object",
+      "properties": {
+        "classes": {
+          "description": "Plan review for classes. The task classes that get the plan review (default D+). A task in an accepted sensitive zone (catalog kind zone) gets it whatever its class.",
+          "default": [
+            "D+"
+          ],
+          "type": "array"
+        },
+        "mode": {
+          "description": "Plan review before a risky task. Before a risky task starts, the triage step also checks the plan against the code: data model and migrations, public interfaces, irreversible steps, file boundaries, assumptions the code contradicts (file:line or no note). Advisory: the notes go into the mission and the task starts. Block: a point for you becomes a question before the start. Off: no plan review.",
+          "default": "advisory",
+          "enum": [
+            "block",
+            "advisory",
+            "off"
+          ]
+        }
+      }
+    },
+    "plans": {
+      "type": "object",
+      "properties": {
+        "checkpoint": {
+          "description": "Queue large plans in parts. A large plan (L, XL or a sensitive zone), or \"smallest version first\": /add-to-queue offers to queue the first part and the rest waiting on one checkpoint question, which opens when the first part is done (Continue, Adjust or Stop). offer (default): offered, you choose per plan. always: without asking. off: all tasks start as usual.",
+          "default": "offer",
+          "enum": [
+            "offer",
+            "always",
+            "off"
+          ]
+        },
+        "decisionNote": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "devilsAdvocate": {
+          "description": "Devil's advocate for big plans. On: /plans offers a challenger run for an XL or sensitive-zone plan. It reads only the decision section and the code (not the investigation) and adds the three strongest objections and the cheapest test under the section. Off (default): no offer.",
+          "default": false,
+          "type": "boolean"
+        },
+        "inboxAutoApply": {
+          "description": "Apply quiet proposals by themselves. Off (default): every proposal for the Inbox waits for your Accept on the board. On: a proposal that keeps a captured plan at Later and merges nothing is applied at once (it still shows in the plan's History, and plan undo takes it back).",
+          "default": false,
+          "type": "boolean"
+        },
+        "inboxTriage": {
+          "description": "When Claude sorts the inbox. on-request (default): Claude writes proposals for the Inbox only when /plans runs or you ask. idle: the orchestrator also does it when the queue has free slots (costs tokens). off: no proposals; you sort on the board.",
+          "default": "on-request",
+          "enum": [
+            "on-request",
+            "idle",
+            "off"
+          ]
+        },
+        "leadFromDocument": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "postCheck": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "readyCheck": {
+          "description": "Check at ready. Setting a large plan to ready without a complete decision section: advisory (default) prints one warning naming what is missing; block refuses the edit; off says nothing. plan edit <id> --skip-decision \"<reason>\" records a skip, shown on the plan, and lets it through.",
+          "default": "advisory",
+          "enum": [
+            "advisory",
+            "block",
+            "off"
+          ]
+        },
+        "roadmapFoldAfter": {
+          "description": "Retired: ignored, now always 8. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always 8. ravenseat settings prune removes it."
+        },
+        "roadmapLayout": {
+          "description": "Retired: ignored, now always auto (each viewer can switch on the Roadmap). ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always auto (each viewer can switch on the Roadmap). ravenseat settings prune removes it."
+        },
+        "searchDocuments": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "startView": {
+          "description": "Retired: ignored, now always roadmap. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always roadmap. ravenseat settings prune removes it."
+        },
+        "tolerance": {
+          "description": "Retired: ignored, now always 1.5. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always 1.5. ravenseat settings prune removes it."
+        }
+      }
+    },
+    "prices": {
+      "description": "Price list. List prices per model for the cost measurement, in USD per million tokens. Empty = the built-in table.",
+      "default": null
+    },
+    "priorityRules": {
+      "description": "Priority rules. The priority rules in the plan register. Empty = the generic default rules.",
+      "default": null
+    },
+    "privatePaths": {
+      "description": "Private paths. Folders (trailing /) and files of your own that stay out of git: the .gitignore, the push and merge guard and the cloud's hidden paths all read this list. { \"path\": ..., \"read\": false } also keeps the queue's agents from reading it. ravenseat private add|remove|list.",
+      "default": [],
+      "type": "array"
+    },
+    "processGuard": {
+      "type": "object",
+      "properties": {
+        "autoKill": {
+          "description": "Stop leftover processes by itself. Doctor and the pulse check also end each leftover the sweep finds (the whole tree), after confirming from its command line that it is a Ravenseat guard; a pid it cannot confirm is only shown. Off by default: it can stop a run that would still have finished. The check is read only, but on Windows it takes a few seconds.",
+          "default": false,
+          "type": "boolean"
+        },
+        "heavyQueue": {
+          "description": "Heavy commands in tracks. A track agent running a test suite, vitest, playwright or a red team run without `ravenseat heavy --` in front: deny stops it with the wrapped command to use, warn lets it run with a note, off says nothing.",
+          "default": "warn",
+          "enum": [
+            "deny",
+            "warn",
+            "off"
+          ]
+        },
+        "lowerPriority": {
+          "description": "Lower priority for heavy runs. Gate commands, done commands and the base gate run at BELOW_NORMAL priority (nice 10 on Linux and macOS), and what they start inherits it. Never IDLE. Dev servers, wait runs and the main session's own commands are not touched. Off by default: when other work fills every core, a lowered run gets almost no CPU and can run out of its time budget. Off: they run at normal priority.",
+          "default": false,
+          "type": "boolean"
+        },
+        "register": {
+          "description": "Register the processes Ravenseat starts. Every gate command, done command, base gate and wait run writes one small file (pid, owner, start, max time) in the data folder's processes/ folder while it runs, and removes it when it ends. It stops nothing. Off: no file, so doctor and the pulse cannot name leftovers.",
+          "default": true,
+          "type": "boolean"
+        },
+        "sweep": {
+          "description": "Show leftover processes. Doctor, the pulse check and the Checks tab name each registered process that outlived the process that started it or ran past its time budget, with its pid, owner, age and the command that ends it and what it started; long heavy runs without a track are shown too. It never touches a process Ravenseat did not start. Off: no row, line or card.",
+          "default": true,
+          "type": "boolean"
+        }
+      }
+    },
+    "productionBranch": {
+      "description": "Production branch. The branch that goes live. Doctor warns when it is the same as the base branch. Empty = unknown.",
+      "default": null
+    },
+    "projectAreaSuggestion": {
+      "description": "Suggested area per project. A suggested area for each project id ({ \"<project>\": \"<area>\" }), used only by `plan areas --link` for projects that have no area yet. Empty = no suggestions. The old name projectModuleSuggestion still works.",
+      "default": {},
+      "type": "object"
+    },
+    "projectModuleSuggestion": {
+      "default": null
+    },
+    "projectName": {
+      "description": "Project name. The name used in missions, agent messages and on the board.",
+      "default": "theProject",
+      "type": "string"
+    },
+    "proposals": {
+      "type": "object",
+      "properties": {
+        "autoAccept": {
+          "type": "object",
+          "properties": {
+            "classes": {
+              "default": [
+                "K"
+              ],
+              "type": "array"
+            },
+            "enabled": {
+              "default": false,
+              "type": "boolean"
+            },
+            "maxEstimateMin": {
+              "default": 60,
+              "type": "integer"
+            },
+            "maxValue": {
+              "default": null
+            }
+          }
+        }
+      }
+    },
+    "protectedPaths": {
+      "description": "Protected paths. Paths a track may only change when its task owns them: hooks, settings, agents, the queue scripts and test configs. A list replaces the defaults; { \"add\": [...], \"remove\": [...] } changes them (the floor is never removed).",
+      "default": [
+        ".claude/",
+        "**/.claude/",
+        ".claude-plugin/",
+        ".githooks/",
+        ".husky/",
+        "lefthook.yml",
+        ".lefthook.yml",
+        "lefthook-local.yml",
+        ".github/",
+        ".vscode/",
+        ".mcp.json",
+        ".ravenseat/",
+        "CLAUDE.md",
+        "CLAUDE.local.md",
+        "AGENTS.md",
+        ".agents/",
+        "**/.agents/",
+        ".cursor/",
+        "**/.cursor/",
+        ".codex/",
+        "GEMINI.md",
+        ".gemini/",
+        "**/.gemini/",
+        ".github/copilot-instructions.md",
+        ".npmrc",
+        ".yarnrc",
+        ".yarnrc.yml",
+        ".pnpmfile.cjs",
+        ".gitattributes",
+        "eslint-rules/",
+        "scripts/orchestrator/",
+        "plugin/scripts/orchestrator/",
+        "plugin/hooks/",
+        "plugin/agents/",
+        "plugin/skills/",
+        "plugin/.claude-plugin/",
+        "queue.config.json",
+        "CLAUDE.queue.md",
+        "settings.queue.json",
+        "docs/queue/catalog/",
+        ".ravenseat/queue/catalog/",
+        "docs/queue/briefs/",
+        ".ravenseat/queue/briefs/",
+        "package.json",
+        "package-lock.json",
+        "npm-shrinkwrap.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+        "bun.lock",
+        "bun.lockb",
+        "poetry.lock",
+        "uv.lock",
+        "Pipfile.lock",
+        "Cargo.lock",
+        "go.sum",
+        "Gemfile.lock",
+        "composer.lock",
+        "requirements*.txt",
+        "go.mod",
+        "Gemfile",
+        "pom.xml",
+        "build.gradle",
+        "build.gradle.kts",
+        "composer.json",
+        "vitest.config.*",
+        "vitest.workspace.*",
+        "jest.config.*",
+        "playwright.config.*",
+        "cypress.config.*",
+        "karma.conf.*",
+        ".mocharc*",
+        "tsconfig*.json",
+        ".eslintrc*",
+        "eslint.config.*",
+        "biome.json*",
+        "pytest.ini",
+        "tox.ini",
+        "setup.cfg",
+        "conftest.py",
+        "pyproject.toml",
+        "mypy.ini",
+        ".coveragerc",
+        ".flake8",
+        ".golangci.*",
+        "Cargo.toml",
+        "Makefile",
+        "Justfile",
+        "justfile",
+        ".pre-commit-config.yaml",
+        "phpunit.xml*",
+        ".rspec"
+      ],
+      "type": [
+        "array",
+        "object"
+      ]
+    },
+    "push": {
+      "type": "object",
+      "properties": {
+        "allowBranches": {
+          "description": "Other branches the main session may push. For pull request flows (\"feat/*\"). Queue agents never push.",
+          "default": [],
+          "type": "array"
+        },
+        "chatWord": {
+          "description": "Your \"push\" in the chat is the push approval. On: with push.ownerAsk, a push of the base goes without the question when your newest chat line holds the word \"push\", is under 24 h old and not spent; it also covers the CI fix re-pushes while CI on a tip it pushed is red or pending, and is spent once CI is green there. Whether the line means push now (a condition, a \"no\", a delay) is the orchestrator model's call before it pushes, not the guard's. The CI re-push cover outlasts your newer lines, so the model decides on them too (a stop line holds the re-pushes). Off: every push asks again.",
+          "default": true,
+          "type": "boolean"
+        },
+        "ciProof": {
+          "description": "Green CI on the tip counts as the full gate. On: push-check and the push guard accept a tip with no local full gate when every workflow in push.ciProofWorkflows already finished green on exactly that commit (one gh call, never a wait; for a commit CI ran on a pushed branch, such as a PR branch). Off (default): only a local full gate or delta proof counts.",
+          "default": false,
+          "type": "boolean"
+        },
+        "ciProofWorkflows": {
+          "description": "Workflows that make the CI proof. The GitHub workflow names (as in the Actions tab) whose newest push and pull_request runs must be completed and successful on exactly the tip. Skipped, neutral or pending runs do not count. Empty = no CI proof.",
+          "default": [],
+          "type": "array"
+        },
+        "ciRedBlocksMerge": {
+          "description": "A red CI also stops merges. Off (default): a failed CI check after a push stops the next push of the base branch until its fix task is merged or a newer run of the same workflow is green, and ravenseat merge goes on. On: the base is marked red as well, so merge lets only the CI fix task through until CI is green again. Needs push.ciWatch github to have any effect.",
+          "default": false,
+          "type": "boolean"
+        },
+        "ciWatch": {
+          "description": "CI watch after push. off, or github: after a batch push the CI runs are followed, and a failure gives a fix task.",
+          "default": "off",
+          "enum": [
+            "off",
+            "github"
+          ]
+        },
+        "ciWatchIntervalSec": {
+          "description": "CI watch interval (seconds). How often the CI watch asks GitHub how the runs are going. Lower answers sooner and makes more calls.",
+          "default": 60,
+          "type": "integer"
+        },
+        "ciWatchTimeoutMin": {
+          "description": "CI watch limit (minutes). The CI watch stops with a timeout when CI has not finished after this many minutes, so it never waits forever. A timeout gives no fix task.",
+          "default": 90,
+          "type": "integer"
+        },
+        "controlsWarning": {
+          "description": "Ask on push without checks. A push asks first when the project has no CI config or no gates. `ravenseat controls dismiss` stops the question for this project until something else goes missing (undo: `ravenseat controls restore`); off here stops it everywhere.",
+          "default": true,
+          "type": "boolean"
+        },
+        "fullGateAsk": {
+          "description": "Ask on push without a green full gate. A plain push of the base asks first when no green full gate is recorded on the tip (or it is red). Off: no such question; the red base and the batch count still ask. gateEvidence.mode off also stops it.",
+          "default": true,
+          "type": "boolean"
+        },
+        "heldLine": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "irreversible": {
+          "description": "Irreversible pushes. The main session's forced push, git push --all/--mirror, --tags and deleting the base branch on the remote: deny (push from your own terminal), ask (one question), or off (judged as a plain push). Agents are always denied.",
+          "default": "deny",
+          "enum": [
+            "deny",
+            "ask",
+            "off"
+          ]
+        },
+        "maxAgeHours": {
+          "description": "Retired: ignored, now always none (the batch age no longer makes a batch ready). ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always none (the batch age no longer makes a batch ready). ravenseat settings prune removes it."
+        },
+        "minTasks": {
+          "description": "Batch ready at (tasks). The batch is ready at this many merged tasks. A push below it asks first. 0 = no lower limit.",
+          "default": 10,
+          "type": "integer"
+        },
+        "mode": {
+          "description": "Who pushes. owner: only on your word. threshold: the orchestrator may push when the batch is ready. per-merge: the base is pushed in the background after each merge (never when blocked); remote CI runs the full suite.",
+          "default": "owner",
+          "enum": [
+            "owner",
+            "threshold",
+            "per-merge"
+          ]
+        },
+        "nextStep": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "otherBranches": {
+          "description": "Push of another branch. ask (default): the main session's plain git push of a branch other than the base asks first; the secret scan and the tracking check still run. deny: denied unless the branch is in push.allowBranches. Agents never push either way.",
+          "default": "ask",
+          "enum": [
+            "ask",
+            "deny"
+          ]
+        },
+        "ownerAsk": {
+          "description": "Owner mode: every push asks. With push mode owner, every push of the base branch by the main session asks you first, also when the batch is ready. In dontAsk and bypassPermissions it is denied instead: push from your terminal. No effect in threshold mode.",
+          "default": true,
+          "type": "boolean"
+        },
+        "pr": {
+          "description": "Draft PR per batch. draft: `ravenseat pr` opens one draft pull request per batch from ravenseat/batch-<date>, after a preview and your yes. The branch must be in push.allowBranches. off: the command refuses.",
+          "default": "off",
+          "enum": [
+            "off",
+            "draft"
+          ]
+        },
+        "prepush": {
+          "default": null
+        },
+        "prepushRequired": {
+          "description": "Require a green pre-push run on the tip. With CI proof on and push.prepush set, a plain push of the base is BLOCKED until `ravenseat prepush` ran green on exactly the tip (unit, consistency, the red-team set and the heavy tests the batch reaches). Off: push-check only shows the last pre-push result and nothing blocks on it.",
+          "default": true,
+          "type": "boolean"
+        },
+        "prepushTimeoutSec": {
+          "default": 600,
+          "type": "integer"
+        },
+        "tagAsk": {
+          "description": "Ask on a tag push. On (default): the main session's git push <remote> <tag> (the tag's commit already on the remote base) and git push --tags ask first. Off: both are denied (push them from your own terminal). Agents stay denied.",
+          "default": true,
+          "type": "boolean"
+        },
+        "unreadAsk": {
+          "description": "Pushes the guard cannot read. A push in the main session the guard cannot read (no branch it can determine, send-pack, subtree push, a subcommand or program known only at run time, encoded PowerShell): ask, or off (it runs). Queue agents are denied.",
+          "default": "ask",
+          "enum": [
+            "ask",
+            "off"
+          ]
+        },
+        "verdictAsk": {
+          "description": "Ask on push while push-check says BLOCKED. A plain push of the base asks first (an agent is denied) when push-check says BLOCKED for the tip, or the guard cannot read its verdict. Off: no such question; the other push questions stay.",
+          "default": true,
+          "type": "boolean"
+        },
+        "warnTasks": {
+          "description": "Retired: ignored, now always 50. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always 50. ravenseat settings prune removes it."
+        }
+      }
+    },
+    "qa": {
+      "type": "object",
+      "properties": {
+        "auto": {
+          "description": "Automatic evidence after a merge. offer: after a merge and in the pulse, one line names `ravenseat qa auto --run` when auto entries wait. auto: a merge runs them itself, one at a time, once the merge lock is back. off: nothing is said or run.",
+          "default": "offer",
+          "enum": [
+            "offer",
+            "auto",
+            "off"
+          ]
+        },
+        "autoCommand": {
+          "description": "Automatic evidence command. The command `qa auto --run` runs, with {refs} and {id}. Empty = qa auto only lists.",
+          "default": null
+        },
+        "autoTypes": {
+          "description": "Automatic evidence types. Evidence types closed by `ravenseat qa auto --run` when the auto command is green.",
+          "default": [
+            "test"
+          ],
+          "type": "array"
+        },
+        "evidenceLabels": {
+          "description": "Labels that need evidence. Receive warns when a task with one of these labels delivers without evidence.",
+          "default": [
+            "visual"
+          ],
+          "type": "array"
+        },
+        "evidenceTypes": {
+          "description": "Evidence types. The kinds of QA evidence a track may report on an EVIDENCE line, such as a screenshot or a test run. Receive asks for evidence on the labels in qa.evidenceLabels.",
+          "default": [
+            "screenshot",
+            "test",
+            "manual"
+          ],
+          "type": "array"
+        },
+        "manualTypes": {
+          "description": "Manual evidence types. Evidence types a person gathers by hand. They are collected in one manual round for many tasks, not one at a time.",
+          "default": [
+            "manual"
+          ],
+          "type": "array"
+        }
+      }
+    },
+    "queue": {
+      "type": "object",
+      "properties": {
+        "missionInlineMax": {
+          "description": "Retired: ignored, now always 16000. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always 16000. ravenseat settings prune removes it."
+        }
+      }
+    },
+    "readGuard": {
+      "type": "object",
+      "properties": {
+        "agentTypes": {
+          "description": "More guarded agent types. More agent types the read guard applies to (tracks and reviewers are always included).",
+          "default": [],
+          "type": "array"
+        },
+        "autoLoaded": {
+          "description": "Auto-loaded files. Files Claude Code loads itself, which must never be read again with Read.",
+          "default": [],
+          "type": "array"
+        },
+        "blockLines": {
+          "description": "Read stop (lines). A read of more lines than this is stopped (2000 by default), so one large file cannot fill an agent's context.",
+          "default": 2000,
+          "type": "integer"
+        },
+        "enabled": {
+          "description": "Read guard. Track and review agents may not read auto-loaded files again, or large and long files whole. Off: no read denial and no read hint; private paths closed with \"read\": false stay closed.",
+          "default": true,
+          "type": "boolean"
+        },
+        "largeFiles": {
+          "description": "Large files. Patterns for files that must always be read in excerpts.",
+          "default": [],
+          "type": "array"
+        },
+        "maxLines": {
+          "description": "Read warning (lines). A read of more lines than this gets a warning (300 by default); the stop comes at readGuard.blockLines.",
+          "default": 300,
+          "type": "integer"
+        },
+        "outline": {
+          "description": "Outline in the read denial. A denied whole-file Read of a large file also lists the file's headings and top-level declarations with their line numbers (Markdown, JS/TS, SQL; at most 60), so the agent can read with offset and limit straight away. Off: the denial text without it.",
+          "default": true,
+          "type": "boolean"
+        },
+        "trim": {
+          "description": "Trim long reads. A whole-file Read of a lockfile, a log, the queue's own data, a saved tool output or a file over the read stop returns only its first lines (the last lines for a log) with a note, instead of being stopped. Off: such a read is stopped as before.",
+          "default": true,
+          "type": "boolean"
+        },
+        "trimLines": {
+          "description": "Trimmed read (lines). How many lines a trimmed read returns (400 by default).",
+          "default": 400,
+          "type": "integer"
+        },
+        "trimPatterns": {
+          "description": "More files to trim. More file patterns, relative to the project root, that count as noise and are read trimmed from the top.",
+          "default": [],
+          "type": "array"
+        }
+      }
+    },
+    "reads": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "description": "Read ownership. A task that reads a file an active task changes: wait until it is done, or start and name the overlap.",
+          "default": "wait",
+          "enum": [
+            "wait",
+            "warn"
+          ]
+        }
+      }
+    },
+    "receiveChecks": {
+      "type": "object",
+      "properties": {
+        "claims": {
+          "description": "Check the track's claims against the log. At receive, gates=OK, probe red then green and newly added tests on the RESULT line are held against the track's gate runs in the time log; each claim with no run behind it is one warning line in the output and the review package. Never a stop. Off: none of it.",
+          "default": true,
+          "type": "boolean"
+        },
+        "fixRoundLimits": {
+          "description": "Hold a fix round to its limits. At receive of a fix round, its own diff is checked: quick gates green (when set), only the task's owned files, no protected path (a contract change) and at most the line limit below. Each breach is one warning line in the output and the review package. Never a stop. Off: none of it.",
+          "default": true,
+          "type": "boolean"
+        },
+        "fixRoundMaxLines": {
+          "description": "Retired: ignored, now always 200. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always 200. ravenseat settings prune removes it."
+        },
+        "planBudgetSec": {
+          "description": "Receive plan time budget. Seconds per class (U, K, D, D+) the receive probe's estimate may reach before the quick gate is deferred to the batch/pre-push gate, marked unverified. Default U 20, K 45, D 180, D+ 300; 0 or false turns one off.",
+          "default": {
+            "U": 20,
+            "K": 45,
+            "D": 180,
+            "D+": 300
+          },
+          "type": "object"
+        },
+        "unregisteredQuestions": {
+          "description": "Send back unregistered owner questions. At receive, a track whose RESULT says ownerQuestions=<n> but registered fewer questions with ravenseat question is stopped before review and sent back as a fix round, with the exact command and every card field. Off: one note, and the question reaches the owner as a card marked \"Not filled in by the agent\" with no recommendation.",
+          "default": true,
+          "type": "boolean"
+        },
+        "wideProbe": {
+          "description": "Wide gate probe. A command receive runs in the track worktree before the quick gate (with QUEUE_GATE_BASE). A line starting with FULL, or a pick line \"<n> of <total> test files\" at or above receiveChecks.wideShare, means the gate would run most of the suite: receive skips it and the batch gate decides. Empty: off.",
+          "default": null
+        },
+        "wideShare": {
+          "description": "Wide gate share. The share of the test files (over 0, at most 1) from which the wide probe's pick counts as wide. Default 0.6.",
+          "default": 0.6,
+          "type": "number"
+        }
+      }
+    },
+    "redact": {
+      "type": "object",
+      "properties": {
+        "envValues": {
+          "description": "Redact the project's own .env values. Everything Ravenseat stores from transcripts and commands (gate and done tails, the review package, the SILENT snapshot, the time log's remark) also loses the exact values in the main tree's .env files (.env, .env.local, .env.*; never .env.example), held in memory only. Catches a short password no pattern knows.",
+          "default": true,
+          "type": "boolean"
+        }
+      }
+    },
+    "remote": {
+      "description": "Remote. The remote used for push and for cloud sessions.",
+      "default": "origin",
+      "type": "string"
+    },
+    "report": {
+      "type": "object",
+      "properties": {
+        "groupQuestions": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        }
+      }
+    },
+    "repos": {
+      "description": "Other repos. Short names for other repos' folders, relative to this repo's root, e.g. { \"repo-b\": \"../repo-b\" }. A task may then list repo-b:T-012 in depends_on and waits until that task is done in repo-b's queue, which is only read. Empty = off.",
+      "default": {},
+      "type": "object"
+    },
+    "rescue": {
+      "type": "object",
+      "properties": {
+        "everyMin": {
+          "description": "Rescue pulse minutes. How often the rescue pulse from ravenseat rescue on runs (5 by default; 1 to 59 minutes, or whole hours).",
+          "default": 5,
+          "type": "integer"
+        },
+        "maxHours": {
+          "description": "Rescue pulse hours. How long the rescue pulse runs before pulse-check --until ends it (10 by default).",
+          "default": 10,
+          "type": "integer"
+        },
+        "offer": {
+          "description": "Retired: ignored, now always none (folded into the stuck sweep: its STUCK lines say each stall once, GUARD-FOLD-B2). ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always none (folded into the stuck sweep: its STUCK lines say each stall once, GUARD-FOLD-B2). ravenseat settings prune removes it."
+        }
+      }
+    },
+    "resume": {
+      "type": "object",
+      "properties": {
+        "saveUncommitted": {
+          "description": "Save a gone agent's uncommitted work on resume. When resume ends an attempt whose agent is gone (the app closed), the files it left uncommitted in its worktree go on the branch as one WIP commit first. Off: they stay in the old worktree and resume names them.",
+          "default": true,
+          "type": "boolean"
+        }
+      }
+    },
+    "review": {
+      "type": "object",
+      "properties": {
+        "catchableBy": {
+          "description": "Ask reviewers what could have caught a finding. Each reviewer prompt gets one line asking for `catchable_by: gate|probe|test|instruction|no` on every H and M finding; the value is stored on the finding log row. A finding without it gives a warning line, never a stop. With learning.proposals on, gate, probe, test and instruction become proposals for you. Off: the prompts are as before.",
+          "default": false,
+          "type": "boolean"
+        },
+        "packs": {
+          "description": "Review signal packs for your stack. Stack packs that add the risky calls of your stack to the review signals (lib/reviewPacks.js). The Checks tab suggests them from your manifests; `ravenseat checks packs --apply` writes them. The built-in ones follow plugin updates.",
+          "default": [],
+          "type": "array"
+        },
+        "requireFindings": {
+          "description": "Merge needs the chosen reviews. Merge stops when a reviewer chosen for the class has not reported FINDINGS after the review package, or reports H>0. The owner can merge past it with --allow-unreviewed, which is logged.",
+          "default": true,
+          "type": "boolean"
+        },
+        "signals": {
+          "description": "Review signals. What a diff adds can lift a reviewer in on top of the class: sign-in and session changes, secrets, a request URL built from data, raw HTML (lib/reviewSignals.js). Add paths and words per signal, add your own, or switch one off. `ravenseat helpers` shows how often each signal hits.",
+          "default": {
+            "loosening": {
+              "enabled": true
+            }
+          },
+          "type": "object"
+        }
+      }
+    },
+    "reviewItems": {
+      "type": "object",
+      "properties": {
+        "deltaClose": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "ownFiles": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "stop": {
+          "description": "Done waits for the review findings. Each finding on a reviewer's FINDINGS line becomes an item on the task, and merge (before any git step), set done and the done step of merge wait until each is fixed, moved to a task or a batch, or rejected with a reason.",
+          "default": true,
+          "type": "boolean"
+        }
+      }
+    },
+    "reviewers": {
+      "description": "Reviewers per class. The fixed reviewer agents that run after receive for each class (none for K and U by default).",
+      "default": {
+        "K": [],
+        "U": [],
+        "D": [
+          "reviewer"
+        ],
+        "D+": [
+          "reviewer",
+          "reviewer-security"
+        ]
+      },
+      "type": "object"
+    },
+    "scopeNotes": {
+      "type": "object",
+      "properties": {
+        "dependencies": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "drift": {
+          "description": "Count changed files outside the task. How many changed files lie outside the task's files and reads, and in which folders; a task with no files named gets the number of folders it touches. One NOTE line, it stops nothing. On in full mode. Off in lite, where a task names no files, so every changed file would count as outside it.",
+          "default": true,
+          "type": "boolean"
+        },
+        "driftGap": {
+          "description": "Gap review on large drift. At receive, the gap reviewer is added when at least scopeNotes.driftGapFiles changed files, and over scopeNotes.driftGapShare percent of them, lie outside the task's files and reads. One reason line; costs one reviewer run when it fires.",
+          "default": false,
+          "type": "boolean"
+        },
+        "driftGapFiles": {
+          "description": "Gap review: files outside. How many changed files must lie outside the task's files before the gap reviewer is added (1 to 100, default 4).",
+          "default": 4,
+          "type": "integer"
+        },
+        "driftGapShare": {
+          "description": "Gap review: share outside (%). The share of the changed files outside the task's files that must be passed (1 to 99, default 40).",
+          "default": 40,
+          "type": "integer"
+        },
+        "driftWarn": {
+          "description": "Write warning for drift. While a track writes a file outside its files and reads, it gets one note per file (never a denial) saying it need not stop for it, and to name the file in its report.",
+          "default": false,
+          "type": "boolean"
+        },
+        "folderDepth": {
+          "description": "Retired: ignored, now always 2. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always 2. ravenseat settings prune removes it."
+        },
+        "ignoreNames": {
+          "description": "Names a helper note skips. More names the helper note never reports (main, run, setup and a few others are skipped already).",
+          "default": [],
+          "type": "array"
+        },
+        "newFolders": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "reuse": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        }
+      }
+    },
+    "secretScan": {
+      "type": "object",
+      "properties": {
+        "allowlist": {
+          "description": "Keys in approved commands and .mcp.json. Looks for keys (tokens, passwords) in the commands Claude Code has approved (.claude/settings*.json) and in the MCP servers in .mcp.json (env, headers, args, url), also in the agents' worktrees. Off by default, like every opt-in check; on, doctor does this on each run.",
+          "default": false,
+          "type": "boolean"
+        },
+        "atReceive": {
+          "description": "Secret scan at receive. Off by default. On: receive scans the track's own commits for secrets; a hit blocks the merge until a clean receive or merge --allow-secret.",
+          "default": false,
+          "type": "boolean"
+        },
+        "enabled": {
+          "description": "Secret scan before push. The added lines of a push are scanned for secrets, and a hit asks first, naming the file and line.",
+          "default": true,
+          "type": "boolean"
+        },
+        "historyDepth": {
+          "description": "Key scan: commits read with --history. How many of the newest commits `ravenseat secrets scan --history` reads for keys that were added and maybe deleted again. --all-history reads every commit. Only on your command; doctor never reads the history.",
+          "default": 200,
+          "type": "integer"
+        },
+        "maxBytes": {
+          "description": "Secret scan size limit (bytes). A larger diff is not scanned, and the push asks instead.",
+          "default": 2000000,
+          "type": "integer"
+        },
+        "rescanDays": {
+          "description": "Key scan reminder (days). Doctor suggests `ravenseat secrets scan --history` when it has never run, or when the last scan is older than this many days. 0 = no reminder. Doctor never runs the scan itself.",
+          "default": 14,
+          "type": "integer"
+        },
+        "testPrefix": {
+          "description": "Prefix for fake secrets in tests. At receive, a secret hit whose value starts with this prefix in a test path (__tests__/, tests/, test/, fixtures/, *.test.*, *.spec.*) does not stop the merge, unless a real provider key follows the prefix. Each one is named and logged. Empty, or a prefix that is not a letter, two or more letters or digits and - or _ (\"e\", \"fake\"): off, every hit stops.",
+          "default": "fake-",
+          "type": "string"
+        },
+        "timeoutMs": {
+          "description": "Secret scan time limit (ms). The time limit per git or gitleaks call in the secret scan. A scan that does not finish in time makes the push ask you first; it is never let through unchecked.",
+          "default": 3000,
+          "type": "integer"
+        }
+      }
+    },
+    "sessionLog": {
+      "type": "object",
+      "properties": {
+        "warnMb": {
+          "description": "Session log warning (MB). When the orchestrator session's own log grows past this size, you get one line a day advising a restart of Claude Code with continue, so compactions stay cheap. 200 by default; 0 = off.",
+          "default": 200,
+          "type": "number"
+        }
+      }
+    },
+    "shape": {
+      "type": "object",
+      "properties": {
+        "nudge": {
+          "description": "Retired: ignored, now always offer. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always offer. ravenseat settings prune removes it."
+        },
+        "threshold": {
+          "description": "Retired: ignored, now always 5. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always 5. ravenseat settings prune removes it."
+        }
+      }
+    },
+    "share": {
+      "type": "object",
+      "properties": {
+        "include": {
+          "description": "Shared queue files. The data folder files share on puts in git (default queue.json and plans.json). The time log, missions, reports, answers, locks and evidence can never be listed.",
+          "default": [
+            "queue.json",
+            "plans.json"
+          ],
+          "type": "array"
+        },
+        "publicOk": {
+          "description": "Sharing confirmed for a public repo. Set by share on --public-ok: the owner confirmed sharing in a repo that is public or of unknown visibility. Without it the push guard refuses a commit with the shared files once the repo is no longer known to be private.",
+          "default": false,
+          "type": "boolean"
+        },
+        "queueData": {
+          "description": "Queue files in git. Off by default. On: queue.json and the plan register (share.include) are kept in git as a backup; the rest of the data folder stays ignored. Turn it on with ravenseat share on, which explains first.",
+          "default": false,
+          "type": "boolean"
+        },
+        "trackingGuard": {
+          "description": "Private files in a push or merge. A push or merge whose commits carry a queue data folder file, a private path, or a shared file in a repo not known to be private is refused. Always on: the code ignores warn in queue.config.json, and doctor names it in one INFO line.",
+          "default": "stop",
+          "enum": [
+            "stop",
+            "warn"
+          ]
+        }
+      }
+    },
+    "sharedLinks": {
+      "description": "Shared folders. Folders linked into each agent worktree instead of being installed again (node_modules by default).",
+      "default": [
+        "node_modules"
+      ],
+      "type": "array"
+    },
+    "silentSnapshot": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Evidence snapshot at SILENT. When a running track turns SILENT, write one local file (in the queue's data folder, never pushed) with the tail of its transcript, background jobs that never reported back and the processes that name its worktree, with secrets, env values and URL credentials redacted first. The SILENT line says where it is. Off: nothing is written.",
+          "default": true,
+          "type": "boolean"
+        },
+        "keep": {
+          "description": "Evidence snapshots kept. How many SILENT snapshots to keep; the oldest beyond this are removed when a new one is written (20 by default).",
+          "default": 20,
+          "type": "integer"
+        },
+        "maxKB": {
+          "description": "Evidence snapshot size (KB). The most one SILENT snapshot may hold; the oldest transcript rows are left out first (64 by default).",
+          "default": 64,
+          "type": "integer"
+        }
+      }
+    },
+    "start": {
+      "type": "object",
+      "properties": {
+        "uncommittedCheck": {
+          "description": "Hold back tasks on uncommitted files. A task that owns a file with uncommitted changes in the main tree is skipped by next and fill, and start refuses it (start --force goes past it). Off: git status is not read for this, and such a task starts like any other.",
+          "default": true,
+          "type": "boolean"
+        }
+      }
+    },
+    "stateSnapshots": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Snapshots of the queue. Rolling copies of queue.json at a few ages, kept in the data folder.",
+          "default": true,
+          "type": "boolean"
+        },
+        "tiers": {
+          "description": "Snapshot ages. The ages of the rolling copies of queue.json, two to eight such as \"1h\", \"1d\", \"7d\". An older age lets you go further back after a bad change.",
+          "default": [
+            "1h",
+            "5h",
+            "1d",
+            "2d",
+            "7d"
+          ],
+          "type": "array"
+        }
+      }
+    },
+    "store": {
+      "type": "object",
+      "properties": {
+        "journalRecover": {
+          "description": "Finish a stopped store commit. When a command that writes several files as one unit stopped part way (a crash, a kill, a full disk), auto finishes it or puts the state before it back, the next time a command takes the same lock; report only says so, a command on those files stops until then, and `ravenseat doctor --fix` finishes it. Doctor names every journal left behind either way; one that cannot be finished is marked failed, never tried again, and `ravenseat store journal drop <id>` sets it aside.",
+          "default": "auto",
+          "enum": [
+            "auto",
+            "report",
+            true,
+            false
+          ]
+        }
+      }
+    },
+    "stuck": {
+      "type": "object",
+      "properties": {
+        "cancelledDep": {
+          "description": "Stuck sweep: move a dependency off a cancelled task. A waiting task depends on a cancelled task that was merged into exactly one other: the sweep moves the dependency to that task. Several candidates: only the line. Off: only the line.",
+          "default": true,
+          "type": "boolean"
+        },
+        "ciGreen": {
+          "description": "Stuck sweep: clear a CI red that is green again. A red base set by the CI watch: the sweep runs the watch again for that commit, and a green rerun clears the red. Off: only the line.",
+          "default": true,
+          "type": "boolean"
+        },
+        "delivered": {
+          "description": "Stuck sweep: receive a waiting delivery. A track-result.md with a RESULT line that nobody received for stuck.receiveAfterMin minutes: the sweep starts ravenseat receive for it in the background, once. Off: only the line.",
+          "default": true,
+          "type": "boolean"
+        },
+        "everyMin": {
+          "description": "Stuck sweep: piggyback at most every (minutes). How often other ravenseat commands and the hooks may run the sweep's cheap checks (5 by default; 0 = every time).",
+          "default": 5,
+          "type": "integer"
+        },
+        "fixFirst": {
+          "description": "Stuck sweep: base fix task first. The base is red and its fix task waits behind the run slots: the sweep labels it unblock, so it takes the next slot. Off: only the line.",
+          "default": true,
+          "type": "boolean"
+        },
+        "lostWaiter": {
+          "description": "Stuck sweep: killed background wait. The background ravenseat wait stopped without ending (its heartbeat stopped and its process is gone): one line, so it is started again. Off: no line.",
+          "default": true,
+          "type": "boolean"
+        },
+        "onceDays": {
+          "description": "Stuck sweep: remember a fix for (days). How long the sweep remembers that it fixed an instance, so it never fixes the same one twice (7 by default).",
+          "default": 7,
+          "type": "integer"
+        },
+        "partialGates": {
+          "description": "Stuck sweep: delivery unfinished only because its gates never ran. A PARTIAL delivery whose only gap is gates that never ran (a full gate queue): a line with the receive command, which runs the gates. Off: no line.",
+          "default": true,
+          "type": "boolean"
+        },
+        "pickedHours": {
+          "description": "Stuck sweep: picked too long after (hours). Hours a task may stay picked before the sweep reports it (24 by default).",
+          "default": 24,
+          "type": "integer"
+        },
+        "pickedLong": {
+          "description": "Stuck sweep: picked for too long. A task picked by another session for stuck.pickedHours hours (its owned files block other tasks): a line with the way back. Off: no line.",
+          "default": true,
+          "type": "boolean"
+        },
+        "pulseEveryMin": {
+          "description": "Stuck sweep: pulse interval (minutes). The interval of the recurring pulse; twice this without a full sweep and the pulse counts as stopped (30 by default).",
+          "default": 30,
+          "type": "integer"
+        },
+        "pulseStale": {
+          "description": "Stuck sweep: watchdog on the pulse. When the last full sweep is older than twice stuck.pulseEveryMin, other commands and the board say the pulse has stopped and run the safe fixes themselves. Off: no line.",
+          "default": true,
+          "type": "boolean"
+        },
+        "receiveAfterMin": {
+          "description": "Stuck sweep: receive after (minutes). Minutes a delivery may wait before the sweep receives it (15 by default).",
+          "default": 15,
+          "type": "integer"
+        },
+        "reviewDays": {
+          "description": "Stuck sweep: review old after (days). Days in review before the sweep flags the task (3 by default).",
+          "default": 3,
+          "type": "integer"
+        },
+        "reviewIdleMin": {
+          "description": "Pulse: review task untouched after (minutes). Minutes a task may sit in review untouched before pulse-check lists it as RESUME, STUCK or IDLE (60 by default; 0 = off).",
+          "default": 60,
+          "type": "integer"
+        },
+        "runQuietMin": {
+          "description": "Stuck sweep: run quiet after (minutes). Minutes without new output before a background run is reported (15 by default).",
+          "default": 15,
+          "type": "integer"
+        },
+        "silent": {
+          "description": "Stuck sweep: resume a silent track once. A track silent past limits.silentMin with no gate run of its own: the pulse runs resume --reason context once, then asks. A track waiting for a gate slot is not silent. Off: only the line.",
+          "default": true,
+          "type": "boolean"
+        },
+        "staleReview": {
+          "description": "Stuck sweep: old reviews. A task in review for stuck.reviewDays days: a line for the board and the morning decide list. Off: no line.",
+          "default": true,
+          "type": "boolean"
+        },
+        "stuckRun": {
+          "description": "Stuck sweep: runs without output. A gate, receive or merge run in the background with no new output for stuck.runQuietMin minutes: a line with the command that shows it. Also a gate slot holder alive with no progress. Off: no line.",
+          "default": true,
+          "type": "boolean"
+        },
+        "unverified": {
+          "description": "Stuck sweep: rerun a base gate that ran out of time. The base gate stopped only by its time budget (unverified): the pulse reruns the full gate once with no budget, in the gate queue. Never a fix round. Off: only the line.",
+          "default": true,
+          "type": "boolean"
+        }
+      }
+    },
+    "testChanged": {
+      "type": "object",
+      "properties": {
+        "adaptLoad": {
+          "description": "Adapt test runs to load. test:changed measures the load before it starts vitest. With CPU at least 70 % or free memory under 20 % it runs with a quarter of the cores and 120 s timeouts, and says so in one line. RAVENSEAT_TEST_LOAD=off turns it off for one run. Off (the default): the vitest config's workers and timeouts, or the fixed values below.",
+          "default": false,
+          "type": "boolean"
+        },
+        "testTimeoutSec": {
+          "description": "Fixed test time limit (seconds). A fixed vitest test and hook time limit for every test:changed run and quick gate, said in one line. Empty = the vitest config (60 s).",
+          "default": null
+        },
+        "workers": {
+          "description": "Fixed test workers. A fixed vitest worker count for every test:changed run and quick gate, said in one line. Empty = the vitest config (half the cores).",
+          "default": null
+        }
+      }
+    },
+    "testRuns": {
+      "type": "object",
+      "properties": {
+        "log": {
+          "description": "Retired: ignored, now always on (RAVENSEAT_TEST_RUNS=off still turns it off). ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on (RAVENSEAT_TEST_RUNS=off still turns it off). ravenseat settings prune removes it."
+        }
+      }
+    },
+    "testWeakening": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Test weakening warning. Receive warns about deleted or moved test files and added skip or focus markers.",
+          "default": true,
+          "type": "boolean"
+        },
+        "findingLog": {
+          "description": "Log test weakening as a finding. What the test weakening check finds also becomes a finding log row, classed as a weak test. Nothing is printed. Off: no such row; the warning and the focus stop stay, so no guard is weaker.",
+          "default": true,
+          "type": "boolean"
+        },
+        "focusStop": {
+          "description": "Stop on a focus marker. A focus marker (.only, fit, fdescribe) on an added line stops the merge, since the other tests never ran.",
+          "default": true,
+          "type": "boolean"
+        },
+        "markers": {
+          "description": "More skip markers. More regular expressions for an added line in a test file.",
+          "default": [],
+          "type": "array"
+        },
+        "silentSkip": {
+          "description": "Warn about an added test that cannot fail. An added JS or TS test (it or test) whose body returns before its first assertion, or only logs, is one more part of the test weakening warning at receive. Never a stop. Off: no such part; the rest of the warning stays.",
+          "default": true,
+          "type": "boolean"
+        },
+        "testPaths": {
+          "description": "More test paths. More file patterns that count as test files for the test weakening warning, on top of the usual ones (the same pattern rules as protectedPaths).",
+          "default": [],
+          "type": "array"
+        }
+      }
+    },
+    "tests": {
+      "type": "object",
+      "properties": {
+        "runFiles": {
+          "description": "Test runner for named files. The command ravenseat test <id> <files> runs in the task's worktree, e.g. npx vitest run {files} ({files} = the files; without it they are appended). Empty = ravenseat test refuses.",
+          "default": null
+        }
+      }
+    },
+    "tidy": {
+      "type": "object",
+      "properties": {
+        "afterMerge": {
+          "description": "Tidy after merge. After a merge, the task's worktrees anywhere on disk (not only .claude/worktrees) are removed by the tidy rules: merged, clean, not locked, links first, then the folder, git worktree prune, git branch -d. Off by default, because a delete cannot be undone, even when the branch is merged.",
+          "default": false,
+          "type": "boolean"
+        },
+        "doctor": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "minAgeHours": {
+          "description": "Tidy minimum age (hours). ravenseat tidy leaves a worktree changed more recently than this, since a new worktree with no commits yet looks merged. 0 = no minimum.",
+          "default": 3,
+          "type": "number"
+        }
+      }
+    },
+    "timeLog": {
+      "description": "Time log. The file the time hook writes usage per agent to.",
+      "default": "scripts/.queue/times.jsonl",
+      "type": "string"
+    },
+    "trackContext": {
+      "type": "object",
+      "properties": {
+        "partialK": {
+          "description": "Tell a track to hand in its work at (thousand tokens). A track is told to deliver PARTIAL at its second compaction or at this context size. 0 = off (no PARTIAL message; the first compaction reminder stays). The TRACK_CONTEXT_WARNING variable wins.",
+          "default": 280,
+          "type": "integer"
+        },
+        "softK": {
+          "description": "Soft checkpoint for a track at (thousand tokens). A track gets ONE reminder to commit what works and wrap up or hand over at this context size. 0 = off (default); suggested 150. The TRACK_SOFT_CONTEXT variable (tokens) wins.",
+          "default": 0,
+          "type": "integer"
+        },
+        "softTurns": {
+          "description": "Soft checkpoint for a track after (model turns). The same soft checkpoint after this many model turns, whichever comes first; once, never after PARTIAL. 0 = off (default); suggested 80. The TRACK_SOFT_TURNS variable wins.",
+          "default": 0,
+          "type": "integer"
+        }
+      }
+    },
+    "trackEnd": {
+      "type": "object",
+      "properties": {
+        "gate": {
+          "description": "Send back a track that ends with nothing. A track that stops with no own commit and no RESULT, PARTIAL or REFUSE line is sent back once to finish. Off: it stops as it is and the orchestrator sees the empty delivery.",
+          "default": true,
+          "type": "boolean"
+        }
+      }
+    },
+    "tracks": {
+      "type": "object",
+      "properties": {
+        "autoMerge": {
+          "description": "Auto-merge launched tracks. Off (default): ravenseat run --once --auto-merge is refused while tracks.launch is on. On: the tick merges launched tracks like in-chat ones. It gives up two things: launched tracks run without the agent guards, and nobody sees their code before it is on the base branch.",
+          "default": false,
+          "type": "boolean"
+        },
+        "launch": {
+          "description": "External track launcher command. Optional argv list (string[], no shell string) that launches prepared tracks (local or cloud mode) with RAVENSEAT_LAUNCH_FILE and allowlisted env vars. Empty/null = in-chat agents.",
+          "default": null
+        },
+        "launchEnvPass": {
+          "description": "Extra env vars passed to track launcher. Opt-in list of environment variable names passed through to tracks.launch (e.g. provider API keys). Ravenseat cloud tokens, QUEUE_* and guard vars are always stripped.",
+          "default": [],
+          "type": "array"
+        },
+        "launchPrepareWorktree": {
+          "description": "Prepare worktree before launching track. On (default): create or reuse the task worktree before calling tracks.launch. Off: the launcher prepares its own checkout.",
+          "default": true,
+          "type": "boolean"
+        },
+        "launchRoles": {
+          "description": "Roles started by track launcher. Roles tracks.launch may start: track (default), reviewer, triage.",
+          "default": [
+            "track"
+          ],
+          "type": "array"
+        },
+        "launchTimeoutSec": {
+          "description": "Track launcher timeout (seconds). Time limit for tracks.launch to accept a launch (1 to 300 seconds, default 60).",
+          "default": 60,
+          "type": "integer"
+        },
+        "overtimeFactor": {
+          "description": "Overtime warning (x estimate). A running track that has run longer than this many times its estimate gets a WARN row in doctor and a card on the Checks tab. It is never stopped. 0 = off.",
+          "default": 2,
+          "type": "number"
+        }
+      }
+    },
+    "triage": {
+      "type": "object",
+      "properties": {
+        "agentAdded": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        },
+        "askAgainMin": {
+          "description": "Retired: ignored, now always 60. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always 60. ravenseat settings prune removes it."
+        },
+        "maxPerFill": {
+          "description": "Retired: ignored, now always 3. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always 3. ravenseat settings prune removes it."
+        },
+        "minAgeDays": {
+          "description": "Retired: ignored, now always 3. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always 3. ravenseat settings prune removes it."
+        }
+      }
+    },
+    "updates": {
+      "type": "object",
+      "properties": {
+        "check": {
+          "description": "Update check. Ravenseat looks for a newer version on GitHub at most once a day (a plain GET that sends nothing about you): the board shows a banner, and ravenseat show and doctor one line. It never stops any work. The old name board.updateCheck still works; DISABLE_UPDATES and CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC also turn it off.",
+          "default": true,
+          "type": "boolean"
+        }
+      }
+    },
+    "usageLimit": {
+      "type": "object",
+      "properties": {
+        "pause": {
+          "description": "Pause at the usage limit. At the subscription's usage limit, no new tracks or fix rounds start until the reset time.",
+          "default": true,
+          "type": "boolean"
+        },
+        "scope": {
+          "description": "Usage limit pause covers. queue (default): any usage limit the queue sees pauses every new start. account: a limit hit by a track that tracks.launch started on a named account pauses only that account (the launcher gets it as paused_accounts and starts the work elsewhere or later); a limit of the orchestrator session itself still pauses the queue. To never pause, turn usageLimit.pause off.",
+          "default": "queue",
+          "enum": [
+            "queue",
+            "account"
+          ]
+        }
+      }
+    },
+    "wait": {
+      "type": "object",
+      "properties": {
+        "blockSec": {
+          "description": "Retired: ignored, now always 280 (QUEUE_WAIT=off and QUEUE_WAIT_BLOCK_SEC still apply). ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always 280 (QUEUE_WAIT=off and QUEUE_WAIT_BLOCK_SEC still apply). ravenseat settings prune removes it."
+        }
+      }
+    },
+    "windows": {
+      "type": "object",
+      "properties": {
+        "hideConsoles": {
+          "description": "Retired: ignored, now always on (RAVENSEAT_HIDE_WINDOWS=off still turns it off). ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on (RAVENSEAT_HIDE_WINDOWS=off still turns it off). ravenseat settings prune removes it."
+        }
+      }
+    },
+    "wiring": {
+      "type": "object",
+      "properties": {
+        "stop": {
+          "description": "Done waits for the wiring spec. Each WIRE line in a track's report becomes an open item on the task. warn (the full default): merge tracks the items, and done passes with a WARNING line while they stay open and listed. on: done (set done, the done step of merge) waits until each is closed with a commit or rejected with a reason. off: no tracking stop; the lite default, the same as reviewItems.stop, since a first try should not meet a hard stop.",
+          "default": "warn",
+          "enum": [
+            true,
+            "warn",
+            false
+          ]
+        }
+      }
+    },
+    "worktree": {
+      "type": "object",
+      "properties": {
+        "copyFiles": {
+          "description": "Files copied into each worktree. Gitignored local files (repo-relative paths, e.g. .env.test) copied from the main tree into each new agent worktree. Only files git ignores and does not track, inside the repo, no symlinks, at most 1 MB each; their contents are never printed, and the merge guard refuses a branch that changes one. A setup step such as prisma generate goes in the worktree.created user hook (hooks in this file).",
+          "default": [],
+          "type": "array"
+        }
+      }
+    },
+    "zones": {
+      "type": "object",
+      "properties": {
+        "detect": {
+          "description": "Retired: ignored, now always on. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always on. ravenseat settings prune removes it."
+        }
+      }
+    }
+  },
+  "patternProperties": {
+    "^[_$]": {}
+  },
+  "additionalProperties": false
+}

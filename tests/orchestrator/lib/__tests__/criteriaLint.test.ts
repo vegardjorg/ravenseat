@@ -128,6 +128,10 @@ describe('AC-1 acceptance 1: the 48 real criteria', () => {
     expect(CL.namedCheck('x (manual: open the board)', ['screenshot', 'test', 'manual'])).toBe('manual');
     expect(CL.namedCheck('x (Meta og Google Ads), som ren tekst.')).toBeNull();
     expect(CL.namedCheck('x (screenshot: /board)', ['test'])).toBeNull();
+    // TASKQ-ADD-1: a review read and the long form of cmd name their check too
+    expect(CL.namedCheck('x (review: docs/x.md)')).toBe('review');
+    expect(CL.namedCheck('x (command: npm run lint)')).toBe('command');
+    expect(CL.namedCheck('x (Works on Windows)')).toBeNull();
   });
   it('AC4 asks a bug fix for a red-first and a negative case; CIW-1 has both', () => {
     expect(byTask('AC4')).toEqual([]);

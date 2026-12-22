@@ -2,8 +2,8 @@
 // decision breaks. Claude Code runs a call on any hook exit but 2 or a JSON deny, so a guard that swallowed an error
 // (main().catch(() => undefined)) let every write or private read through on a bug in itself. Each case runs a copy of
 // the hook and lib/ in a temporary folder with one module broken: stdin that does not parse, a rule module that throws
-// on load, a rule that throws when called. guards.onHookFailure "allow" keeps the owner's choice (no answer). The read
-// guard stays open for the main session and after its privatePaths decision.
+// on load, a rule that throws when called. guards.onHookFailure "allow" keeps the owner's choice for the write guard (no
+// answer); the read guard denies under allow too (SEC-EASE-3A). The read guard stays open for the main session and after its privatePaths decision.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -159,14 +159,16 @@ describe('read guard: an internal error before the privatePaths decision is a de
     expect(after.run(readPayload(after.project)).out).toBeNull();
   });
 
-  it('(c) a read guard too slow to decide denies instead of letting the read run (no exit-0 timer)', async () => {
+  // SEC-EASE-3A (KS-S56, RV92 L1 of reviewer-tests#3): the timer runs the real guard under block and under allow; the
+  // read guard fails closed whatever guards.onHookFailure says.
+  it.each(['block', 'allow'])('(c) a read guard too slow to decide denies instead of letting the read run (onHookFailure %s)', async (onHookFailure) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-failclosed-slow-'));
     temporary.push(root);
     const data = path.join(root, 'data');
     fs.mkdirSync(data);
     seedQueue(data, { projects: {} });
     const configFile = path.join(root, 'queue.config.json');
-    fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', guards: { onHookFailure: 'block' } }));
+    fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', guards: { onHookFailure } }));
     const env = hermeticEnv({ QUEUE_FOLDER: data, QUEUE_CONFIG: configFile, QUEUE_ROOT: root, QUEUE_GIT: root, READ_GUARD_BUDGET_MS: '300' });
     const { spawn } = await import('node:child_process');
     const out = await new Promise<string>((resolve) => {
@@ -186,11 +188,11 @@ describe('read guard: an internal error before the privatePaths decision is a de
     expect(answer.permissionDecisionReason).toMatch(/did not finish/);
   });
 
-  it('guards.onHookFailure "allow": no answer, the read runs', () => {
+  // SEC-EASE-3A (owner 17.12): the read guard fails closed under allow too (decideFailed checks FAIL_CLOSED). Before
+  // KS-S56 this case still expected "no answer, the read runs", the behaviour SEC-EASE-3A removed.
+  it('guards.onHookFailure "allow": the read guard still denies (fail closed whatever the setting)', () => {
     const { run, project } = hookCopy('hook-read-guard.mjs', { 'privatePaths.js': THROW_ON_LOAD }, { baseBranch: 'main', guards: { onHookFailure: 'allow' } });
-    const r = run(readPayload(project));
-    expect(r.code).toBe(0);
-    expect(r.out).toBeNull();
+    expectInternalDeny(run(readPayload(project)), 'read-guard');
   });
 });
 

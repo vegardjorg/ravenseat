@@ -85,7 +85,8 @@ jobs:
   # The heavy red-team files (they build whole projects) are left out of npm test (vitest.config.mjs, variant A of the
   # test audit 11.12) and run here, beside the other jobs, on both systems. npm run redteam:all names the folder, which
   # turns them on. The local pre-push set (npm run redteam, gates.full) is the fast subset listed in package.json
-  # (TC-1d, owner 12.12); every other red-team file runs only here.
+  # (TC-1d, owner 12.12); every other red-team file runs only here, except the slow niche files in WEEKLY
+  # (scripts/red-team-run.mjs, REDTEAM-WEEKLY-1, owner 17.12): redteam:all leaves those out and ci-weekly.yml runs them.
   redteam:
     name: redteam (${{ matrix.os }})
     needs: dedupe

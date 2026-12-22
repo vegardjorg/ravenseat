@@ -245,14 +245,36 @@ function ratchetRaises(base, tip) {
 }
 
 /**
- * The baselines a branch raises: `entries` = [{ path, base, tip }] (texts, null when absent). Only ratchet baselines
- * count. Pure. @returns {{ path: string, raises: string[] }[]}
+ * RATCHET-MAIN-1: the raises of a branch measured against the current base tip (`main`) instead of its own fork point.
+ * Why: the owner approves a raise and the orchestrator commits it on main first (17.12, e2eFiles max 360 -> 362); the
+ * branch still shows 361 -> 362 against its fork, so the guard stopped a raise main already carries. Now, when the
+ * branch raises against its fork, the merged result (mergeRatchet of fork, main and tip, the value the merge lands) is
+ * compared with main: only a merged count above main's is a raise. Kept fail closed: a tip that is not canonical or does
+ * not parse, no main text, or a merge mergeRatchet cannot resolve keeps the fork raises. Pure.
+ * @param {string|null} base the file at the fork point
+ * @param {string|null} main the file on the current base tip (null: unknown, the fork raises stand)
+ * @param {string|null} tip the file on the branch
+ * @returns {string[]}
+ */
+function raisesOverMain(base, main, tip) {
+  const own = ratchetRaises(base, tip);
+  if (!own.length || main == null || canonicalProblem(tip)) return own;
+  const strip = (s) => String(s).replace(BOM_START, '');
+  const m = mergeRatchet(strip(base), strip(main), tip);
+  if (!m.ok) return own;
+  return ratchetRaises(strip(main), canonicalText(JSON.parse(m.text)));
+}
+
+/**
+ * The baselines a branch raises: `entries` = [{ path, base, tip, main? }] (texts, null when absent). Only ratchet
+ * baselines count. With `main` (the current base tip's text, RATCHET-MAIN-1) a raise main already carries is none.
+ * Pure. @returns {{ path: string, raises: string[] }[]}
  */
 function raisedBaselines(entries = []) {
   const out = [];
   for (const e of entries ?? []) {
     if (!e || !isRatchetBaseline(e.path)) continue;
-    const raises = ratchetRaises(e.base, e.tip);
+    const raises = e.main === undefined ? ratchetRaises(e.base, e.tip) : raisesOverMain(e.base, e.main, e.tip);
     if (raises.length) out.push({ path: e.path, raises });
   }
   return out;
@@ -386,7 +408,14 @@ function raises({ tip, cwd = process.cwd(), base = 'HEAD', timeoutMs = 60_000, g
             // A base that is not canonical is noted, never a stop on its own: only the tip decides.
             const baseForm = canonicalProblem(b.text);
             if (baseForm) console.log(`NOTE ${c.path}: the base version is ${baseForm.replace(/^baseline /, '')}; the tip decides.`);
-            entries.push({ path: c.path, base: b.text, tip: t.text });
+            // RATCHET-MAIN-1: a raise against the fork is measured again against the current base tip (main may
+            // already carry it, owner-approved); a base version git cannot read keeps the fork raises (fail closed).
+            let main = null;
+            if (ratchetRaises(b.text, t.text).length) {
+              const m = read(base);
+              main = m.error ? null : m.text;
+            }
+            entries.push({ path: c.path, base: b.text, tip: t.text, main });
           }
         }
         stops.push(...raisedBaselines(entries));
@@ -402,6 +431,7 @@ module.exports = {
   canonicalText,
   canonicalProblem,
   ratchetRaises,
+  raisesOverMain,
   raisedBaselines,
   raisedBaselinesText,
   gitSpawnOptions,

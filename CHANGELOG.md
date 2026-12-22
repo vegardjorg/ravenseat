@@ -5,18 +5,200 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ## Unreleased
 
+### Fixed
+- A vendored install now runs the /clear window hook at session end too, and doctor checks the after-compact hook under every event it runs on.
+- `ravenseat setup --client antigravity` gives the plain "not under git" message outside a project, keeps the old folder if an undo fails, and maps Read, Write and Edit to the tool names the Antigravity mission uses; a Codex or Antigravity task is launched only when the launcher is on for tracks.
+- A Codex or Antigravity task that fill launches now gets its own client's protocol wording instead of Claude's.
+- The board works better in a narrow window (Checks rows stack with the action in view, view tabs wrap, count badges no longer cover tab names), Dependencies no longer logs a style error, timeline labels on "waits on you" bars are readable, and "nothing in the focus is ready" shows as one calm warning everywhere.
+- The gone-agent warning compares session and agent ids only within one client, so a Codex or Antigravity track is never called gone because of a Claude session; time log rows now name the client that wrote them.
+- The Timeline no longer draws a parked task, or one waiting for review with no agent, as running up to now; its ran part ends when the agent stopped, then a light parked or review segment, and the label says "parked since..." with the reason.
+- Settings on the board opens in well under a second; today's usage and the model in the last tracks fill in after the rows.
+- Statistics Roles and models no longer shows most agents' effort as "unrecorded": an agent without a recorded effort takes the one its agent definition declares, and a mixed-model agent counts under its main model.
+- Antigravity guards now block for real (a refusal or guard error answers a deny or terminate with exit 0, as agy 1.6.1 requires), built Antigravity agents load (tools as a YAML list), and tool names and CLI flags match agy 1.6.1.
+- The pulse no longer starts a second receive, or asks for one, when a receive by hand finished while the pulse was running.
+- The statistics no longer inflate the orchestrator's cost when the status line's total dips, end a block when its task moves on or is done, credit fix rounds to the reviewer that caused them (or say "not measured"), and leave out per-turn warnings of only a few tokens.
+- A very long time log (over about 130,000 rows) is read whole on the board instead of coming back empty.
+- Settings shows the last usage figures at once, marked "updating", while the statistics rebuild, and never shows another day's amount as used today; missions wrap a heavy tests.runFiles command in `ravenseat heavy`.
+
+### Added
+- Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.
+- A launched Codex or Antigravity track's event output is read at receive: a refused tool (soft denial) or a failed run marks the delivery PARTIAL with its own line, token use is kept on the attempt, and a launched process that died without a report shows as gone.
+- `ravenseat setup --client codex` lists the Ravenseat hook entries it would add to your Codex hook file and writes nothing; `--apply` merges them in, keeping your own entries and a backup that `--undo <id> --apply` restores, and refuses until Codex has a policy host the hook bridge can load (hook format unverified until a real Codex run).
+- Statistics shows a 'Cost per merged task per day' chart right after Cost per day; a day with cost and no merge is marked 'no merge'.
+- Antigravity writing workers get their own sandboxed agy process per worktree, with a per-track settings file that keeps them out of the main checkout and other tracks; a hand run must confirm it before use.
+- Statistics shows the thinking share of output in its own card, a bar per role with a suggested cap line, "over cap" marks and Try it actions; one loading bar sits under the window buttons, and the class labels K, D, D+ and U explain themselves on hover.
+
 ### Changed
+- Board Settings shows each setting with its name, control and one short line, the rest of the help behind its "?" button, and the rows appear at once while the tidy count fills in after.
+- Cost lines in `info`, the measurement line and the cost report's not-measured note now show the tokens a launched Codex or Antigravity run recorded; dollars stay "not measured" until a price source is chosen.
+- Quota and usage-limit readings are per host: an orchestrator host without a quota reader (Codex, Antigravity) shows "not measured" instead of Claude's numbers, and the capacity provider is told the running host.
+- `ravenseat wait` and `ravenseat rescue` give the running host's own wakeup and schedule advice, so a Codex or Antigravity host no longer gets Claude Code's /loop and CronCreate lines.
+- The Dependencies tab gives the graph more room: the longest chain and the counts fit on one line beside the toolbar, a queue lock is one line with a Show list, and the Display and Legend buttons centre their text.
+- The Statistics card "Guard decisions" shows 10 tracks a page with Previous and Next instead of one long list.
+- Statistics shows Needs attention as one row of short chips (full text in a tooltip, the rest behind "+N more"), the five key figures as one compact line each with their details in a tooltip, and the sub-tabs stay at the top while the page scrolls.
+- The Timeline draws its bars at once (about 1 s cold instead of 8 to 11 s) and fills in the likely range and the backtest after; parts that load show a moving loading bar, the same one in Timeline and Settings.
+- The Statistics figures build about three times faster on a long queue (any window, 28 days included), with the same numbers as before.
+- Settings rows have tooltips (Night window explains its format and what happens inside it), choice lists use the full row width, switches keep their pill shape, and the weakened-guards banner folds to one line; Checks tabs explain themselves, levels are coloured pills, categories have their own colour, and status pills never break mid-word.
+- Board tidier: Decisions lists earlier answers in a closed, searchable section instead of the "not entered in the decision log" line, confident project proposals are accepted by themselves (undoable), Dependencies arrowheads show in front of the next node, and the top bar drops the "Work queue" heading text.
+- A review report with harmless format slips (a stray dash, commas or spaces in the counts) is read, one without all three severity counts never counts, and the merge stop says what is wrong with it.
+- `ravenseat merge` applies and closes a wiring item that only swaps or drops a path in `.ravenseat/guards.json` to a file the same merge deleted or renamed, and says so in its output; every other guard change still waits for the owner.
+- Tracks and reviewers use fewer tokens: they no longer narrate between tool calls and write prose only in the final report.
+
+### Hardened
+- With another client recorded as the host, the cost and activity readers and the default mission text follow that host and read nothing in Claude's format, while the guard hooks keep reading their own Claude payload.
+- The secret read guard also sees a secret file printed through echo, printf, Write-Output or a heredoc, and each quoted pattern in a Grep glob; a lost track is not resumed while the merge lock cannot be read.
+
+## 0.33.0 (2026-12-18)
+
+### Changed
+- The guards no longer open permission dialogs by default; a step that needs your yes is refused with one line naming the question, and the orchestrator asks you in chat and waits (approvals.dialog on brings the dialogs back).
+- In push mode owner, push-check and the held-commits line no longer print a push command or suggest a push; the CI-proof steps appear only after you say "push".
+- Settings has four tabs (Run & Cost, Quality & Safety, Git & Push, Board & Interface) with read-only rows in one closed Diagnostics & config file fold and no links to hidden settings; Checks says in one line what it is, shows one tab row with status dots and five status words; Cloud has a heading, Refresh and clickable task ids.
 - Fewer stops on owner calls: add --by owner and decide --apply-recommended with a literal --ids list no longer ask, a protected-file grant on your chat line runs without a dialog (approvals.protectedGrantDialog off by default), an old owner line runs with a note (approvals.ownerLine log by default), settings set writes a weakened guard with one warning line, and resolve --choice 1 on a question with no choices records its recommendation.
 - Owner answers and stop words are read in English only; a yes in another language goes through the orchestrator's stated reading, any newer owner message ends reuse of an older short yes, and the owner-first note asks the model to read a stop or wait in any language.
 - Merge now stops only for the safety floor (.claude/, CLAUDE.md, git hooks,.github/workflows/,.npmrc and other agents' instruction files) and warns for other protected paths; protected paths no longer block parallel starts or raise a task to the D+ gate, a missing review report or open medium and low review items warn instead of stopping, and done no longer waits for wiring items (each old stop has a setting to bring it back).
 - Calmer defaults: the fix-round plateau question is off (the fix-round cap stays), a git hooks or config difference warns instead of stopping receive, merge and push-check (gitSurface warn), and a guard hook that itself fails lets the call through in a vendored install (guards.onHookFailure allow; forced pushes, branch deletes and --mirror stay denied)
+- Queue merge commits carry a `Queue-Task: <id>` trailer, and push counting, undo, bisect and conflict context also find a task from it (a squash merge with one parent included).
+- The board shows fewer rows above the columns: focus and Next up share one status line (a small Set focus pill when no focus is set), the duplicate next-step row is gone, the view tabs hide on Decisions and Checks, one Clear all empties search, filters and toggles, a Search / Go to (Ctrl+K) button opens the command palette, and selected cards use the bottom bar on every screen with the preview starting by itself.
+- Every board page has a "?" with a short plain-English explanation, Statistics links open only settings the gear shows (by their names), and shorthand like S, T1, P50/P85 and the bare class letters is written out.
+- Decisions shows every choice of a question as its own button with the question first; Since you left and Sort start folded, the catalog sits behind a link, Seen on a stuck card is kept after a reload, and away mode shows its approved lines with Apply approved.
+- The orchestrator chat reads well in a terminal, the desktop app and on a phone: no tables, quiet routine steps, numbered owner questions with a recommendation and a reply hint, and the answer itself counts as the receipt.
+- Focus starts with "How focus works" closed, each step has up, down and remove buttons, tasks in an open step open the side panel, and Dependencies folds its legend and options, adds zoom buttons, shows a question in place and warns once when the queue is locked by a dependency cycle.
+- /ravenseat:tune, /ravenseat:kickstart and /ravenseat:add-helper now run only when you type them, so they no longer add to every session's start context.
+- The cleanup sweep now trims old queue logs: finished leftovers in runs/ after 24 hours, changelog archive months after 90 days or past 20 MB (never the newest), and gate logs after 3 days instead of 7.
+- The free-text handover note is retired; after compaction the handover comes from handover.json and queue.json only, and `handover now|write|archive` print one line that points to `handover rule|note|show`.
+- Plans is calmer: no legal or Before prod parts while those modules are off, owner questions link to Decisions, one Add to queue button per plan, the extra tools sit under Tools, and 1 to 4 no longer change a priority by surprise.
+- Board cards are calmer (one status signal, size only when heavy, no buttons on the card), and the task panel shows status, blockers and 2-3 main actions first, with More for the rest, Approve on proposals, and the mission and technical details folded.
+- Track agents start leaner (no PowerShell, ToolSearch, REPL or Poll tool), triage starts without CLAUDE.md, and the security reviewer loads its web checkpoints only for web, URL, HTML, path or parsing diffs.
+- With autonomy safe or full, a track that ends with a DONE report is received as soon as it stops, not at the next pulse.
+- `add` now hints at mirror files and direct test importers a task does not own, warns when a K task looks too large, and only warns (no longer refuses) an orchestrator guard task without a "must never" criterion; `edit` of a mission or bonus prints the same warnings.
+- The Plans room's Filter menu says Preset views and Clear all, as the Tasks room does, and the board help describes the bottom selection bar.
+- `ravenseat audit init` leaves style sheets, images, fonts,.md,.lock and.map files out of the audit units and takes a repeatable `--exclude <glob>`; run.json lists what was left out, so one large style sheet no longer makes parts oversized or the token estimate useless.
+- Statistics opens on one 7d, 14d or 28d window for the whole page, a Needs attention strip that shows only when something needs you, and five top tiles whose figures no longer repeat lower down.
+- An owner call the guard cannot confirm on the owner's chat line now says first what is missing (the id, a --reading, a fresh line, or to run it alone), and review-item may share a line with an owner answer
+- Statistics shows four sub-tabs below the tiles (Cost and tokens, Flow and speed, Quality and autonomy, Machine and health) with closed folds for the detail, plain words and no figure twice.
+- Agents that read a lockfile, log,.jsonl or queue file whole, or any file over the read stop limit, now get the first 400 lines (the last 400 for logs) with a note and outline instead of a denial, saving a round trip.
+- The Statistics cost per day chart says in one line when tasks from a client that reports no token use are left out, and shows the orchestrator part in its own colour.
+- The board's Statistics view draws its header, tabs and placeholders at once and fills each tab as its figures arrive; after a queue change it shows the last figures at once, marked "Updating", while fresh ones are built in the background.
+- The board stays responsive while Statistics are rebuilt (the build runs in the background), and a daily budget no longer makes each board refresh wait for the figures.
+- Receive now ends with a short SUMMARY block of its key lines; a fix round's brief lists every open review item and refuses a round with nothing to fix; a test commit closes a reviewer-tests finding; review-item --map takes --note to move a before-merge LOW to a task.
+- `ravenseat pick` and `resume` print a readable hand-run instruction for Antigravity tasks instead of raw JSON, and `add`/`edit` warn when an Antigravity task is writing work, since it runs read-only until its hooks are verified.
 
 ### Fixed
+- Statistics no longer advises switching to the 5 min cache because of the main session's reads, the fix rate says too few from finished tasks instead of agents, and a window where every CI run timed out shows a "none judged" row instead of no row.
+- review-item --commit no longer closes a finding only because the commit changed its file; the commit message names the key, or --fixed-elsewhere says why, and a --reject refusal names every missing part at once.
+- The board's Push: line now says BLOCKED for a red CI, a missing pre-push run or an open merge hold, with push-check's reason and next command; Auto-accept off and Night run save at once; review, hold and block cards get their buttons; closing the panel clears the chain dimming.
+- PowerShell's short write aliases (ri, sc, mi and the rest) count as a write only where a command starts, so a script variable with the same name no longer refuses a read of a queue file.
 - The guards no longer refuse harmless commands that only mention a guarded name: a grep pattern, a commit message or a test name filter, an escaped `\$(`, a redirect into the scratchpad, `rm "$TMP/x"`, `tar -tzf` and `sc query`; a real write to the guarded file is still refused.
 - The owner-first hold no longer counts an API error as an answer or older model text as the reply to a message that arrived mid-turn, and it also holds `ravenseat queue <step>`.
+- `ravenseat cost` now reads a transcript over 300 MiB from the start of the time window instead of skipping it, so the orchestrator's long main session counts in Turns and tools, Waste and `--polls`, with one line naming each file read in part and the bytes read.
+- A fix round the pulse prepares for a merge conflict past the fix-round cap now starts, instead of resume asking the owner and the pulse logging AUTO REENTRY failed.
+- Receive gates, auto-batch merges and the stuck sweep no longer open empty console windows on Windows.
+- Background runs on Windows no longer open console windows from their child processes: every detached start passes the hidden-window setting on, and the last unhidden calls hide their window.
+- An owner call that reuses an owner line already spent on a protected grant no longer opens a permission dialog; it is refused with the next step to take (one batched `decide --apply-recommended` for question answers, a new owner line for a file grant).
+- `merge --allow-guard` and `--allow-unreviewed` with the owner's fresh chat line in --owner-said now run without a permission dialog, once per line; a missing or used line is refused with a pointer to ask the owner in chat.
+- Doctor's unused MCP server and plugin line now reads whole recent sessions (head and tail of very long ones) and judges by main sessions, so servers in use are no longer called unused.
+- The clear window after a push now also starts for `git -C <path> push`, the /clear offer is shown to you as a visible line, and the fresh session after /clear is the orchestrator at once with its own resume text.
+- `merge --batch` now runs your before.merge hooks for each task and leaves out a task they stop, and a hook that crashes or blocks no longer approves, grants, answers or pushes anything.
+- `ravenseat add` no longer opens a console window on Windows while it looks up callers for its hints.
+- The board's Add task form marks the field an error is about, so a screen reader names the field with the error.
+- The precheck's node safety check no longer skips added lines after one that starts with "++", nor every line when git's diff.mnemonicPrefix is set; GitHub release notes and issue comments also count squash-merged tasks.
+- With merge.strategy squash, tidy and the merge's cleanup now remove a squash-merged task's worktree and branch instead of keeping them as "not merged".
+- Util.promisify(exec) gives { stdout, stderr } again under the hidden-window default; a solo merge with merge.strategy squash lands;.ravenseat/ hooks and guards.json are protected control files; heavy refuses a % in a Windows word; node value options no longer hide a queue call; decide --apply-recommended over a file-grant question needs the owner line or reading to name its ids and files, as resolve does.
+- A track's compaction no longer counts as an orchestrator session compaction in the time log, so the compaction rate shows the real one.
+- The automatic receive after a track finishes now runs in the main checkout, so it no longer does nothing when the hook starts in a track worktree; a failed start is logged instead of lost.
+- The board shows a gate that starts, moves or ends on its next refresh instead of up to 10 minutes later, and never reads the machine queue in demo mode; `doctor --bundle` masks a secret inside a list (such as `apiKeys: [...]`).
+- The automatic base sync no longer moves main during a batch merge (it skips quietly and tries again), checks the git hooks and config before it fetches, and never opens a credential window on Windows; a manual sync waits for a running batch.
+- The Statistics cards Blockers and Guard decisions now count and title over the chosen page window instead of a fixed 7 days.
+- `--help` or `-h` on an owner command (resolve, question, approve, qa, proposals, resolutions) now prints its usage and changes nothing, and a `resolve` with neither `--answer` nor `--choice` is refused instead of closing the question with no answer.
+- A before.merge hook now sees both the old and the new path of a renamed file in task.files, so a rule on a protected path also catches a file moved out of it.
+- After the owner-line spend record was lost or reset, new owner lines were refused as already used; they now pass once again, the record's lock waits long enough on Windows and never writes without it, and a call refused on one answer no longer uses up the others.
+- An owner answer in chat now also answers the queue question registered right after it when the answer, or the question it replies to, names that question or its task, so the owner is not asked twice.
+- The 200 MB session log advice after a compaction now shows to you; the review package lists project briefs; a brief link outside the briefs folder is never read; track restores keep `$` paths and stay under the context limit; cancel keeps a branch a detached worktree still holds.
+- A branch that only deletes a guard file now runs the guard tests in the precheck, a resumed squash merge records the squash commit, the merge retry trusts a squash commit only under the squash strategy, full gate runs no longer count skipped path rows, and sync checks the checkout again under the merge lock.
+- Background git calls for cloud tracks no longer open a Git Credential Manager login window, and the board's Setup panel shows a migration setting changed after the board started.
+- Your yes to a file-grant question ("Grant <file> to <task>?") now adds the file to the task in the same resolve or decide --apply-recommended call, even when the question was asked without --action; a grant answer that would leave the file unowned is refused instead of being closed.
+- An imported GitHub issue stops showing as new at once, the board's issues row refreshes after a background fetch, and the poll file is read as data only.
+- Statistics: a 7d/14d/28d pick while the figures refresh now lands on the chosen window, the red error line goes once fetching works again, night dialog waits follow the window, a few check runs show as too few with their counts, and window and tab choices work with blocked browser storage.
+- The Board's Statistics tab loads again; its focus line helper clashed with a name in another board script and stopped the whole script.
+- A bulk decide that applies nothing (the list changed, or every picked item was refused) no longer uses up the owner's chat line; the same line can answer once more.
+- The auto-approve-rules sample finds a config in.ravenseat/ or QUEUE_CONFIG and never approves the merge guard's extra hook configs; the hooks board shows every event of a multi-event sample and no longer draws into another panel after a fast toggle; jira-sync and linear-sync write their link file atomically.
+- A review finding that failed to parse can be closed as fixed (--commit with --fixed-elsewhere, or --done), and batch pack leaves out a task that holds deferred findings from a task still open.
+- Owner flag words inside a quoted value (such as a task's JSON mission text) no longer stop the line as an owner call; a real owner flag still asks.
+- A commit message or script with backticks or $( ) inside single quotes, or a PowerShell if ($var) { block, no longer asks for approval in the main session.
+- `qa.auto` (offer, auto or off) is now a listed setting with its default, so the settings command and the config schema know it.
+- A PowerShell line that sets a variable to a constant (`$id=$null`) or prints a foreach loop variable in its block no longer asks the owner; a call through a variable still asks.
 
 ### Added
+- queue.config.json has a JSON Schema, so VS Code, Cursor and JetBrains autocomplete and check it; setup adds "$schema" to a new config (or with --settings when it is missing) and never replaces one you set.
+- worktree.copyFiles copies listed gitignored local files (an .env.test) into each new agent worktree, only ignored and untracked files inside the repo, no symlinks, at most 1 MB, contents never printed; a setup step such as prisma generate goes in the worktree.created hook.
+- Receive warns with one line when a change touches a large, often-changed file, suggesting a split.
+- In GitHub Actions a red gate prints ::error lines with file and line for vitest, jest, tsc and eslint failures, so they show inline on the PR and the commit; the pulse keeps the base branch current by itself when the remote moved and nothing is unpushed (a fast-forward only, at most one fetch per 10 minutes), and otherwise says once that ravenseat sync brings the commits in (also ravenseat sync --auto).
+- Statistics shows health signals: a Needs attention line when tokens per turn jump over 2x (with the Claude Code version), the CI pass rate after push, check load against a calm machine with the top flaky files, slow guard runs, track and main-session compactions apart, and the cost with no task by reason.
 - A read-only Safety options page on the board lists every guard setting, also the hidden ones, with what it guards, its value now, its default and the command that changes it; Settings links to it.
+- `ravenseat setup --upgrade` brings settings, permissions and project copies up to date in one idempotent run and stops in a session still on the old version; the status line no longer names a plugin version, `ravenseat update` prints the two exact steps, and the setup skill asks one question.
+- Push.mode per-merge (opt-in, "Automatically after each merge"): the rules for pushing the base after each merge, with the weaken warning in Settings and an extra line when the base branch is the production branch.
+- Opt-in squash merges (merge.strategy squash: one commit per task for repos that require a linear history) and conventional commit subjects (git.commitStyle conventional, accepted by commitlint's default rules); the defaults are unchanged.
+- User hooks: your own programs run after a merge, after a push, when the queue needs you and when it goes idle, with versioned JSON on stdin (`ravenseat hooks`, `ravenseat hooks test <event>`, a doctor row per hook).
+- `ravenseat diff <id>` shows what a task changed (its branch, or its merge commit once merged), `status --bar` prints one short line for a shell or editor status bar, and lite `add --mission -` takes the mission from stdin.
+- Kickstart proposes gates from Makefile, justfile and Taskfile targets (test, check, lint), a pnpm-lock.yaml repo is run with pnpm, and `heavy --now` starts targeted pytest, go test, cargo test, jest and dotnet test runs at once.
+- User hooks for before.merge (may stop a merge, with a required flag), worktree.created (setup in a new track worktree) and task.added (a quoted note on the task, for you only).
+- User hooks can approve, grant free files, answer owner questions or ask for a push when their own "may" list says so; every such change is recorded as hook:<name>, never as you, and a push still passes the push guard.
+- Doctor and settings advise name enabled MCP servers and plugins that recent sessions never used, with their rough token cost in the start context.
+- `ravenseat hooks enable <sample>` copies a readable sample hook (diff-hygiene, migration-safety, bootstrap-codegen) into.ravenseat/hooks/ and wires it in queue.config.json; `hooks disable` unwires it and keeps the file.
+- After a push with a session log over 150 MB and an empty queue, the push output offers /clear; the fresh session resumes with the same queue state and handover notes as after a compaction.
+- The board has an Add task button beside the search, file paths in the detail panel can open in VS Code, Cursor or Zed (board.editor, off by default), and in WSL, containers, Codespaces and SSH the board prints its link instead of trying to start a browser.
+- A gate row can be `{ "cmd":..., "paths": [...] }`, so in a monorepo the quick gate runs it only when the change touches those paths (full gate and push proof still run every row), and the ntfy and Slack sample hooks ping you when questions wait or the queue is idle.
+- `ravenseat since --brief`, a short phone-friendly morning brief (work, cost, machine, stops with their cause, what waits on you, suggestions with their commands), shown once by itself on your first message after 4 hours away.
+- Push mode per-merge now pushes the base branch in the background right after each merge; merges and the queue never wait on it, and push-check and the pulse show a failed or paused push.
+- `ravenseat doctor --bundle` writes one redacted diagnostics file (versions, doctor rows, the config with keys, e-mails and home paths masked, task counts, recent run durations, hook latencies, no task text) to attach to a GitHub issue yourself.
+- Code missions get a "Failure paths" section with a test per line, checked when a task is added, and K, D and D+ track prompts end with a short checklist of the most common review findings.
+- Away loops can stop on a count or a spend: `pulse-check --until <time> --max-merged <n>` or `--max-spend <usd>` drains the queue once that many tasks are merged or that much is spent since the loop started.
+- `ravenseat setup --preset solo|team|unattended [--dry]` fills existing settings for your project's shape in one answer, shows each key's old and new value, and skips a value that weakens a guard unless the owner confirms it.
+- `ravenseat resume --root-cause <key>[,<key>]` records why a fix round was needed (mirror-file, caller-wiring, test-gap and more), and `ravenseat stats rounds` counts fix rounds per root cause.
+- The board's Setup section names your own hooks that may approve a merge, with their event and powers.
+- With git.commitStyle set to conventional, track missions name the commit subject form (type(area): summary), so a commitlint hook no longer refuses a track's own commits.
+- A board card shows the gate that runs or waits for its task now ("quick gate · 1m 40s", "waits for a quick gate slot").
+- The board now shows version drift, duplicate hooks and large old scratch or idle agent worktrees when there are any.
+- An opt-in timer (issues.poll, off by default, every 15 minutes to once a day, on the board's settings page) fetches the repo's open GitHub issues into a local file and says "You have N new issues on GitHub" next to Waiting on you; `ravenseat issues review`, `dismiss` and `later` go through them.
+- Track missions list where things are in the task's large owned files (top-level declarations with line numbers, at most 50 lines), so agents reach their first edit with fewer search calls; `mission.outline: false` turns it off.
+- With the GitHub issues timer on, the return brief and the board's Decisions room show the new issues, and the board can import, dismiss or keep them for later.
+- The orchestrator pulse and the after-compact brief advise a restart with continue, once a day, when the session log passes 200 MB (setting sessionLog.warnMb, 0 turns it off).
+- Missions get short category briefs from docs/queue/briefs/, chosen from the task's fields (at most 3 briefs and 600 tokens); the review package lists which ones the track got.
+- A Hooks page on the board (linked from Settings) lists the sample hooks and your own, switches a sample on or off, shows whether its env variables are set and its last run.
+- Statistics, Cost and tokens: a Roles and models card shows runs, cost and fix rate per agent role, model or effort, and the tokens card says whether the 1h cache pays off, with the thinking share of output in its "?".
+- Statistics, Quality and autonomy: Automatic steps shows per step how many runs completed, failed or were done by hand first, and Agreement with recommendations shows per question category how often you followed the recommendation and your median answer time.
+- `ravenseat add` and `edit` warn when a done command checks nothing (`true`, `echo ok`) or fails without saying why (`grep -q`, `test`, `cmp -s`), with a form that prints the reason; Statistics shows fix rounds per task by brief set, and this repo ships G, V and S briefs.
+- /ravenseat:tune offers to keep Claude Code transcripts for 365 days and give subagents a 1-hour prompt cache (each once, skip by default), and advises heavy gate slots from the free memory, CPU load and gate times measured now.
+- Two team hook samples, linear-sync and jira-sync: `ravenseat hooks enable` keeps one Linear or Jira issue per task, moved to done on merge and commented on push, with credentials read only from the environment.
+- The orchestrator marker records which client hosts the queue (`ravenseat orchestrator pulse --host <client>`, `RAVENSEAT_HOST` overrides it); a client that cannot host is refused.
+- Receive takes an investigation's (class U) report with no commits as its delivery, without --force: no gate runs, and it ends with set done instead of a merge; a missing, old, RESULT-less or unfinished report each gets its own line.
+- Automatic QA checks are offered by default (`qa.auto`: offer, auto or off); a red or timed-out check leaves the entry for manual QA with the reason and is never rerun unless you pass `--again` or the task is merged again, and each run ends with one line of what was approved and what is left.
+- `ravenseat setup --client antigravity` builds an Antigravity plugin package from Ravenseat's skills and agents (with PORT-NOTES for what could not be ported), lists what an install would write, and installs only with `--apply`, keeping a backup that `--undo <id> --apply` restores (format unverified until a real Antigravity run).
+
+### Hardened
+- The state-file guard skips a search only when every flag is a known read-only one, and a commit message with an apostrophe or a Windows path passes again
+- A change to a custom helper's agent file the task does not own stops the merge again, in the solo merge and the batch alike.
+- A merge override on the owner's chat line now needs a reading that names the task and quotes the owner's own words; a reading on an unrelated line is refused.
+- With gitSurface "warn", a git hook or git config written during a gate or track run now stops push-check, receive and merge until you remove or accept it, and a hand-set command in queue.config.json is logged as a hash, never its text. The read guard now stops a read when it fails, even with guards.onHookFailure "allow"; the push and write guards still follow the setting.
+- When another program holds the queue file open on Windows, the error and doctor now name that program, a stopped write waits longer before giving up, and agents are steered from raw reads of the data folder to ravenseat info.
+- A merge stops when queue.json or the custom helper list cannot be read, and the merge preview checks custom helper agent files too.
+- `add` refuses an orchestrator-written task with no checkable acceptance, an unowned test file, a new file outside new_files or a guard without a "never" criterion, each with a one-line fix, and names unowned callers of a changed export as an `--add-files` hint.
+- One owner chat line answers each question it was the answer to once, through resolve or decide alike, never a question asked after it; decide's list words (all, 1-5) now count for file grant questions, with no new dialog.
+- Cancelling a task or running tidy keeps a branch outside the queue prefix, a protected branch or a branch another open task uses, with one line saying so; edit hints now check owned paths against the base branch.
+- A deleted, cut or changed record of used owner lines or used "push" words no longer lets an old one pass again; owner lines said after the loss keep working at once.
+- Push mode per-merge sends only commits the queue merged (any other commit holds the push with one line: push by hand), and checks the git hooks and config before it fetches or pushes.
+- Owner lines and "push" words used before the spent log existed stay used when their old marker file is deleted later.
+- After a push, only the session that holds the orchestrator role resumes the queue on /clear; a /clear in a second session shows who holds the role and how to take it over, and changes nothing.
+- The approval guards see a queue call behind an unknown node option with more flags after it, ask before a shell line writes or removes the spent owner record's witness file, read `\printf` and PowerShell's escaped cmdlet names as the commands they are, and no longer treat `.ravenseat/data/` as a control folder.
+- The board's Hooks panel shows your own hooks' commands redacted, with URLs cut to their host, and its console line names only known samples.
+- An owner chat line no longer passes a decide whose question ids the guard cannot read (an "explain" after an id, a digest-bound --apply file, a list word with no list), excluded ids are no longer answered or spent, and older owner lines keep their time.
+- The background push (push mode per-merge) holds a push whose commits carry a queue data file or a private path, as merge and the push hook do, and merge reuses a receive gate run that skipped a path-scoped row the task did not touch.
+- The write guard now keeps queue agents off the issues poll file and the imported issue bodies in the data folder; a project's own issues/ folder stays free.
+- The push guard now refuses a queue agent's shell write to every protected state file and folder in the data folder, including the issues/ folder, as the file tools already did; the list comes from the store register, so a new protected file is covered at once.
+- `set <id> done` now runs the same review gate as merge, a green delta review in a file closes items only with its review binding, and an unreadable host never lets a Claude reviewer answer in a file.
+- The shell write guards read past a lead word's options (env -i, sudo -u, timeout 5), short shell flag forms (bash -ce, pwsh -com, pwsh -encoded), PowerShell's write aliases and cd /d.
+- An owner flag that only one shell reading sees is held when the tool is not known, and the owner record guard reads bash's $'...' quotes, PowerShell's curly quotes, a $( body's end and a # comment the way the shells do.
 
 ## 0.32.0 (2026-12-17)
 

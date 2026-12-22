@@ -312,3 +312,157 @@ describe('scan and sweepTmp', () => {
     expect(fs.existsSync(path.join(folder, 'my-own-notes.txt'))).toBe(true);
   });
 });
+
+// QUEUE-LOCK-1: a reader holding a target open (18.12, a 30-minute grep on queue.json) must name itself, the recovery
+// waits longer for it, and shell readers are kept off the data folder. The holder lookup is injected: no real process.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const SH = require('../../../../plugin/scripts/orchestrator/lib/storeHolder.js');
+
+describe('a held target (QUEUE-LOCK-1)', () => {
+  /** plans.json in a fresh folder, and an fs whose rename ONTO plans.json fails with EPERM `fails` times. */
+  const heldSetup = (fails: number) => {
+    const folder = tmpDir();
+    const file = path.join(folder, 'plans.json');
+    fs.writeFileSync(file, JSON.stringify({ entries: [{ id: 'PL-1' }] }));
+    const state = { left: fails, refused: 0 };
+    const faulty: any = new Proxy(fs, {
+      get(target: any, key: string) {
+        const real = target[key];
+        if (typeof real !== 'function') return real;
+        if (key !== 'renameSync') return real.bind(target);
+        return (from: string, to: string) => {
+          if (path.resolve(String(to)) === path.resolve(file) && state.left > 0) {
+            state.left--;
+            state.refused++;
+            throw Object.assign(new Error(`EPERM: operation not permitted, rename '${from}' -> '${to}'`), { code: 'EPERM', dest: to });
+          }
+          return real.call(target, from, to);
+        };
+      },
+    });
+    const sleeps: number[] = [];
+    const io = { fs: faulty, sleep: (ms: number) => sleeps.push(ms) };
+    return { folder, file, state, sleeps, io };
+  };
+  const grep = () => [{ pid: 4242, name: 'grep.exe' }];
+
+  it('the recovery retries a held rename longer than a normal write: EPERM 12 times, then the commit still lands', () => {
+    const { folder, file, state, sleeps, io } = heldSetup(12);
+    const st = S.openStore({ folder, lockWaitMs: 0, io, holderOf: grep });
+    st.transaction(['plans'], (tx: any) => tx.put('plans', { entries: [] }));
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ entries: [] });
+    expect(state.refused).toBe(12); // 8 in the commit's own rename, 4 more in the recovery's longer one
+    expect(st.journals()).toEqual([]);
+    // The recovery's waits double from 20 ms (HELD_RETRY); its full budget is about 10 s.
+    expect(sleeps.slice(7)).toEqual([20, 40, 80, 160]);
+    expect(20 * (2 ** 9 - 1)).toBeGreaterThanOrEqual(10_000);
+  });
+
+  it('EPERM always: the error, the WARNING path, the next write and doctor name the holding process', () => {
+    const { folder, io } = heldSetup(Infinity);
+    const st = S.openStore({ folder, lockWaitMs: 0, io, holderOf: grep });
+    let err: any = null;
+    try {
+      st.transaction(['plans'], (tx: any) => tx.put('plans', { entries: [] }));
+    } catch (e) {
+      err = e;
+    }
+    expect(err?.code).toBe('EPERM');
+    expect(err.message).toContain('plans.json is held open by grep.exe (process 4242)');
+    expect(err.message).toContain('stopped part way');
+    // The next recovery (doctor --fix, the next command) gives the same name in its reason.
+    const again = st.recover().results;
+    expect(again).toHaveLength(1);
+    expect(again[0].outcome).toBe('failed');
+    expect(again[0].reason).toMatch(/^the recovery stopped: EPERM: plans\.json is held open by grep\.exe \(process 4242\)$/);
+    // The next write refuses past the journal, and names the holder too.
+    expect(() => st.transaction(['plans'], (tx: any) => tx.put('plans', { entries: [{ id: 'PL-2' }] }))).toThrow(/held open by grep\.exe \(process 4242\)/);
+    // Doctor's row (cli/store.mjs storeJournalRows): journals({ held }) and the fix text it shows.
+    const [j] = st.journals({ held: true });
+    expect(j.plan).toBe('forward');
+    expect(j.held).toEqual([{ pid: 4242, name: 'grep.exe' }]);
+    const fix = SH.heldFixText(j.held, 'ravenseat');
+    expect(fix).toContain('held open by grep.exe (process 4242)');
+    expect(fix).toMatch(/may end that process .* or wait until it ends; then ravenseat doctor --fix/);
+    expect(st.journals()[0].held).toBeUndefined(); // a plain journals() (the write path) does no lookup
+  });
+
+  it('without a known holder the text stays "a process holds it open"', () => {
+    const { folder, io } = heldSetup(Infinity);
+    const st = S.openStore({ folder, lockWaitMs: 0, io, holderOf: () => null });
+    expect(() => st.transaction(['plans'], (tx: any) => tx.put('plans', { entries: [] }))).toThrow(/a process holds plans\.json open/);
+    expect(st.journals({ held: true })[0].held).toBeUndefined();
+  });
+
+  it('holdersOf: parses the lookup, drops duplicates and this process, and is null off Windows or on a failure', () => {
+    const run = () => `4242\tgrep.exe\r\n4242\tgrep.exe\r\n${process.pid}\tnode.exe\r\nnoise\r\n77\tCode.exe\r\n`;
+    expect(SH.holdersOf(['a.json'], { run })).toEqual([
+      { pid: 4242, name: 'grep.exe' },
+      { pid: 77, name: 'Code.exe' },
+    ]);
+    expect(SH.holdersOf('a.json', { platform: 'linux' })).toBeNull();
+    expect(SH.holdersOf('a.json', { run: () => null })).toBeNull();
+    expect(SH.holdersOf('a.json', { run: () => { throw new Error('x'); } })).toBeNull();
+    expect(SH.heldText([{ pid: 1, name: 'a.exe' }, { pid: 2, name: 'b.exe' }])).toBe('held open by a.exe (process 1) and b.exe (process 2)');
+    expect(SH.heldText([])).toBe('a process holds it open');
+  });
+});
+
+describe('shell readers on the data folder (QUEUE-LOCK-1)', () => {
+  const root = path.resolve(os.tmpdir(), 'rs-proj');
+  const data = path.join(root, 'scripts', '.queue');
+  const opts = { hasQueue: () => true, shapeOn: () => true, env: {}, dataFolder: data };
+  const call = (name: string, command: string, cwd = root) => ({ tool: { name, input: { command } }, cwd });
+
+  it('a grep or cat on a data folder file is denied with a pointer to ravenseat info', async () => {
+    const { promptShapeDeny } = await import('../../../../plugin/scripts/orchestrator/hook-prompt-shape.mjs');
+    for (const c of [
+      'grep foo scripts/.queue/queue.json',
+      'cat scripts/.queue/queue.json',
+      'grep -o "\\"id\\":\\"[A-Z0-9-]*\\"[^}]\\{0,3000\\}queueCall" scripts/.queue/queue.json',
+      `rg -n x ${JSON.stringify(path.join(data, 'owner-log.json'))}`,
+      'git status | grep x ./scripts/.queue/queue.json.prev',
+      'head -c 100 < scripts/.queue/queue.json',
+      'grep -r foo scripts/.queue',
+    ]) {
+      const d = promptShapeDeny(call('Bash', c), opts);
+      expect(d?.rule, c).toBe('data-folder-read');
+      expect(d?.reason, c).toContain('ravenseat info <id> --json');
+    }
+    for (const c of ['Get-Content scripts\\.queue\\queue.json', 'Select-String -Pattern x -Path scripts/.queue/queue.json', 'findstr /c:"x" scripts\\.queue\\queue.json'])
+      expect(promptShapeDeny(call('PowerShell', c), opts)?.rule, c).toBe('data-folder-read');
+    // From a subfolder, a relative path that resolves into the data folder.
+    expect(promptShapeDeny(call('Bash', 'cat ../scripts/.queue/queue.json', path.join(root, 'plugin')), opts)?.rule).toBe('data-folder-read');
+  });
+
+  it('never denies a line whose paths are all outside the data folder', async () => {
+    const { promptShapeDeny } = await import('../../../../plugin/scripts/orchestrator/hook-prompt-shape.mjs');
+    for (const c of [
+      'grep foo plugin/x.js',
+      'ravenseat info X --json',
+      'ravenseat show --filter queue',
+      'grep "scripts/.queue" plugin/x.js',
+      'cat scripts/.queue-old/queue.json',
+      'cat scripts/queue.json',
+      'cat plugin/scripts/.queue/queue.json',
+      'echo scripts/.queue/queue.json',
+      'ls scripts/.queue',
+      'git log -- scripts/.queue/queue.json',
+      'node plugin/x.js scripts/.queue/queue.json',
+      'grep x',
+      'cat',
+    ])
+      expect(promptShapeDeny(call('Bash', c), opts), c).toBeNull();
+    // From a worktree, the same relative path is the worktree's own folder, not the data folder.
+    expect(promptShapeDeny(call('Bash', 'cat scripts/.queue/queue.json', path.join(root, '.claude', 'worktrees', 'a')), opts)).toBeNull();
+    // Off with the hook's switch, and outside a queue project.
+    expect(promptShapeDeny(call('Bash', 'cat scripts/.queue/queue.json'), { ...opts, env: { QUEUE_PROMPT_SHAPE: 'off' } })).toBeNull();
+    expect(promptShapeDeny(call('Bash', 'cat scripts/.queue/queue.json'), { ...opts, hasQueue: () => false })).toBeNull();
+  });
+
+  it('dataReadDeny reads a Git Bash /c/ path as the Windows one', () => {
+    const d = SH.dataReadDeny('cat /c/proj/scripts/.queue/queue.json', { dataFolder: 'C:\\proj\\scripts\\.queue', cwd: 'C:\\proj', platform: 'win32' });
+    expect(d?.rule).toBe('data-folder-read');
+    expect(SH.dataReadDeny('cat /c/proj/scripts/x.json', { dataFolder: 'C:\\proj\\scripts\\.queue', cwd: 'C:\\proj', platform: 'win32' })).toBeNull();
+  });
+});

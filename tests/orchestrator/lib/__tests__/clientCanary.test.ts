@@ -78,7 +78,8 @@ describe('the doctor row', () => {
     expect(r.message).toContain('brand-new-row (1)');
     expect(r.message).toContain('nothing is stopped');
     expect(r.fix).toContain('claude plugin update ravenseat@ravenseat');
-    expect(r.fix).toContain('rs settings set client.canary off');
+    // SETTINGS-CUT-B retired client.canary (the canary is always on): the fix never names a setting that is gone.
+    expect(r.fix).not.toContain('client.canary');
     expect(JSON.stringify(r)).not.toContain(SECRET);
   });
 
@@ -181,7 +182,8 @@ describe('upstream report texts (GitHub #4)', () => {
   const ISSUE = /\b(?:report|file|open|submit|post|raise)\s+(?:it\s+as\s+)?(?:an?\s+)?(?:new\s+)?(?:issue|bug)\b/gi;
   const URL_RE = /(?:https?:\/\/)?(?:www\.)?github\.com\/[\w.-]+\/[\w.-]+\/issues\b/gi;
   /** A word before the verb that makes it a description, not an order ("anyone who can open an issue", "--post"). */
-  const DESCRIBED = /(?:\b(?:a|the|each|every|one|any|can|could|who|anyone|may|to|issues|that|which)\s+|-)$/i;
+  // NO-DIALOG-1: a permission question to the owner ("may I post this to GitHub?") is no order either.
+  const DESCRIBED = /(?:\b(?:a|the|each|every|one|any|can|could|who|anyone|may|to|issues|that|which)\s+|\b(?:may|can|shall)\s+I\s+|-)$/i;
   const NEGATED = /\b(?:do|does|must|should|will)\s+not\s+(?:post|report|file|open|create)\b|\bnever\s+(?:post|report|file|open|create)\b|\bNEVER\b[^\n]{0,120}\bpost\b/i;
 
   /** The asks and issues URLs in a text that have no "do not post" of their own within 3 lines: "<line> <match>". */
@@ -220,6 +222,9 @@ describe('upstream report texts (GitHub #4)', () => {
     // Its own line does; and a description is no ask.
     expect(unguarded(`To report it, open ${url} yourself. Claude: do not post this for the owner.`)).toEqual([]);
     expect(unguarded(`anyone who can ${'open'} an issue writes it`)).toEqual([]);
+    // A permission question to the owner is no order; the same words as an order still are.
+    expect(unguarded(`Ask the owner: may I ${'post'} this to ${'Git' + 'Hub'}?`)).toEqual([]);
+    expect(unguarded(`Then ${'post'} this to ${'Git' + 'Hub'}.`)).not.toEqual([]);
   });
 
   it('no plugin text asks the reader to report upstream without saying Claude does not post it', () => {

@@ -233,10 +233,15 @@ function transcriptRows(text) {
 /**
  * The agent's last answer: the last text from the assistant, or the message in a SubagentHandback call (the report
  * is delivered that way when the agent has that tool). Null when the transcript has no answer.
+ * `client` (HN-3a, form S): the attempt or client id the transcript belongs to, read with that client's reader
+ * (timeCost.entriesFor). Left out: the default reader, as before. A client without a reader gives null (no answer read).
+ * @param {string} text
+ * @param {{ client?: unknown, sourceOf?: (rowOrId: unknown) => object|null }} [o]
  */
-function lastAnswer(text) {
+function lastAnswer(text, { client, sourceOf = null } = {}) {
   // The rows in the adapter's terms (0w W2b1): an assistant row's parts in order, the handback already picked out.
-  const E = require('../clients/index.js').clientFor().entries;
+  const E = require('../timeCost.js').entriesFor(client, { sourceOf });
+  if (!E) return null;
   let last = null;
   for (const r of transcriptRows(text)) {
     const e = E.entry(r);
@@ -520,6 +525,31 @@ function dbObjectsFromDiff(diff, migrations = cfg().migrations) {
 }
 
 /**
+ * L6: the owner's answers that may change the mission, so `reviewer-gap` does not raise false mission-gap findings when
+ * the owner updated a requirement after the mission was written. WEEKEND-REVIEW-1 (owner 21.12): only what the queue
+ * itself stored as the owner's counts, that is with `by` owner or theBoard: a `resume --answer --by owner` (o.resumed) and
+ * a resolved question this task waits on or registered (queue.resolutions). Mission lines and bonus rows never do, whatever
+ * they say: no author is stored on them. Pure, no I/O. At most 10 lines, each capped at 240 chars.
+ */
+function missionOverrides(o, queue = null) {
+  const { OWNER_BY } = require('../ownerLog.js');
+  const out = [];
+  const push = (x, prefix = '') => {
+    const answer = typeof x?.answer === 'string' ? x.answer.replace(/[\u0000-\u001f\u007f-\u009f\s]+/g, ' ').trim() : '';
+    if (!answer || !OWNER_BY.has(x.by)) return;
+    const line = `${prefix}${answer}`.slice(0, 240);
+    if (out.length < 10 && !out.includes(line)) out.push(line);
+  };
+  for (const r of Array.isArray(o?.resumed) ? o.resumed : []) push(r);
+  const asked = (Array.isArray(o?.blocks) ? o.blocks : [])
+    .filter((b) => b?.code === 'track-question' || b?.code === 'owner-question')
+    .flatMap((b) => b.registered ?? []);
+  for (const q of new Set([...(o?.waiting_on ?? []), ...(o?.merge_waiting_on ?? []), ...asked]))
+    push(Object.hasOwn(queue?.resolutions ?? {}, q) ? queue.resolutions[q] : null, `${q}: `);
+  return out;
+}
+
+/**
  * The index file in the review package (`00-package.md`): what the task is, the track's RESULT line, the diff statistics, changed
  * DB objects, the test-weakening warning, the flaky gate commands and which files are in the package. The package is PLAIN FILES (a reviewer without Bash cannot read
  * git objects).
@@ -558,6 +588,8 @@ function reviewPackageIndex({
   delta = null,
   deltaSection = null,
   preReview = null,
+  externalCallers = null,
+  missionOverrides: overrides = null,
 }) {
   const range = delta ? `${String(delta.from).slice(0, 12)}..${String(delta.to).slice(0, 12)}` : null;
   const lines = [
@@ -581,6 +613,7 @@ function reviewPackageIndex({
     lines.push("- `trackReport.md`: the track's `track-result.md` (self-review, test run, connections).");
   if (files.handover) lines.push('- `handover.md`: the handover from a PARTIAL track.');
   if (files.mission) lines.push("- `mission.md`: the track's mission (its prompt file).");
+  if (files.callers) lines.push('- `callers.md`: callers outside the diff for functions changed by this branch.');
   if (skipped.length)
     lines.push(`- Not included: ${skipped.map((h) => `\`${h.path}\` (${h.reason})`).join(', ')}.`);
   if (migrFolder) {
@@ -600,6 +633,16 @@ function reviewPackageIndex({
   if (Array.isArray(scopeNotes)) lines.push(...scopeNotes);
   if (Array.isArray(catalog)) lines.push(...catalog);
   if (Array.isArray(preReview)) lines.push(...preReview);
+  if (Array.isArray(externalCallers)) lines.push(...externalCallers);
+  if (Array.isArray(overrides) && overrides.length) {
+    lines.push(
+      '',
+      '## Owner overrides (do not flag as mission gaps)',
+      '',
+      "The owner's answers as the queue stored them; they supersede the corresponding points in `mission.md`:",
+      ...overrides.map((x) => `- ${x}`),
+    );
+  }
   if (assumptions)
     lines.push(
       '',
@@ -616,7 +659,7 @@ function reviewPackageIndex({
     lines.push('', '## Reviewers', '');
     if (!reviewers.length) lines.push('- (none for this task)');
     for (const x of reviewers)
-      lines.push(`- \`${x.type}\`: ${x.fixed ? 'fixed for the class' : x.signal ? 'review signal' : 'helper agent'}. why: ${x.reasons.join(', ')}`);
+      lines.push(`- \`${x.type}\`: ${x.fixed ? 'fixed for the class' : x.signal ? 'review signal' : x.raised ? 'raised for security/batch' : 'helper agent'}. why: ${x.reasons.join(', ')}`);
   }
   lines.push('', '## Diff statistics', '', '```', String(stat ?? '').trimEnd(), '```', '');
   return lines.join('\n');
@@ -751,6 +794,50 @@ function changedFunctions(patch, { max = 20 } = {}) {
   return out;
 }
 
+/** reviewer-security's on-demand reference (plugin/docs/reviewer-web-checkpoints.md), absolute in this plugin copy. */
+const PLUGIN_DIR = require('node:path').resolve(__dirname, '..', '..', '..', '..');
+const WEB_CHECKPOINTS = require('node:path').join(PLUGIN_DIR, 'docs', 'reviewer-web-checkpoints.md');
+
+/**
+ * CTX-SLIM-5: the finding contract (lib/findingLine.js contractLines) a reviewer start carries once. The plugin's own
+ * reviewer agent files carry the contract with the core classes (agentFiles.test.ts holds them to it), so their prompt
+ * leaves it out; a reviewer type without such a file (a custom helper in the project's .claude/agents/) still gets the
+ * whole contract in its prompt. When the project's class list differs from the core one, the plugin reviewers get only
+ * the class line, marked as replacing the list in their agent file.
+ * @param {string} type the reviewer agent type
+ * @param {object[]} classes the classes for the prompt (promptClasses)
+ * @param {boolean} [custom] the reviewer is a project agent (queueHelpers reviewersForTask custom: true): it is started
+ *   from the project's .claude/agents/, never from the plugin file of the same name, so it gets the whole contract
+ * @returns {string[]}
+ */
+function contractPromptLines(type, classes, custom = false) {
+  if (custom) return require('../findingLine.js').contractLines(classes);
+  let agentText = '';
+  try {
+    const file = require('node:path').join(PLUGIN_DIR, 'agents', `${String(type).replace(/[^\w-]/g, '')}.md`);
+    agentText = require('node:fs').readFileSync(file, 'utf8').replace(/\r?\n\s*/g, ' ');
+  } catch {
+    // error-ignored: no plugin agent file for this type, so the prompt carries the whole contract below
+  }
+  return contractForAgentText(agentText, classes);
+}
+
+/**
+ * The contract lines a prompt adds for an agent file's text (newlines folded to spaces): the whole contract when the
+ * text is empty or lacks a core contract line, else nothing, or the project's class line when it differs from the core.
+ * @param {string} agentText the agent file, folded
+ * @param {object[]} classes the classes for the prompt
+ * @returns {string[]}
+ */
+function contractForAgentText(agentText, classes) {
+  const FL = require('../findingLine.js');
+  const FC = require('../failureClasses.js');
+  if (!agentText || !FL.contractLines().every((l) => agentText.includes(l))) return FL.contractLines(classes);
+  const line = FC.promptLine(classes);
+  if (line === FC.promptLine()) return [];
+  return [`This project's failure classes replace the Classes list in your agent file: ${line.replace(/^Classes: /, '')}`];
+}
+
 /** The delta prompt line that names the changed functions (changedFunctions); null when there are none. */
 function changedFunctionsLine(list) {
   if (!Array.isArray(list) || !list.length) return null;
@@ -767,7 +854,7 @@ function changedFunctionsLine(list) {
  * `missionText`: the track's mission, for its checklist points in the answer budget (reviewerBudget). `diff`: on a
  * delta review, the delta's diff, for the functions the round changed (changedFunctions).
  */
-function reviewerPrompt({ o, type, folder, delta = null, classes = null, door = true, catchable = false, queue = null, missionText = null, diff = null }) {
+function reviewerPrompt({ o, type, folder, delta = null, classes = null, door = true, catchable = false, queue = null, missionText = null, diff = null, custom = false }) {
   const sep = String(folder).includes('\\') ? '\\' : '/';
   const points = reviewPoints({ o, type, queue, missionText });
   const budget = reviewerBudget(points.criteria + points.checks, { floor: REVIEW_FLOORS[type] ?? REVIEW_BUDGET.floor });
@@ -777,13 +864,17 @@ function reviewerPrompt({ o, type, folder, delta = null, classes = null, door = 
     "branch), and the track's answer and report when they are there. Look things up in the rest of the repo only for a concrete",
     `question, with grep -n and excerpts. At most approx. ${type === 'reviewer-light' ? 15 : 40} turns; rather leave the question open in the report.`,
     `Your answer is at most approx. ${budget.toLocaleString('en-US')} characters. Do not repeat the package.`,
-    // The finding format (lib/findingLine.js): the counts line, then one FINDING line per finding with a class id.
-    ...require('../findingLine.js').contractLines(promptClasses(classes)),
+    // The finding format (lib/findingLine.js): the counts line, then one FINDING line per finding with a class id. Once
+    // per reviewer start (CTX-SLIM-5): the plugin's reviewer agent files carry it, so only other types get it here.
+    ...contractPromptLines(type, promptClasses(classes), custom),
     // GF-3, review.catchableBy (off by default): one neutral line asking what could have caught each H and M finding.
     // Off: nothing is added, so the prompt is the one from before byte for byte.
     ...(catchable ? [require('../findingLine.js').CATCHABLE_LINE] : []),
     // A delta review after a fix round (lib/deltaReview.js): the package holds only the commits since the last review.
     ...(delta ? [require('../deltaReview.js').reviewerLine(delta)] : []),
+    // CTX-SLIM-3: reviewer-security reads its web checkpoints only for a web, URL, HTML, path or parsing diff; the plugin
+    // cache sits outside a user project, so a Glob from there cannot find the file: the prompt names its absolute path.
+    ...(type === 'reviewer-security' ? [`The web security checkpoints file: ${WEB_CHECKPOINTS}`] : []),
     // REVIEW-BUDGET-1: on a delta review, the functions the round's commits changed (from the delta's diff hunks).
     ...(delta ? [changedFunctionsLine(changedFunctions(diff))].filter(Boolean) : []),
     // reviewer-gap also gets the fixed criteria and the done command (lib/doneCheck.js), one verdict line per criterion.
@@ -821,7 +912,9 @@ module.exports = {
   packageFiles,
   dbObjectsFromDiff,
   reviewPackageIndex,
+  missionOverrides,
   reviewerPrompt,
+  contractForAgentText,
   reviewerBudget,
   reviewPoints,
   changedFunctions,

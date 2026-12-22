@@ -48,7 +48,7 @@ function ciHosts(root) {
 }
 
 /** The commands in a gate list (gates.quick or gates.full), without blanks. */
-const commandsOf = (x) => (Array.isArray(x) ? x.map((c) => String(c ?? '').trim()).filter(Boolean) : []);
+const commandsOf = (x) => require('./gateClass.js').commandsOf(x);
 
 /** Is any gate command set up? */
 const hasGates = (config) => commandsOf(config?.gates?.quick).length + commandsOf(config?.gates?.full).length > 0;

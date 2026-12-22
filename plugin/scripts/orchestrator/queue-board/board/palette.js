@@ -265,7 +265,7 @@ function drawPalette() {
   );
 }
 
-/** Opens the palette (Ctrl+K, or the button in the shortcut overview). */
+/** Opens the palette (Ctrl+K, the Search / Go to button in the top, or the button in the shortcut overview). */
 function openPalette() {
   if (!paletteBackground.hidden) return;
   paletteFrom = document.activeElement;
@@ -314,5 +314,8 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault();
   openPalette();
 });
+
+// UX-1: the visible "Search / Go to (Ctrl+K)" button in the top's row 1 opens the same palette; focus comes back to it.
+$('palette-open')?.addEventListener('click', () => openPalette());
 
 window.QueuePalette = { open: openPalette, close: closePalette, match: paletteMatch };
