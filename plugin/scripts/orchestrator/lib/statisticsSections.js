@@ -942,12 +942,13 @@ function buildStart({ rows, from, to }) {
   for (const r of rows ?? []) {
     if (r?.event !== 'done' || !TK.isBuildAgent(r.agent_type) || !inWin(r.time)) continue;
     const k = r.agent_id ?? `${r.track ?? '?'}|${r.time}`;
-    if (!last.has(k) || Date.parse(r.time) >= Date.parse(last.get(k).time)) last.set(k, r);
+    const at = new Date(r.time).getTime(); // a valid time: inWin took it
+    if (!last.has(k) || at >= last.get(k).at) last.set(k, { at, r });
   }
   const mid = from + (to - from) / 2;
   const figures = (list) => {
-    const calls = list.map((r) => num(r.call_for_first_change)).filter((x) => x != null);
-    const starts = list.map((r) => num(r.context?.start)).filter((x) => x > 0);
+    const calls = list.map(({ r }) => num(r.call_for_first_change)).filter((x) => x != null);
+    const starts = list.map(({ r }) => num(r.context?.start)).filter((x) => x > 0);
     const enough = calls.length >= MIN_ROWS;
     return {
       agents: list.length,
@@ -957,13 +958,13 @@ function buildStart({ rows, from, to }) {
     };
   };
   const roles = new Map();
-  for (const r of last.values()) roles.set(r.agent_type, [...(roles.get(r.agent_type) ?? []), r]);
+  for (const x of last.values()) roles.set(x.r.agent_type, [...(roles.get(x.r.agent_type) ?? []), x]);
   return [...roles.entries()]
     .map(([role, list]) => ({
       role,
       agents: list.length,
-      earlier: figures(list.filter((r) => Date.parse(r.time) < mid)),
-      later: figures(list.filter((r) => Date.parse(r.time) >= mid)),
+      earlier: figures(list.filter((x) => x.at < mid)),
+      later: figures(list.filter((x) => x.at >= mid)),
     }))
     .sort((a, b) => b.agents - a.agents || a.role.localeCompare(b.role));
 }
@@ -987,10 +988,11 @@ function filesAddedPerDay({ fileRows, days, tz }) {
 /** The guard decisions per rule from `from` (ms) on, the TOP_RULES most frequent first ({ rule, deny, ask }); [] without any. */
 function guardRules(rows, { from = null } = {}) {
   const { EVENTS } = require('./guardLog.js');
+  const inWin = inWindowOf(from ?? -Infinity, Infinity);
   const per = new Map();
   for (const r of rows ?? []) {
     const kind = r?.event === EVENTS.deny ? 'deny' : r?.event === EVENTS.ask ? 'ask' : null;
-    if (!kind || (from != null && !(Date.parse(r.time ?? '') >= from))) continue;
+    if (!kind || !inWin(r.time)) continue;
     const rule = String(r.rule || 'no rule logged');
     const x = per.get(rule) ?? { rule, deny: 0, ask: 0 };
     x[kind] += 1;
