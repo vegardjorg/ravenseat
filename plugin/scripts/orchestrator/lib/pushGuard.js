@@ -1215,10 +1215,24 @@ function scriptCopyReason(copy) {
 /** The queue commands that write queue.config.json: denied to an agent even with agentGuard.queueRules off. */
 const CONFIG_WRITERS = Object.freeze(['settings', 'share', 'private', 'checks', 'cloud', 'kickstart', 'doctor']);
 
-/** Does the command start ravenseat itself (`ravenseat …`, `node …/ravenseat.mjs …`), not queue.mjs or another script? */
-function viaCli(t, i0) {
-  const isCli = (w) => NAMES.isCliName(SC.commandWord(w)) || /(?:^|[\\/])ravenseat\.mjs$/i.test(String(w ?? ''));
-  return isCli(t[i0]) || (SC.commandWord(t[i0]) === 'node' && isCli(t[i0 + 1]));
+/** The files that are the ravenseat CLI: this plugin's script and its two starters. */
+const CLI_FILES = [['..', 'ravenseat.mjs'], ['..', '..', '..', 'bin', 'ravenseat'], ['..', '..', '..', 'bin', 'ravenseat.cmd']].map((p) => path.join(__dirname, ...p));
+
+/**
+ * Does the command start ravenseat itself (`ravenseat …`, `node …/ravenseat.mjs …`), not queue.mjs or another script? A
+ * bare name is the one on the PATH. A path counts only when it leads to this plugin's own CLI: a link or a copy with that
+ * name can be any script. `cwd` is null when it is not known (after a cd): a relative path then does not count.
+ */
+function viaCli(t, i0, cwd) {
+  const PK = require('./pathKey.js');
+  const isFile = (w) => {
+    const p = drivePath(String(w ?? ''));
+    if (!p || (!cwd && !path.isAbsolute(p))) return false;
+    const key = PK.key(path.resolve(cwd ?? '', p));
+    return CLI_FILES.some((f) => PK.key(f) === key);
+  };
+  if (SC.commandWord(t[i0]) === 'node') return isFile(t[i0 + 1]);
+  return NAMES.isCliName(SC.commandWord(t[i0])) && (!/[\\/]/.test(t[i0]) || isFile(t[i0]));
 }
 
 /**
@@ -2020,7 +2034,7 @@ function assess(command, context = {}) {
 
     if (guarded) {
       const call = SC.queueCall(t, i0);
-      const reason = call ? agentQueueReason(call, { branch: context.branch, branchPrefix: context.branchPrefix, trackTaskIds: context.trackTaskIds, moved, relaxed: !agentRules, viaCli: viaCli(t, i0) }) : null;
+      const reason = call ? agentQueueReason(call, { branch: context.branch, branchPrefix: context.branchPrefix, trackTaskIds: context.trackTaskIds, moved, relaxed: !agentRules, viaCli: viaCli(t, i0, moved ? null : context.cwd || process.cwd()) }) : null;
       if (['cd', 'pushd', 'popd', 'chdir', 'set-location', 'push-location', 'pop-location', 'sl'].includes(String(SC.commandWord(t[i0])).toLowerCase())) moved = true;
       if (reason) findings.push({ decision: 'deny', rule: 'queue-command', reason });
       // FR-86: a script the name check did not find, read by its place and content (queueRules off: relaxed, no check).

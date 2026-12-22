@@ -1,7 +1,8 @@
 // =============================================================
 // guardLogHooks-e2e.test.ts (GUARD-LOG-2): one smoke test per hook. hook-prompt-shape.mjs, hook-owner-first.mjs and
 // hook-track-end.mjs, run as their own process, each write one guard-deny row to the time log (lib/guardLog.js) when
-// they deny or block, with the guard, the rule word and never the command. The row builders are unit tested in
+// they deny or block, with the guard, the rule word and never the command. hook-dialog-alert.mjs and its waiter read a
+// real session log here too. The row builders are unit tested in
 // tests/orchestrator/lib/__tests__/guardLogHooks.test.ts.
 // =============================================================
 import { afterAll, beforeAll, beforeEach, describe, it, expect } from 'vitest';
@@ -14,7 +15,7 @@ import { cleanEnv } from './helpers/runNode';
 import { seedQueue, type SeedTask } from './helpers/seedQueue';
 
 const require = createRequire(import.meta.url);
-const ORCH =path.resolve(__dirname, '../../../plugin/scripts/orchestrator');
+const ORCH = path.resolve(__dirname, '../../../plugin/scripts/orchestrator');
 const made: string[] = [];
 afterAll(() => {
   for (const d of made.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -64,6 +65,48 @@ const rows = (dir: string) => {
 };
 
 const J = (o: object) => JSON.stringify(o);
+
+/** FRICTION-FLOW-1: the hook's own reading of the session log (openNow, readFrom) and the waiter, as real processes. */
+describe('hook-dialog-alert: a wait is read from the real session log', () => {
+  it('saves the open call and the log size, stays open while the log is gone, and ends at the result', () => {
+    const dir = project({}, [{ id: 'T-1', title: 't', domain: 'd', class: 'K', mission: 'm', status: 'running' }]);
+    const log = path.join(dir, 's.jsonl');
+    const line = (o: object) => `${J({ timestamp: new Date().toISOString(), ...o })}\n`;
+    const asked = line({ type: 'assistant', message: { id: 'm1', content: [{ type: 'tool_use', id: 'c1', name: 'Bash', input: {} }] } });
+    fs.writeFileSync(log, asked);
+    const waits = path.join(DATA(dir), 'dialog-waits');
+    fs.mkdirSync(waits, { recursive: true });
+    const lock = path.join(waits, '.waiter.lock');
+    fs.writeFileSync(lock, String(process.pid)); // a live waiter: the hook starts none of its own
+    run('hook-dialog-alert.mjs', dir, { hook_event_name: 'Notification', notification_type: 'permission_prompt', session_id: 's', transcript_path: log, cwd: dir });
+    fs.rmSync(lock);
+    const open = () => fs.readdirSync(waits).filter((n) => n.endsWith('.json'));
+    expect(open()).toHaveLength(1);
+    expect(JSON.parse(fs.readFileSync(path.join(waits, open()[0]), 'utf8'))).toMatchObject({ watch: log, calls: ['c1'], message: 'm1', from: Buffer.byteLength(asked), alertedAt: null });
+
+    const ended = () => {
+      const f = path.join(dir, 'times.jsonl');
+      return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter((l) => l.includes('"dialog-wait"')).map((l) => JSON.parse(l)) : [];
+    };
+    const waiter = () => {
+      const r = spawnSync(process.execPath, [path.join(ORCH, 'hook-dialog-alert.mjs'), '--wait'], {
+        cwd: dir, encoding: 'utf8', timeout: 30_000, windowsHide: true,
+        env: cleanEnv({ QUEUE_ROOT: dir, QUEUE_CONFIG: path.join(dir, 'queue.config.json'), QUEUE_FOLDER: DATA(dir), QUEUE_TIME_LOG: path.join(dir, 'times.jsonl'), DIALOG_WAITER_MAX_MS: '1500' }),
+      });
+      expect(r.status, r.stderr).toBe(0);
+      fs.rmSync(lock, { force: true });
+    };
+    fs.rmSync(log);
+    waiter();
+    expect(open()).toHaveLength(1);
+    expect(ended()).toEqual([]);
+
+    fs.writeFileSync(log, asked + line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'c1', content: 'ok' }] } }));
+    waiter();
+    expect(open()).toEqual([]);
+    expect(ended()).toEqual([expect.objectContaining({ kind: 'permission_prompt', who: 'main', alerted: false })]);
+  }, 60_000);
+});
 
 describe('GUARD-LOG-2: the hooks write a guard row', () => {
   it('hook-prompt-shape: a command substitution is denied and logged with its kind, not the command', () => {

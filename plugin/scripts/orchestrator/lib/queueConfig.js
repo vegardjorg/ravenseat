@@ -1025,10 +1025,11 @@ const STANDARD = Object.freeze({
   // of `ravenseat decide` is the only one since SETTINGS-CUT-B (ownerQuestions.format retired).
   // reminder (IN-20 FL-1): ladder = a question in full once, then the one line "N waiting on you: <ids>, I recommend
   // ..."; full = in full every round; off = no reminder line. ladder stops nothing and saves tokens, so it is on.
-  // ack (OWNER-ACK; Q-U1 owner 12.12, TOKEN-2): off | remind | strict (lib/clients/claude/ownerPending.js ackMode;
+  // ack (OWNER-ACK; Q-U1 owner 12.12, TOKEN-2): off | remind | strict | receipt (lib/clients/claude/ownerPending.js ackMode;
   // true in an old config = strict, false = off). strict: the first tool call after an owner message is denied once
   // until a receipt line is written (hook-owner-first.mjs), one model round per owner message. remind: the reminder
-  // goes into the owner message's context (hook-context.mjs) and nothing is denied. Off by default.
+  // goes into the owner message's context (hook-context.mjs) and nothing is denied. receipt: code itself shows the owner
+  // a check mark and the time for a message sent while the session works (OWNER-RECEIPT-1). Off by default.
   // popup (OWNER-FIRST-SETTINGS-1, owner 16.12): off = an AskUserQuestion in a queue project's main session is denied
   // with "ask in chat with Recommend: X" (hook-owner-first.mjs), whatever mode says; ownerFirst.enabled off lets it through.
   ownerQuestions: { mode: 'remind', reminder: 'ladder', ack: 'off', popup: false },

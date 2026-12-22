@@ -1680,6 +1680,24 @@ describe('FR-7: queue agents may run the read-only queue commands', () => {
       expect(answer(c, RELAXED), c).toBe('deny queue-command');
   });
   // FRICTION-READS-1: --help alone right after a queue command only prints its usage (ravenseat.mjs), whatever the command is.
+  const CLI = path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/ravenseat.mjs').replace(/\\/g, '/');
+  it('--help through a path is free only when the path leads to the real CLI, never a link or a copy with its name', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'via-cli-'));
+    try {
+      const copy = path.join(dir, 'ravenseat.mjs');
+      fs.copyFileSync(path.join(path.dirname(CLI), 'queue.mjs'), copy);
+      fs.symlinkSync(path.dirname(CLI), path.join(dir, 'real'), 'junction');
+      const at = (c: string, cwd: string) => answer(c, { ...TRACK, cwd });
+      for (const c of [`node ${copy.replace(/\\/g, '/')} undo --help`, 'node ravenseat.mjs undo --help', 'node ./ravenseat.mjs undo --help', './ravenseat undo --help'])
+        expect(at(c, dir), c).toBe('deny queue-command');
+      for (const c of ['node real/ravenseat.mjs undo --help', `node ${CLI} undo --help`]) expect(at(c, dir), c).toBeNull();
+      expect(at('node ravenseat.mjs undo --help', path.dirname(CLI))).toBeNull();
+      // After a cd the folder is not known.
+      expect(at('cd x; node ravenseat.mjs undo --help', path.dirname(CLI))).toBe('deny queue-command');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
   it('stats prompts and --help on any queue command are free, also with a pipe behind', () => {
     const { QUEUE_COMMANDS } = createRequire(import.meta.url)('../../../../plugin/scripts/orchestrator/lib/cliHelp.js');
     expect(QUEUE_COMMANDS).toEqual(expect.arrayContaining(['merge', 'undo', 'set', 'approve', 'resolve', 'stats']));
@@ -1689,7 +1707,7 @@ describe('FR-7: queue agents may run the read-only queue commands', () => {
       `${R} board --help`,
       `${R} merge --help 2>&1 | head -40`,
       `${R} queue merge --help`,
-      `node /c/r/plugin/scripts/orchestrator/ravenseat.mjs undo --help`,
+      `node ${CLI} undo --help`,
       ...QUEUE_COMMANDS.flatMap((name: string) => [`${R} ${name} --help`, `${R} ${name} -h`]),
     ])
       for (const ctx of [TRACK, { ...TRACK, agentType: 'researcher' }, RELAXED]) expect(answer(c, ctx), c).toBeNull();

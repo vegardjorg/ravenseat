@@ -235,6 +235,25 @@ describe('FRICTION-FLOW-1: a wait ends at the answer, not at any write in the se
   });
 });
 
+describe('answeredAt', () => {
+  const at = (lines: { line: string }[] | null, wait: object = ASKED) => DA.answeredAt(lines && lines.map((r) => r.line).join('\n'), wait, { client, now: T0 });
+
+  it('is the time of the result, or of the first row that shows the turn is over; else null', () => {
+    expect(at([queued(T0 + MIN), result(T0 + 2 * MIN, 'c1'), turnEnd(T0 + 3 * MIN)])).toBe(T0 + 2 * MIN);
+    expect(at([turnEnd(T0 + MIN)])).toBe(T0 + MIN);
+    expect(at([call(T0 + MIN, 'c2', 'm2')])).toBe(T0 + MIN);
+    // Another call's result, more of the same turn, no text at all and a wait with no known call say nothing.
+    expect(at([result(T0 + MIN, 'c9'), call(T0 + MIN, 'c2')])).toBeNull();
+    expect(at(null)).toBeNull();
+    expect(at([result(T0 + MIN, 'c1')], { calls: [] })).toBeNull();
+  });
+
+  it('a row without a time counts as now', () => {
+    const line = JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'c1', content: 'ok' }] } });
+    expect(at([{ line }])).toBe(T0);
+  });
+});
+
 describe('the row and the text carry no content', () => {
   it('the row has only the fixed fields: no path, no session, no prompt text', async () => {
     const w = world({ endAt: T0 + 6 * MIN, watch: 'C:/Users/fake-user/secret-project/agent-abc.jsonl' });
