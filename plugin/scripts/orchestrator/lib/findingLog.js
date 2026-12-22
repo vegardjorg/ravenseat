@@ -50,6 +50,9 @@
 // The owner's verdict on a finding (XR-1, `ravenseat xreview judge`) is a follow-up too: { update: 'verdict', item:
 // <row id>, verdict, time }, the latest one per row merged in as `verdict` (accepted, false-positive or duplicate).
 //
+// What became of a deferred finding (setOutcome, `ravenseat finding outcome`) is a follow-up too: { update: 'outcome',
+// item: <row id>, outcome, evidence, time }, the latest one per row merged in as `outcome: { kind, evidence, time }`.
+//
 // READING (read): the current file, or the archives too with includeArchive. A line that is not JSON or not a row is
 // skipped and named in `warnings`; the reader never throws on the file's content. No file yet = no rows.
 //
@@ -115,6 +118,8 @@ const CONFIDENCES = Object.freeze(['high', 'low']);
 const DISPOSITION_KINDS = Object.freeze(['fixed', 'task', 'batch', 'rejected']);
 /** The owner's verdicts on a finding (XR-1): a follow-up row, merged into the row as `verdict`. */
 const VERDICTS = Object.freeze(['accepted', 'false-positive', 'duplicate']);
+/** What became of a deferred finding: a follow-up row with evidence, merged into the row as `outcome`. */
+const OUTCOMES = Object.freeze(['fixed', 'gone', 'covered', 'left']);
 /**
  * What could have caught the finding before a person looked (GF-3, `catchable_by`): a gate, a probe, a test, a line in
  * the mission instructions, or nothing mechanical (no). The project's reviewers write it on a FINDING line
@@ -456,6 +461,8 @@ function parseFile(file, out) {
       out.stages.push(v);
     } else if (v && typeof v === 'object' && !Array.isArray(v) && v.update === 'verdict' && typeof v.item === 'string') {
       out.verdicts.push(v);
+    } else if (v && typeof v === 'object' && !Array.isArray(v) && v.update === 'outcome' && typeof v.item === 'string') {
+      out.outcomes.push(v);
     } else if (v && typeof v === 'object' && !Array.isArray(v) && ID.test(String(v.id)) && typeof v.caught_by === 'string') {
       out.rows.push(v);
     } else {
@@ -474,7 +481,7 @@ function parseFile(file, out) {
 function read(root, { since = null, includeArchive = false } = {}) {
   const file = fileOf(root);
   const sinceMs = since == null ? null : typeof since === 'number' ? since : Date.parse(String(since));
-  const out = { rows: [], updates: [], stages: [], verdicts: [], warnings: [] };
+  const out = { rows: [], updates: [], stages: [], verdicts: [], outcomes: [], warnings: [] };
   // A follow-up is always written after its row, so it sits in the row's file or a newer one: both are read here.
   for (const f of filesToRead(file, { includeArchive, sinceMs: Number.isFinite(sinceMs) ? sinceMs : null })) {
     parseFile(f, out);
@@ -496,6 +503,11 @@ function read(root, { since = null, includeArchive = false } = {}) {
   // The owner's verdicts (XR-1) by row id; the latest wins.
   const verdictOf = new Map();
   for (const u of out.verdicts) if (VERDICTS.includes(u.verdict)) verdictOf.set(u.item, u.verdict);
+  // What became of a deferred finding, by row id; the latest wins.
+  const outcomeOf = new Map();
+  for (const u of out.outcomes) {
+    if (OUTCOMES.includes(u.outcome)) outcomeOf.set(u.item, { kind: u.outcome, evidence: u.evidence, time: u.time });
+  }
   const rows = out.rows
     .filter((r) => sinceMs == null || !Number.isFinite(sinceMs) || Date.parse(r.time) >= sinceMs)
     .map((r) => {
@@ -505,6 +517,9 @@ function read(root, { since = null, includeArchive = false } = {}) {
         (r.item != null ? latestLegacy.get(r.item) : null);
       let merged = u ? { ...r, fixed_by: u.fixed_by } : r;
       if (verdictOf.has(r.id)) merged = { ...merged, verdict: verdictOf.get(r.id) };
+      const outcome = outcomeOf.get(r.id);
+      // The evidence of `fixed` is the commit, so a reader of fixed_by sees it too.
+      if (outcome) merged = { ...merged, outcome, ...(outcome.kind === 'fixed' ? { fixed_by: outcome.evidence } : {}) };
       return merged.stage == null && stageOf.has(r.id) ? { ...merged, stage: stageOf.get(r.id) } : merged;
     });
   return { rows, warnings: out.warnings };
@@ -530,7 +545,7 @@ function highestId(file) {
 function highestIdByScan(file) {
   const files = [file, ...TA.archives(file).map((a) => a.file).reverse()];
   for (const f of files) {
-    const out = { rows: [], updates: [], stages: [], verdicts: [], warnings: [] };
+    const out = { rows: [], updates: [], stages: [], verdicts: [], outcomes: [], warnings: [] };
     parseFile(f, out);
     if (out.rows.length) return Math.max(...out.rows.map((r) => Number(ID.exec(r.id)[1])));
   }
@@ -651,6 +666,42 @@ function setVerdict(root, id, verdict, o = {}) {
   return row;
 }
 
+/** The evidence of an outcome as stored; throws when it does not show what the outcome says. */
+function outcomeEvidence(kind, raw) {
+  const text = oneLine(raw);
+  if (kind === 'fixed') {
+    if (!SHA.test(text.toLowerCase())) throw fail('evidence', 'of fixed must be the commit sha (7-40 hex)');
+    return text.toLowerCase();
+  }
+  if (kind === 'gone') {
+    const at = /^(\S+):[1-9]\d*(?=\s|$)/.exec(text);
+    if (!at || !('file' in checkPath(at[1]))) throw fail('evidence', 'of gone must start with <file>:<line>, where the code is right now');
+  }
+  if (kind === 'covered' && !TOKEN.test(text)) throw fail('evidence', 'of covered must be the id of the task that covers it');
+  const clean = cleanExcerpt(text);
+  if (!clean) throw fail('evidence', 'is required (why it is left)');
+  return clean;
+}
+
+/**
+ * Records what became of one deferred finding as a follow-up row; read merges the latest one per row as `outcome`. Old
+ * lines are never rewritten. Throws on an invalid id, outcome or evidence before anything is written.
+ * @param {string} [root]
+ * @param {string} id  the row id (F-<n>)
+ * @param {string} outcome  fixed (evidence: the commit), gone (file:line), covered (the task id) or left (why)
+ * @param {string} evidence
+ * @param {{ now?: number, waitMs?: number }} [o]
+ */
+function setOutcome(root, id, outcome, evidence, o = {}) {
+  if (!ID.test(String(id ?? ''))) throw fail('id', 'must be F-<n>');
+  if (!OUTCOMES.includes(outcome)) throw fail('outcome', `must be one of ${OUTCOMES.join(', ')}`);
+  const now = o.now ?? Date.now();
+  const row = { update: 'outcome', item: String(id), outcome, evidence: outcomeEvidence(outcome, evidence), time: utc(now) };
+  const file = fileOf(root);
+  withLock(file, () => require('./store/logBackend.js').append(file, row, { rotate: 'monthly', now }), o.waitMs);
+  return row;
+}
+
 /** Groups rows by a key: { [key]: { total, counts, rows } } (counts = the rows with counts true). */
 function groupBy(rows, keyOf) {
   const out = {};
@@ -677,6 +728,7 @@ module.exports = {
   SIGNATURE_SOURCES,
   REJECT_REASONS,
   VERDICTS,
+  OUTCOMES,
   CATCHABLE,
   catchableOf,
   TEST_VERDICTS,
@@ -691,6 +743,7 @@ module.exports = {
   setFixedBy,
   setStages,
   setVerdict,
+  setOutcome,
   byClass,
   byArea,
 };

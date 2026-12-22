@@ -8,3 +8,7 @@ node scripts/orchestrator/queue.mjs finding stats [--days N] [--json]   (the cat
 node scripts/orchestrator/queue.mjs finding log --source external:<name> --stage <s> --severity H|M|L --class <c>
      [--file <f>] [--line <n>] [--commit <sha>] [--task <id>] "<summary>"  |  finding log --from <file.jsonl>
      (findings from a review run outside Ravenseat, XR-2; a half row refuses the call, nothing written)
+node scripts/orchestrator/queue.mjs finding lows [--all] [--json]   (the deferred Low findings with no recorded outcome,
+     by file and scored, also when the rest task is done; --all: the recorded ones too; read only)
+node scripts/orchestrator/queue.mjs finding outcome <F-id> fixed|gone|covered|left --evidence "<commit | file:line | task id | why>"
+     (what became of a deferred Low, as a follow-up row; nothing is removed)
