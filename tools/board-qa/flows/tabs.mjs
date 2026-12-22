@@ -191,6 +191,26 @@ export default [
     },
   },
   {
+    name: 'wide-decisions-held-number',
+    tab: 'decisions',
+    why: 'A number still held down when focus comes to a card must not answer it.',
+    async run(q) {
+      await q.step('Decisions', () => q.openTab('decisions'));
+      const cards = await q.page.locator('.decide-card').count();
+      await q.step('hold 1 from a row to a card', async () => {
+        await q.page.locator('.decide-inbox-row').first().focus();
+        // The first down is on the row, where it answers nothing; the next ones are repeats (event.repeat) on the card.
+        await q.page.keyboard.down('1');
+        await q.page.locator('.decide-card').first().focus();
+        for (let i = 0; i < 3; i += 1) await q.page.keyboard.down('1');
+        await q.page.keyboard.up('1');
+      });
+      const left = await q.page.locator('.decide-card').count();
+      q.check(left === cards, `a held number answers nothing (${cards} cards before, ${left} after)`);
+      q.check((await q.page.locator('#decide-text').count()) === 0, 'a held number opens no answer form');
+    },
+  },
+  {
     name: 'wide-overview-no-data',
     tab: 'flat',
     why: 'A number the board has no data for must say so, never 0.',

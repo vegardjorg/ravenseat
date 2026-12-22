@@ -1915,7 +1915,12 @@ function drawDecisions(fresh) {
   else if (t.decide.form) put(main.querySelector('#decide-text'));
   else {
     put(card());
-    if (fresh) card()?.scrollIntoView?.({ block: 'nearest' });
+    // Also when a poll took the focused list row or filter tab away: the card that gets the focus may be out of view.
+    // A focused card that was only built anew stays where the owner had it.
+    if (fresh || focused?.closest('.decide-card')?.dataset.key !== focusKey) {
+      card()?.scrollIntoView?.({ block: 'nearest' });
+      return;
+    }
   }
   if (!fresh) main.scrollTop = scroll;
 }
