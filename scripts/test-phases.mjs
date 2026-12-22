@@ -8,7 +8,11 @@
 //   2. The main suite: every other test file, never with bail (it reports every red test once it runs), the longest
 //      files first from the measured file times (vitest's results cache, else scripts/slow-e2e.json), so the slowest
 //      file does not start last and stretch the wall clock.
-// Fail fast between the phases, never inside the main suite.
+// Fail fast between the phases, never inside the main suite, with one exception (SUITE-OVERLOAD-1, owner 22.12): three
+// failed tests in two or more files that only hit the time limit stop it. The last line is then `test-phases: OVERLOADED:
+// ...` (exit 1, no vitest summary), which is no verdict on the code; a failed assertion never stops it. Before it starts,
+// the main suite prints how many test files run at once and why, and its row in the run log is there from the start, so a
+// run stopped from outside leaves its time and files done (scripts/test-runs.mjs openRun).
 // TEST-EFF-3: the main suite leaves out the files `npm run redteam` names (unless RAVENSEAT_REDTEAM=1): gates.full runs
 // that list right after it, so the light red-team files no longer run twice. A whole main suite writes its per-file
 // times (scripts/test-runs.mjs fileTimesRow, never in CI) for `node scripts/test-runs.mjs --propose-slow`.
@@ -46,6 +50,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CONSISTENCY_TESTS, devRepoRefusal, upperDrive } from './test-changed.mjs';
+import { overloadLine, overloadText, poolFor, poolLine, poolReason } from './test-load.mjs';
 import { heavyE2eExcludes, PHASE_EXCLUDE, sequencerClass } from './test-sequencer.mjs';
 import { appendFileTimes, appendRun, fileTimesRow, freeMemorySampler } from './test-runs.mjs';
 import { createRequire } from 'node:module';
@@ -234,19 +239,30 @@ export async function runPhases({ runPhase, runGuards = null, log = () => {}, sa
     time: now().toISOString(),
     via: 'test-phases',
     phase,
-    mode: phase === 'main' ? 'full' : 'some',
+    // SUITE-OVERLOAD-1: a run that stopped itself is no full run, so no median of full run times counts it.
+    mode: phase !== 'main' ? 'some' : r.counts?.overloaded ? 'stopped' : 'full',
     picked: r.counts?.modules,
     run_s: r.sec,
     exit: r.exit,
     tests: r.counts?.tests,
     failed: r.counts?.failed,
+    ...(phase === 'main'
+      ? {
+          workers: r.counts?.pool?.workers,
+          forks: r.counts?.pool?.forks,
+          pool_reason: r.counts?.pool?.reason,
+          files_done: r.counts?.files_done,
+          files_total: r.counts?.files_total,
+          overloaded: r.counts?.overloaded ? true : undefined,
+        }
+      : {}),
   });
   say(`test-phases: phase 1 of 2, the consistency tests (stops before the main suite when red)`);
   const c = await runPhase('consistency', { last: consistencyOnly });
   log(row('consistency', c));
   if (c.exit !== 0) return c.exit || 1;
   if (consistencyOnly) return 0;
-  say(`test-phases: phase 2 of 2, the main suite (never bails: it reports every failure)`);
+  say(`test-phases: phase 2 of 2, the main suite (never bails: it reports every failure; only an overloaded machine stops it early)`);
   const m = await runPhase('main', { last: true, infraRerun: true });
   log(row('main', m));
   if (!infraRed(m)) return m.exit;
@@ -330,6 +346,13 @@ async function spawnPhase(name, { last = true, infraRerun = false, infraNote = n
  */
 export function phaseEndLines(name, r, { last = true, infraRerun = false, infraNote = null, filter = phaseOutput() } = {}) {
   const again = infraRerun && infraRed(r);
+  // SUITE-OVERLOAD-1: OVERLOADED instead of the red verdict, and no vitest summary: the gate reads its red files (and
+  // reruns only those) from either one, and a green rerun of them would then stand for files this run never reached.
+  const over = r.exit !== 0 ? r.counts?.overloaded : null;
+  if (over) {
+    const c = r.counts;
+    return [`test-phases: ${kindLine(phaseKind(c))}`, ...filter.end(overloadLine(over, { sec: r.sec, done: c.files_done, total: c.files_total, reason: c.pool?.reason }), { summary: false })];
+  }
   let verdict = again
     ? `test-phases: main suite red only on Vitest worker RPC timeouts (0 failed tests, ${r.sec} s): infra, not a test result`
     : verdictLine(name, r, { last });
@@ -409,11 +432,29 @@ async function phase(name, extra = []) {
   const { liveFile, causeOut } = takePhaseEnv(process.env);
   // HEAVY-CI-1: the heavy E2E files this run leaves out (as vitest.config.mjs does), for the per-file times row.
   const leftOut = name === 'main' && !extra.length ? heavyE2eExcludes({ env: process.env, argv: [], root: ROOT }).length : 0;
+  let live = null;
   if (liveFile) {
     const { default: LiveReporter } = await import('./vitest-live-reporter.mjs');
-    const counting = fs.existsSync(path.join(ROOT, 'scripts', 'test-run-reporter.mjs')) ? ['./scripts/test-run-reporter.mjs'] : [];
-    options.reporters = ['default', ...counting, new LiveReporter({ file: liveFile })];
+    live = new LiveReporter({ file: liveFile });
   }
+  // SUITE-OVERLOAD-1: the main suite says how many test files run at once and why. The memory is read here, once, and the
+  // same count goes to vitest (vitest.config.mjs reads poolFor again), so the line and the row are what the run uses.
+  let pool = null;
+  let counting = './scripts/test-run-reporter.mjs';
+  if (name === 'main') {
+    const p = poolFor({ argv: process.argv.slice(2), env: process.env });
+    if (p.maxForks !== null) options.poolOptions = { forks: { minForks: 1, maxForks: p.maxForks } };
+    pool = { workers: p.workers, forks: p.forks, reason: poolReason(p) };
+    console.log(poolLine(p));
+    live?.write(poolLine(p));
+    const { default: TestRunReporter } = await import('./test-run-reporter.mjs');
+    counting = new TestRunReporter({
+      openRow: extra.length ? null : { via: 'test-phases', phase: 'main', mode: 'open', workers: p.workers, forks: p.forks, pool_reason: pool.reason },
+      watchOverload: true,
+      onOverload: (o) => live?.write(`OVERLOADED ${overloadText(o)} (${o.files.join(', ')}): the run stops`),
+    });
+  }
+  if (live || name === 'main') options.reporters = ['default', counting, ...(live ? [live] : [])];
   // The free memory at the start, every 5 s and at the end (review 12.12: a dip in the middle marks the run overloaded too).
   const memory = freeMemorySampler({ read: freeMemoryPct });
   const t0 = Date.now();
@@ -425,17 +466,23 @@ async function phase(name, extra = []) {
   if (name === 'main' && !extra.length) {
     const failedNow = ctx.state.getCountOfFailedTests() > 0 || ctx.state.getUnhandledErrors().length > 0;
     appendFileTimes(
-      fileTimesRow(ctx.state.getFiles(), { root: ROOT, runS: Math.round((Date.now() - t0) / 100) / 10, exit: failedNow || process.exitCode ? 1 : 0, freePct, samples: memory.count(), leftOut }),
+      {
+        ...fileTimesRow(ctx.state.getFiles(), { root: ROOT, runS: Math.round((Date.now() - t0) / 100) / 10, exit: failedNow || process.exitCode ? 1 : 0, freePct, samples: memory.count(), leftOut }),
+        // A run that stopped itself has its left out files as skipped: never a whole run to take times from.
+        ...(counting.progress().overloaded ? { complete: false, overloaded: true } : {}),
+      },
       { root: ROOT },
     );
   }
   if (causeOut) {
     try {
-      fs.writeFileSync(causeOut, JSON.stringify(phaseCounts(ctx.state, process.exitCode, ROOT)));
+      fs.writeFileSync(causeOut, JSON.stringify({ ...phaseCounts(ctx.state, process.exitCode, ROOT), ...(name === 'main' ? { pool, ...counting.progress() } : {}) }));
     } catch {
       // error-ignored: the verdict line then names no cause beyond the failed tests
     }
   }
+  // The open row goes last: from here the parent writes the run's own row at once (logRow).
+  if (name === 'main') counting.finish();
   const failed = ctx.state.getCountOfFailedTests() > 0 || ctx.state.getUnhandledErrors().length > 0;
   return failed || process.exitCode ? 1 : 0;
 }

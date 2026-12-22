@@ -10,7 +10,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -274,6 +274,74 @@ describe('vitest.config.mjs loads with the pool and string globs only (TEST-EFF-
     const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { cwd: root, env, encoding: 'utf8', timeout: 60_000 });
     expect(r.status, r.stderr).toBe(0);
     expect(JSON.parse(r.stdout.trim().split('\n').at(-1))).toEqual([true, true, true]);
+  });
+});
+
+// SUITE-OVERLOAD-1: the two parts only a real vitest and a real kill can show. A small project of its own (not this
+// repo's suite) runs with the reporter as scripts/test-phases.mjs gives it to the main suite: two project groups, as
+// vitest.config.mjs has, because vitest's cancel ends one group and starts the next one's files anyway.
+describe('a full run stops itself on overload, and leaves its row when it is killed (SUITE-OVERLOAD-1)', () => {
+  const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const url = (p) => JSON.stringify(pathToFileURL(p).href);
+  const LIMIT = "it('hits the limit', () => new Promise(() => {}), 200);";
+  function project(files) {
+    const dir = rootWith(null);
+    for (const [f, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+      fs.writeFileSync(path.join(dir, f), text);
+    }
+    fs.writeFileSync(
+      path.join(dir, 'run.mjs'),
+      [
+        "import fs from 'node:fs';",
+        `import { startVitest } from ${url(createRequire(import.meta.url).resolve('vitest/node'))};`,
+        `import TestRunReporter from ${url(path.join(repo, 'scripts', 'test-run-reporter.mjs'))};`,
+        `const root = ${JSON.stringify(dir)};`,
+        "const openRow = { via: 'test-phases', phase: 'main', mode: 'open', forks: 1, pool_reason: 'free memory 12 %: 1 e2e fork' };",
+        "const counting = new TestRunReporter({ openRow, watchOverload: true, log: { root, env: {}, file: root + '/runs.jsonl' } });",
+        "const project = (name, groupOrder) => ({ test: { name, globals: true, root, include: [name + '/*.test.mjs'], sequence: { groupOrder } } });",
+        "const ctx = await startVitest('test', [], { root, config: false, watch: false, pool: 'forks', poolOptions: { forks: { minForks: 1, maxForks: 1 } }, projects: [project('first', 0), project('second', 1)], reporters: [counting] });",
+        "fs.writeFileSync(root + '/out.json', JSON.stringify({ forks: ctx.config.poolOptions.forks.maxForks, ...counting.progress() }));",
+        'counting.finish();',
+        'process.exit(process.exitCode ?? 0);',
+      ].join('\n'),
+    );
+    return dir;
+  }
+  const env = { ...process.env };
+  delete env.CI;
+  const rows = (dir) => {
+    const f = path.join(dir, 'runs.jsonl');
+    return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l)) : [];
+  };
+
+  it('three time limits in two files end the run: no later file and no later group runs, and the exit is red', () => {
+    const mark = (n) => `it('runs', async () => (await import('node:fs')).writeFileSync(${JSON.stringify(`MARK-${n}`)}, ''));`;
+    // vitest picks which of the two runs first; a test that already runs at the stop still ends, so 3 or 4 are counted.
+    const dir = project({ 'first/a.test.mjs': `${LIMIT}\n${LIMIT}`, 'first/b.test.mjs': `${LIMIT}\n${LIMIT}`,'second/c.test.mjs': mark('c'), 'second/d.test.mjs': mark('d') });
+    const r = spawnSync(process.execPath, [path.join(dir, 'run.mjs')], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 });
+    expect(r.status, r.stderr).toBe(1);
+    const out = JSON.parse(fs.readFileSync(path.join(dir, 'out.json'), 'utf8'));
+    expect(out).toMatchObject({ forks: 1, files_total: 4, files_done: 1, overloaded: { other: 0 } });
+    expect(out.overloaded.tests).toBeGreaterThanOrEqual(3);
+    expect([...out.overloaded.files].sort()).toEqual(['first/a.test.mjs', 'first/b.test.mjs']);
+    expect(fs.readdirSync(dir).filter((f) => f.startsWith('MARK-'))).toEqual([]);
+    expect(rows(dir)).toEqual([]);
+  });
+
+  it('a run killed from outside leaves its row, with its time, files done and files total', async () => {
+    const dir = project({ 'first/a.test.mjs': "it('passes', () => {});", 'second/b.test.mjs': "it('hangs', () => new Promise(() => {}), 60000);" });
+    const child = spawn(process.execPath, [path.join(dir, 'run.mjs')], { cwd: dir, env, stdio: 'ignore' });
+    const closed = new Promise((resolve) => child.on('close', (code, signal) => resolve({ code, signal })));
+    try {
+      await expect.poll(() => rows(dir)[0]?.files_done, { timeout: 45_000, interval: 200 }).toBe(1);
+    } finally {
+      child.kill('SIGKILL');
+    }
+    expect(await closed).not.toMatchObject({ code: 0 });
+    expect(rows(dir)).toMatchObject([{ via: 'test-phases', phase: 'main', mode: 'open', files_done: 1, files_total: 2, pool_reason: 'free memory 12 %: 1 e2e fork' }]);
+    expect(rows(dir)[0].run_s).toBeGreaterThan(0);
+    expect(Date.parse(rows(dir)[0].time)).toBeGreaterThan(0);
   });
 });
 

@@ -31,7 +31,8 @@
 // from the repo root (as scripts/test-runs.mjs does), not through lib/queueConfig.js. QUEUE_LOAD="free=..,cpu=.."
 // replaces the measurement (lib/loadSlots.js measure).
 //
-// Used by: scripts/test-changed.mjs (vitest). Tested in scripts/__tests__/testLoad.test.mjs.
+// Used by: scripts/test-changed.mjs (vitest), vitest.config.mjs and scripts/test-phases.mjs (the pool line and the overload
+// stop of a full run, SUITE-OVERLOAD-1). Tested in scripts/__tests__/testLoad.test.mjs and suiteOverload.test.mjs.
 // =============================================================
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -154,6 +155,71 @@ export function memoryCap({ env = {}, freeMem, totalMem }) {
   const forks = pct < MEM_ONE_FORK_PCT ? 1 : pct < MEM_TWO_FORKS_PCT ? 2 : null;
   if (forks === null) return null;
   return { forks, reason: `free memory ${Math.round(pct)} %: ${forks} e2e fork${forks === 1 ? '' : 's'}` };
+}
+
+/** Why a pool (poolFor) runs that many e2e test files at once, for example `free memory 27 %: 2 e2e forks`. Pure. */
+export function poolReason(pool, { cores = coreCount() } = {}) {
+  if (!Number.isFinite(pool?.forks)) return "CI: vitest's own count";
+  if (pool.reason) return pool.reason;
+  const n = `${pool.forks} e2e fork${pool.forks === 1 ? '' : 's'}`;
+  return pool.forks < E2E_LOCAL_FORKS ? `half of ${cores} cores: ${n}` : `the local limit, no memory cap: ${n}`;
+}
+
+/** The line a full run prints before its main suite (SUITE-OVERLOAD-1): test files at once, and why. Pure. */
+export function poolLine(pool, { cores = coreCount() } = {}) {
+  if (!Number.isFinite(pool?.forks)) return "test-phases: test files at once: vitest's own count (CI)";
+  return `test-phases: ${pool.forks} test file${pool.forks === 1 ? '' : 's'} at once (${poolReason(pool, { cores })}); the unit tests run first, ${pool.workers} at once`;
+}
+
+// ---- Overload during a full run (SUITE-OVERLOAD-1, owner 22.12) ----------------------------------------------------------
+// Why: on 22.12 a full run on a loaded machine had time-limit failures in its first minutes and ran on for an hour, though
+// it could no longer be green. So a full run (scripts/test-phases.mjs, main suite only) stops itself at OVERLOAD_TESTS
+// failed tests whose every error is a test or hook time limit, in at least OVERLOAD_FILES files: one slow file is a slow
+// file, several are a loaded machine. A failed assertion never counts. scripts/test-run-reporter.mjs feeds the watch.
+
+/** This many failed tests that only hit the time limit stop a full run. */
+export const OVERLOAD_TESTS = 3;
+/** They must come from at least this many files. */
+export const OVERLOAD_FILES = 2;
+
+/** Is every error of a failed test vitest's own time limit message (at its start, never quoted in another one)? Pure. */
+export function timeLimitOnly(errors) {
+  return Array.isArray(errors) && errors.length > 0 && errors.every((e) => /^(?:Test|Hook) timed out in \d+ms/.test(String(e?.message ?? '')));
+}
+
+/** Counts the failed tests of one run: failed(file, errors) gives true once, at the failure that makes it an overload. */
+export function overloadWatch() {
+  const files = [];
+  let tests = 0;
+  let other = 0;
+  let over = false;
+  return {
+    failed(file, errors) {
+      if (!timeLimitOnly(errors)) {
+        other++;
+        return false;
+      }
+      tests++;
+      if (!files.includes(file)) files.push(file);
+      if (over || tests < OVERLOAD_TESTS || files.length < OVERLOAD_FILES) return false;
+      over = true;
+      return true;
+    },
+    /** { tests, files, other } once it is an overload, else null; `other`: the failed tests that were not only a time limit. */
+    state: () => (over ? { tests, files: [...files], other } : null),
+  };
+}
+
+/** What an overload is, in words (the live log and the verdict line). Pure. */
+export function overloadText(o) {
+  return `${o.tests} failed tests in ${o.files.length} files only hit the time limit`;
+}
+
+/** The verdict line of a full run that stopped itself (printed instead of the red verdict and vitest's summary). Pure. */
+export function overloadLine(o, { sec, done = null, total = null, reason = null } = {}) {
+  const at = [Number.isFinite(done) && Number.isFinite(total) ? `${done} of ${total} files done` : null, reason].filter(Boolean).join('; ');
+  const other = o.other ? `. ${o.other} other failed test${o.other === 1 ? '' : 's'} did not only hit the time limit: see ${o.other === 1 ? 'its FAIL line' : 'their FAIL lines'} above` : '';
+  return `test-phases: OVERLOADED: ${overloadText(o)}, so the main suite was stopped early after ${sec} s${at ? ` (${at})` : ''}. This is no verdict on the code: run it again on a calmer machine${other}`;
 }
 
 /** The repo's testChanged settings ({} when the config cannot be read). */

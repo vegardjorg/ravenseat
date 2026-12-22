@@ -17,6 +17,10 @@
 //   failed_files (the first 50) and failed_file_count: the failing test files of a red quick gate run, added to the row by
 //   gates.mjs once it has read them from the output (QUICK-FAIL, FR-26): for a gate command gates.mjs names a file in
 //   RAVENSEAT_GATE_ROW_OUT, and appendRun writes the log's path and the exact line to it (gateRowNote).
+//   A full run's main suite (via test-phases, phase main; SUITE-OVERLOAD-1) also has pool_reason (why that many forks),
+//   files_done and files_total. While it runs its row is mode 'open' (openRun), and that row stays when the run is stopped
+//   from outside or by a time limit: run_s and files_done say how far it came. mode 'stopped' with overloaded: true is a
+//   run that stopped itself (scripts/test-load.mjs overloadWatch). Neither is mode 'full', so no median counts them.
 //   via test:changed: one row per run, --list included (no run_s and no exit then, list: true). via vitest: a plain
 //   `npm test` / `vitest run` (the reporter scripts/test-run-reporter.mjs); mode full without file filters, some with.
 //
@@ -73,7 +77,7 @@ export function appendRun(row, { root, env = process.env, file = null, maxBytes 
     fs.appendFileSync(target, JSON.stringify(clean) + '\n');
     gateRowNote(target, clean, env);
     if (fs.statSync(target).size > maxBytes) {
-      const lines = fs.readFileSync(target, 'utf8').split('\n').filter(Boolean);
+      const lines = fs.readFileSync(target, 'utf8').split('\n').filter((l) => l.trim());
       fs.writeFileSync(target, lines.slice(-keepLines).join('\n') + '\n');
     }
     return true;
@@ -81,6 +85,67 @@ export function appendRun(row, { root, env = process.env, file = null, maxBytes 
     // error-ignored: the log is a convenience; a run must never fail because of it
     return false;
   }
+}
+
+/** Room an open row keeps for its numbers to grow (openRun writes it over in place). */
+const OPEN_ROW_ROOM = 60;
+
+/**
+ * SUITE-OVERLOAD-1: the row of a full run that has not ended. A gate at its time limit kills the whole process tree
+ * (taskkill /T /F on Windows), so nothing can be written then; the row is therefore in the log from the start (mode
+ * 'open', `open`: its id) and update(fields) writes it over in place, in the same number of bytes, so a row another run
+ * appends meanwhile is never lost. close() blanks it (readers skip a blank line), after which the ended run's own row
+ * stands alone. A row that is gone (the log was cut or removed) is appended again. Off in CI and with
+ * RAVENSEAT_TEST_RUNS=off. update and close give true when written and never throw.
+ */
+export function openRun(row, { root, env = process.env, file = null } = {}) {
+  const id = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  let cur = { time: new Date().toISOString(), ...row, open: id };
+  let target = null;
+  const add = () => {
+    const line = JSON.stringify(cur);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.appendFileSync(target, `${line}${' '.repeat(OPEN_ROW_ROOM)}\n`);
+    return true;
+  };
+  /** Writes `text` over the open row: true when written, false when it does not fit, null when the row is not there. */
+  const over = (text) => {
+    const buf = fs.existsSync(target) ? fs.readFileSync(target) : Buffer.alloc(0);
+    const at = buf.indexOf(`"open":"${id}"`);
+    const end = at < 0 ? -1 : buf.indexOf(10, at);
+    if (end < 0) return null;
+    const start = buf.lastIndexOf(10, at) + 1;
+    const out = Buffer.from(text);
+    if (out.length > end - start) return false;
+    const fd = fs.openSync(target, 'r+');
+    try {
+      fs.writeSync(fd, Buffer.concat([out, Buffer.alloc(end - start - out.length, 32)]), 0, end - start, start);
+    } finally {
+      fs.closeSync(fd);
+    }
+    return true;
+  };
+  const safe = (fn) => {
+    try {
+      return target ? fn() : false;
+    } catch {
+      return false; // error-ignored: the log is a convenience; a run must never fail because of it
+    }
+  };
+  if (enabled(root, env) && !env.CI) target = file ?? logPath(root, env);
+  safe(add);
+  return {
+    update: (fields) =>
+      safe(() => {
+        cur = { ...cur, ...fields, time: new Date().toISOString() };
+        return over(JSON.stringify(cur)) ?? add();
+      }),
+    close: () => {
+      const done = safe(() => over('') === true);
+      target = null;
+      return done;
+    },
+  };
 }
 
 /**
@@ -151,7 +216,10 @@ export function runStats(rows, { days = DEFAULT_DAYS, now = Date.now() } = {}) {
     const t = Date.parse(r?.time);
     return Number.isFinite(t) && t >= from && t <= now + 60_000;
   });
-  const runs = inWindow.filter((r) => !r.list);
+  // SUITE-OVERLOAD-1: a full run without an end (mode open) or stopped on overload is no run time and no result.
+  const noEnd = (r) => r.mode === 'open' || r.mode === 'stopped';
+  const unfinished = inWindow.filter(noEnd).length;
+  const runs = inWindow.filter((r) => !r.list && !noEnd(r));
   const split = { full: 0, some: 0, none: 0 };
   for (const r of runs) if (r.mode in split) split[r.mode]++;
   const via = {};
@@ -162,7 +230,8 @@ export function runStats(rows, { days = DEFAULT_DAYS, now = Date.now() } = {}) {
   return {
     days,
     runs: runs.length,
-    lists: inWindow.length - runs.length,
+    lists: inWindow.length - runs.length - unfinished,
+    unfinished,
     split,
     via,
     medianShare: share,
@@ -178,15 +247,16 @@ const fmtS = (s) => (s === null ? '-' : s >= 120 ? `${(s / 60).toFixed(1)} min` 
 /** The read view as lines. */
 export function statsLines(stats, file) {
   const out = [`Test runs, last ${stats.days} days (${file}):`];
+  const noEnd = stats.unfinished ? [`  no end: ${stats.unfinished} full run(s) stopped early, stopped from outside or still running (not counted in the rest)`] : [];
   if (!stats.runs) {
-    out.push(`  no runs logged${stats.lists ? ` (${stats.lists} --list picks)` : ''}`);
+    out.push(`  no runs logged${stats.lists ? ` (${stats.lists} --list picks)` : ''}`, ...noEnd);
     return out;
   }
   const via = Object.entries(stats.via).map(([k, v]) => `${v} ${k}`).join(', ');
   out.push(`  runs ${stats.runs}: full ${stats.split.full}, some ${stats.split.some}, none ${stats.split.none} (${via})${stats.lists ? `; ${stats.lists} --list picks not counted` : ''}`);
   out.push(`  median picked share (test:changed, FULL as 100 %): ${stats.medianShare === null ? '-' : `${Math.round(stats.medianShare * 100)} %`}`);
   out.push(`  median run time: ${fmtS(stats.medianRunS)} (full ${fmtS(stats.medianRunSByMode.full)}, some ${fmtS(stats.medianRunSByMode.some)}); median pick time ${stats.medianPickS === null ? '-' : `${stats.medianPickS.toFixed(1)} s`}`);
-  out.push(`  failed runs: ${stats.failedRuns}`);
+  out.push(`  failed runs: ${stats.failedRuns}`, ...noEnd);
   return out;
 }
 

@@ -7,12 +7,15 @@
 //     and test:changed logs the one row of the run (scripts/test-runs.mjs). So a test:changed run is never two rows.
 //   - otherwise a plain `npm test` / `npx vitest run`: one row via 'vitest' in the test run log; mode full without file
 //     filters on the command line, some with them. Watch mode and CI (env CI) log nothing.
+// The main suite of a full run (scripts/test-phases.mjs) also gives it options (SUITE-OVERLOAD-1): then it keeps the run's
+// open row up to date and stops the run on an overloaded machine. That stop is the only thing it ever changes in a run.
 // Every step is in a try/catch: the log is a convenience and never fails or changes a run.
 // =============================================================
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { appendRun } from './test-runs.mjs';
+import { overloadWatch } from './test-load.mjs';
+import { appendRun, openRun } from './test-runs.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -46,19 +49,93 @@ export function countTests(testModules) {
   return { tests, failed, modules: (testModules ?? []).length };
 }
 
+/** How often a full run's open row gets its time and files done. */
+const OPEN_ROW_MS = 5_000;
+
 export default class TestRunReporter {
-  constructor() {
-    this.t0 = Date.now();
+  /**
+   * Without options (vitest.config.mjs) it only counts. scripts/test-phases.mjs gives the main suite of a full run:
+   * `openRow` (the fields of its open row, scripts/test-runs.mjs openRun), `watchOverload` (stop the run on an overloaded
+   * machine, scripts/test-load.mjs overloadWatch) and `onOverload(state)` (called once). `log`, `now` and `timers`: tests.
+   */
+  constructor({ openRow = null, watchOverload = false, onOverload = () => {}, log = { root: ROOT }, now = Date.now, timers = { setInterval, clearInterval } } = {}) {
+    this.now = now;
+    this.timers = timers;
+    this.t0 = now();
     this.watch = false;
+    this.vitest = null;
+    this.openRow = openRow;
+    this.log = log;
+    this.open = null;
+    this.timer = null;
+    this.total = null;
+    this.done = 0;
+    this.overload = watchOverload ? overloadWatch() : null;
+    this.onOverload = onOverload;
   }
 
   onInit(vitest) {
     try {
-      this.t0 = Date.now();
+      this.vitest = vitest;
+      this.t0 = this.now();
       this.watch = Boolean(vitest?.config?.watch);
     } catch {
       // error-ignored: counting only
     }
+  }
+
+  onTestRunStart(specifications) {
+    this.total = (specifications ?? []).length;
+    if (!this.openRow) return;
+    this.open = openRun({ ...this.openRow, run_s: 0, files_done: 0, files_total: this.total }, this.log);
+    this.timer = this.timers.setInterval(() => this.open?.update({ run_s: this.runSec(), files_done: this.done }), OPEN_ROW_MS);
+    this.timer?.unref?.();
+  }
+
+  runSec() {
+    return Math.round((this.now() - this.t0) / 100) / 10;
+  }
+
+  /** A file that ends after the stop was left out by it, so it is not done. */
+  onTestModuleEnd() {
+    if (!this.overload?.state()) this.done++;
+  }
+
+  onTestCaseResult(t) {
+    if (!this.overload) return;
+    try {
+      const r = t?.result?.();
+      if (r?.state !== 'failed') return;
+      const file = path.relative(this.vitest?.config?.root ?? ROOT, String(t?.module?.moduleId ?? 'unknown')).replace(/\\/g, '/');
+      if (!this.overload.failed(file, r.errors)) return;
+      this.stop();
+      this.onOverload(this.overload.state());
+    } catch {
+      // error-ignored: no stop, the run goes on as before
+    }
+  }
+
+  /** vitest cancels one project group at a time and starts the next one's files anyway, so each of those is stopped too. */
+  onTestModuleQueued() {
+    if (this.overload?.state()) this.stop();
+  }
+
+  /** Never awaited: vitest ends the running tests first, and it waits for this reporter. */
+  stop() {
+    Promise.resolve(this.vitest?.cancelCurrentRun?.('test-failure')).catch(() => {}); // error-ignored: the run then goes on, red as before
+  }
+
+  /** The fields a full run's own row and verdict line get: files_done, files_total, and overloaded when it stopped itself. */
+  progress() {
+    return { files_done: this.done, files_total: this.total ?? undefined, overloaded: this.overload?.state() ?? undefined };
+  }
+
+  /** The run ended by itself: its open row goes, and the phase's own row follows (scripts/test-phases.mjs). */
+  finish() {
+    if (this.timer) this.timers.clearInterval(this.timer);
+    this.timer = null;
+    this.open?.close();
+    this.open = null;
   }
 
   onTestRunEnd(testModules, unhandledErrors) {
