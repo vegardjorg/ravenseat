@@ -51,6 +51,7 @@ export const PHRASES = {
   'known-stack': 'the project\'s stack is known',
   'instructions-large': 'Claude\'s instruction files are over the size limit',
   'packs-missing': 'a stack pack for the project\'s stack is not on in `review.packs`',
+  'packs-detected-missing': 'a stack pack for a framework or service found in the project (not only the general one) is not on in `review.packs`',
   'stack-unpacked': 'a known stack has no pack yet',
   'allowlist-tracked-hit': 'a key is found in a tracked approved command or a tracked `.mcp.json`',
   'gitignore-gap': 'the project\'s own `.gitignore` does not ignore `.claude/settings.local.json`, or git tracks a file Ravenseat keeps local',
