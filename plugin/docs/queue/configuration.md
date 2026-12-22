@@ -77,7 +77,8 @@ ravenseat settings set models.effortByClass.K low
 In the file a class can also hold both, `"byClass": { "D": { "model": "opus", "effort": "high" } }`; setting only the
 model keeps that effort, and `effortByClass` wins over it. A model name Claude Code does not take is saved for the other
 clients with a warning: in Claude Code the class then runs on the default model. `ravenseat doctor` names such a name,
-and a class, model or effort in the file that is ignored.
+and a class, model or effort in the file that is ignored. On the board, Settings has the same values as a Models card:
+Standard, Save tokens or Highest quality, and a row per task type under Adjust.
 
 ### Machine load
 
