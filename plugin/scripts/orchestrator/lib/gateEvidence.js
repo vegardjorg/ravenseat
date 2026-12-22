@@ -848,7 +848,7 @@ function isGreenText(text) {
  * change, with the changed text in its snapshot, so it must not write that back over the repaired store. The mark is a
  * plain file a gate command can write, so it never vouches for the store as it is now either: only what is safe on both
  * sides stays (bothTexts; a run file that changed is kept only when its snapshot was green, and it carries via "sealed").
- * The other live windows get their mark before anything is put back, so an error in between leaves them red, never green.
+ * The other live windows get their mark before anything is put back or removed, so an error in between leaves them red, never green.
  * Limit: a gate command that deletes its window's mark keeps its run from going red; the change itself is gone by then.
  */
 function windowTamper(file, win) {
@@ -872,7 +872,7 @@ function windowTamper(file, win) {
     const s = n in win.files && !repaired(n) ? win.seals[n] : now.seals[n];
     if (s) seals[n] = s;
   }
-  if (putRaw || putFiles.length || putSeals.length) {
+  if (putRaw || putFiles.length || putSeals.length || unsealed.length) {
     for (const w of liveWindows(file, { except: win.id })) FB.writeJson(markFile(file, w.id), { by: win.id });
   }
   const dir = runDir(file);
@@ -1592,7 +1592,7 @@ function pushProof({ folder, sha, cfg, git = null, gh = null }) {
  * (lib/store/families.js, every track-denied family: files and dirs), so a new family needs no second list here.
  * @param {string} command
  * @param {{ dataFolder?: string|null, families?: object[] }} [o] dataFolder: the data folder (default: QUEUE_FOLDER or
- *   the dataFolder setting); families: a register list in its place (tests)
+ *   the dataFolder setting); families: a register list in its place, root: the project root in its place (tests)
  */
 function tamperReason(command, o = {}) {
   const c = withoutTextArgs(String(command ?? ''));
@@ -1668,13 +1668,24 @@ function readsApart(command, folder, o) {
   if (!PLAIN_LINE.test(line)) return false;
   const parts = line.split(/&&|;/).map((p) => p.trim());
   if (parts.length < 2) return false;
-  const data = new RegExp(dataFolderForms(folder).join('|'));
+  const data = new RegExp(dataFolderForms(underRoot(folder, o)).join('|'));
   return parts.every((p) => {
     const first = p.split(' ')[0];
     if (p.includes('&') || !(PLAIN_READER.test(first) || PLAIN_WRITER.test(first))) return false;
     if (PLAIN_WRITER.test(first) && (/[*?]/.test(p) || data.test(normalPaths(p.toLowerCase())))) return false;
     return tamperReason(p, o) === null;
   });
+}
+
+/** An absolute data folder in the project as a relative setting names it (`mydata`); any other folder unchanged. */
+function underRoot(folder, o) {
+  try {
+    if (!folder || !path.isAbsolute(folder)) return folder;
+    const rel = path.relative(o.root ?? require('./queueConfig.js').config().root, folder);
+    return !rel || path.isAbsolute(rel) || rel.split(path.sep)[0] === '..' ? folder : rel;
+  } catch {
+    return folder; // error-ignored: no root to read: the last two folders, as elsewhere (dataFolderForms)
+  }
 }
 
 /**

@@ -249,6 +249,22 @@ describe('a gate window whose process number belongs to another process', () => 
   });
 });
 
+describe('a run file nobody sealed, found while other windows are open', () => {
+  it('marks the other live windows, so each of those runs is red tampered too', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-gate-unsealed-'));
+    temporary.push(dir);
+    const file = GE.storeFile(dir);
+    const [first, second] = [1, 2].map(() => GE.openWindow(file, { env: {} }).window);
+    fs.writeFileSync(path.join(GE.runDir(file), '000000000001-planted.json'), JSON.stringify(e()));
+    const record = (before: unknown) => GE.recordRun({ file, before, entry: e(), env: {} } as never);
+    expect(record(first)).toEqual({ recorded: true, tampered: true });
+    // The planted file is gone by now: only the mark tells the second run.
+    expect(record(second)).toEqual({ recorded: true, tampered: true });
+    const next = GE.openWindow(file, { env: {} }).window;
+    expect(record(next)).toEqual({ recorded: true, tampered: false });
+  });
+});
+
 describe('the evidence lock a parent gate run holds (GN-1)', () => {
   it('counts only for the same store: another store, the old plain "held", nothing or no store take the lock', () => {
     const mine = path.join(os.tmpdir(), 'rs-gn1', 'one', GE.FILE_NAME);
@@ -556,6 +572,22 @@ describe('tamperReason: a track-denied folder of the data folder (issues/)', () 
     expect(GE.tamperReason('echo {} > D:/w/proj/data/rs/issues/12.md', { dataFolder: 'D:\\w\\proj\\data\\rs' })).toMatch(DENIED);
     expect(GE.tamperReason('echo {} > other/rs/issues/12.md', { dataFolder: 'D:\\w\\proj\\data\\rs' })).toBeNull();
     expect(GE.tamperReason('echo {} > .ravenseat/issues/poll.json', { dataFolder: null })).toBeNull();
+  });
+
+  it('a line of plain commands gets the same answer for an absolute and a relative data folder setting', () => {
+    const root = path.resolve(os.tmpdir(), 'rs-apart', 'proj');
+    for (const name of ['mydata', 'data/rs', 'a/b/mydata'])
+      for (const [line, free] of [
+        [`cp -r x/. ${name} && cat queue.json`, false],
+        [`rm -f a.txt && cat ${name}/queue.json`, true],
+        [`rm -f a.txt && ls ${name}/issues`, true],
+      ] as const)
+        for (const dataFolder of [name, path.join(root, name)])
+          expect(GE.tamperReason(line, { dataFolder, root }) === null, `${line} with ${dataFolder}`).toBe(free);
+    // A data folder outside the project keeps its last two folders.
+    const outside = path.resolve(os.tmpdir(), 'elsewhere', 'mydata');
+    expect(GE.tamperReason('cp -r x/. elsewhere/mydata && cat queue.json', { dataFolder: outside, root })).not.toBeNull();
+    expect(GE.tamperReason('cp -r x/. mydata && cat queue.json', { dataFolder: outside, root })).toBeNull();
   });
 
   it('never: a read of the store, or a write to a project issues/ folder outside the data folder', () => {

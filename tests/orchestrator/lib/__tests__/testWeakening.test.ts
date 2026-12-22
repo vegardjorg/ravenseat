@@ -413,6 +413,24 @@ describe('a test commented out in a file that keeps others', () => {
     }
   });
 
+  it.each([
+    ['a line comment sign', ["const t = `a ${ok ? `// it('adds', () => {` : ''} b`;"]],
+    ['a block comment sign', ['const t = `a ${ok ? `/* ` : 1} b`;', ...other]],
+    ['a brace, a string and a regular expression in the expression', ["const t = `${f({ a: '}`' }, s.replace(/`/g, ''))} ${`/*`}`;", ...other]],
+    ['an expression over several lines', ['const t = `a ${', '  ok ? `/*` : 1', '}`;', ...other]],
+    ['template text that never closes', ['const t = `a ${ok ? `b', "// it('adds', () => {"]],
+  ])('a comment sign in nested template text opens no comment: %s', (_label, lines) => {
+    // Only a comment that holds the head counts: the test itself is gone from the tip.
+    const tip = [...lines, ...adds.map((l) => `  ${l}`)];
+    expect(commented(patch(file, ['/* a remark */', ...tip], adds), texts(adds, tip))).toEqual([]);
+    expect(commented(patch(file, ['/* a remark */', ...lines], adds), texts(adds, lines))).toEqual([]);
+  });
+
+  it('a real comment after a nested template is still one', () => {
+    const tip = ['const t = `a ${ok ? `// b` : `/*`} c`;', ...off];
+    expect(commented(patch(file, tip, adds), texts(adds, tip))).toEqual(hit);
+  });
+
   it('counts tests that share a name, and falls back to the diff when the text cannot be read', () => {
     expect(commented(patch(file, [...off, ...adds], [...adds, ...adds]))).toEqual(hit);
     const io = {

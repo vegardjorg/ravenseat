@@ -52,7 +52,8 @@ function parseUsage(raw) {
     // HN-8b: agy 1.6.1 names it cache_read_tokens. The recorded run read 0, so whether input_tokens includes it is not
     // known: a count over the input is not measured (null) rather than an error that would drop the result event.
     cached = raw.cache_read_tokens ?? 0;
-    if (Number.isSafeInteger(cached) && cached > input) return { ...parseUsage({ input_tokens: input, output_tokens: output }), cached: null };
+    // Only over a real count: a negative input is under every cache count, and the loop below names it as the error.
+    if (Number.isSafeInteger(cached) && Number.isSafeInteger(input) && input >= 0 && cached > input) return { ...parseUsage({ input_tokens: input, output_tokens: output }), cached: null };
   }
   for (const [label, value] of Object.entries({ input, output, cached })) {
     if (!Number.isSafeInteger(value) || value < 0) throw new Error(`Invalid token count for ${label}`);

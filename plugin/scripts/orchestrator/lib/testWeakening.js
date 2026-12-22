@@ -307,12 +307,62 @@ const COMMENT_EDIT = /\/\*|\*\/|\/\/.*\b(?:it|test)\b/;
 const REGEX = /\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\[])+\//y;
 const REGEX_BEFORE = /(?:^|[(,=:[!&|?{};>]|\breturn)\s*$/;
 
+/** The index after the quoted string that starts at `i`; past the end of the line when it does not close there. */
+function stringEnd(l, i) {
+  let j = i + 1;
+  while (j < l.length && l[j] !== l[i]) j += l[j] === '\\' ? 2 : 1;
+  return j + 1;
+}
+
+/**
+ * Reads on in an open template from `i` and gives the index after it, or the line's length when it goes on. `nest` (kept
+ * between lines, empty when the template closed) holds what is open: '`' template text, a number the braces open in
+ * its ${ }, '*' a block comment in there.
+ */
+function templateEnd(l, i, nest) {
+  let from = i; // where the expression read now starts, for REGEX_BEFORE
+  while (i < l.length && nest.length) {
+    const top = nest.at(-1);
+    if (top === '*') {
+      const end = l.indexOf('*/', i);
+      if (end < 0) return l.length;
+      nest.pop();
+      i = end + 2;
+    } else if (top === '`') {
+      if (l[i] === '`') nest.pop();
+      if (l.startsWith('${', i)) {
+        nest.push(1);
+        from = i + 2;
+      }
+      i += l[i] === '\\' || l.startsWith('${', i) ? 2 : 1;
+    } else if (l.startsWith('//', i)) {
+      return l.length;
+    } else if (l.startsWith('/*', i)) {
+      nest.push('*');
+      i += 2;
+    } else if (l[i] === "'" || l[i] === '"') {
+      i = stringEnd(l, i);
+    } else {
+      REGEX.lastIndex = i;
+      const re = l[i] === '/' && REGEX_BEFORE.test(l.slice(from, i)) ? REGEX.exec(l) : null;
+      if (l[i] === '`') nest.push('`');
+      else if (l[i] === '{') nest[nest.length - 1] += 1;
+      else if (l[i] === '}' && top === 1) nest.pop();
+      else if (l[i] === '}') nest[nest.length - 1] -= 1;
+      i += re ? re[0].length : 1;
+    }
+  }
+  return Math.min(i, l.length);
+}
+
 /**
  * Split lines into the code and the comment text of each: { code, comment }. Reads strings, templates and regular
- * expressions, so a glob with a slash and a star in it opens no comment. Text inside a template over several lines is in neither.
+ * expressions, so a glob with a slash and a star in it opens no comment. Text inside a template over several lines is in
+ * neither, and neither is anything after a template that never closes.
  */
 function splitComments(lines) {
   let open = null; // '*' in a block comment, '`' in a template over several lines
+  const nest = []; // the open template's parts (templateEnd)
   return lines.map((l) => {
     let code = '';
     let comment = '';
@@ -327,14 +377,18 @@ function splitComments(lines) {
         continue;
       }
       const c = l[i];
-      if (open === '`' || c === '`' || c === "'" || c === '"') {
-        const quote = open ?? c;
-        let j = open ? i : i + 1;
-        while (j < l.length && l[j] !== quote) j += l[j] === '\\' ? 2 : 1;
-        const closed = j < l.length;
-        if (closed && !open) code += l.slice(i, j + 1);
-        open = !closed && quote === '`' ? '`' : null;
-        i = j + 1;
+      if (open === '`' || c === '`') {
+        if (!open) nest.push('`');
+        const end = templateEnd(l, open ? i : i + 1, nest);
+        if (!nest.length && !open) code += l.slice(i, end);
+        open = nest.length ? '`' : null;
+        i = end;
+        continue;
+      }
+      if (c === "'" || c === '"') {
+        const end = stringEnd(l, i);
+        if (end <= l.length) code += l.slice(i, end);
+        i = end;
         continue;
       }
       if (c === '/' && l[i + 1] === '/') {
