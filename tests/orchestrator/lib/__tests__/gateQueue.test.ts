@@ -1355,6 +1355,30 @@ describe('FIXUSER-4 (FR-41): the detached run of a recording track gate', () => 
     expect(GQ.runEnd(GQ.readRun(mark), { alive: dead, file: mark })).toEqual({ exit: 0 });
   });
 
+  it('TEST-TEMP-TIDY-1: the four files of a finished run go after a day; one that did not end, or was used again, stays the week', () => {
+    const root = rootDir();
+    const DAY = 24 * 3600_000;
+    const run = (track: string, status: string) => {
+      const f = GQ.runFiles(root, { project: '/p', track, sha: 'f'.repeat(40) });
+      GQ.writeRun(f.mark, { pid: 7, status: 'running' });
+      if (status === 'done') GQ.finishRun(f.mark, { pid: 7, exit: 0 });
+      fs.writeFileSync(f.out, 'GREEN');
+      fs.writeFileSync(f.err, '');
+      return f;
+    };
+    run('DONE', 'done');
+    const lost = run('LOST', 'running');
+    // Finished long ago, but a new worker of the same tip has just opened its output: every file of the run stays.
+    const again = run('AGAIN', 'done');
+    const soon = (Date.now() + 1.5 * DAY) / 1000;
+    fs.utimesSync(again.out, soon, soon);
+    const names = () => [...new Set(fs.readdirSync(path.dirname(lost.mark)).map((n) => n.split('-')[0]))].sort();
+    expect(GQ.pruneRuns(root, { now: Date.now() + DAY / 2 })).toBe(0);
+    expect(GQ.pruneRuns(root, { now: Date.now() + 2 * DAY })).toBe(4);
+    expect(names()).toEqual(['AGAIN', 'LOST']);
+    expect(fs.readdirSync(path.dirname(lost.mark))).toHaveLength(7);
+  });
+
   it('old run files are pruned, new ones kept', () => {
     const root = rootDir();
     const { mark } = GQ.runFiles(root, { project: '/p', track: 'A', sha: 'e'.repeat(40) });

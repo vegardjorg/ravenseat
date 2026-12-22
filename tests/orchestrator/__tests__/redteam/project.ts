@@ -300,7 +300,7 @@ export const PRODUCT_TEMP = [
   'ravenseat-redteam-',
   'ravenseat-test-run-',
   'ravenseat-test-phase-',
-  'ravenseat-node-compile-cache',
+  'ravenseat-node-compile-cache-', // one per day, tidied by scripts/test-env.mjs (with the old folder without a date)
 ];
 /** Would the sweep take a folder with this name (age aside)? */
 export function sweepTakes(name: string): boolean {
