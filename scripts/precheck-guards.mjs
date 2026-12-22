@@ -664,13 +664,13 @@ function caseCollector(expect) {
  * meanwhile, as vitest.config.mjs does.
  * @param {string[]} [files]
  * @param {string} [repo]
- * @param {{ say?: (line: string) => void, ran?: (name: string) => void, swap?: (id: string, real: any) => any, env?: Record<string, string | undefined> }} [opts] for a test:
- *   ran gets each case's name, swap gives another module than the real one a test file requires
+ * @param {{ say?: (line: string) => void, ran?: (name: string) => void, swap?: (id: string, real: any) => any, env?: Record<string, string | undefined>, problems?: string[], at?: (where: string) => void }} [opts]
+ *   problems and at: the list to fill and the file (and case) that starts now, for a caller that must know when this process
+ *   is ended in the middle. The rest is for a test: ran gets each case's name, swap gives another module than the real one a test file requires
  * @returns {Promise<string[]>}
  */
-export async function checkRegisterCases(files = REGISTER_TESTS, repo = REPO, { say = () => {}, ran = () => {}, swap = (id, real) => real, env = process.env } = {}) {
+export async function checkRegisterCases(files = REGISTER_TESTS, repo = REPO, { say = () => {}, ran = () => {}, swap = (id, real) => real, env = process.env, problems = [], at = () => {} } = {}) {
   const why = (e) => String(e?.message ?? e).split('\n')[0] + (e?.path && !String(e.message).includes(e.path) ? ` (${e.path})` : '');
-  const problems = [];
   const held = Object.entries(env).filter(([k]) => /^(RAVENSEAT|QUEUE|CLAUDE)_/i.test(k));
   for (const [k] of held) delete env[k];
   let count = 0;
@@ -679,6 +679,7 @@ export async function checkRegisterCases(files = REGISTER_TESTS, repo = REPO, { 
     for (const file of files) {
       const full = path.join(path.resolve(repo), ...file.split('/'));
       const { cases, api } = caseCollector(expect);
+      at(file);
       try {
         const { code } = await esbuild.transform(fs.readFileSync(full, 'utf8'), {
           loader: 'ts',
@@ -699,6 +700,7 @@ export async function checkRegisterCases(files = REGISTER_TESTS, repo = REPO, { 
       for (const c of cases) {
         count++;
         ran(c.name);
+        at(`${file}: ${c.name}`);
         try {
           await c.run();
         } catch (e) {
@@ -774,12 +776,23 @@ if (isMain) {
   // INSP-86: status lines wait for a green end. The precheck joins stdout and stderr and keeps the first line as the
   // failure, so a red run prints its problems only.
   const notes = [];
-  const problems = [
-    ...checkFiles(files, REPO, { e2e: true }),
-    ...checkDocDrift(),
-    ...(await checkStoreRegister(files, { always: args.includes(STORE_REGISTER_FLAG), say: (l) => notes.push(l) })),
-    ...(args.includes(REGISTER_CASES_FLAG) ? await checkRegisterCases(REGISTER_TESTS, REPO, { say: (l) => notes.push(l) }) : []),
-  ];
+  const problems = [];
+  const cases = [];
+  let where = '';
+  let verdict = false;
+  // The register cases run in this process, so a process.exit(0) in a module or a case would end the gate green. Until the
+  // verdict every end is red, with what was found so far. writeSync: an exit handler cannot wait for a stream.
+  process.on('exit', () => {
+    if (verdict) return;
+    process.exitCode = 1;
+    const ended = `repo guards: the process ended before the verdict${where && `, in ${where}`}`;
+    fs.writeSync(2, `${redLines([...problems, ...cases, ended]).join('\n')}\n`);
+  });
+  problems.push(...checkFiles(files, REPO, { e2e: true }), ...checkDocDrift());
+  problems.push(...(await checkStoreRegister(files, { always: args.includes(STORE_REGISTER_FLAG), say: (l) => notes.push(l) })));
+  if (args.includes(REGISTER_CASES_FLAG)) await checkRegisterCases(REGISTER_TESTS, REPO, { say: (l) => notes.push(l), problems: cases, at: (w) => (where = w) });
+  problems.push(...cases);
+  verdict = true;
   if (problems.length) {
     for (const l of redLines(problems)) console.error(l);
     process.exit(1);

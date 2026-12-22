@@ -451,14 +451,22 @@ const TREES = {
   ),
 };
 
+/** One green run of every case for the tests below: { names, said, problems }. */
+let green;
+const greenRun = () => (green ??= (async () => {
+  const names = [];
+  const said = [];
+  const problems = await checkRegisterCases(undefined, undefined, { ran: (n) => names.push(n), say: (l) => said.push(l) });
+  return { names, said, problems };
+})());
+
 /** They try the helpers inside the test file on texts of their own, so no broken repo can turn them red. */
 const NOT_ON_THE_REPO = ['> red on a planted read or printed name', '> autonomi-RV13 L1: an excuse covers', '> red on a seeded dead row'];
 
 describe('the register tests without vitest (checkRegisterCases)', () => {
   it('green on this repo: every case of the four files runs, and the line says how many', async () => {
-    const names = [];
-    const said = [];
-    expect(await checkRegisterCases(undefined, undefined, { ran: (n) => names.push(n), say: (l) => said.push(l) })).toEqual([]);
+    const { names, said, problems } = await greenRun();
+    expect(problems).toEqual([]);
     expect(said).toEqual([`register tests: ${names.length} cases in 4 files green`]);
     // Every case the texts declare: each `it(` once, each `it.each(` at least once.
     for (const f of REGISTER_TESTS) {
@@ -469,13 +477,12 @@ describe('the register tests without vitest (checkRegisterCases)', () => {
   }, 60_000);
 
   it('red: a broken sample of every rule in the four files is a problem line with its file and case', async () => {
-    const names = [];
-    await checkRegisterCases(undefined, undefined, { ran: (n) => names.push(n) });
+    const { names } = await greenRun();
     const out = [];
     for (const swap of Object.values(TREES)) out.push(...(await checkRegisterCases(undefined, undefined, { swap })));
-    const green = names.filter((n) => !out.some((l) => l.startsWith('register tests: tests/') && l.includes(`.test.ts: ${n}: `)));
-    expect(green.filter((n) => !NOT_ON_THE_REPO.some((s) => n.includes(s)))).toEqual([]);
-    expect(green).toHaveLength(NOT_ON_THE_REPO.length);
+    const left = names.filter((n) => !out.some((l) => l.startsWith('register tests: tests/') && l.includes(`.test.ts: ${n}: `)));
+    expect(left.filter((n) => !NOT_ON_THE_REPO.some((s) => n.includes(s)))).toEqual([]);
+    expect(left).toHaveLength(NOT_ON_THE_REPO.length);
     expect(out.at(-1)).toMatch(/^ {2}Fix: `npx vitest run/);
   }, 60_000);
 

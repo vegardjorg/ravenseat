@@ -52,3 +52,46 @@ it('is red with exit 1 and the guard message on a test that spawns a child with 
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+// GUARD-GATE-FAST-1: test:guards starts it with --register-cases. The same kind of copy, with four small register tests:
+// the first one's register misses a row. The packages come from this repo (NODE_PATH), so nothing is linked.
+it('--register-cases is red with exit 1, the file and the case on a broken register, also when a later case calls process.exit(0)', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pg-reg-'));
+  try {
+    const put = (rel, text) => {
+      fs.mkdirSync(path.dirname(path.join(tmp, rel)), { recursive: true });
+      fs.writeFileSync(path.join(tmp, rel), text);
+    };
+    for (const rel of ['scripts/precheck-guards.mjs', 'scripts/lib/repoGuardScans.mjs', 'scripts/lib/e2eFiles.mjs', 'scripts/test-pools.mjs', ...['hermeticEnv', 'rawQueueSeed', 'renameAllowed', 'e2eFiles'].map((b) => `tests/orchestrator/__tests__/redteam/${b}.baseline.json`)]) put(rel, fs.readFileSync(path.join(REPO, rel), 'utf8'));
+    const dir = 'tests/orchestrator/lib/__tests__';
+    const head = "import { expect, it } from 'vitest';\n";
+    put('register.json', '["a"]');
+    put(`${dir}/sinkRegister.test.ts`, `${head}it('every sink has a row', () => { expect(require('../../../../register.json')).toEqual(['a', 'b']); });\n`);
+    for (const f of ['settingsRegistry', 'ownInstructionBudget', 'skillSize']) put(`${dir}/${f}.test.ts`, `${head}it('green', () => { expect(1).toBe(1); });\n`);
+    const run = () =>
+      spawnSync(process.execPath, ['scripts/precheck-guards.mjs', '--register-cases'], {
+        cwd: tmp,
+        encoding: 'utf8',
+        env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, NODE_PATH: path.join(REPO, 'node_modules') },
+        timeout: 30000,
+        windowsHide: true,
+      });
+    const row = `register tests: ${dir}/sinkRegister.test.ts: every sink has a row: expected [ 'a' ] to deeply equal [ 'a', 'b' ]`;
+    const red = run();
+    expect(red.stderr).toContain(row);
+    expect(red.stderr).toContain('REPO GUARDS RED');
+    expect(red.stderr).not.toContain('before the verdict');
+    // The flag is no file name.
+    expect(red.stderr).not.toContain('--register-cases');
+    expect(red.stdout).toBe('');
+    expect(red.status).toBe(1);
+
+    put(`${dir}/skillSize.test.ts`, `${head}it('leaves', () => { process.exit(0); });\n`);
+    const ended = run();
+    expect(ended.status).toBe(1);
+    expect(ended.stderr).toContain(row);
+    expect(ended.stderr).toContain(`the process ended before the verdict, in ${dir}/skillSize.test.ts: leaves`);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

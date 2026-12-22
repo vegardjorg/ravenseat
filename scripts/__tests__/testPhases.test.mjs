@@ -111,7 +111,7 @@ describe('npm run test:guards also runs the register tests and the repo guards (
     // TESTRAM-2: a SKILL.md over budget broke main after a green precheck (82bf52722), so skillSize runs here too.
     expect(REGISTER_TESTS.map((f) => path.basename(f))).toEqual(['sinkRegister.test.ts', 'settingsRegistry.test.ts', 'ownInstructionBudget.test.ts', 'skillSize.test.ts']);
     const main = fs.readFileSync(path.join(ROOT, 'scripts', 'precheck-guards.mjs'), 'utf8');
-    expect(main).toMatch(/args\.includes\(REGISTER_CASES_FLAG\) \? await checkRegisterCases\(REGISTER_TESTS, REPO,/);
+    expect(main).toMatch(/if \(args\.includes\(REGISTER_CASES_FLAG\)\) await checkRegisterCases\(REGISTER_TESTS, REPO,/);
   });
 
   it('the full run and CI still run the four files in vitest: three in the consistency phase, skillSize once in the main suite', () => {
@@ -156,6 +156,9 @@ describe('npm run test:guards also runs the register tests and the repo guards (
     const run = given(files).sort();
     expect(run[0]).toBe(path.join(ROOT, 'tests', 'guards', 'gate-40.test.mjs'));
     expect(run.map((f) => path.relative(ROOT, path.resolve(ROOT, f))).sort()).toEqual([...files].sort());
+    // Node reads the arguments as glob patterns: a checkout path with a glob character would match nothing, so GATE-40 stays
+    // relative there and still runs.
+    for (const name of ['a[1]', 'a{b,c}', 'a (2)', 'a*', 'a?', '!a', 'a+b', '@a']) expect(guardTestsStep(files, { root: path.join(ROOT, name) }).args.filter((a) => a.endsWith('.test.mjs')).sort(), name).toEqual([...files].sort());
     // Without GATE-40 the rest still runs.
     const rest = files.filter((f) => !f.endsWith('gate-40.test.mjs'));
     expect(given(rest)).toEqual(rest);
