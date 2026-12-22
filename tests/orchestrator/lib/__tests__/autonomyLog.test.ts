@@ -67,6 +67,18 @@ describe('a skip: one log line with its reason, AUTO SKIP once', () => {
     expect(AL.readRows(folder)).toHaveLength(1);
   });
 
+  it('a skip older than the tail window is still known: not written or printed again', () => {
+    const folder = tmp();
+    AL.recordDecisions(folder, [skip()], { now: T0 });
+    const act = AL.buildRow({ step: 'receive', task: 'T-9', head: TIP, kind: 'receive', outcome: 'x'.repeat(250) }, { now: T0 + 1 });
+    const line = `${JSON.stringify(act)}\n`;
+    fs.appendFileSync(AL.logFile(folder), line.repeat(Math.ceil(AL.TAIL_SCAN_BYTES / line.length) + 1));
+    expect(AL.readTailRows(folder).some((r: { task: string }) => r.task === 'T-1')).toBe(false);
+    const again = AL.recordDecisions(folder, [skip()], { now: T0 + 2 });
+    expect(again).toEqual({ lines: [], written: [], error: null });
+    expect(AL.readRows(folder).filter((r: { task: string }) => r.task === 'T-1')).toHaveLength(1);
+  });
+
   it('a noop is logged once and never printed', () => {
     const folder = tmp();
     const noop = skip({ kind: 'noop', reason: 'already handled (started)' });
