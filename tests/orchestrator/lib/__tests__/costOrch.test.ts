@@ -228,6 +228,67 @@ describe('3. session rows and the step reader', () => {
   });
 });
 
+describe('3b. a copied (forked) session: COST-FORK-DEDUP-1', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cost-fork-'));
+  });
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** A line as Claude Code writes it in session `sid`: a copy keeps the id of the session that wrote it. */
+  const by = (sid: string, line: string) => JSON.stringify({ ...JSON.parse(line), sessionId: sid });
+  // 1M output = 20 USD.
+  const turn = (sid: string, id: string, min: number) => by(sid, asst(id, min, u({ output_tokens: 1_000_000 }), [text('x')]));
+  const ask = (sid: string, min: number) => by(sid, user(min, 'Queue pulse: go'));
+  const write = (sid: string, lines: string[]) => {
+    const file = path.join(dir, `${sid}.jsonl`);
+    fs.writeFileSync(file, lines.join('\n') + '\n');
+    return file;
+  };
+  /** Reads the transcript to its end and gives the session's row, marked orchestrator. */
+  const rowOf = (sid: string, file: string, min: number, maxBytes?: number) => {
+    let n = 0;
+    while (ER.updateSessionUsage(dir, { session: sid, transcript: file, now: Date.parse(at(min)), maxBytes }) && n < 50) n++;
+    const usage = ER.readSessionUsage(path.join(dir, ER.SESSION_USAGE_FILE)).sessions[sid];
+    expect(usage.offset).toBe(fs.statSync(file).size);
+    return ER.sessionRow({ reading: { session_id: sid, usd: 0, time: at(min) }, orchestrator: true, trigger: 'compact', usage });
+  };
+  const split = (rows: object[]) => C.orchestratorSplit({ rows, from: T0, to: T0 + 86_400_000 });
+  const old = [ask('A', 0), turn('A', 'm1', 1), ask('A', 2), turn('A', 'm2', 3)];
+
+  it('the copied turns and pulses count once, in one step or in many', () => {
+    const a = rowOf('A', write('A', old), 5);
+    const file = write('B', [...old, ask('B', 6), turn('B', 'm3', 7)]);
+    const o = split([a, rowOf('B', file, 10)]);
+    expect(o.usd).toBe(60);
+    expect(o.turns).toBe(3);
+    expect(o.pulse.turns).toBe(3);
+    fs.rmSync(path.join(dir, ER.SESSION_USAGE_FILE));
+    expect(split([a, rowOf('B', file, 10, 200)]).usd).toBe(60);
+  });
+
+  it('a copy with no new turn costs nothing, and both sessions can go on', () => {
+    const a = write('A', old);
+    const b = write('B', old);
+    const rows = [rowOf('A', a, 5), rowOf('B', b, 5)];
+    expect(split(rows).usd).toBe(40);
+    write('A', [...old, turn('A', 'm4', 8)]);
+    write('B', [...old, turn('B', 'm3', 7)]);
+    expect(split([...rows, rowOf('A', a, 10), rowOf('B', b, 10)]).usd).toBe(80);
+  });
+
+  it('a session that is only continued keeps its cost, also when the hook names it by another id than its rows', () => {
+    const file = write('A', old);
+    const first = rowOf('A', file, 5);
+    write('A', [...old, turn('A', 'm3', 7)]);
+    expect(split([first, rowOf('A', file, 10)]).usd).toBe(60);
+    // The transcript's own name counts as the session too: nothing in it is a copy.
+    expect(split([rowOf('OTHER', file, 10)]).usd).toBe(60);
+  });
+});
+
 describe('4. ravenseat cost: orchestrator split and cost per agent type', () => {
   /** A session row with usage columns, as the hooks write it (cumulative). */
   const srow = (min: number, o: { usd: number; read: number; write: number; expiry: number; out: number; active: number; pulse?: object }, orch = true) => ({

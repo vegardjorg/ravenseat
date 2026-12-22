@@ -775,7 +775,8 @@ function usageNumbers(r) {
  * orchestrator when any of its rows says so (as eventStatistics.sessionCosts). The columns are cumulative per session:
  * the rows are ordered by `usage_at` (the read the numbers come from; a later row can carry an older read), and the
  * window gets the growth of the rows read in it (eventStatistics.counterStep on the USD: a reset = a new count, its
- * value; a small dip adds nothing). cache_write is net of cache_expiry,
+ * value; a small dip adds nothing). The columns leave out the rows a forked session copied from its source
+ * (eventRows.ownLines), so the sum over the sessions counts each turn once. cache_write is net of cache_expiry,
  * so cache_read + cache_write + cache_expiry + output + input = usd.
  * @param {{ rows: object[], events?: object[], from: number, to: number, merged?: number, warnPct?: number }} x
  *   events = timeCost.usageEvents (every subagent's cost, for the share); merged = the merged tasks of the window

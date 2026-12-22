@@ -416,6 +416,24 @@ function* completeLines(readLines, file, start, end, size, pos) {
 }
 
 /**
+ * COST-FORK-DEDUP-1: the lines without the rows another session wrote. A forked session's transcript starts with a copy
+ * of the source's rows, and each copied row keeps the source's `sessionId` (checked on real forks, Claude Code 2.1.289 to
+ * 2.1.326: same message ids, usage, timestamps and sessionId). The source session has paid for them, so counting them
+ * here too would double them. `own` = the ids that mean this session; a row without a sessionId counts.
+ */
+function* ownLines(lines, parse, own) {
+  const marks = own.map((id) => `"sessionId":${JSON.stringify(id)}`);
+  for (const line of lines) {
+    // The quick test spares nearly every line of a session that is no copy a second parse.
+    if (!marks.some((m) => line.includes(m))) {
+      const id = parse(line)?.sessionId;
+      if (typeof id === 'string' && id && !own.includes(id)) continue;
+    }
+    yield line;
+  }
+}
+
+/**
  * One step for a main session: reads the new bytes of its transcript and saves the usage. Returns the saved entry
  * ({ file, offset, usage, time }), or null when it did nothing (no id or file, the lock busy, nothing new, an error).
  * Never throws.
@@ -431,7 +449,8 @@ function updateSessionUsage(folder, { session, transcript, idleGapMin, now = Dat
   const TK = require('./timeCost.js');
   let read = readLines;
   // timeCost's entriesFor(undefined) is the host's reader too, so the rows and the lines come from one adapter.
-  if (!TK.entriesFor(client)) return null;
+  const entries = TK.entriesFor(client);
+  if (!entries) return null;
   const adapter = client !== undefined ? require('./clients/index.js').source(client ?? null) : require('./hostSession.js').hostClient();
   read ??= adapter?.transcripts?.readLines ?? null;
   if (typeof read !== 'function') return null;
@@ -447,7 +466,10 @@ function updateSessionUsage(folder, { session, transcript, idleGapMin, now = Dat
     if (entry.offset >= size) return null;
     const pos = { offset: entry.offset };
     const end = Math.min(size, entry.offset + Math.max(1, Number(maxBytes) || SESSION_USAGE_STEP_BYTES));
-    const usage = TK.sessionUsageStep(entry.usage, completeLines(read, transcript, entry.offset, end, size, pos), {
+    // The transcript is named after its session, so that name is this session too, whatever id the hook gave.
+    const own = [String(session), path.basename(transcript, '.jsonl')];
+    const lines = ownLines(completeLines(read, transcript, entry.offset, end, size, pos), entries.parse, own);
+    const usage = TK.sessionUsageStep(entry.usage, lines, {
       idleGapMin,
       ...(client !== undefined ? { client } : {}),
     });
