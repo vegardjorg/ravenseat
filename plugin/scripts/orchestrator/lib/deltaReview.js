@@ -210,7 +210,8 @@ function reviewRecord({ tip, mergeBase, now, reviewers, prev = null }) {
 
 /**
  * REVIEW-CLOSE-TESTFIX-1 (FR-157): the line a delta reviewer names verified findings with. A green delta review closes the
- * items it names, whichever reviewer raised them (cli/reviewItem.mjs namedDeltaCloses reads it); never an unnamed one.
+ * items it names, whichever reviewer raised them (a report written as a file: only its own reviewer type;
+ * cli/reviewItem.mjs namedDeltaCloses reads it); never an unnamed one.
  */
 const FIXED_LINE_ASK =
   'Name the findings you verified as fixed, other reviewers\' too, on a line of its own: `FIXED: <key>, <key>`, with the whole keys (reviewer-tests#1:M1). ' +
