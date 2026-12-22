@@ -333,8 +333,8 @@ export function runAutoBatch(ids, { say = (l) => console.log(l) } = {}) {
     return { ran: false, steps: [], left: [], refused: 'the lock is held' };
   }
   try {
-    // A merge holds the merge lock: every step would be refused. The memory for this set is given back (an empty one,
-    // as autoBatchStep's forget does with no earlier memory), so the next pulse retries.
+    // A merge holds the merge lock: every step would be refused. The memory for this set is given back (an empty one;
+    // writeAutoMemory keeps the batches tried before), so the next pulse retries.
     const waits = mergeLockWait(ids);
     if (waits) {
       const given = BM.writeAutoMemory(FOLDER, {}, { takesBack: BM.autoKey(ids, base) });
@@ -393,8 +393,16 @@ export function autoRunSteps(ids, { say, key = null, memory = null }) {
     ? [...plan.out.split(/\r?\n/).filter((l) => !l.trim().startsWith('{')), ...parsed.lines].join('\n').trim()
     : plan.out;
   if (shown) say(shown);
-  if (plan.code === 0 && !parsed) say('AUTO BATCH: the plan gave no JSON line; nothing was merged.');
-  if (parsed) {
+  // BATCH-RETRY-GIVEBACK-1: nothing was merged, so the next pulse tries again, at most PLAN_RETRIES times for these tasks
+  // on this base head: a plan that fails every time must not start on every pulse.
+  if (!parsed) {
+    const n = BM.planFails(BM.readAutoMemory(FOLDER), key) + 1;
+    const next = n > BM.PLAN_RETRIES
+      ? `after ${BM.PLAN_RETRIES} retries this start counts as made, so the pulse starts these tasks again only when the set or the base changes`
+      : BM.againText(!key || BM.writeAutoMemory(FOLDER, {}, { takesBack: key, planFailed: true }), 'the next pulse tries again');
+    const why = plan.code === 0 ? 'the plan gave no JSON line' : `the plan failed (exit ${plan.code})`;
+    say(`AUTO BATCH: ${why}; nothing was merged. Failed plan ${n} for these tasks on this base head; ${next}.`);
+  } else {
     const s = BM.autoSteps(parsed, ids);
     left = s.left;
     for (const step of s.steps) {
@@ -417,7 +425,11 @@ export function autoRunSteps(ids, { say, key = null, memory = null }) {
       // instead of a merge that would exit 1 (FR-105).
       const waits = mergeLockWait(ids);
       if (waits) {
-        say(`${waits} Stopped before ${CLI} ${step.args.join(' ')}.`);
+        // BATCH-RETRY-GIVEBACK-1: before the first merge the start is given back, as runAutoBatch does; after one it counts.
+        const again = steps.length
+          ? ''
+          : ` Nothing was merged; ${BM.againText(!key || BM.writeAutoMemory(FOLDER, {}, { takesBack: key }), 'the next pulse tries again')}.`;
+        say(`${waits} Stopped before ${CLI} ${step.args.join(' ')}.${again}`);
         break;
       }
       const r = run(step.args, AUTO_STEP_MS);
@@ -425,9 +437,14 @@ export function autoRunSteps(ids, { say, key = null, memory = null }) {
       if (r.out) say(r.out);
       steps.push({ command: step.args.join(' '), code: r.code });
       // HF-FLOW-A: a merge hold set while the run goes (exit 15): stop before the next merge and give the memory back,
-      // as runAutoBatch does for a hold seen at the start, so the pulse after the hold starts the batch again.
+      // as runAutoBatch does for a hold seen at the start, so the pulse after the hold starts the batch again. Not after
+      // an earlier merge of this run (BATCH-RETRY-GIVEBACK-1): a red one would start again on the same base head.
       if (r.code === L.EXIT_DRAIN) {
         held = true;
+        if (steps.length > 1) {
+          say('AUTO BATCH: merges are held now; stopped. A merge of this run has run, so the start counts: the pulse starts these tasks again only when the set or the base changes.');
+          break;
+        }
         const given = !key || BM.writeAutoMemory(FOLDER, {}, { takesBack: key });
         say(`AUTO BATCH: merges are held now; stopped. ${given ? 'The pulse after the hold tries again' : `But ${BM.againText(false)}`}.`);
         break;
