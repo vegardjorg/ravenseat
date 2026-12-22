@@ -93,7 +93,8 @@ run by a person in Codex, never by one of the orchestrator's agents:
 Read-only means Codex changes no file and makes no commit, so this fits investigations and reviews (class U) first.
 `add` and `edit` warn when a client that only runs read-only here gets writing work (class K, D or D+):
 `WARNING: <id>: client codex only runs read-only here, and class K is writing work; ...`. The task is stored as given.
-The flags are to be checked against the installed `codex --help` before you rely on them; see [clients.md](../clients.md).
+The flags were checked against codex-cli 0.179.0; with another version, check `codex exec --help` first (see
+[clients.md](../clients.md)).
 
 ### Task links
 

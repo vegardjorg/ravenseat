@@ -327,9 +327,23 @@ describe('CLW-2: receive takes a class U report with no commits', () => {
     expect(a.gate_check).toBeUndefined();
   });
 
-  it('a PARTIAL report is not taken when the track reply says DONE (fix round 1, M1)', () => {
+  it('the pulse names the report route for a class U track that ended with no commits', () => {
     const p = delivered('U');
-    p.report('A', 'RESULT status=PARTIAL branch=queue/A commits=0 migr=- gates=- probe=- ownerQuestions=0 edge=-');
+    fs.rmSync(path.join(p.scratch, 'A', 'track-result.md'));
+    p.patch('A', (o) => {
+      o.attempts = [{ id: 'a1', client: 'claude', role: 'track', round: 0, state: 'ended', ended: new Date().toISOString(), outcome: 'stopped' }];
+    });
+    const out = p.run(['pulse-check']).out;
+    expect(out).toContain('so receive takes only a finished report (class U: track-result.md with RESULT status=DONE)');
+    expect(out).not.toContain('so receive refuses it');
+  });
+
+  it.each([
+    ['a PARTIAL report', 'RESULT status=PARTIAL branch=queue/A commits=0 migr=- gates=- probe=- ownerQuestions=0 edge=-', 'status=PARTIAL: unfinished'],
+    ['a report with no RESULT line', '# Findings\n\n- The layout is fine.', 'has no RESULT line, so it is no finished delivery'],
+  ])('%s is not taken when the track reply says DONE (fix round 1, M1)', (_name, report, why) => {
+    const p = delivered('U');
+    p.report('A', report);
     // The track's last answer as ravenseat finds it (transcript and time log row), claiming DONE.
     const session = path.join(p.folder, 'transcripts', 'session1', 'subagents');
     fs.mkdirSync(session, { recursive: true });
@@ -346,7 +360,7 @@ describe('CLW-2: receive takes a class U report with no commits', () => {
     const r = p.run(['receive', 'A']);
     expect(r.code).toBe(1);
     expect(r.out).toContain('NO REPORT DELIVERY: A is class U');
-    expect(r.out).toContain('status=PARTIAL: unfinished');
+    expect(r.out).toContain(why);
     expect(r.out).not.toContain('Report delivery: A');
     // The reply was read (it is the track's word on the old path), but it did not decide the report route.
     expect(r.out).toContain('The track says: RESULT status=DONE');

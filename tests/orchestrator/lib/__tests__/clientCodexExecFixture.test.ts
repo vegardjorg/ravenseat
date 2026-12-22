@@ -6,8 +6,8 @@
 // Locks: (1) every fixture line parses and the reader ends completed with the thread id, the final message and the
 // token counts; (2) every recorded event type is a known one (unknownEvents counts event types, not fields; the extra
 // fields item.id, item.phase, cache_write_input_tokens and reasoning_output_tokens pass only because the full read
-// does not throw); (3) the optional parts read as absent (null) when the stream leaves them out: the whole usage
-// object, usage.cached_input_tokens and the agent message; (4) the required fields throw when missing: thread_id,
+// does not throw); (3) usage.cached_input_tokens and the agent message read as absent (null) when the stream leaves them
+// out (the whole usage object: clientCodexEvents.test.ts); (4) the required fields throw when missing: thread_id,
 // item.text of an agent message, input_tokens. Pure and offline.
 // =============================================================
 import { readFileSync } from 'node:fs';
@@ -33,15 +33,14 @@ describe('the Codex exec event reader on a recorded 0.179.0 stream', () => {
     expect(state.message).toBe('ok');
     expect(state.usage).toEqual({ input: 12647, output: 5, cached: 9728 });
     expect(state.unknownEvents).toBe(0);
+    // The recorded thread id reaches the time log row as the agent id.
+    expect(events.agentRow(state, { event: 'done', time: '2026-12-19T10:00:00.000Z', track: 'A' })).toMatchObject({
+      agent_id: '00000000-0000-7000-8000-000000000000',
+      client: 'codex',
+    });
   });
 
   it('reads fields the reader uses as absent when the stream leaves them out', () => {
-    const edited = lines.map((l) => {
-      const e = JSON.parse(l);
-      if (e.type === 'turn.completed') delete e.usage;
-      return JSON.stringify(e);
-    });
-    expect(feed(edited).usage).toBeNull();
     const noCache = lines.map((l) => {
       const e = JSON.parse(l);
       if (e.type === 'turn.completed') delete e.usage.cached_input_tokens;

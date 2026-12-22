@@ -2005,7 +2005,10 @@ const statSectionId = (id) => `stat-section-${id}`;
 const statTabId = (id) => `stat-tab-${id}`;
 /** The section id (the tab) a panel was built for, from its element id; null for anything else. */
 const statSectionTab = (fold) => /^stat-section-(.+)$/.exec(fold?.id ?? '')?.[1] ?? null;
-/** ST-C: a tab's panel (role tabpanel, labelled by its tab); hidden unless it is the chosen tab. */
+/**
+ * ST-C: a tab's panel (role tabpanel, labelled by its tab); hidden unless it is the chosen tab. Not a Tab stop itself:
+ * its cards hold controls (WAI-ARIA); a panel with none, waiting or failed, gets its stop from bareSection.
+ */
 function statSection(id, title, ...content) {
   return el(
     'section',
@@ -2015,12 +2018,17 @@ function statSection(id, title, ...content) {
       role: 'tabpanel',
       'aria-labelledby': statTabId(id),
       'data-title': title,
-      tabindex: '0',
       'data-tab': id,
       hidden: id !== statTabNow() || null,
     },
     ...content,
   );
+}
+/** A panel with nothing to focus in it (a skeleton or an error line): the panel itself is the Tab stop. */
+function bareSection(id, title, ...content) {
+  const panel = statSection(id, title, ...content);
+  panel.setAttribute('tabindex', '0');
+  return panel;
 }
 
 /** The tab button that keeps focus through a redraw (the refresh rebuilds the page); null: none. */
@@ -2422,7 +2430,7 @@ function statLoading() {
   const text = `Fetching the ${days}-day figures …`;
   return typeof lazyPending === 'function'
     ? lazyPending(text, { class: 'stat-loading' })
-    : el('p', { class: 'stat-state stat-loading', role: 'status', 'aria-busy': 'true', text });
+    : el('p', { class: 'stat-state stat-loading', role: 'status', text });
 }
 /** A visible chip for a card whose window does not follow the header (Efficiency: 28 days, as ravenseat cost). */
 const windowChip = (days) => el('span', { class: 'stat-chip', text: `${days}d` });
@@ -3304,7 +3312,7 @@ function topRowSkeleton() {
 /** A tab's panel while its part is on its way: the same panel (id, role, label), busy, with a status line and placeholders. */
 function sectionSkeleton(tab) {
   const label = STAT_TABS.find((x) => x.key === tab)?.label ?? tab;
-  const panel = statSection(tab, label, el('p', { class: 'empty', role: 'status', text: `Fetching ${label} …` }), statSkeleton());
+  const panel = bareSection(tab, label, el('p', { class: 'empty', role: 'status', text: `Fetching ${label} …` }), statSkeleton());
   panel.setAttribute('aria-busy', 'true');
   return panel;
 }
@@ -3328,7 +3336,7 @@ function partSections() {
     if (error) {
       const older = d ? ' The figures below are from the last answer.' : '';
       const line = el('p', { class: 'stat-state stat-state-error', role: 'alert', text: `Could not fetch ${x.label}: ${error}.${older}` });
-      if (!d) return statSection(x.key, x.label, line);
+      if (!d) return bareSection(x.key, x.label, line);
       const panel = STAT_SECTION_OF[x.key](d);
       panel.prepend(line);
       return panel;

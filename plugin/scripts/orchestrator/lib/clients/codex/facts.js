@@ -6,7 +6,8 @@
 // TO BE CHECKED: only the flag names and values above are confirmed. The behaviour claims in the FLAGS comment below
 // are not in the help text: that exec's sandbox default is read-only; that read-only mode runs only read-only
 // commands, writes nothing and has no network; and that the codex process, not the sandboxed agent, writes the
-// --output-last-message file (so it works in read-only mode). None of them changes the command it builds.
+// --output-last-message file (so it works in read-only mode). None of them changes the command it builds, but if the
+// last one is wrong a read-only run leaves no track-result.md: receive then finds no report, and nothing is taken.
 // Recheck after a codex upgrade and update SOURCE.checkedAgainstHelp. A wrong flag makes codex stop with a usage
 // error before it reads anything, so a mistake here costs a rerun, never a write.
 // NOT VERIFIED: HOOKS (the hook file and its shape) is not in the help text and has not met a real codex.

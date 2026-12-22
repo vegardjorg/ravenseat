@@ -237,6 +237,21 @@ describe('live load readings (pure parts)', () => {
     expect(A.topByName(LS.parseProcessList(ps, 'linux'), 1)).toEqual([{ name: 'firefox', gb: 2 }]);
     expect(A.topByName(null)).toEqual([]);
   });
+
+  it('readLoad: free memory, the busy share and every process summed per name; no listing gives []', () => {
+    const samples = [[{ times: { user: 100, idle: 100 } }], [{ times: { user: 175, idle: 125 } }]];
+    let n = 0;
+    const os = { cpus: () => samples[n++ % 2], freemem: () => 12.34 * 1024 ** 3 };
+    const asked: { limit: number; fake: string }[] = [];
+    const topProcesses = (o: { limit: number; fake: string }) => {
+      asked.push(o);
+      return [{ name: 'node.exe', mb: 1024 }, { name: 'node.exe', mb: 1024 }];
+    };
+    expect(A.readLoad({ os, topProcesses })).toEqual({ freeMemGb: 12.3, cpuBusyPct: 75, otherProcesses: [{ name: 'node', gb: 2 }] });
+    // fake '' keeps the listing on also when QUEUE_LOAD is set (loadSlots.js topProcesses gives null for a fake load).
+    expect(asked).toEqual([{ limit: 100000, fake: '' }]);
+    expect(A.readLoad({ os, topProcesses: () => null }).otherProcesses).toEqual([]);
+  });
 });
 
 describe('Claude Code settings files and readFacts (reads a temp project)', () => {

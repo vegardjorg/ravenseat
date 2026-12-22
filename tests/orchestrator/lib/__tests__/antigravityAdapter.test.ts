@@ -90,7 +90,14 @@ describe('antigravity adapter: registry and the cli form', () => {
     expect(AG.facts.checkedAgainstHelp).toBe('agy 1.6.1, 2026-12-19 (CLI_FLAGS only)');
   });
 
-  it('the cli flags are the ones agy 1.6.1 --help lists (AGW-2, AGW-FIX-1)', () => {
+  it('the prompt follows -p and never starts with a dash, so agy cannot read it as a flag', () => {
+    const args: string[] = cli.dispatch(fixture()).args;
+    expect(args.at(-2)).toBe('-p');
+    expect(args.at(-1)).toMatch(/^Ravenseat task /);
+  });
+
+  // A change detector, not a check against agy: the help was read by hand (1.6.1, AGW-3). Read it again before an edit here.
+  it('the cli flags change only by a deliberate edit (AGW-2, AGW-FIX-1)', () => {
     const { CLI_FLAGS } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/facts.js'); // eslint-disable-line @typescript-eslint/no-require-imports
     expect(CLI_FLAGS).toEqual({
       bin: 'agy',

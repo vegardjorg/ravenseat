@@ -6630,8 +6630,7 @@ body.stale .summary.stuck::before {
   margin: 0;
 }
 
-.plan-forecast-how,
-.stat-forecast {
+.plan-forecast-how {
   margin: var(--distance-xs) 0 0;
   font-size: var(--text-xs);
   color: var(--color-on-surface-variant);
