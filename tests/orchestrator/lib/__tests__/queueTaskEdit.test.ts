@@ -261,6 +261,50 @@ describe('queue.mjs cancel and edit --answer-json', () => {
     expect(find('PICK-1')).not.toHaveProperty('model');
   }, 60_000);
 
+  it('edit: --model as the last argument removes the choice, and --model --effort high does not take "--effort" as the name', async () => {
+    const set = () => ravenseat('edit', 'W-2', '--model', 'opus', '--effort', 'low');
+    expect((await set()).status).toBe(0);
+    const last = await ravenseat('edit', 'W-2', '--model');
+    expect(last.status, last.stderr).toBe(0);
+    expect(find('W-2')).not.toHaveProperty('model');
+    expect(find('W-2').effort).toBe('low');
+    expect((await set()).status).toBe(0);
+    const flag = await ravenseat('edit', 'W-2', '--model', '--effort', 'high');
+    expect(flag.status, flag.stderr).toBe(0);
+    expect(find('W-2')).not.toHaveProperty('model');
+    expect(find('W-2').effort).toBe('high');
+  }, 60_000);
+
+  it('add "<title>" --model opus (lite) keeps the title and the model apart; an empty value is no choice; several tasks are refused', async () => {
+    const config = path.join(root, 'lite-config.json');
+    fs.writeFileSync(config, JSON.stringify({ mode: 'lite' }));
+    const was = env;
+    env = { ...env, QUEUE_CONFIG: config };
+    try {
+      const titled = (title: string) => (readQueue().tasks as Task[]).find((o) => o.title === title);
+      const short = await ravenseat('add', '--model', 'opus', 'Fix the login bug', '--effort', 'high');
+      expect(short.status, short.stderr).toBe(0);
+      expect(titled('Fix the login bug')).toMatchObject({ model: 'opus', effort: 'high' });
+      const empty = await ravenseat('add', 'Fix the logout bug', '--model', '', '--effort', 'low');
+      expect(empty.status, empty.stderr).toBe(0);
+      expect(titled('Fix the logout bug')).not.toHaveProperty('model');
+      const flag = await ravenseat('add', 'Fix the signup bug', '--model', '--effort', 'low');
+      expect(flag.status, flag.stderr).toBe(0);
+      expect(titled('Fix the signup bug')).not.toHaveProperty('model');
+      expect(titled('Fix the signup bug')).toMatchObject({ effort: 'low' });
+    } finally {
+      env = was;
+    }
+    const count = readQueue().tasks.length;
+    const two = JSON.stringify([task('PICK-3', 'waiting'), task('PICK-4', 'waiting')]);
+    for (const [flag, value] of [['model', 'opus'], ['effort', 'high']]) {
+      const several = await ravenseat('add', '--json', two, `--${flag}`, value);
+      expect(several.status).not.toBe(0);
+      expect(several.stderr).toContain(`--${flag} sets the ${flag} of one task; with several, put "${flag}" in each task`);
+    }
+    expect(readQueue().tasks).toHaveLength(count);
+  }, 60_000);
+
   // J14 follow-up: an owner edit of a task's text or fields stamps edited_at, so "Changed 24 h" and History see it;
   // an agent's or the machine's edit (any other --by) does not, and edited_at is never set through --json.
   it('an owner edit (--by owner or theBoard) stamps edited_at; another --by, a no-op and --json edited_at do not', async () => {

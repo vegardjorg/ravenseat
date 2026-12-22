@@ -173,10 +173,14 @@ describe('the open card says what the task will run with and where it comes from
         }
   });
 
-  it('the panel draws the line from the route in the open part of the card', () => {
-    const panel = source('panel.js');
-    const finish = panel.slice(panel.indexOf('const finish = '), panel.indexOf('const parts = ['));
-    expect(finish).toContain("facts('Runs with', d?.run?.text");
+  it('a proposed task gets the line too', () => {
+    expect(openCard(task('A', { status: 'proposed', model: 'opus' })).run.text).toBe('Model opus (task), effort medium (default).');
+  });
+});
+
+describe('the value of --model and --effort (lib/queueTaskEdit.js flagText)', () => {
+  it('is trimmed; no value, an empty one and the next flag all count as empty', () => {
+    expect([' opus ', '', undefined, '--effort'].map(TE.flagText)).toEqual(['opus', '', '', '']);
   });
 });
 
@@ -190,7 +194,7 @@ describe('the Edit form on the board (board/edit.js)', () => {
     if (details) t.details.set(k.id, details);
     const page = new Function(
       'document', 't', 'panel', 'drawPanel', 'api', 'busyButton', 'undoToast', 'message', 'update', 'cliChip',
-      `let lastButton = null;\n${core.slice(at, core.indexOf('\n}\n', at) + 3)}\n${source('edit.js')}\nreturn { taskEditActions, taskFormDirty };`,
+      `let lastButton = null;\nconst detailsAsked = new Map(), getDetails = () => {};\n${core.slice(at, core.indexOf('\n}\n', at) + 3)}\n${source('edit.js')}\nreturn { taskEditActions, taskFormDirty };`,
     )(
       { createElement: (tag: string) => new Node(tag) }, t, null, () => {}, async (_p: string, body: any) => (sent.push(body), { ok: true }), () => () => {}, () => {}, () => {},
       async () => {}, (s: string) => s,
@@ -257,5 +261,211 @@ describe('the Edit form on the board (board/edit.js)', () => {
     const b = board(card({ status: 'running' }), details({}));
     expect(b.form()).toBeNull();
     expect(b.text()).toContain('An agent or a person may be working on this task');
+  });
+});
+
+describe('the open card follows the task (board/panel.js, api.js and edit.js together)', () => {
+  /** One top-level function of a board script, as it stands there. */
+  const fn = (text: string, name: string) => {
+    const at = text.search(new RegExp(`^(async )?function ${name}\\(`, 'm'));
+    return text.slice(at, text.indexOf('\n}\n', at) + 3);
+  };
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) await new Promise((done) => setTimeout(done, 0));
+  };
+  /** The parts of the page these tests are not about: they draw and answer nothing. */
+  const QUIET = [
+    'applyFeatures', 'drawLogo', 'drawUpdateBanner', 'drawDemoBanner', 'landingView', 'tlHeld', 'getCloudQueue', 'getTimeline', 'drawFilter',
+    'drawWaitingButton', 'drawDecisionsTab', 'drawChecksTab', 'routeFirstState', 'drawStale', 'drawStatus', 'markable', 'closePanel', 'project',
+    'missionSummary', 'placementFacts', 'list2', 'areaTitle', 'cloudFacts', 'historySection', 'xreviewFold', 'xreviewSection', 'blockersSection',
+    'panelMeta', 'toggletip', 'icon', 'missionFold', 'showPanel', 'selectChain', 'syncRoute', 'undoToast', 'message', 'cliChip',
+  ];
+
+  /**
+   * The page with one card on a stand-in server: the board's own openPanel, getDetails, drawPanel, update and taskWrite.
+   * `server` is what the next answers say; a write puts the form on the task and gives a new state version.
+   */
+  function page() {
+    const server = {
+      version: 'v1',
+      run: { model: null as string | null, effort: null as string | null },
+      down: false,
+      hold: null as Promise<void> | null,
+    };
+    const fetched: string[] = [];
+    const sent: any[] = [];
+    const answer = () => ({
+      mission: { text: 'Do it.' }, description: null,
+      run: { ...server.run, models: ['opus', 'sonnet'], efforts: ['low', 'medium', 'high', 'max'], text: `Model ${server.run.model}, effort ${server.run.effort}` },
+    });
+    const api = async (url: string, body: any) => {
+      if (url === '/api/task-edit') {
+        sent.push(body.form);
+        for (const k of ['model', 'effort'] as const) if (k in body.form) server.run[k] = body.form[k] || null;
+        server.version += '+';
+        return { ok: true };
+      }
+      fetched.push(url);
+      const now = answer(); // what the server read when the call came in
+      const { down, hold } = server;
+      await hold;
+      if (down) throw new Error('no answer');
+      return now;
+    };
+    const k = {
+      id: 'A', title: 'Task A', status: 'waiting', class: 'K', value: 5, content_min: 90, depends_on: [], owned_files: [], owner_db: [], remarks: [],
+    };
+    const stateAnswer = async (_api: unknown, have: any, q: string) =>
+      q && have.version === server.version ? { unchanged: true } : { version: server.version, data: { columns: { queue: [k] } } };
+    const doc = { createElement: (tag: string) => new Node(tag), activeElement: null as Node | null };
+    const panel: any = new Node('aside');
+    panel.contains = (n: Node | null) => Boolean(n && panel.find((x: Node) => x === n));
+    panel.replaceChildren = (...kids: Node[]) => (panel.kids = kids);
+    panel.querySelector = () => null;
+    panel.querySelectorAll = () => [];
+    const t: any = { key: 'k', version: null, data: null, view: 'flat', selected: null, taskForm: null, marked: new Set(), perId: new Map(), details: new Map() };
+    const given: Record<string, unknown> = {
+      document: doc, t, panel, api, stateAnswer, window: { QueueA11y: { errorKind: () => null } }, store: { setItem() {} }, busyButton: () => () => {},
+      ...Object.fromEntries(QUIET.map((name) => [name, () => null])),
+    };
+    const [core, panelJs, apiJs] = ['core.js', 'panel.js', 'api.js'].map(source);
+    const board = new Function(
+      ...Object.keys(given),
+      `let lastButton = null, drag = null, boosted = null, fetching = false, forceAfter = false, panelDetailsOpen = false;
+      const PANEL_DETAILS_STORAGE = '', detailsAsked = new Map();
+      const draw = () => { if (t.selected && t.view === 'flat') drawPanel(); };
+      const actionsFor = (k) => ({ row: el('div', null, taskEditActions(k)), active: null });
+      ${fn(core, 'el')}\n${['openPanel', 'getDetails', 'facts', 'drawPanel'].map((n) => fn(panelJs, n)).join('\n')}
+      ${['update', 'indexes'].map((n) => fn(apiJs, n)).join('\n')}\n${source('edit.js')}
+      return { openPanel, update };`,
+    )(...Object.values(given));
+    const byId = (id: string) => panel.find((n: Node) => n.attrs.get('id') === id) as Node;
+    return {
+      server, fetched, sent, doc, t, byId,
+      update: () => board.update().then(settle),
+      open: () => (board.openPanel('A'), settle()),
+      pressEdit: () => panel.find((n: Node) => n.tag === 'button' && n.textContent === 'Edit').fire('click'),
+      set: (id: string, value: string) => {
+        byId(id).value = value;
+        byId(id).fire(byId(id).tag === 'select' ? 'change' : 'input');
+      },
+      save: () => (panel.find((n: Node) => n.tag === 'form').fire('submit'), settle()),
+      /** The text next to "Runs with" in the drawn card, or null when the line is not there. */
+      runsWith: () => {
+        const list = panel.find((n: Node) => n.className === 'facts panel-finish')?.kids ?? [];
+        const at = list.findIndex((n: Node) => n.textContent === 'Runs with');
+        return at < 0 ? null : list[at + 1].textContent;
+      },
+    };
+  }
+  const opened = async () => {
+    const p = page();
+    await p.update();
+    await p.open();
+    return p;
+  };
+
+  it('opening a card fetches it once and draws "Runs with"; opening it again fetches it again', async () => {
+    const p = await opened();
+    expect(p.fetched).toEqual(['/api/task?id=A']);
+    expect(p.runsWith()).toBe('Model null, effort null');
+    p.server.run.model = 'haiku'; // a models.* setting changed: the state has the same version
+    await p.open();
+    expect(p.fetched).toHaveLength(2);
+    expect(p.runsWith()).toBe('Model haiku, effort null');
+  });
+
+  it('after Save the open card has the new line, and the form opens with the saved choice', async () => {
+    const p = await opened();
+    p.pressEdit();
+    p.set('edit-model', 'opus');
+    await p.save();
+    expect(p.sent).toEqual([{ value: '5', content_min: '90', class: 'K', model: 'opus' }]);
+    expect(p.runsWith()).toBe('Model opus, effort null');
+    p.pressEdit();
+    expect([p.byId('edit-model').value, p.byId('edit-model').disabled]).toEqual(['opus', false]);
+    expect(p.fetched).toHaveLength(2);
+  });
+
+  it('after Save in a view that does not redraw the card (Statistics), it is fetched too', async () => {
+    const p = await opened();
+    p.t.view = 'statistics';
+    p.pressEdit();
+    p.set('edit-effort', 'max');
+    await p.save();
+    expect(p.runsWith()).toBe('Model null, effort max');
+  });
+
+  it('a new state version fetches the open card once; an unchanged one, or no open card, fetches nothing', async () => {
+    const p = await opened();
+    await p.update();
+    expect(p.fetched).toHaveLength(1);
+    Object.assign(p.server, { version: 'v2', run: { model: 'sonnet', effort: null } }); // ravenseat edit A --model sonnet
+    await p.update();
+    await p.update();
+    expect(p.fetched).toHaveLength(2);
+    expect(p.runsWith()).toBe('Model sonnet, effort null');
+    p.t.selected = null;
+    p.server.version = 'v3';
+    await p.update();
+    expect(p.fetched).toHaveLength(2);
+  });
+
+  it('a new version keeps what the owner has typed and picked in the open form, and Save sends only that', async () => {
+    const p = await opened();
+    p.pressEdit();
+    p.set('edit-effort', 'high');
+    p.set('edit-description', 'Mine');
+    Object.assign(p.server, { version: 'v2', run: { model: 'sonnet', effort: null } });
+    await p.update();
+    expect(['edit-model', 'edit-effort', 'edit-description'].map((id) => p.byId(id).value)).toEqual(['sonnet', 'high', 'Mine']);
+    // While the owner writes in a field, the form is not drawn again at all.
+    const field = p.byId('edit-description');
+    p.doc.activeElement = Object.assign(field, { tagName: 'TEXTAREA' });
+    Object.assign(p.server, { version: 'v3', run: { model: 'opus', effort: null } });
+    await p.update();
+    expect(p.byId('edit-description')).toBe(field);
+    await p.save();
+    expect(p.sent).toEqual([{ value: '5', content_min: '90', class: 'K', description: 'Mine', effort: 'high' }]);
+    expect(p.server.run).toEqual({ model: 'opus', effort: 'high' });
+  });
+
+  it("a picked name that a new version takes off the list is still the form's choice", async () => {
+    const p = await opened();
+    p.server.run.model = 'gpt-5';
+    await p.open();
+    p.pressEdit();
+    p.set('edit-model', 'opus');
+    p.set('edit-model', 'gpt-5');
+    Object.assign(p.server, { version: 'v2', run: { model: 'sonnet', effort: null } });
+    await p.update();
+    expect(p.byId('edit-model').value).toBe('gpt-5');
+  });
+
+  it('an answer from before the save that comes late is dropped', async () => {
+    const p = await opened();
+    let answerNow = () => {};
+    p.server.hold = new Promise((done) => (answerNow = done));
+    await p.open(); // asked before the save, answered after it
+    p.server.hold = null;
+    p.pressEdit();
+    p.set('edit-model', 'opus');
+    await p.save();
+    answerNow();
+    await settle();
+    expect(p.runsWith()).toBe('Model opus, effort null');
+  });
+
+  it('a fetch that fails keeps the card and the form as they were, and the next version asks again', async () => {
+    const p = await opened();
+    p.pressEdit();
+    p.set('edit-model', 'opus');
+    Object.assign(p.server, { version: 'v2', down: true });
+    await p.update();
+    expect(p.runsWith()).toBe('Model null, effort null');
+    expect([p.byId('edit-model').value, p.byId('edit-model').disabled]).toEqual(['opus', false]);
+    Object.assign(p.server, { version: 'v3', down: false, run: { model: null, effort: 'low' } });
+    await p.update();
+    expect(p.runsWith()).toBe('Model null, effort low');
   });
 });

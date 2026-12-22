@@ -158,7 +158,8 @@ function openPanel(id) {
   selectChain(id);
   drawPanel(true);
   panel.querySelector('.button-icon')?.focus();
-  if (!t.details.has(id)) getDetails(id);
+  // Always, also when the card has details: a changed setting (models.*) gives no new state version.
+  getDetails(id);
   // The open card stands in the address (J2, board/route.js).
   if (typeof syncRoute === 'function') syncRoute();
 }
@@ -207,13 +208,28 @@ function closePanel(o) {
   if (typeof placeOptionMenu === 'function') placeOptionMenu();
   if (typeof syncRoute === 'function') syncRoute();
 }
+/** The fetches of details on their way: the card id, and { version }, the state version the board had when it asked. */
+const detailsAsked = new Map();
+/**
+ * Fetches what the card data does not carry (the mission, the branch, what the task will run with). Called when a card
+ * is opened, when the open card's state version changes (api.js update) and after a write. One call at a time per card and
+ * version; a later call wins, so an answer read before a write never replaces the one after it. A failed fetch keeps
+ * the details the card has, so an open form does not lose its fields; the next version asks again. The redraw keeps an
+ * open form's values (t.taskForm.values).
+ */
 async function getDetails(id) {
+  if (detailsAsked.get(id)?.version === t.version) return;
+  const asked = { version: t.version };
+  detailsAsked.set(id, asked);
+  let d;
   try {
-    const d = await api(`/api/task?id=${encodeURIComponent(id)}`);
-    t.details.set(id, d);
+    d = await api(`/api/task?id=${encodeURIComponent(id)}`);
   } catch (e) {
-    t.details.set(id, { error: e.message });
+    d = t.details.get(id) ?? { error: e.message };
   }
+  if (detailsAsked.get(id) !== asked) return;
+  detailsAsked.delete(id);
+  t.details.set(id, d);
   if (t.selected === id) drawPanel();
 }
 

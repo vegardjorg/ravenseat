@@ -155,7 +155,8 @@ function editForm(k, f) {
   const choice = (name, values) => {
     const set = run?.[name] ?? '';
     const list = ['', ...(values ?? [])];
-    if (!list.includes(set)) list.push(set);
+    // The picked name too: the task can get another one while the form is open.
+    for (const x of [set, v[name] ?? '']) if (!list.includes(x)) list.push(x);
     const pick = el(
       'select',
       { id: `edit-${name}`, disabled: !run, 'aria-describedby': 'edit-run-hint' },
@@ -303,6 +304,7 @@ async function taskWrite(body, ok) {
     const answer = await api('/api/task-edit', body);
     t.taskForm = null;
     t.details.delete(body.id);
+    detailsAsked.delete(body.id); // a fetch on its way was read before the write
     // The server's warning (a description over the soft limit, saved anyway) goes with the confirmation.
     const said = answer?.warning ? `${ok}. ${answer.warning}` : ok;
     if (answer?.log) undoToast(answer.log, said);
@@ -312,7 +314,10 @@ async function taskWrite(body, ok) {
   }
   release();
   await update(true);
-  if (t.selected && t.perId.has(t.selected)) drawPanel(true);
+  if (!t.selected || !t.perId.has(t.selected)) return;
+  drawPanel(true);
+  // The new state version has usually asked already (api.js update); this is for a state that could not be fetched.
+  if (!t.details.has(t.selected)) getDetails(t.selected);
 }
 
 /**

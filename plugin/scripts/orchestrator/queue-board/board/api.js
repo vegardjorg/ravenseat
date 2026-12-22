@@ -461,10 +461,13 @@ async function update(force) {
     t.errorKind = null;
     t.fetched = new Date();
     if (!answer.unchanged) {
+      const changed = answer.version !== t.version; // a forced fetch also answers with the version the board has
       t.data = answer.data;
       t.version = answer.version;
       applyFeatures();
       indexes();
+      // The open card's details follow the state, in every view (panel.js getDetails).
+      if (changed && t.selected && t.perId.has(t.selected)) getDetails(t.selected);
       drawLogo();
       drawUpdateBanner();
       drawDemoBanner();

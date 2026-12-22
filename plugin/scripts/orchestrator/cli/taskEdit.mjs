@@ -472,9 +472,9 @@ export function cmdEdit() {
   if (a.includes('--no-criteria-reason'))
     field.no_criteria_reason = String(val('--no-criteria-reason') ?? '').trim() || null;
   // --model <name> and --effort <level> set what the task runs with (lib/modelRouting.js; validate below checks them);
-  // "" removes the choice, so the task type's setting or the default applies again. A flag without a value counts as
-  // empty: PowerShell 5 drops an empty argument.
-  for (const k of ['model', 'effort']) if (a.includes(`--${k}`)) field[k] = String(val(`--${k}`) ?? '').trim() || null;
+  // "" removes the choice, so the task type's setting or the default applies again (flagText says what counts as empty).
+  for (const k of ['model', 'effort'])
+    if (a.includes(`--${k}`)) field[k] = require('./lib/queueTaskEdit.js').flagText(val(`--${k}`)) || null;
   // --bonus "<text>" adds text to the mission (the track block) and the remarks, with a timestamp.
   const bonus = a.includes('--bonus') ? (val('--bonus') ?? '') : null;
   if (bonus != null && !String(bonus).trim())

@@ -90,6 +90,15 @@ function cliCancelHint(o) {
 }
 
 /**
+ * The value of --model or --effort on `add` and `edit`, trimmed. "" means no choice: an empty value, no value (PowerShell
+ * 5 drops an empty argument, so `--model ""` arrives as a bare --model) or the next flag in its place.
+ */
+function flagText(value) {
+  const s = String(value ?? '').trim();
+  return s.startsWith('--') ? '' : s;
+}
+
+/**
  * Reads the "Edit" form ({ value, content_min, class, description?, model?, effort? }, strings or numbers) into the
  * fields to change. Only fields that are given are taken; an empty number field is left as it is, an empty description,
  * model or effort removes it.
@@ -207,6 +216,7 @@ module.exports = {
   cancelTask,
   cliCancelCommand,
   cliCancelHint,
+  flagText,
   editFields,
   editPlan,
   runsWith,

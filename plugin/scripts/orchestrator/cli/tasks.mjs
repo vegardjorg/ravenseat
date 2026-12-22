@@ -346,7 +346,7 @@ export function cmdAdd() {
     if (!a.includes(`--${k}`)) continue;
     if (newOnes.length !== 1) die(`--${k} sets the ${k} of one task; with several, put "${k}" in each task`);
     if (newOnes[0]?.[k] != null) die(`--${k} and "${k}" in the task both set it; use one`);
-    newOnes[0][k] = val(`--${k}`) ?? '';
+    newOnes[0][k] = require('./lib/queueTaskEdit.js').flagText(val(`--${k}`));
   }
   // --issue 12 | owner/name#12 (GH-2, lib/issueLink.js): the ONE task's link to a GitHub issue, the same rule as
   // --description. A bare number takes the repo from the origin remote.
