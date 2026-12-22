@@ -1,10 +1,13 @@
 // =============================================================
 // testHygieneRules.test.mjs: eslint-rules/test-hygiene.mjs no-strip-node-options and env-restore-guard run through the
 // ESLint Linter on code strings (AUDIT-1812C-TESTHYG-1), and the vi.resetModules sign in scripts/test-pools.mjs
-// UNIT_SIGNS. In memory only: no process starts. (Here and not next to the rule: eslint-rules/ is a protected folder.)
+// UNIT_SIGNS. Also the newer cases of eslint-rules/client-for-host.mjs (KS-S68). In memory only: no process starts.
+// (Here and not next to the rules: eslint-rules/ is a protected folder.)
 // =============================================================
+import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { Linter } from 'eslint';
+import { HOOK_LIBRARIES, plugin as hostPlugin } from '../../eslint-rules/client-for-host.mjs';
 import { nodeOptionsStrips, plugin } from '../../eslint-rules/test-hygiene.mjs';
 import { textParser } from '../../eslint-rules/no-spawn-in-unit-tests.mjs';
 import { isUnitFile, UNIT_SIGNS } from '../test-pools.mjs';
@@ -70,6 +73,52 @@ describe('no-strip-node-options', () => {
   it('nodeOptionsStrips reports the index of each hit once', () => {
     const text = "x.NODE_OPTIONS = '';\ndelete x.NODE_OPTIONS;";
     expect(nodeOptionsStrips(text).map(([i]) => i)).toEqual([2, text.indexOf('delete')]);
+  });
+});
+
+describe('client-for-host: the other ways to the default client (KS-S68)', () => {
+  const ORCH = 'plugin/scripts/orchestrator';
+  /** The message ids for `code` in this plugin file, with this baseline. */
+  const ids = (code, file = `${ORCH}/lib/x.js`, baseline = {}) =>
+    linter
+      .verify(code, [{ files: ['**/*.js'], plugins: { c: hostPlugin }, rules: { 'c/no-bare-client-for': ['error', { baseline }] } }], file)
+      .map((m) => m.messageId ?? m.message);
+
+  it('follows clientFor through a renamed parameter, a nested pattern, a string key, a string name and a re-export', () => {
+    expect(ids('const f = ({ clientFor: cf }) => cf();')).toEqual(['bare']);
+    expect(ids('function f([{ clientFor: cf }]) { return cf(null); }')).toEqual(['bare']);
+    expect(ids("const { ['clientFor']: cf } = C; cf();")).toEqual(['bare']);
+    expect(ids("Reflect.get(C, 'clientFor')();")).toEqual(['bare']);
+    expect(ids("const k = 'clientFor'; C[k]();")).toEqual(['bare']);
+    expect(ids("export { clientFor as cf } from './clients/index.js';")).toEqual(['bare']);
+    expect(ids("const f = ({ clientFor: cf }) => cf('codex');")).toEqual([]);
+  });
+
+  it('reports worker(), host() and execution() without an id, not with one, with null, or as another word', () => {
+    expect(ids('C.worker(); C?.host(undefined); C.execution(...a);')).toEqual(['wrapper', 'wrapper', 'wrapper']);
+    expect(ids("const { host: h } = require('./clients/index.js'); h();")).toEqual(['wrapper']);
+    expect(ids('C.worker(task.client); C.host(C.currentHost()); C.worker(null);')).toEqual([]);
+    expect(ids('const { host } = url; use(host, url.host); const worker = () => 1; worker();')).toEqual([]);
+    expect(ids('C.worker();', `${ORCH}/lib/clients/index.js`)).toEqual([]);
+  });
+
+  it('allows hookClient only in the hook libraries', () => {
+    const use = "const c = require('./clients/hookSurface.js').hookClient();";
+    expect(ids(use)).toEqual(['hook']);
+    expect(ids("const { hookClient: h } = require('./clients/hookSurface.js'); h();")).toEqual(['hook']);
+    for (const file of HOOK_LIBRARIES) expect(ids(use, file), file).toEqual([]);
+  });
+
+  it('every file in HOOK_LIBRARIES still uses hookClient (else its entry goes)', () => {
+    for (const file of HOOK_LIBRARIES) expect(fs.readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8'), file).toMatch(/\.hookClient\(\)/);
+  });
+
+  it('reports a baseline entry above the real count, so a new call cannot take the free place', () => {
+    const file = `${ORCH}/lib/x.js`;
+    const base = (calls) => ({ [file]: { calls, task: 'HN-X' } });
+    expect(ids('C.clientFor();', file, base(1))).toEqual([]);
+    expect(ids('C.clientFor();', file, base(2))).toEqual(['staleBaseline']);
+    expect(ids('const a = 1;', file, base(1))).toEqual(['staleBaseline']);
   });
 });
 

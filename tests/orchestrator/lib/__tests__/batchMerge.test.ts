@@ -809,7 +809,14 @@ describe('lib/batchMerge.js: the pure rules', { concurrent: true, timeout: 240_0
     expect(BM.eligibility(o, { ...ok, gate: 'missing' }).reason).toMatch(/no green gate/);
     expect(BM.eligibility({ ...o, migr_block: '3600-3609' }, ok).reason).toMatch(/migration/);
     expect(BM.eligibility(o, { ...ok, mergeHooks: true }).reason).toMatch(/merge.hooks/);
-    expect(BM.eligibility(o, { ...ok, guardStop: '.claude/settings.json' }).reason).toMatch(/merge guard/);
+    // Both keep the task solo; only the words tell a guard that warns from one that stops.
+    const guardStop = '.claude/settings.json';
+    expect(BM.eligibility(o, { ...ok, guardStop, guardEased: true })).toEqual({
+      ok: false,
+      reason: `the merge guard warns on a protected path, so it merges solo: ${guardStop}`,
+    });
+    for (const guardEased of [false, undefined])
+      expect(BM.eligibility(o, { ...ok, guardStop, guardEased })).toEqual({ ok: false, reason: `the merge guard stops its own diff: ${guardStop}` });
     expect(BM.eligibility(o, { ...ok, wiringOpen: 2 }).reason).toMatch(/wiring/);
     // WIRE-BATCH-1: exact-text items go in; any other keeps the task solo with the reason.
     expect(BM.eligibility(o, { ...ok, wiringOpen: 1, wiringBatch: [{ id: 'W1', file: 'a.ts', full: 'after `a`: `b`' }] }).ok).toBe(true);

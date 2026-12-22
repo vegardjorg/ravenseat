@@ -10,6 +10,12 @@
 // both count" says so with isHeld too (approvalAsk: `.every((o) => isHeld(...))`). Exceptions: EXCEPTIONS below, one
 // reason each (empty today). Static scan of a few files, no process, well under a second.
 //
+// The same blind spot as an assertion (KS-S68): `expect(d.decision).toBe('deny')` (or toEqual, or on permissionDecision)
+// passes on a held ask too, in a test that names none of isHeld, hardDenies or dialog 'on' (where an ask stays an ask).
+// The 20 such lines from before are counted per file in DECISION_BASELINE; one more is red.
+//
+// Not caught: toMatchObject({ decision: 'deny' }), a helper of another name, and an assertion over several lines.
+//
 // Run: node --test tests/guards/gate-34.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -24,8 +30,14 @@ const HARNESS = path.join('tests', 'orchestrator', '__tests__', 'redteam', 'hook
 /** Repo-relative path:line of a statement that may select a deny without isHeld, with the reason. Empty today. */
 const EXCEPTIONS = new Map([]);
 
-/** The deny selection: a hook output's permissionDecision compared to 'deny'. */
-const DENY_PICK = /permissionDecision\s*===?\s*['"`]deny['"`]/;
+/** Per red team test file: the lines that expect a 'deny' decision without telling a held ask apart. Only shrinks. */
+const DECISION_BASELINE = { 'approvalAsk.test.ts': 10, 'permissionRules.test.ts': 6, 'rt32-private-read.test.ts': 3, 'rt34-new-surfaces.test.ts': 1 };
+
+/** The deny selection: a hook output's permissionDecision compared to 'deny', either way round. */
+const DENY_PICK = /permissionDecision\s*===?\s*['"`]deny['"`]|['"`]deny['"`]\s*===?\s*[\w$.?]*permissionDecision\b/;
+/** An assertion that a decision is a deny (`.not.toBe` is not one). */
+const DENY_EXPECT = /\b(?:decision|permissionDecision)\b[^;]*\)\.to(?:Be|Equal|StrictEqual)\(\s*['"`]deny['"`]/;
+const DIALOG_ON = /\bdialog:\s*['"`]on['"`]/;
 /** What tells a held ask from a hard deny in the same statement. */
 const HELD_AWARE = /\bisHeld\b|\bhardDenies\b|\bHeld\b/;
 
@@ -47,6 +59,19 @@ export function heldBlindDenyPicks(src) {
     if (/^\s*(\/\/|\*)/.test(lines[i]) || !DENY_PICK.test(lines[i])) continue;
     if (!HELD_AWARE.test(statementAt(lines, i))) hits.push(i + 1);
   }
+  return hits;
+}
+
+/** The lines (1-based) that expect a deny decision in a test that never tells a held ask from a hard deny. */
+function heldBlindDenyExpects(src) {
+  const lines = src.split(/\r?\n/);
+  const starts = lines.flatMap((l, i) => (/^\s*(?:it|test)\b/.test(l) ? [i] : []));
+  const hits = [];
+  lines.forEach((line, i) => {
+    if (/^\s*(\/\/|\*)/.test(line) || !DENY_EXPECT.test(line)) return;
+    const block = lines.slice(starts.findLast((s) => s <= i) ?? 0, starts.find((s) => s > i) ?? lines.length).join('\n');
+    if (!HELD_AWARE.test(block) && !DIALOG_ON.test(block)) hits.push(i + 1);
+  });
   return hits;
 }
 
@@ -95,6 +120,29 @@ test('the fixed rt18 shape, the all-held shape and a toMatchObject shape are not
   assert.deepEqual(heldBlindDenyPicks(ALL_HELD), []);
   assert.deepEqual(heldBlindDenyPicks("expect(x).toMatchObject({ permissionDecision: 'deny' });"), []);
   assert.deepEqual(heldBlindDenyPicks("// a comment: permissionDecision === 'deny'"), []);
+});
+
+test('the same pick with the sides swapped is flagged', () => {
+  assert.deepEqual(heldBlindDenyPicks("const d = outs.find((o) => 'deny' === o?.permissionDecision);"), [1]);
+});
+
+test('an expected deny decision is flagged unless its test tells a held ask apart', () => {
+  const inTest = (...body) => ["it('refuses', () => {", ...body, '});', "it('next', () => { isHeld(x); });"].join('\n');
+  assert.deepEqual(heldBlindDenyExpects(inTest("  expect(decide(p, 'Bash', c).decision, c).toBe('deny');")), [2]);
+  assert.deepEqual(heldBlindDenyExpects(inTest("  expect(out?.permissionDecision).toEqual('deny');")), [2]);
+  assert.deepEqual(heldBlindDenyExpects(inTest("  expect(d.decision).toBe('deny');", '  expect(hardDenies(d)).not.toEqual([]);')), []);
+  assert.deepEqual(heldBlindDenyExpects(inTest("  const d = push(p, c, { dialog: 'on' });", "  expect(d.decision).toBe('deny');")), []);
+  assert.deepEqual(heldBlindDenyExpects(inTest("  expect(d.decision).not.toBe('deny');", "  // expect(d.decision).toBe('deny')")), []);
+});
+
+test('no red team harness test adds an expected deny decision that a held ask would also pass', () => {
+  const over = [];
+  for (const rel of harnessUsers()) {
+    const hits = heldBlindDenyExpects(fs.readFileSync(path.join(REPO, rel), 'utf8'));
+    const allowed = DECISION_BASELINE[path.basename(rel)] ?? 0;
+    if (hits.length > allowed) over.push(`${rel.split(path.sep).join('/')}: lines ${hits.join(', ')}, baseline ${allowed}`);
+  }
+  assert.deepEqual(over, [], `decision 'deny' is also what a held ask gives under the no-dialog default. Add expect(hardDenies(d)).not.toEqual([]) (redteam/hooks.ts), or expect isHeld(...) when a held ask is meant: ${over.join('; ')}`);
 });
 
 test('the scan reaches the red team harness users (rt18 among them)', () => {

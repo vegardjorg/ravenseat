@@ -119,18 +119,21 @@ function isReadCall(c) {
   return false;
 }
 
-/** The cost of one turn's usage at its model's price (the same rules as the transcript total). */
-function turnUsd(t, rows = TK.entriesFor(undefined)) {
+/**
+ * The cost of one turn's usage at its model's price (the same rules as the transcript total). `rows` is the reader of
+ * the transcript's client, checked by the caller (transcriptStats).
+ */
+function turnUsd(t, rows) {
   const tokens = TK.emptyTokens();
   TK.addUsage(tokens, t.usage ?? {}, rows);
   return TK.costUsd(tokens, t.model ?? TK.DEFAULT_MODEL);
 }
 /**
  * The context of one turn: input plus cache read plus cache written. The usage is the transcript's own (from
- * timeCost.analyzeTranscript detail), read in the names of the transcript's client (timeCost.entriesFor, HN-3a; the
- * default reader when no client is given).
+ * timeCost.analyzeTranscript detail), read in the names of the transcript's client (timeCost.entriesFor, HN-3a). No
+ * default for `rows`: entriesFor gives null for a client without a reader, and transcriptStats stops on that first.
  */
-function contextOf(raw, rows = TK.entriesFor(undefined)) {
+function contextOf(raw, rows) {
   const u = rows.usage(raw);
   return (u?.input ?? 0) + (u?.cacheRead ?? 0) + (u?.cacheWritten ?? 0);
 }
