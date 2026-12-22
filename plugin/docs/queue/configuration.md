@@ -250,8 +250,8 @@ decision advice): `mission.riskFirst` (on; the block shows only for a `risk_firs
 `decisionSignals.deleteMin` (3) and `decisionSignals.bigDiffLines` (300), `plans.postCheck` (on), `plans.tolerance`
 (1.5), `shape.nudge` (offer), and `planChecks.missionPaths`, `planChecks.emptyOwnership`, `planChecks.sizeNotSet`,
 `planChecks.ownerQuestionCount` (all on), `planChecks.maxTaskMin` (180) and `planChecks.criteriaClasses` (D and D+, and
-a K task that is visual, touches security or is over 60 minutes). `planChecks.ownershipProse` and
-`planChecks.addChecks` stay settings. The rest of bundle B2 (scope, catalog and intake advice): `scopeNotes.reuse`,
+a K task that is visual, touches security or is over 60 minutes). `planChecks.ownershipProse`
+stays a setting. The rest of bundle B2 (scope, catalog and intake advice): `scopeNotes.reuse`,
 `scopeNotes.newFolders` and `scopeNotes.dependencies` (all on) and `scopeNotes.folderDepth` (2); `catalog.doctor`,
 `catalog.planLinks`, `catalog.missionExcerpt`, `catalog.reviewExcerpt`, `catalog.stackFacts` and `catalog.depsExcerpt`
 (all on), `catalog.excerptTokens` (1500) and `catalog.gateAfter` (3, only with `learning.proposals` on);
