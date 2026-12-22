@@ -527,7 +527,7 @@ function endLaunchedPartial(attempts, { attemptId, result, now, report = null, h
 }
 
 /**
- * CLIENT-EVENTS-1: token use as the attempt stores it,{ input, output, cached, source: 'client-events' }, or null when
+ * CLIENT-EVENTS-1: token use as the attempt stores it, { input, output, cached, source: 'client-events' }, or null when
  * it is not whole non-negative counts (cached may be null: not measured).
  */
 function usageOf(u) {
