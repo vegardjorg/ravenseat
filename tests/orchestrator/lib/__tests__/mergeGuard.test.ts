@@ -473,6 +473,10 @@ describe('merge-track.mjs in a temporary repo', () => {
       expect(stop.stderr).toMatch(/GUARD: queue\/A changes protected paths that the task A does not own/);
       expect(stop.stderr).toMatch(/\.claude\/settings\.json/);
       expect(stop.stderr).not.toMatch(/a\.txt/);
+      // OWNER-YES-RUN-1: one ready owner question and the command for after the yes, never a "!" line.
+      expect(stop.stderr).toContain('Ask the owner in chat: "May A own .claude/settings.json?');
+      expect(stop.stderr).toContain(`edit A --add-files .claude/settings.json --by owner --owner-said "<the owner's line, word for word>"`);
+      expect(stop.stderr).not.toMatch(/! ?ravenseat/);
       expect(g('rev-parse', 'HEAD')).toBe(head);
       expect(fs.existsSync(path.join(repo, '.git', 'MERGE_HEAD'))).toBe(false);
 
@@ -504,6 +508,8 @@ describe('merge-track.mjs in a temporary repo', () => {
       expect(stop.status).toBe(4);
       expect(stop.stderr).toMatch(/OWNERSHIP: queue\/A changes file\(s\) that another active task owns/);
       expect(stop.stderr).toMatch(/a\.txt\s+\(owned by B\)/);
+      expect(stop.stderr).toContain('Ask the owner in chat: "May A merge with its change to a.txt? Active work in B owns it');
+      expect(stop.stderr).toContain(`merge A --allow-guard --owner-said "<the owner's line, word for word>"`);
       expect(g('rev-parse', 'HEAD')).toBe(head);
 
       const ok = run('--allow-guard');
