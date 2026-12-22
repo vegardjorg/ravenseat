@@ -369,6 +369,14 @@ describe('acceptance 2: a soft denial in the output gives a denial line and a PA
         expect(feed([init, e, result])).toMatchObject({ state: 'blocked', softDenied: ['run_command requires user approval'] });
     });
 
+    it('a refusal named by an error with no result after it: blocked at exit 0, and never finished', () => {
+      const s = feed([init, err('run_command requires user approval')]);
+      expect(s).toMatchObject({ state: 'failed', softDenied: ['run_command requires user approval'] });
+      expect(AGE.finished(s)).toBe(false);
+      expect(AGE.finish(s, { exitCode: 0 })).toMatchObject({ state: 'blocked', error: 'run_command requires user approval' });
+      expect(AGE.finish(s, { exitCode: 1 }).state).toBe('failed');
+    });
+
     it('a malformed event after the error is skipped and counted; the result after it still counts', () => {
       const bad = { type: 'step_update', usage: { input_tokens: 1, output_tokens: -1 } };
       expect(() => feed([init, err('stream lost'), bad])).toThrow(/token count/);
