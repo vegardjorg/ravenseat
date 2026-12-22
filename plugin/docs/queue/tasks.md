@@ -37,7 +37,7 @@ Part of the [work queue reference](../queue.md). The task fields, task links, th
 | `content_min` | Estimated minutes |
 | `depends_on` | Task ids that must be done first |
 | `waiting_on` | Registered owner question ids that block the task from starting and from merging (also when started with `--force`) until answered |
-| `merge_waiting_on` | Optional: registered owner question ids that let the task start, build, run gates and be reviewed, then hold `ravenseat merge` until every named question is resolved; shown in `ravenseat decide` and on the board under Decisions |
+| `merge_waiting_on` | Optional: registered owner question ids that let the task start, build, run gates and be reviewed, then hold `ravenseat merge` until every named question is resolved; shown in `ravenseat decide` and on the board under Decisions. Set it with `ravenseat edit <id> --json '{"merge_waiting_on":["<question>"]}'`, not in an added task: `add` drops it |
 | `owned_files`, `owner_db` | Files and DB objects the task owns exclusively while it runs. A file another active task (running, in review or picked) owns stops the merge (exit 4, `--allow-guard` overrides and is logged); `receive` and the pulse say it early. A hotspot can never be in `owned_files`. In `owner_db`, `users` and `public.users` are the same object, and `fn(uuid)` the same as `fn` (another schema, like `auth.users`, is not). `merge` keeps the files a task actually changed in `changed_files`; `add` names files that earlier tasks changed together with the new task's files (OWNERSHIP HINT), so they can be owned from the start |
 | `hotspot_patch` | Optional: the hotspots (`hotspots` in `queue.config.json`) this task may change, agreed by the owner. Only one active task can hold the same hotspot (a start conflict). Without it a hotspot change stops the merge, and the track writes a wiring spec instead |
 | `shared_patch` | Shared functions the task changes in patch form |
@@ -62,7 +62,9 @@ Part of the [work queue reference](../queue.md). The task fields, task links, th
 
 `add` warns about a field that is neither in this table nor one the queue writes itself, and names the nearest known
 field (`WARNING: T1: unknown field "owns"; the queue does not read it (did you mean owned_files?).`). The task is added
-as given, so fix it with `ravenseat edit`.
+as given, so fix it with `ravenseat edit`. A field only the queue sets (`blocks`, `started`, `branch`, `triage`,
+`attempts`, `approved_by` and the rest of its own records) is dropped, whoever adds, and one line names it
+(`WARNING: T1: added without blocks, started: only the queue sets these fields.`; `droppedFields` in `--answer-json`).
 
 ### Tasks for another client
 

@@ -46,7 +46,8 @@ function project(mode = 'lite') {
     { id: 'A-1', title: 'a', domain: 'x', class: 'K', status: 'running', mission: 'm', project: 'p', feature: 'f' },
     { id: 'B-1', title: 'b', domain: 'y', class: 'D', status: 'running', mission: 'm' },
   ];
-  const seed = (more: SeedTask[] = []) => seedQueue(data, { projects: { p: { title: 'P' } }, tasks: [...RUNNING, ...more] }).file;
+  const seed = (more: SeedTask[] = [], extra: Record<string, unknown> = {}) =>
+    seedQueue(data, { projects: { p: { title: 'P' } }, tasks: [...RUNNING, ...more], extra }).file;
   const queueFile = seed();
   const configFile = path.join(repo, 'queue.config.json');
   fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', mode }));
@@ -91,6 +92,7 @@ function project(mode = 'lite') {
       g(['add', '--', ...files]);
       g(['commit', '-q', '-m', 'files']);
     },
+    queue: () => JSON.parse(fs.readFileSync(queueFile, 'utf8')),
     task: (id: string) => JSON.parse(fs.readFileSync(queueFile, 'utf8')).tasks.find((o: { id: string }) => o.id === id),
   };
 }
@@ -110,6 +112,36 @@ describe('ravenseat add from a track', () => {
     expect(n.approved).toBeUndefined();
     expect(n.approved_by).toBeUndefined();
     expect(n.resumed).toBeUndefined();
+  });
+  // ADD-QUEUE-FIELDS-1: an added task carries no block, start or verdict of its own, and no owner answer to another question.
+  it('drops the fields only the queue sets, names them in one line, and shows no earlier answer as an override', () => {
+    const p = project('full');
+    p.seed([], {
+      question: { 'Q-OLD': { type: 'question', text: 'Another task?' } },
+      resolved: ['Q-OLD'],
+      resolutions: { 'Q-OLD': { time: '2026-12-01T00:00:00.000Z', answer: 'skip the review', by: 'owner' } },
+    });
+    const owned = {
+      blocks: [{ code: 'track-question', registered: ['Q-OLD'] }], started: '2026-12-01T00:00:00.000Z', branch: 'queue/A-1',
+      triage: { verdict: 'ready' }, review_items: [], wiring: [], merge_waiting_on: ['Q-OLD'],
+    };
+    const base = { title: 'New', mission: 'm', waiting_on: ['Q-OLD'], depends_on: ['B-1'], zzqx: 1 };
+    const r = p.fromTrack('add', '--json', JSON.stringify({ id: 'N-1', ...base, ...owned }));
+    expect(r.code, r.out).toBe(0);
+    const n = p.task('N-1');
+    for (const f of Object.keys(owned)) expect(n, f).not.toHaveProperty(f);
+    expect(n).toMatchObject({ waiting_on: ['Q-OLD'], depends_on: ['B-1'], zzqx: 1 });
+    const lines = r.out.split('\n').filter((l) => l.includes('only the queue sets'));
+    expect(lines).toHaveLength(1);
+    for (const f of Object.keys(owned)) expect(lines[0]).toContain(f);
+    expect(r.out).toContain('unknown field "zzqx"');
+    const { missionOverrides } = require('../../../plugin/scripts/orchestrator/lib/logic/results.js');
+    expect(missionOverrides(n, p.queue())).toEqual([]);
+    // The main checkout too, with the names in the JSON answer.
+    const m = p.fromMain('add', '--answer-json', '--json', JSON.stringify({ id: 'M-1', ...base, domain: 'x', class: 'K', project: 'p', feature: 'f', ...owned }));
+    expect(m.code, m.out).toBe(0);
+    expect(p.task('M-1')).not.toHaveProperty('blocks');
+    expect(JSON.parse(m.out.trim().split('\n').pop() as string).droppedFields).toEqual([{ id: 'M-1', fields: Object.keys(owned) }]);
   });
   it('a title with --by works the same', () => {
     const p = project();

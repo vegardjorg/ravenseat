@@ -1,0 +1,1 @@
+Hardened: `ravenseat add` drops the fields only the queue sets (such as `blocks`, `started`, `triage` and `merge_waiting_on`) and names them, and an owner answer from before a task was added no longer shows as its mission override.

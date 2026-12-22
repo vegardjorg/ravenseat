@@ -300,14 +300,11 @@ export function cmdAdd() {
     ('tasks' in content || 'question' in content);
   const newOnes = combined ? [].concat(content.tasks ?? []) : [].concat(content);
   const newQuestion = combined ? (content.question ?? {}) : {};
-  // A new task has no attempts: they are the queue's own record of what ran (lib/logic/attempt.js), never input.
-  for (const n of newOnes) if (n && typeof n === 'object') delete n.attempts;
-  // GRANT-FILTER-1 review M1 (round 2): who approved a task is written only by `approve --by` (cli/owner.mjs
-  // cmdApprove), never by the add's JSON: lib/grantDecision.js ownerApproved reads it, so a task cannot approve itself.
-  for (const n of newOnes) if (n && typeof n === 'object') delete n.approved_by;
-  // WEEKEND-REVIEW-1: the rounds and their owner answers are the queue's own record; reviewers get the answers stored
-  // with `by` owner as mission overrides (lib/logic/results.js missionOverrides), so an add never brings its own.
-  for (const n of newOnes) if (n && typeof n === 'object') delete n.resumed;
+  // ADD-QUEUE-FIELDS-1: a new task never brings the fields only the queue sets (lib/taskFields.js QUEUE_OWNED): a start,
+  // a triage verdict, an approval, or a block or round that points at an owner answer to another question.
+  const TF = require('./lib/taskFields.js');
+  // By place, since the lite defaults and the plan link below replace the task objects in the same order.
+  const droppedAt = newOnes.map((n) => TF.dropQueueOwned(n));
   if (combined && !newOnes.length && !Object.keys(newQuestion ?? {}).length)
     refuse('Nothing to add (both tasks and question are empty).', read().projects);
   // --accept "<criterion>" (repeatable): the acceptance criteria of the ONE task added (lib/doneCheck.js; locked once
@@ -628,8 +625,9 @@ export function cmdAdd() {
     } catch {
       /* error-ignored: no marker, so the next add runs the migration again, which finds nothing new to change */
     }
+  const dropped = newOnes.map((n, i) => ({ id: n.id, fields: droppedAt[i] })).filter((d) => d.fields.length);
   if (dry) {
-    dryAddAnswer(added, storedOnes, newOnes, { track, json: a.includes('--answer-json') });
+    dryAddAnswer(added, storedOnes, newOnes, { track, json: a.includes('--answer-json'), dropped });
     return;
   }
   // GRANT-FILTER-1: each automatic grant at add gets its time log row with the reasons (the remark is on the task).
@@ -683,6 +681,7 @@ export function cmdAdd() {
         ...(missionMoved.length ? { missionMoved: missionMovedJson(missionMoved) } : {}),
         // Only when a description is over the soft limit, for the same reason.
         ...(descriptionWarning.length ? { descriptionWarning } : {}),
+        ...(dropped.length ? { droppedFields: dropped } : {}),
         ...(notBuilding.length ? { notBuilding } : {}),
         ...(largeBatch ? { largeBatch } : {}),
         ...(zoneNotes.length ? { zones: zoneNotes } : {}),
@@ -742,7 +741,7 @@ export function cmdAdd() {
       if (Object.hasOwn(n, wrong)) console.log(`WARNING: ${n.id}: the queue does not read "${wrong}"; the field is ${right}.`);
   // Any other field no task has (lib/taskFields.js), with the nearest known one: `owns` for owned_files (live test).
   // PLAN-1: new_files is read here (lib/startChecks.js addCheckLines), so it is no unknown field whatever the list says.
-  const TF = require('./lib/taskFields.js');
+  for (const d of dropped) console.log(TF.droppedWarning(d.id, d.fields));
   for (const n of newOnes)
     for (const u of TF.unknownFields(n, [...Object.keys(WRONG_NAMES), 'new_files'])) console.log(TF.unknownFieldWarning(n.id, u));
   // CX-0a fix round 1 (L4): a client that only runs read-only here, given writing work (class K, D or D+).
@@ -827,9 +826,10 @@ export function cmdAdd() {
  * "Add to queue" shows it as the preview and sends `changed` (the queue's version it was built on) back as
  * --expect-changed when the owner confirms.
  */
-function dryAddAnswer(added, stored, newOnes, { track, json }) {
+function dryAddAnswer(added, stored, newOnes, { track, json, dropped = [] }) {
   const links = linkProblems(newOnes);
   const warnings = [
+    ...dropped.map((d) => require('./lib/taskFields.js').droppedWarning(d.id, d.fields)),
     ...(track ? [] : added.projectWarnings),
     ...added.planWarnings,
     ...newOnes.map((n) => desc().descriptionWarning(n.id, n.description)).filter(Boolean),
