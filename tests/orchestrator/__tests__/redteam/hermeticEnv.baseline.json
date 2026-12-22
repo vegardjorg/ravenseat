@@ -122,7 +122,6 @@
     "lib/__tests__/queueDoctor.test.ts": 2,
     "lib/__tests__/queueExternal.test.ts": 3,
     "lib/__tests__/queueFeatures.test.ts": 1,
-    "lib/__tests__/queueFindings.test.ts": 2,
     "lib/__tests__/queueFocus.test.ts": 2,
     "lib/__tests__/queueFocusEnd.test.ts": 1,
     "lib/__tests__/queueFocusLimit.test.ts": 3,
