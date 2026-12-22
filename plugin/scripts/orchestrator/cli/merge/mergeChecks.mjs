@@ -292,7 +292,7 @@ function freshUnreadableClaim(id, folder) {
   return names.some((n) => {
     const file = path.join(dir, n);
     try {
-      JSON.parse(fs.readFileSync(file, 'utf8'));
+      require('./lib/stateFile.js').parseJson(fs.readFileSync(file, 'utf8'));
       return false;
     } catch {
       try {
