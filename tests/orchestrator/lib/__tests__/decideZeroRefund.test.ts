@@ -146,7 +146,7 @@ describe('DECIDE-ZERO-REFUND-2: a decide that applies nothing gives its owner li
     expect(hook).toBe(OC.callKey({ name: 'decide', args: ['--apply', 'C:/Temp/answers.json', '--by', 'owner'] }));
   });
 
-  // root writes to a read-only file, so the refusal this test needs cannot be made there.
+  // skip-ok: root writes to a read-only file, so the refusal this test needs cannot be made there
   it.skipIf(process.getuid?.() === 0)('a refund the log could not record is not counted as given back, and the line stays spent', () => {
     const { o, data } = wired();
     expect(guard(decide('Q-8'), o)).toBe('pass');
