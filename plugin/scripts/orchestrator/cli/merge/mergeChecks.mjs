@@ -710,6 +710,15 @@ async function dryRun(o) {
 }
 
 /**
+ * Is there a batch merge state whose merge no longer runs? One read: a batch that ends between two reads would leave
+ * nothing for the second one, which reads as cut off.
+ */
+export function batchCutOff(readState = () => ML.readState(FOLDER, '--batch')) {
+  const batchState = readState();
+  return !!batchState && !stillFinishing(batchState);
+}
+
+/**
  * The checks before the merge of `ravenseat merge` (the usage is at the top of queue.mjs). null when there is nothing to
  * do (a resume of a task that is done); a stop dies. Otherwise what the steps read.
  */
@@ -784,7 +793,7 @@ export async function mergeChecks() {
   // under it (audit 11.12). '--batch' is merge.mjs BATCH_KEY.
   // HF2-GATE (B2c): under the merge lock (no batch runs now), a cut-off batch whose every landed task is done or
   // cancelled has nothing left to resume: its state goes, with a line. Otherwise the stop names what is left and how.
-  if (ML.readState(FOLDER, '--batch') && !stillFinishing(ML.readState(FOLDER, '--batch'))) {
+  if (batchCutOff()) {
     const TIDY = require('./lib/tidy.js');
     const q = read();
     // queue.archived maps an archived id to its status (lib/queueArchive.js).
