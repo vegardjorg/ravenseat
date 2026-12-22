@@ -19,6 +19,7 @@ import { viewRoutes } from '../../../../plugin/scripts/orchestrator/queue-board/
 
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-require-imports */
 const QT = require('../../../../plugin/scripts/orchestrator/lib/queueTimeline.js') as any;
+const QARCH = require('../../../../plugin/scripts/orchestrator/lib/queueArchive.js') as any;
 /* eslint-enable @typescript-eslint/no-require-imports */
 const BOARD = join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue-board', 'board');
 const source = readFileSync(join(BOARD, 'lazyParts.js'), 'utf8');
@@ -270,6 +271,21 @@ describe('GET /api/state?version=&delta=1 (the poll, BOARD-LAZY-LOAD-2)', () => 
     expect(b.get(`/api/state${query(version)}&delta=1`)).toMatchObject({ data: { title: 'v5' } });
   });
 
+  // data/state.mjs puts notBuilding and catalogGroups on after it takes its version.
+  it.each(['notBuilding', 'catalogGroups'])('%s changed under the same state version: a new version, and the page never keeps the old entries', async (field) => {
+    const b = board(stateOf({ [field]: ['one'] }));
+    const first = b.get('/api/state');
+    b.set('v1', stateOf({ [field]: ['two'] }));
+    const second = await client().stateAnswer(b.ask, first, query(first.version));
+    expect(second.data?.[field]).toEqual(['two']);
+    expect(second.version).not.toBe(first.version);
+    // Back to the first entries in a new state: counted from what this page has, not from the version's first answer.
+    b.set('v2', stateOf({ [field]: ['one'] }));
+    const third = await client().stateAnswer(b.ask, second, query(second.version));
+    expect(third.data[field]).toEqual(['one']);
+    expect(b.asked.every((p) => p.includes('delta=1'))).toBe(true);
+  });
+
   it('cards without a unique id: the columns go whole', () => {
     const twice = { queue: [card('A'), card('A')], built: [] };
     expect(stateDelta(stateOf(), stateOf({ columns: twice }))).toEqual({ set: { columns: twice }, gone: [] });
@@ -335,6 +351,30 @@ describe('GET /api/since: kept per window until something it is built from chang
       }
       s.live.now += 60_000;
       expect(s.get()).toBe(n + 1);
+    }));
+
+  it('built again after the archive or the config file is written, changed or removed', () =>
+    inFolder((dir) => {
+      const config = join(dir, 'my.config.json');
+      const before = process.env.QUEUE_CONFIG;
+      process.env.QUEUE_CONFIG = config;
+      try {
+        const s = since(dir);
+        expect([s.get(), s.get()]).toEqual([1, 1]);
+        let n = 1;
+        for (const file of [QARCH.archiveFile(dir), config]) {
+          for (const text of ['{}', '{ "a": 1 }']) {
+            writeFileSync(file, text);
+            expect(s.get(), file).toBe(++n);
+          }
+          // Removed: everything is as it was for the first answer, so that one is given again.
+          rmSync(file);
+          expect(s.get(), file).toBe(1);
+        }
+      } finally {
+        if (before === undefined) delete process.env.QUEUE_CONFIG;
+        else process.env.QUEUE_CONFIG = before;
+      }
     }));
 
   it('a state that cannot be built: no cache, the answer is built each time', () =>

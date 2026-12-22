@@ -1239,6 +1239,23 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
       t.stat = { data: { x: 1 }, version: 'v1', error: null };
     });
 
+    it('a failed tab with older figures: the error line first in the panel, the figures stay under it', () => {
+      saved.set('queue-board-stat-days', '28');
+      const tab = 'quality';
+      const part = { days: 28, version: 'v', data: data(), updating: false };
+      const mine = (): Node => S.partSections().find((p: Node) => p.attr['data-tab'] === tab)!;
+      t.stat = { data: data(), version: 'v1', error: null, parts: { summary: part, [tab]: part }, partErrors: {} } as any;
+      const figures = text(mine());
+      expect(figures).not.toBe('');
+      (t.stat as any).partErrors[tab] = { days: 28, error: 'HTTP 503' };
+      const panel = mine();
+      const line = panel.children[0] as Node;
+      expect(line.attr.role).toBe('alert');
+      expect(text(line)).toMatch(/^Could not fetch .+: HTTP 503\. The figures below are from the last answer\.$/);
+      expect(text(panel)).toBe(text(line) + figures);
+      t.stat = { data: { x: 1 }, version: 'v1', error: null };
+    });
+
     it('a failed fetch shows even with older figures on the page', () => {
       t.stat = { data: data(), version: 'v1', error: 'HTTP 500' };
       const line = S.statState(t.stat.data);
