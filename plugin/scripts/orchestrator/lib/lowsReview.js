@@ -22,7 +22,7 @@
 // =============================================================
 'use strict';
 
-const { weightOf, numberOf, isDeferredLow, lowFindings } =require('./lowFindings.js');
+const { weightOf, numberOf, isDeferredLow, lowFindings } = require('./lowFindings.js');
 const { maskText } = require('./findingLine.js');
 const { checkPath } = require('./wiringItems.js');
 const { addToBonus } = require('./logic/base.js');
