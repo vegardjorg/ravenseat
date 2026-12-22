@@ -98,14 +98,16 @@ describe('grantReason and addFilesPlan: the track\'s own tests and the files its
       'plugin/scripts/orchestrator/__tests__/queueMergeResume.test.ts',
       'plugin/scripts/orchestrator/cli/merge/afterMerge.mjs',
       'plugin/scripts/orchestrator/lib/queueConfig.js',
+      'plugin/scripts/orchestrator/lib/autoAgreed.js',
     ]);
     expect(r.add).toEqual([
       'plugin/scripts/orchestrator/__tests__/queueMergeResume.test.ts',
       'plugin/scripts/orchestrator/cli/merge/afterMerge.mjs',
+      'plugin/scripts/orchestrator/lib/queueConfig.js',
     ]);
-    expect(r.granted.map((g: { reason: string }) => g.reason)).toEqual(['a test file of the track', 'named in the mission']);
-    // Review M1: queueConfig.js is named but carries the config rules, so it stays the owner's.
-    expect(r.refused.map((x: { path: string }) => x.path)).toEqual(['plugin/scripts/orchestrator/lib/queueConfig.js']);
+    // GRANT-AUTO-3: queueConfig.js carries the config rules, so a reviewer checks it; the grant rules stay the owner's.
+    expect(r.granted.map((g: { reason: string }) => g.reason)).toEqual(['a test file of the track', 'named in the mission', expect.stringMatching(/^review-grant: a module that carries/)]);
+    expect(r.refused.map((x: { path: string }) => x.path)).toEqual(['plugin/scripts/orchestrator/lib/autoAgreed.js']);
   });
 
   it('a bonus line names a file too', () => {
@@ -113,7 +115,7 @@ describe('grantReason and addFilesPlan: the track\'s own tests and the files its
     expect(plan(t, ['plugin/scripts/orchestrator/cli/runOnce.mjs']).granted).toHaveLength(1);
   });
 
-  it('refuses a guard file, a red team test, a folder and the hard list; GRANT-FILTER-1 grants an unnamed non-guard file under plugin/', () => {
+  it('refuses the push guard, a folder and the asked files, a red team test is a review-grant; GRANT-FILTER-1 grants an unnamed non-guard file under plugin/', () => {
     const t = T({ mission: 'Change pushGuard.js and the hooks/ folder, plugin/hooks/hooks.json, package.json.' });
     const r = plan(t, [
       'plugin/scripts/orchestrator/lib/doctorRepo.js',
@@ -125,11 +127,13 @@ describe('grantReason and addFilesPlan: the track\'s own tests and the files its
     ]);
     // Owner 13.12 (GRANT-FILTER-1): a file the mission does not name is granted when it is plausible (here: a
     // non-guard file under plugin/), with the reason; before, it was the owner's.
-    expect(r.add).toEqual(['plugin/scripts/orchestrator/lib/doctorRepo.js']);
-    expect(r.granted).toEqual([{ path: 'plugin/scripts/orchestrator/lib/doctorRepo.js', reason: 'a non-guard file under plugin/ or scripts/' }]);
+    expect(r.add).toEqual(['plugin/scripts/orchestrator/lib/doctorRepo.js', 'plugin/scripts/orchestrator/__tests__/redteam/approvalAsk.test.ts']);
+    expect(r.granted).toEqual([
+      { path: 'plugin/scripts/orchestrator/lib/doctorRepo.js', reason: 'a non-guard file under plugin/ or scripts/' },
+      { path: 'plugin/scripts/orchestrator/__tests__/redteam/approvalAsk.test.ts', reason: expect.stringMatching(/^review-grant: a red team test/) },
+    ]);
     expect(r.refused.map((x: { path: string }) => x.path)).toEqual([
       'plugin/scripts/orchestrator/lib/pushGuard.js',
-      'plugin/scripts/orchestrator/__tests__/redteam/approvalAsk.test.ts',
       'plugin/scripts/orchestrator/lib/',
       'plugin/hooks/hooks.json',
       'package.json',
@@ -158,8 +162,8 @@ describe('grantReason and addFilesPlan: the track\'s own tests and the files its
     expect(AA.missionNames(t, 'plugin/scripts/orchestrator/lib/settings/push.js')).toBe(true);
     expect(AA.missionNames(t, 'plugin/scripts/orchestrator/cli/doctor.mjs')).toBe(true);
     expect(AA.missionNames(t, 'plugin/scripts/orchestrator/lib/index.js')).toBe(false);
-    // Named, but a module that carries the grant, guard or config rules: never granted by the track.
-    expect(AA.grantReason(t, 'plugin/scripts/orchestrator/lib/settings/push.js', { config: ON, protectedPaths: PROT })).toBeNull();
+    // Named, but a module that carries the config rules: a review-grant (GRANT-AUTO-3), not a plain one.
+    expect(AA.grantReason(t, 'plugin/scripts/orchestrator/lib/settings/push.js', { config: ON, protectedPaths: PROT, readText: PLAIN })).toMatch(/^review-grant:/);
     expect(AA.missionNames(t, 'plugin/scripts/orchestrator/cli/push.js')).toBe(false);
     expect(AA.missionNames(t, 'plugin/scripts/orchestrator/cli/merge.mjs')).toBe(false);
   });
@@ -209,14 +213,21 @@ describe('OWNED-FILES-AUTO-2: receive reads the delivered branch, with real git'
       git('switch', '-q', '-c', 'queue/A');
       write('src/__tests__/a.test.ts', PLAIN_TEST);
       write('src/__tests__/b.test.ts', `${PLAIN_TEST}import '../auth/session';\n`);
+      write('plugin/scripts/orchestrator/hook-a.mjs', 'export const a = 1;\n');
       git('add', '.');
+      // GRANT-AUTO-3: a link that is only on the branch (mode 120000, as git stores one on every system).
+      git('update-index', '--add', '--cacheinfo', `120000,${git('rev-parse', ':src/__tests__/a.test.ts').trim()},plugin/scripts/orchestrator/hook-b.mjs`);
       git('commit', '-q', '-m', 'track');
-      git('switch', '-q', 'main');
+      git('switch', '-q', '-f', 'main');
       process.env.QUEUE_GIT = repo;
       const grant = AA.grantFor(T({ status: 'review', branch: 'queue/A', owned_files: ['src/rows.ts'] }), { config: ON, protectedPaths: PROT });
       expect(grant('src/__tests__/a.test.ts')).toMatch(/^follow-on-test:/);
       expect(grant('src/__tests__/b.test.ts')).toBeNull();
       expect(grant('src/__tests__/gone.test.ts')).toBeNull();
+      expect(grant('plugin/scripts/orchestrator/hook-a.mjs')).toMatch(/^review-grant:/);
+      expect(grant('plugin/scripts/orchestrator/hook-b.mjs')).toBeNull();
+      // A branch that is not made yet has no link on it.
+      expect(AA.grantReason(T({ branch: 'queue/NEW' }), 'plugin/scripts/orchestrator/hook-a.mjs', { config: ON, protectedPaths: PROT })).toMatch(/^review-grant:/);
     } finally {
       if (gitBefore === undefined) delete process.env.QUEUE_GIT;
       else process.env.QUEUE_GIT = gitBefore;
@@ -281,9 +292,27 @@ describe('queue.mjs question from a queue/ track branch (cli/owner.mjs cmdQuesti
           '--recommendation', 'A', '--choice', 'A', '--choice', 'B', ...extra],
         { cwd: wt, env: cleanEnvNoGit({ QUEUE_ROOT: repo, QUEUE_FOLDER: folder, QUEUE_GIT: repo, QUEUE_CONFIG: configFile, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl') }), encoding: 'utf8' },
       );
-    const questions = () => JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')).question ?? {};
-    return { ask, questions };
+    const queue = () => JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8'));
+    const questions = () => queue().question ?? {};
+    const log = () => fs.readFileSync(path.join(folder, 'times.jsonl'), 'utf8');
+    return { ask, questions, task: () => queue().tasks[0], log };
   };
+
+  it('GRANT-AUTO-3: a file question registers only the push guard, one with granted files alone is not registered', () => {
+    const p = setup({});
+    const dir = 'plugin/scripts/orchestrator';
+    const all = p.ask('TR-1.files', 'technical', ['--action', `1=TR-1:${dir}/hook-write-guard.mjs,${dir}/gates.mjs`]);
+    expect(all.stderr).toBe('');
+    expect(all.stdout).toMatch(/NOT ASKED: TR-1\.files is not registered/);
+    expect(all.stdout).not.toMatch(/Question set/);
+    expect(p.questions()['TR-1.files']).toBeUndefined();
+    expect(p.task().owned_files).toEqual(['src/t.js', `${dir}/hook-write-guard.mjs`, `${dir}/gates.mjs`]);
+    expect(p.log().match(/files-auto-granted/g)).toHaveLength(1);
+    const some = p.ask('TR-1.more', 'technical', ['--action', `1=TR-1:${dir}/merge-track.mjs,${dir}/hook-push-guard.mjs`]);
+    expect(some.stdout).toMatch(/Question set \(1\): TR-1\.more/);
+    expect(p.questions()['TR-1.more'].actions).toEqual({ A: { task: 'TR-1', addFiles: [`${dir}/hook-push-guard.mjs`] } });
+    expect(p.task().owned_files).toContain(`${dir}/merge-track.mjs`);
+  });
 
   it('on (default): a technical question is refused, a product question is registered', () => {
     const p = setup({});

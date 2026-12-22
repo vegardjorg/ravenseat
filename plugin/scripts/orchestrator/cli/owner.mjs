@@ -17,7 +17,7 @@ import path from 'node:path';
 
 import {
   a, autoAcceptContext, autoAcceptRules, autoCleanFocus, CLI, CONFIG, cut, die, edit, FOLDER, focusCleanOut, GIT_ROOT, HERE, L, positional,
-  PR, queueBranchId, read, require, val, WIDTH,
+  PR, PREFIX, queueBranchId, read, require, val, WIDTH,
 } from './context.mjs';
 import { guardWeakening, logWeakened } from './settings.mjs';
 import { captureOn, draftFromAnswer, notFromTrack, writeProposal } from './catalog.mjs';
@@ -511,14 +511,21 @@ export function cmdQuestion() {
       const late = Object.keys(wanted).filter((qid) => queue.resolutions?.[qid]?.answer != null || (queue.resolved ?? []).includes(qid));
       if (late.length) die(`Nothing changed: ${late.join(', ')} already answered; an action can only be written before the owner answers.`);
       const earlier = Object.fromEntries(Object.keys(input ?? {}).map((qid) => [qid, queue.question?.[qid]?.actions ?? null]));
+      const asked = new Set(Object.keys(queue.question ?? {}));
       const s = L.setQuestion(queue, input, undefined, { strict: true, track });
       if (s.error.length) die(`Nothing changed (${s.error.length} error(s)):\n  ${s.error.join('\n  ')}`);
       const bad = writeActions(queue, s.set, earlier, wanted);
       if (bad.length) die(`Nothing changed (${bad.length} error(s)):\n  ${bad.join('\n  ')}`);
-      return s;
+      return { ...s, settled: settleTrackGrants(queue, s.set, track, asked) };
     });
+    const kept = r.set.filter((qid) => !r.settled.dropped.includes(qid));
+    for (const g of r.settled.granted) {
+      logTime(g.task, 'files-added', require('./lib/ownedFilesAdd.js').addedRemark(g.add));
+      if (g.auto.length) logTime(g.task, AA.FILES_GRANTED_EVENT, `merge.autoAgreed: ${g.auto.map((x) => `${x.path} (${x.reason})`).join(', ')}`);
+    }
     if (!r.set.length) console.log('Nothing to set (empty object).');
-    else console.log(`Question set (${r.set.length}): ${r.set.join(', ')}`);
+    else if (kept.length) console.log(`Question set (${kept.length}): ${kept.join(', ')}`);
+    for (const line of QACT.settledLines(r.settled)) console.log(line);
   } else {
     const queue = read();
     const rows = L.questionOverview(queue);
@@ -549,6 +556,24 @@ export function cmdQuestion() {
         console.log(`  answer: ravenseat resolve ${r.sp} --choice <1-${r.choices.length}> [--answer "note"]`);
     }
   }
+}
+
+/**
+ * GRANT-AUTO-3: a track's own file grants go through the grant rules before the owner is asked (QACT.settleGrants), in
+ * the edit that registers the questions. Nothing for a question from outside a track, or with merge.autoAgreed off.
+ * `asked` holds the question ids that were registered before this command.
+ */
+function settleTrackGrants(queue, ids, track, asked) {
+  if (!track || !require('./lib/autoAgreed.js').on(CONFIG)) return { granted: [], dropped: [] };
+  const { protectedPaths } = autoAcceptContext(queue);
+  const hotspots = HOT.hotspotsOf(CONFIG);
+  return QACT.settleGrants(queue, ids, {
+    taskIds: require('./lib/ownedFilesAdd.js').ownTaskIds(`${PREFIX}${track}`, queue.tasks, PREFIX),
+    decide: (o, p) =>
+      require('./lib/grantDecision.js').grantDecision(o, p, { tasks: queue.tasks, protectedPaths, config: CONFIG, isHotspot: (x) => HOT.isHotspot(x, hotspots) }),
+    ownershipErrors: (o) => HOT.ownershipErrors(o, hotspots),
+    isNew: (qid) => !asked.has(qid),
+  });
 }
 
 /**
