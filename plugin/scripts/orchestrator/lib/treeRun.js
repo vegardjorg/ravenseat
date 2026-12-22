@@ -26,7 +26,8 @@
 // command's tree (started detached, its parent gone) is not ended with it and keeps the stdout and stderr it inherited.
 // So the command gets the supervisor's own pipes and the supervisor passes the output on: only the supervisor holds the
 // caller's pipes, and the caller returns at most GRACE_MS after the command (or its tree) has ended, with the output so
-// far. The leftover process is left alone. Output that cannot be passed on makes the run a failed one (OUTPUT_LOST).
+// far. A leftover that has left the run's process group is left alone; on POSIX one still in the group is ended when the
+// grace runs out. Output that cannot be passed on makes the run a failed one (OUTPUT_LOST).
 //
 // The script's two forms:
 //   node treeRun.js <timeoutMs> <command> [<parentPid>]   the budget's supervisor (runBounded). Stays in its caller's
@@ -174,6 +175,19 @@ function writeAll(fd, chunk) {
 }
 
 /**
+ * POSIX: ends what the ended run left in its own process group (`server & run-tests`). Only the group, never the single
+ * pid (killTree's fallback): the guard is gone, so that pid can be another process. Windows has no group: nothing to do.
+ */
+function endLeftInGroup(pid) {
+  if (process.platform === 'win32') return;
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch {
+    // error-ignored: the group is empty; what holds the output has left it and is not the run's to end
+  }
+}
+
+/**
  * The supervisor: node treeRun.js <timeoutMs> <command> [<parentPid>]. Exits with the command's exit code (1 when it
  * has none). The command runs under a guard for this process, so a supervisor killed with its caller's group (which
  * runs no handler) still takes the command along.
@@ -200,7 +214,14 @@ function supervise(timeoutMs, command, parentPid, meta = null) {
   };
   const endAfterGrace = (code) => {
     // setImmediate: what already lies in the pipes is read once more, also when this process got no CPU for a while.
-    setTimeout(() => setImmediate(() => end(code)), GRACE_MS);
+    setTimeout(
+      () =>
+        setImmediate(() => {
+          if (exited) endLeftInGroup(child.pid);
+          end(code);
+        }),
+      GRACE_MS,
+    );
   };
   const endTree = () => {
     if (!exited) killTree(child.pid);

@@ -571,7 +571,10 @@ describe('runBounded with real processes (RUN-PIPE-HANG-1)', () => {
   // How long the leftover lives by itself. Under the short limit below plus FALLBACK_MS, so a call that waits for it
   // returns after its end: "the leftover still lives when the call returns" is the whole check, with no clock.
   const HOLD_MS = 32_000;
-  /** leave.cjs starts a detached process that inherits stdout and stderr, waits until it runs, and ends. */
+  /**
+   * leave.cjs starts a detached process that inherits stdout and stderr, waits until it runs, and ends. With the
+   * argument in-group the process is not detached: on POSIX it stays in the run's process group.
+   */
   const withLeftover = () => {
     const dir = tempDir();
     script(
@@ -589,7 +592,7 @@ setTimeout(() => process.exit(0), ${HOLD_MS});
       'leave.cjs',
       `const fs = require('node:fs');
 require('node:child_process')
-  .spawn(process.execPath, ['hold.cjs'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true })
+  .spawn(process.execPath, ['hold.cjs'], { detached: process.argv[2] !== 'in-group', stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true })
   .unref();
 const t = setInterval(() => {
   if (!fs.existsSync('holder.pid')) return;
@@ -609,6 +612,16 @@ const t = setInterval(() => {
     };
     return { dir, leave, livedOn };
   };
+
+  it.skipIf(process.platform === 'win32')('POSIX: a leftover still in the process group of the run is ended when the grace runs out', async () => {
+    const { dir, leave, livedOn } = withLeftover();
+    const r = run(`${leave} in-group`, dir);
+    expect(r).toMatchObject({ status: 3, stdout: 'to out\n', stderr: 'to err\n', timedOut: false });
+    // A moment for init to reap the ended process (until then its pid still answers), far under HOLD_MS.
+    const pid = Number(fs.readFileSync(path.join(dir, 'holder.pid'), 'utf8'));
+    for (let i = 0; i < 50 && TR.alive(pid); i++) await new Promise((res) => setTimeout(res, 100));
+    expect(livedOn(), 'a background child in the process group outlived the run').toBe(false);
+  }, 120_000);
 
   it('the command ended while a leftover process holds its output: returns with the exit code and the output so far', () => {
     const { dir, leave, livedOn } = withLeftover();
