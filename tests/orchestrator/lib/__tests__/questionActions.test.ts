@@ -206,7 +206,8 @@ describe('settleGrants: only the files the rules do not grant reach the owner', 
     ...baseQueue(),
     question: { [QID]: card({ actions: { 'Add both files': { task: 'OF-1', addFiles } }, ...extra }) },
   });
-  const settle = (queue: Queue, o: Record<string, unknown> = {}) => settleGrants(queue, [QID], { taskIds: ['OF-1'], plan, now: '2026-12-22T00:00:00.000Z', ...o });
+  const decide = () => ({ decision: 'grant' });
+  const settle = (queue: Queue, o: Record<string, unknown> = {}) => settleGrants(queue, [QID], { taskIds: ['OF-1'], decide, plan, now: '2026-12-22T00:00:00.000Z', ...o });
 
   it('acceptance 5: a pure file question keeps only the asked and refused files, and the granted ones are recorded', () => {
     const queue = withFiles(['src/b.js', 'src/free.js', 'src/d.js', 'src/c.js']);
@@ -220,6 +221,25 @@ describe('settleGrants: only the files the rules do not grant reach the owner', 
       expect.stringMatching(/files auto-granted \(during the track, by auto-grant\): src\/b\.js \[review-grant: a guard\]/),
     ]);
   });
+
+  // The real add plan and the real grant rules: none of these paths is protected, so the add alone would take each one.
+  it.each(['config/secrets.yml', 'config/credentials.yml', 'config/settings.json', 'config/settings.local.json', 'tools/hooks.json'])(
+    'a file the grant rules ask for stays in the question, also when it is unprotected and the add takes it: %s',
+    (file) => {
+      /* eslint-disable @typescript-eslint/no-require-imports */
+      const { grantDecision } = require('../../../../plugin/scripts/orchestrator/lib/grantDecision.js');
+      const { addFilesPlan } = require('../../../../plugin/scripts/orchestrator/lib/ownedFilesAdd.js');
+      /* eslint-enable @typescript-eslint/no-require-imports */
+      const queue = withFiles([file, 'src/free.js']);
+      const ctx = { tasks: queue.tasks, protectedPaths: ['guards/'], config: {}, readText: () => '', realPath: (p: string) => p };
+      const added = (o: Task, files: string[]) => addFilesPlan(o, files, { ...ctx, isHotspot: () => false });
+      const r = settle(queue, { decide: (o: Task, p: string) => grantDecision(o, p, ctx), plan: added });
+      expect(r.granted).toEqual([{ task: 'OF-1', add: ['src/free.js'], auto: [] }]);
+      expect(r.dropped).toEqual([]);
+      expect(queue.question?.[QID].actions).toEqual({ 'Add both files': { task: 'OF-1', addFiles: [file] } });
+      expect(queue.tasks[0].owned_files).not.toContain(file);
+    },
+  );
 
   it('acceptance 5: no file left, no question, and the track is told to go on', () => {
     const queue = withFiles(['src/b.js', 'src/a.js']);
@@ -247,7 +267,7 @@ describe('settleGrants: only the files the rules do not grant reach the owner', 
   it('the same file asked twice gives one grant and one record', () => {
     const queue = withFiles(['src/b.js']);
     queue.question!['Q-2'] = card({ actions: { 'Add both files': { task: 'OF-1', addFiles: ['src/b.js'] } } });
-    const o = { taskIds: ['OF-1'], plan };
+    const o = { taskIds: ['OF-1'], decide, plan };
     expect(settleGrants(queue, [QID, 'Q-2'], o).granted).toEqual([{ task: 'OF-1', add: ['src/b.js'], auto: [expect.objectContaining({ path: 'src/b.js' })] }]);
     queue.question![QID] = card({ actions: { 'Add both files': { task: 'OF-1', addFiles: ['src/b.js'] } } });
     expect(settleGrants(queue, [QID], o)).toEqual({ granted: [], dropped: [QID] });
@@ -256,7 +276,9 @@ describe('settleGrants: only the files the rules do not grant reach the owner', 
 
   it.each([
     ['the grant record cannot be written', { record: () => { throw new Error('no record'); } }],
-    ['the rules cannot decide', { plan: () => { throw new Error('no rules'); } }],
+    ['the add plan cannot be made', { plan: () => { throw new Error('no plan'); } }],
+    ['the rules cannot decide', { decide: () => { throw new Error('no rules'); } }],
+    ['no grant rules are given', { decide: undefined }],
     ['the plan is refused as a whole', { plan: () => ({ error: 'OF-1 is done', add: [], already: [], granted: [] }) }],
     ['the new file list is not valid', { ownershipErrors: () => ['a hotspot'] }],
     ['the task is not the track\'s own', { taskIds: ['OTHER'] }],

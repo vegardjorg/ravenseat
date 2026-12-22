@@ -599,30 +599,75 @@ export function restStartsApproved(source, items, config) {
 }
 
 /**
- * GRANT-AUTO-3: the files these findings name that the grant rules (lib/grantDecision.js) do not give a rest task, with
- * the reason. The rest task owns every file its findings name, so without this check a still-asked file (a manifest,
- * settings, the push guard) got an owner nobody said yes to. The decision reads a mission of its own that names no file:
- * the reviewers' text is data, so a file it names is not a file the owner agreed to. A path that is no single repo file
- * counts too.
+ * GRANT-AUTO-3: what the grant rules (lib/grantDecision.js) say about each file these findings name, for a rest task. The
+ * rest task owns every file its findings name, so without this check a still-asked file (a manifest, settings, the push
+ * guard) got an owner nobody said yes to. The decision reads a mission of its own that names no file: the reviewers' text
+ * is data, so a file it names is not a file the owner agreed to. A name that is no single repo file is left out: it never
+ * gets into owned_files (lib/reviewItemPaths.js), so there is nothing to say yes to.
  * @param {string} source the task the findings come from (it is in review with these files, so it is no other owner)
  * @param {object[]} items the findings
  * @param {{ files: string[]|null, tasks: object[], config?: object, protectedPaths?: string[], isHotspot?: (p: string) => boolean, readText?: Function }} o
  *   files: the base branch's files
- * @returns {{ path: string, reason: string, rule: string }[]}
+ * @returns {{ path: string, decision: string, reason: string, rule: string }[]}
  */
-export function restFilesAsked(source, items, { files, tasks, ...ctx }) {
+function restFileDecisions(source, items, { files, tasks, ...ctx }) {
   const GD = require('./lib/grantDecision.js');
   const task = { status: 'waiting', mission: 'Fix the deferred review findings.', owned_files: [] };
   const others = tasks.filter((t) => t?.id !== source);
-  const out = new Map();
-  RP.resolveItems(items, files).owned.forEach((x, i) => {
-    const raw = String(items[i]?.file ?? '').trim();
-    const p = RI.itemFile(x);
-    if ((!p && (!raw || raw === '-')) || out.has(p ?? raw)) return;
-    const d = p ? GD.grantDecision(task, p, { ...ctx, tasks: others }) : { decision: GD.ASK, reason: 'it names no single file on the base branch', rule: 'no-file' };
-    if (d.decision !== GD.GRANT) out.set(p ?? raw, { reason: d.reason, rule: d.rule });
+  const paths = new Set(RP.resolveItems(items, files).owned.map(RI.itemFile).filter(Boolean));
+  return [...paths].map((p) => {
+    const { decision, reason, rule } = GD.grantDecision(task, p, { ...ctx, tasks: others });
+    return { path: p, decision, reason, rule };
   });
-  return [...out].map(([file, why]) => ({ path: file, ...why }));
+}
+
+/** The files the grant rules do not give a rest task with these findings, with the reason (restFileDecisions). */
+export function restFilesAsked(source, items, o) {
+  const { GRANT } = require('./lib/grantDecision.js');
+  return restFileDecisions(source, items, o).filter((d) => d.decision !== GRANT).map(({ path: file, reason, rule }) => ({ path: file, reason, rule }));
+}
+
+/**
+ * GRANT-AUTO-3: the review-grants among the files a rest task got (`added`), as the remark receive reads
+ * (lib/ownedFilesAdd.js grantedRemark), so receive lists them and names them to reviewer-security. Null when there are
+ * none. The parameters are restFileDecisions'.
+ * @returns {{ files: string[], remark: string }|null}
+ */
+export function restGrantRemark(source, items, added, o, now = new Date().toISOString()) {
+  const { REVIEW_GRANT_RULE } = require('./lib/grantDecision.js');
+  const granted = restFileDecisions(source, items, o).filter((d) => d.rule === REVIEW_GRANT_RULE && added.includes(d.path));
+  if (!granted.length) return null;
+  const remark = require('./lib/ownedFilesAdd.js').grantedRemark(granted, { when: 'with a deferred finding' });
+  return { files: granted.map((d) => d.path), remark: `${now} ${remark}` };
+}
+
+/** What restFileDecisions needs from this project, or null with merge.autoAgreed off (then nothing is granted by itself). */
+function restFileContext(queue) {
+  if (!AA.on(CONFIG)) return null;
+  const hotspots = HOT.hotspotsOf(CONFIG);
+  return {
+    files: baseFiles(),
+    tasks: queue.tasks,
+    config: CONFIG,
+    protectedPaths: autoAcceptContext(queue).protectedPaths,
+    isHotspot: (p) => HOT.isHotspot(p, hotspots),
+  };
+}
+
+/**
+ * Records the review-grants a rest task owns through these findings in its remarks (inside a queue edit), and returns the
+ * line that says so. A file it owned already without a record (an earlier step stopped halfway) is recorded too. Nothing
+ * for a task that is no rest task.
+ * @returns {string[]}
+ */
+function recordRestGrants(t, items, queue, source) {
+  const fileContext = t && RI.isRestTask(t) ? restFileContext(queue) : null;
+  if (!fileContext) return [];
+  const known = new Set(require('./lib/ownedFilesAdd.js').grantedOf(t).map((g) => g.path));
+  const grant = restGrantRemark(source, items, (t.owned_files ?? []).filter((p) => !known.has(p)), fileContext);
+  if (!grant) return [];
+  t.remarks = [...(Array.isArray(t.remarks) ? t.remarks : []), grant.remark];
+  return [`AUTO-GRANT: ${t.id} got ${grant.files.join(', ')} as a review-grant: receive lists it, and reviewer-security checks it.`];
 }
 
 /**
@@ -665,16 +710,8 @@ function toBatch(id, keys) {
   // gets past the owner that way; it goes to a proposed one. A finding with a file that needs the owner goes into no
   // waiting rest task at all, one the owner approved before the finding was there included.
   const lows = restStartsApproved(o0, items0, CONFIG);
-  const hotspots = AA.on(CONFIG) ? HOT.hotspotsOf(CONFIG) : [];
-  const asked = AA.on(CONFIG)
-    ? restFilesAsked(id, items0, {
-        files: baseFiles(),
-        tasks: q0.tasks,
-        config: CONFIG,
-        protectedPaths: autoAcceptContext(q0).protectedPaths,
-        isHotspot: (p) => HOT.isHotspot(p, hotspots),
-      })
-    : [];
+  const fileContext = restFileContext(q0);
+  const asked = fileContext ? restFilesAsked(id, items0, fileContext) : [];
   // (A file another active task owns is never added to the rest task, only named, so it holds up no waiting one.)
   const approved = lows && !asked.length;
   const needsYes = asked.some((x) => x.rule !== 'other-task');
@@ -716,7 +753,7 @@ function toBatch(id, keys) {
     if (existing) {
       const t = queue.tasks.find((x) => x.id === target);
       // IN-10b #48: an extended rest task gains the new items' files (the first track's files were all it owned).
-      if (t && own) warnings = ownItemFiles(t, keys.map((k) => RI.findItem(o, k).item), queue.tasks, id);
+      if (t && own) warnings = ownItemFiles(t, keys.map((k) => RI.findItem(o, k).item), queue, id);
       // IN-10b #46: the title and source name this track too, so the task does not read as the first track's alone.
       // IN-10c #5: the findings go into its mission and the title's count; a mission kept in a file gets the bonus line.
       const items = keys.map((k) => RI.findItem(o, k).item);
@@ -728,6 +765,9 @@ function toBatch(id, keys) {
           : L.addToBonus(t, RI.bonusText(id, items), new Date().toISOString(), bonusFacts(items)));
       if (err) die(`Not closed: could not add to ${target} (${err}).`);
       if (fromRest) RI.markRestOfRest(t);
+    } else {
+      // `add` takes no remarks from its caller, so the review-grants of a new rest task are recorded here.
+      warnings = [...warnings, ...recordRestGrants(queue.tasks.find((x) => x.id === target), items0, queue, id)];
     }
     return keys.map((k) => {
       const r = RI.closeItem(o, k, {
@@ -762,14 +802,15 @@ export function restTaskRefusal(t) {
 
 /**
  * Adds the items' files to the task's owned_files (inside a queue edit; IN-10b #48, lib/reviewItems.js ownedPlan) and
- * returns the warning lines for the files left out (owned by another active task, or the task has started).
+ * returns the warning lines for the files left out (owned by another active task, or the task has started). A review-grant
+ * a rest task gets is recorded in its remarks (GRANT-AUTO-3, recordRestGrants).
  */
-function ownItemFiles(t, items, tasks, source) {
+function ownItemFiles(t, items, queue, source) {
   // DEFER-PATH-RESOLVE-1: the findings' files as repo paths first (lib/reviewItemPaths.js).
   const paths = RP.resolveItems(items, baseFiles());
-  const plan = RI.ownedPlan(t, paths.owned, tasks, source);
+  const plan = RI.ownedPlan(t, paths.owned, queue.tasks, source);
   if (plan.add.length) t.owned_files = [...(Array.isArray(t.owned_files) ? t.owned_files : []), ...plan.add];
-  return [...paths.notes, ...RI.ownedLines(t.id, plan, CLI)];
+  return [...paths.notes, ...RI.ownedLines(t.id, plan, CLI), ...recordRestGrants(t, items, queue, source)];
 }
 
 let baseFilesMemo;
@@ -1013,7 +1054,7 @@ const bonusFacts = (items) => ({ files: items.map(RI.itemFile).filter(Boolean), 
 function placeInTask(queue, t, sourceId, items) {
   const err = L.addToBonus(t, RI.bonusText(sourceId, items), new Date().toISOString(), bonusFacts(items));
   if (err) die(`Not closed: could not add to ${t.id} (${err}).`);
-  return RI.ownFilesOn(CONFIG) ? ownItemFiles(t, items, queue.tasks, sourceId) : [];
+  return RI.ownFilesOn(CONFIG) ? ownItemFiles(t, items, queue, sourceId) : [];
 }
 
 /**

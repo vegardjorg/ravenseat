@@ -562,16 +562,19 @@ export function cmdQuestion() {
 
 /**
  * GRANT-AUTO-3: a track's own file grants go through the checks of `edit --add-files` (cli/taskEdit.mjs trackFilesPlan)
- * before the owner is asked (QACT.settleGrants), in the edit that registers the questions. Nothing for a question from
+ * and the grant rules before the owner is asked (QACT.settleGrants), in the edit that registers the questions. Nothing for a question from
  * outside a track, or with merge.autoAgreed off. `misplaced` holds the paths that look like a typo.
  * `asked` holds the question ids that were registered before this command.
  */
 function settleTrackGrants(queue, ids, track, asked) {
   if (!track || !require('./lib/autoAgreed.js').on(CONFIG)) return { granted: [], dropped: [], misplaced: [] };
   const hotspots = HOT.hotspotsOf(CONFIG);
+  const { protectedPaths } = autoAcceptContext(queue);
+  const { grantDecision } = require('./lib/grantDecision.js');
   const misplaced = [];
   const settled = QACT.settleGrants(queue, ids, {
     taskIds: require('./lib/ownedFilesAdd.js').ownTaskIds(`${PREFIX}${track}`, queue.tasks, PREFIX),
+    decide: (o, p) => grantDecision(o, p, { tasks: queue.tasks, protectedPaths, config: CONFIG, isHotspot: (x) => HOT.isHotspot(x, hotspots) }),
     plan: (o, files) => {
       const plan = trackFilesPlan(queue, o, files);
       misplaced.push(...plan.misplaced);

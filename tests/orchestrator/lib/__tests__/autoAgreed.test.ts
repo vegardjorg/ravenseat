@@ -254,6 +254,46 @@ describe('questionRefusal: only genuine choices become owner questions', () => {
   });
 });
 
+// GRANT-AUTO-3: what the grant rules say about the files of deferred findings (cli/reviewItem.mjs restFileDecisions).
+describe('the files of a review-rest task', () => {
+  const load = () => import('../../../../plugin/scripts/orchestrator/cli/reviewItem.mjs');
+  const GUARD = 'plugin/scripts/orchestrator/hook-write-guard.mjs';
+  const items = (...files: (string | null)[]) => files.map((file, i) => ({ key: `reviewer#1:L${i + 1}`, file, severity: 'L' }));
+  const o = (extra: Record<string, unknown> = {}) => ({
+    files: [GUARD, 'src/x.js', 'src/index.js', 'lib/index.js', 'package.json'],
+    tasks: [T({ status: 'review', owned_files: [GUARD] })],
+    config: ON,
+    protectedPaths: PROT,
+    readText: () => null,
+    realPath: (p: string) => p,
+    ...extra,
+  });
+
+  it('a name that is no single repo file, or no file at all, is not asked for', async () => {
+    const R = await load();
+    expect(R.restFilesAsked('A', items('nowhere.js', 'index.js', '-', null, '../out.js', 'src/x.js'), o())).toEqual([]);
+    // Next to one, a file that still asks is named alone.
+    expect(R.restFilesAsked('A', items('nowhere.js', 'package.json'), o())).toEqual([expect.objectContaining({ path: 'package.json', rule: 'hard' })]);
+  });
+
+  it('a review-grant is not asked for; it gives the remark receive reads, for the files the task got only', async () => {
+    const R = await load();
+    const GD = require('../../../../plugin/scripts/orchestrator/lib/grantDecision.js');
+    // The bare name is recorded with its full path.
+    const list = items('hook-write-guard.mjs', 'src/x.js', 'package.json');
+    expect(R.restFilesAsked('A', list, o()).map((x) => x.path)).toEqual(['package.json']);
+    const g = R.restGrantRemark('A', list, [GUARD, 'src/x.js'], o(), '2026-12-22T00:00:00.000Z');
+    expect(g?.files).toEqual([GUARD]);
+    expect(g?.remark).toMatch(/^2026-12-22T00:00:00\.000Z files auto-granted \(with a deferred finding, by auto-grant\): /);
+    expect(GD.reviewGrants({ remarks: [g?.remark] }, [])).toEqual([{ path: GUARD, reason: expect.stringMatching(/^review-grant:/) }]);
+    expect(R.restGrantRemark('A', list, ['src/x.js'], o())).toBeNull();
+    // Held by another active task: refused, so never recorded.
+    const held = o({ tasks: [T({ id: 'B', status: 'running', owned_files: [GUARD] })] });
+    expect(R.restGrantRemark('A', list, [GUARD], held)).toBeNull();
+    expect(R.restFilesAsked('A', items(GUARD), held)).toEqual([expect.objectContaining({ rule: 'other-task' })]);
+  });
+});
+
 describe('queue.mjs question from a queue/ track branch (cli/owner.mjs cmdQuestion)', () => {
   const QUEUE_MJS = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
   const folders: string[] = [];
@@ -285,19 +325,28 @@ describe('queue.mjs question from a queue/ track branch (cli/owner.mjs cmdQuesti
         next_migr: 100,
       }),
     );
-    const run = (...args: string[]) =>
+    const runIn = (cwd: string, ...args: string[]) =>
       spawnSync(process.execPath, [QUEUE_MJS, ...args], {
-        cwd: wt,
+        cwd,
         env: cleanEnvNoGit({ QUEUE_ROOT: repo, QUEUE_FOLDER: folder, QUEUE_GIT: repo, QUEUE_CONFIG: configFile, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl') }),
         encoding: 'utf8',
       });
+    const run = (...args: string[]) => runIn(wt, ...args);
     const ask = (qid: string, category: string, extra: string[] = []) =>
       run('question', qid, '--text', 'Which name?', '--category', category, '--context', 'c', '--if-yes', 'y', '--if-no', 'n',
         '--recommendation', 'A', '--choice', 'A', '--choice', 'B', ...extra);
     const queue = () => JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8'));
     const questions = () => queue().question ?? {};
     const log = () => fs.readFileSync(path.join(folder, 'times.jsonl'), 'utf8');
-    return { ask, addFiles: (files: string) => run('edit', 'TR-1', '--add-files', files), questions, task: () => queue().tasks[0], log };
+    /** `review-item TR-1 <key> --batch` from the main checkout, with one open LOW on `file`. */
+    const deferLow = (key: string, file: string) => {
+      const q = queue();
+      q.tasks[0].status = 'review';
+      q.tasks[0].review_items = [...(q.tasks[0].review_items ?? []), { key, code: key.split(':')[1], reviewer: 'reviewer', round: 1, severity: 'L', mark: 'defer', class: 'other', file, line: 1, text: 'a low', status: 'open', disposition: null }];
+      fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify(q));
+      return runIn(repo, 'review-item', 'TR-1', key, '--batch');
+    };
+    return { deferLow, rest: () => queue().tasks.slice(1), ask, addFiles: (files: string) => run('edit', 'TR-1', '--add-files', files), questions, task: () => queue().tasks[0], log };
   };
 
   it('GRANT-AUTO-3: a file question registers only the push guard, one with granted files alone is not registered', () => {
@@ -316,15 +365,33 @@ describe('queue.mjs question from a queue/ track branch (cli/owner.mjs cmdQuesti
     expect(p.task().owned_files).toContain(`${dir}/merge-track.mjs`);
     // The checks of edit --add-files: a secret file and a path whose folder is not in the repo stay in the question.
     const before = p.task().owned_files;
-    const kept = p.ask('TR-1.kept', 'technical', ['--action', '1=TR-1:.env,config/secrets.json,lib/a.txt']);
+    const kept = p.ask('TR-1.kept', 'technical', ['--action', '1=TR-1:.env,config/secrets.json,config/settings.json,lib/a.txt']);
     expect(kept.stdout).toMatch(/Question set \(1\): TR-1\.kept/);
     expect(kept.stdout).toMatch(/NOTE: lib\/a\.txt stays in the question: its folder is not in the repo; did you mean a\.txt\?/);
-    expect(p.questions()['TR-1.kept'].actions).toEqual({ A: { task: 'TR-1', addFiles: ['.env', 'config/secrets.json', 'lib/a.txt'] } });
+    expect(p.questions()['TR-1.kept'].actions).toEqual({ A: { task: 'TR-1', addFiles: ['.env', 'config/secrets.json', 'config/settings.json', 'lib/a.txt'] } });
     expect(p.task().owned_files).toEqual(before);
     // The other way to ask refuses the same files.
     for (const f of ['.env', 'config/secrets.json']) expect(p.addFiles(f).status, f).not.toBe(0);
     expect(p.addFiles('lib/a.txt').stderr).toMatch(/1 path\(s\) look misplaced[^\n]*\n {2}lib\/a\.txt: its folder is not in the repo; did you mean a\.txt\?/);
     expect(p.task().owned_files).toEqual(before);
+  });
+
+  it('GRANT-AUTO-3: a guard file on a new and on an extended rest task is recorded as a review-grant, and the task stays waiting', () => {
+    const { reviewGrants } = require('../../../../plugin/scripts/orchestrator/lib/grantDecision.js');
+    const p = setup({});
+    const [guard, gates] = ['hook-write-guard.mjs', 'gates.mjs'].map((f) => `plugin/scripts/orchestrator/${f}`);
+    const made = p.deferLow('reviewer#1:L1', guard);
+    expect(made.status, made.stdout + made.stderr).toBe(0);
+    expect(made.stdout).toContain(`AUTO-GRANT: TR-1-RV1 got ${guard} as a review-grant`);
+    expect(p.rest()).toMatchObject([{ id: 'TR-1-RV1', status: 'waiting', owned_files: [guard] }]);
+    expect(reviewGrants(p.rest()[0], []).map((g: { path: string }) => g.path)).toEqual([guard]);
+    const more = p.deferLow('reviewer#1:L2', gates);
+    expect(more.status, more.stdout + more.stderr).toBe(0);
+    expect(p.rest()).toMatchObject([{ id: 'TR-1-RV1', status: 'waiting', owned_files: [guard, gates] }]);
+    expect(reviewGrants(p.rest()[0], []).map((g: { path: string }) => g.path)).toEqual([guard, gates]);
+    // One more finding on a recorded file writes no second record.
+    expect(p.deferLow('reviewer#1:L3', guard).status).toBe(0);
+    expect(p.rest()[0].remarks.filter((r: string) => r.includes('files auto-granted'))).toHaveLength(2);
   });
 
   it('on (default): a technical question is refused, a product question is registered', () => {

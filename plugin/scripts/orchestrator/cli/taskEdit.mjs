@@ -864,8 +864,8 @@ function plannedAdd(queue, o, files, { owner = false, existsAtBase }) {
 
 /**
  * GRANT-AUTO-3: what a track's `edit <id> --add-files` says about these files, for its file question (cli/owner.mjs):
- * the same plan and the same misplaced check, so the two ways never differ. A misplaced path is refused by itself; the
- * edit refuses the whole call.
+ * the same plan and the same misplaced check, so the question never gives a file the edit refuses. A misplaced path is
+ * refused by itself; the edit refuses the whole call.
  */
 export function trackFilesPlan(queue, o, files) {
   const misplaced = misplacedPaths(files);
