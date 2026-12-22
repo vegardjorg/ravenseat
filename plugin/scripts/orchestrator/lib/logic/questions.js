@@ -804,7 +804,10 @@ function answerBlock(o, queue, { mark = null } = {}) {
   const sp = [...new Set([...(o.waiting_on ?? []), ...registeredOn(o)])].filter((x) => resolved.has(x));
   if (!sp.length) return null;
   const added = o.split_from ? NaN : Date.parse(o.added_at ?? '');
-  const earlier = (id) => Number.isFinite(added) && !(Date.parse(queue.resolutions?.[id]?.time ?? '') >= added);
+  const earlier = (id) => {
+    const answered = Date.parse(queue.resolutions?.[id]?.time ?? '');
+    return Number.isFinite(added) && (!Number.isFinite(answered) || answered < added);
+  };
   const line = (id) => {
     const q = queue.question?.[id];
     const a = queue.resolutions?.[id];

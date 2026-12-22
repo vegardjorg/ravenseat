@@ -7,10 +7,10 @@
 //   - the five key figures are one line each (name and value), the lines under them in the tooltip and read in place,
 //   - the Statistics sub-tabs and the Settings tabs share one sticky class (.sticky-tabs) with a background, flush at the
 //     top of their scroll box (never under the board's top bar, which sits outside that box).
-// A unit file: statistics.js runs with a stub `el` (a plain tree), only the "+N more" press in jsdom, and no process. The
-// CSS is read as text (tracks start no browser): the checks name the rules the layout rests on.
+// A unit file: statistics.js runs with a stub `el` (a plain tree), no DOM and no process (the "+N more" press runs in
+// queueBoardStatsS1.test.ts). The CSS is read as text (tracks start no browser): the checks name the rules the layout
+// rests on.
 // =============================================================
-// @vitest-environment jsdom
 import { describe, it, expect, beforeEach } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
@@ -136,7 +136,7 @@ describe('Needs attention: one row of chips (BOARD-STATS-COMPACT-1)', () => {
     expect(opened).toContain('decisions');
   });
 
-  it('past three chips the rest fold into "+N more": its tooltip names them, a press shows them and a redraw keeps it', () => {
+  it('past three chips the rest fold into "+N more", and its tooltip names them', () => {
     const strip = S.attentionStrip(data());
     const chips = chipsOf(strip);
     expect(S.ATTENTION_SHOWN).toBe(3);
@@ -145,28 +145,6 @@ describe('Needs attention: one row of chips (BOARD-STATS-COMPACT-1)', () => {
     expect(text(more)).toBe('+1 more');
     expect(more.attr['aria-expanded']).toBe('false');
     expect(more.attr['data-tip']).toBe('Also: Orchestrator 40 % of cost');
-  });
-
-  it('a press on the real button shows the rest, a redraw keeps it, a second press folds it again (jsdom)', () => {
-    const core = readFileSync(join(root, 'board', 'core.js'), 'utf8');
-    // eslint-disable-next-line no-new-func
-    const realEl = new Function('document', `${/\r?\nfunction el\([\s\S]*?\r?\n}\r?\n/.exec(core)![0]}\nreturn el;`)(document);
-    const D = load(realEl);
-    const draw = () => D.attentionStrip(data()) as HTMLElement;
-    const seen = (strip: HTMLElement) => [...strip.querySelectorAll<HTMLElement>('li:not(.stat-attention-rest)')].map((c) => !c.hidden);
-    const strip = draw();
-    const more = strip.querySelector<HTMLButtonElement>('.stat-attention-more')!;
-    expect(seen(strip)).toEqual([true, true, true, false]);
-    more.click();
-    expect(seen(strip)).toEqual([true, true, true, true]);
-    expect([more.getAttribute('aria-expanded'), more.textContent, strip.classList.contains('is-all')]).toEqual(['true', 'Show less', true]);
-    // The row of the next poll is open too (it wraps: .is-all).
-    expect(seen(draw())).toEqual([true, true, true, true]);
-    expect(draw().classList.contains('is-all')).toBe(true);
-    more.click();
-    expect(seen(strip)).toEqual([true, true, true, false]);
-    expect([more.getAttribute('aria-expanded'), more.textContent, strip.classList.contains('is-all')]).toEqual(['false', '+1 more', false]);
-    expect(seen(draw())).toEqual([true, true, true, false]);
   });
 
   it('three or fewer items: no "+N more"', () => {

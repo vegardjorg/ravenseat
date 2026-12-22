@@ -32,6 +32,7 @@ type Stats = {
   // ST-DATA-1: the cost section and the key figures, for the orchestrator part and the 5-hour line.
   costSectionOf: (d: unknown) => HTMLElement;
   topRow: (d: unknown) => HTMLElement;
+  attentionStrip: (d: unknown) => HTMLElement;
   // UX-3: the Open in Settings links.
   SETTING_NAMES: Record<string, string>;
   settingButton: (key: string) => HTMLButtonElement | null;
@@ -53,7 +54,7 @@ beforeAll(() => {
   ].join('\n');
   // A strict indirect eval keeps its top-level names to itself, so the trailer hands them out.
   (0, eval)(
-    `${src}\n;globalThis.__stats = { HELP_TEXTS, graph, barGraph, lineGraph, horizontalGraph, axisMoney, costSectionOf, topRow, SETTING_NAMES, settingButton };`,
+    `${src}\n;globalThis.__stats = { HELP_TEXTS, graph, barGraph, lineGraph, horizontalGraph, axisMoney, costSectionOf, topRow, attentionStrip, SETTING_NAMES, settingButton };`,
   );
   S = (globalThis as any).__stats;
 });
@@ -69,6 +70,85 @@ const costBars = (values: number[]) =>
     summary: 'Cost per day',
     empty: 'No cost logged in the last 14 days.',
   });
+
+// The same row with a stub `el` is in queueBoardStatsCompact.test.ts (a unit file); here the real button is pressed.
+describe('Needs attention: "+N more" pressed', () => {
+  it('a press shows the rest, a redraw keeps it, a second press folds it again', () => {
+    const top = {
+      costAllIn: { merged: 10, usd: 11.82, total_usd: 118.2, direct_median: 7.5, share_pct: 40, warn: true, warn_pct: 35, previous: 13 },
+      waiting: { open: 2, oldest_min: 3000, median: 30, answered: 6, warn: false, oldest_warn: true, oldest_warn_min: 1440 },
+      quota: { used_pct: 30, elapsed_pct: 40, pace_pct: 130, warn: true },
+      fiveHour: { state: 'ok', used_pct: 42 },
+      growing: true,
+    };
+    const draw = () => S.attentionStrip({ windowDays: 14, keyFigures: { inOut: { in: 1.5, out: 2, net: -0.5 } }, sections: { top } });
+    const seen = (strip: HTMLElement) => [...strip.querySelectorAll<HTMLElement>('li:not(.stat-attention-rest)')].map((c) => !c.hidden);
+    const strip = draw();
+    const more = strip.querySelector<HTMLButtonElement>('.stat-attention-more')!;
+    expect(seen(strip)).toEqual([true, true, true, false]);
+    more.click();
+    expect(seen(strip)).toEqual([true, true, true, true]);
+    expect([more.getAttribute('aria-expanded'), more.textContent, strip.classList.contains('is-all')]).toEqual(['true', 'Show less', true]);
+    // The row of the next poll is open too (it wraps: .is-all).
+    expect(seen(draw())).toEqual([true, true, true, true]);
+    expect(draw().classList.contains('is-all')).toBe(true);
+    more.click();
+    expect(seen(strip)).toEqual([true, true, true, false]);
+    expect([more.getAttribute('aria-expanded'), more.textContent, strip.classList.contains('is-all')]).toEqual(['false', '+1 more', false]);
+    expect(seen(draw())).toEqual([true, true, true, false]);
+  });
+});
+
+// One page of "Earlier decisions" with core.js's own el(); the room around it is in queueBoardDecideRefresh.test.ts. It is
+// here because queueBoardDecideTidy.test.ts is a unit file (no DOM).
+describe('earlierBody (board/decide.js): the rows and the pager', () => {
+  const decide = readFileSync(join(CLIENT, 'board', 'decide.js'), 'utf8');
+  const fnOf = (src: string, name: string) => new RegExp(`\\r?\\nfunction ${name}\\([\\s\\S]*?\\r?\\n}\\r?\\n`).exec(src)?.[0];
+  type Row = { id: string; at: string | null; question: string | null; answer: string | null; by: string | null; said: string | null };
+  // eslint-disable-next-line no-new-func
+  const earlierBody = new Function(
+    'document',
+    [
+      elSource,
+      fnOf(statSource, 'guardPageOf'),
+      fnOf(decide, 'earlierMatch'),
+      /\r?\nconst earlierDate = .*/.exec(decide)![0],
+      fnOf(decide, 'earlierBody'),
+      'return earlierBody;',
+    ].join('\n'),
+  )(document) as (rows: Row[], query: string, page: number, go: (p: number) => void) => { page: number; nodes: HTMLElement[] };
+  const row = (over: Partial<Row> = {}): Row => ({ id: 'Q-1', at: '2026-12-01T10:00:00Z', question: 'Which vendor?', answer: 'B', by: 'owner', said: null, ...over });
+  const draw = (rows: Row[], page = 1, go: (p: number) => void = () => {}) => {
+    const box = document.createElement('div');
+    box.append(...earlierBody(rows, '', page, go).nodes);
+    return box;
+  };
+
+  it('the hover text is the owner line, else who answered, else nothing', () => {
+    const title = (over: Partial<Row>) => draw([row(over)]).querySelector('li')!.getAttribute('title');
+    expect(title({ said: 'yes, B' })).toBe('Owner: yes, B');
+    expect(title({})).toBe('By owner');
+    expect(title({ by: null })).toBeNull();
+  });
+
+  it('an archived question and a row without a date say so', () => {
+    const words = [...draw([row({ question: null, at: null })]).querySelectorAll('li span')].map((x) => x.textContent);
+    expect(words).toEqual(['?', 'Q-1', '(question archived)', 'Answer: B']);
+  });
+
+  it('Previous is off on the first page and turns one page back on the second; one page has no pager', () => {
+    const rows = Array.from({ length: 11 }, (_, i) => row({ id: `Q-${i}` }));
+    const turned: number[] = [];
+    const button = (box: HTMLElement, name: string) => box.querySelector<HTMLButtonElement>(`[data-focus="earlier-${name}"]`)!;
+    const first = draw(rows);
+    expect([button(first, 'prev').disabled, button(first, 'next').disabled]).toEqual([true, false]);
+    const second = draw(rows, 2, (p) => turned.push(p));
+    expect([button(second, 'prev').disabled, button(second, 'next').disabled]).toEqual([false, true]);
+    button(second, 'prev').click();
+    expect(turned).toEqual([1]);
+    expect(button(draw(rows.slice(0, 10)), 'prev')).toBeNull();
+  });
+});
 
 describe('graph(): one "?" per card, advice only when crossed', () => {
   it('the title carries one toggletip for the card, and the registry holds its advice', () => {
