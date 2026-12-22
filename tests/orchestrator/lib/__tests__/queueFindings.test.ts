@@ -148,7 +148,7 @@ describe('ravenseat finding (against a temporary queue)', () => {
     const { file: queueFile } = seedQueue(folder, { projects: {} });
     const configFile = path.join(folder, 'queue.config.json');
     fs.writeFileSync(configFile, '{}');
-    const env = { ...process.env, QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile, QUEUE_ROOT: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl') };
+    const env = cleanEnvNoGit({ QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile, QUEUE_ROOT: folder, QUEUE_GIT: folder, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl') });
     const run = (...args: string[]) => {
       const r = spawnSync(process.execPath, [QUEUE_MJS, ...args], { encoding: 'utf8', env, cwd: folder });
       return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
@@ -182,14 +182,13 @@ describe('ravenseat finding (against a temporary queue)', () => {
     );
     const configFile = path.join(folder, 'queue.config.json');
     fs.writeFileSync(configFile, '{}');
-    const env = {
-      ...process.env,
+    const env = cleanEnvNoGit({
       QUEUE_FOLDER: folder,
       QUEUE_CONFIG: configFile,
       QUEUE_ROOT: folder,
       QUEUE_GIT: folder,
       QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
-    };
+    });
     const run = (...args: string[]) => {
       const r = spawnSync(process.execPath, [QUEUE_MJS, ...args], { encoding: 'utf8', env, cwd: folder });
       return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
