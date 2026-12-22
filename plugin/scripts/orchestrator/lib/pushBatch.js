@@ -708,6 +708,9 @@ function chatRowWords(content) {
   return HANDBACK_TEXT.test(text) ? BLIND : text;
 }
 
+/** What a row chatWordScan parses holds: an owner row, a queued message, or a scheduled prompt (OWNER-LINE-AGE-1). */
+const CHAT_SCAN_MARKS = ['human', 'queue-operation', 'queued_command', 'CronCreate', '"scheduled"'];
+
 /**
  * The owner's latest line with "push" in a transcript's JSONL text, and whether a newer owner line came after it (with
  * no word: whether there is any owner line). Rows in file order. A queued (enqueue) row is only a newer line, never a
@@ -716,6 +719,9 @@ function chatRowWords(content) {
  * @returns {{ word: { key: string, at: string, line: string, pos: number }|null, newer: boolean }}
  */
 function chatWordScan(jsonlText) {
+  const { scheduledPrompts } = require('./clients/claude/entries.js');
+  const { isScheduledText } = require('./approval/transcript.js');
+  const scheduled = new Set(); // OWNER-LINE-AGE-1: the scheduled prompts seen so far; a queued row with one is no owner line
   let word = null;
   let newer = false;
   let pos = 0;
@@ -733,8 +739,8 @@ function chatWordScan(jsonlText) {
     pos += Buffer.byteLength(line, 'utf8') + 1;
     if (!line || line[0] !== '{') continue;
     // Only rows that can be the owner's are parsed (a long tool output is skipped unread): an owner row names "human",
-    // a queued message is a queue-operation or a queued_command.
-    if (!line.includes('human') && !line.includes('queue-operation') && !line.includes('queued_command')) continue;
+    // a queued message is a queue-operation or a queued_command. A scheduled prompt's row names CronCreate or "scheduled".
+    if (!CHAT_SCAN_MARKS.some((m) => line.includes(m))) continue;
     let e;
     try {
       e = JSON.parse(line);
@@ -742,8 +748,9 @@ function chatWordScan(jsonlText) {
       continue; // the first line of a tail read is usually cut
     }
     if (!isObject(e) || e.isSidechain === true) continue;
+    for (const p of scheduledPrompts(e)) scheduled.add(p.trim());
     if (e.type === 'queue-operation') {
-      if (e.operation !== 'enqueue') continue;
+      if (e.operation !== 'enqueue' || isScheduledText(e.content, scheduled)) continue;
       const words = typeof e.content === 'string' ? chatRowWords(e.content) : BLIND;
       if (words !== null) newer = true;
       continue;
@@ -756,7 +763,7 @@ function chatWordScan(jsonlText) {
       e.attachment?.type === 'queued_command' &&
       (e.attachment.origin?.kind === 'human' || e.attachment.humanTurn === true)
     ) {
-      if (!meta(e.attachment)) take(e, line, chatRowWords(e.attachment.prompt), e.attachment.timestamp || e.timestamp, start);
+      if (!meta(e.attachment) && !isScheduledText(e.attachment.prompt, scheduled)) take(e, line, chatRowWords(e.attachment.prompt), e.attachment.timestamp || e.timestamp, start);
     }
   }
   return { word, newer };
