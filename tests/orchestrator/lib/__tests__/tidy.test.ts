@@ -6,7 +6,7 @@
 // active-task worktrees stay, also with --yes; a junction's target is never followed; a folder with another link inside
 // is skipped and named; no terminal and no --yes deletes nothing; only `git branch -d`, so an unmerged branch stays;
 // the main checkout is never touched.
-// On Windows the links are junctions (cmd /c mklink /J), elsewhere directory symlinks: the same rule, the link kind the
+// On Windows the links are junctions (fs.symlinkSync, no process), elsewhere directory symlinks: the same rule, the link kind the
 // platform has.
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
@@ -47,8 +47,7 @@ afterAll(() => {
 
 /** A link to a folder: a junction on Windows (as prepare-track makes), a directory symlink elsewhere. */
 function link(at: string, target: string) {
-  if (WIN) execFileSync('cmd', ['/c', 'mklink', '/J', at, target], { stdio: 'pipe' });
-  else fs.symlinkSync(target, at, 'dir');
+  fs.symlinkSync(target, at, WIN ? 'junction' : 'dir');
 }
 
 /**
