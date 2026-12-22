@@ -191,7 +191,8 @@ function merge(previous, next, now = Date.now()) {
 
 // ---- Lifted by a measurement (LIMIT-MARK-MEASURED-1) ---------------------------------------------------------------
 // The quota can be reset early, and the reset time saved with the pause does not show it. The status line's reading
-// (rate-limits.json, lib/rateLimits.js) does: measured after the latest hit and below 100 % ends the queue-wide pause.
+// does: measured after the latest hit and below 100 % ends the queue-wide pause. Only the bound orchestrator session's
+// own reading counts (rate-limits.json `bound`, lib/rateLimits.js withBound, with the time each window was measured).
 // A record under accounts belongs to another account, so the reading never touches it.
 
 /** The windows the status line measures, with their names in the pulse. */
@@ -203,45 +204,59 @@ function typesOf(rec) {
 }
 
 /**
- * The reading that ends the queue-wide pause, or null when the pause holds (or none is on). It must be newer than the
- * latest hit and show each window that was hit below 100 %; a limit of unknown type needs every measured window below
- * 100 %, and at least one measured.
+ * The reading that ends the queue-wide pause, or null when the pause holds (or none is on). Each window that was hit must
+ * be measured after the latest hit (not in the future) and below 100 %; a limit of unknown type needs that of every
+ * window in the reading, and at least one. A window whose own reset has passed is no reading.
  * @param {object|null} rec the saved record
- * @param {object|null} observed the host's own reading (rateLimits.readObserved)
+ * @param {object|null} observed the bound session's reading (observedFor)
  * @returns {{ time: string, type: string|null, windows: { name: string, percent: number }[] } | null}
  */
 function liftedBy(rec, observed, now = Date.now()) {
   if (!isActive(rec, now)) return null;
-  const measuredAt = Date.parse(observed?.time);
-  if (!Number.isFinite(measuredAt)) return null;
   const hitAt = Date.parse(rec.last ?? rec.at);
-  if (!Number.isFinite(hitAt) || measuredAt <= hitAt) return null;
-  const percent = (key) => (Object.hasOwn(WINDOWS, key) ? number(observed[key]?.used_percentage) : null);
+  if (!Number.isFinite(hitAt)) return null;
+  const windows = {};
+  for (const key of Object.keys(WINDOWS)) {
+    const w = observed?.[key];
+    const percent = number(w?.used_percentage);
+    if (percent === null || (number(w.resets_at) !== null && w.resets_at * 1000 <= now)) continue;
+    const at = Date.parse(w.measured);
+    windows[key] = { percent, at, low: Number.isFinite(at) && at > hitAt && at <= now && percent < 100 };
+  }
   const types = typesOf(rec);
-  const measured = Object.keys(WINDOWS).filter((key) => percent(key) !== null);
-  const needed = [...new Set([...types.filter((t) => t !== null), ...(types.includes(null) ? measured : [])])];
-  if (!needed.length || !needed.every((key) => percent(key) !== null && percent(key) < 100)) return null;
-  return { time: observed.time, type: rec.type ?? null, windows: needed.map((key) => ({ name: WINDOWS[key], percent: percent(key) })) };
+  const needed = [...new Set([...types.filter((t) => t !== null), ...(types.includes(null) ? Object.keys(windows) : [])])];
+  if (!needed.length || !needed.every((key) => Object.hasOwn(windows, key) && windows[key].low)) return null;
+  return {
+    time: new Date(Math.min(...needed.map((key) => windows[key].at))).toISOString(),
+    type: rec.type ?? null,
+    windows: needed.map((key) => ({ name: WINDOWS[key], percent: windows[key].percent })),
+  };
 }
 
-/** The host's own reading in `folder`, read only while a queue-wide pause is on. Null (the pause holds) when there is none. */
+/**
+ * The reading that may lift the pause: the bound orchestrator session's own (orchestrator.json session_id), written by
+ * the host's client. Read only while a queue-wide pause is on. Null (the pause holds) when there is none.
+ */
 function observedFor(folder, rec, now = Date.now()) {
   if (!isActive(rec, now)) return null;
   try {
-    return require('./rateLimits.js').readObserved(folder);
+    const session = readCursor(folder)?.session_id;
+    const bound = require('./rateLimits.js').readObserved(folder)?.bound;
+    return session && bound?.session === session ? bound : null;
   } catch {
     return null; // error-ignored: no reading, so the pause holds
   }
 }
 
 /**
- * Removes the queue-wide record when a reading ends it (the accounts still paused stay). Reads the file again, so a hit
- * saved just now is not lost. Returns the reading (liftedBy), or null when nothing was removed.
+ * Removes the queue-wide record when a reading ends it (the accounts still paused stay). The record is read again and
+ * compared right before the removal: when a hit was saved in between, nothing is removed and the next pulse decides.
+ * Returns the reading (liftedBy), or null when nothing was removed.
  */
 function dropLifted(folder, now = Date.now()) {
   const rec = read(folder);
   const lift = liftedBy(rec, observedFor(folder, rec, now), now);
-  if (!lift) return null;
+  if (!lift || JSON.stringify(read(folder)) !== JSON.stringify(rec)) return null;
   if (pausedAccounts(rec, now).length) write(folder, { accounts: rec.accounts });
   else clear(folder);
   return lift;

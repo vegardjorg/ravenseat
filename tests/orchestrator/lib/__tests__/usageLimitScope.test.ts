@@ -74,13 +74,17 @@ describe('saving and reading per account', () => {
 describe('a newer measurement below 100 % lifts the queue-wide pause (LIMIT-MARK-MEASURED-1)', () => {
   const MIN = 60_000;
   const LATER = NOW + 30 * MIN;
-  /** A saved status line reading, `min` minutes after the limit was hit. */
-  const reading = (min: number, week: number | null, five: number | null = null) => ({
-    time: new Date(NOW + min * MIN).toISOString(),
-    five_hour: five === null ? null : { used_percentage: five, resets_at: null },
-    seven_day: week === null ? null : { used_percentage: week, resets_at: Math.floor(NOW / 1000) + 30 * 3600 },
-    client: 'claude',
-  });
+  /** The bound session's reading (rateLimits.js withBound), measured `min` minutes after the limit was hit. */
+  const reading = (min: number, week: number | null, five: number | null = null) => {
+    const measured = new Date(NOW + min * MIN).toISOString();
+    return {
+      session: 'orch-1',
+      seen: new Date(LATER).toISOString(),
+      five_hour: five === null ? null : { used_percentage: five, resets_at: null, measured },
+      // The same reset as the pause: an early reset of the quota does not move it.
+      seven_day: week === null ? null : { used_percentage: week, resets_at: Math.floor(NOW / 1000) + 30 * 3600, measured },
+    };
+  };
   const hitAgain = (min: number, type: string, hours: number) => ({ ...limit(hours, type), at: new Date(NOW + min * MIN).toISOString() });
   const stops = (rec: unknown, observed: unknown) =>
     G.startGuard({ tasks: [], limits: {} }, {}, { now: LATER, usageLimit: rec, observed })?.stop === 'usageLimit';
@@ -97,8 +101,9 @@ describe('a newer measurement below 100 % lifts the queue-wide pause (LIMIT-MARK
   });
 
   it('no reading, an unreadable one or one without that window keeps the pause', () => {
-    for (const bad of [null, 'text', {}, { ...reading(10, 1), time: 'never' }, reading(10, null, 3), { ...reading(10, 1), seven_day: { used_percentage: '1' } }])
-      expect(stops(limit(30), bad)).toBe(true);
+    const week = reading(10, 1).seven_day;
+    const bad = [null, 'text', {}, reading(10, null, 3), ...[{ measured: 'never' }, { measured: null }, { used_percentage: '1' }].map((x) => ({ ...reading(10, 1), seven_day: { ...week, ...x } }))];
+    for (const x of bad) expect(stops(limit(30), x)).toBe(true);
     // A limit type the status line has no window for is never lifted by another window.
     expect(stops(limit(30, 'seven_day_opus'), reading(10, 1, 1))).toBe(true);
     // A record with no usable time cannot be compared.
@@ -145,7 +150,13 @@ describe('a newer measurement below 100 % lifts the queue-wide pause (LIMIT-MARK
     expect(text).toContain('weekly limit');
     expect(text).toContain('lifted');
     expect(text).toContain('weekly window at 1 %');
-    expect(text).toContain(UL.whenText({ until: reading(10, 1).time }));
+    expect(text).toContain(UL.whenText({ until: new Date(NOW + 10 * MIN).toISOString() }));
+  });
+
+  it('a time in the future, or a window whose reset has passed, is no reading', () => {
+    expect(stops(limit(30), reading(31, 1))).toBe(true); // LATER is 30 minutes after the hit
+    const passed = reading(10, 1);
+    expect(stops(limit(30), { ...passed, seven_day: { ...passed.seven_day, resets_at: LATER / 1000 } })).toBe(true);
   });
 });
 
