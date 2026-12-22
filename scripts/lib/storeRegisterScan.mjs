@@ -151,6 +151,7 @@ export const ELSEWHERE = {
   // A track's scratchpad and a review package folder: generic names, so each is excused only in the scripts that use it.
   'track-result.md': ['a track scratchpad', ['cli/ask.mjs', 'cli/draftResult.mjs', 'lib/clients/antigravity/index.js', 'lib/clients/codex/index.js', 'lib/logic/attempt.js', 'lib/logic/resume.js', 'lib/tidy.js', 'lib/trackLauncher.js']],
   'gates.log': ['a track scratchpad (cli/draftResult.mjs --log default)', ['cli/draftResult.mjs']],
+  'judgement.json': ["a track scratchpad, read beside the track's report (cli/merge/receive.mjs)", ['cli/merge/receive.mjs']],
   'bundle.md': ['an ask bundle in the scratchpad (cli/ask.mjs)', ['cli/ask.mjs']],
   'context-pack.md': ['a track scratchpad (lib/contextPack.js)', ['lib/contextPack.js']],
   'queue-track-fill.md': ['the scratchpad (cli/run.mjs)', ['cli/run.mjs']], 'queue-common.md': ['the scratchpad (cli/run.mjs)', ['cli/run.mjs']],
