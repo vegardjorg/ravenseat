@@ -1,0 +1,1 @@
+Fixed: A batch merge no longer lands a task that was parked, blocked, set back or given new commits while its gate ran; the rest is gated once more without it. It also leaves out a task with an open fix round, and waits up to 30 s for a merge lock held for a moment.

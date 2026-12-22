@@ -11,11 +11,13 @@
 // in that order). Moved as it was: same output, exit codes and files. mergeChecks is cmdMerge up to the plan, cut at
 // that seam; it returns null where cmdMerge returned, else what the steps read.
 //
-// Used by: cli/merge.mjs (cmdMerge).
+// BATCH-RECHECK-1: merge --batch's look at each task right before it lands is here too (landingStops, fixRoundStop).
+//
+// Used by: cli/merge.mjs (cmdMerge, merge --batch).
 // Tested in: __tests__/queueBaseGate.test.ts, __tests__/queueMergeResume.test.ts, __tests__/queueGateEvidence.test.ts,
 //   __tests__/redteam/focusStop-cli.test.ts, __tests__/redteam/fixTest-cli.test.ts, __tests__/redteam/secretAtReceive-cli.test.ts,
 //   __tests__/reviewItemsFlow.test.ts, __tests__/catalogChecksFlow.test.ts, __tests__/redteam/rt13-outside-files.test.ts,
-//   __tests__/receiveGateDeferred.test.ts.
+//   __tests__/receiveGateDeferred.test.ts, lib/__tests__/batchRecheck.test.ts, __tests__/batchRecheckFlow.test.ts.
 // =============================================================
 
 import { spawnSync } from 'node:child_process';
@@ -259,6 +261,71 @@ export function receiveRunningStop(id, { folder = FOLDER, alive = null } = {}) {
     `its receive is still running (pid ${held.pid}, since ${held.at ?? '?'}) and can still add a reviewer; ` +
     `wait until that receive has ended, then merge`
   );
+}
+
+/**
+ * BATCH-RECHECK-1: why a task's fix round keeps it out of a batch, or null: its agent runs (conflicts.js liveAttempt),
+ * or the last round was started after everything receive has recorded, so what it fixes is not in the received tip. A
+ * continue round opens no attempt, so the time is the only sign of it. `ravenseat merge <id>` is not held by this.
+ */
+export function fixRoundStop(o, { now = Date.now() } = {}) {
+  const ms = (t) => (typeof t === 'number' ? t : Date.parse(t ?? ''));
+  const last = Array.isArray(o?.resumed) ? o.resumed.at(-1) : null;
+  const received = [o?.report_received, o?.review_at, o?.t_receive, o?.gate_check?.at].map(ms).filter(Number.isFinite);
+  const open = ms(last?.time) > Math.max(0, ...received);
+  if (!open && !require('./lib/logic/conflicts.js').liveAttempt(o, now)) return null;
+  return `${last ? `round ${last.round ?? '?'} (started ${last.time ?? '?'})` : 'its agent'} is not finished and received yet (${CLI} receive ${o.id} first)`;
+}
+
+/** Open review items that stop a merge, as merge and merge --batch read them on the task: a reason, or null. */
+export function reviewItemsStop(o) {
+  return RI.stopOn(CONFIG) && !require('./lib/mergeGuard.js').reviewItemsSoft(o, CONFIG) && RI.refusalLines(o, { cli: CLI }) ? 'open review items' : null;
+}
+
+/**
+ * BATCH-RECHECK-1: which tasks of a green batch may no longer land, with the reason each: what can have changed while the
+ * gate ran (a hold, the status, a block, an owner question, a running receive or fix round, new review items, a moved
+ * branch). The batch's own rules (lib/batchMerge.js eligibility) on the queue as it is now. No git and no queue read here.
+ * @param {{ id: string, tip: string }[]} landed  the tasks in the batch, each with the tip the gate ran on
+ * @param {{ tasks: object[], resolved?: string[], tipOf: (c: object) => string|null, receiving?: (id: string) => string|null }} x
+ * @returns {{ id: string, reason: string }[]}
+ */
+export function landingStops(landed, { tasks, resolved = [], tipOf, receiving = () => null }) {
+  const BM = require('./lib/batchMerge.js');
+  const { mergeWaitingOn } = require('./lib/logic/conflicts.js');
+  const out = [];
+  for (const c of landed) {
+    const o = tasks.find((x) => x.id === c.id);
+    const tip = tipOf(c);
+    const facts = {
+      tip, ahead: 1, identityStop: receiving(c.id) ?? fixRoundStop(o), blockCode: L.openBlockOf(o)?.code ?? null, ownerWaits: mergeWaitingOn(o, resolved),
+    };
+    const reason = !o
+      ? 'it is no longer in the queue'
+      : (BM.eligibility(o, facts).reason ??
+        (tip === c.tip ? null : `its branch has new commits since the gate (${String(c.tip).slice(0, 12)} -> ${String(tip).slice(0, 12)}; ${CLI} receive ${o.id} first)`) ??
+        reviewItemsStop(o));
+    if (reason) out.push({ id: c.id, reason });
+  }
+  return out;
+}
+
+/**
+ * BATCH-RECHECK-1: what the batch says when landingStops stopped some of it: a line per stopped task, then what happens
+ * to the rest. The rest never lands on the batch's gate: that was green for the whole set, so the rest alone is not
+ * proven. `again`: this run gates the rest once more. Pure.
+ */
+export function landingStopLines({ stopped, rest, again, base, cli = CLI }) {
+  const out = stopped.map((s) => `NOT MERGED ${s.id}: ${s.reason}.`);
+  const without = stopped.map((s) => s.id).join(', ');
+  const why = `${base} is untouched. The gate was green for the whole batch, not for a part of it`;
+  if (!rest.length) out.push(`${base} is untouched: no other task was in the batch.`);
+  else if (again) out.push(`${why}, so for ${rest.join(', ')}: the gate runs once more, without ${without}.`);
+  else {
+    const next = rest.length > 1 ? `${cli} merge --batch ${rest.join(' ')}` : `${cli} merge ${rest[0]}`;
+    out.push(`${why}, so ${rest.join(', ')} ${rest.length > 1 ? 'stay' : 'stays'} in review: ${next}`);
+  }
+  return out;
 }
 
 /** The time limit of one fast-forward of the base in the main checkout (git and its post-merge hook). */
@@ -544,11 +611,12 @@ export async function mergeChecks() {
   });
   // One merge at a time (review 2026-11-02, M8), before anything reads git or the queue for the merge.
   const lockCtl = takeMergeLock(id, { resume });
-  const o = read().tasks.find((x) => x.id === id);
-  if (!o) die(`Unknown task ${id}`);
-  // Before the status check, so nobody sets a half-received task to review by hand to get past it.
+  // Before the status check, so nobody sets a half-received task to review by hand to get past it. Before the task is
+  // read too (BATCH-RECHECK-1): a receive that ends in between has written its record by then, so the read below has it.
   const receiving = receiveRunningStop(id);
   if (receiving) die(`RECEIVE RUNNING: ${id} is not merged: ${receiving}. Nothing was done.`);
+  const o = read().tasks.find((x) => x.id === id);
+  if (!o) die(`Unknown task ${id}`);
   const branch = o.branch ?? branchFor(id);
   const branchTip = git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]);
   // An unfinished merge, rebase, cherry-pick or revert in the main checkout refuses the merge and the resume (M6).

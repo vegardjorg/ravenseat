@@ -46,11 +46,11 @@ import { registerReviewItems, reviewReports } from './reviewItem.mjs';
 import { receiveIntake, receivePackage } from './merge/receive.mjs';
 import { catalogRulesFor, receiveEvidence } from './merge/receiveChecks.mjs';
 import { receiveRecord } from './merge/receiveRecord.mjs';
-import { fastForward, mergeChecks, receiveRunningStop } from './merge/mergeChecks.mjs';
+import { fastForward, fixRoundStop, landingStopLines, landingStops, mergeChecks, receiveRunningStop, reviewItemsStop } from './merge/mergeChecks.mjs';
 import { mergeSteps, stagingCopy } from './merge/mergeSteps.mjs';
 import { afterMerge, qaAfterMergeStep, tidyAfterMerge } from './merge/afterMerge.mjs';
 import { GE_MODE, stopOnDrift, trackEvidenceQuery, trackGates } from './merge/evidence.mjs';
-import { containsCommit, gitPathOf, ML, takeMergeLock } from './merge/lock.mjs';
+import { containsCommit, gitPathOf, LOCK_WAIT_MS, ML, takeMergeLock } from './merge/lock.mjs';
 import * as BLOCKS from './merge/blocks.mjs';
 import { parseMergeArgs, unknownFlagLine } from './merge/mergeFlags.mjs';
 import { triggerAutoPush } from './autoPush.mjs';
@@ -173,6 +173,8 @@ export function cmdDeliveries() {
 // stdout (lib/batchMerge.js gateVerdict: cut off, exit 3, 4 or 7, a stall or a budget stop is no verdict, never a
 // culprit search); the red-files runs go through `ravenseat heavy` (a gate queue slot, no shell here); a task whose
 // receive gate was deferred or stopped at its budget joins the batch (receiveWaived), as receive's line says.
+// BATCH-RECHECK-1: a task stopped while the gate ran (a hold, a block, another status, a new commit, a fix round) does not
+// land: finishBatch asks again under the lock right before the fast-forward, and the rest is gated once more without it.
 
 /**
  * The bounds of the batch's child processes (BM-2c, the wait-bounds guard): a git call, the full gate (gates.mjs has its
@@ -289,12 +291,14 @@ function ownerRowsStop(id, { write, queue = null }) {
  * ruled out (D+, an open block, no commits ahead, a red or missing gate, ...) costs no full git diff, no review read and
  * no owner log check. Each check sees every fact eligibility reads before the reason it can give, so the reason is the
  * one the full facts would give; a task that is out has only the facts up to its reason (eligibility reads no more).
+ * `receiving`: receiveRunningStop's answer, when the caller asked before it read `o` (BATCH-RECHECK-1).
  */
-function batchFacts(o, tasks, { register, shared = batchShared() }) {
+function batchFacts(o, tasks, { register, shared = batchShared(), receiving = receiveRunningStop(o.id) }) {
   const branch = o.branch ?? branchFor(o.id);
   const tip = gitOut(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]);
   // MERGE-RECEIVE-RUNNING-1: a live receive stops the task as early as the identity does (eligibility gives the text).
-  const f = { branch, tip, identityStop: shared.identityStop ?? receiveRunningStop(o.id) };
+  // BATCH-RECHECK-1: so does a fix round that is not received yet (the plan, the run and the pulse's MERGE BATCH item).
+  const f = { branch, tip, identityStop: shared.identityStop ?? receiving ?? fixRoundStop(o) };
   if (!tip) return f;
   f.ahead = Number(gitOut(['rev-list', '--count', `refs/heads/${BASE}..${tip}`]) ?? 0);
   f.blockCode = L.openBlockOf(o)?.code ?? null;
@@ -389,7 +393,7 @@ function batchFacts(o, tasks, { register, shared = batchShared() }) {
     if (gate.stale) f.reviewStop = `review stale, receive again: commits after the review (${CLI} receive ${o.id}; a delta review covers only the new commits)`;
     else if (RI.gateLines(o.id, gate, { cli: CLI }) && !MG.reviewGateSoft(gate, CONFIG)) f.reviewStop = 'the review gate is not met (a reviewer missing or a high finding)';
   }
-  if (!f.reviewStop && RI.stopOn(CONFIG) && !MG.reviewItemsSoft(fresh, CONFIG) && RI.refusalLines(fresh, { cli: CLI })) f.reviewStop = 'open review items';
+  f.reviewStop ??= reviewItemsStop(fresh);
   const WI = require('./lib/wiringItems.js');
   if (WI.stopOn(CONFIG) && WI.refusalLines(fresh, { cli: CLI, base: BASE })) {
     if (WI.doneStopOn(CONFIG)) f.wiringOpen = Math.max(1, (fresh.wiring ?? []).filter((x) => x?.status === 'open').length);
@@ -630,8 +634,12 @@ async function cmdMergeBatch() {
   const heldSplit = RH.splitHeld(chosen, { cli: CLI, what: 'merge --batch' });
   for (const l of heldSplit.lines) say(l);
   let stale = 0;
-  for (const o of heldSplit.keep) {
-    const f = batchFacts(o, tasks, { register: !plan, shared });
+  for (const listed of heldSplit.keep) {
+    // BATCH-RECHECK-1: a run asks for a running receive first and reads the task after it, so a receive that recorded and
+    // ended since the queue was read above is seen (the plan changes nothing, so it keeps the one read).
+    const receiving = receiveRunningStop(listed.id);
+    const o = plan ? listed : (read().tasks.find((x) => x.id === listed.id) ?? listed);
+    const f = batchFacts(o, tasks, { register: !plan, shared, receiving });
     let e = BM.eligibility(o, f);
     const capped = e.ok ? BM.staleCap(f.gate, stale, setup.maxStale) : null;
     if (capped) e = { ok: false, reason: capped };
@@ -707,13 +715,19 @@ async function cmdMergeBatch() {
   const offExit = BM.releaseOnExit(FOLDER, { name: BM.BATCH_RUN_LOCK });
   try {
     console.log(`BATCH GATE ${gateSet.kind}${gateSet.cls ? ` (class ${gateSet.cls})` : ''}: ${gateSet.why}.`);
-    // BATCH-CLOG-1: this run in the auto batch's memory, so a batch that does not land is not started again on this head.
-    const track = BM.batchRunTracker(FOLDER, { base: mainHead, kind: gateSet.kind, estSec: fit.estSec });
-    track.begin(candidates.slice(0, setup.maxSize).map((c) => c.id)); // the packing writes the exact tasks before the gate
-    const result = await runBatchGated({ candidates, setup, mainHead, folder, message, gateSet, track });
-    track.end(result);
-    landBatch({ result, mainHead, gateSet });
-    if (result.tip && containsCommit(result.tip, `refs/heads/${BASE}`)) track.landed();
+    // BATCH-RECHECK-1: a task stopped while the gate ran leaves the batch, and the rest is gated once more in this run
+    // (as after a culprit): the pulse starts no second batch with them on this base head. Once, so a run stays bounded.
+    let pool = candidates;
+    for (let regate = true; pool.length; regate = false) {
+      // BATCH-CLOG-1: this run in the auto batch's memory, so a batch that does not land is not started again on this head.
+      const track = BM.batchRunTracker(FOLDER, { base: mainHead, kind: gateSet.kind, estSec: fit.estSec });
+      track.begin(pool.slice(0, setup.maxSize).map((c) => c.id)); // the packing writes the exact tasks before the gate
+      const result = await runBatchGated({ candidates: pool, setup, mainHead, folder, message, gateSet, track });
+      track.end(result);
+      const rest = landBatch({ result, mainHead, gateSet, regateMin: regate ? setup.minSize : null });
+      if (result.tip && containsCommit(result.tip, `refs/heads/${BASE}`)) track.landed();
+      pool = candidates.filter((c) => rest.includes(c.id));
+    }
   } finally {
     offExit();
     BM.releaseAutoLock(FOLDER, { name: BM.BATCH_RUN_LOCK });
@@ -906,8 +920,11 @@ async function runBatchGated({ candidates, setup, mainHead, folder, message, gat
   }
 }
 
-/** After the gate: the culprits' blocks, then (green part only) the fast-forward, the base verdict, done, the cleanup. */
-function landBatch({ result, mainHead, gateSet = null }) {
+/**
+ * After the gate: the culprits' blocks, then (green part only) the fast-forward, the base verdict, done, the cleanup.
+ * Returns the ids to gate again (finishBatch), else an empty list.
+ */
+function landBatch({ result, mainHead, gateSet = null, regateMin = null }) {
   const kind = gateSet?.kind ?? 'full';
   console.log(`Gate runs: ${result.gateRuns} ${kind}, ${result.fileRuns} with only the red files.`);
   // The culprits: an open gate-red block each, so the fix round is the next step (they stay in review, unmerged).
@@ -928,28 +945,37 @@ function landBatch({ result, mainHead, gateSet = null }) {
     console.log(`NOT MERGED: ${result.stop ?? 'nothing landed'}. ${BASE} is untouched at ${short(mainHead)}.`);
     recordBaseRed(result, mainHead, gateSet);
     process.exitCode = 1;
-    return;
+    return [];
   }
   // BM-LOCK-SHORT-1: the merge lock from here on only (the fast-forward, the verdict, done, the cleanup); the gates ran
   // without it. A merge holding it now lands nothing of the batch: it may move the base, so the next run packs again.
+  // BATCH-RECHECK-1: a lock held for a moment is waited for (lock.mjs LOCK_WAIT_MS), as long as the base has not moved.
+  const holderText = (got) => {
+    const h = got.holder;
+    return h ? `${h.command ?? 'merge'} ${h.task ?? '?'} (pid ${h.pid ?? '?'} on ${h.host ?? '?'})` : `another process (${got.seen ?? 'no holder seen'})`;
+  };
   const lockCtl = takeMergeLock(BATCH_KEY, {
     resume: false,
+    wait: {
+      waitMs: LOCK_WAIT_MS,
+      giveUp: () => gitOut(['rev-parse', '--verify', `refs/heads/${BASE}`]) !== mainHead,
+      onWait: (got) => console.log(`The merge lock is held by ${holderText(got)}: the green batch is waiting up to ${LOCK_WAIT_MS / 1000} s for it.`),
+    },
     onHeld: (got) => {
-      const h = got.holder;
-      const who = h ? `${h.command ?? 'merge'} ${h.task ?? '?'} (pid ${h.pid ?? '?'} on ${h.host ?? '?'})` : `another process (${got.seen ?? 'no holder seen'})`;
       console.log(
-        `NOT MERGED: the merge lock is held by ${who} at the batch's fast-forward. ${BASE} is untouched at ${short(mainHead)}; ` +
+        `NOT MERGED: the merge lock is held by ${holderText(got)} at the batch's fast-forward. ${BASE} is untouched at ${short(mainHead)}; ` +
           `${result.landed.map((c) => c.id).join(', ')} stay in review: run ${CLI} merge --batch again once that merge is done.`,
       );
       process.exitCode = 1;
       return null;
     },
   });
-  if (!lockCtl) return;
+  if (!lockCtl) return [];
   const notMerged = (why) => {
     console.log(`NOT MERGED: ${why}`);
     process.exitCode = 1;
     lockCtl.release();
+    return [];
   };
   // Checked again under the lock, as the start checked them without it: another batch cut off after its gate while this
   // one ran (its state is resumed first), and a git operation left open in the main checkout.
@@ -998,9 +1024,24 @@ function landBatch({ result, mainHead, gateSet = null }) {
   if (!ML.writeState(FOLDER, state)) {
     console.log(`NOT MERGED: the batch merge state could not be written in ${FOLDER}, so a cut-off merge could not be resumed. ${BASE} is untouched.`);
     process.exitCode = 1;
-    return;
+    return [];
   }
-  finishBatch(state, lockCtl);
+  return finishBatch(state, lockCtl, { regateMin }) ?? [];
+}
+
+/**
+ * BATCH-RECHECK-1: landingStops on the queue and the branches as they are now (the caller holds the merge lock). The
+ * receive claims are read before the queue, so a receive that ends in between has its record in the read.
+ */
+function stoppedNow(landed) {
+  const receiving = new Map(landed.map((c) => [c.id, receiveRunningStop(c.id)]));
+  const { tasks, resolved } = read();
+  return landingStops(landed, {
+    tasks,
+    resolved,
+    receiving: (id) => receiving.get(id),
+    tipOf: (c) => gitOut(['rev-parse', '-q', '--verify', `refs/heads/${c.branch}`]),
+  });
 }
 
 /**
@@ -1054,8 +1095,11 @@ function resumeBatch(lockCtl) {
  * The steps after a green batch gate, each recorded in the merge state as it ends so a cut-off run resumes where it
  * stopped: ff (the fast-forward, only from the base the batch was packed on), verdict (the base gate's record), done (per
  * task: `set <id> done` as the solo merge's done step runs it, then the done record afterMerge writes), tidy.
+ * BATCH-RECHECK-1: right before the fast-forward, also on a resume, each task is asked once more whether it may land. One
+ * that may not stops the whole batch (its gate proved the set, not a part); with at least `regateMin` tasks left their
+ * ids are returned, for the caller to gate again.
  */
-function finishBatch(state, lockCtl) {
+function finishBatch(state, lockCtl, { regateMin = null } = {}) {
   const save = () => ML.writeState(FOLDER, state);
   const mark = (step) => {
     if (!state.steps_done.includes(step)) state.steps_done.push(step);
@@ -1090,6 +1134,19 @@ function finishBatch(state, lockCtl) {
         console.log(`${own}\nThe green batch is kept: ${CLI} merge --batch --resume lands it once that is settled (no gate runs again).`);
         process.exitCode = 1;
         return;
+      }
+      const stopped = stoppedNow(state.landed);
+      if (stopped.length) {
+        const rest = ids.filter((id) => !stopped.some((s) => s.id === id));
+        const again = regateMin != null && rest.length >= regateMin;
+        lockCtl.onSignal = null; // or Ctrl-C in the next gate would write this batch's state again
+        ML.clearState(FOLDER, BATCH_KEY);
+        for (const l of landingStopLines({ stopped, rest, again, base: BASE })) console.log(l);
+        for (const s of stopped) logTime(s.id, 'batch-stopped', `tip ${short(state.landed.find((c) => c.id === s.id)?.tip)}: ${s.reason}`);
+        lockCtl.release();
+        if (again) return rest;
+        process.exitCode = 1;
+        return [];
       }
       // AUD-B6-3 (audit bolk 6, 2.8): the solo merge's fast-forward (mergeChecks.mjs fastForward: a time limit and a
       // retry on a lock or a busy index) when the base is checked out; else an update-ref from the packed base.

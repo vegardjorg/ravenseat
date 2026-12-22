@@ -8,7 +8,7 @@
 //
 // Used by: cli/merge/mergeChecks.mjs, cli/merge/mergeSteps.mjs, cli/merge/afterMerge.mjs.
 // Tested in: lib/__tests__/mergeLock.test.ts, __tests__/queueMergeResume.test.ts, __tests__/redteam/rt07-interrupted.test.ts,
-//   __tests__/redteam/mergeTipLock.test.ts.
+//   __tests__/redteam/mergeTipLock.test.ts, lib/__tests__/batchRecheck.test.ts (waitForLock).
 // =============================================================
 
 import path from 'node:path';
@@ -47,15 +47,40 @@ export function mergeCommitFor(tip, base) {
 }
 
 /**
+ * BATCH-RECHECK-1: how long a green batch waits for the merge lock. A holder that leaves the base alone (a merge that is
+ * refused, a sync, a stop) is done within seconds; one that runs its own gates takes minutes and then moves the base, so
+ * the batch must be packed again whatever it waits.
+ */
+export const LOCK_WAIT_MS = 30_000;
+const LOCK_POLL_MS = 250;
+const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/**
+ * Tries `take` (ML.acquire's answer) until it is ok, `waitMs` has gone or `giveUp()` says that waiting is no use.
+ * onWait(got) is called once, before the first pause. now and sleep: for the unit tests.
+ */
+export function waitForLock(take, { waitMs = LOCK_WAIT_MS, giveUp = () => false, onWait = () => {}, now = Date.now, sleep = sleepMs } = {}) {
+  const until = now() + waitMs;
+  let got = take();
+  for (let first = true; !got.ok && now() < until && !giveUp(); first = false) {
+    if (first) onWait(got);
+    sleep(Math.min(LOCK_POLL_MS, Math.max(1, until - now())));
+    got = take();
+  }
+  return got;
+}
+
+/**
  * Takes the merge lock (one ravenseat merge at a time per data folder) and makes sure it is released however the process ends:
  * a normal end, die()/process.exit (the 'exit' handler), an uncaught error (also 'exit') and Ctrl-C or a kill
  * (the signal handlers, which also record the interruption in the merge state). A hard crash (power, kill -9) leaves
  * the lock behind; the next merge sees that its pid is gone and takes it over.
  * onHeld (BM-LOCK-SHORT-1, merge --batch at its fast-forward): called with acquire's answer when another merge holds
  * the lock, and its result returned, instead of the stop; without it a held lock stops the command as before.
+ * wait (BATCH-RECHECK-1): waitForLock's options, for a caller with a finished gate to lose; without it no wait.
  */
-export function takeMergeLock(id, { resume, onHeld = null }) {
-  const got = ML.acquire(FOLDER, { task: id, command: resume ? 'merge --resume' : 'merge' });
+export function takeMergeLock(id, { resume, onHeld = null, wait = null }) {
+  const got = waitForLock(() => ML.acquire(FOLDER, { task: id, command: resume ? 'merge --resume' : 'merge' }), wait ?? { waitMs: 0 });
   if (!got.ok && onHeld) return onHeld(got);
   if (!got.ok) die(ML.heldMessage({ file: got.file, holder: got.holder, ravenseat: CLI, id }));
   if (got.tookOver) {
@@ -66,19 +91,27 @@ export function takeMergeLock(id, { resume, onHeld = null }) {
     );
   }
   const ctl = { lock: got.lock, released: false, onSignal: null };
+  const listeners = [];
   ctl.release = () => {
     if (ctl.released) return;
     ctl.released = true;
+    // BATCH-RECHECK-1: a batch can take the lock twice in one process. A given-back lock's handlers go, or its signal
+    // handler (first in line) would end the process before the second one noted the interruption.
+    for (const [name, fn] of listeners) process.off(name, fn);
     try {
       ML.release(FOLDER, ctl.lock);
     } catch {
       /* a lock that cannot be removed is taken over as stale by the next merge (the pid is gone) */
     }
   };
-  process.on('exit', ctl.release);
+  const listen = (name, fn) => {
+    process.on(name, fn);
+    listeners.push([name, fn]);
+  };
+  listen('exit', ctl.release);
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     try {
-      process.on(sig, () => {
+      listen(sig, () => {
         if (ctl.onSignal) ctl.onSignal(sig);
         ctl.release();
         process.exit(130);
