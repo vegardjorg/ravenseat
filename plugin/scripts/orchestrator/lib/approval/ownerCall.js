@@ -9,7 +9,7 @@ const NAMES = require('../productNames.js');
 const SC = require('../shellCommands.js');
 const { flagName, byValues, OWNER_ANSWER_COMMANDS, builtIn } = require('./calls.js');
 const { hashOf, OWNER_SAID_FLAG, ownerLineKey, quoteFolded, plainWords, splitSaid, readingOf, flagOwnerCall } = require('./ownerSaid.js');
-const { applyFileIds, applyFileNamed, callIds, lineTokens, namesId, ownWords, BARE_ASSENTS } = require('./ownerLine.js');
+const { applyFileIds, applyFileNamed, callIds, lineTokens, namesId, ownWords, BARE_ASSENTS, CJK_ENDS, URL_WORD } = require('./ownerLine.js');
 const { ASK_ID, bulkDecideBlocked, recommendedOwnerCall, editGrantsProtected, grantsProtected, grantUnreadable, grantFiles, lineFileWords, lineNamesGrant, lineNamesGrantTask, readingNamesGrantIds } = require('./grants.js');
 
 /**
@@ -400,13 +400,11 @@ function questionTaskIds(id, q) {
 /**
  * KS-S66 r2 (reviewer-security#1:M1): the marks that end a sentence, and the marks that may close it after them (a
  * bracket, quote, bold, strike or code mark). Every pattern of askedQuestions is built from these two, so the split, the
- * URL test and the end filter always agree. CJK_ENDS end a sentence with no space after them.
+ * URL test and the end filter always agree. CJK_ENDS (ownerLine.js) end a sentence with no space after them.
  */
-const CJK_ENDS = '。！？';
 const ENDS = `.!?…${CJK_ENDS}`;
 const CLOSERS = String.raw`)\]}>"'“”‘’«»‹›）］｝」』】》〉*_~` + '`';
 const SENTENCE_SPLIT = new RegExp(`(?<=[${ENDS}][${CLOSERS}]*)\\s+|(?<=[${CJK_ENDS}])|\\r?\\n+`);
-const URL_WORD = new RegExp(`\\b(?:[a-z][\\w+.-]*:\\/\\/|www\\.)[^\\s${CJK_ENDS}]*`, 'gi');
 const ENDS_SENTENCE = new RegExp(`[${ENDS}][${CLOSERS}]*$`);
 const ENDS_QUESTION = new RegExp(`\\?[${CLOSERS}]*$`);
 const CLOSED_END = new RegExp(`[${ENDS}][${CLOSERS}]+(?=\\s|$)`, 'g');
@@ -432,8 +430,8 @@ function askedQuestions(text) {
 /**
  * OWNER-LATE-Q-1: true when the owner line's own words, or the orchestrator's question it answers (line.asked), name
  * the question id or one of its task ids as a whole word (lineTokens: "T-1" never names T-10). Never throws.
- * Review 18.12 H2: the asked text counts only as a question to the owner, read as assentNamesCall (ownerLine.js) reads
- * it: its own words (ownWords: code, quotes and quoted lines dropped) and a "?" in them. A status line that only
+ * Review 18.12 H2: the asked text counts only as a question to the owner, narrower than asksQuestion (ownerLine.js),
+ * which finds that text: only its question sentences (askedQuestions) name an id here. A status line that only
  * mentions an id ("T-7 merged; Q-3 next.") or an id shown in quotes or code no longer exempts a later question.
  * Fix round 1 (reviewer-security M1): only the sentences that end in "?" count (askedQuestions), so a status sentence
  * beside a question ("Q-3 next. Go on?") names nothing, and a "?" in a URL ends no sentence.

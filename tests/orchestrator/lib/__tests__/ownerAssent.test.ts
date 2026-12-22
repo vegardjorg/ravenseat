@@ -161,6 +161,60 @@ describe('HF-FLOW-C: a bare assent answers the question right before it', () => 
     });
   });
 
+  // Fix round 2: what a bare yes to these texts (newest last) does for a merge override of each id, the strictest reader.
+  const mergeAfter = (rows: string[], id: string): string => {
+    let decision = '';
+    withDir((dir) => {
+      transcript(dir, [...rows, owner('yes', 'u-1')]);
+      decision = AA.overrideFinding(`${R} merge ${id} --allow-guard --owner-said "yes"`, wired(dir))?.decision ?? 'none';
+    });
+    return decision;
+  };
+
+  it.each([
+    ['bold with words after it', '**Merge T-12 with --allow-guard?**: I recommend yes.'],
+    ['brackets in the middle of a sentence', 'T-12 (yes/no?), else I wait'],
+    ['a full-width mark', 'Merge T-12？I recommend yes.'],
+    ['an Arabic mark', 'Merge T-12؟ I recommend yes.'],
+    ['an emoji mark', 'Merge T-12 ❓ I recommend yes.'],
+    ['a URL right before the mark','Merge T-12 as in https://x.example/pr/7?'],
+    ['a linked id right before the mark', 'Merge [T-12](https://x.example/pr/7)?**Recommend: yes**'],
+    ['a URL with a query beside the question', 'T-12 (merge it?): see https://x.example/?tab=1'],
+  ])('SHORT-YES-ANY-1: the newest question is never skipped for an older one: %s', (_name, newer) => {
+    const rows = [assistant('Merge T-15?', 'm-1'), assistant(newer, 'm-2'), assistant('T-13 is merged.', 'm-3')];
+    expect(AA.ownerAnswerOf([...rows, owner('yes', 'u-1')].join('\n'))).toMatchObject({ asked: newer, loose: { asked: newer } });
+    expect(mergeAfter(rows, 'T-12'), 'the newer task').toBe('allow');
+    expect(mergeAfter(rows, 'T-15'), 'the older task').toBe('deny');
+  });
+
+  it.each([
+    ['a URL query', 'T-12 is up, see https://x.example/?id=T-12 and www.x.example/a?b=1&c=2.'],
+    ['a quote', 'The agent wrote "Merge T-12?" in its report.'],
+    ['code', 'The log says `merge T-12?` now.'],
+  ])('SHORT-YES-ANY-1: a question mark only in %s asks nothing, so the question before it stands', (_name, status) => {
+    const rows = [assistant('Merge T-15?', 'm-1'), assistant(status, 'm-2')];
+    expect(mergeAfter(rows, 'T-15')).toBe('allow');
+    expect(mergeAfter(rows, 'T-12')).toBe('deny');
+    expect(mergeAfter(rows.slice(1), 'T-12'), 'the status text alone').toBe('deny');
+  });
+
+  it('SHORT-YES-ANY-1: a merge override passes on a question, a status line and yes; a task of the status line never, nor after a hand-back', () => {
+    const [question, status] = [assistant('Merge T-12?', 'm-1'), assistant('T-13 is merged.', 'm-2')];
+    const handback = owner('<agent-message from="hf">RESULT DONE</agent-message>', 'h-1');
+    expect(mergeAfter([question, status], 'T-12')).toBe('allow');
+    expect(mergeAfter([question, status], 'T-13')).toBe('deny');
+    expect(mergeAfter([question, handback, status], 'T-12')).toBe('deny');
+    expect(mergeAfter([question, status, handback], 'T-12')).toBe('deny');
+  });
+
+  it('SHORT-YES-ANY-1: a question counts as the 20th newest text, and no more as the 21st', () => {
+    const texts = (statuses: number) => [assistant('Merge T-12?', 'm-0'), ...Array.from({ length: statuses }, (_, i) => assistant(`Step ${i + 1} is done.`, `m-${i + 1}`))];
+    expect(mergeAfter(texts(19), 'T-12')).toBe('allow');
+    expect(mergeAfter(texts(20), 'T-12')).toBe('deny');
+    const loose = (statuses: number) => AA.ownerAnswerOf([...texts(statuses), owner('yes', 'u-1')].join('\n')).loose.asked;
+    expect([loose(19), loose(20)]).toEqual(['Merge T-12?', 'Step 20 is done.']);
+  });
+
   it('SHORT-YES-ANY-1: a question the owner could not have read yet is not looked back to', () => {
     const at = (s: number) => new Date(Date.now() - s * 1000).toISOString();
     const said = (text: string, id: string, s: number) => row({ type: 'assistant', timestamp: at(s), message: { id, content: [{ type: 'text', text }] } });

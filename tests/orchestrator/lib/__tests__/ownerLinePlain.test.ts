@@ -568,30 +568,26 @@ describe('acceptance 5: what cannot be undone keeps exactly its rules', () => {
 describe('regression table: the owner phrasings, with and without --reading', () => {
   const IDS = ['A-1', 'B-2', 'C-1.read', 'D-3'];
   const READING = 'A-1: yes, B-2: yes, C-1.read: yes, D-3: no';
+  // `hold`: the --reading the hold gives, word for word. A short line in words the code does not know gets one to copy
+  // (SHORT-YES-ANY-1); any other line gets a choice to fill in for each id it does not name.
   it.each([
-    ['Som anbefalt', 'held'],
-    ['Som anbefalt.', 'held'],
-    ['Ja', 'held'],
-    ['Ja takk', 'held'],
-    ['Ja til A-1, B-2 og C-1.read. Avslå D-3', 'passes'],
-    ['1, 2 og 4', 'held'],
-    ['Yes', 'held'],
+    ['Som anbefalt', 'held', `--reading "A-1, B-2, C-1.READ, D-3: yes to this call because 'Som anbefalt'"`],
+    ['Som anbefalt.', 'held', `--reading "A-1, B-2, C-1.READ, D-3: yes to this call because 'Som anbefalt.'"`],
+    ['Ja', 'held', `--reading "A-1, B-2, C-1.READ, D-3: yes to this call because 'Ja'"`],
+    ['Ja takk', 'held', `--reading "A-1, B-2, C-1.READ, D-3: yes to this call because 'Ja takk'"`],
+    ['Ja til A-1, B-2 og C-1.read. Avslå D-3', 'passes', ''],
+    ['1, 2 og 4', 'held', 'add --reading "A-1: <choice>, B-2: <choice>, C-1.READ: <choice>, D-3: <choice>"'],
+    ['Yes', 'held', 'add --reading "A-1: <choice>, B-2: <choice>, C-1.READ: <choice>, D-3: <choice>"'],
     // Quoted whole, so the condition stays with the answer; quoted in part it is held (acceptance 3, 'a condition left out').
-    ['Ja til A-1, men vent til CI er grønn', 'held'],
-  ])('%j: with a reading it passes; alone it is %s', (line, alone) => {
+    ['Ja til A-1, men vent til CI er grønn', 'held', 'add --reading "B-2: <choice>, C-1.READ: <choice>, D-3: <choice>"'],
+  ])('%j: with a reading it passes; alone it is %s', (line, alone, hold) => {
     const file = answers(IDS);
     expect(run(apply(file, line, READING), opts(line)).f).toBeNull();
     const { f } = run(apply(file, line), opts(line));
     if (alone === 'passes') expect(f).toBeNull();
     else {
       expect(f?.decision).toBe('ask');
-      // The hold asks only for the ids the line does not name; a short line gets a --reading to copy (SHORT-YES-ANY-1).
-      const lacks = IDS.filter((id) => !line.includes(id)).map((id) => id.toUpperCase());
-      expect(f!.reason).toContain(
-        /^(Ja|Som)[\p{L} .]*$/u.test(line)
-          ? `--reading "${lacks.join(', ')}: yes to this call because '${line}'"`
-          : `add --reading "${lacks.map((id) => `${id}: <choice>`).join(', ')}"`,
-      );
+      expect(f!.reason).toContain(hold);
     }
     // One reversible answer is never held, with or without a reading (LOCK-GUARD-1).
     for (const r of ['', ' --reading "A-1: yes"']) expect(passed(run(`${R} resolve A-1 --choice 1 --by owner --owner-said "${line}"${r}`, opts(line)).f)).toBe(true);
