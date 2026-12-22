@@ -606,8 +606,68 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
       expect((await harmlessIn('conv-user', root, [other])).answers, other).toEqual([{}, {}, {}, {}]);
       expect((await harmlessIn('conv-user', other, [root])).answers, other).toEqual([{}, {}, {}, {}]);
     }
-    // QUEUE_ROOT names the one project, whatever folder a call is in.
-    expect((await harmlessIn('conv-user', outside, [root], { QUEUE_ROOT: root })).answers).toEqual([{}, {}, {}, {}]);
+  });
+
+  const passes = [{}, {}, {}, {}];
+  const refused = async (at: string, folders: string[], env: Row = {}) => {
+    const { answers, entered } = await harmlessIn('conv-user', at, folders, env);
+    expect(answers.map((a) => a.decision), `${at} | ${folders.join()}`).toEqual(['deny', 'deny', 'deny', 'deny']);
+    expect(answers[0].reason).toContain('more than one queue project');
+    expect(entered).toEqual([]);
+  };
+
+  it('two projects open and no worktree among the folders: the project of the cwd judges when the workspace names it too', async () => {
+    const { made } = runMade('second-1');
+    for (const at of [root, path.join(root, 'src'), made]) {
+      for (const folders of [[root, made], [made, root]]) {
+        expect(await harmlessIn('conv-user', at, folders), `${at} | ${folders.join()}`).toEqual({ answers: passes, entered: [at] });
+      }
+    }
+    // The guards of that project are on: a queue agent's write of its queue file meets the write guard.
+    const host = hostWith();
+    const raw = { hookEventName: 'PreToolUse', conversationId: 'conv-track', cwd: root, workspacePaths: [root, made], toolCall: { id: 't', name: 'write_file', args: { Path: path.join(root, 'data', 'queue.json') } } };
+    expect((await hooks.evaluate(raw, { policy: host.decide, runContext: await host.resolveContext(raw) })).reason).toContain('Write guard: queue.json');
+    // A project only the cwd names, and a cwd in neither project.
+    await refused(made, [root]);
+    await refused(root, [made]);
+    await refused(outside, [root, made]);
+  });
+
+  it('two projects open and a worktree among the folders, or one folder that names both: denied', async () => {
+    const { made, x } = runMade('second-2');
+    const top = worktree('agent-9', 'ref: refs/heads/feature/x');
+    const elsewhere = path.join(path.dirname(root), 'wt-second');
+    fs.mkdirSync(elsewhere);
+    fs.copyFileSync(path.join(top, '.git'), path.join(elsewhere, '.git'));
+    for (const tree of [top, x, elsewhere]) {
+      await refused(root, [root, made, tree]);
+      await refused(tree, [root, made, tree]);
+    }
+    // A junction in one project that leads to a folder in the other: one project as written, the other with links resolved.
+    const link = path.join(root, 'to-second');
+    fs.mkdirSync(path.join(made, 'sub'));
+    fs.symlinkSync(path.join(made, 'sub'), link, 'junction');
+    await refused(link, [root, made]);
+    fs.unlinkSync(link);
+  });
+
+  it('a plain git repository beside a queue project is no second project, whatever QUEUE variable is set; QUEUE_ROOT makes all one', async () => {
+    const top = worktree('agent-10', 'ref: refs/heads/feature/x');
+    for (const env of [{}, { QUEUE_SESSION: 's' }, { QUEUE_FOLDER: path.join(root, 'data') }]) {
+      for (const [at, folders, dir] of [[outside, [root], root], [root, [outside], root], [top, [outside], root], [outside, [top], root]] as [string, string[], string][]) {
+        expect(await harmlessIn('conv-user', at, folders, env), `${JSON.stringify(env)} ${at}`).toEqual({ answers: passes, entered: [dir] });
+      }
+    }
+    // Only plain repositories: with a variable set the first one is the project, as before.
+    expect(await harmlessIn('conv-user', outside, [outside], { QUEUE_SESSION: 's' })).toEqual({ answers: passes, entered: [outside] });
+    const { made } = runMade('second-3');
+    await refused(made, [top], { QUEUE_SESSION: 's' });
+    await refused(made, [top]);
+    for (const [at, folders] of [[made, [root]], [made, [top]], [outside, [root]]] as [string, string[]][]) {
+      const { answers, entered } = await harmlessIn('conv-user', at, folders, { QUEUE_ROOT: root });
+      expect(answers, at).toEqual(passes);
+      expect(entered, at).toHaveLength(1);
+    }
   });
 
   it('a switched branch in any folder under .claude/worktrees never makes the run the main session (security#2 M1)', async () => {

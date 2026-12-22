@@ -18,7 +18,8 @@
 // Outside a queue project every call passes, as Claude's hooks do nothing there. The project is found from the payload's
 // cwd and workspacePaths, never from process.cwd(): Antigravity starts a hook in the folder that holds hooks.json. Under
 // .claude/worktrees it is the folder above, read from the path and never from the worktree's .git, which a run can rewrite.
-// A call whose folders name two queue projects is denied before anything is read from either (projectsOf).
+// A call whose folders name two queue projects is denied before anything is read from either, except in the user's own
+// session with both open (projectsOf).
 // An ask goes through lib/noDialog.js like every hook's (a deny with one line unless approvals.dialog is on).
 // Not carried over: the prompt shape and owner-first checks (Claude Code's own dialogs and chat), the soft write warnings
 // (PreToolUse takes no context here), and the owner's chat word (the transcript is Antigravity's format, so none is read).
@@ -161,21 +162,33 @@ const worktreesIn = (form) =>
  * folder it was found from. A folder under a `.claude/worktrees` names the outermost project above it, as written and
  * with links resolved, and never a repository of its own there; any other folder names the project it lies in. More than
  * one means that a run may have made one of them, and nothing here can tell which, so the call is denied (lookupRun).
+ * Two exceptions. A QUEUE_* variable makes every repository active: then only one with a queue config of its own counts
+ * beside another. And the user's own session with two projects open (owner decision 22.12) has the project of its cwd:
+ * no folder lies in a worktree or leads into another project, and the workspace names that project too.
  */
-function projectsOf(dirs, env) {
+function projectsOf({ cwd, workspacePaths }, env) {
   const mainOf = (dir) => {
     const tree = PR.gitTree(dir);
     return tree !== null && PR.queueActive({ env, main: tree.main }) ? tree.main : null;
   };
+  const keyOf = (main) => PK.key(env.QUEUE_ROOT || main); // QUEUE_ROOT is the project wherever a call runs
   const aboveOf = (dir) => formsOf(dir).flatMap((form) => worktreesIn(form).find((t) => mainOf(t.above))?.above ?? []);
+  const dirs = foldersOf({ cwd, workspacePaths });
   const above = dirs.map(aboveOf);
-  const projects = new Map();
+  const active = new Map();
   for (const dir of [...above.flat(), ...dirs.filter((_, i) => !above[i].length)]) {
     const main = mainOf(dir);
-    const key = main && PK.key(env.QUEUE_ROOT || main); // QUEUE_ROOT is the project wherever a call runs
-    if (main && !projects.has(key)) projects.set(key, { dir, main });
+    if (main && !active.has(keyOf(main))) active.set(keyOf(main), { dir, main });
   }
-  return [...projects.values()];
+  const own = [...active].filter(([, { main }]) => PR.configHome(main).exists);
+  if (own.length < 2) return [own[0]?.[1] ?? [...active.values()][0]].filter(Boolean);
+
+  const keysOf = (dir) => new Set(formsOf(dir).map(mainOf).filter(Boolean).map(keyOf));
+  const plain = (dir) => keysOf(dir).size < 2 && !formsOf(dir).some((form) => worktreesAt(form).length);
+  const [here] = foldersOf({ cwd }).flatMap((dir) => [...keysOf(dir)]);
+  const opened = foldersOf({ workspacePaths }).some((dir) => keysOf(dir).has(here));
+  if (opened && dirs.every(plain) && own.some(([key]) => key === here)) return [{ dir: cwd, main: mainOf(cwd) }];
+  return own.map(([, project]) => project);
 }
 
 const twoProjects = (projects) =>
@@ -309,7 +322,7 @@ function createHost({
     lookupRun: ({ conversationId, cwd, workspacePaths }) => {
       const base = { client: CLIENT, session: conversationId };
       const dirs = foldersOf({ cwd, workspacePaths });
-      const projects = projectsOf(dirs, env);
+      const projects = projectsOf({ cwd, workspacePaths }, env);
       if (!projects.length) return { ...base, role: 'orchestrator', agentType: null, inQueue: false };
       // Before enter: no config, queue or log is read from either one. decide() answers every call with the refusal.
       if (projects.length > 1) return { ...base, role: 'helper', agentType: 'track', inQueue: true, refusal: twoProjects(projects) };

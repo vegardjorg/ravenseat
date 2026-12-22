@@ -1,1 +1,1 @@
-Hardened: an Antigravity tool call whose folders belong to two queue projects is refused with one line that names both, and a queue agent's read of a file: URL is checked in its decoded form.
+Hardened: an Antigravity tool call from a worktree, or from a project your workspace does not name, is refused with one line when its folders belong to two queue projects (your own session with two projects open works as before), and a queue agent's read of a file: URL is checked in its decoded form.
