@@ -1774,7 +1774,66 @@ describe('AUTO-MERGE-ONE-1: the pure rules of the auto merge of one', () => {
   });
 });
 
-describe('AUTO-BATCH: pulse-check starts the batch merge itself (temp repos, the run in-process)', { concurrent: true, timeout: 240_000 }, () => {
+describe('AUTO-MERGE-REVIEW-1: no automatic merge while a chosen reviewer has not reported on this commit', () => {
+  const RS = require('../../../../plugin/scripts/orchestrator/lib/logic/results.js');
+  const TIP = 'a'.repeat(40);
+  const BASE = 'b'.repeat(40);
+  const reviewed = (id: string, extra: Record<string, unknown> = {}) => ({
+    id, status: 'review', class: 'K', gate_check: { ok: true, tip: TIP }, review_reviewers: ['reviewer-tests'],
+    review_at: '2026-12-15T10:00:00.000Z', review_sha: TIP, ...extra,
+  });
+  const report = (text = 'FINDINGS H=0 M=0 L=0', o: Record<string, unknown> = {}) => ({
+    type: 'reviewer-tests', time: '2026-12-15T10:05:00.000Z', report: RS.reportFindings(text), bound: { sha: TIP, round: 1 }, ...o,
+  });
+  const fact = (task: Record<string, unknown>, reports: unknown) => ({ id: task.id as string, task, tip: TIP, gate: null, blockCode: null, reports });
+  const one = (c: unknown[]) => BM.autoOneDecision({ mode: 'safe', batch: 'below', candidates: c, base: BASE });
+
+  it('a chosen reviewer with no counted report: the merge of one never starts, and its one skip names the reviewer', () => {
+    const missing: [string, unknown[]][] = [
+      ['none', []],
+      ['an older commit', [report(undefined, { bound: { sha: 'c'.repeat(40), round: 1 } })]],
+      ['another round', [report(undefined, { bound: { sha: TIP, round: 2 } })]],
+      ['before the receive', [report(undefined, { time: '2026-12-15T09:00:00.000Z' })]],
+    ];
+    for (const [what, reports] of missing) {
+      const d = one([fact(reviewed('A'), reports)]);
+      expect(d.start, what).toBe(false);
+      expect(d.skips).toHaveLength(1);
+      expect(d.skips[0].reason).toMatch(/no FINDINGS report for this commit and round yet from reviewer-tests/);
+    }
+  });
+
+  it('unreadable reports fail closed: neither the merge of one nor the batch takes the task', () => {
+    for (const reports of [null, undefined]) {
+      expect(one([fact(reviewed('A'), reports)])).toMatchObject({ start: false, state: 'none' });
+      expect(BM.autoReviewed([fact(reviewed('A'), reports)])).toMatchObject({ facts: [], left: [{ id: 'A', tip: TIP, reason: expect.stringMatching(/could not be read \(reviewer-tests\)/) }] });
+    }
+  });
+
+  it('no chosen reviewer, or every one reported with nothing open: it still merges by itself', () => {
+    expect(one([fact(reviewed('A', { review_reviewers: undefined }), null)]).start).toBe(true);
+    expect(one([fact(reviewed('A'), [report()])]).start).toBe(true);
+  });
+
+  it('a finding in a report that is not registered yet is open for the merge of one', () => {
+    const m = report('FINDINGS H=0 M=1 L=0\nFINDING M1 M mechanical unchecked-error @ lib/a.ts:3 | the value is used without a check');
+    expect(one([fact(reviewed('A'), [m])]).skips[0]?.reason).toMatch(/1 open review item\(s\) in the reviewer reports/);
+  });
+
+  it('the automatic batch leaves the task out of its count and its run', () => {
+    const facts = ['A', 'B', 'C', 'D'].map((id) => fact(reviewed(id), id === 'D' ? [] : [report()]));
+    const r = BM.autoReviewed(facts);
+    expect(r.facts.map((c: { id: string }) => c.id)).toEqual(['A', 'B', 'C']);
+    expect(r.left).toEqual([{ id: 'D', tip: TIP, reason: expect.stringMatching(/from reviewer-tests$/) }]);
+    // The run reads the facts again: a set that holds D is refused by name, the set without it runs.
+    const run = (ids: string[]) =>
+      BM.autoRunRefusal({ ids, threshold: 2, known: ['A', 'B', 'C', 'D'], memory: { key: BM.autoKey(ids, BASE) }, base: BASE, ...BM.autoRunFacts(facts, 'off') });
+    expect(run(['A', 'B', 'C', 'D'])).toMatch(/^D .*no FINDINGS report .* from reviewer-tests$/);
+    expect(run(['A', 'B', 'C'])).toBeNull();
+  });
+});
+
+describe('AUTO-BATCH: pulse-check starts the batch merge itself (temp repos, the run in-process)',{ concurrent: true, timeout: 240_000 }, () => {
   /** A project whose pulse runs the auto batch in its own process (RAVENSEAT_AUTO_BATCH=inline), with merge.autoBatch. */
   const autoProject = (autoBatch: number | null) => {
     process.env.RAVENSEAT_AUTO_BATCH = 'inline';
@@ -1889,6 +1948,49 @@ describe('AUTO-BATCH: pulse-check starts the batch merge itself (temp repos, the
     expect(o).not.toMatch(/AUTO MERGE|AUTO BATCH/);
     expect(off.ranSteps()).toEqual([]);
     expect(off.find('A').status).toBe('review');
+  });
+
+  it('AUTO-MERGE-REVIEW-1: a task whose chosen reviewer has not reported is in no automatic merge and is named in one AUTO SKIP line', async () => {
+    const setCfg = (p: ReturnType<typeof project>, extra: Record<string, unknown>) => {
+      const file = path.join(p.folder, 'queue.config.json');
+      fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), ...extra }));
+    };
+    const choose = (p: ReturnType<typeof project>, id: string) => {
+      const t = p.tasks.find((x) => x.id === id) as Record<string, unknown>;
+      const tip = (t.gate_check as { tip: string }).tip;
+      Object.assign(t, { review_reviewers: ['reviewer-tests'], review_at: new Date().toISOString(), review_sha: tip });
+      p.writeQueue();
+    };
+    const named = (out: string, id: string) => out.match(new RegExp(`AUTO SKIP ${id} \\(merge\\): .*reviewer-tests`, 'g')) ?? [];
+
+    // The merge of one (autonomy safe).
+    const p = autoProject(3);
+    setCfg(p, { autonomy: { transitions: 'safe' } });
+    p.track('A', { 'a.txt': 'A\n' });
+    choose(p, 'A');
+    const r = (await p.run('pulse-check', '--include-owner')).out;
+    expect(r).not.toMatch(/AUTO MERGE started/);
+    expect(named(r, 'A')).toHaveLength(1);
+    expect(p.ranSteps()).toEqual([]);
+    expect(p.find('A').status).toBe('review');
+
+    // The batch (autonomy off): D is not in the run; with only the threshold left nothing starts at all.
+    const b = autoProject(2);
+    for (const id of ['A', 'B', 'C', 'D']) b.track(id, { [`${id.toLowerCase()}.txt`]: `${id}\n` });
+    choose(b, 'D');
+    const o = (await b.run('pulse-check')).out;
+    expect(o).toMatch(/AUTO BATCH started for A B C \(3 ready to merge/);
+    expect(named(o, 'D')).toHaveLength(1);
+    expect(b.find('C').status).toBe('done');
+    expect(b.find('D').status).toBe('review');
+
+    const c = autoProject(2);
+    for (const id of ['A', 'B', 'C']) c.track(id, { [`${id.toLowerCase()}.txt`]: `${id}\n` });
+    choose(c, 'C');
+    const s = (await c.run('pulse-check')).out;
+    expect(s).not.toMatch(/AUTO BATCH started/);
+    expect(named(s, 'C')).toHaveLength(1);
+    expect(c.ranSteps()).toEqual([]);
   });
 
   // KS-S35 (autonomi-RV2 gap L2): MERGE-HOLD-1, `pause --merges` on the queue: the pulse merges nothing by itself.
