@@ -272,21 +272,14 @@ export function mergeGateRecord(record, { timedOut = false } = {}) {
  * ends and can still add a reviewer, so a task set to review by hand in between was merged without that review. Receive
  * holds a claim (receiveChecks.mjs claimReceive) from its first write until its process ends; a claim whose process is
  * gone holds nothing, so a merge never waits on a receive that ended or died. One that cannot be read holds only while it
- * is younger than UNREADABLE_STALE_MS (freshUnreadableClaim). Also read by merge --batch (cli/merge.mjs batchFacts).
+ * is younger than UNREADABLE_STALE_MS (readClaims). Also read by merge --batch (cli/merge.mjs batchFacts).
  * `folder` and `alive` can be handed in (unit tests).
  */
 export function receiveRunningStop(id, { folder = FOLDER, alive = null } = {}) {
   const live = alive ?? ((h) => require('./lib/pidIdentity.js').holderAlive({ pid: h.pid, started: h.started ?? null }));
-  let held = null;
-  require('./lib/stuckSweep.js').receiveClaimIds(folder, {
-    alive: (h) => {
-      if (String(h.id) !== String(id) || !live(h)) return false;
-      held = h;
-      return true;
-    },
-  });
+  const { held, starting } = readClaims(id, folder, live);
   if (!held)
-    return freshUnreadableClaim(id, folder)
+    return starting
       ? 'a receive of it may just have started (its claim cannot be read yet); run the merge again in half a minute'
       : null;
   return (
@@ -296,32 +289,38 @@ export function receiveRunningStop(id, { folder = FOLDER, alive = null } = {}) {
 }
 
 /**
- * Is there a claim of a receive of `id` that cannot be read and is younger than UNREADABLE_STALE_MS (receiveChecks.mjs
- * claimFile's own rule)? It is half written, or held open for a moment (Windows). An older one was left by a receive that
- * died. False when the folder or the file is gone.
+ * The claims of a receive of `id`, each read once (RECEIVE-CLAIM-ONE-READ-1: with a second read, a claim whose write
+ * ended in between was skipped by the first and passed by the second, so it held nothing). `held`: the one whose process
+ * lives, or null. `starting`: one cannot be read and is younger than UNREADABLE_STALE_MS (receiveChecks.mjs claimFile's
+ * own rule): half written, or held open for a moment (Windows). An older one was left by a receive that died. Neither
+ * when the folder or the file is gone.
  */
-function freshUnreadableClaim(id, folder) {
+function readClaims(id, folder, live) {
   const dir = path.join(folder, 'receive-claims');
   const end = `--${String(id).replace(/[^\w.-]+/g, '_')}.json`;
   let names = [];
   try {
     names = fs.readdirSync(dir).filter((n) => n.endsWith(end));
   } catch {
-    return false; // error-ignored: no claims folder, so no receive has started
+    return { held: null, starting: false }; // error-ignored: no claims folder, so no receive has started
   }
-  return names.some((n) => {
+  let starting = false;
+  for (const n of names) {
     const file = path.join(dir, n);
+    let claim = null;
     try {
-      require('./lib/stateFile.js').parseJson(fs.readFileSync(file, 'utf8'));
-      return false;
+      claim = require('./lib/stateFile.js').parseJson(fs.readFileSync(file, 'utf8'));
     } catch {
       try {
-        return Date.now() - fs.statSync(file).mtimeMs <= UNREADABLE_STALE_MS;
+        if (Date.now() - fs.statSync(file).mtimeMs <= UNREADABLE_STALE_MS) starting = true;
       } catch {
-        return false; // error-ignored: removed meanwhile, so that receive has ended
+        // error-ignored: removed meanwhile, so that receive has ended
       }
+      continue;
     }
-  });
+    if (String(claim?.id) === String(id) && Number.isInteger(claim.pid) && live(claim)) return { held: claim, starting };
+  }
+  return { held: null, starting };
 }
 
 /**
