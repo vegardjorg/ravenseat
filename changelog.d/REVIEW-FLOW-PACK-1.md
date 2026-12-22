@@ -1,0 +1,1 @@
+Changed: a new review-rest task waits for your approval as a proposal, a commit that adds or changes a test closes a finding about the tests, and a green delta review closes the findings it names as fixed, whichever reviewer raised them.

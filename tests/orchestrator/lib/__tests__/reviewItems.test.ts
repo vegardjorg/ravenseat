@@ -877,6 +877,86 @@ describe('after a fix round (IN-10 #45, #41)', () => {
   });
 });
 
+// REVIEW-CLOSE-TESTFIX-1 (FR-157): a green delta review closes the items it names (cli/reviewItem.mjs fixedKeys,
+// namedDeltaCloses), and a commit named together with a finding about the tests may change any test file (changedTest).
+describe('items a green delta review names, and a test-only fix commit (FR-157)', () => {
+  const cli = () => import('../../../../plugin/scripts/orchestrator/cli/reviewItem.mjs');
+  const T1 = 'reviewer-tests#1:M1';
+  const item = (key: string, over: object = {}) => ({
+    key, code: key.split(':')[1], severity: 'M', mark: 'mechanical', class: 'test-weakening', file: 'lib/a.ts', line: 3,
+    text: 't', status: 'open', disposition: null, reviewer: key.split('#')[0], round: 1, ...over,
+  });
+  const task = (...items: object[]) => ({ id: 'A', review_items: items, resumed: [] });
+  const rep = (type: string, round: number, answer: string, fixed: string[], over: object = {}) => ({
+    type, time: `2026-11-16T1${round}:00:00.000Z`, report: { ...RES.reportFindings(answer), fixed }, bound: { sha: `tip${round}`, round }, ...over,
+  });
+  const GREEN = 'FINDINGS H=0 M=0 L=0';
+  const keys = (list: { key: string }[]) => list.map((c) => c.key);
+
+  it('fixedKeys: whole keys on a FIXED line of their own; anything vaguer, quoted or negated names nothing', async () => {
+    const { fixedKeys } = await cli();
+    expect(fixedKeys(`${GREEN}\nFIXED: Reviewer-Tests#1:M1, reviewer#1:L2`)).toEqual(['reviewer-tests#1:m1', 'reviewer#1:l2']);
+    expect(fixedKeys(`- **FIXED:** \`${T1}\``)).toEqual([T1.toLowerCase()]);
+    for (const line of [`NOT FIXED: ${T1}`, `FIXED: ${T1} (partly)`, `FIXED: ${T1}, the rest`, 'FIXED: all', 'FIXED: M1', `it says FIXED: ${T1}`, `\`\`\`\nFIXED: ${T1}\n\`\`\``])
+      expect(fixedKeys(line), line).toEqual([]);
+    expect(fixedKeys(null)).toEqual([]);
+  });
+
+  it('closes the named items of any reviewer and severity at the reviewed tip, and no item it does not name', async () => {
+    const { namedDeltaCloses } = await cli();
+    const o = task(item(T1), item('reviewer#1:L2', { severity: 'L' }), item('reviewer-tests#1:M2'));
+    const closes = namedDeltaCloses(o, [rep('reviewer-gap', 3, GREEN, [T1.toLowerCase(), 'reviewer#1:l2'])]);
+    expect(closes).toEqual([
+      { key: T1, ref: 'tip3', note: 'named fixed in the green delta review by reviewer-gap (round 3)' },
+      { key: 'reviewer#1:L2', ref: 'tip3', note: expect.any(String) },
+    ]);
+    expect(namedDeltaCloses(o, [rep('reviewer-gap', 3, GREEN, [])])).toEqual([]);
+  });
+
+  it('closes nothing from a report that is not green, not bound, incomplete, of round 1, or not the reviewer\'s newest', async () => {
+    const { namedDeltaCloses } = await cli();
+    const o = task(item(T1));
+    const named = [T1.toLowerCase()];
+    for (const [why, reports] of Object.entries({
+      'an M left': [rep('reviewer-gap', 2, 'FINDINGS H=0 M=1 L=0', named)],
+      'no binding': [rep('reviewer-gap', 2, GREEN, named, { bound: null })],
+      incomplete: [rep('reviewer-gap', 2, GREEN, named, { incomplete: true })],
+      'no report': [rep('reviewer-gap', 2, GREEN, named, { report: null })],
+      'round 1': [rep('reviewer-gap', 1, GREEN, named)],
+      'a newer red one': [rep('reviewer-gap', 2, GREEN, named), rep('reviewer-gap', 3, 'FINDINGS H=1 M=0 L=0', named)],
+      'a red one without a readable time': [rep('reviewer-gap', 3, 'FINDINGS H=1 M=0 L=0', named, { time: null }), rep('reviewer-gap', 2, GREEN, named)],
+    }))
+      expect(namedDeltaCloses(o, reports), why).toEqual([]);
+  });
+
+  it('a finding of the same round, an unparsed one, or one its own reviewer still holds stays open', async () => {
+    const { namedDeltaCloses } = await cli();
+    const gap = rep('reviewer-gap', 2, GREEN, [T1.toLowerCase(), 'reviewer-tests#2:m1']);
+    expect(namedDeltaCloses(task(item('reviewer-tests#2:M1', { round: 2 })), [gap])).toEqual([]);
+    expect(namedDeltaCloses(task(item(T1, { also: ['reviewer-tests#2:M1'] })), [gap])).toEqual([]);
+    expect(namedDeltaCloses(task(item(T1, { also: ['no key'] })), [gap])).toEqual([]);
+    expect(namedDeltaCloses(task(item(T1, { invalid: 'no @' })), [gap])).toEqual([]);
+    expect(namedDeltaCloses(task(item(T1)), [gap, rep('reviewer-tests', 2, 'FINDINGS H=0 M=1 L=0', [])])).toEqual([]);
+    // Its reviewer's older report (round 1, where it was raised) does not hold it, and a joined key names the item too.
+    expect(keys(namedDeltaCloses(task(item('reviewer#1:M4', { also: [T1] })), [gap, rep('reviewer-tests', 1, 'FINDINGS H=0 M=1 L=0', [])]))).toEqual(['reviewer#1:M4']);
+  });
+
+  it('changedTest: a test file for a test-weakening or reviewer-tests finding, never for another finding or without a test', async () => {
+    const { changedTest, closeEvidence } = await cli();
+    const kept = ['lib/b.ts', 'tests/other.test.ts'];
+    expect(changedTest(item(T1), kept)).toBe('tests/other.test.ts');
+    expect(changedTest(item(T1, { class: 'other', file: null }), kept)).toBe('tests/other.test.ts');
+    expect(changedTest(item('reviewer-gap#1:M1'), kept)).toBe('tests/other.test.ts');
+    expect(changedTest(item('reviewer-gap#1:M1', { class: 'other' }), kept)).toBeNull();
+    expect(changedTest(item(T1, { invalid: 'no @' }), kept)).toBeNull();
+    expect(changedTest(item(T1), ['lib/b.ts'])).toBeNull();
+    // A test-weakening finding whose file the commit changes too closes through the test, not through the touch.
+    const x = item('reviewer-gap#1:M1');
+    expect(closeEvidence(x, { evidence: 'file' }, { test: () => 'tests/other.test.ts' })).toEqual({ evidence: 'test', test: 'tests/other.test.ts' });
+    expect(closeEvidence(x, { evidence: 'file' }, {})).toHaveProperty('error');
+  });
+});
+
 // FR-149 (first half): an unparsed finding (kind X, 'no @ after the class') that was fixed closes as fixed with
 // --commit <sha> --fixed-elsewhere "<why>", the chain cli/reviewItem.mjs close() runs: allowedKinds, commitCheck,
 // closeEvidence, evidenceNote, closeItem. Pure: the git facts are values.

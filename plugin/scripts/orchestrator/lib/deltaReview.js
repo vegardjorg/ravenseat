@@ -208,6 +208,14 @@ function reviewRecord({ tip, mergeBase, now, reviewers, prev = null }) {
   return { review_sha: tip, review_base: mergeBase, review_at: same ? prev.review_at : now, review_reviewers: [...reviewers] };
 }
 
+/**
+ * REVIEW-CLOSE-TESTFIX-1 (FR-157): the line a delta reviewer names verified findings with. A green delta review closes the
+ * items it names, whichever reviewer raised them (cli/reviewItem.mjs namedDeltaCloses reads it); never an unnamed one.
+ */
+const FIXED_LINE_ASK =
+  'Name the findings you verified as fixed, other reviewers\' too, on a line of its own: `FIXED: <key>, <key>`, with the whole keys (reviewer-tests#1:M1). ' +
+  'Leave out every finding you did not verify.';
+
 /** The "Delta review" section of 00-package.md, as lines. */
 function packageSection(delta, { previousFindings = false, previousGate = false, findingsUnavailable = false } = {}) {
   const unavailable = findingsUnavailable || delta.findingsUnavailable === true;
@@ -230,6 +238,7 @@ function packageSection(delta, { previousFindings = false, previousGate = false,
       : unavailable
         ? "- The last review's findings are unavailable (its findings file could not be read): `previous-findings.md` lists the open review items recorded on the task. Verify each is fixed, or say a full review (--full-review) is needed; then review the new commits."
         : '- The last review left no findings: review the new commits.',
+    ...(previousFindings || unavailable ? [`- ${FIXED_LINE_ASK}`] : []),
     ...(previousGate
       ? ['- `previous-gate.md`: the red gate the last fix round fixed, for context only (the gates ran again on this tip).']
       : []),
@@ -250,11 +259,12 @@ function reviewerLine(delta) {
     return (
       head +
       "The last review's findings are unavailable (its findings file could not be read): previous-findings.md lists the open review items recorded on the task. " +
-      'Verify each is fixed, or say a full review (--full-review) is needed, and review the new commits; diff-full.patch is context only.'
+      'Verify each is fixed, or say a full review (--full-review) is needed, and review the new commits; diff-full.patch is context only. ' +
+      FIXED_LINE_ASK
     );
   // TOKEN-19: no findings file (receive sets findings null when there is none to copy): nothing to check from it.
   if (!delta.findings) return head + 'The last review left no findings; review the new commits. diff-full.patch is context only.';
-  return head + 'Check that the findings in previous-findings.md are fixed and review the new commits; diff-full.patch is context only.';
+  return head + 'Check that the findings in previous-findings.md are fixed and review the new commits; diff-full.patch is context only. ' + FIXED_LINE_ASK;
 }
 
 module.exports = {
