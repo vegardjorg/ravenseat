@@ -41,6 +41,10 @@ const BAD = [
   ["g(['init']);"],
   ["git(repo, 'init');"],
   ["runGit(['init', repo]);"],
+  // The program is git: no flag is needed, with -C before init or nothing at all.
+  ["spawnSync('git', ['init']);"],
+  ["execFileSync('git', ['-C', dir, 'init']);"],
+  ["execFileSync('git', ['-c', 'user.name=t', 'init', dir]);"],
   ["run(['init', '--bare']);"],
   ["run(dir, 'init', '-b', 'main');"],
   ["execSync('git init -q');"],

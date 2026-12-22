@@ -337,8 +337,8 @@ export function runAutoBatch(ids, { say = (l) => console.log(l) } = {}) {
     // as autoBatchStep's forget does with no earlier memory), so the next pulse retries.
     const waits = mergeLockWait(ids);
     if (waits) {
-      if (BM.readAutoMemory(FOLDER)?.key === BM.autoKey(ids, base)) BM.writeAutoMemory(FOLDER, {});
-      say(`${waits} Nothing was done; the next pulse tries again.`);
+      const given = BM.giveBackMemory(FOLDER, BM.autoKey(ids, base));
+      say(`${waits} Nothing was done; ${BM.againText(given, 'the next pulse tries again')}.`);
       return { ran: false, steps: [], left: [], refused: 'the merge lock is held' };
     }
     const queue = read();
@@ -346,8 +346,8 @@ export function runAutoBatch(ids, { say = (l) => console.log(l) } = {}) {
     // the pulse after the hold starts the batch again.
     const hold = L.mergeHoldLine(queue, CLI);
     if (hold) {
-      if (BM.readAutoMemory(FOLDER)?.key === BM.autoKey(ids, base)) BM.writeAutoMemory(FOLDER, {});
-      say(`${hold} Nothing was done; the pulse after the hold tries again.`);
+      const given = BM.giveBackMemory(FOLDER, BM.autoKey(ids, base));
+      say(`${hold} Nothing was done; ${BM.againText(given, 'the pulse after the hold tries again')}.`);
       return { ran: false, steps: [], left: [], refused: 'merges are held' };
     }
     const memory = BM.readAutoMemory(FOLDER);
@@ -428,8 +428,8 @@ export function autoRunSteps(ids, { say, key = null, memory = null }) {
       // as runAutoBatch does for a hold seen at the start, so the pulse after the hold starts the batch again.
       if (r.code === L.EXIT_DRAIN) {
         held = true;
-        if (key && BM.readAutoMemory(FOLDER)?.key === key) BM.writeAutoMemory(FOLDER, {});
-        say('AUTO BATCH: merges are held now; stopped. The pulse after the hold tries again.');
+        const given = !key || BM.giveBackMemory(FOLDER, key);
+        say(`AUTO BATCH: merges are held now; stopped. ${given ? 'The pulse after the hold tries again' : `But ${BM.againText(false)}`}.`);
         break;
       }
     }
@@ -582,7 +582,7 @@ export function startAutoRun(ids, { key, head, now, none, extra = {} }) {
   const before = BM.readAutoMemory(FOLDER) ?? {};
   if (!BM.startMemory(FOLDER, { key, at: new Date(now).toISOString(), ids, ...extra }))
     return { ...none, lines: [`(auto batch: its memory could not be written and read back in ${FOLDER}, so nothing was started)`] };
-  const forget = () => BM.writeAutoMemory(FOLDER, before);
+  const forget = () => BM.giveBackMemory(FOLDER, key, before);
   if (BM.autoInline(process.env)) {
     const out = [];
     try {
@@ -597,8 +597,8 @@ export function startAutoRun(ids, { key, head, now, none, extra = {} }) {
   try {
     file = spawnAutoBatch(ids, { onError: forget });
   } catch (e) {
-    forget();
-    return { ...none, lines: [`(auto batch: the run could not be started (${String(e?.message ?? e).split('\n')[0]}); the next pulse tries again)`] };
+    const again = BM.againText(forget(), 'the next pulse tries again');
+    return { ...none, lines: [`(auto batch: the run could not be started (${String(e?.message ?? e).split('\n')[0]}); ${again})`] };
   }
   logEvent([{ schema_v: 1, time: new Date(now).toISOString(), event: 'auto-batch', action: 'started', ids }]);
   return { ...none, started: true, active: true, lines: [`${head}; log ${file}`], quiet: [] };
