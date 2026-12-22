@@ -154,6 +154,37 @@ describe('SHELL-READ-FP-1: a static .NET getter read is no run-time write', () =
     expect(finding(command), command).toMatchObject({ decision: 'ask', rule: 'owner-record-write' });
   });
 
+  // REVIEW-SMALL-PACK-1 (M1): blank lines between the calls doubled the time per call when something else ended the line.
+  it.each([';', ' ; ', '; ', '\n', '\r\n', '\n\n', '\r\n\r\n', ' \n\t\n ', ';\n\n', '\n\n; '])('every separator form reads the same: %j', (sep) => {
+    expect(finding([GET, GET, GET].join(sep))).toBeNull();
+    expect(finding(`${[GET, GET, GET].join(sep)}${sep}$c x`)).toMatchObject({ decision: 'ask' });
+  });
+
+  it('calls next to each other with no separator are not that read', () => {
+    for (const sep of ['', ' ', '\t']) expect(finding([GET, GET].join(sep)), JSON.stringify(sep)).toMatchObject({ decision: 'ask' });
+  });
+
+  // 22 first: with the old pattern it is slow but ends (about 0.4 s), so the test turns red instead of hanging on 40.
+  // `( )`: the space inside empty parentheses had two readings as well.
+  it.each([
+    [22, '()'],
+    [40, '()'],
+    [22, '( )'],
+    [40, '( )'],
+  ])('%i calls %s with blank lines between them and another end take under 50 ms', (n, end) => {
+    const call = `[Environment]::GetLogicalDrives${end}`;
+    expect(finding(`${call}\n\n${call}`)).toBeNull();
+    const line = `${Array(n).fill(call).join('\n\n')}\n\n$c x`;
+    expect(line.length).toBeLessThanOrEqual(2000);
+    let best = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const from = performance.now();
+      expect(finding(line)).toMatchObject({ decision: 'ask' });
+      best = Math.min(best, performance.now() - from);
+    }
+    expect(best).toBeLessThan(50);
+  });
+
   it('a line of only getters over 2000 characters is read as before, so it asks', () => {
     const line = (n: number) => Array(n).fill(GET).join('; ');
     const short = line(36);

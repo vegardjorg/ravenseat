@@ -170,6 +170,21 @@ function targetPath(toolInput) {
 }
 
 /**
+ * The path as Windows opens it: it drops the dots and spaces at the end of a name, so "queue.json." and "issues /x" are
+ * queue.json and issues/x there. A colon after a name starts an NTFS stream of the same file, so it is cut too; the
+ * drive's colon stays. Every part is read so on win32 ("." and ".." stay); other platforms keep the path.
+ * Give it an absolute path (pathKey.js abs), where ".." is resolved: "a/:x/.." is a, not the folder above it. A part
+ * that would become empty or only dots ("..:x") stays as written, so it can never climb out of a guarded folder.
+ */
+function windowsNames(p, platform = process.platform) {
+  if (platform !== 'win32') return p;
+  const text = String(p);
+  const drive = /^(?:[\\/]{2}[?.][\\/])?[A-Za-z]:/.exec(text)?.[0] ?? '';
+  const name = (part) => part.split(':')[0].replace(/(?<![. ])[. ]+$/, '');
+  return drive + text.slice(drive.length).replace(/[^\\/]+/g, (part) => (/^[. ]*(?::|$)/.test(part) ? part : name(part)));
+}
+
+/**
  * The denial for one write, or null (let through).
  * @param {{ agentType: string|null, filePath: string, folder: string, guardedTypes?: Set<string>,
  *   agentGuard?: { enabled?: boolean, except?: string[], subagent?: boolean } }} x
@@ -186,18 +201,17 @@ function assessWrite({ agentType, filePath, folder, guardedTypes = new Set(), ag
   const queueTypes = new Set([...ALWAYS, ...guardedTypes]);
   if (!AG.isGuarded(agentType, { queueTypes, policy: agentGuard ?? AG.DEFAULTS, subagent: agentGuard?.subagent })) return null;
   // Each form of the path (lib/pathKey.js keys): the name as written, and the file a link points at.
-  const dataKey = folder ? PK.key(folder, { platform }) : null;
+  const asOpened = (p) => windowsNames(PK.abs(p, { platform }), platform);
+  const dataKey = folder ? PK.key(asOpened(folder), { platform }) : null;
   let hit = null;
-  for (const k of PK.keys(filePath, { platform })) {
+  for (const k of PK.keys(asOpened(filePath), { platform })) {
     const name = path.posix.basename(k);
     const inFolder = dataKey != null && path.posix.dirname(k) === dataKey;
     const folders = path.posix.dirname(k).split('/');
     // ISSUES-POLL-GUARD-1: the first folder below the data folder, when the file sits under one (any depth), else null.
     const base = dataKey == null ? null : dataKey.endsWith('/') ? dataKey : `${dataKey}/`;
     const rel = base != null && k.startsWith(base) ? k.slice(base.length) : null;
-    const first = rel != null && rel.includes('/') ? rel.split('/')[0] : null;
-    // Windows drops a trailing dot or space, so "issues." is the issues folder there, also before it exists.
-    const top = first != null && platform === 'win32' ? first.replace(/[. ]+$/, '') : first;
+    const top = rel != null && rel.includes('/') ? rel.split('/')[0] : null;
     hit = PROTECTED.find((p) => {
       if (p.re.test(name) && (p.anywhere || inFolder)) return true;
       if (p.dir == null) return false;
@@ -216,4 +230,4 @@ function assessWrite({ agentType, filePath, folder, guardedTypes = new Set(), ag
   };
 }
 
-module.exports = { PROTECTED, targetPath, assessWrite };
+module.exports = { PROTECTED, targetPath, windowsNames, assessWrite };

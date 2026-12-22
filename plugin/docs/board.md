@@ -23,8 +23,10 @@ How to start it:
   `node "<plugin folder>/scripts/orchestrator/ravenseat.mjs" board`. `ravenseat` itself is only on the PATH inside Claude Code;
   `/ravenseat:board` prints the full path. In a vendored install: `node scripts/orchestrator/ravenseat.mjs board`.
 
-It listens on 127.0.0.1 only. There is no user login, but every request needs the key, and the key changes on every
-restart (an old tab then shows the key banner: run `ravenseat board open`, or paste the new link). Do not expose the port.
+It listens on 127.0.0.1 only. There is no user login, but every request needs the key. The key is kept in a file and
+stays the same after a restart (`board.key` persistent, the default), so an open tab keeps working. With `board.key`
+session it changes on every restart (an old tab then shows the key banner: run `ravenseat board open`, or paste the new
+link). Do not expose the port.
 
 **The key stays out of Claude's view** (`board.hideKey`, on). The key gives every owner action on the board, and the
 start line is what Claude reads when it starts the board for you. So the board opens your browser itself with the
@@ -34,7 +36,9 @@ script, not your browser) is refused even with the key. No browser on the machin
 `board.hideKey` false to print the link with the key, as before (a weakened guard). Scripts and tests can pass
 `--key-file <path>` to get the link in a file instead of a browser; when Claude passes it, the approval guard asks you
 first (`approvals.ask`). Limits: a model with a browser tool on the same browser, or one that reads the process list
-while the browser starts, can still see the key; this closes the plain way (the start line, then curl).
+while the browser starts, can still see the key; this closes the plain way (the start line, then curl). The persistent
+key is also a stored file, `board.key` in the data folder: the guards stop a queue agent from reading it, but not the
+main session. Set `board.key` to session to have no stored key.
 
 ## A tour
 

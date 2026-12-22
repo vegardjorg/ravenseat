@@ -887,8 +887,11 @@ const recordReason = (what) =>
  * r2: the ask for a file tool's write under the transcript folder or the spent record, or null. memory/ stays free
  * only when every form of the path (pathKey rels) is below it.
  */
-function ownerRecordWriteFinding({ filePath, transcript = null, folderOf = null, platform = process.platform }) {
-  if (typeof filePath !== 'string' || !filePath) return null;
+function ownerRecordWriteFinding({ filePath: written, transcript = null, folderOf = null, platform = process.platform }) {
+  if (typeof written !== 'string' || !written) return null;
+  // On win32 a trailing dot or space of a name is dropped, so "owner-said-spent./x" is a file in the record.
+  // Absolute first: a part that is cut must not change what a later ".." climbs out of.
+  const filePath = require('../writeGuard.js').windowsNames(PK.abs(written, { platform }), platform);
   const { dir, spent } = ownerRecordPlaces(transcript, folderOf);
   const o = { platform };
   const ask = (what) => ({ decision: 'ask', rule: 'owner-record-write', approval: true, reason: recordReason(what) });

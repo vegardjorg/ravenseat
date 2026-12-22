@@ -71,7 +71,7 @@ function storeKey(folder, key, fsm = fs) {
   const other = readStored(folder, fsm);
   if (other) return other;
   // A tmp write and a rename (lib/store/fileBackend.js writeText removes the tmp when the rename fails).
-  require('./store/fileBackend.js').writeText(file, `${key}\n`, { fs: fsm, mkdir: false });
+  require('./store/fileBackend.js').writeText(file, `${key}\n`, { fs: fsm, mkdir: false, mode: 0o600 });
   return key;
 }
 

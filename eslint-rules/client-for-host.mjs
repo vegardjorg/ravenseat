@@ -151,12 +151,14 @@ const rule = {
     };
     /** A reference to clientFor or a wrapper is fine as the callee of a direct call that passes an id; hookClient never. */
     const check = (node, name) => {
-      const call = node.parent;
-      const args = call?.type === 'CallExpression' && call.callee === node ? call.arguments : null;
+      // (C?.host)(): the callee is the optional chain around the name
+      const callee = node.parent?.type === 'ChainExpression' ? node.parent : node;
+      const call = callee.parent;
+      const args = call?.type === 'CallExpression' && call.callee === callee ? call.arguments : null;
       if (name === HOOK || !args) return asValue(node, name);
       if (hasId(args)) return;
       if (name === NAME) hits.push(node);
-      else if (args[0]?.raw !== 'null') context.report({ node, messageId: 'wrapper', data: { name } });
+      else if (name !== 'worker' || args[0]?.raw !== 'null') context.report({ node, messageId: 'wrapper', data: { name } });
     };
     /** The followed name behind a reference (by name for clientFor, or a variable it was put into), else undefined. */
     const tracker = (scopes) => {

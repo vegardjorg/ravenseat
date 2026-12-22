@@ -260,6 +260,9 @@ describe('a codex task is never started as a Claude agent', () => {
     const step = r.out.split('\n').find((l) => l.includes('invoke_subagent')) ?? '';
     for (const x of [worktreeOf(p, 'AG1'), path.join(scratch, 'prompt-AG1.md'), report]) expect(step).toContain(JSON.stringify(x));
     expect(fs.existsSync(path.join(scratch, 'prompt-AG1.md'))).toBe(true);
+    // REVIEW-SMALL-PACK-1 (M3): only the user can open the default folder (Windows has no such mode).
+    if (process.platform !== 'win32') expect(fs.statSync(scratch).mode & 0o777).toBe(0o700);
+    expect(r.out).not.toContain('reuses the worktree');
     fs.writeFileSync(report, 'RESULT status=PARTIAL branch=queue/AG1 commits=0 migr=- gates=RED probe=- ownerQuestions=0 edge=- attempt=a1\n');
     const got = p.run('receive', 'AG1');
     expect(got.error + got.out).toContain('The track says: RESULT status=PARTIAL');
@@ -286,6 +289,19 @@ describe('a codex task is never started as a Claude agent', () => {
     expect((r.error + r.out).trim()).toMatch(/^CX1 is not picked: .*queue-CX1 exists but is not the worktree of queue\/CX1.*$/);
     expect(p.taskOf('CX1').status).toBe('waiting');
   });
+
+  // e2e-ok: REVIEW-SMALL-PACK-1 (M3): the warning comes from git's real status of a real worktree, and pick must still finish
+  it('a reused worktree with uncommitted changes gives one warning line and the pick goes on', () => {
+    const p = twoTasks();
+    const wt = worktreeOf(p, 'CX1');
+    p.g(['worktree', 'add', '-q', '-b', 'queue/CX1', wt]);
+    fs.writeFileSync(path.join(wt, 'left-over.txt'), 'old edits\n');
+    const r = p.run('pick', 'CX1', '--by', 'owner', '--scratchpad', p.scratch);
+    expect(r.code, r.error + r.out).toBe(0);
+    expect(r.out.match(/^WARNING: CX1 reuses the worktree .*queue-CX1, which has uncommitted changes, which the new run starts with\.$/gm)).toHaveLength(1);
+    expect(r.out).toContain('codex exec');
+    expect(fs.existsSync(path.join(wt, 'left-over.txt'))).toBe(true);
+  }, 120_000);
 
   // e2e-ok: the error text comes from the real prepare-track process, and the worktree it leaves is a real one
   it('a failing prepare-track leaves the worktree and prints its exact error', () => {
