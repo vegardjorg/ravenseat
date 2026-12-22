@@ -36,6 +36,11 @@ describe('H6: a trailing dot or space on Windows', () => {
     ['gate-evidence.d.', 'x.json'],
     ['issues ', 'poll.json'],
     ['sub', '..', 'queue.json.'],
+    // an NTFS stream of the file, also of a folder part, and with a trailing dot before the colon
+    ['queue.json::$DATA'],
+    ['board.key:x'],
+    ['queue.json. ::$DATA'],
+    ['gate-evidence.d::$INDEX_ALLOCATION', 'x.json'],
   ])('the write guard reads %s as the guarded file', (...parts) => {
     expect(write('win32', ...parts)).not.toBeNull();
   });
@@ -55,11 +60,15 @@ describe('H6: a trailing dot or space on Windows', () => {
       expect(WG.windowsNames(p, 'win32'), p).toBe(p);
     expect(WG.windowsNames('C:\\a. \\b.js .', 'win32')).toBe('C:\\a\\b.js');
     expect(WG.windowsNames('/a./b.js.', 'linux')).toBe('/a./b.js.');
+    // only the drive keeps its colon
+    for (const p of ['C:a.js', '\\\\?\\C:\\a\\b.js', 'c:/a/b.js']) expect(WG.windowsNames(p, 'win32'), p).toBe(p);
+    expect(WG.windowsNames('C:\\a:s\\b.js:t:$DATA', 'win32')).toBe('C:\\a\\b.js');
+    expect(WG.windowsNames('/a/b:c.js', 'linux')).toBe('/a/b:c.js');
   });
 
   it('the spent owner record asks for a write in it under such a name; a file beside it does not', () => {
     const at = (name: string, platform = 'win32') => SP.ownerRecordWriteFinding({ filePath: `${DATA}/${name}`, folderOf: () => DATA, platform });
-    for (const n of ['owner-said-spent./x', 'owner-said-spent /x', 'owner-said-spent/x.']) expect(at(n), n).toMatchObject({ decision: 'ask', rule: 'owner-record-write' });
+    for (const n of ['owner-said-spent./x', 'owner-said-spent /x', 'owner-said-spent/x.', 'owner-said-spent::$INDEX_ALLOCATION/x']) expect(at(n), n).toMatchObject({ decision: 'ask', rule: 'owner-record-write' });
     for (const n of ['owner-said-spent-notes/x.md', 'A-1/track-result.md']) expect(at(n), n).toBeNull();
     expect(at('owner-said-spent./x', 'linux')).toBeNull();
   });
@@ -72,13 +81,13 @@ describe('H7a: find with its own options before the paths', () => {
     SW.ownerRecordShellFinding(command, { transcript: null, folderOf: () => data, cwd, tmp, env: { TMP: tmp, TEMP: tmp } });
   const above = data.replace(/\\/g, '/');
 
-  it.each(['', '-L ', '-H ', '-P ', '-O3 ', '-D tree ', '-L -D tree,exec -O2 '])('find %sasks when a path holds the record', (options) => {
+  it.each(['', '-L ', '-H ', '-P ', '-O3 ', '-D tree ', '-L -D tree,exec -O2 ', '-- ', '-L -- '])('find %sasks when a path holds the record', (options) => {
     expect(finding(`find ${options}${above} -name 'x*' -delete`)).toMatchObject({ decision: 'ask', rule: 'owner-record-write' });
   });
 
   it('a normal find passes, also in the repo when its path is another folder, and with no path at all elsewhere', () => {
     const repo = path.resolve('/work/repo');
-    for (const c of ["find -L src -name '*.tmp' -delete", 'find -L src -name x -exec rm {} +', "find -L . -name '*.js'"]) expect(finding(c, repo), c).toBeNull();
+    for (const c of ["find -L src -name '*.tmp' -delete", 'find -L src -name x -exec rm {} +', "find -L -- src -name '*.tmp' -delete","find -L . -name '*.js'"]) expect(finding(c, repo), c).toBeNull();
     for (const c of ["find -L -name '*.tmp' -delete", "find -H . -name '*.tmp' -delete"]) expect(finding(c), c).toBeNull();
     // no path is the current folder, which holds the record here
     expect(finding("find -L -name '*.tmp' -delete", repo)).toMatchObject({ decision: 'ask' });

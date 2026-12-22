@@ -37,7 +37,8 @@ const espree = fromEslint('espree');
 const EXCEPTIONS = new Map([
   [String.raw`plugin/scripts/orchestrator/lib/configGuard.js|(\s+(-C|-c|--git-dir|--work-tree)\s+("[^"]*"|'[^']*'|\S+)|\s+-\S+)*`, 'REGEX-2N-FIX-1: a quoted option value is also a \\S+ word; read only when queue.config.json does not parse'],
   [String.raw`plugin/scripts/orchestrator/lib/approval/ownerLine.js|(?:\.[A-Za-z0-9_]*\d[A-Za-z0-9_]*)*`, 'REGEX-2N-FIX-1: any digit of a suffix can be the required one (two regexes, ID_TOKEN and askedIds)'],
-  [String.raw`plugin/scripts/orchestrator/lib/deltaClass.js|(?:\/\*.*?\*\/\s*)*`, 'REGEX-2N-FIX-1: .*? can run past a comment end; it reads test source, not a shell line'],]);
+  [String.raw`plugin/scripts/orchestrator/lib/deltaClass.js|(?:\/\*.*?\*\/\s*)*`, 'REGEX-2N-FIX-1: .*? can run past a comment end; it reads test source, not a shell line'],
+]);
 /** The exception for a group, or undefined. */
 const exceptionFor = (file, group) => [...EXCEPTIONS.keys()].find((k) => `${file}|${group}`.startsWith(k));
 

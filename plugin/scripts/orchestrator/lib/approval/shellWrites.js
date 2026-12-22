@@ -740,9 +740,10 @@ function writeTargets(cmd, ctx = {}) {
       /^-(?:delete|fprint\w*)$/i.test(optionWord(a.text)) || (/^-(?:exec|execdir|ok|okdir)$/i.test(optionWord(a.text)) && runsWrite(j)));
     if (!writes) return out;
     kind = 'remove';
-    // find's own options come before its paths: -H, -L, -P, -D <what> and -O<number>
+    // find's own options come before its paths: -H, -L, -P, -D <what> and -O<number>; one -- may end them
     let from = 0;
     while (/^-(?:[HLPD]|O\d+)$/.test(optionWord(args[from]?.text))) from += optionWord(args[from].text) === '-D' ? 2 : 1;
+    if (optionWord(args[from]?.text) === '--') from++;
     const k = args.findIndex((a, j) => j >= from && /^[-(!]/.test(optionWord(a.text)));
     paths = args.slice(from, k < 0 ? args.length : k);
     if (!paths.length) paths = [{ text: '.', unread: false }];

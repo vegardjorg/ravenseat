@@ -171,11 +171,15 @@ function targetPath(toolInput) {
 
 /**
  * The path as Windows opens it: it drops the dots and spaces at the end of a name, so "queue.json." and "issues /x" are
- * queue.json and issues/x there. Every part is read so on win32 ("." and ".." stay); other platforms keep the path.
+ * queue.json and issues/x there. A colon after a name starts an NTFS stream of the same file, so it is cut too; the
+ * drive's colon stays. Every part is read so on win32 ("." and ".." stay); other platforms keep the path.
  */
 function windowsNames(p, platform = process.platform) {
   if (platform !== 'win32') return p;
-  return String(p).replace(/[^\\/]+/g, (part) => (/^[. ]+$/.test(part) ? part : part.replace(/(?<![. ])[. ]+$/, '')));
+  const text = String(p);
+  const drive = /^(?:[\\/]{2}[?.][\\/])?[A-Za-z]:/.exec(text)?.[0] ?? '';
+  const name = (part) => (/^[. ]+$/.test(part) ? part : part.replace(/(?<![. ])[. ]+$/, ''));
+  return drive + text.slice(drive.length).replace(/[^\\/]+/g, (part) => name(part.split(':')[0]));
 }
 
 /**
