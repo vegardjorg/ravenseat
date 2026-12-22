@@ -534,6 +534,20 @@ describe('EVIDENCE-SIMPLIFY-2: a sealed green on the tip runs the gate at merge'
     expect(added[0]).toMatchObject({ sha: tip, ok: true, via: 'sealed' });
     expect(p.stepsRun()).not.toContain('gates');
   }, 180_000);
+
+  it('a run id that was in the environment before the merge started is not its own: the gate runs again', () => {
+    const p = repoRootProject({ gates: { quick: [GATE] } });
+    p.commitOk();
+    p.receive();
+    p.seal(p.tip());
+    p.extraEnv.QUEUE_MERGE_OWN_RUNS = p.entries().map((e) => String(e.id)).join(',');
+    expect(p.extraEnv.QUEUE_MERGE_OWN_RUNS).not.toBe('');
+    const n0 = p.entries().length;
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code, m.out + m.error).toBe(0);
+    expect(p.mergeLog()).not.toContain('REUSED');
+    expect(p.entries().slice(n0)).toHaveLength(1);
+  }, 180_000);
 });
 
 /** stagedProject with the repo itself as the project root (the helper's root is no checkout, where no row is path-skipped). */
@@ -548,8 +562,10 @@ function repoRootProject(config: Record<string, unknown>) {
     QUEUE_TRANSCRIPTS: path.join(p.folder, 'transcripts'),
     QUEUE_MERGE_RUNNING: path.join(p.folder, 'runner.mjs'),
   });
+  /** Variables a test adds to the later commands. */
+  const extraEnv: Record<string, string> = {};
   const run = (...args: string[]) => {
-    const r = runNode(path.join(ORCH, 'queue.mjs'), args, { env, cwd: p.folder });
+    const r = runNode(path.join(ORCH, 'queue.mjs'), args, { env: { ...env, ...extraEnv }, cwd: p.folder });
     return { code: r.code, out: r.timedOut ? r.out : r.stdout, error: r.stderr };
   };
   const receive = () => {
@@ -558,7 +574,7 @@ function repoRootProject(config: Record<string, unknown>) {
     expect(r.code, r.out + r.error).toBe(0);
     return r;
   };
-  return { ...p, run, receive };
+  return { ...p, run, receive, extraEnv };
 }
 
 describe('MERGE-RECEIVE-RUNNING-1 (FR-165): merge waits for a running receive', () => {

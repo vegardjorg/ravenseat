@@ -715,13 +715,14 @@ const CHAT_SCAN_MARKS = ['human', 'queue-operation', 'queued_command', 'CronCrea
  * The owner's latest line with "push" in a transcript's JSONL text, and whether a newer owner line came after it (with
  * no word: whether there is any owner line). Rows in file order. A queued (enqueue) row is only a newer line, never a
  * word: the session has not read it yet. A BLIND row is a newer line too. `pos` is the word row's UTF-8 byte offset in
- * the text (exact when the text starts at a row). Pure.
+ * the text (exact when the text starts at a row). `earlier`: the scheduled prompts from before the text
+ * (scheduledBefore). Pure.
  * @returns {{ word: { key: string, at: string, line: string, pos: number }|null, newer: boolean }}
  */
-function chatWordScan(jsonlText) {
+function chatWordScan(jsonlText, earlier = []) {
   const { scheduledPrompts } = require('./clients/claude/entries.js');
   const { isScheduledText } = require('./approval/transcript.js');
-  const scheduled = new Set(); // OWNER-LINE-AGE-1: the scheduled prompts seen so far; a queued row with one is no owner line
+  const scheduled = new Set(earlier); // OWNER-LINE-AGE-1: the scheduled prompts seen so far; a queued row with one is no owner line
   let word = null;
   let newer = false;
   let pos = 0;
@@ -888,6 +889,38 @@ function rowsFrom(fs, file, from, to) {
   return { text: buf.toString('utf8'), start };
 }
 
+/** How much of the transcript scheduledBefore holds in memory at a time. */
+const SCHEDULE_STEP = 8 * 1024 * 1024;
+
+/**
+ * The scheduled prompts (trimmed) in the rows of a transcript before byte `to`, the start of a row. Without them a prompt
+ * scheduled long ago reads as the owner's own message once its CronCreate row is out of the tail. The whole part is
+ * searched as bytes and only a row with a mark is parsed. A failed read throws (chatWordCheck asks).
+ */
+function scheduledBefore(fs, file, to) {
+  const { scheduledPrompts } = require('./clients/claude/entries.js');
+  const found = new Set();
+  let rest = Buffer.alloc(0);
+  for (let at = 0; at < to; at += SCHEDULE_STEP) {
+    const buf = Buffer.concat([rest, readBytes(fs, file, at, Math.min(to, at + SCHEDULE_STEP))]);
+    const end = buf.lastIndexOf(0x0a) + 1; // the rows that are whole; the last one ends at `to`
+    for (const mark of ['CronCreate', '"scheduled"']) {
+      for (let i = buf.indexOf(mark); i >= 0 && i < end; ) {
+        const stop = buf.indexOf(0x0a, i);
+        try {
+          const row = JSON.parse(buf.subarray(buf.lastIndexOf(0x0a, i) + 1, stop).toString('utf8'));
+          if (row?.isSidechain !== true) for (const p of scheduledPrompts(row)) found.add(p.trim());
+        } catch {
+          // error-ignored: a row that is not JSON holds no prompt, as in chatWordScan
+        }
+        i = buf.indexOf(mark, stop);
+      }
+    }
+    rest = buf.subarray(end);
+  }
+  return found;
+}
+
 /** The longest owner row read back to check a recorded word (a long pasted message still fits). */
 const CHAT_WORD_ROW_MAX = 512 * 1024;
 
@@ -938,7 +971,10 @@ function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, time
     const at = active?.wordOffset;
     if (active && active.transcript === own && Number.isInteger(at) && at < from && size - at <= CHAT_WORD_REGION_MAX && wordRowAt(fs, own, at, size, active)) from = at;
     const rows = rowsFrom(fs, own, from, size);
-    const scan = chatWordScan(rows.text);
+    let scan = chatWordScan(rows.text);
+    // The rest of the file is read only when there is a word it could change.
+    const earlier = scan.word && rows.start > 0 ? scheduledBefore(fs, own, rows.start) : null;
+    if (earlier?.size) scan = chatWordScan(rows.text, earlier);
     // Fix round 2 M1: whether the word was used or spent is its marker in the guarded owner-said-spent/ folder.
     const markDir = path.join(folder, CHAT_WORD_MARK_DIR);
     const markFile = scan.word ? path.join(markDir, chatWordMarkName(scan.word.key)) : null;

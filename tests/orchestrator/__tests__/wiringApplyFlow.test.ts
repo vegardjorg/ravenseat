@@ -143,12 +143,15 @@ const WA = require('../../../plugin/scripts/orchestrator/lib/wiringApply.js');
 const REG = '.ravenseat/guards.json';
 const OLD = 'tests/guards/insp-53.test.mjs';
 const PARENT = 'tests/guards/insp-46.test.mjs';
+const NEW = 'tests/guards/insp-60.test.mjs';
 
 /**
  * A repo where track T-1 (deleting OLD or not, changing PARENT or not) is merged into main with --no-ff, main having
- * moved meanwhile. With `touches` false it is main that changes PARENT, not the track.
+ * moved meanwhile. With `touches` false it is main that changes PARENT, not the track. `fresh` makes a new file the
+ * swap's target: one the track adds, or OLD renamed.
  */
-function mergedTrack({ deletes, touches = true }: { deletes: boolean; touches?: boolean }) {
+function mergedTrack({ deletes, touches = true, fresh }: { deletes: boolean; touches?: boolean; fresh?: 'added' | 'renamed' }) {
+  const target = fresh ? NEW : PARENT;
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-path-fix-'));
   temporary.push(folder);
   const root = path.join(folder, 'repo');
@@ -166,7 +169,9 @@ function mergedTrack({ deletes, touches = true }: { deletes: boolean; touches?: 
   git('add', '.');
   git('commit', '-q', '-m', 'base');
   git('checkout', '-q', '-b', 'queue/T-1');
-  if (deletes) git('rm', '-q', OLD);
+  if (fresh === 'renamed') git('mv', OLD, NEW);
+  else if (deletes) git('rm', '-q', OLD);
+  if (fresh === 'added') write(NEW, 'new test\n');
   write(touches ? PARENT : 'track.txt', 'parent and old\n');
   git('add', '.');
   git('commit', '-q', '-m', 'track');
@@ -176,7 +181,7 @@ function mergedTrack({ deletes, touches = true }: { deletes: boolean; touches?: 
   git('add', '.');
   git('commit', '-q', '-m', 'main moved');
   git('merge', '-q', '--no-ff', '-m', 'merge', 'queue/T-1');
-  const full = `replace \`${OLD}\` with \`${PARENT}\``;
+  const full = `replace \`${OLD}\` with \`${target}\``;
   const queue = { tasks: [{ id: 'T-1', status: 'review', wiring: [{ id: 'W1', file: REG, text: full, full, status: 'open' }] as Record<string, unknown>[] }] };
   const lines: string[] = [];
   const copyDir = path.join(folder, 'copy');
@@ -217,6 +222,26 @@ describe('merge\'s done step on guards.json (GUARD-PATH-AUTO-1, only the quick g
     expect(registry()).toContain(OLD);
     expect(queue.tasks[0].wiring[0].status).toBe('open');
     expect(lines.join('\n')).toContain(`W1: waits for the owner's yes, no path fix (G-41 command: ${PARENT} is on the tip, but this merge did not add or change it)`);
+  });
+
+  it.each(['added', 'renamed'] as const)('GUARD-SWAP-1: a swap to a file the track %s is made', (fresh) => {
+    const { ctx, registry } = mergedTrack({ deletes: true, touches: false, fresh });
+    expect(WA.autoWireStep(ctx)).toMatchObject({ kind: 'applied', applied: ['W1'], closed: ['W1'] });
+    expect(registry()).toContain(`"command": "node --test ${NEW}"`);
+  });
+
+  it('GUARD-SWAP-1: when git cannot say what the track changed, nothing is applied and the item stays open', () => {
+    const { ctx, git, queue, lines } = mergedTrack({ deletes: true });
+    const before = git('rev-parse', 'HEAD');
+    const failing = (args: string[], o: { cwd: string }) => {
+      if (args.includes('--diff-filter=AMT')) return { code: 128, out: '', err: 'fatal' };
+      const r = spawnSync('git', args, { cwd: o.cwd, encoding: 'utf8', env: cleanEnv() });
+      return { code: r.status, out: r.stdout.trim(), err: r.stderr };
+    };
+    expect(WA.autoWireStep({ ...ctx, git: failing }).kind).toBe('off');
+    expect(git('rev-parse', 'HEAD')).toBe(before);
+    expect(queue.tasks[0].wiring[0].status).toBe('open');
+    expect(lines.join('\n')).toContain('what this merge deleted could not be read from git');
   });
 
   it('a path that still exists: the base and the item stay as they are, with the reason', () => {

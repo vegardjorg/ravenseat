@@ -740,12 +740,24 @@ function writeTargets(cmd, ctx = {}) {
       /^-(?:delete|fprint\w*)$/i.test(optionWord(a.text)) || (/^-(?:exec|execdir|ok|okdir)$/i.test(optionWord(a.text)) && runsWrite(j)));
     if (!writes) return out;
     kind = 'remove';
-    // find's own options come before its paths: -H, -L, -P, -D <what> and -O<number>; one -- may end them
+    // find's own options come before its paths: -H, -L, -P, -D <what> and -O<number>, on BSD and macOS also -E, -X, -d, -s,
+    // -x (together too: -LE) and -f <path>, which is a path itself; one -- may end them
     let from = 0;
-    while (/^-(?:[HLPD]|O\d+)$/.test(optionWord(args[from]?.text))) from += optionWord(args[from].text) === '-D' ? 2 : 1;
+    const named = [];
+    for (let t; (t = optionWord(args[from]?.text)); ) {
+      if (/^-(?:[EHLPXdsx]+|O\d+)$/.test(t)) from++;
+      else if (t === '-D') from += 2;
+      else if (/^-[EHLPXdsx]*f$/.test(t)) {
+        if (args[from + 1]) named.push(args[from + 1]);
+        from += 2;
+      } else break;
+    }
     if (optionWord(args[from]?.text) === '--') from++;
     const k = args.findIndex((a, j) => j >= from && /^[-(!]/.test(optionWord(a.text)));
-    paths = args.slice(from, k < 0 ? args.length : k);
+    paths = [...named, ...args.slice(from, k < 0 ? args.length : k)];
+    // An option not known here (one letter, or a capital first) may hide a path, and -files0-from reads the paths from a file.
+    const hidden = args.find((a, j) => (j === from && /^-(?:.|[A-Z]\w*)$/.test(optionWord(a.text))) || optionWord(a.text) === '-files0-from');
+    if (hidden) paths.push({ text: '.', unread: true });
     if (!paths.length) paths = [{ text: '.', unread: false }];
   }
   if (!kind) return out;

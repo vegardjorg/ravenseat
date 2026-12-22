@@ -4,7 +4,8 @@
 // Why: the suite starts thousands of node and git processes (queue.mjs, gates.mjs, hooks, and the git calls they make);
 // on Windows that process cost is most of the run time (plans: test-suite-tid-analyse, TT-6 and TT-11).
 //   - NODE_COMPILE_CACHE (node 22.1 and later): every spawned node child reuses the code it compiled before, kept in
-//     one folder per day under the temp folder. Older node ignores the variable, so it is not set there.
+//     one folder per day under the temp folder (on Linux and macOS in a folder only this user can open, cacheRoot).
+//     Older node ignores the variable, so it is not set there.
 //     TEST-TEMP-TIDY-1: node never empties the cache, so a run that uses ours starts a detached child that removes the
 //     folders older than yesterday (startCacheTidy). A run keeps the folder it started with past midnight.
 //   - git settings, through GIT_CONFIG_COUNT/KEY/VALUE (the environment of this run only, never a config file):
@@ -46,16 +47,40 @@ function atLeast(version, major, minor) {
 }
 
 /**
- * The variables to add to the test run's environment (nothing is changed in `env`).
+ * The folder the day's cache goes in, or null when there is no safe one. Node runs the code in the cache, so where users
+ * share the temp folder (Linux, macOS: `uid` is set) it is a folder of this user's own that no one else can open. On
+ * Windows the temp folder is the user's own already.
+ */
+function cacheRoot(tmpdir, uid, fsImpl) {
+  if (uid == null) return tmpdir;
+  const dir = path.join(tmpdir, `${CACHE}-u${uid}`);
+  try {
+    fsImpl.mkdirSync(dir, { mode: 0o700 });
+  } catch {
+    // error-ignored: there already (the check below), or it cannot be made (then the check fails)
+  }
+  try {
+    const st = fsImpl.lstatSync(dir);
+    return st.isDirectory() && st.uid === uid && !(st.mode & 0o077) ? dir : null;
+  } catch {
+    return null; // error-ignored: a folder that cannot be checked is not used; the run has no cache, only slower
+  }
+}
+
+/**
+ * The variables to add to the test run's environment (nothing is changed in `env`; on Linux and macOS the cache's own
+ * folder is made when it is not there).
  * @param {Record<string, string | undefined>} env  the current environment
- * @param {{ nodeVersion?: string, tmpdir?: string, now?: number }} [o]  for the tests: the node version, temp folder and time
+ * @param {{ nodeVersion?: string, tmpdir?: string, now?: number, uid?: number | null, fsImpl?: object }} [o]  for the
+ *   tests: the node version, temp folder, time, user id (null: none, Windows) and file system
  * @returns {Record<string, string>}
  */
-export function testEnv(env, { nodeVersion = process.versions.node, tmpdir = os.tmpdir(), now = Date.now() } = {}) {
+export function testEnv(env, { nodeVersion = process.versions.node, tmpdir = os.tmpdir(), now = Date.now(), uid = process.getuid?.() ?? null, fsImpl = fs } = {}) {
   if (String(env.RAVENSEAT_TEST_ENV ?? '').toLowerCase() === 'off') return {};
   const add = {};
   if (atLeast(nodeVersion, 22, 1) && !env.NODE_COMPILE_CACHE && !env.NODE_DISABLE_COMPILE_CACHE) {
-    add.NODE_COMPILE_CACHE = path.join(tmpdir, cacheName(now));
+    const root = cacheRoot(tmpdir, uid, fsImpl);
+    if (root) add.NODE_COMPILE_CACHE = path.join(root, cacheName(now));
   }
   const own = Math.max(0, Number.parseInt(env.GIT_CONFIG_COUNT ?? '0', 10) || 0);
   const ownKeys = new Set();
@@ -124,9 +149,10 @@ const CHILD = 'import(process.argv[1]).then((m) => m.removeStaleCaches({ tmpdir:
 /**
  * Starts the removal in a detached child when there is something to remove (a cache of 180 000 files takes minutes), so
  * the test run never waits for it. `added` is what testEnv gave: without a cache folder of ours in it (the developer has
- * an own one, or an outer run set it) nothing is started. Never throws. Returns true when a child was started.
+ * an own one, or an outer run set it) nothing is started. The folder tidied is the one the cache is in (cacheRoot). Never
+ * throws. Returns true when a child was started.
  */
-export function startCacheTidy(added, { env = process.env, tmpdir = os.tmpdir(), now = Date.now(), spawnImpl = spawn } = {}) {
+export function startCacheTidy(added, { env = process.env, tmpdir = path.dirname(added.NODE_COMPILE_CACHE ?? '.'), now = Date.now(), spawnImpl = spawn } = {}) {
   const inUse = added.NODE_COMPILE_CACHE;
   if (!inUse || !staleCaches({ tmpdir, now, inUse }).length) return false;
   try {

@@ -16,9 +16,43 @@ const NOW = Date.parse('2026-12-22T12:00:00.000Z');
 
 describe('testEnv', () => {
   it('node 22.1 and later: NODE_COMPILE_CACHE in a folder under the temp folder', () => {
-    const add = testEnv({}, { nodeVersion: '22.1.0', tmpdir: TMP, now: NOW });
+    const add = testEnv({}, { nodeVersion: '22.1.0', tmpdir: TMP, now: NOW, uid: null });
     expect(add.NODE_COMPILE_CACHE).toBe(path.join(TMP, 'ravenseat-node-compile-cache-2026-12-22'));
-    expect(testEnv({}, { nodeVersion: '24.16.0', tmpdir: TMP }).NODE_COMPILE_CACHE).toBeDefined();
+    expect(testEnv({}, { nodeVersion: '24.16.0', tmpdir: TMP, uid: null }).NODE_COMPILE_CACHE).toBeDefined();
+  });
+
+  describe('where users share the temp folder (Linux, macOS)', () => {
+    const cacheOf = (fsImpl) => testEnv({}, { nodeVersion: '22.5.0', tmpdir: TMP, now: NOW, uid: 1000, fsImpl }).NODE_COMPILE_CACHE;
+    const mine = path.join(TMP, 'ravenseat-node-compile-cache-u1000');
+    /** A temp folder where the user's cache folder has this state (null: not there yet). */
+    const shared = (st) => {
+      const made = [];
+      return {
+        made,
+        mkdirSync: (dir, o) => {
+          if (st) throw Object.assign(new Error('exists'), { code: 'EEXIST' });
+          made.push([dir, o]);
+          st = { uid: 1000, mode: 0o40700, isDirectory: () => true };
+        },
+        lstatSync: () => st,
+      };
+    };
+    const folder = (over = {}) => ({ uid: 1000, mode: 0o40700, isDirectory: () => true, ...over });
+
+    it('the cache is in the user\'s own folder, made for that user only', () => {
+      const f = shared(null);
+      expect(cacheOf(f)).toBe(path.join(mine, 'ravenseat-node-compile-cache-2026-12-22'));
+      expect(f.made).toEqual([[mine, { mode: 0o700 }]]);
+      expect(cacheOf(shared(folder()))).toBe(path.join(mine, 'ravenseat-node-compile-cache-2026-12-22'));
+    });
+
+    it('a folder of another user, one others can open, a link or one that cannot be read is not used', () => {
+      expect(cacheOf(shared(folder({ uid: 1001 })))).toBeUndefined();
+      expect(cacheOf(shared(folder({ mode: 0o40770 })))).toBeUndefined();
+      expect(cacheOf(shared(folder({ mode: 0o40707 })))).toBeUndefined();
+      expect(cacheOf(shared(folder({ isDirectory: () => false })))).toBeUndefined();
+      expect(cacheOf({ mkdirSync: () => {}, lstatSync: () => { throw new Error('EACCES'); } })).toBeUndefined();
+    });
   });
 
   it('older node (20, 22.0): no compile cache', () => {
@@ -141,14 +175,14 @@ describe('TEST-TEMP-TIDY-1: the compile cache folders of earlier days are remove
 
   it('two runs that start together use the same folder, and neither removes it', () => {
     const tmpdir = temp([day('22')]);
-    const cache = () => testEnv({}, { nodeVersion: '22.5.0', tmpdir, now: NOW }).NODE_COMPILE_CACHE;
+    const cache = () => testEnv({}, { nodeVersion: '22.5.0', tmpdir, now: NOW, uid: null }).NODE_COMPILE_CACHE;
     expect(cache()).toBe(cache());
     for (const inUse of [cache(), cache()]) removeStaleCaches({ tmpdir, now: NOW, inUse });
     expect(left(tmpdir)).toEqual([day('22')]);
   });
 
   it('the date changes during a run: it keeps its folder, also when the config is loaded again', () => {
-    const o = { nodeVersion: '22.5.0', tmpdir: TMP };
+    const o = { nodeVersion: '22.5.0', tmpdir: TMP, uid: null };
     const env = testEnv({}, { ...o, now: NOW });
     const later = testEnv(env, { ...o, now: NOW + 24 * 3_600_000 });
     expect(later.NODE_COMPILE_CACHE).toBeUndefined();
