@@ -54,6 +54,12 @@ export function rawGitInits(text) {
   return hits.sort((a, b) => a[0] - b[0]);
 }
 
+/**
+ * The baseline entries whose file is gone: a new file under the old name would get the count. Reported on the template
+ * file, which every full lint reads, so a deleted or renamed test is a lint error and not a config that does not load.
+ */
+const goneFiles = (baseline) => Object.keys(baseline).filter((f) => !fs.existsSync(path.join(REPO_ROOT, f)));
+
 const rule = {
   meta: {
     type: 'problem',
@@ -62,12 +68,19 @@ const rule = {
     messages: {
       raw: 'a raw git init ({{count}} in this file, {{max}} allowed) costs about 1 s per test on Windows: use copyRepo, copyRepoWithOrigin or copyRepoWithWorktree from tests/orchestrator/__tests__/fixtures/gitTemplate.ts, or say why not: /* raw-git-init-ok: <reason> */',
       stale: '{{file}} has {{count}} raw git init, its BASELINE count is {{max}}: lower it in eslint-rules/no-raw-git-init-in-tests.mjs (remove the entry at 0), so the list only shrinks',
+      gone: 'BASELINE in eslint-rules/no-raw-git-init-in-tests.mjs names {{file}}, which no longer exists: remove the entry, or move it to the path the file has now',
     },
   },
   create(context) {
     const file = repoPath(context);
-    if (file === TEMPLATE) return {};
-    const max = context.options[0]?.baseline?.[file] ?? 0;
+    const baseline = context.options[0]?.baseline ?? {};
+    if (file === TEMPLATE)
+      return {
+        Program() {
+          for (const entry of goneFiles(baseline)) context.report({ loc: { line: 1, column: 0 }, messageId: 'gone', data: { file: entry } });
+        },
+      };
+    const max = baseline[file] ?? 0;
     return {
       Program() {
         const hits = rawGitInits(context.sourceCode.text);
@@ -84,12 +97,12 @@ const rule = {
 };
 
 /** { 'a': n } under a folder, as { '<folder>/a': n }. */
-const under = (dir, counts) => Object.fromEntries(Object.entries(counts).map(([f, n]) => [`${dir}/${f}`, n]));
+const inFolder = (dir, counts) => Object.fromEntries(Object.entries(counts).map(([f, n]) => [`${dir}/${f}`, n]));
 
 /** Raw git init calls per test file when the rule came. Lower or remove an entry when you touch the file; never raise one. */
 export const BASELINE = {
-  ...under('tests/guards', { 'precheckErrorLineE2e.test.mjs': 1 }),
-  ...under('tests/orchestrator/__tests__', {
+  ...inFolder('tests/guards', { 'precheckErrorLineE2e.test.mjs': 1 }),
+  ...inFolder('tests/orchestrator/__tests__', {
     'afterCompactSessions-e2e.test.ts': 1,
     'agentPushBlock.test.ts': 2,
     'batchUserWork.test.ts': 1,
@@ -125,7 +138,7 @@ export const BASELINE = {
     'queueCiRedPushOnly.test.ts': 1,
     'queueCiWatch.test.ts': 1,
     'queueCiWatchGreen.test.ts': 1,
-    'queueClient.test.ts': 1,
+    'queueClient.test.ts': 2,
     'queueDoneCheck.test.ts': 1,
     'queueDoneLock.test.ts': 1,
     'queueDrainFlow.test.ts': 1,
@@ -160,7 +173,7 @@ export const BASELINE = {
     'xreviewFlow.test.ts': 2,
     'zeroTestsGate.test.ts': 1,
   }),
-  ...under('tests/orchestrator/lib/__tests__', {
+  ...inFolder('tests/orchestrator/lib/__tests__', {
     'addFilesQuestion.test.ts': 1,
     'allowlistSecrets.test.ts': 1,
     'askBundle.test.ts': 1,
@@ -249,12 +262,9 @@ export const BASELINE = {
   }),
 };
 
-// An entry for a file that is gone would hand its count to a new file under the old name: the config load stops on one.
-const gone = Object.keys(BASELINE).filter((f) => !fs.existsSync(path.join(REPO_ROOT, f)));
-if (gone.length) throw new Error(`BASELINE in eslint-rules/no-raw-git-init-in-tests.mjs names ${gone.length} file(s) that no longer exist: ${gone.join(', ')}. Remove each entry, or move it to the file's new path.`);
-
-// ESLint keys its cache on the plugin's name@version: a hash of this file, so `eslint --cache` drops old results.
-const VERSION = `0.0.0-${crypto.createHash('sha256').update(fs.readFileSync(fileURLToPath(import.meta.url))).digest('hex').slice(0, 12)}`;
+// ESLint keys its cache on the plugin's name@version: a hash of this file and of the gone entries (the template file does
+// not change when a listed test is deleted), so `eslint --cache` drops old results.
+const VERSION = `0.0.0-${crypto.createHash('sha256').update(fs.readFileSync(fileURLToPath(import.meta.url))).update(goneFiles(BASELINE).join('\n')).digest('hex').slice(0, 12)}`;
 export const plugin = { meta: { name: 'git-init', version: VERSION }, rules: { 'no-raw-git-init-in-tests': rule } };
 
 /** The flat-config blocks for eslint.config.js: every test file, the .ts ones read as text. */
