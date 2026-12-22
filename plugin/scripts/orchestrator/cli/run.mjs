@@ -1583,6 +1583,7 @@ export function cmdResume() {
   // ERR-ROUTE-1 (lib/errorRoute.js): the cap routes by the causes. Code and CI causes go on past it with one note line
   // up to errorRoute.hardCap; architecture, security-design and unknown ask (errorRoute.mode ask: every cap asks).
   const EROUTE = require('./lib/errorRoute.js');
+  if (DC.systemClosedRounds(queue, o).length) { edit((q) => { DC.reopenRoundQuestions(q, q.tasks.find((y) => y.id === id)); }); DC.reopenRoundQuestions(queue, o); }
   const routeCauses = EROUTE.resumeCauses(o, { from: fromList, cause: causeFlag });
   if (reason === 'fix' && !again) {
     const cap = DC.fixCap(o, queue, CONFIG, { causes: routeCauses });
