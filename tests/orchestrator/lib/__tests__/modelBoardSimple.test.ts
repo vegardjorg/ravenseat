@@ -422,6 +422,27 @@ describe('failure paths: another client, and a model the list does not know', ()
   });
 });
 
+describe('the Thinking card on the shared apply and undo', () => {
+  it('its changes carry the full key of the agent model; apply writes them and undo puts the old values back', async () => {
+    const names = ['THINKING_CAP', 'THINKING_CAP_DEFAULT', 'LIGHTER_MODEL', 'modelFamily', 'thinkingRows', 'thinkingPlan', 'thinkingApply', 'thinkingUndo'];
+    // eslint-disable-next-line no-new-func
+    const T = new Function(`${names.map((n) => part(STATS, n)).join('\n')}\nreturn { thinkingRows, thinkingPlan, thinkingApply, thinkingUndo };`)();
+    const rows = [
+      { name: 'track', model: 'opus', model_set: 'opus', thinking_pct: 80 },
+      { name: 'reviewer-docs', model: 'sonnet', thinking_pct: 70 },
+    ];
+    const { change } = T.thinkingPlan(T.thinkingRows({ state: 'ok', rows }));
+    expect(change.map((c: any) => c.key)).toEqual(['models.track', 'models.reviewer-docs']);
+    const writes: string[] = [];
+    const write = async (key: string, value: string) => writes.push(`${key}=${value}`);
+    // The key alone decides: a role name that says something else is not written.
+    const r = await T.thinkingApply(change.map((c: any) => ({ ...c, role: 'not-used' })), write);
+    expect(r.ok).toBe(true);
+    expect(await T.thinkingUndo(r.applied, write)).toEqual([]);
+    expect(writes).toEqual(['models.track=sonnet', 'models.reviewer-docs=haiku', 'models.reviewer-docs=none', 'models.track=opus']);
+  });
+});
+
 describe('with the config file: which one wins, and the board routes', () => {
   let dir = '';
   const env = process.env.QUEUE_CONFIG;
