@@ -3,8 +3,8 @@
 //   - data/statistics.mjs: turnSpikes (lib/costMeasures.js turnCheck with the Claude Code version), ciPassRate (the
 //     ciWatch rows), gateLoad (lib/gateHealth.js load factors), compactionCounts (tracks and main sessions apart) and
 //     unlinkedReasons (costMeasures.unknownSources), from fixture rows, with their empty and error states,
-//   - board/statistics.js: the Needs attention item (none when quiet), the per-turn table, the CI row in Delivery
-//     quality (too few under 5), the load and flaky file lines in Gate health, the slow guard line, the compaction line
+//   - board/statistics.js: the Needs attention item (none when quiet), the per-turn table, the CI figure of "Does the
+//     work land right?" (too few under 5), the load and flaky file lines in Gate health, the slow guard line, the compaction line
 //     and the cost with no task by reason, each with its empty and error state.
 // A unit file: the board functions run alone with a stub `el` (a plain tree), no DOM and no process.
 // =============================================================
@@ -48,6 +48,10 @@ const NAMES = [
   'ciPassRow',
   'figureRowsShown',
   'figureCard',
+  'tile',
+  'tileTip',
+  'missedLine',
+  'classTable',
   'deliveryCard',
   'gateLoadLines',
   'gateHealthCard',
@@ -201,18 +205,17 @@ describe('CI pass rate, gate load, flaky files and slow guards (acceptance 2)', 
     expect(rate(on('e', 'green', 2), on('e', 'timeout', 1))).toMatchObject({ green: 0, timeout: 1, judged: 0, rate_pct: null });
   });
 
-  it('Delivery quality shows the CI row; under 5 pushes too few; no rows: no row; error: a dash', () => {
+  it('Does the work land right? shows the CI figure; under 5 pushes too few; no rows: no figure; error: a dash', () => {
     const flow = { fixRounds: { per_task: 0.2, started: 2 }, firstPass: { merged: 10 } };
     const rate = { state: 'ok', green: 9, red: 1, none: 1, timeout: 0, infra: 0, judged: 10, rate_pct: 90 };
-    // figureCard draws a real table node; read its body rows' cells.
-    const cells = (card: Node) => find(card, (x) => x.tag === 'tr' && find(x, (y) => y.tag === 'th' && y.attrs?.scope === 'row').length > 0).map((tr) => textOf(tr).replace(/\s+/g, ' ').trim());
-    const line = cells(B.deliveryCard(flow, rate)).find((r) => r.includes('CI pass rate after push'));
+    const cells = (card: Node) => find(card, (x) => /^tile\b(?!-)/.test(String(x.attrs?.class ?? ''))).map((x) => textOf(x).replace(/\s+/g, ' ').trim());
+    const line = cells(B.deliveryCard(flow, rate)).find((r) => r.includes('CI green after push'));
     expect(line).toContain('90 %');
     expect(line).toContain('9 green of 10 pushes; apart: 1 with no run');
-    const few = cells(B.deliveryCard(flow, { ...rate, green: 2, red: 1, judged: 3, rate_pct: 67 })).find((r) => r.includes('CI pass rate'));
+    const few = cells(B.deliveryCard(flow, { ...rate, green: 2, red: 1, judged: 3, rate_pct: 67 })).find((r) => r.includes('CI green'));
     expect(few).toContain('too few');
-    expect(cells(B.deliveryCard(flow, { state: 'empty', green: 0, red: 0, judged: 0, rate_pct: null })).join()).not.toContain('CI pass rate');
-    expect(cells(B.deliveryCard(flow, null)).join()).not.toContain('CI pass rate');
+    expect(cells(B.deliveryCard(flow, { state: 'empty', green: 0, red: 0, judged: 0, rate_pct: null })).join()).not.toContain('CI green');
+    expect(cells(B.deliveryCard(flow, null)).join()).not.toContain('CI green');
     expect(B.ciPassRow({ state: 'error', error: 'x' })).toMatchObject({ value: '-', detail: 'could not read the CI rows' });
     expect(B.ciPassRow({ state: 'ok', green: 1, judged: 1, rate_pct: 100 }).tip).toBe(HELP_TEXTS['stat.health.ci'].tip);
     expect(source).toContain('deliveryCard(d.flow, q?.ci)');

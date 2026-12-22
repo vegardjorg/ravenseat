@@ -425,7 +425,7 @@ context size. The system keeps both small:
   `metrics.idleGapMin` is a retired setting). Time spent (calibration minutes) uses `active_s` when the row has it; `duration_s` stays. Prices are per model
   family in `lib/timeCost.js` (`PRICE_TABLE`, with its source and date); the config key `prices` overrides them per
   model id or family (`{"opus": {"input": 5, "output": 25, "cache_read": 0.5}}`), and a model with no price is priced
-  as Opus 5.5 and marked as assumed. An agent with a `start` row and no `done` row (killed, so no SubagentStop) is
+  as its family's row (an unknown family as Opus 5.5) and marked as assumed. An agent with a `start` row and no `done` row (killed, so no SubagentStop) is
   measured from its transcript at `ravenseat receive`, `set <id> done` and `ravenseat cost measure`: one `done` row with `killed:
   true`, cumulative like the others, so a later real stop never counts twice. A transcript written in the last 2
   minutes is left for the next measurement. `ravenseat cost` and `log-time.mjs --cost` show the per model split, top tools,

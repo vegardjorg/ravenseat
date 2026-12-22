@@ -1766,9 +1766,11 @@ function singleMergesLine({ ready, why, cli = 'ravenseat' }) {
  * Why one ready task must not be merged by the pulse alone, or null when it may. Stricter than mergeReady: a green quick
  * gate on exactly its tip (receive's record, and the evidence store green when it has a word: a deferred, timed-out or
  * stale gate leaves the merge to a person), no open review item, no open wiring item, no merge hold, no open block, not
- * D+ and not PARTIAL. Pure.
+ * D+ and not PARTIAL. AUTO-MERGE-REVIEW-1: with chosen reviewers, each has reported on this tip (lib/autonomy.js
+ * mergeDoubt) and no report holds an open finding, registered or not. Pure.
  * @param {object} o the task
- * @param {{ tip?: string|null, gate?: string|null, blockCode?: string|null }} f gate: tipGate's fact (null: evidence off)
+ * @param {{ tip?: string|null, gate?: string|null, blockCode?: string|null, reports?: object[]|null }} f gate: tipGate's
+ *   fact (null: evidence off); reports: the reviewer reports (null or left out: not read, a refusal with chosen reviewers)
  */
 function autoOneRefusal(o, f = {}) {
   if (!o || o.status !== 'review') return `status ${o?.status ?? 'unknown'}, not review`;
@@ -1784,7 +1786,31 @@ function autoOneRefusal(o, f = {}) {
   if (wiring) return `${wiring} open wiring item(s)`;
   if (o.gate_check?.ok !== true || o.gate_check.tip !== f.tip) return 'no green quick gate proof on its tip';
   if (f.gate != null && f.gate !== 'green') return `the gate evidence on its tip is ${f.gate}, not green`;
+  const AU = require('./autonomy.js');
+  const doubt = AU.mergeDoubt(o, f);
+  if (doubt) return doubt;
+  // A merge registers the findings only after the pulse decided, so a finding still only in a report counts as open here.
+  if (o.review_reviewers?.length) {
+    const found = open(AU.itemsAfterRegistration(o, f.reports));
+    if (found) return `${found} open review item(s) in the reviewer reports`;
+  }
   return null;
+}
+
+/**
+ * AUTO-MERGE-REVIEW-1: the ready tasks (cli/pulse/collect.mjs autoReadyFacts, with `reports`) the automatic batch may
+ * count and run: `facts` without those whose chosen reviewers have not all reported on the tip (lib/autonomy.js
+ * mergeDoubt), and those as `left`, each with its reason. Pure.
+ * @returns {{ facts: object[], left: { id: string, tip: string|null, reason: string }[] }}
+ */
+function autoReviewed(facts) {
+  const out = { facts: [], left: [] };
+  for (const c of Array.isArray(facts) ? facts : []) {
+    const reason = require('./autonomy.js').mergeDoubt(c?.task, c ?? {});
+    if (reason) out.left.push({ id: c.id, tip: c.tip ?? null, reason });
+    else out.facts.push(c);
+  }
+  return out;
 }
 
 /**
@@ -1851,7 +1877,8 @@ function autoRunIds(value) {
 /**
  * Why a run (merge --auto-batch-run) must not merge, or null. It merges only what the pulse decided: merge.autoBatch is
  * on, every id is a known task, the set is exactly the one the pulse started (the memory key, on the current base head),
- * and every task is still ready to merge (mergeReady, read again now). A merge of one (the memory's `one`, autoOneStep)
+ * and every task is still ready to merge (mergeReady, read again now) with every chosen reviewer reported (autoReviewed
+ * on the facts). A merge of one (the memory's `one`, autoOneStep)
  * also re-checks what the pulse decided it on (KS-S35, autonomi-RV2 security L1): autonomy.transitions is still safe or
  * full and each task still passes autoOneRefusal (open review or wiring items, a merge hold, D+, PARTIAL, the proof on
  * its tip) on the facts read now. No facts for a run of one refuses (fail closed). Pure.
@@ -1867,6 +1894,8 @@ function autoRunRefusal({ ids, threshold, known = [], ready = [], memory = null,
     return 'these ids on this base head are not the set the pulse started (auto-batch.json)';
   const waiting = ids.filter((id) => !ready.includes(id));
   if (waiting.length) return `not ready to merge any more: ${waiting.join(', ')}`;
+  const unreviewed = autoReviewed(facts).left.find((x) => ids.includes(x.id));
+  if (unreviewed) return `${unreviewed.id} may not merge by itself: ${unreviewed.reason}`;
   if (memory.one === true) {
     if (mode !== 'safe' && mode !== 'full') return `autonomy.transitions is ${mode ?? 'unknown'} now; a merge of one needs safe or full`;
     for (const id of ids) {
@@ -2570,6 +2599,7 @@ module.exports = {
   autoBatchDecision,
   // AUTO-MERGE-ONE-1: the pulse merges one clean task under autonomy safe or full
   autoOneRefusal,
+  autoReviewed,
   autoOneDecision,
   autoOneEndRow,
   pidAlive,

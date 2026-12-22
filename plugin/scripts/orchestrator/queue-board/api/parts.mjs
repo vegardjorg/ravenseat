@@ -8,11 +8,56 @@
 //     { part, version, updating, stale?, unchanged: true } when the board already has that version (&version=);
 //   - answerPart: a whole route in one call: parse, build (plain or a promise), answer, a 503 with the reason on a throw.
 // A route declares only its part names, what it is called in the refusal and how one part is built.
+// BOARD-LAZY-LOAD-2: stateDelta is what changed between two answers of the polled state (/api/state?version=&delta=1).
 // The board's side is board/lazyParts.js.
 //
-// Used by: api/views.mjs (statistics, schedule) and api/settings.mjs (parse and refusal). Tested in
+// Used by: api/views.mjs (statistics, schedule, state) and api/settings.mjs (parse and refusal). Tested in
 // lib/__tests__/queueBoardLazyParts.test.ts.
 // =============================================================
+
+/** Every card's JSON by id over all columns, or null when a card has no id or an id is there twice (no card delta then). */
+function cardsById(columns) {
+  const all = new Map();
+  for (const list of Object.values(columns)) {
+    if (!Array.isArray(list)) return null;
+    for (const card of list) {
+      if (typeof card?.id !== 'string' || all.has(card.id)) return null;
+      all.set(card.id, JSON.stringify(card));
+    }
+  }
+  return all;
+}
+
+/** The changed columns ({ <column>: [ids in order] }) and the cards that are new or changed, or null (send `columns` whole). */
+function columnsDelta(before, after) {
+  if (!before || !after || Object.keys(before).join('|') !== Object.keys(after).join('|')) return null;
+  const old = cardsById(before);
+  const now = cardsById(after);
+  if (!old || !now) return null;
+  const ids = {};
+  for (const [name, list] of Object.entries(after)) {
+    const order = list.map((c) => c.id);
+    if (JSON.stringify(order) !== JSON.stringify(before[name].map((c) => c.id))) ids[name] = order;
+  }
+  const cards = Object.values(after).flat().filter((c) => old.get(c.id) !== now.get(c.id));
+  return { ids, cards };
+}
+
+/**
+ * The state `after` as a change to `before`: { set: { field: value }, gone: [fields], columns?: { ids, cards } }. The
+ * columns (three quarters of the answer) go card by card, every other field whole. board/lazyParts.js applyStateDelta
+ * is the other half.
+ */
+export function stateDelta(before, after) {
+  const delta = { set: {}, gone: Object.keys(before).filter((k) => before[k] !== undefined && after[k] === undefined) };
+  for (const [name, value] of Object.entries(after)) {
+    if (value === undefined || value === before[name] || JSON.stringify(value) === JSON.stringify(before[name])) continue;
+    const columns = name === 'columns' ? columnsDelta(before.columns, value) : null;
+    if (columns) delta.columns = columns;
+    else delta.set[name] = value;
+  }
+  return delta;
+}
 
 /** The 400 body for an unknown part: names the known ones (the asked name cut at 40 characters). */
 export function unknownPartBody(what, part, known) {

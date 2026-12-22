@@ -931,7 +931,9 @@ export function statisticsData(ctx) {
       // with no task by reason.
       out.machine.turnCheck = turnSpikes(log.rows, { now: Date.now() });
       out.quality.ci = ciPassRate(log.events ?? [], { from, to: Date.now() + 1 });
-      if (out.quality.gates) out.quality.gates.load = gateLoad(log.gates ?? [], { from, calmFreePct: Number(fresh.loadGuard?.allSlotsFreeMemoryPct) });
+      // STATS-QA-DATA-1: in the machine part, where the load lines belong; Quality keeps its copy until its card stops reading it.
+      out.machine.gateLoad = gateLoad(log.gates ?? [], { from, calmFreePct: Number(fresh.loadGuard?.allSlotsFreeMemoryPct) });
+      if (out.quality.gates) out.quality.gates.load = out.machine.gateLoad;
       out.cost.context.compactionSplit = compactionCounts(log.compacts ?? [], { from });
       const ids = new Set([...(queue?.tasks ?? []), ...(costQueue?.tasks ?? [])].map((o) => o?.id));
       out.cost.unlinked = unlinkedReasons(usage(), { from, to: Date.now() + 1, exists: (id) => ids.has(id) });

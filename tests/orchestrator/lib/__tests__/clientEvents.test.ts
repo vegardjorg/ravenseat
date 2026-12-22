@@ -311,6 +311,78 @@ describe('acceptance 2: a soft denial in the output gives a denial line and a PA
     expect(lines).toEqual(["NOTE T: the launched codex run (attempt a1)'s event stream has no end event yet (state running); it may still be writing."]);
   });
 
+  describe('CLIENT-AUDIT-FIX-1: a delivery the client output made PARTIAL', () => {
+    const usage = { input_tokens: 90, output_tokens: 10, cached_input_tokens: 30 };
+    const denied = () =>
+      TA.outputResult(launchedTask('antigravity', jsonl([AG_SOFT_DENIED[0], { type: 'step_update', usage }, ...AG_SOFT_DENIED.slice(1)])), { ...DONE }, { log: () => {} });
+
+    it('with no commits: the attempt is closed as partial with its token use, so a new round can be reserved', () => {
+      const attempts = launchedTask('antigravity', null).attempts;
+      const next = AT.endLaunchedPartial(attempts, { attemptId: 'a1', result: denied(), now: OLD, report: '/r.md', reportMs: NOW });
+      expect(next[0]).toMatchObject({ state: 'ended', outcome: 'partial', ended: OLD, artifacts: { report: '/r.md' }, usage: { input: 90, output: 10, cached: 30, source: 'client-events' } });
+      expect(AT.startBlock(attempts)).not.toBeNull();
+      expect(AT.startBlock(next)).toBeNull();
+      const r = AT.reserve(next, { client: 'antigravity', round: 1, now: OLD, capabilities: {}, taskId: 'T' });
+      expect(r).toMatchObject({ created: true, attempt: { id: 'a2' } });
+    });
+
+    it('no close: a run that was not launched, another attempt, an ended one, or no RESULT read', () => {
+      const attempts = launchedTask('codex', null).attempts;
+      const o = { attemptId: 'a1', result: DONE, now: OLD, reportMs: NOW };
+      const plain = [{ id: 'a1', client: 'claude', state: 'running' }];
+      const over = [{ ...attempts[0], state: 'ended', outcome: 'interrupted' }];
+      expect(AT.endLaunchedPartial(plain, o)).toBe(plain);
+      expect(AT.endLaunchedPartial(over, o)).toBe(over);
+      expect(AT.endLaunchedPartial(attempts, { ...o, attemptId: 'a2' })).toBe(attempts);
+      expect(AT.endLaunchedPartial(attempts, { ...o, result: null })).toBe(attempts);
+      expect(AT.endLaunchedPartial(undefined, o)).toBeUndefined();
+    });
+
+    // Review round 1, M1: a1 asked the owner and ended, fill launched a2, and receive runs before a2 has reported.
+    it('an early receive does not close a2 on the report a1 left; a report from a2\'s launch on does', () => {
+      const at = Date.parse(OLD);
+      const a1 = { id: 'a1', client: 'codex', state: 'ended', outcome: 'partial' };
+      const attempts = [a1, { ...launchedTask('codex', null).attempts[0], id: 'a2' }];
+      const o = { attemptId: 'a2', result: { ...DONE, status: 'PARTIAL' }, now: OLD, report: '/s/T/track-result.md' };
+      expect(AT.endLaunchedPartial(attempts, { ...o, reportMs: at - 1 })).toBe(attempts);
+      expect(AT.endLaunchedPartial(attempts, { ...o, reportMs: null })).toBe(attempts);
+      expect(AT.endLaunchedPartial(attempts, { ...o, reportMs: at })[1]).toMatchObject({ id: 'a2', state: 'ended', outcome: 'partial' });
+    });
+
+    // Review round 1, L1: such a report keeps goneAgent quiet, so receive has to name the way out.
+    it('a launched run\'s own report without a RESULT line: receive names the attempt close command', () => {
+      const attempts = launchedTask('codex', null).attempts;
+      const o = { attemptId: 'a1', result: null, reportMs: NOW, ravenseat: 'rs' };
+      expect(AT.launchedNoResultLine('T', attempts, o)).toContain('rs attempt close T --outcome interrupted');
+      expect(AT.launchedNoResultLine('T', attempts, { ...o, result: DONE })).toBeNull();
+      expect(AT.launchedNoResultLine('T', attempts, { ...o, reportMs: Date.parse(OLD) - 1 })).toBeNull();
+      expect(AT.launchedNoResultLine('T', [{ id: 'a1', client: 'claude', state: 'running' }], o)).toBeNull();
+    });
+
+    it('with green gates: a soft-denied or failed PARTIAL stays PARTIAL; one with a clean stream is still upgraded', () => {
+      const SW = require('../../../../plugin/scripts/orchestrator/lib/stuckSweep.js'); // eslint-disable-line @typescript-eslint/no-require-imports
+      const said = { line: 'RESULT status=PARTIAL gates=-', status: 'PARTIAL', gates: '-', extra: {} };
+      const tip = 'a'.repeat(40);
+      const verdict = (client: string, stream: object[]) => {
+        const result = TA.outputResult(launchedTask(client, jsonl(stream)), said, { log: () => {} });
+        const p = SW.partialGatesReceive({ result, reportText: `${said.line}\nThe gates never ran.`, gi: { commits: 1 }, tip });
+        return { run: p.run, status: p.after({ status: 'green', record: { ok: true, tip } }).result.status };
+      };
+      expect(verdict('antigravity', AG_SOFT_DENIED)).toEqual({ run: false, status: 'PARTIAL' });
+      expect(verdict('codex', CX_FAILED)).toEqual({ run: false, status: 'PARTIAL' });
+      expect(verdict('codex', CX_CLEAN)).toEqual({ run: true, status: 'DONE' });
+    });
+
+    it('cost: costStatistics keeps the recorded token use of an unmeasured task (null without one)', () => {
+      const R = require('../../../../plugin/scripts/orchestrator/lib/logic/results.js'); // eslint-disable-line @typescript-eslint/no-require-imports
+      const base = { class: 'U', client: 'codex', status: 'done', started: OLD, done: OLD };
+      const recorded = { input: 1200, output: 300, cached: 200, source: 'client-events' };
+      const s = R.costStatistics({ tasks: [{ ...base, id: 'A', attempts: [{ id: 'a1', usage: recorded }] }, { ...base, id: 'B' }] });
+      const byId = Object.fromEntries(s.notMeasured.map((x: { id: string; usage: unknown }) => [x.id, x.usage]));
+      expect(byId).toEqual({ A: { input: 1200, output: 300, cached: 200, attempts: 1 }, B: null });
+    });
+  });
+
   it('the adapters in the registry expose readOutput; the Claude adapter does not', () => {
     expect(typeof CL.clientFor('codex').readOutput).toBe('function');
     expect(typeof CL.clientFor('antigravity').readOutput).toBe('function');

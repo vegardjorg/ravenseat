@@ -401,7 +401,8 @@ const median = (xs) => {
  * on given days) was smeared over the weeks the tasks happened to finish in. A task without `started` (done outside
  * the queue) falls back to its done time.
  * @returns {{ rows: object[], perClass: object[], total: { n: number, usd: number }, cloudNotMeasured: number,
- *   notMeasured: { id: string, class: string|null, done: string|null, client: string }[], by: 'started' }}
+ *   notMeasured: { id: string, class: string|null, done: string|null, client: string, usage: object|null }[],
+ *   by: 'started' }} usage: the tokens the client's own event stream recorded (costMeasures.js recordedUsage), or null
  */
 function costStatistics(queue, { since = null } = {}) {
   // A cloud track's use is not in the local transcripts, so its measurement is not one: it would pull the medians down.
@@ -411,7 +412,7 @@ function costStatistics(queue, { since = null } = {}) {
   const { queue: measured, notMeasured: unmeasured } = CM.measuredQueue(queue);
   const notMeasured = unmeasured
     .filter((x) => x.status === 'done' && CM.startedSince(x, since))
-    .map((x) => ({ id: x.id, class: x.class, done: x.done, client: x.client }))
+    .map((x) => ({ id: x.id, class: x.class, done: x.done, client: x.client, usage: x.usage ?? null }))
     .sort((a, b) => String(b.done).localeCompare(String(a.done)));
   const rows = (measured.tasks ?? [])
     .filter((o) => o.status === 'done' && !o.cloud && o.cost && Number.isFinite(Number(o.cost.usd)))
@@ -528,8 +529,8 @@ function dbObjectsFromDiff(diff, migrations = cfg().migrations) {
  * L6: the owner's answers that may change the mission, so `reviewer-gap` does not raise false mission-gap findings when
  * the owner updated a requirement after the mission was written. WEEKEND-REVIEW-1 (owner 21.12): only what the queue
  * itself stored as the owner's counts, that is with `by` owner or theBoard: a `resume --answer --by owner` (o.resumed) and
- * a resolved question this task waits on or registered (queue.resolutions). Mission lines and bonus rows never do, whatever
- * they say: no author is stored on them. Pure, no I/O. At most 10 lines, each capped at 240 chars.
+ * a question this task waits on or registered, resolved after the task was added (queue.resolutions). Mission lines and
+ * bonus rows never do, whatever they say: no author is stored on them. Pure, no I/O. At most 10 lines, each capped at 240 chars.
  */
 function missionOverrides(o, queue = null) {
   const { OWNER_BY } = require('../ownerLog.js');
@@ -544,8 +545,15 @@ function missionOverrides(o, queue = null) {
   const asked = (Array.isArray(o?.blocks) ? o.blocks : [])
     .filter((b) => b?.code === 'track-question' || b?.code === 'owner-question')
     .flatMap((b) => b.registered ?? []);
-  for (const q of new Set([...(o?.waiting_on ?? []), ...(o?.merge_waiting_on ?? []), ...asked]))
-    push(Object.hasOwn(queue?.resolutions ?? {}, q) ? queue.resolutions[q] : null, `${q}: `);
+  // ADD-QUEUE-FIELDS-1: an answer from before the task was added was given to something else (a new task may wait on any
+  // registered question). An answer without a time is skipped; a task without added_at (an old one) keeps them all.
+  const added = Date.parse(o?.added_at ?? '');
+  for (const q of new Set([...(o?.waiting_on ?? []), ...(o?.merge_waiting_on ?? []), ...asked])) {
+    const r = Object.hasOwn(queue?.resolutions ?? {}, q) ? queue.resolutions[q] : null;
+    const answered = Date.parse(r?.time ?? '');
+    if (Number.isFinite(added) && (!Number.isFinite(answered) || answered < added)) continue;
+    push(r, `${q}: `);
+  }
   return out;
 }
 

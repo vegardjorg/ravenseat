@@ -183,6 +183,9 @@ describe('merge\'s done step on guards.json (GUARD-PATH-AUTO-1, only the quick g
     expect(git('rev-parse', 'HEAD')).toBe(before);
     expect(registry()).toContain(OLD);
     expect(queue.tasks[0].wiring[0].status).toBe('open');
-    expect(lines.join('\n')).toMatch(/W1: waits for the owner's yes/);
+    // OWNER-YES-RUN-1: the same line holds the ready owner question and the command for after the yes.
+    const line = lines.find((l: string) => /W1: waits for the owner's yes/.test(l));
+    expect(line).toContain(`Ask the owner in chat: "May I make guard change W1 of T-1 in ${REG} (`);
+    expect(line).toContain(`After a yes, run: ravenseat wiring T-1 W1 --apply --by owner --owner-said "<the owner's line, word for word>"`);
   });
 });

@@ -452,40 +452,13 @@ export function cmdEdit() {
   const bonus = a.includes('--bonus') ? (val('--bonus') ?? '') : null;
   if (bonus != null && !String(bonus).trim())
     die('edit <id> --bonus "<text>": the addition is empty.');
-  // The fields bonus and remarks are only kept by --bonus (and set --remark).
-  delete field.bonus;
-  // Status fields and the pick fields are only changed with their own commands (set, pick, deliver, release).
-  for (const f of [
-    'id',
-    'status',
-    'added_at',
-    'started',
-    'done',
-    'branch',
-    'migr_block',
-    'picked_by',
-    'picked_at',
-    // A registration outside the queue never becomes a task, and vice versa.
-    'external',
-    'external_name',
-    'done_outside_queue',
-    // The attempts are the queue's own record of what ran (lib/logic/attempt.js); only ravenseat attempt close changes one by hand.
-    'attempts',
-    // The plan review (lib/planReview.js) is only recorded by triage --plan.
-    'plan_review',
-    // The owner-edit stamp is written by this command itself (below), never set by hand.
-    'edited_at',
-    // The approval record is written only by `approve` (cli/owner.mjs cmdApprove): an edit --json with approved_by and
-    // approved would pass lib/grantDecision.js ownerApproved without an owner approval (GRANT-FILTER-1 review M1).
-    'approved',
-    'approved_by',
-  ])
-    delete field[f];
+  // Status fields, the pick fields and bonus (--bonus above) are only changed with their own commands and flags.
+  // The list, with the reasons, is lib/taskFields.js QUEUE_OWNED, which add reads too.
+  for (const f of TF.queueOwned('command')) delete field[f];
   // AUD-B4-3: from a track worktree, the owner stamp, the fix-round record, the review items, the wiring, the blockers and
   // the park state are the queue's and the owner's, never the track's (a track could clear its own guards). The main
   // session and the owner keep every field. Asked only when one of them is in the edit.
-  const TRACK_DENIED = ['added_by', 'resumed', 'review_items', 'wiring', 'blocks', 'parked', 'auto_park_skip'];
-  const denied = TRACK_DENIED.filter((f) => Object.hasOwn(field, f));
+  const denied = TF.queueOwned('track').filter((f) => Object.hasOwn(field, f));
   if (denied.length && trackBranchHere())
     die(`Not changed: edit ${id} from a track worktree (${trackBranchHere()}) cannot set ${denied.join(', ')}; the orchestrator or the owner sets them.`);
   // An edit with nothing to write (a mistyped flag, or only fields with their own commands) must not look like it worked.

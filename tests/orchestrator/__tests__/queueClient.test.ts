@@ -327,6 +327,46 @@ describe('fill launches a ready codex U task through its client when clients.cod
     expect((p.taskOf('CX1').attempts as Record<string, unknown>[]).at(-1)).toMatchObject({ outcome: 'launch-failed' });
     expect(p.taskOf('CL1').status).toBe('running');
   });
+
+  // CLIENT-AUDIT-FIX-1: the launched round end to end (the unit tests are in lib/__tests__/clientLaunch.test.ts,
+  // trackLauncher.test.ts and clientEvents.test.ts).
+  it('a failed launched round with no commits closes its attempt; resume launches a2 with a2\'s report path; --no-launch keeps the task running', () => {
+    type Attempt = { id: string; state: string; outcome?: string; launched: { output_file: string; report_file: string } };
+    const p = launchSetup([process.execPath, '-e', "console.log(JSON.stringify({sessionId:'cx-4'}))"]);
+    expect(p.run('fill', '--ids', 'CX1', '--scratchpad', p.scratch).code).toBe(0);
+    const attempts = () => p.taskOf('CX1').attempts as Attempt[];
+    p.g(['branch', 'queue/CX1']);
+    const { output_file: output, report_file: report } = attempts()[0].launched;
+    fs.mkdirSync(path.dirname(report), { recursive: true });
+    fs.writeFileSync(output, [{ type: 'thread.started', thread_id: 't' }, { type: 'turn.started' }, { type: 'turn.failed', error: { message: 'sandbox refused the command' } }].map((e) => JSON.stringify(e)).join('\n'));
+    fs.writeFileSync(report, 'RESULT status=DONE branch=queue/CX1 commits=0 migr=- gates=- probe=- ownerQuestions=0 edge=-\n');
+    const r = p.run('receive', 'CX1', '--scratchpad', p.scratch);
+    expect(r.code).not.toBe(0);
+    expect(r.error + r.out).toContain('Nothing to receive');
+    expect(attempts()[0]).toMatchObject({ id: 'a1', state: 'ended', outcome: 'partial' });
+
+    const resumed = p.run('resume', 'CX1', '--reason', 'context', '--scratchpad', p.scratch);
+    expect(resumed.code, resumed.error + resumed.out).toBe(0);
+    expect(resumed.out).toMatch(/^LAUNCHED CX1-r1 \(/m);
+    const launch = JSON.parse(fs.readFileSync(path.join(p.scratch, 'launch-CX1-r1.json'), 'utf8'));
+    expect(launch.report_file).toBe(path.join(p.scratch, 'CX1', 'a2', 'track-result.md'));
+
+    expect(p.run('attempt', 'close', 'CX1', '--outcome', 'interrupted').code).toBe(0);
+    const held = p.run('resume', 'CX1', '--reason', 'context', '--no-launch', '--scratchpad', p.scratch);
+    expect(held.code, held.error + held.out).toBe(0);
+    expect(held.error + held.out).toContain('NOT LAUNCHED CX1');
+    expect(p.taskOf('CX1').status).toBe('running');
+    expect(attempts().at(-1)).toMatchObject({ id: 'a3', state: 'ended', outcome: 'launch-failed' });
+  }, 120_000);
+
+  it('a writing codex task is not launched by resume, also with tracks.launch on for every track', () => {
+    const p = twoTasks({ tracks: { launchPrepareWorktree: false, launch: [process.execPath, '-e', "console.log(JSON.stringify({sessionId:'cx-5'}))"] } });
+    p.inReview('CX1');
+    const r = p.run('resume', 'CX1', '--reason', 'fix', '--new-agent', '--scratchpad', p.scratch);
+    expect(r.code, r.error + r.out).toBe(0);
+    expect(r.out).not.toContain('LAUNCHED CX1');
+    expect(fs.existsSync(path.join(p.scratch, 'launch-CX1-r1.json'))).toBe(false);
+  }, 120_000);
 });
 
 describe('resume writes the common protocol per client', () => {

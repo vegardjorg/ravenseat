@@ -852,8 +852,14 @@ function preReviewSection(facts) {
     });
     groups.push('**Exports added, removed or changed** (JS and TS; changed = the definition line differs):', ...cap(rows));
   }
-  if (facts.untested?.length)
-    groups.push('**New exports no test file names:**', ...cap(facts.untested.map((u) => `- ${u.file}:${u.line} \`${u.name}\``)));
+  // The search stops at FACT_NAMES exports: the new ones past it are counted, so a missing line never reads as tested.
+  const unsearched = (facts.exports ?? []).filter((e) => e.kind === 'added' && e.name !== 'default' && !facts.callers?.[e.name]).length;
+  if (facts.untested?.length || unsearched)
+    groups.push(
+      '**New exports no test file names:**',
+      ...cap((facts.untested ?? []).map((u) => `- ${u.file}:${u.line} \`${u.name}\``)),
+      ...(unsearched ? [`- ${unsearched} more new export(s) not searched (cap ${FACT_NAMES})`] : []),
+    );
   if (facts.spawnNoTimeout?.length)
     groups.push('**New spawn/exec calls without a timeout in their arguments:**', ...cap(facts.spawnNoTimeout.map((s) => `- ${s.file}:${s.line} \`${s.call}\``)));
   if (facts.eslintDisable?.length)
@@ -892,15 +898,13 @@ function externalCallersOf({ diff = '', git = null, tip = null, maxFunctions = 1
     const fns = changedFunctions(diff, { max: 200 }).filter(
       (f) => f.name && f.name.length >= 4 && !GENERIC_CALLER_NAMES.has(f.name) && isCodePath(f.file) && !isTestPath(f.file),
     );
-    const picked = [];
-    const seenFn = new Set();
-    for (const f of fns) {
-      if (seenFn.has(f.name)) continue;
-      seenFn.add(f.name);
-      picked.push(f);
-      if (picked.length >= maxFunctions) break;
-    }
+    const unique = fns.filter((f, i) => fns.findIndex((x) => x.name === f.name) === i);
+    const picked = unique.slice(0, maxFunctions);
     if (!picked.length) return empty;
+    // WEEKEND-LOW-3: a cut list says so, also when the searched functions have no caller.
+    const unsearched = unique.length - picked.length;
+    const notSearched = unsearched ? [`- ${unsearched} more changed function(s) not searched (cap ${maxFunctions})`] : [];
+    const noCallers = unsearched ? { ...empty, summaryLines: ['', '## Callers outside the diff', '', ...notSearched] } : empty;
     // Batch all picked function names into ONE git grep call instead of spawning git once per function.
     let out = null;
     try {
@@ -909,7 +913,7 @@ function externalCallersOf({ diff = '', git = null, tip = null, maxFunctions = 1
     } catch {
       out = null;
     }
-    if (!out) return empty;
+    if (!out) return noCallers;
     const pre = `${tip}:`;
     const hitsByFn = new Map(picked.map((f) => [f.name, []]));
     const wordRes = picked.map((f) => ({
@@ -949,7 +953,7 @@ function externalCallersOf({ diff = '', git = null, tip = null, maxFunctions = 1
       total += callers.length;
       entries.push({ name: fn.name, definedIn: `${fn.file}:${fn.line}`, callers });
     }
-    if (!entries.length) return empty;
+    if (!entries.length) return noCallers;
 
     const summaryRows = [];
     let shown = 0;
@@ -962,12 +966,15 @@ function externalCallersOf({ diff = '', git = null, tip = null, maxFunctions = 1
       const refs = slice.map((c) => `${c.file}:${c.line}${c.isTest ? ' (test)' : ''}`).join(', ');
       summaryRows.push(`- \`${e.name}\` (${e.definedIn}): ${refs}${rest > 0 ? ` (+${rest} more in callers.md)` : ''}`);
     }
+    const noLine = entries.length - summaryRows.length;
+    if (noLine) summaryRows.push(`- ... and ${noLine} more function(s) with callers in \`callers.md\``);
     const summaryLines = [
       '',
       '## Callers outside the diff',
       '',
-      `Snapshot-safe callers at \`${String(tip).slice(0, 12)}\` for functions changed in this diff (${total} site(s); full list in \`callers.md\`):`,
+      `Snapshot-safe callers at \`${String(tip).slice(0, 12)}\` for functions changed in this diff (${total} site(s); ${total > maxAll ? `the first ${maxAll}` : 'full list'} in \`callers.md\`):`,
       ...summaryRows,
+      ...notSearched,
     ];
 
     const md = [
@@ -988,6 +995,7 @@ function externalCallersOf({ diff = '', git = null, tip = null, maxFunctions = 1
       md.push('');
     }
     if (total > emitted) md.push(`_... and ${total - emitted} more caller site(s) omitted (cap ${maxAll})._`, '');
+    if (unsearched) md.push(...notSearched, '');
     return { entries, total, summaryLines, markdown: md.join('\n') };
   } catch {
     return empty;

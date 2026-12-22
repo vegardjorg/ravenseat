@@ -16,30 +16,34 @@ import { describe, expect, it } from 'vitest';
 const FAM = require('../../../../plugin/scripts/orchestrator/lib/store/families.js');
 const QS = require('../../../../plugin/scripts/orchestrator/lib/queueShare.js');
 const WG = require('../../../../plugin/scripts/orchestrator/lib/writeGuard.js');
-const ORCH = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
-
-/** The script files under the orchestrator folder (tests and node_modules left out). */
-function scripts(dir: string, out: string[] = []): string[] {
-  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (e.name === '__tests__' || e.name === 'node_modules' || e.name === 'demo-data') continue;
-    const p = path.join(dir, e.name);
-    if (e.isDirectory()) scripts(p, out);
-    else if (/\.(?:m?js)$/.test(e.name)) out.push(p);
-  }
-  return out;
-}
-
-// A data folder path with a literal name: the cli's FOLDER (also QUEUE_FOLDER and the board's REAL.FOLDER), a dataDir or
-// dataFolder variable, or a dataFolder() call of any module.
-// Any name, with or without an extension, in single or double quotes.
-const DATA_JOIN = /path\.join\(\s*(?:QUEUE_FOLDER|REAL\.FOLDER|FOLDER|dataDir|dataFolder|(?:[A-Za-z_]+\.)?dataFolder\(\))\s*,\s*['"]([^'"/]+)['"]/g;
+// The scan and the trust checks are the module the precheck runs (PRECHECK-REGISTER-1), so the two cannot disagree.
+import {
+  DATA_JOIN,
+  DG_FOLDER,
+  ELSEWHERE,
+  ELSEWHERE_DIRS,
+  KNOWN_OWNER_GAPS,
+  ORCH,
+  OWNER_CHECKS,
+  elsewhereProblems,
+  excused,
+  listed,
+  ownerProblems,
+  protectedProblems,
+  quotedStateNames,
+  readScripts,
+  resolveConst,
+  seenInCode,
+  shareProblems,
+  storeRegisterProblems,
+  trustProblems,
+} from '../../../../scripts/lib/storeRegisterScan.mjs';
 
 describe('every file the queue names in the data folder is in the register', () => {
   it('path.join(FOLDER | dataFolder(), <name>) classifies as a family', () => {
     const unknown: string[] = [];
     let seen = 0;
-    for (const file of scripts(ORCH)) {
-      const text = fs.readFileSync(file, 'utf8');
+    for (const { file, text } of readScripts()) {
       for (const m of text.matchAll(DATA_JOIN)) {
         seen++;
         if (!FAM.classify(m[1], false) && !FAM.classify(m[1], true)) unknown.push(`${m[1]} (${path.relative(ORCH, file)})`);
@@ -91,18 +95,16 @@ describe('the hand lists read from the register', () => {
 });
 
 describe('the never-share list and the register agree', () => {
-  /** The single file names of the data folder families. */
-  const dataFiles = () =>
-    FAM.all()
-      .filter((f: any) => f.root === 'data')
-      .flatMap((f: any) => [f.file, ...f.match.filter((m: unknown) => typeof m === 'string')].filter(Boolean).map((n: string) => [n, f]));
-
-  it('every share "never" file of the register is refused by share.include', () => {
-    for (const [n, f] of dataFiles()) if (f.share === 'never') expect(QS.includeProblem(n), `${n} (${f.name})`).toMatch(/can never be shared/);
+  it('every share "never" file of the register is refused by share.include, and a refused one is "never" in the register', () => {
+    expect(shareProblems(FAM.all(), QS.includeProblem)).toEqual([]);
   });
 
-  it('a register file share.include refuses is share "never" in the register', () => {
-    for (const [n, f] of dataFiles()) if (QS.includeProblem(n)) expect(f.share, `${n} (${f.name}) is refused but not "never"`).toBe('never');
+  it('a drift either way is a problem (fixtures)', () => {
+    const list = [{ name: 'a', root: 'data', file: 'a.json', share: 'never', match: [] }, { name: 'b', root: 'data', match: ['b.json'], share: 'optIn' }];
+    const refuses = (...names: string[]) => (n: string) => (names.includes(n) ? `${n} can never be shared` : null);
+    expect(shareProblems(list, refuses('a.json'))).toEqual([]);
+    expect(shareProblems(list, refuses())).toEqual(['a.json (a): share "never" but lib/queueShare.js does not refuse it']);
+    expect(shareProblems(list, refuses('a.json', 'b.json'))).toEqual(['b.json (b): lib/queueShare.js refuses it but the register does not say share "never"']);
   });
 
   it('the refusal names the family note', () => {
@@ -120,163 +122,11 @@ describe('the never-share list and the register agree', () => {
 });
 
 // ---- DATA-GUARD-1: every data folder file the queue writes carries a trust mark ----------------------------------------
-// Four times a task added a trusted state file to the data folder without the write guard (claim-cache.json,
-// prepush-evidence.json, permissions-deny-managed.json, push-chat-word.json), and a reviewer found it. Now the register says
-// for each family who may write it with the file tools (lib/store/families.js `trust`), and this test fails closed:
-//   - a file the code names in the data folder that the register does not know, or whose family has no mark;
-//   - a family marked track-denied whose files (or folder) lib/writeGuard.js PROTECTED does not deny;
-//   - a PROTECTED entry that denies no track-denied family (the two lists drift).
-//   - an owner-record family whose owner module does not close the file by a real guard call (no text mention counts).
-// Seen writes: path.join(<data folder>, '<name>') with any name, extensionless too (DATA_JOIN); path.join(<data folder>,
-// <CONST> | <alias>.<CONST>) with the constant read from its `const <CONST> = '<name>'` or family('<f>').file (DATA_JOIN_CONST);
-// every quoted file name ('<name>.json', .jsonl, .key, .spent, .md, .log) in the scripts; a .mjs or .cjs name held in an
-// upper-case constant (STATE_SCRIPT_CONST, GUARD-SCAN-FIX-1); and every `const <X>_DIR = '<name>'`.
-// A name that lives elsewhere is in ELSEWHERE with where; a generic name is excused only in the files listed with it, so
-// the same name written at the top of the data folder by another script still fails.
-// Known gaps (forms the scan cannot see; a reviewer checks them by hand): a template-literal name (merge-state-${id}.json,
-// covered by the RegExp matchers of public families); a name held in a lowercase variable (path.join(dataFolder, name) in
-// lib/tidy.js, queue-board.mjs, queue-takeover.mjs: they walk names the register already lists); a name of another
-// extension (.txt, .html) quoted outside a data folder join.
+// The scan and the checks, with what they see and their known gaps: scripts/lib/storeRegisterScan.mjs.
 
 type Fam = { name: string; root: string; file?: string; dir?: string; match: (string | RegExp)[]; backup?: string; trust?: string; owner?: string | null; share?: string };
 type Guard = { re: RegExp; dir?: RegExp; anywhere?: boolean };
 type Seen = { name: string; isDir: boolean | null; where: string };
-
-/** A quoted state or text file name anywhere in a script (r1: .md and .log too). */
-const STATE_NAME = /['"]([A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:json|jsonl|key|spent|md|log))['"]/g;
-/**
- * GUARD-SCAN-FIX-1: a code file the queue writes into the data folder (statusline-run.mjs, B7-UPGRADE-SIMPLIFY) is a
- * .mjs or .cjs name held in a constant (`const TRAMPOLINE = 'statusline-run.mjs'`). Only that form: a quoted module
- * name in a require, an import or a spawn path is the plugin's own code, not a state file, so it is not scanned.
- */
-const STATE_SCRIPT_CONST = /\bconst\s+[A-Z][A-Z0-9_]*\s*=\s*['"]([A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:mjs|cjs))['"]/g;
-
-/** The quoted state file names of one script text: STATE_NAME, and a .mjs/.cjs name held in a constant. Pure. */
-function quotedStateNames(text: string): string[] {
-  return [...[...text.matchAll(STATE_NAME)].map((m) => m[1]), ...[...text.matchAll(STATE_SCRIPT_CONST)].map((m) => m[1])];
-}
-/** A folder name constant (`const SPENT_DIR = 'owner-said-spent'`). */
-const DIR_CONST = /\bconst\s+[A-Z0-9_]*(?:DIR|FOLDER)[A-Z0-9_]*\s*=\s*['"]([A-Za-z0-9_.-]+)['"]/g;
-/** A data folder join whose name is a constant: path.join(FOLDER, PLAN_FILE) or path.join(FOLDER, GC.FOLDER). */
-const DATA_JOIN_CONST = /path\.join\(\s*(?:QUEUE_FOLDER|REAL\.FOLDER|FOLDER|dataDir|dataFolder|(?:[A-Za-z_]+\.)?dataFolder\(\))\s*,\s*(?:([A-Za-z_$][\w$]*)\.)?([A-Z][A-Z0-9_]*)\s*[,)]/g;
-
-/** A script's path relative to the orchestrator folder, with forward slashes. */
-const relOf = (file: string) => path.relative(ORCH, file).split(path.sep).join('/');
-
-/**
- * The value of a constant a data folder join names: a literal (`const X = '<name>'`) or a register name
- * (`const X = family('<f>').file`), read in the script itself, or in the module `alias` (or a destructured require) loads.
- * Null when it cannot be read: the join then fails the test (fail closed).
- */
-function resolveConst(text: string, file: string, alias: string | undefined, name: string): string | null {
-  const defIn = (src: string): string | null => {
-    const lit = new RegExp(`\\bconst\\s+${name}\\s*=\\s*['"]([^'"]+)['"]`).exec(src);
-    if (lit) return lit[1];
-    const fam = new RegExp(`\\bconst\\s+${name}\\s*=\\s*[\\w.]*family\\(\\s*['"]([^'"]+)['"]\\s*\\)\\.(file|dir)\\b`).exec(src);
-    if (fam) return (FAM.family(fam[1])[fam[2]] as string) ?? null;
-    return null;
-  };
-  // A relative spec from the script's folder, or from the orchestrator folder (the cli's require is made there).
-  const load = (spec: string): string | null => {
-    if (!spec.startsWith('.')) return null;
-    for (const p of [path.resolve(path.dirname(file), spec), path.resolve(ORCH, spec)]) if (fs.existsSync(p)) return fs.readFileSync(p, 'utf8');
-    return null;
-  };
-  // Every module the specs load, in order; the first that defines the constant wins (an alias may be reused per function).
-  const fromSpecs = (re: RegExp): string | null => {
-    for (const m of text.matchAll(re)) {
-      const src = load(m[1]);
-      const v = src ? defIn(src) : null;
-      if (v) return v;
-    }
-    return null;
-  };
-  if (!alias) return defIn(text) ?? fromSpecs(new RegExp(`\\b(?:const|let|var)\\s*\\{[^}]*\\b${name}\\b[^}]*\\}\\s*=\\s*require\\(\\s*['"]([^'"]+)['"]\\s*\\)`, 'g'));
-  const a = alias.replace(/\$/g, '\\$');
-  return (
-    fromSpecs(new RegExp(`\\b(?:const|let|var)\\s+${a}\\s*=\\s*require\\(\\s*['"]([^'"]+)['"]\\s*\\)`, 'g')) ??
-    fromSpecs(new RegExp(`\\bimport\\s+(?:\\*\\s+as\\s+)?${a}\\s+from\\s+['"]([^'"]+)['"]`, 'g'))
-  );
-}
-
-/**
- * Quoted file names that are not in the data folder, and where they are. A new one is a decision: add it here or a family.
- * A plain text: a name that can never be a data folder state file (a project, plugin or Claude Code file). [where, files]:
- * a generic name, excused only in those scripts (relative to plugin/scripts/orchestrator), so the same name written at
- * the top of the data folder by another script still fails.
- */
-const ELSEWHERE: Record<string, string | [string, string[]]> = {
-  'package.json': 'project file', 'package-lock.json': 'project file', 'npm-shrinkwrap.json': 'project file', 'tsconfig.json': 'project file',
-  'biome.json': 'project file (checks scan)', 'dprint.json': 'project file (checks scan)', 'knip.json': 'project file (checks scan)', 'renovate.json': 'project file (checks scan)',
-  'captainhook.json': ['a project hook-tool file the merge stops on (lib/mergeGuard.js MERGE_STOP_EXTRA)', ['lib/mergeGuard.js']],
-  'composer.json': 'project file (lockfiles)', 'lerna.json': 'project file (workspaces)', 'nx.json': 'project file (workspaces)', 'project.json': 'project file (workspaces)', 'turbo.json': 'project file (workspaces)',
-  'queue.config.json': 'the project config in the tree', 'failure-classes.json': 'docs/queue in the tree', 'failure-rules.json': 'docs/queue in the tree',
-  'plugin.json': 'the plugin', 'marketplace.json': 'the plugin', 'hooks.json': 'the plugin', 'packs.json': ['the plugin (review-packs)', ['lib/reviewPacks.js']], 'pebble.json': ['the plugin (demo-data)', ['lib/demoMode.js']],
-  'settings.queue.json': 'the plugin', 'queue.config.example.json': 'the plugin', 'pin-local.json': ['the plugin install folder', ['cli/pinLocal.mjs', 'lib/pluginInstall.js']],
-  'installed_plugins.json': 'the Claude Code user folder', 'known_marketplaces.json': 'the Claude Code user folder', 'keybindings.json': 'the Claude Code user folder',
-  'settings.json': 'Claude Code settings', 'settings.local.json': 'Claude Code settings', 'managed-settings.json': 'Claude Code managed settings', 'mcp_config.json': ['a client config (antigravity)', ['lib/clients/antigravity/facts.js']],
-  'run.json': ['inside an audit run folder (family audit)', ['cli/audit.mjs']], 'units.json': ['inside an audit run folder (family audit)', ['cli/audit.mjs']],
-  'findings.json': ['inside an audit run folder (family audit)', ['cli/audit.mjs']], 'log.jsonl': ['inside an audit run folder (family audit)', ['cli/audit.mjs']],
-  'report.md': ['inside an audit run folder (cli/audit.mjs) or a track scratchpad (lib/logic/resume.js)', ['cli/audit.mjs', 'lib/logic/resume.js']],
-  'sealed.json': ['inside gate-evidence.d (family gate-evidence-runs)', ['lib/gateEvidence.js']], 'notes.json': ['inside gate-evidence.d (family gate-evidence-runs)', ['lib/gateEvidence.js']],
-  'costs.jsonl': ['inside xreview/ (family xreview)', ['cli/xreview.mjs']], 'tasks.json': ['a folder of cli/issues.mjs', ['cli/issues.mjs']], 'poll.json': ['inside issues/ (family issues, ISSUES-POLL-1)', ['lib/githubIssues.js']],'index.json': ["the demo board's own data folder (lib/demoMode.js)", ['lib/demoMode.js']],
-  'progress.json': ['a gate queue slot in the temp folder (lib/gateQueue.js)', ['lib/gateQueue.js']], 'question.json': ['a temp folder (lib/awayMode.js registerQuestion)', ['lib/awayMode.js']],
-  'task.json': ['a temp folder (cli/kickstart.mjs, cli/reviewItem.mjs)', ['cli/kickstart.mjs', 'cli/reviewItem.mjs']], 'results.json': ["vitest's cache under node_modules/.vite (lib/deltaClass.js)", ['lib/deltaClass.js']],
-  // r1: .md and .log names. The project's instruction and doc files can never be a data folder state file.
-  'README.md': 'a project doc', 'readme.md': 'a project doc (lib/deltaClass.js docs list)', 'CHANGELOG.md': 'a project doc', 'changelog.md': 'a project doc (lib/deltaClass.js docs list)',
-  'install.md': 'a project doc (lib/deltaClass.js docs list)', 'architecture.md': 'a project doc (lib/deltaClass.js docs list)', 'contributing.md': 'a project doc (lib/deltaClass.js docs list)',
-  'CLAUDE.md': 'an instruction file', 'CLAUDE.local.md': 'an instruction file', 'CLAUDE.queue.md': 'an instruction file', 'claude.queue.md': 'an instruction file',
-  'AGENTS.md': 'an instruction file', 'agents.md': 'an instruction file', 'GEMINI.md': 'an instruction file', 'gemini.md': 'an instruction file', 'ORCHESTRATOR.md': 'an instruction file (antigravity setup)',
-  'MEMORY.md': "Claude Code's auto-memory index", 'SKILL.md': 'a skill folder of the plugin', 'mission-template.md': 'docs/queue in the tree',
-  'stack.md': 'docs/queue/catalog in the tree', 'reuse.md': 'docs/queue/catalog in the tree',
-  // A track's scratchpad and a review package folder: generic names, so each is excused only in the scripts that use it.
-  'track-result.md': ['a track scratchpad', ['cli/ask.mjs', 'cli/draftResult.mjs', 'lib/clients/antigravity/index.js', 'lib/clients/codex/index.js', 'lib/logic/attempt.js', 'lib/logic/resume.js', 'lib/tidy.js', 'lib/trackLauncher.js']],
-  'gates.log': ['a track scratchpad (cli/draftResult.mjs --log default)', ['cli/draftResult.mjs']],
-  'bundle.md': ['an ask bundle in the scratchpad (cli/ask.mjs)', ['cli/ask.mjs']],
-  'context-pack.md': ['a track scratchpad (lib/contextPack.js)', ['lib/contextPack.js']],
-  'queue-track-fill.md': ['the scratchpad (cli/run.mjs)', ['cli/run.mjs']], 'queue-common.md': ['the scratchpad (cli/run.mjs)', ['cli/run.mjs']],
-  '00-package.md': ['a review package folder', ['cli/merge/receive.mjs', 'cli/run.mjs', 'lib/deltaReview.js']], 'mission.md': ['a review package folder', ['cli/merge/receive.mjs', 'lib/deltaReview.js']],
-  'diff-index.md': ['a review package folder', ['lib/deltaReview.js', 'lib/reviewIndex.js']], 'trackReply.md': ['a review package folder', ['cli/merge/receive.mjs', 'lib/deltaReview.js']],
-  'trackReport.md': ['a review package folder', ['cli/merge/receive.mjs', 'lib/deltaReview.js']], 'previous-findings.md': ['a review package folder', ['cli/merge/receive.mjs', 'lib/deltaReview.js']],
-  'previous-gate.md': ['a review package folder', ['cli/merge/receive.mjs', 'lib/deltaReview.js']],
-  'callers.md': ['a review package folder', ['cli/merge/receive.mjs', 'lib/deltaReview.js']],
-  'pulse-checklist.md': ['docs/ of the plugin (lib/rescuePulse.js CHECKLIST)', ['lib/rescuePulse.js']],
-  'reviewer-web-checkpoints.md': ['docs/ of the plugin (lib/logic/results.js WEB_CHECKPOINTS)', ['lib/logic/results.js']],
-  'testRuns.log': ['a retired settings key, no file (lib/queueConfig.js)', ['lib/queueConfig.js']],
-  'x.md': ['a probe mission name, no file (cli/batch.mjs)', ['cli/batch.mjs']], 'x.log': ['a probe path for git check-ignore, no file (cli/gates/gateLogs.mjs)', ['cli/gates/gateLogs.mjs']],
-  'a.md': ['an example in a comment (lib/taskDescription.js)', ['lib/taskDescription.js']], '2026-11.md': ['an example in a comment (lib/store/index.js)', ['lib/store/index.js']],
-  'prompt-A-4.md': ['an example in a comment (lib/logic/select.js)', ['lib/logic/select.js']], 'prompt-A-4-r2.md': ['an example in a comment (lib/logic/select.js)', ['lib/logic/select.js']],
-  // GUARD-SCAN-FIX-1: .mjs/.cjs names in a constant that are the plugin's own scripts, not data folder files.
-  'queue.mjs': ['a plugin script the cloud setup runs (cli/cloud.mjs)', ['cli/cloud.mjs']], 'gates.mjs': ['the plugin gate script (lib/gateBudget.js OWN_SOURCE)', ['lib/gateBudget.js']],
-  // AG-HOST-SETUP-1 r3: inside the antigravity/ folder (family antigravity-package, dir only, so a project install.json stays free).
-  'PORT-NOTES.md': ['inside antigravity/build/ (family antigravity-package)', ['lib/clients/antigravity/packageBuild.js']],
-  'install.json': ['inside antigravity/backups/<id>/ (family antigravity-package)', ['lib/clients/antigravity/packageBuild.js']],
-  // CODEX-HOST-SETUP-1 r1: inside the codex/ folder (family codex-setup, dir only, so a project apply.json stays free).
-  'apply.json': ['inside codex/backups/<id>/ (family codex-setup)', ['lib/clients/codex/setupApply.js']],
-  // AGW-WRITE-1: the Antigravity worker's per-track settings file, inside the track worktree, never the data folder.
-  'agy-settings.json': ['inside <worktree>/.ravenseat-scratch (Antigravity writing worker)', ['lib/clients/antigravity/setupPlan.js']],
-};
-/** Folder name constants that are not a folder at the top of the data folder, and the scripts that hold them. */
-const ELSEWHERE_DIRS: Record<string, string | [string, string[]]> = {
-  '.ravenseat': 'the project tree', 'changelog.d': 'the project tree', diffs: ['a review package folder (lib/reviewIndex.js)', ['lib/reviewIndex.js']],
-  failed: ['inside .journal (family journal)', ['lib/store/index.js']], fast: ['the gate queue in the temp folder', ['lib/gateQueue.js']],
-  receive: ['the gate queue in the temp folder', ['lib/gateQueue.js']], waiting: ['the gate queue in the temp folder', ['lib/gateQueue.js']],
-  memory: ['the session transcript folder', ['lib/approval/spend.js']],
-  '.ravenseat-scratch': ['a track worktree (Antigravity writing worker scratchpad, AGW-WRITE-1)', ['lib/clients/antigravity/setupPlan.js']],
-};
-
-/** Is `name`, seen in script `where`, excused by an ELSEWHERE table? */
-function excused(table: Record<string, string | [string, string[]]>, name: string, where: string): boolean {
-  if (!Object.hasOwn(table, name)) return false;
-  const e = table[name];
-  return typeof e === 'string' || e[1].includes(where);
-}
-
-/** The names of a data folder family that can be listed: its file (and .prev when it keeps one), its exact names, its folder. */
-function listed(f: Fam): { files: string[]; dirs: string[] } {
-  const files = [f.file, f.file && f.backup === 'prev' ? `${f.file}.prev` : null, ...f.match.filter((m) => typeof m === 'string')].filter(Boolean) as string[];
-  return { files, dirs: f.dir ? [f.dir] : [] };
-}
 
 /** The register's classify rule over a given list, so a fixture register can be checked with the same code. */
 function classifyIn(list: Fam[], name: string, isDir: boolean): Fam | null {
@@ -289,104 +139,8 @@ function classifyIn(list: Fam[], name: string, isDir: boolean): Fam | null {
   return null;
 }
 
-/** What is wrong with the trust marks; [] when nothing is. Fails closed: a name it cannot classify is a problem. */
-function trustProblems(list: Fam[], guards: Guard[], seen: Seen[], classify: (n: string, isDir: boolean) => Fam | null): string[] {
-  const out: string[] = [];
-  const marks = new Set<string>(FAM.TRUST);
-  for (const f of list) {
-    if (f.root !== 'data') continue;
-    if (!marks.has(String(f.trust))) {
-      out.push(`${f.name}: no trust mark (${FAM.TRUST.join(' | ')})`);
-      continue;
-    }
-    if (f.trust !== 'track-denied') continue;
-    if (f.match.some((m) => m instanceof RegExp)) out.push(`${f.name}: track-denied with a pattern; name its files exactly so the guard can be checked`);
-    const { files, dirs } = listed(f);
-    for (const n of files) if (!guards.some((g) => g.re.test(n))) out.push(`${n} (${f.name}): track-denied but lib/writeGuard.js PROTECTED does not deny it`);
-    for (const d of dirs) if (!guards.some((g) => g.dir?.test(d))) out.push(`${d}/ (${f.name}): track-denied but lib/writeGuard.js PROTECTED does not deny it`);
-  }
-  for (const s of seen) {
-    const f = s.isDir == null ? (classify(s.name, false) ?? classify(s.name, true)) : classify(s.name, s.isDir);
-    if (!f) out.push(`${s.name} (${s.where}): written in the data folder but not in the register; add a family with a trust mark`);
-    else if (!marks.has(String(f.trust))) out.push(`${s.name} (${s.where}): its family ${f.name} has no trust mark`);
-  }
-  return [...new Set(out)];
-}
-
-// ---- owner-record: closed by a real guard call, never by a text mention (r1, security M1) ------------------------------
 const AW = require('../../../../plugin/scripts/orchestrator/lib/awayMode.js');
 const AA = require('../../../../plugin/scripts/orchestrator/lib/approval/spend.js');
-/** A data folder for the guard calls (no file is written). */
-const DG_FOLDER = path.resolve(path.sep, 'tmp', 'ravenseat-dg', 'q');
-
-type OwnerCheck = (name: string, isDir: boolean) => boolean;
-/**
- * The only modules that close an owner record, each with the call that proves it for one name. Any other owner fails.
- *   lib/awayMode.js     guardsFile(<data folder>/<name>) names the file (hook-write-guard.mjs denies it: rule away-file)
- *   lib/approval/spend.js  the folder is its SPENT_DIR and ownerRecordWriteFinding asks for a file in it (rule
- *                          owner-record-write; the hook denies it to every agent)
- */
-const OWNER_CHECKS: Record<string, OwnerCheck> = {
-  'lib/awayMode.js': (n, isDir) => !isDir && Boolean(AW.guardsFile(path.join(DG_FOLDER, n), DG_FOLDER)),
-  'lib/approval/spend.js': (n, isDir) =>
-    isDir && n === AA.SPENT_DIR && AA.ownerRecordWriteFinding({ filePath: path.join(DG_FOLDER, n, 'k'), folderOf: () => DG_FOLDER })?.rule === 'owner-record-write',
-};
-/** Owner-record names the owner module does not close yet, each with its finding. A closed one must leave this list. */
-const KNOWN_OWNER_GAPS: Record<string, string> = {
-  'queued-asks.json.prev': 'lib/awayMode.js GUARDED_NAME misses the .prev copy (PL-FINDING-188, DATA-GUARD-2)',
-};
-
-/** What is wrong with the owner-record families; [] when nothing is. Fails closed: an owner without a check is a problem. */
-function ownerProblems(list: Fam[], checks: Record<string, OwnerCheck>, gaps: Record<string, string> = KNOWN_OWNER_GAPS): string[] {
-  const out: string[] = [];
-  for (const f of list) {
-    if (f.root !== 'data' || f.trust !== 'owner-record') continue;
-    if (f.share !== 'never') out.push(`${f.name}: an owner record is never shared (share "never")`);
-    const check = typeof f.owner === 'string' && Object.hasOwn(checks, f.owner) ? checks[f.owner] : null;
-    if (!check) {
-      out.push(`${f.name}: owner ${String(f.owner)} closes no owner record by a guard call (only ${Object.keys(checks).join(', ')})`);
-      continue;
-    }
-    const { files, dirs } = listed(f);
-    for (const n of files) if (!check(n, false) && !Object.hasOwn(gaps, n)) out.push(`${n} (${f.name}): ${f.owner} does not close it`);
-    for (const d of dirs) if (!check(d, true)) out.push(`${d}/ (${f.name}): ${f.owner} does not close it`);
-  }
-  return out;
-}
-
-/** Every data folder name the scripts name: the joins (literal and constant), the quoted file names and the folder constants. */
-function seenInCode(): { seen: Seen[]; quoted: Map<string, Set<string>>; dirConsts: Map<string, Set<string>>; joins: number; constJoins: number; unresolved: string[] } {
-  const seen: Seen[] = [];
-  const quoted = new Map<string, Set<string>>();
-  const dirConsts = new Map<string, Set<string>>();
-  const unresolved: string[] = [];
-  const note = (m: Map<string, Set<string>>, k: string, where: string) => m.set(k, (m.get(k) ?? new Set<string>()).add(where));
-  let joins = 0;
-  let constJoins = 0;
-  for (const file of scripts(ORCH)) {
-    const text = fs.readFileSync(file, 'utf8');
-    const where = relOf(file);
-    for (const m of text.matchAll(DATA_JOIN)) {
-      joins++;
-      seen.push({ name: m[1], isDir: null, where });
-    }
-    for (const m of text.matchAll(DATA_JOIN_CONST)) {
-      constJoins++;
-      const name = resolveConst(text, file, m[1], m[2]);
-      if (name) seen.push({ name, isDir: null, where });
-      else unresolved.push(`${m[1] ? `${m[1]}.` : ''}${m[2]} (${where})`);
-    }
-    for (const name of quotedStateNames(text)) {
-      note(quoted, name, where);
-      if (!excused(ELSEWHERE, name, where)) seen.push({ name, isDir: false, where });
-    }
-    for (const m of text.matchAll(DIR_CONST)) {
-      note(dirConsts, m[1], where);
-      if (!excused(ELSEWHERE_DIRS, m[1], where)) seen.push({ name: m[1], isDir: true, where });
-    }
-  }
-  return { seen, quoted, dirConsts, joins, constJoins, unresolved };
-}
 
 describe('every data folder file the queue writes carries a trust mark (DATA-GUARD-1)', () => {
   const guards = WG.PROTECTED as Guard[];
@@ -405,25 +159,33 @@ describe('every data folder file the queue writes carries a trust mark (DATA-GUA
     expect(trustProblems(register, guards, seen, FAM.classify), 'mark the family in lib/store/families.js (trust), and deny a track-denied one in lib/writeGuard.js PROTECTED').toEqual([]);
   });
 
+  it('the whole check the precheck runs (storeRegisterProblems) is green, and red on a planted unregistered name', () => {
+    const texts = readScripts();
+    expect(storeRegisterProblems(texts)).toEqual([]);
+    const planted = { file: path.join(ORCH, 'lib', 'planted.js'), text: "fs.writeFileSync(path.join(dataFolder(), 'planted-state.json'), '{}');" };
+    expect(storeRegisterProblems([...texts, planted])).toEqual([
+      'planted-state.json (lib/planted.js): written in the data folder but not in the register; add a family with a trust mark',
+    ]);
+    // Fail closed: a scan that finds nothing is a problem, never green.
+    expect(storeRegisterProblems([]).join('\n')).toMatch(/the scan finds too few names \(0 joins/);
+  });
+
   it('ELSEWHERE stays honest: each name is still in the code and is no data folder family', () => {
-    const { quoted, dirConsts } = seenInCode();
-    const honest = (table: Record<string, string | [string, string[]]>, found: Map<string, Set<string>>, isDir: boolean, label: string) => {
-      for (const [n, e] of Object.entries(table)) {
-        expect(found.has(n), `${n} is no longer in the code; drop it from ${label}`).toBe(true);
-        expect(FAM.classify(n, isDir), `${n} is a data folder family; drop it from ${label}`).toBeNull();
-        if (typeof e !== 'string') for (const w of e[1]) expect(found.get(n)?.has(w), `${w} no longer names ${n}; drop it from ${label}`).toBe(true);
-      }
-    };
-    honest(ELSEWHERE, quoted, false, 'ELSEWHERE');
-    honest(ELSEWHERE_DIRS, dirConsts, true, 'ELSEWHERE_DIRS');
+    const scan = seenInCode();
+    expect(elsewhereProblems(scan)).toEqual([]);
+    // Fixtures: a name gone from the code, and a listed script that no longer names it.
+    const quoted = new Map(scan.quoted);
+    quoted.delete('package.json');
+    quoted.set('tasks.json', new Set(['lib/other.js']));
+    expect(elsewhereProblems({ ...scan, quoted })).toEqual([
+      'package.json is no longer in the code; drop it from ELSEWHERE',
+      'cli/issues.mjs no longer names tasks.json; drop it from ELSEWHERE',
+    ]);
   });
 
   it('every PROTECTED entry denies a family the register marks track-denied (the lists cannot drift apart)', () => {
-    const denied = register.filter((f) => f.root === 'data' && f.trust === 'track-denied').map(listed);
-    for (const g of guards) {
-      const hit = denied.some(({ files, dirs }) => files.some((n) => g.re.test(n)) || (g.dir != null && dirs.some((d) => g.dir!.test(d))));
-      expect(hit, `PROTECTED ${g.re} denies no track-denied family`).toBe(true);
-    }
+    expect(protectedProblems(register, guards)).toEqual([]);
+    expect(protectedProblems(register, [...guards, { re: /^stray\.json$/ }])).toEqual(['PROTECTED /^stray\\.json$/ denies no track-denied family']);
   });
 
   it('a track never writes a track-denied file or folder of the data folder with the file tools; the orchestrator may', () => {

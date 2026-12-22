@@ -131,14 +131,6 @@ const HELP_TEXTS = Object.freeze({
     help: 'statistics',
   },
   // ---- ST-C: the "?" on the figure cards of the Statistics sub-tabs (each figure's own definition is its tip) ----
-  'stat.card.delivery': {
-    tip: 'How often merged work needs another round: fix rounds, a red main branch, merge conflicts and defects found after merge. A rate over fewer than 5 tasks says too few.',
-    more: { text: 'Many fix rounds or defects after merge: smaller tasks and a clearer done command help most.' },
-  },
-  'stat.card.autonomy': {
-    tip: 'How much runs without you: your edits while a task ran, the longest stretch with no action from you, and what got fixed without you.',
-    more: { text: 'Many edits during tasks: write the mission sharper before the start, so the track does not need you.' },
-  },
   'stat.card.reviewers': {
     tip: 'What the reviewers and other controls caught, by level, and how often a reviewer run led to a fix round.',
     more: { text: 'An optional reviewer that finds nothing for 20 runs costs time and tokens: turn it off.', settings: ['helpers'] },
@@ -165,17 +157,6 @@ const HELP_TEXTS = Object.freeze({
   'stat.roles.thinking': {
     tip: "Thinking share of output: the part of each role's output tokens spent thinking, not on text or tool calls. An estimate.",
     more: { text: 'A role that mostly thinks may do as well at a lower effort; check its fix rate in Roles and models first.' },
-  },
-  // ---- ST-INSIGHT-AUTONOMY: the Automatic steps and Agreement tables under Autonomy and your time ----
-  'stat.autonomy.steps': {
-    tip: 'Per automatic step (receive, defer, fix and others) in the window: runs that completed, runs that failed, and tasks someone had already started by hand.',
-    more: { text: 'Often failed: look at ravenseat autonomy for the reasons. Often by hand first: the step may be safe to leave to the queue.' },
-  },
-  'stat.autonomy.agreement': {
-    tip: 'Per question category: how often your answer was the recommendation, and the median time from asked to answered. Under 5 answers shows too few.',
-    more: {
-      text: 'Over 90 % followed: the category is a candidate for more autonomy. Approve, QA and bulk answers do not count.',
-    },
   },
   // ---- ST-INSIGHT-HEALTH: the health signals (tokens per turn, CI after push, check load, slow guards, compactions) ----
   'stat.health.turnCheck': {
@@ -219,4 +200,32 @@ const HELP_TEXTS = Object.freeze({
   'stat.class.D': { tip: 'D: a database, contract or access change (about 40 min), with extra review.' },
   'stat.class.Dp': { tip: 'D+: a high-risk D change (25 to 30 min), with a security review.' },
   'stat.class.U': { tip: 'U: an investigation, no code (about 60 min).' },
+  // ---- STATS-QA-UI-1: the question cards of Quality and autonomy (one "?" per card), and their terms and headers ----
+  'stat.qa.land': {
+    tip: 'Whether merged work holds: fix rounds, defects found after merge, a red main branch and CI after a push. A rate over fewer than 5 tasks says too few.',
+    more: { text: 'Many fix rounds or defects after merge: smaller tasks and a clearer done command help most.' },
+  },
+  'stat.qa.missed': {
+    tip: 'Why merged tasks were not right first time. A task can count under more than one reason; a reason with no task is left out.',
+  },
+  'stat.qa.runs': {
+    tip: 'How long work runs with no action from you, and what gets fixed without you. The usual bottleneck is By hand first: tasks someone had started by hand before the automatic step.',
+    more: {
+      text: 'Often by hand first: the step may be safe to leave to the queue. Often failed: ravenseat autonomy has the reasons. Many edits: write the mission sharper before the start.',
+    },
+  },
+  'stat.qa.stops': {
+    tip: 'Per question category: how often your answer was the recommendation, and the median time from asked to answered.',
+    more: { text: 'A category you nearly always follow is a candidate for more autonomy. Approve, QA and bulk answers do not count.' },
+  },
+  'stat.qa.followed': { tip: 'Answers that were the recommendation, of all answers in the category. Under 5 answers shows too few.' },
+  'stat.qa.canRun': {
+    tip: 'Yes: you followed the recommendation 90 % of the time or more, over at least 5 answers. Security, legal, database, delete and uncategorized questions are kept manual.',
+  },
+  'stat.qa.keptManual': {
+    tip: 'A wrong answer here is hard to undo, or the question has no category, so it stays with you however often you follow the recommendation.',
+  },
+  'stat.qa.briefs': {
+    tip: 'Over the last 28 days, by the briefs the mission had at start. Before briefs: started before briefs were recorded. Fewer than about 15 tasks in a set is a signal, not proof.',
+  },
 });
