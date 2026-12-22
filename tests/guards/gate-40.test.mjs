@@ -1,0 +1,369 @@
+// Gate GATE-40: a repeated regex group (`(...)*`, `(...)+`, `(...){n,}`) where one word has two readings. Repeat the word n
+// times and there are 2^n ways to read the line; when the rest of the regex then fails, the engine tries them all, and a
+// hook that reads a shell line hangs the session (BATCH-S36: the launcher group in lib/clients/claude/ownerPending.js:171
+// read `timeout -x time ` as one launcher or as two).
+//
+// How: the regexes of the hooks and of every file they load are collected, literals from the source and `new RegExp(...)`
+// at module level by recording the constructor while the module loads. For each unbounded group, sample words are made
+// from the group itself, and a small matcher counts how many ways each word (and each pair of words) can be read, with
+// lookaheads. Two ways is red. It counts readings and never measures time, so a busy machine changes nothing. No child
+// process, no network.
+//
+// Not caught: a RegExp built inside a function, a word only three or more iterations long shows, a group with a
+// backreference, a bounded repeat ({0,20}), and polynomial (n^2) backtracking such as \s*\s*.
+//
+// Run: node --test tests/guards/gate-40.test.mjs
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const SELF = fileURLToPath(import.meta.url);
+const REPO = path.resolve(path.dirname(SELF), '..', '..');
+const ORCH = path.join(REPO, 'plugin', 'scripts', 'orchestrator');
+const require = createRequire(import.meta.url);
+// Both come with eslint (a devDependency), so they are resolved from its folder.
+const fromEslint = createRequire(require.resolve('eslint/package.json'));
+const { parseRegExpLiteral } = fromEslint('@eslint-community/regexpp');
+const espree = fromEslint('espree');
+
+/**
+ * Groups that may keep two readings, each with its reason. Key: repo-relative path, a bar and the start of the group's
+ * source. The four below were found by this gate and do backtrack 2^n (about 1 s at 24 repeats, twice that
+ * for each one more); GATE-40 owns only this file, so REGEX-2N-FIX-1 fixes them and takes the entries out.
+ */
+const EXCEPTIONS = new Map([
+  [String.raw`plugin/scripts/orchestrator/lib/configGuard.js|(\s+(-C|-c|--git-dir|--work-tree)\s+("[^"]*"|'[^']*'|\S+)|\s+-\S+)*`, 'REGEX-2N-FIX-1: a quoted option value is also a \\S+ word; read only when queue.config.json does not parse'],
+  [String.raw`plugin/scripts/orchestrator/lib/approval/ownerLine.js|(?:\.[A-Za-z0-9_]*\d[A-Za-z0-9_]*)*`, 'REGEX-2N-FIX-1: any digit of a suffix can be the required one (two regexes, ID_TOKEN and askedIds)'],
+  [String.raw`plugin/scripts/orchestrator/lib/deltaClass.js|(?:\/\*.*?\*\/\s*)*`, 'REGEX-2N-FIX-1: .*? can run past a comment end; it reads test source, not a shell line'],
+  [String.raw`plugin/scripts/orchestrator/lib/approval/shellWrites.js|(?:\s*[;\n]\s*\[(?:System\.)?(?:Environment\]::Get(?:Environmen`, 'REGEX-2N-FIX-1: the blanks in an empty ( ) belong to either side; the 2000 character cap does not stop it'],
+]);
+/** The exception for a group, or undefined. */
+const exceptionFor = (file, group) => [...EXCEPTIONS.keys()].find((k) => `${file}|${group}`.startsWith(k));
+
+// ---- the matcher: every way to read a text, not only the first ----
+
+const CHAR_NODES = new Set(['Character', 'CharacterSet', 'CharacterClass', 'ExpressionCharacterClass']);
+
+/** One test function per character node: the real engine decides what a class holds. */
+function charTest(node, flags) {
+  const re = new RegExp(`^(?:${node.raw})$`, flags);
+  const seen = new Map();
+  return (ch) => {
+    if (!seen.has(ch)) seen.set(ch, re.test(ch));
+    return seen.get(ch);
+  };
+}
+
+/** Compiles a node to (text, pos, next): it calls next(end) once for EVERY way the node matches at pos. */
+function compile(node, flags) {
+  if (CHAR_NODES.has(node.type)) {
+    const only = node.type === 'Character' && !flags.includes('i') ? String.fromCodePoint(node.value) : null;
+    const ok = only === null ? charTest(node, flags) : (ch) => ch === only;
+    return (s, i, next) => {
+      if (i < s.length && ok(s[i])) next(i + 1);
+    };
+  }
+  switch (node.type) {
+    case 'Alternative': {
+      const parts = node.elements.map((e) => compile(e, flags));
+      const at = (s, i, k, next) => (k === parts.length ? next(i) : parts[k](s, i, (j) => at(s, j, k + 1, next)));
+      return (s, i, next) => at(s, i, 0, next);
+    }
+    case 'Group':
+    case 'CapturingGroup': {
+      const alts = node.alternatives.map((a) => compile(a, flags));
+      return (s, i, next) => {
+        for (const a of alts) a(s, i, next);
+      };
+    }
+    case 'Quantifier': {
+      const one = compile(node.element, flags);
+      const run = (s, i, n, next) => {
+        if (n >= node.min) next(i);
+        // JavaScript drops an optional iteration that matched nothing.
+        if (n < node.max) one(s, i, (j) => (j > i || n < node.min) && run(s, j, n + 1, next));
+      };
+      return (s, i, next) => run(s, i, 0, next);
+    }
+    case 'Assertion':
+      return compileAssertion(node, flags);
+    default:
+      throw new Error(`no reading for ${node.type}`);
+  }
+}
+
+function compileAssertion(node, flags) {
+  const word = (ch) => ch !== undefined && /\w/.test(ch);
+  const multi = flags.includes('m');
+  let holds;
+  if (node.kind === 'start') holds = (s, i) => i === 0 || (multi && s[i - 1] === '\n');
+  else if (node.kind === 'end') holds = (s, i) => i === s.length || (multi && s[i] === '\n');
+  else if (node.kind === 'word') holds = (s, i) => (word(s[i - 1]) !== word(s[i])) !== node.negate;
+  else {
+    const alts = node.alternatives.map((a) => compile(a, flags));
+    const found = (s, from, ok) => {
+      let hit = false;
+      for (const a of alts) a(s, from, (j) => (hit ||= ok(j)));
+      return hit;
+    };
+    holds = (s, i) => {
+      let hit = false;
+      if (node.kind === 'lookahead') hit = found(s, i, () => true);
+      else for (let from = i; from >= 0 && !hit; from--) hit = found(s, from, (j) => j === i);
+      return hit !== node.negate;
+    };
+  }
+  return (s, i, next) => {
+    if (holds(s, i)) next(i);
+  };
+}
+
+// ---- sample words, made from the group itself ----
+
+const PROBES = ['a', '-', '1', ' ', '/', '=', '.', '"', "'", ';', '\\', '\n', '_', 'Z', '(', ')', ',', ':', '{', '}', '<', '#', '*', '`', '|', '&', 'é'];
+const uniq = (list, max) => [...new Set(list)].slice(0, max);
+
+/** Short texts the node can match, the plainest first. `pool`: words tried where a run of any characters stands. */
+function samples(node, flags, pool) {
+  if (CHAR_NODES.has(node.type)) {
+    if (node.type === 'Character') return [String.fromCodePoint(node.value)];
+    return PROBES.filter(charTest(node, flags)).slice(0, 4);
+  }
+  switch (node.type) {
+    case 'Alternative': {
+      // One element varies at a time from the plainest text, so the list grows with the length and not as a product.
+      const parts = node.elements.map((e) => samples(e, flags, pool));
+      if (parts.some((p) => p.length === 0)) return [];
+      const base = parts.map((p) => p[0]);
+      return uniq([base.join(''), ...parts.flatMap((p, k) => p.slice(1).map((v) => base.with(k, v).join('')))], 400);
+    }
+    case 'Group':
+    case 'CapturingGroup': {
+      const lists = node.alternatives.map((a) => samples(a, flags, pool));
+      return uniq([...lists.map((l) => l[0]), ...lists.flat()].filter((v) => v !== undefined), 400);
+    }
+    case 'Quantifier': {
+      const one = samples(node.element, flags, pool);
+      const out = node.min === 0 ? [''] : one.map((v) => v.repeat(node.min));
+      if (node.min === 0) out.push(...one);
+      if (node.max > node.min && node.max > 1 && one.length) out.push(one[0].repeat(node.min + 1));
+      if (CHAR_NODES.has(node.element.type) && node.max === Infinity) {
+        const ok = charTest(node.element, flags);
+        out.push(...pool.filter((w) => w.length >= node.min && [...w].every(ok)));
+      }
+      return uniq(out, 60);
+    }
+    default:
+      return [''];
+  }
+}
+
+const has = (node, test_) => {
+  if (test_(node)) return true;
+  return [node.element, ...(node.elements || []), ...(node.alternatives || [])].some((n) => n && has(n, test_));
+};
+
+/**
+ * Every unbounded repeat of more than one character class, inner ones too. Not one that ends its regex (`last`): nothing
+ * after it can fail, so the engine takes the first reading and never tries another (the word splitters).
+ */
+function repeatedGroups(node, last = true, out = []) {
+  if (node.type === 'Quantifier' && node.max === Infinity && !CHAR_NODES.has(node.element.type) && !last) out.push(node);
+  if (node.element) repeatedGroups(node.element, false, out);
+  (node.elements || []).forEach((n, k, all) => repeatedGroups(n, last && k === all.length - 1, out));
+  for (const n of node.alternatives || []) repeatedGroups(n, last && node.type !== 'Assertion', out);
+  return out;
+}
+
+/**
+ * The first two readings of `word` as whole iterations of the group, or null. The word stands twice in the text, so a
+ * lookahead at its end sees what follows it in a repeat. Each reading: the iterations it splits into.
+ */
+function twoReadings(one, word) {
+  const text = word + word;
+  const found = [];
+  const loop = (i, split) => {
+    if (found.length > 1) return;
+    if (i === word.length) found.push(split);
+    else if (i < word.length) one(text, i, (j) => j > i && loop(j, [...split, text.slice(i, j)]));
+  };
+  loop(0, []);
+  return found.length > 1 ? found : null;
+}
+
+/** The groups of one regex where a word has two readings: { group, word, readings }. */
+function ambiguousGroups(source, flags = '') {
+  const own = flags.replace(/[gyd]/g, '');
+  const pattern = parseRegExpLiteral(new RegExp(source, flags)).pattern;
+  const out = [];
+  for (const q of repeatedGroups(pattern)) {
+    if (has(q, (n) => n.type === 'Backreference')) continue;
+    const one = compile(q.element, own);
+    const pool = uniq(samples(q.element, own, []).flatMap((s) => s.split(/\s+/)).filter(Boolean), 40);
+    const words = samples(q.element, own, pool).filter(Boolean);
+    const hit = firstHit(one, words);
+    if (hit) out.push({ group: q.raw, ...hit });
+  }
+  return out;
+}
+
+function firstHit(one, words) {
+  for (const w of words) {
+    const readings = twoReadings(one, w);
+    if (readings) return { word: w, readings };
+  }
+  // The second word only in its plainest forms (one per branch comes first in samples): every pair would take minutes.
+  for (const a of words) {
+    for (const b of words.slice(0, 24)) {
+      const readings = twoReadings(one, a + b);
+      if (readings) return { word: a + b, readings };
+    }
+  }
+  return null;
+}
+
+// ---- the regexes of the hooks ----
+
+/** The hook files and every orchestrator file they name in a './x.js' string, and so on. */
+function hookFiles() {
+  const todo = fs.readdirSync(ORCH).filter((f) => /^hook-.*\.mjs$/.test(f)).map((f) => path.join(ORCH, f));
+  const seen = new Set(todo);
+  for (const file of todo) {
+    for (const m of fs.readFileSync(file, 'utf8').matchAll(/['"`](\.{1,2}\/[\w./-]+\.m?js)['"`]/g)) {
+      const next = path.resolve(path.dirname(file), m[1]);
+      if (!seen.has(next) && fs.existsSync(next)) {
+        seen.add(next);
+        todo.push(next);
+      }
+    }
+  }
+  return todo;
+}
+
+/** The regex literals of one source file, and whether it builds a RegExp outside every function. */
+function scan(text) {
+  const ast = espree.parse(text.replace(/^#!.*/, ''), { ecmaVersion: 'latest', sourceType: 'module', loc: true });
+  const literals = [];
+  let built = false;
+  const walk = (n, inFunction) => {
+    if (n.regex) literals.push({ line: n.loc.start.line, source: n.regex.pattern, flags: n.regex.flags });
+    if (!inFunction && (n.type === 'NewExpression' || n.type === 'CallExpression') && n.callee.name === 'RegExp') built = true;
+    const inside = inFunction || n.type === 'FunctionDeclaration';
+    for (const v of Object.values(n)) {
+      for (const c of Array.isArray(v) ? v : [v]) if (c && typeof c.type === 'string') walk(c, inside);
+    }
+  };
+  walk(ast, false);
+  return { literals, built };
+}
+
+/** Loads the files with RegExp replaced by a recorder. Each: { file, line, source, flags }. */
+async function builtRegexes(files) {
+  const out = [];
+  const Real = globalThis.RegExp;
+  const record = (re) => {
+    const at = String(new Error('where').stack).split('\n').slice(1).map((l) => /((?:file:\/\/\/?)?[^\s(]*):(\d+):\d+\)?$/.exec(l)).find((m) => m && !m[1].endsWith(path.basename(SELF)));
+    if (at) out.push({ file: at[1].startsWith('file:') ? fileURLToPath(at[1]) : at[1], line: Number(at[2]), source: re.source, flags: re.flags });
+    return re;
+  };
+  globalThis.RegExp = new Proxy(Real, {
+    construct: (T, args) => record(new T(...args)),
+    apply: (T, _self, args) => record(T(...args)),
+  });
+  try {
+    for (const f of files) await import(pathToFileURL(f).href);
+  } finally {
+    globalThis.RegExp = Real;
+  }
+  return out;
+}
+
+const rel = (file) => path.relative(REPO, file).split(path.sep).join('/');
+
+async function hookRegexes() {
+  const all = [];
+  const building = [];
+  for (const file of hookFiles()) {
+    const { literals, built } = scan(fs.readFileSync(file, 'utf8'));
+    all.push(...literals.map((l) => ({ ...l, file: rel(file) })));
+    if (built) building.push(file);
+  }
+  all.push(...(await builtRegexes(building)).map((r) => ({ ...r, file: rel(r.file) })));
+  return [...new Map(all.map((r) => [`${r.file}|${r.source}|${r.flags}`, r])).values()];
+}
+
+// ---- the tests ----
+
+/** A short launcher group with the timeout row as it was before the fix (95d606f93), and after it. */
+const group = (rows) => `(?:^|[;&|(\\n])\\s*(?:(?:${rows.map((r) => `(?:${r})`).join('|')})\\s+)*ravenseat`;
+const FLAGS_BEFORE = String.raw`(?:\s+(?:-[sk]\s+(?:[^\s-]\S*|-(?=\s))|--[\w-]+(?:=\S+)?|-[A-Za-z]+))*(?:\s+--(?=\s))?`;
+const FLAGS_AFTER = String.raw`(?:\s+(?:-[sk]\s+(?!--\s)\S+|--[\w-]+(?:=\S+)?|-(?![sk]\s+(?!--\s)\S)[A-Za-z]+))*(?:\s+--(?=\s))?`;
+const DURATION = String.raw`(?:[\d.$%+]\S*|q[^\s=]*(?=\s)|inf(?:inity)?(?=\s))`;
+const BEFORE = group([String.raw`[A-Za-z_]\w*=\S*`, 'time', 'nohup', String.raw`timeout${FLAGS_BEFORE}\s+\S+`]);
+const AFTER = group([String.raw`[A-Za-z_]\w*=\S*`, 'time', 'nohup', String.raw`timeout${FLAGS_AFTER}\s+${DURATION}`]);
+
+test('reproduction: the launcher group before the fix has a word with two readings, and after it none', () => {
+  const [hit] = ambiguousGroups(BEFORE);
+  assert.ok(hit, 'the group before the fix is flagged');
+  assert.equal(hit.readings.length, 2);
+  for (const r of hit.readings) assert.equal(r.join(''), hit.word);
+  assert.deepEqual(ambiguousGroups(AFTER), []);
+});
+
+test('other forms with two readings are flagged', () => {
+  for (const source of [
+    String.raw`^(?:\w+\s*)*$`,
+    String.raw`(?:a|a)+b`,
+    String.raw`git(?:\s+-C\s+("[^"]*"|\S+))*\s+x`,
+    String.raw`(?:yarn(?:\s+(?:exec|dlx))?\s+|exec\s+)*x`,
+    String.raw`(?:-u\s+\S+\s+|-\w+\s+|a\s+)*x`,
+    String.raw`^(?:x(?:\w+,?)+)?$`,
+    String.raw`"(?:[^"]|\\.)*"`,
+  ]) {
+    assert.equal(ambiguousGroups(source).length, 1, source);
+  }
+});
+
+test('near misses pass: a separator between the words, exclusive branches, a lookahead that decides, a bounded repeat', () => {
+  for (const source of [
+    String.raw`^(?:\w+\s+)*$`,
+    String.raw`^\w+(?:,\w+)*$`,
+    String.raw`"(?:[^"\\]|\\.)*"`,
+    String.raw`(?:yarn(?:\s+dlx)?\s+|exec\s+)*x`,
+    String.raw`(?:-u\s+\S+\s+|-(?!u\s)\w+\s+|a\s+)*x`,
+    String.raw`(?:\w+\s*){0,3}$`,
+    String.raw`\s*\S+\s*$`,
+    String.raw`(?:"[^"]*"|\S)+`,
+  ]) {
+    assert.deepEqual(ambiguousGroups(source), [], source);
+  }
+});
+
+test('no repeated regex group in a hook, or in a file a hook loads, gives one word two readings', async () => {
+  const regexes = await hookRegexes();
+  // The scan saw the group this gate was made for: a built regex, so the recorder works.
+  assert.ok(
+    regexes.some((r) => r.file.endsWith('lib/clients/claude/ownerPending.js') && r.source.includes('timeout') && r.source.includes('fill')),
+    'the queue step regex of ownerPending.js was not collected: it moved or is built another way, so point GATE-40 at it',
+  );
+  const found = [];
+  const used = new Set();
+  for (const r of regexes) {
+    for (const h of ambiguousGroups(r.source, r.flags)) {
+      const key = exceptionFor(r.file, h.group);
+      if (key) used.add(key);
+      else found.push(`${r.file}:${r.line}: ${JSON.stringify(h.word)} reads as ${h.readings.map((x) => JSON.stringify(x)).join(' and as ')} in ${h.group.slice(0, 160)}`);
+    }
+  }
+  assert.deepEqual(
+    found,
+    [],
+    'A repeated regex group in a hook gives one word two readings, so n repeats cost 2^n steps and the hook hangs. Give ' +
+      'each word one reading: make the branches exclusive (a negative lookahead, or a class without the separator), or ' +
+      'add the group to EXCEPTIONS in tests/guards/gate-40.test.mjs with a reason.',
+  );
+  assert.deepEqual([...EXCEPTIONS.keys()].filter((k) => !used.has(k)), [], 'EXCEPTIONS entries that no longer match: remove them');
+});
