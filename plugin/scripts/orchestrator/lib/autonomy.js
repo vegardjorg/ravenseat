@@ -250,14 +250,16 @@ function reviewedTipDoubt(g, tipRead) {
 /**
  * AUTO-MERGE-REVIEW-1: the one check that every chosen reviewer (review_reviewers, reviewer-light too) has a report that
  * counts: after the receive, bound to the recorded commit and round, and parsed cleanly. The auto defer (deferDoubt) and
- * both automatic merges (mergeDoubt) ask it. A reason that names the reviewers, or null. `reports` other than an array
- * means they could not be read: a doubt too (fail closed). Pure.
+ * both automatic merges (mergeDoubt) ask it. The newest report of each client counts (reviewItems.js newestPerClient, as
+ * the merge gate reads them), so a later report from another client hides no doubt. A reason that names the reviewers,
+ * or null. `reports` other than an array means they could not be read: a doubt too (fail closed). Pure.
  */
 function reviewersDoubt(task, reports) {
   const chosen = Array.isArray(task?.review_reviewers) ? task.review_reviewers.map(String) : [];
   if (!chosen.length) return null;
   if (!Array.isArray(reports)) return `the reviewer reports could not be read (${chosen.join(', ')})`;
-  const g = require('./reviewItems.js').gateOf(task);
+  const RI = require('./reviewItems.js');
+  const g = RI.gateOf(task);
   const since = Date.parse(g.since ?? '');
   const missing = [];
   const doubts = [];
@@ -267,12 +269,11 @@ function reviewersDoubt(task, reports) {
     return Number.isFinite(t) && t > since;
   };
   for (const type of chosen) {
-    const last = reports
+    const counted = reports
       .filter((r) => r?.type === type && r.report && afterReceive(r) && r.bound?.sha === g.sha && r.bound.round === g.round)
-      .sort((p, q) => Date.parse(p.time) - Date.parse(q.time))
-      .at(-1);
-    if (!last) missing.push(type);
-    else if (last.report.note) doubts.push(`${type}: ${last.report.note}`);
+      .sort((p, q) => Date.parse(p.time) - Date.parse(q.time));
+    if (!counted.length) missing.push(type);
+    for (const r of RI.newestPerClient(counted)) if (r.report.note) doubts.push(`${type}: ${r.report.note}`);
   }
   if (missing.length) return `no FINDINGS report for this commit and round yet from ${missing.join(', ')}`;
   if (doubts.length) return `a FINDINGS report does not parse cleanly (${doubts.join('; ')})`;

@@ -276,6 +276,34 @@ describe('reviewersDoubt and mergeDoubt: every chosen reviewer has reported on t
     expect(AU.reviewersDoubt(rtask(two), [clean(), clean({ type: 'reviewer-tests' })])).toBeNull();
   });
 
+  describe('one reviewer type that reports from more than one client', () => {
+    const at = (min: number) => `2026-12-15T12:${String(min).padStart(2, '0')}:00.000Z`;
+    const report = (note: string | null, min: number, o: Record<string, unknown> = {}) => {
+      const r = clean({ time: at(min), ...o });
+      return note ? { ...r, report: { ...r.report, note } } : r;
+    };
+    const codex = { client: 'codex', file: 'codex-1.md' };
+
+    it('a doubt in one client\'s report still counts when another client reported later', () => {
+      const older = report('counts do not add up', 1, codex);
+      expect(AU.reviewersDoubt(rtask(), [older, report(null, 2)])).toBe('a FINDINGS report does not parse cleanly (reviewer: counts do not add up)');
+      expect(AU.reviewersDoubt(rtask(), [report(null, 2), older])).toMatch(/counts do not add up/);
+      expect(AU.reviewersDoubt(rtask(), [report('x', 1), report(null, 2, codex)])).toMatch(/reviewer: x/);
+      expect(AU.mergeDoubt(rtask(), { tip: TIP, reports: [older, report(null, 2)] })).toMatch(/counts do not add up/);
+    });
+
+    it('a newer report from the same client replaces its older one, whatever the order they are read in', () => {
+      const list = [report(null, 3, { ...codex, file: 'codex-2.md' }), report('x', 1, codex), report(null, 2)];
+      expect(AU.reviewersDoubt(rtask(), list)).toBeNull();
+      expect(AU.reviewersDoubt(rtask(), [report('late', 4, codex), ...list])).toMatch(/reviewer: late/);
+    });
+
+    it('a report with no client and no file is the transcript\'s, so the newest of those counts', () => {
+      expect(AU.reviewersDoubt(rtask(), [report('x', 1), report(null, 2)])).toBeNull();
+      expect(AU.reviewersDoubt(rtask(), [report(null, 1), report('x', 2)])).toMatch(/reviewer: x/);
+    });
+  });
+
   it('reports that could not be read are a doubt that names the reviewers, for the defer step too', () => {
     for (const reports of [null, undefined, 'x']) expect(AU.reviewersDoubt(rtask(two), reports)).toMatch(/could not be read \(reviewer, reviewer-tests\)/);
     expect(AU.deferDoubt(rtask(), review({ reports: null }))).toMatch(/could not be read/);
