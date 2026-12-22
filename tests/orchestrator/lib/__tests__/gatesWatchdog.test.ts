@@ -40,7 +40,8 @@ describe('gates.mjs no-progress watchdog', () => {
       minuteMs = MINUTE_MS,
       worktree = false,
       timeRows = [],
-    }: { noProgressMin?: number; evidence?: boolean; minuteMs?: number; worktree?: boolean; timeRows?: object[] } = {},
+      guards = null,
+    }: { noProgressMin?: number; evidence?: boolean; minuteMs?: number; worktree?: boolean; timeRows?: object[]; guards?: string | null } = {},
   ) {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-watchdog-'));
     temporary.push(folder);
@@ -49,6 +50,12 @@ describe('gates.mjs no-progress watchdog', () => {
     const g = (...a: string[]) => spawnSync('git', ['-C', main, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { encoding: 'utf8', env: cleanEnv() });
     g('init', '-q', '-b', 'develop');
     fs.writeFileSync(path.join(main, 'README.md'), 'x\n');
+    // `guards`: the body of the project's own `npm run test:guards`, the first gate command.
+    if (guards != null) {
+      fs.writeFileSync(path.join(main, 'guards.js'), guards);
+      fs.writeFileSync(path.join(main, 'package.json'), JSON.stringify({ name: 'x', private: true, scripts: { 'test:guards': 'node guards.js' } }));
+      g('add', '--', 'guards.js', 'package.json');
+    }
     g('add', '--', 'README.md');
     g('commit', '-q', '-m', 'start');
     // A track's linked worktree: a run there records no evidence (gates.mjs evidenceWanted).
@@ -59,6 +66,7 @@ describe('gates.mjs no-progress watchdog', () => {
       fs.writeFileSync(file, body);
       return `node "${file}"`;
     });
+    if (guards != null) quick.unshift('npm run test:guards');
     const log = path.join(folder, 'times.jsonl');
     if (timeRows.length) fs.writeFileSync(log, timeRows.map((x) => `${JSON.stringify(x)}\n`).join(''));
     const configFile = path.join(folder, 'queue.config.json');
@@ -171,6 +179,42 @@ describe('gates.mjs no-progress watchdog', () => {
     expect(r.out).toMatch(/^RED: .* stalled \(no output for gates\.noProgressMin\)/m);
     expect(r.status, r.out).toBe(1);
     expect(BH.timeoutOnly({ entry: r.entry, log: r.logText }).only).toBe(false);
+  }, 160_000);
+
+  // GUARDS-STALL-ROW-1: `npm run test:guards` (scripts/test-phases.mjs runSteps) stops a silent step itself, and says so
+  // with this line and exit 3 when it stood still twice.
+  const GUARDS_LINE =
+    'test:guards: STALLED: repo guards stood still twice, no output for 120 s (after a.test.mjs). No verdict: not green and not a failed test, so run it again';
+  const says = (line: string, code: number) => `console.log(${JSON.stringify(line)}); process.exitCode = ${code};`;
+
+  it('test:guards that stood still twice (its line and exit 3) is a STALLED row and exit 3, never red', () => {
+    const r = run({ after: "console.log('should not start');" }, { evidence: true, guards: says(GUARDS_LINE, 3) });
+    expect(r.out).toMatch(/^npm run test:guards +STALLED \d+ s: repo guards stood still twice, no output for 120 s \(after a\.test\.mjs\); it stopped itself, not completed, not red$/m);
+    expect(r.out).toMatch(/^STALLED: npm run test:guards stalled .*1 not started after it/m);
+    expect(r.out).not.toMatch(/^RED:|should not start/m);
+    expect(r.status, r.out).toBe(3);
+    // Receive and merge read it as not completed, as any stall.
+    expect(r.entry?.timed_out_gates).toEqual(['npm run test:guards']);
+    const t = BH.timeoutOnly({ entry: r.entry, log: r.logText });
+    expect(t.only, t.reason).toBe(true);
+  }, 160_000);
+
+  it.each([
+    ['the line with exit 1', says(GUARDS_LINE, 1)],
+    ['exit 3 without the line', says('test:guards: repo guards RED in 2.0 s', 3)],
+    ['the line, then a later verdict line', says(`${GUARDS_LINE}\ntest:guards: repo guards RED in 2.0 s`, 3)],
+  ])('test:guards stays red: %s', (_what, guards) => {
+    const r = run({}, { evidence: true, guards });
+    expect(r.out).toMatch(/^npm run test:guards +RED/m);
+    expect(r.out).not.toMatch(/^npm run test:guards +STALLED/m);
+    expect(r.status, r.out).toBe(1);
+    expect(BH.timeoutOnly({ entry: r.entry, log: r.logText }).only).toBe(false);
+  }, 160_000);
+
+  it('another command that prints the test:guards line and exits 3 stays red', () => {
+    const r = run({ other: says(GUARDS_LINE, 3) }, { evidence: true });
+    expect(r.out).toMatch(/other\.js" +RED/);
+    expect(r.status, r.out).toBe(1);
   }, 160_000);
 
   it('lets a silent step whose process tree keeps using CPU run past the no-progress limit', () => {
