@@ -915,6 +915,10 @@ const STALL_LINE = /^(?:STALLED: |RED: .* stalled \(no output for gates\.noProgr
 const TIMEOUT_ONLY_LINE = /^TIMEOUT: \d+ of \d+ gate\(s\) --\w+ stopped at /;
 /** gates.mjs's closing line of a red run with an overload stop (cli/gates/overload.mjs overloadClosing): the second in a row on the same code, or one beside a real red. */
 const OVERLOAD_LINE = /^RED: .* stopped itself on an overloaded machine \(/;
+/** Such a line when another gate was red too (its first number: how many). */
+const OVERLOAD_BESIDE_RED = /^RED: ([1-9]\d*) of \d+ gate\(s\) --\w+ failed, and /;
+/** gates.mjs's result line of a red command (lib/orchestratorHelp.js resultLine): its name. */
+const RED_COMMAND_LINE = /^(\S.*?) +RED \d+ s(?::|$)/;
 
 /**
  * The verdict of one batch gate run (RV-BM2), from its exit code and the gate's OWN output (gates.mjs's stdout, which
@@ -923,8 +927,10 @@ const OVERLOAD_LINE = /^RED: .* stopped itself on an overloaded machine \(/;
  * that only stopped at its time budget (`timeout`: a time limit ended it, so the same run would end the same way).
  * BATCH-LOCK-TIDY-1: nor on a red overload stop: no red file is known, so the search would run the whole gate per step on
  * the overloaded machine. The tasks are held out of a new batch on this base head (batchHold), and their single merges tell.
+ * OVERLOAD-RED-1: only when nothing else was red. A red gate before the stop is a red, and `failed` names it (empty when
+ * the result lines do not add up to the closing line's count, as after a rerun: no guess).
  * Anything else is red, with the gate's own red files (parseRed). Pure.
- * @returns {{ ok: true } | { ok: false, notRun: string, timeout?: true } | { ok: false, files: string[], complete: boolean, commands: string[] }}
+ * @returns {{ ok: true } | { ok: false, notRun: string, timeout?: true } | { ok: false, failed?: string[], files: string[], complete: boolean, commands: string[] }}
  */
 function gateVerdict({ code, out }) {
   if (code === 0) return { ok: true };
@@ -936,7 +942,13 @@ function gateVerdict({ code, out }) {
   }
   if (lines.some((l) => STALL_LINE.test(l)))
     return { ok: false, notRun: 'a gate command stalled (no output for gates.noProgressMin): not completed (no verdict)' };
-  if (lines.some((l) => OVERLOAD_LINE.test(l)))
+  const overload = lines.find((l) => OVERLOAD_LINE.test(l));
+  const besideRed = OVERLOAD_BESIDE_RED.exec(overload ?? '');
+  if (besideRed) {
+    const red = [...new Set(lines.map((l) => RED_COMMAND_LINE.exec(l)?.[1]).filter(Boolean))];
+    return { ok: false, failed: red.length === Number(besideRed[1]) ? red : [], ...parseRed(out) };
+  }
+  if (overload)
     return { ok: false, notRun: 'a gate command stopped itself on an overloaded machine again: no red file is known, so no culprit is searched for (no verdict); merge these tasks one at a time' };
   if (lines.some((l) => TIMEOUT_ONLY_LINE.test(l)))
     return { ok: false, notRun: 'the gate stopped at its time budget with nothing red (no verdict)', timeout: true };
@@ -1243,7 +1255,7 @@ function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), g
     // Only a complete list of red files may stand for the whole red (audit P0-9): a partial list searches with full runs.
     const known = filesRun && g.complete === true && g.files?.length && g.commands?.length;
     log(
-      `RED batch tip ${short(packed.head)}${known ? `: ${g.files.length} red test file(s) after the gate's own rerun; ` +
+      `RED batch tip ${short(packed.head)}${g.failed?.length ? ` (red gate: ${g.failed.join(' ; ')})` : ''}${known ? `: ${g.files.length} red test file(s) after the gate's own rerun; ` +
         'searching with only those' : ': the red files are not known; searching with runs of the batch\'s own gate'}`,
     );
     // BISECT-BASE-1: the red-files search already ran the files on the base (atBase), so only a full-gate culprit gets
