@@ -101,19 +101,72 @@ describe('the queue-owned fields (lib/taskFields.js QUEUE_OWNED)', () => {
   });
 
   // The class: a write of a new task field (`o.some_field = ...`) in the source must be registered, or add stores it.
+  // The scan goes by the variable name, so a write on another object that happens to be called o, t or task goes here, as
+  // '<file under plugin/scripts/orchestrator>: <field>' with the reason. Never register such a field in WRITTEN.
+  const NOT_A_TASK: Record<string, string> = {};
+  const WRITE = /(?<![\w.$])(?:o|o0|ox|t|task)\.([a-z]+(?:_[a-z]+)+)\s*(?:\?\?=|\|\|=|=(?![=>]))/g;
+  const unregistered = (sources: [string, string][], except: Record<string, string>) => {
+    const found = sources.flatMap(([f, text]) => [...text.matchAll(WRITE)].map((m) => ({ field: m[1], at: `${f}: ${m[1]}` })));
+    const unknown = found.filter((x) => !F.KNOWN.includes(x.field)).map((x) => x.at);
+    return {
+      writes: found.length,
+      unknown: unknown.filter((at) => !Object.hasOwn(except, at)),
+      // An exception must match a write and say why, so the list never outlives its reason.
+      stale: Object.keys(except).filter((at) => !unknown.includes(at) || !except[at].trim()),
+    };
+  };
+
   it('every snake_case field the source writes on a task variable is in the list', () => {
     const root = path.join(CLI_DIR, '..');
-    const files = (fs.readdirSync(root, { recursive: true }) as string[])
-      .filter((f) => /\.m?js$/.test(f) && !/node_modules|queue-board/.test(f));
-    const unknown: string[] = [];
-    let writes = 0;
-    for (const f of files)
-      for (const m of fs.readFileSync(path.join(root, f), 'utf8').matchAll(/(?<![\w.$])(?:o|o0|ox|t|task)\.([a-z]+(?:_[a-z]+)+)\s*(?:\?\?=|\|\|=|=(?![=>]))/g)) {
-        writes += 1;
-        if (!F.KNOWN.includes(m[1])) unknown.push(`${f}: ${m[1]}`);
-      }
-    expect(writes).toBeGreaterThan(80);
-    expect(unknown, 'register the field in WRITTEN in lib/taskFields.js').toEqual([]);
+    const sources = (fs.readdirSync(root, { recursive: true }) as string[])
+      .filter((f) => /\.m?js$/.test(f) && !/node_modules|queue-board/.test(f))
+      .map((f): [string, string] => [f.replace(/\\/g, '/'), fs.readFileSync(path.join(root, f), 'utf8')]);
+    const r = unregistered(sources, NOT_A_TASK);
+    expect(r.writes).toBeGreaterThan(80);
+    expect(r.unknown, 'a task field: register it in WRITTEN in lib/taskFields.js; another object: list it in NOT_A_TASK with the reason').toEqual([]);
+    expect(r.stale, 'NOT_A_TASK entries without a matching write or a reason').toEqual([]);
+  });
+
+  it('the scan lets a listed write on another object through, and names a stale exception or one without a reason', () => {
+    const src: [string, string][] = [['lib/x.js', 'o.zzqx_flag = 1; t.owned_files = []; if (o.other_flag === 1) y();']];
+    expect(unregistered(src, {})).toEqual({ writes: 2, unknown: ['lib/x.js: zzqx_flag'], stale: [] });
+    expect(unregistered(src, { 'lib/x.js: zzqx_flag': 'o is an options object' })).toEqual({ writes: 2, unknown: [], stale: [] });
+    expect(unregistered(src, { 'lib/x.js: zzqx_flag': ' ', 'lib/y.js: gone_flag': 'why' }).stale).toEqual(['lib/x.js: zzqx_flag', 'lib/y.js: gone_flag']);
+  });
+
+  // Fix round 2 (M1): the plugin's own proposals go through `ravenseat add --file` too, so add must keep what they set.
+  it('add drops nothing from a task the plugin builds itself, and keeps the recipe', async () => {
+    const lib = (f: string) => require(`../../../../plugin/scripts/orchestrator/lib/${f}.js`);
+    const { planToTaskCall } = await import('../../../../plugin/scripts/orchestrator/queue-board/api/planEdits.mjs');
+    const FR = lib('findingRepeats');
+    const due = {
+      key: 'unchecked-error@src/api', class: 'unchecked-error', area: 'src/api', scope: 'area', incidents: 2, tasks: ['A-1', 'B-2'],
+      files: ['src/api/save.ts'], line: 4, firstSeen: '2026-10-01T10:00:00.000Z', lastSeen: '2026-11-15T10:00:00.000Z',
+    };
+    const recipe = { id: 'unchecked-error-ts', title: 'A lint rule', text: 'Turn it on.' };
+    const signature = { id: 'x', name: 'n', excerpt: 'e', count: 2, incidents: 2, sources: ['ci'], tasks: [] };
+    const card = { key: 'tests-in-ci', title: 'T', why: 'w', investigate: 'i', plan: 'p', priority: 'high', contentMin: 20 };
+    const rule = { id: 'DC-1', file: 'a.md', title: 'T', hits: [{ file: 'a.ts', line: 1 }] };
+    const built: Record<string, Record<string, unknown>> = {
+      'findingRepeats.proposalTask': FR.proposalTask(due, { id: 'GATE-1', recipe }),
+      'findingRepeats.buildTask': FR.buildTask(due, { id: 'GATE-1', recipe }),
+      'findingRepeats.instructionTask': FR.instructionTask(due, { id: 'GATE-1' }),
+      'knownBugGate.gateTask': lib('knownBugGate').gateTask({ id: 'GATE-1', title: 'T' }),
+      'catalogChecks.proposalTask': lib('catalogChecks').proposalTask({ rule, tasks: ['A', 'B'] }, { id: 'GATE-1' }),
+      'inspection.proposalTask': lib('inspection').proposalTask({ id: 'INSP-1', entry: signature, cli: 'ravenseat', lite: false, registryFile: 'g.json' }),
+      'checksCatalog.planTask': lib('checksCatalog').planTask(card, { kinds: [] }, []),
+      'osv.fixTask': lib('osv').fixTask({ all: [], ageDays: 1, highProd: 0 }, { id: 'KS-1' }),
+      'kickstart.taskFor': lib('kickstart').taskFor('secrets', {}),
+      'githubIssues.taskFor': lib('githubIssues').taskFor({ number: 1, title: 'T', body: '' }, { repo: 'acme/tool', id: 'GH-1' }),
+      'reviewItems.batchTask': lib('reviewItems').batchTask({ source: { id: 'A' }, items: [], id: 'A-RV1', lite: false }),
+      'planEdits.planToTaskCall': planToTaskCall({ dry: true, form: { id: 'N-1', title: 'T', domain: 'x', mission: 'm' } }).task,
+    };
+    for (const [name, task] of Object.entries(built)) {
+      expect(task.id, name).toBeTruthy();
+      expect(F.dropQueueOwned(task), name).toEqual([]);
+    }
+    expect(built['findingRepeats.proposalTask'].recipe).toEqual({ id: 'unchecked-error-ts', db: false });
+    expect(built['findingRepeats.buildTask'].recipe).toEqual({ id: 'unchecked-error-ts', db: false });
   });
 });
 

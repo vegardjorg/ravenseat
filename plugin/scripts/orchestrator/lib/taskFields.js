@@ -95,8 +95,12 @@ const QUEUE_OWNED = Object.freeze({
   // park state are the queue's and the owner's, never the track's (a track could clear its own guards).
   ...Object.fromEntries(['added_by', 'resumed', 'review_items', 'wiring', 'blocks', 'parked', 'auto_park_skip'].map((f) => [f, 'track'])),
 });
-/** What a new task may bring of them: its id, who added it (add sets it itself for a track), and a status, which add computes. */
-const ADD_SETS = new Set(['id', 'status', 'added_by']);
+/**
+ * What a new task may bring of them: its id, who added it (add sets it itself for a track), a status, which add computes,
+ * and the recipe: the plugin's own gate proposals (lib/findingRepeats.js proposalTask, buildTask) are stored through
+ * `add --file`, and lib/recipePrecision.js counts them by it. No other builder that goes through add sets a dropped field.
+ */
+const ADD_SETS = new Set(['id', 'status', 'added_by', 'recipe']);
 
 /** The queue-owned fields with this rule in edit ('command' or 'track'). */
 const queueOwned = (rule) => Object.keys(QUEUE_OWNED).filter((f) => QUEUE_OWNED[f] === rule);

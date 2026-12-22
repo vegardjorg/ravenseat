@@ -146,6 +146,25 @@ describe('ravenseat add from a track', () => {
     for (const f of Object.keys(owned)) expect(p.task('M-1'), f).not.toHaveProperty(f);
     expect(JSON.parse(m.out.trim().split('\n').pop() as string).droppedFields).toEqual([{ id: 'M-1', fields: Object.keys(owned) }]);
   });
+  // Fix round 2 (M1): the plugin stores its own gate proposals through this add (cli/kickstart.mjs addTask), and the recipe
+  // precision (lib/recipePrecision.js) counts them by the recipe field.
+  it('keeps the recipe of a gate proposal from the finding log, without a warning', () => {
+    const p = project('full');
+    const lib = '../../../plugin/scripts/orchestrator/lib';
+    const entry = {
+      key: 'unchecked-error@src/api', class: 'unchecked-error', area: 'src/api', scope: 'area', incidents: 2, tasks: ['A-1', 'B-1'],
+      files: ['src/api/save.ts'], line: 4, firstSeen: '2026-10-01T10:00:00.000Z', lastSeen: '2026-11-15T10:00:00.000Z',
+    };
+    const recipe = { id: 'unchecked-error-ts', title: 'A lint rule', text: 'Turn it on.' };
+    const task = { ...require(`${lib}/findingRepeats.js`).proposalTask(entry, { id: 'GATE-1', recipe }), project: 'p' };
+    const file = path.join(path.dirname(p.repo), 'task.json');
+    fs.writeFileSync(file, JSON.stringify(task));
+    const r = p.fromMain('add', '--file', file);
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).not.toContain('only the queue sets');
+    expect(p.task('GATE-1')).toMatchObject({ status: 'proposed', recipe: { id: 'unchecked-error-ts', db: false } });
+    expect(require(`${lib}/recipePrecision.js`).measure(p.queue().tasks).recipes).toMatchObject([{ proposals: 1, pending: 1 }]);
+  });
   it('a title with --by works the same', () => {
     const p = project();
     expect(p.fromTrack('add', 'A title', '--id', 'N-2', '--by', 'owner').code).toBe(0);
