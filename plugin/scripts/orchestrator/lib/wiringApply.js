@@ -204,6 +204,22 @@ function isGuardChange(x, description = null) {
 const REGISTRY = '.ravenseat/guards.json';
 const PATH_FIELDS = ['command', 'fixture'];
 
+/**
+ * OWNER-YES-RUN-1: the ready owner question for a guard change in a task's wiring (which change, which task, why) and
+ * the command to run after a yes: --apply for an exact-text line, else the change by hand and its commit. The item's
+ * text is the track's: shown as data, never as the command.
+ */
+function guardAsk(id, x, why, { cli = 'ravenseat' } = {}) {
+  const text = String(x.full ?? x.text ?? '').replace(/\s+/g, ' ').trim();
+  const shown = text.length > 300 ? `${text.slice(0, 300)}...` : text;
+  const exact = !('error' in parseEdit(String(x.full ?? x.text ?? '')));
+  const run = `${cli} wiring ${id} ${x.id} ${exact ? '--apply' : '--commit <sha>'} --by owner ${require('./ownedFilesAdd.js').OWNER_SAID}`;
+  return (
+    `Ask the owner in chat: "May I make guard change ${x.id} of ${id} in ${x.file} (${shown})? It changes a guard, and it is no plain path fix: ${why}. ` +
+    `Recommend: yes, if the guard stays as strict." After a yes, ${exact ? 'run' : 'make the change on the base branch, commit it, then run'}: ${run}`
+  );
+}
+
 /** One plain repo-relative path: no quote, shell sign, leading dash or slash, or .. part. */
 const isPlainPath = (t) => /^(?!-)(?:[\w@.-]+\/)*[\w@.-]+$/.test(t) && !t.split('/').includes('..');
 const isTestFile = (t) => /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(t);
@@ -364,7 +380,7 @@ function receiveLines(items, { reportText = null } = {}) {
   for (const x of (items ?? []).filter((y) => y?.status === 'open')) {
     const description = descriptionOf(x, full);
     if (isGuardChange(x, description)) {
-      lines.push(`WIRE GUARD ${x.id}: a guard change. merge --batch never applies it, so the task merges solo. The solo merge applies it itself when it only swaps a path in ${REGISTRY} this merge deleted or renamed; any other waits for the owner's yes.`);
+      lines.push(`WIRE GUARD ${x.id}: a guard change. merge --batch never applies it, so the task merges solo. The solo merge applies it itself when it only swaps a path in ${REGISTRY} this merge deleted or renamed; any other waits for the owner's yes, and the merge prints the question to ask in chat and the command to run after it.`);
       continue;
     }
     if (!x.file) continue; // refusalLines names it already (no valid file: --reject only)
@@ -665,8 +681,10 @@ function autoWireStep(c) {
         ? pathFixItems({ items: guardItems, reportText: whole ? '' : c.report(task) ?? '', readFile: () => shown.out, ...pathFacts })
         : { fixes, reasons: new Map() };
       fixes = judged.fixes;
-      for (const x of guardItems.filter((y) => !fixes.has(y.id)))
-        log(`${tag} ${x.id}: waits for the owner's yes, no path fix (${judged.reasons.get(x.id) ?? 'what this merge deleted could not be read from git'}).`);
+      for (const x of guardItems.filter((y) => !fixes.has(y.id))) {
+        const why = judged.reasons.get(x.id) ?? 'what this merge deleted could not be read from git';
+        log(`${tag} ${x.id}: waits for the owner's yes, no path fix (${why}). ${guardAsk(id, x, why, { cli: c.cli })}`);
+      }
     }
     if (mode !== 'full' && !fixes.size) return { kind: 'off' };
     const memory = AU.readState(c.folder);
@@ -789,5 +807,5 @@ function autoWireStep(c) {
 module.exports = {
   GUARD_LOG_FORMAT, parseGuardLog, guardStopLines, FORMS, codeSpans, parseEdit, applyEdit, fullDescriptions, planApply, secretFiles, commitMessage, guardLines,
   autoCommitMessage, autoWire, autoWireStep, gateRun,
-  descriptionOf, isGuardChange, pathFixItems, batchWiring, receiveLines, applyToTree,
+  descriptionOf, isGuardChange, guardAsk, pathFixItems, batchWiring, receiveLines, applyToTree,
 };

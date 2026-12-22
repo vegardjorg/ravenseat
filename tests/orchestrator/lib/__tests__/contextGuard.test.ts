@@ -18,6 +18,8 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync
 import { tmpdir } from 'os';
 import { join } from 'path';
 
+const { NO_BANG_LINE } = await import('../../../../plugin/scripts/orchestrator/hook-owner-first.mjs');
+
 type Cursor = {
   session: string;
   updated: string;
@@ -1284,7 +1286,15 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
         [],
         JSON.stringify({ session_id: 's9', transcript_path: transcript(n, false), prompt, cwd: folder, ...extra }),
       );
-      return r.out ? JSON.parse(r.out) : null;
+      const out = r.out ? JSON.parse(r.out) : null;
+      // OWNER-YES-RUN-1: every owner message carries the no-"!" rule line. It must be there, and it is taken off here so
+      // the tests below see the other lines alone. A track, a given cwd and a system message are returned as they are.
+      if (extra.agent_id || extra.cwd || prompt.startsWith('<')) return out;
+      const lines: string[] = (out?.hookSpecificOutput?.additionalContext ?? '').split('\n');
+      expect(lines).toContain(NO_BANG_LINE);
+      const rest = lines.filter((l) => l !== NO_BANG_LINE).join('\n');
+      if (!rest && !out.systemMessage && !out.decision) return null;
+      return { ...out, hookSpecificOutput: { ...out.hookSpecificOutput, additionalContext: rest } };
     };
     const context = (out: { hookSpecificOutput?: { additionalContext?: string } } | null) =>
       out?.hookSpecificOutput?.additionalContext ?? '';

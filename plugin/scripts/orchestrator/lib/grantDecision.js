@@ -715,7 +715,7 @@ function grantDecision(task, path, { tasks = [], protectedPaths, isHotspot = () 
     (x) => x && x.id !== task?.id && G.ACTIVE_OWNER_STATUSES.includes(x.status) && heldBy(x).some((e) => OFA.overlap(e, s)),
   );
   if (holder) return { decision: REFUSE, reason: `owned by the active task ${holder.id}: only the owner changes another task's ownership`, rule: 'other-task' };
-  if (s.endsWith('/')) return { decision: ASK, reason: 'a folder: a track adds files only, the owner adds a folder', rule: 'folder' };
+  if (s.endsWith('/')) return { decision: ASK, reason: 'a folder: a track adds files only, a folder needs the owner\'s yes', rule: 'folder' };
   // GRANT-TIER-1: before the hard ask (CLAUDE.md is a protected bare name on the hard list), a small text edit to an
   // instruction or doc file the mission names is granted from the diff. Its "no" falls through to the rules below.
   const te = textEditCheck(task, s, { diff, protectedPaths, config, readMission });
@@ -726,11 +726,11 @@ function grantDecision(task, path, { tasks = [], protectedPaths, isHotspot = () 
     // forbid changing it (review M1, round 2: "do not touch X" names X to keep it out).
     if (AA.on(config) && ownerApproved(task) && AA.missionNames(task, s) && !forbidsChange(task, s))
       return { decision: GRANT, reason: `named in the mission of an owner-approved task (${hard})`, rule: 'owner-approved' };
-    return { decision: ASK, reason: `${hard}: the owner adds it`, rule: 'hard' };
+    return { decision: ASK, reason: `${hard}: it needs the owner's yes`, rule: 'hard' };
   }
   // GRANT-FOLLOW-1: another task's changelog fragment is that task's entry, never this one's to add.
   if (otherFragment(task, s))
-    return { decision: ASK, reason: "another task's changelog fragment: a track writes only changelog.d/<its id>.md; the owner adds it", rule: 'other-changelog' };
+    return { decision: ASK, reason: "another task's changelog fragment: a track writes only changelog.d/<its id>.md; it needs the owner's yes", rule: 'other-changelog' };
   // GRANT-FOLLOW-1: the matching test and the own fragment (non-protected only) are granted by rule and logged.
   if (AA.on(config) && AA.agreed(task)) {
     const follow = followOnReason(task, s, protectedPaths, { config, readText });
@@ -738,17 +738,17 @@ function grantDecision(task, path, { tasks = [], protectedPaths, isHotspot = () 
   }
   if (!OFA.mustConfirm(s, OFA.protectedList(protectedPaths), { existsAtBase }))
     return { decision: GRANT, reason: OFA.isProtected(s, protectedPaths) ? 'a new file in the code folder' : 'not protected', rule: 'free' };
-  if (!AA.on(config)) return { decision: ASK, reason: 'merge.autoAgreed off: the owner adds a protected path', rule: 'setting-off' };
+  if (!AA.on(config)) return { decision: ASK, reason: "merge.autoAgreed off: a protected path needs the owner's yes", rule: 'setting-off' };
   // A proposal (or a cancelled task) is not agreed work: its protected files wait for the owner (review M2, round 2), so
   // a track's own proposal gets no plugin/ file before the owner approves it.
-  if (!AA.agreed(task)) return { decision: ASK, reason: 'a proposal, not agreed work yet: the owner adds a protected path', rule: 'not-agreed' };
+  if (!AA.agreed(task)) return { decision: ASK, reason: "a proposal, not agreed work yet: a protected path needs the owner's yes", rule: 'not-agreed' };
   // GRANT-FOLLOW-1: a protected ratchet baseline is never granted as plausible (it sits in a test folder): guard work.
   // FRICTION-SMALL-1: except to the task that owns (or follows) the guard the baseline belongs to; the merge is then the
   // check (lib/ratchetMerge.js checkBaselinesAtMerge: a lowered count passes, a raised one stops for the owner).
   if (BASELINE.test(s)) {
     const guard = baselineGuard(task, s);
     if (guard) return { decision: GRANT, reason: `${BASELINE_GUARD}: the ratchet baseline of ${guard}; the merge stops a raised count`, rule: BASELINE_GUARD };
-    return { decision: ASK, reason: 'a ratchet baseline (*.baseline.json): a loosened one looks like a tightened one; the owner adds it', rule: 'baseline' };
+    return { decision: ASK, reason: "a ratchet baseline (*.baseline.json): a loosened one looks like a tightened one; it needs the owner's yes", rule: 'baseline' };
   }
   // OWNED-FILES-AUTO-1 (owner 22.12): a protected auth or RLS file or guard test is never granted as plausible, named in
   // the mission or not; only an owner-approved task whose mission names it, as for the hard list.
@@ -756,11 +756,11 @@ function grantDecision(task, path, { tasks = [], protectedPaths, isHotspot = () 
   if (never) {
     if (ownerApproved(task) && AA.missionNames(task, s) && !forbidsChange(task, s))
       return { decision: GRANT, reason: `named in the mission of an owner-approved task (${never})`, rule: 'owner-approved' };
-    return { decision: ASK, reason: `${never}: never an automatic grant, the owner adds it`, rule: 'never-auto' };
+    return { decision: ASK, reason: `${never}: never an automatic grant, it needs the owner's yes`, rule: 'never-auto' };
   }
   const why = plausibleReason(task, s, { diff });
   if (why) return { decision: GRANT, reason: why, rule: 'plausible' };
-  return { decision: ASK, reason: 'a protected path the task does not name, test or sit next to: the owner adds it', rule: 'not-plausible' };
+  return { decision: ASK, reason: "a protected path the task does not name, test or sit next to: it needs the owner's yes", rule: 'not-plausible' };
 }
 
 /** Is this a grant the owner did not give (an automatic grant that must be logged)? */

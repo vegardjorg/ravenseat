@@ -66,6 +66,8 @@
 //
 // "!" LINE (PHONE-PATH-1): an owner message that starts with "!" and the CLI name ("!ravenseat resolve Q-1 --choice 1",
 // typed on the phone) gets one context line: it is the owner's own command line, run with --owner-said (bangAdvice).
+// Every owner message also gets the rule line that the owner is never asked to type one (OWNER-YES-RUN-1, noBangAdvice in
+// hook-owner-first.mjs; tested in lib/__tests__/ownerYesRun.test.ts).
 //
 // MORNING BRIEF (BRIEF-1): the first owner message in the main session after 4 hours without one gets the morning brief (lib/morningBrief.js, the `ravenseat since --brief` lines) as context, once, with
 // "show this brief to the owner as it is, first"; the seen mark moves to now. Never in a track. See morningBriefAdvice.
@@ -419,7 +421,14 @@ export async function main(given = null) {
   // The owner reminder (REMIND-HOOK): every main-session turn while something waits on the owner, never in a track.
   const waiting = require('./lib/skillHint.js').addTo(waitingReminder(input, queueJson), { input, folder: QUEUE_FOLDER }); // U5: + skill hint
   const ack = ackRemind(input); // TOKEN-2: ownerQuestions.ack remind, the receipt reminder (never a deny)
-  const bang = bangAdvice(input); // PHONE-PATH-1: a "!" owner message is the owner's own command line
+  // PHONE-PATH-1: a "!" owner message is the owner's own command line. OWNER-YES-RUN-1: every owner message then gets
+  // the line that the owner is never asked to type one (hook-owner-first.mjs).
+  let bang = bangAdvice(input);
+  try {
+    bang = (await import('./hook-owner-first.mjs')).noBangAdvice(input, bang);
+  } catch {
+    // error-ignored: advice only, the other context stands
+  }
   const brief = morningBriefAdvice(input, queueJson); // BRIEF-1: the morning brief, once on the owner's return
   if (n == null || n < Math.min(g.notice, g.windDown, g.compact)) {
     if (n != null) onceAt(sessionId, { action: 'none' });
