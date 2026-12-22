@@ -501,11 +501,13 @@ function runTimesNow() {
 
 /**
  * BATCH-CLOG-1: how long one gate run of these tasks takes (lib/batchMerge.js batchEstimate, seconds or null) and why it
- * cannot fit in gates.timeoutSec, the limit gates.mjs holds a batch's gate to (overTimeLimit, or null).
+ * cannot fit in the limit gates.mjs holds a batch's gate to (overTimeLimit, or null), with the setting it comes from
+ * (gateLimit).
  */
 function batchFit(tasks, t = runTimesNow(), gateSet = batchGateSet(tasks)) {
   const estSec = BM.batchEstimate({ kind: gateSet.kind, shares: tasks.map((c) => c.pick ?? null), Q: t.Q, F: t.F, memory: BM.readAutoMemory(FOLDER) });
-  return { estSec, over: BM.overTimeLimit({ estSec, limitSec: Number(CONFIG.gates?.timeoutSec) }) };
+  const limit = BM.gateLimit(CONFIG, gateSet.kind);
+  return { estSec, over: BM.overTimeLimit({ estSec, ...limit }), setting: limit.setting };
 }
 
 /** The plan's cost lines: one per task in the chain with its pick, the COST line and the one VERDICT line (returned). */
@@ -692,7 +694,7 @@ async function cmdMergeBatch() {
     die(
       `NOT STARTED: ${fit.over}, so this batch would end with no verdict. Merge one at a time: ` +
         `${CLI} merge ${candidates[0].id}${candidates.length > 1 ? `, then the same for ${candidates.slice(1).map((c) => c.id).join(' ')}` : ''}. ` +
-        'Or raise gates.timeoutSec. Nothing was done.',
+        `Or raise ${fit.setting}. Nothing was done.`,
     );
   // cicd-RV9: one batch run at a time (lib/batchMerge.js BATCH_RUN_LOCK): the merge lock is no longer held while the
   // batch gates, so two runs would share the gate log names. A run that dies leaves a dead pid, taken over as stale.
@@ -704,6 +706,7 @@ async function cmdMergeBatch() {
     console.log(`BATCH GATE ${gateSet.kind}${gateSet.cls ? ` (class ${gateSet.cls})` : ''}: ${gateSet.why}.`);
     // BATCH-CLOG-1: this run in the auto batch's memory, so a batch that does not land is not started again on this head.
     const track = BM.batchRunTracker(FOLDER, { base: mainHead, kind: gateSet.kind, estSec: fit.estSec });
+    track.begin(candidates.slice(0, setup.maxSize).map((c) => c.id)); // the packing writes the exact tasks before the gate
     const result = await runBatchGated({ candidates, setup, mainHead, folder, message, gateSet, track });
     track.end(result);
     landBatch({ result, mainHead, gateSet });

@@ -412,6 +412,10 @@ describe('BATCH-CLOG-1: a batch that gives no verdict (temp repos)', { concurren
     expect(r.out).toMatch(/merge A, then the same for B/);
     expect(r.status).toBe(1);
     expect((await p.run('merge', '--batch', '--plan', 'A', 'B')).out).toMatch(/VERDICT: SOLO A B \(one gate run takes about 64/);
+    // With the default settings gates.mjs falls back to baseGate.timeoutSec, and so does the check.
+    const byDefault = project(['A', 'B'], { mode: 'off' });
+    fs.copyFileSync(path.join(p.folder, 'test-runs.jsonl'), path.join(byDefault.folder, 'test-runs.jsonl'));
+    expect((await byDefault.run('merge', '--batch', 'A', 'B')).out).toMatch(/NOT STARTED: .*baseGate\.timeoutSec stops it at 15\.0 min.*Or raise baseGate\.timeoutSec\./s);
   });
 
   it('a real batch over 1.5 times its estimate is an ACTION, and --batch-stop ends only its own processes', async () => {
@@ -425,7 +429,8 @@ describe('BATCH-CLOG-1: a batch that gives no verdict (temp repos)', { concurren
       '};',
       '',
     ].join('\n');
-    const p = project(['A', 'B'], { mode: 'off', runnerText });
+    // timeoutSec 0: no limit, so the 20 minute estimate below may start.
+    const p = project(['A', 'B'], { mode: 'off', runnerText, config: { gates: { ...GATES, timeoutSec: 0 } } });
     fs.writeFileSync(path.join(p.folder, 'test-runs.jsonl'), `${JSON.stringify({ via: 'vitest', mode: 'full', run_s: 1200 })}\n`);
     const head = p.head();
     // hermetic-env: a process that is no part of the batch, with cleanEnv's environment; it must live through the stop

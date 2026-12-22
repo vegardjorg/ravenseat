@@ -135,6 +135,69 @@ describe('the memory of a batch that did not land', () => {
     expect(end(3, 'NOT COMPLETED: waited for a slot')).toMatchObject({ end: 'no-verdict' });
   });
 
+  it('a run that ended before its gate starts once, also when an earlier batch of other tasks gave no verdict on this head', () => {
+    const folder = tempFolder();
+    // X and Y ran by hand with no verdict and are not ready now; the pulse starts C D E F, which ends before any gate.
+    BM.writeAutoMemory(folder, { runs: [ranOn('no-verdict', ['X', 'Y'])] });
+    const ready = ['C', 'D', 'E', 'F'];
+    const first = decide(ready, BM.readAutoMemory(folder));
+    expect(first.start).toBe(true);
+    BM.startMemory(folder, { key: first.key, ids: ready });
+    expect(decide(ready, BM.readAutoMemory(folder)), 'the next pulse').toMatchObject({ start: false, state: 'once' });
+    // One more task is one more start; back at the first set, that one was tried already.
+    const more = decide([...ready, 'G'], BM.readAutoMemory(folder));
+    BM.startMemory(folder, { key: more.key, ids: [...ready, 'G'] });
+    expect(decide(ready, BM.readAutoMemory(folder)), 'back at the first set').toMatchObject({ start: false, state: 'once' });
+  });
+
+  it('every way a batch run can end without landing: none starts again by itself on the same head, alone or with one more task ready', () => {
+    type Tracker = { begin: (ids: string[]) => void; packed: (ids: string[]) => void; gateStarts: () => void; gateEnded: (v: unknown) => void; end: (r: unknown) => void };
+    const gate = (t: Tracker, verdict: unknown = {}) => { t.packed(FIVE); t.gateStarts(); t.gateEnded(verdict); };
+    const ends: Record<string, { run: (t: Tracker, folder: string) => void; end: string }> = {
+      'its process died while it packed': { run: () => {}, end: 'running' },
+      'nothing could be packed': { run: (t) => t.end({ landed: [] }), end: 'no-verdict' },
+      'its process died in the gate': { run: (t) => gate(t), end: 'running' },
+      'the gate gave no verdict': { run: (t) => { gate(t); t.end({ noVerdict: true }); }, end: 'no-verdict' },
+      'the gate hit the time limit': { run: (t) => { gate(t, { timeout: true }); t.end({ noVerdict: true }); }, end: 'timeout' },
+      'the gate was red with no culprit': { run: (t) => { gate(t); t.end({}); }, end: 'red' },
+      'green, but it did not land': { run: (t) => { gate(t); t.end({ landed: FIVE }); }, end: 'not-landed' },
+      'it was stopped': { run: (t, folder) => { gate(t); BM.noteStopped(folder, [{ pid: 101 }], NOW); }, end: 'stopped' },
+    };
+    for (const [name, { run, end }] of Object.entries(ends)) {
+      const folder = tempFolder();
+      const first = decide(FIVE, null);
+      BM.startMemory(folder, { key: first.key, ids: FIVE });
+      const t = BM.batchRunTracker(folder, { base: BASE, kind: 'full', pid: 101, now: () => NOW });
+      t.begin(FIVE);
+      run(t, folder);
+      const memory = BM.readAutoMemory(folder);
+      expect(memory.runs, name).toMatchObject([{ ids: FIVE, end }]);
+      for (const m of [memory, { runs: memory.runs }]) // started by the pulse, and by hand (no key)
+        for (const ready of [FIVE, [...FIVE, 'F']]) {
+          expect(decide(ready, m).start, `${name}: ${ready.join(' ')}`).toBe(false);
+          const small = BS.decide({ maxTracks: 2, ready, base: BASE, memory: m });
+          expect(small.start, `${name}, merge.maxTracks 2: ${ready.join(' ')}`).toBe(false);
+        }
+    }
+  });
+
+  it('batchHold: which tasks a run holds back on its head, and heldOutWhy names them', () => {
+    const hold = (runs: unknown[], ready: string[], base = BASE) => {
+      const h = BM.batchHold({ runs }, base, ready);
+      return { ...h, out: [...h.out] };
+    };
+    expect(hold([ranOn('no-verdict', ['A', 'B'])], ['A', 'C'])).toEqual({ all: null, out: ['A', 'B'], noVerdict: true });
+    // None of its tasks is ready now: it says nothing about the ones that are.
+    expect(hold([ranOn('no-verdict', ['A', 'B'])], ['C', 'D']).noVerdict).toBe(false);
+    // A red run holds its tasks only while all of them are ready.
+    expect(hold([ranOn('red', ['A', 'B'])], ['A', 'B', 'C'])).toEqual({ all: null, out: ['A', 'B'], noVerdict: false });
+    expect(hold([ranOn('red', ['A', 'B'])], ['B', 'C']).out).toEqual([]);
+    expect(hold([ranOn('timeout', ['A', 'B'])], ['C']).all).toBe("the batch of A B hit the gate's time limit on this base head");
+    expect(hold([ranOn('stopped', ['A', 'B'])], ['C']).all).toBe('the batch of A B was stopped on this base head');
+    expect(hold([ranOn('timeout', ['A', 'B'])], ['A'], MOVED)).toEqual({ all: null, out: [], noVerdict: false });
+    expect(BM.heldOutWhy(['A', 'B'])).toBe('A B ran in a batch that did not land on this base head');
+  });
+
   it('failure path: an unreadable memory gives one start, whose written memory stops the next pulse', () => {
     const folder = tempFolder();
     fs.writeFileSync(path.join(folder, 'auto-batch.json'), '{ half a file');
@@ -175,7 +238,7 @@ describe('the time estimate of the batch gate', () => {
   it('criterion 3: a full gate that hit the time limit counts, and is the floor until a whole run completes', () => {
     const rows = [suite('2026-12-15T10:00:00Z', 900, 600)];
     const cut = gateRow('2026-12-22T01:00:00Z', { timed_out: true, duration_s: 3600, failed: [SUITE] });
-    const x = { commands: [LINT, SUITE] };
+    const x = { commands: [LINT, SUITE], now: NOW };
     expect(BM.runTimes(rows, { ...x, gateRows: [gateRow('2026-12-14T10:00:00Z')] }).F).toBe(660);
     expect(BM.runTimes(rows, { ...x, gateRows: [gateRow('2026-12-14T10:00:00Z'), cut] }).F).toBeGreaterThanOrEqual(3600);
     // No whole run at all: the run that hit the limit is what is known.
@@ -183,6 +246,10 @@ describe('the time estimate of the batch gate', () => {
     // Whole runs that completed after it say how long it takes now: the floor is gone.
     const after = ['23', '24', '25'].map((d) => suite(`2026-12-${d}T01:00:00Z`, 900, 900));
     expect(BM.runTimes([...rows, ...after], { ...x, gateRows: [gateRow('2026-12-14T10:00:00Z'), cut] }).F).toBeLessThan(3600);
+    // A day later the limit counts no more, as in batchEstimate: else no batch ever runs to measure it anew.
+    const dayLater = { ...x, now: NOW + 86_400_000 };
+    expect(BM.runTimes(rows, { ...dayLater, gateRows: [gateRow('2026-12-14T10:00:00Z'), cut] }).F).toBe(660);
+    expect(BM.runTimes([], { ...dayLater, gateRows: [cut] }).F).toBeNull();
     // A run cut off early under a shorter limit never makes the estimate lower.
     const early = gateRow('2026-12-22T01:00:00Z', { timed_out: true, duration_s: 100, failed: [SUITE] });
     expect(BM.runTimes(rows, { ...x, gateRows: [gateRow('2026-12-14T10:00:00Z'), early] }).F).toBe(660);
@@ -215,6 +282,22 @@ describe('the time estimate of the batch gate', () => {
     expect(BM.overTimeLimit({ estSec: 3599, limitSec: 3600 })).toBeNull();
     for (const limitSec of [0, null, undefined]) expect(BM.overTimeLimit({ estSec: 9999, limitSec })).toBeNull();
     expect(BM.overTimeLimit({ estSec: null, limitSec: 3600 })).toBeNull();
+  });
+
+  it('the limit is the one gates.mjs holds the batch gate to, and the line names the setting it comes from', () => {
+    const limit = (kind: string, gates: Record<string, unknown> = {}, baseGate: Record<string, unknown> = { timeoutSec: 900 }) => BM.gateLimit({ gates, baseGate }, kind);
+    expect(limit('full', { timeoutSec: 3600 })).toEqual({ limitSec: 3600, setting: 'gates.timeoutSec' });
+    // The defaults (gates.timeoutSec null, baseGate.timeoutSec 900): a full batch estimated at 50 minutes is over it.
+    expect(limit('full', { timeoutSec: null })).toEqual({ limitSec: 900, setting: 'baseGate.timeoutSec' });
+    expect(BM.overTimeLimit({ estSec: 3000, ...limit('full') })).toBe('one gate run takes about 50.0 min, and baseGate.timeoutSec stops it at 15.0 min');
+    // 0 is the owner's "no limit", not a missing value.
+    expect(limit('full', { timeoutSec: 0 }).limitSec).toBe(0);
+    // A quick gate's budget grows with its pick up to the ceiling (lib/gateBudget.js), unless the owner fixed it.
+    expect(limit('quick')).toEqual({ limitSec: 5400, setting: 'gates.budgetCeilingSec' });
+    expect(limit('quick', { budgetCeilingSec: 7200 }).limitSec).toBe(7200);
+    expect(limit('quick', { dynamicBudget: false })).toEqual({ limitSec: 900, setting: 'baseGate.timeoutSec' });
+    expect(limit('quick', { timeoutSec: 3600 })).toEqual({ limitSec: 3600, setting: 'gates.timeoutSec' });
+    expect(limit('quick', {}, { timeoutSec: 6000 })).toEqual({ limitSec: 6000, setting: 'baseGate.timeoutSec' });
   });
 });
 
@@ -299,6 +382,20 @@ describe('merge --batch-stop (injected processes)', () => {
     const w = world({ procs: { 11: before }, auto: 11 });
     expect(w.stop().code).toBe(0);
     expect(decide([...FIVE, 'F'], BM.readAutoMemory(w.folder))).toMatchObject({ start: false, state: 'single' });
+  });
+
+  it('the stop promises no new batch only when it could note the stop', () => {
+    // Started by hand, stopped before it wrote its run: no key and no entry, so nothing holds the head.
+    const w = world({ procs: { 12: before }, batch: 12 });
+    const text = w.stop().lines.join('\n');
+    expect(text).toMatch(/STOPPED/);
+    expect(text).not.toMatch(/No new batch starts/);
+    expect(text).toMatch(/could not be noted/);
+    expect(text).toContain('rs merge <id> --wait');
+    const noted = world({ procs: { 12: before }, batch: 12 });
+    BM.batchRunTracker(noted.folder, { base: BASE, kind: 'full', pid: 12, now: () => NOW }).begin(FIVE);
+    expect(noted.stop().lines.join('\n')).toMatch(/No new batch starts by itself/);
+    expect(decide([...FIVE, 'F'], BM.readAutoMemory(noted.folder))).toMatchObject({ start: false, state: 'single' });
   });
 
   it('failure path: a dead batch process with its lock left: the lock is cleared and the line says so', () => {
