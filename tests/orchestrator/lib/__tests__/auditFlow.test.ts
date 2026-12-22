@@ -405,6 +405,53 @@ describe('audit init leaves non-code files out of the parts (AU-5)', () => {
     expect(() => AU.excludeRegex('  ')).toThrow(/--exclude needs a glob/);
   });
 
+  it('excludeRegex: case does not matter, and a Windows path, a leading ./ and a trailing slash read as the plain glob', () => {
+    expect(AU.excludeRegex('*.CSS').test('web/board.css')).toBe(true);
+    expect(AU.excludeRegex('docs/**').test('Docs/A.txt')).toBe(true);
+    for (const glob of ['docs\\api', '.\\docs\\api', './docs/api', 'docs/api/', 'docs\\api\\']) {
+      expect([glob, AU.excludeRegex(glob).test('docs/api/x.js')]).toEqual([glob, true]);
+      expect([glob, AU.excludeRegex(glob).test('src/docs/api/x.js')]).toEqual([glob, false]);
+    }
+  });
+
+  it('a re-run with another --exclude plans the part it changes again and carries the part it does not touch', () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'audit-excl-rerun-'));
+    try {
+      const g = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'ignore', env: cleanEnvNoGit() });
+      g('init', '-q');
+      g('config', 'user.email', 'audit@example.invalid');
+      g('config', 'user.name', 'Audit Test');
+      g('config', 'core.autocrlf', 'false');
+      for (const rel of ['main.js', 'src/a.js', 'src/b.js', 'lib/x.js']) {
+        fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+        fs.writeFileSync(path.join(repo, rel), `one(${JSON.stringify(rel)});\ntwo();\n`);
+      }
+      g('add', '-A');
+      g('commit', '-q', '-m', 'fixture');
+      const o = { root: repo, dataDir: path.join(repo, 'scripts', '.queue'), flogRoot: repo, maxFiles: 2 };
+      AU.auditInit({ ...o, now: DAY1 });
+      for (const only of ['sec:lib:AUTHZ', 'sec:src:AUTHZ']) AU.auditNext({ ...o, n: 1, now: DAY1, only });
+      AU.auditRecord({
+        ...o,
+        now: DAY1,
+        answers: [authzCovered('sec:lib:AUTHZ', 'lib/x.js'), authzCovered('sec:src:AUTHZ', 'src/a.js', { reviewed: ['src/a.js', 'src/b.js'] })],
+      });
+      const rerun = (now: number, exclude: string[]) => {
+        const r = AU.auditInit({ ...o, now, exclude });
+        const list = JSON.parse(fs.readFileSync(path.join(r.dir, 'units.json'), 'utf8')) as { id: string; state: string; carried?: boolean }[];
+        return ['sec:lib:AUTHZ', 'sec:src:AUTHZ'].map((id) => {
+          const u = list.find((x) => x.id === id);
+          return [id, u?.state, !!u?.carried];
+        });
+      };
+      // The same command again carries both; without src/b.js the src part is another part, so it is planned again.
+      expect(rerun(DAY2, [])).toEqual([['sec:lib:AUTHZ', 'covered', true], ['sec:src:AUTHZ', 'covered', true]]);
+      expect(rerun(DAY2 + 86_400_000, ['src/b.js'])).toEqual([['sec:lib:AUTHZ', 'covered', true], ['sec:src:AUTHZ', 'planned', false]]);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
   it('excludeFiles: the default extension list is case-insensitive; a dotfile without an extension stays', () => {
     const r = AU.excludeFiles(['a/b.CSS', 'a/c.js', 'yarn.lock', 'x.min.js.map', '.env', 'README.md', 'icon.svg'], { globs: [] });
     expect(r.kept).toEqual(['a/c.js', '.env']);
