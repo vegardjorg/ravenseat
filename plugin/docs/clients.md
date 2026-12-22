@@ -7,8 +7,8 @@ in `scripts/orchestrator/lib/clients/<client>/`, registered in `lib/clients/inde
 | Client | Id | How a task runs | Status |
 |---|---|---|---|
 | Claude Code | `claude` (the default) | as an agent of the orchestrator (`fill`, `start`) | in use |
-| Codex CLI | `codex` | by hand: `ravenseat pick <id>` prints the `codex exec` command | read-only first (CX-0b) |
-| Antigravity | `antigravity` | by hand: `ravenseat pick <id>` prints the `invoke_subagent` instruction | read-only until its hooks are verified |
+| Codex CLI | `codex` | by hand: `ravenseat pick <id>` makes the worktree and mission and prints the `codex exec` command | read-only first (CX-0b) |
+| Antigravity | `antigravity` | by hand: `ravenseat pick <id>` makes the worktree and mission and prints the `invoke_subagent` instruction | read-only until its hooks are verified |
 
 A task names its client with `"client"` (or `"runner"`, the same field); see
 [Tasks for another client](queue.md#tasks-for-another-client).

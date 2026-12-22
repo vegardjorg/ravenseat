@@ -13,7 +13,9 @@
 //   queueOrchestrator.test.ts, queueBoard.test.ts.
 // =============================================================
 
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 
@@ -1118,6 +1120,56 @@ function attemptFolderReady(attempt) {
   }
 }
 
+/** OWNER-SHELL-1: a hand run's scratchpad when none is named: prepare-track's own default folder, one per project. */
+const handScratch = () =>
+  path.join(os.tmpdir(), 'queue-track', `${path.basename(GIT_ROOT)}-${createHash('sha256').update(path.resolve(GIT_ROOT)).digest('hex').slice(0, 8)}`);
+
+/**
+ * OWNER-SHELL-1: where a hand run's worktree is or goes, read before the pick writes anything. A branch or worktree that
+ * is already there is reused only at the attempt's base; anything else is `error`, one line, and nothing is picked.
+ * @returns {{ wt: string, add: string[] | null, error: string | null }} add: the git arguments that make it, null = reuse
+ */
+function handWorktree(id, branch, base) {
+  const wt = TL.worktreePathFor(GIT_ROOT, id);
+  const no = (why) => ({ wt, add: null, error: `${id} is not picked: ${why}` });
+  if (!base) return no(`could not read the base ${BASE} (git rev-parse ${BASE})`);
+  const at = git(['rev-parse', '-q', '--verify', `refs/heads/${branch}^{commit}`]) || null;
+  if (at && at !== base)
+    return no(`branch ${branch} is at ${at.slice(0, 8)}, not at the base ${base.slice(0, 8)} (${BASE}); keep its work or remove the branch and its worktree, then pick again`);
+  const has = existingWorktreeMap().get(branch);
+  if (has && fs.existsSync(has)) return { wt: path.resolve(has), add: null, error: null };
+  if (fs.existsSync(wt)) return no(`${wt} exists but is not the worktree of ${branch}; move or remove it, then pick again`);
+  return { wt, add: at ? ['worktree', 'add', wt, branch] : ['worktree', 'add', '-b', branch, wt, base], error: null };
+}
+
+/**
+ * OWNER-SHELL-1: the CLI steps of a hand run (the worktree, the mission in the client's wording, prepare-track), run by
+ * pick itself, since `ravenseat` is not on PATH in the owner's own terminal. A step that fails ends pick with its exact
+ * error; the task stays picked and what was made is left as it is.
+ */
+function runHandSteps(o, { wt, add, scratch, head }) {
+  const run = (what, cmd, args, cwd) => {
+    const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: CHILD_TIMEOUT_MS, killSignal: 'SIGKILL', windowsHide: true });
+    if (r.status === 0) return r.stdout;
+    const why = r.error?.code === 'ETIMEDOUT' ? childFailure(r.error) : `${r.stdout ?? ''}${r.stderr ?? ''}`.trim() || String(r.error?.message ?? `exit ${r.status}`);
+    const left = fs.existsSync(wt) ? `; the worktree ${wt} is left as it is` : '';
+    return die(`${o.id} is picked, but ${what} failed${left}:\n${why}\nWhen it is fixed: ${CLI} release ${o.id}, then pick it again.`);
+  };
+  if (add) {
+    fs.mkdirSync(path.dirname(wt), { recursive: true });
+    run('git worktree add', 'git', add, GIT_ROOT);
+  }
+  fs.mkdirSync(scratch, { recursive: true });
+  const client = TF.clientOf(o);
+  const commonFile = path.join(scratch, CL.commonFileName(client));
+  const trackFile = path.join(scratch, `queue-track-${o.id}.md`);
+  fs.writeFileSync(trackFile, makeTrackBlocks(read(), [o.id]).blocks.join('\n'));
+  const script = (name, args, cwd = GIT_ROOT) => run(name.replace(/\.mjs$/, ''), process.execPath, [path.join(HERE, name), ...args], cwd);
+  script('make-queue-common.mjs', ['--out', commonFile, '--scratchpad', scratch, ...CL.commonArgs(client)]);
+  for (const l of hiddenWarnings(script('make-mission.mjs', ['--common', commonFile, '--track', trackFile, '--head', head, '--out', scratch]))) console.log(l);
+  script('prepare-track.mjs', [o.id, '--branch', o.branch, '--scratchpad', scratch], wt);
+}
+
 /** `ravenseat pick` (the usage is at the top of queue.mjs). */
 export function cmdPick() {
   const id = a[1];
@@ -1126,9 +1178,11 @@ export function cmdPick() {
   // Claude task one. Its rows, the base commit and the scratchpad are read before the lock (as fill and resume do).
   const before = read().tasks.find((x) => x.id === id);
   const handRun = !!(before && L.clientWait(before));
-  const scratchNow = scratchpadFor();
+  // OWNER-SHELL-1: a hand run always has a scratchpad (the owner's terminal and the board name none).
+  const scratchNow = scratchpadFor(handRun ? handScratch() : null);
   const pickHead = handRun ? git(['rev-parse', '--verify', '-q', `${BASE}^{commit}`]) || null : null;
   const pickRows = handRun ? attemptRows([before]) : [];
+  const place = handRun ? handWorktree(id, branchFor(id), pickHead) : null;
   const r = edit((queue) => {
     // An unknown client stops before the pick (the registry's error with the known list), as at start and fill.
     const t = queue.tasks.find((x) => x.id === id);
@@ -1140,6 +1194,9 @@ export function cmdPick() {
       taken: takenForMigr(queue, { scratch: scratchNow, except: id }),
     });
     if (s.error) die(s.error);
+    // OWNER-SHELL-1: nothing is written when the worktree cannot be made. The scratchpad is kept: receive reads it there.
+    if (place?.error) die(place.error);
+    if (place) s.task.scratchpad = scratchNow;
     // A new pick is a new hand run: a fresh attempt (never an earlier reservation, whose run may have left a report),
     // with its own report folder. A running attempt stops the pick here, before anything is written.
     const attempt =
@@ -1149,61 +1206,64 @@ export function cmdPick() {
     return { ...s, attempt };
   });
   const o = r.task;
-  const g = branchInfo(o.branch);
   const file = missionFile(o);
-  const wt = `.claude/worktrees/queue-${id}`;
   console.log(
     `Picked ${id} (by ${o.picked_by}): branch ${o.branch}, migration block ${o.migr_block ?? 'none'}, class ${o.class}, estimate ${L.estimate(o)} min.`,
   );
   if (r.overridden.length) console.log(`--force overrode: ${r.overridden.join(' · ')}`);
   // The owned files changed outside the queue since the task was added, or commits that mention the id.
   writeExternalWarning(o);
+  if (place) return printHandRun(o, r.attempt, { ...place, scratch: scratchNow, head: pickHead });
   console.log(`Mission: ${file ?? `the text is in the queue (ravenseat trackFile ${id} --out <file>)`}`);
-  // CX-0b: a task for another client (lib/logic/select.js clientWait) is run by hand in that client: the mission text
-  // gets the client's addendum (make-queue-common.mjs --client) and its adapter prints the exact command. Pure text: no
-  // process is started. Friction: none, the steps were printed before too; the command is one more line.
-  const other = L.clientWait(o) ? adapterFor(o) : null;
-  const pickRoute = MR.resolveTaskRouting(o, CONFIG.models);
-  // CLW-1: the line carries the attempt, its base and its own report path; receive refuses a report from another attempt.
-  const attempt = r.attempt ?? null;
-  if (attempt) {
-    attemptFolderReady(attempt);
-    console.log(
-      `Attempt ${attempt.id} reserved for the hand run (base ${attempt.base_sha ?? 'unknown'}` +
-        `${attempt.artifacts?.report ? `, report ${attempt.artifacts.report}` : ''}). Receive takes no report that names another attempt.`,
-    );
-  }
-  const runLine = other
-    ? other.startLine(
-        MD.missionDescriptor(o, {
-          client: other.id,
-          worktree: wt,
-          promptFile: scratchNow ? path.join(scratchNow, `prompt-${id}.md`) : `<scratch>/prompt-${id}.md`,
-          baseSha: attempt?.base_sha ?? o.head_start ?? null,
-          attemptId: attempt?.id ?? null,
-          reportFile: attempt?.artifacts?.report ?? null,
-          model: pickRoute.model,
-          effort: pickRoute.effort,
-          explicitEffort: pickRoute.explicitEffort,
-        }),
-      )
-    : null;
+  const g = branchInfo(o.branch);
+  const wt = `.claude/worktrees/queue-${id}`;
   console.log(
     [
       'Next step (the same protocol as a queue track: own worktree, common protocol, gates and review by class):',
       g.exists
         ? `  1. Worktree on the existing branch (${g.commits} commit(s) ahead of ${BASE}): git worktree add ${wt} ${o.branch}`
         : `  1. Worktree: git worktree add ${wt} -b ${o.branch} ${BASE}`,
-      `  2. The mission: ravenseat trackFile ${id} --out <scratch>/queue-track.md; make-queue-common.mjs${other ? ` --client ${other.id}` : ''} --out <scratch>/queue-common.md;`,
+      `  2. The mission: ravenseat trackFile ${id} --out <scratch>/queue-track.md; make-queue-common.mjs --out <scratch>/queue-common.md;`,
       `     make-mission.mjs --common <scratch>/queue-common.md --track <scratch>/queue-track.md --head <HEAD>`,
       `  3. In the worktree: ${require('./lib/projectRoot.js').cliCommand({ fromWorktree: true })} prepare-track ${id} --branch ${o.branch} --scratchpad "<scratch>"`,
-      ...(runLine ? [`  3b. Run it: ${runLine}`] : []),
       `  4. Done: orchestrator active -> ravenseat deliver ${id} (it merges). No orchestrator -> merge yourself`,
       `     (merge-track.mjs ${o.branch})${MIGR.folder ? ', push the migrations' : ''}, then ravenseat set ${id} done.`,
       '     Never git push without the owner\'s "push".',
       `  If you give up: ravenseat release ${id} (the branch and the migration block are kept).`,
     ].join('\n'),
   );
+}
+
+/**
+ * CX-0b and OWNER-SHELL-1: a task for another client (lib/logic/select.js clientWait) is run by hand in that client. The
+ * CLI steps are done here (runHandSteps); the adapter's line is the one step left, in the client. No client is started.
+ * CLW-1: the line carries the attempt, its base and its own report path; receive refuses a report from another attempt.
+ */
+function printHandRun(o, attempt, { wt, add, scratch, head }) {
+  const adapter = adapterFor(o);
+  const route = MR.resolveTaskRouting(o, CONFIG.models);
+  runHandSteps(o, { wt, add, scratch, head });
+  attemptFolderReady(attempt);
+  const report = attempt.artifacts?.report ?? null;
+  const line = adapter.startLine(
+    MD.missionDescriptor(o, {
+      client: adapter.id,
+      worktree: wt,
+      promptFile: path.join(scratch, `prompt-${o.id}.md`),
+      baseSha: attempt.base_sha ?? head,
+      attemptId: attempt.id,
+      reportFile: report,
+      model: route.model,
+      effort: route.effort,
+      explicitEffort: route.explicitEffort,
+    }),
+  );
+  console.log(
+    `Attempt ${attempt.id} reserved for the hand run (base ${attempt.base_sha ?? 'unknown'}` +
+      `${report ? `, report ${report}` : ''}). Receive takes no report that names another attempt.`,
+  );
+  console.log(`The worktree and the mission are ready. Your one step, in ${adapter.id}:\n  ${line}`);
+  console.log(`When the report is saved, say so in Claude Code (it runs ${CLI} deliver ${o.id}; ${CLI} release ${o.id} gives the task up).`);
 }
 
 /**

@@ -80,6 +80,10 @@
 //   update      only when a newer ravenseat is out and not dismissed: one INFO row with the update command (cli/update.mjs).
 //               Never WARN or FAIL. With a cache older than 24 h it checks GitHub first (3 s timeout); none in --json,
 //               an agent or CI; off with updates.check false
+//   terminal    only in a plugin install: OK with the full node command that runs ravenseat in the user's own terminal,
+//               where the plugin's bin folder is not on PATH (OWNER-SHELL-1); PATH is never changed
+//   clients     only when a task or clients.<id>.autoLaunch uses codex or antigravity: is its program on PATH, installed
+//               but not on this session's PATH, or not found (lib/clientPresence.js); never WARN or FAIL
 //   the safety baseline (cli/doctorBaseline.mjs, offline): secrets (a tracked .env or private key is FAIL), gates,
 //               ci, lockfile, prod (productionBranch vs baseBranch), largefile
 // Exit code 1 when any check FAILs, otherwise 0. It never changes anything: no lock, no write, no git command that
@@ -1365,6 +1369,21 @@ function checkCleanup() {
 }
 
 /**
+ * OWNER-SHELL-1: how to run ravenseat from the user's own terminal, where the plugin's bin folder is not on PATH. The full
+ * node command works in PowerShell, cmd and bash; PATH is never changed. Its folder is this copy's, so an update moves it.
+ */
+function checkTerminal() {
+  if (CLI.startsWith('node ')) return []; // a vendored install: every hint already prints the node command
+  return [ok('terminal', `\`${CLI}\` is on PATH only inside Claude Code. In your own terminal, from the project folder: node "${path.join(HERE, 'ravenseat.mjs')}" <command> (after a plugin update, run doctor again for the new path)`)];
+}
+
+/** SHELL-READ-FP-1: the program of each other client in use (lib/clientPresence.js). INFO at most; no row without one. */
+function checkClients() {
+  const CP = require('./lib/clientPresence.js');
+  return CP.clientsInUse(readJson(FILE)?.value?.tasks, CONFIG).map((c) => CP.doctorRow(c));
+}
+
+/**
  * The gh row (TH-1, lib/ghStatus.js): whether gh is missing, not signed in, or a GH_TOKEN / GITHUB_TOKEN is the one
  * GitHub rejects. Zero rows, and no gh call at all, when no gh feature is in use. A crash is no row: gh is optional.
  */
@@ -1438,6 +1457,7 @@ export async function cmdDoctor() {
     ['cleanCopies', checkCleanCopies], ['git', checkGit], ['ci-cost', checkCiCost], ['pnpm', checkPnpm],
     ...BASELINE_CHECKS.map((fn) => [fn.name, fn]),
     ['keyscan', doctorKeyScan], ['fixtures', checkGuardFixtures],
+    ['terminal', checkTerminal], ['clients', checkClients],
     ['external-terms', () => {
       const w = require('./lib/capacityProvider.js').multiAccountTermsWarning(CONFIG);
       if (!w) return [];

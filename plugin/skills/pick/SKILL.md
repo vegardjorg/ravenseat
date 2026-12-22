@@ -25,6 +25,10 @@ tree's `<dataFolder>/queue.json`: touch it only through `ravenseat`.
 1. **Pick:** `ravenseat pick <id> --by "<session name>"`. It warns when the owned files changed outside the queue
    (read the diff before building), refuses on open dependencies, owner questions or ownership collisions (`--force`
    only with the owner's yes), and assigns the branch `queue/<id>`.
+   A task for another client (codex, antigravity) is a hand run in that client: `pick` makes the worktree and the
+   mission and runs `prepare-track` itself, then prints one step. Skip steps 2 to 5: give the owner that step as it is
+   (never a `ravenseat` command, which their own terminal does not have), and go to step 6 when the report is saved.
+   If `pick` names a branch that is not at the base or a failed step, tell the owner; do not remove the work yourself.
 2. **Own worktree:** stand on the base branch in the main tree first (the worktree starts from HEAD). Small tasks:
    `EnterWorktree` and do the work in this session. Large tasks (D+, or over about 60 min): start a `track` agent
    (`isolation: worktree`) with the usual short prompt; this session becomes the orchestrator for that one task.
