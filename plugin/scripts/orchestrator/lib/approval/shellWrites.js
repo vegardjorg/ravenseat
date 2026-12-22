@@ -1031,7 +1031,8 @@ const STATIC_READ = (() => {
  * numbers, (Get-Date).AddHours(n) and comparison operators, so it runs nothing. Anchored at both ends: any other command,
  * redirect, variable or statement is read as before. The guard is not told which tool runs the line, so it may be one
  * bash runs. The rule (review r1 and r2, H1): a listed line is a syntax error in bash, or holds only words that are inert
- * there. Do not add a form that is neither, however harmless it looks.
+ * there. Do not add a form that is neither, however harmless it looks. Windows only (readLine, ctx.platform; review r3,
+ * M1): zsh reads `e={(…)` as part of the word and may run the line, so on macOS and Linux it is read word by word.
  * - With a table: a `;` in it ends a command in bash and `IFS='x'` is an assignment, so bash could split `$_` into a
  *   command. So each table must hold a value bash refuses: a block that starts with `(` (every block in a table does) or a
  *   (Get-Date).AddHours(n) call. (Get-Date) alone is an array in bash and does not count. After a table comes only a pipe,
@@ -1064,7 +1065,7 @@ const psReadLine = (text) => text.indexOf('`') === text.lastIndexOf('`') && PS_R
 
 function readLine(text, ctx, depth, subs) {
   // The length cap keeps the patterns fast on a hostile line (long runs of blank lines); a longer line is read as before.
-  if (text.length <= 2000 && (STATIC_READ.test(text) || psReadLine(text))) return null;
+  if (text.length <= 2000 && (STATIC_READ.test(text) || (ctx.platform === 'win32' && psReadLine(text)))) return null;
   let here = ctx;
   let lost = !!ctx.lost;
   let moved = false;

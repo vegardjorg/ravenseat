@@ -204,8 +204,9 @@ describe('FRICTION-READS-1: a PowerShell read with $_ in a block is no write', (
   const data = join(repo, 'scripts', '.queue');
   const tmp = path.resolve('/tmp-fake');
   const where = { transcript: null, folderOf: () => data, cwd: repo, tmp, env: { TMP: tmp, TEMP: tmp } };
-  const finding = (command: string) => SW.ownerRecordShellFinding(command, where);
-  const EVENTS = "Get-WinEvent -FilterHashtable @{LogName='System'; StartTime=(Get-Date).AddHours(-3)}";
+  // The list counts on Windows only, so the platform is given here and each row reads the same on every system.
+  const finding = (command: string, platform = 'win32') => SW.ownerRecordShellFinding(command, { ...where, platform });
+  const EVENTS ="Get-WinEvent -FilterHashtable @{LogName='System'; StartTime=(Get-Date).AddHours(-3)}";
   const FILTER = "Where-Object { ($_.ProviderName -match 'Kernel-Power|Kernel-General') -and ($_.Id -in 1,42) }";
   const READ = `${EVENTS} | ${FILTER}`;
   const ASKS = { decision: 'ask', rule: 'owner-record-write' };
@@ -220,6 +221,19 @@ describe('FRICTION-READS-1: a PowerShell read with $_ in a block is no write', (
     'Get-ChildItem C:\\x -Recurse | Where-Object { ($_.LastWriteTime -gt (Get-Date).AddDays(-1)) }',
   ])('passes: %s', (command) => {
     expect(finding(command), command).toBeNull();
+  });
+
+  // Review r3 (security M1): zsh reads `e={(…)` as part of the word, so it may run what bash refuses. Off Windows the
+  // line may be a zsh line, so there it is read word by word, as on main.
+  it.each(['darwin', 'linux'])('is held as before on %s, where zsh may run the line', (platform) => {
+    for (const c of [READ, "Get-Process | Select-Object @{n='a';e={($_.Id) 'rm' '-rf' 'scripts'}}"])
+      expect(finding(c, platform), c).toMatchObject(ASKS);
+  });
+
+  it('takes the platform of the machine when none is given', () => {
+    const got = SW.ownerRecordShellFinding(READ, where);
+    if (process.platform === 'win32') expect(got).toBeNull();
+    else expect(got).toMatchObject(ASKS);
   });
 
   it.each([
