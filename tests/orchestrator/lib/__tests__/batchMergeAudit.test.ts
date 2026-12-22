@@ -266,8 +266,8 @@ describe('BM-AUDIT-1 P0-2 and P0-3: a real merge --batch with a red lint (stagin
     const p = project({
       runner: false,
       extra: {
-        // BATCH-FAST-1: the batch runs the quick list, so all three steps are in it here.
-        gates: { quick: ['node lint.js', 'node suite.js', 'node redteam.js'], full: ['node lint.js', 'node suite.js', 'node redteam.js'] },
+        // BATCH-FAST-1: with no quick list the batch runs the full gate, the mode in which gates.mjs names a red lint.
+        gates: { full: ['node lint.js', 'node suite.js', 'node redteam.js'] },
         sharedLinks: ['node_modules'],
       },
       baseFiles: { 'lint.js': script('lint', 'lintbad.txt'), 'suite.js': script('suite', null), 'redteam.js': script('redteam', null) },
