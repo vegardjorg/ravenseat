@@ -256,10 +256,8 @@ const base = [
     },
   },
   // GUARDS-ROUND3-1 (G2): attribute selectors in querySelector/querySelectorAll must escape dynamic values.
-  // board/statistics.js is temporarily excluded until active track STATS-THINKING-BOX-1 merges on main.
   {
     files: [`${BOARD}/**/*.js`],
-    ignores: [`${BOARD}/board/statistics.js`],
     plugins: { local },
     rules: { 'local/no-unescaped-attr-selector': 'error' },
   },
@@ -280,10 +278,9 @@ const base = [
     },
   },
   // GUARDS-ROUND4-1 (G9): partial regex escapes crash on parens/brackets (contextPack SQL names).
-  // cli/doctor.mjs is temporarily excluded until active track BOARD-KEY-1 merges on main.
   {
     files: ['plugin/scripts/orchestrator/**/*.{js,mjs,cjs}'],
-    ignores: [`${BOARD}/**/*.js`, 'plugin/scripts/orchestrator/cli/doctor.mjs'],
+    ignores: [`${BOARD}/**/*.js`],
     plugins: { local },
     rules: { 'local/no-unsafe-regex-escape': 'error' },
   },

@@ -165,6 +165,26 @@ describe('QueuePlanTriage.surface (BOLK2-REVIEW-1)', () => {
     expect(posts[0].body.from).toBe('inbox');
   });
 
+  it('a refused save or bulk Drop shows its reason, on the row and above the list (WEEKEND-LOW-2)', async () => {
+    const refuse = async () => {
+      throw new Error('PL-1 is locked by a session');
+    };
+    const alerts = (tree: FakeNode) => findAll(tree, (n) => n.attrs.role === 'alert').map((n) => n.text);
+    const button = (tree: FakeNode, name: string) =>
+      findAll(tree, (n) => n.tag === 'button' && (n.attrs['data-action'] === name || n.text.startsWith(name)))[0];
+
+    const one = harness([makeInboxEntry('P1', { proposal: { fields: { priority: 'now' } } })]);
+    one.h.post = refuse;
+    await (button(T.surface(one.h, one.data), 'accept').attrs.onclick as () => Promise<void>)();
+    expect(alerts(T.surface(one.h, one.data))).toEqual(['Not saved: PL-1 is locked by a session']);
+
+    const bulk = harness([makeInboxEntry('P1')], { selected: new Set(['P1']) });
+    bulk.h.post = refuse;
+    await (button(T.surface(bulk.h, bulk.data), 'Drop selected').attrs.onclick as () => Promise<void>)();
+    expect(alerts(T.surface(bulk.h, bulk.data))).toEqual(['Not dropped: PL-1 is locked by a session']);
+    expect([...(bulk.inboxState.selected as Set<string>)]).toEqual(['P1']);
+  });
+
   it('sets data-triage on rows and data-focus first on Edit when there is no proposal', () => {
     const { h, data } = harness([makeInboxEntry('P1')]);
     const tree = T.surface(h, data);

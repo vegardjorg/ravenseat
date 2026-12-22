@@ -823,8 +823,8 @@ function guardTable(g, windowDays, page = 1, onPage = null) {
           const next = guardTable(g, windowDays, to, onPage);
           card.replaceWith?.(next);
           // Keep the focus on the pressed side; at an end it is disabled, so the other button takes it.
-          const btn = next.querySelector?.(`[data-page="${which}"]`);
-          (btn && !btn.disabled ? btn : next.querySelector?.(`[data-page="${which === 'next' ? 'prev' : 'next'}"]`))?.focus?.();
+          const btn = next.querySelector?.(`[data-page="${CSS.escape(which)}"]`);
+          (btn && !btn.disabled ? btn : next.querySelector?.(`[data-page="${CSS.escape(which === 'next' ? 'prev' : 'next')}"]`))?.focus?.();
         })
       : null,
     ...(over.length
@@ -1356,7 +1356,7 @@ function rolesModelsCard(c, days, view = rolesView) {
             rolesView = key;
             const next = rolesModelsCard(c, days, key);
             card.replaceWith(next);
-            next.querySelector?.(`[data-view="${key}"]`)?.focus?.();
+            next.querySelector?.(`[data-view="${CSS.escape(key)}"]`)?.focus?.();
           },
         }),
       ),
@@ -2087,14 +2087,14 @@ function chooseStatTab(key, from = null) {
     b.setAttribute('tabindex', on ? '0' : '-1');
   }
   for (const p of root.querySelectorAll('.stat-panel')) p.hidden = p.getAttribute('data-tab') !== key;
-  fitCharts(root.querySelector(`.stat-panel[data-tab="${key}"]`));
-  root.querySelector(`.stat-tabs [data-tab="${key}"]`)?.focus();
+  fitCharts(root.querySelector(`.stat-panel[data-tab="${CSS.escape(key)}"]`));
+  root.querySelector(`.stat-tabs [data-tab="${CSS.escape(key)}"]`)?.focus();
 }
 /** After a redraw: the focus back on the tab it was on, when the redraw dropped it (on the body). */
 function refocusTab(root) {
   if (statFocusTab == null) return;
   const a = document.activeElement;
-  if (!a || a === document.body) root?.querySelector?.(`.stat-tabs [data-tab="${statFocusTab}"]`)?.focus?.();
+  if (!a || a === document.body) root?.querySelector?.(`.stat-tabs [data-tab="${CSS.escape(statFocusTab)}"]`)?.focus?.();
 }
 
 /**
@@ -2351,7 +2351,7 @@ function setStatDays(n) {
 function refocusWindow(root) {
   if (statFocusDays == null) return;
   const a = document.activeElement;
-  if (!a || a === document.body) root?.querySelector?.(`.stat-window [data-days="${statFocusDays}"]`)?.focus?.();
+  if (!a || a === document.body) root?.querySelector?.(`.stat-window [data-days="${CSS.escape(statFocusDays)}"]`)?.focus?.();
   if (!STAT_TABS.some((x) => statWaiting(t.stat.parts ?? null, statDays(), x.key, t.stat.version, statPartError))) statFocusDays = null;
 }
 /** The 7d | 14d | 28d segmented control (role group, aria-pressed), the same .toggles as the other switches. */
