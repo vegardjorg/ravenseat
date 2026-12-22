@@ -39,19 +39,29 @@
  * F3 (0w W3, 2026-11-17): Fable 5.2 / Mythos 5.2 ($8 / $40, cache reads $0.20) and Sonnet 5.5 (cache reads $0.10) fell
  * under their family rows before and were priced at Fable 5's $10 / $50 with $1 cache reads and Sonnet 5's $0.20, so
  * their cost was overstated. Fable 5 / Mythos 5 keep $1 (the family row), Fable 5.1 / Mythos 5.1 keep $0.25.
+ * COST-OPUS56-1 (https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-22): Opus 5.6 and Sonnet 5.6 have
+ * the prices of 5.5. `versions` = the versions a row is the list price for; any other version that hits the row gets its
+ * price as a guess (`known: false`), so a new model never passes for a priced one.
  */
 const PRICE_TABLE = [
-  { family: 'fable-5-2', match: /(?:fable|mythos)-5-2/, input: 8, output: 40, cache_read: 0.2 },
-  { family: 'fable-5-1', match: /(?:fable|mythos)-5-1/, input: 10, output: 50, cache_read: 0.25 },
-  { family: 'fable', match: /fable|mythos/, input: 10, output: 50, cache_read: 1 },
-  { family: 'opus-5-5', match: /opus-5-5/, input: 4, output: 20, cache_read: 0.2 },
-  { family: 'opus', match: /opus/, input: 5, output: 25, cache_read: 0.5 },
-  { family: 'sonnet-5-5', match: /sonnet-5-5/, input: 2, output: 10, cache_read: 0.1 },
-  { family: 'sonnet-5', match: /sonnet-5/, input: 2, output: 10, cache_read: 0.2 },
-  { family: 'sonnet', match: /sonnet/, input: 3, output: 15, cache_read: 0.3 },
-  { family: 'haiku-5', match: /haiku-5/, input: 0.1, output: 0.5, cache_read: 0.01 },
-  { family: 'haiku', match: /haiku/, input: 1, output: 5, cache_read: 0.1 },
+  { family: 'fable-5-2', match: /(?:fable|mythos)-5-2/, versions: ['5-2'], input: 8, output: 40, cache_read: 0.2 },
+  { family: 'fable-5-1', match: /(?:fable|mythos)-5-1/, versions: ['5-1'], input: 10, output: 50, cache_read: 0.25 },
+  { family: 'fable', match: /fable|mythos/, versions: ['5'], input: 10, output: 50, cache_read: 1 },
+  { family: 'opus-5-6', match: /opus-5-6/, versions: ['5-6'], input: 4, output: 20, cache_read: 0.2 },
+  { family: 'opus-5-5', match: /opus-5-5/, versions: ['5-5'], input: 4, output: 20, cache_read: 0.2 },
+  { family: 'opus', match: /opus/, versions: ['5', '4-8', '4-7', '4-6', '4-5'], input: 5, output: 25, cache_read: 0.5 },
+  { family: 'sonnet-5-6', match: /sonnet-5-6/, versions: ['5-6'], input: 2, output: 10, cache_read: 0.1 },
+  { family: 'sonnet-5-5', match: /sonnet-5-5/, versions: ['5-5'], input: 2, output: 10, cache_read: 0.1 },
+  { family: 'sonnet-5', match: /sonnet-5/, versions: ['5'], input: 2, output: 10, cache_read: 0.2 },
+  { family: 'sonnet', match: /sonnet/, versions: ['4-6', '4-5', '4'], input: 3, output: 15, cache_read: 0.3 },
+  { family: 'haiku-5', match: /haiku-5/, versions: ['5-5'], input: 0.1, output: 0.5, cache_read: 0.01 },
+  { family: 'haiku', match: /haiku/, versions: ['4-5'], input: 1, output: 5, cache_read: 0.1 },
 ];
+/** The version in a model id ("5-6", "5"), without a date or suffix after it; null when the id has none. */
+function versionOf(id) {
+  const m = /(?:opus|sonnet|haiku|fable|mythos)-(\d{1,2})(?:-(\d{1,2}))?(?!\d)/.exec(id);
+  return m ? (m[2] ? `${m[1]}-${m[2]}` : m[1]) : null;
+}
 /** The cache write factors on the input price (the same for every model). */
 const CACHE_WRITE_FACTOR = { '5m': 1.25, '1h': 2 };
 /** A full price from a table entry or an override: the cache write prices follow the input price unless given. */
@@ -92,7 +102,8 @@ function setPriceOverrides(o) {
 
 /**
  * The price for a model id: an override (exact id first, then the longest key the id contains), else the first table
- * entry that matches, else DEFAULT_MODEL's price with `known: false` (the cost is then "assumed").
+ * entry that matches (`known: false` when the entry does not list the id's version), else DEFAULT_MODEL's price with
+ * `known: false`. A cost with `known: false` is "assumed".
  * @returns {{ price: { input: number, output: number, cache_read: number, cache_5m: number, cache_1h: number },
  *   family: string, known: boolean }}
  */
@@ -106,7 +117,7 @@ function priceFor(model) {
     if (part) return { price: fullPrice(o[part]), family: part, known: true };
   }
   const hit = id ? PRICE_TABLE.find((p) => p.match.test(id)) : null;
-  if (hit) return { price: fullPrice(hit), family: hit.family, known: true };
+  if (hit) return { price: fullPrice(hit), family: hit.family, known: hit.versions.includes(versionOf(id)) };
   return { price: PRICES[DEFAULT_MODEL], family: 'opus-5-5', known: false };
 }
 
@@ -184,7 +195,7 @@ function costOf(r) {
   return costUsd(r.tokens, r.model ?? undefined);
 }
 
-/** True when some model in the row has no price of its own (priced as DEFAULT_MODEL). */
+/** True when some model in the row has no price of its own (priced as its family or as DEFAULT_MODEL). */
 function costAssumed(r) {
   const by = r?.byModel && typeof r.byModel === 'object' ? Object.keys(r.byModel) : [];
   if (by.length) return by.some((m) => !priceFor(m).known);

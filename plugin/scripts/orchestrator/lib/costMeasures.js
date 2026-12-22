@@ -451,8 +451,8 @@ function unknownSources(events, { exists }) {
 
 /**
  * The breakdown as one object: the subagent parts (costEstimate.perMergedChange), the orchestrator and other main
- * sessions (eventStatistics.orchestrationOverhead, net of their subagents), the unknown sources and the cost priced at
- * the default model's price.
+ * sessions (eventStatistics.orchestrationOverhead, net of their subagents), the unknown sources and the cost at an
+ * assumed price (timeCost.priceFor `known: false`).
  */
 function breakdown({ merged, orchestration, unknown, assumedUsd = 0 }) {
   return {
@@ -487,7 +487,7 @@ function breakdownLines(b, label) {
         r.types.slice(0, 4).map((t) => `${t.type} ${usd(t.usd)}`).join(', '),
     );
   if (b.assumed_usd > 0)
-    out.push(`  priced at the default model's price (a model id with no price; set prices in queue.config.json): ${usd(b.assumed_usd)}`);
+    out.push(`  priced at an assumed price (a model version with no price of its own; set prices in queue.config.json):${usd(b.assumed_usd)}`);
   return out;
 }
 
