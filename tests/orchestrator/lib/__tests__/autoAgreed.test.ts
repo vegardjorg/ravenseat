@@ -285,17 +285,19 @@ describe('queue.mjs question from a queue/ track branch (cli/owner.mjs cmdQuesti
         next_migr: 100,
       }),
     );
+    const run = (...args: string[]) =>
+      spawnSync(process.execPath, [QUEUE_MJS, ...args], {
+        cwd: wt,
+        env: cleanEnvNoGit({ QUEUE_ROOT: repo, QUEUE_FOLDER: folder, QUEUE_GIT: repo, QUEUE_CONFIG: configFile, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl') }),
+        encoding: 'utf8',
+      });
     const ask = (qid: string, category: string, extra: string[] = []) =>
-      spawnSync(
-        process.execPath,
-        [QUEUE_MJS, 'question', qid, '--text', 'Which name?', '--category', category, '--context', 'c', '--if-yes', 'y', '--if-no', 'n',
-          '--recommendation', 'A', '--choice', 'A', '--choice', 'B', ...extra],
-        { cwd: wt, env: cleanEnvNoGit({ QUEUE_ROOT: repo, QUEUE_FOLDER: folder, QUEUE_GIT: repo, QUEUE_CONFIG: configFile, QUEUE_TIME_LOG: path.join(folder, 'times.jsonl') }), encoding: 'utf8' },
-      );
+      run('question', qid, '--text', 'Which name?', '--category', category, '--context', 'c', '--if-yes', 'y', '--if-no', 'n',
+        '--recommendation', 'A', '--choice', 'A', '--choice', 'B', ...extra);
     const queue = () => JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8'));
     const questions = () => queue().question ?? {};
     const log = () => fs.readFileSync(path.join(folder, 'times.jsonl'), 'utf8');
-    return { ask, questions, task: () => queue().tasks[0], log };
+    return { ask, addFiles: (files: string) => run('edit', 'TR-1', '--add-files', files), questions, task: () => queue().tasks[0], log };
   };
 
   it('GRANT-AUTO-3: a file question registers only the push guard, one with granted files alone is not registered', () => {
@@ -318,6 +320,10 @@ describe('queue.mjs question from a queue/ track branch (cli/owner.mjs cmdQuesti
     expect(kept.stdout).toMatch(/Question set \(1\): TR-1\.kept/);
     expect(kept.stdout).toMatch(/NOTE: lib\/a\.txt stays in the question: its folder is not in the repo; did you mean a\.txt\?/);
     expect(p.questions()['TR-1.kept'].actions).toEqual({ A: { task: 'TR-1', addFiles: ['.env', 'config/secrets.json', 'lib/a.txt'] } });
+    expect(p.task().owned_files).toEqual(before);
+    // The other way to ask refuses the same files.
+    for (const f of ['.env', 'config/secrets.json']) expect(p.addFiles(f).status, f).not.toBe(0);
+    expect(p.addFiles('lib/a.txt').stderr).toMatch(/1 path\(s\) look misplaced[^\n]*\n {2}lib\/a\.txt: its folder is not in the repo; did you mean a\.txt\?/);
     expect(p.task().owned_files).toEqual(before);
   });
 
