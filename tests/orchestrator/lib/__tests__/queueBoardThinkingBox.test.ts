@@ -266,6 +266,33 @@ describe('thinkingCard', () => {
   });
 });
 
+describe('models.<agent>: the registry row behind Try it', () => {
+  const R = require('../../../../plugin/scripts/orchestrator/lib/settingsRegistry.js');
+  const SV = require('../../../../plugin/scripts/orchestrator/lib/settingsView.js');
+
+  it('an agent name gives a settable choice row in queue.config.json that weakens no guard, and is not listed', () => {
+    const row = R.rowFor('models.reviewer-docs');
+    expect(row).toMatchObject({ key: 'models.reviewer-docs', type: 'choice', edit: 'set', store: 'config', weakens: null });
+    for (const v of ['fable', 'opus', 'sonnet', 'haiku', 'none']) expect(SV.parseValue(row, v), v).toEqual({ value: v });
+    expect(SV.parseValue(row, 'gpt')).toHaveProperty('error');
+    expect(SV.pathOf(row.key)).toEqual(['models', 'reviewer-docs']);
+    expect(SV.valueOf(row, { config: { models: { 'reviewer-docs': 'opus' } } })).toBe('opus');
+    expect(R.SETTINGS.some((r: any) => String(r.key).startsWith('models.'))).toBe(false);
+    expect(SV.detailLines('models.track', { config: { models: { track: 'sonnet' } } }).join('\n')).toContain('Now: sonnet');
+  });
+
+  it('a name that is no agent gives no row; models itself is still edited in the file', () => {
+    for (const k of ['byClass', 'effortByClass', 'byClass.K', 'orchestrator', 'unknown', '', '__proto__', 'constructor', 'a b', 'x'.repeat(61)])
+      expect(R.rowFor(`models.${k}`), k).toBeNull();
+    expect(R.rowFor(undefined)).toBeNull();
+    expect(R.rowFor('models').edit).toBe('file');
+  });
+
+  it('a role without a recorded agent type offers no Try it', () => {
+    expect(B.thinkingRows(roles([{ name: 'unknown', thinking_pct: 80, model: 'opus' }]))[0]).toMatchObject({ over: true, next: null });
+  });
+});
+
 describe('classTip: the track class meanings, one map', () => {
   it('K, D, D+ and U have a one-line meaning; an unknown class gives null, no crash', () => {
     for (const c of ['K', 'D', 'D+', 'U']) expect(B.classTip(c), c).toMatch(new RegExp(`^${c.replace('+', '\\+')}: `));

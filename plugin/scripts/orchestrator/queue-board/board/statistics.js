@@ -1303,7 +1303,8 @@ function modelFamily(model) {
 /**
  * The card's rows: per role that records a thinking share its label (name, then model and effort when the data has
  * them), the share, the cap for its model, whether it is over, and the lighter model to try (null for the orchestrator,
- * whose model is the main session's, or without a known model). Null when no role records it.
+ * whose model is the main session's, for agents without a recorded type, or without a known model). Null when no role
+ * records it.
  */
 function thinkingRows(roles) {
   if (roles?.state !== 'ok') return null;
@@ -1327,7 +1328,7 @@ function thinkingRows(roles) {
       model: family,
       set: r.model_set ?? null,
       pending,
-      next: r.name !== 'orchestrator' && family && !pending ? (LIGHTER_MODEL[family] ?? null) : null,
+      next: !['orchestrator', 'unknown'].includes(r.name) && family && !pending ? (LIGHTER_MODEL[family] ?? null) : null,
     });
   }
   return out.length ? out : null;

@@ -283,9 +283,32 @@ function withTip(r) {
 /** Every row, the area files one after the other. */
 const SETTINGS = Object.freeze(AREAS.flatMap((area) => area.ROWS).map(withTip));
 
-/** The row for a key, or null. */
+/** The keys under `models` that are no agent: the class routing (lib/modelRouting.js) and two statistics names. */
+const NOT_AGENTS = new Set(['byclass', 'effortbyclass', 'orchestrator', 'unknown']);
+
+/** The agent name in a `models.<agent>` key, or null (class routing, a dotted or malformed name, any other key). */
+function modelAgent(key) {
+  const name = /^models\.([a-z][a-z0-9_-]{0,59})$/i.exec(String(key ?? ''))?.[1];
+  return name && !NOT_AGENTS.has(name.toLowerCase()) && !(name in {}) ? name : null;
+}
+
+/**
+ * The row of one agent's model (STATS-THINKING-BOX-1, owner 22.12: "Allow models.<agent> in /api/setting"), so the board
+ * and `ravenseat settings set` can write one name of the `models` object, which itself stays edited in the file. Made
+ * on request and never in SETTINGS: the agents are the project's, so there is no fixed list of rows. `none` counts as
+ * not set (lib/clients/claude/dispatch.js modelFor). Friction: none; a model choice weakens no guard.
+ */
+function modelRow(agent) {
+  const { row } = require('./settings/rowKit.js');
+  return row(`models.${agent}`, 'limits', 'choice', `Model for ${agent}`,
+    `The model new ${agent} agents start with. none = the model in the agent's own file.`,
+    { choices: ['fable', 'opus', 'sonnet', 'haiku', 'none'] });
+}
+
+/** The row for a key, or null. models.<agent> has a row of its own (modelRow), though it is not in SETTINGS. */
 function rowFor(key) {
-  return SETTINGS.find((r) => r.key === key) ?? null;
+  const agent = modelAgent(key);
+  return agent ? modelRow(agent) : (SETTINGS.find((r) => r.key === key) ?? null);
 }
 
 /**
@@ -325,9 +348,9 @@ const CORE = Object.freeze([
 
 const CORE_SET = new Set(CORE);
 
-/** True for a public row (in CORE); every other row is internal (read, never listed). */
+/** True for a public row (in CORE, or one agent's part of the public `models`); every other row is internal (read, never listed). */
 function isPublic(key) {
-  return CORE_SET.has(key);
+  return CORE_SET.has(key) || modelAgent(key) !== null;
 }
 
 /** The public rows, in registry order. */

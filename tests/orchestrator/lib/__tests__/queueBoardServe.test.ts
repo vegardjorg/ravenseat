@@ -361,6 +361,29 @@ describe('the board server: the settings registry and the weakening rule (plans/
     expect(JSON.parse(fs.readFileSync(path.join(root, 'q', 'queue.json'), 'utf8')).limits.maxConcurrent).toBe(2);
   }, 60_000);
 
+  it('models.<agent> (STATS-THINKING-BOX-1): Try it writes one role, none puts it back; other names and models are refused', async () => {
+    const saved = fs.readFileSync(configFile(), 'utf8');
+    const before = timeRows().length;
+    const models = () => JSON.parse(fs.readFileSync(configFile(), 'utf8')).models;
+    fs.writeFileSync(configFile(), `${JSON.stringify({ mode: 'lite', models: { triage: 'opus', byClass: { K: 'sonnet' } } })}\n`);
+    try {
+      const set = await post('/api/setting', { key: 'models.track', value: 'sonnet' });
+      expect(set.status, set.body.message).toBe(200);
+      expect(models()).toEqual({ triage: 'opus', byClass: { K: 'sonnet' }, track: 'sonnet' });
+      const written = fs.readFileSync(configFile(), 'utf8');
+      for (const [key, value] of [['models.track', 'gpt'], ['models.byClass', 'opus'], ['models.effortByClass', 'opus'], ['models.byClass.K', 'opus'], ['models', 'opus']])
+        expect((await post('/api/setting', { key, value })).status, `${key}=${value}`).toBe(400);
+      expect(fs.readFileSync(configFile(), 'utf8')).toBe(written);
+      const back = await post('/api/setting', { key: 'models.track', value: 'none' });
+      expect(back.status, back.body.message).toBe(200);
+      expect(models().track).toBe('none');
+      // No guard is weakened, so nothing is logged as one.
+      expect(timeRows()).toHaveLength(before);
+    } finally {
+      fs.writeFileSync(configFile(), saved);
+    }
+  }, 60_000);
+
   it('auto-accept with confirm: weaken passes the owner flags to proposals auto on, which writes and logs it', async () => {
     const before = timeRows().length;
     const ok = await post('/api/proposals', { enabled: true, classes: ['K'], maxEstimateMin: 30, maxValue: null, confirm: 'weaken' });
