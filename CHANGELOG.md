@@ -26,6 +26,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat setup --client codex` lists the Ravenseat hook entries it would add to your Codex hook file and writes nothing; `--apply` merges them in, keeping your own entries and a backup that `--undo <id> --apply` restores, and refuses until Codex has a policy host the hook bridge can load (hook format unverified until a real Codex run).
 - Statistics shows a 'Cost per merged task per day' chart right after Cost per day; a day with cost and no merge is marked 'no merge'.
 - Antigravity writing workers get their own sandboxed agy process per worktree, with a per-track settings file that keeps them out of the main checkout and other tracks; a hand run must confirm it before use.
+- Statistics shows the thinking share of output in its own card, a bar per role with a suggested cap line, "over cap" marks and Try it actions; one loading bar sits under the window buttons, and the class labels K, D, D+ and U explain themselves on hover.
 
 ### Changed
 - Board Settings shows each setting with its name, control and one short line, the rest of the help behind its "?" button, and the rows appear at once while the tidy count fills in after.

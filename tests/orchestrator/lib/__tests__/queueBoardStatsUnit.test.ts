@@ -17,7 +17,8 @@
 // A unit file: the board functions run alone with a stub `el` (a plain tree), no DOM and no process.
 // =============================================================
 import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
-import { readFileSync } from 'fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
 import { join } from 'path';
 
 const root = join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue-board');
@@ -68,13 +69,12 @@ describe('Roles and models (ST-INSIGHT-ROLES)', () => {
   const thousand = (x: number) => `${counts(Number(x) / 1000)}k`;
   // The table builder records its head and rows, so the cells are read without a DOM.
   const metricsTableOf = (head: string[], rows: string[][]) => stubEl('table', { head, rows });
-  const NAMES = ['rolesRowCells', 'rolesModelsCard', 'cache1hText', 'thinkingText', 'tokenCardLines', 'remarkLine', 'cache1hAttention', 'graph', 'costSectionOf'];
+  const NAMES = ['rolesRowCells', 'rolesModelsCard', 'cache1hText', 'tokenCardLines', 'remarkLine', 'cache1hAttention', 'graph', 'costSectionOf'];
 
   let B: {
     rolesRowCells: (r: unknown, min?: number) => string[];
     rolesModelsCard: (c: unknown, days?: number, view?: string) => Node | null;
     cache1hText: (x: unknown) => string | null;
-    thinkingText: (roles: unknown) => string | null;
     tokenCardLines: (roles: unknown) => { text: string; help: string }[];
     remarkLine: (x: unknown) => Node;
     cache1hAttention: (x: unknown) => { text: string; tab: string } | null;
@@ -171,6 +171,75 @@ describe('Roles and models (ST-INSIGHT-ROLES)', () => {
       expect(by.orchestrator).toMatchObject({ runs: 3, usd: 4, fix_rate: null });
       // Numbers only: no token detail in the rows.
       expect(by.track.tokens).toBeUndefined();
+    });
+
+    it('per role the model and effort most of its agents ran with, and the model set for it (STATS-THINKING-BOX-1)', () => {
+      const ran = [
+        { agent_id: 't1', model: 'sonnet', effort: 'low' },
+        { agent_id: 't2', model: 'opus', effort: 'high' },
+        { agent_id: 't3', model: 'opus', effort: 'high' },
+        { agent_id: 'old', model: 'haiku', effort: 'low' },
+      ];
+      const { roles } = D.rolesAndModels(input({ rows: ran, agentModels: { track: 'Sonnet', security: 'none' } }));
+      const by = Object.fromEntries(roles.rows.map((r: any) => [r.name, r]));
+      expect(by.track).toMatchObject({ model: 'opus', effort: 'high', model_set: 'sonnet' });
+      expect(by.security).toMatchObject({ model: null, model_set: null });
+      expect(by.orchestrator.model).toBeUndefined();
+    });
+
+    // STATS-THINKING-BOX-1: roleSettings' tie-break, effort fallback and [from, to) window.
+    const trackOf = (over: Record<string, unknown>) => D.rolesAndModels(input(over)).roles.rows.find((r: any) => r.name === 'track');
+    const at = (agent: string, time: string) => ({ time, type: 'track', agent, usd: 1, tokens: { output: 10 } });
+
+    it('a tie between models goes to the agent seen first in the events, whatever the row order', () => {
+      const ran = [{ agent_id: 'b', model: 'sonnet' }, { agent_id: 'a', model: 'opus' }];
+      expect(trackOf({ events: [at('a', ago(2)), at('b', ago(1))], rows: ran }).model).toBe('opus');
+      expect(trackOf({ events: [at('b', ago(2)), at('a', ago(1))], rows: ran }).model).toBe('sonnet');
+    });
+
+    it("no recorded effort falls back to the agent definition's; a recorded one wins; a type without a definition gives null", () => {
+      const defined = /^effort: *(\w+)/m.exec(readFileSync(join(root, '..', '..', '..', 'agents', 'track.md'), 'utf8'))![1];
+      const other = defined === 'low' ? 'high' : 'low';
+      expect(trackOf({ events: [at('a', ago(1))], rows: [{ agent_id: 'a', model: 'opus' }] })).toMatchObject({ model: 'opus', effort: defined });
+      expect(trackOf({ events: [at('a', ago(1))], rows: [{ agent_id: 'a', model: 'opus', effort: other }] }).effort).toBe(other);
+      const { roles } = D.rolesAndModels(input({ rows: [] }));
+      expect(roles.rows.find((r: any) => r.name === 'security').effort).toBeNull();
+    });
+
+    it('only agents in [from, to) count: the start is in, the end and earlier are out', () => {
+      const from = now - 14 * DAY;
+      const events = [at('in', new Date(from).toISOString()), at('old1', ago(30)), at('old2', new Date(from - 1).toISOString()), at('late1', new Date(now).toISOString()), at('late2', new Date(now + DAY).toISOString())];
+      const ran = [{ agent_id: 'in', model: 'opus' }, ...['old1', 'old2', 'late1', 'late2'].map((agent_id) => ({ agent_id, model: 'haiku' }))];
+      expect(trackOf({ events, rows: ran, from, to: now }).model).toBe('opus');
+    });
+
+    it('statisticsData hands models from queue.config.json to the role rows (model_set), the only link to the card', () => {
+      const dir = mkdtempSync(join(tmpdir(), 'stat-models-'));
+      const saved = process.env.QUEUE_CONFIG;
+      try {
+        const file = (name: string, text: string) => (writeFileSync(join(dir, name), text), join(dir, name));
+        process.env.QUEUE_CONFIG = file('queue.config.json', JSON.stringify({ models: { track: 'sonnet' } }));
+        const done = (agent_id: string, agent_type: string) =>
+          JSON.stringify({ event: 'done', time: new Date(Date.now() - DAY).toISOString(), agent_id, agent_type, model: 'claude-opus-4-1', tokens: { output: 1000 } });
+        const st = D.statisticsData({
+          ROOT: dir,
+          MAIN_TREE: dir,
+          FOLDER: dir,
+          REAL: { FOLDER: dir },
+          FILE: file('queue.json', JSON.stringify({ tasks: [] })),
+          PLAN_FILE: join(dir, 'plans.json'),
+          TIME_LOG: file('times.jsonl', `${done('a1', 'track')}\n${done('a2', 'triage')}\n`),
+          revertedNow: () => [],
+        });
+        const { roles } = st.statistics(14).data.sections.cost;
+        const by = Object.fromEntries(roles.rows.map((r: any) => [r.name, r]));
+        expect(by.track).toMatchObject({ model: expect.stringContaining('opus'), model_set: 'sonnet' });
+        expect(by.triage.model_set).toBeNull();
+      } finally {
+        if (saved === undefined) delete process.env.QUEUE_CONFIG;
+        else process.env.QUEUE_CONFIG = saved;
+        rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      }
     });
 
     it('per model and per effort: tasks, cost and fix rounds per task', () => {
@@ -288,7 +357,7 @@ describe('Roles and models (ST-INSIGHT-ROLES)', () => {
       expect(B.cache1hText(undefined)).toBeNull();
     });
 
-    it('the thinking share per role is visible text with its own "?" (its tip is the registry text tips.js announces)', () => {
+    it('the tokens card keeps only the 1 h cache line, with its own "?"; the thinking share has its own card (STATS-THINKING-BOX-1)', () => {
       const roles = {
         state: 'ok',
         rows: [
@@ -300,14 +369,11 @@ describe('Roles and models (ST-INSIGHT-ROLES)', () => {
       const lines = B.tokenCardLines(roles);
       expect(lines.map((x) => [x.text, x.help])).toEqual([
         ['1h cache: 2.0M tokens written, 5 % read after 5 min: 5m likely cheaper.', 'stat.roles.cache1h'],
-        ['Thinking share of output: track 40 %.', 'stat.roles.thinking'],
       ]);
-      const line = B.remarkLine(lines[1]);
+      const line = B.remarkLine(lines[0]);
       expect(line.attrs!.class).toBe('graph-remark');
-      expect(line.kids[0]).toBe('Thinking share of output: track 40 %.');
-      expect(find(line, (x) => x.tag === 'button')[0].attrs!['data-toggletip-id']).toBe('stat.roles.thinking');
-      expect(B.thinkingText({ state: 'error' })).toBeNull();
-      expect(B.tokenCardLines({ state: 'ok', rows: [{ name: 'x', thinking_pct: null }] })).toEqual([]);
+      expect(find(line, (x) => x.tag === 'button')[0].attrs!['data-toggletip-id']).toBe('stat.roles.cache1h');
+      expect(B.tokenCardLines({ state: 'ok', rows: [{ name: 'x', thinking_pct: 40 }] })).toEqual([]);
     });
 
     it('graph() draws the lines as visible remarks, none on an empty chart', () => {
@@ -361,11 +427,12 @@ describe('Roles and models (ST-INSIGHT-ROLES)', () => {
       expect(modelsCardCalls).toBe(before);
       const tokens = find(tab, (x) => x.tag === 'figure' && x.attrs?.['data-help'] === 'stat.chart.tokens');
       expect(tokens).toHaveLength(1);
-      // The token chart is a stub node (no .empty), so both lines are drawn under it.
+      // The token chart is a stub node (no .empty), so its 1 h line is drawn under it; the thinking share is not there.
       expect(find(tokens[0], (x) => x.attrs?.class === 'graph-remark').map((r) => r.kids[0])).toEqual([
         '1h cache: 2.0M tokens written, 5 % read after 5 min: 5m likely cheaper.',
-        'Thinking share of output: track 40 %.',
       ]);
+      // STATS-THINKING-BOX-1: the Thinking share card follows on the Cost tab (a stub here; its own file tests it).
+      expect(find(tab, (x) => x.tag === 'stub:thinkingCard')).toHaveLength(1);
       const old = B.costSectionOf(d({}));
       expect(find(old, (x) => x.attrs?.['data-card'] === 'roles-models')).toHaveLength(0);
       expect(find(old, (x) => x.attrs?.['data-card'] === 'models-fallback')).toHaveLength(1);
@@ -869,7 +936,7 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
     'getStatistics',
     'window',
     'document',
-    `${source}\nreturn { topRow, statFocusLine, attentionStrip, attentionItems, statHead, statDays, setStatDays, refocusWindow, efficiencySectionOf, qualitySectionOf, statDuration, ATTENTION_ITEMS, sectionTargets, statSectionId, statSectionTab, openStatTab, statState, statUpdating, statTabList, refocusTab, concurrencyTooFew };`,
+    `${source}\nreturn { topRow, statFocusLine, attentionStrip, attentionItems, statHead, statDays, setStatDays, refocusWindow, efficiencySectionOf, qualitySectionOf, statDuration, ATTENTION_ITEMS, sectionTargets, statSectionId, statSectionTab, openStatTab, statState, statUpdating, statLoading, statWaiting, statTabNow, statTabList, refocusTab, concurrencyTooFew };`,
   )(
     el,
     (id: string) => el('button', { class: 'room-help', 'data-toggletip-id': id }),
@@ -929,7 +996,7 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
   const withTop = (top: Record<string, any>) => data({ sections: { top: { ...data().sections.top, ...top } } });
 
   describe('the header: one 7d | 14d | 28d window choice', () => {
-    it('three buttons, 14d pressed by default, and the price note with its own "?"', () => {
+    it('three buttons, 14d pressed by default, and the price note without a "?" of its own (STATS-THINKING-BOX-1)', () => {
       const head = S.statHead();
       const group = byClass(head, 'stat-window')[0];
       expect(group.attr.role).toBe('group');
@@ -937,7 +1004,7 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
       expect(buttons.map(text)).toEqual(['7d', '14d', '28d']);
       expect(buttons.map((b) => b.attr['aria-pressed'])).toEqual(['false', 'true', 'false']);
       expect(text(byClass(head, 'stat-price')[0])).toBe('API list price, not your bill');
-      expect(all(head, (x) => x.attr['data-toggletip-id'] != null).map((b) => b.attr['data-toggletip-id'])).toEqual(['stat.window', 'stat.price']);
+      expect(all(head, (x) => x.attr['data-toggletip-id'] != null).map((b) => b.attr['data-toggletip-id'])).toEqual(['stat.window']);
     });
 
     it('a pick is kept in the store and fetches again; the old figures stay until the new ones arrive; a bad saved value is 14', () => {
@@ -1108,16 +1175,46 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
       expect(S.statState(null)).toBeNull();
     });
 
-    it('after a pick: updating, with the old window named, until the new version arrives', () => {
+    // STATS-THINKING-BOX-1: waiting after a pick is the one bar under the window buttons (statLoading), not a line.
+    it('after a pick: no updating line; the bar under the window buttons says it until the new version arrives', () => {
       saved.set('queue-board-stat-days', '14');
       t.stat = { data: data(), version: 'v1', error: null };
       click(all(S.statHead(), (x) => x.attr['data-days'] === '7')[0]);
-      const line = S.statState(t.stat.data);
-      expect(line.attr.role).toBe('status');
-      expect(line.attr['aria-busy']).toBe('true');
-      expect(text(line)).toBe('Updating to the 7-day window … the figures below are the 14-day ones until then.');
+      expect(S.statState(t.stat.data)).toBeNull();
+      const bar = S.statLoading();
+      expect(bar.attr.role).toBe('status');
+      expect(text(bar)).toBe('Fetching the 7-day figures …');
       t.stat.version = 'v7';
-      expect(S.statState({ ...data(), windowDays: 7 })).toBeNull();
+      expect(S.statLoading()).toBeNull();
+    });
+
+    it('statLoading: gone in the same render the chosen window part arrives; stays while it is another window or updating', () => {
+      saved.set('queue-board-stat-days', '28');
+      const tab = S.statTabNow();
+      const part = (days: number, updating = false) => ({ days, version: 'v', data: { x: 1 }, updating });
+      t.stat = { data: data(), version: 'v1', error: null, parts: { summary: part(28), [tab]: part(14) } };
+      expect(text(S.statLoading())).toBe('Fetching the 28-day figures …');
+      t.stat.parts[tab] = part(28, true);
+      expect(S.statLoading()).not.toBeNull();
+      t.stat.parts[tab] = part(28);
+      expect(S.statLoading()).toBeNull();
+      // Another tab still on its way holds no bar: only the tiles and the chosen tab count.
+      t.stat.parts.zzz = part(14, true);
+      expect(S.statWaiting(t.stat.parts, 28, tab, 'v1')).toBe(false);
+      expect(S.statWaiting(null, 28, tab, null)).toBe(true);
+      expect(S.statWaiting(null, 28, tab, 'v1')).toBe(false);
+      t.stat = { data: { x: 1 }, version: 'v1', error: null };
+    });
+
+    it('statLoading: a failed fetch or refresh replaces the bar with its error line, never a bar spinning on', () => {
+      saved.set('queue-board-stat-days', '28');
+      t.stat = { data: data(), version: null, error: 'HTTP 500', parts: {} };
+      expect(S.statLoading()).toBeNull();
+      expect(S.statState(t.stat.data).attr.role).toBe('alert');
+      t.stat = { data: data(), version: null, error: null, parts: { summary: { days: 14, updating: false, stale: { error: 'bad JSON', since: 'x' } } } };
+      expect(S.statLoading()).toBeNull();
+      expect(S.statUpdating().attr.role).toBe('alert');
+      t.stat = { data: { x: 1 }, version: 'v1', error: null };
     });
 
     it('a failed fetch shows even with older figures on the page', () => {
@@ -1132,9 +1229,9 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
     });
 
     // STATS-INSTANT-1 fix round 1 (reviewer-tests#1:M1): a failed server refresh is named, never "Updating …" forever.
-    it('a stale part (the refresh failed on the server) says why and from when; "updating" alone says Updating', () => {
+    it('a stale part (the refresh failed on the server) says why and from when; "updating" alone is the bar, no line', () => {
       t.stat = { data: data(), version: 'v1', error: null, parts: { summary: { updating: true } } };
-      expect(text(S.statUpdating())).toBe('Updating … the figures below are the last ones until the new ones are in.');
+      expect(S.statUpdating()).toBeNull();
       t.stat.parts.cost = { updating: false, stale: { error: 'Unexpected token', since: 'not a date' } };
       const line = S.statUpdating();
       expect(line.attr.role).toBe('alert');

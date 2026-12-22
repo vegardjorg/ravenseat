@@ -31,6 +31,7 @@ const CSP =
   "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 let root = '';
+let env: NodeJS.ProcessEnv = {};
 let board: ChildProcess | null = null;
 let base = '';
 let key = '';
@@ -47,7 +48,7 @@ beforeAll(async () => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-board-serve-'));
   const folder = path.join(root, 'q');
   fs.mkdirSync(folder);
-  const env = {
+  env = {
     ...process.env,
     QUEUE_ROOT: root,
     QUEUE_FOLDER: folder,
@@ -359,6 +360,35 @@ describe('the board server: the settings registry and the weakening rule (plans/
     const lim = await post('/api/setting', { key: 'limits.maxConcurrent', value: '2' });
     expect(lim.status, lim.body.message).toBe(200);
     expect(JSON.parse(fs.readFileSync(path.join(root, 'q', 'queue.json'), 'utf8')).limits.maxConcurrent).toBe(2);
+  }, 60_000);
+
+  it('models.<agent> (STATS-THINKING-BOX-1): Try it writes one role, none puts it back; other names and models are refused', async () => {
+    const saved = fs.readFileSync(configFile(), 'utf8');
+    const before = timeRows().length;
+    const models = () => JSON.parse(fs.readFileSync(configFile(), 'utf8')).models;
+    fs.writeFileSync(configFile(), `${JSON.stringify({ mode: 'lite', models: { triage: 'opus', byClass: { K: 'sonnet' } } })}\n`);
+    try {
+      const set = await post('/api/setting', { key: 'models.track', value: 'sonnet' });
+      expect(set.status, set.body.message).toBe(200);
+      expect(models()).toEqual({ triage: 'opus', byClass: { K: 'sonnet' }, track: 'sonnet' });
+      const written = fs.readFileSync(configFile(), 'utf8');
+      for (const [key, value] of [['models.track', 'gpt'], ['models.byClass', 'opus'], ['models.effortByClass', 'opus'], ['models.byClass.K', 'opus'], ['models', 'opus']])
+        expect((await post('/api/setting', { key, value })).status, `${key}=${value}`).toBe(400);
+      expect(fs.readFileSync(configFile(), 'utf8')).toBe(written);
+      const back = await post('/api/setting', { key: 'models.track', value: 'none' });
+      expect(back.status, back.body.message).toBe(200);
+      expect(models().track).toBe('none');
+      // The same key typed in the CLI: `ravenseat settings set models.<agent>`.
+      expect(await ravenseat(env, 'settings', 'set', 'models.track', 'haiku')).toBe(0);
+      expect(models()).toEqual({ triage: 'opus', byClass: { K: 'sonnet' }, track: 'haiku' });
+      expect(await ravenseat(env, 'settings', 'set', 'models.byClass', 'opus')).toBe(1);
+      expect(await ravenseat(env, 'settings', 'set', 'models.track', 'gpt')).toBe(1);
+      expect(models()).toEqual({ triage: 'opus', byClass: { K: 'sonnet' }, track: 'haiku' });
+      // No guard is weakened, so nothing is logged as one.
+      expect(timeRows()).toHaveLength(before);
+    } finally {
+      fs.writeFileSync(configFile(), saved);
+    }
   }, 60_000);
 
   it('auto-accept with confirm: weaken passes the owner flags to proposals auto on, which writes and logs it', async () => {
