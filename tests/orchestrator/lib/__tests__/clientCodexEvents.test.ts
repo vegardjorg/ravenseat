@@ -48,7 +48,56 @@ describe('the Codex exec event reader', () => {
     ).toThrow(/repeated/);
     const failed = feed([{ type: 'thread.started', thread_id: 't' }, { type: 'error', message: 'boom' }]);
     expect(failed.state).toBe('failed');
-    expect(() => events.reduce(failed, { type: 'turn.completed' })).toThrow(/terminal/);
+    // CLIENT-EVENTS-RESUME-1: a bare error is open, but the order rules still hold: no turn ran, so none can complete.
+    expect(() => events.reduce(failed, { type: 'turn.completed' })).toThrow(/running turn/);
+    const ended = events.reduce(failed, { type: 'turn.failed' });
+    expect(() => events.reduce(ended, { type: 'turn.completed' })).toThrow(/terminal/);
+  });
+
+  describe('CLIENT-EVENTS-RESUME-1: an error is open until the turn ends', () => {
+    const start = run.slice(0, 2);
+    const retry = (n: number) => ({ type: 'error', message: `Reconnecting... ${n}/5` });
+    const usage = { input_tokens: 10, output_tokens: 2, cached_input_tokens: 7 };
+    const after = [run[2], { type: 'turn.completed', usage }];
+
+    it('acceptance 2: items and turn.completed after one or two reconnect errors count, and the run finishes', () => {
+      for (const errors of [[retry(1)], [retry(1), retry(2)]]) {
+        const state = feed([...start, ...errors, ...after]);
+        expect(state).toMatchObject({ state: 'completed', failedBy: null, message: 'RESULT status=PARTIAL', usage: { input: 10, output: 2, cached: 7 } });
+        expect(state).toMatchObject({ error: 'Reconnecting... 1/5' }); // still there to show
+        expect(events.finished(state)).toBe(true);
+        expect(events.finish(state, { exitCode: 0 }).state).toBe('completed');
+      }
+    });
+
+    it('an error before the thread or the turn started does not stop the run either', () => {
+      expect(feed([retry(1), ...run])).toMatchObject({ state: 'completed', session: 'thread-1' });
+      expect(feed([run[0], retry(1), ...run.slice(1)]).state).toBe('completed');
+    });
+
+    it('acceptance 3: an error with no turn.completed after it stays failed with its text, never finished', () => {
+      for (const rest of [[], [run[2]], [{ type: 'something.new' }]]) {
+        const state = feed([...start, retry(1), ...rest]);
+        expect(state).toMatchObject({ state: 'failed', error: 'Reconnecting... 1/5' });
+        expect(events.finished(state)).toBe(false);
+        expect(events.finish(state, { exitCode: 0 })).toMatchObject({ state: 'failed', error: 'Reconnecting... 1/5' });
+      }
+    });
+
+    it('acceptance 4: after an error and a real end, no event changes the outcome', () => {
+      for (const end of [{ type: 'turn.completed' }, { type: 'turn.failed' }]) {
+        const state = feed([...start, retry(1), end]);
+        for (const late of [retry(2), ...run, { type: 'turn.failed' }, { type: 'something.new' }])
+          expect(() => events.reduce(state, late), `${end.type} then ${late.type}`).toThrow(/terminal/);
+      }
+    });
+
+    it('a malformed event after the error throws as it does without one', () => {
+      const state = feed([...start, retry(1)]);
+      expect(() => events.reduce(state, { type: 'item.completed', item: { type: 'agent_message' } })).toThrow(/agent message/);
+      expect(() => events.reduce(state, { type: 'turn.completed', usage: { input_tokens: -1 } })).toThrow(/token usage/);
+      expect(() => events.reduce(state, { type: 'turn.started' })).toThrow(/turn start/);
+    });
   });
 
   it('counts unknown event types instead of dropping them', () => {

@@ -21,6 +21,7 @@ const CLN = require('../../../../plugin/scripts/orchestrator/lib/clientLaunch.js
 const PI = require('../../../../plugin/scripts/orchestrator/lib/pidIdentity.js');
 const CX = require('../../../../plugin/scripts/orchestrator/lib/clients/codex/index.js');
 const AG = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/index.js');
+const AGE = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/events.js');
 const CL = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
@@ -329,6 +330,61 @@ describe('acceptance 2: a soft denial in the output gives a denial line and a PA
     expect(r.denials).toHaveLength(1);
     const lines = AT.outputLines('T', { ...r, attempt: 'a1', file: '/o.jsonl' }, 'rs');
     expect(lines.some((l: string) => /^NOTE T: 1 line\(s\) of the launched antigravity run/.test(l))).toBe(true);
+  });
+
+  describe('CLIENT-EVENTS-RESUME-1: an error is open until the result', () => {
+    const [init, step, result] = AG_CLEAN;
+    const err = (message: string) => ({ type: 'error', message });
+    const feed = (list: object[]) => list.reduce((s, e) => AGE.reduce(s, AGE.parse(JSON.stringify(e))), AGE.initial('a1'));
+
+    it('acceptance 1: one or two errors and then a result give a finished run with that result, and nothing throws', () => {
+      for (const errors of [[err('stream lost')], [err('stream lost'), err('again')]]) {
+        const s = feed([init, ...errors, step, result]);
+        expect(s).toMatchObject({ state: 'completed', message: 'RESULT status=DONE', error: 'stream lost', usage: { input: 100, output: 25, cached: 40 } });
+        expect(AGE.finished(s)).toBe(true);
+        expect(AGE.finish(s, { exitCode: 0 }).state).toBe('completed');
+      }
+      expect(feed([err('early'), ...AG_CLEAN]).state).toBe('completed');
+    });
+
+    it('acceptance 3: an error with no result after it stays failed with its text, never finished', () => {
+      for (const rest of [[], [step], [{ type: 'new_kind' }]]) {
+        const s = feed([init, err('stream lost'), ...rest]);
+        expect(s).toMatchObject({ state: 'failed', error: 'stream lost' });
+        expect(AGE.finished(s)).toBe(false);
+        expect(AGE.finish(s, { exitCode: 0 })).toMatchObject({ state: 'failed', error: 'stream lost' });
+      }
+    });
+
+    it('acceptance 4: after an error and a result, no event changes the outcome', () => {
+      for (const end of [result, { type: 'result', status: 'error' }, { type: 'result', status: 'blocked' }]) {
+        const s = feed([init, err('stream lost'), end]);
+        for (const late of [err('late'), ...AG_CLEAN, { type: 'new_kind' }]) expect(() => AGE.reduce(s, late)).toThrow(/terminal/);
+      }
+    });
+
+    it('a failed result without its own text keeps the error text; a refusal named by an error event still blocks', () => {
+      expect(feed([init, err('stream lost'), { type: 'result', status: 'error' }])).toMatchObject({ state: 'failed', failedBy: 'result', error: 'stream lost' });
+      for (const e of [err('run_command requires user approval'), { type: 'error', error: { message: 'run_command requires user approval' } }])
+        expect(feed([init, e, result])).toMatchObject({ state: 'blocked', softDenied: ['run_command requires user approval'] });
+    });
+
+    it('a malformed event after the error is skipped and counted; the result after it still counts', () => {
+      const bad = { type: 'step_update', usage: { input_tokens: 1, output_tokens: -1 } };
+      expect(() => feed([init, err('stream lost'), bad])).toThrow(/token count/);
+      expect(AG.readOutput(`${jsonl([init, err('stream lost'), bad])}\nnot json\n${jsonl([result])}`)).toMatchObject({ state: 'completed', bad: 2, failure: null });
+    });
+
+    it('receive: a recovered run of either client keeps DONE; one that ends on the error is PARTIAL with the error text', () => {
+      for (const [client, clean] of [['antigravity', AG_CLEAN], ['codex', CX_CLEAN]] as const) {
+        const cut = [...clean.slice(0, 2), err('stream lost')];
+        const read = (stream: object[], lines: string[] = []) => ({ r: TA.outputResult(launchedTask(client, jsonl(stream)), DONE, { log: (l: string) => lines.push(l) }), lines });
+        expect(read([...cut, ...clean.slice(2)]).r).toMatchObject({ status: 'DONE', client_output: { state: 'completed', failure: null } });
+        const ended = read(cut);
+        expect(ended.r.status).toBe('PARTIAL');
+        expect(ended.lines[0]).toMatch(/^CLIENT FAILED T: .*"stream lost"/);
+      }
+    });
   });
 
   it('an unfinished stream is a note, not PARTIAL (the file may still be flushing)', () => {
