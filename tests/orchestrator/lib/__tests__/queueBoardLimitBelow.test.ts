@@ -825,4 +825,65 @@ describe('BOARD-SETTINGS-SPEED-2 Settings fills in the statistics after the rows
       await flush();
       expect(asks()).toBe(before);
     }));
+
+  // SETTINGS-POLL-CAP-1: figures that keep updating are asked for less and less often, and never from a hidden tab.
+  it('the wait between asks grows to a fixed maximum while the figures keep updating, and the mark stays', () =>
+    withTimers(async () => {
+      await reopen();
+      const waits: number[] = [];
+      for (let n = 0; n < 8; n++) {
+        answer({ usageToday: 2.5, models: old, updating: true });
+        await flush();
+        expect(usage()).toMatch(/updating …/);
+        const before = asks();
+        let s = 0;
+        while (asks() === before && s < 200) {
+          vi.advanceTimersByTime(1000);
+          s += 1;
+        }
+        waits.push(s);
+        await flush();
+      }
+      expect(waits).toEqual([4, 4, 4, 8, 16, 32, 60, 60]);
+      answer({ usageToday: 3, models: old });
+      await flush();
+      expect(usage()).not.toMatch(/updating/);
+    }));
+
+  it('a hidden tab asks nothing while the figures update; shown again it asks once, at once', () =>
+    withTimers(async () => {
+      const show = async (hidden: boolean) => {
+        Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+        document.dispatchEvent(new Event('visibilitychange'));
+        await flush();
+      };
+      try {
+        await reopen();
+        answer({ usageToday: 2.5, models: old, updating: true });
+        await flush();
+        const before = asks();
+        // Hidden and shown again before the wait is over: the wait goes on, no extra ask.
+        await show(true);
+        await show(false);
+        expect(asks()).toBe(before);
+        await show(true);
+        vi.advanceTimersByTime(600_000);
+        await flush();
+        expect(asks()).toBe(before);
+        expect(usage()).toMatch(/2\.50 \(updating …\)$/);
+        await show(false);
+        expect(asks()).toBe(before + 1);
+        answer({ usageToday: 2.5, models: old, updating: true });
+        await flush();
+        // Closed while hidden: showing the tab asks nothing.
+        await show(true);
+        vi.advanceTimersByTime(60_000);
+        await flush();
+        (document.getElementById('settings') as HTMLButtonElement).click(); // closes
+        await show(false);
+        expect(asks()).toBe(before + 1);
+      } finally {
+        delete (document as any).hidden;
+      }
+    }));
 });
