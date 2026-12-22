@@ -86,6 +86,7 @@ describe('a link whose own name ends in a dot or a space is followed to its targ
   const data = path.join(main, 'scripts', '.queue');
   fs.mkdirSync(data, { recursive: true });
   for (const f of [path.join(main, 'CLAUDE.md'), path.join(data, 'away.json'), path.join(data, 'queue.json')]) fs.writeFileSync(f, 'x');
+  fs.symlinkSync(main, path.join(main, 'scripts', 'again'), 'junction');
   const platform = process.platform;
 
   it.each(['to-repo.', 'to-repo '])('a folder link named "%s"', (name) => {
@@ -100,6 +101,36 @@ describe('a link whose own name ends in a dot or a space is followed to its targ
     expect.soft(CF.controlKind(`${link}/src/a.ts`, { mainTree: main, platform })).toBeNull();
     expect.soft(AW.guardsFile(inData('notes.json'), data, { platform })).toBeNull();
     expect.soft(WG.assessWrite({ agentType: 'track', filePath: inData('notes.json'), folder: data, platform })).toBeNull();
+  });
+
+  // REVIEW-GATE-GRANT-1: Node opens the link by its odd name and Windows cuts the end of the file name, in one path.
+  it.runIf(platform === 'win32')('Windows: a file name with a cut end behind such a link is the guarded file, an ordinary one is free', () => {
+    const link = path.join(top, 'to-both.');
+    fs.symlinkSync(main, link, 'junction');
+    const where = { mainTree: main, configFile: path.join(main, 'queue.config.json'), scriptsDir: path.join(main, 'plugin'), platform };
+    const kind = (f: string) => CF.controlKind(`${link}/${f}`, where);
+    const awayFile = (f: string) => AW.guardsFile(`${link}/scripts/.queue/${f}`, data, { platform });
+    const guard = (f: string) => WG.assessWrite({ agentType: 'track', filePath: `${link}/scripts/.queue/${f}`, folder: data, platform });
+    for (const s of SUFFIXES) {
+      expect.soft(kind(`CLAUDE.md${s}`), s).toBe('CLAUDE*.md');
+      expect.soft(kind(`queue.config.json${s}`), s).toBe(kind('queue.config.json'));
+      expect.soft(kind(`plugin${s}/a.mjs`), s).toBe("the plugin's scripts");
+      expect.soft(awayFile(`away.json${s}`), s).toBe('away.json');
+      expect.soft(guard(`queue.json${s}`), s).not.toBeNull();
+      // A second link behind the cut name is followed too.
+      expect.soft(kind(`scripts${s}/again/CLAUDE.md`), s).toBe('CLAUDE*.md');
+    }
+    for (const p of ['src/a.test.ts', '.env', 'a b/c.d/e f.json', 'my-away.json', 'away.json.bak', 'docs/CLAUDE.md.txt', '...', 'a/.../b', 'notes.md:x']) {
+      expect.soft(kind(p), p).toBeNull();
+      expect.soft(awayFile(p), p).toBeNull();
+      expect.soft(guard(p), p).toBeNull();
+    }
+  });
+
+  it('an ordinary path has the same forms as before, and on other systems so has an odd one', () => {
+    const file = path.join(main, 'CLAUDE.md');
+    expect(PK.keys(file, { platform })).toEqual([PK.key(file, { platform })]);
+    expect(PK.keys('/no-such/a.md.', { platform: 'linux' })).toEqual([PK.key('/no-such/a.md.', { platform: 'linux' })]);
   });
 
   it('a shell line that goes into the main tree through such a link', () => {

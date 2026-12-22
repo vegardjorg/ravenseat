@@ -22,7 +22,9 @@
 //           or custom-folder migration file the mission names is one too. Logged, listed at receive, and receive starts
 //           reviewer-security with the files named (reviewGrants, reviewGrantBrief). Never when the mission forbids the
 //           file (by path, bare name or folder, forbidsChange) or cannot be read, or the guard registry cannot be read
-//           (reviewGrant): those ask.
+//           (reviewGrant): those ask. A link to such a file, also one only on the task's branch, is a review-grant too
+//           when its own name is granted; a link whose own name asks (.env, or a protected name that needs reviewGrant
+//           and is a link on the task's branch) still asks.
 //   grant   everything else that is plausible for agreed work (a proposal is asked): a free file, a new file in the
 //           code folder, a file the title or mission names, a test file, a doc, a usage or help text, the CHANGELOG, a
 //           file next to an owned file, or any non-guard file under plugin/ or scripts/. merge.autoAgreed off:
@@ -108,8 +110,8 @@ const FOLLOW_ON_TEST = 'follow-on-test';
 const OWN_CHANGELOG = 'own-changelog';
 /** FRICTION-SMALL-1: the rule (and reason code) of a ratchet baseline granted to the task that owns its guard. */
 const BASELINE_GUARD = 'baseline-guard';
-/** A reason a follow-on grant gives (ownedFilesAdd.addFilesPlan logs only these for a free path). */
-const FOLLOW_ON_REASON = /^(follow-on-test|own-changelog|tests-only):/;
+/** The reasons ownedFilesAdd.addFilesPlan logs for a free path: a follow-on grant's, and a link's to a review-grant file. */
+const FOLLOW_ON_REASON = /^(follow-on-test|own-changelog|tests-only|review-grant):/;
 /** OWNED-FILES-AUTO-1: the reason code of a helper, fixture or snapshot that only tests use. */
 const TESTS_ONLY = 'tests-only';
 /** A folder that holds only test files. */
@@ -451,24 +453,45 @@ function repoMission(mission) {
  * GRANT-AUTO-3: the default real-path reader of a decision, (p, { branch }) => the repo-relative path the file really
  * is (the path itself when no link is on the way, or when nothing is there yet), or null when it leads outside the repo
  * or cannot be resolved. `branch` also looks for a link (or a submodule) on the task's own branch when that branch is
- * not checked out here: where it points is not read, so any link there is null.
+ * not checked out here: any link there is null. `follow` with it reads where that link points instead, and gives the path
+ * it leads to in the repo (null when that cannot be read or is not in the repo).
  * @param {object|null} task
- * @param {{ roots?: { main: string, tree: string }, lsTree?: (root: string, branch: string, paths: string[]) => string }} o
+ * @param {{ roots?: { main: string, tree: string }, lsTree?: (root: string, branch: string, paths: string[]) => string,
+ *   linkText?: (root: string, branch: string, p: string) => string|null }} o
  */
-function repoRealPath(task, { roots, lsTree = branchModes } = {}) {
+function repoRealPath(task, { roots, lsTree = branchModes, linkText = branchText } = {}) {
   const branch = typeof task?.branch === 'string' ? task.branch.trim() : '';
-  return (p, { branch: onBranch = false } = {}) => {
+  /** The first link (or submodule) on the way to `p` on the branch, as { mode, path }, or null. */
+  const linkOn = (root, p) => {
+    const parts = p.split('/');
+    const steps = parts.map((_x, i) => parts.slice(0, i + 1).join('/'));
+    // git lists a folder's other entries too when a path below it is asked for, so only the steps themselves count.
+    const links = lsTree(root, branch, steps).split('\0').map((e) => ({ mode: e.slice(0, 6), path: e.slice(e.indexOf('\t') + 1) }));
+    return links.find((e) => /^1[26]0000$/.test(e.mode) && steps.includes(e.path)) ?? null;
+  };
+  /** Where `p` leads on the branch, each link on the way read (at most 8), or null. */
+  const followed = (root, p) => {
+    const { posix } = require('node:path');
+    let at = p;
+    for (let i = 0; i < 8; i++) {
+      const link = linkOn(root, at);
+      if (!link) return at;
+      const text = link.mode === '120000' ? linkText(root, branch, link.path) : null;
+      if (!text || posix.isAbsolute(text)) return null;
+      at = posix.join(posix.dirname(link.path), text, at.slice(link.path.length));
+      if (at === '..' || at.startsWith('../')) return null;
+    }
+    return null;
+  };
+  return (p, { branch: onBranch = false, follow = false } = {}) => {
     try {
       const own = process.env.QUEUE_GIT;
       const r = roots ?? (own ? { main: own, tree: own } : require('./projectRoot.js').roots());
       const here = branch && checkedOutBranch(r.tree) === branch;
       const real = diskReal(here ? r.tree : r.main, p);
       if (real == null || !onBranch || !branch || here) return real;
-      const parts = p.split('/');
-      const steps = parts.map((_x, i) => parts.slice(0, i + 1).join('/'));
-      // git lists a folder's other entries too when a path below it is asked for, so only the steps themselves count.
-      const linked = lsTree(r.main, branch, steps).split('\0').some((e) => /^1[26]0000 /.test(e) && steps.includes(e.slice(e.indexOf('\t') + 1)));
-      return linked ? null : real;
+      if (follow) return followed(r.main, p);
+      return linkOn(r.main, p) ? null : real;
     } catch {
       return null; // error-ignored: fails closed, a path that cannot be resolved asks the owner
     }
@@ -1057,10 +1080,26 @@ function grantDecision(task, path, ctx = {}) {
   const realPath = ctx.realPath ?? repoRealPath(task);
   const real = realPath(s);
   if (real == null) return { decision: ASK, reason: "the path leads outside the repo, or its link cannot be resolved: it needs the owner's yes", rule: 'link' };
-  if (real.toLowerCase() !== s.toLowerCase()) {
-    const d = grantDecision(task, real, { ...ctx, readText, realPath: (p) => p });
+  const isLink = (to) => to != null && to.toLowerCase() !== s.toLowerCase();
+  // A path judged by its own name: its link is not followed again, but one on the task's branch is still seen.
+  const asNamed = { ...ctx, readText, realPath: (p, o = {}) => (o.branch && !o.follow ? realPath(p, { branch: true }) : p) };
+  // REVIEW-GATE-GRANT-1: a link to a review-grant file is one too, so receive and reviewer-security see it.
+  const linkGrant = (to, d) => ({ ...d, reason: `${REVIEW_GRANT_RULE}: a link to ${to}: ${d.reason.slice(REVIEW_GRANT_RULE.length + 2)}` });
+  if (isLink(real)) {
+    const d = grantDecision(task, real, asNamed);
     if (d.decision !== GRANT) return { ...d, reason: `a link to ${real}: ${d.reason}` };
+    if (d.rule === REVIEW_GRANT_RULE) {
+      const own = grantDecision(task, s, asNamed);
+      return own.decision === GRANT ? linkGrant(real, d) : own;
+    }
   }
+  // The same for a link that is only on the task's branch, asked right before a grant by the path's own name. Any other
+  // target, and one that cannot be read, keeps that grant (no new question). A path that is no link costs one git read.
+  const granted = (own) => {
+    const to = realPath(s, { branch: true, follow: true });
+    const d = isLink(to) ? grantDecision(task, to, asNamed) : null;
+    return d?.rule === REVIEW_GRANT_RULE ? linkGrant(to, d) : own;
+  };
   // GRANT-AUTO-3: the text of a mission that is a file, so the rules read what it names and forbids.
   const full = withMissionText(task, readMission ?? repoMission);
   const review = (o = {}) => reviewGrant(full, s, { config, protectedPaths, readText, realPath, ...o });
@@ -1068,13 +1107,13 @@ function grantDecision(task, path, ctx = {}) {
   // GRANT-TIER-1: before the hard ask (CLAUDE.md is a protected bare name on the hard list), a small text edit to an
   // instruction or doc file the mission names is granted from the diff. Its "no" falls through to the rules below.
   const te = textEditCheck(task, s, { diff, protectedPaths, config, readMission });
-  if (te?.grant) return { decision: GRANT, reason: te.reason, rule: TEXT_EDIT_RULE, lines: te.lines };
+  if (te?.grant) return granted({ decision: GRANT, reason: te.reason, rule: TEXT_EDIT_RULE, lines: te.lines });
   const hard = hardReason(s, protectedPaths);
   if (hard) {
     // The exception needs an owner approval on record and a mission that names the file in a sentence that does not
     // forbid changing it (review M1, round 2: "do not touch X" names X to keep it out).
     if (AA.on(config) && ownerApproved(task) && AA.missionNames(full, s) && !forbidsChange(full, s))
-      return { decision: GRANT, reason: `named in the mission of an owner-approved task (${hard})`, rule: 'owner-approved' };
+      return granted({ decision: GRANT, reason: `named in the mission of an owner-approved task (${hard})`, rule: 'owner-approved' });
     // GRANT-AUTO-3: a doc the text-edit rule said no to (te) stays the owner's, as before.
     if (!te && review()) return reviewed(hard);
     return { decision: ASK, reason: `${hard}: it needs the owner's yes`, rule: 'hard' };
@@ -1085,10 +1124,10 @@ function grantDecision(task, path, ctx = {}) {
   // GRANT-FOLLOW-1: the matching test and the own fragment (non-protected only) are granted by rule and logged.
   if (AA.on(config) && AA.agreed(task)) {
     const follow = followOnReason(task, s, protectedPaths, { config, readText });
-    if (follow) return { decision: GRANT, reason: follow, rule: FOLLOW_ON_RULE };
+    if (follow) return granted({ decision: GRANT, reason: follow, rule: FOLLOW_ON_RULE });
   }
   if (!OFA.mustConfirm(s, OFA.protectedList(protectedPaths), { existsAtBase }))
-    return { decision: GRANT, reason: OFA.isProtected(s, protectedPaths) ? 'a new file in the code folder' : 'not protected', rule: 'free' };
+    return granted({ decision: GRANT, reason: OFA.isProtected(s, protectedPaths) ? 'a new file in the code folder' : 'not protected', rule: 'free' });
   if (!AA.on(config)) return { decision: ASK, reason: "merge.autoAgreed off: a protected path needs the owner's yes", rule: 'setting-off' };
   // A proposal (or a cancelled task) is not agreed work: its protected files wait for the owner (review M2, round 2), so
   // a track's own proposal gets no plugin/ file before the owner approves it.
@@ -1098,7 +1137,7 @@ function grantDecision(task, path, ctx = {}) {
   // check (lib/ratchetMerge.js checkBaselinesAtMerge: a lowered count passes, a raised one stops for the owner).
   if (BASELINE.test(s)) {
     const guard = baselineGuard(task, s);
-    if (guard) return { decision: GRANT, reason: `${BASELINE_GUARD}: the ratchet baseline of ${guard}; the merge stops a raised count`, rule: BASELINE_GUARD };
+    if (guard) return granted({ decision: GRANT, reason: `${BASELINE_GUARD}: the ratchet baseline of ${guard}; the merge stops a raised count`, rule: BASELINE_GUARD });
     return { decision: ASK, reason: "a ratchet baseline (*.baseline.json): a loosened one looks like a tightened one; it needs the owner's yes", rule: 'baseline' };
   }
   // OWNED-FILES-AUTO-1 (owner 22.12): a protected auth or RLS file the mission does not name is never granted as
@@ -1108,7 +1147,7 @@ function grantDecision(task, path, ctx = {}) {
   const why = plausibleReason(full, s, { diff });
   if (never) {
     if (ownerApproved(task) && AA.missionNames(full, s) && !forbidsChange(full, s))
-      return { decision: GRANT, reason: `named in the mission of an owner-approved task (${never})`, rule: 'owner-approved' };
+      return granted({ decision: GRANT, reason: `named in the mission of an owner-approved task (${never})`, rule: 'owner-approved' });
     if (!te && review({ anyKind: why != null })) return reviewed(never);
     // ALIAS-READ-1: an alias only main has never turns a grant into a question.
     if (why && never === MAIN_ALIAS_AUTH) return reviewed(never);
@@ -1118,7 +1157,7 @@ function grantDecision(task, path, ctx = {}) {
       return reviewed(`${never}, ${NAMED}`);
     return { decision: ASK, reason: `${never}: never an automatic grant, it needs the owner's yes`, rule: 'never-auto' };
   }
-  if (why) return { decision: GRANT, reason: why, rule: 'plausible' };
+  if (why) return granted({ decision: GRANT, reason: why, rule: 'plausible' });
   if (!te && review()) return reviewed('a protected file the task does not name, test or sit next to');
   return { decision: ASK, reason: "a protected path the task does not name, test or sit next to: it needs the owner's yes", rule: 'not-plausible' };
 }

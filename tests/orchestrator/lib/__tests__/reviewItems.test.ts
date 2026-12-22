@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 /* eslint-disable @typescript-eslint/no-require-imports */
 const R = require('../../../../plugin/scripts/orchestrator/lib/reviewItems.js');
 const RES = require('../../../../plugin/scripts/orchestrator/lib/logic/results.js');
+const MG = require('../../../../plugin/scripts/orchestrator/lib/mergeGuard.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 const NOW = '2026-11-16T10:00:00.000Z';
@@ -501,6 +502,152 @@ describe('the review binding: tip, commit and round', () => {
     expect(R.mergeGate({ ...round1, review_items: [other] }, { tip: A, reports: [own] }).high).toHaveLength(1);
     // The finding joined another reviewer's closed H item (also): it counts as closed.
     expect(R.mergeGate({ ...round1, review_items: [{ ...other, also: ['reviewer#1:H1'] }] }, { tip: A, reports: [own] }).high).toEqual([]);
+  });
+
+  describe('REVIEW-GATE-GRANT-1: only reports of the current commit and round say which HIGHs are open', () => {
+    const own = { type: 'reviewer', time: at(T1, 2), report: high, bound: { sha: A, round: 1 } };
+    const item = R.itemsFromReport(high, { reviewer: 'reviewer', round: 1, sha: A })[0];
+    const closed = { ...item, status: 'closed', disposition: { kind: 'fixed', ref: 'c'.repeat(40) } };
+    const task = { ...round1, review_items: [closed] };
+    const otherHigh = report('FINDINGS H=1 M=0 L=0\nFINDING H1 H fix-round injection @ src/old.ts:3 | raw query');
+    const stops = [{ type: 'reviewer', H: 1 }];
+    const gates = (o: object, reports: object[]) => [R.mergeGate(o, { tip: A, reports }).high, R.doneGate(o, { reports }).high];
+
+    it.each([
+      ['no binding', { bound: null }],
+      ['another commit in the same round', { bound: { sha: B, round: 1 } }],
+      ['an older round', { bound: { sha: A, round: 0 } }],
+      ['no binding, from before the receive', { bound: null, time: at(T1, -5) }],
+    ])('a report with %s adds no open HIGH', (_label, extra) => {
+      const stray = { ...own, report: otherHigh, ...extra };
+      for (const reports of [[own, stray], [stray, own]]) expect(gates(task, reports)).toEqual([[], []]);
+    });
+
+    it('a HIGH of the current commit and round still stops, also when it is not on the task yet', () => {
+      const second = { ...own, report: otherHigh, time: at(T1, 4) };
+      for (const reports of [[own, second], [second, own]]) expect(gates(task, reports)).toEqual([stops, stops]);
+      expect(gates({ ...round1, review_items: [] }, [own])).toEqual([stops, stops]);
+      expect(gates({ ...round1, review_items: [item] }, [own])).toEqual([stops, stops]);
+    });
+
+    describe('the real order: every report is registered as items first, then the gates read the task', () => {
+      const h = (line: number, sev = 'H') => report(`FINDINGS H=0 M=0 L=0\nFINDING ${sev}1 ${sev} fix-round injection @ src/a.ts:${line} | raw query`);
+      const NONE = { type: 'reviewer', time: at(T1, 3), bound: null };
+      const MINE = { type: 'reviewer', time: at(T1, 2), bound: { sha: A, round: 1 } };
+      const register = (o: { review_items?: object[] }, reports: object[]) => ({
+        ...o,
+        review_items: R.mergeItems(o.review_items, reports.flatMap((r) => R.reportItems(o, r)), { now: NOW }).items,
+      });
+      const short = (o: { review_items: { key: string; severity: string; status: string }[] }) => o.review_items.map((x) => `${x.key} ${x.severity} ${x.status}`);
+      const close = (o: { review_items: { key: string }[] }, key: string) => ({
+        ...o,
+        review_items: o.review_items.map((x) => (x.key === key ? { ...x, status: 'closed', disposition: { kind: 'fixed', ref: B } } : x)),
+      });
+
+      it.each([
+        ['no binding', null, 'with no review binding'],
+        ['another commit', { sha: B, round: 1 }, 'for commit bbbbbbbbbbbb, review round 1'],
+        ['an older round', { sha: A, round: 0 }, 'for commit aaaaaaaaaaaa, review round 0'],
+      ])('a HIGH with %s stays as an open MEDIUM that is named, and stops neither gate', (_label, bound, why) => {
+        const reports = [{ ...own, report: clean }, { ...own, report: h(3), bound }];
+        const o = register(round1, reports);
+        expect(gates(o, reports)).toEqual([[], []]);
+        expect(o.review_items).toMatchObject([{ severity: 'M', status: 'open', stray: { why, high: true } }]);
+        expect(MG.reviewItemsSoft(o, {})).toMatch(/1 open review item\(s\) with no high finding/);
+        expect(R.strayLine(o)).toContain(`NOTE review items: A: ${(o.review_items[0] as { key: string }).key} (${why})`);
+        expect(R.itemLine(o.review_items[0])).toContain(`(HIGH in a report ${why})`);
+        expect(R.strayLine(close(o as never, (o.review_items[0] as { key: string }).key))).toBeNull();
+        expect(register(o, reports)).toEqual(o);
+      });
+
+      it('the same HIGH in a report of the reviewed commit stops, whichever report is read first, also after the other was closed', () => {
+        const stray = { ...NONE, report: h(3) };
+        const mine = { ...MINE, report: report('FINDINGS H=1 M=0 L=0\nFINDING H1 H fix-round injection @ src/a.ts:3 | raw query') };
+        for (const reports of [[stray, mine], [mine, stray]]) {
+          const o = register(round1, reports);
+          expect(short(o as never)).toEqual(['reviewer#1:H1 H open']);
+          expect(gates(o, reports)).toEqual([stops, stops]);
+          expect(R.strayLine(o)).toBeNull();
+        }
+        const later = register(close(register(round1, [stray]) as never, 'reviewer#1:H1'), [stray, mine]);
+        expect(short(later as never)).toEqual(['reviewer#1:H1 M closed', 'reviewer#1:r2-H1 H open']);
+        expect(gates(later, [stray, mine])).toEqual([stops, stops]);
+        expect(short(register(later, [stray, mine]) as never)).toEqual(short(later as never));
+      });
+
+      it('it neither raises nor joins a finding of this review, and does not open a fixed one again', () => {
+        const tests = { ...MINE, type: 'reviewer-tests', report: h(3, 'M') };
+        const o = register(round1, [tests, { ...NONE, report: h(3) }]);
+        expect(short(o as never)).toEqual(['reviewer-tests#1:M1 M open', 'reviewer#1:H1 M open']);
+        const fixed = close(register(round1, [{ ...MINE, report: h(3) }]) as never, 'reviewer#1:H1');
+        const again = register({ ...fixed, ...round2, review_items: fixed.review_items } as never, [{ ...NONE, time: at(T2, 3), report: h(3) }]);
+        expect(short(again as never)).toEqual(['reviewer#1:H1 H closed', 'reviewer#2:H1 M open']);
+      });
+
+      it('a HIGH known from an earlier round and not fixed still stops in the next one', () => {
+        const first = { ...MINE, report: h(3) };
+        const known = register(round1, [first]);
+        const reports = [first, { ...own, report: clean, time: at(T2, 2), bound: { sha: B, round: 2 } }];
+        const o = register({ ...round2, review_items: known.review_items } as never, reports);
+        expect(short(o as never)).toEqual(['reviewer#1:H1 H open']);
+        expect(MG.reviewItemsSoft(o, {})).toBeNull();
+        expect(R.refusalLines(o).join('\n')).toContain('reviewer#1:H1 H');
+      });
+
+      describe('reviewer-security#2:M1: a HIGH of an earlier review of the task that ends after the fix round started', () => {
+        const LATE = { ...own, time: at(T2, 1), report: h(3) };
+        const green2 = { ...own, report: clean, time: at(T2, 2), bound: { sha: B, round: 2 } };
+        const next = (rounds: object[] | undefined, reports: object[], o: object = round2) => register({ ...o, review_rounds: rounds } as never, reports);
+
+        it('stays a HIGH that stops until it is closed; the newest review itself is still judged alone', () => {
+          const o = next([{ sha: A, round: 1 }], [LATE, green2]);
+          expect(short(o as never)).toEqual(['reviewer#1:H1 H open']);
+          expect(MG.reviewItemsSoft(o, {})).toBeNull();
+          expect(R.strayLine(o)).toBeNull();
+          expect(R.mergeGate(o, { tip: B, reports: [LATE, green2] })).toMatchObject({ missing: [], high: [] });
+          const done = close(o as never, 'reviewer#1:H1');
+          expect(short(register(done as never, [LATE, green2]) as never)).toEqual(['reviewer#1:H1 H closed']);
+        });
+
+        it.each([
+          ['a commit it was never reviewed at', [{ sha: A, round: 1 }], { sha: 'c'.repeat(40), round: 1 }, 'M'],
+          ['the reviewed commit with another round', [{ sha: A, round: 1 }], { sha: B, round: 1 }, 'M'],
+          ['a round to come', [{ sha: A, round: 1 }], { sha: A, round: 3 }, 'M'],
+          ['no binding', [{ sha: A, round: 1 }], null, 'M'],
+          ['a round from before the reviews were noted', undefined, { sha: A, round: 1 }, 'H'],
+          ['a round before the first noted one', [{ sha: A, round: 2 }], { sha: A, round: 1 }, 'H'],
+        ])('a report for %s', (_label, rounds, bound, severity) => {
+          expect(next(rounds, [{ ...LATE, bound }]).review_items).toMatchObject([{ severity, status: 'open' }]);
+        });
+
+        it('a green later review closes it only when it was on the task before that review began', () => {
+          const o = next([{ sha: A, round: 1 }], [LATE]);
+          const added = (time: string) => ({ ...o, review_items: o.review_items.map((x) => ({ ...x, added: time })) });
+          expect(R.greenDeltaCloses(added(at(T2, 3)), [green2])).toEqual([]);
+          expect(R.greenDeltaCloses(added(at(T2, -1)), [green2]).map((x: { key: string }) => x.key)).toEqual(['reviewer#1:H1']);
+        });
+
+        it('noteReview keeps each review of the task once, and nothing without a commit and a round', () => {
+          const o: { review_rounds?: object[] } = { ...round1 };
+          expect([R.noteReview(o), R.noteReview(o), R.noteReview(o, { sha: B, round: 2 }), R.noteReview(o, { sha: null, round: 2 }), R.noteReview(o, { sha: B, round: null })]).toEqual([true, false, true, false, false]);
+          expect(o.review_rounds).toEqual([{ sha: A, round: 1 }, { sha: B, round: 2 }]);
+          const none = { id: 'A' };
+          expect(R.noteReview(none)).toBe(false);
+          expect(none).toEqual({ id: 'A' });
+        });
+      });
+
+      it('with no recorded review, or a report whose binding was not read, a HIGH is a HIGH as before', () => {
+        expect(R.reportItems({ id: 'A' }, { ...NONE, report: h(3) })).toMatchObject([{ severity: 'H' }]);
+        expect(R.reportItems(round1, { type: 'reviewer', time: at(T1, 3), report: h(3) })[0].stray).toBeUndefined();
+      });
+    });
+
+    it('a report that cannot be read changes nothing', () => {
+      const unread = { ...own, report: null, problem: 'the file could not be read', time: at(T1, 5) };
+      expect(gates(task, [own, unread])).toEqual([[], []]);
+      expect(gates({ ...round1, review_items: [item] }, [own, unread])).toEqual([stops, stops]);
+    });
   });
 
   it('GATE-ROUND-1 (FR-89): round 2 repeating round 1 rejected H1 merges; a repeat of a fixed H1 or a new open H stops', () => {

@@ -28,7 +28,8 @@
 // Every `review-item` call (outside a track worktree) first reads the reviewers' answers in (IN-10 #44), so the items
 // exist before merge and can be closed or deferred there.
 //
-// Used by: queue.mjs (dispatch), cli/merge.mjs (register, gate), cli/run.mjs (resume --reason fix registers).
+// Used by: queue.mjs (dispatch), cli/merge.mjs (register, gate), cli/run.mjs (resume --reason fix registers),
+// cli/merge/receive.mjs (registerBeforeReceive, noteGivenReview).
 // Tested in: __tests__/reviewItemsFlow.test.ts.
 // =============================================================
 
@@ -212,10 +213,42 @@ export function namedDeltaCloses(o, reports) {
 }
 
 /**
+ * REVIEW-GATE-GRANT-1: notes a review of the task (RI.noteReview; without `review` the recorded one), so a HIGH of its
+ * reviewer stops also when it ends after the next receive. Writes the queue only when the review is new.
+ */
+function noteReview(id, review) {
+  const o = read().tasks.find((x) => x.id === id);
+  if (!o || !RI.noteReview({ ...o }, review)) return;
+  edit((queue) => {
+    const t = queue.tasks.find((x) => x.id === id);
+    if (t) RI.noteReview(t, review);
+  });
+}
+
+/** receive, when it writes the reviewer prompts for commit `sha`: their review, noted with the round of their binding. */
+export function noteGivenReview(o, sha) {
+  if (sha) noteReview(o.id, { sha, round: RI.roundOf(o.resumed, new Date().toISOString()) });
+}
+
+/**
+ * receive, before it replaces the last package and records a new review: the reports finished since go on the task, so
+ * their findings reach the next reviewers and a HIGH keeps stopping. Returns the fields receive's copy of the task needs.
+ */
+export function registerBeforeReceive(o) {
+  if (!o.review_package) return {}; // no reviewer has been asked yet
+  registerQuietly(o);
+  const { review_items, review_rounds } = read().tasks.find((x) => x.id === o.id) ?? {};
+  return { ...(review_items ? { review_items } : {}), ...(review_rounds ? { review_rounds } : {}) };
+}
+
+/**
  * Records every finding in the reports as an item on the task (a key already there is left alone). Returns the items
- * added. Passive: says nothing; the done step is where open items are named.
+ * added. Passive: the done step is where open items are named; only a HIGH that does not count as one is named here, on
+ * every call while it is open (RI.strayLine; on stderr, so `review-item --json` stays JSON).
  */
 export function registerReviewItems(id, reports) {
+  // Also with no report yet: a fix round that starts while the reviewer runs is where the review would be forgotten.
+  noteReview(id);
   const withReport = (reports ?? []).filter((r) => r.report);
   if (!withReport.length) return [];
   const named = deltaReports(id, withReport);
@@ -225,14 +258,9 @@ export function registerReviewItems(id, reports) {
     const o = queue.tasks.find((x) => x.id === id);
     if (!o) return [];
     const now = new Date().toISOString();
-    const items = withReport.flatMap((r) =>
-      RI.itemsFromReport(r.report, {
-        reviewer: r.type,
-        // REVIEW-SHA-1: a bound report's own round and commit, so a late reviewer of an earlier round keeps its round.
-        round: RI.reportRound(o, r),
-        sha: RI.reviewedSha(o, r.time, r.bound),
-      }),
-    );
+    // REVIEW-SHA-1: a bound report's own round and commit, so a late reviewer of an earlier round keeps its round.
+    // REVIEW-GATE-GRANT-1: a HIGH of a report that belongs to no review of the task goes on as a MEDIUM (reportItems).
+    const items = withReport.flatMap((r) => RI.reportItems(o, r));
     const m = RI.mergeItems(o.review_items, items, { now });
     // Saved when anything changed, also when a finding only joined an existing item as `also` (that was lost; audit 11.12).
     if (m.added.length || JSON.stringify(m.items) !== JSON.stringify(o.review_items ?? [])) o.review_items = m.items;
@@ -255,6 +283,8 @@ export function registerReviewItems(id, reports) {
       `${id}: ${deltaClosed.length} review item(s) closed by a green delta review: ${deltaClosed.map((x) => `${x.key} fixed ${String(x.disposition?.ref).slice(0, 12)}`).join(', ')}.`,
     );
   }
+  const stray = task && RI.strayLine(task, { cli: CLI });
+  if (stray) console.error(stray);
   // GF-3: with review.catchableBy on, one warning line for new H/M items without catchable_by. Never a stop.
   const FL = require('./lib/findingLine.js');
   const warn = FL.catchableOn(CONFIG) ? FL.catchableWarning(added) : null;

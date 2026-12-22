@@ -74,6 +74,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Undo of a merge whose last steps still run now says to wait for them, a merge stopped by a raised baseline names the flag that carries your yes, and undo of the Antigravity setup refuses a backup copy that changed since the install.
 - The alert for a waiting dialog is no longer cancelled by other messages in the session, the pulse no longer asks for a fix round that is already running or delivered, and an old test that only times out is reported as not run instead of as a changed test.
 - A receive that is running keeps its claim when the disk refuses to read it (a second receive tries for about a second, then names the file in one NOTE), Decisions shows the card that gets the focus when a row is answered elsewhere, and a question about another fix round goes away once you allowed the round with a file grant.
+- A high finding in a report that belongs to no review of the task no longer holds up a merge (it is named and stays open as a medium one), one from an earlier review still does when its reviewer ends after the fix round started, a gate run left behind by a restart no longer counts as running, and a link to a guard file is reviewed like the file itself.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.
@@ -148,6 +149,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat merge` swaps a deleted path in `.ravenseat/guards.json` by itself only for a file the same merge added or changed; any other swap stays an open wiring item with the reason.
 - Your last message keeps its age after a compaction, so the same age rules hold, and a scheduled prompt that comes in mid-turn never counts as your answer or your "push".
 - An Antigravity tool call from a worktree, or from a project your workspace does not name, is refused with one line when its folders belong to two queue projects (your own session with two projects open works as before), and a queue agent's read of a file: URL is checked in its decoded form.
+- On Windows a file name with a trailing dot, a trailing space or a stream suffix is also read as the file Windows opens when it sits behind a link with such a name.
 
 ## 0.33.0 (2026-12-18)
 

@@ -647,9 +647,13 @@ function isNested(env, file) {
   return !!mark?.locks.includes(lockToken(file));
 }
 
-/** The live windows of a store other than `except`: the pid runs and `until` has not passed. */
+/**
+ * The live windows of a store other than `except`: the process that opened it runs and `until` has not passed. A pid that
+ * was handed to another process since is not that process (lib/pidIdentity.js holderAlive, from the window's `started`);
+ * a window with no start time that can be read counts by its pid alone.
+ */
 function liveWindows(file, { except = null, now = Date.now() } = {}) {
-  const { pidAlive } = require('./mergeLock.js');
+  const { holderAlive } = require('./pidIdentity.js');
   const out = [];
   let names = [];
   try {
@@ -662,7 +666,7 @@ function liveWindows(file, { except = null, now = Date.now() } = {}) {
     try {
       const w = JSON.parse(fs.readFileSync(path.join(windowsDir(file), n), 'utf8'));
       const until = Date.parse(w?.until);
-      if (Number.isInteger(w?.pid) && Number.isFinite(until) && until > now && pidAlive(w.pid)) out.push({ id: n.slice(0, -5), ...w });
+      if (Number.isInteger(w?.pid) && Number.isFinite(until) && until > now && holderAlive(w)) out.push({ id: n.slice(0, -5), ...w });
     } catch {
       // error-ignored: a broken or vanished window is not live
     }
@@ -725,11 +729,11 @@ function stateNow(file) {
 }
 
 /**
- * Removes the window files of runs that are gone (review r1 L): the pid does not run, or its `until` passed; then every
+ * Removes the window files of runs that are gone (review r1 L): not live as liveWindows reads it, or `until` passed; then every
  * other file there (a mark, an older version's marker) whose window is gone. Needs no lock.
  */
 function pruneWindows(file, { now = Date.now() } = {}) {
-  const { pidAlive } = require('./mergeLock.js');
+  const { holderAlive } = require('./pidIdentity.js');
   const dir = windowsDir(file);
   let names = [];
   try {
@@ -743,7 +747,7 @@ function pruneWindows(file, { now = Date.now() } = {}) {
       if (n.endsWith('.json')) {
         const w = require('./stateFile.js').parseJson(fs.readFileSync(f, 'utf8'));
         const until = Date.parse(w?.until);
-        if (!Number.isFinite(until) || until <= now || !pidAlive(w?.pid)) fs.rmSync(f, { force: true });
+        if (!Number.isFinite(until) || until <= now || !holderAlive(w)) fs.rmSync(f, { force: true });
       }
     } catch {
       // error-ignored: a broken window is not live anyway (liveWindows)

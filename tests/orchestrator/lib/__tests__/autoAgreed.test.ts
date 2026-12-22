@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 const require = createRequire(import.meta.url);const AA = require('../../../../plugin/scripts/orchestrator/lib/autoAgreed.js');
 const OFA = require('../../../../plugin/scripts/orchestrator/lib/ownedFilesAdd.js');
@@ -344,7 +345,13 @@ describe('queue.mjs question from a queue/ track branch (cli/owner.mjs cmdQuesti
     /** From the main checkout: a track worktree cannot close review items. */
     const defer = (key: string) => runIn(repo, 'review-item', 'TR-1', key, '--batch');
     const place = (...args: string[]) => runIn(repo, 'review-item', 'TR-1', ...args);
-    return { defer, place, rest: () => queue().tasks.slice(1), ask, addFiles: (files: string) => run('edit', 'TR-1', '--add-files', files), questions, task: () => queue().tasks[0], log };
+    /** Changes the first rest task in queue.json, as a start or an older version would have. */
+    const setRest = (change: object) => {
+      const q = queue();
+      Object.assign(q.tasks[1], change);
+      seedQueue(folder, { extra: q });
+    };
+    return { defer, place, setRest, rest:() => queue().tasks.slice(1), ask, addFiles: (files: string) => run('edit', 'TR-1', '--add-files', files), questions, task: () => queue().tasks[0], log };
   };
 
   it('GRANT-AUTO-3: a file question registers only the push guard, one with granted files alone is not registered', () => {
@@ -400,6 +407,20 @@ describe('queue.mjs question from a queue/ track branch (cli/owner.mjs cmdQuesti
     expect(packed.error).toEqual([]);
     expect(packed.new.remarks).toBeUndefined();
     expect(reviewGrantBrief(reviewGrants(packed.new, [], { tasks: queue.tasks }))).toContain(`${guard}, ${gates}`);
+  });
+
+  it('REVIEW-GATE-GRANT-1: review-item records the review-grant of a rest task that has started: it is no other owner of its own file', () => {
+    const { reviewGrants } = require('../../../../plugin/scripts/orchestrator/lib/grantDecision.js');
+    const guard = 'plugin/scripts/orchestrator/hook-write-guard.mjs';
+    const low = (code: string) => ({ key: `reviewer#1:${code}`, code, reviewer: 'reviewer', round: 1, severity: 'L', mark: 'defer', class: 'other', file: guard, line: 1, text: 'a low', status: 'open', disposition: null });
+    const p = setup({}, { status: 'review', review_items: [low('L1'), low('L2')] });
+    expect(p.defer('reviewer#1:L1').status).toBe(0);
+    // Started, and its grant was never recorded (an earlier step stopped halfway).
+    p.setRest({ status: 'running', remarks: [] });
+    const r = p.place('reviewer#1:L2', '--task', 'TR-1-RV1', '--note', 'it fits there');
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toContain(`AUTO-GRANT: TR-1-RV1 got ${guard} as a review-grant`);
+    expect(reviewGrants(p.rest()[0], []).map((g: { path: string }) => g.path)).toEqual([guard]);
   });
 
   it('ALIAS-READ-1: --task and --map into a waiting rest task refuse what --batch refuses, and change nothing', () => {
