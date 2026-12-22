@@ -1,0 +1,1 @@
+Fixed: a receive that is running keeps its claim when the disk refuses to read it, Decisions shows the card that gets the focus when a row is answered elsewhere, and a question about another fix round goes away once you allowed the round with a file grant.
