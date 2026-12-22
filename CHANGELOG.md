@@ -20,6 +20,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A very long time log (over about 130,000 rows) is read whole on the board instead of coming back empty.
 - Settings shows the last usage figures at once, marked "updating", while the statistics rebuild, and never shows another day's amount as used today; missions wrap a heavy tests.runFiles command in `ravenseat heavy`.
 - A usage limit pause ends by itself when the orchestrator session's status line later measures the same window below 100 %, so an early quota reset no longer holds the starts.
+- The precheck counts `go vet` and `cargo clippy` as lint and names a check whose tool is not installed in its final line, and the Checks tab reads gates written as objects (`{ cmd, paths }`).
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.

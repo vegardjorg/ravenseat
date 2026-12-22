@@ -157,4 +157,17 @@ describe('the board key and the kinds the guards use', () => {
     expect(QG.items({ registry: reg, gates: { quick: ['npm run test:guards'], precheck: ['npm run lint'] } })).toEqual([]);
     expect(GR.measuresFor(g1, [{ event: 'gate', time: '2026-11-10T10:00:00Z', gates: ['npm run test:guards'], failed: [] }]).runs).toBe(1);
   });
+
+  it('WEEKEND-LOW-1: a command in an object row ({ cmd, paths }, a precheck\'s { command }) counts like a plain string', () => {
+    const reg = registry([guard()]);
+    const row = { cmd: 'npm run lint', paths: ['src/'] };
+    for (const gates of [{ quick: [row] }, { byClass: { K: [row] } }, { precheck: [{ name: 'lint', command: 'npm run lint' }] }])
+      expect(QG.items({ registry: reg, gates }), JSON.stringify(gates)).toEqual([]);
+    expect(QG.items({ registry: reg, gates: { full: [row] } })).toMatchObject([{ guard: 'G-1', inFull: true }]);
+    // The INFO line does not offer to add a command that is there already.
+    const idle = [{ id: 'G-1', title: 't', command: 'npm run lint', built: '2026-11-01', days: 16 }];
+    expect(QG.idleLines(idle, { quick: [row] })[0]).not.toContain('quick-add');
+    // Odd input gives no command and no error.
+    expect(QG.items({ registry: reg, gates: { quick: [null, 3, {}], precheck: 'x', byClass: { K: 'x' } } })).toHaveLength(1);
+  });
 });

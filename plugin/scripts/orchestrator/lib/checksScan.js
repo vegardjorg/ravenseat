@@ -9,6 +9,7 @@
 //   scan(input)               { ci: [one per CI file], kinds: [one per kind of check found, with where it runs], and the
 //                             project facts below }
 //   A place found through a beta tool (BETA_TOOLS: Oxfmt) carries `beta: true`.
+//   gateCommandsOf(gates)     the commands of the config's gate lists, plain strings and object rows alike
 //   withScriptBody(c, scripts) a command plus the package.json script it runs (also used by lib/dbGuard.js); with the
 //                             workspace packages as a third argument, a command that selects a package uses its scripts
 //
@@ -37,7 +38,7 @@
 // =============================================================
 'use strict';
 
-const { CI_FILES } = require('./controls.js');
+const { CI_FILES, commandsOf } = require('./controls.js');
 
 const RUN = '(?:npm|pnpm|yarn|bun)(?:\\s+run)?\\s+';
 
@@ -318,6 +319,21 @@ function withScriptBody(command, scripts, packages = null) {
 }
 
 /**
+ * The commands of the config's gate lists (quick, full, precheck, then each class of byClass), also of the object rows:
+ * { cmd, paths } in a gate list (lib/gateClass.js), { command } in gates.precheck (lib/gatePrecheck.js).
+ * @param {object|null|undefined} gates config().gates
+ * @param {string[]} [lists] the lists to read
+ * @returns {string[]}
+ */
+function gateCommandsOf(gates, lists = ['quick', 'full', 'precheck', 'byClass']) {
+  const read = {
+    precheck: (v) => (Array.isArray(v) ? require('./gatePrecheck.js').checksFrom({ precheck: v }, () => false).map((c) => c.command) : []),
+    byClass: (v) => (v && typeof v === 'object' ? Object.values(v).flatMap(commandsOf) : []),
+  };
+  return lists.flatMap((k) => (read[k] ?? commandsOf)(gates?.[k]));
+}
+
+/**
  * What the project has. Everything comes in as a value, so the rules can be tested without a disk.
  * @param {{ exists: (f: string) => boolean, read: (f: string) => string|null, list: (dir: string) => string[],
  *   gates?: { quick?: string[], full?: string[] }, checks?: { kind: string, command: string, source: string }[],
@@ -387,17 +403,10 @@ function scan({ exists, read, list, gates = {}, checks = [], migrationsFolder = 
     if (/(?:^|\/)package\.json$/.test(String(c.source)) && hasScriptRow(c.kind, c.source)) continue;
     add(c.kind, { where: 'script', file: c.source, job: null, command: short(c.command) });
   }
-  const byClass = gates.byClass && typeof gates.byClass === 'object' ? Object.values(gates.byClass).flatMap((v) => (Array.isArray(v) ? v : [])) : [];
-  const gateList = [
-    ...(Array.isArray(gates.quick) ? gates.quick : []),
-    ...(Array.isArray(gates.full) ? gates.full : []),
-    ...(Array.isArray(gates.precheck) ? gates.precheck : []),
-    ...byClass,
-  ];
   // A gate that cannot run (lib/kickstart.js unrunnableGates, the check doctor's gates row uses) carries the reason, so
   // it is shown as "configured, but not runnable" and never counts as in place (finding #16).
   const notRunnable = new Map((Array.isArray(unrunnable) ? unrunnable : []).map((u) => [String(u.command ?? '').trim(), u.reason]));
-  for (const c of new Set(gateList.map((g) => String(g ?? '').trim()).filter(Boolean)))
+  for (const c of new Set(gateCommandsOf(gates)))
     for (const kind of classify(withScriptBody(c, scripts, packages)))
       add(kind, { where: 'gate', file: 'queue.config.json', job: null, command: short(c), ...(notRunnable.has(c) ? { notRunnable: notRunnable.get(c) } : {}) });
   for (const [kind, file] of MARKER_FILES) if (exists(file) || list(file).length > 0) add(kind, { where: kind === 'hooks' ? 'hook' : 'config', file, job: null, command: null });
@@ -428,4 +437,4 @@ function scan({ exists, read, list, gates = {}, checks = [], migrationsFolder = 
   };
 }
 
-module.exports = { KINDS, classify, parseWorkflow, scan, withScriptBody, unpinnedUse, localDatabaseOf };
+module.exports = { KINDS, classify, parseWorkflow, scan, gateCommandsOf, withScriptBody, unpinnedUse, localDatabaseOf };

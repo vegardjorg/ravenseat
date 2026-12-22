@@ -233,6 +233,48 @@ describe('no check ran: never PRECHECK GREEN (PL-FINDING-21)', () => {
   });
 });
 
+describe('WEEKEND-LOW-1: go vet and cargo check in the standard checks', () => {
+  const precheck = async (marker: string, changed: string[], tools: string[], more: string[] = []) => {
+    const has = (f: string) => [marker, ...more].includes(f);
+    const f = fakeRun({});
+    const checks = checksFrom({ precheck: null }, has, { hasTool: (n: string) => tools.includes(n) });
+    const r = await runPrecheck({ checks, changed, run: f.run });
+    return { r, ran: f.ran, last: precheckLines(r, { changedCount: changed.length, base: 'main', totalSec: 1 }).at(-1), text: precheckLines(r, { changedCount: changed.length, base: 'main', totalSec: 1 }).join('\n') };
+  };
+  it('a green go vet is the lint of a Go change (kickstart.js calls it lint too): the plain GREEN line', async () => {
+    const p = await precheck('go.mod', ['main.go'], ['go']);
+    expect(p.ran).toEqual(['go vet ./...']);
+    expect(p.r).toMatchObject({ status: 'GREEN', lint: 'ran' });
+    expect(p.last).toMatch(/^PRECHECK GREEN in 1 s: /);
+  });
+  it('cargo check compiles and is no lint, cargo clippy is; the line does not blame a missing eslint', async () => {
+    const p = await precheck('Cargo.toml', ['src/main.rs'], ['cargo']);
+    expect(p.r).toMatchObject({ status: 'GREEN', lint: 'not run' });
+    expect(p.last).toMatch(/WITHOUT LINT/);
+    expect(p.text).not.toMatch(/eslint/);
+    const clippy = await runPrecheck({ checks: checksFrom({ precheck: ['cargo clippy'] }, nothing), changed: ['src/main.rs'], run: fakeRun({}).run });
+    expect(clippy.lint).toBe('ran');
+  });
+  it('go or cargo not installed: the final line names the check that did not run, never a change without code', async () => {
+    for (const [marker, file, name] of [['go.mod', 'main.go', 'go vet'], ['Cargo.toml', 'src/main.rs', 'cargo check']]) {
+      const p = await precheck(marker, [file], []);
+      expect(p.ran).toEqual([]);
+      expect(p.r.status).toBe('NONE');
+      expect(p.last).toContain(`Not run for a missing tool: ${name}.`);
+      expect(p.last).not.toMatch(/Fine for a change without code/);
+    }
+  });
+  it('the other checks green while go is missing: the final line still names go vet, also when eslint ran', async () => {
+    const js = await precheck('go.mod', ['main.go', 'a.js'], [], ['eslint.config.js', 'node_modules/.bin/eslint']);
+    expect(js.r).toMatchObject({ status: 'GREEN', lint: 'ran' });
+    expect(js.last).toMatch(/^PRECHECK GREEN .*Not run for a missing tool: go vet\./);
+    const noLint = await precheck('go.mod', ['main.go', 'a.js'], []);
+    expect(noLint.last).toMatch(/WITHOUT LINT: .*Not run for a missing tool: go vet\./);
+    // No Go file changed: the missing tool does not matter.
+    expect((await precheck('go.mod', ['a.js'], [])).last).not.toMatch(/missing tool/);
+  });
+});
+
 // ---- gates.mjs end to end, in a small git fixture (node --check only, no long runs) ----
 describe('gates.mjs --precheck (end to end)', () => {
   const gates = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'gates.mjs');

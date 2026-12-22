@@ -23,8 +23,6 @@ const COMMAND_MAX = 200;
 const DAY = 86_400_000;
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const text = (v) => (typeof v === 'string' ? v.trim() : '');
-/** The commands of a gates list as trimmed strings (anything else is left out). */
-const listOf = (v) => (Array.isArray(v) ? v.map(text).filter(Boolean) : []);
 
 /** Words without env prefixes (FOO=bar) and command/exec/env in front, joined by single spaces. */
 function plainCommand(command) {
@@ -63,11 +61,8 @@ function commandProblem(command, { deployCommands = [] } = {}) {
  * @returns {{ guard: string, title: string, command: string, task: string|null, inFull: boolean }[]}
  */
 function items({ registry, gates = {}, deployCommands = [] }) {
-  const quick = listOf(gates?.quick);
-  const precheck = listOf(gates?.precheck);
-  const byClass = isObject(gates?.byClass) ? Object.values(gates.byClass).flatMap(listOf) : [];
-  const covered = [...quick, ...precheck, ...byClass];
-  const full = new Set(listOf(gates?.full));
+  const covered = SCAN.gateCommandsOf(gates, ['quick', 'precheck', 'byClass']);
+  const full = new Set(SCAN.gateCommandsOf(gates, ['full']));
   const out = [];
   const seen = new Set();
   for (const g of Array.isArray(registry?.guards) ? registry.guards : []) {
@@ -160,7 +155,7 @@ function idle(registry, rows, { now = Date.now(), days = 7 } = {}) {
  * @param {ReturnType<typeof idle>} list @param {{ cli?: string, quick?: string[] }} [opts]
  */
 function idleLines(list, { cli = 'ravenseat', quick = [] } = {}) {
-  const inQuick = new Set(listOf(quick));
+  const inQuick = new Set(SCAN.gateCommandsOf({ quick }, ['quick']));
   return (list ?? []).map((g) =>
     inQuick.has(g.command)
       ? `INFO: ${g.id} (${g.title}) has 0 runs in ${g.days} days, although "${g.command}" is in gates.quick. Check that the merge gate runs.`
