@@ -272,13 +272,33 @@ describe('FRICTION-READS-1: a PowerShell read with $_ in a block is no write', (
     expect(finding(command), command).toMatchObject(ASKS);
   });
 
-  it('a table with a lone property or a parenthesis still passes, also with options after it', () => {
-    for (const c of [
-      "Get-Process | Select-Object Id, @{n='a';e={$_.Name}} | Where-Object { ($_.Id -gt 1) }",
-      "Get-Process | Select-Object @{n='a';e={ $_.Name }}, @{n='b';e={($_.Id -gt 1)}}",
-      `${EVENTS} -ErrorAction SilentlyContinue -MaxEvents 50 | ${FILTER}`,
-    ])
-      expect(finding(c), c).toBeNull();
+  // Review r2 (reviewer and security H1), the rule: a listed line is a syntax error in bash, or holds only words that are
+  // inert there. A table can set IFS, PATH and the like, and bash then splits `$_` into a command, so a table with no
+  // `{ (…) }` or `(Get-Date).AddHours(n)`, which bash refuses, is never listed: it is read word by word, as on main.
+  it.each([
+    ['IFS in one table', "Get-Process | Select-Object @{n='xrmx-rfxscripts'; IFS='x'; e={ $_.Name }}"],
+    ['IFS in the first of two tables', "Get-Process | Select-Object @{n='a'; IFS='x'; e={$_.Name}}, @{n='xrmx-rfxscripts'; e={ $_.Name }}"],
+    ['IFS in the second of two tables', "Get-Process | Select-Object @{n='xrmx-rfxscripts'}, @{IFS='x'; e={ $_.Name }}"],
+    ['PATH in a table', "Get-Process | Select-Object @{PATH='scripts'; e={ $_.Name }}"],
+    ['a spaced lone property', "Get-Process | Select-Object @{n='a'; e={ $_.Name }}"],
+    ['a spaced lone property beside a table bash refuses', "Get-Process | Select-Object @{n='a';e={ $_.Name }}, @{n='b';e={($_.Id -gt 1)}}"],
+    ['a spaced lone property in a table bash refuses', "Get-Process | Select-Object @{n={($_.Id)}; e={ $_.Name }}"],
+    ['an unspaced lone property', "Get-Process | Select-Object Id, @{n='a';e={$_.Name}} | Where-Object { ($_.Id -gt 1) }"],
+    ['a table of literals', "Get-WinEvent -FilterHashtable @{LogName='System'; IFS='x'} | Where-Object { ($_.Id -eq 1) }"],
+    ['a date bash reads as an array', "Get-WinEvent -FilterHashtable @{LogName='System'; IFS=(Get-Date)} | Where-Object { ($_.Id -eq 1) }"],
+    ['a pipe that is a file name in bash, so the line ends there', 'Get-ChildItem C:\\|\nWhere-Object { ($_.Id -eq 1) }'],
+    ['a carriage return after a pipe, a command word in bash', 'Get-Process |\r\nWhere-Object { ($_.Id -eq 1) }'],
+  ])('a line bash does not refuse, with a word that is not inert there, is not listed: %s: %s', (_why, command) => {
+    expect(finding(command), command).toMatchObject(ASKS);
+  });
+
+  it.each([
+    ['a block with a parenthesis', "Get-Process | Select-Object Id, @{n='a';e={($_.Name)}} | Where-Object { ($_.Id -gt 1) }"],
+    ['a blank before it, and a special name', "Get-Process | Select-Object @{IFS='x';e={ ($_.Name) }}, @{n='b';e={($_.Id -gt 1)}}"],
+    ['a date call, and options after the table', `${EVENTS} -ErrorAction SilentlyContinue -MaxEvents 50 | ${FILTER}`],
+    ['no table: every word is an argument', 'Get-ChildItem C:\\ | Where-Object { !($_.Id -eq 1) }'],
+  ])('a line bash refuses, or with only inert words, passes: %s: %s', (_why, command) => {
+    expect(finding(command), command).toBeNull();
   });
 
   // One way only to read a line: a pattern with two doubles its time per item, and these end in the test's own time-out.
@@ -288,6 +308,8 @@ describe('FRICTION-READS-1: a PowerShell read with $_ in a block is no write', (
     ['a list with a space after the comma', `Get-Process 'a'${", 'a'".repeat(27)} | ${FILTER} | Foo-Bar`],
     ['numbers in a block', `Get-Process | Where-Object { ($_.Id -in ${'1 , '.repeat(200)} 1) & }`],
     ['a table', `Get-Process | Select-Object ${"@{a='b';c='d'}, ".repeat(60)} Id | ${FILTER} | Foo-Bar`],
+    ['a table bash refuses', `Get-Process | Select-Object ${"@{a='b';c='d';e={($_.Id)};f='g'}, ".repeat(40)} Id | ${FILTER} | Foo-Bar`],
+    ['a table with many keys', `Get-Process | Select-Object @{${"a='b' ; ".repeat(150)}c={($_.Id)} & } | Foo-Bar`],
     ['blanks', `Get-Process${' '.repeat(800)}|${' '.repeat(800)}${FILTER} | Foo-Bar`],
   ])('a long line that fails at its end is read to the end and held: %s', (_why, line) => {
     expect(line.length).toBeLessThanOrEqual(2000);

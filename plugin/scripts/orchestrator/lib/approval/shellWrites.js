@@ -1030,27 +1030,35 @@ const STATIC_READ = (() => {
  * Where-Object { ($_.Id -eq 42) } | Select-Object Id`? A block holds only $_ properties (never a method call), literals,
  * numbers, (Get-Date).AddHours(n) and comparison operators, so it runs nothing. Anchored at both ends: any other command,
  * redirect, variable or statement is read as before. The guard is not told which tool runs the line, so it may be one
- * bash runs, and there the list must hold no word it would run as a command (review r1, security H1): no newline but after
- * a pipe, only one backtick (psReadLine), and no `\"`, which ends a string only in PowerShell. A `;` in a table ends a
- * command in bash and `e='b'}` is an assignment, so the next word would be run: a table's block is one lone property or
- * starts with `(` (bash refuses the line), and after a table comes only a pipe, a plain option, another table or the end.
+ * bash runs. The rule (review r1 and r2, H1): a listed line is a syntax error in bash, or holds only words that are inert
+ * there. Do not add a form that is neither, however harmless it looks.
+ * - With a table: a `;` in it ends a command in bash and `IFS='x'` is an assignment, so bash could split `$_` into a
+ *   command. So each table must hold a value bash refuses: a block that starts with `(` (every block in a table does) or a
+ *   (Get-Date).AddHours(n) call. (Get-Date) alone is an array in bash and does not count. After a table comes only a pipe,
+ *   a plain option, another table or the end.
+ * - Without one: only `|` starts a command, and a listed cmdlet follows it; all other words are arguments.
+ * - The line is one command to bash: a newline only after a pipe (no `\|`, a file name in bash, and no carriage return, a
+ *   word there), one backtick at most (psReadLine), and no `\"`, which ends a string only in PowerShell.
  * Every token ends at a boundary, so there is one way to read a line and a failing one stays fast.
  */
 const PS_READ = (() => {
   const literal = '(?:\'[^\'\\r\\n\\u2018-\\u201f]*\'|"(?:(?:[^"$`\\\\\\r\\n\\u2018-\\u201f]|\\\\(?!"))*|`[nrt])")';
   const number = '-?\\d+(?:\\.\\d+)?(?![\\w.])';
-  const date = `\\(Get-Date\\)(?:\\.Add(?:Days|Hours|Minutes)\\(${number}\\))?`;
-  const item = (props) => `\\$_(?:\\.\\w+)${props}(?![\\w.:(\\[])`;
+  const dateCall = `\\(Get-Date\\)\\.Add(?:Days|Hours|Minutes)\\(${number}\\)`;
+  const date = `(?:${dateCall}|\\(Get-Date\\))`;
+  const item = '\\$_(?:\\.\\w+)*(?![\\w.:(\\[])';
   const operator = '-(?:[ic]?(?:eq|ne|gt|ge|lt|le|like|notlike|match|notmatch|contains|notcontains|in|notin|split|replace)|and|or|not)(?![\\w-])';
-  const token = `(?:${item('*')}|${literal}|${number}|${date}|${operator}|\\$(?:true|false|null)(?![\\w.:(\\[])|\\[\\d+\\]|\\((?![ \\t]*\\))|[!),])`;
+  const token = `(?:${item}|${literal}|${number}|${date}|${operator}|\\$(?:true|false|null)(?![\\w.:(\\[])|\\[\\d+\\]|\\((?![ \\t]*\\))|[!),])`;
   const tokens = `(?:[ \\t]*${token})*[ \\t]*\\}`;
-  const value = `(?:${literal}(?:,${literal})*|${number}(?:,${number})*|${date}|\\{[ \\t]*(?:${item('+')}[ \\t]*\\}|(?=\\()${tokens}))`;
-  const table = `@\\{[ \\t]*\\w+=${value}(?:[ \\t]*;[ \\t]*\\w+=${value})*[ \\t]*\\},?(?=\\s*(?:\\||$|-[a-z]+(?:[\\s|]|$)|@\\{))`;
+  const next = '[ \\t]*;[ \\t]*';
+  const plain = `\\w+=(?:${literal}(?:,${literal})*|${number}(?:,${number})*|\\(Get-Date\\)(?!\\.))`;
+  const refused = `\\w+=(?:${dateCall}|\\{[ \\t]*(?=\\()${tokens})`;
+  const table = `@\\{[ \\t]*(?:${plain}${next})*${refused}(?:${next}(?:${plain}|${refused}))*[ \\t]*\\},?(?=\\s*(?:\\||$|-[a-z]+(?:[\\s|]|$)|@\\{))`;
   const arg = `(?:[\\w.,:*\\\\/-]+|${literal}(?:[ \\t]*,[ \\t]*${literal})*(?![ \\t]*,[ \\t]*['"]),?|${table}|\\{${tokens})`;
   const args = `(?:[ \\t]+${arg})*`;
   const source = 'get-(?:winevent|eventlog|process|service|childitem|content|item|ciminstance)';
   const reader = '(?:where-object|where|select-object|sort-object|measure-object|group-object|format-list|format-table|out-string|select-string|convertto-json|convertto-csv)';
-  return new RegExp(`^\\s*${source}${args}(?:[ \\t]*\\|\\s*${reader}${args})*\\s*$`, 'i');
+  return new RegExp(`^[ \\t\\n]*${source}${args}(?:[ \\t]*(?<!\\\\)\\|[ \\t\\n]*${reader}${args})*[ \\t\\n]*$`, 'i');
 })();
 const psReadLine = (text) => text.indexOf('`') === text.lastIndexOf('`') && PS_READ.test(text);
 
