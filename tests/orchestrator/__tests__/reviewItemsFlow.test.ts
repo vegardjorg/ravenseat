@@ -1417,7 +1417,7 @@ describe('reviewer FINDINGS from a file feed the merge gate (CLW-3)', () => {
     expect(m.code).not.toBe(0);
     expect(m.all).toMatch(/HIGH finding\(s\) in the newest review: reviewer H=1/);
     expect(p.g(['rev-parse', 'develop'])).toBe(tip);
-    expect((p.find().review_items ?? []).map((x) => x.key)).toContain('reviewer#1:H1');
+    expect((p.find().review_items ?? []).map((x) => x.key)).toContain('reviewer#1:codex-H1');
   });
 
   it('a bound clean file report passes the gate; a file of a client the host runs as an agent is ignored', () => {
