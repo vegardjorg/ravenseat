@@ -1,0 +1,1 @@
+Added: A new task owns the test file of its source files from the start, and a track gets test files that import its own files without asking; migrations, auth and RLS files and guard tests are never granted automatically.

@@ -33,6 +33,10 @@
 //           protected path, a hard-list file, a red team test, a *.baseline.json or a guard test (tests/guards/ or
 //           a guard-named test such as a hook-*.mjs script's). Another task's fragment is asked
 //           (rule other-changelog), and a protected *.baseline.json is asked, never granted as plausible (rule baseline).
+//           OWNED-FILES-AUTO-1 adds two: a *.test.* or *.spec.* file that imports an owned file (importedOwned), and a
+//           file only tests use (reason "tests-only: ..."). Never a migration, an auth or RLS file or a guard test,
+//           those in the guard registry included (neverAutoReason); a protected one of these is asked (rule never-auto),
+//           a free one is a plain add as before, never an automatic grant.
 //   baseline-guard (FRICTION-SMALL-1): a protected *.baseline.json is granted to agreed work that owns its guard (an
 //           owned <stem>.* next to it) or follows it (an owned source whose test would sit there, followOnSource);
 //           the merge is the check (lib/ratchetMerge.js checkBaselinesAtMerge: a raised count stops for the owner).
@@ -42,8 +46,8 @@
 // ruleGrants (receive applies the text-edit grants). Every automatic grant is logged (time log "files-auto-granted",
 // the remark grantedRemark with by=auto-grant) and listed at receive (AUTO-GRANTED; a text-edit one also GRANTED BY RULE).
 // The push guard and the write guard are not touched: this only decides ownership.
-// Pure but for one read: another task's claim (lib/logic/conflicts.js effectiveClaims) may read its branch diff from
-// git, as fill does (CLAIM-SSOT-1). Tested in tests/orchestrator/lib/__tests__/grantDecision.test.ts and grantTier.test.ts.
+// Pure but for two reads: another task's claim (lib/logic/conflicts.js effectiveClaims) may read its branch diff from
+// git, as fill does (CLAIM-SSOT-1), and a test file's text and the guard registry are read from disk (ctx.readText). Tested in tests/orchestrator/lib/__tests__/grantDecision.test.ts and grantTier.test.ts.
 // =============================================================
 'use strict';
 
@@ -87,7 +91,13 @@ const OWN_CHANGELOG = 'own-changelog';
 /** FRICTION-SMALL-1: the rule (and reason code) of a ratchet baseline granted to the task that owns its guard. */
 const BASELINE_GUARD = 'baseline-guard';
 /** A reason a follow-on grant gives (ownedFilesAdd.addFilesPlan logs only these for a free path). */
-const FOLLOW_ON_REASON = /^(follow-on-test|own-changelog):/;
+const FOLLOW_ON_REASON = /^(follow-on-test|own-changelog|tests-only):/;
+/** OWNED-FILES-AUTO-1: the reason code of a helper, fixture or snapshot that only tests use. */
+const TESTS_ONLY = 'tests-only';
+/** A folder that holds only test files. */
+const TEST_FOLDER = /(^|\/)(__tests__|__snapshots__|__fixtures__|__mocks__|tests?)\//i;
+/** A path with one of these words is an auth or RLS file (pathWords, so "author" is none). */
+const AUTH_WORDS = new Set(['auth', 'authn', 'authz', 'authentication', 'authorization', 'oauth', 'oauth2', 'rls']);
 /** A test file name: <stem>.test.<ext> or <stem>.spec.<ext>. */
 const TEST_NAME = /^(.+)\.(test|spec)\.[cm]?[jt]sx?$/i;
 /** The repo's guard tests (fix round 1, M1): never a follow-on grant. */
@@ -433,8 +443,8 @@ function followOnSource(task, s) {
  * (followOnSource) or the task's own changelog fragment. Never a protected path, a red team test, a *.baseline.json
  * or a guard test (tests/guards/, a GUARD_NAME test name; the hard list is decided before this is asked).
  */
-function followOnReason(task, s, protectedPaths) {
-  if (OFA.isProtected(s, protectedPaths) || RED_TEAM.test(s) || BASELINE.test(s)) return null;
+function followOnReason(task, s, protectedPaths, { config, readText } = {}) {
+  if (OFA.isProtected(s, protectedPaths) || RED_TEAM.test(s) || BASELINE.test(s) || G.isMigrationPath(s)) return null;
   const CF = require('./changelogFrag.js');
   if (CF.isFragment(s)) {
     const own = String(task?.id ?? '').toLowerCase();
@@ -443,8 +453,133 @@ function followOnReason(task, s, protectedPaths) {
   // Fix round 1 (M1): a guard test is guard work: tests/guards/, and a guard-named test (GUARD_NAME: a hook-*.mjs
   // script's test included) keep their earlier decision, never the follow-on label.
   if (GUARD_TESTS.test(s) || GUARD_NAME.test(s.split('/').pop())) return null;
+  // OWNED-FILES-AUTO-1: only a file in a test folder or with a test name goes further, so no other path costs a read.
+  const isTest = TEST_NAME.test(s.split('/').pop());
+  if (!isTest && !TEST_FOLDER.test(s)) return null;
+  if (neverAutoReason(s, { config, readText })) return null;
+  if (!isTest) return `${TESTS_ONLY}: a file only tests use (a helper, fixture or snapshot in a test folder)`;
   const src = followOnSource(task, s);
-  return src ? `${FOLLOW_ON_TEST}: the test of the owned file ${src}` : null;
+  if (src) return `${FOLLOW_ON_TEST}: the test of the owned file ${src}`;
+  const imported = importedOwned(task, s, { readText });
+  return imported ? `${FOLLOW_ON_TEST}: a test that imports the owned file ${imported}` : null;
+}
+
+/**
+ * OWNED-FILES-AUTO-1: the text of a repo file, or null when it is not there; any other read error throws. A track's own
+ * worktree (the current folder's tree) is read before the main tree; `mainOnly` reads the main tree alone (the guard
+ * registry: a track must not take a test off it in its own worktree). QUEUE_GIT (tests) replaces both.
+ */
+function readRepoText(p, { mainOnly = false } = {}) {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  let dirs = [process.env.QUEUE_GIT];
+  if (!dirs[0]) {
+    const r = require('./projectRoot.js').roots();
+    dirs = mainOnly ? [r.main] : [r.tree, r.main];
+  }
+  for (const dir of new Set(dirs.filter(Boolean))) {
+    try {
+      return fs.readFileSync(path.join(dir, p), 'utf8');
+    } catch (e) {
+      if (!['ENOENT', 'ENOTDIR', 'EISDIR'].includes(e?.code)) throw e;
+    }
+  }
+  return null;
+}
+
+/**
+ * OWNED-FILES-AUTO-1: the owned file the test `s` imports directly, or null. Read with lib/contextPack.js (import, export
+ * from, require() and import() with a string literal; relative paths and the aliases in the root tsconfig.json), so it
+ * holds for any project. An owned folder counts. An unreadable test imports nothing: no grant.
+ * @param {{ readText?: (p: string) => string|null }} o readText: the file reader (default readRepoText)
+ */
+function importedOwned(task, s, { readText = readRepoText } = {}) {
+  const owned = (task?.owned_files ?? []).map((e) => OFA.norm(e)).filter(Boolean);
+  if (!owned.length || !TEST_NAME.test(String(s ?? '').split('/').pop())) return null;
+  try {
+    const text = readText(s);
+    if (typeof text !== 'string') return null;
+    const CP = require('./contextPack.js');
+    const specs = CP.importSpecs(text, null, s);
+    const aliased = specs.some((x) => !x.startsWith('.') && !x.startsWith('node:'));
+    const tsPaths = aliased ? CP.parseTsconfigPaths(readText('tsconfig.json') ?? '') : null;
+    const has = (p) => OFA.covered(p, owned);
+    for (const spec of specs) {
+      const hit = CP.resolveRanked(s, spec, has, tsPaths).find((r) => !r.parent);
+      if (hit) return owned.find((e) => OFA.covered(hit.path, [e])) ?? null;
+    }
+  } catch {
+    return null; // error-ignored: a test that cannot be read is not known to import an owned file, so no automatic grant
+  }
+  return null;
+}
+
+/** The words of a path: split at every separator and at a camelCase hump ("useAuth.ts" is use, auth, ts). */
+function pathWords(s) {
+  return String(s ?? '')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+/** The test files the guard registry names (a guard's command or fixture, retired ones too), lower case. Throws on a registry it cannot read. */
+function registeredGuardTests(config, readText) {
+  const GR = require('./guardRegistry.js');
+  const file = OFA.norm(require('./store/families.js').treeFileOf('guards', config ?? {}) || GR.DEFAULT_FILE);
+  const raw = readText ? readText(file) : readRepoText(file, { mainOnly: true });
+  const { registry, error } = GR.parse(raw);
+  if (error) throw new Error(error);
+  const out = new Set();
+  for (const g of registry.guards)
+    for (const t of [g.command, g.fixture])
+      for (const w of typeof t === 'string' ? t.split(/[\s'"`=]+/) : []) if (w) out.add(OFA.norm(w).toLowerCase());
+  return out;
+}
+
+/**
+ * OWNED-FILES-AUTO-1 (owner 22.12, for any project): why a path is never granted automatically, also when it imports an
+ * owned file, or null: a migration, an auth or RLS (row level security) file by a word in its path, and a guard test
+ * (tests/guards/ or one the guard registry names). A registry that cannot be read counts every test as a guard test.
+ * A doc about auth is a doc.
+ */
+function neverAutoReason(p, { config, readText } = {}) {
+  const s = OFA.norm(p);
+  if (G.isMigrationPath(s)) return 'a migration';
+  if (!isDocFile(s)) {
+    const words = pathWords(s);
+    if (words.some((w) => AUTH_WORDS.has(w)) || / row level security /.test(` ${words.join(' ')} `)) return 'an auth or RLS file';
+  }
+  if (GUARD_TESTS.test(s)) return 'a guard test';
+  if (!AA.isTrackTest(s) && !TEST_FOLDER.test(s)) return null;
+  try {
+    return registeredGuardTests(config, readText).has(s.toLowerCase()) ? 'a guard test (named in the guard registry)' : null;
+  } catch {
+    return 'maybe a guard test (the guard registry cannot be read)'; // error-ignored: fails closed, no automatic grant
+  }
+}
+
+/**
+ * OWNED-FILES-AUTO-1 (cli/add.mjs ownTestFiles): why the test `s` goes into the new task's owned_files at add, or null.
+ * It must be the test of ONE owned source by name AND place (followOnSource) or by name and import, and the decision
+ * must grant it: never another active task's file, a hotspot, a guard, red team, auth or RLS test.
+ */
+function testAtAdd(task, s, ctx = {}) {
+  const base = s.split('/').pop();
+  const m = TEST_NAME.exec(base);
+  if (!m || RED_TEAM.test(s) || GUARD_NAME.test(base)) return null;
+  const stem = m[1].toLowerCase();
+  const sources = (task?.owned_files ?? []).map((e) => OFA.norm(e)).filter((e) => {
+    const name = e.toLowerCase().split('/').pop();
+    return SOURCE_EXT.test(name) && !TEST_NAME.test(name) && name.replace(SOURCE_EXT, '') === stem;
+  });
+  // The name first: add asks about every test file of the project, and only a match is worth reading the registry for.
+  if (!sources.length || neverAutoReason(s, ctx)) return null;
+  const src = followOnSource({ owned_files: sources }, s) ?? importedOwned({ owned_files: sources }, s, ctx);
+  if (!src || forbidsChange(task, s)) return null;
+  const d = grantDecision(task, s, ctx);
+  return d.decision === GRANT && d.rule !== 'owned' ? `${FOLLOW_ON_TEST}: the test of the owned file ${src}` : null;
 }
 
 /**
@@ -501,7 +636,7 @@ function heldBy(x) {
  *   instruction or doc file before the hard ask (textEditCheck); without it every caller decides as before.
  * @returns {{ decision: 'grant'|'ask'|'refuse', reason: string, rule: string, lines?: number }}
  */
-function grantDecision(task, path, { tasks = [], protectedPaths, isHotspot = () => false, config, existsAtBase = () => true, diff, readMission } = {}) {
+function grantDecision(task, path, { tasks = [], protectedPaths, isHotspot = () => false, config, existsAtBase = () => true, diff, readMission, readText } = {}) {
   const s = OFA.norm(path);
   const bad = OFA.pathError(s);
   if (bad) return { decision: REFUSE, reason: bad, rule: 'path' };
@@ -529,7 +664,7 @@ function grantDecision(task, path, { tasks = [], protectedPaths, isHotspot = () 
     return { decision: ASK, reason: "another task's changelog fragment: a track writes only changelog.d/<its id>.md; the owner adds it", rule: 'other-changelog' };
   // GRANT-FOLLOW-1: the matching test and the own fragment (non-protected only) are granted by rule and logged.
   if (AA.on(config) && AA.agreed(task)) {
-    const follow = followOnReason(task, s, protectedPaths);
+    const follow = followOnReason(task, s, protectedPaths, { config, readText });
     if (follow) return { decision: GRANT, reason: follow, rule: FOLLOW_ON_RULE };
   }
   if (!OFA.mustConfirm(s, OFA.protectedList(protectedPaths), { existsAtBase }))
@@ -545,6 +680,14 @@ function grantDecision(task, path, { tasks = [], protectedPaths, isHotspot = () 
     const guard = baselineGuard(task, s);
     if (guard) return { decision: GRANT, reason: `${BASELINE_GUARD}: the ratchet baseline of ${guard}; the merge stops a raised count`, rule: BASELINE_GUARD };
     return { decision: ASK, reason: 'a ratchet baseline (*.baseline.json): a loosened one looks like a tightened one; the owner adds it', rule: 'baseline' };
+  }
+  // OWNED-FILES-AUTO-1 (owner 22.12): a protected auth or RLS file or guard test is never granted as plausible, named in
+  // the mission or not; only an owner-approved task whose mission names it, as for the hard list.
+  const never = neverAutoReason(s, { config, readText });
+  if (never) {
+    if (ownerApproved(task) && AA.missionNames(task, s) && !forbidsChange(task, s))
+      return { decision: GRANT, reason: `named in the mission of an owner-approved task (${never})`, rule: 'owner-approved' };
+    return { decision: ASK, reason: `${never}: never an automatic grant, the owner adds it`, rule: 'never-auto' };
   }
   const why = plausibleReason(task, s, { diff });
   if (why) return { decision: GRANT, reason: why, rule: 'plausible' };
@@ -669,5 +812,8 @@ module.exports = {
   baselineGuard,
   BASELINE_GUARD,
   followOnReason,
+  importedOwned,
+  neverAutoReason,
+  testAtAdd,
   otherFragment,
 };

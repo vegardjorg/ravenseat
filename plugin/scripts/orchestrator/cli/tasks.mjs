@@ -32,7 +32,7 @@ import { configSavedLine, guardWeakening, logWeakened } from './settings.mjs';
 import { linkProblems, linkProblemsJson, printLinkWarning } from './taskLinksCheck.mjs';
 import { notBuildingLines } from './notBuilding.mjs';
 import { issueArg } from './issues.mjs';
-import { callerHints, expandOwnedGlobs, newPathsThatExist, takenIdHints } from './add.mjs';
+import { callerHints, expandOwnedGlobs, newPathsThatExist, ownTestFiles, takenIdHints } from './add.mjs';
 
 // Loaded on first use (SPD-6): only `add` needs these, so init, mode and classify skip them. The paths stay static
 // strings, so scripts/test-changed.mjs still follows them; require caches, so a second call costs a lookup.
@@ -408,6 +408,8 @@ export function cmdAdd() {
   // The named protected paths of this add (registerFilesQuestions: granted, refused, named_protected, words; no
   // question since GRANT-TIER-1; the --answer-json key keeps its name).
   let filesQuestions = [];
+  // OWNED-FILES-AUTO-1: the test files this add put in owned_files (cli/add.mjs ownTestFiles).
+  let ownedTests = [];
   // The tasks as they would be stored, for the dry answer.
   const storedOnes = [];
   // FRICTION-SMALL-1: one WARNING line per new dependency on a parked task (the task is added either way).
@@ -577,6 +579,7 @@ export function cmdAdd() {
     // The protected paths a new task names without owning them: granted, refused, or (GRANT-TIER-1) recorded as
     // named_protected for receive to decide from the diff; never a question at add.
     if (!track) filesQuestions = registerFilesQuestions(queue, newOnes);
+    ownedTests = ownTestsAtAdd(queue, storedOnes, newOnes, baseFiles);
     // New tasks must have a project and a feature. If they lack them, that is reported now, not when a later fill stops
     // on them.
     const ids = new Set(newOnes.map((n) => n.id));
@@ -632,6 +635,12 @@ export function cmdAdd() {
   // GRANT-FILTER-1: each automatic grant at add gets its time log row with the reasons (the remark is on the task).
   for (const fq of filesQuestions)
     if (fq.granted?.length) logTime(fq.id, AA_FILES_GRANTED_EVENT, `auto-grant at add: ${fq.granted.map((g) => `${g.path} (${g.reason})`).join(', ')}`);
+  for (const x of ownedTests) {
+    logTime(x.id, AA_FILES_GRANTED_EVENT, `auto-grant at add: ${x.granted.map((g) => `${g.path} (${g.reason})`).join(', ')}`);
+    // The hint lines below read newOnes: a test the task owns now is not named there again.
+    const n = newOnes.find((y) => y.id === x.id);
+    if (n) n.owned_files = [...(n.owned_files ?? []), ...x.granted.map((g) => g.path)];
+  }
   // The finding log (lib/findingSources.js), after the write: a new task that fixes another is a defect after merge,
   // one row per fixed task (the ids only). At most a warning.
   fsrc().record(() => newOnes.flatMap((n) => fsrc().fixLinks({ id: n.id, fixes: FX.fixesList(n.fixes) ?? [] })));
@@ -654,8 +663,9 @@ export function cmdAdd() {
   // a temporary path, an efficiency task without its measurement. Not for a track's proposal (as the start checks).
   // TASKQ-HINTS-1: and the test files that import an owned source file directly (lib/ownershipHints.js testImporterHints).
   const addLines = track
-    ? []
+    ? ownedTests.map((x) => x.line)
     : [
+        ...ownedTests.map((x) => x.line),
         ...addCheckAfter(newOnes, baseFiles),
         ...callerHints(newOnes.map(withMissionText), { ravenseat: CLI }),
         ...(LITE ? [] : require('./lib/ownershipHints.js').testImporterHints(newOnes.map(withMissionText), { root: GIT_ROOT, ravenseat: CLI })),
@@ -918,6 +928,33 @@ function registerFilesQuestions(queue, newOnes) {
     out.push({ id: '(add)', files: [], error: String(e?.message ?? e) }); // error-ignored: the lines only, never the add
   }
   return out;
+}
+
+/**
+ * OWNED-FILES-AUTO-1: the test files of the owned source files go into owned_files at add (cli/add.mjs ownTestFiles),
+ * inside the add's edit. baseFiles is null in lite mode and with planChecks.addChecks off: nothing is added then. A
+ * failure costs the files (the NOTE stays), never the add.
+ */
+function ownTestsAtAdd(queue, stored, newOnes, baseFiles) {
+  if (!baseFiles) return [];
+  try {
+    const H = require('./lib/hotspots.js');
+    const hotspots = H.hotspotsOf(CONFIG);
+    return ownTestFiles(stored, {
+      baseFiles,
+      tasks: queue.tasks,
+      protectedPaths: autoAcceptContext(queue).protectedPaths,
+      isHotspot: (p) => H.isHotspot(p, hotspots),
+      config: CONFIG,
+      root: GIT_ROOT,
+      // The stored mission may be a file path by now (moveLongMission); newOnes keeps the text.
+      missionOf: (t) => withMissionText(newOnes.find((n) => n?.id === t.id) ?? t).mission,
+      ravenseat: CLI,
+    });
+  } catch (e) {
+    console.error(`NOTE: the test files of the owned source files were not added (${e?.message ?? e}).`);
+    return []; // error-ignored: said on stderr; the add goes on and the NOTE names the test files
+  }
 }
 
 /**
