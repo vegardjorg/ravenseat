@@ -237,7 +237,8 @@ function el(tag, attr, ...children) {
     else if (k.startsWith('--')) e.style.setProperty(k, v);
     else e.setAttribute(k, v === true ? '' : v);
   }
-  for (const b of children.flat()) if (b != null && b !== false) e.append(b);
+  // Flattened at every depth: append() would turn an array that is left into text ("[object HTMLElement]").
+  for (const b of children.flat(Infinity)) if (b != null && b !== false) e.append(b);
   return e;
 }
 

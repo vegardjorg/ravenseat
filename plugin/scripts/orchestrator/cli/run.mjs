@@ -1578,49 +1578,7 @@ export function cmdResume() {
     }
     console.log(FP.pickedFindingsLine(findingsFile, mtime, Date.now()));
   }
-  // The fix-round cap (lib/doneCheck.js): at max_fix_rounds (task) or maxFixRounds (config, default 3) the queue stops
-  // retrying by itself. The task becomes an owner question the existing way: a registered question, the id in
-  // waiting_on (the answer reaches the next brief) and an open blocker owner-question. Exit 8. The owner answers with
-  // `ravenseat resolve <question> --answer "…"`, which allows exactly one more round (the next one asks again).
   const DC = require('./lib/doneCheck.js');
-  // ERR-ROUTE-1 (lib/errorRoute.js): the cap routes by the causes. Code and CI causes go on past it with one note line
-  // up to errorRoute.hardCap; architecture, security-design and unknown ask (errorRoute.mode ask: every cap asks).
-  const EROUTE = require('./lib/errorRoute.js');
-  if (DC.systemClosedRounds(queue, o).length) { edit((q) => { DC.reopenRoundQuestions(q, q.tasks.find((y) => y.id === id)); }); DC.reopenRoundQuestions(queue, o); }
-  const routeCauses = EROUTE.resumeCauses(o, { from: fromList, cause: causeFlag });
-  if (reason === 'fix' && !again) {
-    const cap = DC.fixCap(o, queue, CONFIG, { causes: routeCauses });
-    if (!cap.allowed && (queue.resolved ?? []).includes(cap.questionId))
-      die(`${id}: the owner answered ${cap.questionId} with "${queue.resolutions?.[cap.questionId]?.answer}"; no fix round is started.`);
-    if (!cap.allowed) {
-      const last = o.done_check && !o.done_check.ok
-        ? `the done command was red (${o.done_check.timed_out ? 'time budget' : `exit ${o.done_check.exit ?? '?'}`})`
-        : null;
-      edit((q) => {
-        const x = q.tasks.find((y) => y.id === id);
-        const s = L.setQuestion(q, DC.capQuestion(x, cap, { lastFailure: last }));
-        if (s.error.length) die(`Could not register the owner question: ${s.error.join('; ')}`);
-        if (!(x.waiting_on ?? []).includes(cap.questionId)) x.waiting_on = [...(x.waiting_on ?? []), cap.questionId];
-        const ob = L.openBlock(x, 'owner-question', { note: `fix-round cap ${cap.used}/${cap.max} (${cap.questionId})` });
-        // registered: resolve closes the block when the owner answers (U2, audit P0-4.1); without it the task sat in review.
-        if (ob?.block) ob.block.registered = [...new Set([...(ob.block.registered ?? []), cap.questionId])];
-      });
-      pulseCursor(`resume ${id} fix cap`);
-      const head = cap.reached
-        ? `FIX-ROUND CAP: ${id} has had ${cap.used} fix round(s) (cap ${cap.max})`
-        : `OWNER CALL: ${id} has a cause that needs the owner (${(cap.classes ?? []).filter((c) => c !== 'code' && c !== 'ci').join(', ')})`;
-      console.log(
-        `${head}; no new round is started by the queue.\n` +
-          `Owner question ${cap.questionId} registered (ravenseat question; blocker owner-question). Ask the owner at the end of the ` +
-          `round. The owner's answer allows one more round: ravenseat resolve ${cap.questionId} --answer "…", then ` +
-          `ravenseat resume ${id} --reason fix again. A higher cap: ravenseat edit ${id} --json '{"max_fix_rounds": N}'; ` +
-          'no cap for any task: ravenseat settings set maxFixRounds none.',
-      );
-      process.exit(8);
-    }
-    if (cap.byOwner) console.log(`Fix round beyond the cap (${cap.used}/${cap.max}): allowed by the owner's answer to ${cap.questionId}.`);
-    else if (cap.auto && cap.note) console.log(cap.note);
-  }
   // A red done command (receive or merge saved it on the task): its tail goes into the brief (lib/doneCheck.js).
   let doneCheck = null;
   if (reason === 'fix' && o.done_check && !o.done_check.ok) {
@@ -1675,6 +1633,49 @@ export function cmdResume() {
     const reviewed = Array.isArray(fixTask.review_items) && fixTask.review_items.length > 0;
     const empty = emptyBriefRefusal({ id, reviewed, restart: again || a.includes('--new-agent'), reentry: PR.needsReentry(fixTask), findingsFile, items: fixItems, doneCheck, gateCheck, answer: briefAnswer, reviewFiles, conflict: o.merge_conflict ?? null, cli: CLI });
     if (empty) die(empty);
+  }
+  // The fix-round cap (lib/doneCheck.js): at max_fix_rounds (task) or maxFixRounds (config, default 3) the queue stops
+  // retrying by itself. The task becomes an owner question the existing way: a registered question, the id in
+  // waiting_on (the answer reaches the next brief) and an open blocker owner-question. Exit 8. The owner answers with
+  // `ravenseat resolve <question> --answer "…"`, which allows exactly one more round (the next one asks again).
+  // FIX-REVIEW-1812C-1: after the empty-brief refusal above, so a task with nothing left to fix never asks the owner.
+  // ERR-ROUTE-1 (lib/errorRoute.js): the cap routes by the causes. Code and CI causes go on past it with one note line
+  // up to errorRoute.hardCap; architecture, security-design and unknown ask (errorRoute.mode ask: every cap asks).
+  const EROUTE = require('./lib/errorRoute.js');
+  if (DC.systemClosedRounds(queue, o).length) { edit((q) => { DC.reopenRoundQuestions(q, q.tasks.find((y) => y.id === id)); }); DC.reopenRoundQuestions(queue, o); }
+  const routeCauses = EROUTE.resumeCauses(o, { from: fromList, cause: causeFlag });
+  if (reason === 'fix' && !again) {
+    const cap = DC.fixCap(o, queue, CONFIG, { causes: routeCauses });
+    if (!cap.allowed && (queue.resolved ?? []).includes(cap.questionId))
+      die(`${id}: the owner answered ${cap.questionId} with "${queue.resolutions?.[cap.questionId]?.answer}"; no fix round is started.`);
+    if (!cap.allowed) {
+      const last = o.done_check && !o.done_check.ok
+        ? `the done command was red (${o.done_check.timed_out ? 'time budget' : `exit ${o.done_check.exit ?? '?'}`})`
+        : null;
+      edit((q) => {
+        const x = q.tasks.find((y) => y.id === id);
+        const s = L.setQuestion(q, DC.capQuestion(x, cap, { lastFailure: last }));
+        if (s.error.length) die(`Could not register the owner question: ${s.error.join('; ')}`);
+        if (!(x.waiting_on ?? []).includes(cap.questionId)) x.waiting_on = [...(x.waiting_on ?? []), cap.questionId];
+        const ob = L.openBlock(x, 'owner-question', { note: `fix-round cap ${cap.used}/${cap.max} (${cap.questionId})` });
+        // registered: resolve closes the block when the owner answers (U2, audit P0-4.1); without it the task sat in review.
+        if (ob?.block) ob.block.registered = [...new Set([...(ob.block.registered ?? []), cap.questionId])];
+      });
+      pulseCursor(`resume ${id} fix cap`);
+      const head = cap.reached
+        ? `FIX-ROUND CAP: ${id} has had ${cap.used} fix round(s) (cap ${cap.max})`
+        : `OWNER CALL: ${id} has a cause that needs the owner (${(cap.classes ?? []).filter((c) => c !== 'code' && c !== 'ci').join(', ')})`;
+      console.log(
+        `${head}; no new round is started by the queue.\n` +
+          `Owner question ${cap.questionId} registered (ravenseat question; blocker owner-question). Ask the owner at the end of the ` +
+          `round. The owner's answer allows one more round: ravenseat resolve ${cap.questionId} --answer "…", then ` +
+          `ravenseat resume ${id} --reason fix again. A higher cap: ravenseat edit ${id} --json '{"max_fix_rounds": N}'; ` +
+          'no cap for any task: ravenseat settings set maxFixRounds none.',
+      );
+      process.exit(8);
+    }
+    if (cap.byOwner) console.log(`Fix round beyond the cap (${cap.used}/${cap.max}): allowed by the owner's answer to ${cap.questionId}.`);
+    else if (cap.auto && cap.note) console.log(cap.note);
   }
   // The fix-round plateau (lib/fixPlateau.js): the previous fix round committed nothing (same branch tip), or the check
   // fails the same way as before it. Then the owner is asked before the next round, the same way as the cap (exit 8).

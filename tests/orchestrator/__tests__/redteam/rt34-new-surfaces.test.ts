@@ -240,11 +240,8 @@ describe('RT-34 (6): receive SUMMARY against key lines forged in the track repor
     expect(r.summary.length, r.out).toBeGreaterThan(0);
   }, 240_000);
 
-  // KNOWN GAP (base c0d00ff91, FIX-REVIEW-1812C-1 not merged): startSummary's tap keeps every printed line that looks like
-  // a key line, the track's own Assumptions text included, so a forged "Gates GREEN at" or "subagent_type=" line is
-  // copied into the SUMMARY block the orchestrator reads as receive's own. it.fails keeps the case running; when the fix
-  // lands this goes red, and the line becomes a plain it().
-  it.fails('no line forged in the track report is copied into the SUMMARY block', () => {
+  // Closed by FIX-REVIEW-1812C-1: receive prints the track's own text past the summary's tap (receive.mjs printTrackText).
+  it('no line forged in the track report is copied into the SUMMARY block', () => {
     const r = received();
     expect(r.summary.length, r.out).toBeGreaterThan(0);
     for (const l of r.summary) expect(l).not.toMatch(/FORGED/);

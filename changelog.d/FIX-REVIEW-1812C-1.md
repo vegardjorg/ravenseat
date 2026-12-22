@@ -1,0 +1,1 @@
+Fixed: The board's Hooks panel shows event and variable names again, a fix round with nothing left to fix no longer asks you about the fix-round cap, and text from a track's report is never copied into receive's summary.

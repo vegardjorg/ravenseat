@@ -1180,6 +1180,29 @@ describe('resume --reason fix with open review items and no findings file', () =
     ];
   };
 
+  // FIX-REVIEW-1812C-1 (M1): the cap ran first, so a task with nothing left to fix got a false owner question (exit 8).
+  it('at max_fix_rounds with no open item: NO FIX ROUND, no cap question, and queue.json is untouched', () => {
+    const p = project();
+    const file = path.join(p.folder, 'queue.json');
+    const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+    closedOnly(q);
+    q.tasks[0].max_fix_rounds = 1;
+    q.tasks[0].resumed = [{ round: 1, reason: 'fix', time: '2026-12-18T10:00:00.000Z' }];
+    fs.writeFileSync(file, JSON.stringify(q));
+    const before = fs.readFileSync(file, 'utf8');
+    const r = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(r.all).toMatch(/NO FIX ROUND: A has no open review item/);
+    expect(r.all).not.toMatch(/FIX-ROUND CAP/);
+    expect(r.code).toBe(1);
+    expect(fs.readFileSync(file, 'utf8')).toBe(before);
+    // With an open item the cap still asks the owner.
+    q.tasks[0].review_items[0] = { ...(q.tasks[0].review_items as object[])[0], status: 'open', disposition: null };
+    fs.writeFileSync(file, JSON.stringify(q));
+    const capped = p.run(['resume', 'A', '--reason', 'fix']);
+    expect(capped.code, capped.all).toBe(8);
+    expect(capped.all).toMatch(/FIX-ROUND CAP: A has had 1 fix round/);
+  });
+
   // KS-S61 review (reviewer-tests#2:M1): a task back from a park may have its conflict found by the re-entry check, which
   // runs after the refusal point, so a re-entry is never refused.
   it('a reviewed task with every item closed but back from a park (reentry) is not refused', () => {

@@ -205,7 +205,12 @@ export function run({ input, git = gitText, cwd = process.cwd(), env = process.e
       lines = null; // unknown size: never approved
     }
   }
-  return answerFor(e?.task, { lines, protectedPaths: projectProtected(root, env) });
+  try {
+    return answerFor(e?.task, { lines, protectedPaths: projectProtected(root, env) });
+  } catch {
+    // A field of the wrong type (a projectRoot that is no text): never approved, and the hook still answers.
+    return { note: 'auto-approve-rules: the payload could not be checked, not approved' };
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

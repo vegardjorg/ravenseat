@@ -258,8 +258,49 @@ const codes = (n: unknown): string[] => {
 };
 
 /**
- * board/hooks.js with its browser globals stubbed (no DOM, no server): el() builds plain nodes, the panel records each
- * draw, and `shows` says what the panel holds ("hooks" after a hooks draw; a test sets "card" to navigate away).
+ * A document stand-in for the board's own el(): its nodes keep what el() sets (Node above), and append() does what the
+ * browser's does with a value that is no node: it becomes text (an array with an element in it gives
+ * ",[object HTMLElement]").
+ */
+const fakeDocument = {
+  getElementById: () => null,
+  createElement: (tag: string) => {
+    const attrs: Record<string, unknown> = {};
+    const children: unknown[] = [];
+    return {
+      tag,
+      attrs,
+      children,
+      style: { setProperty: () => undefined },
+      addEventListener: () => undefined,
+      setAttribute: (k: string, v: unknown) => void (attrs[k] = v),
+      append: (x: unknown) => void children.push(x && typeof x === 'object' && 'tag' in x ? x : String(x)),
+      set className(v: string) {
+        attrs.class = v;
+      },
+      set textContent(v: string) {
+        attrs.text = v;
+      },
+      get id() {
+        return attrs.id;
+      },
+      toString: () => '[object HTMLElement]',
+    };
+  },
+};
+/** The real el() of board/core.js, cut out of the script (the rest of it needs the whole page). */
+const realEl = (() => {
+  const src = fs.readFileSync(path.join(ORCH, 'queue-board', 'board', 'core.js'), 'utf8').replace(/\r\n/g, '\n');
+  const cut = /^function el\([\s\S]*?\n\}\n/m.exec(src);
+  if (!cut) throw new Error('el() not found in board/core.js');
+  // eslint-disable-next-line @typescript-eslint/no-implied-eval
+  return new Function('document', `${cut[0]}\nreturn el;`)(fakeDocument) as (tag: string, attrs: object | null, ...children: unknown[]) => Node;
+})();
+
+/**
+ * board/hooks.js with its browser globals stubbed (no DOM, no server): the real el() on the document stand-in, the panel
+ * records each draw, and `shows` says what the panel holds ("hooks" after a hooks draw; a test sets "card" to navigate
+ * away).
  */
 function boardPage(get: () => Promise<unknown>) {
   const drawn: unknown[][] = [];
@@ -273,18 +314,12 @@ function boardPage(get: () => Promise<unknown>) {
       panel.shows = 'hooks';
     },
   };
-  const el = (tag: string, attrs: Record<string, unknown> | null, ...children: unknown[]) => ({
-    tag,
-    attrs: attrs ?? {},
-    children: children.flat(Infinity).filter((c) => c != null),
-    addEventListener: () => undefined,
-  });
   const api = async (_url: string, body?: unknown) => (body ? { ok: true } : get());
   const noop = () => undefined;
   const src = fs.readFileSync(path.join(ORCH, 'queue-board', 'board', 'hooks.js'), 'utf8');
   // eslint-disable-next-line @typescript-eslint/no-implied-eval
   const make = new Function('api', 'message', 'panel', 'document', 'el', 'icon', 'closePanel', 'openSettings', 'demoOn', 't', 'showPanel', `${src}\n;return { setHook, openHooks, hookSampleView, hooksView };`);
-  const page = make(api, noop, panel, { getElementById: () => null }, el, () => ({ tag: 'svg', attrs: {}, children: [] }), noop, noop, () => false, {}, noop);
+  const page = make(api, noop, panel, fakeDocument, realEl, () => ({ tag: 'svg', attrs: {}, children: [] }), noop, noop, () => false, {}, noop);
   return { page, panel, drawn };
 }
 
@@ -314,6 +349,26 @@ describe('multi-event samples on the board', () => {
     expect(texts(row).join('')).toContain('On for this project (task.added, after.merge, after.push)');
     // An older server with `event` only still draws its one event.
     expect(V.hooksView({ ok: true, samples: [{ name: 'x', event: 'queue.idle', env: [] }], own: [] }).samples[0].events).toEqual(['queue.idle']);
+  });
+});
+
+// FIX-REVIEW-1812C-1 (H1): the browser showed ",[object HTMLElement]" where the event and env names belong.
+describe('event and env names in the Hooks panel, drawn with the real el()', () => {
+  it('are code elements with separators between them, never "[object HTMLElement]" text', () => {
+    const p = project();
+    const view = V.hooksView(hooksList({ ...p, env: { LINEAR_API_KEY: 'fake-key' } })).samples.find((x: { name: string }) => x.name === 'linear-sync');
+    const row = boardPage(async () => null).page.hookSampleView(view);
+    expect(texts(row).join('')).not.toContain('[object');
+    expect(texts(row.children[0]).join('')).toContain('task.added, after.merge, after.push');
+    expect(view.env.length).toBeGreaterThan(1);
+    expect(codes(row)).toEqual(['task.added', 'after.merge', 'after.push', ...view.env.map((e: { name: string }) => e.name)]);
+    expect(texts(row).join('')).toContain('LINEAR_API_KEY (set), ');
+  });
+
+  it('el() flattens children at any depth and leaves null and false out', () => {
+    const e = realEl('p', null, 'a', [null, ['b', [realEl('code', { text: 'c' }), false]]]);
+    expect(texts(e)).toEqual(['a', 'b', 'c']);
+    expect(codes(e)).toEqual(['c']);
   });
 });
 
