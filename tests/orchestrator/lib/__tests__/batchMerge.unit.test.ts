@@ -562,6 +562,49 @@ describe('RV-BM2: the pure verdict rules', () => {
     expect(BM.gateVerdict({ code: 1, out: 'npm test   RED 3 s: expected "STALLED: x" to be ...' }).notRun).toBeUndefined();
   });
 
+  // OVERLOAD-RED-1: the closing lines are cli/gates/overload.mjs overloadClosing's own.
+  const overloaded = 'node suite.mjs stopped itself on an overloaded machine (3 tests hit their time limit)';
+  const redLint = [
+    'node lint.mjs                      RED 1 s: error: unused variable',
+    'node suite.mjs                     OVERLOADED 9 s: 3 tests hit their time limit; it stopped itself, not completed, not red',
+    `RED: 1 of 3 gate(s) --full failed, and ${overloaded}, 1 not started after it (10 s)`,
+    'Red test files: unknown (the output does not account for every failure), see x.',
+  ].join('\n');
+  const overloadAlone = `RED: ${overloaded} for the second time in a row on this code, 1 not started after it: red, not unverified. The tests it stopped on may hang because of the change (9 s)`;
+  const batchOf = (out: string) => {
+    let n = 0;
+    const git = (args: string[]) => {
+      if (args[0] === 'merge-tree') return { code: 0, out: `${'a'.repeat(40)}\u0000`, err: '' };
+      if (args[0] === 'commit-tree') return { code: 0, out: `${String(++n).padStart(40, '0')}\n`, err: '' };
+      return { code: 0, out: '', err: '' };
+    };
+    const lines: string[] = [];
+    const candidates = ['T1', 'T2'].map((id, i) => ({ id, branch: `queue/${id}`, tip: `t${i + 1}` }));
+    const base = 'b'.repeat(40);
+    let gates = 0;
+    const gate = (sha: string) => (gates++, sha === base ? { ok: true } : BM.gateVerdict({ code: 1, out }));
+    const r = BM.runBatch({ git, base, candidates, gate, setup: { ...BM.setupOf({}), maxRounds: 1 }, log: (l: string) => lines.push(l) });
+    return { r, gates, lines };
+  };
+
+  it('a red linter before the overload stop is a red batch verdict that names the linter', () => {
+    const v = BM.gateVerdict({ code: 1, out: redLint });
+    expect(v).toEqual({ ok: false, failed: ['node lint.mjs'], files: [], complete: false, commands: [] });
+    // A red the lines do not account for (a gate that went green on a rerun keeps its RED line) is still red, without a guess.
+    expect(BM.gateVerdict({ code: 1, out: `npm test   RED 3 s: x\n${redLint}` })).toEqual({ ok: false, failed: [], files: [], complete: false, commands: [] });
+    const { r, lines } = batchOf(redLint);
+    expect(lines.find((l) => l.startsWith('RED batch tip'))).toContain('red gate: node lint.mjs');
+    expect(r.culprits.map((c: { id: string }) => c.id)).toEqual(['T1']);
+  });
+
+  it('an overload stop alone gives no verdict, starts no culprit search and holds the tasks', () => {
+    expect(BM.gateVerdict({ code: 1, out: overloadAlone }).notRun).toMatch(/overloaded machine again/);
+    const { r, gates } = batchOf(overloadAlone);
+    expect(gates).toBe(1);
+    expect(r).toMatchObject({ landed: [], culprits: [], noVerdict: true });
+    expect(r.waiting.map((w: { id: string }) => w.id)).toEqual(['T1', 'T2']);
+  });
+
   it('filesVerdict: 0 green, a cut-off run or an exit that is no verdict null, any other exit red', async () => {
     expect(BM.filesVerdict(0)).toBe(false);
     expect(BM.filesVerdict(1)).toBe(true);
