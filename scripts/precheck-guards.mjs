@@ -3,6 +3,7 @@
 // scripts/precheck-guards.mjs: the cheap repo guards on the changed files only, for `ravenseat gates --precheck`.
 //
 // Usage (queue.config.json gates.precheck): node scripts/precheck-guards.mjs {changed}
+//        npm run test:guards (scripts/test-phases.mjs) adds --store-register: the store register check whatever changed.
 //
 // Runs hermeticEnv (HE-1), renameGuard, noRawQueueSeed (SEED-QUEUE-2), GATE-23 path lists on changed plugin/scripts
 // files (PRECHECK-GUARDS-QUOTEPATH-1), the settings doc row and sink register row on changed files
@@ -10,7 +11,8 @@
 // skillSize and ownInstructionBudget limits on a changed SKILL.md, CLAUDE.queue.md or mission template
 // (LINT-PACK-PROD-1 G3: checkInstructionBudgets), the setting keys and flags every doc and skill names (DOC-KEY-DRIFT-1:
 // checkDocDrift, on the whole repo) and the e2eFiles count ratchet (E2E-RATCHET-1:
-// the repo's E2E test files against e2eFiles.baseline.json, scripts/lib/e2eFiles.mjs) as plain text scans, with no vitest and no child
+// the repo's E2E test files against e2eFiles.baseline.json, scripts/lib/e2eFiles.mjs) and, on a changed orchestrator file,
+// the data folder register (PRECHECK-REGISTER-1: checkStoreRegister, scripts/lib/storeRegisterScan.mjs) as plain text scans, with no vitest and no child
 // process, so a small diff takes well under a second. These guards used to be caught only at receive, each costing a fix
 // round (PRECHECK-GUARDS-1). The scans, allow lists and baselines are the ones the guard tests use (scripts/lib/
 // repoGuardScans.mjs), so this check and the tests cannot disagree; the tests still run at receive and in the full gate.
@@ -566,6 +568,38 @@ function onceUnresolved(problems) {
   return problems.filter((p) => !UNRESOLVED.test(p) || (!seen.has(p) && seen.add(p)));
 }
 
+/** test:guards' argument: run the store register check whatever changed. */
+export const STORE_REGISTER_FLAG = '--store-register';
+const STORE_REGISTER_OWN = ['scripts/lib/storeRegisterScan.mjs', 'tests/orchestrator/lib/__tests__/storeRegister.test.ts'];
+
+/**
+ * PRECHECK-REGISTER-1: the data folder register against the code (storeRegisterScan.mjs, the code storeRegister.test.ts
+ * tests), when an orchestrator file, the scan or its test changed, or with `always`. Always on this repo: the scan loads
+ * the register it lies beside. Imported only when it runs; a scan that cannot load or read is a problem line (fail closed).
+ * Once per gate run (storeRegisterOnce).
+ * @param {string[]} files
+ * @param {{ always?: boolean, scan?: () => Promise<{ problems: string[], reused: boolean }>, say?: (line: string) => void }} [opts] scan: for a test
+ * @returns {Promise<string[]>}
+ */
+export async function checkStoreRegister(files, { always = false, scan = async () => (await import('./lib/storeRegisterScan.mjs')).storeRegisterOnce(), say = () => {} } = {}) {
+  // A path that cannot be resolved is already a problem of checkFiles.
+  if (!always && !canonAll(REPO, files, {}).rels.some((rel) => rel.startsWith(`${ORCH_DIR}/`) || STORE_REGISTER_OWN.includes(rel))) return [];
+  let problems;
+  try {
+    const r = await scan();
+    problems = r.problems;
+    say(`store register: ${r.reused ? 'green earlier in this gate run, not checked again' : 'checked'}`);
+  } catch (e) {
+    return [`store register: cannot scan: ${String(e?.message ?? e).split('\n')[0]}`];
+  }
+  if (!problems.length) return [];
+  return [
+    ...problems.map((p) => `store register: ${p}`),
+    `  Fix: add the file's family with a trust mark to ${ORCH_DIR}/lib/store/families.js, and a track-denied one to PROTECTED in ` +
+      'lib/writeGuard.js; a name that is not in the data folder goes in ELSEWHERE (scripts/lib/storeRegisterScan.mjs).',
+  ];
+}
+
 /**
  * INSP-64: the red output lines. The first line names the first problem ("REPO GUARDS RED: e2eFiles: ..."), so the
  * first error line a gate row keeps (orchestratorHelp.firstErrorLine, the test:guards gate) is the failure itself.
@@ -583,10 +617,16 @@ export function redLines(problems) {
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
-  const problems = [...checkFiles(process.argv.slice(2), REPO, { e2e: true }), ...checkDocDrift()];
+  const args = process.argv.slice(2);
+  const files = args.filter((a) => a !== STORE_REGISTER_FLAG);
+  const problems = [
+    ...checkFiles(files, REPO, { e2e: true }),
+    ...checkDocDrift(),
+    ...(await checkStoreRegister(files, { always: args.includes(STORE_REGISTER_FLAG), say: console.log })),
+  ];
   if (problems.length) {
     for (const l of redLines(problems)) console.error(l);
     process.exit(1);
   }
-  console.log('repo guards green (hermeticEnv, renameGuard, noRawQueueSeed, gate-23 path lists, settings doc and sink registers, instruction budgets, e2eFiles, doc drift)');
+  console.log('repo guards green (hermeticEnv, renameGuard, noRawQueueSeed, gate-23 path lists, settings doc, sink and store registers, instruction budgets, e2eFiles, doc drift)');
 }
