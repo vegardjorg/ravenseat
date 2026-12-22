@@ -498,7 +498,6 @@ export function missingDocRows(docText, rows) {
 export const DRIFT_DIRS = Object.freeze(['plugin/docs', 'plugin/skills']);
 export const DRIFT_FILES = Object.freeze(['plugin/CLAUDE.queue.md']);
 
-const STALE = 'names a retired setting as live; a doc fix is proposed (DOC-KEY-DRIFT-1)';
 const NO_ROW = 'lib/waitMode.js reads it from the config, but it has no registry row (DOC-KEY-DRIFT-1)';
 
 /** Dotted names that share their first word with a setting but are something else. */
@@ -516,34 +515,10 @@ export const NOT_SETTINGS = new Map([
 ]);
 
 /**
- * Drift in docs that DOC-KEY-DRIFT-1 did not own: `<file> <key>` → [mentions, reason]. More mentions than listed is a
+ * Doc drift that is known and left for now: `<file> <key>` → [mentions, reason]. More mentions than listed is a
  * fault. Fewer is fine, so a doc fix can land alone; drop the entry then.
  */
 export const KNOWN_DOC_DRIFT = new Map([
-  ['plugin/docs/catalog.md zones.detect', [1, STALE]],
-  ['plugin/docs/catalog.md mission.riskFirst', [1, STALE]],
-  ['plugin/docs/catalog.md scopeNotes.dependencies', [1, STALE]],
-  ['plugin/docs/checks.md client.canary', [2, STALE]],
-  ['plugin/docs/checks.md catalog.stackFacts', [1, STALE]],
-  ['plugin/docs/cli-parity.md board.mascot', [1, STALE]],
-  ['plugin/docs/orchestration.md triage.minAgeDays', [1, STALE]],
-  ['plugin/docs/orchestration.md wait.blockSec', [1, STALE]],
-  ['plugin/docs/orchestration.md baseGate.tailLines', [1, STALE]],
-  ['plugin/docs/orchestration.md doneCheck.tailLines', [1, STALE]],
-  ['plugin/docs/plan-register.md shape.nudge', [1, STALE]],
-  ['plugin/docs/plan-register.md plans.postCheck', [1, STALE]],
-  ['plugin/docs/queue/done-command.md doneCheck.tailLines', [1, STALE]],
-  ['plugin/docs/queue/done-command.md gates.brokenVerdict', [1, STALE]],
-  ['plugin/docs/queue/limits-and-safety.md wait.blockSec', [4, STALE]],
-  ['plugin/docs/queue/limits-and-safety.md gates.brokenVerdict', [1, STALE]],
-  ['plugin/docs/queue/plan-quality.md mission.riskFirst', [1, STALE]],
-  ['plugin/docs/queue/plan-quality.md planChecks.maxTaskMin', [1, STALE]],
-  ['plugin/docs/queue/plan-quality.md planChecks.criteriaClasses', [1, STALE]],
-  ['plugin/docs/queue/plan-quality.md mergeDanger.show', [1, STALE]],
-  ['plugin/docs/queue/tasks.md shape.nudge', [1, STALE]],
-  ['plugin/docs/queue/tasks.md client.waitingLine', [1, STALE]],
-  ['plugin/docs/queue/tasks.md issues.refsTrailer', [1, STALE]],
-  ['plugin/docs/queue/configuration.md planChecks.addChecks', [1, 'no code reads it; a doc fix is proposed (DOC-KEY-DRIFT-1)']],
   ['plugin/docs/orchestration.md wait.cacheTtlSec', [1, NO_ROW]],
   ['plugin/docs/queue/limits-and-safety.md wait.cacheTtlSec', [2, NO_ROW]],
   ['plugin/docs/queue/limits-and-safety.md wait.stallSec', [1, NO_ROW]],

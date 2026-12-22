@@ -54,7 +54,7 @@ Part of the [work queue reference](../queue.md). The task fields, task links, th
 | `acceptance` | Optional: a list of 1 to 10 short criteria (one line each, at most 300 characters), set with `ravenseat add ... --accept "..." --accept "..."` (one task) or `ravenseat edit <id> --accept "..."` (replaces the list). The mission copies them under "Acceptance criteria (fixed, do not change)", `ravenseat info` and the board's detail panel show them, and `reviewer-gap` answers MET / NOT MET / UNCLEAR per criterion (a task with criteria gets it even while the helper is off, `helpers.reviewer-gap.acceptance`). Locked after the start, like `done_when` (see [the lock](done-command.md#the-finish-line-is-locked-after-the-start)). `null` in `edit` removes it |
 | `risk_first` | Optional: the riskiest assumption in one line (at most 300 characters), set with `ravenseat add ... --risk-first "..."` (one task) or `ravenseat edit <id> --risk-first "..."` (`""` removes it). The mission tells the track to test it first and to stop with PARTIAL and one owner question if it fails; the board's detail panel shows it. Locked after the start, like `acceptance` (see [riskiest assumption first](plan-quality.md#riskiest-assumption-first)) |
 | `no_criteria_reason` | Optional: why the task has no `acceptance` and no `done_when`, set with `ravenseat add ... --no-criteria-reason "..."` (one task) or `ravenseat edit <id> --no-criteria-reason "..."` (`""` removes it). It quiets the missing-criteria warning (see [checks before a task starts](plan-quality.md#checks-before-a-task-starts)) |
-| `shaped` | Optional: the answer to the shape-first question when a large request was not shaped first: `skipped` ("build it all now") or `smallest` ("the smallest version first"). Set by `/add-to-queue`; it only records the choice (see `shape.nudge`) |
+| `shaped` | Optional: the answer to the shape-first question when a large request was not shaped first: `skipped` ("build it all now") or `smallest` ("the smallest version first"). Set by `/add-to-queue`; it only records the choice (the question is always offered for a split of more than 5 tasks or one that meets a sensitive zone, unless the work already has a plan entry) |
 | `max_fix_rounds` | Optional: this task's fix-round cap, a whole number 0 to 20 (0 = no fix round without the owner); overrides `maxFixRounds` in `queue.config.json` (default 3). `null` in `edit` removes it |
 | `fixes` | Optional: the task id (or a list of ids) this task fixes. `add` and `edit` refuse an id that is not in the queue (or in the same add) and a task naming itself; stored as a list, and `[]` or `null` in `edit` removes it. `ravenseat info <id>` shows `fixes` and `fixed by`, and `ravenseat state` lists the open fix tasks as `fixLinks`. `qa deviation` sets it on the fix task it creates. The benchmark (`bench/`) counts it as a defect after merge |
 | `gate_check` | Written by `receive`, never by hand: ravenseat's own quick gate run on the delivered tip (`ok`, `kind`, `tip`, `at`, `ran`, and `evidence_at` when a green gate evidence entry for that exact tip was reused; `flaky` and `flaky_times` when a command was green only on the rerun, see [Flaky gate commands](checks-and-gates.md#flaky-gate-commands); `zeroTests` when a green command ran no test, see [Green, but no tests ran](checks-and-gates.md#green-but-no-tests-ran)). The track's own `RESULT gates=` is informational only; a red `gate_check` opens the blocker `gate-red` and a fix round (see orchestration.md, The gate evidence) |
@@ -74,7 +74,7 @@ run by a person in Codex, never by one of the orchestrator's agents:
 
 - `ravenseat next` and `fill` leave it out (its slot goes to the next task) and print
   `WAITING FOR CLIENT <id>: waiting for codex: not started as an agent here; the owner picks and runs it by hand (ravenseat pick <id> --by "<who>" prints the command).`
-  (`client.waitingLine` false hides the line). `show --full` gives the same reason. `start <id>` and `fill --ids <id>`
+  (always printed). `show --full` gives the same reason. `start <id>` and `fill --ids <id>`
   refuse it, also with `--force`, and `cloud` never counts it as suitable.
 - `ravenseat pick <id> --by "<who>" [--scratchpad <dir>]` picks it as any task and prints the steps: the worktree, the
   mission with `make-queue-common.mjs --client codex` (the Codex wording: read-only sandbox, the report is the final
@@ -205,7 +205,7 @@ ravenseat changelog flagged | fold <name> [--as "<Kind>: <text>"] | drop <name> 
   `owner/name#12`, or `none` to remove it) sets it on `add` and `edit`; a bare number means the `origin` remote's
   repo. The board card, the task panel, `ravenseat show`/`info`, the Plans view and `plan get` show "Issue #12" as a
   link built from those two values, never from issue text.
-- **At merge** the commit gets a `Refs: #12` line (`issues.refsTrailer`, on). It is local and never `Closes`, so the
+- **At merge** the commit gets a `Refs: #12` line (always on). It is local and never `Closes`, so the
   issue stays open until someone closes it on GitHub.
 - **gh missing or not signed in:** one clear line and exit 1, nothing written. When a gh feature is in use (issue
   links, `push.ciWatch: "github"`, external gate evidence, the branch-protection card), `ravenseat doctor` has a `gh`
