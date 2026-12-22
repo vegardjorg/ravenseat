@@ -253,6 +253,34 @@ describe('FRICTION-READS-1: a PowerShell read with $_ in a block is no write', (
     }
   });
 
+  // Review r1 (security H1): bash may get the same line. There a `;` in a table ends a command and `e={$_.Id` is an
+  // assignment, so the next word is a command; and `\"` ends no string. `scripts` holds the record, and no line names it.
+  it.each([
+    ['unspaced block', "Get-Process | Select-Object @{n='a';e={$_.Id 'rm' '-rf' 'scripts' 'x'}}"],
+    ['spaced block', "Get-Process | Select-Object @{ n='a'; e={$_.Id 'rm' '-rf' 'scripts' } }"],
+    ['nested shell', "Get-Process | Select-Object @{n='a';e={$_.Id 'bash' '-c' 'rm -rf scripts' 'x'}}"],
+    ['two properties', "Get-Process | Select-Object @{n='a';e={$_.Id $_.Name 'rm' '-rf' 'scripts'}}"],
+    ['Sort-Object', "Get-Process | Sort-Object @{n='a';e={$_.Id 'rm' '-rf' 'scripts' 'x'}}"],
+    ['Where-Object after a table', "Get-Process | Where-Object @{n='a';e='b'} 'rm' '-rf' 'scripts'"],
+    ['the first command', "Get-WinEvent -FilterHashtable @{LogName='System';ID=1} 'rm' '-rf' 'scripts'"],
+    ['a word after a table', "Get-Process | Select-Object @{n='a';e='b'} rm -rf scripts"],
+    ['a word after a table and a comma', "Get-Process | Select-Object @{n='a';e={$_.Id}}, rm -rf scripts"],
+    ['a string bash closes later', 'Get-Process "C:\\" "; rm -rf scripts #"'],
+    ['the same in Where-Object', 'Get-Process | Where-Object { $_.Path -eq "a\\" -or "; rm -rf scripts #" }'],
+    ['the same in ForEach-Object', 'Get-Process | ForEach-Object { $_.Path "a\\" "; rm -rf scripts #" }'],
+  ])('a line bash would run as a delete is held: %s: %s', (_why, command) => {
+    expect(finding(command), command).toMatchObject(ASKS);
+  });
+
+  it('a table with a lone property or a parenthesis still passes, also with options after it', () => {
+    for (const c of [
+      "Get-Process | Select-Object Id, @{n='a';e={$_.Name}} | Where-Object { ($_.Id -gt 1) }",
+      "Get-Process | Select-Object @{n='a';e={ $_.Name }}, @{n='b';e={($_.Id -gt 1)}}",
+      `${EVENTS} -ErrorAction SilentlyContinue -MaxEvents 50 | ${FILTER}`,
+    ])
+      expect(finding(c), c).toBeNull();
+  });
+
   // One way only to read a line: a pattern with two doubles its time per item, and these end in the test's own time-out.
   it.each([
     ['many filters', `${READ}${" | Where-Object { ($_.Id -in 1,42) -and ($_.Name -like 'a') }".repeat(25)} | Foo-Bar`],

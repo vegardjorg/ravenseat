@@ -943,7 +943,7 @@ const AGENT_QUEUE_COMMANDS = Object.freeze({
     }),
 });
 /** For the reasons: the allowed commands as text. */
-const AGENT_QUEUE_LIST = 'prepare-track, gates, show, info, help, <command> --help, blockers, finding, draft-result, question, block, deliver, plan show|get|cleanup, catalog show|check|find, settings [--json] (no set), stats, doctor (no --fix), projects, follow [show <id>], setup --dry, heavy -- <command>, test <id> <files>, add (on its own, from your own track branch, with no cd), edit <your id> --add-files a,b';
+const AGENT_QUEUE_LIST = 'prepare-track, gates, show, info, help, <queue command> --help, blockers, finding, draft-result, question, block, deliver, plan show|get|cleanup, catalog show|check|find, settings [--json] (no set), stats, doctor (no --fix), projects, follow [show <id>], setup --dry, heavy -- <command>, test <id> <files>, add (on its own, from your own track branch, with no cd), edit <your id> --add-files a,b';
 
 /**
  * GUARD-MSG-1 (acceptance 1): a queue-command, unread-queue or unread-command deny ends with one line `Next: <step>`, the
@@ -1248,7 +1248,7 @@ function agentQueueReason(call, where = {}) {
   if (name && !/^[A-Za-z0-9-]+$/.test(name))
     return withNext(`\`${shown}\`: a queue agent writes the command name plainly (no backslash, \`$\`, quote or backtick).`, plainCall(call.args));
   if (onlyHelp(call, where)) return null;
-  const escaped =call.args.find((x) => {
+  const escaped = call.args.find((x) => {
     const flagName = String(x).split('=')[0];
     return /^[\\$'"`{]*-/.test(flagName) && /[\\$'"`{}]/.test(flagName);
   });

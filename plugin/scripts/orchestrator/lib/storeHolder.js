@@ -235,7 +235,7 @@ function pathWords(cmd, words) {
 
 // ---- the small read that passes (FRICTION-READS-1) ---------------------------------------------------------------------
 
-/** A shell read of one file up to this size is over at once, so it cannot hold up a queue write. */
+/** The size limit of a small read: a plain read of it is over at once (a slow pattern may not be, so smallName leaves out the files written under the queue lock). */
 const SMALL_READ_BYTES = 64 * 1024;
 /**
  * The readers a small read may use, with the options known to read only the named file, once: `opt` stands alone,
@@ -299,8 +299,12 @@ function smallName(rel) {
   const segs = rel.toLowerCase().split(/[\\/]/);
   const name = segs[segs.length - 1];
   if (segs.some((s) => !s || s.startsWith('.')) || !/\.(?:md|txt|log|json|jsonl)$/.test(name)) return false;
-  if (/^(?:queue\.json|times)/.test(name) || /key|secret|token|credential/.test(name)) return false;
-  return [classify(segs[0], segs.length > 1), classify(name, false)].every((f) => !f || (f.trust === 'public' && !NEVER_SMALL.has(f.name)));
+  const top = classify(segs[0], segs.length > 1);
+  // A mission and a merge log are named after the task (BOARD-KEY-1), so a key word in their name says nothing.
+  const taskNamed = /^missions/.test(top?.name ?? '') || (segs.length === 1 && /^merge-.+\.log$/.test(name));
+  if (/^(?:queue\.json|times)/.test(name) || (!taskNamed && /key|secret|token|credential/.test(name))) return false;
+  // Not a file written under the queue lock either: a slow pattern on it would hold up a queue write.
+  return [top, classify(name, false)].every((f) => !f || (f.trust === 'public' && f.lock !== 'queue' && !NEVER_SMALL.has(f.name)));
 }
 
 /**

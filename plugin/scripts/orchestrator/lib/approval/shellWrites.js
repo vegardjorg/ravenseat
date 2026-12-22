@@ -1029,21 +1029,24 @@ const STATIC_READ = (() => {
  * FRICTION-READS-1 (FR-174): is the whole line one PowerShell pipeline of listed read commands, `Get-WinEvent … |
  * Where-Object { ($_.Id -eq 42) } | Select-Object Id`? A block holds only $_ properties (never a method call), literals,
  * numbers, (Get-Date).AddHours(n) and comparison operators, so it runs nothing. Anchored at both ends: any other command,
- * redirect, variable or statement is read as before. Bash may get the same line, so it may run no word of it either: no
- * newline but after a pipe, a table's block starts with `(` or `$_.x`, and only one backtick (psReadLine). Every token
- * ends at a boundary, so there is one way to read a line and a failing one stays fast.
+ * redirect, variable or statement is read as before. The guard is not told which tool runs the line, so it may be one
+ * bash runs, and there the list must hold no word it would run as a command (review r1, security H1): no newline but after
+ * a pipe, only one backtick (psReadLine), and no `\"`, which ends a string only in PowerShell. A `;` in a table ends a
+ * command in bash and `e='b'}` is an assignment, so the next word would be run: a table's block is one lone property or
+ * starts with `(` (bash refuses the line), and after a table comes only a pipe, a plain option, another table or the end.
+ * Every token ends at a boundary, so there is one way to read a line and a failing one stays fast.
  */
 const PS_READ = (() => {
-  const literal = '(?:\'[^\'\\r\\n\\u2018-\\u201f]*\'|"(?:[^"$`\\r\\n\\u2018-\\u201f]*|`[nrt])")';
+  const literal = '(?:\'[^\'\\r\\n\\u2018-\\u201f]*\'|"(?:(?:[^"$`\\\\\\r\\n\\u2018-\\u201f]|\\\\(?!"))*|`[nrt])")';
   const number = '-?\\d+(?:\\.\\d+)?(?![\\w.])';
   const date = `\\(Get-Date\\)(?:\\.Add(?:Days|Hours|Minutes)\\(${number}\\))?`;
   const item = (props) => `\\$_(?:\\.\\w+)${props}(?![\\w.:(\\[])`;
   const operator = '-(?:[ic]?(?:eq|ne|gt|ge|lt|le|like|notlike|match|notmatch|contains|notcontains|in|notin|split|replace)|and|or|not)(?![\\w-])';
   const token = `(?:${item('*')}|${literal}|${number}|${date}|${operator}|\\$(?:true|false|null)(?![\\w.:(\\[])|\\[\\d+\\]|\\((?![ \\t]*\\))|[!),])`;
   const tokens = `(?:[ \\t]*${token})*[ \\t]*\\}`;
-  const value = `(?:${literal}(?:,${literal})*|${number}(?:,${number})*|${date}|\\{[ \\t]*(?=\\(|${item('+')})${tokens})`;
-  const table = `@\\{[ \\t]*\\w+=${value}(?:[ \\t]*;[ \\t]*\\w+=${value})*[ \\t]*\\}`;
-  const arg = `(?:[\\w.,:*\\\\/-]+|${literal}(?:[ \\t]*,[ \\t]*${literal})*(?![ \\t]*,[ \\t]*['"]),?|${table},?|\\{${tokens})`;
+  const value = `(?:${literal}(?:,${literal})*|${number}(?:,${number})*|${date}|\\{[ \\t]*(?:${item('+')}[ \\t]*\\}|(?=\\()${tokens}))`;
+  const table = `@\\{[ \\t]*\\w+=${value}(?:[ \\t]*;[ \\t]*\\w+=${value})*[ \\t]*\\},?(?=\\s*(?:\\||$|-[a-z]+(?:[\\s|]|$)|@\\{))`;
+  const arg = `(?:[\\w.,:*\\\\/-]+|${literal}(?:[ \\t]*,[ \\t]*${literal})*(?![ \\t]*,[ \\t]*['"]),?|${table}|\\{${tokens})`;
   const args = `(?:[ \\t]+${arg})*`;
   const source = 'get-(?:winevent|eventlog|process|service|childitem|content|item|ciminstance)';
   const reader = '(?:where-object|where|select-object|sort-object|measure-object|group-object|format-list|format-table|out-string|select-string|convertto-json|convertto-csv)';

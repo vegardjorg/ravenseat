@@ -1715,6 +1715,8 @@ describe('FR-7: queue agents may run the read-only queue commands', () => {
     expect(answer(`${R} merge --he${String.fromCharCode(92)}lp`)).toMatch(/^deny /);
     // The refusal of a script's --help names the form that only prints.
     expect(assess(`${R} merge-track --help`, { ...STD, ...TRACK })?.reason).toContain(`Next: \`${R} help merge-track\``);
+    // And its allowed list promises --help only where it passes (review r1, L1).
+    expect(assess(`${R} merge-track --help`, { ...STD, ...TRACK })?.reason).toContain('<queue command> --help');
   });
   it('PC-1b: the read-only plan cleanup is free; the writing plan sub-words stay denied', () => {
     for (const c of [`${R} plan cleanup`, `${R} plan cleanup --json`, `${R} plan show`, `${R} plan get P-1`])
@@ -2355,7 +2357,7 @@ describe('FRICTION-READS-1: a shell read of one small text file in the data fold
     fs.mkdirSync(path.dirname(path.join(data, rel)), { recursive: true });
     fs.writeFileSync(path.join(data, rel), text);
   };
-  for (const f of ['mission/A-1.md', 'ci-red-1.md', 'merge-A-1.log', 'effort.json', 'queue.json', 'queue.json.prev', 'queue-archive.json', 'times.jsonl', 'times-2026-12.jsonl', 'times.jsonl.pulse.idx', 'board.key', 'owner-log.json', 'queued-asks.json', 'snapshots/a.json', 'secrets-backup/a.txt', '.journal/a.json', 'tool.bin'])
+  for (const f of ['mission/BOARD-KEY-1.md', 'missions/TOKEN-POLL-1.md', 'merge-BOARD-KEY-1.log', 'board-key-copy.md', 'follow.json', 'plans.json', 'handover.json', 'mission/A-1.md','ci-red-1.md', 'merge-A-1.log', 'effort.json', 'queue.json', 'queue.json.prev', 'queue-archive.json', 'times.jsonl', 'times-2026-12.jsonl', 'times.jsonl.pulse.idx', 'board.key', 'owner-log.json', 'queued-asks.json', 'snapshots/a.json', 'secrets-backup/a.txt', '.journal/a.json', 'tool.bin'])
     put(f);
   put('limit.md', 'x'.repeat(SH.SMALL_READ_BYTES));
   put('big.md', 'x'.repeat(SH.SMALL_READ_BYTES + 1));
@@ -2385,6 +2387,11 @@ describe('FRICTION-READS-1: a shell read of one small text file in the data fold
     `grep -in -A3 one ${D}/mission/A-1.md 2>/dev/null`,
     `wc -l ${D}/mission/A-1.md 2>&1`,
     `cat ${D}/ci-red-1.md; cat ${D}/mission/A-1.md`,
+    // A task id with KEY or TOKEN in it is no key (review r1, L4).
+    `cat ${D}/mission/BOARD-KEY-1.md`,
+    `cat ${D}/missions/TOKEN-POLL-1.md`,
+    `tail -n 5 ${D}/merge-BOARD-KEY-1.log`,
+    `grep one 2>/dev/null ${D}/mission/A-1.md`,
   ])('passes: %s', (command) => {
     expect(rule(command)).toBeNull();
   });
@@ -2404,6 +2411,14 @@ describe('FRICTION-READS-1: a shell read of one small text file in the data fold
     ['a month of the time log', `tail -n 5 ${D}/times-2026-12.jsonl`],
     ['an index of the time log', `cat ${D}/times.jsonl.pulse.idx`],
     ['the board key', `cat ${D}/board.key`],
+    ['another file with key in its name', `cat ${D}/board-key-copy.md`],
+    // Review r1, L2: a slow pattern on a file written under the queue lock would hold up a queue write.
+    ['a file under the queue lock (follow)', `grep one ${D}/follow.json`],
+    ['a file under the queue lock (plans)', `cat ${D}/plans.json`],
+    ['a file under the queue lock (handover)', `cat ${D}/handover.json`],
+    // Review r1, L3: main read the line only up to the `>`, so the file after it was not seen. Kept refused on purpose.
+    ['the queue file after 2>/dev/null', `grep one 2>/dev/null ${D}/queue.json`],
+    ['the time log after 2>&1', `grep one 2>&1 ${D}/times.jsonl`],
     ['an owner record', `cat ${D}/owner-log.json`],
     ['the away asks', `cat ${D}/queued-asks.json`],
     ['a queue snapshot', `cat ${D}/snapshots/a.json`],
