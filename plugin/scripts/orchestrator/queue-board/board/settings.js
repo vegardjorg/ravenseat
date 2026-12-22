@@ -73,31 +73,60 @@ async function getSettings() {
 /** The later parts of a Settings answer, by name: how each is put into the answer and drawn in place. */
 const SETTINGS_LATER = {
   tidy: (d, e) => tidyLanded(d, e.error ? { error: e.error, command: d.tidy.command } : (e.data?.tidy ?? null)),
-  stats: (d, e) => statsLanded(d, e.error ? { error: e.error } : { usageToday: e.data?.usageToday ?? null, models: e.data?.models ?? null }),
+  stats: (d, e) => statsLanded(d, statsOf(d, e)),
 };
+/** How long the page waits before it asks again for statistics that are being updated (ms). */
+const STATS_AGAIN_MS = 4000;
 /**
  * Asks the pending parts of the Settings answer `d` (GET /api/settings?part=tidy|stats, both at once). A Settings
  * closed or reloaded meanwhile is left alone (the key is the answer), so a reload's newer answer always wins.
+ * SETTINGS-STATS-WAIT-1: statistics marked updating are asked for again until the new figures are ready.
  */
 function settingsLater(d) {
-  const names = ['tidy', 'stats'].filter((n) => d[n]?.pending);
-  return lazyParts({
+  const parts = lazyParts({
     api: (u) => api(u),
     url: (part) => `/api/settings?part=${part}`,
-    order: () => [names],
+    // Nothing once Settings is closed or reloaded: a repeat ask held back by a running one never draws into the new answer.
+    order: () => [t.setting === d ? ['tidy', 'stats'].filter((n) => d[n]?.pending || d[n]?.updating) : []],
     key: () => t.setting,
     read: (a) => a,
     follow: false,
-    draw: (part, e) => SETTINGS_LATER[part](d, e),
-  }).fetch();
+    draw: (part, e) => {
+      SETTINGS_LATER[part](d, e);
+      if (part === 'stats' && d.stats.updating)
+        setTimeout(() => {
+          if (t.setting === d) parts.fetch();
+        }, STATS_AGAIN_MS);
+    },
+  });
+  return parts.fetch();
+}
+
+/**
+ * The stats part's entry (board/lazyParts.js) as d.stats: the figures with their updating or stale mark. An ask that
+ * fails after figures were shown keeps them with the reason; without figures it is the error alone.
+ */
+function statsOf(d, e) {
+  if (!e.error) return { usageToday: e.data?.usageToday ?? null, models: e.data?.models ?? null, updating: e.updating, stale: e.stale };
+  if (!d.stats?.updating) return { error: e.error };
+  return { ...d.stats, updating: false, stale: { error: e.error } };
+}
+
+/** The visible mark on figures that are not the newest: being updated, or kept after a failed build. '' when current. */
+function statsMark(stats) {
+  if (stats?.updating) return ' (updating …)';
+  return stats?.stale ? ` (not updated: ${stats.stale.error ?? 'unknown error'})` : '';
 }
 
 /**
  * Today's usage and the models for the Settings answer `d`: the "used today" text and the Setup section are filled in
- * place (no full redraw, so focus and open folds stay). An error shows in both places.
+ * place (no full redraw, so focus and open folds stay). An error shows in both places. The same figures again draw
+ * nothing.
  */
 function statsLanded(d, stats) {
+  const same = JSON.stringify(d.stats) === JSON.stringify(stats);
   d.stats = stats;
+  if (same) return;
   if (!stats.error) {
     d.usageToday = stats.usageToday;
     if (d.setup) d.setup.models = stats.models;
@@ -108,11 +137,15 @@ function statsLanded(d, stats) {
   if (old && now) old.replaceWith(now);
 }
 
-/** The "used today" text of the daily budget row: loading while ?part=stats runs, its error when it failed. */
+/**
+ * The "used today" text of the daily budget row: loading while ?part=stats runs, its error when it failed. No amount for
+ * today (the last figures are from another day) is said as that, never as $0.00.
+ */
 function usageTodayText(d) {
   if (d.stats?.pending) return 'used today: loading …';
   if (d.stats?.error) return `used today: could not read it (${d.stats.error})`;
-  return `used today: ${usd(d.usageToday)}`;
+  if (d.usageToday == null) return d.stats?.updating ? 'used today: updating …' : `used today: not known${statsMark(d.stats)}`;
+  return `used today: ${usd(d.usageToday)}${statsMark(d.stats)}`;
 }
 
 /**
@@ -2386,9 +2419,7 @@ function setupFacts(o, stats) {
     ? 'loading …'
     : stats?.error
       ? `could not read it (${stats.error})`
-      : o.models?.length
-        ? o.models.map((m) => `${m.model} (${m.count})`).join(', ')
-        : 'not logged yet';
+      : (o.models?.length ? o.models.map((m) => `${m.model} (${m.count})`).join(', ') : 'not logged yet') + statsMark(stats);
   // Plugin install: the hooks are in the plugin's hooks/hooks.json and the skills in its skills/ folder.
   // Vendored install: they are in the project's .claude/settings.json and .claude/skills/<name>/SKILL.md.
   const plugin = o.install?.mode === 'plugin';

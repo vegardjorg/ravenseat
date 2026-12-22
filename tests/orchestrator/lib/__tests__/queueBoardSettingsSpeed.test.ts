@@ -8,6 +8,9 @@ import { describe, it, expect } from 'vitest';
 // @ts-expect-error: a plain .mjs module without types
 import { settingRoutes, SETTINGS_PARTS } from '../../../../plugin/scripts/orchestrator/queue-board/api/settings.mjs';
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const TK = require('../../../../plugin/scripts/orchestrator/lib/timeCost.js') as { dayFor: (iso: string) => string };
+
 /** getSettings with a fake context: `statistics` and `statisticsPart` as given, the calls recorded in order. */
 function routes(o: { statistics?: () => any; statisticsPart?: (...a: unknown[]) => any } = {}) {
   const calls: string[] = [];
@@ -54,18 +57,52 @@ describe('GET /api/settings?part=stats and unknown parts (BOARD-SETTINGS-SPEED-2
     expect(r.calls).toEqual(['statisticsPart']);
   });
 
-  it('a cost part that is being updated or stale is not today\'s figure: statistics() answers (WEEKEND-REVIEW-1)', async () => {
-    const data = { keyFigures: { usageToday: 9.99 }, models: [{ model: 'old', count: 1 }] };
-    for (const mark of [{ updating: true }, { updating: false, stale: { error: 'worker stopped', since: '2026-12-20T10:00:00Z' } }]) {
-      const r = routes({ statisticsPart: async () => ({ data, ...mark }) });
-      expect((await r.get('?part=stats')).body, JSON.stringify(mark)).toEqual({ ok: true, usageToday: 1.25, models: [{ model: 'opus', count: 3 }] });
-      expect(r.calls).toEqual(['statisticsPart', 'statistics']);
-    }
+  // SETTINGS-STATS-WAIT-1: an older part is sent at once with its mark; the synchronous build never runs beside it.
+  const dayOf = (ms: number) => TK.dayFor(new Date(ms).toISOString());
+  const costPart = (day: string | null, mark: object) => ({
+    data: { keyFigures: { usageToday: 9.99 }, models: [{ model: 'old', count: 1 }], ...(day ? { costPerDay: [{ day: '2020-01-01', usd: 1 }, { day, usd: 9.99 }] } : {}) },
+    ...mark,
+  });
+  const STALE = { error: 'worker stopped', since: '2026-12-20T10:00:00Z' };
+
+  it('while the statistics rebuild: the last figures at once, marked updating, and no synchronous build', async () => {
+    const r = routes({ statisticsPart: () => costPart(dayOf(Date.now()), { updating: true }) });
+    expect((await r.get('?part=stats')).body).toEqual({ ok: true, usageToday: 9.99, models: [{ model: 'old', count: 1 }], updating: true });
+    expect(r.calls).toEqual(['statisticsPart']);
   });
 
-  it('a failed background build still answers: statistics() builds it here', async () => {
+  it('a part kept after a failed build: the last figures with the reason, and no synchronous build', async () => {
+    const r = routes({ statisticsPart: () => costPart(dayOf(Date.now()), { updating: false, stale: STALE }) });
+    expect((await r.get('?part=stats')).body).toEqual({ ok: true, usageToday: 9.99, models: [{ model: 'old', count: 1 }], stale: STALE });
+    expect(r.calls).toEqual(['statisticsPart']);
+  });
+
+  it('figures from another day, or of an unknown day, are never sent as used today; the models stay', async () => {
+    const yesterday = dayOf(Date.now() - 36 * 3_600_000);
+    for (const day of [yesterday, null])
+      for (const mark of [{ updating: true }, { updating: false, stale: STALE }]) {
+        const r = routes({ statisticsPart: () => costPart(day, mark) });
+        expect((await r.get('?part=stats')).body, `${day} ${JSON.stringify(mark)}`).toMatchObject({ ok: true, usageToday: null, models: [{ model: 'old', count: 1 }] });
+        expect(r.calls).toEqual(['statisticsPart']);
+      }
+  });
+
+  it('a failed background build with no last figures answers 503 with its reason, and no synchronous build', async () => {
     const r = routes({ statisticsPart: async () => { throw new Error('worker stopped'); } });
-    expect((await r.get('?part=stats')).body).toEqual({ ok: true, usageToday: 1.25, models: [{ model: 'opus', count: 3 }] });
+    expect(await r.get('?part=stats')).toEqual({ status: 503, body: { ok: false, message: 'Could not read the statistics (worker stopped).' } });
+    expect(r.calls).toEqual(['statisticsPart']);
+  });
+
+  it('nothing built yet: the answer waits for the background build', async () => {
+    let built = (_v: unknown) => {};
+    const r = routes({ statisticsPart: () => new Promise((resolve) => { built = resolve; }) });
+    let landed = false;
+    const answer = Promise.resolve(r.get('?part=stats')).then((a: any) => { landed = true; return a; });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(landed).toBe(false);
+    built(costPart(dayOf(Date.now()), { updating: false }));
+    expect((await answer).body).toEqual({ ok: true, usageToday: 9.99, models: [{ model: 'old', count: 1 }] });
+    expect(r.calls).toEqual(['statisticsPart']);
   });
 
   it('?part=stats that fails answers 503 with its reason', async () => {

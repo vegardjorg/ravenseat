@@ -12,7 +12,7 @@
 // saved) folds open under its "?" button, which works by keyboard (a native button; Escape closes it and gives focus
 // back). No text and no key is lost. The slow part, the tidy count (git status in every worktree), no longer holds the
 // rows: GET /api/settings says pending, and the tidy row fills in from /api/settings?part=tidy after the rows.
-import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -346,6 +346,12 @@ describe('BOARD-SETTINGS-UX-1 Settings rows (board)', () => {
     expect(button.getAttribute('aria-expanded')).toBe('false');
     expect(document.activeElement).toBe(button);
     button.click();
+    // Focus came back to the button, so its tooltip shows: the first Escape only hides that (board/tips.js, capture),
+    // the next one closes the fold.
+    expect(document.querySelector('[role="tooltip"]:not([hidden])')).not.toBeNull();
+    button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(document.querySelector('[role="tooltip"]:not([hidden])')).toBeNull();
+    expect(region.hidden).toBe(false);
     button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(region.hidden).toBe(true);
   });
@@ -601,4 +607,82 @@ describe('BOARD-SETTINGS-SPEED-2 Settings fills in the statistics after the rows
     expect(usage()).toMatch(/^used today: .*3/);
     expect(setupText()).toContain('not logged yet');
   });
+
+  // SETTINGS-STATS-WAIT-1: the last figures come at once, marked, and the page asks again until the new ones are ready.
+  const answer = (body: object) => waiting.shift()!.resolve({ ok: true, status: 200, json: async () => ({ ok: true, ...body }) });
+  const asks = () => calls.filter((c) => c.includes('part=stats')).length;
+  const old = [{ model: 'opus', count: 4 }];
+  /** Runs `test` with the page's timers in hand (setImmediate, which flush uses, stays real). */
+  const withTimers = async (test: () => Promise<void>) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await test();
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+
+  it('figures being updated show with an updating mark, and the new ones replace them when they are ready', () =>
+    withTimers(async () => {
+      await reopen();
+      answer({ usageToday: 2.5, models: old, updating: true });
+      await flush();
+      expect(usage()).toMatch(/^used today: .*2\.50 \(updating …\)$/);
+      expect(setupText()).toContain('opus (4) (updating …)');
+      const before = asks();
+      vi.advanceTimersByTime(10_000);
+      await flush();
+      expect(asks()).toBe(before + 1);
+      answer({ usageToday: 4.25, models: [{ model: 'opus', count: 5 }] });
+      await flush();
+      expect(usage()).toMatch(/^used today: .*4\.25$/);
+      expect(setupText()).toContain('opus (5)');
+      expect(setupText()).not.toContain('updating');
+      vi.advanceTimersByTime(60_000);
+      await flush();
+      expect(asks()).toBe(before + 1);
+    }));
+
+  it('figures from another day (usage null) say updating, never an amount', () =>
+    withTimers(async () => {
+      await reopen();
+      answer({ usageToday: null, models: old, updating: true });
+      await flush();
+      expect(usage()).toBe('used today: updating …');
+      expect(setupText()).toContain('opus (4) (updating …)');
+    }));
+
+  it('figures kept after a failed build say why, and a failed ask keeps the last figures', () =>
+    withTimers(async () => {
+      await reopen();
+      answer({ usageToday: 2.5, models: old, stale: { error: 'worker stopped', since: '2026-12-20T10:00:00Z' } });
+      await flush();
+      expect(usage()).toMatch(/2\.50 \(not updated: worker stopped\)$/);
+      expect(setupText()).toContain('opus (4) (not updated: worker stopped)');
+      await reopen();
+      answer({ usageToday: null, models: old, stale: { error: 'worker stopped' } });
+      await flush();
+      expect(usage()).toBe('used today: not known (not updated: worker stopped)');
+      await reopen();
+      answer({ usageToday: 2.5, models: old, updating: true });
+      await flush();
+      vi.advanceTimersByTime(10_000);
+      await flush();
+      waiting.shift()!.resolve({ ok: false, status: 503, json: async () => ({ ok: false, message: 'Could not read the statistics (EACCES).' }) });
+      await flush();
+      expect(usage()).toMatch(/2\.50 \(not updated: .*EACCES/);
+      expect(setupText()).toContain('opus (4) (not updated: ');
+    }));
+
+  it('a closed Settings asks no more', () =>
+    withTimers(async () => {
+      await reopen();
+      answer({ usageToday: 2.5, models: old, updating: true });
+      await flush();
+      const before = asks();
+      (document.getElementById('settings') as HTMLButtonElement).click(); // closes
+      vi.advanceTimersByTime(60_000);
+      await flush();
+      expect(asks()).toBe(before);
+    }));
 });

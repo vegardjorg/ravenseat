@@ -112,8 +112,8 @@ describe('toolCatalog: the targeted test line (WEEKEND-REVIEW-1)', () => {
   const line = (o: object) => MT.toolCatalog(o).split('\n').find((l) => l.startsWith('- targeted tests:')) ?? null;
   const pkg = { devDependencies: { vitest: '1' } };
 
-  it('tests.runFiles wins over the vitest default, with or without {files}, and is never wrapped in heavy --now', () => {
-    expect(line({ pkg, runFiles: 'npm run test:unit -- {files}', heavy: true })).toBe('- targeted tests: `npm run test:unit -- <files>`');
+  it('tests.runFiles wins over the vitest default, with or without {files}', () => {
+    expect(line({ pkg, runFiles: 'npm run test:unit -- {files}' })).toBe('- targeted tests: `npm run test:unit -- <files>`');
     expect(line({ runFiles: 'pytest -q' })).toBe('- targeted tests: `pytest -q <files>`');
   });
 

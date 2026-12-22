@@ -18,6 +18,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The pulse no longer starts a second receive, or asks for one, when a receive by hand finished while the pulse was running.
 - The statistics no longer inflate the orchestrator's cost when the status line's total dips, end a block when its task moves on or is done, credit fix rounds to the reviewer that caused them (or say "not measured"), and leave out per-turn warnings of only a few tokens.
 - A very long time log (over about 130,000 rows) is read whole on the board instead of coming back empty.
+- Settings shows the last usage figures at once, marked "updating", while the statistics rebuild, and never shows another day's amount as used today; missions wrap a heavy tests.runFiles command in `ravenseat heavy`.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.
