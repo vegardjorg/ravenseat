@@ -14,6 +14,13 @@
 // focus.order) has no delta, so it is written whole. Every other change (text, numbers, an array that
 // was null) is written as it is.
 //
+// CHANGED ITEMS (LOG-SLIM-1): closing a review item sets a few fields on it, and the delta repeated all its text in both
+// `added` and `removed`. An item with the same own `key` in both is written once, in `changed`: { after: the new item,
+// was: { the old values of the fields that changed or went away }, new: [the fields the old item did not have] }. The
+// old item is `after` without the `new` fields, with `was` on top, so the row alone still holds both versions. Rows
+// written before this have no `changed`; the statistics read only a row's `at`, `by`, `nr` and its changes' `id` and
+// `field: status`, which are the same in both forms.
+//
 // MONTHS: rows are appended through lib/store/logBackend.js append with rotate 'monthly' (lib/timeLogArchive.js): the
 // first write of a new UTC month renames changelog-archive.jsonl to changelog-archive-<YYYY-MM>.jsonl (the month of its
 // last write; a second one for the same month gets .2), then appends. A rename moves rows, it never drops or rewrites
@@ -55,6 +62,32 @@ function missingFrom(a, b) {
   return out;
 }
 
+/** The items with a text `key` of their own in the list, by key (a key that is there twice is left out). */
+function byOwnKey(list) {
+  const out = new Map();
+  for (const x of list) {
+    const k = x && typeof x === 'object' && typeof x.key === 'string' ? x.key : null;
+    if (k !== null) out.set(k, out.has(k) ? null : x);
+  }
+  return out;
+}
+
+/** CHANGED ITEMS: splits the pairs with the same key out of added and removed. */
+function pairChanged(added, removed) {
+  const old = byOwnKey(removed);
+  const changed = [];
+  const paired = new Set();
+  for (const [key, after] of byOwnKey(added)) {
+    const before = old.get(key);
+    if (!after || !before) continue;
+    const was = Object.fromEntries(Object.entries(before).filter(([f, v]) => JSON.stringify(v) !== JSON.stringify(after[f])));
+    changed.push({ after, was, new: Object.keys(after).filter((f) => !Object.hasOwn(before, f)) });
+    paired.add(after).add(before);
+  }
+  const rest = (list) => list.filter((x) => !paired.has(x));
+  return { added: rest(added), removed: rest(removed), ...(changed.length ? { changed } : {}) };
+}
+
 /** One change in the compact form (see COMPACT FORM). Every other change comes back as it is, long texts too (owner 21.12). */
 function compactChange(change) {
   if (!change || typeof change !== 'object') return change;
@@ -64,7 +97,7 @@ function compactChange(change) {
     const removed = missingFrom(before, after);
     // Only the order changed (focus.order): the delta would be empty, so the change is kept whole.
     if (!added.length && !removed.length && JSON.stringify(before) !== JSON.stringify(after)) return change;
-    return { ...rest, added, removed };
+    return { ...rest, ...pairChanged(added, removed) };
   }
   return change;
 }

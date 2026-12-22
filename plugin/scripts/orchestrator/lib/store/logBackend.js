@@ -43,6 +43,8 @@ const VERSION = 1;
 const HEAD_BYTES = 512;
 /** The chunk last() reads backwards with. */
 const TAIL_CHUNK = 64 * 1024;
+/** indexOf: new bytes without a row the index keeps are read again until they add up to this; then the sidecar moves on. */
+const REREAD_MAX = 256 * 1024;
 
 const sidecarOf = (file, name) => `${file}.${name}.idx`;
 const hashOf = (buf) => crypto.createHash('sha256').update(buf).digest('hex').slice(0, 32);
@@ -135,7 +137,8 @@ function last(file, n, { fs: f = nodeFs } = {}) {
  * @param {string} file
  * @param {{ name: string, init: () => any, reduce: (state: any, row: any) => any, seed?: (file: string) => any }} spec
  *   init: the empty state; reduce: folds one row in (returns the state); seed: the state of what came before the
- *   current file (its archives), used on a rebuild (default init()).
+ *   current file (its archives), used on a rebuild (default init()); takes (optional): does reduce keep anything of this
+ *   row? Without it every new row writes the sidecar.
  * @param {{ fs?: object }} [o]
  */
 function indexOf(file, spec, { fs: f = nodeFs } = {}) {
@@ -171,7 +174,10 @@ function indexOf(file, spec, { fs: f = nodeFs } = {}) {
   const { rows, used } = completeRows(readRange(file, from, size, f));
   for (const r of rows) state = spec.reduce(state, r);
   const covered = from + used;
-  if (!trusted || used > 0) {
+  // LOG-SLIM-1: an index of one row kind (spec.takes) is not written again for rows it does not keep: the saved one is
+  // still right for its prefix, and the next call reads those bytes again, at most REREAD_MAX of them.
+  const moved = used > 0 && (!spec.takes || used >= REREAD_MAX || rows.some((r) => spec.takes(r)));
+  if (!trusted || moved) {
     const headLen = Math.min(HEAD_BYTES, covered);
     try {
       FB.writeText(side, `${JSON.stringify({ version: VERSION, size: covered, headLen, head: hashOf(readRange(file, 0, headLen, f)), state })}\n`, { fs: f, json: true });
@@ -276,8 +282,9 @@ const USAGE_FIELDS = ['event', 'agent_id', 'agent_type', 'track', 'time', 'token
 const USAGE = {
   name: 'usage',
   init: () => ({ newest: null, agents: {} }),
+  takes: (r) => r?.event === 'done' && !!r.tokens,
   reduce(state, r) {
-    if (!r || r.event !== 'done' || !r.tokens) return state;
+    if (!USAGE.takes(r)) return state;
     // The key usageEvents deduplicates on (timeCost agentKey).
     const key = r.agent_id ?? `${r.track ?? '?'}|${r.time}`;
     const slim = {};
@@ -315,4 +322,4 @@ function usageEventsOf(file, { now = Date.now(), keepMs = USAGE_KEEP_MS, tz, fs:
   return TK.usageEvents(rows, tz).filter((e) => Date.parse(e.time) >= from);
 }
 
-module.exports = { VERSION, HEAD_BYTES, START_KEEP_MS, USAGE_KEEP_MS, sidecarOf, append, last, indexOf, byId, completeRows, usageEventsOf, FINDINGS_LAST_ID, AGENT_STARTS, USAGE };
+module.exports = { VERSION, HEAD_BYTES, REREAD_MAX, START_KEEP_MS, USAGE_KEEP_MS, sidecarOf, append, last, indexOf, byId, completeRows, usageEventsOf, FINDINGS_LAST_ID, AGENT_STARTS, USAGE };

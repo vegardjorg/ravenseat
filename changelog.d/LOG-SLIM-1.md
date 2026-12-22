@@ -1,0 +1,1 @@
+Changed: the queue's two largest logs grow more slowly: a closed review item is archived once instead of twice, and a session row repeats its usage figures only when they are new. Costs, usage and undo are unchanged.

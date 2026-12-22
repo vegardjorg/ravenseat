@@ -35,7 +35,9 @@
 //                                                            usage columns (only when the session's transcript has been
 //                                                            read, see updateSessionUsage): tokens, own_usd, cost_by_kind,
 //                                                            model_turns, cache_expiry, cache_expiry_usd, active_s,
-//                                                            cache_read_after_5m, pulse, usage_at; also cumulative
+//                                                            cache_read_after_5m, pulse, usage_at; also cumulative.
+//                                                            LOG-SLIM-1: a row whose read an earlier row has leaves them
+//                                                            out (no columns = no new read, never zero)
 //   queue-start   { command, running }                      the first start or fill after the queue was idle (AW-5)
 //   queue-idle    { since, duration_s }                     pulse-check answered SILENT with no running track while a
 //                                                            session was open (queueSessionStep; QUEUE_SESSION_FILE)
@@ -330,7 +332,8 @@ function sessionRowFromState(state, sessionId, { trigger, orchestrator = false, 
 /**
  * The saved state ({ sessions: { <id>: reading + logged_usd, logged_at } }); an empty one when missing or broken.
  * COST-ORCH-1: `usage` = the sessions of SESSION_USAGE_FILE in the same folder, when that file has any (so the compact
- * and end hooks get the usage columns without a change). withSession never writes it back into SESSION_FILE.
+ * and end hooks get the usage columns without a change). withSession never writes it back into SESSION_FILE. A read the
+ * status line's last row already has (`logged_usage_at`, LOG-SLIM-1) is left out.
  */
 function readSessionState(file, { usage = true } = {}) {
   let state;
@@ -342,7 +345,10 @@ function readSessionState(file, { usage = true } = {}) {
   }
   if (usage) {
     const u = readSessionUsage(path.join(path.dirname(file), SESSION_USAGE_FILE));
-    if (Object.keys(u.sessions).length) return { ...state, usage: u.sessions };
+    // LOG-SLIM-1: only the reads no row has yet. The columns are cumulative and every reader takes a session's growth
+    // from read to read (ordered by usage_at), so the same read on the next row adds nothing but bytes.
+    const unlogged = Object.entries(u.sessions).filter(([id, e]) => typeof e?.time !== 'string' || e.time !== state.sessions[id]?.logged_usage_at);
+    if (unlogged.length) return { ...state, usage: Object.fromEntries(unlogged) };
   }
   return state;
 }
@@ -467,10 +473,13 @@ function updateSessionUsage(folder, { session, transcript, idleGapMin, now = Dat
 /** The state with the session's new entry, pruned to the SESSION_KEEP most recent sessions. */
 function withSession(state, reading, { logged = false } = {}) {
   const previous = state?.sessions?.[reading.session_id] ?? {};
+  // The read the logged row took its usage columns from (none when readSessionState left it out: already logged).
+  const usageAt = (logged ? state?.usage?.[reading.session_id]?.time : null) ?? previous.logged_usage_at;
   const entry = {
     ...reading,
     logged_usd: logged ? reading.usd : (previous.logged_usd ?? null),
     logged_at: logged ? reading.time : (previous.logged_at ?? null),
+    ...(usageAt ? { logged_usage_at: usageAt } : {}),
   };
   const all = { ...(state?.sessions ?? {}), [reading.session_id]: entry };
   const kept = Object.entries(all)
