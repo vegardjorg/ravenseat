@@ -347,8 +347,8 @@ describe('a plain vitest run shares the machine with the runs already active (TE
       expect(markers(), 'the third run took its own marker with it').toHaveLength(2);
     } finally {
       for (const c of active) c.kill('SIGKILL');
+      await Promise.all(closed); // Windows removes no folder a process still has a file open in
     }
-    await Promise.all(closed);
     expect(markers(), 'a killed run leaves its marker').toHaveLength(2);
     expect(config().width).toBe(widthFor(1, coreCount()));
     expect(markers()).toEqual([]);
