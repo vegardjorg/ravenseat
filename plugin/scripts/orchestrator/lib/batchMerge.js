@@ -1173,8 +1173,9 @@ function findCulprit({ base, chain, failing = [], filesRed = null, gateRed, file
  *   Only in the first round: after a red the rest is always gated. gate(sha, from): `from` is the commit the gate picks
  *   its tests from when some tasks are reused (null: the base head, as in the culprit search).
  * @returns {{ landed: object[], tip: string|null, waiting: object[], culprits: object[], gateRuns: number, fileRuns: number,
- *   stop: string|null, noVerdict?: true, reused?: object[], gateWhy?: string }} noVerdict: the gate or the culprit search
- *   did not complete; reused: the batch landed on its tasks' own green gates; gateWhy: why it did, or why a gate ran
+ *   stop: string|null, noVerdict?: true, reused?: object[], gateStart?: string, gateWhy?: string }} noVerdict: the gate or
+ *   the culprit search did not complete; reused: the batch landed on its tasks' own green gates; gateStart: the commit the
+ *   green gate picked its tests from (batchBaseVerdict); gateWhy: why no gate ran, or why one did
  */
 function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), gate, filesRun = null, filesOf = () => [], log = () => {}, message, baseGreen = false, strategy = 'merge', onPacked = () => {}, reuse = null }) {
   let gateWhy = null;
@@ -1223,7 +1224,7 @@ function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), g
     log(`BATCH ${ids.join(' ')} on ${short(base)}: tip ${short(packed.head)}, one gate run (round ${round})${gateWhy ? `: ${gateWhy}` : ''}`);
     const g = gate(packed.head, from);
     gateRuns++;
-    if (g.ok) return { landed: packed.chain, tip: packed.head, waiting, culprits, gateRuns, fileRuns, stop: null, ...(gateWhy ? { gateWhy } : {}) };
+    if (g.ok) return { landed: packed.chain, tip: packed.head, waiting, culprits, gateRuns, fileRuns, stop: null, gateStart: from ?? base, ...(gateWhy ? { gateWhy } : {}) };
     // Not run (the gate queue gave up, a time budget with nothing red): no verdict either way, so nothing lands or is blamed.
     if (g.notRun)
       return {
@@ -1645,6 +1646,32 @@ function chainReuse({ base, chain, reuse }) {
   if (!reused.length) return { all: false, why: 'no task in the batch', missed, reused };
   return { all: true, missed, why: `the green quick gates of ${reused.map((x) => x.id).join(', ')} hold, no file is shared with each other or with the base since`, reused };
 }
+
+/**
+ * BATCH-FAST-1: what a landed batch says of the base gate on its tip. A quick gate tests only what changed since its start
+ * (`gate_start`: the last reused commit, or the head the batch was packed on), so its green holds for the tip only when
+ * that start is itself recorded green in base-health.json (`health`; the newest record of a commit counts). A reused
+ * batch, and a quick one from any other start, leave the tip 'unverified'; a gate that did not run every base gate command
+ * says nothing ('unchecked'). A full gate tests everything. Pure.
+ * @param {{ state: object, setup: { commands?: string[], sameAsQuick?: boolean }, health: object, fullCommands?: string[] }} x
+ * @returns {{ status: 'green'|'unverified'|'unchecked', missing: string[], why: string|null }}
+ */
+function batchBaseVerdict({ state, setup, health, fullCommands = [] }) {
+  const kind = state.gate_kind ?? 'full';
+  const { covered, missing } = baseCovered(setup.commands, state.gate_commands ?? fullCommands);
+  if (kind === 'reused' && setup.sameAsQuick)
+    return { status: 'unverified', missing, why: 'the batch reused its tasks\' green gates, so the tip itself has no gate verdict' };
+  if (!covered) return { status: 'unchecked', missing, why: null };
+  if (kind === 'full') return { status: 'green', missing, why: null };
+  const start = state.gate_start ?? state.base_before;
+  const last = [health?.current, ...[...(health?.history ?? [])].reverse()].find((e) => e?.tip && e.tip === start);
+  if (last?.status === 'green') return { status: 'green', missing, why: null };
+  return { status: 'unverified', missing, why: `the quick gate tested only what changed since ${short(start)}, which is not recorded green` };
+}
+
+/** BATCH-FAST-1: the first line of a plan. Green gates may be reused, which only the run itself asks. Pure. */
+const planLine = ({ ids, base, head }) =>
+  `BATCH ${ids.join(' ') || '(none)'} on ${base} ${short(head)}: at most one gate run for ${ids.length} merge(s), none when their green gates can be reused.`;
 
 /** BATCH-FAST-1: the closing words on the gate of a landed batch: which one, how long, why. An older state has no `sec`. Pure. */
 function gateUsedText({ gate_runs: runs, gate_kind: kind = 'full', gate_sec: sec = null, gate_why: why = null } = {}) {
@@ -2635,6 +2662,8 @@ module.exports = {
   reuseVerdict,
   chainReuse,
   gateUsedText,
+  batchBaseVerdict,
+  planLine,
   foldFragment,
   batchCost,
   verdictLine,

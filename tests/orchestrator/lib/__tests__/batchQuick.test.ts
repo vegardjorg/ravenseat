@@ -334,6 +334,17 @@ describe('BATCH-FAST-1: with trusted evidence the batch reuses the green quick g
     expect(p.gateArgs()).toEqual([]);
     expect(r.out).toContain('BASE UNVERIFIED: develop at');
     expect(JSON.parse(fs.readFileSync(health, 'utf8')).current).toMatchObject({ tip: p.g(['rev-parse', 'develop']), status: 'unverified' });
+    // The next batch runs its quick gate from a start that is not recorded green, so it says no green either.
+    const start = p.g(['rev-parse', 'develop']);
+    p.track('C', { 'shared.txt': changed(2, 'C') });
+    p.track('D', { 'shared.txt': changed(25, 'D') });
+    const next = await p.run('merge', '--batch', 'C', 'D');
+    expect(next.code, next.out).toBe(0);
+    expect(p.gateArgs().length).toBe(1);
+    expect(next.out).not.toContain('BASE GREEN');
+    const now = p.g(['rev-parse', 'develop']);
+    expect(now).not.toBe(start);
+    expect(JSON.parse(fs.readFileSync(health, 'utf8')).current).toMatchObject({ tip: now, status: 'unverified' });
   });
 
   it('with before.merge hooks no trial merge asks the reuse rule (it would run each hook a second time), so the quick gate runs', async () => {

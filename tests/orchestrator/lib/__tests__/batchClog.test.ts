@@ -117,6 +117,22 @@ describe('the memory of a batch that did not land', () => {
     expect(BM.readAutoMemory(folder).runs).toBeUndefined();
   });
 
+  it('BATCH-FAST-1: a landing drops the time limits of earlier batches only when its own gate ran, a reused one keeps them', () => {
+    const limit = ranOn('timeout', ['X', 'Y'], { gate_s: 3601, kind: 'quick', pid: 99 });
+    const after = (gated: boolean) => {
+      const folder = tempFolder();
+      BM.writeAutoMemory(folder, { runs: [limit] });
+      const t = BM.batchRunTracker(folder, { base: BASE, kind: 'quick', pid: 101, now: () => NOW });
+      t.begin(['A', 'B']);
+      if (gated) t.gateStarts();
+      t.end({ landed: ['A', 'B'] });
+      t.landed();
+      return BM.readAutoMemory(folder).runs;
+    };
+    expect(after(false)).toEqual([limit]);
+    expect(after(true)).toBeUndefined();
+  });
+
   it('a gate stopped at its time budget or cut off by its bound ends the run as a time limit, a stall does not', () => {
     const end = (code: number | null, out: string) => {
       const folder = tempFolder();

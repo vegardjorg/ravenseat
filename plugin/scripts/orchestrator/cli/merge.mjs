@@ -668,7 +668,7 @@ async function cmdMergeBatch() {
   const message = messageWriter();
   if (plan) {
     const p = BM.pack({ strategy: BM.mergeStrategyOf(CONFIG), git: gitRun, base: mainHead, into: BASE, candidates, maxSize: setup.maxSize, unionFiles: setup.unionFiles, message });
-    say(`BATCH ${p.chain.map((c) => c.id).join(' ') || '(none)'} on ${BASE} ${short(mainHead)}: one gate run for ${p.chain.length} merge(s).`);
+    say(BM.planLine({ ids: p.chain.map((c) => c.id), base: BASE, head: mainHead }));
     for (const c of p.chain) if (c.union.length) say(`UNION ${c.id}: ${c.union.join(', ')} (append-only, both sides kept)`);
     for (const w of p.waiting) say(`NEXT BATCH ${w.id}: ${w.reason}`);
     const verdict = planVerdict(p.chain, setup, say);
@@ -1026,6 +1026,7 @@ function landBatch({ result, mainHead, gateSet = null, gateSec = null }) {
     gate_sec: gateSec,
     gate_why: result.gateWhy ?? gateSet?.why ?? null,
     ...(result.reused ? { reused: result.reused } : {}),
+    ...(result.gateStart ? { gate_start: result.gateStart } : {}),
     plan: BATCH_STEPS,
     steps_done: [],
     done_ids: [],
@@ -1159,24 +1160,31 @@ function finishBatch(state, lockCtl) {
     save();
     // BM-AUDIT-1 (P0-4): BASE GREEN only when the batch gate ran every base gate command. Otherwise nothing is recorded
     // for the tip, so its verdict is unknown and the next merge checks the base first (guardBeforeMerge).
-    const cover = BM.baseCovered(BASE_SETUP.commands, state.gate_commands ?? require('./lib/controls.js').commandsOf(CONFIG.gates?.full));
+    // BATCH-FAST-1: and a quick gate only when the commit it started from is recorded green (lib/batchMerge.js batchBaseVerdict).
+    const base = BASE_SETUP.enabled
+      ? BM.batchBaseVerdict({ state, setup: BASE_SETUP, health: readHealth(), fullCommands: require('./lib/controls.js').commandsOf(CONFIG.gates?.full) })
+      : null;
     // BATCH-FAST-1: one gate layer row per reused gate, as the single merge logs it (mergeSteps.mjs logReuse).
     if (state.gate_kind === 'reused')
       logEvent((state.reused ?? []).map((r) => require('./lib/timeLogRows.js').gateLayerRow({ layer: r.layer, source: 'merge', track: r.id, sha: r.tip })));
-    if (BASE_SETUP.enabled && BASE_SETUP.sameAsQuick && state.gate_kind === 'reused') {
-      // As the single merge's tip reuse (mergeSteps.mjs, AUD-B6-4): the tip itself was not tested, so never green.
+    if (base?.status === 'unverified') {
+      // As the single merge's tip reuse (mergeSteps.mjs, AUD-B6-4): the tip was not tested in full, so never green.
       const run = { ok: false, failed: null, exit: null, timedOut: false, unverified: true, notCompleted: true, durationSec: null, tail: [] };
-      recordVerdict({ tip: state.tip, ok: false, run, causeId: ids[0], unverified: true, note: `unverified: merge --batch: ${state.gate_why}` });
+      // A red recorded while the batch gated stays red: this proves nothing about it.
+      const cur = readHealth().current;
+      const v = recordVerdict({ tip: state.tip, ok: false, run, causeId: ids[0], wasRed: cur?.status === 'red' ? cur : null, unverified: true, note: `unverified: merge --batch: ${base.why}` });
       console.log(
-        `BASE UNVERIFIED: ${BASE} at ${short(state.tip)}: the batch reused its tasks' green gates, so the tip itself has no gate verdict. ` +
-          'Not red: no fix task, merges go on. The full gate before a push or CI decides.',
+        v.entry.status === 'red'
+          ? `BASE RED: ${BASE} at ${short(state.tip)} stays red as recorded before: ${base.why}.`
+          : `BASE UNVERIFIED: ${BASE} at ${short(state.tip)}: ${base.why}. ` +
+              'Not red: no fix task, merges go on. The full gate before a push or CI decides.',
       );
-    } else if (BASE_SETUP.enabled && cover.covered)
+    } else if (base?.status === 'green')
       recordVerdict({ tip: state.tip, ok: true, causeId: ids[0], skipped: `the batch's ${state.gate_kind ?? 'full'} gate ran on this commit (${ids.join(', ')})` });
-    else if (BASE_SETUP.enabled)
+    else if (base)
       console.log(
         `BASE UNCHECKED: ${BASE} at ${short(state.tip)}: the batch gate did not run the base gate command(s) ` +
-          `${cover.missing.join(' ; ')}, so no green is recorded; the next merge checks the base first.`,
+          `${base.missing.join(' ; ')}, so no green is recorded; the next merge checks the base first.`,
       );
     mark('verdict');
   }

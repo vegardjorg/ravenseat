@@ -1643,7 +1643,7 @@ describe('AUTO-BATCH: the pure rules (threshold, 0 = off, once, the PARTIAL that
     const plan = [
       'SOLO E: its test pick is 10 % of the test files, under 20 %: a solo quick gate is cheaper (ravenseat merge E)',
       'SOLO F: a migration (3600-3609) merges solo (node x/queue.mjs merge F)',
-      'BATCH A B C on main 0123456789ab: one gate run for 3 merge(s).',
+      BM.planLine({ ids: ['A', 'B', 'C'], base: 'main', head: '0123456789ab' }),
       'NEXT BATCH D: a conflict with the batch so far in x.txt',
       'BATCH A: pick 50 % of the test files',
       'COST: no quick or full run times in test-runs.jsonl: the cost rule was not checked (run times from x)',
