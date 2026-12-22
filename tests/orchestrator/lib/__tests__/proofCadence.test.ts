@@ -13,6 +13,7 @@ import path from 'node:path';
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const PC = require('../../../../plugin/scripts/orchestrator/lib/pushCheck.js') as any;
 const GE = require('../../../../plugin/scripts/orchestrator/lib/gateEvidence.js') as any;
+const QC = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js') as any;
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 
 const temporary: string[] = [];
@@ -62,6 +63,7 @@ const note = (o: Record<string, unknown>) => PC.proofNote({ from: 'o/main', to: 
 describe('push.proofNoteCommits', () => {
   it('is 100 when missing or invalid, and 0 turns the note off without a git call', () => {
     expect(PC.noteCommitsOf({})).toBe(100);
+    expect(QC.STANDARD.push.proofNoteCommits).toBe(PC.DEFAULT_COMMITS);
     for (const bad of [-1, 2.5, '50', null]) expect(PC.noteCommitsOf(cfg({ proofNoteCommits: bad }))).toBe(100);
     expect(PC.noteCommitsOf(cfg({ proofNoteCommits: 7 }))).toBe(7);
     const g = gitWith(500);
@@ -115,6 +117,16 @@ describe('proofNote', () => {
     const n = note({ git: gitWith(300).git, cfg: cfg({ ciProof: true, ciProofWorkflows: ['CI'] }, {}) });
     expect(n.line).toContain('CI proof on a batch/ branch');
     expect(n.line).not.toContain('gates --full');
+    // On with no workflow named, no CI run ever counts (gateEvidence.js ciProof): the same as not set up.
+    expect(note({ git: gitWith(300).git, cfg: cfg({ ciProof: true }, {}) })).toBeNull();
+  });
+
+  it('with push.ciProof off (the default) or no workflow named, the line offers only the full run', () => {
+    for (const push of [{}, { ciProofWorkflows: ['CI'] }, { ciProof: true, ciProofWorkflows: [' '] }]) {
+      const { line } = note({ git: gitWith(300).git, cfg: cfg(push) });
+      expect(line).toContain('gates --full');
+      expect(line).not.toContain('batch/');
+    }
   });
 
   it('git that fails: no note without the count, and a later failed read counts every commit, never none', () => {
@@ -129,7 +141,8 @@ describe('proofNote', () => {
   });
 
   it('the line names the count, both proofs and the push word, on one line, and gives no push command', () => {
-    const { line } = note({ git: gitWith(962).git, branch: 'main', cli: 'rs' });
+    const both = cfg({ ciProof: true, ciProofWorkflows: ['CI'] });
+    const { line } = note({ git: gitWith(962).git, cfg: both, branch: 'main', cli: 'rs' });
     expect(line).toMatch(/^PROOF NOTE: 962 unpushed commits on main since the last green full run or CI proof \(none among them; /);
     expect(line).toContain('rs gates --full');
     expect(line).toContain("a CI proof on a batch/ branch, which still needs the owner's push word");

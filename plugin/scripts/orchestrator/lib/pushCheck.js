@@ -13,7 +13,7 @@
 //
 // Friction: none. A display line in `push-check` and in a pulse that has something to show: it never pushes, asks, opens
 // a dialog, changes an exit code or blocks a merge or a start. The full run is the reader's choice, and the CI proof push
-// still needs the owner's push word (PUSH-WORD-ONLY-1), which the line says.
+// (named only when push.ciProof is on with a workflow) still needs the owner's push word (PUSH-WORD-ONLY-1), as it says.
 //
 // push.proofNoteCommits: a whole number from 0, 0 = off. Without a usable value: DEFAULT_COMMITS.
 //
@@ -47,13 +47,25 @@ function ciProofShas(text) {
   return out;
 }
 
-/** The one line. `base` is the proven commit, or null when none of the unpushed commits is. Pure. */
-function noteText({ count, base, branch, max, full = true, cli = 'ravenseat' }) {
-  const ci = "a CI proof on a batch/ branch, which still needs the owner's push word";
+/** Can a CI run count as proof here: push.ciProof on and a workflow named, as gateEvidence.js ciProof asks. Pure. */
+function ciProofCounts(cfg) {
+  const s = require('./ciWatch.js').ciProofSetup(cfg);
+  return s.enabled && s.workflows.length > 0;
+}
+
+/**
+ * The one line. `base` is the proven commit, or null when none of the unpushed commits is. `full` and `ci`: the ways to a
+ * proof set up in the project; only those are offered. Pure.
+ */
+function noteText({ count, base, branch, max, full = true, ci = false, cli = 'ravenseat' }) {
+  const ways = [
+    ...(full ? [`a full run (${cli} gates --full in the main checkout)`] : []),
+    ...(ci ? ["a CI proof on a batch/ branch, which still needs the owner's push word"] : []),
+  ];
   return (
     `PROOF NOTE: ${count} unpushed commits on ${branch} since the last green full run or CI proof ` +
     `(${base ? String(base).slice(0, 7) : 'none among them'}; the note comes above ${max}), so tests and code may have drifted apart unseen. ` +
-    `Next step: ${full ? `a full run (${cli} gates --full in the main checkout), or ${ci}` : ci}. Nothing is blocked.`
+    `Next step: ${ways.join(', or ')}. Nothing is blocked.`
   );
 }
 
@@ -70,7 +82,8 @@ function proofNote({ git, folder, cfg, from, to, branch = to, verdict = null, re
     const max = noteCommitsOf(cfg);
     if (!max) return null;
     const full = GE.strictFullVerdict([], { sha: '', cfg }) !== 'off';
-    if (!full && !require('./ciWatch.js').ciProofSetup(cfg).enabled) return null;
+    const ciWay = ciProofCounts(cfg);
+    if (!full && !ciWay) return null;
     const counted = (args) => {
       const n = String(git(['rev-list', '--count', ...args, '--']) ?? '').trim();
       return /^\d+$/.test(n) ? Number(n) : null;
@@ -94,7 +107,7 @@ function proofNote({ git, folder, cfg, from, to, branch = to, verdict = null, re
     }
     const base = rows.find(([sha]) => ci.has(sha) || GE.strictFullVerdict(entries, { sha, cfg }) === 'green')?.[0] ?? null;
     const count = base ? (counted([`${base}..${to}`, `^${from}`]) ?? total) : total;
-    return count > max ? { count, base, max, line: noteText({ count, base, branch, max, full, cli }) } : null;
+    return count > max ? { count, base, max, line: noteText({ count, base, branch, max, full, ci: ciWay, cli }) } : null;
   } catch {
     return null; // error-ignored: a display line never stops push-check or the pulse
   }
