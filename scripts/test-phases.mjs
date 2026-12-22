@@ -273,12 +273,14 @@ export async function runPhases({ runPhase, runGuards = null, log = () => {}, sa
   say(`test-phases: phase 1 of 2, the consistency tests (stops before the main suite when red)`);
   const c = await runPhase('consistency', { last: consistencyOnly });
   log(row('consistency', c));
-  if (c.exit !== 0) return c.exit || 1;
+  // A phase's own exit 3 is red: gates.mjs reads STALLED_EXIT as the guard tests' "no verdict" (as runSteps does).
+  const own = (exit) => (exit === STALLED_EXIT ? 1 : exit);
+  if (c.exit !== 0) return own(c.exit) || 1;
   if (consistencyOnly) return 0;
   say(`test-phases: phase 2 of 2, the main suite (never bails: it reports every failure; only an overloaded machine stops it early)`);
   const m = await runPhase('main', { last: true, infraRerun: true });
   log(row('main', m));
-  if (!infraRed(m)) return m.exit;
+  if (!infraRed(m)) return own(m.exit);
   // GATE-RPC-1: every test passed and the only errors were Vitest's worker RPC timeouts: infra, not a test result. The
   // main suite runs once more (never a bisect); its result is the run's. runPhase held the first summary back.
   const k = phaseKind(m.counts);
@@ -286,7 +288,7 @@ export async function runPhases({ runPhase, runGuards = null, log = () => {}, sa
   // The INFRA note goes in the rerun's own verdict line (before its summary: nothing may follow vitest's summary).
   const m2 = await runPhase('main', { last: true, infraRerun: false, infraNote: `INFRA vitest-rpc: the rerun after ${k.rpc} Vitest worker RPC timeout(s) on the first main run` });
   log({ ...row('main', m2), infra_rerun: true });
-  return m2.exit;
+  return own(m2.exit);
 }
 
 /**
@@ -617,26 +619,40 @@ export function guardTestsStep(files) {
   return { name: 'the guard tests', args: ['--test', `--test-reporter=${own}`, to, `--test-reporter=${pathToFileURL(SELF).href}`, to, ...files] };
 }
 
+/** The line of a file in which a test itself failed (guardFileLines). */
+const NAMED_RED = 'test:guards: red by a test of its own: ';
+/** Node's failureType of a test that did not fail itself: it was cut off, or only a test under it is red. */
+const CUT_OFF = new Set(['cancelledByParent', 'testAborted', 'subtestsFailed']);
+
 /**
  * GUARDS-STALL-1: a node --test reporter that says when each test file starts, is done, and has a red test (a todo case is
  * none), in the lines of scripts/test-run-reporter.mjs fileLine. node --test gives a file as a test of its own, named by
  * its path. Node 20 sends no end of a file, so there every started file counts as running.
  * node --test holds a file's results (test:fail too) back while a file before it still runs, so a red file behind a hanging
  * one is known only by its own end: test:complete with passed false, which is never held back.
- * Not known here: a red test in a file that hangs itself, when a file before it hangs too, or when it blocks its thread
- * before the result is sent. Node gives no event for those.
+ * STALL-NOT-RED-1: a red test of its own (not the file's end, nor a test only cut off) gives a NAMED_RED line too, the one
+ * kind that counts after the silence stop. A red test in a file that hangs itself, while a file before it hangs too, is
+ * given only once the first one has ended, so only when node --test outlives its files at the kill: often it does not.
+ * Not known here: a red test in a file that blocks its thread before the result is sent. Node gives no event for it.
  */
 export default async function* guardFileLines(source) {
   const slashed = (p) => String(p).replace(/\\/g, '/');
   const red = new Set();
+  const named = new Set();
   for await (const { type, data } of source) {
     if (!data?.file) continue;
     const file = slashed(path.relative(ROOT, data.file));
     const isFile = data.nesting === 0 && slashed(data.file).endsWith(slashed(data.name)) && /\.test\.[cm]?js$/.test(data.name);
     const isRed = type === 'test:fail' || (type === 'test:complete' && data.details?.passed === false);
-    if (isRed && data.todo === undefined && data.skip === undefined && !red.has(file)) {
-      red.add(file);
-      yield fileText('red', file);
+    if (isRed && data.todo === undefined && data.skip === undefined) {
+      if (!red.has(file)) {
+        red.add(file);
+        yield fileText('red', file);
+      }
+      if (!isFile && !CUT_OFF.has(data.details?.error?.failureType) && !named.has(file)) {
+        named.add(file);
+        yield `\n${NAMED_RED}${file}\n`;
+      }
     }
     if (type === 'test:dequeue' && isFile) yield fileText('started', file);
     else if (type === 'test:complete' && isFile) yield fileText('done', file);
@@ -653,13 +669,14 @@ export const STALLED_EXIT = 3;
 
 /**
  * Ends a step's process tree (lib/treeRun.js killTree) and says whether that worked: false when taskkill gave an error, as
- * then a process of it may live on without holding the pipes. `platform` and `run` (spawnSync): for the tests.
+ * then a process of it may live on without holding the pipes. Exit 128 is no such error: the process was not found, so it
+ * had already ended (runStep still waits for the pipes to close). `platform` and `run` (spawnSync): for the tests.
  */
 export function endTree(pid, { platform = process.platform, run = spawnSync } = {}) {
   let ok = true;
   require('../plugin/scripts/orchestrator/lib/treeRun.js').killTree(pid, platform, (...a) => {
     const r = run(...a);
-    ok = r?.status === 0;
+    ok = r?.status === 0 || r?.status === 128;
     return r;
   });
   return ok;
@@ -670,7 +687,7 @@ export function endTree(pid, { platform = process.platform, run = spawnSync } = 
  * tree is ended: the child runs under lib/treeRun.js's guard in a group of its own, as gates.mjs starts a gate command, so
  * the kill reaches all of it and only it, and nothing of it outlives this script. The tree counts as ended when the kill
  * worked (endTree) and its pipes close within the grace time after it; otherwise `stalled.ended` is false.
- * Gives { code, redIn, stalled }: the exit code, the first file with a red test (fileLine), and null or
+ * Gives { code, redIn, stalled }: the exit code, the first file with a red test (fileLine; after the stop NAMED_RED only), and null or
  * { sec, where, ended }. `start`, `kill`, `timers`, `now` and `write`: for the tests.
  */
 export function runStep(step, { silenceMs = SILENCE_MS, start = spawn, kill = endTree, timers = { set: setTimeout, clear: clearTimeout }, now = Date.now, write = (stream, d) => stream.write(d) } = {}) {
@@ -729,10 +746,14 @@ export function runStep(step, { silenceMs = SILENCE_MS, start = spawn, kill = en
         rest = lines.pop();
         for (const l of lines) {
           const f = fileLineOf(l);
-          if (f?.what === 'started') running.add(f.file);
+          // Also after the stop: a test's own result that node --test had held back.
+          if (l.startsWith(NAMED_RED)) redIn ??= l.slice(NAMED_RED.length);
+          else if (f?.what === 'started') running.add(f.file);
           else if (f?.what === 'done') running.delete(f.file);
-          else if (f) redIn ??= f.file;
-          else if (l.trim()) last = l.trim().slice(0, 200);
+          else if (f) {
+            // STALL-NOT-RED-1: after the stop, node --test names the files the kill itself ended as failed too.
+            if (!stalled) redIn ??= f.file;
+          } else if (l.trim()) last = l.trim().slice(0, 200);
         }
         if (stalled || exited) return;
         quietFrom = now();

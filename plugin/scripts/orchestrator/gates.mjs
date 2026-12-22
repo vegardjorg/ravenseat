@@ -1925,13 +1925,14 @@ function raiseLease(grantedSec) {
 }
 
 /**
- * GUARDS-STALL-ROW-1: why `npm run test:guards` has no verdict, or null. scripts/test-phases.mjs (runSteps) stops a silent
- * step itself and exits 3 with `test:guards: STALLED: <why>. No verdict ...` when it stood still twice. Both must hold, the
- * line as its last own line (a test can print a copy; the real verdict comes after it). A second time in a row is red for
- * merge, on a new tip, as any stall (lib/baseHealth.js repeatedTimeout).
+ * GUARDS-STALL-ROW-1: why the guard tests have no verdict, or null: `npm run test:guards`, or the full gate's
+ * `node scripts/test-phases.mjs`, which runs them first. That script (runSteps) stops a silent step itself and exits 3
+ * with `test:guards: STALLED: <why>. No verdict ...` when it stood still twice. Both must hold, the line as its last own
+ * line (a test can print a copy; the real verdict comes after it). A second time in a row is red for merge, on a new tip,
+ * as any stall (lib/baseHealth.js repeatedTimeout).
  */
 function guardsStall(command, r) {
-  if (r.status !== 3 || r.timedOut || r.overflow || !/^npm run (?:-s |--silent )?test:guards$/.test(command.trim())) return null;
+  if (r.status !== 3 || r.timedOut || r.overflow || !/^(?:npm run (?:-s |--silent )?test:guards|node scripts\/test-phases\.mjs)$/.test(command.trim())) return null;
   const last = require('./lib/outputTrim.js').stripAnsi(String(r.out ?? '')).split(/\r?\n/).findLast((l) => l.startsWith('test:guards: '));
   return /^test:guards: STALLED: (.+?)(?:\. No verdict.*)?$/.exec(last ?? '')?.[1].slice(0, 300) ?? null;
 }
