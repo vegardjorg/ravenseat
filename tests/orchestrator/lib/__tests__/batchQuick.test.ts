@@ -1,8 +1,9 @@
 /* e2e-ok: runs queue.mjs merge --batch in a temporary repo (BATCH-QUICK-1's gate set through the real CLI) */
 // =============================================================
-// batchQuick.test.ts: BATCH-QUICK-1 (owner 13.12). A merge --batch of tracks whose own class gate is quick (U, K, D not
-// raised, no migration) runs the quick gate set on the batch tip when push.ciProof is on, never --full; the culprit
-// search after a red batch uses the same set. ciProof off, a D+ task, a raised path or a migration keep --full.
+// batchQuick.test.ts: BATCH-QUICK-1 (owner 13.12) and BATCH-FAST-1 (22.12). A merge --batch of U, K and D tracks that must
+// run a gate runs the quick gate set on the batch tip, never --full, whatever push.ciProof says; the culprit search after
+// a red batch uses the same set. A raised path runs the D+ list. (Evidence is off here, so nothing is reused; the reuse
+// is batchFast.test.ts.)
 // Temporary queues and repos only (QUEUE_FOLDER, QUEUE_GIT), the gate injected (QUEUE_MERGE_RUNNING). Never the main repo.
 // =============================================================
 
@@ -11,12 +12,8 @@ import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
-
-const require = createRequire(import.meta.url);
-const BM = require('../../../../plugin/scripts/orchestrator/lib/batchMerge.js');
 
 type Task = Record<string, unknown> & { id: string; status: string };
 
@@ -145,7 +142,7 @@ function project(extra: Record<string, unknown>) {
 
 const CI = { push: { ciProof: true, ciProofWorkflows: ['CI'] } };
 
-describe('BATCH-QUICK-1: a batch of quick-class tracks runs the quick gate set when CI proves the push', { concurrent: true, timeout: 240_000 }, () => {
+describe('BATCH-QUICK-1: a batch of quick-class tracks runs the quick gate set', { concurrent: true, timeout: 240_000 }, () => {
   it('A1: K tracks with ciProof on run --quick (test-changed from the base head) on the batch tip, never --full', async () => {
     const p = project(CI);
     p.track('A', { 'a.txt': 'A\n' });
@@ -174,33 +171,31 @@ describe('BATCH-QUICK-1: a batch of quick-class tracks runs the quick gate set w
     expect(runs[0]).toEqual(expect.arrayContaining(['--quick', '--class', 'D']));
   });
 
-  it('A2: ciProof off, or a raised path, keeps --full', async () => {
+  it('A2 (BATCH-FAST-1): with ciProof off the gate is quick too, a raised path runs the D+ list, and no quick commands means --full', async () => {
     const off = project({});
     off.track('A', { 'a.txt': 'A\n' });
     off.track('B', { 'b.txt': 'B\n' });
     const r1 = await off.run('merge', '--batch', 'A', 'B');
     expect(r1.code, r1.out).toBe(0);
-    expect(r1.out).toContain('BATCH GATE full: push.ciProof is off');
-    expect(off.gateArgs()[0]).toContain('--full');
+    expect(off.gateArgs().length).toBe(1);
+    expect(off.gateArgs()[0]).toContain('--quick');
+    expect(off.gateArgs()[0]).not.toContain('--full');
 
-    const raised = project({ ...CI, gates: { quick: ['node check.js'], full: ['node check.js'], raisePaths: ['special/'] } });
+    const raised = project({ gates: { quick: ['node check.js'], full: ['node suite.js'], byClass: { K: ['node k.js'], 'D+': ['node dplus.js'] }, raisePaths: ['special/'] } });
     raised.track('A', { 'a.txt': 'A\n' });
     raised.track('B', { 'special/b.txt': 'B\n' });
     const r2 = await raised.run('merge', '--batch', 'A', 'B');
     expect(r2.code, r2.out).toBe(0);
-    expect(r2.out).toMatch(/BATCH GATE full: B is raised to D\+ by special\/b\.txt/);
-    expect(raised.gateArgs()[0]).toContain('--full');
-    expect(raised.gateArgs()[0]).not.toContain('--quick');
-  });
+    expect(r2.out).toMatch(/BATCH GATE quick \(class D\+\): B is raised to D\+ by special\/b\.txt/);
+    expect(raised.gateArgs()[0]).toEqual(expect.arrayContaining(['--quick', '--class', 'D+']));
 
-  it('A2: gateKindFor keeps full for D+, a migration, a raise, an unknown class and ciProof off; quick for U, K, D', () => {
-    const on = { ciProof: true };
-    expect(BM.gateKindFor([{ id: 'A', class: 'K' }, { id: 'B', class: 'D+' }], on)).toMatchObject({ kind: 'full', why: 'B is class D+' });
-    expect(BM.gateKindFor([{ id: 'A', class: 'K', migr_block: 'M3600' }], on).kind).toBe('full');
-    expect(BM.gateKindFor([{ id: 'A', class: 'D', raised: 'x (y)' }], on).kind).toBe('full');
-    expect(BM.gateKindFor([{ id: 'A', class: null }], on).kind).toBe('full');
-    expect(BM.gateKindFor([{ id: 'A', class: 'K' }], { ciProof: false }).kind).toBe('full');
-    expect(BM.gateKindFor([{ id: 'A', class: 'U' }, { id: 'B', class: 'D' }, { id: 'C', class: 'K' }], on)).toMatchObject({ kind: 'quick', cls: 'D' });
+    const none = project({ gates: { full: ['node suite.js'] } });
+    none.track('A', { 'a.txt': 'A\n' });
+    none.track('B', { 'b.txt': 'B\n' });
+    const r3 = await none.run('merge', '--batch', 'A', 'B');
+    expect(r3.code, r3.out).toBe(0);
+    expect(r3.out).toContain('BATCH GATE full: no quick gate commands are set up');
+    expect(none.gateArgs()[0]).toContain('--full');
   });
 
   it('A3: the culprit search after a red quick batch runs the quick set on every step, never --full', async () => {
@@ -234,17 +229,5 @@ describe('BATCH-QUICK-1: a batch of quick-class tracks runs the quick gate set w
     expect(onBase[0].args).not.toContain('--track-tip');
     // Every other step keeps its own diff from the base head.
     for (const s of p.gateRuns().filter((x) => x.tip !== base)) expect(s.args[s.args.indexOf('--track-base') + 1]).toBe(base);
-  });
-
-  it('P2: push.ciProof on with an empty ciProofWorkflows list proves nothing, so the batch keeps --full', async () => {
-    const p = project({ push: { ciProof: true, ciProofWorkflows: [] } });
-    p.track('A', { 'a.txt': 'A\n' });
-    p.track('B', { 'b.txt': 'B\n' });
-    const r = await p.run('merge', '--batch', 'A', 'B');
-    expect(r.code, r.out).toBe(0);
-    expect(r.out).toMatch(/BATCH GATE full: push\.ciProofWorkflows is empty/);
-    expect(p.gateArgs()[0]).toContain('--full');
-    expect(BM.gateKindFor([{ id: 'A', class: 'K' }], { ciProof: true, workflows: [] }).kind).toBe('full');
-    expect(BM.gateKindFor([{ id: 'A', class: 'K' }], { ciProof: true, workflows: ['CI'] }).kind).toBe('quick');
   });
 });

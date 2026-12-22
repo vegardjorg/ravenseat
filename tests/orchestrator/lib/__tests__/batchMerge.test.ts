@@ -1428,12 +1428,12 @@ describe('MB-1: merge --batch --plan with the cost verdict, and the pulse trigge
     expect(r.out).toContain('BATCH A: pick 50 % of the test files');
     expect(r.out).toContain('BATCH B: pick 100 % of the test files');
     expect(r.out).toContain('BATCH C: pick unknown');
-    expect(r.out).toMatch(/COST: picks 2\.50 x quick 10\.0 min = 25\.0 min >= 1\.5 x full 10\.0 min = 15\.0 min/);
+    expect(r.out).toMatch(/COST: picks 2\.50 x quick 10\.0 min = 25\.0 min one at a time, at most 10\.0 min in one quick gate/);
     expect(r.out).toMatch(/^VERDICT: BATCH A B C \(/m);
     expect(p.ranSteps()).toEqual([]);
   });
 
-  it('a small pick stays in the chain (HF-4), and a chain whose picks cost less than 1.5 full runs is SOLO', async () => {
+  it('a small pick stays in the chain (HF-4), and small picks are a batch too: its one quick gate runs no more than they do (BATCH-FAST-1)', async () => {
     const p = project();
     p.track('A', { 'a.txt': 'A\n' });
     p.track('B', { 'b.txt': 'B\n' });
@@ -1445,10 +1445,10 @@ describe('MB-1: merge --batch --plan with the cost verdict, and the pulse trigge
     const r = await p.run('merge', '--batch', '--plan');
     expect(r.code).toBe(0);
     expect(r.out).toContain('BATCH C: pick 10 % of the test files');
-    expect(r.out).toMatch(/^VERDICT: SOLO A B C \(picks 0\.70 x quick 10\.0 min = 7\.0 min < 1\.5 x full 10\.0 min = 15\.0 min: solo quick gates are cheaper\)$/m);
+    expect(r.out).toMatch(/^VERDICT: BATCH A B C \(picks 0\.70 x quick 10\.0 min = 7\.0 min one at a time, at most 7\.0 min in one quick gate/m);
   });
 
-  it('pulse-check raises MERGE BATCH for three eligible tasks that pay, or two with review at maxReview, and not when it does not pay', async () => {
+  it('pulse-check raises MERGE BATCH for three eligible tasks, small picks too, or two with review at maxReview', async () => {
     const p = project();
     p.track('A', { 'a.txt': 'A\n' });
     p.track('B', { 'b.txt': 'B\n' });
@@ -1458,11 +1458,11 @@ describe('MB-1: merge --batch --plan with the cost verdict, and the pulse trigge
     // Two eligible with review at maxReview 2: the item.
     setLimits(p.folder, { maxReview: 2 });
     expect((await p.run('pulse-check')).out).toMatch(/MERGE BATCH A B: 2 task\(s\) in review .*Next: .*merge --batch --plan A B/);
-    // Three eligible (track() writes the default limits again): the item; then picks that make solo cheaper: no item.
+    // Three eligible (track() writes the default limits again): the item; with small picks too (BATCH-FAST-1: one quick gate).
     p.track('C', { 'c.txt': 'C\n' });
     expect((await p.run('pulse-check')).out).toMatch(/MERGE BATCH A B C: 3 task\(s\)/);
     for (const id of ['A', 'B', 'C']) pickLog(p.folder, id, 'test:changed: 25 of 100 test files');
-    expect((await p.run('pulse-check')).out).not.toContain('MERGE BATCH');
+    expect((await p.run('pulse-check')).out).toMatch(/MERGE BATCH A B C: 3 task\(s\)/);
   });
 });
 

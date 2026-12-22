@@ -266,7 +266,8 @@ describe('BM-AUDIT-1 P0-2 and P0-3: a real merge --batch with a red lint (stagin
     const p = project({
       runner: false,
       extra: {
-        gates: { quick: ['node lint.js'], full: ['node lint.js', 'node suite.js', 'node redteam.js'] },
+        // BATCH-FAST-1: the batch runs the quick list, so all three steps are in it here.
+        gates: { quick: ['node lint.js', 'node suite.js', 'node redteam.js'], full: ['node lint.js', 'node suite.js', 'node redteam.js'] },
         sharedLinks: ['node_modules'],
       },
       baseFiles: { 'lint.js': script('lint', 'lintbad.txt'), 'suite.js': script('suite', null), 'redteam.js': script('redteam', null) },
@@ -322,9 +323,10 @@ describe('BM-AUDIT-1 P0-4: base-health.json says red after a proven red base, gr
   });
 
   // Review M1: red is recorded only when the base gate would see it, as green is recorded only when it ran.
-  const wider = { gates: { quick: ['node check.js'], full: ['node check.js', 'node redteam.js'] }, baseGate: { enabled: true, commands: ['node check.js'] } };
+  // BATCH-FAST-1: the batch gate is the quick list, so that is the list wider than the base gate.
+  const wider = { gates: { quick: ['node check.js', 'node redteam.js'], full: ['node check.js', 'node redteam.js'] }, baseGate: { enabled: true, commands: ['node check.js'] } };
 
-  it('M1: a base red in a base gate command (named by the gate) is recorded red, though the full gate runs more', async () => {
+  it('M1: a base red in a base gate command (named by the gate) is recorded red, though the batch gate runs more', async () => {
     const p = project({ extra: wider, baseFiles: { 'broken.txt': 'on the base\n' } });
     const base = p.seedGreenBase();
     fs.writeFileSync(path.join(p.folder, 'red-out.txt'), 'RED: 1 of 2 gate(s) failed\nRed test files (1): node check.js. Run only them: node check.js\n');

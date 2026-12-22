@@ -54,6 +54,7 @@ import { containsCommit, gitPathOf, ML, takeMergeLock } from './merge/lock.mjs';
 import * as BLOCKS from './merge/blocks.mjs';
 import { parseMergeArgs, unknownFlagLine } from './merge/mergeFlags.mjs';
 import { triggerAutoPush } from './autoPush.mjs';
+import { logEvent } from './events.mjs';
 
 const BM = require('./lib/batchMerge.js');
 const RH = require('./lib/logic/reviewHold.js');
@@ -158,8 +159,9 @@ export function cmdDeliveries() {
 // merge --batch [<id> ...] [--plan [--json]] [--max <n>]: the review-ready tasks (the ids given, else every task in review, oldest
 // delivery first) that may go together (lib/batchMerge.js eligibility; the rest is named SOLO with why, and merges with
 // `ravenseat merge <id>`; RV-BM1: batchFacts runs the solo merge's own guards per task too, so a batch never lands what
-// a solo merge refuses: the git identity, the custom helper paths, the hotspots, share and privatePaths, the owner rows) are packed onto the base head as one chain of ordinary merge commits, gated ONCE with the full
-// gate (gates.mjs, recording evidence) in a copy of the chain tip, and on green the base is fast-forwarded to the tip
+// a solo merge refuses: the git identity, the custom helper paths, the hotspots, share and privatePaths, the owner rows) are packed onto the base head as one chain of ordinary merge commits, which lands on
+// the tasks' own green gates by the single merge's reuse rule (BATCH-FAST-1, reuseAsker) or is gated ONCE with the quick
+// gate set (batchGateSet; gates.mjs, recording evidence) in a copy of the chain tip, and on green the base is fast-forwarded to the tip
 // under the merge lock (only when the base has not moved: else nothing lands and the next run packs on the new base; the
 // base is never merged into a batch). Each task is set done in one queue edit with its own merge commit, so pushBatch,
 // push-check, undo and doctor see N ordinary merges. Red: the culprit is isolated (lib/batchMerge.js findCulprit), gets an
@@ -173,7 +175,7 @@ export function cmdDeliveries() {
 // receive gate was deferred or stopped at its budget joins the batch (receiveWaived), as receive's line says.
 
 /**
- * The bounds of the batch's child processes (BM-2c, the wait-bounds guard): a git call, the full gate (gates.mjs has its
+ * The bounds of the batch's child processes (BM-2c, the wait-bounds guard): a git call, the batch gate (gates.mjs has its
  * own budget; this is the backstop, and a cut-off gate is "no verdict", never red), one red-files run (its wait for a
  * gate queue slot included), one `set done`.
  */
@@ -517,7 +519,7 @@ function planVerdict(chain, setup, say = (l) => console.log(l)) {
       `BATCH ${c.id}: ${c.pick == null ? 'pick unknown (no pick line in its receive gate log; counted as a full pick)' : `pick ${Math.round(c.pick * 100)} % of the test files`}`,
     );
   const t = runTimesNow();
-  const cost = BM.batchCost({ shares: chain.map((c) => c.pick ?? null), Q: t.Q, F: t.F });
+  const cost = BM.batchCost({ shares: chain.map((c) => c.pick ?? null), Q: t.Q, F: t.F, kind: batchGateSet(chain).kind });
   say(`COST: ${cost.text} (run times from ${t.file})`);
   const verdict = BM.verdictLine({ ids: chain.map((c) => c.id), cost, minSize: setup.minSize, over: batchFit(chain, t).over });
   say(`VERDICT: ${verdict}`);
@@ -560,7 +562,7 @@ export function batchPulseItem(queue, { entries = null } = {}) {
     if (eligible.length < 2) return null;
     const first = eligible.slice(0, setup.maxSize);
     const t = runTimesNow();
-    const cost = BM.batchCost({ shares: first.map((e) => e.pick), Q: t.Q, F: t.F });
+    const cost = BM.batchCost({ shares: first.map((e) => e.pick), Q: t.Q, F: t.F, kind: batchGateSet(first).kind });
     if (!BM.batchTrigger({ eligible: eligible.length, review: use.review, maxReview: use.maxReview, cost })) return null;
     if (batchFit(first, t).over) return null; // the plan would only say SOLO
     const ids = first.map((e) => e.id);
@@ -636,7 +638,7 @@ async function cmdMergeBatch() {
     if (e.ok)
       candidates.push({
         id: o.id, title: o.title ?? null, feature: o.feature ?? null, domain: o.domain ?? null, project: o.project ?? null, branch: f.branch, tip: f.tip, files: f.files ?? [], head_start: o.head_start ?? null, issue: o.issue ?? null, pick: f.pick ?? null,
-        class: o.class ?? null, migr_block: o.migr_block ?? null, ...(f.wiringBatch?.length ? { wiring: f.wiringBatch } : {}),
+        class: o.class ?? null, migr_block: o.migr_block ?? null, gate: f.gate, gate_class: gateClassOf(o, f.tip), ...(f.wiringBatch?.length ? { wiring: f.wiringBatch } : {}),
       });
     else solo.push({ id: o.id, reason: e.reason });
   }
@@ -707,9 +709,10 @@ async function cmdMergeBatch() {
     // BATCH-CLOG-1: this run in the auto batch's memory, so a batch that does not land is not started again on this head.
     const track = BM.batchRunTracker(FOLDER, { base: mainHead, kind: gateSet.kind, estSec: fit.estSec });
     track.begin(candidates.slice(0, setup.maxSize).map((c) => c.id)); // the packing writes the exact tasks before the gate
+    const since = Date.now();
     const result = await runBatchGated({ candidates, setup, mainHead, folder, message, gateSet, track });
     track.end(result);
-    landBatch({ result, mainHead, gateSet });
+    landBatch({ result, mainHead, gateSet, gateSec: Math.round((Date.now() - since) / 1000) });
     if (result.tip && containsCommit(result.tip, `refs/heads/${BASE}`)) track.landed();
   } finally {
     offExit();
@@ -760,8 +763,9 @@ function batchUserWork(tips, label) {
 /**
  * BATCH-QUICK-1: the gate set of a batch (lib/batchMerge.js gateKindFor) from its candidates: their class, migration and
  * whether their changed files touch a raise path (gates.raisePaths when a list, else protectedPaths; lib/gateClass.js
- * protectedHit, the core floor included), and push.ciProof. `args` are gates.mjs's mode flags, `commands` the list that
- * runs (the verdict step's base gate cover reads it).
+ * protectedHit, the core floor included). `args` are gates.mjs's mode flags, `commands` the list that runs (the verdict
+ * step's base gate cover reads it). BATCH-FAST-1: push.ciProof no longer decides; with no quick gate commands set up
+ * there is nothing quick to run, so the full gate runs.
  */
 function batchGateSet(candidates) {
   const GC = require('./lib/gateClass.js');
@@ -771,12 +775,48 @@ function batchGateSet(candidates) {
     const raised = !Array.isArray(c.files) ? 'its changed files are not known' : hit ? `${hit.path} (${hit.entry})` : null;
     return { id: c.id, class: c.class ?? null, migr_block: c.migr_block ?? null, raised };
   });
-  // Review 13.12 P2: ciProof without a workflow list proves nothing (gateEvidence ciProof), so it counts as off here.
-  const ci = require('./lib/ciWatch.js').ciProofSetup(CONFIG);
-  const k = BM.gateKindFor(tasks, { ciProof: ci.enabled, workflows: ci.workflows });
-  if (k.kind !== 'quick') return { ...k, args: ['--full'], commands: GC.commandsOf(CONFIG.gates?.full) };
+  const k = BM.gateKindFor(tasks);
   const byClass = GC.byClassOn(CONFIG.gates);
-  return { ...k, args: ['--quick', ...(byClass ? ['--class', k.cls] : [])], commands: GC.classList(CONFIG.gates, byClass ? k.cls : null).commands };
+  const quick = GC.classList(CONFIG.gates, byClass ? k.cls : null).commands;
+  if (k.kind !== 'quick' || !quick.length)
+    return { kind: 'full', cls: null, why: k.kind !== 'quick' ? k.why : 'no quick gate commands are set up', args: ['--full'], commands: GC.commandsOf(CONFIG.gates?.full) };
+  return { ...k, args: ['--quick', ...(byClass ? ['--class', k.cls] : [])], commands: quick };
+}
+
+/** BATCH-FAST-1: the class whose list receive ran for the task (evidence.mjs trackGates, raised or not), as the single merge passes it to merge-track.mjs (mergeSteps.mjs gateClass). null without gates.byClass. */
+function gateClassOf(o, tip) {
+  const GC = require('./lib/gateClass.js');
+  if (!GC.byClassOn(CONFIG.gates)) return null;
+  const cls = trackGates(o, { tip })?.cls;
+  return GC.CLASSES.includes(cls) ? cls : null;
+}
+
+/**
+ * BATCH-FAST-1: the single merge's own reuse rule for one task on the chain before it (lib/batchMerge.js chainReuse). The
+ * rule lives in merge-track.mjs (gateReuseLine), so that script itself makes the trial merge in the batch's staging copy,
+ * as a staged single merge does, and its line is read (reuseVerdict): never a second version of the rule here. The trial
+ * commit is thrown away; what lands is the packed chain. null (no reuse, the gate runs) for a full gate set or with the
+ * gate evidence off. With before.merge hooks no trial runs: merge-track.mjs would run each hook a second time.
+ */
+function reuseAsker({ gateSet, copy, injected }) {
+  if (gateSet.kind !== 'quick' || GE_MODE === 'off') return null;
+  if (CONFIG.hooks && require('./lib/userHooks.js').readHooks(CONFIG).hooks['before.merge']?.length)
+    return () => ({ ok: false, why: 'the project has before.merge hooks, which a trial merge would run twice' });
+  return (prev, c) => {
+    const args = [
+      path.join(HERE, 'merge-track.mjs'), c.branch, '--tip', c.tip, '--into', BASE, '--keep-worktree',
+      ...(c.head_start ? ['--wave-base', c.head_start] : []), ...(c.gate_class ? ['--gate-class', c.gate_class] : []),
+    ];
+    try {
+      if (injected) return BM.reuseVerdict(injected({ step: 'batch-reuse', cmd: process.execPath, args, base: prev, tip: c.tip, at: () => copy.at(prev) }), c.tip);
+      const r = spawnSync(process.execPath, args, {
+        cwd: copy.at(prev), encoding: 'utf8', env: process.env, maxBuffer: 256 * 1024 * 1024, timeout: BATCH_TIMEOUT_MS.git, windowsHide: true,
+      });
+      return BM.reuseVerdict({ code: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` }, c.tip);
+    } catch (e) {
+      return { ok: false, why: `its trial merge could not run (${e?.message ?? e})` };
+    }
+  };
 }
 
 /**
@@ -830,7 +870,9 @@ async function runBatchGated({ candidates, setup, mainHead, folder, message, gat
   // prints a "Red test files" or "STALLED" line is never read as the gate's. Both files are removed before each run:
   // the numbers start at 1 in every batch, and a run that ends before gates.mjs writes its log (exit 7, a usage stop)
   // must not leave the last batch's log to be read as this one's.
-  const gate = (sha) => {
+  // BATCH-FAST-1: `from` is the last commit of the reused tasks when only some are (runBatch), else the base head.
+  const gate = (sha, from = null) => {
+    const since = from ?? mainHead;
     gateNo++;
     BM.refreshAutoLock(FOLDER, { name: BM.BATCH_RUN_LOCK }); // a long culprit search stays under the stale time per step
     track.gateStarts();
@@ -841,10 +883,10 @@ async function runBatchGated({ candidates, setup, mainHead, folder, message, gat
     // P1-2 (review 13.12): the culprit search's run on the base head itself gets no --track-base/--track-tip. Its diff
     // against itself is empty, so a quick gate (test-changed from QUEUE_GATE_BASE) would pick no test and pass on a broken
     // base, and the first task would be blamed. Without them gates.mjs gives no gate base there and test-changed runs FULL.
-    const trackArgs = sha === mainHead ? [] : ['--track-base', mainHead, '--track-tip', sha];
+    const trackArgs = sha === mainHead ? [] : ['--track-base', since, '--track-tip', sha];
     const args = [path.join(HERE, 'gates.mjs'), ...gateSet.args, '--evidence', '--log', logFile, ...trackArgs];
     // HF-3: fail-fast, so a red lint ends the batch gate in seconds and names itself for the culprit search.
-    const env = { ...process.env, QUEUE_GATE_BASE: mainHead, QUEUE_GATE_FAIL_FAST: '1' };
+    const env = { ...process.env, QUEUE_GATE_BASE: since, QUEUE_GATE_FAIL_FAST: '1' };
     let code;
     let out;
     if (injected) ({ code, out } = injected({ step: 'batch-gate', cmd: process.execPath, args, tip: sha, base: mainHead, env }));
@@ -897,6 +939,7 @@ async function runBatchGated({ candidates, setup, mainHead, folder, message, gat
   try {
     return BM.runBatch({
       strategy: BM.mergeStrategyOf(CONFIG), git: gitRun, base: mainHead, into: BASE, candidates, setup, gate, filesRun, filesOf: (c) => c.files, log: (l) => console.log(l), message, baseGreen, onPacked: track.packed,
+      reuse: reuseAsker({ gateSet, copy, injected }),
     });
   } finally {
     copy.remove();
@@ -904,7 +947,7 @@ async function runBatchGated({ candidates, setup, mainHead, folder, message, gat
 }
 
 /** After the gate: the culprits' blocks, then (green part only) the fast-forward, the base verdict, done, the cleanup. */
-function landBatch({ result, mainHead, gateSet = null }) {
+function landBatch({ result, mainHead, gateSet = null, gateSec = null }) {
   const kind = gateSet?.kind ?? 'full';
   console.log(`Gate runs: ${result.gateRuns} ${kind}, ${result.fileRuns} with only the red files.`);
   // The culprits: an open gate-red block each, so the fix round is the next step (they stay in review, unmerged).
@@ -977,8 +1020,12 @@ function landBatch({ result, mainHead, gateSet = null }) {
     tip: result.tip,
     gate_runs: result.gateRuns,
     // BATCH-QUICK-1: the gate set that ran (the verdict step and a resume read it); absent in an older state: full.
-    gate_kind: kind,
-    gate_commands: gateSet?.commands ?? null,
+    // BATCH-FAST-1: 'reused' when no gate ran on the tip (its commands are then none), with how long it took and why.
+    gate_kind: result.reused ? 'reused' : kind,
+    gate_commands: result.reused ? [] : (gateSet?.commands ?? null),
+    gate_sec: gateSec,
+    gate_why: result.gateWhy ?? gateSet?.why ?? null,
+    ...(result.reused ? { reused: result.reused } : {}),
     plan: BATCH_STEPS,
     steps_done: [],
     done_ids: [],
@@ -1113,7 +1160,18 @@ function finishBatch(state, lockCtl) {
     // BM-AUDIT-1 (P0-4): BASE GREEN only when the batch gate ran every base gate command. Otherwise nothing is recorded
     // for the tip, so its verdict is unknown and the next merge checks the base first (guardBeforeMerge).
     const cover = BM.baseCovered(BASE_SETUP.commands, state.gate_commands ?? require('./lib/controls.js').commandsOf(CONFIG.gates?.full));
-    if (BASE_SETUP.enabled && cover.covered)
+    // BATCH-FAST-1: one gate layer row per reused gate, as the single merge logs it (mergeSteps.mjs logReuse).
+    if (state.gate_kind === 'reused')
+      logEvent((state.reused ?? []).map((r) => require('./lib/timeLogRows.js').gateLayerRow({ layer: r.layer, source: 'merge', track: r.id, sha: r.tip })));
+    if (BASE_SETUP.enabled && BASE_SETUP.sameAsQuick && state.gate_kind === 'reused') {
+      // As the single merge's tip reuse (mergeSteps.mjs, AUD-B6-4): the tip itself was not tested, so never green.
+      const run = { ok: false, failed: null, exit: null, timedOut: false, unverified: true, notCompleted: true, durationSec: null, tail: [] };
+      recordVerdict({ tip: state.tip, ok: false, run, causeId: ids[0], unverified: true, note: `unverified: merge --batch: ${state.gate_why}` });
+      console.log(
+        `BASE UNVERIFIED: ${BASE} at ${short(state.tip)}: the batch reused its tasks' green gates, so the tip itself has no gate verdict. ` +
+          'Not red: no fix task, merges go on. The full gate before a push or CI decides.',
+      );
+    } else if (BASE_SETUP.enabled && cover.covered)
       recordVerdict({ tip: state.tip, ok: true, causeId: ids[0], skipped: `the batch's ${state.gate_kind ?? 'full'} gate ran on this commit (${ids.join(', ')})` });
     else if (BASE_SETUP.enabled)
       console.log(
@@ -1160,7 +1218,7 @@ function finishBatch(state, lockCtl) {
   if (push.line) console.log(push.line);
   qaAfterMergeStep(); // QA-OFFER-1: qa.auto once for the whole batch, after the lock is back
   console.log(
-    `BATCH DONE: ${ids.length} task(s) on ${BASE} at ${short(state.tip)} with ${state.gate_runs ?? '?'} ${state.gate_kind ?? 'full'} gate run(s). Next: ${CLI} fill.`,
+    `BATCH DONE: ${ids.length} task(s) on ${BASE} at ${short(state.tip)} with ${BM.gateUsedText(state)}. Next: ${CLI} fill.`,
   );
 }
 
@@ -1186,7 +1244,7 @@ function doneBatchTask(c, state) {
     if (Array.isArray(closed) && closed.length) console.log(`WIRING ${c.id}: closed ${closed.join(', ')} with ${short(c.commit)} (made in its merge commit on the batch).`);
   }
   if (o.status !== 'done') {
-    const remark = `merged with ravenseat merge --batch (${state.landed.length} task(s), one gate on ${short(state.tip)})`;
+    const remark = `merged with ravenseat merge --batch (${state.landed.length} task(s), ${state.gate_kind === 'reused' ? 'their own green gates reused' : `one gate on ${short(state.tip)}`})`;
     const setRun = spawnSync(
       process.execPath,
       [path.join(HERE, 'queue.mjs'), 'set', c.id, 'done', '--remark', remark, ...reviewerFindingsLines(o).flatMap((l) => ['--findings', l])],

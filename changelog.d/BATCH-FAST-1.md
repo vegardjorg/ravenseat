@@ -1,0 +1,1 @@
+Changed: a batch merge is as fast as single merges: it reuses the tasks' green quick gates, or runs one quick gate for those that share files, and never the full suite for ordinary tasks. The full gate before a push stays.
