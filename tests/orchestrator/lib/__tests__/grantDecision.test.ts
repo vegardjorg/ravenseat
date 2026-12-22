@@ -990,6 +990,38 @@ describe('GRANT-AUTO-3: agreed work gets every source file, a reviewer checks it
       ] as [string, Record<string, string | null>, object][])('%s stays free, as before', (_label, links, o) => {
         expect(decide(links, o)).toMatchObject({ decision: 'grant', rule: 'free' });
       });
+
+      describe.each([
+        ['follow-on-test', 'src/__tests__/a.test.js', 'follow-on', {}],
+        ['tests-only', 'src/__tests__/helpers/seed.js', 'follow-on', {}],
+        ['a protected file that is plausible', `${O}/cli/doctorRepo.mjs`, 'plausible', {}],
+        ['a baseline of an owned guard', `${O}/lib/x.baseline.json`, 'baseline-guard', { owned_files: [`${O}/lib/x.js`] }],
+        ['named by an owner-approved task', `${O}/lib/approval/x.js`, 'owner-approved', { mission: `Fix ${O}/lib/approval/x.js.`, approved_by: 'owner', approved: '2026-12-22T00:00:00.000Z' }],
+      ] as [string, string, string, Task][])('a link whose own name is granted as %s', (_label, name, rule, extra) => {
+        const t = A({ branch: 'queue/GA-1', ...extra });
+        const up = '../'.repeat(name.split('/').length - 1);
+        const at = (target: string | null | undefined, broken = false) => {
+          const reads: string[] = [];
+          const lsTree = (_root: string, _branch: string, steps: string[]) => {
+            reads.push(steps[steps.length - 1]);
+            if (broken) throw new Error('git');
+            return target !== undefined && steps.includes(name) ? `120000 blob aa\t${name}\0` : '';
+          };
+          const realPath = GD.repoRealPath(t, { roots: { main: emptyProject, tree: emptyProject }, lsTree, linkText: () => target });
+          return { d: GD.grantDecision(t, name, { ...ctx, realPath }), reads };
+        };
+
+        it('is a review-grant when it points at a review-grant file', () => {
+          expect(at(up + GUARD).d).toMatchObject({ decision: 'grant', rule: 'review-grant', reason: expect.stringContaining(`a link to ${GUARD}: `) });
+        });
+
+        it('keeps its grant, with one git read, when it is no link, points elsewhere, or cannot be read: never a new question', () => {
+          const plain = at(undefined);
+          expect(plain.d).toMatchObject({ decision: 'grant', rule });
+          expect(plain.reads).toEqual([name]);
+          for (const other of [at(`${up}src/other.js`), at(`${up}.env`), at(null), at(undefined, true)]) expect(other.d).toEqual(plain.d);
+        });
+      });
     });
   });
 

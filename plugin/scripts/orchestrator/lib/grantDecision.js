@@ -22,7 +22,9 @@
 //           or custom-folder migration file the mission names is one too. Logged, listed at receive, and receive starts
 //           reviewer-security with the files named (reviewGrants, reviewGrantBrief). Never when the mission forbids the
 //           file (by path, bare name or folder, forbidsChange) or cannot be read, or the guard registry cannot be read
-//           (reviewGrant): those ask. A link to such a file is a review-grant too, whatever its own name.
+//           (reviewGrant): those ask. A link to such a file, also one only on the task's branch, is a review-grant too
+//           when its own name is granted; a link whose own name asks (.env, or a protected name that needs reviewGrant
+//           and is a link on the task's branch) still asks.
 //   grant   everything else that is plausible for agreed work (a proposal is asked): a free file, a new file in the
 //           code folder, a file the title or mission names, a test file, a doc, a usage or help text, the CHANGELOG, a
 //           file next to an owned file, or any non-guard file under plugin/ or scripts/. merge.autoAgreed off:
@@ -1091,6 +1093,13 @@ function grantDecision(task, path, ctx = {}) {
       return own.decision === GRANT ? linkGrant(real, d) : own;
     }
   }
+  // The same for a link that is only on the task's branch, asked right before a grant by the path's own name. Any other
+  // target, and one that cannot be read, keeps that grant (no new question). A path that is no link costs one git read.
+  const granted = (own) => {
+    const to = realPath(s, { branch: true, follow: true });
+    const d = isLink(to) ? grantDecision(task, to, asNamed) : null;
+    return d?.rule === REVIEW_GRANT_RULE ? linkGrant(to, d) : own;
+  };
   // GRANT-AUTO-3: the text of a mission that is a file, so the rules read what it names and forbids.
   const full = withMissionText(task, readMission ?? repoMission);
   const review = (o = {}) => reviewGrant(full, s, { config, protectedPaths, readText, realPath, ...o });
@@ -1104,7 +1113,7 @@ function grantDecision(task, path, ctx = {}) {
     // The exception needs an owner approval on record and a mission that names the file in a sentence that does not
     // forbid changing it (review M1, round 2: "do not touch X" names X to keep it out).
     if (AA.on(config) && ownerApproved(task) && AA.missionNames(full, s) && !forbidsChange(full, s))
-      return { decision: GRANT, reason: `named in the mission of an owner-approved task (${hard})`, rule: 'owner-approved' };
+      return granted({ decision: GRANT, reason: `named in the mission of an owner-approved task (${hard})`, rule: 'owner-approved' });
     // GRANT-AUTO-3: a doc the text-edit rule said no to (te) stays the owner's, as before.
     if (!te && review()) return reviewed(hard);
     return { decision: ASK, reason: `${hard}: it needs the owner's yes`, rule: 'hard' };
@@ -1115,16 +1124,10 @@ function grantDecision(task, path, ctx = {}) {
   // GRANT-FOLLOW-1: the matching test and the own fragment (non-protected only) are granted by rule and logged.
   if (AA.on(config) && AA.agreed(task)) {
     const follow = followOnReason(task, s, protectedPaths, { config, readText });
-    if (follow) return { decision: GRANT, reason: follow, rule: FOLLOW_ON_RULE };
+    if (follow) return granted({ decision: GRANT, reason: follow, rule: FOLLOW_ON_RULE });
   }
-  if (!OFA.mustConfirm(s, OFA.protectedList(protectedPaths), { existsAtBase })) {
-    // A link that is only on the task's branch: a free name is still a review-grant when its target is one. Any other
-    // target, and one that cannot be read, leaves the file free (no new question).
-    const to = realPath(s, { branch: true, follow: true });
-    const d = isLink(to) ? grantDecision(task, to, asNamed) : null;
-    if (d?.rule === REVIEW_GRANT_RULE) return linkGrant(to, d);
-    return { decision: GRANT, reason: OFA.isProtected(s, protectedPaths) ? 'a new file in the code folder' : 'not protected', rule: 'free' };
-  }
+  if (!OFA.mustConfirm(s, OFA.protectedList(protectedPaths), { existsAtBase }))
+    return granted({ decision: GRANT, reason: OFA.isProtected(s, protectedPaths) ? 'a new file in the code folder' : 'not protected', rule: 'free' });
   if (!AA.on(config)) return { decision: ASK, reason: "merge.autoAgreed off: a protected path needs the owner's yes", rule: 'setting-off' };
   // A proposal (or a cancelled task) is not agreed work: its protected files wait for the owner (review M2, round 2), so
   // a track's own proposal gets no plugin/ file before the owner approves it.
@@ -1134,7 +1137,7 @@ function grantDecision(task, path, ctx = {}) {
   // check (lib/ratchetMerge.js checkBaselinesAtMerge: a lowered count passes, a raised one stops for the owner).
   if (BASELINE.test(s)) {
     const guard = baselineGuard(task, s);
-    if (guard) return { decision: GRANT, reason: `${BASELINE_GUARD}: the ratchet baseline of ${guard}; the merge stops a raised count`, rule: BASELINE_GUARD };
+    if (guard) return granted({ decision: GRANT, reason: `${BASELINE_GUARD}: the ratchet baseline of ${guard}; the merge stops a raised count`, rule: BASELINE_GUARD });
     return { decision: ASK, reason: "a ratchet baseline (*.baseline.json): a loosened one looks like a tightened one; it needs the owner's yes", rule: 'baseline' };
   }
   // OWNED-FILES-AUTO-1 (owner 22.12): a protected auth or RLS file the mission does not name is never granted as
@@ -1144,7 +1147,7 @@ function grantDecision(task, path, ctx = {}) {
   const why = plausibleReason(full, s, { diff });
   if (never) {
     if (ownerApproved(task) && AA.missionNames(full, s) && !forbidsChange(full, s))
-      return { decision: GRANT, reason: `named in the mission of an owner-approved task (${never})`, rule: 'owner-approved' };
+      return granted({ decision: GRANT, reason: `named in the mission of an owner-approved task (${never})`, rule: 'owner-approved' });
     if (!te && review({ anyKind: why != null })) return reviewed(never);
     // ALIAS-READ-1: an alias only main has never turns a grant into a question.
     if (why && never === MAIN_ALIAS_AUTH) return reviewed(never);
@@ -1154,7 +1157,7 @@ function grantDecision(task, path, ctx = {}) {
       return reviewed(`${never}, ${NAMED}`);
     return { decision: ASK, reason: `${never}: never an automatic grant, it needs the owner's yes`, rule: 'never-auto' };
   }
-  if (why) return { decision: GRANT, reason: why, rule: 'plausible' };
+  if (why) return granted({ decision: GRANT, reason: why, rule: 'plausible' });
   if (!te && review()) return reviewed('a protected file the task does not name, test or sit next to');
   return { decision: ASK, reason: "a protected path the task does not name, test or sit next to: it needs the owner's yes", rule: 'not-plausible' };
 }

@@ -1,1 +1,2 @@
-Fixed: an old review report no longer holds up a merge, a gate run left behind by a restart no longer counts as running, and a link to a guard file is reviewed like the file itself.
+Fixed: a high finding in a review report for another commit or round, or for none, no longer holds up a merge (it is named and stays open as a medium one), a gate run left behind by a restart no longer counts as running, and a link to a guard file is reviewed like the file itself.
+Hardened: on Windows a file name with a trailing dot, a trailing space or a stream suffix is also read as the file Windows opens when it sits behind a link with such a name.
