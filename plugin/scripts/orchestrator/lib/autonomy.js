@@ -271,7 +271,7 @@ function reviewersDoubt(task, reports) {
   for (const type of chosen) {
     const counted = reports
       .filter((r) => r?.type === type && r.report && afterReceive(r) && r.bound?.sha === g.sha && r.bound.round === g.round)
-      .sort((p, q) => Date.parse(p.time) - Date.parse(q.time));
+      .sort((p, q) => Date.parse(p.time) - Date.parse(q.time)); // node-safety-ok: afterReceive let only readable times through
     if (!counted.length) missing.push(type);
     for (const r of RI.newestPerClient(counted)) if (r.report.note) doubts.push(`${type}: ${r.report.note}`);
   }
