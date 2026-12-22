@@ -121,7 +121,7 @@ describe('3. a guard script is never an automatic grant', () => {
     ['a package.json with a BOM', { command: 'npm run rows' }, { 'package.json': `﻿${JSON.stringify({ scripts: { rows: 'node scripts/check-rows.mjs' } })}` }],
     ['the config file of a static checker', { command: 'npx eslint -c scripts/check-rows.mjs src' }, {}],
   ])('named by %s', (_label, guard, extra) => {
-    expect(why('scripts/check-rows.mjs', guards([guard], extra as Record<string, string>))).toMatch(/guard script/);
+    expect(why('scripts/check-rows.mjs', guards([guard], extra as Record<string, string>))).toMatch(/^a guard script/);
   });
 
   it('another file, a static check and a folder stop nothing; a registry that cannot be read does', () => {
