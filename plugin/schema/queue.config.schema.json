@@ -217,6 +217,15 @@
           "default": true,
           "type": "boolean"
         },
+        "key": {
+          "description": "Board key. persistent: the board keeps its key in the data folder (agents cannot write it, and *.key reads are flagged), so open tabs keep working after a restart. session: a new key on every start. off: no key; Host and Origin checks stay on. Restart the board after a change.",
+          "default": "persistent",
+          "enum": [
+            "persistent",
+            "session",
+            "off"
+          ]
+        },
         "mascot": {
           "description": "Retired: ignored, now always chatty (each viewer picks in the gear; queue-board.mjs --mascot still overrides). ravenseat settings prune removes it.",
           "deprecationMessage": "Retired: ignored, now always chatty (each viewer picks in the gear; queue-board.mjs --mascot still overrides). ravenseat settings prune removes it."
