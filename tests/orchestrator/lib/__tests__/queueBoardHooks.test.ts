@@ -106,6 +106,16 @@ describe('enable then disable round trip', () => {
     expect(hooksList({ ...p, env: {} }).samples.find((s: Sample) => s.name === 'migration-safety').on).toBe(false);
   });
 
+  it('a sample on several events: on wires each of them, off removes each of them', () => {
+    const p = project();
+    const { events } = HC.SAMPLES.find((x: { name: string }) => x.name === 'jira-sync');
+    expect(events.length).toBeGreaterThan(1);
+    expect(hooksToggle({ name: 'jira-sync', on: true }, p).status).toBe(200);
+    expect(Object.keys(readConfig(p.configFile).hooks).sort()).toEqual([...events].sort());
+    expect(hooksToggle({ name: 'jira-sync', on: false }, p).status).toBe(200);
+    expect(readConfig(p.configFile).hooks).toBeUndefined();
+  });
+
   it('refuses an unknown sample, a non-boolean on and --block on a sample that never blocks, writing nothing', () => {
     const p = project();
     const before = fs.readFileSync(p.configFile, 'utf8');

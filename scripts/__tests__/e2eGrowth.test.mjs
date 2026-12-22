@@ -186,6 +186,17 @@ describe('isTestFile and latestTimes', () => {
     expect(t.get('other.test.ts')).toBe(150);
   });
 
+  it('a row from an overloaded run counts only for a file with no calm row and no median', () => {
+    const rows = [
+      { time: '2026-12-17T10:00:00Z', files: { [FAST]: 30 } },
+      { time: '2026-12-18T10:00:00Z', overloaded: true, files: { [FAST]: 190, [SLOW]: 900, 'only.test.ts': 70 } },
+    ];
+    const t = latestTimes(rows, { files: [{ file: SLOW, medianSec: 594 }] });
+    expect(t.get(FAST)).toBe(30);
+    expect(t.get(SLOW)).toBe(594);
+    expect(t.get('only.test.ts')).toBe(70);
+  });
+
   it('takes no time from null, an empty string or a boolean (Number() makes them 0)', () => {
     const rows = [{ time: '2026-12-18T00:00:00Z', files: { [SLOW]: null, [FAST]: '', 'b.test.ts': false, 'c.test.ts': '120' } }];
     const t = latestTimes(rows, { files: [{ file: SLOW, medianSec: 594 }, { file: 'd.test.ts', medianSec: null }] });

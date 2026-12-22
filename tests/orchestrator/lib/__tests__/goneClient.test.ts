@@ -110,6 +110,13 @@ describe('goneReading reads rows per client (HN-8)', () => {
     expect(codexRow.gone).toEqual([]);
   });
 
+  it('an attempt of a client no adapter has takes every row as a sign of life: it only ever holds a GONE back', () => {
+    const task = { ...codexTask, attempts: [{ ...codexTask.attempts[0], client: 'nope' }] };
+    const read = (rows: Row[]) => TA.goneReading({ ...base, tasks: [task], rows });
+    expect(read([]).gone).toHaveLength(1);
+    expect(read([startRow({ client: 'claude' })]).gone).toEqual([]);
+  });
+
   it("a codex session's end row never ends a claude attempt whose transcript has the same session id", () => {
     const claudeTr = {
       transcriptsDir: () => 'dir',
@@ -142,6 +149,15 @@ describe("deriveRunning takes the worker's own id (HN-8)", () => {
     expect(AT.deriveRunning(reserved(), [claude], { taskId: 'T' }).attempts[0].state).toBe('reserved');
     const codex = CX.agentRow(thread, { event: 'start', time: '2026-12-19T10:01:00.000Z', wave: 'w', track: 'T' });
     expect(AT.deriveRunning(reserved(), [claude, codex], { taskId: 'T' }).attempts[0]).toMatchObject({ state: 'running', session_id: 'thr-9' });
+  });
+
+  it('a codex row does not run a claude attempt or one without a client; a row without a client runs both', () => {
+    const row = { time: '2026-12-19T10:01:00.000Z', track: 'T', event: 'start', agent_id: 'agent-x', agent_type: 'track' };
+    for (const client of ['claude', undefined]) {
+      const own = reserved().map((x: Row) => ({ ...x, client }));
+      expect(AT.deriveRunning(own, [{ ...row, client: 'codex' }], { taskId: 'T' }).attempts[0].state, String(client)).toBe('reserved');
+      expect(AT.deriveRunning(own, [row], { taskId: 'T' }).attempts[0].state, String(client)).toBe('running');
+    }
   });
 });
 

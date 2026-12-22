@@ -539,7 +539,7 @@ function detachedFindings(b, text, push) {
     const close = closeParen(b, open);
     if (close < 0 || /^\s*\{/.test(b.slice(close + 1, close + 40))) continue; // a definition, not a call
     if (listensOrHandedOn(b, text, callee.start, close)) continue;
-    push(callee.start, 'detached-no-error');
+    push(callee.start, 'detached-no-error', m.index); // in a call over several lines the added line may be only this one
   }
 }
 
@@ -558,9 +558,10 @@ function lintText(text, added, { file = '' } = {}) {
   const lines = src.split('\n');
   const out = [];
   const seen = new Set();
-  const push = (pos, rule) => {
+  // `cause`: a second position whose line may be the added one; the finding still names the line of `pos`.
+  const push = (pos, rule, cause = pos) => {
     const line = lineOf(pos);
-    if (added !== 'all' && !added.has(line)) return;
+    if (added !== 'all' && !added.has(line) && !added.has(lineOf(cause))) return;
     if (OK_MARK.test(lines[line - 1] ?? '')) return;
     const key = `${line}:${rule}`;
     if (seen.has(key)) return;

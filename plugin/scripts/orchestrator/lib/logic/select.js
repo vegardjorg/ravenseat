@@ -32,14 +32,19 @@ const CL = require('../clients/index.js');
  * against the running host: CL.currentHost() (HN-1: RAVENSEAT_HOST, else the host the takeover recorded, else the default).
  * Friction: such a task never starts by itself and holds no agent slot. No setting turns this off: the author gave the
  * task to that client, and an agent of the orchestrator would run it in the wrong client.
+ * A host that cannot host (a wrong RAVENSEAT_HOST, a hand-edited cursor) stops every task, so that is the reason given.
  * @returns {string|null}
  */
 function clientWait(o, host = CL.currentHost()) {
   const id = clientOf(o);
   if (CL.runsAsAgent(id, host)) return null;
-  return CL.clientIds().includes(id)
-    ? `waiting for ${id}: not started as an agent here; the owner picks and runs it by hand (ravenseat pick ${o.id} --by "<who>" prints the command)`
-    : `unknown client "${id}": never started (fix it with ravenseat edit ${o.id})`;
+  if (id != null && !CL.clientIds().includes(id)) return `unknown client "${id}": never started (fix it with ravenseat edit ${o.id})`;
+  try {
+    CL.host(host || CL.currentHost());
+  } catch (e) {
+    return `no task starts: ${e.message} The host comes from ${CL.HOST_ENV}, else from "host" in orchestrator.json.`;
+  }
+  return `waiting for ${id}: not started as an agent here; the owner picks and runs it by hand (ravenseat pick ${o.id} --by "<who>" prints the command)`;
 }
 
 /** The blocker line of a held task (PULSE-HOLD-2): the owner's reason and the two ways to clear it. */

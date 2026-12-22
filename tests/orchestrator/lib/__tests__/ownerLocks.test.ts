@@ -958,6 +958,10 @@ describe('OWNER-LATE-Q-1: a line answers a later question only when it or the as
       }),
     );
     expect(OC.askedQuestions('A. B? (C?)\nD. "E?" F')).toBe('B? \n (C?)');
+    // An ellipsis, a CJK full stop or a bold status sentence ends there too; a bold question is a question.
+    for (const status of ['Q-3 comes next… ', 'Q-3 comes next。', '**Q-3 comes next.** '])
+      expect(OC.lateNamed({ text: 'yes', key: 'k', asked: `${status}Shall I go on?` }, 'q-3', null), status).toBe(false);
+    expect(OC.lateNamed({ text: 'yes', key: 'k', asked: 'T-6 merged. **Take Q-3 now?**' }, 'q-3', null)).toBe(true);
   });
 
   it('findings.js:820 check: a literal-id FILE GRANT decide that keeps its ask is a deny with approvals.dialog off', () => {

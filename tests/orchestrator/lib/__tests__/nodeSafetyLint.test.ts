@@ -259,6 +259,12 @@ describe('LINT-PACK-PROD-1: G1 files, G2 two-step json-bom, G4 if/else Date.pars
     ]);
   });
 
+  it('P2: in a call over several lines, an added detached line alone is enough; another added line is not', () => {
+    const body = "spawn@('node', [f], {\n  detached: true,\n  windowsHide: true,\n}).unref();\n";
+    expect(rules(body, [2])).toEqual(['1:detached-no-error']);
+    expect(rules(body, [3])).toEqual([]);
+  });
+
   it('P2: skips a listener, a child handed on, a sync start and a non-detached one', () => {
     const opt = '{ detached: true, windowsHide: true }';
     expect(rules(`const c = spawn@('node', [f], ${opt});\nc.on('error', () => {});\nc.unref();\n`)).toEqual([]);

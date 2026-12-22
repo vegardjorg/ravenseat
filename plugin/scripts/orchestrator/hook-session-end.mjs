@@ -7,7 +7,7 @@
 // (session_id, transcript_path, cwd, reason), so the row takes the last reading the status line saved in
 // <dataFolder>/session-cost.json (lib/eventRows.js sessionRowFromState):
 //   { time, event: "session", session_id, usd, duration_s, api_duration_s, context_tokens, model, orchestrator,
-//     trigger: "end", reason }
+//     trigger: "end", reason, client }
 // orchestrator = the session is the bound one (<dataFolder>/orchestrator.json). No row without a saved reading (no
 // status line set up, or no answer yet in the session).
 //
@@ -46,6 +46,7 @@ async function main() {
   });
   if (!row) return;
   if (typeof input.reason === 'string' && input.reason) row.reason = input.reason;
+  row.client = adapter.id; // HN-8: which client's session ended (goneReading compares it only with that client's attempts)
   require('./lib/timeLogRows.js').appendRows(timeLog(), row);
 }
 

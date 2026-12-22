@@ -377,15 +377,16 @@ function questionTaskIds(id, q) {
 /**
  * Review 18.12 H2, fix round 1: the question sentences of the orchestrator's text, joined: its own words (ownWords:
  * code, quotes and quoted lines dropped), URLs taken out (a "?" in a query string is no question), cut into sentences at
- * . ! ? followed by a space or the end, and at line breaks; only those that end in "?" (a closing bracket or quote after
- * it allowed) are kept. "" when there is none. A dotted id (T-5.fixcap2) is not cut: its dot has no space after it.
+ * . ! ? … followed by a space or the end, after 。！？ and at line breaks; only those that end in "?" (a closing bracket,
+ * quote or bold mark after it allowed) are kept. "" when there is none. A dotted id (T-5.fixcap2) is not cut: its dot
+ * has no space after it.
  */
 function askedQuestions(text) {
   // A URL that ends in . ! or ? ends its sentence there ("see https://x.example. Go on?" is two), but never as a question.
   const own = ownWords(text).replace(/\b(?:[a-z][\w+.-]*:\/\/|www\.)\S*/gi, (url) => (/[.!?][)\]"'»”’]*$/.test(url) ? ' . ' : ' '));
   return own
-    .split(/(?<=[.!?])\s+|\r?\n+/)
-    .filter((s) => /\?[)\]"'»”’]*$/.test(s.trim()))
+    .split(/(?<=[.!?…][*_]*)\s+|(?<=[。！？])|\r?\n+/)
+    .filter((s) => /\?[)\]"'»”’*_]*$/.test(s.trim()))
     .join(' \n ');
 }
 

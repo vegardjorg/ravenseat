@@ -128,14 +128,20 @@ export function addedTests(fileText, added) {
 
 /**
  * Each file's newest measured time (seconds) from the test-file-times rows (newest by `time`), then the slow list's
- * medians for files no row has. Pure.
+ * medians for files no row has. A row marked `overloaded` (scripts/test-runs.mjs fileTimesRow: little free memory) counts
+ * last, only for a file nothing else has: a starved machine makes a quick file look slow. Pure.
  * @returns {Map<string, number>}
  */
 export function latestTimes(rows, slowList = null) {
   const out = new Map();
+  const put = (f, s) => {
+    if (seconds(s) != null) out.set(f, seconds(s));
+  };
   const ordered = [...(rows ?? [])].filter((r) => r && r.files && typeof r.files === 'object').sort((a, b) => String(a.time).localeCompare(String(b.time)));
-  for (const r of ordered) for (const [f, s] of Object.entries(r.files)) if (seconds(s) != null) out.set(f, seconds(s));
-  for (const f of slowList?.files ?? []) if (f?.file && !out.has(f.file) && seconds(f.medianSec) != null) out.set(f.file, seconds(f.medianSec));
+  // The later one wins: overloaded rows, then the slow list, then the calm rows (oldest first).
+  for (const r of ordered) if (r.overloaded) for (const [f, s] of Object.entries(r.files)) put(f, s);
+  for (const f of slowList?.files ?? []) if (f?.file) put(f.file, f.medianSec);
+  for (const r of ordered) if (!r.overloaded) for (const [f, s] of Object.entries(r.files)) put(f, s);
   return out;
 }
 

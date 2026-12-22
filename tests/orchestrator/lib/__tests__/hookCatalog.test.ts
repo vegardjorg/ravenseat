@@ -447,18 +447,19 @@ describe('auto-approve-rules sample (HOOKS-3 approve power)', () => {
     const git = (args: string[], cwd: string) => (calls.push([args, cwd]), '3\t1\tdocs/a.md\n');
     const payload = (files: string[], branch = 'queue/A-1', base = 'main') =>
       JSON.stringify({ projectRoot: root, baseBranch: base, task: { id: 'A-1', class: 'K', branch, files } });
-    expect(AA.run({ input: payload(['docs/a.md']), git }).approve).toBe(true);
+    const env = {}; // never this shell's own QUEUE_CONFIG
+    expect(AA.run({ input: payload(['docs/a.md']), git, env }).approve).toBe(true);
     expect(calls[0]).toEqual([['diff', '--numstat', '--no-color', 'main...queue/A-1'], root]);
-    expect(AA.run({ input: payload(['docs/secret/a.md']), git })).not.toHaveProperty('approve');
+    expect(AA.run({ input: payload(['docs/secret/a.md']), git, env })).not.toHaveProperty('approve');
     calls.length = 0;
-    expect(AA.run({ input: payload(['docs/a.md'], '--output=x'), git })).not.toHaveProperty('approve');
-    expect(AA.run({ input: payload(['docs/a.md'], 'b', '-main'), git })).not.toHaveProperty('approve');
+    expect(AA.run({ input: payload(['docs/a.md'], '--output=x'), git, env })).not.toHaveProperty('approve');
+    expect(AA.run({ input: payload(['docs/a.md'], 'b', '-main'), git, env })).not.toHaveProperty('approve');
     expect(calls).toEqual([]);
     const boom = () => {
       throw new Error('no git');
     };
-    expect(AA.run({ input: payload(['docs/a.md']), git: boom })).not.toHaveProperty('approve');
-    expect(AA.run({ input: 'nope', git })).not.toHaveProperty('approve');
+    expect(AA.run({ input: payload(['docs/a.md']), git: boom, env })).not.toHaveProperty('approve');
+    expect(AA.run({ input: 'nope', git, env })).not.toHaveProperty('approve');
   });
 });
 
@@ -943,6 +944,13 @@ describe('team samples: the link file is written atomically', () => {
     // Another failure is not retried: it throws, the old file stays whole and the temp file is gone.
     io.failRename.push('ENOSPC');
     await expect(mod.writeLinks(target, { tasks: {} }, io)).rejects.toThrow('ENOSPC');
+    expect(mod.readLinks(target)).toEqual(next);
+    expect(fs.readdirSync(dir)).toEqual([path.basename(target)]);
+    // A target that stays busy, whatever the code says: five tries, then it throws and leaves no temp file.
+    calls.length = 0;
+    io.failRename.push('EPERM', 'EBUSY', 'EACCES', 'EPERM', 'EBUSY');
+    await expect(mod.writeLinks(target, { tasks: {} }, io)).rejects.toThrow('EBUSY');
+    expect(calls.filter(([what]) => what === 'rename')).toHaveLength(5);
     expect(mod.readLinks(target)).toEqual(next);
     expect(fs.readdirSync(dir)).toEqual([path.basename(target)]);
   });
