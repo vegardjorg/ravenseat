@@ -181,6 +181,9 @@ export function receiveRecord({
       if (s.error) die(s.error);
     }
     if (result) o.result = result;
+    // The commits receive counted itself, never the track's `commits=` (mergeChecks.mjs reportMergeStop reads it).
+    if (Number.isInteger(gi.commits)) o.received_commits = gi.commits;
+    else delete o.received_commits;
     // ravenseat merge stops on this. PARTIAL sets it and DONE clears it, so the next round's finished delivery clears it.
     // PARTIAL-KEEP-1: a report without a RESULT line (result null) leaves it as it was, as it leaves o.result: a missing
     // verdict proves nothing, and an earlier PARTIAL must keep its merge stop (receive prints "no RESULT line").

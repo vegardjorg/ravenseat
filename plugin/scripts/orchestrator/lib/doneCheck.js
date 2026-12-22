@@ -109,6 +109,8 @@ const GIVES_TEXT = /^(?:cat|git|ls|find|echo|printf|head|tail)(?:\s|$)/;
 
 /** `set -o pipefail`, `set -euo pipefail`, `bash -o pipefail`: a failing check before the last pipe stage fails the pipe. */
 const PIPEFAIL = /\s-[A-Za-z]*o\s+pipefail\b/;
+/** `set -e`, `set -euo pipefail`: every command before the last one decides too. */
+const ERREXIT = /\bset\s+-[A-Za-z]*e/;
 
 /** Does the last pipe stage only pass text on? `first` is the commands that feed the pipe, null when there is no pipe. */
 function passesOn(word, first) {
@@ -176,7 +178,8 @@ function quietParts(cmd, depth = 0) {
  * green whatever the code does. Each is given as readPart reads it (the same reading as the quiet forms), with `sh -c`
  * opened, or as written when it cannot be read or starts with `!` (a negated no-op fails). The pipe is the one in the
  * last `&&` part; `first` is the commands of its first stage (more than one in a group), null when there is no pipe.
- * `stage` is null after an `&&` without a pipe: the parts before it decide too.
+ * `stage` is null after an `&&` without a pipe: the parts before it decide too. `before` is the text before that `&&`
+ * ('' without one), `part` the text after it, `feeds` the commands of every stage but the last.
  */
 function exitDecider(cmd, depth = 0) {
   const inner = (part) => (depth < 2 && !/^[({\s]*!/.test(part) ? readPart(part)?.inner : null);
@@ -188,11 +191,13 @@ function exitDecider(cmd, depth = 0) {
   const alt = last.split('||').pop().trim();
   const part = lastAndPart(alt);
   const stages = part.split(/(?<!\|)\|(?!\|)&?/).map((x) => x.trim());
-  if (stages.length === 1 && part !== alt) return { alt: word(alt), stage: null, first: null };
+  const before = alt.slice(0, alt.length - part.length).replace(/&&\s*$/, '').trim();
+  const words = (s) => s.split('&&').map((c) => word(c.trim()));
+  if (stages.length === 1 && part !== alt) return { alt: word(alt), stage: null, first: null, before, part: word(part) };
   const stage = stages[stages.length - 1];
   const nested = inner(stage);
   if (nested != null) return exitDecider(nested, depth + 1);
-  return { alt: word(alt), stage: word(stage), first: stages.length > 1 ? stages[0].split('&&').map((c) => word(c.trim())) : null };
+  return { alt: word(alt), stage: word(stage), first: stages.length > 1 ? words(stages[0]) : null, before, feeds: stages.slice(0, -1).flatMap(words) };
 }
 
 /**
@@ -219,9 +224,13 @@ function doneWhenWarning(id, command, { packageJson = null, root = null } = {}) 
   const nothing = `WARNING ${id}: done command checks nothing (${cmd}): it is green whatever the code does. Use a command that fails when the work is missing, e.g. the targeted test of the change.`;
   if (noOp(cmd)) return nothing;
   // L1 (fix round 1): the exit code comes from the last part; a no-op or a pass-through there masks the check.
-  const d = exitDecider(cmd);
-  // With pipefail the earlier stages decide too, so the last one masks nothing.
-  const masks = d.stage && !(d.first && PIPEFAIL.test(cmd)) && (noOp(d.stage) || passesOn(d.stage, d.first));
+  let d = exitDecider(cmd);
+  // A no-op after the last `&&` decides nothing: what is before it does (`npm test | tee log && echo ok`).
+  while (!d.stage && d.before && noOp(d.part)) d = exitDecider(d.before);
+  // With pipefail the earlier stages decide too, so the last one masks nothing, unless they only give text or do nothing
+  // (`set -o pipefail; npm test; cat log | tail -5`) and no set -e or `&&` lets an earlier command decide.
+  const kept = d.first && PIPEFAIL.test(cmd) && (d.before || ERREXIT.test(cmd) || !d.feeds.every((c) => GIVES_TEXT.test(c) || noOp(c)));
+  const masks = d.stage && !kept && (noOp(d.stage) || passesOn(d.stage, d.first));
   if ((d.alt && noOp(d.alt)) || masks) return nothing;
   // A command with `||` is taken to print its own reason (the no-op alternative is caught above).
   if (cmd.includes('||')) return null;

@@ -234,7 +234,8 @@ describe('queue.mjs: fix round as continuation, short mission and delta review',
     expect(String((find().remarks as string[]).at(-1))).toContain('picked_by Sam cleared');
     expect(find().parked).toBeUndefined();
     expect((find().remarks as string[]).some((r) => r.includes('park by auto-unblock lifted: fix round 2 resumed it'))).toBe(true);
-  });
+    // Six real CLI runs and their git calls: about 36 s alone, so the default 60 s ran out on a busy machine.
+  }, 180_000);
 });
 
 // FIXCAUSE-1: `resume --root-cause` (cli/run.mjs cmdResume) saves the key on resumed[] and on the fixRound row, refuses

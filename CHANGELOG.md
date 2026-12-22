@@ -62,6 +62,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `merge` no longer goes ahead beside a receive of the same task that started at that very moment.
 - Merge and pick say how a read-only task (class U) ends: its report is received and the task is set done, with nothing to merge.
 - A launched Codex or Antigravity track now shows its own session id, start and end in the time log, and the output of agy 1.6.1 is read
+- Merge waits when a running receive's claim cannot be read, an open model or effort list on the board no longer closes when the card is updated, and a half-done Antigravity undo says which files to copy back.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.

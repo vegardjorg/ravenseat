@@ -137,6 +137,28 @@ describe('doneWhenWarning', () => {
       expect(DC.doneWhenWarning('T-9', cmd), cmd).toMatch(/^WARNING T-9: done command checks nothing \(/);
   });
 
+  // Review rest of EX-S22.
+  it('a masked pipe followed by && and a no-op is still masked', () => {
+    for (const cmd of ['npm test | tee log && echo ok', 'npm test | tee log && true && echo ok', 'npm test | grep -v noise && exit 0'])
+      expect(DC.doneWhenWarning('T-10', cmd), cmd).toMatch(/^WARNING T-10: done command checks nothing \(/);
+    for (const cmd of ['npm test && echo ok', 'cd app && echo ok', 'set -o pipefail && npm test | tee log && echo ok', 'npm test | tee log && npm run lint && echo ok'])
+      expect(DC.doneWhenWarning('T-10', cmd), cmd).toBeNull();
+  });
+
+  it('pipefail helps only when a check feeds the pipe, or an earlier command decides', () => {
+    for (const cmd of ['set -o pipefail; npm test; cat log | tail -5', 'set -o pipefail; true | tee log'])
+      expect(DC.doneWhenWarning('T-11', cmd), cmd).toMatch(/^WARNING T-11: done command checks nothing \(/);
+    for (const cmd of [
+      'set -euo pipefail; npm test; cat log | tail -5', 'set -o pipefail && npm test && cat log | tail -5', 'set -o pipefail; cat in.txt | node check.js | tee log',
+    ])
+      expect(DC.doneWhenWarning('T-11', cmd), cmd).toBeNull();
+  });
+
+  it('a group opened before a `;` is one pipe stage: every command in it feeds the pipe', () => {
+    expect(DC.doneWhenWarning('T-12', '(echo x; npm test && cat a.txt) | grep -v noise')).toMatch(/^WARNING T-12: done command checks nothing \(/);
+    expect(DC.doneWhenWarning('T-12', '(echo x; cat b.txt && cat a.txt) | grep -v noise')).toBeNull();
+  });
+
   it('is a warning only: doneWhenErrors still accepts these commands', () => {
     expect(DC.doneWhenErrors({ done_when: 'true' })).toEqual([]);
     expect(DC.doneWhenErrors({ done_when: 'grep -q x a.js' })).toEqual([]);

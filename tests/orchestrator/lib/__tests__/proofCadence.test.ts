@@ -136,6 +136,7 @@ describe('proofNote', () => {
     expect(note({ git: gitWith(300).git, cfg: cfg({}, {}) })).toBeNull();
     const n = note({ git: gitWith(300).git, cfg: cfg({ ciProof: true, ciProofWorkflows: ['CI'] }, {}) });
     expect(n.line).toContain('CI proof on a batch/ branch');
+    expect(n.line).toContain('since the last CI proof (');
     expect(n.line).not.toContain('gates --full');
     // On with no workflow named, no CI run ever counts (gateEvidence.js ciProof): the same as not set up.
     expect(note({ git: gitWith(300).git, cfg: cfg({ ciProof: true }, {}) })).toBeNull();

@@ -139,6 +139,8 @@ describe('the run.mjs fill sites with clients.codex.autoLaunch on', () => {
     const pick = p.run('pick', 'CXU', '--by', 'owner', '--scratchpad', p.scratch);
     expect(pick.code, pick.all).toBe(0);
     expect(pick.all).toContain('codex exec --sandbox read-only');
+    // CLW-2B: a class U hand run ends with its report (this attempt's), receive and set done.
+    expect(pick.all).toMatch(/^Done \(class U: .*CXU.a1.track-result\.md is saved with RESULT status=DONE attempt=a1 as its first line, .* receive CXU, then .* set CXU done;/m);
     expect(pick.all).not.toContain('LAUNCHED');
     expect(p.statusOf('CXU')).toBe('picked');
   }, 120_000);

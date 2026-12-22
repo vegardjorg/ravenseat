@@ -64,6 +64,21 @@ describe('receiveRunningStop', () => {
     expect(M.receiveRunningStop('E', { folder, alive: () => false })).toBeNull();
   });
 
+  it('a claim, or the claims folder, the disk refuses to read holds the merge at any age, and is named', () => {
+    // A folder in the claim's place: reading it fails with a code of its own (EISDIR), as a locked file does (EBUSY).
+    const file = path.join(folder, 'receive-claims', 'p--F.json');
+    fs.mkdirSync(file);
+    const old = Date.now() / 1000 - 600;
+    fs.utimesSync(file, old, old);
+    const stop = M.receiveRunningStop('F', { folder, alive: () => false });
+    expect(stop).toMatch(/is not known: .*p--F\.json could not be read \(E[A-Z]+\)/);
+    expect(M.receiveRunningStop('G', { folder, alive: () => false })).toBeNull();
+    const other = path.join(folder, 'other');
+    fs.mkdirSync(other);
+    fs.writeFileSync(path.join(other, 'receive-claims'), 'a file, not a folder');
+    expect(M.receiveRunningStop('F', { folder: other, alive: () => false })).toMatch(/receive-claims could not be read \(ENOTDIR\)/);
+  });
+
   it('an old claim that cannot be read, or no claims folder, does not hold the merge', () => {
     claim('C', '{ half');
     const old = Date.now() / 1000 - 31;

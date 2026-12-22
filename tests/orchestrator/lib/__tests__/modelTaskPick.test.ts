@@ -290,6 +290,7 @@ describe('the open card follows the task (board/panel.js, api.js and edit.js tog
       version: 'v1',
       run: { model: null as string | null, effort: null as string | null },
       down: false,
+      stateDown: false,
       hold: null as Promise<void> | null,
     };
     const fetched: string[] = [];
@@ -315,8 +316,10 @@ describe('the open card follows the task (board/panel.js, api.js and edit.js tog
     const k = {
       id: 'A', title: 'Task A', status: 'waiting', class: 'K', value: 5, content_min: 90, depends_on: [], owned_files: [], owner_db: [], remarks: [],
     };
-    const stateAnswer = async (_api: unknown, have: any, q: string) =>
-      q && have.version === server.version ? { unchanged: true } : { version: server.version, data: { columns: { queue: [k] } } };
+    const stateAnswer = async (_api: unknown, have: any, q: string) => {
+      if (server.stateDown) throw new Error('no state');
+      return q && have.version === server.version ? { unchanged: true } : { version: server.version, data: { columns: { queue: [k] } } };
+    };
     const doc = { createElement: (tag: string) => new Node(tag), activeElement: null as Node | null };
     const panel: any = new Node('aside');
     panel.contains = (n: Node | null) => Boolean(n && panel.find((x: Node) => x === n));
@@ -454,6 +457,36 @@ describe('the open card follows the task (board/panel.js, api.js and edit.js tog
     answerNow();
     await settle();
     expect(p.runsWith()).toBe('Model opus, effort null');
+  });
+
+  // Without a new state version only taskWrite itself can drop the older fetch (detailsAsked.delete).
+  it('the same when the state could not be fetched after the save: the card is asked for again', async () => {
+    const p = await opened();
+    let answerNow = () => {};
+    p.server.hold = new Promise((done) => (answerNow = done));
+    await p.open();
+    Object.assign(p.server, { hold: null, stateDown: true });
+    p.pressEdit();
+    p.set('edit-model', 'opus');
+    await p.save();
+    answerNow();
+    await settle();
+    expect(p.fetched).toHaveLength(3);
+    expect(p.runsWith()).toBe('Model opus, effort null');
+  });
+
+  it('details that arrive while a select in the form has focus do not draw it again (its open list would close)', async () => {
+    const p = await opened();
+    p.pressEdit();
+    const field = p.byId('edit-model');
+    p.doc.activeElement = Object.assign(field, { tagName: 'SELECT' });
+    Object.assign(p.server, { version: 'v2', run: { model: 'sonnet', effort: null } });
+    await p.update();
+    expect(p.byId('edit-model')).toBe(field);
+    p.doc.activeElement = null;
+    p.server.version = 'v3';
+    await p.update();
+    expect(p.byId('edit-model').value).toBe('sonnet');
   });
 
   it('a fetch that fails keeps the card and the form as they were, and the next version asks again', async () => {

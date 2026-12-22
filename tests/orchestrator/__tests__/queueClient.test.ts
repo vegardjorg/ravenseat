@@ -233,6 +233,8 @@ describe('a codex task is never started as a Claude agent', () => {
     // A default task's pick is as before: the steps, no client flag, no run line, no attempt, no worktree.
     const d = p.run('pick', 'CL1', '--by', 'owner');
     expect(d.out).toMatch(CLI_STEPS);
+    expect(d.out).toContain('  4. Done: orchestrator active -> ravenseat deliver CL1 (it merges).');
+    expect(d.out).toMatch(/\(merge-track\.mjs queue\/CL1\).*then ravenseat set CL1 done\./);
     expect(d.out).not.toContain('--client');
     expect(d.out).not.toContain('Attempt ');
     expect(p.taskOf('CL1').attempts).toBeUndefined();

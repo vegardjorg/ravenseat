@@ -676,11 +676,11 @@ function xreviewSection(d) {
 function drawPanel(fresh) {
   const found = t.perId.get(t.selected);
   if (!found) return closePanel();
-  // Do not redraw the panel while the owner writes in a field there.
+  // Do not redraw the panel while the owner writes in a field there, or has a select in focus (a redraw closes its list).
   if (
     !fresh &&
     panel.contains(document.activeElement) &&
-    /^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName)
+    /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)
   )
     return;
   // A card in the Blocked column keeps the facts and actions of the column it came from (its `home`).

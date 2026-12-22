@@ -362,16 +362,16 @@ function installPackage({ buildDir, target, backupRoot, bases, pluginName, apply
 /**
  * Moves a folder. The backup folder can be on another drive than the target, where a rename is refused: then a copy and
  * a delete. When either fails (a locked file), `from` gets back what the delete took and the copy goes, so the move
- * happened whole or not at all.
+ * happened whole or not at all. When that cleanup fails too, the error has `halfMoved`: files can be in both places.
  */
-function moveFolder(from, to, rename = renameWithRetry, rm = fs.rmSync) {
+function moveFolder(from, to, rename = renameWithRetry, rm = fs.rmSync, cp = fs.cpSync) {
   try {
     rename(from, to);
   } catch (e) {
     if (e?.code !== 'EXDEV') throw e;
     if (fs.existsSync(to)) throw new Error(`The destination exists already: ${to}`);
     try {
-      fs.cpSync(from, to, { recursive: true, errorOnExist: true, force: false });
+      cp(from, to, { recursive: true, errorOnExist: true, force: false });
       rm(from, RM);
     } catch (err) {
       try {
@@ -379,7 +379,7 @@ function moveFolder(from, to, rename = renameWithRetry, rm = fs.rmSync) {
         if (fs.existsSync(to)) fs.cpSync(to, from, { recursive: true, force: false });
         rm(to, RM);
       } catch (back) {
-        throw new Error(`${err.message} (and the cleanup failed: ${back.message}; what was copied is in ${to})`);
+        throw Object.assign(new Error(`${err.message} (and the cleanup failed: ${back.message}; what was copied is in ${to})`), { halfMoved: true });
       }
       throw err;
     }
@@ -424,6 +424,11 @@ function undoInstall({ backupRoot, id, bases, pluginName = 'ravenseat', apply = 
   try {
     if (present) moveFolder(target, aside, rename, rm);
   } catch (e) {
+    if (e.halfMoved)
+      throw new Error(
+        `The undo stopped halfway: ${e.message}. ${target} can lack files: copy what is missing back from ${aside}, ` +
+          'then delete that folder (the next undo is refused while it is there)',
+      );
     throw new Error(`The installed folder could not be moved aside, so nothing was undone: ${e.message}`);
   }
   // Putting it back across drives: a locked file in the aside copy never takes the restored folder away again.
@@ -437,8 +442,12 @@ function undoInstall({ backupRoot, id, bases, pluginName = 'ravenseat', apply = 
   try {
     if (hadPrevious) cp(previous, target, { recursive: true, errorOnExist: true, force: false });
   } catch (e) {
-    fs.rmSync(target, RM);
-    if (present) moveFolder(aside, target, rename, rmLeft);
+    try {
+      fs.rmSync(target, RM);
+      if (present) moveFolder(aside, target, rename, rmLeft);
+    } catch (back) {
+      throw new Error(`The undo failed (${e.message}) and the installed folder could not be put back: ${back.message}. It is in ${aside}: move it to ${target} by hand`);
+    }
     throw new Error(`The undo failed and the installed folder was put back: ${e.message}`);
   }
   fs.writeFileSync(path.join(backupDir, 'install.json'), `${JSON.stringify({ ...manifest, undone: true }, null, 2)}\n`);
