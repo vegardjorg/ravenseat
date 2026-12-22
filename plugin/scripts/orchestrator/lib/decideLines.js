@@ -12,6 +12,8 @@
 // =============================================================
 'use strict';
 
+const { grantInfoLine } = require('./questionActions.js');
+
 /** More items than this are shown grouped by theme (a table per theme); up to it, one card per item as before. */
 const GROUP_AT = 6;
 /** What the brief format says for an item with nothing recommended (the same words as cli/decide.mjs). */
@@ -77,9 +79,10 @@ const cutTo = (s, n) => {
 /**
  * The grouped list as text lines: per theme a heading with its count, the shared recommendation when there is one,
  * then the table. Columns are aligned over all tables. With a finite `width` the What and Recommendation cells are
- * cut to fit; without one (not a terminal) nothing is cut.
+ * cut to fit; without one (not a terminal) nothing is cut. `questionOf` gives a question's record: a question whose
+ * answer adds files to a task says which under its row, never cut, so "all as recommended" grants nothing unseen.
  */
-function groupedLines(items, { width = Infinity } = {}) {
+function groupedLines(items, { width = Infinity, questionOf = () => null } = {}) {
   const groups = groupItems(items);
   const rows = groups.flatMap((g) => g.items.map((x) => ({ x, rec: g.shared ? SHARED : recommendationOf(x) })));
   const nrW = Math.max(2, ...rows.map((r) => String(r.x.nr ?? '').length));
@@ -104,6 +107,8 @@ function groupedLines(items, { width = Infinity } = {}) {
     for (const x of g.items) {
       out.push(row(x.nr, x.id, x.title ?? '', g.shared ? SHARED : recommendationOf(x)));
       out.push(...dangerLines(x, width));
+      const grant = x.verb === 'decide' ? grantInfoLine(questionOf(x.id)) : null;
+      if (grant) out.push(`       ${grant}`);
     }
   }
   return out;

@@ -28,6 +28,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A new permission dialog gets its alert again when an earlier one left an end marker behind, an automatic skip is printed once also in a long log, and a guessed root cause of a fix round is logged as inferred.
 - Opus 5.6, Sonnet 5.6, Opus 4.1 and Opus 4 usage is priced from the price list (Opus 5.6 was shown too high, Opus 4.1 and 4 too low), and a model version without a price of its own is marked as assumed.
 - The automatic batch merge no longer holds up the queue: a batch that hit the time limit is not started again on the same base, the pulse names single merges instead, and `ravenseat merge --batch-stop` ends a running one.
+- An "as recommended" answer lands the first time: it reaches a question that shares its id with a delivery notice, adds the files its card says it adds, and round questions close when their task is done or cancelled.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.

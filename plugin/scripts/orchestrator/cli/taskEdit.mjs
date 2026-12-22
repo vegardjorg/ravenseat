@@ -207,6 +207,8 @@ export function cmdSet() {
   // whose agent may be alive stays open: no second agent can start beside it.
   const gone = ['waiting', 'done', 'cancelled'].includes(status) ? goneOf(id) : null;
   let goneClosed = null;
+  const RQ = require('./lib/doneCheck.js');
+  let roundsClosed = [];
   // REVIEW-GATE-HOLES-1: the reviewers' findings registered and their reports read, before the lock (reviewForDone).
   const review = status === 'done' ? reviewForDone(id) : null;
   const r = edit((queue) => {
@@ -251,6 +253,9 @@ export function cmdSet() {
     const s = L.setStatus(o, status, now);
     if (s.error) die(s.error);
     qa = s.qa;
+    // FIXCAP-ANSWERED-1: "another fix round?" closes with its task (merge sets done here too), and opens again with it.
+    roundsClosed = RQ.closeRoundQuestions(queue, o, { now });
+    RQ.reopenRoundQuestions(queue, o);
     if (gone) {
       const closed = require('./lib/logic/attempt.js').closeGone(o.attempts, gone, { now });
       if (closed !== o.attempts) {
@@ -295,6 +300,7 @@ export function cmdSet() {
     `${id}: ${status}${qa ? ' · label visual: now in the owner QA list (ravenseat qa)' : ''}`,
   );
   for (const l of tolLines) console.log(l);
+  if (roundsClosed.length) console.log(RQ.closedRoundLine(roundsClosed, status));
   if (goneClosed)
     console.log(`${id}: attempt ${goneClosed.attempt}'s agent is gone (${require('./lib/logic/attempt.js').goneWhy(goneClosed)}): ended it (interrupted).`);
   if (holdCleared != null)
@@ -365,6 +371,8 @@ export function cmdCancel() {
   const keep = a.includes('--keep');
   if (keep) keepRefused('cancel');
   let title = null;
+  const RQ = require('./lib/doneCheck.js');
+  let roundsClosed = [];
   // A proposal before the cancel: a decline is the owner's answer to an Approve card, so it gets a decision row.
   let proposal = null;
   editLogged('cancel', (queue) => {
@@ -379,6 +387,7 @@ export function cmdCancel() {
       process.exit(1);
     }
     title = o.title ?? id;
+    roundsClosed = RQ.closeRoundQuestions(queue, o, { now });
     // As set does: the parts folded into a cancelled host unfold back (lib/logic/foldParts.js hostClosed).
     require('./lib/logic/foldParts.js').hostClosed(queue, o, { now });
     autoCleanFocus(queue, `cancel ${id}`);
@@ -401,6 +410,7 @@ export function cmdCancel() {
   if (json) console.log(JSON.stringify({ ok: true, id, log: lastEntry?.nr ?? null, ...(kept ? { keep: kept } : {}) }));
   else {
     console.log(`${id}: cancelled`);
+    if (roundsClosed.length) console.log(RQ.closedRoundLine(roundsClosed, 'cancelled'));
     if (kept) console.log(kept.line);
     focusCleanOut();
     if (undoHint()) console.log(undoHint());
