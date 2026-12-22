@@ -1660,3 +1660,143 @@ describe('PROC-GUARD-1: a raise-path change also picks the red-team files that i
     expect(raiseAddedLine(unitOnlyPick({ changed: changed(`${O}/lib/util.js`), files: f, list: CONS, raise: RAISE }), f)).toBe(null);
   });
 });
+
+describe('TEST-PICKER-SPEED-1: a reader whose folder or load can be told is picked only for what it reads', () => {
+  const LIB = `const LIB = path.resolve(__dirname, '..');\n`;
+  const T = `${O}/__tests__`;
+  const all = (paths, extra) => pick(paths, repo(extra), { maxShare: 1 });
+
+  it('a computed load with a literal file name depends on that file, not on every file', () => {
+    const extra = {
+      [`${T}/joined.test.ts`]: `${LIB}const U = require(path.join(LIB, 'lib', 'util.js'));`,
+      [`${T}/templated.test.ts`]: `${LIB}const U = require(\`\${LIB}/lib/util.js\`);`,
+      [`${T}/href.test.ts`]: `${LIB}const U = await import(pathToFileURL(path.join(LIB, 'lib', 'util.js')).href);`,
+    };
+    const mine = ['href.test.ts', 'joined.test.ts', 'templated.test.ts'];
+    const other = all([`${O}/lib/other.js`], extra);
+    for (const t of mine) expect(names(other)).not.toContain(t);
+    expect(other.unknownReaders).toEqual([]);
+    // never: the file it loads, or one that file loads, changes and the test is left out
+    expect(names(all([`${O}/lib/util.js`], extra))).toEqual(expect.arrayContaining(mine));
+    const deep = { ...extra, [`${O}/lib/util.js`]: "const D = require('./deep.js');", [`${O}/lib/deep.js`]: 'module.exports = {};' };
+    expect(names(all([`${O}/lib/deep.js`], deep))).toEqual(expect.arrayContaining(mine));
+  });
+
+  it('a "stop at" marker never cuts a computed load with a literal file name', () => {
+    const extra = { [`${T}/stopped.test.ts`]: `// test-pick: stop at util.js (a fixture name)\n${LIB}const U = require(path.join(LIB, 'lib', 'util.js'));` };
+    expect(names(all([`${O}/lib/util.js`], extra))).toContain('stopped.test.ts');
+  });
+
+  it('one load that cannot be told keeps the test for every change', () => {
+    const known = `${LIB}const U = require(path.join(LIB, 'lib', 'util.js'));\n`;
+    const loads = {
+      name: 'const X = require(file);',
+      tail: "const X = require(path.join(LIB, 'lib', file));",
+      part: 'const X = require(`${LIB}/lib/${name}util.js`);',
+      up: 'const X = require(`${LIB}/lib/${name}`);',
+      gone: "const X = require(path.join(LIB, 'lib', 'not-in-the-repo.js'));",
+    };
+    const extra = Object.fromEntries(Object.entries(loads).map(([n, l]) => [`${T}/${n}.test.ts`, known + l]));
+    const r = all([`${O}/lib/other.js`], extra);
+    expect(r.unknownReaders).toEqual(Object.keys(extra).sort());
+  });
+
+  it('a deleted file that a computed load names still picks the test', () => {
+    const files = repo({ [`${T}/joined.test.ts`]: `${LIB}const U = require(path.join(LIB, 'lib', 'util.js'));` });
+    files.delete(`${O}/lib/util.js`);
+    expect(names(pick([{ path: `${O}/lib/util.js`, status: 'D' }], files, { maxShare: 1 }))).toContain('joined.test.ts');
+  });
+
+  it('a folder from a local function has the kind of what the function returns', () => {
+    const temp = "const HERE = __dirname;\nconst temp = () => {\n  const f = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'x-')));\n  made.push(f);\n  return f;\n};\n";
+    expect(testListings(`${temp}const d = temp();\nfs.readdirSync(d);`)).toMatchObject({ repo: [], unknown: [], temp: 1 });
+    expect(testListings(`${temp}const lock = () => path.join(temp(), '.lock');\nfs.readdirSync(lock());`)).toMatchObject({ repo: [], unknown: [], temp: 1 });
+    const kind = (body) => testListings(`${body}\nconst d = where();\nfs.readdirSync(d);`);
+    expect(kind("function where() { return path.join(__dirname, '..'); }").repo).toHaveLength(1);
+    expect(kind('const where = () => fs.realpathSync(ROOT);').repo).toHaveLength(1);
+    // two returns: one of them the repo
+    expect(kind("function where() {\n  if (x) return os.tmpdir();\n  return ROOT;\n}").repo).toHaveLength(1);
+    // no return, a return of something unknown, and a parameter that has the function's name
+    expect(kind('function where() { go(); }').unknown).toHaveLength(1);
+    expect(kind('function where() { return pickOne(); }').unknown).toHaveLength(1);
+    expect(testListings('const where = () => os.tmpdir();\nexport function f(where) { return fs.readdirSync(where()); }').unknown).toHaveLength(1);
+  });
+
+  it('a const in the same block as its use is that value, whatever the name is elsewhere in the file', () => {
+    const elsewhere = "it('a', () => {\n  const d = path.join(ROOT, 'lib');\n  const e = pickOne();\n  use(d, e);\n});\n";
+    const temp = 'const temp = () => {\n  const d = fs.mkdtempSync(os.tmpdir());\n  return d;\n};\n';
+    const at = (body) => testListings(`${elsewhere}${temp}it('b', () => {\n${body}\n});`);
+    expect(at('  const e = temp();\n  expect(fs.readdirSync(e)).toEqual([]);')).toMatchObject({ repo: [], unknown: [], temp: 1 });
+    // the repo folder in its own block is still a repo read
+    expect(at("  const e = path.join(ROOT, 'lib');\n  expect(fs.readdirSync(e)).toEqual([]);").repo).toEqual(['e']);
+    // not that const: an arrow's or a loop's own name, a let, a const of another block
+    expect(at('  const e = temp();\n  const all = names.map((e) => fs.readdirSync(e));').temp).toBe(0);
+    expect(at('  const e = temp();\n  for (const e of names) fs.readdirSync(e);').temp).toBe(0);
+    expect(at('  let e = temp();\n  e = pickOne();\n  fs.readdirSync(e);').temp).toBe(0);
+    expect(at('  if (x) {\n    const e = temp();\n  }\n  fs.readdirSync(e);').temp).toBe(0);
+  });
+
+  it('an alias of a fixture object is that fixture;an alias of an unknown value is not', () => {
+    const at = 'const HERE = __dirname;\n';
+    expect(testListings(`${at}let bare;\nbare = project({});\nconst p = bare;\nfs.readdirSync(p.root);`)).toMatchObject({ repo: [], unknown: [], temp: 1 });
+    expect(testListings(`${at}const p = bare;\nfs.readdirSync(p.root);`).temp).toBe(0);
+  });
+
+  it('in this repo batchMerge and reviewItemsFlow are no readers of every change; batchMerge still follows its library', () => {
+    const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+    const listed = execFileSync('git', ['-c', 'core.quotepath=off', 'ls-files', '--cached', '--others', '--exclude-standard'], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true });
+    const files = new Map();
+    for (const p of listed.split('\n').filter((x) => x && fs.existsSync(path.join(root, x)))) files.set(p, /\.(m?js|cjs|ts|json|html)$/.test(p) ? fs.readFileSync(path.join(root, p), 'utf8') : null);
+    const cache = scanCache(null, 'test');
+    const run = (p) => selectTests({ changed: [{ path: p, status: 'M' }], files, maxShare: 1, gate: true, cache });
+    const one = run(`${O}/lib/noDialog.js`);
+    expect(one.mode).toBe('some');
+    // by the reason, so a real dependency one of them gets later does not make this red
+    expect(one.unknownReaders.filter((t) => /\/(batchMerge|reviewItemsFlow)\.test\.ts$/.test(t))).toEqual([]);
+    expect(names(run(`${O}/lib/batchMerge.js`))).toContain('batchMerge.test.ts');
+  });
+
+  it('ls-files in a test title runs nothing;in the test itself it does', () => {
+    expect(testListings("it('found through git ls-files (x)', () => {});").lsFiles).toBe(false);
+    expect(testListings("it('x', () => { git(['ls-files']); });").lsFiles).toBe(true);
+  });
+});
+
+describe('TEST-PICKER-SPEED-1: an edited guard test (tests/guards) runs itself', () => {
+  const G = 'tests/guards/gate-1.test.mjs';
+  const files = (extra = {}) =>
+    repo({
+      [G]: "import test from 'node:test';",
+      'tests/guards/gate-2.test.mjs': "import test from 'node:test';",
+      [`${O}/__tests__/word.test.ts`]: "expect(kinds).toEqual(['guards', 'hooks']);",
+      [`${O}/__tests__/lists.test.ts`]: "for (const f of fs.readdirSync(path.resolve(__dirname, '../../../../tests/guards'))) check(f);",
+      ...extra,
+    });
+
+  it('the pick names the edited guard test, and no unrelated vitest file', () => {
+    const r = pick([G], files());
+    expect(r.guards).toEqual([G]);
+    expect(names(r)).toEqual(['lists.test.ts']); // it reads the folder
+  });
+
+  it('a deleted guard test, a helper beside it and a lib change give no guard test', () => {
+    const f = files({ 'tests/guards/helper.mjs': '' });
+    expect(pick([{ path: 'tests/guards/gate-9.test.mjs', status: 'D' }, 'tests/guards/helper.mjs', `${O}/lib/other.js`], f, { maxShare: 1 }).guards).toEqual([]);
+  });
+
+  it('a FULL pick and a unit-only pick keep the edited guard test', () => {
+    const full = pick([G, 'plugin/setup.mjs'], files());
+    expect(full).toMatchObject({ mode: 'full', guards: [G] });
+    const unit = unitOnlyPick({ changed: [{ path: G, status: 'M' }], files: files(), list: {} });
+    expect(unit.guards).toEqual([G]);
+  });
+
+  it('the command runs a named guard test with node --test, and its red exit code is the run exit code', () => {
+    const run = (...f) => spawnSync(process.execPath, [SCRIPT, '--files', ...f], { encoding: 'utf8', windowsHide: true, env: { ...process.env, RAVENSEAT_TEST_RUNS: 'off' } });
+    const ok = run('tests/guards/gate-36.test.mjs');
+    expect(ok.stdout).toContain('test:changed: 1 guard test(s) with node --test: tests/guards/gate-36.test.mjs');
+    expect(ok.stdout).toMatch(/pass [1-9]/);
+    expect(ok.status).toBe(0);
+    expect(run('tests/guards/not-there.test.mjs').status).not.toBe(0);
+  });
+});
