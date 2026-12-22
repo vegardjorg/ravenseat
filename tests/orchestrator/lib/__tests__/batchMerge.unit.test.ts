@@ -372,6 +372,105 @@ describe('AUD-B6-3: the baseline check, the lock identity, the release on exit a
   });
 });
 
+describe('MERGE-GIT-ONCE-1: the batch asks git each fact once per phase, and a failed git call is never an empty answer', () => {
+  const MG = require('../../../../plugin/scripts/orchestrator/lib/mergeGuard.js');
+  const [T1, T2] = ['1'.repeat(40), '2'.repeat(40)];
+  type Answer = { code: number; out: string; err: string };
+  /** A fake git: the answers by the start of the command line (none: exit 128), and every call it got. */
+  const fakeGit = (answers: Record<string, string | Answer>) => {
+    const calls: string[] = [];
+    const git = (args: string[]): Answer => {
+      const line = args.join(' ');
+      calls.push(line);
+      const hit = Object.keys(answers).find((k) => line.startsWith(k));
+      const a = hit ? answers[hit] : { code: 128, out: '', err: 'fatal: fake failure' };
+      return typeof a === 'string' ? { code: 0, out: a, err: '' } : a;
+    };
+    return { git, calls };
+  };
+  const reads = (git: unknown) => BM.branchReads({ git, baseRef: 'refs/heads/main', readDiff: MG.readDiff });
+
+  it('branchReads: tip and commits ahead in one call, and a branch or tip asked twice is read once', () => {
+    const { git, calls } = fakeGit({ 'rev-list refs/heads/main..refs/heads/queue/A': `${T2}\n${T1}\n`, 'diff --name-status -z -M refs/heads/main...': `M\0a.ts\0R100\0old.ts\0new.ts\0C75\0src.ts\0copy.ts\0` });
+    const r = reads(git);
+    expect(r.tipOf('queue/A')).toEqual({ tip: T2, ahead: 2 });
+    // As a sibling: both names of a rename, only the new one of a copy (git diff --name-only --no-renames).
+    expect(r.changedOf('queue/A')).toEqual(['a.ts', 'old.ts', 'new.ts', 'copy.ts']);
+    expect(r.changesOf(T2).ok).toBe(true);
+    expect(BM.changedNames(r.changesOf(T2).changes)).toEqual(['a.ts', 'new.ts', 'copy.ts']);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('branchReads: nothing ahead asks for the tip alone; a missing branch has no tip; a failed count is 0 ahead, never a tip lost', () => {
+    const none = fakeGit({ 'rev-list': '', 'rev-parse -q --verify refs/heads/queue/A': `${T1}\n` });
+    expect(reads(none.git).tipOf('queue/A')).toEqual({ tip: T1, ahead: 0 });
+    expect(reads(fakeGit({}).git).tipOf('queue/GONE')).toEqual({ tip: null, ahead: 0 });
+    const failed = fakeGit({ 'rev-parse -q --verify refs/heads/queue/A': `${T1}\n` });
+    expect(reads(failed.git).tipOf('queue/A')).toEqual({ tip: T1, ahead: 0 });
+  });
+
+  it('branchReads: a diff git could not make is ok false and an unknown sibling (null), never "changed nothing"', () => {
+    const r = reads(fakeGit({ 'rev-list': `${T1}\n` }).git);
+    expect(r.changesOf(T1)).toEqual({ ok: false, changes: [] });
+    expect(r.changedOf('queue/A')).toBeNull();
+    expect(reads(fakeGit({}).git).changedOf('queue/GONE')).toBeNull();
+  });
+
+  it("branchReads: a tip first read as a sibling is read anew at the task's own turn, with one call, and its diff follows the new tip", () => {
+    const answers = { 'rev-list refs/heads/main..refs/heads/queue/B': `${T1}\n`, 'diff --name-status -z -M refs/heads/main...': 'M\0b.ts\0' };
+    const { git, calls } = fakeGit(answers);
+    const r = reads(git);
+    expect(r.changedOf('queue/B')).toEqual(['b.ts']);
+    answers['rev-list refs/heads/main..refs/heads/queue/B'] = `${T2}\n${T1}\n`;
+    r.forget('queue/B');
+    expect(r.tipOf('queue/B')).toEqual({ tip: T2, ahead: 2 });
+    expect(calls.filter((c) => !c.startsWith('diff'))).toHaveLength(2);
+    r.changesOf(T2);
+    expect(calls.at(-1)).toBe(`diff --name-status -z -M refs/heads/main...${T2}`);
+    // An unmoved tip keeps its diff: the own turn costs the tip alone.
+    r.forget('queue/B');
+    r.changesOf(r.tipOf('queue/B').tip);
+    expect(calls.filter((c) => c.startsWith('diff'))).toHaveLength(2);
+    // cmdMergeBatch (cli/merge.mjs) forgets the tip after it read the task anew and before the task's facts.
+    const src = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'cli', 'merge.mjs'), 'utf8');
+    expect(src).toMatch(/const o = plan \? listed : \(read\(\)[^\n]*\n(?:\s*\/\/[^\n]*\n)*\s*if \(!plan\) shared\.branches\.forget\(o\.branch \?\? branchFor\(o\.id\)\);\n\s*const f = batchFacts\(o,/);
+  });
+
+  it("foreignOwnersOf: a sibling's diff is read only when its owned files meet the task's, with the answer foreignOwners gives", () => {
+    const sib = (id: string, owned: string[]) => ({ id, status: 'review', owned_files: owned });
+    const task = sib('A', ['a.ts']);
+    const tasks = [task, sib('FAR', ['far.ts']), sib('SAID', ['lib/']), sib('DID', ['src/']), sib('GONE', ['gone.ts'])];
+    const changed: Record<string, string[] | null> = { FAR: ['far.ts'], SAID: ['lib/other.ts'], DID: ['src/x.ts'], GONE: null };
+    const touched = ['a.ts', 'lib/x.ts', 'src/x.ts', 'gone.ts'];
+    const asked: string[] = [];
+    const changedOf = (x: { id: string }) => (asked.push(x.id), changed[x.id]);
+    const got = BM.foreignOwnersOf({ foreignOwners: MG.foreignOwners, touched, task, tasks, sharedPatchCollides: true, changedOf });
+    expect(asked).toEqual(['SAID', 'DID', 'GONE']);
+    expect(got).toContainEqual({ path: 'src/x.ts', owner: 'DID' });
+    expect(got.map((x: { owner: string }) => x.owner)).not.toContain('SAID');
+    expect(got).toEqual(MG.foreignOwners(touched, task, tasks, { sharedPatchCollides: true, changedOf }));
+  });
+
+  it('baseNow: the commit and whether it is checked out; a missing branch or a failed git has no commit; never kept', () => {
+    const at = (out: string | Answer) => BM.baseNow(fakeGit({ 'for-each-ref': out }).git, 'refs/heads/main');
+    expect(at(`${T1} *\n`)).toEqual({ sha: T1, onBase: true });
+    expect(at(`${T1}  \n`)).toEqual({ sha: T1, onBase: false });
+    expect(at('')).toEqual({ sha: null, onBase: false });
+    expect(at({ code: 128, out: `${T1} *\n`, err: 'fatal' })).toEqual({ sha: null, onBase: false });
+    const twice = fakeGit({ 'for-each-ref': `${T1} *\n` });
+    BM.baseNow(twice.git, 'refs/heads/main');
+    BM.baseNow(twice.git, 'refs/heads/main');
+    expect(twice.calls).toHaveLength(2);
+  });
+
+  it('tipsNow: every branch in one call; one git does not name, or a failed call, is left out for the caller to ask alone', () => {
+    const { git, calls } = fakeGit({ 'for-each-ref': `${T1} refs/heads/queue/A\n${T2} refs/heads/queue/A-2\n` });
+    expect([...BM.tipsNow(git, ['queue/A', 'queue/B'])]).toEqual([['queue/A', T1]]);
+    expect(calls).toHaveLength(1);
+    expect(BM.tipsNow(fakeGit({}).git, ['queue/A']).size).toBe(0);
+  });
+});
+
 // H2 (review 17.12 21:38): the staged merge (mergeSteps.mjs stagedIn) and its fast-forward retry asked only for the
 // second parent, so a squash commit (one parent, the Queue-Tip trailer) was NOT MERGED every time. mergeOfTip is the one
 // check for both forms (fake git, no repo).

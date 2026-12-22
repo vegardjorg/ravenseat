@@ -2733,6 +2733,96 @@ function addedFiles(changes) {
 }
 
 /**
+ * MERGE-GIT-ONCE-1: every path a task's changes touch, once: both names of a rename, only the new one of a copy (its
+ * source is not changed, audit 11.12). The same list as git diff --name-only --no-renames. Pure.
+ * @param {{ status: string, paths: string[] }[]} changes
+ */
+const touchedPaths = (changes) => [...new Set((changes ?? []).flatMap((c) => (c.status === 'C' ? c.paths.slice(1) : c.paths)))];
+
+/** MERGE-GIT-ONCE-1: the files a merge of the task writes or removes (git diff --name-only): a rename or copy by its new name. Pure. */
+const changedNames = (changes) => [...new Set((changes ?? []).map((c) => c.paths[c.paths.length - 1]))];
+
+/**
+ * MERGE-GIT-ONCE-1: where the base is and whether the checkout `git` runs in has it checked out, in one git call. Never
+ * kept: each phase asks anew (before the packing, under the merge lock, right before the fast-forward). sha null: no such
+ * branch, or git failed; the callers stop on it as they did on a failed rev-parse.
+ * @returns {{ sha: string|null, onBase: boolean }}
+ */
+function baseNow(git, ref) {
+  const r = git(['for-each-ref', '--format=%(objectname) %(HEAD)', ref]);
+  const m = r.code === 0 ? /^([0-9a-f]{40,64}) ([* ]?)\s*$/.exec(String(r.out).split(/\r?\n/)[0]) : null;
+  return { sha: m ? m[1] : null, onBase: m?.[2] === '*' };
+}
+
+/**
+ * MERGE-GIT-ONCE-1: the commits the branches are at now, in one git call: Map(branch -> sha). A branch that is missing
+ * here (gone, or git failed) has no entry, so the caller asks for it alone and gets that call's own answer.
+ */
+function tipsNow(git, branches) {
+  const out = new Map();
+  const r = git(['for-each-ref', '--format=%(objectname) %(refname)', ...branches.map((b) => `refs/heads/${b}`)]);
+  if (r.code !== 0) return out;
+  for (const line of String(r.out).split(/\r?\n/)) {
+    const m = /^([0-9a-f]{40,64}) refs\/heads\/(.+)$/.exec(line);
+    if (m && branches.includes(m[2])) out.set(m[2], m[1]);
+  }
+  return out;
+}
+
+/**
+ * MERGE-GIT-ONCE-1: what the batch's choice of tasks asks git about the branches, each read once for the whole choice (a
+ * task in review is read for itself and as the sibling of every other task). One object per choice: it is made before the
+ * first task and never used after the packing starts, so nothing here crosses the gate, the merge lock or the
+ * fast-forward (stoppedNow and baseNow read the branches and the base anew there).
+ *   tipOf(branch): { tip, ahead }. The commits ahead of the base, newest first, so one call gives both; with none ahead,
+ *     or a call that failed, the tip is asked for alone (a missing branch: tip null).
+ *   changesOf(tip): { ok, changes } the name-status diff base...tip (mergeGuard.js readDiff). ok false: git failed, never
+ *     read as "no changes".
+ *   changedOf(branch): the paths the branch changed (touchedPaths), null when git cannot say (mergeGuard.js foreignOwners
+ *     then holds the task's whole owned list, as with branchChangedOf).
+ *   forget(branch): the next tipOf asks git again. A run reads each task's queue record anew at its own turn, so its tip,
+ *     maybe read before that as another task's sibling, is read anew after it (one call; the diff is kept per tip).
+ * @param {{ git: Function, baseRef: string, readDiff: (text: string) => { status: string, paths: string[] }[] }} x
+ */
+function branchReads({ git, baseRef, readDiff }) {
+  const tips = new Map();
+  const diffs = new Map();
+  const tipOf = (branch) => {
+    if (!tips.has(branch)) {
+      const ref = `refs/heads/${branch}`;
+      const r = git(['rev-list', `${baseRef}..${ref}`]);
+      const ahead = r.code === 0 ? String(r.out).split(/\r?\n/).filter(Boolean) : [];
+      const one = ahead.length ? null : git(['rev-parse', '-q', '--verify', ref]);
+      tips.set(branch, { tip: ahead[0] ?? (one.code === 0 ? one.out.trim() || null : null), ahead: ahead.length });
+    }
+    return tips.get(branch);
+  };
+  const changesOf = (tip) => {
+    if (!diffs.has(tip)) {
+      const r = git(['diff', '--name-status', '-z', '-M', `${baseRef}...${tip}`]);
+      diffs.set(tip, { ok: r.code === 0, changes: r.code === 0 ? readDiff(r.out) : [] });
+    }
+    return diffs.get(tip);
+  };
+  const changedOf = (branch) => {
+    const { tip } = tipOf(branch);
+    const d = tip ? changesOf(tip) : null;
+    return d?.ok ? touchedPaths(d.changes) : null;
+  };
+  return { tipOf, changesOf, changedOf, forget: (branch) => void tips.delete(branch) };
+}
+
+/**
+ * MERGE-GIT-ONCE-1: mergeGuard.js foreignOwners with a sibling's diff read only when it can change the answer. What a
+ * branch changed only narrows its task's owned_files, so a sibling whose whole list holds none of `touched` is no owner
+ * whatever its diff says: it is asked with the whole list first (no git), and `changedOf(sibling)` runs only on a hit.
+ */
+function foreignOwnersOf({ foreignOwners, touched, task, tasks, sharedPatchCollides, changedOf }) {
+  const holds = (x) => foreignOwners(touched, task, [x], { sharedPatchCollides, changedOf: () => x.owned_files ?? [] }).length > 0;
+  return foreignOwners(touched, task, tasks, { sharedPatchCollides, changedOf: (x) => (holds(x) ? changedOf(x) : []) });
+}
+
+/**
  * BM-AUDIT-2 (P1-3.2): the environment of a culprit search's red-files run, as gates.mjs gave the batch gate's commands:
  * QUEUE_GATE_BASE is the base head (gates.mjs --track-base) and QUEUE_GATE_RUN 'evidence' (lib/trackDiff.js
  * gateRunKind for a run that records evidence), never the caller's values. The temp folder is the heavy run's own
@@ -2909,6 +2999,12 @@ module.exports = {
   planFromJson,
   verdictOf,
   addedFiles,
+  touchedPaths,
+  changedNames,
+  baseNow,
+  tipsNow,
+  branchReads,
+  foreignOwnersOf,
   filesRunEnv,
   sweepTemps,
 };
