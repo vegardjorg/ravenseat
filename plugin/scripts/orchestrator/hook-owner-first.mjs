@@ -114,6 +114,29 @@ export const AWAY_POPUP_REASON =
   '(--text, --context, --recommendation, --choice ...), then go on with other work; the owner answers it in ' +
   '/ravenseat:decide or on the board.';
 
+/** OWNER-YES-RUN-1 (owner 18.12): the rule every owner message carries, so it outlives a compaction. */
+export const NO_BANG_LINE =
+  'Never ask the owner to type a ! command; ask one question naming the change, run it with --by owner --owner-said on yes.';
+
+/**
+ * OWNER-YES-RUN-1: NO_BANG_LINE as context for an owner message in the main session, after `first` (another advice for
+ * the same message, or null). `first` alone for a system message, a loop prompt, an empty prompt, a track, or on any
+ * error (advice only). For the UserPromptSubmit hook (hook-context.mjs): this file's own hook runs on tool calls only.
+ * @param {object | null} input the payload in the core's names (hookInput.js read)
+ * @param {{ additionalContext?: string } | null} [first]
+ */
+export function noBangAdvice(input, first = null) {
+  try {
+    const prompt = String(input?.prompt || '');
+    const E = require('./lib/clients/claude/entries.js');
+    if (!prompt.trim() || E.isSystemMessage(prompt) || E.isLoopPrompt(prompt)) return first;
+    if (require('./lib/ownerWait.js').inTrackSession(input)) return first;
+    return { ...first, additionalContext: [first?.additionalContext, NO_BANG_LINE].filter(Boolean).join('\n') };
+  } catch {
+    return first; // error-ignored: advice only, the other advice stands
+  }
+}
+
 /** The queue's data folder for a project folder: QUEUE_FOLDER, else the config's dataFolder (default scripts/.queue). */
 function dataFolderOf(project, cfg) {
   if (process.env.QUEUE_FOLDER) return path.resolve(process.env.QUEUE_FOLDER);

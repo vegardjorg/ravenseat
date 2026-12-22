@@ -191,9 +191,21 @@ function baseLookup(listText) {
   return (p) => names.has(norm(p).toLowerCase());
 }
 
-/** The ready owner command that adds `files` to task `id`. */
+/** OWNER-YES-RUN-1: the flag every ready owner command ends with; the owner's chat line goes in it after a yes. */
+const OWNER_SAID = '--owner-said "<the owner\'s line, word for word>"';
+
+/** The ready command that adds `files` to task `id`, run by the orchestrator after the owner's yes in chat. */
 function ownerAddCommand(id, files, { cli = 'ravenseat' } = {}) {
-  return `${cli} edit ${id} --add-files ${files.join(',')} --by owner`;
+  return `${cli} edit ${id} --add-files ${files.join(',')} --by owner ${OWNER_SAID}`;
+}
+
+/**
+ * OWNER-YES-RUN-1 (owner 18.12): the one ready question for a file grant that needs the owner: which task, which files
+ * and why. The owner answers in chat and never types a command; ownerAddCommand is what runs after a yes.
+ */
+function ownerAddQuestion(id, files) {
+  const why = 'They are protected or a folder, so the task cannot add them itself, and the merge stops on them until it owns them.';
+  return `Ask the owner in chat: "May ${id} own ${files.join(', ')}? ${why} Recommend: yes, if the task needs them." After a yes, run the command`;
 }
 
 /**
@@ -252,8 +264,8 @@ function addFilesPlan(task, files, { tasks = [], protectedPaths = [], isHotspot 
         continue;
       }
       const reason = p.endsWith('/')
-        ? 'a folder: a track adds files only, the owner adds a folder'
-        : 'a guard or config file, or an existing file in a protected folder: the owner adds it';
+        ? "a folder: a track adds files only, a folder needs the owner's yes"
+        : "a guard or config file, or an existing file in a protected folder: it needs the owner's yes";
       out.refused.push({ path: p, reason, owner: true });
       continue;
     }
@@ -268,6 +280,10 @@ function addFilesPlan(task, files, { tasks = [], protectedPaths = [], isHotspot 
     out.add.push(p);
     mine.push(p);
   }
+  // OWNER-YES-RUN-1: one question for all the owner's files, on the last of them (cli/taskEdit.mjs prints the reasons,
+  // then the command).
+  const forOwner = out.refused.filter((r) => r.owner);
+  if (forOwner.length) forOwner[forOwner.length - 1].reason += `. ${ownerAddQuestion(task.id, forOwner.map((r) => r.path))}`;
   return out;
 }
 
@@ -411,7 +427,7 @@ function receiveLines(task, changed, { tasks = [], protectedPaths = [], cli = 'r
   if (missing.length)
     out.push(
       `OWNER: ${task.id} changes ${missing.length} protected path(s) it does not own; the merge stops on them. ` +
-        `Read the diff, then add them with one command: ${ownerAddCommand(task.id, missing, { cli })}`,
+        `Read the diff first. ${ownerAddQuestion(task.id, missing)}: ${ownerAddCommand(task.id, missing, { cli })}`,
     );
   if (missing.length) out.push(`OWNER QUESTION (one answer applies it): ${require('./questionActions.js').filesQuestionCommand(task.id, missing, { cli })}`);
   return out;
@@ -493,6 +509,7 @@ module.exports = {
   isProtected,
   mustConfirm,
   baseLookup,
+  OWNER_SAID,
   ownerAddCommand,
   addFilesPlan,
   addedRemark,
