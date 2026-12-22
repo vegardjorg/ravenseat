@@ -19,7 +19,7 @@
 //     wait p50/p95, and the gate time p50 against how many tracks ran at the same time (1, 2, 3, 4+);
 //   - quality: the gate health (lib/gateHealth.js) and the finding log per source and severity, with how many deferred
 //     findings were fixed, and the top lines of the catch report (GF-2, lib/findingStats.js: per stage, only review,
-//     slipped past, silent gates; `ravenseat finding stats` has the whole report);
+//     slipped past, silent gates; `ravenseat finding stats` has the whole report), and the same as numbers (catchNumbers);
 //   - plans (PG-6, only when the server passes the register): the built plans' estimate against the outcome and the
 //     accuracy record per size (lib/planPostCheck.js section);
 //   - efficiency (EFF-0b): the Efficiency block over the last 28 days, the same numbers as the Efficiency lines of
@@ -54,6 +54,8 @@ const TREND_MIN_MERGED = 5;
 const EXPENSIVE = 5;
 /** The lines of the catch report the tab shows (the command prints them all). */
 const CATCH_LINES = 4;
+/** The classes and slipped findings sent with the catch report's numbers. */
+const CATCH_TOP = 5;
 /** The gate commands shown in the gate health table (slowest p95 first). */
 const GATE_ROWS = 8;
 
@@ -427,6 +429,8 @@ function qualitySection({ gateRows, findings, from, tasks = [], now = Date.now()
       if (f.fixed_by) deferredFixed += 1;
     }
   }
+  const days = Math.round((now - from) / DAY_MS);
+  const report = FST.stats({ findings, gateRows, tasks, now, days });
   return {
     gates: {
       runs: h.runs,
@@ -452,9 +456,56 @@ function qualitySection({ gateRows, findings, from, tasks = [], now = Date.now()
     },
     // GF-2: the catch report over the tab's window; read only, 0 tokens (lib/findingStats.js has the friction note).
     catches: {
-      days: Math.round((now - from) / DAY_MS),
-      lines: FST.lines(FST.stats({ findings, gateRows, tasks, now, days: Math.round((now - from) / DAY_MS) }), { top: CATCH_LINES }),
+      days,
+      lines: FST.lines(report, { top: CATCH_LINES }),
+      numbers: catchNumbers({ report, health: h, findings, tasks, from, now, days }),
     },
+  };
+}
+
+/**
+ * STATS-QA-DATA-1: the catch report as numbers. H and M count apart from L everywhere (`low`), so many small findings
+ * never hide the real ones.
+ *   - stages: [{ stage, hm, low }] in pipeline order, "unknown" last;
+ *   - onlyReview: the H and M rows and the CATCH_TOP largest classes ({ class, H, M, tasks: how many });
+ *   - slipped: the H and M rows, the L rows apart, and CATCH_TOP items, H before M;
+ *   - gates: silent = never red and never flaky over at least minRuns runs (gateHealth's MIN_RUNS) that really ran (a
+ *     reused run says nothing); commands = the rows of the gate table with their catches and seconds per catch, null
+ *     without a catch or without a measured time;
+ *   - attribution: how many fix rounds name a reviewer, and the share (null without a fix round), so the view can say
+ *     "not measured" instead of blaming a reviewer when the share is low.
+ */
+function catchNumbers({ report, health, findings, tasks, from, now, days }) {
+  const stagesOf = (levels) =>
+    new Map(FST.stats({ findings: (findings ?? []).filter((f) => levels.includes(f?.severity)), now, days }).stages.map((s) => [s.stage, s.n]));
+  const hm = stagesOf(['H', 'M']);
+  const low = stagesOf(['L']);
+  const slipped = report.slipped.items.filter((x) => x.severity === 'H' || x.severity === 'M');
+  const ran = new Map(report.gates.commands.map((c) => [c.command, c]));
+  const rv = ES.reviewerStatistics({ tasks }, { from, to: now + 1 });
+  return {
+    stages: report.stages
+      .map(({ stage }) => ({ stage, hm: hm.get(stage) ?? 0, low: low.get(stage) ?? 0 }))
+      .filter((s) => s.hm + s.low > 0),
+    onlyReview: {
+      rows: report.onlyReview.rows,
+      classes: report.onlyReview.classes.slice(0, CATCH_TOP).map((c) => ({ class: c.class, H: c.H, M: c.M, tasks: c.tasks.length })),
+    },
+    slipped: {
+      rows: slipped.length,
+      low: report.slipped.items.filter((x) => x.severity === 'L').length,
+      items: [...slipped.filter((x) => x.severity === 'H'), ...slipped.filter((x) => x.severity === 'M')].slice(0, CATCH_TOP),
+    },
+    gates: {
+      minRuns: health.minRuns,
+      silent: health.neverRed.map((c) => c.command).filter((c) => (ran.get(c)?.runs ?? 0) >= health.minRuns),
+      commands: health.commands.slice(0, GATE_ROWS).map(({ command }) => {
+        const c = ran.get(command);
+        return { command, runs: c?.runs ?? 0, catches: c?.catches ?? 0, secondsPerCatch: c?.seconds > 0 ? c.secondsPerCatch : null };
+      }),
+    },
+    // Not rounded, so a view compares its limit with the exact share.
+    attribution: { attributed: rv.attributed, fix_rounds: rv.fix_rounds, share: rv.fix_rounds ? rv.attributed / rv.fix_rounds : null },
   };
 }
 
