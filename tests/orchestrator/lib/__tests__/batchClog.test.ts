@@ -8,7 +8,7 @@
 // is measured against its estimate, and a stop ends only the batch's own processes.
 //
 // Pure rules and temp folders with injected processes: no process is started or ended here. The commands themselves
-// (pulse-check, merge --batch, merge --batch-stop) are in batchClog.e2e.test.ts.
+// (pulse-check, merge --batch, merge --batch-stop) are in batchMergeAudit2.e2e.test.ts.
 // =============================================================
 
 import { afterAll, describe, expect, it } from 'vitest';
