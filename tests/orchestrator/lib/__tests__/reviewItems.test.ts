@@ -594,6 +594,49 @@ describe('the review binding: tip, commit and round', () => {
         expect(R.refusalLines(o).join('\n')).toContain('reviewer#1:H1 H');
       });
 
+      describe('reviewer-security#2:M1: a HIGH of an earlier review of the task that ends after the fix round started', () => {
+        const LATE = { ...own, time: at(T2, 1), report: h(3) };
+        const green2 = { ...own, report: clean, time: at(T2, 2), bound: { sha: B, round: 2 } };
+        const next = (rounds: object[] | undefined, reports: object[], o: object = round2) => register({ ...o, review_rounds: rounds } as never, reports);
+
+        it('stays a HIGH that stops until it is closed; the newest review itself is still judged alone', () => {
+          const o = next([{ sha: A, round: 1 }], [LATE, green2]);
+          expect(short(o as never)).toEqual(['reviewer#1:H1 H open']);
+          expect(MG.reviewItemsSoft(o, {})).toBeNull();
+          expect(R.strayLine(o)).toBeNull();
+          expect(R.mergeGate(o, { tip: B, reports: [LATE, green2] })).toMatchObject({ missing: [], high: [] });
+          const done = close(o as never, 'reviewer#1:H1');
+          expect(short(register(done as never, [LATE, green2]) as never)).toEqual(['reviewer#1:H1 H closed']);
+        });
+
+        it.each([
+          ['a commit it was never reviewed at', [{ sha: A, round: 1 }], { sha: 'c'.repeat(40), round: 1 }, 'M'],
+          ['the reviewed commit with another round', [{ sha: A, round: 1 }], { sha: B, round: 1 }, 'M'],
+          ['a round to come', [{ sha: A, round: 1 }], { sha: A, round: 3 }, 'M'],
+          ['no binding', [{ sha: A, round: 1 }], null, 'M'],
+          ['a round from before the reviews were noted', undefined, { sha: A, round: 1 }, 'H'],
+          ['a round before the first noted one', [{ sha: A, round: 2 }], { sha: A, round: 1 }, 'H'],
+        ])('a report for %s', (_label, rounds, bound, severity) => {
+          expect(next(rounds, [{ ...LATE, bound }]).review_items).toMatchObject([{ severity, status: 'open' }]);
+        });
+
+        it('a green later review closes it only when it was on the task before that review began', () => {
+          const o = next([{ sha: A, round: 1 }], [LATE]);
+          const added = (time: string) => ({ ...o, review_items: o.review_items.map((x) => ({ ...x, added: time })) });
+          expect(R.greenDeltaCloses(added(at(T2, 3)), [green2])).toEqual([]);
+          expect(R.greenDeltaCloses(added(at(T2, -1)), [green2]).map((x: { key: string }) => x.key)).toEqual(['reviewer#1:H1']);
+        });
+
+        it('noteReview keeps each review of the task once, and nothing without a commit and a round', () => {
+          const o: { review_rounds?: object[] } = { ...round1 };
+          expect([R.noteReview(o), R.noteReview(o), R.noteReview(o, { sha: B, round: 2 }), R.noteReview(o, { sha: null, round: 2 }), R.noteReview(o, { sha: B, round: null })]).toEqual([true, false, true, false, false]);
+          expect(o.review_rounds).toEqual([{ sha: A, round: 1 }, { sha: B, round: 2 }]);
+          const none = { id: 'A' };
+          expect(R.noteReview(none)).toBe(false);
+          expect(none).toEqual({ id: 'A' });
+        });
+      });
+
       it('with no recorded review, or a report whose binding was not read, a HIGH is a HIGH as before', () => {
         expect(R.reportItems({ id: 'A' }, { ...NONE, report: h(3) })).toMatchObject([{ severity: 'H' }]);
         expect(R.reportItems(round1, { type: 'reviewer', time: at(T1, 3), report: h(3) })[0].stray).toBeUndefined();

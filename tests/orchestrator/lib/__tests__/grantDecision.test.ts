@@ -997,7 +997,8 @@ describe('GRANT-AUTO-3: agreed work gets every source file, a reviewer checks it
         ['a protected file that is plausible', `${O}/cli/doctorRepo.mjs`, 'plausible', {}],
         ['a baseline of an owned guard', `${O}/lib/x.baseline.json`, 'baseline-guard', { owned_files: [`${O}/lib/x.js`] }],
         ['named by an owner-approved task', `${O}/lib/approval/x.js`, 'owner-approved', { mission: `Fix ${O}/lib/approval/x.js.`, approved_by: 'owner', approved: '2026-12-22T00:00:00.000Z' }],
-      ] as [string, string, string, Task][])('a link whose own name is granted as %s', (_label, name, rule, extra) => {
+        ['a small text edit', 'CLAUDE.md', 'text-edit', { mission: 'Point CLAUDE.md at the new page.' }, { diff: 'diff --git a/CLAUDE.md b/CLAUDE.md\nindex 1111111..2222222 120000\n--- a/CLAUDE.md\n+++ b/CLAUDE.md\n@@ -1 +1 @@\n-one.md\n+two.md\n' }],
+      ] as [string, string, string, Task, object?][])('a link whose own name is granted as %s', (_label, name, rule, extra, more = {}) => {
         const t = A({ branch: 'queue/GA-1', ...extra });
         const up = '../'.repeat(name.split('/').length - 1);
         const at = (target: string | null | undefined, broken = false) => {
@@ -1008,7 +1009,7 @@ describe('GRANT-AUTO-3: agreed work gets every source file, a reviewer checks it
             return target !== undefined && steps.includes(name) ? `120000 blob aa\t${name}\0` : '';
           };
           const realPath = GD.repoRealPath(t, { roots: { main: emptyProject, tree: emptyProject }, lsTree, linkText: () => target });
-          return { d: GD.grantDecision(t, name, { ...ctx, realPath }), reads };
+          return { d: GD.grantDecision(t, name, { ...ctx, ...more, realPath }), reads };
         };
 
         it('is a review-grant when it points at a review-grant file', () => {

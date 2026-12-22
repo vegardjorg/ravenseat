@@ -132,25 +132,53 @@ function reviewedSha(o, time, bound = null) {
 }
 
 /**
- * REVIEW-GATE-GRANT-1: why a report is not about the review the last receive recorded (gateOf), or null when it is. A
- * task with no recorded commit or round, and a report whose binding was never read (no `bound` field), give null: with
- * nothing to compare, its HIGH stops as before.
+ * REVIEW-GATE-GRANT-1: notes a review of the task, its commit and round, in `review_rounds`, each one once: review_sha
+ * holds only the last one, and strayOf must know the earlier ones. Without `review`: the one the last receive recorded
+ * (gateOf). Mutates o; true when it added one.
+ * @param {object} o @param {{ sha: string|null, round: number|null }} [review]
+ */
+function noteReview(o, { sha, round } = gateOf(o)) {
+  if (!sha || !Number.isInteger(round)) return false;
+  const list = Array.isArray(o.review_rounds) ? o.review_rounds : [];
+  if (list.some((x) => x?.sha === sha && x.round === round)) return false;
+  o.review_rounds = [...list, { sha, round }];
+  return true;
+}
+
+/**
+ * Did the task have the review this binding names? Yes when noteReview noted it. A round before the first noted one is
+ * from before reviews were noted, so nothing says no: it counts as had (fail closed, its HIGH stops).
+ */
+function hadReview(o, bound) {
+  const noted = (Array.isArray(o?.review_rounds) ? o.review_rounds : []).filter((x) => x && Number.isInteger(x.round));
+  if (noted.some((x) => x.sha === bound.sha && x.round === bound.round)) return true;
+  return bound.round >= 1 && bound.round < Math.min(gateOf(o).round, ...noted.map((x) => x.round));
+}
+
+/**
+ * REVIEW-GATE-GRANT-1: why a report belongs to no review of the task, or null when it does: the one the last receive
+ * recorded (gateOf) or an earlier one (hadReview), whose reviewer may end after the fix round started. A task with no
+ * recorded commit or round, and a report whose binding was never read (no `bound` field), give null: with nothing to
+ * compare, its HIGH stops as before.
  */
 function strayOf(o, r) {
   const { sha, round } = gateOf(o);
   if (!sha || !Number.isInteger(round) || r?.bound === undefined || boundTo(r, sha, round)) return null;
+  if (r.bound && hadReview(o, r.bound)) return null;
   return r.bound ? `for commit ${String(r.bound.sha).slice(0, 12)}, review round ${r.bound.round}` : 'with no review binding';
 }
 
 /**
  * The items of one report ({ type, time, report, bound }) as they go on the task, for every caller that registers or
  * previews them. REVIEW-GATE-GRANT-1: a finding of a stray report (strayOf) carries `stray: { why, high }`, and its HIGH
- * is a MEDIUM, so it stays open and listed but no gate counts it as a HIGH of this review. Only a finding that is new on
+ * is a MEDIUM, so it stays open and listed but no gate counts it as a HIGH. Only a finding that is new on
  * the task becomes one: mergeItems leaves an item already there as it is, so a known HIGH of an earlier round still stops.
+ * A HIGH of an earlier review that only now comes in carries `late` (greenDeltaCloses reads it).
  */
 function reportItems(o, r) {
   const items = itemsFromReport(r?.report, { reviewer: r?.type, round: reportRound(o, r), sha: reviewedSha(o, r?.time, r?.bound) });
   const why = strayOf(o, r);
+  if (!why && reportRound(o, r) < gateOf(o).round) return items.map((x) => (x.severity === 'H' ? { ...x, late: true } : x));
   if (!why) return items;
   return items.map((x) => ({ ...x, severity: x.severity === 'H' ? 'M' : x.severity, stray: { why, high: x.severity === 'H' } }));
 }
@@ -160,8 +188,8 @@ function strayLine(o, { cli = 'ravenseat' } = {}) {
   const list = openItems(o).filter((x) => x.stray?.high);
   if (!list.length) return null;
   return (
-    `NOTE review items: ${o.id}: ${list.map((x) => `${x.key} (${x.stray.why})`).join(', ')}: a HIGH in a report that is not about the ` +
-    `reviewed commit and round, so it does not count as a HIGH here; it stays open as a MEDIUM (${cli} review-item ${o.id} lists it).`
+    `NOTE review items: ${o.id}: ${list.map((x) => `${x.key} (${x.stray.why})`).join(', ')}: a HIGH in a report that belongs to ` +
+    `no review of this task (commit and round), so it does not count as a HIGH here; it stays open as a MEDIUM (${cli} review-item ${o.id} lists it).`
   );
 }
 
@@ -348,6 +376,8 @@ const deltaCloseOn = () => true;
  * covered. LOWs stay: the delta review is not asked about them. A report without a known tip closes nothing.
  * REVIEW-SHA-1: a report with a binding (`bound`) has its own round and commit, so a late reviewer of an earlier round
  * is never read as the delta review of the next one (LOG-12).
+ * REVIEW-GATE-GRANT-1: a `late` HIGH (reportItems) that came on the task after the recorded review began was not in the
+ * findings that review got, so its green says nothing about it: it stays open. The review after that one can close it.
  * @param {object} o the task (review_items, resumed, review_sha, review_at)
  * @param {{ type: string, time: string, report: object|null, bound?: { sha: string, round: number }|null }[]} reports
  * @returns {{ key: string, ref: string, note: string }[]}
@@ -383,6 +413,7 @@ function greenDeltaCloses(o, reports) {
     if (![last, ...newestPerClient(current)].every(isGreen)) continue;
     green.set(type, { round, tip });
   }
+  const cameLate = (x) => x.late && timeOf({ time: x.added }) > timeOf({ time: o.review_at });
   for (const [type, { round, tip }] of green)
     for (const x of openItems(o))
       if (
@@ -390,6 +421,7 @@ function greenDeltaCloses(o, reports) {
         Number(x.round) < round &&
         ['H', 'M'].includes(x.severity) &&
         !x.invalid &&
+        !cameLate(x) &&
         sharersGreen(x, green)
       )
         out.push({ key: x.key, ref: tip, note: `green delta review by ${type} (round ${round})` });
@@ -1477,6 +1509,7 @@ module.exports = {
   keyOf,
   itemsFromReport,
   reviewedSha,
+  noteReview,
   reportItems,
   strayLine,
   lineChanged,

@@ -1107,7 +1107,7 @@ function grantDecision(task, path, ctx = {}) {
   // GRANT-TIER-1: before the hard ask (CLAUDE.md is a protected bare name on the hard list), a small text edit to an
   // instruction or doc file the mission names is granted from the diff. Its "no" falls through to the rules below.
   const te = textEditCheck(task, s, { diff, protectedPaths, config, readMission });
-  if (te?.grant) return { decision: GRANT, reason: te.reason, rule: TEXT_EDIT_RULE, lines: te.lines };
+  if (te?.grant) return granted({ decision: GRANT, reason: te.reason, rule: TEXT_EDIT_RULE, lines: te.lines });
   const hard = hardReason(s, protectedPaths);
   if (hard) {
     // The exception needs an owner approval on record and a mission that names the file in a sentence that does not

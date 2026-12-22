@@ -298,6 +298,10 @@ describe('the merge gate and the review items', () => {
     const high = (line: number) => `FINDINGS H=1 M=0 L=0\nFINDING H1 H fix-round access-control @ lib/A.ts:${line} | no check`;
     p.reviewer('rev2', 'reviewer', high(1), after(p.find().review_at, 2), 'Look at track A once more.');
     p.reviewer('rev3', 'reviewer', high(2), after(p.find().review_at, 3), p.dispatchOf('reviewer').replace(/commit [0-9a-f]{40}/, `commit ${'b'.repeat(40)}`));
+    // reviewer#2:L1: the NOTE is on stderr, so --json stays JSON.
+    const j = p.run(['review-item', 'A', '--json']);
+    expect(j.error).toMatch(/NOTE review items: A: /);
+    expect(() => JSON.parse(j.out), j.out).not.toThrow();
     const m = p.run(['merge', 'A', '--without-fill']);
     expect(m.code, m.all).toBe(0);
     expect(m.all).toMatch(/NOTE review items: A: .*reviewer#1:H1 \(with no review binding\), reviewer#1:r2-H1 \(for commit bbbbbbbbbbbb, review round 1\)/);
@@ -1024,6 +1028,61 @@ describe('a fix round after the review (IN-10 #45, #41)', () => {
     expect(m1?.disposition).toMatchObject({ kind: 'fixed', ref: fix });
     // The LOWs are not the delta review's to judge: they stay open.
     expect(p.find().review_items?.find((x) => x.key === 'reviewer#1:L1')?.status).toBe('open');
+  });
+});
+
+// reviewer-security#2:M1 (REVIEW-GATE-GRANT-1): the fix round starts on something else (a red gate) while the reviewer
+// still runs, so its HIGH is on the task only when a later command reads it.
+describe('a reviewer that ends after the fix round started', () => {
+  const HIGH = 'FINDINGS H=1 M=0 L=0\nFINDING H1 H fix-round access-control @ lib/A.ts:1 | no check';
+  /** Receive, a fix round with no report yet, the fix commit; `receive` runs round 2's receive. */
+  const inFixRound = () => {
+    const p = project();
+    p.report(`${RES}\n\n# Report A\n`);
+    expect(p.run(['receive', 'A']).code).toBe(0);
+    const message = p.dispatchOf('reviewer');
+    const findings = path.join(p.folder, 'red-gate.md');
+    fs.writeFileSync(findings, '# The quick gate is red\n');
+    const r = p.run(['resume', 'A', '--reason', 'fix', '--findings-file', findings, '--cause', 'gate-red']);
+    expect(r.code, r.all).toBe(0);
+    p.g(['switch', '-q', 'queue/A'], p.worktree);
+    fs.writeFileSync(path.join(p.worktree, 'lib', 'B.ts'), 'export const b = 1;\n');
+    p.g(['add', 'lib/B.ts'], p.worktree);
+    p.g(['commit', '-q', '-m', 'fix: the gate'], p.worktree);
+    const receive = () => {
+      p.report(`${RES}\n\n# Report A, fix round\n`);
+      const r2 = p.run(['receive', 'A']);
+      expect(r2.code, r2.all).toBe(0);
+    };
+    return { p, message, receive };
+  };
+  const stopsOnIt = (p: Project) => {
+    const tip = p.g(['rev-parse', 'develop']);
+    const m = p.run(['merge', 'A', '--without-fill']);
+    expect(m.code, m.all).not.toBe(0);
+    expect(m.all).toMatch(/reviewer#1:H1 H fix-round/);
+    expect(p.g(['rev-parse', 'develop'])).toBe(tip);
+    expect(p.find().review_items).toMatchObject([{ key: 'reviewer#1:H1', severity: 'H', status: 'open' }]);
+  };
+
+  it('the report lands before receive 2: the merge stops on its HIGH', () => {
+    const { p, message, receive } = inFixRound();
+    p.reviewer('rev1', 'reviewer', HIGH, new Date().toISOString(), message);
+    receive(); // round 2, with the late report already there
+    stopsOnIt(p);
+  });
+
+  it('the report lands after receive 2: a clean round 2 does not close its HIGH, and the merge stops until it is closed', () => {
+    const { p, message, receive } = inFixRound();
+    receive();
+    p.reviewer('rev1', 'reviewer', HIGH, after(p.find().review_at, 1), message);
+    p.reviewer('rev2', 'reviewer', 'FINDINGS H=0 M=0 L=0', after(p.find().review_at, 2));
+    stopsOnIt(p);
+    const c = p.run(['review-item', 'A', 'H1', '--reject', 'false-positive', '--note', 'the caller checks it']);
+    expect(c.code, c.all).toBe(0);
+    const m = p.run(['merge', 'A', '--without-fill']);
+    expect(m.code, m.all).toBe(0);
+    expect(p.find().status).toBe('done');
   });
 });
 

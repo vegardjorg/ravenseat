@@ -110,7 +110,7 @@ describe('the queue-owned fields (lib/taskFields.js QUEUE_OWNED)', () => {
       ['id', 'status', 'added_at', 'started', 'done', 'branch', 'migr_block', 'picked_by', 'picked_at', 'external', 'external_name',
         'done_outside_queue', 'attempts', 'plan_review', 'edited_at', 'approved', 'approved_by', 'bonus'].sort(),
     );
-    expect(F.queueOwned('track').sort()).toEqual(['added_by', 'resumed', 'review_items', 'wiring', 'blocks', 'parked', 'auto_park_skip'].sort());
+    expect(F.queueOwned('track').sort()).toEqual(['added_by', 'resumed', 'review_items', 'review_rounds', 'wiring', 'blocks', 'parked', 'auto_park_skip'].sort());
     const edit = fs.readFileSync(path.join(CLI_DIR, 'taskEdit.mjs'), 'utf8');
     expect(edit).toContain("TF.queueOwned('command')");
     expect(edit).toContain("TF.queueOwned('track')");
