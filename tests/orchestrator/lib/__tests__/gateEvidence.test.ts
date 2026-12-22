@@ -179,6 +179,29 @@ describe('the store', () => {
     expect(mergeDoneEntry([done], q)).toMatchObject({ ok: true });
     expect(mergeDoneEntry([{ ...done, via: 'sealed' }], q)).toBeNull();
   });
+  it('mergeMayUse: a plain entry yes, a sealed one only when this same merge wrote it', () => {
+    const sealed = { ...e({ id: 'ge-2' }), via: 'sealed' };
+    const own = (ids: string) => ({ [GE.OWN_RUNS_ENV]: ids });
+    expect(GE.mergeMayUse(e(), {})).toBe(true);
+    expect(GE.mergeMayUse(null, own('ge-2'))).toBe(false);
+    expect(GE.mergeMayUse(sealed, {})).toBe(false);
+    expect(GE.mergeMayUse(sealed, own('ge-1'))).toBe(false);
+    expect(GE.mergeMayUse(sealed, own('ge-1,ge-2'))).toBe(true);
+    // An entry without an id is never "own", whatever the list holds.
+    expect(GE.mergeMayUse({ ...sealed, id: '' }, own(''))).toBe(false);
+  });
+  it('a sealed deferral never lets a solo merge skip its gate; a plain one stands until a newer run, sealed or not', async () => {
+    const { mergeDeferred } = await import('../../../../plugin/scripts/orchestrator/cli/merge/mergeChecks.mjs');
+    const deferral = {
+      id: 'def-1', time: 'd', by: 'receive', writer: 'orchestrator', sha: A, kind: 'deferred', state: 'deferred', ok: null,
+      ran: false, task: 'T-1', gate_setup: 'setup-1', commands: ['npm test'], reason: 'wide',
+    };
+    const at = (entries: unknown[]) =>
+      mergeDeferred({ id: 'T-1' } as never, A, { entries, query: { commands: ['npm test'], setupHash: 'setup-1' } } as never);
+    expect(at([deferral])).toBe(deferral);
+    expect(at([{ ...deferral, via: 'sealed' }])).toBeNull();
+    expect(at([deferral, { ...e({ setupHash: 'setup-1', exit: 1 }), via: 'sealed' }])).toBeNull();
+  });
   it('fullGateVerdict: off without full gates, missing without a store, green with a clean full run', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-gate-evidence-'));
     temporary.push(dir);

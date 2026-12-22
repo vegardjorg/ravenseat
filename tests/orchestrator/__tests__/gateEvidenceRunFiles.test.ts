@@ -236,6 +236,43 @@ describe('EVIDENCE-LOCK-1 (A2, RT-03): a run window tells a locked write from ta
     expect(times(file)).toEqual(['old', 'red', 'run']);
   });
 
+  it('three windows and a changed run file: every run is red and the file\'s own text stays, green or red', () => {
+    for (const ok of [true, false]) {
+      const dir = tempDir();
+      const file = GE.storeFile(dir);
+      const env = cleanEnv();
+      const early = [1, 2].map(() => GE.openWindow(file, { env }));
+      GE.append(file, { ...runEntry('kept', B), ok }, { env });
+      const [name] = fs.readdirSync(GE.runDir(file)).filter((n) => /^\d{12}-/.test(n));
+      const f = path.join(GE.runDir(file), name);
+      const text = fs.readFileSync(f, 'utf8');
+      const late = GE.openWindow(file, { env });
+      fs.writeFileSync(f, JSON.stringify(runEntry('forged', B)));
+      // The late window holds the file's real text, so its record puts it back and marks the two early ones.
+      expect(GE.recordRun({ file, before: late.window, entry: runEntry('late'), env })).toEqual({ recorded: true, tampered: true });
+      expect(fs.readFileSync(f, 'utf8')).toBe(text);
+      expect(fs.readdirSync(GE.windowsDir(file)).filter((n) => n.endsWith('.changed'))).toHaveLength(2);
+      for (const [i, w] of early.entries())
+        expect(GE.recordRun({ file, before: w.window, entry: runEntry(`early${i}`), env })).toMatchObject({ recorded: true, tampered: true });
+      expect(times(file)).toEqual(['kept', 'late', 'early0', 'early1']);
+      expect(GE.readStore(file).entries[0]).toMatchObject({ ok, via: 'sealed' });
+      expect(fs.readdirSync(GE.windowsDir(file))).toEqual([]);
+    }
+  });
+
+  it('closing a window leaves another window\'s mark; opening one removes the marks of windows that are gone', () => {
+    const dir = tempDir();
+    const file = GE.storeFile(dir);
+    const [a, b] = [1, 2].map(() => GE.openWindow(file, { env: cleanEnv() }).window);
+    const mark = (id: string) => path.join(GE.windowsDir(file), `${id}.changed`);
+    for (const id of [a.id, b.id, 'gw-gone']) fs.writeFileSync(mark(id), '{}');
+    GE.closeWindow(a);
+    expect([a.id, b.id, 'gw-gone'].map((id) => fs.existsSync(mark(id)))).toEqual([false, true, true]);
+    GE.pruneWindows(file);
+    expect([b.id, 'gw-gone'].map((id) => fs.existsSync(mark(id)))).toEqual([true, false]);
+    GE.closeWindow(b);
+  });
+
   it('a direct write to the store during the window is dropped and the run is red tampered', () => {
     const dir = tempDir();
     const file = GE.storeFile(dir);

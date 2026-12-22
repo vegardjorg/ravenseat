@@ -19,7 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { GATE, ORCH, RES, project, registerTempCleanup } from './helpers/gateEvidenceFlowProject';
 import { cleanEnv, runNode } from './helpers/runNode';
-import { readStore, storeFile } from '../../../plugin/scripts/orchestrator/lib/gateEvidence';
+import { closeWindow, openWindow, readStore, storeFile } from '../../../plugin/scripts/orchestrator/lib/gateEvidence';
 
 registerTempCleanup();
 
@@ -29,6 +29,19 @@ registerTempCleanup();
  * red run), base-moves (a commit lands on the base during a green run), no-merge (the staging "merge" is a plain commit).
  */
 type Mode = 'real' | 'green-no-entry' | 'capped' | 'tamper' | 'base-moves' | 'no-merge' | 'interrupt' | 'ff-blocked';
+
+/** Marks every stored entry on `sha` as one that came through a sealed run file (or takes the mark off again). */
+function sealEntries(folder: string, sha: string, on = true) {
+  const file = storeFile(folder);
+  const store = JSON.parse(fs.readFileSync(file, 'utf8')) as { entries: Array<Record<string, unknown>> };
+  const hit = store.entries.filter((e) => e.sha === sha);
+  expect(hit.length).toBeGreaterThan(0);
+  for (const e of hit) {
+    if (on) e.via = 'sealed';
+    else delete e.via;
+  }
+  fs.writeFileSync(file, JSON.stringify(store));
+}
 
 /** The staged runner: merge-track.mjs and gates.mjs run for real in the staging copy; every step is logged. */
 function stagedProject(config: Record<string, unknown> = { gates: { quick: [GATE] } }) {
@@ -100,7 +113,8 @@ function stagedProject(config: Record<string, unknown> = { gates: { quick: [GATE
     expect(p.find().status).toBe('review');
   };
   const mergeLog = () => fs.readFileSync(path.join(p.scratch, 'merge-A.log'), 'utf8');
-  return { ...p, head, entries, baseCommit, toReview, receive, mergeLog, mode };
+  const seal = (sha: string, on = true) => sealEntries(p.folder, sha, on);
+  return { ...p, head, entries, baseCommit, toReview, receive, mergeLog, mode, seal };
 }
 
 describe('MERGE-ONCE-1: one gate run per merge, on the merged tree, before the base moves', () => {
@@ -415,6 +429,14 @@ describe('MERGE-ONCE-1 r2: every stop of the staged merge leaves the base where 
     expect(p.head()).toBe(before);
     fs.rmSync(path.join(p.repo, 'lib', 'OK.ts'));
     p.mode('real');
+    // EVIDENCE-SIMPLIFY-2: a sealed green on the merge commit never lands it in a new process; the plain one does.
+    const sha = String(p.entries().at(-1)?.sha);
+    p.seal(sha);
+    const no = p.run('merge', 'A', '--resume', '--without-fill');
+    expect(no.code).not.toBe(0);
+    expect(no.error).toContain('was recorded while another gate run was open');
+    expect(p.head()).toBe(before);
+    p.seal(sha, false);
     const r = p.run('merge', 'A', '--resume', '--without-fill');
     expect(r.code, r.out + r.error).toBe(0);
     expect(r.out).toContain('FAST-FORWARD RETRIED');
@@ -451,6 +473,60 @@ describe('MERGE-ONCE-1 r2: every stop of the staged merge leaves the base where 
     expect(m.out + m.error).toContain('as its second parent');
     expect(p.head()).toBe(before);
     expect(p.stepsRun()).toEqual(['staged-merge']);
+  }, 180_000);
+});
+
+// EVIDENCE-SIMPLIFY-2: a green that came through a sealed run file (nothing checked who wrote it) never replaces a merge's
+// own gate run, unless this merge wrote it. The plain green's side (no gate run) is A3 above and FIX-CORE-WIRE-1 below.
+describe('EVIDENCE-SIMPLIFY-2: a sealed green on the tip runs the gate at merge', () => {
+  it('the staged merge, base moved: no REUSED TIP line, one gate run on the merged tree', () => {
+    const p = stagedProject();
+    p.commitOk();
+    p.receive();
+    p.seal(p.tip());
+    p.baseCommit('README.md', 'start\nbase moved\n');
+    const n0 = p.entries().length;
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code, m.out + m.error).toBe(0);
+    expect(p.mergeLog()).not.toContain('REUSED');
+    expect(p.stepsRun()).toEqual(['staged-merge', 'staged-gates', 'done']);
+    expect(p.entries().slice(n0)).toHaveLength(1);
+  }, 180_000);
+
+  it('the staged merge, base not moved: no REUSED RECEIVE line, one gate run on the merged tree', () => {
+    const p = stagedProject();
+    p.commitOk();
+    p.receive();
+    p.seal(p.tip());
+    const n0 = p.entries().length;
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code, m.out + m.error).toBe(0);
+    expect(p.mergeLog()).not.toContain('REUSED');
+    expect(p.stepsRun()).toEqual(['staged-merge', 'staged-gates', 'done']);
+    expect(p.entries().slice(n0)).toHaveLength(1);
+  }, 180_000);
+
+  it('the merge that runs its gate on the tip runs it once, and uses its own run even when that was sealed', () => {
+    // The base gate is on (its command is green on the base too), so the gates step after the merge reads the tip's run.
+    const p = project({ gates: { quick: ['node --version'] }, baseGate: { enabled: true } });
+    const entries = () => (readStore(storeFile(p.folder)).entries as Array<Record<string, unknown>>).filter((e) => e.sha === p.tip());
+    p.commitOk();
+    p.report('A', `${RES}\n\n# Report A\n`);
+    const r = p.run('receive', 'A');
+    expect(r.code, r.out + r.error).toBe(0);
+    const tip = p.tip();
+    sealEntries(p.folder, tip);
+    const n0 = entries().length;
+    // Another run's window is open for the whole merge, so merge's own run is sealed too.
+    const other = openWindow(storeFile(p.folder), { env: {} });
+    const m = p.run('merge', 'A', '--without-fill');
+    closeWindow(other.window);
+    expect(m.code, m.out + m.error).toBe(0);
+    expect(m.out).toContain('GATES (merge) for A');
+    const added = entries().slice(n0);
+    expect(added).toHaveLength(1);
+    expect(added[0]).toMatchObject({ sha: tip, ok: true, via: 'sealed' });
+    expect(p.stepsRun()).not.toContain('gates');
   }, 180_000);
 });
 

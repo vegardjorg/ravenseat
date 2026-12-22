@@ -542,8 +542,9 @@ function append(file, e, o = {}) {
 // EVIDENCE-SIMPLIFY-2 (owner 18.12): nothing checks WHO sealed a file. Accepted risk: gate command code written to forge
 // evidence (it knows this format) can seal an entry of its own while a window is open, or change the store and put it
 // back before the record. The same code could always write after gates.mjs has exited (above). What limits it: such an
-// entry carries via "sealed", which a solo merge never reuses (cli/merge/mergeChecks.mjs mergeGateEntry), a batch merge
-// runs its own gate on the merged chain, and the full run before a push and CI come after both.
+// entry carries via "sealed", which a solo merge never uses unless it wrote the entry itself (mergeMayUse), and a batch
+// merge runs its own gate on the merged chain. The push proof (pushProof) does NOT limit it: it accepts a sealed full
+// green as any other, so the local full run before a push can be answered by one.
 const RUN_DIR = 'gate-evidence.d';
 const SEALED_NAME = 'sealed.json';
 const WINDOWS_NAME = 'windows';
@@ -622,6 +623,21 @@ function sealedEntries(dir) {
     }
   }
   return out;
+}
+
+/** The ids of the gate runs this merge made itself, comma separated: merge's own children read it (mergeMayUse). */
+const OWN_RUNS_ENV = 'QUEUE_MERGE_OWN_RUNS';
+
+/**
+ * May a merge of ONE task use this entry instead of running the check (a green run, a deferral)? The one rule for every
+ * reader on that path: never an entry that came through a sealed run file (written while another run was open, nothing
+ * checked by whom), unless this same merge wrote it (its id is in OWN_RUNS_ENV, set by cli/merge/mergeChecks.mjs). Ask
+ * it about the NEWEST entry, never skip to an older one behind it; a red one stops a merge whatever this says.
+ */
+function mergeMayUse(e, env = process.env) {
+  if (!e) return false;
+  if (e.via !== VIA_SEALED) return true;
+  return !!e.id && String(env?.[OWN_RUNS_ENV] ?? '').split(',').includes(e.id);
 }
 
 /** Is an ancestor gate run of this process holding a window (or, before EVIDENCE-LOCK-1, the lock) on this store? */
@@ -2245,6 +2261,8 @@ module.exports = {
   windowsDir,
   openWindow,
   VIA_SEALED,
+  OWN_RUNS_ENV,
+  mergeMayUse,
   pruneWindows,
   extendWindow,
   closeWindow,
