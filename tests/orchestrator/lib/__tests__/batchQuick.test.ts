@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
@@ -419,6 +420,85 @@ describe('BATCH-QUICK-1: a batch of quick-class tracks runs the quick gate set',
     expect(onBase[0].args).not.toContain('--track-tip');
     // Every other step keeps its own diff from the base head.
     for (const s of p.gateRuns().filter((x) => x.tip !== base)) expect(s.args[s.args.indexOf('--track-base') + 1]).toBe(base);
+  });
+});
+
+describe('BATCH-SAFE-PACK-1: the batch through real processes (the pure rules: batchSafePack.test.ts)', { concurrent: true, timeout: 240_000 }, () => {
+  const BY_CLASS = { gates: { ...GATES, byClass: { K: ['node k.js'], D: ['node d.js'] } } };
+  const gateClasses = (p: ReturnType<typeof project>) => p.gateArgs().map((x) => x[x.indexOf('--class') + 1]);
+
+  it('a heavier task the size limit cut off does not raise the gate of the batch it is not in', async () => {
+    const p = project(BY_CLASS);
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n' });
+    p.track('C', { 'c.txt': 'C\n' }, 'D');
+    const r = await p.run('merge', '--batch', '--max', '2', 'A', 'B', 'C');
+    expect(r.code, r.out).toBe(0);
+    expect(gateClasses(p), r.out).toEqual(['K']);
+    expect(['A', 'B', 'C'].map((id) => p.find(id).status)).toEqual(['done', 'done', 'review']);
+    expect(r.out).toMatch(/NEXT BATCH C: it needs a heavier gate/);
+  });
+
+  it('a heavier task that takes the place of one that conflicts is in the batch, so its gate runs', async () => {
+    const p = project(BY_CLASS);
+    p.track('A', { 'shared.txt': 'from A\n' });
+    p.track('B', { 'shared.txt': 'from B\n' });
+    p.track('C', { 'c.txt': 'C\n' }, 'D');
+    const r = await p.run('merge', '--batch', '--max', '2', 'A', 'B', 'C');
+    expect(r.code, r.out).toBe(0);
+    expect(gateClasses(p), r.out).toEqual(['D']);
+    expect(['A', 'B', 'C'].map((id) => p.find(id).status)).toEqual(['done', 'review', 'done']);
+  });
+
+  it('the pulse does not count a task whose receive claim is live, and counts it again when the claim is gone', async () => {
+    const p = project({});
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n' });
+    const script = path.join(p.folder, 'ready.mjs');
+    fs.writeFileSync(script, [
+      "import fs from 'node:fs';",
+      `const C = await import(${JSON.stringify(pathToFileURL(path.join(ORCH, 'cli', 'pulse', 'collect.mjs')).href)});`,
+      `const queue = JSON.parse(fs.readFileSync(${JSON.stringify(path.join(p.folder, 'queue.json'))}, 'utf8'));`,
+      "console.log('READY ' + C.autoReady(queue, []).join(' '));",
+      '',
+    ].join('\n'));
+    const claims = path.join(p.folder, 'receive-claims');
+    fs.mkdirSync(claims);
+    const at = new Date().toISOString();
+    fs.writeFileSync(path.join(claims, 'default--B.json'), JSON.stringify({ id: 'B', pid: process.pid, started: at, at }));
+    const repo = path.join(p.folder, 'repo');
+    const env = cleanEnv({ QUEUE_FOLDER: p.folder, QUEUE_CONFIG: path.join(p.folder, 'queue.config.json'), QUEUE_ROOT: p.folder, QUEUE_GIT: repo });
+    const ready = async () => {
+      const r = await spawnAsync(process.execPath, [script], { cwd: repo, env, timeout: 100_000 });
+      return /^READY (.*)$/m.exec(r.stdout)?.[1] ?? r.stderr;
+    };
+    expect(await ready()).toBe('A');
+    fs.rmSync(claims, { recursive: true });
+    expect(await ready()).toBe('A B');
+  });
+
+  it('two processes that write the batch run file at the same time keep each other\'s rows', async () => {
+    const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-bq-')));
+    temporary.push(folder);
+    const script = path.join(folder, 'writer.cjs');
+    const ROWS = 9; // two writers stay under the 20 runs the file keeps
+    fs.writeFileSync(script, [
+      "const fs = require('node:fs');",
+      `const BM = require(${JSON.stringify(path.join(ORCH, 'lib', 'batchMerge.js'))});`,
+      'const [me, other] = process.argv.slice(2);',
+      `const folder = ${JSON.stringify(folder)};`,
+      // Both have loaded the module before either writes.
+      "fs.writeFileSync(`${folder}/up-${me}`, '');",
+      'const until = Date.now() + 30000;',
+      'while (!fs.existsSync(`${folder}/up-${other}`) && Date.now() < until);',
+      `for (let i = 0; i < ${ROWS}; i++) BM.batchRunTracker(folder, { base: '${'1'.repeat(40)}', kind: 'quick', pid: Number(me) * 100 + i, waitMs: 30000 }).begin([me + '-' + i]);`,
+      '',
+    ].join('\n'));
+    const write = (me: string, other: string) => spawnAsync(process.execPath, [script, me, other], { cwd: folder, env: cleanEnv({}), timeout: 100_000 });
+    const ends = await Promise.all([write('1', '2'), write('2', '1')]);
+    expect(ends.map((e) => e.status), ends.map((e) => e.stdout + e.stderr).join('')).toEqual([0, 0]);
+    const { runs } = JSON.parse(fs.readFileSync(path.join(folder, 'auto-batch.json'), 'utf8')) as { runs: { ids: string[] }[] };
+    expect(runs.flatMap((x) => x.ids).sort()).toEqual(['1', '2'].flatMap((w) => Array.from({ length: ROWS }, (_, i) => `${w}-${i}`)));
   });
 });
 

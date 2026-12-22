@@ -1934,6 +1934,7 @@ function autoOneRefusal(o, f = {}) {
   if (o.class === 'D+') return 'class D+ is merged by a person';
   if (o.delivered_partial) return 'the last delivery was PARTIAL';
   if (f.blockCode) return `an open block (${f.blockCode})`;
+  if (f.receiving) return f.receiving;
   if (!f.tip) return 'its branch does not exist';
   const open = (list) => (Array.isArray(list) ? list : []).filter((x) => x?.status === 'open').length;
   const review = open(o.review_items);
@@ -1955,14 +1956,14 @@ function autoOneRefusal(o, f = {}) {
 
 /**
  * AUTO-MERGE-REVIEW-1: the ready tasks (cli/pulse/collect.mjs autoReadyFacts, with `reports`) the automatic batch may
- * count and run: `facts` without those whose chosen reviewers have not all reported on the tip (lib/autonomy.js
- * mergeDoubt), and those as `left`, each with its reason. Pure.
+ * count and run: `facts` without those whose receive still runs (the fact `receiving`, BATCH-SAFE-PACK-1) or whose chosen
+ * reviewers have not all reported on the tip (lib/autonomy.js mergeDoubt), and those as `left`, each with its reason. Pure.
  * @returns {{ facts: object[], left: { id: string, tip: string|null, reason: string }[] }}
  */
 function autoReviewed(facts) {
   const out = { facts: [], left: [] };
   for (const c of Array.isArray(facts) ? facts : []) {
-    const reason = require('./autonomy.js').mergeDoubt(c?.task, c ?? {});
+    const reason = c?.receiving ?? require('./autonomy.js').mergeDoubt(c?.task, c ?? {});
     if (reason) out.left.push({ id: c.id, tip: c.tip ?? null, reason });
     else out.facts.push(c);
   }
@@ -2050,7 +2051,9 @@ function autoRunRefusal({ ids, threshold, known = [], ready = [], memory = null,
     return 'these ids on this base head are not the set the pulse started (auto-batch.json)';
   const waiting = ids.filter((id) => !ready.includes(id));
   if (waiting.length) return `not ready to merge any more: ${waiting.join(', ')}`;
-  const unreviewed = autoReviewed(facts).left.find((x) => ids.includes(x.id));
+  // BATCH-SAFE-PACK-1: a receive that started after the pulse chose the set refuses no run of several: merge --batch asks
+  // for it again per task and leaves only that one out. A merge of one is refused below (autoOneRefusal).
+  const unreviewed = autoReviewed((Array.isArray(facts) ? facts : []).map((c) => ({ ...c, receiving: null }))).left.find((x) => ids.includes(x.id));
   if (unreviewed) return `${unreviewed.id} may not merge by itself: ${unreviewed.reason}`;
   if (memory.one === true) {
     if (mode !== 'safe' && mode !== 'full') return `autonomy.transitions is ${mode ?? 'unknown'} now; a merge of one needs safe or full`;
@@ -2354,25 +2357,38 @@ function triedKeys(prev, key) {
   return [...new Set(list)].slice(-AUTO_TRIED_KEEP);
 }
 
+/** How long a write of the memory waits for its lock, as the other small state files (lib/awayMode.js). */
+const MEMORY_LOCK_WAIT_MS = 2000;
+
+/**
+ * BATCH-SAFE-PACK-1: runs fn (a read, change and write of AUTO_MEMORY) under the store lock (lib/store/index.js, re-entrant
+ * in this process), so the pulse and a batch run never lose each other's rows. Throws when it is held longer than waitMs.
+ */
+function withMemoryLock(folder, fn, waitMs) {
+  return require('./store/index.js').openStore({ folder, lockWaitMs: waitMs }).withLock(fn);
+}
+
 /**
  * Saves the memory of a start; false when it could not be written. HF2-GATE (B2f): it also keeps `tried`, the keys
  * started before on the same base head, so merge.maxTracks can pass over a batch that was run once and start the next
  * full one (lib/batchSlots.js decide) without going back and forth between two of them.
  * BATCH-CLOG-1: `runs` (batchRunTracker) stays through every write that does not bring its own, a memory given back too.
  */
-function writeAutoMemory(folder, memory) {
+function writeAutoMemory(folder, memory, { waitMs = MEMORY_LOCK_WAIT_MS } = {}) {
   try {
     fs.mkdirSync(folder, { recursive: true });
-    // A memory given with its own tried list, or one going back to a key the last one had tried (the pulse's forget,
-    // which writes the memory from before its start), is written as it is: a start that was taken back is not a try.
-    const prev = readAutoMemory(folder);
-    const back = Array.isArray(prev?.tried) && prev.tried.includes(memory?.key);
-    const tried = Array.isArray(memory?.tried) || back ? (memory?.tried ?? []) : triedKeys(prev, memory?.key);
-    const { runs: own, ...rest } = memory;
-    const runs = own ?? batchRuns(prev);
-    const out = { ...rest, ...(tried.length ? { tried } : {}), ...(runs.length ? { runs } : {}) };
-    writeWhole(path.join(folder, AUTO_MEMORY), `${JSON.stringify(out, null, 2)}\n`);
-    return true;
+    return withMemoryLock(folder, () => {
+      // A memory given with its own tried list, or one going back to a key the last one had tried (the pulse's forget,
+      // which writes the memory from before its start), is written as it is: a start that was taken back is not a try.
+      const prev = readAutoMemory(folder);
+      const back = Array.isArray(prev?.tried) && prev.tried.includes(memory?.key);
+      const tried = Array.isArray(memory?.tried) || back ? (memory?.tried ?? []) : triedKeys(prev, memory?.key);
+      const { runs: own, ...rest } = memory;
+      const runs = own ?? batchRuns(prev);
+      const out = { ...rest, ...(tried.length ? { tried } : {}), ...(runs.length ? { runs } : {}) };
+      writeWhole(path.join(folder, AUTO_MEMORY), `${JSON.stringify(out, null, 2)}\n`);
+      return true;
+    }, waitMs);
   } catch {
     return false;
   }
@@ -2389,13 +2405,22 @@ function startMemory(folder, memory, { read = readAutoMemory } = {}) {
 /** How many batch runs the memory keeps. */
 const BATCH_RUNS_KEEP = 20;
 
-/** Puts `entry` in the memory's `runs` (in place of the one with its pid and start), and drops what no rule reads any more. */
-function saveBatchRun(folder, entry, { now = Date.now(), drop = () => false } = {}) {
-  const prev = readAutoMemory(folder) ?? {};
+/**
+ * Puts `entry` in the memory's `runs` (in place of the one with its pid and start), and drops what no rule reads any more.
+ * false when it could not be written, also when the lock (withMemoryLock) is not free in time.
+ */
+function saveBatchRun(folder, entry, { now = Date.now(), drop = () => false, waitMs = MEMORY_LOCK_WAIT_MS } = {}) {
   const same = (r) => r.pid === entry.pid && r.started === entry.started;
   const keep = (r) => r.base === entry.base || (r.end === 'timeout' && ranFor(r, now) < LIMIT_KEEP_MS);
-  const runs = [...batchRuns(prev).filter((r) => !same(r) && keep(r)), entry].filter((r) => !drop(r));
-  return writeAutoMemory(folder, { ...prev, runs: runs.slice(-BATCH_RUNS_KEEP) });
+  try {
+    return withMemoryLock(folder, () => {
+      const prev = readAutoMemory(folder) ?? {};
+      const runs = [...batchRuns(prev).filter((r) => !same(r) && keep(r)), entry].filter((r) => !drop(r));
+      return writeAutoMemory(folder, { ...prev, runs: runs.slice(-BATCH_RUNS_KEEP) }, { waitMs });
+    }, waitMs);
+  } catch {
+    return false; // error-ignored: the caller says that the row is not there (batchRunTracker, stopBatch)
+  }
 }
 
 /**
@@ -2405,10 +2430,19 @@ function saveBatchRun(folder, entry, { now = Date.now(), drop = () => false } = 
  * process died is known too. `end`: 'timeout', 'no-verdict' (also when nothing came to a gate), 'red', or 'not-landed' (a green gate that did not land); `landed` removes the entry, and with it the
  * time limits earlier batches of that gate kind hit (this one fit).
  */
-function batchRunTracker(folder, { base, kind, estSec = null, pid = process.pid, now = Date.now }) {
+function batchRunTracker(folder, { base, kind, estSec = null, pid = process.pid, now = Date.now, waitMs = MEMORY_LOCK_WAIT_MS, say = (l) => console.log(l) }) {
   const entry = { base: short(base) || '-', ids: [], end: 'running', kind, pid, started: new Date(now()).toISOString(), gates: 0, est_s: estSec };
   let gateAt = null;
-  const save = (x = {}) => saveBatchRun(folder, entry, { now: now(), ...x });
+  let said = false;
+  // A row that cannot be written never stops the batch: one line for the whole run.
+  const save = (x = {}) => {
+    const ok = saveBatchRun(folder, entry, { now: now(), waitMs, ...x });
+    if (!ok && !said) {
+      said = true;
+      say(`BATCH ROW NOT SAVED: ${AUTO_MEMORY} could not be written (its lock was held, or a file error). The batch goes on without it.`);
+    }
+    return ok;
+  };
   return {
     begin: (ids) => {
       entry.ids = [...ids];
@@ -2473,6 +2507,7 @@ function rawLock(folder, name, now) {
  * BATCH_RUN_LOCK, the batch in it or one started by hand). Only the pids those locks name, each with its own children
  * (lib/waitMode.js killRunTree), and only when the pid still is that run: lockAlive with the process's start time, asked
  * again right before the kill. A start time that cannot be read stops nothing. A holder that is gone: its lock is cleared.
+ * The locks are read once more under the merge lock, so a batch that started or ended while it was taken is seen.
  * The merge lock is held around the stop, so the batch cannot begin to land meanwhile; when a merge holds it (the batch
  * lands now), or a batch waits half landed (`readState`), nothing is ended. The base and the tasks are never touched.
  * I/O is handed in (cli/merge.mjs cmdBatchStop): takeMerge() -> { release } or { held: <who> }, readState() -> the batch's
@@ -2480,28 +2515,38 @@ function rawLock(folder, name, now) {
  * @returns {{ code: number, lines: string[] }}
  */
 function stopBatch({ folder, takeMerge, readState, startTimeOf, kill, pause, now = Date.now(), identity = {}, cli = 'ravenseat', base = 'the base branch', goneMs = 15_000 }) {
-  const locks = [AUTO_LOCK, BATCH_RUN_LOCK].map((name) => rawLock(folder, name, now)).filter(Boolean);
-  if (!locks.length) return { code: 0, lines: ['No batch is running (no batch lock). Nothing was done.'] };
-  if (locks.some((l) => l.pid == null && l.fresh)) return { code: 1, lines: [`NOT STOPPED: a batch is just starting (its lock is not written yet). Run ${cli} merge --batch-stop again in a minute.`] };
   const ours = (l) => l.pid != null && lockAlive(l.pid, l, { now, ...identity, startTimeOf });
   const lines = [];
-  const live = [];
-  for (const l of locks) {
-    if (ours(l)) live.push(l);
-    else {
-      // Only while the file still names that holder: a run that took the lock over meanwhile keeps it.
-      if (l.pid != null) releaseAutoLock(folder, { pid: l.pid, name: l.name });
-      else fs.rmSync(autoLockFile(folder, l.name), { force: true });
-      lines.push(`CLEARED: the batch run of pid ${l.pid ?? '?'} no longer runs; its lock ${l.name} was left behind and is cleared.`);
+  // The batch locks as they are now: { locks, live }, or { stop } with why nothing may be ended. A dead holder's is cleared.
+  const look = () => {
+    const locks = [AUTO_LOCK, BATCH_RUN_LOCK].map((name) => rawLock(folder, name, now)).filter(Boolean);
+    if (locks.some((l) => l.pid == null && l.fresh)) return { stop: `NOT STOPPED: a batch is just starting (its lock is not written yet). Run ${cli} merge --batch-stop again in a minute.` };
+    const live = [];
+    for (const l of locks) {
+      if (ours(l)) live.push(l);
+      else {
+        // Only while the file still names that holder: a run that took the lock over meanwhile keeps it.
+        if (l.pid != null) releaseAutoLock(folder, { pid: l.pid, name: l.name });
+        else fs.rmSync(autoLockFile(folder, l.name), { force: true });
+        lines.push(`CLEARED: the batch run of pid ${l.pid ?? '?'} no longer runs; its lock ${l.name} was left behind and is cleared.`);
+      }
     }
-  }
-  if (!live.length) return { code: 0, lines };
-  const unknown = live.find((l) => !Number.isFinite(startTimeOf(l.pid)));
-  if (unknown) return { code: 1, lines: [...lines, `NOT STOPPED: the start time of pid ${unknown.pid} could not be read, so it is not sure that it still is the batch. Nothing was ended; run it again.`] };
+    const unknown = live.find((l) => !Number.isFinite(startTimeOf(l.pid)));
+    if (unknown) return { stop: `NOT STOPPED: the start time of pid ${unknown.pid} could not be read, so it is not sure that it still is the batch. Nothing was ended; run it again.` };
+    return { locks, live };
+  };
+  const first = look();
+  if (first.stop) return { code: 1, lines: [...lines, first.stop] };
+  if (!first.locks.length) return { code: 0, lines: ['No batch is running (no batch lock). Nothing was done.'] };
+  if (!first.live.length) return { code: 0, lines };
   const merge = takeMerge();
   if (merge.held) return { code: 1, lines: [...lines, `NOT STOPPED: ${merge.held} holds the merge lock, so a merge is landing now. Nothing was ended; run it again when that merge is done.`] };
   try {
     if (readState()) return { code: 1, lines: [...lines, `NOT STOPPED: a green batch is part way into ${base}. Nothing was ended; finish it with ${cli} merge --batch --resume.`] };
+    // BATCH-SAFE-PACK-1: read again under the merge lock: the pulse's run may have started its batch meanwhile, or ended.
+    const { stop, live } = look();
+    if (stop) return { code: 1, lines: [...lines, stop] };
+    if (!live.length) return { code: 0, lines: [...lines, `The batch (pid ${first.live.map((l) => l.pid).join(', ')}) ended by itself before the stop. Nothing was ended.`] };
     for (const l of live) kill(l.pid, { stillOurs: () => ours(l) });
     // The start time was checked above; from here a pid that is gone is enough (and cheap to ask).
     const runs = () => live.filter((l) => lockAlive(l.pid, l, { now, ...identity }));

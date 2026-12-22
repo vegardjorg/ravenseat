@@ -50,6 +50,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A HIGH finding in a reviewer's report file now stops the merge also when the same reviewer has a clean report from an agent, and the stop for an unbound report names the right remedy for each kind.
 - Undo of an Antigravity install refuses when an installed file was edited in place, a review key with a longer name before it no longer closes another finding, a report that says "Nothing left." makes no rest task, and a wrong RAVENSEAT_HOST is named as the reason no task starts.
 - Small faults around merges, settings and undo: receive names each WIRE line that `wiring --apply` would refuse, a merge waits for a receive that has just started, the batch line says when gates are reused, doctor and the board show a set effort as set, and undoing an Antigravity install leaves no second copy in the plugins folder
+- The automatic batch leaves out a task whose receive still runs, a batch gates with only its own tasks' gate set, and two batch processes no longer lose each other's records.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.

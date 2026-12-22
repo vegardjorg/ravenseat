@@ -20,6 +20,7 @@ import path from 'node:path';
 import { autoAcceptIn, BASE, branchFor, CLI, CONFIG, FOLDER, G, gitRead, L, PREFIX, readCursor, require, TIME_LOG, TK, uncommittedPaths } from '../context.mjs';
 import { inspectionDue } from '../inspection.mjs';
 import { batchPulseItem, evidenceGate, evidenceReader } from '../merge.mjs';
+import { receiveRunningStop } from '../merge/mergeChecks.mjs';
 import { roundQuestions } from '../merge/receive.mjs';
 import { trackBranchHere } from '../taskEdit.mjs';
 import { activeFrom, dailyUsageFor, findDeliveries, findGone, findSilent, findSpinning, findTranscript, findWithoutAgent, measureLoad, readTimeLog, trackReport, trackRoots } from '../tracks.mjs';
@@ -660,15 +661,17 @@ export const baseHead = () => branchTip(BASE);
  * task ready on receive's record is checked against the evidence store too (cli/merge.mjs evidenceGate; `entries` is
  * the pulse's one reader), so a red entry on its tip keeps it out of the count.
  */
-export function autoReady(queue, found, { entries = evidenceReader() } = {}) {
-  return autoReadyFacts(queue, found, { entries }).map((c) => c.id);
+export function autoReady(queue, found, x = {}) {
+  return autoReadyFacts(queue, found, x).filter((c) => !c.receiving).map((c) => c.id);
 }
 
 /**
- * autoReady's tasks with the facts read for them ({ id, task, tip, gate, blockCode }), oldest delivery first: the auto
- * merge of one (AUTO-MERGE-ONE-1, lib/batchMerge.js autoOneDecision) checks its guards on them with no second git read.
+ * autoReady's tasks with the facts read for them ({ id, task, tip, gate, blockCode, receiving }), oldest delivery first: the
+ * auto merge of one (AUTO-MERGE-ONE-1, lib/batchMerge.js autoOneDecision) checks its guards on them with no second git read.
+ * BATCH-SAFE-PACK-1: `receiving` is why a task whose receive still runs may not merge yet, else null (receiveRunningStop,
+ * as merge --batch asks it); lib/batchMerge.js autoReviewed keeps such a task out of the count and the run, with the reason.
  */
-export function autoReadyFacts(queue, found, { entries = evidenceReader() } = {}) {
+export function autoReadyFacts(queue, found, { entries = evidenceReader(), receiving = receiveRunningStop } = {}) {
   const pending = new Map((found ?? []).map((d) => [d.id, d.status ?? 'a report']));
   const out = [];
   const review = (queue.tasks ?? [])
@@ -680,7 +683,7 @@ export function autoReadyFacts(queue, found, { entries = evidenceReader() } = {}
     if (!BM.mergeReady(o, f).ok) continue;
     const gate = evidenceGate(o, tip, entries);
     if (!BM.mergeReady(o, { ...f, gate }).ok) continue;
-    out.push({ id: o.id, task: o, tip, gate, blockCode: f.blockCode });
+    out.push({ id: o.id, task: o, tip, gate, blockCode: f.blockCode, receiving: receiving(o.id) });
   }
   return out;
 }
