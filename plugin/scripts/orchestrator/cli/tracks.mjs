@@ -490,6 +490,9 @@ export function activityFor(queue, o) {
   }
 }
 
+/** SLEEP-GAP-1: how long the machine slept in from..to (ms), from the stretches in stuck-sweep.json (lib/sleepGap.js). */
+const sleptIn = (from, to) => require('./lib/sleepGap.js').sleptIn(require('./lib/stuckSweep.js').readMemory(FOLDER), from, to);
+
 /**
  * Silent tracks (queueLogic.silentTracks): running, a worktree has the branch, but no sign of life for limits.silentMin
  * minutes. The last activity is measured by lib/trackActivity.js (commit, track folder, time log and transcript,
@@ -529,6 +532,7 @@ export function findSilent(queue, { rows = null } = {}) {
       hasReport: (o) => L.reportSinceStart(o, trackReport(o).report),
       now,
       limitMin,
+      sleptMs: sleptIn,
     });
     if (!list.length) return list;
     // An old worktree can hold the branch of a track no agent took: that one has its own warning.
@@ -685,14 +689,18 @@ export function findGone(queue, tasks = queue?.tasks ?? [], rows = null, { faile
     if (!open.length) return [];
     // The session rows (SessionEnd) are in the same log; attemptRows reads from the oldest open reservation.
     const list = rows ?? attemptRows(open);
+    const now = Date.now();
+    // SLEEP-GAP-1: the quiet time is the SILENT clock, so the time the machine slept is taken off here too.
+    const awakeQuiet = (g) => g.quietMs - sleptIn(now - g.quietMs, now) >= quietMin * 60_000;
     return require('./lib/trackActivity.js').goneAttempts({
+      now,
       tasks: open,
       rows: list,
       cursor: readCursor(),
       // HN-2: each attempt's own client (find gets the attempt; sessionOf the reader transcriptsOf gave it).
       find: findTranscript,
       quietMin,
-    });
+    }).filter(awakeQuiet);
   } catch {
     return failed; // error-ignored: a warning that cannot be read is no warning ([] by default)
   }

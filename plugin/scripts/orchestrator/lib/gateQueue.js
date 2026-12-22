@@ -74,6 +74,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { pidAlive } = require('./mergeLock.js');
+const SG = require('./sleepGap.js');
 
 /**
  * AUD-B2-2 (8d): the default liveness of a slot holder: its pid together with its start (lib/pidIdentity.js holderAlive:
@@ -363,7 +364,7 @@ function lossReason(dir, mine) {
  * @param {{ dir: string, holder?: object } | null} slot what tryAcquire gave
  * @returns {{ stop: () => void, stopped: () => boolean, tick: () => void }}
  */
-function startBeat(slot, { everyMs = HOLD_BEAT_MS, onLost = null, timer: useTimer = true } = {}) {
+function startBeat(slot, { everyMs = HOLD_BEAT_MS, onLost = null, timer: useTimer = true, watch = SG.watcher({ everyMs }) } = {}) {
   let timer = null;
   let running = !!slot?.dir;
   const stop = () => {
@@ -373,6 +374,7 @@ function startBeat(slot, { everyMs = HOLD_BEAT_MS, onLost = null, timer: useTime
   };
   const tick = () => {
     if (!running) return;
+    watch(); // SLEEP-GAP-1: a beat that comes minutes late means the machine stood still; noted before the beat is written
     const file = path.join(slot.dir, HOLDER_FILE);
     const lost = slot.holder ? lossReason(slot.dir, slot.holder) : null;
     if (lost === undefined) return; // unreadable for a moment: the next beat looks again
@@ -964,7 +966,8 @@ function stuckReason(holder, progress, { now = Date.now() } = {}) {
   if (!(sec > 0)) return null;
   const marks = [holder?.started, progress?.commandAt, progress?.outputAt, progress?.cpuAt].map((v) => Date.parse(v ?? '')).filter(Number.isFinite);
   if (!marks.length) return null;
-  const silent = now - Math.max(...marks);
+  // SLEEP-GAP-1: the time the machine slept (startProgress notes it) is no time without progress.
+  const silent = now - Math.max(...marks) - SG.overlapMs(progress?.slept, Math.max(...marks), now);
   if (silent <= sec * 1000) return null;
   const what = progress?.command ? `, command: ${cut(progress.command)}` : '';
   return `STUCK: pid ${holder.pid ?? '?'} is alive but has had no output and no child CPU for ${Math.round(silent / 60_000)} min${what}`;
@@ -1053,6 +1056,9 @@ function treeCpuMs(rootPid, { platform = process.platform } = {}) {
  */
 function startProgress(slot, { everyMs = CPU_SAMPLE_MS, minCpuShare = MIN_CPU_SHARE, cpuOf = treeCpuMs, now = Date.now, writeMs = PROGRESS_WRITE_MS, timer: useTimer = true } = {}) {
   const state = { command: null, commandAt: null, outputAt: null, cpuAt: null, cpuMs: null, cpuSampledAt: null, pid: null };
+  // SLEEP-GAP-1: the stretches this timer stood still, for stuckReason (startBeat writes the machine's ledger).
+  const slept = [];
+  const watch = SG.watcher({ now, everyMs: Math.min(everyMs, 30_000), onGap: (g) => slept.push({ start: iso(g.start), end: iso(g.end) }) });
   let dirty = false;
   let lastWrite = -Infinity;
   let busy = false;
@@ -1068,7 +1074,7 @@ function startProgress(slot, { everyMs = CPU_SAMPLE_MS, minCpuShare = MIN_CPU_SH
       if (!mine()) return;
       // EX-S10 (GQ-1 review L1): progress.json sits in the shared per-user store and its command is shown in other runs'
       // STUCK lines, so the command is written with its secrets removed (the snapshot's rules, lib/silentSnapshot.js).
-      const note = { command: safeCommand(state.command), commandAt: iso(state.commandAt), outputAt: iso(state.outputAt), cpuAt: iso(state.cpuAt) };
+      const note = { command: safeCommand(state.command), commandAt: iso(state.commandAt), outputAt: iso(state.outputAt), cpuAt: iso(state.cpuAt), ...(slept.length ? { slept } : {}) };
       fs.writeFileSync(path.join(slot.dir, PROGRESS_FILE), `${JSON.stringify(note)}\n`);
       dirty = false;
       lastWrite = t;
@@ -1093,7 +1099,9 @@ function startProgress(slot, { everyMs = CPU_SAMPLE_MS, minCpuShare = MIN_CPU_SH
       flush(false);
     },
     async tick() {
-      flush(false);
+      const woke = !!watch();
+      dirty ||= woke;
+      flush(woke);
       const t = now();
       const last = Math.max(state.commandAt ?? -Infinity, state.outputAt ?? -Infinity, state.cpuAt ?? -Infinity);
       if (!state.pid || busy || t - last < everyMs) return;
