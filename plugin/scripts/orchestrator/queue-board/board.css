@@ -2376,6 +2376,12 @@ a.issue-link:hover {
 .card-figures {
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
 }
+/* A chart inside a card has the card's frame, not one of its own. */
+.stat-card .graph {
+  margin: var(--distance-md) 0;
+  padding: 0;
+  border: 0;
+}
 /* A table scrolls inside its card on a narrow screen, never the page. */
 .stat-scroll {
   max-width: 100%;

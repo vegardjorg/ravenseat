@@ -267,13 +267,16 @@ The Queue workspace has these tabs:
     per class against the estimate, the table **Blockers** over the page window (the same numbers as `ravenseat blockers`)
     and **How much runs without you?** (owner interventions per 10 merged, verified tasks per intervention, the longest
     stretch without the owner, failures corrected without the owner, pushes per week).
-  - **Quality:** **Is it right the first time?** (first pass, fix rounds, merge conflicts, base red, triage, right
-    first time, post-merge defects, inflow, the reviewer hit rate table and the hints; see
-    [Flow and quality](queue.md#cost-estimates-and-calibration)), the gate health per command (runs, red, flaky, p50
-    and p95; the gates that never went red), and the findings log per source and severity with the deferred findings
-    and how many of them were fixed.
+  - **Quality and autonomy:** one card per question. **Does the work land right?** (fix rounds, defects after merge, main
+    red after merge, CI after a push, per class; see [Flow and quality](queue.md#cost-estimates-and-calibration)).
+    **Is review catching real faults?** (high and medium findings per stage, and each reviewer's runs split in led to a
+    fix, dismissed and nothing found; the exact numbers, low findings too, are in closed folds). When under a quarter of
+    the fix rounds name a reviewer, one line says so in place of the reviewer chart. **Are the checks worth their time?**
+    (per command: runs, red, flaky, typical and slow time, time per catch, and a verdict: flaky, or silent after 50 or
+    more runs with no red one). A silent check may guard a rare fault: verify it with a red-case test.
   - **Machine:** free memory and limited or stopped starts per day from the load rows, the gate queue wait per day
-    (p50 and p95), the gate time against how many tracks ran at once, and at the bottom the guard decisions. With
+    (p50 and p95), the gate time against how many tracks ran at once, the check load per command (a slower check or a
+    busy machine), and at the bottom the guard decisions. With
     `metrics.machineSampleMin` above 0 (default `0`, off) the board also writes a machine sample (free memory, CPU,
     running tracks) every that many minutes while it runs, and the lowest free memory per day counts those too.
   Every chart has a caption that is a question and a line **Does this look bad?** with a button per setting that
