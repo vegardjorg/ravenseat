@@ -1,1 +1,0 @@
-Added: fill can launch ready Codex and Antigravity tasks (read-only, class U) in the background with clients.<id>.autoLaunch, while Claude tasks keep their agent line; a failed launch puts the task back to waiting.

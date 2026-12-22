@@ -1,1 +1,0 @@
-Changed: a `ravenseat heavy` run with many failed tests prints the first failures in full (up to 16 KB) and the rest by name, with the full log path; the error list stops at 30 lines and says how many more there are.

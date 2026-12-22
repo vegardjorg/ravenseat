@@ -51,7 +51,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Undo of an Antigravity install refuses when an installed file was edited in place, a review key with a longer name before it no longer closes another finding, a report that says "Nothing left." makes no rest task, and a wrong RAVENSEAT_HOST is named as the reason no task starts.
 - Small faults around merges, settings and undo: receive names each WIRE line that `wiring --apply` would refuse, a merge waits for a receive that has just started, the batch line says when gates are reused, doctor and the board show a set effort as set, and undoing an Antigravity install leaves no second copy in the plugins folder
 - The automatic batch leaves out a task whose receive still runs, a batch gates with only its own tasks' gate set, and two batch processes no longer lose each other's records.
-- Reading an environment variable or a file with a static.NET getter in PowerShell no longer asks for approval as a write; `ravenseat doctor` says when a client is installed but this session's PATH is older than the install
+- Reading an environment variable or a file with a static `.NET` getter in PowerShell no longer asks for approval as a write; `ravenseat doctor` says when a client is installed but this session's PATH is older than the install
 - The read guard no longer trims a file with binary content, and it judges a link by the file it leads to, so a link to CLAUDE.md is denied like CLAUDE.md itself.
 - A HIGH from one review client is no longer lost or closed when another client's report of the same reviewer uses the same code or is clean; also, automatic QA is offered and run only with a command set, a plain silent pulse stays one line, a report from before a restart is not taken as new, and the base gate runs `{ cmd, paths }` rows
 - The warning about a done command that checks nothing now reads `&&` chains around a pipe correctly and no longer appears when `pipefail` is set.
@@ -75,6 +75,11 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The alert for a waiting dialog is no longer cancelled by other messages in the session, the pulse no longer asks for a fix round that is already running or delivered, and an old test that only times out is reported as not run instead of as a changed test.
 - A receive that is running keeps its claim when the disk refuses to read it (a second receive tries for about a second, then names the file in one NOTE), Decisions shows the card that gets the focus when a row is answered elsewhere, and a question about another fix round goes away once you allowed the round with a file grant.
 - A high finding in a report that belongs to no review of the task no longer holds up a merge (it is named and stays open as a medium one), one from an earlier review still does when its reviewer ends after the fix round started, a gate run left behind by a restart no longer counts as running, and a link to a guard file is reviewed like the file itself.
+- A reviewer report that does not parse cleanly now holds back an automatic merge or defer even when the same reviewer reported later from another client.
+- The automatic batch says so when a start could not be taken back, instead of promising that the next pulse tries again.
+- A batch merge no longer reports "no verdict" when a gate was red before the test suite stopped itself on an overloaded machine; it is red and names that gate.
+- A usage limit pause that a newer reading has lifted no longer comes back with the next limit, Undo of a model choice on the statistics page survives a refresh, a thinking share of 0 % is no longer shown as not recorded, a model setting for an agent that does not exist is refused, and a script that a registered guard runs is never granted to a task automatically.
+- Statistics no longer warns about the 1h cache after a switch to 5m, calls a check busy without calm runs to compare, counts a push twice in the CI pass rate, or shows a cost trend from under 5 merged tasks.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.
@@ -101,6 +106,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A task can say what it hands in with `delivery` (`code`, `report` or `code-and-report`), so a review or an investigation of any class is received as a report without a commit or a merge.
 - Antigravity can now follow the same write and push rules as Claude in a queue project: ravenseat setup --client antigravity --apply installs the hooks instead of refusing, and other projects are left alone.
 - A message you send while the session is working can get a short receipt from code when it comes in, a check mark and the time (`ownerQuestions.ack` set to `receipt`, off by default).
+- Push-check and the pulse print one PROOF NOTE when more than 100 unpushed commits have had no green full run or CI proof. It is only a note and never blocks, asks or pushes.
+- The setting push.proofNoteCommits (100, 0 = off) sets when push-check and the pulse show the proof note, and the note offers a CI proof only when push.ciProof is set up
+- Fill can launch ready Codex and Antigravity tasks (read-only, class U) in the background with clients.<id>.autoLaunch, while Claude tasks keep their agent line; a failed launch puts the task back to waiting.
 
 ### Changed
 - Board Settings shows each setting with its name, control and one short line, the rest of the help behind its "?" button, and the rows appear at once while the tidy count fills in after.
@@ -138,6 +146,10 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A merge and its gate runs ask git fewer times, so a merge finishes sooner.
 - Queue agents are stopped less often for reads: one small text file in the data folder can be read from the shell, `ravenseat stats prompts` and `ravenseat <command> --help` pass, and on Windows a PowerShell pipeline that only reads and filters is no longer held as a write.
 - Fewer questions about fix rounds. A failure with an unknown cause gets its next fix round by itself, up to the hard limit (`errorRoute.hardCap`, default 8), and a security design finding asks you the design choice itself instead of whether to run another round.
+- Far fewer questions about files. Agreed work gets nearly every file it needs, logged and listed at receive, and a guard or hook it gets is checked by the security reviewer. Secrets, settings, CI, migrations, package config, the push guard and the grant rules still ask, one yes from you covers the fix round it is for, and a rest task with only low findings starts approved unless it needs one of those files.
+- A `ravenseat heavy` run with many failed tests prints the first failures in full (up to 16 KB) and the rest by name, with the full log path; the error list stops at 30 lines and says how many more there are.
+- A new review-rest task waits for your approval as a proposal, a commit made after the review that adds or changes a test closes a finding about the tests, a green delta review of the recorded commit and round closes the findings it names as fixed, whichever reviewer raised them (a report written as a file: only its own reviewer type), and a test or test helper is granted automatically only when its delivered text can be read and names no auth or row level security code.
+- The temp files of a finished gate run (`ravenseat-gate-queue-<user>/runs`) are removed after a day instead of a week.
 
 ### Hardened
 - With another client recorded as the host, the cost and activity readers and the default mission text follow that host and read nothing in Claude's format, while the guard hooks keep reading their own Claude payload.
@@ -150,6 +162,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Your last message keeps its age after a compaction, so the same age rules hold, and a scheduled prompt that comes in mid-turn never counts as your answer or your "push".
 - An Antigravity tool call from a worktree, or from a project your workspace does not name, is refused with one line when its folders belong to two queue projects (your own session with two projects open works as before), and a queue agent's read of a file: URL is checked in its decoded form.
 - On Windows a file name with a trailing dot, a trailing space or a stream suffix is also read as the file Windows opens when it sits behind a link with such a name.
+- The security reviewer is told about a file granted without you also when a track removed the path alias that shows it reaches auth code, and when the task was packed into a batch.
+- On Windows every write check reads a file name with a trailing dot, a trailing space or a stream suffix as the file Windows opens, and on Linux and macOS a picked task's run folder in the temp folder is used only when it is your own and closed to others.
+- A TypeScript guard script that the guard registry runs by its built `.js` name is asked about too, never granted automatically.
 
 ## 0.33.0 (2026-12-18)
 
