@@ -63,8 +63,9 @@ Part of the [work queue reference](../queue.md). The task fields, task links, th
 `add` warns about a field that is neither in this table nor one the queue writes itself, and names the nearest known
 field (`WARNING: T1: unknown field "owns"; the queue does not read it (did you mean owned_files?).`). The task is added
 as given, so fix it with `ravenseat edit`. A field only the queue sets (`blocks`, `started`, `branch`, `triage`,
-`attempts`, `approved_by` and the rest of its own records) is dropped, whoever adds, and one line names it
-(`WARNING: T1: added without blocks, started: only the queue sets these fields.`; `droppedFields` in `--answer-json`).
+`attempts`, `approved_by`, `remarks`, `bonus` and the rest of its own records) is dropped, whoever adds, and one line
+names it (`WARNING: T1: added without blocks, started: only the queue sets these fields.`; `droppedFields` in
+`--answer-json`). Text for the track goes in `mission`, or later in `ravenseat edit <id> --bonus "<text>"`.
 
 ### Tasks for another client
 

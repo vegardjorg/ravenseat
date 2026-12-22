@@ -80,14 +80,40 @@ describe('the queue-owned fields (lib/taskFields.js QUEUE_OWNED)', () => {
   it('edit keeps its two rules, and add and edit have no list of their own', () => {
     expect(F.queueOwned('command').sort()).toEqual(
       ['id', 'status', 'added_at', 'started', 'done', 'branch', 'migr_block', 'picked_by', 'picked_at', 'external', 'external_name',
-        'done_outside_queue', 'attempts', 'plan_review', 'edited_at', 'approved', 'approved_by'].sort(),
+        'done_outside_queue', 'attempts', 'plan_review', 'edited_at', 'approved', 'approved_by', 'bonus'].sort(),
     );
     expect(F.queueOwned('track').sort()).toEqual(['added_by', 'resumed', 'review_items', 'wiring', 'blocks', 'parked', 'auto_park_skip'].sort());
     const edit = fs.readFileSync(path.join(CLI_DIR, 'taskEdit.mjs'), 'utf8');
     expect(edit).toContain("TF.queueOwned('command')");
     expect(edit).toContain("TF.queueOwned('track')");
     expect(edit).not.toContain("'auto_park_skip'");
+    expect(edit).not.toContain('delete field.bonus');
     expect(fs.readFileSync(path.join(CLI_DIR, 'tasks.mjs'), 'utf8')).toContain('.dropQueueOwned(');
+  });
+
+  // Review M1 and L1: the bonus, the records with the owner's grants, and what receive, merge, park and QA write.
+  it.each([
+    'bonus', 'remarks', 'qa_status', 'evidence', 'secret_found', 'merge_danger', 'review_signals', 'decision_signals', 'catalog_checks',
+    'control_fp', 'grant_resume', 'qa_auto', 'merge_batch', 't_review', 'lines_per_content_min', 'reentry', 'hold', 'xreview', 'archived', 'updated',
+  ])('add drops %s, and it is a known field', (field) => {
+    expect(F.dropQueueOwned({ id: 'A', [field]: 'x' })).toEqual([field]);
+    expect(F.KNOWN).toContain(field);
+  });
+
+  // The class: a write of a new task field (`o.some_field = ...`) in the source must be registered, or add stores it.
+  it('every snake_case field the source writes on a task variable is in the list', () => {
+    const root = path.join(CLI_DIR, '..');
+    const files = (fs.readdirSync(root, { recursive: true }) as string[])
+      .filter((f) => /\.m?js$/.test(f) && !/node_modules|queue-board/.test(f));
+    const unknown: string[] = [];
+    let writes = 0;
+    for (const f of files)
+      for (const m of fs.readFileSync(path.join(root, f), 'utf8').matchAll(/(?<![\w.$])(?:o|o0|ox|t|task)\.([a-z]+(?:_[a-z]+)+)\s*(?:\?\?=|\|\|=|=(?![=>]))/g)) {
+        writes += 1;
+        if (!F.KNOWN.includes(m[1])) unknown.push(`${f}: ${m[1]}`);
+      }
+    expect(writes).toBeGreaterThan(80);
+    expect(unknown, 'register the field in WRITTEN in lib/taskFields.js').toEqual([]);
   });
 });
 

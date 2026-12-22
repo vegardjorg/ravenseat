@@ -54,15 +54,27 @@ const WRITTEN = [
   // HOOKS-2: the quoted notes of the project's task.added hooks (lib/lifecycle.js taskAdded); shown to the owner only.
   'hook_notes',
   'briefs',
+  // ADD-QUEUE-FIELDS-1 review L1, from a scan of every write to a task and of the stored tasks. Receive: the secret scan,
+  // the door and blast radius, the review and decision signals, the catalog rules. Merge: the batch, the first review
+  // and the size. Start, park and pulse: the control file prints, the approved grant, the way back and the hold.
+  'secret_found', 'merge_danger', 'review_signals', 'decision_signals', 'catalog_checks', 'merge_batch', 't_review',
+  'lines_per_content_min', 'control_fp', 'grant_resume', 'reentry', 'hold', 'qa_auto', 'xreview', 'edited_at',
+  // The mark of an archived task in memory (a task that has it leaves the queue at the next write), and the time of
+  // the last change to an outside-queue row.
+  'archived', 'updated',
 ];
 
 /**
  * ADD-QUEUE-FIELDS-1: the fields only the queue sets, each with what `edit` does with it: 'command' = left out of every
  * edit (the field has its own command), 'track' = refused from a track's worktree, 'add' = no rule in edit. `add` drops
- * all of them but ADD_SETS, whoever adds. A field added to WRITTEN is in here by itself.
+ * all of them but ADD_SETS, whoever adds. A field added to WRITTEN is in here by itself; the ones listed next to it are
+ * in AUTHOR too, but the queue reads them as its own record: remarks holds the file grants, also the owner's
+ * (ownedFilesAdd.js), and qa_status and evidence decide what QA asks the owner.
  */
 const QUEUE_OWNED = Object.freeze({
-  ...Object.fromEntries([...WRITTEN, 'triage', 'merge_waiting_on', 'auto_accepted'].map((f) => [f, 'add'])),
+  ...Object.fromEntries(
+    [...WRITTEN, 'triage', 'merge_waiting_on', 'auto_accepted', 'remarks', 'qa_status', 'evidence'].map((f) => [f, 'add']),
+  ),
   ...Object.fromEntries(
     [
       'id', 'status', 'added_at', 'started', 'done', 'branch', 'migr_block', 'picked_by', 'picked_at',
@@ -75,6 +87,8 @@ const QUEUE_OWNED = Object.freeze({
       // The approval record is written only by `approve` (cli/owner.mjs cmdApprove): lib/grantDecision.js ownerApproved
       // reads it, so a task must not approve itself (GRANT-FILTER-1 review M1).
       'approved', 'approved_by',
+      // The mission prints it as binding text from the orchestrator (logic/base.js bonusBlock); only `edit --bonus` adds it.
+      'bonus',
     ].map((f) => [f, 'command']),
   ),
   // AUD-B4-3: the owner stamp, the rounds with their owner answers, the review items, the wiring, the blockers and the

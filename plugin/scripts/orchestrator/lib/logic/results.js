@@ -545,7 +545,7 @@ function missionOverrides(o, queue = null) {
     .filter((b) => b?.code === 'track-question' || b?.code === 'owner-question')
     .flatMap((b) => b.registered ?? []);
   // ADD-QUEUE-FIELDS-1: an answer from before the task was added was given to something else (a new task may wait on any
-  // registered question). An answer without a time counts as before; a task without added_at (an old one) keeps them all.
+  // registered question). An answer without a time is skipped; a task without added_at (an old one) keeps them all.
   const added = Date.parse(o?.added_at ?? '');
   for (const q of new Set([...(o?.waiting_on ?? []), ...(o?.merge_waiting_on ?? []), ...asked])) {
     const r = Object.hasOwn(queue?.resolutions ?? {}, q) ? queue.resolutions[q] : null;

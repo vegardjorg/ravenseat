@@ -452,9 +452,7 @@ export function cmdEdit() {
   const bonus = a.includes('--bonus') ? (val('--bonus') ?? '') : null;
   if (bonus != null && !String(bonus).trim())
     die('edit <id> --bonus "<text>": the addition is empty.');
-  // The fields bonus and remarks are only kept by --bonus (and set --remark).
-  delete field.bonus;
-  // Status fields and the pick fields are only changed with their own commands (set, pick, deliver, release).
+  // Status fields, the pick fields and bonus (--bonus above) are only changed with their own commands and flags.
   // The list, with the reasons, is lib/taskFields.js QUEUE_OWNED, which add reads too.
   for (const f of TF.queueOwned('command')) delete field[f];
   // AUD-B4-3: from a track worktree, the owner stamp, the fix-round record, the review items, the wiring, the blockers and
