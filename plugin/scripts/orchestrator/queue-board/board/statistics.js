@@ -1521,15 +1521,23 @@ function thinkingCard(roles, o = {}) {
   const rows = thinkingRows(roles);
   if (!rows) return el('section', attrs, title, el('p', { class: 'graph-remark', text: 'Not recorded yet.' }));
   const write = o.write ?? thinkingWrite;
+  // A role whose model was changed somewhere else since the run is left out: Undo must not overwrite that choice.
+  const undoable = (o.undo ?? []).filter((x) => {
+    const row = roles.rows.find((r) => r.name === x.role);
+    return !row || [x.next, x.set ?? null].includes(row.model_set ?? null);
+  });
+  const said = o.undo && !undoable.length ? null : o.status;
   const status = el('p', {
-    class: o.status?.error ? 'setting-error' : 'graph-remark',
-    role: o.status?.error ? 'alert' : 'status',
-    text: o.status?.text ?? '',
-    hidden: o.status?.text ? null : true,
+    class: said?.error ? 'setting-error' : 'graph-remark',
+    role: said?.error ? 'alert' : 'status',
+    text: said?.text ?? '',
+    hidden: said?.text ? null : true,
   });
   let card;
   // Draws the card again after a run: the values now in force (`applied` set, or put back) and what to say.
   const redraw = (now, next) => {
+    // Kept for the next draw of the page, so a refresh does not take the Undo away.
+    thinkingCard.kept = next.undo ? { status: next.status, undo: next.undo } : undefined;
     const drawn = { ...roles, rows: roles.rows.map((r) => (now.has(r.name) ? { ...r, model_set: now.get(r.name) } : r)) };
     card.replaceWith?.(thinkingCard(drawn, { ...o, ...next }));
   };
@@ -1543,16 +1551,16 @@ function thinkingCard(roles, o = {}) {
     return r;
   };
   // Undo puts back the value each role had before the run, through the same route.
-  const undo = o.undo
+  const undo = undoable.length
     ? el('button', {
         type: 'button',
         class: 'link-button thinking-undo',
         text: 'Undo',
-        'aria-label': `Undo: ${thinkingWhat(o.undo)}`,
+        'aria-label': `Undo: ${thinkingWhat(undoable)}`,
         onclick: async () => {
           undo.disabled = true;
-          const left = await thinkingUndo(o.undo, write);
-          const back = o.undo.filter((x) => !left.includes(x));
+          const left = await thinkingUndo(undoable, write);
+          const back = undoable.filter((x) => !left.includes(x));
           redraw(new Map(back.map((x) => [x.role, x.set])), {
             status: left.length
               ? { text: `Could not undo: ${thinkingWhat(left)}.`, error: true }
@@ -1583,7 +1591,7 @@ function thinkingCard(roles, o = {}) {
       'Thinking share of output per role, with the suggested cap: ' +
       rows.map((r) => `${r.name} ${counts(r.pct)} % (cap ${r.cap} %${r.over ? ', over' : ''})`).join(', ') +
       '.',
-    empty: 'Not recorded yet.',
+    empty: 'No thinking in the recorded output: every share is 0 %.',
   });
   const plan = thinkingPlan(rows);
   const buttons = [];
@@ -2613,7 +2621,7 @@ function costSectionOf(d) {
       ),
     );
     // STATS-THINKING-BOX-1: the thinking share per role in its own card (only with the roles part of the data).
-    if (c.roles) cards.push(thinkingCard(c.roles));
+    if (c.roles) cards.push(thinkingCard(c.roles, thinkingCard.kept));
   }
   // ST-INSIGHT-ROLES: role, model and effort with the fix rate; the older per-model card only without that data.
   const models = rolesModelsCard(c, d.windowDays) ?? modelsCard(d.metrics);

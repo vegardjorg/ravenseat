@@ -180,13 +180,17 @@ function laterReset(previous, next) {
 }
 
 /**
- * A new limit on top of the saved one: the later reset wins (laterReset). `last` is the latest hit and `types` every
- * kind of limit hit when there is more than one: a reading must answer for all of them (liftedBy).
+ * A new limit on top of the saved one: the later reset wins (laterReset). `last` is the latest hit. `hits` is there when
+ * more than one kind of limit was hit: each kind with its own reset and its own latest hit, so each ends by itself.
  */
 function merge(previous, next, now = Date.now()) {
   if (!isActive(previous, now)) return next;
-  const types = [...new Set([...typesOf(previous), ...typesOf(next)])];
-  return { ...laterReset(previous, next), last: next.at, ...(types.length > 1 ? { types } : {}) };
+  const { hits: _hits, types: _types, ...before } = previous;
+  const old = hitsOf(previous).filter((h) => isActive(h, now));
+  const [hit] = hitsOf(next);
+  const same = old.find((h) => h.type === hit.type);
+  const hits = [...old.filter((h) => h !== same), same ? { ...hit, until: laterReset(same, hit).until } : hit];
+  return { ...laterReset(before, next), last: next.at, ...(hits.length > 1 ? { hits } : {}) };
 }
 
 // ---- Lifted by a measurement (LIMIT-MARK-MEASURED-1) ---------------------------------------------------------------
@@ -198,39 +202,68 @@ function merge(previous, next, now = Date.now()) {
 /** The windows the status line measures, with their names in the pulse. */
 const WINDOWS = { five_hour: '5-hour window', seven_day: 'weekly window' };
 
-/** Every kind of limit hit during the pause (null: unknown). */
-function typesOf(rec) {
-  return Array.isArray(rec?.types) && rec.types.length ? rec.types : [rec?.type ?? null];
+/**
+ * Every kind of limit hit during the pause, as { type (null: unknown), until, at (its latest hit) }. A record saved
+ * before `hits` existed has only `types`: each of them then holds as long as the record.
+ */
+function hitsOf(rec) {
+  if (Array.isArray(rec?.hits) && rec.hits.length) return rec.hits.map((h) => ({ type: h?.type ?? null, until: h?.until, at: h?.at }));
+  const types = Array.isArray(rec?.types) && rec.types.length ? rec.types : [rec?.type ?? null];
+  return types.map((type) => ({ type, until: rec?.until, at: rec?.last ?? rec?.at }));
+}
+
+/** The windows whose reading ends one hit (measured after it and below 100 %), or null when the hit holds. */
+function liftKeys(hit, observed, now) {
+  const hitAt = Date.parse(hit.at);
+  if (!Number.isFinite(hitAt)) return null;
+  const read = Object.keys(WINDOWS).filter((key) => {
+    const w = observed?.[key];
+    return number(w?.used_percentage) !== null && !(number(w.resets_at) !== null && w.resets_at * 1000 <= now);
+  });
+  const low = (key) => {
+    const at = Date.parse(observed[key].measured);
+    return Number.isFinite(at) && at > hitAt && at <= now && observed[key].used_percentage < 100;
+  };
+  const needed = hit.type === null ? read : [hit.type];
+  return needed.length && needed.every((key) => read.includes(key) && low(key)) ? needed : null;
 }
 
 /**
- * The reading that ends the queue-wide pause, or null when the pause holds (or none is on). Each window that was hit must
- * be measured after the latest hit (not in the future) and below 100 %; a limit of unknown type needs that of every
- * window in the reading, and at least one. A window whose own reset has passed is no reading.
+ * The reading that ends the queue-wide pause, or null when the pause holds (or none is on). Each hit still on must be
+ * answered by its own window, measured after that hit (not in the future) and below 100 %; a limit of unknown type needs
+ * that of every window in the reading, and at least one. A window whose own reset has passed is no reading. A type the
+ * status line has no window for (seven_day_opus) holds until its own reset: the weekly window below 100 % is normal
+ * while that limit is reached, so it says nothing about it.
  * @param {object|null} rec the saved record
  * @param {object|null} observed the bound session's reading (observedFor)
  * @returns {{ time: string, type: string|null, windows: { name: string, percent: number }[] } | null}
  */
 function liftedBy(rec, observed, now = Date.now()) {
   if (!isActive(rec, now)) return null;
-  const hitAt = Date.parse(rec.last ?? rec.at);
-  if (!Number.isFinite(hitAt)) return null;
-  const windows = {};
-  for (const key of Object.keys(WINDOWS)) {
-    const w = observed?.[key];
-    const percent = number(w?.used_percentage);
-    if (percent === null || (number(w.resets_at) !== null && w.resets_at * 1000 <= now)) continue;
-    const at = Date.parse(w.measured);
-    windows[key] = { percent, at, low: Number.isFinite(at) && at > hitAt && at <= now && percent < 100 };
-  }
-  const types = typesOf(rec);
-  const needed = [...new Set([...types.filter((t) => t !== null), ...(types.includes(null) ? Object.keys(windows) : [])])];
-  if (!needed.length || !needed.every((key) => Object.hasOwn(windows, key) && windows[key].low)) return null;
+  const answers = hitsOf(rec).filter((h) => isActive(h, now)).map((h) => liftKeys(h, observed, now));
+  if (!answers.length || answers.includes(null)) return null;
+  const keys = [...new Set(answers.flat())];
   return {
-    time: new Date(Math.min(...needed.map((key) => windows[key].at))).toISOString(),
+    time: new Date(Math.min(...keys.map((key) => Date.parse(observed[key].measured)))).toISOString(), // node-safety-ok: liftKeys took only readable times
     type: rec.type ?? null,
-    windows: needed.map((key) => ({ name: WINDOWS[key], percent: windows[key].percent })),
+    windows: keys.map((key) => ({ name: WINDOWS[key], percent: observed[key].used_percentage })),
   };
+}
+
+/**
+ * The queue-wide record without the hits that are over (their reset passed, or a newer reading ended them), so a lifted
+ * weekly pause does not come back with a later 5-hour hit. The same object when nothing is over, null when every hit
+ * is. A record that is not active is returned as it is.
+ */
+function stillOn(rec, observed, now = Date.now()) {
+  if (!isActive(rec, now)) return rec;
+  const all = hitsOf(rec);
+  const hits = all.filter((h) => isActive(h, now) && !liftKeys(h, observed, now));
+  if (hits.length === all.length) return rec;
+  if (!hits.length) return null;
+  const [top] = [...hits].sort((a, b) => Date.parse(b.until) - Date.parse(a.until)); // every hit left is active: a valid time
+  const one = hits.length === 1;
+  return { until: top.until, at: rec.at, type: top.type, source: rec.source, last: one ? top.at : rec.last, ...(one ? {} : { hits }) };
 }
 
 /**
@@ -238,7 +271,7 @@ function liftedBy(rec, observed, now = Date.now()) {
  * the host's client. Read only while a queue-wide pause is on. Null (the pause holds) when there is none.
  */
 function observedFor(folder, rec, now = Date.now()) {
-  if (!isActive(rec, now)) return null;
+  if (!folder || !isActive(rec, now)) return null;
   try {
     const session = readCursor(folder)?.session_id;
     const bound = require('./rateLimits.js').readObserved(folder)?.bound;
@@ -251,12 +284,19 @@ function observedFor(folder, rec, now = Date.now()) {
 /**
  * Removes the queue-wide record when a reading ends it (the accounts still paused stay). The record is read again and
  * compared right before the removal: when a hit was saved in between, nothing is removed and the next pulse decides.
- * Returns the reading (liftedBy), or null when nothing was removed.
+ * When only some of the hits are over, the record is saved without them, so they stay over when the reading is gone.
+ * Returns the reading (liftedBy), or null when the pause was not removed.
  */
 function dropLifted(folder, now = Date.now()) {
   const rec = read(folder);
-  const lift = liftedBy(rec, observedFor(folder, rec, now), now);
-  if (!lift || JSON.stringify(read(folder)) !== JSON.stringify(rec)) return null;
+  const observed = observedFor(folder, rec, now);
+  const lift = liftedBy(rec, observed, now);
+  const kept = lift ? null : stillOn(rec, observed, now);
+  if ((!lift && kept === rec) || JSON.stringify(read(folder)) !== JSON.stringify(rec)) return null;
+  if (kept) {
+    write(folder, { ...kept, ...(rec.accounts ? { accounts: rec.accounts } : {}) });
+    return null;
+  }
   if (pausedAccounts(rec, now).length) write(folder, { accounts: rec.accounts });
   else clear(folder);
   return lift;
@@ -340,12 +380,16 @@ function accountForSession(input, tasks) {
   return null;
 }
 
-/** Saves a new limit: under its account when it has one, else as the queue-wide record. Returns the record saved. */
-function recordFor(previous, next, account, now = Date.now()) {
+/**
+ * Adds a new limit: under its account when it has one, else to the queue-wide record. Returns the record to save. A
+ * queue-wide hit that `observed` has ended is left out first (stillOn). Default: the reading in the folder `previous`
+ * was read from (read), so the hook gets it without asking.
+ */
+function recordFor(previous, next, account, now = Date.now(), observed = observedFor(READ_FROM.get(previous), previous, now)) {
   const prev = previous && typeof previous === 'object' ? previous : {};
   const acc = accountOf(account);
   if (!acc) {
-    const top = merge(prev.until ? prev : null, next, now);
+    const top = merge(prev.until ? stillOn(prev, observed, now) : null, next, now);
     return prev.accounts ? { ...top, accounts: prev.accounts } : top;
   }
   const accounts = { ...(prev.accounts ?? {}) };
@@ -366,17 +410,23 @@ function pausedAccounts(rec, now = Date.now()) {
  * Null when nothing pauses. A newer reading below 100 % (`observed`, see liftedBy) ends the queue-wide one.
  */
 function effective(rec, scope = 'queue', now = Date.now(), observed = null) {
-  const top = isActive(rec, now) && !liftedBy(rec, observed, now) ? { until: rec.until, at: rec.at, type: rec.type ?? null, source: rec.source } : null;
+  const on = isActive(rec, now) ? stillOn(rec, observed, now) : null;
+  const top = on ? { until: on.until, at: on.at, type: on.type ?? null, source: on.source } : null;
   if (scope === 'account') return top;
   const acc = Object.values(rec?.accounts ?? {}).filter((r) => isActive(r, now));
   const all = [top, ...acc].filter(Boolean).sort((a, b) => Date.parse(b.until) - Date.parse(a.until));
   return all[0] ?? null;
 }
 
+/** The folder each record was read from (recordFor finds the reading there). */
+const READ_FROM = new WeakMap();
+
 /** The saved record in `folder`, or null. */
 function read(folder) {
   try {
-    return JSON.parse(fs.readFileSync(path.join(folder, FILE), 'utf8'));
+    const rec = JSON.parse(fs.readFileSync(path.join(folder, FILE), 'utf8'));
+    if (rec && typeof rec === 'object') READ_FROM.set(rec, folder);
+    return rec;
   } catch {
     return null;
   }
