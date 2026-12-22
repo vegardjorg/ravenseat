@@ -248,6 +248,48 @@ function ackRemind(input) {
 }
 
 /**
+ * OWNER-RECEIPT-1: ownerQuestions.ack receipt. An owner message sent while the session works gets a receipt from code:
+ * the owner sees one line (a check mark and the local time) and the model is told not to write one. Which messages
+ * count: lib/clients/claude/ownerPending.js midTurnOwnerMessages. Each queued message is claimed once, so it never gets
+ * two. Null for every other message, in a track, for a client whose answer has no systemMessage, or on any error.
+ */
+function ackReceipt(input, tail, now) {
+  try {
+    const OP = require('./lib/clients/claude/ownerPending.js');
+    if (process.env.RAVENSEAT_OWNER_FIRST === 'off') return null;
+    if (OP.ackMode(config().ownerQuestions?.ack, process.env.RAVENSEAT_OWNER_ACK) !== 'receipt') return null;
+    const receipt = HK.message(OP.receiptLine(now));
+    if (!receipt?.systemMessage || require('./lib/ownerWait.js').inTrackSession(input)) return null;
+    const waiting = OP.midTurnOwnerMessages(tail, { prompt: input.prompt, now });
+    if (!waiting.length || !claimReceipt(input.session ?? input.transcript, waiting, now - OP.QUEUED_MAX_MS)) return null;
+    return { ...receipt, additionalContext: OP.ACK_RECEIPT_LINE };
+  } catch {
+    return null; // error-ignored: no receipt when it cannot be known or marked, the message goes on
+  }
+}
+
+/**
+ * Claims the oldest of `times` (the enqueue times of waiting messages) that has no receipt yet: one empty file per
+ * message in a folder per session, made with the exclusive flag, so two hook runs never claim the same one. Marks from
+ * before `oldest` are removed. False when all have one; throws when a mark cannot be written.
+ */
+function claimReceipt(session, times, oldest) {
+  const id = require('node:crypto').createHash('sha1').update(`${QUEUE_FOLDER}\0${session}`).digest('hex').slice(0, 16);
+  const dir = path.join(process.env.CONTEXT_WARN_STATE || require('node:os').tmpdir(), `ravenseat-owner-ack-receipt-${id}`);
+  fs.mkdirSync(dir, { recursive: true });
+  for (const name of fs.readdirSync(dir)) if (Number(name) < oldest) fs.rmSync(path.join(dir, name), { force: true });
+  return times.some((at) => {
+    try {
+      fs.writeFileSync(path.join(dir, String(at)), '', { flag: 'wx' });
+      return true;
+    } catch (e) {
+      if (e.code === 'EEXIST') return false;
+      throw e;
+    }
+  });
+}
+
+/**
  * Should the context-size warning for this assessment be given (U3)? True for a block (stop) and a fresh wind-down,
  * and for the first turn at each threshold (notice, compact, windDown) in a session. The threshold last warned about is
  * a small mark per session in the temp folder; action "none" clears it. Without a session id, or when the mark cannot
@@ -420,7 +462,8 @@ export async function main(given = null) {
   }
   // The owner reminder (REMIND-HOOK): every main-session turn while something waits on the owner, never in a track.
   const waiting = require('./lib/skillHint.js').addTo(waitingReminder(input, queueJson), { input, folder: QUEUE_FOLDER }); // U5: + skill hint
-  const ack = ackRemind(input); // TOKEN-2: ownerQuestions.ack remind, the receipt reminder (never a deny)
+  // TOKEN-2: ownerQuestions.ack remind, the receipt reminder; OWNER-RECEIPT-1: ack receipt, the receipt (never a deny).
+  const ack = ackRemind(input) ?? ackReceipt(input, tail, now);
   // PHONE-PATH-1: a "!" owner message is the owner's own command line. OWNER-YES-RUN-1: every owner message then gets
   // the line that the owner is never asked to type one (hook-owner-first.mjs).
   let bang = bangAdvice(input);
