@@ -826,7 +826,10 @@ describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () =
     expect(d.stdout).toContain(`DELTA GREEN: full GREEN at ${p.A.slice(0, 7)}, only docs since (no tests to run)`);
   }, 240_000);
   it('dp1 r1 #13: the quick gate of a delta run gets QUEUE_GATE_BASE = the proven base A', async () => {
-    const seen = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-gate-base-')), 'base.txt').replace(/\\/g, '/');
+    // queue-, not ravenseat-gate- (a product name the temp sweep never takes): a killed run's folder goes a day later.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-gate-base-'));
+    temporary.push(dir);
+    const seen = path.join(dir, 'base.txt').replace(/\\/g, '/');
     const p = await deltaProject(`node -e "require('fs').writeFileSync('${seen}', process.env.QUEUE_GATE_BASE || 'none')" && node run-tests.mjs`);
     p.commit('src/__tests__/a.test.ts', 'test: a');
     const d = (await p.gates(['--delta']));
@@ -835,6 +838,7 @@ describe('push-check batch status', { concurrent: true, timeout: 240_000 }, () =
   }, 240_000);
   it('base1: a targeted quick gate (`--changed {base}`) gets the proven base A in its text and proves the tip; 0 tests found is no proof', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-base1-')).replace(/\\/g, '/');
+    temporary.push(dir);
     const seen = `${dir}/args.txt`;
     fs.writeFileSync(`${dir}/args.cjs`, "require('node:fs').writeFileSync(process.argv[2], process.argv.slice(3).join(' '));");
     fs.writeFileSync(`${dir}/none.cjs`, "console.log('No test files found, exiting with code 0');");

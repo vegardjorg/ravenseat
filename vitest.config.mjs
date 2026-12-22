@@ -73,8 +73,13 @@ if (!process.env.QUEUE_ROOT) {
 // Faster child processes, for this test run only (scripts/test-env.mjs): a node compile cache (node 22.1+) and git
 // settings through GIT_CONFIG_COUNT (no gc, no maintenance, no signing). Never a git config file; a value you set wins;
 // RAVENSEAT_TEST_ENV=off turns it off.
-import { testEnv } from './scripts/test-env.mjs';
-Object.assign(process.env, testEnv(process.env));
+// The cache folder is one per day; a detached child removes the old ones (startCacheTidy, once: later loads add nothing).
+import { startCacheTidy, testEnv } from './scripts/test-env.mjs';
+{
+  const added = testEnv(process.env);
+  Object.assign(process.env, added);
+  startCacheTidy(added);
+}
 // WINHIDE-1: no console windows from a test run on Windows. The preload (lib/hideWindows.cjs) goes into NODE_OPTIONS, so
 // every fork, CLI child and detached gates worker a test starts defaults to windowsHide. RAVENSEAT_HIDE_WINDOWS=off turns
 // it off; other platforms are left as they are.

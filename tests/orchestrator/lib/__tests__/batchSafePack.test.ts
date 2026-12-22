@@ -103,6 +103,35 @@ describe('criterion 2: the batch run file is changed under the store lock', () =
     expect(BM.readAutoMemory(folder)).toMatchObject({ key: 'k@1', runs: [{ ids: ['A', 'B'] }] });
     expect(fs.existsSync(lock)).toBe(false);
   });
+
+  it('cicd-RV127: a start taken back keeps the rows written since it was read, and leaves another start alone', () => {
+    const folder = tempFolder();
+    const row = (id: string) => ({ base: '1', ids: [id], end: 'red', kind: 'quick', pid: 5, started: `t-${id}` });
+    // What the pulse read before its start still has the old row; a batch run then wrote its own.
+    const before = { key: 'k@0', ids: ['Z'], runs: [row('old')] };
+    BM.writeAutoMemory(folder, { key: 'k@1', ids: ['A'], runs: [row('new')] });
+    expect(BM.writeAutoMemory(folder, before, { takesBack: 'k@1' })).toBe(true);
+    expect(BM.readAutoMemory(folder)).toEqual({ key: 'k@0', ids: ['Z'], runs: [row('new')] });
+    // The key is no longer the one given back: another start owns the memory, nothing is written.
+    expect(BM.writeAutoMemory(folder, {}, { takesBack: 'k@1' })).toBe(true);
+    expect(BM.readAutoMemory(folder).key).toBe('k@0');
+    expect(BM.writeAutoMemory(folder, {}, { takesBack: 'k@0' })).toBe(true);
+    expect(BM.readAutoMemory(folder)).toEqual({ runs: [row('new')] });
+  });
+
+  it('cicd-RV127: a start that cannot be taken back is said, never "the next pulse tries again"', () => {
+    const folder = tempFolder();
+    BM.writeAutoMemory(folder, { key: 'k@1', ids: ['A'] });
+    const lock = path.join(folder, '.storeLock');
+    const got = QL.acquire(lock, { waitMs: 0 });
+    expect(got.ok).toBe(true);
+    const given = BM.writeAutoMemory(folder, {}, { takesBack: 'k@1', waitMs: 60 });
+    QL.release(lock, got.me);
+    expect(given).toBe(false);
+    expect(BM.readAutoMemory(folder).key).toBe('k@1');
+    expect(BM.againText(given, 'the next pulse tries again')).toMatch(/could not be taken back in auto-batch\.json/);
+    expect(BM.againText(true, 'the next pulse tries again')).toBe('the next pulse tries again');
+  });
 });
 
 describe('criterion 3: merge --batch-stop reads the locks again under the merge lock', () => {

@@ -76,6 +76,24 @@ describe('vitest.config.mjs: one hermetic environment for the whole test run', (
     expect(env.QUEUE_LOAD).toBe('free=100');
   });
 
+  // TEST-TEMP-TIDY-1, through the real config and its detached child.
+  it('a run removes an old compile cache folder of ours in the temp folder and uses the one of today', async () => {
+    const tmp = path.join(DIR, 'tmp');
+    const old = path.join(tmp, 'ravenseat-node-compile-cache');
+    const near = `${old}-mine`;
+    for (const d of [old, near]) {
+      fs.mkdirSync(d, { recursive: true });
+      fs.utimesSync(d, 1_700_000_000, 1_700_000_000);
+    }
+    const env = childEnv({ TMPDIR: tmp, TEMP: tmp, TMP: tmp, NODE_COMPILE_CACHE: undefined, NODE_DISABLE_COMPILE_CACHE: undefined });
+    // Node before 22.1 has no compile cache: nothing is set and nothing is removed.
+    const [major, minor] = process.versions.node.split('.').map(Number);
+    const cached = major > 22 || (major === 22 && minor >= 1);
+    expect(path.basename(env.NODE_COMPILE_CACHE ?? '')).toMatch(cached ? /^ravenseat-node-compile-cache-\d{4}-\d{2}-\d{2}$/ : /^$/);
+    await expect.poll(() => fs.existsSync(old), { timeout: 30_000, interval: 100 }).toBe(!cached);
+    expect(fs.existsSync(near)).toBe(true);
+  });
+
   it('P0-1: the phase cause file name is removed too, so test-phases takes it before vitest loads the config', () => {
     const env = childEnv({ RAVENSEAT_TEST_PHASE_OUT: path.join(DIR, 'cause.json'), RAVENSEAT_TEST_LIVE_LOG: path.join(DIR, 'live.log') });
     expect(env.RAVENSEAT_TEST_PHASE_OUT).toBeUndefined();
