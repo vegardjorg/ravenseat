@@ -188,6 +188,8 @@ describe('the width of a run while other test runs are active (TEST-WIDTH-1)', (
     expect(poolFor({ argv: ['run'], env: env(3), cores: 8, ...freeAt(60) })).toEqual({ maxWorkers: 3, maxForks: 3, workers: 3, forks: 3, reason: 'other test runs are active: 3 e2e forks' });
     expect(poolFor({ argv: ['run'], env: env(3), cores: 8, ...freeAt(20) })).toMatchObject({ workers: 3, forks: 2, reason: 'free memory 20 %: 2 e2e forks' });
     expect(poolFor({ argv: ['run'], env: env(1), cores: 8, ...freeAt(20) })).toMatchObject({ workers: 1, forks: 1, reason: 'other test runs are active: 1 e2e fork' });
+    // Over 8 cores half the cores is more than the widest run: a run alone takes 4 unit workers, not 8.
+    expect(poolFor({ argv: ['run'], env: env(4), cores: 16, ...freeAt(60) })).toEqual({ maxWorkers: 4, maxForks: 4, workers: 4, forks: 4, reason: null });
     // A small machine already has fewer: the width never raises a count.
     expect(poolFor({ argv: ['run'], env: env(2), cores: 2, ...freeAt(60) })).toMatchObject({ maxWorkers: '50%', forks: 1, reason: null });
   });
@@ -206,10 +208,12 @@ describe('the width of a run while other test runs are active (TEST-WIDTH-1)', (
     expect(guardTestArgs(['a.test.mjs'], { cores: 8, width: null })).toEqual(['--test', 'a.test.mjs']);
   });
 
-  it('lowers the measured load plan of test:changed, never raises it', () => {
+  it('lowers the measured load plan of test:changed, never raises it, and names the width when it did', () => {
     const plan = loadPlan({ cpuPct: 50, freeMemoryPct: 60, cores: 8 });
     expect(underWidth(plan, 1)).toMatchObject({ workers: 1, forks: 1, level: 'normal' });
     expect(underWidth(plan, 3)).toMatchObject({ workers: 3, forks: 2 });
+    expect(loadLine(underWidth(plan, 1))).toContain("(CPU 50 % busy; width 1, this run's share beside other test runs), so 1 vitest worker and 1 e2e fork");
+    expect(underWidth(plan, 4)).toBe(plan);
     expect(underWidth(plan, null)).toBe(plan);
     expect(underWidth(null, 2)).toBe(null);
   });
@@ -352,6 +356,41 @@ describe('a plain vitest run shares the machine with the runs already active (TE
     expect(markers(), 'a killed run leaves its marker').toHaveLength(2);
     expect(config().width).toBe(widthFor(1, coreCount()));
     expect(markers()).toEqual([]);
+  });
+});
+
+// TEST-WIDTH-1: the real scripts/test-changed.mjs. A module loaded first in every process (NODE_OPTIONS) notes what vitest
+// and node --test were started with and ends them there, so no test file runs.
+describe('test:changed gives its width to what it starts (TEST-WIDTH-1)', () => {
+  const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+  /** What `test:changed --files <file>` started: { execArgv, width }. */
+  function started(file, set = {}) {
+    const tmp = rootWith(null);
+    const note = path.join(tmp, 'started.json');
+    const probe = path.join(tmp, 'probe.cjs');
+    fs.writeFileSync(
+      probe,
+      [
+        "const vitest = /[\\\\/]vitest\\.mjs$/.test(process.argv[1] ?? '');",
+        "if (vitest || process.execArgv.includes('--test')) {",
+        `  require('node:fs').writeFileSync(${JSON.stringify(note)}, JSON.stringify({ execArgv: process.execArgv, width: process.env.RAVENSEAT_TEST_WIDTH ?? null }));`,
+        '  process.exit(0);',
+        '}',
+      ].join('\n'),
+    );
+    const env = { ...process.env, TEMP: tmp, TMP: tmp, TMPDIR: tmp, RAVENSEAT_TEST_RUNS: 'off', NODE_OPTIONS: `--require "${probe.replace(/\\/g, '/')}"` };
+    for (const name of ['CI', 'RAVENSEAT_TEST_WIDTH', 'RAVENSEAT_TEST_LOAD']) delete env[name];
+    const r = spawnSync(process.execPath, [path.join(repo, 'scripts', 'test-changed.mjs'), '--files', file], { cwd: repo, env: { ...env, ...set }, encoding: 'utf8', timeout: 60_000, windowsHide: true });
+    expect(r.status, r.stderr).toBe(0);
+    return JSON.parse(fs.readFileSync(note, 'utf8'));
+  }
+
+  it('vitest gets the width in its environment, so it is not counted as one more run', () => {
+    expect(started('scripts/__tests__/testWidth.test.mjs').width).toBe(String(widthFor(1, coreCount())));
+  });
+
+  it('the guard tests run at most that many files at once', () => {
+    expect(started('tests/guards/gate-40.test.mjs', { RAVENSEAT_TEST_WIDTH: '1' }).execArgv).toContain('--test-concurrency=1');
   });
 });
 

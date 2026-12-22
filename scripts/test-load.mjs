@@ -151,9 +151,14 @@ export function guardFilesAtOnce({ cores = coreCount(), width = null } = {}) {
   return Math.max(1, Math.min(width ?? MAX_WIDTH, cores - 1));
 }
 
-/** A load plan (loadPlan) with no more workers and forks than the run's width (TEST-WIDTH-1). Pure. */
+/**
+ * A load plan (loadPlan) with no more workers and forks than the run's width (TEST-WIDTH-1); a width that lowers it is named
+ * in the reason, as the measured load alone does not explain the count then. Pure.
+ */
 export function underWidth(plan, width) {
-  return plan && width !== null ? { ...plan, workers: Math.min(plan.workers, width), forks: Math.min(plan.forks, width) } : plan;
+  // The forks are never above the workers (loadPlan), so the workers alone tell whether the width lowers the plan.
+  if (!plan || width === null || plan.workers <= width) return plan;
+  return { ...plan, workers: width, forks: Math.min(plan.forks, width), reason: `${plan.reason}; width ${width}, this run's share beside other test runs` };
 }
 
 /** Free memory under this share (percent): at most 2 e2e forks per run (TESTRAM-1). */
