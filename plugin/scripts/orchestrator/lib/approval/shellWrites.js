@@ -908,8 +908,8 @@ const SHELL_NAME = /^(?:(?:ba|z|da|k|c|tc|fi|a)?sh|cmd|pwsh|powershell)$/;
 /**
  * Fix round 1 (owner design 18.12): does this command run code built from text? eval / iex / Invoke-Expression, a
  * shell with no script (it reads stdin: `… | sh`), a -c / /c / -Command script that is not literal or nested past what
- * the guard reads, PowerShell's -EncodedCommand, or git -c alias.x='!…'. Else `{ inner }`: the index of the word after
- * which a literal -c script starts (-1 for none).
+ * the guard reads, PowerShell's -EncodedCommand, or git -c alias.x='!…'. Else `{ inner, ps }`: the index of the word after
+ * which a literal -c script starts (-1 for none), and whether PowerShell runs it.
  */
 function codeFromText(words, depth) {
   const forms = words.length ? nameForms(words[0].text) : [];
@@ -938,7 +938,7 @@ function codeFromText(words, depth) {
     // Fix round 2 (false ask): only a script the outer shell builds (an unread word) is code from text; a single-quoted
     // script is read as its own line, where a command word that is not plain still asks.
     const literal = script.length && !script.some((x) => x.unread) && script.map((x) => x.text).join(' ').trim() !== '-';
-    return literal && depth < 2 ? { inner } : { code: true };
+    return literal && depth < 2 ? { inner, ps: is(/^(?:pwsh|powershell)$/) } : { code: true };
   }
   // No script: a shell with only options (and no --version or --help) reads its commands from stdin.
   const args = flags.slice(1);
@@ -1032,7 +1032,8 @@ const STATIC_READ = (() => {
  * redirect, variable or statement is read as before. The guard is not told which tool runs the line, so it may be one
  * bash runs. The rule (review r1 and r2, H1): a listed line is a syntax error in bash, or holds only words that are inert
  * there. Do not add a form that is neither, however harmless it looks. Windows only (readLine, ctx.platform; review r3,
- * M1): zsh reads `e={(…)` as part of the word and may run the line, so on macOS and Linux it is read word by word.
+ * M1): zsh reads `e={(…)` as part of the word and may run the line, so on macOS and Linux it is read word by word. A
+ * script handed to a named shell (`zsh -c '…'`, ctx.inner) counts only when that shell is PowerShell, on any system.
  * - With a table: a `;` in it ends a command in bash and `IFS='x'` is an assignment, so bash could split `$_` into a
  *   command. So each table must hold a value bash refuses: a block that starts with `(` (every block in a table does) or a
  *   (Get-Date).AddHours(n) call. (Get-Date) alone is an array in bash and does not count. After a table comes only a pipe,
@@ -1065,7 +1066,7 @@ const psReadLine = (text) => text.indexOf('`') === text.lastIndexOf('`') && PS_R
 
 function readLine(text, ctx, depth, subs) {
   // The length cap keeps the patterns fast on a hostile line (long runs of blank lines); a longer line is read as before.
-  if (text.length <= 2000 && (STATIC_READ.test(text) || (ctx.platform === 'win32' && psReadLine(text)))) return null;
+  if (text.length <= 2000 && (STATIC_READ.test(text) || ((ctx.inner ?? ctx.platform === 'win32') && psReadLine(text)))) return null;
   let here = ctx;
   let lost = !!ctx.lost;
   let moved = false;
@@ -1077,7 +1078,8 @@ function readLine(text, ctx, depth, subs) {
     const words = head.words;
     if (words.length && notPlainCommand(words[0])) {
       // SHELLWRITES-QUOTE-FP-1: a PowerShell condition's variable (psConditionVars) is no command; each one used once.
-      conds ??= psConditionVars(text);
+      // zsh runs `if ($a) {`, so a script handed to a named shell has conditions only when that shell is PowerShell.
+      conds ??= ctx.inner === false ? [] : psConditionVars(text);
       const left = conds[cmd.row];
       const key = words[0].text.replace(/^!/, '').toLowerCase();
       if (!words[0].unread || !/^\$[a-z_][\w:]*$/.test(key) || !left?.has(key)) return BUILT_COMMAND;
@@ -1101,7 +1103,7 @@ function readLine(text, ctx, depth, subs) {
     }
     if (run.inner > 0) {
       const rest = words.slice(run.inner + 1).map((x) => x.text).join(' ');
-      const r = shellWriteReach(rest, { ...here, lost }, depth + 1, subs);
+      const r = shellWriteReach(rest, { ...here, lost, inner: run.ps }, depth + 1, subs);
       if (r) return r;
     }
     for (const t of writeTargets(cmd, here)) {

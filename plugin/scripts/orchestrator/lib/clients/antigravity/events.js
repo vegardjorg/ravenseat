@@ -11,7 +11,8 @@
 // status: 'SUCCESS', response, usage } }; parse unwraps it. No soft-deny or error event has been recorded yet (A1).
 //   parse(line)          one NDJSON line, capped at 1 MiB, as an object with a string `type`
 //   initial(attemptId)   the state for one attempt
-//   reduce(state, event) the next state; an event after the result throws; an error is open until a result
+//   reduce(state, event) the next state; an event after the result throws; an error is open until a result,
+//                        and one that names a refused approval is a soft-deny too, so an ok result after it is blocked
 //   finish(state, exit)  the state reconciled with the process's exit code and signal
 //   finished(state)      HN-8b: did the stream give its `result` event (an `error` event alone is not the end)
 //   agentRow(state, o)   HN-8: the time log row of a launched run (conversation_id as agent_id, client antigravity);

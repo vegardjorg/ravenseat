@@ -123,8 +123,10 @@ const SETS_UP = /^(?:set|cd|cat|head|tail)(?:\s|$)/;
 /** Does `part` only print files the text before it names (`cat log` after `npm test | tee log`)? Another file is a check. */
 function readsBack(part, before) {
   if (!/^(?:cat|head|tail)\s/.test(part)) return false;
-  const files = part.split(/\s+/).slice(1).filter((w) => !/^[-+]|^\d+$/.test(w));
-  const named = before.split(/\s+/);
+  // `./log`, `"log"` and `< log` are log; `2>&1` is no file.
+  const words = (s) => s.replace(/\d?>&\d/g, '').split(/[\s<]+/).map((w) => w.replace(/["']/g, '').replace(/^(?:\.\/+)+/, '')).filter(Boolean);
+  const files = words(part).slice(1).filter((w) => !/^[-+]|^\d+$/.test(w));
+  const named = words(before);
   return files.length > 0 && files.every((f) => named.includes(f));
 }
 

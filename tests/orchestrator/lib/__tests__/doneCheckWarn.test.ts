@@ -158,8 +158,10 @@ describe('doneWhenWarning', () => {
   it('a masked pipe followed by && and a command that only reads its output back is still masked', () => {
     for (const cmd of ['npm test | tee log && cat log', 'npm test | tee log && tail -n 5 log', 'npm test | tee log && cat log && echo ok', 'sh -c "npm test | tee log && cat log"'])
       expect(DC.doneWhenWarning('T-13', cmd), cmd).toMatch(/^WARNING T-13: done command checks nothing \(/);
+    for (const cmd of ['npm test | tee log && cat ./log', 'npm test | tee log && cat "log"', "npm test | tee './log' && cat log", 'npm test | tee log && cat < log', 'npm test | tee log && cat log 2>&1'])
+      expect(DC.doneWhenWarning('T-13', cmd), cmd).toMatch(/^WARNING T-13: done command checks nothing \(/);
     // The command after `&&`, or the one before it, does check something.
-    for (const cmd of ['npm test && cat log', 'npm test > log && cat log', 'npm test | tee log && cat dist/out.js', 'npm test | tee log && git diff --exit-code', 'npm test | tee log && npm run lint && cat log'])
+    for (const cmd of ['npm test && cat log', 'npm test > log && cat log', 'npm test | tee log && cat dist/out.js', 'npm test | tee log && cat ./dist/log', 'npm test | tee log && git diff --exit-code', 'npm test | tee log && npm run lint && cat log'])
       expect(DC.doneWhenWarning('T-13', cmd), cmd).toBeNull();
   });
 

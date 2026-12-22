@@ -5,6 +5,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ## Unreleased
 
+### Fixed
+- A receive that could not take its claim always says so, and the Antigravity guard reads every spelling of a project folder (Git Bash paths, file URLs, links, a drive root)
+
 ## 0.34.0 (2026-12-22)
 
 ### Fixed

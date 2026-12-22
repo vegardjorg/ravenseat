@@ -666,6 +666,15 @@ const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),
  */
 const claimedHere = new Set();
 const refusedNoted = new Set();
+
+/**
+ * The one NOTE of a receive that goes on without its claim, whatever kept it from one: the claim could not be `read` (the
+ * default), `written`, `made` (its folder) or `taken` (every try was used up).
+ */
+export const unclaimedNote = (id, { file, code, what = 'read' }) =>
+  `NOTE: ${id}'s receive claim could not be ${what} (${code}): ${file}. This receive goes on without a claim, so ` +
+  `another receive of ${id} may be running at the same time.`;
+
 export function claimReceive(id) {
   if (claimedHere.has(String(id))) return;
   const dir = path.join(FOLDER, 'receive-claims');
@@ -676,10 +685,17 @@ export function claimReceive(id) {
   const tip = claimTip(id);
   const body = JSON.stringify({ pid: process.pid, id, started, at: new Date().toISOString(), tip });
   const alive = (held) => require('./lib/pidIdentity.js').holderAlive({ pid: held.pid, started: held.started ?? null });
+  // Once per receive: receiveEvidence claims again, and may get the claim then.
+  const onRefused = (why) => {
+    if (refusedNoted.has(String(id))) return;
+    refusedNoted.add(String(id));
+    console.log(unclaimedNote(id, why));
+  };
   try {
     fs.mkdirSync(dir, { recursive: true });
-  } catch {
-    return; // error-ignored: no claim folder, the receive goes on as before
+  } catch (e) {
+    onRefused({ file: dir, code: e?.code ?? 'unknown', what: 'made' });
+    return; // the receive goes on as before
   }
   claimFile(file, body, {
     alive,
@@ -700,15 +716,7 @@ export function claimReceive(id) {
       if (staleClaimStopped(id, held, tip, alive)) return true;
       return alreadyReceiving(id, held);
     },
-    // Once per receive: receiveEvidence claims again, and may get the claim then.
-    onRefused: ({ file: refused, code }) => {
-      if (refusedNoted.has(String(id))) return;
-      refusedNoted.add(String(id));
-      console.log(
-        `NOTE: ${id}'s receive claim could not be read (${code}): ${refused}. This receive goes on without a claim, so ` +
-          `another receive of ${id} may be running at the same time.`,
-      );
-    },
+    onRefused,
   });
 }
 
@@ -730,7 +738,8 @@ export const UNREADABLE_STALE_MS = 30_000;
  * was left by a receive killed before its write: it is removed and taken over like a dead holder's. One the disk refuses to
  * read (EBUSY, EPERM, EMFILE) may be a live receive's, so it is retried (REFUSED_TRIES, not counted in `tries`) and never
  * removed at any age; still refused: onRefused({ file, code }), so the caller names it (merge's receiveRunningStop does
- * too). After the last try the receive goes on unclaimed, as before.
+ * too). So does a claim that cannot be written, and one still not taken after the last try (`what`: unclaimedNote): the
+ * receive goes on unclaimed, as before.
  * @returns {'claimed'|'unclaimed'}
  */
 export function claimFile(file, body, { alive, onClaimed = () => {}, onLive = () => false, onRefused = () => {}, read = (f) => fs.readFileSync(f, 'utf8'), wait = sleepSync, tries = CLAIM_TRIES, age = (f) => Date.now() - fs.statSync(f).mtimeMs, lockAge = (f) => Date.now() - fs.statSync(f).mtimeMs, lockWrite = (f, text) => fs.writeFileSync(f, text, { flag: 'wx' }) } = {}) {
@@ -742,7 +751,10 @@ export function claimFile(file, body, { alive, onClaimed = () => {}, onLive = ()
       onClaimed();
       return 'claimed';
     } catch (e) {
-      if (e?.code !== 'EEXIST') return 'unclaimed'; // error-ignored: a claim that cannot be written does not stop the receive
+      if (e?.code !== 'EEXIST') {
+        onRefused({ file, code: e?.code ?? 'unknown', what: 'written' });
+        return 'unclaimed'; // a claim that cannot be written does not stop the receive
+      }
     }
     let raw = null;
     let held = null;
@@ -789,6 +801,7 @@ export function claimFile(file, body, { alive, onClaimed = () => {}, onLive = ()
     // A dead holder: take the claim over, but only while the file is still the one read (another taker may have won).
     if (takeOverIfSame(file, raw, read, takeover) === 'busy' && i < tries - 1) wait(25 * (i + 1));
   }
+  onRefused({ file, code: `${tries} tries`, what: 'taken' });
   return 'unclaimed';
 }
 

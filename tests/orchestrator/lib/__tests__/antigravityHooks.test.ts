@@ -20,9 +20,10 @@ import { pathToFileURL } from 'node:url';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const hooks = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/hooks.js');
-const { createPolicy } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/policy.js');
-const { createHost, BUDGET_MS } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/policyAntigravity.js');
+const { createPolicy, shellDirs, localPath, localPaths } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/policy.js');
+const { createHost, textNaming, localInput, BUDGET_MS } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/policyAntigravity.js');
 const bridge = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/bridge.cjs');
+const guardLog = require('../../../../plugin/scripts/orchestrator/lib/guardLog.js');
 const writeGuard = require('../../../../plugin/scripts/orchestrator/lib/writeGuard.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
@@ -179,6 +180,23 @@ describe('antigravity policy binding', () => {
     expect(await hooks.evaluate(multi, { policy: mod.decide, runContext: trackContext })).toEqual({ decision: 'force_ask', reason: 'b' });
     const shell = preTool('conv-worker-1', 'run_command', { CommandLine: 'ls' });
     await expect(hooks.evaluate(shell, { policy: mod.decide, runContext: trackContext })).rejects.toThrow(/Invalid shell/);
+  });
+
+  it('a later path of a Paths list is asked too, and its deny wins over the pass of the first', async () => {
+    const asked: [string, boolean][] = [];
+    const mod = createPolicy({
+      lookupRun: () => trackContext,
+      assessWrite: pass,
+      assessShell: pass,
+      assessOtherTool: pass,
+      assessRead: ({ filePath, again }: { filePath: string; again: boolean }) => {
+        asked.push([path.basename(filePath), again]);
+        return filePath.endsWith('board.key') ? { kind: 'deny', reason: 'key' } : { kind: 'pass' };
+      },
+    });
+    const raw = preTool('conv-worker-1', 'read_file', { Paths: ['a.js', 'board.key', 'b.js'] });
+    expect(await hooks.evaluate(raw, { policy: mod.decide, runContext: trackContext })).toEqual({ decision: 'deny', reason: 'key' });
+    expect(asked).toEqual([['a.js', false], ['board.key', true]]);
   });
 
   it('hooks.json, the plugins and the bridge and policy files are protected from agent writes (review L2)', async () => {
@@ -439,6 +457,26 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
     expect(await ask(asksOff, 'conv-user', 'write_file', { Path: path.join(root, 'CLAUDE.md') })).toEqual({});
   });
 
+  it('away mode: a control file write of the main session is a deny that queues the ask', async () => {
+    const folder = path.join(root, 'away-data');
+    fs.mkdirSync(folder);
+    const config_ = () => ({ ...config(), approvals: { ask: true, mode: 'queue' } });
+    const answer = await ask(hostWith({ config: config_, dataFolder: () => folder }), 'conv-user', 'write_file', { Path: path.join(root, 'CLAUDE.md') });
+    expect(answer.decision).toBe('deny');
+    const [queued] = Object.values(JSON.parse(fs.readFileSync(path.join(folder, 'queued-asks.json'), 'utf8'))) as { command?: string }[];
+    expect(queued.command).toBe(`Write ${path.join(root, 'CLAUDE.md')} (proposed write)`);
+    fs.rmSync(folder, { recursive: true });
+  });
+
+  it('textNaming: only a file with the id is given, and an id JSON may write another way is never searched for', () => {
+    const file = path.join(root, 'data', 'naming.jsonl');
+    fs.writeFileSync(file, startRow('conv-a', 'track'));
+    expect(textNaming(file, 'conv-a')).toContain('conv-a');
+    expect(textNaming(file, 'conv-b')).toBe('');
+    expect(textNaming(file, 'conv "b"')).toContain('conv-a');
+    expect(() => textNaming(path.join(root, 'data', 'none'), 'conv-a')).toThrow('ENOENT');
+  });
+
   it('outside a queue project every call passes, also a guarded name, and neither queue nor log is read (AC4)', async () => {
     const unread = () => {
       throw new Error('not to be read');
@@ -621,7 +659,7 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
     const { made } = runMade('second-1');
     for (const at of [root, path.join(root, 'src'), made]) {
       for (const folders of [[root, made], [made, root]]) {
-        expect(await harmlessIn('conv-user', at, folders), `${at} | ${folders.join()}`).toEqual({ answers: passes, entered: [at] });
+        expect(await harmlessIn('conv-user', at, folders), `${at} | ${folders.join()}`).toEqual({ answers: passes, entered: [at === made ? made : root] });
       }
     }
     // The guards of that project are on: a queue agent's write of its queue file meets the write guard.
@@ -690,12 +728,109 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
     const tree = path.join(bare, '.claude', 'worktrees', 'w');
     for (const dir of [path.join(bare, '.git'), tree]) fs.mkdirSync(dir, { recursive: true });
     await refused(made, [tree], { QUEUE_SESSION: 's' });
+    // Also when the worktree is not under .claude/worktrees.
+    const git = path.join(bare, '.git', 'worktrees', 'far');
+    const far = path.join(path.dirname(root), 'far');
+    for (const dir of [git, far]) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(git, 'commondir'), '../..\n');
+    fs.writeFileSync(path.join(git, 'HEAD'), `${'a'.repeat(40)}\n`);
+    fs.writeFileSync(path.join(far, '.git'), `gitdir: ${git}\n`);
+    await refused(made, [far], { QUEUE_SESSION: 's' });
+    await refused(far, [made], { QUEUE_SESSION: 's' });
     expect(await harmlessIn('conv-new', tree, [tree], { QUEUE_SESSION: 's' })).toMatchObject({ entered: [bare] });
     for (const [at, folders] of [[made, [root]], [made, [top]], [outside, [root]]] as [string, string[]][]) {
       const { answers, entered } = await harmlessIn('conv-user', at, folders, { QUEUE_ROOT: root });
       expect(answers, at).toEqual(passes);
       expect(entered, at).toHaveLength(1);
     }
+  });
+
+  it('a cwd that is a link in the project to a folder outside it: the project that was checked is entered, not the link', async () => {
+    const link = path.join(root, 'way-out');
+    const plain = path.join(path.dirname(root), 'plain');
+    fs.mkdirSync(plain);
+    fs.symlinkSync(plain, link, 'junction');
+    try {
+      expect((await guardedIn(link, [root])).entered).toEqual([root]);
+      expect((await guardedIn(link)).entered).toEqual([root]);
+    } finally {
+      fs.unlinkSync(link);
+    }
+  });
+
+  it('localPath and localPaths: the win32 readings, on every platform', () => {
+    for (const [p, local] of [['/c/x', 'c:/x'], ['\\c\\x', 'c:\\x'], ['/c', 'c:/'], ['/c:/x', 'c:/x'], ['C:', 'C:/'], ['C:/x', 'C:/x'], ['/cx/y', '/cx/y'], ['//c/x', '//c/x'], ['D:x', 'D:x'], ['a/b', 'a/b']])
+      expect(localPath(p, 'win32'), p).toBe(local);
+    for (const p of ['/c/x', '/c:/x', 'C:']) expect(localPath(p, 'linux'), p).toBe(p);
+
+    const asked: string[] = [];
+    const at = (p: string, there = true, platform = 'win32') => localPaths(p, platform === 'win32' ? 'D:\\w' : '/w', { platform, exists: (dir: string) => (asked.push(dir), there) });
+    expect(at('/a/repo/f')).toEqual(['a:\\repo\\f', 'D:\\a\\repo\\f']);
+    expect(at('/q/../a/f')).toEqual(['q:\\a\\f', 'D:\\a\\f']); // Windows takes the .. out before it looks
+    expect(asked).toEqual(['D:\\a', 'D:\\a']);
+    // An ordinary Git Bash path keeps one reading: there is no such folder on the drive.
+    expect(at('/a/repo/f', false)).toEqual(['a:\\repo\\f']);
+    for (const [p, local] of [['f', 'D:\\w\\f'], ['/abc/f', 'D:\\abc\\f'], ['E:/f', 'E:\\f'], ['/e:/f', 'e:\\f']]) expect(at(p), p).toEqual([local]);
+    expect(at('/a/f', true, 'linux')).toEqual(['/a/f']);
+  });
+
+  // `/q/..` is `q:/..` or `C:/`, so its second reading needs no folder made at the top of the drive.
+  const twice = () => `/q/..${root.slice(2).replace(/\\/g, '/')}`;
+  const boardKey = () => fs.writeFileSync(path.join(root, 'data', 'board.key'), 'fake-key');
+
+  it.runIf(process.platform === 'win32')('Windows: a cwd or tool path that is a drive or a folder on this drive is judged as both', async () => {
+    expect((await ask(hostWith(), 'conv-track', 'write_file', { Path: 'data/queue.json' }, twice())).decision).toBe('deny');
+    const both = localInput({ cwd: root, tool: { name: 'write_file', input: { Path: '/q/f' } } }, { exists: () => true });
+    expect(both.tool.paths).toEqual(['q:\\f', `${root.slice(0, 3)}q\\f`]);
+  });
+
+  it.runIf(process.platform === 'win32')('Windows: a text in a read that is a drive or a folder on this drive is judged as both', async () => {
+    boardKey();
+    expect((await ask(hostWith(), 'conv-track', 'read_file', { Other: `${twice()}/data/board.key` })).reason).toContain('the stored board key');
+  });
+
+  it.runIf(process.platform === 'win32')('Windows: a working folder that is a drive or a folder on this drive is judged as both', async () => {
+    boardKey();
+    expect((await ask(hostWith(), 'conv-track', 'run_command', { CommandLine: 'cat data/board.key', Cwd: twice() }, path.join(root, 'src'))).reason).toContain('the stored board key');
+    expect(shellDirs({ cwd: root, tool: { input: { Cwd: twice() } } })).toContain(root);
+  });
+
+  it('a workspace folder given as a file: URL or relative to the cwd counts; one that cannot be read is a refusal in a project', async () => {
+    const { made } = runMade('made-3');
+    const top = worktree('agent-11', 'ref: refs/heads/feature/x');
+    const url = pathToFileURL(top).href;
+    const encoded = `file:///${encodeURIComponent(top.replace(/\\/g, '/').replace(/^\//, ''))}`;
+    for (const folder of [url, encoded, path.relative(made, top)]) await refused(made, [folder]);
+    for (const folder of [url, encoded]) expect(await guardedIn(outside, [folder]), folder).toEqual(denied());
+    const unread = await harmlessIn('conv-user', root, ['file://%zz']);
+    expect(unread.answers.map((a) => a.decision)).toEqual(['deny', 'deny', 'deny', 'deny']);
+    expect(unread.answers[0].reason).toContain('cannot be read as a path');
+    expect(unread.entered).toEqual([]);
+    // Relative to the folder the client has on that drive, which nobody here knows.
+    expect((await harmlessIn('conv-user', root, ['D:x'])).answers[0].reason).toContain('cannot be read as a path');
+    expect((await harmlessIn('conv-user', outside, ['file://%zz'])).answers).toEqual(passes); // no queue project: nothing is decided
+  });
+
+  it.runIf(process.platform === 'win32')('Windows: /c/x and /c:/x are C:/x for the cwd, a path and a Cwd argument', async () => {
+    fs.writeFileSync(path.join(root, 'data', 'board.key'), 'fake-key');
+    const rest = root.slice(2).replace(/\\/g, '/');
+    const drive = root[0].toLowerCase();
+    const files = ['write_file', { Path: 'data/queue.json' }] as const;
+    for (const form of [`/${drive}${rest}`, `/${drive}:${rest}`]) {
+      const { made } = runMade('made-4');
+      await refused(made, [form]);
+      expect((await ask(hostWith(), 'conv-track', ...files, form)).decision, form).toBe('deny');
+      expect((await ask(hostWith(), 'conv-track', 'write_file', { Path: `/${drive}${rest}/data/queue.json` }, form)).decision, form).toBe('deny');
+      for (const [tool, args] of [['read_file', { Path: 'data/board.key' }], ['read_file', { Other: `/${drive}${rest}/data/board.key` }], ['run_command', { CommandLine: 'cat data/board.key', Cwd: form }]] as [string, object][]) {
+        expect((await ask(hostWith(), 'conv-track', tool, args, form)).reason, `${form} ${tool}`).toContain('the stored board key');
+      }
+    }
+  });
+
+  // This process runs in a queue project (this repository), which `C:` without a slash would name.
+  it.runIf(process.platform === 'win32')('Windows: a drive root is not the folder this process is in', async () => {
+    const drive = process.cwd().slice(0, 2);
+    for (const at of [`${drive}\\`, `/${drive[0].toLowerCase()}`]) expect((await harmlessIn('conv-user', at, [])).entered, at).toEqual([]);
   });
 
   it('a switched branch in any folder under .claude/worktrees never makes the run the main session (security#2 M1)', async () => {
@@ -832,7 +967,10 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
   it('AC4: read_file with an encoded file URL that names the board key or cannot be decoded is denied to a queue agent', async () => {
     fs.writeFileSync(path.join(root, 'data', 'board.key'), 'fake-key');
     const whole = pathToFileURL(root).href;
+    const slashed = root.replace(/\\/g, '/').replace(/^\//, '');
     const cases: [string, string][] = [
+      // Every spelling a URL parser takes, with a separator that is encoded.
+      ...[`file:/${slashed}%2Fdata/board.key`, `file:////${slashed}%2Fdata/board.key`, `file:\\\\\\${slashed}%2Fdata/board.key`, `\u0001fi\tle:///${slashed}%2Fdata/board.key`, `FILE://localhost/${slashed}%5Cdata/board.key`].map((u): [string, string] => [u, 'the stored board key']),
       ...['file://data/board%2Ekey', 'file:data/board%2Ekey', 'file://data%2Fboard.key', 'file://data/board%2Ekey?a#b', ' file://data/board.key', `${whole}%2Fdata%2Fboard.key`].map((u): [string, string] => [u, 'the stored board key']),
       ...['file://%zz', 'file:data/%', `${whole}/src/%FF.js`].map((u): [string, string] => [u, 'cannot be decoded']),
     ];
@@ -862,6 +1000,11 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
     expect((await ask(hostWith(), 'conv-track', 'run_command', { CommandLine: line })).decision).toBe('deny');
     expect((await ask(hostWith(), 'conv-track', 'manage_task', { Action: 'send_input', Input: line })).decision).toBe('deny');
     expect(recorded).toHaveLength(2);
+    const log = path.join(root, 'data', 'guard-rows.jsonl');
+    const logged = hostWith({}, { record: (row: Row) => guardLog.recordHook(row, { log }) });
+    await ask(logged, 'conv-track', 'run_command', { CommandLine: line });
+    expect(fs.readFileSync(log, 'utf8')).toContain('"push"');
+    expect(fs.readFileSync(log, 'utf8')).not.toContain('--force');
     expect(recorded[0]).toMatchObject({ guard: 'push', decision: 'deny', input: { agent: { id: 'conv-track', type: 'track' } } });
     expect(await ask(hostWith(), 'conv-track', 'run_command', { CommandLine: 'git status' })).toEqual({});
     const late = hostWith({}, { elapsed: () => BUDGET_MS });
@@ -901,6 +1044,14 @@ describe('antigravity bridge', () => {
     expect(JSON.parse(out2.text)).toEqual({ decision: 'deny', reason: expect.stringMatching(/fail closed/) });
     expect(out2.text.trim().split('\n')).toHaveLength(1);
     expect(out2.text + err2.text).not.toContain('fake-TOP_SECRET_TOKEN_12345');
+  });
+
+  it('a malformed hook input is a deny with exit 0, with the shipped host as the policy', async () => {
+    for (const text of ['not json', JSON.stringify({ hookEventName: 'PreToolUse', conversationId: 'conv-1', cwd })]) {
+      const out = sink();
+      expect(await bridge.run({ input: Readable.from([text]), output: out, error: sink(), policyModule: createHost({ env: {} }) }), text).toBe(0);
+      expect(JSON.parse(out.text).decision, text).toBe('deny');
+    }
   });
 
   it('a policy deny decision is exit 0 with the deny JSON, never exit 2 (AGW-FIX-1)', async () => {

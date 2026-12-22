@@ -92,6 +92,18 @@ describe('RCV-DEDUP-1 (1): a second receive of the same id attaches to the live 
   }, 240_000);
 });
 
+describe('a receive whose claim folder cannot be made', () => {
+  it('goes on, with one NOTE that says it has no claim', () => {
+    const { p, g } = setup(false);
+    const claims = path.join(p.folder, 'receive-claims');
+    fs.writeFileSync(claims, ''); // a file where the folder should be
+    const r = p.run('receive', 'A');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out.match(/NOTE: A's receive claim could not be \w+ \(\w+\)/g), r.out).toEqual(["NOTE: A's receive claim could not be made (EEXIST)"]);
+    expect(g.runs()).toBe(1);
+  }, 240_000);
+});
+
 describe('LOG-6: a refused second receive leaves the live receive\'s review package alone', () => {
   it('with a live receive of A, a second receive is refused and rev-A is unchanged (not removed and made again)', () => {
     const { p, g, scratch } = setup(false);

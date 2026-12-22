@@ -230,6 +230,17 @@ describe('FRICTION-READS-1: a PowerShell read with $_ in a block is no write', (
       expect(finding(c, platform), c).toMatchObject(ASKS);
   });
 
+  // zsh may run a listed line, and `if ($a) {` too: a script handed to a named shell passes only when that is PowerShell.
+  it('a script handed to a named shell passes only when that shell is PowerShell', () => {
+    const read = 'Get-Process | Where-Object { ($_.Id -eq 1) }';
+    const condition = 'if ($a) { Get-Process }';
+    for (const script of [read, condition]) {
+      for (const shell of ['zsh', 'bash', 'sh']) expect(finding(`${shell} -c '${script}'`), `${shell} ${script}`).toMatchObject(ASKS);
+      for (const platform of ['win32', 'linux']) expect(finding(`pwsh -Command '${script}'`, platform), `${platform} ${script}`).toBeNull();
+    }
+    expect(finding(`pwsh -Command 'zsh -c "${read.replace('$', '\\$')}"'`)).toMatchObject(ASKS);
+  });
+
   it('takes the platform of the machine when none is given', () => {
     const got = SW.ownerRecordShellFinding(READ, where);
     if (process.platform === 'win32') expect(got).toBeNull();

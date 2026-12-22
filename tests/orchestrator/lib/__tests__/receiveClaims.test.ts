@@ -347,6 +347,22 @@ describe('claimFile: the receive claim (AUD-B6-5)', () => {
     }
   });
 
+  it('a claim that cannot be written, and one not taken after the last try, are named too', async () => {
+    const RC2 = await load();
+    const refused: object[] = [];
+    const onRefused = (x: object) => refused.push(x);
+    const noFolder = path.join(path.dirname(claimPath()), 'gone', 'theProject--A.json');
+    expect(RC2.claimFile(noFolder, mine, { alive: () => false, onRefused })).toBe('unclaimed');
+    const half = claimPath();
+    fs.writeFileSync(half, '');
+    expect(RC2.claimFile(half, mine, { alive: () => false, wait: () => {}, onRefused })).toBe('unclaimed');
+    expect(refused).toEqual([{ file: noFolder, code: 'ENOENT', what: 'written' }, { file: half, code: `${RC2.CLAIM_TRIES} tries`, what: 'taken' }]);
+    expect(RC2.unclaimedNote('A', { file: 'f', code: 'EPERM', what: 'written' })).toBe(
+      "NOTE: A's receive claim could not be written (EPERM): f. This receive goes on without a claim, so another receive of A may be running at the same time.",
+    );
+    expect(RC2.unclaimedNote('A', { file: 'f', code: 'EBUSY' })).toContain('could not be read (EBUSY)');
+  });
+
   it('a refused read that clears before the last try is judged then, with no NOTE', async () => {
     const RC2 = await load();
     for (const [live, want] of [[true, 'live holder'], [false, 'claimed']] as const) {
