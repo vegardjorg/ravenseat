@@ -221,7 +221,7 @@ function planPackage({ plan, pluginRoot, rulesSource }) {
   const rulesText = `${fs.readFileSync(source, 'utf8').trimEnd()}\n\nRavenseat CLI: \`node "${String(rules.cliPath).replace(/\\/g, '/')}"\`\n`;
   if (Buffer.byteLength(rulesText) > rules.maxBytes) throw new Error(`The rule file is over Antigravity's ${rules.maxBytes} byte cap`);
   files[PLUGIN_LAYOUT.rules] = rulesText;
-  notes.push(note('hooks', PLUGIN_LAYOUT.hooks, 'the hook commands run bridge.cjs from the Ravenseat plugin; the policy needs a host module with resolveContext and decide (policy.js exports createPolicy), until then every hook fails closed'));
+  notes.push(note('hooks', PLUGIN_LAYOUT.hooks, 'the hook commands run bridge.cjs from the Ravenseat plugin; its policy host is policyAntigravity.js there (Claude\'s write and push rules); a hook that cannot load it denies the call'));
 
   const lines = notes.map((n) => `- ${n.kind} ${n.name}: ${n.note}`);
   files[NOTES_FILE] = `# PORT-NOTES (Ravenseat for Antigravity)\n\n${UNVERIFIED}\n\n## Notes\n\n${lines.length ? lines.join('\n') : '- none'}\n`;
@@ -470,7 +470,7 @@ function linkedWorktrees(git) {
 
 /**
  * Can ./bridge.cjs load this policy as a host (it exports resolveContext and decide)? False when it cannot be loaded.
- * Today policy.js exports createPolicy only, so this is false and --apply refuses (owner decision 18.12).
+ * The shipped host is ./policyAntigravity.js; when it does not load, --apply refuses (owner decision 18.12).
  */
 function policyHostReady(file) {
   try {
@@ -520,7 +520,7 @@ function cli({ args, pluginRoot, projectRoot, dataFolder, home = os.homedir(), p
     const pluginName = 'ravenseat';
     const orch = path.join(pluginRoot, 'scripts', 'orchestrator');
     const version = JSON.parse(fs.readFileSync(path.join(pluginRoot, '.claude-plugin', 'plugin.json'), 'utf8')).version;
-    const policy = path.join(orch, 'lib', 'clients', 'antigravity', 'policy.js');
+    const policy = path.join(orch, 'lib', 'clients', 'antigravity', 'policyAntigravity.js');
     const hookPlan = buildHookPlan({
       node: process.execPath,
       bridge: path.join(orch, 'lib', 'clients', 'antigravity', 'bridge.cjs'),
@@ -537,7 +537,7 @@ function cli({ args, pluginRoot, projectRoot, dataFolder, home = os.homedir(), p
     const target = path.join(scope === 'global' ? bases.global : bases.workspace, pluginName);
     // Owner decision 18.12: no install while the bridge cannot load the policy (its hooks would deny every tool call).
     if (apply && !policyReady(policy)) {
-      err('setup --client antigravity: not installed: there is no policy host yet that the hook bridge can load (resolveContext and decide), so every Antigravity tool call would be denied. The build and the dry run still work.');
+      err('setup --client antigravity: not installed: the hook bridge cannot load the policy host ' + policy + ' (it is missing, fails to load or lacks resolveContext and decide), so every Antigravity tool call would be denied. Reinstall the plugin, then run this again. The build and the dry run still work.');
       return 1;
     }
     const r = installPackage({ buildDir, target, backupRoot, bases, pluginName, apply, now, platform });

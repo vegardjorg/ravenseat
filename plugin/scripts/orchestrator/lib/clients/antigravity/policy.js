@@ -1,10 +1,10 @@
 // =============================================================
 // clients/antigravity/policy.js: binds the queue's own guard rules to the normalized Antigravity hook input.
 //
-// createPolicy takes the rules as callbacks (the host wiring passes lib/writeGuard.js assessWrite, lib/pushGuard.js
-// assess and so on, build plan B6) and returns { resolveContext, decide } for ./bridge.cjs:
-//   resolveContext   the trusted run context for a conversationId (lookupRun); an unknown conversation throws, so it
-//                    never gets a role by default (fail closed, open question A3)
+// createPolicy takes the rules as callbacks (the shipped host, ./policyAntigravity.js, passes the decisions of Claude's
+// write and push guards) and returns { resolveContext, decide } for ./bridge.cjs:
+//   resolveContext   the trusted run context for a conversationId (lookupRun); a conversation lookupRun gives nothing for
+//                    throws, so it never gets a role by default (fail closed); the host names the user's own session itself
 //   decide           PreToolUse only: every write target through assessWrite (strictest answer wins: deny > force_ask
 //                    > ask > pass); run_command and manage_task send_input through assessShell; BypassSandbox=true
 //                    from any role but the orchestrator is denied before assessShell runs; reads through assessRead
@@ -266,7 +266,7 @@ function createPolicy({
     async resolveContext(raw) {
       const conversationId = raw?.conversationId;
       if (typeof conversationId !== 'string' || !conversationId.trim()) throw new Error('Missing Antigravity conversationId');
-      const context = await lookupRun({ conversationId, cwd: raw.cwd ?? null });
+      const context = await lookupRun({ conversationId, cwd: raw.cwd ?? null, workspacePaths: raw.workspacePaths ?? [] });
       if (!context) throw new Error('Unknown Antigravity conversation (fail-closed)');
       return context;
     },
@@ -331,4 +331,4 @@ function createPolicy({
   };
 }
 
-module.exports = { createPolicy };
+module.exports = { createPolicy, shellDirs };
