@@ -129,6 +129,10 @@ describe('ravenseat settings (read)', () => {
     expect(one.out).toContain('Change it: ravenseat settings set gitSurface <stop|warn|off>');
     // SETTINGS-HIDE-1: an internal row is still shown in full by its key, and says it is not listed.
     expect(one.out).toContain('Internal: not listed by ravenseat settings');
+    // OUTSIDE-FIX-1: a row made on request (rowFor), which SETTINGS does not list, as `settings set` takes it.
+    const model = await ravenseat(['settings', 'models.track']);
+    expect(model.code, model.err).toBe(0);
+    expect(model.out).toContain('Model for track (models.track)');
     const group = await ravenseat(['settings', 'push.']);
     expect(group.code, group.err).toBe(0);
     expect(group.out).toMatch(/push\.mode +/);

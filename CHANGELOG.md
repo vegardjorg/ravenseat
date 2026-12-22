@@ -39,6 +39,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A batch merge no longer lands a task that was parked, blocked, set back, given new commits or stopped by its review while its gate ran; the rest is gated once more without it. It also leaves out a task with an open fix round, and waits up to 30 s for a merge lock held for a moment.
 - An answer you send while the session works is no longer asked for again when the session compacts right after it.
 - The Statistics view recovers by itself after a short file lock, keeps newer figures when an older count ends late, and keeps the keyboard focus on the window button while the tabs load; an owner answer given with a Git Bash path is handed back when nothing was applied.
+- Opus 5.6 written with a dot gets its own price, the statistics print without a roles and models card, short times read "under 1 min", receive says when a judgement is older than the newest review, `settings models.<agent>` shows the row, and a Low review with a refused proposal can be recorded again.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.

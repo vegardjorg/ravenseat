@@ -299,6 +299,7 @@ describe('ravenseat finding lows and finding outcome (against a temporary queue)
       [/not a deferred Low/, folder, ['F-2', 'left', '--evidence', 'x']],
       [/Unknown finding F-9/, folder, ['F-9', 'left', '--evidence', 'x']],
       [/Use: /, folder, ['F-1', 'left']],
+      [/^Use: /m, folder, ['F-1', 'left', '--evidence', '  ']],
       [/inside a track worktree/, repo, ['F-1', 'left', '--evidence', 'x']],
     ];
     for (const [why, cwd, args] of refused) {
@@ -308,7 +309,8 @@ describe('ravenseat finding lows and finding outcome (against a temporary queue)
     }
     expect(fs.readFileSync(log, 'utf8')).toBe(before);
 
-    const ok = await runIn(folder, 'outcome', 'F-1', 'fixed', '--evidence', onBase);
+    // OUTSIDE-FIX-1: spaces around the evidence are not part of it.
+    const ok = await runIn(folder, 'outcome', 'F-1', 'fixed', '--evidence', ` ${onBase} `);
     expect(ok.code, ok.out).toBe(0);
     expect(fs.readFileSync(log, 'utf8').startsWith(before)).toBe(true);
     expect(await lows()).toMatchObject({ deferred: 1, unknown: 0, recorded: { fixed: 1 }, groups: [] });
@@ -397,7 +399,24 @@ describe('the Low review through the commands', () => {
     expect(bytes()).toEqual(before);
 
     answer(ids);
-    const whole = await run('finding', 'lows', '--record', answerFile);
+    // OUTSIDE-FIX-1: every proposal is refused (their source task has no domain): the brief and the last review time stay,
+    // so the same command below, with the cause fixed, makes the proposals.
+    const state = () => fs.readFileSync(path.join(folder, 'findings.jsonl.lows.idx'), 'utf8');
+    const open = state();
+    seedQueue(folder, {
+      tasks: [
+        { id: 'T-1', title: 'Source', domain: 'x', class: 'K', status: 'done', mission: 'm' },
+        { id: 'app-RV1', title: 'Rest', domain: 'x', class: 'K', status: 'waiting', mission: 'm' },
+      ],
+      after: (q) => void (q.tasks[0].domain = ''),
+    });
+    const refused = await run('finding', 'lows', '--record', answerFile);
+    expect(refused.code, refused.out).toBe(1);
+    expect(refused.out).toContain('NOT PROPOSED LOWS-1');
+    expect(state()).toBe(open);
+    fs.writeFileSync(path.join(folder, 'queue.json'), before[0]);
+
+    const whole =await run('finding', 'lows', '--record', answerFile);
     expect(whole.code, whole.out).toBe(0);
     const added = tasks().filter((t) => t.id.startsWith('LOWS-'));
     // 60 rows to fix, 15 per task: three tasks and 15 rows for later. Auto-accept is on for every class.
