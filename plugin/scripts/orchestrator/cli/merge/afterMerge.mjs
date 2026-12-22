@@ -7,8 +7,10 @@
 // Why a module: the merge flow in steps (SPLIT-1, see cli/merge.mjs). Moved as it was: same output, exit codes and files;
 // afterMerge is the end of cmdMerge, cut at its seam.
 //
-// Used by: cli/merge.mjs (cmdMerge), cli/merge/mergeChecks.mjs (tidyAfterMerge on a resume of a done task).
-// Tested in: lib/__tests__/queueOrchestrator.test.ts, __tests__/queueMergeResume.test.ts, __tests__/eventRowsCli.test.ts,
+// Used by: cli/merge.mjs (cmdMerge), cli/merge/mergeChecks.mjs (tidyAfterMerge on a resume of a done task, stillFinishing),
+//   cli/merge/mergeSteps.mjs (releaseBeforeFill).
+// Tested in: lib/__tests__/mergeLockShort.test.ts, __tests__/mergeLockShort.e2e.test.ts,
+//lib/__tests__/queueOrchestrator.test.ts, __tests__/queueMergeResume.test.ts, __tests__/eventRowsCli.test.ts,
 //   lib/__tests__/conflictPredict.test.ts, lib/__tests__/tidy.test.ts, lib/__tests__/queueCloudTracks.test.ts,
 //   lib/__tests__/mergeGuard.test.ts, __tests__/queueBaseGate.test.ts.
 // =============================================================
@@ -17,10 +19,11 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 
 import fs from 'node:fs';
+import os from 'node:os';
 
 import { a, BASE, CLI, CONFIG, edit, FOLDER, G, git, GIT_ROOT, HERE, L, moveLongMission, read, require, TK } from '../context.mjs';
 
-/** The cloud branch delete talks to the remote: a remote that does not answer must not hold the merge's last step. */
+/** The cloud branch delete talks to the remote: a time limit, so a remote that does not answer ends (the merge lock is back by then). */
 const DELETE_TIMEOUT_MS = 60_000;
 /** `set <id> done` after a split (PARTIAL-SPLIT-1): the same child the done step runs, with an end. */
 const SPLIT_DONE_TIMEOUT_MS = 300_000;
@@ -31,6 +34,7 @@ import { cleanupDetachedOf, cleanupWorktree } from '../../cleanup-worktree.mjs';
 import { tidyOptions } from '../tidy.mjs';
 import { containsCommit, gitPathOf, ML } from './lock.mjs';
 import { triggerAutoPush } from '../autoPush.mjs';
+import { STEP_CAP_SEC } from './evidence.mjs';
 
 const ER = require('./lib/eventRows.js');
 const CP = require('./lib/conflictPredict.js');
@@ -38,6 +42,56 @@ const CONTROLS = require('./lib/controls.js');
 const GUIDANCE = require('./lib/guidance.js');
 const AA = require('./lib/autoAgreed.js');
 const PS = require('./lib/partialSplit.js');
+
+// ---- MERGE-LOCK-SHORT-1: where the merge lock goes back ------------------------------------------------------------
+//
+// Under the lock (they move the base, or decide on where it is): merge, the migration push, the gates and the base
+// verdict, and done with its automatic wiring (it commits on the base). After it, none writes to the base:
+//   fill           starts tracks; the pulse runs it without the merge lock too.
+//   the record     (done record, partial split, its `set done`): queue.json, under the queue lock.
+//   the cleanup    this task's merged branch, worktrees and cloud branch; the background sweep never had the lock.
+// So the lock goes back before fill (releaseBeforeFill), or before the cleanup when there is no fill. Until the record is
+// written the merge state stays: undo and sync refuse on it, a crash is finished by --resume, and a second merge of the
+// same task is refused while the first one lives (stillFinishing).
+
+/** The longest a merge can live between the release and the end of its record: fill, the split's set done, a margin. */
+const FINISH_MAX_MS = STEP_CAP_SEC * 1000 + SPLIT_DONE_TIMEOUT_MS + 60_000;
+
+/**
+ * Gives the merge lock back before fill, with the release noted in the merge state first. A state that cannot be written
+ * keeps the lock (false): without it nobody could see that this merge still runs.
+ */
+export function releaseBeforeFill({ lockCtl, mstate, saveState }) {
+  mstate.lock_released = { pid: process.pid, host: os.hostname(), at: new Date().toISOString() };
+  if (!saveState()) {
+    delete mstate.lock_released;
+    return false;
+  }
+  lockCtl.release?.();
+  return true;
+}
+
+/**
+ * The live merge that gave its lock back and has not finished ({ pid, host, at }), or null. A dead pid is a cut-off merge
+ * for --resume. So is one past FINISH_MAX_MS: its pid may belong to another process by now. A pid on another host cannot
+ * be checked, so only the time decides there.
+ */
+export function stillFinishing(state, { host = os.hostname(), alive = require('./lib/pidIdentity.js').holderAlive, now = Date.now() } = {}) {
+  const r = state?.lock_released;
+  const age = now - Date.parse(r?.at ?? '');
+  if (!r || !(age <= FINISH_MAX_MS)) return null;
+  return r.host !== host || alive({ pid: r.pid, started: r.at }) ? r : null;
+}
+
+/**
+ * One queue edit that needs the task's first reviewer start: the time log (several MB, and its monthly archives) is read
+ * BEFORE the queue lock is taken, as merge --batch does. A task that has t_review already reads no log.
+ */
+export function editWithReviewStart(id, o, write, { editQueue = edit, readLog = readTimeLog } = {}) {
+  const from = o.t_receive ?? null;
+  const reviewStart = o.t_review ? null : TK.firstReviewStart(readLog({ from }), id, { types: L.REVIEWER_TYPES, from });
+  return editQueue((queue) => write(queue, reviewStart));
+}
 
 /**
  * PARTIAL-SPLIT-1: what the split of a merged partial needs, read before the queue lock: the open points of the newest
@@ -279,10 +333,10 @@ export function afterMerge({
   const how = keepReview ? AA.partialHow(AA.partialMode(CONFIG, o, { flag: a.includes('--allow-partial') })) : '';
   const plan0 = keepReview ? splitPlan({ id, o, name, sha: mstate.merge_commit ?? trackTip, trackTip }) : null;
   let split = null;
-  edit((queue) => {
+  editWithReviewStart(id, o, (queue, reviewStart) => {
     const ox = queue.tasks.find((x) => x.id === id);
     if (!ox) return null;
-    require('./lib/batchMerge.js').writeDoneRecord(ox, { verified, commit: mstate.merge_commit ?? null, resume, diffLines, name, reviewStart: (x) => TK.firstReviewStart(readTimeLog({ from: x.t_receive ?? null }), id, { types: L.REVIEWER_TYPES, from: x.t_receive ?? null }) });
+    require('./lib/batchMerge.js').writeDoneRecord(ox, { verified, commit: mstate.merge_commit ?? null, resume, diffLines, name, reviewStart });
     if (plan0) {
       split = PS.applySplit(queue, { id, rest: plan0.rest, mission: plan0.mission, owned_files: plan0.owned_files, unmet: plan0.unmet, questions: plan0.questions, text: plan0.text, sha: plan0.sha, how });
       if (split) return ox;
@@ -319,8 +373,11 @@ export function afterMerge({
     mstate.plan = steps.includes('done') ? steps : [...steps.filter((s) => s !== 'fill'), 'done', ...(steps.includes('fill') ? ['fill'] : [])];
     mstate.steps_done = (mstate.steps_done ?? []).filter((s) => s !== 'done');
     mstate.stopped = { step: 'done', message: `set ${id} done after the split ${splitDone?.out ? 'was refused' : 'failed'}`, at: new Date().toISOString() };
+    delete mstate.lock_released; // only the cleanup is left here: --resume may go on
     saveState();
   } else ML.clearState(FOLDER, id);
+  // The record is written: the lock goes back before the cleanup (before fill already, when there was one).
+  lockCtl.release?.();
   // A split that ended done: the track is finished, so its branch and worktree go as after any merge (merge-track kept
   // the worktree for the partial, so it is cleaned up here as on a resume). Otherwise the track stays for the rest or
   // for the open items (an applied WIRE commit lands on the track branch).
@@ -342,9 +399,8 @@ export function afterMerge({
   // IN-20 FL-4: the held-push line in push mode owner (once per new tip, never a question). A partial merge too.
   const held = heldPushLine();
   if (held) console.log(held);
-  // PPM-2: the merge is recorded, so its lock goes back now and push mode per-merge starts the background push (modes
-  // owner and threshold: nothing). The push never holds this merge: a failure is a line in push-check and the pulse.
-  lockCtl.release?.();
+  // PPM-2: the merge is recorded and its lock is back, so push mode per-merge starts the background push (modes owner
+  // and threshold: nothing). The push never holds this merge: a failure is a line in push-check and the pulse.
   const push = triggerAutoPush({ cfg: CONFIG, folder: FOLDER, root: GIT_ROOT });
   if (push.line) console.log(push.line);
   qaAfterMergeStep();

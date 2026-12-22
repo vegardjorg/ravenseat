@@ -1,0 +1,1 @@
+Changed: Other merges and queue commands wait less for a merge: the merge lock is released before new tracks are started and old branches are cleaned up, and the time log is read before the queue lock.
