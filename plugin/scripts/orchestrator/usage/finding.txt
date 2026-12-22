@@ -10,5 +10,8 @@ node scripts/orchestrator/queue.mjs finding log --source external:<name> --stage
      (findings from a review run outside Ravenseat, XR-2; a half row refuses the call, nothing written)
 node scripts/orchestrator/queue.mjs finding lows [--all] [--json]   (the deferred Low findings with no recorded outcome,
      by file and scored, also when the rest task is done; --all: the recorded ones too; read only)
+node scripts/orchestrator/queue.mjs finding lows --brief [--scratchpad <dir>]  |  finding lows --record <answer file>
+     (the periodic review: a brief for one read-only agent, then its answer as at most 3 proposals and an outcome per
+     row; a half or unreadable answer changes nothing)
 node scripts/orchestrator/queue.mjs finding outcome <F-id> fixed|gone|covered|left --evidence "<commit | file:line | task id | why>"
      (what became of a deferred Low, as a follow-up row; nothing is removed)

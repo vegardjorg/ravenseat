@@ -27,6 +27,11 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The review package says how many functions and new exports its caller and test lists leave out, and a shell read of a temp task output with Select-String, findstr, tac or nl is pointed to the Read tool like grep and tail are.
 - A new permission dialog gets its alert again when an earlier one left an end marker behind, an automatic skip is printed once also in a long log, and a guessed root cause of a fix round is logged as inferred.
 - Opus 5.6, Sonnet 5.6, Opus 4.1 and Opus 4 usage is priced from the price list (Opus 5.6 was shown too high, Opus 4.1 and 4 too low), and a model version without a price of its own is marked as assumed.
+- The automatic batch merge no longer holds up the queue: a batch that hit the time limit is not started again on the same base, the pulse names single merges instead, and `ravenseat merge --batch-stop` ends a running one.
+- An "as recommended" answer lands the first time: it reaches a question that shares its id with a delivery notice, adds the files its card says it adds, and round questions close when their task is done or cancelled.
+- Merge waits while a receive for the same task is still running, and receive prints its light review decision once, at the end
+- A merge reuses the track's green gate run when a check was skipped only for paths the track did not change
+- `fill` no longer starts a task that changes a file together with a task that reads it, whichever of the two is picked first.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.
@@ -39,6 +44,10 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Print report on the Statistics tab opens the browser's print dialog with every section for the chosen window, ready for paper or PDF.
 - `ravenseat finding lows` lists every deferred Low finding with no recorded outcome, by file and scored, and `ravenseat finding outcome` records what became of one, with evidence.
 - Choose the model and effort per task class with `ravenseat settings set models.byClass.<class>` and `models.effortByClass.<class>`; `none` goes back to the default, and a model name Claude Code does not take gives a warning.
+- Deferred Low findings get a regular review: when enough new ones have piled up, the pulse has one read-only agent check the top files against today's code, and at most 3 fix tasks are proposed for your yes (`ravenseat finding lows --brief` and `--record`).
+- Receive and draft-result name every acceptance criterion and bonus line a track left unanswered, a MET that cites a file the branch did not change, and a fix round that changed none of its finding files (warnings only)
+- A Models card in the board's Settings with three choices (Standard, Save tokens, Highest quality), a model and effort per task type under Adjust, a preview before it is saved and one Undo.
+- When the machine slept, the queue says so in one line with the start, end and length, that time no longer counts as a stuck run or a silent track, and `ravenseat fill` warns once per session on a laptop that will fall asleep on battery.
 
 ### Changed
 - Board Settings shows each setting with its name, control and one short line, the rest of the help behind its "?" button, and the rows appear at once while the tidy count fills in after.
@@ -58,6 +67,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The board fetches only what changed since its last poll, "Since you left" answers at once when nothing is new, and a Statistics tab that cannot be fetched says so in its own panel
 - When a protected file, a guard change or a stopped merge needs you, the refusal now gives one ready question to answer in chat and the command that runs after your yes; you are never asked to type a command.
 - The Quality and autonomy tab answers a question per card (does the work land right, how much runs without you, where does it stop on you), shows why tasks missed and the figures per class, and says which question categories can run without you; security, legal, database and delete questions are always kept manual.
+- Statistics, Quality and autonomy shows where faults were caught and which reviewers pay off as charts, and the checks table has time per catch and a verdict; the check load moved to Machine and health.
+- `pulse-check` and `show` start fewer git processes: the checks for tracks without an agent, silent and spinning tracks share one worktree list and one last commit per branch, and ask again as soon as git changes.
 
 ### Hardened
 - With another client recorded as the host, the cost and activity readers and the default mission text follow that host and read nothing in Claude's format, while the guard hooks keep reading their own Claude payload.

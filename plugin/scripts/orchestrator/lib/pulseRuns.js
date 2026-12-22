@@ -132,7 +132,10 @@ function runItems(dataFolder, { cli = 'ravenseat', now = () => new Date().toISOS
   return items.map((x) => x.line);
 }
 
-/** The running wait-mode runs, with how long each has been quiet (no new output; the newest of its files). */
+/**
+ * The running wait-mode runs, with how long each has been quiet (no new output; the newest of its files). The time the
+ * machine slept (SLEEP-GAP-1, the proven stretches in stuck-sweep.json) is not quiet time.
+ */
 function runFacts(dataFolder, now) {
   const W = require('./waitMode.js');
   const folder = W.runsFolder(dataFolder);
@@ -146,6 +149,7 @@ function runFacts(dataFolder, now) {
   const names = runNames(folder);
   if (!names) return [];
   const out = [];
+  let memory = null;
   for (const n of names) {
     const m = RUN_FILE.exec(n);
     if (!m) continue;
@@ -155,7 +159,9 @@ function runFacts(dataFolder, now) {
     const last = Math.max(mtime(path.join(folder, n)), mtime(path.join(folder, `${id}.out`)), mtime(path.join(folder, `${id}.err`)));
     const started = Date.parse(s.meta?.startedAt ?? '');
     const track = (s.meta?.args ?? []).find((x) => /^[A-Z][A-Z0-9]*-[A-Za-z0-9-]+$/.test(String(x))) ?? null;
-    out.push({ id, running: true, quietMs: now - last, ageMs: Number.isFinite(started) ? now - started : null, command: s.meta?.command, what: s.meta?.what, track, args: Array.isArray(s.meta?.args) ? s.meta.args : [] });
+    memory ??= require('./stuckSweep.js').readMemory(dataFolder);
+    const quietMs = now - last - require('./sleepGap.js').sleptIn(memory, last, now);
+    out.push({ id, running: true, quietMs, ageMs: Number.isFinite(started) ? now - started : null, command: s.meta?.command, what: s.meta?.what, track, args: Array.isArray(s.meta?.args) ? s.meta.args : [] });
   }
   return out;
 }

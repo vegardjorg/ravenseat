@@ -48,7 +48,7 @@ whose `content_min` is over 180 minutes gets one line suggesting it be split. A 
 edit <id> --no-criteria-reason "<why>"` stores `no_criteria_reason` on the task (`""` removes it). At
 `receive`, an `ownerQuestions=<n>` on the RESULT line that does not match the items under the report's owner question
 heading gives one NOTE. None of these ever stops a task, except the ownership statement in `"refuse"` mode at `add`;
-each has its own `planChecks.*` setting (all on). Lite mode skips the three ownership checks and the size limit.
+only that one has a setting (`planChecks.ownershipProse`, where `"off"` silences it). Lite mode skips the three ownership checks and the size limit.
 
 ### Decided for you
 
@@ -72,6 +72,4 @@ line is **not stated**, never a refusal. The main reviewer writes its own two li
 review card in Decisions, `ravenseat decide`, Decided for you and the `ravenseat pr` body show them; a one-way door gets
 the badge **One-way door: hard to undo** and comes first within its group (in `decide`, among the items of its kind), and a reviewer who disagrees is shown next to
 the track's call, not resolved. The agents write these lines, so they are **never a guard**: nothing is blocked,
-approved or merged because of them. On by default in both modes (two lines per report); `mergeDanger.show` false
-turns it off everywhere: the agents are told to leave the lines out, and receive, the cards, `decide` and the PR body
-show nothing.
+approved or merged because of them. Always on in both modes (two lines per report).

@@ -371,7 +371,10 @@ export function receiveIntake() {
   }
   // A weakened setting no setting-weakened row explains: queue.config.json was edited outside the CLI (lib/guardLog.js).
   for (const l of outsideCliLines(`receive ${id}`)) console.log(l);
-  const claims = claimLines({ id, o0, branch, result, pin });
+  const claims = [
+    ...claimLines({ id, o0, branch, result, pin }),
+    ...coverageOf({ o0, result, reportPath, changed: [...copy, ...skipped.map((h) => h.path)] }),
+  ];
   for (const l of claims) console.log(l);
   // IN-16: a missing report is not an unfinished track; uncommitted files in the worktree are named (lines only).
   for (const l of reportMissing({ id, branch, commits: gi.commits, hasReport: !!reportPath && fs.existsSync(reportPath), status: result?.status ?? null }))
@@ -635,12 +638,15 @@ function fixRoundLines({ o0, picked, gateCheck }) {
         const [add, del] = l.split('\t');
         lines += (Number(add) || 0) + (Number(del) || 0);
       }
+    // A diff git could not read is no delta, never an empty one (it would say the round changed no finding file).
+    const names = range ? gitLarge(['diff', '--name-status', '-M', range]) : null;
     return RC.fixRoundWarnings({
       task: o0,
       gates: gateCheck?.status ?? null,
-      changes: range ? MG.readDiff(gitLarge(['diff', '--name-status', '-M', range]) ?? '') : [],
+      changes: names == null ? [] : MG.readDiff(names),
       lines,
-      noDelta: range ? null : (picked?.why ?? 'no delta'),
+      noDelta: names != null ? null : range ? 'git could not read it' : (picked?.why ?? 'no delta'),
+      message: range ? (gitLarge(['log', '--format=%B', range]) ?? '') : '',
       protectedPaths: Array.isArray(CONFIG.protectedPaths) ? CONFIG.protectedPaths : undefined,
       migrations: CONFIG.migrations ?? null,
       config: CONFIG,
@@ -648,6 +654,22 @@ function fixRoundLines({ o0, picked, gateCheck }) {
   } catch {
     return [];
   }
+}
+
+/**
+ * COVERAGE-LEDGER-1 (lib/receiveClaims.js coverageLines): the acceptance criteria and bonus lines against the answers in
+ * the judgement.json beside the track's report. WARN and NOTE lines, never a stop. No report gives none here: the
+ * REPORT MISSING line already says it.
+ */
+function coverageOf({ o0, result, reportPath, changed }) {
+  if (!reportPath) return [];
+  let judgement = null;
+  try {
+    judgement = fs.readFileSync(path.join(path.dirname(reportPath), 'judgement.json'), 'utf8');
+  } catch {
+    judgement = null; // error-ignored: a hand-written report has none, and coverageLines says so in one NOTE
+  }
+  return require('./lib/receiveClaims.js').coverageLines({ task: o0, judgement, changed, result, config: CONFIG });
 }
 
 /**
@@ -867,9 +889,13 @@ export function receivePackage({
   const reviewers = reviewerList.map((x) => x.type);
   // LR-1 #3: the light review is on and its class matches, but nothing is missing: one line says why it was skipped (the
   // added case prints lightReviewLine with its reasons in receiveRecord.mjs).
+  // MERGE-RECEIVE-RUNNING-1 (FR-165): not printed here. The regression check below can still add a reviewer, and this
+  // line mid-run read as the final review decision; cmdReceive prints it when the record is written.
   const light = checked.setup['reviewer-light'];
-  if (!lightReasons.length && light?.enabled && light.whenControlsMissing?.includes(String(o0.class)) && !reviewers.includes('reviewer-light'))
-    console.log(CONTROLS.lightReviewSkippedLine(id, gateCheck.record?.tests_seen, gateCheck.record));
+  const lightSkipped =
+    !lightReasons.length && light?.enabled && light.whenControlsMissing?.includes(String(o0.class)) && !reviewers.includes('reviewer-light')
+      ? CONTROLS.lightReviewSkippedLine(id, gateCheck.record?.tests_seen, gateCheck.record)
+      : null;
   // The hit rate per signal is measured from this record (the latest receive of the task): `ravenseat helpers`.
   const signalNames = require('./lib/reviewSignals.js')
     .signalHits({ config: CONFIG, changedPaths: [...copy, ...skipped.map((h) => h.path)], diff })
@@ -1216,6 +1242,6 @@ export function receivePackage({
   return {
     secretScan, evidenceRead, evidenceWarn, reviewerList, reviewers, reviewTip, reviewBase, picked, delta, copied,
     customReviewers, dbObjects, weak, signalRecord, signalNew, dangerValues, redBase, fixKind, catalogCheck, wiringRead,
-    prompts, commitFixes,
+    prompts, commitFixes, lightSkipped,
   };
 }

@@ -2376,6 +2376,12 @@ a.issue-link:hover {
 .card-figures {
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
 }
+/* A chart inside a card has the card's frame, not one of its own. */
+.stat-card .graph {
+  margin: var(--distance-md) 0;
+  padding: 0;
+  border: 0;
+}
 /* A table scrolls inside its card on a narrow screen, never the page. */
 .stat-scroll {
   max-width: 100%;
@@ -8884,4 +8890,53 @@ html[data-motion='off'] :is(.board-tip, .toggletip) {
 }
 .thinking-confirm:empty {
   display: none;
+}
+
+/* MODEL-BOARD-SIMPLE-1: the Models card in Settings. A choice is a .theme-row with its line under the name; an Adjust row
+   has Model and Effort side by side, or under each other when the panel is narrow. */
+.models-choice {
+  align-items: flex-start;
+  padding: var(--distance-sm) 0;
+}
+.models-choice input {
+  flex: none;
+}
+.models-choice-text {
+  display: block;
+}
+.models-custom {
+  margin: var(--distance-xs) 0 0;
+}
+.models-row-title {
+  margin: 0;
+  font-weight: 600;
+}
+.models-preview:not(:empty) {
+  margin-top: var(--distance-sm);
+  padding: var(--distance-sm) var(--distance-md);
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-container-lowest);
+}
+.models-card .setting-buttons {
+  margin-top: var(--distance-sm);
+}
+.models-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(168px, 40%)), 1fr));
+  gap: var(--distance-xs) var(--distance-sm);
+  padding: var(--distance-sm) 0;
+}
+.models-row-title,
+.models-starts,
+.models-unknown {
+  margin: 0;
+  grid-column: 1 / -1;
+}
+.models-field .setting-control {
+  margin-top: 0;
+}
+.models-field input {
+  width: 100%;
+  min-width: 0;
 }

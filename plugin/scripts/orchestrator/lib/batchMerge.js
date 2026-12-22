@@ -46,12 +46,17 @@
 //     once per set of tasks on one base head, under the lock file autoLock*) that plans, merges the BATCH verdict as one
 //     batch and then the cost-SOLO tasks one by one in delivery order (parsePlan, autoSteps; cli/pulseCheck.mjs runs it).
 //     A PARTIAL delivery that a later round has replaced names "receive it first" (partialReason), not PARTIAL.
+//   * No clog (BATCH-CLOG-1, owner 22.12: five tasks hit the time limit and were started again at once): every batch run
+//     and its end is kept in the auto batch's memory (batchRunTracker). A batch that did not land is not started again on
+//     that base head; after a time limit or a stop no batch is, and the pulse names single merges (batchHold). The
+//     estimate counts runs that hit the limit (runTimes, batchEstimate), one over the gate's limit is not started
+//     (gateLimit, overTimeLimit), a late one is an ACTION (batchProgress), and `merge --batch-stop` ends one (stopBatch).
 //
 // Pure apart from the git and gate functions it is handed (git(args, { input, env }) -> { code, out, err }; the gate and
 // the file runs are callbacks), so the tests drive it against temporary repos. The I/O (the queue, the lock, the copy
 // the gate runs in, the fast-forward, done) is in cli/merge.mjs cmdMergeBatch.
 // Used by: cli/merge.mjs, cli/merge/mergeChecks.mjs (standingDeferral). Tested in: lib/__tests__/batchMerge.test.ts,
-//   lib/__tests__/gateWaiver.test.ts.
+//   lib/__tests__/gateWaiver.test.ts, lib/__tests__/batchClog.test.ts.
 // =============================================================
 'use strict';
 
@@ -913,18 +918,22 @@ const TIMEOUT_ONLY_LINE = /^TIMEOUT: \d+ of \d+ gate\(s\) --\w+ stopped at /;
  * The verdict of one batch gate run (RV-BM2), from its exit code and the gate's OWN output (gates.mjs's stdout, which
  * never holds a command's output: that goes to the log). Green on exit 0. No verdict (notRun: nothing lands, nothing is
  * blamed, no culprit search) on a run cut off by its bound (no exit code), on exit 3, 4 or 7, on a stall, and on a run
- * that only stopped at its time budget. Anything else is red, with the gate's own red files (parseRed). Pure.
- * @returns {{ ok: true } | { ok: false, notRun: string } | { ok: false, files: string[], complete: boolean, commands: string[] }}
+ * that only stopped at its time budget (`timeout`: a time limit ended it, so the same run would end the same way).
+ * Anything else is red, with the gate's own red files (parseRed). Pure.
+ * @returns {{ ok: true } | { ok: false, notRun: string, timeout?: true } | { ok: false, files: string[], complete: boolean, commands: string[] }}
  */
 function gateVerdict({ code, out }) {
   if (code === 0) return { ok: true };
-  if (code == null) return { ok: false, notRun: 'gates.mjs was cut off by its time bound (no exit code, no verdict)' };
-  if (NO_VERDICT_EXITS[code]) return { ok: false, notRun: `gates.mjs exit ${code}: ${NO_VERDICT_EXITS[code]} (no verdict)` };
+  if (code == null) return { ok: false, notRun: 'gates.mjs was cut off by its time bound (no exit code, no verdict)', timeout: true };
   const lines = String(out ?? '').split(/\r?\n/);
+  if (NO_VERDICT_EXITS[code]) {
+    const cut = lines.some((l) => l.startsWith('BATCH GATE CUT OFF: ')); // the tee's own bound (batchGateTee)
+    return { ok: false, notRun: `gates.mjs exit ${code}: ${NO_VERDICT_EXITS[code]} (no verdict)`, ...(cut ? { timeout: true } : {}) };
+  }
   if (lines.some((l) => STALL_LINE.test(l)))
     return { ok: false, notRun: 'a gate command stalled (no output for gates.noProgressMin): not completed (no verdict)' };
   if (lines.some((l) => TIMEOUT_ONLY_LINE.test(l)))
-    return { ok: false, notRun: 'the gate stopped at its time budget with nothing red (no verdict)' };
+    return { ok: false, notRun: 'the gate stopped at its time budget with nothing red (no verdict)', timeout: true };
   return { ok: false, ...parseRed(out) };
 }
 
@@ -1159,10 +1168,11 @@ function findCulprit({ base, chain, failing = [], filesRed = null, gateRed, file
  *   filesRun returns true when the files are red on that commit, false when green, null when the run gave no verdict.
  *   message(c) is the merge message for a task (messageFor; default the bare subject).
  *   baseGreen: trusted evidence holds the base green under the full gate, so a full-gate culprit search skips its base run.
+ *   onPacked(ids) is called before each round's gate with the tasks in it (batchRunTracker).
  * @returns {{ landed: object[], tip: string|null, waiting: object[], culprits: object[], gateRuns: number, fileRuns: number,
- *   stop: string|null }}
+ *   stop: string|null, noVerdict?: true }} noVerdict: the gate or the culprit search did not complete
  */
-function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), gate, filesRun = null, filesOf = () => [], log = () => {}, message, baseGreen = false, strategy = 'merge' }) {
+function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), gate, filesRun = null, filesOf = () => [], log = () => {}, message, baseGreen = false, strategy = 'merge', onPacked = () => {} }) {
   let pool = [...(candidates ?? [])];
   let baseKnownGreen = Boolean(baseGreen);
   const culprits = [];
@@ -1182,13 +1192,14 @@ function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), g
     for (const c of packed.chain)
       if (c.wired?.length) log(`WIRED ${c.id}: ${c.wired.join(', ')} applied in its merge commit on the batch (${c.wiredFiles.join(', ')}), before the gate`);
     log(`BATCH ${ids.join(' ')} on ${short(base)}: tip ${short(packed.head)}, one gate run (round ${round})`);
+    onPacked(ids);
     const g = gate(packed.head);
     gateRuns++;
     if (g.ok) return { landed: packed.chain, tip: packed.head, waiting, culprits, gateRuns, fileRuns, stop: null };
     // Not run (the gate queue gave up, a time budget with nothing red): no verdict either way, so nothing lands or is blamed.
     if (g.notRun)
       return {
-        landed: [], tip: null, culprits, gateRuns, fileRuns,
+        landed: [], tip: null, culprits, gateRuns, fileRuns, noVerdict: true,
         waiting: [...packed.chain.map((x) => ({ id: x.id, reason: 'the batch gate did not complete' })), ...waiting],
         stop: `the gate did not complete: ${g.notRun}`,
       };
@@ -1223,7 +1234,7 @@ function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), g
       const baseRed = c.atBase ? { how: c.how, files: g.files ?? [], commands: g.commands ?? [] } : null;
       return {
         landed: [], tip: null, waiting: [...packed.chain.map((x) => ({ id: x.id, reason: why })), ...waiting], culprits, gateRuns, fileRuns, stop: c.how,
-        ...(baseRed ? { baseRed } : {}),
+        ...(baseRed ? { baseRed } : {}), ...(c.notRun ? { noVerdict: true } : {}),
       };
     }
     log(`CULPRIT ${c.id}: ${c.how}`);
@@ -1389,23 +1400,53 @@ function fullGateSec(gateRows, commands) {
  * suite command is the test-phases command, else the one that takes the most time in those rows (its own time comes
  * from test-runs.jsonl, which a red full gate still measures); each other command adds its median green time (else its
  * median time). Without a suite row
- * F is the sum of the commands' green times when every one has one, else null. Pure.
+ * F is the sum of the commands' green times when every one has one, else null.
+ * BATCH-CLOG-1: a row that names its file count (`picked`, `total`) is scaled to the number of test files now, and a full
+ * gate that hit its time limit counts (a gate row with timed_out; the suite writes no row then). Such a run is a lower
+ * bound: it never makes the estimate lower, and F is at least its time until a whole run completes after it or a day has
+ * passed (LIMIT_KEEP_MS, as in batchEstimate: with no batch started, nothing else would ever measure it anew). Pure.
  * @param {object[]} rows test-runs.jsonl rows
- * @param {{ gateRows?: object[], commands?: string[] }} [x]
+ * @param {{ gateRows?: object[], commands?: string[], now?: number }} [x]
  */
-function runTimes(rows, { gateRows = null, commands = null } = {}) {
-  const ok = (r) => r && typeof r === 'object' && Number.isFinite(r.run_s) && r.run_s > 0 && r.mode === 'full';
-  const newest = (pred) => median((rows ?? []).filter((r) => ok(r) && pred(r)).slice(-RUN_ROWS).map((r) => r.run_s));
-  const Q = newest((r) => r.via === 'test:changed' && r.gate === true && !r.list);
+function runTimes(rows, { gateRows = null, commands = null, now = Date.now() } = {}) {
+  const all = (rows ?? []).filter((r) => r && typeof r === 'object');
+  const ms = (r) => {
+    const t = Date.parse(r?.time ?? '');
+    return Number.isFinite(t) ? t : -Infinity; // a row with no time is an old one
+  };
   // HF-2: the whole suite runs through scripts/test-phases.mjs now, which logs via 'test-phases' with phase 'main'
   // (mode full); only the old direct vitest rows said via 'vitest'. Without them F went stale or null.
-  const suite = newest((r) => r.via === 'vitest' || (r.via === 'test-phases' && r.phase === 'main'));
+  const isPhases = (r) => r.via === 'test-phases' && r.phase === 'main' && r.mode === 'full';
+  // The size of the suite: the total test:changed counts, or a whole test-phases run. Not a direct vitest row: a run of a
+  // few named files was logged as mode full too.
+  const sizes = all
+    .map((r) => ({ t: ms(r), n: r.via === 'test:changed' ? r.total : isPhases(r) ? r.picked : null }))
+    .filter((x) => x.n > 0);
+  const filesNow = sizes.at(-1)?.n ?? null;
+  const scaled = (sec, files) => (filesNow && files > 0 && files !== filesNow ? Math.round((sec * filesNow * 10) / files) / 10 : sec);
+  /** The rows that count, each { t, s }; one with under half the files now is not a run of the whole suite. */
+  const times = (pred) =>
+    all
+      .filter((r) => Number.isFinite(r.run_s) && r.run_s > 0 && r.mode === 'full' && pred(r))
+      .map((r) => ({ t: ms(r), s: r.run_s, files: r.picked || r.total || null }))
+      .filter((x) => !(x.files && filesNow && x.files < filesNow / 2))
+      .map((x) => ({ t: x.t, s: scaled(x.s, x.files) }));
+  const mid = (list) => median(list.slice(-RUN_ROWS).map((x) => x.s));
+  const Q = mid(times((r) => r.via === 'test:changed' && r.gate === true && !r.list));
+  const whole = times((r) => r.via === 'vitest' || isPhases(r));
+  const suite = mid(whole);
   const list = (commands ?? []).filter((c) => typeof c === 'string' && c);
   if (!list.length || !gateRows?.length) return { Q, F: suite };
   const per = fullGateSec(gateRows, list);
+  const cuts = gateRows
+    .filter((r) => r?.event === 'gate' && r.kind === 'full' && r.timed_out === true && r.duration_s > 0 && now - ms(r) < LIMIT_KEEP_MS)
+    .map((r) => ({ t: ms(r), s: scaled(r.duration_s, sizes.filter((x) => x.t <= ms(r)).at(-1)?.n) }))
+    .sort((x, y) => (x.t < y.t ? -1 : x.t > y.t ? 1 : 0));
+  const lastCut = cuts.at(-1) ?? null;
   if (suite == null) {
-    const all = list.map((c) => per[c].green);
-    return { Q, F: all.every((s) => s != null) ? all.reduce((t, s) => t + s, 0) : null };
+    const green = list.map((c) => per[c].green);
+    const sum = green.every((s) => s != null) ? green.reduce((t, s) => t + s, 0) : null;
+    return { Q, F: lastCut ? Math.max(sum ?? 0, lastCut.s) : sum };
   }
   // The suite's time is the test-phases rows': its command is the one that runs scripts/test-phases.mjs (review L1: by
   // name, so a suite with no gate-row times never makes redteam the suite and drops it from F); else the longest one.
@@ -1413,7 +1454,64 @@ function runTimes(rows, { gateRows = null, commands = null } = {}) {
   const suiteCmd = list.find((c) => /\btest-phases(?:\.mjs)?\b/.test(c)) ??
     (measured.length ? measured.reduce((m, c) => (per[c].any > per[m].any ? c : m)) : null);
   const rest = list.filter((c) => c !== suiteCmd).reduce((t, c) => t + (per[c].green ?? per[c].any ?? 0), 0);
-  return { Q, F: Math.round((suite + rest) * 10) / 10 };
+  if (!lastCut) return { Q, F: Math.round((suite + rest) * 10) / 10 };
+  // The suite's part of a run that hit the limit, never under what completed runs say (it was not done yet).
+  const order = [...whole, ...cuts.map((c) => ({ t: c.t, s: Math.max(c.s - rest, suite) }))].sort((x, y) => (x.t < y.t ? -1 : x.t > y.t ? 1 : 0));
+  const F = Math.round((mid(order) + rest) * 10) / 10;
+  return { Q, F: whole.some((x) => x.t > lastCut.t) ? F : Math.max(F, lastCut.s) };
+}
+
+/** BATCH-CLOG-1: how long a time limit a batch hit counts in the estimate of the next one: a day, then it is measured anew. */
+const LIMIT_KEEP_MS = 24 * 60 * 60 * 1000;
+
+/** BATCH-CLOG-1: ms since a run began; Infinity for a time that does not parse (so never counted as recent). Pure. */
+function ranFor(run, now) {
+  const t = Date.parse(run?.started);
+  return Number.isFinite(t) ? now - t : Infinity;
+}
+
+/**
+ * BATCH-CLOG-1: how long one gate run of a batch takes, in seconds, or null when nothing was measured. A full gate: F. A
+ * quick one: Q for the part of the test files the batch picks (an unknown share is a full pick). A batch of the same gate
+ * kind and at most this size that hit the time limit in the last day (the memory's `runs`, on any base head) is the
+ * floor, so a batch that did not fit is not tried again an hour later on the next head. Pure.
+ * @param {{ kind: 'quick'|'full', shares: (number|null)[], Q: number|null, F: number|null, memory?: object|null, now?: number }} x
+ */
+function batchEstimate({ kind, shares = [], Q, F, memory = null, now = Date.now() }) {
+  const picks = Math.min(1, shares.reduce((t, s) => t + (s ?? 1), 0));
+  const measured = kind === 'quick' ? (Q > 0 ? Q * picks : null) : F > 0 ? F : null;
+  const hit = batchRuns(memory)
+    .filter((r) => r.end === 'timeout' && r.kind === kind && r.gate_s > 0 && r.ids.length <= shares.length && ranFor(r, now) < LIMIT_KEEP_MS)
+    .map((r) => r.gate_s);
+  return hit.length ? Math.max(measured ?? 0, ...hit) : measured;
+}
+
+/**
+ * BATCH-CLOG-1: the longest time gates.mjs gives a batch's gate run, and the setting that says so. The batch passes no
+ * --timeout-sec and runs outside the main checkout, so it is gates.mjs's own fallback: gates.timeoutSec, else
+ * baseGate.timeoutSec (0: no limit). A quick gate's budget grows with its pick up to the ceiling (lib/gateBudget.js
+ * applies, capSec), unless gates.timeoutSec is set. Pure.
+ * @returns {{ limitSec: number, setting: string }}
+ */
+function gateLimit(config, kind) {
+  const GBUD = require('./gateBudget.js');
+  const own = config?.gates?.timeoutSec;
+  const setting = own != null ? 'gates.timeoutSec' : 'baseGate.timeoutSec';
+  const limitSec = Number(own ?? config?.baseGate?.timeoutSec) || 0;
+  if (kind === 'quick' && GBUD.applies({ setup: GBUD.setupFrom(config), floorSec: limitSec, source: setting, timeoutOption: null, dynamicFlag: false })) {
+    const cap = GBUD.capSec(config, limitSec);
+    if (cap > limitSec) return { limitSec: cap, setting: 'gates.budgetCeilingSec' };
+  }
+  return { limitSec, setting };
+}
+
+/**
+ * BATCH-CLOG-1: why a batch cannot fit in the gate's time limit (gateLimit), or null when it can or either is not known
+ * (0 and null are no limit). An estimate at the limit is over it: a run that hit the limit measured just that. Pure.
+ */
+function overTimeLimit({ estSec, limitSec, setting = 'gates.timeoutSec' }) {
+  if (!(limitSec > 0) || !(estSec > 0) || estSec < limitSec) return null;
+  return `one gate run takes about ${mins(estSec)}, and ${setting} stops it at ${mins(limitSec)}`;
 }
 
 /**
@@ -1500,11 +1598,13 @@ function batchCost({ shares, Q, F }) {
 
 /**
  * The one verdict line of a plan: `BATCH <ids> (<why>)` or `SOLO <ids> (<why>)`. SOLO when the chain is under minSize or
- * the cost rule says the solo quick gates are cheaper; BATCH otherwise (also when the rule could not be checked). Pure.
+ * the cost rule says the solo quick gates are cheaper, or when the batch gate cannot fit in its time limit (`over`,
+ * overTimeLimit); BATCH otherwise (also when the rule could not be checked). Pure.
  */
-function verdictLine({ ids, cost, minSize = DEFAULTS.minSize }) {
+function verdictLine({ ids, cost, minSize = DEFAULTS.minSize, over = null }) {
   const list = (ids ?? []).join(' ') || '(none)';
   if ((ids ?? []).length < minSize) return `SOLO ${list} (a batch needs ${minSize} in the chain)`;
+  if (over) return `SOLO ${list} (${over})`;
   if (cost?.pays === false) return `SOLO ${list} (${cost.text}: solo quick gates are cheaper)`;
   if (cost?.pays === true) return `BATCH ${list} (${cost.text})`;
   return `BATCH ${list} (one gate run for ${ids.length}; ${cost?.text ?? 'the cost rule was not checked'})`;
@@ -1620,19 +1720,61 @@ function mergeReady(o, f = {}) {
 /** The once-key of a run: the ready ids (sorted) and the base head. Pure. */
 const autoKey = (ids, base) => `${[...(ids ?? [])].sort().join(',')}@${short(base) || '-'}`;
 
+/** BATCH-CLOG-1: the memory's `runs` (batchRunTracker), only the entries with the shape the rules below read. Pure. */
+const batchRuns = (memory) =>
+  (Array.isArray(memory?.runs) ? memory.runs : []).filter((r) => r && typeof r === 'object' && typeof r.base === 'string' && Array.isArray(r.ids));
+
 /**
- * Whether the pulse starts an auto batch run now. Pure.
- * @param {{ threshold: number, ready: string[], lock?: object|null, memory?: { key?: string }|null, base?: string|null }} x
- * @returns {{ start: boolean, key: string|null, state: 'off'|'below'|'running'|'once'|'start', why: string }}
+ * BATCH-CLOG-1: what the batches that ran on this base head and did not land there hold back. The once-key names every
+ * ready task, so one more ready task made a new key and the same packed five ran again; this goes by the packed tasks.
+ *   * all: why no batch starts on this head at all (one hit the time limit, or was stopped): single merges next.
+ *   * out: the tasks that are not batched again on this head. Every task of a run with no verdict (also one whose process
+ *     died), and the tasks of a red run while all of them are still ready (a culprit taken out makes it another batch).
+ *   * noVerdict: whether a task that is ready now was in a run with no verdict. Pure.
+ * @returns {{ all: string|null, out: Set<string>, noVerdict: boolean }}
+ */
+function batchHold(memory, base, ready = []) {
+  const here = batchRuns(memory).filter((r) => r.base === (short(base) || '-'));
+  const names = (r) => (r.ids.length ? `the batch of ${r.ids.join(' ')}` : 'a batch');
+  const whole = here.find((r) => r.end === 'timeout' || r.end === 'stopped');
+  const all = !whole ? null : whole.end === 'timeout' ? `${names(whole)} hit the gate's time limit on this base head` : `${names(whole)} was stopped on this base head`;
+  const red = here.filter((r) => r.end === 'red' && r.ids.every((id) => ready.includes(id)));
+  const open = here.filter((r) => r.end !== 'red');
+  return { all, out: new Set([...red, ...open].flatMap((r) => r.ids)), noVerdict: open.some((r) => r.ids.some((id) => ready.includes(id))) };
+}
+
+/** The reason of the 'single' state for tasks held out of a new batch (batchHold `out`). Pure. */
+const heldOutWhy = (ids) => `${ids.join(' ')} ran in a batch that did not land on this base head`;
+
+/**
+ * Whether the pulse starts an auto batch run now. `ids` is set when the run takes fewer than every ready task. A set
+ * started before on this base head (the memory's key, or one it tried earlier) is not started again. Pure.
+ * @param {{ threshold: number, ready: string[], lock?: object|null, memory?: { key?: string, tried?: string[], runs?: object[] }|null, base?: string|null }} x
+ * @returns {{ start: boolean, key: string|null, state: 'off'|'below'|'running'|'single'|'once'|'start', why: string, ids?: string[] }}
  */
 function autoBatchDecision({ threshold, ready = [], lock = null, memory = null, base = null }) {
   if (!(threshold > 0)) return { start: false, key: null, state: 'off', why: 'merge.autoBatch is 0 (off)' };
+  const hold = batchHold(memory, base, ready);
+  if (hold.all && ready.length && !lock) return { start: false, key: null, state: 'single', why: hold.all, ids: [...ready] };
   if (ready.length <= threshold)
     return { start: false, key: null, state: 'below', why: `${ready.length} ready to merge, a run starts above ${threshold}` };
   const key = autoKey(ready, base);
   if (lock) return { start: false, key, state: 'running', why: `a run is going (pid ${lock.pid ?? '?'} since ${lock.at ?? '?'})` };
-  if (memory?.key === key) return { start: false, key, state: 'once', why: 'a run was started once already for these tasks on this base head' };
-  return { start: true, key, state: 'start', why: `${ready.length} ready to merge, over merge.autoBatch ${threshold}` };
+  const started = (k) => memory?.key === k || (Array.isArray(memory?.tried) && memory.tried.includes(k));
+  if (started(key) && !hold.noVerdict) return { start: false, key, state: 'once', why: 'a run was started once already for these tasks on this base head' };
+  const held = ready.filter((id) => hold.out.has(id));
+  if (!held.length) return { start: true, key, state: 'start', why: `${ready.length} ready to merge, over merge.autoBatch ${threshold}` };
+  const fresh = ready.filter((id) => !hold.out.has(id));
+  if (fresh.length <= threshold) return { start: false, key: null, state: 'single', why: heldOutWhy(held), ids: held };
+  const next = autoKey(fresh, base);
+  if (started(next)) return { start: false, key: next, state: 'once', why: 'a run was started once already for these tasks on this base head', ids: fresh };
+  return { start: true, key: next, state: 'start', why: `${fresh.length} ready to merge, over merge.autoBatch ${threshold}`, ids: fresh };
+}
+
+/** BATCH-CLOG-1: the pulse's line when no batch may start: why, and the single merges in delivery order. Pure. */
+function singleMergesLine({ ready, why, cli = 'ravenseat' }) {
+  const [first, ...rest] = ready;
+  return `NO NEW BATCH: ${why}. Next, one at a time: ${cli} merge ${first} --wait${rest.length ? `, then the same for ${rest.join(' ')}` : ''}.`;
 }
 
 // ---- Auto merge of one (AUTO-MERGE-ONE-1, owner review 16.12) --------------------------------------------------------
@@ -1696,7 +1838,8 @@ function autoReviewed(facts) {
 /**
  * Whether the pulse merges one task by itself now, and which one. `candidates` are the tasks ready to merge (mergeReady),
  * oldest delivery first, each { id, task, tip, gate, blockCode }; `batch` is the auto batch decision's state: only
- * 'below' (at or under merge.autoBatch) leaves room, any other state is the batch's own. The first candidate that passes
+ * 'below' (at or under merge.autoBatch) and 'single' (no new batch on this base head) leave room, any other state is the
+ * batch's own. The first candidate that passes
  * autoOneRefusal and was not started once on this base head (the memory's key or its tried keys) is the one. Pure.
  * @returns {{ start: boolean, id: string|null, tip: string|null, key: string|null, state: 'off'|'batch'|'running'|'once'|'none'|'start', why: string, skips: { id: string, tip: string|null, reason: string }[] }}
  */
@@ -1704,7 +1847,7 @@ function autoOneDecision({ mode = 'off', batch = 'off', maxTracks = 0, candidate
   const out = (state, why, extra = {}) => ({ start: false, id: null, tip: null, key: null, state, why, skips: [], ...extra });
   if (mode !== 'safe' && mode !== 'full') return out('off', 'autonomy.transitions is off');
   if (maxTracks > 0) return out('batch', 'merge.maxTracks decides the batches');
-  if (batch !== 'below') return out('batch', `the auto batch decides (${batch})`);
+  if (batch !== 'below' && batch !== 'single') return out('batch', `the auto batch decides (${batch})`);
   if (lock) return out('running', `a run is going (pid ${lock.pid ?? '?'} since ${lock.at ?? '?'})`);
   const tried = new Set([memory?.key, ...(Array.isArray(memory?.tried) ? memory.tried : [])].filter(Boolean));
   const skips = [];
@@ -2081,6 +2224,7 @@ function triedKeys(prev, key) {
  * Saves the memory of a start; false when it could not be written. HF2-GATE (B2f): it also keeps `tried`, the keys
  * started before on the same base head, so merge.maxTracks can pass over a batch that was run once and start the next
  * full one (lib/batchSlots.js decide) without going back and forth between two of them.
+ * BATCH-CLOG-1: `runs` (batchRunTracker) stays through every write that does not bring its own, a memory given back too.
  */
 function writeAutoMemory(folder, memory) {
   try {
@@ -2090,11 +2234,165 @@ function writeAutoMemory(folder, memory) {
     const prev = readAutoMemory(folder);
     const back = Array.isArray(prev?.tried) && prev.tried.includes(memory?.key);
     const tried = Array.isArray(memory?.tried) || back ? (memory?.tried ?? []) : triedKeys(prev, memory?.key);
-    writeWhole(path.join(folder, AUTO_MEMORY), `${JSON.stringify(tried.length ? { ...memory, tried } : memory, null, 2)}\n`);
+    const { runs: own, ...rest } = memory;
+    const runs = own ?? batchRuns(prev);
+    const out = { ...rest, ...(tried.length ? { tried } : {}), ...(runs.length ? { runs } : {}) };
+    writeWhole(path.join(folder, AUTO_MEMORY), `${JSON.stringify(out, null, 2)}\n`);
     return true;
   } catch {
     return false;
   }
+}
+
+/**
+ * BATCH-CLOG-1: saves the memory of a start and reads it back. false when either fails: the pulse then starts nothing,
+ * since a start nobody remembers would be made again by every pulse.
+ */
+function startMemory(folder, memory, { read = readAutoMemory } = {}) {
+  return writeAutoMemory(folder, memory) && read(folder)?.key === memory.key;
+}
+
+/** How many batch runs the memory keeps. */
+const BATCH_RUNS_KEEP = 20;
+
+/** Puts `entry` in the memory's `runs` (in place of the one with its pid and start), and drops what no rule reads any more. */
+function saveBatchRun(folder, entry, { now = Date.now(), drop = () => false } = {}) {
+  const prev = readAutoMemory(folder) ?? {};
+  const same = (r) => r.pid === entry.pid && r.started === entry.started;
+  const keep = (r) => r.base === entry.base || (r.end === 'timeout' && ranFor(r, now) < LIMIT_KEEP_MS);
+  const runs = [...batchRuns(prev).filter((r) => !same(r) && keep(r)), entry].filter((r) => !drop(r));
+  return writeAutoMemory(folder, { ...prev, runs: runs.slice(-BATCH_RUNS_KEEP) });
+}
+
+/**
+ * BATCH-CLOG-1: `merge --batch` writes its own run in the auto batch's memory, by hand or from the pulse: { base, ids (the
+ * tasks packed now), end, kind, pid, started, gates (gate runs begun), est_s (one gate run), gate_s (a run at the limit) }.
+ * It is written when the run begins (the tasks it may take) and before each gate run, with end 'running', so a run whose
+ * process died is known too. `end`: 'timeout', 'no-verdict' (also when nothing came to a gate), 'red', or 'not-landed' (a green gate that did not land); `landed` removes the entry, and with it the
+ * time limits earlier batches of that gate kind hit (this one fit).
+ */
+function batchRunTracker(folder, { base, kind, estSec = null, pid = process.pid, now = Date.now }) {
+  const entry = { base: short(base) || '-', ids: [], end: 'running', kind, pid, started: new Date(now()).toISOString(), gates: 0, est_s: estSec };
+  let gateAt = null;
+  const save = (x = {}) => saveBatchRun(folder, entry, { now: now(), ...x });
+  return {
+    begin: (ids) => {
+      entry.ids = [...ids];
+      return save();
+    },
+    packed: (ids) => { entry.ids = [...ids]; },
+    gateStarts: () => {
+      gateAt = now();
+      entry.gates++;
+      return save();
+    },
+    gateEnded: (verdict) => {
+      if (verdict?.timeout) entry.gate_s = Math.round((now() - gateAt) / 1000);
+    },
+    end: ({ landed = [], noVerdict = false }) => {
+      entry.end = landed.length ? 'not-landed' : !noVerdict && entry.gates ? 'red' : entry.gate_s != null ? 'timeout' : 'no-verdict';
+      return save();
+    },
+    landed: () => save({ drop: (r) => (r.pid === entry.pid && r.started === entry.started) || (r.end === 'timeout' && r.kind === kind) }),
+  };
+}
+
+/** BATCH-CLOG-1: a batch that has gone over this many times its estimate is an ACTION in the pulse. */
+const BATCH_LATE_FACTOR = 1.5;
+
+/**
+ * BATCH-CLOG-1: how long the batch that holds `lock` (BATCH_RUN_LOCK) has gone against its estimate: one estimate per gate
+ * run it has begun, so a culprit search is not late for being a search. null without a lock or before the run is written. Pure.
+ * @returns {{ text: string, action: string|null }|null}
+ */
+function batchProgress({ lock, memory, now = Date.now(), cli = 'ravenseat' }) {
+  const run = lock ? batchRuns(memory).find((r) => r.pid === lock.pid && r.end === 'running') : null;
+  const gone = ranFor(run, now);
+  if (!run || !Number.isFinite(gone)) return null;
+  const min = (ms) => `${Math.round(ms / 60_000)} min`;
+  const est = run.est_s > 0 ? run.est_s * 1000 * Math.max(1, run.gates ?? 1) : null;
+  const gates = run.gates > 1 ? ` for ${run.gates} gate runs` : '';
+  const text = `the batch of ${run.ids.join(' ')} has gone ${min(gone)} against ${est ? `an estimate of ${min(est)}${gates}` : 'no estimate (no run was measured yet)'}`;
+  const late = est != null && gone > BATCH_LATE_FACTOR * est;
+  return {
+    text,
+    action: late ? `ACTION BATCH LATE: ${text}, over ${BATCH_LATE_FACTOR} times it. Look at its gate log, or stop it: ${cli} merge --batch-stop, then merge one at a time.` : null,
+  };
+}
+
+/** The lock file as it is, whatever its age: null (none), { broken, fresh } or the holder. */
+function rawLock(folder, name, now) {
+  const file = autoLockFile(folder, name);
+  let mtime;
+  try {
+    mtime = fs.statSync(file).mtimeMs;
+    const l = require('./stateFile.js').parseJson(fs.readFileSync(file, 'utf8'));
+    if (Number.isInteger(l?.pid) && l.pid > 0) return { ...l, name };
+  } catch {
+    // error-ignored: no lock file, or one that does not parse (decided below by its time)
+  }
+  return mtime == null ? null : { name, pid: null, fresh: now - mtime < AUTO_FRESH_MS };
+}
+
+/**
+ * BATCH-CLOG-1: `merge --batch-stop`: ends the running batch and frees its locks (AUTO_LOCK, the pulse's run, and
+ * BATCH_RUN_LOCK, the batch in it or one started by hand). Only the pids those locks name, each with its own children
+ * (lib/waitMode.js killRunTree), and only when the pid still is that run: lockAlive with the process's start time, asked
+ * again right before the kill. A start time that cannot be read stops nothing. A holder that is gone: its lock is cleared.
+ * The merge lock is held around the stop, so the batch cannot begin to land meanwhile; when a merge holds it (the batch
+ * lands now), or a batch waits half landed (`readState`), nothing is ended. The base and the tasks are never touched.
+ * I/O is handed in (cli/merge.mjs cmdBatchStop): takeMerge() -> { release } or { held: <who> }, readState() -> the batch's
+ * merge state or null, startTimeOf(pid) -> ms or NaN, kill(pid, { stillOurs }), pause(ms).
+ * @returns {{ code: number, lines: string[] }}
+ */
+function stopBatch({ folder, takeMerge, readState, startTimeOf, kill, pause, now = Date.now(), identity = {}, cli = 'ravenseat', base = 'the base branch', goneMs = 15_000 }) {
+  const locks = [AUTO_LOCK, BATCH_RUN_LOCK].map((name) => rawLock(folder, name, now)).filter(Boolean);
+  if (!locks.length) return { code: 0, lines: ['No batch is running (no batch lock). Nothing was done.'] };
+  if (locks.some((l) => l.pid == null && l.fresh)) return { code: 1, lines: [`NOT STOPPED: a batch is just starting (its lock is not written yet). Run ${cli} merge --batch-stop again in a minute.`] };
+  const ours = (l) => l.pid != null && lockAlive(l.pid, l, { now, ...identity, startTimeOf });
+  const lines = [];
+  const live = [];
+  for (const l of locks) {
+    if (ours(l)) live.push(l);
+    else {
+      // Only while the file still names that holder: a run that took the lock over meanwhile keeps it.
+      if (l.pid != null) releaseAutoLock(folder, { pid: l.pid, name: l.name });
+      else fs.rmSync(autoLockFile(folder, l.name), { force: true });
+      lines.push(`CLEARED: the batch run of pid ${l.pid ?? '?'} no longer runs; its lock ${l.name} was left behind and is cleared.`);
+    }
+  }
+  if (!live.length) return { code: 0, lines };
+  const unknown = live.find((l) => !Number.isFinite(startTimeOf(l.pid)));
+  if (unknown) return { code: 1, lines: [...lines, `NOT STOPPED: the start time of pid ${unknown.pid} could not be read, so it is not sure that it still is the batch. Nothing was ended; run it again.`] };
+  const merge = takeMerge();
+  if (merge.held) return { code: 1, lines: [...lines, `NOT STOPPED: ${merge.held} holds the merge lock, so a merge is landing now. Nothing was ended; run it again when that merge is done.`] };
+  try {
+    if (readState()) return { code: 1, lines: [...lines, `NOT STOPPED: a green batch is part way into ${base}. Nothing was ended; finish it with ${cli} merge --batch --resume.`] };
+    for (const l of live) kill(l.pid, { stillOurs: () => ours(l) });
+    // The start time was checked above; from here a pid that is gone is enough (and cheap to ask).
+    const runs = () => live.filter((l) => lockAlive(l.pid, l, { now, ...identity }));
+    const until = Date.now() + goneMs;
+    while (runs().length && Date.now() < until) pause(100);
+    const left = runs();
+    if (left.length) return { code: 1, lines: [...lines, `NOT STOPPED: pid ${left.map((l) => l.pid).join(', ')} still runs after the stop; its lock stays. Run it again.`] };
+    for (const l of live) releaseAutoLock(folder, { pid: l.pid, name: l.name });
+    const noted = noteStopped(folder, live, now);
+    lines.push(`STOPPED the batch (pid ${live.map((l) => l.pid).join(', ')}) and its own processes; its locks are free. ${base} is as it was, and the tasks stay in review.`);
+    const held = noted ? `No new batch starts by itself on this ${base} head.` : 'The stop could not be noted, so the pulse may start a batch again.';
+    lines.push(`${held} Next, one at a time: ${cli} merge <id> --wait.`);
+    return { code: 0, lines };
+  } finally {
+    merge.release();
+  }
+}
+
+/** The stopped run in the memory: the batch's own entry, else (not written yet) one from the pulse's lock key. false: not noted. */
+function noteStopped(folder, live, now) {
+  const run = batchRuns(readAutoMemory(folder)).find((r) => r.end === 'running' && live.some((l) => l.pid === r.pid));
+  const key = String(live.find((l) => l.name === AUTO_LOCK)?.key ?? '');
+  const cut = key.lastIndexOf('@');
+  const entry = run ?? (cut < 0 ? null : { base: key.slice(cut + 1), ids: key.slice(0, cut).split(',').filter(Boolean), kind: null, pid: live[0].pid, started: new Date(now).toISOString() });
+  return entry ? saveBatchRun(folder, { ...entry, end: 'stopped' }, { now }) : false;
 }
 
 /**
@@ -2343,6 +2641,18 @@ module.exports = {
   landBatchTip,
   readAutoMemory,
   writeAutoMemory,
+  // BATCH-CLOG-1: the runs that did not land, the estimate against the time limit, the running batch, the stop
+  batchEstimate,
+  gateLimit,
+  overTimeLimit,
+  noteStopped,
+  batchHold,
+  heldOutWhy,
+  singleMergesLine,
+  startMemory,
+  batchRunTracker,
+  batchProgress,
+  stopBatch,
   parsePlan,
   soloLine,
   awaitingReceiveReason,

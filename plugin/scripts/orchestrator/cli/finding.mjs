@@ -19,6 +19,10 @@
 //        findings from a review run outside Ravenseat as finding log rows (XR-2); a half row refuses the call.
 //   ravenseat finding lows [--all] [--json]
 //        the deferred Low findings with no recorded outcome, by file and scored (lib/lowFindings.js); --all: every one.
+//   ravenseat finding lows --brief [--scratchpad <dir>]
+//        the periodic review: writes the brief for a read-only agent and names the agent to start (lib/lowsReview.js).
+//   ravenseat finding lows --record <answer file>
+//        its answer: at most 3 proposals, and an outcome per row; a half or unreadable answer changes nothing.
 //   ravenseat finding outcome <F-id> fixed|gone|covered|left --evidence "..."
 //        what became of a deferred Low, as a follow-up row in the finding log.
 // The rules (where it lands, dedup, when it stops being new) are in lib/queueFindings.js. The write goes through
@@ -32,11 +36,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
-  a, BASE, CLI, cut, die, editLogged, git, L, positional, PREFIX, queueBranchId, readPlans, readQueueForPlan, require, TIME_LOG,
-  val, WIDTH,
+  a, BASE, CLI, CONFIG, cut, die, editLogged, git, L, positional, PREFIX, queueBranchId, readPlans, readQueueForPlan, require,
+  TIME_LOG, val, WIDTH,
 } from './context.mjs';
+import { detectedStacks, guardDirOf, guardRecord } from './inspection.mjs';
+import { addTask } from './kickstart.mjs';
 import { editPlans, planAnswer } from './planShared.mjs';
 import { trackBranchHere } from './taskEdit.mjs';
+import { findTranscript } from './tracks.mjs';
 
 const FSRC = require('./lib/findingSources.js');
 
@@ -218,6 +225,212 @@ function findingLows() {
   for (const w of warnings.slice(0, 5)) console.log(`WARNING: ${w}`);
 }
 
+// ---- The periodic Low review (lib/lowsReview.js) ----
+// Its state is a sidecar of the finding log ({ shown, reviewed, brief }): lost or broken, the review is only due earlier.
+const lowsStateFile = () => `${require('./lib/findingLog.js').fileOf(null)}.lows.idx`;
+function readLowsState() {
+  try {
+    const s = require('./lib/stateFile.js').parseJson(fs.readFileSync(lowsStateFile(), 'utf8'));
+    return s && typeof s === 'object' && !Array.isArray(s) ? s : {};
+  } catch {
+    return {}; // error-ignored: no review yet, or a broken sidecar
+  }
+}
+const saveLowsState = (state) => require('./lib/store/fileBackend.js').writeText(lowsStateFile(), `${JSON.stringify(state)}\n`);
+
+/**
+ * The pulse's line when a Low review is due, at most every 2 days; never throws. The owner answered on
+ * LOW-FINDINGS-REVIEW-1 that it starts by itself, so the line tells the orchestrator to start the agent.
+ */
+export function lowsReviewLineNow() {
+  try {
+    const LR = require('./lib/lowsReview.js');
+    const state = readLowsState();
+    const now = Date.now();
+    if (LR.pausedReview({ state, now })) return null;
+    const { rows } = require('./lib/findingLog.js').read(null, { since: state.reviewed ?? null, includeArchive: true });
+    const due = LR.dueReview({ rows, state, now });
+    if (!due) return null;
+    saveLowsState({ ...state, shown: new Date(now).toISOString() });
+    return LR.dueLine(due, CLI);
+  } catch (e) {
+    return `(The Low review check failed: ${e?.message ?? e}. See ${CLI} finding lows.)`;
+  }
+}
+
+/** The answers of the reviewers of a task, by reviewer type, from their transcripts; [] when none is left. */
+function reviewerAnswers() {
+  const TK = require('./lib/timeCost.js');
+  const { readLines } = require('./lib/clients/claude/transcript.js');
+  const seen = new Map();
+  const answer = (agent) => {
+    if (!seen.has(agent)) {
+      let text = null;
+      try {
+        const file = findTranscript(agent);
+        text = file ? L.lastAnswer(TK.transcriptDigest(readLines(file)).text) : null;
+      } catch {
+        // error-ignored: a transcript that is gone or unreadable; the brief then says the text is cut
+      }
+      seen.set(agent, text);
+    }
+    return seen.get(agent);
+  };
+  return (task, item) => {
+    const type = String(item ?? '').split('#')[0];
+    return (task?.cost?.agents ?? []).filter((x) => x?.agent && x.type === type).map((x) => answer(x.agent)).filter(Boolean);
+  };
+}
+
+/**
+ * `ravenseat finding lows --brief [--scratchpad <dir>]`: writes the brief for the read-only agent (the researcher: it may
+ * write its answer file in the scratchpad) and names the agent to start. Changes no finding and no task.
+ */
+function lowsBrief() {
+  const LR = require('./lib/lowsReview.js');
+  const given = val('--scratchpad') ?? process.env.QUEUE_SCRATCHPAD;
+  if (!given) die(`Use: ${CLI} finding lows --brief --scratchpad <folder> (or QUEUE_SCRATCHPAD)`);
+  const base = BASE ?? 'HEAD';
+  const sha = git(['rev-parse', base])?.trim();
+  if (!sha) die(`No brief written: git does not know ${base}.`);
+  const { rows } = require('./lib/findingLog.js').read(null, { includeArchive: true });
+  const tasks = readQueueForPlan().tasks ?? [];
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+  const groups = LR.pickGroups({ rows, tasks });
+  if (!groups.length) {
+    console.log('No deferred Low finding to review.');
+    return;
+  }
+  const answersOf = reviewerAnswers();
+  for (const r of groups.flatMap((g) => g.rows)) {
+    const task = byId.get(r.task);
+    const kept = (task?.review_items ?? []).find((x) => x.key === r.item)?.text ?? r.excerpt;
+    Object.assign(r, LR.fullText(kept, String(kept).endsWith('…') ? answersOf(task, r.item) : []));
+  }
+  const at = new Date().toISOString();
+  const run = `LR-${at.slice(0, 19).replace(/[-:]/g, '').replace('T', '-')}`;
+  const scratch = path.resolve(given);
+  const brief = path.join(scratch, `lows-review-${run}.md`);
+  const answerFile = path.join(scratch, `lows-review-${run}-answer.txt`);
+  fs.mkdirSync(scratch, { recursive: true });
+  fs.writeFileSync(brief, LR.briefText({ run, groups, answerFile, base, sha, cli: CLI }));
+  const picked = groups.flatMap((g) => g.rows);
+  saveLowsState({ ...readLowsState(), brief: { run, at, sha, rows: picked.map(({ id, text }) => ({ id, text })) } });
+  const cutRows = picked.filter((r) => !r.whole).length;
+  console.log(`LOWS REVIEW ${run}: ${picked.length} finding(s) in ${groups.length} file(s)${cutRows ? `; ${cutRows} with a cut text (the reviewer's report was not found)` : ''}.`);
+  console.log(`  Start one agent: subagent_type ${require('./lib/projectRoot.js').agentRef('researcher')}, prompt: Read ${brief} and follow it. You may write only ${answerFile}.`);
+  console.log(`  When it has answered: ${CLI} finding lows --record ${answerFile}`);
+}
+
+/**
+ * `ravenseat finding lows --record <file>`: the agent's answer. Checked as a whole first; one bad or missing row writes
+ * nothing. Then at most 3 proposals, a note on the rest tasks still waiting, and the outcome per row. A record that was
+ * stopped half way can be run again: a task it already added is found by its source, a recorded row is skipped.
+ */
+function lowsRecord() {
+  const LR = require('./lib/lowsReview.js');
+  const FLOG = require('./lib/findingLog.js');
+  const file = val('--record');
+  if (!file || file.startsWith('--')) die(`Use: ${CLI} finding lows --record <answer file>`);
+  const state = readLowsState();
+  const brief = state.brief;
+  if (!brief?.run || !Array.isArray(brief.rows)) die(`Nothing written: no Low review waits for an answer (${CLI} finding lows --brief starts one).`);
+  let text;
+  try {
+    text = fs.readFileSync(path.resolve(file), 'utf8');
+  } catch (e) {
+    die(`Nothing written: cannot read ${file} (${e?.code ?? e?.message ?? e}).`);
+  }
+  const queue = readQueueForPlan();
+  const tasks = queue.tasks ?? [];
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+  const sizes = new Map();
+  const linesOf = (f) => {
+    if (!sizes.has(f)) {
+      const blob = git(['cat-file', 'blob', `${brief.sha}:${f}`]);
+      sizes.set(f, blob == null ? null : blob.replace(/\n$/, '').split('\n').length);
+    }
+    return sizes.get(f);
+  };
+  const { answers, errors } = LR.parseAnswer(text, { run: brief.run, ids: brief.rows.map((r) => r.id), linesOf, taskOf: (id) => byId.get(id) ?? null });
+  if (errors.length) {
+    for (const e of errors.slice(0, 20)) console.log(`REJECTED ${e}`);
+    die(`Nothing written: ${errors.length} problem(s) in the answer. Have the agent correct ${file}, then run this again.`);
+  }
+
+  // The rows as they are now: a row recorded by hand since the brief keeps that outcome.
+  const all = require('./lib/lowFindings.js').lowFindings({ rows: FLOG.read(null, { includeArchive: true }).rows, tasks });
+  const now = new Map(all.groups.flatMap((g) => g.rows).map((r) => [r.id, r]));
+  const texts = new Map(brief.rows.map((r) => [r.id, r.text]));
+  const order = new Map(brief.rows.map((r, i) => [r.id, i]));
+  const open = answers
+    .filter((x) => now.has(x.id))
+    .sort((x, y) => order.get(x.id) - order.get(y.id))
+    .map((x) => ({ ...x, from: now.get(x.id).task, item: now.get(x.id).item, text: texts.get(x.id), held: now.get(x.id) }));
+  const before = LR.madeBefore(brief.run, tasks);
+  const movedTo = new Map(before.flatMap((t) => t.rows.map((id) => [id, t.id])));
+  const fixes = open.filter((x) => x.verdict === 'fix' && !movedTo.has(x.id));
+  const busy = fixes.filter((x) => LR.BUSY.has(x.held.held_status));
+
+  const KBG = require('./lib/knownBugGate.js');
+  const plan = LR.planTasks({
+    fixes: fixes.filter((x) => !busy.includes(x)),
+    slots: LR.MAX_TASKS - before.length,
+    gateFree: (name) => !before.length && KBG.decide({ title: name.replace(/-/g, ' '), tasks, mode: 'propose' }).action === 'add',
+  });
+  const lite = CONFIG.mode === 'lite';
+  const ids = [...tasks.map((t) => t.id), ...Object.keys(queue.archived ?? {})];
+  const failed = [];
+  for (const p of plan.tasks) {
+    const id = LR.nextId(ids);
+    const source = byId.get(p.rows[0].from);
+    const place = {
+      ...(source?.project && Object.hasOwn(queue.projects ?? {}, source.project) ? { project: source.project } : {}),
+      domain: source?.domain ?? 'general',
+      feature: source?.feature ?? 'Review rest',
+    };
+    const gateTask = p.gate
+      ? KBG.gateTask({
+          id, title: p.gate.replace(/-/g, ' '), from: p.rows[0].from, where: `${p.rows[0].file}:${p.rows[0].line}`,
+          record: guardRecord(), stacks: detectedStacks(), guardDir: guardDirOf(),
+        })
+      : null;
+    const r = addTask(LR.proposal({ id, run: brief.run, plan: p, place, lite, gateTask }));
+    if (!r.ok) {
+      failed.push(`${id}: ${r.output}`);
+      continue;
+    }
+    ids.push(id);
+    for (const x of p.rows) movedTo.set(x.id, id);
+    console.log(`PROPOSED ${id}${p.gate ? ' (a gate)' : ''}: ${p.rows.length} finding(s), ${p.files.length} file(s). ${CLI} approve ${id} lets it be built, ${CLI} cancel ${id} declines it.`);
+  }
+
+  // A fix row that got no task keeps no outcome, so it is offered again.
+  const settled = open.filter((x) => x.verdict !== 'fix' || movedTo.has(x.id));
+  const said = (x) =>
+    x.verdict === 'fix' ? `moved to ${movedTo.get(x.id)}` : x.verdict === 'covered' ? `covered by ${x.task}` : x.verdict === 'gone' ? `gone, see ${x.file}:${x.line}` : 'left as it is';
+  const notes = settled.map((x) => ({ ...x, said: said(x) }));
+  if (notes.length) editLogged('low-review', (q) => LR.noteRestTasks(q.tasks, brief.run, notes, new Date().toISOString()));
+  try {
+    for (const x of settled) {
+      if (x.verdict === 'fix') FLOG.setOutcome(null, x.id, 'covered', movedTo.get(x.id));
+      else if (x.verdict === 'covered') FLOG.setOutcome(null, x.id, 'covered', x.task);
+      else FLOG.setOutcome(null, x.id, x.verdict === 'gone' ? 'gone' : 'left', `${x.file}:${x.line} ${x.why}`);
+    }
+  } catch (e) {
+    die(`Stopped half way (${e?.message ?? e}). Run the same command again: it goes on from here.`);
+  }
+  saveLowsState({ shown: state.shown, reviewed: brief.at });
+  for (const f of failed) console.log(`NOT PROPOSED ${f}`);
+  if (failed.length) process.exitCode = 1;
+  const per = (v) => settled.filter((x) => x.verdict === v).length;
+  const waiting = fixes.filter((x) => !movedTo.has(x.id)).length;
+  console.log(
+    `LOWS REVIEW ${brief.run} recorded: ${per('fix')} moved to a proposal, ${per('gone')} gone, ${per('covered')} covered, ${per('leave')} left` +
+      `${waiting ? `; ${waiting} to fix stay unknown for a later review (${busy.length} in a running task)` : ''}.`,
+  );
+}
+
 /**
  * `ravenseat finding outcome <F-id> fixed|gone|covered|left --evidence "..."`: what became of a deferred Low. The commit
  * of `fixed` must be on the base branch and the task of `covered` must exist, so a guess is not recorded as a fact.
@@ -245,7 +458,8 @@ function findingOutcome() {
 }
 
 /**
- * The finding log is the owner's record: `finding log`, `finding outcome` and `finding stages --apply` write it directly, so they refuse
+ * The finding log is the owner's record: `finding log`, `finding outcome`, `finding stages --apply` and the Low review
+ * (`finding lows --brief|--record`) write it or its state directly, so they refuse
  * inside a track worktree, the same way closing a review item does (cli/reviewItem.mjs). A track reports with
  * `ravenseat finding "<title>"`, and the stages dry run only reads. No setting: it stops nothing a track needs.
  */
@@ -256,12 +470,13 @@ function refuseInTrack(what) {
 
 /** `ravenseat finding` (the usage is at the top of queue.mjs). */
 export function cmdFinding() {
-  if (a[1] === 'log' || a[1] === 'outcome' || (a[1] === 'stages' && a.includes('--apply'))) refuseInTrack(`${CLI} finding ${a[1]}`);
+  const writesLows = a[1] === 'lows' && (a.includes('--brief') || a.includes('--record'));
+  if (a[1] === 'log' || a[1] === 'outcome' || writesLows || (a[1] === 'stages' && a.includes('--apply'))) refuseInTrack(`${CLI} finding ${a[1]}`);
   if (a[1] === 'list') return findingList();
   if (a[1] === 'stages') return findingStages();
   if (a[1] === 'stats') return findingStatsCmd();
   if (a[1] === 'log') return findingLogCmd();
-  if (a[1] === 'lows') return findingLows();
+  if (a[1] === 'lows') return a.includes('--brief') ? lowsBrief() : a.includes('--record') ? lowsRecord() : findingLows();
   if (a[1] === 'outcome') return findingOutcome();
   const title = a[1];
   const usage = `${CLI} finding "<title>" [--detail "..."] [--task <id>] [--cause <id>[,<id>]] [--files a,b] [--project <pid>]`;

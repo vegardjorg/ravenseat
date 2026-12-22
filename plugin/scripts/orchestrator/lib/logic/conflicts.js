@@ -73,9 +73,12 @@ function readsMode() {
  * A read overlap between a candidate and an active task, or null. Both ways: the candidate reads a file the active task
  * owns (and is changing), or the candidate would change a file the active task reads. Two readers never overlap, and
  * `reads` never counts as ownership anywhere else (the merge guard, the hints and the ranking only look at owned_files).
+ * `sameRound`: `active` was chosen in this round (selectNext) and starts together with the candidate, so its reads count
+ * although it still has the status waiting.
+ * @param {{ sameRound?: boolean }} [opts]
  * @returns {{ type: 'reads', name: string, with: string, text: string } | null}
  */
-function readsPart(candidate, active, ownerText = () => active.id) {
+function readsPart(candidate, active, ownerText = () => active.id, { sameRound = false } = {}) {
   for (const f of candidate.reads ?? []) {
     for (const g of claimOf(active)) {
       if (fileOverlap(f, g))
@@ -85,7 +88,7 @@ function readsPart(candidate, active, ownerText = () => active.id) {
   // HF-5 (flow audit 12.12): the active task's reads matter only while it still works (running or picked). A task in
   // review or waiting for a fix round has read what it needed; its reads no longer hold back a new start. (The other way
   // round stays: a file a task in review owns is still being changed until it merges.)
-  const working = active.status === 'running' || active.status === 'picked';
+  const working = sameRound || active.status === 'running' || active.status === 'picked';
   for (const f of working ? (active.reads ?? []) : []) {
     for (const g of candidate.owned_files ?? []) {
       if (fileOverlap(f, g))
@@ -325,7 +328,8 @@ function softConflictFiles(paths, c = cfg()) {
  * one task could own a file while another listed the same path in shared_patch, and both ran at once. With
  * ownership.sharedPatchCollides (the default) a shared_patch path that overlaps the other task's owned_files is a file
  * conflict, both ways. A shared_patch entry that is a function name matches no owned path, so it changes nothing.
- * @param {{ sharedPatchCollides?: boolean }} [opts] overrides the config value
+ * @param {{ sharedPatchCollides?: boolean, sameRound?: boolean }} [opts] sharedPatchCollides overrides the config value;
+ *   sameRound: both tasks start in one round (readsPart)
  * @returns {{ type: 'file'|'db'|'patch'|'hotspot'|'reads', name: string, with: string, text: string } | null}
  */
 function conflictPart(candidate, active, opts = {}) {
@@ -411,7 +415,7 @@ function conflictPart(candidate, active, opts = {}) {
   }
   // Read ownership (`reads`): last, so a real ownership conflict is named first. Only in "wait" mode.
   if (readsMode() === 'wait') {
-    const r = readsPart(candidate, active, ownerText);
+    const r = readsPart(candidate, active, ownerText, opts);
     if (r) return r;
   }
   return null;

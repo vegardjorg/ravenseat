@@ -855,7 +855,7 @@ describe('Statistics sub-tabs (ST-C)', () => {
 
     it('every card "?" names a help text in helptexts.js; the removed cache expiry chart left no key behind', () => {
       const keys = [...new Set([...source.matchAll(/'(stat\.card\.[A-Za-z]+)'/g)].map((m) => m[1]))];
-      expect(keys.sort()).toEqual(['stat.card.gates', 'stat.card.models', 'stat.card.reviewers']);
+      expect(keys.sort()).toEqual(['stat.card.models']);
       for (const k of keys) expect(helpSource, k).toContain(`'${k}': {`);
       expect(helpSource).not.toContain('stat.chart.cacheExpiry');
     });
@@ -914,6 +914,10 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
       return null;
     },
   };
+  // STATS-QA-UI-2: the charts build SVG nodes; these are the same plain objects, with textContent kept as the text.
+  Object.assign(doc, {
+    createElementNS: (_ns: string, tag: string) => Object.defineProperty(el(tag, {}), 'textContent', { set(v: string) { this.attr.text = v; } }),
+  });
   // eslint-disable-next-line no-new-func
   const S = new Function(
     'el',
@@ -924,7 +928,8 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
     'getStatistics',
     'window',
     'document',
-    `${source}\nreturn { topRow, statFocusLine, attentionStrip, attentionItems, statHead, statDays, setStatDays, refocusWindow, efficiencySectionOf, qualitySectionOf, statDuration, ATTENTION_ITEMS, sectionTargets, statSectionId, statSectionTab, openStatTab, statState, statUpdating, statLoading, statWaiting, partSections, statTabNow, statTabList, refocusTab, concurrencyTooFew };`,
+    'helpText',
+    `${source}\nreturn { topRow, statFocusLine, attentionStrip, attentionItems, statHead, statDays, setStatDays, refocusWindow, efficiencySectionOf, qualitySectionOf, machineSectionOf, statDuration, ATTENTION_ITEMS, sectionTargets, statSectionId, statSectionTab, openStatTab, statState, statUpdating, statLoading, statWaiting, partSections, statTabNow, statTabList, refocusTab, concurrencyTooFew };`,
   )(
     el,
     (id: string) => el('button', { class: 'room-help', 'data-toggletip-id': id }),
@@ -934,6 +939,7 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
     () => calls.push('fetch'),
     { addEventListener: () => {} },
     doc,
+    (id: string) => HELP_TEXTS[id] ?? null,
   ) as Record<string, any>;
 
   beforeEach(() => {
@@ -1123,7 +1129,7 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
   });
 
   // STATS-QA-UI-1: the Quality and autonomy tab answers one question per card, through the tab's real builder.
-  describe('the Quality tab: question groups 1, 3 and 4 and the brief table', () => {
+  describe('the Quality tab: the five question groups and the brief table', () => {
     const rft = {
       rate_pct: 80, right: 8, merged: 10, defects: 1, defects_per_10: 1, interventions: 2, interventions_known: 9, interventions_per_10: 2.2,
       reasons: { fix_round: 5, qa_deviation: 1, reopened: 0, reverted: 0, defect: 2 },
@@ -1253,11 +1259,141 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
       expect(all(quality({ briefs: { groups: [], rows: [] } }), (x) => x.id === 'stat-section-briefs')).toEqual([]);
     });
 
-    it('the catch report no longer repeats the silent gates and the sources', () => {
-      const lines = ['Findings in the last 14 days: 3.', 'Silent gates: none.', 'By source: review 3.'];
-      const tab = quality({ quality: { findings: { sources: [{ source: 'review', H: 1, M: 1, L: 1 }] }, catches: { lines } } });
-      expect(text(tab)).toContain(lines[0]);
-      expect(text(tab)).not.toMatch(/Silent gates|By source/);
+    // STATS-QA-UI-2: groups 2 and 5.
+    const CATCH = 'Is review catching real faults?';
+    const CHECKS = 'Are the checks worth their time?';
+    const reviewer = (type: string, runs: number, with_findings: number, fixes: number) => ({ type, runs, with_findings, fixes, dismissed: Math.max(0, with_findings - fixes) });
+    const reviewers = (attributed: number, fix_rounds: number) => ({
+      reviewers: { rows: [reviewer('reviewer-idle', 20, 4, 0), reviewer('reviewer-core', 12, 5, 3), reviewer('reviewer-new', 9, 0, 0), reviewer('triage', 40, 0, 0)], attributed, fix_rounds, hints: ['reviewer-idle: 0 fixes in 20 runs'] },
+    });
+    const catches = (over: Record<string, any> = {}) => ({
+      findings: { sources: [{ source: 'review', H: 1, M: 1, L: 900 }], deferred: 6, deferredFixed: 4 },
+      gates: {
+        runs: 190, minRuns: 50, neverRed: ['guards', 'young'],
+        commands: [
+          { command: 'suite', runs: 60, red: 2, flaky: 0, p50: 300, p95: 900 },
+          { command: 'guards', runs: 50, red: 0, flaky: 0, p50: 35, p95: 60 },
+          { command: 'young', runs: 49, red: 0, flaky: 0, p50: 5, p95: 6 },
+          { command: 'e2e', runs: 31, red: 1, flaky: 3, p50: 5, p95: 6 },
+        ],
+        flakyFiles: { runs: 1, top: [{ file: 'a.test.ts', count: 3 }] },
+        load: { state: 'ok', rows: [{ command: 'suite', loadNow: 3, loadCalm: 1, reading: 'busy' }] },
+      },
+      catches: {
+        lines: ['Findings in the last 14 days: 3.', 'Silent gates: none.'],
+        numbers: {
+          stages: [{ stage: 'track-gate', hm: 14, low: 0 }, { stage: 'review', hm: 9, low: 1600 }, { stage: 'unknown', hm: 0, low: 2 }],
+          onlyReview: { rows: 3, classes: [{ class: 'access-control', H: 1, M: 2, tasks: 2 }] },
+          slipped: { rows: 1, low: 2, items: [{ id: 'F-9', stage: 'ci', class: 'other', task: 'T1' }] },
+          gates: {
+            minRuns: 50, silent: ['guards'],
+            commands: [{ command: 'suite', runs: 60, catches: 2, secondsPerCatch: 8340 }, { command: 'guards', runs: 50, catches: 0, secondsPerCatch: null }],
+          },
+          attribution: { attributed: 3, fix_rounds: 6, share: 0.5 },
+        },
+      },
+      ...over,
+    });
+    const chart = (n: Node, title: string) => all(n, (x) => x.tag === 'figure' && text(byClass(x, 'graph-title')[0]) === title)[0];
+    const bars = (n: Node, css: string) => all(n, (x) => x.tag === 'rect' && x.attr.class === css).length;
+    const fold = (n: Node, title: string) => all(n, (x) => x.tag === 'details' && text(x.children[0]) === title)[0];
+    const FAULTS = 'Where faults were caught';
+    const PAYS = 'Which reviewers pay off';
+    // Words that would call a check or a reviewer useless, or advise removing one.
+    const HARSH = /useless|never pays|worthless|no fix in|remove|turn (it )?off|drop it|\bdelete\b/i;
+
+    it('Where faults were caught: one bar per stage counts High and Medium only; Low is in the closed table', () => {
+      const tab = card(quality({ quality: catches() }), CATCH);
+      const c = chart(tab, FAULTS);
+      expect(bars(c, 's-gate')).toBe(2);
+      expect(text(c)).toContain('Track checks');
+      expect(text(c)).not.toContain('1,600');
+      expect(byClass(c, 'value').map(text)).toEqual(['14', '9', '0']);
+      const f = fold(tab, 'Stage numbers');
+      expect(f.attr.open).toBeNull();
+      expect(rows(f)).toEqual([['Stage', 'High and medium', 'Low'], ['Track checks', '14', '0'], ['Review', '9', '1,600'], ['Unknown', '0', '2']]);
+      expect([value(tab, 'Only review caught'), value(tab, 'Slipped past green checks'), value(tab, 'Deferred findings fixed')]).toEqual(['3', '1', '4 of 6']);
+      expect(figure(tab, 'Slipped past green checks')!.attr['data-tip']).toContain('2 low');
+      expect(text(tab)).not.toMatch(/Findings in the last|Silent gates|By source|Hint:/);
+      expect(rows(fold(tab, 'Findings by source and level'))[1]).toEqual(['review', '1', '1', '900']);
+    });
+
+    it('Which reviewers pay off: a bar per reviewer, a stamp from 10 runs without a fix, and triage is not drawn', () => {
+      const tab = card(quality({ quality: catches(), flow: reviewers(3, 6) }), CATCH);
+      const c = chart(tab, PAYS);
+      expect(byClass(c, 'value').map(text)).toEqual(['20 runs (no fix in 20 runs)', '12 runs, 3 fixes', '9 runs, 0 fixes']);
+      expect([bars(c, 's-fix'), bars(c, 's-review'), bars(c, 's-input')]).toEqual([1, 2, 3]);
+      expect(text(tab)).not.toContain('triage');
+      expect(rows(fold(tab, 'Reviewer numbers'))).toEqual([
+        ['Reviewer', 'Runs', 'With findings', 'Led to a fix', 'Dismissed'],
+        ['reviewer-idle', '20', '4', '0', '4'],
+        ['reviewer-core', '12', '5', '3', '2'],
+        ['reviewer-new', '9', '0', '0', '0'],
+      ]);
+      // A name too long for its room is cut, with the whole name as the tip.
+      const long = 'reviewer-with-a-very-long-name';
+      const cut = all(quality({ flow: { reviewers: { rows: [reviewer(long, 6, 2, 1)], attributed: 1, fix_rounds: 1 } } }), (x) => x.tag === 'text' && x.attr['data-tip'] === long)[0];
+      expect(text(cut)).toMatch(/^reviewer-with-.*…$/);
+      // Triage alone is no reviewer, so there is no card for it.
+      expect(card(quality({ flow: { reviewers: { rows: [reviewer('triage', 40, 0, 0)], attributed: 0, fix_rounds: 0 } } }), CATCH)).toBeUndefined();
+    });
+
+    it('2 of 384 fix rounds linked: one status line, no stamps and no bars, and neutral words in both cards', () => {
+      const tab = quality({ quality: catches(), flow: reviewers(2, 384) });
+      const c = card(tab, CATCH);
+      expect(text(c)).toContain('Only 2 of 384 fix rounds linked to a reviewer');
+      expect(text(c)).toContain('0 tracked fixes');
+      expect(chart(c, PAYS)).toBeUndefined();
+      expect([bars(c, 's-fix'), bars(c, 's-review')]).toEqual([0, 0]);
+      expect(rows(fold(c, 'Reviewer numbers'))[0]).toEqual(['Reviewer', 'Runs', 'With findings', 'Tracked fixes']);
+      expect(rows(card(tab, CHECKS))[2].at(-1)).toBe('verify red-case test');
+      expect(text(tab)).not.toMatch(HARSH);
+    });
+
+    it('a small project with few linked fix rounds, or none at all, gets the same neutral text', () => {
+      for (const [n, of, line] of [[0, 3, 'Only 0 of 3 fix rounds linked to a reviewer'], [0, 0, 'No fix round to link to a reviewer yet']] as [number, number, string][]) {
+        const tab = quality({ quality: catches(), flow: reviewers(n, of) });
+        expect(text(card(tab, CATCH)), line).toContain(line);
+        expect(chart(tab, PAYS)).toBeUndefined();
+        expect(text(tab)).not.toMatch(HARSH);
+      }
+      // A quarter is enough: the limit itself draws the bars.
+      expect(chart(quality({ quality: catches(), flow: reviewers(1, 4) }), PAYS)).toBeDefined();
+      // The "?" texts of the two cards never advise removing anything either.
+      for (const k of ['stat.qa.review', 'stat.qa.checks', 'stat.qa.verdict']) expect(JSON.stringify(HELP_TEXTS[k]), k).not.toMatch(HARSH);
+    });
+
+    it('the checks table: 8340 s per catch reads 2.3 h, silent only from 50 runs, flaky; two short lines', () => {
+      const tab = card(quality({ quality: catches(), flow: { ...reviewers(3, 6), gatesTwice: { merges: 15, ran_again: 2, text: 'The long sentence.' } } }), CHECKS);
+      expect(rows(tab)).toEqual([
+        ['Command', 'Runs', 'Red', 'Flaky', 'Typical', 'Slow', 'Per catch', 'Verdict'],
+        ['suite', '60', '2', '0', '300 s', '900 s', '2.3 h', ''],
+        ['guards', '50', '0', '0', '35 s', '60 s', '-', 'silent'],
+        ['young', '49', '0', '0', '5 s', '6 s', '-', ''],
+        ['e2e', '31', '1', '3', '5 s', '6 s', '-', 'flaky'],
+      ]);
+      expect(text(tab)).toContain('Checks run twice: 2 of 15 merges');
+      expect(text(tab)).toContain('Flaky files: a.test.ts (3)');
+      expect(text(tab)).not.toMatch(/Never red in|The long sentence/);
+      expect(all(tab, (x) => x.attr['data-toggletip-id'] != null).map((x) => x.attr['data-toggletip-id'])).toEqual(['stat.qa.checks']);
+    });
+
+    it('the check load is gone from Quality and drawn on Machine and health, from the machine part', () => {
+      const load = catches().gates.load;
+      expect(text(quality({ quality: catches() }))).not.toMatch(/x 3 now|Load, the latest/);
+      const spread = { p50: 1, p95: 2, n: 5 };
+      const machine = (gateLoad?: unknown) =>
+        text(S.machineSectionOf({ windowDays: 14, sections: { settings: {}, machine: { load: [], gateWait: [], waitAll: spread, gateAll: spread, byConcurrency: [], gateLoad } } }));
+      expect(machine(load)).toContain('suite: x 3 now, x 1 calm; a busy machine, not a slower check.');
+      expect(machine({ state: 'error' })).toContain('Could not build the check load');
+      expect(machine()).not.toContain('Load, the latest');
+    });
+
+    it('a broken group 2 or 5 says so in its own card, and the other groups still draw', () => {
+      const broken = catches();
+      const tab = quality({ quality: { ...broken, catches: { numbers: { ...broken.catches.numbers, stages: [null] } }, gates: { ...broken.gates, commands: null } } });
+      expect(titles(tab).filter((x) => [LAND, CATCH, RUNS, STOPS, CHECKS].includes(x))).toEqual([LAND, CATCH, RUNS, STOPS, CHECKS]);
+      for (const title of [CATCH, CHECKS]) expect(text(card(tab, title))).toContain('Could not draw this part; reload the board.');
     });
   });
 
