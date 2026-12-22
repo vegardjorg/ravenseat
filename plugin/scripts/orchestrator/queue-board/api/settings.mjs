@@ -276,7 +276,8 @@ async function settingsStats(ctx) {
 
 /**
  * GET /api/settings. BOARD-SETTINGS-UX-1: the tidy count (data/setup.mjs tidySummary: git status in every worktree,
- * about 2.7 s on this repo whenever its five-minute cache is cold) no longer holds the answer. The full answer says
+ * about 2.7 s on this repo whenever its five-minute cache is cold) no longer holds the answer, nor the server: it runs
+ * in a worker thread, so every other request is answered meanwhile. The full answer says
  * `tidy: { pending: true, command }`, and GET /api/settings?part=tidy sends `{ ok, tidy }` alone, which the board asks
  * for after it has drawn the rows (board/settings.js settingsLater). BOARD-SETTINGS-SPEED-2: the same for the
  * statistics (4.5 s cold, every other part under 20 ms): `stats: { pending: true }` and `usageToday: null`, and
@@ -301,7 +302,11 @@ function getSettings(ctx, req, res, url) {
     const config = KK.config({ fresh: true });
     // The dispatch behind the Models card reads models.<agent> through the logic's own copy: forget that one too.
     L.resetConfig();
-    if (part === 'tidy') return json(res, 200, { ok: true, tidy: tidySummary(queue, config) });
+    if (part === 'tidy')
+      return Promise.resolve(tidySummary(queue, config)).then(
+        (tidy) => json(res, 200, { ok: true, tidy }),
+        (e) => json(res, 503, { ok: false, message: `Could not count what tidy would remove (${e?.code ?? e?.message ?? 'unknown error'}).` }),
+      );
     const mode = config.mode === 'lite' ? 'lite' : 'full';
     const migrations = !!config.migrations?.folder;
     return json(res, 200, {

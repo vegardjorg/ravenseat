@@ -2011,7 +2011,8 @@ function registryField(r, d, labels) {
 // Fix round 1 (design review M2, L6): a first sentence that is only a note ("Off by default.", "Needs gates.redOnBase,
 // ...", "Empty = the quick gates.") does not say what the row does, so the short line is the first sentence that does;
 // the note goes behind the "?" (the default is there, and "Has effect only when" shows a need). With keepOff (a row
-// that can weaken a guard) the "Off: ..." sentences, what turning it off costs, stay in sight as `off`.
+// that can weaken a guard) the "Off: ..." sentences, what turning it off costs, come back apart as `off`: a line of their
+// own in the fold (BOARD-SETTINGS-UX-1; the owner asked for less text in sight, and the weakening dialog says it again).
 const HELP_NOTE = /^(?:(?:On|Off) by default\.|Needs [^ ]+[ ,.]|Empty = )/;
 // Fix round 2 (L1): only "Off: ..." and "Off (default): ..." say what off costs; "Off by default, like ...", "Off in
 // lite" and "Off also hides those." are not that, and stay behind the "?".
@@ -2040,7 +2041,7 @@ const helpOpen = new Set();
  * SU-2 (UX user stories, recommendation 5): a "?" button with aria-expanded and aria-controls, opening an inline region
  * under the row (no hover tooltip, so keyboard, touch and screen readers reach it). Returns { button, region }; the
  * region holds the rest of the explanation, the values and where it is saved. Friction: none; one click more to read
- * the long text, while the short line, the warnings and the control stay in sight. No setting: the help is the same for
+ * the long text, while the short line, the marks (Weakened, No effect now) and the control stay in sight. No setting: the help is the same for
  * everyone and costs no tokens.
  */
 // BOARD-SETTINGS-UX-1: nothing to fold gives { button: null, region: null }, so a row with no more help has no "?" and

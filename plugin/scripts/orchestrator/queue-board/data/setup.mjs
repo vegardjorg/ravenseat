@@ -3,7 +3,7 @@
 //
 // The update banner (the installed version read once at start, the published one fetched at most once a day,
 // updateNotice for the state), the setup panel of GET /api/settings (migrations, orchestrator, models, install, hooks
-// and skills), the tidy line (cached five minutes) and readJson. UXD-5 (G-11): update.drift, setup.duplicateHooks and
+// and skills), the tidy line (counted in a worker thread, cached five minutes) and readJson. UXD-5 (G-11): update.drift, setup.duplicateHooks and
 // tidy.scratch / tidy.idleAgents for board/settings.js healthLines, each only when there is something to say.
 //
 // Moved out of queue-board.mjs unchanged (SPLIT-1b). setupData(ctx) builds the functions once; the caches live in its
@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 
 const require = createRequire(import.meta.url);
 const T = require('../../lib/queueBoard.js');
@@ -74,6 +75,71 @@ export function tidyHealth(scratch, idle, { sizeText, sizeOf = () => ({ bytes: 0
   const a = (Array.isArray(idle) ? idle : []).filter((w) => w?.removable).map((w) => ({ ...w, ...sizeOf(w.path) }));
   if (a.length) out.idleAgents = pack(a);
   return out;
+}
+
+/**
+ * The tidy line in Settings > Git & Push (lib/tidy.js, roadmap 1b): the same count as doctor's tidy row, with the
+ * command to copy. Read only, but it runs git status in every worktree (seconds), so the server asks for it through
+ * tidyInWorker. { error, command } when the count fails; UXD-5 (G-11): old task scratch and idle agent worktrees only
+ * when there are any.
+ * @param {{ tasks: object[], terminalSince: object, config: object, gitRoot: string, folder: string, command: string }} input
+ */
+export function tidyCount({ tasks, terminalSince, config, gitRoot, folder, command }) {
+  try {
+    const TIDY = require('../../lib/tidy.js');
+    const minAge = Number(config.tidy?.minAgeHours);
+    const common = {
+      main: gitRoot,
+      base: String(config.baseBranch ?? 'main'),
+      prefix: config.branchPrefix ?? 'queue/',
+      tasks,
+      sharedLinks: config.sharedLinks,
+      production: config.productionBranch ?? null,
+      exclude: config.excludeBranches ?? [],
+      dataFolder: folder,
+      lazyStatus: true,
+      sharedFacts: {},
+    };
+    const t = TIDY.scan({ ...common, minAgeHours: Number.isFinite(minAge) && minAge >= 0 ? minAge : 3, sizes: 'removable' }).totals;
+    const value = { worktrees: t.worktrees, branches: t.branches, size: TIDY.sizeText(t.worktreeBytes, t.capped), command, at: new Date().toISOString() };
+    try {
+      let all = tasks;
+      try {
+        all = require('../../lib/queueArchive.js').withArchive({ tasks: all }, folder).tasks ?? all;
+      } catch {
+        // error-ignored: the live tasks only
+      }
+      const scratch = TIDY.scratchCandidates({ tasks: all, terminalSince });
+      const idle = TIDY.idleAgentWorktrees({ ...common, sizes: false });
+      Object.assign(value, tidyHealth(scratch, idle, { sizeText: TIDY.sizeText, sizeOf: (p) => TIDY.folderSize(p) }));
+    } catch {
+      // error-ignored: no health lines; the count above stands
+    }
+    return value;
+  } catch (e) {
+    return { error: String(e?.message ?? e).split('\n')[0], command };
+  }
+}
+
+/**
+ * tidyCount in a worker thread of its own (this file, workerData.ravenseatTidyInput), so the server keeps answering while
+ * git runs. Never rejects: a worker that cannot start, fails or stops gives { error, command }, as a failed count does.
+ * @param {Parameters<typeof tidyCount>[0]} input
+ * @param {(input: object) => import('node:worker_threads').Worker} [start]
+ */
+export function tidyInWorker(input, start = (i) => new Worker(new URL(import.meta.url), { workerData: { ravenseatTidyInput: i } })) {
+  return new Promise((resolve) => {
+    const fail = (e) => resolve({ error: String(e?.message ?? e).split('\n')[0], command: input.command });
+    try {
+      const worker = start(input);
+      worker.on('message', resolve);
+      worker.on('error', fail);
+      worker.on('exit', (code) => fail(new Error(`the tidy count stopped (exit ${code})`))); // after a message: no effect
+      worker.unref();
+    } catch (e) {
+      fail(e);
+    }
+  });
 }
 
 /** setupData(ctx): the builders bound to the server's context, with their caches in this closure. */
@@ -164,64 +230,31 @@ export function setupData(ctx) {
   }
 
   /**
-   * The tidy line in Settings > Project (lib/tidy.js, roadmap 1b): the same count as doctor's tidy row, with the command
-   * to copy. Read only. Kept for five minutes, since it runs git status in every worktree; null value fields = unknown.
+   * tidyCount for the live paths, kept for five minutes; requests that come while it runs share the one count. A reset
+   * while it runs (demo mode) forgets it: its answer goes to who asked, never into the cache.
+   * @returns {Promise<object>}
    */
   const TIDY_CACHE_MS = 5 * 60_000;
   let tidyCache = null;
-  function tidySummary(queue, config) {
-    const command = `${require('../../lib/projectRoot.js').cliCommand()} tidy`;
+  let tidyRunning = null;
+  async function tidySummary(queue, config) {
     if (tidyCache && Date.now() - tidyCache.at < TIDY_CACHE_MS) return tidyCache.value;
-    let value;
-    try {
-      const TIDY = require('../../lib/tidy.js');
-      const minAge = Number(config.tidy?.minAgeHours);
-      const sharedFacts = {};
-      const t = TIDY.scan({
-        main: ctx.GIT_ROOT,
-        base: String(config.baseBranch ?? 'main'),
-        prefix: config.branchPrefix ?? 'queue/',
-        tasks: queue.tasks ?? [],
-        minAgeHours: Number.isFinite(minAge) && minAge >= 0 ? minAge : 3,
-        sharedLinks: config.sharedLinks,
-        production: config.productionBranch ?? null,
-        exclude: config.excludeBranches ?? [],
-        dataFolder: ctx.FOLDER,
-        sizes: 'removable',
-        lazyStatus: true,
-        sharedFacts,
-      }).totals;
-      value = { worktrees: t.worktrees, branches: t.branches, size: TIDY.sizeText(t.worktreeBytes, t.capped), command, at: new Date().toISOString() };
-      // UXD-5 (G-11): old task scratch and idle agent worktrees (tidy --scratch, --idle-agents), only when there are.
-      try {
-        let all = queue.tasks ?? [];
-        try {
-          all = require('../../lib/queueArchive.js').withArchive({ tasks: all }, ctx.FOLDER).tasks ?? all;
-        } catch {
-          // error-ignored: the live tasks only
-        }
-        const scratch = TIDY.scratchCandidates({ tasks: all, terminalSince: queue.terminal_since ?? {} });
-        const idle = TIDY.idleAgentWorktrees({
-          main: ctx.GIT_ROOT,
-          base: String(config.baseBranch ?? 'main'),
-          prefix: config.branchPrefix ?? 'queue/',
-          tasks: queue.tasks ?? [],
-          sharedLinks: config.sharedLinks,
-          production: config.productionBranch ?? null,
-          exclude: config.excludeBranches ?? [],
-          dataFolder: ctx.FOLDER,
-          sizes: false,
-          lazyStatus: true,
-          sharedFacts,
-        });
-        Object.assign(value, tidyHealth(scratch, idle, { sizeText: TIDY.sizeText, sizeOf: (p) => TIDY.folderSize(p) }));
-      } catch {
-        // error-ignored: no health lines; the count above stands
-      }
-    } catch (e) {
-      value = { error: String(e?.message ?? e).split('\n')[0], command };
+    if (tidyRunning) return tidyRunning;
+    const command = `${require('../../lib/projectRoot.js').cliCommand()} tidy`;
+    const run = (ctx.tidyRun ?? tidyInWorker)({
+      tasks: queue.tasks ?? [],
+      terminalSince: queue.terminal_since ?? {},
+      config,
+      gitRoot: ctx.GIT_ROOT,
+      folder: ctx.FOLDER,
+      command,
+    });
+    tidyRunning = run;
+    const value = await run;
+    if (tidyRunning === run) {
+      tidyRunning = null;
+      tidyCache = { at: Date.now(), value };
     }
-    tidyCache = { at: Date.now(), value };
     return value;
   }
 
@@ -305,7 +338,11 @@ export function setupData(ctx) {
     /** Every cache of this module back to its start value (demo mode switched the paths behind them). */
     resetSetup() {
       tidyCache = null;
+      tidyRunning = null;
       driftCache = null;
     },
   };
 }
+
+// This file as the tidy worker (tidyInWorker): one count, one message, then it ends.
+if (!isMainThread && workerData?.ravenseatTidyInput && parentPort) parentPort.postMessage(tidyCount(workerData.ravenseatTidyInput));
