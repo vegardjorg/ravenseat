@@ -1,0 +1,1 @@
+Fixed: small faults around merges, settings and undo: a merge waits for a receive that has just started, the batch line says when gates are reused, doctor and the board show a set effort as set, and undoing an Antigravity install leaves no second copy in the plugins folder
