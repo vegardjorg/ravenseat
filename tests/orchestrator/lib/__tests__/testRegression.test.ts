@@ -376,6 +376,14 @@ describe('check with a fake copy, git and runner', () => {
     expect(r.files).toEqual([{ path: 'a.test.ts', result: 'not-run', reason: 'no test command for named files (tests.runFiles)', failures: [], explained: false }]);
   });
 
+  it('the copy gets the check\'s own limit, and a copy stopped at it leaves every file not run', () => {
+    const got: number[] = [];
+    const copies = { make: (x: { timeoutMs: number }) => { got.push(x.timeoutMs); return { ok: false, error: 'git worktree add failed (ETIMEDOUT)' }; } };
+    const r = TR.check({ root: '/repo', base: '/copies', mergeBase: 'mb', tip: 't', files: ['a.test.ts'], command: 'x {files}', budgetSec: 7, copies });
+    expect(got).toEqual([7000]);
+    expect(r.files[0]).toMatchObject({ result: 'not-run', reason: 'the temporary copy could not be made: git worktree add failed (ETIMEDOUT)' });
+  });
+
   it('over the file cap: the rest are skipped with the reason; a spent budget is not run', () => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-rg-'));
     dirs.push(folder);

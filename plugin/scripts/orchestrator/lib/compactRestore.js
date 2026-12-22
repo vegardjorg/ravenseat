@@ -103,12 +103,13 @@ function redacted(s) {
  * @param {{ fromStart?: boolean, max?: number, each?: number, total?: number }} [o]
  * @returns {string[]}
  */
-function ownerMessages(text, { fromStart = false, max = OWNER_MAX, each = OWNER_EACH, total = OWNER_TOTAL, host } = {}) {
+function ownerMessages(text, { fromStart = false, max = OWNER_MAX, each = OWNER_EACH, total = OWNER_TOTAL, host, client = null } = {}) {
   const lines = String(text ?? '').split('\n');
   if (!fromStart) lines.shift(); // a partial line at the cut
   // The host session's adapter (lib/hostSession.js, HN-3b; `host` is currentHost's { env, cursor }); a host without
-  // entries gives no owner messages.
-  const E = require('./hostSession.js').hostPart('entries', host);
+  // entries gives no owner messages. A hook gives its own adapter (`client`): the transcript in its payload is that
+  // client's, whatever host is recorded (HOST-AUDIT-FIX-1).
+  const E = client ? client.entries : require('./hostSession.js').hostPart('entries', host);
   if (!E) return [];
   const found = [];
   for (let i = lines.length - 1; i >= 0 && found.length < max; i--) {
@@ -141,11 +142,11 @@ function ownerBlock(list) {
   return [`The owner's last ${l.length} message(s), verbatim (oldest first; answer any that has no answer yet):`, ...l.map((m) => `- "${m}"`)].join('\n');
 }
 
-/** The owner messages of a transcript file, as the block. '' on any error. */
-function ownerBlockFromFile(file) {
+/** The owner messages of a transcript file, as the block (`client`: a hook's own adapter). '' on any error. */
+function ownerBlockFromFile(file, { client = null } = {}) {
   if (!file) return '';
   const t = readTail(file);
-  return ownerBlock(ownerMessages(t.text, { fromStart: t.fromStart }));
+  return ownerBlock(ownerMessages(t.text, { fromStart: t.fromStart, client }));
 }
 
 /** A git call in `cwd`: trimmed stdout, or null. */

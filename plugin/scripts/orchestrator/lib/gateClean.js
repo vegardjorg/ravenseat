@@ -230,9 +230,9 @@ function readMeta(base, name) {
 // ---- making the copy ---------------------------------------------------------------------------------------------------
 
 /** git with nothing that starts a program: hooks in an empty folder, fsmonitor off. { status, stdout, stderr, error }. */
-function runGitDefault(args, { cwd, noHooks } = {}) {
+function runGitDefault(args, { cwd, noHooks, timeoutMs = COPY_TIMEOUT_MS } = {}) {
   const pre = noHooks ? ['-c', `core.hooksPath=${noHooks}`, '-c', 'core.fsmonitor=false'] : ['-c', 'core.fsmonitor=false'];
-  return spawnSync('git', [...pre, ...args], { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 64 << 20, timeout: COPY_TIMEOUT_MS });
+  return spawnSync('git', [...pre, ...args], { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 64 << 20, timeout: timeoutMs });
 }
 
 const firstLine = (s) => String(s ?? '').trim().split(/\r?\n/)[0]?.slice(0, 200) ?? '';
@@ -251,11 +251,13 @@ function linkType(p) {
 }
 
 /**
- * Makes the copy of `sha` from the repo at `cwd` under `base`. Never throws.
+ * Makes the copy of `sha` from the repo at `cwd` under `base`. Never throws. timeoutMs: the longest one git step may take,
+ * for a caller with a total limit of its own (lib/testRegression.js); never more than COPY_TIMEOUT_MS.
  * @returns {{ ok: true, folder: string, name: string } | { ok: false, error: string, folder?: string, name?: string }}
  */
-function make({ base, cwd, sha, copy = 'worktree', pid = process.pid, runGit = runGitDefault }) {
+function make({ base, cwd, sha, copy = 'worktree', pid = process.pid, runGit = runGitDefault, timeoutMs: limit = COPY_TIMEOUT_MS }) {
   if (!sha) return { ok: false, error: 'no commit to copy' };
+  const timeoutMs = Math.min(limit, COPY_TIMEOUT_MS);
   const name = copyName({ pid, sha });
   const folder = path.join(base, name);
   const noHooks = path.join(base, '.no-hooks');
@@ -266,7 +268,7 @@ function make({ base, cwd, sha, copy = 'worktree', pid = process.pid, runGit = r
     return { ok: false, error: `the copy folder ${base} cannot be made (${e?.code ?? e?.message ?? e})` };
   }
   if (copy === 'worktree') {
-    const r = runGit(['-C', cwd, 'worktree', 'add', '--detach', '--quiet', folder, sha], { cwd, noHooks });
+    const r = runGit(['-C', cwd, 'worktree', 'add', '--detach', '--quiet', folder, sha], { cwd, noHooks, timeoutMs });
     if (r.error) return { ok: false, error: missing(r, 'git') ?? `git worktree add failed (${r.error.message})`, folder, name };
     if (r.status !== 0) return { ok: false, error: `git worktree add failed (${firstLine(r.stderr) || `exit ${r.status}`})`, folder, name };
     return { ok: true, folder, name };
@@ -277,11 +279,11 @@ function make({ base, cwd, sha, copy = 'worktree', pid = process.pid, runGit = r
     return { ok: false, error: `the copy folder cannot be made (${e?.code ?? e})`, folder, name };
   }
   const tar = '.ravenseat-copy.tar';
-  const a = runGit(['-C', cwd, 'archive', '--format=tar', '-o', path.join(folder, tar), sha], { cwd, noHooks });
+  const a = runGit(['-C', cwd, 'archive', '--format=tar', '-o', path.join(folder, tar), sha], { cwd, noHooks, timeoutMs });
   if (a.error) return { ok: false, error: missing(a, 'git') ?? `git archive failed (${a.error.message})`, folder, name };
   if (a.status !== 0) return { ok: false, error: `git archive failed (${firstLine(a.stderr) || `exit ${a.status}`})`, folder, name };
   // The tar file by a relative name, read with the copy as the working folder: GNU tar reads "C:\..." as host:path.
-  const x = spawnSync('tar', ['-xf', tar], { cwd: folder, encoding: 'utf8', windowsHide: true, timeout: COPY_TIMEOUT_MS });
+  const x = spawnSync('tar', ['-xf', tar], { cwd: folder, encoding: 'utf8', windowsHide: true, timeout: timeoutMs });
   try {
     fs.unlinkSync(path.join(folder, tar));
   } catch {

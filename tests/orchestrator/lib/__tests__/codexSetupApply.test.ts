@@ -204,6 +204,38 @@ describe('never: a write without --apply, or an apply that removes a user entry'
     expect(fs.readFileSync(hookFile()).equals(applied)).toBe(true);
   });
 
+  /** A one-entry plan whose command runs `on(n)` the n-th time it is written as JSON: 1 is the hook file, 2 the record. */
+  const planThat = (on: (n: number) => void) => {
+    let n = 0;
+    const command = { toJSON: () => (on(++n), 'rs-hook') };
+    return { hooks: { Stop: [{ hooks: [{ type: 'command', command }] }] } };
+  };
+
+  it('a hook file that changes between the read and the write is left as it is', () => {
+    writeHooks(USER);
+    const plan = planThat((n) => {
+      if (n === 1) writeHooks({ note: 'saved by the user meanwhile' });
+    });
+    expect(() => SA.applyHooks({ plan, home, backupRoot, apply: true, now: NOW })).toThrow(/changed while setup ran, so nothing was written/);
+    expect(JSON.parse(fs.readFileSync(hookFile(), 'utf8'))).toEqual({ note: 'saved by the user meanwhile' });
+    expect(fs.readdirSync(home)).toEqual([HOOKS.file]);
+  });
+
+  it.each([true, false])('a record that cannot be written puts the old hook file back (a file before: %s)', (existed) => {
+    const before = existed ? writeHooks(USER) : null;
+    let written = false;
+    const plan = planThat((n) => {
+      if (n !== 2) return;
+      written = fs.readFileSync(hookFile(), 'utf8').includes('rs-hook');
+      throw new Error('disk full');
+    });
+    expect(() => SA.applyHooks({ plan, home, backupRoot, apply: true, now: NOW })).toThrow(/the old hook file was put back: disk full/);
+    expect(written).toBe(true);
+    expect(fs.existsSync(hookFile())).toBe(existed);
+    if (before) expect(fs.readFileSync(hookFile()).equals(before)).toBe(true);
+    expect(fs.existsSync(path.join(backupRoot, ID, SA.RECORD_FILE))).toBe(false);
+  });
+
   it.each(['previous', 'apply.json'])('undo refuses a link as %s inside the backup folder', (name) => {
     writeHooks(USER);
     const r = SA.applyHooks({ plan: POSIX_PLAN(), home, backupRoot, apply: true, now: NOW });

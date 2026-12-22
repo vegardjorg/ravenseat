@@ -1,0 +1,1 @@
+Fixed: undo of a merge whose last steps still run now says to wait for them, a merge stopped by a raised baseline names the flag that carries your yes, and undo of the Antigravity setup refuses a backup copy that changed since the install.

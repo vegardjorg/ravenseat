@@ -102,6 +102,13 @@ describe('what stays a conflict by hand', () => {
 
 // ---- FRICTION-SMALL-1: the merge checks a granted baseline; a lowered count passes, a raised one stops for the owner ----
 describe('ratchetRaises and raisedBaselines (the counts a branch raises)', () => {
+  it("the stop asks for the owner's yes and names the flag that carries it", () => {
+    const t = RM.raisedBaselinesText('queue/A-1', [{ path: 'x.baseline.json', raises: ['max: 1 -> 2'] }]);
+    expect(t).toMatch(/ask the owner in chat, and on a yes merge with --allow-guard --owner-said "<the owner's line>"/);
+    expect(t).toMatch(/Nothing was merged\.$/);
+  });
+
+
   it('a lowered count, a removed entry and a changed reason text raise nothing', () => {
     const lower = { ...BASE, 'a/queueDecide.test.ts': 5 };
     delete (lower as Record<string, number>)['a/runOnce.test.ts'];

@@ -287,8 +287,8 @@ function raisedBaselinesText(branch, raised, { allowGuard = false } = {}) {
   return (
     `\nRATCHET BASELINE: ${branch} raises counts in a ratchet baseline, or they cannot be proved lower (*.baseline.json, counts that may only shrink):\n${list}\n\n` +
     'A lowered count merges by itself; a raised one is the owner\'s call. Read the diff (git diff HEAD...' +
-    `${branch} -- <path>). Not intended: a fix round that lowers or keeps the count. Intended: merge with --allow-guard ` +
-    '(logged as "guard-overridden"). Nothing was merged.'
+    `${branch} -- <path>). Not intended: a fix round that lowers or keeps the count. Intended: ask the owner in chat, and on a yes merge with ` +
+    '--allow-guard --owner-said "<the owner\'s line>" (logged as "guard-overridden"). Nothing was merged.'
   );
 }
 

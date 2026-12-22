@@ -317,7 +317,8 @@ function check(o) {
   if (!command) return notRun('no test command for named files (tests.runFiles)');
   if (!mergeBase || !tip) return notRun('no merge base or tip to compare');
   if (!picked.length) return rec; // nothing to run: no copy either
-  const made = GC.make({ base, cwd: root, sha: tip });
+  // The copy is inside the limit too: a git step that hangs is ended at it, never at the gate copy's 10 minutes.
+  const made = GC.make({ base, cwd: root, sha: tip, timeoutMs: limitSec * 1000 });
   try {
     if (!made.ok) return notRun(`the temporary copy could not be made: ${made.error}`);
     if (links.length) {

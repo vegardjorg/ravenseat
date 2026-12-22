@@ -157,6 +157,20 @@ describe('the copy name', () => {
   });
 });
 
+describe('make', () => {
+  it("gives each git step the caller's time limit, never over the copy's own 10 minutes", () => {
+    const limits = (o: object) => {
+      const got: (number | undefined)[] = [];
+      const runGit = (_args: string[], x: { timeoutMs?: number }) => (got.push(x.timeoutMs), { status: 1, stdout: '', stderr: 'no' });
+      for (const copy of ['worktree', 'archive']) expect(GC.make({ base: tmp(), cwd: '.', sha: 'abcdef0123456789', copy, runGit, ...o }).ok).toBe(false);
+      return got;
+    };
+    expect(limits({ timeoutMs: 7000 })).toEqual([7000, 7000]);
+    expect(limits({})).toEqual([600_000, 600_000]);
+    expect(limits({ timeoutMs: 9_000_000 })).toEqual([600_000, 600_000]);
+  });
+});
+
 /** A copy folder as gates.mjs makes it: a dependency link to a folder outside that must survive, and the meta file. */
 function fakeCopy(base: string, { pid = 999999, extraLink = false } = {}) {
   const target = tmp('gate-clean-target-');

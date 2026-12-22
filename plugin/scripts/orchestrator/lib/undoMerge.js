@@ -128,7 +128,8 @@ function whereRefusal({ id, inTrack = null, inWorktree = false, ravenseat = 'rav
 /**
  * Why the undo is refused, or null. The first reason wins; every text ends with "Nothing was done."
  * facts: { id, base, root, ravenseat, inTrack, inWorktree, head, dirty[], inProgress[], cutOff, status, found, inBase,
- *          parents, alreadyUndone }
+ *          parents, alreadyUndone, finishing } finishing: the live merge behind cutOff (cli/merge/afterMerge.mjs
+ *          stillFinishing), or null
  */
 function refusal(f) {
   const where = whereRefusal(f);
@@ -142,6 +143,8 @@ function refusal(f) {
       return f.inProgress.map((x) => `a ${x.kind} is in progress in ${f.root}; finish it or undo it (${x.undo}) first.`).join(' ');
     if (f.dirty?.length)
       return `the main checkout has uncommitted changes (${f.dirty.slice(0, 5).join(', ')}${f.dirty.length > 5 ? ', ...' : ''}). Commit or stash them first.`;
+    // MERGE-LOCK-SHORT-1: a merge that gave its lock back and still runs; its --resume would be refused.
+    if (f.cutOff && f.finishing) return `the merge of ${f.id} is still running (pid ${f.finishing.pid}): it has the merge in and finishes its record. Wait for it to end, then run ${rs} undo ${f.id} again.`;
     if (f.cutOff) return `a merge of ${f.id} was cut off half way. Finish it first: ${rs} merge ${f.id} --resume.`;
     if (!['done', 'review'].includes(f.status)) return `${f.id} has status ${f.status}; undo applies to a merged task (done, or in review after a partial merge).`;
     if (!f.found) return `no merge commit found for ${f.id}: no merge_commit on the task and no "Merge branch" commit for it on ${f.base}.`;
