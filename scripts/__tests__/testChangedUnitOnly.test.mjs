@@ -95,7 +95,24 @@ describe('unitOnlyPick: board scripts read as text (boardReaders)', () => {
     expect(pick.reason).toMatch(/^--unit-only: 0 changed, 2 unit neighbors, 1 consistency/);
   });
 
-  it('boardReaders maps each reader to the changed script it reads; a deleted or non-board file maps nothing', () => {
+  // FIX-REVIEW-1812B-1: a test that loads every board script through boardClient.ts never names one.
+  it('a change to board/statistics.js picks the unit tests that load every board script through boardClient.ts', () => {
+    const files = boardRepo();
+    files.set(`${UNIT}/boardClient.ts`, "import { readFileSync } from 'fs';\nexport const CLIENT = 'x';\nexport const boardScripts = () => [];\n");
+    files.set(`${UNIT}/allScripts.test.ts`, "import { it } from 'vitest';\nimport { CLIENT, boardScripts } from './boardClient';\n");
+    files.set(`${UNIT}/inComment.test.ts`, "import { it } from 'vitest';\n// as ./boardClient does\n");
+    files.set(`${E2E}/mounted.test.ts`, "import { spawnSync } from 'node:child_process';\nimport { boardScripts } from '../lib/__tests__/boardClient';\n");
+    for (const status of ['M', 'D']) {
+      if (status === 'D') files.delete(STATS);
+      const pick = unitOnlyPick({ changed: [{ path: STATS, status }], files, list: CONSIST });
+      expect(pick.tests, status).toEqual([`${UNIT}/allScripts.test.ts`, `${UNIT}/settingsRegistry.test.ts`, `${UNIT}/stats.test.ts`, `${UNIT}/statsPath.test.ts`]);
+      expect(pick.why.get(`${UNIT}/allScripts.test.ts`)).toBe(`unit neighbor: reads ${STATS}`);
+    }
+    // A change outside the board's scripts picks none of them.
+    expect(boardReaders([{ path: `${LIB}/util.js`, status: 'M' }], files).size).toBe(0);
+  });
+
+  it('boardReaders maps each reader to the changed script it reads, a deleted one too; a non-board file maps nothing', () => {
     const files = boardRepo();
     const both = boardReaders([{ path: STATS, status: 'M' }, { path: `${BOARD}/top.js`, status: 'M' }], files);
     expect([...both].sort()).toEqual([
@@ -103,7 +120,7 @@ describe('unitOnlyPick: board scripts read as text (boardReaders)', () => {
       [`${UNIT}/statsPath.test.ts`, STATS],
       [`${UNIT}/top.test.ts`, `${BOARD}/top.js`],
     ]);
-    expect(boardReaders([{ path: STATS, status: 'D' }], files).size).toBe(0);
+    expect([...boardReaders([{ path: STATS, status: 'D' }], files).keys()].sort()).toEqual([`${UNIT}/stats.test.ts`, `${UNIT}/statsPath.test.ts`]);
     expect(boardReaders([{ path: `${LIB}/util.js`, status: 'M' }], files).size).toBe(0);
     expect(BOARD_SCRIPT.test(STATS)).toBe(true);
     expect(BOARD_SCRIPT.test(`${BOARD}/sub/x.js`)).toBe(false);

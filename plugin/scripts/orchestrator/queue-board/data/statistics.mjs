@@ -72,6 +72,12 @@ export const STAT_PART_NEEDS = Object.freeze({
  * (seconds of server time) on every poll.
  */
 export const STAT_REFRESH_GAP_MS = 30_000;
+/**
+ * How long a failed build holds for the same inputs (ms). A short file lock (EBUSY while another program has the file)
+ * leaves the inputs as they were, so without an end the view stayed failed until the next write. A build that fails for
+ * good (a queue.json that does not parse) is then tried again at most this often.
+ */
+export const STAT_FAIL_TTL_MS = 10_000;
 
 /** The keys of `o` among `keys` (null and undefined stay as they are). */
 const pick = (o, keys) => (o == null ? o : Object.fromEntries(keys.filter((k) => k in o).map((k) => [k, o[k]])));
@@ -118,11 +124,25 @@ export function statPart(data, name) {
   }
 }
 
-/** A file's content stamp for a cache key (its size and a short hash), 0 when it is missing. */
-export function contentStamp(file) {
+/** contentStamp's last answer per file: { at (the file's times and size), stamp }. */
+const stamps = new Map();
+/** A file written this recently (ms) is always read: a second write of the same size may carry the same time. */
+const STAMP_FRESH_MS = 2000;
+/**
+ * A file's content stamp for a cache key (its size and a short hash), 0 when it is missing. The file is read again only
+ * when its times or size changed (every part ask takes a key, five per poll); the stamp itself follows the content.
+ */
+export function contentStamp(file, { fsImpl = fs } = {}) {
   try {
-    const b = fs.readFileSync(file);
-    return `${b.length}:${crypto.createHash('sha1').update(b).digest('hex').slice(0, 16)}`;
+    // The times before the read: a write in between gives other times on the next ask, which then reads again.
+    const st = fsImpl.statSync(file);
+    const at = `${st.mtimeMs}:${st.ctimeMs}:${st.size}`;
+    const known = stamps.get(file);
+    if (known?.at === at) return known.stamp;
+    const b = fsImpl.readFileSync(file);
+    const stamp = `${b.length}:${crypto.createHash('sha1').update(b).digest('hex').slice(0, 16)}`;
+    if (Date.now() - Math.max(st.mtimeMs, st.ctimeMs) > STAMP_FRESH_MS) stamps.set(file, { at, stamp });
+    return stamp;
   } catch {
     return 0; // error-ignored: no queue file yet, read as an empty queue below
   }
@@ -1063,12 +1083,22 @@ export function statisticsData(ctx) {
     const key = statKey(win);
     const cached = statCache.get(win);
     if (cached?.key === key) return cached;
+    const seq = ++keySeq;
     const g = { win };
     for (const step of STAT_STEPS) STAT_STEP[step](g);
-    const data = statData(g);
-    const entry = { key, version: versionOf(data), data };
-    statCache.set(win, entry);
-    publishParts(win, key, data, STAT_PARTS);
+    return publishWhole(win, key, seq, statData(g));
+  }
+  /**
+   * The number of the last key taken for a build. A build on older inputs can end after one on newer inputs
+   * (statistics() runs while a background build does), so every kept answer carries the number of its key and an older
+   * one never replaces a newer one.
+   */
+  let keySeq = 0;
+  /** Keeps a whole answer (unless a newer one is kept) and its parts; returns its entry. */
+  function publishWhole(win, key, seq, data, job = statJobs.get(win)) {
+    const entry = { key, seq, version: versionOf(data), data };
+    if (!(statCache.get(win)?.seq > seq)) statCache.set(win, entry);
+    publishParts(win, key, seq, data, STAT_PARTS, job);
     return entry;
   }
 
@@ -1080,21 +1110,28 @@ export function statisticsData(ctx) {
   /** Per window: when the last background build ended (ms), for the gap between two builds. */
   let lastBuilt = new Map();
   /**
-   * Per window: the last background build that failed ({ key, error }), cleared by the next one that succeeds. While it
-   * holds for the inputs of now, the last answer is served marked stale with the reason, never as "updating" forever.
+   * Per window: the last background build that failed ({ key, error, at }), cleared by the next one that succeeds. While
+   * it holds for the inputs of now, the last answer is served marked stale with the reason, never as "updating" forever;
+   * after STAT_FAIL_TTL_MS the next ask builds again (the mark stays until that build succeeds).
    */
   let statFail = new Map();
+  /** How long a failed build holds (ctx.STAT_FAIL_TTL_MS in tests). */
+  const failTtl = () => (Number.isFinite(ctx.STAT_FAIL_TTL_MS) ? ctx.STAT_FAIL_TTL_MS : STAT_FAIL_TTL_MS);
   /** Counts the resets (demo mode switched the paths): a build started before one never publishes after it. */
   let statGen = 0;
   /** The least time between two background builds of one window while an older answer is served (a busy queue). */
   const refreshGap = () => (Number.isFinite(ctx.STAT_REFRESH_GAP_MS) ? ctx.STAT_REFRESH_GAP_MS : STAT_REFRESH_GAP_MS);
 
-  /** Keeps the parts in `names` of a whole or partial answer and hands them to the requests that wait for them. */
-  function publishParts(win, key, data, names, job = statJobs.get(win)) {
+  /**
+   * Keeps the parts in `names` of a whole or partial answer (never over a part from a newer key, `seq`) and hands the
+   * kept ones to the requests that wait for them.
+   */
+  function publishParts(win, key, seq, data, names, job) {
     const store = partStore.get(win) ?? {};
     for (const name of names) {
+      if (store[name]?.seq > seq) continue;
       const slice = statPart(data, name);
-      store[name] = { key, version: versionOf(slice), data: slice, at: Date.now() };
+      store[name] = { key, seq, version: versionOf(slice), data: slice, at: Date.now() };
     }
     partStore.set(win, store);
     if (names.length === STAT_PARTS.length) statFail.delete(win);
@@ -1108,7 +1145,8 @@ export function statisticsData(ctx) {
 
   /**
    * A background build of one window: each step after a turn of the event loop, the parts published as they are ready.
-   * `wait` (ms) holds the start back (the gap after the last build); the key is taken when it starts.
+   * `wait` (ms) holds the start back (the gap after the last build); the key is taken when it starts. While it is held,
+   * job.wake() starts it at once: an ask with no older answer to show never waits for the gap.
    */
   function startJob(win, wait = 0) {
     const job = { waiters: [] };
@@ -1119,9 +1157,14 @@ export function statisticsData(ctx) {
     const dropped = new Error('the statistics were reset while they were built; ask again');
     job.done = (async () => {
       try {
-        if (wait > 0) await new Promise((r) => setTimeout(r, wait).unref?.());
+        if (wait > 0)
+          await new Promise((r) => {
+            job.wake = r;
+            setTimeout(r, wait).unref?.();
+          });
         if (gen !== statGen) throw dropped;
         const key = statKey(win);
+        const seq = ++keySeq;
         job.key = key;
         // Nothing changed while the start was held back (or a whole build has it): every part is current already.
         if (STAT_PARTS.every((p) => partStore.get(win)?.[p]?.key === key)) return;
@@ -1131,7 +1174,7 @@ export function statisticsData(ctx) {
         if (w) {
           const whole = statCache.get(win);
           if (whole?.key === key) {
-            publishParts(win, key, whole.data, STAT_PARTS, job);
+            publishParts(win, key, seq, whole.data, STAT_PARTS, job);
             return;
           }
           let data;
@@ -1139,14 +1182,13 @@ export function statisticsData(ctx) {
             data = await buildInWorker(w, win, (doneSteps, partial) => {
               if (gen !== statGen) return;
               const ready = STAT_PARTS.filter((p) => STAT_PART_NEEDS[p].every((s) => doneSteps.includes(s)) && partStore.get(win)?.[p]?.key !== key);
-              if (ready.length) publishParts(win, key, partial, ready, job);
+              if (ready.length) publishParts(win, key, seq, partial, ready, job);
             });
           } catch (e) {
             throw gen !== statGen ? dropped : e;
           }
           if (gen !== statGen) throw dropped;
-          statCache.set(win, { key, version: versionOf(data), data });
-          publishParts(win, key, data, STAT_PARTS, job);
+          publishWhole(win, key, seq, data, job);
           return;
         }
         for (const step of STAT_STEPS) {
@@ -1155,20 +1197,20 @@ export function statisticsData(ctx) {
           // A build of the whole window meanwhile (statistics(), say for Settings) already has this key: use it.
           const whole = statCache.get(win);
           if (whole?.key === key) {
-            publishParts(win, key, whole.data, STAT_PARTS, job);
+            publishParts(win, key, whole.seq, whole.data, STAT_PARTS, job);
             return;
           }
           STAT_STEP[step](g);
           done.add(step);
           const ready = STAT_PARTS.filter((p) => STAT_PART_NEEDS[p].every((s) => done.has(s)) && partStore.get(win)?.[p]?.key !== key);
-          if (ready.length && done.size < STAT_STEPS.length) publishParts(win, key, partialData(g), ready, job);
+          if (ready.length && done.size < STAT_STEPS.length) publishParts(win, key, seq, partialData(g), ready, job);
         }
-        const data = statData(g);
-        statCache.set(win, { key, version: versionOf(data), data });
-        publishParts(win, key, data, STAT_PARTS, job);
+        publishWhole(win, key, seq, statData(g), job);
       } catch (e) {
+        // A build can fail before startJob returns; the ask that started it is in job.waiters one turn later.
+        await null;
         // Kept for the window (not swallowed): the parts served from the last answer carry it until a build succeeds.
-        if (gen === statGen && e !== dropped) statFail.set(win, { key: job.key ?? null, error: String(e?.code ?? e?.message ?? 'unknown error') });
+        if (gen === statGen && e !== dropped) statFail.set(win, { key: job.key ?? null, error: String(e?.code ?? e?.message ?? 'unknown error'), at: Date.now() });
         for (const w of job.waiters) w.reject(e);
         job.waiters = [];
       } finally {
@@ -1311,20 +1353,22 @@ export function statisticsData(ctx) {
     // A build runs for older inputs (they changed while it ran): one more build follows it, so the change is not left
     // waiting for the next poll.
     if (job?.key && job.key !== key) job.again = true;
-    // The last build failed on these very inputs: no new build (it would fail the same way, every gap, behind an
-    // "updating" mark). The last answer is served marked stale with the reason; without one the ask fails at once.
+    // The last build failed on these very inputs: no new build before failTtl (it would mostly fail the same way, behind
+    // an "updating" mark). The last answer is served marked stale with the reason; without one the ask fails at once.
     // Any change in the inputs (a fixed queue.json, a new day) builds again.
-    const fail = statFail.get(win);
-    if (fail && fail.key === key && !job) {
+    const fail = statFail.get(win)?.key === key ? statFail.get(win) : null;
+    const stale = fail && have ? { stale: { error: fail.error, since: new Date(have.at).toISOString() } } : {};
+    if (fail && !job && Date.now() - fail.at < failTtl()) {
       if (!have) return Promise.reject(new Error(fail.error));
-      return { version: have.version, data: have.data, updating: false, stale: { error: fail.error, since: new Date(have.at).toISOString() } };
+      return { version: have.version, data: have.data, updating: false, ...stale };
     }
     if (have) {
       // A busy queue changes the inputs all the time: a new build starts at most once per gap (held back, not skipped).
       if (!job) startJob(win, Math.max(0, refreshGap() - (Date.now() - (lastBuilt.get(win) ?? 0))));
-      return { version: have.version, data: have.data, updating: true };
+      return { version: have.version, data: have.data, updating: true, ...stale };
     }
     job ??= startJob(win);
+    job.wake?.();
     return new Promise((resolve, reject) => job.waiters.push({ part, resolve, reject })).then((p) => ({
       version: p.version,
       data: p.data,

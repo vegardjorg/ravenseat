@@ -46,15 +46,20 @@ function bareOwnerLine(text, count) {
  * Known limit (KS-S23, review security#3 L2): an extra no-op word makes a new key, so "the same call twice asks" can be
  * dodged with a dummy flag. Accepted: the commands an owner line passes are idempotent (approve, continue ...), and a
  * critical item never passes, whatever its key.
+ * FIX-REVIEW-1812B-1: on Windows a value `/c/x` is read as `c:/x` (as ownerLine.js readApplyFile): Git Bash converts it
+ * before the CLI sees its argv, while the hook reads the line as typed, and both must give one key. `platform`: tests.
+ * Known limit: other Git Bash mounts (/tmp/x) are not converted here, so such a call's receipt is not found and the
+ * line stays spent (fail closed).
  */
-function callKey(call) {
+function callKey(call, { platform = process.platform } = {}) {
   const { args } = splitSaid((call.args ?? []).map(String));
   const pieces = [];
   for (const raw of args.map(String)) {
     const eq = raw.startsWith('-') ? raw.indexOf('=') : -1;
     const parts = eq > 0 ? [raw.slice(0, eq), ...raw.slice(eq + 1).split(',')] : raw.startsWith('-') ? [raw] : raw.split(',');
     for (const p of parts) {
-      const v = p.trim().toLowerCase();
+      const low = p.trim().toLowerCase();
+      const v = platform === 'win32' ? low.replace(/^\/([a-z])(?=\/)/, '$1:') : low;
       if (v) pieces.push(v);
     }
   }

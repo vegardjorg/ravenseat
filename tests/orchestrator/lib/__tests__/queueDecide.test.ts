@@ -888,6 +888,14 @@ describe('ravenseat decide: an owner line spent on a decide that applies nothing
     expect(r.back, r.out).toBe(true);
   });
 
+  it('FIX-REVIEW-1812B-1: a queue.json that does not parse: nothing applied, the line comes back', () => {
+    writeFileSync(join(folder, 'queue.json'), '{ not json');
+    const r = decideAfterSpend(['decide', '--apply-recommended', '--ids', 'T-5', '--by', 'owner']);
+    expect(r.code, r.out).not.toBe(0);
+    expect(r.out).toMatch(/does not parse/);
+    expect(r.back, r.out).toBe(true);
+  });
+
   it('--seen with a stale list number: nothing recorded, the line comes back', () => {
     staleList();
     const r = decideAfterSpend(['decide', '--seen', '1', '--by', 'owner']);

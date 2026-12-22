@@ -38,6 +38,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - With RAVENSEAT_HOST set to codex or antigravity, the board, the review gate and the cost measurement still find and read Claude agents' transcripts, and a Codex agent is never read as Claude.
 - A batch merge no longer lands a task that was parked, blocked, set back, given new commits or stopped by its review while its gate ran; the rest is gated once more without it. It also leaves out a task with an open fix round, and waits up to 30 s for a merge lock held for a moment.
 - An answer you send while the session works is no longer asked for again when the session compacts right after it.
+- The Statistics view recovers by itself after a short file lock, keeps newer figures when an older count ends late, and keeps the keyboard focus on the window button while the tabs load; an owner answer given with a Git Bash path is handed back when nothing was applied.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.
