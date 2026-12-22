@@ -14,7 +14,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { copyRepoWithWorktree } from './fixtures/gitTemplate';
+import { cleanGitEnv, copyRepoWithWorktree } from './fixtures/gitTemplate';
 
 type Task = Record<string, unknown> & { id: string; status: string };
 type Delivery = {
@@ -214,12 +214,12 @@ describe('queue-takeover.mjs: a quiet track with a live run (TAKEOVER-LIVE-RUN-1
     const folder = tmp();
     const repo = path.join(folder, 'repo');
     const tree = path.join(folder, 'tree');
-    copyRepoWithWorktree(repo, tree, { extraBranch: { name: 'queue/A' } });
+    copyRepoWithWorktree(repo, tree, { extraBranch: { name: 'queue/A', files: { 'a.txt': 'a\n' }, message: 'feat: A' } });
     const hourAgo = new Date(Date.now() - 3_600_000).toISOString();
     const g = (cwd: string, ...args: string[]) =>
       execFileSync('git', ['-C', cwd, ...ID, ...args], {
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...process.env, GIT_AUTHOR_DATE: hourAgo, GIT_COMMITTER_DATE: hourAgo },
+        env: cleanGitEnv({ GIT_AUTHOR_DATE: hourAgo, GIT_COMMITTER_DATE: hourAgo }),
       });
     g(tree, 'commit', '-q', '--allow-empty', '-m', 'feat: A');
     const started = new Date(Date.now() - 2 * 3_600_000).toISOString();
@@ -344,6 +344,7 @@ describe('queue.mjs: pulse, deliveries, receive and resume against a temporary q
       execFileSync('git', ['-C', repo, ...ID, ...args], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
+        env: cleanGitEnv(),
       }).trim();
     // A configured base branch other than main: the prompts must use it.
     g(['init', '-q', '-b', 'develop']);
