@@ -326,7 +326,7 @@ function progressOf(k, col) {
 function progressBars(k, col) {
   const rows = t.view === 'flat' ? progressOf(k, col) : [];
   if (!rows.length) return null;
-  // While merge stops on the reviews the footer says "1/3 reviews": the bar does not repeat it, and says how long a
+  // While merge stops on the reviews the footer says "1/3 reviews": the bar does not repeat the count, and says how long a
   // late card has waited, which that footer has no room for.
   const inFooter = col === 'review' && k.reviews && reviewsBadge(k.reviews).class.includes('tone-warn');
   return el(
@@ -337,7 +337,7 @@ function progressBars(k, col) {
         'p',
         { class: 'summary-meter' },
         el('progress', { max: r.total, value: r.done, 'aria-label': `${r.label}: ${r.done} of ${r.total} done` }),
-        inFooter && r.label === 'reviews' ? null : el('span', { 'aria-hidden': 'true', text: `${r.done}/${r.total} ${r.label}` }),
+        el('span', { 'aria-hidden': 'true', text: inFooter && r.label === 'reviews' ? r.label : `${r.done}/${r.total} ${r.label}` }),
       ),
     ),
     inFooter && k.aging && k.delivered
