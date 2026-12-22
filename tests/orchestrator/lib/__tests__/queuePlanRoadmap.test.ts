@@ -18,6 +18,8 @@
 //   - the url knows the roadmap surface and the start view.
 // =============================================================
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const V = require('../../../../plugin/scripts/orchestrator/lib/queuePlanView.js') as any;
@@ -54,6 +56,21 @@ function entry(id: string, extra: Post = {}): Post {
     ...extra,
   };
 }
+
+// WEEKEND-LOW-2: the floating panel starts at --top-height, so the number must follow the rules that make the height.
+describe('the height of the top in Plans (plans.css --top-height)', () => {
+  const css = (file: string) => readFileSync(join(__dirname, '../../../../plugin/scripts/orchestrator/queue-board', file), 'utf8');
+  const px = (text: string, re: RegExp) => Number(re.exec(text)?.[1]);
+
+  it('is the padding, one row and the border', () => {
+    const board = css('board.css');
+    const plans = css('plans/plans.css');
+    const padding = px(board, /\n\.top \{[^}]*?padding: (\d+)px /);
+    const border = px(board, /\n\.top \{[^}]*?border-bottom: (\d+)px /);
+    const row = px(plans, /body\.room-plans \.top\.figure-mascot \{\s*grid-template: 'mascot row1' (\d+)px/);
+    expect(px(plans, /body\.room-plans \{\s*--top-height: (\d+)px/)).toBe(2 * padding + row + border);
+  });
+});
 
 describe('horizonFor: one horizon per plan, first match wins', () => {
   it('maps the register onto the horizons', () => {

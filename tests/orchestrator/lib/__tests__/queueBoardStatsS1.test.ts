@@ -39,6 +39,8 @@ type Stats = {
 let S: Stats;
 
 beforeAll(() => {
+  // jsdom has no CSS.escape (the same stand-in as boardClient.ts).
+  (window as any).CSS = { escape: (s: unknown) => String(s).replace(/["\\]/g, '\\$&') };
   const src = [
     readFileSync(join(CLIENT, 'board', 'helptexts.js'), 'utf8'),
     readFileSync(join(CLIENT, 'board', 'tips.js'), 'utf8'),
@@ -149,9 +151,11 @@ describe('graph(): one "?" per card, advice only when crossed', () => {
 
 describe('the registry holds every chart card', () => {
   it('every help key in statistics.js exists, with a tip and a "what to do" text', () => {
-    // ST-C: the cache expiry chart became an inline line of the token card, so ten charts are left.
     const keys = [...statSource.matchAll(/help: '(stat\.[A-Za-z.]+)'/g)].map((m) => m[1]);
-    expect(keys.length).toBeGreaterThanOrEqual(10);
+    // The whole list, so a chart that drops out unnoticed is red here; a new or removed chart changes it on purpose.
+    expect([...new Set(keys)].filter((k) => k.startsWith('stat.chart.')).sort()).toEqual(
+      ['concurrency', 'context', 'costDays', 'costPerMergedDay', 'costPhases', 'dialogNights', 'gateWait', 'machine', 'queue', 'taskTime', 'tokens'].map((k) => `stat.chart.${k}`),
+    );
     for (const key of keys) {
       expect(S.HELP_TEXTS, key).toHaveProperty([key]);
       expect(S.HELP_TEXTS[key].more?.text, key).toBeTruthy();
@@ -704,6 +708,19 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
       expect(document.activeElement).toBe(tabs(again)[1]);
     });
 
+    it('a name with a quote, a bracket or a backslash is still found (WEEKEND-LOW-2)', () => {
+      const name = 'a"]b\\c';
+      const root = document.createElement('div');
+      root.innerHTML = '<div class="stat-tabs"><button type="button">x</button></div>';
+      const button = root.querySelector('button')!;
+      button.setAttribute('data-tab', name);
+      document.body.append(root);
+      const fn = /\r?\nfunction refocusTab\([\s\S]*?\r?\n}\r?\n/.exec(statSource)![0];
+      // eslint-disable-next-line no-new-func
+      new Function('statFocusTab', `${fn}\nreturn refocusTab;`)(name)(root);
+      expect(document.activeElement).toBe(button);
+    });
+
     it('focus moved on to something else (a blur with a relatedTarget) is not pulled back to the tab', () => {
       const root = page();
       const other = document.createElement('button');
@@ -823,6 +840,36 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
       const root = draw({ parts: { summary: part('summary'), cost: part('cost') }, data: statPart(data(), 'summary'), version: 'summary-v' });
       expect(root.querySelector('.stat-loading')).toBeNull();
       expect(root.querySelector('.lazy-pending')).toBeNull();
+    });
+
+    it('the page order: header, strip, tiles, tabs, panels; the strip links only to a target that is there', () => {
+      const d = data();
+      d.sections.top.quota.warn = true;
+      d.sections.top.waiting.oldest_warn = true;
+      const opens = (root: Element) => [...root.querySelectorAll('.stat-attention-open')].map((b) => b.getAttribute('aria-label'));
+      const root = draw({ data: d, version: 'v' });
+      expect([...root.children].map((x) => x.className.split(' ')[0])).toEqual(['stat-head', 'stat-attention', 'keyFigures', 'toggles', ...Array(4).fill('stat-section')]);
+      // No Decisions opener on this page: its chip stays, without a link.
+      expect(root.querySelectorAll('.stat-attention-label')).toHaveLength(2);
+      expect(opens(root)).toEqual(['Open Cost and tokens']);
+      (globalThis as any).openDecisions = () => {};
+      try {
+        expect(opens(draw({ data: d, version: 'v' }))).toEqual(['Open Cost and tokens', 'Open Decisions']);
+      } finally {
+        delete (globalThis as any).openDecisions;
+      }
+    });
+
+    it('a panel is a Tab stop only while nothing in it takes focus (a skeleton, an error line)', () => {
+      const root = draw({ parts: { cost: part('cost') }, partErrors: { flow: { days: 14, error: 'down' } } });
+      const focusable = (p: Element) => p.querySelectorAll('button, summary, [tabindex="0"]').length > 0;
+      expect(panels(root).map((p) => [p.getAttribute('data-tab'), p.getAttribute('tabindex'), focusable(p)])).toEqual([
+        ['cost', null, true],
+        ['flow', '0', false],
+        ['quality', '0', false],
+        ['machine', '0', false],
+      ]);
+      for (const p of panels(draw({ data: data(), version: 'v' }))) expect([p.getAttribute('tabindex'), focusable(p)]).toEqual([null, true]);
     });
 
     it('a failure before any part arrived: the header and one alert line, no skeletons that never fill', () => {

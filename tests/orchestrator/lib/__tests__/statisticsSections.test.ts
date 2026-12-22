@@ -151,6 +151,9 @@ describe('ST-B: the top tiles\' backend figures over the page window', () => {
     expect(grow({ inOutPerDay: [], keyFigures: { growing: true } })).toBe(true);
     expect(grow({ inOutPerDay: days(14, { in: 2, out: 1 }, { in: 2, out: 1 }), keyFigures: { growing: false } })).toBe(false);
     expect(grow({ inOutPerDay: days(14, { in: 2, out: 1 }, { in: 2, out: 1 }), keyFigures: {} })).toBe(true);
+    // In equals out in either week (net 0): not growing.
+    expect(grow({ inOutPerDay: days(14, { in: 2, out: 1 }, { in: 1, out: 1 }), keyFigures: {} })).toBe(false);
+    expect(grow({ inOutPerDay: days(14, { in: 1, out: 1 }, { in: 2, out: 1 }), keyFigures: {} })).toBe(false);
     // The week before shrank: not growing. Fewer than 14 days: too few for the fallback.
     expect(grow({ inOutPerDay: days(14, { in: 0, out: 1 }, { in: 2, out: 1 }), keyFigures: {} })).toBe(false);
     expect(grow({ inOutPerDay: days(13, { in: 2, out: 1 }, { in: 2, out: 1 }), keyFigures: {} })).toBe(false);

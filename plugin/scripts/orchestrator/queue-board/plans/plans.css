@@ -21,7 +21,9 @@ body.room-plans #optionLine {
   display: none !important;
 }
 
-/* PLANS-INBOX-UX-1: collapse the hidden row-2 grid track inside .top when in Plans so --top-height (49px) matches. */
+/* PLANS-INBOX-UX-1: collapse the hidden row-2 grid track inside .top when in Plans so --top-height matches:
+   padding 4 + row 40 + padding 4 + the 1 px border = 49 px, from 721 px up as in board.css. On a phone the top grows
+   with what wraps, and nothing reads --top-height there (the floating panel starts at 1200 px). */
 body.room-plans {
   --top-height: 49px;
 }

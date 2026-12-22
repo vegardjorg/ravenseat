@@ -46,6 +46,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A clean worktree that still has a task's branch checked out no longer stops the task's next start: `prepare-track`, `set <id> waiting` and `release` free it and name it; one with changes, and the main checkout, is left alone with its path.
 - `ravenseat wiring --apply` goes on putting the other files back when one cannot be restored after a failure, and names that file.
 - The shell check no longer asks about an `=` inside a temp path or an npm scope such as `@org/pkg`.
+- A class U track's plan files are written to its scratchpad folder and copied to the main tree's `plans/` at receive, so they are no longer lost with the worktree.
+- A HIGH finding in a reviewer's report file now stops the merge also when the same reviewer has a clean report from an agent, and the stop for an unbound report names the right remedy for each kind.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.
@@ -64,6 +66,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - When the machine slept, the queue says so in one line with the start, end and length, that time no longer counts as a stuck run or a silent track, and `ravenseat fill` warns once per session on a laptop that will fall asleep on battery.
 - The gate gives no verdict (exit 3, never green or red) when a test wrapper stops itself on an overloaded machine, so the run can be repeated without a search for a culprit; a second such stop in a row on the same code is red.
 - Board.key setting: the board keeps its key across restarts by default, so open tabs keep working; agents can neither read nor write the stored key; session gives a new key on every start, off turns the key off (doctor warns).
+- The CONTROL FILES CHANGED warning at receive shows which lines changed in `queue.config.json`, `.claude/settings.local.json` and `CLAUDE.local.md` since the track started; a file that holds a secret is never copied or shown.
 
 ### Changed
 - Board Settings shows each setting with its name, control and one short line, the rest of the help behind its "?" button, and the rows appear at once while the tidy count fills in after.
@@ -92,12 +95,14 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `merge --batch` lets other merges go on while it cleans up, finds the cause of a red linter with the linter alone, and tests a base left unverified by reused gates in the next batch.
 - The Cloud tab says in one line what it is for, with the rest behind a "?", and the warning for a done command that checks nothing sees more masked forms (grouping, `sh -c`, `| sed`, `| grep -v`).
 - `ravenseat edit` names the test files that import an owned source file and are not owned, as `add` does.
+- `ravenseat wiring <task> --apply` runs the project's eslint on the files it changed before it commits; a line that breaks lint is taken back and named with its W id.
 
 ### Hardened
 - With another client recorded as the host, the cost and activity readers and the default mission text follow that host and read nothing in Claude's format, while the guard hooks keep reading their own Claude payload.
 - The secret read guard also sees a secret file printed through echo, printf, Write-Output or a heredoc, and each quoted pattern in a Grep glob; a lost track is not resumed while the merge lock cannot be read.
 - `ravenseat add` drops the fields only the queue sets (such as `blocks`, `started`, `triage`, `bonus`, `remarks` and `merge_waiting_on`) and names them, and an owner answer from before a task was added no longer shows as its mission override.
 - The precheck counts a guard test run only when its exit code cannot be hidden by the rest of the line.
+- The branch delete after a merge keeps a branch named in `productionBranch` or `excludeBranches`, as tidy does.
 
 ## 0.33.0 (2026-12-18)
 

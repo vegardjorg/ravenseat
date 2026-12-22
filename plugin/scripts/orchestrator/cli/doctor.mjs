@@ -121,6 +121,7 @@ const CP = require('./lib/conflictPredict.js');
 const CW = require('./lib/ciWatch.js');
 const GB = require('./lib/gitSurfaceBaseline.js');
 const MG = require('./lib/mergeGuard.js');
+const { escapeRe } = require('./lib/escapeRe.js');
 const SV = require('./lib/settingsView.js');
 
 /** The lowest Node major version the scripts support (package.json "engines"). */
@@ -520,7 +521,7 @@ function checkState() {
     try {
       left = fs
         .readdirSync(path.dirname(FILE))
-        .filter((n) => new RegExp(`^${path.basename(FILE).replace(/\./g, '\\.')}(\\.prev)?\\.(\\d+)(\\.[0-9a-f]+)?\\.tmp$`).test(n))
+        .filter((n) => new RegExp(`^${escapeRe(path.basename(FILE))}(\\.prev)?\\.(\\d+)(\\.[0-9a-f]+)?\\.tmp$`).test(n))
         .filter((n) => !QL.pidAlive(Number(n.match(/\.(\d+)(?:\.[0-9a-f]+)?\.tmp$/)[1])));
     } catch {
       left = []; // error-ignored: an unreadable folder is reported by the checks that need it

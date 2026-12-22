@@ -2161,7 +2161,7 @@ function assess(command, context = {}) {
   // --by owner, the owner's own acceptances and the board's API get Claude Code's permission dialog. A queue agent is
   // denied all of them above; V1 (P0-3): an unguarded subagent gets the main session's dialog.
   if (!guarded && context.approvals) {
-    const override = require('./approvalAsk.js').overrideFinding(command, { ...context.approvals, tool: context.tool ?? context.approvals.tool });
+    const override = require('./approvalAsk.js').overrideFinding(command, { ...context.approvals, tool: context.tool });
     if (override) findings.push(override);
   }
   // gh1 item 3: the main session's own GitHub writes (ghWriteFinding). Round 5 (owner decision): they ask whatever

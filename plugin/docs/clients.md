@@ -50,9 +50,10 @@ The adapter (`lib/clients/codex/`) is pure: it builds text and an argument list 
 - Capabilities: `sandbox` yes (read-only), `resume` no (a fix round is a new run), `usage` no (cost is not measured),
   `hooks` no (the plugin's hooks do not run inside Codex), `cloud` no.
 
-**To be checked:** the flags (`exec`, `--sandbox read-only`, `--cd`, `--output-last-message`) come from the Codex docs
-as read on 2026-11-03 (`plans/client-adapter-plan.md`) and were not run here. Check them against `codex --help` and
-`codex exec --help` of the installed version first; the facts live in `lib/clients/codex/facts.js`.
+**Checked:** the flags (`exec`, `--sandbox read-only`, `--cd`, `--output-last-message`) match `codex --help` and
+`codex exec --help` of codex-cli 0.179.0 (2026-12-19). With another version, check them again first. What the help does
+not say (read-only blocks every write and the network, Codex itself writes the report file) comes from the Codex docs
+only; the facts live in `lib/clients/codex/facts.js`.
 
 Hooks setup (CODEX-HOST-SETUP-1): ravenseat setup --client codex lists the hook entries it would add to hooks.json in the Codex folder (CODEX_HOME, else ~/.codex) and writes nothing; --apply merges them in (your own entries stay, the old file is backed up to ravenseat-backups/<id>/ there) and ravenseat setup --client codex --undo <id> --apply restores it byte for byte. --apply refuses until the hook bridge can load a Codex policy host, and the file and format are NOT VERIFIED (lib/clients/codex/facts.js HOOKS).
 Not yet: a runner that starts Codex in the background, writing tracks (`workspace-write`), Codex as a reviewer, and
@@ -77,7 +78,9 @@ registers a hook or writes a file.
   outside the active workspace (the main tree, `.git`), so the workspace keeps nothing closed; only a hook that checks
   every `read_file` (`assessRead` in `policy.js`) can, and no hook is registered. Keep such files out of reach until then.
 - A fix round: `resume` prints a new hand run with the round's mission (the line above). Only when `resume` can name
-  the agent that delivered does it print a `send_message` line to continue that agent instead (`continueLine`).
+  the agent that delivered does it print a `send_message` line to continue that agent instead (`continueLine`). That
+  agent still has write tools off, so it can correct its report (class U) but not fix code; ignore "commit" in the brief
+  then, and give a fix that changes code to a new run with the default client.
 - The orchestrator's own same-turn lines keep the intent as JSON (`Antigravity dispatch intent {...}`), since the
   queue reads them back.
 - Capabilities: `sandbox` no (the `agy --sandbox` form is not the registered one), `resume` yes (the `send_message`

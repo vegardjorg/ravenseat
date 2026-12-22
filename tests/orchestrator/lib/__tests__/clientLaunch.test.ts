@@ -13,6 +13,8 @@ const TL = require('../../../../plugin/scripts/orchestrator/lib/trackLauncher.js
 const MD = require('../../../../plugin/scripts/orchestrator/lib/logic/missionDescriptor.js');
 const CL = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js');
 const SEL = require('../../../../plugin/scripts/orchestrator/lib/logic/select.js');
+const BASE = require('../../../../plugin/scripts/orchestrator/lib/logic/base.js');
+const CLOUD = require('../../../../plugin/scripts/orchestrator/lib/logic/cloud.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 type Res = { ok: boolean; error?: string | null; pid?: number | null; externalId?: string | null };
@@ -333,6 +335,70 @@ describe('lib/clientLaunch.js (CLIENT-LAUNCH-1)', () => {
       if (prev === undefined) delete process.env.RAVENSEAT_HOST;
       else process.env.RAVENSEAT_HOST = prev;
     }
+  });
+
+  // CLIENT-LAUNCH-WIRE-TEST-1: the real select.js and cloud.js with autoLaunch on. The run.mjs sites (clientWaitLines,
+  // refuseOtherClient, pick, resume) go through the CLI in __tests__/clientLaunchFlow.test.ts.
+  describe('CLIENT-LAUNCH-WIRE-TEST-1: the fill sites of select.js with clients.codex.autoLaunch on', () => {
+    const cfgOn = { clients: { codex: { autoLaunch: true, launch: ['node', 'x.mjs'] } } };
+    const task = (id: string, cls: string, client?: string) => ({
+      id, title: id, class: cls, status: 'waiting', domain: `dom-${id}`, value: 6, content_min: 30, mission: 'm', ...(client ? { client } : {}),
+    });
+    const queue = { projects: {}, tasks: [task('CX-U', 'U', 'codex'), task('CX-K', 'K', 'codex'), task('CL-K', 'K')] };
+    const ids = (list: Array<{ id: string }>) => list.map((x) => x.id).sort();
+
+    /** Runs fn on a Claude host with `cfg` as the config file queueConfig reads (state and cloud take no config). */
+    const withConfig = (cfg: object, fn: () => void) => {
+      const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'client-launch-'));
+      const file = path.join(folder, 'queue.config.json');
+      fs.writeFileSync(file, JSON.stringify(cfg));
+      const prev = { RAVENSEAT_HOST: process.env.RAVENSEAT_HOST, QUEUE_CONFIG: process.env.QUEUE_CONFIG };
+      process.env.RAVENSEAT_HOST = 'claude';
+      process.env.QUEUE_CONFIG = file;
+      BASE.resetConfig();
+      try {
+        fn();
+      } finally {
+        for (const [k, v] of Object.entries(prev)) {
+          if (v === undefined) delete process.env[k];
+          else process.env[k] = v;
+        }
+        BASE.resetConfig();
+        fs.rmSync(folder, { recursive: true, force: true });
+      }
+    };
+
+    it('selectNext picks the launchable Codex task; the writing one, and both with autoLaunch off, are left out', () => {
+      withConfig({}, () => {
+        const pick = (config: object) => ids(SEL.selectNext(queue, Date.now(), { host: 'claude', config }));
+        expect(pick(cfgOn)).toEqual(['CL-K', 'CX-U']);
+        expect(pick({})).toEqual(['CL-K']);
+      });
+    });
+
+    it('state: the blocked list names only the Codex task fill can not launch', () => {
+      withConfig(cfgOn, () => {
+        const s = SEL.state(queue, null);
+        expect(s.canStart).toBe(2);
+        expect(s.blocked).toEqual([{ id: 'CX-K', blockers: [expect.stringContaining('waiting for codex')] }]);
+      });
+      withConfig({}, () => expect(ids(SEL.state(queue, null).blocked)).toEqual(['CX-K', 'CX-U']));
+    });
+
+    it('state: a launchable task held back by a full limit gets no client reason', () => {
+      withConfig(cfgOn, () => {
+        const full = { ...queue, tasks: [{ ...task('RUN', 'K'), status: 'running', domain: 'dom-CX-U' }, ...queue.tasks], limits: { maxPerDomain: 1 } };
+        const row = SEL.state(full, null).blocked.find((x: { id: string }) => x.id === 'CX-U');
+        expect(row).toEqual({ id: 'CX-U', blockers: [] });
+      });
+    });
+
+    it('cloud routing still keeps a launchable Codex task out (the plain clientWait)', () => {
+      withConfig(cfgOn, () => {
+        expect(CLOUD.cloudSuitable(queue, 'CX-U', {}).reasons).toContainEqual(expect.stringContaining('waiting for codex'));
+        expect(CLOUD.cloudSuitable(queue, 'CL-K', {}).reasons.join('\n')).not.toContain('waiting for');
+      });
+    });
   });
 
   it('readyFor: read-only takes U only; unknown readiness is refused', () => {

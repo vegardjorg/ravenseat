@@ -829,6 +829,27 @@ describe('after a fix round (IN-10 #45, #41)', () => {
     expect(R.deltaCloseOn({ reviewItems: { deltaClose: false } })).toBe(true);
   });
 
+  it('AUDIT-1812F-AFTER-1: a transcript wins over a newer bound file report of the same type and round', () => {
+    const o = {
+      id: 'A',
+      review_items: R.mergeItems([], itemsOf(REPORT, 'reviewer', 1), { now: NOW }).items,
+      resumed: [{ reason: 'fix', time: '2026-11-16T10:10:00.000Z' }],
+    };
+    const report = (counts: string, minute: number, round: number, file = false) => ({
+      type: 'reviewer',
+      time: `2026-11-16T10:${minute}:00.000Z`,
+      report: RES.reportFindings(`FINDINGS ${counts}`),
+      bound: { sha: `tip${round}`, round },
+      ...(file ? { file: 'review-reviewer-codex.md' } : {}),
+    });
+    const [RED, GREEN] = ['H=0 M=1 L=0', 'H=0 M=0 L=0'];
+    const keys = (...reports: object[]) => R.greenDeltaCloses(o, reports).map((c: { key: string }) => c.key);
+    expect(keys(report(RED, 30, 2), report(GREEN, 40, 2, true))).toEqual([]);
+    expect(keys(report(GREEN, 30, 2), report(RED, 40, 2, true))).toEqual(['reviewer#1:M1']);
+    // A transcript of an earlier round says nothing about the file report's round.
+    expect(keys(report(RED, 5, 1), report(GREEN, 40, 2, true))).toEqual(['reviewer#1:M1']);
+  });
+
   it('AUD-B6-1: a shared item stays open after only its owning reviewer\'s green delta, and closes after both', () => {
     const items = R.mergeItems([], [...itemsOf(REPORT, 'reviewer', 1), ...itemsOf(REPORT, 'reviewer-security', 1)], { now: NOW }).items;
     expect(items[0]).toMatchObject({ key: 'reviewer#1:M1', also: ['reviewer-security#1:M1'] });

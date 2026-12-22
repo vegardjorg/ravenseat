@@ -135,9 +135,12 @@ function forceDeleteAtTip(git, name, tip, moved = 'the branch moved after the sc
 /**
  * GITFLOW-2B, the merge's own branch (cli/merge/afterMerge.mjs): `git branch -d`, and when git refuses, `git branch -D`
  * only when lib/batchMerge.js squashedInto finds the branch's tip in a squash commit on `base` (merge.strategy squash).
- * `run(args)` gives git's stdout or null on a failure (cli/context.mjs git). Returns { deleted, squash }.
+ * `run(args)` gives git's stdout or null on a failure (cli/context.mjs git). Never a protected branch (branchKeepReason,
+ * as every other tidy delete; the prefix is the caller's check). Returns { deleted, squash }.
  */
 function deleteMergedBranch(run, branch, { base, cfg } = {}) {
+  const keep = protectedBranches({ base, production: cfg?.productionBranch, exclude: cfg?.excludeBranches });
+  if (branchKeepReason(branch, { keep, anyPrefix: true })) return { deleted: false, squash: false };
   if (run(['branch', '-d', branch]) != null) return { deleted: true, squash: false };
   const tip = run(['rev-parse', '--verify', '-q', `refs/heads/${branch}`]);
   let squashed = false;

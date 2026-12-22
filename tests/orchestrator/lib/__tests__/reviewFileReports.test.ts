@@ -98,6 +98,25 @@ describe('the merge gate with a file report', () => {
     expect(g.high).toEqual([{ type: 'reviewer-security', H: 1 }]);
   });
 
+  it('a bound file report with a HIGH stops beside a clean transcript, until its items are closed', () => {
+    const transcript = { type: 'reviewer-security', time: '2026-12-18T12:00:00.000Z', report: RES.reportFindings('FINDINGS H=0 M=0 L=0'), bound: { sha: A, round: 1 } };
+    const file = reports(`${R.bindingLine({ sha: A, round: 1 })}\nFINDINGS H=1 M=0 L=0`);
+    expect(R.mergeGate(task, { tip: A, reports: [transcript, ...file] }).high).toEqual([{ type: 'reviewer-security', H: 1 }]);
+    const closed = { ...task, review_items: [{ key: 'reviewer-security#1:H1', reviewer: 'reviewer-security', round: 1, severity: 'H', status: 'fixed' }] };
+    expect(R.mergeGate(closed, { tip: A, reports: [transcript, ...file] }).high).toEqual([]);
+    // A file bound to another commit says nothing about this one.
+    const old = reports(`${R.bindingLine({ sha: B, round: 1 })}\nFINDINGS H=1 M=0 L=0`);
+    expect(R.mergeGate(task, { tip: A, reports: [transcript, ...old] }).high).toEqual([]);
+  });
+
+  it('a file and a transcript both unbound: each gets its own remedy', () => {
+    const both = { ...task, review_reviewers: ['reviewer', 'reviewer-security'] };
+    const transcript = { type: 'reviewer', time: T2, report: RES.reportFindings('FINDINGS H=0 M=0 L=0'), bound: null };
+    const line = R.gateLines('X-1', R.mergeGate(both, { tip: A, reports: [transcript, ...reports('FINDINGS H=0 M=0 L=0')] }))![0];
+    expect(line).toContain('start a new reviewer with the message ravenseat receive X-1 printed');
+    expect(line).toContain('for a report in a file, copy the "Review binding:" line');
+  });
+
   it('the stop for an unbound file names the file remedy only, not the first-message one', () => {
     const line = R.gateLines('X-1', R.mergeGate(task, { tip: A, reports: reports('FINDINGS H=0 M=0 L=0') }))![0];
     expect(line).toContain('copy the "Review binding:" line of the reviewer\'s prompt from the last ravenseat receive X-1 into the file');
