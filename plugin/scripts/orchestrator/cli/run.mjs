@@ -1771,6 +1771,7 @@ export function cmdResume() {
     const cap = DC.fixCap(o, queue, CONFIG, { causes: routeCauses });
     if (!cap.allowed && (queue.resolved ?? []).includes(cap.questionId))
       die(`${id}: the owner answered ${cap.questionId} with "${queue.resolutions?.[cap.questionId]?.answer}"; no fix round is started.`);
+    if (cap.byOwner) { const gone = DC.withdrawRoundQuestions(queue, o); if (gone.length) { edit((q) => { DC.withdrawRoundQuestions(q, q.tasks.find((y) => y.id === id)); }); console.log(DC.withdrawnRoundLine(gone)); } }
     if (!cap.allowed) {
       const last = o.done_check && !o.done_check.ok
         ? `the done command was red (${o.done_check.timed_out ? 'time budget' : `exit ${o.done_check.exit ?? '?'}`})`
