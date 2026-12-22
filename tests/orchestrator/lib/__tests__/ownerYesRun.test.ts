@@ -100,6 +100,40 @@ describe('acceptance 2: the line for every owner message (hook-owner-first.mjs n
     expect(noBangAdvice(read('yes', { agent_id: 'a1', agent_type: 'ravenseat:track' }), first)).toBe(first);
     expect(noBangAdvice(null, first)).toBe(first);
   });
+
+  // The real UserPromptSubmit entry (hook-context.mjs main, imported as a library) with a small transcript.
+  it('hook-context.mjs gives the line on two owner messages in a row, and none on a system message', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'owner-yes-run-'));
+    const env: Record<string, string> = { QUEUE_FOLDER: dir, CONTEXT_WARN_STATE: dir, RAVENSEAT_CLAUDE_DIR: path.join(dir, 'claude'), RAVENSEAT_MANAGED_CLAUDE_MD: '', RAVENSEAT_INSTRUCTIONS_TOP: dir };
+    const saved = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+    const realWrite = process.stdout.write;
+    try {
+      Object.assign(process.env, env);
+      (globalThis as Record<string, unknown>).RAVENSEAT_HOOK_LIBRARY = true;
+      const { main } = await import('../../../../plugin/scripts/orchestrator/hook-context.mjs');
+      const transcript = path.join(dir, 't.jsonl');
+      const row = { type: 'assistant', timestamp: new Date().toISOString(), message: { content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 1 } } };
+      fs.writeFileSync(transcript, `${JSON.stringify(row)}\n`);
+      const say = async (prompt: string) => {
+        let out = '';
+        process.stdout.write = ((s: string | Uint8Array) => ((out += String(s)), true)) as typeof process.stdout.write;
+        try {
+          await main({ hook_event_name: 'UserPromptSubmit', session_id: 's1', transcript_path: transcript, prompt, cwd: dir });
+        } finally {
+          process.stdout.write = realWrite;
+        }
+        return out;
+      };
+      for (const prompt of ['Hvorfor?', 'yes']) expect(JSON.parse(await say(prompt)).hookSpecificOutput.additionalContext).toContain(NO_BANG_LINE);
+      expect(await say('<task-notification>done</task-notification>')).not.toContain(NO_BANG_LINE);
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('acceptance 3: no text under plugin/scripts asks the owner to type a "!" command', () => {

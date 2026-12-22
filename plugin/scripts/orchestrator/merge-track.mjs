@@ -334,13 +334,16 @@ function writeWithNewAttempt(file, text) {
   if (guard.violations.length > 0) {
     const list = guard.violations.map((b) => `  ${b.path}  (${b.reason})`).join('\n');
     if (guard.stop) {
+      const OFA = require('./lib/ownedFilesAdd.js');
+      const id = taskName ?? '<id>';
+      const files = guard.violations.map((b) => b.path);
       console.error(
         `\nGUARD: ${branch} changes protected paths that the task${taskName ? ` ${taskName}` : ''} does not own:\n${list}\n\n` +
           'Hooks, settings, agents, orchestrator scripts, the queue config and package.json can run code with the owner\'s rights.\n' +
           'The test, lint and type configs (vitest.config.*, tsconfig*.json, pytest.ini …) can switch checks off.\n' +
-          `Read the diff (git diff HEAD...${branch} -- <path>). If the change is intended: add the path to the task's\n` +
-          `owned_files (the owner, one command: ravenseat edit ${taskName ?? '<id>'} --add-files ${guard.violations.map((b) => b.path).join(',')} --by owner), or merge\n` +
-          'with --allow-guard (logged as "guard-overridden"). Nothing was merged.',
+          `Read the diff (git diff HEAD...${branch} -- <path>). If the change is intended:\n` +
+          `${OFA.ownerAddQuestion(id, files)}: ${OFA.ownerAddCommand(id, files, { cli: CLI })}\n` +
+          'Then merge again (--allow-guard goes past it once instead, logged as "guard-overridden"). Nothing was merged.',
       );
       process.exit(4);
     }
@@ -378,7 +381,7 @@ function writeWithNewAttempt(file, text) {
     const viaPatch = foreign.some((f) => f.via === 'shared_patch')
       ? '\nA path in shared_patch does not cover a file another active task owns (ownership.sharedPatchCollides, on by\n' +
         'default). Turning it off is a confirmed weakening: ravenseat settings set ownership.sharedPatchCollides off\n' +
-        '--i-understand --by owner.'
+        `--i-understand --by owner ${require('./lib/ownedFilesAdd.js').OWNER_SAID}, after the owner's yes in chat.`
       : '';
     // Friction: this stops the merge (exit 4) until --allow-guard per merge. ownership.foreignStop "warn" (default
     // "stop"; a weakened guard doctor names) prints the files as one WARNING block, and the merge goes on.
@@ -390,8 +393,12 @@ function writeWithNewAttempt(file, text) {
         `\nOWNERSHIP: ${branch} changes file(s) that another active task owns:\n${list}\n\n` +
           'That task is building on them now, so this merge would change them under it. Read the diff\n' +
           `(git diff HEAD...${branch} -- <path>). Not intended: a fix round that leaves the file alone. Intended: merge\n` +
-          'the owner task first, or move the path to this task (ravenseat edit <id> --json ... --by owner on both), or merge\n' +
-          'with --allow-guard (logged as "guard-overridden"). Nothing was merged.' +
+          'the owner task first. To merge now anyway (logged as "guard-overridden"):\n' +
+          `${require('./lib/ownedFilesAdd.js').ownerMergeAsk(taskName ?? '<id>', foreign.map((f) => f.path), {
+            why: `Active work in ${[...new Set(foreign.map((f) => f.owner))].join(', ')} owns it and would change under it.`,
+            advice: 'no, merge that task first',
+            cli: CLI,
+          })}\nNothing was merged.` +
           viaPatch,
       );
       process.exit(4);
@@ -429,8 +436,13 @@ function writeWithNewAttempt(file, text) {
         `\nHOTSPOT: ${branch} changes shared config that was not agreed (hotspots in queue.config.json):\n${list}\n\n` +
           "Parallel tracks break each other on these files. The track's report should say what to add where (a wiring\n" +
           'spec); the orchestrator makes that change after the merge. Not intended: a fix round that leaves the file\n' +
-          "alone. Agreed for this task: add the path to its hotspot_patch (ravenseat edit <id> --json ... --by owner; one\n" +
-          'task at a time), or merge with --allow-guard (logged as "guard-overridden"). Nothing was merged.',
+          'alone. Agreed for this task: its hotspot_patch names the path (one task at a time). To merge now anyway (logged\n' +
+          'as "guard-overridden"):\n' +
+          `${require('./lib/ownedFilesAdd.js').ownerMergeAsk(taskName ?? '<id>', hot, {
+            why: 'It is shared config that was not agreed for this task, and parallel tracks can break each other on it.',
+            advice: 'no, let the orchestrator make that change after the merge',
+            cli: CLI,
+          })}\nNothing was merged.`,
       );
       process.exit(4);
     }

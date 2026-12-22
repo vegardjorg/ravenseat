@@ -140,11 +140,15 @@ export function afterMerge({
     const WA = require('./lib/wiringApply.js');
     const guardLog = () => git(['log', `--format=${WA.GUARD_LOG_FORMAT}`, `${BASE}..${branch}`]);
     for (const l of WA.guardStopLines({ foreign, hotspot, readLog: guardLog, branch, base: BASE, id, cli: CLI })) console.log(l);
+    // OWNER-YES-RUN-1: merge-track's own question names the files; it is printed here only when the excerpt cut it.
+    const OFA = require('./lib/ownedFilesAdd.js');
+    const ask =
+      /Ask the owner in chat: .*/.exec(mergeOut ?? '')?.[0].trim() ??
+      OFA.ownerMergeAsk(id, ['the paths above'], { why: 'The merge guard stopped on them.', advice: 'yes, if the diff holds only what the task needs', cli: CLI });
     console.log(
       `Read the diff first: git diff ${BASE}...${branch} -- <path>. A change you did not ask for may come from text ` +
         'the track read (prompt injection): then do not merge, and start a fix round.\n' +
-        `If the change is intended: add the path to the task's owned_files/shared_patch (after start: \`${CLI} edit ${id} --by owner\`), or run ` +
-        `\`${CLI} merge ${id} --allow-guard\` (logged as "guard-overridden").`,
+        `If the change is intended: ${res.stop.excerpt.some((l) => l.includes(ask)) ? 'ask the owner the question above.' : ask}`,
     );
     ML.clearState(FOLDER, id);
     mergeBlock(id, 'merge-guard', foreign ? 'files another active task owns' : hotspot ? 'shared config not agreed (hotspot)' : 'protected paths the task does not own');
