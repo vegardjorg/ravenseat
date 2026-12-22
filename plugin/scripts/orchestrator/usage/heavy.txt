@@ -2,5 +2,8 @@ node scripts/orchestrator/queue.mjs heavy -- <command>            (runs a heavy 
                                                                of the machine queue shared by every worktree and project,
                                                                so parallel tracks take turns; waits for a free slot, gives
                                                                the command's exit code back. Without the queue it just
-                                                               runs. cli/heavy.mjs)
+                                                               runs. In a track's worktree a run over 170 s goes on in
+                                                               the background and the call prints RUNNING with the
+                                                               Next: command to run. cli/heavy.mjs)
+node scripts/orchestrator/queue.mjs heavy --wait <run-id>         (waits on for that run: new output only, then its exit code)
 node scripts/orchestrator/queue.mjs heavy --now -- <command>      (targeted tests now: no slot, short result format; at most 10 files)

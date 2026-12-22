@@ -107,8 +107,8 @@ const args = name ? rest : [first, ...rest];
 if (name && name !== 'setup' && name !== 'queue') createRequire(import.meta.url)('./lib/queueConfig.js').stopIfConfigUnreadable();
 
 // The wait mode for long calls (lib/waitMode.js): `gates`, `receive` and `merge` block for at most wait.blockSec (default
-// 280 s, under the prompt cache's 5 minutes); a run not done by then goes on in a detached runner, and the call prints one
-// RUNNING line with the exact next command (`<command> --wait <id>`) and the Bash timeout for it. Off for a terminal, with
+// 280 s, 170 s for a track, under the prompt cache's 5 minutes), and so does `heavy` from a track's worktree
+// (HEAVY-WAIT-SLICES-1); a run not done by then goes on in a detached runner, and the call prints one RUNNING line with the exact next command (`<command> --wait <id>`) and the Bash timeout for it. Off for a terminal, with
 // wait.blockSec 0 or QUEUE_WAIT=off (the runner sets it for the command it runs). `--wait <id>` always waits.
 {
   const command = name === 'queue' ? args[0] : name ?? args[0];
@@ -125,14 +125,18 @@ if (name && name !== 'setup' && name !== 'queue') createRequire(import.meta.url)
     } catch {
       // error-ignored: the defaults, and the runs in the temp folder (lib/waitMode.js runsFolder)
     }
-    const setup = W.setupFrom(cfg, process.env);
-    if (W.wanted({ command, args: commandArgs, isTTY: !!process.stdout.isTTY, setup })) {
+    // Only gates and heavy are a track's to run; receive and merge are the orchestrator's.
+    const mainTree = command === 'gates' || command === 'heavy' ? W.mainTreeOf(process.cwd()) : null;
+    const setup = W.setupFrom(cfg, process.env, { mainTree });
+    if (W.wanted({ command, args: commandArgs, isTTY: !!process.stdout.isTTY, setup, track: mainTree !== null, inside: W.insideRun(process.env) })) {
       // WAIT-EXIT-1: a run that is still going is progress, not a failure (the app showed every exit 75 as a failed job).
       // The call prints RUNNING with the Next line and exits 0; QUEUE_WAIT_EXIT75=1 keeps the old code 75 for scripts that
       // loop on it. A stall (STALLED line) keeps 75: that one is not green and needs a look. (waitMode.js still returns 75.)
       const keep75 = process.env.QUEUE_WAIT_EXIT75 === '1';
       let stalled = false;
-      const write = process.stdout.write.bind(process.stdout);
+      const status = { running: false };
+      const plainWrite = process.stdout.write;
+      const write = plainWrite.bind(process.stdout);
       process.stdout.write = (chunk, ...rest) => {
         // AUD-B2-3 (claim 11a): only the runner's own line (lib/waitMode.js stalledLine, written as one chunk), never a
         // STALLED line in the run's output (gates.mjs prints its own, and a gate command can print anything).
@@ -149,10 +153,14 @@ if (name && name !== 'setup' && name !== 'queue') createRequire(import.meta.url)
         cwd: process.cwd(),
         dataFolder: folder,
         cli: require('./lib/projectRoot.js').cliCommand(),
+        status,
       });
-      process.exit(code === W.RUNNING_EXIT && !keep75 && !stalled ? 0 : code);
+      // status.running, not the code alone: a heavy command's own exit 75 is a red run and stays 75.
+      if (code !== null) process.exit(status.running && !keep75 && !stalled ? 0 : code);
+      process.stdout.write = plainWrite; // the heavy run could not start detached: it runs here, below
     }
   }
+  process.env[W.INSIDE_ENV] = '1';
 }
 
 // A queue command runs in THIS process (review 2026-11-11, E2): a second node start cost about 100 ms or more on every

@@ -1,0 +1,1 @@
+Changed: in a track, a long ravenseat heavy run is waited for in slices under 3 minutes with a RUNNING line and a Next command, so the agent keeps its prompt cache and never ends its turn on a test run.

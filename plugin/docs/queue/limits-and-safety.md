@@ -117,6 +117,7 @@ macOS.
   code. In a track, the Bash hook notices `npm test`, `vitest`, `jest`, `playwright` and `redteam` run without it:
   `processGuard.heavyQueue` `warn` (default) adds a note, `deny` stops the command with the wrapped one to use, `off`
   says nothing. The hook never waits itself, and the words after `--` meet every other guard as a command of their own.
+  From a track's worktree it waits in slices, see [Long calls: the wait mode](#long-calls-the-wait-mode).
 - `ravenseat doctor` has an INFO line `gatequeue` with who holds each slot (project, track, command, minutes, last
   heartbeat) and who waits in which order, and `ravenseat pulse-check --include-owner` adds one `GATE QUEUE:` line. Both
   only read; a quiet queue gives no line.
@@ -147,6 +148,14 @@ RUNNING: ravenseat gates --quick (run gates-mbx1k2a3f9c1), started 2026-11-13 10
 The `Next:` command waits for the same run, shows only the output the earlier call did not show, and blocks again for at
 most 280 s. A track runs it in the foreground with the Bash timeout the line names; never a poll loop.
 
+**A track** (a call from a linked worktree) blocks for at most 170 s, since Claude Code moves a foreground command to the
+background after 180 s, also when it was given a longer timeout. `ravenseat heavy` then works the same way: a run over 170 s
+prints `RUNNING`, and `ravenseat heavy --wait <id>` waits for that run and ends with the command's exit code. Every
+`ravenseat heavy -- <command>` starts a run of its own, also when the same command is already running, since the files may
+have changed. It waits until the command is done, as before, in the main checkout, in a terminal, with `QUEUE_WAIT=off`,
+and inside another Ravenseat command (a gate or a done command); so it does, with one line, when `<data folder>/runs/`
+cannot be written.
+
 **The backgrounded form** (`In the background:`, `--wait <id> --until-done`) is the one exception to "never
 `run_in_background`": it is for a session that has other work while the run goes on (the orchestrator). Started with Bash
 `run_in_background`, it waits until the run ends and exits once with the run's own output and exit code, so the session
@@ -159,13 +168,14 @@ The line names the backgrounded form only when the prompt cache outlives 5 min (
 `QUEUE_CACHE_TTL_SEC`): a subscription session writes a 1 h cache, so a long wait keeps it warm. An API key, Bedrock or
 Vertex session gets a 5 min cache (detected from `ANTHROPIC_API_KEY`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`),
 where one wait past 5 min costs a cold write of the whole context (about 12 warm rounds), so there the 280 s cadence stays
-and the line names only `Next:`. A subscription in overage also falls back to 5 min and cannot be detected: set
+and the line names only `Next:`. The same goes for a call from a track when Claude Code's `subagentPromptCacheTtl` is
+`5m`. A subscription in overage also falls back to 5 min and cannot be detected: set
 `wait.cacheTtlSec: 300` then. The first call goes in the foreground with Bash timeout 600000 (the tool's maximum): it ends by itself after
 280 s, so the larger timeout costs nothing and also covers a raised budget. A `--wait <id>` on a finished run
 whose output was already shown in full prints the whole output again, with the run's exit code, since the caller has
 evidently lost it.
 
-- The same command with the same arguments in the same folder on the same commit is never started twice while one runs:
+- The same command (not `heavy`) with the same arguments in the same folder on the same commit is never started twice while one runs:
   a second call prints `ALREADY RUNNING` with the run's id and waits for that run.
 - A hard cap ends a run that hangs: at least 2 hours, and four times the largest of `gates.timeoutSec`,
   `baseGate.timeoutSec` and `doneCheck.timeoutSec`. The run is then red with `stopped after the time budget of <n> s`, as a
