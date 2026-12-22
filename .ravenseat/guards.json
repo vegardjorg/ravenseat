@@ -1312,7 +1312,7 @@
         "signature": "70cfefc9687b",
         "lesson": "eslint: <n>:<line> error A raw renameSync fails on Windows while a reader holds the target (EPERM): use lib/stateFile.js renameWithRetry, or add the file with a reason to tests/orchestrator/__tests__/redteam…"
       },
-      "command": "node --test tests/guards/insp-47.test.mjs",
+      "command": "node --test tests/guards/insp-46.test.mjs",
       "task": "INSP-47",
       "built": "2026-12-16",
       "status": "active",
