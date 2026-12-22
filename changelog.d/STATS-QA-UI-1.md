@@ -1,0 +1,1 @@
+Changed: The Quality and autonomy tab answers a question per card (does the work land right, how much runs without you, where does it stop on you), shows why tasks missed and the figures per class, and says which question categories can run without you; security, legal, database and delete questions are always kept manual.

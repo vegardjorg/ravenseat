@@ -866,12 +866,18 @@ function promptCard(p, windowDays) {
 /**
  * A plain table (the blocker table's style): the header cells and the rows (first cell is the row header).
  * `labelledBy`: the id of the heading that names the table (aria-labelledby), so table navigation announces it.
+ * A header is its text, or { text, tipId } for one with a help text (STATS-QA-UI-1: a dotted term that takes focus).
  */
 function metricsTableOf(head, rows, { labelledBy = null } = {}) {
+  const tipOf = (v) => (v.tipId ? { 'data-tip-id': v.tipId } : v.tip ? tips(v.tip) : {});
+  const header = (scope, v) =>
+    v && typeof v === 'object'
+      ? el('th', { scope }, el('span', { ...(v.tipId || v.tip ? { class: 'stat-term', tabindex: '0', ...tipOf(v) } : {}), text: v.text }))
+      : el('th', { scope, text: v });
   return el(
     'table',
     { class: 'blocker-table metrics-table', ...(labelledBy ? { 'aria-labelledby': labelledBy } : {}) },
-    el('thead', null, el('tr', null, head.map((h) => el('th', { scope: 'col', text: h })))),
+    el('thead', null, el('tr', null, head.map((h) => header('col', h)))),
     el(
       'tbody',
       null,
@@ -879,9 +885,9 @@ function metricsTableOf(head, rows, { labelledBy = null } = {}) {
         el(
           'tr',
           null,
-          el('th', { scope: 'row', text: first }),
-          // A cell is its text, or { text, tip } for a value with a hover tip (a class label, STATS-THINKING-BOX-1).
-          rest.map((v) => (v && typeof v === 'object' ? el('td', { text: v.text, ...(v.tip ? tips(v.tip) : {}) }) : el('td', { text: v }))),
+          header('row', first),
+          // A cell is its text, or { text, tip | tipId } for a value with a hover tip (a class label, STATS-THINKING-BOX-1).
+          rest.map((v) => (v && typeof v === 'object' ? el('td', { text: v.text, ...tipOf(v) }) : el('td', { text: v }))),
         ),
       ),
     ),
@@ -913,8 +919,8 @@ function cardTitle(id, text, help) {
 }
 
 /**
- * ST-C: a card of figures: one row per figure that holds (figureRowsShown), the value and a short count; the definition
- * is the name's tip (tips.js shows it on hover and on focus). `after` goes under the table.
+ * STATS-QA-UI-1: a question card: its title with the one "?", a row of compact figures (tile(): the count and the
+ * definition are the figure's tip) for the rows that hold (figureRowsShown), then `after`.
  */
 function figureCard(id, title, help, rows, ...after) {
   const shown = figureRowsShown(rows);
@@ -923,26 +929,7 @@ function figureCard(id, title, help, rows, ...after) {
     { class: 'stat-card', 'aria-labelledby': id },
     cardTitle(id, title, help),
     shown.length
-      ? scrollBox(
-          el(
-            'table',
-            { class: 'blocker-table metrics-table stat-figures' },
-            el('thead', null, el('tr', null, ['Figure', 'Value', 'Detail'].map((h) => el('th', { scope: 'col', text: h })))),
-            el(
-              'tbody',
-              null,
-              shown.map((r) =>
-                el(
-                  'tr',
-                  null,
-                  el('th', { scope: 'row' }, r.tip ? el('span', { class: 'stat-term', tabindex: '0', 'data-tip': r.tip, text: r.name }) : r.name),
-                  el('td', { text: r.value }),
-                  el('td', { text: r.detail ?? '' }),
-                ),
-              ),
-            ),
-          ),
-        )
+      ? el('div', { class: 'keyFigures card-figures' }, shown.map((r) => tile(r.name, r.value, r.detail, r.tip)))
       : // cicd-RV108: with tables under it, the empty line speaks only for the figures, not the whole card.
         el('p', { class: 'empty', text: after.some(Boolean) ? 'No figures measured in the window yet.' : 'Nothing measured in the window yet.' }),
     ...after,
@@ -950,19 +937,14 @@ function figureCard(id, title, help, rows, ...after) {
 }
 
 /**
- * ST-C: Delivery quality (lib/eventStatistics.js flowStatistics, the Flow lines of ravenseat cost): fix rounds per task,
- * main broken after a merge, merge conflicts per week and defects after merge. First pass and right first time are a
- * top tile, so they are not here.
+ * STATS-QA-UI-1 group 1, "Does the work land right?" (lib/eventStatistics.js flowStatistics, the Flow lines of
+ * ravenseat cost): fix rounds, defects after merge, main red after merge and CI after a push, then why tasks missed and
+ * the figures per class. Right first time over all classes is a top tile, so it is not a figure here.
  */
 function deliveryCard(f, ci = null) {
   const r = f.rightFirstTime;
-  // ST-INSIGHT-HEALTH: the CI pass rate after a push (the ciWatch rows), last.
-  const ciRowShown = ciPassRow(ci);
   const merged = f.firstPass?.merged ?? r?.merged ?? null;
-  const triage = Object.entries(f.triage ?? {})
-    .filter(([, n]) => n)
-    .map(([k, n]) => `${k} ${n}`)
-    .join(', ');
+  const checks = f.baseGate?.verdicts ?? 0;
   const rows = [
     {
       name: 'Fix rounds per task',
@@ -972,23 +954,10 @@ function deliveryCard(f, ci = null) {
       rate: true,
       tip: 'Fix rounds started / merged tasks in the window. A continuation of a round does not count again.',
     },
-    {
-      name: 'Main broken after merge',
-      value: figureValue(f.baseGate?.red),
-      detail: `of ${plural(f.baseGate?.verdicts ?? 0, 'check')} on main`,
-      of: f.baseGate?.verdicts,
-      tip: 'Times the checks went red on the base branch after a merge, of the checks run there.',
-    },
-    {
-      name: 'Merge conflicts per week',
-      value: figureValue(f.mergeConflicts?.per_week),
-      detail: `${plural(f.mergeConflicts?.count ?? 0, 'conflict')} in ${plural(f.mergeConflicts?.files ?? 0, 'file')}`,
-      tip: 'Merges that stopped on a conflict, per week of the window.',
-    },
     ...(r
       ? [
           {
-            name: 'Defects after merge per 10 merged',
+            name: 'Defects after merge /10',
             value: figureValue(r.defects_per_10),
             detail: plural(r.defects ?? 0, 'defect'),
             of: r.merged,
@@ -997,68 +966,103 @@ function deliveryCard(f, ci = null) {
           },
         ]
       : []),
-    ...(triage ? [{ name: 'Triage verdicts', value: triage, detail: '', tip: 'The verdicts ravenseat triage gave in the window.' }] : []),
-    ...(ciRowShown ? [ciRowShown] : []),
+    {
+      // No check ran on main: that says nothing about main, so never a 0 (and no `of`, which would drop the figure).
+      name: 'Main red after merge',
+      value: checks ? figureValue(f.baseGate.red) : 'no checks',
+      detail: `of ${plural(checks, 'check')} on main`,
+      tip: 'Times the checks went red on the base branch after a merge, of the checks run there.',
+    },
+    ciPassRow(ci),
+    f.mergeConflicts?.per_week > 0
+      ? {
+          name: 'Merge conflicts per week',
+          value: figureValue(f.mergeConflicts.per_week),
+          detail: `${plural(f.mergeConflicts.count ?? 0, 'conflict')} in ${plural(f.mergeConflicts.files ?? 0, 'file')}`,
+          tip: 'Merges that stopped on a conflict, per week of the window.',
+        }
+      : null,
   ];
-  return figureCard('quality-stat-title', 'Delivery quality', 'stat.card.delivery', rows);
+  return figureCard('quality-stat-title', 'Does the work land right?', 'stat.qa.land', rows, missedLine(r?.reasons), classTable(r?.byClass));
+}
+
+/** STATS-QA-UI-1: why merged tasks were not right first time, the reasons over 0 only; null when none missed. */
+function missedLine(reasons) {
+  const names = { fix_round: 'fix round', qa_deviation: 'QA deviation', reopened: 'reopened', reverted: 'reverted', defect: 'defect' };
+  const list = Object.entries(names)
+    .filter(([k]) => reasons?.[k] > 0)
+    .map(([k, name]) => `${name} ${counts(reasons[k])}`);
+  if (!list.length) return null;
+  return el(
+    'p',
+    { class: 'graph-remark' },
+    el('span', { class: 'stat-term', tabindex: '0', 'data-tip-id': 'stat.qa.missed', text: 'Missed right first time' }),
+    `: ${list.join(' · ')}`,
+  );
+}
+
+/** STATS-QA-UI-1: merged, right first time and fix rounds per class; a rate over fewer than `min` tasks says too few. */
+function classTable(byClass, min = 5) {
+  if (!byClass?.length) return null;
+  return scrollBox(
+    metricsTableOf(
+      ['Class', 'Merged', 'Right first time', 'Fix rounds per task'],
+      byClass.map((c) => {
+        const few = c.merged < min;
+        return [
+          { text: c.class === '?' ? 'no class' : c.class, tip: classTip(c.class) },
+          counts(c.merged),
+          few ? 'too few' : `${counts((c.right / c.merged) * 100)} %`,
+          few ? 'too few' : figureValue(c.fix_rounds / c.merged),
+        ];
+      }),
+    ),
+  );
 }
 
 /**
- * ST-C: Autonomy and your time: your edits during a task, the longest run without you, what got fixed without you.
- * ST-INSIGHT-AUTONOMY: `a` (sections.autonomy) adds the Automatic steps and Agreement tables under the figures.
+ * STATS-QA-UI-1 group 3, "How much runs without you?": the longest run without you, what got fixed without you and your
+ * edits, then the Automatic steps table. `steps` is sections.autonomy.steps.
  */
-function autonomyCard(f, a = null, days = null) {
+function autonomyCard(f, steps = null) {
   const r = f?.rightFirstTime;
   const au = f?.autonomy;
-  const rows = [];
-  if (r)
-    rows.push({
-      name: 'Your edits during a task, per 10 merged',
-      value: figureValue(r.interventions_per_10),
-      detail:
-        plural(r.interventions ?? 0, 'edit') +
-        (r.interventions_known < r.merged ? `, ${plural(r.merged - r.interventions_known, 'task')} unknown` : ''),
-      of: r.interventions_known,
-      rate: true,
-      tip: "Your or the board's changes to a task while it ran (from the changelog), per 10 merged tasks.",
-    });
-  if (au) {
-    const c = au.corrected;
-    rows.push(
-      {
-        name: 'Longest run without you',
-        value: figureValue(au.longest_stretch_h, ' h'),
-        detail: 'work running, no action from you',
-        tip: 'The longest stretch in the window with work running and no action from you.',
-      },
-      {
-        name: 'Tasks per edit of yours',
-        value: au.verified_per_intervention == null ? 'no edits' : figureValue(au.verified_per_intervention),
-        detail: plural(au.verified ?? 0, 'verified task'),
-        of: au.verified,
-        tip: 'Merged tasks right first time or with every defect fixed, per edit of yours.',
-      },
-      ...(c
-        ? [
-            {
-              name: 'Fixed without you',
-              value: `${counts(c.without_owner)} of ${counts(c.total)}`,
-              detail: `fix rounds ${c.fix_rounds.without_owner}/${c.fix_rounds.total} · done commands ${c.done_when.without_owner}/${c.done_when.total} · main ${c.base_fix.without_owner}/${c.base_fix.total}`,
-              of: c.total,
-              tip: 'Fix rounds, red done commands and red main branch fixes that got done with no action from you.',
-            },
+  const c = au?.corrected;
+  const rows = [
+    au
+      ? {
+          name: 'Longest run without you',
+          value: figureValue(au.longest_stretch_h, ' h'),
+          tip: 'The longest stretch in the window with work running and no action from you.',
+        }
+      : null,
+    c
+      ? {
+          name: 'Fixed without you',
+          value: `${counts(c.without_owner)} of ${counts(c.total)}`,
+          detail: `fix rounds ${c.fix_rounds.without_owner}/${c.fix_rounds.total} · done commands ${c.done_when.without_owner}/${c.done_when.total} · main ${c.base_fix.without_owner}/${c.base_fix.total}`,
+          of: c.total,
+          tip: 'Fix rounds, red done commands and red main branch fixes that got done with no action from you.',
+        }
+      : null,
+    r
+      ? {
+          name: 'Your edits per 10 merged',
+          value: figureValue(r.interventions_per_10),
+          detail: [
+            plural(r.interventions ?? 0, 'edit'),
+            r.interventions_known < r.merged ? `${plural(r.merged - r.interventions_known, 'task')} unknown` : null,
+            au?.verified_per_intervention == null ? null : `${figureValue(au.verified_per_intervention)} verified tasks per edit`,
           ]
-        : []),
-    );
-  }
-  if (f?.pushes)
-    rows.push({
-      name: 'Pushes per week',
-      value: figureValue(f.pushes.per_week),
-      detail: f.pushes.count ? `${plural(f.pushes.count, 'push', 'pushes')}, ${figureValue(f.pushes.tasks_per_push)} tasks each` : 'no push in the window',
-      tip: 'Pushes per week of the window, and the tasks each one carried.',
-    });
-  return figureCard('autonomy-stat-title', 'Autonomy and your time', 'stat.card.autonomy', rows, ...autonomyTables(a, days));
+            .filter(Boolean)
+            .join(', '),
+          of: r.interventions_known,
+          rate: true,
+          tip: "Your or the board's changes to a task while it ran (from the changelog), per 10 merged tasks.",
+        }
+      : null,
+  ];
+  return figureCard('autonomy-stat-title', 'How much runs without you?', 'stat.qa.runs', rows, ...stepsTable(steps));
 }
 
 /** ST-INSIGHT-AUTONOMY: minutes in words for a median answer time: '-', "12 min", "3.5 h" or "2.0 days". */
@@ -1077,58 +1081,76 @@ function stepName(s) {
 }
 
 /**
- * ST-INSIGHT-AUTONOMY: the two tables under Autonomy and your time (data/statistics.mjs autonomySection): Automatic
- * steps (per step completed, failed and done by hand first) and Agreement with recommendations (per category the share
- * of followed answers, the answers and the median answer time; under `min` answers the share says too few). Each part
- * shows its empty or error line in place of its table; a part the data lacks (an older server) is left out.
+ * The Automatic steps table (data/statistics.mjs autonomySection): per step completed, failed and done by hand first,
+ * the failed ones first, then the ones done by hand first. The empty or error line stands in for the table; no `s` (an
+ * older server) draws nothing.
  */
-function autonomyTables(a, days) {
-  if (!a) return [];
-  const inDays = `in the last ${days ?? 14} days`;
-  const sub = (id, text, help) => el('h5', { id, class: 'stat-card-title' }, text, ' ', toggletip(help, { label: text }));
-  const out = [];
-  const s = a.steps;
-  if (s) {
-    out.push(sub('autonomy-steps-title', 'Automatic steps', 'stat.autonomy.steps'));
-    if (s.state === 'error') out.push(el('p', { class: 'graph-remark', text: 'Could not read the automatic steps log; reload the board.' }));
-    else if (!s.rows?.length) out.push(el('p', { class: 'graph-remark', text: `No automatic step completed, failed or was done by hand first ${inDays}.` }));
-    else
-      out.push(
-        scrollBox(
-          metricsTableOf(
-            ['Step', 'Completed', 'Failed', 'By hand first'],
-            s.rows.map((r) => [stepName(r.step), counts(r.completed ?? 0), counts(r.failed ?? 0), counts(r.manualFirst ?? 0)]),
-            { labelledBy: 'autonomy-steps-title' },
-          ),
-        ),
-      );
-  }
-  const g = a.agreement;
-  if (g) {
-    const min = g.min ?? 5;
-    out.push(sub('autonomy-agreement-title', 'Agreement with recommendations', 'stat.autonomy.agreement'));
-    if (g.state === 'error') out.push(el('p', { class: 'graph-remark', text: 'Could not read the time log; reload the board.' }));
-    else if (!g.rows?.length) out.push(el('p', { class: 'graph-remark', text: `No answered question with a recommendation ${inDays}.` }));
-    else {
-      out.push(
-        scrollBox(
-          metricsTableOf(
-            ['Category', 'Followed', 'Answers', 'Median answer time'],
-            g.rows.map((r) => [
-              String(r.title ?? r.category ?? '-'),
-              r.pct == null ? 'too few' : `${counts(r.pct)} %`,
-              counts(r.answered ?? 0),
-              answerTime(r.median_answer_min),
-            ]),
-            { labelledBy: 'autonomy-agreement-title' },
-          ),
-        ),
-      );
-      if (g.rows.some((r) => r.pct == null))
-        out.push(el('p', { class: 'graph-remark', text: `Under ${min} answers in a category: too few for a share.` }));
-    }
-  }
-  return out;
+function stepsTable(s) {
+  if (!s) return [];
+  const title = el('h5', { id: 'autonomy-steps-title', class: 'stat-card-title', text: 'Automatic steps' });
+  if (s.state === 'error') return [title, el('p', { class: 'graph-remark', text: 'Could not read the automatic steps log; reload the board.' })];
+  if (!s.rows?.length) return [title, el('p', { class: 'graph-remark', text: 'None in the window.' })];
+  const rows = [...s.rows].sort((a, b) => (b.failed ?? 0) - (a.failed ?? 0) || (b.manualFirst ?? 0) - (a.manualFirst ?? 0));
+  return [
+    title,
+    scrollBox(
+      metricsTableOf(
+        ['Step', 'Completed', 'Failed', 'By hand first'],
+        rows.map((r) => [stepName(r.step), counts(r.completed ?? 0), counts(r.failed ?? 0), counts(r.manualFirst ?? 0)]),
+        { labelledBy: 'autonomy-steps-title' },
+      ),
+    ),
+  ];
+}
+
+/**
+ * STATS-QA-UI-1: the "Can run without you" cell of a question category: 'yes' from 90 % followed over at least `min`
+ * answers (the exact share, not the rounded one), else blank. A category where a wrong answer is hard to undo is never
+ * 'yes' in any project, whatever its share; nor are questions with no category, which may be any of them.
+ */
+function canRunCell(r, min = 5) {
+  if (['security', 'legal', 'database', 'delete', 'uncategorized'].includes(r.category ?? 'uncategorized')) return { text: 'kept manual', tipId: 'stat.qa.keptManual' };
+  return r.answered >= min && r.followed / r.answered >= 0.9 ? 'yes' : '';
+}
+
+/**
+ * STATS-QA-UI-1 group 4, "Where does it stop on you?": per question category how often you followed the recommendation
+ * (`g` is sections.autonomy.agreement; most answers first, as the server sorts them) and whether it can run without you.
+ * Blockers and waits are on Flow and speed: a link, not a copy.
+ */
+function stopsCard(g, days) {
+  const id = 'autonomy-agreement-title';
+  const line = (text) => el('p', { class: 'graph-remark', text });
+  const body =
+    g.state === 'error'
+      ? line('Could not read the time log; reload the board.')
+      : !g.rows?.length
+        ? line(`No answered question with a recommendation in the last ${days ?? 14} days.`)
+        : scrollBox(
+            metricsTableOf(
+              ['Category', { text: 'Followed', tipId: 'stat.qa.followed' }, 'Answers', 'Median answer time', { text: 'Can run without you', tipId: 'stat.qa.canRun' }],
+              g.rows.map((r) => [
+                String(r.title ?? r.category ?? '-'),
+                r.pct == null ? 'too few' : `${counts(r.pct)} %`,
+                counts(r.answered ?? 0),
+                answerTime(r.median_answer_min),
+                canRunCell(r, g.min ?? 5),
+              ]),
+              { labelledBy: id },
+            ),
+          );
+  return el(
+    'section',
+    { class: 'stat-card', 'aria-labelledby': id },
+    cardTitle(id, 'Where does it stop on you?', 'stat.qa.stops'),
+    body,
+    el(
+      'p',
+      { class: 'graph-remark' },
+      'Blockers and waits: ',
+      el('button', { type: 'button', class: 'link-button', text: 'Flow and speed', 'aria-label': 'Open Flow and speed', onclick: () => openStatTab('flow') }),
+    ),
+  );
 }
 
 /**
@@ -1660,10 +1682,10 @@ function turnCheckBody(t) {
   ];
 }
 
-/** Delivery quality's CI row: green / (green + red) after a push; no run, time-out and infrastructure apart. Null without data. */
+/** The CI figure of "Does the work land right?": green / (green + red) after a push; no run, time-out and infrastructure apart. Null without data. */
 function ciPassRow(ci) {
   if (!ci) return null;
-  const name = 'CI pass rate after push';
+  const name = 'CI green after push';
   const tip = HELP_TEXTS['stat.health.ci']?.tip ?? null;
   if (ci.state === 'error') return { name, value: '-', detail: 'could not read the CI rows', tip };
   const apart = [
@@ -2790,11 +2812,11 @@ function reviewersCard(q, f) {
     q?.findings?.deferred
       ? el('p', { class: 'graph-remark', text: `Deferred findings fixed: ${counts(q.findings.deferredFixed)} of ${counts(q.findings.deferred)}.` })
       : null,
-    // GF-2: the top lines of the catch report (lib/findingStats.js); `ravenseat finding stats` prints all of it.
-    ...(q?.catches?.lines ?? []).map((t) => el('p', { class: 'graph-remark', text: t })),
+    // GF-2: the top lines of the catch report (lib/findingStats.js); `ravenseat finding stats` prints all of it. The
+    // silent gates are in Gate health and the sources in the table above, so those two lines are left out.
+    ...(q?.catches?.lines ?? []).filter((t) => !/^(Silent gates|By source)\b/.test(t)).map((t) => el('p', { class: 'graph-remark', text: t })),
     ran ? scrollBox(reviewerTable(rv)) : null,
     ...(rv?.hints ?? []).map((h) => el('p', { class: 'graph-remark', text: `Hint: ${h}.` })),
-    adviceLine('An optional reviewer without a fix in 20 runs can be turned off.', ['helpers']),
   );
 }
 
@@ -2829,28 +2851,68 @@ function gateHealthCard(q, f) {
     twice?.merges ? el('p', { class: 'graph-remark', text: `Checks run twice: ${counts(twice.ran_again)} of ${plural(twice.merges, 'merge')}. ${twice.text}` }) : null,
     // ST-INSIGHT-HEALTH: the load (slower check or busy machine) and the top flaky files.
     ...gateLoadLines(g).map(remarkLine),
-    adviceLine('Flaky: rerun them once before red counts. Never red and slow: consider moving it from the quick gate to the full gate.', ['gates.quick', 'gates.full']),
   );
 }
 
-/** ST-C: the Brief effectiveness fold (EX-S3 fills it): rows of [figure, value]; hidden while empty. */
+/** The Brief effectiveness fold (lib/statisticsSections.js briefSetSection): fix rounds per task by brief set; hidden while empty. */
 function briefFold(b) {
-  if (!b?.rows?.length) return null;
-  return deepFold('briefs', 'Brief effectiveness', scrollBox(metricsTableOf(['Figure', 'Value'], b.rows.map((r) => [String(r.label ?? r[0] ?? ''), String(r.text ?? r[1] ?? '')]))));
+  if (!b?.groups?.length) return null;
+  return deepFold(
+    'briefs',
+    'Brief effectiveness',
+    scrollBox(
+      metricsTableOf(
+        ['Brief set', 'Tasks', { text: 'Fix rounds per task', tipId: 'stat.qa.briefs' }],
+        b.groups.map((g) => [String(g.set), counts(g.tasks), counts(g.per_task, 2)]),
+      ),
+    ),
+  );
 }
 
-/** ST-C tab Quality and autonomy: delivery quality beside your time, reviewers beside gate health; Brief effectiveness. */
+/** STATS-QA-UI-1: one part of the Quality tab; a part that cannot be drawn says so in its own card, the others still draw. */
+function qualityPart(title, build) {
+  try {
+    return build();
+  } catch (e) {
+    console.error(`Statistics, "${title}":`, e);
+    return el(
+      'section',
+      { class: 'stat-card' },
+      el('h4', { class: 'stat-card-title', text: title }),
+      el('p', { class: 'empty', role: 'alert', text: 'Could not draw this part; reload the board.' }),
+    );
+  }
+}
+
+/**
+ * Tab Quality and autonomy, a question per card (STATS-QA-UI-1): does the work land right beside the reviewers, how much
+ * runs without you beside where it stops on you, then gate health and the Brief effectiveness fold.
+ */
 function qualitySectionOf(d) {
   const q = d.sections?.quality;
-  const list = [];
-  const a = d.sections?.autonomy ?? null;
-  if (d.flow) list.push(el('div', { class: 'graphs stat-row' }, deliveryCard(d.flow, q?.ci), autonomyCard(d.flow, a, d.windowDays)));
-  else if (a) list.push(el('div', { class: 'graphs stat-row' }, autonomyCard({}, a, d.windowDays)));
-  const lower = [reviewersCard(q, d.flow), gateHealthCard(q, d.flow)].filter(Boolean);
-  if (lower.length) list.push(el('div', { class: 'graphs stat-row' }, lower));
-  if (!list.length) list.push(el('p', { class: 'empty', text: 'No flow figures, findings or gate runs yet.' }));
-  list.push(briefFold(d.sections?.briefs));
-  return statSection('quality', 'Quality and autonomy', ...list);
+  const a = d.sections?.autonomy;
+  const part = (on, title, build) => (on ? qualityPart(title, build) : null);
+  const rows = [
+    [
+      part(d.flow, 'Does the work land right?', () => deliveryCard(d.flow, q?.ci)),
+      part(q || d.flow, 'Reviewers and controls', () => reviewersCard(q, d.flow)),
+    ],
+    [
+      part(d.flow || a?.steps, 'How much runs without you?', () => autonomyCard(d.flow, a?.steps)),
+      part(a?.agreement, 'Where does it stop on you?', () => stopsCard(a.agreement, d.windowDays)),
+    ],
+    [part(q, 'Gate health', () => gateHealthCard(q, d.flow))],
+  ]
+    .map((row) => row.filter(Boolean))
+    .filter((row) => row.length);
+  return statSection(
+    'quality',
+    'Quality and autonomy',
+    ...(rows.length
+      ? rows.map((row) => el('div', { class: 'graphs stat-row' }, row))
+      : [el('p', { class: 'empty', text: 'No flow figures, findings or gate runs yet.' })]),
+    part(d.sections?.briefs, 'Brief effectiveness', () => briefFold(d.sections.briefs)),
+  );
 }
 
 /** ST-C tab Machine and health: starts held back, the wait for a check slot, check time by tracks; two deep-dive folds. */
