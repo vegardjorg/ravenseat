@@ -3,7 +3,7 @@
 //
 // Locks: the note comes only above push.proofNoteCommits (100, 0 = off) unpushed commits since the newest green full run
 // or recorded CI proof; a proven tip, a project with neither proof and an unreadable git give none; the text names the
-// count, the two ways to a proof and the owner's push word. A stand-in git; the process smoke is proofCadenceFlow.test.ts.
+// count, the two ways to a proof and the owner's push word. A stand-in git; the process smoke is in pulseHungFlow.test.ts.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
