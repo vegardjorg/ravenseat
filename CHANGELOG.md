@@ -66,6 +66,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat cost` counts the turns a forked orchestrator session copied from its source once, not twice.
 - `ravenseat takeover` no longer calls a quiet track without a report delivered; it shows a live run of the track as WORKING.
 - With the board key off, the Plans tab loads in a new browser tab; a few smaller faults in the guards and the hand run are fixed too
+- A line with many repeated git options, dotted ids or comments no longer makes a hook or a gate hang.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.
