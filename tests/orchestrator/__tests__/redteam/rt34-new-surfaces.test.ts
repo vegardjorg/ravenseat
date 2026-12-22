@@ -222,6 +222,20 @@ describe('RT-34 (3): the read guard never allows a whole-file Read past its boun
     expect(d.allowed).toBe(false);
   }, 60_000);
 
+  it('behind a link inside the repo the trim needs a noise file at both ends: only the name is not enough', () => {
+    const { p, read } = reads({ readGuard: { trimPatterns: ['alias/*.ts'] } });
+    lines(path.join(p.repo, 'gen', 'big.log'), 1200);
+    lines(path.join(p.repo, 'gen', 'big.ts'), 1200);
+    fs.symlinkSync(path.join(p.repo, 'gen'), path.join(p.repo, 'alias'), 'junction');
+    // The control: a log at both ends is trimmed to its tail (1201 lines: the hook counts the one after the last newline).
+    const log = path.join(p.repo, 'alias', 'big.log');
+    const d = read(log);
+    expect(d).toMatchObject({ decision: null, allowed: true });
+    expect(d.outputs.find((o) => o?.permissionDecision === 'allow')).toMatchObject({ updatedInput: { file_path: log, offset: 802, limit: 400 } });
+    // alias/big.ts is noise by its name (trimPatterns), gen/big.ts is ordinary code: no trim, so no allow.
+    expect(read(path.join(p.repo, 'alias', 'big.ts')).allowed).toBe(false);
+  }, 60_000);
+
   it('the other shapes of a Read rule, and a rule in settings.local.json, hold back the allow too', () => {
     const { p, read } = reads();
     fs.mkdirSync(path.join(p.repo, '.claude'), { recursive: true });
