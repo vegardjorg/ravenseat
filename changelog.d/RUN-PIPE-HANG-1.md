@@ -1,0 +1,1 @@
+Fixed: a done command, base gate or regression check that has ended no longer waits up to 30 s past its time limit, and is no longer reported as timed out, when a background process it left behind keeps its output open.

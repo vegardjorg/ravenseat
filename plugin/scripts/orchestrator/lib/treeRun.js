@@ -22,6 +22,12 @@
 // signal reaches the command itself (lib/waitRunner.js sends SIGTERM first, so gates.mjs can clean up), and the guard
 // ends when the command does, with its exit code, or by the same signal on POSIX.
 //
+// Why (the output): spawnSync returns when its pipes are closed, not when its process ends. A process that has left the
+// command's tree (started detached, its parent gone) is not ended with it and keeps the stdout and stderr it inherited.
+// So the command gets the supervisor's own pipes and the supervisor passes the output on: only the supervisor holds the
+// caller's pipes, and the caller returns at most GRACE_MS after the command (or its tree) has ended, with the output so
+// far. The leftover process is left alone. Output that cannot be passed on makes the run a failed one (OUTPUT_LOST).
+//
 // The script's two forms:
 //   node treeRun.js <timeoutMs> <command> [<parentPid>]   the budget's supervisor (runBounded). Stays in its caller's
 //       process group, so Ctrl-C in the terminal still reaches it and it ends the tree. It also watches its caller.
@@ -33,7 +39,8 @@
 // `timedOut`. The supervisor says "timed out" on its own fd 3, so the command's exit code and output are never read
 // for it. spawnSync keeps a fallback limit a little above the budget, for a supervisor that cannot end.
 //
-// Pure except the runs. Tested in lib/__tests__/doneCheck.test.ts (a hanging command leaves no process behind) and
+// Pure except the runs. Tested in lib/__tests__/doneCheck.test.ts (a hanging command leaves no process behind),
+// lib/__tests__/treeRunPipeHeld.test.ts (a leftover process holds the output) and
 // __tests__/redteam/rt15-hanging-gate.test.ts (a runner killed without warning takes its command along).
 // =============================================================
 'use strict';
@@ -42,12 +49,14 @@ const { spawn: spawnAsync, spawnSync } = require('node:child_process');
 const { hiddenWindowsEnv } = require('./hideWindows.cjs');
 const fs = require('node:fs');
 
-/** How long the supervisor waits for the ended tree to close its pipes before it ends anyway. */
+/** How long the supervisor waits for the ended command (or tree) to close its pipes before it ends anyway. */
 const GRACE_MS = 5000;
 /** spawnSync's own limit over the budget: only reached when the supervisor itself cannot end. */
 const FALLBACK_MS = 30_000;
 /** What the supervisor writes on fd 3 when the budget ran out. */
 const TIMED_OUT = 'timed-out';
+/** What the supervisor writes on fd 3, with the error code, when it could not pass the command's output on. */
+const OUTPUT_LOST = 'output-lost';
 /** How often a guard (and the supervisor) looks whether the process it belongs to still lives. */
 const PARENT_POLL_MS = 1000;
 
@@ -132,12 +141,15 @@ function runBounded(command, { cwd, timeoutMs, maxBuffer = 1 << 28, spawn = spaw
     timeout: timeoutMs + FALLBACK_MS,
     killSignal: 'SIGKILL',
     windowsHide: true,
-    // no stdin (a command that reads it gets end of file); fd 3 carries only the supervisor's own "timed out"
+    // no stdin (a command that reads it gets end of file); fd 3 carries only the supervisor's own words (TIMED_OUT,
+    // OUTPUT_LOST)
     stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
   });
   const said = String(s?.output?.[3] ?? '');
   const timedOut = said.includes(TIMED_OUT) || s?.error?.code === 'ETIMEDOUT';
-  return { ...s, timedOut, error: timedOut ? undefined : s?.error };
+  const lost = said.split('\n').find((l) => l.startsWith(OUTPUT_LOST));
+  const error = s?.error ?? (lost ? new Error(`the output of the run could not be passed on (${lost.slice(OUTPUT_LOST.length + 1)})`) : undefined);
+  return { ...s, timedOut, error: timedOut ? undefined : error };
 }
 
 /** Writes a line to fd 2, if it is there. */
@@ -146,6 +158,18 @@ function say(text) {
     fs.writeSync(2, `${text}\n`);
   } catch {
     // error-ignored
+  }
+}
+
+/** Writes the whole chunk to `fd` (a write can take only a part, or find a full non-blocking pipe). Throws on an error. */
+function writeAll(fd, chunk) {
+  for (let at = 0; at < chunk.length; ) {
+    try {
+      at += fs.writeSync(fd, chunk, at);
+    } catch (e) {
+      if (e.code !== 'EAGAIN') throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); // the reader (spawnSync) empties it
+    }
   }
 }
 
@@ -159,29 +183,56 @@ function supervise(timeoutMs, command, parentPid, meta = null) {
   const PG = meta || process.env.RAVENSEAT_GUARD_META ? require('./processGuard.js') : null;
   const child = spawnAsync(process.execPath, guardShellArgs(command), {
     detached: true, // the guard: its own process group (POSIX), outside this process's job (Windows)
-    stdio: ['ignore', 'inherit', 'inherit'],
+    // This process's own pipes, never 'inherit': see "Why (the output)" at the top.
+    stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
     // hidden windows passed on to the command (lib/hideWindows.cjs: windowsHide here does not reach what the run starts),
     // and the process guard's meta for the guard (lib/processGuard.js), when the caller gave one
     env: hiddenWindowsEnv(PG ? PG.withMeta(PG.childEnv(process.env), meta) : process.env),
   });
   let ended = false;
+  let exited = false; // the guard is gone: its pid is never killed again (it can belong to another process by now)
+  let lost = false; // some output did not reach the caller: the run is never green
   const end = (code) => {
     if (ended) return;
     ended = true;
-    process.exit(code);
+    process.exit(lost ? 1 : code);
+  };
+  const endAfterGrace = (code) => {
+    // setImmediate: what already lies in the pipes is read once more, also when this process got no CPU for a while.
+    setTimeout(() => setImmediate(() => end(code)), GRACE_MS);
   };
   const endTree = () => {
-    killTree(child.pid);
+    if (!exited) killTree(child.pid);
     // A process outside the tree can keep the pipes open: the supervisor still ends.
-    setTimeout(() => end(1), GRACE_MS).unref();
+    endAfterGrace(1);
   };
-  const timer = setTimeout(() => {
+  const tell = (text) => {
     try {
-      fs.writeSync(3, TIMED_OUT);
+      fs.writeSync(3, text);
     } catch {
-      // error-ignored: no fd 3 (run by hand); the exit below still ends the run
+      // error-ignored: no fd 3 (run by hand); the exit code still says the run failed
     }
+  };
+  const outputLost = (e) => {
+    if (lost) return;
+    lost = true;
+    tell(`${OUTPUT_LOST} ${e?.code || e?.message || 'unknown'}\n`);
+    endTree();
+  };
+  for (const [fd, stream] of [[1, child.stdout], [2, child.stderr]]) {
+    stream.on('error', outputLost);
+    stream.on('data', (chunk) => {
+      if (lost) return;
+      try {
+        writeAll(fd, chunk);
+      } catch (e) {
+        outputLost(e);
+      }
+    });
+  }
+  const timer = setTimeout(() => {
+    tell(`${TIMED_OUT}\n`);
     endTree();
   }, timeoutMs);
   // The caller died alone (its group lives on, and so does this supervisor): nobody waits for the command any more.
@@ -190,7 +241,7 @@ function supervise(timeoutMs, command, parentPid, meta = null) {
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     try {
       process.on(sig, () => {
-        killTree(child.pid);
+        if (!exited) killTree(child.pid);
         end(1);
       });
     } catch {
@@ -202,11 +253,14 @@ function supervise(timeoutMs, command, parentPid, meta = null) {
     clearTimeout(timer);
     end(1);
   });
-  child.on('close', (code) => {
+  const codeOf = (code) => (Number.isInteger(code) ? code : 1);
+  child.on('exit', (code) => {
+    exited = true;
     clearTimeout(timer);
     clearInterval(watch);
-    end(Number.isInteger(code) ? code : 1);
+    endAfterGrace(codeOf(code)); // only reached when a leftover process holds the output; else 'close' comes at once
   });
+  child.on('close', (code) => end(codeOf(code)));
 }
 
 /** Ends this process the way its command ended: with its exit code, or (POSIX) by the same signal. */
