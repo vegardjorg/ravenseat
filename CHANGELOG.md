@@ -26,6 +26,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The automatic merge waits until every chosen reviewer has reported on the task's current commit, and names the one it waits for.
 - The review package says how many functions and new exports its caller and test lists leave out, and a shell read of a temp task output with Select-String, findstr, tac or nl is pointed to the Read tool like grep and tail are.
 - A new permission dialog gets its alert again when an earlier one left an end marker behind, an automatic skip is printed once also in a long log, and a guessed root cause of a fix round is logged as inferred.
+- Opus 5.6, Sonnet 5.6, Opus 4.1 and Opus 4 usage is priced from the price list (Opus 5.6 was shown too high, Opus 4.1 and 4 too low), and a model version without a price of its own is marked as assumed.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.

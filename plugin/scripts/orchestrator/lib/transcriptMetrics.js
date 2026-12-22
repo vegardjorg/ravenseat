@@ -177,7 +177,7 @@ function metricsLines(m, { topTools = 8 } = {}) {
     for (const x of m.perModel)
       out.push(
         `  ${x.model.padEnd(24)} ${usd(x.usd)} ${`${x.share} %`.padStart(7)}  ${String(x.turns).padStart(5)} turns` +
-          (x.known ? '' : '  (no own price: priced as Opus 5.5)'),
+          (x.known ? '' : `  (no own price: assumed, priced as ${x.family})`),
       );
   }
   if (m.tools.length) {
