@@ -188,7 +188,7 @@ describe('gates.mjs no-progress watchdog', () => {
   const says = (line: string, code: number) => `console.log(${JSON.stringify(line)}); process.exitCode = ${code};`;
 
   it('test:guards that stood still twice (its line and exit 3) is a STALLED row and exit 3, never red', () => {
-    const r = run({ after: "console.log('should not start');" }, { evidence: true, guards: says(GUARDS_LINE, 3) });
+    const r = run({ after: "console.log('should not start');" }, { noProgressMin: 0, evidence: true, guards: says(GUARDS_LINE, 3) });
     expect(r.out).toMatch(/^npm run test:guards +STALLED \d+ s: repo guards stood still twice, no output for 120 s \(after a\.test\.mjs\); it stopped itself, not completed, not red$/m);
     expect(r.out).toMatch(/^STALLED: npm run test:guards stalled .*1 not started after it/m);
     expect(r.out).not.toMatch(/^RED:|should not start/m);
@@ -204,7 +204,7 @@ describe('gates.mjs no-progress watchdog', () => {
     ['exit 3 without the line', says('test:guards: repo guards RED in 2.0 s', 3)],
     ['the line, then a later verdict line', says(`${GUARDS_LINE}\ntest:guards: repo guards RED in 2.0 s`, 3)],
   ])('test:guards stays red: %s', (_what, guards) => {
-    const r = run({}, { evidence: true, guards });
+    const r = run({}, { noProgressMin: 0, evidence: true, guards });
     expect(r.out).toMatch(/^npm run test:guards +RED/m);
     expect(r.out).not.toMatch(/^npm run test:guards +STALLED/m);
     expect(r.status, r.out).toBe(1);
@@ -212,7 +212,7 @@ describe('gates.mjs no-progress watchdog', () => {
   }, 160_000);
 
   it('another command that prints the test:guards line and exits 3 stays red', () => {
-    const r = run({ other: says(GUARDS_LINE, 3) }, { evidence: true });
+    const r = run({ other: says(GUARDS_LINE, 3) }, { noProgressMin: 0, evidence: true });
     expect(r.out).toMatch(/other\.js" +RED/);
     expect(r.status, r.out).toBe(1);
   }, 160_000);
