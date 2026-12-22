@@ -15,6 +15,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import * as CW from '../../../../plugin/scripts/orchestrator/cleanup-worktree.mjs';
 import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
 import { project as qaProject, registerTempCleanup, task as qaTask } from '../../__tests__/helpers/queueAttemptProject';
 
@@ -267,6 +268,20 @@ describe('ravenseat tidy: what is never deleted', () => {
     expect(fs.readFileSync(path.join(wt, 'unsaved.txt'), 'utf8')).toBe('not committed\n');
     expect(p.branches()).toContain('broken-10');
     expect(r.skipped.map((s: { reason: string }) => s.reason)).toContain('unknown state (git status failed)');
+  });
+
+  it('nor does the worktree cleanup, which reads git status with its own runner', () => {
+    const p = project();
+    const wt = path.join(p.root, '.claude', 'worktrees', 'stale-12'); // the only place it cleans up
+    p.g('worktree', 'add', '-q', wt, '-b', 'stale-12', 'main');
+    const old = new Date(Date.now() - 3600e3);
+    fs.utimesSync(path.join(wt, 'README.md'), old, old);
+    const index = indexOf(wt);
+    const before = fs.readFileSync(index);
+    const w = CW.worktreeList(p.root).find((x: { path: string }) => path.basename(x.path) === 'stale-12');
+    // This answer comes after the git status.
+    expect(CW.assess(w, { main: p.root, abandon: true }).reason).toMatch(/^clean and unlocked/);
+    expect(fs.readFileSync(index).equals(before), 'the worktree cleanup wrote the index').toBe(true);
   });
 
   it('the scan and the queue git reader never write a worktree index (no index.lock); a plain git status does', () => {

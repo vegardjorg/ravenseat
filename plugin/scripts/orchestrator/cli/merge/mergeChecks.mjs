@@ -273,13 +273,19 @@ export function mergeGateRecord(record, { timedOut = false } = {}) {
  * MERGE-RECEIVE-RUNNING-1 (FR-165): why `id` may not merge yet, or null. A receive prints its gate result long before it
  * ends and can still add a reviewer, so a task set to review by hand in between was merged without that review. Receive
  * holds a claim (receiveChecks.mjs claimReceive) from its first write until its process ends; a claim whose process is
- * gone holds nothing, so a merge never waits on a receive that ended or died. One that cannot be read holds only while it
- * is younger than UNREADABLE_STALE_MS (readClaims). Also read by merge --batch (cli/merge.mjs batchFacts).
+ * gone holds nothing, so a merge never waits on a receive that ended or died. A half written one holds only while it is
+ * younger than UNREADABLE_STALE_MS, one the disk refuses to read holds at any age (readClaims). Also read by
+ * merge --batch (cli/merge.mjs batchFacts).
  * `folder` and `alive` can be handed in (unit tests).
  */
 export function receiveRunningStop(id, { folder = FOLDER, alive = null } = {}) {
   const live = alive ?? ((h) => require('./lib/pidIdentity.js').holderAlive({ pid: h.pid, started: h.started ?? null }));
-  const { held, starting } = readClaims(id, folder, live);
+  const { held, starting, refused } = readClaims(id, folder, live);
+  if (!held && refused)
+    return (
+      `whether a receive of it still runs is not known: ${refused.file} could not be read (${refused.code}). Run the merge ` +
+      'again in half a minute; if it stays so and no receive of it runs, delete that file'
+    );
   if (!held)
     return starting
       ? 'a receive of it may just have started (its claim cannot be read yet); run the merge again in half a minute'
@@ -293,9 +299,10 @@ export function receiveRunningStop(id, { folder = FOLDER, alive = null } = {}) {
 /**
  * The claims of a receive of `id`, each read once (RECEIVE-CLAIM-ONE-READ-1: with a second read, a claim whose write
  * ended in between was skipped by the first and passed by the second, so it held nothing). `held`: the one whose process
- * lives, or null. `starting`: one cannot be read and is younger than UNREADABLE_STALE_MS (receiveChecks.mjs claimFile's
- * own rule): half written, or held open for a moment (Windows). An older one was left by a receive that died. Neither
- * when the folder or the file is gone.
+ * lives, or null. `starting`: one is no whole JSON and is younger than UNREADABLE_STALE_MS (receiveChecks.mjs claimFile's
+ * own rule): half written. An older one was left by a receive that died. `refused`: { file, code } of a claim (or the
+ * folder) the disk would not read (EBUSY, EPERM, EMFILE): its age says nothing, a receive that has run for minutes can
+ * hold it. None of them when the folder or the file is gone.
  */
 function readClaims(id, folder, live) {
   const dir = path.join(folder, 'receive-claims');
@@ -303,16 +310,24 @@ function readClaims(id, folder, live) {
   let names = [];
   try {
     names = fs.readdirSync(dir).filter((n) => n.endsWith(end));
-  } catch {
-    return { held: null, starting: false }; // error-ignored: no claims folder, so no receive has started
+  } catch (e) {
+    // No claims folder: no receive has started.
+    return { held: null, starting: false, refused: e?.code === 'ENOENT' ? null : { file: dir, code: e?.code ?? 'unknown' } };
   }
   let starting = false;
+  let refused = null;
   for (const n of names) {
     const file = path.join(dir, n);
+    let text = null;
     let claim = null;
     try {
-      claim = require('./lib/stateFile.js').parseJson(fs.readFileSync(file, 'utf8'));
-    } catch {
+      text = fs.readFileSync(file, 'utf8');
+      claim = require('./lib/stateFile.js').parseJson(text);
+    } catch (e) {
+      if (text === null) {
+        if (e?.code !== 'ENOENT') refused = { file, code: e?.code ?? 'unknown' };
+        continue; // ENOENT: removed meanwhile, so that receive has ended
+      }
       try {
         if (Date.now() - fs.statSync(file).mtimeMs <= UNREADABLE_STALE_MS) starting = true;
       } catch {
@@ -320,9 +335,9 @@ function readClaims(id, folder, live) {
       }
       continue;
     }
-    if (String(claim?.id) === String(id) && Number.isInteger(claim.pid) && live(claim)) return { held: claim, starting };
+    if (String(claim?.id) === String(id) && Number.isInteger(claim.pid) && live(claim)) return { held: claim, starting, refused };
   }
-  return { held: null, starting };
+  return { held: null, starting, refused };
 }
 
 /**
@@ -569,14 +584,15 @@ export function gatesNotCompletedAfterMerge({ r, gatesLog, mergeCommit, settleBa
 /**
  * CLW-2B: the merge's stop for a report delivery (receive.mjs reportDelivery: class U, no commits, its last receive took
  * a finished report), or null. Its branch is at the base, which otherwise reads as "already merged". A recorded merge
- * (merge_commit, a merge state, a partial delivery, a RESULT that counts commits) had code: the merge's own stops. Pure.
+ * (merge_commit, a merge state, a partial delivery, commits at its last receive) had code: the merge's own stops. The
+ * count is the one receive measured (received_commits); only a task received before that field has the RESULT line's. Pure.
  * @param {object} o the task
  * @param {{ commits?: number, state?: object|null, cli?: string }} f commits ahead of the base; state the merge state file
  */
 export function reportMergeStop(o, { commits, state = null, cli = 'ravenseat' } = {}) {
   if (commits !== 0 || o?.status !== 'review' || !READING_CLASSES.includes(o.class)) return null;
   if (!o.report_received || o.result?.status !== 'DONE') return null;
-  if (state || o.merge_commit || o.delivered_partial || Number(o.result.commits) > 0) return null;
+  if (state || o.merge_commit || o.delivered_partial || Number(o.received_commits ?? o.result.commits) > 0) return null;
   return reportDoneLine(o.id, { reviewed: !!o.review_reviewers?.length, cli });
 }
 
@@ -831,7 +847,8 @@ export async function mergeChecks() {
   if (force && ['running', 'picked'].includes(o.status)) logTime(id, 'force-merged', `status ${o.status}${resume ? ', resume' : ''}`);
   const gi = branchInfo(branch);
   if (!gi.exists) die(`Branch ${branch} does not exist.`);
-  // Also with --resume: it would run the last steps of a merge that never was, past the review gate of set done.
+  // Also with --resume: it would run the last steps (gates, base record, done) of a merge that never was. Its done step
+  // is `set done` with the same review gate, so this is about the right route, not about a gate it would pass.
   const reportStop = reportMergeStop(o, { commits: gi.commits, state: state0, cli: CLI });
   if (reportStop) die(`${reportStop} Nothing was done.`);
   const trackTip = branchTip;

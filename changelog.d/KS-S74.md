@@ -1,0 +1,1 @@
+Fixed: merge waits when a running receive's claim cannot be read, an open model or effort list on the board no longer closes when the card is updated, and a half-done Antigravity undo says which files to copy back.

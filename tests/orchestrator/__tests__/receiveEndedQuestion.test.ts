@@ -313,8 +313,11 @@ describe('CLW-2: receive takes a class U report with no commits', () => {
 
   it('a class U report: review without --force, no gate run, and set done instead of merge', () => {
     const p = delivered('U');
+    // The track counts wrong: receive records its own count, and merge below goes by that one.
+    p.report('A', findings.replace('commits=0', 'commits=2'));
     const r = p.run(['receive', 'A']);
     expect(r.code, r.error + r.out).toBe(0);
+    expect(p.find('A')).toMatchObject({ received_commits: 0, result: { commits: 2 } });
     expect(r.out).toContain('Report delivery: A is class U');
     expect(r.out).toContain('No quick gate for A');
     expect(r.out).toMatch(/^REPORT DELIVERY: A delivered a report and no commits/m);

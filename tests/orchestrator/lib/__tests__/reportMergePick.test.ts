@@ -25,6 +25,11 @@ describe('reportMergeStop: merge of a report delivery (CLW-2B)', () => {
     expect(reportMergeStop({ ...received, result: { status: 'DONE' } }, { commits: 0 })).toContain('nothing to merge');
   });
 
+  it("the count receive measured wins over the track's own: a report that says 2 on a branch with none is a report delivery", async () => {
+    const { reportMergeStop } = await checks();
+    expect(reportMergeStop({ ...received, received_commits: 0, result: { status: 'DONE', commits: 2 } }, { commits: 0 })).toContain('nothing to merge');
+  });
+
   it.each([
     ['a code class', { class: 'K' }, {}],
     ['a branch with commits', {}, { commits: 1 }],
@@ -34,6 +39,7 @@ describe('reportMergeStop: merge of a report delivery (CLW-2B)', () => {
     ['an unfinished report', { result: { status: 'PARTIAL', commits: 0 } }, {}],
     ['no result', { result: undefined }, {}],
     ['a report that counts commits', { result: { status: 'DONE', commits: 2 } }, {}],
+    ['commits receive counted under a report that says 0', { received_commits: 2 }, {}],
     ['a partial delivery', { delivered_partial: true }, {}],
     ['a recorded merge commit', { merge_commit: 'abc' }, {}],
     ['a cut-off merge', {}, { state: { steps_done: ['merge'] } }],

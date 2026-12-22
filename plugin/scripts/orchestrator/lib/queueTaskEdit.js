@@ -91,7 +91,8 @@ function cliCancelHint(o) {
 
 /**
  * The value of --model or --effort on `add` and `edit`, trimmed. "" means no choice: an empty value, no value (PowerShell
- * 5 drops an empty argument, so `--model ""` arrives as a bare --model) or the next flag in its place.
+ * 5 drops an empty argument, so `--model ""` arrives as a bare --model) or the next flag in its place. Not
+ * missionText.js flagText(flags), which writes the mission flags as text.
  */
 function flagText(value) {
   const s = String(value ?? '').trim();

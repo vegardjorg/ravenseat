@@ -92,6 +92,18 @@ describe('moveFolder', () => {
     expect(fs.readdirSync(tmp)).toEqual(['a']);
   });
 
+  it('a copy that fails partway (disk full) leaves the source whole and no half copy', () => {
+    write(path.join(tmp, 'a', 'f.txt'), 'x');
+    write(path.join(tmp, 'a', 'g.txt'), 'y');
+    const half = (_from: string, to: string) => {
+      write(path.join(to, 'f.txt'), 'only ha');
+      throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+    };
+    expect(() => PB.moveFolder(path.join(tmp, 'a'), path.join(tmp, 'b'), refuse('EXDEV'), fs.rmSync, half)).toThrow(/^disk full$/);
+    expect(fs.readdirSync(tmp)).toEqual(['a']);
+    expect(['f.txt', 'g.txt'].map((f) => fs.readFileSync(path.join(tmp, 'a', f), 'utf8'))).toEqual(['x', 'y']);
+  });
+
   it('a copy already at the destination is refused and stays as it was', () => {
     write(path.join(tmp, 'a', 'f.txt'), 'x');
     write(path.join(tmp, 'b', 'f.txt'), 'kept');
@@ -124,6 +136,37 @@ describe('undoInstall across drives', () => {
     expect(fs.readdirSync(x.backup).sort()).toEqual(['install.json', 'previous']);
     expect(x.undo({ rename: otherDrive })).toMatchObject({ applied: true });
     expect(fs.readdirSync(x.target)).toEqual(['old.txt']);
+  });
+
+  it('when the cleanup of a failed move fails too, the error says the undo stopped halfway and what to do', () => {
+    const x = installed(['a.txt', 'plugin.json'], 'old.txt');
+    const rm = () => {
+      throw Object.assign(new Error('file is locked'), { code: 'EBUSY' });
+    };
+    let said = '';
+    try {
+      x.undo({ rename: otherDrive, rm });
+    } catch (e) {
+      said = (e as Error).message;
+    }
+    expect(said).toMatch(/^The undo stopped halfway: file is locked/);
+    expect(said).not.toContain('nothing was undone');
+    expect(said).toContain(`copy what is missing back from ${path.join(x.backup, 'undo-aside')}, then delete that folder`);
+  });
+
+  it('when the installed folder cannot be put back, the error says where it is', () => {
+    const x = installed(['plugin.json'], 'old.txt');
+    const cp = () => {
+      throw new Error('disk full');
+    };
+    let moves = 0;
+    const rename = (from: string, to: string) => {
+      if (++moves > 1) throw Object.assign(new Error('file is locked'), { code: 'EBUSY' });
+      fs.renameSync(from, to);
+    };
+    const aside = path.join(x.backup, 'undo-aside');
+    expect(() => x.undo({ cp, rename })).toThrow(`The undo failed (disk full) and the installed folder could not be put back: file is locked. It is in ${aside}`);
+    expect(fs.readdirSync(aside)).toEqual(['plugin.json']);
   });
 
   it('a failed copy of the backup, then a locked file in the aside copy: the installed folder is still put back whole', () => {
