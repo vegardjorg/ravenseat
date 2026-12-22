@@ -1933,12 +1933,13 @@
       "type": "object",
       "properties": {
         "ack": {
-          "description": "Receipt line for each owner message. off: no receipt rule; queue steps still wait until your message has an answer. remind: each message from you comes with a reminder to start the answer with one line saying it was received and what happens with it; no tool call is denied. strict: the first tool call after your message is denied once until that line is written (OWNER-ACK), one extra model round per message. true in an old config means strict.",
+          "description": "Receipt line for each owner message. off: no receipt rule; queue steps still wait until your message has an answer. remind: each message from you comes with a reminder to start the answer with one line saying it was received and what happens with it; no tool call is denied. strict: the first tool call after your message is denied once until that line is written (OWNER-ACK), one extra model round per message. true in an old config means strict. receipt: when a message you sent while the session was working comes in, code shows you a check mark and the time; no tool call is denied.",
           "default": "off",
           "enum": [
             "off",
             "remind",
-            "strict"
+            "strict",
+            "receipt"
           ]
         },
         "format": {

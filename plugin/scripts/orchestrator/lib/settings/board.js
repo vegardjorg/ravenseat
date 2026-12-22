@@ -53,15 +53,17 @@ const ROWS = Object.freeze([
   // the call), so every owner message costs one extra model round. remind puts the same reminder into the context of
   // your message and never denies: about 50 tokens per message, no extra round. Off by default; true in an old config
   // is strict. Advice, not a guard: off weakens nothing (OWNER-FIRST still holds queue steps).
-  // RAVENSEAT_OWNER_ACK=off|remind|strict (on = strict) overrides.
+  // receipt (OWNER-RECEIPT-1): the context hook writes the receipt itself, one context line per confirmed message.
+  // RAVENSEAT_OWNER_ACK=off|remind|strict|receipt (on = strict) overrides.
   row('ownerQuestions.ack', 'board', 'choice', 'Receipt line for each owner message',
     'off: no receipt rule; queue steps still wait until your message has an answer. remind: each message from you ' +
     'comes with a reminder to start the answer with one line saying it was received and what happens with it; no ' +
     'tool call is denied. strict: the first tool call after your message is denied once until that line is written ' +
-    '(OWNER-ACK), one extra model round per message. true in an old config means strict.',
+    '(OWNER-ACK), one extra model round per message. true in an old config means strict. receipt: when a message you ' +
+    'sent while the session was working comes in, code shows you a check mark and the time; no tool call is denied.',
     {
-      choices: ['off', 'remind', 'strict'],
-      choiceLabels: { off: 'No receipt rule', remind: 'A reminder with each message', strict: 'Deny the first tool call once' },
+      choices: ['off', 'remind', 'strict', 'receipt'],
+      choiceLabels: { off: 'No receipt rule', remind: 'A reminder with each message', strict: 'Deny the first tool call once', receipt: 'A check mark and the time' },
     }),
   // OWNER-FIRST-SETTINGS-1 (owner 16.12): the env-only switch RAVENSEAT_OWNER_FIRST=off as a hidden row (it still
   // works). Friction: each queue step tried while an owner message has no answer is denied once (519+ denies
