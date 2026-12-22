@@ -320,6 +320,11 @@ function midTurnOwnerMessages(jsonlText, { prompt, now = Date.now() } = {}) {
   const isSystem = (text) => isSystemMessage(text) || isLoopPrompt(text);
   const asked = String(prompt || '').trim();
   if (!asked || isSystem(asked)) return [];
+  // A time that does not parse gives `bad`, chosen so that the row never leads to a receipt.
+  const timeOf = (stamp, bad) => {
+    const t = Date.parse(stamp);
+    return Number.isFinite(t) ? t : bad;
+  };
   let queued = [];
   let working = false;
   const dropOwner = (gone) => {
@@ -338,16 +343,16 @@ function midTurnOwnerMessages(jsonlText, { prompt, now = Date.now() } = {}) {
       if (e.operation === 'enqueue') {
         const system = typeof e.content === 'string';
         if (system && e.content.trim() === asked) return [];
-        queued.push({ at: Date.parse(e.timestamp), text: system ? e.content : null, system });
+        queued.push({ at: timeOf(e.timestamp, 0), text: system ? e.content : null, system });
       } else if (e.operation === 'dequeue' || e.operation === 'remove') takeQueued(queued, e.content, isSystem);
       else if (e.operation === 'popAll') dropOwner(() => true); // fetched back into the input field
     } else if (e.isSidechain) continue;
     else if (e.type === 'user' && e.origin?.kind === 'human' && !e.isCompactSummary) {
-      const at = Date.parse(e.timestamp);
+      const at = timeOf(e.timestamp, Infinity);
       dropOwner((q) => !(q.at > at)); // a turn of its own took what was queued before it
       working = false;
     } else if (e.type === 'attachment' && e.attachment?.type === 'queued_command') {
-      const at = Date.parse(e.attachment.timestamp);
+      const at = timeOf(e.attachment.timestamp, -1);
       dropOwner((q) => q.at === at); // handed over; its remove row may be lost
     } else if (e.type === 'assistant' && e.isApiErrorMessage !== true && Array.isArray(e.message?.content)) {
       working = e.message.stop_reason === 'tool_use' || e.message.content.some((c) => c?.type === 'tool_use');
