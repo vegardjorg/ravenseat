@@ -13,7 +13,9 @@
 //   queueOrchestrator.test.ts, queueBoard.test.ts.
 // =============================================================
 
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 
@@ -1117,6 +1119,10 @@ function attemptFolderReady(attempt) {
   }
 }
 
+/** OWNER-SHELL-1: a hand run's scratchpad when none is named: prepare-track's own default folder, one per project. */
+const handScratch = () =>
+  path.join(os.tmpdir(), 'queue-track', `${path.basename(GIT_ROOT)}-${createHash('sha256').update(path.resolve(GIT_ROOT)).digest('hex').slice(0, 8)}`);
+
 /**
  * OWNER-SHELL-1: where a hand run's worktree is or goes, read before the pick writes anything. A branch or worktree that
  * is already there is reused only at the attempt's base; anything else is `error`, one line, and nothing is picked.
@@ -1172,7 +1178,7 @@ export function cmdPick() {
   const before = read().tasks.find((x) => x.id === id);
   const handRun = !!(before && L.clientWait(before));
   // OWNER-SHELL-1: a hand run always has a scratchpad (the owner's terminal and the board name none).
-  const scratchNow = scratchpadFor(handRun ? path.join(FOLDER, 'hand-runs') : null);
+  const scratchNow = scratchpadFor(handRun ? handScratch() : null);
   const pickHead = handRun ? git(['rev-parse', '--verify', '-q', `${BASE}^{commit}`]) || null : null;
   const pickRows = handRun ? attemptRows([before]) : [];
   const place = handRun ? handWorktree(id, branchFor(id), pickHead) : null;

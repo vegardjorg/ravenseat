@@ -216,13 +216,17 @@ describe('a codex task is never started as a Claude agent', () => {
     expect(fs.existsSync(worktreeOf(p, 'CL1'))).toBe(false);
   }, 120_000);
 
-  it('pick for antigravity without a scratchpad writes the mission under the data folder, where receive finds the report', () => {
+  it('pick for antigravity without a scratchpad writes the mission in the temp folder, where receive finds the report', () => {
     const p = setup();
     expect(p.run('add', '--approved', '--json', JSON.stringify(task('AG1', { client: 'antigravity' }))).code).toBe(0);
-    const r = p.run('pick', 'AG1', '--by', 'owner');
+    const tmp = path.join(p.folder, 'tmp');
+    fs.mkdirSync(tmp);
+    const r = p.runEnv({ TEMP: tmp, TMP: tmp, TMPDIR: tmp }, 'pick', 'AG1', '--by', 'owner');
     expect(r.code, r.error + r.out).toBe(0);
     expect(r.out).not.toMatch(CLI_STEPS);
-    const scratch = path.join(p.folder, 'hand-runs');
+    const [project] = fs.readdirSync(path.join(tmp, 'queue-track'));
+    expect(project).toMatch(/^repo-[0-9a-f]{8}$/);
+    const scratch = path.join(tmp, 'queue-track', project);
     const report = path.join(scratch, 'AG1', 'a1', 'track-result.md');
     const step = r.out.split('\n').find((l) => l.includes('invoke_subagent')) ?? '';
     for (const x of [worktreeOf(p, 'AG1'), path.join(scratch, 'prompt-AG1.md'), report]) expect(step).toContain(JSON.stringify(x));

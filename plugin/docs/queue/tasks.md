@@ -78,7 +78,7 @@ run by a person in Codex, never by one of the orchestrator's agents:
   refuse it, also with `--force`, and `cloud` never counts it as suitable.
 - `ravenseat pick <id> --by "<who>" [--scratchpad <dir>]` picks it as any task and does the CLI steps itself: the worktree
   `.claude/worktrees/queue-<id>` on `queue/<id>`, the mission in the client's wording (for Codex: read-only sandbox, the
-  report is the final message) and `prepare-track`. Without a scratchpad the files go in `<dataFolder>/hand-runs`. A
+  report is the final message) and `prepare-track`. Without a scratchpad the files go in `queue-track/<project>` in the temp folder. A
   branch or worktree that is already there is reused only at the base commit; otherwise pick stops with one line and
   picks nothing. When a step fails, its error is printed and the worktree is left. It then prints the one step you do
   in the client, with full paths. For Codex that is the exact command, read-only first, quoted for bash or PowerShell,
