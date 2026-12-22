@@ -456,6 +456,7 @@ export function cmdStart() {
     // The client is checked before the start, so an unknown one never leaves a running task without an agent.
     adapterFor(o);
     // Last, after the other guards (wind-down, night, load, batch, focus), so their answer comes first.
+    if (!a.includes('--force') && CLN.launchable(o, CONFIG).ok && !scratchpadFor()) die(id + ' is launched from its mission file, and that needs a scratchpad. Nothing was started. Run: ravenseat fill --ids ' + id + ' --scratchpad <dir>');
     const head = baseCommitOrDie({ lenient: true });
     return markStarted(queue, o, {
       agent: val('--agent'),

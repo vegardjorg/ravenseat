@@ -1579,7 +1579,7 @@ export function controlFileLines(id, before, others = []) {
     }
     const kept = CF.unexplained(changes, { committed });
     if (kept.length) logTime(id, 'control-files-changed', `${kept.length} file(s)`);
-    return CF.warningLines(id, kept, { root: where.mainTree, others });
+    return [...CF.warningLines(id, kept, { root: where.mainTree, others }), ...require('./lib/controlCopy.js').diffLines(kept, before, where, FOLDER)];
   } catch {
     return []; // error-ignored: the fingerprint is a warning; receive goes on
   }

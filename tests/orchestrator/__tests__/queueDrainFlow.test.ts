@@ -112,6 +112,7 @@ describe('the drain guard (pure)', () => {
 // and hold the writing one; pick keeps the plain clientWait. The launch itself: queueClient.test.ts; the select.js and
 // cloud.js sites: lib/__tests__/clientLaunch.test.ts. The launcher is a `node -e`, never a real codex.
 describe('the run.mjs fill sites with clients.codex.autoLaunch on', () => {
+  it('a plain start of a launchable task with no scratchpad refuses with the fill --ids hint and starts nothing', () => { const p = codexProject(); const r = p.run('start', 'CXU'); expect(r.code, r.all).not.toBe(0); expect(r.all).toContain('ravenseat fill --ids CXU --scratchpad <dir>'); expect(r.all).not.toContain('Started CXU'); expect(p.statusOf('CXU')).toBe('waiting'); }, 120_000);
   const codexProject = () => {
     const p = project([task('CXU', { client: 'codex', class: 'U', content_min: 100, done_when: 'node -v' }), task('CXK', { client: 'codex', content_min: 100, done_when: 'node -v' })]);
     const launch = [process.execPath, '-e', "console.log(JSON.stringify({sessionId:'cx-1'}))"];
