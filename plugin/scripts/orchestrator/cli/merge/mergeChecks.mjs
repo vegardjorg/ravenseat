@@ -693,7 +693,7 @@ export async function mergeChecks() {
   // under it (audit 11.12). '--batch' is merge.mjs BATCH_KEY.
   // HF2-GATE (B2c): under the merge lock (no batch runs now), a cut-off batch whose every landed task is done or
   // cancelled has nothing left to resume: its state goes, with a line. Otherwise the stop names what is left and how.
-  if (ML.readState(FOLDER, '--batch')) {
+  if (ML.readState(FOLDER, '--batch') && !stillFinishing(ML.readState(FOLDER, '--batch'))) {
     const TIDY = require('./lib/tidy.js');
     const q = read();
     // queue.archived maps an archived id to its status (lib/queueArchive.js).
