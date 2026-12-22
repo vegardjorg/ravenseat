@@ -210,15 +210,15 @@ function holderDecision({ main = false, busy = false, status, ahead }) {
  * Detaches the other worktrees that have `branch` checked out, when holderDecision allows it for every one of them;
  * otherwise none is touched. Only `git switch --detach` runs there: no file moves and the branch keeps every commit.
  * Used by prepare-track.mjs, `set <id> waiting` (cli/taskEdit.mjs) and `release` (cli/merge/blocks.mjs).
- * @param {{ git: (args: string[]) => string|null, branch: string, except?: string|null, busy?: boolean }} o
- *   git: runs git in the repository, null when it fails; except: the caller's own worktree
+ * @param {{ list: string|null, git: (args: string[]) => string|null, branch: string, except?: string|null, busy?: boolean }} o
+ *   list: `git worktree list --porcelain`, null when it failed (read by the caller, where the path list gate GATE-23 sees
+ *   it); git: runs git in the repository, null when it fails; except: the caller's own worktree
  * @returns {{ freed: string[], held: { dir: string|null, why: string, main?: boolean }[] }}
  */
-function freeBranchHolders({ git, branch, except = null, busy = false }) {
+function freeBranchHolders({ list, git, branch, except = null, busy = false }) {
   const path = require('node:path');
   // Without case on Windows: C:\x and c:\x are one folder, so a drive-letter difference gave a false "other worktree".
   const key = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
-  const list = git(['worktree', 'list', '--porcelain']);
   if (list == null) return { freed: [], held: [{ dir: null, why: 'git could not list the worktrees' }] };
   const holders = require('./logic/attempt.js')
     .branchHolders(list, branch)

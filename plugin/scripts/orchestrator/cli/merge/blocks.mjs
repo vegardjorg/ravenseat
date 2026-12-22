@@ -201,7 +201,8 @@ export function cmdRelease() {
   if (r.warning) console.log(`WARNING: ${r.warning}`);
   // WT-RELEASE-1: a clean worktree that still holds the branch would refuse the next start (lib/orchestratorHelp.js).
   const OH = require('./lib/orchestratorHelp.js');
-  for (const l of OH.holderLines(OH.freeBranchHolders({ git, branch }), branch)) console.log(l);
+  const holders = OH.freeBranchHolders({ list: git(['worktree', 'list', '--porcelain']), git, branch });
+  for (const l of OH.holderLines(holders, branch)) console.log(l);
 }
 
 /** `ravenseat deliveries` (the usage is at the top of queue.mjs). */

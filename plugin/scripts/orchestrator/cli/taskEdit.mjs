@@ -313,7 +313,8 @@ export function cmdSet() {
     const attempts = r.attempts ?? [];
     const busy = attempts.some((x) => x?.state !== 'ended') || (!attempts.length && statusBefore === 'running');
     const branch = r.branch ?? branchFor(id);
-    for (const l of OH.holderLines(OH.freeBranchHolders({ git, branch, busy }), branch)) console.log(l);
+    const holders = OH.freeBranchHolders({ list: git(['worktree', 'list', '--porcelain']), git, branch, busy });
+    for (const l of OH.holderLines(holders, branch)) console.log(l);
   }
   if (holdCleared != null)
     console.log(`${id}: the owner's hold is cleared (${holdCleared}); pulse-check reports it and fill can start it again.`);

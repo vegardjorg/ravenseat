@@ -230,11 +230,10 @@ const b = CONTINUE
 if (b.action === 'deny') deny(`will not switch to ${BRANCH}: ${b.reason}`);
 // WT-RELEASE-1: only now, when this worktree itself can take the branch, is another worktree that holds it touched.
 if (b.action !== 'keep' && measureExists) {
+  const textOrNull = (r) => (r.ok ? r.out : null);
   const holders = freeBranchHolders({
-    git: (args) => {
-      const r = git(...args);
-      return r.ok ? r.out : null;
-    },
+    list: textOrNull(git('worktree', 'list', '--porcelain')),
+    git: (args) => textOrNull(git(...args)),
     branch: BRANCH,
     except: WT,
   });

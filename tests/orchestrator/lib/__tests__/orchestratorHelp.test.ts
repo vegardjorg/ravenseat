@@ -286,12 +286,11 @@ describe('preparation: a worktree that holds the branch', () => {
     const git = (args: string[]) => {
       const line = args.join(' ');
       calls.push(line);
-      if (line.startsWith('worktree list')) return g.list;
       if (line.includes(' status ')) return g.status;
       if (line.includes(' rev-list ')) return g.ahead;
       return line.includes(' switch ') ? g.detach : null;
     };
-    return { git, calls, detached: () => calls.filter((c) => c.includes('switch')) };
+    return { list: g.list, git, calls, detached: () => calls.filter((c) => c.includes('switch')) };
   };
 
   it('a clean holder is free', () => {
@@ -319,45 +318,45 @@ describe('preparation: a worktree that holds the branch', () => {
 
   it('detaches a clean holder and names it', () => {
     const f = fakeGit();
-    const r = freeBranchHolders({ git: f.git, branch: 'queue/X' });
+    const r = freeBranchHolders({ list: f.list, git: f.git, branch: 'queue/X' });
     expect(r).toEqual({ freed: [HELD], held: [] });
     expect(f.detached()).toEqual([`-C ${HELD} switch --detach -q`]);
     expect(holderLines(r, 'queue/X')).toEqual([`queue/X was checked out in ${HELD}, which is clean: freed it (git switch --detach).`]);
   });
   it('leaves a dirty holder alone and gives its path', () => {
     const f = fakeGit({ status: ' M a.txt' });
-    const r = freeBranchHolders({ git: f.git, branch: 'queue/X' });
+    const r = freeBranchHolders({ list: f.list, git: f.git, branch: 'queue/X' });
     expect(r).toEqual({ freed: [], held: [{ dir: HELD, why: 'it has uncommitted or untracked files' }] });
     expect(f.detached()).toEqual([]);
     expect(holderLines(r, 'queue/X')[0]).toContain(`git -C "${HELD}" switch --detach`);
   });
   it('never touches the main checkout, and advises no detach there', () => {
     const f = fakeGit();
-    const r = freeBranchHolders({ git: f.git, branch: 'main' });
+    const r = freeBranchHolders({ list: f.list, git: f.git, branch: 'main' });
     expect(r.held.map((h: { dir: string }) => h.dir)).toEqual(['C:/repo/example']);
-    expect(f.calls).toEqual(['worktree list --porcelain']);
+    expect(f.calls).toEqual([]);
     expect(holderLines(r, 'main')[0]).toContain('switch it to another branch there');
   });
   it('detaches none when one of two holders is refused', () => {
     const two = porcelain.replace('detached', 'branch refs/heads/queue/X').replace('refs/heads/main', 'refs/heads/queue/X');
     const f = fakeGit({ list: two });
-    expect(freeBranchHolders({ git: f.git, branch: 'queue/X' }).freed).toEqual([]);
+    expect(freeBranchHolders({ list: f.list, git: f.git, branch: 'queue/X' }).freed).toEqual([]);
     expect(f.detached()).toEqual([]);
   });
   it('a failed worktree list or detach is said, never read as free', () => {
-    expect(freeBranchHolders({ git: fakeGit({ list: null }).git, branch: 'queue/X' }).held).toEqual([
+    expect(freeBranchHolders({ ...fakeGit({ list: null }), branch: 'queue/X' }).held).toEqual([
       { dir: null, why: 'git could not list the worktrees' },
     ]);
-    expect(freeBranchHolders({ git: fakeGit({ detach: null }).git, branch: 'queue/X' })).toEqual({
+    expect(freeBranchHolders({ ...fakeGit({ detach: null }), branch: 'queue/X' })).toEqual({
       freed: [],
       held: [{ dir: HELD, why: 'git switch --detach failed there' }],
     });
   });
   it('is quiet when no other worktree holds the branch: own worktree, queue/X-r1, no holder', () => {
     const none = { freed: [], held: [] };
-    expect(freeBranchHolders({ git: fakeGit().git, branch: 'queue/X', except: HELD })).toEqual(none);
-    expect(freeBranchHolders({ git: fakeGit({ list: porcelain.replace('queue/X', 'queue/X-r1') }).git, branch: 'queue/X' })).toEqual(none);
-    expect(freeBranchHolders({ git: fakeGit().git, branch: 'queue/Y' })).toEqual(none);
+    expect(freeBranchHolders({ ...fakeGit(), branch: 'queue/X', except: HELD })).toEqual(none);
+    expect(freeBranchHolders({ ...fakeGit({ list: porcelain.replace('queue/X', 'queue/X-r1') }), branch: 'queue/X' })).toEqual(none);
+    expect(freeBranchHolders({ ...fakeGit(), branch: 'queue/Y' })).toEqual(none);
     expect(holderLines(none, 'queue/Y')).toEqual([]);
   });
 });
