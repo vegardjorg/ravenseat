@@ -578,15 +578,17 @@ const STORE_REGISTER_OWN = ['scripts/lib/storeRegisterScan.mjs', 'tests/orchestr
  * the register it lies beside. Imported only when it runs; a scan that cannot load or read is a problem line (fail closed).
  * Once per gate run (storeRegisterOnce).
  * @param {string[]} files
- * @param {{ always?: boolean, scan?: () => Promise<{ problems: string[], reused: boolean }> }} [opts] scan: for a test
+ * @param {{ always?: boolean, scan?: () => Promise<{ problems: string[], reused: boolean }>, say?: (line: string) => void }} [opts] scan: for a test
  * @returns {Promise<string[]>}
  */
-export async function checkStoreRegister(files, { always = false, scan = async () => (await import('./lib/storeRegisterScan.mjs')).storeRegisterOnce() } = {}) {
+export async function checkStoreRegister(files, { always = false, scan = async () => (await import('./lib/storeRegisterScan.mjs')).storeRegisterOnce(), say = () => {} } = {}) {
   // A path that cannot be resolved is already a problem of checkFiles.
   if (!always && !canonAll(REPO, files, {}).rels.some((rel) => rel.startsWith(`${ORCH_DIR}/`) || STORE_REGISTER_OWN.includes(rel))) return [];
   let problems;
   try {
-    ({ problems } = await scan());
+    const r = await scan();
+    problems = r.problems;
+    say(`store register: ${r.reused ? 'green earlier in this gate run, not checked again' : 'checked'}`);
   } catch (e) {
     return [`store register: cannot scan: ${String(e?.message ?? e).split('\n')[0]}`];
   }
@@ -620,7 +622,7 @@ if (isMain) {
   const problems = [
     ...checkFiles(files, REPO, { e2e: true }),
     ...checkDocDrift(),
-    ...(await checkStoreRegister(files, { always: args.includes(STORE_REGISTER_FLAG) })),
+    ...(await checkStoreRegister(files, { always: args.includes(STORE_REGISTER_FLAG), say: console.log })),
   ];
   if (problems.length) {
     for (const l of redLines(problems)) console.error(l);
