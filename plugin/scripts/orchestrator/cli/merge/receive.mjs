@@ -254,7 +254,7 @@ export function receiveIntake() {
       console.log(reportTakenLine(id, verdict.result, { source: verdict.source }));
     }
     else if (!a.includes('--force'))
-      noDelivery({ id, o0, branch, kind, file, said, reportText, freshReply, printQuestion, ownerQuestionNote, openQuestion });
+      noDelivery({ verdict: reportText == null ? null : verdict.result, handover: found.handover?.path ?? null, id, o0, branch, kind, file, said, reportText, freshReply, printQuestion, ownerQuestionNote, openQuestion });
   }
   // The rest of the pin (tip and base are pinned above): the merge base, and the scope every diff below reads.
   const pinMergeBase = git(['merge-base', pinBase, pinTip]);
@@ -483,11 +483,21 @@ export function reportNotTakenLine(id, kind, { file = null, cli = 'ravenseat' } 
  * The stop of a delivery with no commits that is not taken (receiveIntake): a code task with no commits, or a report
  * delivery that is missing, old, without a RESULT line or unfinished. The track's word and its owner questions are read
  * first (TRACK-ENDQ-1: only registered questions make the task wait on the owner). Never returns.
+ * CLIENT-AUDIT-FIX-1: `verdict` is this round's report as receive reads it (null without a new report). A launched run's
+ * attempt is closed on it first (attempt.js endLaunchedPartial), so the resume or fill named below can start a round.
  */
-function noDelivery({ id, o0, branch, kind, file, said, reportText, freshReply, printQuestion, ownerQuestionNote, openQuestion }) {
+function noDelivery({ verdict = null, handover = null, id, o0, branch, kind, file, said, reportText, freshReply, printQuestion, ownerQuestionNote, openQuestion }) {
   const notTaken = reportNotTakenLine(id, kind, { file, cli: CLI });
   if (notTaken) console.log(notTaken);
   if (said) console.log(`The track says: ${said.line}`);
+  const over = { attemptId: AT.current(o0)?.id ?? null, result: verdict, now: new Date().toISOString(), report: file, handover };
+  if (AT.endLaunchedPartial(o0.attempts, over) !== o0.attempts) {
+    edit((queue) => {
+      const o = queue.tasks.find((x) => x.id === id);
+      if (o) o.attempts = AT.endLaunchedPartial(o.attempts, over);
+    });
+    console.log(`Attempt ${over.attemptId} of ${id} is closed as partial: the launched run reported, and nothing was taken.`);
+  }
   const asked = L.trackQuestion({ result: said, reportText, reply: freshReply });
   ownerQuestionNote({ result: said, reportText, reply: freshReply });
   let waitsOn = null;

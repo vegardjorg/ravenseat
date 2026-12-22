@@ -513,7 +513,21 @@ function recordReceive(attempts, { sha = null, outcome, evidenceId = null, now, 
 }
 
 /**
- * CLIENT-EVENTS-1: token use as the attempt stores it, { input, output, cached, source: 'client-events' }, or null when
+ * CLIENT-AUDIT-FIX-1: a launched run that reported but delivered nothing receive takes (no commits, or an unfinished
+ * report). It writes no stop row and its report keeps goneAgent quiet (launchedLife delivered), so its attempt would stay
+ * running and refuse every later round. The attempt is closed as `partial` with its token use. The same list when there
+ * is nothing to close: no RESULT read, another attempt, one that has ended, or one tracks.launch did not start.
+ * @param {object[]|undefined} attempts
+ * @param {{ attemptId: string|null, result: object|null, now: string, report?: string|null, handover?: string|null }} o
+ */
+function endLaunchedPartial(attempts, { attemptId, result, now, report = null, handover = null }) {
+  const last = attempts?.at(-1);
+  if (!result?.status || !last?.launched || last.state !== 'running' || last.id !== attemptId) return attempts;
+  return recordReceive(attempts, { outcome: 'partial', now, report, handover, usage: result.client_usage ?? null });
+}
+
+/**
+ * CLIENT-EVENTS-1: token use as the attempt stores it,{ input, output, cached, source: 'client-events' }, or null when
  * it is not whole non-negative counts (cached may be null: not measured).
  */
 function usageOf(u) {
@@ -681,6 +695,7 @@ module.exports = {
   foreignReports,
   foreignReportMessage,
   recordReceive,
+  endLaunchedPartial,
   markLaunched,
   markLaunchFailed,
   usageOf,
