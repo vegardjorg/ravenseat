@@ -340,6 +340,25 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
     expect(b.last).toMatchObject({ status: 'blocked', reason: SHARE });
   });
 
+  it('H4: with no remote branch, or nothing ahead, the share check is not asked and nothing is pushed', () => {
+    const cases: [string, (args: string[]) => string | null, object][] = [
+      ['no remote branch', (args) => (args[0] === 'rev-parse' && args.some((x) => x.startsWith('refs/remotes/')) ? '' : null), { status: 'blocked', reason: 'remote-unknown' }],
+      ['nothing ahead', (args) => (args[0] === 'rev-list' ? '0' : null), { status: 'ok', reason: 'nothing-to-push' }],
+    ];
+    for (const [name, answer, last] of cases) {
+      const g = fakeGit();
+      const git = (root: string, args: string[]) => {
+        const out = answer(args);
+        return out == null ? g.git(root, args) : { ok: out !== '', out, err: '', timedOut: false };
+      };
+      let asked = 0;
+      const r = run({ git, share: () => { asked += 1; return null; } });
+      expect(asked, name).toBe(0);
+      expect(g.ran('push'), name).toBe(false);
+      expect(r.last, name).toMatchObject(last);
+    }
+  });
+
   // Fix round 1 (reviewer-tests M1): shareDetail with share on, a shared file in the range and the cached visibility.
   describe('shareDetail: share on, the cached visibility and private paths', () => {
     const SHARED = { ...CFG, share: { queueData: true, include: ['queue.json'] } };

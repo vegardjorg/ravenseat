@@ -127,7 +127,13 @@ describe("RT-07's kill never ends a pid it did not start", () => {
   /** A child that runs until it is killed (capped at FIXTURE_CAP_MS), with the time it was spawned. */
   const sleeper = () => {
     const startedAt = Date.now();
-    const child = spawn(process.execPath, ['-e', `setTimeout(() => {}, ${FIXTURE_CAP_MS})`], { stdio: 'ignore', windowsHide: true, env: cleanEnv() });
+    // Its own process group on POSIX, as the real merge child has: killTree ends the group there, not one pid.
+    const child = spawn(process.execPath, ['-e', `setTimeout(() => {}, ${FIXTURE_CAP_MS})`], {
+      stdio: 'ignore',
+      windowsHide: true,
+      detached: process.platform !== 'win32',
+      env: cleanEnv(),
+    });
     ownTree(child);
     return { child, startedAt, exited: new Promise((r) => child.once('exit', r)) };
   };

@@ -17,7 +17,7 @@ import path from 'node:path';
 import { GATE, ORCH, project, registerTempCleanup, temporary } from '../../__tests__/helpers/gateEvidenceFlowProject';
 import { cleanEnv, runNode } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
-import { externalAhead, localStops, pulseAutoPush, readStatus, runAutoPush, statusLineOf, triggerAutoPush, WAITS } from '../../../../plugin/scripts/orchestrator/cli/autoPush.mjs';
+import { externalAhead, localStops, pulseAutoPush, readStatus, runAutoPush, SHARE, statusLineOf, triggerAutoPush, WAITS } from '../../../../plugin/scripts/orchestrator/cli/autoPush.mjs';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const QL = require('../../../../plugin/scripts/orchestrator/lib/queueLock.js') as any;
@@ -167,6 +167,30 @@ describe('PPM-2: the background push worker (runAutoPush)', () => {
       if (was === undefined) delete process.env.QUEUE_CONFIG;
       else process.env.QUEUE_CONFIG = was;
     }
+  }, 60_000);
+
+  it('a private file added while a merge conflict was resolved is held, though no single commit of the branch has it', () => {
+    const p = setup();
+    git(p.repo, ['checkout', '-q', '-b', 'side']);
+    fs.writeFileSync(path.join(p.repo, 'README.md'), 'side\n');
+    git(p.repo, ['commit', '-q', '-m', 'side', '--', 'README.md']);
+    git(p.repo, ['checkout', '-q', 'develop']);
+    fs.writeFileSync(path.join(p.repo, 'README.md'), 'base\n');
+    git(p.repo, ['commit', '-q', '-m', 'base', '-m', 'Queue-Task: base', '--', 'README.md']);
+    expect(() => git(p.repo, ['merge', '-q', '--no-ff', 'side'])).toThrow();
+    fs.writeFileSync(path.join(p.repo, 'README.md'), 'both\n');
+    fs.mkdirSync(path.join(p.repo, 'secret'));
+    fs.writeFileSync(path.join(p.repo, 'secret', 'note.txt'), 'x\n');
+    git(p.repo, ['add', '--', 'README.md', 'secret/note.txt']);
+    git(p.repo, ['commit', '-q', '-m', 'merge side', '-m', 'Queue-Task: side']);
+    const before = p.remoteHead();
+    // Without the merge diff the file is in no listed commit: this is what the first-parent flag is for.
+    expect(git(p.repo, ['log', '--format=', '--name-only', 'origin/develop..develop'])).not.toContain('secret/note.txt');
+    const cfg = { ...p.cfg, privatePaths: ['secret/'] };
+    const r = runAutoPush({ root: p.repo, folder: p.folder, cfg, scan: clean, ciWatch: () => false, io: { external: () => 0 } });
+    expect(r.last).toMatchObject({ status: 'blocked', reason: SHARE });
+    expect(r.last.error).toContain('secret/note.txt');
+    expect(p.remoteHead()).toBe(before);
   }, 60_000);
 
   it('the push lock held: trigger and worker leave the tip pending and push nothing; the next run takes it along', () => {
