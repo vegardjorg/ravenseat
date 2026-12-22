@@ -198,7 +198,6 @@ export const plugin = { meta: { name: 'test-hygiene', version: VERSION }, rules 
  * The baseline: files this task does not own that a rule hits today (18.12), each left to its owner. A path here is
  * skipped by that rule only; the list only shrinks.
  */
-const E2E = 'tests/orchestrator/__tests__';
 const LIB = 'tests/orchestrator/lib/__tests__';
 export const BASELINE = {
   'mkdtemp-cleanup': [],
@@ -207,8 +206,8 @@ export const BASELINE = {
   'env-restore-guard': [],
   'fake-timers-restored': [],
   'no-source-runif': [],
-  // pidIdentity.test.ts tests the one bare check itself (permanent); redteam/project.ts is the audit's last 1.4 site.
-  'bare-pid-alive': [`${LIB}/pidIdentity.test.ts`, `${E2E}/redteam/project.ts`],
+  // pidIdentity.test.ts tests the one bare check itself (permanent).
+  'bare-pid-alive': [`${LIB}/pidIdentity.test.ts`],
 };
 
 const TESTS = 'tests/**/*.{ts,js,mjs,cjs}';

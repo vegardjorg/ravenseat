@@ -25,6 +25,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { copyRepoWithOrigin } from '../fixtures/gitTemplate';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -156,15 +157,8 @@ export async function pidStillAlive(pidFile: string): Promise<boolean> {
   return (await pidsStillAlive(pidFile)).length > 0;
 }
 
-/** Is this pid running? (EPERM: it runs, under another user.) */
-export function pidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === 'EPERM';
-  }
-}
+/** Is this pid running? The product's own check (EPERM: it runs, under another user). */
+export const { pidAlive } = createRequire(import.meta.url)('../../../../plugin/scripts/orchestrator/lib/pidIdentity.js') as { pidAlive: (pid: number) => boolean };
 
 /**
  * The pids among `pids` that still run as a process of this run: alive, and with `mark` in their command line (the
@@ -301,6 +295,9 @@ export const PRODUCT_TEMP = [
   'ravenseat-test-run-',
   'ravenseat-test-phase-',
   'ravenseat-node-compile-cache-', // one per day, tidied by scripts/test-env.mjs (with the old folder without a date)
+  'queue-common.md', // with queue-fill.json: files fill writes in the scratchpad (cli/run.mjs), by default under queue-track
+  'queue-fill.json',
+  'ravenseat-dg', // scripts/lib/storeRegisterScan.mjs DG_FOLDER: a path for the guard calls, never made on disk
 ];
 /** Would the sweep take a folder with this name (age aside)? */
 export function sweepTakes(name: string): boolean {
