@@ -16,7 +16,7 @@
 import path from 'node:path';
 
 import { autoCleanFocus, BASE, CLI, CONFIG, die, edit, FOLDER, focusCleanOut, git, HERE, L, MAIN_TREE, parallelWarning, pulseCursor, read, require } from '../context.mjs';
-import { applyRules, logTime, minutes, receiveRules } from '../tracks.mjs';
+import { applyRules, gitLarge, gitShowAt, logTime, minutes, receiveRules } from '../tracks.mjs';
 import { logEvent } from '../events.mjs';
 import { coveredLine, proposeGate } from '../gate.mjs';
 import { proposeRuleGates } from '../catalog.mjs';
@@ -27,6 +27,9 @@ import { batchSlotLine } from './batchSlotLine.mjs';
 const GUIDANCE = require('./lib/guidance.js');
 const WI = require('./lib/wiringItems.js');
 const FSRC = require('./lib/findingSources.js');
+
+/** The closing line with the track's RESULT line. The summary block keeps it by its start (receive.mjs SUMMARY_KEEP). Pure. */
+export const reviewLine = (id, result) => `${id}: review · ${result ? result.line : 'no RESULT line (read trackReply.md)'}`;
 
 /**
  * PARTIAL-AGREE-1 (FR-98): receive's line for a PARTIAL delivery, from the rule merge applies (mergeChecks.mjs:
@@ -133,6 +136,20 @@ export function commitFixesOf(o, base, tip) {
         ? git(['-c', 'core.quotepath=off', 'diff', '-U0', item.sha, sha, '--', String(item.file).replace(/\\/g, '/')])
         : null,
   });
+}
+
+/**
+ * WIRE-EXACT-FORM-1: the files as `wiring --apply` will see them after the merge, as readers for WA.receiveLines: the
+ * trial merge of the base and the tip (objects only). With conflicts or a git older than 2.38 there is no clean tree, so
+ * the base and the tip are given instead; no base gives none, which is said as not checked.
+ */
+function wiringReaders(tip) {
+  const base = git(['rev-parse', '-q', '--verify', `refs/heads/${BASE}`]);
+  if (!base) return [];
+  const at = (rev) => (file) => gitShowAt(rev, file);
+  if (!tip) return [at(base)];
+  const tree = (gitLarge(['merge-tree', '--write-tree', '--no-messages', base, tip]) ?? '').trim();
+  return /^[0-9a-f]{40,64}$/.test(tree) ? [at(tree)] : [at(base), at(tip)];
 }
 
 /** The record and the closing lines of `ravenseat receive` (the last step; everything before it is passed in). */
@@ -262,7 +279,7 @@ export function receiveRecord({
   if (signalNew) logEvent([DSIG.row(id, signalRecord)]);
   if (!r.picked_by) pulseCursor(`receive ${id}`);
   console.log(
-    `${id}: review · ${result ? result.line : 'no RESULT line (read trackReply.md)'}\n` +
+    `${reviewLine(id, result)}\n` +
       `Package: ${folder} (00-package.md; ${copied.length} file(s), ${dbObjects.length} DB object(s))`,
   );
   if (claimed.length)
@@ -283,8 +300,10 @@ export function receiveRecord({
         `Done waits until each is closed; after the merge apply each on ${BASE}, commit it, then close it:`,
     );
     for (const x of wiringOpen) console.log(`  ${WI.itemLine(x)}  ->  ${WI.closeCommands(id, x, CLI).join('  or  ')}`);
-    // WIRE-BATCH-1: each item merge --batch cannot apply itself (free text, a guard change), so a fix round can rewrite it.
-    for (const l of require('./lib/wiringApply.js').receiveLines(wiringOpen)) console.log(l);
+    // WIRE-BATCH-1: each item merge --batch cannot apply itself (free text, a guard change), and each exact one --apply
+    // would refuse on the merged files (WIRE-EXACT-FORM-1), so a fix round can rewrite it.
+    const opts = { readers: () => wiringReaders(reviewTip), fixCmd: `${CLI} resume ${id} --reason fix` };
+    for (const l of require('./lib/wiringApply.js').receiveLines(wiringOpen, opts)) console.log(l);
   }
   if (delta)
     console.log(

@@ -101,7 +101,16 @@ function runner(client, dispatch) {
   };
 }
 
-const sameRun = (a, b) => a.agent === b.agent && a.model === b.model;
+/**
+ * The same for a project that starts its tracks with its own command (tracks.launch, lib/trackLauncher.js): that command
+ * gets the model and the effort as they are (RAVENSEAT_MODEL, RAVENSEAT_EFFORT), so every effort level counts.
+ */
+const launchRunner = (cls, value) => {
+  const { model, effort } = MR.resolveTaskRouting({ class: cls, model: value.model, effort: value.effort });
+  return { agent: null, model, effort, launched: true };
+};
+
+const sameRun = (a, b) => a.agent === b.agent && a.model === b.model && a.effort === b.effort;
 
 /** The effort levels in groups that start a task the same way: [['low', 'medium'], ['high', 'max']]. */
 function effortGroups(run) {
@@ -180,7 +189,7 @@ function valueWords(cls, field, value) {
 
 /** The model a task really starts with, in words; a name that is set but not taken by the client is said. */
 function modelWords(run, set) {
-  const runs = run.model ?? 'the agent file\'s own';
+  const runs = run.model ?? (run.launched ? "the launch command's own" : "the agent file's own");
   return set && run.model !== set ? `${runs} (${set} is set but not taken here)` : runs;
 }
 
@@ -212,7 +221,8 @@ function planLines(plan, values, run) {
 }
 
 /** "Starts agent track with model opus.", or null when the client says neither. */
-function runWords({ agent, model }) {
+function runWords({ agent, model, effort, launched }) {
+  if (launched) return `Your launch command gets ${model ? `model ${model}` : 'no model'} and effort ${effort}.`;
   if (!agent && !model) return null;
   const name = model ? `model ${model}` : "the agent file's own model";
   return agent ? `Starts agent ${agent} with ${name}.` : `Starts with ${name}.`;
@@ -226,7 +236,7 @@ function runWords({ agent, model }) {
 function modelsView({ config, queue, host, defaultHost, dispatch }) {
   const names = host === defaultHost;
   const values = classValues(config?.models);
-  const run = runner(host, dispatch);
+  const run = require('./trackLauncher.js').isEnabled(config) ? launchRunner : runner(host, dispatch);
   const groups = effortGroups(run);
   const presets = presetsFor({ names, effort: groups.length > 1 });
   const otherClient = (o) => openTask(o) && ![null, defaultHost].includes(clientOf(o));

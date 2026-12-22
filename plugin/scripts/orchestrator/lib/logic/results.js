@@ -605,7 +605,7 @@ function reviewPackageIndex({
     '',
     `Branch \`${branch}\`, diff against \`${base}\` (merge-base).` +
       (migrFolder ? ` Migration block: ${o.migr_block ?? 'none'}.` : ''),
-    `Track result line: ${result ? `\`${result.line}\`` : "(missing; see the track's answer and report)"}`,
+    `Track result line: ${result ? `\`${result.line}\`${result.track_line ? ` (the track's own line: \`${result.track_line}\`)` : ''}` : "(missing; see the track's answer and report)"}`,
     '',
     '## The files in the package',
     '',

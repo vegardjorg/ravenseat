@@ -368,21 +368,68 @@ function setUpLows(folder: string) {
   });
 }
 
+const lowTasks = (folder: string) => (JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')) as { tasks: LowTask[] }).tasks;
+/** queue.mjs in `folder`. Async, so the test worker answers vitest between the calls. */
+const runIn = (folder: string, env: NodeJS.ProcessEnv) => (...args: string[]) =>
+  new Promise<{ code: number | null; out: string }>((resolve) => {
+    // hermetic-env: every caller passes setUpLows' cleanEnvNoGit
+    const p = spawn(process.execPath, [QUEUE_MJS, ...args], { env, cwd: folder });
+    let out = '';
+    p.stdout.on('data', (d) => (out += d));
+    p.stderr.on('data', (d) => (out += d));
+    p.on('close', (code) => resolve({ code, out }));
+  });
+
 describe('the Low review through the commands', () => {
+  it('one proposal made and a later one refused: the review stays open, and a rerun adds only what is missing', async () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-lows-part-'));
+    temporary.push(folder);
+    const run = runIn(folder, setUpLows(folder));
+    const made = await run('finding', 'lows', '--brief');
+    const [, brief, answerFile] = /prompt: Read (\S+) and follow it\. You may write only (\S+)\.$/m.exec(made.out) ?? [];
+    const text = fs.readFileSync(brief, 'utf8');
+    const ids = [...text.matchAll(/^(F-\d+) \(/gm)].map((m) => m[1]);
+    const review = /^LOWS-REVIEW (\S+)$/m.exec(text)?.[1];
+    // Row 16 to 30, the second task's rows, come from T-2, which has no domain: that proposal is refused.
+    const second = ids.slice(15, 30);
+    const log = path.join(folder, 'findings.jsonl');
+    const rows = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { id: string; task: string });
+    fs.writeFileSync(log, `${rows.map((r) => JSON.stringify(second.includes(r.id) ? { ...r, task: 'T-2' } : r)).join('\n')}\n`);
+    const setDomain = (domain: string) => {
+      const file = path.join(folder, 'queue.json');
+      const q = JSON.parse(fs.readFileSync(file, 'utf8')) as { tasks: LowTask[] };
+      const t2 = q.tasks.find((t) => t.id === 'T-2') ?? { ...(q.tasks.find((t) => t.id === 'T-1') as LowTask), id: 'T-2' };
+      q.tasks = [...q.tasks.filter((t) => t.id !== 'T-2'), { ...t2, domain }];
+      fs.writeFileSync(file, JSON.stringify(q));
+    };
+    setDomain('');
+    const fileOf = (id: string) => `src/f${(Number(id.slice(2)) - 1) % 20}.js`;
+    fs.writeFileSync(answerFile, [`LOWS-REVIEW ${review}`, ...ids.map((id) => `${id} | fix | ${fileOf(id)}:2 | an edit is lost`), `END ${review}`].join('\n'));
+    const state = () => fs.readFileSync(path.join(folder, 'findings.jsonl.lows.idx'), 'utf8');
+    const open = state();
+    const rowsOf = () => lowTasks(folder).filter((t) => t.id.startsWith('LOWS-')).map((t) => String(t.source).split(': ')[1].split(', '));
+
+    const part = await run('finding', 'lows', '--record', answerFile);
+    expect(part.code, part.out).toBe(1);
+    expect(part.out).toMatch(/^PROPOSED LOWS-1: 15 finding\(s\)/m);
+    expect(part.out).toMatch(/^NOT PROPOSED LOWS-2: /m);
+    expect(state()).toBe(open);
+    expect(rowsOf()).toEqual([ids.slice(0, 15), ids.slice(30, 45)]);
+
+    setDomain('x');
+    const rest = await run('finding', 'lows', '--record', answerFile);
+    expect(rest.code, rest.out).toBe(0);
+    // No row twice, no fourth task, and the review is closed now.
+    expect(rowsOf()).toEqual([ids.slice(0, 15), ids.slice(30, 45), second]);
+    expect((await run('finding', 'lows', '--record', answerFile)).out).toContain('no Low review waits for an answer');
+  }, 120_000);
+
   it('names a due review once, refuses a half answer, and turns a whole one into at most 3 proposals', async () => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-lows-flow-'));
     temporary.push(folder);
     const env = setUpLows(folder);
-    // Async, so the test worker answers vitest between the calls.
-    const run = (...args: string[]) =>
-      new Promise<{ code: number | null; out: string }>((resolve) => {
-        const p = spawn(process.execPath, [QUEUE_MJS, ...args], { env, cwd: folder });
-        let out = '';
-        p.stdout.on('data', (d) => (out += d));
-        p.stderr.on('data', (d) => (out += d));
-        p.on('close', (code) => resolve({ code, out }));
-      });
-    const tasks = () => (JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')) as { tasks: LowTask[] }).tasks;
+    const run = runIn(folder, env);
+    const tasks = () => lowTasks(folder);
     const bytes = () => ['queue.json', 'findings.jsonl'].map((f) => fs.readFileSync(path.join(folder, f), 'utf8'));
 
     const pulse = await run('orchestrator', 'pulse', '--session', 's');
@@ -425,7 +472,7 @@ describe('the Low review through the commands', () => {
     expect(state()).toBe(open);
     fs.writeFileSync(path.join(folder, 'queue.json'), before[0]);
 
-    const whole =await run('finding', 'lows', '--record', answerFile);
+    const whole = await run('finding', 'lows', '--record', answerFile);
     expect(whole.code, whole.out).toBe(0);
     const added = tasks().filter((t) => t.id.startsWith('LOWS-'));
     // 60 rows to fix, 15 per task: three tasks and 15 rows for later. Auto-accept is on for every class.

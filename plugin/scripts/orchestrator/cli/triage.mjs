@@ -122,7 +122,7 @@ export function triageReason(queue, o, { now = Date.now() } = {}) {
 /**
  * Writes `triage-<id>.md` in the scratchpad for each task and returns the agents to start (for the same-turn block)
  * and the lines to print.
- * @returns {{ agents: { id: string, subagent_type: string, prompt: string, message: string }[], lines: string[] }}
+ * @returns {{ agents: { id: string, role: string, prompt: string, message: string }[], lines: string[] }}
  */
 export function writeTriageSteps(queue, steps, { scratch, head }) {
   const agents = [];

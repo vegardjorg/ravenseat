@@ -558,6 +558,8 @@ describe('runBounded with real processes (RUN-PIPE-HANG-1)', () => {
   type Bounded = { status: number | null; stdout: string; stderr: string; timedOut: boolean; error?: Error & { code?: string } };
   const TR = require('../../../../plugin/scripts/orchestrator/lib/treeRun.js') as {
     alive: (pid: number) => boolean;
+    GRACE_MS: number;
+    leftInGroup: (pid: number, platform: string, kill: (pid: number, signal: unknown) => void) => boolean;
     runBounded: (command: string, o: { cwd: string; timeoutMs: number; maxBuffer?: number; spawn: (f: string, a: string[], o: object) => unknown }) => Bounded;
   };
   const LIMIT_MS = 60_000; // for a run that ends by itself
@@ -622,6 +624,41 @@ const t = setInterval(() => {
     for (let i = 0; i < 50 && TR.alive(pid); i++) await new Promise((res) => setTimeout(res, 100));
     expect(livedOn(), 'a background child in the process group outlived the run').toBe(false);
   }, 120_000);
+
+  it.skipIf(process.platform === 'win32')('POSIX: a stop signal during the grace ends the leftover in the process group of the run too', async () => {
+    const { dir, leave, livedOn } = withLeftover();
+    const s = spawn(process.execPath, [TR_PATH, String(LIMIT_MS), `${leave} in-group`, String(process.pid)], { cwd: dir, env: hermeticEnv(), stdio: ['ignore', 'pipe', 'ignore'] });
+    const ended = new Promise<number | null>((resolve) => s.once('exit', (code) => resolve(code)));
+    // The command writes as it ends, so one second later its guard is gone and the grace (5 s) runs. A slower machine
+    // gets the signal before that, and then the whole tree is ended: the same outcome.
+    await new Promise((resolve) => s.stdout.once('data', resolve));
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    s.kill('SIGTERM');
+    expect(await ended, 'ended by the grace, not by the signal').toBe(1);
+    const pid = Number(fs.readFileSync(path.join(dir, 'holder.pid'), 'utf8'));
+    for (let i = 0; i < 50 && TR.alive(pid); i++) await new Promise((res) => setTimeout(res, 100));
+    expect(livedOn(), 'the leftover outlived the stop').toBe(false);
+  }, 120_000);
+
+  it('the group of an ended run is only signalled later when something was left in it as the guard ended', () => {
+    const asked: unknown[][] = [];
+    const answer = (code: string | null) => (pid: number, signal: unknown) => {
+      asked.push([pid, signal]);
+      if (code) throw Object.assign(new Error(code), { code });
+    };
+    expect(TR.leftInGroup(42, 'linux', answer(null))).toBe(true);
+    expect(TR.leftInGroup(42, 'linux', answer('EPERM'))).toBe(true);
+    // Empty: the number is free, and can be another program's group before the grace is over.
+    expect(TR.leftInGroup(42, 'linux', answer('ESRCH'))).toBe(false);
+    expect(asked).toEqual([[-42, 0], [-42, 0], [-42, 0]]); // signal 0 only asks
+    expect(TR.leftInGroup(42, 'win32', answer(null))).toBe(false);
+    expect(asked).toHaveLength(3);
+  });
+
+  it('the grace is short: a fixed bound, since a clock around the real runs below would measure the load of the machine', () => {
+    expect(TR.GRACE_MS).toBeGreaterThan(0);
+    expect(TR.GRACE_MS).toBeLessThanOrEqual(5000);
+  });
 
   it('the command ended while a leftover process holds its output: returns with the exit code and the output so far', () => {
     const { dir, leave, livedOn } = withLeftover();

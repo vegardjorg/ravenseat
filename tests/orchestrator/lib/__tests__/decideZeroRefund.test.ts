@@ -146,7 +146,8 @@ describe('DECIDE-ZERO-REFUND-2: a decide that applies nothing gives its owner li
     expect(hook).toBe(OC.callKey({ name: 'decide', args: ['--apply', 'C:/Temp/answers.json', '--by', 'owner'] }));
   });
 
-  it('a refund the log could not record is not counted as given back, and the line stays spent', () => {
+  // root writes to a read-only file, so the refusal this test needs cannot be made there.
+  it.skipIf(process.getuid?.() === 0)('a refund the log could not record is not counted as given back, and the line stays spent', () => {
     const { o, data } = wired();
     expect(guard(decide('Q-8'), o)).toBe('pass');
     const log = join(data, SP.SPENT_DIR, SP.LEDGER_FILE);
@@ -164,6 +165,25 @@ describe('DECIDE-ZERO-REFUND-2: a decide that applies nothing gives its owner li
     expect(SP.mayHaveApplied({ signal: 'SIGTERM', status: null })).toBe(true);
     expect(SP.mayHaveApplied({ signal: null, status: 1 })).toBe(false);
     expect(SP.mayHaveApplied({ code: 'ENOENT' })).toBe(false);
+  });
+
+  it('runChild: a killed or timed-out child leaves the call unsure (the line stays spent), one that failed does not', async () => {
+    const { runChild } = await import('../../../../plugin/scripts/orchestrator/cli/decide.mjs');
+    const p = { id: 'Q-8', args: ['resolve', 'Q-8', '--by', 'owner'] };
+    const ended = (e: object) => {
+      const applied = { n: 0, unsure: false };
+      const exec = () => {
+        throw Object.assign(new Error('stopped'), e);
+      };
+      expect(runChild(p, { exec, applied })).toBe(false);
+      return applied;
+    };
+    expect(ended({ signal: 'SIGTERM', status: null })).toEqual({ n: 0, unsure: true });
+    expect(ended({ code: 'ETIMEDOUT', signal: 'SIGKILL' })).toEqual({ n: 0, unsure: true });
+    expect(ended({ signal: null, status: 1, stderr: 'refused' })).toEqual({ n: 0, unsure: false });
+    const applied = { n: 0, unsure: false };
+    expect(runChild(p, { exec: () => '', applied })).toBe(true);
+    expect(applied).toEqual({ n: 1, unsure: false });
   });
 
   it('a guard deny after the spend (the call never ran) takes the receipt back with the spend', () => {

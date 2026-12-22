@@ -116,6 +116,7 @@ test('removeCopy never removes a record that is not this copy', (t) => {
 // (tests/guards/todoQuietInTap.test.mjs). This file runs only under `node --test` (guards.json G-1), never under a
 // runner that ignores the option (vitest's include in vitest.config.mjs leaves tests/guards/ out on purpose).
 const F216_OPEN = 'F-216: sweep compares git paths with a non-canonical base';
+// skip-ok: the todo of the open finding F-216, dropped with F216_OPEN when the fix lands (above)
 test('sweep prunes a stale record by its long path when base is a short alias', { todo: F216_OPEN ?? false }, (t) => {
   const { real, alias } = aliasedBase(t);
   const git = fakeGit([path.join(real, NAME)]);

@@ -11,6 +11,7 @@ import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 
 const require = createRequire(import.meta.url);
 const { ownerPending, isQueueStep, isQueueAgent, ackReason, ackMode, ACK_REMIND_LINE } = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/ownerPending.js');
+// hook-env-ok: cleanEnvNoGit keeps VITEST and sets no log, so lib/guardLog.js testRunWithoutLog writes no row
 const HOOK = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'hook-owner-first.mjs');
 
 const J = (o: object) => JSON.stringify(o);

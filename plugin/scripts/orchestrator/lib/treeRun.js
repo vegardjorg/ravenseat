@@ -175,11 +175,25 @@ function writeAll(fd, chunk) {
 }
 
 /**
- * POSIX: ends what the ended run left in its own process group (`server & run-tests`). Only the group, never the single
- * pid (killTree's fallback): the guard is gone, so that pid can be another process. Windows has no group: nothing to do.
+ * POSIX: whether the ended run left a process in its own group, asked once, right when its guard has ended. While one is
+ * there the system gives the group's number to nobody else. An empty group's number is free at once, so a group found
+ * empty is never signalled later: by then it can be another program's. Windows has no group: false.
+ */
+function leftInGroup(pid, platform = process.platform, kill = (p, signal) => process.kill(p, signal)) {
+  if (platform === 'win32') return false;
+  try {
+    kill(-pid, 0);
+    return true;
+  } catch (e) {
+    return e?.code === 'EPERM'; // there, as another user
+  }
+}
+
+/**
+ * POSIX: ends what the ended run left in its own process group (`server & run-tests`), when leftInGroup found something.
+ * Only the group, never the single pid (killTree's fallback): the guard is gone, so that pid can be another process.
  */
 function endLeftInGroup(pid) {
-  if (process.platform === 'win32') return;
   try {
     process.kill(-pid, 'SIGKILL');
   } catch {
@@ -206,6 +220,7 @@ function supervise(timeoutMs, command, parentPid, meta = null) {
   });
   let ended = false;
   let exited = false; // the guard is gone: its pid is never killed again (it can belong to another process by now)
+  let left = false; // the guard is gone and something of the run is still in its group (leftInGroup)
   let lost = false; // some output did not reach the caller: the run is never green
   const end = (code) => {
     if (ended) return;
@@ -217,7 +232,7 @@ function supervise(timeoutMs, command, parentPid, meta = null) {
     setTimeout(
       () =>
         setImmediate(() => {
-          if (exited) endLeftInGroup(child.pid);
+          if (left) endLeftInGroup(child.pid);
           end(code);
         }),
       GRACE_MS,
@@ -263,6 +278,7 @@ function supervise(timeoutMs, command, parentPid, meta = null) {
     try {
       process.on(sig, () => {
         if (!exited) killTree(child.pid);
+        else if (left) endLeftInGroup(child.pid); // during the grace
         end(1);
       });
     } catch {
@@ -277,6 +293,7 @@ function supervise(timeoutMs, command, parentPid, meta = null) {
   const codeOf = (code) => (Number.isInteger(code) ? code : 1);
   child.on('exit', (code) => {
     exited = true;
+    left = leftInGroup(child.pid);
     clearTimeout(timer);
     clearInterval(watch);
     endAfterGrace(codeOf(code)); // only reached when a leftover process holds the output; else 'close' comes at once
@@ -360,4 +377,4 @@ if (require.main === module) {
   else supervise(Number(argv[0]), argv[1], Number(argv[2]), argv[3] || null);
 }
 
-module.exports = { FALLBACK_MS, GRACE_MS, PARENT_POLL_MS, TASKKILL_TIMEOUT_MS, TIMED_OUT, alive, guardExecArgs, guardShellArgs, killTree, parentAlive, runBounded };
+module.exports = { FALLBACK_MS, GRACE_MS, PARENT_POLL_MS, TASKKILL_TIMEOUT_MS, TIMED_OUT, alive, guardExecArgs, guardShellArgs, killTree, leftInGroup, parentAlive, runBounded };

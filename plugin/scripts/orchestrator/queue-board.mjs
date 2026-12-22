@@ -1057,9 +1057,10 @@ const server = http.createServer(async (req, res) => {
     if (req.method !== 'POST') return json(res, 405, { ok: false, message: 'unknown method' });
     // A write call must come from the board itself: Origin and a JSON body. A browser always sends Origin on a POST, so
     // a write without one is a script (curl, node fetch), refused while the key is hidden (board.hideKey): the key
-    // alone is not taken as the owner's word. With hideKey false a script without Origin is let through, as before.
+    // alone is not taken as the owner's word. With hideKey false a script that has the key is let through without
+    // Origin, as before; with board.key off there is no key to show, so Origin is needed then too.
     const origin = req.headers.origin;
-    if (origin == null && HIDE_KEY)
+    if (origin == null && (HIDE_KEY || KEY == null))
       return json(res, 403, { ok: false, message: 'a write needs the Origin of the board (the board in a browser sends it)' });
     if (origin != null && !VALID_ORIGIN.has(String(origin)))
       return json(res, 403, { ok: false, message: 'foreign origin' });
@@ -1141,6 +1142,8 @@ server.on('listening', () => {
   // On another port than the configured one, board open needs that port too.
   const portArg = port === PORT ? '' : ` --port ${port}`;
   if (portArg) console.log(`Port ${PORT} was in use, so the board runs on port ${port}.`);
+  const keyGone = require('./lib/boardKey.js').droppedLine(BOARD_KEY);
+  if (keyGone) console.log(keyGone);
   if (KEY_FILE) writeKeyFile();
   if (!HIDE_KEY) {
     // board.hideKey false (a weakened guard): the link with the key, as before 0l bolk 5.

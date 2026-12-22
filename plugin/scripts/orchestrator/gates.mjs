@@ -1128,15 +1128,15 @@ function loadLimit() {
 // (null = baseGate.timeoutSec, 0 = no budget), so a hanging test cannot hold a track until its agent is stopped. The
 // main checkout gets baseGate.timeoutSec x 2 unless one is passed (its waits still end at gateQueue.maxWaitMin).
 const budgetOption = option('--timeout-sec');
-const ownBudget = K.gates?.timeoutSec ?? K.baseGate?.timeoutSec ?? 0;
+const GBUD = require('./lib/gateBudget.js');
+const OWN_BUDGET = GBUD.ownBudgetOf(K);
 // GT-1: `let`, as a --quick command's dynamic budget (below) can raise both once its pick is known.
-let budgetSec = budgetOption != null ? Number(budgetOption) : evidenceWanted().mainTree === true ? (Number(K.baseGate?.timeoutSec) || 900) * 2 : Number(ownBudget) || 0;
-let budgetSource = budgetOption != null ? '--timeout-sec' : K.gates?.timeoutSec != null ? 'gates.timeoutSec' : 'baseGate.timeoutSec';
+let budgetSec = budgetOption != null ? Number(budgetOption) : evidenceWanted().mainTree === true ? (Number(K.baseGate?.timeoutSec) || 900) * 2 : OWN_BUDGET.sec;
+let budgetSource = budgetOption != null ? '--timeout-sec' : OWN_BUDGET.source;
 // GT-1: the dynamic budget (lib/gateBudget.js) of a --quick command that prints its pick (scripts/test-changed.mjs
 // --gate): the pick x the p90 seconds per file, or the full-suite budget for a FULL pick, clamped between budgetSec (the
 // floor) and gates.budgetCeilingSec. Only where the caller's own cap allows it: no --timeout-sec, or --dynamic-budget
 // beside it (receive and merge size their cap with lib/gateBudget.js capSec). The owner's gates.timeoutSec stays fixed.
-const GBUD = require('./lib/gateBudget.js');
 const BUDGET_SETUP = GBUD.setupFrom(K);
 const DYNAMIC_BUDGET =
   mode === 'quick' &&
@@ -1935,7 +1935,7 @@ function raiseLease(grantedSec) {
  * GUARDS-STALL-ROW-1: why `npm run test:guards` has no verdict, or null. scripts/test-phases.mjs (runSteps) stops a silent
  * step itself and exits 3 with `test:guards: STALLED: <why>. No verdict ...` when it stood still twice. Both must hold, the
  * line as its last own line (a test can print a copy; the real verdict comes after it). A second time in a row is red for
- * receive and merge, as any stall (lib/baseHealth.js repeatedTimeout).
+ * merge, on a new tip, as any stall (lib/baseHealth.js repeatedTimeout).
  */
 function guardsStall(command, r) {
   if (r.status !== 3 || r.timedOut || r.overflow || !/^npm run (?:-s |--silent )?test:guards$/.test(command.trim())) return null;

@@ -1,0 +1,74 @@
+// =============================================================
+// wiringReceive.test.ts: receive judges each exact WIRE line with the rules `wiring --apply` uses (WIRE-EXACT-FORM-1), so
+// a line that would be refused after the merge is a fix-round item before it. Pure: the files are given as readers.
+// The real receive is one case in __tests__/wiringFlow.test.ts.
+// =============================================================
+import { describe, expect, it } from 'vitest';
+/* eslint-disable-next-line @typescript-eslint/no-require-imports */
+const WA = require('../../../../plugin/scripts/orchestrator/lib/wiringApply.js');
+/* eslint-disable-next-line @typescript-eslint/no-require-imports */
+const WI = require('../../../../plugin/scripts/orchestrator/lib/wiringItems.js');
+
+type Reader = (file: string) => string | null;
+const itemsOf = (...lines: string[]) => WI.mergeItems([], WI.parseWiring(lines.join('\n')).items, { now: 'x' }).items;
+const reader = (files: Record<string, string>): Reader => (f) => files[f] ?? null;
+const FIX = 'ravenseat resume A --reason fix';
+const lines = (items: unknown[], ...readers: Reader[]): string[] => WA.receiveLines(items, { readers: () => readers, fixCmd: FIX });
+
+const good = 'WIRE src/a.ts | after `const a = 1;`: `const b = 2;`';
+
+describe('receiveLines with the files: what --apply would refuse', () => {
+  it('an anchor that is there once gives no line', () => {
+    expect(lines(itemsOf(good), reader({ 'src/a.ts': 'const a = 1;\n' }))).toEqual([]);
+  });
+
+  it('a missing anchor, an anchor there twice and a line already there are each named, with one fix-round line', () => {
+    const items = itemsOf(good, 'WIRE src/b.ts | before `x();`: `y();`', 'WIRE src/c.ts | after `one`: `two`');
+    const out = lines(items, reader({ 'src/a.ts': 'let z;\n', 'src/b.ts': 'x();\nx();\n', 'src/c.ts': 'one\ntwo\n' }));
+    expect(out).toHaveLength(4);
+    expect(out[0]).toContain('WIRE NOT APPLICABLE W1 (src/a.ts): the anchor `const a = 1;` is not in src/a.ts');
+    expect(out[1]).toContain('WIRE NOT APPLICABLE W2 (src/b.ts): the anchor `x();` is in src/b.ts 2 times');
+    expect(out[2]).toContain('WIRE NOT APPLICABLE W3 (src/c.ts): the line `two` is already in src/c.ts');
+    expect(out[3]).toMatch(/^WIRE FIX ROUND: W1, W2, W3 /);
+    expect(out[3]).toContain(FIX);
+  });
+
+  it('a target that does not exist says the track writes the new file itself', () => {
+    const out = lines(itemsOf('WIRE changelog.d/A.md | after `Added`: `Fixed: x`'), reader({}));
+    expect(out[0]).toContain('WIRE NOT APPLICABLE W1 (changelog.d/A.md): changelog.d/A.md does not exist');
+    expect(out[0]).toContain('writes a new file itself');
+  });
+
+  it('a later item sees the earlier ones, as --apply does', () => {
+    const items = itemsOf(good, 'WIRE src/a.ts | after `const b = 2;`: `const c = 3;`');
+    expect(lines(items, reader({ 'src/a.ts': 'const a = 1;\n' }))).toEqual([]);
+  });
+
+  it('two readers (no trial merge): an item is named only when both refuse it', () => {
+    const has = reader({ 'src/a.ts': 'const a = 1;\n' });
+    const not = reader({ 'src/a.ts': 'let z;\n' });
+    expect(lines(itemsOf(good), has, not)).toEqual([]);
+    expect(lines(itemsOf(good), not, has)).toEqual([]);
+    expect(lines(itemsOf(good), not, reader({}))[0]).toContain('the anchor `const a = 1;` is not in src/a.ts');
+  });
+
+  it('free text is in the fix-round line too, and a guard change is not', () => {
+    const out = lines(itemsOf('WIRE src/a.ts | in launchDescriptors, the new row', 'WIRE .ravenseat/guards.json | after `a`: `b`'), reader({}));
+    expect(out).toHaveLength(3);
+    expect(out[0]).toMatch(/^WIRE NOT EXACT W1/);
+    expect(out[1]).toMatch(/^WIRE GUARD W2/);
+    expect(out[2]).toMatch(/^WIRE FIX ROUND: W1 /);
+  });
+
+  it('git that cannot read the files is said, never read as fine or as missing', () => {
+    const broken: Reader = () => {
+      throw new Error('bad object');
+    };
+    for (const out of [lines(itemsOf(good), broken), lines(itemsOf(good), reader({ 'src/a.ts': 'const a = 1;\n' }), broken)]) {
+      expect(out).toHaveLength(1);
+      expect(out[0]).toContain('WIRE NOT CHECKED W1');
+      expect(out[0]).toContain('bad object');
+    }
+    expect(lines(itemsOf(good))[0]).toContain('WIRE NOT CHECKED W1');
+  });
+});

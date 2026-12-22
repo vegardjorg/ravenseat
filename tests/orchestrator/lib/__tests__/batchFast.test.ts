@@ -76,6 +76,8 @@ describe('BATCH-FAST-1: the pure rules', () => {
     expect(BM.planLine({ ids: ['A', 'B'], base: 'main', head: sha('0') }))
       .toBe('BATCH A B on main 000000000000: at most one gate run for 2 merge(s), none when their green gates can be reused.');
     expect(BM.planLine({ ids: [], base: 'main', head: sha('0') })).toContain('BATCH (none) on main');
+    // A full gate set, evidence off or a before.merge hook: no gate is ever reused, so none is promised.
+    expect(BM.planLine({ ids: ['A', 'B'], base: 'main', head: sha('0'), canReuse: false })).toBe('BATCH A B on main 000000000000: one gate run for 2 merge(s).');
   });
 });
 
@@ -123,6 +125,7 @@ describe('BATCH-FAST-1: runBatch with a reuse rule (a stub git, no process)', ()
     expect(gates).toEqual([{ sha: r.tip, from: r.landed[1].commit }]);
     expect(r.gateStart).toBe(r.landed[1].commit);
     expect(r.reused).toBeUndefined();
+    expect(r.reusedPart.map((x: { id: string }) => x.id)).toEqual(['A', 'C']);
   });
 
   it('none reusable: the gate starts at the base head', () => {

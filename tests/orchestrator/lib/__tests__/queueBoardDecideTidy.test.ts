@@ -4,7 +4,8 @@
 //     the owner's line; an old queue with logged: false rows reads like any other.
 //   - board/decide.js strongSortIds: only a confident proposal for a task without a project is accepted by itself.
 //   - cli/decide.mjs prints no "Not in the decision log yet" line; `resolutions --unlogged` and --mark-logged stay.
-// The room itself (closed section, pages, search, the auto-accept POST) runs in queueBoardDecideRefresh.test.ts.
+// The room itself (closed section, pages, search, the auto-accept POST) runs in queueBoardDecideRefresh.test.ts, and one
+// page of earlier decisions (earlierBody: hover text, fallbacks, Previous and Next) in queueBoardStatsS1.test.ts (jsdom).
 // =============================================================
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
@@ -44,6 +45,13 @@ describe('earlierDecisionsOf', () => {
     expect(earlierDecisionsOf(queue, { max: 1 })).toHaveLength(1);
   });
 
+  it('answers of the same time come in the order of their ids, whatever order the queue has them in', async () => {
+    const { earlierDecisionsOf } = await import('../../../../plugin/scripts/orchestrator/queue-board/data/state.mjs');
+    const time = '2026-12-01T10:00:00Z';
+    const resolutions = { 'Q-3': { time, answer: 'c' }, 'Q-1': { time, answer: 'a' }, 'Q-2': { time, answer: 'b' } };
+    expect(earlierDecisionsOf({ resolutions }).map((r: any) => r.id)).toEqual(['Q-1', 'Q-2', 'Q-3']);
+  });
+
   it('the state sends it to the board', () => {
     const state = readFileSync(join(ORCH, 'queue-board', 'data', 'state.mjs'), 'utf8');
     expect(state).toContain('data.earlierDecisions = earlierDecisionsOf(queue);');
@@ -65,14 +73,6 @@ describe('strongSortIds: what the board accepts by itself', () => {
   it('a row the board cannot change (or already tried) is left alone', () => {
     expect(strongSortIds(rows, (id) => id !== 'A')).toEqual(['F']);
     expect(strongSortIds(null)).toEqual([]);
-  });
-  it('the room calls the auto-accept and no longer draws Sort or the unlogged line', () => {
-    expect(decideBoard).not.toContain('function unloggedLine');
-    expect(decideBoard).not.toContain('sortPart(t.data.inbox?.sort)');
-    expect(decideBoard).toContain("api('/api/bulk', { action: 'accept-suggestion', ids, val: {}, dry: false, confirm: true })");
-    // What is left is one closed line for the Queue view's filter row (sortChip, wired in board/views.js).
-    expect(fnOf(decideBoard, 'sortChip')).toContain('return sortPart(rows);');
-    expect(decideBoard).toContain("text: `Without project (${rows.length})`");
   });
 });
 

@@ -51,7 +51,7 @@ function* sourceFiles(dir) {
  * literal), so a longer name (fontStyle:, styles:) and prose in a string ('menu style: the name') pass. The number
  * format styles of Intl.NumberFormat ({ style: 'currency' }) are no CSS and pass too.
  */
-const STYLE_KEY = /(?:^|[{,])\s*(?:style|'style'|"style")\s*:(?!:|\s*['"`](?:currency|percent|unit|decimal)['"`])/;
+const STYLE_KEY = /(?:^|[{,])\s*(?:style|'style'|"style")\s*:(?!:|\s*['"`](?:currency|percent|unit|decimal)['"`])/i;
 // HTML attribute names have no case: setAttribute('STYLE') and <p STYLE="..."> are refused the same way.
 const SET_STYLE = /setAttribute\(\s*['"`]style['"`]/i;
 const STYLE_ATTR = /\sstyle\s*=\s*\\?['"]/i;
@@ -81,6 +81,8 @@ test('reproduction: the original chain pill (graph.js:849 before BOARD-QA-1912-1
   assert.equal(inlineStyleSites("x.setAttribute('style', 'display:none');").length, 1);
   assert.equal(inlineStyleSites("x.setAttribute('STYLE', 'display:none');").length, 1);
   assert.equal(inlineStyleSites("const a = el('div', { 'style': 'color: red' });").length, 1);
+  assert.equal(inlineStyleSites("el('p', { STYLE: 'color: red' });").length, 1);
+  assert.equal(inlineStyleSites('main.innerHTML = \'<p STYLE="color:red">x</p>\';').length, 1);
   assert.equal(inlineStyleSites('main.innerHTML = \'<p style="color:red">x</p>\';').length, 1);
 });
 
@@ -93,6 +95,9 @@ test('near misses pass: the hidden attribute, a class, CSSOM writes, longer key 
     "const t = { fontStyle: 'italic', styles: [], lineStyle: 1 };",
     "x.setAttribute('class', 'muted');",
     "n.toLocaleString('en', { style: 'currency', currency: 'USD' });",
+    "n.toLocaleString('en', { style: 'percent' });",
+    "n.toLocaleString('en', { style: 'unit', unit: 'byte' });",
+    "n.toLocaleString('en', { style: 'decimal' });",
     '// no inline style: style: is refused by the CSP',
     " * el('p', { style: 'x' }) is refused",
     "const s = 'the B23 menu style: the name';",

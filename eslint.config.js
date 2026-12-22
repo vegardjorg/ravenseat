@@ -54,11 +54,12 @@ const { CLIENT_NAME_CHECKS } = require('./eslint-rules/client-name-checks.js');
 // Known limits (RV83, kept as a choice): both checks read literals only. `detached: flag` (a variable), an options object
 // built elsewhere and passed by name, or `maxConcurrency: n` with n a variable are not caught. Covering them needs data
 // flow that a selector cannot do; hideWindowsHot.test.ts scans the start sites, and the RAM limit is a review point.
-// LINT-PACK-PROD-1 G1: an explicit `windowsHide: false` counts as missing (it is the same as leaving it out).
+// LINT-PACK-PROD-1 G1: an explicit falsy `windowsHide` (false, 0, null, '', undefined) counts as missing (it is the same
+// as leaving it out).
 const DETACHED_HIDE = {
   selector:
     "ObjectExpression:has(> Property[key.name='detached'][value.value=true])" +
-    ":not(:has(> Property[key.name='windowsHide']:not([value.value=false]))):not(:has(> Property[key.name='path']))" +
+    ":not(:has(> Property[key.name='windowsHide']:not([value.raw=/^(?:false|0|null|''|\"\")$/]):not([value.type='Identifier'][value.name='undefined']))):not(:has(> Property[key.name='path']))" +
     ":not(CallExpression[callee.name='hiddenStart'] > ObjectExpression)" +
     ":not(CallExpression[callee.property.name='hiddenStart'] > ObjectExpression)",
   message:
@@ -370,6 +371,128 @@ const testHygiene = (configs) => [
     rules: { 'local/no-bare-pid-alive': 'error' },
   },
 ];
-module.exports = Promise.all([import('./eslint-rules/no-spawn-in-unit-tests.mjs'), import('./eslint-rules/test-hygiene.mjs'), import('./eslint-rules/client-for-host.mjs')]).then(
-  ([{ configs, textParser }, hygiene, clientForHost]) => [...base, ...tsTests(textParser), ...configs, ...testHygiene(hygiene.configs), ...clientForHost.configs],
+// LINT-PACK-TESTS-1: three more rules over the test files (the temp folder, NODE_OPTIONS and bare pid rules of the same
+// report are in eslint-rules/test-hygiene.mjs). They read the masked text (codeMask: comments, strings and regex literals
+// blank, positions kept), so the .ts tests need no parser. A hit that is meant carries its marker with a reason, in a
+// comment on the line or the line before.
+const testPackRules = (codeMask, isUnitFile) => {
+  const marked = (name) => new RegExp(String.raw`(?:\/\/|\/\*).*\b${name}:\s*(?!\*\/)\S`);
+  /** The index just past the bracket that closes the one at `open`, or the text's end. */
+  const closeAt = (mask, open) => {
+    let d = 0;
+    for (let i = open; i < mask.length; i++) {
+      if ('([{'.includes(mask[i])) d++;
+      else if (')]}'.includes(mask[i]) && --d === 0) return i + 1;
+    }
+    return mask.length;
+  };
+  /** A rule from check(text, mask, file): the hits as [index, length, data?]; `ok` is its marker name. */
+  const rule = (ok, message, check) => ({
+    meta: { type: 'problem', schema: [], messages: { hit: message } },
+    create: (context) => ({
+      Program() {
+        const { text, lines } = context.sourceCode;
+        const at = (i) => context.sourceCode.getLocFromIndex(i);
+        const file = path.relative(__dirname, path.resolve(context.cwd, context.filename)).replace(/\\/g, '/');
+        for (const [index, length, data] of check(text, codeMask(text), file)) {
+          const row = at(index).line - 1;
+          if (marked(ok).test(lines[row]) || (row > 0 && marked(ok).test(lines[row - 1]))) continue;
+          context.report({ loc: { start: at(index), end: at(index + length) }, messageId: 'hit', data });
+        }
+      },
+    }),
+  });
+
+  // T2 (precheckErrorLineE2e's dead todo, telemetryIsolation's runIf on its own wiring): a test that can switch itself off
+  // stays green when what it guards breaks. A platform check is fine, also through a const. it.todo('name') is fine: it
+  // has no body that could pass. Known limit: `skip` through another name (const s = it.skip is a hit, s(...) is not).
+  const TEST_FN = String.raw`(?<![\w$.])(?:it|test|describe|suite)`;
+  const noSelfSkippingTests = rule('skip-ok', 'A test that skips itself stays green when what it guards breaks. Run it always, or make the condition a process.platform check; a skip that is meant says // skip-ok: <reason>.', (_text, mask) => {
+    const names = [...mask.matchAll(/\b(?:const|let)\s+([\w$]+)\s*=[^;\n]*\bprocess\.platform\b/g)].map((m) => m[1]);
+    const onPlatform = (s) => /\bprocess\.platform\b/.test(s) || [...s.matchAll(/[\w$]+/g)].some((m) => names.includes(m[0]));
+    const hits = [];
+    // it.skip, describe.skip, it.concurrent.skipIf(...), test.runIf(...)
+    for (const m of mask.matchAll(new RegExp(String.raw`${TEST_FN}(?:\s*\.\s*\w+)*?\s*\.\s*(skipIf|runIf|skip)\b`, 'g'))) {
+      const end = m.index + m[0].length;
+      if (m[1] !== 'skip' && onPlatform(mask.slice(end, closeAt(mask, end)))) continue;
+      hits.push([m.index, m[0].length]);
+    }
+    // ctx.skip() and t.skip() inside a running test
+    for (const m of mask.matchAll(/(?<![\w$.])(?:ctx|context|t)\s*\.\s*skip\s*\(/g)) hits.push([m.index, m[0].length]);
+    // node:test options: test('name', { skip: x }, fn), { todo: x }
+    for (const m of mask.matchAll(new RegExp(String.raw`${TEST_FN}(?:\s*\.\s*\w+)*\s*\(`, 'g'))) {
+      const open = m.index + m[0].length - 1;
+      const end = closeAt(mask, open);
+      for (let i = open + 1; i < end; i++) {
+        if (!'([{'.includes(mask[i])) continue;
+        const close = closeAt(mask, i);
+        // An object that is an argument of its own, not a function body or a nested call.
+        if (mask[i] === '{' && /[(,]\s*$/.test(mask.slice(open, i)))
+          for (const o of mask.slice(i, close).matchAll(/[{,]\s*((?:skip|todo)\b\s*(?::\s*([^,}]*)|(?=[,}])))/g))
+            if (!/^(?:false|undefined)\s*$/.test(o[2] ?? '') && !onPlatform(o[2] ?? '')) hits.push([i + o.index + o[0].length - o[1].length, o[1].trimEnd().length]);
+        i = close - 1;
+      }
+    }
+    return hits;
+  });
+
+  // T4 (pulseSpawnCount's QG.makeGit, autonomy's stand-in without a finally): the unit pool shares one module cache per
+  // thread (isolate: false), so an export replaced by hand reaches the next file unless it is put back. A write in a
+  // finally or afterEach block is the restore; afterAll is not enough, other modules may have read the stand-in at load.
+  // Known limits: a destructured or renamed module, and a module loaded through a helper, are not followed.
+  const noCjsExportMutation = rule('cjs-mutation-ok', '{{name}} is replaced on a module that every unit test file in this thread shares, and no finally or afterEach puts it back. Pass the dependency in, or restore it in a finally; one that is meant says // cjs-mutation-ok: <reason>.', (text, mask, file) => {
+    if (!isUnitFile(file, text)) return [];
+    const modules = new Set(
+      [...mask.matchAll(/\b(?:const|let|var)\s+([\w$]+)\s*(?::[^=;\n]*)?=\s*(?:await\s+)?(?:require|import|createRequire\([^)]*\))\s*\(|\bimport\s+(?:\*\s*as\s+)?([\w$]+)\s*(?:,[^;'"]*)?\bfrom\b/g)].map((m) => m[1] ?? m[2]),
+    );
+    const restores = [...mask.matchAll(/\bfinally\s*\{|(?<![\w$.])afterEach\s*\(/g)].map((m) => {
+      const end = closeAt(mask, m.index + m[0].length - 1);
+      return { from: m.index, end, body: mask.slice(m.index, end), each: m[0].startsWith('after') };
+    });
+    const hits = [];
+    for (const m of mask.matchAll(/(?<![\w$.])(?:\(\s*([\w$]+)\s+as\s+[^()]*\)|([\w$]+))\s*\.\s*([\w$]+)\s*=(?![=>])/g)) {
+      const mod = m[1] ?? m[2];
+      if (!modules.has(mod) || restores.some((r) => m.index > r.from && m.index < r.end)) continue;
+      const q = (s) => s.replace(/\$/g, '\\$');
+      const back = new RegExp(String.raw`(?<![\w$.])\(?\s*${q(mod)}\b[^.;\n]*\.\s*${q(m[3])}\s*=(?!=)|\bObject\.assign\(\s*${q(mod)}\s*,`);
+      if (!restores.some((r) => (r.each || r.from > m.index) && back.test(r.body))) hits.push([m.index, m[0].length, { name: `${mod}.${m[3]}` }]);
+    }
+    return hits;
+  });
+
+  // T5 (49 % of the guard-deny rows on 0.32 came from tests): a hook started as a process writes its telemetry in the
+  // project it finds, the real checkout when nothing else is named. The file gives the child a place of its own
+  // (QUEUE_ROOT, QUEUE_FOLDER or QUEUE_TIME_LOG), or builds its project with a helper that does. Per file: which env goes
+  // to which start needs data flow. The report's QUEUE_DATA_DIR does not exist; QUEUE_FOLDER is the data folder.
+  const OWN_PLACE = /\bQUEUE_(?:ROOT|FOLDER|TIME_LOG)['"]?\s*\]?\s*[:=](?!=)/;
+  const PROJECT_HELPER = /\bfrom\s+['"][^'"]*(?:\/helpers\/\w+Project|\/project)(?:\.\w+)?['"]/;
+  const hookTelemetryIsolation = rule('hook-env-ok', 'This file starts a hook as a process and never names a data folder for it, so its telemetry can land in the real queue. Set QUEUE_ROOT (or QUEUE_FOLDER, QUEUE_TIME_LOG) in the child env; a start that cannot reach it says // hook-env-ok: <reason>.', (text, mask) => {
+    if (!/(?<![\w$])(?:spawn|spawnSync|execFile|execFileSync|fork|runNode)\s*\(/.test(mask)) return [];
+    // The keys in quotes are read as code: a quoted name is a bare name of the same length for the mask.
+    const keyed = codeMask(text.replace(/(['"])(QUEUE_\w+)\1/g, ' $2 '));
+    if (OWN_PLACE.test(keyed) || PROJECT_HELPER.test(mask)) return [];
+    // The first place that names a hook file in code, not an import of it. A comment is blank in the mask with its quotes.
+    for (const m of text.matchAll(/(['"`])(?:[^'"`\n]*\/)?hook-[\w-]+\.mjs\1/g)) {
+      const before = codeMask(text.slice(0, m.index) + '0').slice(-40);
+      if (!before.endsWith('0') || /\b(?:import|require)\s*\(\s*0$|\bfrom\s+0$/.test(before)) continue;
+      return [[m.index, m[0].length]];
+    }
+    return [];
+  });
+  return { 'no-self-skipping-tests': noSelfSkippingTests, 'no-cjs-export-mutation-in-unit-tests': noCjsExportMutation, 'hook-telemetry-isolation': hookTelemetryIsolation };
+};
+const testPack = (codeMask, isUnitFile) => {
+  const rules = testPackRules(codeMask, isUnitFile);
+  // The version is a hash of the rule code, so `eslint --cache` drops its cached results when a rule changes.
+  const version = `0.0.0-${require('node:crypto').createHash('sha256').update(String(testPackRules)).digest('hex').slice(0, 12)}`;
+  return [
+    {
+      files: ['tests/**/*.{ts,js,mjs,cjs}'],
+      plugins: { 'test-pack': { meta: { name: 'test-pack', version }, rules } },
+      rules: Object.fromEntries(Object.keys(rules).map((r) => [`test-pack/${r}`, 'error'])),
+    },
+  ];
+};
+module.exports = Promise.all([import('./eslint-rules/no-spawn-in-unit-tests.mjs'), import('./eslint-rules/test-hygiene.mjs'), import('./eslint-rules/client-for-host.mjs'), import('./scripts/test-pools.mjs')]).then(
+  ([{ codeMask, configs, textParser }, hygiene, clientForHost, { isUnitFile }]) => [...base, ...tsTests(textParser), ...configs, ...testHygiene(hygiene.configs), ...testPack(codeMask, isUnitFile), ...clientForHost.configs],
 );

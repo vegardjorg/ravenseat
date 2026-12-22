@@ -195,7 +195,9 @@ function assessWrite({ agentType, filePath, folder, guardedTypes = new Set(), ag
     // ISSUES-POLL-GUARD-1: the first folder below the data folder, when the file sits under one (any depth), else null.
     const base = dataKey == null ? null : dataKey.endsWith('/') ? dataKey : `${dataKey}/`;
     const rel = base != null && k.startsWith(base) ? k.slice(base.length) : null;
-    const top = rel != null && rel.includes('/') ? rel.split('/')[0] : null;
+    const first = rel != null && rel.includes('/') ? rel.split('/')[0] : null;
+    // Windows drops a trailing dot or space, so "issues." is the issues folder there, also before it exists.
+    const top = first != null && platform === 'win32' ? first.replace(/[. ]+$/, '') : first;
     hit = PROTECTED.find((p) => {
       if (p.re.test(name) && (p.anywhere || inFolder)) return true;
       if (p.dir == null) return false;

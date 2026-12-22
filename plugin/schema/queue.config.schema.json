@@ -609,7 +609,7 @@
       "type": "object",
       "properties": {
         "fingerprint": {
-          "description": "Control file fingerprint. Fill and start record a short hash of each main tree control file; receive warns (CONTROL FILES CHANGED) about a change that no commit explains. Only hashes are stored. Always on: the code ignores an off value in queue.config.json, and doctor names it in one INFO line.",
+          "description": "Control file fingerprint. Fill and start record a short hash of each main tree control file; receive warns (CONTROL FILES CHANGED) about a change that no commit explains. The task stores only hashes; the data folder keeps copies of the gitignored files that hold no secret. Always on: the code ignores an off value in queue.config.json, and doctor names it in one INFO line.",
           "default": true,
           "type": "boolean"
         },

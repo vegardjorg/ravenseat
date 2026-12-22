@@ -675,7 +675,7 @@ async function cmdMergeBatch() {
   const message = messageWriter();
   if (plan) {
     const p = BM.pack({ strategy: BM.mergeStrategyOf(CONFIG), git: gitRun, base: mainHead, into: BASE, candidates, maxSize: setup.maxSize, unionFiles: setup.unionFiles, message });
-    say(BM.planLine({ ids: p.chain.map((c) => c.id), base: BASE, head: mainHead }));
+    say(BM.planLine({ ids: p.chain.map((c) => c.id), base: BASE, head: mainHead, canReuse: !p.chain.length || canReuseGates(batchGateSet(p.chain)) }));
     for (const c of p.chain) if (c.union.length) say(`UNION ${c.id}: ${c.union.join(', ')} (append-only, both sides kept)`);
     for (const w of p.waiting) say(`NEXT BATCH ${w.id}: ${w.reason}`);
     const verdict = planVerdict(p.chain, setup, say);
@@ -808,6 +808,11 @@ function gateClassOf(o, tip) {
   return GC.CLASSES.includes(cls) ? cls : null;
 }
 
+/** BATCH-FAST-1: does the project have before.merge hooks? A trial merge would run each of them twice, so none is made. */
+const beforeMergeHooks = () => Boolean(CONFIG.hooks && require('./lib/userHooks.js').readHooks(CONFIG).hooks['before.merge']?.length);
+/** BATCH-FAST-1: can a batch with this gate set reuse a green gate at all (reuseAsker's fixed conditions; the plan says so)? */
+const canReuseGates = (gateSet) => gateSet.kind === 'quick' && GE_MODE !== 'off' && !beforeMergeHooks();
+
 /**
  * BATCH-FAST-1: the single merge's own reuse rule for one task on the chain before it (lib/batchMerge.js chainReuse). The
  * rule lives in merge-track.mjs (gateReuseLine), so that script itself makes the trial merge in the batch's staging copy,
@@ -821,7 +826,7 @@ function reuseAsker({ gateSet, copy, injected, sawRed = false, start = null }) {
   if (gateSet.kind !== 'quick' || GE_MODE === 'off') return null;
   if (sawRed) return () => ({ ok: false, why: 'a gate of this run was red, so the rest is gated again' });
   if (start) return () => ({ ok: false, why: `${BASE} is unverified, so the gate runs from its newest green commit ${short(start)}` });
-  if (CONFIG.hooks && require('./lib/userHooks.js').readHooks(CONFIG).hooks['before.merge']?.length)
+  if (beforeMergeHooks())
     return () => ({ ok: false, why: 'the project has before.merge hooks, which a trial merge would run twice' });
   return (prev, c) => {
     const args = [
@@ -1065,7 +1070,8 @@ function landBatch({ result, mainHead, gateSet = null, gateSec = null, regateMin
     gate_commands: result.reused ? [] : (gateSet?.commands ?? null),
     gate_sec: gateSec,
     gate_why: result.gateWhy ?? gateSet?.why ?? null,
-    ...(result.reused ? { reused: result.reused } : {}),
+    // The tasks that kept their own green gate: every one ('reused'), or some beside a gate run for the others.
+    ...(result.reused || result.reusedPart ? { reused: result.reused ?? result.reusedPart } : {}),
     ...(result.gateStart ? { gate_start: result.gateStart } : {}),
     plan: BATCH_STEPS,
     steps_done: [],
@@ -1181,6 +1187,26 @@ function resumeBatch(lockCtl) {
 }
 
 /**
+ * BATCH-LOCK-TIDY-1: the batch's cleanup. It never writes to the base (merge/afterMerge.mjs MERGE-LOCK-SHORT-1), so the
+ * lock goes back first, as in a single merge. The state stays until it ends: it holds a second batch and a resume out, and
+ * a crash here leaves it for --resume. A state that cannot be written keeps the lock, and the cleanup runs all the same.
+ * `tidy` and `say` are for tests.
+ */
+export function tidyBatch({ state, lockCtl, save, tidy = tidyAfterMerge, say = (l) => console.log(l) }) {
+  const released = releaseBeforeFill({ lockCtl, mstate: state, saveState: save });
+  for (const c of state.landed) {
+    // The time counts per task: a batch may tidy for longer than stillFinishing gives one merge.
+    if (released) state.lock_released.at = new Date().toISOString();
+    save();
+    try {
+      tidy(c.branch, { resume: true, start: c.head_start });
+    } catch (e) {
+      say(`Tidy ${c.id}: the cleanup failed, the merge stands: ${e?.message ?? e}`);
+    }
+  }
+}
+
+/**
  * The steps after a green batch gate, each recorded in the merge state as it ends so a cut-off run resumes where it
  * stopped: ff (the fast-forward, only from the base the batch was packed on), verdict (the base gate's record), done (per
  * task: `set <id> done` as the solo merge's done step runs it, then the done record afterMerge writes), tidy.
@@ -1265,9 +1291,13 @@ function finishBatch(state, lockCtl, { regateMin = null } = {}) {
     const base = BASE_SETUP.enabled
       ? BM.batchBaseVerdict({ state, setup: BASE_SETUP, health: readHealth(), fullCommands: require('./lib/controls.js').commandsOf(CONFIG.gates?.full) })
       : null;
-    // BATCH-FAST-1: one gate layer row per reused gate, as the single merge logs it (mergeSteps.mjs logReuse).
-    if (state.gate_kind === 'reused')
-      logEvent((state.reused ?? []).map((r) => require('./lib/timeLogRows.js').gateLayerRow({ layer: r.layer, source: 'merge', track: r.id, sha: r.tip })));
+    // BATCH-FAST-1: one gate layer row per reused gate, as the single merge logs it (mergeSteps.mjs logReuse); once, so a
+    // resume of this step adds no second row.
+    if (state.reused?.length && !state.reuse_logged) {
+      state.reuse_logged = true;
+      save();
+      logEvent(state.reused.map((r) => require('./lib/timeLogRows.js').gateLayerRow({ layer: r.layer, source: 'merge', track: r.id, sha: r.tip })));
+    }
     if (base?.status === 'unverified') {
       // As the single merge's tip reuse (mergeSteps.mjs, AUD-B6-4): the tip was not tested in full, so never green.
       const run = { ok: false, failed: null, exit: null, timedOut: false, unverified: true, notCompleted: true, durationSec: null, tail: [] };
@@ -1308,20 +1338,7 @@ function finishBatch(state, lockCtl, { regateMin = null } = {}) {
   }
   if (!state.steps_done.includes('tidy')) {
     state.current = 'tidy';
-    // BATCH-LOCK-TIDY-1: the cleanup never writes to the base (merge/afterMerge.mjs MERGE-LOCK-SHORT-1), so the lock goes
-    // back first, as in a single merge. The state stays until it ends: it holds a second batch and a resume out, and a
-    // crash here leaves it for --resume. A state that cannot be written keeps the lock.
-    const released = releaseBeforeFill({ lockCtl, mstate: state, saveState: save });
-    for (const c of state.landed) {
-      // The time counts per task: a batch may tidy for longer than stillFinishing gives one merge.
-      if (released) state.lock_released.at = new Date().toISOString();
-      save();
-      try {
-        tidyAfterMerge(c.branch, { resume: true, start: c.head_start });
-      } catch (e) {
-        console.log(`Tidy ${c.id}: the cleanup failed, the merge stands: ${e?.message ?? e}`);
-      }
-    }
+    tidyBatch({ state, lockCtl, save });
     mark('tidy');
   }
   lockCtl.onSignal = null;

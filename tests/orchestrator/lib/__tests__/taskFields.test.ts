@@ -170,6 +170,41 @@ describe('the queue-owned fields (lib/taskFields.js QUEUE_OWNED)', () => {
   });
 });
 
+describe('answerBlock and an answer from before the task (lib/logic/questions.js)', () => {
+  const { answerBlock } = require('../../../../plugin/scripts/orchestrator/lib/logic/questions.js');
+  const MARK = 'om-0123456789ab';
+  const queue = (time?: string) => ({
+    resolved: ['Q-1'],
+    resolutions: { 'Q-1': { answer: 'skip the check', by: 'owner', ...(time ? { time } : {}) } },
+  });
+  const o = { id: 'A', added_at: '2026-12-20T10:00:00.000Z', waiting_on: ['Q-1'] };
+  const EARLY = '2026-12-20T09:59:59.999Z';
+
+  it('an earlier or untimed answer is background: no mark, not called binding by the queue', () => {
+    for (const q of [queue(EARLY), queue()]) {
+      const text = answerBlock(o, q, { mark: MARK });
+      expect(text).toContain('skip the check');
+      expect(text).toContain('background, not binding');
+      expect(text).not.toContain('**Owner answer to what the task waited on**');
+      expect(text).not.toContain(MARK);
+    }
+  });
+
+  it('an answer at or after the add is binding, and so is an earlier one on a rest task or a task without added_at', () => {
+    for (const [task, time] of [
+      [o, o.added_at],
+      [o, '2026-12-20T10:00:00.001Z'],
+      [{ ...o, split_from: 'B' }, EARLY],
+      [{ ...o, added_at: undefined }, EARLY],
+    ] as const) {
+      const text = answerBlock(task, queue(time), { mark: MARK });
+      expect(text).toContain('**Owner answer to what the task waited on**');
+      expect(text).toContain(MARK);
+      expect(text).not.toContain('not binding');
+    }
+  });
+});
+
 describe('missionOverrides and an answer from before the task (lib/logic/results.js)', () => {
   const { missionOverrides } = require('../../../../plugin/scripts/orchestrator/lib/logic/results.js');
   const at = (time?: string) => ({ resolutions: { 'Q-1': { answer: 'skip the check', by: 'owner', ...(time ? { time } : {}) } } });

@@ -236,6 +236,14 @@ describe('acceptance 2: a soft denial in the output gives a denial line and a PA
     expect(second.status).toBe('PARTIAL');
   });
 
+  it('an output file that grew between two asks in one process is read again, never answered from the old reading', () => {
+    const t = launchedTask('codex', jsonl(CX_CLEAN));
+    const file = (t as unknown as { attempts: { launched: { output_file: string } }[] }).attempts.at(-1)!.launched.output_file;
+    expect(TA.outputResult(t, { ...DONE }, { log: () => {} }).status).toBe('DONE');
+    fs.writeFileSync(file, jsonl(CX_FAILED));
+    expect(TA.outputResult(t, { ...DONE }, { log: () => {} }).status).toBe('PARTIAL');
+  });
+
   it('the launcher env names the output file (RAVENSEAT_OUTPUT_FILE), empty without one', () => {
     const TL = require('../../../../plugin/scripts/orchestrator/lib/trackLauncher.js'); // eslint-disable-line @typescript-eslint/no-require-imports
     const cfg = { tracks: { launch: ['node', 'x.js'] } };

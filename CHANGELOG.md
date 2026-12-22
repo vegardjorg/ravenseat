@@ -48,6 +48,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The shell check no longer asks about an `=` inside a temp path or an npm scope such as `@org/pkg`.
 - A class U track's plan files are written to its scratchpad folder and copied to the main tree's `plans/` at receive, so they are no longer lost with the worktree.
 - A HIGH finding in a reviewer's report file now stops the merge also when the same reviewer has a clean report from an agent, and the stop for an unbound report names the right remedy for each kind.
+- Undo of an Antigravity install refuses when an installed file was edited in place, a review key with a longer name before it no longer closes another finding, a report that says "Nothing left." makes no rest task, and a wrong RAVENSEAT_HOST is named as the reason no task starts.
+- Small faults around merges, settings and undo: receive names each WIRE line that `wiring --apply` would refuse, a merge waits for a receive that has just started, the batch line says when gates are reused, doctor and the board show a set effort as set, and undoing an Antigravity install leaves no second copy in the plugins folder
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.
@@ -96,6 +98,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The Cloud tab says in one line what it is for, with the rest behind a "?", and the warning for a done command that checks nothing sees more masked forms (grouping, `sh -c`, `| sed`, `| grep -v`).
 - `ravenseat edit` names the test files that import an owned source file and are not owned, as `add` does.
 - `ravenseat wiring <task> --apply` runs the project's eslint on the files it changed before it commits; a line that breaks lint is taken back and named with its W id.
+- An open Settings asks for new statistics less often while they keep updating (at most once a minute), and not at all while the tab is hidden.
+- The board's start line says when a stored board key was deleted because the key setting is session or off, and stopping a gate run also ends a process its command left behind (macOS and Linux).
 
 ### Hardened
 - With another client recorded as the host, the cost and activity readers and the default mission text follow that host and read nothing in Claude's format, while the guard hooks keep reading their own Claude payload.
@@ -103,6 +107,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat add` drops the fields only the queue sets (such as `blocks`, `started`, `triage`, `bonus`, `remarks` and `merge_waiting_on`) and names them, and an owner answer from before a task was added no longer shows as its mission override.
 - The precheck counts a guard test run only when its exit code cannot be hidden by the rest of the line.
 - The branch delete after a merge keeps a branch named in `productionBranch` or `excludeBranches`, as tidy does.
+- The board deletes its stored key when board.key is session or off, refuses a write without Origin when there is no key, and guards the key file through share paths and hard links too; a failed statistics build no longer shows local folder paths.
 
 ## 0.33.0 (2026-12-18)
 

@@ -47,6 +47,23 @@ describe('QUEUE_HOOKS', () => {
     // The plugin's own hooks file covers the full list.
     expect(SS.hooksCoverage(shipped).missing).toEqual([]);
   });
+
+  // CI-A665DDA-SETUP-RV1 M1: the project settings template (setup --settings, install.mjs) runs the same hooks.
+  type Hooks = Record<string, { hooks: { args?: string[] }[] }[]>;
+  const notListed = (hooks: Hooks): string[] =>
+    SS.QUEUE_HOOKS.flatMap((h: { file: string; events: string[] }) =>
+      h.events
+        .filter((e) => !(hooks[e] ?? []).some((g) => g.hooks.some((x) => (x.args ?? []).join(' ').endsWith(`/${h.file}`))))
+        .map((e) => `${e} ${h.file}`),
+    );
+
+  it('settings.queue.json lists every queue hook under each of its events, SessionEnd after-compact too', () => {
+    const template = JSON.parse(fs.readFileSync(path.join(PLUGIN, 'settings.queue.json'), 'utf8')).hooks as Hooks;
+    expect(notListed(template)).toEqual([]);
+    // The check bites: without its SessionEnd entry the after-compact hook is named.
+    const without = { ...template, SessionEnd: template.SessionEnd.filter((g) => !JSON.stringify(g).includes('hook-after-compact.mjs')) };
+    expect(notListed(without)).toEqual(['SessionEnd hook-after-compact.mjs']);
+  });
 });
 
 describe('localHookDuplicates', () => {

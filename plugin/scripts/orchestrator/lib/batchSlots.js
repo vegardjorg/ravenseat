@@ -1,7 +1,7 @@
 // =============================================================
 // lib/batchSlots.js: small batches (BM-SMALL): merge.maxTracks N closes a batch once it holds N tracks with a green
 // receive gate, and the pulse's auto batch run (lib/batchMerge.js, cli/pulseCheck.mjs autoBatchStep) merges exactly
-// that batch: its plan, one full gate, a fast-forward of the base. The next batch starts from the new base head.
+// that batch: its plan, at most one gate run, a fast-forward of the base. The next batch starts from the new base head.
 //
 // WHY: the auto batch (merge.autoBatch N) waits for MORE than N ready tasks and then takes every ready task (up to
 // mergeBatch.maxSize), so one red full gate holds the whole pile (hms-compare-2026-12-10.md section 1: batches of up to

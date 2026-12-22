@@ -11,6 +11,8 @@
 //   session               a new key on every start, as before
 //   off                   no key: any local process can act as the owner on the board (doctor WARN). Host and Origin
 //                         checks stay on in every mode
+// A start with session or off deletes a stored key and says so, so a leaked one does not come back with persistent. To change a
+// stored key: delete the file (or start once with session) and restart the board; every open tab needs the new link.
 // A stored key that does not have the key's shape is replaced. When the file cannot be written the board still runs
 // with the new key for this run (source 'unsaved').
 //
@@ -73,16 +75,36 @@ function storeKey(folder, key, fsm = fs) {
   return key;
 }
 
+/** Deletes the stored key (session and off do not use it). True when there was one and it is gone. */
+function dropStored(folder, fsm = fs) {
+  try {
+    fsm.rmSync(keyPath(folder));
+    return true;
+  } catch {
+    // error-ignored: no file (the usual case), or one that cannot be deleted (locked, read-only folder), which never stops
+    // the board; the next start tries again
+    return false;
+  }
+}
+
+/** The start line that says the stored key was deleted, or null when none was. */
+function droppedLine({ mode, dropped } = {}) {
+  if (!dropped) return null;
+  return `board.key is ${mode}: the stored board key was deleted. The next start with persistent makes a new one, and open tabs then need the new link.`;
+}
+
 /**
  * The key for this run of the board.
  * @param {object} cfg the configuration (queueConfig.config())
  * @param {string} folder the real data folder (never the demo folder)
- * @returns {{ mode: string, key: string|null, source: 'stored'|'new'|'unsaved'|'session'|'off' }}
+ * @returns {{ mode: string, key: string|null, source: 'stored'|'new'|'unsaved'|'session'|'off', dropped?: true }}
+ *   dropped: this start deleted a stored key (droppedLine says so)
  */
 function boardKey(cfg, folder, fsm = fs) {
   const mode = modeOf(cfg);
-  if (mode === 'off') return { mode, key: null, source: 'off' };
-  if (mode === 'session') return { mode, key: freshKey(), source: 'session' };
+  const gone = mode !== 'persistent' && dropStored(folder, fsm) ? { dropped: true } : {};
+  if (mode === 'off') return { mode, key: null, source: 'off', ...gone };
+  if (mode === 'session') return { mode, key: freshKey(), source: 'session', ...gone };
   const stored = readStored(folder, fsm);
   if (stored) return { mode, key: stored, source: 'stored' };
   const key = freshKey();
@@ -115,4 +137,4 @@ function doctorRows(cfg) {
   }];
 }
 
-module.exports = { MODES, DEFAULT_MODE, FILE, KEY_SHAPE, modeOf, freshKey, keyPath, readStored, storeKey, boardKey, keyMatches, doctorRows };
+module.exports = { MODES, DEFAULT_MODE, FILE, KEY_SHAPE, modeOf, freshKey, keyPath, readStored, storeKey, boardKey, droppedLine, keyMatches, doctorRows };

@@ -944,6 +944,10 @@ describe('OWNER-LATE-Q-1: a line answers a later question only when it or the as
     // A "?" inside a URL ends no sentence and makes nothing a question.
     expect(OC.lateNamed({ text: 'yes', key: 'k', asked: 'Q-3 see https://x.example/a?y=1 for it' }, 'q-3', null)).toBe(false);
     expect(OC.lateNamed({ text: 'yes', key: 'k', asked: 'Q-3 is at https://x.example/q?' }, 'q-3', null)).toBe(false);
+    // A URL that ends the status sentence does not join it to the question after it, also with a "?" of its own.
+    for (const url of ['https://x.example.', 'www.x.example.', '(https://x.example/a.)', 'https://x.example/q?'])
+      expect(OC.lateNamed({ text: 'yes', key: 'k', asked: `Q-3 is at ${url} Should we deploy?` }, 'q-3', null), url).toBe(false);
+    expect(OC.lateNamed({ text: 'yes', key: 'k', asked: 'Take https://x.example/a for Q-3?' }, 'q-3', null)).toBe(true);
     // The question sentence naming the id still answers it (OWNER-LATE-Q-1), also with a status sentence before it.
     expect(OC.lateNamed({ text: 'As recommend', key: 'k', asked: 'T-6 merged. T-7 needs two files: add them? Recommend: yes.' }, 'q-t-7-files', null)).toBe(true);
     expect(OC.lateNamed({ text: 'yes', key: 'k', asked: 'Go on with T-5.fixcap2?' }, 't-5.fixcap2', null)).toBe(true);
@@ -954,6 +958,42 @@ describe('OWNER-LATE-Q-1: a line answers a later question only when it or the as
       }),
     );
     expect(OC.askedQuestions('A. B? (C?)\nD. "E?" F')).toBe('B? \n (C?)');
+    // An ellipsis, a CJK full stop or a bold status sentence ends there too; a bold question is a question.
+    for (const status of ['Q-3 comes next… ', 'Q-3 comes next。', '**Q-3 comes next.** '])
+      expect(OC.lateNamed({ text: 'yes', key: 'k', asked: `${status}Shall I go on?` }, 'q-3', null), status).toBe(false);
+    expect(OC.lateNamed({ text: 'yes', key: 'k', asked: 'T-6 merged. **Take Q-3 now?**' }, 'q-3', null)).toBe(true);
+  });
+
+  // KS-S66 r2 (reviewer-security#1:M1): the split, the URL test and the end filter read one terminator set and one
+  // closer set, so no pair of an end mark and a closing mark joins a status sentence to the question after it.
+  describe('KS-S66 r2: a status sentence ends at every end mark, also behind closing marks', () => {
+    const named = (asked: string) => OC.lateNamed({ text: 'yes', key: 'k', asked }, 'q-3', null);
+    const ENDS = ['.', '!', '…', '。', '！', '？'];
+    const CLOSERS = [')', ']', '}', '>', '"', "'", '»', '”', '’', '*', '**', '_', '~~', '`', '）', '」', '.)**'];
+
+    it.each(ENDS)('the end mark %s with any closing mark after it ends the status sentence', (end) => {
+      for (const close of CLOSERS) expect(named(`Q-3 comes next${end}${close} Shall I go on?`), `${end}${close}`).toBe(false);
+    });
+
+    it.each([...ENDS, '?'])('a URL that ends in %s ends the status sentence, also behind closing marks', (end) => {
+      for (const close of ['', ...CLOSERS]) expect(named(`Q-3 is at https://x.example/a${end}${close} Shall I go on?`), `${end}${close}`).toBe(false);
+    });
+
+    it('a CJK end mark ends a URL with no space after it', () => {
+      for (const end of ['。', '！', '？']) expect(named(`Q-3 is at https://x.example/a${end}Shall I go on?`), end).toBe(false);
+    });
+
+    it('an end mark inside dropped quotes or code still ends the status sentence', () => {
+      for (const shown of ['"all done."', '“all done.”', '`all done.`', '("all done.")', '"https://x.example."'])
+        expect(named(`Q-3 says ${shown} Shall I go on?`), shown).toBe(false);
+    });
+
+    it('a question that names the id still counts, behind every closing mark', () => {
+      for (const close of ['', ...CLOSERS.filter((c) => c !== '.)**')]) expect(named(`T-6 merged. Take Q-3 now?${close}`), close).toBe(true);
+      expect(named('T-6 merged.) Take Q-3 now?')).toBe(true);
+      expect(named('Rename Q-3 to "Done."?')).toBe(true);
+      expect(named('Take https://x.example/a (see v1.2) for Q-3?')).toBe(true);
+    });
   });
 
   it('findings.js:820 check: a literal-id FILE GRANT decide that keeps its ask is a deny with approvals.dialog off', () => {

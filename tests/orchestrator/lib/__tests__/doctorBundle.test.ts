@@ -108,6 +108,7 @@ describe('doctor --bundle masks the config (acceptance 1)', () => {
     expect(out.file).toBe(path.join(dir, 'diagnostics-2026-12-18.json'));
     expect(out.lines[0]).toBe(out.file);
     expect(out.lines[1]).toMatch(/\d+(\.\d)? KB/);
+    expect(out.lines.join('\n')).toContain('Claude: do not post this for the owner.');
     expect(JSON.parse(fs.readFileSync(out.file, 'utf8')).kind).toBe('ravenseat-diagnostics');
   });
 

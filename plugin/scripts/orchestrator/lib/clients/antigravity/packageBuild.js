@@ -23,6 +23,7 @@
 // =============================================================
 'use strict';
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -151,13 +152,27 @@ function listFiles(dir, base = dir) {
   return out;
 }
 
-/** The names the plugin has on disk (skill folders, agent files without .md). */
+/**
+ * The names the plugin has on disk (skill folders, agent files without .md), and per kind the entries that are neither
+ * (`other`: a loose file or a linked folder under skills/, an agent entry that is no .md file).
+ */
 function onDisk(pluginRoot) {
   const skillsDir = path.join(pluginRoot, 'skills');
   const agentsDir = path.join(pluginRoot, 'agents');
-  const skills = isDir(skillsDir) ? fs.readdirSync(skillsDir).filter((n) => isDir(path.join(skillsDir, n))).sort() : [];
-  const agents = isDir(agentsDir) ? fs.readdirSync(agentsDir).filter((n) => n.endsWith('.md')).map((n) => n.slice(0, -3)).sort() : [];
-  return { skills, agents };
+  const inSkills = isDir(skillsDir) ? fs.readdirSync(skillsDir).sort() : [];
+  const inAgents = isDir(agentsDir) ? fs.readdirSync(agentsDir).sort() : [];
+  const isSkill = (n) => isDir(path.join(skillsDir, n));
+  const isAgent = (n) => n.endsWith('.md');
+  return {
+    skills: inSkills.filter(isSkill),
+    agents: inAgents.filter(isAgent).map((n) => n.slice(0, -3)),
+    other: { skill: inSkills.filter((n) => !isSkill(n)), agent: inAgents.filter((n) => !isAgent(n)) },
+  };
+}
+
+/** The sha256 of each file in dir, by its relative path (undo compares them with the install record). */
+function hashesOf(dir, files) {
+  return Object.fromEntries(files.map((rel) => [rel, crypto.createHash('sha256').update(fs.readFileSync(path.join(dir, rel))).digest('hex')]));
 }
 
 /**
@@ -195,6 +210,9 @@ function planPackage({ plan, pluginRoot, rulesSource }) {
   }
   for (const name of planned.skill.filter((n) => !disk.skills.includes(n))) notes.push(note('skill', name, 'in the plan but not in the plugin: not ported'));
   for (const name of planned.agent.filter((n) => !disk.agents.includes(n))) notes.push(note('agent', name, 'in the plan but not in the plugin: not ported'));
+
+  for (const name of disk.other.skill) notes.push(note('skill', name, 'not a skill folder (a loose file or a link): not ported'));
+  for (const name of disk.other.agent) notes.push(note('agent', name, 'not an agent .md file: not ported'));
 
   files[PLUGIN_LAYOUT.manifest] = `${JSON.stringify(plan.files[PLUGIN_LAYOUT.manifest], null, 2)}\n`;
   files[PLUGIN_LAYOUT.hooks] = `${JSON.stringify(plan.files[PLUGIN_LAYOUT.hooks], null, 2)}\n`;
@@ -332,13 +350,24 @@ function installPackage({ buildDir, target, backupRoot, bases, pluginName, apply
     fs.mkdirSync(path.dirname(target), { recursive: true });
     cp(buildDir, target, { recursive: true, errorOnExist: true, force: false });
     // The record only after the copy (AUDIT-1812E-AFTER-1): undo never sees an install that did not happen.
-    fs.writeFileSync(path.join(backupDir, 'install.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+    fs.writeFileSync(path.join(backupDir, 'install.json'), `${JSON.stringify({ ...manifest, hashes: hashesOf(target, files) }, null, 2)}\n`);
   } catch (e) {
     fs.rmSync(target, RM);
     if (hadPrevious) fs.cpSync(path.join(backupDir, 'previous'), target, { recursive: true });
     throw new Error(`The install failed and the old folder was put back: ${e.message}`);
   }
   return { ...preview, applied: true, backup: backupDir };
+}
+
+/** Moves a folder. The backup folder can be on another drive than the target, where a rename is refused: then a copy. */
+function moveFolder(from, to, rename = renameWithRetry) {
+  try {
+    rename(from, to);
+  } catch (e) {
+    if (e?.code !== 'EXDEV') throw e;
+    fs.cpSync(from, to, { recursive: true, errorOnExist: true, force: false });
+    fs.rmSync(from, RM);
+  }
 }
 
 /**
@@ -363,25 +392,33 @@ function undoInstall({ backupRoot, id, bases, pluginName = 'ravenseat', apply = 
   if (hadPrevious && !isDir(previous)) throw new Error('The backup copy is missing: nothing was changed');
   // A link in the backup copy throws here (listFiles), before anything is removed or copied (fail closed).
   if (hadPrevious) listFiles(previous);
-  // Fail closed on a folder changed since the install (files added or removed): undo would throw that work away.
+  // Fail closed on a folder changed since the install (files added, removed or edited): undo would throw that work away.
+  // A record from before the hashes has the names only.
   const now = fs.existsSync(target) ? listFiles(target) : [];
-  if ([...now].sort().join('\n') !== [...(manifest.files ?? [])].sort().join('\n')) throw new Error('The install folder changed since the install: undo it by hand from the backup');
+  const sameNames = [...now].sort().join('\n') === [...(manifest.files ?? [])].sort().join('\n');
+  const hashes = sameNames && manifest.hashes ? hashesOf(target, now) : null;
+  if (!sameNames || (hashes && now.some((f) => hashes[f] !== manifest.hashes[f]))) throw new Error('The install folder changed since the install: undo it by hand from the backup');
   const preview = { applied: false, target, restores: hadPrevious, removes: !hadPrevious };
   if (!apply) return preview;
-  // The installed folder is moved aside first, so a failed copy of the backup puts it back (nothing is lost).
-  const aside = `${target}.undo-${id}`;
+  // The installed folder is moved aside first, so a failed copy of the backup puts it back (nothing is lost). Aside is in
+  // the backup folder, never beside the target: a copy left in the plugins folder could be loaded as a second plugin.
+  const aside = path.join(backupDir, 'undo-aside');
   if (fs.existsSync(aside)) throw new Error(`A folder from an earlier undo is in the way: ${aside}`);
   const present = fs.existsSync(target);
-  if (present) renameWithRetry(target, aside);
+  if (present) moveFolder(target, aside);
   try {
     if (hadPrevious) cp(previous, target, { recursive: true, errorOnExist: true, force: false });
   } catch (e) {
     fs.rmSync(target, RM);
-    if (present) renameWithRetry(aside, target);
+    if (present) moveFolder(aside, target);
     throw new Error(`The undo failed and the installed folder was put back: ${e.message}`);
   }
-  if (present) fs.rmSync(aside, RM);
   fs.writeFileSync(path.join(backupDir, 'install.json'), `${JSON.stringify({ ...manifest, undone: true }, null, 2)}\n`);
+  try {
+    fs.rmSync(aside, RM);
+  } catch {
+    // error-ignored: the undo is done; the old copy stays in the backup folder, where no host loads it
+  }
   return { ...preview, applied: true };
 }
 
@@ -492,6 +529,7 @@ module.exports = {
   installBases,
   checkTarget,
   installPackage,
+  moveFolder,
   undoInstall,
   linkedWorktrees,
   policyHostReady,

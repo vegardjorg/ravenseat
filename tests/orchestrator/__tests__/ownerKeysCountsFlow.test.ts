@@ -84,6 +84,9 @@ beforeAll(() => {
         { id: 'C', status: 'waiting' },
         { id: 'D', status: 'done' },
       ],
+      // Two open owner questions and a resolved one, so the counts file's `owner` is a real count (general-RV6 M1).
+      question: { 'Q-1': { sp: 'First?' }, 'Q-2': { sp: 'Second?' }, 'Q-3': { sp: 'Third?' } },
+      resolved: ['Q-3'],
     }) + '\n',
   );
   const r = spawnSync(process.execPath, ['--input-type=module', '-e', CHILD(path.join(ORCH, 'lib', 'ownerLog.js'))], {
@@ -116,9 +119,9 @@ describe('write() with the owner keys kept from read() (OWNER-KEYS-READ)', () =>
 });
 
 describe('the queue counts file (OWNER-KEYS-READ)', () => {
-  it('holds the running and review counts and the key mtimeMs:size of queue.json as the last write left it', () => {
-    // cicd-RV78 (KS-S43 W-wiring): `owner` is the open owner question count for `ravenseat status --bar`; none here.
-    expect(result.counts).toEqual({ key: result.stat, running: 1, review: 1, owner: 0 });
+  it('holds the running, review and open question counts and the key mtimeMs:size of queue.json as the last write left it', () => {
+    // cicd-RV78 (KS-S43 W-wiring): `owner` is the open owner question count for `ravenseat status --bar` (Q-3 is resolved).
+    expect(result.counts).toEqual({ key: result.stat, running: 1, review: 1, owner: 2 });
   });
 
   it('statusline.mjs uses it while the key matches, and counts from queue.json when it does not', () => {
