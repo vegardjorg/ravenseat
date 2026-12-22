@@ -85,6 +85,7 @@ describe('a hot track hook stays light', () => {
 
   it('hook-prompt-shape.mjs (every shell call): its approval setup loads approval/setup.js only, never approvalAsk.js', () => {
     // SPLIT-APPROVAL-1: approvalAsk.js re-exports 15 modules; the shape hook needs only setupOf and queueWorkInFolder.
+    // hook-env-ok: the child only imports the hook and never runs it, with the run's own QUEUE_ROOT (vitest.config.mjs)
     const hook = require('node:url').pathToFileURL(path.join(ROOT, 'hook-prompt-shape.mjs')).href;
     const qc = '{ config: () => ({}), dataFolder: () => { throw new Error("no data folder"); } }';
     const code =

@@ -96,6 +96,7 @@ describe('hideWindows: windowsHide is the default for every process call', () =>
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const real = require('node:child_process');
     const pre = real.exec[HW.MARK] === true;
+    // skip-ok: the wrapper under test is another checkout's, not this code (above)
     if (pre && !String(process.env.NODE_OPTIONS ?? '').includes(HW.PRELOAD)) ctx.skip('exec is wrapped by a preload from another checkout');
     const cp: Record<string, unknown> = { exec: real.exec, execFile: real.execFile };
     for (const n of ['exec', 'execFile']) {

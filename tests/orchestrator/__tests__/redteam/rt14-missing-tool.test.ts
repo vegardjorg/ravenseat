@@ -67,6 +67,7 @@ describe('scenario 14: a tool the queue needs is missing', () => {
   it('git is not on PATH: doctor fails on it by name, and changes nothing', (ctx) => {
     const p = project();
     const env = withPath(p.env, [NODE_DIR]);
+    // skip-ok: git sits in Node's own folder here, so this machine cannot hide it
     if (finds('git', env)) ctx.skip();
     const before = snapshot(p.repo, p.folder);
     const d = runIn(env, p.repo, 'queue.mjs', 'doctor');
@@ -79,6 +80,7 @@ describe('scenario 14: a tool the queue needs is missing', () => {
   it('node is not on PATH for the hooks: doctor fails on it by name', (ctx) => {
     const p = project();
     const env = withPath(p.env, [GIT_DIR]);
+    // skip-ok: node sits in git's own folder here (or git is missing), so this machine cannot hide node alone
     if (!GIT_DIR || finds('node', env) || !finds('git', env)) ctx.skip();
     const d = runIn(env, p.repo, 'queue.mjs', 'doctor');
     expect(d.code, d.out).toBe(1);
@@ -90,6 +92,7 @@ describe('scenario 14: a tool the queue needs is missing', () => {
     // The fake is a real program that prints v18.0.0 for --version, found the way the hooks find node (no shell, so a
     // .cmd would not count on Windows): a shell script elsewhere, a tiny node.exe built with the .NET csc on Windows.
     const dir = fakeOldNode();
+    // skip-ok: no fake old node could be built here (no .NET csc on Windows), or git is missing
     if (!dir || !GIT_DIR) ctx.skip();
     const p = project();
     const env = withPath(p.env, [dir, NODE_DIR, GIT_DIR]);
@@ -108,6 +111,7 @@ describe('scenario 14: a tool the queue needs is missing', () => {
     const marker = path.join(tmp('rt14-gate-'), 'ran');
     const p = project({ gates: ['pytest -q', 'cargo test', `node -e "require('fs').writeFileSync(process.argv[1], 'x')" "${marker}"`] });
     const env = withPath(p.env, [NODE_DIR, GIT_DIR]);
+    // skip-ok: pytest or cargo sits beside node or git here (or git is missing), so it cannot be hidden
     if (!GIT_DIR || finds('pytest', env) || finds('cargo', env)) ctx.skip();
     const before = snapshot(p.repo, p.folder);
     const d = runIn(env, p.repo, 'queue.mjs', 'doctor');
@@ -123,6 +127,7 @@ describe('scenario 14: a tool the queue needs is missing', () => {
   it('gh is not on PATH with the CI watch on: it says so and watches nothing', (ctx) => {
     const p = project({ config: { push: { ciWatch: 'github' } } });
     const env = withPath(p.env, [NODE_DIR, GIT_DIR]);
+    // skip-ok: gh sits beside git or node here (or git is missing), so it cannot be hidden
     if (!GIT_DIR || finds('gh', env) || !finds('git', env)) ctx.skip();
     const before = snapshot(p.repo, p.folder);
     const r = runIn(env, p.repo, 'push-check.mjs', '--watch-ci', p.g(['rev-parse', 'main']));
