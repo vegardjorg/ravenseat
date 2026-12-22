@@ -4,8 +4,8 @@
 //   layer 2, flows:  flows/*.mjs, steps a user takes; each step leaves a picture and fails on a console or page error,
 // and writes runs/<date>_r<NN>/ with katalog.json, notater.md, the pictures and a trace.zip per failed flow.
 // Outside the plugin and outside CI: Playwright lives only in this folder's package.json. Run it by hand:
-//   npm install --prefix tools/board-qa --no-package-lock     (once; uses the installed Edge, no browser download)
 //   node tools/board-qa/qa.mjs [--only <text>] [--no-stills] [--no-flows] [--keep] [--headed]
+// The first run installs Playwright into this folder with npm (uses the installed Edge, no browser download).
 // --only runs the flows whose name contains <text>; --keep leaves the temp project (its path is printed).
 // Browser: Edge (channel msedge), else Chrome; BOARD_QA_CHANNEL picks one. BOARD_QA_PLAYWRIGHT=<folder of a playwright
 // package> uses a Playwright installed elsewhere. The board key: the board writes its link to a key file (--key-file,
@@ -90,14 +90,50 @@ function runNode(args, { cwd, env, log, what }) {
   if (r.status !== 0) throw new Error(`${what} failed (exit ${r.status}); see ${log}`);
 }
 
+const firstLine = (s) => String(s ?? '').split('\n').map((l) => l.trim()).find(Boolean) ?? '';
+
+/** The run cannot start: one line on stderr, exit 2. */
+function stop(line) {
+  console.error(line);
+  process.exit(2);
+}
+
+/** Installs this folder's package.json (the pinned Playwright; its package downloads no browser) into this folder. */
+function installPlaywright() {
+  console.log(`Playwright is missing: installing it into ${HERE} (npm install, no browser download) …`);
+  // One fixed string through the shell: npm is npm.cmd on Windows, which node starts only that way.
+  const r = spawnSync('npm install --no-package-lock --no-audit --no-fund', {
+    cwd: HERE,
+    shell: true,
+    encoding: 'utf8',
+    timeout: 300000,
+    windowsHide: true,
+  });
+  if (r.status === 0) return;
+  const why = r.error ? r.error.message : `npm exit ${r.status}: ${firstLine(r.stderr) || firstLine(r.stdout) || 'no output'}`;
+  stop(`Playwright could not be installed into ${HERE} (${why}). Run again, or set BOARD_QA_PLAYWRIGHT to an installed Playwright.`);
+}
+
+/** Playwright's chromium; a missing package is installed once first. BOARD_QA_PLAYWRIGHT is never installed or replaced. */
 async function loadChromium() {
   const from = process.env.BOARD_QA_PLAYWRIGHT;
+  const load = async () => {
+    const mod = await import(from ? pathToFileURL(path.join(from, 'index.mjs')).href : 'playwright');
+    const found = mod.chromium ?? mod.default?.chromium;
+    if (!found) throw new Error('the package has no chromium');
+    return found;
+  };
   try {
-    const mod = from ? await import(pathToFileURL(path.join(from, 'index.mjs')).href) : await import('playwright');
-    return mod.chromium ?? mod.default?.chromium;
-  } catch {
-    console.error('Playwright is missing. Install it once with: npm install --prefix tools/board-qa --no-package-lock');
-    process.exit(2);
+    return await load();
+  } catch (e) {
+    if (from) stop(`Playwright could not be loaded from BOARD_QA_PLAYWRIGHT=${from}: ${firstLine(e.message)}`);
+    if (e.code !== 'ERR_MODULE_NOT_FOUND') stop(`Playwright could not be loaded: ${firstLine(e.message)}`);
+  }
+  installPlaywright();
+  try {
+    return await load();
+  } catch (e) {
+    return stop(`Playwright could not be loaded after the install: ${firstLine(e.message)}`);
   }
 }
 

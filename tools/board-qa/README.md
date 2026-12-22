@@ -3,19 +3,16 @@
 A hand-run check of the board: pictures of every tab, and flows that click, type and wait like a user. It lives
 outside the plugin and outside CI: Playwright is a dependency of this folder only, never of the repo.
 
-## Install once
-
-```
-npm install --prefix tools/board-qa --no-package-lock
-```
-
-This uses the installed Edge (or Chrome when Edge is missing); no browser is downloaded.
-
 ## Run
 
 ```
 node tools/board-qa/qa.mjs
 ```
+
+There is no install step. When Playwright is missing, the run first installs the version pinned in this folder's
+`package.json` into `tools/board-qa/node_modules` (it runs `npm install`, needs the network, and says so in one line).
+It uses the installed Edge (or Chrome when Edge is missing); no browser is downloaded. A failed install exits 2 with
+the npm error. To install ahead of time: `npm install --prefix tools/board-qa --no-package-lock`.
 
 One run:
 
