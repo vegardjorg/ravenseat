@@ -142,6 +142,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The board deletes its stored key when board.key is session or off, refuses a write without Origin when there is no key, and guards the key file through share paths and hard links too; a failed statistics build no longer shows local folder paths.
 - `ravenseat merge` swaps a deleted path in `.ravenseat/guards.json` by itself only for a file the same merge added or changed; any other swap stays an open wiring item with the reason.
 - Your last message keeps its age after a compaction, so the same age rules hold, and a scheduled prompt that comes in mid-turn never counts as your answer or your "push".
+- An Antigravity tool call from a worktree, or from a project your workspace does not name, is refused with one line when its folders belong to two queue projects (your own session with two projects open works as before), and a queue agent's read of a file: URL is checked in its decoded form.
 
 ## 0.33.0 (2026-12-18)
 

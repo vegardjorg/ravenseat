@@ -231,8 +231,8 @@ function checkResult(result, label) {
 /** The strictest answer over a list of paths; stops at the first deny. */
 async function strictest(paths, assess, label) {
   let worst = { kind: 'pass' };
-  for (const filePath of paths) {
-    const result = checkResult(await assess(filePath), label);
+  for (const [i, filePath] of paths.entries()) {
+    const result = checkResult(await assess(filePath, i), label);
     if (PRECEDENCE[result.kind] > PRECEDENCE[worst.kind]) worst = result;
     if (worst.kind === 'deny') return worst;
   }
@@ -314,7 +314,8 @@ function createPolicy({
       if (READ_TOOLS.has(name)) {
         if (!assessRead) return checkResult(await assessOtherTool(input, context), 'other-tool');
         if (input.tool.paths.length === 0) return checkResult(await assessRead({ input, context, filePath: null }), 'read');
-        return strictest(input.tool.paths, (filePath) => assessRead({ input, context, filePath }), 'read');
+        // again: a later path of the same call, so a rule about the whole call is checked once.
+        return strictest(input.tool.paths, (filePath, i) => assessRead({ input, context, filePath, again: i > 0 }), 'read');
       }
 
       if (SUBAGENT_TOOLS.has(name)) {
