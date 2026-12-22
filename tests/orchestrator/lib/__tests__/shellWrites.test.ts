@@ -124,6 +124,13 @@ describe('SHELLWRITES-PREFIX-1: lead word flags and short shell flag forms', () 
     `stdbuf -o L rm -rf ${spent}`,
     `exec -a x rm -rf ${spent}`,
     `find . -exec timeout 5 rm -rf {} ;`,
+    // AUDIT-1812F-AFTER-1: env's NAME=value words (and xargs) before the command find runs
+    `find . -exec env A=1 rm -rf {} ;`,
+    `find . -exec env -i A=1 B=2 rm -rf {} ;`,
+    `find . -execdir sudo env A=1 timeout 5 rm -rf {} +`,
+    `find . -exec env A=1 bash -c x ;`,
+    'find . -exec env A=1 $c {} ;',
+    `find . -exec xargs -n 1 rm -rf ;`,
     `bash -ce 'rm -rf ${spent}'`,
     `sh -xc 'rm -rf ${spent}'`,
     `pwsh -com 'Remove-Item ${spent}'`,
@@ -145,6 +152,7 @@ describe('SHELLWRITES-PREFIX-1: lead word flags and short shell flag forms', () 
     "pwsh -NoProfile -com 'Get-ChildItem'",
     'pwsh -ExecutionPolicy Bypass -File x.ps1',
     'nice -n 5 git status',
+    'find . -exec env A=1 grep -l x {} ;',
   ])('a normal command stays free: %s', (command) => {
     expect(finding(command), command).toBeNull();
   });

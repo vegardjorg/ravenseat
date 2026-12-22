@@ -729,12 +729,9 @@ function writeTargets(cmd, ctx = {}) {
     // -exec / -execdir / -ok count only when the command they run removes or writes (PERM-12B-W M2)
     // (a lead word is skipped; a shell it runs counts, since its script is not read here)
     const runsWrite = (j) => {
-      // SHELLWRITES-PREFIX-1: a lead word's options and values are skipped by the same rule as commandHead.
-      const rest = args.slice(j + 1);
-      for (let lead; rest.length && (lead = nameForms(rest[0].text).find((f) => SHELL_LEAD.has(f)));) {
-        rest.shift();
-        if (skipLeadOptions(rest, lead)) return true;
-      }
+      // AUDIT-1812F-AFTER-1: commandHead itself takes the lead words, their options, env's NAME=value words and xargs off.
+      const { words: rest, code } = commandHead({ words: args.slice(j + 1) }, ctx);
+      if (code) return true;
       // SHELLWRITES-ESC-CLASS-1: the command it runs by its name forms (-exec \rm), and one only known at run time counts
       if (builtAtRunTime(rest[0])) return true;
       return nameForms(rest[0]?.text ?? '').some((c) => SHELL_REMOVE.has(c) || SHELL_WRITE.has(c) || /^(?:(?:ba|z|da)?sh|cmd|pwsh|powershell)$/.test(c));
