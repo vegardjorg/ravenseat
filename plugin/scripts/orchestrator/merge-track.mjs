@@ -1038,6 +1038,22 @@ function versionOnlyChange(file, from, to) {
   return strip(a) === strip(b);
 }
 
+/**
+ * FIX-CORE-WIRE-1: may git's names (relative to the top of the checkout) be held against the rows' paths (relative to the
+ * project root)? Only when the root sits at the top of a checkout of this same repo, as cli/merge/evidence.mjs
+ * trackChanged asks. False makes every path-skipped row uncovered, so the gate runs. No paths list: nothing to ask.
+ */
+function pathsFromTop(gateRows) {
+  if (!require('./lib/gatePaths.js').hasPaths(gateRows)) return false;
+  const at = (dir) => {
+    const r = gitOk('-C', dir, 'rev-parse', '--show-prefix', '--path-format=absolute', '--git-common-dir');
+    return r.status === 0 ? r.stdout.split(/\r?\n/) : null;
+  };
+  const root = at(K.root ?? process.cwd());
+  const here = at(process.cwd());
+  return Boolean(root && here && root[0] === '' && root[1] && root[1].toLowerCase() === here[1]?.toLowerCase());
+}
+
 function gateReuseLine() {
   const t0 = Date.now();
   const ms = () => `${Date.now() - t0} ms`;
@@ -1053,6 +1069,18 @@ function gateReuseLine() {
     const rows = GE.readStore(GE.storeFile(require('./lib/queueConfig.js').dataFolder())).entries.filter((e) =>
       GE.trusted(e, trust),
     );
+    // -z: a name git would quote (a tab, a double quote) is the real path, so it cannot slip past a paths list.
+    const names = (from, to) => {
+      const r = gitOk('diff', '--name-only', '-z', '--no-renames', from, to);
+      return r.status === 0 ? r.stdout.split('\0').filter(Boolean) : null;
+    };
+    const mb = gitOk('merge-base', HEAD_BEFORE, TIP);
+    const base0 = mb.status === 0 ? mb.stdout.trim() : null;
+    const trackFiles = base0 ? names(base0, TIP) : null;
+    // FIX-CORE-WIRE-1: receive's question (cli/merge/evidence.mjs trackEvidenceQuery): the { cmd, paths } rows and the
+    // track's changed files, so a row a --quick run skipped for its paths counts only when the track touched none of them.
+    const gateRows = GC.classList(K.gates, gateClass).rows;
+    const newest = GE.latest(rows, { sha: TIP, commands: gateRows, changed: pathsFromTop(gateRows) ? trackFiles : null });
     // The merge commit must hold exactly TIP as its second parent (checked by secondParentIsTip before this runs).
     const heldBase = gitOk('merge-base', '--is-ancestor', HEAD_BEFORE, TIP).status === 0;
     if (!heldBase) {
@@ -1060,13 +1088,6 @@ function gateReuseLine() {
       // the conflict step) whose track files do not overlap what landed on the base since the track's merge base reuses
       // the tip's own green run; the full gate before push tests the tracks together. An overlap, or no green trusted run
       // on the tip for the track's commands, runs the base delta as before.
-      const mb = gitOk('merge-base', HEAD_BEFORE, TIP);
-      const names = (from, to) => {
-        const r = gitOk('diff', '--name-only', '--no-renames', from, to);
-        return r.status === 0 ? r.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean) : null;
-      };
-      const base0 = mb.status === 0 ? mb.stdout.trim() : null;
-      const trackFiles = base0 ? names(base0, TIP) : null;
       const baseFiles = base0 ? names(base0, HEAD_BEFORE) : null;
       // A base change to a file every test run depends on (manifests, lockfiles, tool configs) counts as an overlap.
       // MERGE-REUSE-1 (owner 13.12): the manifests and lockfiles of Python, Go, Rust, Ruby and the JVM too, so a non-Node
@@ -1079,7 +1100,6 @@ function gateReuseLine() {
       const global = (f) => GLOBAL.test(f) && !versionOnlyChange(f, base0, HEAD_BEFORE);
       const shared =
         trackFiles && baseFiles ? [...new Set([...trackFiles.filter((f) => baseFiles.includes(f)), ...baseFiles.filter(global)])] : null;
-      const newest = GE.latest(rows, { sha: TIP, commands });
       // The gates after a merge are also how a red or unverified base gets checked again (JAM-1 M1): reuse only when
       // the last recorded base check is not red or unverified.
       const last = BH.readState(path.join(require('./lib/queueConfig.js').dataFolder(), 'base-health.json'))?.current;
@@ -1105,7 +1125,8 @@ function gateReuseLine() {
       const r = gitOk('rev-parse', '--verify', `${sha}^{tree}`);
       return r.status === 0 ? r.stdout.trim() : null;
     };
-    const sk = BH.skipEvidence({ newTip: head, trackTip: TIP, treeOf, rows, commands });
+    // `newest` is the row for the track's commands already (path-scoped above), so it is the only row left to judge here.
+    const sk = BH.skipEvidence({ newTip: head, trackTip: TIP, treeOf, rows: newest ? [newest] : [], commands: [] });
     if (sk.skip) return `REUSED RECEIVE EVIDENCE ${TIP} | ${sk.reason} (${ms()})`;
     return `GATE EVIDENCE none ${TIP} | ${sk.reason} (${ms()})`;
   } catch (e) {

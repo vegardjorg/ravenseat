@@ -7,14 +7,18 @@
 // and starts no done; (A3) a clean merge with no relevant base change runs no gate (MERGE-REUSE-1 kept); (A4) a base
 // change that is only the package.json version does not widen the gate. FIXUSER-6 (FR-115): a fast-forward that fails
 // after a green run is landed by merge --resume with no second gate run, and only while the base has not moved.
+// MERGE-SAFE-PACK-1: merge stops while a receive of the task runs, and merge-track.mjs reuses a tip run that skipped a
+// { cmd, paths } row only while the track changed nothing under those paths.
 // Runs queue.mjs against a temporary queue (QUEUE_FOLDER) and git repo (QUEUE_GIT) with a staged merge runner
 // (QUEUE_MERGE_RUNNING exporting `staged = true`): merge-track.mjs and gates.mjs run for real, with a non-test git identity
 // in their environment (merge-track.mjs refuses a test identity). Never the main repo or the real queue.
 // =============================================================
 import { describe, expect, it } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { GATE, RES, project, registerTempCleanup } from './helpers/gateEvidenceFlowProject';
+import { GATE, ORCH, RES, project, registerTempCleanup } from './helpers/gateEvidenceFlowProject';
+import { cleanEnv, runNode } from './helpers/runNode';
 import { readStore, storeFile } from '../../../plugin/scripts/orchestrator/lib/gateEvidence';
 
 registerTempCleanup();
@@ -447,5 +451,119 @@ describe('MERGE-ONCE-1 r2: every stop of the staged merge leaves the base where 
     expect(m.out + m.error).toContain('as its second parent');
     expect(p.head()).toBe(before);
     expect(p.stepsRun()).toEqual(['staged-merge']);
+  }, 180_000);
+});
+
+/** stagedProject with the repo itself as the project root (the helper's root is no checkout, where no row is path-skipped). */
+function repoRootProject(config: Record<string, unknown>) {
+  const p = stagedProject(config);
+  const env = cleanEnv({
+    QUEUE_FOLDER: p.folder,
+    QUEUE_CONFIG: path.join(p.folder, 'queue.config.json'),
+    QUEUE_ROOT: p.repo,
+    QUEUE_GIT: p.repo,
+    QUEUE_TIME_LOG: path.join(p.folder, 'times.jsonl'),
+    QUEUE_TRANSCRIPTS: path.join(p.folder, 'transcripts'),
+    QUEUE_MERGE_RUNNING: path.join(p.folder, 'runner.mjs'),
+  });
+  const run = (...args: string[]) => {
+    const r = runNode(path.join(ORCH, 'queue.mjs'), args, { env, cwd: p.folder });
+    return { code: r.code, out: r.timedOut ? r.out : r.stdout, error: r.stderr };
+  };
+  const receive = () => {
+    p.report('A', `${RES}\n\n# Report A\n`);
+    const r = run('receive', 'A');
+    expect(r.code, r.out + r.error).toBe(0);
+    return r;
+  };
+  return { ...p, run, receive };
+}
+
+describe('MERGE-RECEIVE-RUNNING-1 (FR-165): merge waits for a running receive', () => {
+  it('receive prints its light review decision once, last; merge, --dry and --batch stop on a live receive and pass a dead one', () => {
+    const tests = `node -e "console.log('Tests  3 passed (3)')"`;
+    const p = repoRootProject({ gates: { quick: [tests] } });
+    fs.mkdirSync(path.join(p.repo, '.github', 'workflows'), { recursive: true });
+    fs.writeFileSync(path.join(p.repo, '.github', 'workflows', 'ci.yml'), 'on: push\n');
+    const r = p.receive();
+    expect(r.out.split('No light review for A').length - 1).toBe(1);
+    expect(r.out.indexOf('No light review for A')).toBeGreaterThan(r.out.indexOf('A: review'));
+    expect(r.out.indexOf('No light review for A')).toBeGreaterThan(r.out.indexOf('Class K:'));
+
+    // Receive removed its own claim when it ended.
+    const claims = path.join(p.folder, 'receive-claims');
+    expect(fs.readdirSync(claims)).toEqual([]);
+    const claim = (pid: number) => {
+      const now = new Date().toISOString();
+      fs.writeFileSync(path.join(claims, 'p--A.json'), JSON.stringify({ pid, id: 'A', started: now, at: now }));
+    };
+    claim(process.pid);
+    const before = p.head();
+    const held = p.run('merge', 'A', '--without-fill');
+    expect(held.code).toBe(1);
+    expect(held.error).toContain(`RECEIVE RUNNING: A is not merged: its receive is still running (pid ${process.pid}`);
+    expect(p.head()).toBe(before);
+    expect(p.stepsRun()).toEqual([]);
+    expect(p.run('merge', 'A', '--dry').out).toContain('its receive is still running');
+    // A plain git identity in the repo, so the batch's own identity stop does not answer first.
+    p.g(['config', 'user.name', 'Merge Once']);
+    p.g(['config', 'user.email', 'merge-once@test.local']);
+    expect(p.run('merge', '--batch', '--plan', 'A').out).toContain('its receive is still running');
+
+    // A receive that died left its claim: its pid is no longer alive.
+    const gone = spawnSync(process.execPath, ['--version'], { env: cleanEnv({}), windowsHide: true });
+    claim(gone.pid);
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code, m.out + m.error).toBe(0);
+    expect(p.stepsRun()).toContain('staged-merge');
+  }, 180_000);
+});
+
+describe('FIX-CORE-WIRE-1: merge-track.mjs asks for the tip evidence with the { cmd, paths } rows and the changed files', () => {
+  const DOCS_CMD = 'node --version';
+  const quick = [GATE, { cmd: DOCS_CMD, paths: ['docs/'] }];
+
+  it('a row skipped for paths the track did not touch: the tip run is reused after the base moved', () => {
+    const p = repoRootProject({ gates: { quick } });
+    p.commitOk();
+    p.receive();
+    expect(p.entries().find((e) => e.sha === p.tip())).toMatchObject({ ok: true, path_skipped: [DOCS_CMD] });
+    p.baseCommit('README.md', 'start\nbase moved\n');
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code, m.out + m.error).toBe(0);
+    expect(p.mergeLog()).toContain('REUSED TIP EVIDENCE');
+    expect(p.stepsRun()).toEqual(['staged-merge', 'done']);
+  }, 180_000);
+
+  it('the base did not move: the same tree reuses the run with the skipped row too', () => {
+    const p = repoRootProject({ gates: { quick } });
+    p.commitOk();
+    p.receive();
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code, m.out + m.error).toBe(0);
+    expect(p.mergeLog()).toContain('REUSED RECEIVE EVIDENCE');
+    expect(p.stepsRun()).toEqual(['staged-merge', 'done']);
+  }, 180_000);
+
+  it('a row skipped although the track changed a file under its paths: no reuse, the merged tree is tested', () => {
+    const p = repoRootProject({ gates: { quick } });
+    fs.mkdirSync(path.join(p.worktree, 'docs'));
+    fs.writeFileSync(path.join(p.worktree, 'docs', 'a.md'), 'a\n');
+    p.g(['add', '--', 'docs/a.md'], p.worktree);
+    p.commitOk();
+    p.receive();
+    // The stored run is rewritten as one that skipped the docs row.
+    const file = storeFile(p.folder);
+    const store = JSON.parse(fs.readFileSync(file, 'utf8')) as { entries: Array<Record<string, unknown>> };
+    const entry = store.entries.find((e) => e.sha === p.tip()) as Record<string, unknown>;
+    expect(entry.gates).toContain(DOCS_CMD);
+    entry.gates = (entry.gates as string[]).filter((c) => c !== DOCS_CMD);
+    entry.path_skipped = [DOCS_CMD];
+    fs.writeFileSync(file, JSON.stringify(store));
+    p.baseCommit('README.md', 'start\nbase moved\n');
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code, m.out + m.error).toBe(0);
+    expect(p.mergeLog()).not.toContain('REUSED');
+    expect(p.stepsRun()).toEqual(['staged-merge', 'staged-gates', 'done']);
   }, 180_000);
 });
