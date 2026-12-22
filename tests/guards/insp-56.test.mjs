@@ -1,6 +1,6 @@
 // Gate INSP-56 (data folder trust mark, DATA-GUARD-1): a task that writes a new file in the queue's data folder must add
 // its family with a trust mark to lib/store/families.js, and a track-denied one to lib/writeGuard.js PROTECTED.
-// storeRegister.test.ts (in npm run test:guards) went red on a missed one 3 times on 17.12 (QUEUE-SWEEP-1 queue-sweep.json,
+// storeRegister.test.ts (then in npm run test:guards) went red on a missed one 3 times on 17.12 (QUEUE-SWEEP-1 queue-sweep.json,
 // HANDOVER-PRUNE-1 handover.json, PUSH-CHAT-1 push-chat-word.json; signature b6803f19d662), and each track fixed it alone
 // before a merge: the gate works, the rule was found late. The guard chosen is an instruction line (in the KS-S49
 // report); this file pins the reproduction: the one-name check below is red on a name the register does not know, and
@@ -23,7 +23,7 @@ const WG = require('../../plugin/scripts/orchestrator/lib/writeGuard.js');
 const FOLDER = path.resolve(path.sep, 'tmp', 'ravenseat-insp56', '.queue');
 
 /**
- * The DATA-GUARD-1 check for one data folder file name (storeRegister.test.ts trustProblems, one name): the register
+ * The DATA-GUARD-1 check for one data folder file name (storeRegisterScan.mjs trustProblems, one name): the register
  * knows it, its family has a trust mark, and a track-denied file is denied to a track by the write guard.
  */
 function problemsOf(name, guard = WG) {
@@ -66,9 +66,9 @@ test('red: a track-denied name the write guard does not deny fails the check', (
 
 // cicd-RV90 (KS-S49 reviewer-gap L2): the one-name check above is a reproduction, not the gate. The two tests below tie
 // it to the real check: every name the register lists passes it (not only the three fixed ones), and the real check
-// (storeRegister.test.ts, which also scans the code for names the register does not know) is still in the
-// register tests `npm run test:guards` runs, and still calls trustProblems on that scan. A new unregistered data file
-// is found there; a gate taken out of test:guards turns this file red.
+// (scripts/lib/storeRegisterScan.mjs storeRegisterProblems, which also scans the code for names the register does not
+// know; PRECHECK-REGISTER-1) is still started by `npm run test:guards` whatever changed, and is red on a new unregistered
+// data file. A gate taken out of test:guards turns this file red.
 test('every name the register lists for a data folder family passes the one-name check', () => {
   const names = [];
   for (const f of FAM.all()) {
@@ -81,11 +81,16 @@ test('every name the register lists for a data folder family passes the one-name
   for (const name of names) assert.deepEqual(problemsOf(name), [], name);
 });
 
-test('the real check is wired: storeRegister.test.ts runs in npm run test:guards and checks the code scan', async () => {
-  const { GUARD_REGISTER_TESTS } = await import('../../scripts/test-phases.mjs');
-  const real = 'tests/orchestrator/lib/__tests__/storeRegister.test.ts';
-  assert.ok(GUARD_REGISTER_TESTS.includes(real), `${real} is not in GUARD_REGISTER_TESTS (npm run test:guards)`);
-  const src = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', real), 'utf8');
-  assert.match(src, /trustProblems\(\s*register,\s*guards,\s*seen,\s*FAM\.classify\s*\)/, 'storeRegister.test.ts no longer runs trustProblems on the code scan');
-  assert.match(src, /\bseen\b[^}]*\}\s*=\s*seenInCode\(\)/, 'storeRegister.test.ts no longer scans the code (seenInCode)');
+test('the real check is wired: npm run test:guards runs the store register check, and it is red on an unregistered file', async () => {
+  const { guardExtraSteps } = await import('../../scripts/test-phases.mjs');
+  const { checkStoreRegister, STORE_REGISTER_FLAG } = await import('../../scripts/precheck-guards.mjs');
+  const S = await import('../../scripts/lib/storeRegisterScan.mjs');
+  // With no changed file at all: the flag alone starts it.
+  const step = guardExtraSteps({ changed: [] }).find((s) => s.args[0].endsWith('precheck-guards.mjs'));
+  assert.ok(step?.args.includes(STORE_REGISTER_FLAG), 'npm run test:guards no longer runs the store register check');
+  const main = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'scripts', 'precheck-guards.mjs'), 'utf8');
+  assert.match(main, /await checkStoreRegister\(files, \{ always: args\.includes\(STORE_REGISTER_FLAG\) \}\)/, 'precheck-guards.mjs no longer runs the check on the flag');
+  const planted = { file: path.join(S.ORCH, 'lib', 'insp56.js'), text: "path.join(dataFolder(), 'insp56-repro-state.json')" };
+  const out = await checkStoreRegister([], { always: true, scan: async () => S.storeRegisterOnce({ texts: [...S.readScripts(), planted] }) });
+  assert.equal(out[0], 'store register: insp56-repro-state.json (lib/insp56.js): written in the data folder but not in the register; add a family with a trust mark');
 });
