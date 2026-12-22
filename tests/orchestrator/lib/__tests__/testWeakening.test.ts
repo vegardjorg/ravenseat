@@ -4,7 +4,8 @@
 // Locks: (1) every marker family is found on an ADDED line in a test file, never on a removed line, a moved line or
 // a non-test file; (2) a deleted test file and a test file moved out of the test paths are counted; (3) the config
 // adds test paths and markers, and doctor's setupProblems names an invalid expression; (4) `receive` prints one WARN
-// line and writes a "Test weakening" section in 00-package.md, and the switch turns both off. The receive block runs
+// line and writes a "Test weakening" section in 00-package.md, and the switch turns both off; (5) a test
+// that ran at the base and is only a comment at the tip is named, a moved or rewritten one is not. The receive block runs
 // queue.mjs against a temporary queue and git repo, as queueDoneCheck.test.ts. Never the main repo or the real queue.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
@@ -214,7 +215,7 @@ afterAll(() => {
 
 describe('queue.mjs receive with test weakening', () => {
   /** A queue with task A on queue/A, which skips one test and deletes another; `config` is queue.config.json. */
-  const setup = (config: object) => {
+  const setup = (config: object, a = { base: "it('a', () => {});\n", tip: "it.skip('a', () => {});\n" }) => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-weak-'));
     temporary.push(folder);
     const repo = path.join(folder, 'repo');
@@ -229,11 +230,11 @@ describe('queue.mjs receive with test weakening', () => {
       g(['add', '--', file]);
     };
     g(['init', '-q', '-b', 'main']);
-    put('src/a.test.ts', "it('a', () => {});\n");
+    put('src/a.test.ts', a.base);
     put('src/b.test.ts', "it('b', () => {});\n");
     g(['commit', '-q', '-m', 'start']);
     g(['switch', '-q', '-c', 'queue/A']);
-    put('src/a.test.ts', "it.skip('a', () => {});\n");
+    put('src/a.test.ts', a.tip);
     g(['rm', '-q', '--', 'src/b.test.ts']);
     g(['commit', '-q', '-m', 'track A']);
     g(['switch', '-q', 'main']);
@@ -294,6 +295,15 @@ describe('queue.mjs receive with test weakening', () => {
     expect(m.pkg).toContain('- deleted: `src/b.test.ts`');
     expect(m.pkg).toContain("in `src/a.test.ts`: `it.skip('a', () => {});`");
   });
+  it('names a test inside a new block comment, from the file text, and still receives the task', () => {
+    const gap = '// a\n// b\n// c\n// d\n';
+    const test = "it('gone', () => {\n  expect(1).toBe(1);\n});\n";
+    const kept = "it('kept', () => {});\n";
+    const m = setup({}, { base: `${kept}${gap}${test}`, tip: `${kept}/*\n${gap}${test}*/\n` });
+    expect(m.code).toBe(0);
+    expect(m.out).toContain('WARN test weakening: 1 deleted test file, 1 commented-out test (see 00-package.md)');
+    expect(m.pkg).toContain("- commented out in `src/a.test.ts`: test 'gone'");
+  });
   it('enabled false turns the line and the section off', () => {
     const m = setup({ testWeakening: { enabled: false } });
     expect(m.code).toBe(0);
@@ -327,6 +337,97 @@ describe('a test file emptied of assertions (red team RT-08)', () => {
     expect(TW.assess(diff).emptied).toEqual([]);
     const plain = patch('src/a.ts', ['  add(1, 1);'], ['  expect(add(1, 1)).toBe(2);']);
     expect(TW.assess(plain, {}, read({ base, tip })).emptied).toEqual([]);
+  });
+});
+
+describe('a test commented out in a file that keeps others', () => {
+  const file = 'src/a.test.ts';
+  type Hit = { path: string; name: string };
+  const commented = (diff: string, io: object = {}) =>
+    (TW.assess(diff, {}, io) as unknown as { commented?: Hit[] }).commented ?? [];
+  const adds = ["it('adds', () => {", '  expect(add(1, 1)).toBe(2);', '});'];
+  const other = ["it('other', () => {", '  expect(1).toBe(1);', '});'];
+  const off = adds.map((l) => `// ${l}`);
+  const hit = [{ path: file, name: 'adds' }];
+  /** The file text at both ends, as receive passes it. */
+  const texts = (base: string[], tip: string[]) => ({
+    read: (side: 'base' | 'tip') => (side === 'base' ? base : tip).join('\n'),
+  });
+
+  it('warns once with the name when each line is commented out, in the WARN line and the package', () => {
+    const r = TW.assess(patch(file, off, adds));
+    expect(commented(patch(file, off, adds))).toEqual(hit);
+    expect(TW.summaryLine(r)).toBe('WARN test weakening: 1 commented-out test (see 00-package.md)');
+    expect(TW.packageSection(r).join('\n')).toContain("- commented out in `src/a.test.ts`: test 'adds'");
+    // Indented in a describe, and with another quote style in the comment.
+    expect(commented(patch(file, ['  // it("adds", () => {'], ["  it('adds', () => {"]))).toEqual(hit);
+  });
+
+  it('warns once with the name for a block comment, rewritten or only wrapped around unchanged lines', () => {
+    expect(commented(patch(file, ['/*', ...adds, '*/'], adds))).toEqual(hit);
+    expect(commented(patch(file, ['/* ' + adds[0], ...adds.slice(1), '*/'], adds))).toEqual(hit);
+    // git shows only the two comment lines as added; the head line is a context line.
+    const wrapped = [
+      `diff --git a/${file} b/${file}`,
+      `--- a/${file}`,
+      `+++ b/${file}`,
+      '@@ -1,3 +1,5 @@',
+      '+/*',
+      ...adds.map((l) => ` ${l}`),
+      '+*/',
+    ].join('\n');
+    expect(commented(wrapped)).toEqual(hit);
+    // The head is outside the hunk: the file text finds it.
+    const far = patch(file, ['/*']);
+    expect(commented(far)).toEqual([]);
+    expect(commented(far, texts([...other, ...adds], [...other, '/*', ...adds, '*/']))).toEqual(hit);
+  });
+
+  it('no warning when the test was moved, renamed, re-indented or rewritten as it.each', () => {
+    expect(commented(patch(file, [...other, ...adds], [...adds, ...other]))).toEqual([]);
+    expect(commented([patch(file, off, adds), patch('src/b.test.ts', adds)].join('\n'))).toEqual([]);
+    expect(commented(patch(file, ["it('adds two numbers', () => {", ...adds.slice(1)], adds))).toEqual([]);
+    expect(commented(patch(file, adds.map((l) => `  ${l}`), adds))).toEqual([]);
+    expect(commented(patch(file, ["it.each([1, 2])('adds %s', (n) => {", ...adds.slice(1)], adds))).toEqual([]);
+    // The old text left as a comment, with the same name live in a table over several lines.
+    const table = ['it.each([', '  [1, 2],', "])('adds', (a, b) => {", '  expect(a).toBe(b);', '});'];
+    expect(commented(patch(file, [...off, ...table], adds))).toEqual([]);
+  });
+
+  it('no warning for a comment about a test, one already commented out, a deleted test or a file outside tests', () => {
+    expect(commented(patch(file, ["// it('adds') is covered in b.test.ts"], adds))).toEqual([]);
+    expect(commented(patch(file, off))).toEqual([]);
+    expect(commented(patch(file, ['/*', ...adds, '*/'], off))).toEqual([]);
+    expect(commented(patch(file, [], adds))).toEqual([]);
+    expect(commented(patch('src/a.ts', off, adds))).toEqual([]);
+    // Inside a block comment at the base already, which only the file text shows.
+    expect(commented(patch(file, off, adds), texts(['/*', ...adds, '*/'], ['/*', ...off, '*/']))).toEqual([]);
+  });
+
+  it('a comment sign in a string, a template or a regular expression opens no comment', () => {
+    for (const l of ["const g = 'src/**/*.ts';", 'const t = `', 'const r = /[/*]/;', 'const q = s.replace(/`/g, "");']) {
+      const tail = l.endsWith('`') ? ['/*', '`;'] : [];
+      const tip = [l, ...tail, ...adds];
+      expect(commented(patch(file, [l, ...tail]), texts(adds, tip)), l).toEqual([]);
+      expect(commented(patch(file, [l, ...tail, ...off], adds), texts(adds, [l, ...tail, ...off])), l).toEqual(hit);
+    }
+  });
+
+  it('counts tests that share a name, and falls back to the diff when the text cannot be read', () => {
+    expect(commented(patch(file, [...off, ...adds], [...adds, ...adds]))).toEqual(hit);
+    const io = {
+      read: () => {
+        throw new Error('git failed');
+      },
+    };
+    expect(commented(patch(file, off, adds), io)).toEqual(hit);
+  });
+
+  it('is only a warning: it is no focus marker, the one kind that stops a merge', () => {
+    const r = TW.assess(patch(file, off, adds));
+    expect(commented(patch(file, off, adds))).toHaveLength(1);
+    expect((TW as unknown as { focusHits: (x: unknown) => unknown[] }).focusHits(r)).toEqual([]);
+    expect(TW.packageSection(r).join('\n')).toContain('A warning, not a stop');
   });
 });
 

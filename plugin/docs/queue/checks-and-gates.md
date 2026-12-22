@@ -250,6 +250,18 @@ or `done_check`, a `Green, but no tests ran` section in `00-package.md`, and a s
 the card in Review and Built with a `Tests` fact in the panel. There is no setting: it only adds text (a docs-only
 task can be green with no tests, and the owner decides what it means), and nothing here can stop work.
 
+### A test commented out
+
+A track can also get green by commenting out the one test that fails. The `WARN test weakening:` line at `receive` counts
+it (`1 commented-out test`), and the `Test weakening` section in `00-package.md` names the file and the test. It covers
+JS and TS test files: an `it(...)` or `test(...)` with a name that ran at the base and is only a comment (`//`, or inside
+`/* */`) on the branch. A test that was moved, renamed, re-indented or rewritten as `it.each` gives no warning, and
+neither does one that was commented out before. A test that is simply deleted from a file that keeps others is not
+reported, since merged and rewritten tests look the same.
+
+It is a warning for the reviewer: it never stops a receive or a merge, asks the owner nothing and has no setting of its
+own (`testWeakening.enabled` false turns the whole check off).
+
 ### Reuse and scope notes
 
 Parallel tracks tend to write the same helper again, open a folder nobody asked for, add a second library for a job
