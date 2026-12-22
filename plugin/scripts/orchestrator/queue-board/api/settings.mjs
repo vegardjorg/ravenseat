@@ -27,6 +27,9 @@ const HELP = require('../../lib/queueHelpers.js');
 const HF = require('../../lib/helperFiles.js');
 const KK = require('../../lib/queueConfig.js');
 const L = require('../../lib/queueLogic.js');
+const CL = require('../../lib/clients/index.js');
+const MP = require('../../lib/modelPresets.js');
+const MR = require('../../lib/modelRouting.js');
 const PR = require('../../lib/queueProposals.js');
 const QUICK_GATE = require('../../lib/quickGate.js');
 const R = require('../../lib/settingsRegistry.js');
@@ -122,7 +125,8 @@ function setting(ctx, b, c) {
   if (!row) return no(`unknown setting ${key}`);
   if (row.edit !== 'set') return no(`${key} is not set from the board (${row.edit === 'file' ? 'edit the file' : 'read only'})`);
   const raw = String(b.value ?? '').trim();
-  if (!raw || raw.length > 40 || /[\u0000-\u001f\u007f]/.test(raw)) return no('write a value');
+  // A task class's model takes another client's full name, up to 120 characters (lib/modelRouting.js MODEL_PATTERN).
+  if (!raw || raw.length > (MR.classRoute(key) ? 120 : 40) || /[\u0000-\u001f\u007f]/.test(raw)) return no('write a value');
   if (key.startsWith('limits.')) return ctx.write('/api/limit', { ...b, name: key.slice('limits.'.length), val: raw });
   const queue = queueNow();
   const p = SV.parseValue(row, raw, { limits: queue.limits });
@@ -311,6 +315,8 @@ function getSettings(ctx, req, res, url) {
         internal: SV.settingsView({ config, queue, migrations, rows: R.SETTINGS.filter((r) => !R.isPublic(r.key)) })
           .categories.flatMap((c) => c.rows),
       },
+      // The Models card: the three choices with what each would change now, and a row per task type (lib/modelPresets.js).
+      modelChoices: MP.modelsView({ config, queue, host: CL.currentHost(), defaultHost: CL.clientIds()[0] }),
       guidance: require('../../lib/guidance.js').modeOf(queue),
       checksPanel: require('../../lib/guidance.js').checksPanelOn(queue),
       // Today's usage and Setup's model line come from the statistics, sent by ?part=stats after the rows (see above).

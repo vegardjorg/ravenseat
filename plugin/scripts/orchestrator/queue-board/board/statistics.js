@@ -1420,6 +1420,7 @@ function thinkingRows(roles) {
     const pending = r.model_set && family && modelFamily(r.model_set) !== family ? r.model_set : null;
     out.push({
       role: String(r.name ?? ''),
+      key: `models.${r.name}`,
       name,
       label: extra ? `${name} (${extra})` : name,
       pct,
@@ -1454,6 +1455,8 @@ function thinkingPlan(rows) {
  * Sends the changes one by one through the Settings write path (`write(key, value)`, the /api/setting route and its
  * guard). A refusal stops the run and takes back what was already set, so nothing is half applied; `applied` then holds
  * only a change that could not be taken back. A write the owner cancelled (null) counts as a refusal.
+ * A change is { key, next, set }: the setting, its new value and the value it has now; without a key it is the model of
+ * its `role`. The Models card in Settings (settings.js modelsSection) runs its changes here too.
  * Returns { ok, applied, error }.
  */
 async function thinkingApply(change, write) {
@@ -1461,7 +1464,7 @@ async function thinkingApply(change, write) {
   for (const r of change) {
     let error = null;
     try {
-      if (!(await write(`models.${r.role}`, r.next))) error = 'Cancelled.';
+      if (!(await write(r.key ?? `models.${r.role}`, r.next))) error = 'Cancelled.';
     } catch (e) {
       error = String(e?.message ?? e);
     }
@@ -1470,19 +1473,19 @@ async function thinkingApply(change, write) {
   }
   return { ok: true, applied, error: null };
 }
-/** Puts the roles in `applied` back to the value they had ('none': the agent's own file). Returns those it could not. */
+/** Puts the changes in `applied` back to the value they had ('none': no value of their own). Returns those it could not. */
 async function thinkingUndo(applied, write) {
   const left = [];
   for (const r of [...applied].reverse()) {
     try {
-      if (!(await write(`models.${r.role}`, r.set ?? 'none'))) left.push(r);
+      if (!(await write(r.key ?? `models.${r.role}`, r.set ?? 'none'))) left.push(r);
     } catch {
       left.push(r); // error-ignored: the caller names the roles that keep the new value
     }
   }
   return left;
 }
-/** The board's write for one models.<agent> value: the Settings route (/api/setting) with its guard and weaken dialog. */
+/** The board's write for one models value (an agent's or a task class's): the Settings route (/api/setting) with its guard and weaken dialog. */
 function thinkingWrite(key, value) {
   return writeWithWeaken('/api/setting', { key, value }, null);
 }

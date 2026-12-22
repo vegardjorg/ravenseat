@@ -513,7 +513,7 @@ function motionSwitchSync() {
 // merge and push, tidy, private paths, history and undo) and Board & Interface. The ids 'queue', 'project' and 'board'
 // stay; an old remembered id ('checks', 'guards', 'helpers') opens the first tab (settingsTab).
 const SETTINGS_TABS = [
-  { id: 'queue', text: 'Run & Cost', parts: ['cat:limits', 'cat:load', 'autoAccept', 'helpers', 'cat:review', 'cat:scope'] },
+  { id: 'queue', text: 'Run & Cost', parts: ['models', 'cat:limits', 'cat:load', 'autoAccept', 'helpers', 'cat:review', 'cat:scope'] },
   {
     id: 'quality',
     text: 'Quality & Safety',
@@ -541,6 +541,8 @@ const DIAG_PARTS = ['helperAdd', 'helperRuns', 'modules', 'setup', 'rules'];
  * a link to that key focuses.
  */
 const OWN_PARTS = {
+  // Covers no registry row: the model per agent keeps its own row (`models`), and the class keys have none.
+  models: { draw: (d) => modelsSection(d) },
   undo: { draw: () => undoSection() },
   checks: { covers: (k) => k === 'checksPanel.mode', at: () => 'checks-panel', draw: (d) => checksSwitchSection(d) },
   helpers: { covers: (k) => k === 'helpers', at: () => 'setting-helpers', draw: (d) => helpersSection(d) },
@@ -602,6 +604,182 @@ const OWN_PARTS = {
   },
   mascot: { covers: (k) => k === 'board.mascot', at: () => 'figure-switch', draw: () => mascotRow() },
 };
+
+// ---- MODEL-BOARD-SIMPLE-1: the Models card (lib/modelPresets.js modelsView, sent as d.modelChoices) ----
+/**
+ * The last run of the card: `text` what it says (`error` true: as an error) for the Settings answer it was first drawn
+ * with (`on`), and `undo` the changes the one Undo puts back.
+ */
+let modelsRun = null;
+
+/** A list of changes in words: "small task model to sonnet, normal task effort to standard". */
+function modelsWhat(list) {
+  return list.map((c) => `${c.name} to ${c.next === 'none' ? 'standard' : c.next}`).join(', ');
+}
+
+/** What the card says after a refused write: the reason, and what the shared apply put back (or could not). */
+function modelsRefused(r) {
+  if (!r.applied.length) return `Not saved: ${r.error} Any value already changed was put back, so everything is as before.`;
+  return `Stopped: ${r.error} Could not be put back: ${modelsWhat(r.applied)}. Undo tries again.`;
+}
+
+/** The changes Undo still can put back: none once one of the settings has got another value since. */
+function modelsUndoable(undo, rows) {
+  const now = new Map(rows.flatMap((r) => [[r.modelKey, r.model], [r.effortKey, r.effort]]));
+  // Without case: the server saves a typed "Opus" as opus.
+  const same = (c) => (now.get(c.key) ?? 'none').toLowerCase() === c.next.toLowerCase();
+  return undo?.length && undo.every(same) ? undo : null;
+}
+
+/** The changes the Adjust rows hold: `typed(row, field)` is the control's value, empty or none for the standard. */
+function modelsAdjusted(rows, typed) {
+  return rows.flatMap((r) =>
+    ['model', 'effort'].flatMap((field) => {
+      const text = String(typed(r, field) ?? '').trim();
+      const next = !text || text.toLowerCase() === 'none' ? 'none' : text;
+      if (next === (r[field] ?? 'none')) return [];
+      return [{ key: r[`${field}Key`], name: `${r.label.toLowerCase()} ${field}`, set: r[field], next }];
+    }),
+  );
+}
+
+/** One Adjust row: the task type in plain words with its class letter in small text, its Model and its Effort. */
+function modelsRow(r, m, i) {
+  const option = (value, text, now) => el('option', { value, selected: value === (now ?? 'none'), text });
+  const field = (name, control) =>
+    el('label', { class: 'models-field' }, el('span', { class: 'setting-meta', text: name }), el('span', { class: 'setting-control' }, control));
+  const own = r.model && !m.models.includes(r.model) ? [r.model] : [];
+  const model = m.freeText
+    ? el('input', { type: 'text', value: r.model ?? '', maxlength: '120', placeholder: 'Standard', list: m.models.length ? 'models-names' : null, autocomplete: 'off', spellcheck: 'false', 'data-models': r.modelKey })
+    : el('select', { 'data-models': r.modelKey }, option('none', 'Standard', r.model), [...m.models, ...own].map((x) => option(x, x, r.model)));
+  const effort = el('select', { 'data-models': r.effortKey }, option('none', `Standard (${r.standardEffort})`, r.effort), m.efforts.map((x) => option(x, x, r.effort)));
+  return el(
+    'div',
+    { class: 'models-row', role: 'group', 'aria-labelledby': `models-row-${i}` },
+    el('p', { id: `models-row-${i}`, class: 'models-row-title' }, r.label, ' ', el('span', { class: 'setting-meta', text: r.cls })),
+    field('Model', model),
+    field('Effort', effort),
+    r.unknown ? el('p', { class: 'setting-meta models-unknown', text: `${r.model} is kept, but this client does not take the name: the task type runs on its standard model here.` }) : null,
+  );
+}
+
+/**
+ * The Models card: three choices with the current one marked (own values: Custom), what a choice changes per task type
+ * before it is saved, Adjust with a row per task type, and one Undo. Every save runs through the Thinking card's apply
+ * and undo (board/statistics.js thinkingApply, thinkingUndo), so a refused write puts back what was already set.
+ * Null for an older server without the data. `o.write` and `o.reload` (tests) replace the board's write and reload.
+ */
+function modelsSection(d, o = {}) {
+  const m = d.modelChoices;
+  if (!m) return null;
+  const write = o.write ?? thinkingWrite;
+  if (modelsRun) modelsRun.on ??= d;
+  const said = modelsRun?.on === d ? modelsRun : null;
+  const undoable = modelsUndoable(modelsRun?.undo, m.rows);
+  const status = el('p', { id: 'models-status', class: said?.error ? 'setting-error' : 'setting-meta', role: said?.error ? 'alert' : 'status', text: said?.text ?? '' });
+  let section = null;
+  // Runs one save or undo: the controls are off meanwhile, then Settings is read again and Undo takes the focus.
+  const run = async (work) => {
+    for (const x of section.querySelectorAll('input, select, button')) x.disabled = true;
+    status.textContent = 'Saving …';
+    modelsRun = await work();
+    await (o.reload ?? getSettings)();
+    ($('models-undo') ?? document.querySelector('input[name="models-choice"]:checked') ?? document.querySelector('input[name="models-choice"]'))?.focus();
+  };
+  const save = (change, text) =>
+    run(async () => {
+      const r = await thinkingApply(change, write);
+      return r.ok ? { text, undo: change } : { text: modelsRefused(r), error: true, undo: r.applied };
+    });
+  const undo = undoable
+    ? el('button', {
+        id: 'models-undo',
+        type: 'button',
+        class: 'button button-outline',
+        text: 'Undo',
+        'aria-label': 'Undo the last change of the models',
+        onclick: () =>
+          run(async () => {
+            const left = await thinkingUndo(undoable, write);
+            return left.length
+              ? { text: `Could not be put back: ${modelsWhat(left)}. Undo tries again.`, error: true, undo: left }
+              : { text: 'Undone: the old values are back.' };
+          }),
+      })
+    : null;
+
+  const preview = el('div', { id: 'models-preview', class: 'models-preview', 'aria-live': 'polite' });
+  const pick = (p) => {
+    if (p.id === m.current) return preview.replaceChildren();
+    const buttons = el(
+      'div',
+      { class: 'setting-buttons' },
+      p.changes.length
+        ? el('button', { type: 'button', class: 'button button-muted', text: `Use ${p.label}`, onclick: () => save(p.changes, `${p.label} is on. New tasks use it.`) })
+        : null,
+      el('button', {
+        type: 'button',
+        class: 'button button-outline',
+        text: 'Cancel',
+        onclick: () => {
+          preview.replaceChildren();
+          for (const x of section.querySelectorAll('input[name="models-choice"]')) x.checked = x.value === m.current;
+          section.querySelector('input[name="models-choice"]:checked, input[name="models-choice"]')?.focus();
+        },
+      }),
+    );
+    preview.replaceChildren(
+      el('p', { class: 'models-row-title', text: p.changes.length ? `${p.label} changes:` : `${p.label} changes nothing: your own values stay.` }),
+      el('ul', null, p.lines.map((x) => el('li', null, `${x.label} `, el('span', { class: 'setting-meta', text: x.cls }), `: ${x.text}`))),
+      buttons,
+    );
+  };
+  const nowBadge = () => el('span', { class: 'badge tone-ok', text: 'Now' });
+  const choices = m.presets.map((p) =>
+    el(
+      'label',
+      { class: 'theme-row models-choice' },
+      el('input', { type: 'radio', name: 'models-choice', value: p.id, checked: p.id === m.current, onchange: () => pick(p) }),
+      el(
+        'span',
+        null,
+        el('span', { class: 'models-row-title', text: p.label }),
+        p.id === m.current ? ' ' : null,
+        p.id === m.current ? nowBadge() : null,
+        el('span', { class: 'setting-meta models-choice-text', text: p.text }),
+      ),
+    ),
+  );
+
+  const typed = (r, field) => [...section.querySelectorAll('[data-models]')].find((x) => x.getAttribute('data-models') === r[`${field}Key`])?.value;
+  const saveRows = () => {
+    const change = modelsAdjusted(m.rows, typed);
+    if (change.length) return save(change, `Saved: ${modelsWhat(change)}. New tasks use it.`);
+    status.textContent = 'Nothing to save: no value is changed.';
+  };
+  const adjust = foldable('models-adjust', 'all', 'Adjust', [
+    m.freeText && m.models.length ? el('datalist', { id: 'models-names' }, m.models.map((x) => el('option', { value: x }))) : null,
+    m.rows.map((r, i) => modelsRow(r, m, i)),
+    el('p', {
+      class: 'setting-meta',
+      text: 'A model set here wins over the model per agent (models.track and models.track-d); a task type on Standard uses that one, or else the agent file\'s model.',
+    }),
+    el('div', { class: 'setting-buttons' }, el('button', { type: 'button', class: 'button button-muted', text: 'Save', 'aria-label': 'Save the models and efforts', onclick: saveRows })),
+  ].flat());
+
+  section = el(
+    'section',
+    { id: 'setting-models', class: 'setting models-card', 'aria-labelledby': 'setting-models-title', 'data-part': 'models' },
+    el('div', { class: 'registry-head' }, el('h3', { id: 'setting-models-title', class: 'setting-title', text: 'Models' }), toggletip('settings.models', { label: 'Models' })),
+    el('div', { role: 'radiogroup', 'aria-labelledby': 'setting-models-title' }, choices),
+    m.current ? null : el('p', { class: 'models-custom' }, el('span', { class: 'models-row-title', text: 'Custom' }), ' ', nowBadge(), el('span', { class: 'setting-meta models-choice-text', text: 'Your own values, listed under Adjust.' })),
+    preview,
+    adjust,
+    status,
+    undo,
+  );
+  return section;
+}
 
 /**
  * Every part drawn once, the own sections first, so a category knows which of its rows have their real control in an
@@ -1285,6 +1463,8 @@ function tabOfCategory(id) {
  * `when(d)` says whether the server sent what the section needs.
  */
 const SEARCH_SECTIONS = [
+  { part: 'models', id: 'setting-models', title: 'Models', what: 'The model and effort each task type starts with: Standard, Save tokens or Highest quality.',
+    keywords: ['model', 'effort', 'thinking', 'opus', 'sonnet', 'haiku', 'save tokens', 'cheaper model', 'quality'], when: (d) => !!d.modelChoices },
   { part: 'theme', id: 'setting-theme', title: 'Theme', what: 'Light, dark or the system’s colors for the board.',
     keywords: ['dark mode', 'light mode', 'colors', 'contrast', 'appearance'] },
   { part: 'motion', id: 'setting-motion', title: 'Board animations', what: 'Cards slide to their new place when the queue changes.',
