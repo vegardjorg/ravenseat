@@ -668,6 +668,7 @@ describe('merge --batch: packing', { concurrent: true, timeout: 240_000 }, () =>
     for (const id of ['A', 'B']) expect(p.find(id).status).toBe('review');
   });
 
+  // e2e-ok: only git's own trace of a real batch merge can count its git processes
   it('MERGE-GIT-ONCE-1: a batch of two makes at most 44 git calls (63 before), and asks no fact of the choice twice', async () => {
     const { r, gitCalls } = await landedRun(['A', 'B']);
     expect(r.code, r.out).toBe(0);
@@ -679,6 +680,7 @@ describe('merge --batch: packing', { concurrent: true, timeout: 240_000 }, () =>
     expect(n(/for-each-ref .*%\(HEAD\) refs\/heads\/develop/)).toBe(3);
   });
 
+  // e2e-ok: the base has to move in a real repo between two reads of the real merge, under its lock
   it('MERGE-GIT-ONCE-1: a base that moves under the lock, after its check there, is seen right before the fast-forward', async () => {
     const p = project();
     p.track('A', { 'a.txt': 'A\n' });
@@ -711,6 +713,7 @@ describe('merge --batch: packing', { concurrent: true, timeout: 240_000 }, () =>
     expect(fs.existsSync(path.join(p.folder, 'merge-state---batch.json'))).toBe(false);
   });
 
+  // e2e-ok: the stop has to come through the real merge, before its gate, from a git status that really fails
   it('MERGE-GIT-ONCE-1: a git status that fails stops the batch before any gate, with the same text; it is never read as "nothing uncommitted"', async () => {
     const p = project();
     p.track('A', { 'a.txt': 'A\n' });
@@ -724,6 +727,7 @@ describe('merge --batch: packing', { concurrent: true, timeout: 240_000 }, () =>
     for (const id of ['A', 'B']) expect(p.find(id).status).toBe('review');
   });
 
+  // e2e-ok: tests this file's own object helper on its template repo; it runs no merge
   it('MERGE-GIT-ONCE-1: a packed template repo fails the hand-written commit with what to do, not with a missing file', () => {
     const p = project();
     const refs = path.join(p.repo, '.git', 'refs', 'heads', 'develop');

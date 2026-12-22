@@ -416,6 +416,26 @@ describe('MERGE-GIT-ONCE-1: the batch asks git each fact once per phase, and a f
     expect(reads(fakeGit({}).git).changedOf('queue/GONE')).toBeNull();
   });
 
+  it("branchReads: a tip first read as a sibling is read anew at the task's own turn, with one call, and its diff follows the new tip", () => {
+    const answers = { 'rev-list refs/heads/main..refs/heads/queue/B': `${T1}\n`, 'diff --name-status -z -M refs/heads/main...': 'M\0b.ts\0' };
+    const { git, calls } = fakeGit(answers);
+    const r = reads(git);
+    expect(r.changedOf('queue/B')).toEqual(['b.ts']);
+    answers['rev-list refs/heads/main..refs/heads/queue/B'] = `${T2}\n${T1}\n`;
+    r.forget('queue/B');
+    expect(r.tipOf('queue/B')).toEqual({ tip: T2, ahead: 2 });
+    expect(calls.filter((c) => !c.startsWith('diff'))).toHaveLength(2);
+    r.changesOf(T2);
+    expect(calls.at(-1)).toBe(`diff --name-status -z -M refs/heads/main...${T2}`);
+    // An unmoved tip keeps its diff: the own turn costs the tip alone.
+    r.forget('queue/B');
+    r.changesOf(r.tipOf('queue/B').tip);
+    expect(calls.filter((c) => c.startsWith('diff'))).toHaveLength(2);
+    // cmdMergeBatch (cli/merge.mjs) forgets the tip after it read the task anew and before the task's facts.
+    const src = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'cli', 'merge.mjs'), 'utf8');
+    expect(src).toMatch(/const o = plan \? listed : \(read\(\)[^\n]*\n(?:\s*\/\/[^\n]*\n)*\s*if \(!plan\) shared\.branches\.forget\(o\.branch \?\? branchFor\(o\.id\)\);\n\s*const f = batchFacts\(o,/);
+  });
+
   it("foreignOwnersOf: a sibling's diff is read only when its owned files meet the task's, with the answer foreignOwners gives", () => {
     const sib = (id: string, owned: string[]) => ({ id, status: 'review', owned_files: owned });
     const task = sib('A', ['a.ts']);

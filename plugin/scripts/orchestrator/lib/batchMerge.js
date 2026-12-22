@@ -2768,6 +2768,8 @@ function tipsNow(git, branches) {
  *     read as "no changes".
  *   changedOf(branch): the paths the branch changed (touchedPaths), null when git cannot say (mergeGuard.js foreignOwners
  *     then holds the task's whole owned list, as with branchChangedOf).
+ *   forget(branch): the next tipOf asks git again. A run reads each task's queue record anew at its own turn, so its tip,
+ *     maybe read before that as another task's sibling, is read anew after it (one call; the diff is kept per tip).
  * @param {{ git: Function, baseRef: string, readDiff: (text: string) => { status: string, paths: string[] }[] }} x
  */
 function branchReads({ git, baseRef, readDiff }) {
@@ -2795,7 +2797,7 @@ function branchReads({ git, baseRef, readDiff }) {
     const d = tip ? changesOf(tip) : null;
     return d?.ok ? touchedPaths(d.changes) : null;
   };
-  return { tipOf, changesOf, changedOf };
+  return { tipOf, changesOf, changedOf, forget: (branch) => void tips.delete(branch) };
 }
 
 /**

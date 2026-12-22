@@ -640,6 +640,8 @@ async function cmdMergeBatch() {
     // ended since the queue was read above is seen (the plan changes nothing, so it keeps the one read).
     const receiving = receiveRunningStop(listed.id);
     const o = plan ? listed : (read().tasks.find((x) => x.id === listed.id) ?? listed);
+    // MERGE-GIT-ONCE-1: a new record must not meet an old tip, read before it for a sibling.
+    if (!plan) shared.branches.forget(o.branch ?? branchFor(o.id));
     const f = batchFacts(o, tasks, { register: !plan, shared, receiving });
     let e = BM.eligibility(o, f);
     const capped = e.ok ? BM.staleCap(f.gate, stale, setup.maxStale) : null;

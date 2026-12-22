@@ -23,6 +23,16 @@ describe('statusEntries (MERGE-GIT-ONCE-1: one git status gives the staged and t
     expect(e.filter((x) => x.untracked).map((x) => x.path)).toEqual(['new folder/x.ts']);
     expect(UW.statusEntries('')).toEqual([]);
   });
+
+  it('a rename in the working tree (git add -N on a moved file) has an old name too, and nothing of it is staged', () => {
+    const text = [' R moved.ts', 'before.ts', 'RM staged and edited.ts', 'first.ts', ' C copy.ts', 'source.ts', ' M last.ts', ''].join('\0');
+    expect(UW.statusEntries(text)).toEqual([
+      { path: 'moved.ts', untracked: false, staged: false },
+      { path: 'staged and edited.ts', untracked: false, staged: true },
+      { path: 'copy.ts', untracked: false, staged: false },
+      { path: 'last.ts', untracked: false, staged: false },
+    ]);
+  });
 });
 
 describe('conflictingLocalPaths (LOG-11)', () => {

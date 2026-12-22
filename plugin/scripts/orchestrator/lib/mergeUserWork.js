@@ -66,8 +66,9 @@ function conflictingLocalPaths({ dirty, incoming, exists = () => true, platform 
 
 /**
  * The entries of `git status --porcelain=v1 -z`: { path, untracked, staged }. staged: the index differs from HEAD there
- * (the first status letter, unmerged files too), the files `git diff --cached --name-only` lists. A rename or copy has
- * its old name as the next field and counts by its new one. Pure.
+ * (the first status letter, unmerged files too), the files `git diff --cached --name-only` lists. A rename or copy, in
+ * the index or in the working tree (either status letter: " R" after git add -N on a moved file), has its old name as the
+ * next field and counts by its new one. Pure.
  */
 function statusEntries(text) {
   const fields = String(text ?? '').split('\0').filter(Boolean);
@@ -75,7 +76,7 @@ function statusEntries(text) {
   for (let i = 0; i < fields.length; i++) {
     const code = fields[i].slice(0, 2);
     out.push({ path: fields[i].slice(3), untracked: code === '??', staged: !' ?!'.includes(code[0]) });
-    if (/^[RC]/.test(code)) i++;
+    if (/[RC]/.test(code)) i++;
   }
   return out;
 }
