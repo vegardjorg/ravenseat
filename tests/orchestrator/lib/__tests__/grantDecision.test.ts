@@ -478,7 +478,7 @@ describe('OWNED-FILES-AUTO-1: tests that import an owned file, and the files nev
     ['a guard test the registry runs', 'src/__tests__/limits.test.ts', /guard registry/],
     ['a guard test the registry names as a fixture', 'src/__tests__/fixed.test.ts', /guard registry/],
   ];
-  it.each(NEVER)('%s that imports an owned file is not granted', (_label, p, why) => {
+  it.each(NEVER)('%s that imports an owned file is not granted for that import', (_label, p, why) => {
     const read = files({ [p]: "import { rows } from '../rows';\nimport { more } from '@/rows';\n" });
     expect(GD.importedOwned(t(), p, { readText: read })).toBe('src/rows.ts');
     expect(GD.neverAutoReason(p, { readText: read })).toMatch(why);
@@ -750,7 +750,7 @@ describe('GRANT-AUTO-3: agreed work gets every source file, a reviewer checks it
     ['the add rules', `${O}/lib/ownedFilesAdd.js`],
     ['an agent in .claude/', '.claude/agents/x.md'],
     ['a script in .husky/', '.husky/pre.sh'],
-  ])('acceptance 3: %s asks, and only an owner-approved mission that names it grants it', (_label, p) => {
+  ])('acceptance 3: %s asks when the mission does not name it', (_label, p) => {
     const wide = { ...ctx, protectedPaths: [...STANDARD, 'plugin/'] };
     expect(GD.grantDecision(A(), p, wide).decision).toBe('ask');
     // Next to an owned file, and named by a task the owner did not approve: still asked, but an auth or RLS file it names
