@@ -16,6 +16,7 @@ const KEEP_ENV = new Set([
   'RAVENSEAT_TEST_RUNS', // the local test run log (scripts/test-runs.mjs)
   'RAVENSEAT_TEST_RUNS_LOG',
   'RAVENSEAT_TEST_FILE_TIMES_LOG', // the per-file times log beside it (scripts/test-runs.mjs)
+  'RAVENSEAT_TEST_SAY_FILES', // 1: test:guards' lines per test file (scripts/test-run-reporter.mjs, GUARDS-STALL-1)
   'RAVENSEAT_TEST_LOAD', // off: poolFor's load adaptation off for this run (scripts/test-load.mjs), read below
   'RAVENSEAT_GATE_ROW_OUT', // a gate command's row note file (gates.mjs, scripts/test-runs.mjs gateRowNote)
   'RAVENSEAT_REDTEAM_REPORT',
@@ -87,7 +88,7 @@ import { defineConfig } from 'vitest/config';
 // PHASE-RECURSE-1): consistency files first, then last run's
 // failures, then longest first; a --shard run (CI) packs its shards by time instead of vitest's hash split.
 import { BaseSequencer } from 'vitest/node';
-import { heavyE2eLine, namedPaths, riskExcludes, runExcludes, sequencerClass } from './scripts/test-sequencer.mjs';
+import { e2eCandidates, heavyE2eLine, namedPaths, riskExcludes, runExcludes, sequencerClass } from './scripts/test-sequencer.mjs';
 import { isUnitFile, LIB_TESTS, RULE_TESTS, SIGN_DIRS } from './scripts/test-pools.mjs';
 // Workers and e2e forks per run: one decision, in scripts/test-load.mjs poolFor (TEST-EFF-1). Locally half the cores as
 // workers (LOCAL_MAX_WORKERS): with one worker per core the tests that spawn git and node starve the machine. The e2e
@@ -158,12 +159,26 @@ const RED_TESTS = 'tests/orchestrator/__tests__/redteam';
 // CLI or server helper, an import from a shared helper or fixture folder or the red-team rig, or a vitest directive.
 // The rule lives in scripts/test-pools.mjs (isUnitFile, UNIT_SIGNS), which test:changed --unit-only reads too (GL-6).
 const RED_HEAVY_SIGNS = /from '\.\/(project|merge|lab)'/;
+// GUARDS-STALL-1: the lists below need the text of every test file. The first read of a file in a new copy of the repo is
+// slow on Windows, and one by one that was 37 s of silence before vitest's first line. So all are read here first, four at
+// a time (Node has four file threads; more was no faster). A file missing here is read by testFilesIn itself.
+const READERS = 4;
+const TEXTS = new Map();
+{
+  const files = e2eCandidates(ROOT_DIR);
+  await Promise.all(Array.from({ length: READERS }, async () => {
+    for (let f = files.pop(); f; f = files.pop()) {
+      const text = await fs.promises.readFile(path.join(ROOT_DIR, f), 'utf8').catch(() => null); // error-ignored: testFilesIn reads it again
+      if (text !== null) TEXTS.set(f, text);
+    }
+  }));
+}
 function testFilesIn(dir, test = () => true) {
   try {
     return fs
       .readdirSync(path.join(ROOT_DIR, dir))
       .filter((f) => /\.test\.(ts|mjs)$/.test(f))
-      .filter((f) => test(f, fs.readFileSync(path.join(ROOT_DIR, dir, f), 'utf8')))
+      .filter((f) => test(f, TEXTS.get(`${dir}/${f}`) ?? fs.readFileSync(path.join(ROOT_DIR, dir, f), 'utf8')))
       .map((f) => `${dir}/${f}`);
   } catch {
     // error-ignored: a partial checkout without the folder has no such files

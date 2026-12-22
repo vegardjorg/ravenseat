@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { countTests, fileFilters } from '../test-run-reporter.mjs';
+import TestRunReporter, { countTests, fileFilters, fileLineOf, fileText } from '../test-run-reporter.mjs';
 import {
   appendFileTimes,
   appendRun,
@@ -154,6 +154,47 @@ describe('the reporter helpers', () => {
     const mod = (states) => ({ children: { allTests: () => states.map((s) => ({ result: () => ({ state: s }) })) } });
     expect(countTests([mod(['passed', 'failed']), mod(['passed', 'skipped'])])).toEqual({ tests: 4, failed: 1, modules: 2 });
     expect(countTests(undefined)).toEqual({ tests: 0, failed: 0, modules: 0 });
+  });
+
+  // GUARDS-STALL-1: the last line before a silence says which file it stood in.
+  it('sayFiles: a line when a test file starts and when it is done, and one for its first red test; off by default', () => {
+    const lines = [];
+    const file = (name) => ({ moduleId: path.join(root, 'tests', name), errors: () => [] });
+    const red = (module) => ({ module, result: () => ({ state: 'failed', errors: [{ message: 'x' }] }) });
+    const r = new TestRunReporter({ sayFiles: (text) => (expect(text.endsWith('\n')).toBe(true), lines.push(text.slice(0, -1))) });
+    r.onInit({ config: { root } });
+    const [a, b] = [file('a.test.ts'), file('b.test.ts')];
+    r.onTestModuleQueued(a);
+    r.onTestCaseResult(red(a));
+    r.onTestCaseResult(red(a));
+    r.onTestModuleEnd(a);
+    r.onTestModuleQueued(b);
+    expect(lines).toEqual(['test:guards: file started: tests/a.test.ts', '\ntest:guards: red test in: tests/a.test.ts', 'test:guards: file done: tests/a.test.ts', 'test:guards: file started: tests/b.test.ts']);
+    expect(lines.map((l) => fileLineOf(l.trim()).what)).toEqual(['started', 'red', 'done', 'started']);
+    expect(fileLineOf('test:guards: the register tests started')).toBeNull();
+    expect(new TestRunReporter().sayFiles).toBeNull();
+  });
+
+  it('sayFiles: an unhandled error is a red line while the run is going, not only at its end (a hang never gets there)', () => {
+    const said = [];
+    const errors = [];
+    const ticks = new Set();
+    const timers = { setInterval: (fn) => (ticks.add(fn), fn), clearInterval: (fn) => ticks.delete(fn) };
+    const r = new TestRunReporter({ sayFiles: (text) => said.push(text), timers });
+    r.onInit({ config: { root, watch: true }, state: { getUnhandledErrors: () => errors } });
+    r.onTestRunStart([]);
+    const tick = () => { for (const fn of ticks) fn(); };
+    tick();
+    expect(said).toEqual([]);
+    errors.push({ message: 'x', VITEST_TEST_PATH: path.join(root, 'tests', 'a.test.ts') }, { message: 'y' });
+    tick();
+    tick();
+    expect(said).toEqual([fileText('red', 'tests/a.test.ts'), fileText('red', 'no file known (unhandled)')]);
+    r.onTestRunEnd([], errors);
+    expect(ticks.size).toBe(0);
+    // Off without sayFiles: no timer in an ordinary run.
+    new TestRunReporter({ timers }).onTestRunStart([]);
+    expect(ticks.size).toBe(0);
   });
 });
 
