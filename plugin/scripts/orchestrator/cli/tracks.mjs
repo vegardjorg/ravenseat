@@ -839,11 +839,14 @@ export function markStarted(queue, o, { agent = null, head = null, scratchpad = 
 /**
  * The main tree's control files before the track runs (lib/controlFiles.js) on the task as `control_fp`; receive
  * compares. Always on (SAFETY-ALWAYS-ON-1, owner 14.12): controlFiles.fingerprint false in the config is ignored
- * (lib/alwaysOn.js). A fingerprint that cannot be made leaves no field.
+ * (lib/alwaysOn.js). A fingerprint that cannot be made leaves no field. The gitignored ones get a copy for receive's
+ * line diff (lib/controlCopy.js, never throws).
  */
 export function recordControlFp(o) {
   try {
-    o.control_fp = require('./lib/controlFiles.js').fingerprint(controlWhere());
+    const where = controlWhere();
+    o.control_fp = require('./lib/controlFiles.js').fingerprint(where);
+    require('./lib/controlCopy.js').saveCopies(o.control_fp, where, FOLDER);
   } catch {
     delete o.control_fp;
   }
