@@ -31,7 +31,7 @@ import { registerQuietly, registerReviewerDanger, registerReviewItems, reviewRep
 import { doneCommandRed, GE_MODE, receiveGates, runDoneCommand, stopOnDrift, stopOnOwnerRows, trackEvidenceQuery, trackGates } from './evidence.mjs';
 import { catalogRulesFor, secretWhere, waitGaveUp } from './receiveChecks.mjs';
 import { containsCommit, gitPathOf, ML, takeMergeLock } from './lock.mjs';
-import { tidyAfterMerge } from './afterMerge.mjs';
+import { stillFinishing, tidyAfterMerge } from './afterMerge.mjs';
 import { dryPlanLines, unknownFlagLine, unknownFlags } from './mergeFlags.mjs';
 
 const GB = require('./lib/gitSurfaceBaseline.js');
@@ -709,6 +709,14 @@ export async function mergeChecks() {
       );
   }
   const state0 = ML.readState(FOLDER, id);
+  // MERGE-LOCK-SHORT-1: a merge gives its lock back before fill, so the lock alone no longer keeps a second run of the
+  // same task out while the first one fills and writes its record. A dead one is a cut-off merge, for --resume below.
+  const finishing = stillFinishing(state0);
+  if (finishing)
+    die(
+      `${id} is merged, and that merge (pid ${finishing.pid} on ${finishing.host}) is still running its last steps (fill and the ` +
+        `record). Nothing was done. Wait for it to end; if it was cut off, ${CLI} merge ${id} --resume finishes it then.`,
+    );
   const force = a.includes('--force');
   // A PARTIAL delivery (receive sets delivered_partial, a later finished delivery clears it): merged only with
   // --allow-partial or as partial-auto (merge.autoAgreed), and then the task stays in review, since the track said the rest is not done. The flag stays until
@@ -723,7 +731,9 @@ export async function mergeChecks() {
     if (o.status === 'done' && !left.some((s) => s !== 'done')) {
       ML.clearState(FOLDER, id);
       console.log(`${id} is done; nothing to resume.`);
-      // What an earlier cleanup left behind goes now. Merged work only: both steps refuse anything else.
+      // What an earlier cleanup left behind goes now. Merged work only: both steps refuse anything else. Without the
+      // merge lock, as after a merge (MERGE-LOCK-SHORT-1): the cleanup never writes to the base.
+      lockCtl.release();
       const leftBranch = o.branch ?? branchFor(id);
       if (branchInfo(leftBranch).exists) tidyAfterMerge(leftBranch, { resume: true, start: o.head_start });
       return null;

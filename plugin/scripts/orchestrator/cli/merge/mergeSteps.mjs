@@ -28,6 +28,7 @@ import {
 } from '../baseHealth.mjs';
 import { cleanupWorktree } from '../../cleanup-worktree.mjs';
 import { cappedLine, gateChildTimeoutMs, gatesTamperReason, pushTimeoutSec, spawnCapped, STEP_CAP_SEC, trackGates } from './evidence.mjs';
+import { releaseBeforeFill } from './afterMerge.mjs';
 import { containsCommit, interruptedBy, ML } from './lock.mjs';
 import { fastForward, gatesNotCompletedAfterMerge, notCompletedWhy } from './mergeChecks.mjs';
 
@@ -641,6 +642,8 @@ export async function mergeSteps({
     mstate.steps_done = ML.markBefore(plan.step, mstate.steps_done, x.step);
     mstate.current = x.step;
     saveState();
+    // MERGE-LOCK-SHORT-1: nothing from fill on writes to the base, so other merges need not wait for it (afterMerge.mjs).
+    if (x.step === 'fill') releaseBeforeFill({ lockCtl, mstate, saveState });
     if (x.step === 'base-gate') {
       const r = baseGateStep();
       writeLog(`===== base-gate (exit ${r.code}) =====\n${r.out}`);

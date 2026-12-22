@@ -70,6 +70,12 @@ function project() {
       `  fs.appendFileSync(${JSON.stringify(steps)}, step + '\\n');`,
       `  const sc = fs.existsSync(${JSON.stringify(scenarioFile)}) ? JSON.parse(fs.readFileSync(${JSON.stringify(scenarioFile)}, 'utf8')) : {};`,
       '  const x = sc[step];',
+      // MERGE-LOCK-SHORT-1: who holds the merge lock in each step, and other commands run while a step runs ({ during }).
+      `  fs.appendFileSync(${JSON.stringify(path.join(folder, 'locks.log'))}, process.argv[3] + ' ' + step + ' ' + (fs.existsSync(${JSON.stringify(path.join(folder, '.mergeLock'))}) ? 'held' : 'free') + '\\n');`,
+      '  if (x && x.during) {',
+      "    const ran = x.during.map((c) => spawnSync(process.execPath, [process.argv[1], ...c], { encoding: 'utf8', env: process.env })).map((r) => ({ code: r.status, out: (r.stdout ?? '') + (r.stderr ?? '') }));",
+      `    fs.writeFileSync(${JSON.stringify(path.join(folder, 'during.json'))}, JSON.stringify(ran));`,
+      '  }',
       "  if (x && x.crash) throw new Error('the test runner crashed in ' + step);",
       "  if (x && x.signal) return { code: null, signal: x.signal, out: '' };",
       "  if (x && x.fake) return { code: 0, out: 'Merged (fake)' };",
@@ -114,7 +120,7 @@ function project() {
   const stateFile = (id: string) => path.join(folder, `merge-state-${id}.json`);
   const state = (id: string) => JSON.parse(fs.readFileSync(stateFile(id), 'utf8'));
   /** A track in review: branch queue/<id> from develop with the files committed. */
-  const track = (id: string, files: Record<string, string>) => {
+  const track = (id: string, files: Record<string, string>, extra: Record<string, unknown> = {}) => {
     g(['switch', '-q', '-c', `queue/${id}`, 'develop']);
     for (const [f, text] of Object.entries(files)) fs.writeFileSync(path.join(repo, f), text);
     g(['add', '--', ...Object.keys(files)]);
@@ -134,6 +140,7 @@ function project() {
       owned_files: Object.keys(files),
       started: '2026-01-01T00:00:00.000Z',
       branch: `queue/${id}`,
+      ...extra,
     } as Task);
     writeQueue();
     return g(['rev-parse', `queue/${id}`]);
@@ -788,6 +795,80 @@ describe('share.trackingGuard: the merge side of the data folder and private fil
     expect(m.error).toContain('notes.md');
     expect(m.out).not.toMatch(/WARNING: share\.trackingGuard warn/);
     expect(p.contains(tip)).toBe(false);
+  });
+});
+
+// The rules alone: lib/__tests__/mergeLockShort.test.ts.
+describe('MERGE-LOCK-SHORT-1: the merge lock covers the steps that write to the base, and no more', () => {
+  const locks = (p: ReturnType<typeof project>) => fs.readFileSync(path.join(p.folder, 'locks.log'), 'utf8').trim().split('\n');
+
+  it('held in merge, gates and done; back in fill and the remote delete, where another task can merge', () => {
+    const p = project();
+    p.track('A', { 'a.txt': 'from A\n' }, { cloud: { branch: 'cloud/a' } });
+    p.track('B', { 'b.txt': 'from B\n' });
+    // A bare remote whose hook notes the merge lock when the cloud branch is deleted.
+    const remote = path.join(p.folder, 'remote.git');
+    const slash = (f: string) => f.replace(/\\/g, '/');
+    p.g(['init', '-q', '--bare', remote], p.folder);
+    p.g(['remote', 'add', 'origin', remote]);
+    p.g(['push', '-q', 'origin', 'queue/A:refs/heads/cloud/a']);
+    const deleteLog = path.join(p.folder, 'delete.log');
+    fs.writeFileSync(
+      path.join(remote, 'hooks', 'pre-receive'),
+      `#!/bin/sh\nif [ -d "${slash(p.lockFile)}" ]; then echo held; else echo free; fi > "${slash(deleteLog)}"\n`,
+      { mode: 0o755 },
+    );
+    p.scenario({
+      fill: {
+        code: 0,
+        out: 'Nothing can be started now',
+        during: [['merge', 'A', '--resume', '--without-fill'], ['undo', 'A', '--yes'], ['merge', 'B', '--without-fill']],
+      },
+    });
+    const m = p.run('merge', 'A', '--scratchpad', path.join(p.folder, 'scratch'));
+    expect(m.code, m.out + m.error).toBe(0);
+    expect(locks(p).filter((l) => l.startsWith('A '))).toEqual(['A merge held', 'A gates held', 'A done held', 'A fill free']);
+    expect(m.out).toContain('Cloud branch: cloud/a removed from origin.');
+    expect(fs.readFileSync(deleteLog, 'utf8').trim()).toBe('free');
+    // While A filled: a second run and an undo of A were refused, and B merged on top of A.
+    const [again, undo, other] = JSON.parse(fs.readFileSync(path.join(p.folder, 'during.json'), 'utf8')) as { code: number; out: string }[];
+    expect(again.code).not.toBe(0);
+    expect(again.out).toMatch(/A is merged, and that merge \(pid \d+ on .+\) is still running its last steps/);
+    expect(undo.code).not.toBe(0);
+    expect(undo.out).toContain('Finish it first');
+    expect(other.code, other.out).toBe(0);
+    expect(p.find('B')?.status).toBe('done');
+    // Nothing of A wrote to the base after its lock was back: its head is still B's merge.
+    expect(p.g(['rev-parse', 'develop'])).toBe(p.find('B')?.merge_commit);
+    expect(p.find('A')).toMatchObject({ status: 'done', t_merge: expect.any(String) });
+    expect(p.gTry(['rev-parse', '-q', '--verify', 'refs/heads/queue/A']).status).not.toBe(0);
+    expect(fs.existsSync(p.lockFile)).toBe(false);
+    expect(fs.existsSync(p.stateFile('A'))).toBe(false);
+  });
+
+  it('a crash in fill, after the release: --resume runs fill, the record and the cleanup; a missed cleanup too', () => {
+    const p = project();
+    const scratch = path.join(p.folder, 'scratch');
+    const tip = p.track('A', { 'a.txt': 'from A\n' });
+    p.scenario({ fill: { crash: true } });
+    expect(p.run('merge', 'A', '--scratchpad', scratch).code).not.toBe(0);
+    expect(locks(p).at(-1)).toBe('A fill free');
+    expect(p.state('A')).toMatchObject({ current: 'fill', steps_done: ['merge', 'gates', 'done'], lock_released: { pid: expect.any(Number) } });
+    expect(p.find('A')?.t_merge).toBeUndefined();
+    p.ranSteps();
+    p.scenario({ fill: { code: 0, out: 'Nothing can be started now' } });
+    const r = p.run('merge', 'A', '--resume', '--scratchpad', scratch);
+    expect(r.code, r.out + r.error).toBe(0);
+    expect(p.ranSteps()).toEqual(['fill']);
+    expect(p.find('A')).toMatchObject({ status: 'done', t_merge: expect.any(String), merge_commit: p.g(['rev-parse', 'develop']) });
+    expect(p.gTry(['rev-parse', '-q', '--verify', 'refs/heads/queue/A']).status).not.toBe(0);
+    expect(fs.existsSync(p.stateFile('A'))).toBe(false);
+    // Cut off in the cleanup: the record is written and the state is gone, but the branch is still there.
+    p.g(['branch', 'queue/A', tip]);
+    const c = p.run('merge', 'A', '--resume', '--scratchpad', scratch);
+    expect(c.out).toContain('A is done; nothing to resume.');
+    expect(c.code).toBe(0);
+    expect(p.gTry(['rev-parse', '-q', '--verify', 'refs/heads/queue/A']).status).not.toBe(0);
   });
 });
 

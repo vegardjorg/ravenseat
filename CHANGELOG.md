@@ -76,6 +76,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The Quality and autonomy tab answers a question per card (does the work land right, how much runs without you, where does it stop on you), shows why tasks missed and the figures per class, and says which question categories can run without you; security, legal, database and delete questions are always kept manual.
 - Statistics, Quality and autonomy shows where faults were caught and which reviewers pay off as charts, and the checks table has time per catch and a verdict; the check load moved to Machine and health.
 - `pulse-check` and `show` start fewer git processes: the checks for tracks without an agent, silent and spinning tracks share one worktree list and one last commit per branch, and ask again as soon as git changes.
+- Other merges and queue commands wait less for a merge: the merge lock is released before new tracks are started and old branches are cleaned up, and the time log is read before the queue lock.
 
 ### Hardened
 - With another client recorded as the host, the cost and activity readers and the default mission text follow that host and read nothing in Claude's format, while the guard hooks keep reading their own Claude payload.
