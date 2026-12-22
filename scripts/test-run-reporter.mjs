@@ -57,6 +57,8 @@ export function countTests(testModules) {
  */
 const FILE_WORDS = { started: 'file started', done: 'file done', red: 'red test in' };
 export const fileLine = (what, file) => `test:guards: ${FILE_WORDS[what]}: ${file}`;
+/** Such a line as it is printed. The red one starts on a line of its own: text without a newline before it must never hide it. */
+export const fileText = (what, file) => `${what === 'red' ? '\n' : ''}${fileLine(what, file)}\n`;
 /** The { what, file } of such a line, or null. Pure. */
 export function fileLineOf(line) {
   const m = /^test:guards: (file started|file done|red test in): (.+)$/.exec(line);
@@ -65,17 +67,21 @@ export function fileLineOf(line) {
 
 /** How often a full run's open row gets its time and files done. */
 const OPEN_ROW_MS = 5_000;
+/** How often test:guards looks for an unhandled error: vitest gives a reporter those only at the end, which a hang never reaches. */
+const UNHANDLED_MS = 1_000;
 
 export default class TestRunReporter {
   /**
    * Without options (vitest.config.mjs) it only counts. scripts/test-phases.mjs gives the main suite of a full run:
    * `openRow` (the fields of its open row, scripts/test-runs.mjs openRun), `watchOverload` (stop the run on an overloaded
    * machine, scripts/test-load.mjs overloadWatch) and `onOverload(state)` (called once). `log`, `now` and `timers`: tests.
-   * `sayFiles(line)` prints each test file's start and end (fileLine): on for test:guards (RAVENSEAT_TEST_SAY_FILES=1).
+   * `sayFiles(text)` prints each test file's start, end and first red test (fileText): on for test:guards
+   * (RAVENSEAT_TEST_SAY_FILES=1).
    */
-  constructor({ openRow = null, watchOverload = false, onOverload = () => {}, log = { root: ROOT }, now = Date.now, timers = { setInterval, clearInterval }, sayFiles = process.env.RAVENSEAT_TEST_SAY_FILES === '1' ? (l) => process.stdout.write(`${l}\n`) : null } = {}) {
+  constructor({ openRow = null, watchOverload = false, onOverload = () => {}, log = { root: ROOT }, now = Date.now, timers = { setInterval, clearInterval }, sayFiles = process.env.RAVENSEAT_TEST_SAY_FILES === '1' ? (text) => process.stdout.write(text) : null } = {}) {
     this.sayFiles = sayFiles;
     this.redFiles = new Set();
+    this.unhandledTimer = null;
     this.now = now;
     this.timers = timers;
     this.t0 = now();
@@ -103,6 +109,10 @@ export default class TestRunReporter {
 
   onTestRunStart(specifications) {
     this.total = (specifications ?? []).length;
+    if (this.sayFiles) {
+      this.unhandledTimer = this.timers.setInterval(() => this.sayUnhandled(), UNHANDLED_MS);
+      this.unhandledTimer?.unref?.();
+    }
     if (!this.openRow) return;
     this.open = openRun({ ...this.openRow, run_s: 0, files_done: 0, files_total: this.total }, this.log);
     this.timer = this.timers.setInterval(() => this.open?.update({ run_s: this.runSec(), files_done: this.done }), OPEN_ROW_MS);
@@ -117,7 +127,7 @@ export default class TestRunReporter {
   onTestModuleEnd(module) {
     if (!this.overload?.state()) this.done++;
     this.ownErrors(module, module);
-    this.sayFiles?.(fileLine('done', this.fileOf(module)));
+    this.sayFiles?.(fileText('done', this.fileOf(module)));
   }
 
   /** A suite's own errors are its hooks' (beforeAll, afterAll); a test that failed in it has its own result. */
@@ -147,13 +157,26 @@ export default class TestRunReporter {
     return path.relative(this.vitest?.config?.root ?? ROOT, String(module?.moduleId ?? 'unknown')).replace(/\\/g, '/');
   }
 
+  /** Once per file. */
+  sayRed(file) {
+    if (!this.sayFiles || this.redFiles.has(file)) return;
+    this.redFiles.add(file);
+    this.sayFiles(fileText('red', file));
+  }
+
+  /** An unhandled error makes the run red too (vitest names the file it came from, when it knows it). */
+  sayUnhandled() {
+    try {
+      for (const e of this.vitest?.state?.getUnhandledErrors?.() ?? []) this.sayRed(e?.VITEST_TEST_PATH ? this.fileOf({ moduleId: e.VITEST_TEST_PATH }) : 'no file known (unhandled)');
+    } catch {
+      // error-ignored: the run's own exit code still says it
+    }
+  }
+
   /** One failure into the overload watch; the one that makes it an overload stops the run. */
   failed(module, errors) {
     const file = this.fileOf(module);
-    if (this.sayFiles && !this.redFiles.has(file)) {
-      this.redFiles.add(file);
-      this.sayFiles(fileLine('red', file));
-    }
+    this.sayRed(file);
     if (!this.overload) return;
     if (!this.overload.failed(file, errors)) return;
     this.stop();
@@ -165,7 +188,7 @@ export default class TestRunReporter {
    * next one's files anyway, so each of those is stopped too.
    */
   onTestModuleQueued(module) {
-    this.sayFiles?.(fileLine('started', this.fileOf(module)));
+    this.sayFiles?.(fileText('started', this.fileOf(module)));
     if (this.overload?.state()) this.stop();
   }
 
@@ -188,6 +211,9 @@ export default class TestRunReporter {
   }
 
   onTestRunEnd(testModules, unhandledErrors) {
+    if (this.unhandledTimer) this.timers.clearInterval(this.unhandledTimer);
+    this.unhandledTimer = null;
+    if (this.sayFiles) this.sayUnhandled();
     try {
       const counts = countTests(testModules);
       const out = process.env.RAVENSEAT_TEST_RUN_OUT;

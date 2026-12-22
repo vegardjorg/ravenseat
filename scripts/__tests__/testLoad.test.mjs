@@ -376,6 +376,43 @@ describe('test:guards: a real step that stands still (GUARDS-STALL-1)', () => {
     const pid = Number(fs.readFileSync(path.join(dir, 'pid'), 'utf8'));
     expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
   });
+
+  it('a real node --test run: each file has its lines, and a red file behind a hanging one is known, so nothing runs again', async () => {
+    const { guardTestsStep, runStep, runSteps } = await import('../test-phases.mjs');
+    const dir = rootWith(null);
+    const testFile = (name, body) => {
+      const f = path.join(dir, `${name}.test.mjs`);
+      fs.writeFileSync(f, `import { test } from 'node:test';\n${body}\n`);
+      return f;
+    };
+    const green = testFile('green', "test('fine', () => {});");
+    const hangs = testFile('hangs', "test('hangs', () => new Promise(() => setInterval(() => {}, 1000)));");
+    // Its last words have no newline: they must not hide the line after them.
+    const red = testFile('red', "test('a todo is not red', { todo: true }, () => { throw new Error('todo'); });\ntest('red', () => { process.stdout.write('no newline'); throw new Error('boom'); });");
+    async function go(files) {
+      const written = [];
+      const lines = [];
+      let starts = 0;
+      const run = (s) => (starts++, runStep(s, { silenceMs: 5000, write: (_, d) => written.push(d) }));
+      const code = await runSteps([guardTestsStep(files)], { run, say: (l) => lines.push(l) });
+      const said = written.join('').split(/\r?\n/).filter((l) => l.startsWith('test:guards: '));
+      return { code, starts, last: lines.at(-1), has: (what, name) => said.some((l) => l.startsWith(`test:guards: ${what}: `) && l.endsWith(`/${name}.test.mjs`)) };
+    }
+    const sendsEnd = Number(process.versions.node.split('.')[0]) > 20; // Node 20 gives no end of a file
+
+    const both = await go([green, red]);
+    expect(both).toMatchObject({ code: 1, starts: 1 });
+    for (const name of ['green', 'red']) {
+      expect(both.has('file started', name), name).toBe(true);
+      if (sendsEnd) expect(both.has('file done', name), name).toBe(true);
+    }
+    expect([both.has('red test in', 'red'), both.has('red test in', 'green')]).toEqual([true, false]);
+
+    if (!sendsEnd) return; // there a red file behind a hanging one gives no event at all
+    const behind = await go([hangs, red]);
+    expect(behind).toMatchObject({ code: 1, starts: 1 });
+    expect(behind.last).toMatch(/RED in .*: a red test in .*red\.test\.mjs, then no output for \d+ s \(still running: .*hangs\.test\.mjs\)/);
+  });
 });
 
 // SUITE-OVERLOAD-1 r1 (review M1): the real gates.mjs --full on a small repo whose test command is a declared wrapper that

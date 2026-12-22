@@ -57,7 +57,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CONSISTENCY_TESTS, devRepoRefusal, upperDrive } from './test-changed.mjs';
 import { overloadLine, overloadText, poolFor, poolLine, poolReason, timeLimitOnly } from './test-load.mjs';
 import { heavyE2eExcludes, PHASE_EXCLUDE, sequencerClass } from './test-sequencer.mjs';
-import { fileLine, fileLineOf } from './test-run-reporter.mjs';
+import { fileLineOf, fileText } from './test-run-reporter.mjs';
 import { appendFileTimes, appendRun, fileTimesRow, freeMemorySampler } from './test-runs.mjs';
 import { createRequire } from 'node:module';
 
@@ -621,6 +621,10 @@ export function guardTestsStep(files) {
  * GUARDS-STALL-1: a node --test reporter that says when each test file starts, is done, and has a red test (a todo case is
  * none), in the lines of scripts/test-run-reporter.mjs fileLine. node --test gives a file as a test of its own, named by
  * its path. Node 20 sends no end of a file, so there every started file counts as running.
+ * node --test holds a file's results (test:fail too) back while a file before it still runs, so a red file behind a hanging
+ * one is known only by its own end: test:complete with passed false, which is never held back.
+ * Not known here: a red test in a file that hangs itself, when a file before it hangs too, or when it blocks its thread
+ * before the result is sent. Node gives no event for those.
  */
 export default async function* guardFileLines(source) {
   const slashed = (p) => String(p).replace(/\\/g, '/');
@@ -629,12 +633,13 @@ export default async function* guardFileLines(source) {
     if (!data?.file) continue;
     const file = slashed(path.relative(ROOT, data.file));
     const isFile = data.nesting === 0 && slashed(data.file).endsWith(slashed(data.name)) && /\.test\.[cm]?js$/.test(data.name);
-    if (type === 'test:dequeue' && isFile) yield `${fileLine('started', file)}\n`;
-    else if (type === 'test:complete' && isFile) yield `${fileLine('done', file)}\n`;
-    else if (type === 'test:fail' && data.todo === undefined && !red.has(file)) {
+    const isRed = type === 'test:fail' || (type === 'test:complete' && data.details?.passed === false);
+    if (isRed && data.todo === undefined && data.skip === undefined && !red.has(file)) {
       red.add(file);
-      yield `${fileLine('red', file)}\n`;
+      yield fileText('red', file);
     }
+    if (type === 'test:dequeue' && isFile) yield fileText('started', file);
+    else if (type === 'test:complete' && isFile) yield fileText('done', file);
   }
 }
 
@@ -647,14 +652,28 @@ export const SILENCE_MS = 120_000;
 export const STALLED_EXIT = 3;
 
 /**
+ * Ends a step's process tree (lib/treeRun.js killTree) and says whether that worked: false when taskkill gave an error, as
+ * then a process of it may live on without holding the pipes. `platform` and `run` (spawnSync): for the tests.
+ */
+export function endTree(pid, { platform = process.platform, run = spawnSync } = {}) {
+  let ok = true;
+  require('../plugin/scripts/orchestrator/lib/treeRun.js').killTree(pid, platform, (...a) => {
+    const r = run(...a);
+    ok = r?.status === 0;
+    return r;
+  });
+  return ok;
+}
+
+/**
  * GUARDS-STALL-1: one step as a child process, its output passed on as it comes. After `silenceMs` without any, its process
  * tree is ended: the child runs under lib/treeRun.js's guard in a group of its own, as gates.mjs starts a gate command, so
- * the kill reaches all of it and only it, and nothing of it outlives this script. The tree counts as ended when its pipes
- * close; when they do not within the grace time, `stalled.ended` is false.
+ * the kill reaches all of it and only it, and nothing of it outlives this script. The tree counts as ended when the kill
+ * worked (endTree) and its pipes close within the grace time after it; otherwise `stalled.ended` is false.
  * Gives { code, redIn, stalled }: the exit code, the first file with a red test (fileLine), and null or
  * { sec, where, ended }. `start`, `kill`, `timers`, `now` and `write`: for the tests.
  */
-export function runStep(step, { silenceMs = SILENCE_MS, start = spawn, kill = null, timers = { set: setTimeout, clear: clearTimeout }, now = Date.now, write = (stream, d) => stream.write(d) } = {}) {
+export function runStep(step, { silenceMs = SILENCE_MS, start = spawn, kill = endTree, timers = { set: setTimeout, clear: clearTimeout }, now = Date.now, write = (stream, d) => stream.write(d) } = {}) {
   const TR = require('../plugin/scripts/orchestrator/lib/treeRun.js');
   return new Promise((resolve) => {
     const options = guardsSpawnOptions();
@@ -666,7 +685,9 @@ export function runStep(step, { silenceMs = SILENCE_MS, start = spawn, kill = nu
     let stalled = null;
     let timer = null;
     let exited = false;
+    let over = false;
     const end = (code) => {
+      over = true;
       timers.clear(timer);
       resolve({ code, redIn, stalled });
     };
@@ -682,15 +703,22 @@ export function runStep(step, { silenceMs = SILENCE_MS, start = spawn, kill = nu
     const silent = () => {
       const where = running.size ? `still running: ${[...running].join(', ')}` : last ? `last line: ${last}` : 'no line yet';
       stalled = { sec: Math.round((now() - quietFrom) / 1000), where, ended: true };
+      if (kill(child.pid) === false) stalled.ended = false;
+      // Only now: the kill is synchronous and may take longer than the grace time itself.
+      if (over) return;
       giveUp(() => {
         stalled.ended = false;
         end(null);
       });
-      (kill ?? TR.killTree)(child.pid);
+    };
+    // One turn of the event loop before the kill: when this process stood still itself (a sleeping machine), the step's
+    // output or its exit code is waiting unread, and either one means it did not stand still.
+    const look = () => {
+      timer = timers.set(silent, 0);
     };
     const arm = () => {
       timers.clear(timer);
-      timer = timers.set(silent, silenceMs);
+      timer = timers.set(look, silenceMs);
     };
     const follow = (stream, to) => {
       let rest = '';
@@ -794,11 +822,11 @@ export async function runSteps(steps, { run, now = Date.now, say = console.log }
       r = await run(s);
     }
     if (noVerdict(r)) {
-      const why = r.stalled.ended ? '' : '; its processes could not be ended, so it was not run again';
+      const why = r.stalled.ended ? '' : `; its processes could not be ended${note ? '' : ', so it was not run again'}`;
       say(`test:guards: STALLED: ${s.name} stood still${note ? ' twice' : ''}, ${quiet(r)}${why}. No verdict: not green and not a failed test, so run it again`);
       return STALLED_EXIT;
     }
-    if (r.stalled) note = `: a red test in ${r.redIn}, then ${quiet(r)}`;
+    if (r.stalled) note += `: a red test in ${r.redIn}, then ${quiet(r)}`;
     const code = r.stalled ? 1 : r.code;
     say(`test:guards: ${s.name} ${code === 0 ? 'green' : 'RED'} in ${((now() - t) / 1000).toFixed(1)} s${note}`);
     // A step's own exit 3 is red: only this function says STALLED_EXIT.

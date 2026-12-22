@@ -11,8 +11,10 @@ import { describe, expect, it } from 'vitest';
 import { ORCH, readScripts, storeRegisterOnce } from '../lib/storeRegisterScan.mjs';
 import { checkStoreRegister, STORE_REGISTER_FLAG } from '../precheck-guards.mjs';
 import { CONSISTENCY_TESTS } from '../test-changed.mjs';
-import guardFileLines, { CONSISTENCY_LABEL, consistencyFiles, GUARD_REGISTER_TESTS, guardExtraSteps, guardTestsStep, longestFirst, measuredTime, phaseCounts, phaseOutput, redCauseText, redteamScriptFiles, runPhases, runStep, runSteps, SILENCE_MS, slowTimes, STALLED_EXIT, verdictLine } from '../test-phases.mjs';
-import { fileLine } from '../test-run-reporter.mjs';
+import guardFileLines, { CONSISTENCY_LABEL, consistencyFiles, endTree, GUARD_REGISTER_TESTS, guardExtraSteps, guardTestsStep, longestFirst, measuredTime, phaseCounts, phaseOutput, redCauseText, redteamScriptFiles, runPhases, runStep, runSteps, SILENCE_MS, slowTimes, STALLED_EXIT, verdictLine } from '../test-phases.mjs';
+import { LIB_TESTS, RULE_TESTS, SIGN_DIRS } from '../test-pools.mjs';
+import { fileLine, fileText } from '../test-run-reporter.mjs';
+import { e2eCandidates } from '../test-sequencer.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SRC = fs.readFileSync(path.join(ROOT, 'scripts', 'test-phases.mjs'), 'utf8');
@@ -206,7 +208,19 @@ describe('test:guards: a step that stands still (GUARDS-STALL-1)', () => {
     expect(r.lines.at(-1)).toMatch(/RED in 0\.0 s: a red test in tests\/a\.test\.mjs, then no output for 120 s/);
   });
 
-  /** A fake child process and a fake clock for runStep. `onKill(child)`: what the kill does. */
+  it('the second run stands still after a red test: red, and the line tells of both runs', async () => {
+    const r = await go(still(), { ...still(), redIn: 'tests/b.test.mjs' });
+    expect(r).toMatchObject({ code: 1, starts: 2 });
+    expect(r.lines.at(-1)).toMatch(/RED in 0\.0 s, on its second run: the first stood still for 120 s: a red test in tests\/b\.test\.mjs, then no output for 120 s/);
+  });
+
+  it('the first run was ended, the second one cannot be: stalled twice, and it never says that it was not run again', async () => {
+    const r = await go(still(), still({ ended: false }));
+    expect(r).toMatchObject({ code: STALLED_EXIT, starts: 2 });
+    expect(r.lines.at(-1)).toMatch(/STALLED: the fake step stood still twice, .*; its processes could not be ended\. No verdict/);
+  });
+
+  /** A fake child process and a fake clock for runStep. `onKill(child, take)`: what the kill does; `take(ms)`: its time. */
   function fakeStep({ onKill = (c) => c.emit('close', null) } = {}) {
     const child = Object.assign(new EventEmitter(), { pid: 4711, stdout: new EventEmitter(), stderr: new EventEmitter() });
     for (const s of [child.stdout, child.stderr]) Object.assign(s, { setEncoding() {}, destroy() {} });
@@ -222,10 +236,12 @@ describe('test:guards: a step that stands still (GUARDS-STALL-1)', () => {
     const started = [];
     const result = runStep({ name: 'x', args: ['a.mjs'], env: { EXTRA: '1' } }, {
       start: (...a) => (started.push(a), child),
-      kill: (pid) => (killed.push(pid), onKill(child)),
+      kill: (pid) => (killed.push(pid), onKill(child, (ms) => (clock += ms))),
       timers, now: () => clock, write: (s, d) => written.push(d),
     });
-    return { child, wait, killed, written, started, result };
+    /** The whole limit without output, and the one turn after it in which waiting output would be read. */
+    const silence = () => (wait(SILENCE_MS), wait(0));
+    return { child, wait, silence, killed, written, started, result };
   }
 
   it('runStep: output re-arms the limit; at the limit of silence it ends the process tree it started and names the files still running', async () => {
@@ -237,6 +253,7 @@ describe('test:guards: a step that stands still (GUARDS-STALL-1)', () => {
     f.wait(SILENCE_MS - 1);
     expect(f.killed).toEqual([]);
     f.wait(1);
+    f.wait(0);
     expect(f.killed).toEqual([4711]);
     expect(await f.result).toEqual({ code: null, redIn: null, stalled: { sec: SILENCE_MS / 1000, where: 'still running: tests/b.test.mjs', ended: true } });
     expect(f.written.join('')).toContain('some text without an end');
@@ -251,9 +268,47 @@ describe('test:guards: a step that stands still (GUARDS-STALL-1)', () => {
   it('runStep: no file named: the last line it wrote; a red test is remembered; the pipes that stay open mean the tree was not ended', async () => {
     const f = fakeStep({ onKill: () => {} });
     f.child.stdout.emit('data', `${fileLine('started', 'a')}\n${fileLine('red', 'a')}\n${fileLine('done', 'a')}\nlast words\n`);
-    f.wait(SILENCE_MS);
+    f.silence();
     f.wait(60_000);
     expect(await f.result).toMatchObject({ redIn: 'a', stalled: { where: 'last line: last words', ended: false } });
+  });
+
+  it('runStep: a kill slower than the grace time is still a kill that worked: the grace time starts after it', async () => {
+    const f = fakeStep({ onKill: (c, take) => void take(12_000) });
+    f.silence();
+    f.wait(0); // the timers that are due come before the pipes' close is read
+    f.child.emit('close', null);
+    expect((await f.result).stalled).toMatchObject({ ended: true });
+  });
+
+  it('a kill that did not work means not ended, also when the pipes close (a process of it may live on without them)', async () => {
+    const f = fakeStep({ onKill: (c) => (c.emit('close', null), false) });
+    f.silence();
+    expect((await f.result).stalled).toMatchObject({ ended: false });
+    const taskkill = (status) => endTree(4711, { platform: 'win32', run: () => ({ status }) });
+    expect([taskkill(0), taskkill(128), taskkill(1)]).toEqual([true, false, false]);
+  });
+
+  it('runStep: output or an exit code that waited unread at the limit (this process stood still itself) counts: no kill', async () => {
+    const f = fakeStep();
+    f.wait(SILENCE_MS);
+    f.child.stdout.emit('data', 'it was working\n');
+    f.wait(0);
+    expect(f.killed).toEqual([]);
+    f.wait(SILENCE_MS);
+    f.child.emit('exit', 1);
+    f.child.emit('close', 1);
+    f.wait(0);
+    expect(await f.result).toEqual({ code: 1, redIn: null, stalled: null });
+    expect(f.killed).toEqual([]);
+  });
+
+  it('runStep: a red test is seen also after text without a newline', async () => {
+    const f = fakeStep();
+    f.child.stdout.emit('data', 'dots without an end...');
+    f.child.stdout.emit('data', fileText('red', 'tests/a.test.mjs'));
+    f.silence();
+    expect(await f.result).toMatchObject({ redIn: 'tests/a.test.mjs' });
   });
 
   it('runStep: a step that ends by itself gives its exit code, and one that cannot start is red', async () => {
@@ -287,10 +342,22 @@ describe('test:guards: a step that stands still (GUARDS-STALL-1)', () => {
     const events = [at('test:enqueue', 'tests/guards/a.test.mjs'), at('test:dequeue', 'tests/guards/a.test.mjs'), at('test:dequeue', 'a test in it'), at('test:fail', 'todo case', { todo: true }), at('test:fail', 'a test in it'), at('test:fail', 'tests/guards/a.test.mjs'), at('test:complete', 'a test in it'), at('test:complete', 'tests/guards/a.test.mjs')];
     const out = [];
     for await (const l of guardFileLines(events)) out.push(l);
-    expect(out).toEqual(['started', 'red', 'done'].map((what) => `${fileLine(what, 'tests/guards/a.test.mjs')}\n`));
+    expect(out).toEqual(['started', 'red', 'done'].map((what) => fileText(what, 'tests/guards/a.test.mjs')));
     const args = guardTestsStep(['tests/guards/a.test.mjs']).args;
     expect(args[0]).toBe('--test');
     expect(args.some((a) => a.startsWith('--test-reporter=file:') && a.endsWith('test-phases.mjs'))).toBe(true);
+  });
+
+  it('a red file behind one that hangs: node --test holds its test:fail back, so its end with passed false is the red line', async () => {
+    const at = (type, f, more = {}) => ({ type, data: { name: `tests/guards/${f}.test.mjs`, nesting: 0, file: path.join(ROOT, 'tests', 'guards', `${f}.test.mjs`), ...more } });
+    const end = (f, passed, more = {}) => at('test:complete', f, { details: { passed }, ...more });
+    const out = [];
+    // The order of a real run (a hangs, b is red): testLoad.test.mjs runs one.
+    for await (const l of guardFileLines([at('test:dequeue', 'a'), at('test:dequeue', 'b'), end('b', false)])) out.push(l);
+    expect(out).toEqual([fileText('started', 'tests/guards/a.test.mjs'), fileText('started', 'tests/guards/b.test.mjs'), fileText('red', 'tests/guards/b.test.mjs'), fileText('done', 'tests/guards/b.test.mjs')]);
+    out.length = 0;
+    for await (const l of guardFileLines([end('a', true), end('b', false, { name: 'a todo', todo: true }), end('b', false, { name: 'a skip', skip: true })])) out.push(l);
+    expect(out).toEqual([fileText('done', 'tests/guards/a.test.mjs')]);
   });
 });
 
@@ -300,6 +367,12 @@ describe('vitest.config.mjs reads the test files in parallel, before the lists t
     const read = config.indexOf('await Promise.all(Array.from({ length: READERS }');
     expect(read).toBeGreaterThan(0);
     expect(read).toBeLessThan(config.indexOf('const UNIT_FILES ='));
+  });
+
+  it('the parallel read names the files as testFilesIn looks them up (folder/file), so none falls back to a read of its own', () => {
+    const read = new Set(e2eCandidates(ROOT));
+    for (const dir of [...SIGN_DIRS, RULE_TESTS, LIB_TESTS])
+      for (const f of fs.readdirSync(path.join(ROOT, dir)).filter((x) => /\.test\.(ts|mjs)$/.test(x))) expect(read.has(`${dir}/${f}`), `${dir}/${f}`).toBe(true);
   });
 });
 
