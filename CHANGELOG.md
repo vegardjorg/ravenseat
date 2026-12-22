@@ -54,6 +54,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Reading an environment variable or a file with a static.NET getter in PowerShell no longer asks for approval as a write; `ravenseat doctor` says when a client is installed but this session's PATH is older than the install
 - The read guard no longer trims a file with binary content, and it judges a link by the file it leads to, so a link to CLAUDE.md is denied like CLAUDE.md itself.
 - A HIGH from one review client is no longer lost or closed when another client's report of the same reviewer uses the same code or is clean; also, automatic QA is offered and run only with a command set, a plain silent pulse stays one line, a report from before a restart is not taken as new, and the base gate runs `{ cmd, paths }` rows
+- The warning about a done command that checks nothing now reads `&&` chains around a pipe correctly and no longer appears when `pipefail` is set.
+- An automatic batch merge no longer stops when its lock file is busy for a moment; it goes on while the lock is still its own, and the log names the error code.
+- A queue agent that removes a temporary file and then reads a queue file on the same line is no longer refused.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.
@@ -73,6 +76,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The gate gives no verdict (exit 3, never green or red) when a test wrapper stops itself on an overloaded machine, so the run can be repeated without a search for a culprit; a second such stop in a row on the same code is red.
 - Board.key setting: the board keeps its key across restarts by default, so open tabs keep working; agents can neither read nor write the stored key; session gives a new key on every start, off turns the key off (doctor warns).
 - The CONTROL FILES CHANGED warning at receive shows which lines changed in `queue.config.json`, `.claude/settings.local.json` and `CLAUDE.local.md` since the track started; a file that holds a secret is never copied or shown.
+- The Statistics tab shows cost by number of fix rounds with the top causes, how build agents start, cost per task in each class, effort compared inside a class only, thinking in USD, files added to running tasks, and the top guard rules first.
 
 ### Changed
 - Board Settings shows each setting with its name, control and one short line, the rest of the help behind its "?" button, and the rows appear at once while the tidy count fills in after.

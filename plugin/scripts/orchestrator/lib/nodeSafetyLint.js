@@ -482,6 +482,7 @@ function dateFindings(b, push) {
  * an isFinite/isNaN check at the block's own level? Then the statements between never saw the bad value. A name only
  * assigned here (`t = `, `this.t = `) may be read by a call in between, so it keeps the short window. `x`: the name as
  * a regular expression source; `from`: just past the value.
+ * Known limit: the text order is read, so a hoisted function written below the check but called above it is missed.
  */
 function checkedAtFirstUse(b, pos, from, x) {
   if (!new RegExp(`\\b(?:const|let|var)\\s+${x}\\s*=(?!=)[^;]*$`).test(b.slice(Math.max(0, pos - 300), pos))) return false;

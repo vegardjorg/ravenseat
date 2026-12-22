@@ -108,6 +108,35 @@ describe('doneWhenWarning', () => {
       expect(DC.doneWhenWarning('T-6', cmd), cmd).toMatch(/fails without saying why/);
   });
 
+  // Review rest of EX-S20: every command that only gives text, and every way to write an inverted grep.
+  it('grep -v is the check itself after a command that gives text, and a filter after any other', () => {
+    for (const first of ['cat a.txt', 'git status', 'ls dist', 'find dist', 'printf x', 'head -5 a.txt', 'tail -5 a.txt'])
+      expect(DC.doneWhenWarning('T-7', `${first} | grep -v x`), first).toBeNull();
+    for (const last of ['egrep -v x', 'fgrep -v x', 'grep --invert-match x'])
+      expect(DC.doneWhenWarning('T-7', `npm test | ${last}`), last).toMatch(/^WARNING T-7: done command checks nothing \(/);
+    // Fixed text is no check at all, whatever reads it.
+    expect(DC.doneWhenWarning('T-7', 'echo x | grep -v y')).toMatch(/checks nothing/);
+    // Quiet as well as inverted: its exit code does decide, so only the missing reason is warned about.
+    expect(DC.doneWhenWarning('T-7', 'npm test | grep -qv x')).toMatch(/fails without saying why \(grep -qv x\)/);
+  });
+
+  it('reads a pipe in an && chain by its own first command, not by the first word of the chain', () => {
+    for (const cmd of ['echo start && npm test | grep -v noise', '(echo start && npm test) | grep -v noise', '(npm test && echo ok) | grep -v noise', 'echo start && npm test | sed s/a/b/'])
+      expect(DC.doneWhenWarning('T-8', cmd), cmd).toMatch(/^WARNING T-8: done command checks nothing \(/);
+    // The text command feeds the grep, or a check outside the pipe decides.
+    for (const cmd of ['cd app && git diff --name-only | grep -v docs', 'npm test | tee log && npm run lint', 'cat a.txt && npm test'])
+      expect(DC.doneWhenWarning('T-8', cmd), cmd).toBeNull();
+  });
+
+  it('with pipefail the check before a pass-through decides; a no-op after || still masks it', () => {
+    for (const cmd of ['set -euo pipefail; npm test | tee log', 'set -o pipefail && npm test | grep -v noise'])
+      expect(DC.doneWhenWarning('T-9', cmd), cmd).toBeNull();
+    // A `;` inside the quotes is not read here, and the line says so: never "green whatever the code does".
+    expect(DC.doneWhenWarning('T-9', 'bash -c "set -o pipefail; npm test | tee log"')).toMatch(/could not be read here/);
+    for (const cmd of ['set -o pipefail; npm test | tee log || true', 'set -o pipefail; npm test; true'])
+      expect(DC.doneWhenWarning('T-9', cmd), cmd).toMatch(/^WARNING T-9: done command checks nothing \(/);
+  });
+
   it('is a warning only: doneWhenErrors still accepts these commands', () => {
     expect(DC.doneWhenErrors({ done_when: 'true' })).toEqual([]);
     expect(DC.doneWhenErrors({ done_when: 'grep -q x a.js' })).toEqual([]);

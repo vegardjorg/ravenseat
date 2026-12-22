@@ -92,6 +92,8 @@ describe('readTrim: untouched calls', () => {
     expect(plan('/r/latest', 9000, { realPath: '/r/logs/big.log' })).toMatchObject({ kind: 'long', tail: false });
     // both are noise: trimmed, from the end the target's kind asks for
     expect(plan('/r/alias/big.log', 1500, { realPath: '/r/logs/big.log' })).toMatchObject({ kind: 'noise', tail: true });
+    expect(plan('/r/package-lock.json', 1500, { realPath: '/r/logs/big.log' })).toMatchObject({ kind: 'noise', offset: 1101, tail: true });
+    expect(plan('/r/latest.log', 1500, { realPath: '/r/package-lock.json' })).toMatchObject({ kind: 'noise', offset: 1, tail: false });
   });
 
   it('assessBoth: the real path adds a denial, never removes one', () => {

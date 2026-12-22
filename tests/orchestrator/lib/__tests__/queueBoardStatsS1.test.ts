@@ -867,6 +867,36 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
       expect(document.activeElement).toBe(button);
     });
 
+    // The other CSS.escape sites a name reaches through a variable. guardTable and rolesModelsCard only look up the
+    // fixed words in their own source (prev, next, role, model, effort), so no other name can get there.
+    it('choosing a tab and refocusing the window picker also find a name with a quote, a bracket or a backslash', () => {
+      const name = 'a"]b\\c';
+      const fnText = (fn: string) => new RegExp(`\\r?\\nfunction ${fn}\\([\\s\\S]*?\\r?\\n}\\r?\\n`).exec(statSource)![0];
+      const root = document.createElement('div');
+      root.innerHTML =
+        '<div class="stat-tabs"><button type="button" role="tab">x</button></div><div class="stat-panel" hidden></div><div class="stat-window"><button type="button">7d</button></div>';
+      const [tab, days] = [...root.querySelectorAll('button')];
+      const panel = root.querySelector('.stat-panel') as HTMLElement;
+      tab.setAttribute('data-tab', name);
+      panel.setAttribute('data-tab', name);
+      days.setAttribute('data-days', name);
+      document.body.append(root);
+
+      const fitted: unknown[] = [];
+      // eslint-disable-next-line no-new-func
+      new Function('STAT_TABS', 'STAT_TAB_KEY', 'keptInStore', 'fitCharts', 'statTabMem', `${fnText('chooseStatTab')}\nreturn chooseStatTab;`)(
+        [{ key: name }], 'k', () => true, (p: unknown) => fitted.push(p), null,
+      )(name, tab);
+      expect(document.activeElement).toBe(tab);
+      expect(fitted).toEqual([panel]);
+      expect(panel.hidden).toBe(false);
+
+      tab.blur();
+      // eslint-disable-next-line no-new-func
+      new Function('STAT_TABS', 'statFocusDays', `${fnText('refocusWindow')}\nreturn refocusWindow;`)([], name)(root);
+      expect(document.activeElement).toBe(days);
+    });
+
     it('focus moved on to something else (a blur with a relatedTarget) is not pulled back to the tab', () => {
       const root = page();
       const other = document.createElement('button');

@@ -107,11 +107,33 @@ const INVERTED_GREP = /^[ef]?grep\s(?:.*\s)?(?:-[A-Za-z]*v[A-Za-z]*|--invert-mat
 /** A first pipe stage that only gives text: a grep -v after it is the check itself, not a filter on a check's output. */
 const GIVES_TEXT = /^(?:cat|git|ls|find|echo|printf|head|tail)(?:\s|$)/;
 
-/** Does the last pipe stage only pass text on? `first` is the pipe's first stage, null when there is no pipe. */
+/** `set -o pipefail`, `set -euo pipefail`, `bash -o pipefail`: a failing check before the last pipe stage fails the pipe. */
+const PIPEFAIL = /\s-[A-Za-z]*o\s+pipefail\b/;
+
+/** Does the last pipe stage only pass text on? `first` is the commands that feed the pipe, null when there is no pipe. */
 function passesOn(word, first) {
   if (PASS_THROUGH.test(word)) return true;
   if (/^[gmn]?awk\s/.test(word)) return !/\bexit\b/.test(word);
-  return first != null && INVERTED_GREP.test(word) && !SILENT_FORMS.some((re) => re.test(word)) && !GIVES_TEXT.test(first);
+  return first != null && INVERTED_GREP.test(word) && !SILENT_FORMS.some((re) => re.test(word)) && !first.every((c) => GIVES_TEXT.test(c));
+}
+
+/** The text after the last `&&` that is outside quotes and groups (`(a && b) | c` is one part). */
+function lastAndPart(s) {
+  let quote = null;
+  let depth = 0;
+  let at = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (quote) quote = c === quote ? null : quote;
+    else if (c === '"' || c === "'") quote = c;
+    else if (c === '(' || c === '{') depth += 1;
+    else if (c === ')' || c === '}') {
+      // A group opened before this text (cut at a `;`): what came before the close was inside it.
+      if (depth) depth -= 1;
+      else at = 0;
+    } else if (!depth && s.startsWith('&&', i)) at = i + 2;
+  }
+  return s.slice(at).trim();
 }
 
 /**
@@ -152,8 +174,9 @@ function quietParts(cmd, depth = 0) {
  * The part that decides the exit code: the last `;` part, its last `||` alternative, its last pipe stage. When that is
  * a no-op (`npm test || true`, `npm test; true`, `X || exit 0`) or passes text on (`npm test | tee log`), the command is
  * green whatever the code does. Each is given as readPart reads it (the same reading as the quiet forms), with `sh -c`
- * opened, or as written when it cannot be read or starts with `!` (a negated no-op fails). `first` is the pipe's first
- * stage, null when there is no pipe.
+ * opened, or as written when it cannot be read or starts with `!` (a negated no-op fails). The pipe is the one in the
+ * last `&&` part; `first` is the commands of its first stage (more than one in a group), null when there is no pipe.
+ * `stage` is null after an `&&` without a pipe: the parts before it decide too.
  */
 function exitDecider(cmd, depth = 0) {
   const inner = (part) => (depth < 2 && !/^[({\s]*!/.test(part) ? readPart(part)?.inner : null);
@@ -163,11 +186,13 @@ function exitDecider(cmd, depth = 0) {
   // `{ a; b; }` ends with a part that only closes the group.
   const last = cmd.split(';').map((x) => x.trim()).filter((x) => x && !/^[)}\s]+$/.test(x)).pop() ?? '';
   const alt = last.split('||').pop().trim();
-  const stages = alt.split(/(?<!\|)\|(?!\|)&?/).map((x) => x.trim());
+  const part = lastAndPart(alt);
+  const stages = part.split(/(?<!\|)\|(?!\|)&?/).map((x) => x.trim());
+  if (stages.length === 1 && part !== alt) return { alt: word(alt), stage: null, first: null };
   const stage = stages[stages.length - 1];
   const nested = inner(stage);
   if (nested != null) return exitDecider(nested, depth + 1);
-  return { alt: word(alt), stage: word(stage), first: stages.length > 1 ? word(stages[0]) : null };
+  return { alt: word(alt), stage: word(stage), first: stages.length > 1 ? stages[0].split('&&').map((c) => word(c.trim())) : null };
 }
 
 /**
@@ -195,7 +220,9 @@ function doneWhenWarning(id, command, { packageJson = null, root = null } = {}) 
   if (noOp(cmd)) return nothing;
   // L1 (fix round 1): the exit code comes from the last part; a no-op or a pass-through there masks the check.
   const d = exitDecider(cmd);
-  if ((d.alt && noOp(d.alt)) || (d.stage && (noOp(d.stage) || passesOn(d.stage, d.first)))) return nothing;
+  // With pipefail the earlier stages decide too, so the last one masks nothing.
+  const masks = d.stage && !(d.first && PIPEFAIL.test(cmd)) && (noOp(d.stage) || passesOn(d.stage, d.first));
+  if ((d.alt && noOp(d.alt)) || masks) return nothing;
   // A command with `||` is taken to print its own reason (the no-op alternative is caught above).
   if (cmd.includes('||')) return null;
   const q = quietParts(cmd)[0];

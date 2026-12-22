@@ -2178,13 +2178,13 @@ const tempOf = (file) => `${file}.tmp-${process.pid}-${Date.now()}-${Math.random
 /**
  * BM-AUDIT-2 (P1-4.3): writes `text` whole to a temp file, then puts it in place with a rename (lib/stateFile.js
  * renameWithRetry: a Windows lock is retried), so a reader sees the old file or the new one, never half of one. The
- * temp file is removed on any failure.
+ * temp file is removed on any failure. `rename` (tests): renameWithRetry's options.
  */
-function writeWhole(file, text) {
+function writeWhole(file, text, rename) {
   const tmp = tempOf(file);
   try {
     fs.writeFileSync(tmp, text);
-    require('./stateFile.js').renameWithRetry(tmp, file);
+    require('./stateFile.js').renameWithRetry(tmp, file, rename);
   } finally {
     fs.rmSync(tmp, { force: true });
   }
@@ -2280,18 +2280,50 @@ function releaseAutoLock(folder, { pid = process.pid, name = AUTO_LOCK } = {}) {
   }
 }
 
-/** Moves the lock's time to now, only when this pid holds it (a long run stays under AUTO_STALE_MS per step). */
-function refreshAutoLock(folder, { pid = process.pid, now = Date.now(), name = AUTO_LOCK } = {}) {
+/**
+ * Moves the lock's time to now, only when this pid holds it (a long run stays under AUTO_STALE_MS per step), and says
+ * how it went (BATCH-LOCK-REFRESH-1: a lock file that was busy for a moment read as a lost lock and stopped the batch):
+ *   renewed: written. lost: no lock file, another pid's, or no lock in it.
+ *   kept: the write failed (`code`), and a fresh read still names this pid within AUTO_STALE_MS, so no run may take it.
+ *   stale: as kept, but its old time is past AUTO_STALE_MS (or no time), so another run may take it over.
+ *   unreadable: the file is there and cannot be read (`code`), so whose it is is not known.
+ * `rename` (tests): renameWithRetry's options. Never throws.
+ * @returns {{ state: 'renewed'|'lost'|'kept'|'stale'|'unreadable', code: string|null }}
+ */
+function renewAutoLock(folder, { pid = process.pid, now = Date.now(), name = AUTO_LOCK, rename } = {}) {
   const file = autoLockFile(folder, name);
+  /** { lock } when it is this pid's, else { stop }: the answer to give. */
+  const own = () => {
+    let text;
+    try {
+      text = fs.readFileSync(file, 'utf8');
+    } catch (e) {
+      return { stop: e?.code === 'ENOENT' ? { state: 'lost', code: null } : { state: 'unreadable', code: e?.code ?? null } };
+    }
+    try {
+      const lock = JSON.parse(text);
+      if (lock?.pid === pid) return { lock };
+    } catch {
+      // error-ignored: no lock in the file is not this pid's lock
+    }
+    return { stop: { state: 'lost', code: null } };
+  };
+  const before = own();
+  if (before.stop) return before.stop;
   try {
-    const lock = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (lock?.pid !== pid) return false;
-    writeWhole(file, JSON.stringify({ ...lock, at: new Date(now).toISOString() }));
-    return true;
-  } catch {
-    return false; // error-ignored: no lock of ours to refresh
+    writeWhole(file, JSON.stringify({ ...before.lock, at: new Date(now).toISOString() }), rename);
+    return { state: 'renewed', code: null };
+  } catch (e) {
+    const after = own();
+    if (after.stop) return after.stop;
+    const at = Date.parse(after.lock.at ?? '');
+    const fresh = Number.isFinite(at) && now - at <= AUTO_STALE_MS; // lockHolder's own rule
+    return { state: fresh ? 'kept' : 'stale', code: e?.code ?? null };
   }
 }
+
+/** renewAutoLock as true (written) or false, for a caller that needs no more. */
+const refreshAutoLock = (folder, o) => renewAutoLock(folder, o).state === 'renewed';
 
 /**
  * AUD-B6-3 (audit bolk 6, 2.6): releases this pid's lock when the process exits (process.exit, a die, the end of the
@@ -2818,6 +2850,7 @@ module.exports = {
   readAutoLock,
   takeAutoLock,
   releaseAutoLock,
+  renewAutoLock,
   refreshAutoLock,
   // AUD-B6-3: the lock holder's identity, the release on exit, the baseline stop and the landing of the tip
   lockAlive,

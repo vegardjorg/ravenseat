@@ -2036,12 +2036,14 @@ function tamperReason(command, o = {}) {
     );
   const denied = o.families ? deniedOf(o.families) : registerDenied();
   const state = stateWrite(forms, denied.nameRe);
+  const folder = o.dataFolder === undefined ? dataFolderSetting() : o.dataFolder;
+  const dir = state ? null : dirWrite(forms, denied.dirs, folder);
+  if ((state || dir) && readsApart(command, folder, o)) return null;
   if (state)
     return (
       `${state} is the queue's trusted state; a queue agent changes it only through the ravenseat commands, never with a ` +
       "shell write (queue.config.json is the owner's). Reading it is fine"
     );
-  const dir = dirWrite(forms, denied.dirs, o.dataFolder === undefined ? dataFolderSetting() : o.dataFolder);
   if (dir?.dir)
     return (
       `the ${dir.dir}/ folder of the data folder is the queue's trusted state; a queue agent changes it only through the ravenseat ` +
@@ -2054,6 +2056,32 @@ function tamperReason(command, o = {}) {
       'Name the path plainly, or write outside the data folder'
     );
   return null;
+}
+
+const PLAIN_LINE = /^[\w ./:*?;&-]+$/;
+const PLAIN_READER = /^(?:ls|cat|head|tail|wc|stat)$/;
+const PLAIN_WRITER = /^(?:rm|cp|mv|touch|mkdir)$/;
+
+/**
+ * STATE-GUARD-SEGMENTS-1: is a line refused as a whole only because an unrelated write stands beside a read of a queue
+ * file (`rm -f tmp.txt && ls .queue/issues`)? True only when the line is two or more commands joined by && or ;, has
+ * no other character than plain names, paths and globs (so no quote, pipe, redirect, variable or escape), each command
+ * starts with a plain reader or write word, no write command names the data folder or holds a glob (which can name it
+ * unseen), and tamperReason passes each command alone. Anything else keeps the refusal. No cd and no shell parsing.
+ * Limit: a write to a folder ABOVE the data folder (`rm -rf scripts`) passes here, as it does when run alone.
+ */
+function readsApart(command, folder, o) {
+  const line = String(command ?? '');
+  if (!PLAIN_LINE.test(line)) return false;
+  const parts = line.split(/&&|;/).map((p) => p.trim());
+  if (parts.length < 2) return false;
+  const data = new RegExp(dataFolderForms(folder).join('|'));
+  return parts.every((p) => {
+    const first = p.split(' ')[0];
+    if (p.includes('&') || !(PLAIN_READER.test(first) || PLAIN_WRITER.test(first))) return false;
+    if (PLAIN_WRITER.test(first) && (/[*?]/.test(p) || data.test(normalPaths(p.toLowerCase())))) return false;
+    return tamperReason(p, o) === null;
+  });
 }
 
 /**

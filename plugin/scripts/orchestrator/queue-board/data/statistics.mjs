@@ -129,7 +129,7 @@ export function statPart(data, name) {
     case 'flow':
       return {
         ...pick(d, ['windowDays', 'keyFigures', 'inOutPerDay', 'donePerDay', 'perClass', 'excluded', 'blockers', 'guards', 'prompts', 'dialogNights']),
-        sections: s(['windowDays', 'plans']),
+        sections: s(['windowDays', 'plans', 'filesAdded']),
       };
     case 'quality':
       return { ...pick(d, ['windowDays', 'flow']), sections: s(['windowDays', 'quality', 'autonomy', 'briefs']) };
@@ -250,22 +250,25 @@ export function sortTimeLogRows(all) {
   }
   // JAM-9c: stuck, the stuck sweep's automatic fixes (lib/stuckSweep.js stuckRow).
   const stuck = all.filter((r) => r?.event === 'stuck-fixed');
-  return { rows, events, guards, gates, compacts, redGates, trackGates, prompts, dialogs, stuck, decisions };
+  // STATS-INSIGHTS-2: the files added during a track and the automatic grants, as time and event (never the paths).
+  const files = all.filter((r) => r?.event === 'files-added' || r?.event === 'files-auto-granted').map((r) => ({ time: r.time, event: r.event }));
+  return { rows, events, guards, gates, compacts, redGates, trackGates, prompts, dialogs, stuck, decisions, files };
 }
 
 /**
  * ST-C-WINDOW-1: "Blockers" and "Guard decisions" over the page window (`windowDays`, the same as the other cards), no
  * longer a fixed 7 days. The shapes are unchanged: `blockers` as queueLogic.blockerSummary (the numbers of ravenseat
- * blockers), `guards` as lib/guardLog.js counts.
+ * blockers), `guards` as lib/guardLog.js counts, with the top rules as `byRule` (statisticsSections.guardRules).
  * @param {object} queue  the queue with its archived tasks
  * @param {object[]} guardRows  the guard rows of the time log (sortTimeLogRows().guards)
  * @param {{ now?: number, windowDays?: number }} o
  */
 export function windowedBlockersAndGuards(queue, guardRows, { now = Date.now(), windowDays = S.WINDOW_DAYS } = {}) {
   const days = Number(windowDays) > 0 ? Number(windowDays) : S.WINDOW_DAYS;
+  const from = now - days * 86_400_000;
   return {
     blockers: L.blockerSummary(queue, { now, days }),
-    guards: GL.counts(guardRows ?? [], { from: now - days * 86_400_000 }),
+    guards: { ...GL.counts(guardRows ?? [], { from }), byRule: SX.guardRules(guardRows, { from }) },
   };
 }
 
@@ -455,6 +458,8 @@ export function rolesAndModels({ events, rows, queue, orchestrator = null, from,
       }
     }
     const settingsOf = roleSettings({ events, rows, types, from, to, models: agentModels });
+    // STATS-INSIGHTS-2: the USD of the thinking and its share of the role's cost, beside the share of its output.
+    const thinking = SX.thinkingCost(events, { from, to, types });
     const rowsOut = list.map((p) => {
       const f = p.type === 'orchestrator' ? null : fix.get(p.type);
       const s = p.split;
@@ -466,6 +471,8 @@ export function rolesAndModels({ events, rows, queue, orchestrator = null, from,
         usd: p.usd,
         fix_rate: f ? fixRate(f.rounds, f.tasks) : null,
         thinking_pct: s?.tokens > 0 ? Math.round((s.thinking / s.tokens) * 100) : null,
+        thinking_usd: s?.tokens > 0 ? (thinking[p.type]?.usd ?? null) : null,
+        thinking_cost_pct: s?.tokens > 0 ? (thinking[p.type]?.pct ?? null) : null,
         ...(p.type === 'orchestrator' ? {} : settingsOf(p.type)),
         tokens: p.tokens,
       };
@@ -798,7 +805,7 @@ export function statisticsData(ctx) {
   /** The earlier read's sorted rows with the new ones after them (new arrays; the old cache is never changed). */
   function joinRows(old, add) {
     const out = {};
-    for (const k of ['rows', 'events', 'dialogs', 'guards', 'gates', 'compacts', 'redGates', 'trackGates', 'prompts', 'stuck', 'decisions'])
+    for (const k of ['rows', 'events', 'dialogs', 'guards', 'gates', 'compacts', 'redGates', 'trackGates', 'prompts', 'stuck', 'decisions', 'files'])
       out[k] = add[k].length ? [...(old[k] ?? []), ...add[k]] : (old[k] ?? []);
     out.error = null;
     return out;
@@ -914,6 +921,7 @@ export function statisticsData(ctx) {
         rows: log.rows,
         gateRows: log.gates ?? [],
         loadRows: (log.events ?? []).filter((r) => r?.event === 'load'),
+        fileRows: log.files ?? [],
         findings,
         observed: RL.forHost(jsonOrNull(RATE_FILE), { folder: path.dirname(RATE_FILE) }),
         cap: cap.cap,

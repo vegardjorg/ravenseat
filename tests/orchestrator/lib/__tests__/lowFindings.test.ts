@@ -79,6 +79,11 @@ describe('the rules the CLI and the review share', () => {
     for (const [cls, w] of Object.entries(LF.CLASS_WEIGHTS)) expect([cls, LF.weightOf(cls)]).toEqual([cls, w]);
     for (const cls of ['other', undefined, 'toString']) expect(LF.weightOf(cls)).toBe(1);
   });
+
+  it('numberOf reads the number of a row id, and gives 0 for a broken one', () => {
+    expect(LF.numberOf('L-12')).toBe(12);
+    for (const id of ['L-x', 'L-', '', null, undefined]) expect(LF.numberOf(id)).toBe(0);
+  });
 });
 
 describe('the state of the rest task or pack', () => {

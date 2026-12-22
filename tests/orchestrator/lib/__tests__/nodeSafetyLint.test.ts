@@ -117,6 +117,8 @@ describe('lintText: each rule', () => {
     expect(rules('const t = Date.parse(x);\nfoo();\nbar();\n')).toEqual(['1:date-parse-nan']);
     expect(rules(`let t = 0;\nt = Date.parse(x);\nfoo();\nbar();\n${guard}`)).toEqual(['2:date-parse-nan']);
     expect(rules('const t = Date.parse(x);\nfoo();\nbar();\nif (isNaN(t.x)) return;\n')).toEqual(['1:date-parse-nan']);
+    // known limit (checkedAtFirstUse): a hoisted function written below the check but called above it is missed
+    expect(rules(`const t = Date.parse(x);\nfoo();\nbar();\n${guard}function foo() { use(t); }\n`)).toEqual([]);
   });
 
   it('json-bom: the word BOM in a comment between the read and the parse is no strip', () => {
@@ -135,6 +137,9 @@ describe('lintText: each rule', () => {
     expect(out).toContain('const r = /\\/\\/ z/;');
     expect(out).not.toMatch(/isHeld|one|two/);
     expect(out.split('\n')).toHaveLength(text.split('\n').length);
+    // a template literal: "//" in its text stays, also after a ${...}; the comment after it goes
+    const tpl = 'const u = `http://x/${id}//y`; // isHeld\n';
+    expect(NS.blankComments(tpl)).toBe('const u = `http://x/${id}//y`;' + ' '.repeat(' // isHeld'.length) + '\n');
   });
 
   it('LINT-NODE-2 H3: date-parse-nan accepts a guarded re-assignment or ternary branch (the cli/cost.mjs shape)', () => {
