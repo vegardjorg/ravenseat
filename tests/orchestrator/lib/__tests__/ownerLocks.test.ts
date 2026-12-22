@@ -944,6 +944,10 @@ describe('OWNER-LATE-Q-1: a line answers a later question only when it or the as
     // A "?" inside a URL ends no sentence and makes nothing a question.
     expect(OC.lateNamed({ text: 'yes', key: 'k', asked: 'Q-3 see https://x.example/a?y=1 for it' }, 'q-3', null)).toBe(false);
     expect(OC.lateNamed({ text: 'yes', key: 'k', asked: 'Q-3 is at https://x.example/q?' }, 'q-3', null)).toBe(false);
+    // A URL that ends the status sentence does not join it to the question after it, also with a "?" of its own.
+    for (const url of ['https://x.example.', 'www.x.example.', '(https://x.example/a.)', 'https://x.example/q?'])
+      expect(OC.lateNamed({ text: 'yes', key: 'k', asked: `Q-3 is at ${url} Should we deploy?` }, 'q-3', null), url).toBe(false);
+    expect(OC.lateNamed({ text: 'yes', key: 'k', asked: 'Take https://x.example/a for Q-3?' }, 'q-3', null)).toBe(true);
     // The question sentence naming the id still answers it (OWNER-LATE-Q-1), also with a status sentence before it.
     expect(OC.lateNamed({ text: 'As recommend', key: 'k', asked: 'T-6 merged. T-7 needs two files: add them? Recommend: yes.' }, 'q-t-7-files', null)).toBe(true);
     expect(OC.lateNamed({ text: 'yes', key: 'k', asked: 'Go on with T-5.fixcap2?' }, 't-5.fixcap2', null)).toBe(true);

@@ -381,7 +381,8 @@ function questionTaskIds(id, q) {
  * it allowed) are kept. "" when there is none. A dotted id (T-5.fixcap2) is not cut: its dot has no space after it.
  */
 function askedQuestions(text) {
-  const own = ownWords(text).replace(/\b[a-z][\w+.-]*:\/\/\S*/gi, ' ').replace(/\bwww\.\S*/gi, ' ');
+  // A URL that ends in . ! or ? ends its sentence there ("see https://x.example. Go on?" is two), but never as a question.
+  const own = ownWords(text).replace(/\b(?:[a-z][\w+.-]*:\/\/|www\.)\S*/gi, (url) => (/[.!?][)\]"'»”’]*$/.test(url) ? ' . ' : ' '));
   return own
     .split(/(?<=[.!?])\s+|\r?\n+/)
     .filter((s) => /\?[)\]"'»”’]*$/.test(s.trim()))
