@@ -507,8 +507,8 @@ export function changedTest(x, kept, testPaths = []) {
 
 /** The paths a commit changes without deleting them; none when git gives no answer (then nothing closes on them). */
 export const keptPaths = (full, { run = git } = {}) =>
-  String(run(['diff-tree', '--no-commit-id', '--name-only', '-r', '-m', '--no-renames', '--diff-filter=d', full]) ?? '')
-    .split(/\r?\n/)
+  String(run(['diff-tree', '--no-commit-id', '--name-only', '-r', '-m', '--no-renames', '--diff-filter=d', '-z', full]) ?? '')
+    .split('\0')
     .filter(Boolean);
 
 /**
