@@ -1127,7 +1127,9 @@ const handScratch = () =>
 /**
  * OWNER-SHELL-1: where a hand run's worktree is or goes, read before the pick writes anything. A branch or worktree that
  * is already there is reused only at the attempt's base; anything else is `error`, one line, and nothing is picked.
- * @returns {{ wt: string, add: string[] | null, error: string | null }} add: the git arguments that make it, null = reuse
+ * A reused worktree with uncommitted changes gives `warn`, one line, never a stop: the old edits would mix into the run.
+ * @returns {{ wt: string, add: string[] | null, error: string | null, warn?: string | null }} add: the git arguments that
+ *   make it, null = reuse
  */
 function handWorktree(id, branch, base) {
   const wt = TL.worktreePathFor(GIT_ROOT, id);
@@ -1137,7 +1139,11 @@ function handWorktree(id, branch, base) {
   if (at && at !== base)
     return no(`branch ${branch} is at ${at.slice(0, 8)}, not at the base ${base.slice(0, 8)} (${BASE}); keep its work or remove the branch and its worktree, then pick again`);
   const has = existingWorktreeMap().get(branch);
-  if (has && fs.existsSync(has)) return { wt: path.resolve(has), add: null, error: null };
+  if (has && fs.existsSync(has)) {
+    const st = spawnSync('git', ['-C', has, 'status', '--porcelain', '-z'], { encoding: 'utf8', timeout: CHILD_TIMEOUT_MS, windowsHide: true, maxBuffer: 1 << 26 });
+    const what = st.status !== 0 ? 'could not be checked for uncommitted changes' : st.stdout.trim() ? 'has uncommitted changes, which the new run starts with' : null;
+    return { wt: path.resolve(has), add: null, error: null, warn: what && `WARNING: ${id} reuses the worktree ${path.resolve(has)}, which ${what}.` };
+  }
   if (fs.existsSync(wt)) return no(`${wt} exists but is not the worktree of ${branch}; move or remove it, then pick again`);
   return { wt, add: at ? ['worktree', 'add', wt, branch] : ['worktree', 'add', '-b', branch, wt, base], error: null };
 }
@@ -1159,7 +1165,8 @@ function runHandSteps(o, { wt, add, scratch, head }) {
     fs.mkdirSync(path.dirname(wt), { recursive: true });
     run('git worktree add', 'git', add, GIT_ROOT);
   }
-  fs.mkdirSync(scratch, { recursive: true });
+  // Only the user reads it: the default folder is in the temp folder, which other users share on some systems.
+  fs.mkdirSync(scratch, { recursive: true, mode: 0o700 });
   const client = TF.clientOf(o);
   const commonFile = path.join(scratch, CL.commonFileName(client));
   const trackFile = path.join(scratch, `queue-track-${o.id}.md`);
@@ -1242,6 +1249,7 @@ export function cmdPick() {
   if (r.overridden.length) console.log(`--force overrode: ${r.overridden.join(' · ')}`);
   // The owned files changed outside the queue since the task was added, or commits that mention the id.
   writeExternalWarning(o);
+  if (place?.warn) console.log(place.warn);
   if (place) return printHandRun(o, r.attempt, { ...place, scratch: scratchNow, head: pickHead });
   console.log(`Mission: ${file ?? `the text is in the queue (ravenseat trackFile ${id} --out <file>)`}`);
   const g = branchInfo(o.branch);
