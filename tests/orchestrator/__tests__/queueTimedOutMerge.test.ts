@@ -16,7 +16,8 @@
 //
 // Time (TEST-TOP-SLOW-1): the file took 137-151 s, one ravenseat call at a time. Now the calls are async and the scenarios run
 // at once; the track is delivered locally and gated by ravenseat's own gates run (cloud collect, 9 s per track, is not the
-// subject: queueCloud tests cover it); and the two tests that start with "A merges unverified" read one real run of it.
+// subject here: redteam/rt15-hanging-gate.test.ts collects a cloud track with green gates and then merges it, also as
+// unverified); and the two tests that start with "A merges unverified" read one real run of it.
 // =============================================================
 import { describe, it, expect, vi } from 'vitest';
 import { spawn } from 'node:child_process';
@@ -25,6 +26,7 @@ import path from 'node:path';
 import { project, SCRIPTS, tmp } from './redteam/project';
 import { merge } from './redteam/merge';
 
+// 3 at once was no faster (53 s against 50 s on 22.12): the shared unverified merge plus B's merge is the longest chain.
 vi.setConfig({ maxConcurrency: 2 });
 
 type Project = ReturnType<typeof project>;
@@ -185,7 +187,9 @@ describe.concurrent('JAM-1: a gate run stopped only by its time budget is unveri
     const p = project({ gates: [g.command], config: CONFIG });
     await delivered(p, 'A');
     await baseGreen(p);
-    // The gate has to print its FAIL line before the budget, also while the other scenarios load the machine.
+    // 4 s, where this test had 2 s when it ran alone: the gate has to start node and print its FAIL line before the
+    // budget, and node's start alone has taken over 2 s on a loaded machine (FLAKE-LOAD-2). Too short a budget would turn
+    // this red run into a plain time-out. No message asserted here names the number.
     budget(p, 4);
     g.set('fail-then-sleep', 'green');
     expect((await gatesOnTrack(p, 'A', 4)).code).not.toBe(0);
