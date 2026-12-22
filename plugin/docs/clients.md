@@ -56,6 +56,9 @@ not say (read-only blocks every write and the network, Codex itself writes the r
 only; the facts live in `lib/clients/codex/facts.js`.
 
 Hooks setup (CODEX-HOST-SETUP-1): ravenseat setup --client codex lists the hook entries it would add to hooks.json in the Codex folder (CODEX_HOME, else ~/.codex) and writes nothing; --apply merges them in (your own entries stay, the old file is backed up to ravenseat-backups/<id>/ there) and ravenseat setup --client codex --undo <id> --apply restores it byte for byte. --apply refuses until the hook bridge can load a Codex policy host, and the file and format are NOT VERIFIED (lib/clients/codex/facts.js HOOKS).
+Project folder: a hook or command started outside a git folder finds the project through `RAVENSEAT_PROJECT_DIR` first,
+then `CLAUDE_PROJECT_DIR`; one that names no git folder is skipped. A set `RAVENSEAT_PROJECT_DIR` wins without a message
+when the two name different projects, so unset an old one.
 Not yet: a runner that starts Codex in the background, writing tracks (`workspace-write`), Codex as a reviewer, and
 any handling of `AGENTS.md` (protected first, TTM-3).
 

@@ -341,6 +341,18 @@ describe('ravenseat doctor', () => {
     expect(canary()).not.toEqual([]);
   }, 60_000);
 
+  it('mcp-instructions: a Codex host is not measured, also with a Claude transcript that has the block', () => {
+    const p = project({ config: { loadGuard: { minFreeMemoryPct: null } }, checks: 'mcp-instructions', extraEnv: { RAVENSEAT_HOST: 'codex' } });
+    fs.writeFileSync(path.join(p.root, '.mcp.json'), JSON.stringify({ mcpServers: { 'github-proj': { command: 'x' } } }));
+    const dir = path.join(p.data, 'transcripts');
+    fs.mkdirSync(dir, { recursive: true });
+    const attachment = { type: 'mcp_instructions_delta', addedNames: ['alpha'], addedBlocks: ['a'.repeat(400)], removedNames: [] };
+    fs.writeFileSync(path.join(dir, 's1.jsonl'), `${JSON.stringify({ type: 'attachment', attachment })}\n`);
+    const row = p.json().checks.filter((c) => c.name === 'mcp-instructions');
+    expect(row).toEqual([expect.objectContaining({ status: 'INFO', message: expect.stringContaining('github-proj') })]);
+    expect(row[0].message).not.toMatch(/alpha|tokens/);
+  }, 60_000);
+
   // TOK-2: every agent turn carries the instructions of each MCP server; the row names them so the owner can turn off
   // the ones the tracks never use. Display only: INFO or OK, never WARN or FAIL, never the instruction text.
   it('mcp-instructions: OK with no server, INFO naming two configured servers, the size from a fixture transcript', () => {

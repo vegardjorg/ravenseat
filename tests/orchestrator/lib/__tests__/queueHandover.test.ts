@@ -572,6 +572,27 @@ describe('queue.mjs handover, hook-after-compact and statusline.mjs (against a t
     }
   });
 
+  // HN-2: "unknown" is named at the takeover, once, for the attempts nothing can judge.
+  it('takeover names a running Codex attempt with no launch record as unknown, and no other', () => {
+    const running = (id: string, client: string, extra: object = {}) => ({
+      id, title: id, mission: 'look at it', class: 'U', domain: 'x', status: 'running', client, started: '2026-01-01T10:00:00.000Z', depends_on: [], owned_files: [], owner_db: [], shared_patch: [],
+      attempts: [{ id: 'a1', client, role: 'track', round: 0, state: 'running', reserved: '2026-01-01T10:00:00.000Z', started: '2026-01-01T10:00:00.000Z', session_id: `s-${id}`, ...extra }],
+    });
+    const launched = { at: new Date().toISOString(), pid: process.pid, mode: 'local' };
+    const tasks = [running('CX-1', 'codex'), running('CX-2', 'codex', { launched }), running('CL-1', 'claude')];
+    // The seed drops attempts (add never stores one), so they are put back as a start would have.
+    const after = (q: { tasks: object[] }) => q.tasks.forEach((t, i) => Object.assign(t, { attempts: tasks[i].attempts }));
+    seedQueue(folder, { tasks, after } as never);
+    const run = (...args: string[]) => {
+      const r = spawnSync(process.execPath, [script('queue-takeover.mjs'), ...args], { cwd: folder, encoding: 'utf8', env: env() });
+      expect(r.status, r.stderr).toBe(0);
+      return r.stdout;
+    };
+    const lines = (JSON.parse(run('--json')) as { unknown: string[] }).unknown;
+    expect(lines).toEqual([expect.stringMatching(/^UNKNOWN CX-1: codex keeps no transcript to read, so whether attempt a1's agent still runs is not known/)]);
+    expect(run().split('\n').filter((l) => l.includes('UNKNOWN '))).toEqual([`  ${lines[0]}`]);
+  });
+
   // Fix round 1 (reviewer-tests M2): queue-takeover.mjs skips the retired note even when it is the newest handover-*.md.
   it('takeover shows the older handover-<time>.md, never the newer retired handover-ongoing.md', () => {
     const takeover = () => {
