@@ -326,7 +326,7 @@ function roleSettings({ events, rows, types, from, to, models }) {
   const agents = new Map();
   for (const h of events ?? []) {
     const t = Date.parse(h?.time ?? '');
-    if (!(t >= from && t < to)) continue;
+    if (!Number.isFinite(t) || t < from || t >= to) continue;
     const type = (h.type && h.type !== 'unknown' ? h.type : types.get(h.agent)) ?? 'unknown';
     if (!agents.has(type)) agents.set(type, new Set());
     agents.get(type).add(h.agent);
