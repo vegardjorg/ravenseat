@@ -1,6 +1,6 @@
 {
   "about": "E2E-RATCHET-1: at most this many E2E test files (the vitest e2e include list minus the unit pool, scripts/lib/e2eFiles.mjs). A new E2E file replaces one, or raises max with a { file, reason } entry in the same change; a deletion lowers max. Read by scripts/precheck-guards.mjs.",
-  "max": 363,
+  "max": 359,
   "reasons": [
     {
       "file": "tests/orchestrator/lib/__tests__/pulseSpawnCount.test.ts",

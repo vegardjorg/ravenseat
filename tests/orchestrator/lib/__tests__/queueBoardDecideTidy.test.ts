@@ -5,7 +5,7 @@
 //   - board/decide.js strongSortIds: only a confident proposal for a task without a project is accepted by itself.
 //   - cli/decide.mjs prints no "Not in the decision log yet" line; `resolutions --unlogged` and --mark-logged stay.
 // The room itself (closed section, pages, search, the auto-accept POST) runs in queueBoardDecideRefresh.test.ts, and one
-// page of earlier decisions (earlierBody: hover text, fallbacks, Previous and Next) in queueBoardStatsS1.test.ts (jsdom).
+// page of earlier decisions (earlierBody: hover text, fallbacks, Previous and Next) in queueBoardTips.test.ts (jsdom).
 // =============================================================
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';

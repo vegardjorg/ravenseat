@@ -2,7 +2,11 @@
  * @vitest-environment jsdom
  */
 // =============================================================
-// queueBoardDecideRefresh.test.ts (DEC-UI-2): the Decisions room redraws steadily.
+// queueBoardDecideRefresh.test.ts: the board suites that mount the whole board in one jsdom window. Each block resets
+// the window (boardClient.ts resetBoardWindow) and mounts its own board: the Decisions room, then the cards and the
+// side panel (UXD-2), the board chrome and the bulk bar (UX-1), and the Settings page.
+//
+// The Decisions room (DEC-UI-2) redraws steadily.
 //   - A poll with a new state keeps the board area's scroll position, the focused card and the unchanged cards' nodes
 //     (keyed by data-key); only a card whose data changed is built anew.
 //   - An answer moves focus to the next card without jumping to the top.
@@ -11,7 +15,7 @@
 //   - UXD-3: a question shows every choice as its own button with the question first; Since you left and Sort are one
 //     closed line each; the catalog sits behind a link; Seen posts decide-seen; away mode and held-back lines in the head.
 // =============================================================
-import { beforeAll, describe, it, expect } from 'vitest';
+import { afterAll, beforeAll, describe, it, expect, vi } from 'vitest';
 import { clientSource, mountBoard, resetBoardWindow } from './boardClient';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -114,6 +118,9 @@ beforeAll(async () => {
   });
   await flush();
 }, 60_000);
+
+// The window as it was before the first block, so no listener, timer or fetch of the last board is left.
+afterAll(() => resetBoardWindow());
 
 describe('Decisions: a steady refresh', () => {
   it('QUEUE-NO-AUTOJUMP-1: stays on Queue on load with red Decisions badge, and clicking Queue from Plans never lands back in Decisions', async () => {
@@ -590,5 +597,1159 @@ describe('BOARD-DECIDE-TIDY-1 the auto-accept guards and the Without project lin
     expect(document.getElementById('bulk-title')!.textContent).toBe('Accept proposed project');
     expect(bulk()).toContainEqual({ path: '/api/bulk', body: { action: 'accept-suggestion', ids: ['EX-3'], val: {}, dry: true } });
     chip.remove();
+  });
+});
+
+// ---- The cards and the side panel (UXD-2): calmer cards and a side panel that reads top down ----
+//   1. A ready card in Ready now shows title, id, project (not inside a Project lane), at most one status signal and its
+//      size only when heavy: no Ready now badge, no Add to focus or "at …" buttons, no second cloud checkbox.
+//   2. The side panel shows the status, project, blockers and the 2-3 main actions before the mission; the mission and
+//      the technical details are folded; a proposed card has Approve. The batch queue fold starts closed.
+//   3. A review card with open review items or a merge conflict lists them in the panel; the card carries at most one
+//      conflict pill. Reviews read "1/2 reviews · 1 critical".
+describe('The cards and the side panel', () => {
+  /* eslint-disable @typescript-eslint/no-require-imports */
+  const B = require('../../../../plugin/scripts/orchestrator/lib/queueBoard.js') as { board: (queue: unknown) => any };
+  const KK = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js') as any;
+  /* eslint-enable @typescript-eslint/no-require-imports */
+
+  const iso = new Date(Date.now() - 86_400_000).toISOString();
+  const task = (id: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    title: `Task ${id}`,
+    domain: `d${id}`,
+    class: 'K',
+    value: 5,
+    content_min: 30,
+    status: 'waiting',
+    depends_on: [],
+    waiting_on: [],
+    owned_files: [`file/${id}.ts`],
+    owner_db: [],
+    shared_patch: [],
+    mission: `scripts/.queue/mission/${id}.md`,
+    added_by: 'test',
+    added_at: iso,
+    ...extra,
+  });
+
+  const queue = {
+    created: iso,
+    limits: { maxConcurrent: 5, maxDPlus: 2, maxPerDomain: 5, maxDb: 2 },
+    tasks: [
+      task('EX-1', { acceptance: ['The card is calm'], plan: 'PL-1' }),
+      task('EX-2', { status: 'proposed' }),
+      task('EX-3', { status: 'review', delivered: iso, started: iso }),
+      task('EX-4', { class: 'D+', content_min: 240 }),
+      task('EX-5', { batched: true }),
+      task('EX-6', { batched: true }),
+      task('EX-7', { status: 'review', delivered: iso, started: iso }),
+      task('EX-10', { content_min: 119 }),
+      task('EX-11', { content_min: 120 }),
+      task('EX-12', { class: 'D+', content_min: 30 }),
+      task('EX-8', { status: 'picked', picked_by: 'cloud', started: iso }),
+      task('EX-9', { status: 'done', delivered: iso, started: iso, done: iso, qa_status: 'waiting', labels: ['visual'] }),
+    ],
+    projects: { ex: { title: 'Example', prefixes: ['EX-'] } },
+    areas: {},
+    question: [],
+    resolutions: [],
+    changelog: [],
+  };
+
+  const data = { ...B.board(queue), gitError: null, logo: false, features: KK.features(KK.STANDARD) };
+  // The review card's signals as the board row carries them once wired (lib/queueBoard.js, see the track's WIRE lines).
+  const row = (id: string) =>
+    Object.values(data.columns as Record<string, any[]>)
+      .flat()
+      .find((x) => x.id === id);
+  Object.assign(row('EX-3'), {
+    reviews: { done: 1, total: 2, missing: ['security'], high: [{ type: 'security', H: 1 }] },
+    review_items: ['security#1:a H before-merge src/a.ts:4: the input is not checked'],
+    merge_conflict: { files: ['src/a.ts', 'src/b.ts'] },
+  });
+  Object.assign(row('EX-7'), { reviews: { done: 1, total: 2, missing: ['security'], high: [{ type: 'security', H: 1 }] } });
+  Object.assign(row('EX-10'), { zone: { fact: 'payments: the checkout path\nauth: the login flow' } });
+  Object.assign(row('EX-8'), { in_cloud: true, branch: 'queue/EX-8' });
+  Object.assign(row('EX-9'), { qa_status: 'waiting' });
+  const state = { version: 'v1', data };
+
+  const calls: { path: string; body: any }[] = [];
+  const flush = async () => {
+    for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
+  };
+  const card = (id: string, col: string) => document.querySelector(`.summary[data-id="${id}"][data-col="${col}"]`) as HTMLElement;
+  const open = async (id: string, col: string) => {
+    (card(id, col).querySelector('.summary-button') as HTMLElement).click();
+    await flush();
+    return document.getElementById('panel') as HTMLElement;
+  };
+  const texts = (root: Element, sel: string) => [...root.querySelectorAll(sel)].map((e) => e.textContent?.trim());
+  /** The index of the first element matching sel among the panel's direct parts (its children), or -1. */
+  const at = (panel: HTMLElement, sel: string) => [...panel.children].findIndex((c) => c.matches(sel));
+
+  /** Mounts the board on `st`, with stored filters when given, and goes to the queue on Flat. */
+  async function mount(st: { version: string; data: any }, filter?: Record<string, string[]>) {
+    resetBoardWindow();
+    const w = window as any;
+    mountBoard({
+      scripts: ['a11y.js', '../lib/queueGraph.js', 'graph.js', 'plan.js', 'performance.js', '../lib/queueDecisions.js', 'board/'],
+      before() {
+        if (filter) localStorage.setItem('queue-board-filter', JSON.stringify(filter));
+        const state = st;
+        w.fetch = async (filePath: string, init?: { body?: string }) => {
+          calls.push({ path: filePath, body: init?.body ? JSON.parse(init.body) : null });
+          return {
+            ok: true,
+            status: 200,
+            json: async () =>
+              filePath.startsWith('/api/state')
+                ? filePath.includes(`version=${state.version}`)
+                  ? { version: state.version, unchanged: true }
+                  : state
+                : filePath.startsWith('/api/task')
+                  ? { mission: { text: 'The whole mission text.', path: 'scripts/.queue/mission/X.md' }, branch: { name: 'queue/X', exists: false } }
+                  : { ok: true, version: 'v1' },
+          };
+        };
+      },
+    });
+    await flush();
+    // A waiting proposal opens the board on Decisions: back to the queue, on Flat.
+    (document.getElementById('room-queue') as HTMLElement).click();
+    await flush();
+    (document.getElementById('show-flat') as HTMLElement).click();
+    await flush();
+  }
+
+  beforeAll(() => mount(state), 60_000);
+
+  describe('UXD-2 the card', () => {
+    it('a ready card in Ready now: title, id, project, no badge, no buttons, no size for a light task', () => {
+      const c = card('EX-1', 'queue');
+      expect(c).not.toBeNull();
+      expect(c.querySelector('.summary-id')?.textContent).toBe('EX-1');
+      expect(c.querySelector('.summary-project')?.textContent).toBe('ex');
+      expect(c.querySelector('.summary-button')?.textContent).toBe('Task EX-1');
+      expect(c.querySelector('.ready-badge')).toBeNull();
+      expect(c.textContent).not.toContain('Ready now');
+      // The title is the only button: no Add to focus, no "at …", no plan badge.
+      expect(c.querySelectorAll('button').length).toBe(1);
+      expect(c.querySelector('.focus-add, .focus-add-at, .plan-entry-badge, .issue-badge, .summary-visual, .locks')).toBeNull();
+      expect(c.querySelector('.summary-estimate, .summary-class')).toBeNull();
+      // At most one status signal, and none for a ready card; at most one checkbox.
+      expect(c.querySelector('.summary-footer')?.children.length).toBe(0);
+      expect(c.querySelectorAll('input[type="checkbox"]').length).toBeLessThanOrEqual(1);
+      expect(c.querySelector('.cloud-select')).toBeNull();
+    });
+
+    it('a heavy card shows its risk and size', () => {
+      const c = card('EX-4', 'queue');
+      expect(c.querySelector('.summary-class')?.textContent).toBe('D+');
+      expect(c.querySelector('.summary-estimate')?.textContent).toMatch(/^\d+ min$/);
+    });
+
+    it('the size shows from 120 min (119 does not), and a short D+ shows its class but no minutes', () => {
+      expect(card('EX-10', 'queue').querySelector('.summary-estimate')).toBeNull();
+      expect(card('EX-11', 'queue').querySelector('.summary-estimate')?.textContent).toBe('120 min');
+      const dplus = card('EX-12', 'queue');
+      expect(dplus.querySelector('.summary-class')?.textContent).toBe('D+');
+      expect(dplus.querySelector('.summary-class')?.getAttribute('aria-label')).toBe('Risk class D+: heavy');
+      expect(dplus.querySelector('.summary-estimate')).toBeNull();
+    });
+
+    it('a review card: one conflict pill, nothing more in its footer', () => {
+      const c = card('EX-3', 'review');
+      const footer = c.querySelector('.summary-footer') as HTMLElement;
+      expect(footer.children.length).toBe(1);
+      expect(c.querySelectorAll('.conflict-badge').length).toBe(1);
+      expect(footer.textContent).toBe('Conflict');
+    });
+
+    it('the batch queue fold starts closed', () => {
+      const b = document.querySelector('[data-section="batch"] > h3 > .fold-button') as HTMLElement;
+      expect(b).not.toBeNull();
+      expect(b.getAttribute('aria-expanded')).toBe('false');
+    });
+
+    it('inside a Project lane the card leaves its project chip out', async () => {
+      (document.getElementById('show-lanes') as HTMLElement).click();
+      await flush();
+      const c = document.querySelector('.lane .summary[data-id="EX-1"]') as HTMLElement;
+      expect(c).not.toBeNull();
+      expect(c.querySelector('.summary-project')).toBeNull();
+      (document.getElementById('show-flat') as HTMLElement).click();
+      await flush();
+    });
+  });
+
+  describe('UXD-2 the side panel', () => {
+    it('a waiting card: header with status and project, blockers, 2-3 main buttons and More before the mission', async () => {
+      const panel = await open('EX-1', 'queue');
+      const header = panel.querySelector('.panel-header') as HTMLElement;
+      expect(header.querySelector('.panel-status')?.textContent).toBe('Ready now');
+      expect(header.querySelector('.panel-project')?.textContent).toBe('Example');
+      expect(header.querySelector('.plan-entry-badge')?.textContent).toBe('PL-1');
+      const row = panel.querySelector('.panel-actions') as HTMLElement;
+      const mainButtons = [...row.children].filter((c) => c.tagName === 'BUTTON');
+      expect(mainButtons.length).toBeGreaterThanOrEqual(2);
+      expect(mainButtons.length).toBeLessThanOrEqual(3);
+      // Pick, Send to cloud, hold, batch, Move to project and the red Cancel task are behind More.
+      const more = row.querySelector('details.panel-more') as HTMLDetailsElement;
+      expect(more.open).toBe(false);
+      const behind = texts(more, '.panel-more-items button');
+      expect(behind).toContain('Pick');
+      expect(behind).toContain('Put on hold');
+      expect(behind).toContain('Move to project …');
+      expect(behind[behind.length - 1]).toBe('Cancel task');
+      expect(more.querySelector('.panel-more-items > button:last-child')?.classList.contains('button-fare')).toBe(true);
+      expect(texts(row, ':scope > button')).not.toContain('Pick');
+      // The order: header, action row, summary facts, then the folded mission and technical details.
+      const mission = panel.querySelector('details.mission') as HTMLDetailsElement;
+      expect(mission.open).toBe(false);
+      expect(mission.querySelector('summary')?.textContent).toBe('The mission');
+      expect(panel.textContent).not.toContain('scripts/.queue/mission');
+      expect(at(panel, '.panel-header')).toBeLessThan(at(panel, '.panel-actions'));
+      expect(at(panel, '.panel-actions')).toBeLessThan(at(panel, '.panel-finish'));
+      expect(at(panel, '.panel-finish')).toBeLessThan(at(panel, 'details.mission'));
+      const tech = [...panel.querySelectorAll(':scope > details.panel-details')].find((d) => d.querySelector('summary')?.textContent?.startsWith('Technical details')) as HTMLDetailsElement;
+      expect(tech.open).toBe(false);
+      expect(at(panel, 'details.mission')).toBeLessThan([...panel.children].indexOf(tech));
+      expect(texts(tech, 'dt')).toContain('Owner files');
+      expect(texts(panel.querySelector('.panel-finish') as Element, 'dt')).toContain('Acceptance');
+    });
+
+    it('a proposed card has a primary Approve that approves it', async () => {
+      (document.querySelector('[data-section="proposed"] > h3 > .fold-button') as HTMLElement).click();
+      await flush();
+      const panel = await open('EX-2', 'proposed');
+      expect(panel.querySelector('.panel-status')?.textContent).toBe('Proposed');
+      const approve = [...panel.querySelectorAll('.panel-actions > button')].find((b) => b.textContent === 'Approve') as HTMLElement;
+      expect(approve).toBeTruthy();
+      expect(approve.classList.contains('button-filled')).toBe(true);
+      approve.click();
+      await flush();
+      expect(calls.some((c) => c.path === '/api/action' && c.body?.type === 'approve' && c.body?.id === 'EX-2')).toBe(true);
+    });
+
+    it('a review card lists its merge conflict and open review items before the actions', async () => {
+      const panel = await open('EX-3', 'review');
+      const blockers = panel.querySelector('.panel-blockers') as HTMLElement;
+      expect(blockers).not.toBeNull();
+      expect(texts(blockers, 'dt')).toEqual(expect.arrayContaining(['Merge conflict', 'Review items']));
+      expect(blockers.textContent).toContain('src/b.ts');
+      expect(blockers.textContent).toContain('the input is not checked');
+      expect(at(panel, '.panel-blockers')).toBeLessThan(at(panel, '.panel-actions'));
+      expect(texts(panel, '.panel-actions > .mark-actions button')).toContain('Put on hold (review)');
+    });
+
+    it('a card in a sensitive zone lists it in Blockers, not in Technical details', async () => {
+      const panel = await open('EX-10', 'queue');
+      const blockers = panel.querySelector('.panel-blockers') as HTMLElement;
+      expect(blockers).not.toBeNull();
+      expect(texts(blockers, 'dt')).toContain('Sensitive zone');
+      expect(blockers.textContent).toContain('payments: the checkout path');
+      expect(blockers.textContent).toContain('auth: the login flow');
+      const tech = [...panel.querySelectorAll(':scope > details.panel-details')].find((d) => d.querySelector('summary')?.textContent?.startsWith('Technical details')) as HTMLElement;
+      expect(tech).toBeTruthy();
+      expect(texts(tech, 'dt')).not.toContain('Sensitive zone');
+    });
+
+    it('a cloud session task keeps one main button; the branch field and Cancel cloud are behind More', async () => {
+      (document.querySelector('.summary[data-id="EX-8"] .summary-button') as HTMLElement).click();
+      await flush();
+      const panel = document.getElementById('panel') as HTMLElement;
+      const row = panel.querySelector('.panel-actions') as HTMLElement;
+      expect(texts(row, ':scope > button')).toContain('Completed in cloud');
+      expect(texts(row, ':scope > button')).not.toContain('Cancel cloud');
+      expect(row.querySelector(':scope > .field')).toBeNull();
+      const more = row.querySelector('details.panel-more') as HTMLElement;
+      expect(texts(more, 'button')).toContain('Cancel cloud');
+      expect(more.querySelector('#cloud-branch')).not.toBeNull();
+    });
+
+    it('a QA deviation draft survives a redraw', async () => {
+      (document.querySelector('.summary[data-id="EX-9"] .summary-button') as HTMLElement).click();
+      await flush();
+      const panel = document.getElementById('panel') as HTMLElement;
+      expect(panel.querySelector('#qa-text')).toBeNull();
+      const toggle = [...panel.querySelectorAll('button')].find((b) => b.textContent === 'QA deviation') as HTMLElement;
+      toggle.click();
+      await flush();
+      const box = panel.querySelector('#qa-text') as HTMLTextAreaElement;
+      box.value = 'The badge overlaps the title';
+      box.dispatchEvent(new Event('input'));
+      // A redraw of the same card (as a poll does): the panel is built again from scratch.
+      (document.querySelector('.summary[data-id="EX-9"] .summary-button') as HTMLElement).click();
+      await flush();
+      expect(panel.querySelector('#qa-text')).not.toBe(box);
+      expect((panel.querySelector('#qa-text') as HTMLTextAreaElement).value).toBe('The badge overlaps the title');
+    });
+
+    // cicd-RV76 (UXD-2 review design L3 and design#2 L1): closing the box keeps the text for that card, and focus goes
+    // back to the QA deviation button, not the page.
+    it('closing the QA deviation box refocuses its button and keeps the draft for a reopen', async () => {
+      (document.querySelector('.summary[data-id="EX-9"] .summary-button') as HTMLElement).click();
+      await flush();
+      const panel = document.getElementById('panel') as HTMLElement;
+      const toggle = () => panel.querySelector('#qa-deviation-button') as HTMLButtonElement;
+      // The test before leaves the box open on this card (the panel state is shared): start from a closed box.
+      if (panel.querySelector('#qa-text')) {
+        toggle().click();
+        await flush();
+      }
+      toggle().click();
+      await flush();
+      const box = panel.querySelector('#qa-text') as HTMLTextAreaElement;
+      expect(document.activeElement).toBe(box);
+      box.value = 'Wrong colour on the pill';
+      box.dispatchEvent(new Event('input'));
+      toggle().click();
+      await flush();
+      expect(panel.querySelector('#qa-text')).toBeNull();
+      expect(document.activeElement).toBe(toggle());
+      expect(toggle().getAttribute('aria-expanded')).toBe('false');
+      toggle().click();
+      await flush();
+      expect((panel.querySelector('#qa-text') as HTMLTextAreaElement).value).toBe('Wrong colour on the pill');
+    });
+
+    it('the reviews signal reads "1/2 reviews · 1 critical" when merge stops on it', () => {
+      // Without a conflict, the reviews are the card's one signal.
+      const footer = card('EX-7', 'review').querySelector('.summary-footer') as HTMLElement;
+      expect(footer.children.length).toBe(1);
+      expect(footer.textContent).toBe('1/2 reviews · 1 critical');
+    });
+  });
+
+  describe('UXD-2 the "Suitable for cloud" filter', () => {
+    beforeAll(async () => {
+      const cloudData = JSON.parse(JSON.stringify(data));
+      cloudData.features = { ...cloudData.features, cloud: true };
+      for (const k of cloudData.columns.queue) if (k.id === 'EX-1' || k.id === 'EX-10') k.cloud = { suitable: true };
+      await mount({ version: 'c1', data: cloudData }, { show: ['cloud'] });
+    }, 60_000);
+
+    it('a suitable card has exactly one checkbox, the cloud one, after the id and project', () => {
+      const c = card('EX-1', 'queue');
+      expect(c).not.toBeNull();
+      const inputs = c.querySelectorAll('input');
+      expect(inputs.length).toBe(1);
+      expect(inputs[0].closest('.cloud-select')).not.toBeNull();
+      expect(c.querySelector('.mark-box')).toBeNull();
+      // The cloud box comes after the metadata in the header, so the id stays first on its line.
+      const header = c.querySelector('.summary-header') as HTMLElement;
+      expect(header.firstElementChild?.classList.contains('summary-meta')).toBe(true);
+      expect(header.lastElementChild?.classList.contains('cloud-select')).toBe(true);
+    });
+  });
+});
+
+// ---- The board chrome and the bulk bar (UX-1); the bulk actions themselves are in queueBoardBulk.test.ts ----
+describe('UX-1 the board chrome and the bulk bar (jsdom)', () => {
+  /* eslint-disable @typescript-eslint/no-require-imports */
+  const B = require('../../../../plugin/scripts/orchestrator/lib/queueBoard.js') as { board: (queue: unknown) => any };
+  const KK = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js') as any;
+  /* eslint-enable @typescript-eslint/no-require-imports */
+  const iso = new Date(Date.now() - 86_400_000).toISOString();
+  const task = (id: string) => ({
+    id,
+    title: `Task ${id}`,
+    domain: `d${id}`,
+    class: 'K',
+    value: 5,
+    content_min: 90,
+    status: 'waiting',
+    depends_on: [],
+    waiting_on: [],
+    owned_files: [`file/${id}.ts`],
+    owner_db: [],
+    shared_patch: [],
+    mission: `scripts/.queue/mission/${id}.md`,
+    added_by: 'test',
+    added_at: iso,
+  });
+  const queue = {
+    created: iso,
+    limits: { maxConcurrent: 5, maxDPlus: 2, maxPerDomain: 5, maxDb: 2 },
+    tasks: [task('EX-1'), task('EX-2'), task('EX-3')],
+    projects: { ex: { title: 'Example', prefixes: ['EX-'] } },
+    areas: {},
+    question: [],
+    resolutions: [],
+    changelog: [],
+  };
+  const state = {
+    version: 'v1',
+    data: { ...B.board(queue), gitError: null, logo: false, features: KK.features(KK.STANDARD) },
+  };
+  const calls: { path: string; body: any }[] = [];
+  const flush = async () => {
+    for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
+  };
+  const $ = (id: string) => document.getElementById(id) as HTMLElement;
+  const click = async (e: Element | null) => {
+    (e as HTMLElement).click();
+    await flush();
+  };
+  const view = async (name: string) => click($(`show-${name}`));
+
+  beforeAll(async () => {
+    resetBoardWindow();
+    const w = window as any;
+    mountBoard({
+      scripts: ['a11y.js', '../lib/queueGraph.js', 'graph.js', 'plan.js', 'performance.js', '../lib/queueDecisions.js', 'board/'],
+      before() {
+        w.fetch = async (filePath: string, init?: { body?: string }) => {
+          calls.push({ path: filePath, body: init?.body ? JSON.parse(init.body) : null });
+          return {
+            ok: true,
+            status: 200,
+            json: async () =>
+              filePath.startsWith('/api/state')
+                ? filePath.includes(`version=${state.version}`)
+                  ? { version: state.version, unchanged: true }
+                  : state
+                : filePath.startsWith('/api/bulk')
+                  ? { ok: true, changes: [], rules: [], warnings: [], version: 'v1' }
+                  : { ok: false, message: 'not in this test' },
+          };
+        };
+      },
+    });
+    await flush();
+  }, 60_000);
+
+  describe('the status line above the columns', () => {
+    it('lands on Flat, with no #next-step row anywhere', () => {
+      expect($('show-flat').getAttribute('aria-selected')).toBe('true');
+      expect(document.getElementById('next-step')).toBeNull();
+    });
+
+    it('#focusLine and #stripe are one status line, shown on Flat', () => {
+      const line = $('status-line');
+      expect(line).not.toBeNull();
+      expect(line.contains($('focusLine'))).toBe(true);
+      expect(line.contains($('stripe'))).toBe(true);
+      expect(line.hidden).toBe(false);
+    });
+
+    it('with no focus set the focus part is one small Set focus pill', () => {
+      const buttons = [...$('focusLine').querySelectorAll('button')];
+      expect(buttons.map((b) => b.textContent)).toEqual(['Set focus']);
+      expect(buttons[0].classList.contains('focus-pill')).toBe(true);
+      expect($('focusLine').querySelector('.focus-text')).toBeNull();
+    });
+
+    it('shows on Project lanes and Dependencies, hides on Focus and Statistics, and never draws #next-step', async () => {
+      for (const [name, on] of [
+        ['lanes', true],
+        ['graph', true],
+        ['plan', false],
+        ['statistics', false],
+        ['flat', true],
+      ] as const) {
+        await view(name);
+        expect($('status-line').hidden, name).toBe(!on);
+        expect(document.getElementById('next-step'), name).toBeNull();
+      }
+    });
+  });
+
+  describe('row 2 on Decisions and Checks', () => {
+    it('row 2 (the view tabs) is hidden on Decisions and back on the queue', async () => {
+      const row2 = document.querySelector('.top-row2') as HTMLElement;
+      await click($('show-decisions'));
+      expect(row2.hidden).toBe(true);
+      expect($('status-line').hidden).toBe(true);
+      await click($('room-queue'));
+      expect(row2.hidden).toBe(false);
+      await view('flat');
+    });
+  });
+
+  describe('the Search / Go to (Ctrl+K) button', () => {
+    it('sits in row 1, names Ctrl+K and opens the palette', async () => {
+      const b = $('palette-open');
+      expect(b.closest('.top-row1')).not.toBeNull();
+      expect(b.textContent).toContain('Search / Go to');
+      expect(`${b.title} ${b.getAttribute('aria-keyshortcuts')}`).toContain('Ctrl+K');
+      expect($('palette-background').hidden).toBe(true);
+      await click(b);
+      expect($('palette-background').hidden).toBe(false);
+      $('palette').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await flush();
+      expect($('palette-background').hidden).toBe(true);
+    });
+  });
+
+  describe('one filter row and one Clear all', () => {
+    it('the filter menu says Preset views, not Quick filters', async () => {
+      await click($('filter-button'));
+      const heads = [...$('filter-menu').querySelectorAll('h3')].map((h) => h.textContent);
+      expect(heads).toContain('Preset views');
+      expect(heads).not.toContain('Quick filters');
+      expect($('filter-button').title).not.toMatch(/Quick filters/);
+    });
+
+    it('Clear all empties the search, the checked filters and the quick toggles together', async () => {
+      // A checked filter in the open menu, a search and a quick toggle.
+      const box = $('filter-menu').querySelector('input[type="checkbox"]') as HTMLInputElement;
+      box.click();
+      await flush();
+      expect($('filter-menu').querySelector('input[type="checkbox"]:checked')).not.toBeNull();
+      const search = $('search') as HTMLInputElement;
+      search.value = 'EX-1';
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+      await click(document.querySelector('#quick-filters [data-quick="aging"]'));
+      expect(document.querySelector('#quick-filters [aria-pressed="true"]')).not.toBeNull();
+      // The menu has Clear all (the old Show all and Reset are the same action now), and no Reset.
+      await click($('filter-button'));
+      const labels = [...$('filter-menu').querySelectorAll('button')].map((b) => b.textContent);
+      expect(labels).toContain('Clear all');
+      expect(labels).not.toContain('Reset');
+      expect(labels).not.toContain('Show all');
+      const clear = [...$('filter-menu').querySelectorAll('button')].find((b) => b.textContent === 'Clear all');
+      await click(clear ?? null);
+      expect(search.value).toBe('');
+      expect(document.querySelector('#quick-filters [aria-pressed="true"]')).toBeNull();
+      expect(localStorage.getItem('queue-board-quick')).toBe('[]');
+      await click($('filter-button'));
+      expect($('filter-menu').querySelector('input[type="checkbox"]:checked')).toBeNull();
+      await click($('filter-button'));
+    });
+
+    it('the filter row has its own Clear all while anything filters, and it clears the quick toggles', async () => {
+      expect(document.querySelector('#quick-filters .quick-clear')).toBeNull();
+      await click(document.querySelector('#quick-filters [data-quick="gateRed"]'));
+      const clear = document.querySelector('#quick-filters .quick-clear') as HTMLElement;
+      expect(clear?.textContent).toBe('Clear all');
+      await click(clear);
+      expect(document.querySelector('#quick-filters [aria-pressed="true"]')).toBeNull();
+    });
+
+    it('the search help gives examples such as class:D+', () => {
+      expect($('search').title).toContain('class:D+');
+    });
+  });
+
+  describe('the bulk bar at the bottom on desktop', () => {
+    const check = async (id: string) => {
+      const box = document.querySelector(`.summary[data-id="${id}"] .mark-box input`) as HTMLInputElement;
+      box.checked = true;
+      box.dispatchEvent(new Event('change', { bubbles: true }));
+      await flush();
+    };
+
+    it('a checked card shows the bottom bar (a toolbar), not the floating menu', async () => {
+      await check('EX-1');
+      const line = $('optionLine');
+      expect(line.hidden).toBe(false);
+      expect(line.classList.contains('as-menu')).toBe(false);
+      expect(line.querySelector('[role="toolbar"]')).not.toBeNull();
+      expect(line.querySelector('[role="menu"], [role="menuitem"]')).toBeNull();
+      expect(document.body.classList.contains('with-option-line')).toBe(true);
+    });
+
+    it('Esc clears the selection and the bar together', async () => {
+      // Out of the search box (the filter row's Clear all left the focus there; Esc in a text field is its own).
+      (document.activeElement as HTMLElement | null)?.blur();
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await flush();
+      expect($('optionLine').hidden).toBe(true);
+      expect(document.querySelector('.summary.marked')).toBeNull();
+    });
+
+    it('the bulk dialog works out the preview by itself 300 ms after the last change', async () => {
+      await check('EX-2');
+      await click($('optionLine').querySelector('[data-action="label"]'));
+      const input = $('bulk-label') as HTMLInputElement;
+      const dry = () => calls.filter((c) => c.path.startsWith('/api/bulk') && c.body?.dry === true).length;
+      const before = dry();
+      // Fake setTimeout only (flush uses setImmediate): the 300 ms debounce runs on the test's clock, not a real wait.
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        input.value = 'ux';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        vi.advanceTimersByTime(100);
+        input.value = 'uxa';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        vi.advanceTimersByTime(150);
+        await flush();
+        // Not yet: the last change was 150 ms ago.
+        expect(dry()).toBe(before);
+        vi.advanceTimersByTime(150);
+        await flush();
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(dry()).toBe(before + 1);
+      expect(calls.filter((c) => c.path.startsWith('/api/bulk')).pop()?.body?.val?.label).toBe('uxa');
+    });
+  });
+});
+
+// ---- The Settings page; the routes behind it are in queueBoardLimitBelow.test.ts ----
+describe('The Settings page', () => {
+  /* eslint-disable @typescript-eslint/no-require-imports */
+  const T = require('../../../../plugin/scripts/orchestrator/lib/queueBoard.js') as {
+    board: (queue: unknown, option?: unknown) => any;
+    settings: (queue: unknown, option?: unknown) => any[];
+    settingsGroups: (queue: unknown, option?: unknown) => any;
+  };
+  const PR = require('../../../../plugin/scripts/orchestrator/lib/queueProposals.js');
+  const R = require('../../../../plugin/scripts/orchestrator/lib/settingsRegistry.js');
+  const SV = require('../../../../plugin/scripts/orchestrator/lib/settingsView.js');
+  const { BATCHED_BLOCKER } = require('../../../../plugin/scripts/orchestrator/lib/logic/base.js');
+  /* eslint-enable @typescript-eslint/no-require-imports */
+
+  const uxQueue = { created: new Date(Date.now() - 86_400_000).toISOString(), limits: {}, tasks: [], projects: {}, areas: {}, question: [], resolutions: [], changelog: [] };
+  // A changed row too, so the changed line with its Reset is drawn (state, not help: it stays in sight).
+  const uxConfig = KK.merge(KK.STANDARD, { mode: 'full', secretScan: { enabled: false } });
+  const uxView = SV.settingsView({ config: uxConfig, queue: uxQueue, migrations: false, publicOnly: true });
+  /** One plain row (a switch at its default, no guard, no need) whose help text is taken away. */
+  const NO_TEXT = uxView.categories
+    .flatMap((c: { rows: any[] }) => c.rows)
+    .find((r: any) => r.type === 'onoff' && r.edit === 'set' && !r.hidden && !r.changed && !r.protects && !r.requires?.length && !/^(guidance|checksPanel|board|features|helpers|cloud|limits|proposals)\b/.test(r.key));
+  NO_TEXT.explanation = '';
+  const HELPER = {
+    name: 'reviewer-extra',
+    title: 'Extra reviewer',
+    source: 'builtin',
+    enabled: false,
+    text: 'Reads the diff for a second opinion. It costs one more agent run when it hits.',
+    when: 'Runs when the task touches the payment folder.',
+    fixedIn: [],
+  };
+  const BARE_HELPER = { name: 'bare', title: 'Bare helper', source: 'builtin', enabled: false, text: 'Does one thing.', when: '', fixedIn: [] };
+  const TIDY = { worktrees: 2, branches: 1, size: '5 MB', command: 'ravenseat tidy', at: new Date().toISOString() };
+
+  /** The /api/settings answer, built as queue-board/api/settings.mjs getSettings builds it, with the tidy count pending. */
+  function uxAnswer() {
+    return {
+      ok: true,
+      mode: 'full',
+      field: T.settings(uxQueue, { migrations: false, mode: 'full' }),
+      registry: {
+        ...uxView,
+        internal: SV.settingsView({ config: uxConfig, queue: uxQueue, migrations: false, rows: R.SETTINGS.filter((r: { key: string }) => !R.isPublic(r.key)) }).categories.flatMap(
+          (c: { rows: unknown[] }) => c.rows,
+        ),
+      },
+      guidance: 'guided',
+      checksPanel: true,
+      usageToday: 0,
+      night: { active: false },
+      setup: { rules: [], rulesSource: 'docs/orchestration.md' },
+      tidy: { pending: true, command: 'ravenseat tidy' },
+      helpers: [HELPER, BARE_HELPER],
+      autoAccept: PR.boardData(uxConfig.proposals?.autoAccept, uxQueue),
+    };
+  }
+
+  /** Visible: no hidden ancestor and no closed details on the way up. */
+  function visible(n: Element): boolean {
+    for (let x: Element | null = n; x; x = x.parentElement) {
+      if ((x as HTMLElement).hidden) return false;
+      if (x.tagName === 'DETAILS' && !(x as HTMLDetailsElement).open) return false;
+    }
+    return true;
+  }
+  /**
+   * The help paragraphs a reader sees in a row: not the error, not the changed line (state with Reset), not the value
+   * line of a row without a control (.registry-now) and not a list row's entries with where to change them (its control).
+   */
+  const shownLines = (row: Element) =>
+    [...row.querySelectorAll('p')].filter(
+      (p) =>
+        visible(p) &&
+        p.closest('.setting-field, .registry-field') === row &&
+        !p.classList.contains('setting-error') &&
+        !p.classList.contains('registry-changed-line') &&
+        !p.classList.contains('registry-now') &&
+        !p.closest('.registry-list'),
+    );
+  /** Every tab panel and fold open, so each row is looked at as a reader who opened it sees it. */
+  const openAll = () => {
+    for (const p of document.querySelectorAll('[role=tabpanel]')) (p as HTMLElement).hidden = false;
+    for (const d of document.querySelectorAll('details')) (d as HTMLDetailsElement).open = true;
+  };
+
+  describe('the limit field offers "Set it anyway" for the below-use refusal (board)', () => {
+    const posts: { path: string; body: any }[] = [];
+    const refusal = { ok: false, belowUse: true, guardConfirmed: false, message: 'maxConcurrent 1 is below what is in use now: 3 running. Fill starts nothing new for it until that drops.' };
+
+    beforeAll(async () => {
+      resetBoardWindow();
+      mountBoard({ scripts: [] }); // the page and the stubs; the scripts run below, after this block's own fetch
+      const w = window as any;
+      const queue = { created: new Date(Date.now() - 86_400_000).toISOString(), limits: {}, tasks: [], projects: {}, areas: {}, question: [], resolutions: [], changelog: [] };
+      const config = KK.merge(KK.STANDARD, { mode: 'full' });
+      const state = { version: 'v1', data: { ...T.board(queue), gitError: null, logo: false, update: null } };
+      w.fetch = async (filePath: string, init?: { method?: string; body?: string }) => {
+        if (init?.method === 'POST') {
+          const body = JSON.parse(init.body ?? '{}');
+          posts.push({ path: filePath, body });
+          if (filePath === '/api/limit' && body.belowUse !== true) return { ok: false, status: 409, json: async () => refusal };
+          return { ok: true, status: 200, json: async () => ({ ok: true, message: 'ok', info: [] }) };
+        }
+        if (filePath.startsWith('/api/settings'))
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              mode: 'full',
+              field: T.settings(queue, { migrations: false, mode: 'full' }),
+              registry: T.settingsGroups(queue, { config, migrations: false }),
+              usageToday: 0,
+              night: { active: false },
+              setup: { rules: [], rulesSource: 'docs/orchestration.md' },
+              helpers: [],
+              autoAccept: PR.boardData(config.proposals?.autoAccept, queue),
+            }),
+          };
+        if (filePath.startsWith('/api/state'))
+          return { ok: true, status: 200, json: async () => (filePath.includes(`version=${state.version}`) ? { version: state.version, unchanged: true } : state) };
+        return { ok: true, status: 200, json: async () => ({}) };
+      };
+      for (const f of ['a11y.js', '../lib/queueGraph.js', 'graph.js', 'plan.js', 'performance.js', '../lib/queueUpdate.js', 'board/'])
+        (0, eval)(clientSource(f));
+      await flush();
+      (document.getElementById('settings') as HTMLButtonElement).click();
+      await flush();
+    }, 60_000);
+
+    it('shows the refusal, and the button resends the value with belowUse: true', async () => {
+      const input = document.getElementById('g-maxConcurrent') as HTMLInputElement;
+      expect(input).not.toBeNull();
+      const field = input.closest('.setting-field') as HTMLElement;
+      input.value = '1';
+      (input.parentElement!.querySelector('button') as HTMLButtonElement).click();
+      await flush();
+      const error = field.querySelector('.setting-error') as HTMLElement;
+      expect(error.hidden).toBe(false);
+      expect(error.textContent).toContain('is below what is in use now: 3 running');
+      const again = error.querySelector('button.limit-below-use') as HTMLButtonElement;
+      expect(again?.textContent).toBe('Set it anyway');
+      expect(document.activeElement).toBe(again);
+      again.click();
+      await flush();
+      expect(posts.filter((p) => p.path === '/api/limit')).toEqual([
+        { path: '/api/limit', body: { name: 'maxConcurrent', val: '1' } },
+        { path: '/api/limit', body: { name: 'maxConcurrent', val: '1', belowUse: true } },
+      ]);
+    });
+  });
+
+  describe('BOARD-SETTINGS-UX-1 Settings rows (board)', () => {
+    const calls: string[] = [];
+    let settingsFails = false;
+
+    beforeAll(async () => {
+      resetBoardWindow();
+      mountBoard({
+        scripts: ['a11y.js', '../lib/queueGraph.js', 'graph.js', 'plan.js', 'performance.js', '../lib/queueUpdate.js', 'board/'],
+        before: () => {
+          const state = { version: 'v1', data: { ...T.board(uxQueue), gitError: null, logo: false, update: null } };
+          (window as any).fetch = async (filePath: string) => {
+            if (filePath.startsWith('/api/settings')) {
+              calls.push(filePath);
+              if (settingsFails) return { ok: false, status: 503, json: async () => ({ ok: false, message: 'Could not read the settings (EACCES).' }) };
+              if (filePath.includes('part=tidy')) return { ok: true, status: 200, json: async () => ({ ok: true, tidy: TIDY }) };
+              return { ok: true, status: 200, json: async () => uxAnswer() };
+            }
+            if (filePath.startsWith('/api/state'))
+              return { ok: true, status: 200, json: async () => (filePath.includes(`version=${state.version}`) ? { version: state.version, unchanged: true } : state) };
+            return { ok: true, status: 200, json: async () => ({}) };
+          };
+        },
+      });
+      await flush();
+      (document.getElementById('settings') as HTMLButtonElement).click();
+      await flush();
+    }, 60_000);
+
+    it('acceptance 1: every registry row has its name and its control, and at most one short help line in sight', () => {
+      openAll();
+      const rows = [...document.querySelectorAll('.registry-field')];
+      expect(rows.length).toBeGreaterThan(20);
+      for (const row of rows) {
+        const key = row.getAttribute('data-key') ?? '';
+        expect(R.rowFor(key), key).toBeTruthy();
+        expect(row.querySelector('label, .registry-title')?.textContent, key).toBeTruthy();
+        expect(row.querySelector('input, select, textarea, .registry-now, .registry-list'), key).not.toBeNull();
+        const lines = shownLines(row);
+        expect(lines.length, `${key}: ${lines.map((p) => p.textContent).join(' | ')}`).toBeLessThanOrEqual(1);
+        for (const p of lines) expect((p.textContent ?? '').length, `${key}: ${p.textContent}`).toBeLessThanOrEqual(200);
+      }
+    });
+
+    it('acceptance 1: the own sections (Guidance, Checks, Helper agents, Auto-accept) show one short line each', () => {
+      openAll();
+      for (const id of ['setting-guidance', 'setting-checks', 'setting-helpers', 'setting-auto-accept']) {
+        const section = document.getElementById(id)?.closest('section') as HTMLElement;
+        expect(section, id).toBeTruthy();
+        const own = [...section.querySelectorAll('p.setting-explanation')].filter((p) => visible(p) && !p.closest('.setting-field'));
+        expect(own.length, id).toBeLessThanOrEqual(1);
+        for (const p of own) expect((p.textContent ?? '').length, `${id}: ${p.textContent}`).toBeLessThanOrEqual(200);
+      }
+      for (const row of document.querySelectorAll('.helper-row')) expect(shownLines(row).length, row.getAttribute('data-helper') ?? '').toBeLessThanOrEqual(1);
+    });
+
+    it('acceptance 2: a native "?" button opens the fold; Escape closes it and gives focus back', () => {
+      const row = document.querySelector('.registry-field[data-key="secretScan.enabled"]') as HTMLElement;
+      expect(row).not.toBeNull();
+      const button = row.querySelector('.registry-help-toggle') as HTMLButtonElement;
+      expect(button.tagName).toBe('BUTTON');
+      expect(button.type).toBe('button');
+      expect(button.tabIndex).toBe(0);
+      const region = document.getElementById(button.getAttribute('aria-controls') ?? '') as HTMLElement;
+      expect(region.hidden).toBe(true);
+      expect(button.getAttribute('aria-expanded')).toBe('false');
+      // Enter and Space on a native button fire its click.
+      button.click();
+      expect(region.hidden).toBe(false);
+      expect(button.getAttribute('aria-expanded')).toBe('true');
+      expect(region.textContent).toMatch(/Protects against:/);
+      region.querySelector('p')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(region.hidden).toBe(true);
+      expect(button.getAttribute('aria-expanded')).toBe('false');
+      expect(document.activeElement).toBe(button);
+      button.click();
+      // Focus came back to the button, so its tooltip shows: the first Escape only hides that (board/tips.js, capture),
+      // the next one closes the fold.
+      expect(document.querySelector('[role="tooltip"]:not([hidden])')).not.toBeNull();
+      button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(document.querySelector('[role="tooltip"]:not([hidden])')).toBeNull();
+      expect(region.hidden).toBe(false);
+      button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(region.hidden).toBe(true);
+    });
+
+    it('acceptance 2: an own section folds its help the same way (Helper agents)', () => {
+      const section = document.getElementById('setting-helpers')?.closest('section') as HTMLElement;
+      const button = section.querySelector('.settings-section-head .registry-help-toggle') as HTMLButtonElement;
+      expect(button).not.toBeNull();
+      const region = document.getElementById(button.getAttribute('aria-controls') ?? '') as HTMLElement;
+      expect(region.hidden).toBe(true);
+      button.click();
+      expect(region.textContent).toMatch(/approved it for the file as it is now/);
+      button.click();
+      expect(region.hidden).toBe(true);
+    });
+
+    it("acceptance 3: every sentence of a row's explanation, what it protects against and its default stay in the row", () => {
+      for (const c of uxView.categories)
+        for (const r of c.rows) {
+          const row = document.querySelector(`.registry-field[data-key="${r.key}"]`);
+          if (!row) continue; // drawn in its own section: the next tests
+          const all = (row.textContent ?? '').replace(/\s+/g, ' ');
+          for (const s of String(r.explanation ?? '').split(/(?<=[.!?])\s+(?=[A-Z"'(`])/).filter(Boolean))
+            expect(all, `${r.key}: ${s}`).toContain(s.replace(/\s+/g, ' ').trim());
+          if (r.protects) expect(all, r.key).toContain(`Protects against: ${r.protects}`);
+          expect(all, r.key).toMatch(r.changed ? /Changed from the default/ : /default: /);
+        }
+    });
+
+    it('acceptance 3: every row is drawn under its own registry key, and a public row is never dropped', () => {
+      const drawn = new Set([...document.querySelectorAll('.registry-field')].map((x) => x.getAttribute('data-key')));
+      for (const key of drawn) expect(R.rowFor(key), String(key)).toBeTruthy();
+      // The keys with their own section in the gear (board/settings.js OWN_SECTION and ownSection).
+      const ownSection = (k: string) =>
+        ['guidance', 'checksPanel.mode', 'board.mascot', 'features.cloud', 'helpers'].includes(k) ||
+        k.startsWith('proposals.autoAccept.') ||
+        k.startsWith('cloud.');
+      for (const c of uxView.categories) for (const r of c.rows) expect(drawn.has(r.key) || ownSection(r.key), r.key).toBe(true);
+    });
+
+    it('acceptance 3: the own sections keep their whole text (Guidance, Checks, Helper agents, Auto-accept, a helper row)', () => {
+      const text = (id: string) => (document.getElementById(id)?.closest('section')?.textContent ?? '').replace(/\s+/g, ' ');
+      expect(text('setting-guidance')).toContain('If no check is set up, nothing reminds you.');
+      expect(text('setting-checks')).toContain('Guidance in the Board & Interface tab stops other advice.');
+      expect(text('setting-helpers')).toContain('a later change to the file turns it off.');
+      expect(text('setting-auto-accept')).toContain('or protected paths, whatever is set here.');
+      const helper = document.querySelector('[data-helper="reviewer-extra"]')?.textContent ?? '';
+      for (const s of [...HELPER.text.split(/(?<=\.) /), HELPER.when]) expect(helper).toContain(s);
+    });
+
+    it('a row with no more help shows no "?" and no empty fold', () => {
+      const bare = document.querySelector('[data-helper="bare"]') as HTMLElement;
+      expect(bare).not.toBeNull();
+      expect(bare.querySelector('.registry-help-toggle')).toBeNull();
+      expect(bare.querySelector('.registry-more')).toBeNull();
+    });
+
+    // autonomi-RV16: a registry row always has its default and where it is saved, so its "?" opens those and nothing blank.
+    it('a registry row with an empty explanation draws no blank help line; its "?" holds only the default and where it is saved', () => {
+      const row = document.querySelector(`.registry-field[data-key="${NO_TEXT.key}"]`) as HTMLElement;
+      expect(row).not.toBeNull();
+      expect(shownLines(row).filter((p) => !p.closest('.registry-more'))).toEqual([]);
+      const fold = row.querySelector('.registry-more') as HTMLElement;
+      expect([...fold.querySelectorAll('p')].map((p) => p.className)).toEqual(['setting-meta']);
+      expect(fold.textContent).toMatch(/^default: ./);
+      for (const p of row.querySelectorAll('p:not(.setting-error)')) expect((p.textContent ?? '').trim()).not.toBe('');
+    });
+
+    it('a row that can weaken a guard keeps what off costs, what it protects against and what it needs in its fold', () => {
+      const rows = uxView.categories.flatMap((c: { rows: any[] }) => c.rows);
+      const inFold = (key: string, sel: string) => document.querySelector(`.registry-field[data-key="${key}"] .registry-more ${sel}`);
+      const seen = { off: 0, protects: 0, requires: 0 };
+      for (const r of rows) {
+        if (!document.querySelector(`.registry-field[data-key="${r.key}"] .registry-help-toggle`)) continue;
+        if (r.key.startsWith('limits.')) continue; // drawn by settingField
+        if (r.protects && ++seen.protects) expect(inFold(r.key, '.registry-protects'), r.key).not.toBeNull();
+        if (r.requires?.length && ++seen.requires) expect(inFold(r.key, '.registry-requires'), r.key).not.toBeNull();
+        if (r.canWeaken && / Off: /.test(r.explanation) && ++seen.off) expect(inFold(r.key, '.registry-off')?.textContent, r.key).toMatch(/^Off/);
+      }
+      for (const [k, n] of Object.entries(seen)) expect(n, k).toBeGreaterThan(0);
+    });
+
+    it('the batch-queue reason is said in words on the Timeline, every other reason as it is', () => {
+      // The board's scripts are strict, so an eval leaves no global: the one function, cut out of the real file.
+      const code = /^function tlReasonInWords\([\s\S]*?^\}/m.exec(clientSource('board/timeline.js'))?.[0];
+      const inWords = new Function(`${code}; return tlReasonInWords;`)() as (reason: unknown) => string;
+      const said = inWords(BATCHED_BLOCKER);
+      expect(said).toMatch(/^in the batch queue: it starts packed into one track/);
+      expect(said).not.toMatch(/ravenseat|--json|\{/);
+      expect(inWords('waits on A-1')).toBe('waits on A-1');
+      expect(inWords(null)).toBe('');
+      expect(inWords(undefined)).toBe('');
+    });
+
+    it('the rows are drawn before the tidy count; the count fills in from /api/settings?part=tidy', () => {
+      expect(calls[0]).toBe('/api/settings');
+      expect(calls.indexOf('/api/settings?part=tidy')).toBeGreaterThan(0);
+      const tidy = document.querySelector('[data-part="tidy"]') as HTMLElement;
+      expect(tidy.textContent).toMatch(/2 merged, clean worktree\(s\) \(5 MB\) and 1 merged branch/);
+    });
+
+    it('a failing settings answer shows the error state, never an empty list', async () => {
+      settingsFails = true;
+      try {
+        (document.getElementById('settings') as HTMLButtonElement).click(); // closes
+        (document.getElementById('settings') as HTMLButtonElement).click(); // opens again
+        await flush();
+        const panel = document.getElementById('panel') as HTMLElement;
+        expect(panel.textContent).toMatch(/Could not read the settings: Could not read the settings \(EACCES\)\./);
+        expect(panel.querySelector('.registry-field')).toBeNull();
+      } finally {
+        settingsFails = false;
+      }
+    });
+  });
+
+  describe('BOARD-SETTINGS-SPEED-2 Settings fills in the statistics after the rows (board)', () => {
+    const calls: string[] = [];
+    /** The pending ?part=stats answers, resolved by the tests. */
+    const waiting: { resolve: (v: any) => void }[] = [];
+
+    beforeAll(async () => {
+      resetBoardWindow();
+      mountBoard({
+        scripts: ['a11y.js', '../lib/queueGraph.js', 'graph.js', 'plan.js', 'performance.js', '../lib/queueUpdate.js', 'board/'],
+        before: () => {
+          const state = { version: 'v1', data: { ...T.board(uxQueue), gitError: null, logo: false, update: null } };
+          (window as any).fetch = async (filePath: string) => {
+            if (filePath.startsWith('/api/settings')) {
+              calls.push(filePath);
+              if (filePath.includes('part=stats')) return new Promise((resolve) => waiting.push({ resolve }));
+              if (filePath.includes('part=tidy')) return { ok: true, status: 200, json: async () => ({ ok: true, tidy: TIDY }) };
+              return { ok: true, status: 200, json: async () => ({ ...uxAnswer(), usageToday: null, stats: { pending: true } }) };
+            }
+            if (filePath.startsWith('/api/state'))
+              return { ok: true, status: 200, json: async () => (filePath.includes(`version=${state.version}`) ? { version: state.version, unchanged: true } : state) };
+            return { ok: true, status: 200, json: async () => ({}) };
+          };
+        },
+      });
+      await flush();
+    }, 60_000);
+
+    const usage = () => document.querySelector('[data-part="usage-today"]')?.textContent;
+    const setupText = () => document.querySelector('[data-part="setup"]')?.textContent ?? '';
+    const reopen = async () => {
+      const gear = document.getElementById('settings') as HTMLButtonElement;
+      if (document.querySelector('[data-part="setup"]')) gear.click(); // closes
+      gear.click();
+      await flush();
+    };
+
+    it('the rows show at once with "loading", then today\'s usage and the models fill in', async () => {
+      await reopen();
+      expect(calls[0]).toBe('/api/settings');
+      expect(calls).toContain('/api/settings?part=stats');
+      expect(document.querySelectorAll('.registry-field').length).toBeGreaterThan(20);
+      expect(usage()).toBe('used today: loading …');
+      expect(setupText()).toContain('Model in the last tracks');
+      expect(setupText()).toContain('loading …');
+      waiting.shift()!.resolve({ ok: true, status: 200, json: async () => ({ ok: true, usageToday: 2.5, models: [{ model: 'opus', count: 4 }] }) });
+      await flush();
+      expect(usage()).toMatch(/^used today: .*2\.5/);
+      expect(setupText()).toContain('opus (4)');
+    });
+
+    it('a failing ?part=stats shows its error in both places; the rest of the panel stays usable', async () => {
+      await reopen();
+      waiting.shift()!.resolve({ ok: false, status: 503, json: async () => ({ ok: false, message: 'Could not read the statistics (EACCES).' }) });
+      await flush();
+      expect(usage()).toMatch(/^used today: could not read it \(.*EACCES/);
+      expect(setupText()).toMatch(/could not read it \(.*EACCES/);
+      expect(document.querySelectorAll('.registry-field').length).toBeGreaterThan(20);
+      expect((document.getElementById('g-maxConcurrent') as HTMLInputElement | null)?.disabled ?? false).toBe(false);
+    });
+
+    it('a part that comes after a reload is left alone: the newer load wins', async () => {
+      await reopen();
+      const old = waiting.shift()!;
+      await reopen();
+      old.resolve({ ok: true, status: 200, json: async () => ({ ok: true, usageToday: 99, models: [{ model: 'stale', count: 1 }] }) });
+      await flush();
+      expect(usage()).toBe('used today: loading …');
+      expect(setupText()).not.toContain('stale');
+      waiting.shift()!.resolve({ ok: true, status: 200, json: async () => ({ ok: true, usageToday: 3, models: [] }) });
+      await flush();
+      expect(usage()).toMatch(/^used today: .*3/);
+      expect(setupText()).toContain('not logged yet');
+    });
+
+    // SETTINGS-STATS-WAIT-1: the last figures come at once, marked, and the page asks again until the new ones are ready.
+    const answer = (body: object) => waiting.shift()!.resolve({ ok: true, status: 200, json: async () => ({ ok: true, ...body }) });
+    const asks = () => calls.filter((c) => c.includes('part=stats')).length;
+    const old = [{ model: 'opus', count: 4 }];
+    /** Runs `test` with the page's timers in hand (setImmediate, which flush uses, stays real). */
+    const withTimers = async (test: () => Promise<void>) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        await test();
+      } finally {
+        vi.useRealTimers();
+      }
+    };
+
+    it('figures being updated show with an updating mark, and the new ones replace them when they are ready', () =>
+      withTimers(async () => {
+        await reopen();
+        answer({ usageToday: 2.5, models: old, updating: true });
+        await flush();
+        expect(usage()).toMatch(/^used today: .*2\.50 \(updating …\)$/);
+        expect(setupText()).toContain('opus (4) (updating …)');
+        const before = asks();
+        vi.advanceTimersByTime(10_000);
+        await flush();
+        expect(asks()).toBe(before + 1);
+        answer({ usageToday: 4.25, models: [{ model: 'opus', count: 5 }] });
+        await flush();
+        expect(usage()).toMatch(/^used today: .*4\.25$/);
+        expect(setupText()).toContain('opus (5)');
+        expect(setupText()).not.toContain('updating');
+        vi.advanceTimersByTime(60_000);
+        await flush();
+        expect(asks()).toBe(before + 1);
+      }));
+
+    it('figures from another day (usage null) say updating, never an amount', () =>
+      withTimers(async () => {
+        await reopen();
+        answer({ usageToday: null, models: old, updating: true });
+        await flush();
+        expect(usage()).toBe('used today: updating …');
+        expect(setupText()).toContain('opus (4) (updating …)');
+      }));
+
+    it('figures kept after a failed build say why, and a failed ask keeps the last figures', () =>
+      withTimers(async () => {
+        await reopen();
+        answer({ usageToday: 2.5, models: old, stale: { error: 'worker stopped', since: '2026-12-20T10:00:00Z' } });
+        await flush();
+        expect(usage()).toMatch(/2\.50 \(not updated: worker stopped\)$/);
+        expect(setupText()).toContain('opus (4) (not updated: worker stopped)');
+        await reopen();
+        answer({ usageToday: null, models: old, stale: { error: 'worker stopped' } });
+        await flush();
+        expect(usage()).toBe('used today: not known (not updated: worker stopped)');
+        await reopen();
+        answer({ usageToday: 2.5, models: old, updating: true });
+        await flush();
+        vi.advanceTimersByTime(10_000);
+        await flush();
+        waiting.shift()!.resolve({ ok: false, status: 503, json: async () => ({ ok: false, message: 'Could not read the statistics (EACCES).' }) });
+        await flush();
+        expect(usage()).toMatch(/2\.50 \(not updated: .*EACCES/);
+        expect(setupText()).toContain('opus (4) (not updated: ');
+      }));
+
+    it('a closed Settings asks no more', () =>
+      withTimers(async () => {
+        await reopen();
+        answer({ usageToday: 2.5, models: old, updating: true });
+        await flush();
+        const before = asks();
+        (document.getElementById('settings') as HTMLButtonElement).click(); // closes
+        vi.advanceTimersByTime(60_000);
+        await flush();
+        expect(asks()).toBe(before);
+      }));
+
+    // SETTINGS-POLL-CAP-1: figures that keep updating are asked for less and less often, and never from a hidden tab.
+    it('the wait between asks grows to a fixed maximum while the figures keep updating, and the mark stays', () =>
+      withTimers(async () => {
+        await reopen();
+        const waits: number[] = [];
+        for (let n = 0; n < 8; n++) {
+          answer({ usageToday: 2.5, models: old, updating: true });
+          await flush();
+          expect(usage()).toMatch(/updating …/);
+          const before = asks();
+          let s = 0;
+          while (asks() === before && s < 200) {
+            vi.advanceTimersByTime(1000);
+            s += 1;
+          }
+          waits.push(s);
+          await flush();
+        }
+        expect(waits).toEqual([4, 4, 4, 8, 16, 32, 60, 60]);
+        answer({ usageToday: 3, models: old });
+        await flush();
+        expect(usage()).not.toMatch(/updating/);
+      }));
+
+    it('a hidden tab asks nothing while the figures update; shown again it asks once, at once', () =>
+      withTimers(async () => {
+        const show = async (hidden: boolean) => {
+          Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+          document.dispatchEvent(new Event('visibilitychange'));
+          await flush();
+        };
+        try {
+          await reopen();
+          answer({ usageToday: 2.5, models: old, updating: true });
+          await flush();
+          const before = asks();
+          // Hidden and shown again before the wait is over: the wait goes on, no extra ask.
+          await show(true);
+          await show(false);
+          expect(asks()).toBe(before);
+          await show(true);
+          vi.advanceTimersByTime(600_000);
+          await flush();
+          expect(asks()).toBe(before);
+          expect(usage()).toMatch(/2\.50 \(updating …\)$/);
+          await show(false);
+          expect(asks()).toBe(before + 1);
+          answer({ usageToday: 2.5, models: old, updating: true });
+          await flush();
+          // Closed while hidden: showing the tab asks nothing.
+          await show(true);
+          vi.advanceTimersByTime(60_000);
+          await flush();
+          (document.getElementById('settings') as HTMLButtonElement).click(); // closes
+          await show(false);
+          expect(asks()).toBe(before + 1);
+        } finally {
+          delete (document as any).hidden;
+        }
+      }));
   });
 });

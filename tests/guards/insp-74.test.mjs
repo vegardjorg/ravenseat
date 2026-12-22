@@ -1,4 +1,4 @@
-// Gate INSP-74 (signature 70cfefc9687b, the same as INSP-47): a raw fs.renameSync in plugin source. insp-47.test.mjs
+// Gate INSP-74 (signature 70cfefc9687b, the same as INSP-47): a raw fs.renameSync in plugin source. insp-46.test.mjs
 // pins the rule on a file with no allow list entry. The message also names a second way out, an entry in
 // renameAllowed.baseline.json, and that entry must allow only its own count: this file pins, with the repo's real
 // eslint.config.js and the real list, that one more raw rename in a listed file is red and renameWithRetry is green.

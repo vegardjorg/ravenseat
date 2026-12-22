@@ -8,7 +8,7 @@
 //   - the Statistics sub-tabs and the Settings tabs share one sticky class (.sticky-tabs) with a background, flush at the
 //     top of their scroll box (never under the board's top bar, which sits outside that box).
 // A unit file: statistics.js runs with a stub `el` (a plain tree), no DOM and no process (the "+N more" press runs in
-// queueBoardStatsS1.test.ts). The CSS is read as text (tracks start no browser): the checks name the rules the layout
+// queueBoardTips.test.ts). The CSS is read as text (tracks start no browser): the checks name the rules the layout
 // rests on.
 // =============================================================
 import { describe, it, expect, beforeEach } from 'vitest';
