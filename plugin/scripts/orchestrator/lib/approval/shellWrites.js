@@ -740,8 +740,11 @@ function writeTargets(cmd, ctx = {}) {
       /^-(?:delete|fprint\w*)$/i.test(optionWord(a.text)) || (/^-(?:exec|execdir|ok|okdir)$/i.test(optionWord(a.text)) && runsWrite(j)));
     if (!writes) return out;
     kind = 'remove';
-    const k = args.findIndex((a) => /^[-(!]/.test(optionWord(a.text)));
-    paths = args.slice(0, k < 0 ? args.length : k);
+    // find's own options come before its paths: -H, -L, -P, -D <what> and -O<number>
+    let from = 0;
+    while (/^-(?:[HLPD]|O\d+)$/.test(optionWord(args[from]?.text))) from += optionWord(args[from].text) === '-D' ? 2 : 1;
+    const k = args.findIndex((a, j) => j >= from && /^[-(!]/.test(optionWord(a.text)));
+    paths = args.slice(from, k < 0 ? args.length : k);
     if (!paths.length) paths = [{ text: '.', unread: false }];
   }
   if (!kind) return out;
@@ -996,7 +999,8 @@ const STATIC_READ = (() => {
   const operator = `[ \\t]+-[ic]?(?:split|join|replace|match|notmatch|like|notlike|eq|ne|contains|notcontains)[ \\t]+${literal}(?:[ \\t]*,[ \\t]*${literal})*`;
   const reader = '(?:select-string|sls|select-object|select|sort-object|measure-object|out-string|findstr)';
   const statement = `${call}(?:${operator})*(?:[ \\t]*\\|[ \\t]*${reader}(?:[ \\t]+(?:${literal}|[\\w.,:*\\\\/-]+))*)*`;
-  return new RegExp(`^\\s*${statement}(?:\\s*[;\\n]\\s*${statement})*\\s*;?\\s*$`, 'i');
+  // One way only to read a run of blank lines: with `\s*[;\n]\s*` each blank line doubled the time of a line that fails.
+  return new RegExp(`^\\s*${statement}(?:(?:\\s*;|[^\\S\\n]*\\n)\\s*${statement})*\\s*;?\\s*$`, 'i');
 })();
 
 function readLine(text, ctx, depth, subs) {
