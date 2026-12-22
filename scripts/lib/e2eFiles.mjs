@@ -76,6 +76,11 @@ export function listE2eFiles(repo, { read = fs.readFileSync } = {}) {
       throw new Error(`cannot read ${child}: ${String(e?.code ?? e?.message ?? e).split('\n')[0]}`, { cause: e });
     }
   };
+  return testPaths(repo).filter((child) => isE2eFile(child, textOf(child))).sort();
+}
+
+/** The test files listE2eFiles reads (the include list, before the pool split), repo-relative with forward slashes. */
+export function testPaths(repo) {
   const out = [];
   const walk = (rel) => {
     let entries;
@@ -88,12 +93,11 @@ export function listE2eFiles(repo, { read = fs.readFileSync } = {}) {
       if (e.name === 'node_modules' || e.name.startsWith('.')) continue;
       const child = `${rel}/${e.name}`;
       if (e.isDirectory()) walk(child);
-      else if (e.isFile() && /\.test\.(ts|mjs)$/.test(e.name) && INCLUDE_RE.some((r) => r.test(child)))
-        if (isE2eFile(child, textOf(child))) out.push(child);
+      else if (e.isFile() && /\.test\.(ts|mjs)$/.test(e.name) && INCLUDE_RE.some((r) => r.test(child))) out.push(child);
     }
   };
   for (const root of ROOTS) walk(root);
-  return out.sort();
+  return out;
 }
 
 /** The baseline { max, reasons }. Throws on a missing or broken file (the caller turns it into a guard message). */
