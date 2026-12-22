@@ -40,6 +40,13 @@ describe('no-strip-node-options', () => {
     expect(strips("run({ NODE_OPTIONS: '', X: '1' });")).toBe(1);
   });
 
+  it('reads the name as the value of a ternary as no strip, an object key inside a ternary as one', () => {
+    expect(strips("run({ key: on ? 'NODE_OPTIONS' : undefined });")).toBe(0);
+    expect(strips("run([on\n  ? 'NODE_OPTIONS'\n  : null, 'X']);")).toBe(0);
+    expect(strips("const env = on ? { NODE_OPTIONS: '' } : undefined;")).toBe(1);
+    expect(strips("const env = on ? { ...e, 'NODE_OPTIONS': undefined } : e;")).toBe(1);
+  });
+
   it('finds delete, a destructure that drops it and a regex filter', () => {
     expect(strips('const env = {}; delete env.NODE_OPTIONS;')).toBe(1);
     expect(strips("const env = {}; delete env['NODE_OPTIONS'];")).toBe(1);

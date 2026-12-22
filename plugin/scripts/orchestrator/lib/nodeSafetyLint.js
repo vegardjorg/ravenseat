@@ -13,9 +13,9 @@
 //                       steps, LINT-PACK-PROD-1 G2): a UTF-8 BOM breaks the parse.
 //   date-parse-nan      Date.parse without Number.isFinite/isNaN in the same expression, or on the name or dotted
 //                       path it is assigned to (also through a ternary) in the next statement (past an `else` branch
-//                       that sets the same name, G4).
+//                       that sets the same name, G4), or as the first use of a name declared with it.
 //   detached-no-error   a detached start (`detached: true` in the options of a spawn-like call, also inside
-//                       hiddenStart) whose child gets no 'error' listener: a missing binary throws ENOENT in the parent
+//                       hiddenStart or in a variable the call takes) whose child gets no 'error' listener: a missing binary throws ENOENT in the parent
 //                       later, uncaught (LINT-PACK-PROD-1 P2; hook-time.mjs H1). A child handed on (returned, passed to
 //                       a call) is skipped: the receiver may listen.
 // A deliberate case ends the line with `// node-safety-ok: <reason>`. False positives are worse than misses: a shape
@@ -69,16 +69,23 @@ function regexAllowed(prev, word) {
 }
 
 /**
+ * The text with only its comments blanked to spaces (strings, templates and regexes stay): for a rule that looks for a
+ * word in a string or a regex and must not find it in a comment. Same length, same line breaks.
+ */
+const blankComments = (text) => blankCode(text, { commentsOnly: true });
+
+/**
  * The text with comments, string contents, template text and regex bodies blanked to spaces. Same length, same line
  * breaks, so a position maps to the same line. Code inside `${...}` stays.
  */
-function blankCode(text) {
+function blankCode(text, { commentsOnly = false } = {}) {
   const s = String(text);
   const n = s.length;
   const out = s.split('');
-  const wipe = (a, b) => {
+  const wipeComment = (a, b) => {
     for (let k = a; k < Math.min(b, n); k++) if (out[k] !== '\n' && out[k] !== '\r') out[k] = ' ';
   };
+  const wipe = commentsOnly ? () => {} : wipeComment;
   const stack = [];
   let tpl = false;
   let prev = '';
@@ -110,14 +117,14 @@ function blankCode(text) {
     if (c === '/' && s[i + 1] === '/') {
       let e = s.indexOf('\n', i);
       if (e < 0) e = n;
-      wipe(i, e);
+      wipeComment(i, e);
       i = e;
       continue;
     }
     if (c === '/' && s[i + 1] === '*') {
       const e = s.indexOf('*/', i + 2);
       const end = e < 0 ? n : e + 2;
-      wipe(i, end);
+      wipeComment(i, end);
       i = end;
       continue;
     }
@@ -348,11 +355,14 @@ function readsStdoutUnchecked(b, start, close, name = 'spawnSync') {
 }
 
 /** A BOM strip in source text (a u+FEFF escape, stripBom, a BOM helper). */
-// A name that only contains "bom" (sbom.json, bomPath) is no strip.
-const BOM_STRIP = /ufeff|(?:strip|remove|drop|without|no)_?bom|(?<![A-Za-z_])bom(?![A-Za-z_.])/i;
+// A name that only contains "bom" (sbom.json, bomPath) is no strip; a regex constant (BOM_RE) is.
+const BOM_STRIP = /ufeff|(?:strip|remove|drop|without|no)_?bom|(?<![A-Za-z_])bom(?:_re(?:gexp?)?)?(?![A-Za-z_.])/i;
 const esc = (name) => name.replace(/\$/g, '\\$');
 
-/** The JSON.parse-over-readFileSync rule: in one expression, and in two steps through a name (G2). */
+/**
+ * The JSON.parse-over-readFileSync rule: in one expression, and in two steps through a name (G2). `text` is the source
+ * without its comments (blankComments): the word BOM in a comment is no strip.
+ */
 function bomFindings(b, text, push) {
   for (const m of b.matchAll(/\bJSON\s*\.\s*parse\s*\(\s*(?:[A-Za-z_$][\w$]*\s*\.\s*)?readFileSync\s*\(/g)) {
     const open = b.indexOf('(', m.index);
@@ -461,9 +471,26 @@ function dateFindings(b, push) {
       const twoOn = /^\s*else\b/.test(b.slice(statementsEnd(b, from, 1))) ? 3 : 2;
       const near = b.slice(from, statementsEnd(b, from, twoOn));
       if (new RegExp(`\\b(isFinite|isNaN)\\s*\\(\\s*${x}(?![\\w$])(?!\\s*\\.)`).test(near)) continue;
+      if (checkedAtFirstUse(b, m.index, from, x)) continue;
     }
     push(m.index, 'date-parse-nan');
   }
+}
+
+/**
+ * Is a name declared with the value at pos (`const t = Date.parse(s);`) first used, further down in the same block, in
+ * an isFinite/isNaN check at the block's own level? Then the statements between never saw the bad value. A name only
+ * assigned here (`t = `, `this.t = `) may be read by a call in between, so it keeps the short window. `x`: the name as
+ * a regular expression source; `from`: just past the value.
+ */
+function checkedAtFirstUse(b, pos, from, x) {
+  if (!new RegExp(`\\b(?:const|let|var)\\s+${x}\\s*=(?!=)[^;]*$`).test(b.slice(Math.max(0, pos - 300), pos))) return false;
+  const block = b.slice(from, blockEnd(b, from));
+  const use = new RegExp(`(?<![\\w$.])${x}(?![\\w$])`).exec(block);
+  if (!use) return false;
+  const before = block.slice(0, use.index);
+  if (!/\b(?:isFinite|isNaN)\s*\(\s*$/.test(before) || /^\s*(?:\?\.|\.|\[)/.test(block.slice(use.index + use[0].length))) return false;
+  return before.split('{').length === before.split('}').length;
 }
 
 /** The index of the unmatched opener (`(`, `[` or `{`) before pos in blanked text b, or -1. */
@@ -521,25 +548,53 @@ function listensOrHandedOn(b, text, start, close) {
   return false;
 }
 
-/** P2: a detached start with no 'error' listener on its child. */
+/**
+ * The async start (spawn, spawnImpl, fork ...) that takes the value at pos as an argument, also through hiddenStart(...):
+ * { start, close }, or null. spawnSync and execFileSync end before they return, so they are none.
+ */
+function startTaking(b, pos) {
+  let open = enclosingOpen(b, pos);
+  if (open < 0 || b[open] !== '(') return null;
+  let callee = calleeAt(b, open);
+  if (callee?.name === 'hiddenStart') {
+    open = enclosingOpen(b, callee.start);
+    if (open < 0 || b[open] !== '(') return null;
+    callee = calleeAt(b, open);
+  }
+  if (!callee || !/^(?:spawn|fork)/i.test(callee.name) || /Sync$/.test(callee.name)) return null;
+  const close = closeParen(b, open);
+  if (close < 0 || /^\s*\{/.test(b.slice(close + 1, close + 40))) return null; // a definition, not a call
+  return { start: callee.start, close };
+}
+
+/**
+ * The positions where the options object at obj, stored in a name (`const o = { detached: true }`, also through
+ * hiddenStart), is a whole argument later in its block; [] when it is not stored. It stops where the name gets a new
+ * value, a new detached, or another meaning (a parameter or declaration of the same name): a miss, never a false red.
+ */
+function storedOptionUses(b, obj) {
+  const decl = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:(?:[A-Za-z_$][\w$]*\s*\.\s*)?hiddenStart\s*\(\s*)?$/.exec(b.slice(Math.max(0, obj - 200), obj));
+  if (!decl) return [];
+  const x = esc(decl[1]);
+  const from = blockEnd(b, obj + 1) + 1;
+  const scope = b.slice(from, blockEnd(b, from));
+  const other = new RegExp(
+    `(?<![\\w$.])${x}\\s*(?:=(?!=)|\\.\\s*detached\\b)|\\b(?:const|let|var)\\s+${x}(?![\\w$])|[({,]\\s*${x}(?![\\w$])[^()]*\\)\\s*(?:=>|\\{)`,
+  ).exec(scope);
+  const end = other ? other.index : scope.length;
+  return [...scope.slice(0, end).matchAll(new RegExp(`(?<=[(,]\\s*)${x}(?=\\s*[,)])`, 'g'))].map((u) => from + u.index);
+}
+
+/** P2: a detached start with no 'error' listener on its child. `text`: the source without its comments (blankComments). */
 function detachedFindings(b, text, push) {
   for (const m of b.matchAll(/\bdetached\s*:\s*true\b/g)) {
     const obj = enclosingOpen(b, m.index);
     if (obj < 0 || b[obj] !== '{') continue;
-    let open = enclosingOpen(b, obj);
-    if (open < 0 || b[open] !== '(') continue;
-    let callee = calleeAt(b, open);
-    if (callee?.name === 'hiddenStart') {
-      open = enclosingOpen(b, callee.start);
-      if (open < 0 || b[open] !== '(') continue;
-      callee = calleeAt(b, open);
+    for (const at of [obj, ...storedOptionUses(b, obj)]) {
+      const call = startTaking(b, at);
+      if (!call || listensOrHandedOn(b, text, call.start, call.close)) continue;
+      push(call.start, 'detached-no-error', m.index); // the added line may be only the one with `detached`
     }
-    // an async start only: spawnSync and execFileSync end before they return
-    if (!callee || !/^(?:spawn|fork)/i.test(callee.name) || /Sync$/.test(callee.name)) continue;
-    const close = closeParen(b, open);
-    if (close < 0 || /^\s*\{/.test(b.slice(close + 1, close + 40))) continue; // a definition, not a call
-    if (listensOrHandedOn(b, text, callee.start, close)) continue;
-    push(callee.start, 'detached-no-error', m.index); // in a call over several lines the added line may be only this one
   }
 }
 
@@ -569,9 +624,10 @@ function lintText(text, added, { file = '' } = {}) {
     out.push({ file, line, rule, hint: HINTS[rule] });
   };
   if (/child_process/.test(src)) spawnFindings(b, push);
-  bomFindings(b, src, push);
+  const code = blankComments(src);
+  bomFindings(b, code, push);
   dateFindings(b, push);
-  if (/\bdetached\b/.test(b)) detachedFindings(b, src, push);
+  if (/\bdetached\b/.test(b)) detachedFindings(b, code, push);
   return out.sort((x, y) => x.line - y.line || x.rule.localeCompare(y.rule));
 }
 
@@ -653,4 +709,4 @@ function formatFindings(findings) {
   ];
 }
 
-module.exports = { FILES, RAVENSEAT_FILES, filesFor, SKIP, HINTS, blankCode, lintText, lintFiles, parseAddedLines, formatFindings };
+module.exports = { FILES, RAVENSEAT_FILES, filesFor, SKIP, HINTS, blankCode, blankComments, lintText, lintFiles, parseAddedLines, formatFindings };

@@ -52,6 +52,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Small faults around merges, settings and undo: receive names each WIRE line that `wiring --apply` would refuse, a merge waits for a receive that has just started, the batch line says when gates are reused, doctor and the board show a set effort as set, and undoing an Antigravity install leaves no second copy in the plugins folder
 - The automatic batch leaves out a task whose receive still runs, a batch gates with only its own tasks' gate set, and two batch processes no longer lose each other's records.
 - Reading an environment variable or a file with a static.NET getter in PowerShell no longer asks for approval as a write; `ravenseat doctor` says when a client is installed but this session's PATH is older than the install
+- The read guard no longer trims a file with binary content, and it judges a link by the file it leads to, so a link to CLAUDE.md is denied like CLAUDE.md itself.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.

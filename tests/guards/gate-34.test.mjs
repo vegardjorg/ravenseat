@@ -22,6 +22,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import NS from '../../plugin/scripts/orchestrator/lib/nodeSafetyLint.js';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const TESTS = path.join(REPO, 'tests');
@@ -54,10 +55,12 @@ function statementAt(lines, i) {
 /** The lines (1-based) of `src` where a deny is picked out of hook outputs without telling a held ask apart. */
 export function heldBlindDenyPicks(src) {
   const lines = src.split(/\r?\n/);
+  // The fix is read in code only: isHeld in a comment tells nothing apart.
+  const code = NS.blankComments(src).split(/\r?\n/);
   const hits = [];
   for (let i = 0; i < lines.length; i++) {
     if (/^\s*(\/\/|\*)/.test(lines[i]) || !DENY_PICK.test(lines[i])) continue;
-    if (!HELD_AWARE.test(statementAt(lines, i))) hits.push(i + 1);
+    if (!HELD_AWARE.test(statementAt(code, i))) hits.push(i + 1);
   }
   return hits;
 }
@@ -65,11 +68,12 @@ export function heldBlindDenyPicks(src) {
 /** The lines (1-based) that expect a deny decision in a test that never tells a held ask from a hard deny. */
 function heldBlindDenyExpects(src) {
   const lines = src.split(/\r?\n/);
+  const code = NS.blankComments(src).split(/\r?\n/);
   const starts = lines.flatMap((l, i) => (/^\s*(?:it|test)\b/.test(l) ? [i] : []));
   const hits = [];
   lines.forEach((line, i) => {
     if (/^\s*(\/\/|\*)/.test(line) || !DENY_EXPECT.test(line)) return;
-    const block = lines.slice(starts.findLast((s) => s <= i) ?? 0, starts.find((s) => s > i) ?? lines.length).join('\n');
+    const block = code.slice(starts.findLast((s) => s <= i) ?? 0, starts.find((s) => s > i) ?? lines.length).join('\n');
     if (!HELD_AWARE.test(block) && !DIALOG_ON.test(block)) hits.push(i + 1);
   });
   return hits;
@@ -133,6 +137,15 @@ test('an expected deny decision is flagged unless its test tells a held ask apar
   assert.deepEqual(heldBlindDenyExpects(inTest("  expect(d.decision).toBe('deny');", '  expect(hardDenies(d)).not.toEqual([]);')), []);
   assert.deepEqual(heldBlindDenyExpects(inTest("  const d = push(p, c, { dialog: 'on' });", "  expect(d.decision).toBe('deny');")), []);
   assert.deepEqual(heldBlindDenyExpects(inTest("  expect(d.decision).not.toBe('deny');", "  // expect(d.decision).toBe('deny')")), []);
+});
+
+test('a word in a comment is not the fix: isHeld, hardDenies or dialog on there still leaves the line flagged', () => {
+  assert.deepEqual(heldBlindDenyPicks("const d = outs.find((o) => o.permissionDecision === 'deny'); // isHeld is not needed"), [1]);
+  assert.deepEqual(heldBlindDenyPicks("const d = outs.find((o) => o.permissionDecision === 'deny' /* hardDenies */);"), [1]);
+  const expects = (note) => heldBlindDenyExpects(["it('refuses', () => {", note, "  expect(d.decision).toBe('deny');", '});'].join('\n'));
+  assert.deepEqual(expects('  // isHeld is checked elsewhere'), [3]);
+  assert.deepEqual(expects("  /* as with dialog: 'on' */"), [3]);
+  assert.deepEqual(expects('  expect(d.reason).toMatch(/^Held /); // a held ask'), []);
 });
 
 test('no red team harness test adds an expected deny decision that a held ask would also pass', () => {
