@@ -935,6 +935,26 @@
 
   // ---- A round of answers in one call (PERM-10: `ravenseat decide --apply <file> --by owner`) ---------------------------
 
+  /** A card that asks for nothing but "Seen": every option that needs no text of the owner's writes nothing. */
+  function onlySeen(x) {
+    const safe = (x.options ?? []).filter((o) => !(o.needsText && !o.optionalText));
+    return x.verb === 'unstick' && safe.length > 0 && safe.every((o) => o.action?.type === 'keep');
+  }
+
+  /**
+   * DECIDE-ID-COLLIDE-1 (FR-159): the card "as recommended" answers for `id`. A track may register a question under its
+   * own task id, so one id can have a delivery notice and a question. When every other card of the id asks for nothing
+   * but "Seen", the question with a recommendation is the card and the others are its `notices`; otherwise the first one.
+   * @returns {{ card: object|null, notices: object[] }}
+   */
+  function bulkCard(items, id) {
+    const own = (items ?? []).filter((it) => it.id === id);
+    const question = own.find((x) => x.verb === 'decide' && (x.options ?? []).some((o) => o.recommended));
+    const others = own.filter((x) => x !== question);
+    if (question && others.every(onlySeen)) return { card: question, notices: others };
+    return { card: own[0] ?? null, notices: [] };
+  }
+
   /** The words that pick the recommended option in an answer file. */
   const RECOMMENDED_WORDS = new Set(['recommended', 'as recommended', 'recommendation']);
   /** Where each kind of option takes its text (the note of an answer file). */
@@ -998,7 +1018,7 @@
       if (!answer) return fail('no "answer"');
       if (e.note != null && typeof e.note !== 'string') return fail('"note" must be text');
       const note = oneLine(e.note);
-      const x = (items ?? []).find((it) => it.id === id);
+      const x = RECOMMENDED_WORDS.has(answer.toLowerCase()) ? bulkCard(items, id).card : (items ?? []).find((it) => it.id === id);
       if (!x) return fail('not waiting on you (not in ravenseat decide)');
       // AUTO-2: a line queued in away mode is answered on its own, never in a batch (the same rule as --apply-recommended).
       if (/^ask-\d+$/.test(id) || (x.options ?? []).some((op) => String(op.label ?? '').trim().startsWith('Run it')))
@@ -1289,6 +1309,7 @@
     declineRemark,
     cliArgs,
     cliText,
+    bulkCard,
     answerPlan,
     answerSummary,
     boardCall,

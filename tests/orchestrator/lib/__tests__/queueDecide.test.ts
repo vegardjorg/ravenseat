@@ -15,6 +15,8 @@ import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const KK = require('../../../../plugin/scripts/orchestrator/lib/queueConfig') as any;
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const DEC = require('../../../../plugin/scripts/orchestrator/lib/queueDecisions.js') as any;
 
 const QUEUE = resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
 
@@ -335,6 +337,71 @@ describe('ravenseat decide --apply-recommended (IN-17)', () => {
     expect(resolvedIds()).not.toContain('Q-1');
     // An id that is not waiting on the owner is refused by name too.
     expect(tryRun('decide', '--apply-recommended', '--ids', 'T-404').out).toContain('T-404');
+  });
+
+  // DECIDE-ID-COLLIDE-1 (FR-159): a track whose question id is its task id gives two entries under one id: the
+  // delivery's ANSWER notice (nothing recommended) and the registered question with its recommendation.
+  describe('one id with a delivery notice and a question (DECIDE-ID-COLLIDE-1)', () => {
+    const delivery = (block: Record<string, unknown> = {}) => ({
+      id: 'T-20', title: 'Delivered', status: 'review', class: 'K',
+      blocks: [{ code: 'track-question', from: new Date().toISOString(), note: 'the track asks', registered: ['T-20'], ...block }],
+    });
+    const seedBoth = (question: Record<string, unknown> | null, block: Record<string, unknown> = {}) =>
+      seedQueue(folder, {
+        // T-21 waits on the delivery, so its notice has more impact than the question and comes first (as in FR-159).
+        tasks: [...START_TASKS, delivery(block), { id: 'T-21', title: 'After it', status: 'waiting', class: 'K', depends_on: ['T-20'] }].map((t) => ({ domain: 'client', mission: 'x', ...t })),
+        extra: { question: { ...START_QUESTION, ...(question ? { 'T-20': question } : {}) } },
+      });
+    const DESIGN = { type: 'question', text: 'Keep the launch key?', recommendation: 'Keep it', choices: ['Drop it', 'Keep it'] };
+
+    it('applies the question and counts the notice as Seen', () => {
+      seedBoth(DESIGN);
+      const kinds = JSON.parse(run('decide', '--json')).items.filter((x: any) => x.id === 'T-20').map((x: any) => x.verb);
+      expect(kinds).toEqual(['unstick', 'decide']);
+      const r = tryRun('decide', '--apply-recommended', '--ids', 'T-20,T-5');
+      expect(r.code, r.out).toBe(0);
+      expect(queue().resolutions['T-20'].answer).toBe('Keep it');
+      expect(r.out).toContain('Seen T-20: its delivery notice');
+      expect(approved('T-5')).toBe('owner');
+      expect(JSON.parse(run('decide', '--json')).items.some((x: any) => x.id === 'T-20')).toBe(false);
+    });
+
+    it('a question the track wrote as free text is not answered: the notice stays and the output says so', () => {
+      seedBoth(DESIGN, { unfilled: 1 });
+      const r = tryRun('decide', '--apply-recommended', '--ids', 'T-20');
+      expect(r.code, r.out).toBe(0);
+      expect(queue().resolutions['T-20'].answer).toBe('Keep it');
+      expect(r.out).toMatch(/T-20: .*free text.*still waits/);
+      expect(r.out).not.toContain('Seen T-20');
+      expect(JSON.parse(run('decide', '--json')).items.filter((x: any) => x.id === 'T-20').map((x: any) => x.verb)).toEqual(['unstick']);
+    });
+
+    it('a lone notice, or one beside a question with no recommendation, is still refused', () => {
+      seedBoth(null);
+      const lone = tryRun('decide', '--apply-recommended', '--ids', 'T-20');
+      expect(lone.code).toBe(1);
+      expect(lone.out).toMatch(/Refused T-20: no recommendation/);
+      seedBoth({ type: 'question', text: 'Keep the launch key?', choices: ['Drop it', 'Keep it'] });
+      const open = tryRun('decide', '--apply-recommended', '--ids', 'T-20');
+      expect(open.code).toBe(1);
+      expect(open.out).toMatch(/Refused T-20: no recommendation/);
+      expect(queue().resolutions?.['T-20']).toBeUndefined();
+    });
+
+    it('bulkCard: only a notice with no other safe choice than Seen steps aside, and "recommended" in a file follows it', () => {
+      const keep = { label: 'Seen', recommended: false, action: { type: 'keep', id: 'A' } };
+      const text = { label: 'Write', recommended: false, needsText: 'x', action: { type: 'track-answer', id: 'A', text: null } };
+      const question = { id: 'A', verb: 'decide', options: [{ label: 'Yes', recommended: true, action: { type: 'resolve', sp: 'A', choice: 1 } }] };
+      const notice = { id: 'A', verb: 'unstick', options: [text, keep] };
+      const requeue = { id: 'A', verb: 'unstick', options: [{ label: 'Requeue', recommended: true, action: { type: 'requeue', id: 'A' } }, keep] };
+      expect(DEC.bulkCard([notice, question], 'A')).toEqual({ card: question, notices: [notice] });
+      expect(DEC.bulkCard([notice], 'A')).toEqual({ card: notice, notices: [] });
+      expect(DEC.bulkCard([requeue, question], 'A')).toEqual({ card: requeue, notices: [] });
+      expect(DEC.bulkCard([notice], 'B')).toEqual({ card: null, notices: [] });
+      const plan = DEC.answerPlan([notice, question], [{ id: 'A', answer: 'recommended' }]);
+      expect(plan.errors).toEqual([]);
+      expect(plan.apply[0].args).toEqual(['resolve', 'A', '--choice', '1', '--by', 'owner']);
+    });
   });
 
   // IN-20 FL-2: the owner answers by list position ("1-5,7", "all except 4", "explain 2"). The positions map through the

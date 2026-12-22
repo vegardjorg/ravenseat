@@ -255,8 +255,9 @@ export function decidedForYouLines(list, { width = WIDTH } = {}) {
  * owner question, an approval or a QA check. A card whose recommendation is "Seen" (it writes nothing to the queue)
  * is not refused: it goes to `seen` and is marked Seen (lib/decideSeen.js, U4). Anything else (no recommendation, an
  * answer that needs text, a requeue of stuck work) is refused by id with the reason. Ids not in the list are refused as
- * not waiting.
- * @returns {{ apply: Array<{ id: string, args: string[] }>, refused: Array<{ id: string, why: string }>, seen: string[] }}
+ * not waiting. DECIDE-ID-COLLIDE-1: an id with a question and a notice that only asks for "Seen" applies the question;
+ * the notice comes along as `notices` (DEC.bulkCard).
+ * @returns {{ apply: Array<{ id: string, args: string[], notices?: object[] }>, refused: Array<{ id: string, why: string }>, seen: string[] }}
  */
 export function bulkPlan(j, ids, except = []) {
   const skip = new Set(except);
@@ -264,7 +265,7 @@ export function bulkPlan(j, ids, except = []) {
   const refused = [];
   const seen = [];
   for (const id of [...new Set(ids)].filter((i) => !skip.has(i))) {
-    const x = j.items.find((it) => it.id === id);
+    const { card: x, notices } = DEC.bulkCard(j.items, id);
     if (!x) {
       refused.push({ id, why: 'not waiting on you (not in ravenseat decide)' });
       continue;
@@ -282,9 +283,24 @@ export function bulkPlan(j, ids, except = []) {
       refused.push({ id, why: `a line queued while you were away; answer it on its own (${CLI} resolve ${id} --choice 1 --by owner), then ${CLI} away apply --by owner` });
     else if (!args || !args.includes('owner'))
       refused.push({ id, why: `its recommendation "${o.label}" is not an owner answer to apply in bulk; answer it on its own` });
-    else apply.push({ id, args });
+    else apply.push({ id, args, ...(notices.length ? { notices } : {}) });
   }
   return { apply, refused, seen };
+}
+
+/**
+ * DECIDE-ID-COLLIDE-1: after the question of an id is answered, its delivery notice counts as Seen. A stuck card is
+ * marked Seen; a track-question notice closes with the answer, and one that is still in the list (free text the track
+ * wrote beside its question, or another open question) is said to wait, never hidden.
+ */
+function settleNotices(queue, id, notices) {
+  if (notices.some((x) => DS.seenable(x))) markSeenIds(queue, [id]);
+  const left = (currentInbox(read()).stuck ?? []).some((h) => h.id === id);
+  if (!left) console.log(`Seen ${id}: its delivery notice goes with the answer.`);
+  else {
+    const what = notices.some((x) => x.notFilled) ? 'a question the track wrote as free text' : 'its delivery notice';
+    console.log(`${id}: the question is answered, but ${what} still waits on you (${CLI} decide).`);
+  }
 }
 
 /**
@@ -501,8 +517,10 @@ function applyRecommended(j, queue) {
     APPLIED.n += s.marked.length;
   }
   for (const p of apply) {
-    if (runChild(p)) done.push(p.id);
-    else failed += 1;
+    if (runChild(p)) {
+      done.push(p.id);
+      if (p.notices) settleNotices(queue, p.id, p.notices);
+    } else failed += 1;
   }
   // OQ-PARTIAL-ECHO: the answer ends with what was applied and what still waits, each open item with its recommendation.
   console.log(['', ...DL.answerEchoLines(j.items, done)].join('\n'));
