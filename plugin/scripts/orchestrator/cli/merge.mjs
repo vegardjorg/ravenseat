@@ -48,7 +48,7 @@ import { catalogRulesFor, receiveEvidence } from './merge/receiveChecks.mjs';
 import { receiveRecord } from './merge/receiveRecord.mjs';
 import { fastForward, fixRoundStop, landingStopLines, landingStops, mergeChecks, receiveRunningStop, reviewGateStop, reviewItemsStop, tipNow } from './merge/mergeChecks.mjs';
 import { mergeSteps, stagingCopy } from './merge/mergeSteps.mjs';
-import { afterMerge, qaAfterMergeStep, tidyAfterMerge } from './merge/afterMerge.mjs';
+import { afterMerge, qaAfterMergeStep, releaseBeforeFill, stillFinishing, tidyAfterMerge } from './merge/afterMerge.mjs';
 import { GE_MODE, stopOnDrift, trackEvidenceQuery, trackGates } from './merge/evidence.mjs';
 import { containsCommit, gitPathOf, lockWaitMs, ML, takeMergeLock } from './merge/lock.mjs';
 import * as BLOCKS from './merge/blocks.mjs';
@@ -598,8 +598,10 @@ async function cmdMergeBatch() {
   // other merges are not held up for hours; landBatch takes it for the fast-forward and done and checks again under it
   // (the base tip, a cut-off batch's state, git in progress). Only --resume, which runs those steps alone, takes it here.
   if (resume) return resumeBatch(takeMergeLock(BATCH_KEY, { resume }));
-  if (!plan && ML.readState(FOLDER, BATCH_KEY))
+  const before = plan ? null : ML.readState(FOLDER, BATCH_KEY);
+  if (before)
     die(
+      batchTidyingText(before) ??
       `A batch merge was cut off after its gate (${ML.stateFile(FOLDER, BATCH_KEY)}): run ${CLI} merge --batch --resume first, ` +
         'which finishes it (the fast-forward, done and the cleanup). Nothing was done.',
     );
@@ -812,11 +814,13 @@ function gateClassOf(o, tip) {
  * as a staged single merge does, and its line is read (reuseVerdict): never a second version of the rule here. The trial
  * commit is thrown away; what lands is the packed chain. null (no reuse, the gate runs) for a full gate set or with the
  * gate evidence off. With before.merge hooks no trial runs: merge-track.mjs would run each hook a second time. `sawRed`: a
- * gate was red earlier in this run (cmdMergeBatch's second try), so nothing is reused.
+ * gate was red earlier in this run (cmdMergeBatch's second try), so nothing is reused. `start`: the base is unverified and
+ * this gate proves it again (lib/batchMerge.js gateStartOf), so nothing is reused either.
  */
-function reuseAsker({ gateSet, copy, injected, sawRed = false }) {
+function reuseAsker({ gateSet, copy, injected, sawRed = false, start = null }) {
   if (gateSet.kind !== 'quick' || GE_MODE === 'off') return null;
   if (sawRed) return () => ({ ok: false, why: 'a gate of this run was red, so the rest is gated again' });
+  if (start) return () => ({ ok: false, why: `${BASE} is unverified, so the gate runs from its newest green commit ${short(start)}` });
   if (CONFIG.hooks && require('./lib/userHooks.js').readHooks(CONFIG).hooks['before.merge']?.length)
     return () => ({ ok: false, why: 'the project has before.merge hooks, which a trial merge would run twice' });
   return (prev, c) => {
@@ -882,6 +886,10 @@ async function runBatchGated({ candidates, setup, mainHead, folder, message, gat
     : null;
   const copy = stagingCopy();
   let gateNo = 0;
+  // BATCH-LOCK-TIDY-1: on an unverified base every quick gate of this batch picks its tests from the newest green commit.
+  const start = gateSet.kind === 'quick' && BASE_SETUP.enabled
+    ? BM.gateStartOf({ health: readHealth(), head: mainHead, isAncestor: (x, y) => gitRun(['merge-base', '--is-ancestor', x, y]).code === 0 })
+    : null;
   // RV-BM2: the gate's verdict comes from its exit code and its OWN output (lib/batchMerge.js gateVerdict): gates.mjs's
   // stdout is teed live to this process's stdout and to a file of this run (the commands' output is in the log, never on gates.mjs's stdout), so a test that
   // prints a "Red test files" or "STALLED" line is never read as the gate's. Both files are removed before each run:
@@ -889,7 +897,7 @@ async function runBatchGated({ candidates, setup, mainHead, folder, message, gat
   // must not leave the last batch's log to be read as this one's.
   // BATCH-FAST-1: `from` is the last commit of the reused tasks when only some are (runBatch), else the base head.
   const gate = (sha, from = null) => {
-    const since = from ?? mainHead;
+    const since = from ?? start ?? mainHead;
     gateNo++;
     BM.refreshAutoLock(FOLDER, { name: BM.BATCH_RUN_LOCK }); // a long culprit search stays under the stale time per step
     track.gateStarts();
@@ -937,7 +945,7 @@ async function runBatchGated({ candidates, setup, mainHead, folder, message, gat
     // run as the batch gate ran them; the temp folder is the heavy run's own (cli/heavy.mjs, FR-22), as gates.mjs's.
     const base = require('./lib/gateEnv.js').gateEnv(process.env).env;
     for (const k of ['QUEUE_GATE_QUEUE_DIR', 'QUEUE_GATE_QUEUE']) if (process.env[k] != null) base[k] = process.env[k];
-    const env = BM.filesRunEnv(base, { base: mainHead });
+    const env = BM.filesRunEnv(base, { base: start ?? mainHead });
     if (injected) return BM.filesVerdict(injected({ step: 'batch-files', cmd: commands.join(' ; '), args: [], tip: sha, base: mainHead, env }).code);
     const cwd = copy.at(sha);
     let red = false;
@@ -956,7 +964,7 @@ async function runBatchGated({ candidates, setup, mainHead, folder, message, gat
   try {
     return BM.runBatch({
       strategy: BM.mergeStrategyOf(CONFIG), git: gitRun, base: mainHead, into: BASE, candidates, setup, gate, filesRun, filesOf: (c) => c.files, log: (l) => console.log(l), message, baseGreen, onPacked: track.packed,
-      reuse: reuseAsker({ gateSet, copy, injected, sawRed }),
+      reuse: reuseAsker({ gateSet, copy, injected, sawRed, start }), start,
     });
   } finally {
     copy.remove();
@@ -1023,8 +1031,10 @@ function landBatch({ result, mainHead, gateSet = null, gateSec = null, regateMin
   };
   // Checked again under the lock, as the start checked them without it: another batch cut off after its gate while this
   // one ran (its state is resumed first), and a git operation left open in the main checkout.
-  if (ML.readState(FOLDER, BATCH_KEY))
+  const other = ML.readState(FOLDER, BATCH_KEY);
+  if (other)
     return notMerged(
+      batchTidyingText(other) ??
       `a batch merge was cut off after its gate while this one ran (${ML.stateFile(FOLDER, BATCH_KEY)}): run ${CLI} merge --batch --resume, ` +
         `then ${CLI} merge --batch again. ${BASE} is untouched.`,
     );
@@ -1135,11 +1145,30 @@ const BATCH_KEY = '--batch';
 /** The steps after a green batch gate, in order (the merge state lists the ones that ran). */
 const BATCH_STEPS = ['ff', 'verdict', 'done', 'tidy'];
 
+/**
+ * BATCH-LOCK-TIDY-1: the stop for a second batch and a resume while the batch of `state` lives and tidies: the merge lock
+ * is back by then, so only its state says so (merge/afterMerge.mjs stillFinishing). null when that batch was cut off.
+ */
+function batchTidyingText(state) {
+  const live = stillFinishing(state);
+  return live
+    ? `The batch ${state.landed.map((c) => c.id).join(' ')} is on ${BASE}, and its run (pid ${live.pid} on ${live.host}) still tidies its worktrees and branches. ` +
+        `Nothing was done. Wait for it to end; if it was cut off, ${CLI} merge --batch --resume finishes it then.`
+    : null;
+}
+
 /** `ravenseat merge --batch --resume`: finishes a batch that was cut off after its gate (the merge state BATCH_KEY). */
 function resumeBatch(lockCtl) {
   const state = ML.readState(FOLDER, BATCH_KEY);
   if (!state) {
     console.log(`No cut-off batch merge to resume (no ${ML.stateFile(FOLDER, BATCH_KEY)}). Nothing was done.`);
+    lockCtl.release();
+    return;
+  }
+  const tidying = batchTidyingText(state);
+  if (tidying) {
+    console.log(tidying);
+    process.exitCode = 1;
     lockCtl.release();
     return;
   }
@@ -1279,8 +1308,14 @@ function finishBatch(state, lockCtl, { regateMin = null } = {}) {
   }
   if (!state.steps_done.includes('tidy')) {
     state.current = 'tidy';
-    save();
+    // BATCH-LOCK-TIDY-1: the cleanup never writes to the base (merge/afterMerge.mjs MERGE-LOCK-SHORT-1), so the lock goes
+    // back first, as in a single merge. The state stays until it ends: it holds a second batch and a resume out, and a
+    // crash here leaves it for --resume. A state that cannot be written keeps the lock.
+    const released = releaseBeforeFill({ lockCtl, mstate: state, saveState: save });
     for (const c of state.landed) {
+      // The time counts per task: a batch may tidy for longer than stillFinishing gives one merge.
+      if (released) state.lock_released.at = new Date().toISOString();
+      save();
       try {
         tidyAfterMerge(c.branch, { resume: true, start: c.head_start });
       } catch (e) {
@@ -1291,7 +1326,7 @@ function finishBatch(state, lockCtl, { regateMin = null } = {}) {
   }
   lockCtl.onSignal = null;
   ML.clearState(FOLDER, BATCH_KEY);
-  // PPM-2: the batch is recorded, so the merge lock goes back now and push mode per-merge pushes the base in the
+  // PPM-2: the batch is recorded and the merge lock is back (released before tidy, else here), and push mode per-merge pushes the base in the
   // background (modes owner and threshold: nothing); a push failure never fails the batch.
   lockCtl.release?.();
   const push = triggerAutoPush({ cfg: CONFIG, folder: FOLDER, root: GIT_ROOT });

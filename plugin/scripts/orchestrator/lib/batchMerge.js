@@ -913,12 +913,16 @@ const FILES_NO_VERDICT_EXITS = Object.freeze([2, 3, 4, 7, 124, 127, 130]);
 const STALL_LINE = /^(?:STALLED: |RED: .* stalled \(no output for gates\.noProgressMin\))/;
 /** gates.mjs's closing line of a run that only stopped at its time budget, nothing red (GT-1). */
 const TIMEOUT_ONLY_LINE = /^TIMEOUT: \d+ of \d+ gate\(s\) --\w+ stopped at /;
+/** gates.mjs's closing line of a red run with an overload stop (cli/gates/overload.mjs overloadClosing): the second in a row on the same code, or one beside a real red. */
+const OVERLOAD_LINE = /^RED: .* stopped itself on an overloaded machine \(/;
 
 /**
  * The verdict of one batch gate run (RV-BM2), from its exit code and the gate's OWN output (gates.mjs's stdout, which
  * never holds a command's output: that goes to the log). Green on exit 0. No verdict (notRun: nothing lands, nothing is
  * blamed, no culprit search) on a run cut off by its bound (no exit code), on exit 3, 4 or 7, on a stall, and on a run
  * that only stopped at its time budget (`timeout`: a time limit ended it, so the same run would end the same way).
+ * BATCH-LOCK-TIDY-1: nor on a red overload stop: no red file is known, so the search would run the whole gate per step on
+ * the overloaded machine. The tasks are held out of a new batch on this base head (batchHold), and their single merges tell.
  * Anything else is red, with the gate's own red files (parseRed). Pure.
  * @returns {{ ok: true } | { ok: false, notRun: string, timeout?: true } | { ok: false, files: string[], complete: boolean, commands: string[] }}
  */
@@ -932,6 +936,8 @@ function gateVerdict({ code, out }) {
   }
   if (lines.some((l) => STALL_LINE.test(l)))
     return { ok: false, notRun: 'a gate command stalled (no output for gates.noProgressMin): not completed (no verdict)' };
+  if (lines.some((l) => OVERLOAD_LINE.test(l)))
+    return { ok: false, notRun: 'a gate command stopped itself on an overloaded machine again: no red file is known, so no culprit is searched for (no verdict); merge these tasks one at a time' };
   if (lines.some((l) => TIMEOUT_ONLY_LINE.test(l)))
     return { ok: false, notRun: 'the gate stopped at its time budget with nothing red (no verdict)', timeout: true };
   return { ok: false, ...parseRed(out) };
@@ -1172,12 +1178,13 @@ function findCulprit({ base, chain, failing = [], filesRed = null, gateRed, file
  *   reuse(prev, c) is the single merge's reuse rule for one task on the chain before it (chainReuse), or null: no reuse.
  *   Only in the first round: after a red the rest is always gated. gate(sha, from): `from` is the commit the gate picks
  *   its tests from when some tasks are reused (null: the base head, as in the culprit search).
+ *   start: the older green commit every gate of this batch picks its tests from (gateStartOf), or null: the base head.
  * @returns {{ landed: object[], tip: string|null, waiting: object[], culprits: object[], gateRuns: number, fileRuns: number,
  *   stop: string|null, noVerdict?: true, reused?: object[], gateStart?: string, gateWhy?: string }} noVerdict: the gate or
  *   the culprit search did not complete; reused: the batch landed on its tasks' own green gates; gateStart: the commit the
  *   green gate picked its tests from (batchBaseVerdict); gateWhy: why no gate ran, or why one did
  */
-function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), gate, filesRun = null, filesOf = () => [], log = () => {}, message, baseGreen = false, strategy = 'merge', onPacked = () => {}, reuse = null }) {
+function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), gate, filesRun = null, filesOf = () => [], log = () => {}, message, baseGreen = false, strategy = 'merge', onPacked = () => {}, reuse = null, start = null }) {
   let gateWhy = null;
   let pool = [...(candidates ?? [])];
   let baseKnownGreen = Boolean(baseGreen);
@@ -1224,7 +1231,7 @@ function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), g
     log(`BATCH ${ids.join(' ')} on ${short(base)}: tip ${short(packed.head)}, one gate run (round ${round})${gateWhy ? `: ${gateWhy}` : ''}`);
     const g = gate(packed.head, from);
     gateRuns++;
-    if (g.ok) return { landed: packed.chain, tip: packed.head, waiting, culprits, gateRuns, fileRuns, stop: null, gateStart: from ?? base, ...(gateWhy ? { gateWhy } : {}) };
+    if (g.ok) return { landed: packed.chain, tip: packed.head, waiting, culprits, gateRuns, fileRuns, stop: null, gateStart: from ?? start ?? base, ...(gateWhy ? { gateWhy } : {}) };
     // Not run (the gate queue gave up, a time budget with nothing red): no verdict either way, so nothing lands or is blamed.
     if (g.notRun)
       return {
@@ -1667,6 +1674,22 @@ function batchBaseVerdict({ state, setup, health, fullCommands = [] }) {
   const last = [health?.current, ...[...(health?.history ?? [])].reverse()].find((e) => e?.tip && e.tip === start);
   if (last?.status === 'green') return { status: 'green', missing, why: null };
   return { status: 'unverified', missing, why: `the quick gate tested only what changed since ${short(start)}, which is not recorded green` };
+}
+
+/**
+ * BATCH-LOCK-TIDY-1: the commit a batch gate picks its tests from when the base head is unverified because it was never
+ * tested as a whole (a reused batch or merge): the newest green commit before it (lib/baseHealth.js greenBase, the base
+ * check's own rule). Its green then covers everything since that commit, so the base is green again (batchBaseVerdict)
+ * and the next batch may reuse gates. null (the base head) for any other verdict, with no green commit to start from, and
+ * when a check since that commit stopped at its time budget: the wider run would stop there too. Pure apart from isAncestor.
+ * @returns {string|null}
+ */
+function gateStartOf({ health, head, isAncestor }) {
+  const now = health?.current;
+  if (!head || now?.tip !== head || now.status !== 'unverified' || now.timed_out) return null;
+  const green = require('./baseHealth.js').greenBase(health, head, isAncestor);
+  if (!green || health.history.slice(health.history.indexOf(green)).some((e) => e?.timed_out)) return null;
+  return green.tip;
 }
 
 /** BATCH-FAST-1: the first line of a plan. Green gates may be reused, which only the run itself asks. Pure. */
@@ -2663,6 +2686,7 @@ module.exports = {
   chainReuse,
   gateUsedText,
   batchBaseVerdict,
+  gateStartOf,
   planLine,
   foldFragment,
   batchCost,
