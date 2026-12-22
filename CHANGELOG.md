@@ -135,6 +135,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Gate runs start faster on Windows, and two runs side by side no longer wait for each other's writer check; a merge of one task runs its quick gate again when the recorded result came in while another run was open.
 - `ravenseat merge --batch` makes about a third fewer git calls, so it finishes faster, most on Windows.
 - A merge and its gate runs ask git fewer times, so a merge finishes sooner.
+- Queue agents are stopped less often for reads: one small text file in the data folder can be read from the shell, `ravenseat stats prompts` and `ravenseat <command> --help` pass, and on Windows a PowerShell pipeline that only reads and filters is no longer held as a write.
 
 ### Hardened
 - With another client recorded as the host, the cost and activity readers and the default mission text follow that host and read nothing in Claude's format, while the guard hooks keep reading their own Claude payload.

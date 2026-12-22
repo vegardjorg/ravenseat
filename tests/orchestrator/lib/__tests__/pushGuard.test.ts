@@ -8,6 +8,7 @@
 // test-pick: stop at queue-board.mjs, cq.mjs (command text the guard only judges; nothing here runs them)
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -1678,6 +1679,45 @@ describe('FR-7: queue agents may run the read-only queue commands', () => {
     for (const c of [`${R} settings set guards.unreadCommand off`, `${R} doctor --fix`])
       expect(answer(c, RELAXED), c).toBe('deny queue-command');
   });
+  // FRICTION-READS-1: --help alone right after a queue command only prints its usage (ravenseat.mjs), whatever the command is.
+  it('stats prompts and --help on any queue command are free, also with a pipe behind', () => {
+    const { QUEUE_COMMANDS } = createRequire(import.meta.url)('../../../../plugin/scripts/orchestrator/lib/cliHelp.js');
+    expect(QUEUE_COMMANDS).toEqual(expect.arrayContaining(['merge', 'undo', 'set', 'approve', 'resolve', 'stats']));
+    for (const c of [
+      `${R} stats prompts`,
+      `${R} stats --help`,
+      `${R} board --help`,
+      `${R} merge --help 2>&1 | head -40`,
+      `${R} queue merge --help`,
+      `node /c/r/plugin/scripts/orchestrator/ravenseat.mjs undo --help`,
+      ...QUEUE_COMMANDS.flatMap((name: string) => [`${R} ${name} --help`, `${R} ${name} -h`]),
+    ])
+      for (const ctx of [TRACK, { ...TRACK, agentType: 'researcher' }, RELAXED]) expect(answer(c, ctx), c).toBeNull();
+  });
+  it('--help beside anything else, or on a script that would run, opens no command that changes the queue', () => {
+    for (const c of [
+      `${R} merge T-1 --help`,
+      `${R} merge --help T-1`,
+      `${R} status T-1 done --help`,
+      `${R} undo --help --help`,
+      `${R} stats prompts --fix`,
+      `${R} stats prompts comms`,
+      `${R} settings set guards.unreadCommand off --help`,
+      `${R} doctor --fix --help`,
+      `${R} merge --help; ${R} merge T-1`,
+      // queue.mjs itself knows no --help, and these scripts run with it as an argument.
+      `node /c/r/plugin/scripts/orchestrator/queue.mjs undo --help`,
+      `${R} merge-track --help`,
+      `${R} setup --help`,
+      `${R} takeover --help`,
+    ])
+      expect(answer(c), c).toBe('deny queue-command');
+    expect(answer(`${R} merge --he${String.fromCharCode(92)}lp`)).toMatch(/^deny /);
+    // The refusal of a script's --help names the form that only prints.
+    expect(assess(`${R} merge-track --help`, { ...STD, ...TRACK })?.reason).toContain(`Next: \`${R} help merge-track\``);
+    // And its allowed list promises --help only where it passes (review r1, L1).
+    expect(assess(`${R} merge-track --help`, { ...STD, ...TRACK })?.reason).toContain('<queue command> --help');
+  });
   it('PC-1b: the read-only plan cleanup is free; the writing plan sub-words stay denied', () => {
     for (const c of [`${R} plan cleanup`, `${R} plan cleanup --json`, `${R} plan show`, `${R} plan get P-1`])
       for (const ctx of [TRACK, { ...TRACK, agentType: 'researcher' }]) expect(answer(c, ctx), c).toBeNull();
@@ -2304,5 +2344,133 @@ describe('AUD-B3-1: case-changed program names and the --agent main session', ()
     const r = assess('git push origin main', { ...STD, branch: 'main', mainSession: true, agentType: 'custom-main', secretQuestion: () => 'Q?' });
     expect(r?.rule).toBe('push-questions');
     expect(decision('git push origin main', { mainSession: false, agentType: 'general-purpose', agentGuard: { enabled: false }, secretQuestion: () => 'Q?' })).toBe('deny');
+  });
+});
+
+// FRICTION-READS-1: the data folder guard (lib/storeHolder.js dataReadDeny, run by the push guard hook through
+// hook-prompt-shape.mjs) refused every shell read, also of a mission file of a few KB (47 times in four days).
+describe('FRICTION-READS-1: a shell read of one small text file in the data folder', () => {
+  const SH = createRequire(import.meta.url)('../../../../plugin/scripts/orchestrator/lib/storeHolder.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'small-read-'));
+  const data = path.join(root, 'scripts', '.queue');
+  const put = (rel: string, text = 'one\ntwo\n') => {
+    fs.mkdirSync(path.dirname(path.join(data, rel)), { recursive: true });
+    fs.writeFileSync(path.join(data, rel), text);
+  };
+  for (const f of ['mission/BOARD-KEY-1.md', 'missions/TOKEN-POLL-1.md', 'merge-BOARD-KEY-1.log', 'board-key-copy.md', 'follow.json', 'plans.json', 'handover.json', 'mission/A-1.md','ci-red-1.md', 'merge-A-1.log', 'effort.json', 'queue.json', 'queue.json.prev', 'queue-archive.json', 'times.jsonl', 'times-2026-12.jsonl', 'times.jsonl.pulse.idx', 'board.key', 'owner-log.json', 'queued-asks.json', 'snapshots/a.json', 'secrets-backup/a.txt', '.journal/a.json', 'tool.bin'])
+    put(f);
+  put('limit.md', 'x'.repeat(SH.SMALL_READ_BYTES));
+  put('big.md', 'x'.repeat(SH.SMALL_READ_BYTES + 1));
+  fs.symlinkSync(path.join(data, 'mission'), path.join(data, 'linked'), 'junction');
+  fs.linkSync(path.join(data, 'queue.json'), path.join(data, 'hard.md'));
+  afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const D = 'scripts/.queue';
+  const rule = (command: string, o: object = {}) => SH.dataReadDeny(command, { dataFolder: data, cwd: root, ...o })?.rule ?? null;
+
+  it('passes for a queue agent through the hook, and the big files stay refused there', async () => {
+    const { promptShapeDeny } = await import('../../../../plugin/scripts/orchestrator/hook-prompt-shape.mjs');
+    const ask = (command: string) =>
+      promptShapeDeny({ tool: { name: 'Bash', input: { command } }, agent: { id: 'a1', type: 'track' }, cwd: root } as never, { hasQueue: () => true, shapeOn: () => true, env: {}, dataFolder: data })?.rule ?? null;
+    expect(ask(`cat ${D}/mission/A-1.md`)).toBeNull();
+    expect(ask(`cat "${path.join(data, 'mission', 'A-1.md').replace(/\\/g, '/')}"`)).toBeNull();
+    for (const c of [`cat ${D}/queue.json`, `tail -n 5 ${D}/times.jsonl`, `cat ${D}/board.key`, `grep -r x ${D}`]) expect(ask(c), c).toBe('data-folder-read');
+  });
+
+  it.each([
+    `cat ${D}/ci-red-1.md`,
+    `cat ${D}/limit.md`,
+    `cat < ${D}/effort.json`,
+    `head -n 5 ${D}/merge-A-1.log`,
+    `tail -40 ${D}/merge-A-1.log | grep x`,
+    `grep -n "a.*b" ${D}/mission/A-1.md`,
+    `grep -in -A3 one ${D}/mission/A-1.md 2>/dev/null`,
+    `wc -l ${D}/mission/A-1.md 2>&1`,
+    `cat ${D}/ci-red-1.md; cat ${D}/mission/A-1.md`,
+    // A task id with KEY or TOKEN in it is no key (review r1, L4).
+    `cat ${D}/mission/BOARD-KEY-1.md`,
+    `cat ${D}/missions/TOKEN-POLL-1.md`,
+    `tail -n 5 ${D}/merge-BOARD-KEY-1.log`,
+    `grep one 2>/dev/null ${D}/mission/A-1.md`,
+  ])('passes: %s', (command) => {
+    expect(rule(command)).toBeNull();
+  });
+
+  it('passes for the PowerShell readers', () => {
+    for (const c of [`Get-Content ${D}/mission/A-1.md -Raw`, `Get-Content -Path ${D}/ci-red-1.md -Tail 5`, `Select-String -Pattern one -Path ${D}/ci-red-1.md`])
+      expect(rule(c, { shell: 'powershell' }), c).toBeNull();
+  });
+
+  it.each([
+    ['the queue file', `cat ${D}/queue.json`],
+    ['the queue file, other case', `cat ${D}/QUEUE.json`],
+    ['the queue file through a step up', `cat ${D}/mission/../queue.json`],
+    ['the last good queue file', `cat ${D}/queue.json.prev`],
+    ['the archive', `head -c 10 ${D}/queue-archive.json`],
+    ['the time log', `tail -n 5 ${D}/times.jsonl`],
+    ['a month of the time log', `tail -n 5 ${D}/times-2026-12.jsonl`],
+    ['an index of the time log', `cat ${D}/times.jsonl.pulse.idx`],
+    ['the board key', `cat ${D}/board.key`],
+    ['another file with key in its name', `cat ${D}/board-key-copy.md`],
+    // Review r1, L2: a slow pattern on a file written under the queue lock would hold up a queue write.
+    ['a file under the queue lock (follow)', `grep one ${D}/follow.json`],
+    ['a file under the queue lock (plans)', `cat ${D}/plans.json`],
+    ['a file under the queue lock (handover)', `cat ${D}/handover.json`],
+    // Review r1, L3: main read the line only up to the `>`, so the file after it was not seen. Kept refused on purpose.
+    ['the queue file after 2>/dev/null', `grep one 2>/dev/null ${D}/queue.json`],
+    ['the time log after 2>&1', `grep one 2>&1 ${D}/times.jsonl`],
+    ['an owner record', `cat ${D}/owner-log.json`],
+    ['the away asks', `cat ${D}/queued-asks.json`],
+    ['a queue snapshot', `cat ${D}/snapshots/a.json`],
+    ['a secrets backup', `cat ${D}/secrets-backup/a.txt`],
+    ['the journal', `cat ${D}/.journal/a.json`],
+    ['a file that is no text file', `cat ${D}/tool.bin`],
+    ['a file over the limit', `cat ${D}/big.md`],
+    ['a file that is not there', `cat ${D}/none.md`],
+    ['a folder', `grep one ${D}/mission`],
+    ['the whole folder', `grep -r one ${D}`],
+    ['the whole folder with rg', `rg one ${D}`],
+    ['a small file beside the queue file', `cat ${D}/mission/A-1.md ${D}/queue.json`],
+    ['a small file beside the whole folder', `grep -r one scripts ${D}/mission/A-1.md`],
+    ['a pattern', `cat ${D}/mission/*.md`],
+    ['a brace list', `cat ${D}/{queue.json,ci-red-1.md}`],
+    ['a pattern beside it', `cat scripts/.q*/queue.json ${D}/mission/A-1.md`],
+    ['a run-time path', `cat ${D}/$F.md`],
+    ['a pattern file option', `grep -f ${D}/queue.json ${D}/mission/A-1.md`],
+    ['a pattern as the pattern word', `grep -ex scripts/.q*/queue.json ${D}/mission/A-1.md`],
+    ['a value that is no value', `grep -n 5 scripts/.q*/queue.json ${D}/mission/A-1.md`],
+    ['a second file outside the folder', `cat //localhost/share/x ${D}/mission/A-1.md`],
+    ['a second file on a joined line', `cat ${D}/mission/A-1.md${String.fromCharCode(92)}\n ${D}/queue.json`],
+    ['a pattern the shell expands to files', `grep ${D}/* ${D}/mission/A-1.md`],
+    ['a pattern that is quoted only elsewhere', `echo "a*"; grep a* ${D}/mission/A-1.md`],
+    ['a pattern only known at run time', `grep "$X" ${D}/mission/A-1.md`],
+    ['a hard link', `cat ${D}/hard.md`],
+    ['a step up inside the path',`cat ${D}/linked/../ci-red-1.md`],
+    ['a relative path after a cd', `cd other; cat ${D}/mission/A-1.md`],
+    ['a read that never ends', `tail -f ${D}/merge-A-1.log`],
+    ['a read that never ends (-F)', `tail -F ${D}/merge-A-1.log`],
+    ['an option it does not know', `grep --include=x one ${D}/mission/A-1.md`],
+    ['a script reader', `sed -i s/one/two/ ${D}/mission/A-1.md`],
+    ['another script reader', `awk 1 ${D}/mission/A-1.md`],
+    ['a copy over another file', `cat ${D}/mission/A-1.md > ${D}/queue.json`],
+    ['a path through a link', `cat ${D}/linked/A-1.md`],
+  ])('is refused as before, %s: %s', (_why, command) => {
+    expect(rule(command)).toBe('data-folder-read');
+  });
+
+  it('a PowerShell read that waits for more, or of a list of files, is refused as before', () => {
+    for (const c of [`Get-Content ${D}/merge-A-1.log -Wait`, `Get-Content ${D}/ci-red-1.md,${D}/queue.json`, `Get-Content x,${D}/queue.json ${D}/ci-red-1.md`, `Select-String -Path scripts/.q*/queue.json ${D}/ci-red-1.md`]) expect(rule(c, { shell: 'powershell' }), c).toBe('data-folder-read');
+  });
+
+  it('is refused as before when the size or the real path cannot be read, or the file is a link', () => {
+    const c = `cat ${D}/mission/A-1.md`;
+    const fail = () => {
+      throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+    };
+    const file = (extra: object) => ({ isFile: () => true, size: 10, ...extra });
+    const io = (o: object) => ({ lstatSync: () => file({}), realpathSync: (p: string) => p, ...o });
+    expect(rule(c, { fsImpl: io({}) })).toBeNull();
+    for (const o of [{ lstatSync: fail }, { realpathSync: fail }, { lstatSync: () => file({ size: undefined }) }, { lstatSync: () => file({ isFile: () => false }) }])
+      expect(rule(c, { fsImpl: io(o) })).toBe('data-folder-read');
   });
 });

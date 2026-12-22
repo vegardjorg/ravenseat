@@ -197,6 +197,140 @@ describe('SHELL-READ-FP-1: a static .NET getter read is no run-time write', () =
   });
 });
 
+// FRICTION-READS-1 (FR-174): a pipeline of only listed PowerShell read commands, whose blocks hold only $_ values,
+// literals and comparisons, writes nothing. A parenthesis before $_ made the guard read it as a command word.
+describe('FRICTION-READS-1: a PowerShell read with $_ in a block is no write', () => {
+  const repo = path.resolve('/work/repo');
+  const data = join(repo, 'scripts', '.queue');
+  const tmp = path.resolve('/tmp-fake');
+  const where = { transcript: null, folderOf: () => data, cwd: repo, tmp, env: { TMP: tmp, TEMP: tmp } };
+  // The list counts on Windows only, so the platform is given here and each row reads the same on every system.
+  const finding = (command: string, platform = 'win32') => SW.ownerRecordShellFinding(command, { ...where, platform });
+  const EVENTS ="Get-WinEvent -FilterHashtable @{LogName='System'; StartTime=(Get-Date).AddHours(-3)}";
+  const FILTER = "Where-Object { ($_.ProviderName -match 'Kernel-Power|Kernel-General') -and ($_.Id -in 1,42) }";
+  const READ = `${EVENTS} | ${FILTER}`;
+  const ASKS = { decision: 'ask', rule: 'owner-record-write' };
+
+  it.each([
+    // The power log read of 22.12 07:16, as it was typed.
+    `${EVENTS} | Where-Object { $_.ProviderName -match 'Kernel-Power|Power-Troubleshooter|Kernel-General' } | Select-Object -First 25 TimeCreated, Id, ProviderName, @{n='Msg';e={($_.Message -split "\`n")[0]}} | Format-List`,
+    READ,
+    `${READ} | Select-Object TimeCreated, Id | Format-Table -AutoSize`,
+    `${EVENTS} |\n  Where-Object { !($_.Id -eq 1) } |\n  Sort-Object TimeCreated`,
+    "Get-Process | Where-Object { ($_.CPU -gt 10.5) -or ($_.Name -eq 'node') } | Measure-Object",
+    'Get-ChildItem C:\\x -Recurse | Where-Object { ($_.LastWriteTime -gt (Get-Date).AddDays(-1)) }',
+  ])('passes: %s', (command) => {
+    expect(finding(command), command).toBeNull();
+  });
+
+  // Review r3 (security M1): zsh reads `e={(…)` as part of the word, so it may run what bash refuses. Off Windows the
+  // line may be a zsh line, so there it is read word by word, as on main.
+  it.each(['darwin', 'linux'])('is held as before on %s, where zsh may run the line', (platform) => {
+    for (const c of [READ, "Get-Process | Select-Object @{n='a';e={($_.Id) 'rm' '-rf' 'scripts'}}"])
+      expect(finding(c, platform), c).toMatchObject(ASKS);
+  });
+
+  it('takes the platform of the machine when none is given', () => {
+    const got = SW.ownerRecordShellFinding(READ, where);
+    if (process.platform === 'win32') expect(got).toBeNull();
+    else expect(got).toMatchObject(ASKS);
+  });
+
+  it.each([
+    ['a write at the end', `${READ} | Set-Content x.txt`],
+    ['a write to a file', `${READ} | Out-File x.txt`],
+    ['a redirect', `${READ} > x.txt`],
+    ['a delete', `${READ} | Remove-Item`],
+    ['a write after it', `${READ}; Remove-Item x`],
+    ['a write on the next line', `${READ}\nRemove-Item x`],
+    ['a write before it', `Remove-Item x; ${READ}`],
+    ['an unknown command first', `Get-Foo | ${FILTER}`],
+    ['an unknown command in the pipe', `${READ} | Foo-Bar`],
+    ['a block that runs commands', `${READ} | ForEach-Object { ($_.Delete()) }`],
+    ['a method call in the filter', 'Get-ChildItem x | Where-Object { ($_.Delete()) }'],
+    ['a method call with a space', 'Get-ChildItem x | Where-Object { ($_.Delete ()) }'],
+    ['a command in the filter','Get-ChildItem x | Where-Object { ($_.Id -eq 1) -or (Remove-Item x) }'],
+    ['a call through $_', 'Get-ChildItem x | Where-Object { (& $_.Name) }'],
+    ['a run-time string', 'Get-ChildItem x | Where-Object { ($_.Name -eq "$(rm x)") }'],
+    ['a block line bash runs', "Get-Process | Where-Object {\n'rm' 'x'\n($_.Id -eq 1) }"],
+    ['a table value bash runs', "Get-Process | Select-Object @{a='b'; c='d'; e={ $_ 'rm' ($_.Id) }}"],
+    ['a backtick pair bash runs','Get-ChildItem x | Where-Object { ($_.Name -eq "`rm x`n") }'],
+  ])('is held as before, %s: %s', (_why, command) => {
+    expect(finding(command), command).toMatchObject(ASKS);
+  });
+
+  it('a write to the spent owner record at the end of the read is held, with and without a parenthesis', () => {
+    const spent = join(data, 'owner-said-spent', 'x').replace(/\\/g, '/');
+    for (const read of [READ, `${EVENTS} | Where-Object { $_.Id -eq 42 }`]) {
+      expect(finding(`${read} | Set-Content ${spent}`), read).toMatchObject(ASKS);
+      expect(finding(`${read} > ${spent}`), read).toMatchObject(ASKS);
+    }
+  });
+
+  // Review r1 (security H1): bash may get the same line. There a `;` in a table ends a command and `e={$_.Id` is an
+  // assignment, so the next word is a command; and `\"` ends no string. `scripts` holds the record, and no line names it.
+  it.each([
+    ['unspaced block', "Get-Process | Select-Object @{n='a';e={$_.Id 'rm' '-rf' 'scripts' 'x'}}"],
+    ['spaced block', "Get-Process | Select-Object @{ n='a'; e={$_.Id 'rm' '-rf' 'scripts' } }"],
+    ['nested shell', "Get-Process | Select-Object @{n='a';e={$_.Id 'bash' '-c' 'rm -rf scripts' 'x'}}"],
+    ['two properties', "Get-Process | Select-Object @{n='a';e={$_.Id $_.Name 'rm' '-rf' 'scripts'}}"],
+    ['Sort-Object', "Get-Process | Sort-Object @{n='a';e={$_.Id 'rm' '-rf' 'scripts' 'x'}}"],
+    ['Where-Object after a table', "Get-Process | Where-Object @{n='a';e='b'} 'rm' '-rf' 'scripts'"],
+    ['the first command', "Get-WinEvent -FilterHashtable @{LogName='System';ID=1} 'rm' '-rf' 'scripts'"],
+    ['a word after a table', "Get-Process | Select-Object @{n='a';e='b'} rm -rf scripts"],
+    ['a word after a table and a comma', "Get-Process | Select-Object @{n='a';e={$_.Id}}, rm -rf scripts"],
+    ['a string bash closes later', 'Get-Process "C:\\" "; rm -rf scripts #"'],
+    ['the same in Where-Object', 'Get-Process | Where-Object { $_.Path -eq "a\\" -or "; rm -rf scripts #" }'],
+    ['the same in ForEach-Object', 'Get-Process | ForEach-Object { $_.Path "a\\" "; rm -rf scripts #" }'],
+  ])('a line bash would run as a delete is held: %s: %s', (_why, command) => {
+    expect(finding(command), command).toMatchObject(ASKS);
+  });
+
+  // Review r2 (reviewer and security H1), the rule: a listed line is a syntax error in bash, or holds only words that are
+  // inert there. A table can set IFS, PATH and the like, and bash then splits `$_` into a command, so a table with no
+  // `{ (…) }` or `(Get-Date).AddHours(n)`, which bash refuses, is never listed: it is read word by word, as on main.
+  it.each([
+    ['IFS in one table', "Get-Process | Select-Object @{n='xrmx-rfxscripts'; IFS='x'; e={ $_.Name }}"],
+    ['IFS in the first of two tables', "Get-Process | Select-Object @{n='a'; IFS='x'; e={$_.Name}}, @{n='xrmx-rfxscripts'; e={ $_.Name }}"],
+    ['IFS in the second of two tables', "Get-Process | Select-Object @{n='xrmx-rfxscripts'}, @{IFS='x'; e={ $_.Name }}"],
+    ['PATH in a table', "Get-Process | Select-Object @{PATH='scripts'; e={ $_.Name }}"],
+    ['a spaced lone property', "Get-Process | Select-Object @{n='a'; e={ $_.Name }}"],
+    ['a spaced lone property beside a table bash refuses', "Get-Process | Select-Object @{n='a';e={ $_.Name }}, @{n='b';e={($_.Id -gt 1)}}"],
+    ['a spaced lone property in a table bash refuses', "Get-Process | Select-Object @{n={($_.Id)}; e={ $_.Name }}"],
+    ['an unspaced lone property', "Get-Process | Select-Object Id, @{n='a';e={$_.Name}} | Where-Object { ($_.Id -gt 1) }"],
+    ['a table of literals', "Get-WinEvent -FilterHashtable @{LogName='System'; IFS='x'} | Where-Object { ($_.Id -eq 1) }"],
+    ['a date bash reads as an array', "Get-WinEvent -FilterHashtable @{LogName='System'; IFS=(Get-Date)} | Where-Object { ($_.Id -eq 1) }"],
+    ['a pipe that is a file name in bash, so the line ends there', 'Get-ChildItem C:\\|\nWhere-Object { ($_.Id -eq 1) }'],
+    ['a carriage return after a pipe, a command word in bash', 'Get-Process |\r\nWhere-Object { ($_.Id -eq 1) }'],
+  ])('a line bash does not refuse, with a word that is not inert there, is not listed: %s: %s', (_why, command) => {
+    expect(finding(command), command).toMatchObject(ASKS);
+  });
+
+  it.each([
+    ['a block with a parenthesis', "Get-Process | Select-Object Id, @{n='a';e={($_.Name)}} | Where-Object { ($_.Id -gt 1) }"],
+    ['a blank before it, and a special name', "Get-Process | Select-Object @{IFS='x';e={ ($_.Name) }}, @{n='b';e={($_.Id -gt 1)}}"],
+    ['a date call, and options after the table', `${EVENTS} -ErrorAction SilentlyContinue -MaxEvents 50 | ${FILTER}`],
+    ['no table: every word is an argument', 'Get-ChildItem C:\\ | Where-Object { !($_.Id -eq 1) }'],
+  ])('a line bash refuses, or with only inert words, passes: %s: %s', (_why, command) => {
+    expect(finding(command), command).toBeNull();
+  });
+
+  // One way only to read a line: a pattern with two doubles its time per item, and these end in the test's own time-out.
+  it.each([
+    ['many filters', `${READ}${" | Where-Object { ($_.Id -in 1,42) -and ($_.Name -like 'a') }".repeat(25)} | Foo-Bar`],
+    ['a list with spaces', `Get-Process 'a'${" , 'a'".repeat(27)} | ${FILTER} | Foo-Bar`],
+    ['a list with a space after the comma', `Get-Process 'a'${", 'a'".repeat(27)} | ${FILTER} | Foo-Bar`],
+    ['numbers in a block', `Get-Process | Where-Object { ($_.Id -in ${'1 , '.repeat(200)} 1) & }`],
+    ['a table', `Get-Process | Select-Object ${"@{a='b';c='d'}, ".repeat(60)} Id | ${FILTER} | Foo-Bar`],
+    ['a table bash refuses', `Get-Process | Select-Object ${"@{a='b';c='d';e={($_.Id)};f='g'}, ".repeat(40)} Id | ${FILTER} | Foo-Bar`],
+    ['a table with many keys', `Get-Process | Select-Object @{${"a='b' ; ".repeat(150)}c={($_.Id)} & } | Foo-Bar`],
+    ['blanks', `Get-Process${' '.repeat(800)}|${' '.repeat(800)}${FILTER} | Foo-Bar`],
+  ])('a long line that fails at its end is read to the end and held: %s', (_why, line) => {
+    expect(line.length).toBeLessThanOrEqual(2000);
+    expect(finding(line)).toMatchObject(ASKS);
+  });
+});
+
 // SHELLWRITES-PREFIX-1 (outside audit 18.12, claims 2-3): a lead word's flags and values hid the command after them,
 // timeout was no lead word, and short shell flag forms (bash -ce, pwsh -com, pwsh -encoded) were missed.
 describe('SHELLWRITES-PREFIX-1: lead word flags and short shell flag forms', () => {

@@ -1025,9 +1025,47 @@ const STATIC_READ = (() => {
   return new RegExp(`^\\s*${statement}(?:(?:\\s*;|[^\\S\\n]*\\n)\\s*${statement})*\\s*;?\\s*$`, 'i');
 })();
 
+/**
+ * FRICTION-READS-1 (FR-174): is the whole line one PowerShell pipeline of listed read commands, `Get-WinEvent … |
+ * Where-Object { ($_.Id -eq 42) } | Select-Object Id`? A block holds only $_ properties (never a method call), literals,
+ * numbers, (Get-Date).AddHours(n) and comparison operators, so it runs nothing. Anchored at both ends: any other command,
+ * redirect, variable or statement is read as before. The guard is not told which tool runs the line, so it may be one
+ * bash runs. The rule (review r1 and r2, H1): a listed line is a syntax error in bash, or holds only words that are inert
+ * there. Do not add a form that is neither, however harmless it looks. Windows only (readLine, ctx.platform; review r3,
+ * M1): zsh reads `e={(…)` as part of the word and may run the line, so on macOS and Linux it is read word by word.
+ * - With a table: a `;` in it ends a command in bash and `IFS='x'` is an assignment, so bash could split `$_` into a
+ *   command. So each table must hold a value bash refuses: a block that starts with `(` (every block in a table does) or a
+ *   (Get-Date).AddHours(n) call. (Get-Date) alone is an array in bash and does not count. After a table comes only a pipe,
+ *   a plain option, another table or the end.
+ * - Without one: only `|` starts a command, and a listed cmdlet follows it; all other words are arguments.
+ * - The line is one command to bash: a newline only after a pipe (no `\|`, a file name in bash, and no carriage return, a
+ *   word there), one backtick at most (psReadLine), and no `\"`, which ends a string only in PowerShell.
+ * Every token ends at a boundary, so there is one way to read a line and a failing one stays fast.
+ */
+const PS_READ = (() => {
+  const literal = '(?:\'[^\'\\r\\n\\u2018-\\u201f]*\'|"(?:(?:[^"$`\\\\\\r\\n\\u2018-\\u201f]|\\\\(?!"))*|`[nrt])")';
+  const number = '-?\\d+(?:\\.\\d+)?(?![\\w.])';
+  const dateCall = `\\(Get-Date\\)\\.Add(?:Days|Hours|Minutes)\\(${number}\\)`;
+  const date = `(?:${dateCall}|\\(Get-Date\\))`;
+  const item = '\\$_(?:\\.\\w+)*(?![\\w.:(\\[])';
+  const operator = '-(?:[ic]?(?:eq|ne|gt|ge|lt|le|like|notlike|match|notmatch|contains|notcontains|in|notin|split|replace)|and|or|not)(?![\\w-])';
+  const token = `(?:${item}|${literal}|${number}|${date}|${operator}|\\$(?:true|false|null)(?![\\w.:(\\[])|\\[\\d+\\]|\\((?![ \\t]*\\))|[!),])`;
+  const tokens = `(?:[ \\t]*${token})*[ \\t]*\\}`;
+  const next = '[ \\t]*;[ \\t]*';
+  const plain = `\\w+=(?:${literal}(?:,${literal})*|${number}(?:,${number})*|\\(Get-Date\\)(?!\\.))`;
+  const refused = `\\w+=(?:${dateCall}|\\{[ \\t]*(?=\\()${tokens})`;
+  const table = `@\\{[ \\t]*(?:${plain}${next})*${refused}(?:${next}(?:${plain}|${refused}))*[ \\t]*\\},?(?=\\s*(?:\\||$|-[a-z]+(?:[\\s|]|$)|@\\{))`;
+  const arg = `(?:[\\w.,:*\\\\/-]+|${literal}(?:[ \\t]*,[ \\t]*${literal})*(?![ \\t]*,[ \\t]*['"]),?|${table}|\\{${tokens})`;
+  const args = `(?:[ \\t]+${arg})*`;
+  const source = 'get-(?:winevent|eventlog|process|service|childitem|content|item|ciminstance)';
+  const reader = '(?:where-object|where|select-object|sort-object|measure-object|group-object|format-list|format-table|out-string|select-string|convertto-json|convertto-csv)';
+  return new RegExp(`^[ \\t\\n]*${source}${args}(?:[ \\t]*(?<!\\\\)\\|[ \\t\\n]*${reader}${args})*[ \\t\\n]*$`, 'i');
+})();
+const psReadLine = (text) => text.indexOf('`') === text.lastIndexOf('`') && PS_READ.test(text);
+
 function readLine(text, ctx, depth, subs) {
-  // The length cap keeps the pattern fast on a hostile line (long runs of blank lines); a longer line is read as before.
-  if (text.length <= 2000 && STATIC_READ.test(text)) return null;
+  // The length cap keeps the patterns fast on a hostile line (long runs of blank lines); a longer line is read as before.
+  if (text.length <= 2000 && (STATIC_READ.test(text) || (ctx.platform === 'win32' && psReadLine(text)))) return null;
   let here = ctx;
   let lost = !!ctx.lost;
   let moved = false;

@@ -14,10 +14,13 @@
 //   dataReadDeny(cmd, o)  the deny reason for a shell line that runs a reader (grep, rg, findstr, Select-String, cat,
 //                         Get-Content ...) on a path inside the data folder, else null. Only paths that resolve INTO
 //                         the data folder count: a line whose paths are all outside it is never denied. The Read tool
-//                         is not affected (it reads and closes the file at once).
+//                         is not affected (it reads and closes the file at once). One named text file of at most
+//                         SMALL_READ_BYTES passes too (smallRead); the queue file, the archive, the time log, keys,
+//                         owner records, links, patterns and a search over a folder never do.
 //
 // Used by: lib/store/index.js (the recovery's and the commit's error text, journals() for doctor), cli/store.mjs
-// (doctor's store journal row), hook-prompt-shape.mjs (promptShapeDeny). Tested in: lib/__tests__/store.test.ts.
+// (doctor's store journal row), hook-prompt-shape.mjs (promptShapeDeny). Tested in: lib/__tests__/store.test.ts and
+// lib/__tests__/pushGuard.test.ts (the small read).
 // =============================================================
 'use strict';
 
@@ -230,26 +233,143 @@ function pathWords(cmd, words) {
   return out;
 }
 
+// ---- the small read that passes (FRICTION-READS-1) ---------------------------------------------------------------------
+
+/** The size limit of a small read: a plain read of it is over at once (a slow pattern may not be, so smallName leaves out the files written under the queue lock). */
+const SMALL_READ_BYTES = 64 * 1024;
+/**
+ * The readers a small read may use, with the options known to read only the named file, once: `opt` stands alone,
+ * `value` takes a number, `word` a plain word, `pattern` a pattern, `file` the file. Anything else (recursive, follow,
+ * a pattern file, sed, awk, rg, less) is refused as before.
+ */
+const NUMBER = /^[+-]?\d+(?:,\d+)?$/;
+const LINES = { opt: /^-(?:\d+|[nc][+-]?\d+|[qv])$/, value: /^-[nc]$/ };
+const GREP = { opt: /^-(?:[EFGHILchilnoqsvwx]+|[ABCm]?\d+)$/, value: /^-[ABCm]$/, pattern: /^-e$/, first: true };
+const GET = { opt: /^-raw$/i, value: /^-(?:tail|totalcount|head|first|last)$/i, word: /^-encoding$/i, file: /^-(?:path|literalpath)$/i };
+const SELECT = {
+  opt: /^-(?:simplematch|casesensitive|allmatches|quiet|notmatch|list|raw)$/i,
+  value: /^-context$/i, word: /^-encoding$/i, pattern: /^-pattern$/i, file: /^-(?:path|literalpath)$/i, first: true,
+};
+const SMALL_READERS = new Map(Object.entries({
+  cat: { opt: /^-[AbEenstTuv]+$/ }, wc: { opt: /^-[clmwL]+$/ }, head: LINES, tail: LINES, grep: GREP, egrep: GREP, fgrep: GREP,
+  'get-content': GET, gc: GET, type: GET, 'select-string': SELECT, sls: SELECT,
+}));
+/** Public in the register, but big, held under a lock or with keys in them: never read from the shell. */
+const NEVER_SMALL = new Set(['queue-archive', 'queue-snapshots', 'time-log', 'log-index', 'secrets-backup', 'locks', 'journal']);
+
+/**
+ * Does the reader get this pattern as written? A variable can hold an option (-r) or files, and so can a glob the shell
+ * expands, so a glob mark counts only where the whole word stands in quotes each time it is on the line.
+ */
+function literalPattern(w, line) {
+  if (/`|\$[\w{(@*!#?$'"-]|^@/.test(w)) return false;
+  if (!/[*?[{~]/.test(w)) return true;
+  const word = w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const bare = line.replace(new RegExp(`(^|\\s)(?:'${word}'|"${word}")(?=[\\s|;&]|$)`, 'g'), '$1');
+  return bare !== line && !bare.includes(w);
+}
+
+/** The one file a reader's words name, or null: an option it does not know, a built pattern, no file, or more than one. */
+function onlyFile(cmd, words, shell, line) {
+  const spec = cmd === 'cat' && shell === 'powershell' ? GET : SMALL_READERS.get(cmd);
+  if (!spec) return null;
+  const files = [];
+  let first = !!spec.first && !words.some((w) => spec.pattern.test(w));
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (spec.value?.test(w) || spec.word?.test(w)) {
+      const v = words[++i];
+      if (v === undefined || !(spec.value?.test(w) ? NUMBER : /^\w[\w-]*$/).test(v)) return null;
+    } else if (spec.pattern?.test(w)) {
+      if (!literalPattern(words[++i] ?? '', line)) return null;
+    } else if (spec.file?.test(w)) files.push(words[++i]);
+    else if (w.startsWith('-')) {
+      if (!spec.opt.test(w)) return null;
+    } else if (first) {
+      first = false;
+      if (!literalPattern(w, line)) return null;
+    } else files.push(w);
+  }
+  return files.length === 1 && files[0] ? files[0] : null;
+}
+
+/** May this file (its path inside the data folder) be read from the shell? By name: a text file, no big or guarded one. */
+function smallName(rel) {
+  const { classify } = require('./store/families.js');
+  const segs = rel.toLowerCase().split(/[\\/]/);
+  const name = segs[segs.length - 1];
+  if (segs.some((s) => !s || s.startsWith('.')) || !/\.(?:md|txt|log|json|jsonl)$/.test(name)) return false;
+  const top = classify(segs[0], segs.length > 1);
+  // A mission and a merge log are named after the task (BOARD-KEY-1), so a key word in their name says nothing.
+  const taskNamed = /^missions/.test(top?.name ?? '') || (segs.length === 1 && /^merge-.+\.log$/.test(name));
+  if (/^(?:queue\.json|times)/.test(name) || (!taskNamed && /key|secret|token|credential/.test(name))) return false;
+  // Not a file written under the queue lock either: a slow pattern on it would hold up a queue write.
+  return [top, classify(name, false)].every((f) => !f || (f.trust === 'public' && f.lock !== 'queue' && !NEVER_SMALL.has(f.name)));
+}
+
+/**
+ * Is this reader's segment a read of one named small text file in the data folder? Fails closed: a link, a pattern, a
+ * path or size that cannot be read, or a second file in the line's words is no small read, so the line is refused.
+ */
+function smallRead(cmd, words, { dataFolder, cwd, platform, shell, line, fsImpl = require('node:fs') }) {
+  const word = onlyFile(cmd, words, shell, line);
+  if (!word || words.filter((w) => inData(w, dataFolder, cwd, platform)).length !== 1 || !inData(word, dataFolder, cwd, platform)) return false;
+  // Letters, digits and plain marks only: no glob, brace, variable, list, short name (~1) or stream (a:b).
+  if (!/^(?:[A-Za-z]:)?[\p{L}\p{N}_.+ /\\-]+$/u.test(word)) return false;
+  // A step up is only read at the start: after a link the shell and path.resolve go to different folders.
+  const steps = word.split(/[\\/]+/);
+  while (steps[0] === '..' || steps[0] === '.') steps.shift();
+  if (steps.includes('..')) return false;
+  const P = platform === 'win32' ? path.win32 : path.posix;
+  const base = P.resolve(hostPath(dataFolder, platform));
+  if (P.parse(base).root === base) return false; // the hook's first look asks with '/' as the folder (hook-prompt-shape.mjs)
+  const file = P.resolve(hostPath(cwd, platform), hostPath(word, platform));
+  const fold = (x) => (platform === 'win32' ? x.toLowerCase() : x);
+  const rel = P.relative(fold(base), fold(file));
+  if (!smallName(rel)) return false;
+  try {
+    const st = fsImpl.lstatSync(file);
+    if (!st.isFile() || st.nlink > 1 || !Number.isFinite(st.size) || st.size > SMALL_READ_BYTES) return false;
+    const real = fsImpl.realpathSync.native ?? fsImpl.realpathSync;
+    return fold(P.relative(real(base), real(file))) === rel;
+  } catch {
+    return false; // error-ignored: not readable here, so the line is refused as before
+  }
+}
+
+/**
+ * The line without `2>&1` and `2>/dev/null`, or null when it writes to a file, changes folder or goes on over a line
+ * break (segmentsOf would not see the words after it): never a small read.
+ */
+function smallLine(command) {
+  if (/[\\`]\r?\n/.test(command)) return null;
+  const line = command.replace(/(\s)2>(?:&1|\s?\/dev\/null|\s?\$null)(?=[\s|;&)]|$)/g, '$1');
+  return line.includes('>') || /(?:^|[^\w-])(?:cd|chdir|pushd|popd|sl|set-location|push-location|pop-location)(?![\w-])/i.test(line) ? null : line;
+}
+
 /** The deny reason's way on, also the test's anchor. */
 const DATA_READ_FIX = 'use ravenseat info <id> --json, ravenseat show --filter, or the Read tool';
 
 /**
  * The deny reason for a shell line that runs a reader on a file in the data folder, else null. Fails open (null) on
- * anything it cannot work out: it never denies a line whose paths are all outside the data folder.
+ * anything it cannot work out: it never denies a line whose paths are all outside the data folder. A read of one named
+ * small text file passes (smallRead).
  * @param {string} command
- * @param {{ dataFolder: string, cwd?: string, shell?: 'bash'|'powershell', platform?: string }} o
+ * @param {{ dataFolder: string, cwd?: string, shell?: 'bash'|'powershell', platform?: string, fsImpl?: object }} o
  * @returns {{ reason: string, rule: string } | null}
  */
 function dataReadDeny(command, o = {}) {
   if (typeof command !== 'string' || !o.dataFolder || !READER_WORD.test(command)) return null;
   const platform = o.platform ?? process.platform;
   const cwd = o.cwd ?? process.cwd();
-  for (const seg of segmentsOf(command, o.shell)) {
+  const plain = smallLine(command);
+  for (const seg of segmentsOf(plain ?? command, o.shell)) {
     let i = 0;
     while (i < seg.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(seg[i])) i++; // X=1 grep ...
     if (i >= seg.length || !READERS.has(commandWord(seg[i]))) continue;
     const hit = pathWords(commandWord(seg[i]), seg.slice(i + 1)).find((w) => inData(w, o.dataFolder, cwd, platform));
     if (!hit) continue;
+    if (plain !== null && i === 0 && smallRead(commandWord(seg[0]), seg.slice(1), { ...o, cwd, platform, line: plain })) continue;
     return {
       // refusal: data-folder-read
       reason:
@@ -261,4 +381,4 @@ function dataReadDeny(command, o = {}) {
   return null;
 }
 
-module.exports = { LOOKUP_MS, holdersOf, heldText, heldFixText, isHeldError, dataReadDeny, DATA_READ_FIX, segmentsOf };
+module.exports = { LOOKUP_MS, holdersOf, heldText, heldFixText, isHeldError, dataReadDeny, DATA_READ_FIX, SMALL_READ_BYTES, segmentsOf };
