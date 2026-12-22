@@ -180,6 +180,7 @@
   "contextGuard.blockOtherChats": ["context window","tokens","other sessions","compact"],
   "push.mode": ["git push","who can push","auto push","approval","github"],
   "push.minTasks": ["git push","how often to push","batch size","push frequency"],
+  "push.proofNoteCommits": ["proof note","unpushed commits","full gate","tests not run","reminder"],
   "push.allowBranches": ["pull request","pr","feature branch","git push","github"],
   "push.pr": ["pull request","github","review on github","gh"],
   "push.controlsWarning": ["ci missing","no tests","github actions","safety"],

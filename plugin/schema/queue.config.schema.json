@@ -2482,6 +2482,11 @@
           "default": 600,
           "type": "integer"
         },
+        "proofNoteCommits": {
+          "description": "Proof note above (unpushed commits). push-check and the pulse show one PROOF NOTE line when more than this many unpushed commits have had no green full run or CI proof. It blocks nothing. 0 = off.",
+          "default": 100,
+          "type": "integer"
+        },
         "tagAsk": {
           "description": "Ask on a tag push. On (default): the main session's git push <remote> <tag> (the tag's commit already on the remote base) and git push --tags ask first. Off: both are denied (push them from your own terminal). Agents stay denied.",
           "default": true,

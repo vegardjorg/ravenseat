@@ -141,6 +141,7 @@ function setupProblems(push) {
   const out = [];
   if (push.mode !== undefined && !MODES.includes(push.mode)) out.push(`push.mode is "${push.mode}", expected owner, threshold or per-merge`);
   if (push.minTasks !== undefined && !(Number.isInteger(push.minTasks) && push.minTasks >= 0)) out.push('push.minTasks must be a whole number >= 0');
+  if (push.proofNoteCommits !== undefined && !(Number.isInteger(push.proofNoteCommits) && push.proofNoteCommits >= 0)) out.push('push.proofNoteCommits must be a whole number >= 0');
   if (push.ownerAsk !== undefined && typeof push.ownerAsk !== 'boolean') out.push('push.ownerAsk must be true or false');
   return out;
 }

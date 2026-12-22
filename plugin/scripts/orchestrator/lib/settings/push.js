@@ -99,6 +99,11 @@ const ROWS = Object.freeze([
     }),
   row('push.minTasks', 'push', 'integer', 'Batch ready at (tasks)',
     'The batch is ready at this many merged tasks. A push below it asks first. 0 = no lower limit.'),
+  // CI-PROOF-CADENCE-1 (lib/pushCheck.js). Friction: none; one display line in push-check and the pulse. It never pushes,
+  // asks, changes an exit code or blocks, so a high value or 0 weakens no guard.
+  row('push.proofNoteCommits', 'push', 'integer', 'Proof note above (unpushed commits)',
+    'push-check and the pulse show one PROOF NOTE line when more than this many unpushed commits have had no green full ' +
+    'run or CI proof. It blocks nothing. 0 = off.'),
   row('push.allowBranches', 'push', 'list', 'Other branches the main session may push',
     'For pull request flows ("feat/*"). Queue agents never push.'),
   // Friction (GH-4): none while off. On, one branch push and `ravenseat pr` (preview, then --post and a y/N) per batch;
