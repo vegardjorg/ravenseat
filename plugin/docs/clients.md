@@ -70,6 +70,12 @@ registers a hook or writes a file.
 - Read-only for now, for every task: no Ravenseat hook guards an Antigravity run yet, and whether hooks fire inside
   its subagents is open (build plan B6). So the printed line never gives write tools or a `share`/`branch` workspace,
   whatever the role, and `add` and `edit` warn when an Antigravity task has class K, D or D+, as for Codex. Class U fits.
+- With write tools off the subagent has no search, list or shell tool: it reads the files the mission names by path
+  (`read_file`), and the printed line says so. Seen with agy 1.6.0 on 2026-12-19 (`READ_ONLY_SUBAGENT_TOOLS` in
+  `lib/clients/antigravity/facts.js`).
+- Private files: `privatePaths` with `"read": false` does not hold in an Antigravity run yet. `read_file` also reads
+  outside the active workspace (the main tree, `.git`), so the workspace keeps nothing closed; only a hook that checks
+  every `read_file` (`assessRead` in `policy.js`) can, and no hook is registered. Keep such files out of reach until then.
 - A fix round: `resume` prints a new hand run with the round's mission (the line above). Only when `resume` can name
   the agent that delivered does it print a `send_message` line to continue that agent instead (`continueLine`).
 - The orchestrator's own same-turn lines keep the intent as JSON (`Antigravity dispatch intent {...}`), since the
@@ -77,5 +83,5 @@ registers a hook or writes a file.
 - Capabilities: `sandbox` no (the `agy --sandbox` form is not the registered one), `resume` yes (the `send_message`
   line above), `usage` no, `hooks` no, `cloud` no.
 
-**To be checked:** nothing here has run against a real Antigravity yet; what is still unverified is listed in the
-adapter's `readiness` and the facts in `lib/clients/antigravity/facts.js`.
+**To be checked:** only the CLI flags and the tool lists have been checked against a real Antigravity (agy 1.6.x,
+2026-12-19); what is still unverified is listed in the adapter's `readiness` and the facts in `lib/clients/antigravity/facts.js`.

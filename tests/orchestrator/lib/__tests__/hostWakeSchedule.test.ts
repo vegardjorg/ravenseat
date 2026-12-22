@@ -70,13 +70,14 @@ describe('HN-5: wakeLines and scheduleLines per host adapter', () => {
     expect(`${s.start.join(' ').replace(loop.prompt, '')} ${s.stop}`).not.toMatch(/CronCreate|CronDelete|\/loop/);
   });
 
-  it('every readiness flag except codex execEventsVerified is false: the wake and schedule text flips nothing without a recorded real run', () => {
+  it('every readiness flag except codex execEventsVerified and antigravity cliFlagsCheckedAgainstHelp is false: the wake and schedule text flips nothing without a recorded real run', () => {
     expect(REG.clientFor('codex').readiness.automaticWakeupVerified).toBe(false);
     expect(REG.clientFor('antigravity').readiness.automaticWakeupVerified).toBe(false);
+    // CXW-2: codex execEventsVerified was turned true by a recorded real run; AGW-2: agy's flags by its own --help.
+    const done = ['codex execEventsVerified', 'antigravity cliFlagsCheckedAgainstHelp'];
     for (const id of ['codex', 'antigravity']) {
-      // CXW-2: codex execEventsVerified was turned true by a recorded real run, not by this text.
       for (const [flag, value] of Object.entries(REG.clientFor(id).readiness))
-        expect([id, flag, value]).toEqual([id, flag, id === 'codex' && flag === 'execEventsVerified']);
+        expect([id, flag, value]).toEqual([id, flag, done.includes(`${id} ${flag}`)]);
     }
   });
 });

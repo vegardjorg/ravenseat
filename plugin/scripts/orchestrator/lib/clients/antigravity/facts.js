@@ -59,6 +59,17 @@ const TOOLS = Object.freeze({
   other: Object.freeze(['search_web', 'list_resources', 'read_resource']),
 });
 
+/**
+ * AG-READONLY-TOOLS-1: the tools an invoke_subagent child with write tools off had in the hand run. No search, list or
+ * shell tool, so it reads files by path only. read_file also read files outside the active workspace (the scratchpad, the
+ * main tree, .git), so workspace isolation keeps no private path closed: policy.js assessRead has to. generate_image is
+ * not among the 17 tools 1.6.1 declares (TOOLS); not seen again on 1.6.1.
+ */
+const READ_ONLY_SUBAGENT_TOOLS = Object.freeze({
+  observed: 'agy 1.6.0, 2026-12-19 (AGW-3 hand run)',
+  tools: Object.freeze(['read_file', 'search_web', 'generate_image', 'list_resources', 'read_resource', 'send_message', 'manage_task', 'schedule']),
+});
+
 /** The model tiers invoke_subagent takes. */
 const MODELS = Object.freeze(['inherit', 'flash_lite', 'flash', 'pro']);
 
@@ -87,6 +98,12 @@ const CLI_FLAGS = Object.freeze({
   pluginValidate: Object.freeze(['plugin', 'validate', '--strict', '--json']),
 });
 
+/**
+ * Flags `agy --help` also lists (AGW-2, 2026-12-19) that the queue never passes: the print timeout, and the one that turns
+ * every permission question off. Facts only, kept out of CLI_FLAGS so no dispatch can pick one up (`--mode` is there).
+ */
+const CLI_FLAGS_NOT_USED = Object.freeze(['--print-timeout', '--dangerously-skip-permissions']);
+
 /** The plugin folder layout. A native plugin has hooks.json at the plugin root; a rule file is capped at 24 KB. */
 const PLUGIN_LAYOUT = Object.freeze({
   manifest: 'plugin.json',
@@ -98,4 +115,4 @@ const PLUGIN_LAYOUT = Object.freeze({
   maxRuleBytes: 24000,
 });
 
-module.exports = { SOURCE, HOOK_EVENTS, TOOLS, MODELS, WORKSPACE_MODES, CLI_FLAGS, PLUGIN_LAYOUT };
+module.exports = { SOURCE, HOOK_EVENTS, TOOLS, READ_ONLY_SUBAGENT_TOOLS, MODELS, WORKSPACE_MODES, CLI_FLAGS, CLI_FLAGS_NOT_USED, PLUGIN_LAYOUT };
