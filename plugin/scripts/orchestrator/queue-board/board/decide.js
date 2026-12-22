@@ -556,10 +556,10 @@ function inboxFacts(item) {
 }
 
 function inboxRow({ item, at, project: pid }, focusKey) {
-  // New: it came after the last visit (the same cut as the preset view "New since last visit").
-  const cut = Number(lastVisitCut()) || Date.parse(lastVisitCut() ?? '') || 0;
+  // New: it came after the last visit (the same rule as the preset view "New since last visit": no visit, nothing new).
+  const cut = lastVisitCut();
   const came = Date.parse(at ?? '');
-  const fresh = Number.isFinite(came) && came > cut;
+  const fresh = !!cut && Number.isFinite(came) && came > cut;
   return el(
     'li',
     {},
@@ -571,7 +571,7 @@ function inboxRow({ item, at, project: pid }, focusKey) {
         'data-row': item.key,
         'data-focus': `inbox:${item.key}`,
         'aria-current': item.key === focusKey ? 'true' : null,
-        // The number keys answer the current decision, so the row with focus must be it.
+        // The row with focus is the current decision, so j and k go on from it.
         onfocus: () => markDecision(item.key),
         onclick: () => {
           const card = main.querySelector(`.decide-card[data-key="${CSS.escape(item.key)}"]`);
@@ -1957,6 +1957,10 @@ document.addEventListener('keydown', (e) => {
     moveDecision(-1);
     return;
   }
+  // A held key answers nothing: focus moves to a card (from its row, or after an answer) while the key repeats.
+  if (e.repeat) return;
+  // In the list the keys only move and open; the answer is given on the card, where its options are in view.
+  if (t.decide.inbox?.contains(document.activeElement)) return;
   const item = decisionItems().find((x) => x.key === t.decide.focusKey);
   if (!item) return;
   // Enter on a button presses that button (the browser does it); on the card it is the recommendation.

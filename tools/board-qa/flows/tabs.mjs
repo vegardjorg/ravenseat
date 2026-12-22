@@ -152,6 +152,45 @@ export default [
   ...wideFlows('light'),
   ...wideFlows('dark'),
   {
+    name: 'wide-decisions-held-enter',
+    tab: 'decisions',
+    why: 'Enter held a moment too long on a list row must open the card, never answer it.',
+    async run(q) {
+      await q.step('Decisions', () => q.openTab('decisions'));
+      const cards = await q.page.locator('.decide-card').count();
+      const row = q.page.locator('.decide-inbox-row').first();
+      const key = await row.getAttribute('data-row');
+      await q.step('hold Enter on the first row', async () => {
+        await row.focus();
+        // Down again without an up is the keyboard's auto-repeat (event.repeat is true).
+        for (let i = 0; i < 4; i += 1) await q.page.keyboard.down('Enter');
+        await q.page.keyboard.up('Enter');
+      });
+      const left = await q.page.locator('.decide-card').count();
+      q.check(left === cards, `a held Enter answers nothing (${cards} cards before, ${left} after)`);
+      q.check((await q.page.locator('#decide-text').count()) === 0, 'a held Enter opens no answer form');
+      q.check((await q.page.evaluate(() => document.activeElement?.dataset.key)) === key, `focus is on the card ${key}`);
+    },
+  },
+  {
+    name: 'wide-decisions-list-number-keys',
+    tab: 'decisions',
+    why: 'Answers are given on the card: a number pressed in the list must not answer a card that may be out of view.',
+    async run(q) {
+      await q.step('Decisions', () => q.openTab('decisions'));
+      const cards = await q.page.locator('.decide-card').count();
+      for (const [where, selector] of [['a row', '.decide-inbox-row'], ['a filter tab', '[data-focus="inbox-tab:all"]']]) {
+        await q.step(`press 1 to 4 on ${where}`, async () => {
+          await q.page.locator(selector).first().focus();
+          for (const n of ['1', '2', '3', '4']) await q.page.keyboard.press(n);
+        });
+        const left = await q.page.locator('.decide-card').count();
+        q.check(left === cards, `the number keys answer nothing on ${where} (${cards} cards before, ${left} after)`);
+        q.check((await q.page.locator('#decide-text').count()) === 0, `the number keys open no answer form on ${where}`);
+      }
+    },
+  },
+  {
     name: 'wide-overview-no-data',
     tab: 'flat',
     why: 'A number the board has no data for must say so, never 0.',
