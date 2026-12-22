@@ -2,7 +2,7 @@
 // /api/settings took under 20 ms except the statistics model (4.5 s cold), which the first answer built only for today's
 // usage and the model in the last tracks. Now the first answer says `stats: { pending: true }` and GET
 // /api/settings?part=stats sends those two figures alone (board/settings.js getStatsLater fills them in). This file: the
-// ?part= routes, which read no queue file. The first answer and the board's fill-in are in queueBoardLimitBelow.test.ts
+// ?part= routes, which read no queue file. The first answer is in queueBoardLimitBelow.test.ts and the board's fill-in in queueBoardDecideRefresh.test.ts
 // (they need a seeded queue and the jsdom window).
 import { describe, it, expect } from 'vitest';
 // @ts-expect-error: a plain .mjs module without types

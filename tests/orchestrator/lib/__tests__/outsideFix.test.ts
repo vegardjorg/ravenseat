@@ -2,7 +2,7 @@
 // outsideFix.test.ts: the bugs of the outside review of 22.12 (OUTSIDE-FIX-1), unit level:
 //   - receive says when judgement.json is older than the newest review report (cli/merge/receive.mjs coverageOf),
 //   - a duration under half a minute, and the linked share over the review rounds (board/statistics.js).
-// The others: the print without a roles and models card in queueBoardStatsS1.test.ts, the dotted model ids in timeCost.test.ts, the attribution figures in statisticsSections.test.ts, `settings
+// The others: the print without a roles and models card in queueBoardTips.test.ts, the dotted model ids in timeCost.test.ts, the attribution figures in statisticsSections.test.ts, `settings
 // models.<agent>` in settingsCli.test.ts, and the finding outcome and Low review commands in queueFindings.test.ts.
 // =============================================================
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -84,7 +84,7 @@ describe('the board: short durations and linked fix rounds', () => {
   let B: Record<string, any>;
   beforeAll(() => {
     // Only the two pure functions are taken from the file, so nothing else in it needs a stand-in (as in
-    // queueBoardStatsHealth.test.ts; the drawn views are in queueBoardStatsS1).
+    // queueBoardStatsHealth.test.ts; the drawn views are in queueBoardTips).
     const source = fs.readFileSync(path.join(CLIENT, 'board', 'statistics.js'), 'utf8');
     const fn = (name: string) => {
       const text = new RegExp(`\\r?\\nfunction ${name}\\([\\s\\S]*?\\r?\\n}\\r?\\n`).exec(source)?.[0];

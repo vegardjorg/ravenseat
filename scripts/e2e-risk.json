@@ -26,7 +26,6 @@
     "tests/orchestrator/lib/__tests__/auditFlow.test.ts",
     "tests/orchestrator/__tests__/xreviewFlow.test.ts",
     "tests/orchestrator/lib/__tests__/queueCloud*.test.ts",
-    "tests/orchestrator/lib/__tests__/clientCodexBridge.e2e.test.ts",
     "tests/orchestrator/lib/__tests__/antigravityBridge.e2e.test.ts",
     "tests/orchestrator/__tests__/shareCli.test.ts",
     "tests/orchestrator/lib/__tests__/commsStats.test.ts",

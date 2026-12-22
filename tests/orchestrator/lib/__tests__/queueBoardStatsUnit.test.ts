@@ -622,7 +622,7 @@ describe('Autonomy (ST-INSIGHT-AUTONOMY)', () => {
 //   - the four tabs in their order (Cost and tokens first) and the saved key, read from the source,
 //   - every card help key exists in helptexts.js.
 // The tablist, the folds and the figures in the DOM (keyboard, a chosen tab over a refresh, closed folds, no figure
-// twice) are in queueBoardStatsS1.test.ts, which already runs in jsdom. The stub `el` and text reader here are the
+// twice) are in queueBoardTips.test.ts, which already runs in jsdom. The stub `el` and text reader here are the
 // sub-tabs' own (string children read as empty), so they stay local to this block.
 // =====================================================================================================================
 describe('Statistics sub-tabs (ST-C)', () => {

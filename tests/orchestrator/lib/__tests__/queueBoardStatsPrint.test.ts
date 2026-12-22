@@ -3,7 +3,7 @@
 //   - loadPrintParts: every part of the chosen window through lazyParts, asked again while a newer count is built,
 //   - printIsEmpty: a window with nothing in it, never one with a failed part,
 //   - printCss: A4 portrait, the title on every page, and a title that cannot end its CSS string.
-// The document and the button (the print call and its fallbacks) need the DOM: queueBoardStatsS1.test.ts.
+// The document and the button (the print call and its fallbacks) need the DOM: queueBoardTips.test.ts.
 // A unit file: lazyParts.js and statsPrint.js run alone, no DOM and no process.
 // =============================================================
 import { describe, it, expect, vi } from 'vitest';

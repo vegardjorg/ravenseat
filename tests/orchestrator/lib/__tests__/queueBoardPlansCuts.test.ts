@@ -18,7 +18,7 @@
 //   - the plain-word and clutter cuts: no per-row Copy, no permanent "Unregistered: none", Clean up plans and
 //     Unregistered docs under Tools, the deadline band closed by default, "Spec / Docs", "Needs decision".
 // =============================================================
-import { afterAll, describe, it, expect, beforeEach, vi } from 'vitest';
+import { afterAll, beforeAll, describe, it, expect, beforeEach, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -502,5 +502,213 @@ describe('the jsdom window between runs (TEST-LEAKS-1)', () => {
     await room('?room=plans&surface=entries', OFF);
     await room('?room=plans&surface=entries', OFF);
     expect(listeners.length).toBe(once);
+  });
+});
+
+// ---- "Add to queue" on a plan entry (PC-3); the CLI and the route are in queueBoardPlanToTask.test.ts ----
+//   - the form (plans/read.js, window.QueuePlanToTask): prefilled from the entry, a dialog that needs a preview before
+//     "Add to queue", an edit after the preview asks for a new one, the save sends `expect` from the preview, and
+//     Escape closes it with focus back where it was; cleanup.js's "Add as task" opens it.
+describe('Add to queue on a plan entry', () => {
+  const PLANS = path.join(CLIENT, 'plans');
+  const readJs = fs.readFileSync(path.join(PLANS, 'read.js'), 'utf8');
+  const cleanupJs = fs.readFileSync(path.join(PLANS, 'cleanup.js'), 'utf8');
+  const plansJs = fs.readFileSync(path.join(PLANS, 'plans.js'), 'utf8');
+  // The last room's listeners and timers off before the form is drawn, and its fetch back after.
+  const roomFetch = globalThis.fetch;
+  beforeAll(() => {
+    dropListeners();
+    dropTimers();
+  });
+  afterAll(() => {
+    globalThis.fetch = roomFetch;
+  });
+
+  function client() {
+    document.body.replaceChildren();
+    const w: Any = { QueuePlanView: V };
+    new Function('window', readJs)(w);
+    return w.QueuePlanToTask;
+  }
+
+  const ENTRY = {
+    id: 'PL-FINDING-12',
+    title: 'The gap in the cleanup',
+    summary: 'Rows lose their selection.',
+    project: 'board',
+    sources: [{ path: 'docs/plan.md', anchor: '§ 2' }, { path: 'docs/other.md' }],
+    finding: { files: ['src/a.js', 'src/b.js'] },
+  };
+
+  function answerOf(body: Any) {
+    return { ok: true, status: 200, json: async () => body };
+  }
+
+  describe('the form (plans/read.js)', () => {
+    it('is prefilled from the entry', () => {
+      const T = client();
+      const f = T.prefill(ENTRY);
+      expect(f).toMatchObject({ id: 'FINDING-12', title: 'The gap in the cleanup', class: 'K', domain: 'board', files: 'src/a.js, src/b.js' });
+      expect(f.mission).toContain('Rows lose their selection.');
+      expect(f.mission).toContain('From plan entry PL-FINDING-12.');
+      expect(f.mission).toContain('Read also: docs/plan.md#§ 2, docs/other.md');
+      expect(T.prefill({ id: 'PL-X' })).toMatchObject({ id: 'X', domain: 'general', files: '' });
+      expect(T.suggestId('PL-ÆØÅ-1')).toBe('1');
+      expect(T.suggestId('')).toBe('TASK-1');
+      expect(T.localErrors(f)).toEqual([]);
+      expect(T.localErrors({ ...f, id: '', class: 'Z' }).length).toBe(2);
+    });
+
+    it('needs a preview before Add to queue, and the save sends expect from the preview', async () => {
+      const T = client();
+      const posts: [string, Any][] = [];
+      const messages: string[] = [];
+      let refreshed = 0;
+      const done = vi.fn();
+      const replies = [
+        {
+          ok: true,
+          dry: true,
+          changed: '2026-12-01T10:00:00.000Z',
+          added: [{ id: 'FINDING-12', status: 'proposed' }],
+          tasks: [{ id: 'FINDING-12', class: 'K', domain: 'board', owned_files: ['src/a.js'] }],
+          warnings: ['a warning'],
+          error: [],
+          can: true,
+        },
+        { ok: true, id: 'FINDING-12', status: 'proposed', message: 'Added FINDING-12 as a proposed task.' },
+      ];
+      (globalThis as Any).fetch = vi.fn(async (url: string, init: Any) => {
+        posts.push([url, JSON.parse(init.body)]);
+        return answerOf(replies[posts.length - 1]);
+      });
+      T.attach({ message: (m: string) => messages.push(m), get: async () => (refreshed += 1), draw: () => undefined }, { entries: [ENTRY] });
+      const opener = document.createElement('button');
+      document.body.append(opener);
+      opener.focus();
+      T.open('PL-FINDING-12', { done });
+      const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
+      expect(dialog).not.toBeNull();
+      expect(dialog.getAttribute('aria-modal')).toBe('true');
+      // every id once (the heading and the Title field once shared one, so the label pointed at the heading)
+      const ids = [...dialog.querySelectorAll('[id]')].map((e) => e.id);
+      expect(new Set(ids).size).toBe(ids.length);
+      expect(document.getElementById(dialog.getAttribute('aria-labelledby') ?? '')?.tagName).toBe('H2');
+      expect((dialog.querySelector('#plans-to-task-title') as HTMLInputElement).value).toBe('The gap in the cleanup');
+      expect((dialog.querySelector('#plans-to-task-id') as HTMLInputElement).value).toBe('FINDING-12');
+      const addButton = () => [...dialog.querySelectorAll('button')].find((b) => b.textContent === 'Add to queue') as HTMLButtonElement;
+      expect(addButton().disabled).toBe(true);
+      await T.preview();
+      expect(posts[0][0]).toBe('/api/plan-to-task');
+      expect(posts[0][1]).toMatchObject({ plan: 'PL-FINDING-12', dry: true, form: { id: 'FINDING-12', class: 'K' } });
+      expect(dialog.textContent).toContain('Preview, nothing is added yet: FINDING-12 for PL-FINDING-12, as proposed.');
+      expect(dialog.textContent).toContain('Warning: a warning');
+      expect(addButton().disabled).toBe(false);
+      await T.save();
+      expect(posts[1][1]).toMatchObject({ plan: 'PL-FINDING-12', expect: '2026-12-01T10:00:00.000Z' });
+      expect(posts[1][1].dry).toBeUndefined();
+      expect(messages).toEqual(['Added FINDING-12 as a proposed task.']);
+      expect(done).toHaveBeenCalledTimes(1);
+      expect(refreshed).toBe(1);
+      expect((document.querySelector('.plans-to-task-background') as HTMLElement).hidden).toBe(true);
+      expect(document.activeElement).toBe(opener);
+    });
+
+    it('an edit after the preview asks for a new one; a changed queue says so', async () => {
+      const T = client();
+      (globalThis as Any).fetch = vi.fn(async () =>
+        answerOf({ ok: true, dry: true, changed: 'x', added: [], tasks: [], warnings: [], error: [], can: true }),
+      );
+      T.open('PL-X', { entry: { id: 'PL-X', title: 'X' } });
+      const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
+      const addButton = () => [...dialog.querySelectorAll('button')].find((b) => b.textContent === 'Add to queue') as HTMLButtonElement;
+      await T.preview();
+      expect(addButton().disabled).toBe(false);
+      const title = dialog.querySelector('#plans-to-task-title') as HTMLInputElement;
+      title.value = 'X2';
+      title.dispatchEvent(new Event('input'));
+      expect(addButton().disabled).toBe(true);
+      expect(document.activeElement?.id).toBe('plans-to-task-title');
+      await T.preview();
+      (globalThis as Any).fetch = vi.fn(async () => ({
+        ok: false,
+        status: 409,
+        json: async () => ({ ok: false, outdated: true, message: 'The queue has changed since the preview. Preview again.' }),
+      }));
+      await T.save();
+      expect(dialog.textContent).toContain('The queue has changed since the preview. Preview again.');
+      expect(addButton().disabled).toBe(true);
+    });
+
+    it('a local error is shown without asking the server; Escape closes', async () => {
+      const T = client();
+      (globalThis as Any).fetch = vi.fn();
+      T.open('PL-X', { entry: { id: 'PL-X', title: '' } });
+      await T.preview();
+      const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
+      expect(dialog.textContent).toContain('Title is missing.');
+      expect((globalThis as Any).fetch).not.toHaveBeenCalled();
+      dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect((document.querySelector('.plans-to-task-background') as HTMLElement).hidden).toBe(true);
+    });
+
+    it('the entry button names its plan, with the visible text first (WCAG 2.5.3)', () => {
+      const T = client();
+      const h = {
+        el: (tag: string, attr: Any) => {
+          const e = document.createElement(tag);
+          for (const [k, v] of Object.entries(attr ?? {})) {
+            if (k === 'text') e.textContent = String(v);
+            else if (k === 'class') e.className = String(v);
+            else if (!k.startsWith('on')) e.setAttribute(k, String(v));
+          }
+          return e;
+        },
+      };
+      const b = T.addButton(h, { id: 'PL-X' });
+      expect(b.textContent).toBe('Add to queue');
+      expect(b.getAttribute('aria-label')?.startsWith('Add to queue')).toBe(true);
+      expect(b.getAttribute('aria-haspopup')).toBe('dialog');
+    });
+  });
+
+  describe('the wiring', () => {
+    it('cleanup.js opens the form, and plans.js gives it to the cleanup panel', () => {
+      expect(cleanupJs).toContain('window.QueuePlanToTask');
+      expect(plansJs).toContain('window.QueuePlanToTask.open(id)');
+    });
+
+    it('cleanup.js "Add as task" opens the form with a reload when it is there', () => {
+      const opened: [string, Any][] = [];
+      const w: Any = { QueuePlanToTask: { open: (id: string, o: Any) => opened.push([id, o]) } };
+      new Function('window', 'sessionStorage', cleanupJs)(w, { getItem: () => '' });
+      const rows = [{ id: 'PL-C', verdict: 'add-task', label: 'Add as task?', evidence: 'ready, no tasks', action: 'add-task' }];
+      let state: Any = { open: true, data: { rows }, selected: new Set(), busy: false, preview: null };
+      const el = (tag: string, attr: Any, ...children: Any[]) => {
+        const e = document.createElement(tag);
+        for (const [k, v] of Object.entries(attr ?? {})) {
+          if (v == null || v === false) continue;
+          if (k === 'text') e.textContent = String(v);
+          else if (k.startsWith('on')) e.addEventListener(k.slice(2), v as EventListener);
+          else e.setAttribute(k, String(v));
+        }
+        for (const c of children.flat()) if (c != null) e.append(c);
+        return e;
+      };
+      const h: Any = {
+        el,
+        featureOn: () => true,
+        cleanup: () => state,
+        setCleanup: (c: Any) => (state = { ...state, ...c }),
+        selectEntry: () => undefined,
+        message: () => undefined,
+        addTask: null,
+      };
+      const panel = w.QueuePlanCleanup.panel(h) as HTMLElement;
+      const act = [...panel.querySelectorAll('button')].find((b) => b.textContent === 'Add as task') as HTMLButtonElement;
+      act.click();
+      expect(opened.map((x) => x[0])).toEqual(['PL-C']);
+      expect(typeof opened[0][1].done).toBe('function');
+    });
   });
 });

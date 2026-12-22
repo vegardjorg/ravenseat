@@ -1,7 +1,11 @@
-// Gates INSP-46, INSP-53 and INSP-63 (test level): one rule, eslint-rules/no-spawn-in-unit-tests.mjs, wired in
+// Gates on the repo's own eslint.config.js, one ESLint start for all: INSP-46, INSP-53 and INSP-63 (test level), and at
+// the end INSP-47 (a raw rename) and INSP-58 (irregular whitespace), merged here from files of their own that each started
+// ESLint again (TEST-JSDOM-CONSOL-1, test audit 18.12).
+//
+// INSP-46, INSP-53 and INSP-63: one rule, eslint-rules/no-spawn-in-unit-tests.mjs, wired in
 // eslint.config.js at error level, keeps a test file in tests/orchestrator/lib/__tests__ out of the E2E fork pool
 // (scripts/test-pools.mjs UNIT_SIGNS). TEST-CONSOLIDATE-1 (test audit 18.12) merged the three gate files that each
-// started their own ESLint for the same rule: one shared ESLint instance now serves INSP-46 and INSP-53.
+// started their own ESLint for the same rule: one shared ESLint instance now serves them.
 //
 // INSP-46 (process start): a test file that imports node:child_process (or starts a process). Seen twice in the local
 // gates (BATCH-S20, GATE-AUTO-DEFER, 15.-16.12, signature f55d08551d95): each track fixed it alone, and the lint gate
@@ -36,12 +40,15 @@ import { configs, REPO_ROOT } from '../../eslint-rules/no-spawn-in-unit-tests.mj
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const LIB = 'tests/orchestrator/lib/__tests__';
 const RULE = 'test-level/no-spawn-in-unit-tests';
+const PLUGIN_LIB = 'plugin/scripts/orchestrator/lib';
+const RENAME_RULE = 'local/no-direct-tmp-rename';
+const SPACE_RULE = 'no-irregular-whitespace';
 const eslint = new ESLint({ cwd: REPO });
 
-/** The rule's errors for a file with this text at LIB/name (or dir/name), through the repo's eslint.config.js. */
-async function errorsOf(text, name, dir = LIB, linter = eslint) {
+/** The rule's errors (RULE, or the one given) for a file with this text at LIB/name (or dir/name), through the repo's eslint.config.js. */
+async function errorsOf(text, name, dir = LIB, linter = eslint, rule = RULE) {
   const [res] = await linter.lintText(text, { filePath: path.join(REPO, dir, name) });
-  return res.messages.filter((m) => m.ruleId === RULE && m.severity === 2);
+  return res.messages.filter((m) => m.ruleId === rule && m.severity === 2);
 }
 
 /** Is the rule at error level for this lib test file name in the repo config? */
@@ -183,4 +190,81 @@ test('INSP-63 red: a jsdom docblock in a lib test file fails the lint, and the m
 test('INSP-63 green: the same DOM test marked e2e-ok passes, and a pure file needs no mark', () => {
   assert.deepEqual(lintDom(`/* e2e-ok: board DOM test under jsdom */\n/**\n * @vitest-environment jsdom\n */\n${DOM_BODY}`), []);
   assert.deepEqual(lintDom(DOM_BODY), []);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// INSP-47: a raw rename
+// ---------------------------------------------------------------------------------------------------------------------
+// INSP-47 (a raw rename): a raw fs.renameSync in plugin source fails on Windows while a reader holds the target
+// (EPERM); lib/stateFile.js renameWithRetry retries it. The repo's own lint catches it: eslint-rules/no-direct-tmp-rename.js
+// (message id 'raw'), wired in eslint.config.js at error level with the allow list
+// tests/orchestrator/__tests__/redteam/renameAllowed.baseline.json. Seen twice in the local gates (STALL-WAKE-1, KS-S22,
+// 16.12, signature 70cfefc9687b): each track fixed it alone, and the lint gate stopped it both times before a merge.
+//
+// This gate pins what keeps that red in `npm run lint` (gates.quick and the precheck): the repo's real eslint.config.js
+// lints a plugin lib file with the rule as an error, a raw renameSync there is red, and the fix the message names
+// (renameWithRetry) is green. A change that drops the rule, lowers it to a warning or narrows its files is red here.
+
+// The failure: a state file written next to its target and moved in with a raw renameSync.
+const RAW_RENAME = [
+  "'use strict';",
+  "const fs = require('node:fs');",
+  '',
+  '/** Writes the state next to its file and moves it in. */',
+  'function save(file, text) {',
+  "  fs.writeFileSync(`${file}.next`, text);",
+  "  fs.renameSync(`${file}.next`, file);",
+  '}',
+  '',
+  'module.exports = { save };',
+  '',
+].join('\n');
+// The fix the message names: the same move through lib/stateFile.js renameWithRetry.
+const RETRIED = RAW_RENAME.replace("const fs = require('node:fs');", "const fs = require('node:fs');\nconst { renameWithRetry } = require('./stateFile.js');").replace(
+  'fs.renameSync(`${file}.next`, file);',
+  'renameWithRetry(`${file}.next`, file);',
+);
+
+test('INSP-47 red: a raw renameSync in a plugin lib file is a lint error in the repo config', async () => {
+  const errs = await errorsOf(RAW_RENAME, 'insp47Repro.js', PLUGIN_LIB, eslint, RENAME_RULE);
+  assert.equal(errs.length, 1, `expected one raw-rename error, got ${JSON.stringify(errs)}`);
+  assert.match(errs[0].message, /A raw renameSync fails on Windows while a reader holds the target \(EPERM\)/);
+});
+
+test('INSP-47 green: the same move through renameWithRetry passes', async () => {
+  assert.deepEqual(await errorsOf(RETRIED, 'insp47Repro.js', PLUGIN_LIB, eslint, RENAME_RULE), []);
+});
+
+test('INSP-47: the rule is an error (not a warning) for plugin lib and cli files in eslint.config.js', async () => {
+  for (const file of [path.join(REPO, PLUGIN_LIB, 'insp47Repro.js'), path.join(REPO, 'plugin/scripts/orchestrator/cli', 'insp47Repro.mjs')]) {
+    const cfg = await eslint.calculateConfigForFile(file);
+    const level = cfg.rules?.[RENAME_RULE];
+    const first = Array.isArray(level) ? level[0] : level;
+    assert.ok(first === 2 || first === 'error', `${file}: got ${JSON.stringify(level)}`);
+  }
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// INSP-58: irregular whitespace
+// ---------------------------------------------------------------------------------------------------------------------
+// INSP-58 (irregular whitespace, signature 91c65fe62cd0): a literal invisible character in source (a U+FEFF BOM
+// in a regex that strips one, a no-break space in a comment or a template) is red in npm run lint (ESLint
+// no-irregular-whitespace). Seen 7 times in 6 tasks, 16.12 to 17.12 (B7-BOM-SETUP-SAFETY, B7-SETTINGS-PRUNE-PERMS,
+// B7-TIDY-SWEEP-SAFE, AUD-B4-1, FRICTION-SMALL-1), after G-19 (INSP-31) and G-39 (INSP-51) already recorded the lint
+// gate: the gate stops it every time, the cost is the fix round. The guard chosen is an instruction line (in the KS-S49
+// report): write such a character as its escape (backslash u FEFF, backslash u 00A0) or String.fromCharCode, never
+// literally. Why it recurs: a Write or Edit tool input is JSON, so a single-backslash escape typed there arrives in the
+// file as the character itself (KS-S49 did it in this very comment); type the backslash twice. This file pins that the
+// repo's lint config keeps the rule at error without a skip, so the instruction and the gate agree.
+
+// TEST-SPEED-CLEAN-1: the lintText runs of a literal BOM and no-break space (red) and their escapes (green) were removed:
+// they tested ESLint's own built-in rule, not this repo. What is the repo's own choice is pinned below: the rule is at
+// error for plugin code, and none of its skip options lets the three literal forms (in a regex, a comment, a template)
+// through.
+test('INSP-58: the rule is at error for plugin code in eslint.config.js, with no skip for comments, templates or regexes', async () => {
+  const cfg = await eslint.calculateConfigForFile(path.join(REPO, PLUGIN_LIB, 'insp58Repro.js'));
+  const [level, opts = {}] = [].concat(cfg?.rules?.[SPACE_RULE] ?? [0]);
+  assert.ok(level === 2 || level === 'error', `${SPACE_RULE} is at ${JSON.stringify(level)}, not error`);
+  for (const skip of ['skipComments', 'skipTemplates', 'skipRegExps'])
+    assert.notEqual(opts[skip], true, `${SPACE_RULE} has ${skip}: a literal invisible character there would pass lint`);
 });

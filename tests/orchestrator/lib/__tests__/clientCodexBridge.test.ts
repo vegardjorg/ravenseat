@@ -79,7 +79,7 @@ describe('the Codex hook bridge', () => {
     expect(await bridge.run({ ...b.streams, policyModule: hanging, timeoutMs: 30 })).toBe(2);
   });
 
-  // The process cases (fix round 1, M1; CX-SEC-1) run as a child in clientCodexBridge.e2e.test.ts.
+  // The process cases (fix round 1, M1; CX-SEC-1) run as a child in antigravityBridge.e2e.test.ts.
 
   it('keeps its deadline under the hook timeout of the setup plan', () => {
     expect(bridge.DEADLINE_MS).toBeLessThan(HOOK_TIMEOUT_SEC * 1000);
