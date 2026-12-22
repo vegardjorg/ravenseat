@@ -110,6 +110,26 @@ describe('criterion 2: a run that is stopped still leaves a row', () => {
     expect(readRuns(file)).toMatchObject([{ files_done: 4, files_total: 10 }]);
   });
 
+  it('a log cut between the read and the write: no other row is written over', () => {
+    const file = logFile();
+    fs.writeFileSync(file, `${JSON.stringify({ time: 'old' })}\n`);
+    const run = openRun({ ...base, files_done: 0, files_total: 10, run_s: 0 }, { env: NO_ENV, file });
+    const others = `${Array.from({ length: 20 }, (_, i) => JSON.stringify({ time: `t${i}` })).join('\n')}\n`;
+    // The cut lands right before the row is opened for writing (what another run's appendRun does at the size limit).
+    const open = fs.openSync;
+    fs.openSync = (p, flags, ...rest) => {
+      if (p === file && flags === 'r+') fs.writeFileSync(file, others);
+      return open(p, flags, ...rest);
+    };
+    try {
+      expect(run.update({ files_done: 4 })).toBe(true);
+    } finally {
+      fs.openSync = open;
+    }
+    expect(readRuns(file).map((r) => r.time).slice(0, 20)).toEqual(Array.from({ length: 20 }, (_, i) => `t${i}`));
+    expect(readRuns(file).at(-1)).toMatchObject({ files_done: 4, files_total: 10 });
+  });
+
   it('nothing is logged in CI or with the log off', () => {
     const file = logFile();
     expect(openRun(base, { env: { CI: 'true' }, file }).update({ files_done: 1 })).toBe(false);
@@ -298,6 +318,20 @@ describe('the gate reads the OVERLOADED line as no verdict', () => {
     expect(overloadClosing({ ...red, ...text })).toMatch(/^RED: 1 of 3 gate\(s\) --full failed, and node scripts\/test-phases\.mjs stopped itself/);
     expect(overloadOnly({ failedCount: 0, failedGates: [], overloadedGates: new Map(), notStarted: [] })).toBe(false);
   });
+
+  it('receive and merge say what the closing line says, not that a wait ran out', async () => {
+    const { overloadClosing } = await import('../../plugin/scripts/orchestrator/cli/gates/overload.mjs');
+    const { waitGaveUp } = await import('../../plugin/scripts/orchestrator/cli/merge/receiveChecks.mjs');
+    const why = (notStarted) => {
+      const line = overloadClosing({
+        failedCount: 1 + notStarted.length, failedGates: ['node t.mjs', ...notStarted], overloadedGates: new Map([['node t.mjs', '3 tests at their time limit']]),
+        notStarted, gateCount: 2, mode: 'quick', total: 5,
+      });
+      return waitGaveUp({ record: { exit: 3 }, log: `GATES quick\n${line}\n` });
+    };
+    expect(why([])).toBe('node t.mjs stopped itself on an overloaded machine (3 tests at their time limit)');
+    expect(why(['npm run e2e'])).toBe('node t.mjs stopped itself on an overloaded machine (3 tests at their time limit)');
+  });
 });
 
 describe('a second overload stop in a row on the same code is red (review round 2, security M1)', () => {
@@ -322,7 +356,9 @@ describe('a second overload stop in a row on the same code is red (review round 
     const { repeatedOverload } = await load();
     const ask = (...later) => repeatedOverload({ commands: [TESTS], entries: [note(), ...later], sha: 'aaa', tree: 'ttt' });
     expect(ask(run({ ok: true, failed: [] }))).toBe(null);
-    expect(ask(run({ failed: ['npm run lint'], gates: [TESTS, 'npm run lint'] }))).toBe(null);
+    // A red run beside it may have stopped before the command ran, and a tampered one proves nothing.
+    expect(ask(run({ failed: ['npm run lint'], gates: [TESTS, 'npm run lint'] }))).toBe(TESTS);
+    expect(ask(run({ ok: true, failed: [], tampered: true }))).toBe(TESTS);
     expect(ask(run({ ok: true, gates: ['npm run lint'], failed: [] }))).toBe(TESTS);
     expect(ask(run())).toBe(TESTS);
     expect(ask(run({ ok: true, failed: [], sha: 'ccc' }))).toBe(TESTS);

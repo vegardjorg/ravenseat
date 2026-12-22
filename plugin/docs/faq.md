@@ -48,7 +48,15 @@ rounds pause until the reset and running tracks are left alone. Claude Code cont
 reset in most setups, but not in Remote Control or background sessions; then start the queue again yourself. Nothing
 runs while the machine is off or asleep. Cloud sessions (off by default) run ordinary code tasks with the machine closed,
 and their work is checked on your machine when you collect it.
-To keep a laptop awake for a night run, keep the lid open (a closed lid still sleeps). Claude Code may hold the machine
+To run ticks from a scheduler or on your own server, see [Headless and server use](headless.md).
+
+**Verified by:** [`queueUsageLimit`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/queueUsageLimit.test.ts),
+[`rt24-cold-restart`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt24-cold-restart.test.ts) (pickup after a cold death),
+[`queueCloudTracks`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueCloudTracks.test.ts).
+
+### How do I keep a laptop awake for a night run?
+
+Keep the lid open (a closed lid still sleeps). Claude Code may hold the machine
 awake on some platforms and versions: look in `/config` for "Keep computer awake while Claude works (plugged in)",
 which holds on mains power only. Otherwise use the system's tool. On Windows the simplest is PowerToys Awake (turn it
 off afterwards); with `powercfg`, run `powercfg /change standby-timeout-ac 0` and, on battery,
@@ -56,11 +64,9 @@ off afterwards); with `powercfg`, run `powercfg /change standby-timeout-ac 0` an
 `powercfg /change hibernate-timeout-dc 0`, since standby 0 does not stop the separate hibernate timer; set all four
 back to your old values afterwards (`powercfg /query` shows them before you change anything). Use `caffeinate -i` on macOS and
 `systemd-inhibit --what=idle:sleep sleep infinity` on Linux (stop it with Ctrl+C).
-To run ticks from a scheduler or on your own server, see [Headless and server use](headless.md).
 
-**Verified by:** [`queueUsageLimit`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/queueUsageLimit.test.ts),
-[`rt24-cold-restart`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt24-cold-restart.test.ts) (pickup after a cold death),
-[`queueCloudTracks`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueCloudTracks.test.ts).
+**Verified by:** [`sleepGap`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/sleepGap.test.ts)
+(the warning on battery, and the line about a sleep that happened).
 
 ### What happens when the orchestrator itself misses a step?
 

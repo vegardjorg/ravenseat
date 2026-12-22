@@ -213,7 +213,7 @@ function mergeGateRun(o, { branch, scratch }) {
   const gaveUp = r.status === 'red' ? waitGaveUp(r) : null;
   if (gaveUp)
     die(
-      `GATE NOT RUN: ${o.id} is not merged. Its quick gates never started: ${gaveUp}. That is neither green nor red, so ` +
+      `GATE NOT RUN: ${o.id} is not merged. Its quick gates gave no verdict: ${gaveUp}. That is neither green nor red, so ` +
         `no fix round and no gate record; nothing was done. Run ${CLI} merge ${o.id} again when the gate slot is free.`,
       3,
     );

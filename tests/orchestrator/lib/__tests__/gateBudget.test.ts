@@ -128,6 +128,13 @@ describe('when the dynamic budget applies, and the cap a caller sizes with', () 
     expect(GB.applies({ setup: on, floorSec: 0, source: 'baseGate.timeoutSec', timeoutOption: null })).toBe(false);
     expect(GB.applies({ setup: GB.setupFrom({ gates: { dynamicBudget: false } }), floorSec: 900, source: 'x', timeoutOption: null })).toBe(false);
   });
+  it('ownBudgetOf: gates.timeoutSec, else baseGate.timeoutSec, with the setting it comes from (gates.mjs and a batch plan)', () => {
+    expect(GB.ownBudgetOf({ gates: { timeoutSec: 600 }, baseGate: { timeoutSec: 900 } })).toEqual({ sec: 600, source: 'gates.timeoutSec' });
+    expect(GB.ownBudgetOf({ gates: { timeoutSec: 0 }, baseGate: { timeoutSec: 900 } })).toEqual({ sec: 0, source: 'gates.timeoutSec' });
+    expect(GB.ownBudgetOf({ gates: { timeoutSec: null }, baseGate: { timeoutSec: 900 } })).toEqual({ sec: 900, source: 'baseGate.timeoutSec' });
+    expect(GB.ownBudgetOf({})).toEqual({ sec: 0, source: 'baseGate.timeoutSec' });
+  });
+
   it('capSec: the ceiling, never under the floor; the floor when off', () => {
     expect(GB.capSec({}, 900)).toBe(5400);
     expect(GB.capSec({ gates: { budgetCeilingSec: 600 } }, 900)).toBe(900);

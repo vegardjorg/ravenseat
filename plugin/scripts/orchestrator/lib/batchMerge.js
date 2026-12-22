@@ -1139,7 +1139,7 @@ function findCulprit({ base, chain, failing = [], filesRed = null, gateRed, file
   if (!baseGreen) {
     fullRuns++;
     const atBase = gateRed(base);
-    if (atBase == null) return noVerdict(`the base ${short(base)} (full gate)`, 0, fullRuns);
+    if (atBase == null) return noVerdict(`the base ${short(base)} (the batch gate)`, 0, fullRuns);
     if (atBase)
       return { id: null, index: -1, how: `the batch gate is red on the base ${short(base)} too: the base, not a task`, runs: 0, fullRuns, atBase: true };
     baseChecked = true;
@@ -1151,17 +1151,17 @@ function findCulprit({ base, chain, failing = [], filesRed = null, gateRed, file
     const tip = prefixAt(base, chain, n);
     const runs = runsSoFar + 1;
     const again = gateRed(tip);
-    if (again == null) return { ...noVerdict(`the batch tip ${short(tip)} (full gate, run again)`, 0, runs), baseChecked };
+    if (again == null) return { ...noVerdict(`the batch tip ${short(tip)} (the batch gate, run again)`, 0, runs), baseChecked };
     if (!again)
       return {
         id: null, index: -1, runs: 0, fullRuns: runs, baseChecked,
-        how: `the full gate is green on the batch tip ${short(tip)} when run again, with every prefix before it green: a flake, no task is blamed`,
+        how: `the batch gate is green on the batch tip ${short(tip)} when run again, with every prefix before it green: a flake, no task is blamed`,
       };
     return { id: chain[n - 1].id, index: n - 1, how: `${how}, red again on the batch tip`, runs: 0, fullRuns: runs, baseChecked };
   };
   if (n === 1) return lastTask('the only task in the batch (red on it, green on the base)', fullRuns);
   const s = firstRed(0, n, (k) => gateRed(prefixAt(base, chain, k)));
-  if (s.notRun) return { ...noVerdict('a prefix of the batch (full gate)', 0, fullRuns + s.runs), baseChecked };
+  if (s.notRun) return { ...noVerdict('a prefix of the batch (the batch gate)', 0, fullRuns + s.runs), baseChecked };
   if (s.k === n) return lastTask('the first prefix on which the batch gate is red', fullRuns + s.runs);
   return { id: chain[s.k - 1].id, index: s.k - 1, how: 'the first prefix on which the batch gate is red', runs: 0, fullRuns: fullRuns + s.runs, baseChecked };
 }
@@ -1181,7 +1181,8 @@ function findCulprit({ base, chain, failing = [], filesRed = null, gateRed, file
  *   start: the older green commit every gate of this batch picks its tests from (gateStartOf), or null: the base head.
  * @returns {{ landed: object[], tip: string|null, waiting: object[], culprits: object[], gateRuns: number, fileRuns: number,
  *   stop: string|null, noVerdict?: true, reused?: object[], gateStart?: string, gateWhy?: string }} noVerdict: the gate or
- *   the culprit search did not complete; reused: the batch landed on its tasks' own green gates; gateStart: the commit the
+ *   the culprit search did not complete; reused: the batch landed on its tasks' own green gates; reusedPart: those of its
+ *   tasks that did, when the gate ran only for the others; gateStart: the commit the
  *   green gate picked its tests from (batchBaseVerdict); gateWhy: why no gate ran, or why one did
  */
 function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), gate, filesRun = null, filesOf = () => [], log = () => {}, message, baseGreen = false, strategy = 'merge', onPacked = () => {}, reuse = null, start = null }) {
@@ -1231,7 +1232,7 @@ function runBatch({ git, base, into = 'main', candidates, setup = setupOf({}), g
     log(`BATCH ${ids.join(' ')} on ${short(base)}: tip ${short(packed.head)}, one gate run (round ${round})${gateWhy ? `: ${gateWhy}` : ''}`);
     const g = gate(packed.head, from);
     gateRuns++;
-    if (g.ok) return { landed: packed.chain, tip: packed.head, waiting, culprits, gateRuns, fileRuns, stop: null, gateStart: from ?? start ?? base, ...(gateWhy ? { gateWhy } : {}) };
+    if (g.ok) return { landed: packed.chain, tip: packed.head, waiting, culprits, gateRuns, fileRuns, stop: null, gateStart: from ?? start ?? base, ...(gateWhy ? { gateWhy } : {}), ...(from ? { reusedPart: own.reused } : {}) };
     // Not run (the gate queue gave up, a time budget with nothing red): no verdict either way, so nothing lands or is blamed.
     if (g.notRun)
       return {
@@ -1524,16 +1525,15 @@ function batchEstimate({ kind, shares = [], Q, F, memory = null, now = Date.now(
 
 /**
  * BATCH-CLOG-1: the longest time gates.mjs gives a batch's gate run, and the setting that says so. The batch passes no
- * --timeout-sec and runs outside the main checkout, so it is gates.mjs's own fallback: gates.timeoutSec, else
- * baseGate.timeoutSec (0: no limit). A quick gate's budget grows with its pick up to the ceiling (lib/gateBudget.js
- * applies, capSec), unless gates.timeoutSec is set. Pure.
+ * --timeout-sec and runs outside the main checkout, so it is the fallback gates.mjs uses itself (lib/gateBudget.js
+ * ownBudgetOf; 0: no limit). A quick gate's budget grows with its pick up to the ceiling (applies, capSec), unless
+ * gates.timeoutSec is set. The pick is known only when the gate runs, so the ceiling is the upper bound here: a batch is
+ * held back only when no pick could make it fit. Pure.
  * @returns {{ limitSec: number, setting: string }}
  */
 function gateLimit(config, kind) {
   const GBUD = require('./gateBudget.js');
-  const own = config?.gates?.timeoutSec;
-  const setting = own != null ? 'gates.timeoutSec' : 'baseGate.timeoutSec';
-  const limitSec = Number(own ?? config?.baseGate?.timeoutSec) || 0;
+  const { sec: limitSec, source: setting } = GBUD.ownBudgetOf(config);
   if (kind === 'quick' && GBUD.applies({ setup: GBUD.setupFrom(config), floorSec: limitSec, source: setting, timeoutOption: null, dynamicFlag: false })) {
     const cap = GBUD.capSec(config, limitSec);
     if (cap > limitSec) return { limitSec: cap, setting: 'gates.budgetCeilingSec' };
@@ -1602,7 +1602,7 @@ function gateKindFor(tasks) {
     if (t?.migr_block != null && t.migr_block !== '') return full(`${t.id} has a migration (${t.migr_block})`);
     const i = QUICK_CLASSES.indexOf(cls);
     if (i < 0) return full(`${t?.id ?? '?'} has no known class (${cls || 'none'})`);
-    if (t?.raised) raised ??= `${t.id} is raised to D+ by ${t.raised}, so the D+ list runs, as in its single merge`;
+    if (t?.raised) raised ??= `${t.id} is raised to D+ by ${t.raised}, so the gate for D+ runs, as in its single merge`;
     top = Math.max(top, i);
   }
   if (top < 0) return full('no task in the batch');
@@ -1692,9 +1692,13 @@ function gateStartOf({ health, head, isAncestor }) {
   return green.tip;
 }
 
-/** BATCH-FAST-1: the first line of a plan. Green gates may be reused, which only the run itself asks. Pure. */
-const planLine = ({ ids, base, head }) =>
-  `BATCH ${ids.join(' ') || '(none)'} on ${base} ${short(head)}: at most one gate run for ${ids.length} merge(s), none when their green gates can be reused.`;
+/**
+ * BATCH-FAST-1: the first line of a plan. Green gates may be reused, which only the run itself asks; `canReuse` false (a
+ * full gate set, gate evidence off, a before.merge hook: cli/merge.mjs reuseOff) says one gate run instead. Pure.
+ */
+const planLine = ({ ids, base, head, canReuse = true }) =>
+  `BATCH ${ids.join(' ') || '(none)'} on ${base} ${short(head)}: ` +
+  (canReuse ? `at most one gate run for ${ids.length} merge(s), none when their green gates can be reused.` : `one gate run for ${ids.length} merge(s).`);
 
 /** BATCH-FAST-1: the closing words on the gate of a landed batch: which one, how long, why. An older state has no `sec`. Pure. */
 function gateUsedText({ gate_runs: runs, gate_kind: kind = 'full', gate_sec: sec = null, gate_why: why = null } = {}) {

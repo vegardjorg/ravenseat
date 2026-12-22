@@ -178,7 +178,13 @@ function project(extra: Record<string, unknown>, { realGate = false } = {}) {
     return tip;
   };
   const parkAtGate = (id: string) => fs.writeFileSync(path.join(folder, 'park-at-gate'), id);
-  return { folder, g, node, run, gateArgs, gateRuns, find, track, addGreen, onBase, parkAtGate };
+  /** The gate layer rows merge wrote: one per reused gate. */
+  const layers = () => {
+    const file = path.join(folder, 'times.jsonl');
+    const rows = (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '').split('\n').filter(Boolean).map((l) => JSON.parse(l) as { event?: string; source?: string; track?: string; sha?: string });
+    return rows.filter((x) => x.event === 'gateLayer' && x.source === 'merge');
+  };
+  return { folder, g, node, run, gateArgs, gateRuns, find, track, addGreen, onBase, parkAtGate, layers };
 }
 
 /**
@@ -453,6 +459,37 @@ describe('BATCH-FAST-1: with trusted evidence the batch reuses the green quick g
     expect(first.tip).not.toBe(tip);
     expect(second.args[second.args.indexOf('--track-base') + 1]).toBe(from);
     expect(first.args[first.args.indexOf('--track-base') + 1]).not.toBe(from);
+  });
+
+  it('the real trial merge (no injected runner): both green gates are reused, and none of the gate commands runs', async () => {
+    const p = project(OWN, { realGate: true });
+    const tips = ['A', 'B'].map((id) => p.track(id, { [`${id}.txt`]: `${id}\n` }));
+    const r = await p.run('merge', '--batch', 'A', 'B');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('the green quick gates of A, B hold');
+    expect(['A', 'B'].map((id) => p.find(id).status)).toEqual(['done', 'done']);
+    expect(p.layers().map((l) => [l.track, l.sha])).toEqual([['A', tips[0]], ['B', tips[1]]]);
+  });
+
+  it('a partly reused batch logs one gate layer row for each task that kept its own gate', async () => {
+    const p = project(OWN);
+    const tip = p.track('A', { 'shared.txt': changed(2, 'A') });
+    p.track('B', { 'shared.txt': changed(25, 'B') });
+    const r = await p.run('merge', '--batch', 'A', 'B');
+    expect(r.code, r.out).toBe(0);
+    expect(p.gateArgs().length).toBe(1);
+    expect(p.layers().map((l) => [l.track, l.sha])).toEqual([['A', tip]]);
+  });
+
+  it('a batch in which nothing can be packed starts no gate and is in the memory as a run without a verdict', async () => {
+    const p = project(OWN);
+    for (const id of ['A', 'B']) p.track(id, { 'shared.txt': changed(2, id) });
+    p.onBase('shared.txt', changed(2, 'base'));
+    const r = await p.run('merge', '--batch', 'A', 'B');
+    expect(r.out).toContain('nothing left to merge in this batch');
+    expect(p.gateArgs()).toEqual([]);
+    const memory = fs.readdirSync(p.folder).filter((f) => f.endsWith('.json')).map((f) => fs.readFileSync(path.join(p.folder, f), 'utf8')).find((t) => t.includes('"no-verdict"'));
+    expect(JSON.parse(memory ?? '{}').runs).toMatchObject([{ ids: ['A', 'B'], end: 'no-verdict', gates: 0 }]);
   });
 
   it('a batch packed again after a red gate and a landing stop reuses nothing: its new tip is gated', async () => {
