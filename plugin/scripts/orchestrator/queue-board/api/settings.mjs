@@ -32,6 +32,7 @@ const QUICK_GATE = require('../../lib/quickGate.js');
 const R = require('../../lib/settingsRegistry.js');
 const SV = require('../../lib/settingsView.js');
 const T = require('../../lib/queueBoard.js');
+const TK = require('../../lib/timeCost.js');
 const U = require('../../lib/queueUpdate.js');
 
 // The update banner's X (board/start.js): the same dismissal as `ravenseat update dismiss` (lib/queueUpdate.js), so
@@ -245,27 +246,28 @@ export const SETTINGS_PARTS = Object.freeze(['tidy', 'stats']);
 /**
  * BOARD-SETTINGS-SPEED-2: the two figures Settings takes from the statistics, today's usage (the daily budget row) and
  * the model in the last tracks (Setup). The whole statistics model took 4.5 s cold on this repo (19.12), so it is no
- * longer built for the first answer. With the server's background build (data/statistics.mjs statisticsPart, a worker
- * thread) it waits for that build first, so the server keeps answering meanwhile; statistics() is then a cache hit.
+ * longer built for the first answer. It comes from the server's background build (data/statistics.mjs statisticsPart, a
+ * worker thread), so the server keeps answering meanwhile.
+ * SETTINGS-STATS-WAIT-1: figures being rebuilt are sent at once with `updating: true` (the page marks them and asks
+ * again), and figures kept after a failed build with `stale: { error, since }`; neither builds anything here (it took
+ * 7 to 13 s on this repo). The first build is waited for, and its error is the answer's error. usageToday is null when
+ * the figures were built on another day, or on a day they do not say: an old amount is never "used today".
  */
 async function settingsStats(ctx) {
-  if (typeof ctx.statisticsPart === 'function') {
-    try {
-      const costPart = await ctx.statisticsPart(undefined, 'cost');
-      // An answer that is being rebuilt, or kept after a failed build, is an old "used today": statistics() below instead.
-      const costData = costPart?.updating || costPart?.stale ? null : (costPart?.data ?? null);
-      if (costData && Object.hasOwn(costData, 'keyFigures') && Object.hasOwn(costData, 'models')) {
-        return {
-          usageToday: costData.keyFigures?.usageToday ?? null,
-          models: costData.models ?? null,
-        };
-      }
-    } catch {
-      // error-ignored: statistics() below builds it here and throws its own error, which the part answers with
-    }
-  }
-  const stat = ctx.statistics().data;
-  return { usageToday: stat.keyFigures?.usageToday ?? null, models: stat.models ?? null };
+  const part = typeof ctx.statisticsPart === 'function' ? await ctx.statisticsPart(undefined, 'cost') : null;
+  const old = Boolean(part?.updating || part?.stale);
+  const built = part?.data ?? null;
+  // A current part without the figures, or no background build at all (a test's context): the whole model, from its cache.
+  const data = old || (built && Object.hasOwn(built, 'keyFigures') && Object.hasOwn(built, 'models')) ? built : ctx.statistics().data;
+  // The last day of the figures is the day they were built (lib/queueStatistics.js costPerDay).
+  const day = data?.costPerDay?.at(-1)?.day ?? null;
+  const today = day ? day === TK.dayFor(new Date().toISOString()) : !old;
+  return {
+    usageToday: today ? (data?.keyFigures?.usageToday ?? null) : null,
+    models: data?.models ?? null,
+    ...(part?.updating ? { updating: true } : {}),
+    ...(part?.stale ? { stale: part.stale } : {}),
+  };
 }
 
 /**
@@ -274,7 +276,7 @@ async function settingsStats(ctx) {
  * `tidy: { pending: true, command }`, and GET /api/settings?part=tidy sends `{ ok, tidy }` alone, which the board asks
  * for after it has drawn the rows (board/settings.js settingsLater). BOARD-SETTINGS-SPEED-2: the same for the
  * statistics (4.5 s cold, every other part under 20 ms): `stats: { pending: true }` and `usageToday: null`, and
- * ?part=stats sends `{ ok, usageToday, models }` (board/settings.js settingsLater). An unknown part is a 400 that names
+ * ?part=stats sends `{ ok, usageToday, models, updating?, stale? }` (settingsStats; board/settings.js settingsLater). An unknown part is a 400 that names
  * the known ones. Nothing else is cached here: the queue file and the config are read on every call, so a changed
  * value always shows on the next load.
  */

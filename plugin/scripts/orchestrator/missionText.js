@@ -34,6 +34,8 @@
 // lib/__tests__/missionLinks.test.ts.
 // =============================================================
 
+const HC = require('./lib/heavyCommand.js');
+
 const CLASSES = ['K', 'D', 'D+', 'U'];
 
 // The host's mission addendum (lib/hostSession.js hostClient, HN-10; today's Claude text when no other host is
@@ -1046,7 +1048,7 @@ const capped = (names, cap = TOOL_CAP) =>
  * vitest is a dependency, `node --check` and read-only git. Pure: the caller reads package.json and the .bin folder.
  * Fix round 1 item 3: never a command the mission forbids. The whole-suite scripts (`test`, `test:*`, `gates*`) are left
  * out, since a track runs the gates instead; with heavy (processGuard.heavyQueue not off and the machine queue set up)
- * a run of more than 10 files is wrapped in `<cli> heavy --`, as the heavy guard asks (TSP-4: up to 10 run at once).
+ * a run the heavy guard counts as heavy is wrapped in `<cli> heavy --` (TSP-4: up to 10 vitest files run at once).
  * @param {{ pkg?: object|null, bin?: string[], cli?: string, heavy?: boolean, runFiles?: string|null }} [o] runFiles: tests.runFiles
  * @returns {string} the block, ending in '\n'
  */
@@ -1059,8 +1061,13 @@ function toolCatalog({ pkg = null, bin = [], cli = 'ravenseat', heavy = false, r
   const own = typeof runFiles === 'string' ? runFiles.trim() : '';
   const line = own.includes('{files}') ? own.replaceAll('{files}', '<files>') : own && `${own} <files>`;
   const plain = line || (deps.has('vitest') ? 'npx vitest run <files>' : null);
-  // TSP-4: a targeted vitest run of at most 10 test files runs at once (lib/heavyCommand.js); only a larger one is wrapped.
-  const wrap = heavy && /^npx vitest run /.test(plain ?? '');
+  // SETTINGS-STATS-WAIT-1: the heavy guard itself says what is heavy (lib/heavyCommand.js), asked with real file names in
+  // the line. Heavy with one file (npm test, jest): the line is the wrapped command. Heavy only with more than
+  // TARGETED_MAX files (TSP-4, a vitest run): the plain line, and the two wrapped forms beside it.
+  const isHeavy = (n) => heavy && plain && HC.heavyMatch(plain.replaceAll('<files>', Array(n).fill('a.test.ts').join(' '))) !== null;
+  const always = isHeavy(1);
+  const wrap = !always && isHeavy(HC.TARGETED_MAX + 1);
+  const shown = always ? `${cli} heavy -- ${plain}` : plain;
   // .bin holds a shim per platform (x, x.cmd, x.ps1): one name each, and none that devDependencies already names.
   const bins = [...new Set((Array.isArray(bin) ? bin : []).map((n) => String(n).replace(/\.(cmd|ps1|exe)$/i, '')))]
     .filter((n) => TOOL_NAME.test(n) && !dev.includes(n))
@@ -1072,7 +1079,7 @@ function toolCatalog({ pkg = null, bin = [], cli = 'ravenseat', heavy = false, r
     ...(dev.length ? [`- devDependencies: ${capped(dev)}`] : []),
     ...(bins.length ? [`- node_modules/.bin: ${capped(bins)}`] : []),
     `- gates: ${code(`${cli} gates --precheck`)} (every class; receive runs the quick gate, its commands in the line above)`,
-    ...(plain ? [`- targeted tests: ${code(plain)}${wrap ?` (short output, no slot: ${code(`${cli} heavy --now -- ${plain}`)}; at most 10 files; more: ${code(`${cli} heavy -- ${plain}`)})` : ''}`] : []),
+    ...(shown ? [`- targeted tests: ${code(shown)}${wrap ?` (short output, no slot: ${code(`${cli} heavy --now -- ${plain}`)}; at most 10 files; more: ${code(`${cli} heavy -- ${plain}`)})` : ''}`] : []),
     `- always: ${code('node --check <file>')}, read-only git (${code('status')}, ${code('diff')}, ${code('log')}, ${code('show')}, ${code('grep')}, ${code('blame')})`,
     '- a tool that is missing: name it in the report; the owner can install it or add it to `guards.agentPackages`.',
     '',

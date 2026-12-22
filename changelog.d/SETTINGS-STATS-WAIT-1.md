@@ -1,0 +1,1 @@
+Fixed: Settings shows the last usage figures at once, marked "updating", while the statistics rebuild, and never shows another day's amount as used today; missions wrap a heavy tests.runFiles command in `ravenseat heavy`.
