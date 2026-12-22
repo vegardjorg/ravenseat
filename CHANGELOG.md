@@ -80,6 +80,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The CONTROL FILES CHANGED warning at receive shows which lines changed in `queue.config.json`, `.claude/settings.local.json` and `CLAUDE.local.md` since the track started; a file that holds a secret is never copied or shown.
 - The Statistics tab shows cost by number of fix rounds with the top causes, how build agents start, cost per task in each class, effort compared inside a class only, thinking in USD, files added to running tasks, and the top guard rules first.
 - Choose the model and effort for one task, with `--model` and `--effort` on `ravenseat add` and `edit` or in the board's Edit form; the open card says what a waiting task will run with and where it comes from.
+- The test weakening warning at receive also names a JS or TS test that was commented out in a file that keeps other tests. It is a warning only.
 
 ### Changed
 - Board Settings shows each setting with its name, control and one short line, the rest of the help behind its "?" button, and the rows appear at once while the tidy count fills in after.
