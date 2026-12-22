@@ -16,9 +16,11 @@
 //   - ST-B: the all-in cost per merged task over the page window (usd null without a merged task, the orchestrator
 //     share and its warning, the window before), the direct median, the 24 h open-question warning and top.growing,
 //   - STATS-QA-DATA-1: the catch report as numbers (H and M apart from L, silent from 50 runs, the attributed share),
-//     and the gate load in the machine part of the board's answer.
+//     and the gate load in the machine part of the board's answer,
+//   - STATS-INSIGHTS-2: cost by fix round, how build agents start, file adds, guard rules, cost per task, effort inside
+//     each class and thinking in USD, each with its too-few or empty state, and the board tables that show them.
 // =============================================================
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, expect } from 'vitest';
@@ -559,5 +561,181 @@ describe('BR-3: fix rounds per task by brief set', () => {
     expect(X.briefSetSection({ queue: { tasks: [task('W', { status: 'running' })] }, now }).rows).toEqual([]);
     const all = X.sections({ queue, rows: [], statistics: S.statistics(queue, [], { now }), now });
     expect(all.briefs.rows[0].key).toBe('fixRoundsByBriefs');
+  });
+});
+
+describe('STATS-INSIGHTS-2: the cost leaks the queue already logs', () => {
+  const D = 24 * H;
+  const from = now - 14 * 86_400_000;
+  const to = now + 1;
+  const many = (n: number, prefix: string, extra: Record<string, unknown> = {}) => Array.from({ length: n }, (_, i) => task(`${prefix}${i}`, extra));
+  const fix = (round: number, cause: string) => ({ reason: 'fix', round, cause });
+
+  // board/statistics.js functions run as written with a plain-object el(), so the cells are read without a DOM.
+  type Node = { tag: string; attrs: Record<string, unknown> | null; kids: unknown[] };
+  const source = readFileSync(join(__dirname, '../../../../plugin/scripts/orchestrator/queue-board/board/statistics.js'), 'utf8');
+  const el = (tag: string, attrs: Record<string, unknown> | null, ...kids: unknown[]): Node => ({ tag, attrs, kids: kids.flat().filter((k) => k != null) });
+  const board = (...names: string[]) => {
+    const env = {
+      el,
+      counts: (x: number) => String(x),
+      usd: (x: number) => `$${x.toFixed(2)}`,
+      thousand: (x: number) => `${Math.round(x / 1000)}k`,
+      date: (d: string) => d,
+      scrollBox: (x: unknown) => x,
+      cardTitle: (id: string, text: string) => el('h4', { id, text }),
+      metricsTableOf: (head: string[], rows: string[][]) => el('table', { head, rows }),
+      deepFold: (id: string, title: string, ...kids: unknown[]) => el('details', { id, title }, ...kids),
+      settingButton: () => el('button', null),
+      FIX_CAUSE_WORDS: { 'review-H': 'high finding' },
+      rolesView: 'role',
+    };
+    const bodies = names.map((n) => {
+      const text = new RegExp(`\\r?\\nfunction ${n}\\([\\s\\S]*?\\r?\\n}\\r?\\n`).exec(source)?.[0];
+      if (!text) throw new Error(`no function ${n} in statistics.js`);
+      return text;
+    });
+    // eslint-disable-next-line no-new-func
+    return new Function(...Object.keys(env), `${bodies.join('\n')}\nreturn { ${names.join(', ')} };`)(...Object.values(env));
+  };
+  const find = (n: unknown, tag: string): Node[] => {
+    if (!n || typeof n !== 'object') return [];
+    const x = n as Node;
+    return [...(x.tag === tag ? [x] : []), ...(x.kids ?? []).flatMap((k) => find(k, tag))];
+  };
+  const texts = (n: unknown) => find(n, 'p').map((p) => p.attrs?.text);
+
+  it('fixBuckets: 0, 1 and 2+ rounds with mean and share, no mean under 5 tasks, and the fix causes', () => {
+    const queue = {
+      tasks: [
+        ...many(5, 'Z', { cost: { usd: 2 } }),
+        ...many(5, 'O', { cost: { usd: 4 }, resumed: [fix(1, 'review-H')] }),
+        task('T', { cost: { usd: 10 }, resumed: [fix(1, 'gate-red'), fix(2, 'review-H'), { reason: 'context', round: 3, cause: 'ownership' }] }),
+        // Not counted: before the window, not done, and without a measured cost.
+        task('OLD', { done: iso(20 * D), cost: { usd: 99 } }),
+        task('RUN', { status: 'running', cost: { usd: 99 } }),
+        task('NOCOST'),
+      ],
+    };
+    const b = X.fixBuckets({ queue, from, to });
+    expect(b.rows).toEqual([
+      { bucket: '0', tasks: 5, usd: 10, mean_usd: 2, share_pct: 25 },
+      { bucket: '1', tasks: 5, usd: 20, mean_usd: 4, share_pct: 50 },
+      { bucket: '2+', tasks: 1, usd: 10, mean_usd: null, share_pct: 25 },
+    ]);
+    expect(b.causes).toEqual([
+      { cause: 'review-H', rounds: 6, tasks: 6 },
+      { cause: 'gate-red', rounds: 1, tasks: 1 },
+    ]);
+    const { fixCostCard } = board('fixCostCard');
+    const [cost, causes] = find(fixCostCard(b), 'table');
+    expect((cost.attrs!.rows as string[][])[2]).toEqual(['2+', '1', 'too few', '25 %']);
+    expect((causes.attrs!.rows as string[][])[0]).toEqual(['high finding', '6', '6']);
+    expect(texts(fixCostCard(X.fixBuckets({ queue: { tasks: [] }, from, to })))).toEqual(['No finished task with a measured cost in the window yet.']);
+  });
+
+  it('buildStart: per role the earlier half against the later, one reading per agent, too few under 5', () => {
+    const row = (agent_id: string, days: number, calls: number, start: number, agent_type = 'track') => ({
+      time: iso(days * D), event: 'done', agent_id, agent_type, call_for_first_change: calls, context: { start },
+    });
+    const rows = [
+      ...[10, 20, 30, 40, 50].map((n, i) => row(`e${i}`, 10, n, 40_000)),
+      // The later row of the same agent wins: the rows are cumulative.
+      row('l0', 3, 99, 1),
+      ...[1, 2, 3, 4, 5].map((n, i) => row(`l${i}`, 2, n, 20_000)),
+      row('d0', 2, 7, 30_000, 'track-d'),
+      row('r0', 2, 7, 30_000, 'reviewer-gap'),
+    ];
+    const out = X.buildStart({ rows, from, to });
+    expect(out.map((r: { role: string }) => r.role)).toEqual(['track', 'track-d']);
+    expect(out[0].earlier).toEqual({ agents: 5, calls_p50: 30, calls_p90: 50, context_start: 40_000 });
+    expect(out[0].later).toEqual({ agents: 5, calls_p50: 3, calls_p90: 5, context_start: 20_000 });
+    expect(out[1].later).toEqual({ agents: 1, calls_p50: null, calls_p90: null, context_start: null });
+    const { buildStartCard } = board('buildStartCard');
+    expect(find(buildStartCard(out), 'table')[0].attrs!.rows).toEqual([
+      ['track', '5 → 5', '30 → 3', '50 → 5', '40k → 20k'],
+      ['track-d', '0 → 1', '- → too few', '- → too few', '- → too few'],
+    ]);
+    expect(texts(buildStartCard([]))).toEqual(['No build agent finished in the window yet.']);
+  });
+
+  it('filesAddedPerDay: adds against automatic grants, only days with either, newest first', () => {
+    const fileRows = [
+      { time: iso(60), event: 'files-added' },
+      { time: iso(50), event: 'files-auto-granted' },
+      { time: iso(2 * D), event: 'files-added' },
+      { time: iso(30 * D), event: 'files-added' },
+    ];
+    const q = { tasks: [] };
+    const f = X.sections({ queue: q, rows: [], fileRows, statistics: S.statistics(q, [], { now }), now }).filesAdded;
+    expect(f).toMatchObject({ added: 2, granted: 1 });
+    expect(f.rows).toEqual([{ day: '2026-11-18', added: 1, granted: 1 }, { day: '2026-11-16', added: 1, granted: 0 }]);
+    const { filesAddedCard } = board('filesAddedCard', 'windowDaysOf');
+    expect((find(filesAddedCard(f, 14), 'table')[0].attrs!.rows as string[][])[0]).toEqual(['Total', '2', '1']);
+    expect(texts(filesAddedCard({ rows: [], added: 0, granted: 0 }, 7))).toEqual(['No file was added to a running task in the last 7 days.']);
+  });
+
+  it('guard rules: the ten most frequent first, the tracks in a fold; no guard rows gives the empty state', async () => {
+    const at = iso(60);
+    const deny = (rule: string | null, n: number, track = 'T1') => Array.from({ length: n }, () => ({ time: at, event: 'guard-deny', rule, track }));
+    const rows = [
+      ...Array.from({ length: 11 }, (_, i) => deny(`r${String(i).padStart(2, '0')}`, 1)).flat(),
+      ...deny('push', 3),
+      { time: at, event: 'guard-ask', rule: 'push', track: 'T2' },
+      { time: iso(20 * D), event: 'guard-deny', rule: 'old', track: 'T1' },
+      { time: at, event: 'guard-slow', rule: 'slow', track: 'T1' },
+    ];
+    const { windowedBlockersAndGuards } = await import('../../../../plugin/scripts/orchestrator/queue-board/data/statistics.mjs');
+    const g = windowedBlockersAndGuards({ tasks: [] }, rows, { now, windowDays: 14 }).guards;
+    expect(g.byRule).toHaveLength(10);
+    expect(g.byRule[0]).toEqual({ rule: 'push', deny: 3, ask: 1 });
+    expect(g.byRule.map((x: { rule: string }) => x.rule)).not.toContain('old');
+    const { guardTable } = board('guardTable', 'windowDaysOf', 'guardPageOf', 'guardPager');
+    const card = guardTable(g, 14);
+    expect(card.kids[1].attrs.head).toEqual(['Rule', 'Denied', 'Asked']);
+    expect(find(card, 'details')[0].kids[0]).toMatchObject({ attrs: { head: ['Track', 'Denied', 'Asked', 'Rules'] } });
+    const none = guardTable(windowedBlockersAndGuards({ tasks: [] }, [], { now, windowDays: 14 }).guards, 14);
+    expect(find(none, 'table')).toEqual([]);
+    expect(texts(none)).toEqual(['No guard decisions logged in the last 14 days (guardLog.enabled).']);
+  });
+
+  it('per task: each class divides its own cost, too few under 5 tasks', () => {
+    const { perTaskTable } = board('perTaskTable');
+    const rows = perTaskTable([{ class: 'K', tasks: 5, build: 6, review: 3, fix: 1 }, { class: 'D', tasks: 4, build: 9, review: 0, fix: 0 }]).attrs.rows;
+    expect(rows).toEqual([['K', '5', '$2.00'], ['D', '4', 'too few']]);
+  });
+
+  it('effortByClass: levels compared inside a class only; one level or too few tasks is no comparison', () => {
+    const measured = (n: number, prefix: string, cls: string, usd: number) =>
+      Array.from({ length: n }, (_, i) => task(`${prefix}${i}`, { class: cls, cost: { usd, agents: [{ agent: `${prefix}${i}-a`, type: 'track', usd }] } }));
+    const tasks = [...measured(5, 'KH', 'K', 4), ...measured(5, 'KM', 'K', 2), ...measured(6, 'DH', 'D', 9), ...measured(2, 'DM', 'D', 1)];
+    const rows = tasks.map((t) => ({ agent_id: `${t.id}-a`, effort: t.id[1] === 'H' ? 'high' : 'medium' }));
+    const e = X.effortByClass({ queue: { tasks }, rows, from });
+    expect(e.rows).toEqual([
+      { class: 'K', effort: 'high', tasks: 5, usd_per_task: 4, fix_rate: 0 },
+      { class: 'K', effort: 'medium', tasks: 5, usd_per_task: 2, fix_rate: 0 },
+      { class: 'D', effort: 'high', tasks: 6, usd_per_task: 9, fix_rate: 0 },
+      { class: 'D', effort: 'medium', tasks: 2, usd_per_task: null, fix_rate: null },
+    ]);
+    expect(e.not_comparable).toEqual(['D']);
+    // Effort recorded in one class only: that class has one level, so nothing is compared.
+    expect(X.effortByClass({ queue: { tasks: measured(6, 'DH', 'D', 9) }, rows, from }).not_comparable).toEqual(['D']);
+    const { rolesModelsCard } = board('rolesModelsCard', 'effortClassBody');
+    const card = rolesModelsCard({ models: { state: 'ok', effort: [{ name: 'high', runs: 11 }] }, effortByClass: e }, 14, 'effort');
+    expect(find(card, 'table')).toHaveLength(1);
+    expect(find(card, 'table')[0].attrs!.rows).toContainEqual(['D', 'medium', '2', 'too few', 'too few']);
+    expect(texts(card)).toEqual(['No effort comparison in D: it needs two levels with 5 tasks each.']);
+  });
+
+  it('thinkingCost: the thinking part of the output USD and its share of the cost, only events with a split', () => {
+    const base = { time: iso(60), type: 'track', agent: 'a', model: 'claude-haiku-5-5' };
+    const events = [
+      // 1M output tokens at the Haiku 5 price are 0.5 USD; 40 % of them thinking is 0.2 USD of a 1 USD event.
+      { ...base, usd: 1, tokens: { output: 1_000_000 }, output_split: { thinking: 400_000, text: 600_000, tool_args: 0 } },
+      { ...base, usd: 50, tokens: { output: 1_000_000 } },
+      { ...base, time: iso(20 * D), usd: 1, tokens: { output: 1_000_000 }, output_split: { thinking: 1_000_000, text: 0, tool_args: 0 } },
+    ];
+    expect(X.thinkingCost(events, { from, to })).toEqual({ track: { usd: 0.2, pct: 20 } });
+    expect(X.thinkingCost([], { from, to })).toEqual({});
   });
 });

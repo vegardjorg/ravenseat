@@ -24,6 +24,8 @@
 //     accuracy record per size (lib/planPostCheck.js section);
 //   - efficiency (EFF-0b): the Efficiency block over the last 28 days, the same numbers as the Efficiency lines of
 //     `ravenseat cost` (costFigures and efficiencyBlock below are the one source for both);
+//   - the cost leaks (STATS-INSIGHTS-2): cost by fix round, how build agents start, effort inside each class, thinking in
+//     USD per role, file adds against automatic grants per day, and the top guard rules;
 //   - briefs (BR-3): fix rounds per accepted task by the brief set stamped at start, the same 28 days (briefSetSection).
 // The context cap is the compaction window from Claude Code's settings files (`compactWindow`), 300k when none sets it.
 // Pure functions without I/O. Tested in lib/__tests__/statisticsSections.test.ts.
@@ -884,6 +886,170 @@ function orchestratorCost({ queue, rows, events, from, to }) {
   }
 }
 
+// ---- STATS-INSIGHTS-2: the cost leaks the queue already logs -------------------------------------------------------
+/** A mean, a rate or a percentile over fewer rows than this is null ("too few" on the board). */
+const MIN_ROWS = 5;
+/** The fix causes and the guard rules shown. */
+const TOP_CAUSES = 3;
+const TOP_RULES = 10;
+const inWindowOf = (from, to) => (time) => {
+  const t = Date.parse(time ?? '');
+  return Number.isFinite(t) && t >= from && t < to;
+};
+
+/**
+ * The measured cost of the tasks done in [from, to) by their number of fix rounds (0, 1, 2+): the tasks, their USD, the
+ * mean (null under MIN_ROWS) and the share of the total; and the top causes of those fix rounds (lib/roundCause.js,
+ * reason "fix" only: a continuation is no fix). A task counts with its own cost, not with its fix tasks.
+ */
+function fixBuckets({ queue, from, to }) {
+  const inWin = inWindowOf(from, to);
+  const tasks = (queue?.tasks ?? []).filter((o) => o?.status === 'done' && !o.cloud && !L.isExternalRow(o) && inWin(o.done) && num(o.cost?.usd) != null);
+  const per = new Map(['0', '1', '2+'].map((b) => [b, { bucket: b, tasks: 0, usd: 0 }]));
+  for (const o of tasks) {
+    const n = ES.fixRounds(o) || num(o.cost.phases?.fix_rounds) || 0;
+    const b = per.get(n >= 2 ? '2+' : String(n));
+    b.tasks += 1;
+    b.usd += num(o.cost.usd);
+  }
+  const total = [...per.values()].reduce((s, b) => s + b.usd, 0);
+  const causes = require('./roundCause.js')
+    .causeSummary(tasks.map((o) => ({ id: o.id, resumed: (o.resumed ?? []).filter((r) => r?.reason === 'fix') })))
+    .sort((a, b) => b.rounds - a.rounds)
+    .slice(0, TOP_CAUSES)
+    .map((c) => ({ cause: c.cause, rounds: c.rounds, tasks: c.tasks }));
+  return {
+    tasks: tasks.length,
+    rows: [...per.values()].map((b) => ({
+      bucket: b.bucket,
+      tasks: b.tasks,
+      usd: round(b.usd, 2),
+      mean_usd: b.tasks >= MIN_ROWS ? round(b.usd / b.tasks, 2) : null,
+      share_pct: total > 0 ? round((b.usd / total) * 100) : null,
+    })),
+    causes,
+  };
+}
+
+/**
+ * How a build agent starts, per role, the earlier half of [from, to) against the later half: the tool calls before its
+ * first file change (p50, p90) and the context it starts with (median tokens). One reading per agent, its last row (the
+ * rows are cumulative). A figure over fewer than MIN_ROWS agents is null; `agents` counts all of the half's agents.
+ */
+function buildStart({ rows, from, to }) {
+  const inWin = inWindowOf(from, to);
+  const last = new Map();
+  for (const r of rows ?? []) {
+    if (r?.event !== 'done' || !TK.isBuildAgent(r.agent_type) || !inWin(r.time)) continue;
+    const k = r.agent_id ?? `${r.track ?? '?'}|${r.time}`;
+    const at = new Date(r.time).getTime(); // a valid time: inWin took it
+    if (!last.has(k) || at >= last.get(k).at) last.set(k, { at, r });
+  }
+  const mid = from + (to - from) / 2;
+  const figures = (list) => {
+    const calls = list.map(({ r }) => num(r.call_for_first_change)).filter((x) => x != null);
+    const starts = list.map(({ r }) => num(r.context?.start)).filter((x) => x > 0);
+    const enough = calls.length >= MIN_ROWS;
+    return {
+      agents: list.length,
+      calls_p50: enough ? S.percentile(calls, 50) : null,
+      calls_p90: enough ? S.percentile(calls, 90) : null,
+      context_start: starts.length >= MIN_ROWS ? Math.round(S.median(starts)) : null,
+    };
+  };
+  const roles = new Map();
+  for (const x of last.values()) roles.set(x.r.agent_type, [...(roles.get(x.r.agent_type) ?? []), x]);
+  return [...roles.entries()]
+    .map(([role, list]) => ({
+      role,
+      agents: list.length,
+      earlier: figures(list.filter((x) => x.at < mid)),
+      later: figures(list.filter((x) => x.at >= mid)),
+    }))
+    .sort((a, b) => b.agents - a.agents || a.role.localeCompare(b.role));
+}
+
+/**
+ * The file adds during a track (time log "files-added") against the automatic grants ("files-auto-granted") per day, as
+ * logged rows: one add of three files is one. Only the days with either, the newest first.
+ */
+function filesAddedPerDay({ fileRows, days, tz }) {
+  const per = new Map(days.map((d) => [d, { day: d, added: 0, granted: 0 }]));
+  for (const r of fileRows ?? []) {
+    const x = per.get(TK.dayFor(r?.time, tz));
+    if (!x) continue;
+    if (r.event === 'files-added') x.added += 1;
+    else if (r.event === 'files-auto-granted') x.granted += 1;
+  }
+  const rows = [...per.values()].filter((x) => x.added + x.granted > 0).reverse();
+  return { rows, added: rows.reduce((s, r) => s + r.added, 0), granted: rows.reduce((s, r) => s + r.granted, 0) };
+}
+
+/** The guard decisions per rule from `from` (ms) on, the TOP_RULES most frequent first ({ rule, deny, ask }); [] without any. */
+function guardRules(rows, { from = null } = {}) {
+  const { EVENTS } = require('./guardLog.js');
+  const inWin = inWindowOf(from ?? -Infinity, Infinity);
+  const per = new Map();
+  for (const r of rows ?? []) {
+    const kind = r?.event === EVENTS.deny ? 'deny' : r?.event === EVENTS.ask ? 'ask' : null;
+    if (!kind || !inWin(r.time)) continue;
+    const rule = String(r.rule || 'no rule logged');
+    const x = per.get(rule) ?? { rule, deny: 0, ask: 0 };
+    x[kind] += 1;
+    per.set(rule, x);
+  }
+  return [...per.values()].sort((a, b) => b.deny + b.ask - (a.deny + a.ask) || a.rule.localeCompare(b.rule)).slice(0, TOP_RULES);
+}
+
+/**
+ * The effort levels inside each task class (costMeasures.splitBy by effort), never across classes: high effort runs the
+ * hard classes, so a sum over them compares the tasks, not the effort. `rows`: class, effort, tasks, USD per task and
+ * fix rounds per task (null under MIN_ROWS). `not_comparable`: the classes without two known levels of MIN_ROWS tasks.
+ */
+function effortByClass({ queue, rows, from }) {
+  try {
+    const split = CM.splitBy({ queue, rows: rows ?? [], isReviewer: (t) => L.REVIEWER_TYPES.includes(t), key: 'effort', from });
+    const order = (c) => (S.CLASSES.includes(c) ? S.CLASSES.indexOf(c) : S.CLASSES.length);
+    const list = split.groups
+      .map((g) => ({
+        class: g.class,
+        effort: g.value,
+        tasks: g.tasks,
+        usd_per_task: g.tasks >= MIN_ROWS ? round(g.usd / g.tasks, 2) : null,
+        fix_rate: g.tasks >= MIN_ROWS ? round(g.fix_rounds / g.tasks, 2) : null,
+      }))
+      .sort((a, b) => order(a.class) - order(b.class) || a.class.localeCompare(b.class) || b.tasks - a.tasks || a.effort.localeCompare(b.effort));
+    const known = (c) => list.filter((r) => r.class === c && r.effort !== 'unrecorded' && r.tasks >= MIN_ROWS).length;
+    return {
+      state: list.length ? 'ok' : 'empty',
+      rows: list,
+      not_comparable: [...new Set(list.map((r) => r.class))].filter((c) => known(c) < 2),
+    };
+  } catch (e) {
+    return { state: 'error', error: String(e?.message ?? e), rows: [], not_comparable: [] };
+  }
+}
+
+/**
+ * What thinking costs per agent type in [from, to): { type: { usd, pct } }, `pct` of the type's own whole cost. Only the
+ * events that record the output split count, in both numbers, as the thinking share of output does. Each event's output
+ * USD is split by its thinking tokens. `types`: the type of an event without one (costMeasures.agentTypesFromQueue).
+ */
+function thinkingCost(events, { from, to, types = null }) {
+  const inWin = inWindowOf(from, to);
+  const per = new Map();
+  for (const h of events ?? []) {
+    if (!h?.output_split || !inWin(h.time)) continue;
+    const type = (h.type && h.type !== 'unknown' ? h.type : types?.get(h.agent)) ?? 'unknown';
+    const p = per.get(type) ?? { usd: 0, all: 0 };
+    const out = num(h.tokens?.output) ?? 0;
+    if (out > 0) p.usd += kindCost(h).output * Math.min(1, (num(h.output_split.thinking) ?? 0) / out);
+    p.all += num(h.usd) ?? 0;
+    per.set(type, p);
+  }
+  return Object.fromEntries([...per].map(([type, p]) => [type, { usd: round(p.usd, 2), pct: p.all > 0 ? round((p.usd / p.all) * 100) : null }]));
+}
+
 /**
  * All sections for the board.
  * @param {{ queue: object, rows: object[], eventRows?: object[], gateRows?: object[], loadRows?: object[],
@@ -895,8 +1061,9 @@ function orchestratorCost({ queue, rows, events, from, to }) {
  *   (the plan register for the findings' causes, the reviewer types, the reverted merge commits, the subagents per session).
  *   `costQueue` (ST-DATA-1): the queue for the cost figures (lib/costMeasures.js measuredQueue), default `queue`;
  *   `cost.orchestrator` is orchestratorCost over the session rows in `eventRows`
+ *   `fileRows` (STATS-INSIGHTS-2): the time log's files-added and files-auto-granted rows, for `filesAdded`
  */
-function sections({ queue, costQueue = null, rows, eventRows = null, gateRows = [], loadRows = [], findings = [], observed = null, cap = S.CONTEXT_CAP, statistics, plans = null, efficiency = {}, now = Date.now(), tz = TK.TZ, windowDays = S.WINDOW_DAYS }) {
+function sections({ queue, costQueue = null, rows, eventRows = null, gateRows = [], loadRows = [], fileRows = [], findings = [], observed = null, cap = S.CONTEXT_CAP, statistics, plans = null, efficiency = {}, now = Date.now(), tz = TK.TZ, windowDays = S.WINDOW_DAYS }) {
   // ST-B: the page's window (7, 14 or 28 days); Efficiency keeps its own EFFICIENCY_DAYS (ravenseat cost parity).
   const win = S.windowOf(windowDays);
   const days = S.daysBackward(now, win, tz);
@@ -921,7 +1088,12 @@ function sections({ queue, costQueue = null, rows, eventRows = null, gateRows = 
     cost: {
       ...costSection({ queue: cq, rows, events, days, cap, tz, now }),
       orchestrator: orchestratorCost({ queue: cq, rows: eventRows ?? rows, events, from: now - win * DAY_MS, to: now + 1 }),
+      // STATS-INSIGHTS-2: what fix rounds cost, how build agents start, and effort inside each class.
+      fixBuckets: fixBuckets({ queue: cq, from: now - win * DAY_MS, to: now + 1 }),
+      buildStart: buildStart({ rows, from: now - win * DAY_MS, to: now + 1 }),
+      effortByClass: effortByClass({ queue: cq, rows, from: now - win * DAY_MS }),
     },
+    filesAdded: filesAddedPerDay({ fileRows, days, tz }),
     machine: machineSection({ queue, gateRows, loadRows, days, tz, now }),
     quality: qualitySection({ gateRows, findings, from: now - win * DAY_MS, tasks: queue?.tasks ?? [], now }),
     // BR-3: the Brief effectiveness fold (board/statistics.js briefFold); EFFICIENCY_DAYS like the Efficiency block.
@@ -942,6 +1114,12 @@ module.exports = {
   fiveHourQuota,
   orchestratorCost,
   briefSetSection,
+  fixBuckets,
+  buildStart,
+  filesAddedPerDay,
+  guardRules,
+  effortByClass,
+  thinkingCost,
   runningAt,
   runningCounter,
   slimGateRow,
