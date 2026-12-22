@@ -98,6 +98,56 @@ describe('PWSH-ASSIGN-RED-1: a constant assignment and a block value are no comm
   });
 });
 
+// SHELL-READ-FP-1 (FR-168): a line of only static .NET getter calls with literal arguments, piped at most to readers, is
+// a read. Everything else that starts with a [Type]:: word is still a command word the guard cannot read.
+describe('SHELL-READ-FP-1: a static .NET getter read is no run-time write', () => {
+  const repo = path.resolve('/work/repo');
+  const data = join(repo, 'scripts', '.queue');
+  const tmp = path.resolve('/tmp-fake');
+  const where = { transcript: null, folderOf: () => data, cwd: repo, tmp, env: { TMP: tmp, TEMP: tmp } };
+  const finding = (command: string) => SW.ownerRecordShellFinding(command, where);
+  const GET = '[Environment]::GetEnvironmentVariable("Path", "User")';
+
+  it.each([
+    `${GET} -split ";" | Select-String -SimpleMatch "agy"`,
+    GET,
+    `${GET}; [System.IO.File]::Exists('C:\\x y\\agy.exe')`,
+    `${GET}\n[IO.Path]::GetFullPath("a")`,
+    "[Environment]::GetEnvironmentVariable('Path', [EnvironmentVariableTarget]::User) -split ';' | sort-object | select-object -First 5",
+    '[environment]::getenvironmentvariables() | Out-String',
+    `pwsh -NoProfile -c '${GET}'`,
+  ])('passes: %s', (command) => {
+    expect(finding(command), command).toBeNull();
+  });
+
+  it.each([
+    '[IO.File]::WriteAllText("x", "y")',
+    '[System.IO.File]::Delete("x")',
+    '[IO.Path]::GetTempFileName()',
+    '[Environment]::SetEnvironmentVariable("a", "b", "User")',
+    `${GET}; [IO.File]::WriteAllText("x", "y")`,
+    `${GET} | Set-Content x`,
+    `${GET} | Out-File x`,
+    `${GET} > x`,
+    `${GET} | Remove-Item`,
+    `${GET} | ForEach-Object { & $_ }`,
+    `${GET} | iex`,
+    `& (${GET})`,
+    `. (${GET})`,
+    `& ${GET}`,
+    '[Environment]::GetEnvironmentVariable($(rm x))',
+    '[Environment]::GetEnvironmentVariable("$(rm x)")',
+    '[Environment]::GetEnvironmentVariable("a\u201d); rm x; (\u201c")',
+    `echo "a; ${GET}"; $c x`,
+    `${GET}; $c x`,
+    '$c x',
+    '[Environment]::$m("x")',
+    '[Foo.Environment]::GetEnvironmentVariable("x")',
+  ])('asks: %s', (command) => {
+    expect(finding(command), command).toMatchObject({ decision: 'ask', rule: 'owner-record-write' });
+  });
+});
+
 // SHELLWRITES-PREFIX-1 (outside audit 18.12, claims 2-3): a lead word's flags and values hid the command after them,
 // timeout was no lead word, and short shell flag forms (bash -ce, pwsh -com, pwsh -encoded) were missed.
 describe('SHELLWRITES-PREFIX-1: lead word flags and short shell flag forms', () => {

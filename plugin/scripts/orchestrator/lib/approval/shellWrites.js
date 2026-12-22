@@ -970,7 +970,32 @@ function plainQuotesOut(line) {
   return out;
 }
 
+/**
+ * SHELL-READ-FP-1 (FR-168): is the whole line only static .NET getter calls, `[Environment]::GetEnvironmentVariable("Path",
+ * "User") -split ";" | Select-String "agy"`? The types and methods are listed (GetTempFileName makes a file, so it is
+ * not), every argument is a literal, and a pipe goes only to a cmdlet that reads. Bash refuses such a line whole (a word
+ * followed by `(`), so it runs only in PowerShell. Anchored at both ends: with anything else on the line (a write verb, a
+ * redirect, a variable, `&` before the call) the line is read as before, and its `[Type]::` command word asks. A curly
+ * quote ends a string in PowerShell, so no literal may hold one.
+ */
+const STATIC_READ = (() => {
+  const literal = '(?:\'[^\'\\r\\n\\u2018-\\u201f]*\'|"[^"$`\\r\\n\\u2018-\\u201f]*")';
+  const arg = `(?:${literal}|\\[(?:System\\.)?EnvironmentVariableTarget\\]::\\w+)`;
+  const getter =
+    '\\[(?:System\\.)?(?:Environment\\]::Get(?:EnvironmentVariables?|FolderPath|LogicalDrives)' +
+    '|IO\\.Path\\]::(?:Combine|IsPathRooted|Get(?:FullPath|FileName|FileNameWithoutExtension|DirectoryName|Extension|PathRoot|TempPath))' +
+    '|IO\\.File\\]::(?:Exists|ReadAll(?:Text|Lines|Bytes)|Get(?:Attributes|(?:Creation|LastWrite|LastAccess)Time(?:Utc)?))' +
+    '|IO\\.Directory\\]::(?:Exists|Get(?:Files|Directories|FileSystemEntries|CurrentDirectory)))';
+  const call = `${getter}\\([ \\t]*(?:${arg}(?:[ \\t]*,[ \\t]*${arg})*)?[ \\t]*\\)`;
+  const operator = `[ \\t]+-[ic]?(?:split|join|replace|match|notmatch|like|notlike|eq|ne|contains|notcontains)[ \\t]+${literal}(?:[ \\t]*,[ \\t]*${literal})*`;
+  const reader = '(?:select-string|sls|select-object|select|sort-object|measure-object|out-string|findstr)';
+  const statement = `${call}(?:${operator})*(?:[ \\t]*\\|[ \\t]*${reader}(?:[ \\t]+(?:${literal}|[\\w.,:*\\\\/-]+))*)*`;
+  return new RegExp(`^\\s*${statement}(?:\\s*[;\\n]\\s*${statement})*\\s*;?\\s*$`, 'i');
+})();
+
 function readLine(text, ctx, depth, subs) {
+  // The length cap keeps the pattern fast on a hostile line (long runs of blank lines); a longer line is read as before.
+  if (text.length <= 2000 && STATIC_READ.test(text)) return null;
   let here = ctx;
   let lost = !!ctx.lost;
   let moved = false;

@@ -1,0 +1,90 @@
+// =============================================================
+// clientPresence.test.ts: a client installed after the session started is not reported missing (SHELL-READ-FP-1, FR-168).
+// Real folders in a temp dir; the environment, the platform and the saved PATH reader are passed in, no process starts.
+// =============================================================
+import { afterAll, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import * as CP from '../../../../plugin/scripts/orchestrator/lib/clientPresence';
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'client-presence-'));
+afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+const dirWith = (rel: string, file?: string) => {
+  const d = path.join(root, rel);
+  fs.mkdirSync(d, { recursive: true });
+  if (file) fs.writeFileSync(path.join(d, file), '');
+  return d;
+};
+const empty = dirWith('empty');
+const saved = dirWith('saved', 'agy');
+const local = path.join(root, 'local');
+const known = dirWith(path.join('local', 'agy', 'bin'), 'agy');
+const NOWHERE = path.join(root, 'nowhere');
+const at = (o: { PATH?: string; LOCALAPPDATA?: string }, savedPath: () => string | null) => ({
+  env: { PATH: empty, LOCALAPPDATA: NOWHERE, ...o } as NodeJS.ProcessEnv,
+  platform: 'win32',
+  savedPath,
+});
+
+describe('a client program that is not on this PATH', () => {
+  it('only on the saved user PATH: installed, restart to load PATH', () => {
+    const o = at({}, () => [empty, saved].join(path.delimiter));
+    expect(CP.presence('antigravity', o)).toEqual({ bin: 'agy', where: 'saved', dir: saved });
+    const row = CP.doctorRow('antigravity', o);
+    expect(row.status).toBe('INFO');
+    expect(row.message).toContain('installed, restart to load PATH');
+    expect(row.message).toContain(saved);
+  });
+
+  it('only in the known install folder: installed, also when the saved PATH cannot be read', () => {
+    const o = at({ LOCALAPPDATA: local }, () => null);
+    expect(CP.presence('antigravity', o)).toEqual({ bin: 'agy', where: 'folder', dir: known });
+    expect(CP.doctorRow('antigravity', o).message).toContain('installed, restart to load PATH');
+  });
+
+  it('nowhere, and a saved PATH that cannot be read: not found, as before', () => {
+    for (const savedPath of [() => null, () => empty]) {
+      const row = CP.doctorRow('antigravity', at({}, savedPath));
+      expect(row.message).toMatch(/^agy \(client antigravity\) is not found on PATH/);
+      expect(row.message).not.toContain('installed');
+    }
+  });
+
+  it('on PATH: OK, and the saved PATH is not read', () => {
+    const o = at({ PATH: saved }, () => {
+      throw new Error('must not be read');
+    });
+    expect(CP.doctorRow('antigravity', o)).toMatchObject({ status: 'OK', message: 'agy is on PATH (client antigravity)' });
+  });
+});
+
+describe('the saved user PATH', () => {
+  const REG = '\r\nHKEY_CURRENT_USER\\Environment\r\n    Path    REG_EXPAND_SZ    %LocalAppData%\\agy\\bin;C:\\Program Files\\x;%NOPE%\\y\r\n\r\n';
+
+  it('is read from reg query with its variables filled in', () => {
+    const calls: unknown[] = [];
+    const exec = ((...a: unknown[]) => (calls.push(a.slice(0, 2)), REG)) as never;
+    expect(CP.savedUserPath({ LOCALAPPDATA: 'C:\\L' } as NodeJS.ProcessEnv, 'win32', exec)).toBe('C:\\L\\agy\\bin;C:\\Program Files\\x;%NOPE%\\y');
+    expect(calls).toEqual([['reg.exe', ['query', 'HKCU\\Environment', '/v', 'Path']]]);
+  });
+
+  it('is null when reg fails, prints no Path, or it is not Windows', () => {
+    const fails = (() => {
+      throw new Error('exit 1');
+    }) as never;
+    expect(CP.savedUserPath({}, 'win32', fails)).toBeNull();
+    expect(CP.savedUserPath({}, 'win32', (() => 'nothing here') as never)).toBeNull();
+    expect(CP.savedUserPath({}, 'linux', fails)).toBeNull();
+  });
+});
+
+describe('the clients doctor asks about', () => {
+  it('those an unfinished task names or that launch by themselves, never the default client', () => {
+    const tasks = [{ id: 'A', status: 'waiting', client: 'codex' }, { id: 'B', status: 'done', client: 'antigravity' }, { id: 'C', status: 'waiting' }];
+    expect(CP.clientsInUse(tasks, {})).toEqual(['codex']);
+    expect(CP.clientsInUse([], { clients: { antigravity: { autoLaunch: true } } })).toEqual(['antigravity']);
+    expect(CP.clientsInUse([], {})).toEqual([]);
+  });
+});
