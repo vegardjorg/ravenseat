@@ -28,6 +28,9 @@ const GUIDANCE = require('./lib/guidance.js');
 const WI = require('./lib/wiringItems.js');
 const FSRC = require('./lib/findingSources.js');
 
+/** The closing line with the track's RESULT line. The summary block keeps it by its start (receive.mjs SUMMARY_KEEP). Pure. */
+export const reviewLine = (id, result) => `${id}: review · ${result ? result.line : 'no RESULT line (read trackReply.md)'}`;
+
 /**
  * PARTIAL-AGREE-1 (FR-98): receive's line for a PARTIAL delivery, from the rule merge applies (mergeChecks.mjs:
  * AA.partialMode, then the open review items stop), on the task AS RECORDED by this receive. The task from before the
@@ -276,7 +279,7 @@ export function receiveRecord({
   if (signalNew) logEvent([DSIG.row(id, signalRecord)]);
   if (!r.picked_by) pulseCursor(`receive ${id}`);
   console.log(
-    `${id}: review · ${result ? result.line : 'no RESULT line (read trackReply.md)'}\n` +
+    `${reviewLine(id, result)}\n` +
       `Package: ${folder} (00-package.md; ${copied.length} file(s), ${dbObjects.length} DB object(s))`,
   );
   if (claimed.length)

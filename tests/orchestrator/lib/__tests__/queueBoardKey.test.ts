@@ -128,8 +128,13 @@ describe('a switch away from persistent', () => {
   it.each(['session', 'off'])('%s deletes the stored key, so persistent later starts with a new one', (key) => {
     const folder = tempFolder();
     const old = BK.boardKey({}, folder).key;
-    BK.boardKey({ board: { key } }, folder);
+    const dropped = BK.boardKey({ board: { key } }, folder);
     expect(fs.existsSync(BK.keyPath(folder))).toBe(false);
+    // The start says so once; the line never holds the key. The next start has nothing to delete, so it says nothing.
+    const line = BK.droppedLine(dropped);
+    expect(line).toContain(`board.key is ${key}: the stored board key was deleted.`);
+    expect(line.includes(old), 'the line shows the key').toBe(false);
+    expect(BK.droppedLine(BK.boardKey({ board: { key } }, folder))).toBe(null);
     const again = BK.boardKey({}, folder);
     expect(again.source).toBe('new');
     expect(again.key === old, 'the old key came back').toBe(false);
