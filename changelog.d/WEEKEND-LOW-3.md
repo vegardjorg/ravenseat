@@ -1,0 +1,1 @@
+Fixed: The review package says how many functions and new exports its caller and test lists leave out, and a shell read of a temp task output with Select-String, findstr, tac or nl is pointed to the Read tool like grep and tail are.
