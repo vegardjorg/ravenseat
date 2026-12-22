@@ -18,6 +18,7 @@
 // Outside a queue project every call passes, as Claude's hooks do nothing there. The project is found from the payload's
 // cwd and workspacePaths, never from process.cwd(): Antigravity starts a hook in the folder that holds hooks.json. Under
 // .claude/worktrees it is the folder above, read from the path and never from the worktree's .git, which a run can rewrite.
+// A call whose folders name two queue projects is denied before anything is read from either (projectsOf).
 // An ask goes through lib/noDialog.js like every hook's (a deny with one line unless approvals.dialog is on).
 // Not carried over: the prompt shape and owner-first checks (Claude Code's own dialogs and chat), the soft write warnings
 // (PreToolUse takes no context here), and the owner's chat word (the transcript is Antigravity's format, so none is read).
@@ -25,7 +26,8 @@
 // timers, and Antigravity lets a hook that is too slow through, so the budget here is below the bridge's 8 s, and a
 // write or a shell line that is not decided by then is a deny.
 // Loading this file has no side effect (setup loads it to check it, packageBuild.js policyHostReady).
-// Tested in antigravityHooks.test.ts, and as the real child process in antigravityBridge.e2e.test.ts.
+// Tested in antigravityHooks.test.ts, and as the real child process in antigravityBridge.e2e.test.ts and
+// antigravityPolicyHost.e2e.test.ts.
 // =============================================================
 'use strict';
 
@@ -49,6 +51,11 @@ const LATE = Object.freeze({
   rule: 'time-budget',
   reason: 'Ravenseat: the checks of this call ran out of time, so it was not run. Run it again; if it keeps happening, the machine is busy or git is slow in this checkout.',
 });
+const UNDECODED = Object.freeze({
+  kind: 'deny',
+  rule: 'file-url',
+  reason: 'read-guard: a file: URL in this call cannot be decoded, so the file it names is not known. Give the file as a plain path.',
+});
 /** The answer hook-read-guard.mjs and hook-push-guard.mjs give an agent that reads the stored board key. */
 const boardKeyDeny = (by) => ({ kind: 'deny', reason: `${by}-guard: ${SR.boardKeyReason()}`, rule: 'key-file-read', guard: 'secrets' });
 
@@ -59,14 +66,23 @@ function textsIn(value) {
   return Object.entries(value).flatMap(([name, v]) => [...(Array.isArray(value) ? [] : [name]), ...textsIn(v)]);
 }
 
-/** A text as the paths it can name: itself, and for a file:// URL the path in it, decoded and as written. */
+/**
+ * A text as the paths it can name: itself, and for a file: URL the path in it, as written and decoded, with and without
+ * a query. Null for a file: URL that cannot be decoded: what it names is not known.
+ */
 function pathForms(text) {
-  if (!/^file:/i.test(text)) return [text];
-  const forms = [text, text.replace(/^file:(?:\/\/(?:localhost(?=\/))?(?:\/(?=[a-z]:))?)?/i, '')];
+  if (!/^\s*file:/i.test(text)) return [text];
+  const pathIn = (url) => url.replace(/^\s*file:(?:\/\/(?:localhost(?=\/))?(?:\/(?=[a-z]:))?)?/i, '');
+  const forms = [text, pathIn(text)];
+  try {
+    forms.push(pathIn(decodeURIComponent(text)), pathIn(decodeURIComponent(text.replace(/[?#].*$/s, ''))));
+  } catch {
+    return null;
+  }
   try {
     forms.push(fileURLToPath(text));
   } catch {
-    // error-ignored: no URL of a local file; the text as written is still tried
+    // error-ignored: no URL of a local file; the forms above are still tried
   }
   return forms;
 }
@@ -128,30 +144,43 @@ const projectReads = {
  * git (above: null).
  */
 function worktreesAt(dir) {
-  const found = [];
-  for (const form of [PK.abs(dir), PK.key(dir)]) {
-    for (const m of form.matchAll(/\/\.claude\/worktrees\/[^/]+/gi)) {
-      found.push({ top: form.slice(0, m.index + m[0].length), above: path.resolve(form.slice(0, m.index + 1)) });
-    }
-  }
+  const found = formsOf(dir).flatMap(worktreesIn);
   if (found.length) return found;
   const tree = PR.gitTree(dir);
   return tree && tree.top !== tree.main ? [{ top: PK.abs(tree.top), above: null }] : [];
 }
 
+const formsOf = (dir) => [PK.abs(dir), PK.key(dir)];
+const worktreesIn = (form) =>
+  [...form.matchAll(/\/\.claude\/worktrees\/[^/]+/gi)].map((m) => ({
+    top: form.slice(0, m.index + m[0].length),
+    above: path.resolve(form.slice(0, m.index + 1)),
+  }));
+
 /**
- * The folder the queue project (lib/projectRoot.js queueActive) is found from, or null: first the one above a
- * `.claude/worktrees` any of the call's folders lies in, then the folders themselves. So a repository the run made, in its
- * worktree or elsewhere, never stands in for the project, whatever config it holds.
+ * The queue projects (lib/projectRoot.js queueActive) the call's folders name, each once, as { dir, main }: dir is the
+ * folder it was found from. A folder under a `.claude/worktrees` names the outermost project above it, as written and
+ * with links resolved, and never a repository of its own there; any other folder names the project it lies in. More than
+ * one means that a run may have made one of them, and nothing here can tell which, so the call is denied (lookupRun).
  */
-function projectDir(dirs, env) {
-  const inProject = (dir) => {
+function projectsOf(dirs, env) {
+  const mainOf = (dir) => {
     const tree = PR.gitTree(dir);
-    return tree !== null && PR.queueActive({ env, main: tree.main });
+    return tree !== null && PR.queueActive({ env, main: tree.main }) ? tree.main : null;
   };
-  const above = dirs.flatMap(worktreesAt).flatMap((t) => t.above ?? []);
-  return [...above, ...dirs].find(inProject) ?? null;
+  const aboveOf = (dir) => formsOf(dir).flatMap((form) => worktreesIn(form).find((t) => mainOf(t.above))?.above ?? []);
+  const above = dirs.map(aboveOf);
+  const projects = new Map();
+  for (const dir of [...above.flat(), ...dirs.filter((_, i) => !above[i].length)]) {
+    const main = mainOf(dir);
+    const key = main && PK.key(env.QUEUE_ROOT || main); // QUEUE_ROOT is the project wherever a call runs
+    if (main && !projects.has(key)) projects.set(key, { dir, main });
+  }
+  return [...projects.values()];
 }
+
+const twoProjects = (projects) =>
+  `Ravenseat: the folders of this call name more than one queue project (${projects.map((p) => p.main).join(' and ')}), so it is not clear whose rules apply and it was not run. Run it from a folder in your own project, with only that project open.`;
 
 const foldersOf = ({ cwd, workspacePaths }) =>
   [cwd, ...(Array.isArray(workspacePaths) ? workspacePaths : [])].filter((d) => typeof d === 'string' && path.isAbsolute(d));
@@ -281,9 +310,11 @@ function createHost({
     lookupRun: ({ conversationId, cwd, workspacePaths }) => {
       const base = { client: CLIENT, session: conversationId };
       const dirs = foldersOf({ cwd, workspacePaths });
-      const project = projectDir(dirs, env);
-      if (!project) return { ...base, role: 'orchestrator', agentType: null, inQueue: false };
-      enter(project);
+      const projects = projectsOf(dirs, env);
+      if (!projects.length) return { ...base, role: 'orchestrator', agentType: null, inQueue: false };
+      // Before enter: no config, queue or log is read from either one. decide() answers every call with the refusal.
+      if (projects.length > 1) return { ...base, role: 'helper', agentType: 'track', inQueue: true, refusal: twoProjects(projects) };
+      enter(projects[0].dir);
       const type = runOf(conversationId, dirs, reads, env);
       const role = type ? roleOf(type) : 'orchestrator';
       // By default the guards leave a type they do not know unguarded (lib/agentGuard.js), so a helper is a track there.
@@ -314,10 +345,12 @@ function createHost({
     },
 
     // A call can name its file in an argument ./toolPaths.js does not know, so every text in the arguments is tried too.
-    assessRead: ({ input, context, filePath }) => {
-      if (!context.agentType) return PASS;
-      const texts = [filePath, ...textsIn(Object.values(input.tool.input))].filter(Boolean);
-      const named = new Set(texts.flatMap(pathForms).map((p) => path.resolve(input.cwd, p)));
+    // The first question of a call covers all its paths and arguments, so the ones after it (again) have nothing left.
+    assessRead: ({ input, context, again }) => {
+      if (!context.agentType || again) return PASS;
+      const forms = [...input.tool.paths, ...textsIn(Object.values(input.tool.input))].filter(Boolean).map(pathForms);
+      if (forms.includes(null)) return UNDECODED;
+      const named = new Set(forms.flat().map((p) => path.resolve(input.cwd, p)));
       let tried = 0;
       for (const p of named) {
         if (tried++ && elapsed() >= BUDGET_MS) return LATE; // a list made long enough would else end in the bridge's kill
@@ -338,6 +371,7 @@ function createHost({
         : { client: CLIENT, session: raw?.conversationId, role: 'orchestrator', agentType: null, inQueue: false },
     async decide(input, context) {
       if (!context.inQueue) return PASS;
+      if (context.refusal) return { kind: 'deny', reason: context.refusal }; // no log row: it would go to one of the two
       let answer = await policy.decide(input, context);
       const { name, input: args } = input.tool;
       const acts = WRITE_TOOLS.has(name) || name === 'run_command' || (name === 'manage_task' && args.Action === 'send_input');
