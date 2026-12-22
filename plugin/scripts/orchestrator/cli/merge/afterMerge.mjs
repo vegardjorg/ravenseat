@@ -51,8 +51,9 @@ const PS = require('./lib/partialSplit.js');
 //   the record     (done record, partial split, its `set done`): queue.json, under the queue lock.
 //   the cleanup    this task's merged branch, worktrees and cloud branch; the background sweep never had the lock.
 // So the lock goes back before fill (releaseBeforeFill), or before the cleanup when there is no fill. Until the record is
-// written the merge state stays: undo and sync refuse on it, a crash is finished by --resume, and a second merge of the
-// same task is refused while the first one lives (stillFinishing). A batch does the same before its cleanup, with its own
+// written the merge state stays: undo and the automatic sync refuse on it (a sync by hand reads only the merge lock and
+// the batch locks), a crash is finished by --resume, and a second merge of the same task is refused while the first one
+// lives (stillFinishing). A batch does the same before its cleanup, with its own
 // state (cli/merge.mjs finishBatch).
 
 /** The longest a merge can live between the release and the end of its record: fill, the split's set done, a margin. */

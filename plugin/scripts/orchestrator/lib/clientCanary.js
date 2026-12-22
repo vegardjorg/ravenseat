@@ -61,11 +61,12 @@ const versionText = (s) => (s.newest ? `Claude Code ${s.newest}` : 'Claude Code 
 
 /**
  * The doctor row, or null without a summary. `update` is how to update the copy that runs here (lib/pluginInstall.js
- * updateCommand, IN-2): a pinned copy must not be told to update the global install.
+ * updateCommand, IN-2): a pinned copy must not be told to update the global install. `env` names the host session, the
+ * same one readLatest got, so the row is never worded by another host's canary.
  */
-function doctorRow(s, { cli = 'ravenseat', update = UPDATE, client } = {}) {
+function doctorRow(s, { cli = 'ravenseat', update = UPDATE, env = process.env, client } = {}) {
   if (!s) return null;
-  const C = (client ?? adapter())?.canary;
+  const C = (client ?? adapter(env))?.canary;
   if (!C) return null;
   const name = 'canary';
   // Only row types that carry no cost (session metadata): INFO, nothing is counted short (IN-2).
@@ -101,10 +102,10 @@ function doctorRow(s, { cli = 'ravenseat', update = UPDATE, client } = {}) {
   return { status: 'OK', name, message: `${versionText(s)}: the last ${s.rows} row(s) of the newest transcript read as expected`, fix: null };
 }
 
-/** The facts the Checks card reads. signal false without a summary (or a host without a canary). */
-function facts(s, { client } = {}) {
+/** The facts the Checks card reads. signal false without a summary (or a host without a canary). `env` as in doctorRow. */
+function facts(s, { env = process.env, client } = {}) {
   if (!s) return { signal: false };
-  const C = (client ?? adapter())?.canary;
+  const C = (client ?? adapter(env))?.canary;
   if (!C) return { signal: false };
   return { signal: C.hasSignal(s) && !C.costFreeOnly(s), version: s.newest, newer: s.newer, covered: s.covered, lines: C.news(s) };
 }

@@ -120,6 +120,10 @@ describe('form H readers follow RAVENSEAT_HOST (acceptance 1) and keep the Claud
     expect(CC.facts(s, { client: {} })).toEqual({ signal: false });
     expect(CC.doctorRow(s)).toEqual(CC.doctorRow(s, { client: CLAUDE }));
     expect(CC.facts(s)).toEqual(CC.facts(s, { client: CLAUDE }));
+    // The env the caller passes picks the host for the wording too, not only for readLatest.
+    const env = { RAVENSEAT_HOST: 'codex' };
+    expect(CC.doctorRow(s, { env })).toBeNull();
+    expect(CC.facts(s, { env })).toEqual({ signal: false });
   });
 });
 

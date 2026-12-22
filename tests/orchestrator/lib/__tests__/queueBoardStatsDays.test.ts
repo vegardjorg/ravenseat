@@ -82,6 +82,32 @@ describe('per-day chart values reachable without hover', () => {
     expect(all(lib.dayValuesFold(again)!, 'tbody')[0].children).toHaveLength(2);
   });
 
+  // The resize handler alone, with stand-ins for the timer, the tab data and the two redraws.
+  it('a resize redraws the tab or refits its charts at most once per 150 ms, also when only a tab part is in', () => {
+    const handler = /\r?\nlet statResizeTimer = 0;\r?\nwindow\.addEventListener\('resize', [\s\S]*?\r?\n}\);\r?\n/.exec(source)?.[0];
+    expect(handler).toBeTruthy();
+    const resize = (o: { view?: string; summary?: boolean; part?: boolean; width?: number; events?: number }) => {
+      const did: string[] = [];
+      const timers: { f: () => void; ms: number }[] = [];
+      let fire = () => {};
+      const t = { view: o.view ?? 'statistics', stat: o.summary ? { data: {} } : null };
+      // eslint-disable-next-line no-new-func
+      new Function('window', 'setTimeout', 't', 'STAT_TABS', 'statPartData', 'graphWidth', 'GW', 'draw', 'fitCharts', 'main', handler!)(
+        { addEventListener: (_e: string, f: () => void) => (fire = f) },
+        (f: () => void, ms: number) => timers.push({ f, ms }),
+        t, [{ key: 'cost' }], () => (o.part ? {} : null), () => o.width ?? 560, 560, () => did.push('draw'), () => did.push('fit'), {},
+      );
+      for (let i = 0; i < (o.events ?? 1); i++) fire();
+      const waits = timers.map((x) => x.ms);
+      for (const x of timers.splice(0)) x.f();
+      return { did, waits };
+    };
+    expect(resize({ part: true, events: 3 })).toEqual({ did: ['fit'], waits: [150] });
+    expect(resize({ summary: true, width: 400 }).did).toEqual(['draw']);
+    expect(resize({}).did).toEqual([]);
+    expect(resize({ part: true, view: 'queue' }).did).toEqual([]);
+  });
+
   it('no fold for a chart without day tips or without days', () => {
     expect(lib.dayValuesFold(null)).toBeNull();
     expect(lib.dayValuesFold({ _fit: { o: { groups: [] } } })).toBeNull();

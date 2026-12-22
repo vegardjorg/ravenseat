@@ -55,6 +55,13 @@ describe('checkInstructionBudgets (G3)', () => {
     expect(checkInstructionBudgets(['plugin/skills/queue/SKILL.md'], repo)[0]).toMatch(/^ownInstructionBudget: the skill descriptions are \d+ chars together, under 6500$/);
   });
 
+  it('red: a folded description counts with its continuation lines', () => {
+    const line = 'd'.repeat(100);
+    const folded = `>-\n${Array.from({ length: Math.ceil(B.descriptionChars / 100) }, () => `  ${line}`).join('\n')}`;
+    put('plugin/skills/other/SKILL.md', skill('Body.\n', folded));
+    expect(checkInstructionBudgets(['plugin/skills/other/SKILL.md'], repo)[0]).toMatch(/^ownInstructionBudget: the skill descriptions are \d+ chars together, under 6500$/);
+  });
+
   it('red: CLAUDE.queue.md at its char budget (CRLF counts as one), green one under', () => {
     put('plugin/CLAUDE.queue.md', 'x'.repeat(B.claudeQueueChars - 2) + '\r\n');
     expect(checkInstructionBudgets(['plugin/CLAUDE.queue.md'], repo)).toEqual([]);

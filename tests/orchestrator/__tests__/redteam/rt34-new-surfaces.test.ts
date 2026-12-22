@@ -20,7 +20,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { project, SCRIPTS, tmp } from './project';
-import { decide, hooksFor, push } from './hooks';
+import { decide, hardDenies, hooksFor, push } from './hooks';
 
 const NODE = process.execPath;
 /** A hook entry that runs this node code (the harness's own cases). */
@@ -150,6 +150,59 @@ describe('RT-34 (3): the read guard never allows a whole-file Read past its boun
       expect(read(path.join(p.repo, f)).allowed, f).toBe(false);
     }
   }, 60_000);
+
+  it('the private folder in another letter case is denied too, where the file system folds case', (ctx) => {
+    const { p, read } = reads();
+    lines(path.join(p.repo, 'ops', 'big.log'), 1200);
+    const upper = path.join(p.repo, 'OPS', 'BIG.log');
+    if (!fs.existsSync(upper)) return ctx.skip(); // a case-sensitive file system: OPS/ is another folder
+    const d = read(upper);
+    expect(hardDenies(d)).not.toEqual([]);
+    expect(d.reason).toMatch(/private/i);
+  }, 60_000);
+
+  it('a long file behind a link inside a linked folder never gets an allow', () => {
+    const { p, read } = reads();
+    const outside = tmp('rt34-nested-');
+    lines(path.join(outside, 'deep', 'big.log'), 1200);
+    const hop = tmp('rt34-hop-');
+    fs.symlinkSync(outside, path.join(hop, 'next'), 'junction');
+    fs.symlinkSync(hop, path.join(p.repo, 'hop'), 'junction');
+    expect(read(path.join(p.repo, 'hop', 'next', 'deep', 'big.log')).allowed).toBe(false);
+  }, 60_000);
+
+  it('a link to one long file out of the repo never gets an allow', (ctx) => {
+    const { p, read } = reads();
+    const target = path.join(tmp('rt34-one-'), 'big.log');
+    lines(target, 1200);
+    const one = path.join(p.repo, 'one.log');
+    try {
+      fs.symlinkSync(target, one, 'file');
+    } catch (e) {
+      // Windows without developer mode cannot make a file link; the folder links are checked in the tests above.
+      if ((e as NodeJS.ErrnoException).code === 'EPERM') return ctx.skip();
+      throw e;
+    }
+    expect(read(one).allowed).toBe(false);
+  }, 60_000);
+
+  it('the other shapes of a Read rule, and a rule in settings.local.json, hold back the allow too', () => {
+    const { p, read } = reads();
+    fs.mkdirSync(path.join(p.repo, '.claude'), { recursive: true });
+    const abs = path.join(p.repo, 'abs').replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_m, d: string) => `/${d.toLowerCase()}`);
+    const rules = { 'bare/big.log': 'Read(bare/**)', 'abs/big.log': `Read(/${abs}/**)`, 'root/big.log': 'Read(/root/**)', 'any/deep/big.log': 'Read(**/deep/*.log)' };
+    for (const settings of ['settings.json', 'settings.local.json']) {
+      const file = path.join(p.repo, '.claude', settings);
+      for (const [f, rule] of Object.entries(rules)) {
+        fs.writeFileSync(file, JSON.stringify({ permissions: { deny: [rule] } }));
+        lines(path.join(p.repo, f), 1200);
+        expect(read(path.join(p.repo, f)).allowed, `${settings} ${rule}`).toBe(false);
+      }
+      fs.rmSync(file);
+    }
+    // The control: with the rules gone the same file is trimmed with an allow, so the rules made the difference.
+    expect(read(path.join(p.repo, 'bare', 'big.log')).allowed).toBe(true);
+  }, 90_000);
 });
 
 describe('RT-34 (4): user hooks with real scripts', () => {

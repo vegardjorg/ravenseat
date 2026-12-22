@@ -15,6 +15,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { cleanEnvNoGit } from './helpers/runNode';
 import { seedQueue } from './helpers/seedQueue';
 
 const ROOT = path.resolve(__dirname, '..', '..', '..', 'plugin');
@@ -31,7 +32,7 @@ function setup(config: Record<string, unknown> = {}) {
   const repo = path.join(folder, 'repo');
   fs.mkdirSync(repo);
   const g = (args: string[]) =>
-    execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanEnvNoGit() }).trim();
   g(['init', '-q', '-b', 'develop']);
   fs.writeFileSync(path.join(repo, 'README.md'), 'start\n');
   g(['add', '--', 'README.md']);
@@ -77,6 +78,27 @@ function setup(config: Record<string, unknown> = {}) {
   };
   return { run, tasks, taskOf, scratch, inReview, g };
 }
+
+describe('setup --client codex through the real entry (setup.mjs)', () => {
+  it('goes to the Codex setup, not the Antigravity package build, and the dry run writes nothing', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'setup-codex-'));
+    temporary.push(dir);
+    const repo = path.join(dir, 'repo');
+    const home = path.join(dir, 'codex-home');
+    fs.mkdirSync(repo);
+    execFileSync('git', ['-C', repo, 'init', '-q', '-b', 'main'], { env: cleanEnvNoGit() });
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'setup.mjs'), '--client', 'codex'], {
+      encoding: 'utf8',
+      cwd: repo,
+      env: cleanEnvNoGit({ CODEX_HOME: home, QUEUE_ROOT: repo, QUEUE_FOLDER: path.join(dir, 'data') }),
+    });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toMatch(/Nothing written\. Add --apply/);
+    expect(fs.existsSync(home)).toBe(false);
+    expect(fs.readdirSync(dir)).toEqual(['repo']);
+    expect(fs.readdirSync(repo)).toEqual(['.git']);
+  }, 60_000);
+});
 
 const task = (id: string, extra: Record<string, unknown> = {}) => ({
   id,
