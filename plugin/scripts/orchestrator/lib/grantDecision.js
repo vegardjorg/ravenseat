@@ -10,7 +10,7 @@
 // grantDecision(task, path, ctx) -> { decision: 'grant' | 'ask' | 'refuse', reason, rule }:
 //   refuse  (never granted, never asked; as before): not a repo-relative path, a hotspot, a file another active task owns.
 //   ask     (the owner adds it): a folder entry, a link that leads outside the repo (repoRealPath), a protected auth or
-//           RLS file, and the part of the HARD list (hardReason) where a wrong change does real harm (stillAsked):
+//           RLS file the mission does not name, and the part of the HARD list (hardReason) where a wrong change does real harm (stillAsked):
 //           secrets and env files, settings*.json, hooks.json, the queue config, CI, migrations, .claude/ and other tool
 //           setup, the project catalog, every protected bare name or glob (manifests and lockfiles, test/lint/type
 //           configs, CLAUDE.md ...), the push guard, lib/approval/ and the grant rules. An owner-approved task
@@ -45,7 +45,7 @@
 //           or RLS code (neverAutoFor), nor one that cannot be read where the task delivers it (repoReader,
 //           OWNED-FILES-AUTO-2). A registered command that does not spell out its test files (an npm script, folder, glob
 //           or name filter) may run any test, so then no test is granted (guardCommandFiles). A protected auth, RLS or
-//           migration file is asked (rule never-auto), the other protected ones are a review-grant, and a free one is a
+//           migration file the mission does not name is asked (rule never-auto), the other protected ones are a review-grant, and a free one is a
 //           plain add as before, never an automatic grant.
 //   baseline-guard (FRICTION-SMALL-1): a protected *.baseline.json is granted to agreed work that owns its guard (an
 //           owned <stem>.* next to it) or follows it (an owned source whose test would sit there, followOnSource);
@@ -101,6 +101,8 @@ const RED_TEAM = /(^|\/)redteam\//i;
 const BASELINE = /(^|\/)[^/]+\.baseline\.json$/i;
 /** GRANT-FOLLOW-1: the rule name and the reason codes of a follow-on grant. */
 const FOLLOW_ON_RULE = 'follow-on';
+/** plausibleReason's reason for a file the mission names. */
+const NAMED = 'named in the mission';
 const FOLLOW_ON_TEST = 'follow-on-test';
 const OWN_CHANGELOG = 'own-changelog';
 /** FRICTION-SMALL-1: the rule (and reason code) of a ratchet baseline granted to the task that owns its guard. */
@@ -546,7 +548,7 @@ function plausibleReason(task, s, { diff } = {}) {
   // grant a long or rule-changing edit to a protected docs/ or plugin/docs/ file. Without a diff (add, edit), as before.
   if (typeof diff === 'string' && isTextEditFile(s) && fileDiff(diff, s)) return null;
   // A name only in a "do not touch X" sentence is no reason (the other reasons below still are).
-  if (AA.missionNames(task, s) && !forbidsChange(task, s)) return 'named in the mission';
+  if (AA.missionNames(task, s) && !forbidsChange(task, s)) return NAMED;
   if (AA.isTrackTest(s)) return 'a test file of the track';
   if (/^changelog(\.[a-z]+)?$/.test(name)) return 'the CHANGELOG';
   if (isDocFile(s)) return 'a doc';
@@ -1043,15 +1045,18 @@ function grantDecision(task, path, ctx = {}) {
     if (guard) return { decision: GRANT, reason: `${BASELINE_GUARD}: the ratchet baseline of ${guard}; the merge stops a raised count`, rule: BASELINE_GUARD };
     return { decision: ASK, reason: "a ratchet baseline (*.baseline.json): a loosened one looks like a tightened one; it needs the owner's yes", rule: 'baseline' };
   }
-  // OWNED-FILES-AUTO-1 (owner 22.12): a protected auth or RLS file is never granted as plausible, named in the mission or
-  // not; only an owner-approved task whose mission names it, as for the hard list. GRANT-AUTO-3: a guard test or script,
-  // and a test that reaches auth code or cannot be read, is a review-grant (the released rules granted it outright).
+  // OWNED-FILES-AUTO-1 (owner 22.12): a protected auth or RLS file the mission does not name is never granted as
+  // plausible. GRANT-AUTO-3: a guard test or script, and a test that reaches auth code or cannot be read, is a
+  // review-grant (the released rules granted it outright).
   const never = neverAutoFor(task, s, { config, readText });
   const why = plausibleReason(full, s, { diff });
   if (never) {
     if (ownerApproved(task) && AA.missionNames(full, s) && !forbidsChange(full, s))
       return { decision: GRANT, reason: `named in the mission of an owner-approved task (${never})`, rule: 'owner-approved' };
     if (!te && review({ anyKind: why != null })) return reviewed(never);
+    // GRANT-AUTO-3: an auth, RLS or migration file of the project the mission names is granted as the released rules did.
+    if (why === NAMED && (isAuthPath(s) || G.isMigrationPath(s, config?.migrations)) && realPath(s, { branch: true }) != null)
+      return { decision: GRANT, reason: why, rule: 'plausible' };
     return { decision: ASK, reason: `${never}: never an automatic grant, it needs the owner's yes`, rule: 'never-auto' };
   }
   if (why) return { decision: GRANT, reason: why, rule: 'plausible' };

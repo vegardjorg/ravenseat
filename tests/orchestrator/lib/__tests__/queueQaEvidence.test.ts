@@ -484,6 +484,19 @@ describe('queue.mjs qa evidence and qa auto', () => {
     expect(find('R-1')).toMatchObject({ qa_status: 'ok', qa_ok_by: 'auto' });
   });
 
+  it('a qa.autoCommand per type runs the types it has; an entry of another type is not run and not flagged', () => {
+    config({ autoTypes: ['test', 'screenshot'], autoCommand: { test: 'node {refs}' } });
+    run(['qa', 'evidence', 'G-1', 'test=green.mjs']);
+    const r = run(['qa', 'auto', '--run']);
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toMatch(/G-1 +green, QA ok \(auto\)/);
+    expect(r.out).toMatch(/S-1 +not run \(.*qa\.autoCommand.*screenshot/);
+    expect(r.out).toMatch(/^1 approved, 0 left for manual QA$/m);
+    expect(find('S-1')).toMatchObject({ qa_status: 'waiting' });
+    expect(find('S-1').qa_auto).toBeUndefined();
+    expect(find('S-1').remarks ?? []).toEqual([]);
+  });
+
   it('qa auto --run stops a command that hangs at the gate budget and keeps the entry red (ARK-1 T3)', () => {
     writeFileSync(join(folder, 'hang.mjs'), 'setInterval(() => {}, 1000);\n');
     writeFileSync(join(folder, 'queue.config.json'), JSON.stringify({ qa: { autoCommand: 'node {refs}' }, gates: { timeoutSec: 2 } }));

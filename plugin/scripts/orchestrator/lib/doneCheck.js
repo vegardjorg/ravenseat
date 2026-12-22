@@ -14,6 +14,7 @@
 // cap needs its own resolved question (`<id>.fixcap<N>`), so the owner is asked again if the next round also fails.
 // ERR-ROUTE-1: a caller that asks fixCap to route (lib/errorRoute.js) lets code and CI causes go on past the cap with
 // one note line, up to errorRoute.hardCap (default 8); only architecture, security-design and unknown causes ask.
+// GRANT-AUTO-3: an owner file grant or design answer about an open finding allows one round without that question.
 //
 // Secrets: the command's output can hold anything the project prints (tokens in an error, env dumps). Only the TAIL is
 // kept (40 lines, fixed since SETTINGS-CUT-B, each cut to LINE_MAX characters); the full output is never written
@@ -543,6 +544,8 @@ function capQuestionId(id, used) {
  * cap a round whose causes are all code or ci goes on with `auto` and one `note` line, below errorRoute.hardCap; an
  * architecture, security-design or unknown cause asks (an architecture or security-design one also below the cap).
  * Without the option the old rule holds: every cap asks.
+ * GRANT-AUTO-3: where it would ask, an owner yes about a finding given since the last delivery (ownerYesForRound) allows
+ * the round too; `questionId` then says what the yes was, for the line resume prints.
  * @returns {{ used: number, max: number, reached: boolean, questionId: string, allowed: boolean, byOwner: boolean,
  *   route?: string, classes?: string[], auto?: boolean, note?: string|null, reason?: string, hardCap?: number }}
  */
@@ -552,21 +555,21 @@ function fixCap(o, queue, cfg = {}, { route = false, causes = null } = {}) {
   const questionId = capQuestionId(o?.id, used);
   const reached = used >= max;
   if (!route && !Array.isArray(causes)) {
-    const byOwner = reached && answerAllowsRound(queue, questionId);
-    return { used, max, reached, questionId, allowed: !reached || byOwner, byOwner };
+    const yes = reached ? ownerYes(o, queue, cfg, questionId, used) : null;
+    return { used, max, reached, questionId: yes ?? questionId, allowed: !reached || !!yes, byOwner: !!yes };
   }
   const ER = require('./errorRoute.js');
   const d = ER.decide(Array.isArray(causes) ? causes : ER.causesOf(o), { used, max, cfg });
   const ask = d.route === 'owner';
-  const byOwner = ask && answerAllowsRound(queue, questionId);
+  const yes = ask ? ownerYes(o, queue, cfg, questionId, used) : null;
   const auto = !ask && reached;
   return {
     used,
     max,
     reached,
-    questionId,
-    allowed: !ask || byOwner,
-    byOwner,
+    questionId: yes ?? questionId,
+    allowed: !ask || !!yes,
+    byOwner: !!yes,
     route: d.route,
     classes: d.classes,
     reason: d.reason,
@@ -575,6 +578,47 @@ function fixCap(o, queue, cfg = {}, { route = false, causes = null } = {}) {
     note: auto ? d.note : null,
   };
 }
+
+/** What the owner said yes to for this round: the cap question's own id, or what ownerYesForRound names; null for no yes. */
+function ownerYes(o, queue, cfg, questionId, used) {
+  if ((queue?.resolved ?? []).includes(questionId)) return answerAllowsRound(queue, questionId) ? questionId : null;
+  return used < require('./errorRoute.js').setup(cfg).hardCap ? ownerYesForRound(o, queue) : null;
+}
+
+/**
+ * GRANT-AUTO-3 (owner 22.12): one owner yes covers the fix round it is for. For a task in review with an open finding: the
+ * owner granted it a file (`edit --add-files --by owner`, or an answer that did), or answered a question that names the
+ * finding's key. It must be newer than the delivery and the last fix round, so each yes allows one round and the next one
+ * asks again; a missing or unreadable time is no yes. Pure.
+ * @returns {string|null} the answered question's id, or FILE_GRANT_YES; null when there is no such yes
+ */
+function ownerYesForRound(o, queue) {
+  if (o?.status !== 'review') return null;
+  const open = (Array.isArray(o.review_items) ? o.review_items : []).filter((x) => x?.status === 'open' && x.mark !== 'defer');
+  if (!open.length) return null;
+  const fixes = (Array.isArray(o.resumed) ? o.resumed : []).filter((r) => r?.reason === 'fix');
+  const since = Math.max(...[o.review_at ?? o.delivered, ...fixes.map((r) => r.time)].map((t) => Date.parse(t ?? '')));
+  if (!Number.isFinite(since)) return null; // Math.max gives NaN for one unreadable time
+  const later = (t) => Date.parse(t ?? '') > since;
+  const OFA = require('./ownedFilesAdd.js');
+  const granted = (Array.isArray(o.remarks) ? o.remarks : []).some((r) => {
+    const one = { remarks: [r] };
+    return later(String(r).split(' ')[0]) && OFA.addedDuringTrack(one).length > 0 && !OFA.addedDuringTrack(one, { notByOwner: true }).length;
+  });
+  if (granted) return FILE_GRANT_YES;
+  const keys = open.flatMap((x) => [x.key, String(x.key ?? '').replace(/^reviewer-/, '')]).filter((k) => /#\d+:./.test(String(k ?? '')));
+  const names = (text) => keys.some((k) => String(text ?? '').split(/[\s,;()[\]"'`]+/).some((w) => w.replace(/[.:?!]+$/, '') === k));
+  const tied = new Set([...(o.waiting_on ?? []), ...(o.merge_waiting_on ?? []), ...(o.blocks ?? []).flatMap((b) => b?.registered ?? [])]);
+  for (const [qid, r] of Object.entries(queue?.resolutions ?? {})) {
+    const q = queue.question?.[qid];
+    if (!q || !(tied.has(qid) || q.track === o.id) || q.category === 'technical') continue;
+    if (OWNER_BY.has(r?.by) && later(r.time) && answerAllowsRound(queue, qid) && [q.text, q.context, q.source].some(names)) return qid;
+  }
+  return null;
+}
+
+/** What ownerYesForRound returns for a file grant without a question: read after "allowed by the owner's answer to". */
+const FILE_GRANT_YES = 'the file grant (edit --add-files --by owner)';
 
 /** The extra sentence of a cap question routed by error category: why it comes to the owner. */
 function routeWhy(cap) {

@@ -612,9 +612,25 @@ describe('items before the merge, closed without a commit (IN-10 #44, FB-1 #72, 
 });
 
 // REST-PROPOSED-1 (owner 22.12): a rest task the queue makes by itself starts as proposed, so the owner sees it first.
-// One project, in order: a failed add, a new rest task, a later finding, the approval, a finding after it.
-describe('a new review-rest task starts as proposed (REST-PROPOSED-1)', () => {
-  it('is proposed, takes later findings as it is, and only an approval makes it waiting; a failed add leaves the finding open', () => {
+// GRANT-AUTO-3 (owner 22.12): one with only LOWs from agreed work starts approved (waiting); a MEDIUM or a finding with no
+// severity still starts as proposed, and never goes into the one that started approved.
+// One project, in order: a failed add, a LOW, a MEDIUM, a later finding, the approval, a finding after it.
+describe('a new review-rest task: LOWs of agreed work start approved, the rest as proposed (REST-PROPOSED-1, GRANT-AUTO-3)', () => {
+  it('a finding without a severity, or merge.autoAgreed off, starts it as proposed', () => {
+    const p = reviewed();
+    expect(p.run(['review-item', 'A']).code).toBe(0);
+    reopenAs(p, 'reviewer#1:L1', ['reviewer#1:X1'], { severity: null });
+    const none = p.run(['review-item', 'A', 'reviewer#1:X1', '--batch']);
+    expect(none.code, none.all).toBe(0);
+    expect(p.find('A-RV1')).toMatchObject({ status: 'proposed', labels: ['review-rest'] });
+
+    const off = reviewed({ merge: { autoAgreed: false } });
+    const low = off.run(['review-item', 'A', '--defer-all-L']);
+    expect(low.code, low.all).toBe(0);
+    expect(off.find('A-RV1')).toMatchObject({ status: 'proposed' });
+  });
+
+  it('a LOW starts it as waiting, a MEDIUM as proposed; only an approval makes that one waiting; a failed add leaves the finding open', () => {
     const p = reviewed();
     expect(p.run(['review-item', 'A']).code).toBe(0);
     const file = path.join(p.folder, 'queue.json');
@@ -643,23 +659,71 @@ describe('a new review-rest task starts as proposed (REST-PROPOSED-1)', () => {
 
     const made = p.run(['review-item', 'A', '--defer-all-L']);
     expect(made.code, made.all).toBe(0);
-    expect(rests()).toMatchObject([{ id: 'A-RV1', status: 'proposed', batched: true, labels: ['review-rest'] }]);
+    expect(rests()).toMatchObject([{ id: 'A-RV1', status: 'waiting', batched: true, labels: ['review-rest'] }]);
+    expect(rests()[0].approved).toBeUndefined();
 
-    // The only open rest task is proposed: a later finding goes into it, and it stays proposed.
-    reopenAs(p, 'reviewer#1:L1', ['reviewer#1:L8'], { text: 'a later low' });
-    const later = p.run(['review-item', 'A', 'reviewer#1:L8', '--batch']);
-    expect(later.code, later.all).toBe(0);
-    expect(rests()).toMatchObject([{ id: 'A-RV1', status: 'proposed' }]);
-    expect(String(rests()[0].mission)).toContain('a later low');
+    // A MEDIUM never goes into the one that started approved: a proposed one is made for it.
+    const batch = (key: string, extra: Record<string, unknown>) => {
+      reopenAs(p, 'reviewer#1:L1', [key], extra);
+      const r = p.run(['review-item', 'A', key, '--batch']);
+      expect(r.code, r.all).toBe(0);
+    };
+    batch('reviewer#1:M7', { severity: 'M', text: 'a later medium' });
+    expect(rests()).toMatchObject([{ id: 'A-RV1', status: 'waiting' }, { id: 'A-RV2', status: 'proposed', batched: true, labels: ['review-rest'] }]);
+    expect(String(rests()[0].mission)).not.toContain('a later medium');
+
+    // The next MEDIUM goes into the proposed one, which stays proposed.
+    batch('reviewer#1:M8', { severity: 'M', text: 'one more medium' });
+    expect(rests()).toMatchObject([{ id: 'A-RV1', status: 'waiting' }, { id: 'A-RV2', status: 'proposed' }]);
+    expect(String(rests()[1].mission)).toContain('one more medium');
 
     // The approval makes it waiting, and a finding after that leaves it waiting.
-    expect(p.run(['approve', 'A-RV1']).code).toBe(0);
-    expect(rests()).toMatchObject([{ id: 'A-RV1', status: 'waiting' }]);
-    reopenAs(p, 'reviewer#1:L1', ['reviewer#1:L9'], { text: 'one more low' });
-    const last = p.run(['review-item', 'A', 'reviewer#1:L9', '--batch']);
-    expect(last.code, last.all).toBe(0);
-    expect(rests()).toMatchObject([{ id: 'A-RV1', status: 'waiting' }]);
-    expect(String(rests()[0].mission)).toContain('one more low');
+    expect(p.run(['approve', 'A-RV2']).code).toBe(0);
+    batch('reviewer#1:M9', { severity: 'M', text: 'the last medium' });
+    expect(rests()).toMatchObject([{ id: 'A-RV1', status: 'waiting' }, { id: 'A-RV2', status: 'waiting' }]);
+    expect(String(rests()[1].mission)).toContain('the last medium');
+  });
+});
+
+// GRANT-AUTO-3 (owner 22.12): a file granted without the owner because a reviewer checks it (review-grant) is listed at
+// receive and starts reviewer-security, also for a class that has no such reviewer.
+describe('receive starts reviewer-security on a review-grant (GRANT-AUTO-3)', () => {
+  it('the grant is listed, and the reviewer, its prompt and the package name the file; a task without one gets no such reviewer', () => {
+    const p = project({ protectedPaths: ['plugin/'] });
+    const none = project({ protectedPaths: ['plugin/'] });
+    const file = 'plugin/hooks/hook-rows.mjs';
+    fs.mkdirSync(path.join(p.worktree, 'plugin', 'hooks'), { recursive: true });
+    fs.writeFileSync(path.join(p.worktree, file), 'export const rows = 1;\n');
+    p.g(['add', file], p.worktree);
+    p.g(['commit', '-qm', 'feat: rows'], p.worktree);
+    for (const x of [p, none]) x.report(`${RES}\n\n# Report A\n`);
+    const r = p.run(['receive', 'A']);
+    expect(r.code, r.all).toBe(0);
+    expect(r.all).toMatch(/AUTO-GRANT: A changes 1 protected path\(s\).*plugin\/hooks\/hook-rows\.mjs/);
+    expect(r.all).toMatch(/reviewer-security\b.*files granted without the owner \(review-grant\): plugin\/hooks\/hook-rows\.mjs/);
+    expect(p.dispatchOf('reviewer-security')).not.toBe('');
+    expect(p.promptOf('reviewer-security')).toContain(file);
+    expect(fs.readFileSync(path.join(String(p.find().review_package), '00-package.md'), 'utf8')).toMatch(/## Files granted without the owner\s+[^#]*hook-rows\.mjs/);
+    const plain = none.run(['receive', 'A']);
+    expect(plain.code, plain.all).toBe(0);
+    expect(none.dispatchOf('reviewer-security')).toBe('');
+    expect(none.promptOf('reviewer-security')).toBe('');
+  });
+
+  it('a list with reviewer-security keeps one entry with the reason added; grants that cannot be read start it on the whole diff', async () => {
+    const { reviewGrantReviewer } = await import('../../../plugin/scripts/orchestrator/cli/merge/receive.mjs');
+    const there = [{ type: 'reviewer-security', reasons: ['class S'] }];
+    expect(reviewGrantReviewer(there, () => [{ path: 'a.mjs', reason: 'review-grant: a hook' }])).toContain('a.mjs');
+    expect(there).toEqual([{ type: 'reviewer-security', reasons: ['class S', 'files granted without the owner (review-grant): a.mjs'] }]);
+    const broken: { type: string; reasons?: string[] }[] = [{ type: 'reviewer', reasons: [] }];
+    const brief = reviewGrantReviewer(broken, () => {
+      throw new Error('unreadable');
+    });
+    expect(brief).toMatch(/whole diff/);
+    expect(broken[1]).toMatchObject({ type: 'reviewer-security', raised: true, reasons: [expect.stringContaining('could not be read')] });
+    const none: { type: string }[] = [];
+    expect(reviewGrantReviewer(none, () => [])).toBeNull();
+    expect(none).toEqual([]);
   });
 });
 

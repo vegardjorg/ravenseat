@@ -62,6 +62,7 @@ import { trackBranchHere } from './taskEdit.mjs';
 const RI = require('./lib/reviewItems.js');
 const RP = require('./lib/reviewItemPaths.js');
 const QA = require('./lib/queueArchive.js');
+const AA = require('./lib/autoAgreed.js');
 /** The cap of the queue.mjs add child (LH-T6). */
 const CHILD_TIMEOUT_MS = 120_000;
 const FLOG = require('./lib/findingLog.js');
@@ -587,16 +588,25 @@ function commitFor(o, x) {
 const joinNotes = (...notes) => notes.filter((n) => n && String(n).trim()).join('; ') || null;
 
 /**
- * Adds a task through `ravenseat add --file --proposed`, under its own lock and checks. { ok, output }
- * REST-PROPOSED-1 (owner 22.12): a rest task the queue makes by itself waits for an approval, so the owner sees it
- * before it is built; later findings still go into it (lib/reviewItems.js openRestTask takes a proposed one).
+ * GRANT-AUTO-3 (owner 22.12): may a rest task with these findings start approved (waiting)? Only when merge.autoAgreed is
+ * on, the source is agreed work and every finding is LOW. A MEDIUM, a HIGH or a finding without a severity never is.
  */
-function addTask(task) {
+export function restStartsApproved(source, items, config) {
+  return AA.on(config) && AA.agreed(source) && items.length > 0 && items.every((x) => x?.severity === 'L');
+}
+
+/**
+ * Adds a task through `ravenseat add --file`, under its own lock and checks. { ok, output }
+ * REST-PROPOSED-1 (owner 22.12): a rest task the queue makes by itself is added with --proposed, so the owner sees it
+ * before it is built, unless `approved` (restStartsApproved); later findings still go into it (lib/reviewItems.js
+ * openRestTask takes a proposed one).
+ */
+function addTask(task, { approved = false } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-review-rest-'));
   const file = path.join(tmp, 'task.json');
   try {
     fs.writeFileSync(file, JSON.stringify(task));
-    const r = spawnSync(process.execPath, [path.join(HERE, 'queue.mjs'), 'add', '--file', file, '--proposed'], {
+    const r = spawnSync(process.execPath, [path.join(HERE, 'queue.mjs'), 'add', '--file', file, ...(approved ? [] : ['--proposed'])], {
       encoding: 'utf8',
       timeout: CHILD_TIMEOUT_MS,
       killSignal: 'SIGKILL',
@@ -620,14 +630,18 @@ function toBatch(id, keys) {
   const q0 = read();
   const o0 = q0.tasks.find((x) => x.id === id) ?? die(`Unknown task ${id}`);
   const fromRest = RI.isRestTask(o0);
-  const spot = fromRest ? RI.restSpot(q0.tasks, o0, keys.length) : null;
+  const items0 = keys.map((k) => RI.findItem(o0, k).item);
+  // GRANT-AUTO-3: a rest task that started approved because it held only LOWs takes no other finding, so a MEDIUM never
+  // gets past the owner that way; it goes to a proposed one.
+  const approved = restStartsApproved(o0, items0, CONFIG);
+  const tasks0 = approved ? q0.tasks : q0.tasks.filter((t) => !(RI.isRestTask(t) && t.status === 'waiting' && !t.approved));
+  const spot = fromRest ? RI.restSpot(tasks0, o0, keys.length) : null;
   if (spot && spot.take < keys.length)
     die(
       `Not closed: ${id} is a review-rest task, and ${spot.take} of ${keys.length} item(s) fit in a rest task now ` +
         `(at most ${RI.MAX_REST_ITEMS} each, and no chain of new ones). Use --commit <sha>, --task <id> or --reject.`,
     );
-  const items0 = keys.map((k) => RI.findItem(o0, k).item);
-  const existing = spot ? spot.task : RI.openRestTask(q0.tasks, o0, items0.length);
+  const existing = spot ? spot.task : RI.openRestTask(tasks0, o0, items0.length);
   const own = RI.ownFilesOn(CONFIG);
   let target = existing?.id ?? null;
   let warnings = [];
@@ -649,6 +663,7 @@ function toBatch(id, keys) {
         lite: LM.isLite(CONFIG),
         ...(plan ? { owned: plan.add } : {}),
       }),
+      { approved },
     );
     if (!r.ok) die(`Not closed: the batch task ${target} could not be added:\n${r.output}`);
   }

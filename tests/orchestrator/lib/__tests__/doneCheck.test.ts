@@ -219,6 +219,73 @@ describe('the fix-round cap', () => {
   });
 });
 
+// GRANT-AUTO-3 (owner 22.12, point 6): one owner yes covers the fix round it is for.
+describe('an owner file grant or design answer allows one more fix round', () => {
+  const at = (h: number) => `2026-12-22T${String(h).padStart(2, '0')}:00:00.000Z`;
+  const fixes = (...hours: number[]) => hours.map((h, i) => ({ round: i + 1, reason: 'fix', time: at(h) }));
+  const finding = { key: 'reviewer-security#4:H1', status: 'open', mark: 'fix-round', severity: 'H', class: 'architecture', text: 'x' };
+  const base = (over: object = {}) => ({ id: 'A', status: 'review', review_at: at(5), resumed: fixes(1, 2, 3), review_items: [finding], ...over });
+  const grant = (h: number, by = 'owner') => `${at(h)} files added during the track: lib/approval/x.js (by ${by})`;
+  const plain = (o: object, q: object = { resolved: [] }, cfg: object = {}) => DC.fixCap(o, q, cfg);
+  const routed = (o: object, q: object = { resolved: [] }, cfg: object = {}) =>
+    (DC.fixCap as unknown as (o: object, q: object, c: object, x: object) => Cap)(o, q, cfg, { route: true });
+  const both = (o: object, q?: object, cfg?: object) => [plain(o, q, cfg), routed(o, q, cfg)].map((c) => c.allowed);
+
+  it('a grant after the delivery allows exactly one round, without the cap question; the next one asks again', () => {
+    for (const by of ['owner', 'owner (answer to Q-A-FILES)']) {
+      const o = base({ remarks: [grant(6, by)] });
+      expect(both(o)).toEqual([true, true]);
+      expect(plain(o)).toMatchObject({ used: 3, byOwner: true, questionId: 'the file grant (edit --add-files --by owner)' });
+      // The round ran and the finding is still open after its delivery: the same grant is spent.
+      expect(both({ ...o, resumed: fixes(1, 2, 3, 7), review_at: at(8) })).toEqual([false, false]);
+      expect(both({ ...o, resumed: fixes(1, 2, 3, 7) })).toEqual([false, false]);
+    }
+  });
+
+  it('no extra round: no open finding, a grant of the track or the rules, an old grant, a task at work, no known time', () => {
+    const yes = { remarks: [grant(6)] };
+    expect(both(base(yes))).toEqual([true, true]);
+    expect(both(base({ ...yes, review_items: [] }))).toEqual([false, false]);
+    expect(plain(base({ ...yes, review_items: [{ ...finding, status: 'closed' }] })).allowed).toBe(false);
+    expect(plain(base({ ...yes, review_items: [{ ...finding, mark: 'defer' }] })).allowed).toBe(false);
+    for (const by of ['track', 'auto-grant', 'owner bot']) expect(both(base({ remarks: [grant(6, by)] })), by).toEqual([false, false]);
+    expect(both(base({ remarks: [grant(4)] }))).toEqual([false, false]);
+    expect(both(base({ ...yes, status: 'running' }))).toEqual([false, false]);
+    expect(both(base({ ...yes, review_at: undefined }))).toEqual([false, false]);
+    expect(both(base({ ...yes, resumed: [...fixes(1, 2), { round: 3, reason: 'fix' }] }))).toEqual([false, false]);
+  });
+
+  it('the hard ceiling and an answer of "Take it over" or "Cancel the task" still stop it', () => {
+    const o = base({ remarks: [grant(6)] });
+    expect(both(o, { resolved: [] }, { errorRoute: { hardCap: 3 } })).toEqual([false, false]);
+    for (const answer of ['Take it over', 'Cancel the task']) {
+      const q = { resolved: ['A.fixcap3'], resolutions: { 'A.fixcap3': { time: at(4), answer, by: 'owner' } } };
+      expect(both(o, q), answer).toEqual([false, false]);
+      expect(plain(o, q).questionId).toBe('A.fixcap3');
+    }
+  });
+
+  it('the answer to the design question of an open finding allows one round; another question, another by or a technical one does not', () => {
+    const o = base({ waiting_on: ['A-LOCK'] });
+    const q = (over: object = {}, res: object = {}) => ({
+      question: { 'A-LOCK': { text: 'Which lock should fix security#4:H1?', category: 'architecture', ...over } },
+      resolved: ['A-LOCK'],
+      resolutions: { 'A-LOCK': { time: at(6), answer: 'One lock per file', by: 'owner', ...res } },
+    });
+    expect(both(o, q())).toEqual([true, true]);
+    expect(plain(o, q())).toMatchObject({ byOwner: true, questionId: 'A-LOCK' });
+    expect(both(base(), q({ track: 'A', text: 'Which lock?', context: 'Finding reviewer-security#4:H1.' }))).toEqual([true, true]);
+    expect(both({ ...o, resumed: fixes(1, 2, 3, 7) }, q())).toEqual([false, false]);
+    expect(both(base(), q())).toEqual([false, false]); // not this task's question
+    expect(both(o, q({ text: 'Which name?' }))).toEqual([false, false]);
+    expect(both(o, q({ text: 'About security#4:H12' }))).toEqual([false, false]);
+    expect(both(o, q({ category: 'technical' }))).toEqual([false, false]);
+    expect(both(o, q({}, { by: 'track' }))).toEqual([false, false]);
+    expect(both(o, q({}, { time: at(4) }))).toEqual([false, false]);
+    expect(both(o, q({}, { answer: 'Cancel the task' }))).toEqual([false, false]);
+  });
+});
+
 // FIXCAP-ANSWERED-1 (FR-171): "another fix round?" stayed open in Waiting on you after its task was merged.
 describe('the round questions of a closed task (FIXCAP-ANSWERED-1)', () => {
   type Res = { time: string; answer: string; by: string; logged: boolean };

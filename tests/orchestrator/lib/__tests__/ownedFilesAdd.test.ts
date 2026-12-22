@@ -357,7 +357,8 @@ describe('queue.mjs (a temporary queue)', () => {
     const base = gitIn(root);
     base('init', '-q', '-b', 'main');
     fs.mkdirSync(path.join(root, 'plugin', 'scripts', 'orchestrator', 'lib'), { recursive: true });
-    fs.writeFileSync(path.join(root, 'plugin', 'scripts', 'orchestrator', 'lib', 'queueConfig.js'), '// base\n');
+    // autoAgreed.js: a grant rule still asks the owner (GRANT-AUTO-3), so an existing one is never the track's to add.
+    fs.writeFileSync(path.join(root, 'plugin', 'scripts', 'orchestrator', 'lib', 'autoAgreed.js'), '// base\n');
     base('add', 'plugin');
     base('commit', '-q', '-m', 'base');
     const tree = path.join(root, 'tree');
@@ -431,11 +432,11 @@ describe('queue.mjs (a temporary queue)', () => {
 
   it('fix round 1: a track cannot add a folder or an existing orchestrator module (H1, H2)', () => {
     const p = project([started()]);
-    const r = p.ravenseat(['edit', 'A-1', '--add-files', 'supabase/,src/,plugin/scripts/orchestrator/lib/queueConfig.js'], p.tree);
+    const r = p.ravenseat(['edit', 'A-1', '--add-files', 'supabase/,src/,plugin/scripts/orchestrator/lib/autoAgreed.js'], p.tree);
     expect(r.code).toBe(1);
     expect(r.out).toContain('NOT ADDED: supabase/ (a folder');
-    expect(r.out).toContain('NOT ADDED: plugin/scripts/orchestrator/lib/queueConfig.js (a guard or config file, or an existing file');
-    expect(r.out).toContain('edit A-1 --add-files supabase/,src/,plugin/scripts/orchestrator/lib/queueConfig.js --by owner');
+    expect(r.out).toContain('NOT ADDED: plugin/scripts/orchestrator/lib/autoAgreed.js (a guard or config file, or an existing file');
+    expect(r.out).toContain('edit A-1 --add-files supabase/,src/,plugin/scripts/orchestrator/lib/autoAgreed.js --by owner');
     expect(p.read().tasks[0].owned_files).toEqual([]);
   });
 
@@ -448,7 +449,7 @@ describe('queue.mjs (a temporary queue)', () => {
     base('commit', '-q', '--allow-empty', '-m', 'empty');
     base('tag', 'main');
     base('checkout', '-q', '-f', 'main');
-    for (const f of ['plugin/scripts/orchestrator/lib/queueConfig.js', 'plugin/scripts/orchestrator/lib/QueueConfig.js']) {
+    for (const f of ['plugin/scripts/orchestrator/lib/autoAgreed.js', 'plugin/scripts/orchestrator/lib/AutoAgreed.js']) {
       const r = p.ravenseat(['edit', 'A-1', '--add-files', f], p.tree);
       expect(r.code, `${f}: ${r.out}`).toBe(1);
       expect(r.out).toContain(`NOT ADDED: ${f} (a guard or config file, or an existing file`);
@@ -460,7 +461,7 @@ describe('queue.mjs (a temporary queue)', () => {
     const p = project([started()]);
     const gitIn = (cwd: string) => (...args: string[]) =>
       execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd, stdio: 'pipe', encoding: 'utf8', env: cleanEnv() });
-    const f = 'plugin/scripts/orchestrator/lib/queueConfig.js';
+    const f = 'plugin/scripts/orchestrator/lib/autoAgreed.js';
     // A fake repo whose main has no orchestrator folder, named by GIT_DIR.
     const fake = path.join(p.root, 'fake');
     fs.mkdirSync(fake);
@@ -475,7 +476,7 @@ describe('queue.mjs (a temporary queue)', () => {
 
   it('fix round 3: a refs/replace object does not decide the base (H1)', () => {
     const p = project([started()]);
-    const f = 'plugin/scripts/orchestrator/lib/queueConfig.js';
+    const f = 'plugin/scripts/orchestrator/lib/autoAgreed.js';
     const base = (...args: string[]) =>
       execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: p.root, stdio: 'pipe', encoding: 'utf8', env: cleanEnv() });
     // A replace object that swaps main's commit for one with an empty tree.
@@ -490,17 +491,21 @@ describe('queue.mjs (a temporary queue)', () => {
 
   it('a guard or config file is refused for the track with the ready owner command; the owner adds it', () => {
     const p = project([started()]);
-    const r = p.ravenseat(['edit', 'A-1', '--add-files', 'package.json,plugin/hooks/h.mjs'], p.tree);
+    const r = p.ravenseat(['edit', 'A-1', '--add-files', 'package.json,plugin/hooks/hooks.json'], p.tree);
     expect(r.code).toBe(1);
     expect(r.out).toContain('NOT ADDED: package.json');
     // OWNER-YES-RUN-1: the real refusal has one owner question, the command for after the yes, and no "!" line.
-    expect(r.out.match(/Ask the owner in chat: "May A-1 own package\.json, plugin\/hooks\/h\.mjs\?/g)).toHaveLength(1);
-    expect(r.out).toContain('edit A-1 --add-files package.json,plugin/hooks/h.mjs --by owner --owner-said "<');
+    expect(r.out.match(/Ask the owner in chat: "May A-1 own package\.json, plugin\/hooks\/hooks\.json\?/g)).toHaveLength(1);
+    expect(r.out).toContain('edit A-1 --add-files package.json,plugin/hooks/hooks.json --by owner --owner-said "<');
     expect(r.out).not.toMatch(/! ?ravenseat/);
     expect(p.read().tasks[0].owned_files).toEqual([]);
-    const own = p.ravenseat(['edit', 'A-1', '--add-files', 'package.json,plugin/hooks/h.mjs', '--by', 'owner']);
+    const own = p.ravenseat(['edit', 'A-1', '--add-files', 'package.json,plugin/hooks/hooks.json', '--by', 'owner']);
     expect(own.code, own.out).toBe(0);
-    expect(p.read().tasks[0].owned_files).toEqual(['package.json', 'plugin/hooks/h.mjs']);
+    expect(p.read().tasks[0].owned_files).toEqual(['package.json', 'plugin/hooks/hooks.json']);
+    // GRANT-AUTO-3: a hook script is a review-grant for the track, logged with its reason.
+    const hook = p.ravenseat(['edit', 'A-1', '--add-files', 'plugin/hooks/h.mjs'], p.tree);
+    expect(hook.code, hook.out).toBe(0);
+    expect(hook.out).toMatch(/AUTO-GRANT \(merge\.autoAgreed, logged as "files-auto-granted"\): plugin\/hooks\/h\.mjs \(review-grant: /);
   });
 
   it('a track cannot add to another task, nor take a file another active task owns', () => {

@@ -483,11 +483,15 @@ describe('OWNED-FILES-AUTO-1: tests that import an owned file, and the files nev
     expect(GD.importedOwned(t(), p, { readText: read })).toBe('src/rows.ts');
     expect(GD.neverAutoReason(p, { readText: read })).toMatch(why);
     expect(GD.isAutoGrant(decide(p, read))).toBe(false);
-    // In a protected folder the owner is asked, also when the mission names it; a guard test is a review-grant.
+    // In a protected folder the owner is asked; a guard test is a review-grant. Named in the mission, an auth or RLS file
+    // is granted as the released rules do, and a migration still asks.
     const named = t({ mission: `Change ${p}.` });
     const wide = { protectedPaths: [...STANDARD, 'src/', 'tests/', 'db/'] };
     const guard = /guard/.test(why.source);
-    expect(decide(p, read, wide, named)).toMatchObject(guard ? { decision: 'grant', rule: 'review-grant' } : { decision: 'ask', rule: /migrations/.test(p) ? 'hard' : 'never-auto' });
+    const migration = /migrations/.test(p);
+    expect(decide(p, read, wide)).toMatchObject(guard ? { decision: 'grant', rule: 'review-grant' } : { decision: 'ask', rule: migration ? 'hard' : 'never-auto' });
+    expect(decide(p, read, wide, named)).toMatchObject(migration ? { decision: 'ask', rule: 'hard' } : { decision: 'grant', rule: guard ? 'review-grant' : 'plausible' });
+    expect(decide(p, read, wide, t({ mission: `Fix the rows. Do not touch ${p}.` })).decision).toBe('ask');
     expect(decide(p, read, wide, { ...named, approved_by: 'owner', approved: '2026-12-22T00:00:00.000Z' })).toMatchObject({ decision: 'grant', rule: 'owner-approved' });
   });
 
@@ -720,6 +724,8 @@ describe('GRANT-AUTO-3: agreed work gets every source file, a reviewer checks it
     ['tests/orchestrator/__tests__/redteam/x.test.ts', {}],
     ['tests/guards/rowCount.test.mjs', { protectedPaths: [...STANDARD, 'tests/'] }],
     [`${O}/cli/run.mjs`, { readText: REGISTERED }],
+    // KS-S71: a TypeScript guard run by its built .js name is a guard script too, so a review-grant.
+    ['plugin/scripts/check-rows.ts', { readText: (p: string) => (p === '.ravenseat/guards.json' ? JSON.stringify({ guards: [{ id: 'G-2', command: 'node dist/check-rows.js' }] }) : PLAIN(p)) }],
   ] as [string, Record<string, unknown>][])('acceptance 2: %s, granted by the released rules, never asks', (p, more) => {
     expect(GD.grantDecision(T(), p, { ...ctx, ...more }).decision).toBe('grant');
   });
@@ -747,8 +753,11 @@ describe('GRANT-AUTO-3: agreed work gets every source file, a reviewer checks it
   ])('acceptance 3: %s asks, and only an owner-approved mission that names it grants it', (_label, p) => {
     const wide = { ...ctx, protectedPaths: [...STANDARD, 'plugin/'] };
     expect(GD.grantDecision(A(), p, wide).decision).toBe('ask');
-    // Next to an owned file, and named by a task the owner did not approve: still asked.
-    expect(GD.grantDecision(A({ mission: `Change ${p}.`, owned_files: [`${p.slice(0, p.lastIndexOf('/') + 1)}near.js`] }), p, wide).decision).toBe('ask');
+    // Next to an owned file, and named by a task the owner did not approve: still asked, but an auth or RLS file it names
+    // is granted, as the released rules do.
+    const near = { owned_files: [`${p.slice(0, p.lastIndexOf('/') + 1)}near.js`] };
+    expect(GD.grantDecision(A(near), p, wide).decision).toBe('ask');
+    expect(GD.grantDecision(A({ mission: `Change ${p}.`, ...near }), p, wide).decision).toBe(/^an (auth|RLS) file/.test(_label) ? 'grant' : 'ask');
     if (p.includes('/')) {
       const owner = A({ mission: `Change ${p}.`, approved_by: 'owner', approved: '2026-12-22T00:00:00.000Z' });
       expect(GD.grantDecision(owner, p, wide)).toMatchObject({ decision: 'grant', rule: 'owner-approved' });

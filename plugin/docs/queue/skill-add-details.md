@@ -70,9 +70,9 @@ Before adding, do step 0b when there are more than a few things. Then do step 7.
    uses (the modules it imports, the functions and types it calls, the config it reads) and list those files, or a
    folder with "/". A file in `owned_files` is never also in `reads`. Leave out what everything uses (a shared
    utility nobody changes): `reads` makes the task wait while another task changes the file.
-   **Never leave `owned_files` empty for a K, D or D+ task** (`add` warns): after the start a track can only add FREE
-   files (`ravenseat edit <id> --add-files a,b`: files only, not a hotspot, not owned by another active task, not a guard
-   or config file, and in a protected code folder only new files), and the merge stops on every protected path the branch changes that the task does not own. So never write
+   **Never leave `owned_files` empty for a K, D or D+ task** (`add` warns): after the start a track adds what
+   it finds it needs one by one (`ravenseat edit <id> --add-files a,b`: files only, not a hotspot, not owned by another
+   active task; secrets, settings, CI, migrations, tool config and the grant rules wait for the owner), and the merge stops on every protected path the branch changes that the task does not own. So never write
    "find the files and list them; ravenseat edit adds them" in a mission: list the expected files or folders now
    ("folder/" allowed), and use the ready `--files` suggestion `add` prints for protected paths the mission names.
    **One ownership source: the field.** Do not restate ownership in the mission ("Owned files: ..., and their tests"):

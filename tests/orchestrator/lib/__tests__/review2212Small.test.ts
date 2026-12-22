@@ -198,11 +198,12 @@ describe('3. a guard script is never an automatic grant', () => {
       expect(why(p, readText), p).toBeNull();
   });
 
-  it('a protected guard script next to an owned file is asked, its neighbour is granted', () => {
+  // GRANT-AUTO-3 (owner 22.12, point 4): a reviewer checks a guard script instead of the owner.
+  it('a protected guard script next to an owned file is a review-grant, its neighbour a plain one', () => {
     const task = { id: 'A-1', title: 'Rows', mission: 'Add a row.', status: 'running', owned_files: ['plugin/scripts/rows.mjs'], approved_by: 'ravenseat' };
     const readText = guards([{ command: 'node plugin/scripts/check-rows.mjs' }]);
     const decide = (p: string) => GD.grantDecision(task, p, { protectedPaths: ['plugin/'], config: {}, readText });
-    expect(decide('plugin/scripts/check-rows.mjs')).toMatchObject({ decision: 'ask', rule: 'never-auto' });
+    expect(decide('plugin/scripts/check-rows.mjs')).toMatchObject({ decision: 'grant', rule: 'review-grant', reason: expect.stringMatching(/^review-grant: a guard script/) });
     expect(decide('plugin/scripts/cells.mjs')).toMatchObject({ decision: 'grant', rule: 'plausible' });
   });
 });

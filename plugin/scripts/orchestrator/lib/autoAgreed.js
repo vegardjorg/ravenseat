@@ -13,9 +13,10 @@
 //      stop until --allow-partial.
 //   2. grantReason: `edit <id> --add-files` and receive grant a protected file the add would refuse when
 //      lib/grantDecision.js grants it (GRANT-FILTER-1: plausible for the task and not on the short hard list). Logged
-//      as "files-auto-granted" and listed at receive (AUTO-GRANTED). A folder and the hard list (guard and hook core,
-//      permission and settings, CI, secrets and env, migrations, the queue config, rule modules, red team tests,
-//      protected config names) stay the owner's. GRANT-FOLLOW-1: a free (non-protected) path the decision grants as a
+//      as "files-auto-granted" and listed at receive (AUTO-GRANTED). A folder and the files where a wrong change does
+//      real harm (permission and settings, CI, secrets and env, migrations, the queue config, the push guard,
+//      lib/approval, the grant rules, protected config names) stay the owner's. GRANT-AUTO-3: the rest of the hard list
+//      (guards, hooks, red team tests) is a review-grant, which reviewer-security checks at receive. GRANT-FOLLOW-1: a free (non-protected) path the decision grants as a
 //      follow-on, the test matching an owned source file or the task's own changelog.d/<id>.md, gets its reason here
 //      too ("follow-on-test: ...", "own-changelog: ..."), so `edit --add-files` logs it as "files-auto-granted".
 //   3. questionRefusal: a track's question in the category "technical" (small technical choices, the agent's own
@@ -141,10 +142,9 @@ function missionNames(task, p) {
  * Why merge.autoAgreed grants a protected file the add refuses, or null. GRANT-FILTER-1: the decision is
  * lib/grantDecision.js grantDecision (owner 13.12, "let almost everything that looks reasonable through"): a file the
  * mission names, a test file, a doc, a usage or help text, the CHANGELOG, a file next to an owned file, or any
- * non-guard file under plugin/ or scripts/; never a folder or a file on the short hard list (guard and hook core,
- * permission and settings files, CI, secrets and env, migrations, the queue config, the modules that carry the grant,
- * guard and config rules (grantDecision.js RULE_MODULE, review M1 and OF-1 H2), red team tests, protected config
- * names), unless the owner approved the task and its mission names that file.
+ * non-guard file under plugin/ or scripts/, and as a review-grant (GRANT-AUTO-3) a guard, a hook or another file that
+ * reviewer-security checks; never a folder or a file that still asks (grantDecision.js stillAsked), unless the owner
+ * approved the task and its mission names that file.
  * @param {object} task the task (title, mission, bonus, owned_files, approved_by, added_by)
  * @param {string} p a normalised entry (ownedFilesAdd.splitFiles)
  * @param {{ config?: object, protectedPaths?: string[], diff?: string, readText?: Function }} o diff (GRANT-TIER-1,
