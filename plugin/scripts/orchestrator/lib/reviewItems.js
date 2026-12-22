@@ -301,19 +301,26 @@ const deltaCloseOn = () => true;
  */
 function greenDeltaCloses(o, reports) {
   const out = [];
+  const timeOf = (r) => {
+    const at = Date.parse(r.time);
+    return Number.isFinite(at) ? at : 0; // no readable time: the oldest
+  };
   const types = [...new Set((reports ?? []).map((r) => r?.type).filter(Boolean))];
   // Each reviewer's green delta round (its newest report): round and tip.
   const green = new Map();
   for (const type of types) {
-    const last = (reports ?? [])
+    const mine = (reports ?? [])
       .filter((r) => r?.type === type && r.report)
-      .sort((p, q) => Date.parse(p.time) - Date.parse(q.time))
-      .at(-1);
-    if (!last) continue;
+      .sort((p, q) => timeOf(p) - timeOf(q));
+    const newest = mine.at(-1);
+    if (!newest) continue;
     // REVIEW-GATE-HOLES-1 (audit 18.12 #4): a file report closes nothing without its review binding, as the merge gate
     // never counts one (reviewGate): anyone who can write the review folder could otherwise close earlier H and M items.
     // Fail closed: an unbound newest file report holds its type's items open.
-    if (last.file && !last.bound) continue;
+    if (newest.file && !newest.bound) continue;
+    // AUDIT-1812F-AFTER-1: a transcript of the same round or later wins over a newer bound file report, as in the merge
+    // gate (reviewGate) and cli/reviewItem.mjs closingReports.
+    const last = newest.file ? (mine.filter((r) => !r.file && reportRound(o, r) >= reportRound(o, newest)).at(-1) ?? newest) : newest;
     const round = reportRound(o, last);
     const tip = reviewedSha(o, last.time, last.bound);
     if (round < 2 || !tip) continue;

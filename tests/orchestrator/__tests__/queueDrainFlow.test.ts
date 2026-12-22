@@ -107,6 +107,42 @@ describe('the drain guard (pure)', () => {
   });
 });
 
+// CLIENT-LAUNCH-WIRE-TEST-1: here because this file has the start harness (a new end-to-end file is over the baseline).
+// clientWaitLines (next) and refuseOtherClient (fill --ids, start) of cli/run.mjs let the launchable Codex task through
+// and hold the writing one; pick keeps the plain clientWait. The launch itself: queueClient.test.ts; the select.js and
+// cloud.js sites: lib/__tests__/clientLaunch.test.ts. The launcher is a `node -e`, never a real codex.
+describe('the run.mjs fill sites with clients.codex.autoLaunch on', () => {
+  const codexProject = () => {
+    const p = project([task('CXU', { client: 'codex', class: 'U', content_min: 100, done_when: 'node -v' }), task('CXK', { client: 'codex', content_min: 100, done_when: 'node -v' })]);
+    const launch = [process.execPath, '-e', "console.log(JSON.stringify({sessionId:'cx-1'}))"];
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'main', tracks: { launchPrepareWorktree: false }, clients: { codex: { autoLaunch: true, launch } } }));
+    const statusOf = (id: string) => p.queue().tasks.find((t: Task) => t.id === id).status;
+    return { ...p, statusOf };
+  };
+
+  it('next offers the launchable task and lists only the other as waiting; --ids and start refuse that one; pick still prints the hand run', () => {
+    const p = codexProject();
+    const next = p.run('next');
+    expect(next.code, next.all).toBe(0);
+    expect(next.all).toMatch(/^CXU /m);
+    expect(next.all).not.toContain('WAITING FOR CLIENT CXU');
+    expect(next.all).toContain('WAITING FOR CLIENT CXK: waiting for codex');
+
+    for (const args of [['fill', '--ids', 'CXK', '--scratchpad', p.scratch], ['start', 'CXK', '--scratchpad', p.scratch]]) {
+      const refused = p.run(...args);
+      expect(refused.code, args.join(' ')).not.toBe(0);
+      expect(refused.all).toContain('CXK cannot be started as an agent: waiting for codex');
+    }
+    expect(p.statusOf('CXK')).toBe('waiting');
+
+    const pick = p.run('pick', 'CXU', '--by', 'owner', '--scratchpad', p.scratch);
+    expect(pick.code, pick.all).toBe(0);
+    expect(pick.all).toContain('codex exec --sandbox read-only');
+    expect(pick.all).not.toContain('LAUNCHED');
+    expect(p.statusOf('CXU')).toBe('picked');
+  }, 120_000);
+});
+
 describe('the drain is visible in one line (show, pulse-check, after-compact)', () => {
   const LINE = /^Queue drained since \d{4}-\d\d-\d\d \d\d:\d\d UTC \(owner break\); `ravenseat resume` to start new tracks\.$/m;
 
