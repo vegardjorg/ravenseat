@@ -187,10 +187,21 @@ describe('WEEKEND-REVIEW-1 (G4): a tool only in the project\'s venv is not on PA
 
 describe('autonomi-RV12 (sec L2):only the exact guard run counts as gates.precheck running it', () => {
   const files = ['plugin/scripts/orchestrator/hook-push-guard.mjs'];
-  it.each(['npm run test:guards', 'npm run lint && npm run test:guards', 'npm run test:guards; echo ok'])('counts: %s', (command) => {
+  // autonomi-RV15: with && alone exit 0 means the guard run was green; ||, ; or | can hide its exit code.
+  it.each(['npm run test:guards', 'npm run lint && npm run test:guards', 'npm run test:guards && npm run lint'])('counts: %s', (command) => {
     expect(guardTestCheck({ files, gates: { raisePaths: RAISE }, scripts: SCRIPTS, checks: [{ command }] })).toBeNull();
   });
-  it.each(['echo test:guards', 'npm run test:guards:lite', 'node x.js --name test:guards'])('does not count: %s', (command) => {
+  it.each([
+    'echo test:guards',
+    'npm run test:guards:lite',
+    'node x.js --name test:guards',
+    'npm run test:guards || true',
+    'npm run test:guards; echo ok',
+    'npm run test:guards | tee x.log',
+    'npm run test:guards & npm run lint',
+    'npm run lint || true && npm run test:guards',
+    'npm run lint && npm run test:guards\necho ok',
+  ])('does not count: %s', (command) => {
     expect(guardTestCheck({ files, gates: { raisePaths: RAISE }, scripts: SCRIPTS, checks: [{ command }] })?.command).toBe('npm run test:guards');
   });
 });

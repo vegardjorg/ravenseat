@@ -14,6 +14,8 @@
 // The search skip and the text values of lib/gateEvidence.js are in gateEvidence.test.ts.
 // =============================================================
 import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import * as AA from '../../../../plugin/scripts/orchestrator/lib/approvalAsk';
@@ -309,12 +311,50 @@ describe('AUD-B3-6F (sec L1, tests M1): a queue step behind a launcher and its f
 
   it('autonomi-RV12 (sec L1): repeated launcher flags without a step answer at once (no exponential backtracking)', () => {
     for (const launcher of ['sudo -u', 'timeout -s', 'xargs -I']) {
-      const line = `${launcher} ${'-u '.repeat(40)}x`;
+      // autonomi-RV15: a long line and a wide bound: exponential work never ends at 400 flags, and a busy machine passes.
+      const line = `${launcher} ${'-u '.repeat(400)}x`;
       const t0 = Date.now();
-      expect(isQueueStep(line), line).toBeNull();
-      expect(Date.now() - t0, line).toBeLessThan(500);
+      expect(isQueueStep(line), launcher).toBeNull();
+      expect(isQueueStep(`${launcher} ${'-- '.repeat(400)}x`), launcher).toBeNull();
+      expect(Date.now() - t0, launcher).toBeLessThan(5000);
     }
     expect(isQueueStep('sudo -u -u ravenseat fill')).toBe('fill');
+  });
+
+  // autonomi-RV15 (sec L1): a lone -- ends the launcher's own options.
+  it.each([
+    'sudo -u -- ravenseat fill',
+    'sudo -- ravenseat fill',
+    'env -- ravenseat fill',
+    'env -i -- A=1 ravenseat fill',
+    'timeout -- 5 ravenseat fill',
+    'timeout -s KILL -- 5 ravenseat fill',
+    'nohup -- ravenseat fill',
+    'nice -n 5 -- ravenseat fill',
+    'command -- ravenseat fill',
+    'npx -- ravenseat fill',
+  ])('a lone -- before the program: %s', (command) => {
+    expect(isQueueStep(command), command).toBe('fill');
+  });
+  it.each(['echo -- ravenseat fill', 'git log -- ravenseat fill', 'sudo -- grep ravenseat fill'])('still no step: %s', (command) => {
+    expect(isQueueStep(command), command).toBeNull();
+  });
+});
+
+describe('autonomi-RV15: ownerLineUnspentWhy says a read error in plain words, never as a spent line', () => {
+  it('an error while the record is read names its code and gives no pass', async () => {
+    const SP = (await import('../../../../plugin/scripts/orchestrator/lib/approval/spend.js')) as any;
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'unspent-why-'));
+    try {
+      // The log is a folder, so the store counts as lost and the line's time is compared with `now`: that read throws.
+      fs.mkdirSync(path.join(folder, SP.SPENT_DIR, SP.LEDGER_FILE), { recursive: true });
+      const now = { valueOf: () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); } };
+      const o = { atOf: () => 5, witness: path.join(folder, 'no-witness'), now };
+      expect(SP.ownerLineUnspentWhy(folder, 'uuid:a', o)).toBe('the spend record could not be read (EACCES)');
+      expect(SP.ownerLineUnspent(folder, 'uuid:a', o)).toBe(false);
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
   });
 });
 
@@ -383,6 +423,17 @@ describe('AUD-B3-6F: a PowerShell env: name in any case changes the temp folder 
     'Set-Variable -Name:$n -Value x; Remove-Item -Recurse "$env:TMP\\projects"',
     'Remove-Item ("env:T"+"MP"); Remove-Item -Recurse "$env:TMP\\projects"',
     'Set-Item @p; Remove-Item -Recurse "$env:TMP\\projects"',
+    // autonomi-RV15: every variable-setting command, the PowerShell aliases and the prefixes.
+    ...['export', 'typeset', 'local', 'readonly', 'let', 'env export', 'sudo declare', 'builtin typeset'].map((c) => `${c} T\${e}MP=/x; rm -rf "$TMP/projects"`),
+    ...['si', 'ni'].map((c) => `${c} ("env:T"+"MP") x; Remove-Item -Recurse "$env:TMP\\projects"`),
+    ...['sv', 'nv'].map((c) => `${c} -Name ("T"+"MP") -Value x; Remove-Item -Recurse "$env:TMP\\projects"`),
+    ...['if . ./e.sh; then :; fi', 'while source x; do :; done', 'until . ./e.sh; do :; done', 'for f in a; do source x; done'].map((c) => `${c}; rm -rf "$TMP/projects"`),
+    ...['then', 'else', 'elif'].map((w) => `if a; ${w === 'then' ? '' : 'then b; '}${w} . ./e.sh; fi; rm -rf "$TMP/projects"`),
+    // Pinned: an arithmetic context with an expansion is not read, so it asks (fail closed).
+    'echo $(( $n + 1 )); rm -rf "$TMP/projects"',
+    // Pinned: only a package manager's own plain arguments may hold an npm scope.
+    'npx x; Set-Item @p/x; rm -rf "$TMP/projects"',
+    'T$x=a; rm -rf "$TMP/a=b"',
   ])('still asks: %s', (command) => {
     expect(decision(command), command).toBe('ask');
   });
@@ -404,6 +455,10 @@ describe('AUD-B3-6F: a PowerShell env: name in any case changes the temp folder 
     'cp -r . "$TMP/x"',
     'tar -C "$TMP" -xf a.tar .',
     'grep -rn source . > "$TMP/x.log"',
+    // autonomi-RV15: an = inside a temp path, and an npm scope, are no names built at run time.
+    'rm -rf "$TMP/a=b"',
+    'npx @scope/pkg && rm -rf "$TMP/x"',
+    'npm install -D @scope/a @scope/b; rm -rf "$TMP/x"',
   ])('a plain read passes: %s', (command) => {
     expect(decision(command), command).toBeNull();
   });

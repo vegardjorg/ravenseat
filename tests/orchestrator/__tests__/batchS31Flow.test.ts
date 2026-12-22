@@ -50,6 +50,51 @@ describe('autonomi-RV14: the morning brief as printed, and who the hook counts a
   }, 60_000);
 });
 
+describe('autonomi-RV15: the precheck reads real git from a gate folder that is a subfolder', () => {
+  it('a deleted and a renamed-away file are touched, relative to the folder, and the scripts come from the base', async () => {
+    const { changedFiles, packageScripts } = await import('../../../plugin/scripts/orchestrator/cli/gates/precheck.mjs');
+    const p = project([]);
+    const app = path.join(p.repo, 'app');
+    fs.mkdirSync(path.join(app, 'lib'), { recursive: true });
+    const lines = Array.from({ length: 20 }, (_, i) => `line ${i}`).join('\n');
+    for (const f of ['aGuard.js', 'bGuard.js']) fs.writeFileSync(path.join(app, 'lib', f), `${f}\n${lines}\n`);
+    fs.writeFileSync(path.join(app, 'package.json'), JSON.stringify({ scripts: { 'test:guards': 'base' } }));
+    p.g(['add', '-A']);
+    p.g(['commit', '-q', '-m', 'app']);
+    p.g(['checkout', '-q', '-b', 'queue/A']);
+    p.g(['rm', '-q', 'app/lib/aGuard.js']);
+    p.g(['mv', 'app/lib/bGuard.js', 'app/lib/plain.js']);
+    fs.writeFileSync(path.join(app, 'package.json'), JSON.stringify({ scripts: { lint: 'own' } }));
+    fs.writeFileSync(path.join(p.repo, 'outside.txt'), 'x\n');
+    p.g(['add', '-A']);
+    p.g(['commit', '-q', '-m', 'work']);
+    const git = (...a: string[]) => {
+      try {
+        return p.g(a, app);
+      } catch {
+        return null;
+      }
+    };
+    const ch = changedFiles({ git, cwd: app, K: { baseBranch: 'main', remote: 'origin' }, option: () => null }) as { files: string[]; touched: string[] };
+    expect(ch.files).toEqual(['lib/plain.js', 'package.json']);
+    expect(ch.touched).toEqual(['lib/aGuard.js', 'lib/bGuard.js', 'lib/plain.js', 'package.json']);
+    expect(packageScripts(app, 'main')).toEqual({ 'test:guards': 'base' });
+    expect(packageScripts(app, 'no-such-branch')).toEqual({ lint: 'own' });
+  }, 60_000);
+});
+
+describe.runIf(process.platform === 'win32')('autonomi-RV15: ravenseat heavy refuses a word cmd.exe cannot be given', () => {
+  it('exit 2 with the reason and the fix, before anything starts', () => {
+    const p = project([]);
+    const mark = path.join(p.folder, 'ran.txt');
+    const r = p.run(['heavy', '--', 'echo', 'a"b', '>', mark]);
+    expect(r.code).toBe(2);
+    expect(r.error).toContain('ravenseat heavy: the word "a\\"b" holds a double quote');
+    expect(r.error).toContain('nothing ran. Fix:');
+    expect(fs.existsSync(mark)).toBe(false);
+  }, 60_000);
+});
+
 describe('autonomi-RV14: the hints of add and edit in a real repo', () => {
   const files = {
     'lib/widgetCore.js': 'function widgetSize() { return 1; }\nmodule.exports = { widgetSize };\n',

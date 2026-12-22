@@ -1076,13 +1076,16 @@ function efficiencyLine(task) {
 // criterion is a warning since TASKQ-HINTS-1 (guardWordLine; the report's C6). An owner-written add, a track's proposal and every lite-mode add keep the warnings: an owner's own words
 // are never refused by the queue's style rules, and lite has no ownership. Each refusal names its fix in one line.
 
-/** added_by of a task the orchestrator writes ("orchestrator", "orchestrator-1512", "the orchestrator"). */
-const STRICT_BY = /\borchestrator\b/i;
+/**
+ * added_by of a task the orchestrator writes ("orchestrator", "orchestrator-1512", "orchestrator_1512", "the
+ * orchestrator"). Without an added_by nobody is known to have written it, so the add is not strict.
+ */
+const STRICT_BY = /orchestrator/i;
 /** (e) A guard task: class D+, a guard or security label, or a guard word in the title. */
-const GUARD_LABEL = /^(?:guard|guards|security)$/i;
-const GUARD_TITLE = /\bguards?\b|\bbypass\w*/i;
-/** (e) The words that say what must never happen. */
-const MUST_NOT = /\bnever\b|\bmust not\b|\bfails?[\s-]+closed\b|\bfail-closed\b/i;
+const GUARD_LABEL = /^(?:guard|guards|guardrails?|security|sikkerhet)$/i;
+const GUARD_TITLE = /\bguard(?:s|ed|rails?)?\b|\bbypass\w*|\bsikkerhet\w*/i;
+/** (e) The words that say what must never happen, in English and Norwegian (as missionText.js MUST_NEVER). */
+const MUST_NOT = /\bnever\b|\bmust not\b|\bfails?[\s-]+closed\b|\bfail-closed\b|\baldri\b|\b(?:må|skal) ikke\b/i;
 /** (b) The fix text for a criterion that names no check. */
 const CHECK_FORMS = '(test), (test: <file>), (cmd: <command>) or (review: <what is read>)';
 

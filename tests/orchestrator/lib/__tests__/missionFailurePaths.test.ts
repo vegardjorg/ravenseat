@@ -30,6 +30,31 @@ const NO_SECTION = ['## What and why', 'Something.', '', '## Content', '1. Do it
 
 const task = (cls: string | undefined, mission = 'inline') => ({ id: 'T-1', title: 'A task', class: cls, mission });
 
+// autonomi-RV15: the findings behind the add line, and the classes that need the section.
+describe('failurePathsFindings and FAILURE_PATHS_CLASSES', () => {
+  const rules = (t: unknown, text?: string) => MT.failurePathsFindings(t, text).map((f: { rule: string }) => f.rule);
+
+  it('K, D and D+ (and no class, read as K) need the section; U does not', () => {
+    expect(MT.FAILURE_PATHS_CLASSES).toEqual(['K', 'D', 'D+']);
+    for (const cls of [...MT.FAILURE_PATHS_CLASSES, undefined, ' d+ ']) expect(rules(task(cls), NO_SECTION), String(cls)).toEqual(['FP1']);
+    expect(rules(task('U'), NO_SECTION)).toEqual([]);
+  });
+
+  it('FP2 for an empty section or a line without a test, with its number; nothing for a good section', () => {
+    expect(rules(task('K'), GOOD)).toEqual([]);
+    expect(rules(task('K'), '## Failure paths\n\n## Tests\n- one')).toEqual(['FP2']);
+    expect(MT.failurePathsFindings(task('K'), '## Failure paths\n- a -> b (test)\n- c -> d')).toEqual([
+      { rule: 'FP2', detail: '"Failure paths" line 2 names no test' },
+    ]);
+  });
+
+  it('no task or no mission text gives nothing; without text the inline mission is read', () => {
+    expect(rules(null, NO_SECTION)).toEqual([]);
+    expect(rules(task('K', '  '))).toEqual([]);
+    expect(rules(task('K', NO_SECTION))).toEqual(['FP1']);
+  });
+});
+
 describe('failurePaths: reading the section', () => {
   it('finds the section and one line per item, continuation lines joined', () => {
     const fp = MT.failurePaths(GOOD);

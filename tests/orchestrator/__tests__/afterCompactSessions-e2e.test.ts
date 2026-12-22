@@ -235,9 +235,14 @@ describe('the session compaction row is a main session row only (COMPACT-ROW-1)'
       .filter((r) => r.event === 'compact' && r.scope === 'session');
 
   it('a track compaction (agent_id, the orchestrator session id) writes no session row; a main-session compaction keeps its row', () => {
+    // autonomi-RV15: the session cost row too. The status line has saved a reading, so a row would be written.
+    fs.writeFileSync(path.join(dir, 'session-cost.json'), JSON.stringify({ sessions: { 's-orch': { session_id: 's-orch', usd: 1.5, time: new Date().toISOString() } } }));
+    const costRows = () => (fs.existsSync(times) ? fs.readFileSync(times, 'utf8').split('\n').filter(Boolean) : []).map((l) => JSON.parse(l)).filter((r) => r.event === 'session');
     compactOf({ session_id: 's-orch', agent_id: 'a-track-1', agent_type: 'track' });
     expect(sessionRows()).toEqual([]);
+    expect(costRows()).toEqual([]);
     compactOf({ session_id: 's-orch' });
+    expect(costRows()).toEqual([expect.objectContaining({ session_id: 's-orch', usd: 1.5, trigger: 'compact' })]);
     const rows = sessionRows();
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ scope: 'session', session_id: 's-orch' });
