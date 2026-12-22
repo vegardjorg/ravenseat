@@ -331,6 +331,23 @@ test('a folder link out of the worktree besides the shared links stops it before
   }
 });
 
+test('a git status that really fails keeps the worktree, its links and its unsaved work', () => {
+  const r = plainRepo();
+  try {
+    fs.writeFileSync(path.join(r.wt, 'unsaved.txt'), 'not committed\n');
+    const index = execFileSync('git', ['rev-parse', '--git-path', 'index'], { cwd: r.wt, stdio: 'pipe', encoding: 'utf8', env: cleanGitEnv() }).trim();
+    fs.writeFileSync(path.resolve(r.wt, index), 'not an index');
+    expect(assess(r.w, { against: 'main', main: r.main })).toEqual({ cleanup: false, reason: 'unknown status (git status failed)' });
+    const res = cleanupRegistered(r.w, { against: 'main', minAgeHours: 0, main: r.main });
+    expect(res.status).toBe('skipped');
+    expect(fs.lstatSync(path.join(r.wt, 'node_modules')).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(path.join(r.wt, 'unsaved.txt'), 'utf8')).toBe('not committed\n');
+  } finally {
+    if (fs.existsSync(path.join(r.wt, 'node_modules'))) removeLinkOnly(path.join(r.wt, 'node_modules'));
+    fs.rmSync(r.top, { recursive: true, force: true });
+  }
+});
+
 test('with a minimum age, only a fresh root mtime (a junction just removed) does not keep a worktree; a fresh file does', () => {
   const r = plainRepo();
   try {
