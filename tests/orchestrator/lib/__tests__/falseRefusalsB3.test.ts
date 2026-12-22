@@ -322,14 +322,12 @@ describe('AUD-B3-6F (sec L1, tests M1): a queue step behind a launcher and its f
   });
 
   // autonomi-RV18 (sec L2): one reading per launcher word. Each of these had two of equal length (`--` or a dash word as
-  // the duration, a flag's value as the next launcher, `yarn exec` as one launcher or two), so repeats cost 2^n; the bound
-  // is wide for a busy machine.
+  // the duration, a flag's value as the next launcher, `yarn exec` as one launcher or two), so repeats cost 2^n and 400
+  // of them never answer: the proof is that this ends, with no bound on the time.
   it.each(['timeout -- A=1', 'timeout -x A=1', 'timeout -x time', 'timeout -s A=1 nohup', 'timeout -s nohup nohup', 'sudo -u A=1', 'sudo -u nohup', 'xargs -I nohup', 'xargs -n A=1', 'yarn exec'])(
-    'repeated "%s" answers at once',
+    'repeated "%s" gets an answer',
     (part) => {
-      const t0 = Date.now();
-      expect(isQueueStep(`${`${part} `.repeat(28)}x`)).toBeNull();
-      expect(Date.now() - t0).toBeLessThan(5000);
+      expect(isQueueStep(`${`${part} `.repeat(400)}x`)).toBeNull();
     },
   );
   it.each([
