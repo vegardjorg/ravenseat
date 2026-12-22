@@ -63,10 +63,13 @@ describe('rough text', () => {
 });
 
 describe('the window and the scale', () => {
-  it('the horizon is a whole number 1 to 14 days, 3 otherwise', () => {
+  it('the horizon is a whole number 1 to 31 days, 3 otherwise', () => {
     expect(TL.horizonDays(3)).toBe(3);
     expect(TL.horizonDays(0)).toBe(1);
-    expect(TL.horizonDays(40)).toBe(14);
+    expect(TL.horizonDays(14)).toBe(14); // the Weeks range
+    expect(TL.horizonDays(31)).toBe(31); // the Months range, the most
+    expect(TL.horizonDays(32)).toBe(31);
+    expect(TL.horizonDays(40)).toBe(31);
     expect(TL.horizonDays('x')).toBe(3);
     expect(TL.horizonDays(undefined)).toBe(3);
   });

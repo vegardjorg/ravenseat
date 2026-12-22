@@ -48,6 +48,8 @@ t.decide = {
   queueView: VIEWS.includes(savedView) && savedView !== 'decisions' ? savedView : 'flat',
   landed: false,
   nextStep: null, // what the "Next step" bar shows now ({ key, text, note, label, go }), see drawNextStep
+  inbox: null, // the list beside the cards (drawInbox)
+  inboxTab: 'all', // its filter tab: 'all' or a verb
   root: null, // the room's section, kept and patched while Decisions stays open (DEC-UI-2, see drawDecisions)
   scroll: 0, // the board area's scroll position in the room, remembered as it scrolls
   lastFocus: null, // the element in the room that had focus last
@@ -504,6 +506,131 @@ function bulkCheck(item) {
   });
 }
 
+/** Makes a decision the current one: its card is the tab stop the keys answer, and its row in the list is marked. */
+function markDecision(key) {
+  t.decide.focusKey = key;
+  for (const c of main.querySelectorAll('.decide-card')) {
+    c.classList.toggle('current', c.dataset.key === key);
+    c.tabIndex = c.dataset.key === key ? 0 : -1;
+  }
+  for (const r of main.querySelectorAll('.decide-inbox-row')) {
+    if (r.dataset.row === key) r.setAttribute('aria-current', 'true');
+    else r.removeAttribute('aria-current');
+  }
+}
+
+// ---- The inbox list beside the cards (from 1200 px, board.css) ----
+// One row per decision, newest first under Today, Yesterday and Older, with filter tabs over it. It is an index: a row
+// goes to its card, where the answer is given. The cards keep their own order (most impact first).
+
+/** The day group of a time, by the calendar day here: 'today', 'yesterday' or 'older' (also without a time). Pure. */
+function inboxDay(at, now) {
+  const ms = Date.parse(at ?? '');
+  if (!Number.isFinite(ms)) return 'older';
+  const day = new Date(now);
+  day.setHours(0, 0, 0, 0);
+  if (ms >= day.getTime()) return 'today';
+  day.setDate(day.getDate() - 1);
+  return ms >= day.getTime() ? 'yesterday' : 'older';
+}
+
+/** The rows ({ at, ... }) as [{ day, title, rows }], newest first; one without a time comes last. Pure. */
+function inboxGroups(rows, now) {
+  const ms = (r) => Date.parse(r.at ?? '') || 0;
+  const sorted = [...rows].sort((a, b) => ms(b) - ms(a));
+  return [['today', 'Today'], ['yesterday', 'Yesterday'], ['older', 'Older']]
+    .map(([day, title]) => ({ day, title, rows: sorted.filter((r) => inboxDay(r.at, now) === day) }))
+    .filter((g) => g.rows.length);
+}
+
+/** When the decision came to the owner and the project it is about: { at, project } (null when the state has none). */
+function inboxFacts(item) {
+  if (item.verb === 'decide') {
+    const q = (t.data?.inbox?.question ?? []).find((x) => x.sp === item.id);
+    return { at: q?.added_at ?? null, project: q?.projects?.[0] ?? null };
+  }
+  const k = t.perId.get(item.id)?.k;
+  const stop = (t.data?.inbox?.stuck ?? []).find((x) => x.id === item.id)?.stop?.from;
+  const at = item.verb === 'approve' ? k?.added_at : item.verb === 'check' ? k?.done : (stop ?? k?.delivered ?? k?.start);
+  return { at: at ?? null, project: k?.project ?? null };
+}
+
+function inboxRow({ item, at, project: pid }, focusKey) {
+  // New: it came after the last visit (the same rule as the preset view "New since last visit": no visit, nothing new).
+  const cut = lastVisitCut();
+  const came = Date.parse(at ?? '');
+  const fresh = !!cut && Number.isFinite(came) && came > cut;
+  return el(
+    'li',
+    {},
+    el(
+      'button',
+      {
+        type: 'button',
+        class: 'decide-inbox-row',
+        'data-row': item.key,
+        'data-focus': `inbox:${item.key}`,
+        'aria-current': item.key === focusKey ? 'true' : null,
+        // The row with focus is the current decision, so j and k go on from it.
+        onfocus: () => markDecision(item.key),
+        onclick: () => {
+          const card = main.querySelector(`.decide-card[data-key="${CSS.escape(item.key)}"]`);
+          card?.focus({ preventScroll: true });
+          card?.scrollIntoView?.({ block: 'start' });
+        },
+      },
+      el('span', { class: `decide-inbox-dot${fresh ? ' new' : ''}` }, fresh ? el('span', { class: 'hidden-for-eye', text: 'New. ' }) : null),
+      el('span', { class: 'decide-inbox-what', text: `${item.id} ${item.title === item.id ? '' : item.title}`.trim() }),
+      el('span', { class: 'decide-inbox-project', text: pid ?? '' }),
+      el('span', { class: 'decide-inbox-rec', text: item.recommendation ? `Recommended: ${item.recommendation}` : 'No recommendation' }),
+      el('span', { class: 'decide-inbox-age' }, at ? [el('span', { 'data-start': at, text: age(at) }), ' ago'] : 'no date'),
+    ),
+  );
+}
+
+/** Draws the list before the cards; `groups` is QueueDecisions.groupItems. Keeps its scroll position. */
+function drawInbox(groups) {
+  const old = t.decide.inbox;
+  const scroll = old?.scrollTop ?? 0;
+  old?.remove();
+  t.decide.inbox = null;
+  if (!groups.length || !t.decide.root) return;
+  const items = groups.flatMap((g) => g.items);
+  // A tab whose last item was answered is gone: back to All.
+  const tab = groups.some((g) => g.verb === t.decide.inboxTab) ? t.decide.inboxTab : 'all';
+  const shown = tab === 'all' ? items : items.filter((x) => x.verb === tab);
+  const button = (verb, title, n) =>
+    el('button', {
+      type: 'button',
+      class: `button button-outline quick-filter${verb === tab ? ' active' : ''}`,
+      'aria-pressed': verb === tab ? 'true' : 'false',
+      'data-focus': `inbox-tab:${verb}`,
+      text: `${title} ${n}`,
+      onclick: () => {
+        t.decide.inboxTab = verb;
+        drawInbox(groups);
+        main.querySelector(`[data-focus="inbox-tab:${CSS.escape(verb)}"]`)?.focus();
+      },
+    });
+  const list = inboxGroups(shown.map((item) => ({ item, ...inboxFacts(item) })), boardNow());
+  t.decide.inbox = el(
+    'nav',
+    { class: 'decide-inbox', 'aria-label': 'Decisions list' },
+    el(
+      'div',
+      { class: 'decide-inbox-tabs', role: 'group', 'aria-label': 'Show in the list' },
+      button('all', 'All', items.length),
+      groups.map((g) => button(g.verb, g.title, g.items.length)),
+    ),
+    list.map((g) => [
+      el('h3', { class: 'decide-inbox-day', text: `${g.title} (${g.rows.length})` }),
+      el('ol', { class: 'decide-inbox-list', 'data-day': g.day }, g.rows.map((r) => inboxRow(r, t.decide.focusKey))),
+    ]),
+  );
+  t.decide.root.before(t.decide.inbox);
+  t.decide.inbox.scrollTop = scroll;
+}
+
 function decisionCard(item, focusKey, { check = false } = {}) {
   const D = DV();
   const open = t.decide.form?.key === item.key;
@@ -519,11 +646,7 @@ function decisionCard(item, focusKey, { check = false } = {}) {
       'aria-label': `${item.kindName} ${item.id}: ${item.title}${item.danger?.badge ? `. ${item.danger.badge}` : ''}`,
       onfocus: (e) => {
         if (e.target !== e.currentTarget) return;
-        t.decide.focusKey = item.key;
-        for (const c of main.querySelectorAll('.decide-card')) {
-          c.classList.toggle('current', c === e.currentTarget);
-          c.tabIndex = c === e.currentTarget ? 0 : -1;
-        }
+        markDecision(item.key);
       },
     },
     head,
@@ -1660,11 +1783,11 @@ function drawDecisions(fresh) {
   const reattached = !!root && !main.contains(root);
   const scroll = root ? (reattached ? (t.decide.scroll ?? 0) : main.scrollTop) : 0;
   // Put the kept section back first, so the room never stands empty, not even for one paint.
-  if (reattached) main.replaceChildren(root);
+  if (reattached) main.replaceChildren(...[t.decide.inbox, root].filter(Boolean));
   main.className = 'board decisions';
   const active = document.activeElement;
   // Where focus is, or was before draw() emptied the board area (then it fell to the page).
-  const lost = (!active || active === document.body) && root?.contains(t.decide.lastFocus);
+  const lost = (!active || active === document.body) && (root?.contains(t.decide.lastFocus) || t.decide.inbox?.contains(t.decide.lastFocus));
   const focused = main.contains(active) && active !== main ? active : lost ? t.decide.lastFocus : null;
   // A text field with focus is not redrawn under the owner's hands (the answer, and the "Not building" search).
   if (!fresh && focused && (focused.tagName === 'TEXTAREA' || focused.id === 'decide-nb-search' || focused.id === 'decide-earlier-search')) {
@@ -1775,6 +1898,7 @@ function drawDecisions(fresh) {
   root.removeAttribute('aria-busy');
   root.replaceChildren(...parts.filter((x) => x != null && x !== false));
   if (!main.contains(root)) main.replaceChildren(root);
+  drawInbox(groups);
   main.scrollTop = scroll;
   t.decide.scroll = main.scrollTop;
   if (!hadFocus) return;
@@ -1833,6 +1957,10 @@ document.addEventListener('keydown', (e) => {
     moveDecision(-1);
     return;
   }
+  // A held key answers nothing: focus moves to a card (from its row, or after an answer) while the key repeats.
+  if (e.repeat) return;
+  // In the list the keys only move and open; the answer is given on the card, where its options are in view.
+  if (t.decide.inbox?.contains(document.activeElement)) return;
   const item = decisionItems().find((x) => x.key === t.decide.focusKey);
   if (!item) return;
   // Enter on a button presses that button (the browser does it); on the card it is the recommendation.

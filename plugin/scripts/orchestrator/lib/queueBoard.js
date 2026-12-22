@@ -531,7 +531,7 @@ function buildBoard(
       // Only when the server passed zonesFor and there is a hit; a done or cancelled task gets none.
       ...zoneOf(o),
       // The wiring spec's open items (lib/wiringItems.js), read-only; only when there are some. Done waits for them.
-      ...(WI.openItems(o).length ? { wiring_open: WI.openItems(o).map(WI.itemLine) } : {}),
+      ...(WI.openItems(o).length ? { wiring_open: WI.openItems(o).map(WI.itemLine), wiring_total: o.wiring.length } : {}),
       remarks: remarksFor(o),
       source: o.source ?? null,
       added_by: o.added_by ?? null,
@@ -827,6 +827,8 @@ function inbox(
         // The background (why it is asked), optional: shown under the recommendation as context.
         context: q?.context ?? null,
         source: q?.source ?? null,
+        // When it was asked, for the day groups of the Decisions list; null on an old post.
+        added_at: q?.added_at ?? null,
         // The card fields (section 6.1 of plans/autonomi-nivaa-utredning.md); an old post is uncategorized, without them.
         category: require('./askCatalog.js').categoryOf(q),
         if_yes: q?.if_yes ?? null,

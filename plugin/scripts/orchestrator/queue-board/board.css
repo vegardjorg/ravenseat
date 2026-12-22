@@ -7727,6 +7727,257 @@ body.stale .summary.stuck::before {
   }
 }
 
+/* ---- The wide board only (from 1200 px): the overview numbers (board/views.js), the Decisions list (board/decide.js),
+   the progress bars and the late mark on a Flat card (board/cards.js), and the Timeline's range and Today. Below 1200 px
+   none of them shows, so the narrow layout is as it was. ---- */
+@media (max-width: 1199.98px) {
+  .overview,
+  .decide-inbox,
+  .wide-only {
+    display: none !important;
+  }
+}
+
+.overview {
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--distance-sm);
+  padding: var(--distance-sm) var(--distance-lg);
+  background: var(--color-surface-container-low);
+  border-bottom: 1px solid var(--color-outline-variant);
+}
+
+.overview[hidden],
+body.room-plans .overview {
+  display: none;
+}
+
+.overview-tile {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: var(--distance-sm);
+  align-items: center;
+  padding: var(--distance-xs) var(--distance-md);
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-container-lowest);
+  color: var(--color-on-surface);
+  text-align: start;
+  cursor: pointer;
+}
+
+.overview-tile:hover {
+  background-image: linear-gradient(var(--state-hover), var(--state-hover));
+}
+
+.overview-number {
+  grid-column: 1;
+  grid-row: 1 / span 2;
+  font-size: var(--text-xl);
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.overview-number.missing {
+  font-size: var(--text-xs);
+  font-weight: 400;
+  color: var(--color-on-surface-variant);
+}
+
+.overview-name {
+  grid-column: 2;
+  font-weight: 600;
+}
+
+.overview-hint {
+  grid-column: 2;
+  font-size: var(--text-xs);
+  line-height: 16px;
+  color: var(--color-on-surface-variant);
+}
+
+.overview-tile.attention {
+  border-color: var(--color-error);
+}
+
+.overview-tile.attention .overview-number {
+  color: var(--color-error);
+}
+
+.summary-progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--distance-2xs) var(--distance-md);
+  font-size: var(--text-xs);
+}
+
+.summary-meter {
+  display: flex;
+  align-items: center;
+  gap: var(--distance-sm);
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--color-on-surface-variant);
+}
+
+.summary-meter progress {
+  appearance: none;
+  width: 72px;
+  height: 8px;
+  border: 1px solid var(--color-outline);
+  border-radius: var(--radius);
+  background: var(--color-surface-container-lowest);
+  overflow: hidden;
+}
+
+.summary-meter progress::-webkit-progress-bar {
+  background: var(--color-surface-container-lowest);
+}
+
+.summary-meter progress::-webkit-progress-value {
+  background: var(--color-primary);
+}
+
+.summary-meter progress::-moz-progress-bar {
+  background: var(--color-primary);
+}
+
+@media (min-width: 1200px) {
+  /* Older than 85 % of its class: the error color and a mark. The words are in the card's hidden text and tooltip. */
+  .board.flat .summary .age-over {
+    color: var(--color-error);
+  }
+
+  .board.flat .summary .age-over::before {
+    content: '\26A0\FE0E\00A0' / '';
+  }
+
+  .board.decisions:has(> .decide-inbox) {
+    display: grid;
+    grid-template-columns: minmax(280px, 400px) minmax(0, 880px);
+    justify-content: center;
+    align-items: start;
+    gap: var(--distance-lg);
+  }
+
+  .board.decisions:has(> .decide-inbox) > .decide {
+    margin: 0;
+  }
+}
+
+.decide-inbox {
+  position: sticky;
+  top: 0;
+  max-height: calc(100vh - var(--top-height) - 2 * var(--distance-lg));
+  overflow-y: auto;
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-container-lowest);
+}
+
+.decide-inbox-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--distance-xs);
+  padding: var(--distance-sm);
+  border-bottom: 1px solid var(--color-outline-variant);
+}
+
+.decide-inbox-day {
+  margin: 0;
+  padding: var(--distance-sm) var(--distance-md) var(--distance-xs);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--color-on-surface-variant);
+}
+
+.decide-inbox-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.decide-inbox-row {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) auto;
+  gap: var(--distance-2xs) var(--distance-sm);
+  align-items: center;
+  width: 100%;
+  padding: var(--distance-sm);
+  border: 0;
+  border-top: 1px solid var(--color-outline-variant);
+  background: transparent;
+  color: var(--color-on-surface);
+  text-align: start;
+  cursor: pointer;
+}
+
+.decide-inbox-row:hover {
+  background-image: linear-gradient(var(--state-hover), var(--state-hover));
+}
+
+.decide-inbox-row:focus-visible {
+  outline-offset: -2px;
+}
+
+.decide-inbox-row[aria-current='true'] {
+  background-color: var(--color-secondary-container);
+  color: var(--color-on-secondary-container);
+}
+
+.decide-inbox-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.decide-inbox-dot.new {
+  background: var(--color-primary);
+}
+
+.decide-inbox-what,
+.decide-inbox-rec {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.decide-inbox-what {
+  font-weight: 600;
+}
+
+.decide-inbox-rec {
+  grid-column: 2;
+}
+
+.decide-inbox-rec,
+.decide-inbox-project,
+.decide-inbox-age {
+  font-size: var(--text-xs);
+  color: var(--color-on-surface-variant);
+}
+
+.decide-inbox-project,
+.decide-inbox-age {
+  text-align: end;
+}
+
+.decide-inbox-row[aria-current='true'] :is(.decide-inbox-rec, .decide-inbox-project, .decide-inbox-age) {
+  color: inherit;
+}
+
+@media (forced-colors: active) {
+  .decide-inbox-dot.new {
+    background: CanvasText;
+  }
+  .decide-inbox-row[aria-current='true'] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
 /* ---- Roadmap 0ø J3: the keyboard shortcut overview (board/keys.js), the warning dialog's frame ---- */
 .guard.keys {
   width: min(640px, 100%);
