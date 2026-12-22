@@ -176,7 +176,7 @@ function isActive(rec, now = Date.now()) {
 
 /** The one of two limits with the later reset; `at` stays when the limit began. */
 function laterReset(previous, next) {
-  return Date.parse(next.until) > Date.parse(previous.until) ? { ...next, at: previous.at } : previous;
+  return Date.parse(next.until) > Date.parse(previous.until) ? { ...next, at: previous.at } : previous; // node-safety-ok: previous is active (a valid time), and an unreadable next keeps it
 }
 
 /**
