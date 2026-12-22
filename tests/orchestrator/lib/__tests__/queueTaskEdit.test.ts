@@ -181,6 +181,28 @@ afterAll(() => {
 });
 
 describe('queue.mjs cancel and edit --answer-json', () => {
+  it('an edit of the mission reads the base branch files, so the owned-path hint speaks as in add (TIDY-CANCEL-SAFE-1 H4)', async () => {
+    const repo = path.join(root, 'base-repo');
+    fs.mkdirSync(path.join(repo, 'lib'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'lib', 'widget.js'), 'a\n');
+    const config = path.join(root, 'base-config.json');
+    fs.writeFileSync(config, JSON.stringify({ baseBranch: 'main' }));
+    const git = (...g: string[]) =>
+      new Promise<number | null>((done) => spawn('git', ['-c', 'user.name=t', '-c', 'user.email=t@t.invalid', ...g], { cwd: repo, env }).on('close', done));
+    for (const g of [['init', '-q', '-b', 'main'], ['add', '--', 'lib/widget.js'], ['commit', '-q', '-m', 'start']]) expect(await git(...g)).toBe(0);
+    const was = env;
+    env = { ...env, QUEUE_GIT: repo, QUEUE_CONFIG: config };
+    try {
+      const r = await ravenseat('edit', 'E-3', '--json', JSON.stringify({ mission: 'Change the widget.', owned_files: ['lib/widget.js', 'lib/gone.js'] }), '--by', 'test');
+      expect(r.status, r.stderr).toBe(0);
+      const line = r.stdout.split(/\r?\n/).find((l) => /E-3: .*not on the base branch/.test(l));
+      expect(line, r.stdout).toContain('lib/gone.js');
+      expect(line).not.toContain('lib/widget.js,');
+    } finally {
+      env = was;
+    }
+  }, 30_000);
+
   it('cancel sets a waiting task cancelled with the remark, logged; undo puts it back', async () => {
     const r = await ravenseat('cancel', 'W-3', '--remark', 'cancelled: not needed', '--by', 'test', '--json');
     expect(r.status, r.stderr).toBe(0);
