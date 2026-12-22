@@ -70,6 +70,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `review-item --round <n> --commit <sha>` and `--commit` close a finding about a missing test only with a commit that is newer than the review and still has the test; a finding that stays open says why and what to do next.
 - The automatic batch merge tries again after a failed plan (at most three times for the same tasks) or a busy merge lock, and no longer forgets which batches it already tried.
 - A short owner answer in any language ("Ja", "Oui") works at the first try with a reading that quotes it, a quote that differs only in case or punctuation passes, a hold gives the reading to copy, and status lines after a question no longer hide it from the answer.
+- A launched Codex or Antigravity run that reports an error, such as a reconnect, and then finishes is now read as finished with its result and token use. A run that ends on the error still counts as failed.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.
