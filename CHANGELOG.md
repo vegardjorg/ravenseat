@@ -5,6 +5,8 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ## Unreleased
 
+## 0.34.0 (2026-12-22)
+
 ### Fixed
 - A vendored install now runs the /clear window hook at session end too, and doctor checks the after-compact hook under every event it runs on.
 - `ravenseat setup --client antigravity` gives the plain "not under git" message outside a project, keeps the old folder if an undo fails, and maps Read, Write and Edit to the tool names the Antigravity mission uses; a Codex or Antigravity task is launched only when the launcher is on for tracks.
@@ -111,6 +113,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Fill can launch ready Codex and Antigravity tasks (read-only, class U) in the background with clients.<id>.autoLaunch, while Claude tasks keep their agent line; a failed launch puts the task back to waiting.
 
 ### Changed
+- The minutes in `show`, `next`, `fill`, `start` and `info` are the measured time for the task's class and size in the last 7 days (28 days when the week has too few), instead of the plain estimate; the queue order is unchanged.
 - Board Settings shows each setting with its name, control and one short line, the rest of the help behind its "?" button, and the rows appear at once while the tidy count fills in after.
 - Cost lines in `info`, the measurement line and the cost report's not-measured note now show the tokens a launched Codex or Antigravity run recorded; dollars stay "not measured" until a price source is chosen.
 - Quota and usage-limit readings are per host: an orchestrator host without a quota reader (Codex, Antigravity) shows "not measured" instead of Claude's numbers, and the capacity provider is told the running host.
