@@ -233,6 +233,50 @@ describe('flow figures', () => {
   });
 });
 
+describe('STATS-QA-DATA-1: why and where a task missed right first time', () => {
+  const done = at(DAY);
+  const fix = (round: number) => ({ round, reason: 'fix' });
+  const flow = (tasks: object[], extra: object = {}) => ES.flowStatistics({ tasks }, [], { from: T0, to: T0 + 14 * DAY, ...extra });
+
+  it('byClass sums to merged and right, in class order, with a task without a class last', () => {
+    const r = flow([
+      { id: 'N', status: 'done', done },
+      { id: 'D1', class: 'D', status: 'done', done, resumed: [fix(1), fix(2)] },
+      { id: 'K1', class: 'K', status: 'done', done },
+      { id: 'K2', class: 'K', status: 'done', done, resumed: [fix(1)] },
+    ]).rightFirstTime;
+    expect(r.byClass).toEqual([
+      { class: 'K', merged: 2, right: 1, fix_rounds: 1 },
+      { class: 'D', merged: 1, right: 0, fix_rounds: 2 },
+      { class: '?', merged: 1, right: 1, fix_rounds: 0 },
+    ]);
+    const sum = (k: string) => r.byClass.reduce((s: number, c: Record<string, number>) => s + c[k], 0);
+    expect([sum('merged'), sum('right')]).toEqual([r.merged, r.right]);
+  });
+
+  it('a task with a fix round and a defect counts under both reasons; a revert is its own reason, not also a defect', () => {
+    const sha = 'c'.repeat(40);
+    const r = flow(
+      [
+        { id: 'A', class: 'K', status: 'done', done, resumed: [fix(1), fix(2)] },
+        { id: 'A-FIX', class: 'K', status: 'done', done, fixes: ['A'] },
+        { id: 'B', class: 'K', status: 'done', done, merge_commit: sha },
+        { id: 'C', class: 'K', status: 'done', done, qa_status: 'deviation' },
+      ],
+      { revertedCommits: new Set([sha]) },
+    ).rightFirstTime;
+    expect(r.reasons).toEqual({ fix_round: 1, qa_deviation: 1, reopened: 0, reverted: 1, defect: 1 });
+    // The defect figure is as before: the fix task and the revert.
+    expect(r.defects).toBe(2);
+  });
+
+  it('nothing merged: no class rows and every reason 0', () => {
+    const r = flow([]).rightFirstTime;
+    expect(r.byClass).toEqual([]);
+    expect(r.reasons).toEqual({ fix_round: 0, qa_deviation: 0, reopened: 0, reverted: 0, defect: 0 });
+  });
+});
+
 // CI-1 (roadmap 6h): measure before building. How often the base gate's skip rule reuses the track's green run after a
 // merge, how often the same gates ran again on the merge commit (and how long that took), and the wait in the gate
 // queue. Read only, from the baseGate and gate rows that already exist.
