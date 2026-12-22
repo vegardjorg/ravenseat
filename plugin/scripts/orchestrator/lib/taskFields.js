@@ -15,6 +15,7 @@
 // names them in one line, edit leaves them out or refuses them from a track.
 //
 // The client field (`client`, alias `runner`): clientOf, clientErrors (validate) and normalizeClient (add, edit).
+// The delivery field (what the task hands in): deliveryOf (the field, else the class) and deliveryErrors (validate).
 //
 // Pure, no I/O. Used by cli/tasks.mjs (cmdAdd), cli/taskEdit.mjs (edit), lib/logic/validate.js and select.js. Tested in
 // lib/__tests__/taskFields.test.ts, clientTask.test.ts and __tests__/queueAddFields.test.ts.
@@ -31,6 +32,7 @@ const AUTHOR = [
   'status', 'description', 'roadmap', 'priority_reason', 'priority_set_by', 'priority_bonus', 'bonus', 'deadline',
   'external', 'external_name', 'parallel', 'critical', 'migr_block', 'migr_tens', 'remarks', 'triage', 'own_track',
   'issue', 'risk_first', 'shaped', 'no_criteria_reason', 'client', 'runner', 'model', 'effort', 'new_files', 'invariant',
+  'delivery',
 ];
 
 /** The fields the queue writes on a task itself (start, delivery, review, merge, QA, cloud, proposals, archive). */
@@ -222,19 +224,39 @@ function normalizeClient(task) {
   return task;
 }
 
-/** The classes that only read (the rest change files and commit); receive and the pulse take their report as the delivery. */
+/** The classes that only read (the rest change files and commit): without a delivery field, their report is the delivery. */
 const READING_CLASSES = ['U'];
 
+// ---- The delivery field (DELIVERY-KIND-1, owner 22.12) ----------------------------------------------------------
+// `delivery` says what the task hands in: code (commits and a merge), report (track-result.md, no commit, no merge;
+// reviews and investigations too) or code-and-report (both). Missing: the class decides, so older tasks are unchanged.
+
+const DELIVERIES = Object.freeze(['code', 'report', 'code-and-report']);
+
+/** What the task (or a mission descriptor) hands in: its delivery field, else report for a class that only reads and code for the rest. */
+function deliveryOf(task) {
+  if (DELIVERIES.includes(task?.delivery)) return task.delivery;
+  return READING_CLASSES.includes(task?.class) ? 'report' : 'code';
+}
+
+/** The errors for the delivery field (validate, so add and edit): any value but the three names. */
+function deliveryErrors(task) {
+  const v = task?.delivery;
+  return v == null || DELIVERIES.includes(v) ? [] : [`unknown delivery ${JSON.stringify(v)} (known: ${DELIVERIES.join(', ')})`];
+}
+
 /**
- * Fix round 1 (L4): one WARNING line when a client that only runs read-only here gets writing work (any class but U),
- * else null. It stops nothing: the task is stored as given, since the owner may want it read first or a later client
+ * Fix round 1 (L4): one WARNING line when a client that only runs read-only here gets work that hands in code, else
+ * null. It stops nothing: the task is stored as given, since the owner may want it read first or a later client
  * version may write. Friction: one line at add/edit, no stop and no tokens, so no setting.
  */
 function clientWarning(task) {
   const id = clientOf(task);
-  if (!id || READING_CLASSES.includes(task?.class)) return null;
-  if (!require('./clients/index.js').readOnlyOnly(id)) return null;
-  return `WARNING: ${task.id}: client ${id} only runs read-only here, and class ${task.class} is writing work; it can investigate but changes no file and makes no commit. Use class U, or the default client for the change.`;
+  if (!id) return null;
+  const delivery = deliveryOf(task);
+  if (require('./clients/index.js').canDeliver(id, delivery)) return null;
+  const why = task.delivery ? `its delivery is ${delivery}, which` : `class ${task.class}`;
+  return `WARNING: ${task.id}: client ${id} only runs read-only here, and ${why} is writing work; it can investigate but changes no file and makes no commit. Set delivery to report, or use the default client for the change.`;
 }
 
-module.exports = { KNOWN, queueOwned, dropQueueOwned, droppedWarning, nearest, unknownFields, unknownFieldWarning, clientOf, clientErrors, normalizeClient, clientWarning, READING_CLASSES };
+module.exports = { KNOWN, queueOwned, dropQueueOwned, droppedWarning, nearest, unknownFields, unknownFieldWarning, clientOf, clientErrors, normalizeClient, clientWarning, READING_CLASSES, DELIVERIES, deliveryOf, deliveryErrors };

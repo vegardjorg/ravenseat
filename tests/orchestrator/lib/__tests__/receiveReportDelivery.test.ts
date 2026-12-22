@@ -39,7 +39,52 @@ describe('reportDelivery: what a delivery with no commits is (CLW-2)', () => {
   });
 });
 
-describe('reportVerdict: the report route reads the report, not the reply (CLW-2 fix round 1, M1)', () => {
+// DELIVERY-KIND-1: the task's delivery field decides, whatever the class.
+describe('receive follows the delivery field for every class', () => {
+  const CLASSES = ['K', 'D', 'D+', 'U'];
+
+  it('report: the report is the delivery; code and code-and-report: no commits is no delivery', async () => {
+    const { reportDelivery } = await receive();
+    for (const cls of CLASSES) {
+      const v = { cls, commits: 0, hasReport: true, fresh: true, result: DONE };
+      expect(reportDelivery({ ...v, delivery: 'report' }), cls).toEqual({ take: true });
+      expect(reportDelivery({ ...v, delivery: 'report', hasReport: false }), cls).toEqual({ take: false, why: 'missing' });
+      expect(reportDelivery({ ...v, delivery: 'code' }), cls).toBeNull();
+      expect(reportDelivery({ ...v, delivery: 'code-and-report' }), cls).toBeNull();
+    }
+  });
+
+  it('a report task with commits gets a plain line; the others none', async () => {
+    const { reportCommitsLine } = await receive();
+    const o = { id: 'A', class: 'K', delivery: 'report' };
+    const l = reportCommitsLine(o, { commits: 2, branch: 'queue/A' });
+    expect(l).toMatch(/^REPORT TASK WITH COMMITS: A hands in a report \(delivery report\), but queue\/A has 2 commit\(s\)/);
+    expect(l).toContain('Nothing is lost');
+    expect(reportCommitsLine(o, { commits: 0, branch: 'queue/A' })).toBeNull();
+    for (const delivery of ['code', 'code-and-report']) expect(reportCommitsLine({ ...o, delivery }, { commits: 2, branch: 'b' })).toBeNull();
+    expect(reportCommitsLine({ id: 'A', class: 'K' }, { commits: 2, branch: 'b' })).toBeNull();
+  });
+
+  it('code-and-report without a report is PARTIAL, whatever the RESULT line says; with one, or for code, unchanged', async () => {
+    const { withoutReport } = await receive();
+    const o = { id: 'A', class: 'K', delivery: 'code-and-report' };
+    expect(withoutReport(o, DONE, { hasReport: false })).toEqual({ ...DONE, status: 'PARTIAL' });
+    expect(withoutReport(o, null, { hasReport: false })).toEqual({ status: 'PARTIAL' });
+    expect(withoutReport(o, DONE, { hasReport: true })).toBe(DONE);
+    for (const delivery of ['code', 'report', undefined]) expect(withoutReport({ ...o, delivery }, DONE, { hasReport: false })).toBe(DONE);
+  });
+
+  it('the lines name the field when the task has it, never a class it is not', async () => {
+    const { reportTakenLine, reportNotTakenLine } = await receive();
+    const o = { id: 'A', class: 'K', delivery: 'report' };
+    for (const l of [reportTakenLine('A', DONE, { task: o }), reportNotTakenLine('A', { take: false, why: 'missing' }, { task: o })]) {
+      expect(l).toContain('A has delivery report');
+      expect(l).not.toContain('class U');
+    }
+  });
+});
+
+describe('reportVerdict:the report route reads the report, not the reply (CLW-2 fix round 1, M1)', () => {
   it("takes the report's own RESULT line, or the explicit --result as the override", async () => {
     const { reportVerdict } = await receive();
     const partial = 'RESULT status=PARTIAL branch=queue/U1 commits=0 migr=- gates=- probe=- ownerQuestions=0 edge=-';

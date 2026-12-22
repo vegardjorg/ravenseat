@@ -68,7 +68,7 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
   // anything to check; the done command, the task's own definition of done, still runs below.
   if (result?.status !== 'PARTIAL' && ((!reportOnly && quickCommands(o0, branch, tip).length) || String(o0.done_when ?? '').trim()))
     ensureTrackWorktree(o0, { branch, scratch });
-  if (reportOnly) console.log(`No quick gate for ${id}: a report delivery (class U, no commits) has no code to check.`);
+  if (reportOnly) console.log(`No quick gate for ${id}: a report delivery (no commits) has no code to check.`);
   else if (result?.gates != null && result.status !== 'PARTIAL' && !trackSaidGreen)
     console.log(`The track's RESULT gates=${result.gates} is self-reported (informational only; receive checks the tip itself).`);
   // RCV-1 (plans/reports/stops-2026-12-09.md, R3): a quick gate that would be wide (receiveChecks.wideProbe) is not run

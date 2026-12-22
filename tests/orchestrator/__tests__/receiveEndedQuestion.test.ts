@@ -388,3 +388,70 @@ describe('CLW-2: receive takes a class U report with no commits', () => {
     expect(p.find('A').status).toBe('running');
   });
 });
+
+// DELIVERY-KIND-1: the same through the real CLI for the task's delivery field. The rules are unit tested in
+// lib/__tests__/receiveReportDelivery.test.ts and taskFields.test.ts.
+describe('DELIVERY-KIND-1: the delivery field through the CLI', () => {
+  const started = (delivery: string) => {
+    const p = project([task('A', { class: 'K', delivery, owned_files: ['a.txt'] })]);
+    p.run(['start', 'A']);
+    if (!p.g(['branch', '--list', 'queue/A'])) p.g(['branch', 'queue/A']);
+    return p;
+  };
+  /** One commit on queue/A without a checkout. */
+  const commit = (p: ReturnType<typeof started>) => {
+    const sha = p.g(['commit-tree', 'queue/A^{tree}', '-p', 'queue/A', '-m', 'work']).trim();
+    p.g(['update-ref', 'refs/heads/queue/A', sha]);
+    return sha;
+  };
+  const result = 'RESULT status=DONE branch=queue/A commits=0 migr=- gates=- probe=- ownerQuestions=0 edge=-';
+
+  it('add and edit refuse an unknown value with the three names, and edit sets a known one', () => {
+    const p = project([task('A')]);
+    const names = 'unknown delivery "review" (known: code, report, code-and-report)';
+    const add = p.run(['add', '--json', JSON.stringify({ id: 'B', title: 'B', domain: 'd', class: 'K', mission: 'm', delivery: 'review' })]);
+    expect(add.code).not.toBe(0);
+    expect(add.out + add.error).toContain(names);
+    const bad = p.run(['edit', 'A', '--json', '{"delivery":"review"}']);
+    expect(bad.code).not.toBe(0);
+    expect(bad.out + bad.error).toContain(names);
+    const good = p.run(['edit', 'A', '--json', '{"delivery":"report"}']);
+    expect(good.code, good.error).toBe(0);
+    expect(p.find('A').delivery).toBe('report');
+  });
+
+  it('a class K report task is received without commits, and ends without a merge', () => {
+    const p = started('report');
+    p.patch('A', (o) => {
+      o.attempts = [{ id: 'a1', client: 'claude', role: 'track', round: 0, state: 'ended', ended: new Date().toISOString(), outcome: 'stopped' }];
+    });
+    expect(p.run(['pulse-check']).out).toContain('so receive takes only a finished report (delivery report: track-result.md with RESULT status=DONE)');
+    p.report('A', `${result}\n\n## Findings\n\n- Fine.`);
+    const r = p.run(['receive', 'A']);
+    expect(r.code, r.error + r.out).toBe(0);
+    expect(r.out).toContain('Report delivery: A has delivery report');
+    expect(r.out).not.toContain('class U');
+    expect(r.out).toMatch(/^REPORT DELIVERY: A delivered a report and no commits/m);
+    expect(r.out).not.toMatch(/^Merge \(/m);
+    expect(p.find('A').status).toBe('review');
+  });
+
+  it('a report task with commits says so and keeps them', () => {
+    const p = started('report');
+    const sha = commit(p);
+    p.report('A', result.replace('commits=0', 'commits=1'));
+    const r = p.run(['receive', 'A']);
+    expect(r.out).toContain('REPORT TASK WITH COMMITS: A');
+    expect(p.g(['rev-parse', 'queue/A']).trim()).toBe(sha);
+    expect(p.find('A')).toMatchObject({ status: 'review', received_commits: 1 });
+  });
+
+  it('code-and-report with commits and no report is PARTIAL', () => {
+    const p = started('code-and-report');
+    commit(p);
+    const r = p.run(['receive', 'A', '--result', result.replace('commits=0', 'commits=1')]);
+    expect(r.out).toContain('REPORT MISSING: A');
+    expect(r.out).toContain('A delivered PARTIAL');
+    expect((p.find('A') as { result?: { status?: string } }).result?.status).toBe('PARTIAL');
+  });
+});

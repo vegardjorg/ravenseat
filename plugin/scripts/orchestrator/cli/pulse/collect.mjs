@@ -33,7 +33,7 @@ const PR = require('./lib/pulseRuns.js');
 const BM = require('./lib/batchMerge.js');
 const MLK = require('./lib/mergeLock.js');
 const AU = require('./lib/autonomy.js');
-const { READING_CLASSES } = require('./lib/taskFields.js');
+const { deliveryOf } = require('./lib/taskFields.js');
 
 // ---- WINHIDE-2: one git read of the branch heads per pulse round -------------------------------------------------
 // The pulse read each task's tip (rev-parse) and commits ahead (rev-list --count) with one git spawn per task and site,
@@ -219,7 +219,7 @@ export function endedItems(queue) {
     const count = branchAhead(branch); // WINHIDE-2: the round's one for-each-ref
     if (count == null) continue;
     const outcome = AT.current(o)?.outcome ?? 'ended';
-    const reads = READING_CLASSES.includes(o.class); // CLW-2: its delivery is the report, not commits
+    const reads = deliveryOf(o) === 'report'; // CLW-2, DELIVERY-KIND-1: its delivery is the report, not commits
     if (Number(count) > 0) {
       // HF2-PULSE (B1b): commits, but a report that is not a delivery: no RECEIVE line comes, so this one names it.
       const bad = notDeliveredReports(queue, [o.id]).get(o.id);
@@ -232,7 +232,7 @@ export function endedItems(queue) {
     }
     out.push({
       id: o.id,
-      line: `ENDED ${o.id}: running, but every attempt has ended (${outcome}) and ${branch} has no commits ahead of ${BASE}, so ${reads ? `receive takes only a finished report (class ${o.class}: track-result.md with RESULT status=DONE)` : 'receive refuses it'}. ` +
+      line: `ENDED ${o.id}: running, but every attempt has ended (${outcome}) and ${branch} has no commits ahead of ${BASE}, so ${reads ? `receive takes only a finished report (${o.delivery ? 'delivery report' : `class ${o.class}`}: track-result.md with RESULT status=DONE)` : 'receive refuses it'}. ` +
         (answered
           ? `The owner has answered its question(s) (${registered.join(', ')}). Next: ${CLI} receive ${o.id} (closes the question and puts it back in the queue for fill)`
           : open.length

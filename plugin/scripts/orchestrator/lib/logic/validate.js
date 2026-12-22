@@ -73,6 +73,8 @@ function validate(o, existing = [], register, { before = null } = {}) {
   error.push(...require('../issueLink.js').issueErrors(o.issue));
   // `client` (alias `runner`, CX-0a): an adapter id from lib/clients/index.js; an unknown one is refused with the list.
   error.push(...require('../taskFields.js').clientErrors(o));
+  // `delivery` (DELIVERY-KIND-1): what the task hands in; another value is refused with the three names.
+  error.push(...require('../taskFields.js').deliveryErrors(o));
   // `model` and `effort` (SEAM-1: provider-agnostic per-task routing, lib/modelRouting.js).
   const MR = require('../modelRouting.js');
   error.push(...MR.modelErrors(o), ...MR.effortErrors(o));

@@ -268,17 +268,17 @@ export function receiveIntake() {
     // A stale reply is never read: not checked for a foreign attempt, so not used for the question text either.
     const freshReply = fresh ? reply : null;
     if (fresh || explicit) stopOnForeignAttempt(o0, { reply: freshReply, reportText, reportPath: file });
-    // CLW-2: a report delivery (class U, this round's report, RESULT status=DONE) is taken without --force; the rest
+    // CLW-2: a report delivery (the task's delivery is report, this round's report, RESULT status=DONE) is taken without --force; the rest
     // of receive runs as for any delivery (no gate: there is no code), and it ends without a merge. Fix round 1 (M1):
     // the verdict is the report's own RESULT line, never the track's reply (a reply saying DONE over a PARTIAL or
     // RESULT-less report took it); an explicit --result stays the orchestrator's override.
     const verdict = reportVerdict({ explicit, reportText });
     verdict.result = require('./lib/trackActivity.js').outputResult(o0, verdict.result, { ravenseat: CLI });
-    const kind = reportDelivery({ cls: o0.class, commits: gi.commits, hasReport: !!file, fresh, result: verdict.result });
+    const kind = reportDelivery({ cls: o0.class, delivery: o0.delivery, commits: gi.commits, hasReport: !!file, fresh, result: verdict.result });
     reportOnly = kind?.take === true;
     if (reportOnly) {
       reportRead = { found, file, text: reportText, result: verdict.result };
-      console.log(reportTakenLine(id, verdict.result, { source: verdict.source }));
+      console.log(reportTakenLine(id, verdict.result, { source: verdict.source, task: o0 }));
     }
     else if (!a.includes('--force'))
       noDelivery({ verdict: reportText == null ? null : verdict.result, reportMs: reportText == null ? null : found.report.mtimeMs, handover: found.handover?.path ?? null, id, o0, branch, kind, file, said, reportText, freshReply, printQuestion, ownerQuestionNote, openQuestion });
@@ -329,6 +329,12 @@ export function receiveIntake() {
   // LOG-6: also before the package folder below is replaced, so a refused delivery leaves the last package as it was.
   stopOnForeignAttempt(o0, { reply: trackReply, reportText, reportPath: trackFound.report?.path ?? null });
   if (!reportRead) result = require('./lib/trackActivity.js').outputResult(o0, result, { ravenseat: CLI });
+  // DELIVERY-KIND-1: a code-and-report task without its report is PARTIAL (the lines below still say what the track said),
+  // and a report task that has commits is said plainly; the commits go on through receive as any delivery.
+  const saidStatus = result?.status ?? null;
+  result = withoutReport(o0, result, { hasReport: !!reportPath });
+  const withCommits = reportCommitsLine(o0, { commits: gi.commits, branch });
+  if (withCommits) console.log(withCommits);
   // The whole track diff. WHICH reviewers run, the DB objects, the test-weakening check and the ownership notes always
   // use it, also when the package itself is a delta (below).
   const stat = gitLarge(['diff', '--stat', scope]) ?? '';
@@ -405,7 +411,7 @@ export function receiveIntake() {
   ];
   for (const l of claims) console.log(l);
   // IN-16: a missing report is not an unfinished track; uncommitted files in the worktree are named (lines only).
-  for (const l of reportMissing({ id, branch, commits: gi.commits, hasReport: !!reportPath && fs.existsSync(reportPath), status: result?.status ?? null }))
+  for (const l of reportMissing({ id, branch, commits: gi.commits, hasReport: !!reportPath && fs.existsSync(reportPath), status: saidStatus }))
     console.log(l);
   return {
     id, o0, scratch, branch, gi, openQuestion, scope, folder, stat, diff, copy, skipped, attemptLog, trackReply, files,
@@ -443,26 +449,46 @@ function stopOnForeignAttempt(o0, { reply, reportText, reportPath }) {
 }
 
 // ---- CLW-2 (LOG-8, build plan B5.4): a report delivery, taken without --force ------------------------------------------
-// A class U task only reads (lib/taskFields.js READING_CLASSES; a read-only client such as the Codex and Antigravity hand
-// runs can do no more): its delivery is track-result.md, never a commit. Receive takes it when the branch has no commits,
+// A task whose delivery is report (lib/taskFields.js deliveryOf, DELIVERY-KIND-1: its delivery field, else class U; a
+// read-only client such as the Codex and Antigravity hand runs can do no more) hands in track-result.md, never a commit. Receive takes it when the branch has no commits,
 // the report is this round's (fresh, and CLW-1's attempt check passed) and its RESULT line says DONE. It then runs as for
 // any delivery, except that no quick gate runs (the tip is the base: there is no code) and it ends without a merge. A
 // missing report, an old one, one without a RESULT line, an unfinished one and a code task with no commits stay their own
 // stops, each with its own line (the old "Nothing to receive" path).
 
-/** The task classes whose delivery is a report and no commit: the classes that only read. */
-const { READING_CLASSES: REPORT_CLASSES } = require('./lib/taskFields.js');
+const { deliveryOf } = require('./lib/taskFields.js');
+
+/** Why the report is the delivery, for the lines below: the task's own field, else its class. */
+const reportWhy = (task) => (task?.delivery ? `has delivery ${deliveryOf(task)}` : `is class ${task?.class ?? 'U'}`);
+
+/** The line for a task that hands in a report but whose branch has commits, or null. It stops nothing. Pure. */
+export function reportCommitsLine(task, { commits, branch }) {
+  if (!(Number(commits) > 0) || deliveryOf(task) !== 'report') return null;
+  return (
+    `REPORT TASK WITH COMMITS: ${task.id} hands in a report (${task.delivery ? 'delivery report' : `class ${task.class}`}), but ${branch} has ${commits} commit(s). ` +
+    'Nothing is lost: they stay on the branch and are received as code, with gates, review and a merge. Read them before you merge.'
+  );
+}
+
+/**
+ * The RESULT receive goes on with: PARTIAL for a code-and-report task without its report, whatever the RESULT line says
+ * (half of the delivery is missing), else the result as it was. Pure.
+ */
+export function withoutReport(task, result, { hasReport }) {
+  if (hasReport || deliveryOf(task) !== 'code-and-report') return result;
+  return { ...(result ?? {}), status: 'PARTIAL' };
+}
 
 /**
  * What a delivery with no commits is. Pure.
- * @param {{ cls?: string|null, commits: number, hasReport?: boolean, fresh?: boolean, result?: { status?: string }|null }} v
- *   cls the task's class; commits the branch's commits ahead of the base; hasReport a track-result.md was found; fresh
+ * @param {{ cls?: string|null, delivery?: string|null, commits: number, hasReport?: boolean, fresh?: boolean, result?: { status?: string }|null }} v
+ *   cls the task's class; delivery its delivery field; commits the branch's commits ahead of the base; hasReport a track-result.md was found; fresh
  *   it is newer than the last receive or resume (dealtWith); result the RESULT line read for this round (or null)
  * @returns {{ take: true }|{ take: false, why: 'missing'|'old'|'no-result'|'unfinished', status?: string }|null}
- *   null when the report rule does not apply (commits, or a class that writes code)
+ *   null when the report rule does not apply (commits, or a task that hands in code)
  */
-export function reportDelivery({ cls = null, commits, hasReport = false, fresh = false, result = null } = {}) {
-  if (Number(commits) !== 0 || !REPORT_CLASSES.includes(String(cls ?? ''))) return null;
+export function reportDelivery({ cls = null, delivery = null, commits, hasReport = false, fresh = false, result = null } = {}) {
+  if (Number(commits) !== 0 || deliveryOf({ class: cls, delivery }) !== 'report') return null;
   if (!hasReport) return { take: false, why: 'missing' };
   if (!fresh) return { take: false, why: 'old' };
   if (!result?.status) return { take: false, why: 'no-result' };
@@ -484,24 +510,24 @@ export function reportVerdict({ explicit = null, reportText = null } = {}) {
 }
 
 /** The intake line of a report delivery receive takes; `source` says where the verdict came from. Pure. */
-export function reportTakenLine(id, result, { source = 'report' } = {}) {
+export function reportTakenLine(id, result, { source = 'report', task = null } = {}) {
   const where = source === '--result' ? "the orchestrator's --result" : "this round's track-result.md";
   return (
-    `Report delivery: ${id} is class U (it only reads), its branch has no commits, and ${where} ` +
+    `Report delivery: ${id} ${reportWhy(task)} (it only reads), its branch has no commits, and ${where} ` +
     `says ${result?.line ?? 'RESULT status=DONE'}. Taken as the delivery without --force: no quick gate (there is no code), ` +
     'and no merge at the end.'
   );
 }
 
 /**
- * The line that says why a class U task's report is not taken (the report rule applied and said no), or null. Pure.
+ * The line that says why a report task's report is not taken (the report rule applied and said no), or null. Pure.
  * @param {string} id
  * @param {{ take: boolean, why?: string, status?: string }|null} kind reportDelivery's answer
- * @param {{ file?: string|null, cli?: string }} [o]
+ * @param {{ file?: string|null, cli?: string, task?: object|null }} [o]
  */
-export function reportNotTakenLine(id, kind, { file = null, cli = 'ravenseat' } = {}) {
+export function reportNotTakenLine(id, kind, { file = null, cli = 'ravenseat', task = null } = {}) {
   if (!kind || kind.take) return null;
-  const head = `NO REPORT DELIVERY: ${id} is class U, so its delivery is track-result.md, not commits, but`;
+  const head = `NO REPORT DELIVERY: ${id} ${reportWhy(task)}, so its delivery is track-result.md, not commits, but`;
   if (kind.why === 'missing')
     return `${head} no track-result.md was found for it (the mission names the folder; a hand run writes it there). Nothing was taken.`;
   if (kind.why === 'old')
@@ -520,7 +546,7 @@ export function reportNotTakenLine(id, kind, { file = null, cli = 'ravenseat' } 
  * fill named below can start a round; when that report has no RESULT line, the attempt close command is printed.
  */
 function noDelivery({ verdict = null, reportMs = null, handover = null, id, o0, branch, kind, file, said, reportText, freshReply, printQuestion, ownerQuestionNote, openQuestion }) {
-  const notTaken = reportNotTakenLine(id, kind, { file, cli: CLI });
+  const notTaken = reportNotTakenLine(id, kind, { file, cli: CLI, task: o0 });
   if (notTaken) console.log(notTaken);
   if (said) console.log(`The track says: ${said.line}`);
   const over = { attemptId: AT.current(o0)?.id ?? null, result: verdict, now: new Date().toISOString(), report: file, reportMs, handover };
@@ -563,7 +589,7 @@ function noDelivery({ verdict = null, reportMs = null, handover = null, id, o0, 
   die(
     `Nothing to receive: ${branch} has no commits ahead of ${BASE}, and ${id} stays ${o0.status}.\n` +
       (kind
-        ? `A class U delivery is this round's track-result.md with RESULT status=DONE (no commit needed); see the line above.\n`
+        ? `A report delivery is this round's track-result.md with RESULT status=DONE (no commit needed); see the line above.\n`
         : 'The agent may not have committed: look for uncommitted work in its worktree (git worktree list).\n') +
       `Next: ${CLI} resume ${id} --reason context${asked ? ' --answer "<text>"' : ''} for a new round, ${CLI} set ${id} done if the work is already on ${BASE}, ` +
       `or ${CLI} set ${id} cancelled --remark "<why>". --force makes an empty package anyway.`,

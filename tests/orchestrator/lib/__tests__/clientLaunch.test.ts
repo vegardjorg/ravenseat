@@ -404,6 +404,10 @@ describe('lib/clientLaunch.js (CLIENT-LAUNCH-1)', () => {
   it('readyFor: read-only takes U only; unknown readiness is refused', () => {
     expect(CLN.readyFor({ id: 'codex', readOnlyOnly: true }, 'U')).toEqual({ ok: true, why: null });
     expect(CLN.readyFor({ id: 'codex', readOnlyOnly: true }, 'K').ok).toBe(false);
+    // DELIVERY-KIND-1: the delivery decides when the task names one, whatever the class.
+    expect(CLN.readyFor({ id: 'codex', readOnlyOnly: true }, 'K', 'report')).toEqual({ ok: true, why: null });
+    expect(CLN.readyFor({ id: 'codex', readOnlyOnly: true }, 'U', 'code').ok).toBe(false);
+    expect(CLN.readyFor({ id: 'codex', readOnlyOnly: true }, 'U', 'code-and-report').why).toContain('delivery code-and-report');
     expect(CLN.readyFor({ id: 'x' }, 'U').ok).toBe(false);
     expect(CLN.readyFor(null, 'U').ok).toBe(false);
   });
