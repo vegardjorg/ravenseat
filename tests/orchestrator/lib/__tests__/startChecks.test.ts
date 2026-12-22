@@ -646,6 +646,11 @@ describe('TASKQ-HINTS-1: the split warning and the edit checks', () => {
     expect(r.errors).toEqual([]);
     expect(r.lines.filter((l: string) => l.includes('a K task with'))).toHaveLength(1);
   });
+  it('autonomi-RV14: without a Content heading, numbered lines under Tests, Failure paths or Acceptance are no content points', () => {
+    const mission = `Do this:\n${points(3)}\n\n## Tests\n${points(4)}\n### Unit\n1. deep\n\n## Failure paths\n${points(2)}\n\n## Part two\n1. more`;
+    expect(SC.contentPoints(mission)).toBe(4);
+    expect(SC.contentPoints(`## Testimony page\n${points(3)}`)).toBe(3);
+  });
   it('stays quiet at the limits, for another class and for a mechanical add', () => {
     expect(SC.splitLine(task({ mission: points(5), owned_files: Array.from({ length: 8 }, (_, i) => `f${i}.js`) }))).toBeNull();
     expect(SC.splitLine(task({ class: 'D', mission: points(9) }))).toBeNull();

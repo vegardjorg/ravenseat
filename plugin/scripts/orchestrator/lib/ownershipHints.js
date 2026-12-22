@@ -112,8 +112,8 @@ const MIRROR_PAIRS = Object.freeze([
   },
   {
     a: ['plugin/hooks/hooks.json'],
-    b: ['plugin/settings.queue.json'],
-    why: 'both ship the same hook set (the plugin install and the queue settings)',
+    b: ['plugin/settings.queue.json', `${ORCH}lib/setupSources.js`],
+    why: 'both ship the same hook set (the plugin install, the queue settings and the sources setup reads)',
   },
   {
     a: [`${ORCH}lib/store/families.js`],
@@ -190,7 +190,10 @@ const SOURCE = /\.[cm]?[jt]sx?$/i;
 const TEST = /(?:^|\/)__tests__\/|\.(?:test|spec)\.[cm]?[jt]sx?$/i;
 /** At most this many test importers are named. */
 const MAX_TEST_IMPORTERS = 6;
-const SPEC = /(?:\bfrom\s*|\brequire\s*\(\s*|\bimport\s*\(\s*|\bimport\s+)['"`]([^'"`\n]+)['"`]/g;
+// The forms that name a module: from, import, import(), require(), require.resolve() and the mock calls (vi.mock,
+// vi.doMock, vi.importActual, jest.mock, jest.requireActual ...).
+const SPEC =
+  /(?:\bfrom\s*|\brequire(?:\.resolve)?\s*\(\s*|\bimport\s*\(\s*|\bimport\s+|\b(?:vi|vitest|jest)\.(?:mock|doMock|unmock|doUnmock|importActual|importMock|requireActual|requireMock)\s*(?:<[^>\n]*>)?\s*\(\s*)['"`]([^'"`\n]+)['"`]/g;
 const noExt = (p) => p.replace(/\.[cm]?[jt]sx?$/i, '');
 
 /** Does the test file at `testPath` with this text import `source` directly (a relative specifier that resolves to it)? */

@@ -706,8 +706,10 @@ function editCheckWarnings(id, bonus) {
     const listed = BASE && GIT_ROOT ? baseGit(['ls-tree', '-r', '--name-only', `refs/heads/${BASE}`]) : null;
     const baseFiles = typeof listed === 'string' && listed ? listed.split(/\r?\n/).filter(Boolean) : null;
     const lines = SC.editCheckLines(task, { config: CONFIG, baseFiles, tasks: queue.tasks ?? [], ravenseat: CLI });
-    const out = [...lines, ...fp.lines, ...fp.errors.map((e) => `WARNING: ${id}: ${e}`)];
-    if (mn && !out.some((l) => l.startsWith(`WARNING: ${id}: a guard task (`))) out.push(mn);
+    // The test files that import an owned source file, as add prints them (cli/tasks.mjs).
+    const importers = require('./lib/ownershipHints.js').testImporterHints([task], { root: GIT_ROOT, ravenseat: CLI });
+    const out = [...lines, ...importers, ...fp.lines, ...fp.errors.map((e) => `WARNING: ${id}: ${e}`)];
+    if (mn&& !out.some((l) => l.startsWith(`WARNING: ${id}: a guard task (`))) out.push(mn);
     return [...new Set(out)];
   } catch {
     return []; // error-ignored: advice lines; the edit is already saved

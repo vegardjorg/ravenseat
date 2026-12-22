@@ -102,12 +102,19 @@ describe('TASKQ-HINTS-1: the mirror-file hint', () => {
       { owned: [`${O}lib/batchMerge.js`], missing: [`${O}merge-track.mjs`, `${O}cli/merge/mergeSteps.mjs`], why: expect.any(String) },
     ]);
   });
+  it('autonomi-RV14: hooks.json names the queue settings and setupSources.js, and setupSources.js names hooks.json', () => {
+    expect(OH.mirrorHints({ id: 'M6', owned_files: ['plugin/hooks/hooks.json'] })[0].missing).toEqual([
+      'plugin/settings.queue.json',
+      `${O}lib/setupSources.js`,
+    ]);
+    expect(OH.mirrorHints({ id: 'M6', owned_files: [`${O}lib/setupSources.js`] })[0].missing).toEqual(['plugin/hooks/hooks.json']);
+  });
   it('failure path: no hint when the other side is owned, read, shared or inside an owned folder', () => {
     const own = [`${O}cli/tasks.mjs`];
     expect(OH.mirrorHintLine({ id: 'M3', owned_files: [...own, `${O}cli/taskEdit.mjs`] })).toBeNull();
     expect(OH.mirrorHintLine({ id: 'M3', owned_files: own, reads: [`${O}cli/taskEdit.mjs`] })).toBeNull();
     expect(OH.mirrorHintLine({ id: 'M3', owned_files: own, shared_patch: [`${O}cli/`] })).toBeNull();
-    expect(OH.mirrorHintLine({ id: 'M3', owned_files: [O] })).toBeNull();
+    expect(OH.mirrorHintLine({ id: 'M3', owned_files: [O, 'plugin/hooks/'] })).toBeNull();
     expect(OH.mirrorHintLine({ id: 'M3', owned_files: ['src/other.ts'] })).toBeNull();
   });
   it('names vitest.config.mjs for a new RAVENSEAT_/QUEUE_/CLAUDE_ variable, not for one only mentioned', () => {
@@ -160,6 +167,16 @@ describe('TASKQ-HINTS-1: the direct test importers', () => {
   it('resolves the specifier, so a similar name is no importer; quiet without readers or for a mechanical add', () => {
     expect(OH.importsFile('tests/other.test.ts', tree['tests/other.test.ts'], 'lib/plan.js')).toBe(false);
     expect(OH.importsFile('lib/__tests__/flow.test.ts', tree['lib/__tests__/flow.test.ts'], 'lib/plan.js')).toBe(true);
+    // autonomi-RV14: a mock call and require.resolve name the module too.
+    for (const text of [
+      "vi.mock('../lib/plan.js', () => ({}))",
+      "vi.doMock('../lib/plan')",
+      "await vi.importActual<typeof P>('../lib/plan.js')",
+      "jest.mock('../lib/plan.js')",
+      "require.resolve('../lib/plan.js')",
+    ])
+      expect(OH.importsFile('tests/m.test.ts', text, 'lib/plan.js'), text).toBe(true);
+    expect(OH.importsFile('tests/m.test.ts', "note.mock('../lib/plan.js')", 'lib/plan.js')).toBe(false);
     expect(OH.testImporterLine(o, {})).toBeNull();
     expect(OH.testImporterLine({ ...o, added_by: 'ci watch' }, { readText, filesWith })).toBeNull();
     expect(OH.testImporterLine({ ...o, reads: ['tests/', 'lib/__tests__/'] }, { readText, filesWith })).toBeNull();

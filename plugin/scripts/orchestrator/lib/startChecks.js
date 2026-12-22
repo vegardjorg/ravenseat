@@ -1203,12 +1203,28 @@ function guardWordLine(task, { lite = false, proposal = false } = {}) {
 const SPLIT_MAX_POINTS = 5;
 const SPLIT_MAX_FILES = 8;
 const CONTENT_HEADING = /^\s*#{1,6}\s+content\b/i;
+/** Sections whose numbered lines are checks or background, not content points. */
+const OTHER_HEADING =
+  /^\s*#{1,6}\s+(?:tests?|failure paths?|acceptance|done|gates?|rules?|background|context|why|reads?|sources?|must not|out of scope|not in)\b/i;
 
-/** The numbered points of the mission's "## Content" section (the whole mission without one), top level only. Pure. */
+/** `lines` without the OTHER_HEADING sections (each ends at the next heading of the same or a higher level). */
+function withoutOtherSections(lines) {
+  let skip = 0;
+  return lines.filter((l) => {
+    const level = l.match(/^\s*(#{1,6})\s/)?.[1].length ?? 0;
+    if (level && (!skip || level <= skip)) skip = OTHER_HEADING.test(l) ? level : 0;
+    return !skip;
+  });
+}
+
+/**
+ * The numbered points of the mission's "## Content" section, top level only. Without that section: of the whole mission
+ * except its test, failure path, acceptance and background sections. Pure.
+ */
 function contentPoints(text) {
   const lines = String(text ?? '').split(/\r?\n/);
   const at = lines.findIndex((l) => CONTENT_HEADING.test(l));
-  let part = lines;
+  let part = at >= 0 ? lines : withoutOtherSections(lines);
   if (at >= 0) {
     const level = lines[at].trim().match(/^#+/)[0].length;
     const end = lines.findIndex((l, i) => i > at && /^\s*#{1,6}\s/.test(l) && l.trim().match(/^#+/)[0].length <= level);
