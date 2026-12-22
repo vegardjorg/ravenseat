@@ -17,6 +17,10 @@
 //     blank lines becomes one; vitest's long separator rules shrink to three marks (their [i/n] or title stays).
 // Everything else (lint errors, a crash, a stack) is kept as it is.
 //
+// OUT-TRIM-CAP-1: with many failures the FAIL blocks together stop at BLOCKS_TOTAL_MAX bytes: the first ones stay in full,
+// every later one keeps its name line(s), and one line says how many and where their blocks are. The error list stops at
+// ERRORS_MAX unique lines and says how many more the full log holds. Only with a log file: without one nothing is cut.
+//
 // TRIM-GENERIC-1: an unknown runner's output (pytest, cargo test, go test, tsc, a build: no vitest or node:test mark)
 // above GENERIC_MAX bytes gets error slices: the first and last lines, every line that names an error, failure, panic,
 // traceback, exception or fatal (case-insensitive) with GENERIC_CONTEXT lines around it, a `[... n lines left out ...]`
@@ -34,6 +38,10 @@ const path = require('node:path');
 
 /** A FAIL block keeps at most this many lines (its header and first error lines always stay). */
 const BLOCK_MAX = 40;
+/** OUT-TRIM-CAP-1: all FAIL blocks together; the blocks after this many bytes are printed by name only. */
+const BLOCKS_TOTAL_MAX = 16 * 1024;
+/** OUT-TRIM-CAP-1: the deduplicated error list prints at most this many unique lines. */
+const ERRORS_MAX = 30;
 /** An error line in the deduplicated list is cut at this many characters. */
 const ERROR_MAX = 300;
 /** Log files of earlier runs older than this are removed when a new one is made. */
@@ -65,8 +73,12 @@ const ANSI = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b
 const PASS = /^\s*(?:✓|√|✔)\s/;
 /** vitest's FAIL header of one failed test or suite: ` FAIL  file > suite > test`. */
 const FAIL_HEAD = /^\s*FAIL\s+(\S.*)$/;
+/** A line inside a FAIL block that names a failed test of its own (jest's bullet, a cross mark, go test). */
+const INNER_NAME = /^\s*(?:●|✕|×|--- FAIL:)\s*\S/;
 /** A separator line: vitest's long rule, optionally with [i/n] or a title (Failed Tests 3). */
 const RULE = /^\s*⎯{3,}/;
+/** The separator after one FAIL block: a rule with nothing but its [i/n]. */
+const BLOCK_END = /^\s*⎯+\[\d+\/\d+\]⎯*\s*$/;
 /** vitest's console block header. */
 const CONSOLE_HEAD = /^\s*(?:stdout|stderr)\s+\|\s+(.+)$/;
 /** vitest's RUN header line. */
@@ -391,7 +403,12 @@ function trim(text, { exitCode = null, logPath = null, blockMax = BLOCK_MAX } = 
   const summary = [];
   let dropped = 0;
   let inConsole = null; // null, or { keep: boolean }
-  let inFail = null; // null, or { n: number, cut: number }
+  let inFail = null; // null, or { n: number, cut: number, lines: string[] }
+  // OUT-TRIM-CAP-1: bytes of the FAIL blocks printed so far, where the names start in `out` (-1: every block is whole so
+  // far), and how many blocks are there by name only.
+  let failBytes = 0;
+  let namesAt = -1;
+  let byName = 0;
   let inSummary = false; // after vitest's Test Files line, until a line that is not a summary line
   // The deduplicated error list: error lines of what is kept, and of the cut tail of a long FAIL block (never of a
   // dropped console block of a passing test, which may log errors on purpose).
@@ -405,11 +422,22 @@ function trim(text, { exitCode = null, logPath = null, blockMax = BLOCK_MAX } = 
   };
   const keep = (l) => {
     note(l);
-    out.push(l);
+    (inFail ? inFail.lines : out).push(l);
   };
   const closeFail = () => {
-    if (inFail?.cut) out.push(`  ... ${inFail.cut} more lines of this block in the full log`);
+    if (!inFail) return;
+    const { cut, lines: block } = inFail;
     inFail = null;
+    if (cut) block.push(`  ... ${cut} more lines of this block in the full log`);
+    failBytes += Buffer.byteLength(block.join('\n'));
+    // The first block is always whole (BLOCK_MAX lines); from the first one over the limit on, only names.
+    if (namesAt < 0 && logPath && failBytes > BLOCKS_TOTAL_MAX && out.some((l) => FAIL_HEAD.test(l))) namesAt = out.length;
+    if (namesAt < 0) {
+      out.push(...block);
+      return;
+    }
+    byName++;
+    out.push(...block.filter((l) => FAIL_HEAD.test(l) || INNER_NAME.test(l)));
   };
 
   for (let i = 0; i < lines.length; i++) {
@@ -452,10 +480,12 @@ function trim(text, { exitCode = null, logPath = null, blockMax = BLOCK_MAX } = 
     }
     if (FAIL_HEAD.test(l)) {
       closeFail();
-      inFail = { n: 0, cut: 0 };
+      inFail = { n: 0, cut: 0, lines: [] };
     } else if (inFail && RULE.test(l)) {
       closeFail();
     }
+    // The [i/n] rule and the blank line after a block that is there by name only.
+    if (namesAt >= 0 && !inFail && (BLOCK_END.test(l) || (l.trim() === '' && FAIL_HEAD.test(out[out.length - 1] ?? '')))) continue;
     if (inFail) {
       inFail.n++;
       if (inFail.n > blockMax) {
@@ -468,6 +498,12 @@ function trim(text, { exitCode = null, logPath = null, blockMax = BLOCK_MAX } = 
     keep(l);
   }
   closeFail();
+  if (namesAt >= 0)
+    out.splice(
+      namesAt,
+      0,
+      `... the next ${byName} failures by name only (the FAIL blocks above fill the limit of ${BLOCKS_TOTAL_MAX / 1024} KB); their blocks are in the full log: ${logPath}`,
+    );
 
   // A run of blank lines becomes one; no blank lines at the start or end.
   const body = [];
@@ -482,6 +518,7 @@ function trim(text, { exitCode = null, logPath = null, blockMax = BLOCK_MAX } = 
   if (generic) {
     body.splice(0, body.length, ...generic.lines);
     dropped = generic.left;
+    byName = 0;
   }
 
   const errors = [...counts].map(([line, count]) => ({ line, count }));
@@ -489,7 +526,8 @@ function trim(text, { exitCode = null, logPath = null, blockMax = BLOCK_MAX } = 
   const parts = [];
   if (exitCode !== null && exitCode !== undefined) parts.push(`command exit ${exitCode}`);
   parts.push(...summary);
-  if (failNames.length) parts.push(`${failNames.length} FAIL block${failNames.length === 1 ? '' : 's'} above`);
+  const whole = failNames.length - byName;
+  if (failNames.length) parts.push(`${whole} FAIL block${whole === 1 ? '' : 's'} above${byName ? `, ${byName} more by name` : ''}`);
   if (dropped) parts.push(`${dropped} passing or noise lines left out`);
   parts.push(logPath ? `full log: ${logPath} (--verbose prints it all)` : 'run with --verbose for the full output');
   const summaryLine = `ravenseat heavy: ${parts.join('; ')}`;
@@ -499,7 +537,10 @@ function trim(text, { exitCode = null, logPath = null, blockMax = BLOCK_MAX } = 
   if (errors.length) {
     const total = errors.reduce((n, e) => n + e.count, 0);
     text2.push(`Errors (${errors.length} unique of ${total}):`);
-    for (const e of errors) text2.push(`  ${e.count > 1 ? `${e.count}x ` : ''}${e.line}`);
+    const shown = logPath ? errors.slice(0, ERRORS_MAX) : errors;
+    for (const e of shown) text2.push(`  ${e.count > 1 ? `${e.count}x ` : ''}${e.line}`);
+    const more = errors.length - shown.length;
+    if (more) text2.push(`  ... ${more} more unique error${more === 1 ? '' : 's'} in the full log: ${logPath}`);
     text2.push('');
   }
   text2.push(summaryLine);
