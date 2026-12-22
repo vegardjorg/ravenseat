@@ -353,7 +353,7 @@ What these tests cannot show, or show to be weak. Read this before you trust the
   EX-S18). One exception, so one chat line from the owner is enough: a
   `resolve`, `decide`, `plan`, `catalog`, `approve`, `continue`, `edit` or `limit` call with `--by owner` (or
   `--set-by owner`) that carries the owner's chat line in `--owner-said` passes without the guard's question, but only
-  when that line is the owner's latest message in the session transcript word for word (after trim and whitespace
+  when that line is the owner's latest message in the session transcript word for word (after case, punctuation and whitespace
   folding), and never for an away mode line (`ask-<n>`). A `decide --apply <file>` passes only when it is bound to the
   file by `--digest` and the line or the `--reading` names every id in the file; unbound or with an unnamed id it keeps
   its question. It never passes `--apply-recommended` without one readable `--ids` list, nor an `edit` that grants a
