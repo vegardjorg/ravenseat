@@ -86,14 +86,18 @@ function queueKnows(call, id) {
 const DOTTED = /^[A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)*(?:\.[A-Za-z0-9_-]+)+$/;
 
 /**
- * OWNER-LINE-PLAIN-1 r1: does the queue know this dotted word as an id of its own (idWords then keeps it whole), so
- * X-1.write names neither X-1.read nor X-1? Looked up only when a part of the word could name one of ids (the ids the
- * caller looks for), so the file names of a long line cost no queue read.
+ * OWNER-LINE-PLAIN-1 r1: is this dotted word an id of its own (idWords then keeps it whole), so X-1.write names neither
+ * X-1.read nor X-1? r3: yes when its head is the head of one of ids (the ids the caller looks for), also when the queue
+ * no longer holds it (archived, mistyped); else only when a later part could name one of ids and the queue knows the
+ * word, so the file names of a long line cost no queue read.
  */
 function wholeIds(call, ids) {
   if (typeof call?.knownId !== 'function' || !ids?.length) return null;
   const heads = new Set(ids.map((id) => String(id).toLowerCase().split('.')[0]));
-  return (word) => word.toLowerCase().split('.').some((p) => heads.has(p)) && queueKnows(call, word);
+  return (word) => {
+    const parts = word.toLowerCase().split('.');
+    return heads.has(parts[0]) || (parts.some((p) => heads.has(p)) && queueKnows(call, word));
+  };
 }
 
 /** OWNER-LINE-PLAIN-1: those of ids that neither the line nor the call's reading names. */
@@ -346,12 +350,13 @@ function isBareAssent(text) {
 /**
  * HF-FLOW-C: the id words a text names as written (upper case: T-12, KS-S5-REST-1), lower-cased. Prose ("follow-up") is
  * no id. OWNER-LINE-PLAIN-1 r1: with the call and its ids, a dotted word the queue knows as an id counts too (wholeIds).
+ * r3: one the queue does not know (T-12.md, an archived T-12.write) is no id here, neither T-12 nor another one.
  */
 function askedIds(text, call = null, ids = []) {
   const out = new Set();
   const whole = wholeIds(call, ids);
   for (const w of String(text ?? '').split(/[^A-Za-z0-9_.-]+/).flatMap((x) => idWords(x, whole))) {
-    const known = w.includes('.') && !ID_TOKEN.test(w);
+    const known = w.includes('.') && !ID_TOKEN.test(w) && queueKnows(call, w);
     if (known || /^[A-Z][A-Z0-9_]*(?:-[A-Z0-9_]+)+(?:\.[A-Za-z0-9_]*\d[A-Za-z0-9_]*)*$/.test(w)) out.add(w.toLowerCase());
   }
   return out;

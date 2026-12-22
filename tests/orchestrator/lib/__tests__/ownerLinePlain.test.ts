@@ -18,6 +18,7 @@ const OB = require(`${LIB}/opsBatch.js`);
 const OC = require(`${LIB}/approval/ownerCall.js`);
 const PG = require(`${LIB}/pushGuard.js`);
 const ND = require(`${LIB}/noDialog.js`);
+const SL = require(`${LIB}/secretLiterals.js`);
 
 const R = 'raven' + 'seat';
 type F = { decision?: string; reason: string; rule?: string } | null;
@@ -150,6 +151,20 @@ describe('a dotted id the queue knows is one word wherever names are matched', (
     expect(run(resolve('X-1', 'Yes'), yes).notes).toContain('names what it acts on');
   });
 
+  // Fix round 3: X-1.gone is a sibling the queue no longer holds (archived, or mistyped).
+  it('a dotted sibling the queue does not hold names neither the dotted id nor its base id', () => {
+    for (const id of ['X-1', 'X-1.read']) {
+      const { f } = run(apply(answers([id]), 'Ja til X-1.gone'), o('Ja til X-1.gone'));
+      expect(f?.decision, id).toBe('ask');
+      expect(f!.reason, id).toContain(`names ${id.toUpperCase()}: add --reading`);
+      expect(run(resolve(id, 'Ja til X-1.gone'), o('Ja til X-1.gone')).notes, id).toContain('names what it acts on');
+    }
+    const asked = (text: string) => o({ text: 'Yes', key: 'k', asked: text });
+    expect(run(resolve('X-1', 'Yes'), asked('Take the recommended choice for X-1.gone?')).notes).toContain('names what it acts on');
+    // A file named after the task is no other id: the yes still answers X-1.
+    expect(run(resolve('X-1', 'Yes'), asked('Take the recommended choice for X-1? See changelog.d/X-1.md.')).notes).toBe('');
+  });
+
   it('a FILE GRANT behind a dotted id is not marked by a line on its sibling', () => {
     const grant = { choices: ['Add', 'No'], actions: { Add: { task: 'T-1', addFiles: ['plugin/hooks/hooks.json'] } } };
     const on = (line: string) => run(resolve('X-1.read', line), o(line, grant)).f;
@@ -209,13 +224,15 @@ describe('acceptance 3: only the whole owner message counts, and a part of it is
   const single = (said: string) => `${R} resolve A-1 --choice 1 --by owner --owner-said "${said}"`;
 
   /** The hold for a part quote as the hook writes it (approvals.dialog off, the default): never the owner's to answer. */
-  const heldPart = (command: string, line: string, extra: Record<string, unknown> = {}) => {
+  const NEXT =
+    'Read the whole message. Run the same call again with all of it, word for word, only if it says yes to this call, and follow any condition in it; if it is a no, a question or about something else, do not run it';
+  const heldPart = (command: string, line: string, extra: Record<string, unknown> = {}, why = "is only a part of the owner's message") => {
     const { f } = run(command, opts(line, extra));
     const h = ND.held(f?.decision, f?.reason, { cfg: {}, rule: f?.rule, env: {} }) as { decision: string; reason: string };
     expect(h.decision).toBe('deny');
-    expect(h.reason).toContain("is only a part of the owner's message");
-    expect(h.reason).toContain('run the same call again now with that whole message');
-    expect(h.reason).not.toMatch(/dialog|ask the owner|Wait for the answer/i);
+    expect(h.reason).toContain(why);
+    expect(h.reason).toContain(NEXT);
+    expect(h.reason).not.toMatch(/dialog|ask the owner|Wait for the answer|has answered already/i);
     return h.reason;
   };
 
@@ -224,7 +241,7 @@ describe('acceptance 3: only the whole owner message counts, and a part of it is
     ['a condition left out', COND, 'Ja til A-1'],
     ['a "not" left out', 'Du må ikke godkjenne A-1', 'godkjenne A-1'],
     ['a "not" on the line before', 'Ikke disse:\nA-1 og B-2', 'A-1 og B-2'],
-    ['a question', 'Skal vi ta A-1!?', 'Skal vi ta A-1'],
+    ['a question', 'Skal vi ta A-1 nå!?', 'Skal vi ta A-1'],
     ['one word', 'Ja til A-1 og B-2, resten venter', 'Ja'],
     ['other punctuation', 'Som anbefalt! Takk', 'Som anbefalt.'],
   ])('%s: held with the whole message, and that message then passes', (_name, line, said) => {
@@ -232,6 +249,39 @@ describe('acceptance 3: only the whole owner message counts, and a part of it is
     const whole = line.replace(/\s+/g, ' ');
     expect(heldPart(apply(file, said, 'A-1: yes'), line)).toContain(`The whole message: "${whole}"`);
     expect(run(apply(file, whole, 'A-1: yes'), opts(line)).f).toBeNull();
+  });
+
+  // Fix round 3: the message may be a no, so no hold says to just run again.
+  it.each([
+    ['a no', 'Ikke merge T-1 med --allow-guard', 'merge T-1 med --allow-guard'],
+    ['a question', 'Skal vi merge T-1 med --allow-guard?', 'merge T-1 med --allow-guard'],
+    ['one word', 'Ja, men bare B-2. Vent med T-1', 'Ja'],
+  ])('a merge override quoted from %s: the hold says to run it only if the whole message is a yes', (_name, line, said) => {
+    const reason = heldPart(`${R} merge T-1 --allow-guard --owner-said "${said}" --reading "T-1: merge because '${said}'"`, line);
+    expect(reason).toContain(`The whole message: "${line}"`);
+  });
+
+  it.each([
+    ['other punctuation', 'Som anbefalt', 'Som anbefalt.'],
+    ['other case', 'Ja til A-1', 'ja til a-1'],
+    ['a question mark left out', 'Ja til A-1?', 'Ja til A-1'],
+  ])('every word but %s: held as not word for word, never as a part', (_name, line, said) => {
+    const reason = heldPart(apply(answers(['A-1']), said, 'A-1: yes'), line, {}, "is not word for word the owner's message (the same words, with other punctuation or case)");
+    expect(reason).not.toContain('only a part');
+    expect(reason).toContain(`The whole message: "${line}"`);
+  });
+
+  it.each([
+    ['a dollar sign', 'Ja til A-1, maks $5. Takk', 'Ja til A-1, maks $5. Takk'],
+    ['a backslash', 'Ja til A-1 i C:\\temp\\x. Takk', 'Ja til A-1 i C:\\temp\\x. Takk'],
+    ['a dollar sign and quote marks', 'Ja til "A-1", don\'t use $(cat x). Takk', 'Ja til A-1 , don t use $(cat x). Takk'],
+    ['a leading @', '@bot ja til A-1. Takk', '@bot ja til A-1. Takk'],
+  ])('a message with %s is printed for single quotes, and passes in them as printed', (_name, line, shown) => {
+    const file = answers(['A-1']);
+    const reason = heldPart(apply(file, 'Takk', 'A-1: yes'), line);
+    expect(reason).toContain(`The whole message (quote it in single quotes, its own quote marks left out, because it holds a $, a \\ or a leading @): '${shown}'`);
+    const whole = apply(file, 'SAID', 'A-1: yes').replace('"SAID"', () => `'${shown}'`);
+    expect(run(whole, opts(line)).f).toBeNull();
   });
 
   it('the printed message can be quoted as it stands when the owner used quote marks', () => {
@@ -253,16 +303,32 @@ describe('acceptance 3: only the whole owner message counts, and a part of it is
     const reason = heldPart(apply(answers(['A-1']), 'Ja til A-1'), { text: long, key: 'k', at } as never, { now: at + 60_000 });
     expect(reason).toContain("read all of it in this session's chat, the owner's message of 03:15 UTC that starts \"Ja til A-1.");
     expect(reason).not.toContain('The whole message: "');
+    expect(reason).not.toContain('single quotes');
+    expect(heldPart(apply(answers(['A-1']), 'Ja til A-1'), `${long}, maks $5`)).toContain('(quote it in single quotes');
     const secret = `ghp_${'a1B2'.repeat(9)}`;
     const masked = heldPart(apply(answers(['A-1']), 'Ja til A-1'), `Ja til A-1. Token: ${secret}`);
     expect(masked).not.toContain(secret);
     expect(masked).toContain("read all of it in this session's chat");
   });
 
+  it('a project secret with a quote mark in it is redacted as the owner wrote it, before quote marks are changed', () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, '.env'), 'DB_PASSWORD=fake-ab"cd`ef\n');
+    SL.reset({ mainTree: dir, enabled: true });
+    try {
+      const reason = heldPart(apply(answers(['A-1']), 'Ja til A-1'), 'Ja til A-1. Passord: fake-ab"cd`ef');
+      expect(reason).not.toMatch(/fake-ab|cd.ef/);
+      expect(reason).toContain("read all of it in this session's chat");
+    } finally {
+      SL.reset();
+    }
+  });
+
   it('approvals.ownerLine ask keeps the question the owner chose, with the whole message in it', () => {
     const { f } = run(apply(answers(['A-1']), 'Ja til A-1'), opts(COND, { ownerLineMode: 'ask' }));
     expect(f?.decision).toBe('ask');
-    expect(f!.reason).toContain(`only a part of the owner's message: run the same call again with all of it. The whole message: "${COND}"`);
+    expect(f!.reason).toContain("its --owner-said is only a part of the owner's message");
+    expect(f!.reason).toContain(`${NEXT}. The whole message: "${COND}"`);
   });
 
   it('one reversible answer on a part still runs, as on main: recorded as unverified, and the note prints the whole message', () => {
@@ -271,6 +337,7 @@ describe('acceptance 3: only the whole owner message counts, and a part of it is
     expect(passed(f)).toBe(true);
     expect(rows).toMatchObject([{ said: 'Ja til A-1', owner_said_unverified: true }]);
     expect(notes).toContain(`The whole message: "${COND}"`);
+    expect(notes).toContain('if it is a no, a question or about something else, this call should not have run, so undo it and tell the owner');
     expect(notes).not.toMatch(/dialog|ask the owner/i);
   });
 
@@ -327,6 +394,21 @@ describe('acceptance 4: a hold names its real cause and one next step', () => {
     expect(reason).toMatch(cause);
     expect(reason).toMatch(next);
     expect(reason).not.toMatch(LACKS_IDS);
+  });
+
+  // Fix round 3: a `$` in double quotes was held as "no call an owner line can pass" (the word byhand).
+  it.each([
+    ['an answer file', (said: string) => apply(answers(['A-1', 'B-2']), said, 'A-1: yes, B-2: yes')],
+    ['one answer', (said: string) => `${R} resolve A-1 --choice 1 --by owner --owner-said "${said}"`],
+    ['a trust-setting call', (said: string) => `${R} surface accept --by owner --owner-said "${said}"`],
+    ['a merge override', (said: string) => `${R} merge T-1 --allow-guard --owner-said "${said}"`],
+  ])('%s with the whole message in double quotes and a $ in it: the hold names the $ and single quotes', (_name, call) => {
+    const line = 'Ja til A-1, B-2, T-1 og surface accept, maks $5';
+    const { f } = run(call(line), opts(line));
+    expect(passed(f)).toBe(false);
+    expect(f!.reason).toContain('its --owner-said holds a $ or a leading @ outside single quotes');
+    expect(f!.reason).toMatch(/if the message says yes to this call, run the same call with it in single quotes/i);
+    expect(f!.reason).not.toMatch(/their own terminal|not one of the owner's|names A-1|names what it acts on/);
   });
 
   it('no reading: the hold names the ids and the --reading to add', () => {
