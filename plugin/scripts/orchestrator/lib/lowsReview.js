@@ -18,7 +18,7 @@
 //     "inspection", which no auto-accept rule takes (lib/queueProposals.js hard rules). Only the owner's yes starts one.
 //
 // Pure: no file, no process. Used by: cli/finding.mjs (`finding lows --brief|--record`, the pulse line).
-// Tested in tests/orchestrator/lib/__tests__/lowFindings.test.ts and tests/orchestrator/__tests__/lowFindingsFlow.test.ts.
+// Tested in tests/orchestrator/lib/__tests__/lowFindings.test.ts and queueFindings.test.ts (the commands).
 // =============================================================
 'use strict';
 
