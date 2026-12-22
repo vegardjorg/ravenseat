@@ -772,7 +772,7 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
     expect((await harmlessIn('conv-user', outside, ['file://%zz'])).answers).toEqual(passes); // no queue project: nothing is decided
   });
 
-  it.runIf(process.platform === 'win32')('Windows: /c/x and /c:/x are C:/x for the cwd, a path and a Cwd argument, and a drive root is no other folder', async () => {
+  it.runIf(process.platform === 'win32')('Windows: /c/x and /c:/x are C:/x for the cwd, a path and a Cwd argument', async () => {
     fs.writeFileSync(path.join(root, 'data', 'board.key'), 'fake-key');
     const rest = root.slice(2).replace(/\\/g, '/');
     const drive = root[0].toLowerCase();
@@ -786,16 +786,12 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
         expect((await ask(hostWith(), 'conv-track', tool, args, form)).reason, `${form} ${tool}`).toContain('the stored board key');
       }
     }
-    // The drive root names no project, whatever folder this process is in.
-    const before = process.cwd();
-    process.chdir(root);
-    try {
-      for (const at of [`${root.slice(0, 2)}\\`, `/${drive}`]) {
-        expect((await harmlessIn('conv-user', at, [])).entered, at).toEqual([]);
-      }
-    } finally {
-      process.chdir(before);
-    }
+  });
+
+  // This process runs in a queue project (this repository), which `C:` without a slash would name.
+  it.runIf(process.platform === 'win32')('Windows: a drive root is not the folder this process is in', async () => {
+    const drive = process.cwd().slice(0, 2);
+    for (const at of [`${drive}\\`, `/${drive[0].toLowerCase()}`]) expect((await harmlessIn('conv-user', at, [])).entered, at).toEqual([]);
   });
 
   it('a switched branch in any folder under .claude/worktrees never makes the run the main session (security#2 M1)', async () => {
