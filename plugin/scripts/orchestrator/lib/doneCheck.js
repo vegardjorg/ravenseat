@@ -761,6 +761,11 @@ function closedRoundLine(ids, status) {
   return ids?.length ? `Closed ${ids.join(', ')} (system: task ${status}, no round needed).` : null;
 }
 
+/** The line resume prints for the round questions withdrawRoundQuestions took away, or null. */
+function withdrawnRoundLine(ids) {
+  return ids?.length ? `Withdrew ${ids.join(', ')} (the owner allowed the round another way, no answer needed).` : null;
+}
+
 /** if_yes and if_no of a stuck-task question: the commands each answer leads to. */
 function stuckLines(id, questionId) {
   return {
@@ -864,6 +869,7 @@ module.exports = {
   reopenRoundQuestions,
   withdrawRoundQuestions,
   closedRoundLine,
+  withdrawnRoundLine,
   capQuestion,
   STUCK_CHOICES,
   stuckLines,

@@ -260,5 +260,6 @@ describe('queue.mjs receive, resume and merge with a done command', () => {
     // ---- 5. null removes the field ----
     expect(run('edit', 'A', '--json', JSON.stringify({ done_when: null, max_fix_rounds: null }), '--by', 'owner').code).toBe(0);
     expect('done_when' in find()).toBe(false);
-  });
+    // One long flow of many queue.mjs processes: 54 s alone on Windows, so the shared 60 s limit is too close.
+  }, 180_000);
 });

@@ -665,6 +665,7 @@ const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),
  * in the same process (receiveEvidence) keeps the claim it already holds.
  */
 const claimedHere = new Set();
+const refusedNoted = new Set();
 export function claimReceive(id) {
   if (claimedHere.has(String(id))) return;
   const dir = path.join(FOLDER, 'receive-claims');
@@ -699,11 +700,22 @@ export function claimReceive(id) {
       if (staleClaimStopped(id, held, tip, alive)) return true;
       return alreadyReceiving(id, held);
     },
+    // Once per receive: receiveEvidence claims again, and may get the claim then.
+    onRefused: ({ file: refused, code }) => {
+      if (refusedNoted.has(String(id))) return;
+      refusedNoted.add(String(id));
+      console.log(
+        `NOTE: ${id}'s receive claim could not be read (${code}): ${refused}. This receive goes on without a claim, so ` +
+          `another receive of ${id} may be running at the same time.`,
+      );
+    },
   });
 }
 
 /** The number of times claimFile tries to take a claim before the receive goes on unclaimed. */
 export const CLAIM_TRIES = 3;
+/** The number of reads of a claim the disk refuses to read before the receive goes on unclaimed, with one NOTE. */
+export const REFUSED_TRIES = 10;
 /** An unreadable claim older than this (ms) was left by a receive that died before it wrote it: it is taken over. */
 export const UNREADABLE_STALE_MS = 30_000;
 
@@ -716,12 +728,14 @@ export const UNREADABLE_STALE_MS = 30_000;
  * than UNREADABLE_STALE_MS is never removed: a receive that has just created its claim may not have written it yet, so
  * deleting it let two receives run. It is read again after a short wait (`wait(ms)`). An older one (`age(file)` in ms)
  * was left by a receive killed before its write: it is removed and taken over like a dead holder's. One the disk refuses to
- * read (EBUSY, EPERM, EMFILE) may be a live receive's, so it is retried and never removed at any age (merge's
- * receiveRunningStop names it). After the last try the receive goes on unclaimed, as before.
+ * read (EBUSY, EPERM, EMFILE) may be a live receive's, so it is retried (REFUSED_TRIES, not counted in `tries`) and never
+ * removed at any age; still refused: onRefused({ file, code }), so the caller names it (merge's receiveRunningStop does
+ * too). After the last try the receive goes on unclaimed, as before.
  * @returns {'claimed'|'unclaimed'}
  */
-export function claimFile(file, body, { alive, onClaimed = () => {}, onLive = () => false, read = (f) => fs.readFileSync(f, 'utf8'), wait = sleepSync, tries = CLAIM_TRIES, age = (f) => Date.now() - fs.statSync(f).mtimeMs, lockAge = (f) => Date.now() - fs.statSync(f).mtimeMs, lockWrite = (f, text) => fs.writeFileSync(f, text, { flag: 'wx' }) } = {}) {
+export function claimFile(file, body, { alive, onClaimed = () => {}, onLive = () => false, onRefused = () => {}, read = (f) => fs.readFileSync(f, 'utf8'), wait = sleepSync, tries = CLAIM_TRIES, age = (f) => Date.now() - fs.statSync(f).mtimeMs, lockAge = (f) => Date.now() - fs.statSync(f).mtimeMs, lockWrite = (f, text) => fs.writeFileSync(f, text, { flag: 'wx' }) } = {}) {
   const takeover = { lockAge, lockWrite };
+  let refusals = 0;
   for (let i = 0; i < tries; i++) {
     try {
       fs.writeFileSync(file, body, { flag: 'wx' });
@@ -739,8 +753,15 @@ export function claimFile(file, body, { alive, onClaimed = () => {}, onLive = ()
       // A claim removed since the write failed: the next exclusive write decides.
       if (e?.code === 'ENOENT') continue;
       if (raw === null) {
-        // The disk refused the read (EBUSY, EPERM, EMFILE): the claim may be a live one, so its age is not asked.
-        if (i < tries - 1) wait(25 * (i + 1));
+        // The disk refused the read (EBUSY, EPERM, EMFILE): the claim may be a live one, so its age is not asked. It has
+        // its own, longer count (about 1.1 s in all), so a short lock on the file does not let a second receive run.
+        refusals++;
+        if (refusals >= REFUSED_TRIES) {
+          onRefused({ file, code: e?.code ?? 'unknown' });
+          return 'unclaimed';
+        }
+        wait(Math.min(25 * refusals, 200));
+        i--;
         continue;
       }
       held = null;

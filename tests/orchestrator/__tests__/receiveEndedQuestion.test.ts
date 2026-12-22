@@ -389,6 +389,45 @@ describe('CLW-2: receive takes a class U report with no commits', () => {
   });
 });
 
+// SMALL-PACK-2212 (reviewer-tests M1): every red receive records its own commit count, so merge never reads the count of
+// an earlier round. The red done command is pinned in queueDoneCheck.test.ts; these are the other two red paths.
+describe('a red receive replaces the commit count of an earlier round', () => {
+  /** A running task with one commit, a count left by an earlier round, and a DONE report. */
+  const stale = (config: Record<string, unknown>, report: string) => {
+    const p = project([task('A')], config);
+    p.run(['start', 'A']);
+    p.branch('A');
+    p.patch('A', (o) => {
+      o.received_commits = 7;
+    });
+    p.report('A', report);
+    return p;
+  };
+  const openNote = (p: ReturnType<typeof stale>) =>
+    (p.find('A').blocks as { code: string; to?: string; note?: string }[]).find((b) => !b.to && b.code === 'gate-red')?.note;
+
+  it('red quick gates; a claim the disk refuses to read gives one NOTE and no stop (reviewer-security L1)', () => {
+    const p = stale({ gates: { quick: ['node -e "process.exit(1)"'] } }, RESULT('A'));
+    // A folder where the claim file belongs: it is there, and no read of it succeeds, on every system. The test project
+    // sets no projectName, so the config's default names the claim (as receiveChecks.test.ts).
+    const claim = path.join(p.folder, 'receive-claims', 'theProject--A.json');
+    fs.mkdirSync(claim, { recursive: true });
+    const r = p.run(['receive', 'A']);
+    expect(openNote(p), r.error + r.out).toContain('quick gates red at receive');
+    expect(p.find('A')).toMatchObject({ status: 'review', received_commits: 1 });
+    const notes = r.out.split('\n').filter((l) => l.startsWith('NOTE') && l.includes(claim));
+    expect(notes, r.out).toHaveLength(1);
+    expect(fs.existsSync(claim)).toBe(true);
+  });
+
+  it('owner questions that are not registered', () => {
+    const p = stale({}, `${RESULT('A').replace('ownerQuestions=0', 'ownerQuestions=1')}\n\n## Owner questions\n\n- Should it also cover PowerShell?`);
+    const r = p.run(['receive', 'A']);
+    expect(openNote(p), r.error + r.out).toContain('owner questions not registered at receive');
+    expect(p.find('A')).toMatchObject({ status: 'review', received_commits: 1 });
+  });
+});
+
 // DELIVERY-KIND-1: the same through the real CLI for the task's delivery field. The rules are unit tested in
 // lib/__tests__/receiveReportDelivery.test.ts and taskFields.test.ts.
 describe('DELIVERY-KIND-1: the delivery field through the CLI', () => {

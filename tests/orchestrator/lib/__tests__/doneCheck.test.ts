@@ -419,6 +419,13 @@ describe('the round questions of a closed task (FIXCAP-ANSWERED-1)', () => {
     expect(L.closedRoundLine(null, 'cancelled')).toBeNull();
   });
 
+  it('withdrawnRoundLine names the withdrawn ids; nothing withdrawn gives no line', () => {
+    const L = DC as unknown as { withdrawnRoundLine: (ids: string[] | null) => string | null };
+    expect(L.withdrawnRoundLine(['A.fixcap1', 'A.plateau2'])).toBe('Withdrew A.fixcap1, A.plateau2 (the owner allowed the round another way, no answer needed).');
+    expect(L.withdrawnRoundLine([])).toBeNull();
+    expect(L.withdrawnRoundLine(null)).toBeNull();
+  });
+
   it('systemClosedRounds: after an undone cancel the round counts as not asked, an owner answer does not', () => {
     const RS = DC as unknown as { systemClosedRounds: (q: Queue, o: object) => string[] };
     const q = open();

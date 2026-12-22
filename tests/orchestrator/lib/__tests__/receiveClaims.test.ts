@@ -327,6 +327,7 @@ describe('claimFile: the receive claim (AUD-B6-5)', () => {
       const file = claimPath();
       fs.writeFileSync(file, live);
       const waits: number[] = [];
+      const refused: object[] = [];
       const out = RC2.claimFile(file, mine, {
         alive: () => true,
         age: () => RC2.UNREADABLE_STALE_MS + 1,
@@ -334,11 +335,41 @@ describe('claimFile: the receive claim (AUD-B6-5)', () => {
           throw Object.assign(new Error('refused'), { code });
         },
         wait: (ms: number) => waits.push(ms),
+        onRefused: (x: object) => refused.push(x),
       });
       expect(out, code).toBe('unclaimed');
       expect(fs.readFileSync(file, 'utf8'), code).toBe(live);
-      expect(waits, code).toHaveLength(RC2.CLAIM_TRIES - 1);
+      // Longer than for a half written claim, but it ends: about a second in all.
+      expect(waits, code).toHaveLength(RC2.REFUSED_TRIES - 1);
+      expect(waits.reduce((a, b) => a + b, 0), code).toBe(1100);
+      expect(refused, code).toEqual([{ file, code }]);
       expect(fs.readdirSync(path.dirname(file)), code).toEqual([path.basename(file)]);
+    }
+  });
+
+  it('a refused read that clears before the last try is judged then, with no NOTE', async () => {
+    const RC2 = await load();
+    for (const [live, want] of [[true, 'live holder'], [false, 'claimed']] as const) {
+      const file = claimPath();
+      fs.writeFileSync(file, JSON.stringify({ pid: 999999, id: 'A' }));
+      const refused: object[] = [];
+      let n = 0;
+      const take = () =>
+        RC2.claimFile(file, mine, {
+          alive: () => live,
+          onLive: () => {
+            throw new Error('live holder');
+          },
+          read: (f: string) => {
+            if (++n < RC2.REFUSED_TRIES) throw Object.assign(new Error('refused'), { code: 'EBUSY' });
+            return fs.readFileSync(f, 'utf8');
+          },
+          wait: () => {},
+          onRefused: (x: object) => refused.push(x),
+        });
+      if (live) expect(take).toThrow(want);
+      else expect(take()).toBe(want);
+      expect(refused).toEqual([]);
     }
   });
 
