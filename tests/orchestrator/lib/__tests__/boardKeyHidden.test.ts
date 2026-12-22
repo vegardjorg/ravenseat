@@ -11,6 +11,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -325,6 +326,53 @@ describe('a taken board.port (U4, audit P1-2)', () => {
       expect(r.out).toMatch(/Port 65535 is in use/);
     } finally {
       h.close();
+      fs.writeFileSync(configFile(), '{}\n');
+    }
+  }, 90_000);
+});
+
+// BOARD-KEY-1: board.key through the real board; the unit side is queueBoardKey.test.ts.
+describe('board.key', () => {
+  it('persistent (default): a restarted board takes the key an open tab already has', async () => {
+    const first = await startBoard(env, root);
+    await stop(first);
+    const b = await startBoard(env, root);
+    try {
+      const state = await fetch(`${b.base}/api/state`, { headers: { 'x-queue-key': first.key! } });
+      expect(state.status).toBe(200);
+      expect((await fetch(`${b.base}/api/state`)).status).toBe(401);
+      expect((await (await fetch(`${b.base}/`)).text()).includes('data-board-key'), 'the page is marked').toBe(false);
+    } finally {
+      await stop(b);
+    }
+  }, 120_000);
+
+  it('off: the page and the API need no key, and a wrong Host or Origin is still refused', async () => {
+    fs.writeFileSync(configFile(), JSON.stringify({ board: { key: 'off' } }));
+    const b = await startBoard(env, root, { keyFile: false });
+    try {
+      const page = await (await fetch(`${b.base}/`)).text();
+      expect(page.includes('<html data-board-key="off" '), 'the page is marked').toBe(true);
+      expect((await fetch(`${b.base}/api/state`)).status).toBe(200);
+      const write = (origin: Record<string, string>) =>
+        fetch(`${b.base}/api/guidance`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', ...origin },
+          body: JSON.stringify({ mode: 'quiet' }),
+        });
+      expect((await write({ origin: 'http://evil.example' })).status).toBe(403);
+      expect((await write({})).status).toBe(403);
+      const wrongHost = await new Promise<number | undefined>((done, fail) => {
+        http
+          .get(`${b.base}/api/state`, { headers: { host: 'evil.example' } }, (r) => {
+            r.resume();
+            done(r.statusCode);
+          })
+          .on('error', fail);
+      });
+      expect(wrongHost).toBe(421);
+    } finally {
+      await stop(b);
       fs.writeFileSync(configFile(), '{}\n');
     }
   }, 90_000);
