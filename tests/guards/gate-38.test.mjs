@@ -48,11 +48,13 @@ function* sourceFiles(dir) {
 
 /**
  * An object key `style` (bare or quoted) followed by a colon, at the start of a line or after `{` or `,` (an object
- * literal), so a longer name (fontStyle:, styles:) and prose in a string ('menu style: the name') pass.
+ * literal), so a longer name (fontStyle:, styles:) and prose in a string ('menu style: the name') pass. The number
+ * format styles of Intl.NumberFormat ({ style: 'currency' }) are no CSS and pass too.
  */
-const STYLE_KEY = /(?:^|[{,])\s*(?:style|'style'|"style")\s*:(?!:)/;
-const SET_STYLE = /setAttribute\(\s*['"`]style['"`]/;
-const STYLE_ATTR = /\sstyle\s*=\s*\\?['"]/;
+const STYLE_KEY = /(?:^|[{,])\s*(?:style|'style'|"style")\s*:(?!:|\s*['"`](?:currency|percent|unit|decimal)['"`])/;
+// HTML attribute names have no case: setAttribute('STYLE') and <p STYLE="..."> are refused the same way.
+const SET_STYLE = /setAttribute\(\s*['"`]style['"`]/i;
+const STYLE_ATTR = /\sstyle\s*=\s*\\?['"]/i;
 
 /** The inline-style sites in `text`. Each: { line (1-based), text }. */
 function inlineStyleSites(text) {
@@ -77,6 +79,7 @@ test('reproduction: the original chain pill (graph.js:849 before BOARD-QA-1912-1
   ].join('\n');
   assert.deepEqual(inlineStyleSites(original), [{ line: 6, text: "style: 'display: none'," }]);
   assert.equal(inlineStyleSites("x.setAttribute('style', 'display:none');").length, 1);
+  assert.equal(inlineStyleSites("x.setAttribute('STYLE', 'display:none');").length, 1);
   assert.equal(inlineStyleSites("const a = el('div', { 'style': 'color: red' });").length, 1);
   assert.equal(inlineStyleSites('main.innerHTML = \'<p style="color:red">x</p>\';').length, 1);
 });
@@ -89,6 +92,7 @@ test('near misses pass: the hidden attribute, a class, CSSOM writes, longer key 
     "bar.style.setProperty('--w', `${w}%`);",
     "const t = { fontStyle: 'italic', styles: [], lineStyle: 1 };",
     "x.setAttribute('class', 'muted');",
+    "n.toLocaleString('en', { style: 'currency', currency: 'USD' });",
     '// no inline style: style: is refused by the CSP',
     " * el('p', { style: 'x' }) is refused",
     "const s = 'the B23 menu style: the name';",

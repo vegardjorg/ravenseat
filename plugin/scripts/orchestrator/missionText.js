@@ -7,7 +7,7 @@
 //
 //   makeQueueCommon(template, scratch, k, addendum) the shared part of the mission template (docs/queue/mission-template.md), filled for queue and
 //                                project (k = config(): projectName, baseBranch, gates, architectureRules) and for the
-//                                client (addendum = its missionAddendum function; the host's when it is left out)
+//                                client (addendum = its missionAddendum function; Claude's when it is left out)
 //   commitStyleSections(text, on)  keeps or drops the <!-- when: conventional --> sections (git.commitStyle, GITFLOW-2C)
 //   toolCatalog({ pkg, bin, cli })  the "Tools here" block (tc1, mission.toolCatalog), from package.json and .bin names
 //   fillClient(text, pieces, eol) fills the <CLIENT_*> placeholders from addendum.template
@@ -38,13 +38,11 @@ const HC = require('./lib/heavyCommand.js');
 
 const CLASSES = ['K', 'D', 'D+', 'U'];
 
-// The host's mission addendum (lib/hostSession.js hostClient, HN-10; today's Claude text when no other host is
-// recorded); a caller for another client passes its own adapter's missionAddendum. An unknown host id has no adapter:
-// the addendum is empty, so the <CLIENT_*> placeholders stay and make-queue-common.mjs warns about them.
-const defaultAddendum = (ctx) => {
-  const a = require('./lib/hostSession.js').hostClient();
-  return (typeof a?.missionAddendum === 'function' ? a.missionAddendum(ctx) : null) ?? {};
-};
+// The addendum of a task without a client (lib/clients/index.js worker: the default client, Claude), whatever the host is
+// (HOST-AUDIT-FIX-1). A mission is read by its worker, not by the host: commonArgs and make-queue-common.mjs pass no
+// client for a Claude task, and the host's text here gave Claude tracks Codex instructions under RAVENSEAT_HOST=codex. A
+// caller for another client passes its own adapter's missionAddendum.
+const defaultAddendum = (ctx) => require('./lib/clients/index.js').worker(null).missionAddendum(ctx);
 
 // Split/join, never String.replace (a replacement containing "$'" duplicates text).
 const swap = (s, from, to) => s.split(from).join(to);
