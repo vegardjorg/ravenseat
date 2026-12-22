@@ -528,8 +528,8 @@ function dbObjectsFromDiff(diff, migrations = cfg().migrations) {
  * L6: the owner's answers that may change the mission, so `reviewer-gap` does not raise false mission-gap findings when
  * the owner updated a requirement after the mission was written. WEEKEND-REVIEW-1 (owner 21.12): only what the queue
  * itself stored as the owner's counts, that is with `by` owner or theBoard: a `resume --answer --by owner` (o.resumed) and
- * a question this task waits on or registered, resolved after the task was added (queue.resolutions). Mission lines and bonus rows never do, whatever
- * they say: no author is stored on them. Pure, no I/O. At most 10 lines, each capped at 240 chars.
+ * a question this task waits on or registered, resolved after the task was added (queue.resolutions). Mission lines and
+ * bonus rows never do, whatever they say: no author is stored on them. Pure, no I/O. At most 10 lines, each capped at 240 chars.
  */
 function missionOverrides(o, queue = null) {
   const { OWNER_BY } = require('../ownerLog.js');
@@ -547,9 +547,12 @@ function missionOverrides(o, queue = null) {
   // ADD-QUEUE-FIELDS-1: an answer from before the task was added was given to something else (a new task may wait on any
   // registered question). An answer without a time counts as before; a task without added_at (an old one) keeps them all.
   const added = Date.parse(o?.added_at ?? '');
-  const before = (r) => Number.isFinite(added) && !(Date.parse(r?.time ?? '') >= added);
-  for (const q of new Set([...(o?.waiting_on ?? []), ...(o?.merge_waiting_on ?? []), ...asked]))
-    if (Object.hasOwn(queue?.resolutions ?? {}, q) && !before(queue.resolutions[q])) push(queue.resolutions[q], `${q}: `);
+  for (const q of new Set([...(o?.waiting_on ?? []), ...(o?.merge_waiting_on ?? []), ...asked])) {
+    const r = Object.hasOwn(queue?.resolutions ?? {}, q) ? queue.resolutions[q] : null;
+    const answered = Date.parse(r?.time ?? '');
+    if (Number.isFinite(added) && (!Number.isFinite(answered) || answered < added)) continue;
+    push(r, `${q}: `);
+  }
   return out;
 }
 
