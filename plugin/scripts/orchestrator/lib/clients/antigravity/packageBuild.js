@@ -30,7 +30,7 @@ const path = require('node:path');
 const { PLUGIN_LAYOUT } = require('./facts.js');
 const { buildHookPlan, buildPluginPlan } = require('./setupPlan.js');
 const PK = require('../../pathKey.js');
-const { renameWithRetry } = require('../../stateFile.js');
+const { parseJson, renameWithRetry } =require('../../stateFile.js');
 
 const NOTES_FILE = 'PORT-NOTES.md';
 const UNVERIFIED =
@@ -400,7 +400,7 @@ function undoInstall({ backupRoot, id, bases, pluginName = 'ravenseat', apply = 
   try {
     // A linked backup folder or record would let undo restore files from elsewhere (as the Codex undo, setupApply.js).
     linked = !isDir(backupDir) || !fs.lstatSync(recordFile).isFile();
-    if (!linked) manifest = JSON.parse(fs.readFileSync(recordFile, 'utf8'));
+    if (!linked) manifest = parseJson(fs.readFileSync(recordFile, 'utf8'));
   } catch {
     throw new Error(`No install record for ${id}`);
   }
