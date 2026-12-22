@@ -16,6 +16,7 @@ const ROOT = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts'
 
 /** The child's env (hermeticEnv): no GIT_*, HOME or RAVENSEAT_* from the runner, and no NODE_OPTIONS preloads. */
 function childEnv(): NodeJS.ProcessEnv {
+  // node-options-ok: measures require.cache, which a preload would add its own modules to
   const env: NodeJS.ProcessEnv = { ...process.env, NODE_OPTIONS: '' };
   for (const k of Object.keys(env)) if (/^(?:GIT_|RAVENSEAT_)/i.test(k) || /^HOME$/i.test(k)) delete env[k];
   return env;

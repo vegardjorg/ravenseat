@@ -91,6 +91,7 @@ describe('weight', () => {
       `const H = require(${JSON.stringify(path.join(ORCH, 'lib', 'hookQueueRead.js'))});` +
       `if (!H.queueOf(${JSON.stringify(d)})) process.exit(3);` +
       `process.stdout.write(JSON.stringify(Object.keys(require.cache)));`;
+    // node-options-ok: measures require.cache, which a preload would add its own modules to
     const r = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', env: cleanEnvNoGit({ NODE_OPTIONS: '' }) });
     expect(r.status, r.stderr).toBe(0);
     const mods = (JSON.parse(r.stdout) as string[]).map((f) => path.relative(ORCH, f).replace(/\\/g, '/'));

@@ -83,8 +83,8 @@ const textRule = (description, message, check) => ({
 });
 
 // A remove call: fs.rmSync / rmdirSync / fs.rm / fs.promises.rm, or a shared clean-up that removes what it is handed
-// (registerCleanup, onTestFinished, the helpers' trackTemp).
-const CLEANUP = /\b(?:rmSync|rmdirSync|rm|rmdir|rimraf)\s*\(|\bregisterCleanup\b|\b(?:onTestFinished|trackTemp)\s*\(/;
+// (registerCleanup, onTestFinished, the helpers' trackTemp, gateEvidenceFlowProject's registerTempCleanup).
+const CLEANUP = /\b(?:rmSync|rmdirSync|rm|rmdir|rimraf)\s*\(|\bregisterCleanup\b|\b(?:onTestFinished|trackTemp|registerTempCleanup)\s*\(/;
 const MKDTEMP = /\bmkdtemp(?:Sync)?\s*\(/g;
 const mkdtempCleanup = textRule('A test file that makes a temp folder removes it again', 'This temp folder is never removed: this file has no rmSync (or other clean-up). Remove it in afterAll/after (or a finally), and give it an rs- prefix so the temp sweep (redteam/project.ts SWEEP_NAME) takes a folder a killed run leaves.', (context, { mask }) => {
   if (CLEANUP.test(mask)) return;
@@ -201,17 +201,14 @@ export const plugin = { meta: { name: 'test-hygiene', version: VERSION }, rules 
 const E2E = 'tests/orchestrator/__tests__';
 const LIB = 'tests/orchestrator/lib/__tests__';
 export const BASELINE = {
-  // queue- folders the temp sweep takes after a day, but never removed by the file itself.
-  'mkdtemp-cleanup': [`${E2E}/flakyRecheck-e2e.test.ts`, `${E2E}/gateEvidenceRunFiles.test.ts`, `${E2E}/gateLeaseFlow.test.ts`, `${E2E}/gateQueueLaneFlow.test.ts`],
-  // hookQueueRead and hookWeight measure require.cache without the preload on purpose (audit 1.5: no grandchildren);
-  // todoQuietInTap hands an empty NODE_OPTIONS to the function under test as its input. Each wants its marker comment.
-  'no-strip-node-options': ['tests/guards/todoQuietInTap.test.mjs', `${LIB}/hookQueueRead.test.ts`, `${LIB}/hookWeight.test.ts`],
+  'mkdtemp-cleanup': [],
+  'no-strip-node-options': [],
   'no-top-level-env-write': [`${LIB}/queueCloud.test.ts`, `${LIB}/queueCloudTracks.test.ts`, `${LIB}/queueIndex.test.ts`, `${LIB}/queuePlan.test.ts`],
   'env-restore-guard': [],
   'fake-timers-restored': [],
   'no-source-runif': [],
-  // pidIdentity.test.ts tests the one bare check itself; the other three are the audit's 1.4 sites.
-  'bare-pid-alive': [`${LIB}/pidIdentity.test.ts`, `${E2E}/receiveChecks.test.ts`, `${E2E}/redteam/project.ts`, `${LIB}/runOnceTimeout.test.ts`],
+  // pidIdentity.test.ts tests the one bare check itself (permanent); redteam/project.ts is the audit's last 1.4 site.
+  'bare-pid-alive': [`${LIB}/pidIdentity.test.ts`, `${E2E}/redteam/project.ts`],
 };
 
 const TESTS = 'tests/**/*.{ts,js,mjs,cjs}';
