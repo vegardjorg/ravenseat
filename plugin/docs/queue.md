@@ -40,7 +40,8 @@ At `receive`, the merge-base version of each existing test file the branch modif
 against the delivered tip, each file on its own, in a temporary copy of the tip (never the track's worktree, never
 committed), with the project's test command for named files (`tests.runFiles`, else `gates.redOnBase`). The copy and all
 the runs together have 60 s (less when `baseGate.timeoutSec` is shorter), and a file the project has measured as slower
-than that is not started. Old file green: the change was tidying, one INFO line. Old file red: what the test
+than that is not started. The copy's test files are read once first (at most 15 s of the 60), since a new copy's first
+reads can be slow. Old file green: the change was tidying, one INFO line. Old file red: what the test
 expects changed; the WARNING names the failing tests and their first assertion line, 00-package.md gets a "Regression"
 section, the finding log gets a row (`test-weakening`, excerpt `regression: ...`), and a file with no
 `Test changes: <file> | <why>` line in `track-result.md` adds `reviewer-tests` to the review. An old file that did

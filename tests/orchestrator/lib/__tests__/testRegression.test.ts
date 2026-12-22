@@ -488,6 +488,54 @@ describe('check with a fake copy, git and runner', () => {
   });
 });
 
+describe('the warm-up read of a new copy', () => {
+  const withWarm = (o: object) => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-rg-'));
+    dirs.push(folder);
+    const steps: string[] = [];
+    let ms = 0;
+    const r = TR.check({
+      root: '/repo', base: '/copies', mergeBase: 'mb', tip: 't', files: ['a.test.ts'], command: 'x {files}',
+      copies: { make: () => ({ ok: true, folder, name: 'copy-1' }), linkShared: () => ({ ok: true }), removeCopy: () => ({ removed: true }) },
+      git: () => ({ status: 0, stdout: '' }),
+      now: () => ms,
+      warm: (x: { folder: string; timeoutMs: number }) => {
+        steps.push(`warm ${x.folder === folder} ${x.timeoutMs}`);
+        ms += 5000;
+        return { error: null };
+      },
+      run: (_c: string, x: { timeoutMs: number }) => (steps.push(`run ${x.timeoutMs}`), { status: 0, output: '' }),
+      ...o,
+    });
+    return { r, steps };
+  };
+
+  it('runs once in the copy before the first file, inside the total limit and at most 15 s', () => {
+    expect(withWarm({ files: ['a.test.ts', 'b.test.ts'] }).steps).toEqual(['warm true 15000', 'run 55000', 'run 55000']);
+    expect(withWarm({ budgetSec: 8 }).steps).toEqual(['warm true 8000', 'run 3000']);
+    expect(withWarm({ measured: new Map([['a.test.ts', 90]]) }).steps).toEqual([]);
+  });
+
+  it('a failed warm-up is one INFO line and the files still run', () => {
+    const { r, steps } = withWarm({ warm: () => ({ error: 'spawn ETIMEDOUT' }) });
+    expect(steps).toEqual(['run 60000']);
+    expect(r.files[0].result).toBe('green');
+    expect(TR.receiveLines('T-1', r)).toContain('INFO regression T-1: the warm-up read of the copy did not finish (spawn ETIMEDOUT); the first file may start slowly.');
+  });
+
+  it('warmCopy hands the tracked test files to one child, never a symlink or another file', () => {
+    const calls: { input: string; cwd: string; timeout: number }[] = [];
+    const listed = ['100644 aa 0\ttests/a.test.ts', '120000 bb 0\ttests/link.test.ts', '100644 cc 0\tsrc/a.ts', '100644 dd 0\ttests/helper.ts', ''].join('\0');
+    const o = { folder: '/copy', timeoutMs: 900, git: () => ({ status: 0, stdout: listed }) };
+    expect(TR.warmCopy({ ...o, spawn: (_n: string, _a: string[], x: { input: string; cwd: string; timeout: number }) => (calls.push(x), { status: 0 }) })).toEqual({ error: null });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ input: '["tests/a.test.ts"]', cwd: '/copy', timeout: 900 });
+    expect(TR.warmCopy({ ...o, spawn: () => ({ status: null, error: new Error('spawn ETIMEDOUT') }) })).toEqual({ error: 'spawn ETIMEDOUT' });
+    expect(TR.warmCopy({ ...o, spawn: () => ({ status: 1 }) })).toEqual({ error: 'exit 1' });
+    expect(TR.warmCopy({ ...o, git: () => ({ status: 128, stdout: '' }), spawn: () => { throw new Error('not started'); } })).toEqual({ error: 'the test files could not be listed' });
+  });
+});
+
 describe('measuredTimes (the times the E2E-GROWTH line reads)', () => {
   const read = (o: object) => TR.measuredTimes({ root: '/main', files: ['a.test.ts', 'b.test.ts'], exists: () => true, ...o });
 

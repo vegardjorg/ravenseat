@@ -1390,6 +1390,7 @@ export function regressionCheck(o, { branch, pin = null, report = null, reviewer
     command: TR.commandOf(CONFIG),
     budgetSec: TR.budgetSecOf(CONFIG),
     measured: measured.times,
+    warm: TR.warmCopy,
     links: require('./lib/orchestratorHelp.js').trackLinks(CONFIG.sharedLinks),
     linkFrom: [GIT_ROOT, CONFIG.root].filter(Boolean),
     report,

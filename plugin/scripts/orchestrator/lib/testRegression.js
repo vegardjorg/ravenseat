@@ -44,6 +44,8 @@ const MAX_FILES = 10;
 const LIMIT_SEC = 60;
 /** How long the read of the measured file times may take. */
 const TIMES_TIMEOUT_MS = 10_000;
+/** How much of the limit the warm-up read of the copy may take (warmCopy). */
+const WARM_MAX_MS = 15_000;
 /** The output lines kept per run, for the failing names and the first assertion line. Never stored. */
 const TAIL_LINES = 120;
 /** A file name a test runner runs (helpers and fixtures under a tests folder are test files, but not runnable). */
@@ -155,6 +157,39 @@ function measuredTimes({ root, files, spawn = spawnSync, exists = fs.existsSync 
   }
 }
 
+// The first read of each file in a new copy is slow on some machines (measured on Windows: 37 s for 774 test files read
+// one by one, 0.4 s the second time), and a test runner that reads every test file at start pays that before its first
+// test, so the first old file ran out of the limit. Four at a time (Node's own file threads) took 5 s; more was no faster.
+const WARM_SCRIPT = [
+  "const fs = require('node:fs');",
+  "const files = JSON.parse(fs.readFileSync(0, 'utf8'));",
+  'let i = 0;',
+  'const next = async () => { while (i < files.length) await fs.promises.readFile(files[i++]).catch(() => null); };',
+  'for (let n = 0; n < 4; n += 1) next();',
+].join('\n');
+
+/**
+ * Reads the copy's tracked test files once, in parallel, so the first run does not wait on them. Never a symlink (git
+ * mode 120000): it may point anywhere. Never throws; a failure only means a slow first run.
+ * @returns {{ error: string|null }}
+ */
+function warmCopy({ folder, timeoutMs, git = gitDefault, spawn = spawnSync }) {
+  try {
+    const r = git(['ls-files', '-s', '-z'], folder);
+    if (r?.status !== 0) return { error: 'the test files could not be listed' };
+    const files = r.stdout
+      .split('\0')
+      .map((l) => /^100\d{3} \S+ \d\t(.+)$/s.exec(l)?.[1])
+      .filter((p) => p && RUNNABLE.test(p.split('/').pop()));
+    if (!files.length) return { error: null };
+    const c = spawn(process.execPath, ['-e', WARM_SCRIPT], { cwd: folder, input: JSON.stringify(files), encoding: 'utf8', windowsHide: true, timeout: timeoutMs });
+    if (c.error) return { error: clip(c.error.message ?? c.error) };
+    return { error: c.status === 0 ? null : `exit ${c.status}` };
+  } catch (e) {
+    return { error: clip(e?.message ?? e) };
+  }
+}
+
 /**
  * The failing tests in a runner's output: [{ name, assertion }]. Reads vitest ("FAIL  file > suite > test" then the error
  * line; "× name" then "→ message"), jest ("● suite › test") and node:test ("not ok 1 - name", "✖ name"). At most 5.
@@ -248,10 +283,11 @@ function explained(file, reportText) {
  *   budgetSec?: number, measured?: Map<string, number>|null, maxFiles?: number, links?: string[], linkFrom?: string[], report?: string|null,
  *   git?: (args: string[], cwd: string) => {status:number, stdout:string, stderr?:string},
  *   run?: (command: string, o: {cwd: string, timeoutMs: number}) => {status:number|null, timedOut?:boolean, error?:any, output?:string},
- *   copies?: object, now?: () => number, at?: string }} o
+ *   warm?: (o: {folder: string, timeoutMs: number}) => {error: string|null}, copies?: object, now?: () => number, at?: string }} o
  *   root: the repo to copy; base: the copies' folder (<dataFolder>/clean-gate); copies: lib/gateClean.js; budgetSec: the
  *   total limit, copy included; measured: each file's known seconds (measuredTimes). A file over the limit is not
- *   started, and the quickest known files run first, so the limit cuts as few as it can.
+ *   started, and the quickest known files run first, so the limit cuts as few as it can. warm: the warm-up read of the
+ *   new copy before the first run (warmCopy), inside the limit; none when left out.
  * @returns {{ at, tip, command, files: object[], skipped: object[], error: string|null, removed: true|string|null }}
  */
 function check(o) {
@@ -287,6 +323,10 @@ function check(o) {
     if (links.length) {
       const l = GC.linkShared({ base, name: made.name, folder: made.folder, links, from: linkFrom });
       if (!l.ok) return notRun(`the temporary copy's shared folders could not be linked: ${l.error}`);
+    }
+    if (o.warm) {
+      const spare = limitSec * 1000 - (now() - t0);
+      if (spare > 0) rec.warmError = o.warm({ folder: made.folder, timeoutMs: Math.min(spare, WARM_MAX_MS) })?.error ?? null;
     }
     for (const p of picked) {
       const entry = entryOf(p, null);
@@ -394,6 +434,7 @@ function receiveLines(id, rec) {
     );
   const notRun = notRunOf(rec);
   if (notRun.length) lines.push(`INFO regression ${id}: not run: ${notRun.map((f) => `${f.path} (${f.reason})`).join('; ')}.`);
+  if (rec.warmError) lines.push(`INFO regression ${id}: the warm-up read of the copy did not finish (${rec.warmError}); the first file may start slowly.`);
   if (rec.error) lines.push(`INFO regression ${id}: not run: the check stopped (${rec.error}).`);
   if (rec.removed != null && rec.removed !== true) lines.push(`WARN regression ${id}: the temporary copy was not removed (${rec.removed}); the doctor's sweep tries again.`);
   return lines;
@@ -453,6 +494,7 @@ module.exports = {
   commandOf,
   budgetSecOf,
   measuredTimes,
+  warmCopy,
   failuresOf,
   classify,
   explained,
