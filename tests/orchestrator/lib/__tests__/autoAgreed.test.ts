@@ -300,7 +300,7 @@ describe('queue.mjs question from a queue/ track branch (cli/owner.mjs cmdQuesti
   afterEach(() => {
     for (const f of folders.splice(0)) fs.rmSync(f, { recursive: true, force: true });
   });
-  const setup = (config: object) => {
+  const setup = (config: object, task: object = {}) => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-autoagreed-'));
     folders.push(folder);
     const repo = path.join(folder, 'repo');
@@ -319,7 +319,7 @@ describe('queue.mjs question from a queue/ track branch (cli/owner.mjs cmdQuesti
     fs.writeFileSync(
       path.join(folder, 'queue.json'),
       JSON.stringify({
-        tasks: [{ id: 'TR-1', title: 't', class: 'K', domain: 'ci', status: 'running', owned_files: ['src/t.js'], mission: 'm', value: 5, content_min: 30, migr_tens: 0, depends_on: [], waiting_on: [] }],
+        tasks: [{ id: 'TR-1', title: 't', class: 'K', domain: 'ci', status: 'running', owned_files: ['src/t.js'], mission: 'm', value: 5, content_min: 30, migr_tens: 0, depends_on: [], waiting_on: [], ...task }],
         resolved: [],
         limits: { maxConcurrent: 5, maxDPlus: 2, maxPerDomain: 7, maxDb: 6 },
         next_migr: 100,
@@ -338,15 +338,9 @@ describe('queue.mjs question from a queue/ track branch (cli/owner.mjs cmdQuesti
     const queue = () => JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8'));
     const questions = () => queue().question ?? {};
     const log = () => fs.readFileSync(path.join(folder, 'times.jsonl'), 'utf8');
-    /** `review-item TR-1 <key> --batch` from the main checkout, with one open LOW on `file`. */
-    const deferLow = (key: string, file: string) => {
-      const q = queue();
-      q.tasks[0].status = 'review';
-      q.tasks[0].review_items = [...(q.tasks[0].review_items ?? []), { key, code: key.split(':')[1], reviewer: 'reviewer', round: 1, severity: 'L', mark: 'defer', class: 'other', file, line: 1, text: 'a low', status: 'open', disposition: null }];
-      fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify(q));
-      return runIn(repo, 'review-item', 'TR-1', key, '--batch');
-    };
-    return { deferLow, rest: () => queue().tasks.slice(1), ask, addFiles: (files: string) => run('edit', 'TR-1', '--add-files', files), questions, task: () => queue().tasks[0], log };
+    /** From the main checkout: a track worktree cannot close review items. */
+    const defer = (key: string) => runIn(repo, 'review-item', 'TR-1', key, '--batch');
+    return { defer, rest: () => queue().tasks.slice(1), ask, addFiles: (files: string) => run('edit', 'TR-1', '--add-files', files), questions, task: () => queue().tasks[0], log };
   };
 
   it('GRANT-AUTO-3: a file question registers only the push guard, one with granted files alone is not registered', () => {
@@ -378,19 +372,20 @@ describe('queue.mjs question from a queue/ track branch (cli/owner.mjs cmdQuesti
 
   it('GRANT-AUTO-3: a guard file on a new and on an extended rest task is recorded as a review-grant, and the task stays waiting', () => {
     const { reviewGrants } = require('../../../../plugin/scripts/orchestrator/lib/grantDecision.js');
-    const p = setup({});
     const [guard, gates] = ['hook-write-guard.mjs', 'gates.mjs'].map((f) => `plugin/scripts/orchestrator/${f}`);
-    const made = p.deferLow('reviewer#1:L1', guard);
+    const low = (code: string, file: string) => ({ key: `reviewer#1:${code}`, code, reviewer: 'reviewer', round: 1, severity: 'L', mark: 'defer', class: 'other', file, line: 1, text: 'a low', status: 'open', disposition: null });
+    const p = setup({}, { status: 'review', review_items: [low('L1', guard), low('L2', gates), low('L3', guard)] });
+    const made = p.defer('reviewer#1:L1');
     expect(made.status, made.stdout + made.stderr).toBe(0);
     expect(made.stdout).toContain(`AUTO-GRANT: TR-1-RV1 got ${guard} as a review-grant`);
     expect(p.rest()).toMatchObject([{ id: 'TR-1-RV1', status: 'waiting', owned_files: [guard] }]);
     expect(reviewGrants(p.rest()[0], []).map((g: { path: string }) => g.path)).toEqual([guard]);
-    const more = p.deferLow('reviewer#1:L2', gates);
+    const more = p.defer('reviewer#1:L2');
     expect(more.status, more.stdout + more.stderr).toBe(0);
     expect(p.rest()).toMatchObject([{ id: 'TR-1-RV1', status: 'waiting', owned_files: [guard, gates] }]);
     expect(reviewGrants(p.rest()[0], []).map((g: { path: string }) => g.path)).toEqual([guard, gates]);
     // One more finding on a recorded file writes no second record.
-    expect(p.deferLow('reviewer#1:L3', guard).status).toBe(0);
+    expect(p.defer('reviewer#1:L3').status).toBe(0);
     expect(p.rest()[0].remarks.filter((r: string) => r.includes('files auto-granted'))).toHaveLength(2);
   });
 
