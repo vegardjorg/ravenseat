@@ -76,7 +76,7 @@ export const PHRASES = {
   'guard-blind': 'a sabotage run (`ravenseat guards prove`) left a guard green with its code broken',
   'inspection-on': 'the inspection queue is on (`inspection.mode`)',
   'not-lite': 'the project is not in lite mode',
-  'client-format-changed': 'the newest Claude Code transcript has rows Ravenseat reads differently than expected (the format canary, `client.canary`)',
+  'client-format-changed': 'the newest Claude Code transcript has rows Ravenseat reads differently than expected (the format canary)',
   'guard-not-in-quick': 'a gate guard in the registry has a command that is not in `gates.quick` (`learning.quickGateCard`)',
   'audit-findings': 'the last [dependency audit](catalog.md#the-dependency-audit) (`catalog deps --audit`, read from its cache) found holes that no accepted catalog entry covers',
   'audit-high-prod': 'one of those holes is critical or high in a package that is not only for development',
@@ -102,7 +102,7 @@ export const KIND_PHRASES = {
   'ledger-due': (any) => `the finding log has ${any} due for a guard`,
   'ledger-guard-failed': (any) => `the finding log shows ${any} back where a guard was in place`,
   'ledger-recent': (any) => `the finding log shows ${any} 3 times in one area within 30 days (never in lite mode)`,
-  stack: (any) => `the project's stack is ${any} (a word of a stack found, such as typescript in Node/TypeScript, or a stack pack found, or a word an accepted [stack entry](catalog.md#stack-entries) in the catalog declares, with \`catalog.stackFacts\` on)`,
+  stack: (any) => `the project's stack is ${any} (a word of a stack found, such as typescript in Node/TypeScript, or a stack pack found, or a word an accepted [stack entry](catalog.md#stack-entries) in the catalog declares)`,
   'local-db': (any) => `the local database found runs ${any}`,
   'guard-not-in-ci': (any, each) => orJoin(each.map((k) => `a gate guard runs ${k} but CI does not`), ', '),
 };
