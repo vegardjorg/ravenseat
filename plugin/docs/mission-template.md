@@ -65,7 +65,7 @@ A fix round first goes to the agent that delivered (SendMessage, only the fix br
 for a PARTIAL track, a NEW `track` agent continues. Its mission (`make-mission.mjs`, track block `=====<ID>-r<N>=====`,
 `BRANCH: queue/<ID>`, the same `BLOCK:`) points to `mission-<ID>.md` and holds:
 - **First call:** `prepare-track <ID>-r<N> --branch queue/<ID> --continue …`: requires the branch, switches without
-  reset, counts its commits against the base. A branch checked out in another worktree is refused with the path and
+  reset, counts its commits against the base. A clean worktree that holds the branch is detached; one with changes is refused with the path and
   `git -C <path> switch --detach`. Never without `--continue` here: it resets the branch.
 - `git diff --stat <base>...queue/<ID>` or the commit list; paths to `track-result.md`, `handover.md` (PARTIAL) and
   review files.
