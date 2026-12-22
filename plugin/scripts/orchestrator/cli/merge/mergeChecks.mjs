@@ -41,7 +41,7 @@ const BH = require('./lib/baseHealth.js');
 // The reviewers' findings as items that stop done, and the merge gate on the chosen reviewers (lib/reviewItems.js).
 const RI = require('./lib/reviewItems.js');
 const RH = require('./lib/logic/reviewHold.js');
-const { READING_CLASSES } = require('./lib/taskFields.js');
+const { deliveryOf } = require('./lib/taskFields.js');
 
 /** Set by cmdMerge when mergeGateKnown found no evidence for the tip: the gates run after the base gate check. */
 let gateRunPending = false;
@@ -590,7 +590,7 @@ export function gatesNotCompletedAfterMerge({ r, gatesLog, mergeCommit, settleBa
  * @param {{ commits?: number, state?: object|null, cli?: string }} f commits ahead of the base; state the merge state file
  */
 export function reportMergeStop(o, { commits, state = null, cli = 'ravenseat' } = {}) {
-  if (commits !== 0 || o?.status !== 'review' || !READING_CLASSES.includes(o.class)) return null;
+  if (commits !== 0 || o?.status !== 'review' || deliveryOf(o) !== 'report') return null;
   if (!o.report_received || o.result?.status !== 'DONE') return null;
   if (state || o.merge_commit || o.delivered_partial || Number(o.received_commits ?? o.result.commits) > 0) return null;
   return reportDoneLine(o.id, { reviewed: !!o.review_reviewers?.length, cli });

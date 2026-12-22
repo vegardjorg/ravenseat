@@ -1178,7 +1178,7 @@ function runHandSteps(o, { wt, add, scratch, head }) {
 }
 
 /** CLW-2B: a class that only reads delivers its report, no commits (receive.mjs reportDelivery): receive, then set done. */
-const reportOnly = (o) => TF.READING_CLASSES.includes(o.class);
+const reportOnly = (o) => TF.deliveryOf(o) === 'report';
 /** The RESULT line such a report starts with; `attempt` is named when the task has one (receive refuses another one's). */
 const doneResult = (attempt) => `RESULT status=DONE${attempt ? ` attempt=${attempt}` : ''}`;
 
