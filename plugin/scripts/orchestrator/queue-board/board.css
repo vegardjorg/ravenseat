@@ -8928,7 +8928,9 @@ html[data-motion='off'] :is(.board-tip, .toggletip) {
   padding: var(--distance-sm) 0;
 }
 .models-row-title,
+.models-starts,
 .models-unknown {
+  margin: 0;
   grid-column: 1 / -1;
 }
 .models-field .setting-control {

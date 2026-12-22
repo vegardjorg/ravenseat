@@ -608,18 +608,30 @@ const OWN_PARTS = {
 // ---- MODEL-BOARD-SIMPLE-1: the Models card (lib/modelPresets.js modelsView, sent as d.modelChoices) ----
 /**
  * The last run of the card: `text` what it says (`error` true: as an error) for the Settings answer it was first drawn
- * with (`on`), and `undo` the changes the one Undo puts back.
+ * with (`on`), `used` the choice it saved in place of a text (modelsUsed), and `undo` the changes the one Undo puts back.
  */
 let modelsRun = null;
+
+/** What the card says after a choice is saved, from the choice the settings are now: own values beside it make it Custom. */
+function modelsUsed(id, m) {
+  const label = (x) => m.presets.find((p) => p.id === x)?.label;
+  if (m.current === id) return `${label(id)} is on. New tasks use it.`;
+  const now = m.current ? `the choice is now ${label(m.current)}` : 'the choice is Custom, since you also have values of your own';
+  return `The values of ${label(id)} are saved, and ${now}. New tasks use them.`;
+}
 
 /** A list of changes in words: "small task model to sonnet, normal task effort to standard". */
 function modelsWhat(list) {
   return list.map((c) => `${c.name} to ${c.next === 'none' ? 'standard' : c.next}`).join(', ');
 }
 
-/** What the card says after a refused write: the reason, and what the shared apply put back (or could not). */
-function modelsRefused(r) {
-  if (!r.applied.length) return `Not saved: ${r.error} Any value already changed was put back, so everything is as before.`;
+/**
+ * What the card says after a refused write: the reason, and what the shared apply put back (or could not). `earlier`:
+ * Undo still takes back the save before this one.
+ */
+function modelsRefused(r, earlier) {
+  if (!r.applied.length)
+    return `Not saved: ${r.error} Any value already changed was put back, so everything is as before.${earlier ? ' Undo takes back the save before this one.' : ''}`;
   return `Stopped: ${r.error} Could not be put back: ${modelsWhat(r.applied)}. Undo tries again.`;
 }
 
@@ -659,7 +671,8 @@ function modelsRow(r, m, i) {
     el('p', { id: `models-row-${i}`, class: 'models-row-title' }, r.label, ' ', el('span', { class: 'setting-meta', text: r.cls })),
     field('Model', model),
     field('Effort', effort),
-    r.unknown ? el('p', { class: 'setting-meta models-unknown', text: `${r.model} is kept, but this client does not take the name: the task type runs on its standard model here.` }) : null,
+    r.starts ? el('p', { class: 'setting-meta models-starts', text: r.starts }) : null,
+    r.unknown ? el('p', { class: 'setting-meta models-unknown', text: `${r.model} is kept, but this client does not take the name.` }) : null,
   );
 }
 
@@ -676,7 +689,7 @@ function modelsSection(d, o = {}) {
   if (modelsRun) modelsRun.on ??= d;
   const said = modelsRun?.on === d ? modelsRun : null;
   const undoable = modelsUndoable(modelsRun?.undo, m.rows);
-  const status = el('p', { id: 'models-status', class: said?.error ? 'setting-error' : 'setting-meta', role: said?.error ? 'alert' : 'status', text: said?.text ?? '' });
+  const status = el('p', { id: 'models-status', class: said?.error ? 'setting-error' : 'setting-meta', role: said?.error ? 'alert' : 'status', text: said?.used ? modelsUsed(said.used, m) : (said?.text ?? '') });
   let section = null;
   // Runs one save or undo: the controls are off meanwhile, then Settings is read again and Undo takes the focus.
   const run = async (work) => {
@@ -686,10 +699,12 @@ function modelsSection(d, o = {}) {
     await (o.reload ?? getSettings)();
     ($('models-undo') ?? document.querySelector('input[name="models-choice"]:checked') ?? document.querySelector('input[name="models-choice"]'))?.focus();
   };
-  const save = (change, text) =>
+  // `says` is { text } or { used }. A refused save that was fully put back leaves the Undo of the save before it.
+  const save = (change, says) =>
     run(async () => {
       const r = await thinkingApply(change, write);
-      return r.ok ? { text, undo: change } : { text: modelsRefused(r), error: true, undo: r.applied };
+      if (r.ok) return { ...says, undo: change };
+      return { text: modelsRefused(r, !!undoable), error: true, undo: r.applied.length ? r.applied : undoable };
     });
   const undo = undoable
     ? el('button', {
@@ -715,7 +730,7 @@ function modelsSection(d, o = {}) {
       'div',
       { class: 'setting-buttons' },
       p.changes.length
-        ? el('button', { type: 'button', class: 'button button-muted', text: `Use ${p.label}`, onclick: () => save(p.changes, `${p.label} is on. New tasks use it.`) })
+        ? el('button', { type: 'button', class: 'button button-muted', text: `Use ${p.label}`, onclick: () => save(p.changes, { used: p.id }) })
         : null,
       el('button', {
         type: 'button',
@@ -754,12 +769,13 @@ function modelsSection(d, o = {}) {
   const typed = (r, field) => [...section.querySelectorAll('[data-models]')].find((x) => x.getAttribute('data-models') === r[`${field}Key`])?.value;
   const saveRows = () => {
     const change = modelsAdjusted(m.rows, typed);
-    if (change.length) return save(change, `Saved: ${modelsWhat(change)}. New tasks use it.`);
+    if (change.length) return save(change, { text: `Saved: ${modelsWhat(change)}. New tasks use it.` });
     status.textContent = 'Nothing to save: no value is changed.';
   };
   const adjust = foldable('models-adjust', 'all', 'Adjust', [
     m.freeText && m.models.length ? el('datalist', { id: 'models-names' }, m.models.map((x) => el('option', { value: x }))) : null,
     m.rows.map((r, i) => modelsRow(r, m, i)),
+    m.effortNote ? el('p', { class: 'setting-meta models-effort-note', text: m.effortNote }) : null,
     el('p', {
       class: 'setting-meta',
       text: 'A model set here wins over the model per agent (models.track and models.track-d); a task type on Standard uses that one, or else the agent file\'s model.',

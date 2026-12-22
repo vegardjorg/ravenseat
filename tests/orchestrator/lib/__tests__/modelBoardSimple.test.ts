@@ -39,7 +39,7 @@ function part(text: string, name: string): string {
   return end < 0 ? text.slice(start) : text.slice(start, start + 1 + end);
 }
 
-const CARD = ['modelsWhat', 'modelsRefused', 'modelsUndoable', 'modelsAdjusted', 'modelsRow', 'modelsSection', 'foldable', 'openKey', 'isOpen', 'rememberOpen'];
+const CARD = ['modelsUsed', 'modelsWhat','modelsRefused', 'modelsUndoable', 'modelsAdjusted', 'modelsRow', 'modelsSection', 'foldable', 'openKey', 'isOpen', 'rememberOpen'];
 const CODE = [
   part(source('core.js'), 'el'),
   ...['thinkingApply', 'thinkingUndo'].map((n) => part(STATS, n)),
@@ -153,8 +153,41 @@ const document = {
   querySelectorAll: (s: string) => body.querySelectorAll(s),
 };
 
-const view = (models: object, o: { tasks?: object[]; host?: string } = {}) =>
-  MP.modelsView({ config: { models }, queue: { tasks: o.tasks ?? [] }, host: o.host ?? 'claude', defaultHost: 'claude' });
+// Every test has its own config file: the clients' dispatch reads models.<agent> from it.
+let dir = '';
+const env = process.env.QUEUE_CONFIG;
+const useConfig = (own: object) => {
+  writeFileSync(process.env.QUEUE_CONFIG!, JSON.stringify(own));
+  require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js').config({ fresh: true }); // eslint-disable-line @typescript-eslint/no-require-imports
+  BASE.resetConfig();
+};
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'models-card-'));
+  process.env.QUEUE_CONFIG = join(dir, 'queue.config.json');
+});
+afterEach(() => {
+  document.body.replaceChildren();
+  if (env === undefined) delete process.env.QUEUE_CONFIG;
+  else process.env.QUEUE_CONFIG = env;
+  BASE.resetConfig();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+/** The client's own dispatch, as api/settings.mjs passes it. */
+const dispatch = (d: any) => CL.clientFor(d.client).dispatch(d);
+const view = (models: object, o: { tasks?: object[]; host?: string } = {}) => {
+  useConfig({ models });
+  return MP.modelsView({ config: { models }, queue: { tasks: o.tasks ?? [] }, host: o.host ?? 'claude', defaultHost: 'claude', dispatch });
+};
+/** What a Claude Code task of a class starts with on these settings: the real routing, descriptor and dispatch. */
+const started = (cls: string, models: object) => {
+  useConfig({ models });
+  const r = MR.resolveTaskRouting({ class: cls }, models);
+  const task = { id: 'T1', title: 'T', domain: 'core', class: cls, mission: 'Work.' };
+  const d = MD.missionDescriptor(task, { client: 'claude', promptFile: 'prompt-T1.md', model: r.model, effort: r.effort, explicitEffort: r.explicitEffort });
+  const x = dispatch(d);
+  return { agent: x.subagent_type.replace(/^[^:]+:/, ''), model: x.model };
+};
 
 /**
  * The card on a config held in memory: a write goes through the settings' parse and write, a reload draws it again.
@@ -206,10 +239,9 @@ const marked = () => all('.badge').map((b) => words(b.parentElement?.querySelect
 const status = () => document.getElementById('models-status')!;
 const field = (key: string) => document.querySelector(`[data-models="${key}"]`)!;
 
-const SAVED = { byClass: { K: 'sonnet' }, effortByClass: { D: 'medium', U: 'low' } };
-const BEST = { byClass: { K: 'opus', D: 'opus', 'D+': 'opus', U: 'opus' }, effortByClass: { K: 'high', D: 'high', 'D+': 'max', U: 'high' } };
-
-afterEach(() => document.body.replaceChildren());
+const SAVED = { byClass: { K: 'sonnet' }, effortByClass: { D: 'medium' } };
+const BEST = { byClass: { K: 'opus', D: 'opus', 'D+': 'opus', U: 'opus' }, effortByClass: { K: 'high', U: 'high' } };
+const lines = () => all('#models-preview li').map(words);
 
 describe('the three choices (acceptance 1)', () => {
   it('Standard, Save tokens and Highest quality; the one the values are is checked and marked Now', () => {
@@ -247,11 +279,11 @@ describe('a choice before and after it is saved (acceptance 2)', () => {
   it('shows what it changes per task type and saves nothing until Use; Cancel leaves everything', () => {
     const b = board({});
     pick('save');
-    expect(all('#models-preview li').map(words)).toEqual([
-      'Small task K: model standard to sonnet',
-      'Normal task D: effort standard (high) to medium',
+    expect(lines()).toEqual([
+      "Small task K: model the agent file's own to sonnet",
+      "Normal task D: effort standard (high) to medium, agent track-d to track, model: each agent file's own",
       'Critical task D+: no change',
-      'Investigation U: effort standard (medium) to low',
+      'Investigation U: no change',
     ]);
     expect(b.writes).toEqual([]);
     button('Cancel')!.fire('click');
@@ -277,6 +309,46 @@ describe('a choice before and after it is saved (acceptance 2)', () => {
     expect(marked()).toEqual(['Custom']);
     expect(words(status())).toBe('Undone: the old values are back.');
     expect(button('Undo')).toBeUndefined();
+  });
+
+  it('a model that changes because the effort picks another agent is shown, and is the one the task then starts with', async () => {
+    const agents = { track: 'sonnet', 'track-d': 'opus' };
+    const b = board(agents);
+    pick('save');
+    expect(lines()[1]).toBe('Normal task D: effort standard (high) to medium, agent track-d to track, model opus to sonnet');
+    expect(started('D', b.now())).toEqual({ agent: 'track-d', model: 'opus' });
+    await click('Use Save tokens');
+    expect(started('D', b.now())).toEqual({ agent: 'track', model: 'sonnet' });
+    expect(words(all('.models-starts')[1])).toBe('Starts agent track with model sonnet.');
+    // The other way round (a stronger models.track) and an own model that stays are shown too.
+    board({ track: 'opus', 'track-d': 'sonnet' });
+    pick('save');
+    expect(lines()[1]).toContain('model sonnet to opus');
+    board({ ...agents, byClass: { U: 'fable' }, effortByClass: { U: 'high' } });
+    pick('standard');
+    expect(lines()[3]).toBe('Investigation U: effort high to standard (medium), agent track-d to track, model fable to sonnet');
+  });
+
+  it('a setting without an effect is said to have none, and a name the client does not take is named', () => {
+    board({ track: 'haiku', byClass: { K: 'gpt-5', U: 'haiku' }, effortByClass: { U: 'low', 'D+': 'max' } });
+    pick('standard');
+    expect(lines()).toEqual([
+      'Small task K: model gpt-5 to standard (no effect here)',
+      'Normal task D: no change',
+      'Critical task D+: effort max to standard (high) (no effect here)',
+      'Investigation U: model haiku to standard and effort low to standard (medium) (no effect here)',
+    ]);
+    pick('save');
+    expect(lines()[0]).toBe('Small task K: model haiku (gpt-5 is set but not taken here) to sonnet');
+  });
+
+  it('after a choice is saved beside own values, the status says Custom as the card does', async () => {
+    const b = board({ byClass: { 'D+': 'haiku' } });
+    pick('save');
+    await click('Use Save tokens');
+    expect(b.now()).toEqual({ byClass: { 'D+': 'haiku', K: 'sonnet' }, effortByClass: { D: 'medium' } });
+    expect(marked()).toEqual(['Custom']);
+    expect(words(status())).toBe('The values of Save tokens are saved, and the choice is Custom, since you also have values of your own. New tasks use them.');
   });
 
   it('no Undo once one of the values has been changed since, so a newer value is never overwritten', async () => {
@@ -319,6 +391,44 @@ describe('Adjust: a row per task type (acceptance 3)', () => {
     await click('Undo');
     expect(b.now()).toEqual({ byClass: { D: 'opus' } });
   });
+
+  it('says which effort levels run the same, as the client\'s dispatch gives them', () => {
+    const note = () => words(document.querySelector('.models-effort-note'));
+    board({});
+    expect(note()).toBe('Effort with this client: low and medium run the same, and high and max run the same.');
+    expect(started('U', { effortByClass: { U: 'low' } })).toEqual(started('U', {}));
+    expect(started('D+', { effortByClass: { 'D+': 'max' } })).toEqual(started('D+', {}));
+    board({}, { host: 'codex' });
+    expect(note()).toBe('Effort changes nothing with this client.');
+    board({}, { host: 'antigravity' });
+    expect(note()).toBe('Effort with this client: low, medium and max run the same.');
+  });
+});
+
+describe('a choice promises only what the client does', () => {
+  it('every effort a choice sets starts the task another way than the standard does, for every client', () => {
+    for (const host of CL.clientIds()) {
+      useConfig({ models: {} });
+      const run = MP.runner(host, dispatch);
+      const presets = MP.presetsFor({ names: host === 'claude', effort: MP.effortGroups(run).length > 1 });
+      for (const p of presets)
+        for (const [cls, v] of Object.entries<any>(p.set))
+          if (v.effort) expect(run(cls, { model: null, effort: v.effort }), `${host} ${p.id} ${cls}`).not.toEqual(run(cls, { model: null, effort: null }));
+    }
+  });
+
+  it('a client without any effect gets choices that set nothing and say so; one with an effort gets the effort', () => {
+    const codex = view({}, { host: 'codex' });
+    for (const p of codex.presets.slice(1)) {
+      expect(p.changes, p.id).toEqual([]);
+      expect(p.text).toBe('Changes nothing here: this client takes no model or effort from the queue.');
+    }
+    const other = view({}, { host: 'antigravity' });
+    expect(other.presets[1].changes.map((c: any) => `${c.key}=${c.next}`)).toEqual(['models.effortByClass.D=medium']);
+    expect(other.presets[1].lines[1].text).toBe('effort standard (high) to medium, model pro to inherit');
+    // An unknown host has no dispatch: no effect, and the card is still drawn.
+    expect(view({}, { host: 'not-a-client' }).presets[1].changes).toEqual([]);
+  });
 });
 
 describe('Standard (acceptance 4)', () => {
@@ -339,8 +449,20 @@ describe('Save tokens (acceptance 5)', () => {
       pick('save');
       await click('Use Save tokens');
       expect(MR.resolveClassModel('D+', b.now()) ?? undefined, model).toBe(model);
-      expect(b.writes.filter((w) => w.startsWith('models.byClass.D+'))).toEqual([]);
+      expect(b.writes.filter((w) => w.includes('.D+='))).toEqual([]);
     }
+  });
+
+  it('a critical task starts with the same agent and model after it, also when the two agents have different models', async () => {
+    for (const agents of [{ track: 'opus', 'track-d': 'sonnet' }, { track: 'sonnet', 'track-d': 'opus' }])
+      for (const effort of [undefined, 'medium', 'max'])
+        for (const model of [undefined, 'gpt-5']) {
+          const b = board({ ...agents, byClass: model ? { 'D+': model } : {}, effortByClass: effort ? { 'D+': effort } : {} });
+          const before = started('D+', b.now());
+          pick('save');
+          await click('Use Save tokens');
+          expect(started('D+', b.now()), `${JSON.stringify(agents)} ${effort} ${model}`).toEqual(before);
+        }
   });
 
   it('no choice writes an agent model, so the security and core reviewers keep theirs', async () => {
@@ -367,6 +489,21 @@ describe('a write that fails halfway (acceptance 6)', () => {
     expect(words(status())).toBe('Not saved: The file is locked. Any value already changed was put back, so everything is as before.');
     expect(marked()).toEqual(['Custom']);
     expect(button('Undo')).toBeUndefined();
+  });
+
+  it('keeps the Undo of the save before it when everything was put back', async () => {
+    let locked = false;
+    const b = board({ byClass: { K: 'haiku' } }, { refuse: () => locked });
+    pick('save');
+    await click('Use Save tokens');
+    locked = true;
+    pick('quality');
+    await click('Use Highest quality');
+    expect(words(status())).toBe('Not saved: The file is locked. Any value already changed was put back, so everything is as before. Undo takes back the save before this one.');
+    locked = false;
+    await click('Undo');
+    expect(b.now()).toEqual({ byClass: { K: 'haiku' } });
+    expect(words(status())).toBe('Undone: the old values are back.');
   });
 
   it('names a value that could not be put back, and Undo tries it again', async () => {
@@ -444,37 +581,12 @@ describe('the Thinking card on the shared apply and undo', () => {
 });
 
 describe('with the config file: which one wins, and the board routes', () => {
-  let dir = '';
-  const env = process.env.QUEUE_CONFIG;
-  const useConfig = (own: object) => {
-    writeFileSync(process.env.QUEUE_CONFIG!, JSON.stringify(own));
-    require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js').config({ fresh: true }); // eslint-disable-line @typescript-eslint/no-require-imports
-    BASE.resetConfig();
-  };
-  beforeEach(() => {
-    dir = mkdtempSync(join(tmpdir(), 'models-card-'));
-    process.env.QUEUE_CONFIG = join(dir, 'queue.config.json');
-  });
-  afterEach(() => {
-    if (env === undefined) delete process.env.QUEUE_CONFIG;
-    else process.env.QUEUE_CONFIG = env;
-    BASE.resetConfig();
-    rmSync(dir, { recursive: true, force: true });
-  });
-
   it('a class model wins over models.track and models.track-d; without one the agent model applies, as the card says', () => {
-    const started = (cls: string, models: object) => {
-      useConfig({ models });
-      const r = MR.resolveTaskRouting({ class: cls }, models);
-      const task = { id: 'T1', title: 'T', domain: 'core', class: cls, mission: 'Work.' };
-      const d = MD.missionDescriptor(task, { client: 'claude', promptFile: 'prompt-T1.md', model: r.model, effort: r.effort, explicitEffort: r.explicitEffort });
-      return CL.clientFor('claude').dispatch(d).model;
-    };
     const agents = { track: 'haiku', 'track-d': 'fable' };
-    expect(started('K', { ...agents, byClass: { K: 'sonnet' } })).toBe('sonnet');
-    expect(started('D', { ...agents, byClass: { D: 'opus' } })).toBe('opus');
-    expect(started('K', agents)).toBe('haiku');
-    expect(started('D', agents)).toBe('fable');
+    expect(started('K', { ...agents, byClass: { K: 'sonnet' } }).model).toBe('sonnet');
+    expect(started('D', { ...agents, byClass: { D: 'opus' } }).model).toBe('opus');
+    expect(started('K', agents).model).toBe('haiku');
+    expect(started('D', agents).model).toBe('fable');
     board({});
     expect(words(document.querySelector('.models-card'))).toContain('A model set here wins over the model per agent (models.track and models.track-d)');
   });
@@ -497,6 +609,10 @@ describe('with the config file: which one wins, and the board routes', () => {
     expect(answer.body.message).toBeUndefined();
     expect(answer.body.modelChoices).toMatchObject({ current: 'save', freeText: false });
     expect(answer.body.modelChoices.rows.map((x: any) => x.modelKey)).toEqual(['models.byClass.K', 'models.byClass.D', 'models.byClass.D+', 'models.byClass.U']);
+    // An agent's model that is changed while the board runs shows on the next answer (the logic keeps its own config copy).
+    writeFileSync(process.env.QUEUE_CONFIG!, JSON.stringify({ models: { ...SAVED, 'track-d': 'haiku' } }));
+    const later = r.getSettings({}, {}, new URL('http://localhost/api/settings'));
+    expect(later.body.modelChoices.rows[2].starts).toBe('Starts agent track-d with model haiku.');
 
     const c = { no: (m: string) => ({ no: m }), queueNow: () => ({ tasks: [] }), run: (args: string[]) => runs.push(args) };
     const long = `bedrock/${'m'.repeat(70)}`;

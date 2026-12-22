@@ -243,7 +243,7 @@ const HELP_TEXTS = Object.freeze({
   'settings.models': {
     tip: 'Which model new tasks of each type start with, and how much effort (thinking) they use. A task with its own model or effort keeps it. Reviewers are not changed here.',
     more: {
-      text: 'What a choice saves is not measured beforehand. After a try, compare the fix rate in Statistics, Roles and models: many more fix rounds can cost more than a lighter model saves.',
+      text: 'An effort can start another agent, and that agent can have another model: a choice lists both before you save it. What a choice saves is not measured beforehand. After a try, compare the fix rate in Statistics, Roles and models: many more fix rounds can cost more than a lighter model saves.',
     },
   },
 });

@@ -299,6 +299,8 @@ function getSettings(ctx, req, res, url) {
     const queue = JSON.parse(fs.readFileSync(ctx.FILE, 'utf8'));
     // Fresh: `settings set` and `mode` change queue.config.json through the CLI, so the file is what counts.
     const config = KK.config({ fresh: true });
+    // The dispatch behind the Models card reads models.<agent> through the logic's own copy: forget that one too.
+    L.resetConfig();
     if (part === 'tidy') return json(res, 200, { ok: true, tidy: tidySummary(queue, config) });
     const mode = config.mode === 'lite' ? 'lite' : 'full';
     const migrations = !!config.migrations?.folder;
@@ -316,7 +318,13 @@ function getSettings(ctx, req, res, url) {
           .categories.flatMap((c) => c.rows),
       },
       // The Models card: the three choices with what each would change now, and a row per task type (lib/modelPresets.js).
-      modelChoices: MP.modelsView({ config, queue, host: CL.currentHost(), defaultHost: CL.clientIds()[0] }),
+      modelChoices: MP.modelsView({
+        config,
+        queue,
+        host: CL.currentHost(),
+        defaultHost: CL.clientIds()[0],
+        dispatch: (x) => CL.clientFor(x.client).dispatch(x),
+      }),
       guidance: require('../../lib/guidance.js').modeOf(queue),
       checksPanel: require('../../lib/guidance.js').checksPanelOn(queue),
       // Today's usage and Setup's model line come from the statistics, sent by ?part=stats after the rows (see above).
