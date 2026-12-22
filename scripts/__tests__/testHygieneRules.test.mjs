@@ -50,6 +50,8 @@ describe('no-strip-node-options', () => {
     expect(strips("const s = \"env.NODE_OPTIONS = ''; delete env.NODE_OPTIONS\";")).toBe(0);
     expect(strips("const t = `{ 'NODE_OPTIONS': '' }`;")).toBe(0);
     expect(strips("const c = '// /NODE_OPTIONS/.test(k)';")).toBe(0);
+    expect(strips('// keys.filter((k) => !/^NODE_OPTIONS$/.test(k))\nconst a = 1;')).toBe(0);
+    expect(strips('/* keys.filter(\n  (k) => !/^NODE_OPTIONS$/.test(k)) */\nconst a = 1;')).toBe(0);
     expect(strips("run({ ...process.env, NODE_OPTIONS: '--require x' });")).toBe(0);
     expect(strips("const env = {}; env.NODE_OPTIONS = '' + extra;")).toBe(0);
     expect(strips('const env = {}; if (env.NODE_OPTIONS === undefined) run();')).toBe(0);
