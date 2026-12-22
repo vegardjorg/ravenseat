@@ -66,6 +66,24 @@ describe('H6: a trailing dot or space on Windows', () => {
     expect(WG.windowsNames('/a/b:c.js', 'linux')).toBe('/a/b:c.js');
   });
 
+  // Review round 2 (H1): a part that is cut to nothing or to dots must not let a ".." climb out of the guarded folder.
+  it.each([':x/..', '.:x/..', '..:x/..', 'a/:x/../..', ':x', '.:x', '..:x', '. :x', '.. :x/..'])('a part like %s does not climb out of a guarded folder', (climb) => {
+    expect(write('win32', 'gate-evidence.d', climb, 'x.json')).not.toBeNull();
+    const record = (platform: string) =>
+      SP.ownerRecordWriteFinding({ filePath: `${DATA}/owner-said-spent/${climb}/x`, folderOf: () => DATA, platform });
+    expect(record('win32')).toMatchObject({ decision: 'ask', rule: 'owner-record-write' });
+    // the same shape in the data folder itself, before the guarded file
+    if (climb.endsWith('/..')) expect(write('win32', climb, 'queue.json')).not.toBeNull();
+  });
+
+  it('a normal .. still leaves the folder, and ordinary paths pass on both callers', () => {
+    for (const p of ['gate-evidence.d/../notes.json', 'owner-said-spent/../A-1/x.md', 'A-1/../A-2/track-result.md', 'A-1/./x.md']) {
+      expect(write('win32', p), p).toBeNull();
+      expect(SP.ownerRecordWriteFinding({ filePath: `${DATA}/${p}`, folderOf: () => DATA, platform: 'win32' }), p).toBeNull();
+    }
+    expect(write('win32', 'sub/../queue.json')).not.toBeNull();
+  });
+
   it('the spent owner record asks for a write in it under such a name; a file beside it does not', () => {
     const at = (name: string, platform = 'win32') => SP.ownerRecordWriteFinding({ filePath: `${DATA}/${name}`, folderOf: () => DATA, platform });
     for (const n of ['owner-said-spent./x', 'owner-said-spent /x', 'owner-said-spent/x.', 'owner-said-spent::$INDEX_ALLOCATION/x']) expect(at(n), n).toMatchObject({ decision: 'ask', rule: 'owner-record-write' });
