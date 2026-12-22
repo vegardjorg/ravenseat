@@ -1,21 +1,18 @@
-/**
- * @vitest-environment jsdom
- */
 // =============================================================
 // modelTaskPick.test.ts: the model and effort of ONE task (MODEL-TASK-PICK-1).
 //   - lib/queueTaskEdit.js: the Edit form's model and effort (editFields, editPlan), and runsWith: what the task will run
 //     with and where each value comes from, checked against the client's own start line,
-//   - queue-board/api/tasks.mjs: GET /api/task sends that for the open card,
-//   - board/edit.js: the form drawn in jsdom (Default first, only a changed value is sent, another client's name is kept).
-// The flags on `ravenseat add` and `edit` are in queueTaskEdit.test.ts (they start a process). No server here.
+//   - queue-board/api/tasks.mjs runView: what GET /api/task sends about it for the open card,
+//   - board/edit.js: the form on a small stand-in document (Default first, only a changed value is sent, another
+//     client's name is kept).
+// The flags on `ravenseat add` and `edit`, and the route on a real server, are in queueTaskEdit.test.ts (processes).
 // =============================================================
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { seedQueue } from '../../__tests__/helpers/seedQueue';
 // @ts-expect-error: a plain .mjs module without types
-import { taskRoutes } from '../../../../plugin/scripts/orchestrator/queue-board/api/tasks.mjs';
+import { runView } from '../../../../plugin/scripts/orchestrator/queue-board/api/tasks.mjs';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const TE = require('../../../../plugin/scripts/orchestrator/lib/queueTaskEdit.js') as any;
@@ -50,26 +47,60 @@ afterEach(() => {
   if (env === undefined) delete process.env.QUEUE_CONFIG;
   else process.env.QUEUE_CONFIG = env;
   BASE.resetConfig();
-  document.body.replaceChildren();
   rmSync(dir, { recursive: true, force: true });
 });
 
-/** GET /api/task for one task, through the board's own route. */
-function openCard(t: any, config: object = {}) {
+/** What GET /api/task sends about the model and effort of one task, on this config. */
+function openCard(t: any, config: object = {}): { run: any } {
   useConfig(config);
-  const { file } = seedQueue(join(dir, 'q'), { tasks: [t] });
-  let answer: any = null;
-  taskRoutes({
-    FILE: file,
-    FOLDER: join(dir, 'q'),
-    json: (_res: unknown, code: number, body: unknown) => (answer = { code, body }),
-    branchFor: (o: any) => `queue/${o.id}`,
-    branchInfo: () => ({}),
-    historyFor: () => null,
-    missionFor: () => ({ text: 'Do it.' }),
-  }).getTask({}, {}, new URL(`http://x/api/task?id=${t.id}`));
-  expect(answer.code).toBe(200);
-  return answer.body;
+  return { run: runView(t) };
+}
+
+/** One element of the stand-in document: only what the Edit form and these tests use. */
+class Node {
+  kids: (Node | string)[] = [];
+  attrs = new Map<string, string>();
+  on = new Map<string, (e: object) => void>();
+  className = '';
+  #value: string | null = null;
+  constructor(public tag: string) {}
+  get value(): string {
+    if (this.tag !== 'select') return this.#value ?? this.attrs.get('value') ?? '';
+    return this.#value ?? (this.kids[0] as Node).value;
+  }
+  /** A select takes only a value it has an option for; another one chooses nothing, as in a browser. */
+  set value(v: string) {
+    this.#value = this.tag !== 'select' || this.kids.some((o) => (o as Node).value === v) ? v : '';
+  }
+  get disabled() {
+    return this.attrs.has('disabled');
+  }
+  get textContent(): string {
+    return this.kids.map((c) => (typeof c === 'string' ? c : c.textContent)).join('');
+  }
+  set textContent(v: string) {
+    this.kids = [v];
+  }
+  setAttribute(k: string, v: unknown) {
+    this.attrs.set(k, String(v));
+  }
+  append(x: Node | string) {
+    this.kids.push(x);
+  }
+  addEventListener(type: string, fn: (e: object) => void) {
+    this.on.set(type, fn);
+  }
+  fire(type: string) {
+    this.on.get(type)?.({ target: this, preventDefault() {} });
+  }
+  find(hit: (n: Node) => boolean): Node | null {
+    if (hit(this)) return this;
+    for (const c of this.kids) {
+      const n = typeof c === 'string' ? null : c.find(hit);
+      if (n) return n;
+    }
+    return null;
+  }
 }
 
 describe('the Edit form takes model and effort (lib/queueTaskEdit.js)', () => {
@@ -158,22 +189,28 @@ describe('the Edit form on the board (board/edit.js)', () => {
     const t: any = { taskForm: { id: k.id, mode: 'edit', values: {} }, selected: k.id, perId: new Map([[k.id, { k }]]), details: new Map() };
     if (details) t.details.set(k.id, details);
     const page = new Function(
-      't', 'panel', 'drawPanel', 'api', 'busyButton', 'undoToast', 'message', 'update', 'cliChip',
+      'document', 't', 'panel', 'drawPanel', 'api', 'busyButton', 'undoToast', 'message', 'update', 'cliChip',
       `let lastButton = null;\n${core.slice(at, core.indexOf('\n}\n', at) + 3)}\n${source('edit.js')}\nreturn { taskEditActions, taskFormDirty };`,
     )(
-      t, document.body, () => {}, async (_p: string, body: any) => (sent.push(body), { ok: true }), () => () => {}, () => {}, () => {},
+      { createElement: (tag: string) => new Node(tag) }, t, null, () => {}, async (_p: string, body: any) => (sent.push(body), { ok: true }), () => () => {}, () => {}, () => {},
       async () => {}, (s: string) => s,
     );
-    const draw = () => document.body.replaceChildren(...[page.taskEditActions(k)].flat().filter(Boolean));
-    draw();
-    const pick = (id: string, value: string) => {
-      const s = document.getElementById(id) as HTMLSelectElement;
-      s.value = value;
-      s.dispatchEvent(new Event('change'));
+    let body = new Node('body');
+    const draw = () => {
+      body = new Node('body');
+      for (const x of [page.taskEditActions(k)].flat()) if (x) body.append(x);
     };
-    const save = () => document.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
-    const select = (id: string) => document.getElementById(id) as HTMLSelectElement;
-    return { sent, draw, pick, save, select, dirty: () => page.taskFormDirty(), names: (id: string) => [...select(id).options].map((o) => o.text) };
+    draw();
+    const select = (id: string) => body.find((n) => n.attrs.get('id') === id)!;
+    const pick = (id: string, value: string) => {
+      select(id).value = value;
+      select(id).fire('change');
+    };
+    const form = () => body.find((n) => n.tag === 'form');
+    return {
+      sent, draw, pick, select, form, save: () => form()!.fire('submit'), dirty: () => page.taskFormDirty(),
+      text: () => body.textContent, names: (id: string) => select(id).kids.map((o) => (o as Node).textContent),
+    };
   }
   const card = (own: object = {}) => ({ id: 'A', status: 'waiting', class: 'K', value: 5, content_min: 90, ...own });
   const details = (run: object) => ({
@@ -217,8 +254,8 @@ describe('the Edit form on the board (board/edit.js)', () => {
   });
 
   it('a started task gets the CLI line and no form, as before', () => {
-    board(card({ status: 'running' }), details({}));
-    expect(document.querySelector('form')).toBeNull();
-    expect(document.body.textContent).toContain('An agent or a person may be working on this task');
+    const b = board(card({ status: 'running' }), details({}));
+    expect(b.form()).toBeNull();
+    expect(b.text()).toContain('An agent or a person may be working on this task');
   });
 });

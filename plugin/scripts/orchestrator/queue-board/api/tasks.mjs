@@ -360,7 +360,7 @@ function getTask(ctx, req, res, url) {
  * card's line with what it will run with (lib/queueTaskEdit.js runsWith). null for every other status. The model names
  * are Claude Code's, so a task for another client gets none to pick from. Read with a fresh config, as the start is.
  */
-function runView(o) {
+export function runView(o) {
   if (!TE.EDIT_STATUSES.has(o.status)) return null;
   const config = KK.config({ fresh: true });
   L.resetConfig(); // the dispatch reads models.<agent> through the logic's own copy (as api/settings.mjs)

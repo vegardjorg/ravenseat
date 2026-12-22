@@ -487,4 +487,22 @@ describe('the board server: POST /api/task-edit', () => {
     expect((await post('/api/undo', { nr: ok.body.log })).status).toBe(200);
     expect(find('P-2')).toMatchObject({ value: 5, content_min: 90, class: 'K' });
   }, 30_000);
+
+  it('edit: a model and an effort are saved, the open card (GET /api/task) says so, and a wrong effort is refused', async () => {
+    const run = async () => {
+      const r = await fetch(`${base}/api/task?id=P-2`, { headers: { 'x-queue-key': key } });
+      return ((await r.json()) as { run?: { text: string } }).run?.text;
+    };
+    expect(await run()).toBe("Model: the agent's own (default), effort medium (default).");
+    const wrong = await post('/api/task-edit', { type: 'edit', id: 'P-2', form: { effort: 'huge' } });
+    expect(wrong.status).toBe(400);
+    expect(wrong.body.message).toMatch(/effort must be one of low, medium, high, max/);
+    const ok = await post('/api/task-edit', { type: 'edit', id: 'P-2', form: { model: 'opus', effort: 'max' } });
+    expect(ok.status, ok.body.message).toBe(200);
+    expect(await run()).toBe('Model opus (task), effort max (task).');
+    const back = await post('/api/task-edit', { type: 'edit', id: 'P-2', form: { model: '', effort: '' } });
+    expect(back.status, back.body.message).toBe(200);
+    expect(find('P-2')).not.toHaveProperty('model');
+    expect(find('P-2')).not.toHaveProperty('effort');
+  }, 30_000);
 });
