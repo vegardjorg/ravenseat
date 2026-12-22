@@ -1,0 +1,1 @@
+Fixed: a plain yes in chat ("as recommended", in any language) answers a whole round of questions again; question ids with a word after the dot are read, a quote may leave out your closing remark, and a held answer names its real cause.

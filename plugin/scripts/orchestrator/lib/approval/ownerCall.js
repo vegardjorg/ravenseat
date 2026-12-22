@@ -138,8 +138,9 @@ function spendWhy(spent, key) {
 /**
  * PERM-12B: true when this override-by-owner call (every --by exactly owner) carries a readable --owner-said equal to
  * the owner's latest chat message (ownerLineKey), names no ask-<n>, is no bulk decide and grants no protected file.
+ * OWNER-LINE-PLAIN-1: with part true (findings.js: a reversible answer) a clear part of the message counts (ownerLinePart).
  */
-function recordedOwnerAnswer(call, o, ownerSaid, protectedPaths = [], grantDialog = true) {
+function recordedOwnerAnswer(call, o, ownerSaid, protectedPaths = [], grantDialog = true, part = false) {
   if (typeof ownerSaid !== 'string' || !ownerLineKey(ownerSaid)) return false;
   // OWNER-GRANT-LINE-1: a line naming the task id and every granted file is the owner's mark for a protected grant.
   // OWNER-LINE-LLM-1 (FR-132): or the orchestrator's --reading that names the task id (the files need no quoting).
@@ -151,7 +152,12 @@ function recordedOwnerAnswer(call, o, ownerSaid, protectedPaths = [], grantDialo
   // PHONE-PATH-1: a decide --apply file passes only when the line or the reading names every id the file answers.
   if (String(call.name ?? '') === 'decide' && bulkDecideBlocked((call.args ?? []).map(String)) && !applyFileNamed(call, ownerSaid)) return false;
   const { raw } = splitSaid((call.args ?? []).map(String));
-  return raw != null && sameOwnerLine(raw, ownerSaid);
+  return quotesLine(raw, ownerSaid, part);
+}
+
+/** OWNER-LINE-PLAIN-1: true when the --owner-said is the owner's line, or (part, a reversible answer only) a clear part of it. */
+function quotesLine(raw, line, part = false) {
+  return raw != null && (sameOwnerLine(raw, line) || (part === true && ownerLinePart(raw, line) != null));
 }
 
 /**
@@ -166,6 +172,36 @@ const quoteFolded = (value) => ownerLineKey(String(value ?? '').replace(QUOTE_CH
 function sameOwnerLine(said, line) {
   const a = quoteFolded(said);
   return a !== '' && a === quoteFolded(line);
+}
+
+/** OWNER-LINE-PLAIN-1: the fewest words and characters of a part quote: one common word of a long message is no quote of it. */
+const PART_MIN_WORDS = 2;
+const PART_MIN_CHARS = 8;
+
+/**
+ * OWNER-LINE-PLAIN-1: what an --owner-said quote leaves out of the owner's line ('' when nothing), or null when it is no
+ * clear part of it. A clear part is the owner's own words in one piece, at least PART_MIN_WORDS words and PART_MIN_CHARS
+ * characters, from the start of a sentence or line (so a "not" before it is never cut off) to the end of a word, and not
+ * from a question. Its own end punctuation is not compared. Pure.
+ */
+function ownerLinePart(said, line) {
+  const part = quoteFolded(said).replace(/[\s.,;!…]+$/u, '');
+  if (part.endsWith('?') || part.length < PART_MIN_CHARS || part.split(' ').filter((w) => /[\p{L}\p{N}]/u.test(w)).length < PART_MIN_WORDS) return null;
+  const sentences = String(line ?? '')
+    .replace(QUOTE_CHARS, ' ')
+    .split(/(?<=[.!?])\s+|[\r\n]+|\s+(?=\()/)
+    .map(ownerLineKey)
+    .filter(Boolean);
+  const whole = sentences.join(' ');
+  let at = 0;
+  for (const s of sentences) {
+    const rest = whole.slice(at + part.length);
+    if (whole.startsWith(part, at) && !/^(?:[\p{L}\p{N}_]|[-.][\p{L}\p{N}_])/u.test(rest) && !/^(?:[^.!?]|\.(?=\S))*\?/.test(rest)) {
+      return [whole.slice(0, at), rest.replace(/^[\s.,;!]+/, '')].map((x) => x.trim()).filter(Boolean).join(' ... ');
+    }
+    at += s.length + 1;
+  }
+  return null;
 }
 
 /**
@@ -744,6 +780,8 @@ module.exports = {
   spendOnce,
   recordedOwnerAnswer,
   sameOwnerLine,
+  ownerLinePart,
+  quotesLine,
   readingNamesGrant,
   addOnly,
   protectedGrant,

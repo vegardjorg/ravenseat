@@ -17,31 +17,76 @@ const { ownerLineKey, splitSaid, readingOf } = require('./ownerSaid.js');
  * reader of the file's bytes. Never throws.
  */
 function applyFileIds(call, { read = null } = {}) {
+  return readApplyFile(call, read).ids ?? null;
+}
+
+/**
+ * OWNER-LINE-PLAIN-1: applyFileIds with its reason: { ids } or { why }, where why is the real cause and one next step for
+ * the hold text (findings.js), never that the owner's line lacks ids. Never throws.
+ */
+function readApplyFile(call, read = null) {
   try {
-    if (String(call?.name ?? '') !== 'decide') return null;
+    if (String(call?.name ?? '') !== 'decide') return { why: 'it is no decide call' };
     const args = splitSaid((call?.args ?? []).map(String)).args.map(String);
-    // r7 (security M1): a call that also answers other ids (--apply-recommended, --seen, --ids) gets no file shortcut.
-    if (args.some((x) => ['--apply-recommended', '--seen', '--ids'].includes(flagName(x)))) return null;
     const files = valuesOf(args, '--apply');
-    if (files.length !== 1 || !files[0].trim() || files[0].startsWith('-') || SC.isBuiltWord(files[0])) return null;
+    // r7 (security M1): a call that also answers other ids (--apply-recommended, --seen, --ids) gets no file shortcut.
+    if (args.some((x) => ['--apply-recommended', '--seen', '--ids'].includes(flagName(x))))
+      return { why: 'it answers other ids beside its --apply file: run decide --apply <file> --digest <sha256> alone' };
+    if (files.length !== 1 || !files[0].trim() || files[0].startsWith('-') || SC.isBuiltWord(files[0]))
+      return { why: 'it has no single literal --apply file: write one path out' };
     const OB = require('../opsBatch.js');
-    const digest = OB.digestArg(args);
-    if (digest === undefined || SC.isBuiltWord(digest) || !/^[0-9a-f]{12,64}$/i.test(String(digest).trim())) return null;
     // PREPUSH-CLEAN-1 (2): Git Bash hands `/c/x` to the CLI as `C:/x` (MSYS path conversion), so the guard reads it so too.
     const file = process.platform === 'win32' ? files[0].replace(/^\/([A-Za-z])(?=\/)/, '$1:') : files[0];
-    const bytes = typeof read === 'function' ? read(file) : require('node:fs').readFileSync(require('node:path').resolve(file));
-    const r = OB.boundEntries(bytes, String(digest).trim().toLowerCase());
-    if (r.error || !Array.isArray(r.entries) || !r.entries.length) return null;
+    let bytes;
+    try {
+      bytes = typeof read === 'function' ? read(file) : require('node:fs').readFileSync(require('node:path').resolve(file));
+    } catch {
+      return { why: 'its --apply file cannot be read: check the path' };
+    }
+    const now = OB.shortDigest(bytes);
+    const digest = OB.digestArg(args);
+    if (digest === undefined) return { why: `its --apply file is not bound to what it holds now: add --digest ${now}` };
+    const given = String(digest).trim().toLowerCase();
+    if (SC.isBuiltWord(digest) || !/^[0-9a-f]{12,64}$/.test(given)) return { why: `its --digest is not a sha256: add --digest ${now}` };
+    if (OB.digestError(given, bytes)) return { why: `its --apply file does not match --digest ${given.slice(0, 12)}: check the file, then run it with --digest ${now}` };
+    const r = OB.boundEntries(bytes, given);
+    if (r.error || !Array.isArray(r.entries)) return { why: 'its --apply file is no JSON list of answers: write it again and run it with the new --digest' };
+    if (!r.entries.length) return { why: 'its --apply file holds no answers: write the answers in it and run it with the new --digest' };
     const ids = [];
     for (const e of r.entries) {
       const id = e && typeof e === 'object' && typeof e.id === 'string' ? e.id.trim() : '';
-      if (!ID_TOKEN.test(id)) return null;
+      if (!ID_TOKEN.test(id) && !(/[A-Za-z]/.test(id) && queueKnows(call, id)))
+        return {
+          why: `its --apply file has the id "${ownerLineKey(id || (e?.id ?? '')).slice(0, 60)}", which is no id in the queue: write the id as the queue shows it and run it with the new --digest`,
+        };
       ids.push(id.toLowerCase());
     }
-    return [...new Set(ids)];
+    return { ids: [...new Set(ids)] };
   } catch {
-    return null; // error-ignored: an unread file keeps its dialog
+    return { why: 'its --apply file cannot be read: check the file' }; // error-ignored: an unread file never passes on a line
   }
+}
+
+/**
+ * OWNER-LINE-PLAIN-1: true when the queue has a question with exactly this id (any case): call.knownId, which
+ * findings.js sets from the queue's own records. ID_TOKEN stays narrow (a dotted word without a digit is a file name, not
+ * an id), so BOARD-KEY-1.read is an id only because the queue wrote it. No reader: false.
+ */
+function queueKnows(call, id) {
+  try {
+    return typeof call?.knownId === 'function' && call.knownId(id) === true;
+  } catch {
+    return false; // error-ignored: not known, so only the narrow pattern reads it (fails closed)
+  }
+}
+
+/** OWNER-LINE-PLAIN-1: an id with any dotted part, the only words of a call worth a look in the queue (queueKnows). */
+const DOTTED = /^[A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)*(?:\.[A-Za-z0-9_-]+)+$/;
+
+/** OWNER-LINE-PLAIN-1: the ids of a bound file that neither the line nor the reading names (upper case); [] when unread. */
+function unnamedFileIds(call, line) {
+  const words = new Set([...lineTokens(line), ...lineTokens(readingOf(call) ?? '')]);
+  return (applyFileIds(call) ?? []).filter((id) => !namesId(words, id)).map((id) => id.toUpperCase());
 }
 
 /** PHONE-PATH-1: true when a decide --apply file call is bound (applyFileIds) and the line or the reading names every id. */
@@ -156,7 +201,7 @@ function callIds(call, { decideWords = false } = {}) {
         // HF2-OWNER (B3b): in a label flag (--area front-end, --class ci-watch) a hyphenated word is an id only when it
         // reads as one: a digit in it, or no lower case letter (T-1, cicd-RV49, TOKEN-POLL-HINT).
         if (LABEL_FLAGS.has(flag) && ID_TOKEN.test(p) && !/\d/.test(p) && /[a-z]/.test(p)) continue;
-        if (ID_TOKEN.test(p)) ids.add(p.toLowerCase());
+        if (ID_TOKEN.test(p) || (DOTTED.test(p) && queueKnows(call, p))) ids.add(p.toLowerCase());
         else if (flag === '--ids') {
           idsWords.push(p.toLowerCase());
           if (!(decideWords && name === 'decide')) unreadable = true;
@@ -314,6 +359,8 @@ function assentNamesCall(line, call) {
 module.exports = {
   applyFileIds,
   applyFileNamed,
+  readApplyFile,
+  unnamedFileIds,
   idWords,
   callIds,
   readingCovers,
