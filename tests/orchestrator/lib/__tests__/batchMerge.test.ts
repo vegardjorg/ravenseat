@@ -711,6 +711,19 @@ describe('merge --batch: packing', { concurrent: true, timeout: 240_000 }, () =>
     expect(fs.existsSync(path.join(p.folder, 'merge-state---batch.json'))).toBe(false);
   });
 
+  it('MERGE-GIT-ONCE-1: a git status that fails stops the batch before any gate, with the same text; it is never read as "nothing uncommitted"', async () => {
+    const p = project();
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n' });
+    fs.writeFileSync(path.join(p.repo, '.git', 'index'), 'not an index\n');
+    const r = await p.run('merge', '--batch', 'A', 'B');
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/Not merged: the checkout's own work could not be read \([^\n]*\)\.\nNothing was touched\. Check git status, then merge again\./);
+    expect(p.ranSteps()).toEqual([]);
+    expect(p.firstParent()).toEqual([]);
+    for (const id of ['A', 'B']) expect(p.find(id).status).toBe('review');
+  });
+
   it('MERGE-GIT-ONCE-1: a packed template repo fails the hand-written commit with what to do, not with a missing file', () => {
     const p = project();
     const refs = path.join(p.repo, '.git', 'refs', 'heads', 'develop');
