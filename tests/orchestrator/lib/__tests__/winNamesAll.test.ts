@@ -78,6 +78,38 @@ describe('a guarded name as Windows opens it', () => {
   });
 });
 
+// Fix round 2 (reviewer-security M1): Node opens "link." by its own name, so a link with such a name is still followed.
+describe('a link whose own name ends in a dot or a space is followed to its target', () => {
+  const top = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-win-links-'));
+  afterAll(() => fs.rmSync(top, { recursive: true, force: true }));
+  const main = path.join(top, 'repo');
+  const data = path.join(main, 'scripts', '.queue');
+  fs.mkdirSync(data, { recursive: true });
+  for (const f of [path.join(main, 'CLAUDE.md'), path.join(data, 'away.json'), path.join(data, 'queue.json')]) fs.writeFileSync(f, 'x');
+  const platform = process.platform;
+
+  it.each(['to-repo.', 'to-repo '])('a folder link named "%s"', (name) => {
+    const link = path.join(top, name);
+    fs.symlinkSync(main, link, 'junction');
+    const inData = (f: string) => `${link}/scripts/.queue/${f}`;
+    expect.soft(CF.controlKind(`${link}/CLAUDE.md`, { mainTree: main, platform })).toBe('CLAUDE*.md');
+    expect.soft(CF.controlKind(`${link}/scripts/a.mjs`, { mainTree: main, scriptsDir: path.join(main, 'scripts'), platform })).toBe("the plugin's scripts");
+    expect.soft(AW.guardsFile(inData('away.json'), data, { platform })).toBe('away.json');
+    expect.soft(WG.assessWrite({ agentType: 'track', filePath: inData('queue.json'), folder: data, platform })).not.toBeNull();
+    // An ordinary file through the same link stays free.
+    expect.soft(CF.controlKind(`${link}/src/a.ts`, { mainTree: main, platform })).toBeNull();
+    expect.soft(AW.guardsFile(inData('notes.json'), data, { platform })).toBeNull();
+    expect.soft(WG.assessWrite({ agentType: 'track', filePath: inData('notes.json'), folder: data, platform })).toBeNull();
+  });
+
+  it('a shell line that goes into the main tree through such a link', () => {
+    const link = path.join(top, 'cd-repo.');
+    fs.symlinkSync(main, link, 'junction');
+    const line = `cd ${link.replace(/\\/g, '/')} && echo x > CLAUDE.md`;
+    expect(CF.controlShellReason(line, { cwd: top, mainTree: main, platform })?.kind).toBe('CLAUDE*.md');
+  });
+});
+
 describe('ordinary paths', () => {
   const ORDINARY = ['src/a.test.ts', '.env', '.github/x.yml', 'a b/c.d/e f.json', 'my-away.json', 'away.json.bak', 'docs/CLAUDE.md.txt', 'owner-said-notes.md', '...', 'a/.../b'];
 

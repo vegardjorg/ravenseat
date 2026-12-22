@@ -65,24 +65,25 @@ const bare = (t) => (typeof t === 'string' && t ? t.replace(/^ravenseat:/, '') :
 // `claude.md` on macOS is the `CLAUDE.md` it overwrites. absOf is only for what a message shows and for joining.
 const PK = require('./pathKey.js');
 const absOf = (p, platform = process.platform) => PK.abs(p, { platform });
-// WIN-NAMES-ALL-1: each name as Windows opens it (CLAUDE.md. is CLAUDE.md there).
-const norm = (p, platform = process.platform) => PK.key(PK.asOpened(p, { platform }), { platform });
+const norm = (p, platform = process.platform) => PK.key(p, { platform });
 
 /**
  * The control file kind of a path (KIND), or null.
+ * WIN-NAMES-ALL-1: read as written and as Windows opens it (PK.readings: CLAUDE.md. is CLAUDE.md there).
  * @param {string} written the file as written, absolute (or relative to the process cwd)
  * @param {{ mainTree: string, scriptsDir?: string|null, configFile?: string|null, platform?: string }} where
  */
 function controlKind(written, { mainTree, scriptsDir = null, configFile = null, platform = process.platform } = {}) {
   if (!written || !mainTree) return null;
   const o = { platform };
-  const file = PK.asOpened(written, o);
-  // Each form of the path (PK.keys): as written below real folders, and fully resolved (a link to a control file).
-  if (configFile && PK.keys(file, o).includes(norm(configFile, platform))) return KIND.config;
-  if (scriptsDir && PK.inside(file, PK.asOpened(scriptsDir, o), o)) return KIND.scripts;
-  for (const rel of PK.rels(file, PK.asOpened(mainTree, o), o)) {
-    const kind = relKind(rel);
-    if (kind) return kind;
+  for (const [file, main, scripts, config] of PK.readings(written, [mainTree, scriptsDir, configFile], o)) {
+    // Each form of the path (PK.keys): as written below real folders, and fully resolved (a link to a control file).
+    if (config && PK.keys(file, o).includes(PK.key(config, o))) return KIND.config;
+    if (scripts && PK.inside(file, scripts, o)) return KIND.scripts;
+    for (const rel of PK.rels(file, main, o)) {
+      const kind = relKind(rel);
+      if (kind) return kind;
+    }
   }
   return null;
 }
@@ -316,7 +317,12 @@ function controlShellReason(command, { cwd, mainTree, scriptsDir = null, configF
   if (git) return { reason: `push-guard: ${git}`, rule: 'control-file', kind: KIND.gitConfig };
   const text = withVars(command, env).replace(/["'`]/g, ' ');
   const forms = platform === 'win32' ? [text] : [text, text.replace(/\\(.)/g, '$1')];
-  const main = norm(mainTree, platform);
+  // Is the word the main tree or one of its control folders, as written or as Windows opens it (PK.readings)?
+  const controlFolder = (w) =>
+    PK.readings(w, [mainTree], { platform }).some(([dir, root]) => {
+      const main = norm(root, platform);
+      return [main, `${main}/.claude`, `${main}/.git`, `${main}/.git/hooks`, `${main}/.ravenseat`, `${main}/.ravenseat/hooks`].includes(norm(dir, platform));
+    });
   const readsOnly = onlyReads(command);
   for (const form of forms) {
     const words = pathWords(form);
@@ -324,9 +330,7 @@ function controlShellReason(command, { cwd, mainTree, scriptsDir = null, configF
     // its control folders (a cd or git -C there).
     const bases = [cwd || process.cwd()];
     for (const w of [...words, ...form.split(SPLIT)]) {
-      if (!isAbsolute(w, platform)) continue;
-      const n = norm(w, platform);
-      if ([main, `${main}/.claude`, `${main}/.git`, `${main}/.git/hooks`, `${main}/.ravenseat`, `${main}/.ravenseat/hooks`].includes(n)) bases.push(w);
+      if (isAbsolute(w, platform) && controlFolder(w)) bases.push(w);
     }
     const resolve = (w) => (isAbsolute(w, platform) ? [w] : bases.map((b) => path.join(absOf(b, platform), w)));
     const kindOf = (w) => {

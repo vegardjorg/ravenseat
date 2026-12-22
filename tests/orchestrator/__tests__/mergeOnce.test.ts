@@ -535,6 +535,7 @@ describe('EVIDENCE-SIMPLIFY-2: a sealed green on the tip runs the gate at merge'
     expect(p.stepsRun()).not.toContain('gates');
   }, 180_000);
 
+  // e2e-ok: the merge command clears the variable at its start and hands its environment to merge-track; only the real processes show it
   it('a run id that was in the environment before the merge started is not its own: the gate runs again', () => {
     const p = repoRootProject({ gates: { quick: [GATE] } });
     p.commitOk();

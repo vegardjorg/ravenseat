@@ -4,7 +4,8 @@
 //
 //   abs(p, { platform })            absolute, "/" separators, no trailing slash; on win32 Git Bash's /c/x is C:/x
 //   asOpened(p, { platform })       abs, with each name as Windows opens it (windowsNames: no trailing dot, space or
-//                                   stream); a write check compares this form, elsewhere it is abs
+//                                   stream); on other platforms it is abs
+//   readings(p, roots, { platform })  what a write check compares: [p, ...roots] as abs, and on win32 as asOpened too
 //   key(p, { platform, real })      abs, then the real path of the longest part that exists (a link or junction into a
 //                                   folder compares as that folder), then case folded where the file system folds
 //   keys(p, o)                      both forms a guard checks: the folders resolved with the last part as written, and
@@ -65,12 +66,26 @@ function windowsNames(p, platform = process.platform) {
 }
 
 /**
- * WIN-NAMES-ALL-1: the absolute path of the file a write of `p` opens (abs, then windowsNames): the one reading every
- * write check compares. A space before the drive is no part of the name, so the path stays absolute.
+ * WIN-NAMES-ALL-1: the absolute path of the file a write of `p` opens (abs, then windowsNames); the write checks
+ * compare it next to the path as written (readings). A space before the drive is no part of the name, so the path stays
+ * absolute.
  */
 function asOpened(p, { platform = process.platform } = {}) {
   const text = String(p ?? '');
   return windowsNames(abs(platform === 'win32' ? text.replace(/^\s+(?=[A-Za-z]:[\\/])/, '') : text, { platform }), platform);
+}
+
+/**
+ * The readings a write check compares, each as [file, ...roots]: as written, and on win32 also as Windows opens it
+ * (asOpened) when that differs. Both count: cmd writes CLAUDE.md for "CLAUDE.md.", while Node opens a link named "x." by
+ * that very name and so writes to its target. A root that is not set is null.
+ */
+function readings(p, roots = [], { platform = process.platform } = {}) {
+  const by = (form) => [p, ...roots].map((x) => (x ? form(x, { platform }) : null));
+  const written = by(abs);
+  if (platform !== 'win32') return [written];
+  const opened = by(asOpened);
+  return opened.every((x, i) => x === written[i]) ? [written] : [written, opened];
 }
 
 /** The real path of the longest part of `a` (abs form) that exists, with the rest appended as written. */
@@ -143,4 +158,4 @@ function shown(p, root, o = {}) {
   return a.split('/').slice(-n).join('/');
 }
 
-module.exports = { folds, abs, windowsNames, asOpened, key, keys, rel, rels, inside, shown };
+module.exports = { folds, abs, windowsNames, asOpened, readings, key, keys, rel, rels, inside, shown };

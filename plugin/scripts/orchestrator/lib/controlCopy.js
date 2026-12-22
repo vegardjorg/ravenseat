@@ -41,8 +41,10 @@ function holdsSecret(text, name) {
   if (String(text).split(/\r?\n/).some((l) => matchLine(l))) return true;
   const CS = require('./commandSecrets.js');
   // A text file (CLAUDE.local.md) may show a command with a password: each line, and each inline code part, on its own.
-  // A line that ends in a backslash goes on in the next one, as the shell reads it.
-  if (!name.endsWith('.json')) return String(text).replace(/\\\r?\n/g, '').split(/\r?\n|`/).some((part) => !!CS.matchCommand(part));
+  // A line that ends in a backslash goes on in the next one, as the shell reads it; the lines as they stand count too,
+  // since the text before the backslash can hide the start of the command.
+  if (!name.endsWith('.json'))
+    return [String(text), String(text).replace(/\\\r?\n/g, '')].some((t) => t.split(/\r?\n|`/).some((part) => !!CS.matchCommand(part)));
   const { commandOf } = require('./allowlistSecrets.js');
   const walk = (v, key) => {
     if (typeof v === 'string') return (CS.secretName(key) && !CS.isPlaceholder(v) && !CS.isPathOrUrl(v)) || !!CS.matchCommand(commandOf(v));

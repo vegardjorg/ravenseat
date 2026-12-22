@@ -185,11 +185,14 @@ function assessWrite({ agentType, filePath, folder, guardedTypes = new Set(), ag
   const AG = require('./agentGuard.js');
   const queueTypes = new Set([...ALWAYS, ...guardedTypes]);
   if (!AG.isGuarded(agentType, { queueTypes, policy: agentGuard ?? AG.DEFAULTS, subagent: agentGuard?.subagent })) return null;
-  // Each form of the path (lib/pathKey.js keys): the name as written, and the file a link points at.
-  const asOpened = (p) => PK.asOpened(p, { platform });
-  const dataKey = folder ? PK.key(asOpened(folder), { platform }) : null;
+  // Each form of the path (lib/pathKey.js readings and keys): as written and as Windows opens it, each with its own name
+  // and as the file a link points at.
+  const forms = PK.readings(filePath, [folder], { platform }).flatMap(([file, data]) => {
+    const dataKey = data ? PK.key(data, { platform }) : null;
+    return PK.keys(file, { platform }).map((k) => ({ k, dataKey }));
+  });
   let hit = null;
-  for (const k of PK.keys(asOpened(filePath), { platform })) {
+  for (const { k, dataKey } of forms) {
     const name = path.posix.basename(k);
     const inFolder = dataKey != null && path.posix.dirname(k) === dataKey;
     const folders = path.posix.dirname(k).split('/');
