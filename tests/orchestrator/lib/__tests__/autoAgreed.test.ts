@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 const require = createRequire(import.meta.url);const AA = require('../../../../plugin/scripts/orchestrator/lib/autoAgreed.js');
 const OFA = require('../../../../plugin/scripts/orchestrator/lib/ownedFilesAdd.js');
@@ -348,7 +349,7 @@ describe('queue.mjs question from a queue/ track branch (cli/owner.mjs cmdQuesti
     const setRest = (change: object) => {
       const q = queue();
       Object.assign(q.tasks[1], change);
-      fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify(q));
+      seedQueue(folder, { extra: q });
     };
     return { defer, place, setRest, rest:() => queue().tasks.slice(1), ask, addFiles: (files: string) => run('edit', 'TR-1', '--add-files', files), questions, task: () => queue().tasks[0], log };
   };
