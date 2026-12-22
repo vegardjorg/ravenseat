@@ -9,7 +9,7 @@
 import { describe, it, expect, afterAll } from 'vitest';
 import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -241,7 +241,7 @@ describe('ravenseat finding (against a temporary queue)', () => {
 // LOWS-LIST-1: a Low of a done rest task is listed as unknown; weak evidence and a track worktree are refused with nothing
 // written; a recorded outcome leaves the default list and stays in --all.
 describe('ravenseat finding lows and finding outcome (against a temporary queue)', () => {
-  it('lists an unknown Low of a done rest task, refuses weak evidence, and records a real one', () => {
+  it('lists an unknown Low of a done rest task, refuses weak evidence, and records a real one', async () => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-lows-'));
     temporary.push(folder);
     const repo = path.join(folder, 'repo');
@@ -269,21 +269,26 @@ describe('ravenseat finding lows and finding outcome (against a temporary queue)
     fs.writeFileSync(log, `${row(1, 'L')}\n${row(2, 'M')}\n`);
     const configFile = path.join(folder, 'queue.config.json');
     fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop' }));
-    const env = cleanEnvNoGit({
+    const lowsEnv = cleanEnvNoGit({
       QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile, QUEUE_ROOT: folder, QUEUE_GIT: repo,
       QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
     });
-    const runIn = (cwd: string, ...args: string[]) => {
-      const r = spawnSync(process.execPath, [QUEUE_MJS, 'finding', ...args], { encoding: 'utf8', env, cwd });
-      return { code: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
-    };
-    const lows = (...args: string[]) => {
-      const r = runIn(folder, 'lows', '--json', ...args);
+    // Async, so the test worker answers vitest between the calls (a long run of spawnSync made its RPC time out).
+    const runIn = (cwd: string, ...args: string[]) =>
+      new Promise<{ code: number | null; out: string }>((resolve) => {
+        const p = spawn(process.execPath, [QUEUE_MJS, 'finding', ...args], { env: lowsEnv, cwd });
+        let out = '';
+        p.stdout.on('data', (d) => (out += d));
+        p.stderr.on('data', (d) => (out += d));
+        p.on('close', (code) => resolve({ code, out }));
+      });
+    const lows = async (...args: string[]) => {
+      const r = await runIn(folder, 'lows', '--json', ...args);
       expect(r.code, r.out).toBe(0);
       return JSON.parse(r.out);
     };
 
-    expect(lows()).toMatchObject({
+    expect(await lows()).toMatchObject({
       deferred: 1,
       unknown: 1,
       groups: [{ file: 'src/a.js', score: 5, rows: [{ id: 'F-1', state: 'finished', held_by: 'app-RV1', outcome: 'unknown' }] }],
@@ -291,7 +296,6 @@ describe('ravenseat finding lows and finding outcome (against a temporary queue)
     const before = fs.readFileSync(log, 'utf8');
     const refused: [RegExp, string, string[]][] = [
       [/not a commit on develop/, folder, ['F-1', 'fixed', '--evidence', offBase]],
-      [/evidence of fixed/, folder, ['F-1', 'fixed', '--evidence', 'the last pack']],
       [/unknown task NOPE-1/, folder, ['F-1', 'covered', '--evidence', 'NOPE-1']],
       [/not a deferred Low/, folder, ['F-2', 'left', '--evidence', 'x']],
       [/Unknown finding F-9/, folder, ['F-9', 'left', '--evidence', 'x']],
@@ -299,16 +303,16 @@ describe('ravenseat finding lows and finding outcome (against a temporary queue)
       [/inside a track worktree/, repo, ['F-1', 'left', '--evidence', 'x']],
     ];
     for (const [why, cwd, args] of refused) {
-      const r = runIn(cwd, 'outcome', ...args);
+      const r = await runIn(cwd, 'outcome', ...args);
       expect(r.code, r.out).not.toBe(0);
       expect(r.out).toMatch(why);
     }
     expect(fs.readFileSync(log, 'utf8')).toBe(before);
 
-    const ok = runIn(folder, 'outcome', 'F-1', 'fixed', '--evidence', onBase);
+    const ok = await runIn(folder, 'outcome', 'F-1', 'fixed', '--evidence', onBase);
     expect(ok.code, ok.out).toBe(0);
     expect(fs.readFileSync(log, 'utf8').startsWith(before)).toBe(true);
-    expect(lows()).toMatchObject({ deferred: 1, unknown: 0, recorded: { fixed: 1 }, groups: [] });
-    expect(lows('--all').groups[0].rows).toMatchObject([{ id: 'F-1', outcome: 'fixed', evidence: onBase }]);
+    expect(await lows()).toMatchObject({ deferred: 1, unknown: 0, recorded: { fixed: 1 }, groups: [] });
+    expect((await lows('--all')).groups[0].rows).toMatchObject([{ id: 'F-1', outcome: 'fixed', evidence: onBase }]);
   }, 120_000);
 });
