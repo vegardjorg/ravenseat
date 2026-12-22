@@ -7,6 +7,7 @@
 // The CLI runs against a temporary queue folder, never the real queue.
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
+import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -234,5 +235,80 @@ describe('ravenseat finding (against a temporary queue)', () => {
     expect(run('finding', 'Totals are off by one', '--task', 'Z-1', '--cause', 'A-1', '--project', 'app').code).toBe(0);
     expect(reg().entries.find((p) => p.title === 'Totals are off by one')?.finding).toMatchObject({ tasks: ['Z-1'], causes: ['A-1'] });
     expect(run('finding', 'list').out).toMatch(/Totals are off by one from Z-1, caused by A-1$/m);
+  }, 120_000);
+});
+
+// LOWS-LIST-1: a Low of a done rest task is listed as unknown; weak evidence and a track worktree are refused with nothing
+// written; a recorded outcome leaves the default list and stays in --all.
+describe('ravenseat finding lows and finding outcome (against a temporary queue)', () => {
+  it('lists an unknown Low of a done rest task, refuses weak evidence, and records a real one', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-lows-'));
+    temporary.push(folder);
+    const repo = path.join(folder, 'repo');
+    fs.mkdirSync(repo);
+    const g = (...args: string[]) => {
+      const id = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
+      const r = spawnSync('git', ['-C', repo, ...id, ...args], { encoding: 'utf8', env: cleanEnvNoGit() });
+      expect(r.status, r.stderr).toBe(0);
+      return r.stdout.trim();
+    };
+    g('init', '-q', '-b', 'develop');
+    g('commit', '-q', '--allow-empty', '-m', 'start');
+    const onBase = g('rev-parse', 'HEAD');
+    g('checkout', '-q', '-b', 'queue/A-1');
+    g('commit', '-q', '--allow-empty', '-m', 'not merged');
+    const offBase = g('rev-parse', 'HEAD');
+    seedQueue(folder, { tasks: [{ id: 'app-RV1', title: 'Rest', domain: 'x', class: 'K', status: 'done', mission: 'm' }] });
+    const row = (n: number, severity: string) =>
+      JSON.stringify({
+        id: `F-${n}`, time: '2026-12-20T10:00:00Z', class: 'data-loss', where: { files: ['src/a.js'], line: 3, area: 'src' },
+        caught_by: 'review:reviewer', severity, task: 'T-1', item: `reviewer#1:${severity}${n}`, excerpt: 'an edit is lost',
+        disposition: { kind: 'batch', ref: 'app-RV1' }, fixed_by: null,
+      });
+    const log = path.join(folder, 'findings.jsonl');
+    fs.writeFileSync(log, `${row(1, 'L')}\n${row(2, 'M')}\n`);
+    const configFile = path.join(folder, 'queue.config.json');
+    fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'develop' }));
+    const env = cleanEnvNoGit({
+      QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile, QUEUE_ROOT: folder, QUEUE_GIT: repo,
+      QUEUE_TIME_LOG: path.join(folder, 'times.jsonl'),
+    });
+    const runIn = (cwd: string, ...args: string[]) => {
+      const r = spawnSync(process.execPath, [QUEUE_MJS, 'finding', ...args], { encoding: 'utf8', env, cwd });
+      return { code: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
+    };
+    const lows = (...args: string[]) => {
+      const r = runIn(folder, 'lows', '--json', ...args);
+      expect(r.code, r.out).toBe(0);
+      return JSON.parse(r.out);
+    };
+
+    expect(lows()).toMatchObject({
+      deferred: 1,
+      unknown: 1,
+      groups: [{ file: 'src/a.js', score: 5, rows: [{ id: 'F-1', state: 'finished', held_by: 'app-RV1', outcome: 'unknown' }] }],
+    });
+    const before = fs.readFileSync(log, 'utf8');
+    const refused: [RegExp, string, string[]][] = [
+      [/not a commit on develop/, folder, ['F-1', 'fixed', '--evidence', offBase]],
+      [/evidence of fixed/, folder, ['F-1', 'fixed', '--evidence', 'the last pack']],
+      [/unknown task NOPE-1/, folder, ['F-1', 'covered', '--evidence', 'NOPE-1']],
+      [/not a deferred Low/, folder, ['F-2', 'left', '--evidence', 'x']],
+      [/Unknown finding F-9/, folder, ['F-9', 'left', '--evidence', 'x']],
+      [/Use: /, folder, ['F-1', 'left']],
+      [/inside a track worktree/, repo, ['F-1', 'left', '--evidence', 'x']],
+    ];
+    for (const [why, cwd, args] of refused) {
+      const r = runIn(cwd, 'outcome', ...args);
+      expect(r.code, r.out).not.toBe(0);
+      expect(r.out).toMatch(why);
+    }
+    expect(fs.readFileSync(log, 'utf8')).toBe(before);
+
+    const ok = runIn(folder, 'outcome', 'F-1', 'fixed', '--evidence', onBase);
+    expect(ok.code, ok.out).toBe(0);
+    expect(fs.readFileSync(log, 'utf8').startsWith(before)).toBe(true);
+    expect(lows()).toMatchObject({ deferred: 1, unknown: 0, recorded: { fixed: 1 }, groups: [] });
+    expect(lows('--all').groups[0].rows).toMatchObject([{ id: 'F-1', outcome: 'fixed', evidence: onBase }]);
   }, 120_000);
 });
