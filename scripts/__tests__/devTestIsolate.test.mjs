@@ -103,3 +103,72 @@ describe('vitest.config.mjs: loads in this repo, and finds test files under plug
     expect(JSON.parse(r.stdout.trim().split('\n').at(-1))).toEqual(['plugin/scripts/lib/a.test.ts', 'plugin/vitest.config.mjs', 'plugin/x/__tests__/']);
   });
 });
+
+// BOARD-QA-READY-1: board QA keeps Playwright to its own folder and installs it there when it is missing. Run on a copy
+// of the scripts with a fake npm on PATH, so nothing is downloaded and an installed Playwright does not matter.
+describe('tools/board-qa/qa.mjs installs Playwright into its own folder on the first run', () => {
+  const QA = path.join(ROOT, 'tools', 'board-qa');
+  const INSTALLS = `fs.mkdirSync('node_modules/playwright', { recursive: true });
+fs.writeFileSync('node_modules/playwright/package.json', JSON.stringify({ name: 'playwright', type: 'module', exports: './index.mjs' }));
+fs.writeFileSync('node_modules/playwright/index.mjs', 'export const chromium = {};');`;
+
+  /** A copy of board-qa with a stub seed that fails (the run stops there) and a fake npm that records its call. */
+  function lab(npmBody) {
+    const root = tmp();
+    const here = path.join(root, 'tools', 'board-qa');
+    const bin = path.join(root, 'bin');
+    fs.mkdirSync(here, { recursive: true });
+    fs.mkdirSync(bin);
+    for (const f of ['qa.mjs', 'package.json']) fs.copyFileSync(path.join(QA, f), path.join(here, f));
+    fs.writeFileSync(path.join(here, 'seed-demo.mjs'), 'process.exit(7);\n');
+    const js = path.join(bin, 'fake-npm.cjs');
+    const seen = path.join(root, 'npm.json');
+    fs.writeFileSync(js, `const fs = require('node:fs');\nfs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(2) }));\n${npmBody}\n`);
+    fs.writeFileSync(path.join(bin, 'npm.cmd'), `@"${process.execPath}" "${js}" %*\r\n`);
+    fs.writeFileSync(path.join(bin, 'npm'), `#!/bin/sh\nexec "${process.execPath}" "${js}" "$@"\n`, { mode: 0o755 });
+    const run = (extra = {}) => {
+      const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(path|BOARD_QA_.*)$/i.test(k)));
+      return spawnSync(process.execPath, [path.join(here, 'qa.mjs')], { cwd: root, env: { ...env, PATH: bin, ...extra }, encoding: 'utf8', timeout: 50_000 });
+    };
+    return { here, run, npmCall: () => (fs.existsSync(seen) ? JSON.parse(fs.readFileSync(seen, 'utf8')) : null) };
+  }
+
+  it('missing: installs, says so, then runs; the second run installs nothing', () => {
+    const l = lab(INSTALLS);
+    const r = l.run();
+    expect(r.stdout).toContain('Playwright is missing: installing it into');
+    expect(r.stdout).toContain('Seeding the demo project');
+    const call = l.npmCall();
+    expect(fs.realpathSync(call.cwd)).toBe(fs.realpathSync(l.here));
+    expect(call.args).toEqual(['install', '--no-package-lock', '--no-audit', '--no-fund']);
+    const again = l.run();
+    expect(again.stdout).not.toContain('Playwright is missing');
+    expect(again.stdout).toContain('Seeding the demo project');
+  });
+
+  it('a failed install: exit 2, one line with the npm error, no run folder', () => {
+    const l = lab("console.error('npm error code ENOTFOUND'); console.error('npm error network down'); process.exit(1);");
+    const r = l.run();
+    expect(r.status).toBe(2);
+    expect(r.stderr.trim().split('\n')).toEqual([expect.stringMatching(/^Playwright could not be installed .*npm error code ENOTFOUND/)]);
+    expect(fs.existsSync(path.join(l.here, 'runs'))).toBe(false);
+  });
+
+  it('an install that ends well but leaves no Playwright: exit 2, one line', () => {
+    const r = lab('').run();
+    expect(r.status).toBe(2);
+    expect(r.stderr.trim().split('\n')).toEqual([expect.stringContaining('Playwright could not be loaded after the install')]);
+  });
+
+  it('BOARD_QA_PLAYWRIGHT that does not load: exit 2 and no install', () => {
+    const l = lab(INSTALLS);
+    const r = l.run({ BOARD_QA_PLAYWRIGHT: path.join(l.here, 'nowhere') });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('BOARD_QA_PLAYWRIGHT');
+    expect(l.npmCall()).toBe(null);
+  });
+
+  it('Playwright is no dependency of the repo', () => {
+    expect(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).not.toContain('playwright');
+  });
+});
