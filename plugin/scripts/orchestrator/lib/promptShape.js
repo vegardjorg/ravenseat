@@ -95,7 +95,7 @@ function writesByRedirect(u) {
 // Hoisted module-scope patterns for HOOK-SAFE-TRIM-1 temp task-output shell reads.
 const TEMP_OUTPUT_PATH = /(?:[\\/]|^)claude(?:-\d+)?[\\/][^"'`\s]*[\\/]tasks[\\/][^"'`\s]+\.output\b/i;
 const TEMP_READER = new RegExp(
-  `${AT_START}(?:grep|egrep|fgrep|rg|tail|head|cat|type|gc|get-content|less|more|sed|awk|wc)\\b`,
+  `${AT_START}(?:grep|egrep|fgrep|rg|findstr|select-string|sls|tail|head|cat|tac|nl|type|gc|get-content|less|more|sed|awk|wc)\\b`,
   'i',
 );
 

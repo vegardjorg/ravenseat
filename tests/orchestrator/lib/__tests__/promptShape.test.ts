@@ -221,6 +221,17 @@ describe('promptShape (DIALOG-1)', () => {
     expect(shapeOf('Get-Content C:\\Users\\me\\AppData\\Local\\Temp\\claude\\x\\tasks\\run.output', { shell: 'powershell' })?.kind).toBe(
       'temp task-output shell read',
     );
+    // WEEKEND-LOW-3: the other shell readers of the same file, PowerShell's own search among them.
+    const temp = 'C:/Users/me/AppData/Local/Temp/claude/x/tasks/run.output';
+    for (const [bad, shell] of [
+      [`Select-String -Path ${temp} -Pattern error`, 'powershell'],
+      [`sls error ${temp}`, 'powershell'],
+      [`findstr error ${temp}`, 'powershell'],
+      [`tac ${temp}`, 'bash'],
+      [`nl ${temp}`, 'bash'],
+    ])
+      expect(shapeOf(bad, { shell })?.kind, bad).toBe('temp task-output shell read');
+    expect(shapeOf('Select-String -Path src/a.js -Pattern error', { shell: 'powershell' })).toBeNull();
     expect(shapeOf('grep -i error tests/sample.output')).toBeNull();
     expect(shapeOf('cat scratchpad/out.txt')).toBeNull();
   });
