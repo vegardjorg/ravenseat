@@ -143,9 +143,100 @@ describe('openPoints: what is left after a delivery, from its newest report (MER
     expect(PS.openPoints({ report: `${done}\n## Not done\n- src/b.js`, handover: 'old' })).toMatchObject({ open: true, text: '## Not done\n- src/b.js' });
   });
 
+  // Fix round 1 (reviewer M2): a "not met" in any wording is open, and a MET that is not where the answer starts is not met.
+  it('"not MET", "NOT YET MET" and "PARTIALLY MET" are open, also on a DONE; a MET the reader is not sure of is open on a PARTIAL', () => {
+    const unmet = (status: string, answer: string, acceptance: string[] | null = ['One (test)']) =>
+      PS.openPoints({ report: judged(status, [`One (test): ${answer}`]), acceptance }).unmet;
+    for (const answer of ['not MET: why', 'NOT YET MET', 'Not yet met: why', 'PARTIALLY MET', 'partially MET: half', '1 NOT FULLY MET'])
+      for (const status of ['PARTIAL', 'DONE']) expect(unmet(status, answer), `${status} ${answer}`).toEqual([1]);
+    for (const answer of ['not MET: why', 'NOT YET MET', 'PARTIALLY MET']) expect(unmet('PARTIAL', answer, null), answer).toEqual([1]);
+    for (const answer of ['the tests say MET', 'half of it: MET for A', 'MET except the docs', 'MET, partly', 'MET|NOT MET|UNCLEAR'])
+      expect(unmet('PARTIAL', answer), answer).toEqual([1]);
+    for (const answer of ['MET: x.test.ts', '1 MET x.test.ts "NOT MET is read"', '**MET** x', 'MET. The rest is evidence'])
+      expect(unmet('PARTIAL', answer), answer).toEqual([]);
+  });
+
+  // Fix round 1 (reviewer L1): the criterion's own words are never its verdict, also as draft-result rewrites them.
+  it('takes the known criterion or bonus text off before it reads the verdict', () => {
+    const acceptance = ['PARTIAL deliveries stay', 'PARTIAL deliveries stay open: MISSING files too', 'A RESULT status=PARTIAL line is read', 'Never: UNCLEAR counts as MET'];
+    const met = acceptance.map((c, i) => `${c.replace('status=', 'status: ')}: ${i + 1} MET x.test.ts`);
+    expect(PS.openPoints({ report: judged('DONE', met), acceptance })).toMatchObject({ open: false, unmet: [] });
+    expect(PS.openPoints({ report: judged('PARTIAL', met), acceptance })).toMatchObject({ open: false, unmet: [] });
+    const last = [...met.slice(0, 3), `${acceptance[3]}: NOT MET: no test`];
+    expect(PS.openPoints({ report: judged('DONE', last), acceptance }).unmet).toEqual([4]);
+    // The answer may repeat the criterion, and a text between it and the colon is no verdict.
+    expect(PS.openPoints({ report: judged('PARTIAL', ['TODO lines go: 1. TODO lines go: MET x']), acceptance: ['TODO lines go'] }).unmet).toEqual([]);
+    expect(PS.openPoints({ report: judged('PARTIAL', ['TODO lines go (test): MET x']), acceptance: ['TODO lines go'] }).unmet).toEqual([]);
+    const bonus = `MISSING: the pack ${'x'.repeat(300)}`;
+    const report = judged('DONE', ['One: MET x'], `\n## Bonus lines\n\n1. ${bonus.slice(0, 200)}: MET y`);
+    expect(PS.openPoints({ report, bonus: [bonus] }).open).toBe(false);
+  });
+
+  // Fix round 1 (reviewer L2).
+  it('a leading "none" or "nothing" with punctuation is nothing open, but an exception or a list after it is', () => {
+    const open = (body: string, status = 'DONE') => PS.openPoints({ report: judged(status, ['One: MET x'], `\n## Not done\n\n${body}`) }).open;
+    for (const body of ['Nothing, all criteria are met.', 'None. All of it is built.', '- None: see above', '**None.** Done.', 'nothing (all built)', 'None - all built'])
+      for (const status of ['DONE', 'PARTIAL']) expect(open(body, status), body).toBe(false);
+    for (const body of ['Nothing, except src/b.js', 'None of the docs are written', 'none-such.js is missing', 'None.\n- src/b.js is missing', 'Nothing is tested'])
+      expect(open(body), body).toBe(true);
+  });
+
   it('not known is null, never "nothing open": no report, no RESULT line, a bare PARTIAL, or a DONE for a tip that did not merge', () => {
     for (const o of [{}, { report: '# Report A\n\nNo result line.' }, { report: 'RESULT status=PARTIAL branch=queue/A commits=1' }, { report: judged('DONE', ['One: MET x']), landed: false }])
       expect(PS.openPoints(o)).toMatchObject({ open: null, text: '' });
+  });
+});
+
+// Fix round 1 (reviewer M1): partialStopText tells the owner to answer and merge, so the answer is newer than the report.
+describe('ownerPoints and openPoints: an owner answer newer than the report is an open point', () => {
+  const REPORTED = Date.parse('2026-01-02T00:00:00.000Z');
+  const EARLY = '2026-01-01T00:00:00.000Z';
+  const LATE = '2026-01-03T00:00:00.000Z';
+  const asks = A({ blocks: [{ code: 'track-question', from: EARLY, to: LATE, registered: ['Q-1'] }] });
+  const answered = (time?: string) => ({
+    question: { 'Q-1': { text: 'Which format?' } }, resolved: ['Q-1'], resolutions: { 'Q-1': { time, answer: 'Use B', by: 'owner' } },
+  });
+  const met = (questions: number, status = 'PARTIAL') => judged(status, ['One: MET x']).replace('ownerQuestions=0', `ownerQuestions=${questions}`);
+  const read = (task: Task, queue: unknown, report = met(1), since: number | null = REPORTED) =>
+    PS.openPoints({ report, acceptance: ['One'], owner: PS.ownerPoints(task, queue, since) });
+
+  it('an all-MET PARTIAL whose question was answered after the report: the answer is the rest, and the rest gets the question id', () => {
+    const p = read(asks, answered(LATE));
+    expect(p).toMatchObject({ open: true, unmet: [], questions: ['Q-1'], named: false });
+    expect(p.text).toMatch(/## Owner answers given after the report\n- Q-1 "Which format\?" Answer: "Use B" \(owner, 2026-01-03/);
+    const q = { tasks: [asks] as Task[] };
+    PS.applySplit(q, { id: 'A', rest: 'A-REST', mission: 'm', owned_files: [], text: p.text, unmet: p.unmet, questions: p.questions });
+    expect(q.tasks[1].waiting_on).toEqual(['Q-1']);
+  });
+
+  it('an answer from before the report is known to it; one whose time or report cannot be read is kept', () => {
+    expect(PS.ownerPoints(asks, answered(EARLY), REPORTED)).toEqual({ answers: [], waiting: [] });
+    expect(PS.ownerPoints(asks, answered(undefined), REPORTED).answers).toHaveLength(1);
+    expect(PS.ownerPoints(asks, answered(EARLY), null).answers).toHaveLength(1);
+  });
+
+  it('reads a question on waiting_on or registered by the track, and a resume --answer; never one that only holds the merge', () => {
+    const q = answered(LATE);
+    expect(PS.ownerPoints(A({ waiting_on: ['Q-1'] }), q, REPORTED).answers).toHaveLength(1);
+    expect(PS.ownerPoints(A(), { ...q, question: { 'Q-1': { text: 'x', track: 'A' } } }, REPORTED).answers).toHaveLength(1);
+    expect(PS.ownerPoints(A({ merge_waiting_on: ['Q-1'] }), q, REPORTED)).toEqual({ answers: [], waiting: [] });
+    const resumed = A({ resumed: [{ answer: 'old', answered_at: EARLY }, { answer: 'Use C', answered_at: LATE, by: 'owner' }] });
+    expect(PS.ownerPoints(resumed, {}, REPORTED).answers).toEqual([{ id: null, text: expect.stringContaining('Use C') }]);
+  });
+
+  it('a PARTIAL question with no answer after the report is open; on a DONE the question is its own item', () => {
+    const open = { question: { 'Q-1': { text: 'Which format?' } } };
+    expect(read(asks, open)).toMatchObject({ open: true, questions: ['Q-1'], text: expect.stringContaining('Which format?') });
+    expect(read(A(), {}, met(2))).toMatchObject({ open: true, questions: [], text: expect.stringContaining('asks 2 owner question(s)') });
+    expect(read(asks, open, met(1, 'DONE'))).toMatchObject({ open: false, text: '' });
+    expect(read(asks, answered(LATE), met(1, 'DONE'))).toMatchObject({ open: true, questions: ['Q-1'] });
+  });
+
+  it('beside a report that does not say what is left, the answer does not hide that', () => {
+    const p = read(asks, answered(LATE), 'RESULT status=PARTIAL branch=queue/A commits=1');
+    expect(p.open).toBeNull();
+    const m = PS.restMission({ task: A(), rest: p.text, known: p.open === true });
+    expect(m).toMatch(/does not say what is left[\s\S]*Use B/);
   });
 });
 

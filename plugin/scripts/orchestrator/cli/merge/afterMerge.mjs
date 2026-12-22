@@ -43,8 +43,8 @@ const PS = require('./lib/partialSplit.js');
  * PARTIAL-SPLIT-1: what the split of a merged partial needs, read before the queue lock: the open points of the newest
  * report (PS.openPoints), the rest task's mission (moved to a file when long, as add does) and owned files, and a first
  * rest id (applySplit takes the next free one if it was taken meanwhile). `rest` null: the report has no open point, so
- * there is no rest task (MERGE-NEWEST-RESULT-1). Null when it cannot be read: the merge then keeps today's behaviour
- * (the task stays in review) and says why.
+ * there is no rest task (MERGE-NEWEST-RESULT-1). Null when it cannot be read (it says why) or merge.partialSplit is off
+ * and the newest delivery is not a finished DONE: the merge then keeps today's behaviour (the task stays in review).
  */
 function splitPlan({ id, o, name, sha, trackTip }) {
   try {
@@ -63,14 +63,23 @@ function splitPlan({ id, o, name, sha, trackTip }) {
     // The commit the report delivered must be part of what merged (a report line without a head is taken as it is).
     const head = L.parseResult(report)?.head ?? null;
     const landed = !head || (/^[0-9a-f]{7,40}$/.test(head) && git(['merge-base', '--is-ancestor', head, trackTip]) !== null);
-    const { open, text, unmet } = PS.openPoints({ report, handover: stale ? '' : textOf(h?.path), acceptance: o.acceptance ?? null, landed });
+    // The queue as it is now: the owner may have answered since this merge started.
+    const q = read();
+    const t = q.tasks.find((x) => x.id === id) ?? o;
+    const owner = PS.ownerPoints(t, q, reportPath ? found.report.mtimeMs : null);
+    const bonus = (Array.isArray(t.bonus) ? t.bonus : []).map((b) => b?.text);
+    const { open, text, unmet, status, questions, named } = PS.openPoints({
+      report, handover: stale ? '' : textOf(h?.path), acceptance: o.acceptance ?? null, bonus, landed, owner,
+    });
+    // merge.partialSplit off keeps a partial in review, but a finished newest delivery is no partial: it closes too.
+    if (!PS.on(CONFIG) && !(open === false && status === 'DONE')) return null;
     if (open === false) return { rest: null, text, sha };
     const merged = String(name ?? '').split(/\r?\n/).filter(Boolean);
-    const q = read();
     const rest = PS.restId(id, [...q.tasks.map((x) => x.id), ...Object.keys(q.archived ?? {})]);
-    const stored = { id: rest, mission: PS.restMission({ task: o, rest: text, sha, reportPath, cli: CLI }) };
+    const stored = { id: rest, mission: PS.restMission({ task: o, rest: text, known: open === true, sha, reportPath, cli: CLI }) };
     moveLongMission(stored);
-    return { rest, text, unmet, mission: stored.mission, owned_files: PS.restOwned(o.owned_files ?? [], merged, text), sha };
+    // An owner answer can touch a merged file again, so only a rest the report names drops the merged files.
+    return { rest, text, unmet, questions, mission: stored.mission, owned_files: PS.restOwned(o.owned_files ?? [], merged, named ? text : ''), sha };
   } catch (e) {
     console.log(`SPLIT ${id}: not split (${e?.message ?? e}); ${id} stays in review as with merge.partialSplit off.`);
     return null;
@@ -268,14 +277,14 @@ export function afterMerge({
   // PARTIAL-SPLIT-1 (lib/partialSplit.js, merge.partialSplit on by default): a green partial merge closes the task and
   // splits the unfinished rest into <id>-REST. Off, or when the split cannot be read: today's behaviour below.
   const how = keepReview ? AA.partialHow(AA.partialMode(CONFIG, o, { flag: a.includes('--allow-partial') })) : '';
-  const plan0 = keepReview && PS.on(CONFIG) ? splitPlan({ id, o, name, sha: mstate.merge_commit ?? trackTip, trackTip }) : null;
+  const plan0 = keepReview ? splitPlan({ id, o, name, sha: mstate.merge_commit ?? trackTip, trackTip }) : null;
   let split = null;
   edit((queue) => {
     const ox = queue.tasks.find((x) => x.id === id);
     if (!ox) return null;
     require('./lib/batchMerge.js').writeDoneRecord(ox, { verified, commit: mstate.merge_commit ?? null, resume, diffLines, name, reviewStart: (x) => TK.firstReviewStart(readTimeLog({ from: x.t_receive ?? null }), id, { types: L.REVIEWER_TYPES, from: x.t_receive ?? null }) });
     if (plan0) {
-      split = PS.applySplit(queue, { id, rest: plan0.rest, mission: plan0.mission, owned_files: plan0.owned_files, unmet: plan0.unmet, text: plan0.text, sha: plan0.sha, how });
+      split = PS.applySplit(queue, { id, rest: plan0.rest, mission: plan0.mission, owned_files: plan0.owned_files, unmet: plan0.unmet, questions: plan0.questions, text: plan0.text, sha: plan0.sha, how });
       if (split) return ox;
     }
     // A partial merge: the task stays in review, and the remark says why (delivered_partial is left as it is).
