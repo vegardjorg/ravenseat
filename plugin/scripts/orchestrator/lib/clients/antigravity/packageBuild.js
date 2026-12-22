@@ -359,14 +359,30 @@ function installPackage({ buildDir, target, backupRoot, bases, pluginName, apply
   return { ...preview, applied: true, backup: backupDir };
 }
 
-/** Moves a folder. The backup folder can be on another drive than the target, where a rename is refused: then a copy. */
-function moveFolder(from, to, rename = renameWithRetry) {
+/**
+ * Moves a folder. The backup folder can be on another drive than the target, where a rename is refused: then a copy and
+ * a delete. When either fails (a locked file), `from` gets back what the delete took and the copy goes, so the move
+ * happened whole or not at all.
+ */
+function moveFolder(from, to, rename = renameWithRetry, rm = fs.rmSync) {
   try {
     rename(from, to);
   } catch (e) {
     if (e?.code !== 'EXDEV') throw e;
-    fs.cpSync(from, to, { recursive: true, errorOnExist: true, force: false });
-    fs.rmSync(from, RM);
+    if (fs.existsSync(to)) throw new Error(`The destination exists already: ${to}`);
+    try {
+      fs.cpSync(from, to, { recursive: true, errorOnExist: true, force: false });
+      rm(from, RM);
+    } catch (err) {
+      try {
+        // Only the files that are gone from `from` come back; the ones still there (a locked one) are not written.
+        if (fs.existsSync(to)) fs.cpSync(to, from, { recursive: true, force: false });
+        rm(to, RM);
+      } catch (back) {
+        throw new Error(`${err.message} (and the cleanup failed: ${back.message}; what was copied is in ${to})`);
+      }
+      throw err;
+    }
   }
 }
 
@@ -374,7 +390,7 @@ function moveFolder(from, to, rename = renameWithRetry) {
  * Puts back what the install with this id replaced (removes the folder it made when there was none). Without apply only
  * says what it would do. The target is checked again (fail closed).
  */
-function undoInstall({ backupRoot, id, bases, pluginName = 'ravenseat', apply = false, platform = process.platform, cp = fs.cpSync }) {
+function undoInstall({ backupRoot, id, bases, pluginName = 'ravenseat', apply = false, platform = process.platform, cp = fs.cpSync, rename = renameWithRetry, rm = fs.rmSync }) {
   if (typeof id !== 'string' || !/^[0-9TZ-]+$/.test(id)) throw new Error('An install id (the backup folder name) is required');
   const backupDir = path.join(backupRoot, id);
   let manifest;
@@ -405,12 +421,24 @@ function undoInstall({ backupRoot, id, bases, pluginName = 'ravenseat', apply = 
   const aside = path.join(backupDir, 'undo-aside');
   if (fs.existsSync(aside)) throw new Error(`A folder from an earlier undo is in the way: ${aside}`);
   const present = fs.existsSync(target);
-  if (present) moveFolder(target, aside);
+  try {
+    if (present) moveFolder(target, aside, rename, rm);
+  } catch (e) {
+    throw new Error(`The installed folder could not be moved aside, so nothing was undone: ${e.message}`);
+  }
+  // Putting it back across drives: a locked file in the aside copy never takes the restored folder away again.
+  const rmLeft = (p, o) => {
+    try {
+      rm(p, o);
+    } catch {
+      // error-ignored: the folder is back; the next undo names the aside copy that is left
+    }
+  };
   try {
     if (hadPrevious) cp(previous, target, { recursive: true, errorOnExist: true, force: false });
   } catch (e) {
     fs.rmSync(target, RM);
-    if (present) moveFolder(aside, target);
+    if (present) moveFolder(aside, target, rename, rmLeft);
     throw new Error(`The undo failed and the installed folder was put back: ${e.message}`);
   }
   fs.writeFileSync(path.join(backupDir, 'install.json'), `${JSON.stringify({ ...manifest, undone: true }, null, 2)}\n`);
