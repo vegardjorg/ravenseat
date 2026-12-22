@@ -384,7 +384,7 @@ describe('queue.mjs (a temporary queue)', () => {
   });
 
   it('OWNED-FILES-AUTO-1: add puts the test of an owned source in owned_files; one another active task owns keeps the NOTE', () => {
-    const p = project([started({ owned_files: ['src/b.test.js'] })]);
+    const p = project([started({ owned_files: ['src/invoice.test.js'] })]);
     const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: p.root, stdio: 'pipe', env: cleanEnv() });
     fs.mkdirSync(path.join(p.root, 'src'));
     for (const n of ['report', 'invoice']) {
@@ -393,10 +393,6 @@ describe('queue.mjs (a temporary queue)', () => {
     }
     git('add', 'src');
     git('commit', '-q', '-m', 'src');
-    const queueFile = path.join(p.root, 'data', 'queue.json');
-    const q = JSON.parse(fs.readFileSync(queueFile, 'utf8'));
-    q.tasks[0].owned_files = ['src/invoice.test.js'];
-    fs.writeFileSync(queueFile, JSON.stringify(q));
     const r = p.ravenseat(['add', '--approved', '--json', JSON.stringify({ tasks: [task('N-1', 'waiting', { owned_files: ['src/report.js', 'src/invoice.js'] })] })]);
     expect(r.code, r.out).toBe(0);
     expect(r.out).toContain('AUTO-GRANT: N-1 also owns the test file(s) of its source files: src/report.test.js (no other active task owns them)');
