@@ -690,8 +690,8 @@ export function findGone(queue, tasks = queue?.tasks ?? [], rows = null, { faile
     // The session rows (SessionEnd) are in the same log; attemptRows reads from the oldest open reservation.
     const list = rows ?? attemptRows(open);
     const now = Date.now();
-    // SLEEP-GAP-1: the quiet time is the SILENT clock, so the time the machine slept is taken off here too.
-    const awakeQuiet = (g) => g.quietMs - sleptIn(now - g.quietMs, now) >= quietMin * 60_000;
+    // SLEEP-GAP-1: a launched track whose heartbeat is old may only have slept with the machine.
+    const awakeQuiet = (g) => require('./lib/sleepGap.js').goneAwake(g, { sleptMs: sleptIn, now, quietMs: quietMin * 60_000 });
     return require('./lib/trackActivity.js').goneAttempts({
       now,
       tasks: open,

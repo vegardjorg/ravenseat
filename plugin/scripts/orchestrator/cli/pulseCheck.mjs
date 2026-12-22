@@ -296,7 +296,7 @@ function pulseRound(args, ciRecheckLine) {
   // PULSE-PARSE: the time log is read once (from its saved offset) and handed to the silence, spin and gone checks.
   const log = pulseLog(queue);
   // SLEEP-GAP-1: before the silence is measured, so the time the machine slept is no silence in this pulse either.
-  const sleepLine = require('./lib/stuckPiggyback.js').noteSleep({ folder: FOLDER, cfg: CONFIG, tasks: seen.tasks ?? [] });
+  const sleepLine = require('./lib/stuckPiggyback.js').noteSleep({ folder: FOLDER, cfg: CONFIG });
   const silentAll = findSilent(seen, { rows: log.rows });
   // AUTO-UNBLOCK-1 fix round 2: null when the facts could not be read, so the gone marks stay (goneList is [] then).
   const goneFacts = findGone(seen, seen.tasks ?? [], log.goneRows(), { failed: null });

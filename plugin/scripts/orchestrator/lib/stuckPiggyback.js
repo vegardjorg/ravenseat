@@ -60,10 +60,11 @@ function run(o) {
     let marked = { ...memory, [mark]: new Date(now).toISOString() };
     write(o.folder, marked, { now, setup });
     // The watchdog is the PULSE STOPPED line below, so the detector's pulseStale row is not asked for here.
-    const gathered = o.gather?.() ?? {};
     // SLEEP-GAP-1: a stretch the machine slept through gets its own line, and does not make the pulse look stopped.
-    const slept = sleepCheck({ folder: o.folder, memory: marked, now, cfg: o.cfg, env, pulseEveryMin: setup.pulseEveryMin, tasks: gathered.tasks }, o.sleep);
+    // Written before gather, which takes that time off the quiet runs (lib/pulseRuns.js runFacts).
+    const slept = sleepCheck({ folder: o.folder, memory: marked, now, cfg: o.cfg, env }, o.sleep);
     if (slept.memory !== marked) write(o.folder, (marked = slept.memory), { now, setup });
+    const gathered = o.gather?.() ?? {};
     // JAM-9d (FR-62): the live receive claims, when gather does not give them (a foreground receive counts as received).
     const receiveClaims = Array.isArray(gathered.receiveClaims) ? gathered.receiveClaims : SW.receiveClaimIds(o.folder);
     const facts = { ...gathered, receiveClaims, now, checkHeartbeat: false };
@@ -100,13 +101,13 @@ function pulseStale(memory, { now, setup, cli }) {
  * the silence is measured. Under the same lock. `say: false` only notes the stretch; the next command says it.
  * Only when stuck-sweep.json exists: writing it is what arms the pulse watchdog. Returns the line or null; never throws.
  */
-function noteSleep({ folder, cfg = {}, now = Date.now(), env = process.env, tasks = null, say = true, lock = lockFor(folder), checkFiles = SG.checkFiles }) {
+function noteSleep({ folder, cfg = {}, now = Date.now(), env = process.env, say = true,lock = lockFor(folder), checkFiles = SG.checkFiles }) {
   if (!SW.hasMemory(folder)) return null;
   const held = lock ? lock.take() : true;
   if (!held) return null;
   try {
     const setup = SW.setupFrom(cfg);
-    const r = sleepCheck({ folder, memory: SW.readMemory(folder), now, cfg, env, pulseEveryMin: setup.pulseEveryMin, tasks, say }, checkFiles);
+    const r = sleepCheck({ folder, memory: SW.readMemory(folder), now, cfg, env, say }, checkFiles);
     SW.writeMemory(folder, r.memory, { now, setup });
     return r.line;
   } catch {
