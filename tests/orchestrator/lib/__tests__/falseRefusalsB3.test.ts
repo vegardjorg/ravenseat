@@ -17,6 +17,7 @@ import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 
 import * as AA from '../../../../plugin/scripts/orchestrator/lib/approvalAsk';
 import { isQueueStep } from '../../../../plugin/scripts/orchestrator/lib/clients/claude/ownerPending';
@@ -323,13 +324,22 @@ describe('AUD-B3-6F (sec L1, tests M1): a queue step behind a launcher and its f
 
   // autonomi-RV18 (sec L2): one reading per launcher word. Each of these had two of equal length (`--` or a dash word as
   // the duration, a flag's value as the next launcher, `yarn exec` as one launcher or two), so repeats cost 2^n and 400
-  // of them never answer: the proof is that this ends, with no bound on the time.
+  // of them never answer. The wide bound is only there so a regression is a red test, not a suite that hangs: vm's timeout
+  // stops a regex that is still backtracking, which a test timeout cannot.
+  const bounded = (fn: () => unknown, ms = 30_000) => vm.runInNewContext('fn()', { fn }, { timeout: ms });
+  it('the bound ends a regex that backtracks 2^n', () => {
+    expect(() => bounded(() => /^(?:a|a)*$/.test(`${'a'.repeat(60)}b`), 200)).toThrow(/timed out/);
+  });
   it.each(['timeout -- A=1', 'timeout -x A=1', 'timeout -x time', 'timeout -s A=1 nohup', 'timeout -s nohup nohup', 'sudo -u A=1', 'sudo -u nohup', 'xargs -I nohup', 'xargs -n A=1', 'yarn exec'])(
     'repeated "%s" gets an answer',
     (part) => {
-      expect(isQueueStep(`${`${part} `.repeat(400)}x`)).toBeNull();
+      expect(bounded(() => isQueueStep(`${`${part} `.repeat(400)}x`))).toBeNull();
     },
   );
+  it('the word after sudo -u is the user, also when it is ravenseat: `fill` is then the program, no queue step', () => {
+    expect(isQueueStep('sudo -u ravenseat fill')).toBeNull();
+    expect(isQueueStep('sudo -u ravenseat ravenseat fill')).toBe('fill');
+  });
   it.each([
     'timeout 1.5h ravenseat fill',
     'timeout .5 ravenseat fill',

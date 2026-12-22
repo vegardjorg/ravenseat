@@ -530,8 +530,12 @@ describe('autonomi-RV19: the terminal and clients rows of doctor', () => {
   // e2e-ok: the rows as the real doctor command gives them (the row texts are unit tested in clientPresence.test.ts)
   it('a client a task names that is installed nowhere is one INFO row, and the terminal row is there', () => {
     const p = project([task('A', { client: 'antigravity' })]);
-    // PATHEXT: no program with an extension is found, so an agy on this machine's own PATH does not count.
-    const env = { ...p.env, PATHEXT: '.NONE', LOCALAPPDATA: p.folder, QUEUE_DOCTOR_CHECKS: 'terminal,clients' };
+    // An agy on this machine's own PATH does not count: no program with an extension is found (PATHEXT, Windows), and a
+    // PATH folder with a plain `agy` (the only name elsewhere) is left out.
+    const key = Object.keys(p.env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+    const dirs = String((p.env as Record<string, string | undefined>)[key] ?? '').split(path.delimiter);
+    const PATH = dirs.filter((d) => d && !fs.existsSync(path.join(d, 'agy'))).join(path.delimiter);
+    const env = { ...p.env, [key]: PATH, PATHEXT: '.NONE',LOCALAPPDATA: p.folder, QUEUE_DOCTOR_CHECKS: 'terminal,clients' };
     const r = spawnSync(process.execPath, [path.join(SCRIPTS, 'queue.mjs'), 'doctor', '--json', '--all'], { encoding: 'utf8', env, cwd: p.folder });
     expect(r.status, r.stderr).toBe(0);
     const rows = JSON.parse(r.stdout).checks as { name: string; status: string; message: string }[];
