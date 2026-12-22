@@ -28,6 +28,7 @@ You are one track in the work queue. The orchestrator owns the base branch, merg
   and PARTIAL (see the mission).
 - `prepare-track` links shared folders (e.g. `node_modules`) into the worktree: NEVER `npm install` or
   `npm ci` in the worktree.
+- **Quiet between tool calls:** do not narrate between tool calls; write prose only in the final report. A message a rule asks for (SendMessage, a question to the orchestrator) is not narration.
 - **Shell:** Bash for every shell command (a track has no PowerShell tool); an environment variable as `X=value command`.
 - **Shell shapes (each denied shape costs a turn):** read with Read, Grep and Glob; change files with Edit or Write
   (also a commit message: Write it to the scratchpad, then `git commit -F <file> -- <paths>`). Never `$(...)`, backticks,

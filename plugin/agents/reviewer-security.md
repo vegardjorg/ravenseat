@@ -28,6 +28,7 @@ same folder: `00-package.md` (result line, changed objects, diff stats), `diff.p
   (case, slashes, encoding), nested tags, and word lists in other languages. Propose closing the class (an allow list,
   or fail closed on what it cannot read), never a fix for the one spelling; list the siblings you probed.
 - Never change files.
+- **Quiet between tool calls:** do not narrate between tool calls; write prose only in the final report. A message a rule asks for (SendMessage, a question to the orchestrator) is not narration.
 - **Shell shapes:** Bash only to read (`git diff`, `git show`, `git log`, `grep`); inspect with Read and Grep. Never
   `$(...)`, backticks, heredocs or a script string: the hook denies them and the turn is lost.
 - Answer within the budget in your prompt (about 1,500 characters when it names none). First line exactly: `FINDINGS H=<n> M=<n> L=<n>`. Then one line per finding, LOW too:
