@@ -177,7 +177,7 @@ export function greenCloses(o, reports) {
  */
 export function namedDeltaCloses(o, reports) {
   const recorded = RI.gateOf(o).round;
-  const timed = (reports ?? []).filter((r) => r?.type).map((r) => ({ r, at: Date.parse(r.time) }));
+  const timed = (reports ?? []).filter((r) => r?.type).map((r) => ({ r, at: Date.parse(r.time) })); // node-safety-ok: checked with Number.isFinite on the next line
   if (timed.some((x) => !Number.isFinite(x.at))) return []; // which report is the newest is unknown: nothing closes
   const later = timed.filter((x) => RI.reportRound(o, x.r) >= recorded).sort((p, q) => p.at - q.at).map((x) => x.r);
   const green = RI.isGreen;
