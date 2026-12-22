@@ -18,7 +18,9 @@ Part of the [work queue reference](../queue.md). Limits, the heavy-gate queue, t
   exit 12 ("USAGE LIMIT") until the reset, since they would only fail and use up fix rounds. Running tracks are left
   alone, and delivered tracks can still be received and merged. The StopFailure hook (Claude Code 2.1.78 or newer) reads
   the reset time from the session's transcript. A plain 429 does not pause anything, and a limit with no reset time
-  pauses for one hour. After the reset the pulse names the tracks that were running once;
+  pauses for one hour. The pause also ends by itself when the status line, after the limit was hit, measures the same
+  window below 100 % (the quota was reset early); the pulse says so once. An account's own pause is not lifted this way.
+  After the reset the pulse names the tracks that were running once;
   `resume <id> --reason context` gives a stopped one a new agent without counting a fix round. `limit usageLimit clear`
   lifts the pause, `start --force` starts one task anyway, and `usageLimit.pause: false` turns it off. Ravenseat does not
   wake a stopped session. Claude Code continues an interactive session after the reset in most setups, but not in

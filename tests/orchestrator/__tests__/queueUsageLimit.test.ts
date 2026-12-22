@@ -325,6 +325,31 @@ describe('during the pause', () => {
   });
 });
 
+describe('a newer measurement (LIMIT-MARK-MEASURED-1)', () => {
+  it('lifts the pause for next, and the pulse says so once and removes only the queue-wide record', () => {
+    const p = project({ usageLimit: { scope: 'account' } });
+    p.pause(3600_000);
+    const account = { until: new Date(Date.now() + 7200_000).toISOString(), at: new Date().toISOString(), type: 'seven_day', source: 'transcript' };
+    fs.writeFileSync(p.file, JSON.stringify({ ...JSON.parse(fs.readFileSync(p.file, 'utf8')), accounts: { 'work-2': account } }));
+    const reading = (client: string) =>
+      fs.writeFileSync(
+        path.join(p.folder, 'rate-limits.json'),
+        JSON.stringify({ time: new Date().toISOString(), five_hour: null, seven_day: { used_percentage: 1, resets_at: null }, client }),
+      );
+    // Another client's reading says nothing about this host.
+    reading('codex');
+    expect(p.run('next').code).toBe(12);
+    reading('claude');
+    expect(p.run('next').code).toBe(0);
+    const pulse = p.run('orchestrator', 'pulse').out;
+    expect(pulse.split('\n').filter((l) => /pause is lifted/.test(l))).toHaveLength(1);
+    expect(pulse).toMatch(/weekly window at 1 %.*RUN/);
+    expect(pulse).not.toMatch(/USAGE LIMIT/);
+    expect(JSON.parse(fs.readFileSync(p.file, 'utf8'))).toEqual({ accounts: { 'work-2': account } });
+    expect(p.run('orchestrator', 'pulse').out).not.toMatch(/pause is lifted/);
+  });
+});
+
 describe('after the reset', () => {
   it('everything runs again; the pulse says once which tracks were running; a context round is no fix round', () => {
     const p = project();

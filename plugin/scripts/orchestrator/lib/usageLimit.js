@@ -174,10 +174,76 @@ function isActive(rec, now = Date.now()) {
   return Number.isFinite(until) && until > now;
 }
 
-/** A new limit on top of the saved one: the later reset wins, and `at` stays when the limit began. */
+/**
+ * A new limit on top of the saved one: the later reset wins, and `at` stays when the limit began. `last` is the latest
+ * hit and `types` every kind of limit hit when there is more than one: a reading must answer for all of them (liftedBy).
+ */
 function merge(previous, next, now = Date.now()) {
   if (!isActive(previous, now)) return next;
-  return Date.parse(next.until) > Date.parse(previous.until) ? { ...next, at: previous.at } : previous;
+  const types = [...new Set([...typesOf(previous), ...typesOf(next)])];
+  const top = Date.parse(next.until) > Date.parse(previous.until) ? { ...next, at: previous.at } : { ...previous };
+  return { ...top, last: next.at, ...(types.length > 1 ? { types } : {}) };
+}
+
+// ---- Lifted by a measurement (LIMIT-MARK-MEASURED-1) ---------------------------------------------------------------
+// The quota can be reset early, and the reset time saved with the pause does not show it. The status line's reading
+// (rate-limits.json, lib/rateLimits.js) does: measured after the latest hit and below 100 % ends the queue-wide pause.
+// A record under accounts belongs to another account, so the reading never touches it.
+
+/** The windows the status line measures, with their names in the pulse. */
+const WINDOWS = { five_hour: '5-hour window', seven_day: 'weekly window' };
+
+/** Every kind of limit hit during the pause (null: unknown). */
+function typesOf(rec) {
+  return Array.isArray(rec?.types) && rec.types.length ? rec.types : [rec?.type ?? null];
+}
+
+/**
+ * The reading that ends the queue-wide pause, or null when the pause holds (or none is on). It must be newer than the
+ * latest hit and show each window that was hit below 100 %; a limit of unknown type needs every measured window below
+ * 100 %, and at least one measured.
+ * @param {object|null} rec the saved record
+ * @param {object|null} observed the host's own reading (rateLimits.readObserved)
+ * @returns {{ time: string, type: string|null, windows: { name: string, percent: number }[] } | null}
+ */
+function liftedBy(rec, observed, now = Date.now()) {
+  if (!isActive(rec, now)) return null;
+  if (!(Date.parse(observed?.time) > Date.parse(rec.last ?? rec.at))) return null; // also when either time is unreadable
+  const percent = (key) => (Object.hasOwn(WINDOWS, key) ? number(observed[key]?.used_percentage) : null);
+  const types = typesOf(rec);
+  const measured = Object.keys(WINDOWS).filter((key) => percent(key) !== null);
+  const needed = [...new Set([...types.filter((t) => t !== null), ...(types.includes(null) ? measured : [])])];
+  if (!needed.length || !needed.every((key) => percent(key) !== null && percent(key) < 100)) return null;
+  return { time: observed.time, type: rec.type ?? null, windows: needed.map((key) => ({ name: WINDOWS[key], percent: percent(key) })) };
+}
+
+/** The host's own reading in `folder`, read only while a queue-wide pause is on. Null (the pause holds) when there is none. */
+function observedFor(folder, rec, now = Date.now()) {
+  if (!isActive(rec, now)) return null;
+  try {
+    return require('./rateLimits.js').readObserved(folder);
+  } catch {
+    return null; // error-ignored: no reading, so the pause holds
+  }
+}
+
+/**
+ * Removes the queue-wide record when a reading ends it (the accounts still paused stay). Reads the file again, so a hit
+ * saved just now is not lost. Returns the reading (liftedBy), or null when nothing was removed.
+ */
+function dropLifted(folder, now = Date.now()) {
+  const rec = read(folder);
+  const lift = liftedBy(rec, observedFor(folder, rec, now), now);
+  if (!lift) return null;
+  if (pausedAccounts(rec, now).length) write(folder, { accounts: rec.accounts });
+  else clear(folder);
+  return lift;
+}
+
+/** The pulse's line about a pause that a reading ended. */
+function liftText(lift) {
+  const shown = lift.windows.map((w) => `the ${w.name} at ${w.percent} %`).join(' and ');
+  return `The ${typeText(lift)} pause is lifted: the status line measured ${shown} (${whenText({ until: lift.time })}), after the limit was hit.`;
 }
 
 /** Reads <folder>/orchestrator.json lightly (never throws; null when missing or broken). */
@@ -275,10 +341,10 @@ function pausedAccounts(rec, now = Date.now()) {
 
 /**
  * The record that pauses starts under a scope: the queue-wide one, and with scope "queue" also the latest account's.
- * Null when nothing pauses.
+ * Null when nothing pauses. A newer reading below 100 % (`observed`, see liftedBy) ends the queue-wide one.
  */
-function effective(rec, scope = 'queue', now = Date.now()) {
-  const top = isActive(rec, now) ? { until: rec.until, at: rec.at, type: rec.type ?? null, source: rec.source } : null;
+function effective(rec, scope = 'queue', now = Date.now(), observed = null) {
+  const top = isActive(rec, now) && !liftedBy(rec, observed, now) ? { until: rec.until, at: rec.at, type: rec.type ?? null, source: rec.source } : null;
   if (scope === 'account') return top;
   const acc = Object.values(rec?.accounts ?? {}).filter((r) => isActive(r, now));
   const all = [top, ...acc].filter(Boolean).sort((a, b) => Date.parse(b.until) - Date.parse(a.until));
@@ -346,5 +412,5 @@ function runningAtLimit(tasks, rec) {
 module.exports = {
   FILE, DEFAULT_PAUSE_MS, EXIT_CODE, CURSOR_EXPIRY_MS,
   readCursor, belongsToQueue, fromEntry, fromTranscriptTail, readTail, decide, isActive, merge, read, write, clear, whenText, guard, runningAtLimit,
-  accountOf, scopeOf, accountForSession, recordFor, pausedAccounts, effective,
+  accountOf, scopeOf, accountForSession, recordFor, pausedAccounts, effective, liftedBy, observedFor, dropLifted, liftText,
 };
