@@ -363,19 +363,24 @@ function wireDoubt(item, protectedPaths) {
 
 /**
  * The wire action for one merged task (see the header). Pure. `facts.tip` is the task's merged tip (full sha).
+ * `facts.pathFixes` holds the ids wiringApply.js pathFixItems proved to be path fixes in the guard registry: they go in
+ * every mode, and below full nothing else does (GUARD-PATH-AUTO-1).
  * @param {object} task
- * @param {{ mode?: string, tip?: string, memory?: object[], protectedPaths?: string[] }} facts
+ * @param {{ mode?: string, tip?: string, memory?: object[], protectedPaths?: string[], pathFixes?: Set<string> }} facts
  * @returns {object|null} null: off, or nothing open
  */
 function decideWire(task, facts = {}) {
-  if (facts.mode !== 'full') return null;
+  const fixes = facts.pathFixes instanceof Set ? facts.pathFixes : new Set();
+  if (facts.mode !== 'full' && !fixes.size) return null;
   const open = (Array.isArray(task?.wiring) ? task.wiring : []).filter((x) => x?.status === 'open');
   if (!task || !open.length) return null;
   const taskId = String(task.id ?? '');
   const manual = [];
   const items = [];
   for (const x of open) {
-    const why = wireDoubt(x, facts.protectedPaths);
+    const fix = fixes.has(x.id);
+    if (facts.mode !== 'full' && !fix) continue;
+    const why = fix ? null : wireDoubt(x, facts.protectedPaths);
     if (why) manual.push({ id: x.id, reason: why });
     else items.push(x);
   }
