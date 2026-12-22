@@ -533,7 +533,7 @@ function applyRecommended(j, queue) {
  */
 function runChild(p, { env = null } = {}) {
   try {
-    execFileSync(process.execPath, [path.join(HERE, 'queue.mjs'), ...p.args], {
+    const out = execFileSync(process.execPath, [path.join(HERE, 'queue.mjs'), ...p.args], {
       stdio: ['ignore', 'pipe', 'pipe'],
       encoding: 'utf8',
       timeout: CHILD_TIMEOUT_MS,
@@ -541,6 +541,8 @@ function runChild(p, { env = null } = {}) {
       ...(env ? { env: { ...process.env, ...env } } : {}),
     });
     console.log(`Applied ${p.id}: ${DEC.cliText(p.args, CLI)}`);
+    // DECIDE-GRANT-1: what a file grant added (resolve's ACTION line), so the answer shows it needs no second command.
+    for (const l of String(out ?? '').split(/\r?\n/)) if (l.startsWith('ACTION ')) console.log(l);
     APPLIED.n += 1;
     return true;
   } catch (e) {

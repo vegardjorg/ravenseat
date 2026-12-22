@@ -74,6 +74,55 @@ describe('questionActions: a FILE GRANT without --action', () => {
   });
 });
 
+// DECIDE-GRANT-1 (FR-166): a design question whose recommended choice adds a file, with the edit command in if_yes.
+const HN = {
+  text: 'Which client should the hook libraries default to?',
+  recommendation: 'Add hookSurface.js (hookClient accessor)',
+  choices: ['Add hookSurface.js (hookClient accessor)', 'Leave the default'],
+  if_yes: `Run: ravenseat edit HN-10 --add-files ${FILE} --by owner. A round 2 adds hookClient() there.`,
+  track: 'HN-10',
+};
+
+describe('questionActions: a grant whose files stand in the if_yes command (DECIDE-GRANT-1)', () => {
+  const withYes = (if_yes: string) => QA.effectiveActions({ ...HN, if_yes });
+
+  it('reads the task and exactly the listed files, on the recommended choice only', () => {
+    expect(QA.effectiveActions(HN)).toEqual({ [HN.choices[0]]: { task: 'HN-10', addFiles: [FILE] } });
+    expect(QA.actionFor(HN, 'Leave the default')).toBeNull();
+    expect(QA.grantInfoLine(HN)).toContain(`File grant: ${FILE} to HN-10`);
+    expect(withYes('Run `ravenseat edit HN-10 --add-files src/a.js,src/b.js --by owner`; src/c.js stays out.')).toEqual({
+      [HN.choices[0]]: { task: 'HN-10', addFiles: ['src/a.js', 'src/b.js'] },
+    });
+  });
+
+  it('reads nothing when the grant is unclear: no command, no --by owner, two commands, a bad path or a placeholder', () => {
+    expect(withYes(`Round 2 changes ${FILE}.`)).toBeNull();
+    expect(withYes('Run: ravenseat edit HN-10 --add-files src/a.js')).toBeNull();
+    expect(withYes('Run: ravenseat edit HN-10 --add-files src/a.js --by owner, then ravenseat edit X-1 --add-files src/b.js --by owner')).toBeNull();
+    expect(withYes('Run: ravenseat edit HN-10 --add-files src/a.js,../b.js --by owner')).toBeNull();
+    expect(withYes('Run: ravenseat edit HN-10 --add-files <file> --by owner')).toBeNull();
+    expect(withYes('Run: ravenseat edit HN-10 --add-files src/a.js and more work --by owner')).toBeNull();
+  });
+
+  it('reads nothing when the recommended choice does not say it adds or grants, or when the text is a grant it cannot read', () => {
+    expect(QA.effectiveActions({ ...HN, recommendation: 'Leave the default' })).toBeNull();
+    expect(QA.effectiveActions({ ...HN, recommendation: undefined })).toBeNull();
+    expect(QA.effectiveActions({ ...HN, text: 'Grant ../x.js to HN-10?' })).toBeNull();
+  });
+
+  it('stored actions win over the command', () => {
+    const actions = { [HN.choices[0]]: { task: 'X-1', addFiles: ['a/b.js'] } };
+    expect(QA.effectiveActions({ ...HN, actions })).toBe(actions);
+  });
+
+  it('the guard sees the protected file, and the reading of the owner line that names id and file marks it', () => {
+    const call = { name: 'decide', args: ['--apply-recommended', '--ids', 'HN-10', '--by', 'owner'] };
+    expect(OC.questionGrantFiles(call, ['plugin/scripts/orchestrator/'], (id) => (id.toUpperCase() === 'HN-10' ? HN : null))).toEqual([FILE]);
+    expect(OC.questionGrantMarked(call, [FILE], 'Som anbefalt')).toBe(false);
+    expect(OC.questionGrantMarked(call, [FILE], 'HN-10: add hooks.mjs, som anbefalt')).toBe(true);
+  });
+});
+
 describe('ownerCall: the guard reads the same grant', () => {
   const P = ['plugin/scripts/orchestrator/'];
   const qOf = (id: string) => (id.toUpperCase() === 'KS-S57' ? KS : null);

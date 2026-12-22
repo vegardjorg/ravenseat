@@ -22,6 +22,8 @@
 //   - RESOLVE-GRANT-APPLY-1 (FR-146): a FILE GRANT registered without --action ("Grant <file> to <task>?", one choice
 //     "Grant ..."/"Add the files") has the action its text names (effectiveActions); resolve refuses a grant pick that
 //     would leave a file of it unowned, so a grant is never closed with its files left out.
+//   - DECIDE-GRANT-1 (FR-166): so has a question whose recommended choice starts with "Add" or "Grant" and whose if_yes
+//     holds one `edit <task> --add-files <files> --by owner` command: exactly those files, for that task.
 // Pure: no file or process access. Tested in lib/__tests__/questionActions.test.ts.
 // =============================================================
 'use strict';
@@ -162,18 +164,54 @@ function grantOfText(text) {
   return files.length && files.length <= ACTION_MAX_FILES ? { task, addFiles: files } : null;
 }
 
+/** True when a question's text is shaped as a file grant ("Grant|Add <something like a path> to <task>"). Pure. */
+function grantShapedText(text) {
+  const m = GRANT_TEXT.exec(String(text ?? ''));
+  return !!m && m[1].split(/,|\s+/).some((w) => PATH_WORD.test(w.replace(/[`'")>\]]+$/, '')));
+}
+
+/** DECIDE-GRANT-1: the owner's edit command as a card's if_yes writes it. */
+const GRANT_COMMAND = /\bedit\s+(\S+)\s+--add-files\s+(.+?)\s+--by\s+owner\b/i;
+
+/**
+ * DECIDE-GRANT-1 (FR-166): the grant a card's if_yes names with the command `edit <task> --add-files <files> --by owner`,
+ * as { task, addFiles }, or null. Exactly one such command, and every word of its list a valid repo path: anything else
+ * is read as no grant. Pure.
+ */
+function grantOfCommand(text) {
+  const s = String(text ?? '');
+  if (s.split('--add-files').length !== 2) return null;
+  const m = GRANT_COMMAND.exec(s);
+  if (!m || !TASK_ID.test(m[1])) return null;
+  const files = [];
+  for (const w of m[2].split(/[\s,]+/).filter(Boolean)) {
+    const p = PATH_WORD.test(w) ? (OFA.splitFiles(w)[0] ?? '') : '';
+    if (!p || OFA.pathError(p)) return null;
+    if (!files.includes(p)) files.push(p);
+  }
+  return files.length && files.length <= ACTION_MAX_FILES ? { task: m[1], addFiles: files } : null;
+}
+
 /**
  * RESOLVE-GRANT-APPLY-1 (FR-146): the question's actions, as stored, or, for a question with none, the one read from a
- * FILE GRANT text (grantOfText) on its single granting choice (grantChoice). null when neither. Pure.
+ * FILE GRANT text (grantOfText) on its single granting choice (grantChoice). DECIDE-GRANT-1 (FR-166): or the one its
+ * if_yes command names (grantOfCommand), on the recommended choice, when that choice says it adds or grants something.
+ * null when none. Pure.
  */
 function effectiveActions(q) {
   if (!isObject(q)) return null;
   if (isObject(q.actions)) return q.actions;
   const choices = Array.isArray(q.choices) ? q.choices.filter((c) => typeof c === 'string') : [];
   const granting = choices.filter(grantChoice);
-  if (granting.length !== 1) return null;
-  const act = grantOfText(q.text);
-  return act ? { [granting[0]]: act } : null;
+  const act = granting.length === 1 ? grantOfText(q.text) : null;
+  if (act) return { [granting[0]]: act };
+  // A grant text that names a path but cannot be read stays unread, so resolve refuses it (grantWithoutAction).
+  if (grantShapedText(q.text)) return null;
+  const said = typeof q.recommendation === 'string' ? q.recommendation.trim().toLowerCase() : '';
+  const recommended = said ? choices.find((c) => c.trim().toLowerCase() === said) : null;
+  if (!recommended || !/^\s*(?:add|grant)\b/i.test(recommended)) return null;
+  const named = grantOfCommand(q.if_yes);
+  return named ? { [recommended]: named } : null;
 }
 
 /**
@@ -181,9 +219,7 @@ function effectiveActions(q) {
  * that has no action resolve could apply: resolve refuses it rather than closing it as granted with nothing added. Pure.
  */
 function grantWithoutAction(q, choiceText) {
-  if (!grantChoice(choiceText) || actionFor(q, choiceText)) return false;
-  const m = GRANT_TEXT.exec(String(q?.text ?? ''));
-  return !!m && m[1].split(/,|\s+/).some((w) => PATH_WORD.test(w.replace(/[`'")>\]]+$/, '')));
+  return grantChoice(choiceText) && !actionFor(q, choiceText) && grantShapedText(q?.text);
 }
 
 /** The action of the picked choice on question `q`, or null (no actions, or none for that option). */

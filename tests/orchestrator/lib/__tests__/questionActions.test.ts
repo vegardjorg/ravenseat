@@ -471,6 +471,37 @@ describe('queue.mjs: resolve and decide apply a FILE GRANT registered without --
     expect(readQ().resolutions?.['Q-PLAIN']).toBeUndefined();
   });
 
+  // DECIDE-GRANT-1 (FR-166): the HN-10 card. The question asks about a design, its recommended choice says "Add ...", and
+  // the files stand in the edit command under "If you follow the recommendation", which the owner sees.
+  const hn10 = (extra: Record<string, unknown> = {}) =>
+    card({
+      text: 'Which client should the hook libraries default to?',
+      recommendation: 'Add hooks.mjs (hookClient accessor)',
+      choices: ['Add hooks.mjs (hookClient accessor)', 'Leave the default'],
+      if_yes: `Run: ravenseat edit KS-1 --add-files ${FILE} --by owner. A round 2 adds hookClient() there.`,
+      track: 'KS-1',
+      ...extra,
+    });
+
+  it('DECIDE-GRANT-1: --apply-recommended on a grant question grants the listed files to the named task with no further call', () => {
+    reseed({ 'KS-1': hn10() });
+    const r = run(['decide', '--apply-recommended', '--ids', 'KS-1']);
+    expect(r.code, r.out).toBe(0);
+    // DECIDE-GRANT-1: a file not on the question's list is not granted (the list is exactly the card's).
+    expect(ownedKs()).toEqual(['src/a.js', FILE]);
+    expect(readQ().resolutions?.['KS-1']?.answer).toBe('Add hooks.mjs (hookClient accessor)');
+    expect(r.out).toMatch(/ACTION KS-1: added src\/board\/hooks\.mjs to KS-1 owned_files/);
+  });
+
+  it('DECIDE-GRANT-1: a question without a grant behaves as today', () => {
+    reseed({ 'KS-1': hn10({ if_yes: 'A round 2 adds hookClient() to src/board/hooks.mjs.' }) });
+    const r = run(['decide', '--apply-recommended', '--ids', 'KS-1']);
+    expect(r.code, r.out).toBe(0);
+    expect(ownedKs()).toEqual(['src/a.js']);
+    expect(readQ().resolutions?.['KS-1']?.answer).toBe('Add hooks.mjs (hookClient accessor)');
+    expect(r.out).not.toMatch(/ACTION/);
+  });
+
   it('acceptance 4: the non-grant choice (Leave as findings) adds no file', () => {
     const r = run(['resolve', 'KS-1', '--choice', '2', '--by', 'owner']);
     expect(r.code, r.out).toBe(0);
