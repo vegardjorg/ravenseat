@@ -79,6 +79,52 @@ describe('writeOrRestore (cli/wiring.mjs)', () => {
   });
 });
 
+// WIRING-LINT-1 (FR-153): a wiring line that breaks lint is never committed.
+describe('the lint check before the wiring commit (cli/wiring.mjs lintProblem)', () => {
+  const load = () => import('../../../../plugin/scripts/orchestrator/cli/wiring.mjs');
+  const items = [{ id: 'W1', file: 'src/a.mjs' }, { id: 'W2', file: 'docs/b.md' }];
+  const files = ['src/a.mjs', 'docs/b.md'];
+  const exists = (f: string) => ['eslint.config.js', 'node_modules/.bin/eslint'].includes(f);
+  const report = (severity: number) =>
+    JSON.stringify([{ filePath: 'C:\\repo\\src\\a.mjs', messages: [{ severity, line: 3, column: 5, message: "'x' is not defined.", ruleId: 'no-undef' }] }]);
+
+  it('a check that finds a problem: no commit, every file back, and lint is true', async () => {
+    const { writeOrRestore } = await load();
+    const disk: Record<string, string> = { a: 'A' };
+    let commits = 0;
+    const r = writeOrRestore(new Map([['a', { before: 'A', after: 'A2' }]]), {
+      write: (f: string, t: string) => void (disk[f] = t),
+      check: () => (disk.a === 'A2' ? 'W1: bad' : null),
+      commit: () => void commits++,
+    });
+    expect(r).toMatchObject({ lint: true, notRestored: [] });
+    expect(commits).toBe(0);
+    expect(disk).toEqual({ a: 'A' });
+  });
+
+  it('an error is named with its W id; only the code files are linted; a clean run, or warnings alone, is no problem', async () => {
+    const { lintProblem } = await load();
+    const asked: string[][] = [];
+    const run = (status: number, severity: number) => (f: string[]) => (asked.push(f), { status, stdout: report(severity), stderr: '' });
+    expect(lintProblem({ items, files, exists, run: run(1, 2) })).toBe("W1: src/a.mjs:3:5 'x' is not defined. (no-undef)");
+    expect(asked).toEqual([['src/a.mjs']]);
+    expect(lintProblem({ items, files, exists, run: run(0, 1) })).toBeNull();
+  });
+
+  it('an eslint that cannot run or times out is a problem (fail closed)', async () => {
+    const { lintProblem } = await load();
+    expect(lintProblem({ items, files, exists, run: () => ({ status: 2, stdout: '', stderr: 'config broken\n' }) })).toMatch(/^W1,W2: eslint could not check src\/a\.mjs: config broken/);
+    expect(lintProblem({ items, files, exists, run: () => ({ status: null, stdout: '', stderr: '', error: new Error('ETIMEDOUT') }) })).toMatch(/ETIMEDOUT/);
+  });
+
+  it('no eslint in the project, or no code file: eslint is not run', async () => {
+    const { lintProblem } = await load();
+    const run = () => { throw new Error('ran'); };
+    expect(lintProblem({ items, files, exists: () => false, run })).toBeNull();
+    expect(lintProblem({ items, files: ['docs/b.md'], exists, run })).toBeNull();
+  });
+});
+
 describe('applyEdit', () => {
   const file = 'export const a = [\n  one,\n  two,\n];\n';
   it('applied: adds after and before the anchor line with its indentation, and replaces', () => {
