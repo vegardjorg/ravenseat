@@ -1,0 +1,1 @@
+Added: choose the model and effort per task class with `ravenseat settings set models.byClass.<class>` and `models.effortByClass.<class>`; `none` goes back to the default, and a model name Claude Code does not take gives a warning.
