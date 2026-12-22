@@ -375,18 +375,34 @@ function questionTaskIds(id, q) {
 }
 
 /**
+ * KS-S66 r2 (reviewer-security#1:M1): the marks that end a sentence, and the marks that may close it after them (a
+ * bracket, quote, bold, strike or code mark). Every pattern of askedQuestions is built from these two, so the split, the
+ * URL test and the end filter always agree. CJK_ENDS end a sentence with no space after them.
+ */
+const CJK_ENDS = '。！？';
+const ENDS = `.!?…${CJK_ENDS}`;
+const CLOSERS = String.raw`)\]}>"'“”‘’«»‹›）］｝」』】》〉*_~` + '`';
+const SENTENCE_SPLIT = new RegExp(`(?<=[${ENDS}][${CLOSERS}]*)\\s+|(?<=[${CJK_ENDS}])|\\r?\\n+`);
+const URL_WORD = new RegExp(`\\b(?:[a-z][\\w+.-]*:\\/\\/|www\\.)[^\\s${CJK_ENDS}]*`, 'gi');
+const ENDS_SENTENCE = new RegExp(`[${ENDS}][${CLOSERS}]*$`);
+const ENDS_QUESTION = new RegExp(`\\?[${CLOSERS}]*$`);
+const CLOSED_END = new RegExp(`[${ENDS}][${CLOSERS}]+(?=\\s|$)`, 'g');
+
+/**
  * Review 18.12 H2, fix round 1: the question sentences of the orchestrator's text, joined: its own words (ownWords:
  * code, quotes and quoted lines dropped), URLs taken out (a "?" in a query string is no question), cut into sentences at
- * . ! ? … followed by a space or the end, after 。！？ and at line breaks; only those that end in "?" (a closing bracket,
- * quote or bold mark after it allowed) are kept. "" when there is none. A dotted id (T-5.fixcap2) is not cut: its dot
- * has no space after it.
+ * an end mark (ENDS, closing marks after it allowed) followed by a space or the end, after 。！？ and at line breaks; only
+ * those that end in "?" (closing marks after it allowed) are kept. "" when there is none. A dotted id (T-5.fixcap2) is
+ * not cut: its dot has no space after it.
  */
 function askedQuestions(text) {
-  // A URL that ends in . ! or ? ends its sentence there ("see https://x.example. Go on?" is two), but never as a question.
-  const own = ownWords(text).replace(/\b(?:[a-z][\w+.-]*:\/\/|www\.)\S*/gi, (url) => (/[.!?][)\]"'»”’]*$/.test(url) ? ' . ' : ' '));
+  // ownWords drops quotes and code with the end mark inside them ('Q-3 says "done." Go on?'), so that end is kept after them.
+  const kept = String(text ?? '').replace(CLOSED_END, (m) => (/["”`]/.test(m) ? `${m} .` : m));
+  // A URL that ends in an end mark ends its sentence there ("see https://x.example. Go on?" is two), but never as a question.
+  const own = ownWords(kept).replace(URL_WORD, (url) => (ENDS_SENTENCE.test(url) ? ' . ' : ' '));
   return own
-    .split(/(?<=[.!?…][*_]*)\s+|(?<=[。！？])|\r?\n+/)
-    .filter((s) => /\?[)\]"'»”’*_]*$/.test(s.trim()))
+    .split(SENTENCE_SPLIT)
+    .filter((s) => ENDS_QUESTION.test(s.trim()))
     .join(' \n ');
 }
 

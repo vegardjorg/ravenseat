@@ -964,6 +964,38 @@ describe('OWNER-LATE-Q-1: a line answers a later question only when it or the as
     expect(OC.lateNamed({ text: 'yes', key: 'k', asked: 'T-6 merged. **Take Q-3 now?**' }, 'q-3', null)).toBe(true);
   });
 
+  // KS-S66 r2 (reviewer-security#1:M1): the split, the URL test and the end filter read one terminator set and one
+  // closer set, so no pair of an end mark and a closing mark joins a status sentence to the question after it.
+  describe('KS-S66 r2: a status sentence ends at every end mark, also behind closing marks', () => {
+    const named = (asked: string) => OC.lateNamed({ text: 'yes', key: 'k', asked }, 'q-3', null);
+    const ENDS = ['.', '!', '…', '。', '！', '？'];
+    const CLOSERS = [')', ']', '}', '>', '"', "'", '»', '”', '’', '*', '**', '_', '~~', '`', '）', '」', '.)**'];
+
+    it.each(ENDS)('the end mark %s with any closing mark after it ends the status sentence', (end) => {
+      for (const close of CLOSERS) expect(named(`Q-3 comes next${end}${close} Shall I go on?`), `${end}${close}`).toBe(false);
+    });
+
+    it.each([...ENDS, '?'])('a URL that ends in %s ends the status sentence, also behind closing marks', (end) => {
+      for (const close of ['', ...CLOSERS]) expect(named(`Q-3 is at https://x.example/a${end}${close} Shall I go on?`), `${end}${close}`).toBe(false);
+    });
+
+    it('a CJK end mark ends a URL with no space after it', () => {
+      for (const end of ['。', '！', '？']) expect(named(`Q-3 is at https://x.example/a${end}Shall I go on?`), end).toBe(false);
+    });
+
+    it('an end mark inside dropped quotes or code still ends the status sentence', () => {
+      for (const shown of ['"all done."', '“all done.”', '`all done.`', '("all done.")', '"https://x.example."'])
+        expect(named(`Q-3 says ${shown} Shall I go on?`), shown).toBe(false);
+    });
+
+    it('a question that names the id still counts, behind every closing mark', () => {
+      for (const close of ['', ...CLOSERS.filter((c) => c !== '.)**')]) expect(named(`T-6 merged. Take Q-3 now?${close}`), close).toBe(true);
+      expect(named('T-6 merged.) Take Q-3 now?')).toBe(true);
+      expect(named('Rename Q-3 to "Done."?')).toBe(true);
+      expect(named('Take https://x.example/a (see v1.2) for Q-3?')).toBe(true);
+    });
+  });
+
   it('findings.js:820 check: a literal-id FILE GRANT decide that keeps its ask is a deny with approvals.dialog off', () => {
     const o = withQuestions([assistant('Q-8: add plugin/hooks/hooks.json? Recommend: yes.'), owner('As recommend', 'u-l6')], {
       'Q-8': { choices: ['Add it', 'No'], actions: { 'Add it': { task: 'T-1', addFiles: ['plugin/hooks/hooks.json'] } } },
