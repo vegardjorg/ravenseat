@@ -230,7 +230,7 @@ function findingLows() {
 const lowsStateFile = () => `${require('./lib/findingLog.js').fileOf(null)}.lows.idx`;
 function readLowsState() {
   try {
-    const s = JSON.parse(fs.readFileSync(lowsStateFile(), 'utf8'));
+    const s = require('./lib/stateFile.js').parseJson(fs.readFileSync(lowsStateFile(), 'utf8'));
     return s && typeof s === 'object' && !Array.isArray(s) ? s : {};
   } catch {
     return {}; // error-ignored: no review yet, or a broken sidecar
