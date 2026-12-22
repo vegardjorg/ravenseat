@@ -1942,6 +1942,46 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-68",
+      "title": "An e2e-ok mark does not pass the E2E file ratchet",
+      "explain": "A new lib test file marked e2e-ok passes the lint but still counts as an E2E file, so its cases go into an existing E2E file or stay pure.",
+      "kind": "gate",
+      "against": {
+        "signature": "517883457789",
+        "lesson": "repo-guards: REPO GUARDS RED: e2eFiles: <n> E2E test file(s), baseline max <n> (<n> over)"
+      },
+      "command": "node --test tests/guards/insp-78.test.mjs",
+      "task": "INSP-78",
+      "built": "2026-12-22",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-69",
+      "title": "No shared helper import in a lib unit test",
+      "explain": "A lib test that imports from helpers moves to the E2E pool, so write the small helper in the file or put the case in an existing E2E file.",
+      "kind": "gate",
+      "against": {
+        "signature": "495bb16326b0",
+        "lesson": "eslint: <n>:<line> error from '../../__tests__/helpers/ moves every test in this file to the E2E fork pool (scripts/test-pools.mjs UNIT_SIGNS): move the test that needs it to an E2E test file, or mark this f…"
+      },
+      "command": "node --test tests/guards/insp-80.test.mjs",
+      "task": "INSP-80",
+      "built": "2026-12-22",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }
