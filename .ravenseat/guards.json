@@ -1882,6 +1882,26 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-65",
+      "title": "Store register check in the precheck",
+      "explain": "A data folder name missing from lib/store/families.js goes red in the track's own precheck (repo-guards runs the register scan), before delivery.",
+      "kind": "gate",
+      "against": {
+        "signature": "b6803f19d662",
+        "lesson": "npm run test:guards: × every data folder file the queue writes carries a trust mark (DATA-GUARD-<n>) > the register and the code: every data folder name is a family with a mark, every track-denied file is in PROTECTED <d…"
+      },
+      "command": "npx vitest run tests/orchestrator/lib/__tests__/storeRegister.test.ts",
+      "task": "INSP-72",
+      "built": "2026-12-22",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }
