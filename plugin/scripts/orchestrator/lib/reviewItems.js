@@ -397,6 +397,9 @@ const runKey = (key, n) => (n < 2 ? key : key.replace(/^([^:]*:)/, `$1r${n}-`));
  * nothing is removed.
  * AUDIT-1812D-FLOW-1: a key already there at another place is another finding (the reviewer was started again in the same
  * round, or its file was rewritten): it gets a key of its own (runKey), the first keeps its key.
+ * An item from before the client keys (`reviewer#1:H1` for a file report) with no file:line gets a second, open item from
+ * the same report (`reviewer#1:codex-H1`). Meant: nothing tells it from a transcript's own H1, so matching the two on
+ * their text could close a finding nobody judged. It costs one `review-item` close, once, on a task in review at the upgrade.
  * @returns {{ items: object[], added: object[] }}
  */
 function mergeItems(existing, incoming, { now } = {}) {
