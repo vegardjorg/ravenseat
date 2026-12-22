@@ -11,6 +11,8 @@ import { tmpdir } from 'node:os';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const AA = require('../../../../plugin/scripts/orchestrator/lib/approvalAsk.js');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const OS = require('../../../../plugin/scripts/orchestrator/lib/approval/ownerSaid.js');
 
 const R = 'raven' + 'seat';
 const row = (o: object) => JSON.stringify(o);
@@ -79,6 +81,162 @@ describe('HF-FLOW-C: a bare assent answers the question right before it', () => 
         expect(note, said).toMatch(/OWNER LINE \(note\)/);
         expect(note, said).toContain('--reading');
       });
+  });
+
+  // SHORT-YES-ANY-1 (owner 22.12): a merge override needs a line that binds, so it shows what a short answer counts for.
+  const mergeOf = (said: string, reading = '') => `${R} merge T-12 --allow-guard --owner-said "${said}"${reading && ` --reading "${reading}"`}`;
+  const onLine = (line: string, command: string): string => {
+    let decision = '';
+    withDir((dir) => {
+      transcript(dir, [assistant('Merge T-12?'), owner(line, 'u-1')]);
+      decision = AA.overrideFinding(command, wired(dir))?.decision ?? 'none';
+    });
+    return decision;
+  };
+
+  it.each(['Ja', 'Ok', 'Oui', 'Som anbefalt', "D'accord", '好'])('SHORT-YES-ANY-1: a --reading with the id and the whole line %j quoted binds it', (line) => {
+    expect(onLine(line, mergeOf(line, `T-12: merge because '${line}'`))).toBe('allow');
+    expect(onLine(`${line}!`, mergeOf(line.toLowerCase(), `T-12: merge because '${line.toUpperCase()}.'`)), 'case and punctuation').toBe('allow');
+    expect(OS.readingBindsLine(`T-13: merge because '${line}'`, line, ['t-12']), 'another id').toBe(false);
+  });
+
+  it.each(['Nei', 'Nein', 'Vent', 'Ja'])('SHORT-YES-ANY-1: %s is no yes on its own: no merge without a --reading, and one answer runs only with the note', (line) => {
+    expect(onLine(line, mergeOf(line))).toBe('deny');
+    expect(onLine(line, mergeOf(line, 'T-12: merge'))).toBe('deny');
+    withDir((dir) => {
+      transcript(dir, [assistant('Approve T-12?'), owner(line, 'u-1')]);
+      noted(() => AA.overrideFinding(approve('T-12', line), wired(dir)));
+    });
+  });
+
+  it.each([
+    ['a part of the line', 'Ja, men ikke T-12', 'Ja'],
+    ['a word the owner never wrote', 'Nei', 'Ja'],
+    ['a piece of the word', 'Jada', 'Ja'],
+    ['no word', 'Ja', '.'],
+  ])('SHORT-YES-ANY-1: a --reading that quotes %s never binds', (_name, line, quote) => {
+    expect(OS.readingBindsLine(`T-12: merge because '${quote}'`, line, ['t-12'])).toBe(false);
+    expect(onLine(line, mergeOf(quote, `T-12: merge because '${quote}'`))).toBe('deny');
+  });
+
+  // FR-178: the question named the task, and `resume` registered its fixcap question after the owner's yes.
+  it('SHORT-YES-ANY-1: a hand-back between the question and the yes keeps the task it named for a later fixcap question', () => {
+    withDir((dir) => {
+      const handback = owner('<agent-message from="hf">RESULT DONE</agent-message>', 'h-1');
+      const at = (s: number) => ({ timestamp: new Date(Date.now() - s * 1000).toISOString() });
+      transcript(dir, [assistant('Give T-12 one last fix round?'), handback, owner('yes', 'u-1', at(5))]);
+      const o = { ...wired(dir), questionOf: () => ({ choices: ['Continue', 'Stop'], added_at: at(1).timestamp }) };
+      const resolve = (id: string) => AA.overrideFinding(`${R} resolve ${id} --choice 1 --by owner --owner-said "yes"`, o);
+      expect(resolve('T-12.fixcap1')?.decision ?? 'none').not.toMatch(/deny|ask/);
+      expect(resolve('T-13.fixcap1')?.decision).toBe('deny');
+      // With nothing in between, the yes binds it with no note.
+      transcript(dir, [assistant('Give T-12 one last fix round?'), owner('yes', 'u-2', at(5))]);
+      AA.takeOwnerLineNotes();
+      expect(resolve('T-12.fixcap1')).toBeNull();
+      expect(AA.takeOwnerLineNotes()).toEqual([]);
+      expect(resolve('T-13.fixcap1')?.decision).toBe('deny');
+    });
+  });
+
+  // FR-178 (22.12): the orchestrator wrote status lines between its question and the owner's short yes.
+  it.each(['rigid', 'loose'])('SHORT-YES-ANY-1: a question, two status lines and a yes bind a fixcap question registered later (%s)', (ownerAssent) => {
+    withDir((dir) => {
+      const at = (s: number) => ({ timestamp: new Date(Date.now() - s * 1000).toISOString() });
+      const status = [assistant('T-13 is merged.', 'm-2'), toolUse('m-2'), toolResult('ok'), assistant('T-14 runs now, see https://x.example/?id=T-14', 'm-3')];
+      const o = { ...wired(dir), ownerAssent, questionOf: () => ({ choices: ['Continue', 'Stop'], added_at: at(1).timestamp }) };
+      const resolve = (id: string) => AA.overrideFinding(`${R} resolve ${id} --choice 1 --by owner --owner-said "yes"`, o);
+      transcript(dir, [assistant('Give T-12 one last fix round?', 'm-1'), ...status, owner('yes', 'u-1', at(5))]);
+      AA.takeOwnerLineNotes();
+      expect(resolve('T-12.fixcap1')).toBeNull();
+      expect(AA.takeOwnerLineNotes()).toEqual([]);
+      // Only a task that question names counts, never one of a status line.
+      for (const id of ['T-13.fixcap1', 'T-14.fixcap1', 'T-99.fixcap1']) expect(resolve(id)?.decision, id).toBe('deny');
+      // A question the owner has answered before is not asked again: the look-back ends at the previous owner line.
+      transcript(dir, [assistant('Give T-12 one last fix round?', 'm-1'), owner('wait', 'u-2', at(9)), ...status, owner('yes', 'u-3', at(5))]);
+      expect(resolve('T-12.fixcap1')?.decision).toBe('deny');
+      // The newest question wins over an older one.
+      transcript(dir, [assistant('Give T-12 one last fix round?', 'm-1'), assistant('Or give T-15 one?', 'm-4'), ...status, owner('yes', 'u-4', at(5))]);
+      expect(resolve('T-12.fixcap1')?.decision).toBe('deny');
+      expect(resolve('T-15.fixcap1')).toBeNull();
+    });
+  });
+
+  // Fix round 2: what a bare yes to these texts (newest last) does for a merge override of each id, the strictest reader.
+  const mergeAfter = (rows: string[], id: string): string => {
+    let decision = '';
+    withDir((dir) => {
+      transcript(dir, [...rows, owner('yes', 'u-1')]);
+      decision = AA.overrideFinding(`${R} merge ${id} --allow-guard --owner-said "yes"`, wired(dir))?.decision ?? 'none';
+    });
+    return decision;
+  };
+
+  it.each([
+    ['bold with words after it', '**Merge T-12 with --allow-guard?**: I recommend yes.'],
+    ['brackets in the middle of a sentence', 'T-12 (yes/no?), else I wait'],
+    ['a full-width mark', 'Merge T-12？I recommend yes.'],
+    ['an Arabic mark', 'Merge T-12؟ I recommend yes.'],
+    ['an emoji mark', 'Merge T-12 ❓ I recommend yes.'],
+    ['a URL right before the mark','Merge T-12 as in https://x.example/pr/7?'],
+    ['a linked id right before the mark', 'Merge [T-12](https://x.example/pr/7)?**Recommend: yes**'],
+    ['a URL with a query beside the question', 'T-12 (merge it?): see https://x.example/?tab=1'],
+  ])('SHORT-YES-ANY-1: the newest question is never skipped for an older one: %s', (_name, newer) => {
+    const rows = [assistant('Merge T-15?', 'm-1'), assistant(newer, 'm-2'), assistant('T-13 is merged.', 'm-3')];
+    expect(AA.ownerAnswerOf([...rows, owner('yes', 'u-1')].join('\n'))).toMatchObject({ asked: newer, loose: { asked: newer } });
+    expect(mergeAfter(rows, 'T-12'), 'the newer task').toBe('allow');
+    expect(mergeAfter(rows, 'T-15'), 'the older task').toBe('deny');
+  });
+
+  it.each([
+    ['a URL query', 'T-12 is up, see https://x.example/?id=T-12 and www.x.example/a?b=1&c=2.'],
+    ['a quote', 'The agent wrote "Merge T-12?" in its report.'],
+    ['code', 'The log says `merge T-12?` now.'],
+  ])('SHORT-YES-ANY-1: a question mark only in %s asks nothing, so the question before it stands', (_name, status) => {
+    const rows = [assistant('Merge T-15?', 'm-1'), assistant(status, 'm-2')];
+    expect(mergeAfter(rows, 'T-15')).toBe('allow');
+    expect(mergeAfter(rows, 'T-12')).toBe('deny');
+    expect(mergeAfter(rows.slice(1), 'T-12'), 'the status text alone').toBe('deny');
+  });
+
+  it('SHORT-YES-ANY-1: a merge override passes on a question, a status line and yes; a task of the status line never, nor after a hand-back', () => {
+    const [question, status] = [assistant('Merge T-12?', 'm-1'), assistant('T-13 is merged.', 'm-2')];
+    const handback = owner('<agent-message from="hf">RESULT DONE</agent-message>', 'h-1');
+    expect(mergeAfter([question, status], 'T-12')).toBe('allow');
+    expect(mergeAfter([question, status], 'T-13')).toBe('deny');
+    expect(mergeAfter([question, handback, status], 'T-12')).toBe('deny');
+    expect(mergeAfter([question, status, handback], 'T-12')).toBe('deny');
+  });
+
+  it('SHORT-YES-ANY-1: a question counts as the 20th newest text, and no more as the 21st', () => {
+    const texts = (statuses: number) => [assistant('Merge T-12?', 'm-0'), ...Array.from({ length: statuses }, (_, i) => assistant(`Step ${i + 1} is done.`, `m-${i + 1}`))];
+    expect(mergeAfter(texts(19), 'T-12')).toBe('allow');
+    expect(mergeAfter(texts(20), 'T-12')).toBe('deny');
+    const loose = (statuses: number) => AA.ownerAnswerOf([...texts(statuses), owner('yes', 'u-1')].join('\n')).loose.asked;
+    expect([loose(19), loose(20)]).toEqual(['Merge T-12?', 'Step 20 is done.']);
+  });
+
+  it('SHORT-YES-ANY-1: a question the owner could not have read yet is not looked back to', () => {
+    const at = (s: number) => new Date(Date.now() - s * 1000).toISOString();
+    const said = (text: string, id: string, s: number) => row({ type: 'assistant', timestamp: at(s), message: { id, content: [{ type: 'text', text }] } });
+    const queued = row({ type: 'attachment', uuid: 'u-1', attachment: { type: 'queued_command', humanTurn: true, prompt: 'yes', timestamp: at(20) } });
+    const rows = [said('Approve T-12?', 'm-1', 40), said('T-13 is merged.', 'm-2', 30), said('Approve T-14?', 'm-3', 10), queued];
+    expect(AA.ownerAnswerOf(rows.join('\n')).loose.asked).toBe('Approve T-12?');
+    expect(AA.ownerAnswerOf(rows.join('\n')).asked).toBeUndefined();
+    // No question at all: the newest text, as before.
+    expect(AA.ownerAnswerOf([rows[1], queued].join('\n')).loose.asked).toBe('T-13 is merged.');
+  });
+
+  it('SHORT-YES-ANY-1: every id the question names covers an id of the call, so two rounds of T-1 are no answer to T-1 and T-2', () => {
+    withDir((dir) => {
+      const decide = (ids: string) => AA.overrideFinding(`${R} approve ${ids} --by owner --owner-said "yes"`, wired(dir));
+      transcript(dir, [assistant('Approve T-1 and T-2?'), owner('yes', 'u-1')]);
+      noted(() => decide('T-1.fixcap1 T-1.plateau1'), 'both of T-1');
+      noted(() => decide('T-1 T-1.fixcap1'), 'T-1 and its round');
+      AA.takeOwnerLineNotes();
+      expect(decide('T-1.fixcap1 T-2.plateau1')).toBeNull();
+      expect(decide('T-1 T-2')).toBeNull();
+      expect(AA.takeOwnerLineNotes()).toEqual([]);
+    });
   });
 
   it('LANG-WORDS-1: the assent word lists hold English words only', () => {

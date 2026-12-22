@@ -261,14 +261,37 @@ describe('acceptance 3: only the whole owner message counts, and a part of it is
     expect(reason).toContain(`The whole message: "${line}"`);
   });
 
+  // SHORT-YES-ANY-1 (owner 22.12: case and punctuation never matter): these were held for another run before.
   it.each([
     ['other punctuation', 'Som anbefalt', 'Som anbefalt.'],
     ['other case', 'Ja til A-1', 'ja til a-1'],
     ['a question mark left out', 'Ja til A-1?', 'Ja til A-1'],
-  ])('every word but %s: held as not word for word, never as a part', (_name, line, said) => {
-    const reason = heldPart(apply(answers(['A-1']), said, 'A-1: yes'), line, {}, "is not word for word the owner's message (the same words, with other punctuation or case)");
-    expect(reason).not.toContain('only a part');
-    expect(reason).toContain(`The whole message: "${line}"`);
+    ['other spacing', 'Ja til A-1,B-2', 'Ja  til A-1, B-2'],
+    ['a message of several lines', 'Ja til A-1.\n\nTakk!', 'ja til A-1 takk'],
+    ['an accent typed in two parts', 'Oui, d’accord, déjà vu', 'oui d accord déjà vu'],
+  ])('every word but %s: passes at the first try', (_name, line, said) => {
+    const file = answers(['A-1']);
+    expect(run(apply(file, said, 'A-1: yes'), opts(line)).f).toBeNull();
+    expect(run(single(said), opts(line, { ownerRecord: () => expect.unreachable('recorded as unverified') })).notes).not.toContain("not one of the owner's");
+  });
+
+  it.each([
+    ['a thumbs down left out', 'A-1 \u{1F44E}', 'A-1'],
+    ['a percent sign left out', 'Ja til A-1, 50 %', 'Ja til A-1, 50'],
+    ['another word', 'Nei', 'Ja'],
+    ['a word cut in two', 'Ja til A-12', 'Ja til A-1 2'],
+    ['another vowel sign', 'नहीं', 'नाह'],
+  ])('%s is another line, never the same', (_name, line, said) => {
+    expect(AA.sameOwnerLine(said, line)).toBe(false);
+    expect(run(apply(answers(['A-1']), said, 'A-1: yes'), opts(line)).f?.decision).toMatch(/deny|ask/);
+  });
+
+  it.each(['...', '?!', ' " ', ''])('a line with no word in it (%j) equals nothing, itself included, so the call stays held', (line) => {
+    expect(AA.sameOwnerLine(line, line)).toBe(false);
+    const said = line.replace(/"/g, "'");
+    expect(run(apply(answers(['A-1']), said, "A-1: yes because '...'"), opts(line)).f?.decision).toBe('ask');
+    const merge = `${R} merge T-1 --allow-guard --owner-said "${said}" --reading "T-1: merge because '${said}'"`;
+    expect(run(merge, opts(line)).f?.decision).toBe('deny');
   });
 
   it.each([
@@ -328,7 +351,7 @@ describe('acceptance 3: only the whole owner message counts, and a part of it is
     const { f } = run(apply(answers(['A-1']), 'Ja til A-1'), opts(COND, { ownerLineMode: 'ask' }));
     expect(f?.decision).toBe('ask');
     expect(f!.reason).toContain("its --owner-said is only a part of the owner's message");
-    expect(f!.reason).toContain(`${NEXT}. The whole message: "${COND}"`);
+    expect(f!.reason).toContain(`a question or a condition). ${NEXT}. The whole message: "${COND}"`);
   });
 
   it('one reversible answer on a part still runs, as on main: recorded as unverified, and the note prints the whole message', () => {
@@ -412,7 +435,58 @@ describe('acceptance 4: a hold names its real cause and one next step', () => {
   });
 
   it('no reading: the hold names the ids and the --reading to add', () => {
-    expect(why(apply(answers(['A-1', 'B-2']), 'Ja'), 'Ja')).toMatch(/names A-1, B-2: add --reading "A-1: <choice>, B-2: <choice>"/);
+    const line = 'Ja, men ikke i dag takk';
+    expect(why(apply(answers(['A-1', 'B-2']), line), line)).toMatch(/names A-1, B-2: add --reading "A-1: <choice>, B-2: <choice>"/);
+  });
+
+  // SHORT-YES-ANY-1: a short line in words the code does not know gets one --reading to copy, and it works as printed.
+  it.each(['Ja', 'Som anbefalt.', 'Oui', "D'accord", 'はい'])('a short line (%s) gives one ready --reading, which passes as it stands', (line) => {
+    for (const command of [apply(answers(['A-1', 'B-2']), line), `${R} merge T-1 --allow-guard --owner-said "${line}"`]) {
+      const { f } = run(command, opts(line));
+      expect(f?.decision).toMatch(/deny|ask/);
+      expect(f!.reason).toMatch(/says yes to this call, run it again with .*; if it is a no or about something else, do not run it/);
+      const flag = /--reading "[^"]*"/.exec(f!.reason)![0];
+      expect(flag).toContain(`because '${line}'`);
+      expect(passed(run(`${command} ${flag}`, opts(line)).f)).toBe(true);
+    }
+    const { notes } = run(`${R} resolve A-1 --choice 1 --by owner --owner-said "${line}"`, opts(line));
+    expect(notes).toContain(`--reading "A-1: yes to this call because '${line}'" if that line says yes to this call (if it is a no, undo this call)`);
+  });
+
+  it('approvals.ownerLine ask: the ready --reading ends its sentence before the text says to ask the owner', () => {
+    const { f } = run(`${R} resolve A-1 --choice 1 --by owner --owner-said "Ja"`, opts('Ja', { ownerLineMode: 'ask' }));
+    expect(f?.decision).toBe('ask');
+    expect(f!.reason).toContain('if it is a no or about something else, do not run it. Else ask the owner for a line that names A-1.');
+  });
+
+  it('a merge override with no --owner-said gets the ready flags in the text only: it never passes, and an old line gives none', () => {
+    const now = Date.now();
+    const merge = `${R} merge T-1 --allow-guard`;
+    const line = (min: number) => ({ text: 'Ja', key: 'k', at: now - min * 60_000 }) as never;
+    const spend = { now, ownerSpend: () => expect.unreachable('spent the line') };
+    const { f } = run(merge, opts(line(1), spend));
+    expect(f).toMatchObject({ decision: 'deny', rule: 'owner-flag-line' });
+    expect(f!.reason).toContain('it has no --owner-said');
+    const flags = /--owner-said "Ja" --reading "[^"]*"/.exec(f!.reason)![0];
+    expect(passed(run(`${merge} ${flags}`, opts(line(1), { now })).f)).toBe(true);
+    for (const old of [line(40), null]) {
+      const none = run(merge, opts(old, spend)).f;
+      expect(none?.decision).toBe('deny');
+      expect(none!.reason).not.toContain('--reading');
+      expect(none!.reason).toContain('Ask the owner in chat');
+    }
+  });
+
+  it.each([
+    ['a pick', '1 og 4'],
+    ['a question', 'Nå?'],
+    ['a sign a shell may change', 'Maks $'],
+    ['an English assent, which the code knows', 'Yes'],
+    ['a longer line', 'Ja men ikke nå'],
+  ])('no ready --reading for %s', (_name, text) => {
+    expect(OC.readyReading({ name: 'resolve', args: ['A-1'] }, { text })).toBeNull();
+    expect(OC.readyReading({ name: 'resolve', args: ['A-1', '--reading', 'A-1: yes'] }, { text: 'Ja' })).toBeNull();
+    expect(OC.readyReading({ name: 'pause', args: [] }, { text: 'Ja' })).toBeNull();
   });
 
   it('every id is on the line but so is another command word: the hold says that, not that ids are missing', () => {
@@ -445,7 +519,7 @@ describe('acceptance 5: what cannot be undone keeps exactly its rules', () => {
   const PART = 'Ja til T-1 med plugin/hooks/hooks.json, surface accept og merge';
   const FILES = { choices: ['Add', 'No'], actions: { Add: { task: 'T-1', addFiles: ['plugin/hooks/hooks.json'] } } };
 
-  it('the part quote is a real part, and sameOwnerLine stays exact', () => {
+  it('the part quote is a real part, and never the same line', () => {
     expect(OC.quotesPart(PART, LINE)).toBe(true);
     expect(AA.sameOwnerLine(PART, LINE)).toBe(false);
     expect(AA.sameOwnerLine(LINE, LINE)).toBe(true);
@@ -494,26 +568,26 @@ describe('acceptance 5: what cannot be undone keeps exactly its rules', () => {
 describe('regression table: the owner phrasings, with and without --reading', () => {
   const IDS = ['A-1', 'B-2', 'C-1.read', 'D-3'];
   const READING = 'A-1: yes, B-2: yes, C-1.read: yes, D-3: no';
+  // `hold`: the --reading the hold gives, word for word. A short line in words the code does not know gets one to copy
+  // (SHORT-YES-ANY-1); any other line gets a choice to fill in for each id it does not name.
   it.each([
-    ['Som anbefalt', 'held'],
-    ['Som anbefalt.', 'held'],
-    ['Ja', 'held'],
-    ['Ja takk', 'held'],
-    ['Ja til A-1, B-2 og C-1.read. Avslå D-3', 'passes'],
-    ['1, 2 og 4', 'held'],
-    ['Yes', 'held'],
+    ['Som anbefalt', 'held', `--reading "A-1, B-2, C-1.READ, D-3: yes to this call because 'Som anbefalt'"`],
+    ['Som anbefalt.', 'held', `--reading "A-1, B-2, C-1.READ, D-3: yes to this call because 'Som anbefalt.'"`],
+    ['Ja', 'held', `--reading "A-1, B-2, C-1.READ, D-3: yes to this call because 'Ja'"`],
+    ['Ja takk', 'held', `--reading "A-1, B-2, C-1.READ, D-3: yes to this call because 'Ja takk'"`],
+    ['Ja til A-1, B-2 og C-1.read. Avslå D-3', 'passes', ''],
+    ['1, 2 og 4', 'held', 'add --reading "A-1: <choice>, B-2: <choice>, C-1.READ: <choice>, D-3: <choice>"'],
+    ['Yes', 'held', 'add --reading "A-1: <choice>, B-2: <choice>, C-1.READ: <choice>, D-3: <choice>"'],
     // Quoted whole, so the condition stays with the answer; quoted in part it is held (acceptance 3, 'a condition left out').
-    ['Ja til A-1, men vent til CI er grønn', 'held'],
-  ])('%j: with a reading it passes; alone it is %s', (line, alone) => {
+    ['Ja til A-1, men vent til CI er grønn', 'held', 'add --reading "B-2: <choice>, C-1.READ: <choice>, D-3: <choice>"'],
+  ])('%j: with a reading it passes; alone it is %s', (line, alone, hold) => {
     const file = answers(IDS);
     expect(run(apply(file, line, READING), opts(line)).f).toBeNull();
     const { f } = run(apply(file, line), opts(line));
     if (alone === 'passes') expect(f).toBeNull();
     else {
       expect(f?.decision).toBe('ask');
-      // The hold asks only for the ids the line does not name.
-      const lacks = IDS.filter((id) => !line.includes(id)).map((id) => `${id.toUpperCase()}: <choice>`);
-      expect(f!.reason).toContain(`add --reading "${lacks.join(', ')}"`);
+      expect(f!.reason).toContain(hold);
     }
     // One reversible answer is never held, with or without a reading (LOCK-GUARD-1).
     for (const r of ['', ' --reading "A-1: yes"']) expect(passed(run(`${R} resolve A-1 --choice 1 --by owner --owner-said "${line}"${r}`, opts(line)).f)).toBe(true);

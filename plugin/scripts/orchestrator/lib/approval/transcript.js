@@ -9,6 +9,7 @@ const NAMES = require('../productNames.js');
 const { escapeRe } = require('./calls.js');
 const { hashOf } = require('./ownerSaid.js');
 const { ASSENT_KEEP_MS } = require('./assent.js');
+const { asksQuestion } = require('./ownerLine.js');
 
 // ---- PERM-12B r1: the owner's latest chat message, from the session transcript --------------------------------------
 
@@ -157,12 +158,34 @@ function isScheduledText(content, scheduled) {
 const onlyToolResults = (content) =>
   Array.isArray(content) && content.length > 0 && content.every((c) => c && typeof c === 'object' && c.type === 'tool_result');
 
+/** SHORT-YES-ANY-1: how many of the session's newest texts since the last owner line are kept to find its question in. */
+const TEXTS_MAX = 20;
+
+/** Adds an assistant row's text ({ id, at, text }) to the list; the rows of one message (same id) are one text. */
+function addText(list, { id, at, text }) {
+  const prev = list[list.length - 1];
+  if (prev && id && prev.id === id) prev.text = `${prev.text}\n${text}`;
+  else list.push({ id, at, text });
+  if (list.length > TEXTS_MAX) list.shift();
+}
+
+/**
+ * SHORT-YES-ANY-1 (FR-178): the text an owner line answers: the newest of the session's texts since the previous owner
+ * line that asks something in its own words, so a status line written after the question does not hide it; when none
+ * asks, the newest text; null for no text. Fix round 2: asksQuestion (a question mark anywhere, the rule assentNamesCall
+ * reads too), never a narrower test: a newer question it missed would let the yes answer an older one.
+ */
+function askedOf(list) {
+  for (let i = list.length - 1; i >= 0; i -= 1) if (asksQuestion(list[i].text)) return list[i].text;
+  return list.length ? list[list.length - 1].text : null;
+}
+
 /**
  * ownerLineOf with the message's key: `{ text, key }`, key `uuid:<uuid>` or `row:<sha256 of the row>`.
- * HF-FLOW-C: plus `asked`, the main session's last assistant text right before that owner row (the text blocks of its
- * newest assistant message), when there is one. Fail closed: anything between that text and the owner row other than
- * the session's own tool results clears it (a hand-back, a task notification, a system or reminder row, a compaction, an
- * API error row, a non-owner turn), and a mid-turn queued owner message never has one.
+ * HF-FLOW-C: plus `asked`, the main session's question before that owner row (askedOf: its newest assistant message that
+ * asks, else its newest one), when there is one. Fail closed: anything between that text and the owner row other than
+ * the session's own texts and tool results clears it (a hand-back, a task notification, a system or reminder row, a
+ * compaction, an API error row, a non-owner turn), and a mid-turn queued owner message never has one.
  * OWNER-LINE-MIDTURN-1: with `maxAgeMs`, a line older than that, or with no time, is no line.
  * OWNER-LINE-AGE-1: `at` is the line's time whenever its row has one that parses, also across a compaction.
  */
@@ -173,16 +196,14 @@ function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null } = {}) {
   let lastAt = NaN;
   let key = null;
   let asked = null;
-  let said = null;
-  let saidId = null;
+  const said = []; // the main session's texts `asked` is read from
   const clear = () => {
-    said = null;
-    saidId = null;
+    said.length = 0;
   };
   const keyOf = (e, line) => (typeof e.uuid === 'string' && e.uuid ? `uuid:${e.uuid}` : `row:${hashOf(line)}`);
   // OWNER-YES-1 (loose): the main session's texts since the last owner line ({ id, at, text }, one per message), and the
   // owner lines in order ({ text, key, asked, looseAsked, at }). Unlike `said`, a hand-back or notification row does not
-  // clear the texts: the question is still the session's own words. A line's looseAsked is the newest text written at or
+  // clear the texts: the question is still the session's own words. A line's looseAsked is askedOf the texts written at or
   // before the line's own time (a mid-turn message's enqueue time), so text the owner could not have read never counts.
   // A BLIND row, a compaction and an API error clear them (fail closed).
   const texts = [];
@@ -194,7 +215,7 @@ function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null } = {}) {
     }
     const at = Date.parse(atText ?? '');
     const seen = texts.filter((t) => !Number.isFinite(at) || !Number.isFinite(t.at) || t.at <= at);
-    lines.push({ text: words, key: k, asked: rigidAsked, looseAsked: seen.length ? seen[seen.length - 1].text : null, at });
+    lines.push({ text: words, key: k, asked: rigidAsked, looseAsked: askedOf(seen), at });
     texts.length = 0;
     if (lines.length > 20) lines.shift();
   };
@@ -242,7 +263,7 @@ function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null } = {}) {
       last = words;
       lastAt = Date.parse(e.timestamp ?? ''); // node-safety-ok: NaN is no line in the maxAgeMs check below
       key = keyOf(e, line);
-      asked = words === BLIND ? null : said;
+      asked = words === BLIND ? null : askedOf(said);
       addLine(words, key, asked, e.timestamp);
       clear();
       queued.length = 0;
@@ -277,12 +298,8 @@ function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null } = {}) {
       const blocks = blockList(m.content).filter((t) => t.trim());
       if (!blocks.length) continue; // a tool call or thinking block of the same turn
       const id = typeof m.id === 'string' && m.id ? m.id : null;
-      said = id && id === saidId && said != null ? `${said}\n${blocks.join('\n')}` : blocks.join('\n');
-      saidId = id;
-      const prev = texts[texts.length - 1];
-      if (prev && id && prev.id === id) prev.text = `${prev.text}\n${blocks.join('\n')}`;
-      else texts.push({ id, at: Date.parse(e.timestamp ?? ''), text: blocks.join('\n') });
-      if (texts.length > 20) texts.shift();
+      const at = Date.parse(e.timestamp ?? ''); // node-safety-ok: addLine checks it with Number.isFinite
+      for (const list of [said, texts]) addText(list, { id, at, text: blocks.join('\n') });
     } else if (e.type === 'user') {
       if (!onlyToolResults(e.message?.content)) {
         clear(); // HF-FLOW-C: any other user row (notification, compaction summary)
@@ -302,7 +319,8 @@ function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null } = {}) {
   // LOCK-GUARD-1 (owner 17.12 freshness rule): the newest line's time, so an owner call on a line over 30 min old is
   // denied. OWNER-LINE-AGE-1: from lastAt, since a compaction empties `lines` and the age rules read no time as not old.
   if (Number.isFinite(lastAt)) out.at = lastAt;
-  // OWNER-YES-1: the loose reading, only when it has something (approvals.assent loose uses it; rigid never reads it).
+  // OWNER-YES-1: the loose reading, only when it has something. Its question names what a loose assent covers
+  // (approvals.assent loose only) and, in every mode, a question registered after the line (ownerCall.js lateNamed).
   const newest = lines[lines.length - 1];
   const earlier = [];
   for (let i = lines.length - 2; i >= 0; i -= 1) {

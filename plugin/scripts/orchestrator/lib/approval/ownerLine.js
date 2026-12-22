@@ -376,20 +376,41 @@ function ownWords(text) {
     .replace(/"[^"\n]*"|“[^”\n]*”/g, ' ');
 }
 
+/** The end marks that end a sentence with no space after them (ownerCall.js askedQuestions), and so also a URL. */
+const CJK_ENDS = '。！？';
+/** A URL in a text: a scheme or www., up to a space or a CJK end mark. */
+const URL_WORD = new RegExp(`\\b(?:[a-z][\\w+.-]*:\\/\\/|www\\.)[^\\s${CJK_ENDS}]*`, 'gi');
+/** The "?" that starts a URL's query: a query character follows, and no closing mark (a link's ")") stands before it. */
+const URL_QUERY = /(?<![)\]}>*"'`~])\?(?=[A-Za-z0-9%&=/#])/g;
+/** Every question mark but the Greek one (it looks like a semicolon, and a text tool can turn it into one). */
+const QUESTION_MARK = /[?？﹖؟՞፧⸮⁇-⁉‽❓❔]/;
+
+/**
+ * SHORT-YES-ANY-1 fix round 2: the one rule for whether an assistant text asks something: a question mark anywhere in
+ * its own words (ownWords), wherever it stands in the sentence; the "?" of a URL's query is none. transcript.js askedOf
+ * (which text an owner line answers) and assentNamesCall both read it, so no newer question is skipped for an older one.
+ */
+function asksQuestion(text) {
+  return QUESTION_MARK.test(ownWords(text).replace(URL_WORD, (url) => url.replace(URL_QUERY, ' ')));
+}
+
 /**
  * HF-FLOW-C (owner 16.12): a bare assent ("yes", "ok", "as recommended") names the ids of the call only when the
- * assistant's last text before that owner line (line.asked, read from the transcript by ownerAnswerOf, never from the
- * call) is a question ("?") that names exactly the call's ids: every id of the call, and no other id. The call needs at
+ * assistant's newest question before that owner line (line.asked, read from the transcript by ownerAnswerOf, never from
+ * the call; asksQuestion) names exactly the call's ids: every id of the call, and no other id. The call needs at
  * least one readable id, and the verbs rule of lineNamesCall holds on that text. Anything else is false (fail closed).
+ * SHORT-YES-ANY-1 (FR-178): a question about T-1 names T-1.fixcap1 too (namesId), as the owner's own line does, one id of
+ * the call per id asked: "T-1 and T-2?" never covers T-1.fixcap1 with T-1.plateau1.
  */
 function assentNamesCall(line, call) {
   if (!line || typeof line.asked !== 'string' || !isBareAssent(line.text)) return false;
+  if (!asksQuestion(line.asked)) return false;
   const asked = ownWords(line.asked);
-  if (!asked.includes('?')) return false;
   const c = callIds(call);
   if (c.unreadable || !c.ids.length) return false;
   const named = askedIds(asked, call, c.ids);
-  if (named.size !== c.ids.length || !c.ids.every((id) => named.has(id))) return false;
+  if (named.size !== c.ids.length || !c.ids.every((id) => namesId(named, id))) return false;
+  if (![...named].every((n) => c.ids.some((id) => namesId(new Set([n]), id)))) return false;
   return lineNamesCall(asked, call, { question: true });
 }
 
@@ -407,5 +428,8 @@ module.exports = {
   BARE_ASSENTS,
   askedIds,
   ownWords,
+  CJK_ENDS,
+  URL_WORD,
+  asksQuestion,
   assentNamesCall,
 };

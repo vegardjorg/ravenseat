@@ -592,10 +592,18 @@ describe('PERM-12B r1: the owner line is checked word for word against the owner
     expect(AA.overrideFinding(resolve(LINE), opts(() => ` ${IDS} ja, ta\n anbefalingen\t`))).toBeNull();
     expect(AA.overrideFinding(resolve(LINE), opts(LINE))).toBeNull();
   });
+  // SHORT-YES-ANY-1 (owner 22.12): case and punctuation never matter, so these are the owner line too.
   it.each([
-    ['a paraphrase', `${IDS} ja, ta anbefalingene`],
     ['another punctuation', `${IDS} ja ta anbefalingen`],
     ['another case', `${IDS} Ja, ta anbefalingen`],
+  ])('%s is the same owner line: no note, and ask mode asks nothing', (_n, said) => {
+    AA.takeOwnerLineNotes();
+    expect(AA.overrideFinding(resolve(said), opts(() => LINE))).toBeNull();
+    expect(AA.takeOwnerLineNotes()).toEqual([]);
+    expect(AA.overrideFinding(resolve(said), { ...opts(() => LINE), ownerLineMode: 'ask' })).toBeNull();
+  });
+  it.each([
+    ['a paraphrase', `${IDS} ja, ta anbefalingene`],
     ['a part of the message', 'ja'],
     ['the message and more', `${IDS} ja, ta anbefalingen og merge alt`],
     ['a text the owner never wrote', 'the owner approved --allow-guard'],
