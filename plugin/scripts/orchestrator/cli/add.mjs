@@ -219,6 +219,61 @@ export function callerHints(tasks, o = {}) {
   }
 }
 
+/** A batched task is not grown past this many files: `batch auto` packs at most this many (cli/batch.mjs, one under its BY_FILE_MAX_FILES). */
+export const BATCHED_FILES = 6;
+
+/**
+ * OWNED-FILES-AUTO-1: puts the test file that directly tests an owned source file into owned_files of each task just
+ * added, in place (the tasks as stored, under the add's lock), with the grant remark receive lists. Which test:
+ * lib/grantDecision.js testAtAdd (by name and place, or by name and import; never one another active task owns). A test
+ * left out keeps the NOTE of lib/startChecks.js testFileLine.
+ * @param {object[]} tasks the stored tasks (owned_files is replaced, remarks gets a line)
+ * @param {{ baseFiles: string[]|null, tasks?: object[], protectedPaths?: string[], isHotspot?: (p: string) => boolean,
+ *   config?: object, root?: string, readText?: (p: string) => string|null, missionOf?: (t: object) => string, ravenseat?: string }} o
+ *   baseFiles: the base branch's files (null: nothing is added); tasks: the whole queue; missionOf: a task's mission text.
+ * @returns {{ id: string, granted: { path: string, reason: string }[], line: string }[]}
+ */
+export function ownTestFiles(tasks, o = {}) {
+  const out = [];
+  const tests = (o.baseFiles ?? []).map(norm).filter((p) => /\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(p));
+  if (!tests.length) return out;
+  const GD = require('../lib/grantDecision.js');
+  const OFA = require('../lib/ownedFilesAdd.js');
+  const readText =
+    o.readText ??
+    ((p) => {
+      try {
+        return fs.readFileSync(path.join(o.root ?? defaultRoot(), p), 'utf8');
+      } catch (e) {
+        if (e?.code === 'ENOENT') return null;
+        throw e; // the decision fails closed on it
+      }
+    });
+  const ctx = { tasks: o.tasks ?? [], protectedPaths: o.protectedPaths, isHotspot: o.isHotspot, config: o.config, readText };
+  for (const t of tasks ?? []) {
+    if (!Array.isArray(t?.owned_files) || !t.owned_files.length) continue;
+    const task = { ...t, mission: o.missionOf ? o.missionOf(t) : t.mission };
+    const granted = [];
+    for (const p of tests) {
+      const reason = GD.testAtAdd(task, p, ctx);
+      if (reason) granted.push({ path: p, reason });
+    }
+    if (!granted.length) continue;
+    const files = [...t.owned_files, ...granted.map((g) => g.path)];
+    if (t.batched === true && files.length > BATCHED_FILES) continue;
+    t.owned_files = files;
+    t.remarks = [...(Array.isArray(t.remarks) ? t.remarks : []), `${new Date().toISOString()} ${OFA.grantedRemark(granted, { when: 'at add', by: GD.GRANT_BY })}`];
+    out.push({
+      id: t.id,
+      granted,
+      line:
+        `AUTO-GRANT: ${t.id} also owns the test file(s) of its source files: ${granted.map((g) => g.path).join(', ')} ` +
+        `(no other active task owns them). To take one back: ${o.ravenseat ?? 'ravenseat'} edit ${t.id} --files <the list without it>.`,
+    });
+  }
+  return out;
+}
+
 export function expandOwnedGlobs(tasks, o = {}) {
   const errors = [];
   const notes = [];

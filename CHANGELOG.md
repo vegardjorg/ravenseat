@@ -28,6 +28,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Statistics shows a 'Cost per merged task per day' chart right after Cost per day; a day with cost and no merge is marked 'no merge'.
 - Antigravity writing workers get their own sandboxed agy process per worktree, with a per-track settings file that keeps them out of the main checkout and other tracks; a hand run must confirm it before use.
 - Statistics shows the thinking share of output in its own card, a bar per role with a suggested cap line, "over cap" marks and Try it actions; one loading bar sits under the window buttons, and the class labels K, D, D+ and U explain themselves on hover.
+- A new task owns the test file of its source files from the start, and a track gets test files that import its own files without asking; migrations, auth and RLS files with their tests, and guard tests are never granted automatically, and no test is while a registered guard command does not name its test files by exact path.
 
 ### Changed
 - Board Settings shows each setting with its name, control and one short line, the rest of the help behind its "?" button, and the rows appear at once while the tidy count fills in after.

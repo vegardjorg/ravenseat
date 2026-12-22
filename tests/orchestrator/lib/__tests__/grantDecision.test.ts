@@ -10,8 +10,11 @@
 // in a temporary folder) starts a process, so it is in grantDecisionAdd.test.ts and this file stays in the unit pool
 // (TEST-LEVEL-1, eslint-rules/no-spawn-in-unit-tests.mjs).
 // =============================================================
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
 
 const require = createRequire(import.meta.url);
 const GD = require('../../../../plugin/scripts/orchestrator/lib/grantDecision.js');
@@ -19,6 +22,19 @@ const OFA = require('../../../../plugin/scripts/orchestrator/lib/ownedFilesAdd.j
 const AA = require('../../../../plugin/scripts/orchestrator/lib/autoAgreed.js');
 const SC = require('../../../../plugin/scripts/orchestrator/lib/startChecks.js');
 const STANDARD: string[] = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js').STANDARD.protectedPaths;
+
+// The default reader (no readText) reads this empty project, never this repo's own guard registry.
+let emptyProject = '';
+const gitBefore = process.env.QUEUE_GIT;
+beforeAll(() => {
+  emptyProject = fs.mkdtempSync(path.join(os.tmpdir(), 'grant-decision-'));
+  process.env.QUEUE_GIT = emptyProject;
+});
+afterAll(() => {
+  if (gitBefore === undefined) delete process.env.QUEUE_GIT;
+  else process.env.QUEUE_GIT = gitBefore;
+  fs.rmSync(emptyProject, { recursive: true, force: true });
+});
 
 /** A project that also protects whole folders (as a mission's folder words did tonight). */
 const WIDE = [...STANDARD, 'plugin/', 'docs/', 'scripts/'];
@@ -247,7 +263,6 @@ describe('GRANT-FOLLOW-1: the matching test of an owned source file and the own 
     ['another stem', 'tests/orchestrator/lib/__tests__/inspectionCells.test.ts'],
     ['an e2e middle part', 'tests/orchestrator/lib/__tests__/inspectionRows.e2e.test.ts'],
     ['another folder', 'tests/other/lib/__tests__/inspectionRows.test.ts'],
-    ['not a test name', 'tests/orchestrator/lib/__tests__/inspectionRows.ts'],
     ['a red team test with the same stem', 'tests/orchestrator/lib/__tests__/redteam/inspectionRows.test.ts'],
   ])('a test that does not match is no follow-on grant (%s)', (_label, p) => {
     const d = GD.grantDecision(F(), p, ctx);
@@ -359,6 +374,230 @@ describe('GRANT-FOLLOW-1: the matching test of an owned source file and the own 
     const rt = 'tests/redteam/rawQueueSeed.baseline.json';
     const rtOwner = F({ owned_files: ['tests/redteam/rawQueueSeed.test.ts'] });
     expect(GD.grantDecision(rtOwner, rt, { protectedPaths: [...STANDARD, 'tests/'] })).toMatchObject({ decision: 'ask', rule: 'hard' });
+  });
+});
+
+describe('OWNED-FILES-AUTO-1: tests that import an owned file, and the files never granted automatically', () => {
+  const REGISTRY = JSON.stringify({ guards: [{ id: 'G-1', command: 'npx vitest run src/__tests__/limits.test.ts', fixture: null }, { id: 'G-2', command: null, fixture: 'src/__tests__/fixed.test.ts', status: 'retired' }] });
+  const IMPORTS = "import { rows } from '../rows';\n";
+  /** A project that is not this repo: the files by path. */
+  const files = (extra: Record<string, string> = {}) => (p: string) =>
+    ({ '.ravenseat/guards.json': REGISTRY, 'tsconfig.json': '{ "compilerOptions": { "paths": { "@/*": ["./src/*"] } } }', ...extra })[p] ?? null;
+  const t = (extra: Task = {}) => T({ id: 'ANY-1', mission: 'Add a row.', owned_files: ['src/rows.ts'], ...extra });
+  const decide = (p: string, readText: (p: string) => string | null, extra: Record<string, unknown> = {}, task = t()) =>
+    GD.grantDecision(task, p, { protectedPaths: STANDARD, config: {}, readText, ...extra });
+
+  it.each([
+    ['a relative import', 'src/__tests__/table.test.ts', IMPORTS],
+    ['a .test.mjs file with require()', 'src/__tests__/table.test.mjs', "const r = require('../rows.ts');"],
+    ['an alias of the root tsconfig.json', 'e2e/table.test.ts', "import { rows } from '@/rows';"],
+  ])('a test that imports an owned file is an automatic grant (%s)', (_label, p, text) => {
+    const d = decide(p, files({ [p]: text }));
+    expect(d).toEqual({ decision: 'grant', rule: 'follow-on', reason: 'follow-on-test: a test that imports the owned file src/rows.ts' });
+    expect(GD.isAutoGrant(d)).toBe(true);
+    expect(d.reason).toMatch(GD.FOLLOW_ON_REASON);
+  });
+
+  it('a test that imports no owned file, or cannot be read, is no automatic grant', () => {
+    const p = 'src/__tests__/table.test.ts';
+    expect(GD.isAutoGrant(decide(p, files({ [p]: "import { cells } from '../cells';" })))).toBe(false);
+    expect(GD.isAutoGrant(decide(p, files()))).toBe(false);
+    expect(
+      GD.isAutoGrant(
+        decide(p, (f) => {
+          if (f === p) throw new Error('EBUSY');
+          return files()(f);
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it('a non-test file that imports an owned file is never granted by the rule', () => {
+    const d = decide('src/table.ts', files({ 'src/table.ts': "import { rows } from './rows';" }));
+    expect(GD.isAutoGrant(d)).toBe(false);
+  });
+
+  it('a test another active task owns is refused, import or not', () => {
+    const p = 'src/__tests__/table.test.ts';
+    expect(decide(p, files({ [p]: IMPORTS }), { tasks: [{ id: 'B-1', status: 'running', owned_files: [p] }] })).toMatchObject({ decision: 'refuse', rule: 'other-task' });
+  });
+
+  it('a file only tests use is an automatic grant (tests-only)', () => {
+    expect(decide('src/__tests__/helpers/seed.ts', files())).toMatchObject({ decision: 'grant', rule: 'follow-on', reason: expect.stringMatching(/^tests-only:/) });
+    expect(decide('tests/fixtures/rows.json', files())).toMatchObject({ rule: 'follow-on' });
+  });
+
+  const NEVER: [string, string, RegExp][] = [
+    ['a migration', 'db/migrations/rows.test.ts', /migration/],
+    ['an auth file', 'src/auth/__tests__/login.test.ts', /auth or RLS/],
+    ['an auth file by its camelCase name', 'src/__tests__/useAuth.test.ts', /auth or RLS/],
+    ['an RLS file', 'tests/rls/orders.test.ts', /auth or RLS/],
+    ['an RLS file spelled out', 'tests/row-level-security.test.ts', /auth or RLS/],
+    ['a guard test in tests/guards', 'tests/guards/rowCount.test.mjs', /guard test/],
+    ['a guard test the registry runs', 'src/__tests__/limits.test.ts', /guard registry/],
+    ['a guard test the registry names as a fixture', 'src/__tests__/fixed.test.ts', /guard registry/],
+  ];
+  it.each(NEVER)('%s that imports an owned file is not granted', (_label, p, why) => {
+    const read = files({ [p]: "import { rows } from '../rows';\nimport { more } from '@/rows';\n" });
+    expect(GD.importedOwned(t(), p, { readText: read })).toBe('src/rows.ts');
+    expect(GD.neverAutoReason(p, { readText: read })).toMatch(why);
+    expect(GD.isAutoGrant(decide(p, read))).toBe(false);
+    // In a protected folder the owner is asked, also when the mission names it.
+    const named = t({ mission: `Change ${p}.` });
+    const wide = { protectedPaths: [...STANDARD, 'src/', 'tests/', 'db/'] };
+    expect(decide(p, read, wide, named)).toMatchObject({ decision: 'ask', rule: /migrations/.test(p) ? 'hard' : 'never-auto' });
+    expect(decide(p, read, wide, { ...named, approved_by: 'owner', approved: '2026-12-22T00:00:00.000Z' })).toMatchObject({ decision: 'grant', rule: 'owner-approved' });
+  });
+
+  it('a guard registry that cannot be read stops the automatic grant; "author" is no auth word', () => {
+    const p = 'src/__tests__/author.test.ts';
+    expect(GD.isAutoGrant(decide(p, files({ [p]: IMPORTS })))).toBe(true);
+    expect(GD.isAutoGrant(decide(p, files({ [p]: IMPORTS, '.ravenseat/guards.json': '{ broken' })))).toBe(false);
+  });
+
+  it('the registry is read where inspection.registryFile puts it', () => {
+    const p = 'src/__tests__/moved.test.ts';
+    const read = files({ [p]: IMPORTS, 'ci/guards.json': JSON.stringify({ guards: [{ command: `npx jest ${p}` }] }) });
+    expect(GD.isAutoGrant(decide(p, read))).toBe(true);
+    expect(GD.isAutoGrant(decide(p, read, { config: { inspection: { registryFile: 'ci/guards.json' } } }))).toBe(false);
+  });
+
+  const P = 'src/__tests__/table.test.ts';
+  const withGuard = (guard: Record<string, unknown>, extra: Record<string, string> = {}) =>
+    files({ [P]: IMPORTS, '.ravenseat/guards.json': JSON.stringify({ guards: [{ id: 'G-9', ...guard }] }), ...extra });
+  const scripts = (s: Record<string, string>) => ({ 'package.json': JSON.stringify({ scripts: s }) });
+
+  it.each([
+    ['an npm script that runs tests', 'npm run test:guards', scripts({ 'test:guards': 'vitest run src' })],
+    ['an npm script that is not there', 'npm run test:guards', {}],
+    ['a package.json that cannot be read', 'npm run lint', { 'package.json': '{ broken' }],
+    ['a static check with a test run after it', 'npm run lint', scripts({ lint: 'eslint . && vitest run' })],
+    ['a static check with a post script', 'npm run lint', scripts({ lint: 'eslint .', postlint: 'vitest run' })],
+    ['npm test', 'npm test', {}],
+    ['a folder', 'npx vitest run src/__tests__/', {}],
+    ['a glob', 'npx vitest run src/**/*.test.ts', {}],
+    ['a name filter', 'npx vitest run table', {}],
+    ['no file at all', 'npx vitest run', {}],
+    ['a filter next to an exact file', 'npx vitest run src/__tests__/limits.test.ts table', {}],
+    ['an option', 'npx jest --testPathPattern table src/__tests__/limits.test.ts', {}],
+    ['file::case', 'npx vitest run src/__tests__/limits.test.ts::rows', {}],
+    ['a cd first', 'cd src && npx vitest run __tests__/limits.test.ts', {}],
+    ['a second command after an exact file', 'node --test src/__tests__/limits.test.mjs; npm test', {}],
+    ['a path with ..', 'npx vitest run src/x/../__tests__/table.test.ts', {}],
+    ['a regular expression', 'npx jest src/.*.test.ts', {}],
+    ['another program', 'make guards', {}],
+    ['a command that is no text', ['npx', 'vitest'], {}],
+  ])('a guard command that does not spell out its test files stops every automatic test grant (%s)', (_label, command, extra) => {
+    const read = withGuard({ command }, extra as Record<string, string>);
+    expect(GD.neverAutoReason(P, { readText: read })).toMatch(/maybe a guard test/);
+    for (const p of [P, 'src/__tests__/helpers/seed.ts']) {
+      // As before the rule: a free file is a plain add, never refused.
+      expect(decide(p, read)).toMatchObject({ decision: 'grant', rule: 'free' });
+      expect(decide(p, read, { protectedPaths: [...STANDARD, 'src/'] })).toMatchObject({ decision: 'ask', rule: 'never-auto' });
+    }
+  });
+
+  it.each([
+    ['another exact test file', 'npx vitest run src/__tests__/limits.test.ts', {}],
+    ['two exact files with node --test', 'node --test ./tests/a.test.mjs tests/b.test.mjs', {}],
+    ['a static check', 'npx eslint src --max-warnings=0', {}],
+    ['an npm script that is one static check', 'npm run lint', scripts({ lint: 'eslint . --cache --cache-location node_modules/.cache/eslint/' })],
+    ['no command', null, {}],
+  ])('a guard command shown not to run the test leaves the grant (%s)', (_label, command, extra) => {
+    expect(decide(P, withGuard({ command }, extra as Record<string, string>))).toMatchObject({ rule: 'follow-on' });
+  });
+
+  it('a registered path counts as a part of the full path, for a snapshot and a fixture folder too; a fixture glob stops all', () => {
+    const none = (p: string, guard: Record<string, unknown>) => expect(GD.isAutoGrant(decide(p, withGuard(guard)))).toBe(false);
+    none(P, { command: 'npx vitest run Table.test.ts' });
+    none('src/__tests__/__snapshots__/table.test.ts.snap', { command: `npx vitest run ${P}` });
+    none(P, { fixture: './src/__tests__' });
+    none(P, { fixture: 'e2e/*.test.ts' });
+    expect(decide(P, withGuard({ fixture: 'e2e/a.test.ts' }))).toMatchObject({ rule: 'follow-on' });
+  });
+
+  it.each(['authenticated', 'unauthorized', 'authorizer', 'authorisation', 'useauth', 'authguard', 'oauthclient', 'OAuth2Client', 'authority', 'rlspolicies', 'testRLS', 'rowlevelsecurity', 'row_level_security'])(
+    'an inflection or compound is an auth or RLS file (%s)',
+    (name) => {
+      const p = `src/__tests__/${name}.test.ts`;
+      expect(GD.neverAutoReason(p, { readText: files() })).toMatch(/auth or RLS/);
+      expect(GD.isAutoGrant(decide(p, files({ [p]: IMPORTS })))).toBe(false);
+    },
+  );
+  it.each(['author', 'coauthors', 'authored', 'urls', 'imageUrls', 'parseurls'])('%s is no auth or RLS word', (name) => {
+    const p = `src/__tests__/${name}.test.ts`;
+    expect(decide(p, files({ [p]: IMPORTS }))).toMatchObject({ rule: 'follow-on' });
+  });
+
+  it('documentation is exempt by its extension, not by a docs/ folder', () => {
+    expect(GD.neverAutoReason('docs/auth/flow.md', { readText: files() })).toBeNull();
+    expect(GD.neverAutoReason('docs/auth/login.test.ts', { readText: files() })).toMatch(/auth or RLS/);
+    expect(GD.isAutoGrant(decide('docs/auth/__tests__/seed.ts', files()))).toBe(false);
+  });
+
+  it.each([
+    ['the imported source', 'tests/session.test.ts', "import '../src/auth/session';", ['src/auth/session.ts']],
+    ['an imported source in an owned folder', 'tests/session.test.ts', "import '../src/auth/session';", ['src/']],
+    ['a second import', 'tests/session.test.ts', "import '../src/rows';\nimport '../src/auth/session';", ['src/rows.ts', 'src/auth/session.ts']],
+    ['an import the task does not own', 'tests/session.test.ts', "import '../src/rows';\nimport '../src/auth/session';", ['src/rows.ts']],
+    ['the source matched by name', 'tests/auth/__tests__/session.test.ts', '', ['plugin/scripts/auth/session.js']],
+    ['an imported migration', 'tests/session.test.ts', "import '../db/changes/001';", ['db/changes/001.ts']],
+  ])('a test of an auth, RLS or migration source is not granted (%s)', (_label, p, text, owned_files) => {
+    const task = t({ owned_files });
+    const config = { migrations: { folder: 'db/changes' } };
+    const read = files({ [p]: text });
+    expect(GD.neverAutoFor(task, p, { config, readText: read })).toMatch(/auth or RLS|migration/);
+    expect(decide(p, read, { config }, task)).toMatchObject({ decision: 'grant', rule: 'free' });
+    expect(decide(p, read, { config, protectedPaths: [...STANDARD, 'tests/'] }, task)).toMatchObject({ decision: 'ask', rule: 'never-auto' });
+  });
+
+  it('a test in the project\'s own migrations.folder is a migration', () => {
+    const p = 'db/changes/rows.test.ts';
+    const read = files({ [p]: "import '../../src/rows';" });
+    expect(decide(p, read)).toMatchObject({ rule: 'follow-on' });
+    expect(decide(p, read, { config: { migrations: { folder: 'db/changes/' } } })).toMatchObject({ rule: 'free' });
+  });
+
+  it('an owned folder counts as the imported file', () => {
+    expect(decide(P, files({ [P]: IMPORTS }), {}, t({ owned_files: ['src/'] })).rule).toBe('owned');
+    const p = 'e2e/table.test.ts';
+    expect(decide(p, files({ [p]: "import '../src/rows';" }), {}, t({ owned_files: ['src/'] }))).toMatchObject({ rule: 'follow-on', reason: expect.stringMatching(/owned file src\/$/) });
+  });
+
+  describe('the default reader (no readText, as edit --add-files and receive call it)', () => {
+    const ROOTS = require('../../../../plugin/scripts/orchestrator/lib/projectRoot.js');
+    const write = (dir: string, p: string, text: string) => {
+      fs.mkdirSync(path.dirname(path.join(emptyProject, dir, p)), { recursive: true });
+      fs.writeFileSync(path.join(emptyProject, dir, p), text);
+    };
+    const reason = () => AA.grantReason(t(), P, { config: {}, protectedPaths: STANDARD });
+    const guard = JSON.stringify({ guards: [{ id: 'G-1', fixture: P }] });
+
+    it('reads the test in the track\'s tree and the guard registry in the main tree only', () => {
+      const rootsBefore = ROOTS.roots;
+      ROOTS.roots = () => ({ tree: path.join(emptyProject, 'tree'), main: path.join(emptyProject, 'main') });
+      delete process.env.QUEUE_GIT;
+      try {
+        expect(reason()).toBeNull();
+        write('main', P, "import '../cells';");
+        expect(reason()).toBeNull();
+        write('tree', P, IMPORTS);
+        expect(reason()).toMatch(/^follow-on-test: a test that imports the owned file src\/rows\.ts/);
+        // Only the main tree's registry counts: a track cannot take a test off it (or put one on it) in its worktree.
+        write('tree', '.ravenseat/guards.json', guard);
+        expect(reason()).not.toBeNull();
+        write('main', '.ravenseat/guards.json', guard);
+        write('tree', '.ravenseat/guards.json', '{"guards":[]}');
+        expect(reason()).toBeNull();
+      } finally {
+        process.env.QUEUE_GIT = emptyProject;
+        ROOTS.roots = rootsBefore;
+      }
+    });
+  });
+
+  it('the own changelog fragment stays a grant for a task with an auth word in its id', () => {
+    expect(decide('changelog.d/AUTH-1.md', files(), {}, t({ id: 'AUTH-1' }))).toMatchObject({ decision: 'grant', rule: 'follow-on' });
   });
 });
 
