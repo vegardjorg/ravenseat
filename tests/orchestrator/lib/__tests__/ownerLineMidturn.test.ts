@@ -168,6 +168,93 @@ describe('criterion 4: a hand-back body is never read as the owner', () => {
   });
 });
 
+describe('OWNER-LINE-AGE-1: a small compaction (the owner line stays inside the last 1 MB) keeps the line and its time', () => {
+  const small = (min: number) => compaction(min, 0.1);
+  const CLI = 'raven' + 'seat';
+  const resolve = (said: string) => `${CLI} resolve Q-7 --choice 1 --by owner --owner-said "${said}"`;
+  const merge = `${CLI} merge T-1 --allow-guard --owner-said "yes, merge T-1 with allow guard"`;
+  const question = (min: number) => ({ 'Q-7': { added_at: ago(min), question: 'x' } });
+  /** The guard's answer to one owner call on these rows: its rule, or PASS. */
+  const rule = (rows: string[], call: string, ownerLineMode: string, asked: object) =>
+    readFile(rows, (file, dir) => {
+      const data = path.join(dir, 'data');
+      fs.mkdirSync(data);
+      fs.writeFileSync(path.join(data, 'queue.json'), J({ question: asked }));
+      return AA.overrideFinding(call, { ask: false, queueWork: true, boardPort: 2000, ownerLineMode, ...AA.ownerAnswerOptions(file, () => data) })?.rule ?? 'PASS';
+    });
+
+  it('the newest line has the same time as without a compaction, for a turn of its own and a mid-turn message', () => {
+    for (const row of [owner('yes, T-1', 45), midTurn('yes, T-1', 45)]) {
+      expect(readFile([row])?.at).toBe(Date.parse(ago(45)));
+      expect(readFile([row, ...small(6)])).toEqual(readFile([row]));
+    }
+  });
+
+  // [case, the owner's line, its age in min, the call, the open questions, the answer in mode log, in mode strict]
+  const cases: [string, string, number, string, object, string, string][] = [
+    // 'owner-line' is the rule that lets a merge override through; every other rule here is a refusal.
+    ['a fresh merge override', 'yes, merge T-1 with allow guard', 5, merge, {}, 'owner-line', 'owner-line'],
+    ['a merge override on a 5 h old line', 'yes, merge T-1 with allow guard', 300, merge, {}, 'owner-line-old', 'owner-line-old'],
+    ['a fresh answer that names its question', 'yes, Q-7 choice 1', 5, resolve('yes, Q-7 choice 1'), question(10), 'PASS', 'PASS'],
+    ['a fresh answer to the question asked before it', 'yes, take choice 1', 5, resolve('yes, take choice 1'), question(10), 'PASS', 'PASS'],
+    ['a line that names a question asked after it', 'yes, Q-7 choice 1', 20, resolve('yes, Q-7 choice 1'), question(10), 'PASS', 'PASS'],
+    ['a line said before the question it does not name', 'yes, take choice 1', 20, resolve('yes, take choice 1'), question(10), 'owner-line-one-pass', 'owner-line-one-pass'],
+    ['a 5 h old answer', 'yes, Q-7 choice 1', 300, resolve('yes, Q-7 choice 1'), question(310), 'PASS', 'owner-line-old'],
+  ];
+  it.each(cases)('%s: the same answer with and without a compaction', (_name, text, age, call, asked, log, strict) => {
+    for (const [mode, want] of [['log', log], ['strict', strict]]) {
+      expect(rule([owner(text, age)], call, mode, asked), `${mode}, no compaction`).toBe(want);
+      expect(rule([owner(text, age), ...small(age / 2)], call, mode, asked), `${mode}, compaction`).toBe(want);
+    }
+  });
+
+  it('failure path: a line with no usable time stays known, with no time, as before', () => {
+    for (const timestamp of [undefined, 'later']) {
+      const row = J({ type: 'user', uuid: 'u-1', origin: { kind: 'human' }, timestamp, message: { role: 'user', content: 'yes, T-1' } });
+      const noTime = J({ type: 'system', subtype: 'compact_boundary' });
+      expect(readFile([row, noTime, ...small(6)])).toEqual({ text: 'yes, T-1', key: 'uuid:u-1' });
+    }
+  });
+});
+
+describe('OWNER-LINE-AGE-1: a mid-turn row that is word for word a scheduled prompt is not the owner', () => {
+  const cronCall = (prompt: string) =>
+    J({ type: 'assistant', timestamp: ago(9), message: { id: 'm-1', content: [{ type: 'tool_use', name: 'CronCreate', input: { prompt } }] } });
+
+  it.each([
+    ['its CronCreate call', cronCall(PULSE)],
+    ['an earlier scheduled turn', scheduled(9)],
+  ])('known from %s: the line before it stays the newest', (_name, source) => {
+    expect(read([source, owner('yes, T-1', 5), midTurn(PULSE, 1)])).toMatchObject({ text: 'yes, T-1', at: Date.parse(ago(5)) });
+    expect(read([source, owner('yes, T-1', 5), enqueue(1, PULSE), remove(1, PULSE), midTurn(` ${PULSE}\n`, 1)])?.text).toBe('yes, T-1');
+    expect(read([source, midTurn(PULSE, 1)])).toBeNull();
+  });
+
+  it('a scheduled prompt that holds a system tag is not the owner either, and does not hide the owner line', () => {
+    const tagged = `${frame('system-reminder', 'x')} yes, merge T-9`;
+    expect(read([cronCall(tagged), owner('yes, T-1', 5), midTurn(tagged, 1)])?.text).toBe('yes, T-1');
+    // A reminder block Claude Code adds to the row does not make the prompt the owner's.
+    const reminded = J({
+      type: 'attachment',
+      timestamp: ago(1),
+      attachment: { type: 'queued_command', prompt: [PULSE, frame('system-reminder', 'x')].map((text) => ({ type: 'text', text })), humanTurn: true },
+    });
+    expect(read([cronCall(PULSE), owner('yes, T-1', 5), reminded])?.text).toBe('yes, T-1');
+  });
+
+  it('an ordinary mid-turn message is still the owner, also one that quotes the prompt or is sent after it', () => {
+    for (const text of ['yes, T-2', `${PULSE}, but not T-2`]) {
+      expect(read([cronCall(PULSE), owner('yes, T-1', 5), midTurn(PULSE, 3), midTurn(text, 1)])?.text).toBe(text);
+    }
+    // It does not take the entry of an owner message still waiting.
+    expect(read([cronCall(PULSE), owner('yes, T-1', 5), enqueue(2, PULSE), remove(1, PULSE), enqueue(1), midTurn(PULSE, 0.5)])).toBeNull();
+  });
+
+  it('failure path: with no scheduled prompt in the file nothing changes', () => {
+    expect(read([owner('yes, T-1', 5), midTurn(PULSE, 1)])?.text).toBe(PULSE);
+  });
+});
+
 describe('failure paths', () => {
   it('a row of an unknown shape is skipped, and the newest known owner line stands', () => {
     const odd = [

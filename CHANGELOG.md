@@ -126,6 +126,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The branch delete after a merge keeps a branch named in `productionBranch` or `excludeBranches`, as tidy does.
 - The board deletes its stored key when board.key is session or off, refuses a write without Origin when there is no key, and guards the key file through share paths and hard links too; a failed statistics build no longer shows local folder paths.
 - `ravenseat merge` swaps a deleted path in `.ravenseat/guards.json` by itself only for a file the same merge added or changed; any other swap stays an open wiring item with the reason.
+- Your last message keeps its age after a compaction, so an old answer never approves a later step, and a scheduled prompt that comes in mid-turn never counts as your answer or your "push".
 
 ## 0.33.0 (2026-12-18)
 

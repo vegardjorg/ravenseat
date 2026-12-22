@@ -137,6 +137,22 @@ function ownerWords(e, content) {
   return rowWords(content);
 }
 
+/**
+ * OWNER-LINE-AGE-1: is a mid-turn row's text word for word one of the `scheduled` prompts seen so far (trimmed, from
+ * clients/claude/entries.js scheduledPrompts)? Then it is Claude Code's own turn, also when the row is marked human
+ * (the rule of clients/claude/ownerPending.js). A reminder block Claude Code added to the row does not hide it. A row with
+ * no text (an owner message's enqueue row) never matches, not even a blank prompt.
+ */
+function isScheduledText(content, scheduled) {
+  if (!scheduled.size) return false;
+  const blocks = blockList(content);
+  const known = (list) => {
+    const text = list.join(' ').trim();
+    return text !== '' && scheduled.has(text);
+  };
+  return known(blocks) || known(blocks.filter((b) => !WHOLE_REMINDER.test(b)));
+}
+
 /** HF-FLOW-C: a user row that holds only tool results (the main session's own tool calls coming back). */
 const onlyToolResults = (content) =>
   Array.isArray(content) && content.length > 0 && content.every((c) => c && typeof c === 'object' && c.type === 'tool_result');
@@ -147,8 +163,8 @@ const onlyToolResults = (content) =>
  * newest assistant message), when there is one. Fail closed: anything between that text and the owner row other than
  * the session's own tool results clears it (a hand-back, a task notification, a system or reminder row, a compaction, an
  * API error row, a non-owner turn), and a mid-turn queued owner message never has one.
- * OWNER-LINE-MIDTURN-1: with `maxAgeMs`, a line older than that, or with no time, is no line, and `at` is always set
- * (also across a compaction, which else drops it).
+ * OWNER-LINE-MIDTURN-1: with `maxAgeMs`, a line older than that, or with no time, is no line.
+ * OWNER-LINE-AGE-1: `at` is the line's time whenever its row has one that parses, also across a compaction.
  */
 function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null } = {}) {
   const { QUEUED_MAX_MS, takeQueued } = require('../clients/claude/ownerPending.js');
@@ -238,7 +254,7 @@ function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null } = {}) {
     ) {
       const words = ownerWords(e.attachment, e.attachment.prompt);
       clear(); // HF-FLOW-C: a mid-turn message answers no finished question
-      if (words == null) continue;
+      if (words == null || isScheduledText(e.attachment.prompt, scheduled)) continue;
       last = words;
       lastAt = Date.parse(e.attachment.timestamp ?? e.timestamp ?? ''); // node-safety-ok: as for a user row above
       key = keyOf(e, line);
@@ -283,7 +299,9 @@ function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null } = {}) {
   if (waiting || last == null || last === BLIND) return null;
   if (maxAgeMs != null && !(Math.abs(now - lastAt) <= maxAgeMs)) return null; // too old, or no time (NaN)
   const out = asked ? { text: last, key, asked } : { text: last, key };
-  if (maxAgeMs != null) out.at = lastAt;
+  // LOCK-GUARD-1 (owner 17.12 freshness rule): the newest line's time, so an owner call on a line over 30 min old is
+  // denied. OWNER-LINE-AGE-1: from lastAt, since a compaction empties `lines` and the age rules read no time as not old.
+  if (Number.isFinite(lastAt)) out.at = lastAt;
   // OWNER-YES-1: the loose reading, only when it has something (approvals.assent loose uses it; rigid never reads it).
   const newest = lines[lines.length - 1];
   const earlier = [];
@@ -296,8 +314,6 @@ function ownerAnswerOf(jsonlText, { now = Date.now(), maxAgeMs = null } = {}) {
   }
   const looseAsked = newest && newest.key === key ? newest.looseAsked : null;
   if (looseAsked || earlier.length) out.loose = { asked: looseAsked, earlier };
-  // LOCK-GUARD-1 (owner 17.12 freshness rule): the newest line's time, so an owner call on a line over 30 min old is denied.
-  if (newest && newest.key === key && Number.isFinite(newest.at)) out.at = newest.at;
   return out;
 }
 
@@ -331,6 +347,7 @@ function ownerAnswerOfTranscript(file, { host } = {}) {
 module.exports = {
   ownerLineOf,
   ownerTextOutsideFrames,
+  isScheduledText,
   ownerAnswerOf,
   ownerLineOfTranscript,
   ownerAnswerOfTranscript,

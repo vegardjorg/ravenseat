@@ -445,6 +445,41 @@ describe('the held-push line (IN-20 FL-4), the pure part', () => {
   });
 });
 
+describe('OWNER-LINE-AGE-1: a mid-turn row that is word for word a scheduled prompt is never the push word', () => {
+  const PROMPT = 'Check CI, then push if it is green';
+  const J = (o: object) => JSON.stringify(o);
+  const at = (min: number) => `2026-12-22T10:${String(min).padStart(2, '0')}:00.000Z`;
+  const cron = J({ type: 'assistant', timestamp: at(1), message: { content: [{ type: 'tool_use', name: 'CronCreate', input: { prompt: PROMPT } }] } });
+  const turn = J({ type: 'user', isMeta: true, turnOrigin: 'scheduled', timestamp: at(1), message: { role: 'user', content: PROMPT } });
+  const owner = (text: string, min: number) =>
+    J({ type: 'user', uuid: `u-${min}`, origin: { kind: 'human' }, timestamp: at(min), message: { role: 'user', content: text } });
+  const midTurn = (text: string, min: number) =>
+    J({ type: 'attachment', uuid: `a-${min}`, timestamp: at(min), attachment: { type: 'queued_command', prompt: text, humanTurn: true, timestamp: at(min) } });
+  const enqueue = (text: string, min: number) => J({ type: 'queue-operation', operation: 'enqueue', timestamp: at(min), content: text });
+  const scan = (...rows: string[]) => PB.chatWordScan(rows.join('\n'));
+
+  it.each([
+    ['its CronCreate call', cron],
+    ['an earlier scheduled turn', turn],
+  ])('known from %s: no word, and no newer line after the owner\'s own push', (_name, source) => {
+    expect(scan(source, midTurn(PROMPT, 5))).toEqual({ word: null, newer: false });
+    expect(scan(source, owner('push', 3), enqueue(PROMPT, 4), midTurn(` ${PROMPT}\n`, 5))).toMatchObject({ newer: false, word: { key: 'uuid:u-3' } });
+  });
+
+  it('an ordinary mid-turn owner message is still the word, or a newer line', () => {
+    expect(scan(cron, midTurn(PROMPT, 4), midTurn('push', 5))).toMatchObject({ newer: false, word: { key: 'uuid:a-5', line: 'push' } });
+    expect(scan(cron, midTurn('push', 4), midTurn('wait', 5))).toMatchObject({ newer: true, word: { key: 'uuid:a-4' } });
+    // An owner message's enqueue row has no text: a blank scheduled prompt never matches it.
+    const blank = J({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'CronCreate', input: { prompt: ' ' } }] } });
+    expect(scan(blank, owner('push', 3), J({ type: 'queue-operation', operation: 'enqueue', timestamp: at(4) })).newer).toBe(true);
+  });
+
+  it('failure path: with no scheduled prompt in the file nothing changes', () => {
+    expect(scan(midTurn(PROMPT, 5))).toMatchObject({ newer: false, word: { key: 'uuid:a-5', line: PROMPT } });
+    expect(scan(owner('push', 3), enqueue(PROMPT, 4))).toMatchObject({ newer: true, word: { key: 'uuid:u-3' } });
+  });
+});
+
 describe('the workflow scan (ravenseat doctor ci-cost)', () => {
   it('push trigger, concurrency, path filter', async () => {
     const full = [
