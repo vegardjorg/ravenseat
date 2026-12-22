@@ -1613,9 +1613,11 @@ function reuseVerdict({ code, out } = {}, tip) {
   if (code !== 0) return { ok: false, why: `its trial merge on the batch did not finish (exit ${code ?? 'none'})` };
   const hit = /^REUSED (RECEIVE|TIP) EVIDENCE (\S+) \| (.*)$/m.exec(String(out ?? ''));
   if (hit && tip && hit[2] === tip) return { ok: true, layer: hit[1] === 'TIP' ? 'reuseTip' : 'reuseReceive', why: hit[3].trim() };
-  const miss = /^GATE (?:SCOPE base-delta|EVIDENCE none) .*?\| (.*)$/m.exec(String(out ?? ''));
-  return { ok: false, why: miss ? miss[1].trim() : 'the merge gave no word on its gate evidence' };
+  const miss = String(out ?? '').split(/\r?\n/).find((l) => REUSE_MISS.some((p) => l.startsWith(p)) && l.includes(' | '));
+  return { ok: false, why: miss ? miss.slice(miss.indexOf(' | ') + 3).trim() : 'the merge gave no word on its gate evidence' };
 }
+/** The two lines merge-track.mjs gateReuseLine prints when the gate must run (its output, never a report's known-bug line). */
+const REUSE_MISS = Object.freeze(['GATE SCOPE base-delta ', 'GATE EVIDENCE none ']);
 
 /**
  * BATCH-FAST-1: which tasks of the chain may land on the green gate they have? Each is asked in order, on the chain
