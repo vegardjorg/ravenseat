@@ -1,0 +1,1 @@
+Fixed: The automatic batch merge no longer holds up the queue: a batch that hit the time limit is not started again on the same base, the pulse names single merges instead, and `ravenseat merge --batch-stop` ends a running one.

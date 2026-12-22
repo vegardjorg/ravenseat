@@ -46,12 +46,17 @@
 //     once per set of tasks on one base head, under the lock file autoLock*) that plans, merges the BATCH verdict as one
 //     batch and then the cost-SOLO tasks one by one in delivery order (parsePlan, autoSteps; cli/pulseCheck.mjs runs it).
 //     A PARTIAL delivery that a later round has replaced names "receive it first" (partialReason), not PARTIAL.
+//   * No clog (BATCH-CLOG-1, owner 22.12: five tasks hit the time limit and were started again at once): every batch run
+//     and its end is kept in the auto batch's memory (batchRunTracker). A batch that did not land is not started again on
+//     that base head; after a time limit or a stop no batch is, and the pulse names single merges (batchHold). The
+//     estimate counts runs that hit the limit (runTimes, batchEstimate), one over gates.timeoutSec is not started
+//     (overTimeLimit), a late one is an ACTION (batchProgress), and `merge --batch-stop` ends one (stopBatch).
 //
 // Pure apart from the git and gate functions it is handed (git(args, { input, env }) -> { code, out, err }; the gate and
 // the file runs are callbacks), so the tests drive it against temporary repos. The I/O (the queue, the lock, the copy
 // the gate runs in, the fast-forward, done) is in cli/merge.mjs cmdMergeBatch.
 // Used by: cli/merge.mjs, cli/merge/mergeChecks.mjs (standingDeferral). Tested in: lib/__tests__/batchMerge.test.ts,
-//   lib/__tests__/gateWaiver.test.ts.
+//   lib/__tests__/gateWaiver.test.ts, lib/__tests__/batchClog.test.ts.
 // =============================================================
 'use strict';
 
