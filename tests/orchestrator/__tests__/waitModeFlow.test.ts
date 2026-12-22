@@ -18,6 +18,7 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { seedQueue } from './helpers/seedQueue';
@@ -253,14 +254,7 @@ describe('GATE-WRAPPERS-1: the processes around one precheck', () => {
     return { ...p, more, trace, leafPid, log: path.join(files, 'gates.log') };
   }
 
-  const alive = (pid: number) => {
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch {
-      return false;
-    }
-  };
+  const { pidAlive: alive } = createRequire(import.meta.url)(path.join(path.dirname(RAVENSEAT), 'lib', 'pidIdentity.js')) as { pidAlive: (pid: number) => boolean };
   async function until(what: string, ok: () => boolean, ms = 30_000) {
     const end = Date.now() + ms;
     while (!ok()) {
