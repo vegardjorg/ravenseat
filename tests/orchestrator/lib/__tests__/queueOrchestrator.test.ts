@@ -716,12 +716,14 @@ describe('queue.mjs show, fill, receive, set done and cost (against a copy)', ()
 
     // set done: cost from the transcripts (three agents), findings summed from two FINDINGS lines. queue/A was never
     // merged here, so stderr has the set-done warning (red team finding 9). REVIEW-GATE-HOLES-1: set done runs the
-    // review gate too; it is off in this setup, so it names the open review item first and lets done through.
+    // review gate too; it is off in this setup, so it names the open review items first and lets done through.
+    // REVIEW-GATE-GRANT-1: the unlabelled report's HIGH has no review binding, so it is named and stays open as a MEDIUM.
     const s = run('set', 'A', 'done', '--remark', 'review 1 round');
     const errLines = s.error.trim().split('\n');
-    expect(errLines).toHaveLength(2);
-    expect(errLines[0]).toMatch(/^REVIEW ITEM STOP OFF: A is done with 1 open review item\(s\) \(reviewer#1:X1\)\./);
-    expect(errLines[1]).toMatch(/^WARNING: A is set done by hand, but branch queue\/A has 1 commit\(s\) that are not in main[^\n]*$/);
+    expect(errLines, s.error).toHaveLength(3);
+    expect(errLines[0]).toMatch(/^NOTE review items: A: reviewer#1:r2-X1 \(with no review binding\): .*stays open as a MEDIUM/);
+    expect(errLines[1]).toMatch(/^REVIEW ITEM STOP OFF: A is done with 2 open review item\(s\) \(reviewer#1:X1, reviewer#1:r2-X1\)\./);
+    expect(errLines[2]).toMatch(/^WARNING: A is set done by hand, but branch queue\/A has 1 commit\(s\) that are not in main[^\n]*$/);
     expect(s.out).toMatch(/Cost A: \$[\d.]+ \(3 agent\(s\)/);
     expect(s.out).toMatch(/findings H=1 M=1 L=2 \(2 report\(s\)\)/);
     const a3 = find('A');
