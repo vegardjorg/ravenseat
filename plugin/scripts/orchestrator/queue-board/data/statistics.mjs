@@ -314,6 +314,42 @@ export function cache1hLine(roles) {
 }
 
 /**
+ * STATS-THINKING-BOX-1: per agent type the model and the effort most of its agents in [from, to) ran with (a tie goes to
+ * the agent seen first; the effort falls back to the agent definition's), null when not recorded, and `model_set`, the
+ * models.<type> value in queue.config.json (null: the agent's own file decides).
+ * @returns {(type: string) => { model: string|null, effort: string|null, model_set: string|null }}
+ */
+function roleSettings({ events, rows, types, from, to, models }) {
+  const CM = require('../../lib/costMeasures.js');
+  const byKey = { model: CM.agentSettings(rows, 'model'), effort: CM.agentSettings(rows, 'effort') };
+  const efforts = CM.agentDefinitionEfforts();
+  const agents = new Map();
+  for (const h of events ?? []) {
+    const t = Date.parse(h?.time ?? '');
+    if (!(t >= from && t < to)) continue;
+    const type = (h.type && h.type !== 'unknown' ? h.type : types.get(h.agent)) ?? 'unknown';
+    if (!agents.has(type)) agents.set(type, new Set());
+    agents.get(type).add(h.agent);
+  }
+  const most = (type, key) => {
+    const n = new Map();
+    for (const a of agents.get(type) ?? []) {
+      const v = byKey[key].get(a)?.value;
+      if (v != null) n.set(v, (n.get(v) ?? 0) + 1);
+    }
+    return [...n].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+  };
+  return (type) => {
+    const set = models && Object.hasOwn(models, type) && typeof models[type] === 'string' ? models[type].trim().toLowerCase() : '';
+    return {
+      model: most(type, 'model'),
+      effort: most(type, 'effort') ?? (Object.hasOwn(efforts, type) ? efforts[type] : null),
+      model_set: set && set !== 'none' ? set : null,
+    };
+  };
+}
+
+/**
  * ST-INSIGHT-ROLES: the Roles & models card's numbers over [from, to). `roles`: lib/costMeasures.js agentTypeCost per
  * agent type (the orchestrator as its own row when `orchestrator`, orchestratorSplit's answer, has sessions), each with
  * runs (agents, the orchestrator's sessions), USD, the fix rounds per task of the tasks the type worked on (null for the
@@ -323,12 +359,13 @@ export function cache1hLine(roles) {
  *   isReviewer: (type: string) => boolean }} input  `events` timeCost.usageEvents, `rows` the time log's done rows,
  *   `queue` the measured queue (costMeasures.measuredQueue)
  */
-export function rolesAndModels({ events, rows, queue, orchestrator = null, from, to, isReviewer }) {
+export function rolesAndModels({ events, rows, queue, orchestrator = null, from, to, isReviewer, agentModels = null }) {
   const CM = require('../../lib/costMeasures.js');
   let roles;
   try {
     const orch = orchestrator?.state === 'ok' ? orchestrator : null;
-    const list = CM.agentTypeCost(events ?? [], { from, to, orchestrator: orch, types: CM.agentTypesFromQueue(queue) });
+    const types = CM.agentTypesFromQueue(queue);
+    const list = CM.agentTypeCost(events ?? [], { from, to, orchestrator: orch, types });
     // The fix rounds of the tasks each type worked on (by start date, as splitBy reads the window).
     const fix = new Map();
     for (const o of queue?.tasks ?? []) {
@@ -343,6 +380,7 @@ export function rolesAndModels({ events, rows, queue, orchestrator = null, from,
         fix.set(type, f);
       }
     }
+    const settingsOf = roleSettings({ events, rows, types, from, to, models: agentModels });
     const rowsOut = list.map((p) => {
       const f = p.type === 'orchestrator' ? null : fix.get(p.type);
       const s = p.split;
@@ -354,6 +392,7 @@ export function rolesAndModels({ events, rows, queue, orchestrator = null, from,
         usd: p.usd,
         fix_rate: f ? fixRate(f.rounds, f.tasks) : null,
         thinking_pct: s?.tokens > 0 ? Math.round((s.thinking / s.tokens) * 100) : null,
+        ...(p.type === 'orchestrator' ? {} : settingsOf(p.type)),
         tokens: p.tokens,
       };
     });
@@ -822,6 +861,7 @@ export function statisticsData(ctx) {
           from,
           to: Date.now() + 1,
           isReviewer: (t) => L.REVIEWER_TYPES.includes(t),
+          agentModels: fresh.models,
         }),
       );
       // ST-INSIGHT-AUTONOMY: the automatic steps' outcomes and the owner's agreement with the recommendations.

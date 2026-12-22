@@ -172,6 +172,20 @@ describe('Roles and models (ST-INSIGHT-ROLES)', () => {
       expect(by.track.tokens).toBeUndefined();
     });
 
+    it('per role the model and effort most of its agents ran with, and the model set for it (STATS-THINKING-BOX-1)', () => {
+      const ran = [
+        { agent_id: 't1', model: 'sonnet', effort: 'low' },
+        { agent_id: 't2', model: 'opus', effort: 'high' },
+        { agent_id: 't3', model: 'opus', effort: 'high' },
+        { agent_id: 'old', model: 'haiku', effort: 'low' },
+      ];
+      const { roles } = D.rolesAndModels(input({ rows: ran, agentModels: { track: 'Sonnet', security: 'none' } }));
+      const by = Object.fromEntries(roles.rows.map((r: any) => [r.name, r]));
+      expect(by.track).toMatchObject({ model: 'opus', effort: 'high', model_set: 'sonnet' });
+      expect(by.security).toMatchObject({ model: null, model_set: null });
+      expect(by.orchestrator.model).toBeUndefined();
+    });
+
     it('per model and per effort: tasks, cost and fix rounds per task', () => {
       const { models } = D.rolesAndModels(input());
       expect(models.state).toBe('ok');

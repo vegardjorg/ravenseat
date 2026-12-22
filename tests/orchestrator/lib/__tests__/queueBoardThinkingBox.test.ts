@@ -47,7 +47,7 @@ const find = (n: unknown, pred: (x: Node) => boolean): Node[] => {
 };
 const byClass = (n: unknown, cls: string) => find(n, (x) => String(x.attrs?.class ?? '').split(' ').includes(cls));
 
-const NAMES = ['modelFamily', 'thinkingRows', 'thinkingPlan', 'thinkingApply', 'thinkingUndo', 'thinkingDone', 'thinkingWrite', 'thinkingCard', 'classTip'];
+const NAMES = ['modelFamily', 'thinkingRows', 'thinkingPlan', 'thinkingApply', 'thinkingUndo', 'thinkingWhat', 'thinkingDone', 'thinkingRefused', 'thinkingWrite', 'thinkingCard', 'classTip'];
 const CONSTS = ['THINKING_CAP', 'THINKING_CAP_DEFAULT', 'LIGHTER_MODEL'];
 
 let B: Record<string, (...a: any[]) => any>;
@@ -122,7 +122,28 @@ describe('thinkingApply: the Settings write, nothing half applied', () => {
     const r = await B.thinkingApply(change, write);
     expect(r).toMatchObject({ ok: true, error: null });
     expect(calls).toEqual(['models.track=sonnet']);
-    expect(B.thinkingDone(r.applied)).toBe('Model per agent: track to sonnet. Undo it in Settings (Undo last).');
+    expect(B.thinkingDone(r.applied)).toBe('Model per agent changed: track to sonnet. New agents use it; the bars follow as they run.');
+  });
+
+  it('a refusal puts a role back to the value it had, and names one that could not be put back', async () => {
+    const calls: string[] = [];
+    const change = [
+      { role: 'a', name: 'a', next: 'sonnet', set: 'opus' },
+      { role: 'b', name: 'b', next: 'haiku', set: null },
+    ];
+    const refuseB = async (k: string, v: string) => {
+      calls.push(`${k}=${v}`);
+      if (k === 'models.b') throw new Error('No.');
+      return { ok: true };
+    };
+    expect(await B.thinkingApply(change, refuseB)).toMatchObject({ ok: false, applied: [] });
+    expect(calls).toEqual(['models.a=sonnet', 'models.b=haiku', 'models.a=opus']);
+    const stuck = async (_k: string, v: string) => {
+      if (v !== 'sonnet') throw new Error('No.');
+      return { ok: true };
+    };
+    const r = await B.thinkingApply(change, stuck);
+    expect(B.thinkingRefused(r)).toBe('Stopped: No. Still changed, could not be put back: a to sonnet.');
   });
 
   it('a refusal stops the run and takes back what was already set', async () => {
@@ -143,7 +164,7 @@ describe('thinkingApply: the Settings write, nothing half applied', () => {
 
   it('a cancelled guard dialog (null) counts as a refusal', async () => {
     const r = await B.thinkingApply([{ role: 'a', name: 'a', next: 'sonnet' }], async () => null);
-    expect(r).toMatchObject({ ok: false, error: 'Cancelled: nothing was changed.' });
+    expect(r).toMatchObject({ ok: false, error: 'Cancelled.' });
   });
 });
 
@@ -212,6 +233,23 @@ describe('thinkingCard', () => {
     const status = find(next, (x) => x.attrs?.role === 'alert')[0];
     expect(status.attrs.text).toBe('Not changed: Only the owner can change this.');
     expect(status.attrs.class).toBe('setting-error');
+  });
+
+  it('after a write the card says what changed, offers nothing more for that role, and Undo puts the old value back', async () => {
+    const calls: string[] = [];
+    const write = async (k: string, v: string) => (calls.push(`${k}=${v}`), { ok: true });
+    let shown: Node = B.thinkingCard(SAMPLE, { write });
+    const follow = (n: Node) => ((shown = n), (n.replaceWith = follow), undefined);
+    shown.replaceWith = follow;
+    await byClass(shown, 'thinking-try')[0].attrs.onclick();
+    expect(textOf(shown)).toContain('Model per agent changed: track to sonnet.');
+    expect(textOf(shown)).toContain('Already set to sonnet; the bar follows as new agents run.');
+    expect(byClass(shown, 'thinking-try')).toEqual([]);
+    await byClass(shown, 'thinking-undo')[0].attrs.onclick();
+    expect(calls).toEqual(['models.track=sonnet', 'models.track=none']);
+    expect(textOf(shown)).toContain("Undone: track to the model in the agent's own file.");
+    expect(byClass(shown, 'thinking-undo')).toEqual([]);
+    expect(byClass(shown, 'thinking-try')).toHaveLength(1);
   });
 
   it('a data error says so, without buttons', () => {

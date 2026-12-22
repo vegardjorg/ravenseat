@@ -1315,6 +1315,8 @@ function thinkingRows(roles) {
     const cap = family ? THINKING_CAP[family] : THINKING_CAP_DEFAULT;
     const pct = Number(r.thinking_pct);
     const extra = [r.model ?? null, r.effort ?? null].filter(Boolean).join(', ');
+    // A setting other than the measured model is a change its runs do not show yet: wait for them, offer nothing more.
+    const pending = r.model_set && family && modelFamily(r.model_set) !== family ? r.model_set : null;
     out.push({
       role: String(r.name ?? ''),
       name,
@@ -1323,7 +1325,9 @@ function thinkingRows(roles) {
       cap,
       over: pct > cap,
       model: family,
-      next: r.name !== 'orchestrator' && family ? (LIGHTER_MODEL[family] ?? null) : null,
+      set: r.model_set ?? null,
+      pending,
+      next: r.name !== 'orchestrator' && family && !pending ? (LIGHTER_MODEL[family] ?? null) : null,
     });
   }
   return out.length ? out : null;
@@ -1347,46 +1351,53 @@ function thinkingPlan(rows) {
 
 /**
  * Sends the changes one by one through the Settings write path (`write(key, value)`, the /api/setting route and its
- * guard). A refusal stops the run and takes back what was already set (the key back to 'none', the agent's own file),
- * so nothing is half applied. A write the owner cancelled (null) counts as a refusal. Returns { ok, applied, error }.
+ * guard). A refusal stops the run and takes back what was already set, so nothing is half applied; `applied` then holds
+ * only a change that could not be taken back. A write the owner cancelled (null) counts as a refusal.
+ * Returns { ok, applied, error }.
  */
 async function thinkingApply(change, write) {
   const applied = [];
   for (const r of change) {
-    let answer;
+    let error = null;
     try {
-      answer = await write(`models.${r.role}`, r.next);
+      if (!(await write(`models.${r.role}`, r.next))) error = 'Cancelled.';
     } catch (e) {
-      await thinkingUndo(applied, write);
-      return { ok: false, applied: [], error: String(e?.message ?? e) };
+      error = String(e?.message ?? e);
     }
-    if (!answer) {
-      await thinkingUndo(applied, write);
-      return { ok: false, applied: [], error: 'Cancelled: nothing was changed.' };
-    }
+    if (error) return { ok: false, applied: await thinkingUndo(applied, write), error };
     applied.push(r);
   }
   return { ok: true, applied, error: null };
 }
-/** Takes back the changes in `applied` (best effort: a failed undo is left for Settings, where the value shows). */
+/** Puts the roles in `applied` back to the value they had ('none': the agent's own file). Returns those it could not. */
 async function thinkingUndo(applied, write) {
+  const left = [];
   for (const r of [...applied].reverse()) {
     try {
-      await write(`models.${r.role}`, 'none');
+      if (!(await write(`models.${r.role}`, r.set ?? 'none'))) left.push(r);
     } catch {
-      // error-ignored: the refusal that stopped the run is what the card shows; Settings shows the value left.
+      left.push(r); // error-ignored: the caller names the roles that keep the new value
     }
   }
+  return left;
 }
 /** The board's write for one models.<agent> value: the Settings route (/api/setting) with its guard and weaken dialog. */
 function thinkingWrite(key, value) {
   return writeWithWeaken('/api/setting', { key, value }, null);
 }
 
-/** What the card says after a run: the roles and models it changed and where to undo it. */
+/** The roles and models of a list of changes: "track to sonnet, security to haiku". */
+function thinkingWhat(list) {
+  return list.map((r) => `${r.name} to ${r.next}`).join(', ');
+}
+/** What the card says after a run: the roles and models it changed. */
 function thinkingDone(applied) {
-  const what = applied.map((r) => `${r.name} to ${r.next}`).join(', ');
-  return `Model per agent: ${what}. Undo it in Settings (Undo last).`;
+  return `Model per agent changed: ${thinkingWhat(applied)}. New agents use it; the bars follow as they run.`;
+}
+/** What the card says after a refusal: the reason, and any role that could not be put back. */
+function thinkingRefused(r) {
+  if (!r.applied.length) return `Not changed: ${r.error}`;
+  return `Stopped: ${r.error} Still changed, could not be put back: ${thinkingWhat(r.applied)}.`;
 }
 
 /**
@@ -1409,17 +1420,41 @@ function thinkingCard(roles, o = {}) {
     hidden: o.status?.text ? null : true,
   });
   let card;
+  // Draws the card again after a run: the values now in force (`applied` set, or put back) and what to say.
+  const redraw = (now, next) => {
+    const drawn = { ...roles, rows: roles.rows.map((r) => (now.has(r.name) ? { ...r, model_set: now.get(r.name) } : r)) };
+    card.replaceWith?.(thinkingCard(drawn, { ...o, ...next }));
+  };
   const run = async (change, buttons) => {
     for (const b of buttons) b.disabled = true;
     const r = await thinkingApply(change, write);
-    const next = thinkingCard(roles, {
-      ...o,
-      status: r.ok ? { text: thinkingDone(r.applied) } : { text: `Not changed: ${r.error}`, error: true },
+    redraw(new Map(r.applied.map((x) => [x.role, x.next])), {
+      status: r.ok ? { text: thinkingDone(r.applied) } : { text: thinkingRefused(r), error: true },
+      undo: r.applied.length ? r.applied : null,
     });
-    card.replaceWith?.(next);
-    if (r.ok && typeof messageWithInfo === 'function') messageWithInfo(thinkingDone(r.applied), null);
     return r;
   };
+  // Undo puts back the value each role had before the run, through the same route.
+  const undo = o.undo
+    ? el('button', {
+        type: 'button',
+        class: 'link-button thinking-undo',
+        text: 'Undo',
+        'aria-label': `Undo: ${thinkingWhat(o.undo)}`,
+        onclick: async () => {
+          undo.disabled = true;
+          const left = await thinkingUndo(o.undo, write);
+          const back = o.undo.filter((x) => !left.includes(x));
+          redraw(new Map(back.map((x) => [x.role, x.set])), {
+            status: left.length
+              ? { text: `Could not undo: ${thinkingWhat(left)}.`, error: true }
+              : { text: `Undone: ${back.map((x) => `${x.name} to ${x.set ?? "the model in the agent's own file"}`).join(', ')}.` },
+            undo: left.length ? left : null,
+          });
+          return left;
+        },
+      })
+    : null;
   const chart = horizontalGraph({
     groups: rows.map((r) => ({
       rows: [
@@ -1462,7 +1497,9 @@ function thinkingCard(roles, o = {}) {
         'p',
         { class: 'graph-advice thinking-advice' },
         el('span', { class: 'graph-advice-q', text: `${r.name}: ${counts(r.pct)} % over the ${r.cap} % cap. ` }),
-        r.next ? `You can try a lower effort or another model for this role (${r.next}). ` : 'You can try a lower effort or another model for this role. ',
+        r.pending
+          ? `Already set to ${r.pending}; the bar follows as new agents run. `
+          : `You can try a lower effort or another model for this role${r.next ? ` (${r.next})` : ''}. `,
         one,
       );
     });
@@ -1487,7 +1524,7 @@ function thinkingCard(roles, o = {}) {
     });
     extra.push(go, cancel);
     confirmBox.replaceChildren?.(
-      el('p', { class: 'graph-remark', text: `This sets ${plan.change.map((r) => `${r.name} to ${r.next}`).join(', ')}.` }),
+      el('p', { class: 'graph-remark', text: `This sets ${thinkingWhat(plan.change)}.` }),
       plan.good.length
         ? el('p', { class: 'graph-remark', text: `Left out, the value is already good: ${plan.good.map((r) => `${r.name} (${counts(r.pct)} %)`).join(', ')}.` })
         : null,
@@ -1520,6 +1557,7 @@ function thinkingCard(roles, o = {}) {
     ),
     confirmBox,
     status,
+    undo,
   );
   return card;
 }
