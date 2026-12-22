@@ -203,7 +203,8 @@ export function run(argv, deps) {
     if (!o.base) return skipped('no --base <ref> given');
     if (!REF.test(o.base) || !REF.test(o.head)) return skipped('a ref with characters a git ref does not use');
     // core.quotepath=off: a path with non-ASCII characters comes as written, not quoted and octal-escaped.
-    const diff = deps.git(['-c', 'core.quotepath=off', 'diff', '-U0', '--no-renames', '--no-color', '--diff-filter=AM', `${o.base}...${o.head}`]);
+    // --no-ext-diff, --no-textconv: the user's own diff tool or filter never changes the text read here.
+    const diff = deps.git(['-c', 'core.quotepath=off', 'diff', '-U0', '--no-renames', '--no-color', '--no-ext-diff', '--no-textconv','--diff-filter=AM', `${o.base}...${o.head}`]);
     const added = addedLines(diff);
     const root = o.root ?? deps.mainTree();
     let slow = null;
@@ -215,7 +216,7 @@ export function run(argv, deps) {
     const times = latestTimes(deps.rows(root), slow);
     const readAt = (file) => {
       try {
-        return deps.git(['show', `${o.head}:${file}`]);
+        return deps.git(['show', `${o.head}:${file}`, '--no-textconv']);
       } catch {
         return null; // error-ignored: an unreadable file is not checked
       }

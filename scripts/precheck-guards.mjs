@@ -392,12 +392,15 @@ export function checkDocDrift(repo = REPO, excused = KNOWN_DOC_DRIFT) {
  */
 export const INSTRUCTION_BUDGETS = Object.freeze({
   coreSkillBytes: 5500, // skillSize: queue, setup and add-to-queue SKILL.md at most this many bytes
+  slimSkillChars: 2000, // skillSize: setup and add-to-queue SKILL.md at most this many characters
+  oneDescriptionChars: 400, // skillSize: each skill description at most this many characters
   claudeQueueChars: 6800, // ownInstructionBudget: plugin/CLAUDE.queue.md under this many characters
   skillLines: 500, // each SKILL.md under this many lines
   descriptionChars: 6500, // the skill descriptions together under this many characters
   trackTextChars: 16550, // the common track text (missionText.js from plugin/docs/mission-template.md), largest class
 });
 const CORE_SKILLS = ['queue', 'setup', 'add-to-queue'];
+const SLIM_SKILLS = ['setup', 'add-to-queue'];
 const SKILL_MD = /^plugin\/skills\/[^/]+\/SKILL\.md$/;
 const TRACK_TEXT_SRC = ['plugin/docs/mission-template.md', `${ORCH_DIR}/missionText.js`];
 
@@ -439,6 +442,7 @@ export function checkInstructionBudgets(files, repo = REPO, io = {}) {
       problems.push(`instruction budget: cannot list plugin/skills: ${e?.code ?? e}`);
     }
     let descriptions = 0;
+    const long = [];
     for (const d of names) {
       const rel = `plugin/skills/${d}/SKILL.md`;
       if (!fs.existsSync(path.join(root, 'plugin', 'skills', d, 'SKILL.md'))) continue;
@@ -446,12 +450,17 @@ export function checkInstructionBudgets(files, repo = REPO, io = {}) {
       if (text == null) continue;
       if (CORE_SKILLS.includes(d) && Buffer.byteLength(lf(text)) > B.coreSkillBytes)
         problems.push(`skillSize: ${rel} is ${Buffer.byteLength(lf(text))} bytes, at most ${B.coreSkillBytes}`);
+      if (SLIM_SKILLS.includes(d) && lf(text).length > B.slimSkillChars)
+        problems.push(`skillSize: ${rel} is ${lf(text).length} characters, at most ${B.slimSkillChars}`);
       const lines = text.split('\n').length;
       if (lines >= B.skillLines) problems.push(`ownInstructionBudget: ${rel} has ${lines} lines, under ${B.skillLines}`);
-      descriptions += skillDescription(lf(text)).length;
+      const own = skillDescription(lf(text)).length;
+      if (own > B.oneDescriptionChars) long.push(`skillSize: the description of ${rel} is ${own} characters, at most ${B.oneDescriptionChars}`);
+      descriptions += own;
     }
     if (descriptions >= B.descriptionChars)
       problems.push(`ownInstructionBudget: the skill descriptions are ${descriptions} chars together, under ${B.descriptionChars}`);
+    problems.push(...long);
   }
   if (rels.includes('plugin/CLAUDE.queue.md')) {
     const text = read('plugin/CLAUDE.queue.md');

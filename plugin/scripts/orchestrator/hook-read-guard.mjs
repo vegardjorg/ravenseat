@@ -19,7 +19,8 @@
 //     *.jsonl, queue.json, queue-archive.json, tool-results/*.txt, readGuard.trimPatterns) over readGuard.trimLines (400),
 //     or of any text file over blockLines, runs trimmed: allow + updatedInput with limit (the tail of a log or .jsonl) +
 //     a note "trimmed to lines A-B of M" (with the outline for a long file). lib/readTrim.js; readGuard.trim false
-//     turns it off; it fails open. An ordinary code file under blockLines keeps the denial (never cut silently).
+//     turns it off; it fails open. An ordinary code file under blockLines keeps the denial (never cut silently). A file
+//     with a NUL byte is never trimmed, and a link is judged by the file it leads to as well as by its name.
 //     The allow is only given when the file's real path is inside the project root or the agent's own session
 //     tool-results folder (trimAllowed) and no Read deny or ask rule in the settings files covers it (readRuleBlocks;
 //     an unreadable settings file counts as a match): otherwise the Read gets today's answer and Claude Code's own
@@ -106,16 +107,28 @@ async function readIn() {
   return JSON.parse(s || '{}');
 }
 
-/** Number of lines in the file, or null when it cannot be read (then the guard lets the read through). */
+/**
+ * Number of lines in the file, or null when it cannot be read (then the guard lets the read through), and whether it
+ * holds a NUL byte (no text file: its Read is never trimmed; the denials count its lines as before).
+ */
 function tallyLines(file) {
   try {
-    if (fs.statSync(file).size > MAX_BYTES_COUNT) return null;
+    if (fs.statSync(file).size > MAX_BYTES_COUNT) return { lines: null, binary: false };
     const t = fs.readFileSync(file, 'utf8');
     let n = 1;
     for (let i = 0; i < t.length; i++) if (t.charCodeAt(i) === 10) n++;
-    return n;
+    return { lines: n, binary: t.includes('\0') };
   } catch {
-    return null;
+    return { lines: null, binary: false };
+  }
+}
+
+/** Where the path leads (links resolved), or the path itself when it cannot be resolved. */
+function realPathOf(file) {
+  try {
+    return fs.realpathSync.native(file);
+  } catch {
+    return file; // error-ignored: no such file yet, so only its name is judged
   }
 }
 
@@ -283,20 +296,18 @@ async function main() {
     return;
   }
   // The line count is needed when limit is missing (large files, the block limit and the read hint).
-  const countLines = ti.limit == null ? tallyLines(abs) : null;
-  const answer = V.assessReading({
-    agentType,
-    filePath: abs,
-    offset: ti.offset,
-    limit: ti.limit,
-    countLines,
-    maxLines: MAX,
-    rules,
-  });
+  const { lines: countLines, binary } = ti.limit == null ? tallyLines(abs) : { lines: null, binary: false };
+  // A link is judged by its own name and by the file it leads to (lib/readTrim.js assessBoth).
+  const realPath = realPathOf(abs);
+  const answer = require('./lib/readTrim.js').assessBoth(
+    (filePath) => V.assessReading({ agentType, filePath, offset: ti.offset, limit: ti.limit, countLines, maxLines: MAX, rules }),
+    abs,
+    realPath,
+  );
   // CTX-READ-LIMIT-1: a noise file or a file over blockLines read whole is trimmed instead (allow + limit + a note),
   // never an auto-loaded denial; an ordinary code file under blockLines keeps its denial. Fails open to the rules above.
   if (!answer || answer.rule === 'large-file' || answer.rule === 'long-file') {
-    if (trimRead(input, abs, ti, countLines, rules, cfg)) return;
+    if (trimRead(input, abs, ti, { countLines, binary, realPath }, rules, cfg)) return;
   }
   if (!answer) {
     logToolOutputRead(input, abs, ti);
@@ -327,16 +338,18 @@ function denyText(answer, abs, cfg) {
  * limit (and offset for the tail of a log) + a note "trimmed to lines A-B of M", with the outline for a long file.
  * Returns true when it answered. Fails open: any error answers nothing and the guard goes on as before.
  */
-function trimRead(input, abs, ti, countLines, rules, cfg) {
+function trimRead(input, abs, ti, { countLines, binary, realPath }, rules, cfg) {
   let text;
   let plan;
   try {
     const T = require('./lib/readTrim.js');
     plan = T.planTrim({
       filePath: abs,
+      realPath,
       offset: ti.offset,
       limit: ti.limit,
       countLines,
+      binary,
       blockLines: rules.blockLines,
       settings: T.trimSettings(cfg?.readGuard),
     });

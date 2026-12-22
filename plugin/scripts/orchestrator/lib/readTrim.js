@@ -76,18 +76,20 @@ function noiseKind(filePath, extra = []) {
 
 /**
  * Should this Read be trimmed instead of denied or let through whole?
- * @param {{ filePath?: string, offset?: unknown, limit?: unknown, countLines?: number|null, blockLines?: number,
- *   settings?: ReturnType<typeof trimSettings> }} a  countLines as the hook counts it (null: unknown, never trimmed)
+ * @param {{ filePath?: string, realPath?: string, offset?: unknown, limit?: unknown, countLines?: number|null,
+ *   binary?: boolean, blockLines?: number, settings?: ReturnType<typeof trimSettings> }} a  countLines as the hook counts
+ *   it (null: unknown, never trimmed); realPath: where a link leads, which decides what kind of file it is (a link named
+ *   x.log to a PDF or to code is no log); binary: the file has a NUL byte, so its lines mean nothing (never trimmed)
  * @returns {null | { kind: 'noise'|'long', offset: number, limit: number, total: number, tail: boolean }}
  *   offset is 1-based, the first line the trimmed Read returns
  */
-function planTrim({ filePath, offset, limit, countLines, blockLines, settings } = {}) {
+function planTrim({ filePath, realPath = filePath, offset, limit, countLines, binary = false, blockLines, settings } = {}) {
   const s = settings ?? trimSettings(null);
-  if (!s.trim || !filePath) return null;
+  if (!s.trim || !filePath || binary) return null;
   if (offset != null || limit != null) return null;
   if (typeof countLines !== 'number' || !Number.isFinite(countLines)) return null;
-  if (NOT_TEXT.test(norm(filePath))) return null;
-  const noise = noiseKind(filePath, s.trimPatterns);
+  if (NOT_TEXT.test(norm(filePath)) || NOT_TEXT.test(norm(realPath))) return null;
+  const noise = noiseKind(realPath, s.trimPatterns);
   if (noise && countLines > s.trimLines) {
     const tail = noise === 'tail';
     return { kind: 'noise', offset: tail ? countLines - s.trimLines + 1 : 1, limit: s.trimLines, total: countLines, tail };
@@ -99,6 +101,22 @@ function planTrim({ filePath, offset, limit, countLines, blockLines, settings } 
     return { kind: 'long', offset: 1, limit: n, total: countLines, tail: false };
   }
   return null;
+}
+
+/**
+ * The read rules' answer for the path as given and for the file it leads to (a link to CLAUDE.md is CLAUDE.md). The real
+ * path only adds a denial or makes it the auto-loaded one (which is never trimmed); it never lifts the name's own.
+ * @template {{ rule?: string } | null} A
+ * @param {(file: string) => A} assess
+ * @param {string} filePath
+ * @param {string} [realPath]
+ * @returns {A}
+ */
+function assessBoth(assess, filePath, realPath = filePath) {
+  const named = assess(filePath);
+  if (realPath === filePath) return named;
+  const real = assess(realPath);
+  return real && (!named || real.rule === 'auto-loaded') ? real : named;
 }
 
 /**
@@ -420,6 +438,7 @@ module.exports = {
   trimSettings,
   noiseKind,
   planTrim,
+  assessBoth,
   trimNote,
   trimAnswer,
   trimAllowed,

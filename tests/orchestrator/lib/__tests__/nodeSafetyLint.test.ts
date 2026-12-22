@@ -104,7 +104,37 @@ describe('lintText: each rule', () => {
     expect(rules('const t = Date.parse(x);\nif (!Number.isFinite(t)) return;\n')).toEqual([]);
     expect(rules('const t = Date.parse(x);\nif (Number.isNaN(t)) return;\n')).toEqual([]);
     expect(rules('const t = Date.parse(x) || 0;\n')).toEqual([]);
-    expect(rules('const t = Date.parse(x);\nfoo();\nif (isNaN(t)) return;\n')).toEqual(['1:date-parse-nan']);
+    expect(rules('const t = Date.parse(x);\nfoo(t);\nif (isNaN(t)) return;\n')).toEqual(['1:date-parse-nan']);
+  });
+
+  it('date-parse-nan: a check further down passes when it is the first use of a name declared here', () => {
+    const guard = 'if (!Number.isFinite(t)) return;\n';
+    expect(rules(`const t = Date.parse(x);\nfoo();\nbar({ a: 1 });\n${guard}`)).toEqual([]);
+    expect(rules(`const a = Date.parse(x);\nconst b = Date.parse(y);\nconst c = 1;\nif (!Number.isFinite(a) || !Number.isFinite(b)) return;\n`)).toEqual([]);
+    // used before the check, first checked inside a branch, no check at all, or a name something else may read: still flagged
+    expect(rules(`const t = Date.parse(x);\nfoo();\nconst f = () => t;\n${guard}`)).toEqual(['1:date-parse-nan']);
+    expect(rules('const t = Date.parse(x);\nfoo();\nif (z) { if (isNaN(t)) return; }\nuse(t);\n')).toEqual(['1:date-parse-nan']);
+    expect(rules('const t = Date.parse(x);\nfoo();\nbar();\n')).toEqual(['1:date-parse-nan']);
+    expect(rules(`let t = 0;\nt = Date.parse(x);\nfoo();\nbar();\n${guard}`)).toEqual(['2:date-parse-nan']);
+    expect(rules('const t = Date.parse(x);\nfoo();\nbar();\nif (isNaN(t.x)) return;\n')).toEqual(['1:date-parse-nan']);
+  });
+
+  it('json-bom: the word BOM in a comment between the read and the parse is no strip', () => {
+    expect(rules("const s = readFileSync(f, 'utf8');\n// a BOM is not expected here\nconst v = JSON.parse(s);\n")).toEqual(['3:json-bom']);
+    expect(rules("const s = readFileSync(f, 'utf8'); /* no BOM */\nconst v = JSON.parse(s);\n")).toEqual(['2:json-bom']);
+    expect(rules("const v = JSON.parse(readFileSync(f, 'utf8') /* BOM */);\n")).toEqual(['1:json-bom']);
+    // a strip next to a comment, and a regex or string that holds "//", still count
+    expect(rules("const s = readFileSync(f, 'utf8');\nconst u = 'http://x'; const t = s.replace(/^\\uFEFF/, ''); // BOM\nconst v = JSON.parse(s);\n")).toEqual([]);
+  });
+
+  it('blankComments blanks comments only and keeps every position', () => {
+    const text = "const a = 'x // y'; // isHeld\n/* one\ntwo */ const r = /\\/\\/ z/;\n";
+    const out = NS.blankComments(text);
+    expect(out).toHaveLength(text.length);
+    expect(out).toContain("const a = 'x // y';");
+    expect(out).toContain('const r = /\\/\\/ z/;');
+    expect(out).not.toMatch(/isHeld|one|two/);
+    expect(out.split('\n')).toHaveLength(text.split('\n').length);
   });
 
   it('LINT-NODE-2 H3: date-parse-nan accepts a guarded re-assignment or ternary branch (the cli/cost.mjs shape)', () => {
@@ -275,8 +305,30 @@ describe('LINT-PACK-PROD-1: G1 files, G2 two-step json-bom, G4 if/else Date.pars
     expect(rules(`const c = spawn@('node', [f], ${opt});\ntrack(c);\n`)).toEqual([]);
     expect(rules(`let c;\ntry {\n  c = spawn@('node', [f], ${opt});\n} catch {}\nc.once('error', done);\n`)).toEqual([]);
     expect(rules(`const r = spawnSync@('node', [f], ${opt});\nif (r.status) throw r.error;\n`)).toEqual([]);
-    expect(rules(`const o = ${opt};\nspawn@('node', [f], o).unref();\n`)).toEqual([]);
     expect(rules("start@({ detached: true, windowsHide: true });\n")).toEqual([]);
+  });
+
+  it('P2: reads detached options held in a variable', () => {
+    const opt = '{ detached: true, windowsHide: true }';
+    expect(rules(`const o = ${opt};\nspawn@('node', [f], o).unref();\n`)).toEqual(['2:detached-no-error']);
+    expect(rules(`const o = HW.hiddenStart(${opt});\nspawn@('node', [f], o).unref();\n`)).toEqual(['2:detached-no-error']);
+    expect(rules(`const o = ${opt};\nconst c = spawn@('node', [f], hiddenStart(o));\nc.unref();\n`)).toEqual(['2:detached-no-error']);
+    // either line added is enough; a line between them is not
+    const body = `const o = ${opt};\ngo();\nspawn@('node', [f], o).unref();\n`;
+    expect(rules(body, [1])).toEqual(['3:detached-no-error']);
+    expect(rules(body, [3])).toEqual(['3:detached-no-error']);
+    expect(rules(body, [2])).toEqual([]);
+    // a listener, a child handed on, a sync start, a changed or another o: not flagged
+    expect(rules(`const o = ${opt};\nspawn@('node', [f], o).on('error', () => {}).unref();\n`)).toEqual([]);
+    expect(rules(`const o = ${opt};\nreturn spawn@('node', [f], o);\n`)).toEqual([]);
+    expect(rules(`const o = ${opt};\nspawnSync@('node', [f], o);\n`)).toEqual([]);
+    expect(rules(`const o = ${opt};\no.detached = false;\nspawn@('node', [f], o).unref();\n`)).toEqual([]);
+    expect(rules(`const o = ${opt};\nfunction g(f, o) {\n  spawn@('node', [f], o).unref();\n}\n`)).toEqual([]);
+    expect(rules(`const o = ${opt};\nspawn@('node', [f], { cwd: o }).unref();\n`)).toEqual(['2:spawn-windows-hide']);
+  });
+
+  it('P2: an error listener that is only in a comment does not count', () => {
+    expect(rules("const c = spawn@('node', [f], hiddenStart({ detached: true }));\n// c.on('error', note);\nc.unref();\n")).toEqual(['1:detached-no-error']);
   });
 });
 

@@ -55,6 +55,25 @@ describe('checkInstructionBudgets (G3)', () => {
     expect(checkInstructionBudgets(['plugin/skills/queue/SKILL.md'], repo)[0]).toMatch(/^ownInstructionBudget: the skill descriptions are \d+ chars together, under 6500$/);
   });
 
+  it('red: a setup or add-to-queue SKILL.md over 2,000 characters (skillSize), not the queue one', () => {
+    const long = skill('x'.repeat(B.slimSkillChars));
+    for (const s of ['setup', 'add-to-queue']) {
+      put(`plugin/skills/${s}/SKILL.md`, long);
+      expect(checkInstructionBudgets([`plugin/skills/${s}/SKILL.md`], repo)[0]).toBe(`skillSize: plugin/skills/${s}/SKILL.md is ${long.length} characters, at most 2000`);
+      put(`plugin/skills/${s}/SKILL.md`, long.slice(0, B.slimSkillChars));
+      expect(checkInstructionBudgets([`plugin/skills/${s}/SKILL.md`], repo)).toEqual([]);
+    }
+    put('plugin/skills/queue/SKILL.md', long);
+    expect(checkInstructionBudgets(['plugin/skills/queue/SKILL.md'], repo)).toEqual([]);
+  });
+
+  it('red: one skill description over 400 characters (skillSize), green at 400', () => {
+    put('plugin/skills/other/SKILL.md', skill('Body.\n', 'd'.repeat(B.oneDescriptionChars)));
+    expect(checkInstructionBudgets(['plugin/skills/other/SKILL.md'], repo)).toEqual([]);
+    put('plugin/skills/other/SKILL.md', skill('Body.\n', 'd'.repeat(B.oneDescriptionChars + 1)));
+    expect(checkInstructionBudgets(['plugin/skills/other/SKILL.md'], repo)[0]).toBe('skillSize: the description of plugin/skills/other/SKILL.md is 401 characters, at most 400');
+  });
+
   it('red: a folded description counts with its continuation lines', () => {
     const line = 'd'.repeat(100);
     const folded = `>-\n${Array.from({ length: Math.ceil(B.descriptionChars / 100) }, () => `  ${line}`).join('\n')}`;
@@ -86,7 +105,7 @@ describe('checkInstructionBudgets (G3)', () => {
 
   it("the budgets are the guard tests' own numbers (a raise there without one here fails)", () => {
     const lib = (f) => fs.readFileSync(path.join(REPO, 'tests', 'orchestrator', 'lib', '__tests__', f), 'utf8');
-    expect(lib('skillSize.test.ts')).toContain(`toBeLessThanOrEqual(${B.coreSkillBytes})`);
+    for (const n of [B.coreSkillBytes, B.slimSkillChars, B.oneDescriptionChars]) expect(lib('skillSize.test.ts')).toContain(`toBeLessThanOrEqual(${n})`);
     const own = lib('ownInstructionBudget.test.ts');
     for (const n of [B.claudeQueueChars, B.skillLines, B.descriptionChars, B.trackTextChars]) expect(own).toContain(`toBeLessThan(${n})`);
   });

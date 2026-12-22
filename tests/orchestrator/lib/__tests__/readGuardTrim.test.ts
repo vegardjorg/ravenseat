@@ -79,6 +79,29 @@ describe('readTrim: untouched calls', () => {
     expect(T.planTrim({ filePath: '/r/package-lock.json', countLines: 9000, blockLines: 2000, settings: T.trimSettings({ trim: false }) })).toBeNull();
   });
 
+  it('a file with a NUL byte gives no plan, and a link is judged by its real path', () => {
+    expect(plan('/r/big.log', 9000, { binary: true })).toBeNull();
+    expect(plan('/r/src/big.ts', 9000, { binary: true })).toBeNull();
+    // the name says log, the target is a PDF, or code the hook denies under blockLines: never trimmed
+    expect(plan('/r/a.log', 9000, { realPath: '/r/docs/a.pdf' })).toBeNull();
+    expect(plan('/r/a.log', 1500, { realPath: '/r/db/001.sql' })).toBeNull();
+    // the name is a PDF's: not trimmed whatever it points at
+    expect(plan('/r/a.pdf', 9000, { realPath: '/r/big.log' })).toBeNull();
+    expect(plan('/r/latest', 9000, { realPath: '/r/logs/big.log' })).toMatchObject({ kind: 'noise', tail: true });
+  });
+
+  it('assessBoth: the real path adds a denial, never removes one', () => {
+    const deny: Record<string, { rule: string } | null> = { 'CLAUDE.md': { rule: 'auto-loaded' }, 'a.sql': { rule: 'large-file' }, 'b.ts': null };
+    const both = (name: string, real?: string) => T.assessBoth((f: string) => deny[f], name, real)?.rule ?? null;
+    expect(both('b.ts', 'CLAUDE.md')).toBe('auto-loaded');
+    expect(both('a.sql', 'CLAUDE.md')).toBe('auto-loaded'); // a large file can be trimmed, an auto-loaded one never
+    expect(both('b.ts', 'a.sql')).toBe('large-file');
+    expect(both('CLAUDE.md', 'b.ts')).toBe('auto-loaded');
+    expect(both('a.sql', 'b.ts')).toBe('large-file');
+    expect(both('b.ts', 'b.ts')).toBeNull();
+    expect(both('a.sql')).toBe('large-file');
+  });
+
   it('fails open: missing or odd input gives no plan and never throws', () => {
     expect(T.planTrim()).toBeNull();
     expect(T.planTrim({ filePath: '/r/a.log', countLines: Number.NaN })).toBeNull();

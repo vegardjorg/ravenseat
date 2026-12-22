@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import NS from '../../plugin/scripts/orchestrator/lib/nodeSafetyLint.js';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -63,14 +64,18 @@ const DROPS_QUEUE_KEYS = /\/\^QUEUE_\/|startsWith\(\s*['"]QUEUE_['"]\s*\)/;
  * The sites in `text` that set QUEUE_ROOT on an env read from process.env while a key that wins over it can still come
  * through. Each: { line (1-based), text }. The window is 15 lines before and 10 after the site: the copy and its
  * filter sit next to the override in every shape seen (qa.mjs cleanEnv, seed-demo.mjs ENV, demoMode demoVariables).
+ * The fix is read in code only: a comment that names the filter or a key drops nothing.
  */
 function leakySites(text) {
+  if (!text.includes('QUEUE_ROOT')) return [];
   const lines = text.split(/\r?\n/);
+  const code = NS.blankComments(text).split(/\r?\n/);
   const out = [];
   lines.forEach((line, i) => {
     if (!SETS_ROOT.test(line) || /^\s*(\/\/|\*|\/\*)/.test(line)) return;
-    const win = lines.slice(Math.max(0, i - 15), i + 11).join('\n');
-    if (!/process\.env/.test(win)) return;
+    const near = (all) => all.slice(Math.max(0, i - 15), i + 11).join('\n');
+    if (!/process\.env/.test(near(lines))) return;
+    const win = near(code);
     if (DROPS_QUEUE_KEYS.test(win)) return;
     const covered = WINNERS.every((k) => new RegExp(`(?<![\\w.])${k}\\s*:|delete\\s+[\\w.]+\\.${k}\\b|\\.${k}\\s*=(?!=)`).test(win));
     if (covered) return;
@@ -99,6 +104,12 @@ test('the fixed shapes pass: QUEUE_* dropped first, or every winning key set exp
   const deleted = ['const env = { ...process.env, QUEUE_ROOT: r };', 'delete env.QUEUE_CONFIG;', 'delete env.QUEUE_FOLDER;', 'delete env.QUEUE_TIME_LOG;'].join('\n');
   const noSpread = 'const env = { PATH: p, QUEUE_ROOT: r };';
   for (const t of [fixed, explicit, deleted, noSpread]) assert.deepEqual(leakySites(t), [], t);
+});
+
+test('a comment that names the filter or the winning keys is not the fix', () => {
+  const leak = 'const env = { ...process.env, QUEUE_ROOT: r };';
+  for (const note of ["// drop them with startsWith('QUEUE_')", '/* filter: !/^QUEUE_/i.test(k) */', '// QUEUE_CONFIG: a, QUEUE_FOLDER: b, QUEUE_TIME_LOG: c'])
+    assert.equal(leakySites(`${note}\n${leak}`).length, 1, note);
 });
 
 test('queueConfig.js still lets QUEUE_CONFIG, QUEUE_FOLDER and QUEUE_TIME_LOG win over QUEUE_ROOT (the reason for this gate)', () => {

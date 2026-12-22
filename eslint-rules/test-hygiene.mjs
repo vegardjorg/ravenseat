@@ -96,9 +96,10 @@ const NODE_OPTIONS_OK = /node-options-ok:\s*\S/;
 const EMPTY = String.raw`(?:''|""|\`\`|undefined|null)(?![\w$])`;
 // Read on the masked text with a quoted 'NODE_OPTIONS' key made a bare name (same length), so a key or an index in a
 // string is code while the name in a comment, a longer string or a template's text is blank. \s spans line breaks: an
-// object over several lines with no trailing comma is one match.
+// object over several lines with no trailing comma is one match. Right after a `?` the name is a ternary's value
+// (on ? 'NODE_OPTIONS' : undefined), never a key.
 const STRIP = [
-  new RegExp(String.raw`(?<![\w$.])NODE_OPTIONS\s*:\s*${EMPTY}(?=\s*(?:[,}]|$))`, 'g'), // { NODE_OPTIONS: '' }
+  new RegExp(String.raw`(?<![\w$.])(?<!\?\s*)NODE_OPTIONS\s*:\s*${EMPTY}(?=\s*(?:[,}]|$))`, 'g'), // { NODE_OPTIONS: '' }
   new RegExp(String.raw`(?<![\w$])NODE_OPTIONS\s*\]?\s*=(?!=)\s*${EMPTY}(?=[^\S\n]*(?:[;,)}\]\n]|$))`, 'g'), // env.NODE_OPTIONS = ''
   /\bdelete\s+[\w$.]+(?:\.\s*NODE_OPTIONS\b|\[\s*NODE_OPTIONS\s*\])/g, // delete env.NODE_OPTIONS, delete env['NODE_OPTIONS']
   /(?<![\w$.])NODE_OPTIONS(?:\s*:\s*[\w$]+)?\s*,\s*\.\.\.[\w$]+\s*\}\s*=(?!=)/g, // const { NODE_OPTIONS: _x, ...rest } = env

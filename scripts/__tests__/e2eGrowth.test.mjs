@@ -257,6 +257,9 @@ describe('run (acceptance 1, 2 and 3)', () => {
     expect(r.out[0]).toContain(`${SLOW}:2`);
     expect(r.calls[0]).toContain('main...abc123');
     expect(r.calls[0].slice(0, 2)).toEqual(['-c', 'core.quotepath=off']);
+    // The user's own diff tool or textconv filter never changes the text the check reads.
+    expect(r.calls[0]).toEqual(expect.arrayContaining(['--no-ext-diff', '--no-textconv']));
+    expect(r.calls[1]).toEqual(['show', `abc123:${SLOW}`, '--no-textconv']);
   });
 
   it('refuses a ref that starts with a dash (it would read as a git option)', () => {
