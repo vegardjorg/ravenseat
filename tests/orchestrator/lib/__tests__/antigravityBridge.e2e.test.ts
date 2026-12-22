@@ -205,6 +205,16 @@ describe('antigravity bridge with the shipped policy host (AGW-POLICY-HOST-1)', 
     expect(call('conv-track', 'write_file', { Path: path.join(project, 'src', 'a.js'), Content: 'x' })).toEqual({});
   });
 
+  it('a run in a worktree that made the folder a repository of its own, with its own config, still meets the guards', () => {
+    const own = path.join(project, '.claude', 'worktrees', 'agent-1');
+    fs.mkdirSync(path.join(own, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(own, 'queue.config.json'), '{}');
+    const denied = call('conv-new', 'write_file', { Path: path.join(project, 'data', 'queue.json'), Content: '{}' }, own);
+    expect(denied.reason).toContain('Write guard: queue.json');
+    const push = call('conv-new', 'run_command', { CommandLine: ['git', 'push', '--force', 'origin', 'main'].join(' ') }, own);
+    expect(push.reason).toContain('push-guard');
+  });
+
   it("a conversation the queue does not know gets the main session's answers, and none outside a queue project", () => {
     expect(call('conv-user', 'write_file', { Path: path.join(project, 'src', 'a.js'), Content: 'x' })).toEqual({});
     const control = path.join(project, 'CLAUDE.md');

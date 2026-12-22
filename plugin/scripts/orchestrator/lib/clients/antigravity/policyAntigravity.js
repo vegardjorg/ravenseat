@@ -11,11 +11,13 @@
 //                    isBoardKey). The rest of that guard (privatePaths, guards.secretReads) is not asked here yet
 //   assessOtherTool  pass: Claude's guards have no rule for these tools either
 // Which session is it (runOf)? The queue's launch record comes first (the run's id in its output file, else the task's
-// worktree), then a row in the time log (HN-8b), which a run could write itself. Any other conversation in a queue task's
-// worktree (queueTrees) is a helper, launched or not, never the main session. What is left is the user's own session: the
-// answers Claude's main session gets. The guards see a helper as a track, the type they always guard.
+// worktree), then a row in the time log (HN-8b), which a run could write itself. Any other conversation in a folder under
+// .claude/worktrees is a helper (owner decision 22.12), launched or not, never the main session; so is one in a worktree
+// elsewhere on a queue branch or detached (isHelperTree). What is left is the user's own session: the answers Claude's main
+// session gets. The guards see a helper as a track, the type they always guard.
 // Outside a queue project every call passes, as Claude's hooks do nothing there. The project is found from the payload's
-// cwd and workspacePaths, never from process.cwd(): Antigravity starts a hook in the folder that holds hooks.json.
+// cwd and workspacePaths, never from process.cwd(): Antigravity starts a hook in the folder that holds hooks.json. Under
+// .claude/worktrees it is the folder above, read from the path and never from the worktree's .git, which a run can rewrite.
 // An ask goes through lib/noDialog.js like every hook's (a deny with one line unless approvals.dialog is on).
 // Not carried over: the prompt shape and owner-first checks (Claude Code's own dialogs and chat), the soft write warnings
 // (PreToolUse takes no context here), and the owner's chat word (the transcript is Antigravity's format, so none is read).
@@ -29,7 +31,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { pathToFileURL } = require('node:url');
+const { fileURLToPath, pathToFileURL } = require('node:url');
 const { createPolicy, shellDirs } = require('./policy.js');
 const { ALLOWED_ROLES } = require('./hooks.js');
 const { WRITE_TOOLS } = require('./toolPaths.js');
@@ -49,6 +51,25 @@ const LATE = Object.freeze({
 });
 /** The answer hook-read-guard.mjs and hook-push-guard.mjs give an agent that reads the stored board key. */
 const boardKeyDeny = (by) => ({ kind: 'deny', reason: `${by}-guard: ${SR.boardKeyReason()}`, rule: 'key-file-read', guard: 'secrets' });
+
+/** Every text in a tool argument, the names in an object too. */
+function textsIn(value) {
+  if (typeof value === 'string') return [value];
+  if (!value || typeof value !== 'object') return [];
+  return Object.entries(value).flatMap(([name, v]) => [...(Array.isArray(value) ? [] : [name]), ...textsIn(v)]);
+}
+
+/** A text as the paths it can name: itself, and for a file:// URL the path in it, decoded and as written. */
+function pathForms(text) {
+  if (!/^file:/i.test(text)) return [text];
+  const forms = [text, text.replace(/^file:(?:\/\/(?:localhost(?=\/))?(?:\/(?=[a-z]:))?)?/i, '')];
+  try {
+    forms.push(fileURLToPath(text));
+  } catch {
+    // error-ignored: no URL of a local file; the text as written is still tried
+  }
+  return forms;
+}
 
 let guardsLoading = null;
 /** Claude's two guards as libraries (as lib/userHookPowers.js decideWithGuard loads one), with this hook's time budget. */
@@ -101,50 +122,68 @@ const projectReads = {
 };
 
 /**
- * The linked worktrees a folder lies in, outermost first: every `.claude/worktrees/<name>` in its path (as written and
- * with links resolved, so a repository made inside one hides nothing), then the one git finds.
+ * The linked worktrees a folder lies in, outermost first, as { top, above }: every `.claude/worktrees/<name>` in its path
+ * (as written and with links resolved), `above` the folder that holds `.claude`. The path alone answers there, since a
+ * run can rewrite the `.git` and the branch in its worktree. Only a folder outside `.claude/worktrees` is looked up in
+ * git (above: null).
  */
 function worktreesAt(dir) {
-  const tops = new Set();
+  const found = [];
   for (const form of [PK.abs(dir), PK.key(dir)]) {
-    for (const m of form.matchAll(/\/\.claude\/worktrees\/[^/]+/gi)) tops.add(form.slice(0, m.index + m[0].length));
+    for (const m of form.matchAll(/\/\.claude\/worktrees\/[^/]+/gi)) {
+      found.push({ top: form.slice(0, m.index + m[0].length), above: path.resolve(form.slice(0, m.index + 1)) });
+    }
   }
+  if (found.length) return found;
   const tree = PR.gitTree(dir);
-  if (tree && tree.top !== tree.main) tops.add(PK.abs(tree.top));
-  return [...tops];
+  return tree && tree.top !== tree.main ? [{ top: PK.abs(tree.top), above: null }] : [];
 }
 
-/** The first of the call's folders that lies in a queue project (lib/projectRoot.js queueActive), or null. */
+/**
+ * The folder the queue project (lib/projectRoot.js queueActive) is found from, or null: first the one above a
+ * `.claude/worktrees` any of the call's folders lies in, then the folders themselves. So a repository the run made, in its
+ * worktree or elsewhere, never stands in for the project, whatever config it holds.
+ */
 function projectDir(dirs, env) {
   const inProject = (dir) => {
     const tree = PR.gitTree(dir);
     return tree !== null && PR.queueActive({ env, main: tree.main });
   };
-  return dirs.flatMap((dir) => [...worktreesAt(dir), dir]).find(inProject) ?? null;
+  const above = dirs.flatMap(worktreesAt).flatMap((t) => t.above ?? []);
+  return [...above, ...dirs].find(inProject) ?? null;
 }
 
 const foldersOf = ({ cwd, workspacePaths }) =>
   [cwd, ...(Array.isArray(workspacePaths) ? workspacePaths : [])].filter((d) => typeof d === 'string' && path.isAbsolute(d));
 
 /**
- * The queue task worktrees among the call's folders, as { folder, branch } in lower case (Windows and macOS take any
- * case): `.claude/worktrees/queue-<id>` by name (lib/trackLauncher.js worktreePathFor), or a worktree on a
- * `<branchPrefix><id>` branch. A detached HEAD counts, as in lib/autonomy.js trackWorktreeVerdict, and so does a branch
- * lib/gitHead.js is not sure of: only a worktree known to be on another branch is the user's own.
+ * The worktrees among the call's folders, as { folder, branch } in lower case (Windows and macOS take any case): the
+ * name of a folder under `.claude/worktrees` (null for a worktree elsewhere) and the checked-out branch, 'head' when
+ * detached or when lib/gitHead.js is not sure.
  */
-function queueTrees(dirs, prefix, env) {
-  const all = [...new Set(dirs.flatMap(worktreesAt))].map((top) => ({
-    folder: /\/\.claude\/worktrees\/(queue-[^/]+)$/i.exec(top)?.[1].toLowerCase() ?? null,
+function treesOf(dirs, env) {
+  const tops = new Map(dirs.flatMap(worktreesAt).map((t) => [t.top, t.above]));
+  return [...tops].map(([top, above]) => ({
+    folder: above === null ? null : path.posix.basename(top).toLowerCase(),
     branch: require('../../gitHead.js').headBranch(top, env)?.toLowerCase() ?? 'head',
   }));
-  return all.filter((t) => t.folder || t.branch === 'head' || t.branch.startsWith(prefix));
 }
 
-/** The task whose worktree one of these is: by its branch, else by the folder's name, else by that name with a `-<n>`. */
+/**
+ * Is a run in this worktree a helper, whatever else is known? Under `.claude/worktrees` always (owner decision 22.12).
+ * Elsewhere on a `<branchPrefix><id>` branch or detached, as in lib/autonomy.js trackWorktreeVerdict: there only a
+ * worktree known to be on another branch is the user's own.
+ */
+const isHelperTree = (t, prefix) => t.folder !== null || t.branch === 'head' || t.branch.startsWith(prefix);
+
+/**
+ * The task whose worktree one of these is: by the folder's name (lib/trackLauncher.js worktreePathFor), else by its
+ * branch, which the run can switch, else by that name with a `-<n>`.
+ */
 function taskIn(trees, tasks, prefix) {
   const matches = [
-    (t, task) => t.branch === String(task.branch ?? `${prefix}${task.id}`).toLowerCase(),
     (t, task) => t.folder === `queue-${task.id}`.toLowerCase(),
+    (t, task) => t.branch === String(task.branch ?? `${prefix}${task.id}`).toLowerCase(),
     (t, task) => t.folder?.replace(/-\d+$/, '') === `queue-${task.id}`.toLowerCase(),
   ];
   for (const match of matches) {
@@ -174,14 +213,16 @@ function runOf(conversationId, dirs, reads, env) {
   };
   const files = { readText: noted((f) => fs.readFileSync(f, 'utf8')), statOf: noted((f) => fs.statSync(f)) };
   const prefix = String(reads.config().branchPrefix || 'queue/').toLowerCase();
-  const trees = queueTrees(dirs, prefix, env);
-  const run = launched.find((task) => require('../../trackActivity.js').launchedRows([task], [], files).some(isRun)) ?? taskIn(trees, launched, prefix);
+  const trees = treesOf(dirs, env);
+  const here = taskIn(trees, launched, prefix); // its output file first: most often the only one that has to be read
+  const byId = [...new Set(here ? [here, ...launched] : launched)].find((task) => require('../../trackActivity.js').launchedRows([task], [], files).some(isRun));
+  const run = byId ?? here;
   if (run) return current(run).launched.role || 'track';
 
   const lines = reads.logText().split('\n').filter((l) => l.includes(conversationId));
   const row = require('../../timeCost.js').readRows(lines.join('\n')).findLast(isRun);
   if (row) return row.agent_type || 'track';
-  if (trees.length) return 'helper';
+  if (trees.some((t) => isHelperTree(t, prefix))) return 'helper';
   if (unread) throw unread;
   return null;
 }
@@ -272,11 +313,17 @@ function createHost({
       return worst;
     },
 
-    // A call that names its file in an argument ./toolPaths.js does not know: every text argument is tried as the path.
+    // A call can name its file in an argument ./toolPaths.js does not know, so every text in the arguments is tried too.
     assessRead: ({ input, context, filePath }) => {
       if (!context.agentType) return PASS;
-      const named = filePath ? [filePath] : Object.values(input.tool.input).filter((v) => typeof v === 'string' && v);
-      return named.some((p) => SR.isBoardKey(path.resolve(input.cwd, p), reads.dataFolder())) ? boardKeyDeny('read') : PASS;
+      const texts = [filePath, ...textsIn(Object.values(input.tool.input))].filter(Boolean);
+      const named = new Set(texts.flatMap(pathForms).map((p) => path.resolve(input.cwd, p)));
+      let tried = 0;
+      for (const p of named) {
+        if (tried++ && elapsed() >= BUDGET_MS) return LATE; // a list made long enough would else end in the bridge's kill
+        if (SR.isBoardKey(p, reads.dataFolder())) return boardKeyDeny('read');
+      }
+      return PASS;
     },
 
     assessOtherTool: () => PASS,

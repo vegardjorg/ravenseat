@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
+import { pathToFileURL } from 'node:url';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const hooks = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/hooks.js');
@@ -433,6 +434,8 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
       // vitest.config.mjs turns the dialogs on (CQ_TEST_DIALOG); the shipped default is a deny (antigravityBridge.e2e).
       expect((await ask(host, id, 'write_file', { Path: path.join(root, 'CLAUDE.md') })).decision).toBe('force_ask');
     }
+    const asksOff = hostWith({ config: () => ({ ...config(), approvals: { ask: false } }) });
+    expect(await ask(asksOff, 'conv-user', 'write_file', { Path: path.join(root, 'CLAUDE.md') })).toEqual({});
   });
 
   it('outside a queue project every call passes, also a guarded name, and neither queue nor log is read (AC4)', async () => {
@@ -494,10 +497,81 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
     ];
     // Guarded as a track: a type the push guard does not know is unguarded by default (lib/agentGuard.js).
     for (const at of queueTrees) expect(await contextOf(hostWith(), 'conv-new', at), at).toBe('helper track');
-    // The user's own worktree and the main tree, whatever branch it is on, stay the main session.
-    expect(await contextOf(hostWith(), 'conv-new', worktree('mine', 'ref: refs/heads/feature/x'))).toBe('orchestrator null');
+    // The main tree, whatever branch it is on, stays the main session.
     fs.writeFileSync(path.join(root, '.git', 'HEAD'), `${branch}\n`);
     expect(await contextOf(hostWith(), 'conv-new', root)).toBe('orchestrator null');
+  });
+
+  /** What a run in this folder gets for a guarded write and a forced push, and the project the host entered. */
+  const guardedIn = async (at: string, workspacePaths = [at], reads: Row = {}) => {
+    const entered: string[] = [];
+    const host = hostWith(reads, { enter: (dir: string) => entered.push(dir) });
+    const calls: [string, object][] = [
+      ['write_file', { Path: path.join(root, 'data', 'queue.json') }],
+      ['run_command', { CommandLine: ['git', 'push', '--force', 'origin', 'main'].join(' ') }],
+    ];
+    const answers: (string | undefined)[] = [];
+    for (const [name, args] of calls) {
+      const raw = { hookEventName: 'PreToolUse', conversationId: 'conv-new', cwd: at, workspacePaths, toolCall: { id: 't', name, args } };
+      answers.push((await hooks.evaluate(raw, { policy: host.decide, runContext: await host.resolveContext(raw) })).decision);
+    }
+    return { answers, entered: [...new Set(entered)] };
+  };
+  const denied = () => ({ answers: ['deny', 'deny'], entered: [root] });
+
+  it('a rewritten .git in a worktree turns no guard off: the project is the folder above .claude/worktrees (security#2 H1)', async () => {
+    const top = worktree('agent-3', 'ref: refs/heads/feature/x');
+    const dotGit = path.join(top, '.git');
+    fs.writeFileSync(dotGit, `gitdir: ${path.join(outside, '.git')}\n`); // another repository
+    expect(await guardedIn(top)).toEqual(denied());
+    fs.writeFileSync(dotGit, 'no git file\n');
+    expect(await guardedIn(path.join(top, 'src'))).toEqual(denied());
+    fs.rmSync(dotGit);
+    expect(await guardedIn(top)).toEqual(denied());
+    // A repository of its own, with a config of its own that would be read instead of the project's.
+    fs.mkdirSync(dotGit);
+    fs.writeFileSync(path.join(top, 'queue.config.json'), '{}');
+    expect(await guardedIn(top)).toEqual(denied());
+    // The same repository made outside, as the call's cwd: the worktree among the workspace folders decides.
+    fs.writeFileSync(path.join(outside, 'queue.config.json'), '{}');
+    try {
+      expect(await guardedIn(outside, [top])).toEqual(denied());
+    } finally {
+      fs.rmSync(path.join(outside, 'queue.config.json'));
+    }
+  });
+
+  it('a switched branch in any folder under .claude/worktrees never makes the run the main session (security#2 M1)', async () => {
+    for (const [name, head] of [['agent-4', 'ref: refs/heads/feature/x'], ['mine', 'ref: refs/heads/main']]) {
+      const top = worktree(name, head);
+      expect(await contextOf(hostWith(), 'conv-new', top), name).toBe('helper track');
+      expect(await guardedIn(top), name).toEqual(denied());
+    }
+  });
+
+  it('a deleted output file of the client never makes a run in a worktree the main session (security#2 M1)', async () => {
+    const top = worktree('agent-5', 'ref: refs/heads/feature/x');
+    const output_file = path.join(root, 'data', 'gone.jsonl');
+    const launched = { at: '2026-12-22T10:00:00.000Z', role: 'track', output_file };
+    fs.writeFileSync(output_file, `${JSON.stringify({ event: 'init', conversation_id: 'conv-new', init: {} })}\n`);
+    expect(await contextOf(hostWith(queueWith({ launched })), 'conv-new', top)).toBe('track track');
+    fs.rmSync(output_file);
+    expect(await contextOf(hostWith(queueWith({ launched })), 'conv-new', top)).toBe('helper track');
+    expect(await guardedIn(top, [top], queueWith({ launched }))).toEqual(denied());
+  });
+
+  it('a worktree outside .claude/worktrees is judged by its branch, also a running task on an older branch prefix', async () => {
+    const elsewhere = (name: string, head: string) => {
+      const top = path.join(path.dirname(root), name);
+      fs.mkdirSync(top, { recursive: true });
+      fs.copyFileSync(path.join(worktree(name, head), '.git'), path.join(top, '.git'));
+      return top;
+    };
+    expect(await contextOf(hostWith(), 'conv-new', elsewhere('wt-own', 'ref: refs/heads/feature/x'))).toBe('orchestrator null');
+    expect(await contextOf(hostWith(), 'conv-new', elsewhere('wt-queue', 'ref: refs/heads/queue/T-9'))).toBe('helper track');
+    const old = elsewhere('wt-old', 'ref: refs/heads/old/T-9');
+    const tasks = queueWith({}).queue().tasks.map((t) => ({ ...t, branch: 'old/T-9' }));
+    expect(await contextOf(hostWith({ queue: () => ({ tasks }) }), 'conv-new', old)).toBe('track track');
   });
 
   it("the queue's launch record wins over a row in the time log, by id and by worktree", async () => {
@@ -572,6 +646,30 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
     }
     expect(recorded.map((r) => `${r.guard} ${r.rule}`)).toEqual(calls.map(() => 'secrets key-file-read'));
     expect(await ask(hostWith(), 'conv-track', 'read_file', { Path: path.join(root, 'src', 'a.js') })).toEqual({});
+  });
+
+  it('read_file with the board key in an array, an object or a file:// argument is denied to a queue agent (security#2 L1)', async () => {
+    const key = path.join(root, 'data', 'board.key');
+    fs.writeFileSync(key, 'fake-key');
+    const forms: object[] = [
+      { Files: ['src/a.js', 'data/board.key'] },
+      { Target: { file: { name: key } } },
+      { Files: { 'data/board.key': true } },
+      { Uri: pathToFileURL(key).href },
+      { Uri: pathToFileURL(key).href.replace('board.key', 'board%2Ekey') },
+      { Uri: 'file://data/board.key' },
+      { Path: path.join(root, 'src', 'a.js'), Also: ['data/board.key'] }, // a known path beside it hides nothing
+    ];
+    for (const args of forms) {
+      expect((await ask(hostWith(), 'conv-track', 'read_file', args)).reason, JSON.stringify(args)).toContain('the stored board key');
+      expect(await ask(hostWith(), 'conv-user', 'read_file', args), JSON.stringify(args)).toEqual({});
+    }
+    for (const args of [{ Files: ['src/a.js', 7, null] }, { Uri: 'file://%zz' }]) {
+      expect(await ask(hostWith(), 'conv-track', 'read_file', args), JSON.stringify(args)).toEqual({});
+    }
+    // A list so long that the time runs out is not let through half read.
+    const late = hostWith({}, { elapsed: () => BUDGET_MS });
+    expect((await ask(late, 'conv-track', 'read_file', { Files: ['a', 'b'] })).reason).toContain('ran out of time');
   });
 
   it('a shell line meets the push guard, a refusal is logged without the line, and a check out of time is a deny', async () => {

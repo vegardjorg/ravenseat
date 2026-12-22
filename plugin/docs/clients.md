@@ -71,9 +71,10 @@ registers a hook or writes a file.
 - Hooks: `ravenseat setup --client antigravity` shows the plugin it would install in `.agents/plugins/ravenseat`
   (`--scope global`: in `~/.gemini/config/plugins`), and `--apply` installs it with a backup and an `--undo`. Its hooks
   then ask Claude's own write and push guards (`policyAntigravity.js`). A conversation the queue started, or any one in a
-  queue task's worktree (the folder `queue-<id>`, a worktree on the task's branch or a detached one), gets a queue
-  agent's answers. Any other one in the project gets the main session's, also a queue role you start by hand in the main
-  tree, and outside a queue project every call passes. The owner's
+  folder under `.claude/worktrees` (your own worktrees there too), gets a queue agent's answers, by the rules of the
+  project above that folder. So does one in a worktree elsewhere that is on a queue branch or detached. Any other one in
+  the project gets the main session's, also a queue role you start by hand in the main tree. Outside a queue project
+  every call passes, except a file path the hook cannot read safely (a colon, or a trailing dot or space). The owner's
   "push" in the Antigravity chat is not read: push from your own terminal. Setup refuses when the policy host does not load.
 - Read-only for now, for every task: the hooks have not been tried in a real Antigravity run, and whether they fire
   inside its subagents is open. So the printed line never gives write tools or a `share`/`branch` workspace,
