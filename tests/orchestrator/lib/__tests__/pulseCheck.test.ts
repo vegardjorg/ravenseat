@@ -266,7 +266,7 @@ describe('AUD-B5-1: the pulse never hides a failed resume and never prints GONE 
 });
 
 // WEEKEND-REVIEW-1 Q1: the sweep resumes a GONE track by itself only when findSilent's filters hold for it too.
-const { reportStrict, resumableGone } = await import('../../../../plugin/scripts/orchestrator/cli/pulse/collect.mjs');
+const { mergeLockStrict, reportStrict, resumableGone } = await import('../../../../plugin/scripts/orchestrator/cli/pulse/collect.mjs');
 
 describe('WEEKEND-REVIEW-1: resumableGone, the GONE tracks the sweep may resume by itself', () => {
   const since = '2026-12-17T10:00:00.000Z';
@@ -317,6 +317,26 @@ describe('WEEKEND-REVIEW-1: resumableGone, the GONE tracks the sweep may resume 
 
   it.each(['branches', 'busy', 'mergeLock', 'reportOf'])('state that cannot be read (%s): not resumed', (reader) => {
     expect(pick({ [reader]: unreadable })).toEqual([]);
+  });
+
+  it('a merge lock that is there and cannot be read holds every track back; none, or a stale readable one, does not (REVIEW-GUARDS-FIX-1)', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-gonelock-'));
+    try {
+      const picked = () => pick({ mergeLock: () => mergeLockStrict(root) });
+      expect(picked()).toEqual(['G-1']);
+      const lock = path.join(root, '.mergeLock');
+      const token = path.join(lock, 'owner-1.json');
+      fs.mkdirSync(lock);
+      expect(picked()).toEqual([]);
+      for (const text of ['', '{"pid": 1']) {
+        fs.writeFileSync(token, text);
+        expect(picked(), `token: ${text}`).toEqual([]);
+      }
+      fs.writeFileSync(token, JSON.stringify({ generation: 1, pid: 2 ** 30, hostname: os.hostname(), started: since, nonce: 'n', task: 'G-1', command: 'merge' }));
+      expect(picked()).toEqual(['G-1']);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
   });
 
   it('reportStrict: a missing report is null, one that cannot be read throws', () => {

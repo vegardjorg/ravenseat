@@ -38,6 +38,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Hardened
 - With another client recorded as the host, the cost and activity readers and the default mission text follow that host and read nothing in Claude's format, while the guard hooks keep reading their own Claude payload.
+- The secret read guard also sees a secret file printed through echo, printf, Write-Output or a heredoc, and each quoted pattern in a Grep glob; a lost track is not resumed while the merge lock cannot be read.
 
 ## 0.33.0 (2026-12-18)
 

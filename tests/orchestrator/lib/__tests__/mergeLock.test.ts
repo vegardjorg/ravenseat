@@ -119,6 +119,46 @@ describe('heldBy (BATCH-LOCK-1: the auto batch waits for a held merge lock)', ()
     fs.writeFileSync(ML.legacyFile(d), JSON.stringify({ task: 'OLD', pid: 7, host: 'h', started: new Date(NOW).toISOString() }));
     expect(ML.heldBy(d, { now: NOW, host: 'h', alive: () => true })).toMatchObject({ task: 'OLD', command: 'merge', pid: 7 });
   });
+
+  /** heldBy's answer and how many errors it reported. */
+  const heard = (d: string, alive = true) => {
+    const errors: Error[] = [];
+    const held = ML.heldBy(d, { now: NOW, host: 'h', alive: () => alive, onError: (e: Error) => errors.push(e) });
+    return { held, errors: errors.length };
+  };
+  it.each([
+    ['a token being written', 'owner-1.json', ''],
+    ['a broken token', 'owner-1.json', '{"pid": 1'],
+    ['a token without a holder', 'owner-1.json', '{}'],
+    ['a folder with something else in it', 'other.txt', 'x'],
+  ])('%s: still null, and onError hears it (REVIEW-GUARDS-FIX-1)', (_what, name, text) => {
+    const d = tmp();
+    fs.mkdirSync(ML.lockFile(d));
+    fs.writeFileSync(path.join(ML.lockFile(d), name), text);
+    expect(heard(d)).toEqual({ held: null, errors: 1 });
+    expect(ML.heldBy(d, { now: NOW, host: 'h', alive: () => true })).toBeNull();
+  });
+  it('an empty lock folder and a broken legacy file: null, and onError hears it (REVIEW-GUARDS-FIX-1)', () => {
+    const d = tmp();
+    fs.mkdirSync(ML.lockFile(d));
+    expect(heard(d)).toEqual({ held: null, errors: 1 });
+    const e = tmp();
+    fs.writeFileSync(ML.legacyFile(e), '{"task"');
+    expect(heard(e)).toEqual({ held: null, errors: 1 });
+  });
+  it('a stale holder below a token being written: null, and onError hears it (REVIEW-GUARDS-FIX-1)', () => {
+    const d = tmp();
+    ML.acquire(d, { task: 'A', now: NOW, pid: 100, host: 'h', alive: () => true });
+    fs.writeFileSync(path.join(ML.lockFile(d), 'owner-2.json'), '');
+    expect(heard(d, false)).toEqual({ held: null, errors: 1 });
+  });
+  it('no lock, a live holder and a stale readable one: onError hears nothing (REVIEW-GUARDS-FIX-1)', () => {
+    const d = tmp();
+    expect(heard(d)).toEqual({ held: null, errors: 0 });
+    ML.acquire(d, { task: 'A', now: NOW, pid: 100, host: 'h', alive: () => true });
+    expect(heard(d)).toMatchObject({ held: { task: 'A' }, errors: 0 });
+    expect(heard(d, false)).toEqual({ held: null, errors: 0 });
+  });
 });
 
 describe('gitInProgress', () => {

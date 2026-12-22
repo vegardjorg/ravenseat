@@ -19,13 +19,14 @@
 //   env-dump       printenv, env or set with no arguments, and Get-ChildItem (gci, dir, ls) env: with no name. Not when
 //                  the next command in the pipe keeps only named, non-secret variables (grep ^PATH=).
 // Quoted text, comments and heredoc bodies are data, unless a shell gets them (bash -c "...", bash <<EOF, eval, ssh) or
-// they hold a substitution that runs. The guard does not know which shell runs the line, so a line with a backslash or a
-// backtick is read both as POSIX and as PowerShell, and a hit in either counts. When every reading ends inside a quote,
-// the line is split flat, quotes and all.
+// they hold a substitution that runs. A read in a substitution counts when echo, printf, Write-Output or Write-Host gets it,
+// or cat in an unquoted heredoc; not when another program or a variable does (psql "$(cat .env)"). The guard does not
+// know which shell runs the line, so a line with a backslash or a backtick is read both as POSIX and as PowerShell, and a
+// hit in either counts. When every reading ends inside a quote, the line is split flat, quotes and all.
 // The read guard (hook-read-guard.mjs) asks fileRule() for a Read or Grep path and globRule() for a Grep glob.
 // Known limits: a read inside a script file, or in quoted text handed to another interpreter (python -c, node -e), is not
-// seen; other programs that print a file (grep, sed, awk) are not readers here; a Grep without a glob, or with a broad
-// one, is not a hit (see globRule). A log, not a wall.
+// seen; other programs that print a file (grep, sed, awk) are not readers here, nor are $(<file), a here-string to cat and
+// PowerShell's plain (...); a Grep without a glob, or with a broad one, is not a hit (see globRule). A log, not a wall.
 //
 // Pure, no I/O. Tested in lib/__tests__/secretReads.test.ts.
 // =============================================================
@@ -37,6 +38,8 @@ const { isEnvFile } = require('./secretScan.js');
 const MODES = Object.freeze(['block', 'log', 'off']);
 /** The programs that print a file. */
 const READERS = new Set(['cat', 'type', 'get-content', 'gc', 'head', 'tail', 'less', 'more']);
+/** The programs that print their arguments, so what a substitution among them reads is printed too. */
+const PRINTERS = new Set(['echo', 'printf', 'write-output', 'write', 'write-host']);
 /** PowerShell's listing commands (the env: drive lists every variable). */
 const LISTERS = new Set(['get-childitem', 'gci', 'dir', 'ls', 'get-item', 'gi']);
 /** Shell wrappers whose -c / -Command / /c argument is itself a command line. */
@@ -165,13 +168,14 @@ function splitGlobs(globStr) {
     if (depth === 0 && /[\s,]/.test(ch)) parts.push('');
     else parts[parts.length - 1] += ch;
   }
-  // A brace that never closes protects nothing.
-  return (depth ? s.split(/[\s,]+/) : parts).map(unquote).filter(Boolean);
+  // A brace that never closes protects nothing. The quotes go after the split: a pair may stand around each pattern or
+  // around several, so a pattern can have one at one end only.
+  return (depth ? s.split(/[\s,]+/) : parts).map((p) => p.replace(/^["']+|["']+$/g, '')).filter(Boolean);
 }
 
 /** The patterns of a Grep glob that select files (a leading ! excludes them), with their braces expanded. */
 const globCandidates = (globStr) =>
-  splitGlobs(unquote(globStr))
+  splitGlobs(globStr)
     .filter((p) => !p.startsWith('!'))
     .flatMap((p) => expandGlobBraces(p));
 
@@ -251,6 +255,14 @@ function globRule(globStr) {
   return null;
 }
 
+/** The words of a simple command from its program on: leading env assignments and sudo are not the program. */
+function commandWords(segment) {
+  const tokens = tokenize(segment).filter((t) => t !== '(' && t !== ')');
+  let i = 0;
+  while (i < tokens.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i]) || /^sudo$/i.test(tokens[i]))) i++;
+  return tokens.slice(i);
+}
+
 /** The shell words of a text, outside quotes; a quoted word counts when it is a whole program path. */
 function shellWords(text) {
   return tokenize(text)
@@ -318,6 +330,7 @@ function substitutions(t, powershell) {
  * is returned for its own reading. With `powershell` the backtick escapes and the backslash is a plain character.
  *   scripts   quoted text a shell gets: { text, hashComments };
  *   captured  substitutions inside double quotes or a heredoc body: { text, inShell };
+ *   printed   the substitutions among a printing program's arguments, and in an unquoted heredoc to cat: { text };
  *   open      the text ends inside a quote, so this reading is not what the shell sees.
  */
 function splitPipelines(command, { hashComments = true, powershell = false, inShell = false } = {}) {
@@ -326,6 +339,7 @@ function splitPipelines(command, { hashComments = true, powershell = false, inSh
   const pipelines = [];
   const scripts = [];
   const captured = [];
+  const printed = [];
   let pipe = [];
   let quoted = [];
   let subs = [];
@@ -367,6 +381,12 @@ function splitPipelines(command, { hashComments = true, powershell = false, inSh
     const goesOn = /\|\s*$/.test(lines[li]) || rest.some((l) => /^\s*(?:[)}|]|(?:done|fi|esac)\b)/.test(l));
     return goesOn && [...lines.slice(0, li), ...rest].some(isShellLine);
   };
+  // An unquoted substitution is walked like the rest of the line, but what stands inside it is not the outer command's:
+  // `closedAt` is how much text is left after the last one (counted from the end, since a quoted one is cut out of its line).
+  let closedAt = Infinity;
+  const textFrom = (line, li, i) => [line.slice(i), ...lines.slice(li + 1)].join('\n');
+  const outermost = (line, li, i) => textFrom(line, li, i).length <= closedAt;
+  const programNow = () => programOf(commandWords(cur)[0]);
   for (let li = 0; li < lines.length; li++) {
     let line = lines[li];
     // A heredoc marker on this line outside quotes; its body begins on the next line.
@@ -384,9 +404,10 @@ function splitPipelines(command, { hashComments = true, powershell = false, inSh
         }
         if (quote === '"' && (ch === '`' || (ch === '$' && line[i + 1] === '('))) {
           // A substitution runs, and its quotes are its own: take it out whole and go on after it.
-          const tail = [line.slice(i), ...lines.slice(li + 1)].join('\n');
+          const tail = textFrom(line, li, i);
           const sub = substAt(tail, powershell);
           if (sub) {
+            if (tail.length <= closedAt && PRINTERS.has(programNow())) printed.push({ text: sub.body });
             subs.push(sub.body);
             const after = tail.slice(sub.length).split('\n');
             line = `${line.slice(0, i)}_${after[0]}`;
@@ -414,6 +435,14 @@ function splitPipelines(command, { hashComments = true, powershell = false, inSh
         cur += ch + line[++i];
         escapedAt = i;
         continue;
+      }
+      if ((ch === '`' || (ch === '$' && line[i + 1] === '(')) && outermost(line, li, i)) {
+        const tail = textFrom(line, li, i);
+        const sub = substAt(tail, powershell);
+        if (sub) {
+          if (PRINTERS.has(programNow())) printed.push({ text: sub.body });
+          closedAt = tail.length - sub.length;
+        }
       }
       // Track shell arithmetic `(( ... ))` (including nested parentheses & multi-line) so bitshifts like `$((1 << x))`
       // never trigger heredoc mode, while a subshell close `((echo ok); cat <<EOF)` pops back cleanly.
@@ -452,7 +481,7 @@ function splitPipelines(command, { hashComments = true, powershell = false, inSh
       if (arithDepth === 0 && ch === '<' && line[i + 1] === '<' && line[i - 1] !== '<') {
         const m = HEREDOC.exec(line.slice(i));
         if (m) {
-          pendingHeredoc = { name: m[2] ?? m[3], expands: !m[1] };
+          pendingHeredoc = { name: m[2] ?? m[3], expands: !m[1], prints: programNow() === 'cat' && outermost(line, li, i) };
           cur += m[0];
           i += m[0].length - 1;
           continue;
@@ -495,12 +524,14 @@ function splitPipelines(command, { hashComments = true, powershell = false, inSh
     if (end >= lines.length || shellGets(li, end)) continue;
     if (pendingHeredoc.expands) {
       const body = lines.slice(li + 1, end).join('\n');
-      captured.push(...substitutions(body, powershell).map((b) => ({ text: b, inShell: false })));
+      const bodies = substitutions(body, powershell);
+      captured.push(...bodies.map((b) => ({ text: b, inShell: false })));
+      if (pendingHeredoc.prints) printed.push(...bodies.map((b) => ({ text: b })));
     }
     li = end;
   }
   pushPipeline();
-  return { pipelines, scripts, captured, open: quote !== null };
+  return { pipelines, scripts, captured, printed, open: quote !== null };
 }
 
 /** Strips shell redirection operators (`2>&1`, `>/dev/null`, `> out.txt`, `< in.txt`) from a token list. */
@@ -582,13 +613,9 @@ function isBareEnvDump(program, args) {
 
 /** The rule of one segment (one simple command), or null. */
 function segmentRule(segment, depth = 0) {
-  const tokens = tokenize(segment).filter((t) => t !== '(' && t !== ')');
-  // Leading env assignments and sudo are not the program.
-  let i = 0;
-  while (i < tokens.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i]) || /^sudo$/i.test(tokens[i]))) i++;
-  if (i >= tokens.length) return null;
-  const program = programOf(tokens[i]);
-  const args = tokens.slice(i + 1);
+  const [first, ...args] = commandWords(segment);
+  if (first === undefined) return null;
+  const program = programOf(first);
   if (READERS.has(program)) {
     for (let j = 0; j < args.length; j++) {
       const a = args[j];
@@ -665,9 +692,9 @@ function readRule(command, depth = 0, opts = {}) {
   // Every reading ends inside a quote: nothing says what is data.
   if (readings.every((r) => r.open)) return flat;
   // A substitution captures its output, so one simple read (psql "$(cat .env)") is not a print: only what the flat split
-  // sees is followed.
+  // sees is followed, and what a printing program gets (echo "$(cat .env)").
   const seen = new Set();
-  for (const { text, ...o } of readings.flatMap((r) => [...r.scripts, ...(flat ? r.captured : [])])) {
+  for (const { text, ...o } of readings.flatMap((r) => [...r.scripts, ...r.printed, ...(flat ? r.captured : [])])) {
     const key = JSON.stringify([text, o]);
     if (seen.has(key)) continue;
     seen.add(key);
