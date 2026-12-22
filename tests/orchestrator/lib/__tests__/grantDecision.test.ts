@@ -451,6 +451,13 @@ describe('OWNED-FILES-AUTO-1: tests that import an owned file, and the files nev
     expect(decide(p, read)).toMatchObject({ decision: 'grant', rule: 'free' });
   });
 
+  it('a test body with only the words author or urls is still an automatic grant', () => {
+    const p = 'src/__tests__/table.test.ts';
+    const read = files({ [p]: `${IMPORTS}// The author of each row, and the authors' urls.\nexpect(rows[0].author).toBe(urls[0]);\n` });
+    expect(GD.neverAutoFor(t(), p, { readText: read })).toBeNull();
+    expect(GD.isAutoGrant(decide(p, read))).toBe(true);
+  });
+
   it('receive passes the reader on: grantReason and grantFor decide from the text they are given', () => {
     const p = 'src/__tests__/table.test.ts';
     const o = (text: string) => ({ config: {}, protectedPaths: STANDARD, readText: files({ [p]: text }) });

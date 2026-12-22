@@ -128,29 +128,61 @@ function deltaReports(id, reports) {
 }
 
 /**
+ * The reports that may close findings: per reviewer type at most one, bound to the review the task recorded (the commit
+ * AND the round of RI.gateOf). A transcript wins over a file report of the same type, as in the merge gate
+ * (lib/reviewItems.js reviewGate). Why: any other binding was taken at its word, so a file in the review folder with a
+ * made-up commit and round closed findings. Fail closed: no recorded review, a report without a readable time, or a
+ * newer report of the type that is not the recorded review's gives the type none (a file never holds a transcript). Pure.
+ * @param {object} o the task @param {object[]} reports @returns {object[]}
+ */
+export function closingReports(o, reports) {
+  const { sha, round } = RI.gateOf(o);
+  if (!sha || !Number.isInteger(round)) return [];
+  const list = (reports ?? []).filter((r) => r?.type);
+  const out = [];
+  for (const type of new Set(list.map((r) => r.type))) {
+    const mine = list.filter((r) => r.type === type).sort((p, q) => Date.parse(p.time) - Date.parse(q.time));
+    if (mine.some((r) => !Number.isFinite(Date.parse(r.time)))) continue;
+    const bound = mine.filter((r) => r.bound?.sha === sha && r.bound.round === round);
+    const pick = bound.filter((r) => !r.file).at(-1) ?? bound.at(-1);
+    if (pick && pick === mine.filter((r) => pick.file || !r.file).at(-1)) out.push(pick);
+  }
+  return out;
+}
+
+/** RI.greenDeltaCloses on the reports that may close findings (closingReports), with all three counts. Pure. */
+export function greenCloses(o, reports) {
+  return RI.greenDeltaCloses(o, closingReports(o, reports).filter((r) => !r.incomplete));
+}
+
+/**
  * FR-157: the open items a green delta review closes by naming them (`report.fixed`), whichever reviewer raised them and
  * whatever the severity. Why: a finding of a reviewer the next round did not run (reviewer-tests) stayed open although
- * two others had verified its fix. Fail closed: only a reviewer's newest report, with its review binding, of a later
+ * two others had verified its fix. Fail closed: only a report of the recorded review (closingReports), of a later
  * round, all counts there and H=0 and M=0; only the exact keys; only an item whose every key (`also` too) is of an
- * earlier round; and never while a reviewer that raised it has a report of that round or later that is not green.
+ * earlier round; and never while a reviewer that raised it has a report of that round or later that is not green (its
+ * transcript's word, when it has one, before a file's).
  * Friction: none, it only closes. Pure.
  * @param {object} o the task @param {object[]} reports deltaReports' answer
  * @returns {{ key: string, ref: string, note: string }[]}
  */
 export function namedDeltaCloses(o, reports) {
-  const newest = new Map();
+  const later = new Map(); // per type, the newest report of the recorded round or later; a transcript before a file
+  const recorded = RI.gateOf(o).round;
   for (const r of reports ?? []) {
     if (!r?.type) continue;
     const at = Date.parse(r.time);
     if (!Number.isFinite(at)) return []; // which report is the newest is unknown: nothing closes
-    const before = newest.get(r.type);
-    if (!before || at >= before.at) newest.set(r.type, { ...r, at });
+    if (!(RI.reportRound(o, r) >= recorded)) continue;
+    const before = later.get(r.type);
+    if (!before || (!!r.file === !!before.file ? at >= before.at : !r.file)) later.set(r.type, { ...r, at });
   }
   const green = (r) => !!r.report && !r.incomplete && r.report.counts?.H === 0 && r.report.counts?.M === 0;
   const out = [];
-  for (const [type, r] of newest) {
-    const round = r.bound?.round;
-    if (!r.bound?.sha || !(round > 1) || !green(r)) continue;
+  for (const r of closingReports(o, reports)) {
+    const { type } = r;
+    const { round } = r.bound;
+    if (!(round > 1) || !green(r)) continue;
     const names = new Set(r.report.fixed ?? []);
     for (const x of RI.openItems(o)) {
       if (x.invalid || out.some((c) => c.key === x.key)) continue;
@@ -158,8 +190,8 @@ export function namedDeltaCloses(o, reports) {
       if (!keys.some((k) => k && names.has(k[0].toLowerCase()))) continue;
       const holds = (k) => {
         if (!k || !(Number(k[2]) < round)) return true;
-        const own = newest.get(k[1]);
-        return !!own && RI.reportRound(o, own) >= round && !green(own);
+        const own = later.get(k[1]);
+        return !!own && !green(own);
       };
       if (!keys.some(holds)) out.push({ key: x.key, ref: r.bound.sha, note: `named fixed in the green delta review by ${type} (round ${round})` });
     }
@@ -199,7 +231,7 @@ export function registerReviewItems(id, reports) {
     if (RI.deltaCloseOn(CONFIG)) {
       const closeAll = (list) =>
         list.map((c) => RI.closeItem(o, c.key, { kind: 'fixed', ref: c.ref, note: c.note, now, by: 'ravenseat' }).item);
-      deltaClosed = closeAll(RI.greenDeltaCloses(o, withReport));
+      deltaClosed = closeAll(greenCloses(o, withReport));
       deltaClosed = [...deltaClosed, ...closeAll(namedDeltaCloses(o, named))].filter(Boolean).map((x) => ({ ...x }));
     }
     task = { ...o };
@@ -311,11 +343,16 @@ function factsOf(o, sha) {
  * { full, note } with the evidence note for the disposition (null for the item's own file).
  * `alone`: the caller named this one item with this commit (--commit, --map), so for a finding about the tests any
  * changed test file will do (FR-157, changedTest). A --round names no item, so it keeps the stem rule (FR-145).
+ * With `alone`, a changed test closes a finding only from a commit newer than the one its review covered (newerThan): a
+ * test that was there before the review is not the fix. The key in the message or --fixed-elsewhere still closes it.
+ * `facts`, `run` and `filesAt`: git's answers, given by the unit tests.
  */
-function checkCommit(o, x, sha, elsewhere = null, { alone = false } = {}) {
-  const facts = factsOf(o, String(sha ?? ''));
+export function checkCommit(o, x, sha, elsewhere = null, { alone = false, facts = factsOf(o, String(sha ?? '')), run = git, filesAt = repoFiles } = {}) {
   const testPaths = CONFIG?.testWeakening?.testPaths ?? [];
   const TW = require('./lib/testWeakening.js');
+  const reviewed = x.sha ?? o.review_sha ?? null;
+  let isNewer = alone ? null : true;
+  const newer = () => (isNewer ??= newerThan(facts.full, reviewed, { run }));
   let ofFile = false;
   const c = closeEvidence(x, RI.commitCheck(x, { ...facts, elsewhere }), {
     message: facts.message,
@@ -326,16 +363,34 @@ function checkCommit(o, x, sha, elsewhere = null, { alone = false } = {}) {
     // accepts as a commit (resolved, on the base or the branch): its refusal of the sha and the place stands.
     test: () => {
       if (!facts.full || !(facts.inBase || facts.inBranch)) return null;
-      const p = testForFinding(x, facts.touched, testPaths, { files: repoFiles(facts.full) });
+      const p = testForFinding(x, facts.touched, testPaths, { files: filesAt(facts.full) });
+      const hit = p ?? (alone ? changedTest(x, keptPaths(facts.full, { run }), testPaths) : null);
+      if (!hit || !newer()) return null;
       ofFile = !!p;
-      return p ?? (alone ? changedTest(x, keptPaths(facts.full), testPaths) : null);
+      return hit;
     },
-    isTest: (p) => TW.isTestFile(String(p ?? '').replace(/\\/g, '/'), testPaths),
+    isTest: (p) => TW.isTestFile(String(p ?? '').replace(/\\/g, '/'), testPaths) && newer(),
     // The docs rule alone (lib/reviewItems.js commitCheck): the item's own file and the message left out of it.
     docs: () => RI.commitCheck({ ...x, file: NO_FILE }, { ...facts, message: '', elsewhere: null }).evidence === 'docs',
   });
   if (c.test) return { full: facts.full, note: `fixed by a test${ofFile ? ` of ${x.file}` : ''}: ${c.test}` };
-  return c.error ? { full: facts.full, error: c.error } : { full: facts.full, note: RI.evidenceNote(c, elsewhere) };
+  if (!c.error) return { full: facts.full, note: RI.evidenceNote(c, elsewhere) };
+  const old = isNewer === false
+    ? `; its test closes the finding only from a commit newer than the reviewed one (${reviewed ? String(reviewed).slice(0, 12) : 'not recorded'})`
+    : '';
+  return { full: facts.full, error: `${c.error}${old}` };
+}
+
+/**
+ * Is the commit `full` newer than the reviewed commit: neither that commit nor an ancestor of it? One question to git,
+ * their merge base, which is `full` itself exactly then. No reviewed commit or no answer is false (fails closed).
+ * @param {string|null} full @param {string|null} reviewed @param {{ run?: (args: string[]) => string|null }} [o]
+ * @returns {boolean}
+ */
+export function newerThan(full, reviewed, { run = git } = {}) {
+  if (!full || !reviewed) return false;
+  const base = String(run(['merge-base', full, reviewed]) ?? '').trim();
+  return !!base && base !== full;
 }
 
 /**
@@ -447,8 +502,8 @@ export function changedTest(x, kept, testPaths = []) {
 }
 
 /** The paths a commit changes without deleting them; none when git gives no answer (then nothing closes on them). */
-const keptPaths = (full) =>
-  String(git(['diff-tree', '--no-commit-id', '--name-only', '-r', '-m', '--no-renames', '--diff-filter=d', full]) ?? '')
+export const keptPaths = (full, { run = git } = {}) =>
+  String(run(['diff-tree', '--no-commit-id', '--name-only', '-r', '-m', '--no-renames', '--diff-filter=d', full]) ?? '')
     .split(/\r?\n/)
     .filter(Boolean);
 

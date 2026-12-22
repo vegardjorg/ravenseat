@@ -1263,11 +1263,12 @@ describe('review-item: a test commit for a reviewer-tests finding, and a before-
 
   it('--commit on one test finding takes any changed test file; not for another finding, in a --round, or a deleted test (FR-157)', () => {
     const p = project();
+    const reviewed = { sha: p.g(['rev-parse', 'queue/A']) }; // the commit the review covered, before the test commits
     withItems(p, [
-      item('reviewer-tests#1:M1', { class: 'test-weakening' }),
-      item('reviewer-gap#1:M2', { class: 'test-weakening' }),
-      item('reviewer-tests#1:M3'),
-      item('reviewer#1:M4'),
+      item('reviewer-tests#1:M1', { class: 'test-weakening', ...reviewed }),
+      item('reviewer-gap#1:M2', { class: 'test-weakening', ...reviewed }),
+      item('reviewer-tests#1:M3', reviewed),
+      item('reviewer#1:M4', reviewed),
     ]);
     const test = path.join(p.worktree, 'tests', 'behaviour.test.ts');
     fs.mkdirSync(path.dirname(test), { recursive: true });
