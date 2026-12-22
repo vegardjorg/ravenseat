@@ -962,6 +962,22 @@ describe('items a green delta review names, and a test-only fix commit (FR-157)'
     expect(greenCloses(o, [{ ...right, incomplete: true }])).toEqual([]);
   });
 
+  // Owner's answer 6A: a report written as a file closes only findings of its own reviewer type; a transcript any it names.
+  it('a file report bound to the recorded review closes only findings of its own type, also when it names others', async () => {
+    const { namedDeltaCloses, greenCloses } = await cli();
+    const asFile = { file: 'review-reviewer-gap-codex.md', client: 'codex' };
+    const high = item('reviewer-security#1:H1', { severity: 'H' });
+    const joined = item('reviewer-gap#1:M2', { also: ['reviewer-security#1:M2'] });
+    const joinedTo = item('reviewer-security#1:M3', { also: ['reviewer-gap#1:M3'] });
+    const o = task(item('reviewer-gap#1:M1'), high, item('reviewer-security#1:L1', { severity: 'L' }), joined, joinedTo);
+    const named = ['reviewer-gap#1:m1', 'reviewer-security#1:h1', 'reviewer-security#1:l1', 'reviewer-gap#1:m2', 'reviewer-gap#1:m3'];
+    expect(keys(namedDeltaCloses(o, [rep('reviewer-gap', 2, GREEN, named, asFile)]))).toEqual(['reviewer-gap#1:M1']);
+    // The close by counts alone has the same limit: a shared item needs a green report of each type that raised it.
+    expect(keys(greenCloses(o, [rep('reviewer-gap', 2, GREEN, named, asFile)]))).toEqual(['reviewer-gap#1:M1']);
+    // The same answer in a transcript closes every item it names, as before.
+    expect(keys(namedDeltaCloses(o, [rep('reviewer-gap', 2, GREEN, named)]))).toEqual(o.review_items.map((x) => (x as { key: string }).key));
+  });
+
   it('a transcript wins over a newer file report of the same reviewer type, for closing and for holding', async () => {
     const { namedDeltaCloses, greenCloses } = await cli();
     const gapItem = item('reviewer-gap#1:M1');
@@ -1035,6 +1051,13 @@ describe('items a green delta review names, and a test-only fix commit (FR-157)'
     // A reason still closes it: the key in the message, or --fixed-elsewhere.
     expect(check(OLD, {}, git, { message: `fixes ${T1}` })).not.toHaveProperty('error');
     expect(check(OLD, {}, git, { elsewhere: 'the test was there' })).not.toHaveProperty('error');
+
+    // A commit on a parallel line does not have the reviewed commit in it, whenever it was made: not newer.
+    const parallel = (args: string[]) => (args[0] === 'merge-base' ? OLD : git(args));
+    expect(newerThan(NEW, REVIEWED, { run: parallel })).toBe(false);
+    expect(check(NEW, {}, parallel).error).toMatch(/only from a commit newer than the reviewed one/);
+    expect(newerThan(NEW, REVIEWED, { run: git })).toBe(true);
+    expect(newerThan(REVIEWED, REVIEWED, { run: git })).toBe(false);
 
     // git fails for the kept paths, or for the merge base: nothing closes.
     const failing = (step: string) => (args: string[]) => (args[0] === step ? null : git(args));

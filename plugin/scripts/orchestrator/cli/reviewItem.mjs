@@ -160,12 +160,14 @@ export function greenCloses(o, reports) {
 }
 
 /**
- * FR-157: the open items a green delta review closes by naming them (`report.fixed`), whichever reviewer raised them and
+ * FR-157: the open items a green delta review closes by naming them (`report.fixed`), other reviewers' too and
  * whatever the severity. Why: a finding of a reviewer the next round did not run (reviewer-tests) stayed open although
  * two others had verified its fix. Fail closed: only a report of the recorded review (closingReports), of a later
  * round, all counts there and H=0 and M=0; only the exact keys; only an item whose every key (`also` too) is of an
  * earlier round; and never while a reviewer that raised it has a report of that round or later that is not green (its
- * transcript's word, when it has one, before a file's).
+ * transcript's word, when it has one, before a file's). A report written as a file closes only an item whose every key is
+ * of its own reviewer type, a transcript any item it names: anyone who can write the review folder can copy the binding,
+ * so a file never speaks for another reviewer (greenDeltaCloses has that limit for every report).
  * Friction: none, it only closes. Pure.
  * @param {object} o the task @param {object[]} reports deltaReports' answer
  * @returns {{ key: string, ref: string, note: string }[]}
@@ -194,6 +196,7 @@ export function namedDeltaCloses(o, reports) {
       if (!keys.some((k) => k && names.has(k[0].toLowerCase()))) continue;
       const holds = (k) => {
         if (!k || !(Number(k[2]) < round)) return true;
+        if (r.file && k[1] !== type) return true;
         const own = later.get(k[1]);
         return !!own && !green(own);
       };
@@ -231,7 +234,7 @@ export function registerReviewItems(id, reports) {
     // IN-10 #41: a green delta review closes the H and M items it was asked to check as "fixed <tip>". Friction: none
     // (no stop, no tokens); it closes items the delta review confirmed, so the orchestrator does not run --commit per
     // item. reviewItems.deltaClose false leaves them open, as before.
-    // FR-157: then the open items a green delta review names as fixed, whichever reviewer raised them.
+    // FR-157: then the open items a green delta review names as fixed: any reviewer's from a transcript, its own from a file.
     if (RI.deltaCloseOn(CONFIG)) {
       const closeAll = (list) =>
         list.map((c) => RI.closeItem(o, c.key, { kind: 'fixed', ref: c.ref, note: c.note, now, by: 'ravenseat' }).item);
@@ -386,15 +389,16 @@ export function checkCommit(o, x, sha, elsewhere = null, { alone = false, facts 
 }
 
 /**
- * Is the commit `full` newer than the reviewed commit: neither that commit nor an ancestor of it? One question to git,
- * their merge base, which is `full` itself exactly then. No reviewed commit or no answer is false (fails closed).
+ * Is the commit `full` newer than the reviewed commit: another commit with that one in its history? One question to git,
+ * their merge base, which is the reviewed commit exactly then. A commit on a parallel line is not newer, whenever it was
+ * made (the key in its message or --fixed-elsewhere still closes). No reviewed commit or no answer is false (fails closed).
  * @param {string|null} full @param {string|null} reviewed @param {{ run?: (args: string[]) => string|null }} [o]
  * @returns {boolean}
  */
 export function newerThan(full, reviewed, { run = git } = {}) {
   if (!full || !reviewed) return false;
   const base = String(run(['merge-base', full, reviewed]) ?? '').trim();
-  return !!base && base !== full;
+  return base === reviewed && full !== reviewed;
 }
 
 /**
