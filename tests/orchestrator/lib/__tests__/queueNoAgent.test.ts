@@ -8,10 +8,12 @@
 // function, and queue.mjs against a temporary git repo with a real worktree (never the main repo or the real queue).
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 
 type Task = Record<string, unknown> & { id: string; status: string };
 type Hit = { id: string; branch: string; migr_block: string | null; age_ms: number };
@@ -303,6 +305,7 @@ describe('queue.mjs show, state and pulse warn (against a temporary repo)', () =
     fs.mkdirSync(repo);
     const g = (args: string[]) =>
       execFileSync('git', ['-C', repo, ...ID, ...args], {
+        env: cleanEnvNoGit(),
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
       }).trim();
@@ -339,8 +342,7 @@ describe('queue.mjs show, state and pulse warn (against a temporary repo)', () =
     );
     const configFile = path.join(folder, 'queue.config.json');
     fs.writeFileSync(configFile, JSON.stringify({}));
-    const env = {
-      ...process.env,
+    const env = cleanEnvNoGit({
       QUEUE_FOLDER: folder,
       QUEUE_CONFIG: configFile,
       QUEUE_ROOT: folder,
@@ -349,7 +351,7 @@ describe('queue.mjs show, state and pulse warn (against a temporary repo)', () =
       QUEUE_TRANSCRIPTS: path.join(folder, 'transcripts'),
       // The stuck sweep rightly counts the agentless running task too (QUEUE-SWEEP-1); this test checks show's own warning.
       QUEUE_STUCK_PIGGYBACK: 'off',
-    };
+    });
     const run = (...args: string[]) => {
       const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ...args], {
         encoding: 'utf8',
@@ -372,6 +374,184 @@ describe('queue.mjs show, state and pulse warn (against a temporary repo)', () =
     g(['worktree', 'add', '-q', '-b', 'queue/A', path.join(folder, 'wt-A')]);
     expect(run('show').out).not.toContain('STARTED WITHOUT AGENT');
     expect((JSON.parse(run('state').out) as { withoutAgent: Hit[] }).withoutAgent).toEqual([]);
+  });
+});
+
+// GIT-SHARE-1: the track checks ask git once per question in a command (cli/tracks.mjs shareGit). The rule itself is unit
+// tested in gitShare.test.ts; here real git moves the refs, and git's own trace (GIT_TRACE2_EVENT) says which git
+// processes a command started. The text test runs each command twice on the same data with the clock held still: once
+// with a module hook that takes the sharing out of tracks.mjs (the code as it was before), once as shipped.
+describe('one git answer per question in a command (GIT-SHARE-1)', { timeout: 240_000 }, () => {
+  type Git = (args: string[]) => string | null;
+  const CLI = path.join(ROOT, 'scripts', 'orchestrator');
+  const LIST = ['worktree', 'list', '--porcelain'];
+  const lastCommit = (branch: string) => ['log', '-1', '--format=%ct', `refs/heads/${branch}`, '--'];
+
+  /** A repo with main, and queue/A in a worktree of its own (every commit two hours old). */
+  function makeRepo() {
+    const folder = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'queue-gitshare-')));
+    temporary.push(folder);
+    const repo = path.join(folder, 'repo');
+    fs.mkdirSync(repo);
+    const old = new Date(Date.now() - 2 * 60 * 60_000).toISOString();
+    const at = (cwd: string, args: string[], date = old) =>
+      execFileSync('git', ['-C', cwd, ...ID, ...args], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: cleanEnvNoGit({ GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: date }),
+      }).trim();
+    const g = (...args: string[]) => at(repo, args);
+    g('init', '-q', '-b', 'main');
+    g('commit', '-q', '--allow-empty', '-m', 'start');
+    const wt = path.join(folder, 'wt-A');
+    g('worktree', 'add', '-q', '-b', 'queue/A', wt);
+    return { folder, repo, wt, old, g, at };
+  }
+
+  /** The queue: A is silent in its worktree, B has a branch and no worktree, C is a round no agent took. */
+  function makeQueue() {
+    const r = makeRepo();
+    r.g('branch', 'queue/B');
+    r.g('branch', 'queue/C');
+    const data = path.join(r.folder, 'data');
+    fs.mkdirSync(data);
+    const task = (id: string, extra: object = {}) => ({
+      id, title: `Task ${id}`, domain: `dom-${id}`, class: 'K', status: 'running', branch: `queue/${id}`, started: r.old,
+      value: 5, content_min: 60, migr_tens: 0, depends_on: [], waiting_on: [], owned_files: [`lib/${id}.ts`], ...extra,
+    });
+    const reserved = (id: string) => ({ attempts: [{ id: `${id}-a1`, round: 0, state: 'reserved', reserved: r.old, guard: HOOKS }] });
+    fs.writeFileSync(
+      path.join(data, 'queue.json'),
+      JSON.stringify({ created: r.old, limits: { silentMin: 20 }, next_migr: 1, resolved: [], tasks: [task('A', reserved('A')), task('B'), task('C', reserved('C'))] }),
+    );
+    fs.writeFileSync(path.join(data, 'queue.config.json'), '{}');
+    // The start hook works in this project: an older agent has a start row (reservedWithoutAgent needs one).
+    const before = (ms: number) => new Date(Date.parse(r.old) - ms).toISOString();
+    const rows = HOOK_WORKS.map((x) => ({ ...x, time: before(x.event === 'start' ? 600_000 : 500_000) }));
+    fs.writeFileSync(path.join(data, 'times.jsonl'), rows.map((x) => `${JSON.stringify(x)}\n`).join(''));
+    // The worktree's files are old too, so A has no sign of life.
+    const old = new Date(r.old);
+    fs.utimesSync(path.join(r.wt, '.git'), old, old);
+    fs.utimesSync(r.wt, old, old);
+    return { ...r, data };
+  }
+
+  /** The preload: a clock that stands still, and (unshared) tracks.mjs with every ask going to git, as before. */
+  function writePreload(folder: string, now: number, unshared: boolean) {
+    const file = path.join(folder, `preload-${unshared ? 'before' : 'after'}.mjs`);
+    const hooks = path.join(folder, 'hooks.mjs');
+    fs.writeFileSync(
+      hooks,
+      `export async function load(url, context, next) {
+  const r = await next(url, context);
+  if (!url.endsWith('/cli/tracks.mjs')) return r;
+  const text = String(Buffer.from(r.source));
+  const source = text.replace('(gitSharer ??= shareGit(gitRead, GIT_ROOT))(args)', 'gitRead(args)');
+  if (source === text) throw new Error('queueNoAgent.test: the sharing line was not found in tracks.mjs');
+  return { ...r, source };
+}
+`,
+    );
+    fs.writeFileSync(
+      file,
+      `import { register } from 'node:module';
+const Real = Date;
+globalThis.Date = class extends Real {
+  constructor(...a) { if (a.length) super(...a); else super(${now}); }
+  static now() { return ${now}; }
+};
+${unshared ? `register(${JSON.stringify(pathToFileURL(hooks).href)});` : ''}
+`,
+    );
+    return pathToFileURL(file).href;
+  }
+
+  async function runTraced(q: ReturnType<typeof makeQueue>, command: string, preload: string) {
+    const trace = path.join(q.folder, `trace-${fs.readdirSync(q.folder).length}.jsonl`);
+    const env = cleanEnvNoGit({
+      QUEUE_FOLDER: q.data,
+      QUEUE_CONFIG: path.join(q.data, 'queue.config.json'),
+      QUEUE_ROOT: q.data,
+      QUEUE_GIT: q.repo,
+      QUEUE_TIME_LOG: path.join(q.data, 'times.jsonl'),
+      QUEUE_TRANSCRIPTS: path.join(q.data, 'transcripts'),
+      QUEUE_STUCK_PIGGYBACK: 'off',
+      QUEUE_LOAD: 'free=80,cpu=5',
+      GIT_TRACE2_EVENT: trace,
+      NODE_OPTIONS: `--import=${preload}`,
+    });
+    // Not spawnSync: it would hold the test worker still for the whole run, and vitest calls that a hang.
+    const r = await new Promise<{ code: number | string; out: string; error: string }>((done) => {
+      execFile(process.execPath, [path.join(CLI, 'queue.mjs'), command], { cwd: q.repo, env, timeout: 100_000, encoding: 'utf8' }, (e, out, error) =>
+        done({ code: e ? (e.code ?? 'killed') : 0, out, error }),
+      );
+    });
+    // The reads through lib/queueGit.js makeGit only (its --no-optional-locks), without git's own child processes.
+    const argv = (fs.existsSync(trace) ? fs.readFileSync(trace, 'utf8') : '')
+      .split('\n')
+      .filter((l) => l.includes('"event":"start"') && l.includes('--no-optional-locks'))
+      .map((l) => (JSON.parse(l) as { argv: string[] }).argv.join(' '));
+    return { ...r, argv, count: (args: string[]) => argv.filter((l) => l.endsWith(args.join(' '))).length };
+  }
+
+  // e2e-ok: only real git shows that its commits, packed refs and worktree changes move the files the sharing reads
+  it('asks git again after a commit, a packed ref that moved, and a worktree added, switched or removed', async () => {
+    const { shareGit } = (await import(pathToFileURL(path.join(CLI, 'cli', 'tracks.mjs')).href)) as { shareGit: (git: Git, root: string) => Git };
+    const { folder, repo, wt, g, at } = makeRepo();
+    let calls = 0;
+    const git: Git = (args) => {
+      calls += 1;
+      return g(...args);
+    };
+    const ask = shareGit(git, repo);
+    const before = ask(lastCommit('queue/A'));
+    expect(ask(lastCommit('queue/A'))).toBe(before);
+    ask(LIST);
+    ask(LIST);
+    expect(calls).toBe(2);
+
+    at(wt, ['commit', '-q', '--allow-empty', '-m', 'new'], new Date().toISOString());
+    const moved = ask(lastCommit('queue/A'));
+    expect(Number(moved)).toBeGreaterThan(Number(before));
+    g('pack-refs', '--all');
+    expect(ask(lastCommit('queue/A'))).toBe(moved);
+    g('update-ref', 'refs/heads/queue/A', 'main');
+    g('pack-refs', '--all');
+    expect(ask(lastCommit('queue/A'))).toBe(before);
+
+    g('worktree', 'add', '-q', '-b', 'queue/B', path.join(folder, 'wt-B'));
+    expect(ask(LIST)).toContain('refs/heads/queue/B');
+    at(wt, ['switch', '-q', '--detach']);
+    expect(ask(LIST)).not.toContain('refs/heads/queue/A');
+    g('worktree', 'remove', path.join(folder, 'wt-B'));
+    expect(ask(LIST)).not.toContain('refs/heads/queue/B');
+    g('switch', '-q', '-c', 'side');
+    expect(ask(LIST)).toContain('refs/heads/side');
+  });
+
+  // The pulse has one worktree list more: the stuck sweep's own look for an empty worktree (lib/stuckSweep.js
+  // noAgentFacts), a check of its own that asks through the pulse round and not through tracks.mjs.
+  // e2e-ok: the printed text and the git processes of the two real commands are the acceptance criteria
+  it.each([['show', 1], ['pulse-check', 2]])('%s asks once per question and prints the same text as without the sharing', async (command, lists) => {
+    const q = makeQueue();
+    const now = Date.now();
+    const start = path.join(q.folder, 'data-start');
+    fs.cpSync(q.data, start, { recursive: true, preserveTimestamps: true });
+    const before = await runTraced(q, command, writePreload(q.folder, now, true));
+    // The first run changed the data (the sweep acts, the pulse remembers what it said): start from the same data again.
+    fs.rmSync(q.data, { recursive: true, force: true, maxRetries: 5 });
+    fs.cpSync(start, q.data, { recursive: true, preserveTimestamps: true });
+    const after = await runTraced(q, command, writePreload(q.folder, now, false));
+    expect(before.out).toMatch(/WITHOUT AGENT|NO AGENT/);
+    expect(after.out).toBe(before.out);
+    expect(after.error).toBe('');
+    expect(after.code).toBe(before.code);
+    for (const id of ['A', 'B', 'C']) {
+      expect(before.count(lastCommit(`queue/${id}`))).toBeGreaterThan(1);
+      expect(after.count(lastCommit(`queue/${id}`)), after.argv.join('\n')).toBe(1);
+    }
+    expect(before.count(LIST)).toBeGreaterThan(lists);
+    expect(after.count(LIST), after.argv.join('\n')).toBe(lists);
   });
 });
 

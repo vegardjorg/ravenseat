@@ -12,7 +12,7 @@
 //
 // Used by: cli/view.mjs, cli/run.mjs, cli/merge.mjs, cli/taskEdit.mjs, cli/tasks.mjs, cli/cost.mjs, cli/cloud.mjs, cli/orchestrator.mjs.
 // Tested in: lib/__tests__/queueNoAgent.test.ts, queueSilent.test.ts, queueLoadLimit.test.ts, queueMigrBlock.test.ts, loadSlots.test.ts,
-//   contextGuard.test.ts and the other tests that spawn queue.mjs.
+//   gitShare.test.ts, contextGuard.test.ts and the other tests that spawn queue.mjs.
 // =============================================================
 
 import fs from 'node:fs';
@@ -442,9 +442,76 @@ export function deliveryWarning({ update = false } = {}) {
     return [];
   }
 }
+// ---- One git answer per question (GIT-SHARE-1) ----
+// The checks below ask for the same worktree list and the same last commit several times in one command, and each ask
+// is a new process. An answer is shared only while the ref files it came from are unchanged, so no caller has to say
+// that it moved a ref: a commit, a switch or a worktree added by any step (or another session) is seen by itself.
+// In memory only: gone when the command ends.
+/**
+ * What the answer to `args` depends on, read from the repository's own files; null when that is not known (another
+ * question, a git variable that moves the repository, no .git in `root`, a reftable repo, a file that cannot be read).
+ * The worktree list: every worktree's HEAD and folder. The sha of a worktree's branch is not in it, so a shared list is
+ * right about paths and branches (all these checks use), not about `head`.
+ */
+function gitMark(root, args) {
+  const list = args.join(' ') === 'worktree list --porcelain';
+  const ref = args[0] === 'log' && args[1] === '-1' && args[2] === '--format=%ct' && args[4] === '--' && args.length === 5 ? args[3] : null;
+  if (!list && !ref?.startsWith('refs/heads/')) return null;
+  const text = (...p) => fs.readFileSync(path.join(...p), 'utf8');
+  /** `fn()`, or `other` when the file or folder is not there; any other error goes up (then git is asked). */
+  const orMissing = (fn, other) => {
+    try {
+      return fn();
+    } catch (e) {
+      if (e?.code === 'ENOENT') return other;
+      throw e;
+    }
+  };
+  try {
+    if (require('./lib/gitHead.js').GIT_ENV.some((k) => process.env[k])) return null;
+    let gitDir = path.join(root, '.git');
+    if (fs.statSync(gitDir).isFile()) gitDir = path.resolve(root, text(gitDir).replace(/^gitdir: /, '').trim());
+    const common = path.resolve(gitDir, orMissing(() => text(gitDir, 'commondir').trim(), '.'));
+    if (fs.existsSync(path.join(common, 'reftable'))) return null;
+    if (list) {
+      const dir = path.join(common, 'worktrees');
+      const names = orMissing(() => fs.readdirSync(dir), []).sort();
+      return JSON.stringify([text(common, 'HEAD'), ...names.map((n) => [n, text(dir, n, 'HEAD'), text(dir, n, 'gitdir')])]);
+    }
+    const loose = orMissing(() => text(common, ref).trim(), null);
+    if (loose != null) return /^[0-9a-f]{40,64}$/.test(loose) ? loose : null;
+    const packed = fs.statSync(path.join(common, 'packed-refs'), { bigint: true });
+    return `packed ${packed.ino} ${packed.size} ${packed.mtimeNs}`;
+  } catch {
+    return null; // error-ignored: not sure, so git is asked
+  }
+}
+/**
+ * `git` (as gitRead: args to stdout, null on failure) for the repository in `root`, asked once per question while its
+ * mark stands (gitMark, taken before git runs). A failed call is never kept.
+ * @param {(args: string[]) => string|null} git
+ * @param {string} root
+ */
+export function shareGit(git, root) {
+  const kept = new Map();
+  return (args) => {
+    const mark = gitMark(root, args);
+    if (mark == null) return git(args);
+    const key = args.join('\0');
+    const hit = kept.get(key);
+    if (hit?.mark === mark) return hit.out;
+    const out = git(args);
+    if (out == null) kept.delete(key);
+    else kept.set(key, { mark, out });
+    return out;
+  };
+}
+let gitSharer = null;
+/** gitRead for the checks in this file, shared within the command. */
+const gitShared = (args) => (gitSharer ??= shareGit(gitRead, GIT_ROOT))(args);
 /** The time of the newest commit on a task's branch in ms, or null. */
 function lastCommitMs(o) {
-  const s = String(gitRead(['log', '-1', '--format=%ct', `refs/heads/${o.branch}`, '--']) ?? '').trim();
+  const s = String(gitShared(['log', '-1', '--format=%ct', `refs/heads/${o.branch}`, '--']) ?? '').trim();
   return /^\d+$/.test(s) ? Number(s) * 1000 : null;
 }
 /**
@@ -455,7 +522,7 @@ function lastCommitMs(o) {
  */
 export function findWithoutAgent(queue) {
   try {
-    const worktreeBranches = new Set(G.readWorktrees(gitRead).map((w) => w.branch).filter(Boolean));
+    const worktreeBranches = new Set(G.readWorktrees(gitShared).map((w) => w.branch).filter(Boolean));
     return L.noAgentTracks(queue, {
       worktreeBranches,
       reportOf: (o) => trackReport(o).report,
@@ -476,14 +543,14 @@ export function findWithoutAgent(queue) {
 export function activityFor(queue, o) {
   try {
     const ACT = require('./lib/trackActivity.js');
-    const worktrees = G.readWorktrees(gitRead).filter((w) => w.branch);
+    const worktrees = G.readWorktrees(gitShared).filter((w) => w.branch);
     return ACT.lastActivity({
       branch: o.branch,
       worktree: worktrees.find((w) => w.branch === o.branch)?.path ?? null,
       trackDirs: trackRoots(o).map((r) => path.join(r, o.id)),
       agents: ACT.agentsByTask(readTimeLog({ from: activeFrom([o]) }), [o.id]).get(o.id) ?? null,
       findTranscript,
-      git: gitRead,
+      git: gitShared,
     });
   } catch {
     return { ms: null, source: null };
@@ -503,7 +570,7 @@ export function findSilent(queue, { rows = null } = {}) {
   try {
     const limitMin = L.silentMinFor(queue);
     if (!(limitMin > 0)) return [];
-    const worktrees = G.readWorktrees(gitRead).filter((w) => w.branch);
+    const worktrees = G.readWorktrees(gitShared).filter((w) => w.branch);
     const worktreeBranches = new Set(worktrees.map((w) => w.branch));
     const candidates = L.silentCandidates(queue, worktreeBranches);
     if (!candidates.length) return [];
@@ -522,7 +589,7 @@ export function findSilent(queue, { rows = null } = {}) {
         trackDirs: trackRoots(o).map((r) => path.join(r, o.id)),
         agents: agents.get(o.id) ?? null,
         findTranscript,
-        git: gitRead,
+        git: gitShared,
         freshMs,
       }).ms;
     }
@@ -596,7 +663,7 @@ export function findSpinning(queue, { silent = [], rows = null } = {}) {
     const SP = require('./lib/trackSpin.js');
     const limitMin = SP.spinMinFor(queue);
     if (!(limitMin > 0)) return [];
-    const worktreeBranches = new Set(G.readWorktrees(gitRead).map((w) => w.branch).filter(Boolean));
+    const worktreeBranches = new Set(G.readWorktrees(gitShared).map((w) => w.branch).filter(Boolean));
     const candidates = L.silentCandidates(queue, worktreeBranches);
     if (!candidates.length) return [];
     const ACT = require('./lib/trackActivity.js');
