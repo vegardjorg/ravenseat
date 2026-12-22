@@ -615,7 +615,7 @@ export function usageFlags(text) {
   let own = '';
   let at = 0;
   for (const m of code.matchAll(GIT_CALL)) {
-    if (m.index < at) continue;
+    if (m.index < at || bare[m.index] === ' ') continue; // blanked: the words "git(" in a comment or a string
     own += code.slice(at, m.index);
     at = closeOf(bare, m.index + m[0].length) + 1;
   }
