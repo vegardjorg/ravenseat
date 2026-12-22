@@ -288,6 +288,12 @@ function launchedOutput(attempt, { clients = null, readText = (f) => fs.readFile
   }
 }
 
+/** A time in ms, -Infinity (before everything) when it is missing or no date. */
+function msOf(time) {
+  const ms = Date.parse(time ?? '');
+  return Number.isFinite(ms) ? ms : -Infinity;
+}
+
 /** The event readers of the clients whose launched runs write an output file (static paths, so test-changed follows them). */
 const EVENT_READERS = {
   codex: () => require('./clients/codex/events.js'),
@@ -334,11 +340,11 @@ function launchedRows(
       const events = eventsOf(adapter.id);
       const { state } = require('./clientLaunch.js').foldEvents(events, readText(file), x.id ?? 'a0');
       if (!state.session) continue;
-      const from = Date.parse(x.reserved ?? '');
-      const startMs = Math.max(...[from, Date.parse(x.launched.at ?? '')].filter(Number.isFinite));
+      const from = msOf(x.reserved);
+      const startMs = Math.max(from, msOf(x.launched.at));
       if (!Number.isFinite(startMs)) continue;
       const track = AT.labelFor(o.id, x.round);
-      const since = (r) => !Number.isFinite(from) || Date.parse(r.time ?? '') >= from;
+      const since = (r) => msOf(r.time) >= from;
       const has = (event) =>
         (rows ?? []).some(
           (r) => r?.event === event && r.agent_id === state.session && r.track === track && r.client === adapter.id && since(r),
