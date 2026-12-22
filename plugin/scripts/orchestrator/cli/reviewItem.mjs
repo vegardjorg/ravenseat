@@ -138,13 +138,15 @@ function deltaReports(id, reports) {
 export function closingReports(o, reports) {
   const { sha, round } = RI.gateOf(o);
   if (!sha || !Number.isInteger(round)) return [];
-  const list = (reports ?? []).filter((r) => r?.type);
-  const at = new Map(list.map((r) => [r, Date.parse(r.time)]));
+  const timed = (reports ?? []).filter((r) => r?.type).map((r) => {
+    const at = Date.parse(r.time);
+    return { r, at: Number.isFinite(at) ? at : null };
+  });
   const out = [];
-  for (const type of new Set(list.map((r) => r.type))) {
-    const mine = list.filter((r) => r.type === type);
-    if (!mine.every((r) => Number.isFinite(at.get(r)))) continue;
-    mine.sort((p, q) => at.get(p) - at.get(q));
+  for (const type of new Set(timed.map((x) => x.r.type))) {
+    const ofType = timed.filter((x) => x.r.type === type);
+    if (ofType.some((x) => x.at === null)) continue;
+    const mine = ofType.sort((p, q) => p.at - q.at).map((x) => x.r);
     const bound = mine.filter((r) => r.bound?.sha === sha && r.bound.round === round);
     const pick = bound.filter((r) => !r.file).at(-1) ?? bound.at(-1);
     if (pick && pick === mine.filter((r) => pick.file || !r.file).at(-1)) out.push(pick);
