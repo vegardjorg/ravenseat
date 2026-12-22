@@ -2,7 +2,7 @@
 // hostAuditFix.test.ts (HOST-AUDIT-FIX-1): under a non-Claude host (RAVENSEAT_HOST) the Claude hooks read their own
 // transcripts as Claude, a Claude mission keeps the Claude addendum, contextGuard never calls hook answers a client does
 // not declare, and a fix round never continues an agent whose session it cannot read. No process here; the hook entries
-// are run in hostAuditFix.e2e.test.ts.
+// are run in costLink.test.ts.
 // =============================================================
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
