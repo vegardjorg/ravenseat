@@ -284,4 +284,4 @@ const ACK_REMIND_LINE =
   'message, write no separate line saying it was received. Only when you cannot answer yet, start with one short line ' +
   'of what happens and when, once, before or with your first tool call.';
 
-module.exports = { QUEUED_MAX_MS, ownerPending, isQueueStep, isQueueAgent, denyReason, ackReason, ackMode, ACK_REMIND_LINE, OWNER_FIRST_LINE, SAME_MESSAGE_LINE };
+module.exports = { QUEUED_MAX_MS, takeQueued, ownerPending, isQueueStep, isQueueAgent, denyReason, ackReason, ackMode, ACK_REMIND_LINE, OWNER_FIRST_LINE, SAME_MESSAGE_LINE };
