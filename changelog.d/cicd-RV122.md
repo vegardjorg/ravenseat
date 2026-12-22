@@ -1,0 +1,1 @@
+Changed: the board's start line says when a stored board key was deleted because the key setting is session or off, and stopping a gate run also ends a process its command left behind (macOS and Linux).
