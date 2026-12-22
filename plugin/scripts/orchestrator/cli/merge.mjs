@@ -46,7 +46,7 @@ import { registerReviewItems, reviewReports } from './reviewItem.mjs';
 import { receiveIntake, receivePackage } from './merge/receive.mjs';
 import { catalogRulesFor, receiveEvidence } from './merge/receiveChecks.mjs';
 import { receiveRecord } from './merge/receiveRecord.mjs';
-import { fastForward, mergeChecks } from './merge/mergeChecks.mjs';
+import { fastForward, mergeChecks, receiveRunningStop } from './merge/mergeChecks.mjs';
 import { mergeSteps, stagingCopy } from './merge/mergeSteps.mjs';
 import { afterMerge, qaAfterMergeStep, tidyAfterMerge } from './merge/afterMerge.mjs';
 import { GE_MODE, stopOnDrift, trackEvidenceQuery, trackGates } from './merge/evidence.mjs';
@@ -68,6 +68,8 @@ export function cmdReceive() {
   const evidence = receiveEvidence(intake);
   const pkg = receivePackage({ ...intake, ...evidence });
   receiveRecord({ ...intake, ...evidence, ...pkg });
+  // MERGE-RECEIVE-RUNNING-1: said once, last: before the record a later check can still add a reviewer.
+  if (pkg.lightSkipped) console.log(pkg.lightSkipped);
 }
 
 /** `ravenseat merge` (the usage is at the top of queue.mjs). */
@@ -291,7 +293,8 @@ function ownerRowsStop(id, { write, queue = null }) {
 function batchFacts(o, tasks, { register, shared = batchShared() }) {
   const branch = o.branch ?? branchFor(o.id);
   const tip = gitOut(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]);
-  const f = { branch, tip, identityStop: shared.identityStop };
+  // MERGE-RECEIVE-RUNNING-1: a live receive stops the task as early as the identity does (eligibility gives the text).
+  const f = { branch, tip, identityStop: shared.identityStop ?? receiveRunningStop(o.id) };
   if (!tip) return f;
   f.ahead = Number(gitOut(['rev-list', '--count', `refs/heads/${BASE}..${tip}`]) ?? 0);
   f.blockCode = L.openBlockOf(o)?.code ?? null;
