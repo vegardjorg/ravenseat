@@ -336,11 +336,14 @@ export function cmdWait() {
   const base = W.snapshot(queue, { since });
   // AUD-B2-2 (9b): a waiter back from a sleep past BEAT_STALE_MS may find its lock taken over by a newer `wait`: it then
   // stops (one line), never overwrites the new waiter's heartbeat, and never wakes the session a second time.
-  // SLEEP-GAP-1: a late beat means the machine slept. Noted before the beat is written and before any track is called
-  // silent; the next command says it (a waiter's output wakes the session).
+  // SLEEP-GAP-1: after a late beat the machine may have slept. Judged before the beat is written and before any track is
+  // called silent, and twice more, since the system can log the wake a moment later; the next command says it (a waiter's
+  // output wakes the session).
   const watch = require('./lib/sleepGap.js').watcher({ everyMs: BEAT_MS });
+  let looks = 0;
   const noteSleep = () => {
-    if (watch()) require('./lib/stuckPiggyback.js').noteSleep({ folder: FOLDER, cfg: CONFIG, say: false });
+    if (watch()) looks = 3;
+    if (looks > 0 && looks--) require('./lib/stuckPiggyback.js').noteSleep({ folder: FOLDER, cfg: CONFIG, say: false });
   };
   const beat = () => {
     noteSleep();

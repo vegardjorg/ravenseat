@@ -30,6 +30,15 @@ const HOUR = 60 * MIN;
 const AWAKE = () => [];
 const ASLEEP = () => [GAP];
 const UNKNOWN = () => null;
+/** A late timer of process 2 over the whole night, as the ledger holds it. */
+const LATE = { ...GAP, pid: 2 };
+
+/** The Windows event log as wevtutil prints it: seven decimals in the seconds, and the fields of the exit event. */
+const event = (id: number, time: number, data: Record<string, unknown> = {}) =>
+  `<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='P'/><EventID>${id}</EventID>` +
+  `<TimeCreated SystemTime='${iso(time).replace('Z', '1234Z')}'/></System><EventData>` +
+  `${Object.entries(data).map(([k, v]) => `<Data Name='${k}'>${v}</Data>`).join('')}</EventData></Event>`;
+const windows = (...events: string[]) => (from = START) => SG.osSleeps({ from, platform: 'win32', exec: () => events.join('\r\n') });
 
 let dir: string;
 beforeEach(() => {
@@ -44,7 +53,7 @@ const at = (name: string, t: number, text = '{}') => {
   fs.writeFileSync(path.join(dir, name), text);
   fs.utimesSync(path.join(dir, name), t / 1000, t / 1000);
 };
-const piggyback = (memory: Any, sleep: Any) => {
+const piggyback = (memory: Any, sleep: Any, status = 'running') => {
   const store: Any = { memory };
   const run = (now: number): string[] =>
     PB.run({
@@ -54,7 +63,7 @@ const piggyback = (memory: Any, sleep: Any) => {
       lock: null,
       read: () => store.memory,
       write: (_f: string, m: Any) => (store.memory = m),
-      gather: () => ({}),
+      gather: () => ({ tasks: [{ id: 'A', status }] }),
       sleep,
     }).lines;
   return { store, run };
@@ -74,26 +83,41 @@ describe('criterion 1: nothing at all wrote', () => {
     expect(SG.check(night({ marks: [START], now: END })).memory.sleep_gaps).toMatchObject([GAP]);
   });
 
-  it('only the part of the recorded sleep inside the quiet stretch counts', () => {
+  it('a recorded sleep starts at the last write of its first 5 min, and one that ends after now does not count', () => {
     const recorded = () => [{ start: START - 5 * MIN, end: START + 40 * MIN }, { start: END + MIN, end: NOW + HOUR }];
     const r = SG.check(night({ recorded }));
     expect(r.line).toMatch(/\(40 min\)/);
     expect(r.memory.sleep_gaps).toEqual([{ start: iso(START), end: iso(START + 40 * MIN), said: true }]);
   });
 
-  it('no record that can be read: one line as information, and nothing is taken off', () => {
-    const r = SG.check(night({ recorded: UNKNOWN }));
-    expect(r.line).toMatch(/^QUIET: the queue wrote nothing from .* \(1 h 42 min\): the machine may have slept\./);
-    expect(r.memory.sleep_gaps).toBeUndefined();
-    expect(SG.check(night({ memory: r.memory, now: NOW + 6 * MIN, recorded: UNKNOWN })).line).toBe(null);
+  it('no record that can be read: one line as information while a task is active, and nothing is taken off', () => {
+    const quiet = (minutes: number, status?: string) => {
+      const memory = { sleep_seen_at: iso(NOW - (minutes + 1) * MIN) };
+      at('queue.json', NOW - minutes * MIN);
+      const p = piggyback(memory, withRecord(UNKNOWN), status);
+      const lines = p.run(NOW);
+      expect(p.store.memory.sleep_gaps).toBeUndefined();
+      expect(p.run(NOW + 6 * MIN)).toEqual([]);
+      return lines;
+    };
+    expect(quiet(102)).toEqual([expect.stringMatching(/^QUIET: the queue wrote nothing from .* \(1 h 42 min\): the machine may have slept\./)]);
+    // Nothing active, or not longer than the pulse interval (30 min): silence is normal.
+    expect(quiet(102, 'waiting')).toEqual([]);
+    expect(quiet(29)).toEqual([]);
+    // The pulse says the same line (noteSleep, on the real stuck-sweep.json).
+    at('stuck-sweep.json', NOW - 103 * MIN, JSON.stringify({ sleep_seen_at: iso(NOW - 103 * MIN) }));
+    at('queue.json', NOW - 102 * MIN);
+    const env = { QUEUE_GATE_QUEUE_DIR: path.join(dir, 'gate') };
+    const line = PB.noteSleep({ folder: dir, env, now: NOW, lock: null, tasks: [{ id: 'A', status: 'running' }], checkFiles: withRecord(UNKNOWN) });
+    expect(line).toMatch(/^QUIET: .* \(1 h 42 min\)/);
   });
 
-  it('a late timer alone is enough, also for a stretch under the quiet limit', () => {
-    const late = [{ start: iso(END - 20 * MIN), end: iso(END) }];
-    const r = SG.check(night({ marks: [END - 20 * MIN, END], late, recorded: AWAKE }));
+  it('with no record a late timer is enough, also for a stretch under the quiet limit', () => {
+    const late = [{ start: iso(END - 20 * MIN), end: iso(END), pid: 2 }];
+    const r = SG.check(night({ marks: [END - 20 * MIN, END], late, recorded: UNKNOWN }));
     expect(r.line).toMatch(/\(20 min\)/);
     // Under 15 min: no line, but the time is still no silence.
-    const nap = SG.check(night({ recorded: AWAKE, marks: [END - 8 * MIN, END], late: [{ start: iso(END - 8 * MIN), end: iso(END) }] }));
+    const nap = SG.check(night({ recorded: UNKNOWN, marks: [END - 8 * MIN, END], late: [{ start: iso(END - 8 * MIN), end: iso(END), pid: 2 }] }));
     expect(nap.line).toBe(null);
     expect(SG.sleptIn(nap.memory, START, NOW)).toBe(8 * MIN);
   });
@@ -114,9 +138,20 @@ describe('criterion 1: nothing at all wrote', () => {
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatch(/^SLEEP: .*\(1 h 42 min\)/);
     expect(run(NOW + 6 * MIN)).toEqual([]);
-    // The ledger is proof on its own, whatever the system says.
+    // With no record to read the ledger is the proof.
     SG.record({ start: START, end: END }, path.join(dir, 'gate'));
-    expect(piggyback(memory, withRecord(AWAKE)).run(NOW)).toEqual(lines);
+    fs.utimesSync(path.join(dir, 'gate'), END / 1000, END / 1000); // the real clock is another day
+    expect(piggyback(memory, withRecord(UNKNOWN)).run(NOW)).toEqual(lines);
+  });
+
+  it('a standby that is not over in the log yet is judged at the next check, not as awake', () => {
+    const waking = SG.check(night({ now: END, late: [LATE], recorded: windows(event(506, START)) }));
+    expect(waking.memory.sleep_gaps).toBeUndefined();
+    const next = SG.check(night({ memory: waking.memory, late: [LATE], recorded: windows(event(507, END, { SleepEntered: true }), event(506, START)) }));
+    expect(next.memory.sleep_gaps).toMatchObject([GAP]);
+    // A standby that never got an end (a crash) and writes after it: judged, and no proof.
+    const crash = SG.check(night({ marks: [START, START + 50 * MIN, END], recorded: windows(event(506, START)) }));
+    expect(crash.memory).toEqual({ sleep_seen_at: iso(NOW) });
   });
 });
 
@@ -125,7 +160,45 @@ describe('criterion 2: a heartbeat went on', () => {
     expect(SG.check(night({ recorded: AWAKE })).line).toBe(null);
     expect(SG.check(night({ recorded: AWAKE, marks: [START, START + 50 * MIN, END] })).line).toBe(null);
     // A late timer while another process wrote was only a busy process.
-    expect(SG.check(night({ recorded: AWAKE, late: [GAP], marks: [START, START + 50 * MIN, END] })).memory.sleep_gaps).toBeUndefined();
+    expect(SG.check(night({ recorded: UNKNOWN, late: [LATE], marks: [START, START + 50 * MIN, END] })).memory.sleep_gaps).toBeUndefined();
+  });
+
+  it('the system record alone decides when it can be read: a late timer adds nothing', () => {
+    expect(SG.check(night({ recorded: AWAKE, late: [LATE] })).memory.sleep_gaps).toBeUndefined();
+  });
+
+  it('standby with writes 3 h in: the machine ran, so none of it is sleep', () => {
+    const exit = event(507, START + 10 * HOUR, { SleepEntered: true, SleepDurationInUs: 9 * HOUR * 1000 });
+    const standby = (marks: number[]) => SG.check(night({ now: START + 10 * HOUR + MIN, marks, recorded: windows(exit, event(506, START)) })).memory.sleep_gaps;
+    expect(standby([START, START + 3 * HOUR])).toBeUndefined();
+    // A write in the first 5 min is the machine on its way to sleep, and never more than the recorded duration.
+    expect(standby([START + 4 * MIN])).toMatchObject([{ start: iso(START + 4 * MIN), end: iso(START + 9 * HOUR + 4 * MIN) }]);
+  });
+
+  it('screen off and awake (SleepEntered=false) with a hung track: the limits come as without the sleep check', () => {
+    at('queue.json', START);
+    const memory = { heartbeat: iso(START - MIN), sleep_seen_at: iso(START - MIN) };
+    const without = piggyback(memory, (x: Any) => ({ memory: x.memory, line: null })).run(NOW);
+    expect(without).toEqual([expect.stringMatching(/^PULSE STOPPED/)]);
+    for (const data of [{ SleepEntered: false, AudioPlaying: true }, {}, { SleepEntered: true, SleepDurationInUs: '' }]) {
+      const p = piggyback(memory, withRecord(windows(event(507, END, data), event(506, START))));
+      expect(p.run(NOW)).toEqual(without);
+      expect(p.store.memory.sleep_gaps).toBeUndefined();
+    }
+  });
+
+  it('one paused gate process while `ravenseat wait` beats on: no sleep', () => {
+    const wait = { pid: 1, started: START - HOUR, beat: END + 10_000 };
+    const gate = { pid: 2, started: START - HOUR, beat: END };
+    const gaps = (late: Any[], beats: Any[] = [wait, gate]) => SG.check(night({ recorded: UNKNOWN, beats, late })).memory.sleep_gaps;
+    expect(gaps([LATE])).toBeUndefined();
+    expect(gaps([LATE, { ...GAP, pid: 1 }])).toMatchObject([GAP]);
+    // Another process that started inside the stretch, and a row that does not say whose it is.
+    expect(gaps([LATE], [gate, { pid: 3, started: START + 50 * MIN, beat: END }])).toBeUndefined();
+    expect(gaps([GAP], [])).toBeUndefined();
+    // Its own slot is as stuck as without the sleep check: the note of a late timer in the slot is no proof.
+    const holder = { pid: 2, started: iso(START), stuckSec: 1200 };
+    expect(GQ.stuckReason(holder, { slept: [GAP] }, { now: END, slept: () => [] })).toMatch(/for 102 min/);
   });
 
   it('a hung track and a dead pulse on a machine that is awake: PULSE STOPPED and SILENT come as without the sleep check', () => {
@@ -149,21 +222,21 @@ describe('criterion 2: a heartbeat went on', () => {
 
   it('a stretch that was judged is not judged again, and the system is asked once per stretch', () => {
     let asked = 0;
-    const recorded = () => (asked++, []);
-    const first = SG.check(night({ recorded, late: [GAP], marks: [START, START + 50 * MIN, END] }));
+    const recorded = () => (asked++, null);
+    const first = SG.check(night({ recorded, late: [LATE], marks: [START, START + 50 * MIN, END] }));
     expect(asked).toBe(1);
     // The mark that spoke against it is gone (written over): still no sleep, and no new question.
-    const again = SG.check(night({ recorded, late: [GAP], marks: [START, END], memory: first.memory, now: NOW + 6 * MIN }));
+    const again = SG.check(night({ recorded, late: [LATE], marks: [START, END], memory: first.memory, now: NOW + 6 * MIN }));
     expect(again.memory.sleep_gaps).toBeUndefined();
     expect(asked).toBe(1);
   });
 
   it('a live heartbeat that shows only its last beat went on, unless its own timer was late', () => {
-    const beats = [{ started: START - HOUR, beat: END + 10_000 }];
+    const beats = [{ pid: 2, started: START - HOUR, beat: END + 10_000 }];
     expect(SG.check(night({ beats })).line).toBe(null);
-    expect(SG.check(night({ beats, late: [GAP] })).line).toMatch(/^SLEEP:/);
+    expect(SG.check(night({ beats, late: [LATE] })).line).toMatch(/^SLEEP:/);
     // Not yet back after the sleep: its last beat is from before.
-    expect(SG.check(night({ beats: [{ started: START - HOUR, beat: START }] })).line).toMatch(/^SLEEP:/);
+    expect(SG.check(night({ beats: [{ pid: 2, started: START - HOUR, beat: START }] })).line).toMatch(/^SLEEP:/);
   });
 
   it('no check before this one: the file times do not show a quiet stretch', () => {
@@ -174,15 +247,16 @@ describe('criterion 2: a heartbeat went on', () => {
     const holder = { pid: 7, started: iso(START), stuckSec: 1200 };
     const today = 'STUCK: pid 7 is alive but has had no output and no child CPU for 102 min';
     expect(GQ.stuckReason(holder, null, { now: END })).toBe(today);
-    expect(GQ.stuckReason(holder, { slept: [] }, { now: END })).toBe(today);
+    expect(GQ.stuckReason(holder, null, { now: END, slept: () => [] })).toBe(today);
   });
 });
 
 describe('criterion 3: the time asleep does not count', () => {
   it('towards the no-progress limit of a run', () => {
     const holder = { pid: 7, started: iso(START - MIN), stuckSec: 1200 };
-    expect(GQ.stuckReason(holder, { slept: [GAP] }, { now: END + 18 * MIN })).toBe(null);
-    expect(GQ.stuckReason(holder, { slept: [GAP] }, { now: END + 24 * MIN })).toMatch(/no child CPU for 25 min/);
+    const slept = () => [GAP];
+    expect(GQ.stuckReason(holder, null, { now: END + 18 * MIN, slept })).toBe(null);
+    expect(GQ.stuckReason(holder, null, { now: END + 24 * MIN, slept })).toMatch(/no child CPU for 25 min/);
   });
 
   it('towards the no-output limit of a wait-mode run, already in the piggyback run that finds the sleep', () => {
@@ -217,21 +291,16 @@ describe('criterion 3: the time asleep does not count', () => {
     for (const sign of ['session-ended', 'new-session']) expect(SG.goneAwake({ sign, quietMs }, o)).toBe(true);
   });
 
-  it('a slot holder notes its own late timer in progress.json and in the ledger', async () => {
+  it('a slot holder notes its own late timer in the ledger, with its pid', () => {
     let now = START;
     const got = GQ.tryAcquire({ root: dir, slots: 1, who: { stuckSec: 1200 }, now });
-    const p = GQ.startProgress(got.slot, { timer: false, now: () => now, cpuOf: async () => null });
     const b = GQ.startBeat(got.slot, { timer: false, watch: SG.watcher({ now: () => now, onGap: (g: Any) => SG.record(g, dir) }) });
     now += 30_000;
-    await p.tick();
     b.tick();
     expect(SG.ledger(dir)).toEqual([]);
     now = END;
-    await p.tick();
     b.tick();
-    const slept = [{ start: iso(START + 30_000), end: iso(END) }];
-    expect(GQ.readProgress(got.slot.dir).slept).toEqual(slept);
-    expect(SG.ledger(dir)).toEqual(slept);
+    expect(SG.ledger(dir)).toEqual([{ start: iso(START + 30_000), end: iso(END), pid: process.pid }]);
     GQ.release(got.slot);
   });
 
@@ -330,20 +399,26 @@ describe('criterion 5: the power settings are only read', () => {
 
   it('the record of sleep: modern standby and classic sleep on Windows, the log on macOS, unknown elsewhere', () => {
     calls.length = 0;
-    const event = (id: number, time: number, data = '') =>
-      `<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='P'/><EventID>${id}</EventID><TimeCreated SystemTime='${iso(time).replace('Z', '1234Z')}'/></System><EventData>${data}</EventData></Event>`;
-    const classic = `<Data Name='SleepTime'>${iso(START - 5 * HOUR)}</Data><Data Name='WakeTime'>${iso(START - 4 * HOUR)}</Data>`;
-    // Newest first. An enter with no exit, before a crash or not over yet, proves nothing.
-    const log = [event(506, NOW), event(507, END), event(506, START), event(506, START - HOUR), event(1, START - 4 * HOUR, classic)].join('\r\n');
+    const classic = { SleepTime: iso(START - 5 * HOUR), WakeTime: iso(START - 4 * HOUR) };
+    const exit = { SleepEntered: true, SleepDurationInUs: HOUR * 1000 };
+    // Newest first. An enter with no exit before it is a crash; the newest one may not be over yet.
+    const log = [event(506, NOW), event(507, END, exit), event(506, START), event(506, START - HOUR), event(1, START - 4 * HOUR, classic)].join('\r\n');
+    expect(log).toContain("SystemTime='2026-12-22T07:14:26.0001234Z'");
     const read = (platform: string, exec: Any) => SG.osSleeps({ from: START, platform, exec });
-    expect(read('win32', fake({ 'qe System': log }))).toEqual([{ start: START, end: END }, { start: START - 5 * HOUR, end: START - 4 * HOUR }]);
+    expect(read('win32', fake({ 'qe System': log }))).toEqual([
+      { start: START, end: END, maxMs: HOUR },
+      { start: NOW, open: true },
+      { start: START - 5 * HOUR, end: START - 4 * HOUR },
+    ]);
     expect(read('win32', fake({ 'qe System': '' }))).toEqual([]);
     const mac = [
       '2026-12-22 06:32:13 +0100 Sleep               \tEntering Sleep state due to \'Clamshell Sleep\'',
-      '2026-12-22 06:40:00 +0100 Assertions          \tPID 1(powerd) Created',
+      '2026-12-22 06:32:14 +0100 Wake Requests       \t[process=powerd request=SleepService]',
       '2026-12-22 08:14:26 +0100 DarkWake            \tDarkWake from Deep Idle',
     ].join('\n');
     expect(read('darwin', fake({ '-g log': mac }))).toEqual([{ start: START, end: END }]);
+    // Rows of a form that is not known: unknown, not awake.
+    expect(read('darwin', fake({ '-g log': '22.12.2026 06:32 Sleep\n' }))).toBe(null);
     expect(read('linux', fake({}))).toBe(null);
     // failure path: a command that fails or is too slow is unknown, not awake
     for (const platform of ['win32', 'darwin']) expect(read(platform, fake({}))).toBe(null);

@@ -7,15 +7,15 @@
 // looked for a lock that did not exist. Nothing can stop a closed lid, but the queue can say what happened.
 //
 // The rule: time is taken off a limit only with PROOF of sleep, never from silence alone (a hung track on a machine that
-// is awake is silent too). The proof is one of:
-//   - a late timer: a process that beats every 30 s (a gate slot, `ravenseat wait`) and finds its own last beat over
-//     BEAT_GAP_MS ago stood still. It appends the stretch to the ledger, a file in the machine's gate queue folder (sleep
-//     is the machine's, not a project's). watcher(), record(), ledger();
-//   - the operating system's record of sleep and wake (osSleeps), read once when the data folder and the time log have
-//     been quiet for SAY_MS. Only the part of the record inside the quiet stretch counts.
-// A mark inside a stretch, or a live heartbeat that went on, means the machine was awake. A quiet stretch the system says
-// nothing about gets one line as information, and nothing is taken off. check() puts a proven stretch once into
-// stuck-sweep.json (sleep_gaps); the limits read only those.
+// is awake is silent too). In this order:
+//   1. The operating system's record of sleep and wake (osSleeps), read once when the data folder and the time log have
+//      been quiet for SAY_MS or a late timer was noted. When it can be read it alone decides.
+//   2. No record to read: a late timer. A process that beats every 30 s (a gate slot, `ravenseat wait`) and finds its own
+//      last beat over BEAT_GAP_MS ago stood still. It appends the stretch and its pid to the ledger, a file in the
+//      machine's gate queue folder (sleep is the machine's, not a project's). watcher(), record(), ledger().
+// Anything another process wrote inside the stretch means the machine was awake: then none of it counts (ranIn). With no
+// proof a quiet stretch gets at most one line as information, and nothing is taken off. check() puts a proven stretch
+// once into stuck-sweep.json (sleep_gaps); the limits read only those.
 //
 // Every command only reads (powercfg /query, Get-CimInstance, wevtutil qe, pmset -g, gsettings get). Nothing here changes
 // a power setting. Every reader fails quiet: no reading, no warning and no proof; a clock that jumped backwards, no stretch.
@@ -36,7 +36,9 @@ const BEAT_GAP_MS = 5 * MIN;
 const SAY_MS = 15 * MIN;
 /** A mark this close to an end of a stretch belongs to that end (the timers of one machine wake up seconds apart). */
 const EDGE_MS = MIN;
-/** How far back the first check and the system record look, and how many proven stretches are kept. */
+/** Windows notes the start of standby up to this long before the processes stop: a write after it means they ran on. */
+const ENTER_MS = 5 * MIN;
+/** How far back the system record is read, and how many proven stretches are kept. */
 const LOOK_BACK_MS = 24 * 60 * MIN;
 const KEEP = 20;
 const TAIL_BYTES = 256 * 1024;
@@ -68,14 +70,9 @@ function overlapMs(gaps, from, to) {
   return total;
 }
 
-/**
- * The stretches of at least SAY_MS between two marks (times in ms) in from..now. A mark after `now`, or `from` after
- * `now`, means the clock jumped backwards: none, since no length can be trusted.
- */
-function quietGaps(marks, { from, now }) {
-  const all = [...marks, from];
-  if (all.some((t) => t > now + EDGE_MS)) return [];
-  const times = [...all.filter((t) => t <= now && t >= from), now].sort((a, b) => a - b);
+/** The stretches of at least SAY_MS between two marks (times in ms) in from..now. */
+function quietGaps(marks, from, now) {
+  const times = [...marks.filter((t) => t <= now && t >= from), now].sort((a, b) => a - b);
   const out = [];
   for (let i = 1; i < times.length; i++) if (times[i] - times[i - 1] >= SAY_MS) out.push({ start: times[i - 1], end: times[i] });
   return out;
@@ -97,50 +94,78 @@ const sleepLine = (g) =>
   `SLEEP: nothing wrote from ${span(g)}: the machine was probably asleep, not stuck. That time does not count as silence. ` +
   'To keep it awake, see "keep a laptop awake" in plugin/docs/faq.md.';
 
-/** The line for a quiet stretch with no system record to read: information only. */
-const quietLine = (g) =>
-  `QUIET: the queue wrote nothing from ${span(g)}: the machine may have slept. ` +
-  'No record of sleep could be read, so that time still counts as silence.';
+/**
+ * The line for check()'s `quiet` stretch (no proof and no record to read): information only. null when it is not longer
+ * than the pulse interval or no task is active, since silence is normal then.
+ */
+function quietLine(g, { tasks, everyMin }) {
+  if (!g || g.end - g.start <= everyMin * MIN) return null;
+  if (!(tasks ?? []).some((o) => ['running', 'review', 'picked'].includes(o?.status))) return null;
+  return `QUIET: the queue wrote nothing from ${span(g)}: the machine may have slept. No record of sleep could be read, so that time still counts as silence.`;
+}
+
+/**
+ * The stretches that are proven to be sleep since `seen`, by the order in the header.
+ * @returns {{ proven: object[], quiet: object|null, wait?: boolean }} quiet: the newest quiet stretch when there was no
+ *   record to read and nothing proven; wait: a standby is not over in the log yet, so judge at the next check
+ */
+function proof({ seen, now, marks, late, beats, recorded }) {
+  const none = { proven: [], quiet: null };
+  // `seen` is a mark too: the last check ran then. A mark after now: the clock jumped backwards, no length can be trusted.
+  const all = [...marks, ...beats.map((b) => b.beat), seen].filter(Number.isFinite);
+  if (!Number.isFinite(seen) || all.some((t) => t > now + EDGE_MS)) return none;
+  const rows = late.map((r) => ({ ...norm(r), pid: r?.pid })).filter((r) => valid(r) && Number.isInteger(r.pid));
+  // Did the machine run in g, from `slack` after its start? A write inside it, or a heartbeat (only its last beat is
+  // known) that lived in it and beats after it, unless that process noted a late timer of its own.
+  const wasLate = (pid, g) => rows.some((r) => r.pid === pid && overlapMs([r], g.start, g.end) >= (g.end - g.start) / 2);
+  const ranIn = (g, slack) =>
+    all.some((t) => t > g.start + slack && t < g.end - EDGE_MS) ||
+    beats.some((b) => b.started < g.end - EDGE_MS && b.beat > g.start + slack && !wasLate(b.pid, g));
+  const isNew = (g) => g.end > seen && g.end <= now + EDGE_MS;
+  const fresh = rows.filter(isNew);
+  const gaps = quietGaps(all, seen, now);
+  if (!fresh.length && !gaps.length) return none;
+  const slept = recorded(seen);
+  if (!slept) {
+    const proven = fresh.filter((g) => !ranIn(g, EDGE_MS));
+    return { proven, quiet: proven.length ? null : (gaps.filter((g) => !ranIn(g, EDGE_MS)).at(-1) ?? null) };
+  }
+  if (slept.some((s) => s.open && !ranIn({ start: s.start, end: now }, ENTER_MS))) return { ...none, wait: true };
+  const proven = slept
+    .map((s) => ({ ...norm(s), maxMs: s.maxMs ?? Infinity }))
+    .filter((s) => valid(s) && isNew(s) && !ranIn(s, ENTER_MS))
+    .map((s) => {
+      const start = Math.max(s.start, ...all.filter((t) => t <= s.start + ENTER_MS));
+      return { start, end: Math.min(s.end, start + s.maxMs) };
+    });
+  return { proven: proven.filter(valid), quiet: null };
+}
 
 /**
  * Puts new proven stretches into the memory (stuck-sweep.json) and gives the line of the newest one not said yet.
- * sleep_seen_at is also the memory of what was judged: a stretch that ended before it, proven or not, is not looked at again.
- * @param {{ memory: object, now: number, marks: number[], late?: object[], beats?: { started: number, beat: number }[],
+ * sleep_seen_at is also the memory of what was judged: a stretch that ended before it, proven or not, is not looked at
+ * again, and the first check only sets it (older file times are written over, so they show silence where there was none).
+ * @param {{ memory: object, now: number, marks: number[], late?: object[], beats?: { pid: number, started: number, beat: number }[],
  *   recorded?: (from: number) => object[]|null, say?: boolean }} o
  *   marks: when something wrote; late: the ledger; beats: the live heartbeats; recorded: the system's sleeps since
- *   `from`, null when unknown (called at most once, only for a quiet stretch); say false: note it, and say it later
- * @returns {{ memory: object, line: string|null }} a new memory object
+ *   `from` (osSleeps), called at most once; say false: note it, and say it later
+ * @returns {{ memory: object, line: string|null, quiet: object|null }} a new memory object; quiet: see quietLine
  */
 function check({ memory, now, marks, late = [], beats = [], recorded = () => null, say = true }) {
-  const seen = ms(memory?.sleep_seen_at);
-  const since = Number.isFinite(seen) ? seen : now - LOOK_BACK_MS;
-  const known = (Array.isArray(memory?.sleep_gaps) ? memory.sleep_gaps : []).filter((g) => valid(norm(g)));
-  const all = [...marks, ...beats.map((b) => b.beat)].filter(Number.isFinite);
-  const silent = (g) => !all.some((t) => t > g.start + EDGE_MS && t < g.end - EDGE_MS);
-  const proven = late.map(norm).filter((g) => valid(g) && g.end > since && g.end <= now + EDGE_MS && silent(g));
-  // A heartbeat from before the stretch that beats after it went on all the time, unless its own late timer is noted.
-  const beatWentOn = (g) => beats.some((b) => b.started <= g.start && b.beat > g.start + EDGE_MS);
-  const lateToo = (g) => overlapMs(proven, g.start, g.end) >= (g.end - g.start) / 2;
-  // Only since the last check: older file times are written over, so they show silence where there was none.
-  const quiet = Number.isFinite(seen) ? quietGaps(all, { from: seen, now }).filter((g) => !lateToo(g) && !beatWentOn(g)) : [];
-  const slept = quiet.length ? recorded(quiet[0].start) : [];
-  for (const q of quiet)
-    for (const s of (slept ?? []).map(norm)) proven.push({ start: Math.max(q.start, s.start), end: Math.min(q.end, s.end) });
-  const added = [];
-  for (const g of proven.filter(valid).sort((a, b) => b.end - b.start - (a.end - a.start)))
-    if (overlapMs([...known, ...added], g.start, g.end) === 0) added.push(g);
-  const gaps = [
-    ...known,
-    ...added.map((g) => ({ start: new Date(g.start).toISOString(), end: new Date(g.end).toISOString(), said: g.end - g.start < SAY_MS })),
-  ]
-    .sort((a, b) => ms(a.end) - ms(b.end))
-    .slice(-KEEP);
+  const { proven, quiet, wait } = proof({ seen: ms(memory?.sleep_seen_at), now, marks, late, beats, recorded });
+  if (wait) return { memory, line: null, quiet };
+  const gaps = (Array.isArray(memory?.sleep_gaps) ? memory.sleep_gaps : []).filter((g) => valid(norm(g)));
+  for (const g of proven.sort((a, b) => b.end - b.start - (a.end - a.start)))
+    if (overlapMs(gaps, g.start, g.end) === 0)
+      gaps.push({ start: new Date(g.start).toISOString(), end: new Date(g.end).toISOString(), said: g.end - g.start < SAY_MS });
+  gaps.sort((a, b) => ms(a.end) - ms(b.end)).splice(0, gaps.length - KEEP);
   const open = say ? gaps.filter((g) => !g.said) : [];
   const kept = open.length ? gaps.map((g) => ({ ...g, said: true })) : gaps;
-  let line = null;
-  if (open.length) line = sleepLine(norm(open.at(-1)));
-  else if (say && !slept) line = quietLine(quiet.at(-1));
-  return { memory: { ...memory, sleep_seen_at: new Date(now).toISOString(), ...(kept.length ? { sleep_gaps: kept } : {}) }, line };
+  return {
+    memory: { ...memory, sleep_seen_at: new Date(now).toISOString(), ...(kept.length ? { sleep_gaps: kept } : {}) },
+    line: open.length ? sleepLine(norm(open.at(-1))) : null,
+    quiet,
+  };
 }
 
 // ---- The late timer ------------------------------------------------------------------------------------------------
@@ -159,7 +184,7 @@ function record(gap, dir = machineDir()) {
   if (!dir) return;
   try {
     fs.mkdirSync(dir, { recursive: true });
-    fs.appendFileSync(path.join(dir, LEDGER), `${JSON.stringify({ start: new Date(gap.start).toISOString(), end: new Date(gap.end).toISOString() })}\n`);
+    fs.appendFileSync(path.join(dir, LEDGER), `${JSON.stringify({ start: new Date(gap.start).toISOString(), end: new Date(gap.end).toISOString(), pid: process.pid })}\n`);
   } catch {
     // error-ignored: a stretch that is not noted is left to the system's record
   }
@@ -237,7 +262,7 @@ function liveBeats(folder, { cfg = {}, env = process.env } = {}) {
   const out = [];
   try {
     const h = require('./stateFile.js').parseJson(fs.readFileSync(path.join(folder, 'wait-heartbeat.json'), 'utf8'));
-    out.push({ started: ms(h.startedAt), beat: ms(h.beatAt) });
+    out.push({ pid: h.pid, started: ms(h.startedAt), beat: ms(h.beatAt) });
   } catch {
     // error-ignored: nobody waits
   }
@@ -246,7 +271,7 @@ function liveBeats(folder, { cfg = {}, env = process.env } = {}) {
     for (const lane of GQ.laneRoots(GQ.setupFrom(cfg, env)))
       for (let i = 0; i < lane.slots; i++) {
         const s = GQ.readSlot(path.join(lane.root, `slot-${i}`));
-        if (Number(s.holder?.beatSec) > 0) out.push({ started: ms(s.holder.started), beat: s.mtimeMs });
+        if (Number(s.holder?.beatSec) > 0) out.push({ pid: s.holder.pid, started: ms(s.holder.started), beat: s.mtimeMs });
       }
   }
   return out.filter((b) => Number.isFinite(b.started) && Number.isFinite(b.beat));
@@ -270,6 +295,15 @@ function checkFiles({ folder, memory, now, cfg = {}, env = process.env, say = tr
 /** How long the machine slept in from..to, from the proven stretches of the memory. */
 const sleptIn = (memory, from, to) => overlapMs(memory?.sleep_gaps, from, to);
 
+/** The proven stretches of this project's data folder, for a reader that knows no folder (gateQueue.stuckReason). */
+function provenSleeps() {
+  try {
+    return require('./stuckSweep.js').readMemory(require('./queueConfig.js').dataFolder()).sleep_gaps ?? [];
+  } catch {
+    return []; // error-ignored: no data folder, so nothing is taken off
+  }
+}
+
 /**
  * Is a gone attempt (lib/trackActivity.js goneAttempts) still gone with the slept time off its quiet time? Only for a
  * launched one (launched-dead): a session that ended or was replaced is gone however long the machine slept.
@@ -289,20 +323,23 @@ function execRead(file, args) {
   });
 }
 
-/** The stretches from each enter to the exit after it. An enter with no exit (a crash, or not logged yet) proves nothing. */
+/** The stretches from each enter to the exit after it. An enter before another enter (a crash) proves nothing. */
 function pairs(rows) {
   const out = [];
   let start = null;
   for (const r of rows.filter((x) => Number.isFinite(x.at)).sort((a, b) => a.at - b.at)) {
-    if (!r.enter && start != null) out.push({ start, end: r.at });
+    if (!r.enter && start != null && r.slept !== false) out.push({ start, end: r.at, maxMs: r.maxMs });
     start = r.enter ? r.at : null;
   }
+  if (start != null) out.push({ start, open: true });
   return out;
 }
 
 const SLEEPS = {
   win32({ exec, from }) {
-    // Modern standby: Kernel-Power 506 (enter) and 507 (exit). Classic sleep: Power-Troubleshooter 1 holds both times.
+    // Modern standby: Kernel-Power 506 (enter) and 507 (exit). The screen can be off with the machine awake, so only an
+    // exit with SleepEntered=true counts, and never more than its SleepDurationInUs when that is there.
+    // Classic sleep: Power-Troubleshooter 1 holds both times.
     const query =
       "*[System[((Provider[@Name='Microsoft-Windows-Kernel-Power'] and (EventID=506 or EventID=507)) or " +
       "(Provider[@Name='Microsoft-Windows-Power-Troubleshooter'] and EventID=1)) and " +
@@ -311,24 +348,35 @@ const SLEEPS = {
     const classic = [];
     for (const e of exec('wevtutil', ['qe', 'System', `/q:${query}`, '/f:xml', '/rd:true', '/c:500']).split('</Event>')) {
       const id = /<EventID[^>]*>(\d+)</.exec(e)?.[1];
-      if (id === '1') classic.push({ start: ms(/Name=["']SleepTime["']>([^<]+)</.exec(e)?.[1]), end: ms(/Name=["']WakeTime["']>([^<]+)</.exec(e)?.[1]) });
-      else if (id) standby.push({ enter: id === '506', at: ms(/SystemTime=["']([^"']+)/.exec(e)?.[1]) });
+      const field = (name) => new RegExp(`Name=["']${name}["']>([^<]*)<`).exec(e)?.[1];
+      if (id === '1') classic.push({ start: ms(field('SleepTime')), end: ms(field('WakeTime')) });
+      else if (id) {
+        const us = field('SleepDurationInUs');
+        standby.push({
+          enter: id === '506',
+          at: ms(/SystemTime=["']([^"']+)/.exec(e)?.[1]),
+          slept: field('SleepEntered') === 'true',
+          maxMs: us === undefined ? undefined : Number(us) / 1000, // unreadable: NaN or 0, no proof
+        });
+      }
     }
     return [...pairs(standby), ...classic];
   },
   darwin({ exec }) {
-    const rows = exec('pmset', ['-g', 'log']).matchAll(/^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d) ([+-]\d\d)(\d\d) (Sleep|Wake|DarkWake)\s/gm);
-    return pairs([...rows].map((m) => ({ enter: m[5] === 'Sleep', at: ms(`${m[1]}T${m[2]}${m[3]}:${m[4]}`) })));
+    // The word stands alone in its column: "Wake Requests" is another row. No such row at all: a form that is not known.
+    const rows = [...exec('pmset', ['-g', 'log']).matchAll(/^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d) ([+-]\d\d)(\d\d) (Sleep|Wake|DarkWake)(?: {2}|\t)/gm)];
+    if (!rows.length) return null;
+    return pairs(rows.map((m) => ({ enter: m[5] === 'Sleep', at: ms(`${m[1]}T${m[2]}${m[3]}:${m[4]}`) })));
   },
 };
 
 /**
- * The system's own record of sleep, [{ start, end }], from a day before `from` (so a sleep that began earlier is whole).
- * null when it is unknown: a system with no reader here, or a command that failed or was too slow. Never throws.
+ * The system's own record of sleep, [{ start, end, maxMs? }], from a day before `from` (so a sleep that began earlier is
+ * whole). maxMs: how much of it was sleep; { start, open: true }: the newest one has no end in the log yet. null when it is unknown: a system with no reader here, or a command that failed or was too slow. Never throws.
  */
 function osSleeps({ from, platform = process.platform, exec = execRead }) {
   try {
-    return SLEEPS[platform]?.({ exec, from: from - LOOK_BACK_MS }).filter(valid) ?? null;
+    return SLEEPS[platform]?.({ exec, from: from - LOOK_BACK_MS })?.filter((s) => s.open || valid(s)) ?? null;
   } catch {
     return null; // error-ignored: unknown is no proof, so nothing is taken off
   }
@@ -404,4 +452,4 @@ function powerWarning({ session, dir = machineDir(), read = readPower, platform 
   }
 }
 
-module.exports = { overlapMs, check, checkFiles, sleptIn, goneAwake, record, ledger, watcher, osSleeps, readPower, powerWarning };
+module.exports = { overlapMs, quietLine, check, checkFiles, sleptIn, provenSleeps, goneAwake, record, ledger, watcher, osSleeps, readPower, powerWarning };

@@ -958,16 +958,18 @@ function readProgress(dir) {
  * Why a live holder counts as STUCK, or null: it declared stuckSec (beatFields) and has neither started, started a
  * command, written output nor used child CPU for longer. Only a report: nothing takes a stuck slot over or stops its
  * process (the orchestrator decides).
+ * SLEEP-GAP-1: `slept()` gives the time the machine is proven to have slept, which is no time without progress.
  * @param {object} holder holder.json
  * @param {object|null} progress readProgress()
  */
-function stuckReason(holder, progress, { now = Date.now() } = {}) {
+function stuckReason(holder, progress, { now = Date.now(), slept = SG.provenSleeps } = {}) {
   const sec = Number(holder?.stuckSec);
   if (!(sec > 0)) return null;
   const marks = [holder?.started, progress?.commandAt, progress?.outputAt, progress?.cpuAt].map((v) => Date.parse(v ?? '')).filter(Number.isFinite);
   if (!marks.length) return null;
-  // SLEEP-GAP-1: the time the machine slept (startProgress notes it) is no time without progress.
-  const silent = now - Math.max(...marks) - SG.overlapMs(progress?.slept, Math.max(...marks), now);
+  const last = Math.max(...marks);
+  if (now - last <= sec * 1000) return null;
+  const silent = now - last - SG.overlapMs(slept(), last, now);
   if (silent <= sec * 1000) return null;
   const what = progress?.command ? `, command: ${cut(progress.command)}` : '';
   return `STUCK: pid ${holder.pid ?? '?'} is alive but has had no output and no child CPU for ${Math.round(silent / 60_000)} min${what}`;
@@ -1056,9 +1058,6 @@ function treeCpuMs(rootPid, { platform = process.platform } = {}) {
  */
 function startProgress(slot, { everyMs = CPU_SAMPLE_MS, minCpuShare = MIN_CPU_SHARE, cpuOf = treeCpuMs, now = Date.now, writeMs = PROGRESS_WRITE_MS, timer: useTimer = true } = {}) {
   const state = { command: null, commandAt: null, outputAt: null, cpuAt: null, cpuMs: null, cpuSampledAt: null, pid: null };
-  // SLEEP-GAP-1: the stretches this timer stood still, for stuckReason (startBeat writes the machine's ledger).
-  const slept = [];
-  const watch = SG.watcher({ now, everyMs: Math.min(everyMs, 30_000), onGap: (g) => slept.push({ start: iso(g.start), end: iso(g.end) }) });
   let dirty = false;
   let lastWrite = -Infinity;
   let busy = false;
@@ -1074,7 +1073,7 @@ function startProgress(slot, { everyMs = CPU_SAMPLE_MS, minCpuShare = MIN_CPU_SH
       if (!mine()) return;
       // EX-S10 (GQ-1 review L1): progress.json sits in the shared per-user store and its command is shown in other runs'
       // STUCK lines, so the command is written with its secrets removed (the snapshot's rules, lib/silentSnapshot.js).
-      const note = { command: safeCommand(state.command), commandAt: iso(state.commandAt), outputAt: iso(state.outputAt), cpuAt: iso(state.cpuAt), ...(slept.length ? { slept } : {}) };
+      const note = { command: safeCommand(state.command), commandAt: iso(state.commandAt), outputAt: iso(state.outputAt), cpuAt: iso(state.cpuAt) };
       fs.writeFileSync(path.join(slot.dir, PROGRESS_FILE), `${JSON.stringify(note)}\n`);
       dirty = false;
       lastWrite = t;
@@ -1099,9 +1098,7 @@ function startProgress(slot, { everyMs = CPU_SAMPLE_MS, minCpuShare = MIN_CPU_SH
       flush(false);
     },
     async tick() {
-      const woke = !!watch();
-      dirty ||= woke;
-      flush(woke);
+      flush(false);
       const t = now();
       const last = Math.max(state.commandAt ?? -Infinity, state.outputAt ?? -Infinity, state.cpuAt ?? -Infinity);
       if (!state.pid || busy || t - last < everyMs) return;

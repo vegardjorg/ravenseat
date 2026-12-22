@@ -73,7 +73,8 @@ function run(o) {
     if (o.readOnly) planned = planned.map((f) => (f.step === 'act' || f.step === 'queued' ? { ...f, step: 'line' } : f));
     const r = SW.act(planned, { deps: o.readOnly ? {} : (o.deps ?? {}), memory: marked, now, cli, liveReceives: SW.liveReceiveCount(facts.runs, facts.receiveClaims) });
     if (r.acted.length) write(o.folder, r.memory, { now, setup });
-    return { lines: [...(slept.line ? [slept.line] : []), ...summary(r, { stale: o.readOnly ? null : stale, cli })], ran: true, acted: r.acted };
+    const sleepLine = slept.line ?? SG.quietLine(slept.quiet, { tasks: gathered.tasks, everyMin: setup.pulseEveryMin });
+    return { lines: [...(sleepLine ? [sleepLine] : []), ...summary(r, { stale: o.readOnly ? null : stale, cli })], ran: true, acted: r.acted };
   } catch (e) {
     return { lines: [`(stuck sweep: ${String(e?.message ?? e).split('\n')[0]})`], ran: false };
   } finally {
@@ -101,7 +102,7 @@ function pulseStale(memory, { now, setup, cli }) {
  * the silence is measured. Under the same lock. `say: false` only notes the stretch; the next command says it.
  * Only when stuck-sweep.json exists: writing it is what arms the pulse watchdog. Returns the line or null; never throws.
  */
-function noteSleep({ folder, cfg = {}, now = Date.now(), env = process.env, say = true,lock = lockFor(folder), checkFiles = SG.checkFiles }) {
+function noteSleep({ folder, cfg = {}, now = Date.now(), env = process.env, tasks = null, say = true, lock = lockFor(folder), checkFiles = SG.checkFiles }) {
   if (!SW.hasMemory(folder)) return null;
   const held = lock ? lock.take() : true;
   if (!held) return null;
@@ -109,7 +110,7 @@ function noteSleep({ folder, cfg = {}, now = Date.now(), env = process.env, say 
     const setup = SW.setupFrom(cfg);
     const r = sleepCheck({ folder, memory: SW.readMemory(folder), now, cfg, env, say }, checkFiles);
     SW.writeMemory(folder, r.memory, { now, setup });
-    return r.line;
+    return r.line ?? SG.quietLine(r.quiet, { tasks, everyMin: setup.pulseEveryMin });
   } catch {
     return null; // error-ignored: the pulse goes on without the sleep line
   } finally {
