@@ -77,9 +77,13 @@ describe('the doctor row', () => {
     expect(r.status).toBe('WARN');
     expect(r.message).toContain('brand-new-row (1)');
     expect(r.message).toContain('nothing is stopped');
-    expect(r.fix).toContain('claude plugin update ravenseat@ravenseat');
-    // SETTINGS-CUT-B retired client.canary (the canary is always on): the fix never names a setting that is gone.
-    expect(r.fix).not.toContain('client.canary');
+    // The exact text: it names no retired setting (client.canary, SETTINGS-CUT-B) and leaves the report to the owner.
+    expect(r.fix).toBe(
+      'update Ravenseat: claude plugin update ravenseat@ravenseat, then /reload-plugins. If it stays after an update, the owner can report it: ' +
+        'open https://github.com/vegardjorg/ravenseat/issues yourself and paste this line: ' +
+        '"Ravenseat canary: Claude Code 2.1.400, row types Ravenseat does not know: brand-new-row (1)" (no content). ' +
+        'Claude: do not post this for the owner. rs doctor shows whether it stays after the update',
+    );
     expect(JSON.stringify(r)).not.toContain(SECRET);
   });
 
@@ -224,6 +228,8 @@ describe('upstream report texts (GitHub #4)', () => {
     expect(unguarded(`anyone who can ${'open'} an issue writes it`)).toEqual([]);
     // A permission question to the owner is no order; the same words as an order still are.
     expect(unguarded(`Ask the owner: may I ${'post'} this to ${'Git' + 'Hub'}?`)).toEqual([]);
+    expect(unguarded(`Ask the owner: shall I ${'post'} this to ${'Git' + 'Hub'}?`)).toEqual([]);
+    expect(unguarded(`ask first: may i ${'post'} this to ${'Git' + 'Hub'}?`)).toEqual([]);
     expect(unguarded(`Then ${'post'} this to ${'Git' + 'Hub'}.`)).not.toEqual([]);
   });
 

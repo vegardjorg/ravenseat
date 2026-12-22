@@ -69,6 +69,9 @@
 // The same way (QUOTA-LABEL-1) `QUOTA: <n> % (<measured, N min old | estimated>; 5-hour window <m> %)` with a calibrated
 // quota or Claude's own reading (quotaLine), so a measured percent reads apart from an estimate.
 //
+// The same way (CI-PROOF-CADENCE-1, lib/pushCheck.js) `PROOF NOTE: <n> unpushed commits ...` above push.proofNoteCommits
+// (100; 0 = off) unpushed commits with no green full run or CI proof. It never pushes, asks or blocks.
+//
 // The stuck sweep (JAM-9, lib/stuckSweep.js): after the items above, the sweep looks for the states that hang and takes
 // the SAFE fix by itself, once per instance, each a `stuck-fixed` time log row:
 //   FIXED <state> <id>   what the sweep did (display; a resume is an item, since its agent line must be started)
@@ -164,7 +167,7 @@ import { sweepPulseLines } from './sweep.mjs';
 import { cloudPulseItems } from './cloudParts.mjs';
 import { logQueueSession } from './events.mjs';
 import { conflictPulseItems } from './conflicts.mjs';
-import { a, CLI, CONFIG, edit, FOLDER, HERE, L, MAIN_TREE, pulseCursor, read, readCursor, require } from './context.mjs';
+import { a, BASE, CLI, CONFIG, edit, FOLDER, gitRead, HERE, L, MAIN_TREE, pulseCursor, read, readCursor, REMOTE, require, TIME_LOG } from './context.mjs';
 import { evidenceReader } from './merge.mjs';
 import { pulseRetry } from './autoPush.mjs';
 import { pulseAutoSync } from './sync.mjs';
@@ -500,6 +503,12 @@ function pulseRound(args, ciRecheckLine) {
     if (ql) lines.push(ql);
     const hl = heldLine(held);
     if (hl) lines.push(hl);
+    // CI-PROOF-CADENCE-1 (lib/pushCheck.js): many unpushed commits with no full run or CI proof; display only.
+    const proof = require('./lib/pushCheck.js').proofNote({
+      git: gitRead, folder: FOLDER, cfg: CONFIG, from: `refs/remotes/${REMOTE}/${BASE}`, to: `refs/heads/${BASE}`, branch: BASE,
+      readLog: (from) => require('./lib/timeLogArchive.js').readText(TIME_LOG, { from }), cli: CLI,
+    });
+    if (proof) lines.push(proof.line);
   }
   if (args.includeOwner) {
     const owner = ownerLine(queue, cloud.owner);

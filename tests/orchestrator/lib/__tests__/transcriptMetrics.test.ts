@@ -594,8 +594,9 @@ function unsafeTranscriptReads(src: string): string[] {
       else if (src[k] === ')') depth--;
     }
     const args = depth === 0 ? src.slice(from, k - 1) : null;
-    // COST-BIGFILE-1: the options object may hold more keys (a `start` offset), as long as it holds strict: true.
-    if (args == null || !/,\s*\{[^{}]*\bstrict:\s*true\b[^{}]*\}\s*$/.test(args)) bad.push(src.slice(m.index, k));
+    // COST-BIGFILE-1: the options object may hold more keys (a `start` offset, or one with an object of its own), as long
+    // as it holds strict: true itself, not in the nested object.
+    if (args == null || !/,\s*\{(?:[^{}]|\{[^{}]*\})*\bstrict:\s*true\b(?:[^{}]|\{[^{}]*\})*\}\s*$/.test(args)) bad.push(src.slice(m.index, k));
   }
   for (const m of src.matchAll(/fs\.(?:readFileSync|createReadStream|openSync|readSync)\(\s*(?:f\.)?file\b(?!\.replace\()[^)]*\)/g)) {
     bad.push(m[0]);
@@ -680,6 +681,10 @@ describe('TM-1: transcripts are streamed, never read whole', () => {
     expect(unsafeTranscriptReads('a(TR.readLines(f.file, { strict: false }));')).toHaveLength(1);
     expect(unsafeTranscriptReads('a(TR.readLines(f.file, { start, strict: false }));')).toHaveLength(1);
     expect(unsafeTranscriptReads('a(TR.readLines(f.file, { strict: true, start: f.start ?? 0 }));')).toEqual([]);
+    // general-RV6 L2: an option with a nested object is fine; strict: true only inside the nested object is not
+    expect(unsafeTranscriptReads('a(TR.readLines(f.file, { start: { at: 0 }, strict: true }));')).toEqual([]);
+    expect(unsafeTranscriptReads('a(TR.readLines(f.file, { strict: true, start: { at: 0 } }));')).toEqual([]);
+    expect(unsafeTranscriptReads('a(TR.readLines(f.file, { start: { strict: true } }));')).toHaveLength(1);
     // cicd-RV52: an argument with parentheses was skipped by the old pattern; it is checked like any other call
     expect(unsafeTranscriptReads('a(TR.readLines(path.join(d, name(x))));')).toHaveLength(1);
     expect(unsafeTranscriptReads('a(TR.readLines(path.join(d, name(x)), { strict: true }));')).toEqual([]);
