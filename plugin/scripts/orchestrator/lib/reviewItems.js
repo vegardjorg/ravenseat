@@ -774,7 +774,11 @@ const boundTo = (r, sha, round) => Boolean(sha) && Number.isInteger(round) && r?
  * checks a K project lacks, so a stop on it would block every K task in a project without gates.
  * A missing type whose latest report after `since` is bound elsewhere (or not at all) is in `unbound` too (only then).
  * @returns {{ missing: string[], high: { type: string, H: number }[], stale: null | { sha: string|null, tip: string|null },
- *   noSince: boolean, sha: string|null, round: number|null, unbound?: { type: string, bound: { sha: string, round: number }|null }[] }}
+ *   noSince: boolean, sha: string|null, round: number|null, unbound?: { type: string, bound: { sha: string, round: number }|null }[],
+ *   unread?: { type: string, problem: string }[] }}
+ * FINDINGS-VALIDATE-1: a newest report without all three counts (`incomplete`, readReport) is missing, and `unread` says
+ * what is wrong; so does an answer with no FINDINGS line. Its H still goes in `high`: a merge may pass on a warning when a
+ * reviewer is only missing (lib/mergeGuard.js reviewGateSoft), and an H must never pass that way.
  */
 function reviewGate({ required, since, reports, sha, round, tip }) {
   const bind = sha !== undefined;
@@ -804,7 +808,18 @@ function reviewGate({ required, since, reports, sha, round, tip }) {
       // not a silent "missing" (a reviewer continued with SendMessage keeps its first message, the earlier round's).
       const other = bind ? after.at(-1) : null;
       if (other) (out.unbound ??= []).push({ type, bound: other.bound ?? null, ...(other.file ? { file: other.file } : {}) });
-    } else if (Number(last.report.counts?.H ?? 0) > 0) out.high.push({ type, H: Number(last.report.counts.H) });
+      const answered = (reports ?? []).find((r) => {
+        const t = Date.parse(r?.time ?? '');
+        return r?.type === type && !r.report && r.problem && Number.isFinite(t) && t > from && (!bind || boundTo(r, sha, round));
+      });
+      if (!other && answered) (out.unread ??= []).push({ type, problem: answered.problem });
+      continue;
+    }
+    if (last.incomplete) {
+      out.missing.push(type);
+      (out.unread ??= []).push({ type, problem: last.problem });
+    }
+    if (Number(last.report.counts?.H ?? 0) > 0) out.high.push({ type, H: Number(last.report.counts.H) });
   }
   return out;
 }
@@ -877,6 +892,58 @@ function progress({ required, since, reports, sha, round }) {
   return { done: types.length - g.missing.length, total: types.length, missing: g.missing, high: g.high };
 }
 
+// ---- The report check (FINDINGS-VALIDATE-1) ------------------------------------------------------------------------
+
+/**
+ * The severities the report's FINDINGS line gives no number for: all three without the line. A report object without a
+ * `line` field (not from reportFindings) says nothing about it: none.
+ */
+function missingCounts(report) {
+  if (!report || report.line === undefined) return [];
+  const c = require('./findingLine.js').countsOfLine(String(report.line ?? '').replace(/^FINDINGS:?/, ''));
+  return SEVERITY_ORDER.filter((k) => c[k] == null);
+}
+
+/** What the FINDINGS line lacks, or null when it has all three counts. */
+function countsProblem(report) {
+  const want = '(want `FINDINGS H=<n> M=<n> L=<n>`)';
+  if (!report || report.line === null) return `no FINDINGS line ${want}`;
+  const missing = missingCounts(report);
+  return missing.length ? `the FINDINGS line has no ${missing.join(', ')} count ${want}` : null;
+}
+
+/**
+ * What is wrong with a reviewer's report, in one line, or null when it reads cleanly. `report` is logic/results.js
+ * reportFindings of the answer (null: no FINDINGS). The worst first: missing counts, lines that do not parse, counts that
+ * differ from the lines. Only missing counts keep a report from counting (readReport); the rest is told, as before.
+ */
+function reportProblem(report) {
+  const counts = countsProblem(report);
+  if (counts) return counts;
+  const bad = (report.items ?? []).filter((x) => x.invalid);
+  if (bad.length && !report.lines) return bad[0].text;
+  if (bad.length) return `${bad.length} FINDING line${bad.length > 1 ? 's do' : ' does'} not parse: ${bad.map((x) => x.invalid).join('; ')}`;
+  return report.note ?? report.countNote ?? null;
+}
+
+/**
+ * One answer as { report } plus, when it does not count, `problem` (one line) and `incomplete` for a report without all
+ * three counts. Its note says it too, since that is what auto-defer stops on (lib/autonomy.js deferDoubt).
+ */
+function readReport(answer, logic) {
+  const report = logic.reportFindings(answer);
+  if (!report) return { report, ...(answer ? { problem: countsProblem(null) } : {}) };
+  if (!missingCounts(report).length) return { report };
+  const problem = countsProblem(report);
+  return { report: { ...report, note: report.note ? `${problem}; ${report.note}` : problem }, problem, incomplete: true };
+}
+
+/** Why a reviewer that did answer counts as missing (reviewGate `unread`); '' when none. */
+function unreadHint(gate) {
+  const list = Array.isArray(gate?.unread) ? gate.unread : [];
+  return list.length ? ` (${list.map((x) => `${x.type} answered, but its report does not count: ${x.problem}`).join('; ')})` : '';
+}
+
 /**
  * The reviewer reports from a task's agents ({ type, row, text } each, as cli/tracks.mjs taskAgents or the board finds
  * them): one per reviewer transcript with text, with the time of its last done row, the parsed report (null when the
@@ -894,7 +961,7 @@ function reportsOf(agents, chosen, logic) {
     .map((x) => ({
       type: x.type,
       time: x.row?.time ?? null,
-      report: logic.reportFindings(logic.lastAnswer(x.text)),
+      ...readReport(logic.lastAnswer(x.text), logic),
       bound: bindingOf(mission(x.text)),
     }));
 }
@@ -938,7 +1005,7 @@ function fileReportsOf(files, chosen, logic, { clients = [] } = {}) {
     const n = fileReportName(f?.name, clients);
     if (!n || !(known.includes(n.type) || want.has(n.type))) continue;
     const text = String(f.text ?? '');
-    out.push({ type: n.type, time: f.time ?? null, report: logic.reportFindings(text), bound: bindingOf(text), client: n.client, file: f.name });
+    out.push({ type: n.type, time: f.time ?? null, ...readReport(text, logic), bound: bindingOf(text), client: n.client, file: f.name });
   }
   return out;
 }
@@ -988,7 +1055,8 @@ function gateLines(id, gate, { cli = 'ravenseat', step = 'merge' } = {}) {
         (gate.sha
           ? `; only a report for commit ${short(gate.sha)}, review round ${gate.round ?? '?'} counts: one of an earlier round or commit stays in the history)`
           : ')') +
-        unboundHint(gate, { short, id, cli }),
+        unboundHint(gate, { short, id, cli }) +
+        unreadHint(gate),
     );
   if (gate.high.length)
     parts.push(`HIGH finding(s) in the newest review: ${gate.high.map((h) => `${h.type} H=${h.H}`).join(', ')} (a fix round: ${cli} resume ${id} --reason fix, then ${cli} receive ${id})`);
@@ -1311,6 +1379,7 @@ module.exports = {
   highsClosed,
   reviewComplete,
   progress,
+  reportProblem,
   reportsOf,
   fileReportName,
   fileReportsOf,

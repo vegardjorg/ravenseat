@@ -291,6 +291,79 @@ describe('the merge gate', () => {
   });
 });
 
+// FINDINGS-VALIDATE-1: what is wrong with a report, in one line, and a report without all three counts never counts.
+describe('the report check (reportProblem)', () => {
+  const T0 = '2026-12-22T09:00:00.000Z';
+  const T1 = '2026-12-22T09:10:00.000Z';
+  const SHA = 'a'.repeat(40);
+  const problem = (text: string) => R.reportProblem(RES.reportFindings(text));
+  const logic = {
+    REVIEWER_TYPES: ['reviewer'],
+    reportFindings: RES.reportFindings,
+    lastAnswer: (t: string) => t.split('||')[1] || null,
+    firstUserMessage: (t: string) => t.split('||')[0],
+  };
+  const read = (answer: string) =>
+    R.reportsOf([{ type: 'reviewer', row: { time: T1 }, text: `${R.bindingLine({ sha: SHA, round: 1 })}||${answer}` }], ['reviewer'], logic);
+  const task = { id: 'A', review_reviewers: ['reviewer'], review_sha: SHA, review_at: T0 };
+  const gate = (answer: string) => R.mergeGate(task, { tip: SHA, reports: read(answer) });
+  const stop = (answer: string) => (R.gateLines('A', gate(answer), { cli: 'ravenseat' }) ?? []).join('\n');
+
+  it('a FINDINGS line after a preamble and bullet-prefixed FINDING lines are parsed', () => {
+    const text = 'I read the package.\n\nHere is the report:\n- FINDINGS H=0 M=1 L=1\n- FINDING M1 M mechanical other @ src/a.ts:3 | x\n* FINDING L1 L defer other @ src/a.ts:4 | y';
+    expect(problem(text)).toBeNull();
+    expect(gate(text)).toMatchObject({ missing: [], high: [] });
+    expect(read(text)[0]).not.toHaveProperty('problem');
+    expect(RES.reportFindings(text).items.map((x: { code: string }) => x.code)).toEqual(['M1', 'L1']);
+  });
+
+  it('no FINDINGS line: refused, and the stop says the reviewer answered without one', () => {
+    expect(problem('The code looks fine to me.')).toMatch(/^no FINDINGS line/);
+    expect(gate('The code looks fine to me.').missing).toEqual(['reviewer']);
+    expect(stop('The code looks fine to me.')).toMatch(/reviewer answered, but its report does not count: no FINDINGS line \(want `FINDINGS H=<n> M=<n> L=<n>`\)/);
+  });
+
+  it.each([
+    ['FINDINGS H=0 L=2', /has no M count/],
+    ['FINDINGS H=0', /has no M, L count/],
+    ['FINDING L1 L defer other @ src/a.ts:4 | y', /^no FINDINGS line/],
+  ])('missing severity counts are never accepted: %s', (text, why) => {
+    expect(problem(text)).toMatch(why);
+    expect(gate(text).missing).toEqual(['reviewer']);
+    // The note is what auto-defer stops on (lib/autonomy.js deferDoubt).
+    expect(read(text)[0].report.note).toMatch(why);
+  });
+
+  it('an incomplete newer report is not covered by an older whole one; the findings still become items', () => {
+    const old = { ...read('FINDINGS H=0 M=0 L=0')[0], time: '2026-12-22T09:05:00.000Z' };
+    const newer = read('FINDINGS H=1 L=0\nFINDING H1 H fix-round other @ src/a.ts:4 | y')[0];
+    // Its H stays a HIGH stop: only missing would pass on a warning (lib/mergeGuard.js reviewGateSoft).
+    expect(R.mergeGate(task, { tip: SHA, reports: [old, newer] })).toMatchObject({ missing: ['reviewer'], high: [{ type: 'reviewer', H: 1 }] });
+    expect(R.itemsFromReport(newer.report, { reviewer: 'reviewer', round: 1 })[0]).toMatchObject({ code: 'H1', severity: 'H' });
+  });
+
+  it('a file report gets the same check', () => {
+    const files = [{ name: 'review-reviewer-codex.md', time: T1, text: `${R.bindingLine({ sha: SHA, round: 1 })}\nFINDINGS H=0 L=0` }];
+    const reports = R.fileReportsOf(files, ['reviewer'], logic, { clients: ['codex'] });
+    expect(R.mergeGate(task, { tip: SHA, reports }).missing).toEqual(['reviewer']);
+  });
+
+  it('a malformed FINDING line and counts without lines are named; they still count for the gate as before', () => {
+    const bad = 'FINDINGS H=0 M=0 L=1\nFINDING L1 L scope-drift @ src/a.ts:4 | no mark';
+    expect(problem(bad)).toMatch(/1 FINDING line does not parse: the mark "scope-drift" is not allowed on L \(defer, before-merge\)/);
+    expect(gate(bad).missing).toEqual([]);
+    expect(problem('FINDINGS H=0 M=2 L=0')).toMatch(/M=2 without FINDING lines/);
+    expect(problem('FINDINGS H=0 M=0 L=2\nFINDING L1 L defer other @ - | y')).toMatch(/differ/);
+  });
+
+  it('a reviewer still running (no done row) is only missing, with no report problem', () => {
+    const running = [{ ...read('Reading the diff.')[0], time: null }];
+    const g = R.mergeGate(task, { tip: SHA, reports: running });
+    expect(g.missing).toEqual(['reviewer']);
+    expect(g.unread).toBeUndefined();
+  });
+});
+
 // REVIEW-SHA-1 (LOG-1, LOG-12 and B4 of the logic reviews 13.12 and 14.12): the review must cover the tip and the round.
 describe('the review binding: tip, commit and round', () => {
   const report = (text: string) => RES.reportFindings(text);
