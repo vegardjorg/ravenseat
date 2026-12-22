@@ -211,8 +211,9 @@ function typesOf(rec) {
 function liftedBy(rec, observed, now = Date.now()) {
   if (!isActive(rec, now)) return null;
   const measuredAt = Date.parse(observed?.time);
+  if (!Number.isFinite(measuredAt)) return null;
   const hitAt = Date.parse(rec.last ?? rec.at);
-  if (!Number.isFinite(measuredAt) || !Number.isFinite(hitAt) || measuredAt <= hitAt) return null;
+  if (!Number.isFinite(hitAt) || measuredAt <= hitAt) return null;
   const percent = (key) => (Object.hasOwn(WINDOWS, key) ? number(observed[key]?.used_percentage) : null);
   const types = typesOf(rec);
   const measured = Object.keys(WINDOWS).filter((key) => percent(key) !== null);
