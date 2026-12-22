@@ -181,7 +181,9 @@ function isActive(rec, now = Date.now()) {
 function merge(previous, next, now = Date.now()) {
   if (!isActive(previous, now)) return next;
   const types = [...new Set([...typesOf(previous), ...typesOf(next)])];
-  const top = Date.parse(next.until) > Date.parse(previous.until) ? { ...next, at: previous.at } : { ...previous };
+  const until = Date.parse(next.until);
+  const later = Number.isFinite(until) && until > new Date(previous.until).getTime(); // previous is active: its time is valid
+  const top = later ? { ...next, at: previous.at } : { ...previous };
   return { ...top, last: next.at, ...(types.length > 1 ? { types } : {}) };
 }
 
@@ -208,7 +210,9 @@ function typesOf(rec) {
  */
 function liftedBy(rec, observed, now = Date.now()) {
   if (!isActive(rec, now)) return null;
-  if (!(Date.parse(observed?.time) > Date.parse(rec.last ?? rec.at))) return null; // also when either time is unreadable
+  const measuredAt = Date.parse(observed?.time);
+  const hitAt = Date.parse(rec.last ?? rec.at);
+  if (!Number.isFinite(measuredAt) || !Number.isFinite(hitAt) || measuredAt <= hitAt) return null;
   const percent = (key) => (Object.hasOwn(WINDOWS, key) ? number(observed[key]?.used_percentage) : null);
   const types = typesOf(rec);
   const measured = Object.keys(WINDOWS).filter((key) => percent(key) !== null);
