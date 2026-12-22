@@ -39,6 +39,8 @@ type Stats = {
 let S: Stats;
 
 beforeAll(() => {
+  // jsdom has no CSS.escape (the same stand-in as boardClient.ts).
+  (window as any).CSS = { escape: (s: unknown) => String(s).replace(/["\\]/g, '\\$&') };
   const src = [
     readFileSync(join(CLIENT, 'board', 'helptexts.js'), 'utf8'),
     readFileSync(join(CLIENT, 'board', 'tips.js'), 'utf8'),
@@ -702,6 +704,19 @@ describe('ST-C: the four sub-tabs, their folds and figures', () => {
       const again = page();
       T.refocusTab(again);
       expect(document.activeElement).toBe(tabs(again)[1]);
+    });
+
+    it('a name with a quote, a bracket or a backslash is still found (WEEKEND-LOW-2)', () => {
+      const name = 'a"]b\\c';
+      const root = document.createElement('div');
+      root.innerHTML = '<div class="stat-tabs"><button type="button">x</button></div>';
+      const button = root.querySelector('button')!;
+      button.setAttribute('data-tab', name);
+      document.body.append(root);
+      const fn = /\r?\nfunction refocusTab\([\s\S]*?\r?\n}\r?\n/.exec(statSource)![0];
+      // eslint-disable-next-line no-new-func
+      new Function('statFocusTab', `${fn}\nreturn refocusTab;`)(name)(root);
+      expect(document.activeElement).toBe(button);
     });
 
     it('focus moved on to something else (a blur with a relatedTarget) is not pulled back to the tab', () => {

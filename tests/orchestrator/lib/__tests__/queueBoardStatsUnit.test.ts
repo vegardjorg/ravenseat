@@ -28,6 +28,8 @@ const fnNamed = (name: string) => new RegExp(`\\r?\\nfunction ${name}\\([\\s\\S]
 // eslint-disable-next-line no-new-func
 const HELP_TEXTS = new Function(`${helpSource}; return HELP_TEXTS;`)() as Record<string, { tip: string }>;
 const loadData = () => import(join(root, 'data', 'statistics.mjs'));
+// The browser's CSS.escape, which Node lacks (the same stand-in as boardClient.ts): the board's selectors use it.
+Object.assign(globalThis, { CSS: { escape: (s: unknown) => String(s).replace(/["\\]/g, '\\$&') } });
 
 type Node = { tag: string; attrs: Record<string, unknown> | null; kids: unknown[] };
 const stubEl = (tag: string, attrs: Record<string, unknown> | null, ...kids: unknown[]): Node => ({
