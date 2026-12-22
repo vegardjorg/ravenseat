@@ -2276,11 +2276,13 @@ function statHead() {
 /**
  * STATS-THINKING-BOX-1: whether the page still waits on figures for window `days`: the tiles (summary) or the chosen
  * tab `tab` are missing, are for another window, or are marked updating. `parts` is t.stat.parts; without parts (an
- * older server, the whole answer at once) it waits until the answer has a version. Pure, for the unit test.
+ * older server, the whole answer at once) it waits until the answer has a version. A part that failed is not waited for
+ * (`failed(name)`). Pure, for the unit test.
  */
-function statWaiting(parts, days, tab, version) {
+function statWaiting(parts, days, tab, version, failed = () => false) {
   if (!parts) return !version;
   return ['summary', tab].some((name) => {
+    if (failed(name)) return false;
     const p = parts[name];
     return !p?.data || p.days !== days || Boolean(p.updating);
   });
@@ -2296,7 +2298,7 @@ function statLoading() {
   if (Object.values(t.stat.parts ?? {}).some((p) => p?.stale?.error)) return null;
   const days = statDays();
   const tab = typeof statTabNow === 'function' ? statTabNow() : 'cost';
-  if (!statWaiting(t.stat.parts ?? null, days, tab, t.stat.version)) return null;
+  if (!statWaiting(t.stat.parts ?? null, days, tab, t.stat.version, statPartError)) return null;
   const text = `Fetching the ${days}-day figures …`;
   return typeof lazyPending === 'function'
     ? lazyPending(text, { class: 'stat-loading' })
@@ -3109,10 +3111,24 @@ function statPartData(name) {
   // The whole answer (an older server, or a test that sets t.stat.data alone) holds every part.
   return name === 'summary' || !t.stat.parts ? (t.stat.data ?? null) : null;
 }
-/** The four tab panels: each from its own part, or its skeleton while the part is on its way. */
+/** BOARD-LAZY-LOAD-2: why the part `name` could not be fetched for the chosen window (board/top.js statPartLanded), or null. */
+function statPartError(name) {
+  const e = t.stat.partErrors?.[name];
+  return e && e.days === statDays() ? e.error : null;
+}
+/** The four tab panels: each from its own part, its error, or its skeleton while the part is on its way. */
 function partSections() {
   return STAT_TABS.map((x) => {
     const d = statPartData(x.key);
+    const error = statPartError(x.key);
+    if (error) {
+      const older = d ? ' The figures below are from the last answer.' : '';
+      const line = el('p', { class: 'stat-state stat-state-error', role: 'alert', text: `Could not fetch ${x.label}: ${error}.${older}` });
+      if (!d) return statSection(x.key, x.label, line);
+      const panel = STAT_SECTION_OF[x.key](d);
+      panel.prepend(line);
+      return panel;
+    }
     // STATS-THINKING-BOX-1: no bar per tab; the one loading bar sits under the window buttons (statLoading).
     return d ? STAT_SECTION_OF[x.key](d) : sectionSkeleton(x.key);
   });
@@ -3158,7 +3174,9 @@ function drawStatistics() {
     // line are filtered.
     ...(d
       ? [statState(d) ?? statUpdating(), attentionStrip(d, targets), topRow(d), statFocusLine(d)]
-      : [loading ? null : el('p', { class: 'empty', role: 'status', text: 'Fetching the statistics …' }), topRowSkeleton()]
+      : t.stat.error
+        ? [el('p', { class: 'stat-state stat-state-error', role: 'alert', text: `Could not fetch the key figures: ${t.stat.error}.` })]
+        : [loading ? null : el('p', { class: 'empty', role: 'status', text: 'Fetching the statistics …' }), topRowSkeleton()]
     ).filter(Boolean),
     // ST-C: the four sub-tabs under the tiles, then their panels (one shown).
     statTabList(),

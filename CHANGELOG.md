@@ -47,6 +47,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A review report with harmless format slips (a stray dash, commas or spaces in the counts) is read, one without all three severity counts never counts, and the merge stop says what is wrong with it.
 - `ravenseat merge` applies and closes a wiring item that only swaps or drops a path in `.ravenseat/guards.json` to a file the same merge deleted or renamed, and says so in its output; every other guard change still waits for the owner.
 - Tracks and reviewers use fewer tokens: they no longer narrate between tool calls and write prose only in the final report.
+- The board fetches only what changed since its last poll, "Since you left" answers at once when nothing is new, and a Statistics tab that cannot be fetched says so in its own panel
 
 ### Hardened
 - With another client recorded as the host, the cost and activity readers and the default mission text follow that host and read nothing in Claude's format, while the guard hooks keep reading their own Claude payload.
