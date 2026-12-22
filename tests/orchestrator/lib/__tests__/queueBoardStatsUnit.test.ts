@@ -1940,17 +1940,31 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
     // The board's store wrapper with blocked storage: reads give null, writes are lost.
     const blockedDoc = { ...doc, querySelectorAll: () => [], querySelector: () => null };
     const fetches: string[] = [];
-    // eslint-disable-next-line no-new-func
-    const B = new Function('el', 'toggletip', 'store', 't', 'openDecisions', 'getStatistics', 'window', 'document', `${source}\nreturn { statDays, setStatDays, statTabNow, chooseStatTab };`)(
-      el,
-      () => null,
-      { getItem: () => null, setItem: () => {} },
-      { stat: { data: null, version: 'v1', error: null } },
-      () => {},
-      () => fetches.push('fetch'),
-      { addEventListener: () => {} },
-      blockedDoc,
-    ) as Record<string, any>;
+    const load = (store: object) =>
+      // eslint-disable-next-line no-new-func
+      new Function('el', 'toggletip', 'store', 't', 'openDecisions', 'getStatistics', 'window', 'document', `${source}\nreturn { statDays, setStatDays, statTabNow, chooseStatTab };`)(
+        el,
+        () => null,
+        store,
+        { stat: { data: null, version: 'v1', error: null } },
+        () => {},
+        () => fetches.push('fetch'),
+        { addEventListener: () => {} },
+        blockedDoc,
+      ) as Record<string, any>;
+    const B = load({ getItem: () => null, setItem: () => {} });
+
+    it('a store that throws on read and write: the defaults, and a choice still holds', () => {
+      const denied = () => {
+        throw new Error('SecurityError');
+      };
+      const X = load({ getItem: denied, setItem: denied });
+      expect([X.statTabNow(), X.statDays()]).toEqual(['cost', 14]);
+      X.chooseStatTab('flow');
+      X.setStatDays(7);
+      expect([X.statTabNow(), X.statDays()]).toEqual(['flow', 7]);
+      fetches.length = 0;
+    });
 
     it('a window pick holds while the page is open, and fetches', () => {
       expect(B.statDays()).toBe(14);

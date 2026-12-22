@@ -26,6 +26,7 @@ const AWAY = require('../../lib/awaySummary.js');
 const F = require('../../lib/queueFollow.js');
 const KK = require('../../lib/queueConfig.js');
 const SEEN = require('../../lib/seenMark.js');
+const { windowOf } = require('../../lib/queueStatistics.js');
 
 /** How many states are kept for a delta (an open board is one or two versions behind), and how many "Since you left" answers. */
 const KEEP_STATES = 4;
@@ -148,13 +149,9 @@ function getSchedule(ctx, req, res, url) {
 
 /**
  * ST-B: the window of GET /api/statistics?days=: 7, 14 or 28, anything else (missing, "abc", "30") falls back to 14.
- * The same rule as lib/queueStatistics.js windowOf, kept here so the route stays a plain read of the query.
+ * The rule is lib/queueStatistics.js windowOf, the one the figures are built with.
  */
-const STAT_WINDOWS = [7, 14, 28];
-const statDays = (url) => {
-  const v = Number(url?.searchParams?.get('days'));
-  return STAT_WINDOWS.includes(v) ? v : 14;
-};
+const statDays = (url) => windowOf(url?.searchParams?.get('days'));
 
 /** STATS-INSTANT-1: the parts of ?part= (data/statistics.mjs STAT_PARTS: the tiles first, then one per tab). */
 const STAT_PARTS = ['summary', 'cost', 'flow', 'quality', 'machine'];
