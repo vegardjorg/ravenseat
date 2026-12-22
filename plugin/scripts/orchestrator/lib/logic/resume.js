@@ -180,8 +180,10 @@ function assessDelivery(o, report) {
 /**
  * The classification in queue-takeover.mjs for an active task. The safe signal (a delivery from assessDelivery) goes
  * first; the heuristic is the fallback:
- *   WORKING: in review with a round prepared or under way (`workingRound`) and no report from it yet.
- *   DELIVERED: commits ahead of baseBranch, a clean worktree, and no new commit in 20 min (the agent has finished).
+ *   WORKING: in review with a round prepared or under way (`workingRound`) and no report from it yet, or running with a
+ *            live run of its own (`liveRun`, what the run does: waitMode.liveRuns).
+ *   DELIVERED: in review with commits. A running task is never DELIVERED without a report (TAKEOVER-LIVE-RUN-1): commits,
+ *              a clean worktree and 20 quiet min also fit an agent that waits on a long run, so that is UNCERTAIN.
  *   EMPTY: no commits and started over an hour ago (the agent died before it did anything). `anotherBranch` is only
  *          called then (git log --all is expensive) and gives a commit on another branch that mentions the id, or null.
  */
@@ -194,6 +196,7 @@ function assessActive({
   delivery = null,
   noAgent = null,
   workingRound = null,
+  liveRun = null,
   anotherBranch = () => null,
 }) {
   if (delivery)
@@ -203,7 +206,8 @@ function assessActive({
   // A new round is prepared or working: the commits are from the earlier one, so they are not a delivery.
   if (status === 'review' && workingRound != null) return `WORKING (round ${workingRound} prepared or running, no report yet)`;
   if (status === 'review') return commits > 0 ? 'DELIVERED (review)' : 'UNCERTAIN (review without commits)';
-  if (commits > 0 && (uncommitted ?? 0) === 0 && (lastMs ?? 0) > 20 * 60_000) return 'DELIVERED (no report: commits, clean, quiet for 20 min)';
+  if (liveRun) return `WORKING (live run: ${liveRun})`;
+  if (commits > 0 && (uncommitted ?? 0) === 0 && (lastMs ?? 0) > 20 * 60_000) return 'UNCERTAIN (no report: commits, clean, quiet for 20 min)';
   if (commits === 0 && (startedMs ?? 0) > 60 * 60_000) {
     const another = anotherBranch();
     return another ? `UNCERTAIN (commit ${another} mentions the id on another branch)` : 'EMPTY';
