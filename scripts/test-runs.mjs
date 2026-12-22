@@ -369,7 +369,7 @@ export function fileTimesRow(files, { root, now = new Date(), runS = null, exit 
 /** The checked-in slow list (scripts/slow-e2e.json), or null when it is missing or broken. */
 function readSlowList(root) {
   try {
-    return JSON.parse(fs.readFileSync(path.join(root, SLOW_FILE), 'utf8'));
+    return JSON.parse(fs.readFileSync(path.join(root, SLOW_FILE), 'utf8')); // node-safety-ok: a checked-in file --write makes without a BOM
   } catch {
     return null; // error-ignored: no list; --propose-slow then adds everything
   }
