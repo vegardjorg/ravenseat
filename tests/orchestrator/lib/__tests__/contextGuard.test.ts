@@ -491,6 +491,10 @@ describe('COMPACT: /compact with focus before wind-down', () => {
       expect(t).toContain('owner message from before the clear');
       expect(t).toContain('State at the clear, branch main:');
     }
+    // WEEKEND-REVIEW-1: an idle clear had no push: the text says idle.
+    const idle = KV.afterCompactText({ show: 'Q', question: [], unpushed: 0, compactions: 0, mode: 'auto', g, clear: true, idle: true, base: 'main' });
+    expect(idle).toMatch(/^\[hook-after-compact\] The owner cleared the context with \/clear while the queue was idle; /);
+    expect(idle).not.toContain('after a push');
     // Without clear the compaction text is unchanged.
     expect(KV.afterCompactText({ show: '', question: [], unpushed: 0, compactions: 1, mode: 'auto', g })).toMatch(/has been compacted/);
   });

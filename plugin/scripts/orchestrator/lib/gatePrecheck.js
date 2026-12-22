@@ -42,6 +42,7 @@ const ERROR_LINES = 12;
 const JS_FILES = ['*.js', '*.mjs', '*.cjs'];
 const TS_FILES = ['*.ts', '*.tsx', '*.mts', '*.cts', 'tsconfig*.json'];
 const CODE_FILES = ['*.js', '*.jsx', '*.mjs', '*.cjs', '*.ts', '*.tsx', '*.mts', '*.cts'];
+const LINT_CODE_FILES = [...CODE_FILES, '*.py', '*.go', '*.rs'];
 const ESLINT_CONFIGS = [
   'eslint.config.js',
   'eslint.config.mjs',
@@ -65,12 +66,18 @@ const hasBin = (exists, name) =>
  * @param {(relPath: string) => boolean} exists
  * @returns {{ name: string, command: string, files?: string[], budgetSec?: number }[]}
  */
-function standardChecks(exists) {
+const standardChecks = (exists, opts = {}) => standardPlan(exists, opts).filter((c) => !c.missing);
+
+/** The standard checks, also those whose tool `hasTool` does not find: they have `missing` (its name) and are skipped. */
+function standardPlan(exists, { hasTool = null, platform = process.platform } = {}) {
+  const needs = (name) => (typeof hasTool !== 'function' || hasTool(name) ? {} : { missing: name });
   const out = [{ name: 'syntax (node --check)', command: 'node --check {file}', files: JS_FILES, budgetSec: 60 }];
   if (exists('tsconfig.json') && hasBin(exists, 'tsc'))
     out.push({ name: 'tsc --noEmit', command: 'npx tsc --noEmit', files: TS_FILES, budgetSec: 180 });
   if (ESLINT_CONFIGS.some((f) => exists(f)) && hasBin(exists, 'eslint'))
     out.push({ name: 'eslint (changed files)', command: 'npx eslint {changed}', files: CODE_FILES, budgetSec: 120 });
+  if ((exists('biome.json') || exists('biome.jsonc')) && hasBin(exists, 'biome'))
+    out.push({ name: 'biome (changed files)', command: 'npx biome check {changed}', files: CODE_FILES, budgetSec: 120 });
   if (hasBin(exists, 'vitest'))
     out.push({
       name: 'related tests (vitest)',
@@ -85,6 +92,30 @@ function standardChecks(exists) {
       files: CODE_FILES,
       budgetSec: 180,
     });
+  // BYO-MULTILANG-1: Python, Go and Rust fast prechecks when the marker file is there; without the binary a skip.
+  if (exists('ruff.toml') || exists('.ruff.toml'))
+    out.push({ name: 'ruff (changed files)', command: 'ruff check {changed}', files: ['*.py'], budgetSec: 120, ...needs('ruff') });
+  if (exists('pyproject.toml') || exists('pytest.ini')) {
+    const py =
+      typeof hasTool === 'function'
+        ? hasTool('python3')
+          ? 'python3'
+          : hasTool('python')
+            ? 'python'
+            : null
+        : platform === 'win32'
+          ? 'python'
+          : 'python3';
+    out.push({
+      name: 'syntax (python py_compile)',
+      command: `${py ?? 'python3'} -m py_compile {file}`,
+      files: ['*.py'],
+      budgetSec: 60,
+      ...(py ? {} : { missing: 'python3 or python' }),
+    });
+  }
+  if (exists('go.mod')) out.push({ name: 'go vet', command: 'go vet ./...', files: ['*.go'], budgetSec: 180, ...needs('go') });
+  if (exists('Cargo.toml')) out.push({ name: 'cargo check', command: 'cargo check', files: ['*.rs'], budgetSec: 180, ...needs('cargo') });
   return out;
 }
 
@@ -94,10 +125,11 @@ function standardChecks(exists) {
  * @param {{ precheck?: unknown, precheckBudgetSec?: unknown } | undefined} gates  config().gates
  * @param {(relPath: string) => boolean} exists
  */
-function checksFrom(gates, exists) {
+function checksFrom(gates, exists, opts = {}) {
   const own = gates?.precheck;
   const budget = Number(gates?.precheckBudgetSec) > 0 ? Number(gates.precheckBudgetSec) : BUDGET_SEC;
-  const list = Array.isArray(own) ? own : standardChecks(exists);
+  const standard = !Array.isArray(own);
+  const list = standard ? standardPlan(exists, opts) : own;
   const out = [];
   for (const e of list) {
     const c = typeof e === 'string' ? { command: e } : e && typeof e === 'object' ? e : null;
@@ -107,6 +139,7 @@ function checksFrom(gates, exists) {
       command: c.command.trim(),
       files: Array.isArray(c.files) ? c.files.filter((f) => typeof f === 'string' && f) : undefined,
       budgetSec: Number(c.budgetSec) > 0 ? Number(c.budgetSec) : budget,
+      ...(standard && c.missing ? { missing: c.missing } : {}),
     });
   }
   return out;
@@ -118,8 +151,8 @@ const quote = (f) => `"${String(f).replace(/"/g, '\\"')}"`;
 /**
  * What one check runs for these changed files: { skip: reason } or { commands: string[] }.
  * {changed} gives one command with all relevant files; {file} one command per file.
- * @param {{ command: string, files?: string[] }} check
- * @param {string[]} changed  the changed files, relative to the folder the gates run in, with "/"
+ * @param {{ command: string, files?: string[], missing?: string }} check  missing: its tool is not on PATH (standardPlan)
+ * @param {string[]} changed the changed files, relative to the folder the gates run in, with "/"
  */
 function planCheck(check, changed) {
   if (changed.length === 0) return { skip: 'nothing changed against the base branch' };
@@ -128,6 +161,8 @@ function planCheck(check, changed) {
   const relevant = check.files ? changed.filter((f) => matchesAny(f, check.files)) : [...changed];
   if ((check.files || usesFile || usesChanged) && relevant.length === 0)
     return { skip: 'no relevant changed files' };
+  if (check.missing)
+    return { skip: `${check.missing} is not on PATH, so this did not run: put it on PATH (activate the venv), or set gates.precheck` };
   const all = relevant.map(quote).join(' ');
   const fill = (s) => s.split('{changed}').join(all);
   if (usesFile) return { commands: relevant.map((f) => fill(check.command.split('{file}').join(quote(f)))) };
@@ -226,7 +261,7 @@ const LINT_LIKE = /lint|\bbiome\b|\bruff\b/i;
  * `codeFiles` is the count of changed code files.
  */
 function lintState(checks, results, changed) {
-  const codeFiles = changed.filter((f) => matchesAny(f, CODE_FILES)).length;
+  const codeFiles = changed.filter((f) => matchesAny(f, LINT_CODE_FILES)).length;
   if (codeFiles === 0) return { lint: 'no code', codeFiles };
   const linted = results.some((x, i) => ['GREEN', 'RED', 'TIMEOUT'].includes(x.status) && LINT_LIKE.test(`${x.name} ${checks[i]?.command ?? ''}`));
   return { lint: linted ? 'ran' : 'not run', codeFiles };

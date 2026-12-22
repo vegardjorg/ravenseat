@@ -119,7 +119,19 @@ describe('guard failed', () => {
     expect(scan([row({ daysAgo: 2 })], { guards: [{ ...guards[0], class: 'null-undefined' }] }).guardFailed).toEqual([]);
     expect(scan([row({ daysAgo: 2 })], { guards: [{ ...guards[0], since: NOW - DAY }] }).guardFailed).toEqual([]);
     // A guard without an area covers the class in every area.
-    expect(scan([row({ daysAgo: 2 })], { guards: [{ ...guards[0], area: null }] }).guardFailed).toHaveLength(1);
+    expect(scan([row({ daysAgo: 2 })], { guards: [{ ...guards[0], area: '*' }] }).guardFailed).toHaveLength(1);
+    // CHECKS-ENGINE-STATE-1 (K4): area: null on a narrow guard must NOT wildcard every unrelated area.
+    expect(scan([row({ daysAgo: 2 })], { guards: [{ ...guards[0], area: null }] }).guardFailed).toHaveLength(0);
+  });
+
+  it('WEEKEND-REVIEW-1 (G1): a registry entry stored with area null is the old whole project form; one without the area key covers nothing', () => {
+    const entry = (against: object) => ({ guards: [{ id: 'G-32', status: 'active', built: '2026-01-01', against: { class: 'unchecked-error', ...against } }] });
+    const failed = (against: object) => scan([row({ daysAgo: 2 })], { guards: R.guardsFrom({ registry: entry(against) }) }).guardFailed;
+    expect(R.guardsFrom({ registry: entry({ area: null }) })[0].area).toBe('*');
+    expect(failed({ area: null })).toHaveLength(1);
+    expect(failed({ area: '*' })).toHaveLength(1);
+    expect(failed({})).toEqual([]);
+    expect(failed({ area: 'src/ui' })).toEqual([]);
   });
 
   it('a row that names the guard it was seen under is a guard failure', () => {
@@ -155,7 +167,7 @@ describe('guard failed', () => {
   });
 
   it('low confidence and other never make a guard failure', () => {
-    const guards = [{ id: 'G-1', class: 'unchecked-error', area: null, since: NOW - 30 * DAY }];
+    const guards = [{ id: 'G-1', class: 'unchecked-error', area: '*', since: NOW - 30 * DAY }];
     expect(scan([row({ confidence: 'low' })], { guards }).guardFailed).toEqual([]);
     expect(scan([row({ class: 'other' })], { guards: [{ ...guards[0], class: 'other' }] }).guardFailed).toEqual([]);
   });
@@ -196,7 +208,7 @@ describe('the setup', () => {
 
 describe('the facts for the Checks tab', () => {
   it('names what is due and what failed, with the marker setting', () => {
-    const guards = [{ id: 'G-1', class: 'null-undefined', area: null, since: NOW - 30 * DAY }];
+    const guards = [{ id: 'G-1', class: 'null-undefined', area: '*', since: NOW - 30 * DAY }];
     const rows = [row({ daysAgo: 40 }), row({ daysAgo: 2 }), row({ class: 'null-undefined', daysAgo: 1 })];
     const f = R.facts(scan(rows, { guards }), { rows, now: NOW, setup: R.setupOf({}) });
     expect(f.due.map((e: { class: string }) => e.class)).toEqual(['unchecked-error']);

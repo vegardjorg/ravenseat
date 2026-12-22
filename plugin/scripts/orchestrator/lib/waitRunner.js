@@ -64,7 +64,37 @@ const child = spawn(process.execPath, require('./treeRun.js').guardExecArgs(chil
 });
 
 let timedOut = false;
+let logOverflow = false;
+let logOverflowBytes = 0;
 let finished = false;
+// SSD protection: stop runaway stdout/stderr log loops before they burn tens of gigabytes of SSD TBW.
+// Fail-safe env parsing: only explicit "0" disables the cap; empty/invalid/negative values fall back to 256 MiB.
+const DEFAULT_MAX_RUN_LOG_BYTES = 256 * 1024 * 1024;
+function parseMaxRunLogBytes(raw) {
+  if (raw == null) return DEFAULT_MAX_RUN_LOG_BYTES;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return DEFAULT_MAX_RUN_LOG_BYTES;
+  const n = Number(trimmed);
+  if (!Number.isFinite(n) || n < 0) return DEFAULT_MAX_RUN_LOG_BYTES;
+  return Math.floor(n);
+}
+const MAX_RUN_LOG_BYTES = parseMaxRunLogBytes(process.env.QUEUE_MAX_RUN_LOG_BYTES);
+const LOG_WATCH_MS = Math.max(50, Number(process.env.QUEUE_LOG_WATCH_MS) || 5000);
+function regularFdStat(fd) {
+  try {
+    const st = fs.fstatSync(fd);
+    return st && st.isFile() ? st : null;
+  } catch {
+    return null;
+  }
+}
+/** Total bytes across stdout (fd 1) and stderr (fd 2), deduplicating when both point to the same regular file (2>&1). */
+function combinedLogBytes() {
+  const s1 = regularFdStat(1);
+  const s2 = regularFdStat(2);
+  if (s1 && s2 && s1.ino && s2.ino && s1.dev === s2.dev && s1.ino === s2.ino) return Math.max(s1.size, s2.size);
+  return (s1?.size ?? 0) + (s2?.size ?? 0);
+}
 /** Ends the command's tree: POSIX SIGTERM to the group (gates.mjs then ends its own gate command), SIGKILL after 5 s. */
 function endTree() {
   if (isPosix) {
@@ -102,12 +132,38 @@ function armCap(ms) {
   }, ms);
 }
 if (hardSec > 0) armCap(hardSec * 1000);
+let logWatch = null;
+if (MAX_RUN_LOG_BYTES > 0) {
+  logWatch = setInterval(() => {
+    if (finished || timedOut || logOverflow) return;
+    const total = combinedLogBytes();
+    if (total > MAX_RUN_LOG_BYTES) {
+      logOverflow = true;
+      logOverflowBytes = total;
+      endTree();
+      setTimeout(() => done(null), 10_000).unref();
+    }
+  }, LOG_WATCH_MS);
+  logWatch.unref();
+}
 
 function done(code) {
   if (finished) return;
   finished = true;
   if (cap) clearTimeout(cap);
-  if (timedOut) {
+  if (logWatch) clearInterval(logWatch);
+  if (logOverflow) {
+    const mb = Math.round((MAX_RUN_LOG_BYTES / (1024 * 1024)) * 10) / 10;
+    try {
+      fs.writeSync(
+        1,
+        `\nRED: the run stopped because its log output exceeded ${mb} MB (${logOverflowBytes} bytes; SSD protection, QUEUE_MAX_RUN_LOG_BYTES); its processes were ended.\n`,
+      );
+    } catch {
+      // error-ignored: the done file below still records logOverflow
+    }
+    writeDone({ exit: 1, logOverflow: true, logBytes: logOverflowBytes });
+  } else if (timedOut) {
     const queued = creditAtEnd > 0 ? ` plus ${Math.round(Math.min(creditAtEnd, hardSec))} s it waited in the gate queue` : '';
     try {
       fs.writeSync(1, `\nRED: the run stopped after the time budget of ${hardSec} s${queued} (the wait mode's hard cap); its processes were ended.\n`);

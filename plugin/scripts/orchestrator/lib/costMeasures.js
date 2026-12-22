@@ -48,6 +48,8 @@ const TK = require('./timeCost.js');
 const BASELINE_DAYS = 14;
 const MIN_N = 5;
 const FACTOR = 2;
+/** A warning also needs this many tokens per turn over the median (a small type's ratio is noise, not cost). */
+const MIN_RISE = 50;
 /** `ravenseat cost` compares the agents of the last RECENT_HOURS with the BASELINE_DAYS before them. */
 const RECENT_HOURS = 24;
 const DAY_MS = 86_400_000;
@@ -70,6 +72,9 @@ function median(xs) {
 const fmt = (x) => Math.round(Number(x)).toLocaleString('en-US');
 const usd = (x) => `$${Number(x).toFixed(2)}`;
 
+let es;
+/** lib/eventStatistics.js, loaded on first use (the shared counter rule, counterStep). */
+const ES = () => (es ??= require('./eventStatistics.js'));
 let bare;
 const bareAgentType = (t) => (bare ??= require('./projectRoot.js').bareAgentType)(t);
 
@@ -155,7 +160,8 @@ function turnBaseline(stats, { minN = MIN_N } = {}) {
 }
 
 /**
- * The warnings: an item whose output or thinking per turn is over `factor` times its type's baseline median.
+ * The warnings: an item whose output or thinking per turn is over `factor` times its type's baseline median and at
+ * least MIN_RISE tokens per turn above it (STATS-MEASURE-1, B7: the ratio alone warned on 16 against 6).
  * @param {{ agent?: string|null, type: string, output_per_turn: number|null, thinking_per_turn: number|null,
  *   version?: string|null }[]} items
  * @returns {{ agent: string|null, type: string, metric: 'output'|'thinking', value: number, median: number, n: number,
@@ -168,6 +174,8 @@ function turnWarnings(items, baseline, { factor = FACTOR } = {}) {
       const value = x[`${metric}_per_turn`];
       const base = baseline?.[x.type]?.[metric];
       if (value == null || !(base?.median > 0) || !(value > factor * base.median)) continue;
+      // B7: a jump of a few tokens (triage thinking 16 against a median of 6) is a ratio, not a cost; it stays quiet.
+      if (!(value - base.median >= MIN_RISE)) continue;
       out.push({
         agent: x.agent ?? null,
         type: x.type,
@@ -766,7 +774,8 @@ function usageNumbers(r) {
  * The orchestrator sessions' own cost in [from, to), from the usage columns of their session rows. A session is the
  * orchestrator when any of its rows says so (as eventStatistics.sessionCosts). The columns are cumulative per session:
  * the rows are ordered by `usage_at` (the read the numbers come from; a later row can carry an older read), and the
- * window gets the growth of the rows read in it (a drop = a new count: its value). cache_write is net of cache_expiry,
+ * window gets the growth of the rows read in it (eventStatistics.counterStep on the USD: a reset = a new count, its
+ * value; a small dip adds nothing). cache_write is net of cache_expiry,
  * so cache_read + cache_write + cache_expiry + output + input = usd.
  * @param {{ rows: object[], events?: object[], from: number, to: number, merged?: number, warnPct?: number }} x
  *   events = timeCost.usageEvents (every subagent's cost, for the share); merged = the merged tasks of the window
@@ -795,16 +804,18 @@ function orchestratorSplit({ rows, events = [], from, to, merged = 0, warnPct = 
   let sessions = 0;
   for (const [id, list] of per) {
     if (!orch.has(id)) continue;
-    list.sort((a, b) => a.t - b.t);
-    const previous = Object.fromEntries(keys.map((k) => [k, 0]));
+    list.sort((a, b) => a.t - b.t || a.n.usd - b.n.usd);
+    const hwm = Object.fromEntries(keys.map((k) => [k, 0]));
     let seen = false;
     for (const { t, n } of list) {
-      // A drop in the USD means the count started over (another transcript for the id): every number starts over.
-      const reset = n.usd < previous.usd;
+      // STATS-MEASURE-1 (B1): the USD decides, by the shared rule (eventStatistics.counterStep): a fall to a small share
+      // of the high-water mark means the count started over (another transcript for the id) and every number starts
+      // over; a small dip adds nothing and keeps every mark (it used to add the whole cumulative value again).
+      const { reset } = ES().counterStep(hwm.usd, n.usd);
       for (const k of keys) {
-        const growth = reset ? n[k] : Math.max(0, n[k] - previous[k]);
+        const growth = reset ? n[k] : Math.max(0, n[k] - hwm[k]);
         if (inWindow(t)) sum[k] += growth;
-        previous[k] = n[k];
+        hwm[k] = reset ? n[k] : Math.max(hwm[k], n[k]);
       }
       if (inWindow(t)) seen = true;
     }

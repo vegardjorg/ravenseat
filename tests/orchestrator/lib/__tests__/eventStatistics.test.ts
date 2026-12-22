@@ -55,6 +55,28 @@ describe('session cost and the orchestration overhead', () => {
     ]);
   });
 
+  it('STATS-MEASURE-1: a session that only rises keeps its total', () => {
+    expect(ES.sessionCosts([session('S', 1, 0), session('S', 3, 1000), session('S', 7.5, 2000)])[0].usd).toBe(7.5);
+  });
+
+  it('STATS-MEASURE-1: a small dip adds 0 and keeps the high-water mark (the real 395.51 / 395.10 pair)', () => {
+    // The two rows carry the same time; the rise after them counts from 395.51, not from 395.10.
+    const rows = [session('S', 395.51, 1000), session('S', 395.1, 1000), session('S', 400, 2000)];
+    expect(ES.sessionCosts(rows)[0].usd).toBe(400);
+    // The same dip at a later time (a compaction), and the largest one seen (620.72 then 333.41).
+    expect(ES.sessionCosts([session('S', 395.51, 1000), session('S', 395.1, 1500), session('S', 400, 2000)])[0].usd).toBe(400);
+    expect(ES.sessionCosts([session('S', 620.72, 1000), session('S', 333.41, 1500), session('S', 630, 2000)])[0].usd).toBe(630);
+    // ownCosts follows the same rule.
+    const own = (usd: number, ms: number) => ({ ...session('S', usd, ms), own_usd: usd, usage_at: at(ms) });
+    expect(ES.ownCosts([own(395.51, 1000), own(395.1, 1500), own(400, 2000)]).get('S')).toBe(400);
+  });
+
+  it('STATS-MEASURE-1: a true reset to near 0 counts the new run', () => {
+    expect(ES.sessionCosts([session('S', 100, 0), session('S', 0.2, 1000), session('S', 5, 2000)])[0].usd).toBe(105);
+    expect(ES.counterStep(100, 25)).toEqual({ growth: 25, reset: true, hwm: 25 });
+    expect(ES.counterStep(100, 25.1)).toEqual({ growth: 0, reset: false, hwm: 100 });
+  });
+
   it('orchestrationOverhead subtracts the subagents the session started, and readAgentsBySession finds them', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'event-stat-'));
     temporary.push(dir);

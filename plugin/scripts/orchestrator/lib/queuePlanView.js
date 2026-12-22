@@ -125,6 +125,7 @@
     // Plans. The overview is still a surface, but no tab: it sits under More views (`more`) with the
     // maps. A web address without surface is still Plan entries, so old links and saved views work as before.
     { id: 'roadmap', text: 'Roadmap' },
+    { id: 'inbox', text: 'Inbox' },
     { id: 'overview', text: 'Overview', more: true },
     { id: 'entries', text: 'Plan entries' },
     { id: 'doc', text: 'Documents and agreements' },
@@ -653,13 +654,14 @@
   function breadcrumbs(state, data) {
     if (state.surface === 'doc') return docBreadcrumbs(state, data);
     if (JB_SURFACES.includes(state.surface)) return jbBreadcrumbs(state, data);
-    // the Roadmap: Plans › Roadmap, and on the plan page › the plan's title (Roadmap then takes you back).
-    if (state.surface === 'roadmap') {
+    // the Roadmap / Inbox: Plans › Roadmap|Inbox, and on the plan page › the plan's title.
+    if (state.surface === 'roadmap' || state.surface === 'inbox') {
       const entry = state.entry ? (data.entries ?? []).find((p) => p.id === state.entry) : null;
       const base = { sortKey: null, copy: null, filter: null, entry: null };
+      const label = state.surface === 'inbox' ? 'Inbox' : 'Roadmap';
       return [
         { ...base, level: 'room', text: 'Plans', state: { surface: 'roadmap', entry: null } },
-        { ...base, level: 'surface', sortKey: 'roadmap', text: 'Roadmap', state: { entry: null } },
+        { ...base, level: 'surface', sortKey: state.surface, text: label, state: { entry: null } },
         ...(entry ? [{ ...base, level: 'entry', sortKey: entry.id, text: entry.title || entry.id, entry: entry.id }] : []),
       ];
     }
@@ -2831,12 +2833,14 @@
 
   /** The count the surface picker shows for every surface (Legal: open points; Decisions: open; Launch: remaining). */
   function surfaceCount(d) {
+    const entries = d?.entries ?? [];
     return {
       // the overview shows how many are waiting on you (owner questions and legal points).
       overview: waitingOnYou(d).total,
-      // the Roadmap shows the plans that are not dropped.
-      roadmap: (d?.entries ?? []).filter((p) => p.priority !== 'drop').length,
-      entries: (d?.entries ?? []).length,
+      // PLANS-INBOX-UX-1: Roadmap counts active/planned non-dropped items; Inbox has its own dedicated tab & counter.
+      roadmap: entries.filter((p) => p.priority !== 'drop' && horizonFor(p) !== 'inbox').length,
+      inbox: entries.filter((p) => horizonFor(p) === 'inbox').length,
+      entries: entries.length,
       doc: (d?.documents ?? []).length,
       jur: (d?.jur_points ?? []).filter((x) => LEGAL_OPEN.has(x.status)).length,
       decision: (d?.decisions?.openOnes ?? []).length,
@@ -3158,6 +3162,17 @@
    * @param {object} p the plan as /api/plans sends it (proposal: { at, by, fields, merge?, outline? })
    * @param {{ projects?: object, entries?: object[] }} d the payload (project titles, the other plans' titles)
    */
+  const PROPOSAL_TITLES = new WeakMap();
+  function entryTitlesMap(entries) {
+    if (!Array.isArray(entries) || !entries.length) return null;
+    let map = PROPOSAL_TITLES.get(entries);
+    if (!map) {
+      map = new Map(entries.map((q) => [q.id, q.title ?? q.id]));
+      PROPOSAL_TITLES.set(entries, map);
+    }
+    return map;
+  }
+
   function proposalText(p, d = {}) {
     const x = p?.proposal;
     if (!x || typeof x !== 'object' || !x.fields || typeof x.fields !== 'object') return null;
@@ -3173,10 +3188,9 @@
     }
     if (typeof f.maturity === 'string') parts.push(MATURITY[f.maturity] ?? f.maturity);
     if (typeof f.size === 'string') parts.push(`size ${f.size}`);
-    const titles = new Map((d?.entries ?? []).map((q) => [q.id, q.title ?? q.id]));
-    const merge = (Array.isArray(x.merge) ? x.merge : [])
-      .filter((id) => typeof id === 'string')
-      .map((id) => ({ id, title: titles.get(id) ?? null }));
+    const mergeIds = Array.isArray(x.merge) ? x.merge.filter((id) => typeof id === 'string') : [];
+    const titles = mergeIds.length ? entryTitlesMap(d?.entries) : null;
+    const merge = mergeIds.map((id) => ({ id, title: titles?.get(id) ?? null }));
     const reason = typeof f.priority_reason === 'string' ? f.priority_reason.trim() : '';
     const summary = typeof f.summary === 'string' ? f.summary.trim() : '';
     return {
@@ -4349,8 +4363,9 @@
    * plans in roadmap order, with the built share in words as the note.
    * @returns {{ id: string, title: string, entries: object[], count: number, note?: string }[]}
    */
-  function roadmapSections(entries, { group = 'horizon', modules = [], keepEmpty = false, order = 'horizon' } = {}) {
-    const list = entries ?? [];
+  function roadmapSections(entries, { group = 'horizon', modules = [], keepEmpty = false, order = 'horizon', includeInbox = true } = {}) {
+    const raw = entries ?? [];
+    const list = includeInbox ? raw : raw.filter((p) => horizonFor(p) !== 'inbox');
     if (group === 'area') {
       // order 'given' (P4): a sort other than Roadmap order was chosen, so the plans keep the order they came in.
       // P5: a plan found only in its document (docHit) stays below the plans whose own words match.

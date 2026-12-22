@@ -375,13 +375,13 @@ describe('queue.mjs wait', () => {
     expect(r.out).not.toContain(SECRET);
   });
 
-  it('a track without an agent wakes it with exit 11, and the same finding never wakes it twice', async () => {
+  it('a track without an agent wakes it with exit 0, and the same finding never wakes it twice', async () => {
     execFileSync('git', ['init', '-q', '-b', 'main', root], { env });
     const q = baseQueue();
     q.tasks = [task('G1', { status: 'running', branch: 'queue/G1', started: T0 })];
     writeQueue(q);
     const first = await start('wait', '--check-min', '0.01', '--timeout', String(30 / 3600)).done;
-    expect(first.code, first.out).toBe(11);
+    expect(first.code, first.out).toBe(0);
     expect(first.out).toContain('TRACKS NEED A LOOK: no-agent G1\n');
     expect(first.out).toContain('run: ravenseat show');
     expect(fs.existsSync(lockFile())).toBe(false);

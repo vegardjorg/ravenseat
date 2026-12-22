@@ -43,6 +43,22 @@ const REJECT_REASONS = FLOG.REJECT_REASONS;
 const THIS_MERGE = Object.freeze(['mechanical', 'before-merge']);
 /** The label on the batch task --batch and --defer-all-L make, so the next call adds to it instead of making another. */
 const REST_LABEL = 'review-rest';
+/** The label on a rest task that holds LOWs from another rest task: its own LOWs never make a new one (restSpot). */
+const REST_OF_REST_LABEL = 'rest-of-rest';
+/** Cap per open review-rest task so deferred LOWs never pile into 90-item mega-sacks. */
+const MAX_REST_ITEMS = 15;
+const RV_ID = /-RV\d+$/;
+
+/**
+ * RV-RECURSION-STOP-1: true when `o` is itself a review-rest task (labelled review-rest, named *-RV<n>, or a packed
+ * batch composed solely of *-RV<n> tasks). Its LOWs go where restSpot says, never into a chain of new rest tasks.
+ */
+function isRestTask(o) {
+  if (!o || typeof o !== 'object') return false;
+  if (Array.isArray(o.labels) && o.labels.includes(REST_LABEL)) return true;
+  if (RV_ID.test(String(o.id ?? ''))) return true;
+  return Array.isArray(o.merged_from) && o.merged_from.length > 0 && o.merged_from.every((x) => RV_ID.test(String(x ?? '')));
+}
 
 const SEVERITY_ORDER = ['H', 'M', 'L'];
 
@@ -123,6 +139,150 @@ function lineChanged(x, diff) {
   if (x?.line == null) return true;
   const n = Number(x.line);
   return hunks.some((h) => (h.count === 0 ? n === h.start || n === h.start + 1 : n >= h.start && n < h.start + h.count));
+}
+
+/**
+ * L2: extracts explicit `FIXES <key>` / `CLOSES <key>` (with optional colon) review-item references from a commit
+ * message. Accepts comma-separated keys on one line, e.g. `FIXES: reviewer#1:M2, reviewer-gap#1:L1`. Pure, no I/O.
+ */
+const COMMIT_FIX_LINE_RE =
+  /(?:^|[\r\n])\s*(?:FIXES|CLOSES):?\s+([A-Za-z][\w-]*#\d+:[HML]\d+(?:\s*,\s*[A-Za-z][\w-]*#\d+:[HML]\d+)*)(?![A-Za-z0-9_])/gi;
+function parseCommitFixes(text) {
+  const out = [];
+  const seen = new Set();
+  for (const m of String(text ?? '').matchAll(COMMIT_FIX_LINE_RE)) {
+    for (const part of m[1].split(',')) {
+      const k = part.trim();
+      if (!k || seen.has(k.toLowerCase())) continue;
+      seen.add(k.toLowerCase());
+      out.push(k);
+    }
+  }
+  return out;
+}
+
+/**
+ * WEEKEND-REVIEW-1: the commits in `git log -z --format=%H%n%B <base>..<tip>`. A commit message is the track's text: git
+ * cuts it at a NUL, so the NUL between two records cannot be forged, and only the shas git rev-list gave for the same
+ * range (`shas`) count, so no message can name a commit outside the branch. Pure.
+ * @returns {{ sha: string, message: string }[]}
+ */
+function commitsFromLog(log, shas) {
+  const known = new Set(shas ?? []);
+  return String(log ?? '')
+    .split('\u0000')
+    .map((rec) => {
+      const at = rec.indexOf('\n');
+      return at < 0 ? { sha: rec, message: '' } : { sha: rec.slice(0, at), message: rec.slice(at + 1) };
+    })
+    .filter((c) => known.has(c.sha));
+}
+
+/**
+ * L2: the open M/L review items a branch commit claims to fix (`FIXES <key>`). WEEKEND-REVIEW-1 (owner 21.12): a claim
+ * is the track's own word and NEVER closes an item; only the green delta review or the orchestrator's review-item does.
+ * A claim that cannot be true is skipped, with the reason:
+ *   - an `H` item, an `invalid` item or an item without a file path;
+ *   - a commit that is not after the reviewed commit (`isAfterItem`, or `sha === item.sha`);
+ *   - a commit whose diff (`diffFor(item, sha)`) does not touch the item's file/line (`lineChanged`).
+ * Pure (git callbacks injected).
+ * @param {object} o task with `review_items`
+ * @param {{ commits?: { sha: string, message: string }[], diffFor?: (item: object, sha: string) => string|null, isAfterItem?: (item: object, sha: string) => boolean }} [opts]
+ * @returns {{ claims: { key: string, sha: string }[], skipped: { key: string, sha: string, reason: string }[] }}
+ */
+function commitFixClaims(o, { commits = [], diffFor = null, isAfterItem = null } = {}) {
+  const claims = [];
+  const rawSkipped = [];
+  if (typeof diffFor !== 'function') return { claims, skipped: rawSkipped };
+  const open = openItems(o);
+  if (!open.length || !Array.isArray(commits) || !commits.length) return { claims, skipped: rawSkipped };
+  const byKey = new Map();
+  for (const item of open) {
+    byKey.set(String(item.key).toLowerCase(), item);
+    for (const k of item.also ?? []) byKey.set(String(k).toLowerCase(), item);
+  }
+  const matched = new Set();
+  for (const c of commits) {
+    const sha = String(c?.sha ?? '').trim();
+    if (!sha) continue;
+    const keys = parseCommitFixes(c?.message);
+    for (const rawKey of keys) {
+      const item = byKey.get(rawKey.toLowerCase());
+      if (!item || matched.has(item.key)) continue;
+      if (item.severity === 'H') {
+        rawSkipped.push({ key: item.key, sha, reason: 'HIGH findings require reviewer verification' });
+        continue;
+      }
+      if (item.invalid || !item.file) {
+        rawSkipped.push({ key: item.key, sha, reason: 'no file path to verify against diff' });
+        continue;
+      }
+      if (item.sha && sha.toLowerCase() === String(item.sha).toLowerCase()) {
+        rawSkipped.push({ key: item.key, sha, reason: `commit ${sha.slice(0, 12)} is the reviewed commit itself, not a later fix` });
+        continue;
+      }
+      if (typeof isAfterItem === 'function') {
+        let after = false;
+        try {
+          after = Boolean(isAfterItem(item, sha));
+        } catch {
+          after = false;
+        }
+        if (!after) {
+          rawSkipped.push({ key: item.key, sha, reason: `commit ${sha.slice(0, 12)} is not strictly after the reviewed commit` });
+          continue;
+        }
+      }
+      let diff = null;
+      try {
+        diff = diffFor(item, sha);
+      } catch {
+        diff = null;
+      }
+      if (!lineChanged(item, diff)) {
+        rawSkipped.push({ key: item.key, sha, reason: `commit ${sha.slice(0, 12)} did not change ${item.file}${item.line != null ? `:${item.line}` : ''}` });
+        continue;
+      }
+      matched.add(item.key);
+      claims.push({ key: item.key, sha });
+    }
+  }
+  // Drop skip entries for keys that a later commit in the same range claims.
+  const skipped = rawSkipped.filter((s) => !matched.has(s.key));
+  return { claims, skipped };
+}
+
+/**
+ * WEEKEND-REVIEW-1: writes the claims on the task's still open items (`claimed_fixed: { sha, at }`). The status is not
+ * touched: the item is open for the merge gate, the counts and done. Mutates o; returns the keys marked.
+ */
+function recordClaims(o, claims, now) {
+  const marked = [];
+  for (const c of claims ?? []) {
+    const x = openItems(o).find((y) => y.key === c.key);
+    if (!x) continue;
+    x.claimed_fixed = { sha: c.sha, at: now };
+    marked.push(x.key);
+  }
+  return marked;
+}
+
+/**
+ * WEEKEND-REVIEW-1: the lines a delta review package gets about claimed fixes: the claims already on the open items and
+ * the ones read now (`claims`). Labelled as unverified, since the reviewer is the one that verifies. Empty without any.
+ */
+function claimLines(o, claims) {
+  const fresh = new Map((claims ?? []).map((c) => [c.key, c.sha]));
+  const list = openItems(o)
+    .map((x) => ({ key: x.key, sha: fresh.get(x.key) ?? x.claimed_fixed?.sha }))
+    .filter((x) => x.sha);
+  if (!list.length) return [];
+  return [
+    '',
+    "The track's own claims (FIXES lines in its commits), not verified. Check each one; the item is still open:",
+    '',
+    ...list.map((x) => `- ${x.key}: claimed fixed in ${x.sha.slice(0, 12)}`),
+  ];
 }
 
 /** The green delta close is always on since SETTINGS-CUT-B (reviewItems.deltaClose is retired); kept for its callers. */
@@ -219,6 +379,7 @@ function mergeItems(existing, parsed, { now } = {}) {
       same.also = [...(same.also ?? []), p.key];
       if (joined) raiseToJoined(joined, p);
       if (repeat && repeat.status !== 'open' && repeat.disposition?.kind === 'fixed') reopen(repeat, p, now);
+      if (repeat?.status === 'open') reviewedAgain(repeat, p);
       continue;
     }
     const item = { ...p, added: now };
@@ -298,6 +459,16 @@ function reopen(x, p, now) {
   delete x.by;
 }
 
+/**
+ * WEEKEND-REVIEW-1 (H1): a later round found the item again, so a claimed fix from before did not hold: the claim goes,
+ * and the item's reviewed commit is that round's, so the same FIXES commit cannot claim it once more.
+ */
+function reviewedAgain(x, p) {
+  delete x.claimed_fixed;
+  if (p.sha) x.sha = p.sha;
+  else delete x.sha;
+}
+
 /** The open items of a task. */
 const openItems = (o) => (Array.isArray(o?.review_items) ? o.review_items : []).filter((x) => x?.status === 'open');
 
@@ -338,7 +509,8 @@ function allowedKinds(x) {
 function itemLine(x) {
   const where = x.file ? `${x.file}${x.line != null ? `:${x.line}` : ''}` : x.invalid ? `(not parsed: ${x.invalid})` : '-';
   const also = x.also?.length ? ` (also ${x.also.join(', ')})` : '';
-  return `${x.key}${also} ${x.severity}${x.mark ? ` ${x.mark}` : ''} ${where}: ${x.text}`;
+  const claim = x.status === 'open' && x.claimed_fixed?.sha ? ` (track claims fixed in ${String(x.claimed_fixed.sha).slice(0, 12)}, unverified)` : '';
+  return `${x.key}${also} ${x.severity}${x.mark ? ` ${x.mark}` : ''}${claim} ${where}: ${x.text}`;
 }
 
 /**
@@ -602,7 +774,11 @@ const boundTo = (r, sha, round) => Boolean(sha) && Number.isInteger(round) && r?
  * checks a K project lacks, so a stop on it would block every K task in a project without gates.
  * A missing type whose latest report after `since` is bound elsewhere (or not at all) is in `unbound` too (only then).
  * @returns {{ missing: string[], high: { type: string, H: number }[], stale: null | { sha: string|null, tip: string|null },
- *   noSince: boolean, sha: string|null, round: number|null, unbound?: { type: string, bound: { sha: string, round: number }|null }[] }}
+ *   noSince: boolean, sha: string|null, round: number|null, unbound?: { type: string, bound: { sha: string, round: number }|null }[],
+ *   unread?: { type: string, problem: string }[] }}
+ * FINDINGS-VALIDATE-1: a newest report without all three counts (`incomplete`, readReport) is missing, and `unread` says
+ * what is wrong; so does an answer with no FINDINGS line. Its H still goes in `high`: a merge may pass on a warning when a
+ * reviewer is only missing (lib/mergeGuard.js reviewGateSoft), and an H must never pass that way.
  */
 function reviewGate({ required, since, reports, sha, round, tip }) {
   const bind = sha !== undefined;
@@ -632,7 +808,18 @@ function reviewGate({ required, since, reports, sha, round, tip }) {
       // not a silent "missing" (a reviewer continued with SendMessage keeps its first message, the earlier round's).
       const other = bind ? after.at(-1) : null;
       if (other) (out.unbound ??= []).push({ type, bound: other.bound ?? null, ...(other.file ? { file: other.file } : {}) });
-    } else if (Number(last.report.counts?.H ?? 0) > 0) out.high.push({ type, H: Number(last.report.counts.H) });
+      const answered = (reports ?? []).find((r) => {
+        const t = Date.parse(r?.time ?? '');
+        return r?.type === type && !r.report && r.problem && Number.isFinite(t) && t > from && (!bind || boundTo(r, sha, round));
+      });
+      if (!other && answered) (out.unread ??= []).push({ type, problem: answered.problem });
+      continue;
+    }
+    if (last.incomplete) {
+      out.missing.push(type);
+      (out.unread ??= []).push({ type, problem: last.problem });
+    }
+    if (Number(last.report.counts?.H ?? 0) > 0) out.high.push({ type, H: Number(last.report.counts.H) });
   }
   return out;
 }
@@ -705,6 +892,58 @@ function progress({ required, since, reports, sha, round }) {
   return { done: types.length - g.missing.length, total: types.length, missing: g.missing, high: g.high };
 }
 
+// ---- The report check (FINDINGS-VALIDATE-1) ------------------------------------------------------------------------
+
+/**
+ * The severities the report's FINDINGS line gives no number for: all three without the line. A report object without a
+ * `line` field (not from reportFindings) says nothing about it: none.
+ */
+function missingCounts(report) {
+  if (!report || report.line === undefined) return [];
+  const c = require('./findingLine.js').countsOfLine(String(report.line ?? '').replace(/^FINDINGS:?/, ''));
+  return SEVERITY_ORDER.filter((k) => c[k] == null);
+}
+
+/** What the FINDINGS line lacks, or null when it has all three counts. */
+function countsProblem(report) {
+  const want = '(want `FINDINGS H=<n> M=<n> L=<n>`)';
+  if (!report || report.line === null) return `no FINDINGS line ${want}`;
+  const missing = missingCounts(report);
+  return missing.length ? `the FINDINGS line has no ${missing.join(', ')} count ${want}` : null;
+}
+
+/**
+ * What is wrong with a reviewer's report, in one line, or null when it reads cleanly. `report` is logic/results.js
+ * reportFindings of the answer (null: no FINDINGS). The worst first: missing counts, lines that do not parse, counts that
+ * differ from the lines. Only missing counts keep a report from counting (readReport); the rest is told, as before.
+ */
+function reportProblem(report) {
+  const counts = countsProblem(report);
+  if (counts) return counts;
+  const bad = (report.items ?? []).filter((x) => x.invalid);
+  if (bad.length && !report.lines) return bad[0].text;
+  if (bad.length) return `${bad.length} FINDING line${bad.length > 1 ? 's do' : ' does'} not parse: ${bad.map((x) => x.invalid).join('; ')}`;
+  return report.note ?? report.countNote ?? null;
+}
+
+/**
+ * One answer as { report } plus, when it does not count, `problem` (one line) and `incomplete` for a report without all
+ * three counts. Its note says it too, since that is what auto-defer stops on (lib/autonomy.js deferDoubt).
+ */
+function readReport(answer, logic) {
+  const report = logic.reportFindings(answer);
+  if (!report) return { report, ...(answer ? { problem: countsProblem(null) } : {}) };
+  if (!missingCounts(report).length) return { report };
+  const problem = countsProblem(report);
+  return { report: { ...report, note: report.note ? `${problem}; ${report.note}` : problem }, problem, incomplete: true };
+}
+
+/** Why a reviewer that did answer counts as missing (reviewGate `unread`); '' when none. */
+function unreadHint(gate) {
+  const list = Array.isArray(gate?.unread) ? gate.unread : [];
+  return list.length ? ` (${list.map((x) => `${x.type} answered, but its report does not count: ${x.problem}`).join('; ')})` : '';
+}
+
 /**
  * The reviewer reports from a task's agents ({ type, row, text } each, as cli/tracks.mjs taskAgents or the board finds
  * them): one per reviewer transcript with text, with the time of its last done row, the parsed report (null when the
@@ -722,7 +961,7 @@ function reportsOf(agents, chosen, logic) {
     .map((x) => ({
       type: x.type,
       time: x.row?.time ?? null,
-      report: logic.reportFindings(logic.lastAnswer(x.text)),
+      ...readReport(logic.lastAnswer(x.text), logic),
       bound: bindingOf(mission(x.text)),
     }));
 }
@@ -766,7 +1005,7 @@ function fileReportsOf(files, chosen, logic, { clients = [] } = {}) {
     const n = fileReportName(f?.name, clients);
     if (!n || !(known.includes(n.type) || want.has(n.type))) continue;
     const text = String(f.text ?? '');
-    out.push({ type: n.type, time: f.time ?? null, report: logic.reportFindings(text), bound: bindingOf(text), client: n.client, file: f.name });
+    out.push({ type: n.type, time: f.time ?? null, ...readReport(text, logic), bound: bindingOf(text), client: n.client, file: f.name });
   }
   return out;
 }
@@ -816,7 +1055,8 @@ function gateLines(id, gate, { cli = 'ravenseat', step = 'merge' } = {}) {
         (gate.sha
           ? `; only a report for commit ${short(gate.sha)}, review round ${gate.round ?? '?'} counts: one of an earlier round or commit stays in the history)`
           : ')') +
-        unboundHint(gate, { short, id, cli }),
+        unboundHint(gate, { short, id, cli }) +
+        unreadHint(gate),
     );
   if (gate.high.length)
     parts.push(`HIGH finding(s) in the newest review: ${gate.high.map((h) => `${h.type} H=${h.H}`).join(', ')} (a fix round: ${cli} resume ${id} --reason fix, then ${cli} receive ${id})`);
@@ -949,7 +1189,7 @@ function batchTask({ source, items, id, lite, owned = null }) {
     feature: source.feature ?? 'Review rest',
     value: 3,
     content_min: 30,
-    labels: [REST_LABEL],
+    labels: isRestTask(source) ? [REST_LABEL, REST_OF_REST_LABEL] : [REST_LABEL],
     added_by: 'ravenseat review-item',
     source: restSourceText([source.id]),
     owned_files: files,
@@ -1035,18 +1275,53 @@ function nextBatchId(source, ids) {
   return `${base}-RV${Math.max(0, ...n) + 1}`;
 }
 
-/** An open review-rest task in the same project and domain, to add to instead of making another one. */
-function openRestTask(tasks, source) {
+/** Total findings held by a rest task across inline mission, file-backed mission (via title or cap), and bonus entries. */
+function totalRestItems(t) {
+  const { bonusFindings } = require('./logic/base.js');
+  const bonus = (Array.isArray(t?.bonus) ? t.bonus : []).reduce((n, b) => n + bonusFindings(b), 0);
+  if (missionInFile(t?.mission)) {
+    const m = /:\s*(\d+)\s+deferred finding/i.exec(String(t?.title ?? ''));
+    return (m ? Number(m[1]) : MAX_REST_ITEMS) + bonus;
+  }
+  return restCount(t) + bonus;
+}
+
+/** An open review-rest task in the same project and domain (below MAX_REST_ITEMS), to add to instead of making another one. */
+function openRestTask(tasks, source, incoming = 0) {
+  if (!source) return null;
   return (
-    (tasks ?? []).find(
-      (t) =>
-        t?.id !== source.id &&
-        (t.labels ?? []).includes(REST_LABEL) &&
-        ['waiting', 'proposed'].includes(t.status) &&
-        (t.project ?? null) === (source.project ?? null) &&
-        (t.domain ?? null) === (source.domain ?? null),
-    ) ?? null
+    (tasks ?? []).find((t) => {
+      if (
+        !t ||
+        t.id === source.id ||
+        !(t.labels ?? []).includes(REST_LABEL) ||
+        !['waiting', 'proposed'].includes(t.status) ||
+        (t.project ?? null) !== (source.project ?? null) ||
+        (t.domain ?? null) !== (source.domain ?? null)
+      )
+        return false;
+      const n = totalRestItems(t);
+      return n < MAX_REST_ITEMS && (incoming <= 0 || n + incoming <= MAX_REST_ITEMS);
+    }) ?? null
   );
+}
+
+/**
+ * WEEKEND-REVIEW-1 (owner 21.12): where `n` deferred LOWs of a review-rest task go, and how many fit: an open rest task
+ * with room for all, else one with room for some, else a new one of at most MAX_REST_ITEMS (`task` null). A new task made
+ * from a rest task carries REST_OF_REST_LABEL (batchTask), and such a task makes no further one (take 0), so the chain
+ * ends; what does not fit stays open on the source. Pure.
+ * @returns {{ task: object|null, take: number }}
+ */
+function restSpot(tasks, source, n) {
+  const task = openRestTask(tasks, source, n) ?? openRestTask(tasks, source, 1);
+  if (task) return { task, take: Math.min(n, MAX_REST_ITEMS - totalRestItems(task)) };
+  return { task: null, take: (source?.labels ?? []).includes(REST_OF_REST_LABEL) ? 0 : Math.min(n, MAX_REST_ITEMS) };
+}
+
+/** Marks an open rest task that took LOWs from a rest task, so its own LOWs never make a new one. Mutates t. */
+function markRestOfRest(t) {
+  t.labels = [...new Set([...(t.labels ?? []), REST_OF_REST_LABEL])];
 }
 
 /** The item lines for `ravenseat review-item <task>`. */
@@ -1061,10 +1336,20 @@ module.exports = {
   KINDS,
   REJECT_REASONS,
   REST_LABEL,
+  REST_OF_REST_LABEL,
+  MAX_REST_ITEMS,
+  isRestTask,
+  restSpot,
+  markRestOfRest,
   keyOf,
   itemsFromReport,
   reviewedSha,
   lineChanged,
+  parseCommitFixes,
+  commitsFromLog,
+  commitFixClaims,
+  recordClaims,
+  claimLines,
   deltaCloseOn,
   greenDeltaCloses,
   mergeItems,
@@ -1094,6 +1379,7 @@ module.exports = {
   highsClosed,
   reviewComplete,
   progress,
+  reportProblem,
   reportsOf,
   fileReportName,
   fileReportsOf,

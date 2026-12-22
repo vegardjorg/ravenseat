@@ -437,8 +437,15 @@ function addTask(task) {
 function toBatch(id, keys) {
   const q0 = read();
   const o0 = q0.tasks.find((x) => x.id === id) ?? die(`Unknown task ${id}`);
+  const fromRest = RI.isRestTask(o0);
+  const spot = fromRest ? RI.restSpot(q0.tasks, o0, keys.length) : null;
+  if (spot && spot.take < keys.length)
+    die(
+      `Not closed: ${id} is a review-rest task, and ${spot.take} of ${keys.length} item(s) fit in a rest task now ` +
+        `(at most ${RI.MAX_REST_ITEMS} each, and no chain of new ones). Use --commit <sha>, --task <id> or --reject.`,
+    );
   const items0 = keys.map((k) => RI.findItem(o0, k).item);
-  const existing = RI.openRestTask(q0.tasks, o0);
+  const existing = spot ? spot.task : RI.openRestTask(q0.tasks, o0, items0.length);
   const own = RI.ownFilesOn(CONFIG);
   let target = existing?.id ?? null;
   let warnings = [];
@@ -479,6 +486,7 @@ function toBatch(id, keys) {
           ? null
           : L.addToBonus(t, RI.bonusText(id, items), new Date().toISOString(), bonusFacts(items)));
       if (err) die(`Not closed: could not add to ${target} (${err}).`);
+      if (fromRest) RI.markRestOfRest(t);
     }
     return keys.map((k) => {
       const r = RI.closeItem(o, k, {
@@ -898,6 +906,15 @@ function deferAll(id) {
     console.log(`${id} has no open deferrable LOW findings${skipped.length ? ' left to defer' : ''}.`);
     return;
   }
+  // RV-RECURSION-STOP-1: a review-rest task's LOWs go to one open rest task or one new one, never a chain of them
+  // (RI.restSpot). What does not fit stays open and is named, never closed as wont-fix (WEEKEND-REVIEW-1).
+  const left = RI.isRestTask(o0) ? keys.splice(RI.restSpot(read().tasks, o0, keys.length).take) : [];
+  if (left.length)
+    console.log(
+      `${id}: ${left.length} deferrable LOW finding(s) stay open: no room in a rest task (at most ${RI.MAX_REST_ITEMS} each, and a ` +
+        `rest task's rest makes no further one): ${left.join(', ')}. Close each with --commit <sha>, --task <id> or --reject.`,
+    );
+  if (!keys.length) return after(id);
   const r = toBatch(id, keys);
   logClosed(o0, r.closed);
   console.log(

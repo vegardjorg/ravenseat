@@ -259,21 +259,27 @@ async function main() {
     if (input.agent?.id || process.env.RAVENSEAT_TASK_ID) return;
     if (require('./lib/ownerWait.js').inTrackSession(input)) return;
     const CW = require('./lib/clearWindow.js');
+    const CH = require('./lib/clearHolder.js');
+    const now = Date.now();
     resume = CW.clearResume({
       record: CW.readState(QUEUE_FOLDER),
       cursor,
-      now: Date.now(),
+      now,
       cwd: input.cwd ?? null,
       session: sessionId,
       transcript: input.transcript ?? null,
     });
-    if (!resume) return;
-    // CLEAR-WINDOW-3: only the session that holds the role continues. The new session id is always new after a clear,
-    // so the check uses the SessionEnd(clear) record of the old one (lib/clearHolder.js). Another session gets one hint
-    // line and changes nothing: no window marked used, no orchestrator.json write.
-    const CH = require('./lib/clearHolder.js');
-    const holder = CH.clearHolder({ cursor, ended: CH.readClearEnd(QUEUE_FOLDER), now: Date.now(), cwd: input.cwd ?? null });
-    if (!holder.allow) {
+    const holder = CH.clearHolder({ cursor, ended: CH.readClearEnd(QUEUE_FOLDER), now, cwd: input.cwd ?? null });
+    if (!resume || (!resume.bound && holder.allow && holder.holder)) {
+      // FIXROUND-5M-CLAMP-1: allow the bound orchestrator to /clear and rebind cleanly whenever the queue is idle
+      // (0 active, 0 in review), even if an unused push window from an earlier session is still on disk.
+      const idle = CW.idleClearResume({ cursor, holder, queue: readJson(QUEUE_FILE) });
+      if (idle) resume = idle;
+      else if (!resume) return;
+    } else if (!holder.allow) {
+      // CLEAR-WINDOW-3: only the session that holds the role continues. The new session id is always new after a clear,
+      // so the check uses the SessionEnd(clear) record of the old one (lib/clearHolder.js). Another session gets one hint
+      // line and changes nothing: no window marked used, no orchestrator.json write.
       const hint = CH.holderHint({ holder: holder.holder, cli: require('./lib/projectRoot.js').cliCommand() });
       process.stdout.write(JSON.stringify({ ...HK.context('SessionStart', hint), ...HK.message(hint) }));
       return;
@@ -283,10 +289,12 @@ async function main() {
     } catch {
       return; // error-ignored: a record that cannot be removed could let a later clear continue, so this one does not
     }
-    try {
-      CW.markUsed(QUEUE_FOLDER);
-    } catch {
-      return; // error-ignored: a window that cannot be marked used is not used, so a second clear cannot take it again
+    if (!resume.idle) {
+      try {
+        CW.markUsed(QUEUE_FOLDER);
+      } catch {
+        return; // error-ignored: a window that cannot be marked used is not used, so a second clear cannot take it again
+      }
     }
   }
   L = require('./lib/queueLogic.js');
@@ -395,6 +403,7 @@ async function main() {
     // CLEAR-WINDOW-2 (M2): after a clear the state now, not the pushing session's older PreCompact snapshot.
     restore: clear ? clearRestore(input) : orchestratorRestore(from),
     clear,
+    idle: Boolean(resume?.idle),
   });
   // SESSION-SIZE-WARN-1, M4 (review 18.12): the restart advice goes to the owner as a systemMessage too (as CLEAR-WINDOW-2
   // does), since the auto mode text tells the model to say nothing about the context size; the once-a-day record is then

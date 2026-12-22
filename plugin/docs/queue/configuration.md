@@ -366,7 +366,7 @@ with `ravenseat helpers on|off triage`.
 
 ### Checks tab and learning
 
-Three sources can propose a task that builds a new guard: a failure that keeps repeating (`inspection.mode`, on), a known bug (`gates.fromKnownBugs`, `propose`) and the finding log (`learning.proposals`, off). Together they keep at most three proposals open, and each one waits for your approval, so none of them starts work by itself. The finding log source is an opt-in check, off until you turn it on, since its proposals ask for your time.
+Three sources can propose a task that builds a new guard: a failure that keeps repeating (`inspection.mode`, on), a known bug (`gates.fromKnownBugs`, `propose`) and the finding log (`learning.proposals`, off). Together they keep at most three proposals open, and each one waits for your approval, so none of them starts work by itself. The finding log source is an opt-in check, off until you turn it on, since its proposals ask for your time. A gate task puts its new test file in `tests/guards/` in a Node project; set `gates.guardDir` in `queue.config.json` to use another folder, also in a project without Node (the file ending follows the project, for example `_test.py`).
 
 | Key | Default | Used for | Marks |
 |---|---|---|---|

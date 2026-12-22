@@ -216,10 +216,37 @@ export function planCapture(json) {
   if (r.log) console.log(`Changelog no. ${r.log} in plans.json; undo: ${CLI} plan undo`);
 }
 
-/** `ravenseat plan inbox [--json]`. */
+/** `ravenseat plan inbox [--prematch] [--json]`. */
 export function planInbox(json) {
   const q = readQueueForPlan();
-  const rows = I.inboxRows(readPlans(), q.tasks ?? [], q.projects ?? {});
+  const reg = readPlans();
+  if (a.includes('--prematch')) {
+    const prematch = I.prematchInbox(reg, q.tasks ?? [], q.projects ?? {});
+    if (json) {
+      console.log(JSON.stringify({ ok: true, prematch }));
+      return;
+    }
+    if (!prematch.total) {
+      console.log(`The inbox is empty. Capture a plan with: ${CLI} plan capture "<title>" [--text "..."]`);
+      return;
+    }
+    console.log(
+      `Inbox prematch: ${prematch.total} item(s), ${prematch.duplicateCount} with duplicate candidate(s), ${prematch.staleCount} stale (30+ days).`,
+    );
+    if (prematch.clusters.length) {
+      console.log(`Duplicate clusters (${prematch.clusters.length}):`);
+      for (const c of prematch.clusters) console.log(`  - ${c.members.join(' <-> ')}`);
+    }
+    for (const item of prematch.items) {
+      const tags = [];
+      if (item.suggestedProject) tags.push(`project? ${item.suggestedProject.project}`);
+      if (item.duplicates.length) tags.push(`similar: ${item.duplicates.slice(0, 2).map((d) => `${d.id} (${Math.round(d.score * 100)}%)`).join(', ')}`);
+      if (item.stale) tags.push(`stale ${item.ageDays}d`);
+      console.log(cut(`  ${item.id.padEnd(24)} ${item.title}${tags.length ? `  [${tags.join(' · ')}]` : ''}`, WIDTH));
+    }
+    return;
+  }
+  const rows = I.inboxRows(reg, q.tasks ?? [], q.projects ?? {});
   if (json) {
     console.log(JSON.stringify({ ok: true, rows }));
     return;

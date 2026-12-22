@@ -116,7 +116,34 @@ beforeAll(async () => {
 }, 60_000);
 
 describe('Decisions: a steady refresh', () => {
-  it('lands on Decisions with three cards', () => {
+  it('QUEUE-NO-AUTOJUMP-1: stays on Queue on load with red Decisions badge, and clicking Queue from Plans never lands back in Decisions', async () => {
+    expect($('room-queue').getAttribute('aria-selected')).toBe('true');
+    expect($('show-decisions').getAttribute('aria-selected')).toBe('false');
+    expect($('show-decisions').classList.contains('has-marker')).toBe(true);
+    expect($('show-decisions').dataset.count).toBe('3');
+    // Opening Decisions explicitly shows the three cards.
+    $('show-decisions').click();
+    await flush();
+    expect($('show-decisions').getAttribute('aria-selected')).toBe('true');
+    expect(cards()).toHaveLength(3);
+    // Regression: clicking Queue while body.room-plans is active and t.view is 'decisions' must land in Queue, not Decisions.
+    document.body.classList.add('room-plans');
+    const prevPlans = (window as unknown as { QueuePlans?: { showQueue?: () => void } }).QueuePlans;
+    (window as unknown as { QueuePlans?: { showQueue?: () => void } }).QueuePlans = {
+      showQueue: () => document.body.classList.remove('room-plans'),
+    };
+    try {
+      $('room-queue').click();
+      await flush();
+      expect(document.body.classList.contains('room-plans')).toBe(false);
+      expect($('room-queue').getAttribute('aria-selected')).toBe('true');
+      expect($('show-decisions').getAttribute('aria-selected')).toBe('false');
+    } finally {
+      (window as unknown as { QueuePlans?: { showQueue?: () => void } }).QueuePlans = prevPlans;
+    }
+    // Re-open Decisions so the steady-refresh tests below stay in the Decisions room.
+    $('show-decisions').click();
+    await flush();
     expect($('show-decisions').getAttribute('aria-selected')).toBe('true');
     expect(cards()).toHaveLength(3);
   });

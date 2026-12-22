@@ -145,6 +145,14 @@ describe('2. the WARN at 2x the 14-day median per turn', () => {
     expect(C.turnWarnings([{ agent: 'x', type: 'track', output_per_turn: 99_999, thinking_per_turn: null }], thin)).toEqual([]);
   });
 
+  it('STATS-MEASURE-1: a jump of under 50 tokens per turn never warns, whatever its ratio (triage 16 against 6)', () => {
+    const base = { triage: { output: { n: 9, median: 6 }, thinking: { n: 9, median: 6 } } };
+    const item = (value: number) => [{ agent: 't', type: 'triage', output_per_turn: null, thinking_per_turn: value }];
+    expect(C.turnWarnings(item(16), base)).toEqual([]);
+    expect(C.turnWarnings(item(55), base)).toEqual([]);
+    expect(C.turnWarnings(item(56), base)).toHaveLength(1);
+  });
+
   it('older rows without thinking count for the output baseline only; excluded agents are left out', () => {
     const rows = baselineRows.map((r) => {
       const { thinking_tokens: _a, thinking_turns: _b, ...rest } = r as Record<string, unknown>;

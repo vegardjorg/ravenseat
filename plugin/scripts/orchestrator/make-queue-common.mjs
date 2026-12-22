@@ -71,7 +71,7 @@ function readTools() {
   }
   // The heavy guard's own test (hook-push-guard.mjs): heavyQueue not off and the machine queue set up.
   const heavy = require('./lib/heavyCommand.js').modeOf(K) !== 'off' && Boolean(require('./lib/gateQueue.js').setupFrom(K).enabled);
-  return O.toolCatalog({ pkg, bin, cli: require('./lib/projectRoot.js').cliCommand(), heavy });
+  return O.toolCatalog({ pkg, bin, cli: require('./lib/projectRoot.js').cliCommand(), heavy, runFiles: K.tests?.runFiles ?? null });
 }
 // --client <id> (CX-0b): the addendum of the task's client (`ravenseat pick` names it for a task run by hand in another
 // client). Without it the default client, so the text is as before; an unknown id stops with the registry's known list.

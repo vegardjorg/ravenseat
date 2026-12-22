@@ -209,8 +209,12 @@ function incidentsOf(rows) {
     .sort((a, b) => b.t - a.t);
 }
 
-/** Does a guard cover the class in the area? A guard without an area covers every area. */
-const covers = (g, cls, area) => g?.class === cls && (g.area == null || g.area === area);
+/**
+ * CHECKS-ENGINE-STATE-1 (K4): does a guard cover the class in the area? Requires an explicit area match or explicit
+ * wildcard `area === '*'` (a narrow 1-file guard without an area does not wildcard the whole repo). guardsFrom reads an
+ * older registry entry's stored null as '*'; null here is an area that was not given.
+ */
+const covers = (g, cls, area) => g?.class === cls && (g.area === '*' || g.area === area);
 
 /**
  * The newest guard failure in one class and area that nothing newer has resolved (see GUARD FAILED), or null.
@@ -381,7 +385,7 @@ function gateTitle(e, classes) {
  *   db mark in its own field `recipe` (lib/recipePrecision.js recipeRef), so accepted and declined can be counted per
  *   recipe; the source stays `finding-log <class>@<area>`, which guardsFrom and the precision read.
  */
-function proposalTask(e, { id, classes, record = null, recipe = null } = {}) {
+function proposalTask(e, { id, classes, record = null, recipe = null, stacks = null, guardDir = null } = {}) {
   const title = gateTitle(e, classes);
   const where = e.files?.length ? `${oneLine(e.files[0])}${e.line ? `:${e.line}` : ''}` : null;
   const tasks = Array.isArray(e.tasks) ? e.tasks : [];
@@ -398,8 +402,10 @@ function proposalTask(e, { id, classes, record = null, recipe = null } = {}) {
     from: tasks[0] ?? null,
     where,
     detail,
-    // The guard is recorded with its class and area (guards add --class --area), never the class as text (ROADMAP 0t).
-    record: record ? { ...record, class: e.class, area: e.scope === 'project' || e.area === PROJECT ? null : e.area } : null,
+    // The guard is recorded with its class and area (guards add --class --area), preserving explicit '*' for project scope.
+    record: record ? { ...record, class: e.class, area: e.scope === 'project' || e.area === PROJECT ? PROJECT : e.area } : null,
+    stacks,
+    guardDir,
   });
   const ref = require('./recipePrecision.js').recipeRef(recipe);
   return { ...task, labels: [...task.labels, LABEL], source: `finding-log ${e.key}`, ...(ref ? { recipe: ref } : {}) };
@@ -467,8 +473,8 @@ const DB_GUARD_OFF =
  * writes and stops on any host that is not local, writing probes roll back, and the mission says what
  * dbGuard.localOnly does here without asking the agent to change it.
  */
-function buildTask(e, { id, classes, record = null, project = {}, recipe = null } = {}) {
-  const base = proposalTask(e, { id, classes, record, recipe });
+function buildTask(e, { id, classes, record = null, project = {}, recipe = null, stacks = null, guardDir = null } = {}) {
+  const base = proposalTask(e, { id, classes, record, recipe, stacks, guardDir });
   const places = [...new Set((Array.isArray(e.places) && e.places.length ? e.places : e.files ?? []).map(oneLine).filter(Boolean))].slice(0, MAX_PLACES);
   const [head, ...tail] = base.mission.split('\n\nThe gate criteria:');
   const build = [
@@ -605,14 +611,14 @@ function guardsFrom({ registry = null, tasks = [] } = {}) {
   for (const g of Array.isArray(registry?.guards) ? registry.guards : []) {
     const cls = g?.against?.class;
     if (g?.status === 'retired' || typeof cls !== 'string' || !cls) continue;
-    const area = typeof g.against.area === 'string' && g.against.area ? g.against.area : null;
+    const area = require('./guardRegistry.js').areaOf(g.against);
     out.push({ id: String(g.id), class: cls, area, since: ms(g.built) ?? 0 });
   }
   for (const o of Array.isArray(tasks) ? tasks : []) {
     if (o?.status !== 'done' || !Array.isArray(o.labels) || !o.labels.includes(LABEL)) continue;
     const m = /^finding-log ([a-z0-9-]+)@(.+)$/.exec(String(o.source ?? ''));
     if (!m) continue;
-    out.push({ id: String(o.id), class: m[1], area: m[2] === PROJECT ? null : m[2], since: ms(o.done ?? o.merged) ?? 0 });
+    out.push({ id: String(o.id), class: m[1], area: m[2], since: ms(o.done ?? o.merged) ?? 0 });
   }
   return out;
 }

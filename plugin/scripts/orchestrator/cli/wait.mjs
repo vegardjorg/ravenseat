@@ -11,7 +11,7 @@
 //        A chat answer in the session does not wake it: only a logged owner action in the queue does.
 //        The start point is the end of the changelog when it starts, so old actions never fire; --since <log-nr> sets it.
 //        Every --check-min minutes (default 5, 0 = off) it also runs the checks `ravenseat show` runs: a track no agent took, or
-//        a silent one, gives "TRACKS NEED A LOOK: ..." and exit 11. Each finding wakes it once (<dataFolder>/wait-tracks-seen.json),
+//        a silent one, gives "TRACKS NEED A LOOK: ..." and exit 0. Each finding wakes it once (<dataFolder>/wait-tracks-seen.json),
 //        so starting it again does not loop on a track the owner has chosen to leave. An owner answer through ravenseat resume
 //        (the board) counts as an action; the waiter then says the round still needs its agent.
 //
@@ -75,8 +75,8 @@ const PI = require('./lib/pidIdentity.js');
 
 /** The exit code for TIMEOUT: 0, a normal end (FB-1 #69; it was 10, which woke the session as a failure). */
 export const EXIT_TIMEOUT = 0;
-/** The exit code when a track needs a look. */
-export const EXIT_TRACKS = 11;
+/** The exit code when a track needs a look: 0, a normal wake (same as EXIT_TIMEOUT; non-zero woke the session as an error). */
+export const EXIT_TRACKS = 0;
 const TRACKS_SEEN = path.join(FOLDER, 'wait-tracks-seen.json');
 const QL = require('./lib/queueLock.js');
 /** The waiter lock, a lib/queueLock.js folder (LAGRING step 6: one lock implementation). */
@@ -234,7 +234,7 @@ function takeLockOrHandover(startedAt, pulse) {
 
 // ---- The event pulse (--pulse) ------------------------------------------------------------------------------------
 
-/** The exit code when the pulse found work: 0, a normal end (not pulse-check's 13 nor the track check's 11). */
+/** The exit code when the pulse found work: 0, a normal end (not pulse-check's 13). */
 export const EXIT_PULSE = 0;
 const PULSE_SEEN = path.join(FOLDER, 'wait-pulse-seen.json');
 const PR = require('./lib/pulseRuns.js');

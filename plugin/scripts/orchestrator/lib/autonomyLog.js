@@ -90,6 +90,68 @@ function readRows(folder, { io = nodeFs } = {}) {
   return [...parseRows(read(`${file}.1`)), ...parseRows(read(file))];
 }
 
+/** Tail window (bytes) scanned by recordDecisions for decline deduplication so pulses never re-parse megabytes. */
+const TAIL_SCAN_BYTES = 128 * 1024;
+
+/** Reads at most the last `maxBytes` of one file, dropping any partial leading line when truncated. */
+function tailFileRows(file, maxBytes, io) {
+  if (maxBytes <= 0) return [];
+  let st = null;
+  try {
+    st = io.statSync(file);
+  } catch (e) {
+    if (e?.code === 'ENOENT') return [];
+    throw e;
+  }
+  if (!st || st.size <= 0) return [];
+  if (st.size <= maxBytes) return parseRows(io.readFileSync(file, 'utf8'));
+  let fd = null;
+  try {
+    const start = st.size - maxBytes;
+    const buf = Buffer.allocUnsafe(maxBytes);
+    fd = io.openSync(file, 'r');
+    let got = 0;
+    while (got < maxBytes) {
+      const n = io.readSync(fd, buf, got, maxBytes - got, start + got);
+      if (n <= 0) break;
+      got += n;
+    }
+    const raw = buf.subarray(0, got).toString('utf8');
+    const nl = raw.indexOf('\n');
+    return parseRows(nl >= 0 ? raw.slice(nl + 1) : raw);
+  } finally {
+    if (fd !== null && typeof io.closeSync === 'function') {
+      try {
+        io.closeSync(fd);
+      } catch {
+        // ignore close error
+      }
+    }
+  }
+}
+
+/**
+ * Reads only the last `maxBytes` across `.1` and the active log file (falling back to readRows when io lacks openSync),
+ * so pulses right after rotation never re-parse a full 2 MB `.1` archive.
+ */
+function readTailRows(folder, { maxBytes = TAIL_SCAN_BYTES, io = nodeFs } = {}) {
+  if (typeof io.openSync !== 'function' || typeof io.readSync !== 'function') {
+    return readRows(folder, { io });
+  }
+  const file = logFile(folder);
+  let curSize = 0;
+  try {
+    curSize = io.statSync(file).size;
+  } catch (e) {
+    if (e?.code !== 'ENOENT') throw e;
+  }
+  if (curSize >= maxBytes) return tailFileRows(file, maxBytes, io);
+  const prevBudget = maxBytes - curSize;
+  const prevRows = tailFileRows(`${file}.1`, prevBudget, io);
+  const curRows = curSize > 0 ? tailFileRows(file, curSize, io) : [];
+  return [...prevRows, ...curRows];
+}
+
 /** Appends rows, rotating first when the file would pass maxBytes. Throws on a write error (recordDecisions catches). */
 function appendRows(folder, rows, { io = nodeFs, maxBytes = MAX_BYTES } = {}) {
   if (!rows.length) return;
@@ -128,7 +190,7 @@ function recordDecisions(folder, decisions, { now = Date.now(), session = null, 
     if (!list.length) return { lines, written, error };
     let seen;
     try {
-      seen = new Set(readRows(folder, { io }).filter((r) => DECLINES.has(r.kind)).map(declineKey));
+      seen = new Set(readTailRows(folder, { io }).filter((r) => DECLINES.has(r.kind)).map(declineKey));
     } catch (e) {
       // The log cannot be read: write anyway (an extra line beats a lost one), print the skips this pulse.
       seen = new Set();
@@ -330,6 +392,8 @@ module.exports = {
   declineKey,
   parseRows,
   readRows,
+  readTailRows,
+  TAIL_SCAN_BYTES,
   appendRows,
   skipLine,
   recordDecisions,

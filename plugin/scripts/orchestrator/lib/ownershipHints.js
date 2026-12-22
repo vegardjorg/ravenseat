@@ -140,35 +140,43 @@ const coveredList = (o) =>
 
 /**
  * The mirror pairs where the task owns one side and has none of the other (owned, read or shared).
+ * Built-in Ravenseat MIRROR_PAIRS and vitest.config.mjs KEEP_ENV apply only when `isPluginSource !== false`;
+ * any project may configure its own `mirrorPairs: [{ a, b, why }]`.
  * @returns {{ owned: string[], missing: string[], why: string }[]}
  */
-function mirrorHints(o) {
+function mirrorHints(o, { isPluginSource = true, mirrorPairs = null } = {}) {
   const own = strs(o?.owned_files).map((p) => norm(p.trim()));
   if (!own.length) return [];
   const lists = coveredList(o);
   const has = (f, list) => list.some((g) => fileOverlap(f, g));
+  const custom = Array.isArray(mirrorPairs)
+    ? mirrorPairs.filter((p) => p && Array.isArray(p.a) && Array.isArray(p.b) && typeof p.why === 'string' && p.a.length && p.b.length)
+    : [];
+  const pairs = [...(isPluginSource !== false ? MIRROR_PAIRS : []), ...custom];
   const out = [];
-  for (const p of MIRROR_PAIRS)
+  for (const p of pairs)
     for (const [mine, other] of [[p.a, p.b], [p.b, p.a]]) {
       const owned = mine.filter((f) => has(f, own));
       if (!owned.length || other.some((f) => has(f, lists))) continue;
       out.push({ owned, missing: [...other], why: p.why });
     }
-  const text = `${o?.title ?? ''}\n${typeof o?.mission === 'string' ? o.mission : ''}`;
-  const envLine = text.split(/\r?\n/).find((l) => ENV_NAME.test(l) && NEW_WORD.test(l));
-  if (envLine && !has(keepEnvFile, lists))
-    out.push({
-      owned: [envLine.match(ENV_NAME)[0]],
-      missing: [keepEnvFile],
-      why: 'vitest.config.mjs deletes every RAVENSEAT_/QUEUE_/CLAUDE_ variable not in KEEP_ENV from the test run',
-    });
+  if (isPluginSource !== false) {
+    const text = `${o?.title ?? ''}\n${typeof o?.mission === 'string' ? o.mission : ''}`;
+    const envLine = text.split(/\r?\n/).find((l) => ENV_NAME.test(l) && NEW_WORD.test(l));
+    if (envLine && !has(keepEnvFile, lists))
+      out.push({
+        owned: [envLine.match(ENV_NAME)[0]],
+        missing: [keepEnvFile],
+        why: 'vitest.config.mjs deletes every RAVENSEAT_/QUEUE_/CLAUDE_ variable not in KEEP_ENV from the test run',
+      });
+  }
   return out;
 }
 
 /** TASKQ-HINTS-1: ONE line for all mirror pairs of a task, with a ready `edit --files` fix, or null. Pure. */
-function mirrorHintLine(o, { ravenseat = 'ravenseat' } = {}) {
+function mirrorHintLine(o, { ravenseat = 'ravenseat', isPluginSource = true, mirrorPairs = null } = {}) {
   if (!o?.id || mechanicalAdd(o)) return null;
-  const h = mirrorHints(o);
+  const h = mirrorHints(o, { isPluginSource, mirrorPairs });
   if (!h.length) return null;
   const missing = [...new Set(h.flatMap((x) => x.missing))];
   const files = [...new Set([...strs(o.owned_files).map((p) => p.trim()), ...missing])];

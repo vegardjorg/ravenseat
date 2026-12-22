@@ -3,10 +3,10 @@ title: Write down the stack and the design choices
 category: quality
 priority: low
 when: known-stack, catalog-missing
-important_when: ledger-recent:duplication|scope-drift
+medium_when: ledger-recent:duplication|scope-drift
 content_min: 20
 action: ask
-why: A track only knows what it reads. Without a short catalog of what the project uses, which helpers to reuse and which design choices hold, a track writes a helper again, adds a second library for the same job or makes an architecture choice nobody asked for. The catalog lives in docs/queue/catalog/, is tracked in git, and only you can accept a design choice. It turns important only when the finding log shows duplication or scope drift three times in one area within 30 days.
+why: A track only knows what it reads. Without a short catalog of what the project uses, which helpers to reuse and which design choices hold, a track writes a helper again, adds a second library for the same job or makes an architecture choice nobody asked for. The catalog lives in docs/queue/catalog/, is tracked in git, and only you can accept a design choice. It rises to medium only when the finding log shows duplication or scope drift three times in one area within 30 days.
 ---
 
 ## Ask Claude

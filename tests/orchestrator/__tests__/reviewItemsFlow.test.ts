@@ -805,6 +805,36 @@ describe('items closed with commits: a round, a fix in another file, a map (IN-1
   });
 });
 
+describe('--defer-all-L on a review-rest task (WEEKEND-REVIEW-1 D5)', () => {
+  it('places the LOWs in one new rest task, whose own LOWs then stay open: never wont-fix, never a chain', () => {
+    const p = reviewed();
+    const file = path.join(p.folder, 'queue.json');
+    const label = (labels: string[]) => {
+      const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+      q.tasks.find((t: Task) => t.id === 'A').labels = labels;
+      q.tasks = q.tasks.filter((t: Task) => t.id === 'A');
+      fs.writeFileSync(file, JSON.stringify(q));
+    };
+    label(['review-rest']);
+    const d = p.run(['review-item', 'A', '--defer-all-L']);
+    expect(d.code, d.all).toBe(0);
+    expect(d.all).toMatch(/1 deferrable LOW finding\(s\) placed in A-RV1 \(new review-rest task\)/);
+    expect(p.find().review_items?.find((x) => x.key === 'reviewer#1:L1')?.disposition).toMatchObject({ kind: 'batch', ref: 'A-RV1' });
+    expect(p.find('A-RV1')).toMatchObject({ labels: ['review-rest', 'rest-of-rest'] });
+
+    // The rest of a rest: no open rest task to take it, and no new one is made.
+    reopenAs(p, 'reviewer#1:L1', ['reviewer#1:L7']);
+    label(['review-rest', 'rest-of-rest']);
+    const again = p.run(['review-item', 'A', '--defer-all-L']);
+    expect(again.code, again.all).toBe(0);
+    expect(again.all).toMatch(/1 deferrable LOW finding\(s\) stay open: .*reviewer#1:L7/);
+    expect(again.all).not.toMatch(/ placed in /);
+    expect(p.run(['review-item', 'A', 'reviewer#1:L7', '--batch']).all).toMatch(/Not closed: A is a review-rest task/);
+    expect(p.find().review_items?.find((x) => x.key === 'reviewer#1:L7')).toMatchObject({ status: 'open', disposition: null });
+    expect(p.find('A-RV1')).toBeUndefined();
+  });
+});
+
 describe('a fix round after the review (IN-10 #45, #41)', () => {
   it('--defer-all-L skips a LOW whose line a later branch commit changed, and a green delta review closes the fixed M', () => {
     const p = reviewed();
@@ -817,7 +847,7 @@ describe('a fix round after the review (IN-10 #45, #41)', () => {
     // The resume detached the old worktree (WT-FREE-B); the new agent's prepare-track --continue re-attaches it.
     p.g(['switch', '-q', 'queue/A'], p.worktree);
     fs.writeFileSync(path.join(p.worktree, 'lib', 'A.ts'), 'export const a = Number(1);\n');
-    p.g(['commit', '-q', '-am', 'fix: A'], p.worktree);
+    p.g(['commit', '-q', '-am', 'fix: A', '-m', 'FIXES reviewer#1:M1, reviewer#1:L1'], p.worktree);
     const fix = p.g(['rev-parse', 'queue/A']);
 
     // L1 sits on the changed line: skipped and named, not moved to a batch task.
@@ -831,6 +861,12 @@ describe('a fix round after the review (IN-10 #45, #41)', () => {
     p.report(`${RES}\n\n# Report A, fix round\n`);
     const r2 = p.run(['receive', 'A']);
     expect(r2.code, r2.all).toBe(0);
+    // WEEKEND-REVIEW-1: the FIXES line closes nothing. The items carry the claim, stay open, and the reviewers see it.
+    expect(r2.all).toMatch(/CLAIMED FIXED \(the track's word, not verified\): 2 review item\(s\) stay open/);
+    for (const key of ['reviewer#1:M1', 'reviewer#1:L1'])
+      expect(p.find().review_items?.find((x) => x.key === key)).toMatchObject({ status: 'open', disposition: null, claimed_fixed: { sha: fix } });
+    const previous = fs.readFileSync(path.join(String(p.find().review_package), 'previous-findings.md'), 'utf8');
+    expect(previous).toMatch(/not verified[\s\S]*- reviewer#1:M1: claimed fixed in /);
     p.reviewer('rev2', 'reviewer', 'FINDINGS H=0 M=0 L=0', after(p.find().review_at, 1));
     const l = p.run(['review-item', 'A']);
     expect(l.code, l.all).toBe(0);

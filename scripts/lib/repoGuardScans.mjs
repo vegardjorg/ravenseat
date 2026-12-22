@@ -308,7 +308,6 @@ export const PATH_LIST_ALLOWED = new Map([
     "plugin/scripts/orchestrator/lib/allowlistSecrets.js | execFileSync('git', ['-C', mainTree, 'worktree', 'list', '--porcelain'],",
     "plugin/scripts/orchestrator/lib/gateClean.js | runGit(['-C', gitCwd, 'worktree', 'list', '--porcelain'], { cwd: g",
     "plugin/scripts/orchestrator/lib/gitSurfaceBaseline.js | GX.gitOut(cwd, ['worktree', 'list', '--porcelain'])",
-    "plugin/scripts/orchestrator/lib/tidy.js | (['worktree', 'list', '--porcelain'])",
     "plugin/scripts/orchestrator/prepare-track.mjs | git('worktree', 'list', '--porcelain')",
     "plugin/scripts/orchestrator/queue-takeover.mjs | git(['worktree', 'list', '--porcelain'])",
   ].map((k) => [k, 'worktree list --porcelain prints worktree paths raw; core.quotepath does not quote them']),

@@ -185,14 +185,14 @@ describe('the cards and the red marker', () => {
   const OFF = { optInOff: ['scopeNotes.driftGap', 'scopeNotes.driftWarn'] };
   const ledger = (n: number) => ({ ledger: { due: [], guardFailed: [], marker: true, recent: { 'scope-drift': n } } });
 
-  it('low while off, high at three scope drift incidents in one area, gone when on', () => {
+  it('low while off, medium at three scope drift incidents in one area (without red marker), gone when on', () => {
     for (const key of ['drift-gap-review', 'drift-write-warn']) {
       expect(card(report(OFF), key), key).toMatchObject({ priority: 'low', action: 'setting' });
       expect(card(report({ ...OFF, ...ledger(2) }), key)?.priority, key).toBe('low');
-      expect(card(report({ ...OFF, ...ledger(3) }), key)?.priority, key).toBe('high');
+      expect(card(report({ ...OFF, ...ledger(3) }), key)?.priority, key).toBe('medium');
       expect(card(report({ optInOff: [], ...ledger(3) }), key), key).toBeUndefined();
     }
-    expect(report({ ...OFF, ...ledger(3) }).important).toBe(report(OFF).important + 2);
+    expect(report({ ...OFF, ...ledger(3) }).important).toBe(report(OFF).important);
   });
 
   it('the card says what the finding log saw', () => {

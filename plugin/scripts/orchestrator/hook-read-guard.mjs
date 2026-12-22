@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // =============================================================
-// hook-read-guard.mjs: PreToolUse hook (matcher Read), read guard for the track and review agents.
+// hook-read-guard.mjs: PreToolUse hook (matcher Read|Grep), read & secret guard for the track and review agents.
 // See docs/orchestration.md.
 //
 // Why: files that are loaded automatically (CLAUDE.md, the memory) still get read with Read, and large files are read
@@ -214,14 +214,32 @@ async function main() {
   HINT_LINES = Number(process.env.READ_HINT_MAX_LINES) || H.HINT_LINES;
   // AUD-B3-7 (C2): a built-in type skips the queue.json read for the type list (lib/trackGuard.js queueAgentTypes).
   const rules = V.readRules(undefined, undefined, { agentType });
-  if (!rules.types.has(agentType)) return;
-  const ti = input.tool.input || {};
-  const filePath = typeof ti.file_path === 'string' ? ti.file_path : '';
-  if (!filePath) return;
-  const abs = path.isAbsolute(filePath) ? filePath : path.resolve(input.cwd || process.cwd(), filePath);
-  // A private path the owner closed to the agents (privatePaths read:false): deny before anything else.
+  const inReadTypes = rules.types.has(agentType);
   const cfg = require('./lib/queueConfig.js').config();
-  const closed = require('./lib/privatePaths.js').readDenied(abs, { root: cfg.root, cfg });
+  const AG = require('./lib/agentGuard.js');
+  const guardedByAgentGuard =
+    !inReadTypes && AG.isGuarded(input.agent.type, { queueTypes: rules.types, policy: AG.policyOf(cfg), subagent: Boolean(input.agent?.id) });
+  if (!inReadTypes && !guardedByAgentGuard) return;
+  const ti = input.tool.input || {};
+  const isGrep = input.tool.name === 'Grep';
+  const rawPath = isGrep
+    ? typeof ti.path === 'string' && ti.path.trim()
+      ? ti.path
+      : input.cwd || process.cwd()
+    : typeof ti.file_path === 'string'
+      ? ti.file_path
+      : '';
+  if (!rawPath) return;
+  const abs = path.isAbsolute(rawPath) ? rawPath : path.resolve(input.cwd || process.cwd(), rawPath);
+  // A private path the owner closed to the agents (privatePaths read:false): deny before anything else.
+  // For Grep, also check `glob` (e.g. `vault/**`, `**/vault/**`, `{src,vault}/**`, `vau?t/**`) while deciding === true.
+  // Known limit: a Grep above a private path is not denied. With no glob, ripgrep honors `.gitignore` (setup and doctor
+  // add the privatePaths entries there) and skips it; with a broad glob (`*`, `**`) it does not, since a glob overrides
+  // the ignore rules, so such a Grep does search the private files.
+  const PP = require('./lib/privatePaths.js');
+  const closed =
+    PP.readDenied(abs, { root: cfg.root, cfg }) ||
+    (isGrep && ti.glob ? PP.globDenied(ti.glob, { abs, root: cfg.root, cfg }) : null);
   if (closed) {
     process.stdout.write(
       JSON.stringify(
@@ -235,7 +253,15 @@ async function main() {
     logDeny(input, 'private-path');
     return;
   }
-  deciding = false; // the privatePaths decision is made; the read-hygiene rules below fail open
+  // guards.secretReads (lib/secretReads.js): log or block direct Read/Grep calls on .env / *.pem / *.key files.
+  // Keep `deciding = true` while mode === 'block' so an internal error fails closed (HOOK-FAILCLOSED-1); log/off fail open.
+  const SR = require('./lib/secretReads.js');
+  const srMode = SR.modeOf(cfg);
+  if (srMode !== 'block') deciding = false;
+  if (checkSecretRead(input, abs, cfg, SR, srMode, isGrep ? ti.glob : null)) return;
+  deciding = false; // privatePaths and blocking secretReads decisions are made; read-hygiene rules below fail open
+  // Grep and non-queue subagents guarded via agentGuard.enabled get privatePaths + secretReads above, not read-hygiene caps.
+  if (isGrep || !inReadTypes) return;
 
   // readGuard.enabled false (lib/trackGuard.js readRules): no denial and no read hint; the private paths above still hold.
   if (rules.enabled === false) {
@@ -353,6 +379,42 @@ function logToolOutputRead(input, abs, ti) {
     require('./lib/timeLogArchive.js').appendText(QC.timeLog(), `${JSON.stringify(row)}\n`);
   } catch {
     // error-ignored: measurement only, the read goes on
+  }
+}
+
+/**
+ * guards.secretReads for Read and Grep tools (lib/secretReads.js fileRule/globRule): logs or blocks a guarded agent
+ * reading or grepping a .env (excluding .example/.sample/.template) or *.pem/*.key file so Read/Grep do not silently
+ * bypass Bash logging. Returns true when it denied the call. Fails closed when mode === 'block', fails open in log/off.
+ */
+function checkSecretRead(input, abs, cfg, SR = require('./lib/secretReads.js'), mode = SR.modeOf(cfg), glob = null) {
+  if (mode === 'off') return false;
+  const run = () => {
+    let rule = SR.fileRule(abs);
+    if (!rule && glob) rule = SR.globRule(glob);
+    if (!rule) {
+      try {
+        const real = fs.realpathSync.native ? fs.realpathSync.native(abs) : fs.realpathSync(abs);
+        if (real && real !== abs) rule = SR.fileRule(real);
+      } catch {
+        // file may not exist yet; lexical check already ran
+      }
+    }
+    if (!rule) return false;
+    const decision = mode === 'block' ? 'deny' : 'log';
+    if (mode === 'block') process.stdout.write(JSON.stringify(HK.deny('PreToolUse', SR.blockReason(rule))));
+    try {
+      require('./lib/guardLog.js').recordHook({ guard: 'secrets', rule, decision, input });
+    } catch {
+      // error-ignored: measurement only
+    }
+    return mode === 'block';
+  };
+  if (mode === 'block') return run();
+  try {
+    return run();
+  } catch {
+    return false; // error-ignored: log mode fails open after privatePaths
   }
 }
 

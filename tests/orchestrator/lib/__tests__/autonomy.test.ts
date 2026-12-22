@@ -90,6 +90,24 @@ describe('decide: transition #1, auto-receive', () => {
     expect(ids.has('T-2') || ids.has('T-3')).toBe(false);
   });
 
+  it('RECEIVE-RACE-1: a hand receive that finished after the pulse listed the delivery: no second receive', () => {
+    const at = Date.parse('2026-12-17T10:00:00Z');
+    const listed = delivery({ mtimeMs: at });
+    const q = (o: Record<string, unknown>) => ({ tasks: [{ id: 'T-1', status: 'review', branch: 'queue/T-1', ...o }] });
+    expect(AU.decide(q({ report_received: at }), facts({ deliveries: [listed] }))).toEqual([{ kind: 'skip', taskId: 'T-1', reason: AU.RECEIVE_DONE }]);
+    // An older task without report_received: the delivered time counts, as in assessDelivery.
+    expect(AU.decide(q({ delivered: '2026-12-17T10:01:00Z' }), facts({ deliveries: [listed] }))[0].reason).toBe(AU.RECEIVE_DONE);
+    // A fix round's newer report is a new delivery.
+    expect(AU.decide(q({ report_received: at - 1 }), facts({ deliveries: [listed] }))[0].kind).toBe('receive');
+  });
+
+  it('RECEIVE-RACE-1: autoReceiveStep decides on the queue read again after the claims (act.mjs wiring)', () => {
+    const src = fs.readFileSync(path.resolve('plugin/scripts/orchestrator/cli/pulse/act.mjs'), 'utf8');
+    const body = src.slice(src.indexOf('export function autoReceiveStep('), src.indexOf('export function autoDeferStep('));
+    // The claim is removed after the receive has saved its record, so the claims come first and the queue second.
+    expect(body).toMatch(/SW\.receiveClaimIds\(FOLDER\)\);[\s\S]*const live = read\(\);[\s\S]*AU\.decide\(live, /);
+  });
+
   it('one start per pulse: the second qualifying delivery waits for the next pulse', () => {
     const second = delivery({ id: 'T-2', branch: 'queue/T-2', line: line({ branch: 'queue/T-2' }) });
     const out = AU.decide(queue(), facts({ deliveries: [delivery(), second] }));
@@ -394,6 +412,8 @@ describe('deferOutcome: a --defer-all-L that moved nothing is no success (cicd-R
     expect(o.patch.status).toBe('failed');
     expect(o.patch.error).toMatch(/nothing was moved: T-1 has no open/);
     expect(AU.deferOutcome({ code: 0, out: '' }).patch.error).toMatch(/no output/);
+    // WEEKEND-REVIEW-1 D5: LOWs that only went to a log, or stayed open, were not deferred.
+    expect(AU.deferOutcome({ code: 0, out: 'T-RV1: 2 deferrable LOW finding(s) logged to findings.jsonl (archived): a, b.' }).patch.status).toBe('failed');
   });
   it('a non-zero exit is failed', () => {
     expect(AU.deferOutcome({ code: 1, out: 'boom' }).patch).toEqual({ status: 'failed', error: 'boom' });

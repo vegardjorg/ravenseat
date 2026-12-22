@@ -30,6 +30,7 @@ t.checks = {
   report: null,
   error: null,
   fetching: false,
+  pendingFresh: false,
   time: 0,
   tried: 0,
   open: new Set(),
@@ -88,10 +89,15 @@ checksTab?.addEventListener('click', openChecks);
 
 /** Fetches the overview. The server keeps it for a minute unless a write or Rescan asks for a new one. */
 async function getChecks(fresh = false) {
-  if (t.checks.fetching || !t.key) return;
+  if (!t.key) return;
+  if (t.checks.fetching) {
+    if (fresh) t.checks.pendingFresh = true;
+    return;
+  }
   if (!fresh && t.checks.report && Date.now() - t.checks.time < 60_000) return;
   t.checks.fetching = true;
   t.checks.tried = Date.now();
+  if (t.view === 'checks') draw();
   try {
     const answer = await api(`/api/checks${fresh ? '?fresh=1' : ''}`);
     t.checks.report = answer.report ?? null;
@@ -101,14 +107,17 @@ async function getChecks(fresh = false) {
     t.checks.error = e.message;
   } finally {
     t.checks.fetching = false;
+    const again = t.checks.pendingFresh;
+    t.checks.pendingFresh = false;
     if (t.view === 'checks') draw();
     if (typeof drawMenuMarkers === 'function') drawMenuMarkers();
+    if (again) getChecks(true);
   }
 }
 
 /** One write, then a new overview. `done` is the toast. */
 async function checksWrite(body, done) {
-  t.checks.busy = body.key ?? body.action;
+  t.checks.busy = body.key ? `${body.action}:${body.key}` : body.action;
   draw();
   try {
     const answer = await writeWithGuard('/api/checks', body);
@@ -232,7 +241,8 @@ function checksButton(s) {
 }
 
 function checksButtonOf(s) {
-  const busy = t.checks.busy === s.key;
+  const act = !s.action || s.action === 'dep-fix' ? 'plan' : s.action;
+  const busy = t.checks.busy === `${act}:${s.key}` || t.checks.busy === s.key;
   // UXD-5: the real actions stand in the Action column, not only in Details. quick-gate-add: the first guard's "Add to
   // gates.quick" (each guard keeps its own button in the details); ledger-recipes: "Build as gate" for the first due
   // class that has no proposal yet (the other classes are in the details).
@@ -424,6 +434,12 @@ function checksQuickAddButton(i, label = 'Add to gates.quick', filled = false) {
   });
 }
 
+/** Splits inline backtick code spans (`foo`) into plain text and <code> nodes (text only, never HTML). */
+function checksInlineCode(text) {
+  const parts = String(text ?? '').split(/(`[^`]+`)/g);
+  return parts.filter(Boolean).map((p) => (p.startsWith('`') && p.endsWith('`') && p.length > 2 ? el('code', { text: p.slice(1, -1) }) : p));
+}
+
 /** What a suggestion's details row holds (the lists and the text for Claude), or null when it has none. */
 function checksSuggestionDetail(s) {
   // Why, and for an investigation what it involves: visible in the details (review M1), the name's description.
@@ -438,7 +454,7 @@ function checksSuggestionDetail(s) {
         : s.depAudit
           ? checksDepAuditList(s.depAudit)
           : s.detail
-            ? el('p', { class: 'checks-source', text: s.detail })
+            ? el('p', { class: 'checks-source' }, ...checksInlineCode(s.detail))
             : null,
     s.action === 'ask'
       ? el('div', { class: 'checks-ask' }, el('p', { class: 'checks-where', text: 'Ask Claude in your session' }), el('p', { class: 'checks-template', text: s.ask }))
@@ -453,12 +469,12 @@ function checksSuggestionHelp(s) {
   return `${s.why ?? ''}${steps}`.trim();
 }
 
-const CHECKS_SUGGESTION_HEADS = ['Level', 'Suggestion', 'Category', 'State', 'Effort', 'Action'];
+const CHECKS_SUGGESTION_HEADS = ['Level', 'Suggestion', 'Category', 'Effort', 'Action'];
 
 /**
  * One suggestion as a row group (a tbody: the row, and its details row: why, what it involves and any lists). The row has the old card's
  * id and tabindex -1, so checksGoTo (the strip and the Next step bar) can scroll to it and put focus on it. The
- * Action cell holds the one primary button; "Set aside" (and "keep as not building") are link-style buttons beside it.
+ * Action cell holds the one primary button (or the active task status once queued/planned); "Set aside" sits in the ⋯ menu.
  */
 function checksSuggestionRows(s, categories) {
   const id = checksIdPart(s.key);
@@ -467,21 +483,17 @@ function checksSuggestionRows(s, categories) {
   const detail = checksSuggestionDetail(s);
   const detailId = `checks-detail-${id}`;
   const open = t.checks.open.has(`detail:${s.key}`);
-  // UXD-5: the state is one of the five badges (Suggested, Active, Off), with the task link or the reason as text.
-  const state = under
-    ? [checksBadge('active'), ` ${under}`, s.taskId ? checksTaskLink(s.taskId) : '-']
-    : s.applies === false
-      ? [checksBadge('off'), ' Does not apply now']
-      : [checksBadge('suggested')];
-  // UXD-5: the Action cell holds the real action; "Set aside" (and "keep as not building") sit in the row's "⋯" menu.
   const action = under
-    ? null
-    : el(
-        'div',
-        { class: 'checks-actions' },
-        checksButton(s),
-        checksMoreMenu(s),
-      );
+    ? el('span', { class: 'checks-actions' }, checksBadge('active'), ` ${under}`, s.taskId ? checksTaskLink(s.taskId) : '-')
+    : s.applies === false
+      ? el('span', { class: 'checks-actions' }, checksBadge('off'), ' Does not apply now')
+      : el(
+          'div',
+          { class: 'checks-actions' },
+          checksButton(s),
+          checksMoreMenu(s),
+        );
+  const hasEffort = (!s.action || s.action === 'dep-fix') && !under && Number(s.contentMin) > 0;
   const row = el(
     'tr',
     {
@@ -501,8 +513,7 @@ function checksSuggestionRows(s, categories) {
       checksExpand(`detail:${s.key}`, 'Details', detailId, `Details: ${s.title}`),
     ),
     el('td', null, checksCategoryName(s.category, category)),
-    el('td', null, ...state),
-    el('td', { class: 'checks-nowrap', text: s.action || under ? '-' : `About ${s.contentMin} min` }),
+    el('td', { class: 'checks-nowrap', text: hasEffort ? `About ${s.contentMin} min` : '-' }),
     el('td', null, action),
   );
   const rows = [row];
@@ -523,6 +534,7 @@ function checksSuggestionRows(s, categories) {
  * which the owner accepts later; only while catalog.captureAnswers is not off, the state's captureAnswers).
  */
 function checksMoreMenu(s) {
+  const busyAside = t.checks.busy === `dismiss:${s.key}`;
   const menu = el(
     'details',
     { class: 'checks-more-menu' },
@@ -532,22 +544,24 @@ function checksMoreMenu(s) {
       'div',
       { class: 'checks-more-items' },
       el('button', {
-      type: 'button',
-      class: 'link-button',
-      text: 'Set aside',
-      'data-focus': `checks:aside:${s.key}`,
-      onclick: () => checksWrite({ action: 'dismiss', key: s.key }, 'Set aside'),
-    }),
-    ['explicit', 'suggest'].includes(t.data?.captureAnswers)
-      ? el('button', {
-          type: 'button',
-          class: 'link-button',
-          text: 'Set aside, keep as not building',
-          'data-focus': `checks:keep:${s.key}`,
-          title: 'Sets the suggestion aside and writes a proposed "not building" entry in the project catalog. You accept it yourself later.',
-          onclick: () => checksWrite({ action: 'dismiss', key: s.key, keep: true }, 'Set aside, kept as a proposed "not building" entry'),
-        })
-      : null,
+        type: 'button',
+        class: 'link-button',
+        text: busyAside ? 'Setting aside …' : 'Set aside',
+        disabled: busyAside,
+        'data-focus': `checks:aside:${s.key}`,
+        onclick: () => checksWrite({ action: 'dismiss', key: s.key }, 'Set aside'),
+      }),
+      ['explicit', 'suggest'].includes(t.data?.captureAnswers)
+        ? el('button', {
+            type: 'button',
+            class: 'link-button',
+            text: 'Set aside, keep as not building',
+            disabled: busyAside,
+            'data-focus': `checks:keep:${s.key}`,
+            title: 'Sets the suggestion aside and writes a proposed "not building" entry in the project catalog. You accept it yourself later.',
+            onclick: () => checksWrite({ action: 'dismiss', key: s.key, keep: true }, 'Set aside, kept as a proposed "not building" entry'),
+          })
+        : null,
     ),
   );
   // Open again after a redraw while focus is inside it (a write redraws the view).
@@ -571,7 +585,7 @@ function checksSuggestionTable(list, categories, caption) {
     th.append(
       ...checksName(
         h,
-        'A button adds an investigation to the queue (or turns a setting on). It waits for your approval, then delivers a plan and recommended steps, no code. You approve the plan, and only then is anything built.',
+        'A button adds an investigation to the queue (or turns a setting on, or proposes a gate or update task). An investigation writes a plan and recommended steps without changing code; you approve which build steps become tasks.',
         `checks-help-action-${checksIdPart(caption)}`,
       ),
     );
@@ -647,7 +661,15 @@ function checksGuardRow(g) {
   const caught =
     m.runs != null
       ? `Caught ${checksPlural(m.caughtSince ?? 0, 'time')} since built (${checksPlural(m.runs, 'run')})${m.lastRed ? `, last red ${checksDay(m.lastRed)}` : ''}.`
-      : '-';
+      : null;
+  const proof = m.proof?.result
+    ? el(
+        'span',
+        { class: 'checks-source checks-line' },
+        checksBadge(m.proof.result === 'CATCHES' ? 'active' : m.proof.result === 'BLIND' ? 'broken' : 'needs'),
+        ` Proof: ${m.proof.result}${m.proof.time ? ` (${checksDay(m.proof.time)})` : ''}`,
+      )
+    : null;
   return el(
     'tr',
     { 'data-focus-row': `checks:guard:${g.id}` },
@@ -667,7 +689,7 @@ function checksGuardRow(g) {
     ),
     el('td', { text: against || '-' }),
     el('td', null, g.command ? checksCommand(g.command) : '-'),
-    el('td', { text: caught }),
+    el('td', null, caught ?? (proof ? null : '-'), proof),
     el('td', { class: 'checks-nowrap' }, `${g.id}, built ${g.built}`, g.task ? [' by ', checksTaskLink(g.task)] : null),
   );
 }
@@ -711,16 +733,26 @@ function checksSecretReadsSection(s) {
       'tr',
       null,
       // The hidden ": " keeps the row one sentence when it is copied or read as text ("EX-1: 2 reads ...").
-      el('th', { scope: 'row' }, checksTaskLink(x.track), el('span', { class: 'hidden-for-eye', text: ': ' })),
+      el(
+        'th',
+        { scope: 'row' },
+        x.track && x.track !== 'no task' ? checksTaskLink(x.track) : el('span', { class: 'checks-source', text: x.track || 'no task' }),
+        el('span', { class: 'hidden-for-eye', text: ': ' }),
+      ),
       el('td', {
         text: `${checksPlural(x.count, 'read')}${x.blocked ? `, ${x.blocked} blocked` : ''} (${x.rules.map((r) => SECRET_READ_RULES[r] ?? r).join(', ')}).`,
       }),
     );
+  const blockHint =
+    list.length && s.mode === 'log'
+      ? [el('p', { class: 'checks-source' }, 'To block instead of only logging: ', checksCommand('ravenseat settings set guards.secretReads block'))]
+      : [];
   return [
     ...checksSectionTitle(`Secret reads by agents (last ${s.days} days)`, hint, 'checks-help-secrets'),
     list.length
       ? checksTable('Secret reads per track', ['Track', 'Reads'], [el('tbody', null, ...list.map(row))])
       : el('p', { class: 'checks-text', text: `No agent printed a secret in the last ${s.days} days.` }),
+    ...blockHint,
   ];
 }
 
@@ -818,12 +850,25 @@ function checksInspectionSection(insp) {
   if (insp.mode === 'off')
     return [...title, el('p', { class: 'checks-text' }, 'The inspection queue is off. Turn it on: ', checksCommand('ravenseat settings set inspection.mode on'))];
   const list = (insp.entries ?? []).filter((e) => e.status !== 'watching');
-  return [
+  const closed = list.filter((e) => e.status === 'rejected' || e.status === 'snoozed');
+  const active = list.filter((e) => e.status !== 'rejected' && e.status !== 'snoozed');
+  const out = [
     ...title,
-    list.length
-      ? checksTable('Repeated failures', ['Status', 'Failure', 'Red runs', 'Last seen', 'Action'], [el('tbody', null, ...list.map(checksInspectionRow))])
-      : el('p', { class: 'checks-text', text: 'Nothing has gone red the same way more than once.' }),
+    active.length
+      ? checksTable('Repeated failures', ['Status', 'Failure', 'Red runs', 'Last seen', 'Action'], [el('tbody', null, ...active.map(checksInspectionRow))])
+      : el('p', { class: 'checks-text', text: closed.length ? 'No active repeated failures.' : 'Nothing has gone red the same way more than once.' }),
   ];
+  if (closed.length) {
+    out.push(
+      el('p', { class: 'checks-fold-head' }, checksExpand('failures-closed', `Rejected and snoozed (${closed.length})`, 'checks-failures-closed')),
+      el(
+        'div',
+        { id: 'checks-failures-closed', class: 'checks-fold', hidden: !t.checks.open.has('failures-closed') },
+        checksTable('Rejected and snoozed failures', ['Status', 'Failure', 'Red runs', 'Last seen', 'Action'], [el('tbody', null, ...closed.map(checksInspectionRow))]),
+      ),
+    );
+  }
+  return out;
 }
 
 // ---- CHK-UI: the status strip, the sub-tabs and their panels ----
@@ -868,26 +913,27 @@ function checksLevelPill(level) {
 }
 
 /**
- * Owner 19.12: each category name in its own text colour, bold. The board's category tokens (lib/queueBoard.js PALETTE,
- * made to be told apart and readable on the card surface in both modes; the registry test checks 4.5:1). A category
- * the map does not know keeps the default text colour.
+ * Owner 19.12 (again 21.12): each category name in its own text colour, bold. The board's category tokens
+ * (lib/queueBoard.js PALETTE, made to be told apart and readable on the card surface in both modes; the registry test
+ * checks 4.5:1), written in full so the palette test finds each one. A category the map does not know keeps the
+ * default text colour.
  */
 const CHECKS_CATEGORY_COLOR = {
-  setup: 'teal',
-  tests: 'green',
-  ci: 'ocean-blue',
-  quality: 'violet',
-  security: 'plum',
-  dependencies: 'moss',
-  database: 'petrol',
-  instructions: 'bla',
-  client: 'slate',
-  machine: 'graphite',
+  setup: 'var(--color-category-teal)',
+  tests: 'var(--color-category-green)',
+  ci: 'var(--color-category-ocean-blue)',
+  quality: 'var(--color-category-violet)',
+  security: 'var(--color-category-plum)',
+  dependencies: 'var(--color-category-moss)',
+  database: 'var(--color-category-petrol)',
+  instructions: 'var(--color-category-bla)',
+  client: 'var(--color-category-slate)',
+  machine: 'var(--color-category-graphite)',
 };
 function checksCategoryName(key, title) {
   const name = el('span', { class: 'checks-category', 'data-category': key ?? null, text: title ?? key ?? '-' });
   const color = Object.prototype.hasOwnProperty.call(CHECKS_CATEGORY_COLOR, key) ? CHECKS_CATEGORY_COLOR[key] : null;
-  if (color) name.style.setProperty('color', `var(--color-category-${color})`);
+  if (color) name.style.setProperty('color', color);
   name.style.setProperty('font-weight', '600');
   return name;
 }
@@ -984,28 +1030,34 @@ function checksCopy(command, short = false) {
 function checksStripRows(r) {
   const rows = [];
   // Suggestions: catalog errors are Broken; an open high suggestion needs you; an open medium one is a warning.
+  // Tab count reflects the visible open rows (quiet general ideas wait folded under More ideas).
   const open = r.suggestions.filter((s) => s.state === 'open' && s.applies !== false);
-  const n = Object.fromEntries(CHECKS_LEVELS.map((l) => [l, open.filter((s) => s.priority === l).length]));
+  const visible = open.filter((s) => s.quiet !== true);
+  const quietCount = open.length - visible.length;
+  const n = Object.fromEntries(CHECKS_LEVELS.map((l) => [l, visible.filter((s) => s.priority === l).length]));
   const errors = r.catalogErrors ?? [];
-  const top = open.find((s) => s.priority === 'high') ?? open.find((s) => s.priority === 'medium') ?? null;
+  const top = visible.find((s) => s.priority === 'high') ?? visible.find((s) => s.priority === 'medium') ?? null;
   rows.push({
     key: 'suggestions',
-    count: open.length,
+    count: visible.length,
     status: errors.length ? 'broken' : n.high ? 'needs' : n.medium ? 'warning' : 'ok',
     state:
       `${errors.length ? `${checksPlural(errors.length, 'suggestion file')} with a mistake. ` : ''}` +
-      `${n.high} high, ${n.medium} medium, ${n.low} low open.${top ? ` Top: ${top.title}` : ''}`,
+      `${n.high} high, ${n.medium} medium, ${n.low} low open${quietCount ? ` (${quietCount} in More ideas)` : ''}.${top ? ` Top: ${top.title}` : ''}`,
     age: checksAge(r.scannedAt),
     next: top ? { text: 'Show suggestion', go: () => checksGoTo(top.key) } : null,
   });
   // In place: a gate that is configured but cannot run is Broken (finding #16); known-bug gates waiting are Due.
+  // Tab count matches the actual rows drawn in the In place table.
   const kinds = r.found?.kinds ?? [];
   const ci = r.found?.ci ?? [];
+  const placesCount = kinds.reduce((sum, k) => sum + (k.places?.length ?? 0), 0);
+  const known = r.knownBugs ?? {};
   const broken = kinds.flatMap((k) => (k.places ?? []).filter((p) => p.notRunnable).map((p) => ({ k, p })));
-  const waiting = r.knownBugs?.proposed ?? 0;
+  const waiting = known.proposed ?? 0;
   rows.push({
     key: 'inplace',
-    count: kinds.length + ci.length,
+    count: placesCount + ci.length + (known.open || known.done ? 1 : 0),
     status: broken.length ? 'broken' : waiting ? 'due' : kinds.length || ci.length ? 'ok' : 'warning',
     state: broken.length
       ? `${checksPlural(broken.length, 'gate')} configured but not runnable: ${broken[0].k.title} (${broken[0].p.notRunnable}).`
@@ -1017,31 +1069,36 @@ function checksStripRows(r) {
     age: checksAge(r.scannedAt),
     next: broken.length ? { copy: 'ravenseat doctor' } : waiting ? { text: 'Open Decisions', go: () => openDecisions() } : null,
   });
-  // Guards and failures: a registry error is Broken, a repeated failure due for a proposal needs you, a proposed one
-  // waits for your yes in Decisions.
+  // Guards and failures: a registry error is Broken, a blind guard or repeated failure due needs you, a proposed one
+  // waits for your yes in Decisions. Count reflects active guards and active failures (not retired/rejected/snoozed).
   const g = r.guards;
   const insp = r.inspection;
   const entries = (insp?.entries ?? []).filter((e) => e.status !== 'watching');
-  const due = entries.filter((e) => e.status === 'due');
-  const proposed = entries.filter((e) => e.status === 'proposed');
+  const activeEntries = entries.filter((e) => e.status !== 'rejected' && e.status !== 'snoozed');
+  const due = activeEntries.filter((e) => e.status === 'due');
+  const proposed = activeEntries.filter((e) => e.status === 'proposed');
   const guardList = g?.guards ?? [];
+  const activeGuards = guardList.filter((x) => x.status !== 'retired');
+  const blindGuards = activeGuards.filter((x) => x.measures?.proof?.result === 'BLIND');
   const off = !g && (!insp || insp.mode === 'off');
-  const seen = entries.map((e) => e.lastSeen).filter(Boolean).sort().pop();
+  const seen = activeEntries.map((e) => e.lastSeen).filter(Boolean).sort().pop();
   rows.push({
     key: 'guards',
-    count: guardList.length + entries.length,
-    status: g?.error ? 'broken' : due.length ? 'needs' : proposed.length ? 'due' : off ? 'off' : 'ok',
+    count: activeGuards.length + activeEntries.length,
+    status: g?.error ? 'broken' : due.length || blindGuards.length ? 'needs' : proposed.length ? 'due' : off ? 'off' : 'ok',
     state: g?.error
       ? 'The guard registry has a mistake.'
-      : due.length
-        ? `${checksPlural(due.length, 'repeated failure')} due for a proposal: ${due[0].name}.`
-        : proposed.length
-          ? `${proposed.length} proposed, waiting for your yes.`
-          : off
-            ? 'The inspection queue is off.'
-            : `${checksPlural(guardList.length, 'guard')}, ${checksPlural(entries.length, 'repeated failure')}.`,
+      : blindGuards.length
+        ? `${checksPlural(blindGuards.length, 'guard')} stayed green on sabotage: ${blindGuards[0].id}.`
+        : due.length
+          ? `${checksPlural(due.length, 'repeated failure')} due for a proposal: ${due[0].name}.`
+          : proposed.length
+            ? `${proposed.length} proposed, waiting for your yes.`
+            : off
+              ? 'The inspection queue is off.'
+              : `${checksPlural(activeGuards.length, 'active guard')}, ${checksPlural(activeEntries.length, 'active failure')}.`,
     age: seen ? checksAge(seen) : '-',
-    next: proposed.length && !g?.error && !due.length ? { text: 'Open Decisions', go: () => openDecisions() } : null,
+    next: proposed.length && !g?.error && !due.length && !blindGuards.length ? { text: 'Open Decisions', go: () => openDecisions() } : null,
   });
   // Secret reads: only when the setting is on (the report has them); any read in the window is a warning.
   const s = r.secretReads;
@@ -1113,8 +1170,8 @@ function checksGroupLine(row) {
   );
 }
 
-/** UXD-5: the dot tone per group status, from the theme's tone tokens (the word is in the tab's accessible name). */
-const CHECKS_DOT = { high: 'var(--color-tone-danger)', medium: 'var(--color-tone-caution)', low: 'var(--color-tone-warn)', ok: 'var(--color-tone-ok)', off: 'var(--color-outline)' };
+/** UXD-5 / U4: high-contrast foreground dot tokens so small status dots remain legible on light and dark surfaces. */
+const CHECKS_DOT = { high: 'var(--color-on-tone-danger)', medium: 'var(--color-on-tone-caution)', low: 'var(--color-on-tone-warn)', ok: 'var(--color-on-tone-ok)', off: 'var(--color-outline)' };
 
 /**
  * The sub-tabs: a WAI-ARIA tablist with roving tabindex. The arrow keys, Home and End move and select at once
@@ -1203,8 +1260,9 @@ function checksSuggestionsPanel(r) {
       ),
     );
   if (aside.length) {
-    const row = (s) =>
-      el(
+    const row = (s) => {
+      const busyBack = t.checks.busy === `restore:${s.key}`;
+      return el(
         'tr',
         { 'data-focus-row': `checks:row:${s.key}` },
         el('td', null, checksLevelPill(s.priority)),
@@ -1217,12 +1275,14 @@ function checksSuggestionsPanel(r) {
           el('button', {
             type: 'button',
             class: 'link-button',
-            text: 'Bring back',
+            text: busyBack ? 'Bringing back …' : 'Bring back',
+            disabled: busyBack,
             'data-focus': `checks:back:${s.key}`,
             onclick: () => checksWrite({ action: 'restore', key: s.key }, 'Brought back'),
           }),
         ),
       );
+    };
     out.push(
       el('p', { class: 'checks-fold-head' }, checksExpand('aside', `Set aside (${aside.length})`, 'checks-aside-rows')),
       el(

@@ -192,7 +192,7 @@ describe('ravenseat catalog deps --audit', () => {
     const report = JSON.parse(p.run(['checks', '--json']).out);
     const cards = report.suggestions.filter((s: { key: string }) => s.key === 'dep-audit-found');
     expect(cards).toHaveLength(1);
-    expect(cards[0]).toMatchObject({ category: 'dependencies', action: 'dep-fix', priority: 'medium' });
+    expect(cards[0]).toMatchObject({ category: 'dependencies', action: 'dep-fix', priority: 'high' });
     expect(cards[0].depAudit.worst[0]).toMatchObject({ name: 'zod', severity: 'high' });
     // The board sends --approved; the update task is a proposal all the same.
     const r = p.run(['checks', 'plan', 'dep-audit-found', '--approved']);

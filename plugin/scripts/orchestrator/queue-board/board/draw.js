@@ -809,7 +809,7 @@ function draw() {
   }
 
   for (const [key, top] of scrolling) {
-    const e = main.querySelector(`[data-scroll="${key}"]`);
+    const e = main.querySelector(`[data-scroll="${CSS.escape(key)}"]`);
     if (e) e.scrollTop = top;
   }
   [main.scrollTop, main.scrollLeft] = mainScroll;
@@ -905,7 +905,7 @@ function closedFoldFor(k, col) {
   const name = col === 'queue' && !k.ready ? 'blocked' : col === 'proposed' || col === 'batch' ? col : null;
   if (!name) return null;
   const scope = t.view === 'lanes' ? main.querySelector(`.lane[data-pid="${CSS.escape(k.project)}"]`) : main;
-  const f = scope?.querySelector(`.section[data-section="${name}"]`);
+  const f = scope?.querySelector(`.section[data-section="${CSS.escape(name)}"]`);
   return f && f.querySelector('.fold-button')?.getAttribute('aria-expanded') === 'false' ? f : null;
 }
 

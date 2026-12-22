@@ -81,6 +81,8 @@ const CONDITIONS = {
   'instructions-large': (f) => f.instructionsLarge === true,
   // Stack packs (lib/reviewPacks.js): a pack for the project's stack is not on in review.packs yet, or a known stack has none.
   'packs-missing': (f) => (f.packs?.missing?.length ?? 0) > 0,
+  // A detected framework/service pack (beyond generic `core`) is missing: warrants high priority.
+  'packs-detected-missing': (f) => (f.packs?.missing ?? []).some((id) => id !== 'core'),
   'stack-unpacked': (f) => (f.packs?.unpacked?.length ?? 0) > 0,
   // The important gaps of the opt-in checks (cli/doctorBaseline.mjs allowlistFacts, gitignoreFacts), read while off.
   'allowlist-tracked-hit': (f) => f.allowlistTrackedHit === true,
@@ -301,10 +303,19 @@ function countDetail(key, facts) {
   const n = (x) => (Number.isFinite(x) ? x : 0);
   if (key === 'flaky-tests' && n(facts.flakyObserved) > 0)
     return `Seen in the time log: ${facts.flakyObserved} time(s) a gate command was red and then green on the same commit, with no new commit in between.`;
-  // The scope drift guards' cards (V6, V7): what the finding log saw when it made them important.
+  // The scope drift and duplication cards (V6, V7, B2, K6): what the finding log saw when it raised them.
   const drift = n(facts.ledger?.recent?.['scope-drift']);
+  const dup = n(facts.ledger?.recent?.duplication);
   if ((key === 'drift-gap-review' || key === 'drift-write-warn') && drift >= RECENT_MIN && facts.lite !== true)
     return `Seen in the finding log: scope drift ${drift} time(s) in one area within 30 days.`;
+  if (key === 'duplication-tool' && dup >= RECENT_MIN && facts.lite !== true)
+    return `Seen in the finding log: duplication ${dup} time(s) in one area within 30 days.`;
+  if (key === 'project-catalog' && facts.lite !== true && (dup >= RECENT_MIN || drift >= RECENT_MIN)) {
+    const parts = [];
+    if (dup >= RECENT_MIN) parts.push(`duplication ${dup} time(s)`);
+    if (drift >= RECENT_MIN) parts.push(`scope drift ${drift} time(s)`);
+    return `Seen in the finding log: ${parts.join(' and ')} in one area within 30 days.`;
+  }
   if (key === 'pin-actions' && n(facts.unpinnedActions) > 0)
     return `${facts.unpinnedActions} \`uses:\` line(s) in .github/workflows point at a tag or a branch.`;
   return null;
@@ -679,7 +690,15 @@ function ledgerItems(facts, catalog, suggestions) {
         : null,
     };
   });
-  return { items, more: Math.max(0, open.length - items.length), capFull: facts.ledger?.cap?.full === true };
+  // Map every open due class to its matching non-damped recipe so build-gate and inspection proposals beyond the top 3
+  // displayed items keep their recipe too (K5: never truncate recipe lookup to LEDGER_MAX).
+  const recipesByClass = {};
+  for (const e of open) {
+    if (!e.class || Object.hasOwn(recipesByClass, e.class)) continue;
+    const r = recipeFor(e.class, facts, catalog.recipes);
+    if (r) recipesByClass[e.class] = { id: r.id, title: r.title, text: r.text, db: r.db === true };
+  }
+  return { items, more: Math.max(0, open.length - items.length), capFull: facts.ledger?.cap?.full === true, recipesByClass };
 }
 
 /** The card's line from its items: per class where, how often, the places, the stack and the recipe. */

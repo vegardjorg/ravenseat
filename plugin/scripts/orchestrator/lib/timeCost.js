@@ -437,15 +437,26 @@ function analyzeRows(text, rows, { idleGapMin = IDLE_GAP_MIN, detail = false, ou
     const e = rows.entry(r);
     if (onEntry) onEntry(line, r, e);
     const ts = e.timestamp ? (e.at ?? NaN) : NaN;
+    // TIMECOST-FIRST-TS-1: Claude Code 2.1.347+ writes non-message metadata rows (snapshots, attachments, queue ops)
+    // carrying old parent-session timestamps before or between turns. Only real messages anchor `first`, and
+    // non-message rows older than the current clock are ignored, while in-session progress/system heartbeats still
+    // advance `last` and `previousEntry` so long test runs do not look like idle gaps.
     if (!Number.isNaN(ts)) {
-      if (first === null) first = ts;
-      last = ts;
-      // Active time: a long gap between two consecutive entries is idle (a stalled run, a wait, a sleep).
-      if (previousEntry !== null && ts - previousEntry > idleMs) {
-        idleMsSum += ts - previousEntry;
-        idleGaps++;
+      if (first === null) {
+        if (e.hasMessage) {
+          first = ts;
+          last = ts;
+          previousEntry = ts;
+        }
+      } else if (e.hasMessage || ts >= previousEntry) {
+        if (last === null || ts > last) last = ts;
+        // Active time: a long gap between two consecutive entries is idle (a stalled run, a wait, a sleep).
+        if (previousEntry !== null && ts - previousEntry > idleMs) {
+          idleMsSum += ts - previousEntry;
+          idleGaps++;
+        }
+        if (previousEntry === null || ts > previousEntry) previousEntry = ts;
       }
-      previousEntry = ts;
     }
     // Claude Code writes its version on every entry; the last one is the version the agent ended on. Kept to tell a
     // change on the client or model side (a jump in thinking per turn on one version) from a change in the work.

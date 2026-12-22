@@ -193,7 +193,13 @@ export async function precheckMode({ args, cwd, K, logFile, changed, runShell, w
   const P = require('../../lib/gatePrecheck.js');
   const json = args.includes('--json');
   const exists = (rel) => fs.existsSync(path.join(cwd, rel)) || fs.existsSync(path.join(K.root, rel));
-  const checks = P.checksFrom(K.gates, exists);
+  const pathDirs = String(process.env.PATH ?? process.env.Path ?? '')
+    .split(path.delimiter)
+    .filter(Boolean);
+  const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];
+  // PATH only (WEEKEND-REVIEW-1 G4): the check runs the bare name, so a tool that is only in .venv would be a false RED.
+  const hasTool = (name) => pathDirs.some((dir) => exts.some((ext) => fs.existsSync(path.join(dir, `${name}${ext}`))));
+  const checks = P.checksFrom(K.gates, exists, { hasTool });
   const ch = changed();
   if (ch.error) {
     if (json) console.log(JSON.stringify({ ok: false, status: 'ERROR', error: ch.error }));

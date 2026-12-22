@@ -438,10 +438,9 @@ function forceRelease(lockDir, state) {
   for (const t of state.tokens) {
     const file = path.join(lockDir, t.name);
     if (readText(file) !== t.text) continue;
-    IO.fs.rmSync(file, { force: true });
-    taken++;
+    if (removeWithRetry(file)) taken++;
   }
-  for (const name of state.other) IO.fs.rmSync(path.join(lockDir, name), { recursive: true, force: true });
+  for (const name of state.other) removeWithRetry(path.join(lockDir, name), { recursive: true });
   return { taken, removed: removeFolderIfEmpty(lockDir) };
 }
 

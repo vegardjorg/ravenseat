@@ -204,7 +204,7 @@ function nowFlag(args) {
  */
 function nowPlan({ now, targeted, max = TARGETED_MAX }) {
   if (!now) return { now: false };
-  if (targeted) return { now: true, line: `NO SLOT: a targeted run of at most ${max} test files starts at once (--now), with the short output.` };
+  if (targeted) return { now: true, line: `DIRECT RUN (--now): a targeted run of at most ${max} test files starts at once, with the short output.` };
   return {
     refused: {
       code: 2,

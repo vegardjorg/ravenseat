@@ -136,6 +136,10 @@ const CATEGORIES = Object.freeze([
 // no row: `settings set` and the board never write a command line.
 // hooks (HOOKS-1): the user's lifecycle hook commands, a free-form map of event to argv lists (lib/userHooks.js,
 // plugin/docs/queue/user-hooks.md). In STANDARD so doctor does not call it unknown; commands are edited in the file only.
+// mirrorPairs (CONTEXTPACK-CALLERS-1): project-specific mirror file pairs (`[{ a, b, why }]`, lib/ownershipHints.js).
+// In STANDARD so doctor does not call it unknown; edited in queue.config.json directly, no board UI row needed.
+// gates.guardDir (WEEKEND-REVIEW-1): the folder for a gate task's new test file (lib/knownBugGate.js gateTestFile). Set
+// once per project, in the file only, so no row.
 const INTERNAL = Object.freeze([
   'board.updateCheck',
   'modules',
@@ -143,6 +147,8 @@ const INTERNAL = Object.freeze([
   'push.prepush',
   'push.prepushTimeoutSec',
   'hooks',
+  'mirrorPairs',
+  'gates.guardDir',
 ]);
 
 /** queue.json keys with no counterpart in STANDARD (the limits are checked against LIMIT_NAME and LIMIT_EXTRA instead). */

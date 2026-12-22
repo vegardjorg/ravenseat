@@ -24,7 +24,7 @@ import { evidenceReader } from '../merge.mjs';
 import { autoThreshold, batchDecision } from '../merge/batchSlotLine.mjs';
 import { findDeliveries, findWithoutAgent, logTime, reviewReportsFor } from '../tracks.mjs';
 import {
-  autoReady, autoReadyFacts, baseFact, baseHead, branchTip, busyIds, taskTip, fromTrackWorktree, gateSnapshot, mergeLockWait, mergingIds, redOutput, runFacts, runTips, scratchText,
+  autoReady, autoReadyFacts, baseFact, baseHead, branchTip, busyIds, taskTip, fromTrackWorktree, gateSnapshot, mergeLockWait, mergingIds, redOutput, resumableGone, runFacts, runTips, scratchText,
   slotsNow, stuckFacts, unmergedFiles,
 } from './collect.mjs';
 import { EXIT_USAGE, sweepDrop } from './format.mjs';
@@ -235,7 +235,7 @@ export function sweepDeps() {
  * `drop` is the silent tracks whose SILENT and GONE lines the sweep replaced (resumed with success, or waiting in the
  * gate queue; sweepDrop). Never throws.
  */
-export function stuckSweep(queue, { scratch = null, found = null, silentAll = [], gate = gateSnapshot(), args = {}, deps = null, now = Date.now() } = {}) {
+export function stuckSweep(queue, { scratch = null, found = null, silentAll = [], goneList = [], gate = gateSnapshot(), args = {}, deps = null, now = Date.now() } = {}) {
   // The same lock as the piggyback run (JAM-9d): before, the pulse read and wrote stuck-sweep.json without it, so a
   // fill's piggyback and the pulse could both act on one state (audit P0-11, 11.12). Busy: this pulse skips the sweep.
   const lock = require('./lib/stuckPiggyback.js').lockFor(FOLDER);
@@ -244,9 +244,24 @@ export function stuckSweep(queue, { scratch = null, found = null, silentAll = []
   try {
     const setup = SW.setupFrom(CONFIG);
     const memory = SW.readMemory(FOLDER);
+    const hasScratch = (id) => {
+      if (scratch) return true;
+      const o = (queue.tasks ?? []).find((t) => t.id === id);
+      return typeof o?.scratchpad === 'string' && o.scratchpad.length > 0;
+    };
     // The WAITING lines themselves come from gateWaiting in cmdPulseCheck (FR-58), which also covers a GONE track.
-    const waitingIds = silentAll.filter((s) => SW.waitingForGate(s.id, gate)).map((s) => s.id);
-    const facts = stuckFacts(queue, { scratch, found, silent: scratch ? silentAll : [], gate, now });
+    const waitingIds = [...silentAll, ...goneList].filter((s) => SW.waitingForGate(s.id, gate)).map((s) => s.id);
+    // WEEKEND-REVIEW-1: only a GONE track findSilent's filters allow too; one held back is not resumed as silent either.
+    const resumable = resumableGone(queue, goneList, { found: found ?? findDeliveries(queue) });
+    const heldBack = new Set(goneList.filter((g) => !resumable.includes(g)).map((g) => g.id));
+    const facts = stuckFacts(queue, {
+      scratch,
+      found,
+      silent: silentAll.filter((s) => hasScratch(s.id) && !heldBack.has(s.id)),
+      gone: resumable.filter((g) => hasScratch(g.id)),
+      gate,
+      now,
+    });
     const planned = SW.plan(SW.detect(facts, { cli: CLI, setup }), { setup, memory, mode: 'pulse' });
     const r = SW.act(planned, { deps: deps ?? sweepDeps(), memory, now, cli: CLI, liveReceives: SW.liveReceiveCount(facts.runs, facts.receiveClaims) });
     const changed = JSON.stringify(r.memory.done ?? {}) !== JSON.stringify(memory.done ?? {});
@@ -756,7 +771,10 @@ export function autoReceiveStep(queue, { found = [], scratch = '<scratchpad>', n
         return { ...d, branch, tip };
       });
       const receiving = AU.receivingIds(PR.runFacts(FOLDER, now), SW.receiveClaimIds(FOLDER));
-      const actions = AU.decide(queue, { mode, deliveries, memory, receiving });
+      // RECEIVE-RACE-1: the queue read again, after the claims. A receive saves its record before its claim goes, so a hand
+      // receive that ended since the pulse's own read is seen here, and the same report is not received a second time.
+      const live = read();
+      const actions = AU.decide(live, { mode, deliveries, memory, receiving });
       const lines = [];
       const hide = new Set();
       let entries = memory;
@@ -773,6 +791,7 @@ export function autoReceiveStep(queue, { found = [], scratch = '<scratchpad>', n
           lines.push(`NOOP AUTO RECEIVE ${act.taskId}: already handled at head ${short} (${act.entry?.status ?? 'started'}${act.entry?.run ? `, run ${act.entry.run}` : ''}${act.live ? ', still running' : ''}).`);
           continue;
         }
+        if (act.reason === AU.RECEIVE_DONE) hide.add(act.taskId); // nothing left to receive, by hand either
         if (act.kind !== 'receive') continue; // skip: never automatic, the RECEIVE line stays as today
         // The key goes to the state before the start (AU.attemptOnce): one attempt, a failed start is not tried again.
         let run = null;

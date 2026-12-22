@@ -76,6 +76,10 @@ const ms = (t) => {
   return Number.isFinite(v) ? v : null;
 };
 
+const GREEN_PASS_LINE = /^\s*[✓✔]\s/;
+/** A CI failure named by its workflow, job and step (lib/failureSignature.js): the name alone says which failure it is. */
+const CI_STEP_NAME = /^ci: .+ \/ .+ \/ .+/;
+
 /** The entries in the window, from the occurrences (lib/failureSignature.js occurrences). */
 function entriesFrom(occurrences, { now, windowDays }) {
   const from = now - windowDays * DAY_MS;
@@ -83,6 +87,10 @@ function entriesFrom(occurrences, { now, windowDays }) {
   for (const o of occurrences ?? []) {
     const t = ms(o?.time);
     if (t == null || t < from || t > now + DAY_MS) continue;
+    // CHECKS-ENGINE-STATE-1 (K9): drop empty excerpts and green pass lines so unrelated failures never collide.
+    // WEEKEND-REVIEW-1 (G3): a CI step without a readable excerpt is kept, by its name.
+    const ex = String(o?.excerpt ?? '').trim();
+    if (ex ? GREEN_PASS_LINE.test(ex) : !CI_STEP_NAME.test(String(o?.name ?? ''))) continue;
     if (!per.has(o.id)) per.set(o.id, { id: o.id, name: o.name, excerpt: o.excerpt, list: [] });
     per.get(o.id).list.push({ ...o, t });
   }
@@ -108,13 +116,24 @@ function entriesFrom(occurrences, { now, windowDays }) {
 /** The task with this id, also from the archive (queue-archive.json rows keyed by id). */
 const taskOf = (id, tasks, archived) => (tasks ?? []).find((o) => o?.id === id) ?? (isObject(archived) ? archived[id] : null) ?? null;
 
+/** CHECKS-ENGINE-STATE-1 (K1) + SEC-LOGIC-ROUND3-1: shared O(N)-indexed packedHost resolver. */
+const { buildPackedIndex, packedHost } = require('./logic/packedHost.js');
+
 /** The status an entry gets from its proposal task, or null when the task says nothing new. */
-function fromTask(e, task) {
+function fromTask(e, task, tasks = [], archived = null, packedIdx = null) {
   if (!task) return null;
   if (task.status === 'proposed') return 'proposed';
   if (OPEN.has(task.status)) return 'approved';
   if (task.status === 'done') return 'built';
-  if (task.status === 'cancelled') return e.snoozedUntil ? 'snoozed' : 'rejected';
+  if (task.status === 'cancelled') {
+    const host = packedHost(task, tasks, archived, packedIdx);
+    if (host) {
+      if (host.status === 'done') return 'built';
+      if (OPEN.has(host.status)) return 'approved';
+      if (host.status === 'proposed') return 'proposed';
+    }
+    return e.snoozedUntil ? 'snoozed' : 'rejected';
+  }
   return null;
 }
 
@@ -129,6 +148,7 @@ function scan(state, { occurrences, tasks = [], archived = null, now = Date.now(
   const s = setup ?? setupOf({});
   const old = isObject(state?.entries) ? state.entries : {};
   const fresh = entriesFrom(occurrences, { now, windowDays: s.windowDays });
+  const packedIdx = buildPackedIndex(tasks, archived);
   const entries = {};
   for (const id of new Set([...Object.keys(old), ...fresh.keys()])) {
     const before = isObject(old[id]) ? old[id] : {};
@@ -141,9 +161,11 @@ function scan(state, { occurrences, tasks = [], archived = null, now = Date.now(
     e.id = id;
     // Only a change of the task's status moves the entry: a rejected entry that is due again keeps its old cancelled
     // task until the new proposal is recorded, and must not be rejected again by it.
-    const task = e.proposal ? taskOf(e.proposal, tasks, archived) : null;
-    const next = task && task.status !== e.taskStatus ? fromTask(e, task) : null;
-    if (task) e.taskStatus = task.status;
+    const task = e.proposal ? (packedIdx.byId.get(e.proposal) ?? taskOf(e.proposal, tasks, archived)) : null;
+    const host = task && task.status === 'cancelled' ? packedHost(task, tasks, archived, packedIdx) : null;
+    const effStatus = task ? (host ? `packed:${host.status}` : task.status) : null;
+    const next = task && effStatus !== e.taskStatus ? fromTask(e, task, tasks, archived, packedIdx) : null;
+    if (task) e.taskStatus = effStatus;
     if (next && next !== e.status) {
       if (next === 'rejected') {
         e.rejectedAtIncidents = Math.max(1, e.incidents);
@@ -194,11 +216,12 @@ const union = (...lists) => [...new Set(lists.flat())];
  * files to it (Q-<id>-FILES; lib/questionActions.js), answered or not, with the files per choice. Pure.
  * @param {{ id: string, owned_files?: string[] }} task the proposal task
  * @param {{ question?: object }} queue the queue (with the archive's questions, if any)
+ * @param {{ stacks?: string[]|null, guardDir?: string|null }} [where] as proposalTask got them, so its test file is known
  * @returns {{ from: string, files: string[], questions: { id: string, grants: Record<string, string[]> }[] } | null} null: nothing granted or asked
  */
-function heldFrom(task, queue) {
+function heldFrom(task, queue, { stacks = null, guardDir = null } = {}) {
   if (!task?.id) return null;
-  const own = require('./knownBugGate.js').gateTestFile(task.id);
+  const own = require('./knownBugGate.js').gateTestFile(task.id, { stacks, guardDir });
   const files = strings(task.owned_files).filter((f) => f !== own);
   const questions = [];
   for (const [id, q] of Object.entries(isObject(queue?.question) ? queue.question : {})) {
@@ -280,13 +303,14 @@ const cut = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
  * batch queue when approved (`batched`), since a guard is usually small; lite has no batch queue.
  * @param {{ id: string, entry: object, cli: string, lite: boolean, registryFile: string }} x
  */
-function proposalTask({ id, entry, cli, lite, registryFile, granted = null }) {
-  const testFile = require('./knownBugGate.js').gateTestFile(id);
+function proposalTask({ id, entry, cli, lite, registryFile, granted = null, stacks = null, guardDir = null }) {
+  const testFile = require('./knownBugGate.js').gateTestFile(id, { stacks, guardDir });
   // FR-85: what the owner granted the snoozed proposal before (grantedFiles), owned here too.
   const extra = strings(granted?.files).filter((f) => f !== testFile);
   const openQs = strings(granted?.open);
   const from = entry?.held?.from ?? 'the earlier proposal';
   const where = entry.sources.map((x) => (x === 'ci' ? 'CI' : 'the local gates')).join(' and ');
+  const owned = testFile ? union([testFile], extra) : extra;
   return {
     id,
     title: cut(`Guard: ${entry.name} failed ${entry.incidents} times the same way`, 100),
@@ -301,8 +325,8 @@ function proposalTask({ id, entry, cli, lite, registryFile, granted = null }) {
     // FB-1 #74/#70: the test path a gate goes in, never the registry (registered at merge from the WIRE line below, so
     // inspection tasks do not wait for each other on one file; lib/knownBugGate.js gateTask says why). GATE-OWN-1: one
     // new file (tests/guards/insp-<n>.test.mjs), never the whole folder, so two of them can run at once.
-    owned_files: union([testFile], extra),
-    new_files: [testFile],
+    owned_files: owned,
+    ...(testFile ? { new_files: [testFile] } : {}),
     ...(lite ? {} : { batched: true }),
     acceptance: [
       'The report names the guard chosen (a gate, an instruction line, a review point, or nothing) and why.',
@@ -323,7 +347,11 @@ function proposalTask({ id, entry, cli, lite, registryFile, granted = null }) {
         : '',
       '',
       'Decide what stops it from coming back, the cheapest thing that works:',
-      `1. a gate: a test, lint rule or script the project's own gate commands already run, a test in ${testFile} (this task owns it; a shared guard file such as a baseline comes through ${cli} edit ${id} --add-files). Red first: show it failing on the failure or a minimal reproduction, and passing on the fixed code. Do not edit queue.config.json; say in the report which command to add if one is needed.`,
+      `1. a gate: a test, lint rule or script the project's own gate commands already run, ${
+        testFile
+          ? `a test in ${testFile} (this task owns it; a shared guard file such as a baseline comes through ${cli} edit ${id} --add-files)`
+          : "a test in the project's test suite"
+      }. Red first: show it failing on the failure or a minimal reproduction, and passing on the fixed code. Do not edit queue.config.json; say in the report which command to add if one is needed.`,
       '2. an instruction line: one short line for CLAUDE.md or a rules file. Those are protected files, so write the line in the report for the owner to add.',
       '3. a review point: one line the reviewers should check, in the report.',
       '4. nothing: when the failure is noise or a guard costs more than it saves. Say why.',

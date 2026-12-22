@@ -113,7 +113,7 @@ const BACK = 'Back to my board to do it for real.';
 const MESSAGES = {
   start: `Not in demo mode: starting or handing out work (pick, release, a track, the cloud) is off on the demo board. ${BACK}`,
   settings: 'Not in demo mode: settings are view only on the demo board. Back to my board to change them.',
-  gates: `Not in demo mode: checks and gates run commands in your repo, so they are off on the demo board. ${BACK}`,
+  gates: `Not in demo mode: Checks reads your project's files and writes config or proposals in your repo, so it is off on the demo board. ${BACK}`,
   project: `Not in demo mode: this would write into your project's files, so it is off on the demo board. ${BACK}`,
   unknown: `Not in demo mode: the demo board lets through answering, approving, QA, editing and moving cards only. ${BACK}`,
 };

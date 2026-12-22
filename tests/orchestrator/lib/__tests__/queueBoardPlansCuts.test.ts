@@ -353,6 +353,23 @@ describe('clutter and plain words', () => {
     );
   });
 
+  it('Clean up plans: Select all and Unselect group keep the focus on their own button (WEEKEND-REVIEW-1)', async () => {
+    const r = await room('?room=plans&surface=entries', OFF);
+    const rows = ['PL-HEALTH', 'PL-NOW'].flatMap((id) => [{ id, title: id, verdict: 'stale', label: 'stale?', evidence: 'old' }]);
+    const extra = ['PL-X', 'PL-Y'].map((id) => ({ id, title: id, verdict: 'dead-path', label: 'source missing', evidence: 'gone' }));
+    (globalThis as Any).fetch = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ ok: true, rows: [...rows, ...extra] }) }));
+    [...r.querySelectorAll('button')].find((b) => b.textContent === 'Clean up plans')!.click();
+    for (let i = 0; i < 4; i++) await new Promise((ok) => setTimeout(ok, 0));
+    const group = () => r.querySelector('[data-focus="cleanup-group:stale"]') as HTMLButtonElement;
+    expect(group()?.textContent).toBe('Select all 2');
+    group().click();
+    expect(group().textContent).toBe('Unselect group');
+    expect(document.activeElement).toBe(group());
+    group().click();
+    expect(group().textContent).toBe('Select all 2');
+    expect(document.activeElement).toBe(group());
+  });
+
   it('the deadline band is a closed pill by default', async () => {
     const r = await room('?room=plans&surface=entries', OFF);
     const band = r.querySelector('.deadlineBand') as HTMLDetailsElement;
@@ -366,6 +383,103 @@ describe('clutter and plain words', () => {
     const all = SCRIPTS.map(([, src]) => src).join('\n');
     expect(all).not.toMatch(/Check before packing|Recent changed|'Depended on by'|`nr\. /);
     expect(fs.readFileSync(path.join(CLIENT, 'plans', 'documents.js'), 'utf8')).toMatch(/'Depends on',\s*h\.list\(\s*x\.depends_on_docs/);
+  });
+});
+
+describe('the Inbox beside the Roadmap (WEEKEND-REVIEW-1)', () => {
+  const plan = (id: string, title: string, extra: Any = {}) => ({
+    id,
+    title,
+    priority: 'later',
+    maturity: 'idea',
+    sources: [],
+    created: '2026-12-01',
+    inbox: { by: 'owner', at: '2026-12-01T10:00:00Z' },
+    ...extra,
+  });
+  const payloadOf = (entries: Any[]) => ({
+    ...V.plansData({ version: 1, entries, archive: {}, changelog: [] }, { tasks: [], projects: {} }, { now: new Date('2026-12-17T10:00:00Z') }),
+    exists: true,
+  });
+  const settle = async () => {
+    for (let i = 0; i < 4; i++) await new Promise((ok) => setTimeout(ok, 0));
+  };
+  /** The next answers: a write succeeds, and the register then holds `entries`. */
+  function answerWith(entries: Any[]) {
+    const data = payloadOf(entries);
+    (globalThis as Any).fetch = vi.fn(async (url: string, init: Any) => ({
+      ok: true,
+      status: 200,
+      json: async () => (init?.method !== 'POST' && String(url).startsWith('/api/plans') ? { data, version: 'v2' } : { ok: true, message: 'Saved.' }),
+    }));
+  }
+  const byText = (r: HTMLElement, text: RegExp) => [...r.querySelectorAll('button')].find((b) => text.test((b.textContent ?? '').trim()));
+  const A = plan('PL-IN-A', 'Alpha export');
+  const B = plan('PL-IN-B', 'Beta export');
+  const C = plan('PL-IN-C', 'Gamma import');
+  const drop = async (r: HTMLElement, id: string) => {
+    (r.querySelector(`[data-inbox-entry="${id}"] [data-action="decline"]`) as HTMLButtonElement).click();
+    byText(r, /^Drop it$/)!.click();
+    await settle();
+  };
+  const focused = () => (document.activeElement as HTMLElement | null)?.dataset?.focus;
+
+  it('Drop on a row moves focus to the next title, on the last row to the one before, and on an emptied list to its heading', async () => {
+    const r = await room('?room=plans&surface=inbox', OFF, payloadOf([A, B, C]));
+    const ids = () => [...r.querySelectorAll('[data-inbox-entry]')].map((x) => x.getAttribute('data-inbox-entry'));
+    expect(ids()).toEqual(['PL-IN-A', 'PL-IN-B', 'PL-IN-C']);
+    answerWith([A, C]);
+    await drop(r, 'PL-IN-B');
+    expect(ids()).toEqual(['PL-IN-A', 'PL-IN-C']);
+    expect(focused()).toBe('roadmap:PL-IN-C');
+    answerWith([A]);
+    await drop(r, 'PL-IN-C');
+    expect(focused()).toBe('roadmap:PL-IN-A');
+    answerWith([REGISTER.entries[1]]);
+    await drop(r, 'PL-IN-A');
+    expect(ids()).toEqual([]);
+    expect(focused()).toBe('inbox-heading');
+  });
+
+  it('a bulk Drop moves focus to the first row left after the dropped ones', async () => {
+    const r = await room('?room=plans&surface=inbox', OFF, payloadOf([A, B, C]));
+    for (const id of ['PL-IN-A', 'PL-IN-B']) (r.querySelector(`[data-focus="inbox-check:${id}"]`) as HTMLInputElement).click();
+    answerWith([C]);
+    byText(r, /^Drop selected \(2\)$/)!.click();
+    await settle();
+    expect(focused()).toBe('roadmap:PL-IN-C');
+  });
+
+  it('the Roadmap says how many more are in the Inbox also when it has matches of its own, and opens exactly those', async () => {
+    const own = { ...REGISTER.entries[1], title: 'Release export' };
+    // found by its source path on the Roadmap, but the Inbox search does not read sources
+    const bySource = plan('PL-IN-D', 'Delta', { sources: [{ path: 'docs/export.md', role: 'plan' }] });
+    const r = await room('?room=plans&surface=roadmap&q=export', OFF, payloadOf([own, A, B, C, bySource]));
+    expect(r.querySelector('.roadmap-body')?.textContent).toContain('Release export');
+    const more = byText(r, /more in Inbox$/)!;
+    expect(more?.textContent).toBe('2 more in Inbox');
+    more.click();
+    expect([...r.querySelectorAll('[data-inbox-entry]')].map((x) => x.getAttribute('data-inbox-entry'))).toEqual(['PL-IN-A', 'PL-IN-B']);
+  });
+
+  it('with only Inbox matches, Open Inbox counts what the Inbox lists, and is not offered for an empty list', async () => {
+    const both = plan('PL-IN-D', 'Delta', { sources: [{ path: 'docs/export.md', role: 'plan' }] });
+    const r = await room('?room=plans&surface=roadmap&q=export', OFF, payloadOf([REGISTER.entries[1], A, both]));
+    const open = byText(r, /^Open Inbox/)!;
+    expect(open.textContent).toBe('Open Inbox (1)');
+    open.click();
+    expect(r.querySelectorAll('[data-inbox-entry]').length).toBe(1);
+    const none = await room('?room=plans&surface=roadmap&q=export', OFF, payloadOf([REGISTER.entries[1], both]));
+    expect(byText(none, /^Open Inbox/)).toBeUndefined();
+  });
+
+  it('Without project on the Roadmap opens the same rows in the Inbox', async () => {
+    const other = plan('PL-IN-E', 'Echo', { project: 'app' });
+    const r = await room('?room=plans&surface=roadmap&project=(without-project)', OFF, payloadOf([A, other]));
+    const open = byText(r, /^Open Inbox/)!;
+    expect(open.textContent).toBe('Open Inbox (1)');
+    open.click();
+    expect([...r.querySelectorAll('[data-inbox-entry]')].map((x) => x.getAttribute('data-inbox-entry'))).toEqual(['PL-IN-A']);
   });
 });
 

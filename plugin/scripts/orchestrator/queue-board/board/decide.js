@@ -17,8 +17,8 @@
 // timer writes the waiting one. Keys in the room: j/k (or the arrows) move, Enter = the recommended option, 1-4 = that
 // option (for a question's choice, its --choice number), u = undo.
 //
-// Landing (B24): the board opens here only when a decision is new since the owner last saw this room
-// (queue-board-decisions-seen in this browser); otherwise it opens the queue view used last.
+// Landing (QUEUE-NO-AUTOJUMP-1): the board stays on the queue view the owner opened (never auto-jumping to Decisions);
+// the Decisions tab in row 1 carries the red count badge whenever anything waits on the owner.
 //
 // One of the board's classic scripts in queue-board/board/ (see docs/board.md). They load in order with defer and
 // share the page's global scope, so a top-level name in one is visible in all of them, as when they were one
@@ -27,8 +27,6 @@
 'use strict';
 
 const decideTab = $('show-decisions');
-/** The keys the owner last saw in this room (the landing rule). Per browser; a blocked storage reads as a first visit. */
-const SEEN_STORAGE = 'queue-board-decisions-seen';
 /** The room's own state: the card with focus, the answer waiting for its timer, and the open text form. */
 t.decide = {
   focusKey: null,
@@ -110,33 +108,26 @@ function openDecisions(key) {
   main.querySelector('.decide-card[tabindex="0"]')?.focus();
 }
 decideTab?.addEventListener('click', () => openDecisions());
-// "Queue" from the Decisions room goes back to the queue view the owner had (Plans handles its own room).
+// QUEUE-NO-AUTOJUMP-1: "Queue" leaves Plans first (if open) and returns to the queue view the owner had,
+// never leaving Decisions or Checks shown when clicking Queue from Plans.
 $('room-queue').addEventListener('click', () => {
-  if ((t.view !== 'decisions' && t.view !== 'checks') || document.body.classList.contains('room-plans')) return;
-  setView(t.decide.queueView);
-  draw();
-  drawRoomTabs();
+  const fromPlans = document.body.classList.contains('room-plans');
+  window.QueuePlans?.showQueue?.();
+  if (t.view === 'decisions' || t.view === 'checks') {
+    setView(t.decide.queueView);
+    draw();
+    drawRoomTabs();
+  } else if (fromPlans) {
+    drawRoomTabs();
+    if (typeof routeReady !== 'undefined' && routeReady && typeof routeHash === 'function')
+      history.replaceState(null, '', location.pathname + location.search + routeHash(routeNow()));
+  }
 });
 
-/** The keys the owner saw in this room last time, or null (a first visit, or storage the browser keeps from us). */
-function seenDecisions() {
-  try {
-    const x = JSON.parse(store.getItem(SEEN_STORAGE) ?? 'null');
-    return Array.isArray(x) ? x.filter((k) => typeof k === 'string') : null;
-  } catch {
-    return null;
-  }
-}
-
-/** Remembers what the room shows now (also the cards set aside on this page: they were seen). */
-function rememberSeen() {
-  if (!DV() || !t.data?.inbox) return;
-  store.setItem(SEEN_STORAGE, JSON.stringify(DV().fromInbox(t.data.inbox).map((x) => x.key)));
-}
-
 /**
- * The first state decides where the board lands: Decisions when a decision is new since the owner last saw the room
- * (QueueDecisions.landInDecisions), otherwise the queue view used last. Plans in the url is left alone. Once per page.
+ * First-state startup for Decisions-related background data: fetches "Since you left" and GitHub issues once, and
+ * retries any answer left on pagehide. Never hijacks the active view away from Queue — the Decisions tab carries
+ * the red count badge whenever anything waits on the owner (QUEUE-NO-AUTOJUMP-1).
  */
 function landingView() {
   if (t.decide.landed || !t.data) return;
@@ -147,11 +138,6 @@ function landingView() {
   getIssuesPanel();
   // An answer the last page sent on leaving and that may not have been saved (U2, audit P0-5.3).
   retryLeftDecision();
-  const D = DV();
-  if (!D || document.body.classList.contains('room-plans')) return;
-  const keys = t.data.inbox ? D.fromInbox(t.data.inbox).map((x) => x.key) : [];
-  if (D.landInDecisions(keys, seenDecisions())) setView('decisions');
-  else if (t.view === 'decisions') setView(t.decide.queueView);
 }
 
 /**
@@ -1705,7 +1691,6 @@ function drawDecisions(fresh) {
   }
   // The compact focus line for this room (board/views.js); draw() leaves it to the room.
   if (typeof drawFocusLine === 'function') drawFocusLine();
-  rememberSeen();
   const items = decisionItems();
   const groups = D.groupItems(items);
   const order = groups.flatMap((g) => g.items.map((x) => x.key));

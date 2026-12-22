@@ -19,14 +19,20 @@
 // =============================================================
 'use strict';
 
-/** The gate rows of a time log's text, in file order. */
-function gateRows(text) {
+/** The gate rows of a time log's text, in file order. Optional `sinceMs` skips rows older than that epoch timestamp. */
+function gateRows(text, { sinceMs = null } = {}) {
+  const cutoff = Number.isFinite(sinceMs) ? sinceMs : null;
   const out = [];
   for (const line of String(text ?? '').split(/\r?\n/)) {
     if (!line.includes('"gate"')) continue;
     try {
       const row = JSON.parse(line);
-      if (row && row.event === 'gate') out.push(row);
+      if (!row || row.event !== 'gate') continue;
+      if (cutoff !== null) {
+        const ts = Date.parse(row.time ?? '');
+        if (Number.isFinite(ts) && ts < cutoff) continue;
+      }
+      out.push(row);
     } catch {
       // a broken line: skipped
     }

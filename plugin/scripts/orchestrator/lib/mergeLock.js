@@ -102,15 +102,22 @@ function staleReason(holder, { now: clock, host = os.hostname(), alive = default
   return null;
 }
 
-function readLock(file) {
+const RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const READ_RETRY_TRIES = 6;
+
+function readLock(file, { fsMod = fs, sleep = sleepMs } = {}) {
   let text;
   let mtimeMs;
-  try {
-    text = fs.readFileSync(file, 'utf8');
-    mtimeMs = fs.statSync(file).mtimeMs;
-  } catch (e) {
-    if (e.code === 'ENOENT') return { missing: true };
-    throw e;
+  for (let i = 1; ; i++) {
+    try {
+      text = fsMod.readFileSync(file, 'utf8');
+      mtimeMs = fsMod.statSync(file).mtimeMs;
+      break;
+    } catch (e) {
+      if (e?.code === 'ENOENT') return { missing: true };
+      if (i >= READ_RETRY_TRIES || !RETRY_CODES.has(e?.code)) throw e;
+      sleep(25 * 2 ** (i - 1));
+    }
   }
   try {
     return { text, mtimeMs, holder: JSON.parse(text) };
@@ -204,20 +211,27 @@ function holderOf(owner) {
  * (staleReason) and a lock folder without a readable holder (acquire's short retry handles those).
  * The legacy merge.lock file is read first, as acquire does.
  * @param {string} folder the data folder
- * @param {{ now?: number, host?: string, alive?: Function, maxAgeMs?: number }} [x]  for the tests
+ * @param {{ now?: number, host?: string, alive?: Function, maxAgeMs?: number, onError?: Function }} [x]  for the tests;
+ *   onError(e) hears a lock that is there and cannot be read, whatever its age: a file system error, a token being
+ *   written or broken, a folder without a token (the answer is the same as without onError)
  * @returns {{ task: string|null, command: string, pid: number|null, started: string|null, host: string|null }|null}
  */
-function heldBy(folder, { now: clock, host = os.hostname(), alive = defaultAlive(clock), maxAgeMs = MAX_AGE_MS } = {}) {
+function heldBy(folder, { now: clock, host = os.hostname(), alive = defaultAlive(clock), maxAgeMs = MAX_AGE_MS, onError = null } = {}) {
   const pick = (h) => ({ task: h.task ?? null, command: h.command ?? 'merge', pid: h.pid ?? null, started: h.started ?? null, host: h.host ?? null });
   try {
     const legacy = readLock(legacyFile(folder));
     if (!legacy.missing && legacy.holder && !staleReason(legacy.holder, { now: clock, host, alive, maxAgeMs, mtimeMs: legacy.mtimeMs }))
       return pick(legacy.holder);
     const state = QL.readState(lockFile(folder));
+    // A lock that is there and does not say who holds it: a token being written or broken, or no token at all.
+    const unread = state && (!state.tokens.length || state.tokens.some((t) => !namedOwner(t.owner)));
+    if (unread || (!legacy.missing && !legacy.holder))
+      onError?.(new Error(unread ? seenText(state) : 'the merge.lock file cannot be read'));
     const holder = holderOf(QL.holderToken(state)?.owner);
     if (!holder || staleReason(holder, { now: clock, host, alive, maxAgeMs })) return null;
     return pick(holder);
-  } catch {
+  } catch (e) {
+    onError?.(e);
     return null;
   }
 }
@@ -375,6 +389,7 @@ module.exports = {
   lockFile,
   legacyFile,
   pidAlive,
+  readLock,
   staleReason,
   acquire,
   release,

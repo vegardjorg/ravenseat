@@ -983,7 +983,7 @@ function drawQuickFilters() {
     ...(clear ? [clear] : []), ...[typeof sortChip === 'function' ? sortChip() : null].filter(Boolean),
   );
   if (focused === 'clear') (clear ?? row.querySelector('[data-quick]'))?.focus();
-  else if (focused) row.querySelector(`[data-quick="${focused}"]`)?.focus();
+  else if (focused) row.querySelector(`[data-quick="${CSS.escape(focused)}"]`)?.focus();
 }
 
 function ownViews() {

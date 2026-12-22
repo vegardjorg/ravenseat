@@ -136,7 +136,7 @@ function parseBody(raw, classes, seen) {
   // FIXUSER-2 (FR-120): `FINDING M1 F fix-round ...` (a wrong severity field) or `FINDING M1 fix-round ...` (none) reads
   // the severity from the code's letter, and the item says so (severity_note), instead of being stored unparsed.
   const fromCode = severityFromCode(given);
-  const head = fromCode ? fromCode.head : given;
+  const head = withoutStrayDash(fromCode ? fromCode.head : given);
   const severity = /^[HML]$/.test(head[1] ?? '') ? head[1] : null;
   const fail = (error) => ({ error, severity });
   if (head.length < 4) return fail('too few fields: want <code> <H|M|L> <mark> <class> @ <place> | <sentence>');
@@ -167,6 +167,19 @@ function parseBody(raw, classes, seen) {
       ...(fromCode ? { severity_note: fromCode.note } : {}),
     },
   };
+}
+
+/**
+ * FINDINGS-VALIDATE-1: a "-" too many between the mark and the place, the one slip in real reports that loses nothing:
+ * `<class> - @ <place>` and `- <class> @ <place>` read as `<class> @ <place>`, and `<class> - |` (no "@") as no place.
+ * Only with one plain class word beside the dash; any other extra word stays malformed.
+ */
+function withoutStrayDash(head) {
+  const [a, b, at] = head.slice(3);
+  const word = (x) => /^[a-z][a-z0-9-]*$/.test(x ?? '');
+  if (at === '@' && ((word(a) && b === '-') || (a === '-' && word(b)))) return [...head.slice(0, 3), a === '-' ? b : a, ...head.slice(5)];
+  if (head.length === 5 && word(a) && b === '-') return [...head.slice(0, 4), '@', '-'];
+  return head;
 }
 
 /**
@@ -269,8 +282,9 @@ const countText = (c) => `H=${c.H} M=${c.M} L=${c.L}`;
 /**
  * JAM-FALSE-1 (FR-125): the H/M/L counts on the rest of a FINDINGS line, read as numbers or null. `H=0 M=1 L=3` and the
  * short form a reviewer sometimes writes, `L3` (a letter and its number as one word), are the same count; `=` wins when a
- * line has both. A word like `L3,L4` (the old deferrable= list) or `L3x` is no count. Used by lib/logic/results.js
- * countsLine.
+ * line has both. A word like `L3,L4` (the old deferrable= list) or `L3x` is no count. With `=`, spaces around it and a
+ * comma or semicolon between the counts are read too (`H = 0, M=1`). Used by lib/logic/results.js countsLine and
+ * lib/reviewItems.js missingCounts.
  * @param {string} rest the FINDINGS line after the word
  * @returns {{ H: number|null, M: number|null, L: number|null }}
  */
@@ -278,7 +292,7 @@ function countsOfLine(rest) {
   const out = { H: null, M: null, L: null };
   const s = String(rest ?? '');
   for (const m of s.matchAll(/(?:^|\s)([HMLhml])(\d{1,6})(?=\s|$)/g)) out[m[1].toUpperCase()] = Number(m[2]);
-  for (const m of s.matchAll(/(?:^|\s)([HMLhml])=(\d{1,6})(?=\s|$)/g)) out[m[1].toUpperCase()] = Number(m[2]);
+  for (const m of s.matchAll(/(?:^|[\s,;])([HMLhml])[ \t]*=[ \t]*(\d{1,6})(?=[\s,;]|$)/g)) out[m[1].toUpperCase()] = Number(m[2]);
   return out;
 }
 

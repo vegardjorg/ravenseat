@@ -55,15 +55,18 @@ function missingFrom(a, b) {
   return out;
 }
 
-/** One change in the compact form (see COMPACT FORM). A change that is not array to array comes back as it is. */
+/** One change in the compact form (see COMPACT FORM). Every other change comes back as it is, long texts too (owner 21.12). */
 function compactChange(change) {
-  if (!change || typeof change !== 'object' || !Array.isArray(change.before) || !Array.isArray(change.after)) return change;
-  const { before, after, ...rest } = change;
-  const added = missingFrom(after, before);
-  const removed = missingFrom(before, after);
-  // Only the order changed (focus.order): the delta would be empty, so the change is kept whole.
-  if (!added.length && !removed.length && JSON.stringify(before) !== JSON.stringify(after)) return change;
-  return { ...rest, added, removed };
+  if (!change || typeof change !== 'object') return change;
+  if (Array.isArray(change.before) && Array.isArray(change.after)) {
+    const { before, after, ...rest } = change;
+    const added = missingFrom(after, before);
+    const removed = missingFrom(before, after);
+    // Only the order changed (focus.order): the delta would be empty, so the change is kept whole.
+    if (!added.length && !removed.length && JSON.stringify(before) !== JSON.stringify(after)) return change;
+    return { ...rest, added, removed };
+  }
+  return change;
 }
 
 /** One changelog entry with its changes in the compact form; the entry itself is never changed. */

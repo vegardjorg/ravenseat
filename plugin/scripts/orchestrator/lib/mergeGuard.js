@@ -407,7 +407,7 @@ function taskIdFromBranch(branch, branchPrefix = 'queue/') {
 }
 
 /** The migration folders of the usual tools, at any depth: a project with no migration flow configured has them too. */
-const MIGRATION_PATH = /(^|\/)(migrations|db\/migrate|alembic\/versions|drizzle)\//i;
+const MIGRATION_PATH = /(^|\/)(migrations|db\/migrate|alembic\/versions|drizzle|flyway|liquibase)\/|(^|\/)prisma\/schema\.prisma$/i;
 
 /** Is the path a migration file, in a usual folder or in config().migrations.folder? */
 function isMigrationPath(p, migrations = null) {

@@ -959,15 +959,16 @@ describe('BOARD-SETTINGS-TIPS-1: the Settings and Checks pieces', () => {
     }
 
     it('each category name has its own colour token, bold, readable at 4.5:1 on the card in both modes', () => {
-      const tokens = Object.values(C.CHECKS_CATEGORY_COLOR) as string[];
+      const values = Object.values(C.CHECKS_CATEGORY_COLOR) as string[];
+      const tokens = values.map((v) => /^var\(--color-(category-[a-z-]+)\)$/.exec(v)?.[1] ?? `not a category token: ${v}`);
       expect(new Set(tokens).size).toBe(tokens.length);
       const cats = JSON.parse(readFileSync(join(CLIENT, '..', 'checks-catalog', 'categories.json'), 'utf8')).map((c: { key: string }) => c.key);
       expect(cats.filter((k: string) => !(k in C.CHECKS_CATEGORY_COLOR)), 'a built-in category without its colour').toEqual([]);
       for (const mode of ['light', 'dark']) {
         const P = QB.PALETTE[mode];
         for (const t of tokens) {
-          const fg = P[`category-${t}`];
-          expect(fg, `${mode} category-${t}`).toMatch(/^#[0-9a-f]{6}$/i);
+          const fg = P[t];
+          expect(fg, `${mode} ${t}`).toMatch(/^#[0-9a-f]{6}$/i);
           for (const bg of ['surface-container-lowest', 'surface']) expect(contrast(fg, P[bg]), `${mode} ${t} on ${bg}`).toBeGreaterThanOrEqual(4.5);
         }
       }

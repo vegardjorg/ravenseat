@@ -62,8 +62,14 @@ export function notDeliveryNext(id, r) {
  * AUD-B5-1: the GONE lines, without a track that waits in the gate queue or that the sweep acted on this pulse (its
  * FIXED line says what was done), so one task never prints both GONE and FIXED.
  */
-export function goneLines(goneList, { waiting = new Set(), drop = new Set() } = {}) {
-  return (goneList ?? []).filter((x) => !waiting.has(x.id) && !drop.has(x.id)).map((x) => AT.goneLine(x.id, x, CLI, L.ageText));
+export function goneLines(goneList, { waiting = new Set(), drop = new Set(), badReports = null } = {}) {
+  return (goneList ?? [])
+    .filter((x) => !waiting.has(x.id) && !drop.has(x.id))
+    .map((x) => {
+      const base = AT.goneLine(x.id, x, CLI, L.ageText);
+      const bad = badReports?.get?.(x.id);
+      return bad ? `${base} (${notDeliveryText(bad)}; ${notDeliveryNext(x.id, bad)})` : base;
+    });
 }
 
 /**

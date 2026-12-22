@@ -109,6 +109,19 @@ describe('effort: the row first, then the agent definition', () => {
   });
 });
 
+describe('STATS-MEASURE-1: orchestratorSplit and dips in the cumulative USD', () => {
+  const row = (min: number, usd: number) => ({
+    event: 'session', session_id: 'S', orchestrator: true, time: at(min), usage_at: at(min), usd: 999,
+    own_usd: usd, cost_by_kind: { input: 0, output: usd, cache_read: 0, cache_write: 0 },
+  });
+  const split = (...usd: number[]) => C.orchestratorSplit({ rows: usd.map((x, i) => row(i + 1, x)), from: T0, to: T0 + 86_400_000 });
+
+  it('a small dip adds nothing to the total or its kinds; a fall to near 0 counts the new run', () => {
+    expect(split(395.51, 395.1, 400)).toMatchObject({ usd: 400, by_kind: { output: 400 } });
+    expect(split(100, 0.5, 5)).toMatchObject({ usd: 105, by_kind: { output: 105 } });
+  });
+});
+
 describe("agent type: the event's type, else the task's cost.agents type", () => {
   const events = [
     { time: at(1), agent: 'a1', type: 'unknown', usd: 2, tokens: { output: 5 } },

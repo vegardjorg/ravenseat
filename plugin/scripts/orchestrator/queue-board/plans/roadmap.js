@@ -83,10 +83,10 @@
         { text: 'List', pressed: layout === 'list', onclick: () => h.setPref({ layout: 'list' }) },
       ]),
       narrow ? null : density(),
-      // the count leaves out the dropped ones (as the Roadmap tab does); they are folded at the bottom.
+      // the count leaves out dropped and inbox items (Inbox has its own dedicated tab).
       h.el('span', {
         class: 'roadmap-count',
-        text: plural(match.filter((p) => p.priority !== 'drop').length, 'plan', 'plans'),
+        text: plural(match.filter((p) => p.priority !== 'drop' && V.horizonFor(p) !== 'inbox').length, 'plan', 'plans'),
       }),
     );
   }
@@ -99,10 +99,11 @@
   const noLegal = (p) => (legalOff() && p ? { ...p, legal_open: 0, legal: null } : p);
   const notes = (p) => V.planNotes(noLegal(p));
 
-  /** The muted line: the status in words, the area, the next step and the warnings, joined with " · ". */
+  /** The muted line: the status in words, the area (or project when no areas exist), the next step and the warnings. */
   function cardLine(p, d) {
     const s = V.planStatus(p);
-    return [s.text, V.areaTitle(p, d.modules ?? []), s.next, ...notes(p)].filter(Boolean).join(' · ');
+    const place = V.areaTitle(p, d.modules ?? []) || p.project || null;
+    return [s.text, place, s.next, ...notes(p)].filter(Boolean).join(' · ');
   }
 
   /**
@@ -165,6 +166,7 @@
         type: 'button',
         class: 'roadmap-card-link',
         text: p.title || p.id,
+        title: p.title || p.id,
         'data-focus': `roadmap:${p.id}`,
         'aria-describedby': [lineId, bar ? progressId : null, hit ? hitId : null].filter(Boolean).join(' '),
         onclick: () => h.use({ entry: p.id }),
@@ -173,7 +175,7 @@
         ? null
         : h.el('p', {
             class: `roadmap-card-sentence${sentence.from === 'document' ? ' from-document' : ''}${sentence.text ? '' : ' none'}`,
-            title: sentence.from === 'document' ? 'From the plan document' : null,
+            title: sentence.from === 'document' ? 'From the plan document' : sentence.text || null,
             text: sentence.text ?? 'No summary yet',
           }),
       h.el('p', { class: 'roadmap-card-line', id: lineId, text: cardLine(p, d) }),
@@ -221,7 +223,7 @@
       shown || !sec.count
         ? h.el(
             'ul',
-            { class: 'roadmap-cards' },
+            { class: 'roadmap-cards', 'data-scroll': `roadmap-col:${sec.id}` },
             sec.entries.slice(0, shown).map((p) => card(h, d, p, compact)),
           )
         : null,
@@ -237,7 +239,7 @@
   function docStatus(h, match) {
     const ds = h.docSearch?.();
     if (!ds) return null;
-    const text = V.docSearchText(match.filter((p) => p.docHit).length, ds);
+    const text = V.docSearchText(match.filter((p) => p.docHit && V.horizonFor(p) !== 'inbox').length, ds);
     return text ? h.el('p', { class: 'roadmap-doc-status', role: 'status', text }) : null;
   }
 
@@ -324,7 +326,72 @@
       keepEmpty: layout === 'columns' && !active,
       // P4: with a Sort other than Roadmap order, the plans keep the sorted order inside each section
       order: V.cleanSort(h.sort?.()) === 'roadmap' ? 'horizon' : 'given',
+      // PLANS-INBOX-UX-1: Inbox has its own full-width tab, so Roadmap keeps 5-6 readable columns at 1440 px.
+      includeInbox: false,
     });
+    // The Inbox searches fewer fields than the Roadmap and has no other filters, so the count is what the Inbox lists
+    // for the same search and project (plans/triage.js inboxView), never the Roadmap's own.
+    const chosen = t.filter?.project?.length === 1 ? t.filter.project[0] : '';
+    const inboxFilter = { query: t.search ?? '', project: chosen === V.WITHOUT_PROJECT ? 'none' : chosen };
+    const inboxMatch = match.filter((p) => V.horizonFor(p) === 'inbox').length;
+    const inboxOnly = inboxMatch ? (window.QueuePlanTriage?.inboxView(d, inboxFilter).filtered.length ?? 0) : 0;
+    const openInbox = () => (h.openInbox ? h.openInbox(inboxFilter) : h.use({ surface: 'inbox', entry: null }));
+    if (!sections.length) {
+      if (inboxOnly > 0 && !h.docSearch?.()?.busy) {
+        const n = V.countFilters(t.filter);
+        wrap.append(
+          h.el(
+            'div',
+            { class: 'empty' },
+            h.el('p', {
+              // "matching" only when the Inbox lists as many as match here (it does not know the other filters)
+              text: active
+                ? `${inboxOnly === inboxMatch ? plural(inboxOnly, 'matching plan is', 'matching plans are') : plural(inboxOnly, 'plan is', 'plans are')} in the Inbox tab.`
+                : `All ${plural(inboxOnly, 'plan is', 'plans are')} in the Inbox tab.`,
+            }),
+            h.el(
+              'div',
+              { class: 'roadmap-empty-actions' },
+              h.el('button', {
+                type: 'button',
+                class: 'button button-outline',
+                text: `Open Inbox (${inboxOnly})`,
+                onclick: openInbox,
+              }),
+              t.search
+                ? h.el('button', {
+                    type: 'button',
+                    class: 'button button-outline',
+                    text: 'Clear search',
+                    'data-focus': 'search',
+                    onclick: () => h.use({ search: '' }),
+                  })
+                : null,
+              n
+                ? h.el('button', {
+                    type: 'button',
+                    class: 'button button-outline',
+                    text: 'Clear filter',
+                    onclick: () => h.use({ filter: V.emptyFilter() }),
+                  })
+                : null,
+            ),
+          ),
+        );
+        return wrap;
+      }
+      const none = empty(h, d);
+      if (none) wrap.append(none);
+      return wrap;
+    }
+    if (inboxOnly > 0)
+      wrap.append(
+        h.el(
+          'p',
+          { class: 'roadmap-doc-status' },
+          h.el('button', { type: 'button', class: 'link-button', text: `${inboxOnly} more in Inbox`, 'data-focus': 'roadmap-inbox', onclick: openInbox }),
+        ),
+      );
     wrap.append(
       h.el(
         'div',
@@ -350,7 +417,7 @@
       h.el('button', {
         type: 'button',
         class: 'link-button plans-page-back',
-        text: 'Back to the roadmap',
+        text: h.state()?.surface === 'inbox' ? 'Back to the inbox' : 'Back to the roadmap',
         'data-focus': 'page-back',
         onclick: () => h.use({ entry: null }),
       }),

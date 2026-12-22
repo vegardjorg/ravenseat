@@ -69,6 +69,24 @@ describe('parseFindingLines: a valid line', () => {
     const open = F.parseFindingLines('**FINDING M1 M mechanical - @ src/a.js:3 | x');
     expect(open.lines).toBe(0);
   });
+  // FINDINGS-VALIDATE-1: the shapes that failed in real reports, a "-" too many next to the class or "-" with no "@".
+  it.each([
+    ['FINDING L1 L defer scope-drift - @ src/a.js:3 | dash after the class', { class: 'scope-drift', file: 'src/a.js', line: 3 }],
+    ['FINDING L1 L defer scope-drift - @ - | dash after the class, no place', { class: 'scope-drift', file: null, line: null }],
+    ['FINDING H1 H fix-round - other @ src/a.js:3 | dash before the class', { class: 'other', file: 'src/a.js', line: 3 }],
+    ['FINDING L1 L defer scope-drift - | a dash as the place, no at', { class: 'scope-drift', file: null, line: null }],
+    ['-   FINDING   L1  L   defer  scope-drift   @  src/a.js:3  |  extra spaces', { class: 'scope-drift', file: 'src/a.js', line: 3 }],
+  ])('harmless variant: %s', (line, want) => {
+    const x = one(line);
+    expect(x.invalid).toBeUndefined();
+    expect(x).toMatchObject(want);
+  });
+  it('a variant that leaves a real doubt stays malformed: a missing mark, an extra word, a place with no "@"', () => {
+    expect(one('FINDING L1 L scope-drift @ src/a.js:3 | no mark').invalid).toMatch(/mark/);
+    expect(one('FINDING L1 L defer other repeatable @ src/a.js:3 | extra word').invalid).toMatch(/@/);
+    expect(one('FINDING M1 M mechanical - src/a.js:3 | no at').invalid).toMatch(/@/);
+    expect(one('FINDING M1 M mechanical - src/a.js:3 @ - | place as class').invalid).toMatch(/@/);
+  });
   it('line ends: CR LF and the Unicode line separator split lines like LF', () => {
     const a = 'FINDING L1 L defer - @ src/a.js:3 | first';
     const b = 'FINDING L2 L defer - @ src/b.js:4 | second';
@@ -255,6 +273,13 @@ describe('countsOfLine: the counts on a FINDINGS line', () => {
     expect(F.countsOfLine('H=0 M=1 deferrable=L2,L3')).toEqual({ H: 0, M: 1, L: null });
     expect(F.countsOfLine('L3x L3,L4 HL3')).toEqual({ H: null, M: null, L: null });
     expect(F.countsOfLine(null)).toEqual({ H: null, M: null, L: null });
+  });
+  it('FINDINGS-VALIDATE-1: spaces around "=" and commas between the counts read the same', () => {
+    expect(F.countsOfLine('H = 0  M= 1   L =2')).toEqual({ H: 0, M: 1, L: 2 });
+    expect(F.countsOfLine('H=0, M=1, L=2')).toEqual({ H: 0, M: 1, L: 2 });
+    expect(F.countsOfLine('H=0,M=1;L=2')).toEqual({ H: 0, M: 1, L: 2 });
+    // Not a number, or no number: still no count.
+    expect(F.countsOfLine('H=<n> M= L=2x')).toEqual({ H: null, M: null, L: null });
   });
   it('"=" wins over the short form on one line', () => {
     expect(F.countsOfLine('L2 L=5')).toMatchObject({ L: 5 });

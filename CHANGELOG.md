@@ -15,6 +15,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Settings on the board opens in well under a second; today's usage and the model in the last tracks fill in after the rows.
 - Statistics Roles and models no longer shows most agents' effort as "unrecorded": an agent without a recorded effort takes the one its agent definition declares, and a mixed-model agent counts under its main model.
 - Antigravity guards now block for real (a refusal or guard error answers a deny or terminate with exit 0, as agy 1.6.1 requires), built Antigravity agents load (tools as a YAML list), and tool names and CLI flags match agy 1.6.1.
+- The pulse no longer starts a second receive, or asks for one, when a receive by hand finished while the pulse was running.
+- The statistics no longer inflate the orchestrator's cost when the status line's total dips, end a block when its task moves on or is done, credit fix rounds to the reviewer that caused them (or say "not measured"), and leave out per-turn warnings of only a few tokens.
+- A very long time log (over about 130,000 rows) is read whole on the board instead of coming back empty.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.
@@ -35,9 +38,11 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The Statistics figures build about three times faster on a long queue (any window, 28 days included), with the same numbers as before.
 - Settings rows have tooltips (Night window explains its format and what happens inside it), choice lists use the full row width, switches keep their pill shape, and the weakened-guards banner folds to one line; Checks tabs explain themselves, levels are coloured pills, categories have their own colour, and status pills never break mid-word.
 - Board tidier: Decisions lists earlier answers in a closed, searchable section instead of the "not entered in the decision log" line, confident project proposals are accepted by themselves (undoable), Dependencies arrowheads show in front of the next node, and the top bar drops the "Work queue" heading text.
+- A review report with harmless format slips (a stray dash, commas or spaces in the counts) is read, one without all three severity counts never counts, and the merge stop says what is wrong with it.
 
 ### Hardened
 - With another client recorded as the host, the cost and activity readers and the default mission text follow that host and read nothing in Claude's format, while the guard hooks keep reading their own Claude payload.
+- The secret read guard also sees a secret file printed through echo, printf, Write-Output or a heredoc, and each quoted pattern in a Grep glob; a lost track is not resumed while the merge lock cannot be read.
 
 ## 0.33.0 (2026-12-18)
 

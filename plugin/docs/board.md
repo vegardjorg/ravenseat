@@ -358,10 +358,9 @@ shows the listening status; **Decided today** (closed) is at the bottom, with **
 proposals your rules approved and choices an agent made that receive spotted, each with how to undo it, never in the
 count ([queue.md](queue.md#decided-for-you)). A delivery card (Check, or a stopped review) shows the track's door and
 blast radius and a reviewer who disagrees; a one-way door has the badge **One-way door: hard to undo** and comes first in
-its group. Display only, never a guard ([queue.md](queue.md#door-and-blast-radius)). The board opens on Decisions only when a
-decision is new since your last visit in this browser (it remembers what the room showed, `queue-board-decisions-seen`
-in the browser's storage; without that storage every visit counts as the first); otherwise it opens the queue view you
-used last.
+its group. Display only, never a guard ([queue.md](queue.md#door-and-blast-radius)). The board stays on the queue view you
+used last instead of jumping to Decisions automatically; the Decisions tab carries a red count badge whenever anything waits
+on you, so you can open it when you choose.
 With two or more cards in **Check** or **Approve**, each card has a checkbox and the group gets **Select all** and
 **QA ok for selected** or **Approve selected**, one write for all of them (`ravenseat qa ok` / `approve` with the ids).
 **Sort** under the groups lists tasks without a project, with an uncertain proposal or with a project that conflicts

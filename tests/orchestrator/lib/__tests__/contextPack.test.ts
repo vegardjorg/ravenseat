@@ -310,4 +310,36 @@ describe('writeContextPack on this repo', () => {
       fs.rmSync(folder, { recursive: true, force: true });
     }
   });
+
+  it('CONTEXTPACK-CALLERS-1: buildPack emits signatures, [owned]/[reads]/[UNOWNED!] callers, test helpers, and readyStartBlock notes extra callers', () => {
+    const text: Record<string, string> = {
+      'src/calc.js': "'use strict';\nexport function computeTotal(items, tax) { return items.length + tax; }\n",
+      'src/ownedCaller.js': "import { computeTotal } from './calc.js';\nexport const a = computeTotal([1], 0.25);\n",
+      'src/readCaller.js': "import { computeTotal } from './calc.js';\nexport const b = computeTotal([2], 0.1);\n",
+      'src/otherCaller.js': "import { computeTotal } from './calc.js';\nexport const c = computeTotal([3], 0.2);\n",
+      'tests/calc.test.ts': "import { seed } from './helpers/seed';\nimport { computeTotal } from '../src/calc.js';\nit('computeTotal works', () => {});\n",
+    };
+    const read = (p: string) => text[p] ?? null;
+    const pack = CP.buildPack({
+      track: 'T-CALL',
+      owned: ['src/calc.js', 'src/ownedCaller.js'],
+      reads: ['src/readCaller.js'],
+      mission: 'Update computeTotal to support rounding.',
+      runner: 'vitest',
+      files: Object.keys(text),
+      read,
+      grep: () => Object.keys(text),
+    });
+    expect(pack.text).toContain('- signatures:');
+    expect(pack.text).toContain('computeTotal:2  function computeTotal(items, tax)');
+    expect(pack.text).toContain('- callers (3):');
+    expect(pack.text).toContain('[owned] src/ownedCaller.js:2');
+    expect(pack.text).toContain('[reads] src/readCaller.js:2');
+    expect(pack.text).toContain('[UNOWNED!] src/otherCaller.js:2');
+    expect(pack.text).toContain('- test helpers: ./helpers/seed');
+    const start = CP.readyStartBlock({ facts: pack.facts, read, mission: 'Update computeTotal', runFiles: 'run {files}', packPath: 'map' });
+    expect(start.length).toBeLessThanOrEqual(15);
+    expect(start.join('\n').length).toBeLessThanOrEqual(1100);
+    expect(start.join('\n')).toContain('(+2 more in context-pack.md)');
+  });
 });

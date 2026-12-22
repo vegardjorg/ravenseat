@@ -176,6 +176,7 @@ export function setupData(ctx) {
     try {
       const TIDY = require('../../lib/tidy.js');
       const minAge = Number(config.tidy?.minAgeHours);
+      const sharedFacts = {};
       const t = TIDY.scan({
         main: ctx.GIT_ROOT,
         base: String(config.baseBranch ?? 'main'),
@@ -187,6 +188,8 @@ export function setupData(ctx) {
         exclude: config.excludeBranches ?? [],
         dataFolder: ctx.FOLDER,
         sizes: 'removable',
+        lazyStatus: true,
+        sharedFacts,
       }).totals;
       value = { worktrees: t.worktrees, branches: t.branches, size: TIDY.sizeText(t.worktreeBytes, t.capped), command, at: new Date().toISOString() };
       // UXD-5 (G-11): old task scratch and idle agent worktrees (tidy --scratch, --idle-agents), only when there are.
@@ -208,6 +211,8 @@ export function setupData(ctx) {
           exclude: config.excludeBranches ?? [],
           dataFolder: ctx.FOLDER,
           sizes: false,
+          lazyStatus: true,
+          sharedFacts,
         });
         Object.assign(value, tidyHealth(scratch, idle, { sizeText: TIDY.sizeText, sizeOf: (p) => TIDY.folderSize(p) }));
       } catch {

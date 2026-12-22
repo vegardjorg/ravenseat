@@ -487,6 +487,7 @@ function calleeAt(b, open) {
 }
 
 const ERROR_LISTENER = String.raw`\s*(?:\?\.|\.)\s*(?:on|once|addListener|prependListener)\s*(?:\?\.)?\s*\(\s*['"\x60]error['"\x60]`;
+const ERROR_LISTENER_AT_START = new RegExp(`^${ERROR_LISTENER}`);
 const CHILD_MEMBERS = /^\s*(?:\?\.|\.)\s*(?:unref|ref|pid|stdout|stderr|stdin|kill|exitCode|connected)\b/;
 
 /**
@@ -497,7 +498,7 @@ const CHILD_MEMBERS = /^\s*(?:\?\.|\.)\s*(?:unref|ref|pid|stdout|stderr|stdin|ki
 function listensOrHandedOn(b, text, start, close) {
   // a chain on the call itself: spawn(...).on('error', f), spawn(...).unref() ...
   for (let at = close + 1; ; ) {
-    if (new RegExp(`^${ERROR_LISTENER}`).test(text.slice(at, at + 120))) return true;
+    if (ERROR_LISTENER_AT_START.test(text.slice(at, at + 120))) return true;
     const link = /^\s*(?:\?\.|\.)\s*[A-Za-z_$][\w$]*\s*(?:\?\.)?\s*\(/.exec(b.slice(at, at + 120));
     if (!link) break;
     const c = closeParen(b, at + link[0].length - 1);

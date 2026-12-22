@@ -174,7 +174,7 @@ const BUILTIN_NAMES = Object.freeze(Object.keys(BUILTIN));
 
 /** The code file extensions a signal reads (never .md, .txt, .json or images). */
 const CODE_EXT = new Set(
-  'js jsx mjs cjs ts tsx mts cts vue svelte astro html htm py rb erb go java kt kts swift php cs rs scala dart ex exs lua'.split(' '),
+  'js jsx mjs cjs ts tsx mts cts vue svelte astro html htm py rb erb go java kt kts swift php cs rs scala dart ex exs lua sql'.split(' '),
 );
 
 /** Is the path a code file? */
@@ -449,7 +449,8 @@ const ALLOW_DECISION = [
   /\breturn\s+['"`](?:allow|grant|approve)\w*['"`]/i,
 ];
 /** The settings files whose allow lists the check reads (JSON, so no code file). */
-const SETTINGS_FILE = /(^|\/)(?:\.claude\/settings(?:\.local)?\.json|queue\.config\.json)$/i;
+const SETTINGS_FILE =
+  /(^|\/)(?:\.claude\/settings(?:\.local)?\.json|\.codex\/hooks\.json|\.agents\/hooks\.json|\.gemini\/settings\.json|queue\.config\.json)$/i;
 /** A settings key whose entries let something through; any other key closes the allow context (deny, ask, gates). */
 const ALLOW_KEY = /^(?:allow\w*|agentPackages|auto-?(?:grant|approve|allow)\w*|trusted\w*|additionalDirectories)$/i;
 const JSON_KEY = /"((?:\\.|[^"\\])*)"\s*:/g;
@@ -868,6 +869,131 @@ function preReviewSection(facts) {
   ];
 }
 
+/** Generic names whose word-grep hits across a repo are mostly noise, skipped by externalCallersOf. */
+const GENERIC_CALLER_NAMES = new Set([
+  'main', 'run', 'init', 'get', 'set', 'add', 'put', 'del', 'read', 'write', 'render', 'draw', 'test', 'exec',
+  'call', 'apply', 'bind', 'toString', 'valueOf', 'constructor', 'default', 'index', 'handler', 'setup', 'close',
+  'open', 'start', 'stop', 'parse', 'format', 'check', 'load', 'save', 'list', 'find', 'next', 'prev', 'help',
+]);
+
+/**
+ * REVIEW-CONTEXTPACK-1: snapshot-safe callers outside the diff for functions whose body or signature changed.
+ * Uses `changedFunctions(diff)` + `git grep -n -I -w -F -e <name> <tip> --` (reads the git commit at `tip`, never the
+ * working tree). Returns top `maxSummary` lines for `00-package.md` and full `callers.md` markdown (up to `maxAll`),
+ * or empty/null when there are no external callers. Never throws.
+ */
+function externalCallersOf({ diff = '', git = null, tip = null, maxFunctions = 12, maxSummary = 15, maxAll = 100 } = {}) {
+  const empty = { entries: [], total: 0, summaryLines: [], markdown: null };
+  if (typeof git !== 'function' || !tip || !diff) return empty;
+  try {
+    const { changedFunctions } = require('./logic/results.js');
+    const files = factFiles(diff);
+    const changed = new Set(files.flatMap((f) => [f.old, f.new]).filter(Boolean));
+    const fns = changedFunctions(diff, { max: 200 }).filter(
+      (f) => f.name && f.name.length >= 4 && !GENERIC_CALLER_NAMES.has(f.name) && isCodePath(f.file) && !isTestPath(f.file),
+    );
+    const picked = [];
+    const seenFn = new Set();
+    for (const f of fns) {
+      if (seenFn.has(f.name)) continue;
+      seenFn.add(f.name);
+      picked.push(f);
+      if (picked.length >= maxFunctions) break;
+    }
+    if (!picked.length) return empty;
+    // Batch all picked function names into ONE git grep call instead of spawning git once per function.
+    let out = null;
+    try {
+      const r = git(['grep', '-n', '-I', '-w', '-F', ...picked.flatMap((f) => ['-e', f.name]), tip, '--']);
+      out = typeof r === 'string' ? r : null;
+    } catch {
+      out = null;
+    }
+    if (!out) return empty;
+    const pre = `${tip}:`;
+    const hitsByFn = new Map(picked.map((f) => [f.name, []]));
+    const wordRes = picked.map((f) => ({
+      name: f.name,
+      re: new RegExp(`(?<![A-Za-z0-9_$])${f.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_$])`),
+    }));
+    for (const line of out.split(/\r?\n/)) {
+      const s = line.startsWith(pre) ? line.slice(pre.length) : line;
+      const m = /^(.*?):(\d+):(.*)$/.exec(s);
+      if (!m) continue;
+      const file = norm(m[1]);
+      if (changed.has(file) || !isCodePath(file)) continue;
+      const lineNo = Number(m[2]);
+      const body = m[3];
+      for (const { name, re } of wordRes) {
+        if (re.test(body)) hitsByFn.get(name).push({ file, line: lineNo });
+      }
+    }
+    const entries = [];
+    let total = 0;
+    for (const fn of picked) {
+      const hits = hitsByFn.get(fn.name) ?? [];
+      if (!hits.length) continue;
+      const prod = [];
+      const tests = [];
+      const seenHit = new Set();
+      for (const h of hits) {
+        const key = `${h.file}:${h.line}`;
+        if (seenHit.has(key)) continue;
+        seenHit.add(key);
+        const item = { file: h.file, line: h.line, isTest: isTestPath(h.file) };
+        if (item.isTest) tests.push(item);
+        else prod.push(item);
+      }
+      const callers = [...prod, ...tests];
+      if (!callers.length) continue;
+      total += callers.length;
+      entries.push({ name: fn.name, definedIn: `${fn.file}:${fn.line}`, callers });
+    }
+    if (!entries.length) return empty;
+
+    const summaryRows = [];
+    let shown = 0;
+    for (const e of entries) {
+      if (shown >= maxSummary) break;
+      const budget = Math.min(3, maxSummary - shown);
+      const slice = e.callers.slice(0, budget);
+      shown += slice.length;
+      const rest = e.callers.length - slice.length;
+      const refs = slice.map((c) => `${c.file}:${c.line}${c.isTest ? ' (test)' : ''}`).join(', ');
+      summaryRows.push(`- \`${e.name}\` (${e.definedIn}): ${refs}${rest > 0 ? ` (+${rest} more in callers.md)` : ''}`);
+    }
+    const summaryLines = [
+      '',
+      '## Callers outside the diff',
+      '',
+      `Snapshot-safe callers at \`${String(tip).slice(0, 12)}\` for functions changed in this diff (${total} site(s); full list in \`callers.md\`):`,
+      ...summaryRows,
+    ];
+
+    const md = [
+      `# Callers outside the diff (${String(tip).slice(0, 12)})`,
+      '',
+      'Generated from `git grep` at the branch tip for functions touched by the diff. Product-code callers come first.',
+      '',
+    ];
+    let emitted = 0;
+    for (const e of entries) {
+      if (emitted >= maxAll) break;
+      md.push(`## \`${e.name}\` (${e.definedIn})`, '');
+      for (const c of e.callers) {
+        if (emitted >= maxAll) break;
+        md.push(`- ${c.file}:${c.line}${c.isTest ? ' (test)' : ''}`);
+        emitted++;
+      }
+      md.push('');
+    }
+    if (total > emitted) md.push(`_... and ${total - emitted} more caller site(s) omitted (cap ${maxAll})._`, '');
+    return { entries, total, summaryLines, markdown: md.join('\n') };
+  } catch {
+    return empty;
+  }
+}
+
 /** The section for receive in one call; never throws (a failure leaves the package as before). */
 function preReviewPackage({ diff = '', git = null, base = null, tip = null } = {}) {
   try {
@@ -881,6 +1007,7 @@ module.exports = {
   preReviewFacts,
   preReviewSection,
   preReviewPackage,
+  externalCallersOf,
   BUILTIN,
   BUILTIN_NAMES,
   BROAD_PCT,

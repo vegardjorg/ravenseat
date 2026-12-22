@@ -33,6 +33,8 @@ const L = require('./queueLogic.js');
 const CE = require('./costEstimate.js');
 const SQ = require('./queueStatistics.js');
 const CH = require('./queueCapacity.js');
+const CL = require('./clients/index.js');
+const { cfg } = require('./logic/base.js');
 
 const MIN = 60_000;
 /**
@@ -173,14 +175,53 @@ const iso = (ms) => new Date(ms).toISOString();
  * @returns {object} see the test for the shape: now, rough, slots, answer, tasks, unscheduled, proposed, steps, end,
  *   night, precision
  */
+const HEAVY_TASK_KEYS = new Set(['mission', 'changelog', 'cost']);
+const TERMINAL_STATUS = new Set(['done', 'cancelled']);
+
+/**
+ * BOARD-TIMELINE-SLIM-1: lightweight copy of the queue for one schedule() simulation run (avoids JSON round-tripping
+ * 1,500+ tasks on every Monte Carlo run). Keeps compact stubs for done/cancelled tasks (preserving QA/focus fields
+ * needed by focusRanEmpty/stepTitle) and shallow-copies open/active tasks without heavy mission/log/cost blobs.
+ */
+function slimQueueForSchedule(queue) {
+  const src = queue ?? {};
+  const tasks = [];
+  for (const o of Array.isArray(src.tasks) ? src.tasks : []) {
+    if (!o) continue;
+    if (TERMINAL_STATUS.has(o.status)) {
+      tasks.push({
+        id: o.id,
+        status: o.status,
+        ...(o.qa_status === 'waiting' ? { qa_status: o.qa_status, project: o.project, feature: o.feature } : {}),
+        ...(o.title ? { title: o.title } : {}),
+      });
+      continue;
+    }
+    const copy = {};
+    for (const [k, v] of Object.entries(o)) {
+      if (!HEAVY_TASK_KEYS.has(k)) copy[k] = v;
+    }
+    tasks.push(copy);
+  }
+  return {
+    projects: src.projects ?? {},
+    areas: src.areas ?? {},
+    focus: src.focus,
+    question: src.question,
+    resolutions: src.resolutions ?? {},
+    night: src.night,
+    limits: { ...(src.limits ?? {}) },
+    resolved: Array.isArray(src.resolved) ? [...src.resolved] : [],
+    tasks,
+  };
+}
+
 function schedule(queue, option = {}) {
   const now = option.now ?? Date.now();
   const tz = option.tz ?? L.NIGHT_TZ;
   const model = option.model ?? ratioModel(queue, { now });
   const lengthOf = typeof option.minutesOf === 'function' ? option.minutesOf : (_o, d) => d.minutes;
-  const q = JSON.parse(JSON.stringify(queue ?? {}));
-  q.tasks = Array.isArray(q.tasks) ? q.tasks : [];
-  q.resolved = Array.isArray(q.resolved) ? q.resolved : [];
+  const q = slimQueueForSchedule(queue);
 
   // ---- Slots: min(maxConcurrent, quota, load). maxDPlus, maxDb and conflicts are selectNext's own. ----
   const g = { ...L.DEFAULT_LIMITS, ...(q.limits ?? {}) };
@@ -191,11 +232,13 @@ function schedule(queue, option = {}) {
   q.limits = { ...(q.limits ?? {}), maxConcurrent: slots };
 
   // ---- The answer time for an open owner question ----
-  const measured = SQ.responseTimesOf(queue);
+  const measured = Array.isArray(option.responseTimes) ? option.responseTimes : SQ.responseTimesOf(queue);
   const answer =
     measured.length >= SQ.RESPONSE_TIME_MIN_COUNT
       ? { minutes: Math.round(CE.median(measured)), basis: 'measured', n: measured.length }
       : { minutes: DEFAULT_ANSWER_MIN, basis: 'default', n: 0 };
+  const host = option.host ?? CL.currentHost();
+  const config = option.config ?? cfg();
 
   // ---- The step each task has now (focus step, or null for the rest / no focus) ----
   const k0 = L.rankingContext(q, now);
@@ -271,7 +314,7 @@ function schedule(queue, option = {}) {
     }
     const night = L.nightGuard(q, t, tz).stop;
     // withIndex: the lookups are built once per call; the copy only changes between the calls.
-    const chosen = L.withIndex(q.tasks, () => L.selectNext(q, t));
+    const chosen = L.withIndex(q.tasks, () => L.selectNext(q, t, { host, config }));
     if (!night) {
       for (const v of chosen) {
         const o = byId.get(v.id);
@@ -326,15 +369,33 @@ function schedule(queue, option = {}) {
   const tasks = [...rows.values()].sort(
     (x, y) => x.start.localeCompare(y.start) || x.end.localeCompare(y.end) || x.id.localeCompare(y.id),
   );
+  const openByStep = new Map();
+  for (const o of open) {
+    const s = stepOf.get(o.id) ?? null;
+    if (!openByStep.has(s)) openByStep.set(s, []);
+    openByStep.get(s).push(o.id);
+  }
+  const tasksByStep = new Map();
+  for (const r of tasks) {
+    const s = r.step ?? null;
+    if (!tasksByStep.has(s)) tasksByStep.set(s, []);
+    tasksByStep.get(s).push(r);
+  }
   const steps = groups.map((gr) => {
-    const ids = open.filter((o) => (stepOf.get(o.id) ?? null) === gr.step).map((o) => o.id);
-    const done = tasks.filter((r) => ids.includes(r.id));
-    const last = done.length ? Math.max(...done.map((r) => Date.parse(r.end))) : null;
+    const ids = openByStep.get(gr.step) ?? [];
+    const done = tasksByStep.get(gr.step) ?? [];
+    let last = null;
+    for (const r of done) {
+      const endMs = Date.parse(r.end);
+      if (last == null || endMs > last) last = endMs;
+    }
+    let unscheduledCount = 0;
+    for (const id of ids) if (unscheduledIds.has(id)) unscheduledCount += 1;
     return {
       ...gr,
       tasks: ids.length,
       scheduled: done.length,
-      unscheduled: ids.filter((id) => unscheduledIds.has(id)).length,
+      unscheduled: unscheduledCount,
       p50_end: last == null ? null : iso(last),
     };
   });

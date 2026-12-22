@@ -777,6 +777,7 @@ function ownerQuestionsModeLine(ownerQuestions) {
  *   entries; the rest by count and id) and the queue view each get their own cap after it, in that order.
  *   `handover` (HANDOVER-PRUNE-1) = queueHandover.handoverBlock: in the core right after the resume instruction, at most
  *   AFTER_COMPACT_HANDOVER_MAX; it replaces the active and unpushed lines, and the resume step 1 points to it.
+ *   `clear` = after /clear, not a compaction; `idle` = that clear had no push window, only an idle queue (idleClearResume).
  */
 function afterCompactText({
   show,
@@ -798,6 +799,7 @@ function afterCompactText({
   away = null,
   handover = null,
   clear = false,
+  idle = false,
 }) {
   const C = AFTER_COMPACT_CAPS;
   const str = (x) => (typeof x === 'string' ? x.trim() : '');
@@ -809,7 +811,7 @@ function afterCompactText({
   // CLEAR-WINDOW-2 (M2): after /clear in the clear window there is no summary and no compaction: clear-specific text.
   const core = clear
     ? [
-        `[hook-after-compact] The owner cleared the context with /clear in the clear window after a push of ${base}; ` +
+        `[hook-after-compact] The owner cleared the context with /clear ${idle ? 'while the queue was idle' : `in the clear window after a push of ${base}`}; ` +
           'this is a fresh session with no summary. The queue state below was read from queue.json just now, and this ' +
           'session is now the bound orchestrator.',
       ]

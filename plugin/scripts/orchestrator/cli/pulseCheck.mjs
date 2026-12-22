@@ -307,10 +307,17 @@ function pulseRound(args, ciRecheckLine) {
   const recvEnd = autoReceiveEndStep(seen, { heldIds });
   // GATE-AUTO-RECV: before the sweep, so the sweep sees the receive run it started (and starts no second one).
   const autoRecv = autoReceiveStep(seen, { found, scratch });
-  // HF2-PULSE (B1b): a silent track whose report is not a delivery gets a SILENT line that names the report; the sweep
+  // HF2-PULSE (B1b): a silent or gone track whose report is not a delivery gets its line naming the report; the sweep
   // does not resume it by itself (the report may say why it stopped).
-  const badReports = notDeliveredReports(seen, silentAll.map((x) => x.id));
-  const sweep = stuckSweep(seen, { scratch: scratch === '<scratchpad>' ? null : scratch, found, silentAll: silentAll.filter((x) => !badReports.has(x.id)), gate, args });
+  const badReports = notDeliveredReports(seen, [...silentAll, ...goneList].map((x) => x.id));
+  const sweep = stuckSweep(seen, {
+    scratch: scratch === '<scratchpad>' ? null : scratch,
+    found,
+    silentAll: silentAll.filter((x) => !badReports.has(x.id)),
+    goneList: goneList.filter((x) => !badReports.has(x.id)),
+    gate,
+    args,
+  });
   // BM-AUDIT-2 (P1-1): one reader of the evidence store for the auto batch's count and the MERGE BATCH item (read once,
   // and only when one of them needs it); both get this pulse's queue, so neither reads queue.json again.
   const entries = evidenceReader();

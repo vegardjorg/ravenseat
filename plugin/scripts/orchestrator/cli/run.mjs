@@ -74,25 +74,35 @@ const MR = require('./lib/modelRouting.js');
 const TL = require('./lib/trackLauncher.js');
 const CLN = require('./lib/clientLaunch.js'); // CLIENT-LAUNCH-1: per-client launch (Codex/Antigravity next to Claude's agents)
 
+/** Builds a branch -> worktree map from `git worktree list --porcelain` once per batch. */
+function existingWorktreeMap() {
+  const byBranch = new Map();
+  const raw = git(['worktree', 'list', '--porcelain']);
+  if (!raw) return byBranch;
+  const mainResolved = path.resolve(GIT_ROOT);
+  for (const block of raw.split(/\r?\n\r?\n/)) {
+    const wtLine = /^worktree\s+(.+)$/m.exec(block)?.[1]?.trim();
+    const brLine = /^branch\s+refs\/heads\/(.+)$/m.exec(block)?.[1]?.trim();
+    if (wtLine && brLine && path.resolve(wtLine) !== mainResolved) byBranch.set(brLine, wtLine);
+  }
+  return byBranch;
+}
+
 /** Ensures a worktree exists for an externally launched track with a bounded git timeout. */
-function ensureLaunchWorktree(d) {
+function ensureLaunchWorktree(d, worktreeMap = null) {
   const wt = d.worktree ?? TL.worktreePathFor(GIT_ROOT, d.task_id);
   if (!TL.launchConfig(CONFIG).prepareWorktree) return { worktree: wt, error: null };
   const branch = d.branch ?? branchFor(d.task_id);
-  const raw = git(['worktree', 'list', '--porcelain']);
-  if (raw) {
-    for (const block of raw.split(/\r?\n\r?\n/)) {
-      const wtLine = /^worktree\s+(.+)$/m.exec(block)?.[1]?.trim();
-      const brLine = /^branch\s+refs\/heads\/(.+)$/m.exec(block)?.[1]?.trim();
-      if (wtLine && brLine === branch && path.resolve(wtLine) !== path.resolve(GIT_ROOT)) return { worktree: wtLine, error: null };
-    }
-  }
+  const byBranch = worktreeMap ?? existingWorktreeMap();
+  const existing = byBranch.get(branch);
+  if (existing) return { worktree: existing, error: null };
   if (fs.existsSync(wt)) return { worktree: wt, error: null };
   fs.mkdirSync(path.dirname(wt), { recursive: true });
   const exists = git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) != null;
   const args = exists ? ['worktree', 'add', wt, branch] : ['worktree', 'add', '-b', branch, wt, d.base_sha ?? BASE];
   const r = spawnSync('git', args, { cwd: GIT_ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, killSignal: 'SIGKILL', windowsHide: true });
   if (r.status !== 0) return { worktree: wt, error: `git worktree add failed: ${String(r.stderr || r.stdout || r.error?.message || '').trim()}` };
+  if (worktreeMap) worktreeMap.set(branch, wt);
   return { worktree: wt, error: null };
 }
 
@@ -116,8 +126,21 @@ function launchDescriptors(descriptors, { scratch = null, reason = 'fill', rollb
   if (!plan.launch.length) return { unlaunched: plan.agent, failed: 0 };
   const unlaunched = plan.agent;
   let failed = 0;
+  // Hoist queue.json, paused accounts and `git worktree list` once per launch batch.
+  const pausedAccounts = pausedAccountsNow();
+  const worktreeMap = TL.launchConfig(CONFIG).prepareWorktree ? existingWorktreeMap() : null;
+  let tasksById = null;
+  if (scratch) {
+    try {
+      const qPath = path.join(FOLDER, 'queue.json');
+      const qObj = fs.existsSync(qPath) ? JSON.parse(fs.readFileSync(qPath, 'utf8').replace(/^\uFEFF/, '')) : { tasks: [] };
+      tasksById = new Map((qObj.tasks ?? []).map((x) => [x.id, x]));
+    } catch {
+      tasksById = new Map();
+    }
+  }
   for (const { d, cfg: launchCfg } of plan.launch) {
-    const prep = ensureLaunchWorktree(d);
+    const prep = ensureLaunchWorktree(d, worktreeMap);
     const failTask = (msg) => {
       failed += 1;
       console.error(`LAUNCH FAILED ${d.task_id}: ${msg}`);
@@ -133,8 +156,38 @@ function launchDescriptors(descriptors, { scratch = null, reason = 'fill', rollb
       failTask(prep.error);
       continue;
     }
+    // CONTEXTPACK-CALLERS-1: pre-generate context-pack.md for externally launched worktrees (best effort).
+    if (scratch && prep.worktree && fs.existsSync(prep.worktree)) {
+      try {
+        const task = tasksById?.get(d.task_id);
+        const ownedFiles = [...(task?.owned_files ?? []), ...(task?.shared_patch ?? [])].filter((p) => typeof p === 'string');
+        const packDir = path.join(scratch, d.track_id ?? d.task_id);
+        if (task) {
+          const CP = require('./lib/contextPack.js');
+          const MP = require('./lib/missionPath.js');
+          const mission = CP.missionBody(task?.mission, (m) => MP.readMissionText(m, { roots: [prep.worktree, GIT_ROOT], dataFolder: FOLDER }));
+          const missionText = [mission, ...(task?.reads ?? [])].filter((s) => typeof s === 'string').join('\n');
+          const { owned, navOnly } = CP.ownedOrCandidates(ownedFiles, missionText, (p) => fs.existsSync(path.join(prep.worktree, p)));
+          if (owned.length) {
+            CP.writeContextPackSync({
+              root: prep.worktree,
+              track: d.track_id ?? d.task_id,
+              owned,
+              reads: task?.reads ?? [],
+              navOnly,
+              mission,
+              folder: packDir,
+              runFiles: CONFIG.tests?.runFiles ?? null,
+              skipExisting: true,
+            });
+          }
+        }
+      } catch {
+        // error-ignored: context pack is best-effort navigation only
+      }
+    }
     // CLIENT-EVENTS-1: a client run with an events reader (Codex, Antigravity) gets output_file in its launch file.
-    const payload = CLN.withOutputFile(TL.buildLaunchPayload(d, { root: GIT_ROOT, baseBranch: BASE, scratchpad: scratch, worktree: prep.worktree, mode: 'local', role: d.role ?? 'track', reason, pausedAccounts: pausedAccountsNow() }));
+    const payload = CLN.withOutputFile(TL.buildLaunchPayload(d, { root: GIT_ROOT, baseBranch: BASE, scratchpad: scratch, worktree: prep.worktree, mode: 'local', role: d.role ?? 'track', reason, pausedAccounts }));
     const res = CL.launchThroughClient(payload, launchCfg, { root: GIT_ROOT, launchDir: scratch });
     if (!res.ok) {
       failTask(res.error ?? 'launch failed');
@@ -1390,10 +1443,16 @@ export function cmdResume() {
   // started the round). Optional; saved as resumed[].rootCause and on the fixRound row. An unknown key is refused.
   const rootParsed = require('./lib/fixRound.js').parseRootCause(a.includes('--root-cause') ? (val('--root-cause') ?? '') : null);
   if (!rootParsed.ok) die(`${use}\n--root-cause: ${rootParsed.error}.`);
-  const rootKeys = rootParsed.keys;
-  const rootFields = rootKeys.length ? { rootCause: rootKeys } : {};
+  let rootKeys = rootParsed.keys;
+  let rootFields = rootKeys.length ? { rootCause: rootKeys } : {};
+  let inferredRoot = null;
   const rootHint = () => {
-    if (reason === 'fix' && !rootKeys.length) console.log(require('./lib/fixRound.js').rootCauseHint());
+    if (reason !== 'fix') return;
+    if (inferredRoot?.keys?.length) {
+      console.log(`Root cause inferred: ${inferredRoot.keys.join(', ')} (${inferredRoot.why.join('; ')}); override with --root-cause.`);
+    } else if (!rootKeys.length) {
+      console.log(require('./lib/fixRound.js').rootCauseHint());
+    }
   };
   // HOTFIX-LEVEL-1: --test-level lint makes the round's mission lint plus the track's own new tests only.
   const testLevel = a.includes('--test-level') ? String(val('--test-level') ?? '').trim() : 'default';
@@ -1681,6 +1740,26 @@ export function cmdResume() {
         : inferred0;
   const cause = causeFlag ?? inferred.cause;
   const causeFields = { cause, ...(severity ? { severity } : {}) };
+  // FIXROUND-META-1: when --root-cause was omitted on a fix round, infer deterministic root cause keys from open review
+  // items, findings text, single-sided mirror-file diffs, and red check tails (tagged rootCauseSource: 'inferred').
+  if (reason === 'fix' && !rootKeys.length) {
+    const diffNames = String(git(['-c', 'core.quotepath=off', 'diff', '--name-only', `${BASE}...${branch}`]) ?? '')
+      .split(/\r?\n/)
+      .filter(Boolean);
+    inferredRoot = require('./lib/fixRound.js').inferRootCauses({
+      items: fixItems,
+      findingsText,
+      changedFiles: diffNames,
+      mirrorPairs: CONFIG.mirrorPairs ?? CONFIG.tasks?.mirrorPairs ?? null,
+      doneCheck,
+      gateCheck,
+      reason,
+    });
+    if (inferredRoot.keys.length) {
+      rootKeys = inferredRoot.keys;
+      rootFields = { rootCause: inferredRoot.keys, rootCauseSource: 'inferred' };
+    }
+  }
   const roundRows = readTimeLog({ from: Date.parse(o.started ?? '') || null });
   // The round before this one gets its agent and cost, once (an entry that has a usd keeps it).
   const backfill = (x) => {
@@ -1758,6 +1837,8 @@ export function cmdResume() {
   } catch {
     /* gone since it was found: no transcript */
   }
+  const cacheTtl =
+    deliverer?.cacheTtl ?? require('./lib/settingsAdvise.js').readClaudeSettings(GIT_ROOT).values.subagentPromptCacheTtl ?? null;
   const mode = FR.continuation({
     reason,
     agent: deliverer,
@@ -1769,6 +1850,7 @@ export function cmdResume() {
     // A gone agent cannot be continued.
     newAgent: a.includes('--new-agent') || !!dead || testLevel === 'lint',
     setup: FR.fixRoundSetup(CONFIG),
+    cacheTtl,
     now: Date.now(),
   });
   if (mode.mode === 'continue') {
@@ -1781,6 +1863,8 @@ export function cmdResume() {
     if (briefAnswer) work.unshift(`**The owner answers the track's question:** ${briefAnswer}`, '');
     const briefFile = path.join(scratch, `fix-${id}-r${round}.md`);
     const reportFolder = found.report?.folder ?? path.join(scratch, deliverer.track ?? id);
+    const hasVitest = fs.existsSync(path.join(GIT_ROOT, 'vitest.config.ts')) || fs.existsSync(path.join(GIT_ROOT, 'vitest.config.mjs'));
+    const runFiles = CONFIG.tests?.runFiles ?? (hasVitest ? null : '');
     fs.writeFileSync(
       briefFile,
       FR.continueBrief({
@@ -1793,7 +1877,7 @@ export function cmdResume() {
         reviewFolder: packageToRead,
         reviewFiles,
         work,
-        gates,
+        gates: { ...gates, runFiles },
       }),
     );
     edit((q) => {
@@ -1839,6 +1923,7 @@ export function cmdResume() {
       `CONTINUE ${id} (fix round ${round}): send the fix list to the agent that delivered (${mode.agent}; ${mode.why}). ` +
         `No new agent and no new mission. Fix brief: ${briefFile}`,
     );
+    if (mode.advice) console.log(mode.advice);
     console.log(adapter.continueLine({ agent: mode.agent, message: FR.continueMessage({ id, round, briefFile }) }));
     console.log(
       `If the agent cannot be reached (not found, or it answers from a fresh context): ${CLI} resume ${id} --reason fix ` +
