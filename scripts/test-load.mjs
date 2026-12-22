@@ -175,7 +175,8 @@ export function poolLine(pool, { cores = coreCount() } = {}) {
 // Why: on 22.12 a full run on a loaded machine had time-limit failures in its first minutes and ran on for an hour, though
 // it could no longer be green. So a full run (scripts/test-phases.mjs, main suite only) stops itself at OVERLOAD_TESTS
 // failed tests whose every error is a test or hook time limit, in at least OVERLOAD_FILES files: one slow file is a slow
-// file, several are a loaded machine. A failed assertion never counts. A suite or file whose own hook (beforeAll) hit the
+// file, several are a loaded machine. A failed assertion never counts, and once there is one (or any failure that is no
+// time limit) the run is red anyway: it is never stopped, so it ends with vitest's summary and names its files. A suite or file whose own hook (beforeAll) hit the
 // limit counts as one: its tests are only skipped. scripts/test-run-reporter.mjs feeds the watch.
 
 /** This many failed tests (or suite and file hooks) that only hit the time limit stop a full run. */
@@ -202,11 +203,11 @@ export function overloadWatch() {
       }
       tests++;
       if (!files.includes(file)) files.push(file);
-      if (over || tests < OVERLOAD_TESTS || files.length < OVERLOAD_FILES) return false;
+      if (over || other || tests < OVERLOAD_TESTS || files.length < OVERLOAD_FILES) return false;
       over = true;
       return true;
     },
-    /** { tests, files, other } once it is an overload, else null; `other`: the failed tests that were not only a time limit. */
+    /** { tests, files, other } once it is an overload, else null; `other`: failures of another kind after the stop. */
     state: () => (over ? { tests, files: [...files], other } : null),
   };
 }

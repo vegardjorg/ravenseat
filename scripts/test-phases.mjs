@@ -11,8 +11,9 @@
 // Fail fast between the phases, never inside the main suite, with one exception (SUITE-OVERLOAD-1, owner 22.12): three
 // failed tests (or suite hooks) in two or more files that only hit the time limit stop it. The last line is then
 // `test-phases: OVERLOADED: ...` (exit 1, no vitest summary), which is no verdict on the code: gates.mjs then ends with
-// exit 3. With any other failure in the run it is `test-phases: RED, stopped early on an overloaded machine: ...`, a plain
-// red. A failed assertion never stops it. Before it starts,
+// exit 3. A failure of another kind before that turns the stop off: the red run goes on and names its files. One that
+// comes in after the stop makes the line `test-phases: RED, stopped early on an overloaded machine: ...`, a plain red.
+// A failed assertion never stops it. Before it starts,
 // the main suite prints how many test files run at once and why, and its row in the run log is there from the start, so a
 // run stopped from outside leaves its time and files done (scripts/test-runs.mjs openRun).
 // TEST-EFF-3: the main suite leaves out the files `npm run redteam` names (unless RAVENSEAT_REDTEAM=1): gates.full runs

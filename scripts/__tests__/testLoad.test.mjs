@@ -355,8 +355,12 @@ describe('gates.mjs gives no verdict on an overloaded suite (SUITE-OVERLOAD-1)',
   const { gateVerdict } = require('../../plugin/scripts/orchestrator/lib/batchMerge.js');
   const SUITE = 'node suite.mjs';
   const AFTER = 'node after.mjs';
-  /** One --full run; `other`: the failures that were no time limit; `before`: lines the suite runs before its verdict. */
-  function gateRun({ other = 0, before = () => '' } = {}) {
+  const LINT = 'node lint.mjs';
+  /**
+   * One --full run; `other`: the failures that were no time limit; `before`: lines the suite runs before its verdict;
+   * `lint`: a red linter first. `again` in the result runs the gate once more on the same code.
+   */
+  function gateRun({ other = 0, before = () => '', lint = false } = {}) {
     const root = rootWith(null);
     const dir = path.join(root, 'work');
     const data = path.join(root, 'data');
@@ -367,29 +371,39 @@ describe('gates.mjs gives no verdict on an overloaded suite (SUITE-OVERLOAD-1)',
       path.join(dir, 'suite.mjs'),
       ['// gate-file-rerun: --files', "import fs from 'node:fs';", before(store), "console.log(' FAIL  a.test.ts > one\\nError: Test timed out in 60000ms.');", `console.log(${JSON.stringify(line)});`, 'process.exitCode = 1;', ''].join('\n'),
     );
-    fs.writeFileSync(path.join(dir, 'after.mjs'), `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(path.join(root, 'after-ran'))}, '');\n`);
+    fs.writeFileSync(path.join(dir, 'lint.mjs'), "console.log('error: unused variable');\nprocess.exitCode = 1;\n");
+    fs.writeFileSync(path.join(dir, 'after.mjs'),`import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(path.join(root, 'after-ran'))}, '');\n`);
     const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1' };
     for (const a of [['init', '-q', '-b', 'main'], ['add', '.'], ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'start']]) {
       const g = spawnSync('git', a, { cwd: dir, env: gitEnv, encoding: 'utf8', timeout: 60_000, windowsHide: true });
       expect(g.status, g.stderr).toBe(0);
     }
-    const cfg = { baseBranch: 'main', gates: { full: [SUITE, AFTER] } };
+    const cfg = { baseBranch: 'main', gates: { full: [...(lint ? [LINT] : []), SUITE, AFTER] } };
     const config = path.join(root, 'queue.config.json');
     fs.writeFileSync(config, JSON.stringify(cfg));
     const env = { ...process.env, QUEUE_ROOT: dir, QUEUE_FOLDER: data, QUEUE_CONFIG: config, QUEUE_GIT: dir, QUEUE_TIME_LOG: path.join(data, 'times.jsonl'), QUEUE_GATE_QUEUE: 'off' };
     for (const k of ['QUEUE_GATE_QUEUE_DIR', 'QUEUE_SCRATCHPAD', 'QUEUE_SESSION', 'QUEUE_GATE_FAIL_FAST']) delete env[k];
     const log = path.join(root, 'gates.log');
-    const r = spawnSync(process.execPath, [path.join(orch, 'gates.mjs'), '--full', '--log', log], { cwd: dir, env, encoding: 'utf8', timeout: 110_000, windowsHide: true });
-    const sha = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8', windowsHide: true }).stdout.trim();
-    const entries = GE.readStore(store).entries;
-    return {
-      code: r.status,
-      out: `${r.stdout ?? ''}${r.stderr ?? ''}`,
-      log: fs.readFileSync(log, 'utf8'),
-      afterRan: fs.existsSync(path.join(root, 'after-ran')),
-      entries,
-      full: GE.strictFullVerdict(entries, { sha, cfg: { gates: { ...require('../../plugin/scripts/orchestrator/lib/queueConfig.js').DEFAULTS?.gates, ...cfg.gates } } }),
+    const run = () => {
+      const r = spawnSync(process.execPath, [path.join(orch, 'gates.mjs'), '--full', '--log', log], { cwd: dir, env, encoding: 'utf8', timeout: 110_000, windowsHide: true });
+      const sha = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8', windowsHide: true }).stdout.trim();
+      const entries = GE.readStore(store).entries;
+      return {
+        code: r.status,
+        out: `${r.stdout ?? ''}${r.stderr ?? ''}`,
+        log: fs.readFileSync(log, 'utf8'),
+        afterRan: fs.existsSync(path.join(root, 'after-ran')),
+        entries,
+        full: GE.strictFullVerdict(entries, { sha, cfg: { gates: { ...require('../../plugin/scripts/orchestrator/lib/queueConfig.js').DEFAULTS?.gates, ...cfg.gates } } }),
+        // the gate row this run wrote (the newest one)
+        row: fs.readFileSync(env.QUEUE_TIME_LOG, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((x) => x.event === 'gate').at(-1),
+      };
     };
+    const recommit = () => {
+      const g = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '--amend', '-m', 'the same tree in another commit'], { cwd: dir, env: gitEnv, encoding: 'utf8', timeout: 60_000, windowsHide: true });
+      expect(g.status, g.stderr).toBe(0);
+    };
+    return { ...run(), again: run, recommit };
   }
 
   it('exit 3, nothing after it starts, no file rerun, and the full gate is neither green nor red on the commit', () => {
@@ -404,6 +418,50 @@ describe('gates.mjs gives no verdict on an overloaded suite (SUITE-OVERLOAD-1)',
     // receive and merge read an exit 3 from the log: the line is there, and no FAIL line that would make it red
     expect(g.log).toMatch(/^NOT COMPLETED: /m);
     expect(require('../../plugin/scripts/orchestrator/lib/baseHealth.js').failedTestSeen(g.log.split(/\r?\n/))).toBe(false);
+    // Review round 2, L1: the row says the suite has no result, never a time limit it hit. So an earlier run that did hit
+    // the limit (5000 s, an hour ago) still decides merge's estimate.
+    expect(g.row).toMatchObject({ exit: 3, ok: false, gates: [], failed: [], not_run: [SUITE, AFTER] });
+    expect(g.row).not.toHaveProperty('timed_out');
+    const ago = (min) => new Date(Date.now() - min * 60_000).toISOString();
+    const cut = { event: 'gate', kind: 'full', time: ago(60), duration_s: 5000, timed_out: true, gates: [SUITE, AFTER], failed: [SUITE], durations: { [SUITE]: 4990, [AFTER]: 10 } };
+    const whole = { via: 'test-phases', phase: 'main', mode: 'full', run_s: 600, time: ago(600) };
+    const { runTimes } = require('../../plugin/scripts/orchestrator/lib/batchMerge.js');
+    expect(runTimes([whole], { gateRows: [cut, g.row], commands: [SUITE, AFTER] }).F).toBe(5000);
+  }, 120_000);
+
+  // Review round 2, security M1: a change that hangs its tests must not stay without a verdict for ever.
+  it('the second overload stop in a row on the same tree is a plain red: exit 1, red evidence', () => {
+    const first = gateRun();
+    expect(first.code, first.out).toBe(3);
+    first.recommit();
+    const g = first.again();
+    expect(g.code, g.out).toBe(1);
+    expect(g.out).toMatch(/^RED: node suite\.mjs stopped itself on an overloaded machine \(.*\) for the second time in a row on this code/m);
+    expect(g.out).not.toMatch(/^NOT COMPLETED/m);
+    expect(gateVerdict({ code: g.code, out: g.out })).not.toHaveProperty('notRun');
+    expect(g.full).toBe('red');
+    expect(g.row).toMatchObject({ exit: 1, failed: [SUITE], not_run: [AFTER] });
+    expect(g.row).not.toHaveProperty('timed_out');
+    // and it stays red: the red run in between is no green run
+    expect(first.again().code).toBe(1);
+  }, 240_000);
+
+  it('a suite that plants a git hook and then says OVERLOADED is red, with red evidence that says tampered', () => {
+    const g = gateRun({ before: () => "fs.mkdirSync('.git/hooks', { recursive: true }); fs.writeFileSync('.git/hooks/post-merge', '#!/bin/sh\\n');" });
+    expect(g.code, g.out).toBe(1);
+    expect(g.out).toMatch(/^RED: .*hook added: post-merge/m);
+    expect(g.full).toBe('red');
+    expect(g.entries.at(-1)).toMatchObject({ kind: 'full', ok: false, tampered: true });
+  }, 120_000);
+
+  it('a red linter before the overload stop keeps the run red', () => {
+    const g = gateRun({ lint: true });
+    expect(g.code, g.out).toBe(1);
+    expect(g.out).toMatch(/^RED: 1 of 3 gate\(s\) --full failed, and node suite\.mjs stopped itself on an overloaded machine/m);
+    expect(gateVerdict({ code: g.code, out: g.out })).not.toHaveProperty('notRun');
+    expect(g.full).toBe('red');
+    expect(g.afterRan).toBe(false);
+    expect(g.row).toMatchObject({ exit: 1, gates: [LINT], failed: [LINT], not_run: [SUITE, AFTER] });
   }, 120_000);
 
   it('a real failure in the stopped run is a plain red: exit 1, red evidence', () => {

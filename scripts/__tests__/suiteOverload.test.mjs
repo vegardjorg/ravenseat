@@ -300,6 +300,35 @@ describe('the gate reads the OVERLOADED line as no verdict', () => {
   });
 });
 
+describe('a second overload stop in a row on the same code is red (review round 2, security M1)', () => {
+  const load = () => import('../../plugin/scripts/orchestrator/cli/gates/overload.mjs');
+  const TESTS = 'node scripts/test-phases.mjs';
+  const note = (x = {}) => ({ time: '2026-12-22T08:00:00Z', kind: 'overloaded', overloaded: [TESTS], ok: false, sha: 'aaa', tree: 'ttt', ...x });
+  const run = (x = {}) => ({ time: '2026-12-22T08:10:00Z', kind: 'full', ok: false, sha: 'aaa', gates: [TESTS], failed: [TESTS], ...x });
+
+  it('same commit, or another commit with the same tree', async () => {
+    const { repeatedOverload } = await load();
+    const ask = (entries, x = {}) => repeatedOverload({ commands: [TESTS], entries, sha: 'aaa', tree: 'ttt', ...x });
+    expect(ask([])).toBe(null);
+    expect(ask([note()])).toBe(TESTS);
+    // a batch builds its merge commit anew: another sha, the same tree
+    expect(ask([note()], { sha: 'bbb' })).toBe(TESTS);
+    expect(ask([note()], { sha: 'bbb', tree: 'uuu' })).toBe(null);
+    expect(ask([note({ sha: null, tree: null })], { sha: null, tree: null })).toBe(null);
+    expect(ask([note({ overloaded: ['npm run lint'] })])).toBe(null);
+  });
+
+  it('a green run of the command in between starts it over; the red second stop does not', async () => {
+    const { repeatedOverload } = await load();
+    const ask = (...later) => repeatedOverload({ commands: [TESTS], entries: [note(), ...later], sha: 'aaa', tree: 'ttt' });
+    expect(ask(run({ ok: true, failed: [] }))).toBe(null);
+    expect(ask(run({ failed: ['npm run lint'], gates: [TESTS, 'npm run lint'] }))).toBe(null);
+    expect(ask(run({ ok: true, gates: ['npm run lint'], failed: [] }))).toBe(TESTS);
+    expect(ask(run())).toBe(TESTS);
+    expect(ask(run({ ok: true, failed: [], sha: 'ccc' }))).toBe(TESTS);
+  });
+});
+
 describe('criterion 4: a failed assertion is never overload', () => {
   it('assertions alone, or beside two time limits, never stop the run', () => {
     const { r, v } = reporter();
@@ -319,10 +348,23 @@ describe('criterion 4: a failed assertion is never overload', () => {
     expect(timeLimitOnly(undefined)).toBe(false);
   });
 
-  it('a real failure before the stop is named in the OVERLOADED line, never hidden', () => {
+  // Review round 2, M1: a red run must end by itself, so it keeps vitest's summary and names its files.
+  it('once a real failure is seen the run is never stopped, however many time limits follow', () => {
+    const { r, v } = reporter();
+    r.onTestCaseResult(testCase('x.test.ts', [ASSERT]));
+    for (const f of ['a', 'b', 'c', 'd', 'e']) r.onTestCaseResult(testCase(`${f}.test.ts`, [LIMIT]));
+    expect(v.cancels).toBe(0);
+    expect(r.progress().overloaded).toBeUndefined();
+    const { r: hook, v: hookVitest } = reporter();
+    hook.onTestModuleEnd({ moduleId: path.join(DIR, 'x.test.ts'), errors: () => [{ message: 'Cannot find module x' }] });
+    for (const f of ['a', 'b', 'c']) hook.onTestCaseResult(testCase(`${f}.test.ts`, [LIMIT]));
+    expect(hookVitest.cancels).toBe(0);
+  });
+
+  it('a real failure in a test that was still running at the stop is named, never hidden', () => {
     const w = overloadWatch();
-    w.failed('x.test.ts', [ASSERT]);
     for (const f of ['a', 'b', 'c']) w.failed(`${f}.test.ts`, [LIMIT]);
+    w.failed('x.test.ts', [ASSERT]);
     expect(w.state()).toMatchObject({ tests: 3, other: 1 });
     expect(overloadLine(w.state(), { sec: 9 })).toContain('1 other failure did not only hit the time limit: see its FAIL line above');
   });
