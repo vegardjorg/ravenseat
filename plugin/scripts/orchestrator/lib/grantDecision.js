@@ -9,13 +9,20 @@
 //
 // grantDecision(task, path, ctx) -> { decision: 'grant' | 'ask' | 'refuse', reason, rule }:
 //   refuse  (never granted, never asked; as before): not a repo-relative path, a hotspot, a file another active task owns.
-//   ask     (the owner adds it): a folder entry, and the short HARD list (hardReason): the guard and hook core, the
-//           permission and settings files, CI workflows, secrets and env files, migrations, the queue config, the
-//           agent and editor setup, the modules that carry the grant, guard and config rules, the code that runs or
-//           reads the gates and reviews (GATE_MODULE), red team tests, and
-//           every protected bare name or glob (manifests and lockfiles, test/lint/type configs, CLAUDE.md ...). An
-//           owner-approved task (`approve --by owner` on record, never a JSON field) whose mission names exactly that
-//           hard-list file, outside a "do not touch" sentence, is granted instead, with the reason logged.
+//   ask     (the owner adds it): a folder entry, a link that leads outside the repo (repoRealPath), a protected auth or
+//           RLS file the mission does not name, and the part of the HARD list (hardReason) where a wrong change does real harm (stillAsked):
+//           secrets and env files, settings*.json, hooks.json, the queue config, CI, migrations, .claude/ and other tool
+//           setup, the project catalog, every protected bare name or glob (manifests and lockfiles, test/lint/type
+//           configs, CLAUDE.md ...), the push guard, lib/approval/ and the grant rules. An owner-approved task
+//           (`approve --by owner` on record, never a JSON field) whose mission names exactly that file, outside a "do not
+//           touch" sentence, is granted instead, with the reason logged.
+//   review-grant (GRANT-AUTO-3, owner 22.12): agreed work gets every other source, test, doc, skill, agent and lint-rule
+//           file without the owner: the rest of the hard list (guards and hooks, the gate and merge code, lib/settings,
+//           red team tests), a registered guard script or test, and a protected file that is not plausible. An auth, RLS
+//           or custom-folder migration file the mission names is one too. Logged, listed at receive, and receive starts
+//           reviewer-security with the files named (reviewGrants, reviewGrantBrief). Never when the mission forbids the
+//           file (by path, bare name or folder, forbidsChange) or cannot be read, or the guard registry cannot be read
+//           (reviewGrant): those ask.
 //   grant   everything else that is plausible for agreed work (a proposal is asked): a free file, a new file in the
 //           code folder, a file the title or mission names, a test file, a doc, a usage or help text, the CHANGELOG, a
 //           file next to an owned file, or any non-guard file under plugin/ or scripts/. merge.autoAgreed off:
@@ -38,8 +45,9 @@
 //           those in the guard registry included, and never a test or test helper of such a source or one that names auth
 //           or RLS code (neverAutoFor), nor one that cannot be read where the task delivers it (repoReader,
 //           OWNED-FILES-AUTO-2). A registered command that does not spell out its test files (an npm script, folder, glob
-//           or name filter) may run any test, so then no test is granted (guardCommandFiles). A protected one of these is
-//           asked (rule never-auto), a free one is a plain add as before, never an automatic grant.
+//           or name filter) may run any test, so then no test is granted (guardCommandFiles). A protected auth, RLS or
+//           migration file the mission does not name is asked (rule never-auto), the other protected ones are a review-grant, and a free one is a
+//           plain add as before, never an automatic grant.
 //   baseline-guard (FRICTION-SMALL-1): a protected *.baseline.json is granted to agreed work that owns its guard (an
 //           owned <stem>.* next to it) or follows it (an owned source whose test would sit there, followOnSource);
 //           the merge is the check (lib/ratchetMerge.js checkBaselinesAtMerge: a raised count stops for the owner).
@@ -49,7 +57,7 @@
 // ruleGrants (receive applies the text-edit grants). Every automatic grant is logged (time log "files-auto-granted",
 // the remark grantedRemark with by=auto-grant) and listed at receive (AUTO-GRANTED; a text-edit one also GRANTED BY RULE).
 // The push guard and the write guard are not touched: this only decides ownership.
-// Pure but for two reads: another task's claim (lib/logic/conflicts.js effectiveClaims) may read its branch diff from
+// Pure but for its reads: the mission file (repoMission), links on the way to the file (repoRealPath), another task's claim (lib/logic/conflicts.js effectiveClaims) may read its branch diff from
 // git, as fill does (CLAIM-SSOT-1), and a test file's text and the guard registry are read from disk or, for a branch that
 // is not checked out here, with `git cat-file` (repoReader; ctx.readText replaces it). Tested in
 // tests/orchestrator/lib/__tests__/grantDecision.test.ts and grantTier.test.ts.
@@ -66,6 +74,8 @@ const ASK = 'ask';
 const REFUSE = 'refuse';
 /** Who an automatic grant is logged as. */
 const GRANT_BY = 'auto-grant';
+/** GRANT-AUTO-3: the rule name of a grant a reviewer checks instead of the owner; its reason starts with "review-grant:". */
+const REVIEW_GRANT_RULE = 'review-grant';
 /** The rule name of a grant from the branch diff (GRANT-TIER-1); its reason starts with "text-edit:". */
 const TEXT_EDIT_RULE = 'text-edit';
 
@@ -92,6 +102,8 @@ const RED_TEAM = /(^|\/)redteam\//i;
 const BASELINE = /(^|\/)[^/]+\.baseline\.json$/i;
 /** GRANT-FOLLOW-1: the rule name and the reason codes of a follow-on grant. */
 const FOLLOW_ON_RULE = 'follow-on';
+/** plausibleReason's reason for a file the mission names. */
+const NAMED = 'named in the mission';
 const FOLLOW_ON_TEST = 'follow-on-test';
 const OWN_CHANGELOG = 'own-changelog';
 /** FRICTION-SMALL-1: the rule (and reason code) of a ratchet baseline granted to the task that owns its guard. */
@@ -131,6 +143,21 @@ const QUEUE_CONFIG = /(^|\/)(queue\.config\.json|settings\.queue\.json|claude\.q
  */
 const GATE_MODULE =
   /(^|\/)(lib\/(quickGate|gateRun|gatePrecheck|gateEvidence|knownBugGate|testWeakening|reviewSignals|reviewItems)\.js$|(gates|receive|test-changed|test-phases|precheck-guards)\.mjs$|merge\/mergeChecks\.mjs$|templates\/ci-[^/]*$)/i;
+
+/**
+ * GRANT-AUTO-3 (owner 22.12): what still asks on the hard list (stillAsked). Settings by name; the setup folders of
+ * Claude Code, other tools and git hooks; the shipped CI templates; and the three rule sets a wrong change does real harm
+ * in: the push guard, the approval code (lib/approval/ and its facade approvalAsk.js) and the grant rules themselves.
+ */
+const SETTINGS_JSON = /(^|\/)(settings([.-][^/]*)?\.json|hooks\.json)$/i;
+const ASKED_SETUP = /(^|\/)\.(claude|claude-plugin|husky|githooks|agents|cursor|codex|vscode)\//i;
+const CI_TEMPLATE = /(^|\/)templates\/ci-[^/]*$/i;
+const ASKED_RULES = /(^|\/)(lib\/(pushGuard[^/]*|approval\/.+|approvalAsk\.js|grantDecision\.js|autoAgreed\.js|ownedFilesAdd\.js)|hook-push-guard\.mjs)$/i;
+/** GRANT-AUTO-3: a source, script, doc, skill, agent or lint-rule file by its extension (SQL is left out: it may be RLS). */
+const REVIEWED_EXT =
+  /\.([cm]?[jt]sx?|vue|svelte|py|rb|go|rs|java|kts?|swift|c|h|cc|cpp|hpp|cs|php|sh|bash|ps1|psm1|cmd|bat|css|scss|less|html|mdx?|markdown|txt|rst|adoc)$/i;
+/** A path with a hidden folder in it: tool setup, never source. */
+const HIDDEN_FOLDER = /(^|\/)\.[^/]+\//;
 
 /**
  * GRANT-TIER-1: the instruction and doc files the `text-edit` rule may grant (owner 14.12, "som anbefalt"): CLAUDE.md
@@ -372,6 +399,113 @@ function hardCode(p, protectedPaths) {
 }
 
 /**
+ * GRANT-AUTO-3: does this hard-list path still ask the owner? True for a secret, a migration, settings and hooks.json,
+ * the queue config, CI, the setup folders, the catalog, every protected bare name, the push guard, the approval code
+ * and the grant rules. Every other hard-list file is a review-grant for agreed work (reviewGrant). A path on both lists
+ * asks, so this is read first. An auth or RLS file is decided later, with the never-automatic files.
+ * @param {string} s a normalised path that hardCode holds
+ */
+function stillAsked(s, protectedPaths) {
+  if (SECRET_FILE.test(s) || G.isMigrationPath(s) || SETTINGS_JSON.test(s)) return true;
+  if (!OFA.isProtected(s, protectedPaths)) return false;
+  return (
+    [QUEUE_CONFIG, CI_PATH, CI_TEMPLATE, ASKED_SETUP, CATALOG, ASKED_RULES].some((re) => re.test(s)) || protectedName(s, protectedPaths) != null
+  );
+}
+
+/**
+ * GRANT-AUTO-3 (owner 22.12, "agreed work gets every source file it needs"): may a reviewer check this file instead of
+ * the owner? Agreed work with merge.autoAgreed on, a mission that can be read and does not forbid the file, a source,
+ * test, doc, skill, agent or lint-rule file (never one in a hidden folder), no auth, RLS or migration file, a guard
+ * registry that can be read, and no link on the task's branch. Each doubt is a no, so the owner is asked.
+ * @param {{ anyKind?: boolean }} o anyKind: the rules before granted the file whatever its extension (plausibleReason)
+ */
+function reviewGrant(task, s, { config, protectedPaths, readText, realPath, anyKind = false }) {
+  if (!AA.on(config) || !AA.agreed(task) || missionUnread(task)) return false;
+  if (BASELINE.test(s) || HIDDEN_FOLDER.test(s) || stillAsked(s, protectedPaths)) return false;
+  const test = AA.isTrackTest(s) || RED_TEAM.test(s) || TEST_FOLDER.test(s);
+  if (!anyKind && !test && !REVIEWED_EXT.test(s)) return false;
+  if (isAuthPath(s) || G.isMigrationPath(s, config?.migrations) || forbidsChange(task, s)) return false;
+  try {
+    readGuards(config, readText);
+  } catch {
+    return false; // error-ignored: fails closed, a registry that cannot be read asks the owner
+  }
+  return realPath(s, { branch: true }) != null;
+}
+
+/** Has the task no mission text: an empty mission, or a mission file (withMissionText) that could not be read? */
+function missionUnread(task) {
+  const m = String(task?.mission ?? '').trim();
+  return !m || /^\S+\.(md|txt|json)$/i.test(m);
+}
+
+/** GRANT-AUTO-3: the default mission reader (withMissionText) for a caller that gives none, such as edit --add-files. */
+function repoMission(mission) {
+  const own = process.env.QUEUE_GIT;
+  const r = own ? { main: own, tree: own } : require('./projectRoot.js').roots();
+  return require('./missionPath.js').readMissionText(mission, { roots: [r.tree, r.main], dataFolder: require('./queueConfig.js').dataFolder() });
+}
+
+/**
+ * GRANT-AUTO-3: the default real-path reader of a decision, (p, { branch }) => the repo-relative path the file really
+ * is (the path itself when no link is on the way, or when nothing is there yet), or null when it leads outside the repo
+ * or cannot be resolved. `branch` also looks for a link (or a submodule) on the task's own branch when that branch is
+ * not checked out here: where it points is not read, so any link there is null.
+ * @param {object|null} task
+ * @param {{ roots?: { main: string, tree: string }, lsTree?: (root: string, branch: string, paths: string[]) => string }} o
+ */
+function repoRealPath(task, { roots, lsTree = branchModes } = {}) {
+  const branch = typeof task?.branch === 'string' ? task.branch.trim() : '';
+  return (p, { branch: onBranch = false } = {}) => {
+    try {
+      const own = process.env.QUEUE_GIT;
+      const r = roots ?? (own ? { main: own, tree: own } : require('./projectRoot.js').roots());
+      const here = branch && checkedOutBranch(r.tree) === branch;
+      const real = diskReal(here ? r.tree : r.main, p);
+      if (real == null || !onBranch || !branch || here) return real;
+      const parts = p.split('/');
+      const steps = parts.map((_x, i) => parts.slice(0, i + 1).join('/'));
+      // git lists a folder's other entries too when a path below it is asked for, so only the steps themselves count.
+      const linked = lsTree(r.main, branch, steps).split('\0').some((e) => /^1[26]0000 /.test(e) && steps.includes(e.slice(e.indexOf('\t') + 1)));
+      return linked ? null : real;
+    } catch {
+      return null; // error-ignored: fails closed, a path that cannot be resolved asks the owner
+    }
+  };
+}
+
+/** The repo-relative real path of `p` under `root` (its nearest existing parent resolved), or null when it leads outside. */
+function diskReal(root, p) {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const there = (x) => fs.lstatSync(x, { throwIfNoEntry: false }) != null;
+  if (!there(root)) return p;
+  const rest = [];
+  let at = path.join(root, p);
+  while (!there(at)) {
+    rest.unshift(path.basename(at));
+    at = path.dirname(at);
+  }
+  // A link that points nowhere is there and does not resolve: this throws, and the caller asks.
+  const rel = path.relative(fs.realpathSync.native(root), path.join(fs.realpathSync.native(at), ...rest));
+  return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) ? null : OFA.norm(rel);
+}
+
+/** `git ls-tree` of the paths on `branch` ("<mode> <type> <hash>\t<path>\0" each), "" when the branch is not there. */
+function branchModes(root, branch, paths) {
+  const r = require('node:child_process').spawnSync('git', ['--no-optional-locks', '--literal-pathspecs', 'ls-tree', '-z', `refs/heads/${branch}`, '--', ...paths], {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: 10_000,
+    windowsHide: true,
+  });
+  if (!r.error && r.status === 128 && /not a valid object name/i.test(r.stderr)) return '';
+  if (r.error || r.status !== 0) throw r.error ?? new Error(`git ls-tree: exit ${r.status}`);
+  return r.stdout;
+}
+
+/**
  * Did the owner approve the task (and it is past the proposal)? Only the record `ravenseat approve --by owner` writes
  * counts (cli/owner.mjs cmdApprove: approved_by and the `approved` time together; the push guard denies a queue agent
  * both `approve` and `--by owner`). Never the free-text `added_by` (review M1, round 2): a task added with
@@ -387,13 +521,55 @@ function ownerApproved(task) {
  * Does the task text name the path only in a sentence that forbids a change ("do not touch X";
  * lib/startChecks.js forbiddenPaths)? Read over the shortest form the mission names it in (a path named as
  * "lib/x.js" is found in every sentence that names it in a longer form too), with the bonus lines (review M1, round 2).
+ * GRANT-AUTO-3: a ban on the bare file name or on a folder above the file counts too (bansNameOrFolder), unless the
+ * mission also names this very path in a sentence that forbids nothing.
  */
 function forbidsChange(task, s) {
   const low = s.toLowerCase();
   let key = low;
-  for (const n of AA.namedFiles(task)) if (n.includes('/') && low.endsWith(`/${n}`) && n.length < key.length) key = n;
+  const names = AA.namedFiles(task);
+  for (const n of names) if (n.includes('/') && low.endsWith(`/${n}`) && n.length < key.length) key = n;
   const text = { ...task, mission: AA.missionText({ mission: task?.mission, bonus: task?.bonus }) };
-  return require('./startChecks.js').forbiddenPaths(text, [key]).length > 0;
+  if (require('./startChecks.js').forbiddenPaths(text, [key]).length) return true;
+  return !names.has(key) && bansNameOrFolder(task, low);
+}
+
+/** What a ban leaves out ("never edit files outside lib/"): the path after these words is not the forbidden one. */
+const BAN_LEAVES_OUT = /\b(?:outside(?: of)?|except(?: for| in)?|other than)\s+[`'"]?[\w./*-]+/gi;
+/** "the hooks folder": a folder named by one word. One word alone ("tests") is prose, so without this or a "/" it is no path. */
+const FOLDER_WORD = /[`'"]?([\w.-]+)[`'"]?\s+(?:folder|directory)\b/gi;
+
+/**
+ * GRANT-AUTO-3: does a sentence that forbids a change name the file by its bare name, a folder above it (whole, or its
+ * end: "lib/approval/" for plugin/lib/approval/) or a glob? What counts as a ban is startChecks.js forbiddenPaths' rule,
+ * asked about a stand-in path in the same sentence. One such sentence is enough, also when another one names the same
+ * bare name or folder without a ban: which file is meant is then not clear, so the owner is asked.
+ * @param {string} low the normalised path, lower case
+ */
+function bansNameOrFolder(task, low) {
+  const { forbiddenPaths } = require('./startChecks.js');
+  const parts = low.split('/');
+  const folders = parts.slice(0, -1).map((_x, i) => parts.slice(0, i + 1).join('/'));
+  const endsIn = (full, t) => full === t || full.endsWith(`/${t}`);
+  const names = (word) => {
+    const t = word
+      .replace(/^[`'"]+|[`'".:!?]+$/g, '')
+      .replace(/^\*\*(.+)\*\*$/, '$1')
+      .replace(/^\.?\//, '')
+      .replace(/(?:\/\*{1,2})+$/, '/')
+      .replace(/\*{3,}/g, '**')
+      .toLowerCase();
+    // A glob with many wildcards is not matched (its regular expression could be slow): it counts, so the owner is asked.
+    if (/[*?]/.test(t)) return /\w/.test(t) && (t.split(/[*?]+/).length > 6 || parts.some((_x, i) => G.globMatch(t, parts.slice(i).join('/'))));
+    if (t.endsWith('/')) return folders.some((f) => endsIn(f, t.slice(0, -1)));
+    return t.includes('/') ? folders.some((f) => endsIn(f, t)) : t === parts[parts.length - 1];
+  };
+  const text = AA.missionText({ title: task?.title, mission: task?.mission, bonus: task?.bonus }).replace(/\\/g, '/');
+  return text.split(/\r?\n|(?<=[.!?])\s+/).some(
+    (line) =>
+      line.replace(BAN_LEAVES_OUT, ' ').replace(FOLDER_WORD, '$1/').split(/[\s,;()[\]{}<>]+/).some(names) &&
+      forbiddenPaths({ mission: `a/b.c ${line}` }, ['a/b.c']).length > 0,
+  );
 }
 
 /** A doc by its folder (docs/, doc/) or its extension: plausibleReason's doc test. */
@@ -415,7 +591,7 @@ function plausibleReason(task, s, { diff } = {}) {
   // grant a long or rule-changing edit to a protected docs/ or plugin/docs/ file. Without a diff (add, edit), as before.
   if (typeof diff === 'string' && isTextEditFile(s) && fileDiff(diff, s)) return null;
   // A name only in a "do not touch X" sentence is no reason (the other reasons below still are).
-  if (AA.missionNames(task, s) && !forbidsChange(task, s)) return 'named in the mission';
+  if (AA.missionNames(task, s) && !forbidsChange(task, s)) return NAMED;
   if (AA.isTrackTest(s)) return 'a test file of the track';
   if (/^changelog(\.[a-z]+)?$/.test(name)) return 'the CHANGELOG';
   if (isDocFile(s)) return 'a doc';
@@ -850,7 +1026,9 @@ function heldBy(x) {
  *   instruction or doc file before the hard ask (textEditCheck); without it every caller decides as before.
  * @returns {{ decision: 'grant'|'ask'|'refuse', reason: string, rule: string, lines?: number }}
  */
-function grantDecision(task, path, { tasks = [], protectedPaths, isHotspot = () => false, config, existsAtBase = () => true, diff, readMission, readText } = {}) {
+function grantDecision(task, path, ctx = {}) {
+  const { tasks = [], protectedPaths, isHotspot = () => false, config, existsAtBase = () => true, diff, readMission } = ctx;
+  let { readText } = ctx;
   const s = OFA.norm(path);
   const bad = OFA.pathError(s);
   if (bad) return { decision: REFUSE, reason: bad, rule: 'path' };
@@ -862,6 +1040,18 @@ function grantDecision(task, path, { tasks = [], protectedPaths, isHotspot = () 
   if (holder) return { decision: REFUSE, reason: `owned by the active task ${holder.id}: only the owner changes another task's ownership`, rule: 'other-task' };
   readText ??= repoReader(task); // one reader for the whole decision: each file is read once
   if (s.endsWith('/')) return { decision: ASK, reason: 'a folder: a track adds files only, a folder needs the owner\'s yes', rule: 'folder' };
+  // GRANT-AUTO-3: a link is judged by the file it really is, and one that leads outside the repo asks.
+  const realPath = ctx.realPath ?? repoRealPath(task);
+  const real = realPath(s);
+  if (real == null) return { decision: ASK, reason: "the path leads outside the repo, or its link cannot be resolved: it needs the owner's yes", rule: 'link' };
+  if (real.toLowerCase() !== s.toLowerCase()) {
+    const d = grantDecision(task, real, { ...ctx, readText, realPath: (p) => p });
+    if (d.decision !== GRANT) return { ...d, reason: `a link to ${real}: ${d.reason}` };
+  }
+  // GRANT-AUTO-3: the text of a mission that is a file, so the rules read what it names and forbids.
+  const full = withMissionText(task, readMission ?? repoMission);
+  const review = (o = {}) => reviewGrant(full, s, { config, protectedPaths, readText, realPath, ...o });
+  const reviewed = (why) => ({ decision: GRANT, reason: `${REVIEW_GRANT_RULE}: ${why}, checked by reviewer-security at receive`, rule: REVIEW_GRANT_RULE });
   // GRANT-TIER-1: before the hard ask (CLAUDE.md is a protected bare name on the hard list), a small text edit to an
   // instruction or doc file the mission names is granted from the diff. Its "no" falls through to the rules below.
   const te = textEditCheck(task, s, { diff, protectedPaths, config, readMission });
@@ -870,8 +1060,10 @@ function grantDecision(task, path, { tasks = [], protectedPaths, isHotspot = () 
   if (hard) {
     // The exception needs an owner approval on record and a mission that names the file in a sentence that does not
     // forbid changing it (review M1, round 2: "do not touch X" names X to keep it out).
-    if (AA.on(config) && ownerApproved(task) && AA.missionNames(task, s) && !forbidsChange(task, s))
+    if (AA.on(config) && ownerApproved(task) && AA.missionNames(full, s) && !forbidsChange(full, s))
       return { decision: GRANT, reason: `named in the mission of an owner-approved task (${hard})`, rule: 'owner-approved' };
+    // GRANT-AUTO-3: a doc the text-edit rule said no to (te) stays the owner's, as before.
+    if (!te && review()) return reviewed(hard);
     return { decision: ASK, reason: `${hard}: it needs the owner's yes`, rule: 'hard' };
   }
   // GRANT-FOLLOW-1: another task's changelog fragment is that task's entry, never this one's to add.
@@ -896,16 +1088,23 @@ function grantDecision(task, path, { tasks = [], protectedPaths, isHotspot = () 
     if (guard) return { decision: GRANT, reason: `${BASELINE_GUARD}: the ratchet baseline of ${guard}; the merge stops a raised count`, rule: BASELINE_GUARD };
     return { decision: ASK, reason: "a ratchet baseline (*.baseline.json): a loosened one looks like a tightened one; it needs the owner's yes", rule: 'baseline' };
   }
-  // OWNED-FILES-AUTO-1 (owner 22.12): a protected auth or RLS file or guard test is never granted as plausible, named in
-  // the mission or not; only an owner-approved task whose mission names it, as for the hard list.
+  // OWNED-FILES-AUTO-1 (owner 22.12): a protected auth or RLS file the mission does not name is never granted as
+  // plausible. GRANT-AUTO-3: a guard test or script, and a test that reaches auth code or cannot be read, is a
+  // review-grant (the released rules granted it outright).
   const never = neverAutoFor(task, s, { config, readText });
+  const why = plausibleReason(full, s, { diff });
   if (never) {
-    if (ownerApproved(task) && AA.missionNames(task, s) && !forbidsChange(task, s))
+    if (ownerApproved(task) && AA.missionNames(full, s) && !forbidsChange(full, s))
       return { decision: GRANT, reason: `named in the mission of an owner-approved task (${never})`, rule: 'owner-approved' };
+    if (!te && review({ anyKind: why != null })) return reviewed(never);
+    // GRANT-AUTO-3: an auth, RLS or migration file of the project that is only named (no owner approval) is granted as the
+    // released rules did, and reviewer-security checks it.
+    if (why === NAMED && (isAuthPath(s) || G.isMigrationPath(s, config?.migrations)) && realPath(s, { branch: true }) != null)
+      return reviewed(`${never}, ${NAMED}`);
     return { decision: ASK, reason: `${never}: never an automatic grant, it needs the owner's yes`, rule: 'never-auto' };
   }
-  const why = plausibleReason(task, s, { diff });
   if (why) return { decision: GRANT, reason: why, rule: 'plausible' };
+  if (!te && review()) return reviewed('a protected file the task does not name, test or sit next to');
   return { decision: ASK, reason: "a protected path the task does not name, test or sit next to: it needs the owner's yes", rule: 'not-plausible' };
 }
 
@@ -985,6 +1184,42 @@ function ruleGrantLine(id, grants, { cli = 'ravenseat' } = {}) {
 }
 
 /**
+ * GRANT-AUTO-3 (receive): the task's review-grants, one per path: those in the grant remarks (ownedFilesAdd.grantedOf)
+ * and the changed protected files the rule grants now (autoGrant, receive's lib/autoAgreed.js grantFor).
+ * @param {object} task
+ * @param {string[]} changed the branch's changed paths
+ * @param {{ tasks?: object[], protectedPaths?: string[], autoGrant?: ((p: string) => string|null)|null }} o
+ * @returns {{ path: string, reason: string }[]}
+ */
+function reviewGrants(task, changed, { tasks = [], protectedPaths = [], autoGrant = null } = {}) {
+  const now = OFA.missingProtected(task, changed ?? [], { tasks, protectedPaths }).map((path) => ({ path, reason: autoGrant?.(path) ?? '' }));
+  const out = new Map();
+  for (const g of [...OFA.grantedOf(task), ...OFA.autoGranted(task, { protectedPaths, autoGrant }), ...now])
+    if (String(g.reason).startsWith(`${REVIEW_GRANT_RULE}:`) && !out.has(g.path.toLowerCase())) out.set(g.path.toLowerCase(), { path: g.path, reason: g.reason });
+  return [...out.values()];
+}
+
+/**
+ * GRANT-AUTO-3: what reviewer-security reads about the review-grants (its prompt and the review package), or null when
+ * there are none. `grants` null: receive could not read them, so the whole diff is checked.
+ * @param {{ path: string, reason: string }[] | null} grants
+ */
+function reviewGrantBrief(grants) {
+  if (grants && !grants.length) return null;
+  if (!grants)
+    return (
+      'REVIEW-GRANT: files may have been granted to this task without the owner, and receive could not name them. Read the ' +
+      'whole diff for a change that weakens a guard, a hook, a gate, a test, an access rule or a permission rule.'
+    );
+  const tests = grants.filter((g) => AA.isTrackTest(g.path) || RED_TEAM.test(g.path) || TEST_FOLDER.test(g.path)).map((g) => g.path);
+  return (
+    `REVIEW-GRANT: granted to this task without the owner, so you are the check: ${grants.map((g) => g.path).join(', ')}. ` +
+    'For each file, say if the change weakens a guard, a hook, a gate, a test, an access rule or a permission rule.' +
+    (tests.length ? ` In the test files (${tests.join(', ')}), compare the removed and changed assertions, and say if the test was bent to fit the change.` : '')
+  );
+}
+
+/**
  * The one line for the protected files the mission named at add (`named_protected`, cli/tasks.mjs; review L2): shown by
  * `ravenseat info <id>` (lib/logic/monitor.js infoView) and at receive next to GRANTED BY RULE. Null when there are none.
  */
@@ -998,6 +1233,10 @@ module.exports = {
   ASK,
   REFUSE,
   GRANT_BY,
+  REVIEW_GRANT_RULE,
+  reviewGrants,
+  reviewGrantBrief,
+  repoRealPath,
   TEXT_EDIT_RULE,
   TEXT_EDIT_MAX_LINES,
   TEXT_EDIT_WORDS,

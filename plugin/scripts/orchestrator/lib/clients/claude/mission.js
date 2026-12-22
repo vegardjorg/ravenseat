@@ -95,7 +95,7 @@ function missionAddendum(ctx = {}) {
         ...wrap(
           `- It also denies every \`git push\` and every queue command except \`${allowedQueueCommands().join(', ')}\`` +
             ' (no `merge`, `set`, other `edit`, `approve`, `resolve`, `undo`, `--allow-guard`, `--force` or `--by owner`).' +
-            ' `--add-files`: free files only.',
+            ' Need a file: `--add-files` first, ask only for the refused (`--category technical --action`).',
         ),
         // B8-5: the two most common track refusals (push:state-file, push:queue-command).
         '- A Bash line naming `gate-evidence`, `owner-log` or `claim-cache` is refused (state file): Read or Grep it, and',

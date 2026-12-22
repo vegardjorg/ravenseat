@@ -68,7 +68,7 @@ const ROWS: Row[] = [
   ['a new file in the code folder', T(), 'plugin/scripts/orchestrator/lib/newThing.js', { existsAtBase: () => false }, 'grant', /new file in the code folder/],
   ['INSP-28: an existing file the mission names', T(), 'plugin/scripts/orchestrator/cli/inspection.mjs', {}, 'grant', /named in the mission/],
   ['a test file of the track', T(), 'plugin/scripts/orchestrator/__tests__/inspection.test.ts', { readText: PLAIN }, 'grant', /test file/],
-  ['a protected test that cannot be read', T(), 'plugin/scripts/orchestrator/__tests__/inspection.test.ts', {}, 'ask', /cannot be read/],
+  ['a protected test that cannot be read', T(), 'plugin/scripts/orchestrator/__tests__/inspection.test.ts', {}, 'grant', /^review-grant: .*cannot be read/],
   ['a new test in the code folder, not written yet', T(), 'plugin/scripts/orchestrator/x.test.ts', { existsAtBase: () => false }, 'grant', /new file in the code folder/],
   ['a doc in a protected folder', T(), 'docs/queue/inspection.md', { protectedPaths: WIDE }, 'grant', /a doc/],
   ['a usage or help text', T(), 'plugin/scripts/orchestrator/lib/helpText.js', {}, 'grant', /usage or help/],
@@ -80,11 +80,12 @@ const ROWS: Row[] = [
   ['a red team test outside a protected path', T(), 'tests/orchestrator/__tests__/redteam/x.test.ts', {}, 'grant', /not protected/],
   // ask: the short hard list
   ['the hook guard without the owner\'s approval', T({ mission: 'Make plugin/scripts/orchestrator/hook-push-guard.mjs fail closed.' }), 'plugin/scripts/orchestrator/hook-push-guard.mjs', {}, 'ask', /guard, hook, permission or settings core/],
-  ['an owner-approved task, a guard its mission does not name', OWNER_GUARD, 'plugin/scripts/orchestrator/hook-write-guard.mjs', {}, 'ask', /guard/],
+  ['an owner-approved task, the push guard its mission does not name', T({ ...OWNER_GUARD, mission: 'Make the board faster.' }), 'plugin/scripts/orchestrator/hook-push-guard.mjs', {}, 'ask', /guard/],
+  ['GRANT-AUTO-3: another guard, not named', OWNER_GUARD, 'plugin/scripts/orchestrator/hook-write-guard.mjs', {}, 'grant', /^review-grant: the guard/],
   ['the push guard module', T(), 'plugin/scripts/orchestrator/lib/pushGuard.js', {}, 'ask', /grant, guard, merge or config rules/],
   ['approvalAsk.js', T(), 'plugin/scripts/orchestrator/lib/approvalAsk.js', {}, 'ask', /rules/],
   ['SPLIT-APPROVAL-1: a module in lib/approval/ (the approval code behind approvalAsk.js)', T(), 'plugin/scripts/orchestrator/lib/approval/ownerLine.js', {}, 'ask', /rules/],
-  ['PERM-10: permissionRules.js', T({ mission: 'Change lib/permissionRules.js.' }), 'plugin/scripts/orchestrator/lib/permissionRules.js', {}, 'ask', /settings or permission/],
+  ['PERM-10: permissionRules.js', T({ mission: 'Change lib/permissionRules.js.' }), 'plugin/scripts/orchestrator/lib/permissionRules.js', {}, 'grant', /^review-grant: a settings or permission/],
   ['hooks.json', T(), 'plugin/hooks/hooks.json', {}, 'ask', /settings or permission/],
   ['.claude/settings.json', T(), '.claude/settings.json', {}, 'ask', /settings or permission/],
   ['plugin/settings.json (not protected by itself)', T(), 'plugin/settings.json', {}, 'ask', /settings or permission/],
@@ -94,12 +95,13 @@ const ROWS: Row[] = [
   ['the queue config', T(), 'queue.config.json', {}, 'ask', /queue config/],
   ['a manifest', T(), 'package.json', {}, 'ask', /manifest/],
   ['a test config', T(), 'vitest.config.mjs', {}, 'ask', /config/],
-  ['a red team test inside the code folder', T(), 'plugin/scripts/orchestrator/__tests__/redteam/x.test.ts', {}, 'ask', /red team/],
+  ['a red team test inside the code folder', T(), 'plugin/scripts/orchestrator/__tests__/redteam/x.test.ts', {}, 'grant', /^review-grant: a red team/],
   ['the project catalog', T(), 'docs/queue/catalog/D-1.md', {}, 'ask', /catalog/],
   ['a CLAUDE.md in the code folder', T(), 'plugin/scripts/orchestrator/lib/CLAUDE.md', { existsAtBase: () => false }, 'ask', /CLAUDE\.md/],
   ['a folder entry', T(), 'plugin/', {}, 'ask', /folder/],
   ['merge.autoAgreed off', T(), 'plugin/scripts/orchestrator/cli/doctorRepo.mjs', { config: { merge: { autoAgreed: false } } }, 'ask', /autoAgreed off/],
-  ['a protected file the task has nothing to do with', T(), 'apps/x.js', { protectedPaths: ['apps/'] }, 'ask', /does not name/],
+  ['a protected source file the task has nothing to do with', T(), 'apps/x.js', { protectedPaths: ['apps/'] }, 'grant', /^review-grant: .*does not name/],
+  ['a protected file that is no source, test or doc', T(), 'apps/x.json', { protectedPaths: ['apps/'] }, 'ask', /does not name/],
   // review round 2
   ['M1: added_by "owner" in the JSON is no owner approval (hooks.json named)', SELF_CLAIMED, 'plugin/hooks/hooks.json', {}, 'ask', /settings or permission/],
   ['M1: approved_by "owner" without the approve record is none either', T({ approved_by: 'owner', mission: 'Tidy plugin/hooks/hooks.json.' }), 'plugin/hooks/hooks.json', {}, 'ask', /settings or permission/],
@@ -109,13 +111,13 @@ const ROWS: Row[] = [
   ['a protected file the mission names only to forbid it', T({ mission: 'Fix the board. Do not touch apps/x.js.' }), 'apps/x.js', { protectedPaths: ['apps/'] }, 'ask', /does not name/],
   ['M2: a proposal gets no protected file before the owner approves it', T({ status: 'proposed' }), 'plugin/scripts/orchestrator/cli/doctorRepo.mjs', {}, 'ask', /proposal/],
   ['M2: a proposal still gets a free file', T({ status: 'proposed' }), 'src/app.js', {}, 'grant', /not protected/],
-  // without-project-RV1 (GRANT-FILTER-1 review L1/L2): the code that runs or reads the gates and reviews is hard
-  ['the quick gate', T(), 'plugin/scripts/orchestrator/lib/quickGate.js', {}, 'ask', /gates and reviews/],
-  ['the test-weakening check', T(), 'plugin/scripts/orchestrator/lib/testWeakening.js', {}, 'ask', /gates and reviews/],
-  ['the review signals', T(), 'plugin/scripts/orchestrator/lib/reviewSignals.js', {}, 'ask', /gates and reviews/],
-  ['gates.mjs', T(), 'plugin/scripts/orchestrator/gates.mjs', {}, 'ask', /gates and reviews/],
-  ['the merge checks', T(), 'plugin/scripts/orchestrator/cli/merge/mergeChecks.mjs', {}, 'ask', /gates and reviews/],
-  ['scripts/test-changed.mjs when scripts/ is protected', T(), 'scripts/test-changed.mjs', { protectedPaths: WIDE }, 'ask', /gates and reviews/],
+  // without-project-RV1: the code that runs or reads the gates and reviews; GRANT-AUTO-3: a reviewer checks it
+  ['the quick gate', T(), 'plugin/scripts/orchestrator/lib/quickGate.js', {}, 'grant', /^review-grant: .*gates and reviews/],
+  ['the test-weakening check', T(), 'plugin/scripts/orchestrator/lib/testWeakening.js', {}, 'grant', /^review-grant: .*gates and reviews/],
+  ['the review signals', T(), 'plugin/scripts/orchestrator/lib/reviewSignals.js', {}, 'grant', /^review-grant: .*gates and reviews/],
+  ['gates.mjs', T(), 'plugin/scripts/orchestrator/gates.mjs', {}, 'grant', /^review-grant: .*gates and reviews/],
+  ['the merge checks', T(), 'plugin/scripts/orchestrator/cli/merge/mergeChecks.mjs', {}, 'grant', /^review-grant: .*gates and reviews/],
+  ['scripts/test-changed.mjs when scripts/ is protected', T(), 'scripts/test-changed.mjs', { protectedPaths: WIDE }, 'grant', /^review-grant: .*gates and reviews/],
   ['the shipped CI template', T(), 'plugin/templates/ci-github.yml', { protectedPaths: WIDE }, 'ask', /gates and reviews/],
   ['L2 parser differential: apps/x.json named, apps/x.js only forbidden', T({ mission: 'Edit apps/x.json. Do not touch apps/x.js.' }), 'apps/x.js', { protectedPaths: ['apps/'] }, 'ask', /does not name/],
   ['apps/x.js named, apps/x.json only forbidden: x.js is still named', T({ mission: 'Edit apps/x.js. Do not touch apps/x.json.' }), 'apps/x.js', { protectedPaths: ['apps/'] }, 'grant', /named in the mission/],
@@ -300,9 +302,9 @@ describe('GRANT-FOLLOW-1: the matching test of an owned source file and the own 
     // A bare protected name on the hard list: asked.
     const hard = GD.grantDecision(F(), 'tests/orchestrator/lib/__tests__/inspectionRows.test.ts', { protectedPaths: [...STANDARD, 'inspectionRows.test.ts'] });
     expect(hard).toMatchObject({ decision: 'ask', rule: 'hard' });
-    // A protected red team folder: asked.
+    // A protected red team folder: a reviewer checks it (GRANT-AUTO-3).
     const rt = GD.grantDecision(F(), 'tests/redteam/inspectionRows.test.ts', { protectedPaths: [...STANDARD, 'tests/'] });
-    expect(rt).toMatchObject({ decision: 'ask', rule: 'hard' });
+    expect(rt).toMatchObject({ decision: 'grant', rule: 'review-grant' });
     // A protected tests/ folder: the follow-on rule leaves it to the rules before (never rule follow-on).
     const prot = GD.grantDecision(F(), 'tests/orchestrator/lib/__tests__/inspectionRows.test.ts', { protectedPaths: [...STANDARD, 'tests/'] });
     expect(prot.rule).not.toBe('follow-on');
@@ -476,15 +478,20 @@ describe('OWNED-FILES-AUTO-1: tests that import an owned file, and the files nev
     ['a guard test the registry runs', 'src/__tests__/limits.test.ts', /guard registry/],
     ['a guard test the registry names as a fixture', 'src/__tests__/fixed.test.ts', /guard registry/],
   ];
-  it.each(NEVER)('%s that imports an owned file is not granted', (_label, p, why) => {
+  it.each(NEVER)('%s that imports an owned file is not granted for that import', (_label, p, why) => {
     const read = files({ [p]: "import { rows } from '../rows';\nimport { more } from '@/rows';\n" });
     expect(GD.importedOwned(t(), p, { readText: read })).toBe('src/rows.ts');
     expect(GD.neverAutoReason(p, { readText: read })).toMatch(why);
     expect(GD.isAutoGrant(decide(p, read))).toBe(false);
-    // In a protected folder the owner is asked, also when the mission names it.
+    // In a protected folder the owner is asked; a guard test is a review-grant. Named in the mission, an auth or RLS file
+    // is a review-grant too, and a migration still asks.
     const named = t({ mission: `Change ${p}.` });
     const wide = { protectedPaths: [...STANDARD, 'src/', 'tests/', 'db/'] };
-    expect(decide(p, read, wide, named)).toMatchObject({ decision: 'ask', rule: /migrations/.test(p) ? 'hard' : 'never-auto' });
+    const guard = /guard/.test(why.source);
+    const migration = /migrations/.test(p);
+    expect(decide(p, read, wide)).toMatchObject(guard ? { decision: 'grant', rule: 'review-grant' } : { decision: 'ask', rule: migration ? 'hard' : 'never-auto' });
+    expect(decide(p, read, wide, named)).toMatchObject(migration ? { decision: 'ask', rule: 'hard' } : { decision: 'grant', rule: 'review-grant' });
+    expect(decide(p, read, wide, t({ mission: `Fix the rows. Do not touch ${p}.` })).decision).toBe('ask');
     expect(decide(p, read, wide, { ...named, approved_by: 'owner', approved: '2026-12-22T00:00:00.000Z' })).toMatchObject({ decision: 'grant', rule: 'owner-approved' });
   });
 
@@ -532,7 +539,7 @@ describe('OWNED-FILES-AUTO-1: tests that import an owned file, and the files nev
     for (const p of [P, 'src/__tests__/helpers/seed.ts']) {
       // As before the rule: a free file is a plain add, never refused.
       expect(decide(p, read)).toMatchObject({ decision: 'grant', rule: 'free' });
-      expect(decide(p, read, { protectedPaths: [...STANDARD, 'src/'] })).toMatchObject({ decision: 'ask', rule: 'never-auto' });
+      expect(decide(p, read, { protectedPaths: [...STANDARD, 'src/'] })).toMatchObject({ decision: 'grant', rule: 'review-grant' });
     }
   });
 
@@ -593,7 +600,9 @@ describe('OWNED-FILES-AUTO-1: tests that import an owned file, and the files nev
     const read = files({ [p]: text });
     expect(GD.neverAutoFor(task, p, { config, readText: read })).toMatch(/auth or RLS|migration/);
     expect(decide(p, read, { config }, task)).toMatchObject({ decision: 'grant', rule: 'free' });
-    expect(decide(p, read, { config, protectedPaths: [...STANDARD, 'tests/'] }, task)).toMatchObject({ decision: 'ask', rule: 'never-auto' });
+    // Protected: a test with an auth name is asked, one with a neutral name is a review-grant (GRANT-AUTO-3).
+    const wide = decide(p, read, { config, protectedPaths: [...STANDARD, 'tests/'] }, task);
+    expect(wide).toMatchObject(p.includes('auth') ? { decision: 'ask', rule: 'never-auto' } : { decision: 'grant', rule: 'review-grant' });
   });
 
   it('a test in the project\'s own migrations.folder is a migration', () => {
@@ -670,6 +679,191 @@ describe('OWNED-FILES-AUTO-1: tests that import an owned file, and the files nev
 
   it('the own changelog fragment stays a grant for a task with an auth word in its id', () => {
     expect(decide('changelog.d/AUTH-1.md', files(), {}, t({ id: 'AUTH-1' }))).toMatchObject({ decision: 'grant', rule: 'follow-on' });
+  });
+});
+
+describe('GRANT-AUTO-3: agreed work gets every source file, a reviewer checks it; real harm still asks', () => {
+  const O = 'plugin/scripts/orchestrator';
+  const ctx = { protectedPaths: STANDARD, config: {}, readText: PLAIN };
+  // A mission that names none of the files.
+  const A = (extra: Task = {}) => T({ id: 'GA-1', mission: 'Fix the reported findings.', owned_files: ['src/a.js'], ...extra });
+
+  // The 23 files the owner had to grant on 22.12 (merge-track.mjs twice).
+  const REPLAY = [
+    `${O}/cli/run.mjs`, `${O}/cli/doctor.mjs`, `${O}/lib/approval/shellWrites.js`, `${O}/lib/clientPresence.js`, 'plugin/skills/pick/SKILL.md',
+    'tests/orchestrator/lib/__tests__/queueClient.test.ts', 'tests/orchestrator/lib/__tests__/shellWrites.test.ts', 'tests/orchestrator/lib/__tests__/clientPresence.test.ts',
+    `${O}/merge-track.mjs`, `${O}/merge-track.mjs`, 'eslint-rules/no-raw-git-init-in-tests.test.mjs', 'eslint-rules/client-for-host.mjs',
+    `${O}/lib/writeGuard.js`, `${O}/lib/queueConfig.js`, `${O}/lib/settingsAdvise.js`, `${O}/lib/secretReads.js`, `${O}/hook-read-guard.mjs`,
+    `${O}/hook-push-guard.mjs`, 'tests/orchestrator/lib/__tests__/settingsRegistry.test.ts', `${O}/gates.mjs`, `${O}/hook-context.mjs`,
+    `${O}/cli/merge/afterMerge.mjs`, `${O}/lib/settingsRegistry.js`,
+  ];
+  const ASKS = [`${O}/lib/approval/shellWrites.js`, `${O}/hook-push-guard.mjs`];
+  /** The guard registry as this repo has it: cli/run.mjs is a registered guard script. */
+  const REGISTERED = (p: string) => (p === '.ravenseat/guards.json' ? JSON.stringify({ guards: [{ id: 'G-1', command: `node ${O}/cli/run.mjs --check` }] }) : PLAIN(p));
+
+  it('acceptance 1: of the 23 replay files only shellWrites.js and the push guard hook ask', () => {
+    expect(REPLAY).toHaveLength(23);
+    const by = (decision: string) => REPLAY.filter((p) => GD.grantDecision(A(), p, { ...ctx, readText: REGISTERED }).decision === decision);
+    expect(by('ask')).toEqual(ASKS);
+    expect(by('grant')).toHaveLength(21);
+  });
+
+  // The paths the released rules (origin/main grantDecision.test.ts) grant to agreed work, plus the guard script.
+  it.each([
+    ['src/app.js', {}],
+    [`${O}/lib/newThing.js`, { existsAtBase: () => false }],
+    [`${O}/cli/inspection.mjs`, {}],
+    [`${O}/__tests__/inspection.test.ts`, {}],
+    [`${O}/__tests__/inspection.test.ts`, { readText: () => null }],
+    ['docs/queue/inspection.md', { protectedPaths: WIDE }],
+    [`${O}/lib/helpText.js`, {}],
+    ['plugin/CHANGELOG.md', { protectedPaths: WIDE }],
+    [`${O}/lib/inspectionCells.js`, {}],
+    [`${O}/cli/doctorRepo.mjs`, {}],
+    ['scripts/orchestrator/lib/rows.js', {}],
+    ['tests/orchestrator/__tests__/redteam/x.test.ts', {}],
+    ['tests/guards/rowCount.test.mjs', { protectedPaths: [...STANDARD, 'tests/'] }],
+    [`${O}/cli/run.mjs`, { readText: REGISTERED }],
+    // KS-S71: a TypeScript guard run by its built .js name is a guard script too, so a review-grant.
+    ['plugin/scripts/check-rows.ts', { readText: (p: string) => (p === '.ravenseat/guards.json' ? JSON.stringify({ guards: [{ id: 'G-2', command: 'node dist/check-rows.js' }] }) : PLAIN(p)) }],
+  ] as [string, Record<string, unknown>][])('acceptance 2: %s, granted by the released rules, never asks', (p, more) => {
+    expect(GD.grantDecision(T(), p, { ...ctx, ...more }).decision).toBe('grant');
+  });
+
+  it.each([
+    ['a secret', 'config/secrets.json'],
+    ['an env file', '.env'],
+    ['settings.json', '.claude/settings.json'],
+    ['the queue config', 'queue.config.json'],
+    ['a CI file', '.github/workflows/ci.yml'],
+    ['the shipped CI template', 'plugin/templates/ci-github.yml'],
+    ['a migration', 'supabase/migrations/001_x.sql'],
+    ['an auth file', `${O}/lib/authSession.js`],
+    ['an RLS file', `${O}/lib/rlsPolicies.js`],
+    ['the push guard', `${O}/lib/pushGuard.js`],
+    ['the push guard fallback', `${O}/lib/pushGuardFallback.js`],
+    ['the push guard hook', `${O}/hook-push-guard.mjs`],
+    ['the approval code', `${O}/lib/approval/ownerLine.js`],
+    ['the approval facade', `${O}/lib/approvalAsk.js`],
+    ['the grant rules', `${O}/lib/grantDecision.js`],
+    ['the grant setting', `${O}/lib/autoAgreed.js`],
+    ['the add rules', `${O}/lib/ownedFilesAdd.js`],
+    ['an agent in .claude/', '.claude/agents/x.md'],
+    ['a script in .husky/', '.husky/pre.sh'],
+  ])('acceptance 3: %s asks when the mission does not name it', (_label, p) => {
+    const wide = { ...ctx, protectedPaths: [...STANDARD, 'plugin/'] };
+    expect(GD.grantDecision(A(), p, wide).decision).toBe('ask');
+    // Next to an owned file, and named by a task the owner did not approve: still asked, but an auth or RLS file it names
+    // is a review-grant.
+    const near = { owned_files: [`${p.slice(0, p.lastIndexOf('/') + 1)}near.js`] };
+    expect(GD.grantDecision(A(near), p, wide).decision).toBe('ask');
+    const reviewed = /^an (auth|RLS) file/.test(_label);
+    expect(GD.grantDecision(A({ mission: `Change ${p}.`, ...near }), p, wide)).toMatchObject(reviewed ? { decision: 'grant', rule: 'review-grant' } : { decision: 'ask' });
+    if (p.includes('/')) {
+      const owner = A({ mission: `Change ${p}.`, approved_by: 'owner', approved: '2026-12-22T00:00:00.000Z' });
+      expect(GD.grantDecision(owner, p, wide)).toMatchObject({ decision: 'grant', rule: 'owner-approved' });
+    }
+  });
+
+  const GUARD = `${O}/hook-write-guard.mjs`;
+  it('the reason starts with review-grant, reads back from the remark and is logged as an automatic grant', () => {
+    const d = GD.grantDecision(A(), GUARD, ctx);
+    expect(d).toMatchObject({ decision: 'grant', rule: 'review-grant' });
+    expect(GD.isAutoGrant(d)).toBe(true);
+    const remark = OFA.grantedRemark([{ path: GUARD, reason: d.reason }]);
+    expect(GD.reviewGrants(A({ remarks: [remark, remark] }), [])).toEqual([{ path: GUARD, reason: d.reason }]);
+  });
+
+  it.each([
+    ['a proposal', A({ status: 'proposed' }), {}],
+    ['merge.autoAgreed off', A(), { config: { merge: { autoAgreed: false } } }],
+    ['a mission that forbids the file', A({ mission: `Fix the board. Do not touch ${GUARD}.` }), {}],
+    ['no mission', A({ mission: '' }), {}],
+    ['a mission file that cannot be read', A({ mission: 'plans/gone.md' }), { readMission: () => null }],
+    ['a mission file that forbids the file', A({ mission: 'plans/m.md' }), { readMission: () => `Fix it.\nDo not touch ${GUARD}.` }],
+    ['a guard registry that cannot be read', A(), { readText: (p: string) => (p === '.ravenseat/guards.json' ? '{ broken' : PLAIN(p)) }],
+    ['a path that leads outside the repo', A(), { realPath: () => null }],
+    ['a link to a file that still asks', A(), { realPath: (p: string) => (p === GUARD ? `${O}/lib/pushGuard.js` : p) }],
+    ['a link on a branch that is not checked out here', A(), { realPath: (p: string, o?: { branch?: boolean }) => (o?.branch ? null : p) }],
+  ] as [string, Task, Record<string, unknown>][])('no review-grant: %s', (_label, task, more) => {
+    expect(GD.grantDecision(task, GUARD, { ...ctx, ...more }).decision).toBe('ask');
+  });
+
+  // A ban counts for the bare name and for each folder above the file; the last column is what the rule says.
+  it.each([
+    ['its bare name', 'Do not touch hook-write-guard.mjs.', 'ask'],
+    ['its bare name in backticks', 'Do not touch `hook-write-guard.mjs`.', 'ask'],
+    ['its folder', `Do not touch ${O}/.`, 'ask'],
+    ['its folder without the last slash', `Do not touch ${O}.`, 'ask'],
+    ['the top folder', 'Do not touch plugin/.', 'ask'],
+    ['the end of its folder', 'Do not touch scripts/orchestrator/.', 'ask'],
+    ['its folder as a glob', `Do not touch ${O}/**.`, 'ask'],
+    ['a glob on its name', 'Do not touch hook-*.mjs.', 'ask'],
+    ['the folder by a word', 'Do not touch the orchestrator folder.', 'ask'],
+    ['its folder in a list', 'Do not touch docs/, tests/ or plugin/scripts/.', 'ask'],
+    ['its bare name, and a bare use of the same name', 'Fix hook-write-guard.mjs. Do not touch hook-write-guard.mjs.', 'ask'],
+    ['its folder, but the mission names this very path', `Change ${GUARD}. Do not touch plugin/.`, 'grant'],
+    ['another file name', 'Do not touch hook-read-guard.mjs.', 'grant'],
+    ['another folder', 'Do not touch docs/ or lib/approval/.', 'grant'],
+    ['a longer folder name', 'Do not touch plugin2/ or myscripts/orchestrator/.', 'grant'],
+    ['only what is outside its folder', 'Do not edit files outside plugin/.', 'grant'],
+    ['a plain word that is a folder name too', 'Do not touch the orchestrator.', 'grant'],
+    ['nothing: the folder is only named', 'Look at plugin/ and hook-write-guard.mjs.', 'grant'],
+  ])('a ban on %s', (_label, text, decision) => {
+    expect(GD.grantDecision(A({ mission: `Fix the board. ${text}` }), GUARD, ctx).decision).toBe(decision);
+    // The same words in a mission file and in a bonus line.
+    expect(GD.grantDecision(A({ mission: 'plans/m.md' }), GUARD, { ...ctx, readMission: () => `Fix the board.\n${text}` }).decision).toBe(decision);
+    expect(GD.grantDecision(A({ bonus: [{ text }] }), GUARD, ctx).decision).toBe(decision);
+  });
+
+  it('an auth file the mission names is a review-grant, unless its folder is banned; receive names it', () => {
+    const auth = `${O}/lib/authSession.js`;
+    const wide = { ...ctx, protectedPaths: [...STANDARD, 'plugin/'] };
+    const t = A({ mission: `Change ${auth}.` });
+    const d = GD.grantDecision(t, auth, wide);
+    expect(d).toMatchObject({ decision: 'grant', rule: 'review-grant' });
+    const grants = GD.reviewGrants({ ...t, remarks: [OFA.grantedRemark([{ path: auth, reason: d.reason }])] }, []);
+    expect(grants).toEqual([{ path: auth, reason: d.reason }]);
+    expect(GD.reviewGrantBrief(grants)).toMatch(/authSession\.js\. For each file, say if the change weakens .* an access rule/);
+    expect(GD.grantDecision(A({ mission: 'Change authSession.js. Do not touch lib/.' }), auth, wide).decision).toBe('ask');
+  });
+
+  it('a mission file that can be read grants, and a file another active task holds stays refused', () => {
+    expect(GD.grantDecision(A({ mission: 'plans/m.md' }), GUARD, { ...ctx, readMission: () => 'Fix the findings.' }).decision).toBe('grant');
+    const tasks = [{ id: 'B-1', status: 'running', owned_files: [GUARD] }];
+    expect(GD.grantDecision(A(), GUARD, { ...ctx, tasks })).toMatchObject({ decision: 'refuse', rule: 'other-task' });
+  });
+
+  it('repoRealPath: a plain path is itself, a folder link gives the real path, one out of the repo gives null', () => {
+    const root = path.join(emptyProject, 'links');
+    const out = path.join(emptyProject, 'outside');
+    fs.mkdirSync(path.join(root, 'lib', 'approval'), { recursive: true });
+    fs.mkdirSync(out, { recursive: true });
+    fs.symlinkSync(path.join(root, 'lib', 'approval'), path.join(root, 'lib', 'easy'), 'junction');
+    fs.symlinkSync(out, path.join(root, 'lib', 'away'), 'junction');
+    const roots = { main: root, tree: root };
+    const real = GD.repoRealPath(null, { roots });
+    expect(real('lib/new.js')).toBe('lib/new.js');
+    expect(real('lib/easy/x.js')).toBe('lib/approval/x.js');
+    expect(real('lib/away/x.js')).toBeNull();
+    // On the task's own branch, not checked out here: a link (120000) or a submodule (160000) on the way is unknown.
+    const onBranch = (modes: string) => GD.repoRealPath({ branch: 'queue/GA-1' }, { roots, lsTree: () => modes })('lib/new.js', { branch: true });
+    expect(onBranch('040000 tree aa\tlib\x00100644 blob bb\tlib/new.js\0')).toBe('lib/new.js');
+    expect(onBranch('040000 tree aa\tlib\x00120000 blob bb\tlib/new.js\0')).toBeNull();
+    expect(onBranch('120000 blob bb\tlib/other.js\x00')).toBe('lib/new.js');
+    expect(GD.repoRealPath({ branch: 'queue/GA-1' }, { roots, lsTree: () => { throw new Error('git'); } })('lib/new.js', { branch: true })).toBeNull();
+  });
+
+  it('receive: the changed files the rule grants now count too, and the brief names the files and the tests', () => {
+    const t = A({ status: 'review' });
+    const grants = GD.reviewGrants(t, [GUARD, 'src/a.js', `${O}/cli/doctorRepo.mjs`, 'eslint-rules/x.test.mjs'], { protectedPaths: STANDARD, autoGrant: AA.grantFor(t, { ...ctx }) });
+    expect(grants.map((g: { path: string }) => g.path)).toEqual([GUARD, 'eslint-rules/x.test.mjs']);
+    const brief = GD.reviewGrantBrief(grants);
+    expect(brief).toContain(GUARD);
+    expect(brief).toMatch(/In the test files \(eslint-rules\/x\.test\.mjs\), compare the removed and changed assertions, and say if the test was bent/);
+    expect(GD.reviewGrantBrief([grants[0]])).not.toContain('assertions');
+    expect(GD.reviewGrantBrief([])).toBeNull();
+    expect(GD.reviewGrantBrief(null)).toMatch(/could not name them. Read the whole diff/);
   });
 });
 

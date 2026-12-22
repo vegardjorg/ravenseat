@@ -34,6 +34,14 @@ const QA = require('../../../../plugin/scripts/orchestrator/lib/questionActions.
   ACTION_MAX_FILES: number;
 };
 
+// GRANT-AUTO-3: a pure file question in another category went to the owner as a product or architecture choice.
+it('the mission brief tells a track to ask for refused files in the category technical, with an action', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { missionAddendum } = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/mission.js') as { missionAddendum: () => { template: { GUARDS: string } } };
+  const text = missionAddendum().template.GUARDS.replace(/\s+/g, ' ');
+  expect(text).toContain('Need a file: `--add-files` first, ask only for the refused (`--category technical --action`).');
+});
+
 // KS-S61 (review of RESOLVE-GRANT-APPLY-1, reviewer-tests L2): the FILE GRANT text and choice patterns (GRANT_TEXT,
 // GRANT_CHOICE in lib/questionActions.js) on the shapes their branches name, pure.
 describe('grantOfText and grantChoice: the edges of the FILE GRANT patterns', () => {
@@ -177,6 +185,137 @@ describe('questionActions: the pure rules', () => {
     expect(r.add).toEqual(['src/b.js']);
     expect(r.refused.map((x) => x.path)).toEqual(['src/c.js', 'nav.js']);
     expect(queue.tasks[0].owned_files).toEqual(['src/a.js', 'src/b.js']);
+  });
+});
+
+// GRANT-AUTO-3: a track's file grant goes through the grant rules before the owner is asked.
+describe('settleGrants: only the files the rules do not grant reach the owner', () => {
+  type Settled = { granted: { task: string; add: string[]; auto: { path: string; reason: string }[] }[]; dropped: string[] };
+  const { settleGrants, settledLines } = QA as unknown as {
+    settleGrants: (q: Queue, ids: string[], o: Record<string, unknown>) => Settled;
+    settledLines: (s: Settled) => string[];
+  };
+  // An addFilesPlan answer: src/b.js is a review-grant, src/free.js a plain one, the rest is asked or refused.
+  const plan = (o: Task, files: string[]) => {
+    const already = files.filter((p) => o.owned_files?.includes(p));
+    const add = files.filter((p) => !already.includes(p) && ['src/b.js', 'src/free.js'].includes(p));
+    return { error: null, add, already, granted: add.filter((p) => p === 'src/b.js').map((p) => ({ path: p, reason: 'review-grant: a guard' })) };
+  };
+  const QID = 'Q-OF1-FILES';
+  const withFiles = (addFiles: string[], extra: Record<string, unknown> = {}) => ({
+    ...baseQueue(),
+    question: { [QID]: card({ actions: { 'Add both files': { task: 'OF-1', addFiles } }, ...extra }) },
+  });
+  const decide = () => ({ decision: 'grant' });
+  const settle = (queue: Queue, o: Record<string, unknown> = {}) => settleGrants(queue, [QID], { taskIds: ['OF-1'], decide, plan, now: '2026-12-22T00:00:00.000Z', ...o });
+
+  it('acceptance 5: a pure file question keeps only the asked and refused files, and the granted ones are recorded', () => {
+    const queue = withFiles(['src/b.js', 'src/free.js', 'src/d.js', 'src/c.js']);
+    const r = settle(queue);
+    expect(r).toEqual({ granted: [{ task: 'OF-1', add: ['src/b.js', 'src/free.js'], auto: [{ path: 'src/b.js', reason: 'review-grant: a guard' }] }], dropped: [] });
+    expect(queue.question?.[QID].actions).toEqual({ 'Add both files': { task: 'OF-1', addFiles: ['src/d.js', 'src/c.js'] } });
+    expect(queue.question?.[QID].context).toMatch(/Granted by the rules already, not part of this question: src\/b\.js, src\/free\.js\.$/);
+    expect(queue.tasks[0].owned_files).toEqual(['src/a.js', 'src/b.js', 'src/free.js']);
+    expect(queue.tasks[0].remarks).toEqual([
+      expect.stringMatching(/^2026-12-22T00:00:00\.000Z files added during the track: src\/b\.js, src\/free\.js/),
+      expect.stringMatching(/files auto-granted \(during the track, by auto-grant\): src\/b\.js \[review-grant: a guard\]/),
+    ]);
+  });
+
+  // The real add plan and the real grant rules: none of these paths is protected, so the add alone would take each one.
+  it.each(['config/secrets.yml', 'config/credentials.yml', 'config/settings.json', 'config/settings.local.json', 'tools/hooks.json'])(
+    'a file the grant rules ask for stays in the question, also when it is unprotected and the add takes it: %s',
+    (file) => {
+      /* eslint-disable @typescript-eslint/no-require-imports */
+      const { grantDecision } = require('../../../../plugin/scripts/orchestrator/lib/grantDecision.js');
+      const { addFilesPlan } = require('../../../../plugin/scripts/orchestrator/lib/ownedFilesAdd.js');
+      /* eslint-enable @typescript-eslint/no-require-imports */
+      const queue = withFiles([file, 'src/free.js']);
+      const ctx = { tasks: queue.tasks, protectedPaths: ['guards/'], config: {}, readText: () => '', realPath: (p: string) => p };
+      const added = (o: Task, files: string[]) => addFilesPlan(o, files, { ...ctx, isHotspot: () => false });
+      const r = settle(queue, { decide: (o: Task, p: string) => grantDecision(o, p, ctx), plan: added });
+      expect(r.granted).toEqual([{ task: 'OF-1', add: ['src/free.js'], auto: [] }]);
+      expect(r.dropped).toEqual([]);
+      expect(queue.question?.[QID].actions).toEqual({ 'Add both files': { task: 'OF-1', addFiles: [file] } });
+      expect(queue.tasks[0].owned_files).not.toContain(file);
+    },
+  );
+
+  it('acceptance 5: no file left, no question, and the track is told to go on', () => {
+    const queue = withFiles(['src/b.js', 'src/a.js']);
+    const r = settle(queue);
+    expect(r.dropped).toEqual([QID]);
+    expect(queue.question).toEqual({});
+    expect(settledLines(r).join('\n')).toMatch(/GRANTED: OF-1 owns src\/b\.js now[^\n]*\nNOT ASKED: Q-OF1-FILES is not registered.*Go on with the work\./);
+  });
+
+  it.each(['architecture', 'security', 'database', 'delete', 'product'])('acceptance 4: a question of category %s stays, also when every file is granted', (category) => {
+    const queue = withFiles(['src/b.js'], { category });
+    const r = settle(queue);
+    expect(r.dropped).toEqual([]);
+    expect(r.granted).toHaveLength(1);
+    expect(queue.question?.[QID]).toMatchObject({ category, choices: CHOICES, recommendation: 'Add both files' });
+    expect(queue.question?.[QID].actions).toBeUndefined();
+  });
+
+  it('a kept question whose text reads as a file grant keeps its action, so resolve can still take the pick', () => {
+    const queue = withFiles(['src/b.js'], { category: 'architecture', text: 'Grant src/b.js to OF-1?', choices: ['Grant the file', 'No'], actions: undefined });
+    settle(queue);
+    expect(QA.effectiveActions(queue.question?.[QID])).toEqual({ 'Grant the file': { task: 'OF-1', addFiles: ['src/b.js'] } });
+  });
+
+  it('the same file asked twice gives one grant and one record', () => {
+    const queue = withFiles(['src/b.js']);
+    queue.question!['Q-2'] = card({ actions: { 'Add both files': { task: 'OF-1', addFiles: ['src/b.js'] } } });
+    const o = { taskIds: ['OF-1'], decide, plan };
+    expect(settleGrants(queue, [QID, 'Q-2'], o).granted).toEqual([{ task: 'OF-1', add: ['src/b.js'], auto: [expect.objectContaining({ path: 'src/b.js' })] }]);
+    queue.question![QID] = card({ actions: { 'Add both files': { task: 'OF-1', addFiles: ['src/b.js'] } } });
+    expect(settleGrants(queue, [QID], o)).toEqual({ granted: [], dropped: [QID] });
+    expect(queue.tasks[0].remarks).toHaveLength(2);
+  });
+
+  it.each([
+    ['the grant record cannot be written', { record: () => { throw new Error('no record'); } }],
+    ['the add plan cannot be made', { plan: () => { throw new Error('no plan'); } }],
+    ['the rules cannot decide', { decide: () => { throw new Error('no rules'); } }],
+    ['no grant rules are given', { decide: undefined }],
+    ['the plan is refused as a whole', { plan: () => ({ error: 'OF-1 is done', add: [], already: [], granted: [] }) }],
+    ['the new file list is not valid', { ownershipErrors: () => ['a hotspot'] }],
+    ['the task is not the track\'s own', { taskIds: ['OTHER'] }],
+  ])('no grant and the normal question: %s', (_label, o) => {
+    const queue = withFiles(['src/b.js']);
+    const before = structuredClone(queue);
+    expect(settle(queue, o)).toEqual({ granted: [], dropped: [] });
+    expect(queue).toEqual(before);
+  });
+
+  it('a queue write that fails leaves neither the grant nor the question: both are in the one queue that is saved', () => {
+    const stored = JSON.stringify(baseQueue());
+    let disk = stored;
+    const edit = (fn: (q: Queue) => void, save: (text: string) => void) => {
+      const queue = JSON.parse(disk) as Queue;
+      fn(queue);
+      save(JSON.stringify(queue));
+    };
+    const ask = (queue: Queue) => {
+      queue.question![QID] = card({ actions: { 'Add both files': { task: 'OF-1', addFiles: ['src/b.js', 'src/d.js'] } } });
+      settle(queue);
+    };
+    expect(() => edit(ask, () => { throw new Error('ENOSPC'); })).toThrow('ENOSPC');
+    expect(disk).toBe(stored);
+    edit(ask, (text) => { disk = text; });
+    const saved = JSON.parse(disk) as Queue;
+    expect(saved.tasks[0].owned_files).toContain('src/b.js');
+    expect(saved.question?.[QID].actions).toEqual({ 'Add both files': { task: 'OF-1', addFiles: ['src/d.js'] } });
+  });
+
+  it('a question that was there before and that a task waits on is kept, an answered one is never touched', () => {
+    const waits = withFiles(['src/b.js']);
+    (waits.tasks[0] as Task & { waiting_on: string[] }).waiting_on = [QID];
+    expect(settle(waits, { isNew: () => false }).dropped).toEqual([]);
+    expect(waits.question?.[QID]).toBeTruthy();
+    const answered = { ...withFiles(['src/b.js']), resolved: [QID] };
+    expect(settle(answered)).toEqual({ granted: [], dropped: [] });
   });
 });
 

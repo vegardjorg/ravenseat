@@ -28,7 +28,10 @@ continuation does not). At `max_fix_rounds` (the task) or `maxFixRounds` (the co
 retrying by itself and asks the owner the usual way: it registers the owner question `<id>.fixcap<N>`, puts it in
 the task's `waiting_on` and opens the blocker `owner-question`, prints `FIX-ROUND CAP` and exits 8 (`receive` and
 `merge` pass the 8 on). `ravenseat resolve <id>.fixcap<N> --answer "…"` allows exactly one more round, and the answer is in
-its brief; the next one asks again. A higher cap: `ravenseat edit <id> --json '{"max_fix_rounds": 5}'`; giving up:
+its brief; the next one asks again. A yes you already gave is enough: for a task in review with an open finding, a
+file you grant (`edit <id> --add-files … --by owner`) or your answer to a question that names the finding also allows
+exactly one more round, without this question and below `errorRoute.hardCap`. A granted file counts for code and CI
+causes only: with an open architecture or security-design finding, your answer must name that finding. A higher cap: `ravenseat edit <id> --json '{"max_fix_rounds": 5}'`; giving up:
 `ravenseat set <id> cancelled`.
 
 **The fix-round plateau** (off by default since 17.12: every recorded plateau was a false alarm, and the cap above
@@ -63,7 +66,7 @@ reviewer's verdict against criteria the track could not change).
   locked as above. The prompt file `fill` wrote may still name the old values: `fill --ids <id>` writes it again.
 - **From inside a track worktree** (the cwd is on a `<branchPrefix><id>` branch, `queue/<id>` by default) the change
   is refused whatever `--by` says, before or after the start: `--by` is only a name, and a track can type it too.
-- **Adding files after the start:** `edit <id> --add-files a,b` adds free files (not a hotspot, not another active task's, not a guard or config file) also from the track's worktree; the owner adds the rest with `--by owner`. Logged as "files added during the track", which receive lists.
+- **Adding files after the start:** `edit <id> --add-files a,b` also works from the track's worktree, and it is the first thing to try. Agreed work gets nearly every file at once: free files, and the project's source, test and doc files, guards and hooks included. A hotspot or another active task's file is refused. These still wait for `--by owner`: folders, secret and env files, `settings*.json`, `hooks.json`, the queue config, CI, migrations, package and tool config, the push guard, `lib/approval/`, the grant rules, and an auth or RLS file the mission does not name. A guard or hook granted this way is checked by reviewer-security instead of you. Every grant is logged ("files added during the track", `files-auto-granted`) and listed at receive.
 - An edit that sets the same value again is not a change, and other fields in the same edit are not affected by the
   lock (an edit that touches a locked field stops as a whole).
 

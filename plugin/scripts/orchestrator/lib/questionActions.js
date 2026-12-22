@@ -24,7 +24,10 @@
 //     would leave a file of it unowned, so a grant is never closed with its files left out.
 //   - DECIDE-GRANT-1 (FR-166): so has a question whose recommended choice starts with "Add" or "Grant" and whose if_yes
 //     holds one `edit <task> --add-files <files> --by owner` command: exactly those files, for that task.
-// Pure: no file or process access. Tested in lib/__tests__/questionActions.test.ts.
+//   - GRANT-AUTO-3: a track's file grant goes through the grant rules first (settleGrants): a granted file is added at
+//     once and leaves the question, and a question about files alone with none left is not registered.
+// Pure: no file or process access (settleGrants gets the rules as `plan` and `decide`). Tested in
+// lib/__tests__/questionActions.test.ts.
 // =============================================================
 'use strict';
 
@@ -279,6 +282,106 @@ function applyAction(queue, act, { protectedPaths = [], isHotspot = () => false,
   return result;
 }
 
+/** GRANT-AUTO-3: the category of a question that is only about files; every other one holds a choice for the owner. */
+const FILES_ONLY = 'technical';
+/** GRANT-AUTO-3: the start of the context line that names the files the rules have granted. */
+const GRANTED_NOTE = 'Granted by the rules already, not part of this question:';
+/** The longest context a question may have (lib/logic/questions.js QUESTION_MAX_TEXT); a longer one gets no note. */
+const CONTEXT_MAX = 4000;
+
+/**
+ * GRANT-AUTO-3 (owner 22.12): before a track's question reaches the owner, every file of its file grants goes through
+ * the checks of `edit --add-files` (`plan`: cli/taskEdit.mjs trackFilesPlan) and the grant rules (`decide`:
+ * lib/grantDecision.js grantDecision), and stays in the question when either asks or refuses: the add takes an unprotected
+ * settings.json or secrets file without a question, and once the track asks about one the owner answers. A granted file
+ * is added to the task at once, with the same remarks, and leaves the question. A question that is only about files (FILES_ONLY) and has none left is taken out, so the owner is not asked. One in any other category holds a
+ * choice, so it always stays. Runs in the edit that registers the questions, so the grant and the question are saved
+ * together or not at all. When a task's grant cannot be recorded (a remark, an ownership error), that task gets
+ * nothing and its files stay in the question.
+ * @param {object} queue changed in place
+ * @param {string[]} ids the question ids just set
+ * @param {{ taskIds: string[], decide: (task: object, path: string) => { decision: string },
+ *   plan: (task: object, files: string[]) => { error: string|null, add: string[], already: string[], granted: { path: string, reason: string }[] },
+ *   ownershipErrors?: (o: object) => string[], isNew?: (qid: string) => boolean, now?: string,
+ *   record?: (granted: { path: string, reason: string }[]) => string }} o
+ *   taskIds: the track's own tasks (another task's files are never settled here); isNew: was the question registered by
+ *   this command? One that was there before and that a task waits on is kept, so nothing waits on a question that is gone.
+ * @returns {{ granted: { task: string, add: string[], auto: { path: string, reason: string }[] }[], dropped: string[] }}
+ */
+function settleGrants(queue, ids, { taskIds, decide, plan, ownershipErrors = () => [], isNew = () => true, now = new Date().toISOString(), record = OFA.grantedRemark }) {
+  const closed = new Set([...(queue.resolved ?? []), ...Object.keys(queue.resolutions ?? {})]);
+  const open = (ids ?? []).filter((qid) => isObject(queue.question?.[qid]) && !closed.has(qid));
+  const grantsOf = (qid) =>
+    Object.entries(effectiveActions(queue.question[qid]) ?? {}).filter(([, act]) => isObject(act) && taskIds.includes(act.task) && Array.isArray(act.addFiles));
+  const granted = [];
+  const settled = new Map();
+  for (const id of taskIds) {
+    const o = (queue.tasks ?? []).find((x) => x?.id === id);
+    const files = [...new Set(open.flatMap((qid) => grantsOf(qid).filter(([, act]) => act.task === id).flatMap(([, act]) => OFA.splitFiles(act.addFiles.join(',')))))];
+    if (!o || !files.length) continue;
+    try {
+      const { GRANT } = require('./grantDecision.js');
+      const { error, add, already, granted: auto } = plan(o, files.filter((p) => decide(o, p).decision === GRANT));
+      if (error) continue;
+      if (add.length) {
+        const owned_files = [...(o.owned_files ?? []), ...add];
+        const bad = ownershipErrors({ ...o, owned_files });
+        if (bad.length) continue;
+        const lines = [OFA.addedRemark(add), ...(auto.length ? [record(auto)] : [])];
+        o.remarks = [...(Array.isArray(o.remarks) ? o.remarks : []), ...lines.map((l) => `${now} ${l}`)];
+        o.owned_files = owned_files;
+        granted.push({ task: id, add, auto });
+      }
+      settled.set(id, new Set([...add, ...already]));
+    } catch {
+      // error-ignored: fails closed, a grant that cannot be decided or recorded gives nothing and the owner is asked
+    }
+  }
+  const dropped = open.filter((qid) => settleQuestion(queue, qid, grantsOf(qid), settled, isNew(qid)));
+  return { granted, dropped };
+}
+
+/** Takes the settled files out of one question (settleGrants). True when the question itself was taken out. */
+function settleQuestion(queue, qid, grants, settled, isNew) {
+  const q = queue.question[qid];
+  const gone = new Set();
+  const next = { ...effectiveActions(q) };
+  for (const [choice, act] of grants) {
+    const done = settled.get(act.task);
+    const files = OFA.splitFiles(act.addFiles.join(','));
+    const left = files.filter((p) => !done?.has(p));
+    for (const p of files) if (done?.has(p)) gone.add(p);
+    if (left.length === files.length) continue;
+    if (left.length) next[choice] = { ...act, addFiles: left };
+    else delete next[choice];
+  }
+  if (!gone.size) return false;
+  const waits = (queue.tasks ?? []).some((o) => [...(o?.waiting_on ?? []), ...(o?.merge_waiting_on ?? []), ...(o?.blocks ?? []).flatMap((b) => b?.registered ?? [])].includes(qid));
+  if (q.category === FILES_ONLY && !Object.keys(next).length && (isNew || !waits)) {
+    delete queue.question[qid];
+    return true;
+  }
+  // An option whose text still reads as a file grant keeps its action (the files are owned by now, so it adds nothing):
+  // without one, resolve refuses the pick (grantWithoutAction).
+  for (const [choice, act] of grants) if (!next[choice] && grantWithoutAction({ ...q, actions: next }, choice)) next[choice] = act;
+  if (Object.keys(next).length) q.actions = next;
+  else delete q.actions;
+  const context = [String(q.context ?? '').split(` ${GRANTED_NOTE}`)[0], `${GRANTED_NOTE} ${[...gone].join(', ')}.`].join(' ').trim();
+  if (context.length <= CONTEXT_MAX) q.context = context;
+  return false;
+}
+
+/** What `question` prints after settleGrants: the granted files, and for a question that is gone that the track goes on. */
+function settledLines({ granted, dropped }) {
+  const out = granted.map(
+    (g) =>
+      `GRANTED: ${g.task} owns ${g.add.join(', ')} now, without the owner (merge.autoAgreed; listed at receive)` +
+      `${g.auto.length ? `: ${g.auto.map((x) => `${x.path} (${x.reason})`).join(', ')}` : ''}.`,
+  );
+  for (const qid of dropped) out.push(`NOT ASKED: ${qid} is not registered, the rules grant every file in it. Go on with the work.`);
+  return out;
+}
+
 /**
  * AUTO-PARK-3: the one info line a FILE GRANT card shows (decide, the question list): which files go to which task, why
  * and the recommendation. Display only, no dialog: the one dialog is the owner's answer, which applies the grant.
@@ -391,6 +494,8 @@ module.exports = {
   actionText,
   choiceActionLines,
   applyAction,
+  settleGrants,
+  settledLines,
   resultLine,
   grantInfoLine,
 };

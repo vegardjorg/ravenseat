@@ -846,6 +846,30 @@ function grantContext() {
   };
 }
 
+/**
+ * GRANT-AUTO-3 (owner 22.12): files the task got as a review-grant (lib/grantDecision.js) were never the owner's yes, so
+ * reviewer-security checks them: it is added to `reviewerList`, or the entry that is there gets the reason. `readGrants`
+ * gives the grants; when it fails the reviewer is started all the same and told to read the whole diff.
+ * @param {{ type: string, reasons?: string[] }[]} reviewerList changed in place
+ * @param {() => { path: string, reason: string }[]} readGrants
+ * @returns {string|null} the brief for the package and the reviewer's prompt, or null when there is no review-grant
+ */
+export function reviewGrantReviewer(reviewerList, readGrants) {
+  let grants = null;
+  try {
+    grants = readGrants();
+  } catch {
+    grants = null; // error-ignored: fails closed, unknown grants start the reviewer on the whole diff
+  }
+  const brief = require('./lib/grantDecision.js').reviewGrantBrief(grants);
+  if (!brief) return null;
+  const reason = grants ? `files granted without the owner (review-grant): ${grants.map((g) => g.path).join(', ')}` : 'the files granted without the owner could not be read (review-grant)';
+  const there = reviewerList.find((x) => x.type === 'reviewer-security');
+  if (there) there.reasons = [...(there.reasons ?? []), reason];
+  else reviewerList.push({ type: 'reviewer-security', fixed: false, raised: true, reasons: [reason] });
+  return brief;
+}
+
 export function receivePackage({
   id, o0, scratch, branch, scope, folder, stat, diff, copy, skipped, trackReply, files, reportText, result, suspicious,
   assumptions, gateCheck, doneCheck, claims = [], pin, freshPackage = null,
@@ -940,6 +964,16 @@ export function receivePackage({
     missingControls: lightReasons,
     // The review signals (lib/reviewSignals.js) read what the whole track diff adds.
     diff,
+  });
+  // GRANT-AUTO-3: before the reviewers are listed, so the package, the prompts and the delta choice below know it.
+  const ownedProtected = require('./lib/mergeGuard.js').withPaths(CONFIG.protectedPaths);
+  const autoGrantOf = () =>
+    require('./lib/autoAgreed.js').on(CONFIG) ? require('./lib/autoAgreed.js').grantFor({ ...o0, branch }, { config: CONFIG, protectedPaths: ownedProtected, diff, ...grantContext() }) : null;
+  const changedText = gitLarge(['diff', '--name-only', '--no-renames', scope]);
+  const changedNames = String(changedText ?? '').split(/\r?\n/).filter(Boolean);
+  const grantBrief = reviewGrantReviewer(reviewerList, () => {
+    if (changedText == null) throw new Error('git could not list the changed files');
+    return require('./lib/grantDecision.js').reviewGrants(o0, changedNames, { tasks: read().tasks ?? [], protectedPaths: ownedProtected, autoGrant: autoGrantOf() });
   });
   const reviewers = reviewerList.map((x) => x.type);
   // LR-1 #3: the light review is on and its class matches, but nothing is missing: one line says why it was skipped (the
@@ -1160,7 +1194,6 @@ export function receivePackage({
   if (redBaseLine) console.log(redBaseLine);
   // Files another active task owns (lib/mergeGuard.js foreignOwners): the merge will stop on them, so say it now, while a
   // fix round is still cheap. A note, never a stop here.
-  const changedNames = String(gitLarge(['diff', '--name-only', '--no-renames', scope]) ?? '').split(/\r?\n/).filter(Boolean);
   const foreign = require('./lib/mergeGuard.js').foreignOwners(changedNames, o0, read().tasks ?? []);
   // Shared config (hotspots, lib/hotspots.js) the task has not agreed: the merge stops on it too.
   const HS = require('./lib/hotspots.js');
@@ -1189,7 +1222,6 @@ export function receivePackage({
     );
   // OF-1: the files added during the track, and one ready owner command for protected paths the task does not own.
   // AUTO-MERGE-1: merge.autoAgreed takes the track's own tests and mission files out of the owner question.
-  const ownedProtected = require('./lib/mergeGuard.js').withPaths(CONFIG.protectedPaths);
   // GRANT-TIER-1: a small text edit to an instruction or doc file the mission names (rule text-edit, from the diff) is
   // granted here, logged as an automatic grant; only what the rule leaves becomes the OWNER question below.
   for (const l of grantByRule(o0, changedNames, { diff, protectedPaths: ownedProtected, pin })) console.log(l);
@@ -1197,7 +1229,7 @@ export function receivePackage({
     tasks: read().tasks ?? [],
     protectedPaths: ownedProtected,
     cli: CLI,
-    autoGrant: require('./lib/autoAgreed.js').on(CONFIG) ? require('./lib/autoAgreed.js').grantFor({ ...o0, branch }, { config: CONFIG, protectedPaths: ownedProtected, diff, ...grantContext() }) : null,
+    autoGrant: autoGrantOf(),
   }))
     console.log(l);
   // The reuse and scope facts (lib/scopeNotes.js, bolk B1 of the scope drift plan): a name the base already defines, a
@@ -1271,6 +1303,7 @@ export function receivePackage({
       missionOverrides: L.missionOverrides(o0, read()),
     }),
   );
+  if (grantBrief) fs.appendFileSync(path.join(folder, '00-package.md'), `\n## Files granted without the owner\n\n${grantBrief}\n`);
   if (regression?.section?.length) fs.appendFileSync(path.join(folder, '00-package.md'), `${regression.section.join('\n')}\n`);
   fs.appendFileSync(path.join(folder, '00-package.md'), require('./lib/briefs.js').packageText(o0, { root: MAIN_TREE, queue: read() }));
   // The wiring spec (lib/wiringItems.js): the WIRE lines in track-result.md, the answer when the report has none. Untrusted
@@ -1289,7 +1322,7 @@ export function receivePackage({
   const prompts = reviewers.map((type) => {
     const file = path.join(folder, `reviewer-${type}.md`);
     const text = L.reviewerPrompt({ o: o0, queue: read(), type, folder, base: BASE, delta, door: doorOn, catchable, missionText, diff: delta ? packageDiff : null, custom: customReviewers.has(type) });
-    fs.writeFileSync(file, `${text}${binding ? `\n${binding}` : ''}\n`);
+    fs.writeFileSync(file, `${text}${grantBrief && type === 'reviewer-security' ? `\n${grantBrief}` : ''}${binding ? `\n${binding}` : ''}\n`);
     // The binding goes in the dispatch message too (receiveRecord): a reviewer started with a pointer message reads the
     // file through a tool, and only its first message is kept for the binding (fix round 1, H1).
     return { type, file, binding };

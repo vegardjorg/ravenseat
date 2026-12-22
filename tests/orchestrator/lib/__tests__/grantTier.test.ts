@@ -113,7 +113,7 @@ describe('the text-edit rule (grantDecision with ctx.diff)', () => {
   });
 });
 
-describe('acceptance 3: README.md, settings, hook, guard and red team files always ask', () => {
+describe('acceptance 3: README.md, settings, hook and push guard files always ask, never by the text-edit rule', () => {
   const named = (p: string) => INSP({ mission: `Add one pointer line to ${p}.` });
   it.each([
     ['README.md', WIDE],
@@ -122,14 +122,16 @@ describe('acceptance 3: README.md, settings, hook, guard and red team files alwa
     ['plugin/settings.json', STANDARD],
     ['plugin/hooks/hooks.json', STANDARD],
     ['plugin/scripts/orchestrator/lib/pushGuard.js', STANDARD],
-    ['plugin/scripts/orchestrator/redteam/notes.md', STANDARD],
     ['docs/queue/catalog/D-1.md', STANDARD],
     ['docs/hooks.md', WIDE],
-    ['plugin/agents/reviewer.md', STANDARD],
   ] as [string, string[]][])('%s with a one-line pointer edit asks', (p: string, prot: string[]) => {
     const d = decide(named(p), p, diffOf(p, [POINTER]), prot);
     expect(d.decision).toBe('ask');
     expect(d.rule).not.toBe('text-edit');
+  });
+
+  it.each(['plugin/scripts/orchestrator/redteam/notes.md', 'plugin/agents/reviewer.md'])('GRANT-AUTO-3: %s is a review-grant, not a text edit', (p) => {
+    expect(decide(named(p), p, diffOf(p, [POINTER]))).toMatchObject({ decision: 'grant', rule: 'review-grant' });
   });
 
   it('README.md is never a text-edit file, in any folder', () => {
