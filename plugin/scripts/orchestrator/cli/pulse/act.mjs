@@ -771,7 +771,10 @@ export function autoReceiveStep(queue, { found = [], scratch = '<scratchpad>', n
         return { ...d, branch, tip };
       });
       const receiving = AU.receivingIds(PR.runFacts(FOLDER, now), SW.receiveClaimIds(FOLDER));
-      const actions = AU.decide(queue, { mode, deliveries, memory, receiving });
+      // RECEIVE-RACE-1: the queue read again, after the claims. A receive saves its record before its claim goes, so a hand
+      // receive that ended since the pulse's own read is seen here, and the same report is not received a second time.
+      const live = read();
+      const actions = AU.decide(live, { mode, deliveries, memory, receiving });
       const lines = [];
       const hide = new Set();
       let entries = memory;
@@ -788,6 +791,7 @@ export function autoReceiveStep(queue, { found = [], scratch = '<scratchpad>', n
           lines.push(`NOOP AUTO RECEIVE ${act.taskId}: already handled at head ${short} (${act.entry?.status ?? 'started'}${act.entry?.run ? `, run ${act.entry.run}` : ''}${act.live ? ', still running' : ''}).`);
           continue;
         }
+        if (act.reason === AU.RECEIVE_DONE) hide.add(act.taskId); // nothing left to receive, by hand either
         if (act.kind !== 'receive') continue; // skip: never automatic, the RECEIVE line stays as today
         // The key goes to the state before the start (AU.attemptOnce): one attempt, a failed start is not tried again.
         let run = null;
