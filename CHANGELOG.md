@@ -57,6 +57,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The warning about a done command that checks nothing now reads `&&` chains around a pipe correctly and no longer appears when `pipefail` is set.
 - An automatic batch merge no longer stops when its lock file is busy for a moment; it goes on while the lock is still its own, and the log names the error code.
 - A queue agent that removes a temporary file and then reads a queue file on the same line is no longer refused.
+- Undoing an Antigravity install on another drive leaves the installed folder whole when a file in it is locked, and the undo can be run again.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.

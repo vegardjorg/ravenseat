@@ -142,13 +142,14 @@ export function commitFixesOf(o, base, tip) {
  * WIRE-EXACT-FORM-1: the files as `wiring --apply` will see them after the merge, as readers for WA.receiveLines: the
  * trial merge of the base and the tip (objects only). With conflicts or a git older than 2.38 there is no clean tree, so
  * the base and the tip are given instead; no base gives none, which is said as not checked.
+ * `small`, `large` and `show` (git) are handed in by a unit test.
  */
-function wiringReaders(tip) {
-  const base = git(['rev-parse', '-q', '--verify', `refs/heads/${BASE}`]);
+export function wiringReaders(tip, { small = git, large = gitLarge, show = gitShowAt } = {}) {
+  const base = small(['rev-parse', '-q', '--verify', `refs/heads/${BASE}`]);
   if (!base) return [];
-  const at = (rev) => (file) => gitShowAt(rev, file);
+  const at = (rev) => (file) => show(rev, file);
   if (!tip) return [at(base)];
-  const tree = (gitLarge(['merge-tree', '--write-tree', '--no-messages', base, tip]) ?? '').trim();
+  const tree = (large(['merge-tree', '--write-tree', '--no-messages', base, tip]) ?? '').trim();
   return /^[0-9a-f]{40,64}$/.test(tree) ? [at(tree)] : [at(base), at(tip)];
 }
 

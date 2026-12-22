@@ -276,12 +276,16 @@ function budgetStop(id, gateCheck) {
       'nor red, so no fix round is written; the review package and the reviewers go on.',
   );
   // LOG-10: the owner asked for a new run; say plainly that the gate queue or the budget gave none.
-  if (rerunGates())
-    console.log(
-      `NO NEW GATE RESULT: --rerun-gates asked for a fresh run of ${id}'s quick gates, but ${rec.evidence_id ? 'the run stopped at its time budget' : why}, ` +
-        `so no new verdict was recorded. Run ${CLI} receive ${id} --rerun-gates again when the machine is quieter.`,
-    );
+  if (rerunGates()) console.log(noNewGateLine(id, { ran: Boolean(rec.evidence_id), why }));
   return { ...gateCheck, status: 'timeout', record: { ...rec, ok: null, timed_out: true, state: 'timeout', reason: why } };
+}
+
+/** LOG-10: the line for a --rerun-gates that gave no verdict. `ran`: the gate ran into its budget; else `why` it never ran. Pure. */
+export function noNewGateLine(id, { ran, why }) {
+  return (
+    `NO NEW GATE RESULT: --rerun-gates asked for a fresh run of ${id}'s quick gates, but ${ran ? 'the run stopped at its time budget' : why}, ` +
+    `so no new verdict was recorded. Run ${CLI} receive ${id} --rerun-gates again when the machine is quieter.`
+  );
 }
 
 /**

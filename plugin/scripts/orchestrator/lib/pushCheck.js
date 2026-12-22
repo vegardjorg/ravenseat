@@ -7,7 +7,9 @@
 //
 // The count is every unpushed commit (<remote>/<base>..<base>) since the newest commit on its first-parent line with
 //   - a trusted green full run in the gate evidence store (lib/gateEvidence.js strictFullVerdict), or
-//   - a CI proof push-check has seen (its gateLayer rows with layer ciProof in the time log; GitHub is never asked here).
+//   - with push.ciProof on: a CI proof push-check has seen (its gateLayer rows with layer ciProof in the time log; GitHub is
+//     never asked here). Such a row is not verified: anyone who can write the time log can hide this note with one, and
+//     nothing else. What allows a push (push-check, pushProof) never reads these rows.
 // No note when the tip itself is proven (pushProof: also a green delta run), when neither proof is set up in the project,
 // or when git cannot say (no remote branch yet). It never says "no commits" for a failed later read: it then counts all.
 //
@@ -57,7 +59,7 @@ function noteText({ count, base, branch, max, full = true, ci = false, cli = 'ra
     ...(ci ? ["a CI proof on a batch/ branch, which still needs the owner's push word"] : []),
   ];
   return (
-    `PROOF NOTE: ${count} unpushed commits on ${branch} since the last green full run or CI proof ` +
+    `PROOF NOTE: ${count} unpushed commits on ${branch} since the last ${[...(full ? ['green full run'] : []), ...(ci ? ['CI proof'] : [])].join(' or ')} ` +
     `(${base ? String(base).slice(0, 7) : 'none among them'}; the note comes above ${max}), so tests and code may have drifted apart unseen. ` +
     `Next step: ${ways.join(', or ')}. Nothing is blocked.`
   );
@@ -95,7 +97,7 @@ function proofNote({ git, folder, cfg, from, to, branch = to, verdict = null, re
     const oldest = Math.min(...rows.map(([, ct]) => Number(ct) * 1000));
     let ci = new Set();
     try {
-      if (readLog) ci = ciProofShas(readLog(Number.isFinite(oldest) ? oldest : null));
+      if (readLog && ciWay) ci = ciProofShas(readLog(Number.isFinite(oldest) ? oldest : null));
     } catch {
       // error-ignored: no time log, so no CI proof on record
     }
