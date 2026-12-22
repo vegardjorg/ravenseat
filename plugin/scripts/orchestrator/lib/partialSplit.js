@@ -176,7 +176,10 @@ function answersUnder(text, heading, known = []) {
  * @returns {{ answers: { id: string|null, text: string }[], waiting: { id: string, text: string }[] }}
  */
 function ownerPoints(task, queue, since = null) {
-  const after = (time) => !Number.isFinite(since) || !(Date.parse(time ?? '') <= since);
+  const after = (time) => {
+    const at = Date.parse(time ?? '');
+    return !Number.isFinite(at) || !Number.isFinite(since) || at > since;
+  };
   const blocks = (Array.isArray(task?.blocks) ? task.blocks : []).filter((b) => b && ['track-question', 'owner-question'].includes(b.code));
   const ids = new Set([
     ...(task?.waiting_on ?? []),
