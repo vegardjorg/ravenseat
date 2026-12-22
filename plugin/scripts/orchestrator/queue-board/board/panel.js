@@ -828,6 +828,8 @@ function drawPanel(fresh) {
   // (4) What the task must deliver and what it builds on, under the short summary.
   const finish = facts('Acceptance', k.acceptance?.length ? list2(k.acceptance) : null).concat(
     facts('Depends on', depends_on.length ? depends_on : null),
+    // The model and effort a waiting task will start with, and where each comes from (/api/task's `run`).
+    facts('Runs with', d?.run?.text || null),
   );
 
   // UXD-2 (owner 17.12), the panel in this order: (1) the header with the status, project, size and links;

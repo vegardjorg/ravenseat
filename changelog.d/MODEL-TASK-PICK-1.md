@@ -1,0 +1,1 @@
+Added: choose the model and effort for one task, with `--model` and `--effort` on `ravenseat add` and `edit` or in the board's Edit form; the open card says what a waiting task will run with and where it comes from.

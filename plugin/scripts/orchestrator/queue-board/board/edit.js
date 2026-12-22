@@ -44,7 +44,7 @@ function taskEditActions(k) {
       class: 'button button-outline',
       text: 'Edit',
       'aria-expanded': String(f?.mode === 'edit'),
-      title: 'Change the value, the estimated size, the class and the description. "Undo" is ready afterwards.',
+      title: 'Change the value, the estimated size, the class, the model, the effort and the description. "Undo" is ready afterwards.',
       onclick: () => open('edit'),
     }),
     el('button', {
@@ -84,7 +84,9 @@ function taskFormDirty() {
     differs(v.value, k.value) ||
     differs(v.content_min, k.content_min) ||
     differs(v.class, k.class ?? 'K') ||
-    differs(v.description, startDescription)
+    differs(v.description, startDescription) ||
+    differs(v.model, d?.run?.model) ||
+    differs(v.effort, d?.run?.effort)
   );
 }
 /** Closes the open form and puts focus back on the button that opened it. */
@@ -102,7 +104,7 @@ function escapeCloses(form, text) {
     closeTaskForm(text);
   });
 }
-/** The "Edit" form: value (1-10), content minutes, class and description, starting from the task as it is. */
+/** The "Edit" form: value (1-10), content minutes, class, model, effort and description, from the task as it is. */
 function editForm(k, f) {
   const v = f.values;
   const keep = (name) => (e) => (v[name] = e.target.value);
@@ -146,6 +148,25 @@ function editForm(k, f) {
   });
   description.value = v.description ?? startDescription;
   description.addEventListener('input', keep('description'));
+  // Model and effort: "Default" (an empty value) first, then the choices from /api/task's `run`, then a value the task
+  // already has that is not among them (another client's model name), so saving never drops it. Like the description
+  // they wait until the task is fetched, and only a changed one is sent.
+  const run = d?.run ?? null;
+  const choice = (name, values) => {
+    const set = run?.[name] ?? '';
+    const list = ['', ...(values ?? [])];
+    if (!list.includes(set)) list.push(set);
+    const pick = el(
+      'select',
+      { id: `edit-${name}`, disabled: !run, 'aria-describedby': 'edit-run-hint' },
+      list.map((x) => el('option', { value: x, text: x || 'Default' })),
+    );
+    pick.value = v[name] ?? set;
+    pick.addEventListener('change', keep(name));
+    return pick;
+  };
+  const model = choice('model', run?.models);
+  const effort = choice('effort', run?.efforts);
   const form = el(
     'form',
     { class: 'task-edit' },
@@ -161,6 +182,20 @@ function editForm(k, f) {
         content,
       ),
       el('div', { class: 'field' }, el('label', { for: 'edit-class', text: 'Class' }), klass),
+      el('div', { class: 'field' }, el('label', { for: 'edit-model', text: 'Model' }), model),
+      el(
+        'div',
+        { class: 'field' },
+        el('label', { for: 'edit-effort', text: 'Effort' }),
+        effort,
+        el('p', {
+          id: 'edit-run-hint',
+          class: 'task-edit-text',
+          text:
+            'Default uses the setting for the task type, or else the agent\'s own.' +
+            (run && !run.models?.length ? ` Another model: ravenseat edit ${k.id} --model <name>.` : ''),
+        }),
+      ),
       el(
         'div',
         { class: 'field' },
@@ -193,6 +228,8 @@ function editForm(k, f) {
     const fields = { value: value.value, content_min: content.value, class: klass.value };
     // Only a description the owner changed is sent, so an unchanged one is never rewritten.
     if (loaded && description.value !== startDescription) fields.description = description.value;
+    if (run && model.value !== (run.model ?? '')) fields.model = model.value;
+    if (run && effort.value !== (run.effort ?? '')) fields.effort = effort.value;
     taskWrite({ type: 'edit', id: k.id, form: fields }, `${k.id} is changed`);
   });
   escapeCloses(form, 'Edit');

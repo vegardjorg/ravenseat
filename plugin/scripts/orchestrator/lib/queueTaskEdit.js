@@ -6,21 +6,23 @@
 //   - Cancel and decline: only a task that is waiting (also on hold or in the batch queue) or proposed. A running,
 //     picked or review task is never cancelled from the board (an agent or a person may be working on it); the board
 //     shows the CLI command instead (cliCancelHint). Declining a proposal is cancelling it with the reason as a remark.
-//   - Edit: value (1-10), content minutes, class and the description (the short human summary,
+//   - Edit: value (1-10), content minutes, class, model, effort and the description (the short human summary,
 //     lib/taskDescription.js), only for waiting and proposed tasks. The result is checked with queueLogic.validate,
 //     the same check `queue.mjs add` and `edit` run.
+//   - runsWith: the open card's line about the model and effort the task will run with, and where each comes from.
 // =============================================================
 'use strict';
 
 const L = require('./queueLogic.js');
 const DESC = require('./taskDescription.js');
+const MR = require('./modelRouting.js');
 
 /** The statuses a task can be cancelled (or declined) from on the board and with `queue.mjs cancel`. */
 const CANCEL_STATUSES = new Set(['waiting', 'proposed']);
 /** The statuses the board's "Edit" form is shown for. */
 const EDIT_STATUSES = new Set(['waiting', 'proposed']);
 /** The fields the "Edit" form sets. */
-const EDIT_FIELDS = ['value', 'content_min', 'class', 'description'];
+const EDIT_FIELDS = ['value', 'content_min', 'class', 'description', 'model', 'effort'];
 /** The task classes (the same list queueLogic.validate checks). */
 const CLASSES = Object.keys(L.WEIGHT);
 /** The largest content estimate the form takes (minutes). A track is far smaller; this only stops typing errors. */
@@ -88,8 +90,9 @@ function cliCancelHint(o) {
 }
 
 /**
- * Reads the "Edit" form ({ value, content_min, class, description? }, strings or numbers) into the fields to change.
- * Only fields that are given are taken; an empty number field is left as it is, an empty description removes it.
+ * Reads the "Edit" form ({ value, content_min, class, description?, model?, effort? }, strings or numbers) into the
+ * fields to change. Only fields that are given are taken; an empty number field is left as it is, an empty description,
+ * model or effort removes it.
  * @returns {{ error: string[], field: object }}
  */
 function editFields(form) {
@@ -126,7 +129,43 @@ function editFields(form) {
     if (d.error) error.push(d.error);
     else field.description = d.value;
   }
+  // Model and effort the same way: "Default" sends an empty value, which removes the task's own choice.
+  const own = {};
+  for (const k of ['model', 'effort']) if (Object.hasOwn(f, k)) own[k] = f[k];
+  const refused = [...MR.modelErrors(own), ...MR.effortErrors(own)];
+  if (refused.length) error.push(...refused);
+  else {
+    const taken = MR.normalizeModelAndEffort({ ...own });
+    for (const k of Object.keys(own)) field[k] = taken[k] ?? null;
+  }
   return { error, field };
+}
+
+/**
+ * The open card's line: the model and effort the task will run with, and for each where it comes from: "task", "task
+ * type" (models.byClass, models.effortByClass) or "default". Resolved with resolveTaskRouting, as a start does; `start`
+ * then says what the client's own start line gets for that (lib/modelPresets.js runner), so a name the client does not
+ * take is said to be unused and models.<agent> shows as the default. Without `start` (a project with its own launch
+ * command, tracks.launch) the values are passed on as they are.
+ * @param {object} task
+ * @param {object|null} models config.models
+ * @param {((cls: string, route: object) => { agent: string|null, model: string|null })|null} [start]
+ * @returns {string}
+ */
+function runsWith(task, models, start = null) {
+  const own = MR.resolveTaskRouting(task);
+  const route = MR.resolveTaskRouting(task, models);
+  const from = (mine, any) => (mine ? 'task' : any ? 'task type' : 'default');
+  const modelFrom = from(own.model, route.model);
+  const started = start ? start(task.class, route) : null;
+  const says = Boolean(started && (started.agent || started.model));
+  const unused = says && route.model && started.model !== route.model ? ` This client does not take ${route.model} (${modelFrom}).` : '';
+  const model = says ? started.model : route.model;
+  return (
+    `${model ? `Model ${model}` : "Model: the agent's own"} (${unused ? 'default' : modelFrom}), ` +
+    `effort ${route.effort} (${from(own.explicitEffort, route.explicitEffort)}).${unused}` +
+    (started && !says ? ' The start command of this client sets neither.' : '')
+  );
 }
 
 /**
@@ -170,4 +209,5 @@ module.exports = {
   cliCancelHint,
   editFields,
   editPlan,
+  runsWith,
 };

@@ -241,6 +241,26 @@ describe('queue.mjs cancel and edit --answer-json', () => {
     expect(find('W-3').value).toBe(9);
   }, 30_000);
 
+  // MODEL-TASK-PICK-1: the model and effort of one task as plain flags; an empty value removes the choice.
+  it('add and edit take --model and --effort; an empty value removes it, and a wrong effort changes nothing', async () => {
+    const json = JSON.stringify({ ...task('PICK-1', 'waiting'), mission: 'Do it.', project: undefined });
+    const added = await ravenseat('add', '--json', json, '--model', 'opus', '--effort', 'High', '--no-criteria-reason', 'a test');
+    expect(added.status, added.stderr).toBe(0);
+    expect(find('PICK-1')).toMatchObject({ model: 'opus', effort: 'high' });
+    const changed = await ravenseat('edit', 'PICK-1', '--model', 'gpt-5', '--effort', '');
+    expect(changed.status, changed.stderr).toBe(0);
+    expect(find('PICK-1').model).toBe('gpt-5');
+    expect(find('PICK-1')).not.toHaveProperty('effort');
+    const wrong = await ravenseat('edit', 'PICK-1', '--effort', 'huge');
+    expect(wrong.status).not.toBe(0);
+    expect(wrong.stderr).toMatch(/effort must be one of low, medium, high, max/);
+    const both = await ravenseat('add', '--json', JSON.stringify({ ...task('PICK-2', 'waiting'), model: 'opus' }), '--model', 'sonnet');
+    expect(both.stderr).toMatch(/--model and "model" in the task both set it; use one/);
+    const cleared = await ravenseat('edit', 'PICK-1', '--model', '');
+    expect(cleared.status, cleared.stderr).toBe(0);
+    expect(find('PICK-1')).not.toHaveProperty('model');
+  }, 60_000);
+
   // J14 follow-up: an owner edit of a task's text or fields stamps edited_at, so "Changed 24 h" and History see it;
   // an agent's or the machine's edit (any other --by) does not, and edited_at is never set through --json.
   it('an owner edit (--by owner or theBoard) stamps edited_at; another --by, a no-op and --json edited_at do not', async () => {

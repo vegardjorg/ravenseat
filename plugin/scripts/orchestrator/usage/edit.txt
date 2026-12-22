@@ -12,6 +12,8 @@ node scripts/orchestrator/queue.mjs edit <id> --description "<text>"   (sets or 
      "" removes it, as null in --json does. Over 320 characters: one WARNING line, saved anyway)
 node scripts/orchestrator/queue.mjs edit <id> --risk-first "<assumption>"   (sets or replaces the riskiest assumption;
      "" removes it. Locked after the start: only --by owner changes it then)
+node scripts/orchestrator/queue.mjs edit <id> --model <name> --effort low|medium|high|max   (what the task runs with, one
+     or both; "" removes the choice, so the task type's setting or the default applies again)
 
 node scripts/orchestrator/queue.mjs edit <id> --bonus "<text>"  (to the mission, in the track block from the next
                                                                trackFile/fill, and to the remarks, with a timestamp)
