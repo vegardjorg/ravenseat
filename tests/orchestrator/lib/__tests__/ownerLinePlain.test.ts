@@ -15,6 +15,7 @@ const LIB = '../../../../plugin/scripts/orchestrator/lib';
 const AA = require(`${LIB}/approvalAsk.js`);
 const OB = require(`${LIB}/opsBatch.js`);
 const OC = require(`${LIB}/approval/ownerCall.js`);
+const PG = require(`${LIB}/pushGuard.js`);
 
 const R = 'raven' + 'seat';
 type F = { decision?: string; reason: string; rule?: string } | null;
@@ -97,8 +98,91 @@ describe('acceptance 1: a question id is read as the queue writes it', () => {
   });
 });
 
+// Fix round 1: BOARD-KEY-1.write is not BOARD-KEY-1.read, and neither is BOARD-KEY-1. Only the bare base id names both.
+describe('a dotted id the queue knows is one word wherever names are matched', () => {
+  const KNOWN = ['X-1', 'X-1.read', 'X-1.write'];
+  const o = (line: unknown, rec?: object, extra: object = {}) => opts(line as string, { questionOf: questions(KNOWN, rec), ...extra });
+  const resolve = (id: string, line: string) => `${R} resolve ${id} --choice 1 --by owner --owner-said "${line}"`;
+
+  it.each([
+    ['a sibling', ['X-1.read'], 'Ja til X-1.write', null, 'X-1.READ'],
+    ['the dotted id for its base id', ['X-1'], 'Ja til X-1.read', null, 'X-1'],
+    ['a sibling in the reading', ['X-1.read'], 'Ja', 'X-1.write: yes', 'X-1.READ'],
+    ['the base id missing from the reading', ['X-1', 'X-1.read'], 'Ja', 'X-1.read: yes', 'X-1'],
+  ])('an answer file is held on %s, and the hold names the id that is missing', (_name, ids, line, reading, missing) => {
+    const { f } = run(apply(answers(ids), line, reading), o(line));
+    expect(f?.decision).toBe('ask');
+    expect(f!.reason).toContain(`names ${missing}: add --reading "${missing}: <choice>"`);
+  });
+
+  it.each([
+    [['X-1.read'], 'Ja til X-1.read.'],
+    [['X-1.read', 'X-1.write'], 'Ja til X-1.read og X-1.write'],
+    [['X-1.read', 'X-1'], 'Ja til X-1'],
+  ])('%j passes on %j', (ids, line) => {
+    expect(run(apply(answers(ids), line), o(line)).f).toBeNull();
+  });
+
+  it.each(['resolve', 'decide'])('%s: a line on the sibling or the dotted id leaves the note, the id itself and its base do not', (name) => {
+    const call = (id: string, line: string) =>
+      name === 'resolve' ? resolve(id, line) : `${R} decide --apply-recommended --ids "${id}" --by owner --owner-said "${line}"`;
+    const NOTE = 'no owner line of the last 30 minutes names what it acts on';
+    for (const [id, line] of [['X-1.read', 'Ja til X-1.write'], ['X-1', 'Ja til X-1.read']]) {
+      const { f, notes } = run(call(id, line), o(line));
+      expect(passed(f), `${id} on ${line}`).toBe(true);
+      expect(notes, `${id} on ${line}`).toContain(NOTE);
+    }
+    for (const line of ['Ja til X-1.read', 'Ja til X-1']) expect(run(call('X-1.read', line), o(line)).notes, line).toBe('');
+  });
+
+  it('a command word before the dotted id is still a command word', () => {
+    expect(run(resolve('X-1.read', 'approve X-1.read'), o('approve X-1.read')).notes).toContain('names what it acts on');
+  });
+
+  it('a yes to a question about X-1.read answers X-1.read, not X-1', () => {
+    const yes = o({ text: 'Yes', key: 'k', asked: 'Take the recommended choice for X-1.read?' });
+    expect(run(resolve('X-1.read', 'Yes'), yes).notes).toBe('');
+    expect(run(resolve('X-1', 'Yes'), yes).notes).toContain('names what it acts on');
+  });
+
+  it('a FILE GRANT behind a dotted id is not marked by a line on its sibling', () => {
+    const grant = { choices: ['Add', 'No'], actions: { Add: { task: 'T-1', addFiles: ['plugin/hooks/hooks.json'] } } };
+    const on = (line: string) => run(resolve('X-1.read', line), o(line, grant)).f;
+    expect(on('Ja til X-1.write med plugin/hooks/hooks.json')?.decision).toBe('ask');
+    expect(passed(on('Ja til X-1.read med plugin/hooks/hooks.json'))).toBe(true);
+  });
+
+  it('a question asked after the line is not named by a sibling, or by a dotted id of its task', () => {
+    const at = Date.now() - 60_000;
+    const rec = { choices: ['Yes', 'No'], added_at: new Date(at + 30_000).toISOString() };
+    const on = (line: string) => run(resolve('X-1.read', line), o({ text: line, key: 'k', at }, rec)).f;
+    expect(on('Ja til X-1.write')?.decision).toBe('deny');
+    expect(passed(on('Ja til X-1.read'))).toBe(true);
+    const call = { name: 'resolve', args: ['Q-9'], knownId: (id: string) => id === 'x-1.read' };
+    expect(OC.lateNamed({ text: 'Ja til X-1.read', key: 'k' }, 'q-9', { task: 'X-1' }, call)).toBe(false);
+    expect(OC.lateNamed({ text: 'Ja til X-1', key: 'k' }, 'q-9', { task: 'X-1' }, call)).toBe(true);
+  });
+
+  it('only a dotted word that could name the call is looked up, so a long line costs no queue read per file name', () => {
+    const asked: string[] = [];
+    const questionOf = (id: string) => (asked.push(id), questions(KNOWN)(id));
+    run(resolve('X-1.read', 'Ja til X-1.read, se board.js og my-file.ts'), opts('Ja til X-1.read, se board.js og my-file.ts', { questionOf }));
+    expect(asked).toContain('x-1.read');
+    expect(asked.filter((id) => /board|file/.test(id))).toEqual([]);
+  });
+});
+
 describe('acceptance 2: a plain yes passes with a reading that names every id', () => {
   const reading = NINE.map((id) => `${id}: recommended`).join(', ');
+
+  it('the note prints the id and answer pairs of the file, so a reading that differs from it is seen', () => {
+    const file = join(tempDir(), 'answers.json').replace(/\\/g, '/');
+    writeFileSync(file, JSON.stringify([{ id: 'A-1', answer: 'No' }, { id: 'B-2', answer: 'recommended' }]));
+    const digest = OB.boundEntries(readFileSync(file), undefined).digest as string;
+    const { f, notes } = run(apply({ file, digest }, 'Som anbefalt', 'A-1: yes, B-2: yes'), opts('Som anbefalt'));
+    expect(f).toBeNull();
+    expect(notes).toContain('A-1 = "No"; B-2 = "recommended"');
+  });
 
   it("'Som anbefalt' with a full --reading passes, and the note shows the owner's line and the whole reading", () => {
     const { f, notes } = run(apply(answers(NINE), 'Som anbefalt', reading), opts('Som anbefalt'));
@@ -133,6 +217,10 @@ describe('acceptance 3: a clear part of the owner message counts as that message
     ['Ja til A-1. Avslå B-2', 'Ja til A-1.', 'Avslå B-2'],
     ['Hei.\nJa til A-1\nTakk', 'Ja til A-1', 'Hei. ... Takk'],
     ['Som anbefalt. Takk', 'Som anbefalt', 'Takk'],
+    ['Ja til A-1\nHva med B-2?', 'Ja til A-1', 'Hva med B-2?'],
+    ['Ja til A-1. Hva med B-2?', 'Ja til A-1', 'Hva med B-2?'],
+    ['Ja til A-1 (hva med B-2?)', 'Ja til A-1', '(hva med B-2?)'],
+    ['Hva med B-2?\nJa til A-1', 'Ja til A-1', 'Hva med B-2?'],
   ])('%j quoted as %j leaves out %j', (line, said, left) => {
     expect(OC.ownerLinePart(said, line)).toBe(left);
   });
@@ -144,6 +232,13 @@ describe('acceptance 3: a clear part of the owner message counts as that message
     ['an id cut short', 'Ja til BOARD-KEY-1.read', 'Ja til BOARD-KEY-1'],
     ['a number cut short', 'Ja til A-12', 'Ja til A-1'],
     ['the owner asking, not answering', 'Skal vi ta A-1 og B-2? Nei, vent', 'Skal vi ta A-1 og B-2'],
+    ['a question with a bracket in it', 'Skal vi ta A-1 (og B-2)?', 'Skal vi ta A-1'],
+    ['a question over two lines', 'Skal vi ta\nA-1 og B-2?', 'Skal vi ta A-1 og B-2'],
+    ['a question mark on its own line', 'Skal vi ta A-1\n?', 'Skal vi ta A-1'],
+    ['a question with an abbreviation', 'Skal vi ta A-1, f.eks. nå?', 'Skal vi ta A-1'],
+    ['a "not" before an abbreviation', 'Ikke f.eks. godkjenn A-1', 'godkjenn A-1'],
+    ['a "not" before a line break', 'Du må ikke\ngodkjenne A-1', 'godkjenne A-1'],
+    ['a "not" before a bracket', 'Ikke (godkjenn A-1)', '(godkjenn A-1)'],
     ['invented words', 'Ja til A-1', 'Ja til A-1 og B-2'],
     ['two parts put together', 'Ja til A-1. Vent med B-2. Ta D-3', 'Ja til A-1. Ta D-3'],
     ['nothing', 'Ja til A-1', ''],
@@ -173,12 +268,12 @@ describe('acceptance 4: a hold names its real cause and one next step', () => {
   it.each([
     ['an id it cannot read', () => apply(answers(['A-1', 'x.y']), LINE), /the id "x\.y"/, /new --digest/],
     ['no --digest', () => apply({ ...answers(['A-1', 'B-2']), digest: null }, LINE), /not bound/, /add --digest [0-9a-f]{12}/],
-    ['a digest of another file', () => apply({ ...answers(['A-1', 'B-2']), digest: 'a'.repeat(12) }, LINE), /does not match --digest a{12}/, /--digest [0-9a-f]{12}/],
+    ['a digest of another file', () => apply({ ...answers(['A-1', 'B-2']), digest: 'a'.repeat(12) }, LINE), /does not match --digest a{12}/, /show the owner the changed answers first, then run it with --digest [0-9a-f]{12}/],
     ['a digest that is no sha256', () => apply({ ...answers(['A-1']), digest: 'nothex' }, LINE), /not a sha256/, /add --digest [0-9a-f]{12}/],
     ['a file that is not there', () => apply({ file: `${tempDir().replace(/\\/g, '/')}/none.json`, digest: 'a'.repeat(12) }, LINE), /cannot be read/, /check the path/],
     ['an empty file', () => apply(answers([]), LINE), /holds no answers/, /write the answers/],
     ['other ids beside the file', () => `${apply(answers(['A-1', 'B-2']), LINE)} --ids D-3`, /other ids/, /alone/],
-    ['a quote the owner never wrote', () => apply(answers(['A-1', 'B-2']), 'Ja til alt', 'A-1: yes, B-2: yes'), /--owner-said is neither/, /word for word/],
+    ['a quote the owner never wrote', () => apply(answers(['A-1', 'B-2']), 'Ja til alt', 'A-1: yes, B-2: yes'), /--owner-said is neither/, /at least 2 words and 8 characters, from the start of a sentence, and not from a question\): quote the line word for word/],
     ['bulk with no ids', () => `${R} decide --apply-recommended --by owner --owner-said "${LINE}"`, /cannot read which questions/, /--ids "Q-1,Q-2"/],
   ])('%s', (_name, command, cause, next) => {
     const reason = why(command());
@@ -248,6 +343,16 @@ describe('acceptance 5: what cannot be undone keeps exactly its rules', () => {
     expect(passed(run(`${call} "${line}"`, opts(line, q)).f)).toBe(true);
     // Setting off: the quote is unverified as before (the note), never the owner's line.
     expect(run(`${call} "${said}"`, opts(line, { ...q, protectedGrantDialog: 'off' })).notes).toContain('is not one of the owner');
+  });
+
+  it('a push beside an answer that passes on a part quote gets the same question as the push alone', () => {
+    const line = 'Ja til A-1 og push. Takk';
+    const answer = `${R} resolve A-1 --choice 1 --by owner --owner-said "Ja til A-1 og push"`;
+    const ctx = { baseBranch: 'main', branch: 'main', mainSession: true, ownerPushQuestion: () => 'Push main?', approvals: opts(line) };
+    expect(PG.assess(answer, ctx)).toBeNull();
+    const alone = PG.assess('git push origin main', ctx);
+    expect(alone?.decision).toBe('ask');
+    expect(PG.assess(`${answer} && git push origin main`, ctx)).toEqual(alone);
   });
 
   it('a push is no owner line call: it stays on the critical list and pushGuard.js reads no part quote', () => {

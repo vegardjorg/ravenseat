@@ -21,8 +21,9 @@ function applyFileIds(call, { read = null } = {}) {
 }
 
 /**
- * OWNER-LINE-PLAIN-1: applyFileIds with its reason: { ids } or { why }, where why is the real cause and one next step for
- * the hold text (findings.js), never that the owner's line lacks ids. Never throws.
+ * OWNER-LINE-PLAIN-1: applyFileIds with its reason: { ids, entries } (entries: the file's answers, for the note) or
+ * { why }, where why is the real cause and one next step for the hold text (findings.js), never that the owner's line
+ * lacks ids. Never throws.
  */
 function readApplyFile(call, read = null) {
   try {
@@ -48,7 +49,7 @@ function readApplyFile(call, read = null) {
     if (digest === undefined) return { why: `its --apply file is not bound to what it holds now: add --digest ${now}` };
     const given = String(digest).trim().toLowerCase();
     if (SC.isBuiltWord(digest) || !/^[0-9a-f]{12,64}$/.test(given)) return { why: `its --digest is not a sha256: add --digest ${now}` };
-    if (OB.digestError(given, bytes)) return { why: `its --apply file does not match --digest ${given.slice(0, 12)}: check the file, then run it with --digest ${now}` };
+    if (OB.digestError(given, bytes)) return { why: `its --apply file does not match --digest ${given.slice(0, 12)}: show the owner the changed answers first, then run it with --digest ${now}` };
     const r = OB.boundEntries(bytes, given);
     if (r.error || !Array.isArray(r.entries)) return { why: 'its --apply file is no JSON list of answers: write it again and run it with the new --digest' };
     if (!r.entries.length) return { why: 'its --apply file holds no answers: write the answers in it and run it with the new --digest' };
@@ -61,7 +62,7 @@ function readApplyFile(call, read = null) {
         };
       ids.push(id.toLowerCase());
     }
-    return { ids: [...new Set(ids)] };
+    return { ids: [...new Set(ids)], entries: r.entries };
   } catch {
     return { why: 'its --apply file cannot be read: check the file' }; // error-ignored: an unread file never passes on a line
   }
@@ -83,18 +84,32 @@ function queueKnows(call, id) {
 /** OWNER-LINE-PLAIN-1: an id with any dotted part, the only words of a call worth a look in the queue (queueKnows). */
 const DOTTED = /^[A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)*(?:\.[A-Za-z0-9_-]+)+$/;
 
+/**
+ * OWNER-LINE-PLAIN-1 r1: does the queue know this dotted word as an id of its own (idWords then keeps it whole), so
+ * X-1.write names neither X-1.read nor X-1? Looked up only when a part of the word could name one of ids (the ids the
+ * caller looks for), so the file names of a long line cost no queue read.
+ */
+function wholeIds(call, ids) {
+  if (typeof call?.knownId !== 'function' || !ids?.length) return null;
+  const heads = new Set(ids.map((id) => String(id).toLowerCase().split('.')[0]));
+  return (word) => word.toLowerCase().split('.').some((p) => heads.has(p)) && queueKnows(call, word);
+}
+
+/** OWNER-LINE-PLAIN-1: those of ids that neither the line nor the call's reading names. */
+function unnamedIds(call, line, ids) {
+  const words = new Set([...lineTokens(line, call, ids), ...lineTokens(readingOf(call) ?? '', call, ids)]);
+  return ids.filter((id) => !namesId(words, id));
+}
+
 /** OWNER-LINE-PLAIN-1: the ids of a bound file that neither the line nor the reading names (upper case); [] when unread. */
 function unnamedFileIds(call, line) {
-  const words = new Set([...lineTokens(line), ...lineTokens(readingOf(call) ?? '')]);
-  return (applyFileIds(call) ?? []).filter((id) => !namesId(words, id)).map((id) => id.toUpperCase());
+  return unnamedIds(call, line, applyFileIds(call) ?? []).map((id) => id.toUpperCase());
 }
 
 /** PHONE-PATH-1: true when a decide --apply file call is bound (applyFileIds) and the line or the reading names every id. */
 function applyFileNamed(call, line, { read = null } = {}) {
   const ids = applyFileIds(call, { read });
-  if (!ids) return false;
-  const words = new Set([...lineTokens(line), ...lineTokens(readingOf(call) ?? '')]);
-  return ids.every((id) => namesId(words, id));
+  return ids != null && unnamedIds(call, line, ids).length === 0;
 }
 
 /**
@@ -104,11 +119,15 @@ function applyFileNamed(call, line, { read = null } = {}) {
  */
 const ID_TOKEN = /^[A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)+(?:\.[A-Za-z0-9_]*\d[A-Za-z0-9_]*)*$/;
 
-/** OWNER-LINE-LLM-1 (FR-131): one word cut from a line: a dotted id stays whole, any other dot splits it; edges trimmed. */
-function idWords(word) {
+/**
+ * OWNER-LINE-LLM-1 (FR-131): one word cut from a line: a dotted id stays whole, any other dot splits it; edges trimmed.
+ * OWNER-LINE-PLAIN-1 r1: whole (wholeIds, or null) also keeps a dotted word the queue knows as an id.
+ */
+function idWords(word, whole = null) {
   const w = String(word).replace(/^[.-]+|[.-]+$/g, '');
   if (!w) return [];
   if (!w.includes('.') || ID_TOKEN.test(w)) return [w];
+  if (typeof whole === 'function' && DOTTED.test(w) && whole(w)) return [w];
   return w
     .split('.')
     .map((x) => x.replace(/^-+|-+$/g, ''))
@@ -233,20 +252,25 @@ function readingCovers(call) {
   }
 }
 
-/** The whole words of an owner line, lower case (ids keep their hyphens). */
-function lineTokens(text) {
+/**
+ * The whole words of an owner line, lower case (ids keep their hyphens). OWNER-LINE-PLAIN-1 r1: with the call and the
+ * ids the caller looks for, a dotted word the queue knows as an id is one word too (wholeIds).
+ */
+function lineTokens(text, call = null, ids = []) {
+  const whole = wholeIds(call, ids);
   return new Set(
     String(text ?? '')
       .toLowerCase()
       .split(/[^a-z0-9_.-]+/)
-      .flatMap(idWords),
+      .flatMap((w) => idWords(w, whole)),
   );
 }
 
 /**
  * OWNER-LINE-LLM-1 r3 (owner 17.12): true when the line's words (lineTokens) name the id. A dotted question id
  * (OWNER-LINE-LLM-1.plateau2) is named by the whole id, or by its base id (the part before the first dot), so
- * "X.plateau2 yes", "X plateau2 yes" and "X yes" all name it.
+ * "X.plateau2 yes", "X plateau2 yes" and "X yes" all name it. OWNER-LINE-PLAIN-1 r1: another dotted id of the queue
+ * (X.plateau3) is one word (lineTokens with the call), so it names neither X.plateau2 nor X.
  */
 function namesId(tokens, id) {
   if (tokens.has(id)) return true;
@@ -259,14 +283,16 @@ function namesId(tokens, id) {
 const LINE_VERBS = new Set([...LINE_COMMANDS, 'cancel', 'merge', 'receive', 'drop', 'unpark', 'hold', 'release']);
 
 /** HF2-OWNER (B3b): the LINE_VERBS words of an owner line that stand right before an id word ("park T-1"), lower case. */
-function commandWordsBeforeIds(text) {
+function commandWordsBeforeIds(text, call, ids) {
+  const whole = wholeIds(call, ids);
   const words = String(text ?? '')
     .split(/[^A-Za-z0-9_.-]+/)
-    .flatMap(idWords);
+    .flatMap((w) => idWords(w, whole));
   const out = [];
   for (let i = 0; i + 1 < words.length; i++) {
     const w = words[i].toLowerCase();
-    if (LINE_VERBS.has(w) && ID_TOKEN.test(words[i + 1])) out.push(w);
+    // A word idWords left with its dot is an id (OWNER-LINE-PLAIN-1 r1: "approve X-1.read" is a command word before one).
+    if (LINE_VERBS.has(w) && (ID_TOKEN.test(words[i + 1]) || words[i + 1].includes('.'))) out.push(w);
   }
   return out;
 }
@@ -279,16 +305,16 @@ function commandWordsBeforeIds(text) {
 function lineNamesCall(text, call, { question = false } = {}) {
   const c = callIds(call);
   if (c.unreadable) return false;
-  const tokens = lineTokens(text);
+  // PREPUSH-CLEAN-1 (2): a digest-bound decide --apply file is named when the line names every id the file answers.
+  const fileIds = c.name === 'decide' ? applyFileIds(call) : null;
+  const tokens = lineTokens(text, call, fileIds ?? c.ids);
   // r2 (S2-L1): a line that names command words covers only those commands ("approve T-1" never passes park T-1).
   // HF2-OWNER (B3b): for resolve with ids (it only records the owner's answer to the questions the line names) a word
   // counts as a command only right before an id ("approve T-1" still never passes resolve T-1); elsewhere it is the
   // answer's own everyday word ("Yes, add it to the plan for Q-12" answers Q-12, it is no add or plan).
   const answers = c.name === 'resolve' && c.ids.length > 0;
-  const verbs = answers ? commandWordsBeforeIds(text) : [...tokens].filter((t) => LINE_VERBS.has(t));
+  const verbs = answers ? commandWordsBeforeIds(text, call, c.ids) : [...tokens].filter((t) => LINE_VERBS.has(t));
   if (verbs.length && !verbs.includes(c.name)) return false;
-  // PREPUSH-CLEAN-1 (2): a digest-bound decide --apply file is named when the line names every id the file answers.
-  const fileIds = c.name === 'decide' ? applyFileIds(call) : null;
   if (fileIds) return fileIds.every((id) => namesId(tokens, id));
   if (c.ids.length) {
     if (!c.ids.every((id) => namesId(tokens, id))) return false;
@@ -316,11 +342,16 @@ function isBareAssent(text) {
   return BARE_ASSENTS.has(t);
 }
 
-/** HF-FLOW-C: the id words a text names as written (upper case: T-12, KS-S5-REST-1), lower-cased. Prose ("follow-up") is no id. */
-function askedIds(text) {
+/**
+ * HF-FLOW-C: the id words a text names as written (upper case: T-12, KS-S5-REST-1), lower-cased. Prose ("follow-up") is
+ * no id. OWNER-LINE-PLAIN-1 r1: with the call and its ids, a dotted word the queue knows as an id counts too (wholeIds).
+ */
+function askedIds(text, call = null, ids = []) {
   const out = new Set();
-  for (const w of String(text ?? '').split(/[^A-Za-z0-9_.-]+/).flatMap(idWords)) {
-    if (/^[A-Z][A-Z0-9_]*(?:-[A-Z0-9_]+)+(?:\.[A-Za-z0-9_]*\d[A-Za-z0-9_]*)*$/.test(w)) out.add(w.toLowerCase());
+  const whole = wholeIds(call, ids);
+  for (const w of String(text ?? '').split(/[^A-Za-z0-9_.-]+/).flatMap((x) => idWords(x, whole))) {
+    const known = w.includes('.') && !ID_TOKEN.test(w);
+    if (known || /^[A-Z][A-Z0-9_]*(?:-[A-Z0-9_]+)+(?:\.[A-Za-z0-9_]*\d[A-Za-z0-9_]*)*$/.test(w)) out.add(w.toLowerCase());
   }
   return out;
 }
@@ -351,7 +382,7 @@ function assentNamesCall(line, call) {
   if (!asked.includes('?')) return false;
   const c = callIds(call);
   if (c.unreadable || !c.ids.length) return false;
-  const named = askedIds(asked);
+  const named = askedIds(asked, call, c.ids);
   if (named.size !== c.ids.length || !c.ids.every((id) => named.has(id))) return false;
   return lineNamesCall(asked, call, { question: true });
 }

@@ -597,7 +597,7 @@ function ownerMissingText(call, why, names = []) {
     old: "the owner's newest chat line is over 30 minutes old: ask the owner in chat for a fresh line that names it",
     trust: `no owner line of the last 30 minutes names it, and a trust-setting call passes only on the owner's own line that names it (never on --reading)`,
     file: names[0],
-    partquote: "its --owner-said is neither one of the owner's chat lines of the last 30 minutes nor a clear part of one (2 words or more, from the start of a sentence): quote the line word for word",
+    partquote: "its --owner-said is neither one of the owner's chat lines of the last 30 minutes nor a clear part of one (in one piece, at least 2 words and 8 characters, from the start of a sentence, and not from a question): quote the line word for word",
     quote: "its --owner-said is not one of the owner's whole chat lines of the last 30 minutes: quote the line word for word, all of it",
     ids: 'the guard cannot read which questions it answers: give them as one literal list, --ids "Q-1,Q-2"',
     unnamed: `neither the owner's line nor a --reading names ${names.join(', ')}: add --reading "${names.map((id) => `${id}: <choice>`).join(', ')}"`,
@@ -610,13 +610,24 @@ function ownerMissingText(call, why, names = []) {
   return `OWNER LINE: the guard cannot confirm ${shown} on the owner's chat line: ${fix}.`;
 }
 
-/** OWNER-LINE-PLAIN-1: the owner's or the reading's words for a note: folded, secret-looking values redacted, cut at 600. */
-function noteWords(text) {
+/** OWNER-LINE-PLAIN-1: the owner's or the reading's words for a note: folded, secret-looking values redacted, cut at max. */
+function noteWords(text, max = 600) {
   try {
     const flat = require('../askBundle.js').redact(ownerLineKey(text)).text;
-    return flat.length > 600 ? `${flat.slice(0, 600)}...` : flat;
+    return flat.length > max ? `${flat.slice(0, max)}...` : flat;
   } catch {
     return '[not shown]'; // error-ignored: no raw text when the redaction fails
+  }
+}
+
+/** OWNER-LINE-PLAIN-1 r1: each id of the bound file with its answer, for the note (queueDecisions.js answerSummary). */
+function fileAnswers(call) {
+  try {
+    // Redacted before answerSummary cuts it, so a cut never splits a secret past the redaction.
+    const entries = readApplyFile(call).entries.map((e) => ({ ...e, answer: noteWords(e.answer) }));
+    return require('../queueDecisions.js').answerSummary(entries, { max: 40 });
+  } catch {
+    return '[not shown]'; // error-ignored: the note still shows the owner's line and the reading
   }
 }
 
@@ -886,7 +897,7 @@ function findingOf(
         if (left) ownerLineNote(`OWNER LINE (note): ${callShown(call)} ran on a part of the owner's line; the part left out: "${noteWords(left)}". If it holds a condition for this call, follow it now and tell the owner.`);
         // OWNER-LINE-PLAIN-1: an answer file that ran on the reading is shown to the owner with that reading.
         if (byReading && line && applyFileIds(call))
-          ownerLineNote(`OWNER LINE (note): ${callShown(call)} --apply ran on the owner's line "${noteWords(line.text)}", read as: ${noteWords(readingOf(call))}. Show the owner this reading.`);
+          ownerLineNote(`OWNER LINE (note): ${callShown(call)} --apply ran on the owner's line "${noteWords(line.text)}", read as: ${noteWords(readingOf(call))}. The file holds ${fileAnswers(call)}. Show the owner this reading and these answers; where they differ, the file is what ran.`);
       };
       // DECIDE-ZERO-REFUND-2: a decide's spend leaves a one-use receipt (its callKey), so a decide that applies nothing
       // gives the line back (cli/decide.mjs).

@@ -177,29 +177,38 @@ function sameOwnerLine(said, line) {
 /** OWNER-LINE-PLAIN-1: the fewest words and characters of a part quote: one common word of a long message is no quote of it. */
 const PART_MIN_WORDS = 2;
 const PART_MIN_CHARS = 8;
+/** OWNER-LINE-PLAIN-1 r1: a dotted abbreviation before a space ("f.eks.", "bl.a.", "e.g."): short parts, letters only. */
+const ABBREVIATION = /(?<![\p{L}\p{N}_.-])\p{L}{1,3}(?:\.\p{L}{1,3})+\.(?=\s)/gu;
 
 /**
  * OWNER-LINE-PLAIN-1: what an --owner-said quote leaves out of the owner's line ('' when nothing), or null when it is no
  * clear part of it. A clear part is the owner's own words in one piece, at least PART_MIN_WORDS words and PART_MIN_CHARS
- * characters, from the start of a sentence or line (so a "not" before it is never cut off) to the end of a word, and not
- * from a question. Its own end punctuation is not compared. Pure.
+ * characters, from the start of a sentence to the end of a word, and not from a question: no "?" ends the sentence the
+ * part ends in (a "?" in a later sentence, on a later line or inside a bracket remark is another question). A sentence
+ * starts at the start of the line, after . ! ? and a space (not after an abbreviation, "f.eks.") and on a new line that
+ * does not go on in lower case, so a "not" before the part is rarely cut off; when it is ("Not no. 3. Then A-1"), what
+ * was left out is in the note and the record. The part's own end punctuation is not compared. Pure.
  */
 function ownerLinePart(said, line) {
   const part = quoteFolded(said).replace(/[\s.,;!…]+$/u, '');
   if (part.endsWith('?') || part.length < PART_MIN_CHARS || part.split(' ').filter((w) => /[\p{L}\p{N}]/u.test(w)).length < PART_MIN_WORDS) return null;
-  const sentences = String(line ?? '')
+  // Each line folded, the line breaks kept (but none before a "?" that stands alone), so an index means the same below.
+  const text = String(line ?? '')
     .replace(QUOTE_CHARS, ' ')
-    .split(/(?<=[.!?])\s+|[\r\n]+|\s+(?=\()/)
+    .split(/[\r\n]+(?!\s*\?)/)
     .map(ownerLineKey)
-    .filter(Boolean);
-  const whole = sentences.join(' ');
-  let at = 0;
-  for (const s of sentences) {
-    const rest = whole.slice(at + part.length);
-    if (whole.startsWith(part, at) && !/^(?:[\p{L}\p{N}_]|[-.][\p{L}\p{N}_])/u.test(rest) && !/^(?:[^.!?]|\.(?=\S))*\?/.test(rest)) {
-      return [whole.slice(0, at), rest.replace(/^[\s.,;!]+/, '')].map((x) => x.trim()).filter(Boolean).join(' ... ');
-    }
-    at += s.length + 1;
+    .filter(Boolean)
+    .join('\n');
+  const whole = text.replace(/\n/g, ' ');
+  // The last dot of an abbreviation ends no sentence.
+  const marks = text.replace(ABBREVIATION, (m) => `${m.slice(0, -1)},`);
+  for (const m of marks.matchAll(/(?<=^|[.!?] )\S|(?<=\n)[^\s\p{Ll}]/gu)) {
+    const at = m.index;
+    const end = at + part.length;
+    if (!whole.startsWith(part, at) || /^(?:[\p{L}\p{N}_]|[-.][\p{L}\p{N}_])/u.test(whole.slice(end))) continue;
+    const sentence = marks.slice(end).split('\n')[0].replace(/\([^()]*\)/g, '');
+    if (/^(?:[^.!?]|\.(?=\S))*\?/.test(sentence)) continue;
+    return [whole.slice(0, at), whole.slice(end).replace(/^[\s.,;!]+/, '')].map((x) => x.trim()).filter(Boolean).join(' ... ');
   }
   return null;
 }
@@ -402,15 +411,17 @@ function askedQuestions(text) {
  * mentions an id ("T-7 merged; Q-3 next.") or an id shown in quotes or code no longer exempts a later question.
  * Fix round 1 (reviewer-security M1): only the sentences that end in "?" count (askedQuestions), so a status sentence
  * beside a question ("Q-3 next. Go on?") names nothing, and a "?" in a URL ends no sentence.
+ * OWNER-LINE-PLAIN-1 r1: with the call, another dotted question id (X-1.write) names neither X-1.read nor the task X-1.
  */
-function lateNamed(line, id, q) {
+function lateNamed(line, id, q, call = null) {
   try {
     const tokens = new Set();
     const asked = typeof line?.asked === 'string' ? askedQuestions(line.asked) : '';
-    for (const text of [line?.text, asked]) if (typeof text === 'string') for (const t of lineTokens(text)) tokens.add(t);
     const lid = String(id ?? '').toLowerCase();
+    const tasks = questionTaskIds(lid, q);
+    for (const text of [line?.text, asked]) if (typeof text === 'string') for (const t of lineTokens(text, call, [lid, ...tasks])) tokens.add(t);
     if (lid && namesId(tokens, lid)) return true;
-    return questionTaskIds(lid, q).some((t) => tokens.has(t));
+    return tasks.some((t) => tokens.has(t));
   } catch {
     return false; // error-ignored: not named, so the question stays late (fails closed)
   }
@@ -431,7 +442,7 @@ function lateQuestions(call, line, questionOf = null, decideList = null) {
     for (const id of answerIds(call, decideList) ?? []) {
       const q = questionOf(id);
       const at = Date.parse(String(q?.added_at ?? ''));
-      if (Number.isFinite(at) && at > line.at && !lateNamed(line, id, q)) late.push(id.toUpperCase());
+      if (Number.isFinite(at) && at > line.at && !lateNamed(line, id, q, call)) late.push(id.toUpperCase());
     }
     return late;
   } catch {
@@ -592,7 +603,7 @@ function questionGrantMarked(call, files, lineText) {
     // OWNER-SPENT-DECIDE-1 (H4W): a decide's word ids count as the questions they map to (answerIds).
     const mapped = ANSWER_IDS.get(call);
     const c = mapped ? { ids: mapped, unreadable: false } : callIds(call);
-    const ids = new Set([...lineTokens(lineText), ...lineTokens(reading)]);
+    const ids = new Set([...lineTokens(lineText, call, c.ids), ...lineTokens(reading, call, c.ids)]);
     if (c.unreadable || !c.ids.length || !c.ids.every((id) => namesId(ids, id))) return false;
     const fold = (p) => String(p).trim().replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
     const words = new Set([...lineFileWords(fold(`${lineText ?? ''} ${reading}`))].map(fold));
