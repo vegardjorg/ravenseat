@@ -319,6 +319,9 @@ session is not affected. `"controlFiles": { "guard": false }` turns it off.
 `CONTROL FILES CHANGED <id>: <files>` for a change that no commit explains (a file that is tracked and clean came in
 through a merge, which git log shows), with the other tracks that ran at the same time. It warns and never stops:
 you or `ravenseat settings set` may have changed a file while the track ran, and the fingerprint cannot tell who did.
+For `queue.config.json`, `.claude/settings.local.json` and `CLAUDE.local.md`, which git usually ignores, the start also
+keeps a copy in `<data folder>/control-copies/` (one per version, the newest 40), and `receive` prints the lines that
+changed. A file with a secret-like value is never copied, and its lines are never printed.
 A weakened setting with no `setting-weakened` row (the config was edited outside the CLI) is logged once as
 `config-changed-outside-cli`, at `receive` and in `doctor`. `"controlFiles": { "fingerprint": false }` turns it off.
 
