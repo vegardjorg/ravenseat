@@ -77,6 +77,21 @@ describe('the git calls of one run', () => {
     expect(store).not.toContain(after);
   });
 
+  it('gates.mjs outside a git repo, and in one with no commit yet: the gates run, and the row names no commit', () => {
+    const p = project({ gates: { quick: [`node -e "process.exit(0)"`] } });
+    for (const [name, init] of [['plain', false], ['empty', true]] as const) {
+      const dir = path.join(p.folder, name);
+      fs.mkdirSync(dir);
+      if (init) p.g(['init', '-q', '-b', 'develop'], dir);
+      const r = traced(p, 'gates.mjs', ['--quick', '--track', 'A', '--cwd', dir]);
+      expect(r.code, `${name}: ${r.out}`).toBe(0);
+      const row = lastGateRow(p);
+      expect(row, name).toMatchObject({ track: 'A', exit: 0 });
+      expect(row?.sha ?? null, name).toBeNull();
+      expect(row?.branch ?? null, name).toBeNull();
+    }
+  });
+
   it('merge-track.mjs merges a clean track with at most 22 git calls (30 before), and a branch that is gone stops as before', () => {
     const p = project({ gates: { quick: [GATE] } });
     p.commitOk();
