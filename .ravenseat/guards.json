@@ -1982,6 +1982,46 @@
         "caughtSince": null,
         "lastRed": null
       }
+    },
+    {
+      "id": "G-70",
+      "title": "Date.parse NaN rule pinned in the lint config",
+      "explain": "A new Date.parse compare without a Number.isFinite check in plugin source is a lint error in the repo config, and this test goes red if the rule is dropped or loosened.",
+      "kind": "gate",
+      "against": {
+        "signature": "bf999a88b5a6",
+        "lesson": "eslint: <n>:<line> error Date.parse(...) compared without a NaN guard (<n> in this file, baseline <n>): a missing or broken time makes the comparison false. Keep it in a name and check Number.isFinite first,…"
+      },
+      "command": "node --test tests/guards/insp-81.test.mjs",
+      "task": "INSP-81",
+      "built": "2026-12-22",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
+    },
+    {
+      "id": "G-71",
+      "title": "Copied child env stops the precheck",
+      "explain": "A test whose child env copies process.env and drops nothing is red in the precheck, and queueFindings.test.ts has no free places left for one.",
+      "kind": "gate",
+      "against": {
+        "signature": "4bb68e41085f",
+        "lesson": "repo-guards: tests/orchestrator/lib/__tests__/queueFindings.test.ts:<line> spawnSync: env variable env copies process.env and drops nothing"
+      },
+      "command": "node --test tests/guards/insp-82.test.mjs",
+      "task": "INSP-82",
+      "built": "2026-12-22",
+      "status": "active",
+      "measures": {
+        "runs": null,
+        "redRuns": null,
+        "caughtSince": null,
+        "lastRed": null
+      }
     }
   ]
 }
