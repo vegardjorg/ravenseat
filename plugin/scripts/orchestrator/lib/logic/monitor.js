@@ -503,11 +503,20 @@ function closeBlock(o, { now = Date.now() } = {}) {
 }
 
 /**
+ * Closes the open block of a task that goes done (setStatus; mutates `o`), at the time it really ended (openBlockEnd),
+ * so the closed block counts the same time as the statistics give one left open. @returns the closed block, or null.
+ */
+function closeBlockAtDone(o, { now = Date.now() } = {}) {
+  const from = Date.parse(openBlockOf(o)?.from ?? '');
+  return closeBlock(o, { now: Number.isFinite(from) ? openBlockEnd(o, from, now) : now });
+}
+
+/**
  * STATS-MEASURE-1 (B2): where a block left open on a done task really ended: the first step the task took out of the
  * blocked state after the block opened (a fix round or a continuation, `resumed[].time`; a new attempt reserved or
- * started; a new delivery, receive or review, `delivered` / `t_receive` / `review_at`), and at the latest its done time. Only merge closed blocks before, so a `set done` or a
- * bulk done left gate-red and track-question blocks open, and they counted up to the done time (gate-red 5.4 d and
- * track-question 2.6 d too many in 14 days, most of them a fix round started seconds after the block). Pure.
+ * started; a new delivery, receive or review, `delivered` / `t_receive` / `review_at`), and at the latest its done time.
+ * Before, only merge closed blocks, so a `set done` or a bulk done left gate-red and track-question blocks open, and they
+ * counted up to the done time (most had a fix round started seconds after the block). Pure.
  * @param {object} o the done task
  * @param {number} from the block's start (ms)
  * @param {number} finished the task's done time (ms)
@@ -636,6 +645,7 @@ module.exports = {
   stuckBlockOf,
   openBlock,
   closeBlock,
+  closeBlockAtDone,
   blockerSummary,
   openBlockEnd,
   blockerLines,

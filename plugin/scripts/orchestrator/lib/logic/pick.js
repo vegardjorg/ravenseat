@@ -21,7 +21,7 @@ const { parkedNow, rankingContext, parkedText, ranking, compareRanking } = requi
 const { statusAtAdd } = require('./questions.js');
 const { uncommittedCollision } = require('./commits.js');
 const { migrTens, assignStartBlock } = require('./select.js');
-const { closeBlock } = require('./monitor.js');
+const { closeBlock, closeBlockAtDone } = require('./monitor.js');
 
 // ---- Picking ---------------------------------------------------------------------------------------
 
@@ -255,6 +255,8 @@ function setStatus(o, status, now = new Date().toISOString()) {
   }
   // A cancelled task blocks nothing any more, so an open block (gate-red, for example) must not stay open and count.
   if (status === 'cancelled') closeBlock(o, { now: Date.parse(now) });
+  // STATS-MEASURE-1 (B2): the same for done, whatever set it (set done, merge, a sweep); merge has often closed it already.
+  if (status === 'done') closeBlockAtDone(o, { now: Date.parse(now) });
   // PERF (11.12): the start fingerprints are read only by receive (cli/merge/receive.mjs); on an ended task they were
   // about 450 KB of queue.json that every command parses.
   if (status === 'done' || status === 'cancelled') {

@@ -1,0 +1,1 @@
+Fixed: the statistics no longer inflate the orchestrator's cost when the status line's total dips, end a block when its task moves on or is done, credit fix rounds to the reviewer that caused them (or say "not measured"), and leave out per-turn warnings of only a few tokens.

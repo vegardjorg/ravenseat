@@ -10,8 +10,9 @@
 //
 // THE ORCHESTRATION OVERHEAD (orchestrationOverhead): the main sessions' cost comes from the status line payload
 // (cost.total_cost_usd), which is cumulative per session id. Per session the readings are taken in time order and each
-// reading adds its growth over the highest reading so far (counterStep: a fall to under a quarter of that mark means
-// the counter started over and adds its whole value; a smaller dip adds nothing). The growth of the readings inside [from, to) is the session's cost in the window, so a
+// reading adds its growth over the highest reading so far (counterStep: a fall to a quarter of that mark or less means
+// the counter started over and adds its whole value; a smaller dip adds nothing). The growth of the readings inside
+// [from, to) is the session's cost in the window, so a
 // session that runs across the window's start counts only its part. The session total in Claude Code counts the
 // session's own requests and, as far as we know (not verified against the source), the subagents it started too:
 // so the subagents the session started (their transcripts are in <projects>/<session>/subagents/, the same files the
@@ -105,7 +106,7 @@ function median(xs) {
 // ---- Session cost ------------------------------------------------------------------------------------------------
 
 /**
- * A reading below this share of the session's high-water mark is a new count (the counter started over); a smaller
+ * A reading at or below this share of the session's high-water mark is a new count (the counter started over); a smaller
  * dip is noise (STATS-MEASURE-1, B1: same-time rows 395.51 then 395.10, a dip at a compaction, 620.72 then 333.41)
  * and adds nothing.
  */
@@ -113,7 +114,7 @@ const RESET_SHARE = 0.25;
 
 /**
  * One cumulative reading against the session's high-water mark so far, the one rule for sessionCosts, ownCosts and
- * costMeasures.orchestratorSplit. A rise adds its growth over the mark; a fall to under RESET_SHARE of the mark is a
+ * costMeasures.orchestratorSplit. A rise adds its growth over the mark; a fall to RESET_SHARE of the mark or less is a
  * reset (adds the new value, which becomes the mark); any other dip adds 0 and keeps the mark. Before, every dip
  * counted as a reset and added the whole cumulative value again (f5e1ce94: 4021.59 against a true 1222.56).
  * @param {number} hwm the highest reading since the last reset (0 at the start)
@@ -122,7 +123,7 @@ const RESET_SHARE = 0.25;
  */
 function counterStep(hwm, value) {
   if (value >= hwm) return { growth: value - hwm, reset: false, hwm: value };
-  if (value < hwm * RESET_SHARE) return { growth: value, reset: true, hwm: value };
+  if (value <= hwm * RESET_SHARE) return { growth: value, reset: true, hwm: value };
   return { growth: 0, reset: false, hwm };
 }
 
