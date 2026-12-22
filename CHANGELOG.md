@@ -31,6 +31,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - An "as recommended" answer lands the first time: it reaches a question that shares its id with a delivery notice, adds the files its card says it adds, and round questions close when their task is done or cancelled.
 - Merge waits while a receive for the same task is still running, and receive prints its light review decision once, at the end
 - A merge reuses the track's green gate run when a check was skipped only for paths the track did not change
+- `fill` no longer starts a task that changes a file together with a task that reads it, whichever of the two is picked first.
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.

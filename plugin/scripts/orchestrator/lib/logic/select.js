@@ -117,8 +117,8 @@ function selectNext(queue, now = Date.now(), { uncommitted = [], load = null, sk
     if (hasMigr(o) && db >= g.maxDb) return;
     if ((perDomain.get(o.domain) ?? 0) >= g.maxPerDomain) return;
     // conflict is symmetric (conflicts.js conflictPart: file, shared_patch, db, patch, hotspot and reads both ways), so
-    // one call per pair (audit 11.12).
-    if (selected.some((v) => conflict(o, v.o))) return;
+    // one call per pair (audit 11.12). sameRound: the chosen task still has the status waiting, but its reads count.
+    if (selected.some((v) => conflict(o, v.o, { sameRound: true }))) return;
     if (!softOk && (softLockOverlaps(o, tasks).length || selected.some((v) => softLockParts(o, v.o).length))) {
       deferred.push(c);
       return;
