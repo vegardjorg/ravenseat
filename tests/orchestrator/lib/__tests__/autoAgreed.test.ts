@@ -29,6 +29,9 @@ const T = (extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
+/** Every test file is there and plain; no guard registry, package.json or tsconfig.json. */
+const PLAIN = (p: string) => (p.endsWith('.json') ? null : "import { it } from 'vitest';\n");
+
 describe('the setting', () => {
   it('is on by default in STANDARD, next to partialStop, and has a settings row that is no weakened guard', () => {
     expect(STANDARD.merge.autoAgreed).toBe(true);
@@ -87,7 +90,7 @@ describe('grantReason and addFilesPlan: the track\'s own tests and the files its
     OFA.addFilesPlan(task, files, {
       protectedPaths: PROT,
       existsAtBase,
-      autoGrant: AA.grantFor(task, { config, protectedPaths: PROT }),
+      autoGrant: AA.grantFor(task, { config, protectedPaths: PROT, readText: PLAIN }),
     });
 
   it('grants an existing test file and an existing file the mission names, with the reason', () => {
@@ -170,7 +173,7 @@ describe('receiveLines: what the track may add itself is no owner question', () 
       'plugin/scripts/orchestrator/cli/merge/afterMerge.mjs',
       'plugin/scripts/orchestrator/lib/pushGuard.js',
     ];
-    const lines = OFA.receiveLines(t, changed, { protectedPaths: PROT, autoGrant: AA.grantFor(t, { config: ON, protectedPaths: PROT }) });
+    const lines = OFA.receiveLines(t, changed, { protectedPaths: PROT, autoGrant: AA.grantFor(t, { config: ON, protectedPaths: PROT, readText: PLAIN }) });
     const auto = lines.find((l: string) => l.startsWith('AUTO-GRANT'));
     expect(auto).toContain('edit A --add-files plugin/scripts/orchestrator/__tests__/queueMergeResume.test.ts,plugin/scripts/orchestrator/cli/merge/afterMerge.mjs');
     expect(auto).not.toContain('--by owner');
@@ -183,6 +186,42 @@ describe('receiveLines: what the track may add itself is no owner question', () 
     const lines = OFA.receiveLines(T(), ['plugin/scripts/orchestrator/cli/merge/afterMerge.mjs'], { protectedPaths: PROT });
     expect(lines.some((l: string) => l.startsWith('AUTO-GRANT'))).toBe(false);
     expect(lines.find((l: string) => l.startsWith('OWNER:'))).toContain('afterMerge.mjs --by owner');
+  });
+});
+
+describe('OWNED-FILES-AUTO-2: receive reads the delivered branch, with real git', () => {
+  it('a test only on the branch is granted, one that imports auth code there is not, whatever the main tree holds', () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-grant-branch-'));
+    const gitBefore = process.env.QUEUE_GIT;
+    try {
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, env: cleanEnvNoGit(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      const write = (p: string, text: string) => {
+        fs.mkdirSync(path.dirname(path.join(repo, p)), { recursive: true });
+        fs.writeFileSync(path.join(repo, p), text);
+      };
+      const PLAIN_TEST = "import '../rows';\n";
+      git('init', '-q', '-b', 'main');
+      git('config', 'user.email', 'test@example.invalid');
+      git('config', 'user.name', 'test');
+      write('src/__tests__/b.test.ts', PLAIN_TEST);
+      git('add', '.');
+      git('commit', '-q', '-m', 'start');
+      git('switch', '-q', '-c', 'queue/A');
+      write('src/__tests__/a.test.ts', PLAIN_TEST);
+      write('src/__tests__/b.test.ts', `${PLAIN_TEST}import '../auth/session';\n`);
+      git('add', '.');
+      git('commit', '-q', '-m', 'track');
+      git('switch', '-q', 'main');
+      process.env.QUEUE_GIT = repo;
+      const grant = AA.grantFor(T({ status: 'review', branch: 'queue/A', owned_files: ['src/rows.ts'] }), { config: ON, protectedPaths: PROT });
+      expect(grant('src/__tests__/a.test.ts')).toMatch(/^follow-on-test:/);
+      expect(grant('src/__tests__/b.test.ts')).toBeNull();
+      expect(grant('src/__tests__/gone.test.ts')).toBeNull();
+    } finally {
+      if (gitBefore === undefined) delete process.env.QUEUE_GIT;
+      else process.env.QUEUE_GIT = gitBefore;
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
   });
 });
 
