@@ -33,6 +33,10 @@
 // packFrom), and the done step closes them with the task's merge commit. receiveLines warns at receive, per item that is
 // not exact text, so a fix round can rewrite it. A `ravenseat guards ...` item is never applied by the batch.
 //
+// Also path fixes (GUARD-PATH-AUTO-1, owner 18.12): an item on .ravenseat/guards.json that only swaps or drops a path the
+// same merge deleted or renamed is made by autoWireStep in every autonomy mode, through the same staging copy and gate.
+// pathFixItems proves it on the registry before and after; what it cannot prove waits for the owner as before.
+//
 // Pure logic apart from autoWireStep (the caller reads files and asks git). Used by: cli/wiring.mjs,
 // cli/merge/afterMerge.mjs, cli/merge/mergeSteps.mjs (autoWireStep). Tested in: lib/__tests__/wiringApply.test.ts,
 // __tests__/wiringApplyFlow.test.ts and lib/__tests__/autonomyWire.test.ts.
@@ -194,6 +198,134 @@ function isGuardChange(x, description = null) {
   return GUARD_COMMAND.test(text) || GUARD_FILE.test(String(x?.file ?? '').replace(/\\/g, '/'));
 }
 
+// ---- Path fixes in the guard registry (GUARD-PATH-AUTO-1) ------------------------------------------------------------
+
+/** The one file a path fix is made in, and the fields of a guard that hold a path. */
+const REGISTRY = '.ravenseat/guards.json';
+const PATH_FIELDS = ['command', 'fixture'];
+
+/** One plain repo-relative path: no quote, shell sign, leading dash or slash, or .. part. */
+const isPlainPath = (t) => /^(?!-)(?:[\w@.-]+\/)*[\w@.-]+$/.test(t) && !t.split('/').includes('..');
+const isTestFile = (t) => /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(t);
+
+/**
+ * The dead paths replaced or dropped between two values of a path field, or null when anything else changed. A dead path
+ * was deleted (or renamed) by this merge and is not on the tip; a new path is on the tip, and a test stays a test.
+ * At least one path on the tip must be left, so a command never ends up running without its file.
+ */
+function pathSwaps(from, to, { deleted, exists }) {
+  const a = from.split(' ');
+  const b = to.split(' ');
+  const dead = (t) => isPlainPath(t) && deleted.has(t) && !exists(t);
+  const live = (t) => isPlainPath(t) && exists(t);
+  const walk = (i, j) => {
+    if (i === a.length) return j === b.length ? [] : null;
+    if (j < b.length && a[i] === b[j]) return walk(i + 1, j + 1);
+    if (!dead(a[i])) return null;
+    if (j < b.length && live(b[j]) && (!isTestFile(a[i]) || isTestFile(b[j]))) {
+      const rest = walk(i + 1, j + 1);
+      if (rest) return [{ from: a[i], to: b[j] }, ...rest];
+    }
+    const rest = walk(i + 1, j);
+    return rest && [{ from: a[i], to: null }, ...rest];
+  };
+  return b.some(live) ? walk(0, 0) : null;
+}
+
+/**
+ * Whether a change of the registry's text only fixes dead paths inside existing rules. Every path field is judged and then
+ * put back; what is left must equal the old registry, so a rule added, removed or moved, or any other field, is caught.
+ * @returns {{ fixes: { guard: string, field: string, from: string, to: string|null }[] } | { reason: string }}
+ */
+function registryPathFix({ before, after, deleted, exists }) {
+  let a;
+  let b;
+  try {
+    a = JSON.parse(before);
+    b = JSON.parse(after);
+  } catch {
+    return { reason: `${REGISTRY} would not parse` };
+  }
+  if (!Array.isArray(a?.guards) || !Array.isArray(b?.guards) || a.guards.length !== b.guards.length) return { reason: 'it adds or removes a guard rule' };
+  // JSON.parse keeps the last of two equal keys: text it does not show is no path fix.
+  const squash = (s) => s.replace(/\s+/g, '');
+  if (squash(after) !== squash(JSON.stringify(b))) return { reason: 'the new text holds more than its parsed value shows' };
+  const fixes = [];
+  for (const [i, g] of a.guards.entries()) {
+    for (const field of PATH_FIELDS) {
+      const from = g?.[field];
+      const to = b.guards[i]?.[field];
+      if (from === to || typeof from !== 'string' || typeof to !== 'string') continue;
+      const swaps = pathSwaps(from, to, { deleted, exists });
+      if (!swaps) return { reason: `${g.id} ${field}: not only a path this merge deleted or renamed, swapped for one on the tip` };
+      fixes.push(...swaps.map((s) => ({ guard: String(g.id), field, ...s })));
+      b.guards[i][field] = from;
+    }
+  }
+  if (JSON.stringify(a) !== JSON.stringify(b)) return { reason: 'it changes more than a path in a guard rule' };
+  return fixes.length ? { fixes } : { reason: 'it changes no path' };
+}
+
+/**
+ * The open registry items merge may apply without the owner: each judged on the text with the earlier path fixes made.
+ * Everything not proven stays the owner's, with the reason. Pure: `readFile` as planApply's, `deleted` the paths the
+ * track deleted or renamed away, `exists(path)` whether the merged tip holds the file.
+ * @returns {{ fixes: Map<string, object[]>, reasons: Map<string, string> }}
+ */
+function pathFixItems({ items, reportText, readFile, deleted, exists }) {
+  const fixes = new Map();
+  const reasons = new Map();
+  const full = fullDescriptions(reportText);
+  let text = null;
+  for (const x of (items ?? []).filter((y) => y?.file === REGISTRY && y.status === 'open')) {
+    text ??= readFile(REGISTRY);
+    if (GUARD_COMMAND.test(`${descriptionOf(x, full) ?? ''}\n${x.text ?? ''}`)) {
+      reasons.set(x.id, 'it names a guards command');
+      continue;
+    }
+    const plan = planApply({ items: [x], reportText, readFile: () => text });
+    const after = plan.files.get(REGISTRY)?.after;
+    const r = plan.failures.length ? { reason: plan.failures[0].error } : registryPathFix({ before: text, after, deleted, exists });
+    if (r.fixes) {
+      fixes.set(x.id, r.fixes);
+      text = after;
+    } else reasons.set(x.id, r.reason);
+  }
+  return { fixes, reasons };
+}
+
+/**
+ * The git facts a path fix is proven with, after the merge: the files the track deleted or renamed away (from its fork
+ * point to its tip), and what the base holds at `at`. The landing merge is the first one on the base with the tip as a
+ * later parent; none (a squash) or a git error gives null, and the item stays the owner's.
+ */
+function pathFactsOf(git, { root, tip, at }) {
+  const run = (args) => git(args, { cwd: root });
+  const merges = run(['rev-list', '--merges', '--ancestry-path', '--topo-order', '--reverse', '--parents', `${tip}..${at}`]);
+  if (merges.code !== 0) return null;
+  const landing = merges.out.split(/\r?\n/).map((l) => l.trim().split(' ')).find((p) => p.indexOf(tip) > 1);
+  if (!landing) return null;
+  const fork = run(['merge-base', landing[1], tip]);
+  if (fork.code !== 0 || !fork.out) return null;
+  // --no-renames: a rename shows its old path as deleted.
+  const gone = run(['diff', '--name-only', '--no-renames', '--diff-filter=D', '-z', fork.out, tip]);
+  // The whole tree once: a read that fails is no proof that a path is gone.
+  const tree = run(['ls-tree', '-r', '-z', at]);
+  if (gone.code !== 0 || tree.code !== 0 || !tree.out) return null;
+  const all = new Set();
+  const regular = new Set();
+  for (const row of tree.out.split('\0').filter(Boolean)) {
+    const file = row.slice(row.indexOf('\t') + 1);
+    all.add(file);
+    if (/^100(?:644|755) /.test(row)) regular.add(file);
+  }
+  // A symlink still counts as there for the old path, so it is no deleted one.
+  return { deleted: new Set(gone.out.split('\0').filter((f) => f && !all.has(f))), exists: (f) => regular.has(f) };
+}
+
+/** One path fix for a line: `G-41 command: a -> b` (or `a dropped`). */
+const fixText = (list) => list.map((f) => `${f.guard} ${f.field}: ${f.from} ${f.to ? `-> ${f.to}` : 'dropped'}`).join('; ');
+
 /**
  * Whether `merge --batch` may apply a task's open items itself (WIRE-BATCH-1): every one has a valid target file outside
  * the protected paths, is no guard change, and is exact text (parseEdit). The anchors are checked later, on the batch's
@@ -210,7 +342,7 @@ function batchWiring({ items, reportText = null, isProtected = () => false }) {
     const id = x?.id ?? '?';
     if (!x?.file) return { ok: false, reason: `${id} has no valid target file` };
     const description = descriptionOf(x, full);
-    if (isGuardChange(x, description)) return { ok: false, reason: `${id} is a guard change (the orchestrator makes it with the owner's yes)` };
+    if (isGuardChange(x, description)) return { ok: false, reason: `${id} is a guard change (the solo merge applies a pure path fix itself; any other waits for the owner's yes)` };
     if (isProtected(x.file)) return { ok: false, reason: `${id} targets a protected path (${x.file})` };
     if (description == null) return { ok: false, reason: `${id}: its whole WIRE text is neither on the item nor in the track report` };
     const edit = parseEdit(description);
@@ -232,7 +364,7 @@ function receiveLines(items, { reportText = null } = {}) {
   for (const x of (items ?? []).filter((y) => y?.status === 'open')) {
     const description = descriptionOf(x, full);
     if (isGuardChange(x, description)) {
-      lines.push(`WIRE GUARD ${x.id}: a guard change. merge --batch never applies it; the orchestrator makes it with the owner's yes, and the task merges solo.`);
+      lines.push(`WIRE GUARD ${x.id}: a guard change. merge --batch never applies it, so the task merges solo. The solo merge applies it itself when it only swaps a path in ${REGISTRY} this merge deleted or renamed; any other waits for the owner's yes.`);
       continue;
     }
     if (!x.file) continue; // refusalLines names it already (no valid file: --reject only)
@@ -392,13 +524,19 @@ function guardStopLines({ foreign, hotspot, readLog, branch, base, id, cli }) {
 
 // ---- Auto-wire (GATE-AUTO-WIRE): applied in the staging copy, tested there, landed only on green --------------------
 
-/** The commit message of an automatic apply: the subject, the items, why it is safe, and the orchestrator trailer. */
-function autoCommitMessage(id, applied) {
-  return (
-    `chore(${id}): auto-apply wiring ${applied.join(', ')}\n\n` +
-    "The track's WIRE lines outside the protected paths, applied in a staging copy and landed after a green quick gate " +
-    '(autonomy.transitions full).\n\nQueue: orchestrator'
-  );
+/**
+ * The commit message of an automatic apply: the subject, the items, why it is safe, and the orchestrator trailer. `fixes`
+ * are the applied items that are path fixes in the guard registry (pathFixItems).
+ */
+function autoCommitMessage(id, applied, fixes = new Map()) {
+  const why = [];
+  if (applied.some((w) => !fixes.has(w)))
+    why.push(
+      "The track's WIRE lines outside the protected paths, applied in a staging copy and landed after a green quick gate " +
+        '(autonomy.transitions full).',
+    );
+  for (const [w, list] of fixes) why.push(`Auto-applied: path fix ${w} in ${REGISTRY} (${fixText(list)}), after a green quick gate.`);
+  return `chore(${id}): auto-apply wiring ${applied.join(', ')}\n\n${why.join('\n')}\n\nQueue: orchestrator`;
 }
 
 /**
@@ -411,15 +549,19 @@ function autoCommitMessage(id, applied) {
  *   fastForward(sha) -> { ok, why? } the base to that commit
  *   reset()                          the staging copy back to preSha (its own files only)
  * `hits(text)` counts secret-pattern hits (the caller passes askBundle redact). Never throws for a refusal.
+ * `pathFacts` ({ deleted, exists }, pathFactsOf): with them a guard registry item is let through when this executor proves
+ * it a path fix on the staging copy's own text (GUARD-PATH-AUTO-1); without them every protected path is refused.
  * @returns {{ kind: 'applied', sha: string, applied: string[], files: string[] } |
  *   { kind: 'refused'|'red'|'notrun'|'moved', reason: string, sha?: string, failures?: object[] }}
  */
-function autoWire({ id, items, reportText, protectedPaths, preSha, io, hits = () => 0, message = autoCommitMessage }) {
+function autoWire({ id, items, reportText, protectedPaths, preSha, io, hits = () => 0, message = autoCommitMessage, pathFacts = null }) {
   const MG = require('./mergeGuard.js');
   const list = Array.isArray(items) ? items : [];
   if (!list.length) return { kind: 'refused', reason: 'no item to apply' };
   // Acceptance 1: a protected path is never applied here, whatever the caller passed (decideWire filters it already).
-  const prot = list.filter((x) => !x?.file || MG.isProtected(x.file, Array.isArray(protectedPaths) ? protectedPaths : undefined));
+  // The one exception is a path fix proven here.
+  const fixes = pathFacts ? pathFixItems({ items: list, reportText, readFile: io.readFile, ...pathFacts }).fixes : new Map();
+  const prot = list.filter((x) => !fixes.has(x?.id)).filter((x) => !x?.file || x.file === REGISTRY || MG.isProtected(x.file, Array.isArray(protectedPaths) ? protectedPaths : undefined));
   if (prot.length) return { kind: 'refused', reason: `${prot.map((x) => x?.id ?? '?').join(', ')}: a protected path or no valid file (by hand)` };
   if (!/^[0-9a-f]{40,64}$/.test(String(preSha ?? ''))) return { kind: 'refused', reason: 'the base head could not be read' };
   const plan = planApply({ items: list, reportText, readFile: io.readFile });
@@ -432,7 +574,7 @@ function autoWire({ id, items, reportText, protectedPaths, preSha, io, hits = ()
   let sha = null;
   try {
     for (const [file, f] of plan.files) io.writeFile(file, f.after);
-    sha = io.commit(files, message(id, plan.applied));
+    sha = io.commit(files, message(id, plan.applied, fixes));
   } catch (e) {
     io.reset();
     return { kind: 'refused', reason: `the wiring commit in the staging copy failed: ${e?.message ?? e}` };
@@ -460,7 +602,7 @@ function autoWire({ id, items, reportText, protectedPaths, preSha, io, hits = ()
 
 /** One git call: { code, out, err }, with a time limit (a hung git never holds the merge lock without end). */
 function gitRun(args, { cwd, timeout = 120_000 } = {}) {
-  const r = require('node:child_process').spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, timeout });
+  const r = require('node:child_process').spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, timeout, maxBuffer: 1 << 28 });
   return { code: r.error ? 1 : r.status ?? 1, out: String(r.stdout ?? '').trim(), err: String(r.stderr ?? r.error?.message ?? '').trim() };
 }
 
@@ -478,7 +620,8 @@ function gateRun({ id, folder, preSha, sha, log, timeoutMs }) {
 
 /**
  * The step in `ravenseat merge`'s done check (cli/merge/mergeSteps.mjs beforeDone), under the merge lock, after the merge
- * has landed. Does nothing unless autonomy.transitions is full. Never throws: any error is a line, the items stay open.
+ * has landed. Unless autonomy.transitions is full it only makes proven path fixes in the guard registry (pathFixItems).
+ * Never throws: any error is a line, the items stay open.
  * @param {{ id: string, trackTip: string, root: string, base: string, config: object, folder: string,
  *   copy: () => { at: (sha: string) => string, remove: () => void }, read: () => object, edit: (fn: Function) => any,
  *   report: (task: object) => string|null, log?: (line: string) => void, git?: Function, gate?: Function,
@@ -489,7 +632,6 @@ function autoWireStep(c) {
   const AU = require('./autonomy.js');
   const log = typeof c.log === 'function' ? c.log : () => {};
   const mode = AU.modeOf(c.config);
-  if (mode !== 'full') return { kind: 'off' };
   const id = String(c.id ?? '');
   const tag = `AUTO-WIRE ${id}`;
   const git = c.git ?? gitRun;
@@ -506,12 +648,33 @@ function autoWireStep(c) {
   };
   try {
     const task = (c.read()?.tasks ?? []).find((x) => x.id === id);
+    const baseHead = () => {
+      const h = git(['rev-parse', '--verify', `refs/heads/${c.base}`], { cwd: c.root });
+      return h.code === 0 ? h.out : null;
+    };
+    // GUARD-PATH-AUTO-1: git is asked only when a guard registry item is open.
+    const guardItems = WI.openItems(task).filter((x) => x.file === REGISTRY);
+    let pathFacts = null;
+    let fixes = new Map();
+    if (guardItems.length) {
+      const at = baseHead();
+      pathFacts = at ? pathFactsOf(git, { root: c.root, tip: c.trackTip, at }) : null;
+      const shown = pathFacts ? git(['show', `${at}:${REGISTRY}`], { cwd: c.root }) : null;
+      const whole = guardItems.every((x) => typeof x.full === 'string' && x.full.trim());
+      const judged = shown?.code === 0
+        ? pathFixItems({ items: guardItems, reportText: whole ? '' : c.report(task) ?? '', readFile: () => shown.out, ...pathFacts })
+        : { fixes, reasons: new Map() };
+      fixes = judged.fixes;
+      for (const x of guardItems.filter((y) => !fixes.has(y.id)))
+        log(`${tag} ${x.id}: waits for the owner's yes, no path fix (${judged.reasons.get(x.id) ?? 'what this merge deleted could not be read from git'}).`);
+    }
+    if (mode !== 'full' && !fixes.size) return { kind: 'off' };
     const memory = AU.readState(c.folder);
     if (memory == null) {
       log(`${tag}: skipped, the state file auto-transitions.json does not parse (fail closed); the items stay open.`);
       return { kind: 'skip', reason: 'the state file does not parse' };
     }
-    const action = AU.decideWire(task, { mode, tip: c.trackTip, memory, protectedPaths: c.config?.protectedPaths });
+    const action = AU.decideWire(task, { mode, tip: c.trackTip, memory, protectedPaths: c.config?.protectedPaths, pathFixes: new Set(fixes.keys()) });
     if (action) require('./autonomyLog.js').recordDecisions(c.folder, [{ step: 'wire', task: id, head: action.headSha ?? c.trackTip, kind: action.kind, reason: action.reason ?? (action.kind === 'wire' ? null : 'already tried on this tip'), outcome: action.kind === 'wire' ? `apply ${action.items.length} item(s)` : null }], { mode });
     if (!action) return { kind: 'noop', reason: 'no open item' };
     for (const m of action.manual ?? []) log(`${tag} ${m.id}: by hand (${m.reason}).`);
@@ -520,8 +683,7 @@ function autoWireStep(c) {
       return action;
     }
     // One attempt per key: claimed in the state file before anything is touched.
-    const head = git(['rev-parse', '--verify', `refs/heads/${c.base}`], { cwd: c.root });
-    const preSha = head.code === 0 ? head.out : null;
+    const preSha = baseHead();
     if (!AU.takeLock(c.folder)) {
       log(`${tag}: skipped, another step holds auto-transitions.lock; the items stay open.`);
       return { kind: 'skip', reason: 'the state lock is held' };
@@ -580,6 +742,7 @@ function autoWireStep(c) {
         reportText,
         protectedPaths: c.config?.protectedPaths,
         preSha,
+        pathFacts,
         hits: (text) => redact(text).count,
         io: {
           readFile: (file) => (fs.existsSync(inCopy(file)) ? fs.readFileSync(inCopy(file), 'utf8') : null),
@@ -592,10 +755,7 @@ function autoWireStep(c) {
           },
           gate: (sha, fl) =>
             (c.gate ?? gateRun)({ id, folder: dir, preSha, sha, files: fl, log: path.join(c.folder, `auto-wire-${id}.log`), timeoutMs: c.gateTimeoutMs ?? 30 * 60_000 }),
-          headNow: () => {
-            const h = git(['rev-parse', '--verify', `refs/heads/${c.base}`], { cwd: c.root });
-            return h.code === 0 ? h.out : null;
-          },
+          headNow: baseHead,
           fastForward: (sha) => {
             const f = git(['merge', '--ff-only', '-q', sha], { cwd: c.root });
             return f.code === 0 ? { ok: true } : { ok: false, why: (f.err || f.out).split('\n')[0] };
@@ -617,6 +777,7 @@ function autoWireStep(c) {
     const done = Array.isArray(closed) ? closed : [];
     record({ status: 'applied', commit: r.sha, items: done });
     log(`${tag}: applied ${r.applied.join(', ')} in ${r.sha.slice(0, 12)} (${r.files.join(', ')}), tested in a staging copy; closed ${done.join(', ') || 'none'}.`);
+    for (const [w, list] of fixes) if (r.applied.includes(w)) log(`auto-applied: path fix ${id} ${w} (${REGISTRY} ${fixText(list)}). For the owner to know; nothing to approve.`);
     return { kind: 'applied', sha: r.sha, applied: r.applied, closed: done };
   } catch (e) {
     log(`${tag}: stopped (${e?.message ?? e}); the items stay open for the orchestrator.`);
@@ -628,5 +789,5 @@ function autoWireStep(c) {
 module.exports = {
   GUARD_LOG_FORMAT, parseGuardLog, guardStopLines, FORMS, codeSpans, parseEdit, applyEdit, fullDescriptions, planApply, secretFiles, commitMessage, guardLines,
   autoCommitMessage, autoWire, autoWireStep, gateRun,
-  descriptionOf, isGuardChange, batchWiring, receiveLines, applyToTree,
+  descriptionOf, isGuardChange, pathFixItems, batchWiring, receiveLines, applyToTree,
 };

@@ -1,0 +1,1 @@
+Changed: `ravenseat merge` applies and closes a wiring item that only swaps or drops a path in `.ravenseat/guards.json` to a file the same merge deleted or renamed, and says so in its output; every other guard change still waits for the owner.
