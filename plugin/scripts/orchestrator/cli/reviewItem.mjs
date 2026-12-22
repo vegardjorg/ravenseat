@@ -213,7 +213,8 @@ export function namedDeltaCloses(o, reports) {
 
 /**
  * Records every finding in the reports as an item on the task (a key already there is left alone). Returns the items
- * added. Passive: says nothing; the done step is where open items are named.
+ * added. Passive: the done step is where open items are named; only a HIGH that does not count as one is named here, on
+ * every call while it is open (RI.strayLine).
  */
 export function registerReviewItems(id, reports) {
   const withReport = (reports ?? []).filter((r) => r.report);
@@ -225,14 +226,9 @@ export function registerReviewItems(id, reports) {
     const o = queue.tasks.find((x) => x.id === id);
     if (!o) return [];
     const now = new Date().toISOString();
-    const items = withReport.flatMap((r) =>
-      RI.itemsFromReport(r.report, {
-        reviewer: r.type,
-        // REVIEW-SHA-1: a bound report's own round and commit, so a late reviewer of an earlier round keeps its round.
-        round: RI.reportRound(o, r),
-        sha: RI.reviewedSha(o, r.time, r.bound),
-      }),
-    );
+    // REVIEW-SHA-1: a bound report's own round and commit, so a late reviewer of an earlier round keeps its round.
+    // REVIEW-GATE-GRANT-1: a HIGH of a report that is not about the recorded review goes on as a MEDIUM (reportItems).
+    const items = withReport.flatMap((r) => RI.reportItems(o, r));
     const m = RI.mergeItems(o.review_items, items, { now });
     // Saved when anything changed, also when a finding only joined an existing item as `also` (that was lost; audit 11.12).
     if (m.added.length || JSON.stringify(m.items) !== JSON.stringify(o.review_items ?? [])) o.review_items = m.items;
@@ -255,6 +251,8 @@ export function registerReviewItems(id, reports) {
       `${id}: ${deltaClosed.length} review item(s) closed by a green delta review: ${deltaClosed.map((x) => `${x.key} fixed ${String(x.disposition?.ref).slice(0, 12)}`).join(', ')}.`,
     );
   }
+  const stray = task && RI.strayLine(task, { cli: CLI });
+  if (stray) console.log(stray);
   // GF-3: with review.catchableBy on, one warning line for new H/M items without catchable_by. Never a stop.
   const FL = require('./lib/findingLine.js');
   const warn = FL.catchableOn(CONFIG) ? FL.catchableWarning(added) : null;

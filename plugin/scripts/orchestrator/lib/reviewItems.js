@@ -132,6 +132,40 @@ function reviewedSha(o, time, bound = null) {
 }
 
 /**
+ * REVIEW-GATE-GRANT-1: why a report is not about the review the last receive recorded (gateOf), or null when it is. A
+ * task with no recorded commit or round, and a report whose binding was never read (no `bound` field), give null: with
+ * nothing to compare, its HIGH stops as before.
+ */
+function strayOf(o, r) {
+  const { sha, round } = gateOf(o);
+  if (!sha || !Number.isInteger(round) || r?.bound === undefined || boundTo(r, sha, round)) return null;
+  return r.bound ? `for commit ${String(r.bound.sha).slice(0, 12)}, review round ${r.bound.round}` : 'with no review binding';
+}
+
+/**
+ * The items of one report ({ type, time, report, bound }) as they go on the task, for every caller that registers or
+ * previews them. REVIEW-GATE-GRANT-1: a finding of a stray report (strayOf) carries `stray: { why, high }`, and its HIGH
+ * is a MEDIUM, so it stays open and listed but no gate counts it as a HIGH of this review. Only a finding that is new on
+ * the task becomes one: mergeItems leaves an item already there as it is, so a known HIGH of an earlier round still stops.
+ */
+function reportItems(o, r) {
+  const items = itemsFromReport(r?.report, { reviewer: r?.type, round: reportRound(o, r), sha: reviewedSha(o, r?.time, r?.bound) });
+  const why = strayOf(o, r);
+  if (!why) return items;
+  return items.map((x) => ({ ...x, severity: x.severity === 'H' ? 'M' : x.severity, stray: { why, high: x.severity === 'H' } }));
+}
+
+/** The one line that names the open findings a stray report called HIGH (reportItems), or null when there are none. */
+function strayLine(o, { cli = 'ravenseat' } = {}) {
+  const list = openItems(o).filter((x) => x.stray?.high);
+  if (!list.length) return null;
+  return (
+    `NOTE review items: ${o.id}: ${list.map((x) => `${x.key} (${x.stray.why})`).join(', ')}: a HIGH in a report that is not about the ` +
+    `reviewed commit and round, so it does not count as a HIGH here; it stays open as a MEDIUM (${cli} review-item ${o.id} lists it).`
+  );
+}
+
+/**
  * IN-10 #45: did a later commit change the item's line? `diff` is `git diff -U0 <item.sha> <branch tip> -- <item.file>`.
  * A hunk whose old side covers the line, or an insertion right after it, counts; an item with a file but no line counts
  * on any hunk. No diff text (nothing changed, or git could not tell) is false, so the item is deferred as before.
@@ -400,6 +434,9 @@ const runKey = (key, n) => (n < 2 ? key : key.replace(/^([^:]*:)/, `$1r${n}-`));
  * An item from before the client keys (`reviewer#1:H1` for a file report) with no file:line gets a second, open item from
  * the same report (`reviewer#1:codex-H1`). Meant: nothing tells it from a transcript's own H1, so matching the two on
  * their text could close a finding nobody judged. It costs one `review-item` close, once, on a task in review at the upgrade.
+ * REVIEW-GATE-GRANT-1: a finding of a stray report (reportItems) never joins another item and none joins it, so it raises,
+ * reopens and holds nothing. When a report of the reviewed commit has the same finding, its open item becomes that
+ * report's (its severity back); a closed one with a lower severity gets a new, open item beside it.
  * @returns {{ items: object[], added: object[] }}
  */
 function mergeItems(existing, incoming, { now } = {}) {
@@ -412,11 +449,17 @@ function mergeItems(existing, incoming, { now } = {}) {
   const unparsed = new Set();
   for (const raw of incoming ?? []) {
     let n = 1;
-    let known = false;
+    let known = null;
     for (let x; !known && (x = byKey.get(runKey(raw.key, n).toLowerCase())); ) {
-      known = sameSpot(x, raw) && !(raw.invalid && unparsed.has(x));
+      const judgedLower = x.stray && !raw.stray && x.status !== 'open' && severityRank(raw.severity) > severityRank(x.severity);
+      if (sameSpot(x, raw) && !(raw.invalid && unparsed.has(x)) && !judgedLower) known = x;
       if (known && raw.invalid) unparsed.add(x);
       if (!known) n += 1;
+    }
+    if (known?.stray && !raw.stray && known.status === 'open') {
+      delete known.stray;
+      Object.assign(known, { severity: raw.severity, mark: raw.mark, text: raw.text });
+      reviewedAgain(known, raw);
     }
     if (known) continue;
     const p = n > 1 ? { ...raw, key: runKey(raw.key, n) } : raw;
@@ -477,7 +520,7 @@ function raiseToJoined(item, p) {
  * item of the same reviewer and client counts too.
  */
 function sameFinding(items, p, { otherReport = false } = {}) {
-  if (!p?.file || p.line == null || p.invalid) return null;
+  if (!p?.file || p.line == null || p.invalid || p.stray) return null;
   const file = String(p.file).replace(/\\/g, '/').toLowerCase();
   return (
     items.find(
@@ -485,6 +528,7 @@ function sameFinding(items, p, { otherReport = false } = {}) {
         (otherReport || x.reviewer !== p.reviewer || (x.client ?? null) !== (p.client ?? null)) &&
         x.round === p.round &&
         !x.invalid &&
+        !x.stray &&
         x.file &&
         String(x.file).replace(/\\/g, '/').toLowerCase() === file &&
         x.line === p.line &&
@@ -499,7 +543,7 @@ function sameFinding(items, p, { otherReport = false } = {}) {
  * stands in for the new round).
  */
 function repeatedFinding(items, p) {
-  if (!p?.file || p.line == null || p.invalid || !Number.isInteger(p.round)) return null;
+  if (!p?.file || p.line == null || p.invalid || p.stray || !Number.isInteger(p.round)) return null;
   const file = String(p.file).replace(/\\/g, '/').toLowerCase();
   return (
     items.find(
@@ -508,6 +552,7 @@ function repeatedFinding(items, p) {
         Number.isInteger(x.round) &&
         x.round < p.round &&
         !x.invalid &&
+        !x.stray &&
         x.severity === p.severity &&
         x.file &&
         String(x.file).replace(/\\/g, '/').toLowerCase() === file &&
@@ -577,7 +622,8 @@ function itemLine(x) {
   const where = x.file ? `${x.file}${x.line != null ? `:${x.line}` : ''}` : x.invalid ? `(not parsed: ${x.invalid})` : '-';
   const also = x.also?.length ? ` (also ${x.also.join(', ')})` : '';
   const claim = x.status === 'open' && x.claimed_fixed?.sha ? ` (track claims fixed in ${String(x.claimed_fixed.sha).slice(0, 12)}, unverified)` : '';
-  return `${x.key}${also} ${x.severity}${x.mark ? ` ${x.mark}` : ''}${claim} ${where}: ${x.text}`;
+  const stray = x.stray?.high ? ` (HIGH in a report ${x.stray.why})` : '';
+  return `${x.key}${also} ${x.severity}${x.mark ? ` ${x.mark}` : ''}${claim}${stray} ${where}: ${x.text}`;
 }
 
 /**
@@ -919,12 +965,11 @@ function highsClosed(o, type, round) {
  * The gate's HIGHs that are not closed on the task (highsClosed). AUDIT-1812D-FLOW-1: the reports' own findings are merged
  * in first, so a HIGH that is not on this copy of the task yet (a client whose file came later) counts as open, never as
  * closed by another client's closed item. Only the reports of the gate's own commit and round are merged in: one from an
- * older commit, or with no binding, is not about this commit, so it opens nothing here (its findings are still items).
+ * older commit, or with no binding, is not about this commit, so it opens nothing here. Merge and set done register every
+ * report before this gate; reportItems keeps such a report's HIGH from counting there too.
  */
 function stillHigh(o, gate, reports) {
-  const found = (reports ?? [])
-    .filter((r) => r?.report && boundTo(r, gate.sha, gate.round))
-    .flatMap((r) => itemsFromReport(r.report, { reviewer: r.type, round: reportRound(o, r), sha: reviewedSha(o, r.time, r.bound) }));
+  const found = (reports ?? []).filter((r) => r?.report && boundTo(r, gate.sha, gate.round)).flatMap((r) => reportItems(o, r));
   const now = { ...o, review_items: mergeItems(o?.review_items, found).items };
   return gate.high.filter((h) => !highsClosed(now, h.type, gate.round));
 }
@@ -1432,6 +1477,8 @@ module.exports = {
   keyOf,
   itemsFromReport,
   reviewedSha,
+  reportItems,
+  strayLine,
   lineChanged,
   parseCommitFixes,
   commitsFromLog,

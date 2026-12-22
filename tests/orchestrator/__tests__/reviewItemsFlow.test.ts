@@ -293,6 +293,18 @@ describe('the merge gate and the review items', () => {
     expect(p.find().status).toBe('review');
   });
 
+  it('REVIEW-GATE-GRANT-1: a HIGH in a report with no binding, or for another commit, is named and does not stop merge or its set done', () => {
+    const p = reviewed({}, 'FINDINGS H=0 M=0 L=0');
+    const high = (line: number) => `FINDINGS H=1 M=0 L=0\nFINDING H1 H fix-round access-control @ lib/A.ts:${line} | no check`;
+    p.reviewer('rev2', 'reviewer', high(1), after(p.find().review_at, 2), 'Look at track A once more.');
+    p.reviewer('rev3', 'reviewer', high(2), after(p.find().review_at, 3), p.dispatchOf('reviewer').replace(/commit [0-9a-f]{40}/, `commit ${'b'.repeat(40)}`));
+    const m = p.run(['merge', 'A', '--without-fill']);
+    expect(m.code, m.all).toBe(0);
+    expect(m.all).toMatch(/NOTE review items: A: .*reviewer#1:H1 \(with no review binding\), reviewer#1:r2-H1 \(for commit bbbbbbbbbbbb, review round 1\)/);
+    expect(p.find().status).toBe('done');
+    expect((p.find().review_items ?? []).map((x) => [x.key, x.status])).toEqual([['reviewer#1:H1', 'open'], ['reviewer#1:r2-H1', 'open']]);
+  });
+
   it('stops without the chosen review and on H>0, then records items, refuses done, closes each, and done passes', () => {
     const p = project(OLD_STOPS);
     p.report(`${RES}\n\n# Report A\n`);

@@ -215,7 +215,7 @@ function itemsAfterRegistration(o, reports, { now = null } = {}) {
   const RI = require('./reviewItems.js');
   const parsed = (Array.isArray(reports) ? reports : [])
     .filter((r) => r?.report)
-    .flatMap((r) => RI.itemsFromReport(r.report, { reviewer: r.type, round: RI.reportRound(o, r), sha: RI.reviewedSha(o, r.time, r.bound) }));
+    .flatMap((r) => RI.reportItems(o, r));
   return RI.mergeItems(o?.review_items, parsed, { now }).items;
 }
 
