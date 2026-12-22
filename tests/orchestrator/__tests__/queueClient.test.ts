@@ -191,6 +191,7 @@ describe('a codex task is never started as a Claude agent', () => {
   const worktreeOf = (p: ReturnType<typeof setup>, id: string) => path.join(p.repo, '.claude', 'worktrees', `queue-${id}`);
   const CLI_STEPS = /git worktree add|trackFile|make-queue-common|make-mission|prepare-track/;
 
+  // e2e-ok: pick itself runs git worktree add, the mission scripts and prepare-track; only the real command shows they fit
   it('pick makes the worktree and the codex mission and prints only the codex step', () => {
     const p = twoTasks();
     const r = p.run('pick', 'CX1', '--by', 'owner', '--scratchpad', p.scratch);
@@ -216,14 +217,18 @@ describe('a codex task is never started as a Claude agent', () => {
     expect(fs.existsSync(worktreeOf(p, 'CL1'))).toBe(false);
   }, 120_000);
 
+  // e2e-ok: two real commands must agree on the default folder: pick writes there and receive reads the report from it
   it('pick for antigravity without a scratchpad writes the mission in the temp folder, where receive finds the report', () => {
     const p = setup();
+    // The branch is already there at the base with no worktree (a hand run that was cleaned up): pick reuses it.
+    p.g(['branch', 'queue/AG1']);
     expect(p.run('add', '--approved', '--json', JSON.stringify(task('AG1', { client: 'antigravity' }))).code).toBe(0);
     const tmp = path.join(p.folder, 'tmp');
     fs.mkdirSync(tmp);
     const r = p.runEnv({ TEMP: tmp, TMP: tmp, TMPDIR: tmp }, 'pick', 'AG1', '--by', 'owner');
     expect(r.code, r.error + r.out).toBe(0);
     expect(r.out).not.toMatch(CLI_STEPS);
+    expect(p.g(['-C', worktreeOf(p, 'AG1'), 'branch', '--show-current'])).toBe('queue/AG1');
     const [project] = fs.readdirSync(path.join(tmp, 'queue-track'));
     expect(project).toMatch(/^repo-[0-9a-f]{8}$/);
     const scratch = path.join(tmp, 'queue-track', project);
@@ -236,6 +241,7 @@ describe('a codex task is never started as a Claude agent', () => {
     expect(got.error + got.out).toContain('The track says: RESULT status=PARTIAL');
   }, 120_000);
 
+  // e2e-ok: the refusal must come before the queue file is written, which only the real command shows
   it('a branch that is not at the attempt base stops the pick with one line and changes nothing', () => {
     const p = twoTasks();
     p.g(['branch', 'queue/CX1']);
@@ -247,6 +253,7 @@ describe('a codex task is never started as a Claude agent', () => {
     expect(fs.existsSync(worktreeOf(p, 'CX1'))).toBe(false);
   });
 
+  // e2e-ok: the check reads git's real worktree list, and the refusal must leave the queue file as it was
   it('a folder in the way that is no worktree of the branch stops the pick with one line', () => {
     const p = twoTasks();
     fs.mkdirSync(worktreeOf(p, 'CX1'), { recursive: true });
@@ -256,6 +263,7 @@ describe('a codex task is never started as a Claude agent', () => {
     expect(p.taskOf('CX1').status).toBe('waiting');
   });
 
+  // e2e-ok: the error text comes from the real prepare-track process, and the worktree it leaves is a real one
   it('a failing prepare-track leaves the worktree and prints its exact error', () => {
     const p = twoTasks();
     // prepare-track makes the folder <scratch>/CX1; a file in that place makes it fail.
@@ -269,6 +277,7 @@ describe('a codex task is never started as a Claude agent', () => {
     expect(fs.existsSync(path.join(worktreeOf(p, 'CX1'), 'README.md'))).toBe(true);
   }, 120_000);
 
+  // e2e-ok: the one run of both rows through the real doctor; the row texts are unit tests in clientPresence.test.ts
   it('doctor names the command for your own terminal, and says when a client is installed but not on this PATH', () => {
     const p = twoTasks();
     const doctor = (env: NodeJS.ProcessEnv) => p.runEnv({ QUEUE_DOCTOR_CHECKS: 'terminal,clients', ...env }, 'doctor');

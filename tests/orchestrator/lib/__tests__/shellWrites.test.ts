@@ -146,6 +146,16 @@ describe('SHELL-READ-FP-1: a static .NET getter read is no run-time write', () =
   ])('asks: %s', (command) => {
     expect(finding(command), command).toMatchObject({ decision: 'ask', rule: 'owner-record-write' });
   });
+
+  it('a line of only getters over 2000 characters is read as before, so it asks', () => {
+    const line = (n: number) => Array(n).fill(GET).join('; ');
+    const short = line(36);
+    const long = line(37);
+    expect(short.length).toBeLessThanOrEqual(2000);
+    expect(long.length).toBeGreaterThan(2000);
+    expect(finding(short)).toBeNull();
+    expect(finding(long)).toMatchObject({ decision: 'ask', rule: 'owner-record-write' });
+  });
 });
 
 // SHELLWRITES-PREFIX-1 (outside audit 18.12, claims 2-3): a lead word's flags and values hid the command after them,

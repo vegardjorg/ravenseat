@@ -70,6 +70,12 @@ describe('the saved user PATH', () => {
     expect(calls).toEqual([['reg.exe', ['query', 'HKCU\\Environment', '/v', 'Path']]]);
   });
 
+  it('is read from a plain REG_SZ value too, and a Path line with no value is null', () => {
+    const reg = (line: string) => `\r\nHKEY_CURRENT_USER\\Environment\r\n${line}\r\n\r\n`;
+    expect(CP.parseSavedPath(reg('    Path    REG_SZ    C:\\a b;C:\\c'), {})).toBe('C:\\a b;C:\\c');
+    for (const type of ['REG_SZ', 'REG_EXPAND_SZ']) expect(CP.parseSavedPath(reg(`    Path    ${type}    `), {})).toBeNull();
+  });
+
   it('is null when reg fails, prints no Path, or it is not Windows', () => {
     const fails = (() => {
       throw new Error('exit 1');
