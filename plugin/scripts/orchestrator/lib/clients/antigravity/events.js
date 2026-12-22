@@ -5,13 +5,17 @@
 // Why: in headless mode a tool that needs the user's approval can be "soft-denied" while agy still exits 0. So exit 0
 // alone never means success here: finish() marks a run with a recorded soft-deny as `blocked`, and only a clean
 // `result` event (one with an ok status: a result without a status fails) plus exit 0 reaches `completed`. A completed stream is a delivery, not a verified task: receive and the
-// gates stay the check. The event shapes are from the prototype (2026-12-07) and still to be checked against a real
-// agy run (open question A1).
+// gates stay the check. The flat event shapes (`type`) are from the prototype (2026-12-07). HN-8b: one real read-only turn
+// of agy 1.6.1 (22 Dec 2026) wraps each event instead: { event: 'init', conversation_id, init: {...} }, then
+// { event: 'step_update', step_update: { conversation_id, ... } } and { event: 'result', result: { conversation_id,
+// status: 'SUCCESS', response, usage } }; parse unwraps it. No soft-deny or error event has been recorded yet (A1).
 //   parse(line)          one NDJSON line, capped at 1 MiB, as an object with a string `type`
 //   initial(attemptId)   the state for one attempt
 //   reduce(state, event) the next state; an event after a terminal state throws (a late event never reopens a run)
 //   finish(state, exit)  the state reconciled with the process's exit code and signal
-//   agentRow(state, o)   HN-8: the time log row a future bridge appends (conversationId as agent_id, client antigravity)
+//   finished(state)      HN-8b: did the stream give its `result` event (an `error` event alone is not the end)
+//   agentRow(state, o)   HN-8: the time log row of a launched run (conversation_id as agent_id, client antigravity);
+//                        lib/trackActivity.js launchedRows builds it and cli/tracks.mjs appends it
 // Pure; it reads no stream and starts no process. Tested in lib/__tests__/antigravityAdapter.test.ts.
 // =============================================================
 'use strict';
@@ -29,10 +33,12 @@ function parse(line) {
     throw new Error('Invalid or oversized Antigravity stream-json line');
   }
   const raw = JSON.parse(line);
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || typeof raw.type !== 'string') {
-    throw new Error('Invalid Antigravity stream-json event');
-  }
-  return raw;
+  const object = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+  if (object(raw) && typeof raw.type === 'string') return raw;
+  if (!object(raw) || typeof raw.event !== 'string') throw new Error('Invalid Antigravity stream-json event');
+  // HN-8b: the real envelope, { event, conversation_id?, <event>: { ... } }, as the flat event the reducer reads.
+  const body = raw[raw.event];
+  return { ...raw, ...(object(body) ? body : {}), type: raw.event };
 }
 
 /** Token use in the queue's names; throws on a negative or non-integer count, or more cached than input. */
@@ -41,7 +47,13 @@ function parseUsage(raw) {
   if (typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid usage object');
   const input = raw.input_tokens ?? raw.inputTokens ?? raw.promptTokenCount;
   const output = raw.output_tokens ?? raw.outputTokens ?? raw.candidatesTokenCount;
-  const cached = raw.cached_input_tokens ?? raw.cachedInputTokens ?? raw.cachedContentTokenCount ?? 0;
+  let cached = raw.cached_input_tokens ?? raw.cachedInputTokens ?? raw.cachedContentTokenCount;
+  if (cached == null) {
+    // HN-8b: agy 1.6.1 names it cache_read_tokens. The recorded run read 0, so whether input_tokens includes it is not
+    // known: a count over the input is not measured (null) rather than an error that would drop the result event.
+    cached = raw.cache_read_tokens ?? 0;
+    if (Number.isSafeInteger(cached) && cached > input) return { ...parseUsage({ input_tokens: input, output_tokens: output }), cached: null };
+  }
   for (const [label, value] of Object.entries({ input, output, cached })) {
     if (!Number.isSafeInteger(value) || value < 0) throw new Error(`Invalid token count for ${label}`);
   }
@@ -114,19 +126,19 @@ function reduce(state, event) {
       // AG-INT-1b (review L4): a missing or empty status is no status, never a silent "ok".
       const status = typeof event.status === 'string' && event.status.trim() ? event.status.trim().toLowerCase() : null;
       const errMsg = text(event.error) ?? text(event.error?.message);
-      const message = typeof event.result === 'string' ? event.result : typeof event.text === 'string' ? event.text : state.message;
+      const message = typeof event.result === 'string' ? event.result : text(event.response) ?? (typeof event.text === 'string' ? event.text : state.message);
 
       if (errMsg || ['error', 'failed', 'failure'].includes(status)) {
-        return { ...state, state: 'failed', message, usage, softDenied, error: errMsg ?? `CLI result status: ${status}` };
+        return { ...state, state: 'failed', failedBy: 'result', message, usage, softDenied, error: errMsg ?? `CLI result status: ${status}` };
       }
       if (softDenied.length > 0 || status === 'blocked' || status === 'soft_denied') {
         return { ...state, state: 'blocked', message, usage, softDenied, error: softDenied[0] ?? 'Headless run was soft-denied and needs approval' };
       }
       if (status === null) {
-        return { ...state, state: 'failed', message, usage, softDenied, error: 'CLI result event without a status' };
+        return { ...state, state: 'failed', failedBy: 'result', message, usage, softDenied, error: 'CLI result event without a status' };
       }
       if (!OK_STATUSES.has(status)) {
-        return { ...state, state: 'failed', message, usage, softDenied, error: `Unknown CLI result status: ${status}` };
+        return { ...state, state: 'failed', failedBy: 'result', message, usage, softDenied, error: `Unknown CLI result status: ${status}` };
       }
       return { ...state, state: 'completed', message, usage, softDenied };
     }
@@ -157,8 +169,8 @@ function finish(state, { exitCode, signal = null }) {
 /**
  * HN-8: the time log row an Antigravity bridge writes for this run (lib/logic/attempt.js agentRow): `agent_id` is the
  * conversationId from the init or step_update event and `client` is antigravity, so the gone reader compares it only with
- * Antigravity ids. Throws before the stream named a conversation. The field is the prototype's, still to be seen in a
- * real run (open question A1).
+ * Antigravity ids. Throws before the stream named a conversation. The field (conversation_id) was seen in a real agy
+ * 1.6.1 run (HN-8b).
  * @param {{ session: string|null }} state
  * @param {{ event: 'start'|'done', time: string, wave?: string, track?: string|null, agentType?: string }} o
  */
@@ -167,4 +179,7 @@ function agentRow(state, { event, time, wave, track = null, agentType = 'track' 
   return require('../../logic/attempt.js').agentRow({ client: 'antigravity', agentId: state.session, agentType, event, time, wave, track });
 }
 
-module.exports = { parse, parseUsage, initial, reduce, finish, agentRow };
+/** HN-8b: did the stream reach its own end (the `result` event)? A bare `error` event is not one: the run may go on. */
+const finished = (state) => ['completed', 'blocked'].includes(state?.state) || state?.failedBy === 'result';
+
+module.exports = { parse, parseUsage, initial, reduce, finish, finished, agentRow };

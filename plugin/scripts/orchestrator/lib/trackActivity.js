@@ -14,6 +14,7 @@
 // Everything is read-only and never throws: a source that cannot be read simply gives nothing.
 // CLIENT-EVENTS-1: launchedOutput and outputResult read a launched client run's output file through its adapter
 // (readOutput, the client's events.js) for receive: soft denials make the delivery PARTIAL, token use goes on the attempt.
+// HN-8b: launchedRows gives the start, done and session end rows such a run's output file shows and the time log lacks.
 // =============================================================
 'use strict';
 
@@ -287,6 +288,82 @@ function launchedOutput(attempt, { clients = null, readText = (f) => fs.readFile
   }
 }
 
+/** A time in ms, -Infinity (before everything) when it is missing or no date. */
+function msOf(time) {
+  const ms = Date.parse(time ?? '');
+  return Number.isFinite(ms) ? ms : -Infinity;
+}
+
+/** The event readers of the clients whose launched runs write an output file (static paths, so test-changed follows them). */
+const EVENT_READERS = {
+  codex: () => require('./clients/codex/events.js'),
+  antigravity: () => require('./clients/antigravity/events.js'),
+};
+
+/**
+ * HN-8b: the time log rows the launched runs of `tasks` still miss, read from their output files: a start row once the
+ * stream named its id (Codex thread_id, Antigravity conversation_id), and a done and a session end row once the stream
+ * ended its turn (events.js finished). Their hooks write no rows for the queue, so this is where deriveRunning gets the
+ * worker's id from. A run that died without an end event gets no done row: goneAttempts speaks for it.
+ * The times are the launch time and the output file's last write, never now, so a late reading is no false sign of life
+ * and two readers at once write equal rows. A row is missing when `rows` has none with this attempt's label, id, client
+ * and event since the reservation (a fix round may continue the same thread, so the id alone is not enough).
+ * Reads only; the caller appends (cli/tracks.mjs withLaunchedRows). A file that cannot be read gives no rows; receive
+ * names it (launchedOutput). Never throws.
+ * @param {object[]} tasks
+ * @param {object[]} rows the time log rows from the oldest open reservation
+ * @param {{ clients?: object, eventsOf?: (clientId: string) => object, readText?: (file: string) => string,
+ *   statOf?: (file: string) => { size: number, mtimeMs: number } }} [o]
+ * @returns {object[]}
+ */
+function launchedRows(
+  tasks,
+  rows,
+  {
+    clients = null,
+    eventsOf = (id) => EVENT_READERS[id](),
+    readText = (f) => fs.readFileSync(f, 'utf8'),
+    statOf = (f) => fs.statSync(f),
+  } = {},
+) {
+  const AT = require('./logic/attempt.js');
+  const out = [];
+  for (const o of tasks ?? []) {
+    const x = AT.current(o);
+    const file = x?.launched?.output_file;
+    if (!x || x.state === 'ended' || typeof file !== 'string' || !file) continue;
+    try {
+      const adapter = (clients ?? require('./clients/index.js')).clientFor(x.client ?? null);
+      if (typeof adapter?.readOutput !== 'function') continue;
+      const st = statOf(file);
+      if (st.size > MAX_OUTPUT_BYTES) continue;
+      const events = eventsOf(adapter.id);
+      const { state } = require('./clientLaunch.js').foldEvents(events, readText(file), x.id ?? 'a0');
+      if (!state.session) continue;
+      const from = msOf(x.reserved);
+      const startMs = Math.max(from, msOf(x.launched.at));
+      if (!Number.isFinite(startMs)) continue;
+      const track = AT.labelFor(o.id, x.round);
+      const since = (r) => msOf(r.time) >= from;
+      const has = (event) =>
+        (rows ?? []).some(
+          (r) => r?.event === event && r.agent_id === state.session && r.track === track && r.client === adapter.id && since(r),
+        );
+      const wave = 'queue'; // as cli/tracks.mjs logTime: only the queue launches these runs
+      if (!has('start')) out.push(events.agentRow(state, { event: 'start', time: new Date(startMs).toISOString(), wave, track }));
+      if (!events.finished(state) || has('done')) continue;
+      const time = new Date(Math.max(startMs, st.mtimeMs)).toISOString();
+      out.push(
+        events.agentRow(state, { event: 'done', time, wave, track }),
+        AT.sessionEndRow({ client: adapter.id, sessionId: state.session, time }),
+      );
+    } catch {
+      continue; // error-ignored: no file yet, or one receive will name as unread; the attempt stays as it was
+    }
+  }
+  return out;
+}
+
 /**
  * CLIENT-EVENTS-1, receive's one call (WIRE in cli/merge/receive.mjs): the task's current attempt's output read
  * (launchedOutput), its lines printed (lib/logic/attempt.js outputLines) and the RESULT receive goes on with
@@ -429,5 +506,6 @@ module.exports = {
   SKIP_DIRS,
   MAX_OUTPUT_BYTES,
   launchedOutput,
+  launchedRows,
   outputResult,
 };

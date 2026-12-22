@@ -176,6 +176,15 @@ function agentRow({ client, agentId, agentType = null, event, time, wave = 'unkn
   };
 }
 
+/**
+ * HN-8b: the session end row of a launched client run (the shape hook-session-end.mjs writes for Claude, without its cost
+ * reading: the stream gives none). `client` keeps goneReading from comparing it with another client's session.
+ * @param {{ client: string, sessionId: string, time: string }} o
+ */
+function sessionEndRow({ client, sessionId, time }) {
+  return { schema_v: 1, time, event: 'session', session_id: sessionId, orchestrator: false, trigger: 'end', client };
+}
+
 /** The track label an attempt's agent logs under: `<id>`, or `<id>-r<N>` for a round (the mission's prompt file). */
 const labelFor = (taskId, round) => (round ? `${taskId}-r${round}` : taskId);
 
@@ -514,7 +523,7 @@ function recordReceive(attempts, { sha = null, outcome, evidenceId = null, now, 
 
 /**
  * CLIENT-AUDIT-FIX-1: a launched run that reported but delivered nothing receive takes (no commits, or an unfinished
- * report). It writes no stop row and its report keeps goneAgent quiet (launchedLife delivered), so its attempt would stay
+ * report). Its stop row comes only when its output file shows the end (HN-8b) and its report keeps goneAgent quiet (launchedLife delivered), so its attempt could stay
  * running and refuse every later round. The attempt is closed as `partial` with its token use. The same list when there
  * is nothing to close: no RESULT read, or no report of this launch (launchReported).
  * @param {object[]|undefined} attempts
@@ -711,6 +720,7 @@ module.exports = {
   goneAgent,
   clientIdOf,
   agentRow,
+  sessionEndRow,
   goneLine,
   goneWhy,
   porcelainPaths,

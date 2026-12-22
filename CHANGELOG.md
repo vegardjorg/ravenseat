@@ -61,6 +61,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat release` leaves the task's worktree alone while an agent may still work there, and a long line of repeated launchers no longer slows the owner-first check
 - `merge` no longer goes ahead beside a receive of the same task that started at that very moment.
 - Merge and pick say how a read-only task (class U) ends: its report is received and the task is set done, with nothing to merge.
+- A launched Codex or Antigravity track now shows its own session id, start and end in the time log, and the output of agy 1.6.1 is read
 
 ### Added
 - Host-neutral RAVENSEAT_PROJECT_DIR and RAVENSEAT_PLUGIN_ROOT are read before CLAUDE_PROJECT_DIR and CLAUDE_PLUGIN_ROOT, with the same checks; gate commands never get RAVENSEAT_PROJECT_DIR.

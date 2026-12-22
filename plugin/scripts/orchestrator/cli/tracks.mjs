@@ -732,14 +732,22 @@ function labelFromTranscript(agentId, row = null) {
  * The time log rows for deriving the attempts of `tasks`, with the labels the hook could not know yet (lib/logic/attempt.js
  * relabelRows). Read BEFORE the lock (the log can be large), and only when one of them has an open attempt, so a normal
  * start reads nothing. The hook only appends to the log: it never writes queue.json or waits for the lock.
+ * HN-8b: a launched Codex or Antigravity run has no hook, so its missing rows are appended here (withLaunchedRows).
  */
 export function attemptRows(tasks) {
   const open = tasks.filter((o) => at().hasOpen(o?.attempts));
   if (!open.length) return [];
   const from = Math.min(...open.flatMap((o) => o.attempts.filter((x) => x.state !== 'ended').map((x) => Date.parse(x.reserved))));
-  const rows = readTimeLog({ from });
+  const rows = withLaunchedRows(open, readTimeLog({ from }));
   const clients = cl().clientsByAgent(rows);
   return at().relabelRows(rows, (id) => labelFromTranscript(id, clients.get(id)), { from });
+}
+/** HN-8b: `rows` plus the rows the tasks' launched runs still miss (lib/trackActivity.js launchedRows), appended to the log. */
+function withLaunchedRows(tasks, rows) {
+  const missing = require('./lib/trackActivity.js').launchedRows(tasks, rows);
+  if (!missing.length) return rows;
+  require('./lib/timeLogRows.js').appendRows(TIME_LOG, missing);
+  return [...rows, ...missing];
 }
 /** Brings a task's attempts up to date with the rows (the caller holds the lock). True when something changed. */
 export function syncAttempts(o, rows) {
@@ -753,7 +761,7 @@ export function runningAttempt(o, rows) {
 }
 /**
  * The running attempts whose agent is gone (IN-16, lib/trackActivity.js goneAttempts): quiet for limits.silentMin and
- * its session over. `rows` from attemptRows (read here when not given). Read only; an error gives an empty list, or
+ * its session over. `rows` from attemptRows (read here when not given). Read only but for withLaunchedRows; an error gives an empty list, or
  * `failed` when given (AUTO-UNBLOCK-1: the pulse passes null, so a gone mark is never taken off on facts it could not read).
  */
 export function findGone(queue, tasks = queue?.tasks ?? [], rows = null, { failed = [] } = {}) {
@@ -763,7 +771,8 @@ export function findGone(queue, tasks = queue?.tasks ?? [], rows = null, { faile
     const open = tasks.filter((o) => ['running', 'review'].includes(o?.status) && at().hasOpen(o.attempts));
     if (!open.length) return [];
     // The session rows (SessionEnd) are in the same log; attemptRows reads from the oldest open reservation.
-    const list = rows ?? attemptRows(open);
+    // Rows the caller read (the pulse's pulseLog) have not been through attemptRows, so a launched run's own are added.
+    const list = rows ? withLaunchedRows(open, rows) : attemptRows(open);
     const now = Date.now();
     // SLEEP-GAP-1: a launched track whose heartbeat is old may only have slept with the machine.
     const awakeQuiet = (g) => require('./lib/sleepGap.js').goneAwake(g, { sleptMs: sleptIn, now, quietMs: quietMin * 60_000 });
