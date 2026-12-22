@@ -493,6 +493,6 @@ const testPack = (codeMask, isUnitFile) => {
     },
   ];
 };
-module.exports = Promise.all([import('./eslint-rules/no-spawn-in-unit-tests.mjs'), import('./eslint-rules/test-hygiene.mjs'), import('./eslint-rules/client-for-host.mjs'), import('./scripts/test-pools.mjs')]).then(
-  ([{ codeMask, configs, textParser }, hygiene, clientForHost, { isUnitFile }]) => [...base, ...tsTests(textParser), ...configs, ...testHygiene(hygiene.configs), ...testPack(codeMask, isUnitFile), ...clientForHost.configs],
+module.exports = Promise.all([import('./eslint-rules/no-spawn-in-unit-tests.mjs'), import('./eslint-rules/test-hygiene.mjs'), import('./eslint-rules/client-for-host.mjs'), import('./scripts/test-pools.mjs'), import('./eslint-rules/no-raw-git-init-in-tests.mjs')]).then(
+  ([{ codeMask, configs, textParser }, hygiene, clientForHost, { isUnitFile }, rawGitInit]) => [...base, ...tsTests(textParser), ...configs, ...testHygiene(hygiene.configs), ...testPack(codeMask, isUnitFile), ...clientForHost.configs, ...rawGitInit.configs],
 );
