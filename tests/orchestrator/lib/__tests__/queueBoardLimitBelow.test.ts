@@ -572,6 +572,43 @@ describe('BOARD-SETTINGS-UX-1 GET /api/settings: the rows first, the tidy count 
     expect(await s.tidySummary({}, {})).toEqual({ n: 3 });
   });
 
+  /** setupData whose tidy counts give `answers` in order; `runs()` is how many counts were started. */
+  function tidyWith(...answers: (() => Promise<object>)[]) {
+    let runs = 0;
+    const s = setupData({
+      CONFIG: {}, MAIN_TREE: folder, BASE: 'main', HERE: folder, GIT_ROOT: folder, FOLDER: folder,
+      REAL: { FOLDER: folder, GIT_ROOT: folder },
+      tidyRun: () => answers[runs++](),
+    });
+    return { s, runs: () => runs };
+  }
+
+  // Fix round 1 (reviewer-tests M1): a failed count stood in Settings for five minutes.
+  it('a count that ends in an error is not kept: the next call counts again', async () => {
+    const { s, runs } = tidyWith(async () => ({ error: 'no threads left', command: 'ravenseat tidy' }), async () => ({ n: 2 }));
+    expect(await s.tidySummary({}, {})).toEqual({ error: 'no threads left', command: 'ravenseat tidy' });
+    expect(await s.tidySummary({}, {})).toEqual({ n: 2 });
+    expect(await s.tidySummary({}, {})).toEqual({ n: 2 }); // the good value is kept
+    expect(runs()).toBe(2);
+  });
+
+  it('a count that rejects gives a 503 with the reason, and the next request counts again', async () => {
+    seedQueue(folder);
+    const { s, runs } = tidyWith(() => Promise.reject(new Error('the count broke')), async () => ({ n: 2 }));
+    const r = settingRoutes({
+      FILE: join(folder, 'queue.json'),
+      CONFIG: KK.merge(KK.STANDARD, {}),
+      MAIN_TREE: folder,
+      json: (_res: unknown, status: number, body: any) => ({ status, body }),
+      setup: () => ({ rules: [] }),
+      tidySummary: s.tidySummary,
+    });
+    const get = () => r.getSettings({}, {}, new URL('http://localhost/api/settings?part=tidy'));
+    expect(await get()).toEqual({ status: 503, body: { ok: false, message: 'Could not count what tidy would remove (the count broke).' } });
+    expect(await get()).toEqual({ status: 200, body: { ok: true, tidy: { n: 2 } } });
+    expect(runs()).toBe(2);
+  });
+
   it('a value changed in the queue file between two loads shows on the next load', () => {
     const r = routes();
     seedQueue(folder, { extra: { checksPanel: { mode: 'off' } } });

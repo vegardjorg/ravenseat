@@ -334,6 +334,11 @@ describe('policy.js hook guard gaps (example-RV25, audit A P1)', () => {
           expect((await write(ctx, p)).decision, p).toBe('deny');
     });
 
+    it('a copy of the own brain folder inside the repo stays denied for a read-only role: the root is the home folder (fix round 1, L3)', async () => {
+      const copy = path.join(cwd, '.gemini', 'antigravity-cli', 'brain', 'conv-rev', 'r.md');
+      expect((await write(reviewer, copy)).decision).toBe('deny');
+    });
+
     it('a shell working folder there is guarded, as under antigravity', async () => {
       expect((await shell('echo x > a.txt', { Cwd: path.join(cliBrain, 'conv-worker-1') })).decision).toBe('deny');
     });

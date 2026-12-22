@@ -231,7 +231,8 @@ export function setupData(ctx) {
 
   /**
    * tidyCount for the live paths, kept for five minutes; requests that come while it runs share the one count. A reset
-   * while it runs (demo mode) forgets it: its answer goes to who asked, never into the cache.
+   * while it runs (demo mode) forgets it: its answer goes to who asked, never into the cache. A failed count
+   * ({ error } or a rejection) is not kept either: the next request counts again.
    * @returns {Promise<object>}
    */
   const TIDY_CACHE_MS = 5 * 60_000;
@@ -250,12 +251,13 @@ export function setupData(ctx) {
       command,
     });
     tidyRunning = run;
-    const value = await run;
-    if (tidyRunning === run) {
-      tidyRunning = null;
-      tidyCache = { at: Date.now(), value };
+    try {
+      const value = await run;
+      if (tidyRunning === run && !value?.error) tidyCache = { at: Date.now(), value };
+      return value;
+    } finally {
+      if (tidyRunning === run) tidyRunning = null; // a rejected count too, or every later request would get it
     }
-    return value;
   }
 
   /**
