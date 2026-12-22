@@ -271,7 +271,6 @@ describe('an owner file grant or design answer allows one more fix round', () =>
     ['an architecture finding', { class: 'architecture' }],
     ['a security-design finding', { class: 'security-design' }],
     ['a finding tagged [architecture]', { text: '[architecture] move the lock' }],
-    ['a finding of an unknown kind', { class: 'mystery' }],
   ])('a file grant is no answer to %s, at the cap and below it; only an answer that names the finding is', (_label, over) => {
     const open = { ...design, ...over };
     const o = base({ remarks: [grant(6)], review_items: [finding, open], waiting_on: ['A-D'] });
@@ -292,6 +291,24 @@ describe('an owner file grant or design answer allows one more fix round', () =>
     const two = { ...o, review_items: [open, { ...open, key: 'reviewer#4:H3' }] };
     expect(routed(two, answer('How to fix reviewer#4:H2?')).allowed).toBe(false);
     expect(routed(two, answer('How to fix reviewer#4:H2 and reviewer#4:H3?')).allowed).toBe(true);
+  });
+
+  it('a finding of an unknown kind needs no answer when routed; in mode ask and without routing a file grant is still no answer to it', () => {
+    const odd = { ...design, class: 'mystery' };
+    const o = base({ remarks: [grant(6)], review_items: [finding, odd], waiting_on: ['A-D'] });
+    expect(routed(o)).toMatchObject({ allowed: true, byOwner: false, route: 'fix-round' });
+    expect(both(o)).toEqual([false, false]);
+    const answer = (key: string) => ({
+      question: { 'A-D': { text: `How to fix ${key}?`, category: 'architecture' } },
+      resolved: ['A-D'],
+      resolutions: { 'A-D': { time: at(6), answer: 'Keep one lock', by: 'owner' } },
+    });
+    expect(both(o, answer('reviewer#4:H2'))).toEqual([true, true]);
+    expect(both(o, answer('security#4:H1'))).toEqual([false, false]);
+    // Beside an architecture finding, only that one needs the answer.
+    const mixed = { ...o, review_items: [odd, { ...design, key: 'reviewer#4:H3' }] };
+    expect(routed(mixed).allowed).toBe(false);
+    expect(routed(mixed, answer('reviewer#4:H3')).allowed).toBe(true);
   });
 
   it('a cause for the owner that is no open finding is not covered by a file grant', () => {
@@ -438,12 +455,84 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
     expect(cap({ resumed: fix(1), review_items: [item('architecture')] }, { resolved: ['A.fixcap1'] })).toMatchObject({ allowed: true, byOwner: true });
   });
 
-  it('no known cause at the cap asks, as before; an unknown cause asks at once, below the cap too', () => {
-    expect(cap({ resumed: fix(3) })).toMatchObject({ allowed: false, route: 'owner', classes: ['unknown'] });
-    const unknown = (DC.fixCap as unknown as (o: object, q: object, c: object, x: object) => Routed)({ id: 'A', resumed: fix(0) }, {}, {}, {
-      causes: [{ source: 'weather' }],
+  it('no known cause and an unknown one start the round by themselves, below and at the cap, up to the hard limit', () => {
+    const withCauses = (n: number, causes: unknown[]) =>
+      (DC.fixCap as unknown as (o: object, q: object, c: object, x: object) => Routed)({ id: 'A', resumed: fix(n) }, {}, {}, { causes });
+    for (const causes of [[], [{ source: 'weather' }]]) {
+      for (const n of [0, 2]) expect(withCauses(n, causes)).toMatchObject({ allowed: true, auto: false, route: 'fix-round' });
+      for (const n of [3, 7]) {
+        expect(withCauses(n, causes)).toMatchObject({ allowed: true, auto: true, byOwner: false, classes: ['unknown'] });
+        expect(withCauses(n, causes).note).toMatch(/the causes are unknown/);
+      }
+      const hard = withCauses(8, causes);
+      expect(hard).toMatchObject({ allowed: false, route: 'owner', reason: 'hard-cap', questionId: 'A.fixcap8' });
+      const text = DC.capQuestion({ id: 'A', title: 'Task A' }, hard)['A.fixcap8'].text;
+      expect(text).toMatch(/The causes are unknown, but the hard ceiling.*8/);
+      expect(text).toMatch(/another fix round/);
+    }
+  });
+
+  describe('a security-design cause asks the design question itself', () => {
+    type Card = { text: string; choices: string[]; recommendation: string; category: string; context: string; source: string };
+    const design = (over: object = {}) => ({ ...item('access-control', '[security-design] Lets the push guard accept a branch name with a space.'), key: 'reviewer-security#1:M1', ...over });
+    const ask = (items: object[], n = 1, cfg: object = {}) => {
+      const o = { id: 'A', title: 'Task A', resumed: fix(n), review_items: items };
+      const queue: Record<string, unknown> = {};
+      const strict = L.setQuestion as unknown as (q: object, i: object, now: string, x: object) => { error: string[] };
+      const r = strict(queue, DC.capQuestion(o, cap(o, undefined, cfg)), '2026-12-22T08:00:00.000Z', { strict: true });
+      expect(r.error).toEqual([]);
+      return (queue.question as Record<string, Card>)[`A.fixcap${n}`];
+    };
+
+    it('names the finding in plain words and offers the design choices, not another round, below and at the cap and at the hard limit', () => {
+      for (const n of [1, 3, 8]) {
+        const q = ask([design()], n);
+        expect(q.text).toContain('Finding reviewer-security#1:M1: Lets the push guard accept a branch name with a space.');
+        expect(q.text).toMatch(/Should the guard/);
+        expect(`${q.text} ${q.choices.join(' ')}`).not.toMatch(/another fix round|\[security-design\]/i);
+        expect(q.choices).toEqual(['Keep the guard as it is today', 'Change the guard as the finding says', 'Take it over', 'Cancel the task']);
+        expect(q.recommendation).toBe(q.choices[0]);
+        expect(q.category).toBe('security');
+        expect(q.source).toBe('fix-round cap (A)');
+        expect(/hard limit/.test(q.context)).toBe(n === 8);
+      }
     });
-    expect(unknown).toMatchObject({ reached: false, allowed: false, route: 'owner', classes: ['unknown'], questionId: 'A.fixcap0' });
+
+    it('one answer covers that round and only that one; "Take it over" starts none', () => {
+      const o = (n: number) => ({ resumed: fix(n), review_items: [design()] });
+      const answered = (answer: string) => ({ resolved: ['A.fixcap1'], resolutions: { 'A.fixcap1': { time: 't', answer, by: 'owner' } } });
+      for (const a of ['Keep the guard as it is today', 'Change the guard as the finding says'])
+        expect(cap(o(1), answered(a))).toMatchObject({ allowed: true, byOwner: true });
+      expect(cap(o(2), answered('Keep the guard as it is today')).allowed).toBe(false);
+      expect(cap(o(1), answered('Take it over')).allowed).toBe(false);
+    });
+
+    it('a finding with no text is named by its key, or its code without one', () => {
+      for (const text of [undefined, '', ' [security-design] '])
+        expect(ask([design({ class: 'security-design', text })]).text).toContain('Finding reviewer-security#1:M1 (no text, read it in the review)');
+      expect(ask([design({ class: 'security-design', text: null, key: undefined })]).text).toContain('Finding M1 (no text');
+    });
+
+    it('a long text is cut to one line, every finding is named, and an architecture finding beside it is part of the question', () => {
+      const long = design({ text: `[security-design] first\nsecond ${'word '.repeat(200)}` });
+      const many = Array.from({ length: 30 }, (_, i) => ({ ...long, key: `r#1:M${i}` }));
+      const q = ask([...many, design({ key: 'r#1:H9', class: 'architecture', text: 'Moves the lock to another layer.' })]);
+      expect(q.text.length).toBeLessThan(4000);
+      expect(q.text).not.toMatch(/\n/);
+      for (const x of many) expect(q.text).toContain(x.key);
+      expect(q.text).toContain('Finding r#1:H9: Moves the lock to another layer.');
+    });
+
+    it("an architecture cause alone and mode 'ask' keep today's question", () => {
+      expect(ask([design({ class: 'architecture', text: 'x' })]).text).toMatch(/needs your call \(architecture\)\. Should the queue start another fix round/);
+      const old = ask([design()], 3, { errorRoute: { mode: 'ask' } });
+      expect(old.text).toMatch(/Should the queue start another fix round/);
+      expect(old.choices).toEqual([...DC.STUCK_CHOICES]);
+    });
+
+    it('unknown beside architecture asks for the architecture cause only', () => {
+      expect(ask([item('mystery'), item('architecture')]).text).toMatch(/needs your call \(architecture\)/);
+    });
   });
 
   it('the hard ceiling (errorRoute.hardCap, default 8) asks for code causes too, and says so', () => {

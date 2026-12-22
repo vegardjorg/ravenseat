@@ -1,0 +1,1 @@
+Changed: fewer questions about fix rounds. A failure with an unknown cause gets its next fix round by itself, up to the hard limit (`errorRoute.hardCap`, default 8), and a security design finding asks you the design choice itself instead of whether to run another round.

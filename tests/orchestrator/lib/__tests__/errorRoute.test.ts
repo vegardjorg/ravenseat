@@ -3,9 +3,9 @@
 //
 // Locks: (1) a red gate, a red done command, a red CI run, a known flake and a reviewer finding of a code kind are
 // code or ci and route to a new fix round; (2) a finding the reviewer marks architecture or security-design (the fix
-// changes what a guard allows or denies) and anything that fits no class route to the owner, at once (not only at the
-// cap); (3) decide() at the cap and plateauRoute() go on for code and ci causes only, ask for any other, ask in mode
-// 'ask' and at errorRoute.hardCap (default 8);
+// changes what a guard allows or denies) routes to the owner, at once (not only at the cap); an unknown or missing cause
+// goes to a fix round like code (ERR-ROUTE-UNKNOWN-1), named unknown in the note; (3) decide() at the cap and
+// plateauRoute() ask for an architecture or security-design cause, in mode 'ask' and at errorRoute.hardCap (default 8);
 // (4) the task's own red checks and open findings are its causes; (5) a delivery with code-only findings gives the
 // ready resume line. Pure: no process, no file.
 // =============================================================
@@ -64,25 +64,34 @@ describe('classify and route: each class both ways', () => {
     expect(ER.route('architecture')).toBe('owner');
   });
 
-  it('anything else is unknown and goes to the owner', () => {
+  it('anything else is unknown and goes to a fix round; a name that is no class goes to the owner', () => {
     expect(ER.classify({ source: 'finding', class: 'made-up-kind', text: 'x' })).toBe('unknown');
     expect(ER.classify({ source: 'weather' })).toBe('unknown');
     expect(ER.classify('the build felt slow')).toBe('unknown');
     expect(ER.classify(null)).toBe('unknown');
     expect(ER.classify(42)).toBe('unknown');
-    expect(ER.route('unknown')).toBe('owner');
+    expect(ER.route('unknown')).toBe('fix-round');
     expect(ER.route('nonsense')).toBe('owner');
   });
 });
 
-describe('decide: at the cap code and ci go on, the rest asks, the hard ceiling holds', () => {
+describe('decide: at the cap code, ci and unknown go on, the rest asks, the hard ceiling holds', () => {
   const code = [{ source: 'gate' }, { source: 'finding', class: 'test-weakening', text: 'weaker assert' }];
 
-  it('below the cap a round goes on for code, ci and no known cause; an unknown cause asks at once (criterion A2)', () => {
+  it('below the cap a round goes on for code, ci, an unknown cause and no known cause', () => {
     expect(ER.decide([], { used: 1, max: 3 })).toMatchObject({ route: 'fix-round', reason: 'below-cap' });
     expect(ER.decide([{ source: 'gate' }, { source: 'ci' }], { used: 0, max: 3 }).route).toBe('fix-round');
-    expect(ER.decide([{ source: 'weather' }], { used: 1, max: 3 })).toMatchObject({ route: 'owner', reason: 'owner-call', classes: ['unknown'] });
-    expect(ER.decide([{ source: 'gate' }, { source: 'finding', class: 'made-up-kind' }], { used: 0, max: 3 }).route).toBe('owner');
+    expect(ER.decide([{ source: 'weather' }], { used: 1, max: 3 })).toMatchObject({ route: 'fix-round', reason: 'below-cap', classes: ['unknown'] });
+    expect(ER.decide([{ source: 'gate' }, { source: 'finding', class: 'made-up-kind' }], { used: 0, max: 3 }).route).toBe('fix-round');
+    // A cap above the hard limit does not lift the limit for an unknown cause.
+    expect(ER.decide([{ source: 'weather' }], { used: 8, max: 12 })).toMatchObject({ route: 'owner', reason: 'hard-cap' });
+  });
+
+  it('unknown together with an architecture cause asks, below and at the cap', () => {
+    const mixed = [{ source: 'weather' }, { source: 'finding', class: 'architecture', text: 'x' }];
+    for (const used of [0, 3])
+      expect(ER.decide(mixed, { used, max: 3 })).toMatchObject({ route: 'owner', reason: 'owner-call', classes: ['architecture', 'unknown'] });
+    expect(ER.plateauRoute(mixed, { used: 1 }).route).toBe('owner');
   });
 
   it('a security-design or architecture finding asks even below the cap; never a round by itself', () => {
@@ -99,9 +108,26 @@ describe('decide: at the cap code and ci go on, the rest asks, the hard ceiling 
     expect(d.note).not.toMatch(/\n/);
   });
 
-  it('at the cap, no known cause or an unknown one asks', () => {
-    expect(ER.decide([], { used: 3, max: 3 })).toMatchObject({ route: 'owner', reason: 'owner-call', classes: ['unknown'] });
-    expect(ER.decide([...code, { source: 'weather' }], { used: 3, max: 3 })).toMatchObject({ route: 'owner', reason: 'owner-call' });
+  it('at the cap, no known cause or an unknown one goes on up to the hard limit, named unknown in the note', () => {
+    for (const used of [3, 7]) {
+      const none = ER.decide([], { used, max: 3 });
+      expect(none).toMatchObject({ route: 'fix-round', reason: 'auto', classes: ['unknown'] });
+      expect(none.note).toMatch(/the causes are unknown/);
+      const mixed = ER.decide([...code, { source: 'weather' }], { used, max: 3 });
+      expect(mixed).toMatchObject({ route: 'fix-round', classes: ['code', 'unknown'] });
+      expect(mixed.note).toMatch(/the causes are code, unknown/);
+    }
+  });
+
+  it('the hard limit asks whatever the cause, also when the setting is invalid (then 8)', () => {
+    const arch = [{ source: 'finding', class: 'architecture' }];
+    for (const causes of [[], [{ source: 'weather' }], code, [{ source: 'ci' }], arch])
+      expect(ER.decide(causes, { used: 8, max: 3 }).route).toBe('owner');
+    expect(ER.decide([], { used: 8, max: 3 })).toMatchObject({ reason: 'hard-cap', classes: ['unknown'] });
+    for (const hardCap of [0, -1, 2.5, '20', null]) {
+      expect(ER.decide([], { used: 7, max: 3, cfg: { errorRoute: { hardCap } } }).route).toBe('fix-round');
+      expect(ER.decide([], { used: 8, max: 3, cfg: { errorRoute: { hardCap } } }).route).toBe('owner');
+    }
   });
 
   it('the hard ceiling (default 8, errorRoute.hardCap) asks for code and ci too', () => {
@@ -115,6 +141,12 @@ describe('decide: at the cap code and ci go on, the rest asks, the hard ceiling 
     const cfg = { errorRoute: { mode: 'ask' } };
     expect(ER.decide(code, { used: 3, max: 3, cfg })).toMatchObject({ route: 'owner', reason: 'mode-ask' });
     expect(ER.decide([{ source: 'finding', class: 'architecture' }], { used: 0, max: 3, cfg }).route).toBe('fix-round');
+    // An unknown or missing cause too: it asks at the cap and at the plateau, and a delivery with one goes to the owner.
+    for (const causes of [[], [{ source: 'weather' }]]) {
+      expect(ER.decide(causes, { used: 2, max: 3, cfg })).toMatchObject({ route: 'fix-round', reason: 'below-cap' });
+      expect(ER.decide(causes, { used: 3, max: 3, cfg })).toMatchObject({ route: 'owner', reason: 'mode-ask' });
+      expect(ER.plateauRoute(causes, { used: 1, cfg }).route).toBe('owner');
+    }
   });
 
   it('setup reads the config and falls back to auto and 8', () => {
@@ -158,18 +190,22 @@ describe('the causes on a task and the delivery route', () => {
     expect(ER.resumeCauses(o, { cause: 'gate-red' })).toEqual([{ source: 'gate' }, { source: 'merge-conflict' }]);
     expect(ER.resumeCauses({ id: 'A' })).toEqual([]);
     expect(ER.resumeCauses({ id: 'A', merge_conflict: null })).toEqual([]);
-    // At the cap (3 of 3) the merge conflict is code, so the round goes on; without it there is no cause and resume asks.
+    // At the cap (3 of 3) the merge conflict is code, so the round goes on; without it the cause is unknown and it goes on too.
     const cap = DC.fixCap(o, { tasks: [o] }, {}, { causes });
     expect(cap).toMatchObject({ reached: true, allowed: true, route: 'fix-round', classes: ['code'] });
     const bare = { id: 'A', resumed };
-    expect(DC.fixCap(bare, { tasks: [bare] }, {}, { causes: ER.resumeCauses(bare) })).toMatchObject({ allowed: false, route: 'owner' });
+    expect(DC.fixCap(bare, { tasks: [bare] }, {}, { causes: ER.resumeCauses(bare) })).toMatchObject({ allowed: true, route: 'fix-round', classes: ['unknown'] });
   });
 
-  it('the plateau goes on for code and ci below the hard ceiling, asks otherwise', () => {
+  it('the plateau goes on for code, ci and an unknown cause below the hard ceiling, asks otherwise', () => {
     const p = ER.plateauRoute([{ source: 'gate' }], { used: 2 });
     expect(p.route).toBe('fix-round');
     expect(p.note).toMatch(/^Fix-round plateau without an owner question: the causes are code/);
-    expect(ER.plateauRoute([], { used: 2 }).route).toBe('owner');
+    for (const causes of [[], [{ source: 'weather' }]]) {
+      expect(ER.plateauRoute(causes, { used: 2 })).toMatchObject({ route: 'fix-round', classes: ['unknown'] });
+      expect(ER.plateauRoute(causes, { used: 2 }).note).toMatch(/plateau without an owner question: the causes are unknown/);
+      expect(ER.plateauRoute(causes, { used: 8 }).reason).toBe('hard-cap');
+    }
     expect(ER.plateauRoute([{ source: 'finding', class: 'architecture' }], { used: 1 }).route).toBe('owner');
     expect(ER.plateauRoute([{ source: 'gate' }], { used: 8 }).reason).toBe('hard-cap');
     expect(ER.plateauRoute([{ source: 'gate' }], { used: 1, cfg: { errorRoute: { mode: 'ask' } } }).route).toBe('owner');
@@ -187,6 +223,11 @@ describe('the causes on a task and the delivery route', () => {
       classes: ['security-design'],
       action: null,
     });
+    // A kind outside the list is a fix round too; with an architecture finding beside it, the owner.
+    const odd = finding({ class: 'made-up-kind' });
+    expect(ER.deliveryRoute({ id: 'A', review_items: [odd] })).toMatchObject({ route: 'fix-round', classes: ['unknown'], action: 'ravenseat resume A --reason fix' });
+    expect(ER.deliveryRoute({ id: 'A', review_items: [odd, finding({ class: 'architecture' })] })?.route).toBe('owner');
+    expect(ER.deliveryRoute({ id: 'A', review_items: [odd] }, { cfg: { errorRoute: { mode: 'ask' } } })?.route).toBe('owner');
     expect(ER.deliveryRoute({ id: 'A', review_items: [] })).toBeNull();
     expect(ER.deliveryRoute({ id: 'A', review_items: [finding({})] }, { cfg: { errorRoute: { mode: 'ask' } } })?.route).toBe('owner');
   });
