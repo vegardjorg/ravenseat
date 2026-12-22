@@ -187,4 +187,46 @@ describe('BATCH-FAST-1: batchBaseVerdict, what a landed batch says of the base',
     expect(say({ gate_start: head }, healthOf(at(head, 'green')), own)).toMatchObject({ status: 'unchecked', missing: ['node other.js'] });
     expect(say({ gate_kind: 'reused', gate_commands: [] }, healthOf(at(head, 'green')), own).status).toBe('unchecked');
   });
+
+  it('gateStartOf: on an unverified base the gate starts at the newest green commit before it, else at the base head', () => {
+    const of = (health: object, isAncestor: () => boolean = () => true) => BM.gateStartOf({ health, head, isAncestor });
+    const green = at(start, 'green');
+    expect(of(healthOf(at(sha('5'), 'green'), green, at(tip, 'unverified'), at(head, 'unverified')))).toBe(start);
+    // Its green then counts for the tip: the start is recorded green.
+    expect(say({ gate_start: start }, healthOf(green, at(head, 'unverified'))).status).toBe('green');
+    // Nothing to widen: a green, red or unknown head, no green commit, or one that is not in this base.
+    for (const h of [healthOf(green, at(head, 'green')), healthOf(green, at(head, 'red')), healthOf(green), healthOf(), healthOf(at(head, 'unverified'))]) expect(of(h)).toBeNull();
+    expect(of(healthOf(green, at(head, 'unverified')), () => false)).toBeNull();
+    // A commit whose newest record is red is no start, and a check that stopped at its time budget would stop there again.
+    expect(of(healthOf(green, at(start, 'red'), at(head, 'unverified')))).toBeNull();
+    expect(BM.gateStartOf({ health: { current: { ...at(head, 'unverified'), timed_out: true }, history: [green] }, head, isAncestor: () => true })).toBeNull();
+    expect(of(healthOf(green, { ...at(tip, 'unverified'), timed_out: true }, at(head, 'unverified')))).toBeNull();
+  });
+});
+
+describe('BATCH-LOCK-TIDY-1: a red overload stop in the batch gate starts no culprit search', () => {
+  const stop = { failedCount: 1, failedGates: ['npm test'], overloadedGates: new Map([['npm test', '5 tests hit their time limit']]), notStarted: [], gateCount: 2, mode: 'quick', total: 9 };
+
+  it("the second stop in a row, in gates.mjs's own closing words, is no verdict: one gate run, no blame, nothing lands", async () => {
+    const { overloadClosing } = await import('../../../../plugin/scripts/orchestrator/cli/gates/overload.mjs');
+    const line = overloadClosing({ ...stop, repeated: 'npm test' });
+    expect(line).toMatch(/^RED: npm test stopped itself on an overloaded machine .* for the second time in a row/);
+    let gates = 0;
+    const git = (args: string[]) => ({ code: 0, out: args[0] === 'commit-tree' ? `${sha('9')}\n` : `${sha('e')}\0`, err: '' });
+    const r = BM.runBatch({
+      git, base: sha('b'), candidates: ['A', 'B'].map((id) => ({ id, branch: `queue/${id}`, tip: sha(id.toLowerCase()) })),
+      gate: () => { gates++; return BM.gateVerdict({ code: 1, out: `${line}\nRed test files: unknown (x), see y.\n` }); },
+      filesRun: () => { throw new Error('a culprit search ran'); },
+    });
+    expect(gates).toBe(1);
+    expect(r).toMatchObject({ landed: [], culprits: [], noVerdict: true });
+    expect(r.stop).toContain('merge these tasks one at a time');
+  });
+
+  it('nor does one beside a real red; a plain red still starts it', async () => {
+    const { overloadClosing } = await import('../../../../plugin/scripts/orchestrator/cli/gates/overload.mjs');
+    const mixed = overloadClosing({ ...stop, failedCount: 2, failedGates: ['npm run lint', 'npm test'], repeated: null });
+    expect(BM.gateVerdict({ code: 1, out: mixed }).notRun).toContain('overloaded machine');
+    expect(BM.gateVerdict({ code: 1, out: 'RED: 1 of 2 gate(s) --quick failed (9 s)' }).notRun).toBeUndefined();
+  });
 });

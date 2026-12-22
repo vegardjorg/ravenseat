@@ -2445,14 +2445,16 @@ if (RED_FILES?.length) {
 }
 // HF-3 (BM-AUDIT-1 P0-3): a fail-fast batch gate red only in commands that name no test file (a linter) names those
 // commands as its "files" and as the run-only line, so the batch culprit search runs just them per step (seconds),
-// not the whole full gate per step.
+// not the whole full gate per step. BATCH-LOCK-TIDY-1: a --quick batch gate too (the search's quick run on the base has no
+// diff to pick tests from, so it is the whole suite); there a command whose output holds a vitest run is no linter.
 const RED_COMMANDS_ONLY =
-  process.env.QUEUE_GATE_FAIL_FAST === '1' && !RED_FILES?.length && mode === 'full' && failedCount && !cutShort() && !surfaceChange && !recorded.tampered &&
-  failedGates.every((c) => !failingByCommand.get(c)?.length && gateType(c) !== 'test');
+  process.env.QUEUE_GATE_FAIL_FAST === '1' && !RED_FILES?.length && (mode === 'full' || mode === 'quick') && failedCount && !cutShort() && !surfaceChange && !recorded.tampered &&
+  failedGates.every((c) => !failingByCommand.get(c)?.length && !shownByCommand.has(c) && gateType(c) !== 'test');
 // HF-3b: a test command that died without a summary (no failing file read) is not "run only it": that would be the whole
 // suite per step of the culprit search, without the full gate's own care; the normal red path names it.
 if (RED_COMMANDS_ONLY) {
-  const text = `Red test files (${failedGates.length}): ${failedGates.join(', ')}. Run only them: ${failedGates.join(' ; ')}`;
+  // The names are split on ", " again (lib/batchMerge.js parseRed), so none may hold one.
+  const text = `Red test files (${failedGates.length}): ${failedGates.map((c) => c.replaceAll(', ', ',')).join(', ')}. Run only them: ${failedGates.join(' ; ')}`;
   console.log(text);
   if (logFile) fs.appendFileSync(logFile, `\n${text}\n`);
 }

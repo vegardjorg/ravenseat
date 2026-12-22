@@ -86,6 +86,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The queue's two largest logs grow more slowly: a closed review item is archived once instead of twice, and a session row repeats its usage figures only when they are new. Costs, usage and undo are unchanged.
 - `ravenseat gates` in wait mode starts one node process less, so each gate run uses a little less memory.
 - A batch merge is as fast as single merges: it reuses the tasks' green quick gates, or runs one quick gate for those that share files, and never the full suite for ordinary tasks. The full gate before a push stays.
+- `merge --batch` lets other merges go on while it cleans up, finds the cause of a red linter with the linter alone, and tests a base left unverified by reused gates in the next batch.
 
 ### Hardened
 - With another client recorded as the host, the cost and activity readers and the default mission text follow that host and read nothing in Claude's format, while the guard hooks keep reading their own Claude payload.
