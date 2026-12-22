@@ -16,11 +16,14 @@ import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vite
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import timers from 'node:timers';
 import { join } from 'node:path';
 import { clientSource, mountBoard, resetBoardWindow } from './boardClient';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 // @ts-expect-error: a plain .mjs module without types
 import { settingRoutes, belowUseRefusal } from '../../../../plugin/scripts/orchestrator/queue-board/api/settings.mjs';
+// @ts-expect-error: a plain .mjs module without types
+import { setupData, tidyCount, tidyInWorker } from '../../../../plugin/scripts/orchestrator/queue-board/data/setup.mjs';
 import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -202,12 +205,18 @@ describe('the limit field offers "Set it anyway" for the below-use refusal (boar
 /* eslint-disable @typescript-eslint/no-require-imports */
 const R = require('../../../../plugin/scripts/orchestrator/lib/settingsRegistry.js');
 const SV = require('../../../../plugin/scripts/orchestrator/lib/settingsView.js');
+const { BATCHED_BLOCKER } = require('../../../../plugin/scripts/orchestrator/lib/logic/base.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 const uxQueue = { created: new Date(Date.now() - 86_400_000).toISOString(), limits: {}, tasks: [], projects: {}, areas: {}, question: [], resolutions: [], changelog: [] };
 // A changed row too, so the changed line with its Reset is drawn (state, not help: it stays in sight).
 const uxConfig = KK.merge(KK.STANDARD, { mode: 'full', secretScan: { enabled: false } });
 const uxView = SV.settingsView({ config: uxConfig, queue: uxQueue, migrations: false, publicOnly: true });
+/** One plain row (a switch at its default, no guard, no need) whose help text is taken away. */
+const NO_TEXT = uxView.categories
+  .flatMap((c: { rows: any[] }) => c.rows)
+  .find((r: any) => r.type === 'onoff' && r.edit === 'set' && !r.hidden && !r.changed && !r.protects && !r.requires?.length && !/^(guidance|checksPanel|board|features|helpers|cloud|limits|proposals)\b/.test(r.key));
+NO_TEXT.explanation = '';
 const HELPER = {
   name: 'reviewer-extra',
   title: 'Extra reviewer',
@@ -409,6 +418,43 @@ describe('BOARD-SETTINGS-UX-1 Settings rows (board)', () => {
     expect(bare.querySelector('.registry-more')).toBeNull();
   });
 
+  // autonomi-RV16: a registry row always has its default and where it is saved, so its "?" opens those and nothing blank.
+  it('a registry row with an empty explanation draws no blank help line; its "?" holds only the default and where it is saved', () => {
+    const row = document.querySelector(`.registry-field[data-key="${NO_TEXT.key}"]`) as HTMLElement;
+    expect(row).not.toBeNull();
+    expect(shownLines(row).filter((p) => !p.closest('.registry-more'))).toEqual([]);
+    const fold = row.querySelector('.registry-more') as HTMLElement;
+    expect([...fold.querySelectorAll('p')].map((p) => p.className)).toEqual(['setting-meta']);
+    expect(fold.textContent).toMatch(/^default: ./);
+    for (const p of row.querySelectorAll('p:not(.setting-error)')) expect((p.textContent ?? '').trim()).not.toBe('');
+  });
+
+  it('a row that can weaken a guard keeps what off costs, what it protects against and what it needs in its fold', () => {
+    const rows = uxView.categories.flatMap((c: { rows: any[] }) => c.rows);
+    const inFold = (key: string, sel: string) => document.querySelector(`.registry-field[data-key="${key}"] .registry-more ${sel}`);
+    const seen = { off: 0, protects: 0, requires: 0 };
+    for (const r of rows) {
+      if (!document.querySelector(`.registry-field[data-key="${r.key}"] .registry-help-toggle`)) continue;
+      if (r.key.startsWith('limits.')) continue; // drawn by settingField
+      if (r.protects && ++seen.protects) expect(inFold(r.key, '.registry-protects'), r.key).not.toBeNull();
+      if (r.requires?.length && ++seen.requires) expect(inFold(r.key, '.registry-requires'), r.key).not.toBeNull();
+      if (r.canWeaken && / Off: /.test(r.explanation) && ++seen.off) expect(inFold(r.key, '.registry-off')?.textContent, r.key).toMatch(/^Off/);
+    }
+    for (const [k, n] of Object.entries(seen)) expect(n, k).toBeGreaterThan(0);
+  });
+
+  it('the batch-queue reason is said in words on the Timeline, every other reason as it is', () => {
+    // The board's scripts are strict, so an eval leaves no global: the one function, cut out of the real file.
+    const code = /^function tlReasonInWords\([\s\S]*?^\}/m.exec(clientSource('board/timeline.js'))?.[0];
+    const inWords = new Function(`${code}; return tlReasonInWords;`)() as (reason: unknown) => string;
+    const said = inWords(BATCHED_BLOCKER);
+    expect(said).toMatch(/^in the batch queue: it starts packed into one track/);
+    expect(said).not.toMatch(/ravenseat|--json|\{/);
+    expect(inWords('waits on A-1')).toBe('waits on A-1');
+    expect(inWords(null)).toBe('');
+    expect(inWords(undefined)).toBe('');
+  });
+
   it('the rows are drawn before the tidy count; the count fills in from /api/settings?part=tidy', () => {
     expect(calls[0]).toBe('/api/settings');
     expect(calls.indexOf('/api/settings?part=tidy')).toBeGreaterThan(0);
@@ -456,7 +502,7 @@ describe('BOARD-SETTINGS-UX-1 GET /api/settings: the rows first, the tidy count 
     return { get: (query = '') => r.getSettings({}, {}, new URL(`http://localhost/api/settings${query}`)), tidyCalls: () => tidyCalls };
   }
 
-  it('the full answer does not run the tidy count; ?part=tidy runs it and sends it alone', () => {
+  it('the full answer does not run the tidy count; ?part=tidy runs it and sends it alone', async () => {
     seedQueue(folder);
     const r = routes();
     const full = r.get();
@@ -465,8 +511,102 @@ describe('BOARD-SETTINGS-UX-1 GET /api/settings: the rows first, the tidy count 
     expect(full.body.tidy.command).toMatch(/ tidy$/);
     expect(full.body.registry.categories.length).toBeGreaterThan(0);
     expect(r.tidyCalls()).toBe(0);
-    expect(r.get('?part=tidy')).toEqual({ status: 200, body: { ok: true, tidy: { worktrees: 1, branches: 0, size: '1 MB', command: 'ravenseat tidy' } } });
+    expect(await r.get('?part=tidy')).toEqual({ status: 200, body: { ok: true, tidy: { worktrees: 1, branches: 0, size: '1 MB', command: 'ravenseat tidy' } } });
     expect(r.tidyCalls()).toBe(1);
+  });
+
+  // autonomi-RV16: the count held the server's thread (git in every worktree); it runs in a worker thread now.
+  it('the tidy count runs in a worker thread: the same figures, while this thread keeps running', async () => {
+    const git = (...args: string[]) => spawnSync('git', args, { cwd: folder, env: cleanEnvNoGit({}), encoding: 'utf8' });
+    git('init', '-b', 'main');
+    git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '--allow-empty', '-m', 'one');
+    git('branch', 'queue/OLD-1');
+    const input = { tasks: [], terminalSince: {}, config: KK.merge(KK.STANDARD, { tidy: { minAgeHours: 0 } }), gitRoot: folder, folder, command: 'ravenseat tidy' };
+    let ticks = 0;
+    // node:timers: the board blocks above replace the global setInterval.
+    const beat = timers.setInterval(() => (ticks += 1), 5);
+    const value = await tidyInWorker(input);
+    timers.clearInterval(beat);
+    expect(ticks).toBeGreaterThan(0);
+    const { at, ...same } = tidyCount(input);
+    expect(at).toBeTruthy();
+    expect(same.error).toBeUndefined();
+    expect(value).toMatchObject(same);
+  }, 30_000);
+
+  it('a worker that cannot start, fails or stops gives an error value, never a hang or a throw', async () => {
+    const input = { command: 'ravenseat tidy' };
+    const stub = (event: string, arg: unknown) => () => {
+      const on: Record<string, (x: unknown) => void> = {};
+      setImmediate(() => on[event](arg));
+      return { on: (name: string, fn: (x: unknown) => void) => (on[name] = fn), unref() {} };
+    };
+    const noStart = () => {
+      throw new Error('no threads left');
+    };
+    expect(await tidyInWorker(input, noStart)).toEqual({ error: 'no threads left', command: 'ravenseat tidy' });
+    expect(await tidyInWorker(input, stub('error', new Error('git broke\nmore')))).toEqual({ error: 'git broke', command: 'ravenseat tidy' });
+    expect(await tidyInWorker(input, stub('exit', 1))).toEqual({ error: 'the tidy count stopped (exit 1)', command: 'ravenseat tidy' });
+  });
+
+  it('two requests share one count, the next one uses the kept value, and a reset drops a count under way', async () => {
+    const done: ((v: object) => void)[] = [];
+    const s = setupData({
+      CONFIG: {}, MAIN_TREE: folder, BASE: 'main', HERE: folder, GIT_ROOT: folder, FOLDER: folder,
+      REAL: { FOLDER: folder, GIT_ROOT: folder },
+      tidyRun: () => new Promise((resolve) => done.push(resolve)),
+    });
+    const [a, b] = [s.tidySummary({}, {}), s.tidySummary({}, {})];
+    expect(done).toHaveLength(1);
+    done[0]({ n: 1 });
+    expect([await a, await b, await s.tidySummary({}, {})]).toEqual([{ n: 1 }, { n: 1 }, { n: 1 }]);
+    s.resetSetup();
+    const old = s.tidySummary({}, {});
+    s.resetSetup();
+    const now = s.tidySummary({}, {});
+    expect(done).toHaveLength(3);
+    done[2]({ n: 3 });
+    expect(await now).toEqual({ n: 3 });
+    done[1]({ n: 2 });
+    expect(await old).toEqual({ n: 2 });
+    expect(await s.tidySummary({}, {})).toEqual({ n: 3 });
+  });
+
+  /** setupData whose tidy counts give `answers` in order; `runs()` is how many counts were started. */
+  function tidyWith(...answers: (() => Promise<object>)[]) {
+    let runs = 0;
+    const s = setupData({
+      CONFIG: {}, MAIN_TREE: folder, BASE: 'main', HERE: folder, GIT_ROOT: folder, FOLDER: folder,
+      REAL: { FOLDER: folder, GIT_ROOT: folder },
+      tidyRun: () => answers[runs++](),
+    });
+    return { s, runs: () => runs };
+  }
+
+  // Fix round 1 (reviewer-tests M1): a failed count stood in Settings for five minutes.
+  it('a count that ends in an error is not kept: the next call counts again', async () => {
+    const { s, runs } = tidyWith(async () => ({ error: 'no threads left', command: 'ravenseat tidy' }), async () => ({ n: 2 }));
+    expect(await s.tidySummary({}, {})).toEqual({ error: 'no threads left', command: 'ravenseat tidy' });
+    expect(await s.tidySummary({}, {})).toEqual({ n: 2 });
+    expect(await s.tidySummary({}, {})).toEqual({ n: 2 }); // the good value is kept
+    expect(runs()).toBe(2);
+  });
+
+  it('a count that rejects gives a 503 with the reason, and the next request counts again', async () => {
+    seedQueue(folder);
+    const { s, runs } = tidyWith(() => Promise.reject(new Error('the count broke')), async () => ({ n: 2 }));
+    const r = settingRoutes({
+      FILE: join(folder, 'queue.json'),
+      CONFIG: KK.merge(KK.STANDARD, {}),
+      MAIN_TREE: folder,
+      json: (_res: unknown, status: number, body: any) => ({ status, body }),
+      setup: () => ({ rules: [] }),
+      tidySummary: s.tidySummary,
+    });
+    const get = () => r.getSettings({}, {}, new URL('http://localhost/api/settings?part=tidy'));
+    expect(await get()).toEqual({ status: 503, body: { ok: false, message: 'Could not count what tidy would remove (the count broke).' } });
+    expect(await get()).toEqual({ status: 200, body: { ok: true, tidy: { n: 2 } } });
+    expect(runs()).toBe(2);
   });
 
   it('a value changed in the queue file between two loads shows on the next load', () => {

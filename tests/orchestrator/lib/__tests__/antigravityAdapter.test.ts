@@ -20,6 +20,7 @@ const work = require('../../../../plugin/scripts/orchestrator/lib/clients/antigr
 const { targets } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/toolPaths.js');
 const { buildHookPlan, buildPluginPlan } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/setupPlan.js');
 const turnTools = require('../../../../plugin/scripts/orchestrator/lib/turnTools.js');
+const FACTS = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/facts.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 const FIX = path.resolve(__dirname, '..', '..', '..', 'fixtures', 'clients', 'antigravity');
@@ -33,7 +34,11 @@ describe('antigravity adapter: registry and the cli form', () => {
     // The contract checks themselves live in clientContract.test.ts only (reviewer L2, AG-INT-1b): no copy here.
     expect(CL.clientIds()).toContain('antigravity');
     expect(CL.clientFor('antigravity').id).toBe(AG.id);
-    expect(Object.values(AG.readiness).every((v) => v === false)).toBe(true);
+    // AG-READINESS-SYNC-1: only the flags check is done (AGW-2); every other flag waits for a real run.
+    const { cliFlagsCheckedAgainstHelp, ...rest } = AG.readiness;
+    expect(cliFlagsCheckedAgainstHelp).toBe(true);
+    expect(Object.keys(rest).length).toBeGreaterThan(5);
+    expect(Object.values(rest).every((v) => v === false)).toBe(true);
   });
 
   it('cli (not in the registry): the same interface and capability keys as the registered native form', () => {
@@ -103,6 +108,24 @@ describe('antigravity adapter: registry and the cli form', () => {
     });
   });
 
+  it('the help flags the queue does not use are facts only: no dispatch names them (AG-READINESS-SYNC-1)', () => {
+    expect(FACTS.CLI_FLAGS_NOT_USED).toEqual(['--print-timeout', '--dangerously-skip-permissions']);
+    const used = Object.values(FACTS.CLI_FLAGS as Record<string, string | string[]>).flat();
+    const args: string[] = cli.dispatch(fixture()).args;
+    for (const flag of FACTS.CLI_FLAGS_NOT_USED) {
+      expect(used).not.toContain(flag);
+      expect(args).not.toContain(flag);
+    }
+  });
+
+  it('the read-only subagent tools are the eight a hand run saw, none that writes, searches or runs a command (AG-READONLY-TOOLS-1)', () => {
+    expect(FACTS.READ_ONLY_SUBAGENT_TOOLS.tools).toEqual([
+      'read_file', 'search_web', 'generate_image', 'list_resources', 'read_resource', 'send_message', 'manage_task', 'schedule',
+    ]);
+    expect(FACTS.READ_ONLY_SUBAGENT_TOOLS.observed).toBe('agy 1.6.0, 2026-12-19 (AGW-3 hand run)');
+    for (const name of [...FACTS.TOOLS.write, ...FACTS.TOOLS.shell]) expect(FACTS.READ_ONLY_SUBAGENT_TOOLS.tools).not.toContain(name);
+  });
+
   it('TOOLS are exactly the 17 tools agy 1.6.1 declares; the old doc names are gone (AGW-FIX-1)', () => {
     const { TOOLS } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/facts.js'); // eslint-disable-line @typescript-eslint/no-require-imports
     const all: string[] = Object.values(TOOLS as Record<string, string[]>).flat();
@@ -145,6 +168,29 @@ describe('antigravity dispatch', () => {
     expect(AG.dispatch({ ...d, model: 'flash_lite' }).model).toBe('flash_lite');
     expect(AG.dispatch({ ...d, model: 'gpt-5' }).model).toBe('inherit');
     expect(() => AG.dispatch({ ...d, workspaceMode: 'everywhere' })).toThrow(/workspaceMode/);
+  });
+
+  // AG-READONLY-TOOLS-1: with write tools off a subagent has no search or shell tool, whatever the mission file says.
+  const toolNames = (text: string) => [...new Set(text.match(/\b(?:[a-z]+_)+[a-z]+\b/g) ?? [])].filter((n) => Object.values(FACTS.TOOLS as Record<string, string[]>).flat().includes(n));
+
+  it('native, read-only role: the prompt names the tools the child has, and says there is no run_command', () => {
+    for (const role of ['reviewer', 'triage', 'ask']) {
+      const text: string = AG.dispatch({ ...d, role }).message;
+      expect(text, role).toContain(`Your tools here are only ${FACTS.READ_ONLY_SUBAGENT_TOOLS.tools.join(', ')}`);
+      expect(text, role).toContain('no search, list or shell tool');
+      for (const name of toolNames(text)) expect(FACTS.READ_ONLY_SUBAGENT_TOOLS.tools, `${role}: ${name}`).toContain(name);
+    }
+  });
+
+  it('native, write-capable child: the prompt and the addendum are unchanged; the cli form has no subagent line', () => {
+    for (const role of ['track', 'track-d', 'researcher']) expect(AG.dispatch({ ...d, role }).message, role).not.toContain('Your tools here');
+    expect(AG.missionAddendum().template.READING).toContain('`rg` or `git grep` via `run_command`');
+    expect(AG.forExecution('cli').dispatch({ ...d, role: 'reviewer' }).message).not.toContain('Your tools here');
+  });
+
+  it('the native hand-run line (write tools off for every role) carries the tools too; the cli line does not', () => {
+    for (const line of [AG.startLine(d), AG.resumeLine(d)]) expect(line).toContain('Your tools here are only read_file, ');
+    expect(AG.forExecution('cli').startLine(d)).not.toContain('Your tools here');
   });
 
   it('cli: an argument list with --sandbox and stream-json, no shell, and refuses unsafe input', () => {
