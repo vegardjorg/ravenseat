@@ -556,6 +556,9 @@ describe('add: the test file of an owned source file (OWNED-FILES-AUTO-1, ownTes
     ['a guard test in the registry', {}, { readText: (p: string) => (p === '.ravenseat/guards.json' ? JSON.stringify({ guards: [{ fixture: T1 }] }) : (texts[p] ?? null)) }],
     ['the test imports another file', {}, { readText: (p: string) => (p === T1 ? "import '../src/other';" : null) }],
     ['git could not list the base files', {}, { baseFiles: null }],
+    ['the task is a proposal', { status: 'proposed' }, {}],
+    ['merge.autoAgreed is off', {}, { config: { merge: { autoAgreed: false } } }],
+    ['a guard command does not name its test files', {}, { readText: (p: string) => (p === '.ravenseat/guards.json' ? JSON.stringify({ guards: [{ command: 'npm test' }] }) : (texts[p] ?? null)) }],
   ])('adds nothing when %s', (_label, extra, o) => {
     const { t, r } = run(extra, o);
     expect(r).toEqual([]);
@@ -565,6 +568,8 @@ describe('add: the test file of an owned source file (OWNED-FILES-AUTO-1, ownTes
   it('a batched task is not grown past the files a batch packs', () => {
     const owned = ['packages/a/src/report.ts', ...Array.from({ length: BATCHED_FILES - 1 }, (_, i) => `docs/${i}.md`)];
     expect(run({ batched: true, owned_files: owned }).r).toEqual([]);
+    // Exactly the limit is still fine.
+    expect(run({ batched: true, owned_files: owned.slice(0, -1) }).t.owned_files).toHaveLength(BATCHED_FILES);
     expect(run({ owned_files: owned }).r).toHaveLength(1);
   });
 });
