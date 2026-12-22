@@ -360,6 +360,7 @@ describe('the session log size warning after a compaction reaches the owner (M4)
 const H = 3_600_000;
 
 describe('autonomi-RV14: the morning brief as printed, and who the hook counts as the owner', () => {
+  // e2e-ok: the printed text and the --json form of the real command
   it('since --brief prints the short brief, and with --json gives { window, brief }', () => {
     const p = project([task('A', { status: 'done', done: new Date(Date.now() - H).toISOString() })]);
     const text = p.run(['since', '--window', '24h', '--brief']);
@@ -371,6 +372,7 @@ describe('autonomi-RV14: the morning brief as printed, and who the hook counts a
     expect(json.brief[0]).toMatch(/^Morning brief/);
   }, 60_000);
 
+  // e2e-ok: the hook process decides from its stdin and the record file who the owner is
   it('hook-context: a track session, a system message and a loop prompt get no brief and leave the record; the owner gets it once', () => {
     const p = project([task('A')]);
     const active = path.join(p.folder, 'owner-active.json');
@@ -398,6 +400,7 @@ describe('autonomi-RV14: the morning brief as printed, and who the hook counts a
 });
 
 describe('autonomi-RV15: the precheck reads real git from a gate folder that is a subfolder', () => {
+  // e2e-ok: only real git shows the paths a diff gives from a subfolder
   it('a deleted and a renamed-away file are touched, relative to the folder, and the scripts come from the base', async () => {
     const { changedFiles, packageScripts } = await import('../../../plugin/scripts/orchestrator/cli/gates/precheck.mjs');
     const p = project([]);
@@ -431,6 +434,7 @@ describe('autonomi-RV15: the precheck reads real git from a gate folder that is 
 });
 
 describe.runIf(process.platform === 'win32')('autonomi-RV15: ravenseat heavy refuses a word cmd.exe cannot be given', () => {
+  // e2e-ok: the exit code of the real command, and that nothing started
   it('exit 2 with the reason and the fix, before anything starts', () => {
     const p = project([]);
     const mark = path.join(p.folder, 'ran.txt');
@@ -452,6 +456,7 @@ describe('WT-RELEASE-1: a worktree that holds queue/<id> and the next start', ()
     return { p, tip, held, at };
   };
 
+  // e2e-ok: prepare-track switches branches between real worktrees
   it('prepare-track refuses a dirty holder with its path, and detaches a clean one and goes on, with and without --continue', () => {
     const { p, tip, held, at } = setup();
     const next = path.join(p.folder, 'wt-next');
@@ -480,6 +485,7 @@ describe('WT-RELEASE-1: a worktree that holds queue/<id> and the next start', ()
     expect([at(held), at(next)]).toEqual(['queue/A', '']);
   }, 90_000);
 
+  // e2e-ok: the set command itself detaches the worktree, with real git
   it('set waiting frees a clean holder, but not while an attempt is open', () => {
     const ended = [{ id: 'A-1', round: 0, state: 'ended', outcome: 'delivered' }];
     const done = setup({ status: 'review', attempts: ended });
@@ -493,14 +499,51 @@ describe('WT-RELEASE-1: a worktree that holds queue/<id> and the next start', ()
     expect(no.code, no.error).toBe(0);
     expect(no.out).toMatch(/NOTE: queue\/A is checked out in .*wt-A: an agent may still run there/);
     expect(live.at(live.held)).toBe('queue/A');
+
+    // autonomi-RV18 (tests M1): the other half of the rule, a running task with no attempts on record.
+    const old = setup({ status: 'running' });
+    const noRecord = old.p.run(['set', 'A', 'waiting']);
+    expect(noRecord.code, noRecord.error).toBe(0);
+    expect(noRecord.out).toMatch(/NOTE: queue\/A is checked out in .*wt-A: an agent may still run there/);
+    expect(old.at(old.held)).toBe('queue/A');
   }, 90_000);
 
-  it('release frees a clean holder', () => {
-    const { p, held, at } = setup({ status: 'picked', picked_by: 'me', picked_at: new Date().toISOString() });
+  // e2e-ok: the release command itself detaches the worktree, with real git
+  it('release frees a clean holder, but not while an attempt is open', () => {
+    const picked = { status: 'picked', picked_by: 'me', picked_at: new Date().toISOString() };
+    const { p, held, at } = setup(picked);
     const r = p.run(['release', 'A']);
     expect(r.code, r.error).toBe(0);
     expect(r.out).toMatch(/queue\/A was checked out in .*wt-A, which is clean: freed it/);
     expect(at(held)).toBe('');
+
+    // autonomi-RV18 (sec L3): set waiting under a running agent, then picked and released.
+    const live = setup({ ...picked, attempts: [{ id: 'A-1', round: 0, state: 'running', started: new Date().toISOString() }] });
+    const no = live.p.run(['release', 'A']);
+    expect(no.code, no.error).toBe(0);
+    expect(no.out).toMatch(/NOTE: queue\/A is checked out in .*wt-A: an agent may still run there/);
+    expect(live.at(live.held)).toBe('queue/A');
+  }, 90_000);
+});
+
+describe('autonomi-RV19: the terminal and clients rows of doctor', () => {
+  // e2e-ok: the rows as the real doctor command gives them (the row texts are unit tested in clientPresence.test.ts)
+  it('a client a task names that is installed nowhere is one INFO row, and the terminal row is there', () => {
+    const p = project([task('A', { client: 'antigravity' })]);
+    // PATHEXT: no program with an extension is found, so an agy on this machine's own PATH does not count.
+    const env = { ...p.env, PATHEXT: '.NONE', LOCALAPPDATA: p.folder, QUEUE_DOCTOR_CHECKS: 'terminal,clients' };
+    const r = spawnSync(process.execPath, [path.join(SCRIPTS, 'queue.mjs'), 'doctor', '--json', '--all'], { encoding: 'utf8', env, cwd: p.folder });
+    expect(r.status, r.stderr).toBe(0);
+    const rows = JSON.parse(r.stdout).checks as { name: string; status: string; message: string }[];
+    expect(rows.map((x) => [x.name, x.status])).toEqual([['terminal', 'OK'], ['clients', 'INFO']]);
+    expect(rows[0].message).toContain('ravenseat.mjs" <command>');
+    expect(rows[1].message).toBe('agy (client antigravity) is not found on PATH, and tasks name that client');
+  }, 60_000);
+
+  it('a vendored install (its command is already the node command) has no terminal row', async () => {
+    const { terminalRows } = await import('../../../plugin/scripts/orchestrator/cli/doctor.mjs');
+    expect(terminalRows('node scripts/orchestrator/ravenseat.mjs')).toEqual([]);
+    expect(terminalRows('ravenseat')).toHaveLength(1);
   }, 60_000);
 });
 
@@ -521,6 +564,7 @@ describe('autonomi-RV14: the hints of add and edit in a real repo', () => {
     return p;
   };
 
+  // e2e-ok: the edit command reads the importers from a real repo, and knows a track branch by its worktree
   it('edit of the mission names the test file that imports an owned source, as add does; from a track branch it prints no hint', () => {
     const p = withFiles([task('W1', { status: 'running', owned_files: ['lib/widgetCore.js'] })]);
     const edit = (mission: string, cwd = p.folder) => p.run(['edit', 'W1', '--json', JSON.stringify({ mission })], cwd);
@@ -532,6 +576,7 @@ describe('autonomi-RV14: the hints of add and edit in a real repo', () => {
     expect(inTrack.out).not.toContain('NOTE: W1: test files that import');
   }, 90_000);
 
+  // e2e-ok: callerHints reads the callers with real git grep
   it('autonomi-RV15: callerHints with its real readers names the file that calls an export the mission names', async () => {
     const p = withFiles([]);
     const { callerHints } = await import('../../../plugin/scripts/orchestrator/cli/add.mjs');

@@ -115,11 +115,15 @@ export const GUARD_TEST_SCRIPT = 'test:guards';
 
 /**
  * Does the command line run the guard tests so that its exit 0 proves them green? Only commands joined with && count
- * (exit 0 then means each of them ran and passed); any ||, ;, |, & or line break can hide a red run. Pure.
+ * (exit 0 then means each of them ran and passed); any ||, ;, |, & or line break can hide a red run. autonomi-RV18
+ * (sec L1): before the guard run only plain `npm run <script>` commands count; other text there can end the line with
+ * exit 0, change the folder or hold the guard run inside quotes (exit 0, cd other, echo "a). Pure.
  */
 function runsGuardTests(command) {
   const parts = command.split('&&').map((s) => s.trim());
-  return !parts.some((s) => /[;|&\r\n#]/.test(s)) && parts.some((s) => /^npm\s+run\s+test:guards$/.test(s));
+  if (parts.some((s) => /[;|&\r\n#]/.test(s))) return false;
+  const at = parts.findIndex((s) => /^npm\s+run\s+test:guards$/.test(s));
+  return at !== -1 && parts.slice(0, at).every((s) => /^npm\s+run\s+\w[\w:.-]*$/.test(s));
 }
 
 /**
