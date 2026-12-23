@@ -1841,10 +1841,10 @@ export function cmdResume() {
   // The fix-round cap (lib/doneCheck.js): at max_fix_rounds (task) or maxFixRounds (config, default 3) the queue stops
   // retrying by itself. The task becomes an owner question the existing way: a registered question, the id in
   // waiting_on (the answer reaches the next brief) and an open blocker owner-question. Exit 8. The owner answers with
-  // `ravenseat resolve <question> --answer "…"`, which allows exactly one more round (the next one asks again).
+  // `ravenseat resolve <question> --answer "…"`, which allows one more round (about a design finding, the owner's ready-made choice or short plain yes lasts until it changes).
   // FIX-REVIEW-1812C-1: after the empty-brief refusal above, so a task with nothing left to fix never asks the owner.
   // ERR-ROUTE-1 (lib/errorRoute.js): the cap routes by the causes. Code and CI causes go on past it with one note line
-  // up to errorRoute.hardCap, unknown causes too; architecture and security-design ask (errorRoute.mode ask: every cap asks).
+  // up to errorRoute.hardCap, unknown causes too; architecture and security-design ask unless the owner answered the finding (errorRoute.mode ask: every cap asks).
   // The causes come from fixTask, read after registerQuietly: a design finding this resume registered must ask now.
   const EROUTE = require('./lib/errorRoute.js');
   if (DC.systemClosedRounds(queue, o).length) { edit((q) => { DC.reopenRoundQuestions(q, q.tasks.find((y) => y.id === id)); }); DC.reopenRoundQuestions(queue, o); }
@@ -1852,7 +1852,7 @@ export function cmdResume() {
   if (reason === 'fix' && !again) {
     const cap = DC.fixCap(fixTask, queue, CONFIG, { causes: routeCauses });
     if (!cap.allowed && (queue.resolved ?? []).includes(cap.questionId))
-      die(`${id}: the owner answered ${cap.questionId} with "${queue.resolutions?.[cap.questionId]?.answer}"; no fix round is started.`);
+      die(`${id}: the owner answered ${cap.questionId} with "${queue.resolutions?.[cap.questionId]?.answer}"; no fix round is started. To lift it, the owner answers that question again: ravenseat resolve ${cap.questionId} --choice 1 --by owner, then ravenseat resume ${id} --reason fix.`);
     if (cap.byOwner) { const gone = DC.withdrawRoundQuestions(queue, o); if (gone.length) { edit((q) => { DC.withdrawRoundQuestions(q, q.tasks.find((y) => y.id === id)); }); console.log(DC.withdrawnRoundLine(gone)); } }
     if (!cap.allowed) {
       const last = o.done_check && !o.done_check.ok
@@ -1875,7 +1875,7 @@ export function cmdResume() {
       console.log(
         `${head}; no new round is started by the queue.\n` +
           `Owner question ${cap.questionId} registered (ravenseat question; blocker owner-question). Ask the owner at the end of the ` +
-          `round. The owner's answer allows one more round: ravenseat resolve ${cap.questionId} --answer "…", then ` +
+          `round. The owner's answer allows one more round (about a design finding, a ready-made choice or a short plain yes lasts until it changes): ravenseat resolve ${cap.questionId} --answer "…" --by owner, then ` +
           `ravenseat resume ${id} --reason fix again. A higher cap: ravenseat edit ${id} --json '{"max_fix_rounds": N}'; ` +
           'no cap for any task: ravenseat settings set maxFixRounds none.',
       );
