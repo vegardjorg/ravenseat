@@ -155,8 +155,8 @@ names the file, so the owner can add it to the task.
   internal work (own tests, CI, red team, refactors) writes none.
 <!-- /when -->
 - NEVER push, merge your branch into the base branch, deploy, run a dev server, open a preview or post on GitHub.
-- Stop only processes you started yourself, with the pid you got. NEVER kill by pattern (`taskkill /IM`, `pkill`,
-  command line filters): other tracks run the same scripts.
+- End a program by its stop command or time limit; if it still runs, leave it, report its pid. NEVER
+  `taskkill`, `Stop-Process`, `pkill`: other tracks run the same scripts.
 
 **Ownership:**
 
