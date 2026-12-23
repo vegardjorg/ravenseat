@@ -47,7 +47,7 @@ const made = async (p: Any, name = 'my-plugin', event = 'after.merge') => {
 /** A stand-in for the run: keeps what it was started with. */
 const stub = (answer: Any = {}) => {
   const calls: Any[] = [];
-  const run = async (o: Any) => (calls.push(o), { exit: 0, timedOut: false, durationSec: 0.1, tail: [], refused: null, stdout: '', ...answer });
+  const run = async (o: Any) => (calls.push(o), { exit: 0, timedOut: false, durationSec: 0.1, tail: [], refused: null, stdout: '', stderr: '', ...answer });
   return { calls, run };
 };
 const FAKE = 'fake-webhook-value-0123456789';
@@ -163,7 +163,7 @@ describe('plugins test <name>', () => {
     fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), env: [{ name: 'MY_PLACE' }] }));
     const env = { PATH: 'x', MY_PLACE: FAKE, OTHER_TOKEN: `${FAKE}-2` };
     const note = `${'a'.repeat(285)} ${FAKE}`; // the note is cut inside the value
-    const { calls, run } = stub({ exit: 3, stdout: JSON.stringify({ note }), tail: [`sent to ${FAKE}`, `with ${FAKE}-2`] });
+    const { calls, run } = stub({ exit: 3, stdout: JSON.stringify({ note }), stderr: `sent to ${FAKE}\nwith ${FAKE}-2\n` });
     const task = { id: 'A-1', title: 'Real', class: 'K', owned_files: [] };
     const r = await PC.testPlugin('my-plugin', { task }, { root: p.root, env, run });
     expect(calls[0]).toMatchObject({ cwd: p.root, timeoutMs: 30_000, env: { RAVENSEAT_PLUGIN_DIR: dir, RAVENSEAT_HOOK_EVENT: 'after.merge', MY_PLACE: FAKE } });
@@ -171,6 +171,24 @@ describe('plugins test <name>', () => {
     expect(r).toMatchObject({ green: false, exit: 3 });
     expect(JSON.stringify(r)).not.toContain(FAKE.slice(0, 12));
     expect(r.stderr[1]).toBe('with [the value of OTHER_TOKEN]');
+  });
+
+  it('masks a value with more lines, one at a cut, and one whose name is in another case on Windows', async () => {
+    const p = project();
+    await made(p);
+    const LINES = ['fake-line-one-0123', 'ab', 'fake-line-two-4567'];
+    const env = { MY_KEY: LINES.join('\n') };
+    const { run } = stub({ exit: 1, stderr: `it says\n${LINES.join('\n')}\nand ${LINES[2]} alone\n` });
+    const r = await PC.testPlugin('my-plugin', {}, { root: p.root, env, run });
+    expect(r.stderr).toEqual(['it says', '[the value of MY_KEY]', 'and [the value of MY_KEY] alone']);
+
+    const mask = PC.masker(['my_place'], { MY_PLACE: FAKE }, { platform: 'win32' });
+    expect(mask(`to ${FAKE}`)).toBe('to [the value of MY_PLACE]');
+    expect(PC.masker(['my_place'], { MY_PLACE: FAKE }, { platform: 'linux' })(FAKE)).toBe(FAKE);
+    expect(mask(`cut at the end ${FAKE.slice(0, 9)}`)).toBe('cut at the end [the value of MY_PLACE]');
+    expect(mask(`"cut with a sign ${FAKE.slice(0, 5)}…"`)).toBe('"cut with a sign [the value of MY_PLACE]…"');
+    expect(mask(`${FAKE.slice(-9)} cut at the start`)).toBe('[the value of MY_PLACE] cut at the start');
+    expect(mask('nothing to hide')).toBe('nothing to hide');
   });
 
   it('refuses a name that is no plugin, an event it does not run on, and a sample that is not installed', async () => {
@@ -335,13 +353,54 @@ describe('the routes of the Plugins tab', () => {
     expect(list.installed.map((x: Any) => [x.name, x.last?.result])).toEqual([['my-plugin', 'crashed'], ['second', 'ok']]);
     expect(list.installed[1].env).toEqual([{ name: 'MY_PLACE', required: true, help: '', set: true }]);
     expect(list.catalog).toHaveLength(HC.SAMPLES.length);
-    const log = pluginLog({ folder: p.folder, env, names: ['MY_PLACE'] });
+    expect(list.installed[1].last.note).toBe('"to [the value of MY_PLACE]"');
+    const log = pluginLog({ ...p, env });
     expect(log.rows.map((r: Any) => r.hook)).toEqual(['second', 'my-plugin']);
     expect(log.rows[0].note).toBe('"to [the value of MY_PLACE]"');
-    expect(pluginLog({ folder: p.folder, name: 'my-plugin', env }).rows).toHaveLength(1);
-    // A sample is logged under the name of its script.
-    fs.appendFileSync(path.join(p.folder, 'hooks.log'), `${JSON.stringify({ time: '2026-12-23T12:00:00.000Z', event: 'after.merge', hook: 'notify-sound.mjs', result: 'ok', exit: 0 })}\n`);
-    expect(pluginLog({ folder: p.folder, name: 'notify-sound', env }).rows).toHaveLength(1);
+    expect(pluginLog({ ...p, name: 'my-plugin', env }).rows).toHaveLength(1);
+    // A sample is logged under the name of its script. In the catalog, its note is masked too.
+    fs.appendFileSync(path.join(p.folder, 'hooks.log'), `${JSON.stringify({ time: '2026-12-23T12:00:00.000Z', event: 'owner.needed', hook: 'ntfy-owner-needed.mjs', result: 'ok', exit: 0, note: `"to ${FAKE}"` })}\n`);
+    expect(pluginLog({ ...p, name: 'ntfy-owner-needed', env }).rows).toHaveLength(1);
+    const after = pluginsList({ ...p, env: { NTFY_TOPIC: FAKE } });
+    expect(after.catalog.find((s: Any) => s.name === 'ntfy-owner-needed').last.note).toBe('"to [the value of NTFY_TOPIC]"');
+    expect(JSON.stringify(after.catalog)).not.toContain(FAKE);
+  });
+
+  it('why a plugin is paused is masked too, also inside the notice', async () => {
+    const p = project();
+    await made(p, 'my-plugin', 'gate.*');
+    HC.enableSample('my-plugin', p);
+    const PP = require(path.join(LIB, 'pluginPump.js'));
+    const was = process.env.QUEUE_FOLDER;
+    process.env.QUEUE_FOLDER = p.folder;
+    try {
+      const file = path.join(p.folder, PP.STATE_DIR, 'my-plugin.json');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify({ from: 0, pos: { head: null, offset: 0, len: 0, at: 0 }, fails: 3, skipped: 0, paused: { at: 'x', reason: `exit 1, to ${FAKE.slice(0, 12)}…` } }));
+      const [row] = pluginsList({ ...p, env: { MY_TOKEN: FAKE } }).installed;
+      expect(row.paused).toBe('exit 1, to [the value of MY_TOKEN]…');
+      expect(row.notices.join('\n')).toContain('to [the value of MY_TOKEN]…');
+      expect(JSON.stringify(row)).not.toContain(FAKE.slice(0, 12));
+    } finally {
+      if (was === undefined) delete process.env.QUEUE_FOLDER;
+      else process.env.QUEUE_FOLDER = was;
+    }
+  });
+
+  it('a script in a source folder that changed between the look and the yes is not added', async () => {
+    const p = project();
+    const dir = source(p);
+    const look = (await act(p, { do: 'look', source: dir })).answer;
+    fs.writeFileSync(path.join(dir, 'index.mjs'), '// other\n');
+    const r = await act(p, { do: 'fetch', source: dir, commit: null, seen: look.seen, on: true, may: ['push'] });
+    expect(r.status).toBe(409);
+    expect(r.answer.message).toMatch(/not what you were shown/);
+    // The command holds the look itself while it asks.
+    const PF = require(path.join(LIB, 'pluginFetch.js'));
+    const seen = await PF.lookUp(dir, p);
+    fs.writeFileSync(path.join(dir, 'index.mjs'), '// a third\n');
+    expect((await PF.addPlugin(seen.look, { on: false }, p)).line).toMatch(/not the ones you were shown any more/);
+    expect(fs.existsSync(path.join(p.root, '.ravenseat'))).toBe(false);
   });
 
   it('a config that is not JSON gives a plain line for a test, and the log is still shown', async () => {

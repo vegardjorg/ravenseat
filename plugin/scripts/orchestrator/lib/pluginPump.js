@@ -345,8 +345,9 @@ function placesOf(root, env = process.env) {
 
 /**
  * Runs a program with a batch on stdin. Never rejects. At the time limit its whole process tree is ended; onStop is given
- * a function that does the same at once. keepOut: how many bytes of stdout to keep, for the answer's stdout; 0 reads none.
- * @returns {Promise<{ exit: number|null, timedOut: boolean, durationSec: number, tail: string[], refused: string|null, stdout?: string }>}
+ * a function that does the same at once. keepOut: how many bytes of stdout to keep; 0 reads none. With it, the answer
+ * also has stdout, and stderr: the end of it, not split in lines.
+ * @returns {Promise<{ exit: number|null, timedOut: boolean, durationSec: number, tail: string[], refused: string|null, stdout?: string, stderr?: string }>}
  */
 function runProgram({ argv, input, cwd, env, timeoutMs, onStop = null, keepOut = 0, spawn = require('node:child_process').spawn, kill = require('./treeRun.js').killTree }) {
   const began = Date.now();
@@ -364,7 +365,7 @@ function runProgram({ argv, input, cwd, env, timeoutMs, onStop = null, keepOut =
       clearTimeout(last);
       child?.stderr?.destroy(); // a program it left behind may hold the pipe
       child?.stdout?.destroy();
-      resolve({ exit, timedOut, refused, durationSec: (Date.now() - began) / 1000, tail: err.toString('utf8').split(/\r?\n/).filter(Boolean).slice(-20), ...(keepOut ? { stdout: out.toString('utf8') } : {}) });
+      resolve({ exit, timedOut, refused, durationSec: (Date.now() - began) / 1000, tail: err.toString('utf8').split(/\r?\n/).filter(Boolean).slice(-20), ...(keepOut ? { stdout: out.toString('utf8'), stderr: err.toString('utf8') } : {}) });
     };
     try {
       // POSIX: its own process group, so killTree reaches what it started. Windows: taskkill /T finds that by itself.

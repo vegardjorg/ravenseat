@@ -184,23 +184,45 @@ const createPlugin = step(async ({ name, event, want = '' }, { root, configFile,
 
 const SECRET_NAME = /KEY|TOKEN|SECRET|PASS|WEBHOOK|CREDENTIAL|DSN|AUTH|COOKIE/i;
 
+/** The shortest value that is masked, and the shortest line of a value with more lines, or part of one that was cut. */
+const VALUE_MIN = 4;
+const PART_MIN = 8;
+
+/** How a value can stand in a text: as it is, trimmed, each longer line of it, with control characters as spaces (a log note), and in JSON. */
+function formsOf(value) {
+  const parts = [value, value.trim(), ...value.split(/[\r\n]+/).map((l) => l.trim()).filter((l) => l.length >= PART_MIN)].filter((p) => p.length >= VALUE_MIN);
+  return [...new Set(parts.flatMap((p) => [p, p.replace(/[\u0000-\u001f\u007f]+/g, ' '), JSON.stringify(p).slice(1, -1)]))]; // eslint-disable-line no-control-regex
+}
+
 /**
- * A function that takes env values out of a text: those of the names given and of every name that looks like a secret. Also a
- * value whose end was cut off with the text. One under 4 characters is left: it would hide half the text and says nothing.
+ * A function that takes env values out of a text: those of the names given and of every name that looks like a secret. Also
+ * the part that is left of a value where the text was cut, at its start or its end. Give it the whole text, before that is
+ * split or cut. A value under 4 characters is left: it would hide half the text and says nothing.
+ * Accepted limit: a value that the plugin itself changed, such as in base64 or URL encoding, is not found. The board is
+ * local, and the plugin is the owner's own choice.
  */
-function masker(names, env) {
-  const values = Object.entries(env)
-    .filter(([k, v]) => typeof v === 'string' && v.length >= 4 && (names.includes(k) || SECRET_NAME.test(k)))
-    .flatMap(([k, v]) => [...new Set([v, JSON.stringify(v).slice(1, -1)])].map((value) => ({ value, mark: `[the value of ${k}]` })))
-    .sort((a, b) => b.value.length - a.value.length);
+function masker(names, env, { platform = process.platform } = {}) {
+  const same = (k) => (platform === 'win32' ? k.toUpperCase() : k); // Windows reads an env name in any case
+  const wanted = new Set(names.map(same));
+  const marks = new Map();
+  for (const [k, v] of Object.entries(env))
+    if (typeof v === 'string' && v.length >= VALUE_MIN && (wanted.has(same(k)) || SECRET_NAME.test(k))) for (const f of formsOf(v)) if (!marks.has(f)) marks.set(f, `[the value of ${k}]`);
+  if (!marks.size) return (text) => String(text);
+  const values = [...marks.keys()].sort((a, b) => b.length - a.length);
+  const any = new RegExp(values.map((v) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
+  /** The longest part of a value, of min characters or more, that `at` finds at an edge of the text: { n, mark }, or null. */
+  const partAt = (length, min, at) => {
+    let found = null;
+    for (const v of values) for (let n = Math.min(v.length - 1, length); n >= Math.max(min, (found?.n ?? 0) + 1); n -= 1) if (at(v, n)) found = { n, mark: marks.get(v) };
+    return found;
+  };
   return (text) => {
-    let out = String(text);
-    for (const { value, mark } of values) out = out.split(value).join(mark);
-    const [, body, end] = /^([\s\S]*?)(…?"?)$/.exec(out);
-    if (!end.startsWith('…')) return out;
-    for (const { value, mark } of values)
-      for (let n = value.length - 1; n >= 4; n -= 1) if (body.endsWith(value.slice(0, n))) return `${body.slice(0, -n)}${mark}${end}`;
-    return out;
+    let [, open, body, end] = /^("?)([\s\S]*?)(…?"?)$/.exec(String(text).replace(any, (v) => marks.get(v)));
+    const last = partAt(body.length, end.startsWith('…') ? VALUE_MIN : PART_MIN, (v, n) => body.endsWith(v.slice(0, n)));
+    if (last) body = `${body.slice(0, -last.n)}${last.mark}`;
+    const first = partAt(body.length, PART_MIN, (v, n) => body.startsWith(v.slice(-n)));
+    if (first) body = `${first.mark}${body.slice(first.n)}`;
+    return `${open}${body}${end}`;
   };
 }
 
@@ -260,10 +282,13 @@ const testPlugin = step(async (name, { event = null, task = null }, { root, cfg 
   });
   const mask = masker(plugin.env.map((e) => e.name), env);
   const { storeText } = require('./storeText.js');
-  // The answer to a batch is not read, so it can be anything. Masked before it is read: the note is cut to its length.
+  // The answer to a batch is not read, so it can be anything. Masked before it is read, as the note is cut to its length, and
+  // after, as JSON can write a character in more than one way. stderr is masked before it is split in lines.
   const answer = watch || r.timedOut ? {} : UH.parseAnswer(mask(r.stdout ?? ''));
-  const done = { ...base, exit: r.exit, timedOut: r.timedOut, durationSec: r.durationSec, ...answer, refused: r.refused === null ? null : mask(r.refused), stderr: r.tail.slice(-10).map((l) => shown(storeText(mask(l)))) };
-  if (done.note) done.note = shown(done.note);
+  const stderr = mask(r.stderr ?? '').split(/\r?\n/).filter(Boolean).slice(-10).map((l) => shown(storeText(l)));
+  const done = { ...base, exit: r.exit, timedOut: r.timedOut, durationSec: r.durationSec, ...answer, refused: r.refused === null ? null : mask(r.refused), stderr };
+  if (done.note) done.note = shown(mask(done.note));
+  done.ignored = done.ignored.map(mask);
   return { ...done, green: r.exit === 0 && !r.timedOut && r.refused === null && !done.junk };
 });
 

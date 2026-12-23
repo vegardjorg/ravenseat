@@ -850,12 +850,15 @@ const HERE_ALREADY = (name) => `${PM.PLUGIN_DIR}/${name} is already there with o
  * @param {string} text a GitHub link or a folder
  * @param {{ root: string, configFile: string, cwd?: string, io?: { fetchImpl?: Function, limits?: object } }} o
  * @returns {Promise<{ ok: true, look: { source: string, commit: string|null, plugin: object, powers: object[],
- *   cannotTurnOn: string|null } } | { ok: false, line: string }>} plugin: pluginManifest.checkManifest's fields
+ *   cannotTurnOn: string|null, digest: string|null } } | { ok: false, line: string }>} plugin: pluginManifest.checkManifest's
+ *   fields; digest: the hash of a folder's files (null for a link, whose commit says it)
  */
 const lookUp = step(async (text, o) => {
   const l = await look(text, o);
   checkFree(l.plugin.name, o);
-  return { look: l };
+  // A folder has no commit that holds its files, so the yes is bound to all of them as they are now.
+  const digest = l.src.folder ? digestOf(filesFromFolder(l.src.folder, { ...LIMITS, ...o.io?.limits }, { leftOut: [] })) : null;
+  return { look: { ...l, digest } };
 });
 
 /**
@@ -870,6 +873,7 @@ const addPlugin = step(async (l, { on, may = [] }, { root, configFile, io = {} }
   checkFree(name, { root, configFile });
   const { files, leftOut } = await fetchFiles(l, io);
   const digest = digestOf(files);
+  if (l.digest && l.digest !== digest) refuse(`The files in ${shown(l.source)} are not the ones you were shown any more: look at it again`);
   tidyUp(name, root, checkFree(name, { root, configFile })); // again: the fetch took time
   const asked = askable(l).map((p) => p.power);
   const save = () => saveConfig(name, { root, configFile, io }, { on, more: given, record: { on, may: given, asked, source: l.source, commit: l.commit, digest } });

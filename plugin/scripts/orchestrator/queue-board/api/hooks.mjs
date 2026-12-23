@@ -74,10 +74,20 @@ export function sampleEnv(source) {
 }
 
 /**
- * The last run per hook from hooks.log text: a Map of `<event> <hook>` to { time, result, exit, note }. A broken row is
- * skipped. The note is the log's own quoted short note (lib/userHooks.js logRow), never a payload.
+ * The one mask for every text of a plugin that the board sends (a note, a log row, why it is paused): the env values that any
+ * installed plugin or any sample reads, and every secret by its name.
+ * @returns {(text: string) => string}
  */
-export function lastRuns(text) {
+function logMask({ root, env, sampleDir = HC.SAMPLE_DIR }) {
+  const names = HC.installedPlugins({ root, env }).plugins.flatMap((p) => p.env.map((e) => e.name));
+  return PC.masker([...names, ...HC.SAMPLES.flatMap((s) => sampleEnv(readText(path.join(sampleDir, s.file))))], env);
+}
+
+/**
+ * The last run per hook from hooks.log text: a Map of `<event> <hook>` to { time, result, exit, note }. A broken row is
+ * skipped. The note is the log's own quoted short note (lib/userHooks.js logRow), never a payload, through `mask` (logMask).
+ */
+export function lastRuns(text, mask) {
   const out = new Map();
   for (const line of String(text ?? '').split('\n')) {
     if (!line.trim()) continue;
@@ -92,7 +102,7 @@ export function lastRuns(text) {
       time: typeof row.time === 'string' ? row.time : null,
       result: typeof row.result === 'string' ? row.result : null,
       exit: Number.isInteger(row.exit) ? row.exit : null,
-      note: typeof row.note === 'string' ? row.note.slice(0, 300) : null,
+      note: typeof row.note === 'string' ? mask(row.note).slice(0, 300) : null,
     });
   }
   return out;
@@ -157,7 +167,7 @@ export function hooksList({ root, configFile, folder, env = process.env, sampleD
     }
   }
   const hooks = isObject(cfg) && isObject(cfg.hooks) ? cfg.hooks : {};
-  const runs = lastRuns(readLogTail(path.join(folder, UH.LOG_FILE)));
+  const runs = lastRuns(readLogTail(path.join(folder, UH.LOG_FILE)), logMask({ root, env, sampleDir }));
   const sampleTests = new Map(HC.SAMPLES.map((s) => [s.name, HC.runsSample(root, s.name)]));
   const samples = HC.SAMPLES.map((s) => {
     const rel = HC.scriptRel(s.name);
@@ -255,21 +265,23 @@ function pluginFacts(p, env) {
 export function pluginsList({ root, configFile, folder, env = process.env }) {
   const { samples: catalog, configError } = hooksList({ root, configFile, folder, env });
   const cfg = configError ? {} : configOf(configFile);
-  const runs = lastRuns(readLogTail(path.join(folder, UH.LOG_FILE)));
+  const mask = logMask({ root, env });
+  const runs = lastRuns(readLogTail(path.join(folder, UH.LOG_FILE)), mask);
   const { plugins, problems } = HC.installedPlugins({ root, hooks: isObject(cfg.hooks) ? cfg.hooks : {}, records: cfg.plugins, env });
   const installed = plugins.map((p) => {
     const record = isObject(cfg.plugins) && Object.hasOwn(cfg.plugins, p.name) && isObject(cfg.plugins[p.name]) ? cfg.plugins[p.name] : null;
     const hook = loggedName(p.name);
+    const paused = p.paused === null ? null : mask(p.paused); // before noticeLines puts it inside a sentence
     return {
       ...pluginFacts(p, env),
       source: p.source,
       on: p.on,
       may: p.may,
       stored: p.stored,
-      paused: p.paused,
+      paused,
       from: typeof record?.source === 'string' ? PF.shown(record.source) : null,
       commit: typeof record?.commit === 'string' ? record.commit : null,
-      notices: HC.noticeLines(p),
+      notices: HC.noticeLines({ ...p, paused }),
       last: newest([...new Set([...p.events, ...p.on].map(loggedAs))].map((ev) => runs.get(`${ev} ${hook}`))),
     };
   });
@@ -278,10 +290,10 @@ export function pluginsList({ root, configFile, folder, env = process.env }) {
 
 /**
  * The last rows of hooks.log, the newest first, of one plugin or of all. Env values are taken out.
- * @param {{ folder: string, name?: string|null, env?: object, names?: string[] }} o names: the env names the plugins read
+ * @param {{ root: string, folder: string, name?: string|null, env?: object }} o
  */
-export function pluginLog({ folder, name = null, env = process.env, names = [] }) {
-  const mask = PC.masker(names, env);
+export function pluginLog({ root, folder, name = null, env = process.env }) {
+  const mask = logMask({ root, env });
   const hook = name === null ? null : loggedName(name);
   const { storeText } = require('../../lib/storeText.js');
   const rows = [];
@@ -319,7 +331,8 @@ function lookAnswer(look, env) {
     text: PF.dialogLines(look, { env }),
   };
 }
-const seenMark = (look) => createHash('sha256').update(JSON.stringify(look.raw)).digest('hex');
+/** What the look showed: the manifest and, for a folder, all its files. */
+const seenMark = (look) => createHash('sha256').update(JSON.stringify([look.raw, look.digest])).digest('hex');
 
 /** The parts of POST /api/plugin, by `do`. Each gets the body and { root, configFile, io, env, run }. */
 const PLUGIN_ACTIONS = {
@@ -456,11 +469,7 @@ function pluginRoutes(ctx, where, { run, ensureReader = (o) => require('../../li
       const r = file === null ? await PC.listPluginFiles(q.get('name'), { root }) : await PC.readPluginFile(q.get('name'), file, { root });
       return answerOf(r.ok ? r : { ...r, line: said(r.line) });
     }),
-    getPluginLog: get((q) => {
-      const { root, folder } = where();
-      const { plugins } = HC.installedPlugins({ root });
-      return { answer: pluginLog({ folder, name: q.get('name'), names: plugins.flatMap((p) => p.env.map((e) => e.name)) }) };
-    }),
+    getPluginLog: get((q) => ({ answer: pluginLog({ ...where(), name: q.get('name') }) })),
     /** oneAtATime: the board's write chain. */
     plugin: async (b, oneAtATime) => {
       const act = async () => (ctx.demoOn ? { status: 409, answer: refused } : pluginAction(b, { ...where(), io, run }));
