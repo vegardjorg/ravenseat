@@ -380,7 +380,7 @@ describe('Without project is a quick filter beside the others', () => {
 describe('the controls in the top', () => {
   it('every control that was in the top is still there', () => {
     const top = html.slice(html.indexOf('<header class="top">'), html.indexOf('</header>'));
-    const rooms = ['room-plans', 'room-queue', 'show-decisions', 'show-checks', 'palette-open', 'settings'];
+    const rooms = ['room-plans', 'room-queue', 'show-decisions', 'show-checks', 'show-plugins', 'palette-open', 'settings'];
     const tabs = ['show-flat', 'show-lanes', 'show-plan', 'show-graph', 'show-timeline', 'show-cloud', 'show-statistics'];
     for (const id of [...rooms, ...tabs, 'search', 'filter-button', 'grouping']) expect(top).toContain(`id="${id}"`);
     show([task('EX-1'), task('EX-2')], [uncertain('EX-2', 'ex')]);

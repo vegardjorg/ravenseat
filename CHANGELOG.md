@@ -58,6 +58,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Add a plugin from a GitHub link or a folder with `ravenseat plugins add`: you see its commit and the powers it asks for, and answer once. `plugins update` shows the diff first, and `plugins remove` takes it away again.
 - `ravenseat plugins new <name> --event <event>` makes a plugin that works as it is, `ravenseat plugins test <name>` runs one plugin with a sample, and the plugin list and `plugins update` name every power a plugin has.
 - A plugin you give the power `queue` or `all` can answer, approve, merge and run any other `ravenseat` command, recorded as `hook:<plugin>` and at most 60 a minute.
+- A Plugins tab on the board: installed plugins with their powers, a catalog, add from a link after one dialog, make your own, and a guide. `features.plugins` hides it.
 
 ## 0.34.0 (2026-12-22)
 

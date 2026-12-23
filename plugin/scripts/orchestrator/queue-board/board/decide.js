@@ -102,9 +102,13 @@ function drawRoomTabs() {
   const checks = $('show-checks');
   checks.setAttribute('aria-selected', c ? 'true' : 'false');
   checks.tabIndex = c ? 0 : -1;
+  const p = !plans && t.view === 'plugins';
+  $('show-plugins').setAttribute('aria-selected', p ? 'true' : 'false');
+  $('show-plugins').tabIndex = p ? 0 : -1;
+  const room = plans || d || c || p;
   const q = $('room-queue');
-  q.setAttribute('aria-selected', !plans && !d && !c ? 'true' : 'false');
-  q.tabIndex = !plans && !d && !c ? 0 : -1;
+  q.setAttribute('aria-selected', room ? 'false' : 'true');
+  q.tabIndex = room ? -1 : 0;
   // The "Next step" bar follows the tab on screen (hidden on Decisions, the tab hint on Plans and Checks).
   drawNextStep();
 }
@@ -124,11 +128,11 @@ function openDecisions(key) {
 }
 decideTab?.addEventListener('click', () => openDecisions());
 // QUEUE-NO-AUTOJUMP-1: "Queue" leaves Plans first (if open) and returns to the queue view the owner had,
-// never leaving Decisions or Checks shown when clicking Queue from Plans.
+// never leaving Decisions, Checks or Plugins shown when clicking Queue from Plans.
 $('room-queue').addEventListener('click', () => {
   const fromPlans = document.body.classList.contains('room-plans');
   window.QueuePlans?.showQueue?.();
-  if (t.view === 'decisions' || t.view === 'checks') {
+  if (ROOM_VIEWS.includes(t.view)) {
     setView(t.decide.queueView);
     draw();
     drawRoomTabs();
@@ -2154,7 +2158,8 @@ document.addEventListener('keydown', (e) => {
   // Decisions keys still work when focus is in the view).
   const panelOpen = t.selected || t.setting || t.help;
   if (panelOpen && (panelModal() || panel.contains(document.activeElement))) return;
-  if (t.bulk || !$('guard-background').hidden) return;
+  // The browser's Back can lead here with the plugin dialog still open.
+  if (t.bulk || !$('guard-background').hidden || !$('plugin-dialog-background').hidden) return;
   if (inputField(document.activeElement)) return;
   const inView = main.contains(document.activeElement) || document.activeElement === document.body;
   if (e.key === 'u' || e.key === 'U') {

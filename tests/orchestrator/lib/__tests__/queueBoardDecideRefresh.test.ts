@@ -1426,17 +1426,17 @@ describe('The Settings page', () => {
       expect(banner.querySelector('ul')!.hidden).toBe(true);
       const tabs = document.querySelector('.settings-tabs') as HTMLElement;
       expect(tabs.nextElementSibling?.className).toBe('settings-links');
-      for (const id of ['settings-open-safety', 'settings-open-hooks']) {
+      for (const id of ['settings-open-safety', 'settings-open-plugins']) {
         const link = tabs.nextElementSibling!.querySelector(`#${id}`)!;
         expect(link.closest('details, [role=tabpanel]')).toBeNull();
       }
       const search = document.getElementById('settings-search') as HTMLInputElement;
       search.value = 'jira';
       search.dispatchEvent(new Event('input', { bubbles: true }));
-      await vi.waitFor(() => expect(document.querySelector('[data-section="hooks"] a')).not.toBeNull());
-      (document.querySelector('[data-section="hooks"] a') as HTMLElement).click();
+      await vi.waitFor(() => expect(document.querySelector('[data-section="plugins"] a')).not.toBeNull());
+      (document.querySelector('[data-section="plugins"] a') as HTMLElement).click();
       await flush();
-      expect(document.getElementById('panel-title')?.textContent).toBe('Hooks');
+      expect(document.querySelector('#board h2')?.textContent).toBe('Ravenseat Plugins');
     });
   });
 
