@@ -62,6 +62,74 @@ describe('the catalog', () => {
   });
 });
 
+describe('the samples and the command as plugins (PLUGIN-FORMAT-1)', () => {
+  const PM = require(`${LIB}/pluginManifest.js`);
+  const UH = require(`${LIB}/userHooks.js`);
+
+  it('each of the 15 samples passes the plugin format, and each env name it lists is read by its script', () => {
+    expect(HC.SAMPLES).toHaveLength(15);
+    for (const s of HC.SAMPLES) {
+      const r = PM.checkManifest(HC.sampleManifest(s));
+      expect(r.error, s.name).toBeNull();
+      expect(r.plugin).toMatchObject({ name: s.name, title: s.title, category: s.category, events: [...s.events], laterEvents: [], canBlock: s.blockable });
+      const source = fs.readFileSync(path.join(HC.SAMPLE_DIR, s.file), 'utf8');
+      for (const e of s.env) expect(source, `${s.name} ${e.name}`).toContain(e.name);
+      const read = [...source.matchAll(/\bconst ENV\w* = '([A-Z_]+)'/g)].map((m) => m[1]);
+      expect(s.env.map((e: { name: string }) => e.name)).toEqual(expect.arrayContaining(read));
+    }
+  });
+
+  it('an entry set up before plugins runs unchanged: same command, time limit, powers and name, and the list keeps its line', async () => {
+    const { hooksMain } = await import('../../../../plugin/scripts/orchestrator/cli/hooks.mjs');
+    const hooks = {
+      'after.merge': [{ cmd: ['node', '.ravenseat/hooks/own.mjs'] }, { cmd: ['node', '.ravenseat/hooks/team/index.mjs'], timeoutSec: 45, may: ['push'] }],
+      'before.merge': [{ cmd: ['node', '.ravenseat/hooks/diff-hygiene.mjs', '--block'], required: true }],
+    };
+    const { root, configFile } = project(JSON.stringify({ hooks }, null, 2));
+    fs.mkdirSync(path.join(root, '.ravenseat', 'hooks', 'team'), { recursive: true });
+    for (const f of ['own.mjs', 'team/index.mjs', 'diff-hygiene.mjs']) fs.writeFileSync(path.join(root, '.ravenseat', 'hooks', f), '// mine\n');
+    const textBefore = fs.readFileSync(configFile, 'utf8');
+    expect(UH.readHooks({ hooks })).toEqual({
+      errors: [],
+      hooks: {
+        'after.merge': [
+          { cmd: hooks['after.merge'][0].cmd, timeoutSec: 30, required: false, name: 'own.mjs' },
+          { cmd: hooks['after.merge'][1].cmd, timeoutSec: 45, required: false, name: 'index.mjs', may: ['push'] },
+        ],
+        'before.merge': [{ cmd: hooks['before.merge'][0].cmd, timeoutSec: 30, required: true, name: 'diff-hygiene.mjs' }],
+      },
+    });
+    const ran: string[][] = [];
+    const run = (o: { argv: string[] }) => {
+      ran.push(o.argv);
+      return { ok: true, exit: 0, timedOut: false, durationSec: 0, tail: [], stdout: '' };
+    };
+    const lines: string[] = [];
+    const o = { cfg: { hooks }, root, configFile, run, env: {}, out: (l: string) => lines.push(l) };
+    expect(hooksMain(['test', 'after.merge'], o)).toBe(0);
+    expect(ran).toEqual(hooks['after.merge'].map((h) => h.cmd));
+    expect(hooksMain([], o)).toBe(0);
+    expect(lines).toContain('after.merge: node .ravenseat/hooks/own.mjs (timeout 30 s, async)');
+    expect(lines.join('\n')).toContain('diff-hygiene 1.0.0: Leftovers in the diff (sample; events before.merge; on for before.merge)');
+    expect(fs.readFileSync(configFile, 'utf8')).toBe(textBefore);
+  });
+
+  it('ravenseat plugins and ravenseat hooks give the same help', async () => {
+    const { hooksMain } = await import('../../../../plugin/scripts/orchestrator/cli/hooks.mjs');
+    const USAGE = require('../../../../plugin/scripts/orchestrator/usage/index.js');
+    const help = USAGE.commandLines('hooks'); // what `ravenseat hooks --help` prints (ravenseat.mjs)
+    expect(help.join('\n')).toMatch(/enable <name>[\s\S]*disable <name>[\s\S]*test <event>/);
+    expect(USAGE.commandLines('plugins')).toEqual(help);
+    for (const args of [['--help'], ['help'], ['enable', '-h']]) {
+      const lines: string[] = [];
+      expect(hooksMain(args, { cfg: {}, root: os.tmpdir(), out: (l: string) => lines.push(l) })).toBe(0);
+      expect(lines).toEqual(help);
+    }
+    const dispatch = fs.readFileSync(path.join(__dirname, '../../../../plugin/scripts/orchestrator/queue.mjs'), 'utf8');
+    expect(dispatch).toContain("command === 'hooks' || command === 'plugins'");
+  });
+});
+
 const WAVE2: Record<string, string[]> = {
   'auto-approve-rules': ['before.merge'],
   'standup-note': ['after.merge'],

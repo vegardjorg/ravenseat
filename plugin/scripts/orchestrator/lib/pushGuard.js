@@ -1213,7 +1213,11 @@ function scriptCopyReason(copy) {
 }
 
 /** The queue commands that write queue.config.json: denied to an agent even with agentGuard.queueRules off. */
-const CONFIG_WRITERS = Object.freeze(['settings', 'share', 'private', 'checks', 'cloud', 'kickstart', 'doctor']);
+const CONFIG_WRITERS = Object.freeze(['settings', 'share', 'private', 'checks', 'cloud', 'kickstart', 'doctor', 'hooks', 'plugins']);
+
+/** PLUGIN-FORMAT-1: the plain hooks and plugins list (no word, `list` or `help`) only reads. Free with queueRules off only. */
+const hooksListOnly = (name, args) =>
+  ['hooks', 'plugins'].includes(name) && readOnlyArgs(args, { words: (w) => w.length === 0 || (w.length === 1 && ['list', 'help'].includes(w[0])) });
 
 /** The files that are the ravenseat CLI: this plugin's script and its two starters. */
 const CLI_FILES = [['..', 'ravenseat.mjs'], ['..', '..', '..', 'bin', 'ravenseat'], ['..', '..', '..', 'bin', 'ravenseat.cmd']].map((p) => path.join(__dirname, ...p));
@@ -1296,10 +1300,11 @@ function agentQueueReason(call, where = {}) {
     return withNext('A queue agent never records the owner\'s word (`--owner-said`); ask the owner with ravenseat question.', askNext(where));
   // agentGuard.queueRules false (relaxed): the allow-list is off, but an agent still never changes a setting (the queue
   // config writers below) and never passes an override or --by owner (above), so it cannot switch a guard off itself.
-  if (where.relaxed)
-    return CONFIG_WRITERS.includes(name) && !(typeof AGENT_QUEUE_COMMANDS[name] === 'function' && AGENT_QUEUE_COMMANDS[name](call.args))
-      ? withNext(`\`${shown}\` writes queue.config.json, which only the owner changes (agentGuard.queueRules off does not cover it).`, askNext(where))
-      : null;
+  if (where.relaxed) {
+    const reads = hooksListOnly(name, call.args) || (typeof AGENT_QUEUE_COMMANDS[name] === 'function' && AGENT_QUEUE_COMMANDS[name](call.args));
+    const does = ['hooks', 'plugins'].includes(name) && call.args[0] === 'test' ? 'runs the user\'s hooks, which only the owner does' : 'writes queue.config.json, which only the owner changes';
+    return CONFIG_WRITERS.includes(name) && !reads ? withNext(`\`${shown}\` ${does} (agentGuard.queueRules off does not cover it).`, askNext(where)) : null;
+  }
   if (name === 'add') return agentAddReason(call, where);
   // OF-1: a track adds free files to its own task, only as `edit <own id> --add-files <files>` (no --by, no folder).
   if (name === 'edit' && call.args.some((x) => x === '--add-files' || x.startsWith('--add-files='))) return trackAddFilesReason(call, where);

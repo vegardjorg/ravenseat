@@ -1,5 +1,6 @@
 // =============================================================
-// hookCatalog.js: the fixed list of sample user hooks and `ravenseat hooks enable|disable <name>` (HOOKS-4).
+// hookCatalog.js: the fixed list of sample user hooks and `ravenseat hooks enable|disable <name>` (HOOKS-4), for a sample
+// and for a plugin folder (PLUGIN-FORMAT-1, lib/pluginManifest.js).
 //
 // A sample is a readable script in plugin/docs/queue/hooks-examples/. enable copies it to .ravenseat/hooks/<name>.mjs
 // in the project root (never over a copy that differs from the sample: that copy is the user's own) and adds one entry
@@ -7,29 +8,43 @@
 // the way `settings set` writes it (lib/settingsView.js setJsonText, an atomic tmp-and-rename write). disable removes
 // that entry and keeps the file. Nothing runs at enable. A second run changes nothing.
 //
-// The list is a constant on purpose, not a setting: a sample is shipped code the user reads before it runs.
-// Used by: cli/hooks.mjs. Tested in tests/orchestrator/lib/__tests__/hookCatalog.test.ts.
+// A plugin folder .ravenseat/hooks/<name>/ is wired the same way from its ravenseat-plugin.json: one entry per event with
+// the program and the script's path. The entry never gets a `may`: what the file `wants` is shown to the user, who adds a
+// power by hand. disable finds the entries by the folder, so a plugin with a broken or missing file can still be turned off.
+//
+// The list is a constant on purpose, not a setting: a sample is shipped code the user reads before it runs. Each sample
+// is described with the plugin fields (title, category, env, wants); sampleManifest gives it in the plugin format.
+// Used by: cli/hooks.mjs, queue-board/api/hooks.mjs. Tested in tests/orchestrator/lib/__tests__/hookCatalog.test.ts.
 // =============================================================
 'use strict';
 
 const fs = require('node:fs');
 const path = require('node:path');
+const PM = require('./pluginManifest.js');
+const { scriptArg } = require('./userHooks.js');
 
 /** Where the samples ship: <plugin>/docs/queue/hooks-examples/. */
 const SAMPLE_DIR = path.join(__dirname, '..', '..', '..', 'docs', 'queue', 'hooks-examples');
 
 /** The hooks folder in the project root, as written in the config (forward slashes on every OS). */
-const HOOK_DIR = '.ravenseat/hooks';
+const HOOK_DIR = PM.PLUGIN_DIR;
+
+/** One env row of a sample, in the plugin format. */
+const need = (name, help) => ({ name, required: true, help });
+const maybe = (name, help) => ({ name, required: false, help });
 
 /**
  * The samples. blockable: the sample reads `--block` and then answers { block } instead of { note }. events: every event
- * enable wires the sample on (default [event]; notify-sound rides two).
- * @type {ReadonlyArray<{ name: string, event: string, events: ReadonlyArray<string>, file: string, purpose: string, blockable: boolean }>}
+ * enable wires the sample on (default [event]; notify-sound rides two). title, category, env and wants: as in
+ * ravenseat-plugin.json (env and wants default to none).
+ * @type {ReadonlyArray<{ name: string, title: string, category: string, event: string, events: ReadonlyArray<string>, file: string, purpose: string, blockable: boolean, env: ReadonlyArray<{ name: string, required: boolean, help: string }>, wants: ReadonlyArray<string> }>}
  */
 const SAMPLES = Object.freeze(
   [
     {
       name: 'diff-hygiene',
+      title: 'Leftovers in the diff',
+      category: 'checks',
       event: 'before.merge',
       file: 'diff-hygiene.mjs',
       purpose: 'notes added DO NOT MERGE, debugger, focused tests (.only) and console.log outside tests, with file:line',
@@ -37,6 +52,8 @@ const SAMPLES = Object.freeze(
     },
     {
       name: 'migration-safety',
+      title: 'Destructive SQL check',
+      category: 'checks',
       event: 'before.merge',
       file: 'migration-safety.mjs',
       purpose: 'notes added DROP TABLE, DROP COLUMN, TRUNCATE and ALTER ... DROP in .sql files and migration folders',
@@ -44,6 +61,8 @@ const SAMPLES = Object.freeze(
     },
     {
       name: 'bootstrap-codegen',
+      title: 'Code generation in new worktrees',
+      category: 'setup',
       event: 'worktree.created',
       file: 'bootstrap-codegen.mjs',
       purpose: 'runs prisma, drizzle-kit, graphql-codegen or an openapi script in a new worktree when the project uses it',
@@ -51,34 +70,48 @@ const SAMPLES = Object.freeze(
     },
     {
       name: 'ntfy-owner-needed',
+      title: 'Phone ping when you are needed',
+      category: 'notify',
       event: 'owner.needed',
       file: 'ntfy-owner-needed.mjs',
       purpose: 'a phone ping through ntfy when owner questions wait (the topic from NTFY_TOPIC)',
       blockable: false,
+      env: [need('NTFY_TOPIC', 'an ntfy topic name, or the https URL of a topic on your own server')],
     },
     {
       name: 'slack-queue-idle',
+      title: 'Slack message when the queue is idle',
+      category: 'notify',
       event: 'queue.idle',
       file: 'slack-queue-idle.mjs',
       purpose: 'a Slack message when the queue has nothing left to do (the URL from SLACK_WEBHOOK_URL)',
       blockable: false,
+      env: [need('SLACK_WEBHOOK_URL', 'a Slack incoming webhook URL (https)')],
     },
     {
       name: 'auto-approve-rules',
+      title: 'Approve small docs and test changes',
+      category: 'checks',
       event: 'before.merge',
       file: 'auto-approve-rules.mjs',
       purpose: 'approves small class K tasks that change only docs or tests (needs "may": ["approve"], which you add yourself)',
       blockable: false,
+      wants: ['approve'],
     },
     {
       name: 'standup-note',
+      title: 'Daily note of merged tasks',
+      category: 'other',
       event: 'after.merge',
       file: 'standup-note.mjs',
       purpose: "appends each merged task's id and title to a daily Markdown note (folder from STANDUP_DIR)",
       blockable: false,
+      env: [maybe('STANDUP_DIR', 'the folder for the notes (default .ravenseat/standup/)')],
     },
     {
       name: 'notify-sound',
+      title: 'Sound when you are needed',
+      category: 'notify',
       event: 'owner.needed',
       events: ['owner.needed', 'queue.idle'],
       file: 'notify-sound.mjs',
@@ -87,13 +120,18 @@ const SAMPLES = Object.freeze(
     },
     {
       name: 'notify-discord',
+      title: 'Discord message when you are needed',
+      category: 'notify',
       event: 'owner.needed',
       file: 'notify-discord.mjs',
       purpose: 'a Discord message when owner questions wait (the URL from DISCORD_WEBHOOK_URL)',
       blockable: false,
+      env: [need('DISCORD_WEBHOOK_URL', 'a Discord webhook URL (https)')],
     },
     {
       name: 'direnv-allow',
+      title: 'Allow direnv in new worktrees',
+      category: 'setup',
       event: 'worktree.created',
       file: 'direnv-allow.mjs',
       purpose: 'runs direnv allow in a new worktree that has an .envrc, when direnv is installed',
@@ -101,13 +139,18 @@ const SAMPLES = Object.freeze(
     },
     {
       name: 'sqlite-test-clone',
+      title: 'SQLite test database per worktree',
+      category: 'setup',
       event: 'worktree.created',
       file: 'sqlite-test-clone.mjs',
       purpose: 'copies a SQLite test database (the path from SQLITE_TEST_DB) into a new worktree',
       blockable: false,
+      env: [need('SQLITE_TEST_DB', 'the database path, relative to the project root')],
     },
     {
       name: 'commitlint',
+      title: 'Commit message check',
+      category: 'checks',
       event: 'before.merge',
       file: 'commitlint.mjs',
       purpose: 'notes commit subjects on the branch that do not follow Conventional Commits',
@@ -115,28 +158,54 @@ const SAMPLES = Object.freeze(
     },
     {
       name: 'bundle-size',
+      title: 'Bundle size limit',
+      category: 'checks',
       event: 'before.merge',
       file: 'bundle-size.mjs',
       purpose: 'notes when a built bundle (BUNDLE_PATH, BUNDLE_MAX_KB) is over its size limit or grew past BUNDLE_MAX_GROWTH_PCT',
       blockable: true,
+      env: [
+        maybe('BUNDLE_PATH', 'the bundle file (default dist/index.js)'),
+        maybe('BUNDLE_MAX_KB', 'the size limit in KB (default 250)'),
+        maybe('BUNDLE_MAX_GROWTH_PCT', 'the growth limit in percent (default 10)'),
+      ],
     },
     {
       name: 'linear-sync',
+      title: 'Linear issue per task',
+      category: 'issues',
       event: 'task.added',
       events: ['task.added', 'after.merge', 'after.push'],
       file: 'linear-sync.mjs',
       purpose: 'creates or links a Linear issue per task, moves it to done on merge and comments the pushed sha (key from LINEAR_API_KEY)',
       blockable: false,
+      env: [need('LINEAR_API_KEY', 'a personal Linear API key'), maybe('LINEAR_TEAM_ID', 'the team, when the key sees more than one')],
     },
     {
       name: 'jira-sync',
+      title: 'Jira issue per task',
+      category: 'issues',
       event: 'task.added',
       events: ['task.added', 'after.merge', 'after.push'],
       file: 'jira-sync.mjs',
       purpose: 'creates or links a Jira issue per task, moves it to done on merge and comments the pushed sha (JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN, JIRA_PROJECT)',
       blockable: false,
+      env: [
+        need('JIRA_BASE_URL', 'the URL of your Jira Cloud site (https)'),
+        need('JIRA_EMAIL', 'the email of the account the token belongs to'),
+        need('JIRA_API_TOKEN', 'a Jira API token'),
+        need('JIRA_PROJECT', 'the project key, such as ENG'),
+        maybe('JIRA_ISSUE_TYPE', 'the issue type (default Task)'),
+      ],
     },
-  ].map((s) => Object.freeze({ ...s, events: Object.freeze(s.events ?? [s.event]) })),
+  ].map((s) =>
+    Object.freeze({
+      ...s,
+      events: Object.freeze(s.events ?? [s.event]),
+      env: Object.freeze((s.env ?? []).map((e) => Object.freeze(e))),
+      wants: Object.freeze(s.wants ?? []),
+    }),
+  ),
 );
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -144,6 +213,23 @@ const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 /** The sample by name, or null. */
 function sampleFor(name) {
   return SAMPLES.find((s) => s.name === name) ?? null;
+}
+
+/** A sample as a ravenseat-plugin.json object (format 1). */
+function sampleManifest(s) {
+  return {
+    format: PM.FORMAT,
+    name: s.name,
+    version: '1.0.0',
+    title: s.title,
+    description: s.purpose,
+    category: s.category,
+    run: ['node', s.file],
+    events: [...s.events],
+    env: s.env.map((e) => ({ ...e })),
+    canBlock: s.blockable,
+    wants: [...s.wants],
+  };
 }
 
 /** The script path as the config names it: .ravenseat/hooks/<name>.mjs. */
@@ -160,6 +246,67 @@ function catalogLines() {
 function entryRuns(entry, rel) {
   if (!isObject(entry) || !Array.isArray(entry.cmd)) return false;
   return entry.cmd.some((arg) => typeof arg === 'string' && arg.replace(/\\/g, '/').replace(/^\.\//, '') === rel);
+}
+
+/** True when a config entry's script lies in the plugin folder of this name. */
+function entryInFolder(entry, name) {
+  if (!isObject(entry) || !Array.isArray(entry.cmd)) return false;
+  const script = scriptArg(entry.cmd);
+  return script !== null && path.posix.normalize(script.replace(/\\/g, '/')).startsWith(`${HOOK_DIR}/${name}/`);
+}
+
+/** The events whose list in a config's hooks object has an entry that `runs` accepts. */
+function eventsOn(hooks, runs) {
+  return isObject(hooks) ? Object.keys(hooks).filter((ev) => Array.isArray(hooks[ev]) && hooks[ev].some(runs)) : [];
+}
+
+/** The plugin folders of a project; a sample's name is taken. */
+function readPlugins(root) {
+  return PM.readPlugins(root, { taken: SAMPLES.map((s) => s.name) });
+}
+
+/**
+ * What is installed in a project: every plugin folder, and every sample that is turned on or copied.
+ * @param {{ root: string, hooks?: object, env?: object }} o hooks: the config's hooks object
+ * @returns {{ plugins: object[], problems: { folder: string, line: string, missing: boolean }[] }} plugin: the fields of
+ *   pluginManifest.checkManifest plus source ('folder' or 'sample'), on and missingEnv. on: the events it is turned on for; missingEnv: the names of the required env variables that are not set (never a value)
+ */
+function installedPlugins({ root, hooks = {}, env = process.env }) {
+  const row = (p, source, runs) => ({ ...p, source, on: eventsOn(hooks, runs), missingEnv: missingEnv(p, env) });
+  const read = readPlugins(root);
+  const samples = SAMPLES.map((s) => row(PM.checkManifest(sampleManifest(s)).plugin, 'sample', (e) => entryRuns(e, scriptRel(s.name)))).filter(
+    (p) => p.on.length || fs.existsSync(path.join(root, ...scriptRel(p.name).split('/'))),
+  );
+  return { plugins: [...read.plugins.map((p) => row(p, 'folder', (e) => entryInFolder(e, p.name))), ...samples], problems: read.problems };
+}
+
+/** The events where a `block` answer stops the step (lib/lifecycle.js), whatever the plugin's file says in canBlock. */
+const STOPPING_EVENTS = Object.freeze(['before.merge', 'worktree.created']);
+
+/** One line per event where this plugin can stop the step: the events in its file and those it is on for (they can differ). */
+function stopLines(p) {
+  return STOPPING_EVENTS.filter((e) => p.events.includes(e) || p.on?.includes(e)).map((e) => `Can stop a step: ${e} waits for this plugin, and its answer can stop it, with or without --block.`);
+}
+
+/**
+ * What the user has to know about a plugin, one line each: the steps it can stop (a plugin folder only: the samples' own
+ * code is known), unset env names, powers it asks for, parts that need a newer Ravenseat.
+ */
+function noticeLines(p) {
+  const { MAY_WORDS } = require('./userHookPowers.js');
+  const newer = [...p.unknownNeeds, ...p.laterEvents.map((e) => `event ${e}`), ...p.wants.filter((w) => !MAY_WORDS.includes(w.power)).map((w) => `power ${w.power}`)];
+  if (p.boardParts) newer.push('board parts');
+  const asks = p.wants.map((w) => (w.why ? `${w.power} (${w.why})` : w.power));
+  const lines = p.source === 'sample' ? [] : stopLines(p);
+  if (p.missingEnv.length) lines.push(`Not set in your environment: ${p.missingEnv.join(', ')}`);
+  if (asks.length) lines.push(`Asks for: ${asks.join(', ')}. The plugin cannot turn that on; only you can, with "may" on its entry in queue.config.json.`);
+  if (newer.length) lines.push(`Needs a newer Ravenseat (not used by this one): ${newer.join(', ')}`);
+  return lines;
+}
+
+/** The names of the required env variables that are not set. */
+function missingEnv(p, env) {
+  return p.env.filter((e) => e.required && !env[e.name]).map((e) => e.name);
 }
 
 /** The config file's text (null when it does not exist yet) and its object; throws with a readable reason. */
@@ -191,14 +338,91 @@ function writeAtomic(file, text) {
 const SV = () => require('./settingsView.js');
 
 /**
- * `ravenseat hooks enable <name> [--block]`: copies the sample and wires it. Nothing runs.
- * @param {string} name a catalog name
+ * Wires one script on its events: one entry per event, one write for all of them (none when nothing changes).
+ * @param {{ text: string|null, obj: object }} cfg readConfigText's answer
+ * @param {{ configFile: string, write: Function, events: ReadonlyArray<string>, cmd: string[], rel: string, runs: (entry: unknown) => boolean,
+ *   id?: { plugin?: string }, timeoutSec?: number|null }} o runs: does an entry already run this hook; id: the plugin's name on
+ *   its entry (its entries on an event no longer in `events` are taken away); timeoutSec: set on a new entry only (the
+ *   user's own number stays)
+ * @returns {{ code: number, lines: string[] }}
+ */
+function wire(cfg, { configFile, write, events, cmd, rel, runs, id = {}, timeoutSec = null }) {
+  // Only an entry with the plugin's name on it, which enable wrote: one the user wrote by hand stays.
+  const stale = (e) => runs(e) && Boolean(id.plugin) && e.plugin === id.plugin;
+  const lines = [];
+  const hooks = isObject(cfg.obj.hooks) ? cfg.obj.hooks : {};
+  let text = cfg.text;
+  const changed = [];
+  const dropped = eventsOn(hooks, stale).filter((ev) => !events.includes(ev));
+  try {
+    for (const ev of events) {
+      const list = Array.isArray(hooks[ev]) ? hooks[ev] : [];
+      const at = list.findIndex(runs);
+      let next = list;
+      if (at < 0) next = [...list, { ...id, cmd, ...(timeoutSec === null ? {} : { timeoutSec }), required: false }];
+      else if (JSON.stringify(list[at].cmd) !== JSON.stringify(cmd) || (id.plugin && list[at].plugin !== id.plugin))
+        next = list.map((e, i) => (i === at ? { ...e, ...id, cmd } : e));
+      if (next === list) lines.push(`hooks.${ev} already runs ${rel}${cmd.includes('--block') ? ' with --block' : ''} (queue.config.json not changed).`);
+      else {
+        text = SV().setJsonText(text, ['hooks', ev], next);
+        changed.push(ev);
+      }
+    }
+    for (const ev of dropped) {
+      const next = hooks[ev].filter((e) => !stale(e));
+      text = next.length ? SV().setJsonText(text, ['hooks', ev], next) : SV().removeJsonText(text, ['hooks', ev]);
+    }
+    if (changed.length || dropped.length) write(configFile, text);
+  } catch (e) {
+    return { code: 1, lines: [...lines, `hooks enable: could not write ${configFile} (${e.message}).`] };
+  }
+  for (const ev of changed) lines.push(`hooks.${ev} now runs ${cmd.join(' ')} (required false; queue.config.json updated).`);
+  for (const ev of dropped) lines.push(`hooks.${ev} no longer runs ${rel}: the plugin's file does not name that event now (queue.config.json updated).`);
+  return { code: 0, lines };
+}
+
+/** The answer to a name that is no sample and no plugin folder. */
+function unknownName(name, plugins) {
+  const own = plugins.length ? [`Your plugins: ${plugins.map((p) => p.name).join(', ')}`] : [];
+  return { code: 2, lines: [`Unknown sample "${name}". The samples:`, ...catalogLines(), ...own] };
+}
+
+/** `enable` for a plugin folder: wires its script on its events. Nothing is copied and nothing runs. */
+function enablePlugin(name, { root, configFile, block, write }) {
+  const { plugins, problems } = readPlugins(root);
+  const p = plugins.find((x) => x.name === name);
+  if (!p) {
+    const bad = problems.find((x) => x.folder === name);
+    return bad ? { code: 1, lines: [`${bad.line}. Nothing was changed.`] } : unknownName(name, plugins);
+  }
+  if (p.unknownNeeds.length) return { code: 1, lines: [`${name} needs a newer Ravenseat (it needs ${p.unknownNeeds.join(', ')}). Nothing was changed.`] };
+  if (!p.events.length) return { code: 1, lines: [`${name} needs a newer Ravenseat: this one does not send it ${p.laterEvents.join(', ')}. Nothing was changed.`] };
+  if (block && !p.canBlock) return { code: 2, lines: [`${name} does not read --block (no "canBlock" in its file), so --block does not apply. It runs on ${p.events.join(', ')}. Nothing was changed.`, ...stopLines(p)] };
+  let cfg;
+  try {
+    cfg = readConfigText(configFile);
+  } catch (e) {
+    return { code: 1, lines: [`hooks enable: ${e.message}. Nothing was changed.`] };
+  }
+  const cmd = [p.run[0], p.rel, ...p.run.slice(2), ...(block ? ['--block'] : [])];
+  const r = wire(cfg, { configFile, write, events: p.events, cmd, rel: p.rel, runs: (e) => entryInFolder(e, name), id: { plugin: name }, timeoutSec: p.timeoutSec });
+  if (r.code !== 0) return r;
+  const lines = [...r.lines, `The file: ${path.join(root, ...p.rel.split('/'))} (read it before you run it).`];
+  const byHand = eventsOn(cfg.obj.hooks, (e) => entryInFolder(e, name) && e.plugin !== name);
+  lines.push(...noticeLines({ ...p, on: byHand, missingEnv: missingEnv(p, process.env) }));
+  lines.push(`Nothing ran. Try it with: ravenseat hooks test ${p.events[0]}`);
+  return { code: 0, lines };
+}
+
+/**
+ * `ravenseat hooks enable <name> [--block]`: copies the sample and wires it, or wires a plugin folder. Nothing runs.
+ * @param {string} name a catalog name or a plugin folder's name
  * @param {{ root: string, configFile: string, block?: boolean, sampleDir?: string, write?: (file: string, text: string) => void }} o
  * @returns {{ code: number, lines: string[] }} code 0 done (or nothing to do), 1 a file problem, 2 a usage error
  */
 function enableSample(name, { root, configFile, block = false, sampleDir = SAMPLE_DIR, write = writeAtomic }) {
   const s = sampleFor(name);
-  if (!s) return { code: 2, lines: [`Unknown sample "${name}". The samples:`, ...catalogLines()] };
+  if (!s) return enablePlugin(name, { root, configFile, block, write });
   if (block && !s.blockable) return { code: 2, lines: [`${name} never blocks, so --block does not apply (it runs on ${s.event}).`] };
   const source = path.join(sampleDir, s.file);
   let sample;
@@ -230,60 +454,45 @@ function enableSample(name, { root, configFile, block = false, sampleDir = SAMPL
   else lines.push(`${rel} differs from the sample: your copy is kept (never overwritten).`);
 
   const cmd = ['node', rel, ...(block ? ['--block'] : [])];
-  const hooks = isObject(cfg.obj.hooks) ? cfg.obj.hooks : {};
-  // Each event the sample rides on, in one text: one write for all of them (none when nothing changes).
-  let text = cfg.text;
-  const changed = [];
-  try {
-    for (const ev of s.events) {
-      const list = Array.isArray(hooks[ev]) ? hooks[ev] : [];
-      const at = list.findIndex((e) => entryRuns(e, rel));
-      let next = list;
-      if (at < 0) next = [...list, { cmd, required: false }];
-      else if (JSON.stringify(list[at].cmd) !== JSON.stringify(cmd)) next = list.map((e, i) => (i === at ? { ...e, cmd } : e));
-      if (next === list) lines.push(`hooks.${ev} already runs ${rel}${block ? ' with --block' : ''} (queue.config.json not changed).`);
-      else {
-        text = SV().setJsonText(text, ['hooks', ev], next);
-        changed.push(ev);
-      }
-    }
-    if (changed.length) write(configFile, text);
-  } catch (e) {
-    return { code: 1, lines: [...lines, `hooks enable: could not write ${configFile} (${e.message}).`] };
-  }
-  for (const ev of changed) lines.push(`hooks.${ev} now runs ${cmd.join(' ')} (required false; queue.config.json updated).`);
+  const r = wire(cfg, { configFile, write, events: s.events, cmd, rel, runs: (e) => entryRuns(e, rel) });
+  lines.push(...r.lines);
+  if (r.code !== 0) return { code: r.code, lines };
   lines.push(`The file: ${dest} (read it before you run it).`);
   lines.push(`Nothing ran. Try it with: ravenseat hooks test ${s.event}`);
   return { code: 0, lines };
 }
 
 /**
- * `ravenseat hooks disable <name>`: removes the sample's entry from hooks.<event>; the file stays.
- * @param {string} name a catalog name
+ * `ravenseat hooks disable <name>`: removes the entries of the sample or plugin folder from hooks.<event>; the files stay.
+ * @param {string} name a catalog name or a plugin folder's name
  * @param {{ root: string, configFile: string, write?: (file: string, text: string) => void }} o
  * @returns {{ code: number, lines: string[] }}
  */
 function disableSample(name, { root, configFile, write = writeAtomic }) {
   const s = sampleFor(name);
-  if (!s) return { code: 2, lines: [`Unknown sample "${name}". The samples:`, ...catalogLines()] };
   let cfg;
   try {
     cfg = readConfigText(configFile);
   } catch (e) {
     return { code: 1, lines: [`hooks disable: ${e.message}. Nothing was changed.`] };
   }
-  const rel = scriptRel(name);
-  let text = cfg.text;
-  const removed = [];
-  try {
-    for (const ev of s.events) {
-      const list = isObject(cfg.obj.hooks) && Array.isArray(cfg.obj.hooks[ev]) ? cfg.obj.hooks[ev] : [];
-      const next = list.filter((e) => !entryRuns(e, rel));
-      if (next.length === list.length) continue;
-      text = next.length ? SV().setJsonText(text, ['hooks', ev], next) : SV().removeJsonText(text, ['hooks', ev]);
-      removed.push(ev);
+  const rel = s ? scriptRel(name) : `${HOOK_DIR}/${name}/`;
+  const runs = (e) => (s ? entryRuns(e, rel) : entryInFolder(e, name));
+  const on = eventsOn(cfg.obj.hooks, runs);
+  const removed = s ? s.events.filter((ev) => on.includes(ev)) : on;
+  if (!removed.length) {
+    if (!s) {
+      const { plugins, problems } = readPlugins(root);
+      if (![...plugins.map((p) => p.name), ...problems.map((p) => p.folder)].includes(name)) return unknownName(name, plugins);
     }
-    if (!removed.length) return { code: 0, lines: [`${name} is not enabled (no hooks.${s.events.join('/')} entry runs ${rel}).`] };
+    return { code: 0, lines: [`${name} is not enabled (no ${s ? `hooks.${s.events.join('/')}` : 'hooks'} entry runs ${rel}).`] };
+  }
+  let text = cfg.text;
+  try {
+    for (const ev of removed) {
+      const next = cfg.obj.hooks[ev].filter((e) => !runs(e));
+      text = next.length ? SV().setJsonText(text, ['hooks', ev], next) : SV().removeJsonText(text, ['hooks', ev]);
+    }
     write(configFile, text);
   } catch (e) {
     return { code: 1, lines: [`hooks disable: could not write ${configFile} (${e.message}).`] };
@@ -291,8 +500,10 @@ function disableSample(name, { root, configFile, write = writeAtomic }) {
   const kept = fs.existsSync(path.join(root, ...rel.split('/')));
   return {
     code: 0,
-    lines: [`Removed ${rel} from ${removed.map((ev) => `hooks.${ev}`).join(' and ')} (queue.config.json updated).${kept ? ` The file ${rel} is kept.` : ''}`],
+    lines: [
+      `Removed ${rel} from ${removed.map((ev) => `hooks.${ev}`).join(' and ')} (queue.config.json updated).${kept ? ` The ${s ? 'file' : 'folder'} ${rel} is kept.` : ''}`,
+    ],
   };
 }
 
-module.exports = { SAMPLES, SAMPLE_DIR, HOOK_DIR, sampleFor, scriptRel, catalogLines, enableSample, disableSample };
+module.exports = { SAMPLES, SAMPLE_DIR, HOOK_DIR, sampleFor, sampleManifest, scriptRel, catalogLines, installedPlugins, noticeLines, enableSample, disableSample };

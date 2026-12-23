@@ -1,0 +1,11 @@
+node scripts/orchestrator/queue.mjs plugins   (hooks is the same command: every line below works with both words)
+     (lists the hooks set in queue.config.json and the installed plugins: title, version, events, on or off, and the
+      names of required environment variables that are not set. Exit 1 when a hook or a plugin file has an error)
+node scripts/orchestrator/queue.mjs plugins enable <name> [--block]
+     (turns on a plugin folder in .ravenseat/hooks/, or copies a sample there and turns it on. Nothing runs. --block:
+      it may stop a merge, for one that can. A power it asks for is never turned on; you add "may" yourself)
+node scripts/orchestrator/queue.mjs plugins disable <name>
+     (removes its entries from queue.config.json and keeps the files. enable and disable are refused from a track)
+node scripts/orchestrator/queue.mjs plugins test <event> [--task <id>]
+     (runs the event's hooks now with a sample payload, or a real task's, and prints exit code, time and note.
+      The format: docs/queue/plugins.md. What a script gets and answers: docs/queue/user-hooks.md)
