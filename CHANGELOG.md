@@ -13,6 +13,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A finished task's label on the Timeline no longer runs over the light review part, where it was hard to read
 - A push no longer keeps waiting for a chat message that was lost in the input queue, once a later message of yours has come in and the lost one is over 10 minutes old
 - The Plan forecast, `ravenseat forecast` and `ravenseat blockers` count archived tasks too, so Plan and Statistics give the same dates; the forecast uses full days only and says which days it is built from
+- On the Statistics page the median answer time starts at the question itself and counts only the chosen window, and time with nothing logged and nothing running no longer counts as work or review
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.
