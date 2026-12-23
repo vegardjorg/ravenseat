@@ -519,12 +519,13 @@ describe('wait --pulse: the event pulse', () => {
 
   it('WAKE-ONCE-1: an owner action waits only a few seconds for a pulse step that hangs, and the step is ended', async () => {
     const p = pulseProject([], { question: { Q1: { text: 'Which?', added_at: new Date().toISOString() } } });
-    // Loaded by every node process: only the pulse step hangs (45 s, then it goes on by itself).
+    // Loaded by every node process: only the pulse step hangs. After 45 s it goes on by itself and says so in a file, so a
+    // waiter that waited for it is seen by the order of events, not by the clock.
     const hang = path.join(p.folder, 'hang.cjs');
     const mark = path.join(p.folder, 'step.pid');
     fs.writeFileSync(
       hang,
-      `if (process.argv.includes('--pulse-step')) { require('fs').writeFileSync(${JSON.stringify(mark)}, String(process.pid)); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 45_000); }\n`,
+      `if (process.argv.includes('--pulse-step')) { require('fs').writeFileSync(${JSON.stringify(mark)}, String(process.pid)); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 45_000); require('fs').writeFileSync(${JSON.stringify(`${mark}.woke`)}, 'x'); }\n`,
     );
     const env = { ...p.env, NODE_OPTIONS: `--require "${hang.replace(/\\/g, '/')}"` };
     let acted = 0;
@@ -539,7 +540,7 @@ describe('wait --pulse: the event pulse', () => {
     }, 100);
     const r = await startWait(env, p.repo, ['--pulse', '--check-min', '0.01', '--debounce', '0.1', '--timeout', '0.05']).finally(() => clearInterval(poll));
     expect(acted).toBeGreaterThan(0);
-    expect(Date.now() - acted).toBeLessThan(20_000);
+    expect(fs.existsSync(`${mark}.woke`)).toBe(false);
     expect(r.code, r.err).toBe(0);
     expect(r.out).toMatch(/^OWNER ACTED: resolve Q1$/m);
     expect(r.out).toMatch(/a pulse step was still running and was ended; .* pulse-check says what it found/);

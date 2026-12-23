@@ -156,12 +156,9 @@ describe('WAKE-ONCE-1: one wake-up per delivery', () => {
       for (const p of [`<result>${line}</result>`, `<task-notification>\n<result> ${line} head=a\n`, `**${line} head=a**`, `x\r\n${line}\r\n`])
         expect(note({ runs: [run], prompt: p }), p).toMatch(/A-1 runs already/);
       for (const p of ['RESULT\nstatus=DONE branch=queue/A-1', 'RESULT status=DONE\nbranch=queue/A-1', `said ${line}`]) expect(note({ runs: [run], prompt: p }), p).toBeNull();
-      for (const part of ['\n', '\r', String.fromCharCode(0x2028), '-\n', 'RESULT status=DONE\r', '<result>', '<']) {
-        const t0 = performance.now();
-        expect(note({ runs: [run], prompt: part.repeat(100_000) })).toBeNull();
-        expect(performance.now() - t0, JSON.stringify(part)).toBeLessThan(1_000);
-      }
-    });
+      for (const part of ['\n', '\r', String.fromCharCode(0x2028), '-\n', 'RESULT status=DONE\r', '<result>', '<'])
+        expect(note({ runs: [run], prompt: part.repeat(300_000) }), JSON.stringify(part)).toBeNull();
+    }, 20_000); // the ceiling: linear takes milliseconds, the quadratic pattern over 30 s on the blank lines alone
     it('says nothing when no receive runs, its start failed or is old, or the report is not DONE', () => {
       expect(note({})).toBeNull();
       expect(note({ runs: [{ ...run, running: false }] })).toBeNull();
