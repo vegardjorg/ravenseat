@@ -530,7 +530,7 @@ describe('PLUGIN-PUSH-1: push-override and push-force (lib/pluginPush.js)', () =
     const folder = path.join(dir, 'data');
     fs.mkdirSync(folder);
     const cmd = ['node', '.ravenseat/hooks/bot/index.mjs'];
-    const cfg = { baseBranch: 'main', remote: 'origin', hooks: { 'after.merge': [{ plugin: 'bot', cmd, may }] } };
+    const cfg = { baseBranch: 'main', remote: 'origin', dataFolder: '../data', hooks: { 'after.merge': [{ plugin: 'bot', cmd, may }] } };
     fs.writeFileSync(path.join(root, 'queue.config.json'), JSON.stringify(cfg));
     const p: any = { dir, root, bare, folder, cmd, cfg, ran: [], may };
     p.commit = (name: string, text = `${name}\n`) => {

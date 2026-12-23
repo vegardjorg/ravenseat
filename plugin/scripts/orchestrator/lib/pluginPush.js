@@ -9,6 +9,8 @@
 // The power push (one push that follows every rule) is not here: userHookPowers.js judgePush.
 //
 // WHO MAY: only a plugin with the word in its "may" list in the main folder's queue.config.json, which only the user writes.
+// The main folder is the one git names (homeOf), and the list, the log, the lock and the pause are read there: not through
+// QUEUE_CONFIG, QUEUE_FOLDER or QUEUE_ROOT, which whoever starts a queue command can set. A clone is a project of its own.
 // The list is read again here, after the wait for the lock, so what the caller says never gives a power. In a linked worktree
 // (a track's) nothing is pushed. The push guard is not changed and not asked: it judges the commands of Claude and of the
 // agents, and those are refused as before. This file has no command line of its own on purpose: one would be a way past the
@@ -16,10 +18,11 @@
 // WHAT RUNS: git with a full refspec (refs/heads/x:refs/heads/x), so a name is never read as an option, a "+" or another
 // target. git check-ref-format judges the name. The project's own pre-push hook still runs, and so do the remote's rules.
 // THE LEASE: a forced push names the commit this repository last saw on the remote (its tracking ref) in
-// --force-with-lease. It is the commit that is logged, so what is overwritten is always known here and can be put back. A
-// remote that has moved since then refuses.
+// --force-with-lease. It is the commit that is logged, so what is overwritten is always known here, and can be put back while
+// git still has the commit. A remote that has moved since then refuses.
 // ONE AT A TIME: under the push lock of the background push (autoPush.js LOCK_NAME). The wait does not block the process:
-// the reader of watched events (pluginPump.js) runs this too. A push that fails is logged and never tried again.
+// the reader of watched events (pluginPump.js) runs this too. At most one push of a plugin waits. A push that fails is logged
+// and never tried again. A merge that met the lock left its own push pending: that one is started when the lock is free.
 //
 // Used by: userHookPowers.js (requestsOf, applyAll). Tested in tests/orchestrator/lib/__tests__/pluginPush.test.ts, and
 // with the real git in autoPushRun.test.ts there.
@@ -60,11 +63,14 @@ const refOf = ({ what, name }) => `${what === 'tag' ? 'refs/tags/' : 'refs/heads
 function pushArgv(word, ask, { remote, old = null }) {
   const ref = refOf(ask);
   const lease = word === FORCE ? [`--force-with-lease=${ref}:${old ?? ''}`] : [];
-  // push.followTags in the user's config would take tags along that were not asked for.
-  return ['push', '--no-follow-tags', ...lease, '--', remote, ask.what === 'delete' ? `:${ref}` : `${ref}:${ref}`];
+  // push.followTags and push.recurseSubmodules in the user's config would take along what was not asked for.
+  return ['push', '--no-follow-tags', '--recurse-submodules=no', ...lease, '--', remote, ask.what === 'delete' ? `:${ref}` : `${ref}:${ref}`];
 }
 
-/** Why git said no, in one line, without the name and password a remote's address may hold. */
+/**
+ * Why git said no, in one line, without the name and password a remote's address may hold. Not notBuilding.js whyOf: that one
+ * takes the first line of a decision's text, this one reads the result of a git run.
+ */
 function whyOf(r) {
   if (r.refused) return r.refused;
   if (r.timedOut) return `stopped after ${PUSH_MS / 60_000} minutes`;
@@ -82,6 +88,29 @@ function isWorktree(dir) {
   return !real || inWorktree(path.join(real, 'x'));
 }
 
+/**
+ * The main folder git names for `root`, with its own config and data folder, or null outside git. error: the config file is
+ * there and cannot be read. queueConfig.js config() and dataFolder() are not used: they follow QUEUE_CONFIG and QUEUE_FOLDER.
+ */
+function homeOf(root) {
+  const PR = require('./projectRoot.js');
+  const main = PR.gitTree(root)?.main;
+  if (!main) return null;
+  const KK = require('./queueConfig.js');
+  const { own, error } = KK.readConfigFile(PR.configHome(main).configFile);
+  const cfg = KK.resolveOwn(KK.merge(KK.STANDARD, own), own);
+  return { main, cfg, error, folder: path.join(main, cfg.dataFolder) };
+}
+
+/** Starts the background push that a merge left pending because this push had the lock (since: when it was taken). */
+async function startPending({ main, cfg, folder }, since, trigger) {
+  const { pathToFileURL } = require('node:url');
+  const AUTO = await import(pathToFileURL(path.join(__dirname, '..', 'cli', 'autoPush.mjs')).href);
+  const state = AUTO.readStatus(folder);
+  const left = Date.parse(state?.pending_at);
+  if (state?.pending_tip && Number.isFinite(left) && left >= since) (trigger ?? AUTO.triggerAutoPush)({ cfg, folder, root: main });
+}
+
 /** Every power the plugin has on any entry in this config. */
 function powersIn(cfg, name) {
   const entries = [...Object.values(UH.readHooks(cfg).hooks).flat().filter((e) => e.plugin === name), ...UH.readWatchers(cfg).watchers.filter((w) => w.name === name)];
@@ -91,17 +120,25 @@ function powersIn(cfg, name) {
 /**
  * One push for a plugin, that userHookPowers.js vet has let through. Never throws.
  * @param {{ word: string, ask: { what: string, name: string }, entry: object, event: string, root: string, folder: string }} job
- * @param {{ log: (row: object) => boolean, now?: () => number, ended?: () => boolean, env?: object, cwd?: string, config?: Function,
- *   run?: Function, sleep?: (ms: number) => Promise<void> }} o log: false means the row was not written; ended: the process
- *   that runs this is ending, so do not wait any longer; run: pluginPump.js runProgram; config: the main folder's, or null
+ *   folder: the caller's data folder, used only for the log line when the main folder's is not known
+ * @param {{ log?: (row: object) => boolean, now?: () => number, ended?: () => boolean, env?: object, cwd?: string,
+ *   run?: Function, sleep?: (ms: number) => Promise<void>, trigger?: Function }} o log: true means the row was written
+ *   (default: hooks.log of the main folder); ended: the process that runs this is ending, so do not wait any longer; run:
+ *   pluginPump.js runProgram; trigger: cli/autoPush.mjs triggerAutoPush
  * @returns {Promise<{ line: string, pushed: boolean }>}
  */
 async function pushFor({ word, ask, entry, event, root, folder }, o) {
-  const { log, now = Date.now, ended = () => false, env = process.env, cwd = process.cwd() } = o;
+  const { now = Date.now, ended = () => false, env = process.env, cwd = process.cwd() } = o;
   const run = o.run ?? require('./pluginPump.js').runProgram;
   const sleep = o.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   const UP = require('./userHookPowers.js');
-  const row = (result, detail) => log(UP.powerRow({ event, hook: entry.name, power: word, result, detail: UH.cleanNote(detail), now: now() }));
+  let home = null;
+  const log = o.log ?? ((r) => UH.appendLog(home && !home.error ? home.folder : folder, r));
+  /** Writes one row. False when it was not written, or when what is stored has lost `holds` (a note that was withheld or cut). */
+  const row = (result, detail, holds = '') => {
+    const r = UP.powerRow({ event, hook: entry.name, power: word, result, detail: UH.cleanNote(detail), now: now() });
+    return r.detail.includes(holds) && log(r) === true;
+  };
   const say = (result, text) => {
     const line = `your hook ${entry.name} (${word}): ${text}`;
     row(result, line);
@@ -110,27 +147,42 @@ async function pushFor({ word, ask, entry, event, root, folder }, o) {
   const QL = require('./queueLock.js');
   let lock = null;
   let got = null;
+  let since = 0;
+  let turn = null; // this plugin's one place in the wait
+  let turnLock = null;
+  const leaveTurn = () => {
+    if (turn?.ok) QL.release(turnLock, turn.me);
+    turn = null;
+  };
   try {
-    if (!folder || isWorktree(root) || isWorktree(cwd)) return say('power-refused', 'a track worktree gets no power from a plugin: nothing was pushed');
-    lock = path.join(folder, require('./autoPush.js').LOCK_NAME);
+    home = homeOf(root);
+    if (isWorktree(root) || isWorktree(cwd)) return say('power-refused', 'a track worktree gets no power from a plugin: nothing was pushed');
+    if (!home) return say('power-refused', 'the project folder is not in a git repository: nothing was pushed');
+    if (home.error) return say('power-refused', 'queue.config.json cannot be read: nothing was pushed');
+    lock = path.join(home.folder, require('./autoPush.js').LOCK_NAME);
+    turnLock = path.join(home.folder, `plugin-push-${entry.plugin}.lock`);
     const began = now();
     for (;;) {
+      since = Date.now(); // before the lock is taken: a merge can meet it from that moment
       got = QL.acquire(lock, { waitMs: 0, meta: { command: 'plugin push' } });
       if (got.ok) break;
+      turn ??= QL.acquire(turnLock, { waitMs: 0, meta: { command: 'plugin push waits' } });
+      if (!turn.ok) return say('power-refused', 'another push of this plugin waits already: nothing was pushed');
       if (ended() || now() - began >= WAIT_MAX_MS) return say('power-failed', `another push was running for ${Math.round((now() - began) / 60_000)} minutes: nothing was pushed`);
       await sleep(LOOK_MS);
     }
+    leaveTurn();
 
-    const cfg = (o.config ?? (() => require('./queueConfig.js').config({ root })))();
-    if (!cfg || cfg.configError) return say('power-refused', 'queue.config.json cannot be read: nothing was pushed');
+    const { cfg, error } = homeOf(home.main);
+    if (error) return say('power-refused', 'queue.config.json cannot be read: nothing was pushed');
     if (!UP.hasPower(powersIn(cfg, entry.plugin), word)) return say('power-refused', `its may list has no "${word}": nothing was pushed`);
-    const paused = require('./pluginActions.js').pauseOf(folder, entry.plugin);
+    const paused = require('./pluginActions.js').pauseOf(home.folder, entry.plugin);
     if (paused) return say('power-refused', `it is paused (${paused.reason}): nothing was pushed`);
 
     const remote = cfg.remote || 'origin';
     // git never asks for a login here: nobody would see the question.
     const gitEnv = require('./gitSync.js').quietGitEnv(UH.chainEnv(entry, env));
-    const git = (args, timeoutMs = LOCAL_MS) => run({ argv: ['git', ...args], input: '', cwd: root, env: gitEnv, timeoutMs, keepOut: KEEP_BYTES });
+    const git = (args, timeoutMs = LOCAL_MS) => run({ argv: ['git', ...args], input: '', cwd: home.main, env: gitEnv, timeoutMs, keepOut: KEEP_BYTES });
     const good = (r) => r.exit === 0 && !r.timedOut && !r.refused;
     const ref = refOf(ask);
     const named = await git(['check-ref-format', ref]);
@@ -145,7 +197,7 @@ async function pushFor({ word, ask, entry, event, root, folder }, o) {
       old = seen.stdout.split(/\r?\n/).find((l) => l.endsWith(` ${tracking}`))?.split(' ')[0] ?? null;
       if (!old && ask.what === 'delete') return say('power-failed', `${ask.name} on ${remote} is not known here (run git fetch first): nothing was deleted`);
       const back = old ? `old commit ${old}. To put it back: git push --force ${remote} ${old}:${ref}` : `no old commit is known for ${ask.name} on ${remote}`;
-      if (row('power-started', `${ask.what === 'delete' ? 'Deletes' : 'Force pushes'} next, ${back}`) === false)
+      if (!row('power-started', `${ask.what === 'delete' ? 'Deletes' : 'Force pushes'} next, ${back}`, old ?? ''))
         return say('power-failed', 'the old commit could not be logged: nothing was pushed');
     }
 
@@ -156,7 +208,15 @@ async function pushFor({ word, ask, entry, event, root, folder }, o) {
   } catch (e) {
     return say('power-failed', `the push could not be done (${String(e?.message ?? e).slice(0, 160)})`);
   } finally {
-    if (got?.ok) QL.release(lock, got.me);
+    leaveTurn();
+    if (got?.ok) {
+      QL.release(lock, got.me);
+      try {
+        await startPending(home, since, o.trigger);
+      } catch {
+        // error-ignored: the merge's push stays pending, and the next merge or push-check says so
+      }
+    }
   }
 }
 

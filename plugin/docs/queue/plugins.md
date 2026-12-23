@@ -359,12 +359,17 @@ the rules. A plugin prints one of these and ends with exit 0:
 - They are read on `after.merge`, `after.push`, `owner.needed`, `queue.idle` and on watched events. Only a plugin can use
   them, not a hook of your own, and never from a track's worktree.
 - `push-force` is its own word: `all` and `push-override` do not give it. `push-override` never forces.
-- The push goes to the project's remote, with the branch or tag of the same name here. Nothing else goes along.
-- **One at a time.** A push waits up to 10 minutes while a background push or another plugin's push runs. The power is read
-  from `queue.config.json` again after the wait.
+- The push goes to the project's remote, with the branch or tag of the same name here. Nothing else goes along,
+  no tags and no submodules.
+- **One at a time.** A push waits up to 10 minutes while a background push or another plugin's push runs. One push of each
+  plugin can wait: the next one is refused with a line in `hooks.log`. The power is read from `queue.config.json` again after
+  the wait.
+- **The project's own files.** The power, the pause and `hooks.log` are those of the project's main folder, the one git
+  finds. `QUEUE_CONFIG` and `QUEUE_FOLDER` do not change that, and neither does a `QUEUE_ROOT` inside the project.
 - **One try.** Each push gets a line in `hooks.log`, also when the remote says no. It is not tried again.
 - **The old commit first.** Before a forced push or a delete, `hooks.log` gets a line with the commit the branch had on the
-  remote and the command that puts it back. If that line cannot be written, nothing is pushed.
+  remote and the command that puts it back. If that line cannot be written with the commit in it, nothing is pushed. The command
+  works while the commit is still in this repository: git removes commits that no branch or tag has after some weeks.
 - The old commit is the one this project last fetched or pushed. If the remote has moved since then, the push is refused: run
   `git fetch` and look first. A branch that is not known here is not deleted.
 - Your project's own `pre-push` git hook and the remote's rules, such as a protected branch, still count.

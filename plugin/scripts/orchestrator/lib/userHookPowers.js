@@ -430,7 +430,7 @@ async function applyAll(event, runs, o = {}) {
   let changed = s.changed;
   if (s.pushes.length) changed += await pushByRules(event, s.pushes[0], o, lines);
   for (const job of s.direct) {
-    const r = await require('./pluginPush.js').pushFor({ ...job, event, root: o.root, folder: o.folder }, { log: logOf(o), now: o.now, ended: o.ended, env: o.env, ...o.direct });
+    const r = await require('./pluginPush.js').pushFor({ ...job, event, root: o.root, folder: o.folder }, { log: o.log, now: o.now, ended: o.ended, env: o.env, ...o.direct });
     lines.push(r.line);
     if (r.pushed) changed += 1;
   }

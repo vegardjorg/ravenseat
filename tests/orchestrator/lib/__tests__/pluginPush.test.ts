@@ -6,9 +6,10 @@
 // Locks: (1) all does not give push-force, and push-override does not either; (2) a forced push or a delete logs the old
 // commit before it runs, and does not run when that cannot be logged; (3) Claude and a track agent are refused as before,
 // and a track's worktree gets no power, whatever its own config says; (4) the failure paths: no power, the remote says no
-// (one try), another push holds the lock; (5) the terminal dialogs do not give push-force on a plain Enter.
+// (one try), another push holds the lock; (5) the terminal dialogs do not give push-force on a plain Enter; (6) the config and
+// the data folder are the main folder's own, whatever QUEUE_CONFIG, QUEUE_FOLDER and QUEUE_ROOT say.
 // =============================================================
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,6 +21,7 @@ const UP = require(`${LIB}/userHookPowers.js`);
 const UH = require(`${LIB}/userHooks.js`);
 const PG = require(`${LIB}/pushGuard.js`);
 const QL = require(`${LIB}/queueLock.js`);
+const PP = require(`${LIB}/pluginPush.js`);
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 const temps: string[] = [];
@@ -39,12 +41,12 @@ const OLD = 'a'.repeat(40);
 function project(may: string[], { at = 'repo' } = {}) {
   const dir = tempDir();
   const root = path.join(dir, at);
-  const folder = path.join(dir, 'data');
+  const folder = path.join(root, 'data');
   fs.mkdirSync(path.join(root, '.git'), { recursive: true });
   fs.mkdirSync(folder);
-  const p: Any = { root, folder, ran: [], pushed: { exit: 0, stderr: '' } };
+  const p: Any = { root, folder, ran: [], old: OLD, pushed: { exit: 0, stderr: '' } };
   p.allow = (words: string[]) =>
-    fs.writeFileSync(path.join(root, 'queue.config.json'), JSON.stringify({ baseBranch: 'main', remote: 'origin', hooks: { 'after.merge': [{ plugin: 'bot', cmd: ['node', '.ravenseat/hooks/bot/index.mjs'], may: words }] } }));
+    fs.writeFileSync(path.join(root, 'queue.config.json'), JSON.stringify({ baseBranch: 'main', remote: 'origin', dataFolder: 'data', hooks: { 'after.merge': [{ plugin: 'bot', cmd: ['node', '.ravenseat/hooks/bot/index.mjs'], may: words }] } }));
   p.allow(may);
   p.rows = () => {
     const file = path.join(folder, UH.LOG_FILE);
@@ -57,15 +59,16 @@ function project(may: string[], { at = 'repo' } = {}) {
     run: async ({ argv }: { argv: string[] }) => {
       p.ran.push(argv);
       const ok = { exit: 0, timedOut: false, refused: null, stdout: '', stderr: '' };
-      if (argv[1] === 'for-each-ref') return { ...ok, stdout: `${OLD} ${argv.at(-1)}\n` };
+      if (argv[1] === 'for-each-ref') return { ...ok, stdout: p.old ? `${p.old} ${argv.at(-1)}\n` : '' };
       if (argv[1] !== 'push') return ok;
       p.before = p.rows();
+      p.atPush?.();
       return { ...ok, ...p.pushed };
     },
   };
   /** The plugin answers `answer`. more: options of applyAll; direct: those of the push itself. */
   p.ask = async (answer: Any, { event = 'after.merge', entry = {}, direct: more = {}, ...rest }: Any = {}) => {
-    const r = await UP.applyAll(event, [{ entry: { name: 'bot', plugin: 'bot', may, ...entry }, stdout: JSON.stringify(answer) }], { root, folder, cfg: { baseBranch: 'main', remote: 'origin' }, direct: { ...direct, ...more }, ...rest });
+    const r = await UP.applyAll(event, [{ entry: { name: 'bot', plugin: 'bot', may, ...entry }, stdout: typeof answer === 'string' ? answer : JSON.stringify(answer) }], { root, folder, cfg: { baseBranch: 'main', remote: 'origin' }, direct: { ...direct, ...more }, ...rest });
     return { ...r, text: r.lines.join('\n') };
   };
   return p;
@@ -78,14 +81,35 @@ const guard = (context: object) => (command: string) => PG.assess(command, { bas
 
 describe('what git is asked', () => {
   it.each([
-    ['push-override', override(), 'push --no-follow-tags -- origin refs/heads/main:refs/heads/main'],
-    ['push-override', override({ tag: 'v1' }), 'push --no-follow-tags -- origin refs/tags/v1:refs/tags/v1'],
-    ['push-force', force(), `push --no-follow-tags --force-with-lease=refs/heads/main:${OLD} -- origin refs/heads/main:refs/heads/main`],
-    ['push-force', force({ delete: 'x' }), `push --no-follow-tags --force-with-lease=refs/heads/x:${OLD} -- origin :refs/heads/x`],
+    ['push-override', override(), 'push --no-follow-tags --recurse-submodules=no -- origin refs/heads/main:refs/heads/main'],
+    ['push-override', override({ tag: 'v1' }), 'push --no-follow-tags --recurse-submodules=no -- origin refs/tags/v1:refs/tags/v1'],
+    ['push-force', force(), `push --no-follow-tags --recurse-submodules=no --force-with-lease=refs/heads/main:${OLD} -- origin refs/heads/main:refs/heads/main`],
+    ['push-force', force({ delete: 'x' }), `push --no-follow-tags --recurse-submodules=no --force-with-lease=refs/heads/x:${OLD} -- origin :refs/heads/x`],
   ])('%s %j', async (word, answer, argv) => {
     const p = project([word]);
     expect((await p.ask(answer)).changed).toBe(1);
     expect(p.pushes()).toEqual([argv]);
+  });
+
+  it('a forced push of a branch with no known old commit: only when the remote has none either, and the row says so', async () => {
+    const p = project(['push-force']);
+    p.old = null;
+    expect((await p.ask(force({ branch: 'x' }))).changed).toBe(1);
+    expect(p.pushes()).toEqual(['push --no-follow-tags --recurse-submodules=no --force-with-lease=refs/heads/x: -- origin refs/heads/x:refs/heads/x']);
+    expect(p.before[0].detail).toMatch(/no old commit is known for x on origin/);
+  });
+
+  it('one answer with both words: the plain push first, then the forced one, with rows for each', async () => {
+    const p = project(['push-override', 'push-force']);
+    expect((await p.ask({ ...force({ branch: 'b' }), ...override({ branch: 'a' }) })).changed).toBe(2);
+    expect(p.pushes().map((l: string) => l.split(' ').at(-1))).toEqual(['refs/heads/a:refs/heads/a', 'refs/heads/b:refs/heads/b']);
+    expect(p.rows().map((r: Any) => `${r.power} ${r.result}`)).toEqual(['push-override power', 'push-force power-started', 'push-force power']);
+  });
+
+  it('readAsk: a name of 200 characters at most, on one line', () => {
+    const at = (name: string) => PP.readAsk('push-override', { branch: name }).ask;
+    expect(at('b'.repeat(200))).toEqual({ what: 'branch', name: 'b'.repeat(200) });
+    for (const bad of ['b'.repeat(201), 'a\nb', 'a\n', '\na', 'a\u0007b', 'a\u0085b']) expect(at(bad), JSON.stringify(bad)).toBeNull();
   });
 });
 
@@ -113,6 +137,18 @@ describe('acceptance 3: a forced push logs the old commit before it runs', () =>
   it('a row that cannot be written stops the push', async () => {
     const p = project(['push-force']);
     expect((await p.ask(force(), { log: () => false })).text).toMatch(/could not be logged/);
+    expect(p.pushes()).toEqual([]);
+  });
+
+  it('a row that was stored without the old commit stops the push', async () => {
+    const p = project(['push-force']);
+    const { cleanNote } = UH;
+    UH.cleanNote = () => '(note withheld)';
+    try {
+      expect((await p.ask(force())).text).toMatch(/could not be logged/);
+    } finally {
+      UH.cleanNote = cleanNote;
+    }
     expect(p.pushes()).toEqual([]);
   });
 });
@@ -143,6 +179,56 @@ describe('acceptance 4: Claude and a track agent are refused as before', () => {
     expect((await p.ask(override())).text).toMatch(/its may list has no "push-override"/);
     fs.writeFileSync(path.join(p.root, 'queue.config.json'), '{ broken');
     expect((await p.ask(override())).text).toMatch(/cannot be read/);
+    expect(p.ran).toEqual([]);
+  });
+});
+
+describe('the config and the data folder are the main folder\'s own', () => {
+  const NAMES = ['QUEUE_CONFIG', 'QUEUE_FOLDER', 'QUEUE_ROOT'];
+  const before = NAMES.map((name) => [name, process.env[name]] as const);
+  afterEach(() => {
+    for (const [name, value] of before)
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+  });
+  const POWERFUL = JSON.stringify({ baseBranch: 'main', remote: 'elsewhere', dataFolder: 'data', hooks: { 'after.merge': [{ plugin: 'bot', cmd: ['node', '.ravenseat/hooks/bot/index.mjs'], may: ['push-override', 'push-force'] }] } });
+
+  it('QUEUE_CONFIG: a config somewhere else gives no power', async () => {
+    const p = project(['push']);
+    const file = path.join(tempDir(), 'queue.config.json');
+    fs.writeFileSync(file, POWERFUL);
+    process.env.QUEUE_CONFIG = file;
+    for (const ask of [override(), force()]) expect((await p.ask(ask, { entry: { may: ['push-override', 'push-force'] } })).text).toMatch(/its may list has no/);
+    expect(p.ran).toEqual([]);
+  });
+
+  it('QUEUE_FOLDER: another data folder hides neither the pause, the lock nor the log', async () => {
+    const p = project(['push-override']);
+    const other = tempDir();
+    process.env.QUEUE_FOLDER = other;
+    const lock = path.join(p.folder, '.pushLock');
+    const held = QL.acquire(lock, { waitMs: 0 });
+    let looks = 0;
+    await p.ask(override(), { folder: other, direct: { sleep: async () => void (++looks && QL.release(lock, held.me)) } });
+    expect(looks, 'it waits for the lock of the main folder').toBe(1);
+    expect(p.rows()).toHaveLength(1);
+    fs.mkdirSync(path.join(p.folder, 'plugin-events'));
+    fs.writeFileSync(path.join(p.folder, 'plugin-events', 'bot.paused'), JSON.stringify({ at: '2026-12-23T10:00:00.000Z', reason: 'too many commands' }));
+    expect((await p.ask(override(), { folder: other })).text).toMatch(/it is paused/);
+    expect(p.rows()).toHaveLength(2);
+    expect(p.pushes()).toHaveLength(1);
+  });
+
+  it('QUEUE_ROOT: a folder inside the project with a config of its own, and a folder outside git, give no power', async () => {
+    const p = project(['push']);
+    const inside = path.join(p.root, 'docs');
+    const outside = tempDir();
+    for (const [root, why] of [[inside, /its may list has no/], [outside, /not in a git repository/]] as const) {
+      fs.mkdirSync(root, { recursive: true });
+      fs.writeFileSync(path.join(root, 'queue.config.json'), POWERFUL);
+      process.env.QUEUE_ROOT = root;
+      expect((await p.ask(override(), { root, entry: { may: ['push-override'] } })).text).toMatch(why);
+    }
     expect(p.ran).toEqual([]);
   });
 });
@@ -201,6 +287,54 @@ describe('failure paths', () => {
     expect(r.text).toMatch(/another push .* 10 minutes/);
     expect(p.rows().at(-1).result).toBe('power-failed');
     expect(p.pushes()).toHaveLength(1);
+  });
+
+  it('the process that waits is ending: one line, no push and no more waiting', async () => {
+    const p = project(['push-override']);
+    QL.acquire(path.join(p.folder, '.pushLock'), { waitMs: 0 });
+    let looks = 0;
+    const r = await p.ask(override(), { ended: () => true, direct: { sleep: async () => void (looks += 1) } });
+    expect(r.text).toMatch(/another push was running/);
+    expect(looks).toBe(0);
+    expect(p.rows().map((x: Any) => x.result)).toEqual(['power-failed']);
+    expect(p.ran).toEqual([]);
+  });
+
+  it('at most one push of a plugin waits: the next one is refused with a line, and the place is free again after', async () => {
+    const p = project(['push-override']);
+    const lock = path.join(p.folder, '.pushLock');
+    const held = QL.acquire(lock, { waitMs: 0 });
+    let second: Any = null;
+    const sleep = async () => {
+      second ??= await p.ask(override({ branch: 'b' }), { direct: { sleep: async () => void expect.unreachable('the second one waits too') } });
+      QL.release(lock, held.me);
+    };
+    expect((await p.ask(override({ branch: 'a' }), { direct: { sleep } })).changed).toBe(1);
+    expect(second.text).toMatch(/another push of this plugin waits already: nothing was pushed/);
+    expect(p.pushes()).toHaveLength(1);
+    expect(p.rows().map((x: Any) => x.result)).toEqual(['power-refused', 'power']);
+    expect(fs.readdirSync(p.folder).filter((f) => f.endsWith('.lock'))).toEqual([]);
+  });
+
+  it('the push a merge left pending during this one is started after the lock is given back; an older one is not', async () => {
+    const p = project(['push-override']);
+    const lock = path.join(p.folder, '.pushLock');
+    const calls: Any[] = [];
+    const trigger = ({ cfg, folder, root }: Any) => void calls.push({ base: cfg.baseBranch, folder, root, free: QL.readState(lock) === null });
+    /** What cli/autoPush.mjs writes when a merge meets the lock. */
+    const left = (at: number) => fs.writeFileSync(path.join(p.folder, 'push-async.json'), JSON.stringify({ pending_tip: OLD, pending_at: new Date(at).toISOString() }));
+    await p.ask(override(), { direct: { trigger } });
+    left(Date.now() - 60_000);
+    await p.ask(override(), { direct: { trigger } });
+    expect(calls).toEqual([]);
+    p.atPush = () => left(Date.now());
+    await p.ask(override(), { direct: { trigger } });
+    expect(calls).toEqual([{ base: 'main', folder: p.folder, root: p.root, free: true }]);
+    // A push that never got the lock starts nothing: the one that has it does.
+    QL.acquire(lock, { waitMs: 0 });
+    left(Date.now() + 60_000);
+    await p.ask(override(), { ended: () => true, direct: { trigger } });
+    expect(calls).toHaveLength(1);
   });
 
   it('a power taken away during the wait is gone', async () => {
