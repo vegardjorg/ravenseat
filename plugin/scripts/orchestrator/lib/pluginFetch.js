@@ -1173,4 +1173,14 @@ function updateLines(plan) {
   return lines;
 }
 
-module.exports = { LIMITS, refuse, step, shown, nameProblem, isPrivate, isText, hooksDir, checkFree, place, digestOf,lookUp, addPlugin, planUpdate, applyUpdate, removeState, removePlugin, switchWriter, dialogLines, updateLines, leftOutLines, isTicked, unusedOptions };
+/**
+ * The powers a plugin has now, on an entry or stored while it is off: what an update keeps (the push guard asks about some of
+ * them, hook-push-guard.mjs). name null: the ones any plugin has.
+ */
+function powersNow(cfg, name, root) {
+  if (name !== null) return heldPowers(cfg, name, root);
+  const lists = [...Object.values(isObject(cfg.plugins) ? cfg.plugins : {}), ...Object.values(isObject(cfg.hooks) ? cfg.hooks : {}).flat()];
+  return onlyKnown(lists.flatMap((x) => onlyKnown(x?.may)));
+}
+
+module.exports = { POWER_TEXT, powersNow, LIMITS, refuse, step, shown, nameProblem, isPrivate, isText, hooksDir, checkFree, place, digestOf,lookUp, addPlugin, planUpdate, applyUpdate, removeState, removePlugin, switchWriter, dialogLines, updateLines, leftOutLines, isTicked, unusedOptions };

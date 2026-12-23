@@ -7,11 +7,11 @@
 
 const NAMES = require('../productNames.js');
 const SC = require('../shellCommands.js');
-const { TAIL, MERGE, valueOf, idsOf, callAt, overrideOf, ownerFlagOf, OWNER_ANSWER_COMMANDS, singleQuotedLiteral } = require('./calls.js');
+const { TAIL, MERGE, valueOf, idsOf, callAt, overrideOf, ownerFlagOf, OWNER_ANSWER_COMMANDS, singleQuotedLiteral, byValues, builtIn, POWER_TOKEN, pluginPowerOf } = require('./calls.js');
 const { OWNER_SAID_FLAG, readingOf, readingBindsLine, flagOwnerCall, ownerLineKey, splitSaid } = require('./ownerSaid.js');
 const { groupsOf } = require('./setup.js');
 const { CHAT_PATH_NOTE } = require('./awayBridge.js');
-const { callIds, readingCovers, lineNamesCall, assentNamesCall, applyFileIds, readApplyFile, unnamedFileIds } = require('./ownerLine.js');
+const { callIds, readingCovers, lineNamesCall, assentNamesCall, applyFileIds, readApplyFile, unnamedFileIds, lineTokens } = require('./ownerLine.js');
 const { assentMode, ASSENT_KEEP_MS, looseAssentNamesCall, lineMode } = require('./assent.js');
 const { grantText, GRANT_TOKEN, ALWAYS_RULES, QUEUE_WORK_TOKEN, queueWorkNote, coveringGroup, answerGroup, keptRule, trustCall, unsafeNeighbour, bulkDecideBlocked, recommendedOwnerCall, grantDialogOn, GRANT_DIALOG_NOTE } = require('./grants.js');
 const { bareOwnerLine, callKey, variantKey, ownerLineFrom, recordedOwnerAnswer, addOnly, protectedGrant, questionGrantFiles, questionGrantMarked, lineOwnerCall, chatCall, ownerLineSpentDeny, ownerFlagLineDeny } = require('./ownerCall.js');
@@ -114,8 +114,69 @@ function callText(call, o, tip, answersOf = answerFileText, opsOf = opsFileText)
   return `\`${shown}\`${flags}${at}: ${what}, from the main session.`;
 }
 
+/** PLUGIN-PUSH-1: `plugins update <name> --yes`, for a part the reading cannot see into. */
+const UPDATE_TOKEN = /\b(?:plugins|hooks)\s+update\b[^;&|\n]{0,200}--yes\b/i;
+
+/**
+ * PLUGIN-PUSH-1: the plugins or hooks command at this place that gives an ASKED_POWERS word (calls.js pluginPowerOf), with
+ * the call read from its raw words (a flag before the command word hides it from queueCall), or null. inner: it stands
+ * behind `heavy --`, where --owner-said never reaches it.
+ */
+function powerCallAt(t, i0, line, held) {
+  const call = callAt(t, i0);
+  if (!call) return null;
+  const args = t.slice(Math.max(0, t.length - (call.args ?? []).length - 1)).map(String);
+  const words = splitSaid(args).args;
+  const power = pluginPowerOf(words, { line, held });
+  if (power) return { ...power, inner: false, call: { name: 'plugins', args, line } };
+  const at = RUNS_WORDS.has(words[0]) ? words.indexOf('--') : -1;
+  const inner = at > 0 ? powerCallAt(words.slice(at + 1), 0, line, held) : null;
+  return inner && { ...inner, inner: true };
+}
+
+/**
+ * PLUGIN-PUSH-1: does the owner's chat line say yes to this plugin's power? { line, byReading } or { why }, the step that is
+ * missing. As a merge override: --by owner, the whole line in --owner-said (at most 30 minutes old), and the line names
+ * the plugin and each power, or a --reading that quotes the line does (readingBindsLine).
+ */
+function powerYes(power, newest, now) {
+  const { call, plugin, powers } = power;
+  if (power.inner) return { why: 'run it alone, not behind another command' };
+  if (power.unread || !plugin) return { why: 'write the plugin and each power out, with nothing the shell fills in' };
+  const { raw } = splitSaid(call.args);
+  const by = byValues(call.args);
+  const names = [plugin, ...powers];
+  const flags = `--by owner --owner-said "<their line, word for word>" --reading "${names.join(' ')}: yes because '<their line>'"`;
+  if (raw == null || !by.length || by.some((v) => v !== 'owner')) return { why: `ask the owner in chat, and after their yes run it alone with ${flags}` };
+  if (builtIn(call, raw)) return { why: `${SINGLE_QUOTES_WHY}: ${SINGLE_QUOTES_FIX}` };
+  const line = [newest, ...(newest?.loose?.earlier ?? [])].find((x) => x && !lineIsOld(x, now) && sameOwnerLine(raw, x.text));
+  if (!line) return { why: "its --owner-said is not one of the owner's whole chat lines of the last 30 minutes: ask the owner in chat" };
+  const said = lineTokens(line.text);
+  if (!line.text.includes('?') && names.every((n) => said.has(n))) return { line, byReading: false };
+  if (readingBindsLine(readingOf(call), line.text, names)) return { line, byReading: true };
+  return { why: `the owner's line does not name ${names.join(' and ')}: if it says yes to this, run it again with ${flags}; if it is a no or about something else, do not run it` };
+}
+
+/** PLUGIN-PUSH-1: the question for such a command: the plugin, the power, what cannot be undone, and the step that is missing. */
+function powerText({ sub, plugin, powers, unread }, why) {
+  let texts = {};
+  try {
+    texts = require('../pluginFetch.js').POWER_TEXT;
+  } catch {
+    texts = {}; // error-ignored: the words alone; the question stays
+  }
+  const who = plugin ? `the plugin ${plugin}` : 'a plugin';
+  const what = powers.map((w) => (texts[w] ? `${w} (${texts[w]})` : w)).join(' and ');
+  const does = !powers.length
+    ? `may give ${who} push-override, push-force or all: the guard cannot read which powers it names`
+    : sub === 'update'
+      ? `gives new code to ${who}, which has ${what} or gets it now`
+      : `gives ${who} ${what}`;
+  return `\`${[NAMES.CLI_NAME, 'plugins', sub].filter(Boolean).join(' ')}\` ${does}${powers.length && unread ? ', and maybe more' : ''}, from the main session. OWNER LINE: ${why}.`;
+}
+
 /** A line that names the queue CLI and an override token, for the parts the reading cannot see into. */
-const OVERRIDE_TOKEN = /--allow-|--force|--i-understand|--key-file|--post\b|--apply-recommended\b|--(?:set-)?by[\s=]+["']?(?:owner|theboard)\b|\b(?:surface|owner-log)\s+accept\b|\bhelpers\s+approve\b|\bsettings\s+set\s+\S*permissions\./i;
+const OVERRIDE_TOKEN = new RegExp(`--allow-|--force|--i-understand|--key-file|--post\\b|--apply-recommended\\b|--(?:set-)?by[\\s=]+["']?(?:owner|theboard)\\b|\\b(?:surface|owner-log)\\s+accept\\b|\\bhelpers\\s+approve\\b|\\bsettings\\s+set\\s+\\S*permissions\\.|${POWER_TOKEN.source}`, 'i');
 // pg2 R3: the CLI word ends there (?![-\w]), so a file name such as `ravenseat-flow.html` or a folder `cq-wt` is no call.
 const QUEUE_SHAPED = new RegExp(`(^|[\\s"'\`(;&|\\\\/])((?:${NAMES.CLI_PATTERN})(?:\\.mjs|\\.cmd)?|queue\\.mjs|queue-board\\.mjs|merge-track\\.mjs)\\b(?![-\\w])`, 'i');
 /**
@@ -472,12 +533,13 @@ function overrideFinding(command, o = {}) {
     if (clean !== UNREAD) return clean;
   }
   // PLF-29: an alias or shell function next to the CLI word and an override token is one unread queue call.
-  if ((!o.outboundOnly || (o.queueWork && QUEUE_WORK_TOKEN.test(command))) && aliasWrapsQueue(command)) {
+  const byGroup = o.outboundOnly && o.queueWork && QUEUE_WORK_TOKEN.test(command);
+  if ((!o.outboundOnly || byGroup || POWER_TOKEN.test(command)) && aliasWrapsQueue(command)) {
     return {
       decision: 'ask',
       rule: 'override-unread',
       approval: true,
-      reason: `Approval: A queue command with an override flag behind an alias or a shell function that the guard cannot read, from the main session.${o.outboundOnly ? ` ${queueWorkNote(o.queueWork.queueWork ? 'queueWork' : 'queueRead')}` : ''} ${TAIL}`,
+      reason: `Approval: A queue command with an override flag behind an alias or a shell function that the guard cannot read, from the main session.${byGroup ? ` ${queueWorkNote(o.queueWork.queueWork ? 'queueWork' : 'queueRead')}` : ''} ${TAIL}`,
     };
   }
   return findingOf(command, o, false);
@@ -742,6 +804,7 @@ function findingOf(
     questionOf = null,
     decideList = null,
     tool = undefined,
+    pluginMay = () => [],
   } = {},
   cleanOnly = false,
 ) {
@@ -788,6 +851,22 @@ function findingOf(
   const knownId = knownIdReader(questionOf); // OWNER-LINE-PLAIN-1
   let ownerSeen = null; // DECIDE-APPLY-NODIALOG-1: ownerFlagSeen, read once per line
   for (const c of read.commands) {
+    // PLUGIN-PUSH-1 (owner 23.12): asks whatever approvals.ask says, and passes on the owner's line as the other owner steps.
+    const power = powerCallAt(c.t, c.i0, String(command ?? ''), pluginMay);
+    if (power) {
+      const yes = unsafeBeside(c) ? { why: 'run it alone on its own line' } : powerYes(power, outboundOnly ? ownerLineFrom(ownerLine, memo) : null, now);
+      if (outboundOnly && yes.line) {
+        passed += 1;
+        lineOnlyPassed = true;
+        passedCalls.push({ key: null, t: JSON.stringify(c.t), ck: callKey(power.call) });
+        if (yes.byReading) ownerLineNote(`OWNER LINE (note): ${NAMES.CLI_NAME} plugins ${power.sub} gave ${[power.plugin, ...power.powers].join(' ')} on the owner's line "${noteWords(yes.line.text)}", read as: ${noteWords(readingOf(power.call))}. Show the owner this reading.`);
+        continue;
+      }
+      chatAll = false;
+      rule = rule ?? 'plugin-power';
+      texts.push(powerText(power, yes.why ?? 'approvals.ask is on, so the owner answers here'));
+      continue;
+    }
     const call = callAt(c.t, c.i0);
     let o = call ? overrideOf(call) : null;
     if (o?.rule === 'override-by-owner' && !(ownerSeen ??= ownerFlagSeen(read, tool))) o = overrideOf(call, { ownerFlag: false });
@@ -1110,7 +1189,14 @@ function findingOf(
     : [];
   const unread = [...read.unsure, ...read.commands.map((c) => c.opaque).filter(Boolean), ...evals, ...builtArgs];
   if (cleanOnly && (unread.length || (OVERRIDE_TOKEN.test(text) && !SC.fullyRead(text, read)))) return UNREAD;
-  const always = !outboundOnly || /--post\b/i.test(text) || GRANT_TOKEN.test(text);
+  const always = !outboundOnly || /--post\b/i.test(text) || GRANT_TOKEN.test(text) || POWER_TOKEN.test(text);
+  if (!texts.length && unread.length && UPDATE_TOKEN.test(text) && QUEUE_SHAPED_OLD.test(text)) {
+    const power = pluginPowerOf(['plugins', 'update', '$name', '--yes'], { held: pluginMay }); // which plugin is not known: any one's
+    if (power) {
+      rule = 'plugin-power';
+      texts.push(powerText(power, 'write the command out on its own line, with nothing around it'));
+    }
+  }
   // With a group in force, an unread line asks on any QUEUE_WORK_TOKEN without the queueWorkCovers check the read form
   // makes (PERM-12 review L3): the command the token belongs to is the part the guard could not read, so whether an
   // allow rule covers it is unknown. Fail closed on purpose: at worst one extra question on a line the owner can rewrite.

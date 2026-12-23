@@ -298,6 +298,15 @@ describe('add: powers come only from the yes (acceptance 2 and 3)', () => {
     expect((await cli(p, ['add', LINK, '--may', 'approve'], gh)).code).toBe(2);
   });
 
+  it('add and update take --by owner (the owner step of a push past the rules), and no other name', async () => {
+    const p = project();
+    const m = { ...base, wants: ['push-force'] };
+    expect((await cli(p, ['add', LINK, '--yes', '--may', 'push-force', '--by', 'claude'], oneCommit(m))).code).toBe(2);
+    expect((await cli(p, ['add', LINK, '--yes', '--may', 'push-force', '--by'], oneCommit(m))).code).toBe(2);
+    expect((await cli(p, ['add', LINK, '--yes', '--may', 'push-force', '--by', 'owner'], oneCommit(m))).text).toMatch(/Powers: push-force/);
+    expect((await cli(p, ['update', NAME, '--yes', '--by', 'owner'], oneCommit(m))).code).toBe(0);
+  });
+
   it.each(['push-force', 'push-override'])('without a terminal: --yes --may %s gives exactly that power', async (word) => {
     const p = project();
     const r = await cli(p, ['add', LINK, '--yes', '--may', word], oneCommit({ ...base, wants }));

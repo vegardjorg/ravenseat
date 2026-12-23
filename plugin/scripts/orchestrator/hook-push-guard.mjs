@@ -686,6 +686,10 @@ function git(cwd, args) {
 const OVERRIDE_SHAPED = /--allow-|--force|--i-understand|--(?:set-)?by\b|\baccept\b|\bapprove\b|\/api\/|x-queue-key|--post\b|--apply-recommended\b|--key-file\b|\bsettings\s+set\b/i;
 // A permission grant (PERM-6) still asks with approvals.ask off (approvalAsk.js ASK-OFF), so it is read on either way.
 const GRANT_SHAPED = /\bsettings\s+set\s+\S*permissions\./i;
+// PLUGIN-PUSH-1: a line that can give a plugin a push past the rules (approval/calls.js pluginPowerOf); it asks with
+// approvals.ask off too. Read without quotes and escapes, as canHit does.
+const POWER_SHAPED = /--may\b|\b(?:plugins|hooks)\s+(?:add|update|\S*[$(])/i;
+const powerShaped = (command) => POWER_SHAPED.test(command.replace(/["'\\`^]/g, ''));
 
 /**
  * PERM-12: the Permission prompts group queueWork in force (lib/approvalAsk.js queueWorkOn), from the config and
@@ -956,7 +960,7 @@ export function decideShell(p, ctx = {}) {
   // gh1 round 5 (owner decision): a main-session gh line is read on whatever approvals.ask says.
   const maybeOverride =
     !guarded &&
-    ((approvalsOn && OVERRIDE_SHAPED.test(command)) || queueWorkAsk || GH_SHAPED.test(command) || /--post\b/i.test(command) || GRANT_SHAPED.test(command));
+    ((approvalsOn && OVERRIDE_SHAPED.test(command)) || queueWorkAsk || GH_SHAPED.test(command) || /--post\b/i.test(command) || GRANT_SHAPED.test(command) || powerShaped(command));
   if (!gitContext && !guarded && !maybeOverride) return quiet();
   // Gate evidence (lib/gateEvidence.js): a queue agent may not record or touch it (deny; the orchestrator is free).
   // agentGuard.queueRules false lifts it with the other queue agent rules.
@@ -1108,6 +1112,7 @@ export function decideShell(p, ctx = {}) {
             ...require('./lib/approvalAsk.js').ownerAnswerOptions(p.transcript, () => c.dataFolder()),
             // PERM-12D: an edit --by owner that grants one of the project's protected files keeps its dialog.
             protectedPaths: Array.isArray(k.protectedPaths) ? k.protectedPaths : [],
+            pluginMay: (name) => require('./lib/pluginFetch.js').powersNow(k, name, k.root),
             boardPort: Number(k.board?.port ?? 2000),
             tipOf: (id) => c.git(cwd, ['rev-parse', '-q', '--verify', '--short=7', `refs/heads/${k.branchPrefix}${id}`]),
             // A GitHub write's --post (cli/ghWrite.mjs): the saved preview's targets and visibility for the question.

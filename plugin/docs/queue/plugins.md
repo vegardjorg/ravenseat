@@ -82,6 +82,11 @@ ravenseat plugins add ../my-plugin
 Without a terminal nothing is asked, and nothing is added without `--yes`. Then only the powers you name are given:
 `ravenseat plugins add <link> --yes --may approve,push`. `--yes --off` is add only.
 
+**When Claude runs the command.** `push-override`, `push-force` and `all` need your yes in the chat first: when `--may` names
+one, and when `update --yes` gives new code to a plugin that already has one. Claude then runs the command with
+`--by owner --owner-said "<your line>"`. The step follows `approvals.dialog` as the other owner steps do. Your own terminal
+and the board ask nothing extra, and an add with other powers asks nothing new.
+
 **Links.** Only public repositories on `https://github.com/`: the repository, or a branch, tag, commit or folder in it. No
 token is asked for or sent. For a private repository, clone it and add the folder.
 

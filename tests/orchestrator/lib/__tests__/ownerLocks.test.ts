@@ -272,6 +272,7 @@ const RULE_CHAT: Record<string, string> = {
   'owner-line-old': "LOCK-GUARD-1 (owner 17.12 freshness rule): the deny's fix is a fresh owner chat line (tested above)",
   'owner-line': 'the pass itself',
   'owner-line-one-pass': "OWNER-SPENT-DENY-1: the deny's fix is one batched decide on the line, or a new owner line (ownerSpentDeny.test.ts)",
+  'plugin-power': 'PLUGIN-PUSH-1: the owner line that names the plugin and the power, or a --reading bound to it (approvalAsk.test.ts)',
   'owner-flag-line': "OWNER-GUARD-NODIALOG-1: the deny's fix is an owner chat line naming the task, quoted in --owner-said (ownerGuardNoDialog.test.ts)",
 };
 const KEPT: Record<string, string> = {

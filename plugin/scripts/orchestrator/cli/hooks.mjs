@@ -43,7 +43,8 @@ const FETCH = ['add', 'update', 'remove'];
 /** The ones that change a plugin's folder. */
 const FOLDER = [...FETCH, 'new'];
 /** The options of each fetch subcommand. --off, --may and --discard-edits on an update say more about a --yes. */
-const FETCH_OPTIONS = { add: ['--yes', '--off', '--may'], update: ['--yes', '--may', '--discard-edits'], remove: ['--discard-edits'] };
+// --by owner changes nothing here: the push guard reads it on a command Claude runs (lib/approval/findings.js powerYes).
+const FETCH_OPTIONS = { add: ['--yes', '--off', '--may', '--by'], update: ['--yes', '--may', '--discard-edits', '--by'], remove: ['--discard-edits'] };
 
 /** add|update|remove <target> [options]: { mode, target, yes, off, may, discardEdits } or { error }. */
 function parseFetchArgs([mode, target, ...rest]) {
@@ -55,7 +56,10 @@ function parseFetchArgs([mode, target, ...rest]) {
     if (x === '--yes') p.yes = true;
     else if (x === '--off') p.off = true;
     else if (x === '--discard-edits') p.discardEdits = true;
-    else {
+    else if (x === '--by') {
+      if (rest[i + 1] !== 'owner') return { error: '--by takes only owner here' };
+      i += 1;
+    } else {
       const words = rest[i + 1];
       if (!words || words.startsWith('-')) return { error: '--may needs the powers, such as --may approve,push' };
       p.may = words.split(',').map((w) => w.trim()).filter(Boolean);

@@ -235,6 +235,44 @@ function builtIn(call, word) {
   return SC.isBuiltWord(word) && !(typeof call?.line === 'string' && singleQuotedLiteral(word, call.line));
 }
 
+/** PLUGIN-PUSH-1: the powers a plugin gets from Claude only on the owner's yes (userHookPowers.js): a push with no checks, or a forced one. */
+const ASKED_POWERS = Object.freeze(['push-override', 'push-force', 'all']);
+/** PLUGIN-PUSH-1: `--may` with one of them, or with a value known only at run time, for a part the reading cannot see into. */
+const POWER_TOKEN = /--may\b[\s=]+["'\\]*(?:[$`]|[\w, -]{0,120}?\b(?:push-override|push-force|all)\b)/i;
+
+/**
+ * PLUGIN-PUSH-1: the ASKED_POWERS a `plugins` or `hooks` command gives, or null when it gives none: { sub, plugin, powers,
+ * unread }. By name in any --may; and, for `update --yes`, the ones the plugin already has, since its new code gets them.
+ * unread: a word known only at run time may give one. plugin: the name in the command (of a link or a folder the last
+ * part), null when it cannot be read.
+ * @param {string[]} words the words after the CLI's name, without --owner-said and --reading
+ * @param {{ line?: string, held?: (name: string|null) => string[] }} [o] held: the powers a plugin has now (null: any plugin)
+ */
+function pluginPowerOf(words, { line = '', held = () => [] } = {}) {
+  const [name = '', sub = '', target = '', ...rest] = words.map(String);
+  const built = SC.isBuiltWord;
+  const may = (w, list) => built(w) || list.includes(w.toLowerCase());
+  if (!may(name, ['plugins', 'hooks']) || (built(name) && !/\b(?:plugins|hooks)\b/i.test(line))) return null;
+  const given = valuesOf([sub, target, ...rest], '--may').flatMap((v) => v.split(',')).map((v) => v.trim().toLowerCase());
+  const powers = new Set(given.filter((w) => ASKED_POWERS.includes(w)));
+  // An unquoted variable can hold more than one word, so the line's own text is looked at too.
+  let unread = given.some(built) || ([name, sub, target].some(built) && /push-(?:override|force)|--may\b[^;&|\n]{0,200}\ball\b/i.test(line));
+  if (may(sub, ['add', 'update'])) {
+    unread ||= rest.some(built);
+    if (may(sub, ['update']) && (rest.includes('--yes') || [sub, target, ...rest].some(built))) {
+      try {
+        for (const w of held(built(sub) || built(target) ? null : target)) if (ASKED_POWERS.includes(w)) powers.add(w);
+      } catch {
+        unread = true; // error-ignored: not known what it has, so the owner is asked
+      }
+    }
+  }
+  if (!powers.size && !unread) return null;
+  const last = target.split(/[\\/]+/).filter(Boolean).pop() ?? '';
+  const plugin = !built(target) && /[a-z0-9]/i.test(last) ? last.replace(/\.git$/i, '').toLowerCase() : null;
+  return { sub: built(sub) ? '' : sub, plugin, powers: ASKED_POWERS.filter((w) => powers.has(w)), unread };
+}
+
 /** The preview kinds (lib/ghOutbound.js) of the commands that post to GitHub with --post, or null. */
 function outboundKind(name, sub, args) {
   if (!args.some((x) => flagName(x) === '--post')) return null;
@@ -263,5 +301,7 @@ module.exports = {
   LINE_ONLY,
   singleQuotedLiteral,
   builtIn,
+  POWER_TOKEN,
+  pluginPowerOf,
   escapeRe,
 };
