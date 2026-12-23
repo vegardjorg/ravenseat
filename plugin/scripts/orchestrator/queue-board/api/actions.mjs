@@ -21,6 +21,7 @@ import { idOrNull, pidOrNull, cleanText } from './writeTools.mjs';
 
 const require = createRequire(import.meta.url);
 const CATALOG = require('../../lib/catalog.js');
+const CP = require('../../lib/clientPresence.js');
 const DEC = require('../../lib/queueDecisions.js');
 const GI = require('../../lib/githubIssues.js');
 const HW = require('../../lib/hideWindows.cjs');
@@ -30,12 +31,27 @@ const OFA = require('../../lib/ownedFilesAdd.js');
 const R = require('../../lib/settingsRegistry.js');
 const SV = require('../../lib/settingsView.js');
 
+/** Why an agent whose program is not `installed` (lib/clientPresence.js presenceStates) cannot be added. */
+const PROGRAM_WHY = { missing: 'it is not installed', restart: 'Claude Code, its terminal and this board must be restarted first' };
+
+/** Whether each client is installed; nothing known when the look failed, so no agent is added on a guess. */
+async function programStates(ctx) {
+  try {
+    return await (ctx.clientStates ?? CP.presenceStates)();
+  } catch {
+    return {}; // error-ignored: the refusal says that the board could not see it
+  }
+}
+
 /**
  * ADV-REVIEW-2: the adversarial review from the board. adv-review-now runs the terminal's `xreview now`; it is refused
- * while one runs, and when the state cannot be read. adv-review-agents { agents: [...] } sets who reads the code: one or
- * two, and an agent that is not ready can stay but not be added. Demo mode refuses both (lib/demoMode.js).
+ * while an agent is still waited for, and when the state cannot be read. With none waiting the command settles the old
+ * review first and decides, as in the terminal. What it prints after its first line (who was not started, what was left
+ * out, where the code went) comes back as `info`. adv-review-agents { agents: [...] } sets who reads the code: one or
+ * two, and an agent that is not ready or not installed can stay but not be added. Demo mode refuses both
+ * (lib/demoMode.js).
  */
-function advReviewAction(ctx, type, b, { no, run }) {
+async function advReviewAction(ctx, type, b, { no, run }) {
   const AR = require('../../lib/advReview.js');
   const { agents: now } = AR.settingsOf(KK.config({ fresh: true }));
   if (type === 'adv-review-agents') {
@@ -44,6 +60,11 @@ function advReviewAction(ctx, type, b, { no, run }) {
     if (pick.error || new Set(names).size !== names.length) return no(`Choose one or two agents: ${AR.AGENTS.join(', ')}.`);
     const refused = pick.refused.find((r) => !now.includes(r.name));
     if (refused) return no(`${refused.name} cannot be chosen: ${refused.reason}.`);
+    // An agent this session starts itself has no program to look for.
+    const added = pick.agents.filter((n) => !now.includes(n) && !pick.session.includes(n));
+    const states = added.length ? await programStates(ctx) : {};
+    const absent = added.find((n) => states[n]?.state !== 'installed');
+    if (absent) return no(`${absent} cannot be chosen: ${PROGRAM_WHY[states[absent]?.state] ?? 'the board could not see if it is installed'}.`);
     return run(['settings', 'set', 'adversarialReview.agents', names.join(',')], `settings set adversarialReview.agents ${names.join(',')}`);
   }
   let running;
@@ -52,8 +73,10 @@ function advReviewAction(ctx, type, b, { no, run }) {
   } catch (e) {
     return no(`Nothing was started: the state of the adversarial review cannot be read (${String(e?.message ?? e).split('\n')[0].slice(0, 200)}).`);
   }
-  if (running) return no(`Nothing was started: ${running.id} is still running.`);
-  return run(['xreview', 'now'], 'xreview now');
+  if (Object.values(running?.agents ?? {}).some((a) => a.state === 'waiting')) return no(`Nothing was started: ${running.id} is still running.`);
+  const r = await run(['xreview', 'now'], 'xreview now');
+  if (r.status === 200) r.answer.info = [...(r.answer.info ?? []), ...String(r.answer.message ?? '').split(/\r?\n/).slice(1).filter(Boolean)];
+  return r;
 }
 
 /** POST /api/action. */

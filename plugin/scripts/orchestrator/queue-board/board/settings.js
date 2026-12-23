@@ -2376,9 +2376,10 @@ function registryControl(r, id, send) {
 /**
  * Sends one value of a registry row to /api/setting (= `ravenseat settings set`): send(value, control, back). A value in
  * the row's confirmFor puts the control back and opens the warning dialog first; only its completed slide sends the
- * change with confirm: 'weaken'. The row's control and its Reset (SU-1 item 1) both go through here.
+ * change with confirm: 'weaken'. The row's control and its Reset (SU-1 item 1) both go through here. `saved`: run after a
+ * save, before Settings is read again (the board's state, for a setting it shows outside Settings).
  */
-function settingSender(r, id, error) {
+function settingSender(r, id, error, saved = null) {
   return async (value, control, back) => {
     error.hidden = true;
     let confirm = null;
@@ -2395,6 +2396,7 @@ function settingSender(r, id, error) {
         return;
       }
       messageWithInfo(`${r.title}: ${value}`, answer);
+      await saved?.();
       await getSettings();
       $(id)?.focus();
     } catch (e) {

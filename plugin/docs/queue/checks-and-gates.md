@@ -236,8 +236,9 @@ counted, started or sent. `ravenseat xreview now --agents <a>[,<b>]` starts one 
   `ravenseat xreview judge <F-id> false-positive|duplicate --reason "<why>"`. Then you get a short summary.
 - **On the board.** Settings > Adversarial review turns it on or off and sets the number of commits and the agents; an
   agent that is not ready says why and cannot be chosen. While it is on, the top shows `Review 6/20`, or
-  `Review running, 1 of 2 in`. A press shows the last result, what is missing and Run now, which is the same as
-  `xreview now`. A review started there gets its Claude agent at the next pulse. The last results are listed under Checks > In place.
+  `Review running, 1 of 2 in` (`Review 1/2 in` in a narrow window). A press shows the last result, what is not in it
+  (a missing answer, one that is not in the asked form, files left out for size), who gets the code and where it goes,
+  and Run now, which is the same as `xreview now`. A review started there gets its Claude agent at the next pulse. The last results are listed under Checks > In place.
 - **When nobody answers.** The count stands, one line says why, and the next try comes after 5 more commits or with
   `xreview now`.
 

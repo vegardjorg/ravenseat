@@ -19,7 +19,9 @@ const ADV_AGENTS = {
   antigravity: { name: 'Antigravity', where: 'The code is sent to Google.' },
 };
 const ADV_ORDER = Object.keys(ADV_AGENTS);
-const ADV_NOT_KNOWN = '- means not known: the finding log does not have these findings.';
+const ADV_NOT_KNOWN = '- means not known: these findings are not in the finding log.';
+/** How many files left out for size are named. */
+const ADV_LEFT_MAX = 5;
 /** Why a client that is not ready cannot be chosen, by the state board/clients.js gives it. */
 const ADV_CLIENT_WHY = {
   missing: 'it is not installed',
@@ -33,12 +35,37 @@ const advControlId = (key) => `adv-review-${String(key).split('.')[1]}`;
 const advName = (id) => ADV_AGENTS[id]?.name ?? id;
 
 // ---- What is said, as text ----
-/** The counter's text, or null when it is hidden: the review is off, or the commits cannot be counted. */
+/**
+ * The counter's text as { wide, narrow }, or null when it is hidden: the review is off, or the commits cannot be counted.
+ * `narrow` stands below 1200 px (board.css), so the update time beside it can still be read.
+ */
 function advCounterText(v) {
   if (!v?.enabled) return null;
-  if (v.running) return v.running.total ? `Review running, ${v.running.answered} of ${v.running.total} in` : 'Review running';
+  const { answered, total } = v.running ?? {};
+  if (total) return { wide: `Review running, ${answered} of ${total} in`, narrow: `Review ${answered}/${total} in` };
+  if (v.running) return { wide: 'Review running', narrow: 'Reviewing' };
   if (v.error) return null;
-  return `Review ${v.count ?? 0}/${v.every}`;
+  const text = `Review ${v.count ?? 0}/${v.every}`;
+  return { wide: text, narrow: text };
+}
+
+/** What a result does not hold, as sentences: who gave no answer, whose answer was not counted, what nobody read. */
+function advGaps(r) {
+  const more = r.left.length - ADV_LEFT_MAX;
+  return [
+    r.missing.length ? `Missing: ${r.missing.join('; ')}.` : null,
+    r.unformed.length ? `Not all in the asked form, so not all counted: ${r.unformed.join(' and ')}. Read it in ${r.list} in the data folder.` : null,
+    r.left.length ? `Not reviewed, for size: ${r.left.slice(0, ADV_LEFT_MAX).join(', ')}${more > 0 ? ` and ${more} more` : ''}.` : null,
+  ].filter(Boolean);
+}
+/** The number of findings; with an answer that was not counted it says so, so 0 never reads as nothing found. */
+const advFindings = (r) => (r.unformed.length ? `${r.findings} in the asked form` : r.findings);
+
+/** Where the code goes when this chosen agent is started. */
+function advWhere(id, v) {
+  const choice = v.choices.find((c) => c.name === id);
+  if (!choice?.ok) return `gets no code now (${choice?.reason ?? 'this version does not know it'}).`;
+  return ADV_AGENTS[id].where;
 }
 
 /** The count as a line in Settings, also why there is none. */
@@ -52,7 +79,7 @@ function advCountText(v) {
 /** Why Run now is off, or null when it can be pressed. */
 function advRunBlock(v) {
   if (demoOn()) return 'Off in demo mode: no review is started from the demo board.';
-  if (v.running) return `Off while ${v.running.id} is running.`;
+  if (v.running?.waiting) return `Off while ${v.running.id} is running.`;
   if (!v.enabled) return 'Off: turn the adversarial review on in Settings first.';
   return null;
 }
@@ -93,7 +120,7 @@ function advReviewSection(d) {
 function advSettingField(row) {
   const id = advControlId(row.key);
   const error = el('p', { class: 'setting-error', role: 'alert', hidden: true });
-  const send = settingSender(row, id, error);
+  const send = settingSender(row, id, error, () => update(true)); // the counter and the line under the switch follow at once
   const control = registryControl(row, id, send);
   const label = el('label', { for: id, text: row.title });
   const demo = demoOn();
@@ -113,12 +140,12 @@ function advSettingField(row) {
 
 /**
  * The agents: one or two boxes to tick. One that is not ready shows why and cannot be ticked; when it is chosen already
- * the setting is kept, it is marked Not ready and it can be taken away.
+ * the setting is kept, it is marked Not ready and it can be taken away. While a save is under way every box is off: each
+ * one sends the whole list as it was drawn. `problem`: why the last save was refused.
  */
-function advAgentsField(row, d) {
+function advAgentsField(row, d, problem = '') {
   const v = t.data.advReview;
   const chosen = ADV_ORDER.filter((x) => Array.isArray(row.value) && row.value.includes(x));
-  const error = el('p', { class: 'setting-error', role: 'alert', hidden: true });
   const one = (id) => {
     const on = chosen.includes(id);
     const why = advAgentWhy(id, v, d.clients);
@@ -130,8 +157,8 @@ function advAgentsField(row, d) {
         : why
           ? `Cannot be chosen: ${why}.`
           : chosen.length >= 2 ? 'Two agents are chosen: take one away first.' : null;
-    const box = el('input', { id: `adv-agent-${id}`, type: 'checkbox', checked: on, disabled: stop !== null, 'aria-describedby': `adv-agent-${id}-help` });
-    box.addEventListener('change', () => advSaveAgents(ADV_ORDER.filter((x) => (x === id ? box.checked : chosen.includes(x))), box, error));
+    const box = el('input', { id: `adv-agent-${id}`, type: 'checkbox', checked: on, disabled: stop !== null || advSaving, 'aria-describedby': `adv-agent-${id}-help` });
+    box.addEventListener('change', () => advSaveAgents(ADV_ORDER.filter((x) => (x === id ? box.checked : chosen.includes(x))), box.id));
     return el(
       'div',
       { class: 'adv-review-agent', 'data-adv-agent': id },
@@ -157,34 +184,36 @@ function advAgentsField(row, d) {
     el('p', { id: 'adv-review-agents-title', class: 'registry-title', text: row.title }),
     ADV_ORDER.map(one),
     row.changed ? changedLine(row, null) : null,
-    error,
+    el('p', { class: 'setting-error', role: 'alert', hidden: !problem, text: problem }),
   );
 }
-/** Saves who reads the code. A refusal is shown at the boxes, and the box goes back. */
-async function advSaveAgents(agents, box, error) {
-  error.hidden = true;
-  box.disabled = true;
+let advSaving = false;
+/** Saves who reads the code. The boxes are then drawn again from the saved setting: a refusal is said there. */
+async function advSaveAgents(agents, id) {
+  advSaving = true;
+  for (const box of $(advControlId('adversarialReview.agents')).querySelectorAll('input')) box.disabled = true;
+  let problem = '';
   try {
     const answer = await writeWithGuard('/api/action', { type: 'adv-review-agents', agents });
     messageWithInfo(`Agents for the adversarial review: ${agents.map(advName).join(', ')}`, answer);
     await update(true);
     await getSettings();
-    $(box.id)?.focus();
   } catch (e) {
-    box.checked = !box.checked;
-    error.textContent = e.message;
-    error.hidden = false;
-    box.disabled = false;
+    problem = e.message;
   }
+  advSaving = false;
+  advAgentsLanded(t.setting, problem);
+  // The last agent's box is off: the group takes the focus.
+  ($(id)?.disabled ? $(advControlId('adversarialReview.agents')) : $(id))?.focus();
 }
 
-/** The clients part of Settings has answered (settings.js SETTINGS_LATER): the agents are drawn again in place. */
-function advAgentsLanded(d) {
+/** Draws the agents again in place: the clients part of Settings has answered (settings.js SETTINGS_LATER), or a save ended. */
+function advAgentsLanded(d, problem = '') {
   const old = panel.querySelector('[data-adv-agents]');
   const row = registryRow(d, 'adversarialReview.agents');
   if (!old || !row || !t.data?.advReview) return;
   const had = old.contains(document.activeElement) ? document.activeElement.id : null;
-  old.replaceWith(advAgentsField(row, d));
+  old.replaceWith(advAgentsField(row, d, problem));
   if (had) $(had)?.focus();
 }
 
@@ -196,7 +225,7 @@ function drawAdvReview() {
   if (!button) return;
   const text = advCounterText(v);
   button.hidden = text === null;
-  button.textContent = text ?? '';
+  button.replaceChildren(...['wide', 'narrow'].filter(() => text).map((w) => el('span', { 'data-adv-text': w, text: text[w] })));
   if (text === null) advCloseBox(false);
   else if (!$('adv-review-box').hidden) advFillBox();
   const line = v ? document.querySelector('[data-adv-count]') : null;
@@ -217,14 +246,21 @@ function advBoxContent(v) {
   return [
     el('h2', { class: 'setting-title', text: ADV_TITLE }),
     v.running ? el('p', { text: `${v.running.id} is running, started ${checksAge(v.running.at)}.` }) : null,
+    v.running?.total && !v.running.waiting ? el('p', { text: 'No agent is at work on it any more. The next pulse makes its list, and Run now does that too.' }) : null,
     v.running?.missing.length ? el('p', { text: `Missing: ${v.running.missing.join('; ')}.` }) : null,
     v.failed ? el('p', { text: `The last try gave no answer (${v.failed.id ?? 'not started'}, ${checksAge(v.failed.at)}).` }) : null,
     v.resultsError ? el('p', { text: v.resultsError }) : null,
     last ? advLastResult(last) : v.resultsError ? null : el('p', { text: 'No result yet.' }),
     el(
       'div',
+      { id: 'adv-review-where', class: 'adv-review-where' },
+      el('p', { text: 'Who gets the code with Run now:' }),
+      v.agents.map((id) => el('p', null, el('strong', { text: `${advName(id)}: ` }), advWhere(id, v))),
+    ),
+    el(
+      'div',
       { class: 'adv-review-actions' },
-      el('button', { id: 'adv-review-run', type: 'button', class: 'button', text: 'Run now', disabled: block !== null, 'aria-describedby': block ? 'adv-review-why' : null, onclick: advRunNow }),
+      el('button', { id: 'adv-review-run', type: 'button', class: 'button button-filled', text: 'Run now', disabled: block !== null, 'aria-describedby': `${block ? 'adv-review-why ' : ''}adv-review-where`, onclick: advRunNow }),
       el('button', { id: 'adv-review-settings', type: 'button', class: 'link-button', text: 'Settings', onclick: () => {
         advCloseBox(false);
         openSettingsAt(advControlId('adversarialReview.enabled'));
@@ -241,21 +277,25 @@ function advBoxContent(v) {
   ].flat().filter(Boolean); // replaceChildren takes no lists and no null
 }
 
-/** The last result: the counts, then the answers that are missing. */
+/** The last result: the counts, then what they do not hold. */
 function advLastResult(r) {
   const head = el('p', null, el('strong', { text: `Last result: ${r.id}` }), `, ${checksAge(r.at)}`);
   if (r.error) return [head, el('p', { text: r.error })];
-  const facts = [['Findings', r.findings], ['Real', r.judged?.real], ['Rejected', r.judged?.rejected], ['Known already', r.judged?.known], ['Not judged yet', r.judged?.open]];
+  const facts = [['Findings', advFindings(r)], ['Real', r.judged?.real], ['Rejected', r.judged?.rejected], ['Known already', r.judged?.known], ['Not judged yet', r.judged?.open]];
   return [
     head,
     el('dl', { class: 'adv-review-facts' }, facts.map(([k, n]) => el('div', null, el('dt', { text: k }), el('dd', { text: String(n ?? '-') })))),
     r.judged ? null : el('p', { class: 'setting-meta', text: ADV_NOT_KNOWN }),
-    r.missing.length ? el('p', { text: `Missing: ${r.missing.join('; ')}.` }) : null,
-  ];
+    advGaps(r).map((text) => el('p', { text })),
+  ].flat();
 }
 
-/** Starts one review, as `ravenseat xreview now`. */
+/**
+ * Starts one review, as `ravenseat xreview now`; who was not started comes with the answer. The focus goes to the box
+ * first: action() turns the button off, and a button that is off loses it, so Esc would no longer close the box.
+ */
 function advRunNow() {
+  $('adv-review-box').focus();
   const claude = t.data.advReview.agents.includes('claude');
   return action({ type: 'adv-review-now' }, `Adversarial review started.${claude ? ' The Claude agent starts at the next pulse.' : ''}`);
 }
@@ -301,12 +341,12 @@ function advReviewResults() {
       el('td', { text: checksAge(r.at) }),
       r.error ? el('td', { colspan: '7', text: r.error }) : [
         el('td', null, el('code', { text: r.from ? `${r.from}..${r.to}` : '-' })),
-        n(r.findings), n(r.judged?.real), n(r.judged?.rejected), n(r.judged?.known), n(r.judged?.open),
-        el('td', { text: r.missing.join('; ') || 'None' }),
+        n(advFindings(r)), n(r.judged?.real), n(r.judged?.rejected), n(r.judged?.known), n(r.judged?.open),
+        el('td', { text: advGaps(r).join(' ') || 'Nothing' }),
       ],
     );
   });
-  const heads = ['Review', 'When', 'Commits', 'Findings', 'Real', 'Rejected', 'Known already', 'Not judged yet', 'Missing'];
+  const heads = ['Review', 'When', 'Commits', 'Findings', 'Real', 'Rejected', 'Known already', 'Not judged yet', 'Not in it'];
   return [
     el(
       'section',

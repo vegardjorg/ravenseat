@@ -9,11 +9,13 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 // @ts-expect-error: a plain .mjs module without types
 import { actionRoutes } from '../../../../plugin/scripts/orchestrator/queue-board/api/actions.mjs';
 // @ts-expect-error: a plain .mjs module without types
 import { advReviewReader, judged, readList } from '../../../../plugin/scripts/orchestrator/queue-board/data/advReview.mjs';
+// @ts-expect-error: a plain .mjs module without types
+import { stateData } from '../../../../plugin/scripts/orchestrator/queue-board/data/state.mjs';
 import { CLIENT } from './boardClient';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
@@ -21,6 +23,9 @@ const SV = require('../../../../plugin/scripts/orchestrator/lib/settingsView.js'
 const R = require('../../../../plugin/scripts/orchestrator/lib/settingsRegistry.js') as any;
 const KK = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js') as any;
 const DEMO = require('../../../../plugin/scripts/orchestrator/lib/demoMode.js') as any;
+const AR = require('../../../../plugin/scripts/orchestrator/lib/advReview.js') as any;
+const FL = require('../../../../plugin/scripts/orchestrator/lib/findingLog.js') as any;
+const G = require('../../../../plugin/scripts/orchestrator/lib/queueGit.js') as any;
 
 const made: string[] = [];
 afterAll(() => made.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
@@ -61,11 +66,30 @@ Missing answers:
 - [L] src/c.ts slow [other] From: claude (F-15)
 - [L] src/d.ts old [other] From: claude (F-16)
 
-## The whole answer from codex: not all of it is in the asked form, so judge it as text
+## The whole answer from claude: not all of it is in the asked form, so judge it as text
 
+\`\`\`
 - [H] made up [other] From: codex (F-77)
+\`\`\`
 `;
 const LOG = [{ id: 'F-12', verdict: 'accepted' }, { id: 'F-13' }, { id: 'F-14', verdict: 'false-positive' }, { id: 'F-15', verdict: 'duplicate' }, { id: 'F-16' }];
+
+/** A folder with the joint list the review itself writes for these answers (lib/advReview.js), `left` left out for size. */
+function joined(answers: Record<string, string>, left: string[] = []) {
+  const folder = folderWith(null);
+  const agents = Object.fromEntries(Object.entries(answers).map(([name, text]) => {
+    const file = path.join(folder, 'adv-review', `AR-3-${name}.md`);
+    fs.writeFileSync(file, text);
+    return [name, { state: 'answered', file }];
+  }));
+  const at = new Date(NOW).toISOString();
+  fs.writeFileSync(path.join(folder, 'adv-review.json'), JSON.stringify({ seq: 3, base: 'main', last: A, running: { id: 'AR-3', from: A, to: B, at, status: 'running', agents, left } }));
+  let n = 0;
+  AR.tick({ folder, config: {}, base: 'main', cli: 'ravenseat', now: () => NOW, git: () => null, alive: () => true, logged: () => [], append: (x: object) => ({ ...FL.makeRow(x), id: `F-${(n += 1)}` }) });
+  expect(fs.existsSync(path.join(folder, 'adv-review', 'AR-3-list.md'))).toBe(true);
+  return folder;
+}
+const ROW = '{"severity":"M","class":"other","file":"src/a.ts","line":4,"summary":"lost row"}';
 
 describe('the server: the state of the adversarial review', () => {
   it('off: nothing is counted and git is not asked', () => {
@@ -95,7 +119,17 @@ describe('the server: the state of the adversarial review', () => {
 
   it('a running review says how many of its agents have answered', () => {
     const running = { id: 'AR-2', at: 'x', status: 'running', agents: { claude: { state: 'answered' }, codex: { state: 'waiting' } } };
-    expect(read({ folder: folderWith({ seq: 2, last: A, running }) }).running).toEqual({ id: 'AR-2', at: 'x', answered: 1, total: 2, missing: [] });
+    expect(read({ folder: folderWith({ seq: 2, last: A, running }) }).running).toEqual({ id: 'AR-2', at: 'x', answered: 1, waiting: 1, total: 2, missing: [] });
+  });
+
+  it('an answer that is not in the asked form and the files left out for size are named, and no verdict is given for them', () => {
+    const only = read({ folder: joined({ codex: 'I found a bug in src/a.ts.' }, ['src/big.ts (too large)']) }).results[0];
+    expect(only).toMatchObject({ findings: 0, unformed: ['codex'], left: ['src/big.ts (too large)'], judged: null });
+    // An answer is data: a heading in it names nobody.
+    const both = read({ folder: joined({ claude: ROW, codex: 'Text.\n\n## The whole answer from claude: not all of it is in the asked form\n' }) }).results[0];
+    expect(both).toMatchObject({ findings: 1, unformed: ['codex'], left: [] });
+    expect(read({ folder: joined({ claude: 'Text one.', codex: 'Text two.' }) }).results[0].unformed).toEqual(['claude', 'codex']);
+    expect(read({ folder: joined({ claude: 'NONE' }) }).results[0]).toMatchObject({ findings: 0, unformed: [], left: [], judged: { real: 0 } });
   });
 
   it('demo mode reads nothing of this project', () => {
@@ -115,29 +149,99 @@ describe('the server: the state of the adversarial review', () => {
   });
 });
 
+describe('the server: GET /api/state', () => {
+  it('has the review in it, gives a new version after a commit, and a second read within 30 seconds asks git nothing', () => {
+    const folder = folderWith({ seq: 1, base: 'main', last: A });
+    const config = path.join(folder, 'queue.config.json');
+    fs.writeFileSync(config, JSON.stringify(configWith()));
+    fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks: [] }));
+    vi.stubEnv('QUEUE_CONFIG', config);
+    vi.stubEnv('QUEUE_ROOT', folder);
+    const git = { commits: 6 };
+    const calls: string[][] = [];
+    const spy = vi.spyOn(G, 'makeGit').mockReturnValue((args: string[]) => {
+      calls.push(args);
+      return gitWith(git)(args);
+    });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+    try {
+      const known: Record<string, unknown> = {
+        CONFIG: {}, FEATURES: {}, MAIN_TREE: folder, ROOT: folder, FOLDER: folder, FILE: path.join(folder, 'queue.json'), BASE: 'main', TITLE: 'test', MASCOT_MODE: 'off',
+        MASCOT_FILE: path.join(folder, 'none.json'), demoOn: false, BRANCH_PREFIX: 'queue/', isFile: () => false, usage: () => [],
+        uncommitted: () => ({ time: 1, uncommitted: [], sincePush: [], pushedHead: null, error: false }), timeLogRows: () => ({ events: [], gates: [] }), branchFor: () => 'queue/x',
+        ...Object.fromEntries(['silentNow', 'spinningNow', 'reviewsNow', 'withoutAgentNow', 'approvalNow', 'toolTroubleNow'].map((k) => [k, () => []])),
+        queueMjs: () => Promise.resolve({ ok: false, out: '' }),
+      };
+      const s = stateData(new Proxy(known, { get: (o, k: string) => (k in o ? o[k] : () => null) }));
+      const first = s.state();
+      expect(first.data.advReview).toMatchObject({ enabled: true, count: 6, every: 20 });
+      expect(calls).toHaveLength(3);
+      clock.mockReturnValue(NOW + 15_000);
+      expect(s.state().version).toBe(first.version);
+      expect(calls).toHaveLength(3);
+      git.commits = 7;
+      clock.mockReturnValue(NOW + 31_000);
+      const next = s.state();
+      expect(next.data.advReview.count).toBe(7);
+      expect(next.version).not.toBe(first.version);
+      expect(calls).toHaveLength(6);
+    } finally {
+      clock.mockRestore();
+      spy.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
 describe('the server: the actions', () => {
-  /** POST /api/action, with what was run. */
-  function post(body: object, folder = folderWith(null)) {
+  const INSTALLED = { codex: { state: 'installed' }, antigravity: { state: 'installed' } };
+  /** POST /api/action, with what was run. `out`: what the command prints. */
+  async function post(body: object, { folder = folderWith(null), clientStates = async (): Promise<object> => INSTALLED, out = '' } = {}) {
     const ran: string[][] = [];
-    const c = { no: (message: string) => ({ status: 400, message }), queueNow: () => ({ tasks: [] }), run: (args: string[]) => ran.push(args) && { status: 200 } };
-    return { ...actionRoutes({ FOLDER: folder }).action(body, c), ran };
+    const run = async (args: string[]) => {
+      ran.push(args);
+      return { status: 200, answer: { ok: true, message: out, info: [] } };
+    };
+    const c = { no: (message: string) => ({ status: 400, message }), queueNow: () => ({ tasks: [] }), run };
+    return { ...(await actionRoutes({ FOLDER: folder, clientStates }).action(body, c)), ran };
   }
 
-  it('Run now starts one review, and is refused with the reason while one runs or when the state cannot be read', () => {
-    expect(post({ type: 'adv-review-now' })).toEqual({ status: 200, ran: [['xreview', 'now']] });
-    expect(post({ type: 'adv-review-now' }, folderWith({ seq: 4, running: { id: 'AR-4', agents: {} } }))).toEqual({
+  it('Run now starts one review, and is refused with the reason while one runs or when the state cannot be read', async () => {
+    expect(await post({ type: 'adv-review-now' })).toMatchObject({ status: 200, ran: [['xreview', 'now']] });
+    expect(await post({ type: 'adv-review-now' }, { folder: folderWith({ seq: 4, running: { id: 'AR-4', agents: { claude: { state: 'answered' }, codex: { state: 'waiting' } } } }) })).toEqual({
       status: 400, message: 'Nothing was started: AR-4 is still running.', ran: [],
     });
-    const half = post({ type: 'adv-review-now' }, folderWith('{ half'));
+    const half = await post({ type: 'adv-review-now' }, { folder: folderWith('{ half') });
     expect(half).toMatchObject({ status: 400, ran: [] });
     expect(half.message).toMatch(/cannot be read/);
   });
 
-  it('one or two agents can be set; none, three, a repeat, an unknown one and one that is not ready are refused', () => {
-    expect(post({ type: 'adv-review-agents', agents: ['claude', 'codex'] }).ran).toEqual([['settings', 'set', 'adversarialReview.agents', 'claude,codex']]);
+  it('a review no agent is waiting in does not stop Run now: the command settles it and decides', async () => {
+    const folder = folderWith({ seq: 4, running: { id: 'AR-4', status: 'running', agents: { codex: { state: 'answered' } } } });
+    expect(await post({ type: 'adv-review-now' }, { folder })).toMatchObject({ status: 200, ran: [['xreview', 'now']] });
+  });
+
+  it('what the command says after its first line comes with the answer: who was not started, and where the code went', async () => {
+    const out = 'AR-5: codex on a..b. The joint list comes in a pulse (XREVIEW IN).\nNot started: antigravity (not ready).\ncodex: the code is sent to OpenAI.';
+    expect((await post({ type: 'adv-review-now' }, { out })).answer.info).toEqual(['Not started: antigravity (not ready).', 'codex: the code is sent to OpenAI.']);
+  });
+
+  it.each([
+    ['missing', async () => ({ codex: { state: 'missing' } }), 'it is not installed'],
+    ['restart', async () => ({ codex: { state: 'restart' } }), 'must be restarted first'],
+    ['unknown', async () => ({}), 'could not see if it is installed'],
+    ['a look that failed', async () => { throw new Error('reg'); }, 'could not see if it is installed'],
+  ])('an agent whose program is %s cannot be added by a direct post', async (_what, clientStates, why) => {
+    const r = await post({ type: 'adv-review-agents', agents: ['claude', 'codex'] }, { clientStates });
+    expect(r).toMatchObject({ status: 400, ran: [] });
+    expect(r.message).toContain(why);
+  });
+
+  it('one or two agents can be set; none, three, a repeat, an unknown one and one that is not ready are refused', async () => {
+    expect((await post({ type: 'adv-review-agents', agents: ['claude', 'codex'] })).ran).toEqual([['settings', 'set', 'adversarialReview.agents', 'claude,codex']]);
     for (const agents of [undefined, [], ['claude', 'claude'], ['claude', 'codex', 'antigravity'], ['--x']])
-      expect(post({ type: 'adv-review-agents', agents })).toMatchObject({ status: 400, ran: [] });
-    expect(post({ type: 'adv-review-agents', agents: ['antigravity'] })).toMatchObject({ status: 400, message: expect.stringMatching(/^antigravity cannot be chosen: /), ran: [] });
+      expect(await post({ type: 'adv-review-agents', agents })).toMatchObject({ status: 400, ran: [] });
+    expect(await post({ type: 'adv-review-agents', agents: ['antigravity'] })).toMatchObject({ status: 400, message: expect.stringMatching(/^antigravity cannot be chosen: /), ran: [] });
   });
 
   it('demo mode refuses both', () => {
@@ -165,7 +269,14 @@ class El {
   constructor(tag: string) {
     this.tagName = tag.toUpperCase();
     for (const p of ['hidden', 'checked', 'disabled'])
-      Object.defineProperty(this, p, { get: () => this.attrs.has(p), set: (on) => void (on ? this.attrs.set(p, '') : this.attrs.delete(p)) });
+      Object.defineProperty(this, p, {
+        get: () => this.attrs.has(p),
+        set: (on) => {
+          if (on) this.attrs.set(p, '');
+          else this.attrs.delete(p);
+          if (on && p === 'disabled' && page.activeElement === this) page.activeElement = body; // as a browser does
+        },
+      });
   }
   get id() {
     return this.attrs.get('id') ?? '';
@@ -175,6 +286,12 @@ class El {
   }
   setAttribute(k: string, v: unknown) {
     this.attrs.set(k, String(v));
+  }
+  removeAttribute(k: string) {
+    this.attrs.delete(k);
+  }
+  closest() {
+    return null;
   }
   get textContent(): string {
     return this.childNodes.map((c) => (typeof c === 'string' ? c : c.textContent)).join('');
@@ -208,13 +325,15 @@ class El {
   /** A press: nothing on a disabled one, as in a browser. */
   click() {
     if (this.attrs.has('disabled')) return;
+    this.focus();
+    code.pressed(this);
     if (this.attrs.get('type') === 'checkbox') {
       if (!this.attrs.delete('checked')) this.attrs.set('checked', '');
       this.fire('change');
     } else this.fire('click');
   }
   focus() {
-    page.activeElement = this;
+    if (!this.attrs.has('disabled')) page.activeElement = this;
   }
   all(): El[] {
     return this.childNodes.flatMap((c) => (c instanceof El ? [c, ...c.all()] : []));
@@ -236,18 +355,21 @@ const page = {
   addEventListener: () => undefined,
 };
 const source = (f: string) => fs.readFileSync(path.join(CLIENT, 'board', f), 'utf8');
-const fn = (file: string, name: string) => new RegExp(`^function ${name}\\([\\s\\S]*?^\\}`, 'm').exec(source(file))![0];
+const fn = (file: string, name: string) => new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^\\}`, 'm').exec(source(file))![0];
 const CODE = [fn('core.js', 'el'), fn('clients.js', 'clientState'), /^const CLIENT_STATES = [\s\S]*?^\};/m.exec(source('clients.js'))![0], source('advReview.js'),
-  'return { advReviewSection, advAgentsLanded, drawAdvReview, advReviewResults };'].join('\n');
+  fn('interact.js', 'action'), fn('interact.js', 'busyButton'), fn('settings.js', 'settingSender'), fn('api.js', 'messageWithInfo'),
+  'let lastButton = null; const pressed = (b) => (lastButton = b);',
+  'return { pressed, advReviewSection, advAgentsLanded, drawAdvReview, advReviewResults };'].join('\n');
 
 const byId = (id: string) => body.all().find((n) => n.id === id) as any;
-const flush = async () => {
-  for (let i = 0; i < 5; i += 1) await Promise.resolve();
-};
+const flush = () => new Promise((r) => setTimeout(r, 0));
 let t: any;
 let demo = false;
 let posts: any[];
 let refuse: string | null;
+let said: string[]; // the messages shown
+let after: object | null; // the state the server has once something was written
+let hold: Promise<void> | null; // a write that has not been answered yet
 let code: any;
 
 /** The answer of GET /api/settings, with these values and what is known of the clients. */
@@ -262,6 +384,7 @@ function show(own: object) {
 }
 /** Settings opened with this answer. */
 function openSettings(d: any) {
+  t.setting = d;
   byId('panel').replaceChildren(code.advReviewSection(d));
 }
 const agent = (id: string) => byId('panel').querySelector(`[data-adv-agent="${id}"]`) as El;
@@ -270,7 +393,11 @@ beforeEach(() => {
   demo = false;
   posts = [];
   refuse = null;
-  t = { data: null, checks: {} };
+  said = [];
+  after = null;
+  hold = null;
+  page.activeElement = body;
+  t = { data: null, checks: {}, details: new Map() };
   body.replaceChildren(...['adv-review-counter', 'adv-review-box', 'panel'].map((id) => {
     const e = new El('div');
     e.setAttribute('id', id);
@@ -279,8 +406,9 @@ beforeEach(() => {
   }));
   const send = async (_url: string, b: object) => {
     posts.push(b);
+    await hold;
     if (refuse) throw new Error(refuse);
-    return { ok: true };
+    return { ok: true, info: 'type' in b && b.type === 'adv-review-now' ? ['Not started: codex (gone).'] : [] };
   };
   const given: Record<string, unknown> = {
     t,
@@ -291,20 +419,23 @@ beforeEach(() => {
     CLIENT_DEMO_TEXT: 'Off in demo mode.',
     registryRow: (d: any, key: string) => d.rows.find((r: any) => r.key === key),
     sectionHelp: (_id: string, _t: string, title: string) => ({ head: title, short: null, region: null }),
-    settingSender: (row: any) => (value: string) => void posts.push({ key: row.key, value }),
-    registryControl: (row: any, id: string, sender: (v: string) => void) => {
+    writeWithWeaken: send,
+    confirmWeaken: async () => true,
+    getDetails: () => undefined,
+    message: (text: string) => void said.push(text),
+    registryControl: (row: any, id: string, sender: (v: string, control: El, back: () => void) => void) => {
       const c = new El('input') as any;
       c.setAttribute('id', id);
       if (row.type === 'onoff') c.setAttribute('type', 'checkbox');
       c.checked = row.value === true;
-      c.addEventListener('change', (e: any) => sender(row.type === 'onoff' ? (c.checked ? 'on' : 'off') : e.value));
+      c.addEventListener('change', (e: any) => sender(row.type === 'onoff' ? (c.checked ? 'on' : 'off') : e.value, c, () => undefined));
       return c;
     },
     changedLine: () => null,
     writeWithGuard: send,
-    action: (b: object) => send('', b),
-    messageWithInfo: () => undefined,
-    update: async () => undefined,
+    update: async () => {
+      if (after) show(after);
+    },
     getSettings: async () => undefined,
     checksAge: () => '2 h ago',
     checksTable: (_c: string, heads: string[], bodies: El[]) => {
@@ -332,6 +463,38 @@ describe('Settings: Adversarial review', () => {
       { key: 'adversarialReview.everyCommits', value: '30' },
       { type: 'adv-review-agents', agents: ['claude', 'codex'] },
     ]);
+  });
+
+  it('the switch and the number are followed by the counter and the line under the switch at once', async () => {
+    show({ config: configWith({ enabled: false }) });
+    openSettings(settings({ enabled: false }));
+    after = {};
+    byId('adv-review-enabled').click();
+    await flush();
+    expect(byId('adv-review-counter').hidden).toBe(false);
+    expect(byId('panel').querySelector('[data-adv-count]')!.textContent).toBe('6 of 20 commits since the last review.');
+    after = { config: configWith({ everyCommits: 30 }) };
+    byId('adv-review-everyCommits').fire('change', { value: '30' });
+    await flush();
+    expect(byId('panel').querySelector('[data-adv-count]')!.textContent).toBe('6 of 30 commits since the last review.');
+  });
+
+  it('every agent box is off while a save is under way, also when the clients land meanwhile', async () => {
+    show({});
+    const d = settings({ agents: ['claude', 'codex'] });
+    openSettings(d);
+    let done = () => {};
+    hold = new Promise((r) => (done = r));
+    byId('adv-agent-codex').click();
+    byId('adv-agent-claude').click();
+    code.advAgentsLanded(d);
+    byId('adv-agent-claude').click();
+    expect(posts).toEqual([{ type: 'adv-review-agents', agents: ['claude'] }]);
+    refuse = 'busy';
+    done();
+    await flush();
+    expect(['claude', 'codex'].map((id) => [byId(`adv-agent-${id}`).checked, byId(`adv-agent-${id}`).disabled])).toEqual([[true, false], [true, false]]);
+    expect(byId('adv-review-agents').textContent).toContain('busy');
   });
 
   it('the last agent cannot be taken away, and a refused save puts the box back and says why', async () => {
@@ -393,7 +556,7 @@ describe('Settings: Adversarial review', () => {
 });
 
 describe('The counter at the top', () => {
-  const counter = () => (byId('adv-review-counter').hidden ? null : byId('adv-review-counter').textContent);
+  const counter = (width = 'wide') => (byId('adv-review-counter').hidden ? null : byId('adv-review-counter').querySelector(`[data-adv-text="${width}"]`)?.textContent);
   const running = (n: number) => ({ id: 'AR-4', at: 'x', status: 'running', agents: { claude: { state: n ? 'answered' : 'waiting' }, codex: { state: 'waiting' } } });
 
   it('shows only when it is on, and follows the commits', () => {
@@ -405,6 +568,51 @@ describe('The counter at the top', () => {
     expect(counter()).toBe('Review 7/20');
     show({ folder: folderWith({ seq: 4, last: A, running: running(1) }) });
     expect(counter()).toBe('Review running, 1 of 2 in');
+    expect(counter('narrow')).toBe('Review 1/2 in');
+  });
+
+  it('Run now stands with who gets the code and where it goes, and afterwards with who was not started', async () => {
+    show({ config: configWith({ agents: ['claude', 'codex'] }) });
+    byId('adv-review-counter').click();
+    const where = byId('adv-review-where');
+    expect(where?.textContent).toContain('Claude: The code stays with the provider of your session.');
+    expect(where.textContent).toContain('Codex: The code is sent to OpenAI. Its read-only sandbox can also read other files on this machine');
+    expect(byId('adv-review-run').attrs.get('aria-describedby')).toContain('adv-review-where');
+    byId('adv-review-run').click();
+    await flush();
+    expect(said.join()).toContain('Not started: codex (gone).');
+    show({ config: configWith({ agents: ['antigravity'] }) });
+    expect(byId('adv-review-where').textContent).toMatch(/Run now:Antigravity: gets no code now \(/);
+  });
+
+  it('the focus stays in the box after Run now, so Esc still closes it', async () => {
+    show({});
+    byId('adv-review-counter').click();
+    after = { folder: folderWith({ seq: 4, last: A, running: running(0) }) };
+    byId('adv-review-run').click();
+    await flush();
+    expect(page.activeElement.id).toBe('adv-review-box');
+  });
+
+  it('a review with all its answers in does not turn Run now off', () => {
+    show({ folder: folderWith({ seq: 4, last: A, running: { id: 'AR-4', at: 'x', status: 'running', agents: { codex: { state: 'answered' } } } }) });
+    byId('adv-review-counter').click();
+    expect(byId('adv-review-run').disabled).toBe(false);
+    expect(byId('adv-review-box').textContent).toContain('No agent is at work on it any more');
+  });
+
+  it('an answer that is not in the asked form and files left out for size are said, never as zero findings', () => {
+    show({ folder: joined({ codex: 'I found a bug.' }, ['src/big.ts (too large)']) });
+    byId('adv-review-counter').click();
+    const text = byId('adv-review-box').textContent;
+    expect(text).toContain('Findings0 in the asked form');
+    expect(text).toContain('Real-');
+    expect(text).toContain('Not all in the asked form, so not all counted: codex. Read it in adv-review/AR-3-list.md in the data folder.');
+    expect(text).toContain('Not reviewed, for size: src/big.ts (too large).');
+    const checks = code.advReviewResults().map((e: El) => e.textContent).join('');
+    expect(checks).toContain('0 in the asked form');
+    expect(checks).toContain('Not all in the asked form, so not all counted: codex.');
+    expect(checks).toContain('Not reviewed, for size: src/big.ts (too large).');
   });
 
   it('the count cannot be read: the counter is hidden and Settings says why', () => {
@@ -454,13 +662,13 @@ describe('Checks: the last results', () => {
   it('lists them with one line on how the review differs from the security audit', () => {
     show({ folder: folderWith({ seq: 3, last: A }, { 2: 'cut short', 3: LIST }), readLog: () => LOG });
     expect(text()).toContain('reads only the new commits and tries to prove them wrong; the security audit (ravenseat audit) goes through all the code with a checklist.');
-    expect(text()).toContain(`AR-32 h ago${A.slice(0, 12)}..${B.slice(0, 12)}41111codex (no answer within 30 minutes)`);
+    expect(text()).toContain(`AR-32 h ago${A.slice(0, 12)}..${B.slice(0, 12)}4 in the asked form1111Missing: codex (no answer within 30 minutes). Not all in the asked form, so not all counted: claude.`);
     expect(text()).toContain('AR-22 h agoThe list has no findings part.');
   });
 
   it('verdicts that cannot be read are a dash and a line, never a zero', () => {
     show({ folder: folderWith({ seq: 3, last: A }, { 3: LIST }) });
-    expect(text()).toContain('4----');
+    expect(text()).toContain('4 in the asked form----');
     expect(text()).toContain('- means not known');
   });
 });

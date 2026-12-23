@@ -17,7 +17,11 @@ const require = createRequire(import.meta.url);
 const AR = require('../../lib/advReview.js');
 const FAMILY = require('../../lib/store/families.js').family('adv-review');
 
-/** How long the count is kept while nothing else changed: one or two git calls. */
+/**
+ * How long the count is kept while nothing else changed. A new count is three git calls: the tip, whether the last
+ * reviewed commit is in its history, and the count (one or two when it stops before that; one more when that old commit
+ * is gone from the repository).
+ */
 const COUNT_MS = 30_000;
 const DEMO_COUNT = 6;
 const ERROR_MAX = 200;
@@ -33,21 +37,51 @@ export function agentChoices() {
 }
 
 /**
- * One joint list as numbers: { from, to, findings, missing, groups }, `groups` the finding ids of each finding. Only the
- * part the review itself wrote is read: the whole answers under it are data. Null when it has no findings part.
+ * The agents whose whole answer stands in the list because it is not all in the asked form. `at`: the line after the
+ * findings. Each answer is skipped by its fence, so a heading inside an answer names nobody.
+ */
+function unformedIn(lines, at) {
+  const out = [];
+  for (let i = at; i < lines.length; ) {
+    const m = /^## The whole answer from ([a-z]+): /.exec(lines[i]);
+    if (!m) break;
+    out.push(m[1]);
+    const end = lines.indexOf(lines[i + 2], i + 3); // the heading, an empty line, then the fence
+    if (end < 0) break;
+    i = end + 2;
+  }
+  return out;
+}
+
+/**
+ * One joint list (lib/advReview.js listText) as numbers: { from, to, findings, missing, unformed, left, groups }.
+ * `groups`: the finding ids of each finding. `unformed`: the agents whose answer is not all in the asked form, so
+ * `findings` does not hold all they said. `left`: the files that were left out for size. Of the whole answers only the
+ * agent's name is read: they are data. Null when it has no findings part.
  */
 export function readList(text) {
   const lines = String(text).split(/\r?\n/);
   const at = lines.indexOf('## Findings');
   if (at < 0) return null;
   const range = /^# Adversarial review AR-\d+: ([0-9a-f]+)\.\.([0-9a-f]+)$/.exec(lines[0]) ?? [];
-  const miss = lines.indexOf('Missing answers:');
-  const missing = [];
-  for (let i = miss + 1; miss >= 0 && i < at && lines[i].startsWith('- '); i += 1) missing.push(lines[i].slice(2));
+  const under = (heading) => {
+    const out = [];
+    const first = lines.indexOf(heading);
+    for (let i = first + 1; first >= 0 && i < at && lines[i].startsWith('- '); i += 1) out.push(lines[i].slice(2));
+    return out;
+  };
   const end = lines.findIndex((l, i) => i > at && l.startsWith('## '));
   const rows = lines.slice(at + 1, end < 0 ? undefined : end).filter((l) => l.startsWith('- ['));
   const groups = rows.map((l) => [...l.slice(l.lastIndexOf('] From: ') + 1).matchAll(/\((F-\d+)\)/g)].map((m) => m[1]));
-  return { from: range[1] ?? null, to: range[2] ?? null, findings: rows.length, missing, groups };
+  return {
+    from: range[1] ?? null,
+    to: range[2] ?? null,
+    findings: rows.length,
+    missing: under('Missing answers:'),
+    unformed: end < 0 ? [] : unformedIn(lines, end),
+    left: under('Not reviewed, for size:'),
+    groups,
+  };
 }
 
 /** What the findings were judged as. `rows`: the finding log. Null when none of them is in the log: then nobody knows. */
@@ -66,7 +100,11 @@ export function judged(groups, rows) {
   return out;
 }
 
-/** The last results, newest first: { id, at, from, to, findings, missing, judged } or { id, at, error }. */
+/**
+ * The last results, newest first: { id, at, list, from, to, findings, missing, unformed, left, judged } or { id, at, list,
+ * error }. `list`: the joint list in the data folder. No finding counted and an answer not in the asked form: `judged` is
+ * null, since nobody has said what that answer is worth.
+ */
 export function lastResults(folder, { readLog, fsImpl = fs }) {
   const dir = path.join(folder, FAMILY.dir);
   let names;
@@ -79,7 +117,7 @@ export function lastResults(folder, { readLog, fsImpl = fs }) {
   const ids = names.map((n) => /^AR-(\d+)-list\.md$/.exec(n)).filter(Boolean).map((m) => Number(m[1])).sort((a, b) => b - a);
   const lists = ids.map((n) => {
     const file = path.join(dir, `AR-${n}-list.md`);
-    const base = { id: `AR-${n}`, at: null };
+    const base = { id: `AR-${n}`, at: null, list: `${FAMILY.dir}/AR-${n}-list.md` };
     try {
       base.at = new Date(fsImpl.statSync(file).mtimeMs).toISOString();
       const list = readList(fsImpl.readFileSync(file, 'utf8'));
@@ -96,7 +134,7 @@ export function lastResults(folder, { readLog, fsImpl = fs }) {
       rows = []; // error-ignored: judged() then says that nobody knows, never that nothing was judged
     }
   }
-  return lists.map(({ groups, ...l }) => (groups ? { ...l, judged: judged(groups, rows) } : l));
+  return lists.map(({ groups, ...l }) => (groups ? { ...l, judged: l.unformed.length && !groups.length ? null : judged(groups, rows) } : l));
 }
 
 /**
@@ -104,7 +142,8 @@ export function lastResults(folder, { readLog, fsImpl = fs }) {
  *   enabled, every, agents: the settings. choices: agentChoices.
  *   count: commits since the last reviewed one; null with the setting off, before the first pulse (`started` false) or
  *   when it cannot be read (`error`).
- *   running: { id, at, answered, total, missing } or null. failed: the last try nobody answered, or null.
+ *   running: { id, at, answered, waiting, total, missing } or null; `waiting` 0: the next pulse, or a start by command,
+ *   settles it. failed: the last try nobody answered, or null.
  *   results: lastResults. resultsError: why they cannot be read.
  */
 export function advReviewReader() {
@@ -152,6 +191,7 @@ export function advReviewReader() {
         id: s.running.id,
         at: s.running.at,
         answered: all.filter(([, a]) => a.state === 'answered').length,
+        waiting: all.filter(([, a]) => a.state === 'waiting').length,
         total: all.length, // 0 while the package is made
         missing: all.filter(([, a]) => a.state === 'missing').map(([n, a]) => `${n} (${a.reason})`),
       };

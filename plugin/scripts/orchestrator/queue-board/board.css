@@ -5179,8 +5179,20 @@ body.with-option-line .board {
   white-space: nowrap;
 }
 
-.adv-review-counter[hidden] {
+.adv-review-counter[hidden],
+.adv-review-counter > [data-adv-text='narrow'] {
   display: none;
+}
+
+/* Below 1200 px the counter is short, so the update time beside it can be read. */
+@media (max-width: 1199px) {
+  .adv-review-counter > [data-adv-text='wide'] {
+    display: none;
+  }
+
+  .adv-review-counter > [data-adv-text='narrow'] {
+    display: inline;
+  }
 }
 
 .adv-review-box {
@@ -5217,6 +5229,11 @@ body.with-option-line .board {
 .adv-review-facts dd {
   margin: 0;
   font-weight: 600;
+}
+
+.adv-review-where {
+  margin-top: var(--distance-md);
+  font-size: var(--text-sm);
 }
 
 .adv-review-actions {
