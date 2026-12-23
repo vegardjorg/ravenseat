@@ -814,7 +814,7 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
           'Yes, again', 'Yes, until Friday', 'Yes, till the release', 'Yes, temporarily', 'A temporary yes', 'Yes, for now', 'Yes, a one-time yes', 'Yes, once', 'Yes, twice',
           'Yes, retry', 'Yes, repeat it', 'Yes, for today', 'Yes, this week', 'Yes, for 2 days', 'Yes, for a while', 'Yes, for the moment', 'Yes, one last go', 'Yes, one more pass',
           'Ja, en gang til', 'Ja, noen ganger', 'Ja, neste runde', 'Ja, neste', 'Ja, et forsøk', 'Ja, forsøket er greit', 'Ja, prøv igjen', 'Ja, igjen', 'Ja, på nytt',
-          'Ja, midlertidig', 'En midlertidig løsning er greit', 'Ja, enn så lenge', 'Ja, så lenge', 'Ja, inntil fredag', 'Ja, denne uken', 'Ja, i 2 dager', 'Ja, i første omgang', 'Ja, som en engangsløsning',
+          'Ja, midlertidig', 'En midlertidig løsning er greit', 'Ja, enn så lenge', 'Ja, så lenge', 'Ja, inntil fredag', 'Ja, til jul','Ja, denne uken', 'Ja, i 2 dager', 'Ja, i første omgang', 'Ja, som en engangsløsning',
           // A ready-made label with own words around it is not the exact label.
           'Another fix round, please', `${KEEP} for 1 round`, `${KEEP} (note: 1 round)`, `${KEEP} (note: til neste runde)`, 'Another fix round (note: 1 more time)', 'another fix round',
         ])('the answer "%s" names a round, a time or a repeat and asks again (reviewer-security#3:M1, reviewer#3:M1)', (text) => {

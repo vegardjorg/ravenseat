@@ -675,7 +675,8 @@ const anyPhrase = (list) => new RegExp(` (?:${list.join('|')}) `, 'u');
 /**
  * The words that tie an answer to a round, a time, a repeat or a duration (English and Norwegian). One of them anywhere
  * is enough, with or without a number, whatever stands around it: asking once too often is fine, a one-time yes that
- * lasts is not. A word that is only sometimes about time ("more", "til", "go", "pass", "today") needs its neighbour.
+ * lasts is not, so the Norwegian "til" (until, but also to) counts too. The words "more", "go", "pass" and "today" are
+ * common in a lasting yes and need a neighbour.
  */
 const TIME_WORDS = anyPhrase([
   '(?:some|mean|one|any)?times?', 'rounds?', 'once', 'twice', 'thrice', 'next', 'again', 'until', 'till?', 'while', 'moment', 'longer',
