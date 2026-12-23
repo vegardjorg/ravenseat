@@ -1,0 +1,1 @@
+Fixed: On the Statistics page the median answer time starts at the question itself and counts only the chosen window, and time with nothing logged and nothing running no longer counts as work or review

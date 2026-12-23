@@ -9,6 +9,9 @@
 //   - the dates are local dates (timeCost.dayFor).
 // The median is the main number (tolerates outliers); the average sits next to it. Tasks without `started` (completed outside the queue)
 // or with missing or impossible times are not counted in the times, and the number excluded is in the answer.
+// Stretches with nothing logged and nothing running (lib/timeGaps.js) are taken out of the times; ageBounds keeps the
+// plain clock, because the age of an open card it is compared with is plain clock time too.
+// The day charts count calendar days with today's part day; the cost per merged change counts rolling 24 h windows.
 // In versus out (added and finished per day), median time from question to answer (only with enough resolutions), and
 // the age limits for aging work on the board (`ageBounds`: p85 per class).
 // The batch queue is counted separately in the key figures (`batchQueue`).
@@ -22,10 +25,10 @@
 const L = require('./queueLogic.js');
 const TK = require('./timeCost.js');
 const CE = require('./costEstimate.js');
+const TG = require('./timeGaps.js');
 
-/** The charts show the last 14 days; "finished" in the key figures the last 7. */
+/** The charts show the last 14 days. */
 const WINDOW_DAYS = 14;
-const DONE_DAYS = 7;
 /** ST-B: the windows the Statistics page offers (7d | 14d | 28d); anything else falls back to WINDOW_DAYS. */
 const WINDOWS = Object.freeze([7, 14, 28]);
 /** The window in days for a request value ("7", 28, null …): one of WINDOWS, else WINDOW_DAYS. */
@@ -118,24 +121,33 @@ function minutesBetween(from, to) {
   return (b - a) / 60_000;
 }
 
+/** minutesBetween without the quiet stretches (lib/timeGaps.js findGaps) inside it. */
+function workedMinutes(from, to, gaps) {
+  const min = minutesBetween(from, to);
+  return min == null ? null : min - TG.gapMinutes(Date.parse(from), Date.parse(to), gaps); // node-safety-ok: minutesBetween gave a number, so both times are readable
+}
+
 /**
- * The time from question to answer in minutes, one number per resolution with a time: from when the question existed
- * (registered, or the first task waiting on it) until the resolution. Shared by statistics (the key figure) and
- * lib/queueSchedule.js (the answer time the schedule simulation gives an open owner question).
+ * The time from question to answer in minutes, one number per resolution with a time: from the question's own time
+ * until the resolution. Only a question with no readable time starts at the first task waiting on it: a task is often
+ * older than its question (TIME-HONEST-1). `days` (local dates) keeps the answers given on them; all without it.
+ * Shared by statistics (the key figure, over the page's window) and lib/queueSchedule.js (all answers: the answer time
+ * the schedule simulation gives an open owner question).
  */
-function responseTimesOf(queue) {
+function responseTimesOf(queue, { days = null, tz = TK.TZ } = {}) {
+  const inWindow = days ? new Set(days) : null;
   const out = [];
   for (const [sp, x] of Object.entries(queue?.resolutions ?? {})) {
     const answeredAt = Date.parse(x?.time ?? '');
     if (!Number.isFinite(answeredAt)) continue;
-    const from = [
-      queue?.question?.[sp]?.added_at,
-      ...(queue?.tasks ?? [])
-        .filter((o) => (o.waiting_on ?? []).includes(sp))
-        .map((o) => o.added_at),
-    ]
-      .map((t) => Date.parse(t ?? ''))
-      .filter(Number.isFinite);
+    if (inWindow && !inWindow.has(TK.dayFor(x.time, tz))) continue;
+    const asked = Date.parse(queue?.question?.[sp]?.added_at ?? '');
+    const from = Number.isFinite(asked)
+      ? [asked]
+      : (queue?.tasks ?? [])
+          .filter((o) => (o.waiting_on ?? []).includes(sp))
+          .map((o) => Date.parse(o.added_at ?? ''))
+          .filter(Number.isFinite);
     if (!from.length || answeredAt < Math.min(...from)) continue;
     out.push((answeredAt - Math.min(...from)) / 60_000);
   }
@@ -231,6 +243,9 @@ function costPerMergedDays(costPerDay, donePerDay) {
  *   sessionRows: the time log's session rows, for the orchestrator part of costPerDay (ST-DATA-1; none = state empty).
  *   costQueue: the queue for the cost figure (lib/costMeasures.js measuredQueue: without the tasks of a client that
  *   reports no usage); `queue` without it
+ *   activityRows: EVERY row of the time log (timeGaps.activityRow), for the quiet stretches taken out of the cycle,
+ *   work and review times (`excluded.quiet` says how much). Without it nothing is taken out: `rows` holds only the
+ *   "done" rows, and the missing ones would look like gaps.
  */
 /** A quarter of an hour (ms): every time zone's offset and change of offset falls on one, so the hour is the same within it. */
 const QUARTER_MS = 900_000;
@@ -253,12 +268,11 @@ function nightTest(window, tz) {
   };
 }
 
-function statistics(queue, rows, { now = Date.now(), tz = TK.TZ, cap = CONTEXT_CAP, sessionRows = null, costQueue = null, windowDays = WINDOW_DAYS } = {}) {
-  const g = { ...L.DEFAULT_LIMITS, ...(queue?.limits ?? {}) };
+function statistics(queue, rows, { now = Date.now(), tz = TK.TZ, cap = CONTEXT_CAP, sessionRows = null, costQueue = null, activityRows = null, windowDays = WINDOW_DAYS } = {}) {
+  const g ={ ...L.DEFAULT_LIMITS, ...(queue?.limits ?? {}) };
   const win = windowOf(windowDays);
   const days = daysBackward(now, win, tz);
   const inWindow = new Set(days);
-  const last7 = new Set(days.slice(-DONE_DAYS));
   const today = days[days.length - 1];
 
   // ---- Tasks (queue.json): finished in the window, without entries outside the queue ----
@@ -284,26 +298,31 @@ function statistics(queue, rows, { now = Date.now(), tz = TK.TZ, cap = CONTEXT_C
   const growing = growingTwoWeeks(queue, now, tz);
 
   // ---- Time from question to answer (responseTimes). Shown only with enough resolutions with a time. ----
-  const responseTimes = responseTimesOf(queue);
+  const responseTimes = responseTimesOf(queue, { days, tz });
 
+  // ---- The quiet stretches (machine asleep, nothing running) are no work; quietHit holds those that touched a task. ----
+  const gaps = TG.findGaps(activityRows);
+  const quietHit = new Set();
   const cycles = [];
   const match = [];
   const perClass = new Map(CLASSES.map((k) => [k, { work: [], review: [], estimate: [] }]));
   let excludedCycle = 0;
   let excludedClass = 0;
   for (const o of finished) {
-    const cycle = minutesBetween(o.started, o.done);
+    const cycle = workedMinutes(o.started, o.done, gaps);
     if (cycle == null) {
       excludedCycle += 1;
       excludedClass += 1;
       continue;
     }
+    for (const q of gaps) if (TG.gapMinutes(Date.parse(o.started), Date.parse(o.done), [q]) > 0) quietHit.add(q); // node-safety-ok: cycle is a number, so both times are readable
     cycles.push(cycle);
     const estimate = L.estimate(o);
     if (estimate > 0) match.push(cycle / estimate);
     // Work (started → delivered) and review/merge (delivered → done) require all three times and a known class.
-    const work = minutesBetween(o.started, o.delivered);
-    const review = minutesBetween(o.delivered, o.done);
+    // `delivered` is the FIRST delivery (logic/pick.js never overwrites it), so fix rounds count as review and merge.
+    const work = workedMinutes(o.started, o.delivered, gaps);
+    const review = workedMinutes(o.delivered, o.done, gaps);
     const k = perClass.get(o.class);
     if (work == null || review == null || !k) {
       excludedClass += 1;
@@ -368,7 +387,6 @@ function statistics(queue, rows, { now = Date.now(), tz = TK.TZ, cap = CONTEXT_C
     doneDays: win,
     nightWindow: g.nightWindow,
     keyFigures: {
-      finished: finished.filter((o) => last7.has(TK.dayFor(o.done, tz))).length,
       cycleMedian: cycles.length ? round(median(cycles)) : null,
       cycleCount: cycles.length,
       accuracy: match.length ? round(median(match), 2) : null,
@@ -423,6 +441,8 @@ function statistics(queue, rows, { now = Date.now(), tz = TK.TZ, cap = CONTEXT_C
       cycle: excludedCycle,
       class: excludedClass,
       context: inWindowTrack.length - contexts.length,
+      // The quiet stretches taken out of at least one task's times, each counted once.
+      quiet: { gaps: quietHit.size, minutes: round([...quietHit].reduce((s, q) => s + TG.gapMinutes(q.from, q.to, [q]), 0)) },
     },
     models: [...models.entries()]
       .map(([model, count]) => ({ model, count }))
@@ -473,7 +493,6 @@ function transcriptMetrics(rows, now = Date.now(), windowDays = WINDOW_DAYS) {
 
 module.exports = {
   WINDOW_DAYS,
-  DONE_DAYS,
   WINDOWS,
   windowOf,
   growingTwoWeeks,

@@ -22,7 +22,6 @@ type Row = Record<string, unknown>;
 type Stat = {
   windowDays: number;
   keyFigures: {
-    finished: number;
     cycleMedian: number | null;
     cycleCount: number;
     accuracy: number | null;
@@ -171,7 +170,7 @@ describe('statistics: tasks', () => {
 
   it('finished last 7 days (Oslo date), without entries outside the queue', () => {
     // K1, K2, D1, U1, X1, X2 (G1 is 10 days old, G2 outside the window, E1 is an external entry).
-    expect(s.keyFigures.finished).toBe(6);
+    expect(s.donePerDay.slice(-7).reduce((n, r) => n + r.sum, 0)).toBe(6);
   });
 
   it('median cycle time and accuracy; without a start time and impossible times are excluded', () => {
@@ -214,6 +213,71 @@ describe('statistics: tasks', () => {
   it('the daily budget is included when it is set', () => {
     expect(s.keyFigures.dailyBudget).toBe(50);
     expect(S.statistics({ tasks: [] }, [], { now: NOW }).keyFigures.dailyBudget).toBeNull();
+  });
+});
+
+describe('TIME-HONEST-1: quiet time is not work', () => {
+  const at = (min: number) => new Date(Date.parse('2026-09-30T00:00:00Z') + min * 60_000).toISOString();
+  type Quiet = Stat & { excluded: { quiet: { gaps: number; minutes: number } } };
+  const run = (tasks: Partial<Task>[], activityRows?: Row[]) =>
+    S.statistics({ tasks: tasks.map((o, i) => ({ id: `T${i}`, class: 'K', status: 'done', content_min: 30, ...o })) as Task[] }, [], {
+      now: NOW,
+      activityRows,
+    } as { now: number }) as Quiet;
+  const times = (s: Quiet) => {
+    const k = s.perClass.find((x) => x.class === 'K');
+    return { cycle: s.keyFigures.cycleMedian, work: k?.work.median, review: k?.review.median };
+  };
+  /** A row every 5 minutes, with none between `from` and `to`. */
+  const log = (from: number, to: number) =>
+    Array.from({ length: 60 }, (_, i) => i * 5)
+      .filter((m) => m <= from || m >= to)
+      .map((m) => ({ time: at(m), event: 'session' }));
+
+  it('a 100 minute gap with no rows leaves the cycle time unchanged', () => {
+    const awake = times(run([{ started: at(0), delivered: at(40), done: at(60) }], log(0, 5)));
+    expect(awake).toEqual({ cycle: 60, work: 40, review: 20 });
+    // The same task with the machine asleep for 100 minutes: in the work, then in the review.
+    const work = run([{ started: at(0), delivered: at(140), done: at(160) }], log(20, 120));
+    expect(times(work)).toEqual(awake);
+    expect(work.excluded.quiet).toEqual({ gaps: 1, minutes: 100 });
+    expect(times(run([{ started: at(0), delivered: at(40), done: at(160) }], log(50, 150)))).toEqual(awake);
+  });
+
+  it('a long quiet run of an agent stays in the times', () => {
+    const rows = [...log(20, 120), { time: at(10), event: 'start', agent_id: 'a1' }, { time: at(130), event: 'done', agent_id: 'a1' }];
+    const s = run([{ started: at(0), delivered: at(140), done: at(160) }], rows);
+    expect(times(s)).toEqual({ cycle: 160, work: 140, review: 20 });
+    expect(s.excluded.quiet).toEqual({ gaps: 0, minutes: 0 });
+  });
+
+  it('without the log rows nothing is taken out, and a gap outside every task is not named', () => {
+    const task = { started: at(0), delivered: at(140), done: at(160) };
+    for (const rows of [undefined, []]) {
+      const s = run([task], rows);
+      expect(times(s).cycle).toBe(160);
+      expect(s.excluded.quiet).toEqual({ gaps: 0, minutes: 0 });
+    }
+    expect(run([{ started: at(0), delivered: at(10), done: at(20) }], log(50, 150)).excluded.quiet.gaps).toBe(0);
+  });
+
+  it('a gap across two tasks is named once', () => {
+    const task = { started: at(0), delivered: at(140), done: at(160) };
+    expect(run([task, task], log(20, 120)).excluded.quiet).toEqual({ gaps: 1, minutes: 100 });
+  });
+
+  it('M10: a second delivery after a fix round keeps the first delivery time, so review never counts as work', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const QL = require('../../../../plugin/scripts/orchestrator/lib/queueLogic') as {
+      setStatus: (o: Record<string, unknown>, status: string, now: string) => unknown;
+    };
+    const o: Record<string, unknown> = { id: 'T', class: 'K', status: 'running', started: at(0) };
+    QL.setStatus(o, 'review', at(10));
+    QL.setStatus(o, 'running', at(12));
+    QL.setStatus(o, 'review', at(19));
+    QL.setStatus(o, 'done', at(23));
+    expect(o.delivered).toBe(at(10));
+    expect(times(run([o as Partial<Task>]))).toEqual({ cycle: 23, work: 10, review: 13 });
   });
 });
 
@@ -496,6 +560,45 @@ describe('in versus out and time from question to answer', () => {
     // The response times: 60, 120, 180, 240 and 26 h (1560) min; the median is 180.
     expect(s.keyFigures.responseTime).toEqual({ median: 180, count: 5 });
     expect(S3.RESPONSE_TIME_MIN_COUNT).toBe(5);
+  });
+
+  describe('TIME-HONEST-1: the answer clock starts at the question', () => {
+    type Times = (queue: Queue3, option?: { days?: string[] | null; tz?: string }) => number[];
+    const times = (S3 as unknown as { responseTimesOf: Times }).responseTimesOf;
+    const old = waiting('OLD', '2026-09-01', { waiting_on: ['Q'] });
+    const asked = (added_at?: string) => ({ Q: { type: 'question', text: '?', added_at } });
+    const resolutions = { Q: { time: day('2026-09-28', '09:00'), answer: 'Yes', by: 'owner' } };
+
+    it('an old task with a new question gives the short answer time', () => {
+      expect(times({ tasks: [old], question: asked(day('2026-09-28', '08:30')), resolutions })).toEqual([30]);
+    });
+
+    it('a question with no readable time falls back to the time of the task', () => {
+      const long = (Date.parse(day('2026-09-28', '09:00')) - Date.parse(day('2026-09-01'))) / 60_000;
+      expect(times({ tasks: [old], question: asked('not a time'), resolutions })).toEqual([long]);
+      expect(times({ tasks: [old], question: asked(undefined), resolutions })).toEqual([long]);
+      expect(times({ tasks: [old], resolutions })).toEqual([long]);
+    });
+
+    it('an answer before its question (the clock moved back) is left out, never negative', () => {
+      expect(times({ tasks: [old], question: asked(day('2026-09-28', '10:00')), resolutions })).toEqual([]);
+    });
+
+    it('the page counts only the answers given in its window', () => {
+      const question: Queue3['question'] = {};
+      const answers: Queue3['resolutions'] = {};
+      for (let i = 0; i < 10; i++) {
+        const d = i < 5 ? '2026-09-28' : '2026-09-20';
+        question[`Q${i}`] = { type: 'question', text: '?', added_at: day(d) };
+        answers[`Q${i}`] = { time: day(d, i < 5 ? '08:10' : '18:00'), answer: 'Yes', by: 'owner' };
+      }
+      const queue = { tasks: [], question, resolutions: answers };
+      const w = (windowDays: number) => S3.statistics(queue, [], { now: NOW, windowDays }).keyFigures.responseTime;
+      expect(w(7)).toEqual({ median: 10, count: 5 });
+      expect(w(14)?.count).toBe(10);
+      // Without a window (the Timeline) every answer counts.
+      expect(times(queue)).toHaveLength(10);
+    });
   });
 
   it('an old queue.json without the new fields gives numbers without error', () => {
