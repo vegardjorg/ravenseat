@@ -121,7 +121,7 @@ function auditTable(key, caption, groups, since) {
           null,
           el('td', null, AUDIT_SEVERITY[f.severity] ? checksLevelPill(AUDIT_SEVERITY[f.severity]) : 'Not set'),
           el('th', { scope: 'row', class: 'checks-text', text: f.title }),
-          el('td', { class: 'checks-text' }, el('code', { text: f.where })),
+          el('td', { class: 'checks-text' }, el('code', { text: f.where }), f.unlisted ? el('span', { class: 'checks-line', text: 'Its file is not in this run: gone, moved or left out.' }) : null),
           since ? el('td', { text: AUDIT_SINCE[f.since] ?? '-' }) : null,
         ),
     }),

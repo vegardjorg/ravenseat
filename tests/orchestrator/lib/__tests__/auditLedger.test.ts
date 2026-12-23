@@ -433,14 +433,14 @@ describe('diffRuns (criterion 3)', () => {
     const d2 = A.diffRuns({ units: [], findings: [old] }, { units: [outerUnit, inner], findings: [] });
     expect(d2.fixed).toHaveLength(0);
     expect(d2.not_rechecked).toHaveLength(1);
-    // The same file gone from every unit and its unit reviewed again: fixed when the run says it left the file out nowhere
-    // (so it is deleted), and not re-checked when the run is not given, since that cannot be told.
+    // The same file gone from every unit and its unit reviewed again: nobody read the file, so it is not re-checked.
     const whole = { scope: ['.'], excluded: { extensions: [], globs: [], files: [] } };
-    expect(A.diffRuns({ units: [], findings: [old] }, { run: whole, units: [outerUnit], findings: [] }).fixed).toHaveLength(1);
+    expect(A.diffRuns({ units: [], findings: [old] }, { run: whole, units: [outerUnit], findings: [] }).counts).toMatchObject({ fixed: 0, not_rechecked: 1 });
     expect(A.diffRuns({ units: [], findings: [old] }, { units: [outerUnit], findings: [] }).counts).toMatchObject({ fixed: 0, not_rechecked: 1 });
   });
   // reviewer-security#2:M1: a unit id is only a folder and a section, so a run over other files can answer the same id.
-  describe('a finding is fixed only when the new run looked at its file', () => {
+  // reviewer-security#3:M1: a file that is not listed is not known to be deleted, so only a file that was read counts.
+  describe('a finding is fixed only when the new run read its file', () => {
     const ID = 'sec:.:AUTHZ';
     const [FILE, OTHER] = ['src/a/x.js', 'src/a/y.js'];
     const old = { units: [], findings: [f(`CWE-862:${FILE}:open`, ID, FILE)] };
@@ -452,6 +452,10 @@ describe('diffRuns (criterion 3)', () => {
     };
 
     it.each([
+      ['its file was moved', { scope: ['.'], excluded: left() }, ['src/b/x.js', OTHER]],
+      ['its file is there but no longer tracked by git, so in no list', { scope: ['src/a'], excluded: left() }, [OTHER]],
+      ['its path now has another case', { scope: ['.'], excluded: left() }, ['src/a/X.js', OTHER]],
+      ['its file was deleted', { scope: ['.'], excluded: left() }, [OTHER]],
       ['the run was of another folder with the same unit id', { scope: ['src/b'], excluded: left() }, ['src/b/z.js']],
       ['the run was of a folder whose name starts the same', { scope: ['src/a/x'], excluded: left() }, ['src/a/x/z.js']],
       ['its file was left out with --exclude', { scope: ['.'], excluded: left([FILE], { globs: ['src/a/x.js'] }) }, [OTHER]],
@@ -471,11 +475,10 @@ describe('diffRuns (criterion 3)', () => {
       expect(bucket(run, [FILE, OTHER], { shallow: true })).toBe('not_rechecked');
     });
 
-    it('fixed when its file was read again, or is no longer in the repo', () => {
+    it('fixed when its file was read again and the finding is gone', () => {
       expect(bucket({ scope: ['.'], excluded: left() }, [FILE, OTHER])).toBe('fixed');
       expect(bucket({ scope: [FILE], excluded: left() }, [FILE])).toBe('fixed');
       expect(bucket(undefined, [FILE])).toBe('fixed');
-      expect(bucket({ scope: ['src/a'], excluded: left(['src/a/old.css']) }, [OTHER])).toBe('fixed');
     });
   });
   it('rejected claims in the old run are never counted as open', () => {

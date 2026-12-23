@@ -143,7 +143,11 @@ function lastAudit(dir, names, fsImpl) {
       if (!prior) throw runTrouble(A.isRunId(run.prior) ? run.prior : run.id, 'run.json');
       diff = A.diffRuns(readRun(dir, prior, fsImpl), last);
       const of = (bucket) => listOf(diff[bucket].map((e) => rowOf(e.after ?? e.before)));
-      changes = { from: prior.id, counts: diff.counts, fixed: of('fixed'), notRechecked: of('not_rechecked'), dismissed: of('dismissed') };
+      // `unlisted`: the file of the finding is in no unit of this run (gone, moved or left out), so nobody could read it.
+      const listed = new Set(units.flatMap((u) => (Array.isArray(u.files) ? u.files.map(A.normalizePath) : [])));
+      const notRechecked = of('not_rechecked');
+      for (const r of notRechecked.rows) r.unlisted = !listed.has(A.parseFingerprint(r.id)?.path);
+      changes = { from: prior.id, counts: diff.counts, fixed: of('fixed'), notRechecked, dismissed: of('dismissed') };
     } catch (e) {
       diff = null;
       changes = { error: whereOf(e) };

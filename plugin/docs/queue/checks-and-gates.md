@@ -64,8 +64,8 @@ the failures that went red the same way more than once.
 The last security audit (`/ravenseat:review audit`) is on the tab too. Its row under Suggestions starts with Complete or
 Partial and the number of open findings, then how many units are done and what the run cost, or "Cost not measured": the
 figure is never an estimate. In place has the units by state, the open findings (confirmed, or to be validated) and what
-changed since the run before. A finding counts as fixed only when the new run looked at its file; otherwise it is listed as
-not checked again. A run that looked at only some folders, left files out with `--exclude` (the globs are listed), or has
+changed since the run before. A finding counts as fixed only when the new run read its file again; otherwise it is listed as
+not checked again, also when the file is gone or moved (the row says so). A run that looked at only some folders, left files out with `--exclude` (the globs are listed), or has
 units left, always says Partial. The board only reads the run files. When one of them cannot be read, the tab names it:
 repair the file, or move the folder of that run away and start a new run. A file that is only locked is read again.
 

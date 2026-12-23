@@ -35,8 +35,8 @@
 // DIFF (diffRuns) by fingerprint over the open records (confirmed or needs_validation, status open): new, still_open,
 // fixed (gone or marked fixed, AND its unit was reviewed again in the new run: covered or finding, not carried or
 // shallow, AND the fingerprint path is a file of that unit: under its part, listed by no other unit of the section, AND
-// that file was read, or is no longer in the repo: in no unit, inside the run's scope and not left out, lookedAtAgain),
-// not_rechecked (gone, but its unit or its file was not reviewed again, or that cannot be told), and dismissed
+// that file was read, lookedAtAgain),
+// not_rechecked (gone, but its unit or its file was not read again; also a file that is deleted or moved), and dismissed
 // (accepted-risk, false-positive or rejected in the new run). The not_rechecked bucket is what keeps "fixed" honest.
 //
 // SARIF 2.1.0 (toSarif) is an export, never the store: ruleId = checklist item, rules[].properties.tags = CWE ids,
@@ -683,26 +683,15 @@ function recheckedIn(unitsById, id) {
 }
 
 /**
- * The run (run.json) would have had this file in a unit if it was still in the repo: inside `scope` and not among the
- * files it left out (`excluded.files`: by --exclude or by the extension list). False when the run does not say.
+ * The new run read the finding's file: its unit was reviewed again, with the file among those read. A unit id is only a
+ * folder and a section, so a run over other files can answer the same id. A file that is not listed may be deleted, but
+ * also moved, renamed in case, untracked or left out, so it never counts as looked at.
  */
-function inReach(run, file) {
-  const [scope, left] = [run?.scope, run?.excluded?.files];
-  if (!Array.isArray(scope) || !Array.isArray(left)) return false;
-  return scope.some((s) => s === file || (typeof s === 'string' && underPart(s, file))) && !left.some((p) => normalizePath(p) === file);
-}
-
-/**
- * The new run looked at the finding's file: its unit was reviewed again, and the file was read, or is in no unit
- * although the run would have had it there (so it is no longer in the repo). A unit id is only a folder and a section,
- * so a run over other files can answer the same id: what cannot be told is not looked at.
- */
-function lookedAtAgain(f, unitsById, run) {
+function lookedAtAgain(f, unitsById) {
   if (!recheckedIn(unitsById, f.unit) || !pathOfUnit(f, unitsById)) return false;
-  const u = unitsById.get(f.unit);
   const file = parseFingerprint(f.fingerprint).path;
-  const has = (list) => Array.isArray(list) && list.some((p) => normalizePath(p) === file);
-  return has(u.reviewed) || (Array.isArray(u.files) && !has(u.files) && inReach(run, file));
+  const { reviewed } = unitsById.get(f.unit);
+  return Array.isArray(reviewed) && reviewed.some((p) => normalizePath(p) === file);
 }
 
 /**
@@ -730,10 +719,8 @@ function byFingerprint(findings) {
 }
 
 /**
- * The diff of two runs ({ run, units, findings } each) by fingerprint. `run` is the new run's run.json; without it a
- * finding in a deleted file is not_rechecked, since only the run says what it left out (inReach). Returns one sorted
- * list per DIFF_BUCKETS entry, of { fingerprint, unit, before, after } (before or after null where the record is
- * missing), and `counts`.
+ * The diff of two runs ({ units, findings } each) by fingerprint. Returns one sorted list per DIFF_BUCKETS entry, of
+ * { fingerprint, unit, before, after } (before or after null where the record is missing), and `counts`.
  */
 function diffRuns(oldRun, newRun) {
   const before = byFingerprint(oldRun && oldRun.findings);
@@ -753,7 +740,7 @@ function diffRuns(oldRun, newRun) {
     if (isOpen(a)) out.still_open.push(entry(fp, b, a));
     else if (a && (a.verdict === 'rejected' || a.status === 'accepted-risk' || a.status === 'false-positive')) {
       out.dismissed.push(entry(fp, b, a));
-    } else if (lookedAtAgain(b, units, newRun.run)) out.fixed.push(entry(fp, b, a));
+    } else if (lookedAtAgain(b, units)) out.fixed.push(entry(fp, b, a));
     else out.not_rechecked.push(entry(fp, b, a));
   }
   for (const [fp, a] of after) {

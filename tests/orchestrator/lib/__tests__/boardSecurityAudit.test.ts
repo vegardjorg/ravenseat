@@ -48,6 +48,12 @@ const PARTIAL = {
   },
 };
 const read = (runs?: Record<string, Files>, demo = false) => securityAuditReader()({ folder: folderWith(runs), demo });
+/** One finding in src/p1/a.js, then a run that answered its unit after reading `reviewed`; `unread` is in the unit too. */
+const after = (reviewed: string[], unread: string[] = []) =>
+  read({
+    [ONE]: { run: run(ONE), units: [unit(1, 'finding')], findings: [finding(1)] },
+    [TWO]: { run: run(TWO, { prior: ONE, excluded: { extensions: [], globs: [], files: [] } }), units: [unit(1, 'covered', { files: [...reviewed, ...unread], reviewed })], findings: [] },
+  });
 
 describe('the server: the last security audit', () => {
   it('no audit has been run: no run and no error, never zero findings', () => {
@@ -68,14 +74,10 @@ describe('the server: the last security audit', () => {
   it('what was not looked at again is not fixed', () => {
     const c = read(PARTIAL).run.changes;
     expect(c).toMatchObject({ from: ONE, counts: { new: 0, still_open: 5, fixed: 0, not_rechecked: 3, dismissed: 0 }, notRechecked: { count: 3 }, fixed: { count: 0 } });
-    // A run that answered the same unit without the file of the finding: left out, it is not checked again; deleted, it is fixed.
-    const next = (files: string[]) =>
-      read({
-        [ONE]: { run: run(ONE), units: [unit(1, 'finding')], findings: [finding(1)] },
-        [TWO]: { run: run(TWO, { prior: ONE, excluded: { extensions: [], globs: [], files } }), units: [unit(1, 'covered', { files: ['src/p1/b.js'], reviewed: ['src/p1/b.js'] })], findings: [] },
-      }).run.changes.counts;
-    expect(next(['src/p1/a.js'])).toMatchObject({ fixed: 0, not_rechecked: 1 });
-    expect(next([])).toMatchObject({ fixed: 1, not_rechecked: 0 });
+    // Fixed only when the file of the finding was read again. A file in no list of the run is marked, never called fixed.
+    expect(after(['src/p1/a.js']).run.changes).toMatchObject({ counts: { fixed: 1, not_rechecked: 0 } });
+    expect(after(['src/p1/b.js']).run.changes).toMatchObject({ counts: { fixed: 0, not_rechecked: 1 }, notRechecked: { rows: [{ unlisted: true }] } });
+    expect(after(['src/p1/b.js'], ['src/p1/a.js']).run.changes).toMatchObject({ counts: { fixed: 0, not_rechecked: 1 }, notRechecked: { rows: [{ unlisted: false }] } });
   });
 
   it('complete only when it was not scoped and every unit is answered; shallow, blocked and deferred are not', () => {
@@ -409,6 +411,18 @@ describe('Checks > In place: the section Security audit', () => {
     expect(section().querySelectorAll('th[scope="row"]').map((c) => c.textContent)).toEqual([odd, 'Finding 3']);
     button(section(), `Since ${ONE}: 0 new, 2 still open, 0 fixed, 6 not checked again, 0 dismissed`).click();
     expect(section().textContent).toContain('Not checked again: may still be there (6)');
+  });
+
+  it('a finding whose file is not in the new run is not checked again, and says that the file is gone, moved or left out', () => {
+    const NOTE = 'Its file is not in this run: gone, moved or left out.';
+    show(after(['src/p1/b.js']));
+    button(section(), `Since ${ONE}: 0 new, 0 still open, 0 fixed, 1 not checked again, 0 dismissed`).click();
+    expect(section().textContent).toContain('Not checked again: may still be there (1)');
+    expect(section().textContent).toContain(NOTE);
+    // In the run but not read: not checked again, and nothing is said of the file.
+    show(after(['src/p1/b.js'], ['src/p1/a.js']));
+    expect(section().textContent).toContain('Not checked again: may still be there (1)');
+    expect(section().textContent).not.toContain(NOTE);
   });
 
   it('an audit that cannot be read leaves the rest of In place standing', () => {
