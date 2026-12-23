@@ -2030,14 +2030,15 @@ a.issue-link:hover {
   margin-bottom: var(--distance-md);
 }
 
-/* BOARD-STATS-COMPACT-1: a key figure is one line, name then value (about 30 px, a quarter of the old four-line tile).
+/* BOARD-STATS-COMPACT-1: a key figure is one line, name then value (about 30 px; a long name takes two lines).
    The lines under it are .hidden-for-eye (a screen reader reads them in place) and show in the tile's tooltip
    (data-tip, on hover or keyboard focus). position: relative holds that screen-reader text inside the tile. */
 .tile {
   position: relative;
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: var(--distance-sm);
+  gap: 0 var(--distance-sm);
   min-width: 0;
   padding: var(--distance-xs) var(--distance-sm);
   border-radius: var(--radius-md);
@@ -2054,13 +2055,11 @@ a.issue-link:hover {
   margin: 0;
 }
 
-/* The name gives way first (cut with an ellipsis; the tooltip starts with the whole name), the value never wraps. */
+/* The name gives way first: it wraps onto a second line between words, never cut. The value never wraps; when not even
+   the name's longest word fits beside it, the value takes the next line (.tile wraps). */
 .tile-name {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  flex: 1 1 min-content;
+  min-width: min-content;
   font-size: var(--text-xs);
   line-height: 20px;
   color: var(--color-on-surface-variant);
@@ -5473,12 +5472,11 @@ body.with-option-line .board {
   color: var(--color-on-surface-variant);
 }
 
-/* The Needs attention strip: drawn only when an item fires (no element at all otherwise). BOARD-STATS-COMPACT-1: ONE
-   row, the title then the chips; a chip cuts a long label with an ellipsis (the tooltip has the whole line), and the
-   chips past the third wait behind "+N more" (.is-all: shown, the row then wraps). */
+/* The Needs attention strip: drawn only when an item fires (no element at all otherwise). The title, then a chip for
+   every item: the chips wrap onto new rows and a long line wraps inside its chip, so no warning is cut or hidden. */
 .stat-attention {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: var(--distance-sm);
   min-width: 0;
   margin-bottom: var(--distance-sm);
@@ -5498,17 +5496,13 @@ body.with-option-line .board {
 
 .stat-attention-list {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: var(--distance-xs);
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
   margin: 0;
   padding: 0;
   list-style: none;
-}
-
-.stat-attention.is-all .stat-attention-list {
-  flex-wrap: wrap;
 }
 
 .stat-attention-chip {
@@ -5518,7 +5512,7 @@ body.with-option-line .board {
   gap: var(--distance-xs);
   flex: 0 1 auto;
   min-width: 0;
-  max-width: 24em;
+  max-width: 100%;
   padding: 0 var(--distance-sm);
   border: 1px solid currentColor;
   border-radius: var(--radius-md);
@@ -5526,31 +5520,14 @@ body.with-option-line .board {
   line-height: 20px;
 }
 
-.stat-attention-chip[hidden] {
-  display: none;
-}
-
-.stat-attention-rest {
-  flex: none;
-  border-style: dashed;
-}
-
-/* position: the hidden full text inside is absolute, so it is clipped here and never widens the page. */
+/* A very long word breaks too, so the line never widens the page. */
 .stat-attention-label {
   position: relative;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
-.stat-attention-label:focus-visible {
-  outline: var(--focus);
-  outline-offset: 2px;
-}
-
-.stat-attention .link-button,
-.stat-attention-more {
+.stat-attention .link-button {
   flex: none;
   padding: 0;
   border: 0;

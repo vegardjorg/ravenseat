@@ -390,7 +390,6 @@ describe('Roles and models (ST-INSIGHT-ROLES)', () => {
     it('the attention item only when the data flags it (under 10 % and at least 1M written)', () => {
       expect(B.cache1hAttention({ attention: true, read_after_5m_pct: 4 })).toEqual({
         text: 'The 1h cache: only 4 % of reads come after 5 min, so the 5m cache is likely cheaper.',
-        label: '1h cache 4 % read after 5 min',
         tab: 'cost',
       });
       expect(B.cache1hAttention({ attention: false, read_after_5m_pct: 4 })).toBeNull();
@@ -1128,8 +1127,8 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
   });
 
   describe('the Needs attention strip', () => {
-    // BOARD-STATS-COMPACT-1: one chip (li) per item; the "+N more" li is not an item.
-    const chips = (n: Node | null) => (n ? all(n, (x) => x.tag === 'li' && !String(x.attr.class ?? '').includes('stat-attention-rest')) : []);
+    // One chip (li) per item.
+    const chips = (n: Node | null) => (n ? all(n, (x) => x.tag === 'li') : []);
     it('renders nothing when no item fires', () => {
       expect(S.attentionItems(data())).toEqual([]);
       expect(S.attentionStrip(data())).toBeNull();
@@ -1157,7 +1156,6 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
 
     it('only the item that fires', () => {
       expect(all(S.attentionStrip(withTop({ growing: true })), (x) => x.tag === 'li')).toHaveLength(1);
-      expect(byClass(S.attentionStrip(withTop({ growing: true })), 'stat-attention-more')).toEqual([]);
     });
 
     it('a line whose section is not on the page keeps its text but has no link', () => {
@@ -1457,7 +1455,7 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
       const spread = { p50: 1, p95: 2, n: 5 };
       const machine = (gateLoad?: unknown) =>
         text(S.machineSectionOf({ windowDays: 14, sections: { settings: {}, machine: { load: [], gateWait: [], waitAll: spread, gateAll: spread, byConcurrency: [], gateLoad } } }));
-      expect(machine(load)).toContain('suite: x 3 now, x 1 calm; a busy machine, not a slower check.');
+      expect(machine(load)).toContain('suitex 3x 1a busy machine, not a slower check');
       expect(machine({ state: 'error' })).toContain('Could not build the check load');
       expect(machine()).not.toContain('Load, the latest');
     });
@@ -1498,7 +1496,7 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
       expect(asked).toEqual(['stat-section-flow']);
       // With the cost and flow sections drawn, every line of the strip has its link.
       const targets = S.sectionTargets(['cost', 'flow', 'quality', 'machine', 'efficiency'].map((tab) => ({ id: S.statSectionId(tab) })));
-      const lis = all(S.attentionStrip(d, targets), (x) => x.tag === 'li' && !String(x.attr.class ?? '').includes('stat-attention-rest'));
+      const lis = all(S.attentionStrip(d, targets), (x) => x.tag === 'li');
       expect(lis).toHaveLength(4);
       for (const li of lis) expect(all(li, (x) => x.tag === 'button')).toHaveLength(1);
     });
