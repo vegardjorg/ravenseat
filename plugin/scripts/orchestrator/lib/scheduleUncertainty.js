@@ -1,7 +1,7 @@
 // =============================================================
 // scheduleUncertainty.js: how sure the Timeline's plan is (roadmap TIDSLINJE T-C; plans: gantt investigation
-// 2026-11-18, bolk C, section 6 and owner question 6). Pure but for withHistory (no clock of its own); never changes
-// the queue.
+// 2026-11-18, bolk C, section 6 and owner question 6). Pure but for withHistory and archiveNote (no clock of its
+// own); never changes the queue.
 //
 // THE BAND (uncertainty): a Monte Carlo over the measured actual/estimate ratios. One run plays the queue forward with
 // the real simulation (queueSchedule.schedule, so the order, the slots, the limits, depends_on and the night window are
@@ -39,7 +39,7 @@
 // the precision line "about N of 10 steps were done by the end of their band". Pure reading.
 //
 // THE HISTORY (withHistory): both need the finished tasks, and most of them are in the archive, so every caller joins it
-// first. This is the one function here that reads a file.
+// first. Only it and archiveNote read a file here.
 //
 // Used by lib/queueTimeline.js (GET /api/schedule) and cli/schedule.mjs (`ravenseat schedule`). Shown by
 // queue-board/board/timeline.js. Tested in lib/__tests__/scheduleUncertainty.test.ts.
@@ -95,22 +95,28 @@ function runsFor(open) {
 const backtestRuns = (open) => Math.max(BACKTEST.minRuns, Math.min(BACKTEST.runs, Math.floor(BACKTEST.workCap / Math.max(1, open))));
 
 /**
- * The queue with its archived tasks (queueArchive.withArchive), for the ratios and the past days. An archive that cannot
- * be read gives the live queue and `note`, the line the caller shows; a missing one is no error (nothing archived yet).
+ * The line to show when the archive could not be read, else null (a missing one is no error: nothing archived yet).
+ * `joined` is what queueArchive.withArchive made of `queue`: the live queue itself when nothing was joined, and only then
+ * the archive is read again for the reason.
+ */
+function archiveNote(queue, joined, folder) {
+  const error = joined === queue && folder ? QARCH.load(folder).error : null;
+  if (!error) return null;
+  const file = QARCH.archiveFile(folder);
+  return (
+    'The archive of finished tasks could not be read, so the dates and the likely range build only on the tasks still ' +
+    `in the queue (${error.replace(file, path.basename(file))}).`
+  );
+}
+
+/**
+ * The queue with its archived tasks (queueArchive.withArchive), for the ratios and the past days, and archiveNote. An
+ * archive that cannot be read gives the live queue.
  * @returns {{ queue: object, note: string|null }}
  */
 function withHistory(queue, folder) {
   const joined = QARCH.withArchive(queue, folder);
-  // Nothing joined: the archive is missing, empty or broken; only then it is read again for the reason.
-  const error = joined === queue && folder ? QARCH.load(folder).error : null;
-  if (!error) return { queue: joined, note: null };
-  const file = QARCH.archiveFile(folder);
-  return {
-    queue: joined,
-    note:
-      'The archive of finished tasks could not be read, so the dates and the likely range build only on the tasks still ' +
-      `in the queue (${error.replace(file, path.basename(file))}).`,
-  };
+  return { queue: joined, note: archiveNote(queue, joined, folder) };
 }
 
 /**
@@ -473,6 +479,7 @@ module.exports = {
   percentile,
   runsFor,
   backtestRuns,
+  archiveNote,
   withHistory,
   playQueue,
   uncertainty,

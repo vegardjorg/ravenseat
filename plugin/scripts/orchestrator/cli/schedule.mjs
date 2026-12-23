@@ -14,6 +14,7 @@
 import { a, CH, die, FOLDER, L, read, require, TIME_LOG } from './context.mjs';
 import { measureLoad } from './tracks.mjs';
 
+const QARCH = require('./lib/queueArchive.js');
 const SC = require('./lib/queueSchedule.js');
 const UN = require('./lib/scheduleUncertainty.js');
 
@@ -32,7 +33,9 @@ export function cmdSchedule() {
       i += 1;
     } else die(`Unknown argument ${a[i]}. ${USAGE}`, 2);
   }
-  const { queue, note } = UN.withHistory(read(), FOLDER);
+  const live = read();
+  const queue = QARCH.withArchive(live, FOLDER);
+  const note = UN.archiveNote(live, queue, FOLDER);
   const now = Date.now();
   // The quota cap fill would use (queueCapacity.quotaCap). A forecast that fails never stops the command: no cap then.
   let quotaSlots = null;

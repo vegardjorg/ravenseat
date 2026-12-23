@@ -1,3 +1,4 @@
+/* e2e-ok: starts one real board server and runs ravenseat schedule in a temporary folder (the state answer while the backtest is counted, and the command's line on a broken archive), and builds in the real worker thread */
 // =============================================================
 // timelineHistory.test.ts: the Timeline on the whole history (TIMELINE-HISTORY-1; lib/scheduleUncertainty.js withHistory,
 // queue-board/data/statistics.mjs schedulePart, cli/schedule.mjs):
