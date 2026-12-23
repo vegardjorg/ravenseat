@@ -217,6 +217,10 @@ settings --changed` lists one that differs from its default (marked `[tunable]`)
 propose them. Advise only prints the command; a value that weakens a guard still needs your confirmation in `ravenseat
 settings set`. A test caps how many there are.
 
+`projectsGlance.enabled` (default `true`) is set in the file only: `false` turns off **Other projects**, so this project
+writes no summary for your other projects and its board and `ravenseat projects --others` show no list
+([board.md](../board.md#other-projects)).
+
 Settings that are gone (the second step, owner 14.12): these board switches are no longer settings, and what is in
 brackets always applies. A `queue.config.json` that still sets one is never an error: the key is ignored, `ravenseat
 doctor` names it in one INFO line with your value, and `ravenseat settings prune --yes` removes it. `board.mascot`
