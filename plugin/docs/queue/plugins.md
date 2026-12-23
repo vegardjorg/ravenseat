@@ -52,7 +52,7 @@ no change.
 | `category` | no | `notify`, `issues`, `checks`, `setup` or `other` (the default). |
 | `env` | no | The environment variables it reads: `name`, `required` (default false) and `help`. Never put a value here. |
 | `canBlock` | no | `true` when the script reads `--block` and then answers `block`. It is a description, not a limit: a plugin on `before.merge` or `worktree.created` can stop that step with or without it, and the list and `enable` say so. |
-| `needs` | no | The features it cannot work without, as a list of words. A plugin with a word your Ravenseat does not know cannot be turned on. This version knows `events.all`: [watched events](#watched-events). |
+| `needs` | no | The features it cannot work without, as a list of words. A plugin with a word your Ravenseat does not know cannot be turned on. This version knows `["events.all"]`: [watched events](#watched-events). |
 | `wants` | no | The powers it would like: `"approve"` or `{ "power": "approve", "why": "..." }`. See [Powers](#powers). |
 | `board` | no | Reserved: `{ "panels": [], "pages": [] }`. Parts here are never run by this version. |
 
@@ -74,17 +74,20 @@ Ravenseat writes what happens to its time log. A plugin that watches gets the ne
 
 | Group | Names |
 |---|---|
-| `agent.*` | `agent.started`, `agent.finished`, `agent.compacted` |
-| `task.*` | `task.delivered`, `task.fix-round`, `task.triaged`, `task.files-added`, `task.files-granted`, `task.parked`, `task.unstuck`, `task.partial` |
-| `gate.*` | `gate.finished`, `gate.layer`, `gate.base`, `gate.flaky` |
-| `merge.*` | `merge.conflict`, `merge.red`, `merge.culprit`, `merge.batch`, `merge.step` |
-| `push.*`, `ci.*` | `push.finished`, `ci.finished` |
-| `owner.*` | `owner.decision`, `owner.dialog`, `owner.permission` |
-| `guard.*` | `guard.denied`, `guard.asked`, `guard.logged`, `guard.slow` |
-| `machine.*` | `machine.load`, `machine.slept`, `machine.session` |
-| `queue.*` | `queue.started`, `queue.went-idle` |
-| `setting.*` | `setting.changed`, `setting.weakened`, `setting.changed-outside` |
-| `log.*` | every other row, as `log.<its event word>`, such as `log.undone` |
+| `agent.*` | `started`, `finished`, `compacted` |
+| `task.*` | `delivered`, `fix-round`, `triaged`, `files-added`, `files-granted`, `parked`, `unstuck`, `partial` |
+| `gate.*` | `finished`, `layer`, `base`, `flaky` |
+| `merge.*` | `conflict`, `red`, `culprit`, `batch`, `step` |
+| `push.*` | `finished` |
+| `ci.*` | `finished` |
+| `owner.*` | `decision`, `dialog`, `permission` |
+| `guard.*` | `denied`, `asked`, `logged`, `slow` |
+| `machine.*` | `load`, `slept`, `session` |
+| `queue.*` | `started`, `went-idle` |
+| `setting.*` | `changed`, `weakened`, `changed-outside` |
+| `log.*` | every other row, by its event word, such as `undone` |
+
+The full name is the group and the name with a dot between: `gate.finished`, `log.undone`.
 
 A row that has no name yet comes as `log.<word>`. If it gets a name later, a plugin that asked for `log.<word>` still gets it.
 

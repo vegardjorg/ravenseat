@@ -86,7 +86,10 @@ describe('names, groups and the star', () => {
 
   it('plugins.md lists every public name and every group', () => {
     const doc = fs.readFileSync(path.join(__dirname, '../../../../plugin/docs/queue/plugins.md'), 'utf8');
-    for (const n of [...Object.values(PE.PUBLIC), ...PE.GROUPS.map((g: string) => `${g}.*`)]) expect(doc, n as string).toContain(`\`${n}\``);
+    // One table row per group: | `gate.*` | `finished`, ... |
+    const rowOf = (g: string) => doc.split(/\r?\n/).find((l) => l.startsWith(`| \`${g}.*\` |`)) ?? '';
+    for (const g of PE.GROUPS) expect(rowOf(g), g).not.toBe('');
+    for (const n of Object.values(PE.PUBLIC) as string[]) expect(rowOf(n.split('.')[0]), n).toContain(`\`${n.slice(n.indexOf('.') + 1)}\``);
     for (const f of Object.keys(PE.V1_FIELDS)) expect(doc, f).toContain(`\`${f.replace('events.', '')}\``);
     expect(doc).toContain('can be written by any agent');
   });
