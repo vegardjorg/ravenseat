@@ -7,6 +7,12 @@
 // not tested (something is missing, no tests, the time limit) is a note in both cases.
 //   PLAYWRIGHT_CHECK_SEC   the time limit in seconds (default 300, at most 570). The merge waits this long, so keep the
 //                          run short, and keep "timeoutSec" in the hook's entry above it (enable sets 600).
+//   PLAYWRIGHT_CHECK_ENV   names of variables your tests need although they look like secrets, with commas between, such as
+//                          TEST_USER_PASSWORD,STRIPE_TEST_KEY.
+//
+// THE TESTS DO NOT GET YOUR SECRETS. They are code the task wrote, so they run with the same cleaned environment as the gate
+// commands: no tokens, cloud keys or passwords, and nothing that points to the queue's data. This is no sandbox: the tests
+// still run as you, and can read your files.
 // CI=1 is set for the run unless you have set CI, so the usual `reuseExistingServer: !process.env.CI` starts a server of its
 // own and never tests a server you have running from another folder.
 //
@@ -20,6 +26,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ENV_LIMIT = 'PLAYWRIGHT_CHECK_SEC';
+const ENV_KEEP = 'PLAYWRIGHT_CHECK_ENV';
 const DEFAULT_SEC = 300;
 const MAX_SEC = 570;
 const SHOWN = 4;
@@ -28,7 +35,87 @@ const WINDOWS = process.platform === 'win32';
 const CLIS = ['node_modules/@playwright/test/cli.js', 'node_modules/playwright/cli.js'];
 const CONFIGS = ['ts', 'js', 'mts', 'mjs', 'cts', 'cjs'].map((ext) => `playwright.config.${ext}`);
 const NO_BROWSER = /Executable doesn't exist|playwright install|missing dependencies to run browsers/i;
-const NO_TESTS = /no tests found/i;
+const NO_TESTS = /^(error: )?no tests found/i;
+
+// From here to the end of dropReason: a copy of lib/gateEnv.js, since a hook imports nothing from Ravenseat. A test compares them.
+/** Never dropped (upper case; Windows names are compared without case). */
+const KEEP = new Set([
+  'PATH', 'PATHEXT', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'USER', 'USERNAME', 'LOGNAME', 'SHELL',
+  'TEMP', 'TMP', 'TMPDIR', 'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC', 'APPDATA', 'LOCALAPPDATA',
+  'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)', 'PROGRAMW6432', 'COMMONPROGRAMFILES', 'COMMONPROGRAMFILES(X86)',
+  'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'OS', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM', 'TZ', 'CI',
+  'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME', 'XDG_RUNTIME_DIR', 'FORCE_COLOR', 'NO_COLOR',
+]);
+
+/** The role marker for a track (plans/client-adapter-plan.md point 4): kept, it only restricts the child further. */
+const QUEUE_KEEP = new Set(['QUEUE_AGENT_ROLE', 'QUEUE_ATTEMPT']);
+
+/** Variables that point to the project root (and so to the data folder). */
+const LOCATION_NAMES = new Set(['RAVENSEAT_PROJECT_DIR', 'CLAUDE_PROJECT_DIR']);
+
+/** The variables that name a plugin and its command line (lib/userHooks.js chainEnv). */
+const PLUGIN_NAMES = new Set(['RAVENSEAT_PLUGIN', 'RAVENSEAT_PLUGIN_COUNTED', 'RAVENSEAT_PLUGIN_DIR', 'RAVENSEAT_CLI']);
+
+/** Known secret names that the generic shapes below do not catch. */
+const SECRET_NAMES = new Set([
+  'GITHUB_TOKEN', 'GH_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITLAB_TOKEN', 'NPM_TOKEN', 'NODE_AUTH_TOKEN',
+  'SSH_AUTH_SOCK', 'SSH_ASKPASS', 'GIT_ASKPASS', 'SUDO_ASKPASS', 'GOOGLE_APPLICATION_CREDENTIALS',
+  'HF_TOKEN', 'HUGGING_FACE_HUB_TOKEN', 'DOCKER_AUTH_CONFIG', 'KUBECONFIG',
+]);
+
+/** Providers whose every variable is dropped (cloud accounts and model APIs). */
+const SECRET_PREFIXES = [
+  'AWS_', 'AZURE_', 'ARM_', 'GOOGLE_', 'GCLOUD_', 'GCP_', 'CLOUDSDK_', 'ANTHROPIC_', 'OPENAI_', 'GEMINI_',
+  'MISTRAL_', 'COHERE_', 'GROQ_', 'DIGITALOCEAN_', 'HEROKU_', 'VERCEL_', 'NETLIFY_', 'CLOUDFLARE_',
+  'SUPABASE_', 'STRIPE_', 'TWILIO_', 'SENTRY_AUTH', 'SLACK_', 'DOPPLER_', 'VAULT_',
+];
+
+/** Generic secret shapes in a name (upper case). */
+const SECRET_SHAPES = [
+  /(^|_)TOKEN$/,
+  /(^|_)SECRET($|_)/,
+  /(^|_)PASSWORD$/,
+  /(^|_)PASSWD$/,
+  /(^|_)API_?KEY$/,
+  /(^|_)ACCESS_KEY(_ID)?$/,
+  /(^|_)PRIVATE_KEY$/,
+  /(^|_)CREDENTIALS?$/,
+  /AUTHTOKEN/,
+  /AUTH_TOKEN/,
+];
+
+/** Why `name` (with `value`) is dropped, or null when it is kept. Pure. */
+function dropReason(name, value, { storePaths = [], windows = false } = {}) {
+  const upper = String(name).toUpperCase();
+  if (KEEP.has(upper)) return null;
+  if (upper.startsWith('QUEUE_') && !QUEUE_KEEP.has(upper)) return 'queue location';
+  if (LOCATION_NAMES.has(upper)) return 'queue location';
+  if (PLUGIN_NAMES.has(upper)) return 'plugin';
+  const norm = (s) => {
+    const t = String(s ?? '').split('\\').join('/');
+    return windows ? t.toLowerCase() : t;
+  };
+  const v = norm(value);
+  if (storePaths.some((p) => p && v.includes(norm(p)))) return 'points to the evidence store';
+  if (SECRET_NAMES.has(upper)) return 'secret';
+  if (SECRET_PREFIXES.some((p) => upper.startsWith(p))) return 'secret';
+  if (SECRET_SHAPES.some((r) => r.test(upper))) return 'secret';
+  return null;
+}
+
+/**
+ * The environment the tests get: the one of a gate command. ENV_KEEP brings back what looks like a secret, never what points
+ * to the queue. root: the project's.
+ */
+export function testEnv(env, root) {
+  const keep = new Set(String(env[ENV_KEEP] ?? '').toUpperCase().split(/[\s,]+/));
+  const stores = [env.QUEUE_FOLDER, '.queue'].filter(Boolean).map((p) => path.resolve(root, p)).filter((p) => p !== path.resolve(root));
+  const stays = ([name, value]) => {
+    const why = value === undefined ? 'unset' : dropReason(name, value, { storePaths: stores, windows: WINDOWS });
+    return why === null || (why === 'secret' && keep.has(name.toUpperCase()));
+  };
+  return { ...Object.fromEntries(Object.entries(env).filter(stays)), FORCE_COLOR: '0' };
+}
 
 /** The time limit in seconds; a bad number counts as unset. */
 export function limitFrom(env = {}) {
@@ -54,7 +141,10 @@ const line = (text, max = 160) =>
     .trim()
     .slice(0, max);
 
-/** What Playwright's JSON report says: { failed: [{ name, error }], errors, passed, skipped }. */
+/** The text of one error in the report; a thrown value that is no Error has `value`. */
+const errorText = (e) => line(e?.message ?? e?.value ?? e, 2000);
+
+/** What Playwright's JSON report says: { failed: [{ name, errors }], errors, passed, skipped }. */
 export function readReport(report) {
   const failed = [];
   const walk = (suite) => {
@@ -63,13 +153,13 @@ export function readReport(report) {
         if (t.status === 'unexpected')
           failed.push({
             name: `${spec.file}:${spec.line} ${spec.title}${t.projectName ? ` (${t.projectName})` : ''}`,
-            error: (t.results ?? []).flatMap((r) => [r.error, ...(r.errors ?? [])]).map((e) => e?.message ?? '').join('\n'),
+            errors: (t.results ?? []).flatMap((r) => [r.error, ...(r.errors ?? [])]).filter(Boolean).map(errorText),
           });
     for (const s of suite.suites ?? []) walk(s);
   };
   for (const s of report?.suites ?? []) walk(s);
   const count = (key) => Number(report?.stats?.[key]) || 0;
-  return { failed, errors: (report?.errors ?? []).map((e) => String(e?.message ?? e)), passed: count('expected') + count('flaky'), skipped: count('skipped') };
+  return { failed, errors: (report?.errors ?? []).map(errorText), passed: count('expected') + count('flaky'), skipped: count('skipped') };
 }
 
 /**
@@ -83,15 +173,16 @@ export function answerFor(r, { block = false } = {}) {
   if (r.timedOut) return note(`stopped after ${r.limitSec} s with everything it started, so the tests have no result. ${ENV_LIMIT} sets the limit (at most ${MAX_SEC})`);
   if (r.error) return note(`could not start: ${line(r.error)}`);
   const { failed, errors, passed, skipped } = readReport(r.report);
-  const said = [...errors, ...(r.report ? [] : [r.tail ?? ''])].join('\n');
-  const noBrowser = failed.length ? failed.every((f) => NO_BROWSER.test(f.error)) : NO_BROWSER.test(said);
+  // "Not tested" only when every error in the report says so: one other error is a broken run. Output without a report never is.
+  const every = (list, kind) => list.length > 0 && list.every((e) => kind.test(e));
+  const noBrowser = failed.every((f) => f.errors.length) && every([...failed.flatMap((f) => f.errors), ...errors], NO_BROWSER);
   if (noBrowser) return note('nothing tested: the browsers of Playwright are not installed. Run: npx playwright install');
   if (failed.length) {
     const more = failed.length > SHOWN ? ` and ${failed.length - SHOWN} more` : '';
     return bad(`${failed.length} failed: ${failed.slice(0, SHOWN).map((f) => line(f.name, 55)).join('; ')}${more}`);
   }
-  if (NO_TESTS.test(said)) return note('nothing tested: Playwright found no tests');
-  if (r.code !== 0) return bad(`the run failed (exit ${r.code}): ${line(said) || 'no reason given'}`);
+  if (every(errors, NO_TESTS)) return note('nothing tested: Playwright found no tests');
+  if (r.code !== 0) return bad(`the run failed (exit ${r.code}): ${line(r.report ? errors.join(' ') : r.tail) || 'no reason given'}`);
   if (!r.report) return note('the run ended without a report, so the tests have no result');
   return note(passed ? `${passed} passed${skipped ? `, ${skipped} skipped` : ''}` : `nothing tested: ${skipped} skipped`);
 }
@@ -205,7 +296,7 @@ export async function run({ input, block = false, env = process.env, git = gitTe
     temp = fs.mkdtempSync(path.join(os.tmpdir(), 'playwright-check-'));
     const reportFile = path.join(temp, 'report.json');
     const limitSec = limitFrom(env);
-    const runEnv = { ...env, CI: env.CI ?? '1', PLAYWRIGHT_JSON_OUTPUT_NAME: reportFile };
+    const runEnv = { ...testEnv(env, e.projectRoot || cwd), CI: env.CI ?? '1', PLAYWRIGHT_JSON_OUTPUT_NAME: reportFile };
     delete runEnv.PLAYWRIGHT_JSON_OUTPUT_FILE;
     delete runEnv.PLAYWRIGHT_JSON_OUTPUT_DIR;
     // Results and report go to a temp folder, so the worktree stays clean.

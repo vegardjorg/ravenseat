@@ -210,7 +210,10 @@ const SAMPLES = Object.freeze(
       purpose: "runs the project's own Playwright tests in the task's worktree and notes the failed ones; the merge waits for the run",
       blockable: true,
       timeoutSec: 600,
-      env: [maybe('PLAYWRIGHT_CHECK_SEC', 'the time limit of the run in seconds (default 300, at most 570)')],
+      env: [
+        maybe('PLAYWRIGHT_CHECK_SEC', 'the time limit of the run in seconds (default 300, at most 570)'),
+        maybe('PLAYWRIGHT_CHECK_ENV', 'names of variables your tests need although they look like secrets, with commas between'),
+      ],
     },
   ].map((s) =>
     Object.freeze({

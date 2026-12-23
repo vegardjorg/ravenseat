@@ -3,7 +3,7 @@
 // the `look` action of POST /api/plugin). The dialog shows it: boardPlugins.test.ts.
 //
 // Locks: (1) a folder counts what an add would copy; (2) a GitHub link counts the files under the plugin's folder at the
-// commit that was shown, with one GET; (3) a list that fails, is cut short, is too long or is no list gives null, and the
+// commit that was shown, with one GET; (3) a list that fails, moves, is cut short, is too long, is no list or has no file of the plugin gives null, and the
 // look goes on. The network is a stand-in; no process.
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
@@ -75,6 +75,7 @@ describe('the number of files in the look', () => {
         throw new Error('no network');
       },
       refused: () => new Response('{}', { status: 403 }),
+      moved: () => new Response(null, { status: 302, headers: { location: 'https://example.com/' } }),
       'cut short': list([blob('index.mjs')], { truncated: true }),
       'too long': () => new Response(' '.repeat(8 * 1024 * 1024 + 1)),
       'not JSON': () => new Response('<html>'),
@@ -85,5 +86,10 @@ describe('the number of files in the look', () => {
       expect(answer, name).toMatchObject({ ok: true, name: 'my-plugin', commit: SHA, fileCount: null });
       expect(trees, name).toHaveLength(1);
     }
+  });
+
+  it('a list with no file under the plugin folder is unknown, not 0', async () => {
+    const { answer } = await lookAt('https://github.com/acme/plugins/tree/main/mine', list([blob('README.md'), blob('mine-too/x.mjs')]));
+    expect(answer).toMatchObject({ ok: true, fileCount: null });
   });
 });

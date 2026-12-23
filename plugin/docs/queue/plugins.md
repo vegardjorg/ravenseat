@@ -61,7 +61,7 @@ a default.
 | `migration-safety` | `before.merge` | names added `DROP TABLE`, `DROP COLUMN`, `TRUNCATE` and `ALTER ... DROP` in `.sql` files and migration folders | none | yes |
 | `commitlint` | `before.merge` | names commit subjects on the branch that do not follow Conventional Commits | none | yes |
 | `bundle-size` | `before.merge` | says when a built bundle is over its size limit or has grown too much | `BUNDLE_PATH`, `BUNDLE_MAX_KB`, `BUNDLE_MAX_GROWTH_PCT` (all optional) | yes |
-| `playwright-check` | `before.merge` | runs your project's own Playwright tests in the task's worktree and names the failed ones, see [below](#playwright-tests-before-the-merge) | `PLAYWRIGHT_CHECK_SEC` (optional) | yes |
+| `playwright-check` | `before.merge` | runs your project's own Playwright tests in the task's worktree and names the failed ones, see [below](#playwright-tests-before-the-merge) | `PLAYWRIGHT_CHECK_SEC`, `PLAYWRIGHT_CHECK_ENV` (both optional) | yes |
 | `auto-approve-rules` | `before.merge` | approves small class K tasks that change only docs or tests. Needs `"may": ["approve"]`, which you add yourself | none | no |
 | `bootstrap-codegen` | `worktree.created` | runs `prisma generate`, `drizzle-kit generate`, `graphql-codegen` or an `openapi` script, only when package.json or the lockfile shows that tool | none | no |
 | `direnv-allow` | `worktree.created` | runs `direnv allow` in a new worktree with an `.envrc`, when direnv is installed | none | no |
@@ -85,10 +85,13 @@ One with `--block` answers a note, and the merge goes on. Turned on with `--bloc
   merge goes on.
 - A failed run is a note with the names of the failed tests. With `--block` it stops the merge. This also counts for a run that
   breaks before a test, such as a dev server that does not start. What was not tested, because something is missing or the time
-  ran out, never stops it.
+  ran out, never stops it. When the report also has another error, the run counts as failed.
 - **The merge waits for the run**, 5 minutes at most. `PLAYWRIGHT_CHECK_SEC` sets another limit, up to 570. Keep `timeoutSec` in
   the entry above it; `enable` writes 600.
 - At the limit, and when the hook itself is stopped, Playwright, its browsers and the dev server it started are ended too.
+- **The tests do not get your secrets.** They are code the task wrote, so they run with the same cleaned environment as the gate
+  commands: without tokens, cloud keys and passwords, and without what points to the queue's data. When a test needs one, name
+  it: `PLAYWRIGHT_CHECK_ENV=TEST_USER_PASSWORD,STRIPE_TEST_KEY`. This is no sandbox: the tests run as you and can read your files.
 - It sets `CI=1` when you have not set `CI`. The usual `reuseExistingServer: !process.env.CI` then starts a new server, and
   does not test the one you have running from another folder. If that one holds the port, the run fails and says so.
 
