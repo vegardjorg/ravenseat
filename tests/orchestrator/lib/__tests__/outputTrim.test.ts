@@ -173,6 +173,33 @@ describe("npm's update notice", () => {
   });
 });
 
+// OUTPUT-REPEAT-1: one smoke test of scripts/friction-open.mjs --hook as a process (stdin, --root, the record file). It
+// lives here because the number of E2E test files is capped; the rules are in scripts/__tests__/friction-open.test.ts.
+describe('the friction hook as a process', () => {
+  it('shows the list to the main session once; a helper agent or a grep gets nothing and leaves the record alone', () => {
+    const root = tempDir('friction-hook-');
+    const record = path.join(root, 'plans', '.friction-shown.json');
+    fs.mkdirSync(path.dirname(record));
+    fs.writeFileSync(path.join(root, 'plans', 'friction-log.md'), '| FR-2 | 05.12.2025 | An open row | cause | USER | open |\n');
+    const script = path.resolve(__dirname, '..', '..', '..', '..', 'scripts', 'friction-open.mjs');
+    const hook = (command: string, more: object = {}) => {
+      const r = spawnSync(process.execPath, [script, '--root', root, '--hook'], {
+        encoding: 'utf8',
+        input: JSON.stringify({ session_id: 's1', tool_name: 'Bash', tool_input: { command }, ...more }),
+        windowsHide: true,
+      });
+      expect(r.status, r.stderr).toBe(0);
+      return r.stdout;
+    };
+    expect(hook('ravenseat pulse-check', { agent_id: 'agent-1' })).toBe('');
+    expect(hook('grep -rn pulse-check docs')).toBe('');
+    expect(fs.existsSync(record)).toBe(false);
+    expect(JSON.parse(hook('ravenseat pulse-check')).hookSpecificOutput.additionalContext).toContain('FRICTION NO TASK: FR-2');
+    expect(JSON.parse(fs.readFileSync(record, 'utf8')).lines).toEqual(['FRICTION NO TASK: FR-2 An open row']);
+    expect(hook('ravenseat pulse-check')).toBe('');
+  });
+});
+
 describe('when unsure, the line stays', () => {
   it('no FAIL header: every console block is kept (a crash before the report)', () => {
     const text = 'stdout | x.test.ts > a\nhello\n\nError: Cannot find module "y"\n    at load (z.js:1:1)\n';
