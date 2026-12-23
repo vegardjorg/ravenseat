@@ -612,10 +612,11 @@ function ownerTouched(o, queue) {
       (Array.isArray(e.changes) ? e.changes : []).some((c) => c?.id === o.id),
   );
   const qa = o.qa_status === 'deviation' || (typeof o.qa_note === 'string' && !!o.qa_note);
-  // The fix-round cap question <id>.fixcap<N> (lib/doneCheck.js; the id may be cut to fit 40 characters).
+  // The fix-round cap question <id>.fixcap<N> (lib/doneCheck.js capQuestionId): the whole id, cut only when the question
+  // id would pass 40 characters. So T-1.fixcap3 is never about T-10.
   const isCap = (q) => {
-    const m = /^(.+)\.fixcap\d+(?:\.\d+)?$/.exec(String(q));
-    return !!m && String(o.id).startsWith(m[1]);
+    const m = /^(.+)(\.fixcap\d+(?:\.\d+)?)$/.exec(String(q));
+    return !!m && String(o.id).slice(0, 40 - m[2].length) === m[1];
   };
   const cap =
     (Array.isArray(queue?.resolved) ? queue.resolved : []).some(isCap) || Object.keys(queue?.resolutions ?? {}).some(isCap);
@@ -733,12 +734,13 @@ const WAIT_MIN_S = 1;
 const secondsText = (s) => (s < 100 ? `${Math.round(s)} s` : s < 3600 ? `${Math.round(s / 60)} min` : `${round1(s / 3600)} h`);
 
 /**
- * The "Gates run twice" figures in [from, to) (see above).
+ * The "Gates run twice" figures in [from, to) (see above). `merges` counts the merges the base gate checked; `baseGateOn`
+ * is the setting now (baseHealth.baseGateSetup().enabled; null = not known). `base_gate_off`: it is off and checked none.
  * @returns {{ merges: number, skipped: number, ran_again: number, extra_s: number, skip_pct: number|null,
- *   before_merge: number, wait: { runs: number, waited: number, total_s: number, max_s: number|null }, text: string,
- *   meaning: string }}
+ *   before_merge: number, base_gate_off: boolean,
+ *   wait: { runs: number, waited: number, total_s: number, max_s: number|null }, text: string, meaning: string }}
  */
-function gatesTwice(rows, { from, to }) {
+function gatesTwice(rows, { from, to, baseGateOn = null }) {
   const verdicts = rowsOf(rows, 'baseGate', from, to);
   const gateRuns = rowsOf(rows, 'gate', from, to);
   const merges = verdicts.filter((r) => !NOT_AFTER_MERGE.test(String(r.note ?? '')));
@@ -755,10 +757,13 @@ function gatesTwice(rows, { from, to }) {
     total_s: round1(waits.reduce((a, b) => a + b, 0)),
     max_s: waits.length ? Math.max(...waits) : null,
   };
+  const off = !merges.length && baseGateOn === false;
   const head = merges.length
     ? `${again.length} of ${merges.length} merge${merges.length === 1 ? '' : 's'} ran the gates again on the merge commit` +
       `${again.length && extra ? ` (${secondsText(extra)} in all)` : ''}; the skip rule reused the track's green run for ${skipped}.`
-    : 'No merge in the window yet.';
+    : off
+      ? 'The base gate is off, so no merge is checked again.'
+      : 'No merges checked yet in the window.';
   const queue = wait.runs
     ? `Gate queue: ${wait.waited} of ${wait.runs} run${wait.runs === 1 ? '' : 's'} waited for a slot` +
       (wait.waited ? `, ${secondsText(wait.total_s)} in all, longest ${secondsText(wait.max_s)}.` : '.')
@@ -770,6 +775,7 @@ function gatesTwice(rows, { from, to }) {
     extra_s: extra,
     skip_pct: merges.length ? round1((skipped / merges.length) * 100) : null,
     before_merge: before,
+    base_gate_off: off,
     wait,
     text: `${head} ${queue}`,
     meaning:
@@ -788,10 +794,11 @@ function gatesTwice(rows, { from, to }) {
  *   pushes: the push rows (deduplicated on tip + time), the merged tasks and commits per push,
  *   triage: the verdicts by word,
  *   rightFirstTime, autonomy, reviewers, inflow: the quality figures (see the header).
- * @param {{ from: number, to: number, plans?: object|null, reviewerTypes?: string[]|null }} window  plans = the plan
- *   register (for the findings' causes), reviewerTypes = queueLogic.REVIEWER_TYPES
+ * @param {{ from: number, to: number, plans?: object|null, reviewerTypes?: string[]|null, baseGateOn?: boolean|null }} window  plans = the plan
+ *   register (for the findings' causes), reviewerTypes = queueLogic.REVIEWER_TYPES, baseGateOn = is the base gate on now
+ *   (null = not known; gatesTwice)
  */
-function flowStatistics(queue, rows, { from, to, plans = null, reviewerTypes = null, revertedCommits = new Set() }) {
+function flowStatistics(queue, rows, { from, to, plans = null, reviewerTypes = null, revertedCommits = new Set(), baseGateOn = null }) {
   const weeks = Math.max(1 / 7, (to - from) / (7 * DAY_MS));
   const inWindow = (t) => Number.isFinite(t) && t >= from && t < to;
   const tasks = (queue?.tasks ?? []).filter((o) => o && o.external !== true);
@@ -867,7 +874,7 @@ function flowStatistics(queue, rows, { from, to, plans = null, reviewerTypes = n
     // The flaky check (cli/baseHealth.mjs): base gate commands that were red, then green on a rerun on the same sha.
     flakyGates: { count: Object.values(flakyCommands).reduce((x, y) => x + y, 0), commands: flakyCommands },
     // CI-1: the skip rule's hits against the gates that ran again after a merge, and the gate queue wait.
-    gatesTwice: gatesTwice(rows, { from, to }),
+    gatesTwice: gatesTwice(rows, { from, to, baseGateOn }),
     triage,
     // The quality figures (see the header).
     rightFirstTime: rft,

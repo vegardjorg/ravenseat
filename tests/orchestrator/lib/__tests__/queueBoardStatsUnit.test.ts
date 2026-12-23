@@ -18,6 +18,7 @@
 // =============================================================
 import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -1419,6 +1420,14 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
       expect(text(tab)).toContain('Flaky files: a.test.ts (3)');
       expect(text(tab)).not.toMatch(/Never red in|The long sentence/);
       expect(all(tab, (x) => x.attr['data-toggletip-id'] != null).map((x) => x.attr['data-toggletip-id'])).toEqual(['stat.qa.checks']);
+    });
+
+    it('EVENTS-HONEST-1: with the base gate off the page says so; on with no merge checked there is no line', () => {
+      const ES = createRequire(import.meta.url)('../../../../plugin/scripts/orchestrator/lib/eventStatistics.js');
+      const page = (baseGateOn: boolean) =>
+        text(card(quality({ quality: catches(), flow: { ...reviewers(3, 6), gatesTwice: ES.flowStatistics({ tasks: [] }, [], { from: 0, to: 1, baseGateOn }).gatesTwice } }), CHECKS));
+      expect(page(false)).toContain('Checks run twice: the base gate is off');
+      expect(page(true)).not.toContain('Checks run twice');
     });
 
     it('the check load is gone from Quality and drawn on Machine and health, from the machine part', () => {
