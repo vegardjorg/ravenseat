@@ -589,13 +589,13 @@ describe('ravenseat settings advise (read only)', () => {
     const r = await ravenseat(['settings', 'advise']);
     expect(r.code, r.err).toBe(0);
     expect(r.out).toContain('Claude Code setting(s) to offer (accept-only; skip is fine)');
-    expect(r.out).toMatch(/Offer: "subagentPromptCacheTtl": "1h" in .*, because /);
+    expect(r.out).toMatch(/Offer: "subagentPromptCacheTtl": "5m" in .*, because /);
     expect(r.out).not.toContain('Offer: "cleanupPeriodDays"');
     const j = await ravenseat(['settings', 'advise', '--json']);
     expect(j.code, j.err).toBe(0);
     const json = JSON.parse(j.out);
     expect(json.offers.map((o: { key: string }) => o.key)).toEqual(['subagentPromptCacheTtl']);
-    expect(json.offers[0]).toMatchObject({ suggest: '1h', suggestText: '"subagentPromptCacheTtl": "1h"' });
+    expect(json.offers[0]).toMatchObject({ suggest: '5m', suggestText: '"subagentPromptCacheTtl": "5m"' });
     expect(json.facts).toMatchObject({ freeMemGb: null, cpuBusyPct: null, otherProcesses: [] });
     expect(snapshot()).toEqual(before);
   });

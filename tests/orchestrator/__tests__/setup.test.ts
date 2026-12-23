@@ -978,6 +978,14 @@ describe('setup.mjs --settings local and --claude-md local', () => {
     expect(JSON.parse(readFileSync(shared(), 'utf8')).autoCompactWindow).toBeDefined();
   });
 
+  it('--settings writes a 5 minute subagent cache, and keeps the value an install already has', () => {
+    setupProject({ target, settings: true });
+    expect(JSON.parse(readFileSync(shared(), 'utf8')).subagentPromptCacheTtl).toBe('5m');
+    writeFileSync(shared(), JSON.stringify({ subagentPromptCacheTtl: '1h' }));
+    setupProject({ target, settings: true });
+    expect(JSON.parse(readFileSync(shared(), 'utf8')).subagentPromptCacheTtl).toBe('1h');
+  });
+
   // IN-13 #2: plain --settings respects a local choice: the values already in settings.local.json, or local chosen in an
   // earlier setup (the record), keep it out of the committed settings.json, and the output names the file used.
   const record = () => join(target, 'scripts', '.queue', 'setup.json');

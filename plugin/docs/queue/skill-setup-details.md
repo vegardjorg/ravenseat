@@ -39,7 +39,7 @@ ask them in a first setup unless the user picked full mode.
 Show the plan first: `ravenseat setup --dry`. Then ASK the user two things in one question:
 - may it add the line `@CLAUDE.queue.md` to `CLAUDE.md` (the queue's rules for Claude: batch push, pathspec commits,
   worktree rules)?
-- may it add the recommended settings to `.claude/settings.json` (it lists them: a 1 hour prompt cache for subagents,
+- may it add the recommended settings to `.claude/settings.json` (it lists them: a 5 minute prompt cache for subagents,
   compaction at 300k context, worktrees from HEAD)? A plugin cannot set these itself, and they apply to the whole
   project. Recommend yes to both: without the line Claude does not know the queue's rules, and without the settings
   sessions can cost more and worktrees may not start from HEAD; a no leaves the files as they are.

@@ -3,7 +3,7 @@
   "worktree": {
     "baseRef": "head"
   },
-  "subagentPromptCacheTtl": "1h",
+  "subagentPromptCacheTtl": "5m",
   "autoCompactWindow": 300000,
   "_env": "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1: a track or reviewer cannot start subagents of its own (hardening against prompt injection; only the orchestrator starts agents). The plugin's hooks.json has no env field, so this is set through project settings (setup --settings).",
   "env": {

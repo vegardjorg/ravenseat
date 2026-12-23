@@ -27,7 +27,7 @@ Run `ravenseat settings advise --json`. It only reads. The answer:
   `gateQueue.slots` advice is a reading of this moment (free memory, CPU, what else was running, recent gate times):
   say so when you ask, and keep is a fine answer when the machine is busier or quieter than usual;
 - `offers[]`: Claude Code settings no settings file sets yet (`cleanupPeriodDays` 365, `subagentPromptCacheTtl`
-  1h), each with `key`, `file`, `suggestText`, `because`, `line` and `edit` (step 2b). Missing or empty: skip 2b.
+  5m), each with `key`, `file`, `suggestText`, `because`, `line` and `edit` (step 2b). Missing or empty: skip 2b.
 
 No differences and no offers: say "Your settings fit this machine and project." in one line and stop. With a number in
 the argument, take only that many differences from the top.
