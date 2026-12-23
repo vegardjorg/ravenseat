@@ -1,15 +1,108 @@
 # Ravenseat plugins
 
-A Ravenseat plugin is a [user hook](user-hooks.md) in its own folder, with a small file that says what it is. It is not a
-Claude Code plugin. What the script gets on stdin and may answer is the same as for any hook: see
-[User hooks](user-hooks.md#the-contract-ravenseathookv1). A single-file hook with an entry in `queue.config.json` needs
-no change.
+A Ravenseat plugin is a small script that runs when something happens in your queue: a message when a task is merged, a check
+before a merge, a setup step in a new worktree. It is not a Claude Code plugin.
+
+**A plugin runs on your machine with your rights, your environment and your tokens.** Read one from someone else before you
+turn it on.
+
+## Start here
+
+Use the **Plugins** tab on the board, or the commands below.
+
+**Turn one on that ships with Ravenseat.** Pick one from [the catalog](#the-catalog):
+
+```
+ravenseat plugins enable diff-hygiene
+ravenseat plugins test diff-hygiene
+```
+
+`enable` copies the script to `.ravenseat/hooks/` and turns it on. `test` runs it once, so you see what it answers.
+`ravenseat plugins disable diff-hygiene` turns it off again.
+
+**Add one from a link.** You see what it is and what it asks for before its code is fetched. See [Add a plugin](#add-a-plugin):
+
+```
+ravenseat plugins add https://github.com/acme/slack-merged
+```
+
+**Make your own.** You get a folder with a script that works, and a text you can give Claude. See
+[Make a plugin](#make-a-plugin):
+
+```
+ravenseat plugins new deploy-note --event after.merge --want "Post the task's title to our deploy channel"
+```
+
+## What a plugin can and cannot do
+
+| It can | How |
+|---|---|
+| run at one of seven points, such as after a merge | [the direct events](user-hooks.md#the-events) |
+| follow what happens in the queue | [watched events](#watched-events) |
+| add a note, or stop a merge or the start of a track | [the contract](user-hooks.md#the-contract-ravenseathookv1) |
+| add its own `ravenseat` commands | [plugin commands](#plugin-commands) |
+| change the queue, when you give it the power | [powers](#powers) and [acting back](#acting-back) |
+
+It cannot turn itself on, give itself a power, update itself, or add or turn on another plugin with Ravenseat's commands. It
+cannot add pages or panels to the board yet.
+
+These limits are about what Ravenseat does with its answers and commands. They do not lock the script in: it is a program on your
+machine, and can read and change what you can.
+
+## The catalog
+
+These ship with Ravenseat. Turn one on with `ravenseat plugins enable <name>`; see
+[Enable a sample](user-hooks.md#enable-a-sample). Set the environment variables where the queue runs. One marked "optional" has
+a default.
+
+| Plugin | Event | What it does | Environment | `--block` |
+|---|---|---|---|---|
+| `diff-hygiene` | `before.merge` | names added `DO NOT MERGE`, `debugger`, focused tests (`.only(`) and `console.log` outside test files, as file:line | none | yes |
+| `migration-safety` | `before.merge` | names added `DROP TABLE`, `DROP COLUMN`, `TRUNCATE` and `ALTER ... DROP` in `.sql` files and migration folders | none | yes |
+| `commitlint` | `before.merge` | names commit subjects on the branch that do not follow Conventional Commits | none | yes |
+| `bundle-size` | `before.merge` | says when a built bundle is over its size limit or has grown too much | `BUNDLE_PATH`, `BUNDLE_MAX_KB`, `BUNDLE_MAX_GROWTH_PCT` (all optional) | yes |
+| `playwright-check` | `before.merge` | runs your project's own Playwright tests in the task's worktree and names the failed ones, see [below](#playwright-tests-before-the-merge) | `PLAYWRIGHT_CHECK_SEC` (optional) | yes |
+| `auto-approve-rules` | `before.merge` | approves small class K tasks that change only docs or tests. Needs `"may": ["approve"]`, which you add yourself | none | no |
+| `bootstrap-codegen` | `worktree.created` | runs `prisma generate`, `drizzle-kit generate`, `graphql-codegen` or an `openapi` script, only when package.json or the lockfile shows that tool | none | no |
+| `direnv-allow` | `worktree.created` | runs `direnv allow` in a new worktree with an `.envrc`, when direnv is installed | none | no |
+| `sqlite-test-clone` | `worktree.created` | copies a SQLite test database into the new worktree | `SQLITE_TEST_DB` | no |
+| `standup-note` | `after.merge` | adds each merged task's id and title to a daily Markdown note | `STANDUP_DIR` (optional) | no |
+| `ntfy-owner-needed` | `owner.needed` | a phone ping through ntfy: how many questions wait on you | `NTFY_TOPIC` | no |
+| `notify-discord` | `owner.needed` | a Discord message: how many questions wait on you | `DISCORD_WEBHOOK_URL` | no |
+| `notify-sound` | `owner.needed`, `queue.idle` | a short sound when questions wait or the queue is idle. No network | none | no |
+| `slack-queue-idle` | `queue.idle` | a Slack message: the queue has nothing active or startable | `SLACK_WEBHOOK_URL` | no |
+| `linear-sync` | `task.added`, `after.merge`, `after.push` | makes or links a Linear issue per task, moves it to done on merge and comments the pushed commit | `LINEAR_API_KEY`, `LINEAR_TEAM_ID` (optional) | no |
+| `jira-sync` | `task.added`, `after.merge`, `after.push` | the same for Jira | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_PROJECT`, `JIRA_ISSUE_TYPE` (optional) | no |
+
+One with `--block` answers a note, and the merge goes on. Turned on with `--block`, it stops the merge instead.
+
+### Playwright tests before the merge
+
+`ravenseat plugins enable playwright-check` runs `playwright test` in the task's worktree before each merge.
+
+- It needs Playwright in the project (`npm install -D @playwright/test`), a `playwright.config` file at the top of the project
+  and Playwright's browsers (`npx playwright install`). It installs nothing. When one is missing, the note says which, and the
+  merge goes on.
+- A failed run is a note with the names of the failed tests. With `--block` it stops the merge. This also counts for a run that
+  breaks before a test, such as a dev server that does not start. What was not tested, because something is missing or the time
+  ran out, never stops it.
+- **The merge waits for the run**, 5 minutes at most. `PLAYWRIGHT_CHECK_SEC` sets another limit, up to 570. Keep `timeoutSec` in
+  the entry above it; `enable` writes 600.
+- At the limit, and when the hook itself is stopped, Playwright, its browsers and the dev server it started are ended too.
+- It sets `CI=1` when you have not set `CI`. The usual `reuseExistingServer: !process.env.CI` then starts a new server, and
+  does not test the one you have running from another folder. If that one holds the port, the run fails and says so.
+
+## The folder
 
 ```
 .ravenseat/hooks/slack-merged/
   ravenseat-plugin.json
   index.mjs
 ```
+
+A plugin is a [user hook](user-hooks.md) in its own folder, with a small file that says what it is. What the script gets on
+stdin and may answer is the same as for any hook: see [the contract](user-hooks.md#the-contract-ravenseathookv1). A
+single-file hook with an entry in `queue.config.json` needs no change.
 
 ## Commands
 
@@ -61,6 +154,21 @@ ravenseat plugins enable deploy-note
 
 A name that is taken or not allowed is refused, and nothing is written. The files are yours: Ravenseat does not change them
 after this.
+
+## Share a plugin on GitHub
+
+There is no marketplace: you share a link.
+
+1. Put the plugin's folder in a **public** repository, at the top or in a folder of its own. One repository can hold several.
+2. Fill in `title`, `description`, `author` and `homepage` in [the file](#the-file-ravenseat-pluginjson). Name each environment
+   variable in `env`, and say in `wants` which powers it asks for and why. This is what others see before they say yes.
+3. Keep keys and webhook URLs out of the files. Read them from the environment.
+4. Put everything it needs in the folder: nobody runs `npm install` for it. A symbolic link is refused.
+5. Try it as others will: `ravenseat plugins add ../my-plugin` in another project.
+6. Share the link to the repository, or to the folder (`https://github.com/<you>/<repository>/tree/main/<plugin>`).
+
+When you change it, raise `version` and push. Others get the change when they run `ravenseat plugins update <name>` and say yes
+to what it shows. A link to a tag or a commit stays on that version.
 
 ## Add a plugin
 

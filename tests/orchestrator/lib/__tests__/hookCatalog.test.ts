@@ -66,8 +66,25 @@ describe('the samples and the command as plugins (PLUGIN-FORMAT-1)', () => {
   const PM = require(`${LIB}/pluginManifest.js`);
   const UH = require(`${LIB}/userHooks.js`);
 
-  it('each of the 15 samples passes the plugin format, and each env name it lists is read by its script', () => {
-    expect(HC.SAMPLES).toHaveLength(15);
+  it('every sample in the catalog is listed in the docs, with its events, --block and every environment variable', () => {
+    const doc = fs.readFileSync(path.join(__dirname, '../../../../plugin/docs/queue/plugins.md'), 'utf8');
+    const part = doc.split(/^## /m).find((p) => p.startsWith('The catalog\n') || p.startsWith('The catalog\r\n')) ?? '';
+    const rows = [...part.matchAll(/^\| `([a-z0-9-]+)` \|(.*)$/gm)].map((m) => ({ name: m[1], text: m[2] }));
+    expect(rows.map((r) => r.name).sort()).toEqual(HC.SAMPLES.map((s: { name: string }) => s.name).sort());
+    for (const { name, text } of rows) {
+      const s = HC.sampleFor(name);
+      const [events, , env, block] = text.split('|').map((c) => c.trim());
+      const words = (cell: string) => [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+      expect(words(events), name).toEqual([...s.events]);
+      expect(words(env), name).toEqual(s.env.map((e: { name: string }) => e.name));
+      expect(block, name).toBe(s.blockable ? 'yes' : 'no');
+    }
+    const contract = fs.readFileSync(path.join(__dirname, '../../../../plugin/docs/queue/user-hooks.md'), 'utf8');
+    expect(contract).toContain('(plugins.md#the-catalog)');
+  });
+
+  it('each of the 16 samples passes the plugin format, and each env name it lists is read by its script', () => {
+    expect(HC.SAMPLES).toHaveLength(16);
     for (const s of HC.SAMPLES) {
       const r = PM.checkManifest(HC.sampleManifest(s));
       expect(r.error, s.name).toBeNull();
