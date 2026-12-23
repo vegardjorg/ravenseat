@@ -19,6 +19,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Hardened
 - On Windows, the check that keeps the stored board key from agents reads `/x/...` in a shell line both as drive x and as a folder on the current drive
 - On Windows, an Antigravity working folder given without a drive names the same folder through the whole check
+- Your chat lines count more exactly: a line typed before a held push never answers it, and a short yes never answers an older question when a newer one was written in quotes or code.
 
 ## 0.34.0 (2026-12-22)
 

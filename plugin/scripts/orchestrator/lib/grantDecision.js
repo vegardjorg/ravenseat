@@ -1108,10 +1108,12 @@ function grantDecision(task, path, ctx = {}) {
     }
   }
   // The same for a link that is only on the task's branch, asked right before a grant by the path's own name. A target the
-  // owner would be asked about is a review-grant too: no new question, but reviewer-security sees it. Any other target, and
-  // one that cannot be read, keeps that grant. A path that is no link costs one git read.
+  // owner would be asked about is a review-grant too: no new question, but reviewer-security sees it. So is one that cannot
+  // be read or leads out of the repo (another spelling of a path in it looks like that). Any other target keeps that grant.
+  // A path that is no link costs one git read.
   const granted = (own) => {
     const to = realPath(s, { branch: true, follow: true });
+    if (to == null) return { decision: GRANT, reason: `${REVIEW_GRANT_RULE}: on the task's branch the path could not be followed inside the repo (a link that leads out of it, or a failed read); checked by reviewer-security at receive`, rule: REVIEW_GRANT_RULE };
     const d = isLink(to) ? grantDecision(task, to, asNamed) : null;
     if (d?.decision === ASK) return { decision: GRANT, reason: `${REVIEW_GRANT_RULE}: a link to ${to}: ${d.reason}; checked by reviewer-security at receive`, rule: REVIEW_GRANT_RULE };
     return d?.rule === REVIEW_GRANT_RULE ? linkGrant(to, d) : own;

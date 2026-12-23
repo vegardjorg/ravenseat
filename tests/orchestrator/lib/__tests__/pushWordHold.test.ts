@@ -166,6 +166,16 @@ describe('the owner push word after newer owner lines', () => {
     // No word to wait for: the line names the missing word, as before.
     expect((await chat(owner('hello', 20), queueRow('enqueue', 1)).push(PUSH)).reason).toContain('waits for the owner\'s own word "push"');
   });
+  it('general-RV15: a message that came in with no dequeue takes one entry with no text; a newer one still holds, an old one does not', async () => {
+    const reading = `${PUSH} # reading: status`;
+    const c = chat(owner('push', 20), queueRow('enqueue', 4), queueRow('enqueue', 2), owner('status', 1));
+    expect(await c.push(reading)).toMatchObject({ decision: 'deny', reason: expect.stringContaining('is on its way into this chat') });
+    c.add(owner('go on', 0.5));
+    expect((await c.push(`${reading} / go on`)).decision).toBeUndefined();
+    // Over 10 minutes old and never taken: its dequeue row was lost, so it holds nothing.
+    const old = chat(owner('push', 60), queueRow('enqueue', 40), queueRow('enqueue', 30), owner('status', 1));
+    expect((await old.push(reading)).decision).toBeUndefined();
+  });
   it('a line the guard cannot tell from an agent\'s is never covered; one with no words is named by a code', async () => {
     const blind = chat(owner('push', 20), owner('[Subagent hand-back] go on', 9));
     expect((await blind.push(`${PUSH} # reading: subagent hand back go on`)).decision).toBe('deny');
@@ -329,6 +339,12 @@ describe('a held secret check and the owner\'s yes', () => {
     expect(await tryWith([queueRow('enqueue', 4), queueRow('dequeue', 1), owner('ok go on', 0.5)])).toBe('deny');
     expect(await tryWith([owner('ok go on', 1, { timestamp: undefined })])).toBe('deny');
     expect(await tryWith([owner('ok go on', 1)], { timestamp: undefined })).toBe('deny');
+    // The same with no dequeue row, and with one that took Claude Code's own entry (general-RV15): the owner's enqueue row
+    // has no text, so the oldest one says when the line can have been typed.
+    const note = { content: '<task-notification>done</task-notification>' };
+    expect(await tryWith([queueRow('enqueue', 4), owner('ok go on', 0.5)])).toBe('deny');
+    expect(await tryWith([queueRow('enqueue', 4.5, note), queueRow('enqueue', 4), queueRow('dequeue', 1), owner('ok go on', 0.5)])).toBe('deny');
+    expect(await tryWith([queueRow('enqueue', 2), owner('ok go on', 0.5)])).toBeUndefined();
     // Typed after it: counts, also while the session worked.
     expect(await tryWith([midTurn('ok go on', 2)])).toBeUndefined();
     expect(await tryWith([queueRow('enqueue', 2), queueRow('dequeue', 1), owner('ok go on', 0.5)])).toBeUndefined();

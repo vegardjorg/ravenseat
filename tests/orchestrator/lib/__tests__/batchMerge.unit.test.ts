@@ -473,25 +473,68 @@ describe('MERGE-GIT-ONCE-1: the batch asks git each fact once per phase, and a f
     expect(at({ 'for-each-ref': `${T2} *\n` })).toEqual({ moved: T2 });
   });
 
-  // cicd-RV132 (CICD-PACK-2212B tests#1:L1, L2): finishBatch and batchFacts are not exported and git would have to fail at
-  // one read in the middle of a batch, so their wiring is read from the source, as for landBatchTip above.
-  it('finishBatch keeps the state on an unread base and drops it only on a moved one; batchFacts names a branch only through taskBranch', () => {
-    const src = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'cli', 'merge.mjs'), 'utf8');
-    const body = (name: string) => {
-      const at = src.indexOf(`function ${name}(`);
-      expect(at, name).toBeGreaterThan(0);
-      return src.slice(at, src.indexOf('\n}\n', at));
+  // cicd-RV134: finishBatch and batchFacts are not exported, so their own source is run here with a git that fails at one
+  // read (the names they take from cli/merge.mjs are given).
+  const ORCH = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
+  const mergeFunction = (name: string, given: Record<string, unknown>) => {
+    const src = fs.readFileSync(path.join(ORCH, 'cli', 'merge.mjs'), 'utf8').replace(/\r\n/g, '\n');
+    const at = src.indexOf(`function ${name}(`);
+    expect(at, name).toBeGreaterThan(0);
+    return new Function(...Object.keys(given), `'use strict';\nreturn ${src.slice(at, src.indexOf('\n}\n', at) + 2)};`)(...Object.values(given));
+  };
+
+  it('finishBatch: a base git cannot read right before the fast-forward keeps the state and lands nothing; a moved one drops it', async () => {
+    const { lastBaseStop } = await import('../../../../plugin/scripts/orchestrator/cli/merge.mjs');
+    const failed: Answer = { code: 128, out: '', err: 'fatal: fake failure' };
+    const run = (second: string | Answer) => {
+      const did: string[] = [];
+      const lines: string[] = [];
+      const proc: { exitCode?: number } = {};
+      const answers: Record<string, string | Answer> = { 'for-each-ref': `${T1} *\n` };
+      const state = { landed: [{ id: 'A', tip: T2 }], steps_done: [] as string[], base_before: T1, tip: T2, current: null };
+      mergeFunction('finishBatch', {
+        BM, lastBaseStop, process: proc, console: { log: (s: string) => lines.push(s), error: () => undefined },
+        ML: { writeState: () => undefined, clearState: () => did.push('clearState') },
+        FOLDER: 'f', BATCH_KEY: 'k', BASE: 'main', CLI: 'rs', short: (s: string) => String(s).slice(0, 7),
+        gitRun: fakeGit(answers).git, containsCommit: () => false, batchUserWork: () => null,
+        // The last check before the base is read again: from here git gives the second answer.
+        stoppedNow: () => ((answers['for-each-ref'] = second), []),
+        fastForward: () => (did.push('fastForward'), { ok: false, why: 'stop here' }),
+      })(state, {});
+      return { did, exit: proc.exitCode, said: lines.join('\n'), steps: state.steps_done };
     };
-    const finish = body('finishBatch');
-    const unread = /const stop = lastBaseStop\(last, state\.base_before\);\s*if \(stop\?\.unread\) \{([^}]*)\}\s*if \(stop\) return moved\(stop\.moved\);/.exec(finish);
-    expect(unread, 'the two stops, unread first').not.toBeNull();
-    expect(unread![1]).toMatch(/console\.log\(stop\.unread\);\s*process\.exitCode = 1;\s*return;/);
-    expect(unread![1]).not.toMatch(/clearState|moved/);
-    expect(finish.indexOf('lastBaseStop(')).toBeLessThan(finish.indexOf('BM.landBatchTip('));
-    const facts = body('batchFacts');
-    expect(facts).toMatch(/const branch = taskBranch\(o\);\s*const \{ tip, ahead \} = shared\.branches\.tipOf\(branch\);/);
-    expect(facts).toContain('shared.branches.changedOf(taskBranch(x))');
-    expect(facts).not.toMatch(/\b[ox]\.branch\b/);
+    expect(run(failed)).toEqual({ did: [], exit: 1, said: expect.stringMatching(/^NOT MERGED: git could not read .*--resume lands the green batch\.$/), steps: [] });
+    expect(run(`${T2} *\n`)).toEqual({ did: ['clearState'], exit: 1, said: expect.stringMatching(/^NOT MERGED: main is at 2222222, not at 1111111/), steps: [] });
+    // A base that has not moved is the one that lands.
+    expect(run(`${T1} *\n`).did).toEqual(['fastForward']);
+  });
+
+  it('batchFacts: a failed git read has no tip, stops an unread own diff and counts an unread sibling; a task with no branch is read by its own name', () => {
+    const task = (id: string, owned: string) => ({ id, status: 'review', class: 'K', owned_files: [owned], gate_check: { ok: true, tip: T1 } });
+    const [a, b] = [task('A', 'src/a.js'), task('B', 'src/')];
+    const facts = (answers: Record<string, string | Answer>) => {
+      const { git, calls } = fakeGit(answers);
+      const f = mergeFunction('batchFacts', {
+        BM, require: createRequire(path.join(ORCH, 'queue.mjs')), L: { openBlockOf: () => null },
+        taskBranch: (o: { id: string }) => `queue/${o.id}`, fixRoundStop: () => null, trackGates: () => ({ commands: [] }), reviewReports: () => [],
+        reviewGateStop: () => null, reviewItemsStop: () => null, ownerRowsStop: () => null, receivePick: () => null, catalogRulesFor: () => ({ result: null }),
+        CONFIG: { share: { mode: 'none' }, testWeakening: { enabled: false } }, GE_MODE: 'off', GIT_ROOT: ORCH, BASE: 'main', CLI: 'rs', gitRun: git,
+      })(a, [a, b], { register: false, receiving: null, shared: { identityStop: null, helperPaths: [], helperError: null, queue: { tasks: [a, b], resolved: [] }, branches: reads(git) } });
+      return { f, calls };
+    };
+    const tips = { 'rev-list refs/heads/main..refs/heads/queue/A': `${T1}\n`, 'rev-list refs/heads/main..refs/heads/queue/B': `${T2}\n` };
+    const own = { [`diff --name-status -z -M refs/heads/main...${T1}`]: 'M\0src/a.js\0M\0src/shared.js\0', [`diff refs/heads/main...${T1}`]: '' };
+    const gone = facts({});
+    expect(gone.f).toEqual({ branch: 'queue/A', tip: null, identityStop: null });
+    expect(gone.calls[0]).toBe('rev-list refs/heads/main..refs/heads/queue/A');
+    expect(facts(tips).f.guardStop).toBe('its diff could not be read');
+    // The sibling's diff fails: what it changed is not known, so every file it owns still holds.
+    const unread = facts({ ...tips, ...own });
+    expect(unread.f).toMatchObject({ tip: T1, ahead: 1, foreign: ['src/shared.js'] });
+    expect(unread.calls).toContain('rev-list refs/heads/main..refs/heads/queue/B');
+    expect(facts({ ...tips, ...own, [`diff --name-status -z -M refs/heads/main...${T2}`]: 'M\0src/b.js\0' }).f.foreign).toEqual([]);
+    // Only the last read, the full diff, fails.
+    expect(facts({ ...tips, [`diff --name-status -z -M refs/heads/main...${T1}`]: 'M\0src/a.js\0' }).f.guardStop).toBe('its diff could not be read');
   });
 
   it("foreignOwnersOf: a sibling's diff is read only when its owned files meet the task's, with the answer foreignOwners gives", () => {

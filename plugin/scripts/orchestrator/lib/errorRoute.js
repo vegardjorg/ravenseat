@@ -82,8 +82,11 @@ const SOURCE_CLASS = Object.freeze({
 
 const TAG = /\[(architecture|security-design)\]|\broute:\s*(architecture|security-design)\b/i;
 const GUARD_CHANGE = /\bchanges?\s+what\s+(?:a|the)\s+(?:[\w-]+\s+)?guard\s+(?:allows|denies)\b/i;
-/** A sentence with a guard and what it allows or denies, in either order: enough for a class only the project knows. */
-const GUARD_WORDS = /\bguards?\b[^.]*\b(?:allow|den(?:y|ie))|\b(?:allow|den(?:y|ie))[^.]*\bguards?\b/i;
+/**
+ * A sentence with a guard and what it allows or denies, in either order: enough for a class only the project knows. A dot
+ * right before a letter or digit (lib/calls.js, .env) ends no sentence.
+ */
+const GUARD_WORDS = /\bguards?\b(?:[^.]|\.(?=\w))*\b(?:allow|den(?:y|ie))|\b(?:allow|den(?:y|ie))(?:[^.]|\.(?=\w))*\bguards?\b/i;
 // FINDING <code> <sev> <mark> <class> [@ <place>] [| <sentence>]
 const FINDING_LINE = /^\s*FINDING\s+\S+\s+\S+\s+\S+\s+([\w-]+)\s*(?:@[^|]*)?(?:\|\s*(.*))?$/;
 
