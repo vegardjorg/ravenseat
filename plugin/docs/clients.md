@@ -13,6 +13,18 @@ in `scripts/orchestrator/lib/clients/<client>/`, registered in `lib/clients/inde
 A task names its client with `"client"` (or `"runner"`, the same field); see
 [Tasks for another client](queue.md#tasks-for-another-client).
 
+## On the board
+
+**Settings > Run & Cost > Other clients** has one block per client: installed, installed but restart needed, not
+installed, or unknown (the saved PATH could not be read); whether Ravenseat's hooks are set up; how many open tasks name
+it; what it can do now, read from its adapter; the switch `clients.<id>.autoLaunch` with the reason when a launch cannot
+work yet; and the setup commands to copy. The board never runs them. The launcher command `clients.<id>.launch` stays a
+file setting: the block shows its value and the file. Work for a client is sent to its provider (OpenAI, Google).
+
+**Add task** and the **Edit** form have a client choice once another client is installed, or used by an open task or its
+switch. A class the client cannot take shows the reason next to the choice; the task can still be saved, as with
+`ravenseat add`. With Claude Code (the default) a new task is class K and nothing else changes.
+
 ## Claude Code: where Ravenseat finds Claude's folder
 
 Ravenseat reads Claude Code's folder for the transcripts (agent activity, the "reviews k/n" count on a card, the

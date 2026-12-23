@@ -96,6 +96,12 @@ describe('the rules (pure)', () => {
     expect(TE.editFields({ status: 'done' }).error[0]).toMatch(/unknown field status/);
   });
 
+  it('editFields: a known client is taken; empty or the default client removes the field; an unknown one is refused', () => {
+    expect(TE.editFields({ client: ' Codex ' })).toEqual({ error: [], field: { client: 'codex' } });
+    for (const client of ['', 'claude', null]) expect(TE.editFields({ client })).toEqual({ error: [], field: { client: null } });
+    expect(TE.editFields({ client: 'nobody' })).toMatchObject({ error: [expect.stringContaining('client')], field: {} });
+  });
+
   it('editPlan: only waiting and proposed, only the fields that change, and queueLogic.validate on the result', () => {
     const queue = { tasks: [task('A', 'waiting'), task('R', 'running'), task('B', 'proposed', { title: '' })], projects: {} };
     expect(TE.editPlan(queue, 'A', { value: '7', content_min: '90', class: 'K' })).toEqual({ error: [], field: { value: 7 } });

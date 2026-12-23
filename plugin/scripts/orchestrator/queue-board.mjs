@@ -579,6 +579,7 @@ const BOARD_SCRIPTS = [
   'statistics.js',
   'statsPrint.js',
   'settings.js',
+  'clients.js',
   'safety.js',
   'hooks.js',
   'question.js',

@@ -47,7 +47,7 @@ function taskEditActions(k) {
       class: 'button button-outline',
       text: 'Edit',
       'aria-expanded': String(f?.mode === 'edit'),
-      title: 'Change the value, the estimated size, the class, the model, the effort and the description. "Undo" is ready afterwards.',
+      title: 'Change the value, the estimated size, the class, the client, the model, the effort and the description. "Undo" is ready afterwards.',
       onclick: () => open('edit'),
     }),
     el('button', {
@@ -89,7 +89,8 @@ function taskFormDirty() {
     differs(v.class, k.class ?? 'K') ||
     differs(v.description, startDescription) ||
     differs(v.model, d?.run?.model) ||
-    differs(v.effort, d?.run?.effort)
+    differs(v.effort, d?.run?.effort) ||
+    differs(v.client, d?.run?.client)
   );
 }
 /** Closes the open form and puts focus back on the button that opened it. */
@@ -107,7 +108,7 @@ function escapeCloses(form, text) {
     closeTaskForm(text);
   });
 }
-/** The "Edit" form: value (1-10), content minutes, class, model, effort and description, from the task as it is. */
+/** The "Edit" form: value (1-10), content minutes, class, client, model, effort and description, from the task as it is. */
 function editForm(k, f) {
   const v = f.values;
   const keep = (name) => (e) => (v[name] = e.target.value);
@@ -171,6 +172,18 @@ function editForm(k, f) {
   };
   const model = choice('model', run?.models);
   const effort = choice('effort', run?.efforts);
+  // CLIENTS-UI-1: hidden unless another client is installed or used; like the model it waits until the task is fetched.
+  const client = clientField({
+    id: 'edit-client',
+    now: v.client ?? run?.client ?? '',
+    kept: run?.client ?? '',
+    klass: () => klass.value,
+    delivery: run?.delivery ?? null,
+    disabled: !run,
+    changed: (value) => (v.client = value),
+  });
+  klass.addEventListener('change', client.explain);
+  client.field.style.setProperty('flex-basis', '100%'); // a row of its own: the reason under it can be long
   const form = el(
     'form',
     { class: 'task-edit' },
@@ -186,6 +199,7 @@ function editForm(k, f) {
         content,
       ),
       el('div', { class: 'field' }, el('label', { for: 'edit-class', text: 'Class' }), klass),
+      client.field,
       el('div', { class: 'field' }, el('label', { for: 'edit-model', text: 'Model' }), model),
       el(
         'div',
@@ -234,6 +248,7 @@ function editForm(k, f) {
     if (loaded && description.value !== startDescription) fields.description = description.value;
     if (run && model.value !== (run.model ?? '')) fields.model = model.value;
     if (run && effort.value !== (run.effort ?? '')) fields.effort = effort.value;
+    if (run && client.value() !== (run.client ?? '')) fields.client = client.value();
     taskWrite({ type: 'edit', id: k.id, form: fields }, `${k.id} is changed`);
   });
   escapeCloses(form, 'Edit');

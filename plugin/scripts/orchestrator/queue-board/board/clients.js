@@ -1,0 +1,203 @@
+// =============================================================
+// clients.js: the other coding clients (Codex, Antigravity) on the board (CLIENTS-UI-1): the section Other clients in
+// Settings, one block per client, and the client choice in Add task (addtask.js) and in the Edit form (edit.js).
+//
+// Everything said about a client comes from the server (lib/clientPresence.js clientRows, which asks the client's own
+// adapter), so nothing here has to change when an adapter does. The board only shows the setup commands to copy; it has
+// no route that runs them. The rows come with GET /api/settings; whether each client is installed comes after them, with
+// ?part=clients, since looking for a program can take seconds.
+//
+// One of the board's classic scripts in queue-board/board/ (see docs/board.md). They load in order with defer and
+// share the page's global scope, so a top-level name in one is visible in all of them.
+// =============================================================
+'use strict';
+
+/** The badge for each state the server gives a client; `checking` until ?part=clients has answered. */
+const CLIENT_STATES = {
+  installed: { text: 'Installed', tone: ' tone-ok' },
+  restart: { text: 'Installed, restart needed', tone: ' tone-warn' },
+  missing: { text: 'Not installed', tone: '' },
+  unknown: { text: 'Status unknown', tone: '' },
+  checking: { text: 'Checking …', tone: '' },
+};
+const CLIENT_DEMO_TEXT = 'Off in demo mode: settings are view only on the demo board.';
+
+/** The id of a client's switch, also for its launcher key: a link to either goes to the client's block. */
+const clientControlId = (key) => `clients-${String(key).split('.')[1]}-autoLaunch`;
+
+/** The state to show for a row: a part that failed, or a row it did not name, is unknown and never "not installed". */
+function clientState(row, clients) {
+  if (clients.pending) return 'checking';
+  return !clients.error && Object.hasOwn(CLIENT_STATES, row.state ?? '') ? row.state : 'unknown';
+}
+
+/** The section Other clients in Settings. */
+function clientsSection(d) {
+  const c = d.clients;
+  const none = c.list.length > 0 && c.list.every((r) => clientState(r, c) === 'missing' && !r.used);
+  return el(
+    'section',
+    { id: 'setting-clients', class: 'setting', 'aria-labelledby': 'setting-clients-title', 'data-part': 'clients' },
+    el('h3', { id: 'setting-clients-title', class: 'setting-title', text: 'Other clients' }),
+    el('p', {
+      class: 'setting-explanation',
+      text: none
+        ? `No other coding client is installed, so Claude Code runs every task. Install ${c.list.map((r) => r.name).join(' or ')} to give it a task.`
+        : 'Coding clients besides Claude Code that can take a task from this queue.',
+    }),
+    c.error ? el('p', { class: 'setting-meta', text: c.error }) : null,
+    c.list.map((r) => clientBlock(r, d)),
+  );
+}
+
+/** One client: its state, what it can do, its switch, its launcher command and how to set it up. */
+function clientBlock(r, d) {
+  const state = clientState(r, d.clients);
+  const titleId = `clients-${r.id}-title`;
+  const hooks = r.hooks === true ? 'set up' : r.hooks === false ? 'not set up' : 'could not be read';
+  return el(
+    'div',
+    { class: 'setting-field', role: 'group', 'aria-labelledby': titleId, 'data-client': r.id },
+    el(
+      'div',
+      { class: 'registry-head' },
+      el('span', { id: titleId, class: 'registry-title', text: r.name }),
+      el('span', { class: `badge${CLIENT_STATES[state].tone}`, 'data-state': state, text: CLIENT_STATES[state].text }),
+    ),
+    state === 'restart'
+      ? el('p', { class: 'setting-explanation', text: `Restart Claude Code, its terminal and this board: ${r.bin} is in ${r.dir}, which they have not loaded.` })
+      : null,
+    // Always in sight, never a tip, until the adapter says otherwise.
+    r.facts.status ? el('p', { class: 'setting-meta', 'data-client-status': r.id }, el('strong', { text: r.facts.status })) : null,
+    el('ul', { class: 'setting-explanation' }, r.facts.limits.map((x) => el('li', { text: x }))),
+    el('p', { class: 'setting-meta', text: `Ravenseat hooks: ${hooks} · Used by ${r.openTasks} open ${r.openTasks === 1 ? 'task' : 'tasks'}` }),
+    el('p', { class: 'setting-meta', text: `Work for ${r.name} is sent to its provider, ${r.provider}.` }),
+    clientSwitch(r, d),
+    clientLauncher(r, d),
+    foldable('client', r.id, `How to start with ${r.name}`, clientSteps(r)),
+  );
+}
+
+/** The switch clients.<id>.autoLaunch, with why a launch cannot work yet, or why it is locked in demo mode. */
+function clientSwitch(r, d) {
+  const row = registryRow(d, `clients.${r.id}.autoLaunch`);
+  if (!row) return null;
+  const id = clientControlId(row.key);
+  const demo = demoOn();
+  const error = el('p', { class: 'setting-error', role: 'alert', hidden: true });
+  const send = settingSender(row, id, error);
+  const box = registryControl(row, id, send);
+  box.disabled = demo;
+  const why = demo ? CLIENT_DEMO_TEXT : r.launchBlock ? `A launch cannot work yet: ${r.launchBlock}.` : null;
+  return [
+    el('div', { class: 'registry-head' }, box, el('label', { for: id, text: row.title })),
+    el('p', { id: `${id}-help`, class: 'setting-explanation' }, why ?? 'On: ready tasks for this client start by themselves. Off: you start each one by hand.'),
+    row.changed ? changedLine(row, demo ? null : (text, button) => send(text, button, () => {})) : null,
+    error,
+  ];
+}
+
+/** The launcher command: a file setting, so its value, the file and the key. */
+function clientLauncher(r, d) {
+  const row = registryRow(d, `clients.${r.id}.launch`);
+  if (!row) return null;
+  const set = Array.isArray(row.value) && row.value.length > 0;
+  return el(
+    'p',
+    { class: 'setting-meta' },
+    'Launcher command: ',
+    set ? el('code', { text: row.value.join(' ') }) : 'not set',
+    '. Change it in ',
+    el('code', { text: r.configFile }),
+    ', key ',
+    el('code', { text: row.key }),
+    '.',
+  );
+}
+
+/** Three steps with commands to copy. */
+function clientSteps(r) {
+  return el(
+    'ol',
+    { class: 'setting-explanation' },
+    el('li', null, 'See what setup would change. Nothing is written: ', cliChip(r.commands.dry)),
+    el('li', null, 'Set it up. It prints an id for the undo: ', cliChip(r.commands.apply)),
+    el('li', null, 'To undo, put that id in place of <id>: ', cliChip(r.commands.undo)),
+  );
+}
+
+/**
+ * The clients part has answered (settings.js settingsLater): the section is drawn again in place, with the focus kept.
+ * Without a list (it failed) the rows stay as they were and their state is unknown.
+ */
+function clientsLanded(d, clients) {
+  d.clients = Array.isArray(clients?.list)
+    ? clients
+    : { list: d.clients.list, error: clients?.error ?? 'Could not look for the other clients.' };
+  const old = panel.querySelector('[data-part="clients"]');
+  if (!old) return;
+  const focused = old.contains(document.activeElement) ? document.activeElement.id : null;
+  old.replaceWith(settingsShape(clientsSection(d)));
+  if (focused) document.getElementById(focused)?.focus();
+}
+
+// ---- The client choice on a task ----
+/** The last list for the forms, so a form drawn again (the board polls) has its choice at once. */
+let clientsKnown = [];
+/** The last ask, shared by the forms for a minute: the Edit form is drawn again often, and the server starts reg.exe. */
+let clientsAsked = null;
+
+/** Fills clientsKnown from the server. When that fails the last list stays, and the next form asks again. */
+function readClients() {
+  if (clientsAsked && Date.now() - clientsAsked.at < 60_000) return clientsAsked.done;
+  const load = async () => {
+    try {
+      const answer = await api('/api/settings?part=clients');
+      if (Array.isArray(answer?.clients?.list)) clientsKnown = answer.clients.list;
+    } catch {
+      clientsAsked = null; // error-ignored: a form without the choice is the form as it always was
+    }
+  };
+  clientsAsked = { at: Date.now(), done: load() };
+  return clientsAsked.done;
+}
+
+/** Why the client cannot take the task, or null. The task's own delivery wins over its class. */
+function clientRefusal(row, klass, delivery = null) {
+  return (delivery ? row?.refuses?.byDelivery?.[delivery] : row?.refuses?.byClass?.[klass]) ?? null;
+}
+
+/**
+ * The client choice for a form: hidden until a client other than Claude is installed, used, or already on the task
+ * (`kept`). `klass()` gives the form's class now; explain() writes why the chosen client cannot take it. The reason stops
+ * nothing: the queue stores such a task too, with the same warning.
+ * @param {{ id: string, now?: string, kept?: string, klass: () => string, delivery?: string|null, disabled?: boolean,
+ *   changed: (value: string) => void }} o
+ */
+function clientField(o) {
+  const select = el('select', { id: o.id, 'aria-describedby': `${o.id}-why`, disabled: o.disabled });
+  const why = el('p', { id: `${o.id}-why`, class: 'field-help', role: 'status' });
+  const field = el('div', { class: 'field', hidden: true }, el('label', { for: o.id, text: 'Client' }), select, why);
+  let value = o.now ?? '';
+  const explain = () => {
+    why.textContent = clientRefusal(clientsKnown.find((r) => r.id === value), o.klass(), o.delivery) ?? '';
+  };
+  const fill = () => {
+    const own = [o.kept, value].filter(Boolean);
+    const rows = clientsKnown.filter((r) => r.used || r.state === 'installed' || r.state === 'restart' || own.includes(r.id));
+    const options = [{ id: '', name: 'Claude Code (default)' }, ...rows];
+    for (const id of own) if (!options.some((x) => x.id === id)) options.push({ id, name: id });
+    select.replaceChildren(...options.map((x) => el('option', { value: x.id, text: x.name })));
+    select.value = value;
+    field.hidden = options.length < 2;
+    explain();
+  };
+  select.addEventListener('change', () => {
+    value = select.value;
+    explain();
+    o.changed(value);
+  });
+  fill();
+  readClients().then(fill);
+  return { field, explain, value: () => value, lock: (locked) => (select.disabled = locked) };
+}

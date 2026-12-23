@@ -1,7 +1,8 @@
 // board/addtask.js: "Add task" in the board's top bar (ECO-6, owner 17.12).
 //
 // The board could edit a task but not make one (only a plan entry's "Add to queue" could). This is one button beside
-// the search that opens a small form: title, description and an optional project. It writes through the same server
+// the search that opens a small form: title, description and an optional project (and, when another coding client is
+// installed or used, the client, with the class for that client's task; CLIENTS-UI-1). It writes through the same server
 // action as the plan's Add to queue dialog (POST /api/plan-to-task, api/planEdits.mjs), only without a plan: first the
 // dry run (`ravenseat add --dry`, every check, nothing written), then the save with `expect` = the queue's version from
 // that dry run. So it is no new write path. Unlike a plan entry's task (a proposal), this is the owner's own action on
@@ -61,20 +62,23 @@
   /**
    * The body for POST /api/plan-to-task without a plan (the dry run adds dry: true, the save adds expect). The
    * description is the mission; without one the title is. The project is also the domain (general without one).
+   * The class is K, unless another client than the default is chosen: that one may only take some classes.
    */
   function body(field, taken = [], extra = {}) {
     const title = String(field?.title ?? '').trim();
     const project = String(field?.project ?? '').trim();
     const description = String(field?.description ?? '').trim();
+    const client = String(field?.client ?? '');
     const id = TASK_ID.test(String(field?.id ?? '')) ? String(field.id) : suggestId(title, taken);
     return {
       plan: null,
       form: {
         id,
         title,
-        class: 'K',
+        class: client ? String(field.class || 'K') : 'K',
         domain: project || 'general',
         ...(project ? { project } : {}),
+        ...(client ? { client } : {}),
         mission: description || title,
         files: '',
       },
@@ -98,7 +102,8 @@
   /**
    * The form. `o.post(path, body)` resolves the server's answer or throws an Error with `.answer` (board/api.js api()).
    * `o.ids()` and `o.projects()` give the queue's task ids (for a free id) and projects (the suggestions). `o.done(answer)`
-   * runs after a save. Returns { el, state(), submit(), field }.
+   * runs after a save. `o.clientField(options)` makes the client choice (board/clients.js) and `o.classes` are the
+   * classes offered with another client; without them the form has neither. Returns { el, state(), submit(), field }.
    */
   function create(o = {}) {
     const doc = o.document ?? root.document;
@@ -125,6 +130,28 @@
         help ? mk(doc, 'p', { id: `${control.id}-help`, class: 'field-help', text: help }) : null,
       );
 
+    // The class shows only with another client: for the default one a new task is class K, as before.
+    const klass = mk(
+      doc,
+      'select',
+      { id: 'add-task-class' },
+      (o.classes ?? []).map((c) => mk(doc, 'option', { value: c.value, text: c.text })),
+    );
+    const klassRow = row('Class', klass);
+    klassRow.hidden = true;
+    const client = o.clientField?.({
+      id: 'add-task-client',
+      klass: () => klass.value,
+      changed: (value) => {
+        klassRow.hidden = !value;
+        fromInputs();
+      },
+    });
+    klass.addEventListener('change', () => {
+      client?.explain();
+      fromInputs();
+    });
+
     const el = mk(
       doc,
       'form',
@@ -138,6 +165,7 @@
       row('Description (optional)', description),
       row('Project (optional)', project, 'One short word; empty is no project.'),
       list,
+      ...(client ? [client.field, klassRow] : []),
       errorBox,
       hint,
       mk(doc, 'div', { class: 'guard-buttons' }, cancel, add),
@@ -150,7 +178,8 @@
       const v = view(f.state());
       const was = shown;
       shown = f.state().phase;
-      for (const c of [title, description, project]) c.disabled = v.locked;
+      for (const c of [title, description, project, klass]) c.disabled = v.locked;
+      client?.lock(v.locked);
       add.disabled = v.addDisabled;
       add.textContent = v.addText;
       el.setAttribute('aria-busy', v.busy ? 'true' : 'false');
@@ -174,7 +203,8 @@
       else if (to === 'title') title.focus();
     }
 
-    const fromInputs = () => f.input({ title: title.value, description: description.value, project: project.value });
+    const fromInputs = () =>
+      f.input({ title: title.value, description: description.value, project: project.value, client: client?.value(), class: klass.value });
     for (const c of [title, description, project]) c.addEventListener('input', fromInputs);
 
     const submit = () => {
@@ -229,12 +259,12 @@
    */
   function flow(o = {}) {
     const ids = () => (typeof o.ids === 'function' ? o.ids() : []);
-    const s = { phase: 'empty', error: [], field: { title: '', description: '', project: '' } };
+    const s = { phase: 'empty', error: [], field: { title: '', description: '', project: '', client: '', class: '' } };
     const changed = () => o.changed?.();
     const state = () => ({ phase: s.phase, error: [...s.error], field: { ...s.field } });
 
     function input(field) {
-      s.field = { title: String(field?.title ?? ''), description: String(field?.description ?? ''), project: String(field?.project ?? '') };
+      for (const k of Object.keys(s.field)) s.field[k] = String(field?.[k] ?? '');
       if (s.phase !== 'saving') {
         s.phase = s.field.title.trim() ? 'ready' : 'empty';
         s.error = [];
@@ -331,6 +361,8 @@
       post: (p, b) => api(p, b),
       ids: () => tasks().map((k) => k?.id).filter(Boolean),
       projects: () => tasks().map((k) => k?.project).filter(Boolean),
+      clientField, // board/clients.js; the classes are board/edit.js's
+      classes: TASK_CLASSES.map((c) => ({ value: c, text: `${c} ${TASK_CLASS_NAMES[c]}` })),
       cancel: close,
       done: (answer) => {
         close();
