@@ -363,7 +363,8 @@ function knownCondition(c) {
  * and so observe no gap or hit in it. A low card whose `when` has only these is quiet: the Checks tab folds it under
  * "More ideas" (board/checks.js), since it would show in nearly every project (0x M6). Every other condition, also one
  * added later, counts as a signal, so a new kind of gap is never folded away by mistake. Quiet changes no priority, and
- * a card raised by medium_when, important_when or lift_when is not quiet.
+ * a card raised by medium_when, important_when or lift_when is not quiet. One card is never quiet although its `when` is
+ * only context: SECURITY_AUDIT_CARD, since its row shows the last run (quietCard).
  */
 const CONTEXT = new Set([
   'has-git', 'has-remote', 'has-ci', 'has-gates', 'checks-found', 'known-stack', 'not-lite', 'shared-settings',

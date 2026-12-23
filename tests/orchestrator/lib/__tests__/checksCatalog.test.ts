@@ -92,6 +92,8 @@ describe('the catalog the plugin ships', () => {
     const card = C.buildReport({ facts, catalog, now: 'x' }).suggestions.find((s: { key: string }) => s.key === 'security-audit');
     expect(card).toMatchObject({ category: 'security', priority: 'low', action: 'ask', state: 'open' });
     expect(card.quiet).toBeUndefined();
+    // The audit needs only git, so an unknown stack does not hide the last run.
+    expect(C.buildReport({ facts: { ...facts, stacks: [] }, catalog, now: 'x' }).suggestions.map((s: { key: string }) => s.key)).toContain('security-audit');
     expect(card.ask).toMatch(/\/ravenseat:review audit/);
     // The cost stands on the board, measured or not measured: the card's own text holds no figure for it.
     expect(`${card.why} ${card.ask}`).not.toMatch(/\$|USD|\d[\d,. ]*(k|M)? tokens/);

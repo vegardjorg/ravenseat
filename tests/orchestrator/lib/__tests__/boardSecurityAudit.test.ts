@@ -81,19 +81,27 @@ describe('the server: the last security audit', () => {
     expect(coverageOf([unit(1, 'deferred', { shallow: true }), unit(2, 'deferred')])).toMatchObject({ total: 2, done: 0, shallow: 1, deferred: 1 });
   });
 
+  it('a run that left files out with --exclude is never complete, and says which globs', () => {
+    const one = (excluded: unknown) => read({ [ONE]: { run: run(ONE, { excluded }), units: [unit(1, 'covered')], findings: [] } });
+    expect(one({ extensions: ['.png'], globs: ['src/legacy/**'], files: ['src/legacy/a.js'] }).run).toMatchObject({ complete: false, scope: null, leftOut: ['src/legacy/**'] });
+    // The built-in list of non-code files is no limit of the run, and a run from before the field left nothing out.
+    for (const excluded of [{ extensions: ['.png'], globs: [], files: ['a.png'] }, undefined]) expect(one(excluded).run).toMatchObject({ complete: true, leftOut: [] });
+    for (const excluded of [null, {}, { globs: 'src/**' }, { globs: [1] }]) expect(one(excluded)).toEqual({ demo: false, error: `run.json in ${ONE}`, run: null });
+  });
+
   it('the cost is what the run file says, else null', () => {
     expect(costOf({ cost: { tokens: 650000, usd: 1.7 } })).toEqual({ tokens: 650000, usd: 1.7 });
     for (const cost of [undefined, null, {}, { tokens: 0 }, { tokens: '650000' }, { usd: -1 }]) expect(costOf({ cost })).toBeNull();
   });
 
   it.each([
-    ['run.json is not JSON', { [ONE]: { ...PARTIAL[ONE], run: '{ half' } }, `${ONE}/run.json: it is not valid JSON`],
-    ['units.json is missing', { [ONE]: { ...PARTIAL[ONE], units: undefined } }, `${ONE}/units.json: it is missing`],
-    ['there are no units', { [ONE]: { ...PARTIAL[ONE], units: [] } }, `${ONE}/units.json: it is not in the form this version knows`],
-    ['a unit has an unknown state', { [ONE]: { ...PARTIAL[ONE], units: [unit(1, 'half')] } }, `${ONE}/units.json: it is not in the form this version knows`],
-    ['findings.json is missing', { [ONE]: { ...PARTIAL[ONE], findings: undefined } }, `${ONE}/findings.json: it is missing`],
-    ['a finding has an unknown verdict', { [ONE]: { ...PARTIAL[ONE], findings: [finding(1, { verdict: 'maybe' })] } }, `${ONE}/findings.json: it is not in the form this version knows`],
-  ])('an error with the reason when %s', (_what, runs, error) => {
+    ['run.json is not JSON', { [ONE]: { ...PARTIAL[ONE], run: '{ half' } }, `run.json in ${ONE}`],
+    ['units.json is missing', { [ONE]: { ...PARTIAL[ONE], units: undefined } }, `units.json in ${ONE}`],
+    ['there are no units', { [ONE]: { ...PARTIAL[ONE], units: [] } }, `units.json in ${ONE}`],
+    ['a unit has an unknown state', { [ONE]: { ...PARTIAL[ONE], units: [unit(1, 'half')] } }, `units.json in ${ONE}`],
+    ['findings.json is missing', { [ONE]: { ...PARTIAL[ONE], findings: undefined } }, `findings.json in ${ONE}`],
+    ['a finding has an unknown verdict', { [ONE]: { ...PARTIAL[ONE], findings: [finding(1, { verdict: 'maybe' })] } }, `findings.json in ${ONE}`],
+  ])('an error that names the file when %s', (_what, runs, error) => {
     expect(read(runs as Record<string, Files>)).toEqual({ demo: false, error, run: null });
   });
 
@@ -103,14 +111,27 @@ describe('the server: the last security audit', () => {
     const now = securityAuditReader({
       fsImpl: { ...fs, readdirSync: (d: string) => { if (busy) throw Object.assign(new Error('x'), { code: 'EPERM' }); return fs.readdirSync(d); } },
     });
-    expect(now({ folder, demo: false })).toMatchObject({ error: 'the audit folder: EPERM', run: null });
+    expect(now({ folder, demo: false })).toMatchObject({ error: 'the audit folder', run: null });
     busy = false;
     expect(now({ folder, demo: false })).toMatchObject({ error: null, run: { id: TWO } });
   });
 
   it('a run before that cannot be read leaves the last run standing, and the changes are not known', () => {
-    expect(read({ [TWO]: PARTIAL[TWO] }).run).toMatchObject({ findings: { open: 5 }, changes: { error: `${ONE}: it is missing` } });
-    expect(read({ ...PARTIAL, [ONE]: { ...PARTIAL[ONE], findings: '[' } }).run.changes).toEqual({ error: `${ONE}/findings.json: it is not valid JSON` });
+    expect(read({ [TWO]: PARTIAL[TWO] }).run).toMatchObject({ findings: { open: 5 }, changes: { error: `run.json in ${ONE}` } });
+    expect(read({ ...PARTIAL, [ONE]: { ...PARTIAL[ONE], findings: '[' } }).run.changes).toEqual({ error: `findings.json in ${ONE}` });
+    // An id that is no run id is never repeated: the file that holds it is named.
+    expect(read({ [TWO]: { ...PARTIAL[TWO], run: run(TWO, { prior: '../../secret' }) } }).run.changes).toEqual({ error: `run.json in ${TWO}` });
+  });
+
+  it('a run before that could not be read just now is read again the next time', () => {
+    const folder = folderWith(PARTIAL);
+    let busy = true;
+    const now = securityAuditReader({
+      fsImpl: { ...fs, readFileSync: (f: string, ...a: any[]) => { if (busy && f.endsWith(path.join(ONE, 'findings.json'))) throw Object.assign(new Error(`EBUSY: ${f}`), { code: 'EBUSY' }); return (fs.readFileSync as any)(f, ...a); } },
+    });
+    expect(now({ folder, demo: false }).run.changes).toEqual({ error: `findings.json in ${ONE}` });
+    busy = false;
+    expect(now({ folder, demo: false }).run.changes).toMatchObject({ from: ONE, counts: { still_open: 5 } });
   });
 
   it('the files are read once until one of them changes', () => {
@@ -151,7 +172,7 @@ describe('the server: the last security audit', () => {
       expect(s.state().version).toBe(first.version);
       fs.writeFileSync(path.join(folder, 'audit', TWO, 'units.json'), '{ half');
       const next = s.state();
-      expect(next.data.securityAudit.error).toBe(`${TWO}/units.json: it is not valid JSON`);
+      expect(next.data.securityAudit.error).toBe(`units.json in ${TWO}`);
       expect(next.version).not.toBe(first.version);
     } finally {
       for (const [k, v] of env) {
@@ -291,10 +312,25 @@ beforeEach(() => {
 describe('Checks > Suggestions: the row security-audit', () => {
   it('has the coverage, the cost not measured, and its button', () => {
     show(read(PARTIAL));
-    expect(row().textContent).toContain('Partial, not finished or clean: 5 of 16 units done, 5 of them carried over unchanged from the run before. It looked at only a part of the code. 5 open findings, and 3 from the run before not checked again.');
+    // The badge and the count stand first and apart; the rest is short.
+    expect(row().querySelector('[data-audit="status"]')?.childNodes.map((c) => (c instanceof El ? c.textContent : c))).toEqual(['Partial', ' ', '5 open findings']);
+    expect(row().querySelector('[data-audit="coverage"]')?.textContent).toMatch(/^5 of 16 units done, only a part of the code\. 3 earlier findings not checked again\. Run \d+ days ago\. Show the audit$/);
     expect(row().textContent).toContain('Cost not measured');
     expect(row().textContent).not.toMatch(/\$|About \d+ min|\d tokens/);
     expect(button(row(), 'Copy the text for Claude')).toBeTruthy();
+  });
+
+  it('says Complete with the count for a complete run, and Partial when every unit is done but files were left out', () => {
+    const files = { units: [unit(1, 'covered')], findings: [] };
+    const status = () => row().querySelector('[data-audit="status"]')?.textContent;
+    show(read({ [ONE]: { ...files, run: run(ONE) } }));
+    expect(status()).toBe('Complete 0 open findings');
+    show(read({ [ONE]: { ...files, run: run(ONE, { excluded: { globs: ['src/legacy/**'] } }) } }));
+    expect(status()).toBe('Partial 0 open findings');
+    expect(row().textContent).toContain('1 of 1 unit done, only a part of the code.');
+    expect(section().textContent).toContain('Partial, not finished or clean: 1 of 1 unit done. It looked at only a part of the code.');
+    expect(section().textContent).toContain('Left out: src/legacy/**');
+    expect(section().textContent).not.toContain('Complete');
   });
 
   it('has the measured cost when the run has one', () => {
@@ -357,16 +393,20 @@ describe('Checks > In place: the section Security audit', () => {
     button(section(), 'Open findings (2): 1 confirmed, 1 to be validated').click();
     expect(section().textContent).toContain('Confirmed (1)');
     expect(section().textContent).toContain('To be validated: may not be real (1)');
-    expect(section().querySelectorAll('td').some((c) => c.textContent === odd)).toBe(true);
+    expect(section().querySelectorAll('th').some((c) => c.textContent === odd)).toBe(true);
     expect(section().querySelectorAll('img')).toEqual([]);
     expect(section().textContent).toContain('Still open');
+    expect(section().querySelectorAll('th[scope="row"]').map((c) => c.textContent)).toEqual([odd, 'Finding 3']);
     button(section(), `Since ${ONE}: 0 new, 2 still open, 0 fixed, 6 not checked again, 0 dismissed`).click();
     expect(section().textContent).toContain('Not checked again: may still be there (6)');
   });
 
   it('an audit that cannot be read leaves the rest of In place standing', () => {
     show(read({ [ONE]: { ...PARTIAL[ONE], findings: '{' } }));
-    expect(section().textContent).toContain(`${ONE}/findings.json: it is not valid JSON`);
+    for (const part of [row(), section()])
+      expect(part.textContent).toContain(`The last security audit cannot be read. The problem is in findings.json in ${ONE}. Repair it, or move the folder of that run away and start a new run.`);
+    // It reads the same files, so it stops too.
+    expect(section().textContent).not.toContain('ravenseat audit report');
     expect(main.querySelector('#checks-panel-inplace')!.textContent).toContain('No checks and no CI found yet.');
   });
 });

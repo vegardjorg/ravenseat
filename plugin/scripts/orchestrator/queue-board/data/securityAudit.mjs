@@ -3,9 +3,10 @@
 // /api/state: its coverage, its open findings, what changed since the run before and what it cost.
 //
 // It only reads the run files `ravenseat audit` writes (<dataFolder>/audit/<run>/, cli/audit.mjs); the diff is
-// lib/auditLedger.js diffRuns. A run is complete by the same rule as `ravenseat audit report`: not scoped, and every unit
-// answered. A file that is missing, is not JSON or holds a state this version does not know is an `error` with the
-// reason, never a zero. In demo mode nothing is read. The exploit text of a finding is never sent.
+// lib/auditLedger.js diffRuns. A run is complete when it was not scoped, no file was left out with --exclude and every
+// unit is answered (`ravenseat audit report` does not look at --exclude). A file that is missing, is not JSON or holds a
+// state this version does not know is an `error` that names the file (its name and its run, no path and no text from
+// it), never a zero. In demo mode nothing is read. The exploit text of a finding is never sent.
 //
 // Used by: queue-board/data/state.mjs. Tested in: lib/__tests__/boardSecurityAudit.test.ts.
 // =============================================================
@@ -26,30 +27,43 @@ const ANSWERED = ['covered', 'finding', 'not_applicable', 'out_of_scope'];
 const LIST_MAX = 200;
 const RANK = { H: 0, M: 1, L: 2 };
 
+/** An error the page may show: `where` names the file, without its path. */
+const trouble = (where, code) => Object.assign(new Error(where), { where, code });
+const fileOf = (id, name) => `${name} in ${id}`;
+/** What the page is told about an error. One nobody made here can hold a path, so its own text is never sent. */
+const whereOf = (e) => e?.where ?? 'a file of the audit';
+
 /** One run file as JSON. The error names the file and never quotes what is in it. */
 function readFile(dir, id, name, fsImpl) {
   let text;
   try {
     text = fsImpl.readFileSync(path.join(dir, id, name), 'utf8');
   } catch (e) {
-    throw Object.assign(new Error(`${id}/${name}: ${e?.code === 'ENOENT' ? 'it is missing' : (e?.code ?? 'no access')}`), { code: e?.code });
+    throw trouble(fileOf(id, name), e?.code);
   }
   try {
     return parseJson(text);
   } catch {
-    throw new Error(`${id}/${name}: it is not valid JSON`);
+    throw trouble(fileOf(id, name));
   }
 }
 
 /** The units and findings of a run, checked: an unknown state would otherwise be left out of every count. */
 function readRun(dir, run, fsImpl) {
-  const bad = (name) => new Error(`${run.id}/${name}: it is not in the form this version knows`);
+  const bad = (name) => trouble(fileOf(run.id, name));
   const units = readFile(dir, run.id, 'units.json', fsImpl);
   if (!Array.isArray(units) || !units.length || !units.every((u) => typeof u?.id === 'string' && A.STATES.includes(u.state))) throw bad('units.json');
   const findings = readFile(dir, run.id, 'findings.json', fsImpl);
   if (!Array.isArray(findings) || !findings.every((f) => typeof f?.fingerprint === 'string' && A.VERDICTS.includes(f.verdict) && A.STATUSES.includes(f.status)))
     throw bad('findings.json');
   return { run, units, findings };
+}
+
+/** The --exclude globs of a run; null when the field is not in the form this version knows. A run from before it left nothing out. */
+function leftOutOf(run) {
+  if (run.excluded === undefined) return [];
+  const globs = run.excluded?.globs;
+  return Array.isArray(globs) && globs.every((g) => typeof g === 'string') ? globs : null;
 }
 
 /** The runs of the lens, oldest first (as cli/audit.mjs runsOf). A folder without run.json is no run. */
@@ -64,7 +78,7 @@ function runsIn(dir, names, fsImpl) {
       throw e;
     }
     const at = Date.parse(run?.created);
-    if (!Number.isFinite(at) || run.id !== id || !Array.isArray(run.scope)) throw new Error(`${id}/run.json: it is not in the form this version knows`);
+    if (!Number.isFinite(at) || run.id !== id || !Array.isArray(run.scope) || !leftOutOf(run)) throw trouble(fileOf(id, 'run.json'));
     runs.push({ at, run });
   }
   return runs.sort((x, y) => x.at - y.at || x.run.id.localeCompare(y.run.id, 'en', { numeric: true })).map((r) => r.run);
@@ -116,25 +130,27 @@ function lastAudit(dir, names, fsImpl) {
   const { run, units } = last;
   const coverage = coverageOf(units);
   const scoped = run.partial_scope !== false;
+  const leftOut = leftOutOf(run);
   let diff = null;
   let changes = null;
   if (run.prior) {
     try {
       const prior = A.isRunId(run.prior) ? runs.find((r) => r.id === run.prior) : null;
-      if (!prior) throw new Error(`${String(run.prior).slice(0, 60)}: it is missing`);
+      if (!prior) throw trouble(fileOf(A.isRunId(run.prior) ? run.prior : run.id, 'run.json'));
       diff = A.diffRuns(readRun(dir, prior, fsImpl), last);
       const of = (bucket) => listOf(diff[bucket].map((e) => rowOf(e.after ?? e.before)));
       changes = { from: prior.id, counts: diff.counts, fixed: of('fixed'), notRechecked: of('not_rechecked'), dismissed: of('dismissed') };
     } catch (e) {
       diff = null;
-      changes = { error: e.message };
+      changes = { error: whereOf(e) };
     }
   }
   return {
     id: run.id,
     at: run.created,
     scope: scoped ? run.scope.map(String) : null,
-    complete: !scoped && coverage.done === coverage.total,
+    leftOut,
+    complete: !scoped && !leftOut.length && coverage.done === coverage.total,
     coverage,
     cost: costOf(run),
     findings: findingsOf(last.findings, diff),
@@ -144,7 +160,8 @@ function lastAudit(dir, names, fsImpl) {
 
 /**
  * The reader with its cache: now({ folder, demo }) -> { demo, error, run }. Never throws. `run` null without an error: no
- * security audit has been run. The files are read again only when one of them changed; an error is never kept.
+ * security audit has been run. The files are read again only when one of them changed; an error is never kept, also not
+ * one about the run before (changes.error).
  */
 export function securityAuditReader({ fsImpl = fs } = {}) {
   let kept = { key: null, value: null };
@@ -156,15 +173,18 @@ export function securityAuditReader({ fsImpl = fs } = {}) {
       try {
         names = fsImpl.readdirSync(dir).filter((d) => A.isRunId(d) && d.startsWith(PREFIX));
       } catch (e) {
-        if (e?.code !== 'ENOENT') throw new Error(`the audit folder: ${e?.code ?? 'no access'}`);
+        if (e?.code !== 'ENOENT') throw trouble('the audit folder');
         names = [];
       }
       const key = JSON.stringify([dir, names.map((d) => [d, ...['run.json', 'units.json', 'findings.json'].map((f) => stampOf(path.join(dir, d, f)))])]);
-      if (kept.key !== key) kept = { key, value: lastAudit(dir, names, fsImpl) };
+      if (kept.key !== key) {
+        const value = lastAudit(dir, names, fsImpl);
+        kept = { key: value?.changes?.error ? null : key, value };
+      }
       return { demo: false, error: null, run: kept.value };
     } catch (e) {
       kept = { key: null, value: null };
-      return { demo: false, error: String(e?.message ?? e).split('\n')[0].slice(0, 200), run: null };
+      return { demo: false, error: whereOf(e), run: null };
     }
   };
 }

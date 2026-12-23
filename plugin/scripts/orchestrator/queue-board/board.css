@@ -7630,6 +7630,10 @@ body.stale .summary.stuck::before {
 .checks-panel .checks-audit > * + * {
   margin-top: var(--distance-sm);
 }
+/* The title of a finding is the row's header: the same air above it as the cells beside it (longlist.css). */
+.checks-audit .ll-table tbody th[scope='row'] {
+  padding-top: var(--distance-sm);
+}
 /* A second line in a cell (a guard's explanation, a failure's excerpt, the kinds of a guard). */
 .checks-line {
   display: block;

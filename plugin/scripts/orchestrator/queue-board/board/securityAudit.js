@@ -34,9 +34,14 @@ const AUDIT_CLOSED = { fixed: 'fixed', 'accepted-risk': 'accepted as a risk', 'f
 function auditNoRun(v) {
   if (!v) return 'Reading the last security audit …';
   if (v.demo) return 'Demo mode: the audits of this project are not shown.';
-  if (v.error) return `The last security audit cannot be read (${v.error}). Nothing is known about its coverage or its findings.`;
+  // The file is named without its path or the reason. `ravenseat audit` reads the same files, so the way on is said here.
+  if (v.error) return `The last security audit cannot be read. The problem is in ${v.error}. Repair it, or move the folder of that run away and start a new run.`;
   return v.run ? null : 'No security audit has been run yet, so nothing is known about findings.';
 }
+
+/** Did the run look at only a part of the code: some folders, or not the files left out with --exclude? */
+const auditPart = (run) => !!run.scope || run.leftOut.length > 0;
+const auditBadge = (run) => checksBadge(run.complete ? 'active' : 'needs', run.complete ? 'Complete' : 'Partial');
 
 /** The coverage as one sentence. Only a run of the whole repo with every unit answered is called complete. */
 function auditCoverageText(run) {
@@ -44,14 +49,18 @@ function auditCoverageText(run) {
   return (
     `${run.complete ? 'Complete' : 'Partial, not finished or clean'}: ${done} of ${checksPlural(total, 'unit')} done` +
     `${carried ? `, ${carried} of them carried over unchanged from the run before` : ''}` +
-    `${run.scope ? '. It looked at only a part of the code' : ''}.`
+    `${auditPart(run) ? '. It looked at only a part of the code' : ''}.`
   );
 }
 
-/** The open findings, with the ones from the run before that nobody has looked at again. */
-function auditFindingsText(run) {
+/** The short text in the row, under the badge and the number of open findings. */
+function auditRowText(run) {
+  const { done, total } = run.coverage;
   const left = run.changes?.counts?.not_rechecked;
-  return `${checksPlural(run.findings.open, 'open finding')}${left ? `, and ${left} from the run before not checked again` : ''}.`;
+  return (
+    `${done} of ${checksPlural(total, 'unit')} done${auditPart(run) ? ', only a part of the code' : ''}.` +
+    `${left ? ` ${checksPlural(left, 'earlier finding')} not checked again.` : ''} Run ${checksAge(run.at)}. `
+  );
 }
 
 /** The measured cost of the last run, or that nobody measured it. Never an estimate. */
@@ -62,17 +71,17 @@ function auditCostText(v) {
 }
 
 // ---- The row under Suggestions ----
-/** What the row security-audit adds: `coverage` under its name and `effort` in the Effort cell. */
+/** What the row security-audit adds: `coverage` under its name (the badge and the findings first) and `effort` in the Effort cell. */
 function auditRowParts() {
   const v = t.data?.securityAudit;
   const none = auditNoRun(v);
   return {
-    coverage: el(
-      'span',
-      { class: 'checks-line', 'data-audit': 'coverage' },
-      none ?? `Last audit ${checksAge(v.run.at)}. ${auditCoverageText(v.run)} ${auditFindingsText(v.run)}`,
-      none ? null : [' ', el('button', { type: 'button', class: 'link-button', text: 'Show the audit', 'data-focus': 'checks:audit:show', onclick: auditShow })],
-    ),
+    coverage: none
+      ? el('span', { class: 'checks-line', 'data-audit': 'coverage' }, none)
+      : [
+        el('span', { class: 'checks-line', 'data-audit': 'status' }, auditBadge(v.run), ' ', el('strong', { text: checksPlural(v.run.findings.open, 'open finding') })),
+        el('span', { class: 'checks-line', 'data-audit': 'coverage' }, auditRowText(v.run), el('button', { type: 'button', class: 'link-button', text: 'Show the audit', 'data-focus': 'checks:audit:show', onclick: auditShow })),
+      ],
     effort: el('span', { 'data-audit': 'cost' }, auditCostText(v), el('span', { class: 'checks-line', text: 'It starts review agents and uses many tokens.' })),
   };
 }
@@ -106,7 +115,7 @@ function auditTable(key, caption, groups, since) {
           'tr',
           null,
           el('td', null, AUDIT_SEVERITY[f.severity] ? checksLevelPill(AUDIT_SEVERITY[f.severity]) : 'Not set'),
-          el('td', { class: 'checks-text', text: f.title }),
+          el('th', { scope: 'row', class: 'checks-text', text: f.title }),
           el('td', { class: 'checks-text' }, el('code', { text: f.where })),
           since ? el('td', { text: AUDIT_SINCE[f.since] ?? '-' }) : null,
         ),
@@ -135,7 +144,7 @@ function auditFindingsFold(run) {
 function auditChangesFold(run) {
   const c = run.changes;
   if (!c) return el('p', { class: 'checks-text', text: 'This is the first run, so there is nothing to compare it with.' });
-  if (c.error) return el('p', { class: 'checks-text', text: `What changed since the run before is not known: that run cannot be read (${c.error}).` });
+  if (c.error) return el('p', { class: 'checks-text', text: `What changed since the run before is not known: that run cannot be read. The problem is in ${c.error}.` });
   const n = c.counts;
   const label = `Since ${c.from}: ${n.new} new, ${n.still_open} still open, ${n.fixed} fixed, ${n.not_rechecked} not checked again, ${n.dismissed} dismissed`;
   if (!n.fixed && !n.not_rechecked && !n.dismissed) return el('p', { class: 'checks-text', text: `${label}.` });
@@ -165,13 +174,11 @@ function securityAuditSection() {
       el('h3', { id: 'checks-audit', class: 'decide-group-title', tabindex: '-1', 'data-focus': 'checks:audit', text: 'Security audit' }),
       el('p', { class: 'checks-text', text: 'The security audit goes through the code you choose with a checklist, unit by unit (one folder and one part of the checklist); the adversarial review reads only the new commits.' }),
       none
-        ? [
-          el('p', { class: v?.error ? 'setting-error' : 'checks-text', role: v ? null : 'status', text: none }),
-          v?.error ? el('p', { class: 'checks-source' }, 'Read it in the terminal: ', checksCommand('ravenseat audit report')) : null,
-        ]
+        ? el('p', { class: v?.error ? 'setting-error' : 'checks-text', role: v ? null : 'status', text: none })
         : [
-          el('p', { class: 'checks-text' }, checksBadge(run.complete ? 'active' : 'needs', run.complete ? 'Complete' : 'Partial'), ` ${run.id}, ${checksAge(run.at)}. ${auditCoverageText(run)} ${auditCostText(v)}.`),
+          el('p', { class: 'checks-text' }, auditBadge(run), ` ${run.id}, ${checksAge(run.at)}. ${auditCoverageText(run)} ${auditCostText(v)}.`),
           run.scope ? el('p', { class: 'checks-source', text: `Looked at: ${run.scope.join(', ')}` }) : null,
+          run.leftOut.length ? el('p', { class: 'checks-source', text: `Left out: ${run.leftOut.join(', ')}` }) : null,
           checksTable('Units of the last security audit by state', AUDIT_UNITS.map(([, word]) => word), [el('tbody', null, el('tr', null, AUDIT_UNITS.map(([k]) => el('td', { text: String(run.coverage[k]) }))))]),
           el('p', { class: 'checks-source', text: 'Shallow: answered without enough evidence, so not counted as done.' }),
           auditFindingsFold(run),
