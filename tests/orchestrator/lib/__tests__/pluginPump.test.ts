@@ -53,6 +53,7 @@ function project(watch: Record<string, string[]>) {
       log,
       hooks: () => p.hooks,
       now: () => p.now,
+      start: p.start,
       runOne: async (w: Any, batch: Any, via: string) => {
         p.sent.push({ to: w.name, batch, via });
         return p.answer(w, batch);
@@ -444,6 +445,45 @@ describe('failure paths', () => {
     p.add(p.row());
     await p.look(pump, 2);
     expect(p.got('bad').slice(15)).toEqual([7]);
+  });
+
+  it('the commands a plugin returns are started once, after a good batch, with the power queue only (PLUGIN-ACT-1)', async () => {
+    const p = project({ one: ['*'], two: ['gate.*'] });
+    p.hooks['*'][0].may = ['queue'];
+    const started: Any[] = [];
+    p.start = (job: Any, o: Any) => (started.push({ ...job, via: o.env.RAVENSEAT_PLUGIN_CHAIN }), true);
+    const pump = p.pump();
+    await p.look(pump);
+    p.answer = (w: Any) => ({ ...OK, stdout: JSON.stringify({ actions: [['approve', w.name]] }) });
+    p.add(p.row({ via: ['three'] }));
+    await p.look(pump, 2);
+    expect(started).toEqual([{ name: 'one', event: 'events', actions: [['approve', 'one']], root: p.root, folder: p.folder, via: 'three' }]);
+    // Neither a failed batch nor one of a plugin that was turned off during its run.
+    p.add(p.row());
+    p.answer = (w: Any) => ({ ...FAIL, stdout: JSON.stringify({ actions: [['approve', w.name]] }) });
+    await p.look(pump, 6);
+    p.answer = (w: Any) => ((p.hooks = {}), PP.dropState(p.folder, w.name), PP.startFromNow({ folder: p.folder, log: p.log, name: w.name, now: p.now + 1 }), { ...OK, stdout: '{"actions":[["show"]]}' });
+    p.add(p.row());
+    await p.look(pump, 1);
+    expect(started).toHaveLength(1);
+    const rows = fs.readFileSync(path.join(p.folder, 'hooks.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    expect(rows.filter((r) => r.result === 'power-refused')).toMatchObject([{ hook: 'two', power: 'queue' }]);
+  });
+
+  it('a plugin that the limit on commands paused gets no events, alone starts no reader, and starts from now when it is turned on', async () => {
+    const p = project({ all: ['*'], other: ['*'] });
+    const pump = p.pump();
+    await p.look(pump);
+    fs.writeFileSync(path.join(p.folder, 'plugin-events', 'all.paused'), JSON.stringify({ at: null, reason: 'more than 60 commands in a minute' }));
+    p.add(p.row());
+    await p.look(pump, 2);
+    expect([p.got('all'), p.got('other')]).toEqual([[], [1]]);
+    expect(PP.ensureReader({ root: p.root, folder: p.folder, log: p.log, configFile: 'none', hooks: { '*': [entry('all')] }, env: {}, spawn: () => expect.unreachable() })).toBe('none');
+    PP.startFromNow({ folder: p.folder, log: p.log, name: 'all', now: p.now });
+    fs.rmSync(path.join(p.folder, 'plugin-events', 'all.paused'));
+    p.add(p.row());
+    await p.look(pump, 2);
+    expect(p.got('all')).toEqual([2]);
   });
 
   it('a batch that works in between starts the count again', async () => {

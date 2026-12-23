@@ -1,0 +1,329 @@
+// =============================================================
+// pluginActions.js: a plugin acts back (PLUGIN-ACT-1). It returns "actions", a list of ravenseat commands, or starts
+// ravenseat itself with the path in RAVENSEAT_CLI. The user-facing reference is plugin/docs/queue/plugins.md.
+//
+// WHO MAY: only the power "queue" or "all" in the plugin's own "may" list in the project's queue.config.json, which only the
+// user writes. The variables a plugin gets (userHooks.js chainEnv) name it, and never open anything: with the name a command
+// can do less than without it, never more. So a track agent gains nothing by setting them, and in a linked worktree (a
+// track's tree) the name of a plugin is refused.
+// RECORDED: as hook:<plugin>. Any other --by is replaced, and an owner's yes in the environment is taken away, so a step that
+// needs the owner's own word still refuses a plugin.
+// NOT ALLOWED WITH ANY POWER: to add, update or turn on a plugin. That would let one give itself powers or lift its pause.
+// THE LIMIT: LIMIT commands in LIMIT_MS per plugin, returned ones and those it starts itself counted together (one line per
+// command in <data folder>/plugin-events/<name>.actions). One more pauses the plugin (<name>.paused) until the user turns it
+// on again. A command that cannot be counted is refused.
+// WHEN: the list waits in <data folder>/hooks-pending/ and runs in one detached process per plugin, one list at a time, each
+// command when no merge holds the merge lock. A failed command is logged and the next one runs.
+//
+// LIMITS: a program that runs as the user can drop the variables and then is a plain caller, as before: this is a recorded
+// way for a plugin to act, not a wall around it. Scripts that are no queue command (gates, setup, board) do not come by here
+// when the plugin starts them itself.
+//
+// Used by: userHookPowers.js (start), cli/context.mjs (atCli), pluginPump.js and hookCatalog.js (the pause). Tested in
+// tests/orchestrator/lib/__tests__/pluginActions.test.ts and tests/orchestrator/__tests__/statusCli.test.ts.
+// =============================================================
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const UH = require('./userHooks.js');
+const { parseJson } = require('./stateFile.js');
+
+const LIMIT = 60;
+const LIMIT_MS = 60_000;
+const COUNT_DIR = 'plugin-events';
+const COUNT_TRIM_BYTES = 64 * 1024;
+/** How often the merge lock is looked at, and how long a command waits for it. An older list is not run either. */
+const LOOK_MS = 5_000;
+const WAIT_MAX_MS = 60 * 60_000;
+/** One command's time limit: a merge with its gates can be long. */
+const RUN_MS = 3 * 60 * 60_000;
+const KEEP_BYTES = 8 * 1024;
+
+const NAME = /^[a-z0-9][a-z0-9-]*$/;
+const minutes = (ms) => Math.round(ms / 60_000);
+
+// ---- The limit -----------------------------------------------------------------------------------------------------------
+
+const countFile = (folder, name) => path.join(folder, COUNT_DIR, `${name}.actions`);
+const pauseFile = (folder, name) => path.join(folder, COUNT_DIR, `${name}.paused`);
+
+/** Why the limit paused a plugin: { at, reason }, or null. A pause that cannot be read is still a pause. */
+function pauseOf(folder, name) {
+  let text;
+  try {
+    text = fs.readFileSync(pauseFile(folder, name), 'utf8');
+  } catch (e) {
+    return e?.code === 'ENOENT' || e?.code === 'ENOTDIR' ? null : { at: null, reason: `its pause could not be read (${e?.code ?? 'error'})` };
+  }
+  try {
+    const p = parseJson(text);
+    if (typeof p?.reason === 'string') return p;
+  } catch {
+    // error-ignored: named below
+  }
+  return { at: null, reason: 'its pause could not be read' };
+}
+
+/** Lifts the pause and starts the count again: the user turned the plugin on. */
+function clearPause(folder, name) {
+  for (const file of [pauseFile(folder, name), countFile(folder, name)]) fs.rmSync(file, { force: true });
+}
+
+/** Counts one command. Returns why it may not run, or null. Throws when it cannot be counted. */
+function count(folder, name, now) {
+  const file = countFile(folder, name);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  // One append per command: two commands at the same time are both counted.
+  fs.appendFileSync(file, `${now}\n`);
+  const text = fs.readFileSync(file, 'utf8');
+  const recent = text.split('\n').filter((l) => l && Math.abs(now - Number(l)) < LIMIT_MS);
+  if (text.length > COUNT_TRIM_BYTES) require('./store/fileBackend.js').writeText(file, recent.map((l) => `${l}\n`).join(''));
+  if (recent.length <= LIMIT) return null;
+  const pause = { at: new Date(now).toISOString(), reason: `more than ${LIMIT} commands in a minute` };
+  require('./store/fileBackend.js').writeText(pauseFile(folder, name), `${JSON.stringify(pause)}\n`);
+  return pause.reason;
+}
+
+// ---- One command ----------------------------------------------------------------------------------------------------------
+
+/** The arguments with every `--by` as `by`, and a plan set by the owner as set by an agent. After `--` nothing is changed. */
+function recordedArgs(args, by) {
+  const out = [];
+  for (let i = 0; i < args.length; i++) {
+    const x = args[i];
+    if (x === '--') return [...out, ...args.slice(i)];
+    if (x === '--by') {
+      out.push(x, by);
+      i += 1;
+    } else if (x.startsWith('--by=')) out.push(`--by=${by}`);
+    else if (x === '--set-by') {
+      out.push(x, 'agent');
+      i += 1;
+    } else if (x.startsWith('--set-by=')) out.push('--set-by=agent');
+    else out.push(x);
+  }
+  // cli/settings.mjs reads --by from the arguments itself.
+  if (args[0] === 'settings' && args.includes('set') && !out.includes('--by')) out.push('--by', by);
+  return out;
+}
+
+/** The values of `--by` before a `--`. */
+function byValues(args) {
+  const own = args.includes('--') ? args.slice(0, args.indexOf('--')) : args;
+  return own.flatMap((x, i) => (x === '--by' ? [String(own[i + 1] ?? '')] : x.startsWith('--by=') ? [x.slice(5)] : []));
+}
+
+/** May an agent without any power run this (pushGuard.js, the list the push guard holds agents to)? */
+function agentMay(args) {
+  const { AGENT_QUEUE_COMMANDS } = require('./pushGuard.js');
+  const [command = '', ...rest] = args;
+  const rule = Object.hasOwn(AGENT_QUEUE_COMMANDS, command) ? AGENT_QUEUE_COMMANDS[command] : false;
+  if (typeof rule === 'function') return rule(rest) === true;
+  return Array.isArray(rule) ? rule.includes(rest[0]) : rule === true;
+}
+
+/** Flags that go past a check or an approval. */
+const STRONG_FLAG = /^--(allow-|force|approved|i-understand|owner-said)/;
+
+/** The powers a plugin has now: every word on any entry of it. */
+function mayOf(hooks, name) {
+  const { hooks: direct } = UH.readHooks({ hooks });
+  const entries = [...Object.values(direct).flat().filter((e) => e.plugin === name), ...UH.readWatchers({ hooks }).watchers.filter((w) => w.name === name)];
+  return entries.flatMap((e) => e.may ?? []);
+}
+
+/**
+ * May this command run, and as whom?
+ * @param {{ args: string[], name: string|null, cwd: string, root: string, main: string, folder: string, hooks: object,
+ *   counted?: boolean, now?: number }} o name: the plugin the environment names; root: the tree the command runs in; main: the
+ *   main tree; hooks: the main tree's config; counted: started by a command that was counted
+ * @returns {{ refuse: string|null, by?: string|null, args?: string[], paused?: boolean, quiet?: boolean }} by: hook:<plugin>, or null for a
+ *   caller that is no plugin; paused: the limit; quiet: it was already paused, so it is not logged again
+ */
+function admit({ args, name, cwd, root, main, folder, hooks, counted = false, now = Date.now() }) {
+  const plain = { refuse: null, by: null, args };
+  const shown = `ravenseat ${args[0] ?? ''}`.trim();
+  const { inWorktree, realPath } = require('./clients/trust.cjs');
+  const here = realPath(cwd);
+  // inWorktree looks from a file's folder. A folder that cannot be read counts as a worktree.
+  if (path.resolve(root) !== path.resolve(main) || !here || inWorktree(path.join(here, 'x'))) {
+    const claimed = byValues(args).find((v) => /^hook:/i.test(v.trim()) || (name && /^(owner|theBoard)$/i.test(v.trim())));
+    if (claimed !== undefined) return { refuse: `"${shown}" cannot be recorded as ${claimed} from a track worktree. Nothing was changed.` };
+    if (name && !agentMay(args) && args[0] !== 'add' && !(args[0] === 'edit' && args.includes('--add-files')))
+      return { refuse: `"${shown}" is refused: a track worktree gets no power from a plugin. A plugin acts from the project's main folder, or returns "actions". Nothing was changed.` };
+    return plain;
+  }
+  if (!name) return plain;
+  if (!NAME.test(name)) return { refuse: `"${shown}" is refused: the environment names a plugin that cannot exist. Nothing was changed.` };
+  const by = require('./userHookPowers.js').byOf(name);
+  if (counted) return { refuse: null, by, args: recordedArgs(args, by) };
+
+  const pausedText = (why) => `${name} is paused: ${why}. "${shown}" was not run. Start it again with: ravenseat plugins enable ${name}`;
+  const paused = pauseOf(folder, name);
+  if (paused) return { refuse: pausedText(paused.reason), paused: true, quiet: true };
+  try {
+    const why = count(folder, name, now);
+    if (why) return { refuse: pausedText(why), paused: true };
+  } catch (e) {
+    return { refuse: `"${shown}" of ${name} could not be counted (${e?.code ?? 'error'}), so it was not run.` };
+  }
+  if (/^(plugins|hooks)$/.test(args[0]) && args.some((x) => /^(add|update|enable)$/i.test(x)))
+    return { refuse: `${name} may not run "${shown}" to add, update or turn on a plugin: only you can. Nothing was changed.` };
+  if (require('./userHookPowers.js').hasPower(mayOf(hooks, name), 'queue')) return { refuse: null, by, args: recordedArgs(args, by) };
+  const free = agentMay(args) || args[0] === 'status' || args[0] === 'add';
+  if (!free || args.some((x) => STRONG_FLAG.test(x)))
+    return { refuse: `${name} may not run "${shown}"${free ? ' with these flags' : ''}: its may list has no "queue" (add "may": ["queue"] to the plugin's entry in queue.config.json to allow it). Nothing was changed.` };
+  const proposed = args[0] === 'add' && !args.includes('--proposed') ? [...args, '--proposed'] : args;
+  return { refuse: null, by, args: recordedArgs(proposed, by) };
+}
+
+/**
+ * A queue command's own question, before it reads its arguments (cli/context.mjs). What it starts is not counted again. Prints
+ * the refusal and ends the process, else gives { args, by }.
+ */
+function atCli({ args, cwd = process.cwd(), root, main, folder, hooks, env = process.env }) {
+  const name = env[UH.ACTOR_ENV] || null;
+  const r = admit({ args, name, cwd, root, main, folder, hooks, counted: Boolean(env[UH.COUNTED_ENV]) });
+  if (r.refuse) {
+    if (name && NAME.test(name) && !r.quiet) logRow({ folder, name, event: env.RAVENSEAT_HOOK_EVENT || 'command', result: 'power-refused', detail: r.refuse });
+    console.error(r.refuse);
+    process.exit(1);
+  }
+  // Not every command writes who ran it (merge does not), so one that took a power is in hooks.log too, like a returned one.
+  if (r.by && !env[UH.COUNTED_ENV] && !agentMay(args))
+    logRow({ folder, name, event: env.RAVENSEAT_HOOK_EVENT || 'command', result: 'power', detail: `ravenseat ${args.slice(0, 2).join(' ')}, started by the plugin itself` });
+  if (name) {
+    for (const k of [UH.CLI_ENV, UH.DIR_ENV, 'RAVENSEAT_OWNER_SAID', ...(r.by ? [] : [UH.ACTOR_ENV, UH.COUNTED_ENV])]) delete env[k];
+    if (r.by) env[UH.COUNTED_ENV] = '1';
+  }
+  return { args: r.args, by: r.by };
+}
+
+function logRow({ folder, name, event, result, detail, now = Date.now() }) {
+  UH.appendLog(folder, require('./userHookPowers.js').powerRow({ event, hook: name, power: 'queue', result, detail: UH.cleanNote(detail), now }));
+}
+
+// ---- A returned list --------------------------------------------------------------------------------------------------------
+
+/** The lists of one plugin that wait, oldest first. */
+function waitingOf(folder, name) {
+  const mine = new RegExp(`^actions-${name}-\\d+-\\d+-[a-z0-9]+\\.json$`);
+  const dir = path.join(folder, UH.PENDING_DIR);
+  return fs.readdirSync(dir).filter((f) => mine.test(f)).sort().map((f) => path.join(dir, f));
+}
+
+/**
+ * Puts a plugin's list in the waiting folder and starts the process that runs it. Never waits and never throws.
+ * @param {{ name: string, event: string, actions: string[][], root: string, folder: string }} job
+ * @param {{ env?: object, spawn?: Function, now?: number }} [o] env: its RAVENSEAT_PLUGIN_CHAIN is what led to this run
+ * @returns {boolean} started
+ */
+function start({ name, event, actions, root, folder }, { env = process.env, spawn = null, now = Date.now() } = {}) {
+  try {
+    const PE = require('./pluginEvents.js');
+    const dir = path.join(folder, UH.PENDING_DIR);
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `actions-${name}-${now}-${process.pid}-${Math.random().toString(36).slice(2, 8) || '0'}.json`);
+    // Under another name first: the process that runs an older list may be looking.
+    require('./store/fileBackend.js').writeText(file, JSON.stringify({ name, event, actions, root, at: now }));
+    const { RAVENSEAT_OWNER_SAID: _said, ...own } = require('./pluginPump.js').readerEnv(env);
+    const child = (spawn ?? require('node:child_process').spawn)(
+      process.execPath,
+      [__filename, 'run', file],
+      require('./hideWindows.cjs').hiddenStart({
+        cwd: root,
+        detached: true,
+        stdio: 'ignore',
+        // QUEUE_WAIT off: a merge is done when its command ends, so the next command of the list comes after it.
+        env: { ...own, QUEUE_WAIT: 'off', [PE.CHAIN_ENV]: PE.nextChain(env[PE.CHAIN_ENV], name), [UH.ACTOR_ENV]: name, [UH.COUNTED_ENV]: '1' },
+      }),
+    );
+    child?.on?.('error', () => {
+      /* error-ignored: the list waits for the plugin's next one */
+    });
+    child?.unref?.();
+    return true;
+  } catch {
+    return false; // error-ignored: the caller logs it
+  }
+}
+
+/**
+ * Runs one list, one hooks.log row per command. The powers are read again before each command.
+ * @param {{ name: string, event: string, actions: string[][], root: string, folder: string }} job
+ * @param {{ hooks: () => object|null, held?: () => object|null, run?: Function, sleep?: Function, now?: () => number, cwd?: string }} deps
+ */
+async function runActions({ name, event, actions, root, folder }, deps) {
+  const { hooks, cwd = root, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = deps;
+  const held = deps.held ?? (() => require('./mergeLock.js').heldBy(folder));
+  const run = deps.run ?? require('./pluginPump.js').runProgram;
+  const log = (result, detail) => logRow({ folder, name, event, result, detail, now: now() });
+  for (const [i, wanted] of actions.entries()) {
+    const left = `${actions.length - i} command${actions.length - i === 1 ? ' was' : 's were'} not run`;
+    const began = now();
+    while (held()) {
+      if (now() - began >= WAIT_MAX_MS) return log('power-failed', `a merge held the lock for ${minutes(WAIT_MAX_MS)} minutes: ${left}`);
+      await sleep(LOOK_MS);
+    }
+    const v = admit({ args: wanted, name, cwd, root, main: root, folder, hooks: hooks() ?? {}, now: now() });
+    if (v.paused) return log('power-refused', `${v.refuse}. ${left}`);
+    if (v.refuse) {
+      log('power-refused', v.refuse);
+      continue;
+    }
+    const shown = `ravenseat ${wanted.slice(0, 2).join(' ')}`;
+    const r = await run({ argv: [process.execPath, UH.CLI_FILE, ...v.args], input: '', cwd: root, env: process.env, timeoutMs: RUN_MS, keepOut: KEEP_BYTES });
+    if (r.exit === 0 && !r.timedOut && !r.refused) log('power', shown);
+    else log('power-failed', `${shown} failed: ${r.refused ?? (r.timedOut ? `stopped after ${minutes(RUN_MS)} minutes` : String(r.stderr ?? '').trim() || String(r.stdout ?? '').trim() || `exit ${r.exit}`)}`);
+  }
+  return undefined;
+}
+
+/** The detached process (`node pluginActions.js run <file>`): runs every list of that file's plugin that waits, then ends. */
+async function runMain(file, deps = {}) {
+  const name = /^actions-(.+)-\d+-\d+-[a-z0-9]+\.json$/.exec(path.basename(file))?.[1];
+  if (!name || !NAME.test(name)) return;
+  const folder = path.dirname(path.dirname(path.resolve(file)));
+  const QL = require('./queueLock.js');
+  const QC = require('./queueConfig.js');
+  const lock = path.join(folder, `plugin-actions-${name}.lock`);
+  // The holder looks again after it gave the lock back, so a list that came in while it held it is not left.
+  while (waitingOf(folder, name).length) {
+    const got = QL.acquire(lock, { waitMs: 0, meta: { command: 'plugin actions' } });
+    if (!got.ok) return;
+    try {
+      for (const f of waitingOf(folder, name)) {
+        let job = null;
+        try {
+          job = parseJson(fs.readFileSync(f, 'utf8'));
+        } catch {
+          // error-ignored: a broken list is taken away and not run
+        }
+        // First, so a list is never run twice.
+        fs.rmSync(f, { force: true });
+        if (!Array.isArray(job?.actions)) continue;
+        if (!(Date.now() - job.at < WAIT_MAX_MS)) {
+          logRow({ folder, name, event: job.event, result: 'power-failed', detail: `the list waited for more than ${minutes(WAIT_MAX_MS)} minutes: ${job.actions.length} command(s) were not run` });
+          continue;
+        }
+        const hooks = () => {
+          const c = QC.config({ root: job.root });
+          return c.configError ? null : c.hooks;
+        };
+        await runActions({ ...job, name, folder }, { hooks, ...deps });
+      }
+    } finally {
+      QL.release(lock, got.me);
+    }
+  }
+}
+
+module.exports = { LIMIT, LIMIT_MS, WAIT_MAX_MS, pauseOf, clearPause, admit, atCli, start, runActions, runMain };
+
+// After the exports: lib/pluginPump.js requires this file while the list runs, and must not get an empty module.
+if (require.main === module && process.argv[2] === 'run' && process.argv[3])
+  runMain(process.argv[3]).then(
+    () => process.exit(0),
+    () => process.exit(1),
+  );

@@ -118,12 +118,20 @@ export const TIME_LOG = KK.timeLog();
 export const GIT_ROOT = process.env.QUEUE_GIT ?? MAIN_TREE;
 const AA_READ = require('./lib/approvalAsk.js');
 const OWNER_SAID = AA_READ.ownerSaidSplit(process.argv.slice(2));
-if (OWNER_SAID.said) process.env.RAVENSEAT_OWNER_SAID = OWNER_SAID.said;
-export const a = OWNER_SAID.args;
+// PLUGIN-ACT-1: a command that comes from a plugin, or says it does, is judged first (lib/pluginActions.js): its powers, the
+// limit, and hook:<plugin> as the one who did it. Any other command costs one look at a variable and the arguments.
+const FROM_PLUGIN =
+  path.basename(process.argv[1] ?? '') === 'queue.mjs' && (process.env.RAVENSEAT_PLUGIN || OWNER_SAID.args.some((x) => /^(--by=)?\s*hook:/i.test(x)))
+    ? require('./lib/pluginActions.js').atCli({ args: OWNER_SAID.args, root: ROOT, main: MAIN_TREE, folder: FOLDER, hooks: CONFIG.hooks })
+    : null;
+/** hook:<plugin> when a plugin runs this command, else null. */
+const PLUGIN_BY = FROM_PLUGIN?.by ?? null;
+if (OWNER_SAID.said && !PLUGIN_BY) process.env.RAVENSEAT_OWNER_SAID = OWNER_SAID.said;
+export const a = FROM_PLUGIN?.args ?? OWNER_SAID.args;
 export const command = a[0];
 export const val = (name) => {
   const i = a.indexOf(name);
-  return i >= 0 ? a[i + 1] : undefined;
+  return i >= 0 ? a[i + 1] : name === '--by' && PLUGIN_BY ? PLUGIN_BY : undefined;
 };
 // All the values after a flag, up to the next flag (`--prefix A- B-`); the flag can also be repeated. The reader is
 // shared with the guard (lib/approvalAsk.js cliValues, AUD-B3-2), so it checks every file the command adds.

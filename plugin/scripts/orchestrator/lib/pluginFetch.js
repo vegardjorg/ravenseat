@@ -29,7 +29,7 @@ const path = require('node:path');
 const zlib = require('node:zlib');
 const HC = require('./hookCatalog.js');
 const PM = require('./pluginManifest.js');
-const { MAY_WORDS } = require('./userHookPowers.js');
+const { MAY_WORDS, hasPower, wordsOn } = require('./userHookPowers.js');
 const { isWatch } = require('./pluginEvents.js');
 const { parseJson, renameWithRetry } = require('./stateFile.js');
 
@@ -595,11 +595,15 @@ const onlyKnown = (words) => MAY_WORDS.filter((w) => Array.isArray(words) && wor
 /**
  * The powers a new entry of the plugin starts from, and what the record says: when it is on, the words every entry of it has
  * (an entry the user narrowed by hand narrows this too, so nothing here ever widens one); when it is off, the stored ones.
- * An entry on a watched event has no powers and is not counted.
+ * An entry on a watched event says nothing about a word that does not count there (userHookPowers.js wordsOn).
  */
 function givenPowers(obj, name, root) {
-  const on = entriesOf(obj, name, root).filter((x) => !isWatch(x.event));
-  return on.length ? onlyKnown(MAY_WORDS).filter((w) => on.every(({ entry }) => onlyKnown(entry.may).includes(w))) : onlyKnown(recordOf(obj, name)?.may);
+  const entries = entriesOf(obj, name, root);
+  const stored = onlyKnown(recordOf(obj, name)?.may);
+  return onlyKnown(MAY_WORDS).filter((w) => {
+    const on = entries.filter((x) => wordsOn([w], isWatch(x.event)).length);
+    return on.length ? on.every(({ entry }) => onlyKnown(entry.may).includes(w)) : stored.includes(w);
+  });
 }
 
 /**
@@ -617,11 +621,12 @@ function withPowers(text, name, root, { before, given, more }) {
   const runs = HC.runsPlugin(root, name);
   let out = text;
   for (const [event, list] of Object.entries(isObject(hooks) ? hooks : {})) {
-    if (!Array.isArray(list) || isWatch(event)) continue; // a watched entry with a power is a config error (userHooks.js), and then never runs
+    if (!Array.isArray(list)) continue;
     const next = list.map((e) => {
       if (!runs(e)) return e;
       const { may, ...rest } = e;
-      const all = onlyKnown([...(before.includes(event) ? onlyKnown(may) : given), ...more]);
+      // A watched entry with a power that does not count there is a config error (userHooks.js), and then never runs.
+      const all = wordsOn(onlyKnown([...(before.includes(event) ? onlyKnown(may) : given), ...more]), isWatch(event));
       return all.length ? { ...rest, may: all } : rest;
     });
     if (JSON.stringify(next) !== JSON.stringify(list)) out = SV().setJsonText(out, ['hooks', event], next);
@@ -1125,7 +1130,7 @@ function unusedOptions(plan, { may = [], discardEdits = false }) {
   if (discardEdits && plan.edited) say('--discard-edits', `there is no new version, so the files you changed are still there. To get the original ones, remove ${name} and add it again`, true);
   for (const w of may) {
     const power = plan.look.powers.find((p) => p.power === w);
-    if (plan.given.includes(w)) say(`--may ${w}`, `${name} already has it`, false);
+    if (hasPower(plan.given, w)) say(`--may ${w}`, `${name} already has it`, false);
     else if (!power) say(`--may ${shown(w)}`, 'the plugin does not ask for it', true);
     else if (!power.known) say(`--may ${w}`, 'it needs a newer Ravenseat', true);
     else if (plan.look.cannotTurnOn) say(`--may ${w}`, `${name} cannot be turned on now, ${plan.look.cannotTurnOn}`, true);

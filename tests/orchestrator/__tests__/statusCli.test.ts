@@ -4,6 +4,7 @@
 // lib/__tests__/statusView.test.ts; this only checks that the command reads the queue's own folders and prints them.
 // Also PLUGIN-EVENTS-1: the plugin event reader with real processes. A hung plugin never delays a command, no reader without
 // a watching plugin, two starts give one reader, a hung plugin is ended with its child. Rules: lib/__tests__/pluginPump.test.ts.
+// Also PLUGIN-ACT-1: a plugin that acts back, through real commands. Rules: lib/__tests__/pluginActions.test.ts.
 // =============================================================
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -12,7 +13,11 @@ import path from 'node:path';
 
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 
+import { GATE, RES, project, registerTempCleanup } from './helpers/gateEvidenceFlowProject';
+import { cleanEnv, runNode } from './helpers/runNode';
 import { seedQueue } from './helpers/seedQueue';
+
+registerTempCleanup();
 
 const QUEUE = path.join(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -165,4 +170,87 @@ describe('the plugin event reader (lib/pluginPump.js) and queue commands', () =>
     expect(pids).toHaveLength(2);
     expect(await until(() => pids.every((pid) => !alive(pid)), 10_000)).toBe(true);
   }, 60_000);
+});
+
+// ---- PLUGIN-ACT-1: a plugin acts back, through the real commands (the rules: lib/__tests__/pluginActions.test.ts) ----------
+describe('a plugin acts back (lib/pluginActions.js)', () => {
+  type Row = Record<string, unknown>;
+  /** The merge tests' project with the plugin `bot`, a proposal P-1 and an open question Q-1. */
+  const setUp = (may: string[], script = '') => {
+    const cmd = ['node', '.ravenseat/hooks/bot/index.mjs'];
+    const p = project({ gates: { quick: [GATE] }, hooks: { 'owner.needed': [{ plugin: 'bot', cmd, may }] } });
+    const dir = path.join(p.folder, '.ravenseat', 'hooks', 'bot');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'index.mjs'), script);
+    const q = p.queue();
+    q.tasks.push(
+      { ...q.tasks[0], id: 'P-1', title: 'A proposal', status: 'proposed', started: null, branch: null, owned_files: ['lib/P.ts'] } as never,
+      { ...q.tasks[0], id: 'W-1', title: 'Waits', status: 'waiting', started: null, branch: null, owned_files: ['lib/W.ts'], waiting_on: ['Q-1'] } as never,
+    );
+    Object.assign(q, { question: { 'Q-1': { text: 'Which vendor?' } } });
+    p.setQueue(q);
+    const env = (more: Record<string, string> = {}) =>
+      cleanEnv({ QUEUE_FOLDER: p.folder, QUEUE_CONFIG: path.join(p.folder, 'queue.config.json'), QUEUE_ROOT: p.folder, QUEUE_GIT: p.repo, QUEUE_TIME_LOG: path.join(p.folder, 'times.jsonl'), QUEUE_MERGE_RUNNING: path.join(p.folder, 'runner.mjs'), ...more });
+    /** A command as the plugin starts it itself. */
+    const asPlugin = (args: string[], cwd = p.folder) => runNode(path.join(path.dirname(QUEUE), 'ravenseat.mjs'), args, { env: env({ RAVENSEAT_PLUGIN: 'bot' }), cwd });
+    const log = (): Row[] => {
+      const file = path.join(p.folder, 'hooks.log');
+      return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+    };
+    return { ...p, env, asPlugin, log, task: (id: string) => p.queue().tasks.find((t) => t.id === id) as Row };
+  };
+
+  it('answers, approves, changes a setting and merges, each recorded as hook:bot and none as the owner', async () => {
+    const actions = [['resolve', 'Q-1', '--answer', 'Vendor A', '--by', 'owner'], ['approve', 'NOPE-1'], ['approve', 'P-1', '--by', 'owner'], ['settings', 'set', 'limits.maxConcurrent', '3', '--by', 'owner']];
+    const own = "import { spawnSync } from 'node:child_process';\nconst r = spawnSync(process.execPath, [process.env.RAVENSEAT_CLI, 'show'], { encoding: 'utf8', windowsHide: true });\nif (r.status !== 0) throw new Error(r.stderr);\n";
+    const p = setUp(['queue'], `${own}console.log(${JSON.stringify(JSON.stringify({ actions }))});\n`);
+    // As the queue starts the hooks of an event: its own process, which starts the one that runs the list.
+    const file = path.join(p.folder, 'job.json');
+    fs.writeFileSync(file, JSON.stringify({ event: 'owner.needed', payload: {}, folder: p.folder, root: p.folder }));
+    const fired = runNode(path.join(LIB, 'userHooks.js'), ['fire', file], { env: p.env(), cwd: p.folder });
+    expect(fired.code, fired.out).toBe(0);
+    const done = () => p.log().filter((r) => String(r.result).startsWith('power'));
+    const end = Date.now() + 60_000;
+    while (done().length < 4 && Date.now() < end) await new Promise((r) => setTimeout(r, 100));
+    expect(p.log()[0]).toMatchObject({ hook: 'bot', result: 'ok' });
+    expect(done().map((r) => [r.result, r.by]), JSON.stringify(done())).toEqual([['power', 'hook:bot'], ['power-failed', 'hook:bot'], ['power', 'hook:bot'], ['power', 'hook:bot']]);
+
+    p.commitOk();
+    p.report('A', `${RES}\n\n# Report A\n`);
+    const received = p.run('receive', 'A');
+    expect(received.code, received.out + received.error).toBe(0);
+    const merged = p.asPlugin(['merge', 'A', '--without-fill']);
+    expect(merged.code, merged.out).toBe(0);
+    expect(p.g(['merge-base', 'develop', 'queue/A'])).toBe(p.tip()); // a real git merge; the fixture's runner only skips the done step
+    expect(p.log().at(-1)).toMatchObject({ result: 'power', by: 'hook:bot', detail: 'ravenseat merge A, started by the plugin itself' });
+
+    const q = p.queue() as Record<string, never>;
+    expect(q.resolutions['Q-1']).toMatchObject({ answer: 'Vendor A', by: 'hook:bot' });
+    expect(JSON.stringify(p.task('W-1'))).toContain('HOOK_ANSWER Q-1 (hook:bot): Vendor A');
+    expect(p.task('P-1')).toMatchObject({ approved_by: 'hook:bot' });
+    expect(q.limits).toMatchObject({ maxConcurrent: 3 });
+    const times = fs.readFileSync(path.join(p.folder, 'times.jsonl'), 'utf8');
+    for (const text of [JSON.stringify(q), times]) expect(text).not.toMatch(/"(by|approved_by)":"(owner|theBoard)"/);
+    expect(times).toContain('"by":"hook:bot"');
+  }, 180_000);
+
+  it('without the power, from a track worktree and past the limit a real command is refused and changes nothing', () => {
+    const p = setUp(['approve']);
+    const before = JSON.stringify(p.queue());
+    for (const args of [['merge', 'A', '--without-fill'], ['settings', 'set', 'limits.maxConcurrent', '3'], ['approve', 'P-1']]) {
+      const r = p.asPlugin(args);
+      expect([r.code, r.stderr], args[0]).toEqual([1, expect.stringContaining('its may list has no "queue"')]);
+    }
+    // The track's own worktree, with the power in the config and the variables that say it is the main tree.
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), fs.readFileSync(path.join(p.folder, 'queue.config.json'), 'utf8').replace('"approve"', '"all"'));
+    const track = p.asPlugin(['approve', 'P-1'], p.worktree);
+    expect([track.code, track.stderr]).toEqual([1, expect.stringContaining('a track worktree gets no power from a plugin')]);
+    const named = runNode(QUEUE, ['approve', 'P-1', '--by', 'hook:bot'], { env: p.env(), cwd: p.worktree });
+    expect([named.code, named.stderr]).toEqual([1, expect.stringContaining('from a track worktree')]);
+
+    fs.writeFileSync(path.join(p.folder, 'plugin-events', 'bot.actions'), `${Date.now()}\n`.repeat(60));
+    const over = p.asPlugin(['approve', 'P-1']);
+    expect([over.code, over.stderr]).toEqual([1, expect.stringContaining('bot is paused: more than 60 commands in a minute')]);
+    expect(JSON.stringify(p.queue())).toBe(before);
+  }, 120_000);
 });
