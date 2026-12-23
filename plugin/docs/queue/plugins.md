@@ -318,9 +318,20 @@ Both ways follow the same rules:
 - `merge` works with its override flags, such as `--allow-unreviewed`: the merge logs the override as it does for you, and
   `hooks.log` names the plugin.
 - No power lets a plugin add, update or turn on a plugin.
-- Steps that record your own word still refuse a plugin, such as `decide`, `relay` and accepting a plan. So do commands that
-  always write you as the one who ran them: `share on` and `off`, `private add` and `remove`, `secrets clean` and `scan`, and
-  `qa deviation`.
+- A task a plugin adds says `hook:<plugin>` in `added_by`, whatever its JSON says, and `edit` cannot change that.
+
+Some commands stay refused with any power, because what they write would say that you did it:
+
+| Command | Why |
+| --- | --- |
+| `decide`, `relay`, `away apply`, `unlock --force`, `catalog accept`, `owner-log accept`, `surface accept`, and accepting, declining or merging a plan proposal | They record your own yes or your own words, so they need `--by owner` (a plan: `--set-by owner`). A plugin's is always replaced. |
+| `share on` and `off`, `checks turn-on` | They write you as the one who changed what is shared. `settings set` changes another check's setting as the plugin. |
+| `private add` and `remove`, `secrets clean` and `scan` | Their row in the time log always names you. |
+| `qa deviation`, `plan capture`, `issues import` | The task or plan they make is always yours. A plugin can use `add` or `plan new`. |
+| `resume --answer` | The mission would say "The owner's answer". A plugin can use `resolve`, or `edit --bonus`. |
+
+Two more things are refused for the same reason: a bare `--` in any command but `heavy`, since the words after it are read
+too, and JSON with an author field that names you, such as `verified.by` of a plan or `priority_set_by`.
 
 ### The limit
 

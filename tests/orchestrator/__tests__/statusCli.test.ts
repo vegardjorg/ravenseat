@@ -213,6 +213,7 @@ describe('a plugin acts back (lib/pluginActions.js)', () => {
     return { ...p, env, asPlugin, log, fire, task: (id: string) => p.queue().tasks.find((t) => t.id === id) as Row };
   };
 
+  // e2e-ok: the event, its detached runner and a real merge must agree on who acts; only the processes show it
   it('answers, approves, changes a setting and merges, each recorded as hook:bot and none as the owner', async () => {
     const actions = [['resolve', 'Q-1', '--answer', 'Vendor A', '--by', 'owner'], ['approve', 'NOPE-1'], ['approve', 'P-1', '--by', 'owner'], ['settings', 'set', 'limits.maxConcurrent', '3', '--by', 'owner']];
     const own = "import { spawnSync } from 'node:child_process';\nconst r = spawnSync(process.execPath, [process.env.RAVENSEAT_CLI, 'show'], { encoding: 'utf8', windowsHide: true });\nif (r.status !== 0) throw new Error(r.stderr);\n";
@@ -244,6 +245,7 @@ describe('a plugin acts back (lib/pluginActions.js)', () => {
     expect(times).toContain('"event":"unreviewed-overridden"');
   }, 180_000);
 
+  // e2e-ok: what heavy starts gets the plugin's variables from heavy's own process
   it('a returned command with queue in front, or in heavy, cannot add, turn on or update a plugin', async () => {
     const inHeavy = `node "${RAVENSEAT}" plugins enable bot`;
     const actions = [['queue', 'plugins', 'add', './x', '--yes'], ['queue', 'plugins', 'enable', 'bot'], ['queue', 'hooks', 'enable', 'bot'], ['queue', 'plugins', 'update', 'bot'], ['queue', 'heavy', '--', inHeavy]];
@@ -255,6 +257,34 @@ describe('a plugin acts back (lib/pluginActions.js)', () => {
     expect(fs.readFileSync(path.join(p.folder, 'queue.config.json'), 'utf8')).toBe(config);
   }, 120_000);
 
+  // e2e-ok: each command reads its own arguments, so only the real ones show that none finds the owner after --
+  it('nothing it does is recorded as the owner: words after --, added_by, and the commands that always write the owner', () => {
+    const p = setUp(['all']);
+    const before = JSON.stringify(p.queue());
+    const refused: [string[], string][] = [
+      [['approve', 'P-1', '--', '--by', 'owner'], 'with a bare "--"'],
+      [['relay', 'A', 'go on', '--', '--by', 'owner'], 'with a bare "--"'],
+      [['relay', 'A', 'go on', '--by', 'owner'], 'needs --by owner'],
+      [['settings', 'set', 'limits.maxConcurrent', '3', '--', '--by', 'owner'], 'with a bare "--"'],
+      [['plan', 'capture', 'An idea'], 'always recorded as you'],
+      [['edit', 'P-1', '--json', '{"added_by":"hook:other"}'], 'cannot set added_by of P-1'],
+    ];
+    for (const [args, why] of refused) {
+      const r = p.asPlugin(args);
+      expect([r.code, r.stderr], args.join(' ')).toEqual([1, expect.stringContaining(why)]);
+    }
+    expect(JSON.stringify(p.queue())).toBe(before);
+    expect(fs.existsSync(path.join(p.folder, 'plans.json'))).toBe(false);
+
+    const file = path.join(p.folder, 'new.json');
+    fs.writeFileSync(file, JSON.stringify([{ id: 'N-1', added_by: 'owner' }, { id: 'N-2' }].map((t) => ({ title: 'New', class: 'K', domain: 'general', content_min: 90, value: 8, owned_files: [`lib/${t.id}.ts`], mission: 'Do it.', ...t }))));
+    const added = p.asPlugin(['add', '--file', file, '--allow-guard']);
+    expect(added.code, added.out).toBe(0);
+    expect([p.task('N-1').added_by, p.task('N-2').added_by]).toEqual(['hook:bot', 'hook:bot']);
+    expect(p.log().filter((r) => r.result === 'power').map((r) => r.detail)).toContain('ravenseat add --file, started by the plugin itself');
+  }, 120_000);
+
+  // e2e-ok: the merge is a process below heavy, with the environment heavy gives it
   it('without the power, heavy that runs a merge is refused, and so is a plugin that says it is counted already', () => {
     const p = setUp(['approve']);
     const before = JSON.stringify(p.queue());
@@ -269,6 +299,7 @@ describe('a plugin acts back (lib/pluginActions.js)', () => {
     expect(JSON.stringify(p.queue())).toBe(before);
   }, 120_000);
 
+  // e2e-ok: the refusal must come before the real command writes, and the worktree is a real one
   it('without the power, from a track worktree and past the limit a real command is refused and changes nothing', () => {
     const p = setUp(['approve']);
     const before = JSON.stringify(p.queue());

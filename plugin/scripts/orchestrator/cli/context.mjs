@@ -124,8 +124,9 @@ const FROM_PLUGIN =
   path.basename(process.argv[1] ?? '') === 'queue.mjs' && (process.env.RAVENSEAT_PLUGIN || OWNER_SAID.args.some((x) => /^(--by=)?\s*hook:/i.test(x)))
     ? require('./lib/pluginActions.js').atCli({ args: OWNER_SAID.args, root: ROOT, main: MAIN_TREE, folder: FOLDER, hooks: CONFIG.hooks })
     : null;
-/** hook:<plugin> when a plugin runs this command, else null. */
-const PLUGIN_BY = FROM_PLUGIN?.by ?? null;
+/** hook:<plugin> when a plugin runs this command, else null. PLUGIN_STEP: it is a step of such a command (a merge's own add). */
+export const PLUGIN_BY = FROM_PLUGIN?.by ?? null;
+export const PLUGIN_STEP = FROM_PLUGIN?.step === true;
 if (OWNER_SAID.said && !PLUGIN_BY) process.env.RAVENSEAT_OWNER_SAID = OWNER_SAID.said;
 export const a = FROM_PLUGIN?.args ?? OWNER_SAID.args;
 export const command = a[0];

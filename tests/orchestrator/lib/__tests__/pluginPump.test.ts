@@ -470,6 +470,29 @@ describe('failure paths', () => {
     expect(rows.filter((r) => r.result === 'power-refused')).toMatchObject([{ hook: 'two', power: 'queue' }]);
   });
 
+  it('an answer that is broken, or cut because it is too large, starts nothing and is named in hooks.log', async () => {
+    const p = project({ one: ['*'] });
+    p.hooks['*'][0].may = ['queue'];
+    const started: Any[] = [];
+    p.start = (job: Any) => (started.push(job), true);
+    const pump = p.pump();
+    await p.look(pump);
+    // The run keeps one byte more than an answer may have, so a whole answer that is too large is seen as one.
+    let keep = 0;
+    await PP.runBatch({ name: 'one', cmd: ['node'], timeoutSec: 5 }, {}, '', { root: p.root, env: {}, run: async (o: Any) => ((keep = o.keepOut), OK) });
+    expect(keep).toBe(UH.ANSWER_MAX_BYTES + 1);
+    const large = JSON.stringify({ actions: [['approve', 'A-1']], note: 'x'.repeat(UH.ANSWER_MAX_BYTES) });
+    const answers = ['{"actions":[["approve","A-1"]]', large.slice(0, keep), 'done, 3 sent\n'];
+    for (const stdout of answers) {
+      p.answer = () => ({ ...OK, stdout });
+      p.add(p.row());
+      await p.look(pump, 2);
+    }
+    expect(started).toEqual([]);
+    const rows = fs.readFileSync(path.join(p.folder, 'hooks.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    expect(rows).toEqual([1, 2].map(() => expect.objectContaining({ event: 'events', hook: 'one', result: 'junk-output' }))); // plain text is no answer
+  });
+
   it('a plugin that the limit on commands paused gets no events, alone starts no reader, and starts from now when it is turned on', async () => {
     const p = project({ all: ['*'], other: ['*'] });
     const pump = p.pump();

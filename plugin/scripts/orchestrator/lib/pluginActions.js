@@ -7,7 +7,8 @@
 // can do less than without it, never more. So a track agent gains nothing by setting them, and in a linked worktree (a
 // track's tree) the name of a plugin is refused.
 // RECORDED: as hook:<plugin>. Any other --by is replaced, and an owner's yes in the environment is taken away, so a step that
-// needs the owner's own word still refuses a plugin, and so are the commands that always write the owner (OWNER_ONLY).
+// needs the owner's own word still refuses a plugin. Refused as well: the commands that always write the owner (OWNER_ONLY),
+// a bare "--" outside heavy, and JSON with an author field that names the owner. A task it adds gets it in added_by.
 // NOT ALLOWED WITH ANY POWER: to add, update or turn on a plugin. That would let one give itself powers or lift its pause.
 // THE LIMIT: LIMIT commands in LIMIT_MS per plugin, returned ones and those it starts itself counted together (one line per
 // command in <data folder>/plugin-events/<name>.actions). One more pauses the plugin (<name>.paused) until the user turns it
@@ -45,8 +46,12 @@ const LISTS_MAX = 10;
 const RUN_MS = 3 * 60 * 60_000;
 const KEEP_BYTES = 8 * 1024;
 
-/** COUNTED_ENV below a command that has its row in hooks.log, so its own steps (a merge sets the task done) get none. */
+/**
+ * COUNTED_ENV below a command that has its row in hooks.log, so its own steps (a merge sets the task done) get none. RETURNED:
+ * for a command of a returned list, which gets its row when it has ended.
+ */
 const RECORDED = 'recorded';
+const RETURNED = 'returned';
 
 const NAME = /^[a-z0-9][a-z0-9-]*$/;
 const minutes = (ms) => Math.round(ms / 60_000);
@@ -95,12 +100,15 @@ function count(folder, name, now) {
 
 // ---- One command ----------------------------------------------------------------------------------------------------------
 
-/** The arguments with every `--by` as `by`, and a plan set by the owner as set by an agent. After `--` nothing is changed. */
+/** The words a command reads as its own. Only heavy has others: the line it runs, after a `--`. */
+const ownWords = (args) => (args[0] === 'heavy' && args.includes('--') ? args.slice(0, args.indexOf('--')) : args);
+
+/** The arguments with every `--by` as `by`, and a plan set by the owner as set by an agent. The line heavy runs is not changed. */
 function recordedArgs(args, by) {
+  const own = ownWords(args);
   const out = [];
-  for (let i = 0; i < args.length; i++) {
-    const x = args[i];
-    if (x === '--') return [...out, ...args.slice(i)];
+  for (let i = 0; i < own.length; i++) {
+    const x = own[i];
     if (x === '--by') {
       out.push(x, by);
       i += 1;
@@ -113,13 +121,54 @@ function recordedArgs(args, by) {
   }
   // cli/settings.mjs reads --by from the arguments itself.
   if (args[0] === 'settings' && args.includes('set') && !out.includes('--by')) out.push('--by', by);
-  return out;
+  return [...out, ...args.slice(own.length)];
 }
 
-/** The values of `--by` before a `--`. */
+/** The values of `--by`. */
 function byValues(args) {
-  const own = args.includes('--') ? args.slice(0, args.indexOf('--')) : args;
+  const own = ownWords(args);
   return own.flatMap((x, i) => (x === '--by' ? [String(own[i + 1] ?? '')] : x.startsWith('--by=') ? [x.slice(5)] : []));
+}
+
+const AUTHOR_KEY = /^(by|.+_by|.+By)$/;
+const OWNER_NAME = /^\s*(owner|theBoard)\b/i;
+
+/** The author field in `value` that names the owner, or null. In a task's remarks "(by owner)" at a file grant is one too. */
+function ownerField(key, value) {
+  if (typeof value === 'string') return (AUTHOR_KEY.test(key) && OWNER_NAME.test(value)) || (key === 'remarks' && /\(by\s+(owner|theBoard)\b/i.test(value)) ? key : null;
+  if (!value || typeof value !== 'object') return null;
+  for (const [k, v] of Object.entries(value)) {
+    const hit = ownerField(Array.isArray(value) ? key : k, v);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/** The same for the JSON a command is given: in an argument, in `--field name=value`, or in the file after `--file`. */
+function ownerInJson(args, cwd) {
+  const own = ownWords(args);
+  const parsed = (text) => {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return text; // error-ignored: plain text, or something the command itself refuses
+    }
+  };
+  for (const [i, x] of own.entries()) {
+    const at = x.indexOf('=');
+    let file = null;
+    if (own[i - 1] === '--file')
+      try {
+        file = fs.readFileSync(path.resolve(cwd, x), 'utf8');
+      } catch {
+        // error-ignored: the command reads the same file, and says what is wrong
+      }
+    // add writes added_by itself (cli/tasks.mjs).
+    const drop = (v) => (args[0] === 'add' ? JSON.parse(JSON.stringify(v), (k, w) => (k === 'added_by' ? undefined : w)) : v);
+    const hit = ownerField('', drop(parsed(x))) ?? (at > 0 ? ownerField(x.slice(0, at).trim(), parsed(x.slice(at + 1))) : null) ?? (file === null ? null : ownerField('', drop(parsed(file))));
+    if (hit) return hit;
+  }
+  return null;
 }
 
 /** May an agent without any power run this (pushGuard.js, the list the push guard holds agents to)? */
@@ -137,8 +186,20 @@ const isRefresh = (args) => args[0] === 'update' && args[1] === 'refresh';
 /** Flags that go past a check or an approval. */
 const STRONG_FLAG = /^--(allow-|force|approved|i-understand|owner-said)/;
 
-/** Commands that write the user as the one who ran them, whoever did: a plugin's would not be recorded as the plugin's. */
-const OWNER_ONLY = Object.freeze({ share: ['on', 'off'], private: ['add', 'remove'], secrets: ['clean', 'scan'], qa: ['deviation'] });
+/**
+ * Commands that write the user as the one who ran them, whoever did: a plugin's would not be recorded as the plugin's. A new
+ * place in cli/ or lib/ that writes the owner fails the scan in pluginActions.test.ts until it is here or explained there.
+ */
+const OWNER_ONLY = Object.freeze({
+  share: ['on', 'off'],
+  private: ['add', 'remove'],
+  secrets: ['clean', 'scan'],
+  qa: ['deviation'],
+  checks: ['turn-on'],
+  plan: ['capture'],
+  issues: ['import'],
+  resume: ['--answer'],
+});
 
 /** The powers a plugin has now: every word on any entry of it. */
 function mayOf(hooks, name) {
@@ -153,8 +214,9 @@ function mayOf(hooks, name) {
  *   counted?: boolean, now?: number }} o name: the plugin the environment names; root: the tree the command runs in; main: the
  *   main tree; hooks: the main tree's config; counted: started by a command that was counted, so only the count and the pause
  *   are skipped, never what the plugin may do
- * @returns {{ refuse: string|null, by?: string|null, args?: string[], paused?: boolean, quiet?: boolean }} by: hook:<plugin>, or null for a
- *   caller that is no plugin; paused: the limit; quiet: it was already paused, so it is not logged again
+ * @returns {{ refuse: string|null, by?: string|null, args?: string[], power?: boolean, paused?: boolean, quiet?: boolean }} by:
+ *   hook:<plugin>, or null for a caller that is no plugin; power: it needed the power; paused: the limit; quiet: it was
+ *   already paused, so it is not logged again
  */
 function admit({ args, name, cwd, root, main, folder, hooks, counted = false, now = Date.now() }) {
   const plain = { refuse: null, by: null, args };
@@ -166,7 +228,7 @@ function admit({ args, name, cwd, root, main, folder, hooks, counted = false, no
   const here = realPath(cwd);
   // inWorktree looks from a file's folder. A folder that cannot be read counts as a worktree.
   if (path.resolve(root) !== path.resolve(main) || !here || inWorktree(path.join(here, 'x'))) {
-    const claimed = byValues(args).find((v) => /^hook:/i.test(v.trim()) || (name && /^(owner|theBoard)$/i.test(v.trim())));
+    const claimed = byValues(own).find((v) => /^hook:/i.test(v.trim()) || (name && /^(owner|theBoard)$/i.test(v.trim())));
     if (claimed !== undefined) return { refuse: `"${shown}" cannot be recorded as ${claimed} from a track worktree. Nothing was changed.` };
     if (name && !agentMay(own) && own[0] !== 'add' && !(own[0] === 'edit' && own.includes('--add-files')))
       return { refuse: `"${shown}" is refused: a track worktree gets no power from a plugin. A plugin acts from the project's main folder, or returns "actions". Nothing was changed.` };
@@ -175,7 +237,7 @@ function admit({ args, name, cwd, root, main, folder, hooks, counted = false, no
   if (!name) return plain;
   if (!NAME.test(name)) return { refuse: `"${shown}" is refused: the environment names a plugin that cannot exist. Nothing was changed.` };
   const by = require('./userHookPowers.js').byOf(name);
-  const go = (list) => ({ refuse: null, by, args: [...args.slice(0, lead), ...recordedArgs(list, by)] });
+  const go = (list, power) => ({ refuse: null, by, args: [...args.slice(0, lead), ...recordedArgs(list, by)], power });
 
   if (!counted) {
     const pausedText = (why) => `${name} is paused: ${why}. "${shown}" was not run. Start it again with: ravenseat plugins enable ${name}`;
@@ -192,16 +254,24 @@ function admit({ args, name, cwd, root, main, folder, hooks, counted = false, no
     return { refuse: `${name} may not run "${shown}" to add, update or turn on a plugin: only you can. Nothing was changed.` };
   if (Object.hasOwn(OWNER_ONLY, own[0] ?? '') && own.some((x) => OWNER_ONLY[own[0]].includes(x)))
     return { refuse: `${name} may not run "${shown} ${OWNER_ONLY[own[0]].join('|')}": it is always recorded as you. Nothing was changed.` };
-  if (require('./userHookPowers.js').hasPower(mayOf(hooks, name), 'queue')) return go(own);
+  // The commands read their flags after a "--" too, so one there would be read and not be seen above.
+  if (own[0] !== 'heavy' && own.includes('--'))
+    return { refuse: `${name} may not run "${shown}" with a bare "--": only heavy takes one, before the line it runs. Nothing was changed.` };
+  const named = ownerInJson(own, cwd);
+  if (named) return { refuse: `${name} may not run "${shown}": its "${named}" names you as the one who did it. Nothing was changed.` };
   const free = agentMay(own) || own[0] === 'status' || own[0] === 'add' || isRefresh(own);
-  if (!free || own.some((x) => STRONG_FLAG.test(x)))
+  const strong = own.some((x) => STRONG_FLAG.test(x));
+  const waits = own[0] !== 'add' || own.includes('--proposed');
+  if (require('./userHookPowers.js').hasPower(mayOf(hooks, name), 'queue')) return go(own, !free || strong || !waits);
+  if (!free || strong)
     return { refuse: `${name} may not run "${shown}"${free ? ' with these flags' : ''}: its may list has no "queue" (add "may": ["queue"] to the plugin's entry in queue.config.json to allow it). Nothing was changed.` };
-  return go(own[0] === 'add' && !own.includes('--proposed') ? [...own, '--proposed'] : own);
+  return go(waits ? own : [...own, '--proposed'], false);
 }
 
 /**
  * A queue command's own question, before it reads its arguments (cli/context.mjs). What it starts is judged like any other
- * command, and not counted again. Prints the refusal and ends the process, else gives { args, by }.
+ * command, and not counted again. Prints the refusal and ends the process, else gives { args, by, step }. step: a command that
+ * took a power started this one, so a label such as "base gate" on what it adds is the queue's own.
  */
 function atCli({ args, cwd = process.cwd(), root, main, folder, hooks, env = process.env }) {
   const name = env[UH.ACTOR_ENV] || null;
@@ -212,14 +282,14 @@ function atCli({ args, cwd = process.cwd(), root, main, folder, hooks, env = pro
     process.exit(1);
   }
   // Not every command writes who ran it (merge does not), so one that took a power is in hooks.log too, like a returned one.
-  const tookPower = Boolean(r.by) && !agentMay(args) && !isRefresh(args);
-  if (tookPower && env[UH.COUNTED_ENV] !== RECORDED)
+  const step = Boolean(r.by) && env[UH.COUNTED_ENV] === RECORDED;
+  if (r.power && !step && env[UH.COUNTED_ENV] !== RETURNED)
     logRow({ folder, name, event: env.RAVENSEAT_HOOK_EVENT || 'command', result: 'power', detail: `ravenseat ${args.slice(0, 2).join(' ')}, started by the plugin itself` });
   if (name) {
     for (const k of [UH.CLI_ENV, UH.DIR_ENV, 'RAVENSEAT_OWNER_SAID', ...(r.by ? [] : [UH.ACTOR_ENV, UH.COUNTED_ENV])]) delete env[k];
-    if (r.by) env[UH.COUNTED_ENV] = tookPower ? RECORDED : '1';
+    if (r.by) env[UH.COUNTED_ENV] = r.power ? RECORDED : '1';
   }
-  return { args: r.args, by: r.by };
+  return { args: r.args, by: r.by, step };
 }
 
 function logRow({ folder, name, event, result, detail, now = Date.now() }) {
@@ -266,7 +336,7 @@ function start({ name, event, actions, root, folder }, { env = process.env, spaw
         detached: true,
         stdio: ['pipe', 'ignore', 'ignore'],
         // QUEUE_WAIT off: a merge is done when its command ends, so the next command of the list comes after it.
-        env: { ...own, QUEUE_WAIT: 'off', [PE.CHAIN_ENV]: PE.nextChain(env[PE.CHAIN_ENV], name), [UH.ACTOR_ENV]: name, [UH.COUNTED_ENV]: RECORDED },
+        env: { ...own, QUEUE_WAIT: 'off', [PE.CHAIN_ENV]: PE.nextChain(env[PE.CHAIN_ENV], name), [UH.ACTOR_ENV]: name, [UH.COUNTED_ENV]: RETURNED },
       }),
     );
     for (const x of [child, child?.stdin])
@@ -316,9 +386,10 @@ async function runActions({ name, event, actions, root, folder }, deps) {
  * The detached process (`node pluginActions.js run <file> <seal>`, the secret on stdin): runs that one list, after the plugin's
  * list before it. Never a list it only finds in the folder. The project, its data folder and so the powers are those of the
  * folder this process was started in, never what the file says: a track agent that starts this in its worktree runs nothing.
- * @param {{ secret: string, cwd?: string, root?: string, folder?: string }} o and the deps of runActions
+ * @param {{ secret: string, cwd?: string, root?: string, folder?: string, waitMs?: number }} o waitMs: how long it waits for the
+ *   list before it; and the deps of runActions
  */
-async function runMain(file, seal, { secret, cwd = process.cwd(), root = require('./projectRoot.js').roots().main, folder = require('./queueConfig.js').dataFolder(), ...deps }) {
+async function runMain(file, seal, { secret, cwd = process.cwd(), root = require('./projectRoot.js').roots().main, folder = require('./queueConfig.js').dataFolder(), waitMs = WAIT_MAX_MS, ...deps }) {
   const name = /^actions-(.+)-\d+-\d+-[a-z0-9]+\.json$/.exec(path.basename(file))?.[1];
   if (!name || !NAME.test(name) || path.dirname(path.resolve(file)) !== path.resolve(folder, UH.PENDING_DIR)) return;
   const text = fs.readFileSync(file, 'utf8');
@@ -329,7 +400,7 @@ async function runMain(file, seal, { secret, cwd = process.cwd(), root = require
   const job = parseJson(text);
   const QL = require('./queueLock.js');
   const lock = path.join(folder, `plugin-actions-${name}.lock`);
-  const got = QL.acquire(lock, { waitMs: WAIT_MAX_MS, meta: { command: 'plugin actions' } });
+  const got = QL.acquire(lock, { waitMs, meta: { command: 'plugin actions' } });
   fs.rmSync(file, { force: true });
   try {
     if (!got.ok || !(Date.now() - job.at < WAIT_MAX_MS))

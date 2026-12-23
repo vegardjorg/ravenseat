@@ -38,6 +38,51 @@ const FOUR = [
 /** The same as they are run: settings reads --by itself (cli/settings.mjs), the others are recorded by the environment. */
 const RUN = FOUR.map((args) => (args[0] === 'settings' ? [...args, '--by', 'hook:bot'] : args));
 
+/** The places that write the owner whoever runs the command: [file, the text on the line, the commands that reach it]. */
+const REFUSED: [string, string, string[]][] = [
+  ['cli/checks.mjs', "by: 'owner (checks)'", ['checks turn-on']],
+  ['cli/private.mjs', "...row, by: 'owner' })", ['private add', 'private remove']],
+  ['cli/run.mjs', "L.addToBonus(x, `The owner's answer: ", ['resume --answer']],
+  ['cli/run.mjs', "L.addToBonus(x, `The owner's answer: ", ['resume --answer']],
+  ['cli/secrets.mjs', "event: 'secrets-clean'", ['secrets clean']],
+  ['cli/secrets.mjs', "...row, by: 'owner' })", ['secrets scan']],
+  ['cli/share.mjs', "visibility: vis, by: 'owner' })", ['share on']],
+  ['cli/share.mjs', "logShare('share-off'", ['share off']],
+  ['lib/logic/pick.js', "added_by: 'owner'", ['qa deviation']],
+  ['lib/planInbox.js', "{ role: 'owner', projects:", ['plan capture', 'issues import']],
+  ['lib/planInbox.js', "by: ctx.by ?? 'owner'", ['plan capture']],
+];
+/** The other places, with why a plugin's command is never recorded as the owner there. */
+const EXPLAINED: [string, string, string][] = [
+  ['cli/merge/receiveRecord.mjs', "?.code ?? 'owner'} block)", 'the name of a block in a line of text'],
+  ['cli/owner.mjs', "by: 'owner (answer to '", 'only after an answer by the owner, and a plugin answers as hook:<plugin>'],
+  ['cli/taskEdit.mjs', "const who = owner ? 'owner'", 'owner is true only for --by owner'],
+  ['lib/approval/spend.js', "done_by: 'owner (chat line)'", 'the permission hook of a Claude Code session, no command'],
+  ['lib/checkpoint.js', "by: by ?? 'owner'", 'cli/owner.mjs passes --by, which is hook:<plugin> for a plugin'],
+  ['lib/planInbox.js', "by: p.inbox.by ?? 'owner'", 'only read, for the list'],
+  ['lib/planProposal.js', "role: 'owner', auto: true", 'the automatic accept; the author of the proposal stays --by'],
+  ['lib/planProposal.js', "role: 'owner',", 'access only (accept, decline): both need --set-by owner, or are an automatic accept that sets no priority'],
+  ['lib/planProposal.js', "role: 'owner',", 'the same, for the other of the two'],
+  ['lib/planProposal.js', "fresh.priority_set_by = 'owner'", 'an entry of the inbox has it from its capture already'],
+  ['lib/planProposal.js', "{ ...ctx, role: 'owner' }", 'a try on a copy'],
+  ['lib/questionActions.js', "by = 'owner'", 'cli/owner.mjs always passes who answered'],
+  ['lib/queueBoard.js', "{ at: change.at ?? null, by: 'theBoard'", 'the board, on a click'],
+  ['lib/queueBoard.js', "L.removeFocusStep(copy, steps[0], { by: 'theBoard'", 'the board, on a click'],
+  ['lib/queueBoard.js', "by: 'theBoard',", 'the board, on a click'],
+  ['lib/queuePlan.js', "const role = ctx.role === 'owner'", 'needs --set-by owner, which becomes agent for a plugin (four places)'],
+  ['lib/queuePlan.js', "const role = ctx.role === 'owner'", 'the same'],
+  ['lib/queuePlan.js', "const role = ctx.role === 'owner'", 'the same'],
+  ['lib/queuePlan.js', "const role = ctx.role === 'owner'", 'the same'],
+  ['lib/queuePlan.js', "by: role === 'owner' ? 'owner'", 'plan verify, the same'],
+  ['lib/queuePlan.js', "{ ...ctx, role: 'owner' }", 'access only: plan verify writes the role above'],
+  ['lib/queuePlanView.js', "p.inbox.by : 'owner'", 'only read, for the board'],
+  ['lib/queuePlanView.js', "s.priority ?? 'owner'", 'a priority with that name'],
+  ['lib/queueTriage.js', "by: by ?? 'owner'", 'cli/owner.mjs passes --by, which is hook:<plugin> for a plugin'],
+  ['lib/recipePrecision.js', "damped: false, by: 'owner'", 'only read: which setting decided'],
+  ['lib/recipePrecision.js', "damped: true, by: 'owner'", 'only read: which setting decided'],
+  ['lib/taskHistory.js', "task.approved_by ?? 'owner'", 'only read; approve writes hook:<plugin>'],
+];
+
 /** A project with the plugin `bot`, on for `event`, with these powers. */
 function project(may: string[] | null, event = 'after.merge') {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-act-')));
@@ -93,7 +138,7 @@ describe('acceptance 2: every action is recorded as hook:<plugin>, never as the 
     const p = project(['queue']);
     for (const by of ['owner', 'Owner', 'theBoard', 'hook:other', 'me']) {
       const r = p.cli(['approve', 'A-1', '--by', by, '--json', '--by', 'owner']);
-      expect(r).toEqual({ refuse: null, by: 'hook:bot', args: ['approve', 'A-1', '--by', 'hook:bot', '--json', '--by', 'hook:bot'] });
+      expect(r).toEqual({ refuse: null, by: 'hook:bot', args: ['approve', 'A-1', '--by', 'hook:bot', '--json', '--by', 'hook:bot'], power: true });
     }
     expect(p.cli(['approve', 'A-1']).by).toBe('hook:bot');
     // settings reads its own arguments (cli/settings.mjs), and a plan is set by the owner or an agent.
@@ -113,7 +158,7 @@ describe('acceptance 2: every action is recorded as hook:<plugin>, never as the 
     const p = project(['queue']);
     const merge = ['merge', 'A-1', '--without-fill', '--allow-unreviewed', '--by', 'owner'];
     const as = [...merge.slice(0, -1), 'hook:bot'];
-    expect(p.cli(merge)).toEqual({ refuse: null, by: 'hook:bot', args: as });
+    expect(p.cli(merge)).toEqual({ refuse: null, by: 'hook:bot', args: as, power: true });
     expect(p.cli(['queue', ...merge]).args).toEqual(['queue', ...as]);
     expect(await p.run([['queue', 'settings', 'set', 'a', 'b']])).toEqual([['queue', 'settings', 'set', 'a', 'b', '--by', 'hook:bot']]);
     expect(project(['approve']).cli(merge).refuse).toContain('no "queue"');
@@ -121,9 +166,60 @@ describe('acceptance 2: every action is recorded as hook:<plugin>, never as the 
 
   it('a command that always writes the owner is refused with any power, its reads are not', () => {
     const p = project(['all']);
-    for (const args of [['share', 'on'], ['share', 'off'], ['private', 'add', 'x'], ['private', 'remove', 'x'], ['secrets', 'clean'], ['secrets', 'scan'], ['qa', 'deviation', 'A-1', 'x']])
-      for (const list of [args, ['queue', ...args]]) expect(p.cli(list, { counted: true }).refuse, list.join(' ')).toMatch(/always recorded as you/);
-    for (const args of [['share', 'status'], ['private', 'list'], ['qa']]) expect(p.cli(args).refuse, args.join(' ')).toBeNull();
+    for (const args of [...new Set(REFUSED.flatMap(([, , commands]) => commands))].map((c) => c.split(' ')))
+      for (const list of [args, ['queue', ...args, 'x']]) expect(p.cli(list, { counted: true }).refuse, list.join(' ')).toMatch(/always recorded as you/);
+    for (const args of [['share', 'status'], ['private', 'list'], ['qa'], ['checks', 'show'], ['plan', 'show'], ['issues', 'list'], ['resume', 'A-1', '--reason', 'fix']]) expect(p.cli(args).refuse, args.join(' ')).toBeNull();
+  });
+
+  it('a bare -- hides nothing: only heavy takes one, and its own words before it are the plugin\'s too', () => {
+    const p = project(['all']);
+    for (const args of [['approve', 'A-1'], ['settings', 'set', 'a', 'b'], ['relay', 'A-1', 'go on'], ['finding', 'x'], ['test', 'A-1', 'a.test.ts']])
+      for (const list of [args, ['queue', ...args]])
+        for (const tail of [['--', '--by', 'owner'], ['--']]) expect(p.cli([...list, ...tail]).refuse, args[0]).toMatch(/with a bare "--": only heavy takes one/);
+    expect(p.cli(['queue', 'heavy', '--by', 'owner', '--', 'x', '--by', 'owner']).args).toEqual(['queue', 'heavy', '--by', 'hook:bot', '--', 'x', '--by', 'owner']);
+    // From a track worktree the same words are seen, and what heavy runs is not heavy's.
+    const wt = { root: path.join(p.root, 'other') };
+    expect(p.cli(['finding', 'x', '--', '--by', 'hook:bot'], { ...wt, name: null }).refuse).toMatch(/cannot be recorded as hook:bot/);
+    expect(p.cli(['heavy', '--', 'x', '--by', 'hook:bot'], { ...wt, name: null }).refuse).toBeNull();
+  });
+
+  it('JSON with an author field that names the owner is refused, in an argument and in a file', () => {
+    const p = project(['all']);
+    const verified = { verified: { date: '2026-12-23', by: 'owner', findings: 'ok' } };
+    fs.writeFileSync(path.join(p.root, 'plan.json'), JSON.stringify([{ id: 'p-1', decision_skip: { reason: 'x', by: 'owner' } }]));
+    fs.writeFileSync(path.join(p.root, 'task.json'), JSON.stringify({ tasks: [{ id: 'A-2', added_by: 'owner', priority_set_by: 'theBoard' }] }));
+    const bad: [string[], string][] = [
+      [['plan', 'edit', 'p-1', '--set', JSON.stringify(verified)], 'by'],
+      [['plan', 'edit', 'p-1', '--field', `verified=${JSON.stringify(verified.verified)}`], 'by'],
+      [['plan', 'edit', 'p-1', '--field', 'priority_set_by=owner'], 'priority_set_by'],
+      [['plan', 'new', '--file', 'plan.json'], 'by'],
+      [['add', '--file', 'task.json'], 'priority_set_by'],
+      [['edit', 'A-1', '--json', '{"qa_ok_by":"Owner"}'], 'qa_ok_by'],
+      [['edit', 'A-1', '--json', '{"added_\\u0062y":"owner (chat line)"}'], 'added_by'],
+      [['edit', 'A-1', '--json', '{"remarks":["Files added: a.ts (by owner)"]}'], 'remarks'],
+    ];
+    for (const [args, field] of bad) expect(p.cli(args).refuse, args.join(' ')).toContain(`its "${field}" names you`);
+    // Not an author: a priority with that name, a text about the owner, and added_by at add, which cli/tasks.mjs replaces.
+    for (const args of [['plan', 'edit', 'p-1', '--field', 'priority=owner'], ['edit', 'A-1', '--json', '{"title":"Ask the owner","by_when":"owner"}'], ['add', '--json', '{"id":"A-2","added_by":"owner"}'], ['plan', 'new', '--file', 'none.json']])
+      expect(p.cli(args).refuse, args.join(' ')).toBeNull();
+  });
+
+  it('every place in cli/ and lib/ that writes the owner as the author is known: refused for a plugin, or explained', () => {
+    const base = path.resolve(__dirname, LIB, '..');
+    // A fixed author, a default one, one chosen from two, and the text of an owner's answer.
+    const fixed = [/\b(by|role|\w+_by|\w+By)['"]?\s*[:=]\s*['"`](owner|theBoard)\b/, /(\?\?|\|\|)\s*['"`](owner|theBoard)['"`]/, /\?\s*['"`](owner|theBoard)['"`]\s*:/, /[`'"]The owner's answer: /];
+    const found: string[] = [];
+    for (const dir of ['cli', 'lib'])
+      for (const f of fs.readdirSync(path.join(base, dir), { recursive: true }) as string[]) {
+        if (!/\.(js|cjs|mjs)$/.test(f)) continue;
+        const file = `${dir}/${f.replaceAll('\\', '/')}`;
+        for (const line of fs.readFileSync(path.join(base, file), 'utf8').split('\n').map((l) => l.trim())) {
+          if (/^(\/\/|\*|\/\*)/.test(line) || !fixed.some((re) => re.test(line))) continue;
+          const known = [...REFUSED, ...EXPLAINED].find(([where, text]) => where === file && line.includes(text));
+          found.push(known ? `${file}: ${known[1]}` : `${file}: NOT KNOWN: ${line}`);
+        }
+      }
+    expect(found.sort()).toEqual([...REFUSED, ...EXPLAINED].map(([file, text]) => `${file}: ${text}`).sort());
   });
 });
 
@@ -261,6 +357,18 @@ describe('failure paths of a list', () => {
     expect(p.log()[1].detail).toContain('no such task');
   });
 
+  it('a command that ran out of time or could not be started is logged with why, and the rest still runs', async () => {
+    const p = project(['queue']);
+    const ends: Any[] = [{ exit: null, timedOut: true, refused: null }, { exit: null, timedOut: false, refused: 'could not run: no memory' }, { exit: 0, timedOut: true, refused: null }, { exit: 0, timedOut: false, refused: null }];
+    await PA.runActions({ name: 'bot', event: 'after.merge', actions: FOUR, root: p.root, folder: p.folder }, { run: async () => ({ stdout: '', stderr: '', ...ends.shift() }), hooks: () => p.hooks, held: () => null, now: () => NOW });
+    expect(p.log().map((r: Any) => [r.result, r.detail])).toEqual([
+      ['power-failed', 'ravenseat resolve Q-1 failed: stopped after 180 minutes'],
+      ['power-failed', 'ravenseat approve A-1 failed: could not run: no memory'],
+      ['power-failed', 'ravenseat merge A-1 failed: stopped after 180 minutes'],
+      ['power', 'ravenseat settings set'],
+    ]);
+  });
+
   it('a list of the wrong shape runs nothing, also when a part of it is right', () => {
     const p = project(['queue']);
     const { hooks } = UH.readHooks({ hooks: p.hooks });
@@ -311,7 +419,7 @@ describe('when the list runs', () => {
     const [, args, o] = calls[0];
     expect(o).toMatchObject({ cwd: p.root, detached: true });
     const env = Object.entries(o.env).filter(([k]) => k !== 'NODE_OPTIONS'); // hideWindows.cjs adds it on Windows
-    expect(Object.fromEntries(env)).toEqual({ PATH: 'x', QUEUE_FOLDER: p.folder, QUEUE_WAIT: 'off', RAVENSEAT_PLUGIN_CHAIN: 'one,bot', RAVENSEAT_PLUGIN: 'bot', RAVENSEAT_PLUGIN_COUNTED: 'recorded' });
+    expect(Object.fromEntries(env)).toEqual({ PATH: 'x', QUEUE_FOLDER: p.folder, QUEUE_WAIT: 'off', RAVENSEAT_PLUGIN_CHAIN: 'one,bot', RAVENSEAT_PLUGIN: 'bot', RAVENSEAT_PLUGIN_COUNTED: 'returned' });
     // The file says nothing about where to run, and the secret is only on stdin.
     const text = fs.readFileSync(args.at(-2), 'utf8');
     expect(JSON.parse(text)).toEqual({ event: 'events', actions: FOUR, at: expect.any(Number) });
@@ -377,6 +485,31 @@ describe('when the list runs', () => {
     expect(Array.from({ length: 10 }, () => list().ok)).toEqual([...Array(9).fill(true), false]); // the forged one still waits
   });
 
+  it('a list that waited too long, or behind one that never ends, is not run: the log says so and its file is gone', async () => {
+    const p = project(['queue']);
+    const ran: Any[] = [];
+    const main = (now: number, more: Any = {}) => {
+      let args: string[] = [];
+      let secret = '';
+      PA.start({ name: 'bot', event: 'events', actions: FOUR, root: p.root, folder: p.folder }, { env: {}, now, spawn: (_: Any, x: string[]) => ((args = x), { stdin: { on: () => undefined, end: (s: string) => (secret = s) } }) });
+      const [file, seal] = args.slice(-2);
+      return PA.runMain(file, seal, { secret, run: async (o: Any) => (ran.push(o), { exit: 0 }), hooks: () => p.hooks, held: () => null, cwd: p.root, root: p.root, folder: p.folder, ...more });
+    };
+    const given = { event: 'events', hook: 'bot', result: 'power-failed', detail: 'the list waited for more than 60 minutes: 4 command(s) were not run' };
+    await main(Date.now() - PA.WAIT_MAX_MS - 1);
+    expect(p.log()).toEqual([expect.objectContaining(given)]);
+
+    const QL = require(`${LIB}/queueLock.js`);
+    const lock = path.join(p.folder, 'plugin-actions-bot.lock');
+    const other = QL.acquire(lock, { waitMs: 0 });
+    expect(other.ok).toBe(true);
+    await main(Date.now(), { waitMs: 0 });
+    expect(p.log()).toEqual([expect.objectContaining(given), expect.objectContaining(given)]);
+    expect(QL.release(lock, other.me)).toBe(true); // the other list's lock was left alone
+    expect(ran).toEqual([]);
+    expect(fs.readdirSync(path.join(p.folder, UH.PENDING_DIR))).toEqual([]);
+  });
+
   it('every event that waits starts the list once: before.merge does so at the merge, not at the early question', () => {
     const p = project(['queue'], 'before.merge');
     const started: Any[] = [];
@@ -391,6 +524,22 @@ describe('when the list runs', () => {
     const lines = LC.taskAdded([{ id: 'A-2', title: 'x' }], { ...deps, cfg: { baseBranch: 'main', hooks: added.hooks }, root: added.root, folder: added.folder });
     expect(started).toHaveLength(2);
     expect(lines.join()).not.toContain('ignored');
+
+    const made = project(['queue'], 'worktree.created');
+    const gitDir = path.join(made.root, 'gitdir');
+    fs.mkdirSync(gitDir);
+    LC.worktreeCreated({ worktree: made.root, gitDir, track: 'A-1', branch: 'queue/A-1' }, { ...deps, cfg: { baseBranch: 'main', hooks: made.hooks }, root: made.root, folder: made.folder });
+    expect(started.slice(2)).toMatchObject([{ name: 'bot', event: 'worktree.created', actions: [['show']], root: made.root }]);
+  });
+});
+
+describe('the row in hooks.log for a command the plugin starts itself', () => {
+  it('is there only when the command needed the power', () => {
+    const power = (may: string[] | null, args: string[]) => project(may).cli(args).power;
+    for (const args of [['show'], ['queue', 'show'], ['status'], ['add', '--file', 'a.json', '--proposed'], ['update', 'refresh'], ['heavy', '--', 'x']]) expect(power(['queue'], args), args.join(' ')).toBe(false);
+    expect(power(null, ['add', '--file', 'a.json'])).toBe(false);
+    // Without --proposed the task waits for nobody's yes, and that takes the power.
+    for (const args of [...FOUR, ['queue', 'approve', 'A-1'], ['add', '--file', 'a.json'], ['add', '--file', 'a.json', '--proposed', '--approved']]) expect(power(['queue'], args), args.join(' ')).toBe(true);
   });
 });
 
@@ -428,6 +577,16 @@ describe('the limit of 60 commands a minute', () => {
       expect(p.cli(['show']).refuse).toBeNull();
       expect(p.cli(['show'], { name: 'other' }).refuse).toBeNull();
     }
+  });
+
+  it('the count file is cut when it is large, and the last minute still counts', () => {
+    const p = project(['queue']);
+    const file = path.join(p.folder, 'plugin-events', 'bot.actions');
+    fs.mkdirSync(path.dirname(file));
+    fs.writeFileSync(file, `${NOW - 120_000}\n`.repeat(5_000) + `${NOW - 1_000}\n`.repeat(59));
+    expect(p.cli(['show']).refuse).toBeNull();
+    expect(fs.readFileSync(file, 'utf8')).toBe(`${NOW - 1_000}\n`.repeat(59) + `${NOW}\n`);
+    expect(p.cli(['show']).refuse).toMatch(/more than 60/);
   });
 
   it('a count that cannot be written refuses the command', () => {
