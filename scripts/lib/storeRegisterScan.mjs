@@ -134,8 +134,8 @@ export const ELSEWHERE = {
   'settings.queue.json': 'the plugin', 'queue.config.example.json': 'the plugin', 'pin-local.json': ['the plugin install folder', ['cli/pinLocal.mjs', 'lib/pluginInstall.js']],
   'installed_plugins.json': 'the Claude Code user folder', 'known_marketplaces.json': 'the Claude Code user folder', 'keybindings.json': 'the Claude Code user folder',
   'settings.json': 'Claude Code settings', 'settings.local.json': 'Claude Code settings', 'managed-settings.json': 'Claude Code managed settings', 'mcp_config.json': ['a client config (antigravity)', ['lib/clients/antigravity/facts.js']],
-  'run.json': ['inside an audit run folder (family audit)', ['cli/audit.mjs']], 'units.json': ['inside an audit run folder (family audit)', ['cli/audit.mjs']],
-  'findings.json': ['inside an audit run folder (family audit)', ['cli/audit.mjs']], 'log.jsonl': ['inside an audit run folder (family audit)', ['cli/audit.mjs']],
+  'run.json': ['inside an audit run folder (family audit)', ['cli/audit.mjs', 'queue-board/data/securityAudit.mjs']], 'units.json': ['inside an audit run folder (family audit)', ['cli/audit.mjs', 'queue-board/data/securityAudit.mjs']],
+  'findings.json': ['inside an audit run folder (family audit)', ['cli/audit.mjs', 'queue-board/data/securityAudit.mjs']], 'log.jsonl': ['inside an audit run folder (family audit)', ['cli/audit.mjs']],
   'report.md': ['inside an audit run folder (cli/audit.mjs) or a track scratchpad (lib/logic/resume.js)', ['cli/audit.mjs', 'lib/logic/resume.js']],
   'sealed.json': ['inside gate-evidence.d (family gate-evidence-runs)', ['lib/gateEvidence.js']], 'notes.json': ['inside gate-evidence.d (family gate-evidence-runs)', ['lib/gateEvidence.js']],
   'costs.jsonl': ['inside xreview/ (family xreview)', ['cli/xreview.mjs']], 'tasks.json': ['a folder of cli/issues.mjs', ['cli/issues.mjs']], 'poll.json': ['inside issues/ (family issues, ISSUES-POLL-1)', ['lib/githubIssues.js']],'index.json': ["the demo board's own data folder (lib/demoMode.js)", ['lib/demoMode.js']],
@@ -188,6 +188,7 @@ export const ELSEWHERE_DIRS = {
   failed: ['inside .journal (family journal)', ['lib/store/index.js']], fast: ['the gate queue in the temp folder', ['lib/gateQueue.js']],
   receive: ['the gate queue in the temp folder', ['lib/gateQueue.js']], waiting: ['the gate queue in the temp folder', ['lib/gateQueue.js']],
   memory: ['the session transcript folder', ['lib/approval/spend.js']],
+  projects: ['the gate queue in the temp folder, one summary per project (PROJECTS-GLANCE-1)', ['lib/projectsGlance.js']],
   '.ravenseat-scratch': ['a track worktree (Antigravity writing worker scratchpad, AGW-WRITE-1)', ['lib/clients/antigravity/setupPlan.js']],
 };
 

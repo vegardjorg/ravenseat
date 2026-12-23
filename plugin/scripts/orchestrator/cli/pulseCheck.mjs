@@ -193,7 +193,7 @@ import {
 } from './pulse/collect.mjs';
 import {
   autoBatchStep, autoDeferStep, autoFixStep, autoHoldStep, autonomyLogLines, autoPackStep, autoReceiveEndStep, autoReceiveStep, autoReentryStep,
-  autoUnblockStep, awayLoopEnd, drainedItems, hungBlockLines, processItems, runItems, setHold, stallItems, stuckSweep,
+  autoUnblockStep, awayLoopEnd, drainedItems, hungBlockLines, processItems, projectsGlanceStep, runItems, setHold, stallItems, stuckSweep,
 } from './pulse/act.mjs';
 import { EXIT_ACTION, EXIT_USAGE, heldLine, ownerLine, withoutHeld } from './pulse/format.mjs';
 
@@ -382,6 +382,7 @@ function automaticSteps(queue, args, scratch) {
   const recvItems = recvEnd.items.filter((l) => !auto.merging?.has(String(l).match(/^READY TO MERGE (\S+):/)?.[1]));
   // ADV-REVIEW-1: the adversarial review of the base branch, last: it reads nothing of the steps above and never throws.
   const advReview = advReviewStep();
+  projectsGlanceStep(live); // PROJECTS-GLANCE-1: this project's own summary for the boards of your other projects, silent
   return {
     held, heldIds, seen, found, log, sleepLine, silentAll, goneList, waiting, badReports, entries, recvEnd, recvItems, autoRecv, sweep,
     autoDefer, autoFix, auto, hungLines, unblock, hold, reentryAuto, pack, live, advReview,

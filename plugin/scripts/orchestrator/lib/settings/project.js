@@ -470,17 +470,20 @@ const ROWS = Object.freeze([
   row('clients.antigravity.launch', 'load', 'list', 'Antigravity task launcher command',
     'Optional argv list (string[], no shell string) for Antigravity tasks only, used instead of tracks.launch when clients.antigravity.autoLaunch is on. Empty/null = tracks.launch.', { edit: 'file' }),
   // AM-1 (owner decision 08.12): the user's plain on/off for the refusal of `run --once --auto-merge` while tracks.launch
-  // is on (cli/runOnce.mjs autoMergeRefusal). Friction while off (default): an unattended tick receives and fills but
-  // never merges launched tracks, so the owner merges them by hand after a look. On is a weakened guard (onWeakens):
-  // launched tracks are merged exactly like in-chat tracks with --auto-merge, no class limit and no extra condition.
+  // is on or a plugin is picked for it (cli/runOnce.mjs autoMergeRefusal), and since PLUGIN-DECIDE-2 (owner decision
+  // 23.12) for the hold of every task a launcher started in the pulse's automatic merges too (lib/trackLauncher.js
+  // launcherHold). Friction while off (default): such a task is merged by hand after a look. On is a weakened guard
+  // (onWeakens): launched tracks are merged exactly like in-chat tracks, no class limit and no extra condition.
   row('tracks.autoMerge', 'load', 'onoff', 'Auto-merge launched tracks',
-    'Off (default): ravenseat run --once --auto-merge is refused while tracks.launch is on. On: the tick merges ' +
+    'Off (default): no automatic merge takes a task a launcher started (run --once --auto-merge, the pulse\'s auto batch ' +
+    'and its merge of one), and run --once --auto-merge is refused while tracks.launch is on or a plugin is picked in ' +
+    'pluginDecides.launch. You merge such a task with ravenseat merge. On: they merge ' +
     'launched tracks like in-chat ones. It gives up two things: launched tracks run without the agent guards, and ' +
     'nobody sees their code before it is on the base branch.', {
       weakens: onWeakens,
       protects: 'Code from a track that ran without the agent guards reaching the base branch before anyone looked at it.',
       whyNot: 'Launched tracks run without the agent guards, and nobody sees their code before it is on the base branch.',
-      changes: 'run --once --auto-merge merges launched tracks like in-chat ones, with no class limit. Doctor will report it.',
+      changes: 'run --once --auto-merge and the pulse\'s automatic merges take launched tracks like in-chat ones, with no class limit of their own. Doctor will report it.',
     }),
   row('limits.parallelThreshold', 'load', 'number', 'Low parallelism threshold',
     'The share of concurrent tracks below which fill, receive and pulse write a short queue diagnosis. 0 = off.', QUEUE),

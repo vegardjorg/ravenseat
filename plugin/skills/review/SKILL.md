@@ -177,8 +177,8 @@ ok on thin evidence is kept as `shallow` (deferred); `ravenseat audit resume --s
 Repeat A3 to A5 until `audit next` has none left or the budget for this session is spent.
 
 **A6. Report and ONE question.** `ravenseat audit report` (writes `report.md` in the run folder) and, from the
-second run on, `ravenseat audit diff`: new, still open, fixed (only when its unit was reviewed again), not re-checked,
-dismissed. The short report of step 4, plus: scope and "partial" when it was scoped, the checklist version, units
+second run on, `ravenseat audit diff`: new, still open, fixed (only when its file was read again), not re-checked
+(also a file that is gone or moved), dismissed. The short report of step 4, plus: scope and "partial" when it was scoped, the checklist version, units
 covered / carried / finding / blocked / deferred / shallow, the cost (tokens and agents), and the diff counts. Then
 the same ONE question as step 4, and steps 5 and 6, with these rules:
 - **confirmed, one-off:** a fix task. Its mission starts with a red test on the unchanged code (red first), then the

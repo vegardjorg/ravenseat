@@ -257,11 +257,12 @@ function settingsBody(d) {
 }
 
 /**
- * The two pages that are not in a tab, Safety options and Plugins, in sight under the tabs whichever tab is chosen, and
- * above the search hits and the changed rows (never in a fold: the owner could not find it).
+ * The pages that are not in a tab, Safety options, Plugins and (when there are any) Other projects, in sight under the
+ * tabs whichever tab is chosen, and above the search hits and the changed rows (never in a fold: the owner could not find it).
  */
 function settingsLinks() {
-  return el('div', { class: 'settings-links' }, safetyLink(), typeof pluginsLink === 'function' ? pluginsLink() : null);
+  return el('div', { class: 'settings-links' }, safetyLink(), typeof pluginsLink === 'function' ? pluginsLink() : null,
+    typeof otherProjectsLink === 'function' ? otherProjectsLink() : null);
 }
 
 /**

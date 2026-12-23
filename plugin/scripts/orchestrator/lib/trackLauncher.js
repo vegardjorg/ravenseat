@@ -17,7 +17,11 @@
 //   - Supports mode "local" and mode "cloud" (cloud send passes package path in RAVENSEAT_PROMPT_FILE and parses
 //     optional stdout JSON { sessionId?, sessionUrl?, pid?, external_id?, note?, account? }).
 //   - Exit 0 = started. Non-zero / timeout / spawn error => ok: false so the caller rolls back the task to waiting
-//     and closes the attempt as launch-failed (never leaves an orphaned running task).
+//     and closes the attempt as launch-failed (never leaves an orphaned running task). A cloud send rolls back only a
+//     certain failure (`unclear` false): after a time-out a session may run, so its task stays in the cloud.
+//   - A task whose launcher ran is held out of every automatic merge (launcherHold), also when the launch then failed.
+//   - A plugin the user picked for the point `launch` (pluginDecides, lib/pluginDecide.js) is the command instead of
+//     tracks.launch, with the same descriptor, limit and rollback, and its own variables next to these.
 //   - Liveness: not judged here. markLaunched (lib/logic/attempt.js) records pid and heartbeat_file on the attempt;
 //     launchedLiveness was removed (LIVE-WIRE, PL-FINDING-8) because nothing called it. A dead launched process as a
 //     GONE sign is judged in lib/trackActivity.js goneAttempts (launchedLife: pid_started, report_file, output_file)
@@ -38,10 +42,15 @@ const MAX_TIMEOUT_SEC = 300;
 const ALLOWED_ROLES = Object.freeze(['track', 'reviewer', 'triage']);
 const ALLOWED_MODES = Object.freeze(['local', 'cloud']);
 
-/** Resolved tracks.launch config with safe defaults. */
-function launchConfig(cfg) {
+/**
+ * Resolved tracks.launch config with safe defaults. A plugin the user picked for `launch` (PLUGIN-DECIDE-2) is the command
+ * instead of tracks.launch: then `plugin` is its name. One that cannot be used leaves tracks.launch as it is, `plugin` null
+ * and `line` why. Without a pick there are no such fields. `deps`: lib/pluginDecide.js launcherOf's (tests).
+ */
+function launchConfig(cfg, deps = {}) {
   const t = cfg?.tracks ?? {};
-  const parsed = parseArgvCommand(t.launch ?? null, 'tracks.launch');
+  const picked = require('./pluginDecide.js').launcherOf(cfg, deps);
+  const parsed = parseArgvCommand(picked?.argv ?? t.launch ?? null, 'tracks.launch');
   const rawTimeout = t.launchTimeoutSec;
   const timeoutSec =
     Number.isInteger(rawTimeout) && rawTimeout >= 1 && rawTimeout <= MAX_TIMEOUT_SEC
@@ -58,6 +67,7 @@ function launchConfig(cfg) {
     envPass,
     roles,
     prepareWorktree,
+    ...(picked ? { plugin: picked.argv ? picked.by : null, line: picked.line } : {}),
   };
 }
 
@@ -164,8 +174,15 @@ function buildLaunchEnv(payload, launchFile, cfg, { from = process.env } = {}) {
       RAVENSEAT_ROLE: payload.role ?? 'track',
       RAVENSEAT_LAUNCH_MODE: payload.mode ?? 'local',
       RAVENSEAT_LAUNCH_FILE: launchFile ?? '',
+      ...(c.plugin ? pluginEnv(c.plugin, cfg.root, from) : {}),
     },
   });
+}
+
+/** What a plugin's script always gets: its folder, the command line, its name and the plugins that led to it. */
+function pluginEnv(plugin, root, from) {
+  const { CHAIN_ENV } = require('./pluginEvents.js');
+  return { ...require('./userHooks.js').chainEnv({ plugin }, { [CHAIN_ENV]: from?.[CHAIN_ENV] }, root), RAVENSEAT_HOOK_EVENT: 'launch' };
 }
 
 /** Parses optional JSON handle from the last non-empty JSON line of launcher stdout. */
@@ -201,16 +218,19 @@ function parseLaunchStdout(stdout) {
 
 /**
  * Invokes tracks.launch with RAVENSEAT_LAUNCH_FILE, allowlisted env, argv-only spawn and bounded timeout.
+ * `ran`: the program's process started, so its agent may run whatever it answered (markStarted). `unclear`: it ended without
+ * an exit status of its own (time-out, killed), so nobody knows whether it started its agent.
  */
 function launchTrack(payload, cfg, { root = process.cwd(), launchDir = null, envFrom = process.env } = {}) {
   const c = launchConfig(cfg);
-  if (c.error) return { ok: false, code: 1, error: c.error, timedOut: false, launchFile: null };
-  if (!c.argv) return { ok: false, code: 1, error: 'tracks.launch is not configured', timedOut: false, launchFile: null };
+  const notRun = (error, launchFile = null) => ({ ok: false, code: 1, error, timedOut: false, ran: false, unclear: false, launchFile });
+  if (c.error) return notRun(c.error);
+  if (!c.argv) return notRun('tracks.launch is not configured');
   let launchFile;
   try {
     launchFile = writeLaunchFile(payload, launchDir);
   } catch (e) {
-    return { ok: false, code: 1, error: `could not write launch file: ${e?.message ?? e}`, timedOut: false, launchFile: null };
+    return notRun(`could not write launch file: ${e?.message ?? e}`);
   }
   const env = buildLaunchEnv(payload, launchFile, cfg, { from: envFrom });
   const r = spawnSync(c.argv[0], c.argv.slice(1), {
@@ -223,24 +243,51 @@ function launchTrack(payload, cfg, { root = process.cwd(), launchDir = null, env
     windowsHide: true,
   });
   const timedOut = r.error?.code === 'ETIMEDOUT';
+  const who = c.plugin ? `the plugin ${c.plugin}` : 'tracks.launch';
   if (timedOut) {
-    return { ok: false, code: 124, error: `tracks.launch timed out after ${c.timeoutSec} s (killed)`, timedOut: true, launchFile };
+    return { ok: false, code: 124, error: `${who} timed out after ${c.timeoutSec} s (killed)`, timedOut: true, ran: true, unclear: true, launchFile };
   }
   if (r.error) {
-    return { ok: false, code: 1, error: `failed to start ${c.argv[0]}: ${r.error.message}`, timedOut: false, launchFile };
+    const failed = notRun(`failed to start ${c.argv[0]}: ${r.error.message}`, launchFile);
+    // With a pid the process did start (its output was too long, for one).
+    return r.pid > 0 ? { ...failed, ran: true, unclear: true } : failed;
   }
   if (r.status !== 0) {
     const msg = String(r.stderr || r.stdout || '').trim().split(/\r?\n/).slice(-3).join(' | ');
     return {
       ok: false,
       code: r.status ?? 1,
-      error: `tracks.launch exited ${r.status ?? 1}${msg ? `: ${msg.slice(0, 200)}` : ''}`,
+      error: `${who} exited ${r.status ?? 1}${msg ? `: ${msg.slice(0, 200)}` : ''}`,
       timedOut: false,
+      ran: true,
+      unclear: r.status === null,
       launchFile,
     };
   }
   const meta = parseLaunchStdout(r.stdout);
-  return { ok: true, code: 0, error: null, timedOut: false, launchFile, ...meta };
+  return { ok: true, code: 0, error: null, timedOut: false, ran: true, unclear: false, launchFile, ...meta };
+}
+
+/**
+ * The mark on a task whose launcher ran without a `launched` attempt to show for it: it timed out or failed, or it was a
+ * cloud send, which makes no attempt. It stays when the task goes back to waiting: the agent it started may still work.
+ * @param {object} task changed in place @param {{ now: string, mode: 'local'|'cloud' }} o @returns {object} the task
+ */
+function markStarted(task, { now, mode }) {
+  task.launcher_started = { at: now, mode };
+  return task;
+}
+
+/**
+ * The one rule for every automatic merge (run --once --auto-merge, the pulse's batch and its merge of one): why this task
+ * waits for a merge by hand, or null. Held when any launcher (tracks.launch, a plugin, clients.<id>.launch) started one of
+ * its rounds, whatever the config starts now, unless tracks.autoMerge is exactly true. A merge by hand never asks.
+ * @param {object|null} config @param {{ attempts?: { launched?: object }[], launcher_started?: object }|null} task
+ */
+function launcherHold(config, task) {
+  if (config?.tracks?.autoMerge === true) return null;
+  if (!task?.launcher_started && !(task?.attempts ?? []).some((x) => x?.launched)) return null;
+  return 'a launcher started it, so it ran without the agent guards, and tracks.autoMerge is off: merge it by hand after a look';
 }
 
 /** One-line summary printed when a track launches externally. */
@@ -283,6 +330,8 @@ module.exports = {
   buildLaunchEnv,
   parseLaunchStdout,
   launchTrack,
+  markStarted,
+  launcherHold,
   launchedLine,
   launchedRow,
 };

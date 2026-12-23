@@ -71,6 +71,143 @@ const noDialogTarget = (t) => NO_FILE.test(t) || (/(?:^|[\\/])scratchpad[\\/]/i.
 const AT_START = String.raw`(?:^|[;&|(\n])\s*(?:sudo\s+)?`;
 const KILL = new RegExp(String.raw`${AT_START}(?:taskkill(?:\.exe)?\b|stop-process\b|spps\b|kill(?:\s+-\S+)*(?:\s+[A-Za-z]+)?\s+(?:%?\d|\$\w))`, 'i');
 
+/** A quoted program name the track rule reads: a kill or a shell, also as a full path. */
+const RUN_WORD = /^(?:[^\r\n]*[\\/])?((?:taskkill|stop-process|spps|kill|cmd|powershell|pwsh|bash|sh)(?:\.exe)?)$/i;
+
+/**
+ * TRACK-NO-KILL-1: the command with every quoted span, escaped sign, comment and PowerShell here-string replaced by q's of
+ * the same length, so an offset in the answer is the same place in the command. `ps`: PowerShell quoting (a backtick
+ * escapes, a backslash does not). A line continuation becomes spaces, and a quoted program name (RUN_WORD) in a place
+ * where the shell runs it stays readable: in PowerShell only after `&`, since a quoted word alone is text there, and in
+ * Bash not as the first word of an array (`names=("taskkill" x)`).
+ * `nested`: the command is an argument the outer shell has taken the quotes off, so its first word is run too.
+ */
+function maskText(c, ps, nested = false) {
+  let out = '';
+  const esc = ps ? '`' : '\\';
+  while (out.length < c.length) {
+    const i = out.length;
+    const ch = c[i];
+    let end = i;
+    if (ch === esc) {
+      const nl = /^\r?\n/.exec(c.slice(i + 1, i + 3));
+      if (nl || (!ps && c[i + 1] === esc)) {
+        out += nl ? ' '.repeat(1 + nl[0].length) : '//'; // an escaped backslash is a path separator
+        continue;
+      }
+      end = i + 2;
+    } else if (ps && ch === '@' && /^@["'][ \t]*\r?\n/.test(c.slice(i, i + 80))) {
+      const close = c.indexOf(`\n${c[i + 1]}@`, i);
+      end = close < 0 ? c.length : close + 3;
+    } else if (ch === '#' && (i === 0 || /[\s;&|(]/.test(c[i - 1]))) {
+      const nl = c.indexOf('\n', i);
+      end = nl < 0 ? c.length : nl;
+    } else if (ch === '"' || ch === "'") {
+      const escapes = ch === '"' || (!ps && c[i - 1] === '$');
+      end = i + 1;
+      while (end < c.length && c[end] !== ch) end += escapes && c[end] === esc ? 2 : 1;
+      end += 1;
+      const run = c[end - 1] === ch ? RUN_WORD.exec(c.slice(i + 1, end - 1)) : null;
+      if (run && ((nested && i === 0) || (ps ? /&[ \t]*$/.test(out.slice(-20)) : i === 0 || (/[\s;&|({]/.test(c[i - 1]) && !/=\(\s*$/.test(out.slice(-20)))))) {
+        const before = end - 1 - i - run[1].length; // the open quote and the path
+        out += `${before > 1 ? `${'q'.repeat(before - 1)}/` : ' '}${run[1]} `;
+        continue;
+      }
+    }
+    out += end > i ? 'q'.repeat(Math.min(end, c.length) - i) : ch;
+  }
+  return out;
+}
+
+// The options of xargs, timeout and env, each word with one reading (gate-40): an option that takes a value takes the
+// next word too, unless that word is a program this rule reads (`xargs -i taskkill`: the patterns ignore case).
+const PROGRAM = String.raw`(?:taskkill|stop-process|spps|cmd|powershell|pwsh|bash|sh)(?:\.exe)?(?:\s|$)`;
+const VALUE = String.raw`(?:[InPLdEaskuC]|-(?:max-(?:args|procs|lines|chars)|delimiter|arg-file|kill-after|signal|unset|chdir))\s+(?!${PROGRAM})[^\s;&|-]`;
+const OPTIONS = String.raw`(?:\s+-(?:${VALUE}[^\s;&|]*|(?!${VALUE})[^\s;&|]+))*`;
+// The place a command starts for a track's kill: also after `{`, a shell word (then, do), a wrapper or `NAME=value`.
+const RUNS = String.raw`(?:^|[;&|({\n])\s*(?:(?:then|do|else|if|while|!|sudo|exec|command|nohup|time|(?:env|xargs)${OPTIONS}|timeout${OPTIONS}\s+[^\s;&|-][^\s;&|]*|\$\w+\s*=|[A-Za-z_]\w*=\S*)\s+)*(?:[^\s;&|(){}]*[\\/])?`;
+const TRACK_KILL = new RegExp(String.raw`${RUNS}(?:taskkill(?:\.exe)?|stop-process|spps)(?![\w.=/\\-])`, 'i');
+// In PowerShell `kill` is an alias of Stop-Process and opens the same dialog.
+const TRACK_KILL_PS = new RegExp(String.raw`${RUNS}(?:taskkill(?:\.exe)?|stop-process|spps|kill)(?![\w.=/\\-])`, 'i');
+const SHELL_CALL = new RegExp(String.raw`${RUNS}(cmd|powershell|pwsh|bash|sh)(?:\.exe)?(?=\s)([^;&|\n]*)`, 'gi');
+
+/** The PowerShell options that take a value (any prefix of one is the same option), and their short names. */
+const PS_VALUE = ['executionpolicy', 'windowstyle', 'inputformat', 'outputformat', 'version', 'configurationname', 'configurationfile', 'psconsolefile', 'workingdirectory', 'settingsfile', 'custompipename'];
+const PS_VALUE_SHORT = /^(?:ep|if|of|wd)$/;
+
+/**
+ * Where the script starts in the arguments of a powershell or pwsh call (masked, maskText), or -1: after -Command or a
+ * prefix of it, or at the first plain argument. -File and -EncodedCommand give no script to read.
+ */
+function psScriptAt(args) {
+  let value = false;
+  for (const w of args.matchAll(/\S+/g)) {
+    const option = /^(?:--?|\/{1,2})([a-z]+)$/i.exec(w[0])?.[1].toLowerCase();
+    if (!option && !w[0].startsWith('-')) {
+      if (!value) return w.index;
+      value = false;
+      continue;
+    }
+    value = false;
+    if (!option) continue;
+    if ('command'.startsWith(option)) return w.index + w[0].length;
+    if ('file'.startsWith(option) || 'encodedcommand'.startsWith(option) || option === 'ec') return -1;
+    value = PS_VALUE_SHORT.test(option) || PS_VALUE.some((o) => o.startsWith(option));
+  }
+  return -1;
+}
+
+/**
+ * The script another shell gets when its argument starts with a quote: the first quoted span, up to its own closing
+ * quote (a redirect or a bracket may follow), without the quotes and the outer shell's escapes. When more quoted pieces
+ * follow (`"Get-Process "node"; Stop-Process -Id 1"`), also the text up to the last quote of the same kind. []: no quoted span.
+ */
+function unquoteScript(script, ps) {
+  const double = (ps ? /^"((?:[^"`]|`[\s\S]|"")*)"/ : /^"((?:[^"\\]|\\[\s\S])*)"/).exec(script);
+  const span = double ?? (ps ? /^'((?:[^']|'')*)'/ : /^'([^']*)'/).exec(script);
+  if (!span) return [];
+  const unescape = (text) => {
+    if (double) return ps ? text.replace(/`([\s\S])|""/g, (_, x) => (x === 'n' ? '\n' : (x ?? '"'))) : text.replace(/\\(?:([$`"\\])|\r?\n)/g, '$1');
+    return ps ? text.replace(/''/g, "'") : text;
+  };
+  const last = script.lastIndexOf(script[0]);
+  return last >= span[0].length ? [unescape(span[1]), unescape(script.slice(1, last))] : [unescape(span[1])];
+}
+
+/**
+ * TRACK-NO-KILL-1: true when the line runs taskkill, Stop-Process or spps, itself or in the script it gives another shell
+ * (`powershell -Command "Stop-Process -Id 1"`, `cmd /c taskkill`). The words in quotes, a commit message or a search are
+ * text. `kill` counts in PowerShell only (there it is Stop-Process); a POSIX `kill <pid>` is allowed.
+ * Friction relief, no hard border: it saves a dialog. Known limits, which reach Claude Code's own dialog as before:
+ * `Start-Process taskkill`, `powershell -EncodedCommand`, a program name built from parts or a variable, a kill behind
+ * `sudo -n`, `time -p`, `nice`, `winpty`, `eval "..."` or `iex "..."`, one after a redirect (`2>/dev/null taskkill`), a
+ * script in ANSI-C quotes (`bash -c $'...'`), one whose first and last piece have different quotes
+ * (`bash -c "sleep 1"'; taskkill /PID 1'`), and a shell option that is quoted or has no space after it
+ * (`powershell "-Command" "..."`, `cmd /c"taskkill /PID 1"`).
+ */
+function runsTaskkill(c, ps, nested = false) {
+  const m = maskText(c, ps, nested);
+  if ((ps ? TRACK_KILL_PS : TRACK_KILL).test(m)) return true;
+  for (const call of m.matchAll(SHELL_CALL)) {
+    const args = call[2];
+    const inPs = /^p/i.test(call[1]);
+    const flag = inPs ? null : /\s(?:-[a-z]{0,3}c|\/{1,2}[ck])\s+/i.exec(args);
+    const at = inPs ? psScriptAt(args) : flag ? flag.index + flag[0].length : -1;
+    if (at < 0) continue;
+    const end = call.index + call[0].length;
+    const script = c.slice(end - args.length + at, end).trim();
+    const inner = unquoteScript(script, ps);
+    // cmd reads a backslash as a plain sign, as PowerShell does, and runs a quoted first word.
+    const inCmd = /^cmd/i.test(call[1]);
+    if (inner.some((s) => runsTaskkill(s, inPs || inCmd, inCmd))) return true;
+    // A script without quotes is read as it stands. So is, in the outer shell's quoting, a quoted program path that cmd
+    // runs with its own arguments after it (`cmd /c "C:\Program Files\x\taskkill.exe" /PID 1`), not `"dir C:\x"`.
+    if (!inner.length && runsTaskkill(script, inPs || inCmd, true)) return true;
+    if (inCmd && /^(?:[a-z]:)?[\\/]/i.test(inner[0] ?? '') && runsTaskkill(script, ps, true)) return true;
+  }
+  return false;
+}
+
 /**
  * DIALOG-SHAPE-2: true when the line writes a file through a redirect (`>`, `>>`, `2>`, `&>`, PowerShell `*>`) or `tee`,
  * to a target other than a null device or a stream. `2>&1` (a stream copy), `=>`, `->` and anything inside quotes are no
@@ -101,8 +238,8 @@ const TEMP_READER = new RegExp(
 
 // Bash only unless `shells` says so: in PowerShell a backtick is the escape sign and $( a plain subexpression.
 // Single-quoted text is literal in bash and is left out (withoutSingleQuoted); the 11.12 sed with backticks also had
-// escaped \n and is caught as a multi-line sed edit below. `mainOnly`: only in the main session (a track stops its own
-// pid by the mission's rule).
+// escaped \n and is caught as a multi-line sed edit below. `mainOnly`: only in the main session; `agentOnly`: only in
+// an agent (a track may `kill <pid>` its own process in Bash, never taskkill or Stop-Process: those open the dialog).
 const SHAPES = [
   {
     kind: 'command substitution',
@@ -149,8 +286,17 @@ const SHAPES = [
     kind: 'process kill by hand',
     shells: ['bash', 'powershell'],
     mainOnly: true,
+    // Double-quoted text counts here (`bash -lc "sleep 1; taskkill /PID 5"`), so a commit message may be denied too.
     test: (c, u) => KILL.test(u),
     fix: 'stop a run with `ravenseat run stop <run-id>` (`ravenseat status --runs` lists them); it ends only that run\'s own process tree',
+  },
+  {
+    // TRACK-NO-KILL-1 (23.12): two tracks ran taskkill on their own process and stood still in a dialog, one for 30 min.
+    kind: 'process kill by hand',
+    shells: ['bash', 'powershell'],
+    agentOnly: true,
+    test: (c, u, uq, shell) => runsTaskkill(c, shell === 'powershell'),
+    fix: 'end the program the way it was started (its own stop command or its time limit); if it still runs, leave it and name its pid in the report',
   },
   {
     // DIALOG-SHAPE-2: one dialog from a `>>` redirect into a file.
@@ -172,7 +318,7 @@ const SHAPES = [
  * The first dialog-prone shape in a shell command, or null.
  * @param {unknown} command
  * @param {{ shell?: 'bash'|'powershell', main?: boolean }} [o] shell: the tool (bash by default); main: the call comes
- *   from the main session (the mainOnly shapes are read only then; false by default)
+ *   from the main session (the mainOnly shapes are read only then, the agentOnly ones only otherwise; false by default)
  */
 function shapeOf(command, o = {}) {
   if (typeof command !== 'string' || !command) return null;
@@ -182,7 +328,8 @@ function shapeOf(command, o = {}) {
   for (const s of SHAPES) {
     if (!(s.shells ?? ['bash']).includes(shell)) continue;
     if (s.mainOnly && o.main !== true) continue;
-    if (s.test(command, unquoted, uq)) return { kind: s.kind, fix: s.fix };
+    if (s.agentOnly && o.main === true) continue;
+    if (s.test(command, unquoted, uq, shell)) return { kind: s.kind, fix: s.fix };
   }
   return null;
 }

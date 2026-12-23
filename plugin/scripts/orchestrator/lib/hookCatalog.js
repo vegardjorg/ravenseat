@@ -39,8 +39,8 @@ const maybe = (name, help) => ({ name, required: false, help });
 /**
  * The samples. blockable: the sample reads `--block` and then answers { block } instead of { note }. events: every event
  * enable wires the sample on (default [event]; notify-sound rides two). title, category, env and wants: as in
- * ravenseat-plugin.json (env and wants default to none).
- * @type {ReadonlyArray<{ name: string, title: string, category: string, event: string, events: ReadonlyArray<string>, file: string, purpose: string, blockable: boolean, env: ReadonlyArray<{ name: string, required: boolean, help: string }>, wants: ReadonlyArray<string> }>}
+ * ravenseat-plugin.json (env and wants default to none). timeoutSec: what enable writes on a new entry; null is the hook default.
+ * @type {ReadonlyArray<{ name: string, title: string, category: string, event: string, events: ReadonlyArray<string>, file: string, purpose: string, blockable: boolean, timeoutSec: number|null, env: ReadonlyArray<{ name: string, required: boolean, help: string }>, wants: ReadonlyArray<string> }>}
  */
 const SAMPLES = Object.freeze(
   [
@@ -201,12 +201,45 @@ const SAMPLES = Object.freeze(
         maybe('JIRA_ISSUE_TYPE', 'the issue type (default Task)'),
       ],
     },
+    {
+      name: 'playwright-check',
+      title: 'Playwright tests before the merge',
+      category: 'checks',
+      event: 'before.merge',
+      file: 'playwright-check.mjs',
+      purpose: "runs the project's own Playwright tests in the task's worktree and notes the failed ones; the merge waits for the run",
+      blockable: true,
+      timeoutSec: 600,
+      env: [
+        maybe('PLAYWRIGHT_CHECK_SEC', 'the time limit of the run in seconds (default 300, at most 570)'),
+        maybe('PLAYWRIGHT_CHECK_ENV', 'names of variables your tests need although they look like secrets, with commas between'),
+      ],
+    },
+    {
+      name: 'page-shots',
+      title: 'Before and after pictures of your pages',
+      category: 'checks',
+      event: 'before.merge',
+      file: 'page-shots.mjs',
+      purpose: "takes a picture of the pages you name before and after a task that changed UI files, and puts them in the task's report folder; the merge waits for the run",
+      blockable: false,
+      timeoutSec: 600,
+      env: [
+        need('PAGE_SHOTS_PAGES', 'the addresses of the pages, such as http://localhost:3000/cart, with commas between'),
+        need('PAGE_SHOTS_START', 'the command that starts your app, such as npm run dev'),
+        maybe('PAGE_SHOTS_WIDTHS', 'the widths in pixels, with commas between (default 1440)'),
+        maybe('PAGE_SHOTS_FILES', 'which changed files count as UI, such as web/,*.twig (default: style and template files)'),
+        maybe('PAGE_SHOTS_SEC', 'the time limit of the run in seconds (default 300, at most 570)'),
+        maybe('PAGE_SHOTS_ENV', 'names of variables your app needs although they look like secrets, with commas between'),
+      ],
+    },
   ].map((s) =>
     Object.freeze({
       ...s,
       events: Object.freeze(s.events ?? [s.event]),
       env: Object.freeze((s.env ?? []).map((e) => Object.freeze(e))),
       wants: Object.freeze(s.wants ?? []),
+      timeoutSec: s.timeoutSec ?? null,
     }),
   ),
 );
@@ -232,6 +265,7 @@ function sampleManifest(s) {
     env: s.env.map((e) => ({ ...e })),
     canBlock: s.blockable,
     wants: [...s.wants],
+    ...(s.timeoutSec === null ? {} : { timeoutSec: s.timeoutSec }),
   };
 }
 
@@ -643,7 +677,7 @@ function enableSample(name, { root, configFile, block = false, sampleDir = SAMPL
   else lines.push(`${rel} differs from the sample: your copy is kept (never overwritten).`);
 
   const cmd = ['node', rel, ...(block ? ['--block'] : [])];
-  const r = wire(cfg, { configFile, write, events: s.events, cmd, rel, runs: runsSample(root, name) });
+  const r = wire(cfg, { configFile, write, events: s.events, cmd, rel, runs: runsSample(root, name), timeoutSec: s.timeoutSec });
   lines.push(...r.lines);
   if (r.code !== 0) return { code: r.code, lines };
   lines.push(`The file: ${dest} (read it before you run it).`);

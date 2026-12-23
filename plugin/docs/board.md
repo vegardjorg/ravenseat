@@ -248,7 +248,8 @@ The Queue workspace has these tabs:
   one group per category, under a "How it works" box you can close. A suggestion's button adds its investigation and
   planning to the queue; building needs your approval afterwards. The stack
   pack suggestion needs no agent and writes `review.packs` on your click. A red dot on the tab while an important
-  suggestion is open (`checksPanel.marker`). Read from files, nothing is run. Off with the link on the tab, in Settings or with `ravenseat checks off`
+  suggestion is open (`checksPanel.marker`). The row for the security audit shows how far the last run came and what it
+  cost, or that the cost was not measured; its findings and what changed since the run before are under In place. Read from files, nothing is run. Off with the link on the tab, in Settings or with `ravenseat checks off`
   (see [the Checks tab](checks.md)).
 - **Plugins:** Ravenseat plugins and your own hooks (not Claude Code plugins; see [Ravenseat plugins](queue/plugins.md)).
   **Installed** has a switch, the last run, missing environment variables, the powers (each can be taken away), Test,
@@ -783,6 +784,26 @@ it lands in is lit with a thick mark at its new place and a tag such as "Place 2
 the row in red. Escape, or leaving the window, cancels the drag. Hover a bar to see whether it moves: one that ran or
 is running says why it cannot. Marked tasks (Ctrl-click) in one step move as a block. A drop first shows the dry
 run and what it does to the plan in words, then **Save order** or **Cancel**; every save has **Undo**.
+
+## Other projects
+
+When you run Ravenseat in more than one project, Settings (the gear) has a link **Other projects**, under the tabs. It
+opens a small list of the other projects on this machine: how many owner questions wait in each and for how long, when
+the project was last seen, its folder and the command that opens its board, with **Copy**. The longest waiting comes
+first. The link is not there when no other project has written a summary. `ravenseat projects --others` prints the same
+list. It is for looking only: no tasks or titles from the other projects, and nothing here changes them.
+
+How it works: at its pulse each project writes one small file of its own in the machine's gate queue folder
+(`QUEUE_GATE_QUEUE_DIR`, else a folder for your user under the system's temp folder), in `projects/`. It holds the
+project's name and folder, the number of open questions and the time of the oldest, the number of running tracks, whether
+the queue is stopped (`pause --drain`), the time and the port of a running board; never a title, a question text or the
+board key. It is written when something changed or after 10 minutes. A project never writes or deletes another's file,
+and no board calls another. A project not seen for 24 hours, or whose folder is gone, is shown as not active; after 30
+days it is left out. A file that cannot be read is left out and the rest are shown.
+
+`"projectsGlance": { "enabled": false }` in `queue.config.json` turns it off for this project: no file is written, its
+own file is removed at the next pulse, and the board has no list.
+
 ## Empty queue
 
 When the queue has no task that is not done or cancelled, Flat and Project lanes show a first-run card instead of
@@ -966,12 +987,12 @@ serves only the files in its allow list (`STATIC`), all with the same strict Con
 - `board/longlist.js` and `board/longlist.css`: the one long list (`longList`: groups, 10 rows first, **Show all**), long
   text (`longText`), fold (`longFold`) and queue reason in plain words (`reasonInWords`). Use them on every page with
   many rows or a long text, never a "show more" of the page's own.
-- `board/`: the board itself, 36 classic scripts that `index.html` loads in this order with `defer`:
+- `board/`: the board itself, 40 classic scripts that `index.html` loads in this order with `defer`:
   `core.js` (constants, the state, helpers, toasts), `helptexts.js` (the `HELP_TEXTS` registry), `tips.js` (tips and
   toggletips, see below), `api.js` (key, API calls, fetching, the warning dialog), `lazyParts.js` (a view in parts), `longlist.js` (above),
   `cards.js` (filters, search, the card), `draw.js` (the columns, the chain, the strip), `views.js` (Focus wiring,
   grouping, saved views), `menus.js` (help, project lanes, the Filter menu), `statistics.js`, `statsPrint.js` (Print report), `settings.js` (the
-  gear), `clients.js` (Settings > Other clients and the client choice on a task), `advReview.js` (the adversarial review: its section in Settings, the counter at the top and the last results under Checks), `hooks.js` with `plugins.css` (the Plugins tab), `question.js` (the one renderer for owner questions and answer buttons), `decide.js` (the Decisions tab and the "Waiting on you" button), `checks.js` (the Checks tab), `panel.js` (the detail panel), `edit.js` (cancel, decline, edit, markdown),
+  gear), `projectsGlance.js` (the Other projects list), `clients.js` (Settings > Other clients and the client choice on a task), `advReview.js` (the adversarial review: its section in Settings, the counter at the top and the last results under Checks), `securityAudit.js` (the last security audit on the Checks tab), `hooks.js` with `plugins.css` (the Plugins tab), `pluginPanels.js` (the panels of plugins in Statistics and on top of Flat), `question.js` (the one renderer for owner questions and answer buttons), `decide.js` (the Decisions tab and the "Waiting on you" button), `checks.js` (the Checks tab), `panel.js` (the detail panel), `edit.js` (cancel, decline, edit, markdown),
   `select.js` (multi-select and the selection bar), `bulk.js` (bulk dialog and undo), `interact.js` (writing, drag, keyboard), `top.js`
   (theme, gear sections, modules, view tabs), `cloud.js` (the Cloud view), `timeline.js` (the Timeline tab), `timelinemove.js` (the Timeline's drag for order), `route.js` (deep links and the count in the
   tab title), `keys.js` (the shortcuts and the `?` overview), `palette.js` (the Ctrl+K palette), `search.js` (the structured search's suggestions and hint) and `start.js` (update banner, logo and
@@ -998,5 +1019,5 @@ serves only the files in its allow list (`STATIC`), all with the same strict Con
   files run only on the server and are never served (`STATIC` is an allow list).
 - `data/`: what those routes send, built on the server, one module per group: `tracks.mjs` (git, base health, push
   batch and the agent badges), `state.mjs` (the board's state), `statistics.mjs` (the time log, Statistics, History,
-  Timeline and "Since you left"), `plans.mjs` (the plan register and its live update), `advReview.mjs` (the adversarial review) and `setup.mjs` (the update
+  Timeline and "Since you left"), `plans.mjs` (the plan register and its live update), `advReview.mjs` (the adversarial review), `securityAudit.mjs` (the last security audit) and `setup.mjs` (the update
   banner and the setup panel). Each keeps its own caches; like `api/`, never served.

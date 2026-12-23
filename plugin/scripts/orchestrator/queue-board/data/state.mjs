@@ -22,6 +22,7 @@ import { createRequire } from 'node:module';
 // cicd-RV76 (UXD-3 review gap L1): one stampOf for both data modules (time and size, NO_STAMP when missing).
 import { NO_STAMP, stampOf } from './plans.mjs';
 import { advReviewReader } from './advReview.mjs';
+import { securityAuditReader } from './securityAudit.mjs';
 
 const require = createRequire(import.meta.url);
 const CS = require('../../lib/cloudSetup.js');
@@ -53,6 +54,8 @@ const ALOG = require('../../lib/autonomyLog.js');
 const DEC = require('../../lib/queueDecisions.js');
 const DL = require('../../lib/decideLines.js');
 const QACT = require('../../lib/questionActions.js');
+const PGLANCE = require('../../lib/projectsGlance.js');
+const SLEEP = require('../../lib/sleepGap.js');
 
 
 /**
@@ -291,6 +294,7 @@ export function stateData(ctx) {
   // diff is cached on the base and branch commits, so a poll only asks git rev-parse. Demo mode has no git: empty.
   const realGitRead = G.makeGit(ctx.REAL?.GIT_ROOT ?? ctx.GIT_ROOT);
   const advReviewNow = advReviewReader(); // data/advReview.mjs; never asks git in demo mode
+  const securityAuditNow = securityAuditReader(); // data/securityAudit.mjs; reads nothing in demo mode
   const BRANCH_OK = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,80}$/;
   let changedCache = new Map();
   /**
@@ -647,6 +651,15 @@ export function stateData(ctx) {
       readLog: () => require('../../lib/findingLog.js').read(null, { includeArchive: true }).rows,
     });
     const advReviewKey = JSON.stringify(advReview);
+    // AU-4: the last security audit, in the key and in the data in the same way.
+    const securityAudit = securityAuditNow({ folder: ctx.FOLDER, demo: ctx.demoOn === true });
+    const securityAuditKey = JSON.stringify(securityAudit);
+    // PROJECTS-GLANCE-1: the other projects' own summaries (a few small files, read only), in the key and in the data, so
+    // a new question there shows on the next poll. Never in demo mode. ctx.machineDir: a test's folder.
+    const otherProjects = ctx.demoOn
+      ? []
+      : PGLANCE.readOthers({ dir: typeof ctx.machineDir === 'string' ? ctx.machineDir : SLEEP.machineDir(), folder: MAIN_TREE, config: fresh, now: ctx.now?.() ?? Date.now() });
+    const otherProjectsKey = JSON.stringify(otherProjects);
     // AUD-B4-4: the key holds what git status found, never when it was read (tracks.mjs stamps a new time on every
     // 60 s read even when nothing changed, so an idle board rebuilt everything each minute). The live lists the cards
     // show (silent, spinning, no agent, permission waits, tool trouble; each cached or one small file) and the night
@@ -670,6 +683,8 @@ export function stateData(ctx) {
       quick.autoStamp === autoStamp &&
       quick.issuesKey === issuesKey &&
       quick.advReviewKey === advReviewKey &&
+      quick.securityAuditKey === securityAuditKey &&
+      quick.otherProjectsKey === otherProjectsKey &&
       quick.notBuildingKey === notBuilding.key &&
       quick.doorOn === doorOn &&
       quick.listening === listening &&
@@ -827,6 +842,8 @@ export function stateData(ctx) {
     // M17: in the data before the version is taken, so the version moves with the poll file.
     data.issuesKey = issuesKey;
     data.advReview = advReview;
+    data.securityAudit = securityAudit;
+    data.otherProjects = otherProjects;
     const version = crypto.createHash('sha1').update(JSON.stringify(data)).digest('hex').slice(0, 16);
     // The "Not building" entries for Decisions (board/decide.js notBuildingPart): drafts first, then decided ones.
     data.notBuilding = notBuilding.list;
@@ -838,6 +855,8 @@ export function stateData(ctx) {
       autoStamp,
       issuesKey,
       advReviewKey,
+      securityAuditKey,
+      otherProjectsKey,
       mtime,
       gitKey,
       liveKey,

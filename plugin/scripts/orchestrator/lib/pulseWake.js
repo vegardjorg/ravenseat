@@ -169,7 +169,7 @@ function pulseWake(facts = {}, { seen = [], cli = 'ravenseat', scratch = null, s
       line: `NO AGENT ${x.id}: ${x.prepared ? `round ${x.round} prepared` : 'marked running'}, no agent started. Next: ${cli} pulse-check`,
     });
   for (const x of facts.silent ?? [])
-    items.push({ key: W.trackKeys([], [x])[0], line: `SILENT ${x.id}: no sign of life for ${age(Number(x.silent_ms ?? 0))}. Next: ${cli} explain ${x.id}` });
+    items.push({ key: W.trackKeys([], [x])[0], line: `SILENT ${x.id}: no sign of life for ${age(Number(x.silent_ms ?? 0))}${x.unanswered ? `; ${require('./logic/monitor.js').unansweredText(x)}` : ''}. Next: ${cli} explain ${x.id}` });
   const known = new Set(seen);
   return { keys: items.map((x) => x.key), fresh: items.filter((x) => !known.has(x.key)) };
 }

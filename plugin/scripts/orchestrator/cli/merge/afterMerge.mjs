@@ -27,7 +27,7 @@ import { a, BASE, CLI, CONFIG, edit, FOLDER, G, git, GIT_ROOT, HERE, L, moveLong
 const DELETE_TIMEOUT_MS = 60_000;
 /** `set <id> done` after a split (PARTIAL-SPLIT-1): the same child the done step runs, with an end. */
 const SPLIT_DONE_TIMEOUT_MS = 300_000;
-import { logTime, mergeBlock, readTimeLog, reviewerFindingsLines, trackReport } from '../tracks.mjs';
+import { logTime, mergeBlock, readTimeLog, reviewerFindingsLines, reviewReportsFor, trackReport } from '../tracks.mjs';
 import { BASE_SETUP, BH, fileAwayStop, HEALTH_FILE, heldPushLine, treeOf } from '../baseHealth.mjs';
 import { logEvent } from '../events.mjs';
 import { cleanupDetachedOf, cleanupWorktree } from '../../cleanup-worktree.mjs';
@@ -328,7 +328,7 @@ export function afterMerge({
   const verified = CONTROLS.verification({
     quickGates: CONTROLS.commandsOf(CONFIG.gates?.quick).length > 0,
     doneCommand: !!o.done_when,
-    reviewed: reviewerFindingsLines(o).length > 0,
+    reviewed: require('./lib/queueHelpers.js').agentReviewed(o, reviewerFindingsLines(o), { tip: trackTip, reports: () => reviewReportsFor(o) }),
   });
   // PARTIAL-SPLIT-1 (lib/partialSplit.js, merge.partialSplit on by default): a green partial merge closes the task and
   // splits the unfinished rest into <id>-REST. Off, or when the split cannot be read: today's behaviour below.

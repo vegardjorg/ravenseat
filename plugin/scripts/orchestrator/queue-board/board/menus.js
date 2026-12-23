@@ -23,6 +23,9 @@ const HELP = [
       'The view tabs under the rooms show the queue in other ways: Flat, Project lanes, Focus, Dependencies and ' +
         'Statistics (Cloud when the cloud is on). The gear at the top right opens Settings, where this help lives, and ' +
         'the "?" in a room\'s header opens the help at that room.',
+      'When you have other projects with Ravenseat on this machine, Settings has a link "Other projects": how many ' +
+        'questions wait on you in each and since when, with the command that opens its board. The list only shows; it ' +
+        'changes nothing in another project.',
     ],
   },
   {

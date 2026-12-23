@@ -143,7 +143,7 @@ console.log(JSON.stringify({ pid: child.pid, account: 'team-ci' }));
 ```
 
 Launched tracks run outside Claude Code's agent guards, which know an agent by its type in a Claude Code session.
-That is why an unattended tick does not merge while `tracks.launch` is on (see [--auto-merge](#merging-unattended---auto-merge)).
+That is why an unattended tick does not merge while `tracks.launch` is on, nor a task a launcher started (see [--auto-merge](#merging-unattended---auto-merge)).
 
 ## One tick from a scheduler: run --once
 
@@ -228,7 +228,8 @@ as in a session.
 `ravenseat run --once --auto-merge` merges tasks that are ready, with the night-run rules: no `--force`, no
 `--allow-partial`, no `--by owner`. A merge that stops (red gate, conflict, hold) stays for you.
 
-It is refused while `tracks.launch` is on:
+It is refused while `tracks.launch` is on, or while a plugin is picked to start tracks
+([`pluginDecides.launch`](queue/plugins.md#model-effort-reviewers-and-the-launcher)), also one that is off, paused or gone:
 
 ```text
 STOP: ravenseat run --once --auto-merge is refused while tracks.launch is on: launched tracks run without the agent guards.
@@ -237,9 +238,14 @@ STOP: ravenseat run --once --auto-merge is refused while tracks.launch is on: la
 The reason: a launched track runs outside Claude Code's agent guards, so nothing stops it from editing the main tree's
 control files. Run `ravenseat run --once` without `--auto-merge`, and `ravenseat merge <id>` by hand after a look.
 
-`tracks.autoMerge` on (`ravenseat settings set tracks.autoMerge on --i-understand --by owner`, a weakened guard) lets the
-tick merge launched tracks like in-chat ones. The refusal reads only `tracks.launch`: a `launcher.command` setting (the
-parked feat/extension-seams branch, `supervise --auto-merge`) is not covered by it.
+With no launcher on, the tick still skips each task that a launcher started before, or that `clients.<id>.launch` started,
+and prints a `HELD` line for it. The other tasks are merged. The same tasks are left out of the merges `pulse-check` starts by
+itself (`merge.autoBatch` and `autonomy.transitions`). A launcher that ran and then failed or timed out counts too, and so does
+a cloud send through a launcher. `ravenseat merge <id>` by hand is not changed.
+
+`tracks.autoMerge` on (`ravenseat settings set tracks.autoMerge on --i-understand --by owner`, a weakened guard) lets all of
+them merge launched tracks like in-chat ones. A `launcher.command` setting (the parked feat/extension-seams branch,
+`supervise --auto-merge`) is not covered by the refusal.
 
 ## Commands at merge steps: merge.hooks
 

@@ -119,6 +119,7 @@
 //                   planEffectOf) and "Since you left" (sinceData)
 //   plans.mjs       plans() for GET /api/plans, the plan document readers, the live update (waitOnPlans)
 //   advReview.mjs   the adversarial review: its count, what runs and the last results
+//   securityAudit.mjs the last security audit: its coverage, open findings, changes and cost
 //   setup.mjs       the update banner, the setup panel, the tidy line, readJson
 // The handlers live in queue-board/api/, one module per route group:
 //   writeTools.mjs  the write plumbing: the queue.mjs runner, the write chain, the input checks, edit-many, the guard
@@ -581,9 +582,12 @@ const BOARD_SCRIPTS = [
   'statsPrint.js',
   'settings.js',
   'safety.js',
+  'projectsGlance.js',
   'clients.js',
   'advReview.js',
+  'securityAudit.js',
   'hooks.js',
+  'pluginPanels.js',
   'question.js',
   'decide.js',
   'checks.js',
@@ -916,7 +920,8 @@ const { planCapture, planProposal, planBulk, planUndo, lawyerPackageWrite, planT
 const { action, getCloudPackage, getCloudBundles, getIssues } = actionRoutes(ctx);
 const { updateDismiss, setupRecord, limit, setting, guidance, checks, helper, proposals, proposalsUndo, helperAdd, getChecks, getSettings } =
   settingRoutes(ctx);
-const { getHooks, hooks: hooksWrite, getPlugins, getPluginFile, getPluginLog, plugin } = hookRoutes(ctx);
+const { getHooks, hooks: hooksWrite, getPlugins, getPluginFile, getPluginLog, plugin, stopPanelsAtExit } = hookRoutes(ctx);
+stopPanelsAtExit();
 const { pluginPower } = powerRoutes(ctx);
 
 const server = http.createServer(async (req, res) => {
@@ -1161,6 +1166,8 @@ server.on('listening', () => {
   const keyGone = require('./lib/boardKey.js').droppedLine(BOARD_KEY);
   if (keyGone) console.log(keyGone);
   if (KEY_FILE) writeKeyFile();
+  // PROJECTS-GLANCE-1: the port (never the key), so the pulse can put it in this project's summary for your other projects.
+  require('./lib/projectsGlance.js').notePort(REAL.FOLDER, port);
   if (!HIDE_KEY) {
     // board.hideKey false (a weakened guard): the link with the key, as before 0l bolk 5.
     console.log(`Open: ${keyLink()}`);

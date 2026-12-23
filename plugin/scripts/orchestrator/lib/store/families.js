@@ -232,6 +232,8 @@ const LIST = [
       'edit-warned.json', 'skill-notice.json',
       // REPORT-JOIN-1: the reviewer reports held until the last one of their round is in (lib/reportJoin.js STATE_FILE).
       'report-join.json',
+      // PROJECTS-GLANCE-1: the port and pid of the running board, no key (lib/projectsGlance.js PORT_FILE).
+      'board-port.json',
     ],
     note: 'one small JSON each: cursors, caches and per-feature state',
   },

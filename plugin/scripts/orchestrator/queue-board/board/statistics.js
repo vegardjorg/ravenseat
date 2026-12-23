@@ -3526,6 +3526,8 @@ function drawStatistics() {
         ? [el('p', { class: 'stat-state stat-state-error', role: 'alert', text: `Could not fetch the key figures: ${t.stat.error}.` })]
         : [statUpdating() ?? (loading ? null : el('p', { class: 'empty', role: 'status', text: 'Fetching the statistics …' })), topRowSkeleton()]
     ).filter(Boolean),
+    // PLUGIN-PANELS-1: the panels of the user's plugins that are placed here (board/pluginPanels.js; hidden without any).
+    ...(typeof pluginPanelsBlock === 'function' ? [pluginPanelsBlock('statistics')] : []),
     // ST-C: the four sub-tabs under the tiles, then their panels (one shown).
     statTabList(),
     ...lower,

@@ -121,6 +121,7 @@ function infoView(o, { fixedBy = [], costEstimate = null, minutes = null } = {})
     for (const l of WI.itemLines(o)) out.push(`  ${l}`);
   }
   if (o.result?.line) out.push(`result: ${o.result.line}`);
+  if (o.plugin_model || o.review_choice) out.push(...require('../pluginDecide.js').choiceLines(o));
   if (unmeasured && (o.cost || o.status === 'done' || recorded)) out.push(`cost: ${CM.notMeasuredText(unmeasured, recorded)}`);
   else if (o.cost)
     out.push(
@@ -437,6 +438,13 @@ function silentTracks(
     }));
 }
 
+/** TRACK-NO-KILL-1: the tool call a silent track got no answer to (cli/tracks.mjs findSilent), or '' when there is none. */
+function unansweredText(x) {
+  const c = x?.unanswered;
+  if (!c) return '';
+  return `${c.tool} call${c.command ? ` "${c.command}"` : ''} has no result after ${ageText(c.waited_ms)}, may be waiting for a permission dialog`;
+}
+
 /** The warning lines for `silentTracks` (show, orchestrator pulse). Empty list when all is well. */
 function silentLines(list) {
   if (!list?.length) return [];
@@ -447,7 +455,7 @@ function silentLines(list) {
       'ravenseat block <id> silent records why).',
     // `snapshot`: the evidence file cli/tracks.mjs findSilent wrote for this silence (lib/silentSnapshot.js).
     ...list.map(
-      (x) => `  ${x.id}  ${x.branch}  silent for ${ageText(x.silent_ms)}${x.snapshot ? `  evidence: ${x.snapshot}` : ''}`,
+      (x) => `  ${x.id}  ${x.branch}  silent for ${ageText(x.silent_ms)}${x.unanswered ? `  ${unansweredText(x)}` : ''}${x.snapshot ? `  evidence: ${x.snapshot}` : ''}`,
     ),
   ];
 }
@@ -658,6 +666,7 @@ module.exports = {
   roundOpen,
   silentTracks,
   silentLines,
+  unansweredText,
   BLOCK_CODES,
   STUCK_BLOCK_CODES,
   openBlockOf,
