@@ -171,7 +171,7 @@ describe('the model and the effort', () => {
     const p = project();
     const got = start(p, [task('A')], FOR_A({ model: 'haiku' }), { env: { RAVENSEAT_HOOK_EVENT: 'decide' } });
     expect(p.runs).toEqual([]);
-    expect(got.lines[0]).toContain('it is deciding already');
+    expect(got.lines[0]).toContain('runs inside an answer of a plugin');
   });
 });
 

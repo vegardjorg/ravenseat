@@ -347,8 +347,7 @@ function helperReasons(h, o, { changedPaths = [], missionText = null, ignoreEnab
  */
 function reviewersForTask(o, { config, queue = null, changedPaths = [], missionText = null, hashes = null, missingControls = [], diff = null }) {
   const setup = helperSetup(config, queue, { hashes });
-  const blocked = (type) =>
-    (setup[type]?.source === 'custom' && setup[type].review !== 'approved') || setup[type]?.phase === 'intake';
+  const blocked = (type) => neverChosen(setup, type);
   const out = fixedFor(config, o?.class)
     .filter((type) => !blocked(type))
     .map((type) => ({ type, fixed: true, reasons: [`class ${o?.class}`], ...(setup[type]?.source === 'custom' ? { custom: true } : {}) }));
@@ -440,6 +439,40 @@ function allReviewerTypes(config, queue = null) {
     if (NAME.test(t) && isRegistered(r)) add(t);
   return out;
 }
+
+/** A custom helper the owner has not approved as it is now, or one that works at intake: nothing chooses it as a reviewer. */
+const neverChosen = (setup, type) => (setup[type]?.source === 'custom' && setup[type].review !== 'approved') || setup[type]?.phase === 'intake';
+
+/** The names a plugin can add or remove (PLUGIN-DECIDE-2): the ones on the list and every one the queue knows. */
+const reviewerNames = (reviewers, { config, queue = null }) => [...new Set([...reviewers.map((x) => x.type), ...allReviewerTypes(config, queue)])];
+
+/**
+ * reviewersForTask's list with what a plugin added and removed (PLUGIN-DECIDE-2): first out, then in, so a name in both
+ * stays. One unknown name, or a helper that is never chosen (reviewersForTask), and the whole answer is dropped.
+ * @param {object[]} reviewers @param {{ add: string[], remove: string[] }} answer
+ * @param {{ by: string, config: object, queue?: object|null, hashes?: object|null }} c
+ * @returns {{ list: object[], added: string[], removed: string[] }|{ error: string }}
+ */
+function withPluginChoice(reviewers, { add, remove }, { by, config, queue = null, hashes = null }) {
+  const setup = helperSetup(config, queue, { hashes });
+  const known = reviewerNames(reviewers, { config, queue });
+  const shown = (t) => `"${require('./pluginManifest.js').clean(t).slice(0, 60)}"`;
+  const unknown = [...add, ...remove].find((t) => !known.includes(t));
+  if (unknown !== undefined) return { error: `${shown(unknown)} is not a reviewer here` };
+  const off = add.find((t) => neverChosen(setup, t));
+  if (off !== undefined) return { error: setup[off].phase === 'intake' ? `${shown(off)} does not review deliveries` : `${shown(off)} is not approved (ravenseat helpers)` };
+  const there = reviewers.map((x) => x.type);
+  const removed = [...new Set(remove)].filter((t) => there.includes(t) && !add.includes(t));
+  const added = [...new Set(add)].filter((t) => !there.includes(t));
+  const row = (type) => ({ type, fixed: false, plugin: by, reasons: [`the plugin ${by}`], ...(setup[type]?.source === 'custom' ? { custom: true } : {}) });
+  return { list: [...reviewers.filter((x) => !removed.includes(x.type)), ...added.map(row)], added, removed };
+}
+
+/**
+ * Whether an agent reviewed what is merged: findings of an earlier round say nothing about a delivery whose reviewers a
+ * plugin took away (review_choice.none). findings: tracks.mjs reviewerFindingsLines.
+ */
+const agentReviewed = (o, findings) => findings.length > 0 && o?.review_choice?.none !== true;
 
 /** The classes where a helper is also a fixed reviewer (then the switch does not stop it there). */
 function fixedClasses(config, name) {
@@ -763,6 +796,9 @@ function withAgentName(text, name) {
 }
 
 module.exports = {
+  reviewerNames,
+  withPluginChoice,
+  agentReviewed,
   CATALOG,
   DEFAULT_REVIEWERS,
   EMPTY,

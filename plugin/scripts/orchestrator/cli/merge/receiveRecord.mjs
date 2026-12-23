@@ -160,7 +160,9 @@ export function receiveRecord({
   gateCheck, doneCheck, recordAttempt, secretScan, evidenceRead, evidenceWarn, reviewerList, reviewers, reviewTip,
   reviewBase, picked, delta, copied, customReviewers, dbObjects, weak, signalRecord, signalNew, dangerValues, redBase,
   fixKind, catalogCheck, wiringRead, prompts, diff, pin, commitFixes = { claims: [], skipped: [] }, reportOnly = false,
+  reviewChoice = null,
 }) {
+  const PD = require('./lib/pluginDecide.js');
   const DSIG = require('./lib/decisionSignals.js');
   const MDG = require('./lib/mergeDanger.js');
   const DR = require('./lib/deltaReview.js');
@@ -241,6 +243,8 @@ export function receiveRecord({
     // merge wait for a review of an older tip that no receive asks for again ("review stale" for good), so they go;
     // review_sha and review_base stay as the base of the next delta and of the gate's HF-7 pick.
     else if (result?.status !== 'PARTIAL' && reviewTip && Array.isArray(reviewers) && !reviewers.length) delete o.review_reviewers;
+    // PLUGIN-DECIDE-2: who chose the reviewers of this delivery. A PARTIAL one is no review, so it leaves the record as it was.
+    if (result?.status !== 'PARTIAL') PD.recordReviewers(o, reviewChoice, reviewers);
     // The gates and the done command are green on this delivery: an earlier gate-red is over. GATE-STATE-1 (B3): only a
     // green gate (or none set up) closes it; a deferred gate or one stopped at its time budget proved nothing, so the
     // gate-red stays open (and merge honours no deferral while it is: lib/batchMerge.js standingDeferral).
@@ -397,7 +401,7 @@ export function receiveRecord({
     console.log(BM.receiveGateLine({ id, status: gateCheck.status, joinsBatch, soloWhy, autoBatch: Number(CONFIG.merge?.autoBatch ?? 0), cli: CLI }));
   }
   // The reviewers (D+: two, plus the helpers that hit) are started in the SAME turn.
-  for (const x of reviewerList.filter((y) => !y.fixed))
+  for (const x of reviewerList.filter((y) => !y.fixed && !y.plugin))
     console.log(
       x.type === 'reviewer-light'
         ? require('./lib/controls.js').lightReviewLine(x.reasons, CLI)
@@ -423,7 +427,8 @@ export function receiveRecord({
     ));
   else
     console.log(
-      `Class ${o0.class}: no review (config().reviewers has none for the class, and no helper agent is on and hits).`,
+      PD.noReviewLine({ class: o0.class, review_choice: reviewChoice && { ...reviewChoice, none: true } }) ??
+        `Class ${o0.class}: no review (config().reviewers has none for the class, and no helper agent is on and hits).`,
     );
   // CLW-2: a report delivery (class U, no commits) has nothing to merge; the line says how it ends instead.
   if (reportOnly) console.log(reportDoneLine(id, { reviewed: prompts.length > 0, cli: CLI }));

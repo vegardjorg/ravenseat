@@ -80,7 +80,8 @@ function launcherCfg(cfg, id) {
   if (!p.ok) return { cfg, error: p.error };
   // The client's own launcher runs this client's tasks, which are tracks: the role list tracks.launch has for the
   // whole queue (launchRoles, maybe reviewers only) does not narrow it (CLIENT-LAUNCH-FIX-2).
-  return { cfg: { ...(cfg ?? {}), tracks: { ...(cfg?.tracks ?? {}), launch: p.argv, launchRoles: ['track'] } }, error: null };
+  // PLUGIN-DECIDE-2: so does a plugin that starts the tracks: this client's own launcher comes first.
+  return { cfg: { ...(cfg ?? {}), ...(cfg?.pluginDecides ? { pluginDecides: { ...cfg.pluginDecides, launch: null } } : {}), tracks: { ...(cfg?.tracks ?? {}), launch: p.argv, launchRoles: ['track'] } }, error: null };
 }
 
 /**
@@ -201,6 +202,13 @@ function applyLaunchFailed(t, { attemptId = null, now, rollback = true } = {}) {
 }
 
 /**
+ * Whether a failed launch puts its task back to waiting (applyLaunchFailed). With a plugin picked as the launcher always, in
+ * a later round too (PLUGIN-DECIDE-2): fill then continues the branch. Otherwise only a new start, as before.
+ * @param {object} cfg the config the launch ran with @param {{ isNew: boolean, wanted: boolean }} o
+ */
+const rollsBack = (cfg, { isNew, wanted }) => require('./pluginDecide.js').pickOf(cfg, 'launch') !== null || (wanted && isNew);
+
+/**
  * Config problems for doctor: clients.<id>.autoLaunch must be a boolean and clients.<id>.launch an argv list.
  * @param {object} clientsCfg the clients block
  * @returns {string[]}
@@ -318,6 +326,7 @@ module.exports = {
   plan,
   releaseHeld,
   applyLaunchFailed,
+  rollsBack,
   setupProblems,
   // CLIENT-EVENTS-1
   outputFileFor,

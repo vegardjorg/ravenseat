@@ -1004,7 +1004,7 @@ export function receivePackage({
     config: CONFIG, root: MAIN_TREE, gateRecord: gateCheck.record ?? null, packageJson, packageJsonUnreadable,
     packageJsonBase, packageJsonBaseUnreadable, changedPaths: [...copy, ...skipped.map((h) => h.path)],
   });
-  const reviewerList = L.reviewersForTask(o0, {
+  const standardList = L.reviewersForTask(o0, {
     queue: read(),
     changedPaths: [...copy, ...skipped.map((h) => h.path)],
     missionText,
@@ -1013,6 +1013,12 @@ export function receivePackage({
     // The review signals (lib/reviewSignals.js) read what the whole track diff adds.
     diff,
   });
+  // PLUGIN-DECIDE-2: what the picked plugin adds and removes. Before the two below, so a reviewer that a grant without the
+  // owner or a test regression needs is there whatever the plugin says.
+  const { list: reviewerList, choice: reviewChoice, lines: choiceLines } = require('./lib/pluginDecide.js').chooseReviewers(o0, standardList, {
+    config: CONFIG, root: CONFIG.root, folder: FOLDER, queue: read(), files: [...copy, ...skipped.map((h) => h.path)], hashes: checked.hashes,
+  });
+  for (const l of choiceLines) console.log(l);
   // GRANT-AUTO-3: before the reviewers are listed, so the package, the prompts and the delta choice below know it.
   const ownedProtected = require('./lib/mergeGuard.js').withPaths(CONFIG.protectedPaths);
   const autoGrantOf = () =>
@@ -1379,6 +1385,6 @@ export function receivePackage({
   return {
     secretScan, evidenceRead, evidenceWarn, reviewerList, reviewers, reviewTip, reviewBase, picked, delta, copied,
     customReviewers, dbObjects, weak, signalRecord, signalNew, dangerValues, redBase, fixKind, catalogCheck, wiringRead,
-    prompts, commitFixes, lightSkipped,
+    prompts, commitFixes, lightSkipped, reviewChoice,
   };
 }

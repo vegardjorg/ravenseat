@@ -328,7 +328,7 @@ export function afterMerge({
   const verified = CONTROLS.verification({
     quickGates: CONTROLS.commandsOf(CONFIG.gates?.quick).length > 0,
     doneCommand: !!o.done_when,
-    reviewed: reviewerFindingsLines(o).length > 0,
+    reviewed: require('./lib/queueHelpers.js').agentReviewed(o, reviewerFindingsLines(o)),
   });
   // PARTIAL-SPLIT-1 (lib/partialSplit.js, merge.partialSplit on by default): a green partial merge closes the task and
   // splits the unfinished rest into <id>-REST. Off, or when the split cannot be read: today's behaviour below.
