@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
+import { cleanEnvNoGit } from './helpers/runNode';
 
 const HOOK = path.resolve(__dirname, '../../../plugin/scripts/orchestrator/hook-after-compact.mjs');
 let dir = '';
@@ -29,7 +30,7 @@ it('the orchestrator session gets the held reviewer reports after a compaction',
   });
   const out = execFileSync(process.execPath, [HOOK], {
     // QUEUE_GIT is a folder with no repo, so nothing is read from the real one.
-    env: { ...process.env, QUEUE_ROOT: dir, QUEUE_FOLDER: dir, QUEUE_GIT: dir, QUEUE_CONFIG: path.join(dir, 'queue.config.json'), QUEUE_TIME_LOG: path.join(dir, 'times.jsonl') },
+    env: cleanEnvNoGit({ QUEUE_ROOT: dir, QUEUE_FOLDER: dir, QUEUE_GIT: dir, QUEUE_CONFIG: path.join(dir, 'queue.config.json'), QUEUE_TIME_LOG: path.join(dir, 'times.jsonl') }),
     input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'compact', session_id: 'orch', cwd: dir }),
     encoding: 'utf8',
     windowsHide: true,

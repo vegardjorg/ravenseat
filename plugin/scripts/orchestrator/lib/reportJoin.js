@@ -478,7 +478,7 @@ function onMessage({ prompt, transcript, tail = '', folder, queue: queueOf, rows
         } catch {
           read = null; // error-ignored: as a transcript that is gone; the text says it is missing and gives the path
         }
-        if (!read) return h;
+        if (!read) return { ...h, text: null };
         const theirBound = RI.bindingOf(read.mission);
         if (taskOfMission(read.mission, queue)?.id !== task.id || theirBound?.sha !== bound.sha || theirBound.round !== bound.round) return refused;
         return { ...h, path: f, lines: linesOf(read.answer), text: read.answer };
