@@ -297,7 +297,7 @@ export default [
       await q.expectVisible('.checks-head h2', 'Checks heading at 390 px');
       const box = await q.page.locator('.checks-head h2').boundingBox();
       q.check(box && box.y >= 0 && box.y < 844, `the Checks heading is in view at scroll 0 (top ${box ? Math.round(box.y) : 'none'} px)`);
-      await q.expectVisible('.checks-intro', 'Checks intro at 390 px');
+      await q.expectVisible('.checks-head .room-help', 'the "?" with what Checks is at 390 px');
       await q.expectVisible('.checks-view [role="tab"]', 'Checks sub-tabs at 390 px');
       await q.expectVisible('.checks-actions .button', 'first row action at 390 px');
       await q.step('back to desktop width', () => q.page.setViewportSize({ width: 1440, height: 900 }));

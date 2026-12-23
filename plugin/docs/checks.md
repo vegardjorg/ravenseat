@@ -319,19 +319,22 @@ More in [Repeats on class and area](queue.md#repeats-on-class-and-area) and
 
 ## The guard registry and repeated failures
 
-Two sections of the tab show what the project has learned from its own failures.
+Two sections of the tab show what the project has learned from its own failures. Each shows 10 rows, with "Show 10 more"
+and "Show all", and has a search field above 20 rows. A closed row is one line with the name, the state and the count;
+open it for the rest.
 
 **Guards** lists the guard registry, a tracked file (`inspection.registryFile`, by default `.ravenseat/guards.json`):
-one card per guard, with its kind (gate, instruction, review point, or none), what it guards against, the command for a
-gate, the task that built it and the date. For a gate with a command the card says "Caught N times since built (M
-runs)" and the last red, counted from the gate rows in the time log when the tab is read. A retired guard has a badge.
-With no entries the section says so; a built inspection proposal adds one.
+one row per guard, with its kind (gate, instruction, review point, or none), what it guards against, the command for a
+gate, the task that built it and the date. For a gate with a command the row says "Caught N times since built (M
+runs)" and the last red, counted from the gate rows in the time log when the tab is read. A guard that stayed green on
+sabotage comes first, a retired one last. With no entries the section says so; a built inspection proposal adds one.
 
 <p align="center"><img src="../../assets/screenshots/light-21-checks-guards.jpg" alt="The Guards and Repeated failures sections of the Checks tab" width="800"></p>
 
 **Repeated failures** lists the entries of the inspection queue that are more than "watching": due, proposed, approved,
 built, rejected or snoozed, each with the error line, how many red runs and incidents, where (gates or CI) and when it
-was last seen. When a failure reaches the threshold, the inspection scan (`ravenseat inspection`, and the pulse at most
+was last seen. The ones without a built guard stand first and are never folded; the ones with a guard are folded under
+"Guard built". When a failure reaches the threshold, the inspection scan (`ravenseat inspection`, and the pulse at most
 once an hour) makes it one proposal `INSP-<n>`:
 
 - `ravenseat approve <id>`: an agent picks the cheapest guard that works: a gate (red first), an instruction line, a
