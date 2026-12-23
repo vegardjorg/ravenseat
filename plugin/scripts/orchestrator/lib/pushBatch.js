@@ -935,7 +935,7 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null, now = Date.now()
       const prompt = typeof e.attachment.prompt === 'string' ? e.attachment.prompt : undefined;
       const dequeued = taken.length > 0;
       const own = takeQueued(dequeued ? taken : queued, prompt, isSystem);
-      const queuedAt = Date.parse(e.attachment.timestamp ?? '');
+      const queuedAt = Date.parse(e.attachment.timestamp ?? ''); // node-safety-ok: both uses below check it with Number.isFinite
       const times = [queuedAt, own?.at].filter(Number.isFinite);
       const typed = times.length ? Math.min(...times) : NaN;
       const known = dequeued || (own && own.text === prompt) ? typed : Infinity;
