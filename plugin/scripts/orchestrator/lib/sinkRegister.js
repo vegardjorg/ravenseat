@@ -47,6 +47,7 @@ const SINKS = Object.freeze([
   row('lib/failureSignature.js', 'redact', 'redact(', 'the short first error line per red command and CI job'),
   row('lib/ciWatch.js', 'redact', 'redact(', 'the failed CI jobs\' log tail'),
   row('lib/silentSnapshot.js', 'own', 'redactText(', 'the SILENT snapshot: transcript tail, jobs, process command lines (Y4)'),
+  row('lib/reportJoin.js', 'storeText', 'storeText(', "the FINDINGS and FINDING lines of a held reviewer report (report-join.json, REPORT-JOIN-1)"),
   // Reads agent text, but what it writes is metadata.
   row('lib/approvalWait.js', 'metadata', null, 'agent id, tool name and time of a permission wait'),
   row('lib/trackGuard.js', 'metadata', null, 'the compaction count cache: transcript positions and counts'),

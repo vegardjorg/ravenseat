@@ -34,10 +34,12 @@
 //   - The limits can be overridden with CONTEXT_WARNING, CONTEXT_STOP, CONTEXT_WIND_DOWN, CONTEXT_STOP_ORCHESTRATOR and
 //     CONTEXT_COMPACT (tokens).
 //
-// System messages are NEVER stopped: UserPromptSubmit also fires for messages Claude Code queues by itself,
+// System messages are NEVER stopped for the context size: UserPromptSubmit also fires for messages Claude Code queues by itself,
 // <task-notification> (background agent done) and <agent-message> (SubagentHandback report). If they were stopped, with
 // "UserPromptSubmit operation blocked by hook" in the transcript, delivered tracks never reach the model and the queue freezes.
-// Such messages get notice/wind-down, never block.
+// Such messages get notice/wind-down, never block, with one exception (REPORT-JOIN-1, lib/reportJoin.js): a reviewer
+// report is blocked and kept while another reviewer of the same review round still works, and its full text comes with
+// the last report of the round. A HIGH and any doubt let it through at once; a track report is never held.
 //
 // Who is the orchestrator? The session that LAST ran `queue.mjs orchestrator pulse|start|fill` (seen in its own transcript)
 // while the cursor is active. The hook binds the cursor to the session by session_id. See contextGuard.orchestratorBinding.
@@ -435,6 +437,36 @@ function merge(out, advice) {
   };
 }
 
+/**
+ * REPORT-JOIN-1 (lib/reportJoin.js): what this message is to the held reviewer reports. `hold`: the reason to block it
+ * with; else addTo(out) adds the reports held before it, or names the ones still held (once per session and set), after
+ * the other advice, so the joint text knows the room that is left. Only in the main session; an error adds nothing.
+ */
+function reportJoin(input, { tail, queueJson, now }) {
+  const none = { hold: null, addTo: (out) => out };
+  try {
+    if (require('./lib/ownerWait.js').inTrackSession(input)) return none;
+    const RJ = require('./lib/reportJoin.js');
+    const rows = (from) =>
+      require('./lib/timeCost.js').readRows(require('./lib/timeLogArchive.js').readText(require('./lib/queueConfig.js').timeLog(), { from }));
+    const r = RJ.onMessage({ prompt: String(input.prompt || ''), transcript: input.transcript, tail, folder: QUEUE_FOLDER, queue: queueJson, rows, now });
+    if (r.action === 'hold') return { hold: r.reason, addTo: none.addTo };
+    return {
+      hold: null,
+      addTo(out) {
+        if (out?.decision === 'block') return out;
+        const notice = RJ.noticeOnce({ folder: QUEUE_FOLDER, queue: queueJson, session: input.session });
+        const used = (HK.contextOf(out) ?? '').length + notice.length + 2;
+        const joint = r.textFor?.(Math.max(0, RJ.JOINT_MAX - used)) ?? '';
+        const text = [joint, notice].filter(Boolean).join('\n');
+        return text ? merge(out, { additionalContext: text }) : out;
+      },
+    };
+  } catch {
+    return none; // error-ignored: the message goes through as before
+  }
+}
+
 /** One hook run. `given` is the hook payload (a library caller); without it the payload is read from stdin. */
 export async function main(given = null) {
   const raw = given ?? (await readIn());
@@ -461,6 +493,13 @@ export async function main(given = null) {
     lastCall: KV.lastOrchestratorCall(tail),
     now,
   });
+  // REPORT-JOIN-1: before the advice below, which marks what it said as said: a held message says nothing.
+  const join = reportJoin(input, { tail, queueJson, now });
+  if (join.hold) {
+    if (bind.changed) writeCursor(bind.cursor);
+    process.stdout.write(JSON.stringify(HK.block(join.hold)));
+    return;
+  }
   // Pause advice: the owner says they are leaving, and the orchestrator session is over 150k. Advice only, never block.
   // The compact mode (FL-7): in auto mode the tip is never given. queue.json is read only when the tip would be given
   // (orchestrator, a pause message), not on every message.
@@ -507,7 +546,7 @@ export async function main(given = null) {
   if (n == null || n < Math.min(g.notice, g.windDown, g.compact)) {
     if (n != null) onceAt(sessionId, { action: 'none' });
     if (bind.changed) writeCursor(bind.cursor);
-    const out = [brief, pause, away, instructions, waiting, ack, bang, receiving].reduce(merge, null);
+    const out = join.addTo([brief, pause, away, instructions, waiting, ack, bang, receiving].reduce(merge, null));
     if (out) process.stdout.write(JSON.stringify(out));
     return;
   }
@@ -536,7 +575,7 @@ export async function main(given = null) {
     ? KV.hookOutput(b, { n, orchestrator: bind.orchestrator, g, compactions, mode })
     : null;
   const out = merge(merge(merge(merge(warning, brief), pause), away), instructions);
-  const withWaiting = [waiting, ack, bang, receiving].reduce(merge, out);
+  const withWaiting = join.addTo([waiting, ack, bang, receiving].reduce(merge, out));
   if (withWaiting) process.stdout.write(JSON.stringify(withWaiting));
 }
 
