@@ -19,7 +19,7 @@
 // folder left by a stop is put back or removed by the next command (tidyUp).
 //
 // Every exported async function answers { ok: true, ... } or { ok: false, line }: one plain line, never a throw.
-// Used by: cli/hooks.mjs. Tested in tests/orchestrator/lib/__tests__/pluginFetch.test.ts (a stand-in for the network).
+// Used by: cli/hooks.mjs, queue-board/api/hooks.mjs, lib/pluginCreate.js. Tested in tests/orchestrator/lib/__tests__/pluginFetch.test.ts (a stand-in for the network).
 // =============================================================
 'use strict';
 
@@ -1158,4 +1158,4 @@ function updateLines(plan) {
   return lines;
 }
 
-module.exports = { LIMITS, lookUp, addPlugin, planUpdate, applyUpdate, removeState, removePlugin, switchWriter, dialogLines, updateLines, leftOutLines, unusedOptions };
+module.exports = { LIMITS, refuse, step, shown, nameProblem, isPrivate, isText, hooksDir, checkFree, place, digestOf,lookUp, addPlugin, planUpdate, applyUpdate, removeState, removePlugin, switchWriter, dialogLines, updateLines, leftOutLines, unusedOptions };

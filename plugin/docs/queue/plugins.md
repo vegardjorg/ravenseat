@@ -30,13 +30,37 @@ no change.
   on events the file no longer names. An entry you wrote by hand stays, unless it has `"required": false`: enable puts
   the plugin's name on it, and it then counts as the plugin's.
 - `ravenseat plugins disable <name>` removes those entries and keeps the folder.
+- `ravenseat plugins new <name> --event <event>` makes a plugin that works as it is. See
+  [Make a plugin](#make-a-plugin).
+- `ravenseat plugins test <name>` runs one plugin now with a sample, also when it is off. It is a real run: a plugin that
+  sends messages sends one. It prints the exit code, the time, the note and the end of stderr, and stops the plugin at its
+  time limit. The sample is of the first event in the file; `--event <event>` takes another, and `--task <id>` a real task.
+  No log row is written and no power is used.
 - `ravenseat plugins test <event>` runs the event's hooks now. It takes the seven direct events, not a watched one.
 
 `ravenseat hooks` is the same command. The names of the shipped samples work with `enable`, `disable` and `test`. A queue
-agent in a track cannot run `add`, `update`, `remove`, `enable` or `disable`.
+agent in a track cannot run `new`, `add`, `update`, `remove`, `enable` or `disable`.
 
 `<name>` is the name as `ravenseat plugins` lists it. Another case (`Slack` for `slack`) or a path is refused, also on a disk
 where it leads to the same folder.
+
+## Make a plugin
+
+```
+ravenseat plugins new deploy-note --event after.merge --want "Post the task's title to our deploy channel"
+ravenseat plugins test deploy-note
+ravenseat plugins enable deploy-note
+```
+
+1. `new` writes `.ravenseat/hooks/deploy-note/` with `ravenseat-plugin.json` and a short Node script, `index.mjs`. It works
+   as it is: it answers a note about the event. It is off, and nothing runs. `--event` is one of
+   [the seven direct events](user-hooks.md#the-events), or one to [watch](#watched-events).
+2. Write your own work in `index.mjs`, or give Claude the text that `new` prints. It names the folder, the event, this page
+   and what you wrote in `--want`.
+3. `test` runs it, and `enable` turns it on.
+
+A name that is taken or not allowed is refused, and nothing is written. The files are yours: Ravenseat does not change them
+after this.
 
 ## Add a plugin
 

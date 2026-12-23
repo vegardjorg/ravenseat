@@ -345,13 +345,14 @@ function placesOf(root, env = process.env) {
 
 /**
  * Runs a program with a batch on stdin. Never rejects. At the time limit its whole process tree is ended; onStop is given
- * a function that does the same at once.
- * @returns {Promise<{ exit: number|null, timedOut: boolean, durationSec: number, tail: string[], refused: string|null }>}
+ * a function that does the same at once. keepOut: how many bytes of stdout to keep, for the answer's stdout; 0 reads none.
+ * @returns {Promise<{ exit: number|null, timedOut: boolean, durationSec: number, tail: string[], refused: string|null, stdout?: string }>}
  */
-function runProgram({ argv, input, cwd, env, timeoutMs, onStop = null, spawn = require('node:child_process').spawn, kill = require('./treeRun.js').killTree }) {
+function runProgram({ argv, input, cwd, env, timeoutMs, onStop = null, keepOut = 0, spawn = require('node:child_process').spawn, kill = require('./treeRun.js').killTree }) {
   const began = Date.now();
   return new Promise((resolve) => {
     let err = Buffer.alloc(0);
+    let out = Buffer.alloc(0);
     let timedOut = false;
     let limit = null;
     let last = null;
@@ -362,11 +363,12 @@ function runProgram({ argv, input, cwd, env, timeoutMs, onStop = null, spawn = r
       clearTimeout(limit);
       clearTimeout(last);
       child?.stderr?.destroy(); // a program it left behind may hold the pipe
-      resolve({ exit, timedOut, refused, durationSec: (Date.now() - began) / 1000, tail: err.toString('utf8').split(/\r?\n/).filter(Boolean).slice(-20) });
+      child?.stdout?.destroy();
+      resolve({ exit, timedOut, refused, durationSec: (Date.now() - began) / 1000, tail: err.toString('utf8').split(/\r?\n/).filter(Boolean).slice(-20), ...(keepOut ? { stdout: out.toString('utf8') } : {}) });
     };
     try {
       // POSIX: its own process group, so killTree reaches what it started. Windows: taskkill /T finds that by itself.
-      child = spawn(argv[0], argv.slice(1), { cwd, env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'ignore', 'pipe'] });
+      child = spawn(argv[0], argv.slice(1), { cwd, env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', keepOut ? 'pipe' : 'ignore', 'pipe'] });
     } catch (e) {
       end(null, `could not run: ${String(e?.message ?? e).slice(0, 200)}`);
       return;
@@ -376,6 +378,10 @@ function runProgram({ argv, input, cwd, env, timeoutMs, onStop = null, spawn = r
     // Without its 'close', a program it left behind holds stderr: what was written so far is enough.
     child.on('exit', (code) => setTimeout(() => end(code), 200));
     child.stderr.on('data', (d) => (err = Buffer.concat([err, d]).subarray(-STDERR_BYTES)));
+    if (keepOut)
+      child.stdout.on('data', (d) => {
+        if (out.length < keepOut) out = Buffer.concat([out, d]).subarray(0, keepOut);
+      });
     child.stdin.on('error', () => {
       /* error-ignored: a plugin that does not read its stdin */
     });
