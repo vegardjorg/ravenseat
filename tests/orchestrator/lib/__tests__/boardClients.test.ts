@@ -2,6 +2,7 @@
  * @vitest-environment jsdom
  */
 // =============================================================
+/* e2e-ok: the section and the two forms are drawn by the real board scripts in jsdom, which only a mounted page shows; no process starts */
 // boardClients.test.ts: the other coding clients on the board (CLIENTS-UI-1, board/clients.js): the section Other
 // clients in Settings and the client choice in Add task and the Edit form. The rows are the server's own
 // (lib/clientPresence.js clientRows, with an empty home folder); only whether a client is installed is made up.
