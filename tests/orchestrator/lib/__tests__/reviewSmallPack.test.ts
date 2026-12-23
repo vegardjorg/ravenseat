@@ -112,6 +112,10 @@ describe('H7a: find with its own options before the paths', () => {
     expect(finding(`find ${options}${above}`)).toBeNull();
   });
 
+  it.each(['-false -o', '-follow', '-fstype ntfs', '-fprint /other/x'])('a find without a path that starts with its own word %s still deletes in the current folder (cicd-RV133)', (words) => {
+    expect(finding(`find ${words} -delete`, data)).toMatchObject({ decision: 'ask', rule: 'owner-record-write' });
+  });
+
   it('paths read from a file cannot be checked, so a find that deletes them asks; one that only lists does not', () => {
     for (const c of ['find -files0-from list -delete', "find -files0-from list -name '*.tmp' -delete"]) expect(finding(c), c).toMatchObject({ decision: 'ask' });
     expect(finding('find -files0-from list -print')).toBeNull();

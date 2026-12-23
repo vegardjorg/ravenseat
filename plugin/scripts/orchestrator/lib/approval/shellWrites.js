@@ -760,7 +760,7 @@ function writeTargets(cmd, ctx = {}) {
         from += 2;
       } else {
         // -f<path>, unless the word is one of find's own tests and actions that start with -f (GNU reads those)
-        const joined = /^-[EHLPXdsx]*f(?!(?:iles0-from|stype|ollow|printf?|print0|ls|lags)$)(.+)$/.exec(t);
+        const joined = /^-[EHLPXdsx]*f(?!(?:iles0-from|stype|ollow|printf?|print0|ls|lags|alse)$)(.+)$/.exec(t);
         if (!joined) break;
         named.push({ ...args[from], text: joined[1] });
         from++;
