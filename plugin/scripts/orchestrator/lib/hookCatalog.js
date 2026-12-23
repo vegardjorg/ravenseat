@@ -32,6 +32,9 @@ const SAMPLE_DIR = path.join(__dirname, '..', '..', '..', 'docs', 'queue', 'hook
 /** The hooks folder in the project root, as written in the config (forward slashes on every OS). */
 const HOOK_DIR = PM.PLUGIN_DIR;
 
+/** The version of a sample whose first line names none. */
+const FIRST_VERSION = '1.0.0';
+
 /** One env row of a sample, in the plugin format. */
 const need = (name, help) => ({ name, required: true, help });
 const maybe = (name, help) => ({ name, required: false, help });
@@ -40,7 +43,8 @@ const maybe = (name, help) => ({ name, required: false, help });
  * The samples. blockable: the sample reads `--block` and then answers { block } instead of { note }. events: every event
  * enable wires the sample on (default [event]; notify-sound rides two). title, category, env and wants: as in
  * ravenseat-plugin.json (env and wants default to none). timeoutSec: what enable writes on a new entry; null is the hook default.
- * @type {ReadonlyArray<{ name: string, title: string, category: string, event: string, events: ReadonlyArray<string>, file: string, purpose: string, blockable: boolean, timeoutSec: number|null, env: ReadonlyArray<{ name: string, required: boolean, help: string }>, wants: ReadonlyArray<string> }>}
+ * version: raised when the script changes, here and in the script's first line, so an older copy can be told (olderCopy).
+ * @type {ReadonlyArray<{ name: string, version: string, title: string, category: string, event: string, events: ReadonlyArray<string>, file: string, purpose: string, blockable: boolean, timeoutSec: number|null, env: ReadonlyArray<{ name: string, required: boolean, help: string }>, wants: ReadonlyArray<string> }>}
  */
 const SAMPLES = Object.freeze(
   [
@@ -55,21 +59,24 @@ const SAMPLES = Object.freeze(
     },
     {
       name: 'migration-safety',
-      title: 'Destructive SQL check',
+      version: '1.1.0',
+      title: 'Destructive migration check',
       category: 'checks',
       event: 'before.merge',
       file: 'migration-safety.mjs',
-      purpose: 'notes added DROP TABLE, DROP COLUMN, TRUNCATE and ALTER ... DROP in .sql files and migration folders',
+      purpose: 'notes added lines in SQL, Knex, Rails, Alembic and Django migrations that drop a table or a column, and TRUNCATE and DELETE without WHERE',
       blockable: true,
     },
     {
       name: 'bootstrap-codegen',
+      version: '1.1.0',
       title: 'Code generation in new worktrees',
       category: 'setup',
       event: 'worktree.created',
       file: 'bootstrap-codegen.mjs',
-      purpose: 'runs prisma, drizzle-kit, graphql-codegen or an openapi script in a new worktree when the project uses it',
+      purpose: 'runs prisma, graphql-codegen or an openapi script in a new worktree when the project uses it',
       blockable: false,
+      timeoutSec: 300,
     },
     {
       name: 'ntfy-owner-needed',
@@ -161,11 +168,12 @@ const SAMPLES = Object.freeze(
     },
     {
       name: 'bundle-size',
+      version: '1.1.0',
       title: 'Bundle size limit',
       category: 'checks',
       event: 'before.merge',
       file: 'bundle-size.mjs',
-      purpose: 'notes when a built bundle (BUNDLE_PATH, BUNDLE_MAX_KB) is over its size limit or grew past BUNDLE_MAX_GROWTH_PCT',
+      purpose: "notes when the bundle built in the task's worktree, or committed, is over its size limit (BUNDLE_PATH, BUNDLE_MAX_KB) or grew past BUNDLE_MAX_GROWTH_PCT",
       blockable: true,
       env: [
         maybe('BUNDLE_PATH', 'the bundle file (default dist/index.js)'),
@@ -236,6 +244,7 @@ const SAMPLES = Object.freeze(
   ].map((s) =>
     Object.freeze({
       ...s,
+      version: s.version ?? FIRST_VERSION,
       events: Object.freeze(s.events ?? [s.event]),
       env: Object.freeze((s.env ?? []).map((e) => Object.freeze(e))),
       wants: Object.freeze(s.wants ?? []),
@@ -256,7 +265,7 @@ function sampleManifest(s) {
   return {
     format: PM.FORMAT,
     name: s.name,
-    version: '1.0.0',
+    version: s.version,
     title: s.title,
     description: s.purpose,
     category: s.category,
@@ -272,6 +281,27 @@ function sampleManifest(s) {
 /** The script path as the config names it: .ravenseat/hooks/<name>.mjs. */
 function scriptRel(name) {
   return `${HOOK_DIR}/${name}.mjs`;
+}
+
+/**
+ * The line about a copied sample that is older than the one that ships, by the version in its first line, or null.
+ * @param {string|null} text the copy's text
+ * @param {boolean} block is it turned on with --block (enable without it would take that away)
+ */
+function olderCopy(s, text, block) {
+  if (text === null) return null;
+  const have = /^\uFEFF?\/\/ [a-z-]+ (\d+\.\d+\.\d+):/.exec(text)?.[1] ?? FIRST_VERSION;
+  if (have.localeCompare(s.version, 'en', { numeric: true }) >= 0) return null;
+  return `Your copy ${scriptRel(s.name)} is older than the sample (${have}, now ${s.version}) and is kept. To update: rename it, then run ravenseat plugins enable ${s.name}${block ? ' --block' : ''}`;
+}
+
+/** A copied sample's text, or null when there is none or it cannot be read. */
+function copyOf(root, name) {
+  try {
+    return fs.readFileSync(path.join(root, ...scriptRel(name).split('/')), 'utf8');
+  } catch {
+    return null;
+  }
 }
 
 /** The catalog as lines, for a usage error and `ravenseat hooks enable` without a name. */
@@ -409,7 +439,7 @@ function readPlugins(root) {
  * @returns {{ plugins: object[], problems: { folder: string, line: string, missing: boolean }[] }} plugin: the fields of
  *   pluginManifest.checkManifest plus source ('folder' or 'sample'), on, missingEnv, paused, may and stored. on: the events it
  *   is turned on for; missingEnv: the names of the required env variables that are not set (never a value); paused: why it
- *   gets no watched events and its commands are refused, else null; may: the powers it has; stored: the ones kept for it while it is off
+ *   gets no watched events and its commands are refused, else null; older (a sample): olderCopy's line, or null; may: the powers it has; stored: the ones kept for it while it is off
  */
 function installedPlugins({ root, hooks = {}, records = {}, env = process.env }) {
   const row = (p, source, runs) => {
@@ -418,7 +448,12 @@ function installedPlugins({ root, hooks = {}, records = {}, env = process.env })
     return { ...p, source, on, missingEnv: missingEnv(p, env), paused: on.length ? pausedWhy(root, p.name) : null, may: powersOn(hooks, runs), stored };
   };
   const read = readPlugins(root);
-  const samples = SAMPLES.map((s) => row(PM.checkManifest(sampleManifest(s)).plugin, 'sample', runsSample(root, s.name))).filter(
+  const sampleRow = (s) => {
+    const runs = runsSample(root, s.name);
+    const p = row(PM.checkManifest(sampleManifest(s)).plugin, 'sample', runs);
+    return { ...p, older: olderCopy(s, copyOf(root, s.name), p.on.some((ev) => hooks[ev].some((e) => runs(e) && e.cmd.includes('--block')))) };
+  };
+  const samples = SAMPLES.map(sampleRow).filter(
     (p) => p.on.length || fs.existsSync(path.join(root, ...scriptRel(p.name).split('/'))),
   );
   return { plugins: [...read.plugins.map((p) => row(p, 'folder', runsPlugin(root, p.name))), ...samples], problems: read.problems };
@@ -477,7 +512,7 @@ function stopLines(p) {
 
 /**
  * What the user has to know about a plugin, one line each: the steps it can stop (a plugin folder only: the samples' own
- * code is known), unset env names, the powers it has, the ones it asks for and does not have, parts that need a newer
+ * code is known), a copy that is older than the sample, unset env names, the powers it has, the ones it asks for and does not have, parts that need a newer
  * Ravenseat.
  */
 function noticeLines(p) {
@@ -489,13 +524,17 @@ function noticeLines(p) {
   const lines = p.source === 'sample' ? [] : stopLines(p);
   const watches = p.on?.some(isWatch) ?? true;
   if (p.paused) lines.push(`Paused, ${watches ? 'gets no events' : 'its commands are refused'}: ${p.paused}. Start it again with: ravenseat plugins enable ${p.name}`);
-  if (p.missingEnv.length) lines.push(`Not set in your environment: ${p.missingEnv.join(', ')}`);
+  if (p.older) lines.push(p.older);
+  lines.push(...unsetLines(p.missingEnv));
   if (has.length) lines.push(`Has these powers, from you: ${has.join(', ')}.`);
   if (stored.length) lines.push(`Gets these powers back when you turn it on, if its files are as they were added: ${stored.join(', ')}.`);
   if (asks.length) lines.push(`Asks for: ${asks.join(', ')}. The plugin cannot turn that on; only you can, with "may" on its entry in queue.config.json.`);
   if (newer.length) lines.push(`Needs a newer Ravenseat (not used by this one): ${newer.join(', ')}`);
   return lines;
 }
+
+/** The line that names the required env variables that are not set: names only, never a value. */
+const unsetLines = (names) => (names.length ? [`Not set in your environment: ${names.join(', ')}`] : []);
 
 /** The names of the required env variables that are not set. */
 function missingEnv(p, env) {
@@ -593,7 +632,7 @@ function powersNow(configFile, before, runs) {
 }
 
 /** `enable` for a plugin folder: wires its script on its events. Nothing is copied and nothing runs. */
-function enablePlugin(name, { root, configFile, block, write, after }) {
+function enablePlugin(name, { root, configFile, block, write, after, env }) {
   const { plugins, problems } = readPlugins(root);
   const p = plugins.find((x) => x.name === name);
   if (!p) {
@@ -623,7 +662,7 @@ function enablePlugin(name, { root, configFile, block, write, after }) {
   const byHand = eventsOn(cfg.obj.hooks, (e) => runs(e) && !writtenByEnable(e, name));
   const kept = byHand.filter((ev) => !p.events.includes(ev) && !p.laterEvents.includes(ev));
   lines.push(...kept.map((ev) => `hooks.${ev} keeps the entry you wrote, so ${name} still runs there: the plugin's file does not name that event.`));
-  lines.push(...noticeLines({ ...p, on: byHand, missingEnv: missingEnv(p, process.env), may: powersNow(configFile, cfg.obj, runs) }));
+  lines.push(...noticeLines({ ...p, on: byHand, missingEnv: missingEnv(p, env), may: powersNow(configFile, cfg.obj, runs) }));
   if (watches)
     lines.push(
       'It gets every new event it watches from now on, in batches. Nothing older is sent.',
@@ -639,13 +678,14 @@ function enablePlugin(name, { root, configFile, block, write, after }) {
  * `ravenseat hooks enable <name> [--block]`: copies the sample and wires it, or wires a plugin folder. Nothing runs.
  * @param {string} name a catalog name or a plugin folder's name
  * @param {{ root: string, configFile: string, block?: boolean, sampleDir?: string, write?: (file: string, text: string) => void,
- *   after?: (fn: () => void) => void }} o after: gets what must wait for the config write (where a plugin that watches
+ *   after?: (fn: () => void) => void, env?: object }} o env: where the required keys are looked for (only their names are
+ *   shown); after: gets what must wait for the config write (where a plugin that watches
  *   starts). A caller whose `write` only takes the text runs it when its own write is done (lib/pluginFetch.js saveConfig)
  * @returns {{ code: number, lines: string[] }} code 0 done (or nothing to do), 1 a file problem, 2 a usage error
  */
-function enableSample(name, { root, configFile, block = false, sampleDir = SAMPLE_DIR, write = writeAtomic, after = atOnce }) {
+function enableSample(name, { root, configFile, block = false, sampleDir = SAMPLE_DIR, write = writeAtomic, after = atOnce, env = process.env }) {
   const s = sampleFor(name);
-  if (!s) return enablePlugin(name, { root, configFile, block, write, after });
+  if (!s) return enablePlugin(name, { root, configFile, block, write, after, env });
   if (block && !s.blockable) return { code: 2, lines: [`${name} never blocks, so --block does not apply (it runs on ${s.event}).`] };
   const source = path.join(sampleDir, s.file);
   let sample;
@@ -674,13 +714,13 @@ function enableSample(name, { root, configFile, block = false, sampleDir = SAMPL
     fs.writeFileSync(dest, sample);
     lines.push(`Copied the sample to ${rel}.`);
   } else if (own === sample) lines.push(`${rel} is already there (the same as the sample).`);
-  else lines.push(`${rel} differs from the sample: your copy is kept (never overwritten).`);
+  else lines.push(olderCopy(s, own, block) ?? `${rel} differs from the sample: your copy is kept (never overwritten).`);
 
   const cmd = ['node', rel, ...(block ? ['--block'] : [])];
   const r = wire(cfg, { configFile, write, events: s.events, cmd, rel, runs: runsSample(root, name), timeoutSec: s.timeoutSec });
   lines.push(...r.lines);
   if (r.code !== 0) return { code: r.code, lines };
-  lines.push(`The file: ${dest} (read it before you run it).`);
+  lines.push(`The file: ${dest} (read it before you run it).`, ...unsetLines(missingEnv(s, env)));
   lines.push(`Nothing ran. Try it with: ravenseat hooks test ${s.event}`);
   return { code: 0, lines };
 }

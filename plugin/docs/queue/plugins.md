@@ -58,13 +58,13 @@ a default.
 | Plugin | Event | What it does | Environment | `--block` |
 |---|---|---|---|---|
 | `diff-hygiene` | `before.merge` | names added `DO NOT MERGE`, `debugger`, focused tests (`.only(`) and `console.log` outside test files, as file:line | none | yes |
-| `migration-safety` | `before.merge` | names added `DROP TABLE`, `DROP COLUMN`, `TRUNCATE` and `ALTER ... DROP` in `.sql` files and migration folders | none | yes |
+| `migration-safety` | `before.merge` | names added lines that destroy data in SQL, Knex, Rails, Alembic and Django migrations, see [below](#what-the-local-checks-read) | none | yes |
 | `commitlint` | `before.merge` | names commit subjects on the branch that do not follow Conventional Commits | none | yes |
-| `bundle-size` | `before.merge` | says when a built bundle is over its size limit or has grown too much | `BUNDLE_PATH`, `BUNDLE_MAX_KB`, `BUNDLE_MAX_GROWTH_PCT` (all optional) | yes |
+| `bundle-size` | `before.merge` | says when the bundle built in the task's worktree is over its size limit or has grown too much, see [below](#what-the-local-checks-read) | `BUNDLE_PATH`, `BUNDLE_MAX_KB`, `BUNDLE_MAX_GROWTH_PCT` (all optional) | yes |
 | `playwright-check` | `before.merge` | runs your project's own Playwright tests in the task's worktree and names the failed ones, see [below](#playwright-tests-before-the-merge) | `PLAYWRIGHT_CHECK_SEC`, `PLAYWRIGHT_CHECK_ENV` (both optional) | yes |
 | `page-shots` | `before.merge` | takes pictures of the pages you name before and after a task that changed UI files, see [below](#before-and-after-pictures) | `PAGE_SHOTS_PAGES`, `PAGE_SHOTS_START`, `PAGE_SHOTS_WIDTHS` (optional), `PAGE_SHOTS_FILES` (optional), `PAGE_SHOTS_SEC` (optional), `PAGE_SHOTS_ENV` (optional) | no |
 | `auto-approve-rules` | `before.merge` | approves small class K tasks that change only docs or tests. Needs `"may": ["approve"]`, which you add yourself | none | no |
-| `bootstrap-codegen` | `worktree.created` | runs `prisma generate`, `drizzle-kit generate`, `graphql-codegen` or an `openapi` script, only when package.json or the lockfile shows that tool | none | no |
+| `bootstrap-codegen` | `worktree.created` | runs `prisma generate`, `graphql-codegen` or an `openapi` script, only when package.json or the lockfile shows that tool | none | no |
 | `direnv-allow` | `worktree.created` | runs `direnv allow` in a new worktree with an `.envrc`, when direnv is installed | none | no |
 | `sqlite-test-clone` | `worktree.created` | copies a SQLite test database into the new worktree | `SQLITE_TEST_DB` | no |
 | `standup-note` | `after.merge` | adds each merged task's id and title to a daily Markdown note | `STANDUP_DIR` (optional) | no |
@@ -75,7 +75,19 @@ a default.
 | `linear-sync` | `task.added`, `after.merge`, `after.push` | makes or links a Linear issue per task, moves it to done on merge and comments the pushed commit | `LINEAR_API_KEY`, `LINEAR_TEAM_ID` (optional) | no |
 | `jira-sync` | `task.added`, `after.merge`, `after.push` | the same for Jira | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_PROJECT`, `JIRA_ISSUE_TYPE` (optional) | no |
 
-One with `--block` answers a note, and the merge goes on. Turned on with `--block`, it stops the merge instead.
+One with `--block` answers a note, and the merge goes on. Turned on with `--block`, it stops the merge instead. The note is one
+quoted line in the output of `ravenseat merge`, and a row in `hooks.log`. It never goes into a mission.
+
+### What the local checks read
+
+- `migration-safety` looks at the lines a task adds in `.sql` files and in `migrations/`, `migration/`, `migrate/` and `alembic/`
+  folders. It finds `DROP TABLE`, `DROP COLUMN`, `TRUNCATE`, `ALTER TABLE ... DROP <column>` and `DELETE FROM` without `WHERE`; `dropTable`
+  and `dropColumn` (Knex); `drop_table` and `remove_column` (Rails); `drop_table` and `drop_column` (Alembic); `DeleteModel` and
+  `RemoveField` (Django). `DROP CONSTRAINT` deletes no data and gives no alarm. The rollback part of a code migration (`down`,
+  `downgrade`) is not read. A file git shows no text for is named as not checked, and that alone never stops a merge. It looks for
+  words, so "nothing found" is no promise.
+- `bundle-size` measures the committed bundle, or else the one built in the task's worktree. It builds nothing. With no built file
+  there the note says "not built" and gives no size. The build in your main folder is never used.
 
 ### Playwright tests before the merge
 

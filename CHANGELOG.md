@@ -36,6 +36,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A held answer to many questions keeps the text on what to do when your line is a no.
 - A track limit you change while a plugin is choosing the number of tracks applies at once.
 - A security design or architecture finding you have answered with a ready-made choice or a short plain yes is not asked about again in the next fix round, as long as the finding is unchanged and the hard limit is not reached.
+- The notes of your merge checks show in the merge output, `migration-safety` also reads Knex, Rails, Alembic and Django, `bundle-size` measures the task's own build, `bootstrap-codegen` no longer makes Drizzle migrations, and `plugins enable` names a missing key or an older copy.
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.

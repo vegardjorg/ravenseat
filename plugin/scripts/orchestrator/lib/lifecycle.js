@@ -286,8 +286,16 @@ function changedFiles(tip, cwd = process.cwd(), spawn = undefined) {
   return r && r.status === 0 ? [...new Set(String(r.stdout).split('\0').filter(Boolean))] : [];
 }
 
+/** How the line of a before.merge note starts: "NOTE " is what `ravenseat merge` shows of a green merge step (lib/mergeGuard.js ownerNotes). */
+const HOOK_NOTE_MARK = 'NOTE from your hook';
+
+/** A before.merge note as one quoted line. runSync cut and cleaned it; the line breaks and signs that are left go here. */
+const noteLine = ({ hook, note }, branch) =>
+  `${HOOK_NOTE_MARK} ${hook} on ${branch}: "${note.replace(/[\u0080-\u009f\u200e\u200f\u2028-\u202e\u2066-\u2069]+/g, ' ').replace(/"/g, "'")}"`;
+
 /**
- * before.merge, in merge-track.mjs after the merge guard and before git merge. Prints the warning lines; on a stop it
+ * before.merge, in merge-track.mjs after the merge guard and before git merge. Prints the warning lines and each hook's
+ * note once, quoted (for the owner only: a note is not in the answer, on the task or in a mission); on a stop it
  * prints "USER HOOK: <reason>" and what to do on stderr, and the caller exits 4 (as the merge guard: nothing merged).
  * Cost with no before.merge hook: one look at config().hooks.
  * @param {{ branch: string, tip: string, prefix?: string }} m
@@ -307,6 +315,7 @@ function beforeMergeStep({ branch, tip, prefix = 'queue/', id: known = null }, d
     const log = deps.log ?? console.log;
     const error = deps.error ?? console.error;
     for (const w of r.warnings) log(w);
+    for (const n of r.notes) log(noteLine(n, branch));
     // HOOKS-3: approve and grant acted in beforeMergeApprove (before the merge checks); here they are vetted only, so a
     // hook without the may word gets its one log row. A hook beforeMergeApprove already vetted for this task in this process
     // logged its refusal there, so it is not logged twice.
@@ -403,7 +412,8 @@ function beforeMergeApprove(task, deps = {}) {
 function mergeHookStop({ ok, step, code, out = '', excerpt = [], branch = '' } = {}) {
   if (ok || step !== 'merge' || code !== 4) return null;
   const lines = [...String(out ?? '').split(/\r?\n/), ...(Array.isArray(excerpt) ? excerpt : [])];
-  const hit = lines.find((l) => String(l).includes(HOOK_STOP_MARK));
+  // A hook's note can hold any text, also the mark.
+  const hit = lines.find((l) => String(l).includes(HOOK_STOP_MARK) && !String(l).startsWith(HOOK_NOTE_MARK));
   if (!hit) return null;
   const reason = String(hit).slice(String(hit).indexOf(HOOK_STOP_MARK) + HOOK_STOP_MARK.length).trim();
   return {

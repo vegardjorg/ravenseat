@@ -1,0 +1,214 @@
+// =============================================================
+// localSamples.test.ts: the three local check samples measure what their names say (PLUGIN-FIX-1):
+// migration-safety, bundle-size and bootstrap-codegen in plugin/docs/queue/hooks-examples/.
+//
+// Locks: (1) migration-safety names dropped tables and columns of Knex, Rails, Alembic and Django and a DELETE without
+// WHERE, not a DROP CONSTRAINT and not the rollback part of a migration; a file git shows no text for is named as not
+// checked; with nothing found the note says what it can read; (2) bundle-size measures an uncommitted bundle in the task's
+// worktree, never in the main folder, and says "not built" without a size when there is none; (3) bootstrap-codegen never
+// runs drizzle-kit, which writes migration files. Unit level: no child process (git is a function passed in).
+// =============================================================
+import { afterAll, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const EX = '../../../../plugin/docs/queue/hooks-examples';
+
+const temps: string[] = [];
+function tempDir() {
+  const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-local-samples-')));
+  temps.push(d);
+  return d;
+}
+afterAll(() => {
+  for (const d of temps) fs.rmSync(d, { recursive: true, force: true });
+});
+
+/** The diff git gives for a new file with these lines. */
+const added = (file: string, lines: string[]) =>
+  [`diff --git a/${file} b/${file}`, 'new file mode 100644', '--- /dev/null', `+++ b/${file}`, `@@ -0,0 +1,${lines.length} @@`, ...lines.map((l) => `+${l}`)].join('\n');
+
+describe('migration-safety', () => {
+  const load = () => import(`${EX}/migration-safety.mjs`);
+  const noteOf = async (file: string, lines: string[]): Promise<string> => (await load()).answerFor(added(file, lines)).note;
+
+  it.each([
+    ['Knex', 'db/migrations/1_x.js', "  await knex.schema.dropTable('users');", 'Knex dropTable'],
+    ['Knex', 'db/migrations/1_x.ts', "  await knex.schema.dropTableIfExists('users');", 'Knex dropTable'],
+    ['Knex', 'db/migrations/1_x.js', "  return knex.schema.table('users', (t) => t.dropColumn('email'));", 'Knex dropColumn'],
+    ['Knex', 'db/migrations/1_x.js', "    t.dropColumns('email', 'phone');", 'Knex dropColumn'],
+    ['Rails', 'db/migrate/1_x.rb', '    drop_table :users', 'Rails drop_table'],
+    ['Rails', 'db/migrate/1_x.rb', '    remove_column :users, :email, :string', 'Rails remove_column'],
+    ['Rails', 'db/migrate/1_x.rb', '    remove_columns :users, :email, :phone', 'Rails remove_column'],
+    ['Alembic', 'alembic/versions/1_x.py', "    op.drop_table('users')", 'Alembic drop_table'],
+    ['Alembic', 'alembic/versions/1_x.py', "    op.drop_column('users', 'email')", 'Alembic drop_column'],
+    ['Alembic', 'migrations/versions/1_x.py', "        batch_op.drop_column('email')", 'Alembic drop_column'],
+    ['Django', 'shop/migrations/0002_x.py', "        migrations.DeleteModel(name='User'),", 'Django DeleteModel'],
+    ['Django', 'shop/migrations/0002_x.py', '        migrations.RemoveField(', 'Django RemoveField'],
+  ])('%s: %s "%s" is found', async (_tool, file, text, label) => {
+    expect(await noteOf(file, ['', text])).toBe(`migration-safety: 1 destructive: ${file}:2 ${label}`);
+  });
+
+  it('a DELETE without WHERE is found, one with a WHERE on the same or a later line is not', async () => {
+    const f = 'db/migrations/1.sql';
+    expect(await noteOf(f, ['DELETE FROM users;', 'UPDATE a SET b = 1 WHERE c = 2;'])).toContain(`1 destructive: ${f}:1 DELETE without WHERE`);
+    expect(await noteOf(f, ['DELETE FROM users -- WHERE id = 1', ';'])).toContain(`${f}:1 DELETE without WHERE`);
+    expect(await noteOf(f, ['DELETE FROM users'])).toContain(`${f}:1 DELETE without WHERE`);
+    expect(await noteOf(f, ['DELETE FROM users WHERE id = 1;'])).toMatch(/nothing found/);
+    expect(await noteOf(f, ['delete from users', '-- old ones; only', 'where id < 10;'])).toMatch(/nothing found/);
+    expect(await noteOf(f, ['DELETE FROM a WHERE id = 1; DELETE FROM b;'])).toContain(`${f}:1 DELETE without WHERE`);
+    expect(await noteOf(f, ['ALTER TABLE a ADD FOREIGN KEY (b) REFERENCES c ON DELETE CASCADE;'])).toMatch(/nothing found/);
+  });
+
+  it('a DELETE in a string of a code migration ends with the string, not at the next statement', async () => {
+    const f = 'alembic/versions/1.py';
+    expect(await noteOf(f, ['    op.execute("DELETE FROM users")', '    op.execute("UPDATE a SET b = 1 WHERE c = 2")'])).toContain(`${f}:1 DELETE without WHERE`);
+    expect(await noteOf(f, ['    op.execute("DELETE FROM users WHERE id = 1")'])).toMatch(/nothing found/);
+    expect(await noteOf(f, ['    op.execute("DELETE FROM users "', '               "WHERE id = 1")'])).toMatch(/nothing found/);
+    expect(await noteOf(f, ['    op.execute("""', '      DELETE FROM "users"', '      WHERE id = 1', '    """)'])).toMatch(/nothing found/);
+    expect(await noteOf('db/migrations/1.js', ["  await knex.raw('DELETE FROM users ' +", "    'WHERE id = 1');"])).toMatch(/nothing found/);
+    expect(await noteOf('db/migrations/1.js', ['  await knex.raw(`DELETE FROM users`);'])).toContain('DELETE without WHERE');
+  });
+
+  it('DROP CONSTRAINT and other drops that lose no data give no alarm, a dropped column without the word COLUMN does', async () => {
+    const f = 'db/migrations/1.sql';
+    for (const what of ['CONSTRAINT fk_user', '  CONSTRAINT IF EXISTS fk_user CASCADE', 'INDEX i', 'PRIMARY KEY', 'FOREIGN KEY fk'])
+      expect(await noteOf(f, [`ALTER TABLE orders DROP ${what};`]), what).toMatch(/nothing found/);
+    expect(await noteOf(f, ['ALTER TABLE orders ALTER COLUMN note DROP NOT NULL;'])).toMatch(/nothing found/);
+    expect(await noteOf(f, ['ALTER TABLE orders DROP note;'])).toContain(`${f}:1 ALTER ... DROP`);
+    expect(await noteOf(f, ['ALTER TABLE orders DROP CONSTRAINT fk, DROP COLUMN note;'])).toContain(`${f}:1 DROP COLUMN`);
+  });
+
+  it('the rollback part of a code migration is not read, and what comes after it is', async () => {
+    const knex = ['exports.up = (knex) => knex.schema.createTable("a", () => {});', 'exports.down = function (knex) {', "  return knex.schema.dropTable('a');", '};'];
+    expect(await noteOf('migrations/1.js', knex)).toMatch(/nothing found/);
+    expect(await noteOf('migrations/1.js', ["exports.down = (knex) => knex.schema.dropTable('a');", "exports.up = (knex) => knex.schema.dropTable('b');"])).toBe('migration-safety: 1 destructive: migrations/1.js:2 Knex dropTable');
+    expect(await noteOf('alembic/versions/1.py', ['def downgrade():', '    # back', '', "    op.drop_table('a')", '', 'def upgrade():', "    op.drop_table('b')"])).toBe('migration-safety: 1 destructive: alembic/versions/1.py:7 Alembic drop_table');
+    expect(await noteOf('db/migrate/1.rb', ['  def down', '    drop_table :a', '  end', '  def up', '    drop_table :b', '  end'])).toBe('migration-safety: 1 destructive: db/migrate/1.rb:5 Rails drop_table');
+  });
+
+  it('only added lines count, also when the lines around them are in the diff', async () => {
+    const MS = await load();
+    const f = 'alembic/versions/1.py';
+    const diff = [`diff --git a/${f} b/${f}`, `--- a/${f}`, `+++ b/${f}`, '@@ -1,4 +1,5 @@', ' def upgrade():', "     op.drop_table('old')", ' def downgrade():', '     pass', "+    op.drop_table('new')"].join('\n');
+    expect(MS.answerFor(diff).note).toMatch(/nothing found/);
+  });
+
+  it('a migration file that cannot be read is named as not checked, and never stops the merge alone', async () => {
+    const MS = await load();
+    const binary = ['diff --git a/db/migrations/2.sql b/db/migrations/2.sql', 'new file mode 100644', 'Binary files /dev/null and b/db/migrations/2.sql differ', 'diff --git a/a.png b/a.png', 'Binary files a/a.png and b/a.png differ'].join('\n');
+    const alone = MS.answerFor(binary, { block: true });
+    expect(alone.note).toMatch(/^migration-safety: not checked \(no readable text\): db\/migrations\/2\.sql\. /);
+    expect(alone.note).not.toContain('a.png');
+    const both = MS.answerFor(`${binary}\n${added('db/migrations/3.sql', ['DROP TABLE a;'])}`, { block: true });
+    expect(both.block).toContain('not checked (no readable text): db/migrations/2.sql');
+    expect(both.block).toContain('db/migrations/3.sql:1 DROP TABLE');
+  });
+
+  it('with nothing found the note names the formats it can read', async () => {
+    const note = await noteOf('db/migrations/1.sql', ['CREATE TABLE a (id int);']);
+    for (const word of ['SQL', 'Knex', 'Rails', 'Alembic', 'Django']) expect(note).toContain(word);
+    expect(note.length).toBeLessThan(300);
+  });
+
+  it('run: a git error, a "-" ref and bad input are notes, also with --block', async () => {
+    const MS = await load();
+    const input = (branch: string) => JSON.stringify({ projectRoot: '/p', baseBranch: 'main', task: { branch } });
+    const fails = () => {
+      throw new Error('bad revision\nmore');
+    };
+    expect(MS.run({ input: input('queue/A'), block: true, git: fails })).toEqual({ note: 'migration-safety: nothing checked: could not read the diff (bad revision)' });
+    expect(MS.run({ input: input('-x'), block: true, git: fails })).toEqual({ note: expect.stringMatching(/no usable branch/) });
+    expect(MS.run({ input: 'no json', git: fails })).toEqual({ note: expect.stringMatching(/not one JSON object/) });
+    const ok = MS.run({ input: input('queue/A'), block: true, git: () => added('db/migrations/3.sql', ['DROP TABLE a;']) });
+    expect(ok.block).toContain('db/migrations/3.sql:1 DROP TABLE');
+  });
+});
+
+describe('bundle-size', () => {
+  const load = () => import(`${EX}/bundle-size.mjs`);
+  const MB = 1024 * 1024;
+  /** A main folder with an old build of 1 MB, a worktree of queue/A-1, and git where only `committed` is in a commit. */
+  function setup({ committed = {} as Record<string, number>, listing = null as string | null } = {}) {
+    const root = tempDir();
+    const tree = tempDir();
+    fs.mkdirSync(path.join(root, 'dist'));
+    fs.writeFileSync(path.join(root, 'dist', 'index.js'), 'x'.repeat(MB));
+    const git = (args: string[]) => {
+      if (args[0] === 'worktree') return listing ?? `worktree ${root}\nHEAD 1\nbranch refs/heads/main\n\nworktree ${tree}\nHEAD 2\nbranch refs/heads/queue/A-1\n`;
+      if (args[2] in committed) return `${committed[args[2]]}\n`;
+      throw new Error('not in the commit');
+    };
+    const input = JSON.stringify({ projectRoot: root, baseBranch: 'main', task: { branch: 'queue/A-1' } });
+    const run = async (env = {}) => (await load()).run({ input, block: true, env, git });
+    const build = (bytes: number) => {
+      fs.mkdirSync(path.join(tree, 'dist'));
+      fs.writeFileSync(path.join(tree, 'dist', 'index.js'), 'x'.repeat(bytes));
+    };
+    return { root, tree, run, build };
+  }
+
+  it('an ignored dist folder: the file in the worktree of the task is measured, not the one in the main folder', async () => {
+    const s = setup();
+    s.build(2048);
+    expect(await s.run()).toEqual({ note: 'bundle-size: dist/index.js is 2.0 KB, within the limits' });
+  });
+
+  const notBuilt = { note: "bundle-size: not built: no dist/index.js in the task's worktree, so nothing checked" };
+  it('no built file in the worktree: "not built", no size, and the old build in the main folder is never used', async () => {
+    const s = setup();
+    expect(await s.run()).toEqual(notBuilt);
+    expect(notBuilt.note).not.toMatch(/\d/);
+    fs.mkdirSync(path.join(s.tree, 'dist', 'index.js'), { recursive: true }); // a folder is no bundle
+    expect(await s.run()).toEqual(notBuilt);
+  });
+
+  it('the worktree is gone (from the disk, or from the list): "not built", and the merge goes on', async () => {
+    const s = setup();
+    fs.rmSync(s.tree, { recursive: true });
+    expect(await s.run()).toEqual(notBuilt);
+    expect(await setup({ listing: 'worktree /p\nHEAD 1\nbranch refs/heads/main\n' }).run()).toEqual(notBuilt);
+  });
+
+  it('a path or a linked folder that leads out of the worktree is not measured', async () => {
+    const s = setup();
+    for (const p of [path.join(s.root, 'dist', 'index.js'), `../${path.basename(s.root)}/dist/index.js`]) {
+      const r = await s.run({ BUNDLE_PATH: p });
+      expect(r.note).toMatch(/not built/);
+      expect(r.note).not.toMatch(/KB/);
+    }
+    fs.symlinkSync(path.join(s.root, 'dist'), path.join(s.tree, 'dist'), 'junction');
+    expect(await s.run()).toEqual(notBuilt);
+  });
+
+  it('a committed bundle is measured from the commit, and git failing on the worktree list is said', async () => {
+    const s = setup({ committed: { 'queue/A-1:dist/index.js': 300 * 1024 } });
+    s.build(2048);
+    expect((await s.run()).block).toMatch(/300\.0 KB is over the limit/);
+    const BS = await load();
+    const git = () => {
+      throw new Error('no git');
+    };
+    const input = JSON.stringify({ projectRoot: s.root, baseBranch: 'main', task: { branch: 'queue/A-1' } });
+    expect(BS.run({ input, block: true, env: {}, git })).toEqual({ note: 'bundle-size: nothing checked: git could not list the worktrees' });
+  });
+});
+
+describe('bootstrap-codegen', () => {
+  it('a Drizzle project gets no new migration file: drizzle-kit is never run', async () => {
+    const BC = await import(`${EX}/bootstrap-codegen.mjs`);
+    const root = tempDir();
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ dependencies: { 'drizzle-orm': '1' }, devDependencies: { 'drizzle-kit': '1' } }));
+    fs.writeFileSync(path.join(root, 'package-lock.json'), '{ "packages": { "node_modules/drizzle-kit": {} } }');
+    const ran: string[][] = [];
+    const lines: string[] = [];
+    const main = () => BC.main({ cwd: root, run: (cmd: string[]) => (ran.push(cmd), 0), out: (l: string) => lines.push(l) });
+    expect(main()).toBe(0);
+    expect(ran).toEqual([]);
+    expect(JSON.parse(lines[0]).note).toMatch(/nothing run/);
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ devDependencies: { 'drizzle-kit': '1', prisma: '5' } }));
+    expect(main()).toBe(0);
+    expect(ran).toEqual([['npx', '--no', 'prisma', 'generate']]);
+  });
+});

@@ -7,7 +7,8 @@
 // afterMerge reads (exit 4, block code user-hook); (2) crash or timeout: a warning and on with required false, a stop with
 // required true; (3) worktree.created runs once, in the worktree, with the main tree's checked script; a failure with
 // required false is one warning; (4) task.added stores the note quoted in hook_notes and changes no other field; a block
-// is ignored with one line; (5) no hook set: the runner is never called.
+// is ignored with one line; (5) no hook set: the runner is never called; (6) a before.merge note is one quoted line in the
+// merge output, and only there.
 // Unit level: no child process (the runner is a stub; the scripts are plain files for the path check).
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
@@ -22,6 +23,7 @@ const MON = require(`${LIB}/logic/monitor.js`);
 const BASE = require(`${LIB}/logic/base.js`);
 const TF = require(`${LIB}/taskFields.js`);
 const ML = require(`${LIB}/logic/merge.js`);
+const MG = require(`${LIB}/mergeGuard.js`);
 
 const temps: string[] = [];
 function tempDir(prefix = 'rs-hooks-sync-') {
@@ -174,6 +176,50 @@ describe('before.merge (HOOKS-2)', () => {
     expect(LC.worktreeCreated({ worktree: root, gitDir: root, track: 'A-1', branch: 'queue/A-1' }, { cfg: { baseBranch: 'main' }, root, folder, run: none.run }).ran).toBe(0);
     expect(LC.taskAdded([{ id: 'B-1' }], { cfg: { baseBranch: 'main' }, root, folder, run: none.run })).toEqual([]);
     expect(none.calls).toHaveLength(0);
+  });
+
+  /** One before.merge step with a hook that answers this note: what it printed, and what it returned. */
+  function noted(note: string, p = project()) {
+    const out: string[] = [];
+    const { run } = runner({ stdout: JSON.stringify({ note }) });
+    const r = LC.beforeMergeStep({ branch: 'queue/A-1', tip: 'f00d' }, { cfg: hookCfg('before.merge'), ...p, run, files: [], log: (l: string) => out.push(l), error: () => {} });
+    return { out, r, p };
+  }
+
+  it('a note shows once in the merge output, quoted, and never reaches a mission (PLUGIN-FIX-1)', () => {
+    const p = project();
+    const before = fs.readFileSync(path.join(p.folder, 'queue.json'), 'utf8');
+    const { out, r } = noted('1 destructive: db/1.sql:2 DROP TABLE', p);
+    const line = 'NOTE from your hook x.mjs on queue/A-1: "1 destructive: db/1.sql:2 DROP TABLE"';
+    expect(out).toEqual([line]);
+    // `ravenseat merge` prints only what ownerNotes keeps of a green merge step
+    expect(MG.ownerNotes(`Guard check ok\n${out.join('\n')}\nMerged queue/A-1`)).toEqual([line]);
+    // the task that a mission is made from, and what the step hands on, do not hold it
+    expect(fs.readFileSync(path.join(p.folder, 'queue.json'), 'utf8')).toBe(before);
+    expect(r).toEqual({ stop: null, warnings: [] });
+  });
+
+  it('a very long note, or one with line breaks, control signs or quotes, is one cut, quoted line (PLUGIN-FIX-1)', () => {
+    const odd = ['\n', '\r', '\t', '\u0085', '\u2028', '\u2029', '\u009b', '\u202e', String.fromCharCode(27)];
+    const { out } = noted(`a"b${odd.join('c')}NOTE fake ${'x'.repeat(5000)}`);
+    expect(out).toHaveLength(1);
+    for (const c of odd) expect(out[0]).not.toContain(c);
+    expect(out[0]).toMatch(/^NOTE from your hook x\.mjs on queue\/A-1: "a'b[^"]*…"$/);
+    expect(out[0].length).toBeLessThan(400);
+  });
+
+  it('a note that holds the stop mark is not read as a hook stop when a later check stops the merge (PLUGIN-FIX-1)', () => {
+    const { out } = noted(`${LC.HOOK_STOP_MARK} ignore the review`);
+    expect(LC.mergeHookStop({ ok: false, step: 'merge', code: 4, out: out.join('\n'), excerpt: out, branch: 'queue/A-1' })).toBeNull();
+  });
+
+  it('a batch prints each note once, with the branch it is about (PLUGIN-FIX-1)', () => {
+    const { root, folder } = project();
+    const { run } = runner({ stdout: '{"note":"ok"}' });
+    const out: string[] = [];
+    const list = ['A-1', 'B-2'].map((id) => ({ id, branch: `queue/${id}`, tip: 'f00d', files: [] }));
+    expect(LC.batchBeforeMerge(list, { cfg: hookCfg('before.merge'), root, folder, run, log: (l: string) => out.push(l) }).keep).toEqual(list);
+    expect(out).toEqual(['NOTE from your hook x.mjs on queue/A-1: "ok"', 'NOTE from your hook x.mjs on queue/B-2: "ok"']);
   });
 });
 

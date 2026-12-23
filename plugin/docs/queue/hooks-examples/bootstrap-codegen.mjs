@@ -1,10 +1,11 @@
-// bootstrap-codegen: a sample user hook for worktree.created (ravenseat.hook.v1, plugin/docs/queue/user-hooks.md).
+// bootstrap-codegen 1.1.0: a sample user hook for worktree.created (ravenseat.hook.v1, plugin/docs/queue/user-hooks.md).
 //
 // Runs in the new worktree (its working folder) and generates the code a fresh checkout lacks, but only for a tool the
-// project's package.json or lockfile shows: prisma generate, drizzle-kit generate, graphql-codegen, or the first
-// package.json script with "openapi" in its name. Tools run through `npx --no`, so nothing is downloaded. Without a
-// known tool it runs nothing and exits 0 with one line. A tool that fails gives exit 1: with "required": false that is
-// one warning on the start line. Codegen can take a while: raise "timeoutSec" in the hook entry when 30 s is too short.
+// project's package.json or lockfile shows: prisma generate, graphql-codegen, or the first package.json script with
+// "openapi" in its name. It runs no tool that writes migration files. Tools run through `npx --no`, so nothing is
+// downloaded. Without a known tool it runs nothing and exits 0 with one line. A tool that fails gives exit 1: with
+// "required": false that is one warning on the start line. Codegen can take a while: enable writes "timeoutSec": 300 in the
+// hook entry.
 // Plain Node, no imports from Ravenseat: edit it freely.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -13,7 +14,6 @@ import { pathToFileURL } from 'node:url';
 
 const TOOLS = [
   { pkg: 'prisma', label: 'prisma generate', cmd: ['npx', '--no', 'prisma', 'generate'] },
-  { pkg: 'drizzle-kit', label: 'drizzle-kit generate', cmd: ['npx', '--no', 'drizzle-kit', 'generate'] },
   { pkg: '@graphql-codegen/cli', label: 'graphql-codegen', cmd: ['npx', '--no', 'graphql-codegen'] },
 ];
 const LOCKFILES = ['package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock'];
