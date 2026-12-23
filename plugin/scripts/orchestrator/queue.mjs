@@ -61,6 +61,17 @@ if (command === 'show' || (command === 'merge' && process.argv.includes('--plan'
   (await import('./cli/pulseCheck.mjs')).stuckPiggyback();
 }
 
+// PLUGIN-EVENTS-1: the background reader for plugins that watch the time log (lib/pluginPump.js). One look at the hooks
+// object and for the readers' state folder when no plugin watches (a plugin that was turned off: its position is
+// forgotten); else at most one detached start. The command never waits for it.
+const startPluginReader = (cfg) => {
+  if (Object.keys(cfg.hooks ?? {}).length || fs.existsSync(`${KK.dataFolder()}/plugin-events`))
+    require('./lib/pluginPump.js').ensureReader({ root: cfg.root, folder: KK.dataFolder(), log: KK.timeLog(process.env, cfg), configFile: KK.configFile(), hooks: cfg.hooks });
+};
+startPluginReader(CONFIG);
+// A plugin that this command turns on: started when the command has written the config.
+if (['hooks', 'plugins'].includes(command) && a[1] === 'enable') process.on('exit', () => startPluginReader(KK.config({ fresh: true })));
+
 // ---- Commands ----------------------------------------------------------------------------------------------
 if (command === 'init') {
   (await import('./cli/tasks.mjs')).cmdInit();

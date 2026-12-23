@@ -7,9 +7,10 @@
 // the user turns the plugin on. So nothing here runs anything, and the file never turns a power on by itself: only the
 // user's yes does, stored in queue.config.json. A `may` in the file is an unknown field, and unknown fields are ignored.
 //
-// OPEN FOR LATER, so format 1 never has to be broken: an event, group or "*" this version does not deliver goes to
+// OPEN FOR LATER, so format 1 never has to be broken: an event or group this version does not deliver goes to
 // `laterEvents` and is shown as needing a newer Ravenseat, never an error; so does a word in `needs` it does not know
-// (such a plugin cannot be turned on) and any word in `wants`. "*" and groups only watch: a step that waits for the
+// (such a plugin cannot be turned on) and any word in `wants`. "*", groups and the time log's own names only watch
+// (lib/pluginEvents.js isWatch, PLUGIN-EVENTS-1): a step that waits for the
 // plugin (before.merge, worktree.created, task.added) must be named in full. `board` is reserved: checked for its shape,
 // shown as needing a newer Ravenseat, never run.
 //
@@ -27,6 +28,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { EVENTS, MAX_TIMEOUT_SEC, scriptArg } = require('./userHooks.js');
+const { isWatch } = require('./pluginEvents.js');
 const { parseJson } = require('./stateFile.js');
 
 const FORMAT = 1;
@@ -34,8 +36,8 @@ const MANIFEST_FILE = 'ravenseat-plugin.json';
 /** The plugin folder in the project root (forward slashes on every OS). */
 const PLUGIN_DIR = '.ravenseat/hooks';
 const CATEGORIES = Object.freeze(['notify', 'issues', 'checks', 'setup', 'other']);
-/** The words `needs` may hold in this version: none yet. A task that adds a feature adds its word here. */
-const FEATURES = Object.freeze([]);
+/** The words `needs` may hold in this version. A task that adds a feature adds its word here. events.all: watched events. */
+const FEATURES = Object.freeze(['events.all']);
 const MAX_BYTES = 64 * 1024;
 const TEXT_MAX = 500;
 
@@ -109,7 +111,7 @@ function checkBoard(board) {
  * @param {unknown} m the parsed file
  * @returns {{ plugin: object|null, error: string|null }} plugin: { name, version, title, description, author, homepage,
  *   category, run, script, events, laterEvents, needs, unknownNeeds, timeoutSec, env, canBlock, wants, boardParts }.
- *   events: the ones this version delivers; laterEvents: the rest; boardParts: it has board parts (never run)
+ *   events: the ones this version delivers, direct and watched; laterEvents: the rest; boardParts: it has board parts (never run)
  */
 function checkManifest(m) {
   const no = (error) => ({ plugin: null, error });
@@ -149,8 +151,8 @@ function checkManifest(m) {
       category: m.category ?? 'other',
       run: [...m.run],
       script: run.script,
-      events: [...new Set(m.events)].filter((e) => EVENTS.includes(e)),
-      laterEvents: [...new Set(m.events)].filter((e) => !EVENTS.includes(e)),
+      events: [...new Set(m.events)].filter((e) => EVENTS.includes(e) || isWatch(e)),
+      laterEvents: [...new Set(m.events)].filter((e) => !EVENTS.includes(e) && !isWatch(e)),
       needs: [...(m.needs ?? [])],
       unknownNeeds: (m.needs ?? []).filter((w) => !FEATURES.includes(w)),
       timeoutSec: m.timeoutSec === undefined ? null : Math.min(Math.ceil(m.timeoutSec), MAX_TIMEOUT_SEC),

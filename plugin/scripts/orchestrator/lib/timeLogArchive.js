@@ -226,12 +226,15 @@ function rotateIfDue(log, { now = Date.now(), mode, waitMs = LOCK_WAIT_MS } = {}
 
 /**
  * Appends text to the log, rotating first when a new month has begun. The append throws as fs.appendFileSync does (the
- * callers decide whether that matters); the rotation never does.
+ * callers decide whether that matters); the rotation never does. In a process a plugin started, each event row gets the
+ * plugins that led to it (`via`, lib/pluginEvents.js stampVia), so no plugin is sent what it caused; else the text is
+ * written as it is.
  */
 function appendText(log, text, o = {}) {
   rotateIfDue(log, o);
   fs.mkdirSync(path.dirname(log), { recursive: true });
-  fs.appendFileSync(log, text);
+  const chain = (o.env ?? process.env).RAVENSEAT_PLUGIN_CHAIN;
+  fs.appendFileSync(log, chain ? require('./pluginEvents.js').stampVia(text, chain) : text);
 }
 
 /** The time (ms) of one row's text: its "time", else its "at"; NaN when it has neither. */

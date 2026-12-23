@@ -43,6 +43,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 
 ### Added
 - A hook can be a plugin in its own folder with a title, version, events and the environment names it needs; `ravenseat plugins` lists them and turns them on and off, and `ravenseat hooks --help` now answers.
+- A plugin can follow everything Ravenseat logs, one group (`gate.*`) or single events, in batches from a background reader that no command waits for.
 
 ## 0.34.0 (2026-12-22)
 
