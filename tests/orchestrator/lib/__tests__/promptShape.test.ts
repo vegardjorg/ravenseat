@@ -130,6 +130,11 @@ describe('promptShape (DIALOG-1)', () => {
       ['(cmd //c "taskkill /PID 1")', 'bash'],
       ['bash -lc "powershell -Command \\"Stop-Process -Id 1\\" 2>&1" 2>&1', 'bash'],
       ['cmd /c "C:\\Program Files\\x\\taskkill.exe" /PID 1 2>&1', 'powershell'],
+      ['cmd //c "C:\\Program Files\\x\\taskkill.exe" /PID 1', 'bash'],
+      // A script built from several quoted pieces.
+      ['powershell -Command "Get-Process "node"; Stop-Process -Id 1"', 'bash'],
+      ["powershell -Command '$p = '\"$P\"'; Stop-Process -Id $p'", 'bash'],
+      ['powershell -Command "Get-Process x" "; Stop-Process -Id 1"', 'bash'],
       // A quoted program name after a bracket that opens no array.
       ['("taskkill" /PID 1)', 'bash'],
     ])('denies %j (%s) with the way around for a track', (command, shell) => {
@@ -183,6 +188,11 @@ describe('promptShape (DIALOG-1)', () => {
       ['bash -lc "git commit -m \\"fix; taskkill y\\" -- a.js" 2>&1', 'bash'],
       ['powershell -Command "git commit -m \\"fix; taskkill y\\" -- a.js"', 'bash'],
       ['cmd //c "git commit -m \\"fix; taskkill y\\" -- a.js" 2>&1', 'bash'],
+      // A nested script that only names the program's path.
+      ['bash -lc "ls /c/Windows/System32/taskkill.exe"', 'bash'],
+      ['powershell -Command "Test-Path C:\\Windows\\System32\\taskkill.exe"', 'bash'],
+      ['powershell -Command "Test-Path C:\\Windows\\System32\\taskkill.exe"', 'powershell'],
+      ['cmd //c "dir C:\\Windows\\System32\\taskkill.exe"', 'bash'],
       ['(bash -lc "grep -n \'x; taskkill\' a.js" 2>/dev/null)', 'bash'],
       ['powershell -exec bypass -fi x.ps1 taskkill', 'bash'],
       ['powershell -enc ZmFrZQ== taskkill', 'bash'],
