@@ -62,6 +62,7 @@ a default.
 | `commitlint` | `before.merge` | names commit subjects on the branch that do not follow Conventional Commits | none | yes |
 | `bundle-size` | `before.merge` | says when a built bundle is over its size limit or has grown too much | `BUNDLE_PATH`, `BUNDLE_MAX_KB`, `BUNDLE_MAX_GROWTH_PCT` (all optional) | yes |
 | `playwright-check` | `before.merge` | runs your project's own Playwright tests in the task's worktree and names the failed ones, see [below](#playwright-tests-before-the-merge) | `PLAYWRIGHT_CHECK_SEC`, `PLAYWRIGHT_CHECK_ENV` (both optional) | yes |
+| `page-shots` | `before.merge` | takes pictures of the pages you name before and after a task that changed UI files, see [below](#before-and-after-pictures) | `PAGE_SHOTS_PAGES`, `PAGE_SHOTS_START`, `PAGE_SHOTS_WIDTHS` (optional), `PAGE_SHOTS_FILES` (optional), `PAGE_SHOTS_SEC` (optional), `PAGE_SHOTS_ENV` (optional) | no |
 | `auto-approve-rules` | `before.merge` | approves small class K tasks that change only docs or tests. Needs `"may": ["approve"]`, which you add yourself | none | no |
 | `bootstrap-codegen` | `worktree.created` | runs `prisma generate`, `drizzle-kit generate`, `graphql-codegen` or an `openapi` script, only when package.json or the lockfile shows that tool | none | no |
 | `direnv-allow` | `worktree.created` | runs `direnv allow` in a new worktree with an `.envrc`, when direnv is installed | none | no |
@@ -99,6 +100,41 @@ One with `--block` answers a note, and the merge goes on. Turned on with `--bloc
   `PLAYWRIGHT_CHECK_ENV=TEST_USER_PASSWORD,STRIPE_TEST_KEY`. This is no sandbox: the tests run as you and can read your files.
 - It sets `CI=1` when you have not set `CI`. The usual `reuseExistingServer: !process.env.CI` then starts a new server, and
   does not test the one you have running from another folder. If that one holds the port, the run fails and says so.
+
+### Before and after pictures
+
+`page-shots` takes a picture of each page you name, before and after a task, when the task changed UI files. Set these where the
+queue runs, then `ravenseat plugins enable page-shots`:
+
+```
+PAGE_SHOTS_PAGES=http://localhost:3000/,http://localhost:3000/cart
+PAGE_SHOTS_START=npm run dev
+PAGE_SHOTS_WIDTHS=1440,390
+```
+
+- The pictures are in the task's report folder, under `page-shots/`: `cart-1440-before.png` and `cart-1440-after.png`. The note in
+  `hooks.log` says where. The pictures of an earlier run of the same task are replaced. The board does not show them yet.
+- The names and the note use only the path of an address. What comes after `?` or `#` is left out, since it can hold a token. Two
+  addresses with the same path get a number, in the order you wrote them: `cart-1440-after.png` and `cart-2-1440-after.png`.
+- Before is the commit the task started from, after is the last commit of its branch. Each runs in a git worktree of its own in
+  the system's temp folder, so uncommitted files are neither used nor touched. The folders in `sharedLinks` that are written out
+  in full are linked there, the same ones for both, and the files in `worktree.copyFiles` are copied. When your app needs
+  another file that git ignores, or a build, let the start command make it.
+- A page that answers 404 before the task is new: it gets only the after picture, and the note says so. An app that answers
+  200 for every address gives a picture of its "not found" page instead.
+- UI files are style and template files (`*.css`, `*.scss`, `*.sass`, `*.less`, `*.html`, `*.jsx`, `*.tsx`, `*.vue`, `*.svelte`, `*.astro`), without
+  tests and stories. `PAGE_SHOTS_FILES=web/,*.twig` sets your own: a folder, a path with `*` and `**`, or a file name. A task that
+  changed none of them starts nothing.
+- It never stops a merge. It needs Playwright in the project and its browsers, and installs nothing. When something is missing,
+  or the app does not start, the note says so.
+- Your app must answer on the port in the addresses. When something already answers there, no pictures are taken: they would be of that.
+- **The merge waits for the run**, 5 minutes at most. `PAGE_SHOTS_SEC` sets another limit, up to 570. The app gets 40 % of it for each
+  of its two starts.
+- At the limit, and when the hook itself is stopped, the app, the browser and the worktrees are removed too. A server that your
+  start command leaves in the background cannot always be traced. When one still answers on the port, the note says so.
+- When a worktree could not be removed, the note says what to do. If it names a link, remove that link first, as the note shows.
+  It leads to your real `node_modules`, and a forced removal can empty that folder.
+- The app gets the same cleaned environment as the Playwright tests above. `PAGE_SHOTS_ENV` names the secrets it needs.
 
 ## The folder
 

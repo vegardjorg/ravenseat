@@ -83,8 +83,8 @@ describe('the samples and the command as plugins (PLUGIN-FORMAT-1)', () => {
     expect(contract).toContain('(plugins.md#the-catalog)');
   });
 
-  it('each of the 16 samples passes the plugin format, and each env name it lists is read by its script', () => {
-    expect(HC.SAMPLES).toHaveLength(16);
+  it('each of the 17 samples passes the plugin format, and each env name it lists is read by its script', () => {
+    expect(HC.SAMPLES).toHaveLength(17);
     for (const s of HC.SAMPLES) {
       const r = PM.checkManifest(HC.sampleManifest(s));
       expect(r.error, s.name).toBeNull();
