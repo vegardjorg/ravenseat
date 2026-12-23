@@ -225,7 +225,10 @@ describe('queue.mjs receive, resume and merge with a done command', () => {
     const p3 = fs.readFileSync(path.join(scratch, `prompt-A-r${round}.md`), 'utf8');
     expect(p3).toContain('Use the cache, not a retry.');
     expect(p3).toContain('fail line 59');
-    // The architecture finding is still open, so the next fix round needs a new answer (A.fixcap3).
+    // The answer covers the finding as it was asked (FIXCAP-ONCE-1); with a new text it needs a new answer (A.fixcap3).
+    const changed = queue();
+    (changed.tasks[0].review_items as { text: string }[])[0].text = 'Moves two module boundaries.';
+    writeQueue(changed);
     expect(run('resume', 'A', '--reason', 'fix').code).toBe(8);
     expect(queue().question?.['A.fixcap3']).toBeTruthy();
     // The owner settled the design call: the finding is closed, so it no longer holds the merge.

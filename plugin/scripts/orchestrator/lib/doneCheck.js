@@ -15,9 +15,11 @@
 // ERR-ROUTE-1: a caller that asks fixCap to route (lib/errorRoute.js) lets code, CI and unknown causes go on past the cap
 // with one note line, up to errorRoute.hardCap (default 8); only architecture and security-design causes ask before it.
 // ERR-ROUTE-UNKNOWN-1: a security-design cause asks the design question itself, with the finding in it (designQuestion),
-// not whether to run another round; the answer has the cap question's id, so it covers that one round. It covers only the
-// findings the question named: an architecture or security-design finding that came later gets one question of its own
-// (`<id>.fixcap<N>.2`, then .3) before the round starts. One question is open at a time, and its text stays as it is.
+// not whether to run another round; the answer has the cap question's id. It covers only the findings the question named:
+// an architecture or security-design finding that came later gets one question of its own (`<id>.fixcap<N>.2`, then .3)
+// before the round starts. One question is open at a time, and its text stays as it is.
+// FIXCAP-ONCE-1: the answer covers those findings in later rounds too, while key, class and text are the same and the
+// rounds are below errorRoute.hardCap. "Take it over" or "Cancel the task" in the newest answered round stops the round.
 // GRANT-AUTO-3: an owner file grant or design answer about an open finding allows one round without that question.
 //
 // Secrets: the command's output can hold anything the project prints (tokens in an error, env dumps). Only the TAIL is
@@ -580,8 +582,9 @@ function capQuestionId(id, used, part = 1) {
  * and CI causes only, or an answer that names the finding) allows the round too; `questionId` then says what the yes was, for the line resume prints.
  * @returns {{ used: number, max: number, reached: boolean, questionId: string, allowed: boolean, byOwner: boolean,
  *   route?: string, classes?: string[], auto?: boolean, note?: string|null, reason?: string, hardCap?: number,
- *   covered?: string[], openText?: string|null }} covered: the owner-call findings an answered question for this round named
- *   (capQuestion leaves them out); openText: the text of the question already open under questionId, which capQuestion keeps
+ *   covered?: string[], openText?: string|null }} covered: the owner-call findings an answered question named, for this
+ *   round or an earlier one (capQuestion leaves them out); openText: the text of the question already open under questionId,
+ *   which capQuestion keeps
  */
 function fixCap(o, queue, cfg = {}, { route = false, causes = null } = {}) {
   const used = fixRoundsUsed(o);
@@ -597,7 +600,10 @@ function fixCap(o, queue, cfg = {}, { route = false, causes = null } = {}) {
   const ask = d.route === 'owner';
   const call = d.reason === 'owner-call' ? ownerCallYes(o, queue, cfg, used, causes) : null;
   const yes = call ? call.yes : ask ? ownerYes(o, queue, cfg, questionId, used, { causes, unknownAsks: ER.setup(cfg).mode === 'ask' }) : null;
-  const auto = !ask && reached;
+  // FIXCAP-ONCE-1: only answers from earlier rounds cover it. That is no new owner word for this round, so byOwner stays
+  // false (the plateau still looks at a stalled agent), unless a question of this round is open, which resume then withdraws.
+  const kept = !!call?.earlier && openQuestionText(o, queue, call.questionId, true) === null;
+  const auto = (!ask && reached) || kept;
   return {
     used,
     max,
@@ -606,13 +612,15 @@ function fixCap(o, queue, cfg = {}, { route = false, causes = null } = {}) {
     openText: ask && !yes ? openQuestionText(o, queue, call?.questionId ?? questionId, !!call) : null,
     questionId: yes ?? call?.questionId ?? questionId,
     allowed: !ask || !!yes,
-    byOwner: !!yes,
+    byOwner: !!yes && !kept,
     route: d.route,
     classes: d.classes,
     reason: d.reason,
     hardCap: d.hardCap,
     auto,
-    note: auto ? d.note : null,
+    note: kept
+      ? `Fix round ${used + 1} without a new owner question: the owner answered ${yes} about the findings that need the owner, and they have not changed.`
+      : auto ? d.note : null,
   };
 }
 
@@ -627,14 +635,27 @@ const ASKED_ABOUT = 'Findings in this question: ';
 /** The name an answer covers a finding by: its key, or its code on an item without one. */
 const findingName = (x) => String(x.key ?? x.code ?? 'no-key');
 /**
- * The finding names a question asked about. Read from the end of its text, which cannot change once it is answered
- * (setQuestion), so a finding whose own quoted sentence names another key covers nothing.
+ * What stands behind each name in that sentence: a hash of the finding's class and full text as they were asked (the quote
+ * is cut and leaves the class out). A later round compares it (earlierAnswers).
  */
-function askedAbout(q) {
+const findingStamp = (x) =>
+  require('node:crypto').createHash('sha256').update(JSON.stringify([x.class ?? null, x.text ?? null])).digest('hex').slice(0, 12);
+/**
+ * The findings a question asked about, each `{ name, stamp }`. Read from the end of its text, which cannot change once it
+ * is answered (setQuestion), so a finding whose own quoted sentence names another key covers nothing. A question from
+ * before the stamps (FIXCAP-ONCE-1) gives stamp null.
+ */
+function askedList(q) {
   const t = String(q?.text ?? '');
   const at = t.lastIndexOf(ASKED_ABOUT);
-  return at < 0 ? [] : t.slice(at + ASKED_ABOUT.length).replace(/\.$/, '').split(', ');
+  if (at < 0) return [];
+  return t.slice(at + ASKED_ABOUT.length).replace(/\.$/, '').split(', ').map((s) => {
+    const m = /^(\S+) \(([0-9a-f]{12})\)$/.exec(s);
+    return m ? { name: m[1], stamp: m[2] } : { name: s, stamp: null };
+  });
 }
+/** The finding names alone. */
+const askedAbout = (q) => askedList(q).map((x) => x.name);
 
 /**
  * The text of the task's question that is open under `questionId`, when it must stay as it is: the owner may be reading
@@ -648,10 +669,44 @@ function openQuestionText(o, queue, questionId, ownerCall) {
 }
 
 /**
- * The owner's yes for a round with an architecture or security-design cause: the answered questions for this round must
- * together name every such open finding. The ones left get one question, under the next free id. A refusing answer ("Take
- * it over", "Cancel the task") stops the round. A cause that is no open finding has no name: any answer covers it.
- * @returns {{ yes: string|null, questionId: string, covered: string[] }}
+ * FIXCAP-ONCE-1: what the owner answered in the rounds before this one, newest first. An answer that allows a round covers
+ * each finding its question named, by key and stamp, in later rounds too. A round with a refusing answer ends the walk: the
+ * older answers count no more, and when it is the newest answered round it stops this one (`refused`). A question that is
+ * missing, unanswered, closed by the system, another task's (a cut id can be the same) or without a stamp on every finding
+ * covers nothing, so the owner is asked.
+ * @returns {{ refused: string|null, asked: Map<string, string> }} asked: `<key> <stamp>` to the id of the newest question
+ */
+function earlierAnswers(o, queue, used) {
+  const asked = new Map();
+  const resolved = new Set(queue?.resolved ?? []);
+  const answered = (id) => {
+    const r = queue.resolutions?.[id];
+    // capQuestion starts every text with the task's id, and an answered text is frozen.
+    return resolved.has(id) && !!r?.answer && r.by !== SYSTEM_BY && String(queue.question?.[id]?.text ?? '').startsWith(`${o.id} (`);
+  };
+  let newest = true;
+  for (let round = used - 1; round >= 0; round -= 1) {
+    const ids = [];
+    for (let id = capQuestionId(o?.id, round); answered(id); id = capQuestionId(o?.id, round, ids.length + 1)) ids.push(id);
+    const no = ids.find((id) => !answerAllowsRound(queue, id));
+    if (no) return { refused: newest ? no : null, asked };
+    for (const id of ids) {
+      const list = askedList(queue.question[id]);
+      if (!list.every((x) => x.stamp)) continue;
+      for (const x of list) if (!asked.has(`${x.name} ${x.stamp}`)) asked.set(`${x.name} ${x.stamp}`, id);
+    }
+    if (ids.length) newest = false;
+  }
+  return { refused: null, asked };
+}
+
+/**
+ * The owner's yes for a round with an architecture or security-design cause: the answered questions for this round, and
+ * below errorRoute.hardCap those of earlier rounds (earlierAnswers), must together name every such open finding. The ones
+ * left get one question, under the next free id. A refusing answer ("Take it over", "Cancel the task") in the newest
+ * answered round stops the round. A cause that is no open finding has no name: only an answer for this round covers it.
+ * @returns {{ yes: string|null, questionId: string, covered: string[], earlier?: boolean }} earlier: the yes is made of
+ *   answers from earlier rounds only
  */
 function ownerCallYes(o, queue, cfg, used, causes) {
   const ER = require('./errorRoute.js');
@@ -664,10 +719,25 @@ function ownerCallYes(o, queue, cfg, used, causes) {
     said.push(questionId);
     questionId = capQuestionId(o?.id, used, said.length + 1);
   }
-  const out = (yes) => ({ yes, questionId, covered: [...covered] });
-  if (said.length && ER.ownerCalls(o).every((x) => covered.has(findingName(x)))) return out(said.join(', '));
-  const more = used < ER.setup(cfg).hardCap ? ownerYesForRound(o, queue, { causes, covered }) : null;
-  return out(more ? [...said, more].join(', ') : null);
+  const before = earlierAnswers(o, queue, used);
+  if (!said.length && before.refused) return { yes: null, questionId: before.refused, covered: [] };
+  const belowHardCap = used < ER.setup(cfg).hardCap;
+  const calls = ER.ownerCalls(o);
+  const old = new Set();
+  for (const x of belowHardCap ? calls : []) {
+    // Every open finding under the key must be one that was asked about: capQuestion leaves covered findings out by key.
+    const ids = calls.filter((y) => y.key === x.key).map((y) => before.asked.get(`${y.key} ${findingStamp(y)}`));
+    if (!x.key || covered.has(x.key) || ids.includes(undefined)) continue;
+    covered.add(x.key);
+    for (const id of ids) old.add(id);
+  }
+  const out = (yes, earlier = false) => ({ yes, questionId, covered: [...covered], earlier });
+  const isOpen = (c) => c?.source === 'finding' && calls.some((x) => x.class === c.class && x.text === c.text);
+  const nameless = (Array.isArray(causes) ? causes : ER.causesOf(o)).some((c) => ER.route(ER.classify(c)) === 'owner' && !isOpen(c));
+  if ((said.length || (old.size && !nameless)) && calls.every((x) => covered.has(findingName(x))))
+    return out([...old, ...said].join(', '), !said.length);
+  const more = belowHardCap ? ownerYesForRound(o, queue, { causes, covered }) : null;
+  return out(more ? [...old, ...said, more].join(', ') : null);
 }
 
 /**
@@ -743,10 +813,11 @@ function routeWhy(cap) {
 const DESIGN_CHOICES = Object.freeze(['Keep the guard as it is today', 'Change the guard as the finding says']);
 /**
  * A question quotes this many findings of each class, each cut to this many characters. Its answer covers only those; the
- * rest get the next question.
+ * rest get the next question. The fullest question, with a stamp per finding, must stay within logic/questions.js
+ * QUESTION_MAX_TEXT.
  */
 const DESIGN_QUOTED = 5;
-const DESIGN_TEXT_MAX = 300;
+const DESIGN_TEXT_MAX = 280;
 /** The task title in a round question, cut so the fullest question stays within the question limit (logic/questions.js). */
 const TITLE_MAX = 100;
 const titleOf = (o) => {
@@ -791,8 +862,8 @@ function designQuestion(o, cap, calls, { lastFailure = null } = {}) {
     category: 'security',
     context:
       'The reviewer marked this as a security design choice, not a bug, so the queue does not decide it. Keeping the rule is ' +
-      'recommended because nothing changes for anyone. One answer covers the next fix round, for the findings named here.' +
-      (cap.covered?.length ? ' Your earlier answer for this round did not cover them.' : '') +
+      'recommended because nothing changes for anyone. One answer covers the findings named here, in later fix rounds too, while they are unchanged and the rounds are below errorRoute.hardCap.' +
+      (cap.covered?.length ? ' Your earlier answer did not cover them.' : '') +
       (lastFailure ? ` The last check: ${lastFailure}.` : '') +
       (cap.used >= cap.hardCap ? ` The task has had ${cap.used} fix rounds, the hard limit for automatic rounds (errorRoute.hardCap ${cap.hardCap}).` : ''),
     if_yes: `The guard keeps today's rule and the agent solves the finding without changing it: ravenseat resume ${o.id} --reason fix.`,
@@ -921,7 +992,7 @@ function capQuestion(o, cap, { lastFailure = null } = {}) {
   const calls = ['security-design', 'architecture'].flatMap((cls) => left.filter((x) => x.cls === cls).slice(0, DESIGN_QUOTED));
   const more = left.length - calls.length;
   const about = calls.length
-    ? `${more ? ` ${more} more get their own question after this one.` : ''} ${ASKED_ABOUT}${calls.map(findingName).join(', ')}.`
+    ? `${more ? ` ${more} more get their own question after this one.` : ''} ${ASKED_ABOUT}${calls.map((x) => `${findingName(x)} (${findingStamp(x)})`).join(', ')}.`
     : '';
   const design = designQuestion(o, cap, calls, { lastFailure });
   // The source stays the cap's: roundQuestionIds finds the task's own round questions by it.

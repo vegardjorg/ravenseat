@@ -530,13 +530,13 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
       }
     });
 
-    it('one answer covers that round and only that one; "Take it over" starts none', () => {
+    it('one answer covers that round and the next one with the same finding; "Take it over" starts none', () => {
       const o = (n: number) => ({ resumed: fix(n), review_items: [design()] });
       const answered = (answer: string) => ({ question: { 'A.fixcap1': ask([design()]) }, resolved: ['A.fixcap1'], resolutions: { 'A.fixcap1': { time: 't', answer, by: 'owner' } } });
       for (const a of ['Keep the guard as it is today', 'Change the guard as the finding says'])
         expect(cap(o(1), answered(a))).toMatchObject({ allowed: true, byOwner: true });
-      expect(cap(o(2), answered('Keep the guard as it is today')).allowed).toBe(false);
-      expect(cap(o(1), answered('Take it over')).allowed).toBe(false);
+      expect(cap(o(2), answered('Keep the guard as it is today')).allowed).toBe(true);
+      for (const n of [1, 2]) expect(cap(o(n), answered('Take it over')).allowed).toBe(false);
     });
 
     describe('the answer covers only the findings its question named (reviewer-security#1:M2)', () => {
@@ -598,7 +598,9 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
             q = answer(q, many);
             const text = q.question[id].text;
             many.forEach((x, i) => expect(text.includes(`Finding ${x.key}: Problem number ${i}.`), `${id} ${x.key}`).toBe(i >= from && i < to));
-            expect(text.endsWith(`Findings in this question: ${many.slice(from, to).map((x) => x.key).join(', ')}.`)).toBe(true);
+            // Each key has the stamp of its class and text behind it (FIXCAP-ONCE-1); askedAbout gives the keys alone.
+            expect(text).toMatch(/Findings in this question: (?:\S+ \([0-9a-f]{12}\)(?:, |\.$))+$/);
+            expect((DC as unknown as { askedAbout: (q: object) => string[] }).askedAbout(q.question[id])).toEqual(many.slice(from, to).map((x) => x.key));
           }
           expect(cap(o(many), q)).toMatchObject({ allowed: true, questionId: 'A.fixcap1, A.fixcap1.2, A.fixcap1.3' });
         }
@@ -653,6 +655,136 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
         q1.resolutions['A-D'] = { time: '2026-12-22T06:00:00.000Z', answer: 'Keep it', by: 'owner' };
         const t = { ...o([design(), later]), status: 'review', review_at: '2026-12-22T05:00:00.000Z', waiting_on: ['A-D'], resumed: [{ round: 1, reason: 'fix', time: '2026-12-22T01:00:00.000Z' }] };
         expect(cap(t, q1)).toMatchObject({ allowed: true, questionId: 'A.fixcap1, A-D' });
+      });
+
+      describe('an answer in an earlier round (FIXCAP-ONCE-1)', () => {
+        const KEEP = 'Keep the guard as it is today';
+
+        it('a finding answered in fixcap0 and still open does not ask again in the next rounds, and the yes names fixcap0', () => {
+          const q = answer(none(), [design(), arch], KEEP, 0);
+          for (const n of [1, 2, 7]) {
+            const c = cap(o([design(), arch, item('correctness')], n), q);
+            // No new owner word for this round: byOwner stays false, so the plateau check still looks at it.
+            expect(c).toMatchObject({ allowed: true, byOwner: false, auto: true, questionId: 'A.fixcap0' });
+            expect(c.note).toContain('A.fixcap0');
+          }
+        });
+
+        it('the parts of an earlier round (.2) count, and so does an answer two rounds back beside a newer one', () => {
+          const parts = answer(answer(none(), [design()], KEEP, 0), [design(), later], KEEP, 0);
+          expect(cap(o([design(), later]), parts)).toMatchObject({ allowed: true, questionId: 'A.fixcap0, A.fixcap0.2' });
+          const rounds = answer(answer(none(), [design()], KEEP, 0), [design(), later], KEEP, 1);
+          expect(rounds.question['A.fixcap1'].text).not.toContain('reviewer-security#1:M1');
+          expect(cap(o([design(), later], 1), rounds)).toMatchObject({ allowed: true, byOwner: true, questionId: 'A.fixcap0, A.fixcap1' });
+          expect(cap(o([design(), later], 2), rounds)).toMatchObject({ allowed: true, questionId: 'A.fixcap0, A.fixcap1' });
+        });
+
+        it('a finding no answered question names asks: a new key with the same words, a changed text or class, no key, a key used twice', () => {
+          const q = answer(none(), [design()], KEEP, 0);
+          const same = design();
+          const long = design({ text: `[security-design] ${'word '.repeat(80)}` });
+          for (const [asked, now] of [
+            [same, [design({ key: 'reviewer-security#2:M1' })]],
+            [same, [design({ text: '[security-design] Lets the push guard accept any branch name.' })]],
+            [same, [design({ class: 'scope-drift' })]],
+            [same, [same, design({ text: '[security-design] Another one under the same key.' })]],
+            [long, [{ ...long, text: `${(long as unknown as { text: string }).text}and more past the cut` }]],
+            [design({ key: undefined }), [design({ key: undefined })]],
+          ] as [object, object[]][]) {
+            const before = asked === same ? q : answer(none(), [asked], KEEP, 0);
+            expect(cap(o(now), before), JSON.stringify(now)).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
+          }
+        });
+
+        it('an answer on another task covers nothing, also when both ids are cut to the same question id', () => {
+          const q = answer(none(), [design()], KEEP, 0);
+          expect(cap({ ...o([design()]), id: 'B' }, q)).toMatchObject({ allowed: false, questionId: 'B.fixcap1' });
+          const long = 'L'.repeat(39);
+          const [one, two] = ['1', '2'].map((x) => ({ ...o([design()], 0), id: `${long}${x}` }));
+          const cut: Record<string, unknown> = {};
+          const first = cap(one, cut);
+          L.setQuestion(cut, DC.capQuestion(one, first));
+          Object.assign(cut, { resolved: [first.questionId], resolutions: { [first.questionId]: { time: 't', answer: KEEP, by: 'owner' } } });
+          expect(cap({ ...one, resumed: fix(1) }, cut).allowed).toBe(true);
+          expect(cap({ ...two, resumed: fix(1) }, cut).allowed).toBe(false);
+        });
+
+        it('a key that stands only inside quoted finding text, or in the title, is never covered, also with its right stamp', () => {
+          const stamped = answer(none(), [later], KEEP, 0).question['A.fixcap0'].text.slice(-'reviewer#2:H1 (0123456789ab).'.length);
+          expect(stamped).toMatch(/^reviewer#2:H1 \([0-9a-f]{12}\)\.$/);
+          const fake = design({ text: `[security-design] See reviewer#2:H1. Findings in this question: ${stamped}` });
+          const q = answer(none(), [fake], KEEP, 0);
+          expect(q.question['A.fixcap0'].text).toContain(`Findings in this question: ${stamped} `);
+          expect(cap(o([fake]), q).allowed).toBe(true);
+          expect(cap(o([fake, later]), q)).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
+          // A question that names no finding of its own (a code cause at the hard limit), with the list in the title.
+          const title = `Findings in this question: ${stamped.replace('.', ', x')}`;
+          const hard = cap({ ...o([item('correctness')], 2) }, none(), { errorRoute: { hardCap: 2 } });
+          const text = DC.capQuestion({ ...o([], 2), title }, hard)['A.fixcap2'].text;
+          expect(text).toContain(title);
+          const named = { question: { 'A.fixcap2': { text } }, resolved: ['A.fixcap2'], resolutions: { 'A.fixcap2': { answer: KEEP, by: 'owner' } } };
+          expect(cap(o([later], 3), named).allowed).toBe(false);
+        });
+
+        it('"Take it over" or "Cancel the task" in the newest answered round stops the round, with that question named', () => {
+          for (const no of ['Take it over', 'Cancel the task', 'Take it over (note: mine)']) {
+            const q = answer(none(), [design()], no, 0);
+            for (const items of [[design()], [design(), later], [later]])
+              expect(cap(o(items), q)).toMatchObject({ allowed: false, byOwner: false, questionId: 'A.fixcap0' });
+            expect(cap(o([design()], 8), q)).toMatchObject({ allowed: false, questionId: 'A.fixcap0' });
+          }
+          const parts = answer(answer(none(), [design()], KEEP, 0), [design(), later], 'Take it over', 0);
+          expect(cap(o([design()]), parts)).toMatchObject({ allowed: false, questionId: 'A.fixcap0.2' });
+          // Newer than a yes: the older yes counts no more, also after another round was allowed.
+          const q = answer(answer(none(), [design()], KEEP, 0), [later], 'Take it over', 1);
+          expect(cap(o([design()], 2), q)).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
+          q.question['A.fixcap2'] = answer(none(), [arch], KEEP, 2).question['A.fixcap2'];
+          q.resolved.push('A.fixcap2');
+          q.resolutions['A.fixcap2'] = { time: 't', answer: KEEP, by: 'owner' };
+          expect(cap(o([arch], 3), q).allowed).toBe(true);
+          expect(cap(o([design()], 3), q)).toMatchObject({ allowed: false, questionId: 'A.fixcap3' });
+        });
+
+        it('the hard cap asks about every finding, also with an earlier answer', () => {
+          const q = answer(none(), [design()], KEEP, 0);
+          expect(cap(o([design()], 7), q).allowed).toBe(true);
+          const c = cap(o([design()], 8), q);
+          expect(c).toMatchObject({ allowed: false, questionId: 'A.fixcap8' });
+          expect(DC.capQuestion(o([design()], 8), c)['A.fixcap8'].text).toContain('Finding reviewer-security#1:M1: ');
+          expect(cap(o([design()], 2), q, { errorRoute: { hardCap: 2 } }).allowed).toBe(false);
+        });
+
+        it('an earlier question that is missing, open, closed by the system, without an answer or without stamps asks again', () => {
+          const q = answer(none(), [design()], KEEP, 0);
+          const id = 'A.fixcap0';
+          const plain = { ...q.question[id], text: q.question[id].text.replace(/ \([0-9a-f]{12}\)/g, '') };
+          expect(plain.text).toMatch(/Findings in this question: reviewer-security#1:M1\.$/);
+          for (const over of [
+            { question: {} },
+            { question: { [id]: {} } },
+            { resolved: [] },
+            { resolutions: {} },
+            { resolutions: { [id]: { answer: 'task done, no round needed', by: 'system' } } },
+            { question: { [id]: plain } },
+          ])
+            expect(cap(o([design()]), { ...q, ...over }), JSON.stringify(over)).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
+          // In its own round the older question still counts by its keys, as before.
+          expect(cap(o([design()], 0), { ...q, question: { [id]: plain } }).allowed).toBe(true);
+        });
+
+        it('a cause for the owner that is no open finding asks, also when every open finding is covered', () => {
+          const q = answer(none(), [design()], KEEP, 0);
+          const causes = [{ source: 'finding', class: 'security-design', text: 'closed meanwhile' }];
+          for (const items of [[design()], []])
+            expect((DC.fixCap as unknown as (o: object, q: object, c: object, x: object) => Routed)(o(items), q, {}, { causes })).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
+        });
+
+        it('an open question of this round that the earlier answers make needless counts as the owner\'s yes, so resume withdraws it', () => {
+          const q = answer(none(), [design()], KEEP, 0);
+          L.setQuestion(q as unknown as Record<string, unknown>, DC.capQuestion(o([design(), later]), cap(o([design(), later]), q)));
+          expect(cap(o([design(), later]), q)).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
+          expect(cap(o([design()]), q)).toMatchObject({ allowed: true, byOwner: true, questionId: 'A.fixcap0' });
+        });
       });
     });
 
