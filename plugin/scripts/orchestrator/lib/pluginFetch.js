@@ -1046,7 +1046,7 @@ function powerLines(powers) {
 }
 
 /** What the dialog and an update say under a commit id that the user named and the default branch does not hold. */
-const forkLines = (l) => (l.mayBeFork ? ['  This commit may come from a fork of that repository: it is not on its default branch, and GitHub shows the commits of forks at the same address.'] : []);
+const forkLines = (l) => (l.mayBeFork ? ['  This commit may come from a fork of that repository: GitHub shows the commits of forks at the same address, and this one was not found on its default branch.'] : []);
 
 /** The line that names the files that are not taken along from a source folder, or none. */
 const leftOutLines = (leftOut) => (leftOut.length ? [`Left out: ${leftOut.map(shown).join(', ')} (a .env file often holds secrets).`] : []);
