@@ -43,6 +43,8 @@ const APB = require('./lib/agentPushBlock.js');
 // PARK-REENTRY-1: a task back from a park comes back on an up-to-date branch (resume, fill's reclaim).
 const PR = require('./lib/parkReentry.js');
 const GI = require('./lib/gitIdentity.js');
+// PLUGIN-DECIDE-1: a plugin's task order and number of tracks.
+const PD = require('./lib/pluginDecide.js');
 
 // FEEDBACK #67 (fb2 WIRE): THE MACHINE IS FULL names what uses the memory, like the LOAD line (loadGuard.topProcesses).
 function topProcessLines() {
@@ -296,6 +298,7 @@ function shownMinutesFor(queue) {
 
 export function cmdNext() {
   const queue = read();
+  PD.dropUnpicked(queue, CONFIG);
   // Budget guard: over the daily budget nothing is proposed (exit 4, so a loop does not take it for "empty queue").
   // Night guard: nightRun off and inside the night window gives exit 5 for the same reason.
   // Wind-down: the orchestrator in windDown (hook-context, about 350k) gives a NOTE line, not exit 6 (PHONE-PATH-WINDDOWN-1).
@@ -399,6 +402,7 @@ export function cmdStart() {
   const r = edit((queue) => {
     const o = queue.tasks.find((x) => x.id === id);
     if (!o) die(`Unknown task ${id}`);
+    PD.dropUnpicked(queue, CONFIG);
     const h = require('./lib/logic/conflicts.js').forcedBlockers(o, queue.tasks, queue.resolved, { force: a.includes('--force') });
     if (h.length) die(`${id} cannot be started: ${h.join(' · ')}`);
     // CX-0a: a task for another client is never started as an agent here, not even with --force.
@@ -591,6 +595,28 @@ export function preparedRoundDescriptors(queue, rounds, scratch, log = console.l
   return descriptors;
 }
 
+/**
+ * The user's own programs that decide something in this fill (PLUGIN-DECIDE-1): capacity.providerCommand and the plugins
+ * picked in pluginDecides. Asked before the queue lock, never under it: a slow one would hold up every other command. Not
+ * asked when a start guard stops this fill anyway.
+ * @returns {Promise<{ active: number, capacity: object|null, decided: object[] }>} active: the running tracks when asked
+ */
+async function askOutside(queue, { usage, load, uncommitted }) {
+  const active = queue.tasks.filter((x) => x.status === 'running').length;
+  const cursor = readCursor();
+  const guard = L.startGuard(queue, usage, { cursor, load });
+  if (guard && !L.baseFixPass(queue, usage, guard, { cursor, load, uncommitted })) return { active, capacity: null, decided: [] };
+  let capacity = null;
+  if (CONFIG.capacity?.providerCommand) {
+    try {
+      capacity = CL.capacityThroughClient(CONFIG, { root: GIT_ROOT, activeCount: active });
+    } catch (e) {
+      capacity = { enabled: true, ok: false, error: String(e?.message ?? e), cap: null };
+    }
+  }
+  return { active, capacity, decided: await PD.askAll(queue, { config: CONFIG, root: CONFIG.root, folder: FOLDER, load }) };
+}
+
 /** `ravenseat fill` (the usage is at the top of queue.mjs). */
 export async function cmdFill() {
   // ---- next -> start -> trackFile -> make-queue-common -> make-mission in one call ----
@@ -658,12 +684,15 @@ export async function cmdFill() {
   let reclaimed = [];
   const codeRows = [];
   let codeLines = [];
+  let decidedLines = [];
+  const outside = ids.length ? null : await askOutside(pre, { usage, load, uncommitted });
   // Under the lock: select (selectNext, or --ids) and mark started. With --ids a task that is already running gets
   // only new prompt files (e.g. after make-mission failed); a pending one must be startable now (otherwise start --force
   // on the owner's word first).
   const selected = edit((queue) => {
     // Done focus stages are taken out before the selection (does not change the order: a done stage has no tasks).
     autoCleanFocus(queue, 'fill');
+    PD.dropUnpicked(queue, CONFIG); // before every selection below, --ids too
     reclaimed = L.reclaimReady(queue);
     for (const r of queue.tasks.filter((x) => x.status === 'running')) syncAttempts(r, attemptLog);
     const out = [];
@@ -748,23 +777,19 @@ export async function cmdFill() {
       } catch (e) {
         quotaMessage = `(The quota forecast failed: ${e?.message ?? e}; ravenseat capacity)`;
       }
-      // SEAM-5: optional external capacity provider (through lib/clients/index.js), strictly fail-open.
-      if (CONFIG.capacity?.providerCommand) {
-        try {
-          const activeOnes = queue.tasks.filter((x) => x.status === 'running').length;
-          const pr = CL.capacityThroughClient(CONFIG, { root: GIT_ROOT, activeCount: activeOnes });
-          if (pr.ok && pr.cap) {
-            if (pr.cap.message) quotaMessage = quotaMessage ? `${quotaMessage}\n${pr.cap.message}` : pr.cap.message;
-            if (pr.cap.limit != null && !a.includes('--over-quota')) quotaMax = Math.min(quotaMax, pr.cap.limit);
-          } else if (pr.enabled && !pr.ok && pr.error) {
-            const warn = `(Capacity provider failed: ${pr.error})`;
-            quotaMessage = quotaMessage ? `${quotaMessage}\n${warn}` : warn;
-          }
-        } catch (e) {
-          const warn = `(Capacity provider failed: ${e?.message ?? e})`;
-          quotaMessage = quotaMessage ? `${quotaMessage}\n${warn}` : warn;
-        }
+      // SEAM-5: the external capacity provider's answer (askOutside, before the lock), strictly fail-open.
+      const pr = outside.capacity;
+      if (pr?.ok && pr.cap) {
+        if (pr.cap.message) quotaMessage = quotaMessage ? `${quotaMessage}\n${pr.cap.message}` : pr.cap.message;
+        const activeOnes = queue.tasks.filter((x) => x.status === 'running').length;
+        const limit = require('./lib/capacityProvider.js').limitNow(pr.cap.limit, outside.active, activeOnes);
+        if (limit != null && !a.includes('--over-quota')) quotaMax = Math.min(quotaMax, limit);
+      } else if (pr?.enabled && pr.error) {
+        const warn = `(Capacity provider failed: ${pr.error})`;
+        quotaMessage = quotaMessage ? `${quotaMessage}\n${warn}` : warn;
       }
+      // PLUGIN-DECIDE-1: stored for every selectNext on this queue (the board and the forecast too), or taken out.
+      decidedLines = PD.store(queue, outside.decided);
       // Load-aware slots (lib/loadSlots.js): under load selectNext opens fewer slots; the line says why.
       loadMessage = loadSlotsLine(queue, load);
       // V2 (review P1-5): under a soft stop, baseFixPass's own selection (only the fix tasks were candidates), never a
@@ -808,6 +833,7 @@ export async function cmdFill() {
     for (const l of L.resolveWaitsLines(L.resolveWaits(after), { max: 10 })) console.log(l);
   };
   if (quotaMessage) console.log(quotaMessage);
+  for (const l of decidedLines) console.log(l);
   if (loadMessage) console.log(loadMessage);
   for (const l of roundHintLines({ queue: after, printed: loadMessage })) console.log(l); // LG-1: ceilings and how to change them, once per round
   { const su = L.spaceUse(after); if (su.reviewLine) console.log(su.reviewLine); for (const l of su.setAsideLines ?? []) console.log(l); } // SLOT-FREE-1

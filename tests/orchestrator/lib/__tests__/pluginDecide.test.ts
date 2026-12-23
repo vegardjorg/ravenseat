@@ -1,0 +1,232 @@
+// =============================================================
+// pluginDecide.test.ts: a plugin decides the task order or the number of tracks (lib/pluginDecide.js, PLUGIN-DECIDE-1).
+//
+// Locks: (1) the stored order is the one selectNext, the board's next tasks and the forecast give; (2) without a plugin
+// nothing is asked and the choice is as before; (3) blockers, file conflicts and the memory guard hold whatever a plugin
+// answers; (4) the failure paths: slow, crashed, wrong shape, three time-outs in a row, unknown and missing tasks, two
+// plugins on one point. Unit level: temp folders and a stubbed run, no child process. The real fill: queueAttempt.test.ts.
+// =============================================================
+import { afterAll, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+/* eslint-disable @typescript-eslint/no-require-imports */
+const LIB = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'lib');
+const PD = require(path.join(LIB, 'pluginDecide.js'));
+const PA = require(path.join(LIB, 'pluginActions.js'));
+const L = require(path.join(LIB, 'queueLogic.js'));
+const QB = require(path.join(LIB, 'queueBoard.js'));
+const { schedule } = require(path.join(LIB, 'queueSchedule.js'));
+
+type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
+const NOW = Date.parse('2026-12-23T12:00:00.000Z');
+const temps: string[] = [];
+afterAll(() => {
+  for (const d of temps) fs.rmSync(d, { recursive: true, force: true });
+});
+
+const task = (id: string, over: Any = {}) => ({ id, title: `Task ${id}`, domain: `d-${id}`, class: 'K', status: 'waiting', value: 5, content_min: 30, depends_on: [], owned_files: [`src/${id}.ts`], ...over });
+/** Ravenseat's own order is A, B, C, D: by value. */
+const queue = (over: Any = {}) => ({
+  tasks: [task('A', { value: 9 }), task('B', { value: 7 }), task('C', { value: 5 }), task('D', { value: 3 })],
+  limits: { maxConcurrent: 2, maxDPlus: 1, maxPerDomain: 7, maxDb: 6 },
+  resolved: [],
+  ...over,
+});
+const answer = (point: string, value: Any, by = 'mine') => ({ point, by, value, line: null });
+const decided = (q: Any, ...answers: Any[]) => (PD.store(q, answers, NOW), q);
+const chosen = (q: Any, o: Any = {}) => L.selectNext(q, NOW, o).map((v: Any) => v.id);
+
+/** A project with plugin folders, each turned on for one event. */
+function project(names = ['mine'], { config = {}, manifest = {} }: Any = {}) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-plugin-decide-')));
+  temps.push(root);
+  for (const name of names) {
+    const dir = path.join(root, '.ravenseat', 'hooks', name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'ravenseat-plugin.json'), JSON.stringify({ format: 1, name, version: '1.0.0', title: name, run: ['node', 'index.mjs', '--own'], events: ['after.merge'], needs: ['decide'], ...manifest }));
+    fs.writeFileSync(path.join(dir, 'index.mjs'), '// plugin\n');
+  }
+  const folder = path.join(root, 'q');
+  const hooks = { 'after.merge': names.map((n) => ({ cmd: ['node', `.ravenseat/hooks/${n}/index.mjs`] })) };
+  const runs: Any[] = [];
+  const ask = (point: string, result: Any, more: Any = {}) =>
+    PD.decide(point, { tasks: [] }, {
+      config: { hooks, pluginDecides: { order: 'mine', slots: 'mine' }, ...config, ...more },
+      root,
+      folder,
+      env: { KEPT: 'yes', QUEUE_TRACK: 'T-1' },
+      now: () => NOW,
+      run: (o: Any) => (runs.push(o), Promise.resolve({ exit: 0, timedOut: false, durationSec: 1, tail: [], refused: null, stdout: '', stderr: '', ...result })),
+    });
+  const log = () => (fs.existsSync(path.join(folder, 'hooks.log')) ? fs.readFileSync(path.join(folder, 'hooks.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
+  return { root, folder, runs, ask, log };
+}
+const says = (o: Any) => ({ stdout: JSON.stringify(o) });
+const SLOW = { exit: null, timedOut: true };
+
+describe('the order a plugin gave', () => {
+  it('is what selectNext, the board and the forecast show', () => {
+    const q = decided(queue(), answer('order', ['D', 'C', 'B', 'A']));
+    expect(chosen(q)).toEqual(['D', 'C']);
+    expect(QB.nextUp(q, { now: NOW }).startable.map((v: Any) => v.id)).toEqual(['D', 'C']);
+    const f = schedule({ ...q, limits: { ...q.limits, maxConcurrent: 1 } }, { now: NOW, tz: 'UTC' });
+    const starts = [...f.tasks].sort((a: Any, b: Any) => Date.parse(a.start) - Date.parse(b.start)).map((r: Any) => r.id);
+    expect(starts).toEqual(['D', 'C', 'B', 'A']);
+  });
+
+  it('with unknown and missing tasks: the known ones first, the rest as today', () => {
+    const q = decided(queue(), answer('order', ['NOPE', 'C', '__proto__']));
+    expect(q.plugin_decisions.order.ids).toEqual(['C']);
+    expect(chosen({ ...q, limits: { ...q.limits, maxConcurrent: 4 } })).toEqual(['C', 'A', 'B', 'D']);
+    expect(decided(queue(), answer('order', ['NOPE'])).plugin_decisions).toBeUndefined();
+  });
+
+  it('never starts two tasks that change the same file, and never one that waits on another', () => {
+    const q = queue({ tasks: [task('A', { value: 9 }), task('B', { owned_files: ['src/same.ts'] }), task('C', { owned_files: ['src/same.ts'] }), task('D', { depends_on: ['A'] })], limits: { maxConcurrent: 4, maxDPlus: 1, maxPerDomain: 7, maxDb: 6 } });
+    // Without a plugin the soft file lock lets both B and C start, as before.
+    expect(chosen(q)).toEqual(['A', 'B', 'C']);
+    expect(chosen(decided(q, answer('order', ['D', 'C', 'B', 'A'])))).toEqual(['C', 'A']);
+    expect(chosen(decided(q, answer('slots', 5)))).toEqual(['A', 'B']);
+    // B runs already: C waits for it, but a fix task does not.
+    q.tasks[1].status = 'running';
+    expect(chosen(q)).toEqual(['A']);
+    q.tasks[2].labels = ['unblock'];
+    expect(chosen(q)).toEqual(['A', 'C']);
+  });
+});
+
+describe('the number of tracks a plugin gave', () => {
+  it('raises and lowers the limit, also for the board', () => {
+    expect(chosen(decided(queue(), answer('slots', 3)))).toEqual(['A', 'B', 'C']);
+    expect(chosen(decided(queue(), answer('slots', 1)))).toEqual(['A']);
+    expect(QB.nextUp(decided(queue(), answer('slots', 3)), { now: NOW }).available).toBe(3);
+    expect(queue().limits.maxConcurrent).toBe(2);
+  });
+
+  it('is what the forecast counts with', () => {
+    const at = (n: number) => schedule(decided(queue(), answer('slots', n)), { now: NOW, tz: 'UTC' }).tasks.filter((r: Any) => Date.parse(r.start) === NOW).length;
+    expect([at(1), at(4)]).toEqual([1, 4]);
+  });
+
+  it('never passes the memory guard', () => {
+    const q = decided(queue(), answer('slots', 4));
+    expect(chosen(q, { load: { freeMemoryPct: 100, cpuPct: null } })).toHaveLength(4);
+    expect(chosen(q, { load: { freeMemoryPct: 11, cpuPct: null } })).toHaveLength(1);
+  });
+
+  it('gives way at once to a limit the user changes, and never starts a queue the user set to 0', () => {
+    const q = decided(queue(), answer('slots', 4));
+    q.limits.maxConcurrent = 1;
+    expect(chosen(q)).toEqual(['A']);
+    const off = decided(queue({ limits: { maxConcurrent: 0 } }), answer('slots', 4));
+    expect(off.plugin_decisions).toBeUndefined();
+    expect(chosen(off)).toEqual([]);
+  });
+
+  it('leaves the next tasks on the board when all tracks are taken', () => {
+    // The board asks with a limit of its own (running + 3), here the same number as the user's.
+    const q = decided(queue({ tasks: [task('R', { status: 'running' }), ...queue().tasks], limits: { ...queue().limits, maxConcurrent: 4 } }), answer('slots', 1));
+    expect(QB.nextUp(q, { now: NOW }).whenAvailable.map((v: Any) => v.id)).toEqual(['A', 'B', 'C']);
+  });
+});
+
+describe('without a plugin on a point', () => {
+  it('nothing is asked and the choice is the same as before', async () => {
+    const q = queue();
+    const before = JSON.stringify(q);
+    const run = () => {
+      throw new Error('asked');
+    };
+    expect(await PD.askAll(q, { config: { hooks: {}, plugins: {} }, root: '/none', folder: '/none', run })).toEqual([]);
+    expect(PD.store(q, [], NOW)).toEqual([]);
+    PD.dropUnpicked(q, {});
+    expect(JSON.stringify(q)).toBe(before);
+    expect(chosen(q)).toEqual(['A', 'B']);
+    expect(PD.inOrder(q, L.compareRanking)).toBe(L.compareRanking);
+    expect(PD.withSlots(q.limits, q)).toBe(q.limits);
+  });
+
+  it('an answer from a plugin the user no longer picks is taken out', () => {
+    const q = decided(queue(), answer('order', ['D']), answer('slots', 4));
+    PD.dropUnpicked(q, { pluginDecides: { slots: 'mine', order: 'other' } });
+    expect(Object.keys(q.plugin_decisions)).toEqual(['slots']);
+    PD.dropUnpicked(q, {});
+    expect(q).toEqual(queue());
+  });
+});
+
+describe('asking the plugin', () => {
+  it('gives it the point and the facts on stdin, 10 seconds and its own script', async () => {
+    const p = project();
+    expect(await p.ask('order', says({ order: ['B', 'A', 'B'] }))).toEqual({ point: 'order', by: 'mine', value: ['B', 'A'], line: null });
+    const [r] = p.runs;
+    expect(r.argv).toEqual(['node', path.join(p.root, '.ravenseat', 'hooks', 'mine', 'index.mjs'), '--own']);
+    expect(JSON.parse(r.input)).toEqual({ schema: 'ravenseat.decide.v1', point: 'order', tasks: [] });
+    expect(r.timeoutMs).toBe(10_000);
+    expect(r.env).toMatchObject({ KEPT: 'yes', RAVENSEAT_HOOK_EVENT: 'decide', RAVENSEAT_PLUGIN: 'mine' });
+    expect(p.log()).toMatchObject([{ event: 'decide.order', hook: 'mine', result: 'ok' }]);
+  });
+
+  it('two plugins on one point: only the one the user picked is asked', async () => {
+    const p = project(['mine', 'other']);
+    const r = await p.ask('slots', says({ slots: 3 }), { pluginDecides: { slots: 'other' } });
+    expect(r).toMatchObject({ by: 'other', value: 3 });
+    expect(p.runs.map((x) => path.basename(path.dirname(x.argv[1])))).toEqual(['other']);
+  });
+
+  it.each([
+    ['slow', 'order', SLOW, /no answer within 10 s/, 'timeout'],
+    ['crashed', 'order', { exit: 1, stdout: '{"order":["A"]}', tail: ['Error: fake'] }, /ended with exit 1/, 'crashed'],
+    ['not JSON', 'order', { stdout: 'A, B' }, /not one JSON object/, 'junk-output'],
+    ['no list', 'order', says({ order: 'A' }), /needs "order"/, 'junk-output'],
+    ['an id that is no text', 'order', says({ order: ['A', 1] }), /needs "order"/, 'junk-output'],
+    ['no tracks', 'slots', says({ slots: 0 }), /whole number from 1 to 20/, 'junk-output'],
+    ['too many tracks', 'slots', says({ slots: 21 }), /whole number from 1 to 20/, 'junk-output'],
+    ['half a track', 'slots', says({ slots: 1.5 }), /whole number from 1 to 20/, 'junk-output'],
+  ])('%s: the standard answer, one line and one log row', async (_what, point, result, line, logged) => {
+    const p = project();
+    const r = await p.ask(point as string, result);
+    expect(r.value).toBeNull();
+    expect(r.line).toMatch(/^Ravenseat's own (task order|number of tracks) is used\. The plugin mine: /);
+    expect(r.line).toMatch(line as RegExp);
+    expect(p.log().map((x) => x.result)).toEqual([logged]);
+    expect(decided(queue(), r)).toEqual(queue());
+  });
+
+  it('three time-outs in a row pause the plugin, and a good answer in between starts the count again', async () => {
+    const p = project();
+    await p.ask('order', SLOW);
+    await p.ask('order', SLOW);
+    await p.ask('order', says({ order: [] }));
+    await p.ask('order', SLOW);
+    await p.ask('order', SLOW);
+    expect(PA.pauseOf(p.folder, 'mine')).toBeNull();
+    expect((await p.ask('order', SLOW)).line).toMatch(/3 times in a row, so it is paused/);
+    expect(PA.pauseOf(p.folder, 'mine').reason).toBe('no answer within 10 s, 3 times in a row');
+    const asked = p.runs.length;
+    expect((await p.ask('slots', says({ slots: 3 }))).line).toMatch(/it is paused, no answer within 10 s/);
+    expect(p.runs).toHaveLength(asked);
+    // `plugins enable` lifts it (hookCatalog.js liftPause).
+    PA.clearPause(p.folder, 'mine');
+    expect((await p.ask('slots', says({ slots: 3 }))).value).toBe(3);
+  });
+
+  it('a plugin that is missing, off or cannot decide is never run', async () => {
+    const p = project();
+    expect((await p.ask('order', {}, { pluginDecides: { order: '../mine' } })).line).toMatch(/it is not installed/);
+    expect((await p.ask('order', {}, { hooks: {} })).line).toMatch(/it is off \(ravenseat plugins enable mine\)/);
+    const old = project(['mine'], { manifest: { needs: [] } });
+    expect((await old.ask('order', {})).line).toMatch(/does not say it can decide/);
+    expect([...p.runs, ...old.runs]).toEqual([]);
+  });
+
+  it('the facts: the waiting tasks in the standard order, and the limit the user set', () => {
+    const q = decided(queue({ tasks: [...queue().tasks, task('R', { status: 'running' }), task('W', { value: 1, depends_on: ['A'] })] }), answer('order', ['D']), answer('slots', 4));
+    const f = PD.orderFacts(q, NOW);
+    expect(f.tasks.map((t: Any) => [t.id, t.ready])).toEqual([['A', true], ['B', true], ['C', true], ['D', true], ['W', false]]);
+    expect(f.running).toEqual(['R']);
+    expect(PD.slotFacts(q, { freeMemoryPct: 50, cpuPct: null })).toEqual({ limit: 2, max: 20, running: 1, review: 0, waiting: 5, freeMemoryPct: 50, cpuPct: null });
+  });
+});

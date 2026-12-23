@@ -35,6 +35,7 @@ const SQ = require('./queueStatistics.js');
 const CH = require('./queueCapacity.js');
 const CL = require('./clients/index.js');
 const { cfg } = require('./logic/base.js');
+const PD = require('./pluginDecide.js');
 
 const MIN = 60_000;
 /**
@@ -233,6 +234,7 @@ function slimQueueForSchedule(queue) {
     night: src.night,
     limits: { ...(src.limits ?? {}) },
     resolved: Array.isArray(src.resolved) ? [...src.resolved] : [],
+    ...(src.plugin_decisions ? { plugin_decisions: src.plugin_decisions } : {}),
     tasks,
   };
 }
@@ -245,12 +247,13 @@ function schedule(queue, option = {}) {
   const q = slimQueueForSchedule(queue);
 
   // ---- Slots: min(maxConcurrent, quota, load). maxDPlus, maxDb and conflicts are selectNext's own. ----
-  const g = { ...L.DEFAULT_LIMITS, ...(q.limits ?? {}) };
+  const g = PD.withSlots({ ...L.DEFAULT_LIMITS, ...(q.limits ?? {}) }, queue);
   const num = (x) => (x == null || !Number.isFinite(Number(x)) ? null : Math.max(0, Math.floor(Number(x))));
   const quota = num(option.quotaSlots);
   const load = num(option.loadSlots);
   const slots = Math.min(...[num(g.maxConcurrent) ?? 0, quota, load].filter((x) => x != null));
-  q.limits = { ...(q.limits ?? {}), maxConcurrent: slots };
+  // slots_by: a plugin's number of tracks is in `slots` already (pluginDecide.js withSlots).
+  q.limits = { ...(q.limits ?? {}), maxConcurrent: slots, slots_by: 'forecast' };
 
   // ---- The answer time for an open owner question ----
   const measured = Array.isArray(option.responseTimes) ? option.responseTimes : SQ.responseTimesOf(queue);

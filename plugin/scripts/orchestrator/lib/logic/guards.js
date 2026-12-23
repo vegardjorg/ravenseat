@@ -19,6 +19,7 @@ const LS = require('../loadSlots.js');
 /** The pause at the subscription's usage limit (the file the StopFailure hook writes). */
 const UL = require('../usageLimit.js');
 const { dataFolder } = require('../queueConfig.js');
+const { withSlots } = require('../pluginDecide.js');
 
 /**
  * The review WIP limit in effect (JAM-3): `limits.maxReview` when the queue sets it ("off" is stored as null: no limit),
@@ -452,7 +453,8 @@ function reviewRowsNow({ now = Date.now(), file = null } = {}) {
  */
 function spaceUse(queue, { now = Date.now(), busy } = {}) {
   const tasks = queue.tasks ?? [];
-  const g = { ...DEFAULT_LIMITS, ...(queue.limits ?? {}) };
+  // PLUGIN-DECIDE-1: the number of tracks a plugin gave stands in for maxConcurrent, here and so everywhere.
+  const g = withSlots({ ...DEFAULT_LIMITS, ...(queue.limits ?? {}) }, queue);
   // Records outside the queue own files (blockers), but take no slot within the limits.
   const owners = tasks.filter((o) => ACTIVE.has(o.status) && !isExternalRow(o));
   const agents = tasks.filter(counterAsAgent);

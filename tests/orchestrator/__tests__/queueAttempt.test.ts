@@ -3,7 +3,7 @@
 // and a temporary queue (QUEUE_FOLDER, QUEUE_GIT). The pure rules are in lib/__tests__/attempt.test.ts.
 //
 // Split across files (TSP-5, TEST-SPLIT-1) so Vitest runs them across parallel workers instead of pinning one worker:
-//   - queueAttempt.test.ts: reservation, TTL, resume keeps the work where it is
+//   - queueAttempt.test.ts: reservation, TTL, resume keeps the work where it is; a plugin that decides in fill (PLUGIN-DECIDE-1)
 //   - queueAttempt-hook.test.ts: running hook rows, takeover, add
 //   - queueAttempt-records.test.ts: receive/attempt, ravenseat attempt
 //   - queueAttempt-compat.test.ts: agents cannot edit attempts, compatibility
@@ -24,6 +24,69 @@ import {
 } from './helpers/queueAttemptProject';
 
 registerTempCleanup();
+
+// ---- PLUGIN-DECIDE-1: the user's own programs in a real fill. Both write down whether the queue lock was held. -------
+describe('fill with a plugin that decides and capacity.providerCommand', () => {
+  const DIR = '.ravenseat/hooks/mine';
+
+  function setUp({ picked = true } = {}) {
+    const p = project([task('A', { value: 9 }), task('B', { value: 7, owned_files: ['src/same.ts'] }), task('C', { value: 5, owned_files: ['src/same.ts'] }), task('D', { value: 3 })]);
+    const seen = path.join(p.folder, 'seen.txt');
+    /** Writes `<who> locked` or `<who> free` to seen.txt. */
+    const look = (who: string) => `const fs = require('node:fs');\nfs.appendFileSync(${JSON.stringify(seen)}, '${who} ' + (fs.existsSync(${JSON.stringify(path.join(p.folder, '.lockState'))}) ? 'locked' : 'free') + '\\n');\n`;
+    const dir = path.join(p.folder, ...DIR.split('/'));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'ravenseat-plugin.json'), JSON.stringify({ format: 1, name: 'mine', version: '1.0.0', title: 'Mine', run: ['node', 'index.cjs'], events: ['after.merge'], needs: ['decide'] }));
+    fs.writeFileSync(
+      path.join(dir, 'index.cjs'),
+      `${look('plugin')}const f = JSON.parse(fs.readFileSync(0, 'utf8'));\nconsole.log(JSON.stringify(f.point === 'order' ? { order: f.tasks.map((t) => t.id).reverse() } : { slots: 2 }));\n`,
+    );
+    fs.writeFileSync(path.join(p.folder, 'capacity.cjs'), `${look('capacity')}console.log(JSON.stringify({ availableSlots: 4 }));\n`);
+    const configFile = path.join(p.folder, 'queue.config.json');
+    const configure = (pluginDecides: Record<string, string>) =>
+      fs.writeFileSync(
+        configFile,
+        JSON.stringify({
+          baseBranch: 'main',
+          hooks: { 'after.merge': [{ cmd: ['node', `${DIR}/index.cjs`] }] },
+          capacity: { providerCommand: [process.execPath, path.join(p.folder, 'capacity.cjs')] },
+          pluginDecides,
+        }),
+      );
+    configure(picked ? { order: 'mine', slots: 'mine' } : {});
+    const running = () => p.queue().tasks.filter((t) => t.status === 'running').map((t) => t.id);
+    return { ...p, configure, running, script: path.join(dir, 'index.cjs'), seen: () => fs.readFileSync(seen, 'utf8').trim().split('\n').sort() };
+  }
+
+  it('no outside command runs while the queue lock is held, and fill starts the tasks and the number of tracks the plugin gave', () => {
+    const p = setUp();
+    const r = p.run(['fill']);
+    expect(r.code, r.error).toBe(0);
+    expect(p.seen()).toEqual(['capacity free', 'plugin free', 'plugin free']);
+    // The plugin's order is D, C, B, A, and B changes the same file as C. Two tracks, not the five of the limit.
+    expect(p.running()).toEqual(['C', 'D']);
+    expect(r.out).toContain('Task order from the plugin mine: D, C, B, A.');
+    expect(r.out).toContain('Number of tracks from the plugin mine: 2 (your limit is 5).');
+    expect(r.out).toContain('Capacity provider: availableSlots=4');
+  }, 120_000);
+
+  it('without a pick, or with a plugin that crashes, fill starts the same tasks as before', () => {
+    const p = setUp({ picked: false });
+    const r = p.run(['fill', '--max', '1']);
+    expect(r.code, r.error).toBe(0);
+    expect(p.seen()).toEqual(['capacity free']);
+    expect(p.running()).toEqual(['A']);
+
+    p.configure({ order: 'mine' });
+    fs.writeFileSync(p.script, 'process.exit(3);\n');
+    const crashed = p.run(['fill']);
+    expect(crashed.code, crashed.error).toBe(0);
+    expect(crashed.out).toContain("Ravenseat's own task order is used. The plugin mine: it ended with exit 3 (hooks.log has the row).");
+    // C too: without a plugin's answer the soft file lock lets it start next to B.
+    expect(p.running()).toEqual(['A', 'B', 'C', 'D']);
+    expect(p.queue()).not.toHaveProperty('plugin_decisions');
+  }, 120_000);
+});
 
 describe('reservation', () => {
   it('start reserves one attempt, with the base sha and the guard, and prints no attempt id', () => {

@@ -1,0 +1,1 @@
+Added: a plugin you pick in `pluginDecides` can choose which tasks start first and how many run at once, the board and the forecast show the same order, and a slow plugin or `capacity.providerCommand` no longer holds up other queue commands.

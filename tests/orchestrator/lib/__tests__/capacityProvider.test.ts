@@ -38,6 +38,14 @@ describe('lib/capacityProvider.js (SEAM-5)', () => {
     expect(slow.error).toContain('timed out');
   }, 15_000);
 
+  it('takes the tracks started since it was asked off its limit (asked before the queue lock)', () => {
+    expect(CP.limitNow(3, 2, 2)).toBe(3);
+    expect(CP.limitNow(3, 2, 4)).toBe(1);
+    expect(CP.limitNow(1, 0, 4)).toBe(0);
+    expect(CP.limitNow(3, 4, 2)).toBe(3);
+    expect(CP.limitNow(null, 0, 4)).toBeNull();
+  });
+
   it('emits multi-account terms warning when launcher or capacity provider is configured, downgrading on acknowledge', () => {
     expect(CP.multiAccountTermsWarning({})).toBeNull();
     const w = CP.multiAccountTermsWarning({ tracks: { launch: ['node', 'x.mjs'] } });

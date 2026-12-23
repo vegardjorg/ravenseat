@@ -102,6 +102,14 @@ function parseCapacityJson(stdout, { activeCount = 0, now = Date.now() } = {}) {
 }
 
 /**
+ * The provider's limit under the queue lock (PLUGIN-DECIDE-1): it is asked before the lock, so the tracks another fill
+ * started since then are taken off. null stays null: no limit.
+ */
+function limitNow(limit, askedActive, active) {
+  return limit == null ? null : Math.max(0, limit - Math.max(0, active - askedActive));
+}
+
+/**
  * The client id the provider is told (RAVENSEAT_CLIENT): the one given, else the running host (lib/clients/index.js
  * currentHost, HN-6), never a fixed 'claude' (a Codex or Antigravity host gets its own quota answer).
  * @param {string|null|undefined} client
@@ -113,7 +121,7 @@ function providerClient(client, opts = {}) {
   return require('./clients/index.js').currentHost(opts);
 }
 
-/** Executes capacity.providerCommand with allowlisted env and bounded timeout (strictly fail-open). */
+/** Executes capacity.providerCommand with allowlisted env and bounded timeout (strictly fail-open). Never under the queue lock. */
 function readCapacityProvider(cfg, { root = process.cwd(), client = null, activeCount = 0, envFrom = process.env, now = Date.now() } = {}) {
   const c = providerConfig(cfg);
   if (c.error) return { enabled: true, ok: false, error: c.error, cap: null };
@@ -182,6 +190,7 @@ module.exports = {
   providerConfig,
   setupProblems,
   parseCapacityJson,
+  limitNow,
   providerClient,
   readCapacityProvider,
   multiAccountTermsWarning,

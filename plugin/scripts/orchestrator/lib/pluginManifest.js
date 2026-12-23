@@ -36,8 +36,8 @@ const MANIFEST_FILE = 'ravenseat-plugin.json';
 /** The plugin folder in the project root (forward slashes on every OS). */
 const PLUGIN_DIR = '.ravenseat/hooks';
 const CATEGORIES = Object.freeze(['notify', 'issues', 'checks', 'setup', 'other']);
-/** The words `needs` may hold in this version. A task that adds a feature adds its word here. events.all: watched events. commands: its own commands. */
-const FEATURES = Object.freeze(['events.all', 'commands']);
+/** The words `needs` may hold in this version. A task that adds a feature adds its word here. events.all: watched events. commands: its own commands. decide: the task order and the number of tracks (lib/pluginDecide.js). */
+const FEATURES = Object.freeze(['events.all', 'commands', 'decide']);
 const MAX_BYTES = 64 * 1024;
 const TEXT_MAX = 500;
 
@@ -285,4 +285,4 @@ function readPlugins(root, { taken = [] } = {}) {
   return { plugins, problems };
 }
 
-module.exports = { FORMAT, MANIFEST_FILE, PLUGIN_DIR, CATEGORIES, checkManifest, readPlugins, scriptProblem, builtInNames };
+module.exports = { FORMAT, MANIFEST_FILE, PLUGIN_DIR, CATEGORIES, clean, checkManifest, readPlugins, scriptProblem, builtInNames };
