@@ -309,8 +309,47 @@ on stdin. The script prints one JSON object and ends with exit 0:
 - The script has 10 seconds, and it runs before the queue is locked, so a slow one holds up only that fill. If it is slow,
   crashes or answers in another shape, Ravenseat's own order or your own limit is used. `fill` says why in one line, and
   `hooks.log` gets a row.
-- Three time-outs in a row on one point pause the plugin: it is not asked again on either point and gets no watched events. `ravenseat plugins` says why,
+- Three time-outs in a row on one point pause the plugin: it is not asked again on any point and gets no watched events. `ravenseat plugins` says why,
   and `ravenseat plugins enable <name>` starts it again.
+
+### Model, effort, reviewers and the launcher
+
+The same plugin, or another one, can also choose the model and effort of a task (`model`), change who reviews a delivery
+(`reviewers`) and start the tracks with its own program (`launch`):
+
+```json
+"pluginDecides": { "model": "my-models", "reviewers": "my-review", "launch": "my-launcher" }
+```
+
+`model` and `reviewers` are asked in the same way as above, with the same 10 seconds and the same pause:
+
+| `point` | Asked by | On stdin, next to `schema` and `point` | The answer |
+| --- | --- | --- | --- |
+| `model` | `fill` and `start`, once for all the tasks that just started | `tasks`: each with `id`, `title`, `class`, `domain`, `project`, `value`, `minutes`, `client`, the `model` and `effort` it would get, and `models`: the names it can have, or `null` when any name goes. `efforts`: the levels. | `{ "tasks": { "A-1": { "model": "opus", "effort": "high" } } }` |
+| `reviewers` | `receive` | `task`: as above, without the last four. `reviewers`: Ravenseat's own list. `known`: every name you can use. `files`: the changed files. | `{ "add": ["reviewer-docs"], "remove": ["reviewer"] }`, one of them is enough |
+
+- **Model and effort** are stored on the task, so a fix round uses the same. What you set on the task yourself always stays.
+  An unknown model or effort gives that task Ravenseat's own choice, and a line says so. A new start asks again.
+- **Reviewers** are added and removed after Ravenseat's own list. One unknown name, or an agent of your own you have not
+  approved, and the whole answer is dropped. A reviewer that Ravenseat needs for files it granted by itself, or for a test
+  that got worse, stays whatever the plugin says.
+- With every reviewer removed the task is shown as **not reviewed**, in `receive` and in `ravenseat info`. It then merges like
+  any task without reviewers, so nobody has looked at the code.
+- `ravenseat info <id>` says which plugin chose.
+
+`launch` is not a question. The plugin's own script is run for each track, in place of
+[`tracks.launch`](../headless.md#start-tracks-with-your-own-program-trackslaunch), and works in the same way:
+
+- It gets `RAVENSEAT_HOOK_EVENT=launch` and `RAVENSEAT_LAUNCH_FILE`, a JSON file with the task, the model, the worktree and the
+  prompt file. It starts the agent, does not wait for it, and ends with exit 0.
+- The other `tracks.*` settings apply: the time limit is `tracks.launchTimeoutSec`, and a key the script needs must be named in
+  `tracks.launchEnvPass`. `clients.<id>.launch` still wins for that client.
+- If the script fails or is too slow, the task goes back to waiting, in a later round too. If the plugin is off, paused or cannot
+  decide, tracks start as they would without it, and `fill` says why.
+- Remove the variables that start with `RAVENSEAT_PLUGIN` when you start the agent. Otherwise its commands count as the
+  plugin's, with [the limit](#the-limit) of 60 a minute.
+- Tracks started this way run outside Claude Code, without the agent guards. So `ravenseat run --once --auto-merge` is refused
+  here too, unless `tracks.autoMerge` is on.
 
 ## Acting back
 

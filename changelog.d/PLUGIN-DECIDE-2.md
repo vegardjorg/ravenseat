@@ -1,0 +1,1 @@
+Added: a plugin you pick in `pluginDecides` can choose a task's model and effort, change its reviewers and start the tracks with its own program; a task left without reviewers is shown as not reviewed, and a launch that fails puts the task back to waiting.

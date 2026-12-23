@@ -1089,7 +1089,7 @@ const STANDARD = Object.freeze({
   // The modules that can be switched off (FEATURES above): { "cloud": true } turns one on. Unknown keys are ignored.
   hooks: {}, // HOOKS-1 user hooks: { "<event>": [{ "cmd": [...], "timeoutSec": 30 }] } (lib/userHooks.js, plugin/docs/queue/user-hooks.md)
   plugins: {}, // PLUGIN-FETCH-1, written by `ravenseat plugins add`: { "<name>": { on, may, asked, source, commit, digest } } (lib/pluginFetch.js, plugin/docs/queue/plugins.md)
-  pluginDecides: {}, // PLUGIN-DECIDE-1, written by hand: { "order": "<plugin>", "slots": "<plugin>" } (lib/pluginDecide.js, plugin/docs/queue/plugins.md)
+  pluginDecides: {}, // PLUGIN-DECIDE-1 and 2, written by hand, one plugin per point: { "order": "<plugin>" }, and slots, model, reviewers, launch (lib/pluginDecide.js, plugin/docs/queue/plugins.md)
   worktree: { copyFiles: [] }, // ECO-3: gitignored local files copied into each new agent worktree (lib/worktreeSetup.js); a setup step is the worktree.created hook
   features: FEATURES,
 });

@@ -5,7 +5,7 @@
 // task stays; (2) reviewers are added and removed after the standard list, an unknown or unapproved one gives the whole
 // standard list, and a delivery without reviewers never counts as reviewed; (3) a plugin is the tracks.launch command, and a
 // launcher that fails puts the task back; (4) a plugin that is off, paused, not picked or without the decide power changes
-// none of the four. Unit level: temp folders and a stubbed run. The real commands: __tests__/pluginDecidePointsFlow.test.ts.
+// none of the four. Unit level: temp folders and a stubbed run. The real commands: __tests__/queueAttempt.test.ts.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';

@@ -2,8 +2,8 @@
 // lib/pluginDecide.js: a plugin decides the task order or the number of tracks (PLUGIN-DECIDE-1), the model, effort and
 // reviewers of a task, and how a track starts (PLUGIN-DECIDE-2).
 //
-// The user picks one plugin per point in queue.config.json: "pluginDecides": { "order": "<plugin>", "slots": "<plugin>" }.
-// `fill` asks it before the queue lock (cli/run.mjs), with a fixed limit of 10 seconds, and checks the shape of the answer.
+// The user picks one plugin per point in queue.config.json: "pluginDecides": { "order": "<plugin>", "slots": "<plugin>" },
+// and "model", "reviewers" and "launch" in the same way. For the first two `fill` asks it before the queue lock (cli/run.mjs), with a fixed limit of 10 seconds, and checks the shape of the answer.
 // Anything else than a good answer gives Ravenseat's own order or limit, one row in hooks.log and one line in the output.
 // Three time-outs in a row on one point pause the plugin, as the limit on commands does (lib/pluginActions.js): `plugins
 // enable` lifts it.
@@ -23,8 +23,7 @@
 //
 // Used by: cli/run.mjs, cli/merge/receive.mjs and receiveRecord.mjs, lib/logic/select.js, guards.js, explain.js and
 // monitor.js, lib/queueSchedule.js, trackLauncher.js and clientLaunch.js. The user's page: plugin/docs/queue/plugins.md.
-// Tested in pluginDecide.test.ts and pluginDecidePoints.test.ts, and through the real commands in queueAttempt.test.ts and
-// pluginDecidePointsFlow.test.ts.
+// Tested in pluginDecide.test.ts and pluginDecidePoints.test.ts, and through the real commands in queueAttempt.test.ts.
 // =============================================================
 'use strict';
 
