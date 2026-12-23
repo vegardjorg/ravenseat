@@ -20,7 +20,7 @@
 // `pluginChain`.
 //
 // Pure, no requires. Used by: lib/userHooks.js, lib/pluginManifest.js, lib/hookCatalog.js, lib/pluginPump.js,
-// lib/queueDiff.js, lib/timeLogArchive.js, lib/userHookPowers.js. Tested in tests/orchestrator/lib/__tests__/pluginEvents.test.ts.
+// lib/queueDiff.js, lib/timeLogArchive.js, lib/userHookPowers.js, lib/outsideEnv.js. Tested in tests/orchestrator/lib/__tests__/pluginEvents.test.ts.
 // =============================================================
 'use strict';
 

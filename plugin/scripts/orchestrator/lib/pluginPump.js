@@ -10,8 +10,10 @@
 // ONE READER PER PROJECT: the reader holds <data folder>/plugin-events.lock (lib/queueLock.js, taken over when its holder is
 // dead); one that does not get it ends at once.
 // WHEN IT ENDS: no watching plugin is left, the log and the queue were quiet for QUIET_MS, it lost the lock, or it is
-// LIFE_MS old (so an updated Ravenseat takes over). The next queue command starts a new one. On an error or a lost lock the
-// runs that are going are ended first (stop), so no plugin runs without its time limit or beside the next reader's run.
+// LIFE_MS old (so an updated Ravenseat takes over). The next queue command starts a new one. On an error the runs that are
+// going are ended before the lock is given back, so no plugin runs without its time limit or beside the next reader's run.
+// A lost lock is only seen at the next look: another reader may hold it already and send the same batch, with the same ids,
+// until this one has ended its runs.
 //
 // THE LOG IS ONLY READ. Every LOOK_MS its files' sizes and times are looked at; when they changed, the new whole lines are
 // read once per plugin. Rows a plugin does not watch, and rows it caused itself (`via`), are passed over.
@@ -288,7 +290,12 @@ function startFromNow({ folder, log, name, now = Date.now() }) {
   const state = { from: now, pos: endOf(log, now), fails: 0, skipped: 0, paused: null };
   // The state last: a reader takes the new start from it, and must not have its own copy written over after that.
   const seen = QD.read(folder);
-  if (seen) writeCopy(folder, name, now, QD.diff(null, seen, now).copy);
+  try {
+    if (seen) writeCopy(folder, name, now, QD.diff(null, seen, now).copy);
+  } catch {
+    // error-ignored: an old copy has another `from`, so the reader takes the queue as it is at its first look. Without the
+    // new state a paused plugin would stay paused.
+  }
   writeState(folder, name, state);
   return state;
 }
@@ -305,7 +312,8 @@ function dropState(folder, name) {
 
 /**
  * Forgets the position of every plugin that no longer watches. The config file is read itself before anything is dropped:
- * a config that cannot be read (a save in progress, a broken file) also gives an empty hooks object.
+ * a config that cannot be read (a save in progress, a broken file) also gives an empty hooks object. One that is not there
+ * says nothing either (git takes a file away for a moment at a checkout): the positions stay until a config can be read.
  */
 function forgetOff({ folder, hooks, configFile }) {
   let names;
@@ -682,7 +690,8 @@ function readerMain({ root, folder, log, configFile }, { runOne = null, lookMs =
         setTimeout(look, lookMs);
         return;
       }
-      // No run is going at an ordinary end; on an error or a lost lock they are ended before the next reader can start.
+      // No run is going at an ordinary end. On an error they are ended before the lock is given back; on a lost lock as soon
+      // as it is seen (see WHEN IT ENDS).
       pump.stop().then(() => {
         if (why !== 'lost the lock') pump.close();
         QL.release(lock, got.me);
