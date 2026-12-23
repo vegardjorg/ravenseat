@@ -13,6 +13,7 @@ const AA = require(`${LIB}/approvalAsk.js`);
 const OC = require(`${LIB}/approval/ownerCall.js`);
 const PG = require(`${LIB}/pushGuard.js`);
 const OB = require(`${LIB}/opsBatch.js`);
+const ND = require(`${LIB}/noDialog.js`);
 
 const R = 'raven' + 'seat';
 const MERGE = `${R} merge T-1 ${'--allow' + '-guard'}`;
@@ -31,7 +32,9 @@ const merge = (line: string, more = '', extra: Record<string, unknown> = {}) =>
   AA.overrideFinding(`${MERGE} --owner-said "${line}"${more}`, opts(line, extra)) as F;
 const ready = (text: string) => OC.readyReading({ name: 'merge', args: ['T-1', '--allow' + '-guard'] }, { text });
 
-const PICKS = ['1,3 som anbefalt', 'Som anbefalt på 1,2', '1 og 3 som anbefalt', '1, 2 og 4: ja takk', '1-3 comme conseillé', 'Ja 2.', '1,3 はい', '1,3 👍'];
+const PICKS = ['1,3 som anbefalt', 'Som anbefalt på 1,2', '1 og 3 som anbefalt', '1, 2 og 4: ja takk', '1-3 comme conseillé', 'Ja 2.', '1,3 はい', '1,3 👍', '1,3 👍🏽', '1-8 som anbefalt', '1-8 as recommended', 'yes to 1,3', 'Ja till 1 och 3', 'godkjent 2'];
+/** Words the reader does not know beside the numbers: any of them may be an exception. */
+const UNKNOWN = ['alla utom 2', 'alle undtagen 2', 'inget 2', 'alle minus 2', 'ja foruten 2', 'kaikki paitsi 2', 'yes barring 2', '1,3 som avtalt'];
 const NOS = ['nei til 1,3', 'Nei 1', '1,3 nei', '1 ja, 2 nei', 'ikke 2', 'vent med 1,3', 'avslå 1 og 3', 'no to 1,3', "don't do 2", 'nein zu 1', 'pas le 2', '1,3 いいえ', '不要 1', '1,3 👎',
   'alle utenom 2', 'alt bortsett fra 2', 'kun 1', 'bare 1', 'glem 2', 'neppe 2', 'avvent 1,3', 'vente med 2', 'only 1', 'all unless 2', 'postpone 2', 'defer 1', 'exclude 2'];
 /** Stands in every hold on a known owner line. */
@@ -69,12 +72,41 @@ describe('OWNER-NUMBERS-READY-1: a numbered owner answer gets a ready next step'
     expect(ready(line)?.flag ?? '').not.toContain(READY_YES);
   });
 
+  it.each(UNKNOWN)('a word the reader does not know beside the numbers ("%s") gets no ready yes', (line) => {
+    const f = merge(line);
+    expect(f?.decision).toBe('deny');
+    expect(f!.reason).not.toContain(READY_YES);
+    expect(f!.reason).not.toContain('its numbers pick');
+    expect(ready(line)?.flag ?? '').not.toContain(READY_YES);
+  });
+
+  it('a long answer file: the no-dialog cut keeps what to do on a no, with and without a ready yes', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'owner-numbers-'));
+    try {
+      const file = join(dir, 'answers.json').replace(/\\/g, '/');
+      const ids = Array.from({ length: 30 }, (_, i) => `LONG-TASK-NAME-${i + 10}`);
+      writeFileSync(file, JSON.stringify(ids.map((id) => ({ id, answer: 'recommended' }))));
+      const { digest } = OB.boundEntries(readFileSync(file), undefined);
+      for (const line of ['1-30 som anbefalt', 'alla utom 2']) {
+        const f = AA.overrideFinding(
+          `${R} decide --apply "${file}" --digest ${digest} --by owner --owner-said "${line}"`,
+          opts(line, { questionOf: () => ({ choices: ['Yes', 'No'] }) }),
+        ) as F;
+        const shown = ND.heldStep(f!.reason) as string;
+        expect(shown.endsWith('...'), line).toBe(true);
+        expect(shown, line).toContain(NO_WARNING);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it.each(['Nei', 'Nein, danke', 'Vent', '👎'])('a no without numbers ("%s") gets none either', (line) => {
     expect(ready(line).flag).not.toContain(READY_YES);
   });
 
   it('a numbered line says the call must be one of the picked items; "Ja, nu" keeps the plain ready step', () => {
-    expect(merge('1,3 som anbefalt')!.reason).toContain('says yes to this call, which must be one of the items its numbers pick, run it again');
+    expect(merge('1,3 som anbefalt')!.reason).toContain('says yes to this call, which must be one of the items its numbers pick (if it is a no or about something else, do not run it), run it again');
     expect(merge('Ja, nu')!.reason).toContain(`--reading "T-1: yes to this call because 'Ja, nu'"`);
     expect(merge('Ja, nu')!.reason).not.toContain('its numbers pick');
   });
