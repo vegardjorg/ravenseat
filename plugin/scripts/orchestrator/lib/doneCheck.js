@@ -19,7 +19,8 @@
 // an architecture or security-design finding that came later gets one question of its own (`<id>.fixcap<N>.2`, then .3)
 // before the round starts. One question is open at a time, and its text stays as it is.
 // FIXCAP-ONCE-1: the owner's own answer (--by owner) covers those findings in later rounds too, while key, class and text
-// are the same and the rounds are below errorRoute.hardCap. "Take it over" or "Cancel the task" in the newest answered round stops the round.
+// are the same and the rounds are below errorRoute.hardCap; not a refusal or a yes for one round only (answerLasts).
+// "Take it over" or "Cancel the task" in the newest answered round stops the round.
 // GRANT-AUTO-3: an owner file grant or design answer about an open finding allows one round without that question.
 //
 // Secrets: the command's output can hold anything the project prints (tokens in an error, env dumps). Only the TAIL is
@@ -669,17 +670,40 @@ function openQuestionText(o, queue, questionId, ownerCall) {
   return ownerCall || askedAbout(q).length ? (q.text ?? null) : null;
 }
 
-/** An answer in own words that starts as a refusal: it still allows its own round (answerAllowsRound), but no later one. */
-const STARTS_AS_NO = /^\s*(?:no|stop|take it over|cancel)\b/i;
+/**
+ * The words of an answer for one round only, and of an owner who takes the task over, in plainWords form with a space on
+ * each side. English and Norwegian; "only", "bare" and "no more rounds" are words saysNo knows.
+ */
+const ONE_ROUND =
+  / (?:once|(?:this|one|last|final|single)(?: more| last| final| single)?(?: fix)? (?:round|time)|for now|(?:denne|[eé]n|siste)(?: siste)? (?:gang(?:en)?|runden?)|foreløpig|inntil videre|take (?:it |this )?over|tar? (?:den |det )?over) /u;
+
+/**
+ * FIXCAP-ONCE-1 (owner 23.12): does an answer last for later rounds? Every ordinary yes in own words does. A refusal in own
+ * words, or a yes for one round only, allows its own round as before (answerAllowsRound) but is asked about again.
+ * Known limit: a no in a language or a word that list does not have reads as a yes. The words that say no are those of the owner's chat lines (lib/approval/ownerCall.js saysNo), read word by word through
+ * readyReading, which gives a word its ready yes only when it is none of them. A no word anywhere counts, also beside a
+ * yes, and so does an answer with no word or one that cannot be read: asking again is the safe side.
+ */
+function answerLasts(answer) {
+  const { plainWords } = require('./approval/ownerSaid.js');
+  const { BARE_ASSENTS } = require('./approval/ownerLine.js');
+  const { readyReading } = require('./approval/ownerCall.js');
+  // Numbers, $ and % say neither yes nor no, and readyReading takes none of them.
+  const words = plainWords(String(answer ?? '').replace(/[\p{N}$%]+/gu, ' '));
+  if (!words || ONE_ROUND.test(` ${words} `)) return false;
+  const call = { name: 'resolve', args: ['Q-1', '--choice', '1'] };
+  return words.split(' ').every((w) => BARE_ASSENTS.has(w) || !!readyReading(call, { text: w })?.flag.startsWith('--reading "Q-1: yes'));
+}
 
 /**
  * FIXCAP-ONCE-1: what the owner answered in the rounds before this one, newest first. An answer that allows a round covers
  * each finding its question named, by key and stamp, in later rounds too. Only an answer recorded as the owner's (OWNER_BY,
  * as in ownerYesForRound) lasts that long; one by a hook, the orchestrator or nobody counts for its own round only. A round
  * with a refusing answer ends the walk: the older answers count no more, and when the owner picked "Take it over" or
- * "Cancel the task" in the newest round they answered, it stops this one (`refused`). A refusal in own words asks again. A
- * question that is missing, unanswered, closed by the system, another task's (a cut id can be the same) or without a stamp
- * on every finding covers nothing, so the owner is asked.
+ * "Cancel the task" in the newest round they answered, it stops this one (`refused`). An answer that does not last
+ * (answerLasts) asks again. The plateau question of a round (lib/fixPlateau.js), this one's too, counts as a refusal the
+ * same way; a yes to it covers no finding. A question that is missing, unanswered, closed by the system, another task's (a
+ * cut id can be the same) or without a stamp on every finding covers nothing, so the owner is asked.
  * @returns {{ refused: string|null, asked: Map<string, string> }} asked: `<key> <stamp>` to the id of the newest question
  */
 function earlierAnswers(o, queue, used) {
@@ -691,16 +715,19 @@ function earlierAnswers(o, queue, used) {
     return resolved.has(id) && !!r?.answer && r.by !== SYSTEM_BY && String(queue.question?.[id]?.text ?? '').startsWith(`${o.id} (`);
   };
   let newest = true;
-  for (let round = used - 1; round >= 0; round -= 1) {
+  for (let round = used; round >= 0; round -= 1) {
     const ids = [];
-    for (let id = capQuestionId(o?.id, round); answered(id); id = capQuestionId(o?.id, round, ids.length + 1)) ids.push(id);
+    // This round's own cap questions are read by ownerCallYes.
+    if (round < used) for (let id = capQuestionId(o?.id, round); answered(id); id = capQuestionId(o?.id, round, ids.length + 1)) ids.push(id);
+    const plateau = require('./fixPlateau.js').plateauQuestionId(o?.id, round);
+    if (answered(plateau)) ids.push(plateau);
     const byOwner = ids.filter((id) => OWNER_BY.has(queue.resolutions[id].by));
     const no = byOwner.find((id) => !answerAllowsRound(queue, id));
     if (no) return { refused: newest ? no : null, asked };
-    if (ids.some((id) => !answerAllowsRound(queue, id) || STARTS_AS_NO.test(queue.resolutions[id].answer))) return { refused: null, asked };
+    if (ids.some((id) => !answerAllowsRound(queue, id) || !answerLasts(queue.resolutions[id].answer))) return { refused: null, asked };
     for (const id of byOwner) {
       const list = askedList(queue.question[id]);
-      if (!list.every((x) => x.stamp)) continue;
+      if (id === plateau || !list.every((x) => x.stamp)) continue;
       for (const x of list) if (!asked.has(`${x.name} ${x.stamp}`)) asked.set(`${x.name} ${x.stamp}`, id);
     }
     if (byOwner.length) newest = false;
@@ -817,6 +844,11 @@ function routeWhy(cap) {
   return '';
 }
 
+/** The sentence in the context of a question about owner-call findings: how long the answer holds (earlierAnswers). */
+const ANSWER_LASTS =
+  ' One answer covers the findings named here, in later fix rounds too, while they are unchanged and the rounds are below ' +
+  'errorRoute.hardCap, unless it says no or is for one round only.';
+
 /** The choices of a security design question; the first is recommended: it changes nothing for anyone. */
 const DESIGN_CHOICES = Object.freeze(['Keep the guard as it is today', 'Change the guard as the finding says']);
 /**
@@ -870,7 +902,7 @@ function designQuestion(o, cap, calls, { lastFailure = null } = {}) {
     category: 'security',
     context:
       'The reviewer marked this as a security design choice, not a bug, so the queue does not decide it. Keeping the rule is ' +
-      'recommended because nothing changes for anyone. One answer covers the findings named here, in later fix rounds too, while they are unchanged and the rounds are below errorRoute.hardCap.' +
+      `recommended because nothing changes for anyone.${ANSWER_LASTS}` +
       (cap.covered?.length ? ' Your earlier answer did not cover them.' : '') +
       (lastFailure ? ` The last check: ${lastFailure}.` : '') +
       (cap.used >= cap.hardCap ? ` The task has had ${cap.used} fix rounds, the hard limit for automatic rounds (errorRoute.hardCap ${cap.hardCap}).` : ''),
@@ -983,7 +1015,7 @@ function stuckLines(id, questionId) {
   return {
     if_yes:
       `One more fix round, with your answer in its brief: add what the agent should do differently (ravenseat resolve ` +
-      `${questionId} --choice 1 --answer "…"), then ravenseat resume ${id} --reason fix.`,
+      `${questionId} --choice 1 --answer "…" --by owner), then ravenseat resume ${id} --reason fix.`,
     if_no: `Take it over: the queue starts no round and you act on the task yourself. Cancel: ravenseat set ${id} cancelled.`,
   };
 }
@@ -1021,7 +1053,7 @@ function capQuestion(o, cap, { lastFailure = null } = {}) {
       context:
         `The queue stops retrying ${o.id} by itself after ${cap.max} fix round(s) (maxFixRounds), so a task that keeps ` +
         'failing does not spend sessions without end. Read the last report and the done command output before you answer. ' +
-        `A higher cap for this task: ravenseat edit ${o.id} --json '{"max_fix_rounds": N}'.`,
+        `A higher cap for this task: ravenseat edit ${o.id} --json '{"max_fix_rounds": N}'.${calls.length ? ANSWER_LASTS : ''}`,
       ...stuckLines(o.id, cap.questionId),
     },
   };

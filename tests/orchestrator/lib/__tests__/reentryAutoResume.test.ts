@@ -211,7 +211,7 @@ describe('REENTRY-AUTO-RESUME-1: the pulse refuses and keeps the REENTRY CONFLIC
     // `resume` itself would start the round: only the pulse leaves it to the orchestrator.
     expect(DC.fixCap(queue.tasks[0], queue, {}, causes)).toMatchObject({ allowed: true, byOwner: false });
     const h = harness(queue);
-    expect(RAR.runStep(queue, h.d).decisions).toEqual([expect.objectContaining({ kind: 'skip', reason: expect.stringMatching(/owner first \(.*architecture/) })]);
+    expect(RAR.runStep(queue, h.d).decisions).toEqual([expect.objectContaining({ kind: 'skip', reason: 'the owner answered A.fixcap0 already, so no answer is missing: resume A --reason fix starts the round' })]);
     expect(h.calls).toEqual([]);
   });
 
