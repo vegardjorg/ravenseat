@@ -59,6 +59,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat plugins new <name> --event <event>` makes a plugin that works as it is, `ravenseat plugins test <name>` runs one plugin with a sample, and the plugin list and `plugins update` name every power a plugin has.
 - A plugin you give the power `queue` or `all` can answer, approve, merge and run any other `ravenseat` command, recorded as `hook:<plugin>` and at most 60 a minute.
 - A Plugins tab on the board: installed plugins with their powers, a catalog, add from a link after one dialog, make your own, and a guide. `features.plugins` hides it.
+- A plugin you pick in `pluginDecides` can choose which tasks start first and how many run at once, the board and the forecast show the same order, and a slow plugin or `capacity.providerCommand` no longer holds up other queue commands.
 
 ## 0.34.0 (2026-12-22)
 

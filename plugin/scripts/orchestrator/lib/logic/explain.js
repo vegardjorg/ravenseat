@@ -92,11 +92,15 @@ function explainTask(queue, id, { L, now = Date.now(), uncommitted = [], dailyUs
     lines.push(guard ? 'Without that stop it is among the ones fill starts now.' : 'It is among the ones fill starts now.');
     return head(guard ? `ready, held by ${guard.stop}` : 'ready: starts at the next fill');
   }
+  // PLUGIN-DECIDE-1: while a plugin decides, selectNext holds a task that changes a file of an active one (select.js).
+  const GU = require('./guards.js');
+  const shared = require('../pluginDecide.js').decides(queue) && !GU.unblocks(o) && !GU.isFixTask(o) ? RC.softLockOverlaps(o, tasks) : [];
+  for (const s of shared) lines.push(`Waits for ${s.with}, which changes ${s.name} too: while a plugin decides, they never run at the same time.`);
+  if (shared.length) return head(guard ? `waiting, and held by ${guard.stop}` : 'waiting: a task that changes the same file runs');
   // Not selected: the limits, and the place among the ones that wait for a slot.
   const use = L.spaceUse(queue);
   const g = use.limits;
   // The review WIP limit (JAM-3): a full review column stops every new start but fix and unblock tasks.
-  const GU = require('./guards.js');
   const heldByReview = use.reviewFull && !GU.unblocks(o) && !GU.isFixTask(o);
   if (heldByReview)
     lines.push(

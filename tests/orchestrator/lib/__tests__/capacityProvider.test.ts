@@ -38,6 +38,22 @@ describe('lib/capacityProvider.js (SEAM-5)', () => {
     expect(slow.error).toContain('timed out');
   }, 15_000);
 
+  it('takes the tracks started since it was asked off its limit (asked before the queue lock)', () => {
+    expect(CP.limitNow(3, 2, 2)).toBe(3);
+    expect(CP.limitNow(3, 2, 4)).toBe(1);
+    expect(CP.limitNow(1, 0, 4)).toBe(0);
+    expect(CP.limitNow(3, 4, 2)).toBe(3);
+    expect(CP.limitNow(null, 0, 4)).toBeNull();
+  });
+
+  it('says one line when it failed, and when it was set but not asked', () => {
+    const now = { configured: true, askedActive: 1, active: 2 };
+    expect(CP.answerNow({ enabled: true, ok: true, cap: { limit: 3, message: 'Capacity provider: availableSlots=3' } }, now)).toEqual({ limit: 2, message: 'Capacity provider: availableSlots=3' });
+    expect(CP.answerNow({ enabled: true, ok: false, error: 'it broke', cap: null }, now)).toEqual({ limit: null, message: '(Capacity provider failed: it broke)' });
+    expect(CP.answerNow(null, now)).toEqual({ limit: null, message: '(Capacity provider not asked, so its limit does not count in this fill. The next fill asks it.)' });
+    expect(CP.answerNow(null, { ...now, configured: false })).toEqual({ limit: null, message: null });
+  });
+
   it('emits multi-account terms warning when launcher or capacity provider is configured, downgrading on acknowledge', () => {
     expect(CP.multiAccountTermsWarning({})).toBeNull();
     const w = CP.multiAccountTermsWarning({ tracks: { launch: ['node', 'x.mjs'] } });
