@@ -49,14 +49,14 @@ const reportOf = (failed: [string, string][], more: Any = {}) => ({
   ...more,
 });
 /** The hook on a worktree, with a stand-in for the run that writes `report` and answers `result`. */
-async function hook(dir: string, { report = null, result = {}, block = false, env = {}, status = () => '' }: Any = {}) {
+async function hook(dir: string, { report = null, result = {}, block = false, env = {}, status = () => '', gits = [] }: Any = {}) {
   const jobs: Any[] = [];
   const exec = async (job: Any, runEnv: Any) => {
     jobs.push({ job, env: runEnv });
     if (report) fs.writeFileSync(runEnv.PLAYWRIGHT_JSON_OUTPUT_NAME, JSON.stringify(report));
     return { code: 0, timedOut: false, alive: null, tail: '', ...result };
   };
-  const git = (args: string[], cwd: string) => (args.includes('status') ? status(cwd, jobs.length) : listing(dir));
+  const git = (args: string[], cwd: string, gitEnv?: Any) => (gits.push({ args, cwd, env: gitEnv }), args.includes('status') ? status(cwd, jobs.length) : listing(dir));
   const answer = await PC.run({ input: JSON.stringify(payload()), block, env, git, exec });
   return { answer, jobs };
 }
@@ -115,6 +115,14 @@ describe('"not tested" needs every error to say so', () => {
     const noReason = reportOf([['a', gone], ['b', '']]);
     noReason.suites[0].suites[0].specs[1].tests[0].results = [];
     expect(await blocked(noReason)).toMatch(/2 failed/);
+  });
+
+  it('a report of another shape is no report: a failed run stops the merge, and one that ended well has no result', async () => {
+    for (const report of [{ suites: 5 },{ suites: [null] }, { errors: {} }, { suites: [{ specs: [{ tests: [{ status: 'unexpected', results: {} }] }] }] }]) {
+      const text = JSON.stringify(report);
+      expect(await blocked(report, { code: 1, tail: 'TypeError: fake' }), text).toBe('playwright-check: the run failed (exit 1): TypeError: fake');
+      expect((await hook(installed(), { report, block: true })).answer, text).toEqual({ note: 'playwright-check: the run ended without a report, so the tests have no result' });
+    }
   });
 
   it('output without a report never counts as "not tested"', async () => {
@@ -198,6 +206,15 @@ describe('the environment of the tests', () => {
     const { PLAYWRIGHT_JSON_OUTPUT_NAME: file, ...rest } = got;
     expect(file).toMatch(/report\.json$/);
     expect(rest).toEqual({ ...plain, CI: '1', FORCE_COLOR: '0' });
+  });
+
+  it('git status in the worktree gets the same environment, and starts no fsmonitor program', async () => {
+    const gits: Any[] = [];
+    await hook(installed(), { report: reportOf([]), env: { ...secrets, ...queue, ...plain }, gits });
+    const { args, env } = gits.find((g) => g.args.includes('status'));
+    expect(args.slice(0, 2)).toEqual(['-c', 'core.fsmonitor=false']);
+    expect(env).toMatchObject(plain);
+    for (const name of Object.keys({ ...secrets, ...queue })) expect(env, name).not.toHaveProperty(name);
   });
 
   it('PLAYWRIGHT_CHECK_ENV brings back the secrets it names, and never the paths of the queue', async () => {

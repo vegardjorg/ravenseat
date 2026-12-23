@@ -377,7 +377,8 @@ describe('the routes of the Plugins tab', () => {
     expect((await act(p, { do: 'update-look', name: 'my-plugin' })).answer).toMatchObject({ upToDate: true });
     fs.writeFileSync(path.join(dir, 'index.mjs'), '// two\n');
     const next = (await act(p, { do: 'update-look', name: 'my-plugin' })).answer;
-    expect(next).toMatchObject({ upToDate: false, given: ['push'], changes: [{ rel: 'index.mjs' }] });
+    // events: what the dialog compares with, to name the new ones before the yes.
+    expect(next).toMatchObject({ upToDate: false, given: ['push'], changes: [{ rel: 'index.mjs' }], events: ['after.merge'], laterEvents: [] });
     fs.writeFileSync(path.join(dir, 'index.mjs'), '// three\n');
     expect((await act(p, { do: 'update', name: 'my-plugin', commit: null, digest: next.digest })).answer.message).toMatch(/not the one you were shown/);
     fs.writeFileSync(path.join(dir, 'index.mjs'), '// two\n');

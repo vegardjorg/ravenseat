@@ -77,6 +77,25 @@ describe('fill with a plugin that decides and capacity.providerCommand', () => {
     expect(first.out).toContain('Task order from the plugin mine: D, C, B, A.');
     expect(r.out).toContain('Number of tracks from the plugin mine: 2 (your limit is 5).');
     expect(r.out).toContain('Capacity provider: availableSlots=4');
+
+    // B changes a file of C, which runs: start and fill --ids name it, not a limit that is not full.
+    for (const args of [['start', 'B'], ['fill', '--ids', 'B']]) {
+      const held = p.run(args);
+      expect(held.code, args[0]).not.toBe(0);
+      expect(held.error, args[0]).toContain('waits for C, which changes src/same.ts too: while a plugin decides, they never run at the same time');
+      expect(held.error, args[0]).not.toMatch(/limits for concurrent|rank ahead/);
+    }
+    // doctor weighs the limit the user set (5), not the plugin's 2.
+    const machine = JSON.parse(p.run(['doctor', '--json']).out).checks.find((c: { name: string }) => c.name === 'machine');
+    expect(machine.message).toMatch(/maxConcurrent (is )?5\b/);
+  }, 120_000);
+
+  it('a fill the capacity provider runs itself does not ask the provider again', () => {
+    const p = setUp();
+    const r = spawnSync(process.execPath, [path.join(SCRIPTS, 'queue.mjs'), 'fill', '--max', '1'], { cwd: p.folder, env: { ...p.env, RAVENSEAT_ROLE: 'capacity' }, encoding: 'utf8', windowsHide: true });
+    expect(r.status, r.stderr).toBe(0);
+    expect(p.seen()).toEqual(['plugin free', 'plugin free']);
+    expect(p.running()).toEqual(['D']);
   }, 120_000);
 
   it('without a pick, or with a plugin that crashes, fill starts the same tasks as before', () => {

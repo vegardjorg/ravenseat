@@ -96,6 +96,12 @@ describe('the rules (pure)', () => {
     expect(TE.editFields({ status: 'done' }).error[0]).toMatch(/unknown field status/);
   });
 
+  it('clientValue: any case and spaces; the default client and an empty value are no client; an unknown one is an error and no value', () => {
+    for (const raw of ['codex', ' CODEX\t']) expect(TE.clientValue(raw)).toEqual({ error: [], value: 'codex' });
+    for (const raw of ['claude', ' Claude ', '', '  ', null, undefined]) expect(TE.clientValue(raw)).toEqual({ error: [], value: null });
+    expect(TE.clientValue('nobody')).toEqual({ error: [expect.stringContaining('nobody')], value: null });
+  });
+
   it('editFields: a known client is taken; empty or the default client removes the field; an unknown one is refused', () => {
     expect(TE.editFields({ client: ' Codex ' })).toEqual({ error: [], field: { client: 'codex' } });
     for (const client of ['', 'claude', null]) expect(TE.editFields({ client })).toEqual({ error: [], field: { client: null } });

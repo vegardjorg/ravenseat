@@ -45,8 +45,8 @@ async function programStates(ctx) {
 
 /**
  * ADV-REVIEW-2: the adversarial review from the board. adv-review-now runs the terminal's `xreview now`; it is refused
- * while an agent is still waited for, and when the state cannot be read. With none waiting the command settles the old
- * review first and decides, as in the terminal. What it prints after its first line (who was not started, what was left
+ * when the state cannot be read. The command decides the rest, as in the terminal: it settles a review that ended or
+ * died first, and refuses while an agent is still at work. What it prints after its first line (who was not started, what was left
  * out, where the code went) comes back as `info`. adv-review-agents { agents: [...] } sets who reads the code: one or
  * two, and an agent that is not ready or not installed can stay but not be added. Demo mode refuses both
  * (lib/demoMode.js).
@@ -67,13 +67,11 @@ async function advReviewAction(ctx, type, b, { no, run }) {
     if (absent) return no(`${absent} cannot be chosen: ${PROGRAM_WHY[states[absent]?.state] ?? 'the board could not see if it is installed'}.`);
     return run(['settings', 'set', 'adversarialReview.agents', names.join(',')], `settings set adversarialReview.agents ${names.join(',')}`);
   }
-  let running;
   try {
-    ({ running } = AR.readState(ctx.FOLDER));
+    AR.readState(ctx.FOLDER);
   } catch (e) {
     return no(`Nothing was started: the state of the adversarial review cannot be read (${String(e?.message ?? e).split('\n')[0].slice(0, 200)}).`);
   }
-  if (Object.values(running?.agents ?? {}).some((a) => a.state === 'waiting')) return no(`Nothing was started: ${running.id} is still running.`);
   const r = await run(['xreview', 'now'], 'xreview now');
   if (r.status === 200) r.answer.info = [...(r.answer.info ?? []), ...String(r.answer.message ?? '').split(/\r?\n/).slice(1).filter(Boolean)];
   return r;

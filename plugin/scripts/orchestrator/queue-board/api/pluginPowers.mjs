@@ -4,7 +4,8 @@
 // POST /api/plugin-power { name, power }: the power goes from "may" on every entry that runs the plugin, and from what is
 // kept for it in plugins.<name>.may, so turning it off and on does not bring it back. The rest of the config is as it was.
 // It only ever takes away: a power is given in the dialog of an add or an update, or by hand in queue.config.json. The
-// plugin's `asked` list stays, so an update does not ask about the same power again.
+// plugin's `asked` list stays, so an update does not ask about the same power again. When another word still gives the
+// power (queue gives approve, all gives push), the answer says so.
 //
 // Used by: queue-board.mjs write(), so it runs inside the board's write chain. Refused in demo mode, as every plugin route.
 // Tested in tests/orchestrator/lib/__tests__/boardPlugins.test.ts.
@@ -19,7 +20,9 @@ const HC = require('../../lib/hookCatalog.js');
 const { setJsonText } = require('../../lib/settingsView.js');
 const { parseJson } = require('../../lib/stateFile.js');
 
-const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const { isObject } = require('../../lib/settings/rowKit.js');
+const { hasPower } = require('../../lib/userHookPowers.js');
+
 const no = (status, message) => ({ status, answer: { ok: false, message } });
 const has = (o, power) => isObject(o) && Array.isArray(o.may) && o.may.includes(power);
 /** The object without the power in `may`; an empty `may` goes away. */
@@ -47,16 +50,24 @@ export function takePower(b, { root, configFile }) {
   }
   const runs = HC.sampleFor(name) ? HC.runsSample(root, name) : HC.runsPlugin(root, name);
   let out = text;
+  // Every word the plugin has, on its entries and in its record: another one can still give the power (all gives push).
+  const words = new Set();
+  const keep = (o) => isObject(o) && Array.isArray(o.may) && o.may.forEach((w) => words.add(w));
   for (const [event, list] of Object.entries(isObject(cfg?.hooks) ? cfg.hooks : {})) {
-    if (!Array.isArray(list) || !list.some((e) => runs(e) && has(e, power))) continue;
+    if (!Array.isArray(list)) continue;
+    list.filter((e) => runs(e)).forEach(keep);
+    if (!list.some((e) => runs(e) && has(e, power))) continue;
     out = setJsonText(out, ['hooks', event], list.map((e) => (runs(e) && has(e, power) ? without(e, power) : e)));
   }
   const record = isObject(cfg?.plugins) && Object.hasOwn(cfg.plugins, name) ? cfg.plugins[name] : null;
+  keep(record);
   // The record keeps an empty list: it says that the user has answered.
   if (has(record, power)) out = setJsonText(out, ['plugins', name], { ...record, may: record.may.filter((w) => w !== power) });
   if (out === text) return no(409, `${name} does not have that power. Nothing was changed.`);
   require('../../lib/store/fileBackend.js').writeText(configFile, out, { mkdir: false });
-  return { status: 200, answer: { ok: true, message: `${name} no longer has ${power}` } };
+  const by = [...words].filter((w) => w !== power && hasPower([w], power)).join(' and ');
+  const message = by ? `${power} is taken away from ${name}, but ${by} still gives it. Take away ${by} too to stop it.` : `${name} no longer has ${power}`;
+  return { status: 200, answer: { ok: true, message } };
 }
 
 /** The route bound to the server's context. configFile: a stand-in for tests. */

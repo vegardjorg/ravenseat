@@ -840,7 +840,8 @@ function checkGit() {
 function checkMachine() {
   const M = require('./lib/machineAdvice.js');
   const q = readJson(FILE);
-  const maxConcurrent = L.spaceUse(q?.value && !q.error ? q.value : {}).limits.maxConcurrent;
+  // The limit the user set: the one L.spaceUse gives can be a plugin's number (lib/pluginDecide.js), which is not theirs to change here.
+  const maxConcurrent = require('./lib/pluginDecide.js').userLimit(q?.value && !q.error ? q.value : {});
   // With the gate queue off, checks run side by side, so the cap is one track per 1.5 cores instead of one per core.
   const gateQueue = require('./lib/gateQueue.js').setupFrom(CONFIG).enabled;
   const r = M.doctorAdvice({ ...M.readMachine(), maxConcurrent, gateQueue, gateSlots: require('./lib/gateQueue.js').setupFrom(CONFIG).slots, measured: M.readMeasured(FOLDER), ravenseat: CLI });

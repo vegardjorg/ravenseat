@@ -48,6 +48,7 @@ let version = 0;
 let installed: any[];
 let catalog: any[];
 let onPlugin: (b: any) => Reply;
+let onPower: () => Reply;
 /** The rows of GET /api/plugins?panels=1. */
 let panelRows: any[];
 /** The rows of GET /api/plugins?pages=1, or the words of a failed answer. */
@@ -100,6 +101,7 @@ function answer(filePath: string, body: any): Reply {
   if (filePath === '/api/plugins') return { body: { ok: true, installed, problems: [], catalog, configError: null } };
   if (filePath === '/api/hooks') return { body: { ok: true, samples: catalog, own: [{ event: 'after.merge', name: 'mine.mjs', cmd: 'node mine.mjs', required: false, last: null }], configError: null } };
   if (filePath === '/api/plugin') return onPlugin(body);
+  if (filePath === '/api/plugin-power') return onPower();
   return { body: { ok: true } };
 }
 
@@ -147,6 +149,7 @@ beforeEach(() => {
   tasks = [task];
   focus = undefined;
   installed = [plugin()];
+  onPower = () => ({ body: { ok: true } });
   catalog = [sample(), sample({ name: 'commitlint', title: 'Commit message check', purpose: 'reads commit subjects', category: 'checks' })];
   onPlugin = (b) => (b.do === 'look' ? { body: look() } : { body: { ok: true, name: 'ping', on: true, may: [], leftOut: [] } });
 });
@@ -892,6 +895,40 @@ describe('installed plugins', () => {
   });
 
   it.each([
+    ['a watched event it did not have', ['after.merge', 'gate.*'], ['tokens.used'], ['gate.*', 'tokens.used'], true],
+    ['a plain event it did not have', ['after.merge', 'before.merge'], [], ['before.merge'], false],
+    ['the same events', ['after.merge'], [], [], false],
+  ])('an update that asks for %s says so before the yes', async (_what, events, laterEvents, shown, warned) => {
+    onPlugin = () => ({ body: { ok: true, name: 'ping', upToDate: false, version: '1.3.0', from: { version: '1.2.0' }, commit: COMMIT, digest: 'fake-digest', changes: [], given: [], fresh: [], later: [], leftOut: [], edited: false, events, laterEvents } });
+    await board();
+    button('Update', main()).click();
+    await settle();
+    const fact = [...dialog().querySelectorAll('dt')].find((d) => text(d) === 'New: also runs when');
+    expect([...(fact?.nextElementSibling?.querySelectorAll('code') ?? [])].map(text)).toEqual(shown);
+    expect(text(dialog()).includes('whole rows of the time log')).toBe(warned);
+  });
+
+  it('a power kept for a plugin that is off is shown as coming back, and can be taken away', async () => {
+    installed = [plugin({ on: [], may: [], stored: ['approve'] })];
+    await board();
+    expect(text(main().querySelector('[data-plugin="ping"] .plugin-powers'))).toContain('Has the power approve again when you turn it on');
+    button('Take away approve from Ping a room').click();
+    await settle();
+    expect(calls.filter((c) => c.path === '/api/plugin-power').map((c) => c.body)).toEqual([{ name: 'ping', power: 'approve' }]);
+  });
+
+  it('a power that could not be taken away: the row says why, and still shows the power', async () => {
+    installed = [plugin({ may: ['approve'] })];
+    onPower = () => ({ status: 409, body: { ok: false, message: 'queue.config.json could not be read. Nothing was changed.' } });
+    await board();
+    button('Take away approve from Ping a room').click();
+    await settle();
+    const row = main().querySelector('[data-plugin="ping"]')!;
+    expect(text(row.querySelector('[role="alert"]'))).toContain('Nothing was changed.');
+    expect(text(row.querySelector('.plugin-powers'))).toContain('Has the power approve');
+  });
+
+  it.each([
     ['Test', { ok: true, ran: false, name: 'ping', event: 'after.merge', limitSec: 30, warning: [] }],
     ['Update', { ok: true, name: 'ping', upToDate: false, version: '1.3.0', from: { version: '1.2.0' }, commit: COMMIT, digest: 'fake-digest', changes: [], given: [], fresh: [], later: [], leftOut: [], edited: false }],
   ])('%s opens no dialog when the user left the tab while it was getting ready', async (label, body) => {
@@ -1025,6 +1062,17 @@ describe('catalog, create and guide', () => {
     expect(sent('on')[0].body).toEqual({ do: 'on', name: 'commitlint' });
   });
 
+  it('a sample that is there says if it is on, and only one that is not has a Turn on button', async () => {
+    installed = [];
+    catalog = [sample({ on: true, copy: 'same' }), sample({ name: 'commitlint', title: 'Commit message check', copy: 'same' }), sample({ name: 'slack', title: 'Slack note' })];
+    await board();
+    const shown = ['jira-sync', 'commitlint', 'slack'].map((name) => {
+      const row = main().querySelector(`[data-sample="${name}"]`)!;
+      return [text(row.querySelector('.badge')), [...row.querySelectorAll('button')].filter((b) => text(b) === 'Turn on').length];
+    });
+    expect(shown).toEqual([['On', 0], ['Installed, off', 0], ['', 1]]);
+  });
+
   it('create gives the folder and the text for Claude; every event offered is one the server takes', async () => {
     onPlugin = () => ({ body: { ok: true, name: 'my-ping', event: 'after.merge', folder: 'C:/p/.ravenseat/hooks/my-ping', files: ['ravenseat-plugin.json'], claude: 'Write the plugin my-ping' } });
     await board();
@@ -1113,6 +1161,28 @@ describe('POST /api/plugin-power', () => {
     expect(now.hooks['after.merge']).toEqual([entry(['push']), before.hooks['after.merge'][1]]);
     expect(now.hooks['before.merge']).toEqual([{ cmd: ['node', '.ravenseat/hooks/ping/ping.mjs'], required: false }]);
     expect(now.plugins.ping).toEqual({ ...before.plugins.ping, may: ['push'] });
+  });
+
+  it('a plugin that is off has the power in its record only, and it goes from there', async () => {
+    const record = { on: false, may: ['approve', 'push'], asked: ['approve', 'push'] };
+    const { r, file } = await take({ name: 'ping', power: 'approve' }, { config: JSON.stringify({ plugins: { ping: record } }) });
+    expect(r).toEqual({ status: 200, answer: { ok: true, message: 'ping no longer has approve' } });
+    expect(JSON.parse(file)).toEqual({ plugins: { ping: { ...record, may: ['push'] } } });
+  });
+
+  it.each([
+    ['queue', 'approve', ['approve', 'queue']],
+    ['all', 'push', ['push', 'all']],
+  ])('a power that %s still gives is not said to be gone', async (by, power, may) => {
+    const { r, file } = await take({ name: 'ping', power }, { config: JSON.stringify({ hooks: { 'after.merge': [entry(may)] } }) });
+    expect(r.status).toBe(200);
+    expect(r.answer.message).toBe(`${power} is taken away from ping, but ${by} still gives it. Take away ${by} too to stop it.`);
+    expect(JSON.parse(file).hooks['after.merge']).toEqual([entry([by])]);
+  });
+
+  it('all does not give push-force, so that one is gone', async () => {
+    const { r } = await take({ name: 'ping', power: 'push-force' }, { config: JSON.stringify({ hooks: { 'after.merge': [entry(['push-force', 'all'])] } }) });
+    expect(r.answer.message).toBe('ping no longer has push-force');
   });
 
   it.each([
