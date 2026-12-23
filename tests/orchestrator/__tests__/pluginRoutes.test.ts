@@ -242,10 +242,10 @@ describe("a plugin's own page", () => {
       await b.run("document.querySelector('.plugin-page-tab').click()");
       const got = await vi.waitUntil(() => b.run('said.find((x) => x.data?.tried)'), { timeout: 20_000, interval: 100 });
       const { origin, 'ask for tasks': tasks, ...tried } = got.data.tried;
+      expect(tried).toEqual(Object.fromEntries(Object.keys(tried).map((k) => [k, 'refused'])));
+      expect(Object.keys(tried)).toHaveLength(17);
       expect([got.origin, origin]).toEqual(['null', 'null']);
       expect(tasks).toContain('"ravenseat":1'); // the one thing it may have
-      expect(Object.keys(tried)).toHaveLength(17);
-      expect(tried).toEqual(Object.fromEntries(Object.keys(tried).map((k) => [k, 'refused'])));
 
       // After the form and the move to the board's own page: the board stands, with its key, and no board is in the frame.
       await new Promise((r) => setTimeout(r, 500));

@@ -106,6 +106,7 @@ function pluginPageTabs() {
   for (const tab of box.querySelectorAll('.plugin-page-tab')) {
     tab.setAttribute('aria-selected', tab.dataset.page === open ? 'true' : 'false');
     tab.tabIndex = tab.dataset.page === open ? 0 : -1;
+    if (tab.dataset.page === open) tabIntoView(tab);
   }
 }
 

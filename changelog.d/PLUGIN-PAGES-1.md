@@ -1,0 +1,1 @@
+Added: a plugin can have its own page on the board, with a place in the menu that you turn on and move on the Plugins tab. The page reads tasks, focus and figures in a sandboxed frame that never gets the board key.
