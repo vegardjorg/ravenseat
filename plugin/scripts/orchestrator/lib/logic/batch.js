@@ -746,7 +746,9 @@ function workAddedAt(o, tasks = [], opt = {}) {
     if (seen.has(t.id)) return NaN;
     seen.add(t.id);
     const times = packParts(t, tasks, opt).map(oldest).filter(Number.isFinite);
-    return times.length ? Math.min(...times) : Date.parse(t.added_at ?? '');
+    if (times.length) return Math.min(...times);
+    const own = Date.parse(t.added_at ?? '');
+    return Number.isFinite(own) ? own : NaN;
   };
   return o ? oldest(o) : NaN;
 }
