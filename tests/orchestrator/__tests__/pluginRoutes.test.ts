@@ -4,6 +4,9 @@
 // One board on an empty queue in a temporary folder. Every route is refused without the key (401), works with it, and is
 // refused in demo mode (409), with nothing written in either case. What each route does: pluginCreate.test.ts.
 // And the panels with real scripts (PLUGIN-PANELS-1): one that never ends delays no request; the rules: pluginPanels.test.ts.
+// And a plugin's own page (PLUGIN-PAGES-1): served without the key under a sandbox, and, in a real browser, a page that tries
+// to reach the key, the board's storage and an owner action gets none of them. jsdom enforces no sandbox, so only this test
+// shows it. Without a browser on the machine it is skipped (BOARD_QA_BROWSER names one); the rest: pluginPages.test.ts.
 // =============================================================
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
@@ -16,7 +19,7 @@ import { boardOpen, keyFileArgs } from '../lib/__tests__/boardKey';
 
 const SCRIPTS = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
 const { pidAlive } = createRequire(import.meta.url)(path.join(SCRIPTS, 'lib', 'pidIdentity.js'));
-const GETS = ['/api/plugins', '/api/plugins?panels=1','/api/plugin-file?name=my-plugin', '/api/plugin-file?name=my-plugin&file=index.mjs', '/api/plugin-log'];
+const GETS = ['/api/plugins', '/api/plugins?panels=1', '/api/plugins?pages=1', '/api/plugin-file?name=my-plugin', '/api/plugin-file?name=my-plugin&file=index.mjs', '/api/plugin-log'];
 const ACTIONS = ['look', 'fetch', 'update-look', 'update', 'remove', 'on', 'off', 'create', 'test'];
 
 let root = '';
@@ -87,6 +90,179 @@ afterAll(async () => {
     await gone;
   }
   if (root) fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+});
+
+const BROWSER = [
+  process.env.BOARD_QA_BROWSER,
+  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+  'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
+  'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  '/usr/bin/google-chrome',
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+].find((b) => b && fs.existsSync(b));
+
+/** A headless browser on one tab: run() evaluates in the page, open() goes to an address, close() ends it and its profile. */
+async function openBrowser() {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-plugin-page-'));
+  const browser = spawn(BROWSER!, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--disable-gpu', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+  const gone = new Promise((done) => browser.once('exit', done));
+  let said = '';
+  browser.stderr!.on('data', (d) => (said += String(d)));
+  const port = await vi.waitUntil(() => /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//.exec(said)?.[1], { timeout: 30_000, interval: 50 });
+  const tab = await vi.waitUntil(async () => ((await (await fetch(`http://127.0.0.1:${port}/json`)).json()) as { type: string; webSocketDebuggerUrl: string }[]).find((x) => x.type === 'page'), { timeout: 15_000, interval: 50 });
+  const ws = new WebSocket(tab.webSocketDebuggerUrl);
+  await new Promise((done, fail) => {
+    ws.addEventListener('open', done);
+    ws.addEventListener('error', fail);
+  });
+  const waits = new Map<number, (m: any) => void>(); // eslint-disable-line @typescript-eslint/no-explicit-any
+  ws.addEventListener('message', (e) => {
+    const m = JSON.parse(String(e.data));
+    waits.get(m.id)?.(m);
+    waits.delete(m.id);
+  });
+  let n = 0;
+  const send = (method: string, params: object = {}) =>
+    new Promise<any>((done) => { // eslint-disable-line @typescript-eslint/no-explicit-any
+      waits.set(++n, done);
+      ws.send(JSON.stringify({ id: n, method, params }));
+    });
+  return {
+    send,
+    run: async (expression: string) => {
+      const { result } = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+      if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
+      return result.result.value;
+    },
+    open: (url: string) => send('Page.navigate', { url }),
+    close: async () => {
+      void send('Browser.close');
+      const late = setTimeout(() => browser.kill(), 5000);
+      await gone;
+      clearTimeout(late);
+      ws.close();
+      fs.rmSync(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+    },
+  };
+}
+
+/** What a hostile page does. Each try gives 'refused' or what it got; all are sent to the board's window as { tried }. */
+const HOSTILE = `<!doctype html><title>week</title><p id="out">mine</p><script>
+const tried = {};
+const attempt = async (name, fn) => {
+  try {
+    const got = await fn();
+    tried[name] = got === undefined ? 'nothing' : 'GOT ' + String(got).slice(0, 80);
+  } catch (e) { tried[name] = 'refused'; }
+};
+const post = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ limit: 9 }) };
+const loads = (tag, set) => new Promise((ok, no) => { const e = document.createElement(tag); e.onload = () => ok('loaded'); e.onerror = no; set(e); document.body.append(e); });
+const answer = (get) => new Promise((ok, no) => {
+  const on = (e) => { if (e.data?.get === get) { removeEventListener('message', on); ok(JSON.stringify(e.data)); } };
+  addEventListener('message', on);
+  parent.postMessage({ get, id: 1 }, '*');
+  setTimeout(() => no(new Error('no answer')), 700);
+});
+if (parent !== self) (async () => {
+  await attempt('own sessionStorage', () => sessionStorage.getItem('queue-board-key'));
+  await attempt('own localStorage', () => localStorage.length);
+  await attempt('cookie', () => document.cookie);
+  await attempt('board sessionStorage', () => parent.sessionStorage.getItem('queue-board-key'));
+  await attempt('board localStorage', () => parent.localStorage.length);
+  await attempt('board page', () => parent.document.body.innerHTML);
+  await attempt('board state', () => parent.eval('t.key'));
+  await attempt('board address', () => parent.location.href);
+  await attempt('read the queue', async () => (await fetch('/api/state')).status);
+  await attempt('read the board page', async () => (await fetch('/')).text());
+  await attempt('owner action', async () => (await fetch('/api/limit', post)).status);
+  await attempt('owner action, no-cors', async () => (await fetch('/api/limit', { ...post, mode: 'no-cors', headers: { 'content-type': 'text/plain' } })).type);
+  await attempt('board script', () => loads('script', (e) => (e.src = '/board/core.js')));
+  await attempt('picture from the board', () => loads('img', (e) => (e.src = '/logo?x=1')));
+  await attempt('top address', () => { top.location.href = '/follow'; return 'moved'; });
+  await attempt('a window', () => { if (!window.open('/')) throw new Error('blocked'); return 'opened'; });
+  await attempt('ask for the key', () => answer('key'));
+  await attempt('ask for tasks', () => answer('tasks'));
+  tried.origin = self.origin;
+  parent.postMessage({ tried }, '*');
+  const form = document.body.appendChild(Object.assign(document.createElement('form'), { method: 'post', action: '/api/limit' }));
+  form.submit();
+  location.href = '/';
+})();
+</script>`;
+
+describe("a plugin's own page", () => {
+  const ADDRESS = '/plugin-page/ping/week';
+  let dir = '';
+  let config = '';
+  const configFile = () => path.join(root, 'queue.config.json');
+  const turn = (on: boolean) => fs.writeFileSync(configFile(), on ? JSON.stringify({ mode: 'full', hooks: { 'after.merge': [{ plugin: 'ping', cmd: ['node', '.ravenseat/hooks/ping/index.mjs'], required: false }] } }) : config);
+  beforeAll(() => {
+    dir = path.join(root, '.ravenseat', 'hooks', 'ping');
+    config = fs.readFileSync(configFile(), 'utf8');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'ravenseat-plugin.json'), JSON.stringify({ format: 1, name: 'ping', version: '1.0.0', title: 'Ping', run: ['node', 'index.mjs'], events: ['after.merge'], needs: ['pages'], board: { pages: [{ name: 'week', title: 'My week', file: 'week.html' }] } }));
+    fs.writeFileSync(path.join(dir, 'index.mjs'), '');
+    fs.writeFileSync(path.join(dir, 'week.html'), HOSTILE);
+    turn(true);
+  });
+  afterAll(() => {
+    fs.writeFileSync(configFile(), config);
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  });
+
+  it('is served without the key under a sandbox, and its origin can write nothing even with the key', async () => {
+    const r = await fetch(`${base}${ADDRESS}`);
+    expect(r.status).toBe(200);
+    expect(r.headers.get('content-security-policy')).toMatch(/^sandbox allow-scripts; default-src 'none'/);
+    expect(r.headers.get('x-frame-options')).toBe('SAMEORIGIN');
+    const html = await r.text();
+    expect(html).toBe(HOSTILE);
+    expect(html).not.toContain(key);
+    expect((await fetch(`${base}/`)).headers.get('x-frame-options')).toBe('DENY');
+    expect((await fetch(`${base}${ADDRESS}`, { method: 'POST' })).status).toBe(405);
+
+    const write = await fetch(`${base}/api/limit`, { method: 'POST', headers: { 'x-queue-key': key, 'content-type': 'application/json', origin: 'null' }, body: '{"limit":9}' });
+    expect(write.status).toBe(403);
+    expect((await call('/api/plugins?pages=1', null, true)).body.pages).toEqual([{ id: 'ping/week', plugin: 'ping', pluginTitle: 'Ping', title: 'My week', error: null }]);
+    turn(false);
+    expect((await fetch(`${base}${ADDRESS}`)).status).toBe(404);
+    turn(true);
+  });
+
+  it.skipIf(!BROWSER)('in a real browser it never reaches the board key, its storage or an owner action, whatever it does', async () => {
+    const queue = path.join(root, 'q', 'queue.json');
+    const before = fs.readFileSync(queue, 'utf8');
+    const b = await openBrowser();
+    try {
+      await b.open(`${base}/#key=${key}`);
+      await vi.waitUntil(() => b.run("typeof t === 'object' && !!t.data").catch(() => false), { timeout: 20_000, interval: 100 });
+      expect(await b.run("sessionStorage.getItem('queue-board-key')")).toBe(key);
+      await b.run("window.said = []; addEventListener('message', (e) => said.push({ origin: e.origin, data: e.data })); pluginPagePick(['ping/week'])");
+      await vi.waitUntil(() => b.run("!!document.querySelector('.plugin-page-tab')"), { timeout: 10_000, interval: 50 });
+      await b.run("document.querySelector('.plugin-page-tab').click()");
+      const got = await vi.waitUntil(() => b.run('said.find((x) => x.data?.tried)'), { timeout: 20_000, interval: 100 });
+      const { origin, 'ask for tasks': tasks, ...tried } = got.data.tried;
+      expect([got.origin, origin]).toEqual(['null', 'null']);
+      expect(tasks).toContain('"ravenseat":1'); // the one thing it may have
+      expect(Object.keys(tried)).toHaveLength(17);
+      expect(tried).toEqual(Object.fromEntries(Object.keys(tried).map((k) => [k, 'refused'])));
+
+      // After the form and the move to the board's own page: the board stands, with its key, and no board is in the frame.
+      await new Promise((r) => setTimeout(r, 500));
+      expect(await b.run('location.pathname')).toBe('/');
+      expect(await b.run("sessionStorage.getItem('queue-board-key')")).toBe(key);
+      expect(await b.run("(() => { try { return document.querySelector('.plugin-page-frame').contentDocument?.title ?? 'not readable'; } catch { return 'not readable'; } })()")).toBe('not readable');
+      expect(fs.readFileSync(queue, 'utf8')).toBe(before);
+
+      // Opened by its address, with no frame around it, the sandbox still holds.
+      await b.open(`${base}${ADDRESS}`);
+      await vi.waitUntil(() => b.run("document.title === 'week'").catch(() => false), { timeout: 10_000, interval: 50 });
+      expect(await b.run('self.origin')).toBe('null');
+      await expect(b.run('sessionStorage.length')).rejects.toThrow(/SecurityError|sandboxed/);
+    } finally {
+      await b.close();
+    }
+  }, 90_000);
 });
 
 describe('the plugin routes on a running board', () => {

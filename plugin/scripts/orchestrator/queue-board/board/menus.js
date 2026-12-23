@@ -148,6 +148,8 @@ const HELP = [
       '"Look up" reads only the description of a plugin. A dialog then shows where it comes from, when it runs and the ' +
         'powers it wants; its code is fetched after you say yes. Take a power away under Installed. "Test" runs the plugin ' +
         'for real. The tab can be turned off in Settings (Plugins tab); plugins that are on still run.',
+      'A plugin can bring a page of its own. Tick it under Installed to put it in the menu after the built-in tabs, and move ' +
+        'it with "Left" and "Right". The page reads tasks, focus and figures, and can change nothing in the queue.',
     ],
   },
   {

@@ -154,6 +154,7 @@ import { planEditRoutes } from './queue-board/api/planEdits.mjs';
 import { actionRoutes } from './queue-board/api/actions.mjs';
 import { settingRoutes } from './queue-board/api/settings.mjs';
 import { hookRoutes } from './queue-board/api/hooks.mjs';
+import { PAGE_ROUTE } from './queue-board/api/pluginPages.mjs';
 import { powerRoutes } from './queue-board/api/pluginPowers.mjs';
 import { tracksData } from './queue-board/data/tracks.mjs';
 import { stateData } from './queue-board/data/state.mjs';
@@ -588,6 +589,7 @@ const BOARD_SCRIPTS = [
   'securityAudit.js',
   'hooks.js',
   'pluginPanels.js',
+  'pluginPages.js',
   'question.js',
   'decide.js',
   'checks.js',
@@ -920,7 +922,7 @@ const { planCapture, planProposal, planBulk, planUndo, lawyerPackageWrite, planT
 const { action, getCloudPackage, getCloudBundles, getIssues } = actionRoutes(ctx);
 const { updateDismiss, setupRecord, limit, setting, guidance, checks, helper, proposals, proposalsUndo, helperAdd, getChecks, getSettings } =
   settingRoutes(ctx);
-const { getHooks, hooks: hooksWrite, getPlugins, getPluginFile, getPluginLog, plugin, stopPanelsAtExit } = hookRoutes(ctx);
+const { getHooks, hooks: hooksWrite, getPlugins, getPluginFile, getPluginLog, plugin, pluginPage, stopPanelsAtExit } = hookRoutes(ctx);
 stopPanelsAtExit();
 const { pluginPower } = powerRoutes(ctx);
 
@@ -1012,6 +1014,11 @@ const server = http.createServer(async (req, res) => {
             ? { 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'" }
             : {}),
         });
+      }
+      // A plugin's own page, for the sandboxed frame (queue-board/api/pluginPages.mjs): no key, and headers of its own.
+      if (filePath.startsWith(PAGE_ROUTE)) {
+        const page = pluginPage(filePath);
+        return send(res, page.status, page.type, page.body, page.headers);
       }
       // The mascot's phrases: like /logo without a key, but only on a valid Host (checked above). Only text, no numbers
       // from the queue (they are in /api/state behind the key). An invalid file gives the default set and a log line.

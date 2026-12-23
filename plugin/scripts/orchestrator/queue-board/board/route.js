@@ -36,7 +36,7 @@ function drawTabTitle() {
 }
 
 // ---- J2: deep links ----
-const ROUTE_VIEWS = new Set([...VIEWS, 'decisions', 'checks', 'plugins']);
+const ROUTE_VIEWS = new Set([...VIEWS, 'decisions', 'checks', 'plugins', 'page']);
 /** A task id as the queue writes them (letters, digits, dot, dash, underscore); anything else is ignored. */
 const ROUTE_TASK = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
@@ -45,7 +45,8 @@ const ROUTE_CHECKS_SUBS = new Set(['suggestions', 'inplace', 'guards', 'secrets'
 
 /**
  * The view, task and Checks sub-tab in a hash ('#view=flat&task=EX-1', '#view=checks&sub=guards'); unknown values are
- * null, and sub only counts with view=checks. The key is never read here.
+ * null, and sub only counts with view=checks. view=page names an own page of a plugin in `page` ('#view=page&page=ping/week',
+ * board/pluginPages.js), and is no view without one. The key is never read here.
  */
 function readRoute(hash) {
   const p = new URLSearchParams(String(hash ?? '').replace(/^#/, ''));
@@ -53,24 +54,27 @@ function readRoute(hash) {
   const view = p.has('hooks') ? 'plugins' : p.get('view');
   const task = p.get('task');
   const sub = p.get('sub');
+  const page = view === 'page' && PLUGIN_PAGE_ID.test(p.get('page') ?? '') ? p.get('page') : null;
   return {
-    view: ROUTE_VIEWS.has(view) ? view : null,
+    view: ROUTE_VIEWS.has(view) && (view !== 'page' || page) ? view : null,
     task: task && ROUTE_TASK.test(task) ? task : null,
     sub: view === 'checks' && ROUTE_CHECKS_SUBS.has(sub) ? sub : null,
+    ...(page ? { page } : {}),
   };
 }
 
-/** The hash for a view, a task and a Checks sub-tab: only these fields, so the key can never be written back. */
-function routeHash({ view, task, sub }) {
+/** The hash for a view, a task, a Checks sub-tab and an own page: only these fields, so the key can never be written back. */
+function routeHash({ view, task, sub, page }) {
   const parts = [];
   if (view && ROUTE_VIEWS.has(view)) parts.push(`view=${encodeURIComponent(view)}`);
+  if (view === 'page' && PLUGIN_PAGE_ID.test(page ?? '')) parts.push(`page=${page}`);
   if (view === 'checks' && ROUTE_CHECKS_SUBS.has(sub)) parts.push(`sub=${encodeURIComponent(sub)}`);
   if (task && ROUTE_TASK.test(task)) parts.push(`task=${encodeURIComponent(task)}`);
   return parts.length ? `#${parts.join('&')}` : '';
 }
 
 /** Where the board is now, as routeHash takes it. */
-const routeNow = () => ({ view: t.view, task: t.selected, sub: t.view === 'checks' ? t.checks?.sub : null });
+const routeNow = () => ({ view: t.view, task: t.selected, sub: t.view === 'checks' ? t.checks?.sub : null, page: t.pluginPage });
 
 /** False until the first state has applied the link in the address: until then nothing may overwrite it. */
 let routeReady = false;
@@ -98,13 +102,16 @@ function applyRoute(r) {
     if (view && VIEW_FEATURE[view] && !featureOn(VIEW_FEATURE[view])) view = null;
     if (view === 'checks' && $('show-checks')?.hidden) view = null;
     if (view === 'plugins' && !featureOn('plugins')) view = null;
+    if (view === 'page' && !pluginPageLink(r.page)) view = null;
     if (view === 'timeline' && $('show-timeline')?.hidden) view = null;
     // A card alone opens over a queue view, not over Statistics or Cloud.
     if (!view && r.task && ['statistics', 'cloud'].includes(t.view)) view = 'flat';
     // A Checks sub-tab in the link is chosen before the view is drawn (an unknown or absent one leaves the default).
     const sub = view === 'checks' && r.sub && t.checks && r.sub !== t.checks.sub ? r.sub : null;
     if (sub) t.checks.sub = sub;
-    if (view && view !== t.view) {
+    const otherPage = view === 'page' && r.page !== t.pluginPage;
+    if (view === 'page') t.pluginPage = r.page;
+    if (view && (view !== t.view || otherPage)) {
       setView(view);
       draw();
     } else if (sub && t.view === 'checks') draw();

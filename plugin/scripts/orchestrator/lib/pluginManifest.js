@@ -12,7 +12,8 @@
 // (such a plugin cannot be turned on) and any word in `wants`. "*", groups and the time log's own names only watch
 // (lib/pluginEvents.js isWatch, PLUGIN-EVENTS-1): a step that waits for the
 // plugin (before.merge, worktree.created, task.added) must be named in full. In `board`, panels are read here and run by
-// lib/pluginPanels.js (PLUGIN-PANELS-1); a page, or a panel with no name, is shown as needing a newer Ravenseat, never run.
+// lib/pluginPanels.js (PLUGIN-PANELS-1), and pages are served by queue-board/api/pluginPages.mjs (PLUGIN-PAGES-1); a part with
+// no name is shown as needing a newer Ravenseat, never run.
 //
 // WHERE IT MAY POINT: run is [program, script, ...arguments]. The script is a plain relative path in the plugin's own
 // folder; an absolute path, "..", or a link anywhere on the way (the real path must equal the plain one) is refused.
@@ -36,11 +37,12 @@ const MANIFEST_FILE = 'ravenseat-plugin.json';
 /** The plugin folder in the project root (forward slashes on every OS). */
 const PLUGIN_DIR = '.ravenseat/hooks';
 const CATEGORIES = Object.freeze(['notify', 'issues', 'checks', 'setup', 'other']);
-/** The words `needs` may hold in this version. A task that adds a feature adds its word here. events.all: watched events. commands: its own commands. decide: the task order and the number of tracks (lib/pluginDecide.js). panels: its panels on the board (lib/pluginPanels.js). */
-const FEATURES = Object.freeze(['events.all', 'commands', 'decide', 'panels']);
+/** The words `needs` may hold in this version. A task that adds a feature adds its word here. events.all: watched events. commands: its own commands. decide: the task order and the number of tracks (lib/pluginDecide.js). panels: its panels on the board (lib/pluginPanels.js). pages: its own pages on the board (queue-board/api/pluginPages.mjs). */
+const FEATURES = Object.freeze(['events.all', 'commands', 'decide', 'panels', 'pages']);
 const MAX_BYTES = 64 * 1024;
 const TEXT_MAX = 500;
-const PANELS_MAX = 10;
+/** The most panels, and the most pages, one plugin can have. */
+const PARTS_MAX = 10;
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 /** An event name ("after.merge"), a group ("gate.*") or "*". */
@@ -113,33 +115,46 @@ function checkCommands(commands) {
   return bad ? { error: `command ${bad.name}: ${bad.error}` } : { commands: rows.map((c) => ({ ...c, run: [...c.run] })) };
 }
 
-/**
- * board checked: { panels: [{ name, title, run, script }], later } or { error }. later: it holds a page, or a panel written in
- * a way this version does not know (with no name, so the user could not place it).
- */
-function checkBoard(board) {
-  if (board === undefined) return { panels: [], later: false };
-  const [panels, pages] = isObject(board) ? [board.panels ?? [], board.pages ?? []] : [];
-  if (![panels, pages].every((p) => Array.isArray(p) && p.every(isObject))) return { error: 'board must be { "panels": [...], "pages": [...] } with objects in the lists' };
-  const named = panels.filter((p) => p.name !== undefined);
-  if (!named.every((p) => typeof p.name === 'string' && NAME.test(p.name))) return { error: 'the name of a panel must be lower case letters, digits and "-" (at most 40)' };
-  if (named.length > PANELS_MAX) return { error: `board can have at most ${PANELS_MAX} panels` };
+/** The file of a page checked: {} or { error }. One HTML file in the plugin's own folder. */
+function checkPageFile(file) {
+  const good = typeof file === 'string' && /\.html$/i.test(file) && file.split('/').every((p) => SCRIPT_PART.test(p) && p !== '.' && p !== '..');
+  return good ? {} : { error: 'file must be an .html file in the plugin\'s own folder, written as a relative path with "/" (no "..", no absolute path)' };
+}
+
+/** The named parts of one list in board, checked: { rows: [{ name, title, ...read(part) }] } or { error }. */
+function boardList(list, kind, read) {
+  const named = list.filter((p) => p.name !== undefined);
+  if (!named.every((p) => typeof p.name === 'string' && NAME.test(p.name))) return { error: `the name of a ${kind} must be lower case letters, digits and "-" (at most 40)` };
+  if (named.length > PARTS_MAX) return { error: `board can have at most ${PARTS_MAX} ${kind}s` };
   const names = named.map((p) => p.name);
   const twice = names.find((n, i) => names.indexOf(n) !== i);
   if (twice) return { error: `board names ${twice} twice` };
-  const rows = named.map((p) => ({ name: p.name, title: typeof p.title === 'string' ? clean(p.title) : '', run: p.run, ...checkRun(p.run) }));
+  const rows = named.map((p) => ({ name: p.name, title: typeof p.title === 'string' ? clean(p.title) : '', ...read(p) }));
   const bad = rows.find((p) => p.error || !p.title);
-  if (bad) return { error: `panel ${bad.name}: ${bad.error ?? 'it needs a title'}` };
-  return { panels: rows.map((p) => ({ ...p, run: [...p.run] })), later: pages.length > 0 || named.length < panels.length };
+  return bad ? { error: `${kind} ${bad.name}: ${bad.error ?? 'it needs a title'}` } : { rows };
+}
+
+/**
+ * board checked: { panels: [{ name, title, run, script }], pages: [{ name, title, file }], later } or { error }. later: it holds
+ * a part written in a way this version does not know (with no name, so the user could not place it).
+ */
+function checkBoard(board) {
+  if (board === undefined) return { panels: [], pages: [], later: false };
+  const [panels, pages] = isObject(board) ? [board.panels ?? [], board.pages ?? []] : [];
+  if (![panels, pages].every((p) => Array.isArray(p) && p.every(isObject))) return { error: 'board must be { "panels": [...], "pages": [...] } with objects in the lists' };
+  const a = boardList(panels, 'panel', (p) => ({ run: p.run, ...checkRun(p.run) }));
+  const b = boardList(pages, 'page', (p) => ({ file: p.file, ...checkPageFile(p.file) }));
+  if (a.error || b.error) return { error: a.error ?? b.error };
+  return { panels: a.rows.map((p) => ({ ...p, run: [...p.run] })), pages: b.rows, later: a.rows.length < panels.length || b.rows.length < pages.length };
 }
 
 /**
  * One manifest object checked.
  * @param {unknown} m the parsed file
  * @returns {{ plugin: object|null, error: string|null }} plugin: { name, version, title, description, author, homepage,
- *   category, run, script, events, laterEvents, needs, unknownNeeds, timeoutSec, env, canBlock, wants, panels, boardParts, commands }.
+ *   category, run, script, events, laterEvents, needs, unknownNeeds, timeoutSec, env, canBlock, wants, panels, pages, boardParts, commands }.
  *   events: the ones this version delivers, direct and watched; laterEvents: the rest; panels: [{ name, title, run, script }],
- *   run by lib/pluginPanels.js; boardParts: it has board parts this version does not know (never run); commands: [{ name, run, script, help }], run by cli/pluginCommand.mjs
+ *   run by lib/pluginPanels.js; pages: [{ name, title, file }]; boardParts: it has board parts this version does not know (never run); commands: [{ name, run, script, help }], run by cli/pluginCommand.mjs
  */
 function checkManifest(m) {
   const no = (error) => ({ plugin: null, error });
@@ -189,6 +204,7 @@ function checkManifest(m) {
       canBlock: m.canBlock === true,
       wants: wants.wants,
       panels: board.panels,
+      pages: board.pages,
       boardParts: board.later,
       commands: commands.commands,
     },
