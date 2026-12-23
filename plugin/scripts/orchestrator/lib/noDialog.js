@@ -102,7 +102,7 @@ function questionFor(rule) {
  * @param {{ cfg?: object|(() => object), rule?: string, env?: object,
  *   push?: { accepted?: boolean, waitsForWord?: boolean, way?: string|null } }} [o] env: process.env by default. push
  *   (PUSH-WORD-HOLD-1, the push family only): accepted = the owner's push word counts; waitsForWord = it does not and the
- *   model cannot settle that; way = the way on (lib/pushBatch.js readingWay), kept whole after the cut reason.
+ *   model cannot settle that; way = the way on (lib/pushBatch.js pushReadingWay), kept whole after the cut reason.
  */
 function held(decision, reason, { cfg, rule, env = process.env, push = null } = {}) {
   if (decision !== 'ask' || dialogOn(cfg, env)) return { decision, reason };

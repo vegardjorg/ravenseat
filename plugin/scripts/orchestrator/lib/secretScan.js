@@ -553,6 +553,23 @@ function holdCode(result, tip) {
   return `secret ${require('node:crypto').createHash('sha256').update(text).digest('hex').slice(0, 12)}`;
 }
 
+/** One finding as it is shown: file:line, the rule and the commit, never the value. */
+const hitText = (h) => `${h.file}:${h.line} (${h.rule})${h.commit ? ` in ${h.commit}` : ''}`;
+
+/** The most text the full list of one held check may take. A longer one gets no code: a yes covers only what was shown. */
+const HOLD_FOUND_MAX = 6000;
+
+/**
+ * PUSH-WORD-HOLD-1: every finding under holdCode, and why the scan did not finish, on one line; null when that is more
+ * than HOLD_FOUND_MAX. question() names only the first five, and a held reason is cut.
+ */
+function holdFound(result) {
+  const parts = (result?.hits ?? []).map(hitText);
+  if (result?.incomplete) parts.push(`the check did not finish: ${result.incomplete}`);
+  const text = parts.join(', ').replace(/\s+/g, ' ');
+  return text.length <= HOLD_FOUND_MAX ? text : null;
+}
+
 /**
  * Scan the commits in `from..to` one by one (`git log -p --no-merges`), so a secret added and later removed in the
  * range is still found. Returns { hits, scanner, incomplete? }; `incomplete` says what was not scanned (the output over
@@ -560,8 +577,10 @@ function holdCode(result, tip) {
  * The whole scan stops at DEADLINE_MS (or a shorter `deadlineMs`): no call gets more time than is left, and one that
  * would start with none left, or that runs out, makes the scan incomplete ('the scan took too long').
  * `testPrefix` (receive only, secretScan.testPrefix): the test fakes go to `testFakes` instead of `hits` (isTestFake).
- * PUSH-WORD-HOLD-1: maxBytes is the limit of the built-in scan's diff only. A range over it is given to gitleaks (when it
- * is on PATH), which reads the commits itself, so its answer is the whole range and never `incomplete`.
+ * PUSH-WORD-HOLD-1: at a push, maxBytes is the limit of the built-in scan's diff only. A range over it is given to
+ * gitleaks (when it is on PATH), which reads the commits itself, so its answer is the whole range and never `incomplete`.
+ * At receive (testPrefix) a net diff over it too stays "too large", as before: a test fake is known from the diff's own
+ * lines, and without them each one would stop the track.
  * @param {{ cwd: string, from: string, to: string, remote?: string, setup?: { maxBytes?: number, timeoutMs?: number },
  *   deadlineMs?: number, testPrefix?: string, leaksOf?: typeof gitleaks }} o  leaksOf: a test's stand-in for gitleaks
  */
@@ -653,7 +672,7 @@ function question(result) {
       'Push anyway when you have checked.'
     : null;
   if (!hits.length) return unfinished;
-  const shown = hits.slice(0, 5).map((h) => `${h.file}:${h.line} (${h.rule})${h.commit ? ` in ${h.commit}` : ''}`);
+  const shown = hits.slice(0, 5).map(hitText);
   const more = hits.length > 5 ? ` and ${hits.length - 5} more` : '';
   return (
     `Possible secret in what this push sends (${result.scanner} scan): ${shown.join(', ')}${more}. ` +
@@ -665,5 +684,5 @@ function question(result) {
 module.exports = {
   DEADLINE_MS, PATTERNS, addedLines, scanLines, sortLines, matchLine, matchValue, isQuietFile, isEnvFile, isTestPath, isTestFake,
   safeTestPrefix,
-  gitleaksFindings, scanPush, scanRange, holdCode, question,
+  gitleaksFindings, scanPush, scanRange, holdCode, holdFound, question,
 };

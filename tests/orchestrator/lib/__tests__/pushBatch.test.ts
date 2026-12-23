@@ -260,7 +260,8 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     expect(secret?.permissionDecisionReason).toMatch(/config\.ts:1 \(aws-access-key\)/);
     expect(secret?.permissionDecisionReason).not.toMatch(/waits for the owner's own word/);
     const code = /secret [0-9a-f]{12}/.exec(secret?.permissionDecisionReason ?? '')?.[0];
-    row([{ type: 'tool_result', tool_use_id: 't', is_error: true, content: secret?.permissionDecisionReason }]);
+    // The answer is typed after the hold.
+    row([{ type: 'tool_result', tool_use_id: 't', is_error: true, content: `PreToolUse:Bash hook error: ${secret?.permissionDecisionReason}` }], { timestamp: new Date(Date.now() - 90_000).toISOString() });
     says('false alarm');
     const yes = `git push origin main # reading: ${code} / false alarm`;
     const passed = await hook(yes);

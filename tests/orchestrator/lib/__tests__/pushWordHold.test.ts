@@ -42,11 +42,14 @@ const owner = (text: string, minutesAgo = 5, extra: object = {}) => ({
   type: 'user', origin: { kind: 'human' }, uuid: `u-${++n}`, timestamp: at(minutesAgo), message: { role: 'user', content: text }, ...extra,
 });
 const queueRow = (operation: string, minutesAgo = 1, extra: object = {}) => ({ type: 'queue-operation', operation, timestamp: at(minutesAgo), ...extra });
-const midTurn = (text: string, minutesAgo = 1) => ({
-  type: 'attachment', uuid: `q-${++n}`, timestamp: at(minutesAgo), attachment: { type: 'queued_command', prompt: text, origin: { kind: 'human' } },
+/** A message the owner typed `typed` minutes ago, while the session worked, and that came in a moment ago. */
+const midTurn = (text: string, typed: number | null = 1) => ({
+  type: 'attachment', uuid: `q-${++n}`, timestamp: at(0.1), attachment: { type: 'queued_command', prompt: text, origin: { kind: 'human' }, ...(typed === null ? {} : { timestamp: at(typed) }) },
 });
-/** The guard's deny as Claude Code writes it back: a tool result of the main session. */
-const toolResult = (text: string) => ({ type: 'user', uuid: `t-${++n}`, timestamp: at(3), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'x', is_error: true, content: text }] } });
+/** The guard's deny as Claude Code writes it back: a refused tool call's result in the main session, 3 minutes ago. */
+const toolResult = (text: string, extra: object = {}, row: object = {}) => ({
+  type: 'user', uuid: `t-${++n}`, timestamp: at(3), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'x', is_error: true, content: text, ...extra }] }, ...row,
+});
 
 /** A chat with its transcript, and the push guard's final answer (dialogs off) for a push in it. */
 function chat(...rows: object[]) {
@@ -55,12 +58,12 @@ function chat(...rows: object[]) {
   const transcript = path.join(dir, 'session.jsonl');
   const add = (...more: object[]) => fs.appendFileSync(transcript, more.map((r) => `${JSON.stringify(r)}\n`).join(''));
   add(...rows);
-  const push = async (command: string, o: { tip?: string; scan?: Scan; agent?: object; mode?: string; batch?: string | null } = {}) => {
+  const push = async (command: string, o: { tip?: string; scan?: Scan; agent?: object; mode?: string; batch?: string | null; dialog?: boolean; proof?: boolean } = {}) => {
     const hook = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const HK = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js').clientFor().hooks;
     const git = (_cwd: string, args: string[]) => (args.includes('--abbrev-ref') ? 'main' : args[0] === 'rev-parse' ? (o.tip ?? TIP1) : null);
-    const k = { baseBranch: 'main', branchPrefix: 'queue/', remote: 'origin', root: dir, push: { mode: o.mode ?? 'owner' } };
+    const k = { baseBranch: 'main', branchPrefix: 'queue/', remote: 'origin', root: dir, approvals: { dialog: o.dialog === true }, push: { mode: o.mode ?? 'owner', ...(o.proof ? { ciProof: true, ciProofWorkflows: ['ci'] } : {}) } };
     const p = HK.read({ tool_name: 'Bash', tool_input: { command }, cwd: dir, session_id: 's', transcript_path: transcript, ...o.agent });
     const r = hook.decideShell(p, {
       k,
@@ -86,10 +89,10 @@ function chat(...rows: object[]) {
     return { decision, reason: String(reason ?? ''), note: String(r.note ?? '') };
   };
   /** A held push whose deny comes back into the chat, as it does in a session. */
-  const heldPush = async (command: string, o: Parameters<typeof push>[1] = {}) => {
+  const heldPush = async (command: string, o: Parameters<typeof push>[1] = {}, row: object = {}) => {
     const r = await push(command, o);
     expect(r.decision).toBe('deny');
-    add(toolResult(r.reason));
+    add(toolResult(`PreToolUse:Bash hook error: ${r.reason}`, {}, row));
     return r;
   };
   const marks = () => (fs.existsSync(path.join(dir, PB.CHAT_WORD_MARK_DIR)) ? fs.readdirSync(path.join(dir, PB.CHAT_WORD_MARK_DIR)).filter((f) => f.startsWith('push-chat-')) : []);
@@ -136,7 +139,7 @@ describe('the owner push word after newer owner lines', () => {
     for (const rows of [[queueRow('enqueue')], [queueRow('enqueue'), queueRow('remove')], [queueRow('enqueue'), queueRow('popAll')], [queueRow('enqueue', 1, { content: 'stop' })]]) {
       const c = chat(owner('push', 20), owner('status', 9), ...rows);
       const r = await c.push(`${PUSH} # reading: status / stop / message`);
-      expect(r, JSON.stringify(rows)).toMatchObject({ decision: 'deny', reason: expect.stringContaining('has not read yet') });
+      expect(r, JSON.stringify(rows)).toMatchObject({ decision: 'deny', reason: expect.stringContaining('is on its way into this chat') });
     }
     // Once it is in, it is a line like any other.
     const c = chat(owner('push', 20), queueRow('enqueue', 2), queueRow('remove', 1), midTurn('how far', 2));
@@ -144,6 +147,24 @@ describe('the owner push word after newer owner lines', () => {
     // Claude Code's own queued messages never count.
     const own = chat(owner('push', 20), queueRow('enqueue', 2, { content: '<task-notification>done</task-notification>' }), queueRow('dequeue', 1));
     expect((await own.push(PUSH)).decision).toBeUndefined();
+  });
+  it('a message still in the input queue is a plain "read it" line, never a question or a dialog, with approvals.dialog off and on', async () => {
+    for (const dialog of [false, true]) {
+      const c = chat(owner('push', 20), owner('status', 9), queueRow('enqueue', 1));
+      const r = await c.push(PUSH, { dialog });
+      expect(r.decision, String(dialog)).toBe('deny');
+      expect(r.reason).toMatch(/^push-guard: A message from the owner is on its way into this chat .* # reading: status \/ <that message in plain words>$/);
+      expect(r.reason).not.toMatch(/\?|Held|waits for the owner's own word|did not count/);
+      // Read and named, the same push goes through.
+      c.add(queueRow('remove', 0.2), midTurn('and the docs', 1));
+      expect(await c.push(`${PUSH} # reading: status / and the docs`, { dialog })).toMatchObject({ decision: undefined, reason: '' });
+      // The batch/ proof push says the same.
+      const b = chat(owner('push', 20), queueRow('enqueue', 1));
+      const deny = PB.proofWordCheck({ cfg: { push: { mode: 'owner' }, approvals: { dialog } }, transcript: b.transcript, folder: b.dir }).deny;
+      expect(deny).toMatch(/Nothing was pushed\. A message from the owner is on its way into this chat .*# reading: <that message in plain words>$/);
+    }
+    // No word to wait for: the line names the missing word, as before.
+    expect((await chat(owner('hello', 20), queueRow('enqueue', 1)).push(PUSH)).reason).toContain('waits for the owner\'s own word "push"');
   });
   it('a line the guard cannot tell from an agent\'s is never covered; one with no words is named by a code', async () => {
     const blind = chat(owner('push', 20), owner('[Subagent hand-back] go on', 9));
@@ -157,23 +178,29 @@ describe('the owner push word after newer owner lines', () => {
     const long = 'can you tell me how far the whole thing has come and whether it is still going well or do we need another day';
     const c = chat(owner('push', 60), owner('stop', 55), ...Array.from({ length: 30 }, (_, i) => owner(`status ${i}`, 50 - i)), owner(long, 9));
     const r = await c.heldPush(PUSH);
-    expect(readingIn(r.reason)).toMatch(/^# reading: stop \/ status 0 \/ status 1 \/ .* \/ status 29 \/ can you tell me how far the whole thing has come and whether it is still going w\.\.\.$/);
+    expect(readingIn(r.reason)).toMatch(/^# reading: stop \/ status 0 \/ status 1 \/ .* \/ status 29 \/ can you tell me how far the whole thing has come and whether it is still going w \.\.\. [0-9a-f]{6}$/);
     expect((await c.push(`${PUSH} ${readingIn(r.reason).replace('stop / ', '')}`)).decision).toBe('deny');
     const d = chat(owner('push', 60), owner(long, 9));
     expect((await d.push(`${PUSH} ${readingIn((await d.heldPush(PUSH)).reason)}`)).decision).toBeUndefined();
-    expect(PB.readingCovers(long, [{ key: 'k', text: long }])).toBe(true);
-    expect(PB.readingCovers('can you tell me', [{ key: 'k', text: long }])).toBe(false);
+    expect(PB.pushReadingCovers(long, [{ key: 'k', text: long }])).toBe(true);
+    expect(PB.pushReadingCovers('can you tell me', [{ key: 'k', text: long }])).toBe(false);
+    // A second long line with the same first words, and a stop at its end, is another item.
+    const e = chat(owner('push', 60), owner(long, 9), owner(`${long}, if not then stop it`, 2));
+    const both = readingIn((await e.push(PUSH)).reason).replace('# reading: ', '').split(' / ');
+    expect(new Set(both).size).toBe(2);
+    expect((await e.push(`${PUSH} # reading: ${both[0]}`)).decision).toBe('deny');
+    expect((await e.push(`${PUSH} # reading: ${both[0]} / ${long.slice(0, 90)}`)).decision).toBe('deny');
   });
   it('the reading is read only from a push alone on its line, before any quote, operator or escape', () => {
-    expect(PB.readingOf(`${PUSH} # reading: ok`)).toEqual({ push: PUSH, reading: 'ok' });
-    expect(PB.readingOf(`  git -C sub push origin main # reading: a / b  `)).toEqual({ push: 'git -C sub push origin main', reading: 'a / b' });
+    expect(PB.pushReadingOf(`${PUSH} # reading: ok`)).toEqual({ push: PUSH, reading: 'ok' });
+    expect(PB.pushReadingOf(`  git -C sub push origin main # reading: a / b  `)).toEqual({ push: 'git -C sub push origin main', reading: 'a / b' });
     const [open, close, hard] = ['“', '”', ' ']; // PowerShell reads curly quotes as quotes; Bash reads a hard space as a letter
     for (const bad of [
       PUSH, `${PUSH} # reading:`, `echo "x # reading: ok"`, `${PUSH} && ls # reading: ok`, `${PUSH} "x" # reading: ok`, `${PUSH}# reading: ok`,
       `${PUSH} # reading: ok\nls`, `git status # reading: ok`, `${PUSH} \\# reading: ok`, `${PUSH} ${open} # reading: x${close} ; ls`, `${PUSH}${hard}# reading: x; ls`,
       `${PUSH} \` # reading: ok`, `${PUSH} $x # reading: ok`, `${PUSH} (ls) # reading: ok`,
     ])
-      expect(PB.readingOf(bad), bad).toBeNull();
+      expect(PB.pushReadingOf(bad), bad).toBeNull();
   });
   it('a reading changes nothing for a force push or another branch', async () => {
     const c = chat(owner('push', 20), owner('status', 9));
@@ -268,8 +295,88 @@ describe('a held secret check and the owner\'s yes', () => {
     const r = await none.push(`${PUSH} # reading: ${code} / false alarm`, { scan: FOUND });
     expect(r).toMatchObject({ decision: 'deny', reason: expect.stringContaining('waits for the owner\'s own word "push"') });
   });
+  it('every finding under the code is named, however many; with too many to show there is no code to answer', async () => {
+    const hits = (count: number) => Array.from({ length: count }, (_, i) => ({ ...FINDING, file: `src/part${i}.ts` }));
+    const c = chat(owner('push', 20));
+    const r = await c.heldPush(PUSH, { scan: { ...FOUND, hits: hits(40), incomplete: 'the scan took too long' } });
+    for (const h of hits(40)) expect(r.reason).toContain(`${h.file}:2 (generic-secret) in aaaaaaa`);
+    expect(r.reason).toContain('the check did not finish: the scan took too long');
+    // The yes to five findings does not cover a sixth, and the new hold names it.
+    const d = chat(owner('push', 20));
+    const five = { ...FOUND, hits: hits(5) };
+    const yes = `${PUSH} ${readingIn((await d.heldPush(PUSH, { scan: five })).reason).replace('<their answer in plain words>', 'false alarm')}`;
+    d.add(owner('false alarm', 1));
+    expect((await d.push(yes, { scan: { ...five, hits: [...five.hits, OTHER] } })).reason).toContain('src/other.ts:7 (jwt) in aaaaaaa');
+    const passed = await d.push(yes, { scan: five });
+    expect(passed.decision).toBeUndefined();
+    for (const h of five.hits) expect(passed.note).toContain(h.file);
+    const many = await chat(owner('push', 20)).push(PUSH, { scan: { ...FOUND, hits: hits(400) } });
+    expect(many).toMatchObject({ decision: 'deny', reason: expect.stringContaining('found more than can be shown here') });
+    expect(many.reason).not.toMatch(/secret [0-9a-f]{12}|# reading:/);
+  });
+  it('an answer counts only when the owner typed it after the hold; a missing time does not count', async () => {
+    const code = holdCode(FOUND, TIP1);
+    const yes = `${PUSH} # reading: ${code} / ok go on`;
+    const tryWith = async (rows: object[], hold: object = {}) => {
+      const c = chat(owner('push', 20));
+      await c.heldPush(PUSH, { scan: FOUND }, hold);
+      c.add(...rows);
+      return (await c.push(yes, { scan: FOUND })).decision;
+    };
+    // The hold is 3 minutes old. Typed before it and delivered after it: no answer to it.
+    expect(await tryWith([midTurn('ok go on', 4)])).toBe('deny');
+    expect(await tryWith([midTurn('ok go on', null)])).toBe('deny');
+    expect(await tryWith([queueRow('enqueue', 4), queueRow('dequeue', 1), owner('ok go on', 0.5)])).toBe('deny');
+    expect(await tryWith([owner('ok go on', 1, { timestamp: undefined })])).toBe('deny');
+    expect(await tryWith([owner('ok go on', 1)], { timestamp: undefined })).toBe('deny');
+    // Typed after it: counts, also while the session worked.
+    expect(await tryWith([midTurn('ok go on', 2)])).toBeUndefined();
+    expect(await tryWith([queueRow('enqueue', 2), queueRow('dequeue', 1), owner('ok go on', 0.5)])).toBeUndefined();
+    // The line from before must still be named, and only the answer is given as the answer.
+    const c = chat(owner('push', 20));
+    await c.heldPush(PUSH, { scan: FOUND });
+    c.add(midTurn('how far', 4), owner('false alarm', 1));
+    expect((await c.push(`${PUSH} # reading: ${code} / false alarm`, { scan: FOUND })).decision).toBe('deny');
+    expect((await c.push(`${PUSH} # reading: ${code} / how far / false alarm`, { scan: FOUND })).note).toContain('after that hold: false alarm.');
+  });
+  it('the hold starts at the guard\'s own deny, not at a file or a report that quotes the code', async () => {
+    const code = holdCode(FOUND, TIP1);
+    const yes = `${PUSH} # reading: ${code} / false alarm`;
+    for (const row of [toolResult(`push-guard: ${code}`, { is_error: false }), toolResult(`1 push-guard: ${code}`), toolResult(`the report says ${code}`)]) {
+      const c = chat(owner('push', 20), row, owner('false alarm', 1));
+      expect((await c.push(yes, { scan: FOUND })).decision, JSON.stringify(row)).toBe('deny');
+    }
+  });
+  it('the push word, a status question, a secret hold, the yes: each held line gives the whole comment, for main and batch/', async () => {
+    for (const [command, o] of [[PUSH, {}], ['git push origin batch/b1', { proof: true }]] as const) {
+      const c = chat(owner('push', 20), owner('How is it going?', 9));
+      const one = readingIn((await c.heldPush(command, { ...o })).reason);
+      expect(one, command).toBe('# reading: how is it going');
+      const two = readingIn((await c.heldPush(`${command} ${one}`, { ...o, scan: FOUND })).reason);
+      expect(two, command).toBe(`# reading: ${holdCode(FOUND, TIP1)} / how is it going / <their answer in plain words>`);
+      c.add(owner('false alarm', 1));
+      // The yes alone leaves the status question out: the held line gives all of it again.
+      const three = readingIn((await c.push(`${command} # reading: ${holdCode(FOUND, TIP1)} / false alarm`, { ...o, scan: FOUND })).reason);
+      for (const item of [holdCode(FOUND, TIP1), 'how is it going', 'false alarm']) expect(three, command).toContain(item);
+      const on = await c.push(`${command} ${three}`, { ...o, scan: FOUND });
+      expect(on.decision, `${command} ${on.reason}`).toBeUndefined();
+    }
+  });
+  it('a held secret check with an owner message still in the queue: no code before its findings, and no question once it is answered', async () => {
+    const code = holdCode(FOUND, TIP1);
+    const c = chat(owner('push', 20), queueRow('enqueue', 4));
+    expect((await c.push(PUSH, { scan: FOUND })).reason).not.toContain(code);
+    const d = chat(owner('push', 20));
+    await d.heldPush(PUSH, { scan: FOUND });
+    d.add(owner('false alarm', 2), queueRow('enqueue', 1));
+    for (const dialog of [false, true]) {
+      const r = await d.push(`${PUSH} # reading: ${code} / false alarm`, { scan: FOUND, dialog });
+      expect(r).toMatchObject({ decision: 'deny', reason: expect.stringContaining('is on its way into this chat') });
+      expect(readingIn(r.reason)).toBe(`# reading: ${code} / false alarm / <that message in plain words>`);
+    }
+  });
   it('an unreadable transcript, or a tip git cannot name, keeps the hold', () => {
-    expect(PB.secretYesCheck({ transcript: path.join(os.tmpdir(), 'no-such-chat.jsonl'), code: 'secret x', reading: 'secret x' })).toEqual({ ok: false, reading: null });
+    expect(PB.secretYesCheck({ transcript: path.join(os.tmpdir(), 'no-such-chat.jsonl'), code: 'secret x', reading: 'secret x' })).toEqual({ ok: false, named: null, answered: false });
     expect(PB.secretYesCheck({ transcript: null, code: 'secret x', reading: 'secret x' }).ok).toBe(false);
   });
 });

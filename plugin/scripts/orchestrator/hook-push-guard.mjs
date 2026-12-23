@@ -466,11 +466,13 @@ export function ownerPushQuestion(cwd, k, chat = {}, readGit = git) {
   const word = PB.chatWordCheck({ cfg: k, transcript: chat.transcript ?? null, folder, tip, timeLog, cli, reading: chat.reading ?? null });
   // PUSH-CHAT-2 (cicd-RV89): no intent sentence here, on purpose: the word did not count, so this push is asked as
   // before and nothing is recorded; only a counted word's line (pushBatch.js chatWordLine) carries the intent sentence.
-  // PUSH-WORD-HOLD-1: `held` gets the reading that would let the word count (null: the push waits for a new word).
+  // PUSH-WORD-HOLD-1: `held` gets what would let the word count ({ reading, waiting }; a null reading: only a new word),
+  // `named` the owner lines after it that this push named as read.
   if (!word.skip) {
-    chat.held?.(word.reading ?? null);
+    chat.held?.({ reading: word.reading ?? null, waiting: word.waiting === true });
     return `${question} (Your chat "push" did not count: ${word.why}.)`;
   }
+  if (word.read) chat.named?.(word.read);
   // Fix round 3: with no way to record the use, the question stays (fail closed).
   if (typeof chat.said !== 'function') return question;
   chat.said(word.line, word.commit, `${question} (Your chat "push" did not count: its use could not be recorded.)`);
@@ -502,20 +504,28 @@ function proofOn(k) {
 /**
  * PUSH-WORD-HOLD-1: a secret question the owner has answered in the chat (lib/pushBatch.js secretYesCheck: this exact tip
  * and these exact findings) is null, and `chat.passed` gets the line that says so; else the question stands and
- * `chat.held` gets its code and the reading that would pass it. No `chat` (a subagent), or anything unread: the question.
+ * `chat.held` gets its code, all it found and what the reading must name (lib/pushBatch.js pushReadingWay). Findings too
+ * many to show get no code, so no yes covers one the owner was not shown. No `chat` (a subagent), or anything unread: the
+ * question.
  */
 function answeredSecret(cwd, question, result, source, chat, readGit) {
   if (!question || !chat) return question;
   try {
     const tip = readGit(cwd, ['rev-parse', '-q', '--verify', `${source}^{commit}`]);
     if (!tip) return question;
-    const code = require('./lib/secretScan.js').holdCode(result, tip);
-    const yes = require('./lib/pushBatch.js').secretYesCheck({ transcript: chat.transcript ?? null, code, reading: chat.reading ?? null });
-    if (!yes.ok) {
-      chat.held?.({ code, reading: yes.reading });
+    const SS = require('./lib/secretScan.js');
+    const found = SS.holdFound(result);
+    if (found === null) {
+      chat.held?.({ code: null, found: null, named: null, answered: false });
       return question;
     }
-    chat.passed?.(`The secret check held commit ${tip.slice(0, 7)} (${code}), and this push goes on by the owner's own chat line after that hold: ${yes.said}. What it had found: ${question}`);
+    const code = SS.holdCode(result, tip);
+    const yes = require('./lib/pushBatch.js').secretYesCheck({ transcript: chat.transcript ?? null, code, reading: chat.reading ?? null });
+    if (!yes.ok) {
+      chat.held?.({ code, found, named: yes.named, answered: yes.answered, waiting: yes.waiting === true });
+      return question;
+    }
+    chat.passed?.(`The secret check held commit ${tip.slice(0, 7)} (${code}), and this push goes on by the owner's own chat line after that hold: ${yes.said}. What it had found: ${found}.`, yes.named);
     return null;
   } catch {
     return question; // error-ignored: the yes could not be read, so the question stands (fail closed)
@@ -995,12 +1005,13 @@ export function decideShell(p, ctx = {}) {
   let chatLine = null;
   let chatCommit = null;
   let chatQuestion = null;
-  // PUSH-WORD-HOLD-1: the main session's own reading of the owner's chat lines, on the push line itself, and what is held:
-  // the word (undefined: not asked, null: a new word is needed, a text: the reading that lets it count) and the secret
-  // checks. passed: the lines for the secret checks the owner answered.
-  const read = mainSession && command.includes('reading:') ? require('./lib/pushBatch.js').readingOf(command) : null;
+  // PUSH-WORD-HOLD-1: the main session's own reading of the owner's chat lines, on the push line itself; what is held: the
+  // word ({ reading, waiting }, null: not held) and the secret checks; and what passed: the owner lines named, and the
+  // printed lines for the secret checks the owner answered.
+  const read = mainSession && command.includes('reading:') ? require('./lib/pushBatch.js').pushReadingOf(command) : null;
   const reading = read?.reading ?? null;
-  let wordHeld;
+  let wordHeld = null;
+  const named = [];
   const secretsHeld = [];
   const secretsPassed = new Set();
   const secretChat = () =>
@@ -1011,10 +1022,13 @@ export function decideShell(p, ctx = {}) {
           held: (s) => {
             if (!secretsHeld.some((x) => x.code === s.code)) secretsHeld.push(s);
           },
-          passed: (line) => secretsPassed.add(line),
+          passed: (line, lines) => {
+            secretsPassed.add(line);
+            named.push(lines);
+          },
         }
       : null;
-  // The rules judge the push without its reading comment (readingOf: nothing in it can run), or its words count as refs.
+  // The rules judge the push without its reading comment (pushReadingOf: nothing in it can run), or its words count as refs.
   let answer = assess(read?.push ?? command, {
     get branch() {
       const branch = branchOf();
@@ -1044,6 +1058,7 @@ export function decideShell(p, ctx = {}) {
           }
           const timeLog = require('./lib/queueConfig.js').timeLog(process.env, k);
           const w = require('./lib/pushBatch.js').proofWordCheck({ cfg: k, transcript: p.transcript ?? null, folder, timeLog, cli: require('./lib/projectRoot.js').cliCommand(), reading });
+          if (w.read) named.push(w.read);
           if (!w.deny && w.line && !chatLine) {
             chatLine = w.line;
             chatCommit = w.commit;
@@ -1108,8 +1123,8 @@ export function decideShell(p, ctx = {}) {
     // PUSH-CHAT-1: the owner's chat word may stand in for the owner-mode question; its line goes out with the answer.
     ownerPushQuestion: mainSession
       ? () => {
-          const asked = Q.ownerPushQuestion(cwd, k, { transcript: p.transcript, reading, held: (r) => (wordHeld = r), folderOf: () => c.dataFolder(), said: (line, commit, question) => ((chatLine = line), (chatCommit = commit), (chatQuestion = question)) });
-          if (asked && wordHeld === undefined) wordHeld = null; // push.chatWord off: only a new answer settles it
+          const asked = Q.ownerPushQuestion(cwd, k, { transcript: p.transcript, reading, held: (h) => (wordHeld = h), named: (lines) => named.push(lines), folderOf: () => c.dataFolder(), said: (line, commit, question) => ((chatLine = line), (chatCommit = commit), (chatQuestion = question)) });
+          if (asked) wordHeld ??= { reading: null, waiting: false }; // push.chatWord off: only a new answer settles it
           return asked;
         }
       : undefined,
@@ -1142,6 +1157,17 @@ export function decideShell(p, ctx = {}) {
   }
   if (secretsPassed.size && !refused && (!answer || answer.decision === 'allow')) note = [note, ...secretsPassed].filter(Boolean).join(' ');
   if (!answer) return quiet();
+  // PUSH-WORD-HOLD-1: what the held line says instead of "wait for the word" (lib/noDialog.js held). An owner message
+  // still in the input queue is for this session to read, never a question or a dialog for the owner, whatever
+  // approvals.dialog says: one plain line, and the same push again. What else would ask comes up then.
+  const waiting = wordHeld?.waiting === true || secretsHeld.some((s) => s.waiting);
+  const held = wordHeld !== null || secretsHeld.length > 0;
+  const push = {
+    accepted: chatLine != null,
+    waitsForWord: wordHeld !== null && !wordHeld.reading,
+    way: held ? require('./lib/pushBatch.js').pushReadingWay({ word: wordHeld?.reading ?? null, named: named.filter(Boolean).join(' / '), said: reading, waiting, secrets: secretsHeld }) : null,
+  };
+  if (waiting && answer.decision === 'ask') return { ...out('deny', `push-guard: ${push.way}`, 'push-questions', 'push'), push };
   // An approval ask (lib/approvalAsk.js) is a deny in dontAsk and bypassPermissions, where no one sees the dialog.
   // Away mode (AUTO-2, lib/awayMode.js): while the owner is away a main-session ask of any kind is a deny, and the
   // exact line is queued as owner question ask-<n>, so no dialog ever waits on an empty chair.
@@ -1160,12 +1186,6 @@ export function decideShell(p, ctx = {}) {
         })
       : null;
   const final = require('./lib/approvalAsk.js').forMode(answer, p.permissionMode, { away });
-  // PUSH-WORD-HOLD-1: what the held line says instead of "wait for the word" (lib/noDialog.js held).
-  const push = {
-    accepted: chatLine != null,
-    waitsForWord: wordHeld === null,
-    way: wordHeld || secretsHeld.length ? require('./lib/pushBatch.js').readingWay({ word: wordHeld ?? null, secrets: secretsHeld }) : null,
-  };
   // forMode already made it a deny (a mode with no dialog, or away): held() leaves a deny alone, so the way on goes here.
   const reason = push.way && answer.decision === 'ask' && final.decision === 'deny' ? `${final.reason} ${push.way}` : final.reason;
   return { ...out(final.decision, `push-guard: ${reason}`, final.rule ?? 'other', 'push', final.package ?? null), push };
