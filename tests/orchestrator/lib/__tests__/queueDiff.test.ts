@@ -373,6 +373,46 @@ describe('the reader gives queue events', () => {
     expect(p.sent.map((s: Any) => s.batch.events.length)).toEqual([200, 50]);
   });
 
+  /** The queue with these tasks running, and one look after `ms`. */
+  const step = async (p: Any, pump: Any, ms: number, ...running: string[]) => {
+    p.now += ms;
+    p.write(queueOf({ tasks: ['A-1', 'A-2', 'A-3'].map((id) => task(id, running.includes(id) ? { status: 'running' } : {})) }));
+    pump.tick();
+    await new Promise((r) => setImmediate(r));
+  };
+
+  it('killed during a batch while changes from two looks waited: what was sent comes again with the same ids', async () => {
+    const p = project({ all: ['*'] }, queueOf({ tasks: [task('A-1'), task('A-2'), task('A-3')] }));
+    const pump = p.pump();
+    await p.look(pump);
+    await step(p, pump, 2_000, 'A-1'); // sent at once; the next batch waits 5 seconds
+    p.answer = () => new Promise(() => {}); // the kill: no answer ever comes
+    await step(p, pump, 2_000, 'A-1', 'A-2');
+    await step(p, pump, 4_000, 'A-1', 'A-2', 'A-3');
+    const killed = p.sent.at(-1).batch.events;
+    expect(p.sent).toHaveLength(2);
+    p.sent = [];
+    p.answer = () => OK;
+    await p.look(p.pump(), 3);
+    expect(p.got('all')).toEqual([['task.status-changed', 'A-2'], ['task.status-changed', 'A-3']]);
+    const again = p.events('all').map((e: Any) => e.id);
+    for (const e of killed) expect(again, e.task).toContain(e.id);
+    expect(short(killed)).toEqual([['task.status-changed', 'A-2']]);
+  });
+
+  it('a batch that ended where the look changed is followed by the next one at the next look, so changes do not pile up', async () => {
+    const p = project({ all: ['*'] }, queueOf({ tasks: [task('A-1'), task('A-2'), task('A-3')] }));
+    const pump = p.pump();
+    await p.look(pump);
+    await step(p, pump, 2_000, 'A-1');
+    await step(p, pump, 2_000, 'A-1', 'A-2');
+    await step(p, pump, 4_000, 'A-1', 'A-2', 'A-3');
+    p.now += 2_000;
+    pump.tick();
+    await pump.settle();
+    expect(p.sent.map((s: Any) => short(s.batch.events))).toEqual(['A-1', 'A-2', 'A-3'].map((id) => [['task.status-changed', id]]));
+  });
+
   it('a batch that keeps failing is left out, and the next change still comes', async () => {
     const p = project({ all: ['*'] });
     const pump = p.pump();

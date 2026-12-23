@@ -442,14 +442,14 @@ function makePump({ root, folder, log, hooks, runOne = null, now = Date.now }) {
     const copy = readCopy(folder, watcher.name, s.from);
     // pos and copy: what the plugin has got; read and copyRead: what is in its waiting list.
     // gone: turned off, or given a new start by enable; it is loaded again when its run has ended.
-    const p = { watcher, ...s, copy, savedCopy: copy, read: s.pos, copyRead: copy, waiting: [], over: 0, batch: null, tries: 0, sentAt: -Infinity, retryAt: 0, running: false, stop: null, gone: false, fresh: true, unsaved: false, savedAt: now() };
+    const p = { watcher, ...s, copy, savedCopy: copy, read: s.pos, copyRead: copy, waiting: [], over: 0, cut: false, batch: null, tries: 0, sentAt: -Infinity, retryAt: 0, running: false, stop: null, gone: false, fresh: true, unsaved: false, savedAt: now() };
     save(p);
     return p;
   };
 
-  /** pos and copy: where the plugin is when it has got the event. */
-  const wait = (p, event, pos, copy) => {
-    p.waiting.push({ event, pos, copy });
+  /** pos and copy: where the plugin is when it has got the event. look: the copy a queue event was found against. */
+  const wait = (p, event, pos, copy, look = null) => {
+    p.waiting.push({ event, pos, copy, look });
     if (p.waiting.length > WAIT_MAX) {
       p.waiting.shift();
       p.over += 1;
@@ -487,7 +487,7 @@ function makePump({ root, folder, log, hooks, runOne = null, now = Date.now }) {
       const { events, copy } = QD.diff(p.copyRead, queue, now());
       const mine = events.filter((e) => PE.takes(p.watcher.watch, e.name));
       // Only the last event of a look moves the copy: a kill between two batches gives the look's events again.
-      mine.forEach((e, i) => wait(p, e, p.read, i === mine.length - 1 ? copy : p.copyRead));
+      mine.forEach((e, i) => wait(p, e, p.read, i === mine.length - 1 ? copy : p.copyRead, p.copyRead));
       const first = p.copyRead === null;
       p.copyRead = copy;
       if (first) {
@@ -505,11 +505,23 @@ function makePump({ root, folder, log, hooks, runOne = null, now = Date.now }) {
     p.unsaved = true;
   };
 
-  /** The next batch: from the front, all with the same via. */
+  /**
+   * The next batch: from the front, all with the same via, and with queue events of one look only. Their ids start with the
+   * copy they were found against, and after a kill they are found against the saved one: with events of a later look in the
+   * batch, those would come again under another id. cut: the next look's events wait, so the next batch needs no pause.
+   */
   const take = (p) => {
     const via = p.waiting[0].event.via.join(',');
-    let n = 1;
-    while (n < p.waiting.length && n < BATCH_MAX && p.waiting[n].event.via.join(',') === via) n += 1;
+    let look = null;
+    let n = 0;
+    p.cut = false;
+    for (const x of p.waiting) {
+      if (n === BATCH_MAX || x.event.via.join(',') !== via) break;
+      p.cut = Boolean(look && x.look && x.look !== look);
+      if (p.cut) break;
+      look ??= x.look;
+      n += 1;
+    }
     const items = p.waiting.splice(0, n);
     return { items, via, skipped: p.skipped, over: p.over };
   };
@@ -551,7 +563,7 @@ function makePump({ root, folder, log, hooks, runOne = null, now = Date.now }) {
   const offer = (p) => {
     if (p.running || now() < p.retryAt) return;
     if (!p.batch) {
-      if (!p.waiting.length || (p.waiting.length < BATCH_MAX && now() - p.sentAt < BATCH_MS)) return;
+      if (!p.waiting.length || (!p.cut && p.waiting.length < BATCH_MAX && now() - p.sentAt < BATCH_MS)) return;
       p.batch = take(p);
     }
     p.running = true;
