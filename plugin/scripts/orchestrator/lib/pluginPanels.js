@@ -118,7 +118,7 @@ function readAnswer(stdout, mask = String) {
  */
 const watched = (argv) => ({
   argv: [process.execPath, __filename, String(process.pid), ...argv],
-  spawn: (file, args, o) => require('node:child_process').spawn(file, args, { ...o, detached: true }),
+  spawn: (file, args, o) => require('node:child_process').spawn(file, args, require('./hideWindows.cjs').hiddenStart({ ...o, detached: true })),
 });
 
 /**
