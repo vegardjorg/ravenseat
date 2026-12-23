@@ -627,7 +627,9 @@ function heldLine({ commits, base, cfg = {} }) {
 //     ("push on green", "ingen push", "push in 2 days") is the orchestrator model's call before it runs the push;
 //   - for a word not used yet: no newer owner line came after it, or the push line names each one as read
 //     (PUSH-WORD-HOLD-1, pushReadingOf). A row the reader cannot tell from a hand-back (BLIND) always asks; one still
-//     waiting in the input queue holds the push until it is read, with no question to the owner; loop prompts and messages Claude Code queues itself are no owner lines;
+//     waiting in the input queue holds the push until it is read, with no question to the owner, or until it is over 10
+//     minutes old and a later owner message has come in (PUSH-WAIT-STALE-1: its queue row was lost); loop prompts and
+//     messages Claude Code queues itself are no owner lines;
 //   - it is under 24 hours old (the outer limit: owner 16.12, it stays valid across long test runs);
 //   - it is not spent: from its first push it also covers the re-pushes (the CI fixes) while CI on a tip it pushed is
 //     red or pending, and it is spent once CI is green there (lib/ciWatch.js chatWordCi; acceptance 2 as written,
@@ -854,6 +856,7 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null, now = Date.now()
   };
   const take = (e, line, words, at, typed, start) => {
     if (words === null) return;
+    if (words !== BLIND) for (const q of queued) q.passed = true; // an owner message came in after it was queued
     const key = typeof e.uuid === 'string' && e.uuid ? `uuid:${e.uuid}` : `row:${hash(line)}`;
     const add = (s) => {
       if (words === BLIND) s.blind = true;
@@ -935,9 +938,10 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null, now = Date.now()
       dropOwner((q) => q.at <= typed + 5); // NaN drops nothing, so the entries keep waiting
     }
   }
-  // PUSH-WAIT-STALE-1: an entry over QUEUED_MAX_MS old now has lost its dequeue and holds nothing, as in ownerAnswerOf. A
-  // younger one always counts, and so does every entry when its time or `now` is no number.
-  const left = queued.filter((q) => !q.system && !(now - q.at > QUEUED_MAX_MS));
+  // PUSH-WAIT-STALE-1: an entry has lost its dequeue, and holds nothing, only when it is over QUEUED_MAX_MS old now AND an
+  // owner message came in after it was queued. Age alone never ends the wait: a stop typed during a long agent call is
+  // unread for as long as the call runs. An entry whose time (or `now`) is no number keeps waiting.
+  const left = queued.filter((q) => !q.system && !(q.passed && now - q.at > QUEUED_MAX_MS));
   const waiting = taken.length > 0 || left.some((q) => !q.blind);
   const blind = left.some((q) => q.blind);
   const newer = since.later.length > 0 || since.blind || blind || waiting;

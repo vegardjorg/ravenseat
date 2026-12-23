@@ -183,6 +183,10 @@ describe('the owner push word after newer owner lines', () => {
     const young = chat(owner('push', 60), queueRow('enqueue', 40), queueRow('enqueue', 5), owner('status', 1));
     expect(await young.push(reading)).toMatchObject({ decision: 'deny', reason: expect.stringContaining('is on its way into this chat') });
   });
+  it('PUSH-WAIT-STALE-1: a stop queued during a long agent call holds the push 13 minutes later, as no owner line came in after it', async () => {
+    const c = chat(owner('push', 14), queueRow('enqueue', 13));
+    expect(await c.push(PUSH)).toMatchObject({ decision: 'deny', reason: expect.stringContaining('is on its way into this chat') });
+  });
   it('a line the guard cannot tell from an agent\'s is never covered; one with no words is named by a code', async () => {
     const blind = chat(owner('push', 20), owner('[Subagent hand-back] go on', 9));
     expect((await blind.push(`${PUSH} # reading: subagent hand back go on`)).decision).toBe('deny');
