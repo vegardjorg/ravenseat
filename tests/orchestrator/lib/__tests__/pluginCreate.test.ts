@@ -339,6 +339,133 @@ describe('the routes of the Plugins tab', () => {
     expect(log.rows.map((r: Any) => r.hook)).toEqual(['second', 'my-plugin']);
     expect(log.rows[0].note).toBe('"to [the value of MY_PLACE]"');
     expect(pluginLog({ folder: p.folder, name: 'my-plugin', env }).rows).toHaveLength(1);
+    // A sample is logged under the name of its script.
+    fs.appendFileSync(path.join(p.folder, 'hooks.log'), `${JSON.stringify({ time: '2026-12-23T12:00:00.000Z', event: 'after.merge', hook: 'notify-sound.mjs', result: 'ok', exit: 0 })}\n`);
+    expect(pluginLog({ folder: p.folder, name: 'notify-sound', env }).rows).toHaveLength(1);
+  });
+
+  it('a config that is not JSON gives a plain line for a test, and the log is still shown', async () => {
+    const p = project();
+    await made(p);
+    fs.writeFileSync(p.configFile, '{ broken');
+    fs.writeFileSync(path.join(p.folder, 'hooks.log'), `${JSON.stringify({ event: 'after.merge', hook: 'my-plugin', result: 'ok' })}\n`);
+    const { calls, run } = stub();
+    const r = await act(p, { do: 'test', name: 'my-plugin', run: true }, { run });
+    expect(r.status).toBe(409);
+    expect(r.answer.message).toMatch(/not valid JSON, so nothing was run/);
+    expect(calls).toHaveLength(0);
+    await onBoard(p, {}, async ({ routes, sent }) => {
+      await routes.getPluginLog({}, {}, new URL('http://x/?name=my-plugin'));
+      expect(sent[0]).toMatchObject({ status: 200, answer: { rows: [{ hook: 'my-plugin' }] } });
+    });
+  });
+
+  /** The routes on a board of this project, with stand-ins. The board finds its config through QUEUE_CONFIG. */
+  async function onBoard(p: Any, deps: Any, work: (o: Any) => Promise<void>) {
+    const was = process.env.QUEUE_CONFIG;
+    process.env.QUEUE_CONFIG = p.configFile;
+    try {
+      const sent: Any[] = [];
+      const started: Any[] = [];
+      const ctx = { demoOn: false, MAIN_TREE: p.root, FOLDER: p.folder, TIME_LOG: path.join(p.root, 'times.jsonl'), json: (_res: Any, status: number, answer: Any) => sent.push({ status, answer }) };
+      const routes = hookRoutes(ctx, { ensureReader: (o: Any) => started.push(o), ...deps }) as Any;
+      await work({ ctx, routes, sent, started, send: (b: Any) => routes.plugin(b, (fn: Any) => fn()) });
+    } finally {
+      if (was === undefined) delete process.env.QUEUE_CONFIG;
+      else process.env.QUEUE_CONFIG = was;
+    }
+  }
+  const files = (p: Any) => fs.readdirSync(path.join(p.root, '.ravenseat', 'hooks'));
+
+  it('demo mode turned on during a fetch or an update stops the write, and the files are as they were', async () => {
+    const p = project();
+    const dir = source(p);
+    await onBoard(p, {}, async ({ ctx, send, started }) => {
+      /** Sends it, turns demo mode on while it runs, and off again after. */
+      const demoDuring = async (b: Any) => {
+        const answer = send(b);
+        expect(ctx.demoOn).toBe(false);
+        ctx.demoOn = true;
+        const r = await answer;
+        ctx.demoOn = false;
+        return r;
+      };
+      const look = (await send({ do: 'look', source: dir })).answer;
+      const yes = { do: 'fetch', source: dir, commit: null, seen: look.seen, on: true, may: ['push'] };
+      const before = fs.readFileSync(p.configFile, 'utf8');
+      const fetched = await demoDuring(yes);
+      expect(fetched.status).toBe(409);
+      expect(fetched.answer.message).toMatch(/demo mode was turned on.*Nothing was changed\.$/);
+      expect(fs.readFileSync(p.configFile, 'utf8')).toBe(before);
+      expect(files(p)).toEqual([]);
+      expect(started).toHaveLength(0);
+
+      expect((await send(yes)).answer.ok).toBe(true);
+      fs.writeFileSync(path.join(dir, 'index.mjs'), '// two\n');
+      const next = (await send({ do: 'update-look', name: 'my-plugin' })).answer;
+      const added = fs.readFileSync(p.configFile, 'utf8');
+      const update = { do: 'update', name: 'my-plugin', commit: null, digest: next.digest };
+      const updated = await demoDuring(update);
+      expect(updated.answer.message).toMatch(/demo mode was turned on/);
+      expect(fs.readFileSync(p.configFile, 'utf8')).toBe(added);
+      expect(fs.readFileSync(path.join(dirOf(p, 'my-plugin'), 'index.mjs'), 'utf8')).toBe('// one\n');
+      expect(files(p)).toEqual(['my-plugin']);
+      expect((await send(update)).answer.ok).toBe(true);
+    });
+  });
+
+  it('one fetch or test at a time: the next one is told so, also after demo mode was on; a quick action is not held up', async () => {
+    const p = project();
+    await made(p);
+    let end: Any;
+    const held = new Promise<void>((done) => (end = done));
+    const { run } = stub();
+    let runs = 0;
+    /** Only the first run waits, so a second one that should not start fails the test at once. */
+    const slowRun = async (o: Any) => {
+      runs += 1;
+      if (runs === 1) await held;
+      return run(o);
+    };
+    await onBoard(p, { run: slowRun }, async ({ ctx, send }) => {
+      const test = { do: 'test', name: 'my-plugin', run: true };
+      const first = send(test);
+      const busy = { status: 409, answer: { ok: false, message: 'Another plugin is being fetched or tested. Try again when it is done.' } };
+      expect(await send(test)).toEqual(busy);
+      expect((await send({ do: 'on', name: 'my-plugin' })).answer.ok).toBe(true);
+      ctx.demoOn = true;
+      expect((await send(test)).answer.message).toMatch(/^Not in demo mode/);
+      ctx.demoOn = false;
+      expect(await send(test)).toEqual(busy);
+      end();
+      expect((await first).answer).toMatchObject({ ran: true, green: true });
+      expect((await send(test)).answer).toMatchObject({ ran: true });
+      expect(runs).toBe(2);
+    });
+  });
+
+  it('the background reader is started after on, fetch and update, and after nothing else', async () => {
+    const p = project();
+    const dir = source(p);
+    await onBoard(p, { run: stub().run }, async ({ ctx, send, started }) => {
+      const starts = async (b: Any) => {
+        const n = started.length;
+        const r = await send(b);
+        return [r.answer.ok, started.length - n];
+      };
+      const look = (await send({ do: 'look', source: dir })).answer;
+      expect(started).toHaveLength(0);
+      expect(await starts({ do: 'fetch', source: dir, commit: null, seen: look.seen, on: true })).toEqual([true, 1]);
+      expect(started[0]).toMatchObject({ root: p.root, folder: p.folder, log: ctx.TIME_LOG, configFile: p.configFile, hooks: readConfig(p).hooks });
+      expect(await starts({ do: 'off', name: 'my-plugin' })).toEqual([true, 0]);
+      expect(await starts({ do: 'on', name: 'my-plugin' })).toEqual([true, 1]);
+      expect(await starts({ do: 'on', name: 'nobody' })).toEqual([false, 0]);
+      expect(await starts({ do: 'test', name: 'my-plugin', run: true })).toEqual([true, 0]);
+      fs.writeFileSync(path.join(dir, 'index.mjs'), '// two\n');
+      const next = (await send({ do: 'update-look', name: 'my-plugin' })).answer;
+      expect(await starts({ do: 'update', name: 'my-plugin', commit: null, digest: next.digest })).toEqual([true, 1]);
+      expect(await starts({ do: 'remove', name: 'my-plugin' })).toEqual([true, 0]);
+    });
   });
 
   it('every route is refused in demo mode, and nothing is written', async () => {

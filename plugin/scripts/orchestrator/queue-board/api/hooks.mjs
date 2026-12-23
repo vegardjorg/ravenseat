@@ -137,6 +137,8 @@ const newest = (rows) => rows.filter(Boolean).reduce((a, b) => (a && (a.time ?? 
 
 /** The event a run is logged under: every batch of watched events is `events` (lib/pluginPump.js). */
 const loggedAs = (event) => (isWatch(event) ? 'events' : event);
+/** The name a plugin's runs are logged under: its own, and for a sample the name of its script. */
+const loggedName = (name) => (HC.sampleFor(name) ? UH.hookName(['node', HC.scriptRel(name)]) : name);
 
 /**
  * The panel's data.
@@ -257,7 +259,7 @@ export function pluginsList({ root, configFile, folder, env = process.env }) {
   const { plugins, problems } = HC.installedPlugins({ root, hooks: isObject(cfg.hooks) ? cfg.hooks : {}, records: cfg.plugins, env });
   const installed = plugins.map((p) => {
     const record = isObject(cfg.plugins) && Object.hasOwn(cfg.plugins, p.name) && isObject(cfg.plugins[p.name]) ? cfg.plugins[p.name] : null;
-    const hook = p.source === 'sample' ? UH.hookName(['node', HC.scriptRel(p.name)]) : p.name;
+    const hook = loggedName(p.name);
     return {
       ...pluginFacts(p, env),
       source: p.source,
@@ -280,6 +282,7 @@ export function pluginsList({ root, configFile, folder, env = process.env }) {
  */
 export function pluginLog({ folder, name = null, env = process.env, names = [] }) {
   const mask = PC.masker(names, env);
+  const hook = name === null ? null : loggedName(name);
   const { storeText } = require('../../lib/storeText.js');
   const rows = [];
   for (const line of (readLogTail(path.join(folder, UH.LOG_FILE)) ?? '').split('\n').reverse()) {
@@ -290,7 +293,7 @@ export function pluginLog({ folder, name = null, env = process.env, names = [] }
     } catch {
       continue; // error-ignored: a broken or empty row
     }
-    if (!isObject(row) || typeof row.hook !== 'string' || (name !== null && row.hook !== name)) continue;
+    if (!isObject(row) || typeof row.hook !== 'string' || (hook !== null && row.hook !== hook)) continue;
     const text = (v) => (typeof v === 'string' ? PF.shown(storeText(mask(v))) : null);
     const number = (v) => (Number.isFinite(v) ? v : null);
     rows.push({ time: text(row.time), event: text(row.event), hook: text(row.hook), result: text(row.result), exit: number(row.exit), ms: number(row.ms), note: text(row.note), reason: text(row.reason), stderr: text(row.stderr) });
@@ -328,7 +331,7 @@ const PLUGIN_ACTIONS = {
   async fetch(b, o) {
     if (typeof b.source !== 'string' || !b.source.trim()) return bad('source must be a GitHub link or a folder');
     // Before anything is read or fetched: the yes is a yes to one commit (none for a folder) and the file that was shown.
-    const isLink = /^[a-z][a-z0-9+.-]*:\/\//i.test(b.source.trim());
+    const isLink = /^[a-z][a-z0-9+.-]+:\/\//i.test(b.source.trim());
     if (!(isLink ? typeof b.commit === 'string' && COMMIT.test(b.commit) : b.commit === null) || typeof b.seen !== 'string')
       return bad('Nothing was fetched: the answer must name the commit that was shown (commit and seen, from the look)');
     if (typeof b.on !== 'boolean') return bad('on must be true or false');
@@ -376,7 +379,12 @@ const PLUGIN_ACTIONS = {
   },
   async test(b, o) {
     const event = b.event ?? null;
-    const cfg = configOf(o.configFile);
+    let cfg;
+    try {
+      cfg = configOf(o.configFile);
+    } catch (e) {
+      return answerOf({ ok: false, line: `queue.config.json is not valid JSON, so nothing was run (${oneLine(e?.message ?? e)})` });
+    }
     const plan = await PC.planTest(b.name, { event }, { root: o.root, hooks: cfg.hooks, env: o.env });
     if (!plan.ok) return answerOf({ ...plan, line: said(plan.line) });
     // A run can send real messages, so the page says so first and asks again with run: true.
@@ -412,8 +420,11 @@ export async function pluginAction(b, { env = process.env, io = {}, ...o }) {
   return act(b, { ...o, env, io });
 }
 
-/** The routes of the Plugins tab bound to the server's context. Each asks for demo mode itself, as the Hooks panel's do. */
-function pluginRoutes(ctx, where) {
+/**
+ * The routes of the Plugins tab bound to the server's context. Each asks for demo mode itself, as the Hooks panel's do.
+ * The third argument is for tests: a stand-in for the run of a plugin and for the start of the background reader.
+ */
+function pluginRoutes(ctx, where, { run, ensureReader = (o) => require('../../lib/pluginPump.js').ensureReader(o) } = {}) {
   const refused = { ok: false, message: PLUGIN_DEMO_REFUSAL };
   const get = (work) => async (req, res, url) => {
     if (ctx.demoOn) return ctx.json(res, 409, refused);
@@ -435,7 +446,7 @@ function pluginRoutes(ctx, where) {
   const startReader = () => {
     const QC = require('../../lib/queueConfig.js');
     const { root, folder, configFile } = where();
-    require('../../lib/pluginPump.js').ensureReader({ root, folder, log: ctx.TIME_LOG, configFile, hooks: QC.config({ fresh: true }).hooks });
+    ensureReader({ root, folder, log: ctx.TIME_LOG, configFile, hooks: QC.config({ fresh: true }).hooks });
   };
   return {
     getPlugins: get(() => ({ answer: pluginsList(where()) })),
@@ -446,15 +457,16 @@ function pluginRoutes(ctx, where) {
       return answerOf(r.ok ? r : { ...r, line: said(r.line) });
     }),
     getPluginLog: get((q) => {
-      const { root, folder, configFile } = where();
-      const { plugins } = HC.installedPlugins({ root, hooks: configOf(configFile).hooks });
+      const { root, folder } = where();
+      const { plugins } = HC.installedPlugins({ root });
       return { answer: pluginLog({ folder, name: q.get('name'), names: plugins.flatMap((p) => p.env.map((e) => e.name)) }) };
     }),
     /** oneAtATime: the board's write chain. */
     plugin: async (b, oneAtATime) => {
-      const act = async () => (ctx.demoOn ? { status: 409, answer: refused } : pluginAction(b, { ...where(), io }));
+      const act = async () => (ctx.demoOn ? { status: 409, answer: refused } : pluginAction(b, { ...where(), io, run }));
+      if (ctx.demoOn) return act(); // before busy is touched: a fetch from before demo mode may still run
       const slow = SLOW.includes(b?.do);
-      if (slow && busy && !ctx.demoOn) return { status: 409, answer: { ok: false, message: 'Another plugin is being fetched or tested. Try again when it is done.' } };
+      if (slow && busy) return { status: 409, answer: { ok: false, message: 'Another plugin is being fetched or tested. Try again when it is done.' } };
       if (slow) busy = true;
       try {
         const r = await (slow ? act() : oneAtATime(act));
@@ -467,15 +479,15 @@ function pluginRoutes(ctx, where) {
   };
 }
 
-/** The routes bound to the server's context: getHooks(req, res) for GET, hooks(b) in write(), and those of the Plugins tab. */
-export function hookRoutes(ctx) {
+/** The routes bound to the server's context: getHooks(req, res) for GET, hooks(b) in write(), and those of the Plugins tab (deps: its stand-ins). */
+export function hookRoutes(ctx, deps) {
   const where = () => ({
     root: path.resolve(ctx.MAIN_TREE),
     configFile: require('../../lib/queueConfig.js').configFile(),
     folder: ctx.FOLDER,
   });
   return {
-    ...pluginRoutes(ctx, where),
+    ...pluginRoutes(ctx, where, deps),
     getHooks: (req, res) => {
       if (ctx.demoOn) return ctx.json(res, 409, { ok: false, message: DEMO_REFUSAL });
       try {
