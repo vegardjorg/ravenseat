@@ -323,14 +323,22 @@ M._load = function (name, ...rest) {
     expect(r.out).toMatch(/XREVIEW: the adversarial review was left out of this pulse \(broken here\)/);
   });
 
-  it('now starts one with the chosen agent and prints its start line once', () => {
+  it('now starts one with the chosen agent and prints its start line once, whatever diff form the git config asks for', () => {
     const p = withCommits();
+    // A submodule under a private path, after a file whose part the log form would put its name in.
+    fs.writeFileSync(path.join(p.folder, 'repo', 'app.ts'), 'export const app = 1;\n');
+    p.g('add', '--', 'app.ts');
+    p.g('update-index', '--add', '--cacheinfo', `160000,${p.tip},notes/sub`);
+    p.g('commit', '-q', '-m', 'app');
+    for (const [k, v] of [['diff.noprefix', 'true'], ['color.ui', 'always'], ['diff.submodule', 'log']]) p.g('config', k, v);
     const r = p.run('xreview', 'now', '--agents', 'claude');
     expect(r.code, r.error + r.out).toBe(0);
     expect(r.out).toMatch(/^XREVIEW START AR-1: .*reviewer-challenger/m);
     const text = fs.readFileSync(path.join(p.folder, 'adv-review', 'AR-1', 'package-1.md'), 'utf8');
     expect(text).toContain('+export const one = 1;');
     expect(text).toContain('+export const two = 1;');
+    expect(text).toContain('+export const app = 1;');
+    expect(text).not.toContain('notes/sub');
     expect(p.run('xreview', 'status').out).toMatch(/Running: AR-1 .*claude: waiting/);
     const second = p.run('xreview', 'now', '--agents', 'claude');
     expect(second.code).not.toBe(0);

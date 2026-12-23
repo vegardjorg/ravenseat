@@ -218,7 +218,7 @@ counted, started or sent. `ravenseat xreview now --agents <a>[,<b>]` starts one 
   `codex exec --sandbox read-only`. Antigravity is refused until it has been tried in a real session.
 - **What is sent.** Every agent gets the same package and never the other's answer. Files under `privatePaths` are left
   out and secrets are masked. The secret check reads the commits in the range and every line that is sent, also removed
-  and unchanged ones. When it finds something, or does not finish, no code is sent and a line names the place.
+  and unchanged ones, and it knows a part of a private key from the file it stands in. When it finds something, or does not finish, no code is sent and a line names the place.
   `ravenseat secrets ignore <code>` sets a false alarm aside, and `xreview now --from <commit>` starts after it. A line
   with a value set aside is not sent: a fixed text stands in its place, so another secret on the same line stays here too.
   A large range is split by folder into at most three parts of 150,000 bytes, tests and docs last, and what was left out

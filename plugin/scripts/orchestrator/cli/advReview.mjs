@@ -171,7 +171,7 @@ export function xreviewNow({ agents, from }) {
   const { running } = AR().readState(FOLDER);
   console.log(`${r.id}: ${Object.keys(running?.agents ?? {}).join(' and ')} on ${String(running?.from).slice(0, 12)}..${String(running?.to).slice(0, 12)}. The joint list comes in a pulse (XREVIEW IN).`);
   for (const x of r.refused) console.log(`Not started: ${x.name} (${x.reason}).`);
-  if (r.left.length) console.log(`Not in it, for size: ${r.left.join(', ')}.`);
+  if (r.left.length) console.log(`Not in it, for size: ${r.left.map((x) => JSON.stringify(x)).join(', ')}.`);
   for (const name of Object.keys(running?.agents ?? {})) {
     const note = running.agents[name].state === 'waiting' ? require('./lib/clients/index.js').clientFor(name).reviewNote : null;
     if (note) console.log(`${name}: ${note}`);

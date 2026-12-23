@@ -435,7 +435,7 @@ function onMessage({ prompt, transcript, tail = '', folder, queue: queueOf, rows
     const { text, mission, answer } = readAgent(file);
     // ADV-REVIEW-1: the answer of an adversarial review comes in its joint list. An error there lets the message through.
     const typeOf = (from) => rowsOf(from).find((r) => r?.agent_id === agent && r.agent_type)?.agent_type;
-    const inList = require('./advReview.js').holdHandBack({ folder, mission, typeOf, now });
+    const inList = require('./advReview.js').holdHandBack({ folder, mission, text, typeOf, now });
     if (inList) return { action: 'hold', reason: inList };
     const queue = queueOf();
     const task = taskOfMission(mission, queue);
