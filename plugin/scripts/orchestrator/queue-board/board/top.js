@@ -453,6 +453,7 @@ function drawMenuMarker(tab, name, n, words) {
  * to the same place). Called with every state (checks.js drawChecksTab) and after a checks read.
  */
 function drawMenuMarkers() {
+  if (typeof drawAdvReview === 'function') drawAdvReview(); // the review counter (board/advReview.js) follows every state too
   const decisions = typeof DV === 'function' && DV() && typeof decisionItems === 'function' ? decisionItems().length : (t.data?.inbox?.count ?? 0);
   drawMenuMarker($('show-decisions'), 'Decisions', decisions, ['waiting', 'waiting', 'something waiting']);
   const checks = $('show-checks');

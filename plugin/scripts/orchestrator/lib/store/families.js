@@ -183,6 +183,7 @@ const LIST = [
   { name: 'release-notes', trust: 'public', dir:'release-notes', kind: 'blob', backend: 'file-only', note: 'release notes drafts' },
   { name: 'ask', trust: 'public', dir: 'ask', kind: 'blob', backend: 'file-only', note: 'ask bundles per task' },
   { name: 'xreview', trust: 'public', dir: 'xreview', kind: 'blob', backend: 'file-only', writers: ['main'], share: 'never', note: 'change packages for a review run by hand, <id>-<sha12>.md (cli/xreview.mjs)' },
+  { name: 'adv-review', trust: 'track-denied', file: 'adv-review.json', dir: 'adv-review', writers: ['main'], onCorrupt: 'broken', share: 'never', owner: 'lib/advReview.js', note: 'the adversarial review (ADV-REVIEW-1): the last reviewed commit, the running review and its claim, the last result; the folder holds the packages, the answers and the joint lists of the newest five. Unreadable: no review starts and one line says so' },
   // FIX-ISSUES-POLL-1 H3: written by the main session only (cli/issues.mjs refuses on a queue branch) and never shared.
   // The poll file is read as data (lib/githubIssues.js parseStore rebuilds every field, failureLine words a failure from
   // a fixed table, the link is built from the repo and the number). track-denied (ISSUES-POLL-GUARD-1): lib/writeGuard.js

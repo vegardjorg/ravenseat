@@ -67,13 +67,17 @@ async function getSettings() {
   // awaited: openSettingsAt focuses its control at once, not after the count.
   // BOARD-SETTINGS-SPEED-2: the same for the statistics (today's usage and the model in the last tracks, seconds cold).
   // BOARD-LAZY-LOAD-1: both through the shared helper (board/lazyParts.js), keyed by this answer.
-  if (answer?.tidy?.pending || answer?.stats?.pending) settingsLater(answer);
+  if (answer?.tidy?.pending || answer?.stats?.pending || answer?.clients?.pending) settingsLater(answer);
 }
 
 /** The later parts of a Settings answer, by name: how each is put into the answer and drawn in place. */
 const SETTINGS_LATER = {
   tidy: (d, e) => tidyLanded(d, e.error ? { error: e.error, command: d.tidy.command } : (e.data?.tidy ?? null)),
   stats: (d, e) => statsLanded(d, statsOf(d, e)),
+  clients: (d, e) => {
+    clientsLanded(d, e.error ? { error: e.error } : e.data?.clients); // board/clients.js
+    advAgentsLanded(d); // board/advReview.js: which agents can be chosen
+  },
 };
 /**
  * How long the page waits before ask number `n` (from 1) for statistics that are still being updated (ms): 4 s for the
@@ -89,7 +93,7 @@ document.addEventListener('visibilitychange', () => {
   held?.();
 });
 /**
- * Asks the pending parts of the Settings answer `d` (GET /api/settings?part=tidy|stats, both at once). A Settings
+ * Asks the pending parts of the Settings answer `d` (GET /api/settings?part=tidy|stats|clients, all at once). A Settings
  * closed or reloaded meanwhile is left alone (the key is the answer), so a reload's newer answer always wins.
  * SETTINGS-STATS-WAIT-1: statistics marked updating are asked for again until the new figures are ready.
  * SETTINGS-POLL-CAP-1: with growing waits, and never from a hidden tab: an ask due then is made when the tab is shown.
@@ -111,7 +115,7 @@ function settingsLater(d) {
         settingsHeld = ask;
         return [[]];
       }
-      return [['tidy', 'stats'].filter((n) => d[n]?.pending || d[n]?.updating)];
+      return [['tidy', 'stats', 'clients'].filter((n) => d[n]?.pending || d[n]?.updating)];
     },
     key: () => t.setting,
     read: (a) => a,
@@ -545,7 +549,7 @@ function motionSwitchSync() {
 // merge and push, tidy, private paths, history and undo) and Board & Interface. The ids 'queue', 'project' and 'board'
 // stay; an old remembered id ('checks', 'guards', 'helpers') opens the first tab (settingsTab).
 const SETTINGS_TABS = [
-  { id: 'queue', text: 'Run & Cost', parts: ['models', 'cat:limits', 'cat:load', 'autoAccept', 'helpers', 'cat:review', 'cat:scope'] },
+  { id: 'queue', text: 'Run & Cost', parts: ['models', 'cat:limits', 'cat:load', 'clients', 'autoAccept', 'helpers', 'advReview', 'cat:review', 'cat:scope'] },
   {
     id: 'quality',
     text: 'Quality & Safety',
@@ -584,6 +588,18 @@ const OWN_PARTS = {
       ({ 'proposals.autoAccept.maxEstimateMin': 'aa-max-estimate', 'proposals.autoAccept.maxValue': 'aa-max-value' })[k] ??
       'aa-enabled',
     draw: (d) => autoAcceptSection(d.autoAccept, d),
+  },
+  // CLIENTS-UI-1: each other client's switch and launcher command are in its block (board/clients.js).
+  clients: {
+    covers: (k) => k.startsWith('clients.'),
+    at: (k) => clientControlId(k),
+    draw: (d) => (d.clients ? clientsSection(d) : null),
+  },
+  // ADV-REVIEW-2: on or off, how often and which agents (board/advReview.js).
+  advReview: {
+    covers: (k) => k.startsWith('adversarialReview.'),
+    at: (k) => advControlId(k),
+    draw: (d) => advReviewSection(d),
   },
   helperAdd: { draw: () => helperAddForm() },
   helperRuns: { draw: (d) => helperRunsSection(d) },
@@ -1314,6 +1330,8 @@ function ownSection(key) {
   if (OWN_SECTION[key]) return OWN_SECTION[key];
   if (key.startsWith('proposals.autoAccept.')) return 'Auto-accept proposals';
   if (key.startsWith('cloud.')) return 'Cloud';
+  if (key.startsWith('clients.')) return 'Other clients';
+  if (key === 'adversarialReview.agents') return 'Adversarial review'; // the other two are ordinary rows without the section
   return null;
 }
 
@@ -1531,6 +1549,8 @@ function tabOfCategory(id) {
 const SEARCH_SECTIONS = [
   { part: 'models', id: 'setting-models', title: 'Models', what: 'The model and effort each task type starts with: Standard, Save tokens or Highest quality.',
     keywords: ['model', 'effort', 'thinking', 'opus', 'sonnet', 'haiku', 'save tokens', 'cheaper model', 'quality'], when: (d) => !!d.modelChoices },
+  { part: 'clients', id: 'setting-clients', title: 'Other clients', what: 'Codex and Antigravity: installed or not, what they can do and how to set them up.',
+    keywords: ['codex', 'antigravity', 'openai', 'google', 'client', 'runner'], when: (d) => !!d.clients },
   { part: 'theme', id: 'setting-theme', title: 'Theme', what: 'Light, dark or the system’s colors for the board.',
     keywords: ['dark mode', 'light mode', 'colors', 'contrast', 'appearance'] },
   { part: 'motion', id: 'setting-motion', title: 'Board animations', what: 'Cards slide to their new place when the queue changes.',
@@ -2356,9 +2376,10 @@ function registryControl(r, id, send) {
 /**
  * Sends one value of a registry row to /api/setting (= `ravenseat settings set`): send(value, control, back). A value in
  * the row's confirmFor puts the control back and opens the warning dialog first; only its completed slide sends the
- * change with confirm: 'weaken'. The row's control and its Reset (SU-1 item 1) both go through here.
+ * change with confirm: 'weaken'. The row's control and its Reset (SU-1 item 1) both go through here. `saved`: run after a
+ * save, before Settings is read again (the board's state, for a setting it shows outside Settings).
  */
-function settingSender(r, id, error) {
+function settingSender(r, id, error, saved = null) {
   return async (value, control, back) => {
     error.hidden = true;
     let confirm = null;
@@ -2375,6 +2396,7 @@ function settingSender(r, id, error) {
         return;
       }
       messageWithInfo(`${r.title}: ${value}`, answer);
+      await saved?.();
       await getSettings();
       $(id)?.focus();
     } catch (e) {
