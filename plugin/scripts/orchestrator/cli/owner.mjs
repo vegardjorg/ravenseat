@@ -109,6 +109,49 @@ function strayIdError(queue, ids, typed) {
   return `Nothing resolved: ${JSON.stringify(stray)} is not a question id; ${hint}.`;
 }
 
+/** FIXCAP-ONCE-1: how long a logged owner line belongs to the call that runs now (as lib/approval/spend.js UNVERIFIED_KEEP_MS). */
+const LOGGED_LINE_MS = 10 * 60 * 1000;
+
+/**
+ * FIXCAP-ONCE-1: the owner's chat line for an owner call that quoted none, in the form --owner-said stores (with the
+ * call's --reading when it has one). The push guard logs the line such a call passed on (spend.js autoSaidRecord); the
+ * newest row that `match`es, later than `since` and at most LOGGED_LINE_MS old, is the one. null when there is none: a
+ * board or terminal answer. A log that cannot be read, or whose last row is damaged, never stops the call; the text says
+ * so and is no plain yes, so such an answer covers its own round only (lib/doneCheck.js answerLasts). The same for an
+ * --owner-said with no text.
+ * @param {(row: { command?: string, ids: string[] }) => boolean} match
+ * @returns {string|null}
+ */
+export function loggedOwnerLine(match, { since = null, typed = process.argv.slice(2), folder = FOLDER, now = Date.now() } = {}) {
+  const { OWNER_SAID_FLAG: flag, AUTO_SAID_FILE, ownerSaidSplit } = require('./lib/approvalAsk.js');
+  if (typed.some((x) => x === flag || x.startsWith(`${flag}=`))) return `[${flag} was empty]`;
+  const damaged = '[the log of owner lines is damaged]';
+  try {
+    const file = path.join(folder, AUTO_SAID_FILE);
+    const size = fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0;
+    if (!size) return null;
+    const rows = require('./lib/approvalWait.js').readTail(file, 64 * 1024).split('\n').filter((l) => l.trim()).reverse();
+    if (!rows.length) return damaged;
+    const from = Math.max(now - LOGGED_LINE_MS, Date.parse(since ?? '') || 0);
+    for (const [i, text] of rows.entries()) {
+      let row = null;
+      try {
+        row = JSON.parse(text);
+      } catch {
+        if (i === 0) return damaged; // the newest row may be this call's own
+        continue; // error-ignored: an older damaged row is no record
+      }
+      if (typeof row?.said !== 'string' || row.owner_said_unverified || !(Date.parse(row.at) > from)) continue;
+      if (!match({ command: row.command, ids: Array.isArray(row.ids) ? row.ids : [] })) continue;
+      const at = typed.findIndex((x) => x === '--reading' || x.startsWith('--reading='));
+      return ownerSaidSplit([`${flag}=${row.said}`, ...(at < 0 ? [] : typed.slice(at, at + 2))]).said;
+    }
+    return null;
+  } catch {
+    return damaged; // error-ignored: the answer is stored; it covers its own round only
+  }
+}
+
 /** `ravenseat resolve` (the usage is at the top of queue.mjs). */
 export function cmdResolve() {
   helpExit('resolve');
@@ -148,13 +191,19 @@ export function cmdResolve() {
     // on the question under this lock, so the grant is applied below and the park rules (autoUnblock) read it too.
     const grantStop = grantPrecheck(queue, sp, choice, before);
     if (grantStop) die(grantStop);
+    const answeredAt = Object.fromEntries(sp.map((id) => [id, queue.resolutions?.[id]?.time ?? null]));
     const s = L.resolve(queue, sp, { answer, choice, by: val('--by') ?? null, early: a.includes('--early'), now });
     if (s.error.length) die(`Nothing resolved:\n  ${s.error.join('\n  ')}`);
-    // RESOLVE-SAID-1: an owner answer keeps the owner's chat line (--owner-said) on each resolution written now.
-    const said = require('./lib/approvalAsk.js').ownerSaidEntry(val('--by') ?? null);
-    if (said.owner_said)
-      for (const id of s.resolved) if (queue.resolutions?.[id]?.time === now) queue.resolutions[id] = { ...queue.resolutions[id], ...said };
     const AU = require('./lib/autoUnblock.js');
+    // RESOLVE-SAID-1: an owner answer keeps the owner's chat line (--owner-said) on each resolution written now.
+    // FIXCAP-ONCE-1: with none quoted, the line the guard logged for that question since it was last answered.
+    const said = require('./lib/approvalAsk.js').ownerSaidEntry(val('--by') ?? null);
+    const byOwner = AU.isOwnerAnswerBy(val('--by') ?? '');
+    for (const id of s.resolved) {
+      if (queue.resolutions?.[id]?.time !== now) continue;
+      const line = said.owner_said || !byOwner ? null : loggedOwnerLine((r) => r.ids.includes(id.toLowerCase()), { since: answeredAt[id] });
+      if (said.owner_said || line) queue.resolutions[id] = { ...queue.resolutions[id], ...(line ? { owner_said: line } : said) };
+    }
     // OWN-APPLY: the picked option's action, before the continue below (AUTO-PARK-3: a grant's park reads whether it applied).
     const action = before ? applyChoiceAction(queue, sp[0], before, choice, now) : null;
     // RESOLVE-GRANT-APPLY-1: never closed as granted while a file of the grant is still not owned (not the owner, in a

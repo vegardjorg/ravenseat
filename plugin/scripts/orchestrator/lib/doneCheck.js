@@ -676,7 +676,7 @@ const PLAIN_YES = /^(?:(?:yes|ja)[.!]?(?: (?:as recommended|som anbefalt))?|as r
 /**
  * What one line picks: the exact text of a ready-made choice that starts a round, also by its number in the question
  * (`choices`); 'yes' for a short plain yes, also behind the numbers of the questions it answers ("1-8 som anbefalt");
- * null for anything else. One of `ids` (lower case) may stand first.
+ * 'no' for "Take it over" or "Cancel the task"; null for anything else. One of `ids` (lower case) may stand first.
  */
 function linePicks(line, choices, ids) {
   const words = String(line ?? '').trim().split(/[\s,]+/);
@@ -685,7 +685,62 @@ function linePicks(line, choices, ids) {
   const number = /^(?:choice )?(\d{1,2})[.)]?$/i.exec(rest)?.[1];
   const label = number ? choices?.[number - 1] : rest;
   if ([...DESIGN_CHOICES, STUCK_CHOICES[0]].includes(label)) return label;
+  if (STUCK_CHOICES.includes(label)) return 'no';
   return PLAIN_YES.test(rest.replace(/^(?:\d{1,2}(?:[-–]\d{1,2})?[.:)]? )+/, '')) ? 'yes' : null;
+}
+
+/** The answer to question `id` in its parts, and linePicks for its question. The form: logic/questions.js choiceAnswer. */
+function answerParts(o, queue, id) {
+  const text = String(queue.resolutions[id].answer).trim();
+  const [, main, note] = /^(.+?) \(note: (.*)\)$/s.exec(text) ?? [null, text, null];
+  return { main, note, picks: (line) => linePicks(line, queue.question?.[id]?.choices, [id, o.id].map((x) => String(x).toLowerCase())) };
+}
+
+/** One of these phrases as whole words, in a text in plainWords form with a space on each side. */
+const anyPhrase = (list) => new RegExp(` (?:${list.join('|')}) `, 'u');
+/** An answer for a time, or for this round only (English and Norwegian). Read only by endsOlder: nothing lasts by it. */
+const LIMITS = anyPhrase([
+  'only', 'once', 'until', 'till', 'temporar\\p{L}*', 'provisional\\p{L}*', 'interim', 'one off', 'so far', 'for (?:now|the moment|a while)', 'today(?! s )', 'tonight', 'tomorrow',
+  'this (?:morning|afternoon|evening|week|month|year)', '(?:one|\\p{N}+) more', '(?:no|not any) more (?:fix )?rounds?',
+  '(?:just|this|last|final|one|single|\\p{N}+)(?: more| last| final| single| fix)* (?:time|rounds?|go|pass|try|attempts?|chance)',
+  '(?:an?|one|two|en|ei|et|\\p{N}+) (?:h|hrs?|hours?|mins?|minutes?|days?|weeks?|months?|t|timer?|minutt(?:er)?|dag(?:er)?|uker?|måned(?:er)?)',
+  'bare', 'kun', 'inntil', '(?:enn )?så lenge', 'midlertidig\\p{L}*', 'foreløpig\\p{L}*', 'engangs\\p{L}*', '(?:for|akkurat) nå', 'i (?:dag|kveld|morgen|natt|år|første omgang)',
+  '(?:denne|siste|neste|[eé]n|ei|\\p{N}+)(?: siste| ekstra)* (?:gang(?:en)?|runden?|uken?|uka|måneden|kvelden)', '(?:[eé]n|ett?|\\p{N}+) til', '(?:ikke|ingen) flere runder',
+  'til (?:neste|jul|påske|\\p{L}+dag|\\p{N}+)',
+]);
+/** A refusal in own words that lib/approval/ownerCall.js has no no-word for (English and Norwegian). Only for endsOlder. */
+const REFUSES = anyPhrase([
+  'split\\p{L}*', 'cancel\\p{L}*', 'reject\\p{L}*', 'declin\\p{L}*', 'abort\\p{L}*', 'halt\\p{L}*', 'stopp?\\p{L}*', 'disagree\\p{L}*', 'negative', 'veto', 'discard\\p{L}*', 'scrap\\p{L}*', 'abandon\\p{L}*',
+  'forbid\\p{L}*', 'giv(?:e|ing) up', 'myself', 'tak(?:e|ing) (?:it |this |that )?over', '(?:leave|give|hand) (?:it|this|that) to me', 'i (?:ll|will) (?:do|take|handle|fix) (?:it|this|that)',
+  'overta(?:r|tt)?', 'tar? (?:den |det |dette )?over', 'selv', 'jeg (?:gjør|tar|fikser|ordner) (?:det|den|dette|denne)', 'gi(?:r)? opp', 'avbr[yu]t\\p{L}*', 'la(?:r)? (?:det |den )?være', 'uenig', 'negativt?',
+  'avvis\\p{L}*', 'kanseller\\p{L}*', 'dropp\\p{L}*', 'forkast\\p{L}*', 'uaktuelt', 'del(?: (?:den|det|oppgaven))? opp',
+]);
+
+/**
+ * FIXCAP-ONCE-1: does the answer to question `id`, which does not last itself, also end the older answers? Only a refusal
+ * or a limit does (REFUSES, LIMITS, a no word of ownerCall.js); other own words say nothing about the older answers. A note
+ * behind a choice that starts a round tells the agent what to do, so there only a limit counts ("don't touch the tests" is
+ * no refusal). The owner's chat line (owner_said) counts too. Known limit: a refusal or limit in a word none of the lists
+ * has leaves the older answers about other findings as they are; its own findings are asked about again all the same.
+ */
+function endsOlder(o, queue, id) {
+  if (!answerAllowsRound(queue, id)) return true;
+  const { plainWords } = require('./approval/ownerSaid.js');
+  const { readyReading } = require('./approval/ownerCall.js');
+  const { main, note, picks } = answerParts(o, queue, id);
+  const said = queue.resolutions[id].owner_said ?? null;
+  if ([main, note, said].some((x) => x !== null && picks(x) === 'no')) return true;
+  // Without the ids and the choices' own words: a task can be named ONCE, and a choice says "today".
+  const own = (text) => {
+    let t = String(text);
+    for (const c of [...DESIGN_CHOICES, STUCK_CHOICES[0]]) t = t.replaceAll(c, ' ');
+    for (const x of [id, o.id]) t = t.replace(new RegExp(`(?<![\\p{L}\\p{N}_-])${String(x).replaceAll('.', '\\.')}(?![\\p{L}\\p{N}_-])`, 'giu'), ' ');
+    return ` ${plainWords(t.replace(/\p{N}+/gu, ' $& '))} `;
+  };
+  if ([main, note, said].some((x) => x !== null && LIMITS.test(own(x)))) return true;
+  // readyReading gives a word a ready yes unless it is one of its no words, and nothing for a plain yes or a number.
+  const saysNo = (w) => readyReading({ name: 'resolve', args: ['Q-1', '--choice', '1'] }, { text: w })?.flag.startsWith('--reading "Q-1: yes') === false;
+  return [picks(main) ? null : main, said].some((x) => x !== null && (REFUSES.test(own(x)) || own(x).trim().split(' ').some(saysNo)));
 }
 
 /**
@@ -696,13 +751,11 @@ function linePicks(line, choices, ids) {
  * ownerSaidSplit), the answer must be a ready-made choice and the reading must name that choice, or say yes to it.
  */
 function answerLasts(o, queue, id) {
-  const { answer, owner_said: said, owner_said_unverified: unverified } = queue.resolutions[id];
-  const picks = (line) => linePicks(line, queue.question?.[id]?.choices, [id, o.id].map((x) => String(x).toLowerCase()));
-  // logic/questions.js choiceAnswer: "<choice> (note: <own words>)".
-  const [, main, note] = /^(.+?) \(note: (.*)\)$/s.exec(String(answer).trim()) ?? [null, answer, null];
+  const { owner_said: said, owner_said_unverified: unverified } = queue.resolutions[id];
+  const { main, note, picks } = answerParts(o, queue, id);
   const choice = picks(main);
   const agrees = (line) => ['yes', choice].includes(picks(line));
-  if (!choice || (note !== null && !agrees(note))) return false;
+  if (!choice || choice === 'no' || (note !== null && !agrees(note))) return false;
   if (said == null) return true;
   const [, line, reading] = /^(.*) \[read as: (.*)\]$/s.exec(said) ?? [null, said, null];
   if (unverified || !agrees(line)) return false;
@@ -716,13 +769,15 @@ function answerLasts(o, queue, id) {
  * as in ownerYesForRound) lasts that long; one by a hook, the orchestrator or nobody counts for its own round only. A round
  * with a refusing answer ends the walk: the older answers count no more, and when the owner picked "Take it over" or
  * "Cancel the task" in the newest round they answered, it stops this one (`refused`). An answer that does not last
- * (answerLasts) asks again. The plateau question of a round (lib/fixPlateau.js), this one's too, counts as a refusal the
+ * (answerLasts) covers nothing, and no older answer covers a finding its question named; the older answers about other
+ * findings stay, unless it is a refusal or a limit (endsOlder), which ends them all. The plateau question of a round (lib/fixPlateau.js), this one's too, counts as a refusal the
  * same way; a yes to it covers no finding. A question that is missing, unanswered, closed by the system, another task's (a
  * cut id can be the same) or without a stamp on every finding covers nothing, so the owner is asked.
  * @returns {{ refused: string|null, asked: Map<string, string> }} asked: `<key> <stamp>` to the id of the newest question
  */
 function earlierAnswers(o, queue, used) {
   const asked = new Map();
+  const again = new Set();
   const resolved = new Set(queue?.resolved ?? []);
   const answered = (id) => {
     const r = queue.resolutions?.[id];
@@ -739,11 +794,14 @@ function earlierAnswers(o, queue, used) {
     const byOwner = ids.filter((id) => OWNER_BY.has(queue.resolutions[id].by));
     const no = byOwner.find((id) => !answerAllowsRound(queue, id));
     if (no) return { refused: newest ? no : null, asked };
-    if (ids.some((id) => !answerAllowsRound(queue, id) || !answerLasts(o, queue, id))) return { refused: null, asked };
-    for (const id of byOwner) {
+    const own = ids.filter((id) => !answerLasts(o, queue, id));
+    if (own.some((id) => endsOlder(o, queue, id))) return { refused: null, asked };
+    // The newest part of the round first.
+    for (const id of [...ids].reverse()) {
       const list = askedList(queue.question[id]);
-      if (id === plateau || !list.every((x) => x.stamp)) continue;
-      for (const x of list) if (!asked.has(`${x.name} ${x.stamp}`)) asked.set(`${x.name} ${x.stamp}`, id);
+      if (own.includes(id)) for (const x of list) again.add(x.name);
+      else if (id !== plateau && byOwner.includes(id) && list.every((x) => x.stamp))
+        for (const x of list) if (!again.has(x.name) && !asked.has(`${x.name} ${x.stamp}`)) asked.set(`${x.name} ${x.stamp}`, id);
     }
     if (byOwner.length) newest = false;
   }
@@ -862,7 +920,8 @@ function routeWhy(cap) {
 /** The sentence in the context of a question about owner-call findings: how long the answer holds (earlierAnswers). */
 const ANSWER_LASTS =
   ' One answer covers the findings named here, in later fix rounds too, while they are unchanged and below ' +
-  'errorRoute.hardCap, when it is a ready-made choice or only a short plain yes; otherwise you are asked again.';
+  'errorRoute.hardCap, when it is a ready-made choice or only a short plain yes. Added words reach the agent for this ' +
+  'round, and you are asked again in the next one.';
 
 /** The choices of a security design question; the first is recommended: it changes nothing for anyone. */
 const DESIGN_CHOICES = Object.freeze(['Keep the guard as it is today', 'Change the guard as the finding says']);
@@ -911,7 +970,7 @@ function designQuestion(o, cap, calls, { lastFailure = null } = {}) {
     text:
       `${o.id} (${titleOf(o)}): the fix would change what a guard allows or denies, and that choice is yours. ${words(security)} ` +
       `Should the guard keep the rule it has today, or change as the finding says?` +
-      (architecture.length ? ` Say in your answer what to do about the architecture too. ${words(architecture)}` : ''),
+      (architecture.length ? ` Say in your answer what to do about the architecture too (with added words you are asked again next round). ${words(architecture)}` : ''),
     recommendation: DESIGN_CHOICES[0],
     choices: [...DESIGN_CHOICES, ...STUCK_CHOICES.slice(1)],
     category: 'security',
@@ -1025,12 +1084,13 @@ function withdrawnRoundLine(ids) {
   return ids?.length ? `Withdrew ${ids.join(', ')} (the owner allowed the round another way, no answer needed).` : null;
 }
 
-/** if_yes and if_no of a stuck-task question: the commands each answer leads to. */
-function stuckLines(id, questionId) {
+/** if_yes and if_no of a stuck-task question: the commands each answer leads to. `finding`: it is about an owner-call finding. */
+function stuckLines(id, questionId, finding = false) {
   return {
     if_yes:
       `One more fix round, with your answer in its brief: add what the agent should do differently (ravenseat resolve ` +
-      `${questionId} --choice 1 --answer "…" --by owner), then ravenseat resume ${id} --reason fix.`,
+      `${questionId} --choice 1 --answer "…" --by owner), then ravenseat resume ${id} --reason fix.` +
+      (finding ? ' With added words you are asked again next round.' : ''),
     if_no: `Take it over: the queue starts no round and you act on the task yourself. Cancel: ravenseat set ${id} cancelled.`,
   };
 }
@@ -1069,7 +1129,7 @@ function capQuestion(o, cap, { lastFailure = null } = {}) {
         `The queue stops retrying ${o.id} by itself after ${cap.max} fix round(s) (maxFixRounds), so a task that keeps ` +
         'failing does not spend sessions without end. Read the last report and the done command output before you answer. ' +
         `A higher cap for this task: ravenseat edit ${o.id} --json '{"max_fix_rounds": N}'.${calls.length ? ANSWER_LASTS : ''}`,
-      ...stuckLines(o.id, cap.questionId),
+      ...stuckLines(o.id, cap.questionId, calls.length > 0),
     },
   };
 }
