@@ -1,3 +1,4 @@
+/* e2e-ok: focus, aria state and "never as HTML" are what a page does, so the real client files run in jsdom; no process is started */
 /**
  * @vitest-environment jsdom
  */
