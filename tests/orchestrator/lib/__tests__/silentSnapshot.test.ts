@@ -123,6 +123,64 @@ describe('the transcript: tail and background jobs', () => {
   });
 });
 
+describe('TRACK-NO-KILL-1: the tool call that got no answer', () => {
+  const kill = use('tu9', 'Bash', { command: 'taskkill /PID 4242 /F' });
+  it('names the last call with no result: the tool, the command and since when', () => {
+    expect(S.unansweredCall(`${TRANSCRIPT}\n${kill}\n`)).toEqual({ tool: 'Bash', command: 'taskkill /PID 4242 /F', since: '2026-11-20T03:00:00.000Z' });
+  });
+  it('the last call has a result: no call is named', () => {
+    expect(S.unansweredCall(TRANSCRIPT)).toBeNull();
+    expect(S.unansweredCall(`${kill}\n${result('tu9', 'ok')}`)).toBeNull();
+  });
+  it('a new prompt or a later model turn ends an old call; a hand-back is never one', () => {
+    expect(S.unansweredCall(`${kill}\n${user('go on')}`)).toBeNull();
+    const turn = (id: string, content: object) => row({ type: 'assistant', message: { id, role: 'assistant', content: [content] } });
+    const call = { type: 'tool_use', id: 'a', name: 'Bash', input: { command: 'x' } };
+    expect(S.unansweredCall(`${turn('m1', call)}\n${turn('m2', { type: 'text', text: 'next' })}`)).toBeNull();
+    expect(S.unansweredCall(`${turn('m1', call)}\n${turn('m1', { ...call, id: 'b' })}\n${result('b', 'ok')}`)?.command).toBe('x');
+    expect(S.unansweredCall(use('h', 'SubagentHandback', { message: 'done' }))).toBeNull();
+  });
+  it('a missing or cut off transcript, one of another client, or a call with no time: null', () => {
+    for (const t of [null, '', '{not json\n', `${kill}\n{"type":"user","mess`]) expect(S.unansweredCall(t)).toBeNull();
+    expect(S.unansweredCall(kill, { client: 'other', sourceOf: () => null })).toBeNull();
+    expect(S.unansweredCall(kill.replace('2026-11-20T03:00:00.000Z', 'x'))).toBeNull();
+  });
+  it('a secret in the command is gone, also past the cut; one line of at most 100 signs', () => {
+    const of = (name: string, input: object) => S.unansweredCall(use('s', name, input))?.command as string;
+    for (const c of [
+      'node a.mjs --token=fake-value-1',
+      'MY_SETTING=fake-value-1 node a.mjs',
+      'curl -u tester:fake-value-1 https://example.invalid/x',
+      'curl -utester:fake-value-1 https://example.invalid/x',
+      'curl --user=tester:fake-value-1 https://example.invalid/x',
+      'curl -H "Authorization: Bearer fake-value-1" https://t:fake-value-1@example.invalid/?k=fake-value-1',
+      `node ${'a'.repeat(80)}.mjs --password "fake-value-1 and more"`,
+    ]) {
+      expect(of('Bash', { command: c }), c).toBeTruthy();
+      expect(of('Bash', { command: c }), c).not.toContain('fake-v');
+    }
+    const long = of('Bash', { command: `echo a\necho ${'word '.repeat(60)}` });
+    expect(long.length).toBeLessThanOrEqual(100);
+    expect(long).not.toContain('\n');
+    // A tool without a command: its file, never its other input.
+    expect(of('Write', { file_path: 'a.txt', content: 'fake-value-1' })).toBe('a.txt');
+    expect(of('mcp__x__login', { password: 'fake-value-1' })).toBe('');
+  });
+  it('the snapshot keeps it for the next pulse; a missing file or one without a call gives null', () => {
+    const dir = tmp('snap-call-');
+    const transcript = path.join(dir, 't.jsonl');
+    fs.writeFileSync(transcript, `${kill}\n`);
+    const take = (id: string, t: string | null) =>
+      S.capture({
+        dataFolder: dir, transcript: t, processes: () => ({ list: [], note: null }),
+        hit: { id, branch: `queue/${id}`, last_activity: '2026-11-20T03:00:00.000Z', silent_ms: 1_800_000 },
+      });
+    expect(S.unansweredIn(take('A', transcript))).toEqual({ tool: 'Bash', command: 'taskkill /PID 4242 /F', since: '2026-11-20T03:00:00.000Z' });
+    expect(S.unansweredIn(take('B', null))).toBeNull();
+    expect(S.unansweredIn(path.join(dir, 'missing.txt'))).toBeNull();
+  });
+});
+
 describe('the worktree path in every form a command line can use (Windows short names)', () => {
   // On a CI runner the temp folder is C:\Users\RUNNER~1\... in a command line, while git reports the worktree as
   // C:/Users/runneradmin/...: the filter must treat both as the same folder.
@@ -361,6 +419,19 @@ describe('queue.mjs show writes the snapshot and names it on the SILENT line (ag
     expect(run('pulse-check', '--session', 'test', '--scratchpad', folder).out).toContain(`Evidence: ${file}`);
     expect((JSON.parse(run('state').out) as { silent: { snapshot?: string }[] }).silent[0].snapshot).toBe(file);
     expect(files()).toHaveLength(1);
+
+    // Every call had a result, so no call is named.
+    expect(show.out).not.toContain('permission dialog');
+
+    // TRACK-NO-KILL-1: a call with no result is named by show and by the pulse, also when the snapshot is there already.
+    fs.rmSync(snapDir, { recursive: true, force: true });
+    fs.writeFileSync(tfile, `${TRANSCRIPT}\n${use('tu9', 'Bash', { command: 'taskkill /PID 4242 --token=FAKE_VALUE_123' }).replace('2026-11-20T03:00:00.000Z', oldIso)}\n`);
+    fs.utimesSync(tfile, oldMs / 1000, oldMs / 1000);
+    const named = 'Bash call "taskkill /PID 4242 --token=[redacted]" has no result after 3 h 0 min, may be waiting for a permission dialog';
+    expect(run('show').out).toContain(named);
+    const pulse = run('pulse-check', '--session', 'test', '--scratchpad', folder).out;
+    expect(pulse.split('\n').find((l) => l.startsWith('SILENT A:'))).toContain(`; ${named}. Next: `);
+    expect(pulse).not.toContain('FAKE_VALUE_123');
 
     // Off: nothing written and no evidence line.
     fs.rmSync(snapDir, { recursive: true, force: true });

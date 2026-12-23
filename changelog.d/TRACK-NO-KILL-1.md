@@ -1,0 +1,1 @@
+Fixed: a track no longer stands still in a permission dialog on `taskkill` or `Stop-Process` (it is refused at once with what to do instead), and the SILENT line names the tool call that got no answer and how long it has waited.

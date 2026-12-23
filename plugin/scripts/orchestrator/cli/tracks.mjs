@@ -612,7 +612,7 @@ export function findSilent(queue, { rows = null } = {}) {
     // The evidence snapshot (lib/silentSnapshot.js, silentSnapshot.enabled): one local, redacted, capped file per
     // silence, written by the first command that sees it; the SILENT line names it. It never stops the command.
     const SNAP = require('./lib/silentSnapshot.js');
-    if (SNAP.settingsFrom(CONFIG).enabled)
+    if (SNAP.settingsFrom(CONFIG).enabled) {
       snapshotSilent(silent, {
         capture: SNAP.capture,
         listProcesses: SNAP.listProcesses,
@@ -636,6 +636,13 @@ export function findSilent(queue, { rows = null } = {}) {
           };
         },
       });
+      // TRACK-NO-KILL-1: the call that got no answer, from the snapshot (its transcript tail is read once per silence).
+      for (const x of silent) {
+        const c = x.snapshot ? SNAP.unansweredIn(x.snapshot) : null;
+        const since = Date.parse(c?.since ?? '');
+        if (Number.isFinite(since)) x.unanswered = { ...c, waited_ms: Math.max(0, now - since - sleptIn(since, now)) };
+      }
+    }
     return silent;
   } catch (e) {
     console.error(`(The silence check failed: ${e?.message ?? e})`);

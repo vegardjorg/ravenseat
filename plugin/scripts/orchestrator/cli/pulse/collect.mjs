@@ -177,6 +177,7 @@ export function hungItems(queue, scratch, { silentAll = findSilent(queue), goneL
   const silent = silentList.filter((x) => !drop.has(x.id) && !waiting.has(x.id)).map(
     (x) =>
       `SILENT ${x.id}: no sign of life for ${L.ageText(x.silent_ms)} (limit ${limit} min)` +
+      (x.unanswered ? `; ${require('./lib/logic/monitor.js').unansweredText(x)}` : '') +
       (badReports.has(x.id)
         ? `, and ${notDeliveryText(badReports.get(x.id))}. Next: ${notDeliveryNext(x.id, badReports.get(x.id))}`
         : `. Next: ${CLI} explain ${x.id}, then ${CLI} resume ${x.id} --reason context (or ${CLI} set ${x.id} waiting)`) +

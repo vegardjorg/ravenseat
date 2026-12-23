@@ -48,13 +48,58 @@ describe('promptShape (DIALOG-1)', () => {
       expect(s?.fix).toContain('ravenseat run stop <run-id>');
       expect(s?.fix).toContain('ravenseat status --runs');
     });
-    it('a subagent stops its own pid (the mission rule): no deny there', () => {
-      expect(shapeOf('kill 4242')).toBeNull();
-      expect(shapeOf('taskkill /PID 4242', { main: false })).toBeNull();
-    });
     it('the word in an argument or in quotes is no kill', () => {
-      for (const ok of ["git commit -m 'kill 42' -- a.js", 'grep -n "taskkill" a.js', 'git log --grep=Stop-Process', 'echo skill 4'])
+      for (const ok of ["git commit -m 'kill 42' -- a.js", 'grep -n "taskkill" a.js', 'git log --grep=Stop-Process', 'echo skill 4', 'git commit -m "x; taskkill hangs" -- a.js'])
         expect(shapeOf(ok, main), ok).toBeNull();
+    });
+  });
+
+  describe('TRACK-NO-KILL-1: taskkill and Stop-Process in a track', () => {
+    it.each([
+      ['taskkill /PID 4242 /T /F', 'bash'],
+      ['taskkill //PID 4242 //F 2>/dev/null', 'bash'],
+      ['MSYS_NO_PATHCONV=1 taskkill.exe /PID 4242', 'bash'],
+      ['/c/Windows/System32/taskkill.exe //PID 4242', 'bash'],
+      ['git status && taskkill /PID 4242', 'bash'],
+      ['if true; then taskkill /PID 4242; fi', 'bash'],
+      ["# don't wait\ntaskkill /PID 4242", 'bash'],
+      ['powershell -NoProfile -Command "Stop-Process -Id 4242 -Force"', 'bash'],
+      ['powershell.exe -ExecutionPolicy Bypass "Get-Process node | Stop-Process"', 'bash'],
+      ['cmd //c "taskkill /PID 4242"', 'bash'],
+      ["bash -lc 'sleep 1; taskkill /PID 4242'", 'bash'],
+      ['taskkill /PID 4242 /F', 'powershell'],
+      ['Stop-Process -Id 4242', 'powershell'],
+      ['spps 4242', 'powershell'],
+      ['Get-Process node | ForEach-Object { Stop-Process -Id $_.Id }', 'powershell'],
+      ['Set-Location "C:\\work\\"; Stop-Process -Id 4242', 'powershell'],
+    ])('denies %j (%s) with the way around for a track', (command, shell) => {
+      const s = shapeOf(command, { shell });
+      expect(s?.kind, command).toBe('process kill by hand');
+      expect(s?.fix).toContain('its own stop command or its time limit');
+      expect(s?.fix).toContain('name its pid in the report');
+      expect(s?.fix).not.toContain('run stop');
+    });
+    it.each([
+      ['kill 4242', 'bash'],
+      ['kill -9 4242', 'bash'],
+      ['kill -s TERM 4242; echo done', 'bash'],
+      ['grep -n "taskkill" a.js', 'bash'],
+      ["grep -nE 'kill|taskkill' a.js", 'bash'],
+      ['grep -n kill\\|taskkill a.js', 'bash'],
+      ['git grep -n taskkill -- plugin', 'bash'],
+      ['git log --grep=Stop-Process', 'bash'],
+      ['git commit -m "fix: no hang; taskkill is refused" -- a.js', 'bash'],
+      ['git commit -m "fix: the kill rule\n\ntaskkill opens a dialog (Stop-Process too)" -- a.js', 'bash'],
+      ["git commit -m $'it\\'s fixed\\ntaskkill x\ntaskkill y' -- a.js", 'bash'],
+      ['npx vitest run a.test.ts # not; taskkill', 'bash'],
+      ['node taskkill-helper.mjs', 'bash'],
+      ["bash -c 'echo \"x; taskkill\"'", 'bash'],
+      ['git commit -m "a `"b`"; taskkill c" -- a.js', 'powershell'],
+      ["git commit -m @'\nit's fixed\ntaskkill opens a dialog\n'@ -- a.js", 'powershell'],
+      ['Select-String -Path a.js -Pattern "x|Stop-Process"', 'powershell'],
+      ['Get-Help Stop-Process', 'powershell'],
+    ])('never denies %j (%s)', (command, shell) => {
+      expect(shapeOf(command, { shell }), command).toBeNull();
     });
   });
 

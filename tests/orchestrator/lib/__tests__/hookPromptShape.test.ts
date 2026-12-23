@@ -92,9 +92,25 @@ describe('promptShapeDeny: DIALOG-SHAPE-2 (kill, redirect, PowerShell, the hidde
     expect(d?.reason).toContain('ravenseat run stop <run-id>');
     expect(d?.reason).toContain('ravenseat status --runs');
   });
-  it('a subagent kill is no shape deny (a track stops its own pid)', () => {
-    expect(promptShapeDeny(bash('kill 4242', 'agent-1'), opts())).toBeNull();
-    expect(promptShapeDeny(ps('Stop-Process -Id 4242', 'agent-1'), opts())).toBeNull();
+  it('TRACK-NO-KILL-1: a track that runs taskkill or Stop-Process is denied with its own way around, in both shells', () => {
+    for (const p of [bash('taskkill /PID 4242 /F', 'agent-1'), ps('taskkill /PID 4242 /F', 'agent-1'), ps('Stop-Process -Id 4242', 'agent-1')]) {
+      const d = promptShapeDeny(p, opts());
+      expect(d?.rule).toBe('process-kill-by-hand');
+      expect(d?.reason).toContain('its own stop command or its time limit');
+      expect(d?.reason).not.toContain('ravenseat run stop');
+      expect(promptShapeDeny(p, { ...opts(), shapeOn: () => false })).toBeNull();
+    }
+  });
+  it('TRACK-NO-KILL-1: a payload with no agent id gets the main session text', () => {
+    for (const agent of [undefined, {}, { id: '' }]) {
+      const d = promptShapeDeny({ tool: { name: 'Bash', input: { command: 'taskkill /PID 4242' } }, agent } as never, opts());
+      expect(d?.reason).toContain('ravenseat run stop <run-id>');
+      expect(d?.reason).not.toContain('its own stop command');
+    }
+  });
+  it('TRACK-NO-KILL-1: a POSIX kill, quoted text and a commit message from a track are no shape deny', () => {
+    for (const c of ['kill 4242', 'kill -9 4242', 'grep -n "taskkill" a.js', 'git commit -m "x; taskkill y" -- a.js'])
+      expect(promptShapeDeny(bash(c, 'agent-1'), opts()), c).toBeNull();
   });
   it('a redirect into a file is denied in both shells, for agents too; a null target is not', () => {
     expect(promptShapeDeny(bash('echo x >> file'), opts())?.rule).toBe('file-write-by-redirect');

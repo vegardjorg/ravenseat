@@ -118,6 +118,12 @@ function redactCommand(cmd) {
       dropNext = true;
       continue;
     }
+    // `curl -u name:password` (also attached, and `--user`): the name stays, the password goes.
+    const login = /^(?:-u|--user)$/.test(tokens[i - 1] ?? '') ? /^(["']?[^\s:"']*:)./.exec(t) : /^((?:-u|--user=)["']?[^\s:"']*:)./.exec(t);
+    if (login) {
+      out.push(`${login[1]}${R}`);
+      continue;
+    }
     const fv = FLAG_VALUE.exec(t);
     if (fv) {
       out.push(`${fv[1]}=${SECRET_NAME.test(fv[1]) ? R : redactValue(fv[2])}`);
@@ -275,6 +281,61 @@ function openBackgroundJobs(text, { client, sourceOf = null } = {}) {
     .filter((j) => !all.includes(`<task-id>${j.id}</task-id>`) && !all.includes(`<tool-use-id>${j.use}</tool-use-id>`) && !all.includes(j.id))
     .slice(-MAX_JOBS)
     .map(({ id, tool, time, command }) => ({ id, tool, time, command }));
+}
+
+/** The start of a tool call for the SILENT line: the command, or the file, pattern or address; never other input. */
+function callText(input) {
+  if (typeof input?.command === 'string') return cut(redactText(redactCommand(input.command)), 100);
+  const k = ['file_path', 'path', 'pattern', 'url', 'description'].find((x) => typeof input?.[x] === 'string');
+  return k ? cut(redactText(input[k]), 100) : '';
+}
+
+/**
+ * TRACK-NO-KILL-1: the last tool call of the newest model turn that has no result yet (a call that waits in a permission
+ * dialog looks like this), or null. A later model turn or a new prompt means the call is over, whatever the rows say. A
+ * hand-back ends the agent and never gets a result. A transcript whose last row is cut off gives null.
+ * `client` and `sourceOf` as in transcriptTail (HN-3a).
+ * @param {string} text
+ * @param {{ client?: unknown, sourceOf?: (rowOrId: unknown) => object|null }} [o]
+ * @returns {{ tool: string, command: string, since: string } | null}
+ */
+function unansweredCall(text, { client, sourceOf = null } = {}) {
+  const E = entries({ client, sourceOf });
+  const last = String(text ?? '').trimEnd().split('\n').pop();
+  if (!E || !last || !E.parse(last)) return null;
+  const open = new Map(); // tool_use id -> { p, e }
+  let turn = null;
+  for (const e of parseRows(text, E)) {
+    if (e.kind === 'assistant' && e.messageId !== turn) {
+      open.clear();
+      turn = e.messageId;
+    }
+    if (e.kind === 'user' && !e.meta && !e.notification && partsOf(e).some((p) => p.kind === 'text')) open.clear();
+    for (const p of partsOf(e)) {
+      if (p.kind === 'tool' && p.id && p.handback == null) open.set(p.id, { p, e });
+      else if (p.kind === 'result') open.delete(p.id);
+    }
+  }
+  const hit = [...open.values()].pop();
+  const at = Date.parse(hit?.e.timestamp ?? '');
+  if (!Number.isFinite(at)) return null;
+  return { tool: cut(redactText(hit.p.name ?? '?'), 60).replace(/\s/g, '_'), command: callText(hit.p.input), since: new Date(at).toISOString() };
+}
+
+const CALL_LINE = 'Tool call with no result: ';
+
+/**
+ * The unanswered call a snapshot file holds (snapshotText wrote it), or null. The file belongs to one silence, so the
+ * transcript has not changed since and is not read again on each pulse. Never throws.
+ */
+function unansweredIn(file) {
+  try {
+    const line = fs.readFileSync(file, 'utf8').split('\n').find((l) => l.startsWith(CALL_LINE));
+    const m = /^(\S+) (\S+) ?(.*)$/.exec(line?.slice(CALL_LINE.length) ?? '');
+    return m && Number.isFinite(Date.parse(m[1])) ? { tool: m[2], command: m[3], since: m[1] } : null;
+  } catch {
+    return null; // error-ignored: no file, so the SILENT line stays as it is without a call
+  }
 }
 
 // ---- The processes ------------------------------------------------------------------------------------------------
@@ -457,6 +518,7 @@ function snapshotText(x, { maxKB = DEFAULTS.maxKB } = {}) {
     `Written ${new Date(x.now ?? Date.now()).toISOString()}; branch ${x.branch ?? '?'}; silent for ${ageText(x.silent_ms ?? 0)} ` +
       `(last sign of life ${x.last_activity ?? '?'})`,
     `Worktree: ${x.worktree ?? '?'}`,
+    ...(x.call ? [`${CALL_LINE}${x.call.since} ${x.call.tool} ${x.call.command}`] : []),
     `Local file, never pushed; secrets, env values and URL credentials were redacted before writing; capped at ${maxKB} KB.`,
     '',
     `## Background jobs that never reported back (${x.jobs?.length ?? 0})`,
@@ -582,6 +644,7 @@ function capture({ dataFolder, hit, worktree = null, transcript = null, agent = 
         now,
         tail: text ? transcriptTail(text, { client }) : [],
         jobs: text ? openBackgroundJobs(text, { client }) : [],
+        call: text ? unansweredCall(text, { client }) : null,
         processes: relevantProcesses(procs.list, { needles: [...pathForms(worktree), hit.branch] }),
         processNote: procs.note,
       },
@@ -600,6 +663,8 @@ module.exports = {
   redactText,
   transcriptTail,
   openBackgroundJobs,
+  unansweredCall,
+  unansweredIn,
   relevantProcesses,
   listProcesses,
   settingsFrom,
