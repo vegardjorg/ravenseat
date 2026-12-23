@@ -79,8 +79,15 @@ function redactUrl(s) {
   return q ? `${q[1]}${out}${q[1]}` : out;
 }
 
-/** An unquoted pair with a secret name, also a dotted one or the last of a list (`--set a=1,db.password=x`): the name part. */
-const PLAIN_PAIR = new RegExp(`^[^\\s"']*?${SECRET_NAME.source}[\\w-]*=(?=.)`, 'i');
+/** An index in a key: `[0]`, `["a"]`. */
+const INDEX = String.raw`\[[^\]\s]{0,80}\]`;
+/** The rest of a key after its secret name when `=` follows: `auth.token.value`, `secrets[0].value`. */
+const KEY_REST = `(?:[\\w.-]|${INDEX})*`;
+/**
+ * An unquoted pair with a secret name, also a dotted or indexed one or the last of a list (`--set a=1,db.password=x`): the
+ * name part. With `:` no dot may follow the secret name: `auth.example.com:443` and `src/auth.ts:12` are no pairs.
+ */
+const PLAIN_PAIR = new RegExp(`^[^\\s"']*?${SECRET_NAME.source}(?:${KEY_REST}=|[\\w-]*(?:${INDEX})*:)(?=.)`, 'i');
 
 /** One value (after `=` or a plain argument): a URL is cleaned, a token-like value or one of a secret name dropped, the rest kept. */
 function redactValue(v) {
@@ -166,16 +173,20 @@ function redactCommand(cmd) {
   return out.join(' ');
 }
 
+/** `name = value` or `name: value` in free text. A dotted or indexed name counts with `=`, or with its own quotes (JSON). */
+const TEXT_PAIR = new RegExp(
+  `\\b([\\w-]*(?:password|passwd|pwd|secret|token|api[-_]?key|apikey|credential|cookie)(?:[\\w-]*|${KEY_REST}(?=\\\\*["']?\\s*=|\\\\*["']\\s*:)))` +
+    String.raw`(\\*["']?\s*[:=]\s*)("(?:[^"\\]|\\.)*"?|'[^']*'?|\\+"[^"]*"?|\\+'[^']*'?|[^\s,;&"'<>]+)`,
+  'gi',
+);
+
 /** Free text (a transcript line) with the same kinds of secrets removed. Never throws. */
 function redactText(text) {
   return literals(text)
     .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@"'<>]+@/gi, `$1${R}@`)
     .replace(/(\b[a-z][a-z0-9+.-]*:\/\/[^\s?#"'<>]+)\?[^\s"'<>)]+/gi, `$1?${R}`)
     .replace(/\b(bearer|basic)\s+[^\s"'<>]+/gi, `$1 ${R}`)
-    .replace(
-      /\b([\w-]*(?:password|passwd|pwd|secret|token|api[-_]?key|apikey|credential|cookie)[\w-]*)(\\*["']?\s*[:=]\s*)("(?:[^"\\]|\\.)*"?|'[^']*'?|\\+"[^"]*"?|\\+'[^']*'?|[^\s,;&"'<>]+)/gi,
-      `$1$2${R}`,
-    )
+    .replace(TEXT_PAIR, `$1$2${R}`)
     .replace(/\b(export\s+|set\s+)?([A-Z][A-Z0-9_]{1,})=("[^"]*"|'[^']*'|[^\s"'<>]+)/g, `$1$2=${R}`)
     .replace(/(?<![\w\-+=])(?=[A-Za-z0-9_\-+=]*\d)(?=[A-Za-z0-9_\-+=]*[A-Za-z])[A-Za-z0-9_\-+=]{32,}(?![\w\-+=])/g, R);
 }

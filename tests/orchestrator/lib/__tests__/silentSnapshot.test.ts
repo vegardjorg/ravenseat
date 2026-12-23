@@ -101,6 +101,20 @@ describe('redaction before writing (harmless fake values)', () => {
     expect(S.redactCommand('helm upgrade x --set image.tag=v2')).toBe('helm upgrade x --set image.tag=v2');
   });
 
+  it('a key that goes on after its secret name, has an index or uses a colon loses its value too', () => {
+    for (const key of ['auth.token.value', 'password.main', 'secrets[0]', 'secrets[0].value', 'a.secrets[0]', 'secrets["a"]'])
+      for (const c of [`tool ${key}=fake-value-1 x`, `tool --set ${key}=fake-value-1 x`, `tool --set=${key}=fake-value-1 x`, `tool --set a=1,${key}=fake-value-1 x`]) {
+        expect(S.redactCommand(c), c).not.toContain('fake-value-1');
+        expect(S.redactCommand(c), c).toMatch(/ x$/);
+        expect(S.redactText(c), c).not.toContain('fake-value-1');
+      }
+    for (const c of ['tool password:fake-value-1 x', 'tool db.password:fake-value-1 x', 'tool secrets[0]:fake-value-1 x']) expect(S.redactCommand(c), c).toMatch(/:\[redacted\] x$/);
+    expect(S.redactText('{"token.value": "fake-value-1", "a": "kept"}')).toBe(`{"token.value": ${R}, "a": "kept"}`);
+    // No pair with a secret name: kept.
+    for (const c of ['tool image.tag=v2 image:v2', 'tool C:\\keys\\a.pem src/auth.ts:12 auth.example.com:443', 'curl https://example.invalid/auth/a']) expect(S.redactCommand(c), c).toBe(c);
+    for (const t of ['see src/token.ts:12 for it', 'It read the token. Then: done']) expect(S.redactText(t), t).toBe(t);
+  });
+
   it('free text (the transcript tail) gets the same treatment', () => {
     const t = S.redactText('set password=not-a-real-pass then Authorization: Bearer FAKE_BEARER and https://u:p@example.invalid/x');
     expect(t).not.toContain('not-a-real-pass');
