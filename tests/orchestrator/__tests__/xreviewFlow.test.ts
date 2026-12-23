@@ -5,10 +5,11 @@
 // masked, and records it on the task; (2) import reads the answer, refuses a file with a half row and writes nothing,
 // and otherwise appends review:external:<name> rows with stage review and the package's sha; without a package it
 // refuses; (3) list shows the runs and the verdicts, judge records a verdict; (4) the fix-round file holds plain
-// file:line findings, never the source; (5) pack, import and judge refuse inside a track worktree.
+// file:line findings, never the source; (5) pack, import and judge refuse inside a track worktree; (6) ADV-REVIEW-1: now,
+// status, the background start of an agent (a stand-in program on PATH), its list in the pulse, and the reason in judge.
 // Runs queue.mjs against a temporary queue (QUEUE_FOLDER) and a temporary git repo (QUEUE_GIT). Never the real queue.
 // =============================================================
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -71,18 +72,23 @@ function setup() {
   } as NodeJS.ProcessEnv;
   delete env.QUEUE_SCRATCHPAD;
   delete env.QUEUE_SESSION;
-  const runIn = (cwd: string, ...args: string[]) => {
-    const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ...args], { encoding: 'utf8', env, cwd });
+  const start = (cwd: string, more: Record<string, string>, args: string[]) => {
+    const own = { ...env, ...more } as NodeJS.ProcessEnv;
+    // Windows keeps one PATH whatever its case: the test's own goes first.
+    if (more.PATH) for (const k of Object.keys(own)) if (k !== 'PATH' && k.toUpperCase() === 'PATH') delete own[k];
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ...args], { encoding: 'utf8', env: own, cwd });
     return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
   };
+  const runIn = (cwd: string, ...args: string[]) => start(cwd, {}, args);
   const run = (...args: string[]) => runIn(folder, ...args);
+  const runWith = (more: Record<string, string>, ...args: string[]) => start(folder, more, args);
   const logFile = path.join(folder, 'findings.jsonl');
   const rows = () =>
     fs.existsSync(logFile)
       ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>)
       : [];
   const task = () => JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')).tasks[0];
-  return { run, runIn, rows, task, folder, tip };
+  return { run, runIn, runWith, rows, task, folder, tip };
 }
 
 const answer = (rows: Record<string, unknown>[]) => rows.map((r) => JSON.stringify(r)).join('\n');
@@ -201,6 +207,86 @@ describe('statistics per source (item 3)', () => {
   });
 });
 
+describe('xreview now and status (ADV-REVIEW-1)', () => {
+  /** Two commits on the base branch, after the first one. */
+  function withCommits() {
+    const p = setup();
+    const repo = path.join(p.folder, 'repo');
+    const g = (...args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: 'pipe' }).trim();
+    for (const n of ['one', 'two']) {
+      fs.writeFileSync(path.join(repo, `${n}.ts`), `export const ${n} = 1;\n`);
+      g('add', '--', `${n}.ts`);
+      g('commit', '-q', '-m', n);
+    }
+    return { ...p, g, folder: p.folder };
+  }
+
+  it('off: status says so and writes nothing, now asks for the agents, and a bad --from is refused', () => {
+    const p = withCommits();
+    const s = p.run('xreview', 'status');
+    expect(s.code, s.error).toBe(0);
+    expect(s.out).toMatch(/Automatic adversarial review: off/);
+    const none = p.run('xreview', 'now');
+    expect(none.code).not.toBe(0);
+    expect(none.error + none.out).toMatch(/--agents/);
+    for (const from of ['--output=x', 'no-such-commit', 'queue/A-1']) {
+      const r = p.run('xreview', 'now', '--agents', 'claude', '--from', from);
+      expect(r.code, from).not.toBe(0);
+      expect(r.error + r.out).toMatch(/--from/);
+    }
+    const refused = p.run('xreview', 'now', '--agents', 'antigravity');
+    expect(refused.code).not.toBe(0);
+    expect(refused.error + refused.out).toMatch(/not tried in a real session/);
+    expect(fs.existsSync(path.join(p.folder, 'adv-review.json'))).toBe(false);
+  });
+
+  it('now starts one with the chosen agent and prints its start line once', () => {
+    const p = withCommits();
+    const r = p.run('xreview', 'now', '--agents', 'claude');
+    expect(r.code, r.error + r.out).toBe(0);
+    expect(r.out).toMatch(/^XREVIEW START AR-1: .*reviewer-challenger/m);
+    const text = fs.readFileSync(path.join(p.folder, 'adv-review', 'AR-1', 'package-1.md'), 'utf8');
+    expect(text).toContain('+export const one = 1;');
+    expect(text).toContain('+export const two = 1;');
+    expect(p.run('xreview', 'status').out).toMatch(/Running: AR-1 .*claude: waiting/);
+    const second = p.run('xreview', 'now', '--agents', 'claude');
+    expect(second.code).not.toBe(0);
+    expect(second.error + second.out).toMatch(/AR-1 is still running/);
+  });
+
+  it('an agent outside the session is started by itself, and the next pulse brings its list; judge keeps the reason', async () => {
+    const p = withCommits();
+    // A stand-in for the program: it writes one finding where it was told to, and its environment has no QUEUE_ name.
+    const bin = path.join(p.folder, 'bin');
+    const script = path.join(bin, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
+    fs.mkdirSync(path.dirname(script), { recursive: true });
+    const body = `#!/usr/bin/env node
+const args = process.argv.slice(2);
+const seen = Object.keys(process.env).filter((k) => k.startsWith('QUEUE_')).length;
+const row = { severity: 'M', class: 'unchecked-error', file: 'one.ts', line: 1, summary: 'args ' + args.slice(0, 3).join(' ') + ', queue names ' + seen };
+require('fs').writeFileSync(args[args.indexOf('--output-last-message') + 1], JSON.stringify(row));
+`;
+    fs.writeFileSync(script, body);
+    fs.writeFileSync(path.join(bin, 'codex.cmd'), '');
+    if (process.platform !== 'win32') fs.writeFileSync(path.join(bin, 'codex'), body, { mode: 0o755 });
+    const PATH = [bin, process.env.PATH ?? process.env.Path].join(path.delimiter);
+    const r = p.runWith({ PATH }, 'xreview', 'now', '--agents', 'codex');
+    expect(r.code, r.error + r.out).toBe(0);
+    const state = () => JSON.parse(fs.readFileSync(path.join(p.folder, 'adv-review.json'), 'utf8'));
+    await vi.waitFor(() => expect(state().running.agents.codex.state).not.toBe('waiting'), { timeout: 40_000, interval: 250 });
+    expect(state().running.agents.codex).toMatchObject({ state: 'answered' });
+    const pulse = p.run('pulse-check');
+    expect(pulse.out).toMatch(/^XREVIEW IN AR-1: 1 finding\(s\) \(H 0, M 1, L 0\) from codex/m);
+    expect(p.run('pulse-check').out).not.toMatch(/XREVIEW/);
+    expect(p.rows()).toMatchObject([{ id: 'F-1', caught_by: 'review:external:codex', excerpt: 'args exec --sandbox read-only, queue names 0' }]);
+    expect(p.run('xreview', 'judge', 'F-1', 'accepted', '--reason', 'x').code).not.toBe(0);
+    expect(p.run('xreview', 'judge', 'F-1', 'false-positive', '--reason').code).not.toBe(0);
+    expect(p.rows()).toHaveLength(1);
+    expect(p.run('xreview', 'judge', 'F-1', 'false-positive', '--reason', 'the value is a constant').code).toBe(0);
+    expect(p.rows().slice(1)).toMatchObject([{ update: 'outcome', evidence: 'the value is a constant' }, { update: 'verdict', verdict: 'false-positive' }]);
+  }, 90_000);
+});
+
 describe('inside a track worktree', () => {
   it('pack, import, judge and cost refuse; list still reads', () => {
     const p = setup();
@@ -209,7 +295,7 @@ describe('inside a track worktree', () => {
     const g = (...args: string[]) => execFileSync('git', ['-C', tree, ...ID, ...args], { stdio: 'pipe' });
     g('init', '-q', '-b', 'queue/A-1');
     g('commit', '-q', '--allow-empty', '-m', 'start');
-    for (const args of [['pack', 'A-1'], ['import', 'A-1', '--source', NAME, 'x.jsonl'], ['judge', 'F-1', 'accepted'], ['cost', NAME, '--minutes', '5']]) {
+    for (const args of [['pack', 'A-1'], ['import', 'A-1', '--source', NAME, 'x.jsonl'], ['judge', 'F-1', 'accepted'], ['cost', NAME, '--minutes', '5'], ['now', '--agents', 'claude'], ['run', 'AR-1', 'codex']]) {
       const r = p.runIn(tree, 'xreview', ...args);
       expect(r.code).not.toBe(0);
       expect(r.out + r.error).toMatch(/track worktree/);

@@ -146,10 +146,14 @@ function dispatch(d) {
  * ADV-REVIEW-1 (lib/advReview.js): may the adversarial review send code here, and the run it starts by itself: read-only,
  * as an argument list. Whether Codex is installed and signed in shows when it runs. --skip-git-repo-check (in `codex exec
  * --help`, codex-cli 0.179.0): `cwd` is the package folder, which is outside a repo when the data folder is.
+ * `script`: what an npm install runs behind the .cmd file on Windows. `envPass`: the names it needs on top of the basic
+ * environment (lib/outsideEnv.js): where its sign-in is, or the key that stands in for it.
  */
 const reviewReady = () => ({ ok: true, reason: null });
 const reviewRun = ({ cwd, report, prompt }) => ({
   command: FLAGS.bin,
+  script: '@openai/codex/bin/codex.js',
+  envPass: ['CODEX_HOME', 'CODEX_API_KEY'],
   args: [FLAGS.exec, FLAGS.sandbox, FLAGS.readOnly, '--skip-git-repo-check', FLAGS.cd, cwd, FLAGS.lastMessage, report, prompt],
 });
 

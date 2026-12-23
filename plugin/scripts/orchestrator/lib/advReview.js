@@ -26,7 +26,7 @@
 //
 // Everything outside is passed in as `d`: { folder, config, base, cli, now(), git(args) -> text or null,
 // scan(from, to), launch(id, agent), sessionAnswer({ id, from, late }) -> { text } or null, alive({ pid, started }),
-// append(input) -> the finding row }; for runAgent also resolve(bin) and exec(command, args, o).
+// append(input) -> the finding row }; for runAgent also resolve(bin, script) (findProgram) and exec(command, args, o).
 //
 // Used by: cli/advReview.mjs, lib/reportJoin.js (holdHandBack). Tested in: lib/__tests__/advReview.test.ts.
 // =============================================================
@@ -399,6 +399,27 @@ function runReason(name, r) {
 }
 
 /**
+ * The program to start without a shell: { command, pre } (`pre` goes before the arguments), or null when it is not on PATH.
+ * Windows: `<bin>.exe`, else the script an npm install put beside `<bin>.cmd` (`script`), run with node: a .cmd file needs
+ * a shell. Only absolute folders of PATH are looked in, so nothing in the working folder can take the name.
+ */
+function findProgram(bin, { script = null, env = process.env, platform = process.platform } = {}) {
+  const isFile = (f) => fs.statSync(f, { throwIfNoEntry: false })?.isFile() === true;
+  const folders = String(env[Object.keys(env).find((k) => k.toUpperCase() === 'PATH')] ?? '').split(path.delimiter).filter((x) => path.isAbsolute(x));
+  for (const folder of folders) {
+    const at = (name) => path.join(folder, name);
+    if (platform !== 'win32') {
+      if (isFile(at(bin))) return { command: at(bin), pre: [] };
+      continue;
+    }
+    if (isFile(at(`${bin}.exe`))) return { command: at(`${bin}.exe`), pre: [] };
+    const js = script ? path.join(folder, 'node_modules', ...script.split('/')) : null;
+    if (js && isFile(at(`${bin}.cmd`)) && isFile(js)) return { command: process.execPath, pre: [js] };
+  }
+  return null;
+}
+
+/**
  * The background process of one agent (`xreview run <id> <agent>`, started by d.launch). It claims the agent's place
  * first, so a second start of the same agent does nothing. The adapter gives the program and its argument list.
  */
@@ -417,10 +438,10 @@ async function runAgent(d, id, name) {
   try {
     const cwd = path.join(dirOf(d.folder), id);
     const cmd = require('./clients/index.js').clientFor(name).reviewRun({ cwd, report, prompt: messageFor(d, id, name) });
-    const program = d.resolve(cmd.command);
-    if (!program) result = { state: 'missing', reason: `${name} is not installed (${cmd.command} is not on PATH)` };
+    const program = d.resolve(cmd.command, cmd.script);
+    if (!program) result = { state: 'missing', reason: `${name} is not installed (no ${cmd.command} to start on PATH)` };
     else {
-      const r = await d.exec(program.command, [...program.pre, ...cmd.args], { cwd, timeoutMs: ANSWER_MIN * MIN });
+      const r = await d.exec(program.command, [...program.pre, ...cmd.args], { cwd, timeoutMs: ANSWER_MIN * MIN, envPass: cmd.envPass ?? [] });
       const text = fs.existsSync(report) ? fs.readFileSync(report, 'utf8') : '';
       result = r.code === 0 && !r.timedOut ? saveAnswer(d, id, name, text) : { state: 'missing', reason: runReason(name, r) };
     }
@@ -642,7 +663,40 @@ function statusLines(d) {
   return out;
 }
 
-// ---- The hand-back in the session ------------------------------------------------------------------------------------------------
+// ---- The agent of the session ------------------------------------------------------------------------------------------------
+
+/** The review an agent was started for (messageFor is its first message), or null. */
+const reviewOf = (mission) => /\bAdversarial review (AR-\d+) of \S+, read-only\./.exec(String(mission ?? ''))?.[1] ?? null;
+
+/** Is this text an answer in the asked form (at least one finding, or NONE), and not a sentence on the way to one. */
+function isAnswer(text) {
+  const p = XR.parseFindings(text, { name: 'session', sha: null, task: null });
+  return p.inputs.length > 0 || (Boolean(String(text ?? '').trim()) && !p.errors.length);
+}
+
+/**
+ * What the agent this session started for review `id` answered: { text }, or null while there is nothing. Read from the
+ * time log `rows` since `from` and the agent's transcript (agentOf(row) -> { mission, answer } or null). It has answered
+ * when its end is in the log. `late` (its time is out): an answer in the asked form counts without one.
+ */
+function sessionAnswer({ id, from, late }, { rows, agentOf }) {
+  const bare = require('./projectRoot.js').bareAgentType;
+  const mine = listOf(rows).filter((r) => r?.agent_id && bare(r.agent_type) === REVIEWER && msOf(r.time) >= msOf(from));
+  const ended = new Set(mine.filter((r) => r.event === 'done').map((r) => r.agent_id));
+  for (const [agent, row] of new Map(mine.map((r) => [r.agent_id, r]))) {
+    if (!ended.has(agent) && !late) continue;
+    let said;
+    try {
+      said = agentOf(row);
+    } catch {
+      continue; // error-ignored: a transcript that cannot be read is no answer; the agent is named as missing in time
+    }
+    if (!said || reviewOf(said.mission) !== id) continue;
+    if (ended.has(agent)) return { text: said.answer ?? '' };
+    if (isAnswer(said.answer)) return { text: said.answer };
+  }
+  return null;
+}
 
 /** A waiter that has beaten within this will run the next tick (cli/wait.mjs beats every minute or so). */
 const BEAT_MS = 5 * MIN;
@@ -653,7 +707,7 @@ const BEAT_MS = 5 * MIN;
  * the answer is read from the agent's transcript, so nothing is lost. Reads only.
  */
 function holdHandBack({ folder, mission, now = Date.now() }) {
-  const id = /\bAdversarial review (AR-\d+) of \S+, read-only\./.exec(String(mission ?? ''))?.[1];
+  const id = reviewOf(mission);
   if (!id) return null;
   const s = readState(folder);
   if (s.result?.id === id && s.result.session) return `The answer of ${id} is in its joint list already (${s.result.file}); nothing to do.`;
@@ -665,5 +719,6 @@ function holdHandBack({ folder, mission, now = Date.now() }) {
 }
 
 module.exports = {
-  AGENTS, ANSWER_MIN, REVIEWER,settingsOf, chooseAgents, readState, update, rangeParts, start, startLine, told, runAgent, joinRows, tick, statusLines, tipOf, isAncestor, holdHandBack,
+  AGENTS, REVIEWER, settingsOf, chooseAgents, readState, update, rangeParts, start, startLine, told, findProgram, runAgent, joinRows, tick, statusLines, tipOf, isAncestor,
+  sessionAnswer, holdHandBack,
 };

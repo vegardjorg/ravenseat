@@ -18,6 +18,7 @@ const ORCH = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts'
 const AR = require('../../../../plugin/scripts/orchestrator/lib/advReview.js') as any;
 const FLOG = require('../../../../plugin/scripts/orchestrator/lib/findingLog.js') as any;
 const CFG = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js') as any;
+const RJ = require('../../../../plugin/scripts/orchestrator/lib/reportJoin.js') as any;
 const CLIENTS = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js') as any;
 
 const temporary: string[] = [];
@@ -254,6 +255,85 @@ describe('acceptance 3: two answers give one wake-up with one list', () => {
     expect(ask('Adversarial review AR-9 of main')).toBeNull();
     expect(ask('You are track A-1.')).toBeNull();
   });
+
+  it('the message hook holds that hand-back, and lets it through when the state cannot be read', () => {
+    const w = due();
+    w.pulse();
+    const main = path.join(w.folder, 'proj', 's1.jsonl');
+    const file = path.join(w.folder, 'proj', 's1', 'subagents', 'agent-r1.jsonl');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const J = JSON.stringify;
+    fs.writeFileSync(file, [
+      J({ type: 'user', message: { role: 'user', content: 'Read C:/q/assignment-claude.md and follow it. Adversarial review AR-1 of main, read-only.' } }),
+      J({ type: 'assistant', message: { id: 'm1', content: [{ type: 'text', text: 'NONE' }] } }),
+    ].join('\n'));
+    const send = () => RJ.onMessage({
+      prompt: '<agent-message from="r1">\n[Subagent hand-back] The text below is the final report of the agent.\n\nNONE\n</agent-message>',
+      transcript: main, folder: w.folder, queue: () => ({ tasks: [] }), rows: () => [],
+    });
+    expect(send()).toEqual({ action: 'none' });
+    fs.writeFileSync(path.join(w.folder, 'wait-heartbeat.json'), J({ pid: 1, beatAt: new Date().toISOString() }));
+    expect(send()).toMatchObject({ action: 'hold', reason: expect.stringMatching(/AR-1/) });
+    fs.writeFileSync(path.join(w.folder, 'adv-review.json'), '{ half');
+    expect(send()).toEqual({ action: 'none' });
+  });
+});
+
+describe("the answer of this session's own agent, from the time log and its transcript", () => {
+  const mission = 'Read C:/q/assignment-claude.md and follow it. Adversarial review AR-1 of main, read-only.';
+  const at = Date.parse('2026-12-23T10:00:00.000Z');
+  const log = (event: string, o: object = {}) => ({ time: new Date(at + MIN).toISOString(), event, agent_id: 'r1', agent_type: 'ravenseat:reviewer-challenger', client: 'claude', ...o });
+  const ask = (rows: object[], agent: object | null, late = false) =>
+    AR.sessionAnswer({ id: 'AR-1', from: new Date(at).toISOString(), late }, { rows, agentOf: () => agent });
+
+  it('is the last answer of the agent that ended with this review as its mission', () => {
+    expect(ask([log('start'), log('done')], { mission, answer: 'NONE' })).toEqual({ text: 'NONE' });
+    expect(ask([log('done')], { mission, answer: null })).toEqual({ text: '' });
+    expect(ask([log('start')], { mission, answer: 'NONE' })).toBeNull();
+    expect(ask([log('done')], { mission: mission.replace('AR-1', 'AR-2'), answer: 'NONE' })).toBeNull();
+    expect(ask([log('done', { agent_type: 'track' })], { mission, answer: 'NONE' })).toBeNull();
+    expect(ask([log('done', { time: new Date(at - MIN).toISOString() })], { mission, answer: 'NONE' })).toBeNull();
+    expect(ask([log('done')], null)).toBeNull();
+  });
+
+  it('when the time is out an answer in the asked form counts without an end row, a half sentence does not', () => {
+    expect(ask([log('start')], { mission, answer: row() }, true)).toEqual({ text: row() });
+    expect(ask([log('start')], { mission, answer: 'Let me read the second part.' }, true)).toBeNull();
+  });
+
+  it('a transcript that cannot be read is no answer, never an error', () => {
+    const rows = [log('done')];
+    expect(AR.sessionAnswer({ id: 'AR-1', from: new Date(at).toISOString(), late: true }, { rows, agentOf: () => { throw new Error('cut'); } })).toBeNull();
+  });
+});
+
+describe('the program of an agent outside the session', () => {
+  it('on Windows the exe, else the script behind the npm shim, never the shim itself; only absolute PATH folders', () => {
+    const w = world(null);
+    const dir = (name: string) => {
+      const d = path.join(w.folder, name);
+      fs.mkdirSync(d, { recursive: true });
+      return d;
+    };
+    const file = (...p: string[]) => {
+      const f = path.join(...p);
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(f, '');
+      return f;
+    };
+    const [npm, exe, bare] = [dir('npm'), dir('exe'), dir('bare')];
+    file(npm, 'codex.cmd');
+    const js = file(npm, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
+    const program = file(exe, 'codex.exe');
+    file(bare, 'codex.cmd');
+    const find = (PATH: string[], platform = 'win32') => AR.findProgram('codex', { script: '@openai/codex/bin/codex.js', env: { PATH: PATH.join(path.delimiter) }, platform });
+    expect(find([bare, npm])).toEqual({ command: process.execPath, pre: [js] });
+    expect(find([exe, npm])).toEqual({ command: program, pre: [] });
+    expect(find([bare])).toBeNull();
+    expect(find(['.', 'npm', ''])).toBeNull();
+    const plain = file(bare, 'codex');
+    expect(find([bare], 'linux')).toEqual({ command: plain, pre: [] });
+  });
 });
 
 describe('acceptance 4: a silent or failed agent is named as missing and the other answer goes on', () => {
@@ -362,7 +442,13 @@ describe('acceptance 5: an agent that is not chosen, or Antigravity before it is
     await w.run('AR-1', 'codex', 'NONE');
     expect(w.exec.args.slice(0, 3)).toEqual(['exec', '--sandbox', 'read-only']);
     expect(w.exec.args.join(' ')).not.toMatch(/danger|bypass|workspace-write/);
-    expect(w.exec.o.cwd).toBe(path.join(w.folder, 'adv-review', 'AR-1'));  });
+    expect(w.exec.o.cwd).toBe(path.join(w.folder, 'adv-review', 'AR-1'));
+    // Its environment is an allowlist: only what the adapter names comes on top of the basics (lib/outsideEnv.js).
+    expect(w.exec.o.envPass).toEqual(['CODEX_HOME', 'CODEX_API_KEY']);
+    const cli = fs.readFileSync(path.join(ORCH, 'cli', 'advReview.mjs'), 'utf8');
+    expect(cli).toMatch(/outsideEnv\(/);
+    expect(cli).not.toMatch(/shell:\s*true/);
+  });
 });
 
 describe('acceptance 6: a running or failed review never stops a merge, a start or a push', () => {
