@@ -84,6 +84,11 @@ describe('redaction before writing (harmless fake values)', () => {
     expect(S.redactText('{"password":"fake \\" fake-value-1","a":"kept"}')).toBe(`{"password":${R},"a":"kept"}`);
   });
 
+  it('the password of a user pair is gone behind every form of the option', () => {
+    for (const c of ['curl -su t:fake-value-1 x', 'curl -sSu t:fake-value-1 x', 'curl -sut:fake-value-1 x', 'curl -U t:fake-value-1 x', 'curl --proxy-user t:fake-value-1 x', 'curl --proxy-user=t:fake-value-1 x'])
+      expect(S.redactCommand(c), c).toMatch(/t:\[redacted\] x$/);
+  });
+
   it('free text (the transcript tail) gets the same treatment', () => {
     const t = S.redactText('set password=not-a-real-pass then Authorization: Bearer FAKE_BEARER and https://u:p@example.invalid/x');
     expect(t).not.toContain('not-a-real-pass');
@@ -176,6 +181,8 @@ describe('TRACK-NO-KILL-1: the tool call that got no answer', () => {
       'mysql -pfake-value-1 db',
       'sshpass -p fake-value-1 ssh host',
       '$p = "x"; fake-value-1 | clip',
+      "PW=$'it\\'s fake-value-1 x' cmd",
+      "PW='x' fake-value-1",
       "psql <<'EOF'\nfake-value-1\nEOF",
       "Set-Content a @'\nfake-value-1\n'@",
     ]) {
@@ -490,6 +497,7 @@ describe('queue.mjs show writes the snapshot and names it on the SILENT line (ag
     const off = run('show');
     expect(off.out.split('\n')[0]).toMatch(/^SILENT \(1\)/);
     expect(off.out).not.toContain('evidence:');
+    expect(off.out).not.toContain('has no result');
     expect(files()).toHaveLength(0);
   });
 });

@@ -122,8 +122,11 @@ function redactCommand(cmd) {
       dropNext = true;
       continue;
     }
-    // `curl -u name:password` (also attached, and `--user`): the name stays, the password goes.
-    const login = /^(?:-u|--user)$/.test(tokens[i - 1] ?? '') ? /^(["']?[^\s:"']*:)./.exec(t) : /^((?:-u|--user=)["']?[^\s:"']*:)./.exec(t);
+    // `curl -u name:password` (also attached, after other letters as in `-su`, `-U`, `--user` and `--proxy-user`): the
+    // name stays, the password goes.
+    const login = /^(?:-[A-Za-z]{0,6}u|--(?:proxy-)?user)$/i.test(tokens[i - 1] ?? '')
+      ? /^(["']?[^\s:"']*:)./.exec(t)
+      : /^((?:-[A-Za-z]{0,6}?u|--(?:proxy-)?user=)["']?[^\s:"']*:)./i.exec(t);
     if (login) {
       out.push(`${login[1]}${R}`);
       continue;
@@ -293,7 +296,7 @@ function openBackgroundJobs(text, { client, sourceOf = null } = {}) {
 }
 
 // The SILENT line shows an allow list only (reviewer M1): a denied pattern can miss a body, a password or a user pair.
-/** Programs named wherever a command starts; the first program of a line is named also when it is not here. */
+/** Programs named wherever a command starts; the first word of the whole line is named also when it is not here. */
 const PROGRAMS = new Set(
   ('taskkill tasklist stop-process get-process start-process start-sleep kill pkill spps cmd powershell pwsh bash sh sudo env xargs timeout nohup ' +
     'time git gh npm npx pnpm yarn node python python3 pip vitest jest pytest tsc eslint ravenseat claude docker kubectl cargo go dotnet make ' +
@@ -318,10 +321,9 @@ const DROPPED = '…';
 function commandNames(command) {
   const src = String(command ?? '').replace(/[\\`]\r?\n/g, ' ');
   const text = src.split(/<<|@["'][ \t]*\r?\n/)[0];
-  const tokens = text.match(/(?:\\[\s\S]|`[\s\S]|"(?:[^"\\]|\\[\s\S])*"?|'[^']*'?|[^\s;&|(){}"'\\`])+|[;&|(){}\n]/g) ?? [];
+  const tokens = text.match(/(?:\\[\s\S]|`[\s\S]|"(?:[^"\\]|\\[\s\S])*"?|\$'(?:[^'\\]|\\[\s\S])*'?|'[^']*'?|\$(?!')|[^\s;&|(){}"'\\`$])+|[;&|(){}\n]/g) ?? [];
   const out = [];
   const drop = () => out.at(-1) !== DROPPED && out.push(DROPPED);
-  let first = true; // no program seen yet in the whole line
   let at = 'start'; // start: a program comes next; words: subcommand words may follow; rest: options only
   let program = '';
   let secret = false; // the word before was an option named like a secret: this one is its value
@@ -341,13 +343,11 @@ function commandNames(command) {
       out.push(name);
       program = key;
       at = 'words';
-      first = false;
     } else if (at === 'start' && ENV_ASSIGN.test(t)) drop();
     else if (at === 'start') {
-      // Only an unquoted word is a name nobody listed (a script, a cmdlet).
-      if (first && /^[\w.~:/\\-]+$/.test(t) && /^[A-Za-z][\w.-]{0,40}$/.test(name) && !tokenLike(name)) out.push(name);
+      // A name nobody listed (a script, a cmdlet): only as the first word of the whole line, unquoted.
+      if (!out.length && /^[\w.~:/\\-]+$/.test(t) && /^[A-Za-z][\w.-]{0,40}$/.test(name) && !tokenLike(name)) out.push(name);
       else drop();
-      first = false;
       program = '';
       at = 'rest';
     } else if (at === 'words' && SUBCOMMANDS.has(t)) out.push(t);

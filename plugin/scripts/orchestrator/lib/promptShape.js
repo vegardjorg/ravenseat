@@ -78,7 +78,8 @@ const RUN_WORD = /^(?:[^\r\n]*[\\/])?((?:taskkill|stop-process|spps|kill|cmd|pow
  * TRACK-NO-KILL-1: the command with every quoted span, escaped sign, comment and PowerShell here-string replaced by q's of
  * the same length, so an offset in the answer is the same place in the command. `ps`: PowerShell quoting (a backtick
  * escapes, a backslash does not). A line continuation becomes spaces, and a quoted program name (RUN_WORD) in a place
- * where the shell runs it stays readable: in PowerShell only after `&`, since a quoted word alone is text there.
+ * where the shell runs it stays readable: in PowerShell only after `&`, since a quoted word alone is text there, and in
+ * Bash not as the first word of an array (`names=("taskkill" x)`).
  * `nested`: the command is an argument the outer shell has taken the quotes off, so its first word is run too.
  */
 function maskText(c, ps, nested = false) {
@@ -107,7 +108,7 @@ function maskText(c, ps, nested = false) {
       while (end < c.length && c[end] !== ch) end += escapes && c[end] === esc ? 2 : 1;
       end += 1;
       const run = c[end - 1] === ch ? RUN_WORD.exec(c.slice(i + 1, end - 1)) : null;
-      if (run && ((nested && i === 0) || (ps ? /&[ \t]*$/.test(out.slice(-20)) : i === 0 || /[\s;&|({]/.test(c[i - 1])))) {
+      if (run && ((nested && i === 0) || (ps ? /&[ \t]*$/.test(out.slice(-20)) : i === 0 || (/[\s;&|({]/.test(c[i - 1]) && !/=\(\s*$/.test(out.slice(-20)))))) {
         const before = end - 1 - i - run[1].length; // the open quote and the path
         out += `${before > 1 ? `${'q'.repeat(before - 1)}/` : ' '}${run[1]} `;
         continue;
@@ -130,12 +131,46 @@ const TRACK_KILL = new RegExp(String.raw`${RUNS}(?:taskkill(?:\.exe)?|stop-proce
 const TRACK_KILL_PS = new RegExp(String.raw`${RUNS}(?:taskkill(?:\.exe)?|stop-process|spps|kill)(?![\w.=/\\-])`, 'i');
 const SHELL_CALL = new RegExp(String.raw`${RUNS}(cmd|powershell|pwsh|bash|sh)(?:\.exe)?(?=\s)([^;&|\n]*)`, 'gi');
 
+/** The PowerShell options that take a value (any prefix of one is the same option), and their short names. */
+const PS_VALUE = ['executionpolicy', 'windowstyle', 'inputformat', 'outputformat', 'version', 'configurationname', 'configurationfile', 'psconsolefile', 'workingdirectory', 'settingsfile', 'custompipename'];
+const PS_VALUE_SHORT = /^(?:ep|if|of|wd)$/;
+
+/**
+ * Where the script starts in the arguments of a powershell or pwsh call (masked, maskText), or -1: after -Command or a
+ * prefix of it, or at the first plain argument. -File and -EncodedCommand give no script to read.
+ */
+function psScriptAt(args) {
+  let value = false;
+  for (const w of args.matchAll(/\S+/g)) {
+    const option = /^(?:--?|\/{1,2})([a-z]+)$/i.exec(w[0])?.[1].toLowerCase();
+    if (!option && !w[0].startsWith('-')) {
+      if (!value) return w.index;
+      value = false;
+      continue;
+    }
+    value = false;
+    if (!option) continue;
+    if ('command'.startsWith(option)) return w.index + w[0].length;
+    if ('file'.startsWith(option) || 'encodedcommand'.startsWith(option) || option === 'ec') return -1;
+    value = PS_VALUE_SHORT.test(option) || PS_VALUE.some((o) => o.startsWith(option));
+  }
+  return -1;
+}
+
+/** The script another shell gets from one quoted argument: without the quotes and the outer shell's escapes. */
+function unquoteScript(script, ps) {
+  const double = (ps ? /^"((?:[^"`]|`[\s\S]|"")*)"$/ : /^"((?:[^"\\]|\\[\s\S])*)"$/).exec(script);
+  if (double) return ps ? double[1].replace(/`([\s\S])|""/g, (_, x) => (x === 'n' ? '\n' : (x ?? '"'))) : double[1].replace(/\\(?:([$`"\\])|\r?\n)/g, '$1');
+  return script.replace(/^(["'])([\s\S]*)\1$/, '$2');
+}
+
 /**
  * TRACK-NO-KILL-1: true when the line runs taskkill, Stop-Process or spps, itself or in the script it gives another shell
  * (`powershell -Command "Stop-Process -Id 1"`, `cmd /c taskkill`). The words in quotes, a commit message or a search are
  * text. `kill` counts in PowerShell only (there it is Stop-Process); a POSIX `kill <pid>` is allowed.
- * Friction relief, no hard border. Known limits: `Start-Process taskkill`, `powershell -EncodedCommand`, and a program
- * name built from parts or a variable; those reach Claude Code's own dialog as before.
+ * Friction relief, no hard border: it saves a dialog. Known limits, which reach Claude Code's own dialog as before:
+ * `Start-Process taskkill`, `powershell -EncodedCommand`, a program name built from parts or a variable, a kill behind
+ * `sudo -n`, `time -p`, `nice`, `winpty`, `eval "..."` or `iex "..."`, and one after a redirect (`2>/dev/null taskkill`).
  */
 function runsTaskkill(c, ps, nested = false) {
   const m = maskText(c, ps, nested);
@@ -143,15 +178,12 @@ function runsTaskkill(c, ps, nested = false) {
   for (const call of m.matchAll(SHELL_CALL)) {
     const args = call[2];
     const inPs = /^p/i.test(call[1]);
-    let flag = /\s(?:-[a-z]{0,3}c|-command|\/{1,2}[ck])\s+/i.exec(args);
-    // PowerShell runs its first plain argument as a command when no flag says otherwise.
-    // Each word has one reading (gate-40): a flag that takes a value never reads as a plain flag, nor a flag as its value.
-    if (!flag && inPs && !/\s-(?:f|file|e|enc\w*)\s/i.test(args))
-      flag = /^(?:\s+-(?:(?:executionpolicy|ep|ex|windowstyle|w)\s+[^\s-]\S*|(?!(?:executionpolicy|ep|ex|windowstyle|w)\s)\S+))*\s+/i.exec(args);
-    if (!flag) continue;
+    const flag = inPs ? null : /\s(?:-[a-z]{0,3}c|\/{1,2}[ck])\s+/i.exec(args);
+    const at = inPs ? psScriptAt(args) : flag ? flag.index + flag[0].length : -1;
+    if (at < 0) continue;
     const end = call.index + call[0].length;
-    const script = c.slice(end - args.length + flag.index + flag[0].length, end).trim();
-    const inner = script.replace(/^(["'])([\s\S]*)\1$/, '$2');
+    const script = c.slice(end - args.length + at, end).trim();
+    const inner = unquoteScript(script, ps);
     // cmd reads a backslash as a plain sign, as PowerShell does, and runs a quoted first word.
     const inCmd = /^cmd/i.test(call[1]);
     if (runsTaskkill(inner, inPs || inCmd, inCmd || inner === script)) return true;

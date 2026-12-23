@@ -110,6 +110,13 @@ describe('promptShape (DIALOG-1)', () => {
       ['timeout --signal=KILL 5s taskkill /PID 4242', 'bash'],
       ['env -i A=1 taskkill /PID 4242', 'bash'],
       ['env -u HOME A=1 taskkill /PID 4242', 'bash'],
+      // PowerShell reads any prefix of an option: -exec and -wi take a value, -com is -Command.
+      ['powershell -NoProfile -exec bypass -Command "Stop-Process -Id 1"', 'bash'],
+      ['powershell -wi hidden -nop -com "Stop-Process -Id 1"', 'bash'],
+      ['pwsh -exec bypass "Stop-Process -Id 1"', 'bash'],
+      // The escapes of the outer shell are gone in the script.
+      ['bash -lc "powershell -Command \\"Stop-Process -Id 1\\""', 'bash'],
+      ['powershell -Command "& `"taskkill`" /PID 1"', 'powershell'],
     ])('denies %j (%s) with the way around for a track', (command, shell) => {
       const s = shapeOf(command, { shell });
       expect(s?.kind, command).toBe('process kill by hand');
@@ -151,6 +158,13 @@ describe('promptShape (DIALOG-1)', () => {
       ['"taskkill"', 'powershell'],
       ['git ls-files | xargs -n 1 grep taskkill', 'bash'],
       ['timeout 5 grep "taskkill" a.js', 'bash'],
+      ['names=("taskkill" x)', 'bash'],
+      ['names=( "taskkill" x )', 'bash'],
+      ['bash -lc "git commit -m \\"fix; taskkill y\\" -- a.js"', 'bash'],
+      ['powershell -Command "git commit -m `"fix; taskkill y`" -- a.js"', 'powershell'],
+      ['powershell -Command "git commit -m ""fix; taskkill y"" -- a.js"', 'powershell'],
+      ['powershell -exec bypass -fi x.ps1 taskkill', 'bash'],
+      ['powershell -enc ZmFrZQ== taskkill', 'bash'],
       ['env -u HOME node a.js taskkill', 'bash'],
     ])('never denies %j (%s)', (command, shell) => {
       expect(shapeOf(command, { shell }), command).toBeNull();

@@ -142,6 +142,10 @@ describe('silentTracks (pure)', () => {
     expect(L.silentLines([{ ...hit, unanswered } as Hit])[1]).toBe(
       '  A  queue/A  silent for 32 min  Bash call "taskkill /PID 4242" has no result after 32 min, may be waiting for a permission dialog',
     );
+    // A tool with nothing to show (callText gives ''): no empty quotes.
+    expect(L.silentLines([{ ...hit, unanswered: { ...unanswered, tool: 'Grep', command: '' } } as Hit])[1]).toBe(
+      '  A  queue/A  silent for 32 min  Grep call has no result after 32 min, may be waiting for a permission dialog',
+    );
   });
 });
 
