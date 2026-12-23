@@ -225,6 +225,51 @@ describe('enable and disable', () => {
     expect(readConfig(configFile).hooks['before.merge']).toEqual([own, { cmd: ['node', '.ravenseat/hooks/diff-hygiene.mjs'], required: false }]);
   });
 
+  it('enable names a required key that is missing and never prints the value of a key (PLUGIN-FIX-1)', () => {
+    const { root, configFile } = project();
+    const env = { JIRA_BASE_URL: 'https://fake-acme.example', JIRA_API_TOKEN: 'fake-jira-token-1', JIRA_PROJECT: '' };
+    const lines = HC.enableSample('jira-sync', { root, configFile, env }).lines;
+    expect(lines).toContain('Not set in your environment: JIRA_EMAIL, JIRA_PROJECT');
+    expect(lines.join('\n')).not.toMatch(/fake-/);
+    const set = HC.enableSample('ntfy-owner-needed', { root, configFile, env: { NTFY_TOPIC: 'fake-topic-1' } }).lines.join('\n');
+    expect(set).not.toMatch(/Not set|fake-/);
+    // An optional one is no gap.
+    expect(HC.enableSample('bundle-size', { root, configFile, env: {} }).lines.join('\n')).not.toMatch(/Not set/);
+  });
+
+  it('a copy that is older than the sample is named in one line with how to update it, and never overwritten (PLUGIN-FIX-1)', () => {
+    const { root, configFile } = project();
+    const copy = path.join(root, '.ravenseat', 'hooks', 'bundle-size.mjs');
+    const notices = () => HC.installedPlugins({ root, hooks: readConfig(configFile).hooks, env: {} }).plugins.flatMap((p: object) => HC.noticeLines(p));
+    expect(HC.enableSample('bundle-size', { root, configFile, block: true }).lines.join('\n')).not.toMatch(/older/);
+    expect(notices()).toEqual([]);
+    const old = '// bundle-size: a sample user hook for before.merge\n// mine\n';
+    fs.writeFileSync(copy, old);
+    const line = 'Your copy .ravenseat/hooks/bundle-size.mjs is older than the sample (1.0.0, now 1.1.0) and is kept. To update: rename it, then run ravenseat plugins enable bundle-size --block';
+    expect(notices()).toEqual([line]);
+    const lines: string[] = HC.enableSample('bundle-size', { root, configFile, block: true }).lines;
+    expect(lines.filter((l) => /older|differs/.test(l))).toEqual([line]);
+    expect(fs.readFileSync(copy, 'utf8')).toBe(old);
+    // One the user changed after this version is no older one.
+    fs.writeFileSync(copy, `${fs.readFileSync(path.join(HC.SAMPLE_DIR, 'bundle-size.mjs'), 'utf8')}// mine\n`);
+    expect(notices()).toEqual([]);
+    expect(HC.enableSample('bundle-size', { root, configFile, block: true }).lines.join('\n')).toMatch(/differs from the sample.*kept/);
+  });
+
+  it('the version in the first line of a sample is the one in the catalog', () => {
+    for (const s of HC.SAMPLES) {
+      const first = fs.readFileSync(path.join(HC.SAMPLE_DIR, s.file), 'utf8').split('\n')[0];
+      expect(/^\/\/ [a-z-]+ (\d+\.\d+\.\d+):/.exec(first)?.[1] ?? '1.0.0', s.name).toBe(HC.sampleManifest(s).version);
+    }
+  });
+
+  it('bootstrap-codegen gets 300 s, and nothing in the catalog names drizzle (PLUGIN-FIX-1)', () => {
+    const { root, configFile } = project();
+    HC.enableSample('bootstrap-codegen', { root, configFile });
+    expect(readConfig(configFile).hooks['worktree.created']).toEqual([{ cmd: ['node', '.ravenseat/hooks/bootstrap-codegen.mjs'], timeoutSec: 300, required: false }]);
+    expect(HC.catalogLines().join('\n')).not.toMatch(/drizzle/i);
+  });
+
   it('--block writes the argument into cmd, and switching it replaces the one entry', () => {
     const { root, configFile } = project();
     HC.enableSample('migration-safety', { root, configFile });
@@ -463,9 +508,7 @@ describe('bootstrap-codegen sample', () => {
       '',
     );
     expect(plan.map((p: { label: string }) => p.label)).toEqual(['prisma generate', 'graphql-codegen', 'npm run openapi:gen']);
-    expect(BC.planFor({}, '{ "packages": { "node_modules/drizzle-kit": {} } }').map((p: { label: string }) => p.label)).toEqual([
-      'drizzle-kit generate',
-    ]);
+    expect(BC.planFor({}, '{ "packages": { "node_modules/prisma": {} } }').map((p: { label: string }) => p.label)).toEqual(['prisma generate']);
     const { root } = project();
     const ran: string[][] = [];
     expect(BC.main({ cwd: root, run: (cmd: string[]) => (ran.push(cmd), 0), out: () => {} })).toBe(0);
@@ -794,7 +837,7 @@ describe('direnv-allow, sqlite-test-clone, commitlint and bundle-size samples', 
     expect(BS.answerFor(s, { before: null, after: null }, { block: true })).toEqual({ note: expect.stringMatching(/nothing checked/) });
   });
 
-  it('bundle-size run: committed sizes from git cat-file on branch and base, the file on disk as fallback, "-" refs refused', async () => {
+  it('bundle-size run: committed sizes from git cat-file on branch and base, "-" refs refused', async () => {
     const BS = await import(`${EX}/bundle-size.mjs`);
     const { root } = project();
     const env = { BUNDLE_PATH: 'dist/app.js', BUNDLE_MAX_KB: '100', BUNDLE_MAX_GROWTH_PCT: '10' };
@@ -808,10 +851,7 @@ describe('direnv-allow, sqlite-test-clone, commitlint and bundle-size samples', 
     const payload = (branch: string, base = 'main') => JSON.stringify({ projectRoot: root, baseBranch: base, task: { branch } });
     expect(BS.run({ input: payload('queue/A-1'), block: true, env, git }).block).toMatch(/grew 20.0%/);
     expect(calls).toEqual([['cat-file', '-s', 'queue/A-1:dist/app.js'], ['cat-file', '-s', 'main:dist/app.js']]);
-    fs.mkdirSync(path.join(root, 'dist'));
-    fs.writeFileSync(path.join(root, 'dist', 'app.js'), 'x'.repeat(1024));
-    expect(BS.run({ input: payload('other'), block: true, env, git }).note).toMatch(/within the limits/);
-    calls.length = 0;
+    calls.length = 0; // a bundle that is not committed: localSamples.test.ts
     expect(BS.run({ input: payload('-b'), block: true, env, git })).toEqual({ note: expect.stringMatching(/no usable branch/) });
     expect(calls).toEqual([]);
   });

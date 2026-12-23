@@ -1,13 +1,15 @@
-// bundle-size: a sample user hook for before.merge (ravenseat.hook.v1, plugin/docs/queue/user-hooks.md).
+// bundle-size 1.1.0: a sample user hook for before.merge (ravenseat.hook.v1, plugin/docs/queue/user-hooks.md).
 //
 // Names a built bundle that is over its size limit, or grew by more than a share of its size on the base branch.
 // The settings come from the environment, else from the lines below:
 //   BUNDLE_PATH            the bundle, relative to the project root (default dist/index.js)
 //   BUNDLE_MAX_KB          the size limit in KB (default 250)
 //   BUNDLE_MAX_GROWTH_PCT  the largest growth against the base branch, in percent (default 10)
-// The size on the branch is the committed file (git cat-file -s <branch>:<path>); a bundle that is not committed is
-// read from the project root on disk, and the growth check is then skipped when the base has none either.
-// By default it answers { "note": ... }: the merge goes on and the note is shown in hooks.log.
+// The size on the branch is the committed file (git cat-file -s <branch>:<path>). A bundle that is not committed is read
+// from the task's worktree, as it was last built there: this hook builds nothing. With no built file there the note says
+// "not built" and gives no size; the main project folder is never used, since its build is of other code. The growth check
+// needs a bundle that is committed on the base branch.
+// By default it answers { "note": ... }: the merge goes on, and the note is shown in the merge output and in hooks.log.
 // With the argument --block (ravenseat hooks enable bundle-size --block) it answers { "block": ... } instead, which stops
 // the merge. It never approves, pushes or changes anything. Plain Node, no imports from Ravenseat: edit it freely.
 import { execFileSync } from 'node:child_process';
@@ -36,7 +38,7 @@ const kb = (bytes) => `${(bytes / 1024).toFixed(1)} KB`;
  * @param {{ before: number|null, after: number|null }} sizes in bytes; null when there is no such file
  */
 export function answerFor(s, { before, after }, { block = false } = {}) {
-  if (after == null) return { note: `bundle-size: no ${s.path} on the branch or on disk; nothing checked` };
+  if (after == null) return { note: `bundle-size: not built: no ${s.path} in the task's worktree, so nothing checked` };
   const over = [];
   if (after > s.maxKb * 1024) over.push(`${kb(after)} is over the limit of ${s.maxKb} KB`);
   if (before != null && before > 0) {
@@ -46,6 +48,27 @@ export function answerFor(s, { before, after }, { block = false } = {}) {
   if (!over.length) return { note: `bundle-size: ${s.path} is ${kb(after)}, within the limits` };
   const text = `bundle-size: ${s.path}: ${over.join('; ')}`;
   return block ? { block: text } : { note: text };
+}
+
+/** The folder where a branch is checked out, from `git worktree list --porcelain`, or null. */
+function worktreeOf(listing, branch) {
+  for (const part of String(listing).split(/\r?\n\r?\n/)) {
+    const lines = part.split(/\r?\n/);
+    if (lines.includes(`branch refs/heads/${branch}`)) return lines.find((l) => l.startsWith('worktree '))?.slice('worktree '.length) ?? null;
+  }
+  return null;
+}
+
+/** The size of a file in a folder; null when there is none, or when the path or a link leads out of the folder. */
+function sizeIn(folder, file) {
+  try {
+    const top = fs.realpathSync.native(folder);
+    const real = fs.realpathSync.native(path.resolve(top, file));
+    const stat = fs.statSync(real);
+    return real.startsWith(top + path.sep) && stat.isFile() ? stat.size : null;
+  } catch {
+    return null; // not built, or the worktree is gone
+  }
 }
 
 /** The default git call: stdout text. */
@@ -80,11 +103,13 @@ export function run({ input, block = false, env = process.env, git = gitText, cw
   };
   let after = size(branch);
   if (after == null) {
+    let folder;
     try {
-      after = fs.statSync(path.resolve(root, s.path)).size;
+      folder = worktreeOf(git(['worktree', 'list', '--porcelain'], root), branch);
     } catch {
-      after = null;
+      return { note: 'bundle-size: nothing checked: git could not list the worktrees' };
     }
+    after = folder ? sizeIn(folder, s.path) : null;
   }
   return answerFor(s, { before: size(base), after }, { block });
 }

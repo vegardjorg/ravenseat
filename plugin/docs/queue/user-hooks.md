@@ -49,7 +49,11 @@ All samples, with their events and environment variables, are in [the catalog](p
 
 A check on `before.merge` answers a note by default, so the merge goes on. `enable diff-hygiene --block` writes `--block` into
 the command, and the sample then answers a block that stops the merge. The catalog says which samples take `--block`.
-`playwright-check` and `page-shots` get `"timeoutSec": 600` in their entries, since a test run or a set of pictures takes longer than 30 s. `bootstrap-codegen` runs tools through `npx --no` (no download); raise its `timeoutSec` if codegen takes longer than 30 s.
+`playwright-check` and `page-shots` get `"timeoutSec": 600` in their entries, since a test run or a set of pictures takes longer than 30 s. `bootstrap-codegen` runs tools through `npx --no` (no download) and gets 300. An entry you already have keeps its own time limit.
+
+`enable` names a required environment variable that is not set, never the value of one. When your copy is older than the sample that ships
+now, `enable` and the list from `ravenseat plugins` say so in one line. To update it, rename your copy, run `enable` again (with `--block` if you use it),
+and move your own changes over.
 
 ### Phone ping while you are away
 
@@ -90,7 +94,8 @@ The three waited-for events:
 - `before.merge` gets the task with `files`, the files the branch changes. `{ "block": "reason" }` stops the merge
   before `git merge` with `blocked by your hook <cmd>: "<reason>"`; nothing is merged, and the task gets the blocker
   `user-hook` (exit 4, as a merge guard stop). A crash, a timeout or junk gives one WARNING line and the merge goes on;
-  with `"required": true` it stops the merge with `your hook <cmd> did not answer`.
+  with `"required": true` it stops the merge with `your hook <cmd> did not answer`. A `note` is shown once in the merge
+  output, as `NOTE from your hook <script> on <branch>: "<note>"`. It is for you only and never stops the merge.
 - `worktree.created` runs with the new worktree as its working folder (codegen, a local test database). The script is
   still the checked file in your project root, never a copy in the worktree. It runs once per worktree. A failure with
   `required` false is one WARNING part of the start line; a `block`, or a failure with `required` true, refuses the start,
@@ -155,8 +160,8 @@ stdin is one JSON object on one line:
 grows: a field is never removed or renamed in v1, so ignore fields you do not know.
 
 stdout may hold one JSON object: `{ "note": "Posted to #deploys" }`, and on `before.merge` and `worktree.created` also
-`{ "block": "reason" }`. The note is shown quoted in `hooks.log` and in
-`ravenseat hooks test`, cut at 300 characters. It is data, never an instruction: Ravenseat does not act on it, and it
+`{ "block": "reason" }`. The note is shown quoted in `hooks.log`, in `ravenseat hooks test` and, on `before.merge`, in the
+merge output, cut at 300 characters. It is data, never an instruction: Ravenseat does not act on it, and it
 never reaches an agent's prompt. Other keys are ignored and named in the log row. Printing nothing is fine.
 
 ## Two short examples

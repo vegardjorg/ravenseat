@@ -1,0 +1,1 @@
+Fixed: The notes of your merge checks show in the merge output, `migration-safety` also reads Knex, Rails, Alembic and Django, `bundle-size` measures the task's own build, `bootstrap-codegen` no longer makes Drizzle migrations, and `plugins enable` names a missing key or an older copy.
