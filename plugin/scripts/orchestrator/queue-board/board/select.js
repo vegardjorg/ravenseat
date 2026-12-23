@@ -79,6 +79,8 @@ function markMany(ids, on) {
   if (last) t.menuAnchor = last;
   t.optionClosed = false;
   updateMarking();
+  // "Select card" in the panel works in every view; where the bar is not shown, say where the actions are.
+  if (on && last && !MARK_VIEWS.has(t.view)) message(`${t.marked.size} selected. ${MARK_ELSEWHERE}`);
 }
 
 /** Shift: selects all cards between `from` and `to` on the board now (both included). */
@@ -112,12 +114,15 @@ function markAllMatch() {
   if (!ids.length)
     return message('No cards in queue, proposed or batch queue match the search and the filter.', true);
   markMany(ids, true);
+  if (!MARK_VIEWS.has(t.view)) return; // markMany has said where the actions are
   message(
     `${ids.length} selected. Pick an action in the selection menu, or Esc to clear the selection.`,
   );
 }
 
+/** Clears the selection. Esc calls it in every view, but a selection that does not show there is kept. */
 function emptyOption() {
+  if (!MARK_VIEWS.has(t.view) && t.view !== 'timeline') return; // the timeline marks its bars
   t.marked.clear();
   t.anchor = null;
   updateMarking();
@@ -245,6 +250,15 @@ const OPTION_BAR_MEDIA = '(max-width: 599px), (hover: none)';
 /** UX-1: the bar at the bottom on every screen size. */
 const OPTION_ALWAYS_BAR = true;
 const optionAsBar = () => OPTION_ALWAYS_BAR || !!window.matchMedia?.(OPTION_BAR_MEDIA).matches;
+/** The views whose cards have a tick box: the bar shows only there. The selection itself is kept in every view. */
+const MARK_VIEWS = new Set(['flat', 'lanes']);
+const MARK_ELSEWHERE = 'Open Flat or Project lanes to do something with them.';
+/** The phone layout of the bar: one row, with what does not fit under More. */
+const optionCompact = () => !!window.matchMedia?.('(max-width: 720px)').matches;
+/** The actions with a button of their own on a phone, with the short text there; every other action is under More. */
+const OPTION_SHORT = { project: 'Project', park: 'Hold' };
+/** Is More open? Kept outside the elements, so a redraw does not close it. */
+let optionMoreOpen = false;
 // Distance from the box to the menu, and the smallest distance from the menu to the viewport edge (px).
 const MENU_GAP = 4;
 const MENU_EDGE = 8;
@@ -321,17 +335,88 @@ function closeOptionMenu() {
   focusOptionAnchor(box);
 }
 
+/** Opens or closes More in the phone bar. `focus`: put the focus back on the More button. */
+function setOptionMore(open, focus = false) {
+  const line = $('optionLine');
+  const button = line.querySelector('[data-action="more"]');
+  const box = line.querySelector('.option-more');
+  if (!button || !box) return;
+  optionMoreOpen = open;
+  box.hidden = !open;
+  button.setAttribute('aria-expanded', String(open));
+  if (focus) button.focus({ preventScroll: true });
+}
+
+/** The phone bar: count, Project, Hold, More and clear on one row; every other action is in the box More opens. */
+function compactOption(line, count, actions) {
+  const more = [];
+  const row = [];
+  let clear = null;
+  for (const b of actions) {
+    const { action } = b.dataset;
+    const full = b.textContent;
+    if (action === 'clear') {
+      clear = b;
+      b.setAttribute('aria-label', full);
+      b.textContent = '×';
+    } else if (OPTION_SHORT[action]) {
+      b.setAttribute('aria-label', full);
+      b.textContent = OPTION_SHORT[action];
+      row.push(b);
+    } else {
+      b.className = 'option-item';
+      more.push(b);
+    }
+  }
+  const all = el('p', { class: 'option-more-count', text: count.textContent });
+  count.textContent = `${count.dataset.n} selected`;
+  const box = el('div', { class: 'option-more', id: 'option-more', role: 'group', 'aria-label': 'More actions' }, all, ...more);
+  // Closed before the action opens its dialog, with the focus on More: the dialog gives the focus back to it.
+  box.addEventListener(
+    'click',
+    (e) => {
+      if (e.target.closest('button')) setOptionMore(false, true);
+    },
+    true,
+  );
+  const button = el('button', {
+    type: 'button',
+    class: 'button button-outline button-small',
+    'data-action': 'more',
+    'aria-expanded': 'false',
+    'aria-controls': 'option-more',
+    text: 'More',
+    onclick: () => setOptionMore(!optionMoreOpen),
+  });
+  line.replaceChildren(
+    count,
+    el(
+      'div',
+      { class: 'option-buttons', role: 'toolbar', 'aria-label': 'Bulk actions for the selected' },
+      ...row,
+      button,
+      clear,
+    ),
+    box,
+  );
+  setOptionMore(optionMoreOpen);
+}
+
 /** The selection menu or bar: count (and how many are hidden by the filter), minutes and the actions. */
 function drawOptionLine() {
   const line = $('optionLine');
   const summary = [...t.marked].map((id) => t.perId.get(id)).filter(Boolean);
   const bar = optionAsBar();
-  if (!summary.length || !t.data || t.view === 'statistics' || (t.optionClosed && !bar)) {
+  if (!summary.length || !t.data || !MARK_VIEWS.has(t.view) || (t.optionClosed && !bar)) {
     line.hidden = true;
     line.replaceChildren();
+    optionMoreOpen = false;
     document.body.classList.remove('with-option-line');
+    document.body.style.removeProperty('--option-line-height');
     return;
   }
+  const compact = bar && optionCompact();
+  if (!compact) optionMoreOpen = false;
   // A redraw (a new version from the server, another box) keeps the focus on the same row.
   const focused = line.contains(document.activeElement) ? document.activeElement.dataset.action : null;
   const hidden = summary.filter((x) => !visible(x.k, x.col)).length;
@@ -426,6 +511,7 @@ function drawOptionLine() {
     ? el('p', {
         class: 'option-tall',
         id: 'option-count',
+        'data-n': summary.length,
         text: `${summary.length} selected` + (hidden ? ` (${hidden} hidden by the filter)` : '') + ` · ${time}`,
       })
     : el(
@@ -438,27 +524,36 @@ function drawOptionLine() {
     ? `${hidden} of the selected are not shown with the search and the filter now, but are included in the action.`
     : 'Number selected and the sum of the estimates.';
   line.classList.toggle('as-menu', !bar);
-  line.replaceChildren(
-    count,
-    el(
-      'div',
-      bar
-        ? { class: 'option-buttons', role: 'toolbar', 'aria-label': 'Bulk actions for the selected' }
-        : {
-            class: 'option-buttons',
-            role: 'menu',
-            'aria-label': 'Bulk actions for the selected',
-            'aria-describedby': 'option-count',
-          },
-      ...actions,
-    ),
-  );
+  line.classList.toggle('is-compact', compact);
+  if (compact) compactOption(line, count, actions);
+  else
+    line.replaceChildren(
+      count,
+      el(
+        'div',
+        bar
+          ? { class: 'option-buttons', role: 'toolbar', 'aria-label': 'Bulk actions for the selected' }
+          : {
+              class: 'option-buttons',
+              role: 'menu',
+              'aria-label': 'Bulk actions for the selected',
+              'aria-describedby': 'option-count',
+            },
+        ...actions,
+      ),
+    );
   line.hidden = false;
   // Only the bar needs room under the board (and lifts the toasts); the menu floats next to the box.
   document.body.classList.toggle('with-option-line', bar);
   if (bar) {
     line.style.left = '';
     line.style.top = '';
+    // The room under the board is the bar's own height (board.css), which follows the rows its buttons take.
+    document.body.style.setProperty('--option-line-height', `${line.offsetHeight}px`);
+    if (focused)
+      (
+        line.querySelector(`[data-action="${CSS.escape(focused)}"]`) ?? line.querySelector('[data-action="more"], button')
+      )?.focus({ preventScroll: true });
     return;
   }
   // One tab stop in the menu (roving tabindex): the row that had focus, else the first.
@@ -473,6 +568,13 @@ function drawOptionLine() {
 // button's own), Esc closes the menu and puts focus back on the checkbox. In the bar Esc goes on to the document as
 // before (it clears the selection).
 $('optionLine').addEventListener('keydown', (e) => {
+  // Esc in the phone bar closes an open More first; the selection stays.
+  if (e.key === 'Escape' && optionMoreOpen) {
+    e.preventDefault();
+    e.stopPropagation();
+    setOptionMore(false, true);
+    return;
+  }
   const rows = optionRows();
   if (!rows.length) return;
   const i = rows.indexOf(document.activeElement);
@@ -501,6 +603,11 @@ main.addEventListener('keydown', (e) => {
   if (!e.target.closest?.('.summary')) return;
   e.preventDefault();
   openOptionMenu();
+});
+
+// A press outside the phone bar closes More.
+document.addEventListener('pointerdown', (e) => {
+  if (optionMoreOpen && !$('optionLine').contains(e.target)) setOptionMore(false);
 });
 
 // The menu follows its box when the board or a column scrolls (capture: columns scroll on their own), and a resize
