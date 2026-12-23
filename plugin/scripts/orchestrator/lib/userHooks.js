@@ -126,6 +126,11 @@ function pluginOf(entry) {
   return path.posix.normalize(script.replace(/\\/g, '/')).startsWith(`.ravenseat/hooks/${entry.plugin}/`) ? entry.plugin : null;
 }
 
+/** An entry's name in lines, the log and on the board: its plugin's, else its script's. */
+function entryName(entry) {
+  return pluginOf(entry) ?? hookName(entry.cmd);
+}
+
 /** Does an argument look like a file path (a separator or a script extension), not a flag? */
 function looksLikePath(arg) {
   return typeof arg === 'string' && !arg.startsWith('-') && (/[\\/]/.test(arg) || /\.(m?js|cjs|ts|py|sh|ps1|rb|pl|cmd|bat)$/i.test(arg));
@@ -180,7 +185,7 @@ function readHooks(cfg) {
       // HOOKS-3: the declared powers (lib/userHookPowers.js); an unknown word leaves the entry out, as any bad field.
       const may = require('./userHookPowers.js').readMay(e.may, at);
       if (may.error) return errors.push(may.error);
-      (hooks[event] ??= []).push({ cmd: [...e.cmd], timeoutSec, required: e.required === true, name: pluginOf(e) ?? hookName(e.cmd), ...(may.may ? { may: may.may } : {}) });
+      (hooks[event] ??= []).push({ cmd: [...e.cmd], timeoutSec, required: e.required === true, name: entryName(e), ...(may.may ? { may: may.may } : {}) });
       return undefined;
     });
   }
@@ -530,6 +535,7 @@ module.exports = {
   V1_FIELDS,
   buildPayload,
   hookName,
+  entryName,
   scriptArg,
   readHooks,
   cleanNote,

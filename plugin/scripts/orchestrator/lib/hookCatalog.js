@@ -283,9 +283,9 @@ function installedPlugins({ root, hooks = {}, env = process.env }) {
 /** The events where a `block` answer stops the step (lib/lifecycle.js), whatever the plugin's file says in canBlock. */
 const STOPPING_EVENTS = Object.freeze(['before.merge', 'worktree.created']);
 
-/** One line per event where this plugin can stop the step. */
+/** One line per event where this plugin can stop the step: the events in its file and those it is on for (they can differ). */
 function stopLines(p) {
-  return p.events.filter((e) => STOPPING_EVENTS.includes(e)).map((e) => `Can stop a step: ${e} waits for this plugin, and its answer can stop it, with or without --block.`);
+  return STOPPING_EVENTS.filter((e) => p.events.includes(e) || p.on?.includes(e)).map((e) => `Can stop a step: ${e} waits for this plugin, and its answer can stop it, with or without --block.`);
 }
 
 /**
@@ -342,14 +342,18 @@ const SV = () => require('./settingsView.js');
  * @param {{ text: string|null, obj: object }} cfg readConfigText's answer
  * @param {{ configFile: string, write: Function, events: ReadonlyArray<string>, cmd: string[], rel: string, runs: (entry: unknown) => boolean,
  *   id?: { plugin?: string }, timeoutSec?: number|null }} o runs: does an entry already run this hook; id: the plugin's name on
- *   its entry; timeoutSec: set on a new entry only (the user's own number stays)
+ *   its entry (its entries on an event no longer in `events` are taken away); timeoutSec: set on a new entry only (the
+ *   user's own number stays)
  * @returns {{ code: number, lines: string[] }}
  */
 function wire(cfg, { configFile, write, events, cmd, rel, runs, id = {}, timeoutSec = null }) {
+  // Only an entry with the plugin's name on it, which enable wrote: one the user wrote by hand stays.
+  const stale = (e) => runs(e) && Boolean(id.plugin) && e.plugin === id.plugin;
   const lines = [];
   const hooks = isObject(cfg.obj.hooks) ? cfg.obj.hooks : {};
   let text = cfg.text;
   const changed = [];
+  const dropped = eventsOn(hooks, stale).filter((ev) => !events.includes(ev));
   try {
     for (const ev of events) {
       const list = Array.isArray(hooks[ev]) ? hooks[ev] : [];
@@ -364,11 +368,16 @@ function wire(cfg, { configFile, write, events, cmd, rel, runs, id = {}, timeout
         changed.push(ev);
       }
     }
-    if (changed.length) write(configFile, text);
+    for (const ev of dropped) {
+      const next = hooks[ev].filter((e) => !stale(e));
+      text = next.length ? SV().setJsonText(text, ['hooks', ev], next) : SV().removeJsonText(text, ['hooks', ev]);
+    }
+    if (changed.length || dropped.length) write(configFile, text);
   } catch (e) {
     return { code: 1, lines: [...lines, `hooks enable: could not write ${configFile} (${e.message}).`] };
   }
   for (const ev of changed) lines.push(`hooks.${ev} now runs ${cmd.join(' ')} (required false; queue.config.json updated).`);
+  for (const ev of dropped) lines.push(`hooks.${ev} no longer runs ${rel}: the plugin's file does not name that event now (queue.config.json updated).`);
   return { code: 0, lines };
 }
 
@@ -399,7 +408,8 @@ function enablePlugin(name, { root, configFile, block, write }) {
   const r = wire(cfg, { configFile, write, events: p.events, cmd, rel: p.rel, runs: (e) => entryInFolder(e, name), id: { plugin: name }, timeoutSec: p.timeoutSec });
   if (r.code !== 0) return r;
   const lines = [...r.lines, `The file: ${path.join(root, ...p.rel.split('/'))} (read it before you run it).`];
-  lines.push(...noticeLines({ ...p, missingEnv: missingEnv(p, process.env) }));
+  const byHand = eventsOn(cfg.obj.hooks, (e) => entryInFolder(e, name) && e.plugin !== name);
+  lines.push(...noticeLines({ ...p, on: byHand, missingEnv: missingEnv(p, process.env) }));
   lines.push(`Nothing ran. Try it with: ravenseat hooks test ${p.events[0]}`);
   return { code: 0, lines };
 }

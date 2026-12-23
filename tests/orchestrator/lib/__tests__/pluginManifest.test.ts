@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { hooksMain } from '../../../../plugin/scripts/orchestrator/cli/hooks.mjs';
+import { hooksList } from '../../../../plugin/scripts/orchestrator/queue-board/api/hooks.mjs';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const LIB = '../../../../plugin/scripts/orchestrator/lib';
@@ -126,6 +127,45 @@ describe('a folder plugin from the list to off (acceptance 1)', () => {
     expect(cli(p, []).text).not.toMatch(/Can stop a step/);
     expect(cli(p, ['enable', 'slack-merged']).text).not.toMatch(/Can stop a step/);
   });
+
+  it('an update that drops an event: the list still says it can stop that step, and enable again takes the old entry away', () => {
+    const own = { cmd: ['node', '.ravenseat/hooks/own.mjs'] };
+    const p = project({ hooks: { 'before.merge': [own] } });
+    plugin(p.root, 'slack-merged', { ...base, events: ['after.merge', 'before.merge'] });
+    cli(p, ['enable', 'slack-merged']);
+    plugin(p.root, 'slack-merged', base);
+    expect(cli(p, []).text).toMatch(/Can stop a step: before\.merge/);
+    const again = cli(p, ['enable', 'slack-merged']);
+    expect(again.code).toBe(0);
+    expect(again.text).toMatch(/hooks\.before\.merge no longer runs/);
+    expect(again.text).not.toMatch(/Can stop a step/);
+    const { hooks } = readConfig(p.configFile);
+    expect(hooks['before.merge']).toEqual([own]);
+    expect(hooks['after.merge']).toHaveLength(1);
+  });
+
+  it('enable keeps an entry the user wrote by hand on another event, and says that it can stop the step', () => {
+    const byHand = { cmd: ['node', '.ravenseat/hooks/slack-merged/index.mjs'] };
+    const p = project({ hooks: { 'before.merge': [byHand] } });
+    plugin(p.root, 'slack-merged', base);
+    expect(cli(p, ['enable', 'slack-merged']).text).toMatch(/Can stop a step: before\.merge/);
+    expect(readConfig(p.configFile).hooks['before.merge']).toEqual([byHand]);
+  });
+
+  it('the board shows a plugin that is on under its own name, with its last run from the log', () => {
+    const p = project();
+    plugin(p.root, 'slack-merged', base);
+    cli(p, ['enable', 'slack-merged']);
+    const { hooks } = UH.readHooks(readConfig(p.configFile));
+    const run = () => ({ ok: true, exit: 0, timedOut: false, durationSec: 0, tail: [], stdout: '' });
+    const rows = UH.runAll('after.merge', {}, { hooks, root: p.root, run }).map((r: Any) => JSON.stringify(UH.logRow(r)));
+    const folder = path.join(p.root, '.queue');
+    fs.mkdirSync(folder);
+    fs.writeFileSync(path.join(folder, UH.LOG_FILE), `${rows.join('\n')}\n`);
+    const { own } = hooksList({ ...p, folder, env: {} });
+    expect(own).toHaveLength(1);
+    expect(own[0]).toMatchObject({ event: 'after.merge', name: 'slack-merged', last: { exit: 0 } });
+  });
 });
 
 describe('failure paths', () => {
@@ -183,8 +223,10 @@ describe('failure paths', () => {
     expect(check({ run }).error).toMatch(/run/);
   });
 
-  // NUL, newline, escape, C1 CSI, zero width space, right-to-left override and isolate, line separator, byte order mark.
-  it.each([0, 0x0a, 0x1b, 0x9b, 0x200b, 0x202e, 0x2066, 0x2028, 0xfeff])('run with character %i is refused, and the character is never printed', (code) => {
+  // NUL, newline, escape, C1 CSI, zero width space, right-to-left override and isolate, line separator, byte order mark;
+  // shown as nothing without being a format character: grapheme joiner, Hangul filler, variation selector, blank
+  // braille, a lone high and a lone low surrogate.
+  it.each([0, 0x0a, 0x1b, 0x9b, 0x200b, 0x202e, 0x2066, 0x2028, 0xfeff, 0x034f, 0x3164, 0xfe0f, 0x2800, 0xd800, 0xdc00])('run with character %i is refused, and the character is never printed', (code) => {
     const ch = String.fromCharCode(code);
     for (const run of [['node', 'index.mjs', `--a${ch}b`], ['node', `index${ch}.mjs`], [`node${ch}`, 'index.mjs']]) expect(check({ run }).error).toMatch(/run must not hold control/);
     const p = project();
@@ -197,7 +239,17 @@ describe('failure paths', () => {
   });
 
   it('run keeps ordinary arguments, also with spaces and letters outside ASCII', () => {
-    expect(check({ run: ['node', 'index.mjs', '--title', 'Ny oppgave på tavla'] }).error).toBeNull();
+    expect(check({ run: ['node', 'index.mjs', '--title', 'Ny oppgave på tavla', String.fromCodePoint(0x1f600)] }).error).toBeNull();
+  });
+
+  it('an entry that cannot be looked up gives one line, and the other plugins are still listed', () => {
+    const p = project();
+    plugin(p.root, 'slack-merged', base);
+    const loop = path.join(p.root, ...HOOKS, 'loop');
+    fs.symlinkSync(loop, loop, 'junction');
+    const r = PM.readPlugins(p.root);
+    expect(names(r)).toEqual(['slack-merged']);
+    expect(r.problems).toEqual([{ folder: 'loop', line: expect.stringMatching(/^\.ravenseat\/hooks\/loop: could not be read \(\w+\)$/), missing: false }]);
   });
 
   it('a script or a plugin folder reached through a link is refused, and so is a missing script', () => {

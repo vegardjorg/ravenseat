@@ -1679,10 +1679,16 @@ describe('FR-7: queue agents may run the read-only queue commands', () => {
     for (const c of [`${R} settings set guards.unreadCommand off`, `${R} doctor --fix`])
       expect(answer(c, RELAXED), c).toBe('deny queue-command');
   });
-  it('PLUGIN-FORMAT-1: the plain hooks/plugins list is free; turning one on or off is denied, also with queueRules off', () => {
+  it('PLUGIN-FORMAT-1: the plain hooks/plugins list is free only with queueRules off; turning one on or off is denied in both modes', () => {
     for (const name of ['hooks', 'plugins']) {
-      for (const c of [`${R} ${name}`, `${R} ${name} list`, `${R} ${name} help`])
-        for (const ctx of [TRACK, { ...TRACK, agentType: 'researcher' }, RELAXED]) expect(answer(c, ctx), c).toBeNull();
+      for (const c of [`${R} ${name}`, `${R} ${name} list`, `${R} ${name} help`]) {
+        expect(answer(c, RELAXED), c).toBeNull();
+        // The default mode: refused, as before the plugin format.
+        for (const ctx of [TRACK, { ...TRACK, agentType: 'researcher' }]) expect(answer(c, ctx), c).toBe('deny queue-command');
+      }
+      const reason = (c: string) => assess(c, { ...STD, ...RELAXED })?.reason;
+      expect(reason(`${R} ${name} test after.merge`)).toMatch(/runs the user's hooks/);
+      expect(reason(`${R} ${name} enable commitlint`)).toMatch(/writes queue\.config\.json/);
       for (const c of [`${R} ${name} enable commitlint`, `${R} ${name} enable commitlint --block`, `${R} ${name} disable commitlint`, `${R} ${name} list enable`, `${R} ${name} en${String.fromCharCode(92)}able x`, `${R} ${name} test after.merge`])
         for (const ctx of [TRACK, RELAXED]) expect(answer(c, ctx), c).toBe('deny queue-command');
       // The owner's own session is not a queue agent.

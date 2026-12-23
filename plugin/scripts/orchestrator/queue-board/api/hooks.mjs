@@ -180,7 +180,7 @@ export function hooksList({ root, configFile, folder, env = process.env, sampleD
       if (!isObject(e) || !Array.isArray(e.cmd) || !e.cmd.length) continue;
       if ([...sampleRels].some((rel) => runsScript(e, rel))) continue;
       const cmd = e.cmd.map((a) => String(a));
-      const name = UH.hookName(cmd);
+      const name = UH.entryName({ ...e, cmd });
       own.push({ event, name, cmd: shownCmd(cmd), required: e.required === true, last: runs.get(`${event} ${name}`) ?? null });
     }
   }

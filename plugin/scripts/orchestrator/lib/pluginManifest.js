@@ -17,7 +17,7 @@
 // folder; an absolute path, "..", or a link anywhere on the way (the real path must equal the plain one) is refused.
 //
 // A plugin that cannot be read gives one plain line in `problems`; the others are still listed. Texts from the file are
-// shown with control and format characters as spaces (a shared plugin must not write escape codes to a terminal); in run
+// shown with control, format and invisible characters as spaces (a shared plugin must not write escape codes to a terminal); in run
 // such a character is an error.
 // Pure except readPlugins (reads files). Used by: lib/hookCatalog.js.
 // Tested in tests/orchestrator/lib/__tests__/pluginManifest.test.ts.
@@ -47,15 +47,19 @@ const VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,39}$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const PROGRAM = /^[A-Za-z0-9_][A-Za-z0-9_.+-]*$/;
 const SCRIPT_PART = /^[A-Za-z0-9._-]+$/;
-/** Control, format (bidi, zero width) and line separator characters: they can change or hide what a terminal shows. */
-const UNSHOWN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+/**
+ * Characters that can change or hide what a terminal shows: control, format (bidi, zero width), line separators, lone
+ * surrogates (Cs), everything Unicode shows as nothing, and the blank braille pattern.
+ */
+const UNSHOWN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}⠀]/u;
+const UNSHOWN_RUNS = new RegExp(`${UNSHOWN.source}+`, 'gu');
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
-/** A text from the file as it is shown: one line, no control or format characters, at most TEXT_MAX characters. */
+/** A text from the file as it is shown: one line, no UNSHOWN characters, at most TEXT_MAX characters. */
 function clean(v) {
   return String(v ?? '')
-    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ')
+    .replace(UNSHOWN_RUNS, ' ')
     .trim()
     .slice(0, TEXT_MAX);
 }
@@ -65,7 +69,7 @@ function checkRun(run) {
   if (!Array.isArray(run) || run.length < 2 || !run.every((x) => typeof x === 'string' && x))
     return { error: 'run must be a list with the program and the script, such as ["node", "index.mjs"]' };
   // Refused, not cleaned: run is printed at enable and in the list, and what is shown must be what runs.
-  if (run.some((x) => UNSHOWN.test(x))) return { error: 'run must not hold control or format characters (such as escape codes, line breaks or text direction marks)' };
+  if (run.some((x) => UNSHOWN.test(x))) return { error: 'run must not hold control, format or invisible characters (such as escape codes, line breaks or text direction marks)' };
   const [program, file, ...rest] = run;
   if (!PROGRAM.test(program) || scriptArg([program])) return { error: 'run must start with a program name such as node or python, not a path or a script' };
   const script = file.replace(/^\.\//, '');
@@ -209,11 +213,20 @@ function readPlugins(root, { taken = [] } = {}) {
   const problems = [];
   const base = path.join(root, ...PLUGIN_DIR.split('/'));
   const add = (folder, error, missing = false) => problems.push({ folder, line: `${clean(folder ? `${PLUGIN_DIR}/${folder}` : PLUGIN_DIR)}: ${error}`, missing });
+  // One entry that cannot be looked up (a link to itself, no access) is a line of its own; the others are still read.
+  const isFolder = (f) => {
+    try {
+      return fs.statSync(path.join(base, f), { throwIfNoEntry: false })?.isDirectory() === true;
+    } catch (e) {
+      add(f, `could not be read (${e?.code ?? 'error'})`);
+      return false;
+    }
+  };
   let folders;
   try {
     folders = fs
       .readdirSync(base)
-      .filter((f) => !f.startsWith('.') && f !== 'node_modules' && fs.statSync(path.join(base, f), { throwIfNoEntry: false })?.isDirectory())
+      .filter((f) => !f.startsWith('.') && f !== 'node_modules' && isFolder(f))
       .sort();
   } catch (e) {
     if (e?.code !== 'ENOENT') add('', `could not be read (${e?.code ?? 'error'})`);

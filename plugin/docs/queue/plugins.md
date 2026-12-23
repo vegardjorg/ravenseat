@@ -16,7 +16,8 @@ no change.
 - `ravenseat plugins` lists the hooks that are set and the installed plugins: title, version, events, on or off, and the
   names of required environment variables that are not set. A value is never printed.
 - `ravenseat plugins enable <name>` adds one entry per event to `queue.config.json`. Nothing runs. Add `--block` for a
-  plugin with `canBlock`.
+  plugin with `canBlock`. Run it again after an update that changes `events`: it adds the new entries and removes its own
+  on events the file no longer names.
 - `ravenseat plugins disable <name>` removes those entries and keeps the folder.
 - `ravenseat plugins test <event>` runs the event's hooks now.
 
@@ -73,7 +74,7 @@ A plugin with an error gets one line in `ravenseat plugins`, cannot be turned on
 
 - the file is missing or is not valid JSON, or a field is wrong
 - the script is an absolute path, is outside the plugin's folder, is missing, or is reached through a link
-- `run` holds control or format characters, such as escape codes, line breaks or text direction marks
+- `run` holds control, format or invisible characters, such as escape codes, line breaks or text direction marks
 - another plugin already has the name
 
 The check is made when you list and turn on. A plugin that is already on runs from its entry in `queue.config.json`, so
