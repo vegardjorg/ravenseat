@@ -278,6 +278,15 @@ const READINESS = Object.freeze({
 });
 
 /**
+ * ADV-REVIEW-1 (lib/advReview.js): may the adversarial review send code here. Read from READINESS alone, so it opens when
+ * a real session has shown an installed agy and its sandbox. There is no reviewRun yet; until then the review refuses it.
+ */
+const reviewReady = () =>
+  READINESS.installed && READINESS.windowsSandboxVerified
+    ? { ok: true, reason: null }
+    : { ok: false, reason: 'antigravity is not tried in a real session yet, so it gets no code' };
+
+/**
  * AGW-WRITE-1: a writing track's own agy process (setupPlan.js buildWorkerLaunch), never invoke_subagent share/branch.
  * The prompt is the cli dispatch's (a sandbox, an attempt and absolute paths required); o carries repo, gitDir, home,
  * listDir and the other options buildWorkerLaunch takes. Data only: the caller writes settingsJson and starts the
@@ -436,6 +445,7 @@ function forExecution(execution) {
     forExecution,
     readOutput,
     workerLaunch,
+    reviewReady,
   };
 
   if (execution === 'native') {

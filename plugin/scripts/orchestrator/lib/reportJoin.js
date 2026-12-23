@@ -22,7 +22,10 @@
 // The state file is `public` (lib/store/families.js): nothing here reads a file by a path from it. A transcript is always
 // found again from the agent id; the saved path is only shown.
 //
-// Used by: hook-context.mjs, hook-after-compact.mjs, hook-time.mjs, cli/pulseCheck.mjs, lib/contextGuard.js.
+// The answer of an adversarial review's own agent (lib/advReview.js holdHandBack) is held here too: it is no report of a
+// task, and it comes in that review's joint list.
+//
+// Used by: hook-context.mjs, hook-after-compact.mjs, hook-time.mjs, cli/pulseCheck.mjs, cli/advReview.mjs, lib/contextGuard.js.
 // Tested in: tests/orchestrator/lib/__tests__/reportJoin.test.ts.
 // =============================================================
 'use strict';
@@ -310,8 +313,7 @@ function transcriptOf(mainTranscript, agent) {
 }
 
 /** { text, mission, answer } of an agent's transcript, streamed: text = its first user row and last answer row. */
-function readAgent(file) {
-  const adapter = adapterOf();
+function readAgent(file, adapter = adapterOf()) {
   const L = require('./queueLogic.js');
   const { text } = require('./timeCost.js').transcriptDigest(adapter.transcripts.readLines(file), { client: adapter.id });
   return { text, mission: L.firstUserMessage(text), answer: L.lastAnswer(text, { client: adapter.id }) };
@@ -431,6 +433,10 @@ function onMessage({ prompt, transcript, tail = '', folder, queue: queueOf, rows
     const file = transcriptOf(transcript, agent);
     if (!file) return NONE;
     const { text, mission, answer } = readAgent(file);
+    // ADV-REVIEW-1: the answer of an adversarial review comes in its joint list. An error there lets the message through.
+    const typeOf = (from) => rowsOf(from).find((r) => r?.agent_id === agent && r.agent_type)?.agent_type;
+    const inList = require('./advReview.js').holdHandBack({ folder, mission, text, typeOf, now });
+    if (inList) return { action: 'hold', reason: inList };
     const queue = queueOf();
     const task = taskOfMission(mission, queue);
     const chosen = listOf(task?.review_reviewers).map(String);
@@ -587,6 +593,7 @@ module.exports = {
   continuedTask,
   readState,
   liveOf,
+  readAgent,
   onMessage,
   noticeOnce,
   setContinuedRunning,

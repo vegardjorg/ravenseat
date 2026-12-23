@@ -177,8 +177,8 @@ imported review.
 ### Reviews you run by hand
 
 Sometimes you want a delivered track looked at by another tool or a separate session. `ravenseat xreview` gives you a
-clean package to hand over and a fixed way to bring the findings back. Nothing here runs on its own and it costs
-Ravenseat no tokens.
+clean package to hand over and a fixed way to bring the findings back. Nothing in this part runs on its own and it costs
+Ravenseat no tokens. The review that can start by itself is [the next part](#adversarial-review-of-the-base-branch).
 
 1. `ravenseat xreview pack <id> [--out <dir>] [--max-bytes <n>]` writes `<id>-<sha12>.md` (default
    `<dataFolder>/xreview/`). It is bound to the branch tip's sha and holds the diff against the base (no file under
@@ -192,7 +192,7 @@ Ravenseat no tokens.
    nothing. Whole rows become finding log rows with the source `review:external:<name>`, stage `review` and the
    package's sha as the commit. The name is kept for you only: the task records the run without it.
 3. `ravenseat xreview list [<id>] [--json]` shows per task the packages and imports (source, date, sha, H/M/L) and your
-   verdict per finding; `ravenseat xreview judge <F-id> accepted|false-positive|duplicate` records one.
+   verdict per finding; `ravenseat xreview judge <F-id> accepted|false-positive|duplicate` records one (`--reason "<why>"` with the last two).
 4. `ravenseat xreview list <id> --fix-file <file>` writes the findings you did not reject as plain `file:line` lines,
    with nothing about where they came from, for `ravenseat resume <id> --reason fix --findings-file <file>`.
 5. `ravenseat xreview list --sources [--json]` compares the review sources (your reviewers by type, imported reviews
@@ -204,6 +204,42 @@ Ravenseat no tokens.
 
 `pack`, `import`, `judge` and `cost` refuse inside a track worktree; `list` only reads. No setting: there is no switch, since
 every step is a command you type.
+
+### Adversarial review of the base branch
+
+Every few commits, one or two agents read everything that is new on the base branch and try to prove it wrong. You get
+one list. It is off until you turn on `adversarialReview.enabled` ([configuration](configuration.md)); off, nothing is
+counted, started or sent. `ravenseat xreview now --agents <a>[,<b>]` starts one at once, also when it is off.
+
+- **When.** At `adversarialReview.everyCommits` new commits (20, merges included), counted from the last reviewed one. The
+  first time the count starts at the present tip, and again when the base branch is rewritten. Never two at a time.
+- **Who.** `adversarialReview.agents`: one or two of `claude`, `codex` and `antigravity`. The orchestrator starts the
+  Claude agent (type `reviewer-challenger`) from an `XREVIEW START` line. Codex is started in the background with
+  `codex exec --sandbox read-only`. Antigravity is refused until it has been tried in a real session.
+- **What is sent.** Every agent gets the same package and never the other's answer. Files under `privatePaths` are left
+  out and secrets are masked. The secret check reads the commits in the range and every line that is sent, also removed
+  and unchanged ones, and it knows a part of a private key from the file it stands in. When it finds something, or does not finish, no code is sent and a line names the place.
+  `ravenseat secrets ignore <code>` sets a false alarm aside, and `xreview now --from <commit>` starts after it. A line
+  with a value set aside is not sent: a fixed text stands in its place, so another secret on the same line stays here too.
+  A large range is split by folder into at most three parts of 150,000 bytes, tests and docs last, and what was left out
+  is named. The answers are kept in the data folder, outside the packages; an agent is not pointed at the other's answer,
+  but the Codex sandbox does not stop it from reading that file.
+- **Where it goes.** With `codex` the code is sent to OpenAI, with `antigravity` to Google. The read-only sandbox stops
+  Codex from changing files. It does not stop it from reading other files on your machine, `.env` files and
+  `privatePaths` too, and your own Codex settings still apply. Choose it only if you would run Codex in this project yourself.
+- **The answer.** When all have answered, one `XREVIEW IN` line names one list. The same file, class and place (within 3
+  lines) from both agents is one row with both names. An agent that failed, or gave no answer within 30 minutes, is named
+  as missing and the other answer goes on. An answer in another form is shown as text, never dropped.
+  When no waiter is running, the Claude agent's own answer can also arrive by itself, as a second wake-up besides the list.
+- **Judging.** Such answers mix real errors with small mistakes, so the orchestrator checks every finding against the code
+  first. A real one becomes a task and is judged `accepted`. A false or known one gets
+  `ravenseat xreview judge <F-id> false-positive|duplicate --reason "<why>"`. Then you get a short summary.
+- **When nobody answers.** The count stands, one line says why, and the next try comes after 5 more commits or with
+  `xreview now`.
+
+A review never stops a merge, a start or a push, and it takes no track slot. It costs one or two agent runs and one
+wake-up each time. `ravenseat xreview status` shows the count, the running review and the last result. `now` refuses
+inside a track worktree.
 
 ### Flaky gate commands
 

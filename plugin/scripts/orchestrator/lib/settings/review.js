@@ -100,6 +100,19 @@ const ROWS = Object.freeze([
     'Assumptions, and marks each one not asked when no owner question names it. One line, a time log row and an entry ' +
     'in Decided for you. Never a stop. Off: none of it.'),
   // decisionSignals.deleteMin (3) and .bigDiffLines (300) are fixed since SETTINGS-CUT-B2 (RETIRED_SETTINGS).
+  // ADV-REVIEW-1. Friction: one or two long agent runs per everyCommits commits and one wake-up with the list; never a
+  // stop, no track slot. Off by default: it costs tokens, and codex and antigravity send code to another provider.
+  row('adversarialReview.enabled', 'review', 'onoff', 'Adversarial review by itself',
+    'Every few commits on the base branch one or two agents try to prove the new code wrong, and the orchestrator gets ' +
+    'one list to check against the code. It costs one or two agent runs each time. Never a stop. `ravenseat xreview now` ' +
+    'starts one by hand, also when this is off.'),
+  row('adversarialReview.everyCommits', 'review', 'integer', 'Commits between adversarial reviews',
+    'How many new commits on the base branch, merges included, start a review: 1 to 500. A lower number costs more agent runs.', { range: [1, 500] }),
+  row('adversarialReview.agents', 'review', 'list', 'Agents for the adversarial review',
+    'One or two of claude, codex and antigravity. With codex the code is sent to OpenAI, with antigravity to Google; ' +
+    'claude stays with the provider of this session. Files under privatePaths are left out of the package and secrets are ' +
+    'masked, but the codex read-only sandbox can also read other files on this machine, .env files and privatePaths too. ' +
+    'antigravity is refused until it has been tried in a real session.'),
   row('proposals.autoAccept.enabled', 'limits', 'onoff', 'Auto-accept proposals',
     'A proposal from an agent that fits the rules is approved by the queue itself, logged and can be undone.', {
       ...QUEUE,

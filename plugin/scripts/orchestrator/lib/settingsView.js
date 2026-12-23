@@ -259,7 +259,9 @@ function parseValue(row, raw, { limits } = {}) {
   const nullable = std === null || row.nullable === true;
   if (none && nullable) return { value: null };
   if (row.type === 'integer') {
-    if (!/^\d+$/.test(s)) return { error: `${row.key} must be a whole number, 0 or more${nullable ? ' (or none)' : ''}.` };
+    const [low, high] = row.range ?? [0, Infinity];
+    if (!/^\d+$/.test(s) || Number(s) < low || Number(s) > high)
+      return { error: `${row.key} must be a whole number${row.range ? ` from ${low} to ${high}` : ', 0 or more'}${nullable ? ' (or none)' : ''}.` };
     return { value: Number(s) };
   }
   if (row.type === 'number') {
@@ -623,7 +625,7 @@ function valuesText(row) {
   if (MR.classRoute(row.key)) return `${classModelValues()}.`;
   const none = getPath(KK.STANDARD, pathOf(row.key)) === null || row.nullable ? ' (or none)' : '';
   if (row.key.startsWith('limits.')) return `a limit, checked against the other limits (${row.type === 'integer' ? 'a whole number' : 'text'}).`;
-  if (row.type === 'integer') return `a whole number, 0 or more${none}.`;
+  if (row.type === 'integer') return `a whole number${row.range ? ` from ${row.range.join(' to ')}` : ', 0 or more'}${none}.`;
   if (row.type === 'number') return `a number${none}.`;
   if (row.type === 'list') return 'a list, written in the file.';
   if (row.type === 'object') return 'an object, written in the file.';
