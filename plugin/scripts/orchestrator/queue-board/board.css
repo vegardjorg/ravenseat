@@ -2829,6 +2829,30 @@ input.switch:disabled {
   color: inherit;
 }
 
+/* The closed banner's own hint that the line opens (the heading is the button). */
+.settings-weakened-show {
+  flex: none;
+  text-decoration: underline;
+}
+
+/* Safety options and Hooks, under the tabs: links in the board's own colour. */
+.settings-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--distance-xs) var(--distance-md);
+  margin-top: var(--distance-sm);
+  font-size: var(--text-sm);
+}
+
+.settings-links p {
+  margin: 0;
+}
+
+.settings-links a,
+.settings-hit-section a {
+  color: var(--color-primary);
+}
+
 /* SU-1 item 1: "Show only what I changed (N)" above the tabs, and the changed line with Reset on a changed row. */
 .settings-changed-toggle {
   display: flex;
@@ -2883,9 +2907,17 @@ input.switch:disabled {
   border-left: 2px solid var(--color-outline-variant);
 }
 
-.registry-list-entries {
-  margin: var(--distance-xs) 0 0;
-  padding-left: var(--distance-lg);
+/* A list setting's entries (board/longlist.js): a long path or command wraps inside the panel. */
+.registry-list {
+  margin-top: var(--distance-xs);
+}
+
+.registry-list .ll-rows {
+  padding-left: 0;
+}
+
+.registry-list .ll-row {
+  overflow-wrap: anywhere;
 }
 
 /* SU-2: the search box above the tabs and where a hit lives. */

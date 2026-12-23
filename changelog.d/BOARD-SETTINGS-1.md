@@ -1,0 +1,1 @@
+Changed: Settings on the board starts closer to the first setting: the weakened guards are one red line that opens, long lists show five entries and "Show all", and the search finds Hooks by words such as jira, slack or plugin.

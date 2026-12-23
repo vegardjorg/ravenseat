@@ -13,7 +13,7 @@
 // was in the old one. Every text goes in as text (el(), board/core.js), never as HTML. Styles: board/longlist.css.
 //
 // One of the board's classic scripts in queue-board/board/ (see docs/board.md): top-level names are shared with the
-// other scripts. Used by board/timeline.js. Tested in tests/orchestrator/lib/__tests__/boardLongList.test.ts.
+// other scripts. Used by board/timeline.js and board/settings.js. Tested in tests/orchestrator/lib/__tests__/boardLongList.test.ts.
 // =============================================================
 'use strict';
 
@@ -176,8 +176,10 @@ function longText({ key, text, tag = 'p', lines = 2 }) {
  *   level     the heading level of the groups (4)
  *   search    the name of a search field, drawn above 20 rows; text(r) is what it looks in
  *   empty     the words for a list with no rows
+ *   first     the rows shown at first (LONG_FIRST)
  */
 function longList(o) {
+  const atFirst = o.first ?? LONG_FIRST;
   const groups = (o.groups ?? [{ key: 'all', rows: o.rows ?? [] }]).filter((g) => g.rows.length);
   const total = groups.reduce((n, g) => n + g.rows.length, 0);
   if (!total) return el('p', { class: 'empty', text: o.empty ?? 'Nothing here.' });
@@ -208,19 +210,19 @@ function longList(o) {
       const before = sizes.get(pager) ?? 0;
       if (open) {
         const at = keep == null ? -1 : match.findIndex((r) => o.rowKey(r) === keep);
-        if (at >= 0 && before + at >= (st.shown.get(pager) ?? LONG_FIRST)) st.shown.set(pager, before + at + 1);
+        if (at >= 0 && before + at >= (st.shown.get(pager) ?? atFirst)) st.shown.set(pager, before + at + 1);
         sizes.set(pager, before + match.length);
       }
       out.push({ g, pager, before, count: match.length, open, match });
     }
-    for (const x of out) x.rows = x.open ? x.match.slice(0, Math.max(0, (st.shown.get(x.pager) ?? LONG_FIRST) - x.before)) : [];
+    for (const x of out) x.rows = x.open ? x.match.slice(0, Math.max(0, (st.shown.get(x.pager) ?? atFirst) - x.before)) : [];
     return { parts: out, sizes };
   };
 
   /** "Show 10 more" and "Show all N", or "Show fewer"; null for a list that fits. */
   const pagerFor = (pager, size, name) => {
-    if (size <= LONG_FIRST) return null;
-    const shown = Math.min(size, st.shown.get(pager) ?? LONG_FIRST);
+    if (size <= atFirst) return null;
+    const shown = Math.min(size, st.shown.get(pager) ?? atFirst);
     const where = name ? ` in ${name}` : '';
     const button = (what, text, expanded, next) =>
       el(
@@ -235,7 +237,7 @@ function longList(o) {
             if (next == null) st.shown.delete(pager);
             else st.shown.set(pager, next);
             draw();
-            const now = Math.min(size, next ?? LONG_FIRST);
+            const now = Math.min(size, next ?? atFirst);
             status.textContent = `Showing ${now} of ${size}${where}`;
             const first = next == null ? null : drawn.get(pager)?.[shown];
             if (first) longFocusRow(first);

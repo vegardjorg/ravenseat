@@ -4,7 +4,7 @@
 // Why: SEC-EASE-1 to 3 turned several security stops into hidden options (internal settings rows that are not listed
 // in Settings). A stricter user must still find them, so this page lists every guard setting of the registry in one
 // place: its name, what it guards against, the value now, the default and the command that changes it. Settings has one
-// link to it (safetyLink, drawn in the Settings head).
+// link to it (safetyLink, drawn under the Settings tabs).
 //
 // The rows come from GET /api/settings, the same answer Settings reads: the public registry rows by category and the
 // internal ones (registry.internal). A guard is a row with a `protects` text or a value that weakens it (`canWeaken`);
@@ -107,15 +107,15 @@ function safetyRows(answer) {
 /** The page's state: null while closed, { loading } while fetching, then the /api/settings answer. */
 let safetyState = null;
 
-/** The one link in Settings (registryHead): opens this page. */
+/** The one link in Settings (settingsLinks, under the tabs): opens this page. */
 function safetyLink() {
   return el(
     'p',
-    { class: 'setting-meta safety-link' },
+    { class: 'safety-link' },
     el('a', {
       href: '#safety',
       id: 'settings-open-safety',
-      text: 'Safety options: every guard, what it protects and how to change it',
+      text: 'Safety options: every guard and how to change it',
       onclick: (e) => {
         e.preventDefault();
         openSafety();
