@@ -142,8 +142,13 @@ const countsOf = (h) =>
   ['H', 'M', 'L'].some((k) => count(h, k) === null) ? 'no readable FINDINGS counts' : `FINDINGS H=${count(h, 'H')} M=${count(h, 'M')} L=${count(h, 'L')}`;
 /** Every chosen reviewer's report was given and none has a finding. */
 const isClean = (r) => r.chosen.every((t) => listOf(r.given).some((g) => g.type === t)) && r.given.every((g) => ['H', 'M', 'L'].every((k) => count(g, k) === 0));
-/** Where the reviewer output of a joint text ends. A report that writes this mark itself loses its first bracket. */
+/** Where the reviewer output of a joint text ends. */
 const JOINT_END = '[/reportJoin] End of the held reports.';
+/**
+ * The bracket of such a mark written in a report, in any case and with spaces or invisible characters in it. It becomes
+ * "(", not nothing: taking it out would let a nested one close up to a new mark.
+ */
+const END_BRACKET = /\[(?=[\s\p{Cf}]*\/[\s\p{Cf}]*report[\s\p{Cf}]*join)/giu;
 
 /**
  * The context the last report brings: every held report in full, or over `room` characters the FINDINGS and FINDING
@@ -161,7 +166,7 @@ function jointText({ record, held, room = JOINT_MAX, textOf, current = null }) {
   const gone = 'The full text is missing: its transcript is gone or cannot be read.';
   const full = [head, ...held.map((h, i) => (texts[i] ? `${title(h)}\n${texts[i].trim()}` : `${title(h)}\n${gone} Path: ${h.path}\n${listOf(h.lines).join('\n')}`))].join('\n\n');
   const max = Math.max(0, room - JOINT_END.length - 2);
-  const closed = (s) => `${s.replaceAll('[/reportJoin]', '/reportJoin]').slice(0, max)}\n\n${JOINT_END}`;
+  const closed = (s) => `${s.replace(END_BRACKET, '(').slice(0, max)}\n\n${JOINT_END}`;
   if (full.length <= max) return closed(full);
   const short = (linesOf, note) =>
     [
@@ -333,14 +338,19 @@ function missionOf(file) {
 /**
  * The hand-backs in the main transcript's tail, by row type: `delivered` = agents whose hand-back the model has (a user
  * row, or a queued_command taken in mid-turn); `waiting` = agents whose hand-back is still in the input queue (a
- * queue-operation enqueue row), or was taken out of it under ON_ITS_WAY_MIN ago with no delivery row yet. Pure.
+ * queue-operation enqueue row, at most QUEUED_MAX_MS old: its dequeue can be lost), or was taken out of it under
+ * ON_ITS_WAY_MIN ago with no delivery row yet. A dequeue row has no text and takes the oldest entry, so every queued
+ * message is followed, not only the hand-backs (clients/claude/ownerPending.js takeQueued). Pure.
  */
 function handBacks(tail, now) {
+  const { QUEUED_MAX_MS, takeQueued } = require('./clients/claude/ownerPending.js');
+  const { isSystemMessage } = require('./clients/claude/entries.js');
   const delivered = new Set();
-  const queued = new Map();
+  const taken = [];
+  let queued = [];
   const from = (text) => (typeof text === 'string' ? /^(?:[^\n<]*\n)?\s*<agent-message\s+from="([^"]+)"/.exec(text)?.[1] : null);
   for (const line of String(tail ?? '').split('\n')) {
-    if (line[0] !== '{' || !line.includes('agent-message')) continue;
+    if (line[0] !== '{' || !(line.includes('agent-message') || line.includes('queue-operation'))) continue;
     let e;
     try {
       e = JSON.parse(line);
@@ -349,8 +359,12 @@ function handBacks(tail, now) {
     }
     if (e.isSidechain) continue;
     if (e.type === 'queue-operation') {
-      const id = from(e.content);
-      if (id) queued.set(id, e.operation === 'enqueue' ? null : msOf(e.timestamp));
+      const at = msOf(e.timestamp);
+      if (e.operation === 'enqueue') queued.push({ at, text: e.content ?? null, system: isSystemMessage(e.content) });
+      else if (e.operation === 'dequeue' || e.operation === 'remove') {
+        const q = takeQueued(queued, e.content, isSystemMessage);
+        if (q) taken.push({ at, text: q.text });
+      } else if (e.operation === 'popAll') queued = queued.filter((q) => q.system); // the owner's own, back in the input field
       continue;
     }
     const content = e.type === 'user' ? e.message?.content : e.attachment?.type === 'queued_command' ? e.attachment.prompt : null;
@@ -359,8 +373,10 @@ function handBacks(tail, now) {
       if (id) delivered.add(id);
     }
   }
-  const waiting = new Set([...queued].filter(([id, taken]) => !delivered.has(id) && (taken === null || now - taken <= ON_ITS_WAY_MIN * MIN)).map(([id]) => id));
-  return { delivered, waiting };
+  // A row with no readable time (NaN) is within no limit: a doubt, so nothing waits for it.
+  const within = (list, ms) => list.filter((q) => now - q.at <= ms).map((q) => from(q.text));
+  const waiting = [...within(queued, QUEUED_MAX_MS), ...within(taken, ON_ITS_WAY_MIN * MIN)];
+  return { delivered, waiting: new Set(waiting.filter((id) => id && !delivered.has(id))) };
 }
 
 /**

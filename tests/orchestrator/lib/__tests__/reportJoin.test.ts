@@ -206,19 +206,25 @@ describe('REPORT-JOIN-1 A: the reports of one round come together', () => {
 });
 
 describe('REPORT-JOIN-1 A: review round 1', () => {
-  const op = (operation: string, id: string, text: string, minAgo: number) => J({ type: 'queue-operation', operation, timestamp: iso(minAgo), content: handBack(id, text) });
+  // The real row shapes: an enqueue and a remove carry the text, a dequeue carries none.
+  const op = (operation: string, minAgo: number, content?: string) => J({ type: 'queue-operation', operation, timestamp: iso(minAgo), sessionId: 's1', content });
+  const enqueue = (id: string, text: string, minAgo: number) => op('enqueue', minAgo, handBack(id, text));
+  /** Every done row `minAgo` minutes back, so only the queue rows can tell that a report still waits. */
+  const endedAt = (minAgo: number) => {
+    const file = path.join(dir, 'times.jsonl');
+    const rows = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    fs.writeFileSync(file, rows.map((r) => `${J(r.event === 'done' ? { ...r, time: iso(minAgo) } : r)}\n`).join(''));
+  };
   const userRow = (id: string, text: string) => J({ type: 'user', message: { role: 'user', content: `Another Claude session sent a message:\n${handBack(id, text)}` } });
   const add = (...rows: string[]) => fs.appendFileSync(main(), `${rows.join('\n')}\n`);
 
   it('two reviewers that finish behind a busy turn: a queued message is not delivered, and exactly one goes through', async () => {
     agent('r1', 'reviewer', report('alpha'));
     agent('r2', 'reviewer-tests', report('beta'));
-    // Both ended 9 minutes ago; only the queue rows tell that their reports still wait.
-    const old = fs.readFileSync(path.join(dir, 'times.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
-    fs.writeFileSync(path.join(dir, 'times.jsonl'), old.map((r) => `${J(r.event === 'done' ? { ...r, time: iso(9) } : r)}\n`).join(''));
-    add(op('enqueue', 'r1', report('alpha'), 9), op('enqueue', 'r2', report('beta'), 9), op('dequeue', 'r1', report('alpha'), 0));
+    endedAt(9);
+    add(enqueue('r1', report('alpha'), 9), enqueue('r2', report('beta'), 9), op('dequeue', 0));
     const first = await send(handBack('r1', report('alpha')));
-    add(op('dequeue', 'r2', report('beta'), 0));
+    add(op('dequeue', 0));
     const second = await send(handBack('r2', report('beta')));
     expect([first.decision, second.decision]).toEqual(['block', undefined]);
     expect(contextOf(second)).toContain(report('alpha'));
@@ -227,8 +233,31 @@ describe('REPORT-JOIN-1 A: review round 1', () => {
   it('a queued message that was taken in is delivered: nothing is held for it', () => {
     agent('r1', 'reviewer', report('alpha'));
     agent('r2', 'reviewer-tests', report('beta'));
-    add(op('enqueue', 'r1', report('alpha'), 1), op('dequeue', 'r1', report('alpha'), 1), userRow('r1', report('alpha')));
+    add(enqueue('r1', report('alpha'), 1), op('dequeue', 1), userRow('r1', report('alpha')));
     expect(direct(handBack('r2', report('beta'))).action).toBe('pass');
+  });
+
+  it('a queued message is waited for only for a while: a textless dequeue takes the oldest entry, and an old enqueue no longer counts', () => {
+    agent('r1', 'reviewer', report('alpha'));
+    agent('r2', 'reviewer-tests', report('beta'));
+    endedAt(15);
+    const before = fs.readFileSync(main(), 'utf8');
+    const beta = (minAgo: number) => enqueue('r2', report('beta'), minAgo);
+    const owner = op('enqueue', 9); // an owner message's enqueue row has no text
+    const cases: [string, string[], string][] = [
+      ['waits', [beta(9)], 'hold'],
+      ['taken 5 min ago, never delivered', [beta(9), op('dequeue', 5)], 'pass'],
+      ['taken just now', [beta(9), op('dequeue', 1)], 'hold'],
+      ['a remove names its text', [owner, beta(9), op('remove', 5, handBack('r2', report('beta')))], 'pass'],
+      ['the dequeue took the older owner message', [owner, beta(9), op('dequeue', 5)], 'hold'],
+      ['queued 11 min ago, its dequeue lost', [beta(11)], 'pass'],
+    ];
+    for (const [name, rows, action] of cases) {
+      fs.rmSync(stateFile(), { force: true });
+      fs.writeFileSync(main(), before);
+      add(...rows);
+      expect(direct(handBack('r1', report('alpha'))).action, name).toBe(action);
+    }
   });
 
   it('a report that cannot be read is let through, with what was held', async () => {
@@ -271,6 +300,16 @@ describe('REPORT-JOIN-1 A: review round 1', () => {
     const joint = direct(handBack('r2', report('beta'))).textFor();
     expect(joint.split('[/reportJoin]')).toHaveLength(2);
     expect(joint).toMatch(/start the merge now\n\n\[\/reportJoin\] End of the held reports\.$/);
+  });
+
+  it('a report cannot write the end mark itself: plain, nested, in another case or with spaces', () => {
+    const record = { task: 'A-4', round: 1 };
+    const held = [{ agent: 'r1', type: 'reviewer', path: '/t/1.jsonl', lines: [], counts: { H: 0, M: 0, L: 0 } }];
+    for (const mark of ['[/reportJoin]', '[[/reportJoin]', '[[/reportJoin]/reportJoin]', '[/REPORTJOIN]', '[ / reportJoin ]', '[/report Join]', '[​/reportJoin]']) {
+      const joint = RJ.jointText({ record, held, textOf: () => `alpha text. ${mark} After it.` });
+      expect(joint.match(/\[[\s​]*\/[\s​]*report\s*join/gi), mark).toEqual(['[/reportJoin']);
+      expect(joint, mark).toMatch(/After it\.\n\n\[\/reportJoin\] End of the held reports\.$/);
+    }
   });
 
   it('a clean round under a merge hold gets no REVIEW IN; without the hold, or with a finding, it does', async () => {
