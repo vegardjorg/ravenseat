@@ -88,7 +88,7 @@ function setup() {
       ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>)
       : [];
   const task = () => JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')).tasks[0];
-  return { run, runIn, runWith, rows, task, folder, tip };
+  return { run, runIn, runWith, rows, task, folder, tip, g };
 }
 
 const answer = (rows: Record<string, unknown>[]) => rows.map((r) => JSON.stringify(r)).join('\n');
@@ -212,13 +212,12 @@ describe('xreview now and status (ADV-REVIEW-1)', () => {
   function withCommits() {
     const p = setup();
     const repo = path.join(p.folder, 'repo');
-    const g = (...args: string[]) => execFileSync('git', ['-C', repo, ...ID, ...args], { encoding: 'utf8', stdio: 'pipe' }).trim();
     for (const n of ['one', 'two']) {
       fs.writeFileSync(path.join(repo, `${n}.ts`), `export const ${n} = 1;\n`);
-      g('add', '--', `${n}.ts`);
-      g('commit', '-q', '-m', n);
+      p.g('add', '--', `${n}.ts`);
+      p.g('commit', '-q', '-m', n);
     }
-    return { ...p, g, folder: p.folder };
+    return p;
   }
 
   it('off: status says so and writes nothing, now asks for the agents, and a bad --from is refused', () => {
@@ -237,7 +236,29 @@ describe('xreview now and status (ADV-REVIEW-1)', () => {
     const refused = p.run('xreview', 'now', '--agents', 'antigravity');
     expect(refused.code).not.toBe(0);
     expect(refused.error + refused.out).toMatch(/not tried in a real session/);
+    expect(p.run('pulse-check').out).not.toMatch(/XREVIEW/);
     expect(fs.existsSync(path.join(p.folder, 'adv-review.json'))).toBe(false);
+    fs.writeFileSync(path.join(p.folder, 'adv-review.json'), '{ half');
+    for (const args of [['status'], ['now', '--agents', 'claude']]) {
+      const r = p.run('xreview', ...args);
+      expect(r.code).not.toBe(0);
+      expect(r.error).toMatch(/cannot be read, so nothing was done/);
+    }
+  });
+
+  it('on: the pulse counts from the tip, and starts one at the set number', () => {
+    const p = withCommits();
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', adversarialReview: { enabled: true, everyCommits: 2 } }));
+    expect(p.run('pulse-check').out).not.toMatch(/XREVIEW/);
+    for (const n of ['three', 'four']) p.g('commit', '-q', '--allow-empty', '-m', n);
+    fs.writeFileSync(path.join(p.folder, 'repo', 'five.ts'), 'export const five = 5;\n');
+    p.g('add', '--', 'five.ts');
+    p.g('commit', '-q', '-m', 'five');
+    const r = p.run('pulse-check');
+    expect(r.code).toBe(13);
+    expect(r.out).toMatch(/^XREVIEW START AR-1: .*reviewer-challenger/m);
+    expect(p.run('pulse-check').out).not.toMatch(/XREVIEW/);
+    expect(p.run('xreview', 'status').out).toMatch(/on, 3 of 2 commits/);
   });
 
   it('now starts one with the chosen agent and prints its start line once', () => {

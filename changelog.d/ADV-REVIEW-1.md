@@ -1,0 +1,1 @@
+Added: every few commits, or with `ravenseat xreview now`, one or two agents (Claude, Codex) try to prove the new code wrong and you get one joint list to check. Off by default; Codex sends the code to OpenAI.

@@ -59,7 +59,9 @@ function exec(command, args, { cwd, timeoutMs, envPass }) {
     timer = setTimeout(() => {
       timedOut = true;
       require('./lib/treeRun.js').killTree(child.pid);
-      end(null); // also when something it started keeps the output open
+      // Something it started may still hold the output: this process does not wait for it.
+      for (const s of [child.stdout, child.stderr]) s?.destroy();
+      end(null);
     }, timeoutMs);
   });
 }
@@ -98,6 +100,15 @@ export function advReviewStep() {
   return AR().tick(deps());
 }
 
+/** The state, or a refusal that names the file when it cannot be read. */
+function stateHere() {
+  try {
+    return AR().readState(FOLDER);
+  } catch (e) {
+    return die(`The state of the adversarial review in ${FOLDER} cannot be read, so nothing was done (${String(e?.message ?? e).split('\n')[0]}).`);
+  }
+}
+
 /** The commit a review by command starts after: --from, else null for the last reviewed one, else everyCommits back. */
 function startAfter(d, from) {
   const line = (args) => String(d.git(args) ?? '').trim().split('\n').pop() || null;
@@ -109,7 +120,7 @@ function startAfter(d, from) {
     if (!AR().isAncestor(d, sha, tip)) die(`--from ${from} is not a commit on ${BASE}.`);
     return sha;
   }
-  const s = AR().readState(FOLDER);
+  const s = stateHere();
   if (s.last && (s.base ?? BASE) === BASE && AR().isAncestor(d, s.last, tip)) return null;
   const { every } = AR().settingsOf(CONFIG);
   return line(['rev-parse', '-q', '--verify', `${tip}~${every}^{commit}`]) ?? line(['rev-list', '--max-parents=0', tip]);
@@ -125,6 +136,7 @@ export function xreviewNow({ agents, from }) {
   const list = named ?? set.agents;
   const pick = AR().chooseAgents(list);
   if (pick.error) die(`Nothing was started: ${pick.error}.`);
+  stateHere();
   // A review that ended or died since the last pulse is settled first (what it says still comes in the next pulse).
   AR().tick({ ...d, config: { ...CONFIG, adversarialReview: { ...CONFIG.adversarialReview, enabled: false } } });
   const r = AR().start(d, { by: 'command', agents: list, from: startAfter(d, from) });
@@ -141,6 +153,7 @@ export function xreviewNow({ agents, from }) {
 
 /** `ravenseat xreview status`. */
 export function xreviewStatus() {
+  stateHere();
   console.log(AR().statusLines(deps()).join('\n'));
 }
 
