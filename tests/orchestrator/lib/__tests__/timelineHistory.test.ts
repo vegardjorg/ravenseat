@@ -177,14 +177,17 @@ describe('the range and the backtest in the worker', () => {
     const dir = folderOf([...done, ...waiting]);
     const file = path.join(dir, 'queue.json');
     const st = builder(dir);
+    // The same size and time (whole seconds, so it can be set again), so this thread keeps the queue it has read and only
+    // the worker meets the broken file.
+    const time = new Date(Math.floor(NOW / 1000) * 1000);
+    fs.utimesSync(file, time, time);
     expect((await route(st, 'bars')).status).toBe(200);
-    // The same size and time, so this thread keeps the queue it has read and only the worker meets the broken file.
-    const { atime, mtime, size } = fs.statSync(file);
-    fs.writeFileSync(file, '{'.padEnd(size));
-    fs.utimesSync(file, atime, mtime);
+    fs.writeFileSync(file, '{'.padEnd(fs.statSync(file).size));
+    fs.utimesSync(file, time, time);
     const band = await route(st, 'band');
     expect(band.status).toBe(503);
     expect(band.body.message).toMatch(/^Could not build the timeline \(.+\)\.$/);
+    expect((await route(st, 'bars')).body.data.schedule.tasks).toHaveLength(2);
     st.resetStatistics();
   });
 });
