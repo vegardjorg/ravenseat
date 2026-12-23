@@ -908,7 +908,7 @@ const { planCapture, planProposal, planBulk, planUndo, lawyerPackageWrite, planT
 const { action, getCloudPackage, getCloudBundles, getIssues } = actionRoutes(ctx);
 const { updateDismiss, setupRecord, limit, setting, guidance, checks, helper, proposals, proposalsUndo, helperAdd, getChecks, getSettings } =
   settingRoutes(ctx);
-  const { getHooks, hooks: hooksWrite } = hookRoutes(ctx);
+const { getHooks, hooks: hooksWrite, getPlugins, getPluginFile, getPluginLog, plugin } = hookRoutes(ctx);
 
 const server = http.createServer(async (req, res) => {
   try {
@@ -1049,6 +1049,9 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && filePath === '/api/cloud-bundles') return await getCloudBundles(req, res, url);
     if (req.method === 'GET' && filePath === '/api/issues') return await getIssues(req, res, url);
     if (req.method === 'GET' && filePath === '/api/hooks') return getHooks(req, res);
+    if (req.method === 'GET' && filePath === '/api/plugins') return await getPlugins(req, res, url);
+    if (req.method === 'GET' && filePath === '/api/plugin-file') return await getPluginFile(req, res, url);
+    if (req.method === 'GET' && filePath === '/api/plugin-log') return await getPluginLog(req, res, url);
     // ECO-6: board.editor (off, vscode, cursor or zed) and the project root, for the file links (board/editorlink.js).
     if (req.method === 'GET' && filePath === '/api/editor')
       return json(res, 200, {
@@ -1077,7 +1080,8 @@ const server = http.createServer(async (req, res) => {
     }
     if (!b || typeof b !== 'object' || Array.isArray(b))
       return json(res, 400, { ok: false, message: 'invalid body' });
-    const r = await oneAtATime(() => writeOrDemo(filePath, b));
+    // A fetch or a test of a plugin can take minutes, so /api/plugin takes the write chain itself, only for its quick parts.
+    const r = await (filePath === '/api/plugin' ? plugin(b, oneAtATime) : oneAtATime(() => writeOrDemo(filePath, b)));
     return json(res, r.status, r.answer);
   } catch (e) {
     return json(res, 500, { ok: false, message: `internal error (${e?.message ?? e})` });

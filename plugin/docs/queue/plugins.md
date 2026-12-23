@@ -14,7 +14,8 @@ no change.
 ## Commands
 
 - `ravenseat plugins` lists the hooks that are set and the installed plugins: title, version, events, on or off, and the
-  names of required environment variables that are not set. A value is never printed.
+  names of required environment variables that are not set. A value is never printed. It names the powers a plugin has, and
+  the ones it asks for and does not have.
 - `ravenseat plugins add <link or folder>` shows a plugin and asks once if you trust it. See
   [Add a plugin](#add-a-plugin).
 - `ravenseat plugins update <name>` fetches the newest version, shows the changed files and the diff, and asks. It keeps
@@ -29,13 +30,37 @@ no change.
   on events the file no longer names. An entry you wrote by hand stays, unless it has `"required": false`: enable puts
   the plugin's name on it, and it then counts as the plugin's.
 - `ravenseat plugins disable <name>` removes those entries and keeps the folder.
+- `ravenseat plugins new <name> --event <event>` makes a plugin that works as it is. See
+  [Make a plugin](#make-a-plugin).
+- `ravenseat plugins test <name>` runs one plugin now with a sample, also when it is off. It is a real run: a plugin that
+  sends messages sends one. It prints the exit code, the time, the note and the end of stderr, and stops the plugin at its
+  time limit. The sample is of the first event in the file; `--event <event>` takes another, and `--task <id>` a real task.
+  No log row is written and no power is used.
 - `ravenseat plugins test <event>` runs the event's hooks now. It takes the seven direct events, not a watched one.
 
 `ravenseat hooks` is the same command. The names of the shipped samples work with `enable`, `disable` and `test`. A queue
-agent in a track cannot run `add`, `update`, `remove`, `enable` or `disable`.
+agent in a track cannot run `new`, `add`, `update`, `remove`, `enable` or `disable`.
 
 `<name>` is the name as `ravenseat plugins` lists it. Another case (`Slack` for `slack`) or a path is refused, also on a disk
 where it leads to the same folder.
+
+## Make a plugin
+
+```
+ravenseat plugins new deploy-note --event after.merge --want "Post the task's title to our deploy channel"
+ravenseat plugins test deploy-note
+ravenseat plugins enable deploy-note
+```
+
+1. `new` writes `.ravenseat/hooks/deploy-note/` with `ravenseat-plugin.json` and a short Node script, `index.mjs`. It works
+   as it is: it answers a note about the event. It is off, and nothing runs. `--event` is one of
+   [the seven direct events](user-hooks.md#the-events), or one to [watch](#watched-events).
+2. Write your own work in `index.mjs`, or give Claude the text that `new` prints. It names the folder, the event, this page
+   and what you wrote in `--want`.
+3. `test` runs it, and `enable` turns it on.
+
+A name that is taken or not allowed is refused, and nothing is written. The files are yours: Ravenseat does not change them
+after this.
 
 ## Add a plugin
 
@@ -66,8 +91,8 @@ holds the commit, and the dialog says that it may come from a fork when it does 
 
 **Folders.** `.git` and private files are left out, and the private ones are named when the plugin is added or updated:
 `.env` files (`.env`, `.env.local`, `.envrc`, `prod.env`), keys (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`,
-`id_rsa` and the like), `.npmrc`, `.netrc`, `.pypirc`, `.yarnrc`, `.yarnrc.yml`, `.pnpmfile.cjs`, `secrets.json` and
-`credentials.json`.
+`id_rsa` and the like), `.npmrc`, `.netrc`, `.git-credentials`, `.pgpass`, `.pypirc`, `.yarnrc`, `.yarnrc.yml`,
+`.pnpmfile.cjs`, `secrets.json` and `credentials.json`.
 
 **Limits.** A plugin has at most 500 files and 10 MB, its `ravenseat-plugin.json` at most 64 KB, and the whole repository
 at most 20 MB packed and 100 MB unpacked. It is refused, with nothing written, when a path leads outside the folder, when
@@ -121,6 +146,9 @@ A plugin can also add commands of its own: see [Plugin commands](#plugin-command
 | `board` | no | Reserved: `{ "panels": [], "pages": [] }`. Parts here are never run by this version. |
 
 Unknown fields are ignored.
+
+**The environment** of the script is yours, plus `RAVENSEAT_PLUGIN_DIR`: the full path of the plugin's own folder. Use it to
+find the plugin's other files, since the working folder is the project's. `RAVENSEAT_HOOK_EVENT` is the event's name.
 
 ## Events
 
