@@ -3,8 +3,8 @@
 // owner 17.12: "Risks on having hooks approve if they want it to. Who am I to stop them?" then "As recommend").
 //
 // Why: a hook runs as the user and could already run git push itself, so a ban only stops careless hooks. The owner
-// chose: allow it, but declared and honest. A hook acts only with the word in its own "may" list, which only the user
-// writes (queue.config.json is a protected path), and every change it makes is recorded as `hook:<name>`, never as the
+// chose: allow it, but declared and honest. A hook acts only with the word in its own "may" list in
+// queue.config.json (a protected path for the agents; the limits for Claude's main session: pluginPush.js), and every change it makes is recorded as `hook:<name>`, never as the
 // owner, so the queue log, the decision log, the board and the statistics stay true.
 //
 //   may word      answer key               read on                          goes through (the existing path)
