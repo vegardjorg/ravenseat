@@ -625,13 +625,14 @@ function goneNotice({ id, draft }) {
   );
 }
 
-// The second click of a double click on a row, on Next or on an answer lands on the card that just opened under the
-// pointer, maybe on one of its answers: it must not press it.
+// The second click of a double click on a row or on an answer lands on what the card that just opened has put under the
+// pointer, maybe one of its answers or "Mark seen": it must not press it.
 main.addEventListener(
   'click',
   (e) => {
     if (e.detail < 2 || t.view !== 'decisions' || !decideNarrow() || Date.now() - t.decide.openedAt > DOUBLE_CLICK_MS) return;
-    if (!e.target.closest?.('.decide-card')) return;
+    // Next pressed quickly several times is meant.
+    if (e.target.closest?.('.decide-one')) return;
     e.preventDefault();
     e.stopPropagation();
   },
