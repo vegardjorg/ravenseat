@@ -4,8 +4,8 @@
 // Pure functions without I/O. A gap is more than GAP_MIN minutes with no row of ANY kind and nothing running:
 //   - an agent runs from its start row to its done row, however quiet it is in between,
 //   - a test run (or any other row with duration_s) runs for its length up to its row.
-// So a quiet but working machine is never counted as asleep. The other side of that rule: a sleep with an agent still
-// open looks the same in the log, and stays in the times.
+// So a quiet but working machine is never counted as asleep. A sleep with an agent still open looks the same in the log,
+// so it needs a sleep row (lib/sleepSignal.js): that stretch is a gap whatever ran in it. Without the row it stays in.
 // The caller must pass every row of the log (activityRow keeps them small): from a filtered list the missing rows would
 // look like gaps. lib/queueStatistics.js takes the gaps out of the cycle, work and review times.
 // Tested in tests/orchestrator/lib/__tests__/timeGaps.test.ts.
@@ -22,7 +22,16 @@ function activityRow(r) {
   const out = { time: r?.time, event: r?.event };
   if (r?.agent_id) out.agent_id = r.agent_id;
   if (r?.duration_s) out.duration_s = r.duration_s;
+  if (r?.event === 'sleep') Object.assign(out, { from: r.from, to: r.to });
   return out;
+}
+
+/** The stretches of the sleep rows; a row that cannot be read gives none. */
+function sleepSpans(rows) {
+  return (rows ?? [])
+    .filter((r) => r?.event === 'sleep')
+    .map((r) => ({ from: Date.parse(r.from ?? ''), to: Date.parse(r.to ?? '') }))
+    .filter((g) => Number.isFinite(g.from) && Number.isFinite(g.to) && g.to > g.from);
 }
 
 /** The row's own length in ms. A session row's duration_s is the whole life of the session, not a run. */
@@ -36,7 +45,8 @@ function busySpans(rows) {
   const spans = [];
   const open = new Map(); // agent_id -> { from, last } of the run that has no done row yet
   const ended = new Map(); // agent_id -> the time of its last done row
-  const timed = (rows ?? []).map((r) => ({ r, t: Date.parse(r?.time ?? '') })).filter((x) => Number.isFinite(x.t));
+  // A sleep row says when the machine slept, not that something ran when it was written.
+  const timed = (rows ?? []).filter((r) => r?.event !== 'sleep').map((r) => ({ r, t: Date.parse(r?.time ?? '') })).filter((x) => Number.isFinite(x.t));
   for (const { r, t } of timed.sort((a, b) => a.t - b.t)) {
     const id = r.agent_id;
     if (!id) {
@@ -57,18 +67,24 @@ function busySpans(rows) {
 }
 
 /**
- * The gaps in the log, oldest first. Before the first row and after the last one there is no gap: nothing is known there.
+ * The gaps in the log and the sleep rows, oldest first; stretches that overlap are one. Before the first row and after the last one there is no gap: nothing is known there.
  * @param {object[]|null|undefined} rows every row of the time log, in any order
  * @returns {{ from: number, to: number }[]} in ms
  */
 function findGaps(rows) {
-  const gaps = [];
+  const gaps = sleepSpans(rows);
   let end = null;
   for (const [from, to] of busySpans(rows)) {
     if (end != null && from - end > GAP_MIN * MINUTE_MS) gaps.push({ from: end, to: from });
     end = end == null ? to : Math.max(end, to);
   }
-  return gaps;
+  const out = [];
+  for (const g of gaps.sort((a, b) => a.from - b.from)) {
+    const last = out.at(-1);
+    if (last && g.from <= last.to) last.to = Math.max(last.to, g.to);
+    else out.push(g);
+  }
+  return out;
 }
 
 /** The minutes of the gaps inside [from, to] (ms); 0 when `to` is before `from`. */

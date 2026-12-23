@@ -1181,4 +1181,7 @@ server.on('listening', () => {
   } catch (e) {
     console.error(`the machine sample could not start: ${e?.message ?? e}`); // measurement only, the board runs on
   }
+  // SLEEP-SIGNAL-1: a sleep row in the time log after the machine slept, so the sleep leaves the task times.
+  const SLEEP = require('./lib/sleepSignal.js');
+  setInterval(SLEEP.sleepSignal({ file: () => TIME_LOG }), SLEEP.EVERY_MS).unref();
 });
