@@ -582,6 +582,7 @@ const BOARD_SCRIPTS = [
   'statsPrint.js',
   'settings.js',
   'safety.js',
+  'projectsGlance.js',
   'clients.js',
   'advReview.js',
   'securityAudit.js',
@@ -1163,6 +1164,8 @@ server.on('listening', () => {
   const keyGone = require('./lib/boardKey.js').droppedLine(BOARD_KEY);
   if (keyGone) console.log(keyGone);
   if (KEY_FILE) writeKeyFile();
+  // PROJECTS-GLANCE-1: the port (never the key), so the pulse can put it in this project's summary for your other projects.
+  require('./lib/projectsGlance.js').notePort(REAL.FOLDER, port);
   if (!HIDE_KEY) {
     // board.hideKey false (a weakened guard): the link with the key, as before 0l bolk 5.
     console.log(`Open: ${keyLink()}`);
