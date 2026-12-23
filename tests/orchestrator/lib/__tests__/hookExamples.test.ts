@@ -1,6 +1,6 @@
 // =============================================================
-// hookExamples.test.ts: the two notify sample user hooks in plugin/docs/queue/hooks-examples/ (ECO-5):
-// ntfy-owner-needed.mjs (owner.needed) and slack-queue-idle.mjs (queue.idle).
+// hookExamples.test.ts: the notify sample user hooks in plugin/docs/queue/hooks-examples/ (ECO-5, PLUGIN-FIX-2):
+// ntfy-owner-needed.mjs (owner.needed), slack-queue-idle.mjs and notify-discord.mjs (both owner.needed and queue.idle).
 //
 // Locks: (1) each sample reads a ravenseat.hook.v1 payload from stdin and builds ONE short request with counts only:
 // no task ids, titles, file names, project paths or the secret URL in the body or the note; (2) the URL comes only from
@@ -43,6 +43,7 @@ const LEAKS = [/A-1/, /Add login/, /login\.js/, /secret-project/, /fake-topic/, 
 const SAMPLES = [
   { file: 'ntfy-owner-needed.mjs', event: 'owner.needed', env: { NTFY_TOPIC: SECRET_TOPIC }, envName: 'NTFY_TOPIC' },
   { file: 'slack-queue-idle.mjs', event: 'queue.idle', env: { SLACK_WEBHOOK_URL: SECRET_SLACK }, envName: 'SLACK_WEBHOOK_URL' },
+  { file: 'notify-discord.mjs', event: 'owner.needed', env: { DISCORD_WEBHOOK_URL: 'https://discord.com/api/webhooks/1/fake-secret' }, envName: 'DISCORD_WEBHOOK_URL' },
 ];
 
 describe.each(SAMPLES)('$file', ({ file, event, env, envName }) => {
@@ -103,8 +104,55 @@ describe.each(SAMPLES)('$file', ({ file, event, env, envName }) => {
     expect(out).toHaveLength(1);
     expect(out[0]).toMatch(/failed \(TypeError\)/);
     for (const re of LEAKS) expect(out[0]).not.toMatch(re);
-    const bad = await run(mod, JSON.stringify(payload(event)), env, stub(500).send);
-    expect(JSON.parse(bad.out[0]).note).toMatch(/HTTP 500/);
+  });
+
+  /** main with a clock that only moves when the hook waits, against the answers in order (the last one repeats). */
+  async function against(answers: { status: number; after?: string }[], sent: string = event) {
+    const mod = await load();
+    let t = Date.now();
+    let n = 0;
+    const waits: number[] = [];
+    const out: string[] = [];
+    const send = async () => {
+      const a = answers[Math.min(n, answers.length - 1)];
+      n += 1;
+      return { ok: a.status < 300, status: a.status, headers: { get: (h: string) => (h.toLowerCase() === 'retry-after' ? (a.after ?? null) : null) } };
+    };
+    const sleep = async (ms: number) => {
+      waits.push(ms);
+      t += ms;
+    };
+    const code = await mod.main({ input: JSON.stringify(payload(sent)), env, send, now: () => t, sleep, out: (l: string) => out.push(l) });
+    expect(code).toBe(0);
+    expect(out).toHaveLength(1);
+    for (const re of LEAKS) expect(out[0]).not.toMatch(re);
+    return { requests: n, waits, note: JSON.parse(out[0]).note as string };
+  }
+
+  it('a 429 with Retry-After 1 gives exactly two requests, one second apart (PLUGIN-FIX-2)', async () => {
+    const r = await against([{ status: 429, after: '1' }, { status: 200 }]);
+    expect(r).toMatchObject({ requests: 2, waits: [1000] });
+    expect(r.note).toMatch(/ sent$/);
+    const date = await against([{ status: 503, after: new Date(Date.now() + 5_000).toUTCString() }, { status: 200 }]);
+    expect(date.requests).toBe(2);
+    expect(date.waits[0]).toBeGreaterThan(2_000);
+    expect(date.waits[0]).toBeLessThanOrEqual(5_000);
+  });
+
+  it('a dead service gives two requests, one note and exit 0; a refusal or a wait that does not fit gives one (PLUGIN-FIX-2)', async () => {
+    const dead = await against([{ status: 503 }]);
+    expect(dead).toMatchObject({ requests: 2, waits: [1000] });
+    expect(dead.note).toMatch(/HTTP 503$/);
+    expect(await against([{ status: 429, after: '10' }])).toMatchObject({ requests: 1, waits: [] });
+    expect((await against([{ status: 401 }])).requests).toBe(1);
+  });
+
+  it('each event in the catalog gives a message (PLUGIN-FIX-2)', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { sampleFor } = require('../../../../plugin/scripts/orchestrator/lib/hookCatalog.js');
+    const { events } = sampleFor(file.replace('.mjs', ''));
+    expect(events).toHaveLength(file.startsWith('ntfy') ? 1 : 2);
+    for (const ev of events) expect((await against([{ status: 200 }], ev)).note).toMatch(/ sent$/);
   });
 });
 
@@ -141,5 +189,7 @@ describe('the sample specifics', () => {
     expect(r.url).toBe(SECRET_SLACK);
     expect(r.init.headers).toEqual({ 'Content-Type': 'application/json' });
     expect(JSON.parse(r.init.body)).toEqual({ text: 'Ravenseat: the queue is idle, nothing active or startable.' });
+    expect(S.messageFor(payload('owner.needed', 1))).toBe('Ravenseat: 1 question waits on you.');
+    expect(S.messageFor({ event: 'owner.needed' })).toBe('Ravenseat: questions wait on you.');
   });
 });

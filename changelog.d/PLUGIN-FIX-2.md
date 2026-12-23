@@ -1,0 +1,1 @@
+Fixed: The Linear and Jira plugins keep every link when tasks are added at the same time and finish later what failed while the service was down, never with a second issue. The Slack, Discord and ntfy plugins try once more after a short outage, and Slack and Discord both tell you when the queue is idle and when it needs you
