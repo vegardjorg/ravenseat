@@ -2875,7 +2875,7 @@
           "type": "integer"
         },
         "maxBytes": {
-          "description": "Secret scan size limit (bytes). A larger diff is not scanned, and the push asks instead.",
+          "description": "Secret scan size limit (bytes). A larger diff is scanned whole by gitleaks when it is on PATH; without it the diff is not scanned, and the push asks instead.",
           "default": 2000000,
           "type": "integer"
         },

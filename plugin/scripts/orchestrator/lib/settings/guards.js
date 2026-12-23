@@ -123,7 +123,7 @@ const ROWS = Object.freeze([
       changes: 'Doctor no longer checks the project\'s .gitignore.',
     }),
   row('secretScan.maxBytes', 'guards', 'integer', 'Secret scan size limit (bytes)',
-    'A larger diff is not scanned, and the push asks instead.'),
+    'A larger diff is scanned whole by gitleaks when it is on PATH; without it the diff is not scanned, and the push asks instead.'),
   row('secretScan.timeoutMs', 'guards', 'integer', 'Secret scan time limit (ms)',
     'The time limit per git or gitleaks call in the secret scan. A scan that does not finish in time makes the push ' +
     'ask you first; it is never let through unchecked.'),
