@@ -595,6 +595,37 @@ describe('update (acceptance 4)', () => {
     expect(readConfig(p).hooks['after.merge'][0].may).toEqual(['approve']);
   });
 
+  it.each([
+    ['with the plugin\'s own path', (p: Any) => ({ plugin: NAME, cmd: ['node', `.ravenseat/hooks/${NAME}/index.mjs`], required: false })],
+    ['with a full path', (p: Any) => ({ cmd: ['node', path.join(pluginDir(p), 'index.mjs')] })],
+    ['in another case, where the disk takes it', (p: Any) => ({ cmd: ['node', `.ravenseat/hooks/${fs.existsSync(path.join(p.root, 'QUEUE.CONFIG.JSON')) ? NAME.toUpperCase() : NAME}/index.mjs`] })],
+  ])('the dialog and the line after it name a power that only one of two entries has, written %s', async (_what, entry) => {
+    const p = project();
+    const two = { ...v1, events: ['after.merge', 'before.merge'] };
+    await cli(p, ['add', LINK, '--yes', '--may', 'approve'], oneCommit(two));
+    const cfg = readConfig(p);
+    cfg.hooks['before.merge'] = [{ ...entry(p), may: ['push'] }];
+    fs.writeFileSync(p.configFile, json(cfg));
+    const r = await cli(p, ['update', NAME], next({ ...two, version: '2.0.0' }), ['y']);
+    expect(r.text).toContain('Powers it keeps: approve, push');
+    expect(r.lines.at(-1)).toMatch(/Updated .*Powers: approve, push\./);
+    const now = readConfig(p);
+    expect(now.hooks['after.merge'][0].may).toEqual(['approve']);
+    expect(now.hooks['before.merge'].map((e: Any) => e.may)).toEqual([['push']]);
+    expect(now.plugins[NAME].may).toEqual([]);
+  });
+
+  it('a power on an entry that the update takes away is not said to be kept', async () => {
+    const p = project();
+    await cli(p, ['add', LINK, '--yes', '--may', 'approve'], oneCommit({ ...v1, events: ['after.merge', 'before.merge'] }));
+    const cfg = readConfig(p);
+    cfg.hooks['before.merge'][0].may = ['approve', 'push'];
+    fs.writeFileSync(p.configFile, json(cfg));
+    const r = await cli(p, ['update', NAME], next({ ...v1, version: '2.0.0' }), ['y']);
+    expect(r.text).toContain('Powers it keeps: approve\n');
+    expect(r.lines.at(-1)).toMatch(/Powers: approve\./);
+  });
+
   it('keeps --block, the time limit and an off plugin as the user set them', async () => {
     const p = project();
     const m = { ...base, events: ['before.merge'], canBlock: true };
@@ -1110,6 +1141,16 @@ describe('a plugin that watches', () => {
     expect(await starts(p, ['update', NAME, '--yes'], next({ ...base, events: ['after.merge', 'gate.*'] }))).toEqual({ code: 0, readers: 1 });
     expect(await starts(p, ['update', NAME, '--yes'], null)).toEqual({ code: 1, readers: 0 });
     expect(await starts(p, ['remove', NAME], null)).toEqual({ code: 0, readers: 0 });
+  });
+
+  it('a power goes to its direct event only: on a watched one it is a config error, and the entry would never run', async () => {
+    const p = project({ dataFolder: 'q' });
+    const both = { ...base, events: ['after.merge', 'gate.*'], wants: ['push'] };
+    expect((await cli(p, ['add', LINK, '--yes', '--may', 'push'], oneCommit(both))).text).toMatch(/push/);
+    const { hooks } = readConfig(p);
+    expect(hooks['after.merge'][0].may).toEqual(['push']);
+    expect(hooks['gate.*'][0].may).toBeUndefined();
+    expect((await cli(p, ['update', NAME, '--yes'], next(both))).text).toContain('Powers it keeps: push');
   });
 
   it('keeps its place in the log when the config cannot be written at a remove, and forgets it at one that works', async () => {

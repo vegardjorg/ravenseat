@@ -245,17 +245,100 @@ function catalogLines() {
   return SAMPLES.map((s) => `  ${s.name} (${s.events.join(', ')}${s.blockable ? ', note by default, --block to block' : ''}): ${s.purpose}`);
 }
 
-/** True when a config entry runs this script (a "./" prefix and backslashes count as the same path). */
-function entryRuns(entry, rel) {
-  if (!isObject(entry) || !Array.isArray(entry.cmd)) return false;
-  return entry.cmd.some((arg) => typeof arg === 'string' && arg.replace(/\\/g, '/').replace(/^\.\//, '') === rel);
+/** True when the disk the project is on reads "A" and "a" as the same name. */
+function ignoresCase(root) {
+  const stat = (p) => fs.statSync(p, { throwIfNoEntry: false, bigint: true });
+  for (const p of [path.join(root, '.ravenseat'), path.join(root, 'queue.config.json'), path.resolve(root)]) {
+    const { dir, base } = path.parse(p);
+    const swapped = base.replace(/[a-z]/gi, (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()));
+    const a = swapped === base ? undefined : stat(p);
+    if (!a) continue;
+    const b = stat(path.join(dir, swapped));
+    return Boolean(b && a.ino === b.ino && a.dev === b.dev);
+  }
+  return false;
 }
 
-/** True when a config entry's script lies in the plugin folder of this name. */
-function entryInFolder(entry, name) {
-  if (!isObject(entry) || !Array.isArray(entry.cmd)) return false;
-  const script = scriptArg(entry.cmd);
-  return script !== null && path.posix.normalize(script.replace(/\\/g, '/')).startsWith(`${HOOK_DIR}/${name}/`);
+/** The real path: links followed, and on Windows short names and case as they are on the disk. A part that is missing stays as written. */
+function realOf(p) {
+  const rest = [];
+  for (let at = p; ; at = path.dirname(at)) {
+    try {
+      return path.join(fs.realpathSync.native(at), ...rest);
+    } catch {
+      if (path.dirname(at) === at) return p; // error-ignored: nothing of it is there, so the plain path is all there is
+      rest.unshift(path.basename(at));
+    }
+  }
+}
+
+/**
+ * The one rule for "this path in an entry is that file, or is in that folder" (rel ends with "/"), in every spelling this
+ * disk takes: relative, the full path, another case where case does not count, or through a link.
+ * @returns {(arg: unknown) => boolean}
+ */
+function leadsTo(root, rel) {
+  const inFolder = rel.endsWith('/');
+  const key = ignoresCase(root) ? (p) => p.toLowerCase() : (p) => p;
+  const under = (base) => key(path.join(base, ...rel.split('/').filter(Boolean)) + (inFolder ? path.sep : ''));
+  const [plain, real] = [under(path.resolve(root)), under(realOf(path.resolve(root)))];
+  const hit = (p, to) => (inFolder ? key(p).startsWith(to) : key(p) === to);
+  return (arg) => {
+    if (typeof arg !== 'string' || !arg) return false;
+    const full = path.resolve(root, arg.replace(/\\/g, '/'));
+    return hit(full, plain) || hit(full, real) || hit(realOf(full), real);
+  };
+}
+
+/** The test for a config entry: does it run this sample's script? */
+function runsSample(root, name) {
+  const is = leadsTo(root, scriptRel(name));
+  return (entry) => isObject(entry) && Array.isArray(entry.cmd) && entry.cmd.some(is);
+}
+
+/** The test for a config entry: is its script in the plugin folder of this name? */
+function runsPlugin(root, name) {
+  const is = leadsTo(root, `${HOOK_DIR}/${name}/`);
+  return (entry) => isObject(entry) && is(scriptArg(entry.cmd));
+}
+
+const lowerCase = (s) => s.normalize('NFC').toLowerCase();
+
+/**
+ * Is a name, letter for letter, a plugin here: a folder, a record under `plugins` or an entry's folder? The disk itself also
+ * takes another case or a dot at the end, and the config then does not know the plugin that is found.
+ * @param {object} obj the config
+ * @returns {{ known: boolean, near: string|null }} near: the plugin that is spelled in another way
+ */
+function findName(name, root, obj) {
+  const base = path.join(root, ...HOOK_DIR.split('/'));
+  const there = (p) => fs.lstatSync(p, { throwIfNoEntry: false }) !== undefined;
+  const onDisk = there(base) ? fs.readdirSync(base) : [];
+  const isFolder = (f) => {
+    try {
+      return !f.startsWith('.') && f !== 'node_modules' && fs.statSync(path.join(base, f)).isDirectory();
+    } catch {
+      return false; // error-ignored: a link that leads nowhere is no plugin folder
+    }
+  };
+  const inEntries = Object.values(isObject(obj.hooks) ? obj.hooks : {})
+    .flatMap((list) => (Array.isArray(list) ? list : []))
+    .map((e) => (isObject(e) ? scriptArg(e.cmd) : null))
+    .filter(Boolean)
+    .map((script) => path.relative(root, path.resolve(root, script.replace(/\\/g, '/'))).split(path.sep).join('/'))
+    .filter((rel) => rel.startsWith(`${HOOK_DIR}/`))
+    .map((rel) => rel.slice(HOOK_DIR.length + 1).split('/'))
+    .filter((parts) => parts.length > 1)
+    .map(([folder]) => folder);
+  const records = isObject(obj.plugins) ? Object.keys(obj.plugins) : [];
+  const known = [...new Set([...onDisk.filter(isFolder), ...records, ...inEntries])];
+  const lower = lowerCase(name);
+  // A plugin that was added keeps its name, always in lower case, when its folder is renamed to another case.
+  const added = records.includes(lower);
+  if (added && name !== lower && !onDisk.includes(lower)) return { known: false, near: lower };
+  const otherOnDisk = !(added && name === lower) && !onDisk.includes(name) && known.includes(name) && there(path.join(base, name));
+  if (known.includes(name) && !otherOnDisk) return { known: true, near: null };
+  return { known: false, near: known.find((k) => k !== name && lowerCase(k) === lower) ?? null };
 }
 
 /**
@@ -290,10 +373,10 @@ function installedPlugins({ root, hooks = {}, env = process.env }) {
     return { ...p, source, on, missingEnv: missingEnv(p, env), paused: on.some(isWatch) ? pausedWhy(root, p.name) : null };
   };
   const read = readPlugins(root);
-  const samples = SAMPLES.map((s) => row(PM.checkManifest(sampleManifest(s)).plugin, 'sample', (e) => entryRuns(e, scriptRel(s.name)))).filter(
+  const samples = SAMPLES.map((s) => row(PM.checkManifest(sampleManifest(s)).plugin, 'sample', runsSample(root, s.name))).filter(
     (p) => p.on.length || fs.existsSync(path.join(root, ...scriptRel(p.name).split('/'))),
   );
-  return { plugins: [...read.plugins.map((p) => row(p, 'folder', (e) => entryInFolder(e, p.name))), ...samples], problems: read.problems };
+  return { plugins: [...read.plugins.map((p) => row(p, 'folder', runsPlugin(root, p.name))), ...samples], problems: read.problems };
 }
 
 /** Why the reader paused a plugin, or null. Never throws: the list is shown without it. */
@@ -436,10 +519,10 @@ function wire(cfg, { configFile, write, events, cmd, rel, runs, id = {}, timeout
 /** The default `after` of enable and disable: the config is written, so what follows runs now. */
 const atOnce = (fn) => fn();
 
-/** The answer to a name that is no sample and no plugin folder. */
-function unknownName(name, plugins) {
+/** The answer to a name that is no sample and no plugin folder. near: findName's. */
+function unknownName(name, plugins, near = null) {
   const own = plugins.length ? [`Your plugins: ${plugins.map((p) => p.name).join(', ')}`] : [];
-  return { code: 2, lines: [`Unknown sample "${name}". The samples:`, ...catalogLines(), ...own] };
+  return { code: 2, lines: [`Unknown sample "${name}".${near ? ` Did you mean ${near}?` : ''} The samples:`, ...catalogLines(), ...own] };
 }
 
 /** `enable` for a plugin folder: wires its script on its events. Nothing is copied and nothing runs. */
@@ -460,13 +543,14 @@ function enablePlugin(name, { root, configFile, block, write, after }) {
     return { code: 1, lines: [`hooks enable: ${e.message}. Nothing was changed.`] };
   }
   const cmd = [p.run[0], p.rel, ...p.run.slice(2), ...(block ? ['--block'] : [])];
+  const runs = runsPlugin(root, name);
   const watches = p.events.some(isWatch);
-  const r = wire(cfg, { configFile, write, events: p.events, cmd, rel: p.rel, runs: (e) => entryInFolder(e, name), id: { plugin: name }, timeoutSec: p.timeoutSec });
+  const r = wire(cfg, { configFile, write, events: p.events, cmd, rel: p.rel, runs, id: { plugin: name }, timeoutSec: p.timeoutSec });
   if (r.code !== 0) return r;
   // After the config: a write that failed leaves the position and the pause as they were (after: see enableSample).
-  if (watches) after(() => startWatching(root, name, eventsOn(cfg.obj.hooks, (e) => entryInFolder(e, name)).some(isWatch)));
+  if (watches) after(() => startWatching(root, name, eventsOn(cfg.obj.hooks, runs).some(isWatch)));
   const lines = [...r.lines, `The file: ${path.join(root, ...p.rel.split('/'))} (read it before you run it).`];
-  const byHand = eventsOn(cfg.obj.hooks, (e) => entryInFolder(e, name) && !writtenByEnable(e, name));
+  const byHand = eventsOn(cfg.obj.hooks, (e) => runs(e) && !writtenByEnable(e, name));
   const kept = byHand.filter((ev) => !p.events.includes(ev) && !p.laterEvents.includes(ev));
   lines.push(...kept.map((ev) => `hooks.${ev} keeps the entry you wrote, so ${name} still runs there: the plugin's file does not name that event.`));
   lines.push(...noticeLines({ ...p, on: byHand, missingEnv: missingEnv(p, process.env) }));
@@ -523,7 +607,7 @@ function enableSample(name, { root, configFile, block = false, sampleDir = SAMPL
   else lines.push(`${rel} differs from the sample: your copy is kept (never overwritten).`);
 
   const cmd = ['node', rel, ...(block ? ['--block'] : [])];
-  const r = wire(cfg, { configFile, write, events: s.events, cmd, rel, runs: (e) => entryRuns(e, rel) });
+  const r = wire(cfg, { configFile, write, events: s.events, cmd, rel, runs: runsSample(root, name) });
   lines.push(...r.lines);
   if (r.code !== 0) return { code: r.code, lines };
   lines.push(`The file: ${dest} (read it before you run it).`);
@@ -540,25 +624,22 @@ function enableSample(name, { root, configFile, block = false, sampleDir = SAMPL
  */
 function disableSample(name, { root, configFile, write = writeAtomic, after = atOnce }) {
   const s = sampleFor(name);
-  // "slack/lib" is no plugin: it would match the entries of slack that run a script in lib.
-  if (!s && /[\\/]/.test(name)) return unknownName(name, readPlugins(root).plugins);
   let cfg;
   try {
     cfg = readConfigText(configFile);
   } catch (e) {
     return { code: 1, lines: [`hooks disable: ${e.message}. Nothing was changed.`] };
   }
+  if (!s) {
+    // "slack/lib" and "Slack" are no plugin either: they would match the entries of slack.
+    const found = findName(name, root, cfg.obj);
+    if (!found.known) return unknownName(name, readPlugins(root).plugins, found.near);
+  }
   const rel = s ? scriptRel(name) : `${HOOK_DIR}/${name}/`;
-  const runs = (e) => (s ? entryRuns(e, rel) : entryInFolder(e, name));
+  const runs = s ? runsSample(root, name) : runsPlugin(root, name);
   const on = eventsOn(cfg.obj.hooks, runs);
   const removed = s ? s.events.filter((ev) => on.includes(ev)) : on;
-  if (!removed.length) {
-    if (!s) {
-      const { plugins, problems } = readPlugins(root);
-      if (![...plugins.map((p) => p.name), ...problems.map((p) => p.folder)].includes(name)) return unknownName(name, plugins);
-    }
-    return { code: 0, lines: [`${name} is not enabled (no ${s ? `hooks.${s.events.join('/')}` : 'hooks'} entry runs ${rel}).`] };
-  }
+  if (!removed.length) return { code: 0, lines: [`${name} is not enabled (no ${s ? `hooks.${s.events.join('/')}` : 'hooks'} entry runs ${rel}).`] };
   let text = cfg.text;
   try {
     for (const ev of removed) {
@@ -579,4 +660,4 @@ function disableSample(name, { root, configFile, write = writeAtomic, after = at
   };
 }
 
-module.exports = { SAMPLES, SAMPLE_DIR, HOOK_DIR, sampleFor, sampleManifest, scriptRel, catalogLines, installedPlugins, noticeLines, enableSample, disableSample };
+module.exports = { SAMPLES, SAMPLE_DIR, HOOK_DIR, sampleFor, sampleManifest, scriptRel, catalogLines, installedPlugins, noticeLines, runsSample, runsPlugin, writtenByEnable, findName, enableSample, disableSample };
