@@ -11,6 +11,7 @@
 //   - a line that starts with a pass mark (vitest's check mark or its plain fallback) and nothing else;
 //   - a console block (`stdout | file > test` or `stderr | ...` up to the next blank line) of a test that did not fail,
 //     known only when the run named its failing tests, or ended with a green summary (neither: every block is kept);
+//   - npm's notice that a new npm version is out (NPM_UPDATE, exactly those lines);
 //   - vitest's RUN header line, and the summary lines (Test Files, Tests, Errors, Start at, Duration), which are folded
 //     into the one summary line at the end;
 //   - a FAIL block longer than BLOCK_MAX lines loses its tail (the header and the first error lines stay), and a run of
@@ -89,6 +90,9 @@ const SUMMARY = /^\s*(Test Files|Tests|Errors|Type Errors|Start at|Duration)\s{1
 const SUMMARY_KEEP = new Set(['Test Files', 'Tests', 'Errors', 'Type Errors', 'Duration']);
 /** An error line: AssertionError: ..., TypeError: ..., Error: ..., SomeException: ... */
 const ERROR_LINE = /^\s*(?:Uncaught\s+)?(?:[A-Za-z_$][\w$.]*)?(?:Error|Exception)(?:\s*\[[^\]]*\])?:\s*\S/;
+
+/** OUTPUT-REPEAT-1: npm's own "a new version of npm is available" notice, line by line; any other npm notice is kept. */
+const NPM_UPDATE = /^npm notice(?:\s*$| New (?:major|minor|patch|prerelease) version of npm available!| Changelog: https?:\S+\s*$| To update run: npm )/;
 
 // ---- LOG-FULL-1: the kind line of a red run ------------------------------------------------------------------------
 // One machine-readable line at the top of the red gate digest (gates.mjs redDigestLines), and test-phases prints the
@@ -370,7 +374,8 @@ function genericSlice(lines, { exitCode = null, logPath = null } = {}) {
  * @returns {{ text: string, failNames: string[], errors: { line: string, count: number }[], dropped: number, summary: string, kind: object, kindLine: string }}
  */
 function trim(text, { exitCode = null, logPath = null, blockMax = BLOCK_MAX } = {}) {
-  const lines = stripAnsi(text).split('\n');
+  const all = stripAnsi(text).split('\n');
+  const lines = all.filter((l) => !NPM_UPDATE.test(l));
   const todo = todoLines(lines); // LOG-FULL-1: a node:test todo failure is kept as a line, never listed as an error
   const failNames = [];
   // A green vitest summary: a Test Files and a Tests line, neither with a failure, and no Errors line.
@@ -401,7 +406,7 @@ function trim(text, { exitCode = null, logPath = null, blockMax = BLOCK_MAX } = 
 
   const out = [];
   const summary = [];
-  let dropped = 0;
+  let dropped = all.length - lines.length;
   let inConsole = null; // null, or { keep: boolean }
   let inFail = null; // null, or { n: number, cut: number, lines: string[] }
   // OUT-TRIM-CAP-1: bytes of the FAIL blocks printed so far, where the names start in `out` (-1: every block is whole so

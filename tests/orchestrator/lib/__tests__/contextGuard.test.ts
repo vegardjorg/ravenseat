@@ -85,7 +85,12 @@ const KV = require('../../../../plugin/scripts/orchestrator/lib/contextGuard') a
     restore?: string;
     base?: string;
     clear?: boolean;
+    focusOrder?: string[];
+    skill?: string;
   }) => string;
+  SKILL_NOTICE_FILE: string;
+  largeForeignSkills: (text: string) => { name: string; chars: number }[];
+  foreignSkillNotice: (input: { transcript?: string | null; sessionId?: string | null; folder: string }) => { text: string; save: () => void };
   rebindAfterClear: (
     cursor: Cursor | null,
     input: { from?: string | null; to?: string | null; now?: number },
@@ -679,6 +684,77 @@ describe('COMPACT: /compact with focus before wind-down', () => {
   });
 });
 
+/** A transcript row for a loaded skill, as Claude Code writes it. */
+const skillRow = (name: string, from: string, chars: number) =>
+  JSON.stringify({ type: 'user', isMeta: true, invokedSkill: { name, path: from }, message: { role: 'user', content: [{ type: 'text', text: 's'.repeat(chars) }] } });
+
+describe('OUTPUT-REPEAT-1: the text after a compaction', () => {
+  const view = (n: number) =>
+    `ACTIVE (0)\nFOCUS "Dec: two": ${Array.from({ length: n }, (_, i) => `${i + 1} T-${i + 1} Title ${i + 1}`).join(' → ')} · rest fills free slots · until 24.12\n  1 ready in focus`;
+  const order = (n: number) => Array.from({ length: n }, (_, i) => `task:T-${i + 1}`);
+  const base = { question: [], unpushed: 0, compactions: 1, g };
+
+  it('the FOCUS line gives the first five ids and a count', () => {
+    const t = KV.afterCompactText({ ...base, show: view(12), focusOrder: order(12) });
+    expect(t).toContain('\nFOCUS "Dec: two": T-1 → T-2 → T-3 → T-4 → T-5 (+7 more, 12 in all) · rest fills free slots · until 24.12\n  1 ready in focus');
+    expect(KV.afterCompactText({ ...base, show: view(2), focusOrder: order(2) })).toContain('"Dec: two": T-1 → T-2 (2 in all) · rest');
+    expect(KV.afterCompactText({ ...base, show: view(12) })).toContain('12 T-12 Title 12 · rest');
+  });
+
+  it('largeForeignSkills: only over 20,000 characters, never a Ravenseat skill; the attachment cut at 20,000 counts', () => {
+    const attachment = JSON.stringify({ type: 'attachment', attachment: { type: 'invoked_skills', skills: [
+      { name: 'cut-skill', path: 'bundled:cut-skill', content: 'x'.repeat(20_000) },
+      { name: 'small', path: 'bundled:small', content: 'x'.repeat(19_999) },
+      { name: 'ravenseat:board', path: 'plugin:ravenseat:board', content: 'x'.repeat(20_000) },
+    ] } });
+    const text = [skillRow('claude-api', 'bundled:claude-api', 137_430), skillRow('edge', 'bundled:edge', 20_000), skillRow('ravenseat:queue', 'plugin:ravenseat:queue', 50_000), attachment, '{"invokedSkill": half'].join('\n');
+    expect(KV.largeForeignSkills(text)).toEqual([{ name: 'claude-api', chars: 137_430 }, { name: 'cut-skill', chars: 20_000 }]);
+  });
+
+  it('a transcript that cannot be read gives no notice and no error', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'skill-notice-'));
+    try {
+      for (const transcript of [join(dir, 'missing.jsonl'), join(dir, 'no-folder', 'x.jsonl'), null]) {
+        const n = KV.foreignSkillNotice({ transcript, sessionId: 's1', folder: dir });
+        expect(n.text).toBe('');
+        expect(() => n.save()).not.toThrow();
+      }
+      expect(existsSync(join(dir, KV.SKILL_NOTICE_FILE))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('the skill notice is per session, reads on from where it stopped, and keeps the 20 newest sessions', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'skill-notice-'));
+    try {
+      // The name is listed in lib/store/families.js, so a rename here must be made there too.
+      expect(KV.SKILL_NOTICE_FILE).toBe('skill-notice.json');
+      const file = join(dir, 't.jsonl');
+      writeFileSync(file, `${skillRow('claude-api', 'bundled:claude-api', 30_000)}\n`);
+      const notice = (sessionId: string) => {
+        const n = KV.foreignSkillNotice({ transcript: file, sessionId, folder: dir });
+        n.save();
+        return n.text;
+      };
+      const record = () => JSON.parse(readFileSync(join(dir, KV.SKILL_NOTICE_FILE), 'utf8')) as Record<string, { pos: number; said: string[] }>;
+      expect(notice('s1')).toContain('claude-api');
+      expect(notice('s1')).toBe('');
+      // Another session has not been told, and telling it does not make the first one new again.
+      expect(notice('s2')).toContain('claude-api');
+      expect(notice('s1')).toBe('');
+      expect(record().s1).toEqual({ pos: readFileSync(file).length, said: ['claude-api'] });
+      // Only the part after pos is read: a large skill before it is not found.
+      writeFileSync(join(dir, KV.SKILL_NOTICE_FILE), JSON.stringify({ s3: { pos: readFileSync(file).length, said: [] } }));
+      expect(notice('s3')).toBe('');
+      for (let i = 0; i < 20; i++) notice(`n${i}`);
+      expect(Object.keys(record())).toEqual(Array.from({ length: 20 }, (_, i) => `n${i}`));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('orchestratorBinding: who is the orchestrator', () => {
   it('no cursor, expired cursor or no session_id: not the orchestrator', () => {
     expect(
@@ -1166,6 +1242,49 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
     expect(unbound).toContain('scratchpad C:/s');
     expect(unbound).not.toContain('Last round');
     expect(after('s2', 'compact', 1, { agent_id: 'agent-1', agent_type: 'general-purpose' })).toBeNull();
+  });
+
+  // OUTPUT-REPEAT-1 (acceptance 4).
+  it('a foreign skill over 20,000 characters is named once after a compaction, a Ravenseat skill never', () => {
+    expect(run('queue.mjs', ['orchestrator', 'pulse', '--session', 'queue A']).code).toBe(0);
+    hook('s1', 100_000, 'hello');
+    const file = join(folder, 'skills.jsonl');
+    const rows = [skillRow('claude-api', 'bundled:claude-api', 137_430), skillRow('ravenseat:queue', 'plugin:ravenseat:queue', 60_000)];
+    const after = () => {
+      writeFileSync(file, `${rows.join('\n')}\n`);
+      const r = run('hook-after-compact.mjs', [], JSON.stringify({ session_id: 's1', source: 'compact', transcript_path: file }));
+      expect(r.code).toBe(0);
+      return JSON.parse(r.out).hookSpecificOutput.additionalContext as string;
+    };
+    const first = after();
+    expect(first).toContain('Large skill in the context, not from Ravenseat: claude-api (about 137,000 characters).');
+    expect(first).toContain('helper agent');
+    expect(first).not.toContain('ravenseat:queue (');
+    expect(after()).not.toContain('Large skill');
+    // Loaded again: still once per session. Another large one is new.
+    rows.push(skillRow('claude-api', 'bundled:claude-api', 137_430), skillRow('other', 'user:other', 30_000));
+    const third = after();
+    expect(third).toContain('Ravenseat: other (about 30,000 characters).');
+    expect(third).not.toContain('claude-api');
+  });
+
+  it('no skill notice after /clear, and nothing is recorded for the fresh session', () => {
+    expect(run('queue.mjs', ['orchestrator', 'pulse', '--session', 'queue A']).code).toBe(0);
+    hook('s1', 100_000, 'hello');
+    const file = join(folder, 'skills.jsonl');
+    writeFileSync(file, `${skillRow('claude-api', 'bundled:claude-api', 137_430)}\n`);
+    const start = (payload: object) => {
+      const r = run('hook-after-compact.mjs', [], JSON.stringify({ cwd: folder, transcript_path: file, ...payload }));
+      expect(r.code).toBe(0);
+      return r.out;
+    };
+    // The orchestrator's own /clear on an idle queue: the fresh session gets the queue text.
+    start({ hook_event_name: 'SessionEnd', session_id: 's1', reason: 'clear' });
+    const out = start({ hook_event_name: 'SessionStart', session_id: 's2', source: 'clear' });
+    const text = JSON.parse(out).hookSpecificOutput.additionalContext as string;
+    expect(text).toContain('ACTIVE');
+    expect(text).not.toContain('Large skill');
+    expect(existsSync(join(folder, KV.SKILL_NOTICE_FILE))).toBe(false);
   });
 
   it('hook-after-compact as PreCompact: the focus for every session, nothing after a typed focus, retired switch ignored', () => {

@@ -37,6 +37,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Chart labels in Statistics are never cut, a cost that was not measured says so instead of $0.00, the printed report shows the 20 tasks with the most guard denials and says how many it left out, Edit opens with its form in view, and Checks has a "?" for each explanation and a ready command per guard kind.
 - On the board, work on hold has its own neutral number and is no longer counted in the red Blocked number, "Without project" is a quick filter beside the others, and the search over the cards says "Filter cards".
 - A finished track wakes the session once, within seconds of its receive, with the reviewers to start or READY TO MERGE, and something that waits on a question you have been asked is said once and again only when it changes.
+- Commands say a repeated line once: reviewer start lines, edit warnings, dead dependencies and the focus list are shorter, `info --json` names what it left out (`--full` prints it), and a large skill that is not Ravenseat's is named once after a compaction.
 
 ### Hardened
 - On Windows, the check that keeps the stored board key from agents reads `/x/...` in a shell line both as drive x and as a folder on the current drive

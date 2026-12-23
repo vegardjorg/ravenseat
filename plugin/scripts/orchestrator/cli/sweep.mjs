@@ -3,7 +3,8 @@
 // dependency lock or stuck slot (lib/queueSweep.js sweepFindings) with the fix as a ravenseat command; exit 0 when
 // nothing is found, 1 when something is, 2 on a usage error.
 // sweepPulseLines is pulse-check's hook: at most every 30 min (a timestamp in the data folder, queue-sweep.json), or
-// sooner when a slot is free and nothing starts (lib/queueSweep.js sweepDue); the findings as SWEEP display lines.
+// sooner when a slot is free and nothing starts (lib/queueSweep.js sweepDue); the findings as SWEEP display lines. A dead
+// dependency line comes once a day or when it changes (OUTPUT-REPEAT-1); `ravenseat sweep` itself always lists them all.
 // Tested (the pure part) in tests/orchestrator/lib/__tests__/queueSweep.test.ts.
 // =============================================================
 
@@ -35,18 +36,44 @@ function factsFor(queue) {
   return { noAgent, delivered, cli: CLI };
 }
 
+/** OUTPUT-REPEAT-1: a dead dependency line that has not changed is said again after this long. */
+const DEAD_AGAIN_MS = 24 * 60 * 60_000;
+
+/** The last pulse sweep: its time (NaN: none or unreadable) and when each dead dependency line was last said. */
 function readStamp(folder) {
   try {
-    return Date.parse(JSON.parse(fs.readFileSync(path.join(folder, STAMP_FILE), 'utf8'))?.at ?? '');
+    const j = require('./lib/stateFile.js').parseJson(fs.readFileSync(path.join(folder, STAMP_FILE), 'utf8'));
+    const at = Date.parse(j?.at ?? '');
+    return { at: Number.isFinite(at) ? at : NaN, dead: j?.dead && typeof j.dead === 'object' && !Array.isArray(j.dead) ? j.dead : {} };
   } catch {
-    return NaN;
+    return { at: NaN, dead: {} };
   }
 }
 
-function writeStamp(folder, now, count) {
+/**
+ * OUTPUT-REPEAT-1: the findings a pulse says now, and the dead dependency lines with the time each was last said. A dead
+ * dependency is said when it is new or changed (the key is the printed line, so its text and its fix) or was last said a
+ * day ago; every other kind is always said. No record of a line, or a time that is not one or lies ahead: said. Pure.
+ * @param {{ kind: string, text: string, fix: string }[]} found
+ * @param {Record<string, unknown>} said dead dependency line -> the ISO time it was last said
+ */
+export function deadOnceADay(found, said, now) {
+  const dead = {};
+  const show = found.filter((f) => {
+    if (f.kind !== 'dead-dependency') return true;
+    const key = QS.findingLine(f);
+    const at = Object.hasOwn(said, key) ? Date.parse(String(said[key])) : NaN;
+    const again = !Number.isFinite(at) || at > now || now - at >= DEAD_AGAIN_MS;
+    dead[key] = new Date(again ? now : at).toISOString();
+    return again;
+  });
+  return { show, dead };
+}
+
+function writeStamp(folder, now, count, dead) {
   try {
     const { writeText } = require('./lib/store/fileBackend.js');
-    writeText(path.join(folder, STAMP_FILE), `${JSON.stringify({ at: new Date(now).toISOString(), findings: count })}\n`);
+    writeText(path.join(folder, STAMP_FILE), `${JSON.stringify({ at: new Date(now).toISOString(), findings: count, dead })}\n`);
   } catch {
     // error-ignored: without the stamp the next pulse sweeps again; nothing else depends on it
   }
@@ -59,10 +86,12 @@ function writeStamp(folder, now, count) {
  */
 export function sweepPulseLines(queue, { slotsFree = 0, starting = 0, now = Date.now(), folder = FOLDER } = {}) {
   try {
-    if (!QS.sweepDue({ lastAt: readStamp(folder), now, slotsFree, starting })) return [];
+    const last = readStamp(folder);
+    if (!QS.sweepDue({ lastAt: last.at, now, slotsFree, starting })) return [];
     const found = QS.sweepFindings(queue, { ...factsFor(queue), now });
-    writeStamp(folder, now, found.length);
-    return found.map((f) => `SWEEP ${QS.findingLine(f)}`);
+    const { show, dead } = deadOnceADay(found, last.dead, now);
+    writeStamp(folder, now, found.length, dead);
+    return show.map((f) => `SWEEP ${QS.findingLine(f)}`);
   } catch (e) {
     return [`(queue sweep: ${String(e?.message ?? e).split('\n')[0]})`];
   }

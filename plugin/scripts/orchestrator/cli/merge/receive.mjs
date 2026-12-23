@@ -38,8 +38,12 @@ const WI = require('./lib/wiringItems.js');
 // ---- RECEIVE-SUMMARY-1 (FR-143): the summary block at the end of every receive run ----------------------------------
 // The orchestrator reads only the tail of a long (background) receive output, never a shell grep on it (a grep -E with |
 // on a Temp path raised a permission dialog). So receive ends with one block of COPIES of its key lines: the gates
-// verdict, the done command verdict, NOT DONE, the RESULT line, the WIRING line and the reviewer (or fix track) start
-// lines. Every line between the frame lines is a line printed above, byte for byte; the frame carries the WIRE count.
+// verdict, the done command verdict, NOT DONE, the RESULT line, the WIRING line and a fix track's start line. Every such
+// line is a line printed above, byte for byte; the frame carries the WIRE count.
+// OUTPUT-REPEAT-1: the reviewer start lines are printed once, here and not above: the whole block (its header, each start
+// line with the message that binds the review, and the merge line) closes the summary, in one piece, because
+// lib/autonomy.js liftReceiveLines lifts it as one. receiveRecord.mjs hands it over with printStartBlock; it is never
+// found by reading the output, so a line the track wrote cannot get into it.
 
 /** The key lines the summary copies (each one a line receive or a step it runs prints above). */
 const SUMMARY_KEEP = [
@@ -86,19 +90,22 @@ export function summaryKeeps(line) {
 
 /**
  * The summary block for the key lines of one receive run, in the order they were printed (a repeated line once). The
- * first and last line are the frame; every line between them is one of `kept`, unchanged. Pure.
+ * first and last line are the frame; every line between them is one of `kept`, unchanged, then the `start` block, whole
+ * and never cut. Pure.
  * @param {string} id
  * @param {string[]} kept the printed lines summaryKeeps chose, in order
- * @param {{ wire?: number|null }} [o] the WIRE lines in the track's report (null: not read in this run)
+ * @param {{ wire?: number|null, start?: string[] }} [o] wire: the WIRE lines in the track's report (null: not read in
+ *   this run); start: the reviewer start block (printStartBlock), printed nowhere else
  * @returns {string[]}
  */
-export function summaryBlock(id, kept, { wire = null } = {}) {
-  const lines = [...new Set((kept ?? []).filter((l) => summaryKeeps(l)))];
+export function summaryBlock(id, kept, { wire = null, start = [] } = {}) {
+  const lines = [...new Set((kept ?? []).filter((l) => summaryKeeps(l) && !start.includes(l)))];
   const shown = lines.slice(-SUMMARY_MAX);
   const cut = lines.length - shown.length;
   const wirePart = wire == null ? 'WIRE lines: not read' : `WIRE lines: ${Number(wire) || 0}`;
   const parts = [wirePart, `${shown.length} key line(s) copied from above${cut ? `, the first ${cut} left out` : ''}`];
-  return [`SUMMARY ${id} (${parts.join('; ')}):`, ...shown, `END SUMMARY ${id}`];
+  if (start.length) parts.push('the start lines are only here');
+  return [`SUMMARY ${id} (${parts.join('; ')}):`, ...shown, ...start, `END SUMMARY ${id}`];
 }
 
 /**
@@ -110,13 +117,15 @@ let summaryTap = null;
 
 /**
  * Starts the tap (once per process). `out` and `proc` are for tests; the CLI passes nothing.
- * @returns {{ setWire: (n: number|null) => void, aside: (print: () => void) => void, flush: () => string[] }} aside:
- *   what `print` writes is printed and never kept (printTrackText)
+ * @returns {{ setWire: (n: number|null) => void, setStart: (lines: string[]) => void, aside: (print: () => void) => void,
+ *   flush: () => string[] }} aside: what `print` writes is printed and never kept (printTrackText); setStart: the
+ *   reviewer start block, which flush prints (printStartBlock)
  */
 export function startSummary(id, { out = process.stdout, proc = process } = {}) {
   if (summaryTap) return summaryTap;
   const kept = [];
   let wire = null;
+  let start = [];
   let rest = '';
   let done = false;
   let paused = false;
@@ -140,7 +149,7 @@ export function startSummary(id, { out = process.stdout, proc = process } = {}) 
     if (rest && summaryKeeps(rest)) kept.push(rest);
     done = true;
     out.write = orig;
-    const block = summaryBlock(id, kept, { wire });
+    const block = summaryBlock(id, kept, { wire, start });
     // A line printed without its newline ends first, so the frame starts on a line of its own.
     orig.call(out, `${rest ? '\n' : ''}${block.join('\n')}\n`);
     return block;
@@ -154,8 +163,19 @@ export function startSummary(id, { out = process.stdout, proc = process } = {}) 
       paused = false;
     }
   };
-  summaryTap = { setWire: (n) => { wire = n == null ? null : Number(n) || 0; }, aside, flush };
+  summaryTap = { setWire: (n) => { wire = n == null ? null : Number(n) || 0; }, setStart: (lines) => { start = [...lines]; }, aside, flush };
   return summaryTap;
+}
+
+/**
+ * OUTPUT-REPEAT-1: the reviewer start block (L.concurrentBlock's lines, then the merge line when there is one), said once:
+ * the summary prints it as its last lines. Without a summary running it is printed at once. `say` is for tests.
+ * @param {string[]} lines
+ * @param {(text: string) => void} [say]
+ */
+export function printStartBlock(lines, say = (t) => console.log(t)) {
+  if (summaryTap) summaryTap.setStart(lines);
+  else for (const l of lines) say(l);
 }
 
 /**

@@ -17,7 +17,8 @@
 //     the resume instruction): handover.json's rules and notes with its age (a warning when it is older than the newest
 //     merge or owner-log row) and the last round built from queue.json; unbound main sessions get the rules and notes,
 //   - never the retired free-text note handover-ongoing.md (HANDOVER-LOG-RETIRE-1: handover.json and queue.json only),
-//   - the "## Orchestrator rules" block of CLAUDE.queue.md, read at run time (one source; the skills are summarized away).
+//   - the "## Orchestrator rules" block of CLAUDE.queue.md, read at run time (one source; the skills are summarized away),
+//   - once per session, the name of a skill over 20,000 characters that is not Ravenseat's (contextGuard.foreignSkillNotice).
 // The text is built and trimmed (about 3k tokens) in lib/contextGuard.js (afterCompactText), with tests. TOKEN-17: the
 // stop or drain state, the active tasks, the next decision and the owner's last messages are a core with room reserved
 // first; the rules, the snapshot, the other questions and the queue view each have their own cap. The
@@ -372,8 +373,12 @@ async function main() {
     }
   })();
   const behind = unpushed();
+  // OUTPUT-REPEAT-1: a large skill that is not Ravenseat's, named once per session (after /clear nothing is carried along).
+  const skill = clear ? null : KV.foreignSkillNotice({ transcript: input.transcript, sessionId, folder: QUEUE_FOLDER });
   const text = KV.afterCompactText({
     show: queueShow(),
+    focusOrder: queue?.focus?.order,
+    skill: skill?.text,
     question,
     unpushed: behind,
     // HANDOVER-PRUNE-1: rules, notes and the last round from queue.json, at most 1,500 characters, reserved in the core.
@@ -419,6 +424,7 @@ async function main() {
   })();
   const brief = sizeWarning ? `${text}\n\n${sizeWarning}` : text;
   process.stdout.write(JSON.stringify({ ...HK.context('SessionStart', brief), ...(sizeWarning ? HK.message(sizeWarning) : {}) }));
+  skill?.save();
   // TOKEN-17: the reminder counts as given only when it fitted; then the next unchanged turn in hook-context.mjs, which
   // uses the same session key (ownerWait.hookQuietSession), does not repeat it. Reminder "full" gives it every turn.
   if (decide && text.includes(decide)) {

@@ -1,4 +1,5 @@
-node scripts/orchestrator/queue.mjs info <id> [--field <name>] [--json]   (short view; one field raw, also cost.usd;
-     shows the description, plan, sources with anchors and roles, and source)
+node scripts/orchestrator/queue.mjs info <id> [--field <name>] [--json [--full]]   (short view; one field raw, also
+     cost.usd; shows the description, plan, sources with anchors and roles, and source. --json leaves out closed
+     findings, the cost and old remarks and names them in left_out; --full prints the whole task)
 node scripts/orchestrator/queue.mjs info <id> --history [--json]   (what happened with the task, oldest first, from
      data that already exists; the same join as the board's History, lib/taskHistory.js)

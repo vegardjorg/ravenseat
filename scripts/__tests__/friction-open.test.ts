@@ -14,6 +14,8 @@ import {
   openFrictionLines,
   parseFrictionRows,
   rowTime,
+  runsPulseCheck,
+  shownMemory,
 } from '../friction-open.mjs';
 
 const NOW = new Date(2026, 11, 17, 12, 0);
@@ -79,6 +81,13 @@ describe('isClosedStatus', () => {
     expect(isClosedStatus('task SETUP-SYNC-1')).toBe(true);
   });
 
+  it('closes a status of closed or tasks too (OUTPUT-REPEAT-1)', () => {
+    expect(isClosedStatus('closed 20.12: not ours')).toBe(true);
+    expect(isClosedStatus('tasks A-1, B-2')).toBe(true);
+    expect(isClosedStatus('not closed')).toBe(false);
+    expect(isClosedStatus('tasks')).toBe(false);
+  });
+
   it('keeps open, fixed without a sha and free text open', () => {
     expect(isClosedStatus('open')).toBe(false);
     expect(isClosedStatus('fixed (practice)')).toBe(false);
@@ -136,10 +145,80 @@ describe('collect on a repo folder', () => {
     expect(collect(root, NOW)).toEqual([expect.stringMatching(/^FRICTION NO TASK: FR-6 \(27h\) /)]);
   });
 
+  it('the hook shows the list only when it changed; an older age alone is no change (OUTPUT-REPEAT-1)', () => {
+    put('plans/friction-log.md', LOG);
+    const pulse = JSON.stringify({ tool_input: { command: 'ravenseat pulse-check' } });
+    const line = (id: string, age: string) => `FRICTION NO TASK: ${id} (${age}) text`;
+    const show = (...lines: string[]) => {
+      const memory = shownMemory(root);
+      const out = hookOutput(pulse, () => lines, memory);
+      memory.save();
+      return out;
+    };
+    expect(show(line('FR-2', '11d'))).toContain('FR-2');
+    expect(show(line('FR-2', '12d'))).toBe('');
+    expect(show(line('FR-2', '12d'), line('FR-6', '27h'))).toContain('FR-6');
+    expect(show()).toBe('');
+    expect(show(line('FR-2', '12d'))).toContain('FR-2');
+    // The record cannot be read: shown.
+    put('plans/.friction-shown.json', '{ not json');
+    expect(show(line('FR-2', '12d'))).toContain('FR-2');
+  });
+
+  it('the record is written by save, after the output; a helper agent and another command leave it alone (OUTPUT-REPEAT-1)', () => {
+    const record = path.join(root, 'plans', '.friction-shown.json');
+    put('plans/friction-log.md', LOG);
+    const ask = (input: object) => {
+      const memory = shownMemory(root);
+      return { out: hookOutput(JSON.stringify(input), () => ['FRICTION NO TASK: FR-2 (11d) x'], memory), save: memory.save };
+    };
+    const pulse = { tool_input: { command: 'ravenseat pulse-check' } };
+    for (const other of [{ ...pulse, agent_id: 'agent-1' }, { tool_input: { command: 'grep -rn pulse-check docs' } }]) {
+      const r = ask(other);
+      expect(r.out).toBe('');
+      r.save();
+      expect(fs.existsSync(record)).toBe(false);
+    }
+    // An answer that was never written is not kept: the next pulse shows the list.
+    expect(ask(pulse).out).toContain('FR-2');
+    expect(fs.existsSync(record)).toBe(false);
+    const again = ask(pulse);
+    expect(again.out).toContain('FR-2');
+    again.save();
+    expect(ask(pulse).out).toBe('');
+  });
+
   it('treats a broken queue file as no tasks and never throws', () => {
     put('plans/friction-log.md', LOG);
     put('scripts/.queue/queue.json', '{ not json');
     expect(collect(root, NOW).map((l) => l.split(' ')[3])).toEqual(['FR-2', 'FR-6', 'FR-12']);
+  });
+});
+
+describe('runsPulseCheck', () => {
+  it('sees a command that runs pulse-check', () => {
+    for (const c of [
+      'ravenseat pulse-check',
+      'ravenseat pulse-check --agent --until 23:00',
+      'cd "C:/a b" && ravenseat pulse-check 2>&1 | tail -40',
+      'node plugin/scripts/orchestrator/queue.mjs pulse-check',
+      'bash -c "ravenseat pulse-check"',
+    ])
+      expect(runsPulseCheck(c), c).toBe(true);
+  });
+
+  it('is false for one that only names it', () => {
+    for (const c of [
+      'grep -rn "ravenseat pulse-check" docs',
+      'echo ravenseat pulse-check',
+      'git commit -m "fix: ravenseat pulse-check says it once"',
+      'ravenseat help pulse-check',
+      'ravenseat pulse-check --help',
+      "cat > a.md <<'EOF'\nravenseat pulse-check\nEOF",
+      'ravenseat show # not ravenseat pulse-check',
+      '',
+    ])
+      expect(runsPulseCheck(c), c).toBe(false);
   });
 });
 

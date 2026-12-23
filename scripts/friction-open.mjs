@@ -6,20 +6,26 @@
 //
 // Reads plans/friction-log.md (this repo's local, gitignored log; a missing file is a silent exit 0) and prints one line
 //   FRICTION NO TASK: FR-n (age) <first 80 chars of what happened>
-// per row that is older than 24 h, whose status is not `fixed <sha>`, `known limit` or `task <id>`, and whose FR id is
+// per row that is older than 24 h, whose status does not close it (isClosedStatus), and whose FR id is
 // named in no queue task title or mission (scripts/.queue/queue.json and queue-archive.json, read only).
 // Both row shapes count: table rows `| FR-n | date | what | ... | status |` and list rows `- FR-n | date | what | ... |`;
 // the status is the last cell. The age runs from the newest date in the date cell (DD.MM, DD.MM.YYYY, an optional HH:MM).
 //
 // --hook: PostToolUse mode for .claude/settings.json. Reads the hook JSON on stdin and, only when the Bash command ran
-// `ravenseat pulse-check`, prints the lines as additionalContext JSON. Any other command prints nothing.
+// `ravenseat pulse-check` (runsPulseCheck: a command that only names it does not count), prints the lines as
+// additionalContext JSON. Any other command, and any call by a helper agent (agent_id in the input), prints nothing and
+// leaves the record alone. The list is shown only when it changed since the last time (OUTPUT-REPEAT-1): which rows it
+// has and their text, not their age. The last list is kept in plans/.friction-shown.json (gitignored with the log),
+// written after the output; missing or unreadable: the list is shown.
 //
-// Read only, never throws, always exit 0: a broken log or queue file means fewer lines, never a failed hook.
+// Otherwise read only, never throws, always exit 0: a broken log or queue file means fewer lines, never a failed hook.
 // =============================================================
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
+const require = createRequire(import.meta.url);
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DAY_MS = 24 * 60 * 60 * 1000;
 const ROW = /^\s*(?:\|\s*|-\s+)(FR-\d+[a-z]?)\s*\|(.*)$/i;
@@ -83,12 +89,13 @@ export function rowTime(cell, now) {
 }
 
 /**
- * True when the status closes the row: `fixed <sha>` (a sha somewhere after "fixed"), `known limit` or `task <id>`.
+ * True when the status closes the row: `fixed <sha>` (a sha somewhere after "fixed"), `known limit`, `closed`, or
+ * `task <id>` / `tasks <id>, <id>`.
  * @param {string} status
  */
 export function isClosedStatus(status) {
   const s = String(status ?? '').trim().replace(/^\*+|\*+$/g, '');
-  return /^fixed\b.*?\b[0-9a-f]{7,40}\b/i.test(s) || /^known limit\b/i.test(s) || /^task\s+[A-Za-z][\w.-]*/i.test(s);
+  return /^fixed\b.*?\b[0-9a-f]{7,40}\b/i.test(s) || /^(?:known limit|closed)\b/i.test(s) || /^tasks?\s+[A-Za-z][\w.-]*/i.test(s);
 }
 
 /**
@@ -162,20 +169,78 @@ export function collect(root = REPO, now = new Date()) {
 }
 
 /**
- * The PostToolUse hook answer for the hook's stdin text, or '' when there is nothing to add.
+ * The list the hook showed last, in <root>/plans/.friction-shown.json. `changed(lines)` is true when the rows or their
+ * text differ from it (the age in the brackets is left out, it moves every hour); a file that cannot be read counts as
+ * changed. `save()` keeps the list `changed` last found new, and does nothing without one: call it after the output is
+ * written, so a list nobody got comes again. One that cannot be written only means the list is shown again.
+ * @param {string} root
+ * @returns {{ changed: (lines: string[]) => boolean, save: () => void }}
+ */
+export function shownMemory(root) {
+  const file = path.join(root, 'plans', '.friction-shown.json');
+  let fresh = null;
+  return {
+    changed(lines) {
+      const now = lines.map((l) => l.replace(/^(FRICTION NO TASK: \S+) \([^)]*\)/, '$1'));
+      const last = readJson(file);
+      const same = Array.isArray(last?.lines) && JSON.stringify(last.lines) === JSON.stringify(now);
+      fresh = same ? null : now;
+      return !same;
+    },
+    save() {
+      if (!fresh) return;
+      try {
+        if (fs.existsSync(path.dirname(file))) fs.writeFileSync(file, `${JSON.stringify({ lines: fresh })}\n`);
+      } catch {
+        // error-ignored: the list is shown again next time
+      }
+    },
+  };
+}
+
+/**
+ * Does this Bash command line run `ravenseat pulse-check` (or the queue script with it)? Read with the push guard's own
+ * shell reading (lib/shellCommands.js), so a grep, a commit message or a heredoc that only names it does not count. Every
+ * bash reading of the line must see the call: in doubt it is no pulse, and the list comes with the next one.
+ * @param {string} command
+ */
+export function runsPulseCheck(command) {
+  const line = String(command ?? '');
+  if (!/\bpulse-check\b/.test(line)) return false;
+  try {
+    const SC = require('../plugin/scripts/orchestrator/lib/shellCommands.js');
+    const isPulse = (c) => {
+      const call = SC.queueCall(c.t, c.i0);
+      return call?.name === 'pulse-check' && !call.args.some((x) => x === '--help' || x === '-h');
+    };
+    const { readings, kinds } = SC.commandList(line);
+    const bash = readings.filter((_, i) => kinds[i] === 'posix' || kinds[i] === 'both');
+    return bash.length > 0 && bash.every((commands) => commands.some(isPulse));
+  } catch {
+    return false; // error-ignored: a reminder only
+  }
+}
+
+/**
+ * The PostToolUse hook answer for the hook's stdin text, or '' when there is nothing to add. It never writes: the caller
+ * calls memory.save() after the answer is written. For a helper agent or another command the memory is not asked at all.
  * @param {string} stdin
  * @param {() => string[]} lines
+ * @param {{ changed: (lines: string[]) => boolean }} [memory] none: the list is always shown
  */
-export function hookOutput(stdin, lines) {
-  let cmd = '';
+export function hookOutput(stdin, lines, memory) {
+  let input;
   try {
-    cmd = String(JSON.parse(stdin)?.tool_input?.command ?? '');
+    input = JSON.parse(stdin);
   } catch {
     return '';
   }
-  if (!/\bpulse-check\b/.test(cmd)) return '';
+  // A helper agent shares the orchestrator's session: what it is shown, the orchestrator never sees.
+  if (input?.agent_id || !runsPulseCheck(input?.tool_input?.command)) return '';
   const found = lines();
-  if (!found.length) return '';
+  // Asked for an empty list too, so a row that comes back later counts as a change.
+  const changed = memory ? memory.changed(found) : true;
+  if (!found.length || !changed) return '';
   return JSON.stringify({
     hookSpecificOutput: {
       hookEventName: 'PostToolUse',
@@ -197,8 +262,12 @@ if (isMain) {
       } catch {
         stdin = '';
       }
-      const out = hookOutput(stdin, () => collect(root));
-      if (out) process.stdout.write(`${out}\n`);
+      const memory = shownMemory(root);
+      const out = hookOutput(stdin, () => collect(root), memory);
+      // A failed write (the reader is gone) is no failed hook, and the list is then not kept as shown.
+      process.stdout.on('error', () => {});
+      if (out) process.stdout.write(`${out}\n`, (err) => { if (!err) memory.save(); });
+      else memory.save();
     } else {
       for (const line of collect(root)) console.log(line);
     }

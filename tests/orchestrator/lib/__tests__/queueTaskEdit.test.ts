@@ -124,6 +124,37 @@ describe('the rules (pure)', () => {
   });
 });
 
+// OUTPUT-REPEAT-1: the pure parts of the shorter output.
+describe('output that is not repeated (pure)', () => {
+  it('newWarnings: the shared files line whole the first time, then the count and the ids; an unchecked kind is kept', async () => {
+    const { newWarnings } = await import('../../../../plugin/scripts/orchestrator/cli/taskEdit.mjs');
+    const tail = ' and no depends_on path joins them: two tracks would change the same files. Fix: x.';
+    const one = `WARNING: A shares owned files with B (waiting: f1.js, app/(g)/f2.js)${tail}`;
+    const two = `WARNING: A shares owned files with B (waiting: f1.js, app/(g)/f2.js), C-2 (running: f1.js, f3.js)${tail}`;
+    const first = newWarnings({ checks: [one, null] }, { description: ['d'] });
+    expect(first).toEqual({ show: { checks: [one] }, same: 0, keep: { description: ['d'], checks: [one] } });
+    const second = newWarnings({ checks: [two] }, first.keep);
+    expect(second.show.checks).toEqual(['WARNING: A shares 3 owned file(s) with B, C-2 and no depends_on path joins them (changed since the last edit).']);
+    expect(newWarnings({ checks: [two] }, second.keep)).toMatchObject({ show: { checks: [] }, same: 1 });
+    // Gone in one edit and back in the next: shown again. A record of the wrong shape: shown.
+    expect(newWarnings({ checks: ['w'] }, newWarnings({ checks: [] }, { checks: ['w'] }).keep).show.checks).toEqual(['w']);
+    expect(newWarnings({ checks: ['w'] }, { checks: 'w' }).show.checks).toEqual(['w']);
+  });
+
+  it('infoJson leaves out closed findings, the cost and old remarks, and leaves a small task as it is', async () => {
+    const { infoJson } = await import('../../../../plugin/scripts/orchestrator/cli/view.mjs');
+    const o = { id: 'A', review_items: [{ id: 'x', status: 'closed' }, { id: 'y', status: 'open' }, { id: 'z' }], cost: { usd: 1 }, remarks: ['1', '2', '3', '4'] };
+    const out = infoJson(o, { cli: 'ravenseat' });
+    expect(out.review_items).toEqual([{ id: 'y', status: 'open' }, { id: 'z' }]);
+    expect(out.remarks).toEqual(['2', '3', '4']);
+    expect(out).not.toHaveProperty('cost');
+    expect(out.left_out).toEqual({ review_items: '1 closed of 3', cost: 'all of it', remarks: 'the 1 oldest of 4', all: 'ravenseat info A --json --full' });
+    expect(o.remarks).toHaveLength(4);
+    const small = { id: 'B', remarks: ['1'] };
+    expect(infoJson(small)).toBe(small);
+  });
+});
+
 // ---- queue.mjs and the board server against a temporary queue ----
 let root = '';
 let folder = '';
@@ -171,6 +202,8 @@ beforeAll(async () => {
     task('V-1', 'review', { branch: 'queue/V-1', started: '2026-10-31T08:00:00.000Z' }),
     // A waiting host with one part folded into it (lib/logic/foldParts.js).
     task('FH-1', 'waiting'),
+    // OUTPUT-REPEAT-1: a task with everything info --json leaves out.
+    task('OLD-1', 'cancelled', { review_items: [{ id: 'a', status: 'closed' }], cost: { usd: 2 }, remarks: ['1', '2', '3', '4', '5'] } as unknown as Partial<Task>),
     // AUD-B4-3: a task with a review item a track must not clear through edit --json.
     task('TD-1', 'waiting', { review_items: [{ id: 'r1' }] } as unknown as Partial<Task>),
     task('FP-1', 'cancelled', { folded_into: 'FH-1', fold: { part: 'FH-1.2', from_status: 'waiting' } } as unknown as Partial<Task>),
@@ -198,9 +231,46 @@ describe('queue.mjs cancel and edit --answer-json', () => {
       const line = r.stdout.split(/\r?\n/).find((l) => /E-3: .*not on the base branch/.test(l));
       expect(line, r.stdout).toContain('lib/gone.js');
       expect(line).not.toContain('lib/widget.js,');
+      // OUTPUT-REPEAT-1 (acceptance 2): the second edit has the same warnings and prints none of them again.
+      const again = await ravenseat('edit', 'E-3', '--json', JSON.stringify({ mission: 'Change the widget.' }), '--by', 'test');
+      expect(again.status, again.stderr).toBe(0);
+      const warnings = r.stdout.split(/\r?\n/).filter((l) => /^WARNING: |not on the base branch/.test(l));
+      expect(warnings.length).toBeGreaterThan(0);
+      for (const w of warnings) expect(again.stdout.split(/\r?\n/)).not.toContain(w);
+      expect(again.stdout).toMatch(/warning\(s\) as at the last edit of E-3, not repeated/);
+      // Failure path: the record of what was shown cannot be read, so everything is shown.
+      const record = path.join(folder, 'edit-warned.json');
+      expect(fs.existsSync(record)).toBe(true);
+      fs.writeFileSync(record, '{ not json');
+      const unread = await ravenseat('edit', 'E-3', '--json', JSON.stringify({ mission: 'Change the widget.' }), '--by', 'test');
+      for (const w of warnings) expect(unread.stdout.split(/\r?\n/)).toContain(w);
+      // A changed warning is shown again.
+      const changed = await ravenseat('edit', 'E-3', '--json', JSON.stringify({ mission: 'Change the widget.', owned_files: ['lib/widget.js', 'lib/other-gone.js'] }), '--by', 'test');
+      expect(changed.stdout).toMatch(/E-3: .*lib\/other-gone\.js/);
     } finally {
       env = was;
     }
+  }, 30_000);
+
+  // OUTPUT-REPEAT-1 (acceptance 3).
+  it('info --json without --full names the fields it left out; --full prints them', async () => {
+    const short = await ravenseat('info', 'OLD-1', '--json');
+    expect(short.status, short.stderr).toBe(0);
+    const o = JSON.parse(short.stdout);
+    expect(Object.keys(o.left_out)).toEqual(['review_items', 'cost', 'remarks', 'all']);
+    expect(o.left_out.all).toContain('info OLD-1 --json --full');
+    const full = JSON.parse((await ravenseat('info', 'OLD-1', '--json', '--full')).stdout);
+    expect(full).not.toHaveProperty('left_out');
+    expect(full.remarks).toHaveLength(5);
+    expect(full.cost).toEqual({ usd: 2 });
+  }, 30_000);
+
+  it('a review-item error gives two lines of help and names the help command', async () => {
+    const r = await ravenseat('review-item', 'W-1', 'r1');
+    expect(r.status).not.toBe(0);
+    const lines = r.stderr.trimEnd().split(/\r?\n/);
+    expect(lines).toHaveLength(3);
+    expect(lines[2]).toMatch(/ help review-item$/);
   }, 30_000);
 
   it('cancel sets a waiting task cancelled with the remark, logged; undo puts it back', async () => {

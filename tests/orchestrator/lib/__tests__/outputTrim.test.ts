@@ -15,6 +15,8 @@ import path from 'node:path';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { cleanEnv } from '../../__tests__/helpers/runNode';
+
 const T = require('../../../../plugin/scripts/orchestrator/lib/outputTrim.js');
 
 const made: string[] = [];
@@ -147,6 +149,58 @@ describe('real vitest output, a green run', () => {
     expect(short.trimEnd().split('\n'), short).toHaveLength(1);
     expect(short).toMatch(/^ravenseat heavy: command exit 0; Test Files 1 passed \(1\); Tests 2 passed \(2\);.*full log: L\.log/);
   }, 90_000);
+});
+
+// OUTPUT-REPEAT-1: npm's own update notice is noise in every run; nothing else that npm says is.
+describe("npm's update notice", () => {
+  const NOTICE = [
+    'npm notice',
+    'npm notice New major version of npm available! 10.9.2 -> 11.6.0',
+    'npm notice Changelog: https://github.com/npm/cli/releases/tag/v11.6.0',
+    'npm notice To update run: npm install -g npm@11.6.0',
+    'npm notice',
+  ];
+
+  it('is left out, and every other line stays', () => {
+    const out = T.trim(['built in 3 s', 'npm notice publishing as x', ...NOTICE, 'npm warn deprecated y'].join('\n'), { exitCode: 0 }).text;
+    expect(out).not.toMatch(/version of npm|Changelog:|To update run/);
+    for (const l of ['built in 3 s', 'npm notice publishing as x', 'npm warn deprecated y']) expect(out).toContain(l);
+  });
+
+  it('a red heavy run keeps all its error lines', () => {
+    const errors = ['Error: boom', 'npm error code ELIFECYCLE', 'npm error Changelog: not a notice', '    at x (a.js:1:2)'];
+    const out = T.trim([errors[0], ...NOTICE, ...errors.slice(1)].join('\n'), { exitCode: 1 }).text;
+    for (const l of errors) expect(out).toContain(l);
+    expect(out).not.toMatch(/version of npm/);
+  });
+});
+
+// OUTPUT-REPEAT-1: one smoke test of scripts/friction-open.mjs --hook as a process (stdin, --root, the record file). It
+// lives here because the number of E2E test files is capped; the rules are in scripts/__tests__/friction-open.test.ts.
+describe('the friction hook as a process', () => {
+  it('shows the list to the main session once; a helper agent or a grep gets nothing and leaves the record alone', () => {
+    const root = tempDir('friction-hook-');
+    const record = path.join(root, 'plans', '.friction-shown.json');
+    fs.mkdirSync(path.dirname(record));
+    fs.writeFileSync(path.join(root, 'plans', 'friction-log.md'), '| FR-2 | 05.12.2025 | An open row | cause | USER | open |\n');
+    const script = path.resolve(__dirname, '..', '..', '..', '..', 'scripts', 'friction-open.mjs');
+    const hook = (command: string, more: object = {}) => {
+      const r = spawnSync(process.execPath, [script, '--root', root, '--hook'], {
+        encoding: 'utf8',
+        env: cleanEnv(),
+        input: JSON.stringify({ session_id: 's1', tool_name: 'Bash', tool_input: { command }, ...more }),
+        windowsHide: true,
+      });
+      expect(r.status, r.stderr).toBe(0);
+      return r.stdout;
+    };
+    expect(hook('ravenseat pulse-check', { agent_id: 'agent-1' })).toBe('');
+    expect(hook('grep -rn pulse-check docs')).toBe('');
+    expect(fs.existsSync(record)).toBe(false);
+    expect(JSON.parse(hook('ravenseat pulse-check')).hookSpecificOutput.additionalContext).toContain('FRICTION NO TASK: FR-2');
+    expect(JSON.parse(fs.readFileSync(record, 'utf8')).lines).toEqual(['FRICTION NO TASK: FR-2 An open row']);
+    expect(hook('ravenseat pulse-check')).toBe('');
+  });
 });
 
 describe('when unsure, the line stays', () => {
