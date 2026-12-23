@@ -250,19 +250,99 @@ function rootOf(o, byId) {
 const eventTokens = (h) =>
   ['input', 'output', 'cache_read', 'cache_written'].reduce((s, k) => s + (Number(h?.tokens?.[k] ?? 0) || 0), 0);
 
+// ---- One price rule (COST-SAME-1) ---------------------------------------------------------------------------------
+//
+// The usage events are priced with today's table, but cost.usd saved on a task keeps the prices of its day, so after a
+// price change two figures on one page moved apart. A saved cost has each agent's token sum but not its model or token
+// kinds; the time log has both under the same agent id. So each agent's saved tokens get today's USD per token from its
+// logged rows. An agent without logged tokens, or on a model with no price of its own (never a guess), keeps its saved USD.
+
+/** Today's USD per token of each agent id in the usage events; kept per events list (it is asked several times a page). */
+const ratesByEvents = new WeakMap();
+function agentRates(events) {
+  if (!Array.isArray(events)) return new Map();
+  if (ratesByEvents.has(events)) return ratesByEvents.get(events);
+  const per = new Map();
+  for (const h of events) {
+    if (!h?.agent) continue;
+    const x = per.get(h.agent) ?? { usd: 0, tokens: 0, assumed: false };
+    x.usd += Number(h.usd) || 0;
+    x.tokens += eventTokens(h);
+    x.assumed ||= h.assumed === true;
+    per.set(h.agent, x);
+  }
+  const rates = new Map();
+  for (const [agent, x] of per) if (!x.assumed && x.usd > 0 && x.tokens > 0) rates.set(agent, x.usd / x.tokens);
+  ratesByEvents.set(events, rates);
+  return rates;
+}
+
+/** A saved cost holds a measurement: its USD is above 0 (null, or 0 from a run where no agent was found, is not one). */
+const isMeasured = (cost) => Number(cost?.usd) > 0 && Number.isFinite(Number(cost.usd));
+
+/**
+ * A saved cost at today's prices (a copy): `usd`, each agent's `usd` and `fix_usd`, and `phases`. `priced` says how:
+ * 'today' (every agent), 'mixed' (some) or 'day' (none: the saved figures as they are).
+ */
+function repricedCost(cost, rates) {
+  if (!isMeasured(cost) || cost.priced) return cost;
+  const agents = Array.isArray(cost.agents) ? cost.agents : [];
+  const phases = cost.phases ? { ...cost.phases } : null;
+  let change = 0;
+  let count = 0;
+  let phased = true;
+  const list = agents.map((a) => {
+    const rate = rates.get(a?.agent);
+    const was = Number(a?.usd);
+    if (rate == null || !(Number(a.tokens) > 0) || !(was > 0)) return a;
+    const usd = rate * Number(a.tokens);
+    const fixWas = a.fix_usd == null ? 0 : Number(a.fix_usd) || 0;
+    const fix = fixWas * (usd / was);
+    count += 1;
+    change += usd - was;
+    if (phases && a.phase in phases) {
+      phases[a.phase] += usd - was - (fix - fixWas);
+      phases.fix += fix - fixWas;
+    } else phased = false;
+    return { ...a, usd: round2(usd), ...(a.fix_usd == null ? {} : { fix_usd: round2(fix) }) };
+  });
+  if (!count) return { ...cost, priced: 'day' };
+  const usd = round2(Number(cost.usd) + change);
+  if (phases) {
+    // An agent saved without its phase: the split keeps its shares.
+    const from = phased ? phases : cost.phases;
+    const factor = phased ? 1 : usd / Number(cost.usd);
+    for (const k of ['build', 'review', 'fix']) if (from[k] != null) phases[k] = round2(Math.max(0, Number(from[k]) * factor));
+  }
+  return { ...cost, usd, agents: list, ...(phases ? { phases } : {}), priced: count === agents.length ? 'today' : 'mixed' };
+}
+
+/**
+ * The queue with every saved task cost at today's prices (repricedCost), for the figures on spent money. A copy that is
+ * never written; a cost that is priced already is left as it is, so asking twice changes nothing.
+ * @param {{ tasks?: object[] }} queue
+ * @param {object[]} events timeCost.usageEvents over the whole time log (a window would miss an agent's rows)
+ */
+function repricedQueue(queue, events) {
+  if (!Array.isArray(queue?.tasks)) return queue;
+  const rates = agentRates(events);
+  return { ...queue, tasks: queue.tasks.map((o) => (o?.cost ? { ...o, cost: repricedCost(o.cost, rates) } : o)) };
+}
+
 /**
  * The cost per root task with all its runs. Per task, the measured cost saved at `set <id> done` (cost.usd, which
- * already holds the fix rounds, continuations and reviewers) wins; a task without it (open, cancelled, or done without
- * a measurement) gets its usage events from the time log instead, attributed by track label. Never both, so nothing is
- * counted twice. The tasks that fix a task are then added to its root.
+ * already holds the fix rounds, continuations and reviewers; at today's prices, repricedQueue) wins; a task without it
+ * (open, cancelled, or done without a measurement) gets its usage events from the time log instead, attributed by track
+ * label. Never both, so nothing is counted twice; neither, no row (never $0). The tasks that fix a task are then added
+ * to its root. `priced`: 'today', 'day' (every part at the price of its day) or 'mixed'.
  * @param {{ queue: object, events?: object[], since?: number|null }} input  since (ms): keep the roots with activity
  *   (a done time or a usage event of any task in the family) at or after it
  * @returns {{ id: string, title: string|null, class: string|null, status: string|null, done: string|null, usd: number,
  *   tokens: number, runs: number, tasks: number, children: string[], children_usd: number,
- *   source: 'measured'|'time-log'|'mixed', last: string|null }[]}  sorted by usd, highest first
+ *   source: 'measured'|'time-log'|'mixed', priced: 'today'|'day'|'mixed', last: string|null }[]}  sorted by usd, highest first
  */
 function taskTotals({ queue, events = [], since = null }) {
-  const tasks = (queue?.tasks ?? []).filter((o) => !L.isExternalRow(o));
+  const tasks = (repricedQueue(queue, events)?.tasks ?? []).filter((o) => !L.isExternalRow(o));
   const byId = new Map(tasks.map((o) => [o.id, o]));
   // The usage events per task id (fix rounds and continuations map to their task).
   const perTask = new Map();
@@ -276,15 +356,17 @@ function taskTotals({ queue, events = [], since = null }) {
   for (const o of tasks) {
     const evs = perTask.get(o.id) ?? [];
     let own;
-    if (!o.cloud && o.cost && Number.isFinite(Number(o.cost.usd)))
+    if (!o.cloud && isMeasured(o.cost))
       own = {
+        priced: o.cost.priced,
         usd: Number(o.cost.usd),
         tokens: Number(o.cost.tokens?.sum ?? 0) || 0,
         runs: Array.isArray(o.cost.agents) ? o.cost.agents.length : 0,
         source: 'measured',
       };
-    else if (evs.length)
+    else if (evs.some((h) => Number(h.usd) > 0))
       own = {
+        priced: 'today',
         usd: evs.reduce((s, h) => s + (Number(h.usd) || 0), 0),
         tokens: evs.reduce((s, h) => s + eventTokens(h), 0),
         runs: new Set(evs.map((h) => h.agent ?? h.track)).size,
@@ -307,6 +389,7 @@ function taskTotals({ queue, events = [], since = null }) {
       children: [],
       children_usd: 0,
       sources: new Set(),
+      prices: new Set(),
       last: null,
     };
     f.usd += own.usd;
@@ -314,6 +397,7 @@ function taskTotals({ queue, events = [], since = null }) {
     f.runs += own.runs;
     f.tasks += 1;
     f.sources.add(own.source);
+    f.prices.add(own.priced);
     if (o.id !== root.id) {
       f.children.push(o.id);
       f.children_usd += own.usd;
@@ -323,8 +407,9 @@ function taskTotals({ queue, events = [], since = null }) {
   }
   return [...families.values()]
     .filter((f) => since == null || (f.last != null && f.last >= since))
-    .map(({ sources, ...f }) => ({
+    .map(({ sources, prices, ...f }) => ({
       ...f,
+      priced: prices.size > 1 ? 'mixed' : [...prices][0],
       usd: round2(f.usd),
       children_usd: round2(f.children_usd),
       source: sources.size > 1 ? 'mixed' : [...sources][0],
@@ -349,7 +434,8 @@ function taskTotalLines(rows, max = 10) {
       `  ${r.id.padEnd(12)} ${String(r.class ?? '-').padEnd(2)} ${String(r.status ?? '-').padEnd(9)} ` +
         `$${r.usd.toFixed(2).padEnd(8)} ${tok.padEnd(10)} ${r.runs} run(s)` +
         (r.children.length ? `  + ${r.children.join(', ')} ($${r.children_usd.toFixed(2)})` : '') +
-        (r.source === 'time-log' ? '  (time log, not measured yet)' : ''),
+        (r.source === 'time-log' ? '  (time log, not measured yet)' : '') +
+        (r.priced === 'day' ? '  (at the price of its day)' : r.priced === 'mixed' ? '  (partly at the price of its day)' : ''),
     );
   }
   return out;
@@ -409,7 +495,8 @@ function perMergedChange({ queue, events = [], from, to }) {
     merged: merged.length,
     total_usd: round2(total),
     merged_cloud: mergedCloud,
-    usd_per_merged: measuredMerged ? round2(total / measuredMerged) : null,
+    // Nothing measured at all is unknown (null), never $0 per merged change.
+    usd_per_merged: measuredMerged && total > 0 ? round2(total / measuredMerged) : null,
     source,
     parts: {
       merged: round2(parts.merged),
@@ -429,8 +516,9 @@ function perMergedLines(p, label) {
   const $ = (x) => `$${Number(x).toFixed(2)}`;
   if (!p.merged)
     return [`USD per merged change (${label}): no task reached done in the window (${$(p.total_usd)} measured).`];
+  if (p.usd_per_merged == null && !(p.total_usd > 0)) return [`USD per merged change (${label}): not measured (${p.merged} merged, no measured cost).`];
   const out = [
-    `USD per merged change (${label}): ${$(p.usd_per_merged)} = ${$(p.total_usd)} all measured cost / ${p.merged} merged`,
+    `USD per merged change (${label}): ${p.usd_per_merged == null ? 'not measured' : $(p.usd_per_merged)} = ${$(p.total_usd)} all measured cost / ${p.merged} merged`,
   ];
   if (p.source === 'time-log')
     out.push(
@@ -483,6 +571,8 @@ module.exports = {
   calibrationLines,
   parentOf,
   rootOf,
+  isMeasured,
+  repricedQueue,
   taskTotals,
   taskTotalLines,
   perMergedChange,

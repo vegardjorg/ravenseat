@@ -17,6 +17,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - On a phone or in half a window the board no longer slides sideways: Statistics, a chosen chain, long names and the queue lock warning fit the screen, and the selection bar is one row that shows only where cards can be ticked.
 - The Timeline and `ravenseat schedule` build their dates, likely range and backtest on the whole 28 days, archived tasks included; the backtest counts tasks that are still open as late; and the board answers while they are counted.
 - The cycle, work and review times no longer include time the computer slept while an agent was open, when the board or `ravenseat wait` was running (Windows and macOS)
+- The board and `ravenseat cost` leave out the same main sessions that worked in another repo, take every saved task cost at today's prices (or say it is at the price of its day), and never show a cost that was not measured as $0
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.
