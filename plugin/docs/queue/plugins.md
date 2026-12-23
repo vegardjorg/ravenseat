@@ -44,7 +44,7 @@ ravenseat plugins new deploy-note --event after.merge --want "Post the task's ti
 | change the queue, when you give it the power | [powers](#powers) and [acting back](#acting-back) |
 
 It cannot turn itself on, give itself a power, update itself, or add or turn on another plugin with Ravenseat's commands. It
-cannot add pages or panels to the board yet.
+cannot place its own panels or pages on the board: you do that on the Plugins tab.
 
 These limits are about what Ravenseat does with its answers and commands. They do not lock the script in: it is a program on your
 machine, and can read and change what you can.
@@ -224,7 +224,8 @@ ravenseat plugins add ../my-plugin
 
 1. Ravenseat finds the one commit the link means and reads only its `ravenseat-plugin.json`. Nothing else is fetched and
    nothing runs.
-2. You see the title, author, source, commit, events, environment variables and each power it asks for, with the reason.
+2. You see the title, author, source, commit, what it runs, its panels and pages, events, environment variables and each
+   power it asks for, with the reason.
    Every power but `push-force` is ticked, and you can untick each one. `push-force` you tick yourself: on the board in its
    box, in the terminal with a `+` before its number.
 3. You choose **add and turn on** (with exactly the ticked powers), **add only** (off, no powers) or no.
@@ -267,7 +268,7 @@ are not the commit you were shown.
 
 **The diff** of an update shows every changed line, also in a file with a NUL byte. When it cannot show a change it says so,
 and that the file may hold code: a picture, a font, sound, film, an archive or compiled code that the plugin's file does not
-name as a script is shown by its size only, and in any file a change in bytes that are not text cannot be seen. The lines you
+name as a script or a page is shown by its size only, and in any file a change in bytes that are not text cannot be seen. The lines you
 have in a private file in the plugin's folder are not shown.
 
 **Your answer** is kept in `queue.config.json` under `plugins.<name>`: `on`, `may` (the powers), `asked` (the powers you
@@ -306,10 +307,10 @@ A plugin can also add commands of its own: see [Plugin commands](#plugin-command
 | `category` | no | `notify`, `issues`, `checks`, `setup` or `other` (the default). |
 | `env` | no | The environment variables it reads: `name`, `required` (default false) and `help`. Never put a value here. |
 | `canBlock` | no | `true` when the script reads `--block` and then answers `block`. It is a description, not a limit: a plugin on `before.merge` or `worktree.created` can stop that step with or without it, and the list and `enable` say so. |
-| `needs` | no | The features it cannot work without, as a list of words. A plugin with a word your Ravenseat does not know cannot be turned on. This version knows `["events.all", "commands", "decide"]`: [watched events](#watched-events), [plugin commands](#plugin-commands) and [deciding](#deciding-the-task-order-and-the-number-of-tracks). |
+| `needs` | no | The features it cannot work without, as a list of words. A plugin with a word your Ravenseat does not know cannot be turned on. This version knows `["events.all", "commands", "decide", "panels", "pages"]`: [watched events](#watched-events), [plugin commands](#plugin-commands), [deciding](#deciding-the-task-order-and-the-number-of-tracks), and panels and pages on the board (`board`). |
 | `commands` | no | Its own commands: a list of `{ "name", "run", "help" }`. See [Plugin commands](#plugin-commands). |
 | `wants` | no | The powers it would like: `"approve"` or `{ "power": "approve", "why": "..." }`. See [Powers](#powers). |
-| `board` | no | Reserved: `{ "panels": [], "pages": [] }`. Parts here are never run by this version. |
+| `board` | no | Its parts on the board: `{ "panels": [{ "name", "title", "run" }], "pages": [{ "name", "title", "file" }] }`, at most 10 of each, with `"needs": ["panels"]` or `["pages"]`. See [A page of your own](../board.md#a-page-of-your-own). |
 
 Unknown fields are ignored.
 

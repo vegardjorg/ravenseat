@@ -635,6 +635,18 @@ describe('update (acceptance 4)', () => {
     expect(r.text).toMatch(/--- other\.png \(changed\)\n\(not a text file/);
   });
 
+  it('the dialog names each page and its file, and an update shows the diff of the file', async () => {
+    const board = { pages: [{ name: 'burn', title: 'Burn down', file: 'pages/burn.html' }, { name: 'who', title: 'Who does what', file: 'who.html' }] };
+    const m = { ...base, needs: ['pages'], board };
+    const files = { 'pages/burn.html': '<p>one</p>\u0000\n', 'who.html': '<p>who</p>\n' };
+    const pages = ['  Page: Burn down: pages/burn.html', '  Page: Who does what: who.html'];
+    const p = project();
+    const r = await cli(p, ['add', LINK, '--yes'], oneCommit(m, files));
+    expect(r.lines.filter((l) => /Page:/.test(l))).toEqual(pages);
+    const up = await cli(p, ['update', NAME], next({ ...m, version: '2.0.0' }, { ...files, 'pages/burn.html': '<p>two</p>\u0000\n' }));
+    expect(up.text).toContain('+ <p>two</p>');
+  });
+
   it('with no new power it asks one question, and a no changes nothing', async () => {
     const p = project();
     await cli(p, ['add', LINK, '--yes', '--may', 'approve'], oneCommit(v1));

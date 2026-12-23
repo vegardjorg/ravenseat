@@ -944,7 +944,7 @@ const planUpdate = step(async (name, { root, configFile, io = {} }) => {
     files,
     leftOut,
     record,
-    changes: changesOf(now.files ?? [], files, [l.plugin.script, ...[...l.plugin.commands, ...l.plugin.panels].map((c) => c.script)]),
+    changes: changesOf(now.files ?? [], files, [l.plugin.script, ...[...l.plugin.commands, ...l.plugin.panels].map((c) => c.script), ...l.plugin.pages.map((x) => x.file)]),
     given,
     fresh,
     later: open.filter((p) => !fresh.includes(p)).map((p) => ({ ...p, known: false })),
@@ -1039,7 +1039,7 @@ function isText(d) {
 
 /**
  * The rows of a file comparison: [{ rel, change: 'added'|'removed'|'changed', diff: string[] }]. scripts: the files the
- * plugin runs, whose diff is always shown. The lines the user has in a private file are never shown, only the plugin's new
+ * plugin runs and its pages, whose diff is always shown. The lines the user has in a private file are never shown, only the plugin's new
  * ones. Where the diff cannot show a change, its first line says so: a changed file never has an empty diff.
  */
 function changesOf(before, after, scripts) {
@@ -1166,6 +1166,7 @@ function dialogLines(l, { env = process.env } = {}) {
   if (p.description) lines.push(`  ${p.description}`);
   lines.push(`  Author: ${p.author || 'not named'}`, `  Source: ${shown(l.source)}`, `  Commit: ${l.commit ?? 'none (a folder on this machine)'}`, ...forkLines(l), `  Runs: ${p.run.join(' ')}`);
   for (const x of p.panels) lines.push(`  Panel: ${x.title}: ${x.run.join(' ')}`);
+  for (const x of p.pages) lines.push(`  Page: ${x.title}: ${x.file}`);
   lines.push(`  Events: ${[...p.events, ...p.laterEvents.map((e) => `${e} (needs a newer Ravenseat)`)].join(', ')}`);
   for (const e of p.env) lines.push(`  Environment: ${e.name}${e.required ? ' (required)' : ''}${env[e.name] ? '' : ', not set'}${e.help ? `: ${e.help}` : ''}`);
   if (l.powers.length) lines.push('Powers it asks for:', ...powerLines(l.powers));
