@@ -61,6 +61,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A Plugins tab on the board: installed plugins with their powers, a catalog, add from a link after one dialog, make your own, and a guide. `features.plugins` hides it.
 - A plugin you pick in `pluginDecides` can choose which tasks start first and how many run at once, the board and the forecast show the same order, and a slow plugin or `capacity.providerCommand` no longer holds up other queue commands.
 - Every few commits, or with `ravenseat xreview now`, one or two agents (Claude, Codex) try to prove the new code wrong and you get one joint list to check. Off by default; Codex sends the code to OpenAI.
+- Settings on the board shows Codex and Antigravity (installed or not, what each can do, and the setup commands to copy), and a task can be given one of them in Add task and in the Edit form.
 
 ## 0.34.0 (2026-12-22)
 

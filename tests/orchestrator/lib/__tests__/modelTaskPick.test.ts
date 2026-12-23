@@ -103,6 +103,9 @@ class Node {
   }
 }
 
+/** board/clients.js clientField with no other client installed (the choice itself is in boardClients.test.ts). */
+const clientField = () => ({ field: Object.assign(new Node('div'), { style: { setProperty() {} } }), explain() {}, value: () => '' });
+
 describe('the Edit form takes model and effort (lib/queueTaskEdit.js)', () => {
   it('a name and a level are taken trimmed; an empty value removes the choice', () => {
     expect(TE.editFields({ model: ' opus ', effort: 'High' })).toEqual({ error: [], field: { model: 'opus', effort: 'high' } });
@@ -193,11 +196,11 @@ describe('the Edit form on the board (board/edit.js)', () => {
     const t: any = { taskForm: { id: k.id, mode: 'edit', values: {} }, selected: k.id, perId: new Map([[k.id, { k }]]), details: new Map() };
     if (details) t.details.set(k.id, details);
     const page = new Function(
-      'document', 't', 'panel', 'drawPanel', 'api', 'busyButton', 'undoToast', 'message', 'update', 'cliChip',
+      'document', 't', 'panel', 'drawPanel', 'api', 'busyButton', 'undoToast', 'message', 'update', 'cliChip', 'clientField',
       `let lastButton = null;\nconst detailsAsked = new Map(), getDetails = () => {};\n${core.slice(at, core.indexOf('\n}\n', at) + 3)}\n${source('edit.js')}\nreturn { taskEditActions, taskFormDirty };`,
     )(
       { createElement: (tag: string) => new Node(tag) }, t, null, () => {}, async (_p: string, body: any) => (sent.push(body), { ok: true }), () => () => {}, () => {}, () => {},
-      async () => {}, (s: string) => s,
+      async () => {}, (s: string) => s, clientField,
     );
     let body = new Node('body');
     const draw = () => {
@@ -328,7 +331,7 @@ describe('the open card follows the task (board/panel.js, api.js and edit.js tog
     panel.querySelectorAll = () => [];
     const t: any = { key: 'k', version: null, data: null, view: 'flat', selected: null, taskForm: null, marked: new Set(), perId: new Map(), details: new Map() };
     const given: Record<string, unknown> = {
-      document: doc, t, panel, api, stateAnswer, window: { QueueA11y: { errorKind: () => null } }, store: { setItem() {} }, busyButton: () => () => {},
+      document: doc, t, panel, api, stateAnswer, window: { QueueA11y: { errorKind: () => null } }, store: { setItem() {} }, busyButton: () => () => {}, clientField,
       ...Object.fromEntries(QUIET.map((name) => [name, () => null])),
     };
     const [core, panelJs, apiJs] = ['core.js', 'panel.js', 'api.js'].map(source);

@@ -26,6 +26,7 @@ const P = require('../../lib/queuePlan.js');
 const PRIVACY = require('../../lib/queuePlanView.js');
 const PROPOSALS = require('../../lib/planProposal.js');
 const QARCH = require('../../lib/queueArchive.js');
+const { clientValue } = require('../../lib/queueTaskEdit.js');
 
 // ---- Quick capture ("+ New plan", P6 of the Plans rework) ----------------------------------------------------
 // POST /api/plan-capture { title, text? }. Saved at once, without a preview: a capture only adds an entry to the Inbox
@@ -282,7 +283,7 @@ function lawyerPackageWrite(ctx, b) {
 // the preview, so a queue changed meanwhile gives 409 with outdated: true. The task goes in a temporary file, never on
 // the command line. Off with features.plans. ECO-6: without `plan` it is the board's "Add task" (board/addtask.js):
 // the same call without --plan and --proposed (the owner's own action: a waiting task), with an optional
-// form.project, on also with the Plans room off.
+// form.project and form.client (left out: the default client), on also with the Plans room off.
 const PLAN_ID = /^PL-[A-Za-z0-9ÆØÅæøå-]{1,60}$/;
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$/;
 const DOMAIN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$/;
@@ -344,9 +345,11 @@ export function planToTaskCall(b) {
   else if (mission.length > MISSION_MAX) error.push(`Mission is over ${MISSION_MAX} characters`);
   const f = formFiles(form.files);
   error.push(...f.error);
+  const client = clientValue(form.client);
+  error.push(...client.error);
   if (b?.dry !== true && !expectValid(b?.expect)) error.push('invalid expect');
   if (error.length) return { error };
-  const task = { id, title, class: cls, domain, mission, owned_files: f.files, ...(project ? { project } : {}) };
+  const task = { id, title, class: cls, domain, mission, owned_files: f.files, ...(project ? { project } : {}), ...(client.value ? { client: client.value } : {}) };
   const expect = b.dry === true || b.expect == null ? null : String(b.expect);
   const args = (file) => [
     'add',
