@@ -86,6 +86,13 @@ describe('pulseWake: the items that wake the orchestrator', () => {
     ]);
   });
 
+  it('TRACK-NO-KILL-1: the SILENT item names the call that got no answer, under the same key', () => {
+    const unanswered = { tool: 'Bash', command: 'taskkill /PID', since: 'x', waited_ms: 50 * MIN };
+    const w = PW.pulseWake({ now: NOW, silent: [{ id: 'D', silent_ms: 50 * MIN, unanswered }] });
+    expect(w.keys).toEqual(['silent D']);
+    expect(lines(w)[0]).toMatch(/^SILENT D: no sign of life for .+; Bash call "taskkill \/PID" has no result after 50 min, may be waiting for a permission dialog\. Next: ravenseat explain D$/);
+  });
+
   it('a key seen already never wakes again; nothing at all is no item (SILENT)', () => {
     const facts = { now: NOW, noAgent: [{ id: 'B' }], questions: ['Q7'] };
     const w = PW.pulseWake(facts, { seen: ['no-agent B'] });

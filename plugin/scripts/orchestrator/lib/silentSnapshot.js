@@ -86,6 +86,10 @@ function redactValue(v) {
   return tokenLike(v) ? R : v;
 }
 
+/** "name: value" or "name=value" with a secret name in quoted text, also when the name has its own quotes (JSON). */
+const SECRET_PAIR = new RegExp(`${SECRET_NAME.source}[\\w-]*\\\\*["']?\\s*[:=]`, 'i');
+const holdsSecret = (t) => /["'\\]/.test(t) && SECRET_PAIR.test(t);
+
 /**
  * A command line with its secrets removed, argument by argument (the rules at the top of this file). Quotes are kept
  * on what stays. Never throws.
@@ -126,7 +130,12 @@ function redactCommand(cmd) {
     }
     const fv = FLAG_VALUE.exec(t);
     if (fv) {
-      out.push(`${fv[1]}=${SECRET_NAME.test(fv[1]) ? R : redactValue(fv[2])}`);
+      out.push(`${fv[1]}=${SECRET_NAME.test(fv[1]) || holdsSecret(fv[2]) ? R : redactValue(fv[2])}`);
+      continue;
+    }
+    // A body attached to a short flag: curl -d'{"password":"x"}'.
+    if (/^-[A-Za-z]/.test(t) && holdsSecret(t)) {
+      out.push(`${t.slice(0, 2)}${R}`);
       continue;
     }
     if (/^-{1,2}[A-Za-z]/.test(t)) {
@@ -139,8 +148,8 @@ function redactCommand(cmd) {
       out.push(`${env[1]}=${R}`);
       continue;
     }
-    // A quoted argument that carries "name: value" or "name=value" with a secret name (a header, a setting): dropped.
-    if (/^["']/.test(t) && new RegExp(`${SECRET_NAME.source}\\s*[:=]`, 'i').test(t)) {
+    // A quoted argument that carries a secret name with a value (a header, a setting, a JSON body): dropped.
+    if (holdsSecret(t)) {
       out.push(R);
       continue;
     }
@@ -156,7 +165,7 @@ function redactText(text) {
     .replace(/(\b[a-z][a-z0-9+.-]*:\/\/[^\s?#"'<>]+)\?[^\s"'<>)]+/gi, `$1?${R}`)
     .replace(/\b(bearer|basic)\s+[^\s"'<>]+/gi, `$1 ${R}`)
     .replace(
-      /\b([\w-]*(?:password|passwd|pwd|secret|token|api[-_]?key|apikey|credential|cookie)[\w-]*)(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;&"'<>]+)/gi,
+      /\b([\w-]*(?:password|passwd|pwd|secret|token|api[-_]?key|apikey|credential|cookie)[\w-]*)(\\*["']?\s*[:=]\s*)("(?:[^"\\]|\\.)*"?|'[^']*'?|\\+"[^"]*"?|\\+'[^']*'?|[^\s,;&"'<>]+)/gi,
       `$1$2${R}`,
     )
     .replace(/\b(export\s+|set\s+)?([A-Z][A-Z0-9_]{1,})=("[^"]*"|'[^']*'|[^\s"'<>]+)/g, `$1$2=${R}`)
@@ -283,11 +292,89 @@ function openBackgroundJobs(text, { client, sourceOf = null } = {}) {
     .map(({ id, tool, time, command }) => ({ id, tool, time, command }));
 }
 
-/** The start of a tool call for the SILENT line: the command, or the file, pattern or address; never other input. */
+// The SILENT line shows an allow list only (reviewer M1): a denied pattern can miss a body, a password or a user pair.
+/** Programs named wherever a command starts; the first program of a line is named also when it is not here. */
+const PROGRAMS = new Set(
+  ('taskkill tasklist stop-process get-process start-process start-sleep kill pkill spps cmd powershell pwsh bash sh sudo env xargs timeout nohup ' +
+    'time git gh npm npx pnpm yarn node python python3 pip vitest jest pytest tsc eslint ravenseat claude docker kubectl cargo go dotnet make ' +
+    'curl wget ssh scp psql mysql supabase vercel grep rg sed awk find ls cat head tail echo cd rm cp mv mkdir sleep jq tee').split(' '),
+);
+/** Words shown right after the program: fixed words, so a value can never be one that tells something. */
+const SUBCOMMANDS = new Set(
+  ('add apply auth branch build checkout ci clean clone commit compose config create db deploy diff exec fetch fix gates generate heavy init install ' +
+    'issue lint list log login logout ls merge migrate pr prepare-track publish pull push rebase receive remove reset restore restart run show start ' +
+    'stash status stop switch test up down view vitest jest tsc eslint playwright wait worktree').split(' '),
+);
+/** Programs whose options start with a slash; for others such a word is a path. */
+const SLASH = /^(?:taskkill|tasklist|cmd)$/;
+/** PowerShell options shown whole; another option with one dash can hold its value (`-psecret`), so its first letter is shown. */
+const ONE_DASH = /^-(?:Command|EncodedCommand|ExecutionPolicy|File|Force|Id|Name|NoProfile|Path)$/i;
+const DROPPED = '…';
+
+/**
+ * TRACK-NO-KILL-1: a command as the SILENT line shows it: the program names, their subcommand words and the option names.
+ * Every quoted, valued or unrecognised argument is a `…`. It stops at a heredoc or a here-string, whose text is no command.
+ */
+function commandNames(command) {
+  const src = String(command ?? '').replace(/[\\`]\r?\n/g, ' ');
+  const text = src.split(/<<|@["'][ \t]*\r?\n/)[0];
+  const tokens = text.match(/(?:\\[\s\S]|`[\s\S]|"(?:[^"\\]|\\[\s\S])*"?|'[^']*'?|[^\s;&|(){}"'\\`])+|[;&|(){}\n]/g) ?? [];
+  const out = [];
+  const drop = () => out.at(-1) !== DROPPED && out.push(DROPPED);
+  let first = true; // no program seen yet in the whole line
+  let at = 'start'; // start: a program comes next; words: subcommand words may follow; rest: options only
+  let program = '';
+  let secret = false; // the word before was an option named like a secret: this one is its value
+  for (const t of tokens) {
+    if (/^[;&|(){}\n]$/.test(t)) {
+      if (/^[;&|]$/.test(t) && out.length) out.push(/^[;&|]+$/.test(out.at(-1)) ? out.pop() + t : t);
+      at = 'start';
+      secret = false;
+      continue;
+    }
+    const name = unquote(t).split(/[\\/]/).pop();
+    const key = name.toLowerCase().replace(/\.exe$/, '');
+    if (secret) {
+      secret = false;
+      drop();
+    } else if (PROGRAMS.has(key) && (at === 'start' || /^(?:sudo|env|xargs|timeout|nohup|time)$/.test(program))) {
+      out.push(name);
+      program = key;
+      at = 'words';
+      first = false;
+    } else if (at === 'start' && ENV_ASSIGN.test(t)) drop();
+    else if (at === 'start') {
+      // Only an unquoted word is a name nobody listed (a script, a cmdlet).
+      if (first && /^[\w.~:/\\-]+$/.test(t) && /^[A-Za-z][\w.-]{0,40}$/.test(name) && !tokenLike(name)) out.push(name);
+      else drop();
+      first = false;
+      program = '';
+      at = 'rest';
+    } else if (at === 'words' && SUBCOMMANDS.has(t)) out.push(t);
+    else {
+      at = 'rest';
+      const long = /^(--[a-z]+(?:-[a-z]+)*)(=)?/i.exec(t);
+      if (long && long[0].length <= 40 && (long[2] || long[0] === t)) {
+        out.push(long[2] ? `${long[1]}=${DROPPED}` : t);
+        secret = !long[2] && SECRET_NAME.test(t);
+      } else if (ONE_DASH.test(t) || /^-[A-Za-z]$/.test(t) || (SLASH.test(program) && /^\/{1,2}[A-Za-z]{1,4}$/.test(t))) {
+        out.push(t);
+        secret = /^-[pua]$/.test(t);
+      } else if (/^-[A-Za-z]/.test(t)) out.push(`${t.slice(0, 2)}${DROPPED}`);
+      else drop();
+    }
+  }
+  while (/^[;&|]+$/.test(out.at(-1) ?? '')) out.pop();
+  return literals(out.join(' '));
+}
+
+/** A tool call for the SILENT line: the names in its command, its file or the host of its address; never other input. */
 function callText(input) {
-  if (typeof input?.command === 'string') return cut(redactText(redactCommand(input.command)), 100);
-  const k = ['file_path', 'path', 'pattern', 'url', 'description'].find((x) => typeof input?.[x] === 'string');
-  return k ? cut(redactText(input[k]), 100) : '';
+  if (typeof input?.command === 'string') return cut(commandNames(input.command), 100);
+  const file = [input?.file_path, input?.path].find((x) => typeof x === 'string');
+  if (file != null) return cut(redactText(file), 100);
+  const host = typeof input?.url === 'string' ? /^https?:\/\/(?:[^/?#]*@)?([\w.-]+(?::\d+)?)(?=[/?#]|$)/i.exec(input.url) : null;
+  return host ? cut(literals(host[1]), 100) : '';
 }
 
 /**

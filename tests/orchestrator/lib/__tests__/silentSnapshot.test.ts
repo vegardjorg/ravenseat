@@ -70,6 +70,20 @@ describe('redaction before writing (harmless fake values)', () => {
     expect(S.redactCommand('mkdir -p build')).toBe('mkdir -p build');
   });
 
+  it('a secret in a JSON body is gone, in a command, attached to its flag and in free text', () => {
+    for (const c of [
+      `curl -d '{"password":"fake-value-1"}' https://example.invalid`,
+      `curl -d'{"password": "fake-value-1"}' https://example.invalid`,
+      `curl --data='{"user":"a","api_key":"fake-value-1"}' https://example.invalid`,
+      'curl -d "{\\"password\\":\\"fake-value-1\\"}" https://example.invalid',
+    ]) {
+      expect(S.redactCommand(c), c).not.toContain('fake-value-1');
+      expect(S.redactText(c), c).not.toContain('fake-value-1');
+    }
+    expect(S.redactText(JSON.stringify({ body: JSON.stringify({ token: 'fake-value-1 x' }), a: 'kept' }))).not.toContain('fake-value-1');
+    expect(S.redactText('{"password":"fake \\" fake-value-1","a":"kept"}')).toBe(`{"password":${R},"a":"kept"}`);
+  });
+
   it('free text (the transcript tail) gets the same treatment', () => {
     const t = S.redactText('set password=not-a-real-pass then Authorization: Bearer FAKE_BEARER and https://u:p@example.invalid/x');
     expect(t).not.toContain('not-a-real-pass');
@@ -126,7 +140,7 @@ describe('the transcript: tail and background jobs', () => {
 describe('TRACK-NO-KILL-1: the tool call that got no answer', () => {
   const kill = use('tu9', 'Bash', { command: 'taskkill /PID 4242 /F' });
   it('names the last call with no result: the tool, the command and since when', () => {
-    expect(S.unansweredCall(`${TRANSCRIPT}\n${kill}\n`)).toEqual({ tool: 'Bash', command: 'taskkill /PID 4242 /F', since: '2026-11-20T03:00:00.000Z' });
+    expect(S.unansweredCall(`${TRANSCRIPT}\n${kill}\n`)).toEqual({ tool: 'Bash', command: 'taskkill /PID … /F', since: '2026-11-20T03:00:00.000Z' });
   });
   it('the last call has a result: no call is named', () => {
     expect(S.unansweredCall(TRANSCRIPT)).toBeNull();
@@ -155,16 +169,53 @@ describe('TRACK-NO-KILL-1: the tool call that got no answer', () => {
       'curl --user=tester:fake-value-1 https://example.invalid/x',
       'curl -H "Authorization: Bearer fake-value-1" https://t:fake-value-1@example.invalid/?k=fake-value-1',
       `node ${'a'.repeat(80)}.mjs --password "fake-value-1 and more"`,
+      `curl -d '{"password":"fake-value-1"}' https://example.invalid`,
+      'curl -d "{\\"note\\":\\"a; fake-value-1\\"}" https://example.invalid',
+      'curl https://example.invalid/?a=1&fake-value-1',
+      'login fake-value-1',
+      'mysql -pfake-value-1 db',
+      'sshpass -p fake-value-1 ssh host',
+      '$p = "x"; fake-value-1 | clip',
+      "psql <<'EOF'\nfake-value-1\nEOF",
+      "Set-Content a @'\nfake-value-1\n'@",
     ]) {
       expect(of('Bash', { command: c }), c).toBeTruthy();
       expect(of('Bash', { command: c }), c).not.toContain('fake-v');
     }
-    const long = of('Bash', { command: `echo a\necho ${'word '.repeat(60)}` });
+    const long = of('Bash', { command: 'git status --short\n'.repeat(20) });
     expect(long.length).toBeLessThanOrEqual(100);
     expect(long).not.toContain('\n');
     // A tool without a command: its file, never its other input.
     expect(of('Write', { file_path: 'a.txt', content: 'fake-value-1' })).toBe('a.txt');
     expect(of('mcp__x__login', { password: 'fake-value-1' })).toBe('');
+    expect(of('Grep', { pattern: 'fake-value-1' })).toBe('');
+    expect(of('WebFetch', { url: 'https://t:fake-value-1@example.invalid/fake-value-1?k=fake-value-1' })).toBe('example.invalid');
+  });
+  it.each([
+    ['npm test && \\\n  taskkill //PID 4242 //F', 'npm test && taskkill //PID … //F'],
+    ['git commit -m "x; taskkill y" -- a.js', 'git commit -m …'],
+    ['npm run fake-script', 'npm run …'],
+    ['cd "C:/a b" && node scripts/x.mjs --out=dist --verbose', 'cd … && node … --out=… --verbose'],
+    ['A=1 timeout -k 5 10 npx vitest run a.test.ts', '… timeout -k … npx vitest run …'],
+    ['& "C:\\Windows\\System32\\taskkill.exe" /PID 1', 'taskkill.exe /PID …'],
+    ['Stop-Process -Id 4242 -Force', 'Stop-Process -Id … -Force'],
+    ['./deploy.sh prod', 'deploy.sh …'],
+    ['cli --password test --user git', 'cli --password … --user …'],
+  ])('shows only names of %j', (command, shown) => {
+    expect(S.unansweredCall(use('s', 'Bash', { command }))?.command).toBe(shown);
+  });
+  it('the waited time leaves out the time the machine slept', async () => {
+    const { nameUnanswered } = await import('../../../../plugin/scripts/orchestrator/cli/tracks.mjs');
+    const SG = require('../../../../plugin/scripts/orchestrator/lib/sleepGap');
+    const memory = { sleep_gaps: [{ start: '2026-11-20T03:10:00.000Z', end: '2026-11-20T03:50:00.000Z' }] };
+    const silent: { snapshot?: string; unanswered?: { waited_ms: number } }[] = [{ snapshot: 'f' }, {}];
+    nameUnanswered(silent, {
+      read: () => ({ tool: 'Bash', command: 'x', since: '2026-11-20T03:00:00.000Z' }),
+      slept: (from: number, to: number) => SG.sleptIn(memory, from, to),
+      now: Date.parse('2026-11-20T04:00:00.000Z'),
+    });
+    expect(silent[0].unanswered?.waited_ms).toBe(20 * 60_000);
+    expect(silent[1].unanswered).toBeUndefined();
   });
   it('the snapshot keeps it for the next pulse; a missing file or one without a call gives null', () => {
     const dir = tmp('snap-call-');
@@ -175,7 +226,7 @@ describe('TRACK-NO-KILL-1: the tool call that got no answer', () => {
         dataFolder: dir, transcript: t, processes: () => ({ list: [], note: null }),
         hit: { id, branch: `queue/${id}`, last_activity: '2026-11-20T03:00:00.000Z', silent_ms: 1_800_000 },
       });
-    expect(S.unansweredIn(take('A', transcript))).toEqual({ tool: 'Bash', command: 'taskkill /PID 4242 /F', since: '2026-11-20T03:00:00.000Z' });
+    expect(S.unansweredIn(take('A', transcript))).toEqual({ tool: 'Bash', command: 'taskkill /PID … /F', since: '2026-11-20T03:00:00.000Z' });
     expect(S.unansweredIn(take('B', null))).toBeNull();
     expect(S.unansweredIn(path.join(dir, 'missing.txt'))).toBeNull();
   });
@@ -427,7 +478,7 @@ describe('queue.mjs show writes the snapshot and names it on the SILENT line (ag
     fs.rmSync(snapDir, { recursive: true, force: true });
     fs.writeFileSync(tfile, `${TRANSCRIPT}\n${use('tu9', 'Bash', { command: 'taskkill /PID 4242 --token=FAKE_VALUE_123' }).replace('2026-11-20T03:00:00.000Z', oldIso)}\n`);
     fs.utimesSync(tfile, oldMs / 1000, oldMs / 1000);
-    const named = 'Bash call "taskkill /PID 4242 --token=[redacted]" has no result after 3 h 0 min, may be waiting for a permission dialog';
+    const named = 'Bash call "taskkill /PID … --token=…" has no result after 3 h 0 min, may be waiting for a permission dialog';
     expect(run('show').out).toContain(named);
     const pulse = run('pulse-check', '--session', 'test', '--scratchpad', folder).out;
     expect(pulse.split('\n').find((l) => l.startsWith('SILENT A:'))).toContain(`; ${named}. Next: `);

@@ -636,12 +636,7 @@ export function findSilent(queue, { rows = null } = {}) {
           };
         },
       });
-      // TRACK-NO-KILL-1: the call that got no answer, from the snapshot (its transcript tail is read once per silence).
-      for (const x of silent) {
-        const c = x.snapshot ? SNAP.unansweredIn(x.snapshot) : null;
-        const since = Date.parse(c?.since ?? '');
-        if (Number.isFinite(since)) x.unanswered = { ...c, waited_ms: Math.max(0, now - since - sleptIn(since, now)) };
-      }
+      nameUnanswered(silent, { read: SNAP.unansweredIn, slept: sleptIn, now });
     }
     return silent;
   } catch (e) {
@@ -649,6 +644,18 @@ export function findSilent(queue, { rows = null } = {}) {
     return [];
   }
 }
+/**
+ * TRACK-NO-KILL-1: sets x.unanswered to the call that got no answer, from the snapshot (its transcript tail is read once
+ * per silence), with how long it has waited while the machine was awake. `read` and `slept` are seams for tests.
+ */
+export function nameUnanswered(silent, { read, slept, now }) {
+  for (const x of silent ?? []) {
+    const c = x.snapshot ? read(x.snapshot) : null;
+    const since = Date.parse(c?.since ?? '');
+    if (Number.isFinite(since)) x.unanswered = { ...c, waited_ms: Math.max(0, now - since - slept(since, now)) };
+  }
+}
+
 /**
  * AUD-B5-1: the evidence snapshots of the silent tracks of ONE findSilent call (lib/silentSnapshot.js capture). The
  * machine's process list is read at most once for all of them (each read is a PowerShell call with an 8 s timeout on

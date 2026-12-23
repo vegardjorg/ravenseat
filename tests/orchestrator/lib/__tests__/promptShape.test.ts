@@ -42,6 +42,8 @@ describe('promptShape (DIALOG-1)', () => {
       ['kill -9 4242', 'bash'],
       ['git status; kill -s TERM 4242', 'bash'],
       ['kill -Id 4242', 'powershell'],
+      ['powershell -Command "Get-Process x; Stop-Process -Id 5"', 'bash'],
+      ['bash -lc "sleep 1; taskkill /PID 5"', 'bash'],
     ])('denies %j (%s) with the run stop fix', (command, shell) => {
       const s = shapeOf(command, { ...main, shell });
       expect(s?.kind, command).toBe('process kill by hand');
@@ -49,8 +51,14 @@ describe('promptShape (DIALOG-1)', () => {
       expect(s?.fix).toContain('ravenseat status --runs');
     });
     it('the word in an argument or in quotes is no kill', () => {
-      for (const ok of ["git commit -m 'kill 42' -- a.js", 'grep -n "taskkill" a.js', 'git log --grep=Stop-Process', 'echo skill 4', 'git commit -m "x; taskkill hangs" -- a.js'])
+      for (const ok of ["git commit -m 'kill 42' -- a.js", 'grep -n "taskkill" a.js', 'git log --grep=Stop-Process', 'echo skill 4'])
         expect(shapeOf(ok, main), ok).toBeNull();
+    });
+    it('the wider rule for a track is not read in the main session', () => {
+      for (const c of ['echo 4242 | xargs taskkill /PID', 'cmd //c "taskkill /PID 4242"']) {
+        expect(shapeOf(c, main), c).toBeNull();
+        expect(shapeOf(c)?.fix, c).toContain('its own stop command');
+      }
     });
   });
 
@@ -77,6 +85,31 @@ describe('promptShape (DIALOG-1)', () => {
       ['powershell -NoProfile -ep Bypass Stop-Process -Id 4242', 'bash'],
       ['Get-Process node | ForEach-Object { Stop-Process -Id $_.Id }', 'powershell'],
       ['Set-Location "C:\\work\\"; Stop-Process -Id 4242', 'powershell'],
+      // A line continuation is a space.
+      ['npm test && \\\n  taskkill /PID 4242', 'bash'],
+      ['npm test && \\\r\n  taskkill /PID 4242', 'bash'],
+      ['Get-Process node | `\n  Stop-Process', 'powershell'],
+      ['powershell -NoProfile \\\n -Command "Stop-Process -Id 4242"', 'bash'],
+      // The command word in quotes, after the call operator, as a full path.
+      ['"taskkill" /PID 4242', 'bash'],
+      ["git status; 'taskkill.exe' /PID 4242", 'bash'],
+      ['"/c/Program Files/x/taskkill.exe" //PID 4242', 'bash'],
+      ['C:\\\\Windows\\\\System32\\\\taskkill.exe //PID 4242', 'bash'],
+      ['& "C:\\Windows\\System32\\taskkill.exe" /PID 4242', 'powershell'],
+      ["$r = & 'taskkill' /PID 4242", 'powershell'],
+      ['& C:\\Windows\\System32\\taskkill.exe /PID 4242', 'powershell'],
+      ['"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command "Stop-Process -Id 4242"', 'bash'],
+      ['cmd /c "C:\\Windows\\System32\\taskkill.exe" /PID 4242', 'powershell'],
+      // Through xargs, timeout and env with their options.
+      ['echo 4242 | xargs -n 1 taskkill /PID', 'bash'],
+      ['echo 4242 | xargs -I {} taskkill /PID {}', 'bash'],
+      ['echo 4242 | xargs -i taskkill /PID {}', 'bash'],
+      ['echo 4242 | xargs -r --max-procs 4 taskkill /PID', 'bash'],
+      ['timeout 5 taskkill /PID 4242', 'bash'],
+      ['timeout -k 5 10 taskkill /PID 4242', 'bash'],
+      ['timeout --signal=KILL 5s taskkill /PID 4242', 'bash'],
+      ['env -i A=1 taskkill /PID 4242', 'bash'],
+      ['env -u HOME A=1 taskkill /PID 4242', 'bash'],
     ])('denies %j (%s) with the way around for a track', (command, shell) => {
       const s = shapeOf(command, { shell });
       expect(s?.kind, command).toBe('process kill by hand');
@@ -105,6 +138,20 @@ describe('promptShape (DIALOG-1)', () => {
       ['Get-Help Stop-Process', 'powershell'],
       ['git commit -m "x; kill 4242" -- a.js', 'powershell'],
       ['bash -c "kill 4242"', 'powershell'],
+      ['powershell -File x.ps1', 'bash'],
+      ['powershell -File x.ps1 taskkill', 'bash'],
+      ['powershell -ep Bypass -File x.ps1 "Stop-Process"', 'bash'],
+      ['powershell -EncodedCommand ZmFrZQ==', 'bash'],
+      ['git commit -m "x; taskkill y', 'bash'],
+      ["git commit -m 'x; Stop-Process y", 'powershell'],
+      // A quoted word that is no command word.
+      ['git commit -m \\\n "taskkill" -- a.js', 'bash'],
+      ['A="taskkill" node a.js', 'bash'],
+      ['$x = "taskkill"', 'powershell'],
+      ['"taskkill"', 'powershell'],
+      ['git ls-files | xargs -n 1 grep taskkill', 'bash'],
+      ['timeout 5 grep "taskkill" a.js', 'bash'],
+      ['env -u HOME node a.js taskkill', 'bash'],
     ])('never denies %j (%s)', (command, shell) => {
       expect(shapeOf(command, { shell }), command).toBeNull();
     });

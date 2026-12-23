@@ -255,15 +255,15 @@ const ROWS = Object.freeze([
       protects: 'The same question asked again and again in one session until you stop reading it.',
     }),
   // DIALOG-SHAPE-2 (owner 16.12: "Hidden option + offer if sensitive"). Friction: a command in a dialog-prone shape (a
-  // substitution, a heredoc, a script that writes files, a hand worktree removal, a hand process kill in the main
-  // session, a redirect into a file) is denied with the way around instead of waiting in a permission dialog. Internal,
+  // substitution, a heredoc, a script that writes files, a hand worktree removal, a hand process kill, in an agent
+  // only taskkill and Stop-Process, a redirect into a file) is denied with the way around instead of waiting in a permission dialog. Internal,
   // not in CORE; every deny names this key. No weakens: off only brings Claude Code's own dialog back, no check is lost.
   // The env QUEUE_PROMPT_SHAPE=off still turns the whole hook off. Shown under File and read guards (it also stops
   // file writes by redirect; Command and secret guards is at its cap of 25 rows, Permission prompts holds its seven).
   row('guards.promptShape', 'files', 'onoff', 'Deny dialog-prone command shapes',
     'On (default): a shell command whose shape makes Claude Code open a permission dialog (command substitution, a ' +
-    'heredoc, a script that writes files, a redirect into a file, a hand worktree removal, a hand process kill in the ' +
-    'main session) is denied at once with the way around, so unattended work does not wait for your click. Off: these ' +
+    'heredoc, a script that writes files, a redirect into a file, a hand worktree removal, a hand process kill ' +
+    '(for an agent only taskkill and Stop-Process)) is denied at once with the way around, so unattended work does not wait for your click. Off: these ' +
     'commands go to Claude Code\'s dialog as before.', {
       protects: 'Unattended work standing still in a permission dialog until you come back to answer it.',
     }),

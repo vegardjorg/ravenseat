@@ -71,20 +71,31 @@ const noDialogTarget = (t) => NO_FILE.test(t) || (/(?:^|[\\/])scratchpad[\\/]/i.
 const AT_START = String.raw`(?:^|[;&|(\n])\s*(?:sudo\s+)?`;
 const KILL = new RegExp(String.raw`${AT_START}(?:taskkill(?:\.exe)?\b|stop-process\b|spps\b|kill(?:\s+-\S+)*(?:\s+[A-Za-z]+)?\s+(?:%?\d|\$\w))`, 'i');
 
+/** A quoted program name the track rule reads: a kill or a shell, also as a full path. */
+const RUN_WORD = /^(?:[^\r\n]*[\\/])?((?:taskkill|stop-process|spps|kill|cmd|powershell|pwsh|bash|sh)(?:\.exe)?)$/i;
+
 /**
  * TRACK-NO-KILL-1: the command with every quoted span, escaped sign, comment and PowerShell here-string replaced by q's of
  * the same length, so an offset in the answer is the same place in the command. `ps`: PowerShell quoting (a backtick
- * escapes, a backslash does not).
+ * escapes, a backslash does not). A line continuation becomes spaces, and a quoted program name (RUN_WORD) in a place
+ * where the shell runs it stays readable: in PowerShell only after `&`, since a quoted word alone is text there.
+ * `nested`: the command is an argument the outer shell has taken the quotes off, so its first word is run too.
  */
-function maskText(c, ps) {
+function maskText(c, ps, nested = false) {
   let out = '';
   const esc = ps ? '`' : '\\';
   while (out.length < c.length) {
     const i = out.length;
     const ch = c[i];
     let end = i;
-    if (ch === esc) end = i + 2;
-    else if (ps && ch === '@' && /^@["'][ \t]*\r?\n/.test(c.slice(i, i + 80))) {
+    if (ch === esc) {
+      const nl = /^\r?\n/.exec(c.slice(i + 1, i + 3));
+      if (nl || (!ps && c[i + 1] === esc)) {
+        out += nl ? ' '.repeat(1 + nl[0].length) : '//'; // an escaped backslash is a path separator
+        continue;
+      }
+      end = i + 2;
+    } else if (ps && ch === '@' && /^@["'][ \t]*\r?\n/.test(c.slice(i, i + 80))) {
       const close = c.indexOf(`\n${c[i + 1]}@`, i);
       end = close < 0 ? c.length : close + 3;
     } else if (ch === '#' && (i === 0 || /[\s;&|(]/.test(c[i - 1]))) {
@@ -95,14 +106,25 @@ function maskText(c, ps) {
       end = i + 1;
       while (end < c.length && c[end] !== ch) end += escapes && c[end] === esc ? 2 : 1;
       end += 1;
+      const run = c[end - 1] === ch ? RUN_WORD.exec(c.slice(i + 1, end - 1)) : null;
+      if (run && ((nested && i === 0) || (ps ? /&[ \t]*$/.test(out.slice(-20)) : i === 0 || /[\s;&|({]/.test(c[i - 1])))) {
+        const before = end - 1 - i - run[1].length; // the open quote and the path
+        out += `${before > 1 ? `${'q'.repeat(before - 1)}/` : ' '}${run[1]} `;
+        continue;
+      }
     }
     out += end > i ? 'q'.repeat(Math.min(end, c.length) - i) : ch;
   }
   return out;
 }
 
+// The options of xargs, timeout and env, each word with one reading (gate-40): an option that takes a value takes the
+// next word too, unless that word is a program this rule reads (`xargs -i taskkill`: the patterns ignore case).
+const PROGRAM = String.raw`(?:taskkill|stop-process|spps|cmd|powershell|pwsh|bash|sh)(?:\.exe)?(?:\s|$)`;
+const VALUE = String.raw`(?:[InPLdEaskuC]|-(?:max-(?:args|procs|lines|chars)|delimiter|arg-file|kill-after|signal|unset|chdir))\s+(?!${PROGRAM})[^\s;&|-]`;
+const OPTIONS = String.raw`(?:\s+-(?:${VALUE}[^\s;&|]*|(?!${VALUE})[^\s;&|]+))*`;
 // The place a command starts for a track's kill: also after `{`, a shell word (then, do), a wrapper or `NAME=value`.
-const RUNS = String.raw`(?:^|[;&|({\n])\s*(?:(?:then|do|else|if|while|!|sudo|exec|command|nohup|time|env|timeout\s+\S+|xargs(?:\s+-\S+)*|\$\w+\s*=|[A-Za-z_]\w*=\S*)\s+)*(?:[^\s;&|(){}]*[\\/])?`;
+const RUNS = String.raw`(?:^|[;&|({\n])\s*(?:(?:then|do|else|if|while|!|sudo|exec|command|nohup|time|(?:env|xargs)${OPTIONS}|timeout${OPTIONS}\s+[^\s;&|-][^\s;&|]*|\$\w+\s*=|[A-Za-z_]\w*=\S*)\s+)*(?:[^\s;&|(){}]*[\\/])?`;
 const TRACK_KILL = new RegExp(String.raw`${RUNS}(?:taskkill(?:\.exe)?|stop-process|spps)(?![\w.=/\\-])`, 'i');
 // In PowerShell `kill` is an alias of Stop-Process and opens the same dialog.
 const TRACK_KILL_PS = new RegExp(String.raw`${RUNS}(?:taskkill(?:\.exe)?|stop-process|spps|kill)(?![\w.=/\\-])`, 'i');
@@ -112,9 +134,11 @@ const SHELL_CALL = new RegExp(String.raw`${RUNS}(cmd|powershell|pwsh|bash|sh)(?:
  * TRACK-NO-KILL-1: true when the line runs taskkill, Stop-Process or spps, itself or in the script it gives another shell
  * (`powershell -Command "Stop-Process -Id 1"`, `cmd /c taskkill`). The words in quotes, a commit message or a search are
  * text. `kill` counts in PowerShell only (there it is Stop-Process); a POSIX `kill <pid>` is allowed.
+ * Friction relief, no hard border. Known limits: `Start-Process taskkill`, `powershell -EncodedCommand`, and a program
+ * name built from parts or a variable; those reach Claude Code's own dialog as before.
  */
-function runsTaskkill(c, ps) {
-  const m = maskText(c, ps);
+function runsTaskkill(c, ps, nested = false) {
+  const m = maskText(c, ps, nested);
   if ((ps ? TRACK_KILL_PS : TRACK_KILL).test(m)) return true;
   for (const call of m.matchAll(SHELL_CALL)) {
     const args = call[2];
@@ -127,8 +151,10 @@ function runsTaskkill(c, ps) {
     if (!flag) continue;
     const end = call.index + call[0].length;
     const script = c.slice(end - args.length + flag.index + flag[0].length, end).trim();
-    // cmd reads a backslash as a plain sign, as PowerShell does.
-    if (runsTaskkill(script.replace(/^(["'])([\s\S]*)\1$/, '$2'), inPs || /^cmd/i.test(call[1]))) return true;
+    const inner = script.replace(/^(["'])([\s\S]*)\1$/, '$2');
+    // cmd reads a backslash as a plain sign, as PowerShell does, and runs a quoted first word.
+    const inCmd = /^cmd/i.test(call[1]);
+    if (runsTaskkill(inner, inPs || inCmd, inCmd || inner === script)) return true;
   }
   return false;
 }
@@ -211,7 +237,8 @@ const SHAPES = [
     kind: 'process kill by hand',
     shells: ['bash', 'powershell'],
     mainOnly: true,
-    test: (c, u, uq = withoutQuoted(u)) => KILL.test(uq),
+    // Double-quoted text counts here (`bash -lc "sleep 1; taskkill /PID 5"`), so a commit message may be denied too.
+    test: (c, u) => KILL.test(u),
     fix: 'stop a run with `ravenseat run stop <run-id>` (`ravenseat status --runs` lists them); it ends only that run\'s own process tree',
   },
   {

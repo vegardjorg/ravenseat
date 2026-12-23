@@ -1253,7 +1253,7 @@
           ]
         },
         "promptShape": {
-          "description": "Deny dialog-prone command shapes. On (default): a shell command whose shape makes Claude Code open a permission dialog (command substitution, a heredoc, a script that writes files, a redirect into a file, a hand worktree removal, a hand process kill in the main session) is denied at once with the way around, so unattended work does not wait for your click. Off: these commands go to Claude Code's dialog as before.",
+          "description": "Deny dialog-prone command shapes. On (default): a shell command whose shape makes Claude Code open a permission dialog (command substitution, a heredoc, a script that writes files, a redirect into a file, a hand worktree removal, a hand process kill (for an agent only taskkill and Stop-Process)) is denied at once with the way around, so unattended work does not wait for your click. Off: these commands go to Claude Code's dialog as before.",
           "default": true,
           "type": "boolean"
         },
