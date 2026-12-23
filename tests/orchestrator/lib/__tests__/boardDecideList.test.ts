@@ -1,3 +1,4 @@
+/* e2e-ok: the list, the open card, the focus and the drafts are followed through real redraws of the whole board */
 /**
  * @vitest-environment jsdom
  */

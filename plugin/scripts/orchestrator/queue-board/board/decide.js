@@ -549,8 +549,10 @@ const DOUBLE_CLICK_MS = 600;
 
 /** The current decision on screen: its card, or its row when only the list is shown. */
 function decideTarget() {
-  const key = CSS.escape(t.decide.focusKey ?? '');
-  return main.querySelector(`.decide-card[data-key="${key}"]`) ?? main.querySelector(`.decide-inbox-row[data-row="${key}"]`);
+  const key = t.decide.focusKey ?? '';
+  return (
+    main.querySelector(`.decide-card[data-key="${CSS.escape(key)}"]`) ?? main.querySelector(`.decide-inbox-row[data-row="${CSS.escape(key)}"]`)
+  );
 }
 
 /** The filter tab in use: back to All when its last item was answered. */
