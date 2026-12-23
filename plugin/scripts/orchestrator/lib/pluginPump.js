@@ -409,7 +409,7 @@ function runBatch(watcher, batch, via, { root, env = process.env, run = runProgr
     argv: watcher.cmd,
     input: `${JSON.stringify(batch)}\n`,
     cwd: root,
-    env: { ...env, RAVENSEAT_HOOK_EVENT: 'events', [PE.CHAIN_ENV]: PE.nextChain(via, watcher.name) },
+    env: { ...UH.chainEnv({ plugin: watcher.name }, env, root), RAVENSEAT_HOOK_EVENT: 'events', [PE.CHAIN_ENV]: PE.nextChain(via, watcher.name) },
     timeoutMs: watcher.timeoutSec * 1000,
     onStop,
   });

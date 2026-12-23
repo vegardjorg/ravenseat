@@ -24,6 +24,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const HC = require('../../lib/hookCatalog.js');
 const UH = require('../../lib/userHooks.js');
+const { isWatch } = require('../../lib/pluginEvents.js');
 
 /** The refusal in demo mode (the same words as lib/demoMode.js for settings). */
 export const DEMO_REFUSAL = 'Not in demo mode: hooks change your project\'s queue.config.json, so they are off on the demo board.';
@@ -120,10 +121,11 @@ export function shownCmd(cmd) {
   return oneLine(cut).slice(0, 300);
 }
 
-/** True when a config entry runs this script (the same rule as hookCatalog: "./" and backslashes count as the same). */
-function runsScript(entry, rel) {
-  return isObject(entry) && Array.isArray(entry.cmd) && entry.cmd.some((a) => typeof a === 'string' && a.replace(/\\/g, '/').replace(/^\.\//, '') === rel);
-}
+/** The newest of some lastRuns rows, or null. */
+const newest = (rows) => rows.filter(Boolean).reduce((a, b) => (a && (a.time ?? '') >= (b.time ?? '') ? a : b), null);
+
+/** The event a run is logged under: every batch of watched events is `events` (lib/pluginPump.js). */
+const loggedAs = (event) => (isWatch(event) ? 'events' : event);
 
 /**
  * The panel's data.
@@ -143,20 +145,18 @@ export function hooksList({ root, configFile, folder, env = process.env, sampleD
   }
   const hooks = isObject(cfg) && isObject(cfg.hooks) ? cfg.hooks : {};
   const runs = lastRuns(readLogTail(path.join(folder, UH.LOG_FILE)));
-  const sampleRels = new Set(HC.SAMPLES.map((s) => HC.scriptRel(s.name)));
+  const sampleTests = new Map(HC.SAMPLES.map((s) => [s.name, HC.runsSample(root, s.name)]));
   const samples = HC.SAMPLES.map((s) => {
     const rel = HC.scriptRel(s.name);
+    const runsIt = sampleTests.get(s.name);
     // FIX-HOOKS-SAMPLES-1 (external review M2): a multi-event sample (notify-sound, the team syncs) is wired on each of
     // its events; it is on when any of them runs it, and its last run is the newest over all of them.
     const events = Array.isArray(s.events) && s.events.length ? [...s.events] : [s.event];
-    const entries = events.flatMap((ev) => (Array.isArray(hooks[ev]) ? hooks[ev] : []).filter((e) => runsScript(e, rel)).map((e) => ({ ev, e })));
+    const entries = events.flatMap((ev) => (Array.isArray(hooks[ev]) ? hooks[ev] : []).filter(runsIt).map((e) => ({ ev, e })));
     const shipped = readText(path.join(sampleDir, s.file));
     const copy = readText(path.join(root, ...rel.split('/')));
     const hook = UH.hookName(['node', rel]);
-    const last = events
-      .map((ev) => runs.get(`${ev} ${hook}`) ?? null)
-      .filter(Boolean)
-      .reduce((a, b) => (a && (a.time ?? '') >= (b.time ?? '') ? a : b), null);
+    const last = newest(events.map((ev) => runs.get(`${ev} ${hook}`)));
     return {
       name: s.name,
       event: s.event,
@@ -178,10 +178,10 @@ export function hooksList({ root, configFile, folder, env = process.env, sampleD
     if (!Array.isArray(list)) continue;
     for (const e of list) {
       if (!isObject(e) || !Array.isArray(e.cmd) || !e.cmd.length) continue;
-      if ([...sampleRels].some((rel) => runsScript(e, rel))) continue;
+      if ([...sampleTests.values()].some((runsIt) => runsIt(e))) continue;
       const cmd = e.cmd.map((a) => String(a));
       const name = UH.entryName({ ...e, cmd });
-      own.push({ event, name, cmd: shownCmd(cmd), required: e.required === true, last: runs.get(`${event} ${name}`) ?? null });
+      own.push({ event, name, cmd: shownCmd(cmd), required: e.required === true, last: runs.get(`${loggedAs(event)} ${name}`) ?? null });
     }
   }
   return { ok: true, samples, own, configError };

@@ -355,6 +355,18 @@ function eventsOn(hooks, runs) {
   return isObject(hooks) ? Object.keys(hooks).filter((ev) => Array.isArray(hooks[ev]) && hooks[ev].some(runs)) : [];
 }
 
+const powerWords = (may) => require('./userHookPowers.js').MAY_WORDS.filter((w) => Array.isArray(may) && may.includes(w));
+
+/** Every power an entry that `runs` accepts has. One on a watched event has none (lib/userHooks.js). */
+function powersOn(hooks, runs) {
+  return powerWords(
+    eventsOn(hooks, runs)
+      .filter((ev) => !isWatch(ev))
+      .flatMap((ev) => hooks[ev].filter(runs))
+      .flatMap((e) => (Array.isArray(e.may) ? e.may : [])),
+  );
+}
+
 /** The plugin folders of a project; a sample's name is taken. */
 function readPlugins(root) {
   return PM.readPlugins(root, { taken: SAMPLES.map((s) => s.name) });
@@ -362,15 +374,18 @@ function readPlugins(root) {
 
 /**
  * What is installed in a project: every plugin folder, and every sample that is turned on or copied.
- * @param {{ root: string, hooks?: object, env?: object }} o hooks: the config's hooks object
+ * @param {{ root: string, hooks?: object, records?: object, env?: object }} o hooks and records: the config's `hooks` and
+ *   `plugins` objects
  * @returns {{ plugins: object[], problems: { folder: string, line: string, missing: boolean }[] }} plugin: the fields of
- *   pluginManifest.checkManifest plus source ('folder' or 'sample'), on, missingEnv and paused. on: the events it is turned on for; missingEnv: the names of the required env variables that are not set (never a value);
- *   paused: why the reader stopped sending it watched events, else null
+ *   pluginManifest.checkManifest plus source ('folder' or 'sample'), on, missingEnv, paused, may and stored. on: the events it
+ *   is turned on for; missingEnv: the names of the required env variables that are not set (never a value); paused: why the
+ *   reader stopped sending it watched events, else null; may: the powers it has; stored: the ones kept for it while it is off
  */
-function installedPlugins({ root, hooks = {}, env = process.env }) {
+function installedPlugins({ root, hooks = {}, records = {}, env = process.env }) {
   const row = (p, source, runs) => {
     const on = eventsOn(hooks, runs);
-    return { ...p, source, on, missingEnv: missingEnv(p, env), paused: on.some(isWatch) ? pausedWhy(root, p.name) : null };
+    const stored = !on.length && source === 'folder' && isObject(records) && Object.hasOwn(records, p.name) ? powerWords(records[p.name]?.may) : [];
+    return { ...p, source, on, missingEnv: missingEnv(p, env), paused: on.some(isWatch) ? pausedWhy(root, p.name) : null, may: powersOn(hooks, runs), stored };
   };
   const read = readPlugins(root);
   const samples = SAMPLES.map((s) => row(PM.checkManifest(sampleManifest(s)).plugin, 'sample', runsSample(root, s.name))).filter(
@@ -424,16 +439,20 @@ function stopLines(p) {
 
 /**
  * What the user has to know about a plugin, one line each: the steps it can stop (a plugin folder only: the samples' own
- * code is known), unset env names, powers it asks for, parts that need a newer Ravenseat.
+ * code is known), unset env names, the powers it has, the ones it asks for and does not have, parts that need a newer
+ * Ravenseat.
  */
 function noticeLines(p) {
   const { MAY_WORDS } = require('./userHookPowers.js');
   const newer = [...p.unknownNeeds, ...p.laterEvents.map((e) => `event ${e}`), ...p.wants.filter((w) => !MAY_WORDS.includes(w.power)).map((w) => `power ${w.power}`)];
   if (p.boardParts) newer.push('board parts');
-  const asks = p.wants.map((w) => (w.why ? `${w.power} (${w.why})` : w.power));
+  const [has, stored] = [p.may ?? [], p.stored ?? []];
+  const asks = p.wants.filter((w) => ![...has, ...stored].includes(w.power)).map((w) => (w.why ? `${w.power} (${w.why})` : w.power));
   const lines = p.source === 'sample' ? [] : stopLines(p);
   if (p.paused) lines.push(`Paused, gets no events: ${p.paused}. Start it again with: ravenseat plugins enable ${p.name}`);
   if (p.missingEnv.length) lines.push(`Not set in your environment: ${p.missingEnv.join(', ')}`);
+  if (has.length) lines.push(`Has these powers, from you: ${has.join(', ')}.`);
+  if (stored.length) lines.push(`Gets these powers back when you turn it on, if its files are as they were added: ${stored.join(', ')}.`);
   if (asks.length) lines.push(`Asks for: ${asks.join(', ')}. The plugin cannot turn that on; only you can, with "may" on its entry in queue.config.json.`);
   if (newer.length) lines.push(`Needs a newer Ravenseat (not used by this one): ${newer.join(', ')}`);
   return lines;
@@ -525,6 +544,15 @@ function unknownName(name, plugins, near = null) {
   return { code: 2, lines: [`Unknown sample "${name}".${near ? ` Did you mean ${near}?` : ''} The samples:`, ...catalogLines(), ...own] };
 }
 
+/** The powers after the write: the caller's `write` may have given back stored ones (lib/pluginFetch.js switchWriter). */
+function powersNow(configFile, before, runs) {
+  try {
+    return powersOn(readConfigText(configFile).obj.hooks, runs);
+  } catch {
+    return powersOn(before.hooks, runs); // error-ignored: the write itself went well, so this is a file that is being saved again
+  }
+}
+
 /** `enable` for a plugin folder: wires its script on its events. Nothing is copied and nothing runs. */
 function enablePlugin(name, { root, configFile, block, write, after }) {
   const { plugins, problems } = readPlugins(root);
@@ -553,7 +581,7 @@ function enablePlugin(name, { root, configFile, block, write, after }) {
   const byHand = eventsOn(cfg.obj.hooks, (e) => runs(e) && !writtenByEnable(e, name));
   const kept = byHand.filter((ev) => !p.events.includes(ev) && !p.laterEvents.includes(ev));
   lines.push(...kept.map((ev) => `hooks.${ev} keeps the entry you wrote, so ${name} still runs there: the plugin's file does not name that event.`));
-  lines.push(...noticeLines({ ...p, on: byHand, missingEnv: missingEnv(p, process.env) }));
+  lines.push(...noticeLines({ ...p, on: byHand, missingEnv: missingEnv(p, process.env), may: powersNow(configFile, cfg.obj, runs) }));
   if (watches)
     lines.push(
       'It gets every new event it watches from now on, in batches. Nothing older is sent.',

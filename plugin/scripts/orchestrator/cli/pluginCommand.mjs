@@ -42,7 +42,7 @@ function runCommand(plugin, command, args, { root, env, err, start }) {
   }
   const [program, , ...own] = command.run;
   const script = path.join(root, ...PM.PLUGIN_DIR.split('/'), plugin.name, ...command.script.split('/'));
-  const r = start(program, [script, ...own, ...args], { stdio: 'inherit', env: require('../lib/userHooks.js').chainEnv({ plugin: plugin.name }, env) });
+  const r = start(program, [script, ...own, ...args], { stdio: 'inherit', env: require('../lib/userHooks.js').chainEnv({ plugin: plugin.name }, env, root) });
   if (r.error) {
     err(`${at}: could not start ${program} (${r.error.code ?? r.error.message}). Is it installed and on your PATH?`);
     return 1;

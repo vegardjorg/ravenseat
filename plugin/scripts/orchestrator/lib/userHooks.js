@@ -229,9 +229,17 @@ function readEntries(cfg) {
   return { hooks, watched, errors };
 }
 
-/** The env of what an entry runs: a plugin's gets the chain, so no plugin is later sent what it caused (lib/pluginEvents.js). */
-function chainEnv(entry, env = process.env) {
-  return entry?.plugin ? { ...env, [PE.CHAIN_ENV]: PE.nextChain(env[PE.CHAIN_ENV], entry.plugin) } : env;
+/** The env variable with the full path of the plugin's own folder. */
+const DIR_ENV = 'RAVENSEAT_PLUGIN_DIR';
+
+/**
+ * The env of what an entry runs: a plugin's gets the chain, so no plugin is later sent what it caused (lib/pluginEvents.js),
+ * and, with root (the project's), its folder in DIR_ENV. The folder of a plugin that started this is never passed on.
+ */
+function chainEnv(entry, env = process.env, root = null) {
+  const { [DIR_ENV]: outer, ...rest } = env;
+  if (!entry?.plugin) return outer === undefined ? env : rest;
+  return { ...rest, [PE.CHAIN_ENV]: PE.nextChain(env[PE.CHAIN_ENV], entry.plugin), ...(root ? { [DIR_ENV]: path.join(path.resolve(root), '.ravenseat', 'hooks', entry.plugin) } : {}) };
 }
 
 /** A note as it is shown: redacted, control characters as spaces, at most NOTE_MAX characters. */
@@ -285,7 +293,7 @@ function runHook(event, payload, { entry, root, run = null, env = process.env })
     const r = (run ?? require('./doneCheck.js').runDoneWhen)({
       argv: entry.cmd,
       input: `${JSON.stringify(payload)}\n`,
-      env: { ...chainEnv(entry, env), RAVENSEAT_HOOK_EVENT: event },
+      env: { ...chainEnv(entry, env, root), RAVENSEAT_HOOK_EVENT: event },
       cwd: root,
       timeoutSec: entry.timeoutSec ?? DEFAULT_TIMEOUT_SEC,
       tailLines: 20,
@@ -581,6 +589,7 @@ module.exports = {
   scriptArg,
   readHooks,
   readWatchers,
+  DIR_ENV,
   chainEnv,
   cleanNote,
   parseAnswer,

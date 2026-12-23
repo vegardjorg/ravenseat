@@ -263,7 +263,7 @@ export function hooksMain(args, { cfg, root, queue = null, out = (l) => console.
     if (!set.length) out('No user hooks set (hooks in queue.config.json). The contract: plugin/docs/queue/user-hooks.md.');
     for (const [event, list] of set)
       for (const h of list) out(`${event}: ${h.cmd.join(' ')} (timeout ${h.timeoutSec} s${UH.ASYNC_EVENTS.includes(event) ? ', async' : ''})`);
-    const { plugins, problems } = HC.installedPlugins({ root, hooks: cfg.hooks, env });
+    const { plugins, problems } = HC.installedPlugins({ root, hooks: cfg.hooks, records: cfg.plugins, env });
     if (plugins.length) out('Installed plugins:');
     for (const x of plugins) for (const l of pluginLines(x, cfg.plugins?.[x.name])) out(l);
     for (const x of problems) out(`PLUGIN: ${x.line}`);

@@ -14,7 +14,8 @@ no change.
 ## Commands
 
 - `ravenseat plugins` lists the hooks that are set and the installed plugins: title, version, events, on or off, and the
-  names of required environment variables that are not set. A value is never printed.
+  names of required environment variables that are not set. A value is never printed. It names the powers a plugin has, and
+  the ones it asks for and does not have.
 - `ravenseat plugins add <link or folder>` shows a plugin and asks once if you trust it. See
   [Add a plugin](#add-a-plugin).
 - `ravenseat plugins update <name>` fetches the newest version, shows the changed files and the diff, and asks. It keeps
@@ -66,8 +67,8 @@ holds the commit, and the dialog says that it may come from a fork when it does 
 
 **Folders.** `.git` and private files are left out, and the private ones are named when the plugin is added or updated:
 `.env` files (`.env`, `.env.local`, `.envrc`, `prod.env`), keys (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`,
-`id_rsa` and the like), `.npmrc`, `.netrc`, `.pypirc`, `.yarnrc`, `.yarnrc.yml`, `.pnpmfile.cjs`, `secrets.json` and
-`credentials.json`.
+`id_rsa` and the like), `.npmrc`, `.netrc`, `.git-credentials`, `.pgpass`, `.pypirc`, `.yarnrc`, `.yarnrc.yml`,
+`.pnpmfile.cjs`, `secrets.json` and `credentials.json`.
 
 **Limits.** A plugin has at most 500 files and 10 MB, its `ravenseat-plugin.json` at most 64 KB, and the whole repository
 at most 20 MB packed and 100 MB unpacked. It is refused, with nothing written, when a path leads outside the folder, when
@@ -121,6 +122,9 @@ A plugin can also add commands of its own: see [Plugin commands](#plugin-command
 | `board` | no | Reserved: `{ "panels": [], "pages": [] }`. Parts here are never run by this version. |
 
 Unknown fields are ignored.
+
+**The environment** of the script is yours, plus `RAVENSEAT_PLUGIN_DIR`: the full path of the plugin's own folder. Use it to
+find the plugin's other files, since the working folder is the project's. `RAVENSEAT_HOOK_EVENT` is the event's name.
 
 ## Events
 

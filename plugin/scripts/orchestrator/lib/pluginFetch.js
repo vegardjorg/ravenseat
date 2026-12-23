@@ -411,9 +411,10 @@ function filesFromArchive(gz, { commit, dir }, limits) {
 const ENV_FILE = /^\.env(rc$|[^a-z]|$)|\.env$/i;
 /**
  * A key or a file with passwords, by its name: the pattern of lib/ownedFilesAdd.js TRACK_SECRET_FILE, less its .env part
- * (ENV_FILE takes more). It is not exported there; pluginFetch.test.ts holds the two together.
+ * (ENV_FILE takes more), and with the password files of git and PostgreSQL. It is not exported there; pluginFetch.test.ts
+ * holds the two together.
  */
-const KEY_FILE = /^([^/]+\.(pem|key|p12|pfx|jks|keystore)|id_(rsa|dsa|ecdsa|ed25519)[^/]*|\.npmrc|\.netrc|\.pypirc|\.yarnrc(\.yml)?|\.pnpmfile\.cjs|secrets\.json|credentials\.json)$/i;
+const KEY_FILE = /^([^/]+\.(pem|key|p12|pfx|jks|keystore)|id_(rsa|dsa|ecdsa|ed25519)[^/]*|\.npmrc|\.netrc|\.pypirc|\.git-credentials|\.pgpass|\.yarnrc(\.yml)?|\.pnpmfile\.cjs|secrets\.json|credentials\.json)$/i;
 
 /** True for a path that holds private values, by a name in it. */
 const isPrivate = (rel) => rel.split('/').some((p) => ENV_FILE.test(p)) || KEY_FILE.test(path.posix.basename(rel));
@@ -888,6 +889,7 @@ const addPlugin = step(async (l, { on, may = [] }, { root, configFile, io = {} }
  *   ({ version, commit })
  */
 const planUpdate = step(async (name, { root, configFile, io = {} }) => {
+  if (HC.sampleFor(name)) refuse(`${name} is a sample that ships with Ravenseat, so a new version comes with Ravenseat itself`);
   const { obj } = readConfig(configFile);
   checkName(name, root, obj);
   const record = recordOf(obj, name);
