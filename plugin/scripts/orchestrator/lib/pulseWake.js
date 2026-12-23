@@ -12,7 +12,12 @@
 //          noAgent: cli/tracks.mjs findWithoutAgent, silent: findSilent }
 // setup: lib/stuckSweep.js setupFrom (runQuietMin, and on.stuckRun: off = no STUCK item).
 //
-// Used by: cli/wait.mjs. Tested in: lib/__tests__/pulseWake.test.ts, __tests__/waitModeFlow.test.ts.
+// WAKE-ONCE-1: also what makes one delivery one wake-up: receiveEnds (the waiter sees a receive run end within its 2 s
+// poll), wakeKey and actedLines (what `wait --pulse-step`, the acting half, says once) and receiveNote (the line a track's
+// report gets while its receive runs).
+//
+// Used by: cli/wait.mjs, cli/pulseCheck.mjs, cli/pulse/collect.mjs, hook-context.mjs.
+// Tested in: lib/__tests__/pulseWake.test.ts, __tests__/waitModeFlow.test.ts.
 // =============================================================
 
 'use strict';
@@ -59,6 +64,72 @@ function busyFrom(runs = [], claims = []) {
   return busy;
 }
 
+// ---- WAKE-ONCE-1: one wake-up per delivery ---------------------------------------------------------------------------
+
+const RECEIVE_META = /^(receive-[a-z0-9]+)\.json$/;
+
+/**
+ * The receive runs that ended since the last look, for the waiter's 2 s poll. `names` are the file names in the runs
+ * folder, `known` the Map(run id -> ended) of the last look (null on the first: what has ended by then is old news,
+ * except `open`, the runs of an automatic receive nobody has ended yet). `stateOf(id)` is lib/waitMode.js runState and is
+ * asked only for a run with no result file, so a run that died without one counts as ended too. Returns { known, ended }.
+ */
+function receiveEnds(names, known, stateOf, { open = [] } = {}) {
+  const files = new Set(names ?? []);
+  const unread = new Set(open);
+  const next = new Map();
+  const ended = [];
+  for (const n of files) {
+    const id = RECEIVE_META.exec(n)?.[1];
+    if (!id) continue;
+    const over = known?.get(id) || files.has(`${id}.done.json`) || !stateOf(id)?.running;
+    next.set(id, Boolean(over));
+    if (over && (known ? !known.get(id) : unread.has(id))) ended.push(id);
+  }
+  return { known: next, ended };
+}
+
+/** A repeated line of the event pulse as lib/pulseSaid.js `once` takes it: the line without its ages is what is compared. */
+function wakeKey(line) {
+  const s = String(line ?? '');
+  return { key: `wake ${s.split(': ')[0]}`, sig: s.replace(/\d+(?:\.\d+)?\s*(?:ms|s|sec|min|h|d)\b/g, '#'), kind: 'wake' };
+}
+
+const ACTED = /^(?:AUTO RECEIVE \S+: (?:receive started|the receive could not)|AUTO DEFER |FIXED |AUTO (?:BATCH|MERGE) started|AUTO-PARK |AUTO-CONTINUE (?!WAITS)|AUTO SKIP )/;
+/** The display lines that name something a step did now (each comes once), not the ones a pulse repeats every time. */
+const actedLines = (lines) => (lines ?? []).filter((l) => ACTED.test(String(l)));
+
+/** How long after a track's end its stop-hook start counts as on its way (its child reads the queue and git first). */
+const STOP_START_MS = 2 * 60_000;
+
+/**
+ * A report's RESULT line, also after a result tag. No part of it crosses a line end (`.` stops at each character `^` takes
+ * as one, a class such as [^\w\n] does not), so each line is read once and a long message takes linear time in the hook.
+ */
+const DONE_LINE = /^(?:(?!\w).)*(?:result>[ \t]*)?RESULT[ \t]+status=DONE\b.*?\bbranch=([^\s<]+)/gm;
+
+/**
+ * The line the session gets with a track's report while the stop hook's receive of that task runs, or null: the message
+ * holds a RESULT line with status=DONE for a task in the queue, and a live receive run names it, or its start log
+ * (hook-time.mjs startAutoReceive, `starts`: [{ id, at, text }]) is new and still empty or says the receive started.
+ * It is only ever added to the message; the message itself is never held back.
+ */
+function receiveNote({ prompt = '', tasks = [], runs = [], starts = [], now = Date.now(), cli = 'ravenseat' } = {}) {
+  const ids = [];
+  for (const m of String(prompt).matchAll(DONE_LINE)) {
+    const o = (tasks ?? []).find((t) => t?.id && (t.branch ?? `queue/${t.id}`) === m[1]);
+    if (!o || ids.includes(o.id)) continue;
+    const live = inflightReceives([{ id: o.id }], runs).receiving.length > 0;
+    const starting = (starts ?? []).some((s) => s.id === o.id && now - s.at < STOP_START_MS && (!String(s.text ?? '').trim() || /: receive started /.test(s.text)));
+    if (live || starting) ids.push(o.id);
+  }
+  if (!ids.length) return null;
+  return (
+    `The receive of ${ids.join(', ')} runs already: do not start your own. ${cli} wait --pulse wakes you ` +
+    `with its result (the reviewers to start, or the error); start it in the background if none runs. No result: ${cli} receive ${ids[0]} by hand.`
+  );
+}
+
 /** The pulse items in `facts` ({ keys, fresh }): `keys` all current ones, `fresh` the items whose key is not in `seen`. */
 function pulseWake(facts = {}, { seen = [], cli = 'ravenseat', scratch = null, setup = null } = {}) {
   const L = require('./queueLogic.js');
@@ -103,4 +174,4 @@ function pulseWake(facts = {}, { seen = [], cli = 'ravenseat', scratch = null, s
   return { keys: items.map((x) => x.key), fresh: items.filter((x) => !known.has(x.key)) };
 }
 
-module.exports = { REVIEWERS_GRACE_MIN, busyFrom, inflightReceives, pulseWake };
+module.exports = { REVIEWERS_GRACE_MIN, actedLines, busyFrom, inflightReceives, pulseWake, receiveEnds, receiveNote, wakeKey };

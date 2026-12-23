@@ -503,6 +503,79 @@ export function fixRouteItems(queue, facts = {}) {
   return out;
 }
 
+/** The last sentence of a round question (lib/doneCheck.js capQuestion): the keys of the findings it asks about. */
+const ASKED_ABOUT = 'Findings in this question: ';
+
+/**
+ * The open, registered owner questions of a task (what it waits on, and what its track registered): { id, text, words }.
+ * `words` is what a question names: its last sentence when that lists the findings (a finding quoted before it may
+ * mention another key), else its whole text and context.
+ */
+function openQuestionsOf(o, queue, wait) {
+  const done = new Set(queue.resolved ?? []);
+  const own = Object.entries(queue.question ?? {}).filter(([, q]) => q?.track === o.id).map(([id]) => id);
+  return [...new Set([...(wait?.ids ?? []), ...own])]
+    .filter((id) => queue.question?.[id] && !done.has(id))
+    .map((id) => {
+      const q = queue.question[id];
+      const text = String(q.text ?? '');
+      const at = text.lastIndexOf(ASKED_ABOUT);
+      const said = at < 0 ? `${text} ${q.context ?? ''}` : text.slice(at + ASKED_ABOUT.length);
+      return { id, text, words: new Set(said.split(/[\s,;()[\]"'`]+/).map((w) => w.replace(/[.:?!]+$/, ''))) };
+    });
+}
+
+/**
+ * WAKE-ONCE-1: the lines that only wait on the owner, for lib/pulseSaid.js (`once`): said once, and again when the item
+ * changes. Only when an open owner question for the item is registered. Without one nobody has asked the owner, so the
+ * line is the session's own next step and is said on every pulse:
+ *   OWNER CALL  the questions name every open finding that needs the owner (lib/errorRoute.js ownerCalls), by its key
+ *   WIRING      the questions name every open item, by its id or its file; which path it targets decides nothing
+ *   JAMMED      everything the holder waits on the owner for is a registered question
+ * The signature is the item itself, not the line: how many tasks a holder blocks changes without news for the owner.
+ * `label` (the task and its question ids) is what the Unchanged line names.
+ * @returns {Map<string, { key: string, sig: string, kind: 'owner', label: string }>}
+ */
+export function ownerOnlyLines(queue, lines) {
+  const out = new Map();
+  try {
+    const ER = require('./lib/errorRoute.js');
+    const WI = require('./lib/wiringItems.js');
+    const waitOf = require('./lib/autoUnblock.js').ownerWaitOf;
+    const byId = new Map((queue?.tasks ?? []).map((o) => [o.id, o]));
+    for (const line of lines ?? []) {
+      const m = /^(WIRING|JAMMED|OWNER CALL) (\S+): /.exec(String(line));
+      const o = m ? byId.get(m[2]) : null;
+      if (!o) continue;
+      const wait = waitOf(o, queue);
+      const open = openQuestionsOf(o, queue, wait);
+      let asked = [];
+      let item;
+      if (m[1] === 'JAMMED') {
+        // A wait with no question id (a block nothing is registered on, or a track question left out) is not asked yet.
+        const unasked = !wait || wait.why.some((w) => /^(?:owner|track) question$/.test(w)) || Number(L.openBlockOf(o)?.unfilled) > 0;
+        const waits = open.filter((q) => wait?.ids.includes(q.id));
+        if (!unasked && waits.length === wait.ids.length) asked = waits;
+        item = [o.status, wait?.why];
+      } else {
+        const call = m[1] === 'OWNER CALL';
+        const names = call ? ER.ownerCalls(o).map((x) => [x.key ?? x.code]) : WI.openItems(o).map((x) => [x.id, x.file]);
+        const namedBy = (q) => names.filter((n) => n.some((w) => w && q.words.has(String(w))));
+        if (names.length && names.every((n) => open.some((q) => namedBy(q).includes(n)))) asked = open.filter((q) => namedBy(q).length);
+        item = call
+          ? (o.review_items ?? []).filter((x) => x?.status === 'open').map((x) => [x.key, x.sha, x.severity, x.class, x.text])
+          : [WI.openItems(o).map((x) => [x.id, x.file, x.text]), o.status];
+      }
+      if (!asked.length) continue;
+      const sig = JSON.stringify([item, asked.map((q) => [q.id, q.text])]);
+      out.set(line, { key: `owner ${m[1]} ${o.id}`, sig, kind: 'owner', label: `${o.id}: ${asked.map((q) => q.id).join(' ')}` });
+    }
+  } catch {
+    return new Map(); // error-ignored: unknown is not the owner's, so every line is said
+  }
+  return out;
+}
+
 /** Proposals the pulse's auto-accept would take now, tried on a copy so nothing is accepted here. */
 export function autoAcceptItems(queue) {
   // PERF (11.12): the copy of a 5 MB queue took about 57 ms on every pulse; without a proposal there is nothing to try.

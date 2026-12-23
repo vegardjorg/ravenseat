@@ -81,6 +81,9 @@ function describe(line) {
   return null;
 }
 
+/** A key only the event pulse writes (kind wake): pulse-check never passes its line. */
+const isWakeKey = (key) => key.startsWith('wake ');
+
 /** The session a memory belongs to: the marker's session name and bound session id (lib/logic/commits.js newCursor). */
 function epochOf(cursor) {
   return `${cursor?.session ?? ''}|${cursor?.session_id ?? ''}`;
@@ -90,9 +93,14 @@ function epochOf(cursor) {
  * Pure: which lines to leave out. Returns { hidden: Set<string>, counts: { conflicts, inspections, stuck }, memory }.
  * `memory` is the next memory (the same object shape; compare with JSON to see whether it changed).
  * @param {string[]} lines the pulse's lines (items and display lines; others pass untouched)
- * @param {{ memory?: object, epoch?: string, now?: number, remindMin?: number, full?: boolean }} [opts]
+ * WAKE-ONCE-1: `once` (line -> { key, sig, kind, label? }, label: what the Unchanged line names) says the same of a line
+ * only the caller can judge: an item that only waits on the owner (kind owner, cli/pulse/collect.mjs ownerOnlyLines: no reminder after remindMin, it comes back on
+ * change, in a new session and with full) and the event pulse's repeated lines (kind wake). `keep` names the keys this
+ * caller has no lines for, so must not forget (pulse-check: the wake keys; the event pulse: all but its own).
+ * @param {{ memory?: object, epoch?: string, now?: number, remindMin?: number, full?: boolean,
+ *   once?: Map<string, { key: string, sig: string, kind: string, label?: string }>, keep?: (key: string) => boolean }} [opts]
  */
-function filter(lines, { memory = {}, epoch = '', now = Date.now(), remindMin = REMIND_MIN, full = false } = {}) {
+function filter(lines, { memory = {}, epoch = '', now = Date.now(), remindMin = REMIND_MIN, full = false, once = new Map(), keep = isWakeKey } = {}) {
   const sameEpoch = memory && memory.epoch === epoch;
   const before = sameEpoch && memory.shown && typeof memory.shown === 'object' ? memory.shown : {};
   const shown = {};
@@ -100,18 +108,22 @@ function filter(lines, { memory = {}, epoch = '', now = Date.now(), remindMin = 
   const counts = { conflicts: 0, inspections: 0, stuck: 0, held: 0, reentry: 0 };
   const at = new Date(now).toISOString();
   for (const line of lines ?? []) {
-    const d = describe(line);
+    const given = once.get(line);
+    const d = given ? { ...given, sig: hash([given.sig]), count: 1 } : describe(line);
     if (!d) continue;
     const last = before[d.key];
-    const fresh = last && last.sig === d.sig && Number.isFinite(Date.parse(last.at)) && now - Date.parse(last.at) < remindMin * 60_000;
+    const remindMs = d.kind === 'owner' ? Infinity : remindMin * 60_000;
+    const fresh = last && last.sig === d.sig && Number.isFinite(Date.parse(last.at)) && now - Date.parse(last.at) < remindMs;
     if (!full && fresh) {
       hidden.add(line);
-      counts[d.kind] += d.count;
+      counts[d.kind] = (counts[d.kind] ?? 0) + d.count;
+      if (d.label) counts.labels = [...(counts.labels ?? []), d.label];
       shown[d.key] = last;
     } else {
       shown[d.key] = { sig: d.sig, at };
     }
   }
+  for (const [key, was] of Object.entries(before)) if (!(key in shown) && keep(key)) shown[key] = was;
   return { hidden, counts, memory: { epoch, shown } };
 }
 
@@ -120,12 +132,13 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 /** The one line for what was left out, or null when nothing was. */
 function unchangedLine(counts, { cli = 'ravenseat' } = {}) {
   const c = counts ?? {};
-  if (!((c.conflicts ?? 0) + (c.inspections ?? 0) + (c.stuck ?? 0) + (c.held ?? 0) + (c.reentry ?? 0))) return null;
+  if (!((c.conflicts ?? 0) + (c.inspections ?? 0) + (c.stuck ?? 0) + (c.held ?? 0) + (c.reentry ?? 0) + (c.owner ?? 0))) return null;
   const stuck = c.stuck ? `, ${c.stuck} stuck` : '';
   const held = c.held ? `, ${c.held} held blocking` : '';
   const reentry = c.reentry ? `, ${plural(c.reentry, 'reentry conflict')}` : '';
+  const owner = c.owner ? `, ${c.owner} waiting on the owner${c.labels?.length ? ` (${c.labels.join(', ')})` : ''}` : '';
   return (
-    `Unchanged: ${plural(c.conflicts ?? 0, 'conflict')}, ${plural(c.inspections ?? 0, 'inspection')}${stuck}${held}${reentry} ` +
+    `Unchanged: ${plural(c.conflicts ?? 0, 'conflict')}, ${plural(c.inspections ?? 0, 'inspection')}${stuck}${held}${reentry}${owner} ` +
     `(shown in full before, still open; ${cli} pulse-check --full prints them, ${cli} orchestrator pulse records them)`
   );
 }
@@ -164,10 +177,10 @@ function forget(folder) {
  * The pulse's step: read the memory, filter, write it when it changed. Returns { hidden, line }.
  * Nothing is read or written when `skip` is set (a run --once tick is not the orchestrator seeing the lines).
  */
-function apply(folder, lines, { cursor = null, now = Date.now(), full = false, skip = false, cli = 'ravenseat', remindMin = REMIND_MIN } = {}) {
+function apply(folder, lines, { cursor = null, now = Date.now(), full = false, skip = false, cli = 'ravenseat', remindMin = REMIND_MIN, once, keep } = {}) {
   if (skip) return { hidden: new Set(), line: null };
   const memory = readMemory(folder);
-  const r = filter(lines, { memory, epoch: epochOf(cursor), now, full, remindMin });
+  const r = filter(lines, { memory, epoch: epochOf(cursor), now, full, remindMin, once, keep });
   const had = Object.keys(memory.shown ?? {}).length > 0;
   if ((had || Object.keys(r.memory.shown).length) && JSON.stringify(r.memory) !== JSON.stringify(memory)) writeMemory(folder, r.memory);
   return { hidden: r.hidden, line: unchangedLine(r.counts, { cli }) };

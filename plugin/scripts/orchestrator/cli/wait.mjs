@@ -17,8 +17,14 @@
 //
 //   ravenseat wait --pulse [--check-min <n>] [--scratchpad <dir>] ...
 //        The event pulse (WAIT-PULSE, owner 10.12: 78 of 165 timed pulse turns only answered OK, about $0.21 each). Every
-//        --check-min minutes the periodic check is a read-only pulse instead of the track check, and the waiter exits
-//        only when it finds an item the orchestrator must handle, one line each with the next command:
+//        --check-min minutes the periodic check is a pulse instead of the track check, and the waiter exits
+//        only when it finds an item the orchestrator must handle, one line each with the next command.
+//        WAKE-ONCE-1, one wake-up per delivery: each check first runs `wait --pulse-step` (cli/pulseCheck.mjs cmdWakeStep:
+//        the automatic steps pulse-check runs, in the same code), which prints what is new: an ended automatic receive
+//        with its reviewer lines, its error or READY TO MERGE, a started re-entry fix round, a STUCK or HUNG line. The
+//        runs folder is also polled every 2 s, and a receive that ends is checked at once (RECEIVE_GRACE_MS), so the wake
+//        comes within 10 s; an automatic receive that ended while no waiter ran is checked at the start. If the waiter
+//        dies, the next pulse-check ends the receive and says the same. Then the waiter's own look:
 //          RECEIVE <id>    a track delivered (cli/tracks.mjs findDeliveries, the check pulse-check's RECEIVE uses)
 //          RUN <id>        a wait-mode run (receive, gates, merge) finished or lost and its output unread, not said by
 //                          pulse-check already (lib/pulseRuns.js finishedRuns, pulse-check's own reading;
@@ -27,15 +33,14 @@
 //                          (lib/timeCost.js firstReviewStart on the time log, the check merge uses for t_review)
 //          QUESTION <id>   an owner question opened after the waiter started (lib/statisticsSections.js openQuestions)
 //          STUCK <id>      a running wait-mode run with no output for stuck.runQuietMin (lib/stuckSweep.js detect, stuckRun;
-//                          none while the switch stuck.stuckRun is off)
+//                          none while the switch stuck.stuckRun is off), only when the steps above failed
 //          NO AGENT / SILENT <id>  the track check above (findWithoutAgent, findSilent)
-//        then `run: ravenseat pulse-check` and exit 0 (EXIT_PULSE: not 13, pulse-check's ACTION, nor 11; a wake is a
+//        then `run: ravenseat pulse-check` (left out when only the steps found something) and exit 0 (EXIT_PULSE: not 13, pulse-check's ACTION, nor 11; a wake is a
 //        normal end, FB-1 #69). Wait-only states never wake it: no item (SILENT), a run still going (a gate run, or a
 //        receive waiting on the lock), a silent track that waits in the gate queue or holds a slot there
 //        (stuckSweep.waitingForGate), an open question that was open when it started.
-//        Read-only on purpose: the waiter never moves the orchestrator cursor, never marks a run said and never runs the
-//        stuck sweep or the auto batch, so the pulse-check the woken session runs next does each step once. Each item
-//        wakes once (<dataFolder>/wait-pulse-seen.json { at, keys }, rewritten every pulse), so a restarted waiter does not
+//        Neither half moves the orchestrator cursor or marks a run said; each automatic step has its own once-memory
+//        (auto-transitions.json), so the pulse-check the woken session runs next does none twice. Each item wakes once (<dataFolder>/wait-pulse-seen.json { at, keys }, rewritten every pulse), so a restarted waiter does not
 //        loop on an item the orchestrator chose to leave; an item that went away and comes back wakes it again.
 //        The pure check is lib/pulseWake.js; the runs and the gate queue are read by lib/pulseRuns.js (shared with pulse-check).
 //
@@ -64,10 +69,11 @@
 // Tested in: lib/__tests__/ownerWait.test.ts, __tests__/waitModeFlow.test.ts (the event pulse).
 // =============================================================
 
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { a, CLI, CONFIG, die, FILE, FOLDER, L, require, TIME_LOG, TK, val } from './context.mjs';
+import { a, CLI, CONFIG, die, FILE, FOLDER, HERE, L, require, TIME_LOG, TK, val } from './context.mjs';
 import { findDeliveries, findSilent, findWithoutAgent, readTimeLog } from './tracks.mjs';
 
 const W = require('./lib/ownerWait.js');
@@ -294,6 +300,40 @@ function pulseFacts(queue, base, now = Date.now()) {
   };
 }
 
+/** How long after a receive ended the waiter checks: a `receive` someone waits for by hand marks its output read first. */
+const RECEIVE_GRACE_MS = 2_000;
+/** How many times an ended automatic receive that another pulse holds is tried again before its RUN line is given. */
+const RETRIES = 3;
+const WAKE_STEP_MS = 10 * 60_000;
+/** How long an owner action waits for the pulse step that runs now before it wakes the session. */
+const FINISH_WAIT_MS = 5_000;
+/** The pulse step that runs now (a child process), so an owner action can end it; null when none runs. */
+let stepChild = null;
+
+/** The automatic receives with a run (auto-transitions.json, read only); [] when there is none or it does not parse. */
+function autoReceives() {
+  return (require('./lib/autonomy.js').readState(FOLDER) ?? []).filter((e) => e?.kind === 'auto-receive' && e.run);
+}
+
+/**
+ * WAKE-ONCE-1: runs `wait --pulse-step` (cli/pulseCheck.mjs cmdWakeStep) as its own process, so it reads the config as it
+ * is now, a crash there never ends the waiter, and the heartbeat goes on. It prints to this waiter's own output.
+ * @returns {Promise<{ acted: boolean, error: string|null }>} acted: it printed items; error: it gave no result
+ */
+function runWakeStep(scratch) {
+  return new Promise((resolve) => {
+    const args = [path.join(HERE, 'ravenseat.mjs'), 'wait', '--pulse-step', ...(scratch ? ['--scratchpad', path.resolve(scratch)] : [])];
+    const child = spawn(process.execPath, args, { stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true, timeout: WAKE_STEP_MS });
+    stepChild = child;
+    const end = (r) => {
+      stepChild = null;
+      resolve(r);
+    };
+    child.on('error', (e) => end({ acted: false, error: e.message }));
+    child.on('exit', (code, signal) => end({ acted: code === 13, error: code === 0 || code === 13 ? null : `exit ${code ?? signal}` }));
+  });
+}
+
 /** Removes a file only when it is ours (a waiter that took over a stale lock must not lose it to the old one). */
 function removeOwn(file) {
   try {
@@ -304,7 +344,9 @@ function removeOwn(file) {
 }
 
 /** `ravenseat wait` (the usage is at the top of queue.mjs). */
-export function cmdWait() {
+export async function cmdWait() {
+  // One round of the automatic steps and out: no lock, no heartbeat, no waiting (runWakeStep starts it).
+  if (a.includes('--pulse-step')) return (await import('./pulseCheck.mjs')).cmdWakeStep({ scratchpad: val('--scratchpad') });
   const debounceMs = number('--debounce', 30) * 1000;
   const timeoutMs = number('--timeout', 8) * 3_600_000;
   const since = a.includes('--since') ? number('--since', 0) : null;
@@ -382,7 +424,16 @@ export function cmdWait() {
 
   let acting = false;
   let first = [];
-  const finish = () => {
+  let pulsing = null; // --pulse: the check that runs now (a promise)
+  let pulseAgain = false;
+  const finish = async () => {
+    // The step's output comes before this waiter ends, but the owner waits at most FINISH_WAIT_MS for it. A step that goes
+    // on is ended: it marks a receive's output read only after printing it, so the next pulse-check names what it had not.
+    await Promise.race([pulsing, new Promise((r) => setTimeout(r, FINISH_WAIT_MS))]);
+    if (stepChild) {
+      stepChild.kill();
+      console.log(`(a pulse step was still running and was ended; ${CLI} pulse-check says what it found)`);
+    }
     const now = readQueue() ?? queue;
     const acts = W.ownerActions(now, base);
     const all = acts.length ? acts : first;
@@ -481,20 +532,78 @@ export function cmdWait() {
     console.log(`run: ${CLI} show`);
     process.exit(EXIT_TRACKS);
   };
-  // The event pulse: one read-only look every --check-min minutes; it exits only on an item that is new (wait-pulse-seen.json).
-  const checkPulse = () => {
+  // The event pulse, every --check-min minutes and when a receive ends: `wait --pulse-step` first (the automatic steps,
+  // its new items printed straight to this output), then the waiter's own look. It exits only on an item that is new.
+  const scratch = val('--scratchpad') ?? process.env.QUEUE_SCRATCHPAD ?? null;
+  let receives = null;
+  let retries = 0;
+  const checkPulse = async () => {
     if (acting) return;
     noteSleep();
+    const step = await runWakeStep(scratch);
+    if (step.error) console.error(`(pulse steps failed: ${step.error}; this check only looks, waiting goes on)`);
+    look(step);
+  };
+  /** One check at a time; one asked for meanwhile runs right after it. */
+  const pulseNow = () => {
+    if (pulsing) {
+      pulseAgain = true;
+      return;
+    }
+    pulsing = checkPulse()
+      .catch((e) => console.error(`(pulse check failed: ${e?.message ?? e}; waiting goes on)`))
+      .then(() => {
+        pulsing = null;
+        if (!pulseAgain) return;
+        pulseAgain = false;
+        pulseNow();
+      });
+  };
+  /** The 2 s poll of the runs folder: a receive that ended is checked after RECEIVE_GRACE_MS, not at the next check. */
+  const pollReceives = () => {
+    try {
+      const WM = require('./lib/waitMode.js');
+      const runs = WM.runsFolder(FOLDER);
+      const names = fs.existsSync(runs) ? fs.readdirSync(runs) : [];
+      const open = receives ? [] : autoReceives().filter((e) => e.status === 'started').map((e) => e.run);
+      const r = PW.receiveEnds(names, receives, (id) => WM.runState(runs, id), { open });
+      receives = r.known;
+      if (!r.ended.length) return;
+      retries = 0;
+      setTimeout(pulseNow, RECEIVE_GRACE_MS);
+    } catch {
+      /* the timed check finds it */
+    }
+  };
+  /** The waiter's own look after the steps ({ acted, error }): read only; exits when it or the steps found something new. */
+  const look = ({ acted = false, error = null } = {}) => {
+    if (acting) return; // the owner acted meanwhile: finish() prints that too, and exits
     const now = readQueue();
-    if (!now) return;
+    if (!now) {
+      if (acted) process.exit(EXIT_PULSE);
+      return;
+    }
     let found;
     try {
-      const scratch = val('--scratchpad') ?? process.env.QUEUE_SCRATCHPAD ?? null;
-      const setup = require('./lib/stuckSweep.js').setupFrom(CONFIG);
-      found = pulseWake(pulseFacts(now, pulseBase), { seen: readPulseSeen(), cli: CLI, scratch: scratch ? path.resolve(scratch) : null, setup });
+      const base = require('./lib/stuckSweep.js').setupFrom(CONFIG);
+      // The steps' own sweep says a stuck run.
+      const setup = error ? base : { ...base, on: { ...base.on, stuckRun: false } };
+      const facts = pulseFacts(now, pulseBase);
+      // An automatic receive is said once, by the step that ends it. One that has ended and is still `started` (another
+      // pulse held the lock) is tried again soon; after RETRIES, or when the steps failed, its RUN line stands.
+      const mine = new Map(autoReceives().map((e) => [e.run, e.status]));
+      const left = facts.finished.filter((r) => mine.get(r.id) === 'started');
+      const wait = !error && left.length > 0 && retries < RETRIES;
+      facts.finished = facts.finished.filter((r) => !mine.has(r.id) || (mine.get(r.id) === 'started' && !wait));
+      if (wait) {
+        retries += 1;
+        setTimeout(pulseNow, RECEIVE_GRACE_MS);
+      }
+      found = pulseWake(facts, { seen: readPulseSeen(), cli: CLI, scratch: scratch ? path.resolve(scratch) : null, setup });
     } catch (e) {
-      // A pulse that cannot read its facts wakes nobody; the next one tries again.
+      // A pulse that cannot read its facts wakes nobody by itself; the next one tries again.
       console.error(`(pulse check failed: ${e?.message ?? e}; waiting goes on)`);
+      if (acted) process.exit(EXIT_PULSE);
       return;
     }
     try {
@@ -507,14 +616,22 @@ export function cmdWait() {
     } catch {
       /* then it may wake once more; waiting goes on */
     }
-    if (!found.fresh.length) return;
-    console.log(`PULSE ACTION: ${found.fresh.length}`);
+    if (!found.fresh.length) {
+      if (acted) process.exit(EXIT_PULSE); // the steps printed their items with the next command in each line
+      return;
+    }
+    console.log(`${acted ? 'ALSO' : 'PULSE ACTION'}: ${found.fresh.length}`);
     for (const x of found.fresh) console.log(x.line);
     console.log(`run: ${CLI} pulse-check`);
     process.exit(EXIT_PULSE);
   };
-  if (checkMs > 0) setInterval(pulse ? checkPulse : checkTracks, checkMs);
-  setTimeout(() => {
+  if (checkMs > 0) setInterval(pulse ? () => pulsing || pulseNow() : checkTracks, checkMs);
+  if (pulse) {
+    pollReceives();
+    setInterval(pollReceives, POLL_MS);
+  }
+  setTimeout(async () => {
+    await pulsing; // a check that runs now may still find something
     if (acting) return;
     console.log('TIMEOUT, nothing changed');
     process.exit(EXIT_TIMEOUT);

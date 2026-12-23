@@ -728,9 +728,8 @@ export function autoReceiveEndStep(queue, { heldIds = new Set(), now = Date.now(
     }
     const res = { ...none, runIds: new Set() };
     for (const { e, fin, out } of ended) {
-      // One item: the reviewer lines belong to their task's line. Output read already: a display line only.
-      if (fin.display) res.lines.push(fin.line);
-      else res.items.push([fin.line, ...fin.lift].join('\n'));
+      // One item: the reviewer lines belong to their task's line. Output read already: nothing to say (WAKE-ONCE-1).
+      if (!fin.display) res.items.push([fin.line, ...fin.lift].join('\n'));
       if (e.run) res.runIds.add(e.run);
       if (fin.show && e.run && out) res.show.push(() => d.mark(e.run, { out: out.out, err: out.err }));
       note('receive', { task: e.task_id, head: e.head_sha, kind: fin.kind, run: e.run ?? null, outcome: fin.line });

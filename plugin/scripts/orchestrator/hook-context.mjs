@@ -189,6 +189,36 @@ function awayLoopAdvice({ prompt, orchestrator }) {
 }
 
 /**
+ * WAKE-ONCE-1: a track's report (an agent message or task notification with its RESULT line) while the receive the stop
+ * hook started runs: one context line says so, so the session starts no second one (lib/pulseWake.js receiveNote). Only
+ * added to the message: it never holds one back. Main session only; null otherwise or on any error.
+ */
+export function receiveRunsAdvice(input, queueJson, { folder = QUEUE_FOLDER, now = Date.now() } = {}) {
+  try {
+    const prompt = String(input?.prompt || '');
+    if (!/RESULT\s+status=DONE/.test(prompt) || !KV.isSystemMessage(prompt)) return null;
+    if (require('./lib/ownerWait.js').inTrackSession(input)) return null;
+    const runs = require('./lib/waitMode.js').runsFolder(folder);
+    const starts = [];
+    for (const n of fs.readdirSync(runs)) {
+      const m = /^stop-receive-(.+)-(\d+)\.log$/.exec(n);
+      if (m && now - Number(m[2]) < 10 * 60_000) starts.push({ id: m[1], at: Number(m[2]), text: fs.readFileSync(path.join(runs, n), 'utf8') });
+    }
+    const line = require('./lib/pulseWake.js').receiveNote({
+      prompt,
+      tasks: queueJson()?.tasks,
+      runs: require('./lib/pulseRuns.js').runFacts(folder, now),
+      starts,
+      now,
+      cli: require('./lib/projectRoot.js').cliCommand(),
+    });
+    return line ? { additionalContext: line } : null;
+  } catch {
+    return null; // error-ignored: advice only, the message goes on without it
+  }
+}
+
+/**
  * The owner reminder (REMIND-HOOK): "N waiting on you: <ids>, I recommend: <first recommendation>" in every main-session
  * turn while anything waits on the owner, read from the queue itself, so neither filtered pulse/receive output nor a
  * skipped pulse can hide it (plans/reports/owner-flow-vs-hms-2026-12-09.md, sections 3 and 5.4).
@@ -472,11 +502,12 @@ export async function main(given = null) {
   } catch {
     // error-ignored: advice only, the other context stands
   }
+  const receiving = receiveRunsAdvice(input, queueJson); // WAKE-ONCE-1: a track's report whose receive runs already
   const brief = morningBriefAdvice(input, queueJson); // BRIEF-1: the morning brief, once on the owner's return
   if (n == null || n < Math.min(g.notice, g.windDown, g.compact)) {
     if (n != null) onceAt(sessionId, { action: 'none' });
     if (bind.changed) writeCursor(bind.cursor);
-    const out = merge(merge(merge(merge(merge(merge(merge(null, brief), pause), away), instructions), waiting), ack), bang);
+    const out = [brief, pause, away, instructions, waiting, ack, bang, receiving].reduce(merge, null);
     if (out) process.stdout.write(JSON.stringify(out));
     return;
   }
@@ -505,7 +536,7 @@ export async function main(given = null) {
     ? KV.hookOutput(b, { n, orchestrator: bind.orchestrator, g, compactions, mode })
     : null;
   const out = merge(merge(merge(merge(warning, brief), pause), away), instructions);
-  const withWaiting = merge(merge(merge(out, waiting), ack), bang);
+  const withWaiting = [waiting, ack, bang, receiving].reduce(merge, out);
   if (withWaiting) process.stdout.write(JSON.stringify(withWaiting));
 }
 
