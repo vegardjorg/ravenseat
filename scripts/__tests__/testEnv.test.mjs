@@ -203,4 +203,14 @@ describe('TEST-TEMP-TIDY-1: the compile cache folders of earlier days are remove
     expect(start(added, never, temp([day('21')]))).toBe(false);
     expect(left(tmpdir)).toEqual([day('10')]);
   });
+
+  it('without a tmpdir the folder the run\'s own cache is in is tidied, not the shared temp folder (cicd-RV133)', () => {
+    const own = temp([day('10')]);
+    const added = { NODE_COMPILE_CACHE: path.join(own, day('22')) };
+    const seen = [];
+    const start = (a) => startCacheTidy(a, { env: {}, now: NOW, spawnImpl: (_cmd, args, o) => { seen.push([args.at(-1), o.cwd]); return { on() {}, unref() {} }; } });
+    expect(start(added)).toBe(true);
+    expect(seen).toEqual([[own, own]]);
+    expect(start({ NODE_COMPILE_CACHE: path.join(temp([day('21')]), day('22')) })).toBe(false);
+  });
 });

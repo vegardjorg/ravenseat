@@ -749,7 +749,7 @@ function writeTargets(cmd, ctx = {}) {
     if (!writes) return out;
     kind = 'remove';
     // find's own options come before its paths: -H, -L, -P, -D <what> and -O<number>, on BSD and macOS also -E, -X, -d, -s,
-    // -x (together too: -LE) and -f <path>, which is a path itself; one -- may end them
+    // -x (together too: -LE) and -f <path> or -f<path>, which is a path itself; one -- may end them
     let from = 0;
     const named = [];
     for (let t; (t = optionWord(args[from]?.text)); ) {
@@ -758,7 +758,13 @@ function writeTargets(cmd, ctx = {}) {
       else if (/^-[EHLPXdsx]*f$/.test(t)) {
         if (args[from + 1]) named.push(args[from + 1]);
         from += 2;
-      } else break;
+      } else {
+        // -f<path>, unless the word is one of find's own tests and actions that start with -f (GNU reads those)
+        const joined = /^-[EHLPXdsx]*f(?!(?:iles0-from|stype|ollow|printf?|print0|ls|lags)$)(.+)$/.exec(t);
+        if (!joined) break;
+        named.push({ ...args[from], text: joined[1] });
+        from++;
+      }
     }
     if (optionWord(args[from]?.text) === '--') from++;
     const k = args.findIndex((a, j) => j >= from && /^[-(!]/.test(optionWord(a.text)));

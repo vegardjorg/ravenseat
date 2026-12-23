@@ -164,6 +164,10 @@ describe('npm run test:guards also runs the register tests and the repo guards (
     // Node reads the arguments as glob patterns: a checkout path with a glob character would match nothing, so GATE-40 stays
     // relative there and still runs.
     for (const name of ['a[1]', 'a{b,c}', 'a (2)', 'a*', 'a?', '!a', 'a+b', '@a']) expect(guardTestsStep(files, { root: path.join(ROOT, name) }).args.filter((a) => a.endsWith('.test.mjs')).sort(), name).toEqual([...files].sort());
+    // A backslash is an escape in a pattern where a folder name can hold one; on Windows it is the separator.
+    const slash = (platform) => guardTestsStep(files, { root: `${ROOT}\\a`, platform }).args.filter((a) => a.endsWith('.test.mjs'));
+    expect(slash('linux').sort()).toEqual([...files].sort());
+    expect(slash('win32')[0]).toBe(path.resolve(`${ROOT}\\a`, 'tests', 'guards', 'gate-40.test.mjs'));
     // Without GATE-40 the rest still runs.
     const rest = files.filter((f) => !f.endsWith('gate-40.test.mjs'));
     expect(given(rest)).toEqual(rest);
