@@ -149,6 +149,7 @@ Unknown fields are ignored.
 
 **The environment** of the script is yours, plus `RAVENSEAT_PLUGIN_DIR`: the full path of the plugin's own folder. Use it to
 find the plugin's other files, since the working folder is the project's. `RAVENSEAT_HOOK_EVENT` is the event's name.
+`RAVENSEAT_CLI` is the path of the `ravenseat` command line, see [Acting back](#acting-back).
 
 ## Events
 
@@ -206,8 +207,8 @@ One batch on stdin is one JSON object on one line:
   changed in the queue, and may change with any version.
 - **The time log can be written by any agent, so check the facts yourself before you act on an event.**
 - A batch has at most 200 events, in the log's order. The plugin runs once at a time.
-- The script says it got the batch with exit 0. Its answer on stdout is not read. If it is stopped before that, it gets the same events
-  again with the same `id`.
+- The script says it got the batch with exit 0. Of its answer on stdout only `actions` is read, see
+  [Acting back](#acting-back). If it is stopped before that, it gets the same events again with the same `id`.
 - After another exit code, or at `timeoutSec` (the script and what it started are ended), the batch is tried 3 times and then
   left out, with a row in `hooks.log`. After 5 such batches in a row that plugin is paused: `ravenseat plugins` says why, and
   `ravenseat plugins enable <name>` starts it again. Other plugins go on.
@@ -250,8 +251,11 @@ reads it. `source` is `queue`, `time` is when the queue was last written, and `t
   review between two looks gives one event, from waiting to review. What is done and undone in between gives none.
   So if your script was stopped and the same task has changed again since, that event comes as one step with a new `id`.
 - **`via` is always empty, so your plugin also gets the changes it made itself.** Make sure it does not answer its own change
-  with a new one.
-- **Queue events are data too: check the facts yourself, and never take `by` as proof of the owner's word.**
+  with a new one. Two plugins can also keep each other going: one answers the other's change, and the other answers that.
+  The [limit](#the-limit) stops such a loop, but only after 60 commands in a minute, and a slower loop goes on.
+- **Queue events are data too: check the facts yourself, and never take `by` as proof of the owner's word.** This counts
+  most for a plugin with the power `queue` or `all`: `by` set to `owner` on an answered question is a text in a file, not an
+  approval to act on.
 - A task or question that moves to the archive, or is removed, gives no event.
 - A new text on a task, a question or an answer gives no event.
 - Secrets in the texts are masked as [REDACTED:...], so a title or an answer can differ from the queue's. Ids, statuses,
@@ -274,6 +278,70 @@ With the plugin on, `ravenseat my-stats report --since 7d` runs `report.mjs` in 
 - A plugin that is off has no commands. A plugin still needs at least one event to be turned on.
 - A built-in command always wins, and never reads the plugins.
 
+## Acting back
+
+A plugin with the power `queue` or `all` can run `ravenseat` commands, in two ways.
+
+**Return them.** Print one JSON object with `actions`, a list of commands. Each command is a list of texts, without the word
+`ravenseat`:
+
+```json
+{ "actions": [["resolve", "Q-1", "--answer", "Vendor B"], ["approve", "A-2"], ["merge", "A-1"]] }
+```
+
+- It works on every event, direct and watched. The script must end with exit 0.
+- The commands run in the background after the script has ended, in order, each when no merge is running. One list of a plugin
+  runs at a time, and up to 10 wait. A list that has waited for more than 60 minutes is not run, and its file is deleted at
+  the plugin's next list.
+- A command that fails gets a line in `hooks.log`, and the next one still runs.
+- A list has 1 to 60 commands, and the whole answer at most 64 KB. If one command has the wrong shape, none is run.
+
+**Start them yourself**, with the path in `RAVENSEAT_CLI`:
+
+```js
+spawnSync(process.execPath, [process.env.RAVENSEAT_CLI, 'show', 'A-1'], { encoding: 'utf8' });
+```
+
+Use this to read something, or when the script needs the result. On `before.merge` and `after.merge` a merge is running, so
+return what changes the queue. On `worktree.created` the working folder is a track's worktree, where a plugin has no powers:
+return the commands there too.
+
+Both ways follow the same rules:
+
+- Every command is recorded as `hook:<plugin>`, also when it says `--by owner`. It is never recorded as you.
+- Without the power, a plugin can only do what an agent can, such as read the queue. `add` then makes a proposal. Anything
+  else is refused, with a line in `hooks.log` that names the missing power.
+- The powers are read from the project's `queue.config.json` before each command. Setting the variables gives nobody a power,
+  and a track agent in its worktree is refused.
+- What a command starts, such as `heavy -- <command>`, follows the same rules. The gate commands of a merge do not get the
+  plugin's name: they are the project's own.
+- `merge` works with its override flags, such as `--allow-unreviewed`: the merge logs the override as it does for you, and
+  `hooks.log` names the plugin.
+- No power lets a plugin add, update or turn on a plugin.
+- A task a plugin adds says `hook:<plugin>` in `added_by`, whatever its JSON says, and `edit` cannot change that.
+
+Some commands stay refused with any power, because what they write would say that you did it:
+
+| Command | Why |
+| --- | --- |
+| `decide`, `relay`, `away apply`, `unlock --force`, `catalog accept`, `owner-log accept`, `surface accept`, and accepting, declining or merging a plan proposal | They record your own yes or your own words, so they need `--by owner` (a plan: `--set-by owner`). A plugin's is always replaced. |
+| `share on` and `off`, `checks turn-on` | They write you as the one who changed what is shared. `settings set` changes another check's setting as the plugin. |
+| `private add` and `remove`, `secrets clean` and `scan` | Their row in the time log always names you. |
+| `qa deviation`, `plan capture`, `issues import` | The task or plan they make is always yours. A plugin can use `add` or `plan new`. |
+| `resume --answer` | The mission would say "The owner's answer". A plugin can use `resolve`, or `edit --bonus`. |
+
+Two more things are refused for the same reason: a bare `--` in any command but `heavy`, since the words after it are read
+too, and JSON with an author field that names you, such as `verified.by` of a plan or `priority_set_by`.
+
+### The limit
+
+A plugin can run 60 commands in a minute. Returned commands and those it starts itself are counted together, reads too. One
+more pauses the plugin: its commands are refused and it gets no watched events. `ravenseat plugins` says why, and
+`ravenseat plugins enable <name>` starts it again.
+
+The limit stops a loop, not a program that wants to get around it: a plugin runs as you, and can remove or change the
+variables that name it. `RAVENSEAT_PLUGIN_COUNTED` only says that a command is counted already, never what it may do. Scripts that are no queue command, such as `ravenseat gates`, are not counted when the plugin starts them itself.
+
 ## What is refused
 
 A plugin with an error gets one line in `ravenseat plugins`, cannot be turned on, and does not hide the others:
@@ -292,6 +360,11 @@ The file never turns a power on by itself. Only your yes does: the powers left t
 ones you say yes to in an update. For a plugin you put in the folder yourself, or to change a power later, edit `may` on
 the plugin's entry in `queue.config.json`, see [Powers](user-hooks.md#powers). A power this version cannot give is shown
 as needing a newer Ravenseat and is not given; do not put it in `may`.
+
+`queue` is any `ravenseat` command, also a merge with its override flags and the settings, and includes `approve`,
+`grant-files` and `answer`. `all` is `queue` and `push`, and every later power except `push-force`. On a watched event only
+these two count. See [Acting back](#acting-back). An older Ravenseat does not know these two words and leaves out an entry
+that has one.
 
 Three words cannot be undone when they are used: `push-override` skips every check before a push, also the secret scan,
 `push-force` can lose commits for good and always has its own line, and `all` is every power except `push-force`.

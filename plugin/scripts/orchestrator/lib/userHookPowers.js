@@ -15,6 +15,10 @@
 //   push          { "push": true }         after.merge                      the push guard's own decision (hook-push-guard
 //                                                                           decideShell: secret scan, push-check verdict,
 //                                                                           push mode), then `git push <remote> <base>`
+//   queue         { "actions": [[...]] }   every event (a plugin only)      any ravenseat command (lib/pluginActions.js), and
+//                                                                           every word above but push
+//   all           as queue                 as queue                         every word but push-force
+// hasPower is the one place that says what a word implies.
 //
 // Each queue change runs the queue's own command with `--by hook:<name>`, so its lock, write and refusal rules apply
 // (a grant of a hotspot or a file another task owns is refused as for anyone who is not the owner).
@@ -30,13 +34,29 @@
 const path = require('node:path');
 
 /** The may words, in the order doctor shows them. */
-const MAY_WORDS = Object.freeze(['approve', 'grant-files', 'answer', 'push']);
+const MAY_WORDS = Object.freeze(['approve', 'grant-files', 'answer', 'push', 'queue', 'all']);
+/** The words that count on a watched event ("*", "gate.*"): of an answer there only the actions are read. */
+const WATCH_WORDS = Object.freeze(['queue', 'all']);
+/** What the word queue implies: each of these is a queue command of its own. */
+const QUEUE_IMPLIES = Object.freeze(['approve', 'grant-files', 'answer']);
+
+/** Does this may list give the power `word`? THE one rule for what a word implies; every reader of a may list asks here. */
+const hasPower = (may, word) =>
+  Array.isArray(may) && (may.includes(word) || (may.includes('all') && word !== 'push-force') || (may.includes('queue') && QUEUE_IMPLIES.includes(word)));
+
+/** The words of a may list that count on an event; watched: it is a name of the time log. */
+const wordsOn = (may, watched) => (Array.isArray(may) ? may.filter((w) => !watched || WATCH_WORDS.includes(w)) : []);
+
+/** The most commands in one list: what the limit of a minute lets through (lib/pluginActions.js LIMIT). */
+const ACTIONS_MAX = 60;
 /** Each answer key: its may word and the events that read it. */
 const REQUESTS = Object.freeze({
   approve: Object.freeze({ word: 'approve', events: Object.freeze(['before.merge']) }),
   grant: Object.freeze({ word: 'grant-files', events: Object.freeze(['before.merge', 'worktree.created']) }),
   answer: Object.freeze({ word: 'answer', events: Object.freeze(['owner.needed']) }),
   push: Object.freeze({ word: 'push', events: Object.freeze(['after.merge']) }),
+  // events: a batch of watched events (lib/pluginPump.js).
+  actions: Object.freeze({ word: 'queue', events: Object.freeze([...require('./userHooks.js').EVENTS, 'events']) }),
 });
 /** At most this many files in one grant, and this many characters in one answer text. */
 const GRANT_MAX = 50;
@@ -96,10 +116,10 @@ const QUESTION_ID = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,39}$/;
 /**
  * The power requests in a hook's stdout (one JSON object). Keys that are there but malformed go in `bad`.
  * @param {string} stdout
- * @returns {{ approve: boolean, grant: string[]|null, answer: { id: string, text: string }|null, push: boolean, bad: string[] }}
+ * @returns {{ approve: boolean, grant: string[]|null, answer: { id: string, text: string }|null, push: boolean, actions: string[][]|null, bad: string[] }}
  */
 function requestsOf(stdout) {
-  const out = { approve: false, grant: null, answer: null, push: false, bad: [] };
+  const out = { approve: false, grant: null, answer: null, push: false, actions: null, bad: [] };
   const text = typeof stdout === 'string' ? stdout.trim() : '';
   if (!text) return out;
   let obj;
@@ -129,10 +149,17 @@ function requestsOf(stdout) {
     if (obj.push === true) out.push = true;
     else out.bad.push('push must be true');
   }
+  if ('actions' in obj) {
+    // All or nothing: a list that is wrong in one place is not half run.
+    const isCommand = (c) => Array.isArray(c) && c.length > 0 && c.every((x) => typeof x === 'string' && !x.includes('\0')) && /^[a-z][a-z0-9-]*$/i.test(c[0]);
+    const list = obj.actions;
+    if (Array.isArray(list) && list.length > 0 && list.length <= ACTIONS_MAX && list.every(isCommand)) out.actions = list;
+    else out.bad.push(`actions must be a list of 1 to ${ACTIONS_MAX} ravenseat commands, each a list of texts such as ["show", "A-1"] (none was run)`);
+  }
   return out;
 }
 
-/** The answer keys a request set holds (approve, grant, answer, push). */
+/** The answer keys a request set holds (approve, grant, answer, push, actions). */
 const askedKeys = (req) => Object.keys(REQUESTS).filter((k) => (k === 'approve' || k === 'push' ? req[k] === true : req[k] != null));
 
 /** Does a request set ask for anything (a power, or a malformed power key worth a log line)? */
@@ -156,7 +183,8 @@ function vet(event, entry, req) {
   for (const key of askedKeys(req)) {
     const r = REQUESTS[key];
     if (!r.events.includes(event)) elsewhere.push(`${key} (read on ${r.events.join(', ')})`);
-    else if (!may.includes(r.word)) missing.push(r.word);
+    else if (key === 'actions' && !entry?.plugin) elsewhere.push('actions (only a plugin can return them)');
+    else if (!hasPower(may, r.word)) missing.push(r.word);
     else allowed.push(key);
   }
   const parts = [];
@@ -306,7 +334,8 @@ const logOf = (o) => o.log ?? ((row) => (o.folder ? require('./userHooks.js').ap
  *   run?: Function, log?: Function, now?: () => number }} o
  *   run: one queue command (runQueue); spawn: what runQueue and gitPush start; log: appendLog (tests swap them); applyKeys: only these allowed keys act (the
  *   rest are vetted and logged only; the late before.merge run leaves approve and grant to beforeMergeApprove);
- *   vetted(entry): true for a hook an earlier run already vetted on this step (its refusal row is not written twice)
+ *   vetted(entry): true for a hook an earlier run already vetted on this step (its refusal row is not written twice);
+ *   start and env: pluginActions.start (tests swap it) and the environment it gets
  * @returns {{ lines: string[], changed: number, pushes: object[] }}
  */
 function applySync(event, runs, o = {}) {
@@ -328,6 +357,17 @@ function applySync(event, runs, o = {}) {
         if (Array.isArray(o.applyKeys) && !o.applyKeys.includes(key)) continue;
         if (key === 'push') {
           pushes.push(entry);
+          continue;
+        }
+        if (key === 'actions') {
+          // They run in a process of their own, once no merge holds the lock: the step that asked may be that merge.
+          const n = `${req.actions.length} command${req.actions.length === 1 ? '' : 's'}`;
+          const started = (o.start ?? require('./pluginActions.js').start)({ name: entry.plugin, event, actions: req.actions, root: o.root, folder: o.folder }, { env: o.env });
+          const line = started
+            ? `your hook ${entry.name} returned ${n}: run when no merge is going, recorded as ${byOf(entry.name)} (each has its row in hooks.log)`
+            : `your hook ${entry.name} returned ${n}, which could not be started: nothing was run`;
+          lines.push(line);
+          if (!started) log(powerRow({ event, hook: entry.name, power: 'queue', result: 'power-failed', detail: line, now: now() }));
           continue;
         }
         const plan = planOf(key, entry, req, { task: o.task ?? null, queue: o.queue ?? null, now: now() });
@@ -390,8 +430,8 @@ async function applyAll(event, runs, o = {}) {
   return { lines, changed };
 }
 
-/** Does the entry's may list hold any of the words? */
-const mayAny = (entry, words) => Array.isArray(entry?.may) && entry.may.some((w) => words.includes(w));
+/** Does the entry's may list give any of these powers? */
+const mayAny = (entry, words) => words.some((w) => hasPower(entry?.may, w));
 
 /**
  * The hooks that have a may list, for doctor and the board's Setup line: [{ event, name, may }] (pure).
@@ -406,7 +446,7 @@ function withPowers(hooks) {
 
 /** The board's Setup line: the hooks that can approve (or null when none can). Pure. */
 function setupLine(hooks) {
-  const can = withPowers(hooks).filter((h) => h.may.includes('approve'));
+  const can = withPowers(hooks).filter((h) => hasPower(h.may, 'approve'));
   if (!can.length) return null;
   return `Hooks that can approve: ${can.map((h) => `${h.name} (${h.event}; may ${h.may.join(', ')})`).join(', ')}. Their approvals are recorded as hook:<name>, never as you.`;
 }
@@ -419,6 +459,9 @@ function shownAnswer(r) {
 
 module.exports = {
   MAY_WORDS,
+  WATCH_WORDS,
+  hasPower,
+  wordsOn,
   REQUESTS,
   GRANT_MAX,
   ANSWER_TEXT_MAX,
