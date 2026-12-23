@@ -51,7 +51,6 @@ t.decide = {
   nbOpen: false, // "Not building" is open (roadmap 0f)
   nbQuery: '', // its search, kept across the redraws
   catOpen: false, // "Project catalog" is open (roadmap 0å KD-0)
-  sortOpen: false, // "Without project (N)" is open (UXD-3: closed by default, it is cleanup; on the Queue view since BOARD-DECIDE-TIDY-1)
   earlierOpen: false, // "Earlier decisions" is open (BOARD-DECIDE-TIDY-1)
   earlierQuery: '', // its search
   earlierPage: 1, // its page
@@ -953,13 +952,17 @@ const redrawSort = () => (t.view === 'decisions' ? drawDecisions(true) : draw())
 
 /**
  * BOARD-DECIDE-TIDY-1: the Sort list left Decisions: what the auto-accept leaves (conflicts and uncertain proposals)
- * stands as one closed line "Without project (N)" in the Queue view's filter row (board/views.js drawQuickFilters).
+ * stands as the quick filter "Without project (N)" in the Queue view's filter row (board/views.js drawQuickFilters).
  * Starts the auto-accept for the strong proposals first. Null when nothing is left.
  */
 function sortChip() {
   autoAcceptSort();
-  const rows = (t.data?.inbox?.sort ?? []).filter((r) => !(sortAutoBusy && sortAutoTried.has(r.id) && r.type === 'move'));
-  return sortPart(rows);
+  return sortPart(sortRows());
+}
+
+/** The Sort rows left for the owner: what "Without project (N)" counts, filters on and lists (not those on their way). */
+function sortRows() {
+  return (t.data?.inbox?.sort ?? []).filter((r) => !(sortAutoBusy && sortAutoTried.has(r.id) && r.type === 'move'));
 }
 
 /**
@@ -1021,11 +1024,22 @@ function sortPart(rows) {
           )
         : null,
     );
-  // UXD-3: one closed line by default ("Sort (N)"); it opens on a click and stays as the owner left it.
-  const box = el(
+  // BOARD-TOP-1: a quick filter that also opens this list: on = only these cards on the board, and the list open.
+  const on = t.quick.has('noProject');
+  return el(
     'details',
-    { class: 'decide-done decide-sort', open: t.decide.sortOpen },
-    el('summary', { id: 'decide-sort', text: `Without project (${rows.length})`, title: 'Tasks without a project, with an uncertain proposal, or whose project conflicts with the files or the plan' }),
+    { class: 'decide-sort', open: on },
+    el('summary', {
+      id: 'decide-sort',
+      class: `button button-outline quick-filter${on ? ' active' : ''}`,
+      'data-quick': 'noProject',
+      text: `Without project (${rows.length})`,
+      title: 'Only tasks without a project, with an uncertain proposal, or whose project conflicts with the files or the plan, and the list with the proposals',
+      onclick: (e) => {
+        e.preventDefault(); // the filter opens and closes the list
+        toggleQuick('noProject');
+      },
+    }),
     el('p', {
       class: 'decide-hint',
       text: 'Cleanup, not something that stops the queue: the project decides the area and the focus step a task ends up in.',
@@ -1058,8 +1072,6 @@ function sortPart(rows) {
         )
       : null,
   );
-  box.addEventListener('toggle', () => (t.decide.sortOpen = box.open));
-  return box;
 }
 
 // ---- "Since you left" (roadmap 3e AW-2, AW-3, AW-8; plans/borte-flate-vurdering-2026-11-21.md) ----

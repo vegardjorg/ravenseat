@@ -744,6 +744,13 @@ the last day; your edits on the board (moving a card too) or with `ravenseat edi
 off; several combine. They filter every column, and the empty state's Clear filters turns them off too. What is pressed is
 remembered per browser. On in lite and full mode.
 
+**Without project (N)** stands beside them while there are tasks without a project, with an uncertain proposal, or whose
+project conflicts with the files or the plan. It shows only those cards and opens the list where you accept the proposals.
+
+From 1200 px wide, the numbers above the columns count **Running**, **Waiting on you**, **Done, last 7 days**, **Blocked**
+and, when there is any, **On hold**. Work on hold waits by choice, so it is never in the red Blocked number. Press a number
+to see the cards it counts.
+
 ## Timeline
 
 A tab with the plan from `ravenseat schedule` (`GET /api/schedule`, cached a minute). What finished in the last 6 hours

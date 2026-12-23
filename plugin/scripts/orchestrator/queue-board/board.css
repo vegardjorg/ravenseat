@@ -7887,6 +7887,28 @@ body.stale .summary.stuck::before {
   border-color: transparent;
 }
 
+/* "Without project (N)" (board/decide.js sortPart): the summary is a quick filter like the others. While it is on, its
+   list opens under it, at most a third of the window high, so the filtered cards stay in view. */
+.quick-filters:has(.decide-sort[open]) {
+  align-items: flex-start;
+}
+
+.decide-sort[open] {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.decide-sort > .quick-filter {
+  display: flex;
+  align-items: center;
+  width: fit-content;
+}
+
+.decide-sort > .decide-list {
+  max-height: 33vh;
+  overflow-y: auto;
+}
+
 @media (max-width: 720px) {
   .quick-filters {
     padding: var(--distance-xs) var(--distance-md);
@@ -7905,7 +7927,8 @@ body.stale .summary.stuck::before {
 .overview {
   flex: none;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-flow: column; /* four numbers, and On hold when something is */
+  grid-auto-columns: minmax(0, 1fr);
   gap: var(--distance-sm);
   padding: var(--distance-sm) var(--distance-lg);
   background: var(--color-surface-container-low);

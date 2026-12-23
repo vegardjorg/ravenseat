@@ -1,0 +1,1 @@
+Changed: On the board, work on hold has its own neutral number and is no longer counted in the red Blocked number, "Without project" is a quick filter beside the others, and the search over the cards says "Filter cards".
