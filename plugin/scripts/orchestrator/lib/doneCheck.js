@@ -1020,6 +1020,7 @@ module.exports = {
   closedRoundLine,
   withdrawnRoundLine,
   capQuestion,
+  askedAbout,
   STUCK_CHOICES,
   stuckLines,
   doneWhenBlock,

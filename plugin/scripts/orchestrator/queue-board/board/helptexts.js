@@ -99,6 +99,7 @@ const HELP_TEXTS = Object.freeze({
   },
   'panel.task': {
     tip: 'The task panel: the actions first, then the mission the agent works from, and the technical facts under Details. Esc closes it.',
+    more: { text: 'To ask how a finished task was done, write /ravenseat:ask <task id> <question> in the chat. It answers from what was stored, and says unknown when that is not enough.' },
     help: 'panel',
   },
   'decide.page': {

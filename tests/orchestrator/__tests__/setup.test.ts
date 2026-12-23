@@ -660,13 +660,57 @@ describe('setup.mjs --ci: the GitHub Actions template (opt-in, never over an exi
     expect(text).toMatch(/branches: \[develop\]/);
     expect(text).not.toContain('__BASE_BRANCH__');
     expect(text).not.toContain('__CONFIG_FILE__');
-    expect(text).toMatch(/jq -r '\(\.gates\.quick \/\/ \[\]\)\[\]' queue\.config\.json/);
+    expect(text).toMatch(/CONFIG_FILE: 'queue\.config\.json'/);
     // Every action is pinned to a full commit SHA, with the version as a comment.
     expect(text).toMatch(/# - uses: actions\/setup-node@[0-9a-f]{40} # v4/);
     expect(text).toMatch(/# - uses: gitleaks\/gitleaks-action@[0-9a-f]{40} # v2/);
     for (const m of text.matchAll(/uses: ([^\s#]+)/g)) expect(m[1]).toMatch(/@[0-9a-f]{40}$/);
     expect(PB.workflowCost(text)).toEqual({ push: true, concurrency: true, pathFilter: true });
   });
+
+  it('CI-QUICK-PATHS-1: the quick workflow runs a plain row and a { cmd, paths } row; a row without a command fails it', () => {
+    const file = join(target, 'queue.config.json');
+    const config = (quick: unknown) => writeFileSync(file, JSON.stringify({ gates: { quick } }));
+    config(['echo plain']);
+    setupProject({ target, ci: true });
+    const text = readFileSync(workflow(), 'utf8').replace(/\r\n/g, '\n');
+    const job = () => runWorkflowScript(target, text);
+    config(['echo plain', { cmd: 'echo from-row', paths: ['apps/web/**'] }, 'echo whole --changed {base} --end']);
+    const both = job();
+    expect(both.status, both.stderr).toBe(0);
+    expect(both.stdout.split('\n').filter((l) => /^(plain|from-row|whole.*)$/.test(l))).toEqual(['plain', 'from-row', 'whole --end']);
+    config(['echo plain', 'false', 'echo never']);
+    const red = job();
+    expect(red.status).not.toBe(0);
+    expect(red.stdout).not.toMatch(/^never$/m);
+    // Nothing runs when one row cannot be run.
+    for (const row of [{ paths: ['a'] }, { cmd: '' }, { cmd: 3 }, '  ', null, 7, ['echo x'], 'echo {base}']) {
+      config(['echo plain', row]);
+      const bad = job();
+      expect(bad.status, JSON.stringify(row)).toBe(1);
+      expect(bad.stdout, JSON.stringify(row)).toBe('');
+      expect(bad.stderr, JSON.stringify(row)).toMatch(/^::error::/);
+    }
+    // As before: an empty or missing list is green and says so; a file or list that cannot be read is red.
+    for (const none of [[], undefined, null]) {
+      config(none);
+      const empty = job();
+      expect(empty.status, empty.stderr).toBe(0);
+      expect(empty.stdout.trim()).toBe('gates.quick in queue.config.json is empty: nothing to run');
+    }
+    // A file saved with a byte order mark is read, and the mark in the script is an escape, never a raw character.
+    expect(text).not.toContain('\u{feff}');
+    writeFileSync(file, `\u{feff}${JSON.stringify({ gates: { quick: ['echo with-bom'] } })}`);
+    const bom = job();
+    expect(bom.status, bom.stderr).toBe(0);
+    expect(bom.stdout).toMatch(/^with-bom$/m);
+    config('echo plain');
+    expect(job().status).not.toBe(0);
+    writeFileSync(file, '{ not json');
+    expect(job().status).not.toBe(0);
+    rmSync(file);
+    expect(job().status).not.toBe(0);
+  }, 60_000);
 
   it('--overwrite tells a file with new content from one that is already the same, also with other line endings', () => {
     setupProject({ target });
@@ -701,6 +745,18 @@ describe('setup.mjs --ci: the GitHub Actions template (opt-in, never over an exi
   });
 });
 
+/** Runs a written workflow's own script as GitHub's `shell: bash` does, in the project. */
+function runWorkflowScript(target: string, text: string) {
+  const block = /\n {8}run: \|\n((?: {10}.*\n|\n)+)/.exec(text)![1].replace(/^ {10}/gm, '');
+  const script = join(target, 'step.sh');
+  writeFileSync(script, block);
+  const file = /CONFIG_FILE: '(.*)'/.exec(text)![1];
+  const bash = AW.shellFor('Bash', process.platform).file === 'sh' ? 'bash' : AW.shellFor('Bash', process.platform).file;
+  return spawnSync(bash, ['--noprofile', '--norc', '-eo', 'pipefail', script], {
+    cwd: target, encoding: 'utf8', env: { ...cleanEnv(), CONFIG_FILE: file, RUNNER_TEMP: target }, windowsHide: true, timeout: 30_000,
+  });
+}
+
 describe('setup.mjs --ci: the full-gate workflow for the CI proof (CI-FULL-1)', () => {
   let target: string;
   const before = process.env.QUEUE_CONFIG;
@@ -724,17 +780,7 @@ describe('setup.mjs --ci: the full-gate workflow for the CI proof (CI-FULL-1)', 
   const text = () => readFileSync(workflow(), 'utf8').replace(/\r\n/g, '\n');
   /** The workflow without its comments. */
   const yaml = () => text().split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
-  /** Runs the workflow's own script as GitHub's `shell: bash` does, in the project. */
-  const runJob = () => {
-    const block = /\n {8}run: \|\n((?: {10}.*\n|\n)+)/.exec(text())![1].replace(/^ {10}/gm, '');
-    const script = join(target, 'step.sh');
-    writeFileSync(script, block);
-    const file = /CONFIG_FILE: '(.*)'/.exec(text())![1];
-    const bash = AW.shellFor('Bash', process.platform).file === 'sh' ? 'bash' : AW.shellFor('Bash', process.platform).file;
-    return spawnSync(bash, ['--noprofile', '--norc', '-eo', 'pipefail', script], {
-      cwd: target, encoding: 'utf8', env: { ...cleanEnv(), CONFIG_FILE: file, RUNNER_TEMP: target }, windowsHide: true, timeout: 30_000,
-    });
-  };
+  const runJob = () => runWorkflowScript(target, text());
 
   it('writes_full_workflow_for_batch_only', () => {
     config({ gates: { full: ['npm test'] } });
@@ -1325,9 +1371,9 @@ describe('setup.mjs --root .ravenseat (the one-folder layout)', () => {
       setupProject({ target, root: '.ravenseat', ci: true });
       const text = readFileSync(join(target, '.github', 'workflows', 'ravenseat-gates.yml'), 'utf8');
       expect(existsSync(folder('queue.config.json'))).toBe(true);
-      expect(text).toMatch(/jq -r '\(\.gates\.quick \/\/ \[\]\)\[\]' \.ravenseat\/queue\.config\.json /);
+      expect(text).toMatch(/CONFIG_FILE: '\.ravenseat\/queue\.config\.json'/);
       expect(text).not.toContain('__CONFIG_FILE__');
-      expect(text).not.toMatch(/\]' queue\.config\.json/);
+      expect(text).not.toMatch(/CONFIG_FILE: 'queue\.config\.json'/);
     } finally {
       if (config !== undefined) process.env.QUEUE_CONFIG = config;
     }

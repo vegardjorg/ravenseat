@@ -310,6 +310,15 @@ const FINISH_WAIT_MS = 5_000;
 /** The pulse step that runs now (a child process), so an owner action can end it; null when none runs. */
 let stepChild = null;
 
+/** Does the pulse step that runs now hold <folder>/auto-transitions.lock (lib/autonomy.js takeLock)? */
+function stepHoldsLock() {
+  try {
+    return require('./lib/stateFile.js').parseJson(fs.readFileSync(path.join(FOLDER, 'auto-transitions.lock'), 'utf8'))?.pid === stepChild?.pid;
+  } catch {
+    return false; // error-ignored: no lock, or one being written: the step is ended as before
+  }
+}
+
 /** The automatic receives with a run (auto-transitions.json, read only); [] when there is none or it does not parse. */
 function autoReceives() {
   return (require('./lib/autonomy.js').readState(FOLDER) ?? []).filter((e) => e?.kind === 'auto-receive' && e.run);
@@ -430,6 +439,10 @@ export async function cmdWait() {
     // The step's output comes before this waiter ends, but the owner waits at most FINISH_WAIT_MS for it. A step that goes
     // on is ended: it marks a receive's output read only after printing it, so the next pulse-check names what it had not.
     await Promise.race([pulsing, new Promise((r) => setTimeout(r, FINISH_WAIT_MS))]);
+    // A step that holds the auto-transitions lock runs a resume or a defer: ended now, its entry would stay "started" and
+    // the lock would stand until it is stale. So the lock is waited for, at most as long as it counts as live.
+    const { LOCK_STALE_MS } = require('./lib/autonomy.js');
+    for (const from = Date.now(); stepChild && stepHoldsLock() && Date.now() - from < LOCK_STALE_MS; ) await new Promise((r) => setTimeout(r, 200));
     if (stepChild) {
       stepChild.kill();
       console.log(`(a pulse step was still running and was ended; ${CLI} pulse-check says what it found)`);

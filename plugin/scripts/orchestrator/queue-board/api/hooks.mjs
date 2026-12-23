@@ -75,12 +75,19 @@ export function sampleEnv(source) {
 
 /**
  * The one mask for every text of a plugin that the board sends (a note, a log row, why it is paused): the env values that any
- * installed plugin or any sample reads, and every secret by its name.
- * @returns {(text: string) => string}
+ * installed plugin or any sample reads, and every secret by its name. With the name a log row was written under (`hook`), a
+ * row of a plugin that is gone or cannot be read hides every env value: nothing says any more which ones it read. A hook set
+ * up by hand (`hooks`, the configuration's) never named any, so its rows stay as they are.
+ * @returns {(text: string, hook?: string) => string}
  */
-function logMask({ root, env, sampleDir = HC.SAMPLE_DIR }) {
-  const names = HC.installedPlugins({ root, env }).plugins.flatMap((p) => p.env.map((e) => e.name));
-  return PC.masker([...names, ...HC.SAMPLES.flatMap((s) => sampleEnv(readText(path.join(sampleDir, s.file))))], env);
+function logMask({ root, env, hooks = {}, sampleDir = HC.SAMPLE_DIR }) {
+  const { plugins } = HC.installedPlugins({ root, env });
+  const names = plugins.flatMap((p) => p.env.map((e) => e.name));
+  const mask = PC.masker([...names, ...HC.SAMPLES.flatMap((s) => sampleEnv(readText(path.join(sampleDir, s.file))))], env);
+  const byHand = Object.values(isObject(hooks) ? hooks : {}).flat().filter((e) => isObject(e) && Array.isArray(e.cmd) && e.cmd.length && e.plugin === undefined);
+  const known = new Set([...plugins.map((p) => loggedName(p.name)), ...HC.SAMPLES.map((s) => loggedName(s.name)), ...byHand.map((e) => UH.hookName(e.cmd.map(String)))]);
+  let every = null;
+  return (text, hook) => (hook === undefined || known.has(hook) ? mask(text) : (every ??= PC.masker(Object.keys(env), env))(text));
 }
 
 /**
@@ -102,7 +109,7 @@ export function lastRuns(text, mask) {
       time: typeof row.time === 'string' ? row.time : null,
       result: typeof row.result === 'string' ? row.result : null,
       exit: Number.isInteger(row.exit) ? row.exit : null,
-      note: typeof row.note === 'string' ? mask(row.note).slice(0, 300) : null,
+      note: typeof row.note === 'string' ? mask(row.note, row.hook).slice(0, 300) : null,
     });
   }
   return out;
@@ -167,7 +174,7 @@ export function hooksList({ root, configFile, folder, env = process.env, sampleD
     }
   }
   const hooks = isObject(cfg) && isObject(cfg.hooks) ? cfg.hooks : {};
-  const runs = lastRuns(readLogTail(path.join(folder, UH.LOG_FILE)), logMask({ root, env, sampleDir }));
+  const runs = lastRuns(readLogTail(path.join(folder, UH.LOG_FILE)), logMask({ root, env, hooks, sampleDir }));
   const sampleTests = new Map(HC.SAMPLES.map((s) => [s.name, HC.runsSample(root, s.name)]));
   const samples = HC.SAMPLES.map((s) => {
     const rel = HC.scriptRel(s.name);
@@ -265,7 +272,7 @@ function pluginFacts(p, env) {
 export function pluginsList({ root, configFile, folder, env = process.env }) {
   const { samples: catalog, configError } = hooksList({ root, configFile, folder, env });
   const cfg = configError ? {} : configOf(configFile);
-  const mask = logMask({ root, env });
+  const mask = logMask({ root, env, hooks: cfg.hooks });
   const runs = lastRuns(readLogTail(path.join(folder, UH.LOG_FILE)), mask);
   const { plugins, problems } = HC.installedPlugins({ root, hooks: isObject(cfg.hooks) ? cfg.hooks : {}, records: cfg.plugins, env });
   const installed = plugins.map((p) => {
@@ -290,10 +297,16 @@ export function pluginsList({ root, configFile, folder, env = process.env }) {
 
 /**
  * The last rows of hooks.log, the newest first, of one plugin or of all. Env values are taken out.
- * @param {{ root: string, folder: string, name?: string|null, env?: object }} o
+ * @param {{ root: string, configFile: string, folder: string, name?: string|null, env?: object }} o
  */
-export function pluginLog({ root, folder, name = null, env = process.env }) {
-  const mask = logMask({ root, env });
+export function pluginLog({ root, configFile, folder, name = null, env = process.env }) {
+  let hooks = {};
+  try {
+    hooks = configOf(configFile).hooks;
+  } catch {
+    hooks = {}; // error-ignored: a config that cannot be read names no hook, so more is hidden
+  }
+  const mask = logMask({ root, env, hooks });
   const hook = name === null ? null : loggedName(name);
   const { storeText } = require('../../lib/storeText.js');
   const rows = [];
@@ -306,9 +319,9 @@ export function pluginLog({ root, folder, name = null, env = process.env }) {
       continue; // error-ignored: a broken or empty row
     }
     if (!isObject(row) || typeof row.hook !== 'string' || (hook !== null && row.hook !== hook)) continue;
-    const text = (v) => (typeof v === 'string' ? PF.shown(storeText(mask(v))) : null);
+    const text = (v, by) => (typeof v === 'string' ? PF.shown(storeText(mask(v, by))) : null);
     const number = (v) => (Number.isFinite(v) ? v : null);
-    rows.push({ time: text(row.time), event: text(row.event), hook: text(row.hook), result: text(row.result), exit: number(row.exit), ms: number(row.ms), note: text(row.note), reason: text(row.reason), stderr: text(row.stderr) });
+    rows.push({ time: text(row.time), event: text(row.event), hook: text(row.hook), result: text(row.result), exit: number(row.exit), ms: number(row.ms), note: text(row.note, row.hook), reason: text(row.reason, row.hook), stderr: text(row.stderr, row.hook) });
   }
   return { ok: true, rows };
 }

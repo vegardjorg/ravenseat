@@ -13,8 +13,8 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { hooksMain, parseHooksArgs } from '../../../../plugin/scripts/orchestrator/cli/hooks.mjs';
-import { hookRoutes, pluginAction, pluginLog, pluginsList } from '../../../../plugin/scripts/orchestrator/queue-board/api/hooks.mjs';
+import { cmdHooks, hooksMain, parseHooksArgs } from '../../../../plugin/scripts/orchestrator/cli/hooks.mjs';
+import { hookRoutes, hooksList, pluginAction, pluginLog, pluginsList } from '../../../../plugin/scripts/orchestrator/queue-board/api/hooks.mjs';
 
 const require = createRequire(import.meta.url);
 const LIB = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'lib');
@@ -73,6 +73,24 @@ describe('plugins new', () => {
     for (const [i, event] of events.entries()) expect(HC.enableSample(`new-${i}`, p).code, event).toBe(0);
     expect(UH.readHooks(readConfig(p)).errors).toEqual([]);
   }, 60_000);
+
+  // The run above starts node for a few watched names. The rest get the same script, and a sample they take.
+  it('every name that can be watched gives the same script and a test with an event it takes', async () => {
+    const p = project();
+    const names = [...new Set([...Object.values(PE.PUBLIC), ...PE.QUEUE_NAMES, ...PE.GROUPS.map((g: string) => `${g}.*`), '*', 'log.sample'])] as string[];
+    expect(names.length).toBeGreaterThan(20);
+    const scripts = new Set<string>();
+    const { calls, run } = stub();
+    for (const [i, event] of names.entries()) {
+      const dir = await made(p, `watch-${i}`, event);
+      scripts.add(fs.readFileSync(path.join(dir, 'index.mjs'), 'utf8').replaceAll(`watch-${i}`, 'NAME').replace(`(${event})`, '(EVENT)'));
+      expect(await PC.testPlugin(`watch-${i}`, {}, { root: p.root, run }), event).toMatchObject({ ok: true, green: true, event });
+      const { events } = JSON.parse(calls[i].input);
+      expect(events, event).toHaveLength(1);
+      expect(PE.takes([event], events[0].name), event).toBe(true);
+    }
+    expect(scripts.size).toBe(1);
+  });
 
   it('a name that is taken or not allowed, and an unknown event, give one plain line and write nothing', async () => {
     const p = project({ plugins: { recorded: { on: false } }, hooks: { 'after.merge': [{ cmd: ['node', '.ravenseat/hooks/wired/index.mjs'] }] } });
@@ -154,6 +172,28 @@ describe('plugins test <name>', () => {
     const lines: string[] = [];
     await hooksMain(['test', 'my-plugin', '--task', 'NO-1'], { cfg: {}, root: p.root, out: (l: string) => lines.push(l) });
     expect(lines).toEqual(['Unknown task NO-1.']);
+  });
+
+  it('is refused from a track worktree before anything runs; hooks test <event> is as before', async () => {
+    const p = project();
+    const dir = await made(p);
+    fs.writeFileSync(path.join(dir, 'index.mjs'), `import fs from 'node:fs';\nfs.writeFileSync(${JSON.stringify(path.join(p.root, 'ran'))}, 'x');\n`);
+    const lines: string[] = [];
+    const out = (l: string) => lines.push(l);
+    expect(await hooksMain(['test', 'my-plugin'], { cfg: readConfig(p), root: p.root, out, env: process.env, trackHere: 'queue/A-1' })).toBe(1);
+    const was = process.exitCode;
+    try {
+      const command = (...args: string[]) =>
+        cmdHooks({ context: { a: ['plugins', ...args], CONFIG: readConfig(p), KK: { configFile: () => p.configFile }, MAIN_TREE: p.root, read: () => null }, trackBranchHere: () => 'queue/A-1', out });
+      expect(await command('test', 'my-plugin')).toBe(1);
+      expect(lines).toHaveLength(2);
+      for (const l of lines) expect(l).toMatch(/plugins test cannot be run from inside a track worktree \(branch queue\/A-1\).*Nothing was run\.$/);
+      expect(await command('test', 'after.merge')).toBe(0);
+      expect(lines[2]).toMatch(/^No hook set for after\.merge/);
+    } finally {
+      process.exitCode = was;
+    }
+    expect(fs.existsSync(path.join(p.root, 'ran'))).toBe(false);
   });
 
   it('gives it its folder, its time limit and a real task; shows no env value, also not one that was cut', async () => {
@@ -364,6 +404,19 @@ describe('the routes of the Plugins tab', () => {
     const after = pluginsList({ ...p, env: { NTFY_TOPIC: FAKE } });
     expect(after.catalog.find((s: Any) => s.name === 'ntfy-owner-needed').last.note).toBe('"to [the value of NTFY_TOPIC]"');
     expect(JSON.stringify(after.catalog)).not.toContain(FAKE);
+  });
+
+  it('a log row of a plugin that is removed or cannot be read hides every env value; a hook set up by hand keeps its note', async () => {
+    const p = project({ hooks: { 'after.merge': [{ cmd: ['node', 'scripts/own.mjs'] }] } });
+    const dir = await made(p, 'broken');
+    fs.writeFileSync(path.join(dir, 'ravenseat-plugin.json'), '{ not json');
+    const row = (hook: string) => ({ time: '2026-12-23T10:00:00.000Z', event: 'after.merge', hook, result: 'ok', exit: 0, note: `"to ${FAKE}"`, stderr: `with ${FAKE}` });
+    fs.writeFileSync(path.join(p.folder, 'hooks.log'), `${['broken', 'removed', 'own.mjs'].map((h) => JSON.stringify(row(h))).join('\n')}\n`);
+    const env = { MY_PLACE: FAKE }; // no secret by its name, and no manifest names it any more
+    const rows = pluginLog({ ...p, env }).rows;
+    expect(rows.map((r: Any) => [r.hook, r.note])).toEqual([['own.mjs', `"to ${FAKE}"`], ['removed', '"to [the value of MY_PLACE]"'], ['broken', '"to [the value of MY_PLACE]"']]);
+    expect(rows[1].stderr).toBe('with [the value of MY_PLACE]');
+    expect(hooksList({ ...p, env }).own[0].last.note).toBe(`"to ${FAKE}"`);
   });
 
   it('why a plugin is paused is masked too, also inside the notice', async () => {
