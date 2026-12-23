@@ -280,13 +280,24 @@ function installedPlugins({ root, hooks = {}, env = process.env }) {
   return { plugins: [...read.plugins.map((p) => row(p, 'folder', (e) => entryInFolder(e, p.name))), ...samples], problems: read.problems };
 }
 
-/** What the user has to know about a plugin, one line each: unset env names, powers it asks for, parts that need a newer Ravenseat. */
+/** The events where a `block` answer stops the step (lib/lifecycle.js), whatever the plugin's file says in canBlock. */
+const STOPPING_EVENTS = Object.freeze(['before.merge', 'worktree.created']);
+
+/** One line per event where this plugin can stop the step. */
+function stopLines(p) {
+  return p.events.filter((e) => STOPPING_EVENTS.includes(e)).map((e) => `Can stop a step: ${e} waits for this plugin, and its answer can stop it, with or without --block.`);
+}
+
+/**
+ * What the user has to know about a plugin, one line each: the steps it can stop (a plugin folder only: the samples' own
+ * code is known), unset env names, powers it asks for, parts that need a newer Ravenseat.
+ */
 function noticeLines(p) {
   const { MAY_WORDS } = require('./userHookPowers.js');
   const newer = [...p.unknownNeeds, ...p.laterEvents.map((e) => `event ${e}`), ...p.wants.filter((w) => !MAY_WORDS.includes(w.power)).map((w) => `power ${w.power}`)];
   if (p.boardParts) newer.push('board parts');
   const asks = p.wants.map((w) => (w.why ? `${w.power} (${w.why})` : w.power));
-  const lines = [];
+  const lines = p.source === 'sample' ? [] : stopLines(p);
   if (p.missingEnv.length) lines.push(`Not set in your environment: ${p.missingEnv.join(', ')}`);
   if (asks.length) lines.push(`Asks for: ${asks.join(', ')}. The plugin cannot turn that on; only you can, with "may" on its entry in queue.config.json.`);
   if (newer.length) lines.push(`Needs a newer Ravenseat (not used by this one): ${newer.join(', ')}`);
@@ -377,7 +388,7 @@ function enablePlugin(name, { root, configFile, block, write }) {
   }
   if (p.unknownNeeds.length) return { code: 1, lines: [`${name} needs a newer Ravenseat (it needs ${p.unknownNeeds.join(', ')}). Nothing was changed.`] };
   if (!p.events.length) return { code: 1, lines: [`${name} needs a newer Ravenseat: this one does not send it ${p.laterEvents.join(', ')}. Nothing was changed.`] };
-  if (block && !p.canBlock) return { code: 2, lines: [`${name} never blocks, so --block does not apply (it runs on ${p.events.join(', ')}).`] };
+  if (block && !p.canBlock) return { code: 2, lines: [`${name} does not read --block (no "canBlock" in its file), so --block does not apply. It runs on ${p.events.join(', ')}. Nothing was changed.`, ...stopLines(p)] };
   let cfg;
   try {
     cfg = readConfigText(configFile);

@@ -17,7 +17,8 @@
 // folder; an absolute path, "..", or a link anywhere on the way (the real path must equal the plain one) is refused.
 //
 // A plugin that cannot be read gives one plain line in `problems`; the others are still listed. Texts from the file are
-// shown with control and format characters as spaces (a shared plugin must not write escape codes to a terminal).
+// shown with control and format characters as spaces (a shared plugin must not write escape codes to a terminal); in run
+// such a character is an error.
 // Pure except readPlugins (reads files). Used by: lib/hookCatalog.js.
 // Tested in tests/orchestrator/lib/__tests__/pluginManifest.test.ts.
 // =============================================================
@@ -46,6 +47,8 @@ const VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,39}$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const PROGRAM = /^[A-Za-z0-9_][A-Za-z0-9_.+-]*$/;
 const SCRIPT_PART = /^[A-Za-z0-9._-]+$/;
+/** Control, format (bidi, zero width) and line separator characters: they can change or hide what a terminal shows. */
+const UNSHOWN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -59,8 +62,10 @@ function clean(v) {
 
 /** run checked: { script } (relative to the plugin's folder, without "./") or { error }. */
 function checkRun(run) {
-  if (!Array.isArray(run) || run.length < 2 || !run.every((x) => typeof x === 'string' && x && !x.includes('\0')))
+  if (!Array.isArray(run) || run.length < 2 || !run.every((x) => typeof x === 'string' && x))
     return { error: 'run must be a list with the program and the script, such as ["node", "index.mjs"]' };
+  // Refused, not cleaned: run is printed at enable and in the list, and what is shown must be what runs.
+  if (run.some((x) => UNSHOWN.test(x))) return { error: 'run must not hold control or format characters (such as escape codes, line breaks or text direction marks)' };
   const [program, file, ...rest] = run;
   if (!PROGRAM.test(program) || scriptArg([program])) return { error: 'run must start with a program name such as node or python, not a path or a script' };
   const script = file.replace(/^\.\//, '');

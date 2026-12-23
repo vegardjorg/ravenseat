@@ -50,7 +50,7 @@ no change.
 | `description`, `author`, `homepage` | no | Text. `homepage` starts with `https://` or `http://`. |
 | `category` | no | `notify`, `issues`, `checks`, `setup` or `other` (the default). |
 | `env` | no | The environment variables it reads: `name`, `required` (default false) and `help`. Never put a value here. |
-| `canBlock` | no | `true` when the script reads `--block` and then answers `block`. |
+| `canBlock` | no | `true` when the script reads `--block` and then answers `block`. It is a description, not a limit: a plugin on `before.merge` or `worktree.created` can stop that step with or without it, and the list and `enable` say so. |
 | `needs` | no | The features it cannot work without, as a list of words. A plugin with a word your Ravenseat does not know cannot be turned on. This version knows none yet. |
 | `wants` | no | The powers it would like: `"approve"` or `{ "power": "approve", "why": "..." }`. See [Powers](#powers). |
 | `board` | no | Reserved: `{ "panels": [], "pages": [] }`. Parts here are never run by this version. |
@@ -73,6 +73,7 @@ A plugin with an error gets one line in `ravenseat plugins`, cannot be turned on
 
 - the file is missing or is not valid JSON, or a field is wrong
 - the script is an absolute path, is outside the plugin's folder, is missing, or is reached through a link
+- `run` holds control or format characters, such as escape codes, line breaks or text direction marks
 - another plugin already has the name
 
 The check is made when you list and turn on. A plugin that is already on runs from its entry in `queue.config.json`, so

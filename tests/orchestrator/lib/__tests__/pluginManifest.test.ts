@@ -106,6 +106,26 @@ describe('a folder plugin from the list to off (acceptance 1)', () => {
     expect(cli(p, ['enable', 'slack-merged', '--block']).code).toBe(2);
     expect(cli(p, ['enable', 'nope'])).toMatchObject({ code: 2 });
   });
+
+  it.each(['before.merge', 'worktree.created'])('the list and enable say that a plugin on %s can stop that step, also without canBlock', (event) => {
+    const p = project();
+    plugin(p.root, 'slack-merged', { ...base, events: ['after.merge', event] });
+    const line = `Can stop a step: ${event} waits for this plugin, and its answer can stop it, with or without --block.`;
+    expect(cli(p, []).lines).toContain(`    ${line}`);
+    const refused = cli(p, ['enable', 'slack-merged', '--block']);
+    expect(refused.code).toBe(2);
+    expect(refused.text).not.toMatch(/never blocks/);
+    expect(refused.lines).toContain(line);
+    expect(readConfig(p.configFile).hooks).toBeUndefined();
+    expect(cli(p, ['enable', 'slack-merged']).lines).toContain(line);
+  });
+
+  it('a plugin only on events that never wait gets no such line', () => {
+    const p = project();
+    plugin(p.root, 'slack-merged', { ...base, events: ['after.merge', 'task.added'] });
+    expect(cli(p, []).text).not.toMatch(/Can stop a step/);
+    expect(cli(p, ['enable', 'slack-merged']).text).not.toMatch(/Can stop a step/);
+  });
 });
 
 describe('failure paths', () => {
@@ -161,6 +181,23 @@ describe('failure paths', () => {
     ['node index.mjs'],
   ])('run %j is refused', (run) => {
     expect(check({ run }).error).toMatch(/run/);
+  });
+
+  // NUL, newline, escape, C1 CSI, zero width space, right-to-left override and isolate, line separator, byte order mark.
+  it.each([0, 0x0a, 0x1b, 0x9b, 0x200b, 0x202e, 0x2066, 0x2028, 0xfeff])('run with character %i is refused, and the character is never printed', (code) => {
+    const ch = String.fromCharCode(code);
+    for (const run of [['node', 'index.mjs', `--a${ch}b`], ['node', `index${ch}.mjs`], [`node${ch}`, 'index.mjs']]) expect(check({ run }).error).toMatch(/run must not hold control/);
+    const p = project();
+    plugin(p.root, 'slack-merged', { ...base, run: ['node', 'index.mjs', `--a${ch}b`] });
+    for (const r of [cli(p, ['enable', 'slack-merged']), cli(p, [])]) {
+      expect(r.code).toBe(1);
+      expect(r.lines.some((l) => l.includes(ch))).toBe(false);
+    }
+    expect(readConfig(p.configFile).hooks).toBeUndefined();
+  });
+
+  it('run keeps ordinary arguments, also with spaces and letters outside ASCII', () => {
+    expect(check({ run: ['node', 'index.mjs', '--title', 'Ny oppgave på tavla'] }).error).toBeNull();
   });
 
   it('a script or a plugin folder reached through a link is refused, and so is a missing script', () => {
