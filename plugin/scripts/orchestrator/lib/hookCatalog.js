@@ -258,6 +258,14 @@ function entryInFolder(entry, name) {
   return script !== null && path.posix.normalize(script.replace(/\\/g, '/')).startsWith(`${HOOK_DIR}/${name}/`);
 }
 
+/**
+ * True when enable wrote the entry: the plugin's name and "required": false. An entry the user wrote by hand gets the name
+ * at enable, but not that field, and one where the user changed it is the user's own.
+ */
+function writtenByEnable(entry, name) {
+  return entry.plugin === name && entry.required === false;
+}
+
 /** The events whose list in a config's hooks object has an entry that `runs` accepts. */
 function eventsOn(hooks, runs) {
   return isObject(hooks) ? Object.keys(hooks).filter((ev) => Array.isArray(hooks[ev]) && hooks[ev].some(runs)) : [];
@@ -390,8 +398,8 @@ const SV = () => require('./settingsView.js');
  * @returns {{ code: number, lines: string[] }}
  */
 function wire(cfg, { configFile, write, events, cmd, rel, runs, id = {}, timeoutSec = null }) {
-  // Only an entry with the plugin's name on it, which enable wrote: one the user wrote by hand stays.
-  const stale = (e) => runs(e) && Boolean(id.plugin) && e.plugin === id.plugin;
+  // One the user wrote by hand stays, also after enable put the plugin's name on it.
+  const stale = (e) => runs(e) && Boolean(id.plugin) && writtenByEnable(e, id.plugin);
   const lines = [];
   const hooks = isObject(cfg.obj.hooks) ? cfg.obj.hooks : {};
   let text = cfg.text;
@@ -454,7 +462,7 @@ function enablePlugin(name, { root, configFile, block, write }) {
   // After the config: a write that failed leaves the position and the pause as they were.
   if (watches) startWatching(root, name, eventsOn(cfg.obj.hooks, (e) => entryInFolder(e, name)).some(isWatch));
   const lines = [...r.lines, `The file: ${path.join(root, ...p.rel.split('/'))} (read it before you run it).`];
-  const byHand = eventsOn(cfg.obj.hooks, (e) => entryInFolder(e, name) && e.plugin !== name);
+  const byHand = eventsOn(cfg.obj.hooks, (e) => entryInFolder(e, name) && !writtenByEnable(e, name));
   lines.push(...noticeLines({ ...p, on: byHand, missingEnv: missingEnv(p, process.env) }));
   if (watches)
     lines.push(

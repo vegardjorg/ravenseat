@@ -153,6 +153,19 @@ describe('a folder plugin from the list to off (acceptance 1)', () => {
     expect(readConfig(p.configFile).hooks['before.merge']).toEqual([byHand]);
   });
 
+  it('an entry the user wrote by hand on a listed event gets the name, and stays when an update drops that event', () => {
+    const byHand = { cmd: ['node', '.ravenseat/hooks/slack-merged/index.mjs'] };
+    const p = project({ hooks: { 'before.merge': [byHand] } });
+    plugin(p.root, 'slack-merged', { ...base, events: ['after.merge', 'before.merge'] });
+    cli(p, ['enable', 'slack-merged']);
+    expect(readConfig(p.configFile).hooks['before.merge']).toEqual([{ ...byHand, plugin: 'slack-merged' }]);
+    plugin(p.root, 'slack-merged', base);
+    const again = cli(p, ['enable', 'slack-merged']);
+    expect(again.text).toMatch(/Can stop a step: before\.merge/);
+    expect(again.text).not.toMatch(/no longer runs/);
+    expect(readConfig(p.configFile).hooks['before.merge']).toEqual([{ ...byHand, plugin: 'slack-merged' }]);
+  });
+
   it('the board shows a plugin that is on under its own name, with its last run from the log', () => {
     const p = project();
     plugin(p.root, 'slack-merged', base);
