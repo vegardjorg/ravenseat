@@ -16,7 +16,7 @@
 const L = require('./queueLogic.js');
 const DESC = require('./taskDescription.js');
 const MR = require('./modelRouting.js');
-const { clientErrors } = require('./taskFields.js');
+const { clientErrors, clientOf } = require('./taskFields.js');
 
 /** The statuses a task can be cancelled (or declined) from on the board and with `queue.mjs cancel`. */
 const CANCEL_STATUSES = new Set(['waiting', 'proposed']);
@@ -209,10 +209,15 @@ function editPlan(queue, id, form) {
   const r = editFields(form);
   if (r.error.length) return { error: r.error };
   const field = {};
-  for (const [k, v] of Object.entries(r.field)) if (!L.equalValue(o[k], v)) field[k] = v;
+  // The client is compared by what the task names (also with the old alias `runner`), the default one as none.
+  const own = clientOf(o);
+  const now = { ...o, client: own === require('./clients/index.js').clientIds()[0] ? null : own };
+  for (const [k, v] of Object.entries(r.field)) if (!L.equalValue(now[k], v)) field[k] = v;
   if (!Object.keys(field).length) return { error: ['nothing changed'] };
+  const fresh = { ...o, ...field };
+  if ('client' in field) delete fresh.runner; // as `ravenseat edit`: an edit of the client replaces the alias too
   const f = L.validate(
-    { ...o, ...field },
+    fresh,
     (queue.tasks ?? []).filter((x) => x.id !== id),
     queue.projects,
     { before: o }, // PARK-MERGE-1B: an edit that keeps the task's own auto park passes

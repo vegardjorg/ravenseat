@@ -1704,6 +1704,10 @@ a.issue-link:hover {
   flex: 1 1 220px;
 }
 
+.actions .field[hidden] {
+  display: none;
+}
+
 .actions label {
   font-size: var(--text-xs);
   color: var(--color-on-surface-variant);
@@ -2480,6 +2484,11 @@ a.issue-link:hover {
 
 .setting-field label {
   font-weight: 600;
+}
+
+/* Settings > Other clients: an install folder or a config path can be longer than the panel is wide. */
+#setting-clients p {
+  overflow-wrap: anywhere;
 }
 
 .setting-explanation,

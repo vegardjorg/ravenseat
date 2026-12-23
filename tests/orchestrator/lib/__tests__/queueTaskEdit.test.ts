@@ -112,6 +112,15 @@ describe('the rules (pure)', () => {
     expect(TE.editPlan(queue, 'B', { value: '7' }).error).toContain('title missing');
   });
 
+  it('editPlan: a task stored with the alias runner can be given another client, or the default one', () => {
+    const queue = { tasks: [task('A', 'waiting', { runner: 'codex' }), task('C', 'waiting', { client: 'claude' })], projects: {} };
+    expect(TE.editPlan(queue, 'A', { client: '' })).toEqual({ error: [], field: { client: null } });
+    expect(TE.editPlan(queue, 'A', { client: 'antigravity' })).toEqual({ error: [], field: { client: 'antigravity' } });
+    // The client it already has is no change, by either name.
+    expect(TE.editPlan(queue, 'A', { client: 'codex' }).error).toEqual(['nothing changed']);
+    expect(TE.editPlan(queue, 'C', { client: '' }).error).toEqual(['nothing changed']);
+  });
+
   it('undo rolls back a logged cancel of a waiting/proposed task, but still not other status changes', () => {
     const entry = (action: string, before: string) => ({
       nr: 1,

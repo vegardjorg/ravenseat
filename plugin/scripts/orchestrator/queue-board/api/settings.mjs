@@ -276,14 +276,26 @@ async function settingsStats(ctx) {
   };
 }
 
+/** What the demo board says about the clients: one installed and one not, whatever this machine has. */
+const DEMO_CLIENT_STATES = Object.freeze({ codex: { state: 'installed', dir: null }, antigravity: { state: 'missing', dir: null } });
+
+/** Whether each client is installed: fixed in demo mode, else looked for (which can start reg.exe). */
+function clientStates(ctx) {
+  return ctx.demoOn ? Promise.resolve(DEMO_CLIENT_STATES) : (ctx.clientStates ?? CP.presenceStates)();
+}
+
 /**
  * CLIENTS-UI-1: the other coding clients (lib/clientPresence.js clientRows). `states` null: not looked for yet. A
- * failure is this section's own error, never the whole answer's.
+ * failure is this section's own error, never the whole answer's. Demo mode looks in the demo folder alone, with no
+ * environment, so the hook files of this machine are never read.
  */
 function clientsView(ctx, queue, config, states = null) {
   try {
     const cli = require('../../lib/projectRoot.js').cliCommand();
-    return { list: CP.clientRows({ tasks: queue.tasks, config, projectRoot: ctx.MAIN_TREE, cli, configFile: KK.configFile(), states }) };
+    const place = ctx.demoOn
+      ? { projectRoot: ctx.DEMO_PATHS.root, configFile: ctx.DEMO_PATHS.config, home: ctx.DEMO_PATHS.root, env: {} }
+      : { projectRoot: ctx.MAIN_TREE, configFile: KK.configFile() };
+    return { list: CP.clientRows({ tasks: queue.tasks, config, cli, states, ...place }) };
   } catch (e) {
     return { list: [], error: `Could not read the other clients (${e?.code ?? e?.message ?? 'unknown error'}).` };
   }
@@ -324,7 +336,7 @@ function getSettings(ctx, req, res, url) {
       );
     // Looking for the programs can wait for reg.exe (up to 5 s), so it is a part of its own too.
     if (part === 'clients')
-      return (ctx.clientStates ?? CP.presenceStates)().then(
+      return clientStates(ctx).then(
         (states) => json(res, 200, { ok: true, clients: clientsView(ctx, queue, config, states) }),
         (e) => json(res, 503, { ok: false, message: `Could not look for the other clients (${e?.code ?? e?.message ?? 'unknown error'}).` }),
       );

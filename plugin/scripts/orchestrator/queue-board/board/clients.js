@@ -33,12 +33,21 @@ function clientState(row, clients) {
 
 /** The section Other clients in Settings. */
 function clientsSection(d) {
-  const c = d.clients;
-  const none = c.list.length > 0 && c.list.every((r) => clientState(r, c) === 'missing' && !r.used);
   return el(
     'section',
     { id: 'setting-clients', class: 'setting', 'aria-labelledby': 'setting-clients-title', 'data-part': 'clients' },
     el('h3', { id: 'setting-clients-title', class: 'setting-title', text: 'Other clients' }),
+    clientsIntro(d.clients),
+    d.clients.list.map((r) => clientBlock(r, d)),
+  );
+}
+
+/** The text under the title: what this is, or that no other client is installed, and why the list could not be read. */
+function clientsIntro(c) {
+  const none = c.list.length > 0 && c.list.every((r) => clientState(r, c) === 'missing' && !r.used);
+  return el(
+    'div',
+    { 'data-clients-intro': '' },
     el('p', {
       class: 'setting-explanation',
       text: none
@@ -46,22 +55,32 @@ function clientsSection(d) {
         : 'Coding clients besides Claude Code that can take a task from this queue.',
     }),
     c.error ? el('p', { class: 'setting-meta', text: c.error }) : null,
-    c.list.map((r) => clientBlock(r, d)),
   );
 }
 
 /** One client: its state, what it can do, its switch, its launcher command and how to set it up. */
 function clientBlock(r, d) {
-  const state = clientState(r, d.clients);
-  const titleId = `clients-${r.id}-title`;
+  return el(
+    'div',
+    { class: 'setting-field', role: 'group', 'aria-labelledby': `clients-${r.id}-title`, 'data-client': r.id },
+    clientFacts(r, d.clients),
+    clientSwitch(r, d),
+    clientLauncher(r, d),
+    foldable('client', r.id, `How to start with ${r.name}`, clientSteps(r)),
+  );
+}
+
+/** The part of a block that ?part=clients fills in: text only, with no control (clientsLanded replaces it). */
+function clientFacts(r, clients) {
+  const state = clientState(r, clients);
   const hooks = r.hooks === true ? 'set up' : r.hooks === false ? 'not set up' : 'could not be read';
   return el(
     'div',
-    { class: 'setting-field', role: 'group', 'aria-labelledby': titleId, 'data-client': r.id },
+    { 'data-client-facts': r.id },
     el(
       'div',
       { class: 'registry-head' },
-      el('span', { id: titleId, class: 'registry-title', text: r.name }),
+      el('span', { id: `clients-${r.id}-title`, class: 'registry-title', text: r.name }),
       el('span', { class: `badge${CLIENT_STATES[state].tone}`, 'data-state': state, text: CLIENT_STATES[state].text }),
     ),
     state === 'restart'
@@ -72,9 +91,6 @@ function clientBlock(r, d) {
     el('ul', { class: 'setting-explanation' }, r.facts.limits.map((x) => el('li', { text: x }))),
     el('p', { class: 'setting-meta', text: `Ravenseat hooks: ${hooks} · Used by ${r.openTasks} open ${r.openTasks === 1 ? 'task' : 'tasks'}` }),
     el('p', { class: 'setting-meta', text: `Work for ${r.name} is sent to its provider, ${r.provider}.` }),
-    clientSwitch(r, d),
-    clientLauncher(r, d),
-    foldable('client', r.id, `How to start with ${r.name}`, clientSteps(r)),
   );
 }
 
@@ -127,8 +143,9 @@ function clientSteps(r) {
 }
 
 /**
- * The clients part has answered (settings.js settingsLater): the section is drawn again in place, with the focus kept.
- * Without a list (it failed) the rows stay as they were and their state is unknown.
+ * The clients part has answered (settings.js settingsLater): the text of the section is drawn again in place. The
+ * switches are left alone, so one being saved, its error, an open fold and the focus are kept. Without a list (it
+ * failed) the rows stay as they were and their state is unknown.
  */
 function clientsLanded(d, clients) {
   d.clients = Array.isArray(clients?.list)
@@ -136,9 +153,11 @@ function clientsLanded(d, clients) {
     : { list: d.clients.list, error: clients?.error ?? 'Could not look for the other clients.' };
   const old = panel.querySelector('[data-part="clients"]');
   if (!old) return;
-  const focused = old.contains(document.activeElement) ? document.activeElement.id : null;
-  old.replaceWith(settingsShape(clientsSection(d)));
-  if (focused) document.getElementById(focused)?.focus();
+  const facts = d.clients.list.map((r) => [r, old.querySelector(`[data-client-facts="${CSS.escape(r.id)}"]`)]);
+  // The first answer had no rows (its own error): no switch to keep, so the whole section is drawn.
+  if (facts.some(([, now]) => !now)) return old.replaceWith(settingsShape(clientsSection(d)));
+  old.querySelector('[data-clients-intro]').replaceWith(clientsIntro(d.clients));
+  for (const [r, now] of facts) now.replaceWith(clientFacts(r, d.clients));
 }
 
 // ---- The client choice on a task ----

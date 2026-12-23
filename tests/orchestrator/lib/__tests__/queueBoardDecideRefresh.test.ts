@@ -2255,11 +2255,15 @@ describe('The other coding clients', () => {
   };
 
   let posts: { path: string; body: any }[] = [];
-  type Setup = { tasks?: any[]; states?: Record<string, object>; part?: () => Promise<any>; demo?: boolean; over?: object; run?: object };
+  // write: what a POST is refused with (503), when it is given.
+  /** How many times the page asked GET /api/settings?part=clients since it was mounted. */
+  let asks = 0;
+  type Setup = { tasks?: any[]; states?: Record<string, object>; part?: () => Promise<any>; demo?: boolean; over?: object; run?: object; write?: () => Promise<string> };
 
   /** The whole board with a server that answers Settings, the clients part, one task and the writes. */
   async function board(o: Setup = {}) {
     posts = [];
+    asks = 0;
     const tasks = o.tasks ?? [task('EX-1')];
     const queue = queueWith(tasks);
     const data = { ...T.board(queue), gitError: null, logo: false, features: KK.features(KK.STANDARD), ...(o.demo ? { demo: { on: true } } : {}) };
@@ -2279,7 +2283,10 @@ describe('The other coding clients', () => {
         posts.push({ path: url, body: JSON.parse(init.body ?? '{}') });
         return { ok: true, message: 'ok', info: [], version: 'v1' };
       }
-      if (url.startsWith('/api/settings?part=clients')) return part();
+      if (url.startsWith('/api/settings?part=clients')) {
+        asks++;
+        return part();
+      }
       if (url.startsWith('/api/settings')) return structuredClone(settings);
       if (url.startsWith('/api/state')) return url.includes('version=v1') ? { version: 'v1', unchanged: true } : { version: 'v1', data };
       if (url.startsWith('/api/task?'))
@@ -2289,7 +2296,10 @@ describe('The other coding clients', () => {
     resetBoardWindow();
     mountBoard({
       before: () => {
-        (window as any).fetch = async (url: string, init?: object) => ({ ok: true, status: 200, json: () => reply(url, init) });
+        (window as any).fetch = async (url: string, init?: { method?: string }) => {
+          const no = init?.method === 'POST' && o.write ? await o.write() : null;
+          return no ? { ok: false, status: 503, json: async () => ({ ok: false, message: no }) } : { ok: true, status: 200, json: () => reply(url, init) };
+        };
       },
     });
     await flush();
@@ -2366,6 +2376,40 @@ describe('The other coding clients', () => {
       expect(document.activeElement!.id).toBe('clients-codex-autoLaunch');
     });
 
+    it('a switch being saved when the state lands: the same switch, its lock, its focus and then its error are kept', async () => {
+      let answer = (_: unknown) => {};
+      let refuse = (_: string) => {};
+      await openSettings({ part: () => new Promise((r) => (answer = r)), write: () => new Promise((r) => (refuse = r)) });
+      const box = $('clients-codex-autoLaunch');
+      const fold = block('codex').querySelector('details');
+      box.focus();
+      box.click();
+      await flush();
+      expect(box.disabled).toBe(true);
+      answer({ ok: true, clients: { list: rowsFor([], states('installed', 'missing')) } });
+      await flush();
+      expect(badge('codex')).toBe('Installed');
+      expect($('clients-codex-autoLaunch')).toBe(box);
+      expect([box.checked, box.disabled]).toEqual([true, true]);
+      expect(block('codex').querySelector('details')).toBe(fold);
+      expect(document.activeElement).toBe(box);
+      refuse('the queue is locked');
+      await flush();
+      expect(box.checked).toBe(false);
+      expect(block('codex').querySelector('.setting-error:not([hidden])')!.textContent).toContain('the queue is locked');
+    });
+
+    it('an error shown when the state lands stays in sight', async () => {
+      let answer = (_: unknown) => {};
+      await openSettings({ part: () => new Promise((r) => (answer = r)), write: async () => 'the queue is locked' });
+      $('clients-codex-autoLaunch').click();
+      await flush();
+      answer({ ok: true, clients: { list: rowsFor([], states('missing', 'missing')) } });
+      await flush();
+      expect($('setting-clients').textContent).toContain('No other coding client is installed');
+      expect(block('codex').querySelector('.setting-error:not([hidden])')!.textContent).toContain('the queue is locked');
+    });
+
     it('no other client installed: a short start text and no error', async () => {
       await openSettings({ states: states('missing', 'missing') });
       expect($('setting-clients').textContent).toContain('No other coding client is installed, so Claude Code runs every task.');
@@ -2437,6 +2481,41 @@ describe('The other coding clients', () => {
       pick($('edit-class'), 'U');
       expect($('edit-client-why').textContent).toBe('');
       expect(await save()).toMatchObject({ client: 'codex', class: 'U' });
+    });
+
+    it('the edit form: the client field is really gone from the page with no other client, and there with one', async () => {
+      // The rules of board.css that touch a field: a display of their own there wins over the hidden attribute.
+      const css = clientSource('board.css').replace(/\/\*[\s\S]*?\*\//g, '');
+      const style = (css.match(/[^{}]*\.field[^{}]*\{[^{}]*\}/g) ?? []).join('\n');
+      const shown = async (o: Setup) => {
+        await openEdit(o);
+        document.head.append(Object.assign(document.createElement('style'), { textContent: style }));
+        expect(getComputedStyle($('edit-class').closest('.field')).display).toBe('flex');
+        return getComputedStyle($('edit-client').closest('.field')).display;
+      };
+      expect(await shown({ states: states('missing', 'unknown') })).toBe('none');
+      expect(await shown({})).toBe('flex');
+    });
+
+    it('the edit form drawn again and again asks for the clients once, and again after a minute', async () => {
+      await openEdit({});
+      const edit = () => [...document.querySelectorAll('button')].find((b) => b.textContent === 'Edit') as HTMLButtonElement;
+      const again = async () => {
+        const old = $('edit-client');
+        edit().click();
+        await flush();
+        if (!$('edit-client')) edit().click();
+        await flush();
+        expect($('edit-client')).not.toBe(old);
+        expect([...$('edit-client').options].map((x: any) => x.value)).toEqual(['', 'codex']);
+      };
+      for (let i = 0; i < 3; i++) await again();
+      expect(asks).toBe(1);
+      const later = Date.now() + 61_000;
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(later);
+      await again();
+      clock.mockRestore();
+      expect(asks).toBe(2);
     });
 
     it("the edit form keeps the task's own client when the list cannot be read, and sends nothing for it untouched", async () => {

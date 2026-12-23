@@ -19,7 +19,8 @@ A task names its client with `"client"` (or `"runner"`, the same field); see
 installed, or unknown (the saved PATH could not be read); whether Ravenseat's hooks are set up; how many open tasks name
 it; what it can do now, read from its adapter; the switch `clients.<id>.autoLaunch` with the reason when a launch cannot
 work yet; and the setup commands to copy. The board never runs them. The launcher command `clients.<id>.launch` stays a
-file setting: the block shows its value and the file. Work for a client is sent to its provider (OpenAI, Google).
+file setting: the block shows its value and the file. Work for a client is sent to its provider (OpenAI, Google). In demo
+mode the states are fixed (Codex installed, Antigravity not) and nothing on your machine is looked at.
 
 **Add task** and the **Edit** form have a client choice once another client is installed, or used by an open task or its
 switch. A class the client cannot take shows the reason next to the choice; the task can still be saved, as with
