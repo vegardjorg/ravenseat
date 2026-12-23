@@ -1467,7 +1467,6 @@ a.badge.issue-badge:hover {
 .panel-details > summary::before {
   content: '';
   flex: none;
-  align-self: center;
   width: 6px;
   height: 6px;
   margin: 0 var(--distance-xs);
@@ -2133,9 +2132,11 @@ a.issue-link:hover {
   gap: var(--distance-md);
 }
 
-/* A wide table scrolls in its own box instead of stretching the column past the screen. */
+/* A wide table scrolls in its own box instead of stretching the column past the screen, and a long file name or
+   command in the text breaks (break-word: the columns of a table keep their width). */
 .graphs > * {
   min-width: 0;
+  overflow-wrap: break-word;
 }
 
 .graph {
@@ -3076,6 +3077,9 @@ body.with-option-line .toaster {
   .status-line > .focusLine {
     flex: 1 1 0;
   }
+  .status-line:has(.chain-line) > .stripe {
+    max-width: 60%;
+  }
 }
 
 /* With no focus set the focus part is only the small "Set focus" pill. */
@@ -3122,18 +3126,17 @@ body.room-plans .status-line {
 }
 
 /* One row (B27): "Next up" on the left and, while a card is chosen, the chain line on the right of the same row, so
-   opening a card does not push the board down. What does not fit beside "Next up" wraps to a row below it; nothing in
-   the strip is ever wider than the page. */
+   opening a card does not push the board down: both give way (the chips clip, the chain line wraps its text). Below
+   1200 px the chain line takes a row of its own. Nothing in the strip is ever wider than the page. */
 .stripe-row {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: 0 var(--distance-sm);
   min-height: 36px;
 }
 
 .stripe-next {
-  flex: 0 1 auto;
+  flex: 0 1000 auto;
   min-width: 0;
   display: flex;
   align-items: center;
@@ -3628,6 +3631,9 @@ body.room-plans .status-line {
   .status-line:has(.chain-line) > .stripe {
     flex: 1 1 100%;
     max-width: none;
+  }
+  .stripe-row {
+    flex-wrap: wrap;
   }
   .chain-line {
     flex-basis: 100%;
@@ -4514,6 +4520,11 @@ body.room-plans .status-line {
 
 .optionLine[hidden] {
   display: none;
+}
+
+/* Under the modal task panel (below 1200 px, panel.js) the bar cannot be used, so it does not cover the panel. */
+.optionLine[inert] {
+  visibility: hidden;
 }
 
 /* Space below the last card, so the selection bar never covers it (the bar layout only; the menu floats). select.js

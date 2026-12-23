@@ -552,7 +552,7 @@ function drawOptionLine() {
     document.body.style.setProperty('--option-line-height', `${line.offsetHeight}px`);
     if (focused)
       (
-        line.querySelector(`[data-action="${focused}"]`) ?? line.querySelector('[data-action="more"], button')
+        line.querySelector(`[data-action="${CSS.escape(focused)}"]`) ?? line.querySelector('[data-action="more"], button')
       )?.focus({ preventScroll: true });
     return;
   }

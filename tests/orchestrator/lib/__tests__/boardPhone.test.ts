@@ -1,14 +1,13 @@
-// @vitest-environment jsdom
 // BOARD-PHONE-1: the board never slides sideways or gets covered on a phone (390 px) or in half a window (768 px).
-// jsdom has no layout, so the widths are held as CSS rules here (the measured widths are in the task's report); the
-// selection bar, the chain line and "Next up" run in the real board client with a small synthetic queue.
-import { createRequire } from 'node:module';
+//   - board.css: the rules that let the page grow past the screen are gone, and long ids and commands wrap (the measured
+//     widths are in the task's report; a unit test has no layout),
+//   - board/select.js: the selection bar shows only in views with tick boxes, and the selection outlives a view change.
+// A pure unit test: select.js runs with small stand-ins for the page. The same in the whole board client (More on a
+// phone, the chain line, "Next up") is in the E2E file queueBoardTips.test.ts, "The board on a phone".
 import fs from 'node:fs';
 import path from 'node:path';
-import { beforeAll, describe, expect, it } from 'vitest';
-import { CLIENT, mountBoard, resetBoardWindow } from './boardClient';
-
-const require = createRequire(import.meta.url);
+import { beforeEach, describe, expect, it } from 'vitest';
+import { CLIENT } from './boardClient';
 
 // ---- A small CSS reader: rules at the top level and inside @media (one level), without comments ----
 type Rule = { media: string; selectors: string[]; decl: Record<string, string> };
@@ -66,9 +65,9 @@ describe('the page is never wider than the screen (board.css)', () => {
     expect(line['white-space']).toBeUndefined();
     expect(line['flex-wrap']).toBe('wrap');
     expect(line['min-width']).toBe('0');
-    expect(css('.stripe-row')['flex-wrap']).toBe('wrap');
     expect(css('.stripe-row').height).toBeUndefined();
     // Below 1200 px the chain gets a full row of its own.
+    expect(css('.stripe-row', HALF)['flex-wrap']).toBe('wrap');
     expect(css('.status-line:has(.chain-line) > .stripe', HALF).flex).toBe('1 1 100%');
     expect(css('.chain-line', HALF)['flex-basis']).toBe('100%');
   });
@@ -77,6 +76,7 @@ describe('the page is never wider than the screen (board.css)', () => {
     expect(css('.chain-line')['overflow-wrap']).toBe('anywhere');
     expect(css('.summary-button')['overflow-wrap']).toBe('anywhere');
     expect(css('.graph-sweep-list li')['overflow-wrap']).toBe('anywhere');
+    expect(css('.graphs > *')['overflow-wrap']).toBe('break-word');
     expect(css('.next-id')['text-overflow']).toBe('ellipsis');
   });
 
@@ -107,216 +107,104 @@ describe('the page is never wider than the screen (board.css)', () => {
   it('the space under the board and the messages follow the height of the selection bar', () => {
     expect(css('body.with-option-line .board')['padding-bottom']).toContain('var(--option-line-height)');
     expect(css('body.with-option-line .toaster').bottom).toContain('var(--option-line-height)');
+    // Under the modal task panel the bar is inert, and does not cover the panel.
+    expect(css('.optionLine[inert]').visibility).toBe('hidden');
   });
 });
 
-describe('the board on a phone (jsdom)', () => {
+describe('the selection bar (select.js without a page)', () => {
   /* eslint-disable @typescript-eslint/no-explicit-any */
-  const B = require('../../../../plugin/scripts/orchestrator/lib/queueBoard.js') as { board: (queue: unknown) => any };
-  const KK = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js') as any;
-  const iso = new Date(Date.now() - 86_400_000).toISOString();
-  const LONG = 'EX-A-VERY-LONG-TASK-ID-THAT-GOES-ON-AND-ON-FOR-MORE-THAN-A-PHONE-1';
-  const task = (id: string, over: Record<string, unknown> = {}) => ({
-    id,
-    title: `Task ${id}`,
-    domain: `d${id}`,
-    class: 'K',
-    value: 5,
-    content_min: 90,
-    status: 'waiting',
-    depends_on: [],
-    waiting_on: [],
-    owned_files: [`file/${id}.ts`],
-    owner_db: [],
-    shared_patch: [],
-    mission: `scripts/.queue/mission/${id}.md`,
-    added_by: 'test',
-    added_at: iso,
-    ...over,
-  });
-  const queue = {
-    created: iso,
-    limits: { maxConcurrent: 1, maxDPlus: 2, maxPerDomain: 5, maxDb: 2 },
-    tasks: [
-      task('EX-0', { status: 'running', started: iso }),
-      task('EX-1'),
-      task(LONG, { depends_on: ['EX-1'] }),
-      task('EX-3', { depends_on: [LONG] }),
-      task('EX-4'),
-      task('EX-5'),
-    ],
-    projects: { ex: { title: 'Example', prefixes: ['EX-'] } },
-    areas: {},
-    question: [],
-    resolutions: [],
-    changelog: [],
-  };
-  const data = B.board(queue);
-  const state = { version: 'v1', data: { ...data, gitError: null, logo: false, features: KK.features(KK.STANDARD) } };
-  let width = 390;
-  const w = window as any;
-  const flush = async () => {
-    for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
-  };
-  const $ = (id: string) => document.getElementById(id) as HTMLElement;
-  const click = async (e: Element | null) => {
-    (e as HTMLElement).click();
-    await flush();
-  };
-  const view = (name: string) => click($(`show-${name}`));
-  const mark = async (id: string, on = true) => {
-    const box = document.querySelector(`.summary[data-id="${id}"] .mark-box input`) as HTMLInputElement;
-    box.checked = on;
-    box.dispatchEvent(new Event('change', { bubbles: true }));
-    await flush();
-  };
-  const resize = async (to: number) => {
-    width = to;
-    window.dispatchEvent(new Event('resize'));
-    await flush();
-  };
-  const escape = async (from: Element = document.body) => {
-    from.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-    await flush();
-  };
-  const bar = () => $('optionLine');
-  const inBar = (action: string) => bar().querySelector<HTMLElement>(`[data-action="${action}"]`);
-  const actionsInBar = () => [...bar().querySelectorAll<HTMLElement>('[data-action]')].map((b) => b.dataset.action).sort();
-  const noBar = () => {
-    expect(bar().hidden).toBe(true);
-    expect(bar().childElementCount).toBe(0);
-    expect(document.body.classList.contains('with-option-line')).toBe(false);
-    expect(document.body.style.getPropertyValue('--option-line-height')).toBe('');
-  };
-
-  beforeAll(async () => {
-    resetBoardWindow();
-    mountBoard({
-      scripts: ['a11y.js', '../lib/queueGraph.js', 'graph.js', 'plan.js', 'performance.js', '../lib/queueDecisions.js', 'board/'],
-      before() {
-        w.matchMedia = (query: string) => ({
-          get matches() {
-            const max = /max-width: (\d+)px/.exec(query);
-            return !!max && width <= Number(max[1]);
-          },
-          addEventListener() {},
-          removeEventListener() {},
-        });
-        w.fetch = async (filePath: string) => ({
-          ok: true,
-          status: 200,
-          json: async () =>
-            filePath.startsWith('/api/state')
-              ? filePath.includes('version=v1')
-                ? { version: 'v1', unchanged: true }
-                : state
-              : { ok: false, message: 'not in this test' },
-        });
+  /** Just enough of an element for the bar on a wide screen: its children, classes and style properties. */
+  const node = () => {
+    const classes = new Set<string>();
+    const style = new Map<string, string>();
+    return {
+      hidden: true,
+      offsetHeight: 54,
+      children: [] as any[],
+      dataset: {},
+      classes,
+      vars: style,
+      classList: {
+        toggle: (name: string, on: boolean) => void (on ? classes.add(name) : classes.delete(name)),
+        remove: (name: string) => void classes.delete(name),
+        contains: (name: string) => classes.has(name),
       },
-    });
-    await flush();
-  }, 60_000);
+      style: {
+        setProperty: (name: string, value: string) => void style.set(name, value),
+        removeProperty: (name: string) => void style.delete(name),
+      },
+      replaceChildren(...list: any[]) {
+        this.children = list;
+      },
+      contains: () => false,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    };
+  };
+  const source = fs.readFileSync(path.join(CLIENT, 'board', 'select.js'), 'utf8');
+  let line: ReturnType<typeof node>;
+  let body: ReturnType<typeof node>;
+  let t: any;
+  let bar: { drawOptionLine: () => void; emptyOption: () => void };
+
+  beforeEach(() => {
+    line = node();
+    body = node();
+    t = {
+      view: 'flat',
+      data: { columns: {} },
+      marked: new Set<string>(),
+      perId: new Map([['EX-1', { col: 'queue', k: { id: 'EX-1', estimate: 90 } }]]),
+    };
+    const page: Record<string, unknown> = {
+      t,
+      $: () => line,
+      main: node(),
+      document: { body, activeElement: null, addEventListener() {} },
+      window: { addEventListener() {} },
+      el: (tag: string, attrs: Record<string, unknown>, ...children: unknown[]) => ({ tag, attrs, children }),
+      visible: () => true,
+      duration: (min: number) => `${min} min`,
+      focusCover: () => ({ kind: 'none' }),
+      draw: () => bar.drawOptionLine(),
+      drag: null,
+      boosted: null,
+    };
+    bar = new Function(...Object.keys(page), `${source}\nreturn { drawOptionLine, emptyOption };`)(...Object.values(page));
+  });
+
+  const shows = () => {
+    bar.drawOptionLine();
+    return { bar: !line.hidden, space: body.classes.has('with-option-line'), height: body.vars.get('--option-line-height') };
+  };
+  const NONE = { bar: false, space: false, height: undefined };
 
   it('nothing selected: no bar and no extra space', () => {
-    expect($('show-flat').getAttribute('aria-selected')).toBe('true');
-    noBar();
+    expect(shows()).toEqual(NONE);
   });
 
-  it('the selection bar shows only in views with tick boxes; a view change keeps the selection and the bar comes back', async () => {
-    await mark('EX-1');
-    expect(bar().hidden).toBe(false);
-    expect(document.body.style.getPropertyValue('--option-line-height')).toMatch(/^\d+px$/);
-    for (const name of ['graph', 'plan', 'statistics', 'decisions']) {
-      await view(name);
-      noBar();
+  it('the bar shows only in views with tick boxes, and the space is its own height', () => {
+    t.marked.add('EX-1');
+    for (const view of ['flat', 'lanes']) {
+      t.view = view;
+      expect(shows(), view).toEqual({ bar: true, space: true, height: '54px' });
     }
-    // Esc in a view that does not show the selection leaves it alone.
-    await view('graph');
-    await escape();
-    await view('lanes');
-    expect(bar().hidden).toBe(false);
-    await view('flat');
-    expect(bar().hidden).toBe(false);
-    expect(document.querySelector<HTMLInputElement>('.summary[data-id="EX-1"] .mark-box input')!.checked).toBe(true);
+    for (const view of ['graph', 'timeline', 'plan', 'cloud', 'checks', 'decisions', 'statistics']) {
+      t.view = view;
+      expect(shows(), view).toEqual(NONE);
+    }
   });
 
-  it('on a phone the bar is one row, and every action of the wide bar can still be reached', async () => {
-    const row = [...bar().querySelectorAll<HTMLElement>('.option-buttons > button')];
-    expect(row.map((b) => b.dataset.action)).toEqual(['project', 'park', 'more', 'clear']);
-    expect(row.map((b) => b.getAttribute('aria-label') ?? b.textContent)).toEqual([
-      'Move to project',
-      'Put on hold',
-      'More',
-      'Clear selection',
-    ]);
-    const phone = actionsInBar().filter((a) => a !== 'more');
-    await resize(1440);
-    expect(inBar('more')).toBeNull();
-    expect(phone).toEqual(actionsInBar());
-    expect(phone).toContain('batch-in');
-    await resize(390);
+  it('a view change keeps the selection, also after Esc there, and the bar comes back', () => {
+    t.marked.add('EX-1');
+    t.view = 'graph';
+    bar.emptyOption();
+    expect(shows()).toEqual(NONE);
+    t.view = 'flat';
+    expect(shows().bar).toBe(true);
+    expect([...t.marked]).toEqual(['EX-1']);
   });
-
-  it('More opens above the bar, stays open over a redraw, and Esc closes it but keeps the selection', async () => {
-    const box = () => bar().querySelector<HTMLElement>('.option-more')!;
-    expect(box().hidden).toBe(true);
-    inBar('more')!.focus();
-    await click(inBar('more'));
-    expect(inBar('more')!.getAttribute('aria-expanded')).toBe('true');
-    expect(box().hidden).toBe(false);
-    await resize(389);
-    expect(box().hidden).toBe(false);
-    expect((document.activeElement as HTMLElement).dataset.action).toBe('more');
-    await escape(inBar('more')!);
-    expect(box().hidden).toBe(true);
-    expect(bar().hidden).toBe(false);
-  });
-
-  it('an action under More opens its dialog and closes More; a press outside closes it too', async () => {
-    await click(inBar('more'));
-    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
-    expect(bar().querySelector<HTMLElement>('.option-more')!.hidden).toBe(true);
-    await click(inBar('more'));
-    await click(inBar('label'));
-    expect(document.getElementById('bulk-label')).not.toBeNull();
-    expect(bar().querySelector<HTMLElement>('.option-more')!.hidden).toBe(true);
-    await escape($('bulk-label'));
-  });
-
-  it('Clear selection empties the selection and takes the bar and its space away', async () => {
-    await click(inBar('clear'));
-    noBar();
-    expect(document.querySelector('.summary.marked')).toBeNull();
-  });
-
-  it('a chosen chain says the id and the counts in short, with a Clear button', async () => {
-    // Pressing a card opens its panel and chooses its chain.
-    await click(document.querySelector(`.summary[data-id="${LONG}"] .summary-button`));
-    const line = document.querySelector('.chain-line')!;
-    expect(line.querySelector('.stripe-name')!.textContent).toBe(`Chain of ${LONG}: 1 before, 1 after`);
-    expect(line.textContent).not.toMatch(/faded|Esc/);
-    await click(line.querySelector('[aria-label="Clear chain"]'));
-    expect(document.querySelector('.chain-line')).toBeNull();
-  });
-
-  it('When a slot frees up shows the first task whole and the rest behind "+N more"', async () => {
-    const waiting = data.next.whenAvailable.length as number;
-    expect(waiting).toBeGreaterThan(1);
-    const shown = () => document.querySelectorAll('.stripe-next .next-summary').length;
-    const more = () => document.querySelector('.next-more')!;
-    expect(shown()).toBe(1);
-    expect(more().textContent).toBe(`+${waiting - 1} more`);
-    await click(more());
-    expect(shown()).toBe(waiting);
-    expect(more().getAttribute('aria-expanded')).toBe('true');
-    await click(more());
-    expect(shown()).toBe(1);
-  });
-
-  it('"How focus works" is a fold button with a chevron', async () => {
-    await view('plan');
-    const toggle = $('focus-how-toggle');
-    expect(toggle.className).toBe('fold-button');
-    expect(toggle.firstElementChild!.className).toBe('fold-chevron');
-  });
+  /* eslint-enable @typescript-eslint/no-explicit-any */
 });
