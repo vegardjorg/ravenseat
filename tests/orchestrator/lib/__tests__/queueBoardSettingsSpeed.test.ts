@@ -120,7 +120,7 @@ describe('GET /api/settings?part=stats and unknown parts (BOARD-SETTINGS-SPEED-2
     const a = r.get('?part=nope');
     expect(a.status).toBe(400);
     expect(a.body.ok).toBe(false);
-    expect(SETTINGS_PARTS).toEqual(['tidy', 'stats']);
+    expect(SETTINGS_PARTS).toEqual(['tidy', 'stats', 'clients']);
     for (const p of SETTINGS_PARTS) expect(a.body.message).toContain(p);
     expect(r.calls).toEqual([]);
   });

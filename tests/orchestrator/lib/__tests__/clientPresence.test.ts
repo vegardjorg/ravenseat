@@ -86,6 +86,55 @@ describe('the saved user PATH', () => {
   });
 });
 
+describe('the state the board shows (presenceStates)', () => {
+  const states = (o: { PATH?: string }, readSaved: () => Promise<string | null>) =>
+    CP.presenceStates({ env: { PATH: empty, LOCALAPPDATA: NOWHERE, APPDATA: NOWHERE, ...o } as NodeJS.ProcessEnv, platform: 'win32', readSaved });
+
+  it('installed on this PATH, restart when only on the saved one, missing when nowhere', async () => {
+    expect((await states({ PATH: saved }, async () => null)).antigravity).toEqual({ state: 'installed', dir: null });
+    const s = await states({}, async () => saved);
+    expect(s.antigravity).toEqual({ state: 'restart', dir: saved });
+    expect(s.codex).toEqual({ state: 'missing', dir: null });
+  });
+
+  it('a saved PATH that cannot be read: what is found still counts, the rest is unknown', async () => {
+    const s = await states({ PATH: saved }, () => Promise.reject(new Error('timed out')));
+    expect([s.antigravity.state, s.codex.state]).toEqual(['installed', 'unknown']);
+  });
+
+  it('readSavedPath: exit code 1 is no saved PATH, any other failure rejects, and not Windows starts nothing', async () => {
+    const reg = (e: unknown, text = '') => ((...a: any[]) => a[3](e, text)) as never;
+    expect(await CP.readSavedPath({}, 'win32', reg(null, '\r\n    Path    REG_SZ    C:\\a\r\n'))).toBe('C:\\a');
+    expect(await CP.readSavedPath({}, 'win32', reg({ code: 1 }))).toBeNull();
+    await expect(CP.readSavedPath({}, 'win32', reg({ code: null, killed: true }))).rejects.toMatchObject({ killed: true });
+    expect(await CP.readSavedPath({}, 'linux', reg(new Error('must not run')))).toBeNull();
+  });
+});
+
+describe('what the board says about a client (factsOf, clientRows)', () => {
+  it('the status line follows the adapter: gone once it is not read-only and every verified flag is true', () => {
+    const ready = { readOnlyOnly: false, readiness: { nativeExecutionVerified: true }, capabilities: { resume: true, usage: true } };
+    expect(CP.factsOf(ready)).toEqual({ status: null, limits: [] });
+    expect(CP.factsOf({ ...ready, readOnlyOnly: true }).status).toBe('Read-only');
+    expect(CP.factsOf({ ...ready, readiness: { nativeExecutionVerified: false } }).status).toBe('Not tested in a real session');
+    expect(CP.factsOf({}).limits).toHaveLength(2);
+  });
+
+  it('hooks: not set up without the files, set up with them, unknown when the file is broken', () => {
+    const home = dirWith('home');
+    const hooks = () =>
+      CP.clientRows({ tasks: [], config: {}, projectRoot: empty, cli: 'ravenseat', configFile: 'c.json', env: {} as NodeJS.ProcessEnv, home }).map((r) => r.hooks);
+    expect(hooks()).toEqual([false, false]);
+    const file = path.join(dirWith(path.join('home', '.codex')), 'hooks.json');
+    fs.writeFileSync(file, JSON.stringify({ hooks: { Stop: [{ hooks: [{ command: 'node "C:\\p\\clients\\codex\\bridge.cjs"' }] }] } }));
+    expect(hooks()[0]).toBe(true);
+    fs.writeFileSync(file, JSON.stringify({ hooks: { Stop: [{ hooks: [{ command: 'node other.cjs' }] }] } }));
+    expect(hooks()[0]).toBe(false);
+    fs.writeFileSync(file, '{ broken');
+    expect(hooks()[0]).toBeNull();
+  });
+});
+
 describe('the clients doctor asks about', () => {
   it('those an unfinished task names or that launch by themselves, never the default client', () => {
     const tasks = [{ id: 'A', status: 'waiting', client: 'codex' }, { id: 'B', status: 'done', client: 'antigravity' }, { id: 'C', status: 'waiting' }];

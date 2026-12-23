@@ -6,18 +6,50 @@
 // HKCU\Environment, read with reg.exe) and in the client's known install folder before it counts as missing. A saved
 // PATH that cannot be read adds nothing: the answer is then as without it.
 //
-// Used by: cli/doctor.mjs (row `clients`). Tested in: tests/orchestrator/lib/__tests__/clientPresence.test.ts.
+// CLIENTS-UI-1: clientRows gives the board one row per client (Settings > Other clients and the client choice on a task):
+// its hooks, its open tasks, what its adapter says it can do (factsOf), the setup commands as text, and why a launch
+// cannot work yet. presenceStates adds installed, restart, missing or unknown without blocking the server.
+//
+// Used by: cli/doctor.mjs (row `clients`), queue-board/api/settings.mjs.
+// Tested in: tests/orchestrator/lib/__tests__/clientPresence.test.ts and boardClients.test.ts.
 // =============================================================
 'use strict';
 
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { execFile, execFileSync } = require('node:child_process');
+const { parseJson } = require('./stateFile.js');
 const { onPath } = require('./userHooks.js');
 
-/** Per hand-run client: its program, and where its installer puts it on Windows (an environment variable and a folder). */
+/** Does the user's Codex hook file run Ravenseat's bridge? */
+function codexHooks({ env, home }) {
+  const file = path.join(require('./clients/codex/setupApply.js').codexHome({ env, home }), require('./clients/codex/facts.js').HOOKS.file);
+  if (!fs.existsSync(file)) return false;
+  const hooks = JSON.stringify(parseJson(fs.readFileSync(file, 'utf8'))?.hooks ?? {});
+  return hooks.replace(/\\+/g, '/').includes('/clients/codex/bridge.cjs');
+}
+
+/** Is Ravenseat's plugin, with its hook file, in one of the two folders the Antigravity setup installs to? */
+function antigravityHooks({ home, projectRoot }) {
+  const bases = Object.values(require('./clients/antigravity/packageBuild.js').installBases({ projectRoot, home }));
+  const { hooks } = require('./clients/antigravity/facts.js').PLUGIN_LAYOUT;
+  return bases.some((base) => fs.existsSync(path.join(base, 'ravenseat', hooks)));
+}
+
+/**
+ * Per hand-run client: its program, and where its installer puts it on Windows (an environment variable and a folder).
+ * For the board: its name, the provider its work is sent to, and whether Ravenseat's hooks are set up.
+ */
 const PROGRAMS = {
-  codex: { bin: require('./clients/codex/facts.js').FLAGS.bin, folder: ['APPDATA', 'npm'] },
-  antigravity: { bin: require('./clients/antigravity/facts.js').CLI_FLAGS.bin, folder: ['LOCALAPPDATA', 'agy', 'bin'] },
+  codex: { bin: require('./clients/codex/facts.js').FLAGS.bin, folder: ['APPDATA', 'npm'], name: 'Codex', provider: 'OpenAI', hooks: codexHooks },
+  antigravity: {
+    bin: require('./clients/antigravity/facts.js').CLI_FLAGS.bin,
+    folder: ['LOCALAPPDATA', 'agy', 'bin'],
+    name: 'Antigravity',
+    provider: 'Google',
+    hooks: antigravityHooks,
+  },
 };
 
 /** An environment variable by its name in any case (Windows). */
@@ -29,16 +61,36 @@ function parseSavedPath(text, env) {
   return m ? m[1].replace(/%([^%;]+)%/g, (all, name) => envOf(env, name) ?? all) : null;
 }
 
+/** The reg.exe that Windows itself has, and the arguments that print the saved user PATH. */
+function regQuery(env) {
+  const root = envOf(env, 'SystemRoot');
+  return [root ? path.join(root, 'System32', 'reg.exe') : 'reg.exe', ['query', 'HKCU\\Environment', '/v', 'Path']];
+}
+
 /** The user PATH saved in the registry, which a new session gets; null when it cannot be read or is not Windows. */
 function savedUserPath(env = process.env, platform = process.platform, runFile = execFileSync) {
   if (platform !== 'win32') return null;
   try {
-    const root = envOf(env, 'SystemRoot');
-    const reg = root ? path.join(root, 'System32', 'reg.exe') : 'reg.exe';
-    return parseSavedPath(runFile(reg, ['query', 'HKCU\\Environment', '/v', 'Path'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000, windowsHide: true }), env);
+    return parseSavedPath(runFile(...regQuery(env), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000, windowsHide: true }), env);
   } catch {
     return null; // error-ignored: no saved PATH to look in, so the check answers as it did without one
   }
+}
+
+/**
+ * savedUserPath without blocking, for the board's server. It rejects when reg.exe cannot run or is too slow, so the
+ * caller can say "unknown"; exit code 1 is reg's answer for a user with no saved PATH, which is null.
+ * @returns {Promise<string|null>}
+ */
+function readSavedPath(env = process.env, platform = process.platform, runFile = execFile) {
+  if (platform !== 'win32') return Promise.resolve(null);
+  return new Promise((resolve, reject) => {
+    runFile(...regQuery(env), { encoding: 'utf8', timeout: 5000, windowsHide: true }, (e, text) => {
+      if (!e) resolve(parseSavedPath(text, env));
+      else if (e.code === 1) resolve(null);
+      else reject(e);
+    });
+  });
 }
 
 /**
@@ -71,11 +123,115 @@ function doctorRow(client, o = {}) {
   return row('INFO', `${p.bin} (client ${client}) is not found on PATH, and tasks name that client`, `install ${client}, or give the tasks another client`);
 }
 
-/** The hand-run clients in use: an unfinished task names it, or its autoLaunch is on. */
-function clientsInUse(tasks, config) {
+/** How many unfinished tasks name the client. */
+function openTasks(client, tasks) {
   const { clientOf } = require('./taskFields.js');
-  const named = new Set((tasks ?? []).filter((o) => o && o.status !== 'done' && o.status !== 'cancelled').map((o) => clientOf(o)));
-  return Object.keys(PROGRAMS).filter((c) => named.has(c) || config?.clients?.[c]?.autoLaunch === true);
+  return (tasks ?? []).filter((o) => o && o.status !== 'done' && o.status !== 'cancelled' && clientOf(o) === client).length;
 }
 
-module.exports = { presence, savedUserPath, parseSavedPath, doctorRow, clientsInUse };
+/** The hand-run clients in use: an unfinished task names it, or its autoLaunch is on. */
+function clientsInUse(tasks, config) {
+  return Object.keys(PROGRAMS).filter((c) => openTasks(c, tasks) > 0 || config?.clients?.[c]?.autoLaunch === true);
+}
+
+/**
+ * Per client: `installed`, `restart` (installed, but not on this process's PATH), `missing`, or `unknown` when it was not
+ * found and the saved PATH could not be read.
+ * @param {{ env?: NodeJS.ProcessEnv, platform?: string, readSaved?: () => Promise<string|null> }} [o]
+ * @returns {Promise<Record<string, { state: string, dir: string|null }>>}
+ */
+async function presenceStates({ env = process.env, platform = process.platform, readSaved = () => readSavedPath(env, platform) } = {}) {
+  let saved = null;
+  let failed = false;
+  try {
+    saved = await readSaved();
+  } catch {
+    failed = true; // a client that is not found elsewhere is then unknown, never "not installed"
+  }
+  const stateOf = { path: 'installed', saved: 'restart', folder: 'restart', missing: failed ? 'unknown' : 'missing' };
+  return Object.fromEntries(
+    Object.keys(PROGRAMS).map((client) => {
+      const p = presence(client, { env, platform, savedPath: () => saved });
+      return [client, { state: stateOf[p.where], dir: p.dir }];
+    }),
+  );
+}
+
+/**
+ * What a client can do now, in words, from its adapter alone. `status` is the line that must stay in sight: null once
+ * the adapter is not read-only and every `...Verified` flag in its readiness is true (no such flag: not tested).
+ * @returns {{ status: string|null, limits: string[] }}
+ */
+function factsOf(adapter) {
+  const readOnly = adapter.readOnlyOnly === true;
+  const flags = Object.entries(adapter.readiness ?? {}).filter(([k]) => k.endsWith('Verified'));
+  const tested = flags.length > 0 && flags.every(([, v]) => v === true);
+  const status = [readOnly ? 'read-only' : null, tested ? null : 'not tested in a real session'].filter(Boolean).join(', ');
+  return {
+    status: status ? status[0].toUpperCase() + status.slice(1) : null,
+    limits: [
+      readOnly ? 'Read-only tasks only: it hands in a report and changes no files.' : null,
+      adapter.capabilities?.resume ? null : 'No fix rounds: a follow-up is a new run.',
+      adapter.capabilities?.usage ? null : 'No cost figures: its token use is not measured.',
+    ].filter(Boolean),
+  };
+}
+
+/** Why the client cannot take a task, per class and per delivery (a task's own delivery wins); a missing key: it can. */
+function refusalsOf(client) {
+  const { canDeliver } = require('./clients/index.js');
+  const { deliveryOf, DELIVERIES } = require('./taskFields.js');
+  const { name } = PROGRAMS[client];
+  const pick = (field, keys, what) =>
+    Object.fromEntries(
+      keys
+        .filter((k) => !canDeliver(client, deliveryOf({ [field]: k })))
+        .map((k) => [k, `${name} is read-only here, so it cannot take ${what(k)}: it would write a report and change no files.`]),
+    );
+  return {
+    byClass: pick('class', Object.keys(require('./queueLogic.js').WEIGHT), (k) => `class ${k}, which changes files`),
+    byDelivery: pick('delivery', DELIVERIES, (k) => `a task that delivers ${k}`),
+  };
+}
+
+/** Are Ravenseat's hooks set up for the client: true, false, or null when that cannot be read. */
+function hooksSetUp(client, { env = process.env, home = os.homedir(), projectRoot }) {
+  try {
+    return PROGRAMS[client].hooks({ env, home, projectRoot });
+  } catch {
+    return null; // error-ignored: a broken hook file; the board says it could not be read
+  }
+}
+
+/**
+ * The board's rows, one per client. Reads a few small files and starts nothing; `states` (presenceStates) adds whether
+ * each one is installed. The commands are text to copy: nothing here or on the board runs them.
+ * @param {{ tasks: object[], config: object, projectRoot: string, cli: string, configFile: string, states?: object|null,
+ *   env?: NodeJS.ProcessEnv, home?: string }} o
+ */
+function clientRows({ tasks, config, projectRoot, cli, configFile, states = null, env, home }) {
+  const inUse = clientsInUse(tasks, config);
+  return Object.entries(PROGRAMS).map(([id, p]) => {
+    const on = { ...config, clients: { ...config?.clients, [id]: { ...config?.clients?.[id], autoLaunch: true } } };
+    const setup = `${cli} setup --client ${id}`;
+    return {
+      id,
+      name: p.name,
+      provider: p.provider,
+      bin: p.bin,
+      state: states?.[id]?.state ?? null,
+      dir: states?.[id]?.dir ?? null,
+      hooks: hooksSetUp(id, { env, home, projectRoot }),
+      openTasks: openTasks(id, tasks),
+      used: inUse.includes(id),
+      facts: factsOf(require('./clients/index.js').clientFor(id)),
+      refuses: refusalsOf(id),
+      // Asked as if the switch were on, with the class a read-only client takes: what is left is the launcher.
+      launchBlock: require('./clientLaunch.js').launchable({ client: id, class: 'U' }, on).why,
+      configFile,
+      commands: { dry: setup, apply: `${setup} --apply`, undo: `${setup} --undo <id> --apply` },
+    };
+  });
+}
+
+module.exports = { presence, savedUserPath, readSavedPath, parseSavedPath, doctorRow, clientsInUse, presenceStates, factsOf, clientRows };

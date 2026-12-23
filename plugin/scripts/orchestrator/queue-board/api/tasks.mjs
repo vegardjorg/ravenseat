@@ -203,7 +203,7 @@ async function undo(ctx, b) {
 
 /**
  * "Cancel task", "Decline" and "Edit" from the detail panel. The body: { type: 'cancel'|'decline'|'edit', id, reason?,
- * form?: { value?, content_min?, class?, description?, model?, effort? }, expect? }. The rules are in lib/queueTaskEdit.js (only waiting and proposed;
+ * form?: { value?, content_min?, class?, description?, model?, effort?, client? }, expect? }. The rules are in lib/queueTaskEdit.js (only waiting and proposed;
  * decline only a proposal; the edit checked with queueLogic.validate). The write is `queue.mjs cancel` or `queue.mjs edit`
  * with --by theBoard (and --expect-changed when the board sends it), both logged in the changelog: the answer has `log`,
  * which "Undo" sends back as { nr } to /api/undo, as after a bulk action.
@@ -371,6 +371,9 @@ export function runView(o) {
   return {
     model: o.model ?? null,
     effort: o.effort ?? null,
+    // CLIENTS-UI-1: the Edit form's client choice (board/clients.js); null is the default client.
+    client: client === CL.clientIds()[0] ? null : client,
+    delivery: o.delivery ?? null,
     models: client === CL.clientIds()[0] ? [...L.AGENT_MODELS] : [],
     efforts: [...MR.EFFORT_LEVELS],
     text: TE.runsWith(o, config.models, start),

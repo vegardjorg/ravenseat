@@ -6,7 +6,7 @@
 //   - Cancel and decline: only a task that is waiting (also on hold or in the batch queue) or proposed. A running,
 //     picked or review task is never cancelled from the board (an agent or a person may be working on it); the board
 //     shows the CLI command instead (cliCancelHint). Declining a proposal is cancelling it with the reason as a remark.
-//   - Edit: value (1-10), content minutes, class, model, effort and the description (the short human summary,
+//   - Edit: value (1-10), content minutes, class, model, effort, client and the description (the short human summary,
 //     lib/taskDescription.js), only for waiting and proposed tasks. The result is checked with queueLogic.validate,
 //     the same check `queue.mjs add` and `edit` run.
 //   - runsWith: the open card's line about the model and effort the task will run with, and where each comes from.
@@ -16,13 +16,14 @@
 const L = require('./queueLogic.js');
 const DESC = require('./taskDescription.js');
 const MR = require('./modelRouting.js');
+const { clientErrors, clientOf } = require('./taskFields.js');
 
 /** The statuses a task can be cancelled (or declined) from on the board and with `queue.mjs cancel`. */
 const CANCEL_STATUSES = new Set(['waiting', 'proposed']);
 /** The statuses the board's "Edit" form is shown for. */
 const EDIT_STATUSES = new Set(['waiting', 'proposed']);
 /** The fields the "Edit" form sets. */
-const EDIT_FIELDS = ['value', 'content_min', 'class', 'description', 'model', 'effort'];
+const EDIT_FIELDS = ['value', 'content_min', 'class', 'description', 'model', 'effort', 'client'];
 /** The task classes (the same list queueLogic.validate checks). */
 const CLASSES = Object.keys(L.WEIGHT);
 /** The largest content estimate the form takes (minutes). A track is far smaller; this only stops typing errors. */
@@ -100,9 +101,20 @@ function flagText(value) {
 }
 
 /**
- * Reads the "Edit" form ({ value, content_min, class, description?, model?, effort? }, strings or numbers) into the
- * fields to change. Only fields that are given are taken; an empty number field is left as it is, an empty description,
- * model or effort removes it.
+ * The client a board form names (Add task and Edit), as stored: a known id, or null for the default client (an empty
+ * value or its own id), so a task for it looks as before.
+ * @returns {{ error: string[], value: string|null }}
+ */
+function clientValue(raw) {
+  const id = String(raw ?? '').trim().toLowerCase();
+  const error = clientErrors({ client: id });
+  return { error, value: error.length || !id || id === require('./clients/index.js').clientIds()[0] ? null : id };
+}
+
+/**
+ * Reads the "Edit" form ({ value, content_min, class, description?, model?, effort?, client? }, strings or numbers) into
+ * the fields to change. Only fields that are given are taken; an empty number field is left as it is, an empty
+ * description, model, effort or client removes it.
  * @returns {{ error: string[], field: object }}
  */
 function editFields(form) {
@@ -138,6 +150,11 @@ function editFields(form) {
     const d = DESC.descriptionValue(f.description);
     if (d.error) error.push(d.error);
     else field.description = d.value;
+  }
+  if (Object.hasOwn(f, 'client')) {
+    const c = clientValue(f.client);
+    if (c.error.length) error.push(...c.error);
+    else field.client = c.value;
   }
   // Model and effort the same way: "Default" sends an empty value, which removes the task's own choice.
   const own = {};
@@ -192,10 +209,15 @@ function editPlan(queue, id, form) {
   const r = editFields(form);
   if (r.error.length) return { error: r.error };
   const field = {};
-  for (const [k, v] of Object.entries(r.field)) if (!L.equalValue(o[k], v)) field[k] = v;
+  // The client is compared by what the task names (also with the old alias `runner`), the default one as none.
+  const own = clientOf(o);
+  const now = { ...o, client: own === require('./clients/index.js').clientIds()[0] ? null : own };
+  for (const [k, v] of Object.entries(r.field)) if (!L.equalValue(now[k], v)) field[k] = v;
   if (!Object.keys(field).length) return { error: ['nothing changed'] };
+  const fresh = { ...o, ...field };
+  if ('client' in field) delete fresh.runner; // as `ravenseat edit`: an edit of the client replaces the alias too
   const f = L.validate(
-    { ...o, ...field },
+    fresh,
     (queue.tasks ?? []).filter((x) => x.id !== id),
     queue.projects,
     { before: o }, // PARK-MERGE-1B: an edit that keeps the task's own auto park passes
@@ -208,6 +230,7 @@ module.exports = {
   CANCEL_STATUSES,
   EDIT_STATUSES,
   EDIT_FIELDS,
+  clientValue,
   CLASSES,
   CONTENT_MIN_MAX,
   REASON_MAX,

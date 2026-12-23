@@ -4,7 +4,8 @@
 // The gear and the Checks tab: POST /api/limit, /api/setting (one registry row, with the weakening rule),
 // /api/guidance, /api/checks, /api/helper, /api/helper-add, /api/proposals, /api/proposals-undo and
 // /api/update-dismiss and /api/setup-record (the update banner); GET /api/settings (?part=tidy: the slow tidy count
-// alone, BOARD-SETTINGS-UX-1; ?part=stats: today's usage and the models, BOARD-SETTINGS-SPEED-2) and /api/checks.
+// alone, BOARD-SETTINGS-UX-1; ?part=stats: today's usage and the models, BOARD-SETTINGS-SPEED-2;
+// ?part=clients: the other coding clients and whether each is installed, CLIENTS-UI-1) and /api/checks.
 //
 // Moved out of queue-board.mjs unchanged (SPLIT-1). A handler that needs the server takes its context `ctx` first:
 // the live paths and caches as getters (demo mode switches them), the data builders and the write plumbing
@@ -28,6 +29,7 @@ const HF = require('../../lib/helperFiles.js');
 const KK = require('../../lib/queueConfig.js');
 const L = require('../../lib/queueLogic.js');
 const CL = require('../../lib/clients/index.js');
+const CP = require('../../lib/clientPresence.js');
 const MP = require('../../lib/modelPresets.js');
 const MR = require('../../lib/modelRouting.js');
 const PR = require('../../lib/queueProposals.js');
@@ -245,7 +247,7 @@ async function getChecks(ctx, req, res, url) {
 }
 
 /** The parts GET /api/settings?part=<name> sends alone, after the first answer (board/settings.js settingsLater). */
-export const SETTINGS_PARTS = Object.freeze(['tidy', 'stats']);
+export const SETTINGS_PARTS = Object.freeze(['tidy', 'stats', 'clients']);
 
 /**
  * BOARD-SETTINGS-SPEED-2: the two figures Settings takes from the statistics, today's usage (the daily budget row) and
@@ -272,6 +274,31 @@ async function settingsStats(ctx) {
     ...(part?.updating ? { updating: true } : {}),
     ...(part?.stale ? { stale: part.stale } : {}),
   };
+}
+
+/** What the demo board says about the clients: one installed and one not, whatever this machine has. */
+const DEMO_CLIENT_STATES = Object.freeze({ codex: { state: 'installed', dir: null }, antigravity: { state: 'missing', dir: null } });
+
+/** Whether each client is installed: fixed in demo mode, else looked for (which can start reg.exe). */
+function clientStates(ctx) {
+  return ctx.demoOn ? Promise.resolve(DEMO_CLIENT_STATES) : (ctx.clientStates ?? CP.presenceStates)();
+}
+
+/**
+ * CLIENTS-UI-1: the other coding clients (lib/clientPresence.js clientRows). `states` null: not looked for yet. A
+ * failure is this section's own error, never the whole answer's. Demo mode looks in the demo folder alone, with no
+ * environment, so the hook files of this machine are never read.
+ */
+function clientsView(ctx, queue, config, states = null) {
+  try {
+    const cli = require('../../lib/projectRoot.js').cliCommand();
+    const place = ctx.demoOn
+      ? { projectRoot: ctx.DEMO_PATHS.root, configFile: ctx.DEMO_PATHS.config, home: ctx.DEMO_PATHS.root, env: {} }
+      : { projectRoot: ctx.MAIN_TREE, configFile: KK.configFile() };
+    return { list: CP.clientRows({ tasks: queue.tasks, config, cli, states, ...place }) };
+  } catch (e) {
+    return { list: [], error: `Could not read the other clients (${e?.code ?? e?.message ?? 'unknown error'}).` };
+  }
 }
 
 /**
@@ -307,6 +334,12 @@ function getSettings(ctx, req, res, url) {
         (tidy) => json(res, 200, { ok: true, tidy }),
         (e) => json(res, 503, { ok: false, message: `Could not count what tidy would remove (${e?.code ?? e?.message ?? 'unknown error'}).` }),
       );
+    // Looking for the programs can wait for reg.exe (up to 5 s), so it is a part of its own too.
+    if (part === 'clients')
+      return clientStates(ctx).then(
+        (states) => json(res, 200, { ok: true, clients: clientsView(ctx, queue, config, states) }),
+        (e) => json(res, 503, { ok: false, message: `Could not look for the other clients (${e?.code ?? e?.message ?? 'unknown error'}).` }),
+      );
     const mode = config.mode === 'lite' ? 'lite' : 'full';
     const migrations = !!config.migrations?.folder;
     return json(res, 200, {
@@ -335,6 +368,7 @@ function getSettings(ctx, req, res, url) {
       // Today's usage and Setup's model line come from the statistics, sent by ?part=stats after the rows (see above).
       usageToday: null,
       stats: { pending: true },
+      clients: { ...clientsView(ctx, queue, config), pending: true },
       night: L.nightGuard(queue),
       setup: setup(queue, {}),
       // Settings > Git & Push: what `ravenseat tidy --execute` would remove (the doctor's count) and the command, sent
