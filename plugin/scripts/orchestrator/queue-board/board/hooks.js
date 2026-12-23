@@ -64,6 +64,9 @@ function eventWords(event) {
   return [...PLUGIN_POINTS, ...PLUGIN_WATCH].find(([e]) => e === event)?.[1] ?? event;
 }
 
+/** A watched event: any that is not one of the seven points (lib/pluginEvents.js isWatch, for the events this version sends). */
+const isWatched = (event) => !PLUGIN_POINTS.some(([e]) => e === event);
+
 /** The last run as one sentence, or the "no run" sentence. */
 function lastRunText(last) {
   if (!last) return 'Last run: none in the hook log yet.';
@@ -137,8 +140,11 @@ function pluginsKept() {
 /** The page is what the user looks at now (Plans hides it without taking it away). */
 const pluginsOnScreen = () => pluginsKept() && !document.body.classList.contains('room-plans');
 
-/** A dialog can open: the page is on screen, and neither the command palette nor the shortcut overview is open over it. */
-const pluginsFree = () => pluginsOnScreen() && ['palette-background', 'keys-background'].every((id) => $(id).hidden);
+/**
+ * A dialog can open: the page is on screen, and nothing is open over it. Every dialog of the board, the command palette and
+ * the shortcut overview has a .guard-background (index.html), so an open plugin dialog is never replaced either.
+ */
+const pluginsFree = () => pluginsOnScreen() && [...document.querySelectorAll('.guard-background')].every((b) => b.hidden);
 
 /** May a dialog open now, after a wait? If not (pluginsFree), a message says that it is ready, and what to press. */
 function pluginMayAsk(title, press) {
@@ -358,6 +364,7 @@ function trustDialog(l) {
         pluginFact('When', l.events.length + later.length ? eventList(l.events, later) : 'Never'),
         pluginFact('Reads from your environment', l.env.length ? l.env.map((e, i) => [i ? ', ' : null, el('code', { text: e.name }), `${e.help ? ` (${e.help})` : ''}${e.set ? ', set' : e.required ? ', not set' : ', optional'}`]) : 'Nothing'),
       ),
+      l.events.some(isWatched) ? el('p', { class: 'plugin-warning', text: 'It gets whole rows of the time log, which can hold your decisions and answers, setting values and reasons.' }) : null,
       forkWarning(l),
       l.cannotTurnOn ? el('p', { class: 'plugin-warning', text: `It cannot be turned on: ${l.cannotTurnOn}. You can add it and leave it off.` }) : null,
       l.cannotTurnOn ? null : el('h3', { text: 'Powers it wants' }),
