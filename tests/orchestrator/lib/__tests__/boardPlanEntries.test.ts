@@ -218,20 +218,23 @@ async function open(entries: Any[], { search = '', stored = {} as Record<string,
   };
   // The search field waits before it searches; the test runs that wait itself. The live update's loop never runs.
   let waiting: { fn: () => void; ms: number }[] = [];
-  const data = {
+  const onFocus: (() => void)[] = [];
+  let data = {
     ...V.plansData({ version: 1, entries, archive: {}, changelog: [] }, { tasks: [], projects }, { now: new Date('2026-12-23T10:00:00Z') }),
     exists: true,
   };
   let check: (a: Any) => void = () => {};
-  const checked = new Promise<Any>((ok) => {
-    check = ok;
-  });
+  const newCheck = () =>
+    new Promise<Any>((ok) => {
+      check = ok;
+    });
+  let checked = newCheck();
   const page: Record<string, unknown> = {
     document,
     localStorage,
     location,
     window: {
-      addEventListener() {},
+      addEventListener: (type: string, fn: () => void) => void (type === 'focus' && onFocus.push(fn)),
       innerWidth: 1440,
       matchMedia: () => ({ matches: false, addEventListener() {} }),
       QueuePlanView: V,
@@ -265,6 +268,13 @@ async function open(entries: Any[], { search = '', stored = {} as Record<string,
     button: (text: string) => room.querySelectorAll('button').find((b) => b.textContent.startsWith(text)),
     async answer(a: Any) {
       check(a);
+      await settle();
+    },
+    /** The register changed on disk, and the viewer comes back to the page: it is read again, and so are the documents. */
+    async change() {
+      data = { ...data, changed: '2026-12-23T11:00:00Z' };
+      checked = newCheck();
+      for (const fn of onFocus) fn();
       await settle();
     },
     async type(text: string) {
@@ -356,6 +366,14 @@ describe('a search and closed groups', () => {
     await p.type('Title of PL-A13');
     expect(p.ids()).toEqual(['PL-A13']);
   });
+
+  it('more than 10 matches: all are shown, and the list is short again without the search', async () => {
+    const p = await open([...ALPHA, ...BETA]);
+    await p.type('Title of PL-A');
+    expect(p.ids()).toHaveLength(14);
+    await p.type('');
+    expect(p.ids()).toHaveLength(10);
+  });
 });
 
 describe('the document check', () => {
@@ -382,6 +400,14 @@ describe('the document check', () => {
       expect(p.one('.unregistered-toggle')?.textContent ?? null).toBe(says);
       if (says) expect(at(p.room, 'unregistered')).toBeGreaterThan(at(p.room, 'plans-grid'));
     });
+
+  it.each([[3, ', 3 last time'], [0, '']])('a check that fails after one that found %i says so', async (n, last) => {
+    const p = await open(ALPHA);
+    await p.answer(found(n));
+    await p.change();
+    await p.answer(FAILED);
+    expect(p.one('.unregistered-toggle')?.textContent).toBe(`Unregistered: could not check${last}`);
+  });
 
   it('a failed check says why when it is opened', async () => {
     const p = await open(ALPHA);

@@ -167,7 +167,7 @@ function page(over: any = {}) {
     ${cards}
     ${draw.slice(draw.indexOf('// ---- Empty state ----'), draw.indexOf('// ---- Card motion'))}
     ${['markChain', 'chainCauses', 'closedFoldFor'].map((n) => fn(draw, n)).join('\n')}
-    ${fn(views, 'groupedList')}
+    ${['groupedList', 'onHold'].map((n) => fn(views, n)).join('\n')}
     ${/^const list2 = [\s\S]*?\n {2}\);\n/m.exec(panel)?.[0]}
     ${['facts', 'placementFacts', 'waitingOnLinks', 'reviewFacts', 'saidElsewhere', 'parkedFact', 'blockersSection', 'holdBlockActions'].map((n) => fn(panel, n)).join('\n')}
     return { columnContent, columnHeader, useSearch, summaryEl, openFold, chainCauses, blockersSection, holdBlockActions, placementFacts };`,
@@ -398,6 +398,23 @@ describe('a reason stands once, without a terminal command', () => {
     expect(p.placementFacts(k, () => null)[1].textContent).toBe('Outside focus "Speed" (rest waiting)');
     const held = p.summaryEl(waiting({ parked: { by: null, to: null, reason: 'Freeze' } }), 'queue') as El;
     expect(held.querySelector('.wait-badge')?.getAttribute('title')).toBe('On hold: Freeze');
+  });
+
+  it('the badge of a card in Blocked says why, without the command', () => {
+    const k = waiting({ status: 'active', block: { code: 'red-gate', age: '2 h', note: 'lint is red' } });
+    const badge = (p.summaryEl(k, 'blocked') as El).querySelector('.block-badge');
+    expect(badge?.getAttribute('title')).toBe('Blocked by red-gate for 2 h: lint is red');
+  });
+
+  it('the Blocked fold in In queue says when its count has tasks on hold, as the overview leaves those out', () => {
+    const fold = (...list: any[]) => {
+      p.t.searchDep = [];
+      p.main.replaceChildren(...p.columnContent('queue', list, [], []));
+      return heads(p.main);
+    };
+    const blocked = waiting({ ready: false, blockers: ['waiting on A-1 (running)'] });
+    expect(fold(blocked)).toEqual(['Blocked (1) open']);
+    expect(fold(blocked, { ...blocked, id: 'W-2', parked: { reason: 'Later' } })).toEqual(['Blocked or on hold (2) open']);
   });
 });
 

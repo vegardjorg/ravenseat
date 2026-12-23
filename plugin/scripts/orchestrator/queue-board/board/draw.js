@@ -120,7 +120,8 @@ function columnContent(col, summary, proposed, batch, column = false) {
         section(
           'blocked',
           blocked,
-          'Blocked',
+          // The overview's Blocked leaves out what is on hold, so the name says when this count has them.
+          blocked.some(onHold) ? 'Blocked or on hold' : 'Blocked',
           () => groupedList(blocked, 'queue', 'blocked'),
         ),
       );

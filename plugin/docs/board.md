@@ -180,7 +180,8 @@ The Queue workspace has these tabs:
   **Review** and **Built**. Each card shows class, estimate, value, blockers and owner questions. Click a card for
   its details and actions (to the top of the queue, pick, put on hold, add to the batch queue, edit, cancel task,
   and decline for a proposal). Drag cards to reorder them. Under **Ready now**, **Blocked**, **Proposed** and **Batch queue** are folds: a button with an arrow before the name and
-  the count ("Blocked (5)"), opened and closed with a click, Enter or Space. Blocked is open from the start when it
+  the count ("Blocked (5)", or "Blocked or on hold (5)" when some of them are on hold, which the overview's Blocked leaves
+  out), opened and closed with a click, Enter or Space. Blocked is open from the start when it
   has 20 cards or fewer and closed above that (its cards are then built only when you open it), Proposed and the
   batch queue are closed; your own choice holds for the rest of the visit. Clicking a card with a chain
   highlights the tasks before and after it and fades the rest. The chain line above the columns says so ("Showing
