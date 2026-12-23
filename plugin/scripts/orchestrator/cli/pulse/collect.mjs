@@ -494,7 +494,7 @@ export function fixRouteItems(queue, facts = {}) {
         r.route === 'fix-round'
           ? `FIX ROUTE ${o.id}: the open findings are ${r.classes.join(', ')} (errorRoute auto): a fix round, no owner question. Next: ${r.action}`
           : `OWNER CALL ${o.id}: an open finding needs the owner's call (${r.classes.join(', ')}). Recommend: read it and answer; ` +
-              `${CLI} resume ${o.id} --reason fix registers the owner question and starts no round.`,
+              `${CLI} resume ${o.id} --reason fix registers the owner question and starts no round, unless the owner has answered the finding: then it starts the round.`,
       );
     }
   } catch {

@@ -670,27 +670,62 @@ function openQuestionText(o, queue, questionId, ownerCall) {
   return ownerCall || askedAbout(q).length ? (q.text ?? null) : null;
 }
 
+/** One of these phrases as whole words, in a text in plainWords form with a space on each side. */
+const anyPhrase = (list) => new RegExp(` (?:${list.join('|')}) `, 'u');
 /**
- * The words of an answer for one round only, and of an owner who takes the task over, in plainWords form with a space on
- * each side. English and Norwegian; "only", "bare" and "no more rounds" are words saysNo knows.
+ * The words that tie an answer to a round, a time, a repeat or a duration (English and Norwegian). One of them anywhere
+ * is enough, with or without a number, whatever stands around it: asking once too often is fine, a one-time yes that
+ * lasts is not. A word that is only sometimes about time ("more", "til", "go", "pass", "today") needs its neighbour.
  */
-const ONE_ROUND =
-  / (?:once|(?:this|one|last|final|single)(?: more| last| final| single)?(?: fix)? (?:round|time)|for now|(?:denne|[eé]n|siste)(?: siste)? (?:gang(?:en)?|runden?)|foreløpig|inntil videre|take (?:it |this )?over|tar? (?:den |det )?over) /u;
+const TIME_WORDS = anyPhrase([
+  '(?:some|mean|one|any)?times?', 'rounds?', 'once', 'twice', 'thrice', 'next', 'again', 'until', 'till?', 'while', 'moment', 'longer',
+  'tr(?:y|ies|ied|ying)', 'attempt\\p{L}*', 'retr(?:y|ies|ied|ying)', 'repeat\\p{L}*', 'iterations?', 'temporar\\p{L}*', 'temp', 'provisional\\p{L}*', 'interim', 'trial',
+  'minutes?', 'hours?', 'days?', 'weeks?', 'months?', '(?:mon|tues|wednes|thurs|fri|satur|sun)day', 'one off', 'so far', '(?:for|just) (?:now|today|tonight)',
+  '(?:one|another|this|last|final|single|\\p{N}+)(?: more| last| final| single)* (?:go|pass|run|shot|chance|cycle)', 'another one',
+  '\\p{L}*rund(?:e|en|er|ene)', '(?:en|om)?gang(?:en|er|ene|s)?', 'engangs\\p{L}*', '\\p{L}*forsøk(?:et|ene)?', 'prøv(?:e|er|es)?', 'igjen', 'på nytt', 'gjenta\\p{L}*', 'neste',
+  'midlertidig\\p{L}*', 'foreløpig\\p{L}*', 'inntil', 'så lenge', 'så langt', 'lenger', 'mens', '(?:for|akkurat) nå', 'øyeblikket',
+  'minutt(?:er)?', 'timer?', 'dag(?:en|er)', 'uken?', 'uka', 'uker', 'måned(?:en|er)?', '(?:man|tirs|ons|tors|fre|lør|søn)dag', '(?:for|bare) i dag',
+  '(?:one|two|three|few|some|[eé]n|et|ett|to|tre|noen|\\p{N}+) (?:more|last|final|extra|til|siste|ekstra|flere|x|×)', '[x×] \\p{N}+',
+]);
+/**
+ * An owner who refuses, splits the task or takes it over, in English and Norwegian words that lib/approval/ownerCall.js
+ * saysNo does not have.
+ */
+const REFUSES = anyPhrase([
+  'split\\p{L}*', 'cancel\\p{L}*', 'reject\\p{L}*', 'declin\\p{L}*', 'refus\\p{L}*', 'den(?:ied|ies)', 'abort\\p{L}*', 'halt\\p{L}*', 'stopp?\\p{L}*', 'disagree\\p{L}*', 'disapprov\\p{L}*',
+  'negative', 'against', 'veto', 'nay', '(?:do|does|did|is|are|was|should|would|could)nt', 'giv(?:e|ing) up', 'hands off', 'myself', 'takeover',
+  'tak(?:e|ing) (?:it |this |that )?over', '(?:leave|give|hand) (?:it|this|that) to me', 'let me', 'i (?:ll|will|shall|can) (?:do|take|handle|fix|make) (?:it|this|that)',
+  'overta(?:r|tt)?', 'tar? (?:den |det |dette )?over', 'selv', 'sjølv?', 'jeg (?:gjør|tar|fikser|ordner|løser) (?:det|den|dette|denne)', 'gi(?:r)? opp',
+  'avbr[yu]t\\p{L}*', 'la(?:r)? (?:det |den |dette )?være', 'uenig', 'negativt?', 'imot', 'stans\\p{L}*', 'avvis\\p{L}*', 'avsl\\p{L}*', 'nekt\\p{L}*', 'kanseller\\p{L}*', 'dropp\\p{L}*',
+  'utsett\\p{L}*', 'dele?(?: (?:den|det|oppgaven))?(?: opp)?',
+]);
 
 /**
- * FIXCAP-ONCE-1 (owner 23.12): does an answer last for later rounds? Every ordinary yes in own words does. A refusal in own
- * words, or a yes for one round only, allows its own round as before (answerAllowsRound) but is asked about again.
- * Known limit: a no in a language or a word that list does not have reads as a yes. The words that say no are those of the owner's chat lines (lib/approval/ownerCall.js saysNo), read word by word through
- * readyReading, which gives a word its ready yes only when it is none of them. A no word anywhere counts, also beside a
- * yes, and so does an answer with no word or one that cannot be read: asking again is the safe side.
+ * FIXCAP-ONCE-1 (owner 23.12): does an answer last for later rounds? Every ordinary yes in own words does, and so does an
+ * exact ready-made label; own words in the note behind a label are read like any other. A refusal in own words (REFUSES,
+ * saysNo), or an answer that names a round, a time or a duration (TIME_WORDS), allows its own round as before
+ * (answerAllowsRound) but is asked about again.
+ * The words that say no in other languages are those of the owner's chat lines (lib/approval/ownerCall.js saysNo), read
+ * word by word through readyReading, which gives a word its ready yes only when it is none of them. A no word anywhere
+ * counts, also beside a yes, and so does an answer with no word or one that cannot be read: asking again is the safe side.
+ * Known limit: a no in a language or a word none of the lists has reads as a yes, and TIME_WORDS is English and Norwegian.
  */
 function answerLasts(answer) {
   const { plainWords } = require('./approval/ownerSaid.js');
   const { BARE_ASSENTS } = require('./approval/ownerLine.js');
   const { readyReading } = require('./approval/ownerCall.js');
+  const text = String(answer ?? '').trim();
+  const labels = [...DESIGN_CHOICES, STUCK_CHOICES[0]];
+  if (labels.includes(text)) return true;
+  // logic/questions.js choiceAnswer: "<label> (note: <own words>)".
+  const label = labels.find((c) => text.startsWith(`${c} (note: `));
+  const own = label ? text.slice(`${label} (note: `.length) : text;
+  // The numbers stay in for this test, as words of their own ("1round", "x1").
+  const said = ` ${plainWords(own.replace(/\p{N}+/gu, ' $& '))} `;
+  if (TIME_WORDS.test(said) || REFUSES.test(said)) return false;
   // Numbers, $ and % say neither yes nor no, and readyReading takes none of them.
-  const words = plainWords(String(answer ?? '').replace(/[\p{N}$%]+/gu, ' '));
-  if (!words || ONE_ROUND.test(` ${words} `)) return false;
+  const words = plainWords(own.replace(/[\p{N}$%]+/gu, ' '));
+  if (!words) return false;
   const call = { name: 'resolve', args: ['Q-1', '--choice', '1'] };
   return words.split(' ').every((w) => BARE_ASSENTS.has(w) || !!readyReading(call, { text: w })?.flag.startsWith('--reading "Q-1: yes'));
 }
@@ -847,7 +882,7 @@ function routeWhy(cap) {
 /** The sentence in the context of a question about owner-call findings: how long the answer holds (earlierAnswers). */
 const ANSWER_LASTS =
   ' One answer covers the findings named here, in later fix rounds too, while they are unchanged and the rounds are below ' +
-  'errorRoute.hardCap, unless it says no or is for one round only.';
+  'errorRoute.hardCap, unless it says no or, in your own words, names a round, a time or a duration.';
 
 /** The choices of a security design question; the first is recommended: it changes nothing for anyone. */
 const DESIGN_CHOICES = Object.freeze(['Keep the guard as it is today', 'Change the guard as the finding says']);

@@ -806,6 +806,40 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
         });
 
         it.each([
+          // A number and a round, time or repeat word.
+          'Yes, 1 more round', 'Yes, 1 time', 'Ja, 1 runde til', 'Ja, 1 gang', 'Yes, 2 more rounds', 'Yes, 1round', 'Ja, 1. gang', 'Yes, 1 more',
+          'Ja, 1 til', 'Ja, en til', 'Yes, one more', 'Yes, 1x', 'Yes, x1', 'Yes, 1 fix-round',
+          // The words alone, without a number.
+          'Yes, a round', 'Yes, next round', 'Yes, the next one', 'Yes, try it', 'Yes, try again', 'One more try', 'Yes, one attempt', 'Yes, two attempts',
+          'Yes, again', 'Yes, until Friday', 'Yes, till the release', 'Yes, temporarily', 'A temporary yes', 'Yes, for now', 'Yes, a one-time yes', 'Yes, once', 'Yes, twice',
+          'Yes, retry', 'Yes, repeat it', 'Yes, for today', 'Yes, this week', 'Yes, for 2 days', 'Yes, for a while', 'Yes, for the moment', 'Yes, one last go', 'Yes, one more pass',
+          'Ja, en gang til', 'Ja, noen ganger', 'Ja, neste runde', 'Ja, neste', 'Ja, et forsøk', 'Ja, forsøket er greit', 'Ja, prøv igjen', 'Ja, igjen', 'Ja, på nytt',
+          'Ja, midlertidig', 'En midlertidig løsning er greit', 'Ja, enn så lenge', 'Ja, så lenge', 'Ja, inntil fredag', 'Ja, denne uken', 'Ja, i 2 dager', 'Ja, i første omgang', 'Ja, som en engangsløsning',
+          // A ready-made label with own words around it is not the exact label.
+          'Another fix round, please', `${KEEP} for 1 round`, `${KEEP} (note: 1 round)`, `${KEEP} (note: til neste runde)`, 'Another fix round (note: 1 more time)', 'another fix round',
+        ])('the answer "%s" names a round, a time or a repeat and asks again (reviewer-security#3:M1, reviewer#3:M1)', (text) => {
+          const q = answer(none(), [design()], text, 0);
+          expect(cap(o([design()], 0), q)).toMatchObject({ allowed: true, questionId: 'A.fixcap0' });
+          expect(cap(o([design()]), q)).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
+        });
+
+        it.each([
+          'Split it', 'Please split this up', 'Cancelled', 'Canceled', 'Rejected', 'Declined', 'Abort', 'Aborted', 'Halt', 'I disagree', 'Negative', 'Stopped',
+          'I will do it myself', "I'll do it myself", "I'll do it", 'I am taking over', 'Leave it to me',
+          'Jeg overtar', 'Jeg tar over', 'Jeg gjør det selv', 'Jeg fikser det', 'Avbryter', 'Avbrutt', 'La være', 'La det være', 'Uenig', 'Avviser', 'Stopper her', 'Del den opp', 'Kanseller',
+        ])('the refusal "%s" asks again (reviewer-security#3:L1, reviewer#3:L1, reviewer-gap#3:L1)', (text) => {
+          const q = answer(none(), [design()], text, 0);
+          expect(cap(o([design()]), q)).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
+        });
+
+        it.each([
+          'Ja, det er greit', 'Ja, behold regelen som i dag', 'Yes, keep the rule as it is today', 'Yes, change all 3 files', 'Yes, make the test pass',
+          'Use another approach', 'Ja, gi tilgang', 'Yes, go ahead', 'Leave it as it is', 'Another fix round (note: som anbefalt)', 'Change the guard as the finding says (note: 1, as recommended)',
+        ])('the ordinary yes "%s" still lasts beside the round, time and refusal words (reviewer-security#3:M1)', (text) => {
+          expect(cap(o([design()]), answer(none(), [design()], text, 0))).toMatchObject({ allowed: true, carried: true, questionId: 'A.fixcap0' });
+        });
+
+        it.each([
           KEEP, 'Change the guard as the finding says', 'Another fix round', `${KEEP} (note: som anbefalt)`,
           'Som anbefalt', 'Yes, keep it', 'ja, som anbefalt', 'Ja', 'yes', 'OK', '1, som anbefalt', 'Yes, 100% (see M1)',
           'Use one lock per file', 'Yes, change it in lib/a.js', 'Oui', 'はい', '👍',
@@ -846,7 +880,7 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
         it('the card of an architecture question answers as the owner and says that the answer lasts (reviewer#2:L2)', () => {
           const card = (items: object[]) => DC.capQuestion(o(items), cap(o(items)))['A.fixcap1'] as unknown as Card & { if_yes: string; context: string };
           expect(card([arch]).if_yes).toContain('ravenseat resolve A.fixcap1 --choice 1 --answer "…" --by owner');
-          for (const items of [[arch], [design()]]) expect(card(items).context).toMatch(/covers the findings named here, in later fix rounds too.* unless it says no or is for one round only/);
+          for (const items of [[arch], [design()]]) expect(card(items).context).toMatch(/covers the findings named here, in later fix rounds too.* unless it says no or, in your own words, names a round, a time or a duration/);
           // A cap question about no design finding is about one round, and says nothing of the kind.
           const plain = DC.capQuestion({ id: 'A', title: 'Task A' }, DC.fixCap({ id: 'A', resumed: fix(3) }, {}, {}))['A.fixcap3'] as unknown as { context: string };
           expect(plain.context).not.toContain('in later fix rounds too');
