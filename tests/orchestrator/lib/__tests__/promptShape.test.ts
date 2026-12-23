@@ -137,6 +137,20 @@ describe('promptShape (DIALOG-1)', () => {
       ['powershell -Command "Get-Process x" "; Stop-Process -Id 1"', 'bash'],
       ['powershell -Command "Get-Process "node"; Stop-Process -Id 1" 2>&1', 'bash'],
       ['(powershell -Command "Get-Process "node"; Stop-Process -Id 1")', 'bash'],
+      // Behind another wrapper, an option of one, or a redirect.
+      ['sudo -n taskkill /PID 1', 'bash'],
+      ['sudo -u root taskkill /PID 1', 'bash'],
+      ['time -p taskkill /PID 1', 'bash'],
+      ['nice taskkill /PID 1', 'bash'],
+      ['nice -n 5 taskkill /PID 1', 'bash'],
+      ['nice -10 taskkill /PID 1', 'bash'],
+      ['winpty taskkill /PID 1', 'bash'],
+      ['2>/dev/null taskkill /PID 1', 'bash'],
+      ['git status; > /dev/null 2>/dev/null taskkill /PID 1', 'bash'],
+      ['winpty powershell -Command "Stop-Process -Id 1"', 'bash'],
+      // One word of several quoted pieces is the whole script for bash and cmd.
+      ['bash -c "echo "x" ; taskkill /PID 1"', 'bash'],
+      ['cmd //c "echo "x" & taskkill /PID 1" 2>&1', 'bash'],
       // A quoted program name after a bracket that opens no array.
       ['("taskkill" /PID 1)', 'bash'],
     ])('denies %j (%s) with the way around for a track', (command, shell) => {
@@ -194,6 +208,14 @@ describe('promptShape (DIALOG-1)', () => {
       ['bash -lc "cd "$D" && git commit -m \\"fix; taskkill y\\""', 'bash'],
       ['bash -lc "git commit -m \\"fix; taskkill y\\" -- \\"$0\\"" "$F"', 'bash'],
       ['cmd //c "C:\\Program Files\\git\\git.exe" commit -m taskkill', 'bash'],
+      // For bash and cmd the script ends with its word: a later quoted argument is no part of it.
+      ['cmd //c "git" commit -m "fix; taskkill y" -- a.js', 'bash'],
+      ['bash -c "ls" "x; taskkill y"', 'bash'],
+      ["bash -c 'ls' 'x; taskkill y'", 'powershell'],
+      ['time -p grep taskkill a.js', 'bash'],
+      ['sudo -n grep taskkill a.js', 'bash'],
+      ['nice -n 5 grep taskkill a.js', 'bash'],
+      ['2>/dev/null grep taskkill a.js', 'bash'],
       // A nested script that only names the program's path.
       ['bash -lc "ls /c/Windows/System32/taskkill.exe"', 'bash'],
       ['powershell -Command "Test-Path C:\\Windows\\System32\\taskkill.exe"', 'bash'],
@@ -335,6 +357,12 @@ describe('promptShape (DIALOG-1)', () => {
     for (const f of ['reviewer.md', 'triage.md']) {
       expect(fs.readFileSync(path.join(dir, f), 'utf8'), f).toMatch(/\$\(\.\.\.\)/);
     }
+  });
+
+  it('REVIEW-PUSH-LOW-1: each text that names info <id> --json says that --full prints all fields', () => {
+    const plugin = path.resolve(__dirname, '../../../../plugin');
+    for (const f of ['CLAUDE.queue.md', 'docs/orchestration.md', 'docs/queue/skill-queue-details.md'])
+      expect(fs.readFileSync(path.join(plugin, f), 'utf8'), f).toMatch(/`ravenseat info <id> --json` \(`--full`: all fields\)/);
   });
 
   it('AGENT-SHELL-2: every agent file with Bash in its tools carries the shell shape rule', () => {
