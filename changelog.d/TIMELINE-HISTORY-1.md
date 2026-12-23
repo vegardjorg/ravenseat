@@ -1,0 +1,1 @@
+Fixed: the Timeline and `ravenseat schedule` build their dates, likely range and backtest on the whole 28 days, archived tasks included; the backtest counts tasks that are still open as late; and the board answers while they are counted.

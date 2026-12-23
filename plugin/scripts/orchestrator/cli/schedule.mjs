@@ -5,7 +5,8 @@
 // lib/queueSchedule.js and prints per focus step the expected end and the task count, the next few tasks with start and
 // length relative to now, and one line on how rough it is. Writes nothing. Exit 2 on a usage error.
 // T-C: the band per focus step (P50 to P85, lib/scheduleUncertainty.js) adds "likely by" to each step, and the
-// backtest's precision line; --json carries both as `uncertainty` and `backtest`.
+// backtest's precision line; --json carries both as `uncertainty` and `backtest`. All of it reads the queue with its
+// archive (done tasks move there after a day), and says so when the archive cannot be read.
 //
 // Used by: queue.mjs (dispatch). Tested in: lib/__tests__/queueSchedule.test.ts.
 // =============================================================
@@ -31,14 +32,13 @@ export function cmdSchedule() {
       i += 1;
     } else die(`Unknown argument ${a[i]}. ${USAGE}`, 2);
   }
-  const queue = read();
+  const { queue, note } = UN.withHistory(read(), FOLDER);
   const now = Date.now();
   // The quota cap fill would use (queueCapacity.quotaCap). A forecast that fails never stops the command: no cap then.
   let quotaSlots = null;
   try {
     const running = (queue.tasks ?? []).filter((o) => o.status === 'running').length;
-    // With the archived tasks: the cost model and the track hours read done work (queue-archive.json).
-    const p = CH.forecast({ queue: require('./lib/queueArchive.js').withArchive(queue, FOLDER), events: require('./lib/store/logBackend.js').usageEventsOf(TIME_LOG, { now }), observed: CH.readObserved(FOLDER) });
+    const p = CH.forecast({ queue, events: require('./lib/store/logBackend.js').usageEventsOf(TIME_LOG, { now }), observed: CH.readObserved(FOLDER) });
     quotaSlots = SC.quotaSlotsFrom(p, running);
   } catch {
     quotaSlots = null;
@@ -52,6 +52,7 @@ export function cmdSchedule() {
     loadSlots = null;
   }
   const s = SC.schedule(queue, { now, quotaSlots, loadSlots });
+  if (note) s.precision = `${note} ${s.precision}`;
   const uncertainty = UN.uncertainty(queue, { now, quotaSlots, loadSlots });
   const backtest = UN.backtest(queue, { now });
   if (json) console.log(JSON.stringify({ ...s, uncertainty, backtest }, null, 2));

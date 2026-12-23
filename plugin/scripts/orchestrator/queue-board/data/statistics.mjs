@@ -664,6 +664,22 @@ export function unlinkedReasons(events, { from, to = Infinity, exists }) {
   }
 }
 
+/** How long the Timeline's range or backtest may take in the worker before it is given up (ctx.SCHEDULE_TIMEOUT_MS in tests). */
+export const SCHEDULE_TIMEOUT_MS = 180_000;
+/** The parts of the Timeline that are counted in the worker, never on the server's thread. */
+const SLOW_PARTS = Object.freeze(['band', 'backtest']);
+
+/**
+ * One slow part of the Timeline: the range per step (band) or the backtest, on the queue with its archive
+ * (scheduleUncertainty.withHistory). It reads the files itself, so the worker gets paths and never a copy of the queue.
+ * @param {string} part one of SLOW_PARTS
+ * @param {{ FILE: string, FOLDER: string, now: number, caps: { quotaSlots: number|null, loadSlots: number|null } }} input
+ */
+export function timelinePart(part, { FILE, FOLDER, now, caps }) {
+  const { queue } = UNC.withHistory(SF.readQueueOrEmpty(FILE), FOLDER);
+  return part === 'band' ? UNC.uncertainty(queue, { now, ...caps }) : UNC.backtest(queue, { now });
+}
+
 export function statisticsData(ctx) {
   const { ROOT, REAL } = ctx;
 
@@ -1257,18 +1273,21 @@ export function statisticsData(ctx) {
   // neither splits into steps under 200 ms (one call each), so a background build runs them in one long-lived worker
   // (this same file, started with workerData.ravenseatStatisticsWorker; its own caches keep the time log's tail read).
   // The worker gets the paths of now with each build (demo mode switches them) and posts a partial answer after each step.
-  /** The worker ({ worker, calls }), null before the first build, after a reset or when it stopped. */
-  let statWorker = null;
+  // TIMELINE-HISTORY-1: the Timeline's range and backtest run in a second worker of the same kind, so a backtest of many
+  // seconds never holds a Statistics build back, and giving it up never stops one.
+  /** The workers by kind ({ worker, calls, fail }): none before the first build, after a reset or when it stopped. */
+  const workers = { statistics: null, timeline: null };
   let callSeq = 0;
   /** The worker for a background build, started on first use; null when STAT_WORKER is false or it cannot start. */
-  function theWorker() {
+  function theWorker(kind = 'statistics') {
     if (ctx.STAT_WORKER === false) return null;
-    if (statWorker) return statWorker;
+    if (workers[kind]) return workers[kind];
     let worker;
     try {
       worker = new Worker(new URL(import.meta.url), { workerData: { ravenseatStatisticsWorker: true } });
     } catch (e) {
-      console.error(`the statistics worker did not start, building on the server's thread: ${e?.message ?? e}`);
+      const instead = kind === 'statistics' ? "building on the server's thread" : 'no likely range';
+      console.error(`the ${kind} worker did not start, ${instead}: ${e?.message ?? e}`);
       return null;
     }
     worker.unref();
@@ -1288,12 +1307,13 @@ export function statisticsData(ctx) {
     });
     // A worker that fails or stops (a reset terminates it) fails its builds; the next build starts a new one.
     const fail = (e) => {
-      if (statWorker === w) statWorker = null;
+      if (workers[kind] === w) workers[kind] = null;
       for (const id of [...w.calls.keys()]) settle(id).reject(e);
     };
+    w.fail = fail;
     worker.on('error', fail);
-    worker.on('exit', (code) => fail(new Error(`the statistics worker stopped (exit ${code})`)));
-    statWorker = w;
+    worker.on('exit', (code) => fail(new Error(`the ${kind} worker stopped (exit ${code})`)));
+    workers[kind] = w;
     return w;
   }
   /** What the worker needs for one build: the paths of now and where the reverted commits come from. */
@@ -1315,13 +1335,14 @@ export function statisticsData(ctx) {
     };
   }
   /** One build of a window in the worker: resolves with the whole answer; `onPart(doneSteps, partial)` after each step. */
-  function buildInWorker(w, win, onPart) {
+  const buildInWorker = (w, win, onPart) => askWorker(w, { win, input: workerInput() }, onPart);
+  /** One message to a worker: resolves with its answer, rejects when it fails or stops. */
+  function askWorker(w, message, onPart = () => {}) {
     const id = ++callSeq;
-    const input = workerInput();
     return new Promise((resolve, reject) => {
       w.calls.set(id, { onPart, resolve, reject });
       w.worker.ref();
-      w.worker.postMessage({ id, win, input });
+      w.worker.postMessage({ id, ...message });
     });
   }
   /** The steps of one window, one after the other (the worker's build): `onStep(doneSteps, partial)` after all but the last. */
@@ -1406,13 +1427,16 @@ export function statisticsData(ctx) {
 
   // ---- The Timeline tab (roadmap TIDSLINJE T-A; lib/queueTimeline.js) ------------------------------------------------
   // Read-only: the queue is played forward on a copy (queueSchedule.js) and nothing is written. One payload is kept per
-  // key (the queue's mtime and size, the settings and the minute), so the polls of an open tab do not play it again.
+  // key (the mtime and size of the queue and its archive, the settings and the minute), so the polls of an open tab do not
+  // play it again. The queue is read with its archive: done tasks move there after a day, and the lengths and the past
+  // days need all of them.
   //
   // BOARD-LAZY-LOAD-1: measured on this repo (19.12, 1.3 MB queue.json) the whole payload took 11.4 s cold: the band
   // (scheduleUncertainty.uncertainty) about 6 s and the backtest 3.5 to 6 s, the schedule and the rows under 0.2 s. So
   // GET /api/schedule?part= sends three parts (QT.TIMELINE_PARTS): "bars" (what the first paint needs), then "band" and
-  // "backtest". The two slow ones answer from their last result at once ("updating") while a fresh one is built at most
-  // once per BAND_MINUTES, never on the request. Without ?part= the whole payload, as before.
+  // "backtest". The two slow ones are counted in the worker (theWorker 'timeline'), never on the server's thread, and answer
+  // from their last result at once ("updating") while a fresh one is built at most once per BAND_MINUTES. Without ?part=
+  // the whole payload, with a line in their place until they are counted.
   let scheduleInput = { key: null, value: null };
   /**
    * The inputs of every part: the settings, the queue's stamp, the moment, the minute key, the queue and its caps (read
@@ -1421,81 +1445,130 @@ export function statisticsData(ctx) {
   function scheduleBase() {
     const settings = KK.boardTimeline(KK.config({ fresh: true }));
     if (!settings.on) return { off: true, settings };
-    let stamp = 'none';
-    try {
-      const st = fs.statSync(ctx.FILE);
-      stamp = `${st.mtimeMs}:${st.size}`;
-    } catch {
-      /* no queue file: read below gives an empty queue (a broken one fails with its own error) */
-    }
+    const stamp = `${fileStamp(ctx.FILE)}|${fileStamp(QARCH.archiveFile(ctx.FOLDER))}`;
     const now = Date.now();
     const key = QT.cacheKey({ queueStamp: stamp, settings, now });
     if (scheduleInput.key !== key) {
-      const queue = SF.readQueueOrEmpty(ctx.FILE);
-      scheduleInput = { key, value: { settings, stamp, now, key, queue, caps: scheduleCaps(queue) } };
+      const { queue, note } = joinedQueue(stamp);
+      scheduleInput = { key, value: { settings, stamp, now, key, queue, note, caps: scheduleCaps(queue) } };
     }
     return scheduleInput.value;
   }
+  /** "mtime:size" of a file, 'none' without one (a queue file that is broken fails with its own error when it is read). */
+  function fileStamp(file) {
+    try {
+      const st = fs.statSync(file);
+      return `${st.mtimeMs}:${st.size}`;
+    } catch {
+      return 'none';
+    }
+  }
+  /** The queue with its archive and the line about an unreadable one, read again only when one of the files changed. */
+  let joined = { stamp: null, value: null };
+  function joinedQueue(stamp) {
+    if (joined.stamp === stamp) return joined.value;
+    const value = UNC.withHistory(SF.readQueueOrEmpty(ctx.FILE), ctx.FOLDER);
+    // An archive that could not be read is tried again (a lock passes without a new stamp).
+    joined = { stamp: value.note ? null : stamp, value };
+    return value;
+  }
   // T-C: the band is played up to 200 times (lib/scheduleUncertainty.js runsFor caps it by the open tasks), so it is
-  // kept per queue stamp and BAND_MINUTES instead of per minute; the backtest only reads the past, so it is kept per UTC
+  // kept per stamp and BAND_MINUTES instead of per minute; the backtest only reads the past, so it is kept per UTC
   // day and the number of done tasks.
-  const bandKeyOf = (b) => JSON.stringify([b.stamp, b.caps, Math.floor(b.now / (BAND_MINUTES * 60_000))]);
-  const backtestKeyOf = (b) => {
-    const tasks = b.queue.tasks ?? [];
-    return JSON.stringify([Math.floor(b.now / 86_400_000), tasks.filter((o) => o?.status === 'done').length, tasks.length]);
-  };
-  const SLOW = {
-    band: { keyOf: bandKeyOf, build: (b) => UNC.uncertainty(b.queue, { now: b.now, ...b.caps }), get: () => bandCache, set: (c) => (bandCache = c) },
-    backtest: { keyOf: backtestKeyOf, build: (b) => UNC.backtest(b.queue, { now: b.now }), get: () => backtestCache, set: (c) => (backtestCache = c) },
+  const SLOW_KEY = {
+    band: (b) => JSON.stringify([b.stamp, b.caps, Math.floor(b.now / (BAND_MINUTES * 60_000))]),
+    backtest: (b) => {
+      const tasks = b.queue.tasks ?? [];
+      return JSON.stringify([Math.floor(b.now / 86_400_000), tasks.filter((o) => o?.status === 'done').length, tasks.length]);
+    },
   };
   /** The bars: the schedule, the ran part, the projects and titles, the stops (no band, no backtest). */
   function scheduleBars(b) {
-    if (barsCache.key !== b.key) barsCache = { key: b.key, data: { enabled: true, settings: b.settings, version: b.key, ...QT.timelineData(b.queue, { now: b.now, ...b.caps }) } };
+    if (barsCache.key !== b.key) {
+      const data = { enabled: true, settings: b.settings, version: b.key, ...QT.timelineData(b.queue, { now: b.now, ...b.caps }) };
+      // The archived tasks count in the lengths; their titles are only sent for the ones drawn (the ran part).
+      const drawn = new Set(data.ran.map((r) => r.id));
+      for (const o of b.queue.tasks ?? []) {
+        if (!o?.archived || drawn.has(o.id)) continue;
+        delete data.titles[o.id];
+        delete data.projects[o.id];
+      }
+      if (b.note) data.schedule.precision = `${b.note} ${data.schedule.precision}`;
+      barsCache = { key: b.key, data };
+    }
     return barsCache.data;
   }
-  /** A slow part built now, on these inputs (the whole payload and the very first ask). */
-  function slowNow(name, b) {
-    const s = SLOW[name];
-    const key = s.keyOf(b);
-    if (s.get().key !== key) s.set({ key, data: s.build(b), at: Date.now(), fail: null });
-    return s.get();
+  /** Per slow part: the last answer (have: { key, data, at }), the build that runs, the one held back, the last failure. */
+  const freshSlow = () => Object.fromEntries(SLOW_PARTS.map((p) => [p, { have: null, job: null, timer: null, fail: null }]));
+  let slow = freshSlow();
+  /** One slow part in the worker, given up (and the worker stopped) after SCHEDULE_TIMEOUT_MS. */
+  async function countSlow(name, b) {
+    const input = { FILE: ctx.FILE, FOLDER: ctx.FOLDER, now: b.now, caps: b.caps };
+    if (ctx.STAT_WORKER === false) return timelinePart(name, input);
+    const w = theWorker('timeline');
+    // Never here instead: it would hold every other request for as long as it takes.
+    if (!w) throw new Error('the timeline worker did not start');
+    const limit = Number.isFinite(ctx.SCHEDULE_TIMEOUT_MS) ? ctx.SCHEDULE_TIMEOUT_MS : SCHEDULE_TIMEOUT_MS;
+    const timer = setTimeout(() => {
+      w.fail(new Error(`it took more than ${Math.round(limit / 1000)} s and was stopped`));
+      w.worker.terminate().catch(() => {}); // error-ignored: its builds are failed already
+    }, limit);
+    try {
+      return await askWorker(w, { timeline: name, input });
+    } finally {
+      clearTimeout(timer);
+    }
   }
-  const slowTimers = {};
+  /** Starts the build of a slow part (or gives the one that runs): it resolves with the kept answer. */
+  function buildSlow(name, b) {
+    const st = slow[name];
+    st.job ??= (async () => {
+      try {
+        const key = SLOW_KEY[name](b);
+        const data = await countSlow(name, b);
+        // Another `slow` since a reset: this one is dropped with its answer.
+        st.have = { key, data, at: Date.now() };
+        st.fail = null;
+        return st.have;
+      } catch (e) {
+        st.fail = { error: pageError(e), at: Date.now() };
+        throw new Error(st.fail.error);
+      } finally {
+        st.job = null;
+      }
+    })();
+    return st.job;
+  }
   /**
    * A slow part for ?part=: the current one; else the last one at once (updating) while a fresh one is built in the
-   * background, at most once per BAND_MINUTES; the first ask builds it here. A background build that failed keeps the
-   * last one, marked stale with the reason, until the inputs change.
+   * background, at most once per BAND_MINUTES; the first ask waits for the worker (a promise). A build that failed or
+   * timed out refuses the part with the reason for BAND_MINUTES, so the Timeline is drawn without a fresh range and says
+   * why, and a build that keeps timing out never runs all the time.
    */
   function slowPart(name, b) {
-    const s = SLOW[name];
-    const key = s.keyOf(b);
-    const have = s.get();
+    const st = slow[name];
     const field = name === 'band' ? 'uncertainty' : 'backtest';
-    const answer = (c, extra) => ({ version: c.key, data: { [field]: c.data }, updating: false, ...extra });
-    if (have.key === key) return answer(have);
-    if (have.key == null) return answer(slowNow(name, b));
-    if (have.fail?.key === key) return answer(have, { stale: { error: have.fail.error, since: new Date(have.at).toISOString() } });
-    if (!slowTimers[name]) {
-      const wait = Math.max(0, BAND_MINUTES * 60_000 - (Date.now() - (have.at ?? 0)));
-      slowTimers[name] = setTimeout(() => {
-        slowTimers[name] = null;
-        let fresh = null;
+    const answer = (c, updating = false) => ({ version: c.key, data: { [field]: c.data }, updating });
+    if (st.have?.key === SLOW_KEY[name](b)) return answer(st.have);
+    const gap = BAND_MINUTES * 60_000;
+    if (st.fail && !st.job && Date.now() - st.fail.at < gap) return Promise.reject(new Error(st.fail.error));
+    if (!st.have) return buildSlow(name, b).then((c) => answer(c));
+    if (!st.job && !st.timer) {
+      st.timer = setTimeout(() => {
+        st.timer = null;
         try {
-          fresh = scheduleBase();
-          if (fresh.off) return;
-          slowNow(name, fresh);
+          const fresh = scheduleBase();
+          if (!fresh.off) buildSlow(name, fresh).catch(() => {}); // error-ignored: kept in st.fail and said on the next ask
         } catch (e) {
-          // The last answer stays, marked stale (the Timeline says so); a change in the inputs tries again.
-          const was = s.get();
-          s.set({ ...was, fail: { key: fresh && !fresh.off ? s.keyOf(fresh) : key, error: pageError(e) } });
+          st.fail = { error: pageError(e), at: Date.now() };
         }
-      }, wait);
-      slowTimers[name].unref?.();
+      }, Math.max(0, gap - (Date.now() - st.have.at)));
+      st.timer.unref?.();
     }
-    return answer(have, { updating: true });
+    return answer(st.have, true);
   }
   /**
-   * One part of GET /api/schedule?part=bars|band|backtest: { version, data, updating, stale? }. With board.timeline off
+   * One part of GET /api/schedule?part=bars|band|backtest: { version, data, updating }, or a promise of it. With board.timeline off
    * every part is { enabled: false } with the version "off".
    */
   function schedulePart(part) {
@@ -1505,19 +1578,31 @@ export function statisticsData(ctx) {
     if (part === 'bars') return { version: b.key, data: scheduleBars(b), updating: false };
     return slowPart(part, b);
   }
-  /** The payload of GET /api/schedule; with board.timeline off only { enabled: false } (nothing is read). */
+  /**
+   * The payload of GET /api/schedule; with board.timeline off only { enabled: false } (nothing is read). It never waits
+   * for the slow parts: the last ones, or a line in their place while they are counted (the board asks for the parts).
+   */
   function scheduleData() {
     const b = scheduleBase();
     if (b.off) return { enabled: false, settings: b.settings, version: 'off' };
-    return { ...scheduleBars(b), uncertainty: slowNow('band', b).data, backtest: slowNow('backtest', b).data };
+    const last = (name, none) => {
+      const p = slowPart(name, b);
+      if (typeof p.then !== 'function') return Object.values(p.data)[0];
+      p.catch(() => {}); // error-ignored: kept in slow[name].fail, read on the next line
+      const text = slow[name].fail && !slow[name].job ? `could not be worked out: ${slow[name].fail.error}` : 'is being worked out; ask again in a minute';
+      return slow[name].have?.data ?? none(text);
+    };
+    return {
+      ...scheduleBars(b),
+      uncertainty: last('band', (text) => ({ enough: false, reason: `The likely range ${text}.`, steps: [], whole: null, forecast: null, agree: { ok: true, text: null } })),
+      backtest: last('backtest', (text) => ({ enough: false, text: `The backtest ${text}.` })),
+    };
   }
-  /** T-C: how long the band is kept (minutes), and the band and backtest caches. */
+  /** T-C: how long the band is kept (minutes), the least time between two builds of a slow part. */
   const BAND_MINUTES = 5;
   // The "Since you left" window when the board has not picked one (the seen mark; 24 h without one).
   const SINCE_DEFAULT = 'last-seen';
   let barsCache = { key: null, data: null };
-  let bandCache = { key: null, data: null };
-  let backtestCache = { key: null, data: null };
 
   /**
    * The caps the plan is played with: the same as cli/schedule.mjs. A forecast or a measurement that fails never stops
@@ -1543,12 +1628,17 @@ export function statisticsData(ctx) {
 
   /**
    * T-B: what a Timeline drop does to the plan, in words ({ sentence, parts }), for a dry run that asked for it
-   * (plan_effect: true). `copy` is the queue as the drop would leave it. A failure gives null: the preview then shows the
+   * (plan_effect: true). `copy` is the queue as the drop would leave it; both get the archived tasks, so the preview
+   * plays the same lengths as the Timeline. A failure gives null: the preview then shows the
    * dry run without the sentence, it never stops the drop.
    */
   function planEffectOf(queue, copy, moved = []) {
     try {
-      return QT.planEffect(queue, copy, { now: Date.now(), ...scheduleCaps(queue), moved });
+      const full = UNC.withHistory(queue, ctx.FOLDER).queue;
+      const live = new Set((copy?.tasks ?? []).map((o) => String(o?.id)));
+      const archived = (full.tasks ?? []).filter((o) => o?.archived && !live.has(String(o.id)));
+      const after = { ...copy, question: full.question, resolutions: full.resolutions, tasks: [...(copy?.tasks ?? []), ...archived] };
+      return QT.planEffect(full, after, { now: Date.now(), ...scheduleCaps(full), moved });
     } catch {
       return null;
     }
@@ -1613,20 +1703,17 @@ export function statisticsData(ctx) {
       statGen++;
       lastBuilt = new Map();
       statFail = new Map();
-      // STATS-INSTANT-2: the worker may still build on the old paths; it is stopped and the next build starts a new one.
-      if (statWorker) {
-        const w = statWorker;
-        statWorker = null;
-        w.worker.terminate().catch(() => {}); // error-ignored: its builds are failed by the exit handler
+      // STATS-INSTANT-2: a worker may still build on the old paths; it is stopped and the next build starts a new one.
+      for (const kind of Object.keys(workers)) {
+        const w = workers[kind];
+        workers[kind] = null;
+        w?.worker.terminate().catch(() => {}); // error-ignored: its builds are failed by the exit handler
       }
       scheduleInput = { key: null, value: null };
+      joined = { stamp: null, value: null };
       barsCache = { key: null, data: null };
-      for (const k of Object.keys(slowTimers)) {
-        clearTimeout(slowTimers[k]);
-        slowTimers[k] = null;
-      }
-      bandCache = { key: null, data: null };
-      backtestCache = { key: null, data: null };
+      for (const st of Object.values(slow)) clearTimeout(st.timer);
+      slow = freshSlow();
     },
   };
 }
@@ -1634,7 +1721,8 @@ export function statisticsData(ctx) {
 // ---- STATS-INSTANT-2: this file as the statistics worker (statisticsData theWorker) ---------------------------------
 // One builder per set of paths (a demo switch gives a new one), kept between builds so its caches (the time log's tail
 // read, the changelog archive) hold. Each message { id, win, input } is answered with { type: 'part' } after each step
-// but the last, then { type: 'done', data } or { type: 'error', error: { message, code } }.
+// but the last, then { type: 'done', data } or { type: 'error', error: { message, code } }. A message { id, timeline,
+// input } is one slow part of the Timeline (timelinePart), answered with 'done' or 'error'.
 if (!isMainThread && workerData?.ravenseatStatisticsWorker && parentPort) {
   const G = require('../../lib/queueGit.js');
   let builder = { key: null, sd: null };
@@ -1651,6 +1739,10 @@ if (!isMainThread && workerData?.ravenseatStatisticsWorker && parentPort) {
   parentPort.on('message', (m) => {
     try {
       const input = m.input;
+      if (m.timeline) {
+        parentPort.postMessage({ id: m.id, type: 'done', data: timelinePart(m.timeline, input) });
+        return;
+      }
       reverted = revertedOf(input);
       const key = JSON.stringify([input.ROOT, input.REAL_FOLDER, input.MAIN_TREE, input.FOLDER, input.FILE, input.PLAN_FILE, input.SOURCE_ROOT, input.TIME_LOG]);
       if (builder.key !== key)
