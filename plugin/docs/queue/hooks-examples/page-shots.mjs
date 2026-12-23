@@ -282,15 +282,6 @@ const hasEnded = (child) => !child.pid || child.exitCode !== null || child.signa
 
 const taskkill = (pid) => spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 15_000 }).status === 0;
 
-const isAlive = (pid) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return e.code === 'EPERM';
-  }
-};
-
 /**
  * The pids in rows ({ pid, parent, created }) that one of the ended runs ({ pid, from, to }) started. Windows keeps the pid of a
  * parent that has ended and can give it to another process, so only what was created while the run lived is its own.
@@ -319,8 +310,12 @@ function endAll(runs) {
   if (!WINDOWS) ended.forEach((r) => signal(-r.child.pid));
   if (!WINDOWS || !ended.length) return { stuck: [], unchecked: false };
   const spans = ended.map((r) => ({ pid: r.child.pid, from: r.from, to: r.to ?? Date.now() }));
-  const rows = childrenOf(spans.map((s) => s.pid));
-  return { stuck: leftBehind(rows ?? [], spans).filter((p) => !taskkill(p) && isAlive(p)), unchecked: !rows };
+  const list = () => childrenOf(spans.map((s) => s.pid));
+  const rows = list();
+  const refused = leftBehind(rows ?? [], spans).filter((p) => !taskkill(p));
+  // A refused one can have ended by itself: ask again. Without an answer it counts as alive.
+  const now = refused.length ? list() : [];
+  return { stuck: now ? leftBehind(now, spans).filter((p) => refused.includes(p)) : refused, unchecked: !rows };
 }
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
