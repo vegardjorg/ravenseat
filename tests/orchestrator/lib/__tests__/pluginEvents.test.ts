@@ -76,12 +76,24 @@ describe('names, groups and the star', () => {
   });
 
   it('isWatch takes what this version sends, and never one of the seven direct events', () => {
-    for (const w of ['*', 'gate.*', 'log.*', 'gate.finished', 'log.undone']) expect(PE.isWatch(w), w).toBe(true);
-    for (const w of ['before.*', 'worktree.*', 'after.*', 'task.merged', 'nope.*', 'log.', 'log.a b', '', null, ...UH.EVENTS]) expect(PE.isWatch(w), String(w)).toBe(false);
+    for (const w of ['*', 'gate.*', 'log.*', 'gate.finished', 'log.undone', 'task.merged', 'question.*', 'plan.changed']) expect(PE.isWatch(w), w).toBe(true);
+    for (const w of ['before.*', 'worktree.*', 'after.*', 'task.nope', 'nope.*', 'log.', 'log.a b', '', null, ...UH.EVENTS]) expect(PE.isWatch(w), String(w)).toBe(false);
   });
 
   it('no public name is one of the seven direct events, so a group and the star only watch', () => {
-    for (const n of Object.values(PE.PUBLIC)) expect(UH.EVENTS).not.toContain(n);
+    for (const n of [...Object.values(PE.PUBLIC), ...PE.QUEUE_NAMES]) expect(UH.EVENTS).not.toContain(n);
+  });
+
+  it('the names of queue changes are pinned, apart from the time log names, and no log row can take one', () => {
+    expect(PE.QUEUE_NAMES).toEqual([
+      'task.created', 'task.status-changed', 'task.merged', 'task.on-hold', 'task.released', 'task.priority-changed',
+      'question.opened', 'question.answered', 'review.finding-opened', 'review.finding-closed', 'plan.changed',
+    ]);
+    for (const n of PE.QUEUE_NAMES) {
+      expect(Object.values(PE.PUBLIC)).not.toContain(n);
+      expect(PE.nameOf({ event: n })).toBe('log.other');
+    }
+    expect([['*'], ['task.*'], ['plan.changed'], ['gate.*'], ['log.*'], ['task.delivered']].map((w) => PE.takesQueue(w))).toEqual([true, true, true, false, false, false]);
   });
 
   it('plugins.md lists every public name and every group', () => {
@@ -89,7 +101,7 @@ describe('names, groups and the star', () => {
     // One table row per group: | `gate.*` | `finished`, ... |
     const rowOf = (g: string) => doc.split(/\r?\n/).find((l) => l.startsWith(`| \`${g}.*\` |`)) ?? '';
     for (const g of PE.GROUPS) expect(rowOf(g), g).not.toBe('');
-    for (const n of Object.values(PE.PUBLIC) as string[]) expect(rowOf(n.split('.')[0]), n).toContain(`\`${n.slice(n.indexOf('.') + 1)}\``);
+    for (const n of [...Object.values(PE.PUBLIC), ...PE.QUEUE_NAMES] as string[]) expect(rowOf(n.split('.')[0]), n).toContain(`\`${n.slice(n.indexOf('.') + 1)}\``);
     for (const f of Object.keys(PE.V1_FIELDS)) expect(doc, f).toContain(`\`${f.replace('events.', '')}\``);
     expect(doc).toContain('can be written by any agent');
   });

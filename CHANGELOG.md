@@ -45,6 +45,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A hook can be a plugin in its own folder with a title, version, events and the environment names it needs; `ravenseat plugins` lists them and turns them on and off, and `ravenseat hooks --help` now answers.
 - A plugin can follow everything Ravenseat logs, one group (`gate.*`) or single events, in batches from a background reader that no command waits for.
 - A plugin can add its own commands, run as `ravenseat <plugin> <command>` and listed under Plugins in `ravenseat --help`; a plugin can no longer have the name of a built-in command.
+- Plugins can watch changes in the queue: a task that is new, merged, put on hold or released, or gets another status or priority, a question that opens or is answered, review findings and plans.
 
 ## 0.34.0 (2026-12-22)
 

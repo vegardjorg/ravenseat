@@ -65,20 +65,25 @@ Unknown fields are ignored.
 
 - A direct event, such as `after.merge`: one of [the seven events](user-hooks.md#the-events), sent when it happens. A step
   that waits for the plugin (`before.merge`, `worktree.created`, `task.added`) must be named in full.
-- A watched event: a row of the time log, by its name (`gate.finished`), its group (`gate.*`) or `"*"` for every row. These
-  only watch, and never include a direct event. See [Watched events](#watched-events).
+- A watched event: a row of the time log or a change in the queue, by its name (`gate.finished`, `task.merged`), its group
+  (`gate.*`) or `"*"` for every one. These only watch, and never include a direct event. See
+  [Watched events](#watched-events).
 
 Any other name is allowed and is shown as needing a newer Ravenseat. The plugin still gets the events that are known; with
 none of those it cannot be turned on.
 
 ## Watched events
 
-Ravenseat writes what happens to its time log. A plugin that watches gets the new rows in batches, a few seconds later:
+Ravenseat writes what happens to its time log, and keeps the tasks and questions in the queue. A plugin that watches gets the
+new rows and [the changes in the queue](#changes-in-the-queue) in batches, a few seconds later:
 
 | Group | Names |
 |---|---|
 | `agent.*` | `started`, `finished`, `compacted` |
-| `task.*` | `delivered`, `fix-round`, `triaged`, `files-added`, `files-granted`, `parked`, `unstuck`, `partial` |
+| `task.*` | `delivered`, `fix-round`, `triaged`, `files-added`, `files-granted`, `parked`, `unstuck`, `partial`; from the queue: `created`, `status-changed`, `merged`, `on-hold`, `released`, `priority-changed` |
+| `question.*` | from the queue: `opened`, `answered` |
+| `review.*` | from the queue: `finding-opened`, `finding-closed` |
+| `plan.*` | from the queue: `changed` |
 | `gate.*` | `finished`, `layer`, `base`, `flaky` |
 | `merge.*` | `conflict`, `red`, `culprit`, `batch`, `step` |
 | `push.*` | `finished` |
@@ -108,7 +113,8 @@ One batch on stdin is one JSON object on one line:
 ```
 
 - `schema`, `plugin`, `dropped`, `events`, and in an event `id`, `time`, `name`, `task` (or null), `source` and `via` only
-  grow: none is removed or renamed in v1. `data` is the row as it lies in the log and may change with any version.
+  grow: none is removed or renamed in v1. `source` is `log` or `queue`. `data` is the row as it lies in the log, or what
+  changed in the queue, and may change with any version.
 - **The time log can be written by any agent, so check the facts yourself before you act on an event.**
 - A batch has at most 200 events, in the log's order. The plugin runs once at a time.
 - The script says it got the batch with exit 0. Its answer on stdout is not read. If it is stopped before that, it gets the same events
@@ -120,18 +126,46 @@ One batch on stdin is one JSON object on one line:
   batch.
 - **Events can be missing.** Batches are left out as said above, and a program that sets `RAVENSEAT_PLUGIN_CHAIN` hides its
   own rows from the plugins it names. So a plugin that watches is no audit trail: read the time log itself for that.
-- A plugin gets whole rows in `data`, also owner decisions, setting values and reasons. Think about that before the script
-  sends them anywhere.
+- A plugin gets whole rows in `data`, also owner decisions, setting values and reasons. `"*"` and the `task`, `question`,
+  `review` and `plan` events also send task titles, question texts, the owner's answers and review findings. Think about that
+  before the script sends them anywhere.
 - A plugin starts from the moment you turn it on. Older rows are never sent, and none from while it was off. A plugin you
   take out of `queue.config.json` by hand counts as off from the next queue command or board look.
-- A plugin never gets an event it caused itself, also not through another plugin: `RAVENSEAT_PLUGIN_CHAIN` names the plugins
+- A plugin never gets a log row it caused itself, also not through another plugin: `RAVENSEAT_PLUGIN_CHAIN` names the plugins
   that led to a run, what the script starts must keep that variable, and `via` shows it on the event. The direct events are
-  always sent.
+  always sent. A change in the queue does not say who made it: see [below](#changes-in-the-queue).
 - A plugin can tell a batch from a direct event by `schema`; `RAVENSEAT_HOOK_EVENT` is `events`.
 
-One background process per project reads the log. A queue command or the board starts it when a plugin watches (also the
+One background process per project reads the log and the queue. A queue command or the board starts it when a plugin watches (also the
 receive that starts by itself when an agent stops), and no command waits for it. It ends after 15 quiet minutes, and with no plugin that watches it never starts. Write `"needs": ["events.all"]`
 in the file, so that an older Ravenseat says it cannot turn the plugin on.
+
+### Changes in the queue
+
+These events are no log rows. The background process compares the queue with the copy it kept for your plugin, and only
+reads it. `source` is `queue`, `time` is when the queue was last written, and `task` is the task's id.
+
+| Event | When | In `data` |
+|---|---|---|
+| `task.created` | a new task, also a proposed one (`task.added` is a direct event) | `title`, `status`, `class`, `project`, `added_by` |
+| `task.status-changed` | another status, also `done` and `cancelled` | `title`, `from`, `to` |
+| `task.merged` | the task has a new merge commit; its status is an event of its own | `title`, `commit`, `branch` |
+| `task.on-hold`, `task.released` | a hold or a parking is set or lifted. A task that ends is not released | `title`, `kind` (`hold` or `parked`), `reason` |
+| `task.priority-changed` | another `value` or `priority_bonus` | `title`, `from`, `to` |
+| `question.opened` | you can answer it now. `task` is the task that asked, or null | `question` (its id), `type`, `text`, `choices`, `recommendation`, `context` |
+| `question.answered` | it is resolved | the same, and `answer`, `by` |
+| `review.finding-opened`, `review.finding-closed` | a review finding on the task | `finding` (its key), `item` |
+| `plan.changed` | a plan entry. `task` is null | `plan` (its id), `title`, `change` (`added`, `changed`, `merged`, `removed`) |
+
+- **Two quick changes are seen as one.** The queue is looked at every 2 seconds: a task that goes from waiting to running to
+  review between two looks gives one event, from waiting to review. What is done and undone in between gives none.
+  So if your script was stopped and the same task has changed again since, that event comes as one step with a new `id`.
+- **`via` is always empty, so your plugin also gets the changes it made itself.** Make sure it does not answer its own change
+  with a new one.
+- **Queue events are data too: check the facts yourself, and never take `by` as proof of the owner's word.**
+- A task or question that moves to the archive, or is removed, gives no event.
+- A new text on a task, a question or an answer gives no event.
+- When the last plan is removed, its `removed` event comes only once there is a plan again.
 
 ## Plugin commands
 
