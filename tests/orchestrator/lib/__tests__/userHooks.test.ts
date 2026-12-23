@@ -157,10 +157,10 @@ describe('readWatchers (PLUGIN-EVENTS-1)', () => {
     expect(errors.join('\n')).toMatch(/only a plugin can watch \*[\s\S]*has no powers[\s\S]*hooks\.before\.\*: unknown event/);
   });
 
-  it('a watched entry can have queue and all, the powers its answer is read for, and doctor names them (PLUGIN-ACT-1)', () => {
+  it('a watched entry can have the powers its answer is read for, and doctor names them (PLUGIN-ACT-1)', () => {
     const cfg = { hooks: { '*': [own('a', { may: ['queue'] })], 'gate.*': [own('a', { may: ['all'] })], 'plan.*': [own('a', { may: ['queue', 'push'] })] } };
     expect(UH.readWatchers(cfg).watchers).toMatchObject([{ name: 'a', watch: ['*', 'gate.*'], may: ['queue', 'all'] }]);
-    expect(UH.readHooks(cfg).errors).toEqual(['hooks.plan.*[0].may: a plugin that watches plan.* has no powers there but queue and all']);
+    expect(UH.readHooks(cfg).errors).toEqual(['hooks.plan.*[0].may: a plugin that watches plan.* has no powers there but queue and push-override and push-force and all']);
     expect(UH.doctorRows(cfg, '/p').map((r: { message: string }) => r.message)).toContain('*: a may queue (recorded as hook:a, never as you)');
   });
 });

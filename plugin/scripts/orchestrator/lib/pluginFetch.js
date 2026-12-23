@@ -1095,14 +1095,20 @@ function diffLines(a, b) {
   return out;
 }
 
-/** The powers as lines, one each: a tick and a number for the ones that can be given, none for the others. */
+/**
+ * Is this power ticked before the user has answered? Every one that can be given, but push-force: that one the user ticks
+ * (owner 23.12). The board's dialog has the same rule.
+ */
+const isTicked = (p) => p.known && p.power !== 'push-force';
+
+/** The powers as lines, one each: a number for the ones that can be given, and a tick for the ones a plain Enter gives. */
 function powerLines(powers) {
   let n = 0;
   return powers.map((p) => {
     const what = [p.what, p.why ? `Why: ${p.why}` : ''].filter(Boolean).join('. ');
     if (!p.known) return `  [ ] ${p.power}: ${what ? `${what} ` : ''}(needs a newer Ravenseat, not given)`;
     n += 1;
-    return `  [x] ${n}. ${p.power}: ${what}`;
+    return `  [${isTicked(p) ? 'x' : ' '}] ${n}. ${p.power}: ${what}`;
   });
 }
 
@@ -1167,4 +1173,4 @@ function updateLines(plan) {
   return lines;
 }
 
-module.exports = { LIMITS, refuse, step, shown, nameProblem, isPrivate, isText, hooksDir, checkFree, place, digestOf,lookUp, addPlugin, planUpdate, applyUpdate, removeState, removePlugin, switchWriter, dialogLines, updateLines, leftOutLines, unusedOptions };
+module.exports = { LIMITS, refuse, step, shown, nameProblem, isPrivate, isText, hooksDir, checkFree, place, digestOf,lookUp, addPlugin, planUpdate, applyUpdate, removeState, removePlugin, switchWriter, dialogLines, updateLines, leftOutLines, isTicked, unusedOptions };

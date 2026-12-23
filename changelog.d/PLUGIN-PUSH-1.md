@@ -1,0 +1,1 @@
+Added: two powers you can give a plugin: `push-override` pushes any branch or tag with no checks, and `push-force` force pushes or deletes a remote branch, with the old commit logged first. `push-force` is never ticked in advance.

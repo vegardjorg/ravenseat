@@ -73,7 +73,8 @@ ravenseat plugins add ../my-plugin
 1. Ravenseat finds the one commit the link means and reads only its `ravenseat-plugin.json`. Nothing else is fetched and
    nothing runs.
 2. You see the title, author, source, commit, events, environment variables and each power it asks for, with the reason.
-   Every power is ticked, and you can untick each one.
+   Every power but `push-force` is ticked, and you can untick each one. `push-force` you
+   tick yourself (in the terminal with a `+` before its number).
 3. You choose **add and turn on** (with exactly the ticked powers), **add only** (off, no powers) or no.
 4. Only then are the files of that same commit fetched and copied to `.ravenseat/hooks/<name>/`. No install script, `npm
    install`, git hook or submodule is run or fetched, so a plugin must work with the files in its folder.
@@ -342,6 +343,36 @@ more pauses the plugin: its commands are refused and it gets no watched events. 
 The limit stops a loop, not a program that wants to get around it: a plugin runs as you, and can remove or change the
 variables that name it. `RAVENSEAT_PLUGIN_COUNTED` only says that a command is counted already, never what it may do. Scripts that are no queue command, such as `ravenseat gates`, are not counted when the plugin starts them itself.
 
+## Push past the rules
+
+The power `push` is one push of the base branch that follows every rule, see [Powers](user-hooks.md#powers). Two powers pass
+the rules. A plugin prints one of these and ends with exit 0:
+
+| Power | Answer | What happens |
+|---|---|---|
+| `push-override` | `{ "push-override": { "branch": "main" } }` or `{ "push-override": { "tag": "v1.2.0" } }` | a plain push of that branch or tag with none of Ravenseat's checks: no secret scan, no push-check, no question to you |
+| `push-force` | `{ "push-force": { "branch": "main" } }` or `{ "push-force": { "delete": "old-branch" } }` | a forced push of that branch, or that branch deleted on the remote |
+
+**What cannot be undone.** After `push-override`, a published key or private file cannot be taken back: change the key. After
+`push-force`, commits that nobody has fetched can be lost for good.
+
+- They are read on `after.merge`, `after.push`, `owner.needed`, `queue.idle` and on watched events. Only a plugin can use
+  them, not a hook of your own, and never from a track's worktree.
+- `push-force` is its own word: `all` and `push-override` do not give it. `push-override` never forces.
+- The push goes to the project's remote, with the branch or tag of the same name here. Nothing else goes along.
+- **One at a time.** A push waits up to 10 minutes while a background push or another plugin's push runs. The power is read
+  from `queue.config.json` again after the wait.
+- **One try.** Each push gets a line in `hooks.log`, also when the remote says no. It is not tried again.
+- **The old commit first.** Before a forced push or a delete, `hooks.log` gets a line with the commit the branch had on the
+  remote and the command that puts it back. If that line cannot be written, nothing is pushed.
+- The old commit is the one this project last fetched or pushed. If the remote has moved since then, the push is refused: run
+  `git fetch` and look first. A branch that is not known here is not deleted.
+- Your project's own `pre-push` git hook and the remote's rules, such as a protected branch, still count.
+- Claude and the track agents get nothing from these powers: their pushes are judged as before.
+
+An event is data, and an agent can cause one or write its text. A plugin with one of these powers should check the facts itself
+before it pushes, and never take a branch name from a text.
+
 ## What is refused
 
 A plugin with an error gets one line in `ravenseat plugins`, cannot be turned on, and does not hide the others:
@@ -362,9 +393,10 @@ the plugin's entry in `queue.config.json`, see [Powers](user-hooks.md#powers). A
 as needing a newer Ravenseat and is not given; do not put it in `may`.
 
 `queue` is any `ravenseat` command, also a merge with its override flags and the settings, and includes `approve`,
-`grant-files` and `answer`. `all` is `queue` and `push`, and every later power except `push-force`. On a watched event only
-these two count. See [Acting back](#acting-back). An older Ravenseat does not know these two words and leaves out an entry
-that has one.
+`grant-files` and `answer`. `all` is `queue`, `push` and `push-override`, and every later power except `push-force`. On a
+watched event only `queue`, `push-override`, `push-force` and `all` count. See [Acting back](#acting-back) and
+[Push past the rules](#push-past-the-rules). An older Ravenseat does not know these four words and leaves out an entry that
+has one.
 
 Three words cannot be undone when they are used: `push-override` skips every check before a push, also the secret scan,
 `push-force` can lose commits for good and always has its own line, and `all` is every power except `push-force`.
