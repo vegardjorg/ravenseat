@@ -260,7 +260,8 @@ function entryInFolder(entry, name) {
 
 /**
  * True when enable wrote the entry: the plugin's name and "required": false. An entry the user wrote by hand gets the name
- * at enable, but not that field, and one where the user changed it is the user's own.
+ * at enable, but not that field, and one where the user changed it is the user's own. The exception: one written by hand
+ * with "required": false looks the same once it has the name, so it goes when the plugin drops the event.
  */
 function writtenByEnable(entry, name) {
   return entry.plugin === name && entry.required === false;
@@ -398,7 +399,7 @@ const SV = () => require('./settingsView.js');
  * @returns {{ code: number, lines: string[] }}
  */
 function wire(cfg, { configFile, write, events, cmd, rel, runs, id = {}, timeoutSec = null }) {
-  // One the user wrote by hand stays, also after enable put the plugin's name on it.
+  // One the user wrote by hand stays, also after enable put the plugin's name on it (the exception: writtenByEnable).
   const stale = (e) => runs(e) && Boolean(id.plugin) && writtenByEnable(e, id.plugin);
   const lines = [];
   const hooks = isObject(cfg.obj.hooks) ? cfg.obj.hooks : {};
@@ -463,6 +464,8 @@ function enablePlugin(name, { root, configFile, block, write }) {
   if (watches) startWatching(root, name, eventsOn(cfg.obj.hooks, (e) => entryInFolder(e, name)).some(isWatch));
   const lines = [...r.lines, `The file: ${path.join(root, ...p.rel.split('/'))} (read it before you run it).`];
   const byHand = eventsOn(cfg.obj.hooks, (e) => entryInFolder(e, name) && !writtenByEnable(e, name));
+  const kept = byHand.filter((ev) => !p.events.includes(ev) && !p.laterEvents.includes(ev));
+  lines.push(...kept.map((ev) => `hooks.${ev} keeps the entry you wrote, so ${name} still runs there: the plugin's file does not name that event.`));
   lines.push(...noticeLines({ ...p, on: byHand, missingEnv: missingEnv(p, process.env) }));
   if (watches)
     lines.push(

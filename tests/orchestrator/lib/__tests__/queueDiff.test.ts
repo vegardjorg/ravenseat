@@ -166,17 +166,23 @@ it('texts in the data are redacted as in the time log: titles, reasons, question
 it('ids and the queue\'s own words are sent as they are, also when a value in .env is the same word', () => {
   const SL = require(`${LIB}/secretLiterals.js`);
   const root = tempDir();
-  fs.writeFileSync(path.join(root, '.env'), 'MODE=review\nNAME=queue/A-1\nASK=Q-1-first\n');
+  fs.writeFileSync(path.join(root, '.env'), 'MODE=review\nNAME=queue/A-1\nASK=Q-1-first\nCLASS=class-x\nTYPE=question\nPROJECT=project-x\nKEY=rev-core#1:M1\nSTATE=closed\n');
   SL.reset({ mainTree: root });
   try {
-    const { events } = between(queueOf(), queueOf({
-      tasks: [task('A-1', { status: 'review', title: 'In review', merge_commit: 'c1', branch: 'queue/A-1' }), task('A-2')],
-      question: { 'Q-1-first': ask() },
+    const { events } = between(queueOf({ tasks: [task('A-1', { review_items: [item('rev-core#1:M1')] }), task('A-2')] }), queueOf({
+      tasks: [
+        task('A-1', { status: 'review', title: 'In review', merge_commit: 'c1', branch: 'queue/A-1', review_items: [item('rev-core#1:M1', { status: 'closed', text: 'It is closed' })] }),
+        task('A-2'),
+        task('A-3', { title: 'For project-x', class: 'class-x', project: 'project-x' }),
+      ],
+      question: { 'Q-1-first': ask({ text: 'A question?' }) },
     }));
     expect(events.map((e: Any) => e.data)).toMatchObject([
       { title: 'In [REDACTED:env-value]', from: 'waiting', to: 'review' },
       { commit: 'c1', branch: 'queue/A-1' },
-      { question: 'Q-1-first' },
+      { finding: 'rev-core#1:M1', item: { key: 'rev-core#1:M1', status: 'closed', text: 'It is [REDACTED:env-value]' } },
+      { title: 'For [REDACTED:env-value]', class: 'class-x', project: 'project-x' },
+      { question: 'Q-1-first', type: 'question', text: 'A [REDACTED:env-value]?' },
     ]);
   } finally {
     SL.reset();

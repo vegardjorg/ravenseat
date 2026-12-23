@@ -406,6 +406,12 @@ describe('a reason stands once, without a terminal command', () => {
     expect(badge?.getAttribute('title')).toBe('Blocked by red-gate for 2 h: lint is red');
   });
 
+  it.each(['lint is red; ravenseat gates says why', 'lint is red (see ravenseat gates)'])('the note of a block is the person\'s own, so all of it is there: %s', (note) => {
+    const k = waiting({ status: 'active', block: { code: 'red-gate', age: '2 h', note } });
+    const badge = (p.summaryEl(k, 'blocked') as El).querySelector('.block-badge');
+    expect(badge?.getAttribute('title')).toBe(`Blocked by red-gate for 2 h: ${note}`);
+  });
+
   it('the Blocked fold in In queue says when its count has tasks on hold, as the overview leaves those out', () => {
     const fold = (...list: any[]) => {
       p.t.searchDep = [];

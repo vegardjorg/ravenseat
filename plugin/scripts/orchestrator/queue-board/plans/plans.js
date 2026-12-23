@@ -1614,7 +1614,8 @@
   function entryListEl(key, pr, selected, d) {
     return (
       window.longList?.({
-        key: `plans:${key}`,
+        // A search has its own name: the count kept for the list ("Show 10 more", a selected entry) would hide matches.
+        key: `plans:${key}${s.state.search ? ':search' : ''}`,
         label: `Entries in ${pr.title}`,
         rows: pr.entries,
         row: (p) => entryEl(p, selected, d),

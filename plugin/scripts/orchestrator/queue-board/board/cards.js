@@ -168,11 +168,14 @@ const HOME_TEXT = {
   review: 'in review',
 };
 
-/** The tooltip for a card in Blocked, in the shared words: the code, since when and the note. The side panel has Unblock. */
+/**
+ * The tooltip for a card in Blocked: the code and since when in the shared words, then the note as the person wrote it
+ * (reasonInWords would cut a command at its end). The side panel has Unblock.
+ */
 function blockText(k) {
   const b = k.block;
   if (!b) return null;
-  return reasonInWords(`blocked by ${b.code} for ${b.age}${b.note ? `: ${b.note}` : ''}`);
+  return `${reasonInWords(`blocked by ${b.code} for ${b.age}`)}${b.note ? `: ${b.note}` : ''}`;
 }
 
 /** Why the task is on hold, in the shared words (reasonInWords, longlist.js): the owner's hold first, else the parking. */

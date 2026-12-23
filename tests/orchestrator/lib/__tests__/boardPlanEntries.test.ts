@@ -374,6 +374,27 @@ describe('a search and closed groups', () => {
     await p.type('');
     expect(p.ids()).toHaveLength(10);
   });
+
+  const MANY = [...ALPHA, ...Array.from({ length: 11 }, (_, i) => entry(`PL-A${i + 15}`, 'alpha'))];
+
+  it('all matches are shown also after "Show 10 more", and the list has its 20 again afterwards', async () => {
+    const p = await open(MANY);
+    p.button('Show 10 more')!.click();
+    expect(p.ids()).toHaveLength(20);
+    await p.type('Title of PL-A');
+    expect(p.ids()).toHaveLength(25);
+    await p.type('');
+    expect(p.ids()).toHaveLength(20);
+  });
+
+  it('all matches are shown also when the 13th entry is selected', async () => {
+    const all = await open(ALPHA);
+    all.button('Show all 14')!.click();
+    const p = await open(ALPHA, { search: `&entry=${all.ids()[12]}` });
+    expect(p.ids()).toHaveLength(13);
+    await p.type('Title of PL-A');
+    expect(p.ids()).toHaveLength(14);
+  });
 });
 
 describe('the document check', () => {
