@@ -178,6 +178,8 @@ const given: Record<string, unknown> = {
     b.setAttribute('data-popup', (o.extra ?? []).map((x) => x.textContent).join(' '));
     return b;
   },
+  // board/clients.js clientField with no other client installed (the choice itself is in boardClients.test.ts).
+  clientField: () => ({ field: Object.assign(new El('div'), { style: { setProperty: () => undefined } }), explain: () => undefined, value: () => '' }),
   // The panel as panel.js draws it, cut down to the card's actions.
   drawPanel: () => panel.replaceChildren(...[B.taskEditActions(card)].flat()),
 };
