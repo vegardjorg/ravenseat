@@ -299,18 +299,33 @@ export async function cloudSend(ids) {
   for (const x of started.newOnes) logTime(x, 'cloud-start', 'cloud send');
   let r;
   if (useLauncher) {
-    const CL = require('./lib/clients/index.js');
-    const pkgDir = path.join(FOLDER, 'cloud-packages');
-    fs.mkdirSync(pkgDir, { recursive: true });
-    const pkgFile = path.join(pkgDir, `cloud-${ids.join('-')}.md`);
-    fs.writeFileSync(pkgFile, pkg);
-    const firstTask = read().tasks.find((x) => x.id === ids[0]) ?? { id: ids[0], class: 'K' };
-    const payload = TL.buildLaunchPayload(
-      { task_id: firstTask.id, track_id: ids.join('+'), class: firstTask.class, branch: firstTask.branch ?? `queue/${firstTask.id}`, prompt_file: pkgFile, client: firstTask.client },
-      { root: GIT_ROOT, baseBranch: BASE, scratchpad: pkgDir, mode: 'cloud', role: 'track', reason: 'cloud-send', pausedAccounts: require('./lib/usageLimit.js').pausedAccounts(require('./lib/usageLimit.js').read(FOLDER)) },
-    );
-    const lr = CL.launchThroughClient(payload, CONFIG, { root: GIT_ROOT, launchDir: pkgDir });
-    r = lr.ok ? { ok: true, sessionId: lr.sessionId ?? lr.externalId, sessionUrl: lr.sessionUrl } : { ok: false, message: lr.error ?? 'tracks.launch failed' };
+    // PLUGIN-DECIDE-2: a certain failure (it never ran, an error before it, or an exit status that is not 0) made no
+    // session, so the new tasks wait again; a time-out can have made one. A launcher that ran leaves its mark either way.
+    let lr;
+    try {
+      const CL = require('./lib/clients/index.js');
+      const pkgDir = path.join(FOLDER, 'cloud-packages');
+      fs.mkdirSync(pkgDir, { recursive: true });
+      const pkgFile = path.join(pkgDir, `cloud-${ids.join('-')}.md`);
+      fs.writeFileSync(pkgFile, pkg);
+      const firstTask = read().tasks.find((x) => x.id === ids[0]) ?? { id: ids[0], class: 'K' };
+      const payload = TL.buildLaunchPayload(
+        { task_id: firstTask.id, track_id: ids.join('+'), class: firstTask.class, branch: firstTask.branch ?? `queue/${firstTask.id}`, prompt_file: pkgFile, client: firstTask.client },
+        { root: GIT_ROOT, baseBranch: BASE, scratchpad: pkgDir, mode: 'cloud', role: 'track', reason: 'cloud-send', pausedAccounts: require('./lib/usageLimit.js').pausedAccounts(require('./lib/usageLimit.js').read(FOLDER)) },
+      );
+      lr = CL.launchThroughClient(payload, CONFIG, { root: GIT_ROOT, launchDir: pkgDir });
+    } catch (e) {
+      lr = { ok: false, error: `the launch stopped: ${e?.message ?? e}` };
+    }
+    if (lr.ok || lr.ran) {
+      const now = new Date().toISOString();
+      edit((queue) => {
+        for (const t of queue.tasks) if (ids.includes(t.id)) TL.markStarted(t, { now, mode: 'cloud' });
+      });
+    }
+    r = lr.ok
+      ? { ok: true, sessionId: lr.sessionId ?? lr.externalId, sessionUrl: lr.sessionUrl }
+      : { ok: false, message: lr.error ?? 'tracks.launch failed', ...(lr.unclear ? {} : { created: false }) };
   } else {
     r = await CF.fireRoutine({ url: own.fireUrl, token, text: pkg });
   }
@@ -325,9 +340,10 @@ export async function cloudSend(ids) {
     edit((queue) => {
       for (const id of started.newOnes) L.cloudCancel(queue, id, { commits: 0 });
     });
-    for (const x of started.newOnes) logTime(x, 'cloud-aborted', `cloud send refused: HTTP ${r.status}`);
+    const refused = useLauncher ? `The launch failed (${r.message})` : `The endpoint refused (HTTP ${r.status}: ${r.message})`;
+    for (const x of started.newOnes) logTime(x, 'cloud-aborted', useLauncher ? 'cloud send: the launch failed' : `cloud send refused: HTTP ${r.status}`);
     die(
-      `The endpoint refused (HTTP ${r.status}: ${r.message}), so no session started and ${started.newOnes.join(', ') || 'the tasks'} wait again.` +
+      `${refused}, so no session started and ${started.newOnes.length ? `${started.newOnes.join(', ')} wait again` : 'the tasks stay as they were'}.` +
         (r.retryAfter ? ` It asks you to wait ${r.retryAfter} s (Retry-After).` : ''),
     );
   }

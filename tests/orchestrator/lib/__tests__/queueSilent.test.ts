@@ -134,6 +134,19 @@ describe('silentTracks (pure)', () => {
     expect(lines[0]).toContain('ravenseat resume <id> --reason context');
     expect(lines.slice(1).map((l) => l.trim().split(/\s+/)[0])).toEqual(['A', 'B']);
   });
+
+  it('TRACK-NO-KILL-1: a call with no result is named on the line; without one the line is as before', () => {
+    const hit = { id: 'A', branch: 'queue/A', last_activity: ago(32), silent_ms: 32 * 60_000 };
+    expect(L.silentLines([hit])[1]).toBe('  A  queue/A  silent for 32 min');
+    const unanswered = { tool: 'Bash', command: 'taskkill /PID 4242', since: ago(32), waited_ms: 32 * 60_000 };
+    expect(L.silentLines([{ ...hit, unanswered } as Hit])[1]).toBe(
+      '  A  queue/A  silent for 32 min  Bash call "taskkill /PID 4242" has no result after 32 min, may be waiting for a permission dialog',
+    );
+    // A tool with nothing to show (callText gives ''): no empty quotes.
+    expect(L.silentLines([{ ...hit, unanswered: { ...unanswered, tool: 'Grep', command: '' } } as Hit])[1]).toBe(
+      '  A  queue/A  silent for 32 min  Grep call has no result after 32 min, may be waiting for a permission dialog',
+    );
+  });
 });
 
 describe('trackActivity: the sources of a sign of life', () => {
@@ -199,6 +212,27 @@ describe('trackActivity: the sources of a sign of life', () => {
     expect(ACT.lastActivity({ ...base, git: git(1), freshMs: Date.now() - 20 * 60_000 }).source).toBe('commit');
     // Nothing readable: null.
     expect(ACT.lastActivity({ branch: 'queue/A', git: () => null })).toEqual({ ms: null, source: null });
+  });
+});
+
+describe('TRACK-NO-KILL-1: the installed hook, as one process', () => {
+  it('refuses taskkill from a track at once, with the way around and no dialog', () => {
+    const dir = tmp('no-kill-');
+    const configFile = path.join(dir, 'queue.config.json');
+    fs.writeFileSync(path.join(dir, 'queue.json'), '{"tasks":[]}');
+    fs.writeFileSync(configFile, '{}');
+    const env: NodeJS.ProcessEnv = { ...process.env, QUEUE_FOLDER: dir, QUEUE_ROOT: dir, QUEUE_CONFIG: configFile, QUEUE_TIME_LOG: path.join(dir, 'times.jsonl') };
+    delete env.QUEUE_PROMPT_SHAPE;
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'hook-prompt-shape.mjs')], {
+      cwd: dir,
+      env,
+      encoding: 'utf8',
+      windowsHide: true,
+      input: JSON.stringify({ tool_name: 'Bash', agent_id: 'agent-1', cwd: dir, tool_input: { command: 'taskkill /PID 4242 /F' } }),
+    });
+    const o = JSON.parse(r.stdout).hookSpecificOutput;
+    expect(o.permissionDecision).toBe('deny');
+    expect(o.permissionDecisionReason).toContain('name its pid in the report');
   });
 });
 

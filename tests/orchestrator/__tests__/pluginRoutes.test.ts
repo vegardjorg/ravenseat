@@ -3,17 +3,20 @@
 //
 // One board on an empty queue in a temporary folder. Every route is refused without the key (401), works with it, and is
 // refused in demo mode (409), with nothing written in either case. What each route does: pluginCreate.test.ts.
+// And the panels with real scripts (PLUGIN-PANELS-1): one that never ends delays no request; the rules: pluginPanels.test.ts.
 // =============================================================
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { boardOpen, keyFileArgs } from '../lib/__tests__/boardKey';
 
 const SCRIPTS = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
-const GETS = ['/api/plugins', '/api/plugin-file?name=my-plugin', '/api/plugin-file?name=my-plugin&file=index.mjs', '/api/plugin-log'];
+const { pidAlive } = createRequire(import.meta.url)(path.join(SCRIPTS, 'lib', 'pidIdentity.js'));
+const GETS = ['/api/plugins', '/api/plugins?panels=1','/api/plugin-file?name=my-plugin', '/api/plugin-file?name=my-plugin&file=index.mjs', '/api/plugin-log'];
 const ACTIONS = ['look', 'fetch', 'update-look', 'update', 'remove', 'on', 'off', 'create', 'test'];
 
 let root = '';
@@ -87,6 +90,38 @@ afterAll(async () => {
 });
 
 describe('the plugin routes on a running board', () => {
+  it('a panel gives its data beside one that hangs, no request waits, and turning the plugin off stops the hung one', async () => {
+    const dir = path.join(root, '.ravenseat', 'hooks', 'ping');
+    const configFile = path.join(root, 'queue.config.json');
+    const config = fs.readFileSync(configFile, 'utf8');
+    fs.mkdirSync(dir, { recursive: true });
+    const panel = (name: string) => ({ name, title: name, run: ['node', `${name}.mjs`] });
+    fs.writeFileSync(path.join(dir, 'ravenseat-plugin.json'), JSON.stringify({ format: 1, name: 'ping', version: '1.0.0', title: 'Ping', run: ['node', 'good.mjs'], events: ['after.merge'], needs: ['panels'], board: { panels: [panel('good'), panel('hung')] } }));
+    fs.writeFileSync(
+      path.join(dir, 'good.mjs'),
+      "let input = '';\nprocess.stdin.on('data', (d) => (input += d));\nprocess.stdin.on('end', () => console.log(JSON.stringify({ kind: 'list', items: [JSON.parse(input).panel, process.env.RAVENSEAT_PLUGIN_PANEL] })));\n",
+    );
+    fs.writeFileSync(path.join(dir, 'hung.mjs'), "import fs from 'node:fs';\nfs.writeFileSync(new URL('./pid', import.meta.url), String(process.pid));\nsetInterval(() => {}, 1000);\n");
+    fs.writeFileSync(configFile, JSON.stringify({ mode: 'full', hooks: { 'after.merge': [{ plugin: 'ping', cmd: ['node', '.ravenseat/hooks/ping/good.mjs'], required: false }] } }));
+    const rows = async () => {
+      const r = await call('/api/plugins?panels=1', null, true);
+      expect(r.status).toBe(200);
+      return r.body.panels;
+    };
+
+    expect(await rows()).toMatchObject([{ id: 'ping/good', data: null, running: true }, { id: 'ping/hung', data: null, running: true }]);
+    await vi.waitFor(async () => expect((await rows())[0]).toMatchObject({ data: { kind: 'list', items: ['good', 'good'] }, error: null }), { timeout: 15_000, interval: 50 });
+    await vi.waitFor(() => expect(fs.readFileSync(path.join(dir, 'pid'), 'utf8')).toMatch(/^\d+$/), { timeout: 15_000, interval: 50 });
+    const pid = Number(fs.readFileSync(path.join(dir, 'pid'), 'utf8'));
+    expect(pidAlive(pid)).toBe(true);
+    expect((await rows())[1]).toMatchObject({ data: null, running: true });
+
+    fs.writeFileSync(configFile, config);
+    expect(await rows()).toEqual([]);
+    await vi.waitFor(() => expect(pidAlive(pid)).toBe(false), { timeout: 15_000, interval: 50 });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }, 60_000);
+
   it('every route is refused without the key and in demo mode', async () => {
     const another = path.join(root, '.ravenseat', 'hooks', 'another');
     for (const [what, status, message] of await every(false)) {

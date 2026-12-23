@@ -1,15 +1,152 @@
 # Ravenseat plugins
 
-A Ravenseat plugin is a [user hook](user-hooks.md) in its own folder, with a small file that says what it is. It is not a
-Claude Code plugin. What the script gets on stdin and may answer is the same as for any hook: see
-[User hooks](user-hooks.md#the-contract-ravenseathookv1). A single-file hook with an entry in `queue.config.json` needs
-no change.
+A Ravenseat plugin is a small script that runs when something happens in your queue: a message when a task is merged, a check
+before a merge, a setup step in a new worktree. It is not a Claude Code plugin.
+
+**A plugin runs on your machine with your rights, your environment and your tokens.** Read one from someone else before you
+turn it on.
+
+## Start here
+
+Use the **Plugins** tab on the board, or the commands below.
+
+**Turn one on that ships with Ravenseat.** Pick one from [the catalog](#the-catalog):
+
+```
+ravenseat plugins enable diff-hygiene
+ravenseat plugins test diff-hygiene
+```
+
+`enable` copies the script to `.ravenseat/hooks/` and turns it on. `test` runs it once, so you see what it answers.
+`ravenseat plugins disable diff-hygiene` turns it off again.
+
+**Add one from a link.** You see what it is and what it asks for before its code is fetched. See [Add a plugin](#add-a-plugin):
+
+```
+ravenseat plugins add https://github.com/acme/slack-merged
+```
+
+**Make your own.** You get a folder with a script that works, and a text you can give Claude. See
+[Make a plugin](#make-a-plugin):
+
+```
+ravenseat plugins new deploy-note --event after.merge --want "Post the task's title to our deploy channel"
+```
+
+## What a plugin can and cannot do
+
+| It can | How |
+|---|---|
+| run at one of seven points, such as after a merge | [the direct events](user-hooks.md#the-events) |
+| follow what happens in the queue | [watched events](#watched-events) |
+| add a note, or stop a merge or the start of a track | [the contract](user-hooks.md#the-contract-ravenseathookv1) |
+| add its own `ravenseat` commands | [plugin commands](#plugin-commands) |
+| change the queue, when you give it the power | [powers](#powers) and [acting back](#acting-back) |
+
+It cannot turn itself on, give itself a power, update itself, or add or turn on another plugin with Ravenseat's commands. It
+cannot add pages or panels to the board yet.
+
+These limits are about what Ravenseat does with its answers and commands. They do not lock the script in: it is a program on your
+machine, and can read and change what you can.
+
+## The catalog
+
+These ship with Ravenseat. Turn one on with `ravenseat plugins enable <name>`; see
+[Enable a sample](user-hooks.md#enable-a-sample). Set the environment variables where the queue runs. One marked "optional" has
+a default.
+
+| Plugin | Event | What it does | Environment | `--block` |
+|---|---|---|---|---|
+| `diff-hygiene` | `before.merge` | names added `DO NOT MERGE`, `debugger`, focused tests (`.only(`) and `console.log` outside test files, as file:line | none | yes |
+| `migration-safety` | `before.merge` | names added `DROP TABLE`, `DROP COLUMN`, `TRUNCATE` and `ALTER ... DROP` in `.sql` files and migration folders | none | yes |
+| `commitlint` | `before.merge` | names commit subjects on the branch that do not follow Conventional Commits | none | yes |
+| `bundle-size` | `before.merge` | says when a built bundle is over its size limit or has grown too much | `BUNDLE_PATH`, `BUNDLE_MAX_KB`, `BUNDLE_MAX_GROWTH_PCT` (all optional) | yes |
+| `playwright-check` | `before.merge` | runs your project's own Playwright tests in the task's worktree and names the failed ones, see [below](#playwright-tests-before-the-merge) | `PLAYWRIGHT_CHECK_SEC`, `PLAYWRIGHT_CHECK_ENV` (both optional) | yes |
+| `page-shots` | `before.merge` | takes pictures of the pages you name before and after a task that changed UI files, see [below](#before-and-after-pictures) | `PAGE_SHOTS_PAGES`, `PAGE_SHOTS_START`, `PAGE_SHOTS_WIDTHS` (optional), `PAGE_SHOTS_FILES` (optional), `PAGE_SHOTS_SEC` (optional), `PAGE_SHOTS_ENV` (optional) | no |
+| `auto-approve-rules` | `before.merge` | approves small class K tasks that change only docs or tests. Needs `"may": ["approve"]`, which you add yourself | none | no |
+| `bootstrap-codegen` | `worktree.created` | runs `prisma generate`, `drizzle-kit generate`, `graphql-codegen` or an `openapi` script, only when package.json or the lockfile shows that tool | none | no |
+| `direnv-allow` | `worktree.created` | runs `direnv allow` in a new worktree with an `.envrc`, when direnv is installed | none | no |
+| `sqlite-test-clone` | `worktree.created` | copies a SQLite test database into the new worktree | `SQLITE_TEST_DB` | no |
+| `standup-note` | `after.merge` | adds each merged task's id and title to a daily Markdown note | `STANDUP_DIR` (optional) | no |
+| `ntfy-owner-needed` | `owner.needed` | a phone ping through ntfy: how many questions wait on you | `NTFY_TOPIC` | no |
+| `notify-discord` | `owner.needed` | a Discord message: how many questions wait on you | `DISCORD_WEBHOOK_URL` | no |
+| `notify-sound` | `owner.needed`, `queue.idle` | a short sound when questions wait or the queue is idle. No network | none | no |
+| `slack-queue-idle` | `queue.idle` | a Slack message: the queue has nothing active or startable | `SLACK_WEBHOOK_URL` | no |
+| `linear-sync` | `task.added`, `after.merge`, `after.push` | makes or links a Linear issue per task, moves it to done on merge and comments the pushed commit | `LINEAR_API_KEY`, `LINEAR_TEAM_ID` (optional) | no |
+| `jira-sync` | `task.added`, `after.merge`, `after.push` | the same for Jira | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_PROJECT`, `JIRA_ISSUE_TYPE` (optional) | no |
+
+One with `--block` answers a note, and the merge goes on. Turned on with `--block`, it stops the merge instead.
+
+### Playwright tests before the merge
+
+`ravenseat plugins enable playwright-check` runs `playwright test` in the task's worktree before each merge.
+
+- It needs Playwright in the project (`npm install -D @playwright/test`), a `playwright.config` file at the top of the project
+  and Playwright's browsers (`npx playwright install`). It installs nothing. When one is missing, the note says which, and the
+  merge goes on.
+- A failed run is a note with the names of the failed tests. With `--block` it stops the merge. This also counts for a run that
+  breaks before a test, such as a dev server that does not start. What was not tested, because something is missing or the time
+  ran out, never stops it. When the report also has another error, the run counts as failed. A flaky test, which failed and
+  then passed on a retry, counts as passed.
+- The tests run on the files in the worktree, but the merge takes the commit. When the worktree has uncommitted changes, also new
+  files that git does not ignore, the answer says so first. That alone never stops the merge, also with `--block`.
+- **The merge waits for the run**, 5 minutes at most. `PLAYWRIGHT_CHECK_SEC` sets another limit, up to 570. Keep `timeoutSec` in
+  the entry above it; `enable` writes 600.
+- At the limit, and when the hook itself is stopped, Playwright, its browsers and the dev server it started are ended too.
+- **The tests get a cleaned environment, as the gate commands do.** They are code the task wrote. Variables whose name looks
+  like a secret are left out (`GITHUB_TOKEN`, `DB_PASSWORD`, `AWS_...`), and so is what points to the queue's data. For secrets only the name
+  is looked at, so a secret under another name stays: `PGPASSWORD`, `MYSQL_PWD`, a name that ends in `_PAT`, or a
+  `DATABASE_URL` with a password in it. When a test needs one that is left out, name it:
+  `PLAYWRIGHT_CHECK_ENV=TEST_USER_PASSWORD,STRIPE_TEST_KEY`. This is no sandbox: the tests run as you and can read your files.
+- It sets `CI=1` when you have not set `CI`. The usual `reuseExistingServer: !process.env.CI` then starts a new server, and
+  does not test the one you have running from another folder. If that one holds the port, the run fails and says so.
+
+### Before and after pictures
+
+`page-shots` takes a picture of each page you name, before and after a task, when the task changed UI files. Set these where the
+queue runs, then `ravenseat plugins enable page-shots`:
+
+```
+PAGE_SHOTS_PAGES=http://localhost:3000/,http://localhost:3000/cart
+PAGE_SHOTS_START=npm run dev
+PAGE_SHOTS_WIDTHS=1440,390
+```
+
+- The pictures are in the task's report folder, under `page-shots/`: `cart-1440-before.png` and `cart-1440-after.png`. The note in
+  `hooks.log` says where. The pictures of an earlier run of the same task are replaced. The board does not show them yet.
+- The names and the note use only the path of an address. What comes after `?` or `#` is left out, since it can hold a token. Two
+  addresses with the same path get a number, in the order you wrote them: `cart-1440-after.png` and `cart-2-1440-after.png`.
+- Before is the commit the task started from, after is the last commit of its branch. Each runs in a git worktree of its own in
+  the system's temp folder, so uncommitted files are neither used nor touched. The folders in `sharedLinks` that are written out
+  in full are linked there, the same ones for both, and the files in `worktree.copyFiles` are copied. When your app needs
+  another file that git ignores, or a build, let the start command make it.
+- A page that answers 404 before the task is new: it gets only the after picture, and the note says so. An app that answers
+  200 for every address gives a picture of its "not found" page instead.
+- UI files are style and template files (`*.css`, `*.scss`, `*.sass`, `*.less`, `*.html`, `*.jsx`, `*.tsx`, `*.vue`, `*.svelte`, `*.astro`), without
+  tests and stories. `PAGE_SHOTS_FILES=web/,*.twig` sets your own: a folder, a path with `*` and `**`, or a file name. A task that
+  changed none of them starts nothing.
+- It never stops a merge. It needs Playwright in the project and its browsers, and installs nothing. When something is missing,
+  or the app does not start, the note says so.
+- Your app must answer on the port in the addresses. When something already answers there, no pictures are taken: they would be of that.
+- **The merge waits for the run**, 5 minutes at most. `PAGE_SHOTS_SEC` sets another limit, up to 570. The app gets 40 % of it for each
+  of its two starts.
+- At the limit, and when the hook itself is stopped, the app, the browser and the worktrees are removed too. A server that your
+  start command leaves in the background cannot always be traced. When one still answers on the port, the note says so.
+- When a worktree could not be removed, the note says what to do. If it names a link, remove that link first, as the note shows.
+  It leads to your real `node_modules`, and a forced removal can empty that folder.
+- The app gets the same cleaned environment as the Playwright tests above. `PAGE_SHOTS_ENV` names the secrets it needs.
+
+## The folder
 
 ```
 .ravenseat/hooks/slack-merged/
   ravenseat-plugin.json
   index.mjs
 ```
+
+A plugin is a [user hook](user-hooks.md) in its own folder, with a small file that says what it is. What the script gets on
+stdin and may answer is the same as for any hook: see [the contract](user-hooks.md#the-contract-ravenseathookv1). A
+single-file hook with an entry in `queue.config.json` needs no change.
 
 ## Commands
 
@@ -61,6 +198,21 @@ ravenseat plugins enable deploy-note
 
 A name that is taken or not allowed is refused, and nothing is written. The files are yours: Ravenseat does not change them
 after this.
+
+## Share a plugin on GitHub
+
+There is no marketplace: you share a link.
+
+1. Put the plugin's folder in a **public** repository, at the top or in a folder of its own. One repository can hold several.
+2. Fill in `title`, `description`, `author` and `homepage` in [the file](#the-file-ravenseat-pluginjson). Name each environment
+   variable in `env`, and say in `wants` which powers it asks for and why. This is what others see before they say yes.
+3. Keep keys and webhook URLs out of the files. Read them from the environment.
+4. Put everything it needs in the folder: nobody runs `npm install` for it. A symbolic link is refused.
+5. Try it as others will: `ravenseat plugins add ../my-plugin` in another project.
+6. Share the link to the repository, or to the folder (`https://github.com/<you>/<repository>/tree/main/<plugin>`).
+
+When you change it, raise `version` and push. Others get the change when they run `ravenseat plugins update <name>` and say yes
+to what it shows. A link to a tag or a commit stays on that version.
 
 ## Add a plugin
 
@@ -315,8 +467,53 @@ on stdin. The script prints one JSON object and ends with exit 0:
 - The script has 10 seconds, and it runs before the queue is locked, so a slow one holds up only that fill. If it is slow,
   crashes or answers in another shape, Ravenseat's own order or your own limit is used. `fill` says why in one line, and
   `hooks.log` gets a row.
-- Three time-outs in a row on one point pause the plugin: it is not asked again on either point and gets no watched events. `ravenseat plugins` says why,
+- Three time-outs in a row on one point pause the plugin: it is not asked again on any point and gets no watched events. `ravenseat plugins` says why,
   and `ravenseat plugins enable <name>` starts it again.
+
+### Model, effort, reviewers and the launcher
+
+The same plugin, or another one, can also choose the model and effort of a task (`model`), change who reviews a delivery
+(`reviewers`) and start the tracks with its own program (`launch`):
+
+```json
+"pluginDecides": { "model": "my-models", "reviewers": "my-review", "launch": "my-launcher" }
+```
+
+`model` and `reviewers` are asked in the same way as above, with the same 10 seconds and the same pause:
+
+| `point` | Asked by | On stdin, next to `schema` and `point` | The answer |
+| --- | --- | --- | --- |
+| `model` | `fill` and `start`, once for all the tasks that just started | `tasks`: each with `id`, `title`, `class`, `domain`, `project`, `value`, `minutes`, `client`, the `model` and `effort` it would get, and `models`: the names it can have, or `null` when any name goes. `efforts`: the levels. | `{ "tasks": { "A-1": { "model": "opus", "effort": "high" } } }` |
+| `reviewers` | `receive` | `task`: as above, without the last four. `reviewers`: Ravenseat's own list. `known`: every name you can add, or remove when it is in `reviewers`. `files`: the changed files. | `{ "add": ["reviewer-docs"], "remove": ["reviewer"] }`, one of them is enough |
+
+- **Model and effort** are stored on the task, so a fix round uses the same. What you set on the task yourself always stays.
+  An unknown model or effort gives that task Ravenseat's own choice, and a line says so. A new start asks again.
+- **Reviewers** are added and removed after Ravenseat's own list. One unknown name, or an agent of your own you have not
+  approved, and the whole answer is dropped. A reviewer that Ravenseat needs for files it granted by itself, or for a test
+  that got worse, stays whatever the plugin says, and `receive` prints which.
+- With every reviewer removed the task is shown as **not reviewed**, in `receive` and in `ravenseat info`. The same goes for a
+  list with only `reviewer-light`, which a merge does not wait for. The task then merges like any task without reviewers, so
+  nobody has done a full review of the code. The time log keeps the plugin and the names it removed.
+- `ravenseat info <id>` says which plugin chose.
+
+`launch` is not a question. The plugin's own script is run for each track, in place of
+[`tracks.launch`](../headless.md#start-tracks-with-your-own-program-trackslaunch), and works in the same way:
+
+- It gets `RAVENSEAT_HOOK_EVENT=launch` and `RAVENSEAT_LAUNCH_FILE`, a JSON file with the task, the model, the worktree and the
+  prompt file. It starts the agent, does not wait for it, and ends with exit 0.
+- The other `tracks.*` settings apply: the time limit is `tracks.launchTimeoutSec`, and a key the script needs must be named in
+  `tracks.launchEnvPass`. `clients.<id>.launch` still wins for that client.
+- If the script fails or is too slow, a running task goes back to waiting, also in a later round. A task in a fix round stays in
+  review, and `ravenseat resume` starts the round again. If the plugin is off, paused or cannot decide, tracks start as they
+  would without it, and `fill` says why.
+- Remove the variables that start with `RAVENSEAT_PLUGIN` when you start the agent. Otherwise its commands count as the
+  plugin's, with [the limit](#the-limit) of 60 a minute.
+- `ravenseat cloud send` uses the script too. If the script fails, the new tasks go back to waiting. If it is too slow, they stay
+  in the cloud, since a session may have started: look for it, and use `ravenseat cloud cancel <id>` when there is none.
+- Tracks started this way run outside Claude Code, without the agent guards. So no automatic merge takes a task a launcher
+  started, also after you take the pick away, and also when the script ran and then failed: `run --once --auto-merge`, the
+  pulse's batch and its merge of one all leave it to `ravenseat merge <id>`. `run --once --auto-merge` is refused altogether
+  while a plugin is picked for `launch`, also one that is off, paused or gone. `tracks.autoMerge` on lifts all of this.
 
 ## Acting back
 

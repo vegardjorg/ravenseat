@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const require = createRequire(import.meta.url);
-const { shapeOf } = require('../../../../plugin/scripts/orchestrator/lib/promptShape.js');
+const { shapeOf, SHAPES } = require('../../../../plugin/scripts/orchestrator/lib/promptShape.js');
 
 describe('promptShape (DIALOG-1)', () => {
   it('names the shapes that opened a dialog', () => {
@@ -42,19 +42,175 @@ describe('promptShape (DIALOG-1)', () => {
       ['kill -9 4242', 'bash'],
       ['git status; kill -s TERM 4242', 'bash'],
       ['kill -Id 4242', 'powershell'],
+      ['powershell -Command "Get-Process x; Stop-Process -Id 5"', 'bash'],
+      ['bash -lc "sleep 1; taskkill /PID 5"', 'bash'],
     ])('denies %j (%s) with the run stop fix', (command, shell) => {
       const s = shapeOf(command, { ...main, shell });
       expect(s?.kind, command).toBe('process kill by hand');
       expect(s?.fix).toContain('ravenseat run stop <run-id>');
       expect(s?.fix).toContain('ravenseat status --runs');
     });
-    it('a subagent stops its own pid (the mission rule): no deny there', () => {
-      expect(shapeOf('kill 4242')).toBeNull();
-      expect(shapeOf('taskkill /PID 4242', { main: false })).toBeNull();
-    });
     it('the word in an argument or in quotes is no kill', () => {
       for (const ok of ["git commit -m 'kill 42' -- a.js", 'grep -n "taskkill" a.js', 'git log --grep=Stop-Process', 'echo skill 4'])
         expect(shapeOf(ok, main), ok).toBeNull();
+    });
+    it('the wider rule for a track is not read in the main session', () => {
+      for (const c of ['echo 4242 | xargs taskkill /PID', 'cmd //c "taskkill /PID 4242"']) {
+        expect(shapeOf(c, main), c).toBeNull();
+        expect(shapeOf(c)?.fix, c).toContain('its own stop command');
+      }
+    });
+  });
+
+  describe('TRACK-NO-KILL-1: taskkill and Stop-Process in a track', () => {
+    it.each([
+      ['taskkill /PID 4242 /T /F', 'bash'],
+      ['taskkill //PID 4242 //F 2>/dev/null', 'bash'],
+      ['MSYS_NO_PATHCONV=1 taskkill.exe /PID 4242', 'bash'],
+      ['/c/Windows/System32/taskkill.exe //PID 4242', 'bash'],
+      ['git status && taskkill /PID 4242', 'bash'],
+      ['if true; then taskkill /PID 4242; fi', 'bash'],
+      ["# don't wait\ntaskkill /PID 4242", 'bash'],
+      ['powershell -NoProfile -Command "Stop-Process -Id 4242 -Force"', 'bash'],
+      ['powershell.exe -ExecutionPolicy Bypass "Get-Process node | Stop-Process"', 'bash'],
+      ['cmd //c "taskkill /PID 4242"', 'bash'],
+      ["bash -lc 'sleep 1; taskkill /PID 4242'", 'bash'],
+      ['taskkill /PID 4242 /F', 'powershell'],
+      ['Stop-Process -Id 4242', 'powershell'],
+      ['spps 4242', 'powershell'],
+      ['kill 4242', 'powershell'],
+      ['kill -Id 4242 -Force', 'powershell'],
+      ['Get-Process node | kill', 'powershell'],
+      ['powershell -Command "kill 4242"', 'bash'],
+      ['powershell -NoProfile -ep Bypass Stop-Process -Id 4242', 'bash'],
+      ['Get-Process node | ForEach-Object { Stop-Process -Id $_.Id }', 'powershell'],
+      ['Set-Location "C:\\work\\"; Stop-Process -Id 4242', 'powershell'],
+      // A line continuation is a space.
+      ['npm test && \\\n  taskkill /PID 4242', 'bash'],
+      ['npm test && \\\r\n  taskkill /PID 4242', 'bash'],
+      ['Get-Process node | `\n  Stop-Process', 'powershell'],
+      ['powershell -NoProfile \\\n -Command "Stop-Process -Id 4242"', 'bash'],
+      // The command word in quotes, after the call operator, as a full path.
+      ['"taskkill" /PID 4242', 'bash'],
+      ["git status; 'taskkill.exe' /PID 4242", 'bash'],
+      ['"/c/Program Files/x/taskkill.exe" //PID 4242', 'bash'],
+      ['C:\\\\Windows\\\\System32\\\\taskkill.exe //PID 4242', 'bash'],
+      ['& "C:\\Windows\\System32\\taskkill.exe" /PID 4242', 'powershell'],
+      ["$r = & 'taskkill' /PID 4242", 'powershell'],
+      ['& C:\\Windows\\System32\\taskkill.exe /PID 4242', 'powershell'],
+      ['"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command "Stop-Process -Id 4242"', 'bash'],
+      ['cmd /c "C:\\Windows\\System32\\taskkill.exe" /PID 4242', 'powershell'],
+      // Through xargs, timeout and env with their options.
+      ['echo 4242 | xargs -n 1 taskkill /PID', 'bash'],
+      ['echo 4242 | xargs -I {} taskkill /PID {}', 'bash'],
+      ['echo 4242 | xargs -i taskkill /PID {}', 'bash'],
+      ['echo 4242 | xargs -r --max-procs 4 taskkill /PID', 'bash'],
+      ['timeout 5 taskkill /PID 4242', 'bash'],
+      ['timeout -k 5 10 taskkill /PID 4242', 'bash'],
+      ['timeout --signal=KILL 5s taskkill /PID 4242', 'bash'],
+      ['env -i A=1 taskkill /PID 4242', 'bash'],
+      ['env -u HOME A=1 taskkill /PID 4242', 'bash'],
+      // PowerShell reads any prefix of an option: -exec and -wi take a value, -com is -Command.
+      ['powershell -NoProfile -exec bypass -Command "Stop-Process -Id 1"', 'bash'],
+      ['powershell -wi hidden -nop -com "Stop-Process -Id 1"', 'bash'],
+      ['pwsh -exec bypass "Stop-Process -Id 1"', 'bash'],
+      // The escapes of the outer shell are gone in the script.
+      ['bash -lc "powershell -Command \\"Stop-Process -Id 1\\""', 'bash'],
+      ['powershell -Command "& `"taskkill`" /PID 1"', 'powershell'],
+      // Text after the quoted script: a redirect, a closing bracket.
+      ['powershell -Command "Stop-Process -Id 1" 2>&1', 'bash'],
+      ['powershell -Command "Stop-Process -Id 1" >/dev/null', 'bash'],
+      ['(powershell -Command "Stop-Process -Id 1")', 'bash'],
+      ["powershell -Command 'Stop-Process -Id 1' 2>&1", 'powershell'],
+      ['bash -lc "sleep 1; taskkill /PID 1" 2>&1', 'bash'],
+      ["bash -lc 'sleep 1; taskkill /PID 1' >/dev/null", 'bash'],
+      ['(bash -lc "sleep 1; taskkill /PID 1")', 'bash'],
+      ['cmd //c "taskkill /PID 1" 2>&1', 'bash'],
+      ['cmd //c "taskkill /PID 1" >/dev/null', 'bash'],
+      ['(cmd //c "taskkill /PID 1")', 'bash'],
+      ['bash -lc "powershell -Command \\"Stop-Process -Id 1\\" 2>&1" 2>&1', 'bash'],
+      ['cmd /c "C:\\Program Files\\x\\taskkill.exe" /PID 1 2>&1', 'powershell'],
+      ['cmd //c "C:\\Program Files\\x\\taskkill.exe" /PID 1', 'bash'],
+      // A script built from several quoted pieces.
+      ['powershell -Command "Get-Process "node"; Stop-Process -Id 1"', 'bash'],
+      ["powershell -Command '$p = '\"$P\"'; Stop-Process -Id $p'", 'bash'],
+      ['powershell -Command "Get-Process x" "; Stop-Process -Id 1"', 'bash'],
+      ['powershell -Command "Get-Process "node"; Stop-Process -Id 1" 2>&1', 'bash'],
+      ['(powershell -Command "Get-Process "node"; Stop-Process -Id 1")', 'bash'],
+      // A quoted program name after a bracket that opens no array.
+      ['("taskkill" /PID 1)', 'bash'],
+    ])('denies %j (%s) with the way around for a track', (command, shell) => {
+      const s = shapeOf(command, { shell });
+      expect(s?.kind, command).toBe('process kill by hand');
+      expect(s?.fix).toContain('its own stop command or its time limit');
+      expect(s?.fix).toContain('name its pid in the report');
+      expect(s?.fix).not.toContain('run stop');
+    });
+    it.each([
+      ['kill 4242', 'bash'],
+      ['kill -9 4242', 'bash'],
+      ['kill -s TERM 4242; echo done', 'bash'],
+      ['grep -n "taskkill" a.js', 'bash'],
+      ["grep -nE 'kill|taskkill' a.js", 'bash'],
+      ['grep -n kill\\|taskkill a.js', 'bash'],
+      ['git grep -n taskkill -- plugin', 'bash'],
+      ['git log --grep=Stop-Process', 'bash'],
+      ['git commit -m "fix: no hang; taskkill is refused" -- a.js', 'bash'],
+      ['git commit -m "fix: the kill rule\n\ntaskkill opens a dialog (Stop-Process too)" -- a.js', 'bash'],
+      ["git commit -m $'it\\'s fixed\\ntaskkill x\ntaskkill y' -- a.js", 'bash'],
+      ['npx vitest run a.test.ts # not; taskkill', 'bash'],
+      ['node taskkill-helper.mjs', 'bash'],
+      ["bash -c 'echo \"x; taskkill\"'", 'bash'],
+      ['git commit -m "a `"b`"; taskkill c" -- a.js', 'powershell'],
+      ["git commit -m @'\nit's fixed\ntaskkill opens a dialog\n'@ -- a.js", 'powershell'],
+      ['Select-String -Path a.js -Pattern "x|Stop-Process"', 'powershell'],
+      ['Get-Help Stop-Process', 'powershell'],
+      ['git commit -m "x; kill 4242" -- a.js', 'powershell'],
+      ['bash -c "kill 4242"', 'powershell'],
+      ['powershell -File x.ps1', 'bash'],
+      ['powershell -File x.ps1 taskkill', 'bash'],
+      ['powershell -ep Bypass -File x.ps1 "Stop-Process"', 'bash'],
+      ['powershell -EncodedCommand ZmFrZQ==', 'bash'],
+      ['git commit -m "x; taskkill y', 'bash'],
+      ["git commit -m 'x; Stop-Process y", 'powershell'],
+      // A quoted word that is no command word.
+      ['git commit -m \\\n "taskkill" -- a.js', 'bash'],
+      ['A="taskkill" node a.js', 'bash'],
+      ['$x = "taskkill"', 'powershell'],
+      ['"taskkill"', 'powershell'],
+      ['git ls-files | xargs -n 1 grep taskkill', 'bash'],
+      ['timeout 5 grep "taskkill" a.js', 'bash'],
+      ['names=("taskkill" x)', 'bash'],
+      ['names=( "taskkill" x )', 'bash'],
+      ['bash -lc "git commit -m \\"fix; taskkill y\\" -- a.js"', 'bash'],
+      ['powershell -Command "git commit -m `"fix; taskkill y`" -- a.js"', 'powershell'],
+      ['powershell -Command "git commit -m ""fix; taskkill y"" -- a.js"', 'powershell'],
+      ["powershell -Command 'git commit -m ''fix; taskkill y'' -- a.js'", 'powershell'],
+      ["powershell -Command 'git commit -m ''fix; taskkill y'' -- a.js' 2>&1", 'powershell'],
+      ['bash -lc "git commit -m \\"fix; taskkill y\\" -- a.js" 2>&1', 'bash'],
+      ['powershell -Command "git commit -m \\"fix; taskkill y\\" -- a.js"', 'bash'],
+      ['cmd //c "git commit -m \\"fix; taskkill y\\" -- a.js" 2>&1', 'bash'],
+      // A commit message in a script of several quoted pieces.
+      ['bash -lc "cd "$D" && git commit -m \\"fix; taskkill y\\""', 'bash'],
+      ['bash -lc "git commit -m \\"fix; taskkill y\\" -- \\"$0\\"" "$F"', 'bash'],
+      ['cmd //c "C:\\Program Files\\git\\git.exe" commit -m taskkill', 'bash'],
+      // A nested script that only names the program's path.
+      ['bash -lc "ls /c/Windows/System32/taskkill.exe"', 'bash'],
+      ['powershell -Command "Test-Path C:\\Windows\\System32\\taskkill.exe"', 'bash'],
+      ['powershell -Command "Test-Path C:\\Windows\\System32\\taskkill.exe"', 'powershell'],
+      ['cmd //c "dir C:\\Windows\\System32\\taskkill.exe"', 'bash'],
+      ['(bash -lc "grep -n \'x; taskkill\' a.js" 2>/dev/null)', 'bash'],
+      ['powershell -exec bypass -fi x.ps1 taskkill', 'bash'],
+      ['powershell -enc ZmFrZQ== taskkill', 'bash'],
+      ['env -u HOME node a.js taskkill', 'bash'],
+    ])('never denies %j (%s)', (command, shell) => {
+      expect(shapeOf(command, { shell }), command).toBeNull();
+    });
+    it('a quoted program name in a command substitution is a kill, not an array word', () => {
+      // shapeOf names the substitution first, so the track rule is read on its own here.
+      const rule = SHAPES.find((s: { agentOnly?: boolean }) => s.agentOnly);
+      expect(rule.test('x=$("taskkill" /PID 1)', '', '', 'bash')).toBe(true);
+      expect(rule.test('x=("taskkill" /PID 1)', '', '', 'bash')).toBe(false);
     });
   });
 

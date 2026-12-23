@@ -1253,7 +1253,7 @@
           ]
         },
         "promptShape": {
-          "description": "Deny dialog-prone command shapes. On (default): a shell command whose shape makes Claude Code open a permission dialog (command substitution, a heredoc, a script that writes files, a redirect into a file, a hand worktree removal, a hand process kill in the main session) is denied at once with the way around, so unattended work does not wait for your click. Off: these commands go to Claude Code's dialog as before.",
+          "description": "Deny dialog-prone command shapes. On (default): a shell command whose shape makes Claude Code open a permission dialog (command substitution, a heredoc, a script that writes files, a redirect into a file, a hand worktree removal, a hand process kill (for an agent only taskkill and Stop-Process)) is denied at once with the way around, so unattended work does not wait for your click. Off: these commands go to Claude Code's dialog as before.",
           "default": true,
           "type": "boolean"
         },
@@ -2266,6 +2266,15 @@
       "description": "Project name. The name used in missions, agent messages and on the board.",
       "default": "theProject",
       "type": "string"
+    },
+    "projectsGlance": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "type": "boolean"
+        }
+      }
     },
     "proposals": {
       "type": "object",
@@ -3292,7 +3301,7 @@
       "type": "object",
       "properties": {
         "autoMerge": {
-          "description": "Auto-merge launched tracks. Off (default): ravenseat run --once --auto-merge is refused while tracks.launch is on. On: the tick merges launched tracks like in-chat ones. It gives up two things: launched tracks run without the agent guards, and nobody sees their code before it is on the base branch.",
+          "description": "Auto-merge launched tracks. Off (default): no automatic merge takes a task a launcher started (run --once --auto-merge, the pulse's auto batch and its merge of one), and run --once --auto-merge is refused while tracks.launch is on or a plugin is picked in pluginDecides.launch. You merge such a task with ravenseat merge. On: they merge launched tracks like in-chat ones. It gives up two things: launched tracks run without the agent guards, and nobody sees their code before it is on the base branch.",
           "default": false,
           "type": "boolean"
         },

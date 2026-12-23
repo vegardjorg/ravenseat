@@ -1,0 +1,536 @@
+{
+  "config": {
+    "argv": [
+      "C:\\node\\node.exe",
+      "C:\\project\\node_modules\\@playwright\\test\\cli.js",
+      "test",
+      "--config",
+      "C:/project/playwright.config.js",
+      "--reporter=json"
+    ],
+    "configFile": "C:\\project\\playwright.config.js",
+    "rootDir": "C:/project/tests",
+    "version": "1.66.1",
+    "workers": 1
+  },
+  "suites": [
+    {
+      "title": "needs-browser.spec.js",
+      "file": "needs-browser.spec.js",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "opens a page",
+          "ok": false,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 30000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "no-browser",
+              "projectName": "no-browser",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 1,
+                  "error": {
+                    "message": "Error: browserType.launch: Executable doesn't exist at C:\\browsers\\chromium_headless_shell-1260\\chrome-headless-shell-win64\\chrome-headless-shell.exe\n╔════════════════════════════════════════════════════════════╗\n║ Looks like Playwright was just installed or updated.       ║\n║ Please run the following command to download new browsers: ║\n║                                                            ║\n║     npx playwright install                                 ║\n║                                                            ║\n║ <3 Playwright Team                                         ║\n╚════════════════════════════════════════════════════════════╝"
+                  },
+                  "errors": [
+                    {
+                      "message": "Error: browserType.launch: Executable doesn't exist at C:\\browsers\\chromium_headless_shell-1260\\chrome-headless-shell-win64\\chrome-headless-shell.exe\n╔════════════════════════════════════════════════════════════╗\n║ Looks like Playwright was just installed or updated.       ║\n║ Please run the following command to download new browsers: ║\n║                                                            ║\n║     npx playwright install                                 ║\n║                                                            ║\n║ <3 Playwright Team                                         ║\n╚════════════════════════════════════════════════════════════╝"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-23T18:19:36.973Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "C:\\project\\test-results\\needs-browser-opens-a-page-no-browser\\error-context.md"
+                    }
+                  ]
+                },
+                {
+                  "workerIndex": 1,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 1,
+                  "error": {
+                    "message": "Error: browserType.launch: Executable doesn't exist at C:\\browsers\\chromium_headless_shell-1260\\chrome-headless-shell-win64\\chrome-headless-shell.exe\n╔════════════════════════════════════════════════════════════╗\n║ Looks like Playwright was just installed or updated.       ║\n║ Please run the following command to download new browsers: ║\n║                                                            ║\n║     npx playwright install                                 ║\n║                                                            ║\n║ <3 Playwright Team                                         ║\n╚════════════════════════════════════════════════════════════╝"
+                  },
+                  "errors": [
+                    {
+                      "message": "Error: browserType.launch: Executable doesn't exist at C:\\browsers\\chromium_headless_shell-1260\\chrome-headless-shell-win64\\chrome-headless-shell.exe\n╔════════════════════════════════════════════════════════════╗\n║ Looks like Playwright was just installed or updated.       ║\n║ Please run the following command to download new browsers: ║\n║                                                            ║\n║     npx playwright install                                 ║\n║                                                            ║\n║ <3 Playwright Team                                         ║\n╚════════════════════════════════════════════════════════════╝"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 1,
+                  "startTime": "2026-12-23T18:19:37.409Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "C:\\project\\test-results\\needs-browser-opens-a-page-no-browser-retry1\\error-context.md"
+                    }
+                  ]
+                }
+              ],
+              "status": "unexpected"
+            }
+          ],
+          "id": "6004d0b93eb4ba30d137-32ccb7732830f5cc3704",
+          "file": "needs-browser.spec.js",
+          "line": 3,
+          "column": 1
+        }
+      ]
+    },
+    {
+      "title": "sample.spec.js",
+      "file": "sample.spec.js",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "passes",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 30000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "no-browser",
+              "projectName": "no-browser",
+              "results": [
+                {
+                  "workerIndex": 2,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 3,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-23T18:19:37.732Z",
+                  "annotations": [],
+                  "attachments": []
+                }
+              ],
+              "status": "expected"
+            }
+          ],
+          "id": "775aa06a839d2ee5676f-ea599e812b4ab8db1d79",
+          "file": "sample.spec.js",
+          "line": 3,
+          "column": 1
+        },
+        {
+          "title": "fails",
+          "ok": false,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 30000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "no-browser",
+              "projectName": "no-browser",
+              "results": [
+                {
+                  "workerIndex": 2,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 2,
+                  "error": {
+                    "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m3\u001b[39m\nReceived: \u001b[31m2\u001b[39m",
+                    "location": {
+                      "file": "C:\\project\\tests\\sample.spec.js",
+                      "column": 17,
+                      "line": 8
+                    }
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "C:\\project\\tests\\sample.spec.js",
+                        "column": 17,
+                        "line": 8
+                      },
+                      "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m3\u001b[39m\nReceived: \u001b[31m2\u001b[39m\n\n   6 |\n   7 | test('fails', () => {\n>  8 |   expect(1 + 1).toBe(3);\n     |                 ^\n   9 | });\n  10 |\n  11 | test('is flaky', ({}, testInfo) => {\n    at C:\\project\\tests\\sample.spec.js:8:17"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-23T18:19:37.757Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "C:\\project\\test-results\\sample-fails-no-browser\\error-context.md"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "C:\\project\\tests\\sample.spec.js",
+                    "column": 17,
+                    "line": 8
+                  }
+                },
+                {
+                  "workerIndex": 3,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 5,
+                  "error": {
+                    "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m3\u001b[39m\nReceived: \u001b[31m2\u001b[39m",
+                    "location": {
+                      "file": "C:\\project\\tests\\sample.spec.js",
+                      "column": 17,
+                      "line": 8
+                    }
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "C:\\project\\tests\\sample.spec.js",
+                        "column": 17,
+                        "line": 8
+                      },
+                      "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m3\u001b[39m\nReceived: \u001b[31m2\u001b[39m\n\n   6 |\n   7 | test('fails', () => {\n>  8 |   expect(1 + 1).toBe(3);\n     |                 ^\n   9 | });\n  10 |\n  11 | test('is flaky', ({}, testInfo) => {\n    at C:\\project\\tests\\sample.spec.js:8:17"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 1,
+                  "startTime": "2026-12-23T18:19:38.078Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "C:\\project\\test-results\\sample-fails-no-browser-retry1\\error-context.md"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "C:\\project\\tests\\sample.spec.js",
+                    "column": 17,
+                    "line": 8
+                  }
+                }
+              ],
+              "status": "unexpected"
+            }
+          ],
+          "id": "775aa06a839d2ee5676f-87cd407f949c58628be2",
+          "file": "sample.spec.js",
+          "line": 7,
+          "column": 1
+        },
+        {
+          "title": "is flaky",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 30000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "no-browser",
+              "projectName": "no-browser",
+              "results": [
+                {
+                  "workerIndex": 4,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 9,
+                  "error": {
+                    "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m1\u001b[39m\nReceived: \u001b[31m0\u001b[39m",
+                    "location": {
+                      "file": "C:\\project\\tests\\sample.spec.js",
+                      "column": 26,
+                      "line": 12
+                    }
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "C:\\project\\tests\\sample.spec.js",
+                        "column": 26,
+                        "line": 12
+                      },
+                      "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m1\u001b[39m\nReceived: \u001b[31m0\u001b[39m\n\n  10 |\n  11 | test('is flaky', ({}, testInfo) => {\n> 12 |   expect(testInfo.retry).toBe(1);\n     |                          ^\n  13 | });\n  14 |\n  15 | test.skip('is skipped', () => {});\n    at C:\\project\\tests\\sample.spec.js:12:26"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-23T18:19:38.707Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "C:\\project\\test-results\\sample-is-flaky-no-browser\\error-context.md"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "C:\\project\\tests\\sample.spec.js",
+                    "column": 26,
+                    "line": 12
+                  }
+                },
+                {
+                  "workerIndex": 5,
+                  "parallelIndex": 0,
+                  "status": "passed",
+                  "duration": 19,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 1,
+                  "startTime": "2026-12-23T18:19:39.472Z",
+                  "annotations": [],
+                  "attachments": []
+                }
+              ],
+              "status": "flaky"
+            }
+          ],
+          "id": "775aa06a839d2ee5676f-695e7a3ed225cc1f4bad",
+          "file": "sample.spec.js",
+          "line": 11,
+          "column": 1
+        },
+        {
+          "title": "is skipped",
+          "ok": true,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 30000,
+              "annotations": [
+                {
+                  "type": "skip",
+                  "location": {
+                    "file": "C:\\project\\tests\\sample.spec.js",
+                    "line": 15,
+                    "column": 6
+                  }
+                }
+              ],
+              "expectedStatus": "skipped",
+              "projectId": "no-browser",
+              "projectName": "no-browser",
+              "results": [
+                {
+                  "workerIndex": 5,
+                  "parallelIndex": 0,
+                  "status": "skipped",
+                  "duration": 0,
+                  "errors": [],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-23T18:19:39.548Z",
+                  "annotations": [
+                    {
+                      "type": "skip",
+                      "location": {
+                        "file": "C:\\project\\tests\\sample.spec.js",
+                        "line": 15,
+                        "column": 6
+                      }
+                    }
+                  ],
+                  "attachments": []
+                }
+              ],
+              "status": "skipped"
+            }
+          ],
+          "id": "775aa06a839d2ee5676f-34a8c778b18d519cadb1",
+          "file": "sample.spec.js",
+          "line": 15,
+          "column": 6
+        }
+      ],
+      "suites": [
+        {
+          "title": "outer",
+          "file": "sample.spec.js",
+          "line": 17,
+          "column": 6,
+          "specs": [],
+          "suites": [
+            {
+              "title": "inner",
+              "file": "sample.spec.js",
+              "line": 18,
+              "column": 8,
+              "specs": [
+                {
+                  "title": "nested passes",
+                  "ok": true,
+                  "tags": [],
+                  "tests": [
+                    {
+                      "timeout": 30000,
+                      "annotations": [],
+                      "expectedStatus": "passed",
+                      "projectId": "no-browser",
+                      "projectName": "no-browser",
+                      "results": [
+                        {
+                          "workerIndex": 5,
+                          "parallelIndex": 0,
+                          "status": "passed",
+                          "duration": 3,
+                          "errors": [],
+                          "stdout": [],
+                          "stderr": [],
+                          "retry": 0,
+                          "startTime": "2026-12-23T18:19:39.549Z",
+                          "annotations": [],
+                          "attachments": []
+                        }
+                      ],
+                      "status": "expected"
+                    }
+                  ],
+                  "id": "775aa06a839d2ee5676f-d3726d4dde148a7da0ed",
+                  "file": "sample.spec.js",
+                  "line": 19,
+                  "column": 5
+                },
+                {
+                  "title": "nested fails",
+                  "ok": false,
+                  "tags": [],
+                  "tests": [
+                    {
+                      "timeout": 30000,
+                      "annotations": [],
+                      "expectedStatus": "passed",
+                      "projectId": "no-browser",
+                      "projectName": "no-browser",
+                      "results": [
+                        {
+                          "workerIndex": 5,
+                          "parallelIndex": 0,
+                          "status": "failed",
+                          "duration": 1,
+                          "error": {
+                            "message": "Error: nested failure",
+                            "location": {
+                              "file": "C:\\project\\tests\\sample.spec.js",
+                              "column": 13,
+                              "line": 23
+                            }
+                          },
+                          "errors": [
+                            {
+                              "location": {
+                                "file": "C:\\project\\tests\\sample.spec.js",
+                                "column": 13,
+                                "line": 23
+                              },
+                              "message": "Error: nested failure\n\n  21 |     });\n  22 |     test('nested fails', () => {\n> 23 |       throw new Error('nested failure');\n     |             ^\n  24 |     });\n  25 |   });\n  26 | });\n    at C:\\project\\tests\\sample.spec.js:23:13"
+                            }
+                          ],
+                          "stdout": [],
+                          "stderr": [],
+                          "retry": 0,
+                          "startTime": "2026-12-23T18:19:39.560Z",
+                          "annotations": [],
+                          "attachments": [
+                            {
+                              "name": "error-context",
+                              "contentType": "text/markdown",
+                              "path": "C:\\project\\test-results\\sample-outer-inner-nested-fails-no-browser\\error-context.md"
+                            }
+                          ],
+                          "errorLocation": {
+                            "file": "C:\\project\\tests\\sample.spec.js",
+                            "column": 13,
+                            "line": 23
+                          }
+                        },
+                        {
+                          "workerIndex": 6,
+                          "parallelIndex": 0,
+                          "status": "failed",
+                          "duration": 4,
+                          "error": {
+                            "message": "Error: nested failure",
+                            "location": {
+                              "file": "C:\\project\\tests\\sample.spec.js",
+                              "column": 13,
+                              "line": 23
+                            }
+                          },
+                          "errors": [
+                            {
+                              "location": {
+                                "file": "C:\\project\\tests\\sample.spec.js",
+                                "column": 13,
+                                "line": 23
+                              },
+                              "message": "Error: nested failure\n\n  21 |     });\n  22 |     test('nested fails', () => {\n> 23 |       throw new Error('nested failure');\n     |             ^\n  24 |     });\n  25 |   });\n  26 | });\n    at C:\\project\\tests\\sample.spec.js:23:13"
+                            }
+                          ],
+                          "stdout": [],
+                          "stderr": [],
+                          "retry": 1,
+                          "startTime": "2026-12-23T18:19:40.414Z",
+                          "annotations": [],
+                          "attachments": [
+                            {
+                              "name": "error-context",
+                              "contentType": "text/markdown",
+                              "path": "C:\\project\\test-results\\sample-outer-inner-nested-fails-no-browser-retry1\\error-context.md"
+                            }
+                          ],
+                          "errorLocation": {
+                            "file": "C:\\project\\tests\\sample.spec.js",
+                            "column": 13,
+                            "line": 23
+                          }
+                        }
+                      ],
+                      "status": "unexpected"
+                    }
+                  ],
+                  "id": "775aa06a839d2ee5676f-384511fe56c533c1f23f",
+                  "file": "sample.spec.js",
+                  "line": 22,
+                  "column": 5
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-12-23T18:19:36.639Z",
+    "duration": 3831.059,
+    "expected": 2,
+    "skipped": 1,
+    "unexpected": 3,
+    "flaky": 1
+  }
+}

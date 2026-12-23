@@ -803,7 +803,7 @@ function tracksAutoMergeLines(config, cli) {
   return [{
     status: 'WARN',
     message:
-      'TRACKS AUTO-MERGE ON (tracks.autoMerge: on): run --once --auto-merge merges launched tracks, which run without the ' +
+      'TRACKS AUTO-MERGE ON (tracks.autoMerge: on): every automatic merge takes launched tracks too, which run without the ' +
       'agent guards, and nobody sees their code before it is on the base branch',
     fix: `turn it back off with ${cli} settings set tracks.autoMerge off`,
   }];

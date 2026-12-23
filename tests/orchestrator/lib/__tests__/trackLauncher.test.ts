@@ -83,7 +83,35 @@ describe('lib/trackLauncher.js (SEAM-5)', () => {
     expect(res.ok).toBe(false);
     expect(res.timedOut).toBe(true);
     expect(res.code).toBe(124);
+    // Its agent may run: the caller must not say for certain that nothing started.
+    expect(res).toMatchObject({ ran: true, unclear: true });
   }, 15_000);
+
+  // PLUGIN-DECIDE-2: `ran` = the program's process started, so it may have started its agent; `unclear` = no exit status says so.
+  it('says whether the program ran at all, and whether its end is certain', () => {
+    const dir = mkTemp();
+    const go = (launch: unknown, launchDir = dir) =>
+      TL.launchTrack(TL.buildLaunchPayload({ task_id: 'T3', class: 'K' }, { root: dir, scratchpad: dir }), { tracks: { launch } }, { root: dir, launchDir });
+    expect(go([process.execPath, '-e', 'process.exit(4)'])).toMatchObject({ ok: false, code: 4, ran: true, unclear: false });
+    expect(go([process.execPath, '-e', ''])).toMatchObject({ ok: true, ran: true, unclear: false });
+    expect(go(['no-such-program-here'])).toMatchObject({ ok: false, ran: false, unclear: false });
+    expect(go(null)).toMatchObject({ ok: false, ran: false, unclear: false });
+    expect(go('node x.mjs')).toMatchObject({ ok: false, ran: false, unclear: false });
+    const file = path.join(dir, 'a-file');
+    fs.writeFileSync(file, '');
+    expect(go([process.execPath, '-e', ''], file)).toMatchObject({ ok: false, ran: false, unclear: false });
+  });
+
+  it('launcherHold: the one rule for every automatic merge, on the task and not on what the config starts now', () => {
+    const at = '2026-12-23T12:00:00.000Z';
+    const held = [{ attempts: [{ launched: { at, mode: 'local' } }, { state: 'ended' }] }, TL.markStarted({ id: 'C' }, { now: at, mode: 'cloud' })];
+    expect(held[1]).toEqual({ id: 'C', launcher_started: { at, mode: 'cloud' } });
+    for (const o of held) {
+      for (const config of [{}, null, { tracks: { autoMerge: 'on' } }, { tracks: { launch: null, autoMerge: false } }]) expect(TL.launcherHold(config, o)).toMatch(/^a launcher started it/);
+      expect(TL.launcherHold({ tracks: { autoMerge: true } }, o)).toBeNull();
+    }
+    for (const o of [{}, null, { attempts: [{ state: 'ended', outcome: 'launch-failed' }] }]) expect(TL.launcherHold({}, o)).toBeNull();
+  });
 
   it('markLaunched & markLaunchFailed manage attempt state', () => {
     const reserved = [{ id: 'a1', state: 'reserved', round: 0, reserved: '2026-12-08T10:00:00.000Z' }];

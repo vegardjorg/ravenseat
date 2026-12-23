@@ -231,6 +231,48 @@ describe('cloud send (the routine way)', () => {
     await end.close();
     expect(end.calls.length).toBe(0);
   }, 120_000);
+
+  // PLUGIN-DECIDE-2 (reviewer#2:M1), e2e-ok: the state after a failed launch is what the real command stores, and only
+  // this file sends to the cloud. The launchers are one-line programs, no session starts.
+  it('through a picked plugin that fails for certain: the new task waits again, with the mark that a launcher ran', async () => {
+    const hooks = { 'after.merge': [{ cmd: ['node', '.ravenseat/hooks/mine/index.mjs'] }] };
+    const p = project([o('A'), o('B')], { hooks, pluginDecides: { launch: 'mine' } });
+    const dir = path.join(p.repo, '.ravenseat', 'hooks', 'mine');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'ravenseat-plugin.json'), JSON.stringify({ format: 1, name: 'mine', version: '1.0.0', title: 'Mine', run: ['node', 'index.mjs'], events: ['after.merge'], needs: ['decide'] }));
+    fs.writeFileSync(path.join(dir, 'index.mjs'), 'console.error("no room today");\nprocess.exit(4);\n');
+    const r = await p.runAsync(['cloud', 'send', 'A', 'B']);
+    expect(r.code).toBe(1);
+    expect(r.error).toContain('the plugin mine exited 4: no room today');
+    expect(r.error).toContain('A, B wait again');
+    expect(r.error).not.toMatch(/HTTP|endpoint|unclear/);
+    for (const id of ['A', 'B']) {
+      expect(p.task(id)).toMatchObject({ status: 'waiting', launcher_started: { mode: 'cloud' } });
+      expect(p.task(id)).not.toHaveProperty('cloud');
+    }
+    // A program that is not there never ran: back to waiting too, and no mark.
+    const q = project([o('A')], { tracks: { launch: ['no-such-program-here'] } });
+    expect((await q.runAsync(['cloud', 'send', 'A'])).error).toContain('A wait again');
+    expect(q.task('A').status).toBe('waiting');
+    expect(q.task('A')).not.toHaveProperty('launcher_started');
+  }, 60_000);
+
+  it('through a launcher that times out: the task stays in the cloud, since a session may have started; a started one has the mark too', async () => {
+    const node = (code: string) => [process.execPath, '-e', code];
+    const p = project([o('A')], { tracks: { launch: node('setTimeout(() => {}, 60000)'), launchTimeoutSec: 1 } });
+    const r = await p.runAsync(['cloud', 'send', 'A']);
+    expect(r.code).toBe(1);
+    expect(r.error).toMatch(/unclear .*timed out after 1 s.* a session may have started/);
+    expect(r.error).toContain('cloud cancel A');
+    expect(p.task('A')).toMatchObject({ status: 'picked', picked_by: 'cloud', launcher_started: { mode: 'cloud' } });
+    // No session was found: cancel puts it back, and the mark stays.
+    expect(p.run('cloud', 'cancel', 'A').code).toBe(0);
+    expect(p.task('A')).toMatchObject({ status: 'waiting', launcher_started: { mode: 'cloud' } });
+
+    const q = project([o('A')], { tracks: { launch: node('console.log(JSON.stringify({ sessionId: "s1" }))') } });
+    expect((await q.runAsync(['cloud', 'send', 'A'])).code).toBe(0);
+    expect(q.task('A')).toMatchObject({ status: 'picked', cloud: { execution: 's1' }, launcher_started: { mode: 'cloud' } });
+  }, 60_000);
 });
 
 describe('turning cloud on, and the checklist', () => {

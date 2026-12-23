@@ -13,6 +13,8 @@
 // update, remove, on, off, create, test. The same code as `ravenseat plugins` (lib/pluginFetch.js, lib/pluginCreate.js). A
 // fetch or an update names the commit that was shown and does nothing without it; a test says that it is a real run and
 // runs only with run: true. No route writes to a plugin file that is there, except an update or a remove.
+// GET /api/plugins?panels=1[&only=<ids>][&not=<ids>] gives the plugins' own panels (lib/pluginPanels.js): the last answers, at
+// once; a plugin runs in the background and no request waits for it.
 //
 // All are off in demo mode (409, the demo board must never write the real project's config). lib/demoMode.js
 // refuses an unknown route already; the check here holds even if the allow-list ever names these routes.
@@ -36,6 +38,7 @@ const UH = require('../../lib/userHooks.js');
 const { isWatch } = require('../../lib/pluginEvents.js');
 const PF = require('../../lib/pluginFetch.js');
 const PC = require('../../lib/pluginCreate.js');
+const PP = require('../../lib/pluginPanels.js');
 
 /** The refusal in demo mode (the same words as lib/demoMode.js for settings). */
 export const DEMO_REFUSAL = 'Not in demo mode: hooks change your project\'s queue.config.json, so they are off on the demo board.';
@@ -256,12 +259,14 @@ const configOf = (configFile) => {
 
 /** What the page may show of a plugin: the manifest's facts, each env name as set or not, never a value. */
 function pluginFacts(p, env) {
-  const { name, version, title, description, author, homepage, category, events, laterEvents, canBlock, timeoutSec, wants, commands } = p;
+  const { name, version, title, description, author, homepage, category, events, laterEvents, canBlock, timeoutSec, wants, commands, panels } = p;
   return {
     name, version, title, description, author, homepage, category, events, laterEvents, canBlock, wants,
     timeoutSec: timeoutSec ?? UH.DEFAULT_TIMEOUT_SEC,
     run: p.run.join(' '),
     commands: commands.map((c) => ({ name: c.name, help: c.help })),
+    panels: panels.map((x) => ({ name: x.name, title: x.title, run: x.run.join(' ') })),
+    panelsRun: PP.mayRun(p),
     env: p.env.map((e) => ({ ...e, set: typeof env[e.name] === 'string' && env[e.name] !== '' })),
   };
 }
@@ -331,13 +336,59 @@ const said = (line) => line.replace(/ Nothing was changed\.$/, '');
 const answerOf = (r) => (r.ok ? { status: 200, answer: r } : { status: 409, answer: { ok: false, message: r.line } });
 const bad = (message) => ({ status: 400, answer: { ok: false, message } });
 
+/** The most that is read of GitHub's list of a repository's files, and how long it may take. */
+const TREE_BYTES = 8 * 1024 * 1024;
+const TREE_TIMEOUT_MS = 10_000;
+
+/**
+ * How many files the plugin that was looked at has, for the dialog, or null when that is not known: a list that fails, is too
+ * long or is cut short by GitHub never stops the look.
+ * @param {object} look lib/pluginFetch.js lookUp's look
+ * @param {{ fetchImpl?: Function }} io
+ * @returns {Promise<number|null>}
+ */
+export async function countFiles(look, { fetchImpl = fetch } = {}) {
+  try {
+    if (look.src.folder) {
+      // lookUp has read every one of these for the digest, and left out the same ones.
+      const count = (dir, at) =>
+        fs.readdirSync(dir, { withFileTypes: true }).reduce((n, d) => {
+          const rel = `${at}${d.name}`;
+          if (rel.toLowerCase() === '.git') return n;
+          return n + (d.isDirectory() ? count(path.join(dir, d.name), `${rel}/`) : Number(d.isFile() && !PF.isPrivate(rel)));
+        }, 0);
+      return count(look.src.folder, '');
+    }
+    const url = `https://api.github.com/repos/${look.src.owner}/${look.src.repo}/git/trees/${look.commit}?recursive=1`;
+    const res = await fetchImpl(url, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'ravenseat' }, redirect: 'manual', signal: AbortSignal.timeout(TREE_TIMEOUT_MS) });
+    if (res.status !== 200) {
+      await res.body?.cancel();
+      return null;
+    }
+    const chunks = [];
+    let size = 0;
+    for await (const c of res.body ?? []) {
+      size += c.length;
+      if (size > TREE_BYTES) return null; // leaving the loop ends the download
+      chunks.push(Buffer.from(c));
+    }
+    const answer = require('../../lib/stateFile.js').parseJson(Buffer.concat(chunks).toString('utf8'));
+    if (answer?.truncated !== false || !Array.isArray(answer.tree)) return null;
+    const under = look.dir ? `${look.dir}/` : '';
+    return answer.tree.filter((f) => f?.type === 'blob' && typeof f.path === 'string' && f.path.startsWith(under)).length || null;
+  } catch {
+    return null; // error-ignored: the dialog says "unknown"
+  }
+}
+
 /** What the user is asked to trust: the look before an add. seen: goes back in the fetch, so what is added is what was shown. */
-function lookAnswer(look, env) {
+function lookAnswer(look, env, fileCount) {
   return {
     ok: true,
     ...pluginFacts(look.plugin, env),
     source: PF.shown(look.source),
     commit: look.commit,
+    fileCount,
     seen: seenMark(look),
     mayBeFork: look.mayBeFork === true,
     powers: look.powers,
@@ -353,7 +404,7 @@ const PLUGIN_ACTIONS = {
   async look(b, o) {
     if (typeof b.source !== 'string' || !b.source.trim()) return bad('source must be a GitHub link or a folder');
     const r = await PF.lookUp(b.source.trim(), { ...o, cwd: o.root });
-    return r.ok ? { status: 200, answer: lookAnswer(r.look, o.env) } : answerOf({ ...r, line: said(r.line) });
+    return r.ok ? { status: 200, answer: lookAnswer(r.look, o.env, await countFiles(r.look, o.io)) } : answerOf({ ...r, line: said(r.line) });
   },
   async fetch(b, o) {
     if (typeof b.source !== 'string' || !b.source.trim()) return bad('source must be a GitHub link or a folder');
@@ -430,6 +481,14 @@ function switchPlugin(b, on, { root, configFile }) {
   return { status: r.code === 0 ? 200 : r.code === 2 ? 400 : 409, answer: { ok: r.code === 0, message } };
 }
 
+/** The panels the page asked for, from what is kept (lib/pluginPanels.js look). q: only=<ids> or not=<ids>, with commas. */
+function panelRows(panels, q, { root, configFile }) {
+  const { hooks } = configOf(configFile);
+  const { plugins } = HC.installedPlugins({ root, hooks: isObject(hooks) ? hooks : {} });
+  const ids = (key) => q.get(key)?.split(',') ?? null;
+  return { ok: true, panels: panels.look(plugins, { root, only: ids('only'), not: ids('not') ?? [] }) };
+}
+
 /** The ones that fetch or run something: they take time, so they run beside the board's own writes, one at a time. */
 const SLOW = ['look', 'fetch', 'update-look', 'update', 'test'];
 /** The ones after which a plugin may watch, so the background reader is started. */
@@ -449,9 +508,9 @@ export async function pluginAction(b, { env = process.env, io = {}, ...o }) {
 
 /**
  * The routes of the Plugins tab bound to the server's context. Each asks for demo mode itself, as the Hooks panel's do.
- * The third argument is for tests: a stand-in for the run of a plugin and for the start of the background reader.
+ * The third argument is for tests: stand-ins for the run of a plugin, the start of the background reader and the panels.
  */
-function pluginRoutes(ctx, where, { run, ensureReader = (o) => require('../../lib/pluginPump.js').ensureReader(o) } = {}) {
+function pluginRoutes(ctx, where, { run, ensureReader = (o) => require('../../lib/pluginPump.js').ensureReader(o), panels = PP.makePanels() } = {}) {
   const refused = { ok: false, message: PLUGIN_DEMO_REFUSAL };
   const get = (work) => async (req, res, url) => {
     if (ctx.demoOn) return ctx.json(res, 409, refused);
@@ -476,7 +535,9 @@ function pluginRoutes(ctx, where, { run, ensureReader = (o) => require('../../li
     ensureReader({ root, folder, log: ctx.TIME_LOG, configFile, hooks: QC.config({ fresh: true }).hooks });
   };
   return {
-    getPlugins: get(() => ({ answer: pluginsList(where()) })),
+    /** Ends the running panels when the board ends. Called once, by the server. */
+    stopPanelsAtExit: () => PP.stopAtExit(panels.stopAll),
+    getPlugins: get((q) => ({ answer: q.has('panels') ? panelRows(panels, q, where()) : pluginsList(where()) })),
     getPluginFile: get(async (q) => {
       const { root } = where();
       const file = q.get('file');

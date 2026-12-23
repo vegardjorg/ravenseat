@@ -3,7 +3,8 @@
 // and a temporary queue (QUEUE_FOLDER, QUEUE_GIT). The pure rules are in lib/__tests__/attempt.test.ts.
 //
 // Split across files (TSP-5, TEST-SPLIT-1) so Vitest runs them across parallel workers instead of pinning one worker:
-//   - queueAttempt.test.ts: reservation, TTL, resume keeps the work where it is; a plugin that decides in fill (PLUGIN-DECIDE-1)
+//   - queueAttempt.test.ts: reservation, TTL, resume keeps the work where it is; a plugin that decides
+//     in fill (PLUGIN-DECIDE-1), and on a task from start to receive (PLUGIN-DECIDE-2); a launch that cannot be prepared
 //   - queueAttempt-hook.test.ts: running hook rows, takeover, add
 //   - queueAttempt-records.test.ts: receive/attempt, ravenseat attempt
 //   - queueAttempt-compat.test.ts: agents cannot edit attempts, compatibility
@@ -93,6 +94,212 @@ describe('fill with a plugin that decides and capacity.providerCommand', () => {
     // C too: without a plugin's answer the soft file lock lets it start next to B.
     expect(p.running()).toEqual(['A', 'B', 'C', 'D']);
     expect(p.queue()).not.toHaveProperty('plugin_decisions');
+  }, 120_000);
+});
+
+// ---- PLUGIN-DECIDE-2: the points on a task, through the real fill, resume and receive. The rules: pluginDecidePoints.test.ts. ----
+describe('a plugin that chooses the model and the reviewers and starts the tracks', () => {
+  const DIR = '.ravenseat/hooks/mine';
+
+  const REVIEWERS = ['reviewer', 'reviewer-security'];
+
+  /**
+   * One script for every point. It writes down each launch, and with the file `fail` there it ends a launch with exit 4. It
+   * removes every reviewer and adds the names in `add.json`.
+   */
+  function setUp(over: Record<string, unknown> = {}, { reviewers = REVIEWERS, config = {}, more = [] as ReturnType<typeof task>[] } = {}) {
+    const p = project([task('A', { class: 'D', content_min: 30, ...over }), ...more], {
+      hooks: { 'after.merge': [{ cmd: ['node', `${DIR}/index.cjs`] }] },
+      pluginDecides: { model: 'mine', reviewers: 'mine', launch: 'mine' },
+      reviewers: { K: [], D: reviewers, 'D+': reviewers, U: [] },
+      ...config,
+    });
+    const dir = path.join(p.folder, ...DIR.split('/'));
+    const added = path.join(p.folder, 'add.json');
+    const seen = path.join(p.folder, 'launches.txt');
+    const fail = path.join(p.folder, 'fail');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'ravenseat-plugin.json'), JSON.stringify({ format: 1, name: 'mine', version: '1.0.0', title: 'Mine', run: ['node', 'index.cjs'], events: ['after.merge'], needs: ['decide'] }));
+    fs.writeFileSync(
+      path.join(dir, 'index.cjs'),
+      [
+        "const fs = require('node:fs');",
+        "if (process.env.RAVENSEAT_HOOK_EVENT === 'launch') {",
+        `  if (fs.existsSync(${JSON.stringify(fail)})) process.exit(4);`,
+        `  fs.appendFileSync(${JSON.stringify(seen)}, process.env.RAVENSEAT_TASK_ID + ' ' + process.env.RAVENSEAT_MODEL + ' ' + process.env.RAVENSEAT_EFFORT + '\\n');`,
+        '  process.exit(0);',
+        '}',
+        "const f = JSON.parse(fs.readFileSync(0, 'utf8'));",
+        `const add = fs.existsSync(${JSON.stringify(added)}) ? JSON.parse(fs.readFileSync(${JSON.stringify(added)}, 'utf8')) : [];`,
+        "console.log(JSON.stringify(f.point === 'model' ? { tasks: { A: { model: 'gpt-5', effort: 'low' }, B: { model: 'haiku' } } } : { add, remove: f.reviewers }));",
+        '',
+      ].join('\n'),
+    );
+    /** The track's work: a commit on the branch in its worktree, and its report. */
+    const deliver = (files: Record<string, string>) => {
+      const wt = path.join(p.repo, '.claude', 'worktrees', 'queue-A');
+      for (const [f, text] of Object.entries(files)) fs.writeFileSync(path.join(wt, f), text);
+      p.g(['add', '--', ...Object.keys(files)], wt);
+      p.g(['commit', '-q', '-m', 'work on A'], wt);
+      p.report('A', RESULT('A'));
+    };
+    const add = (names: string[]) => fs.writeFileSync(added, JSON.stringify(names));
+    const byPlugin = () => fs.readFileSync(p.timeLog, 'utf8').split('\n').filter((l) => l.includes('reviewers-by-plugin'));
+    return { ...p, fail, deliver, add, byPlugin, launches: () => (fs.existsSync(seen) ? fs.readFileSync(seen, 'utf8').trim().split('\n') : []) };
+  }
+
+  // e2e-ok: only a real fill and resume show that no task is left running after a launch that failed
+  it('a launcher that fails puts the task back; one that works gets the chosen model, at the start and in a later round', () => {
+    const p = setUp();
+    fs.writeFileSync(p.fail, '');
+    const failed = p.run(['fill']);
+    expect(failed.error).toContain('LAUNCH FAILED A: the plugin mine exited 4');
+    expect(failed.code).toBe(1);
+    // The script ran, so its agent may work: the mark holds the task out of the automatic merges (launcherHold).
+    expect(p.find('A')).toMatchObject({ status: 'waiting', attempts: [{ outcome: 'launch-failed' }], launcher_started: { mode: 'local' } });
+
+    fs.rmSync(p.fail);
+    const r = p.run(['fill']);
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toContain('Model and effort from the plugin mine: A gpt-5, effort low.');
+    expect(p.find('A')).toMatchObject({ status: 'running', model: 'gpt-5', effort: 'low', plugin_model: { by: 'mine' } });
+    expect(p.launches()).toEqual(['A gpt-5 low']);
+
+    // The next round is not asked for again: it routes from the task.
+    p.patch('A', (o) => Object.assign(o.attempts!.at(-1)!, { state: 'ended', outcome: 'interrupted', ended: new Date().toISOString() }));
+    const round = p.run(['resume', 'A', '--reason', 'context']);
+    expect(round.code, round.error).toBe(0);
+    expect(p.launches()).toEqual(['A gpt-5 low', 'A gpt-5 low']);
+
+    // A later round the launcher cannot start: the task does not stay running with no agent.
+    p.patch('A', (o) => Object.assign(o.attempts!.at(-1)!, { state: 'ended', outcome: 'interrupted', ended: new Date().toISOString() }));
+    fs.writeFileSync(p.fail, '');
+    expect(p.run(['resume', 'A', '--reason', 'context']).error).toContain('LAUNCH FAILED A');
+    expect(p.find('A').status).toBe('waiting');
+  }, 240_000);
+
+  // e2e-ok: the lines, the record and the time log row come from three steps of a real receive
+  it('a delivery whose reviewers it removed says so, and never that it was reviewed', () => {
+    const p = setUp();
+    expect(p.run(['fill']).code).toBe(0);
+    p.deliver({ 'A.txt': 'work\n' });
+    const r = p.run(['receive', 'A']);
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toContain('Reviewers from the plugin mine: removed reviewer, reviewer-security.');
+    expect(r.out).toContain('Class D: no review (the plugin mine removed every reviewer: reviewer, reviewer-security; the task is shown as not reviewed).');
+    expect(r.out).not.toContain('after an approved review');
+    const o = p.find('A');
+    expect(o).toMatchObject({ status: 'review', review_choice: { by: 'mine', none: true, removed: ['reviewer', 'reviewer-security'] } });
+    expect(o).not.toHaveProperty('review_reviewers');
+    expect(p.run(['info', 'A']).out).toContain('NOT REVIEWED: the plugin mine removed every reviewer');
+    expect(p.byPlugin()).toEqual([expect.stringContaining('plugin mine: removed reviewer, reviewer-security; not reviewed')]);
+
+    // Only reviewer-light left: it is started, but a merge does not wait for it, so this is no review either.
+    p.add(['reviewer-light']);
+    p.deliver({ 'A.txt': 'more work\n' });
+    const light = p.run(['receive', 'A']);
+    expect(light.code, light.error).toBe(0);
+    expect(light.out).toContain('Class D: not reviewed (the plugin mine left only reviewer-light, which is not a full review; the task is shown as not reviewed).');
+    expect(light.out).toContain('reviewer-reviewer-light.md');
+    expect(light.out).not.toContain('after an approved review');
+    expect(p.find('A')).toMatchObject({ review_choice: { none: true, left: ['reviewer-light'] } });
+  }, 240_000);
+
+  // e2e-ok: the order of the plugin, the grant and the regression check is in receive itself
+  it('a reviewer that a grant or a test that got worse needs stays, and one it added runs like the others', () => {
+    // The grant without the owner needs reviewer-security; the changed old test that fails on the new code, reviewer-tests.
+    const p = setUp(
+      { remarks: ['files auto-granted (during the track, by auto-grant): A.txt [review-grant: fits the task]'] },
+      { reviewers: [...REVIEWERS, 'reviewer-tests'], config: { helpers: { 'reviewer-docs': { enabled: false } }, tests: { runFiles: 'node {files}' } } },
+    );
+    const old = (n: number) => `require('node:assert').strictEqual(require('./value.cjs'), ${n});\n`;
+    fs.writeFileSync(path.join(p.repo, 'value.cjs'), 'module.exports = 1;\n');
+    fs.writeFileSync(path.join(p.repo, 'value.test.cjs'), old(1));
+    p.g(['add', '--', 'value.cjs', 'value.test.cjs']);
+    p.g(['commit', '-q', '-m', 'a test on main']);
+    p.add(['reviewer-docs']);
+    expect(p.run(['fill']).code).toBe(0);
+    p.deliver({ 'A.txt': 'work\n', 'value.cjs': 'module.exports = 2;\n', 'value.test.cjs': old(2) });
+    const r = p.run(['receive', 'A']);
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toContain('Reviewers from the plugin mine: added reviewer-docs; removed reviewer, reviewer-security, reviewer-tests.');
+    expect(r.out).toContain('Not removed: reviewer-security, reviewer-tests. Ravenseat needs');
+    const stays = ['reviewer-docs', 'reviewer-security', 'reviewer-tests'];
+    for (const type of stays) expect(r.out).toContain(`reviewer-${type}.md`);
+    expect(r.out).not.toContain('reviewer-reviewer.md');
+    expect(r.out).not.toMatch(/no review \(|not reviewed/);
+    const o = p.find('A');
+    expect([...(o.review_reviewers as string[])].sort()).toEqual(stays);
+    expect(o.review_choice).toMatchObject({ by: 'mine', added: ['reviewer-docs'], removed: ['reviewer'] });
+    expect(o.review_choice).not.toHaveProperty('none');
+    expect(p.byPlugin()).toEqual([expect.stringContaining('plugin mine: added reviewer-docs; removed reviewer')]);
+
+    // A PARTIAL delivery after it has its own choice on the task: the reviewers of the last one say nothing about this one.
+    p.add([]);
+    p.deliver({ 'A.txt': 'half of the rest\n' });
+    p.report('A', RESULT('A', 'PARTIAL'));
+    const partial = p.run(['receive', 'A']);
+    expect(partial.code, partial.error).toBe(0);
+    expect(p.find('A').review_choice).toMatchObject({ added: [], removed: ['reviewer', 'reviewer-tests'] });
+  }, 240_000);
+
+  // e2e-ok: that no command asks a refused plugin shows only in the commands; each kind of refusal: pluginDecidePoints.test.ts
+  it('one that is turned off changes nothing in a real fill and receive: own launcher, own model and own reviewers', () => {
+    const p = setUp({}, { config: { hooks: {}, tracks: { launch: [process.execPath, '-e', '0'] } } });
+    const r = p.run(['fill']);
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toContain("Ravenseat's own way to start tracks is used. The plugin mine: it is off");
+    expect(r.out).toContain('LAUNCHED A');
+    expect(p.launches()).toEqual([]);
+    p.deliver({ 'A.txt': 'work\n' });
+    const received = p.run(['receive', 'A']);
+    expect(received.code, received.error).toBe(0);
+    const o = p.find('A');
+    expect([...(o.review_reviewers as string[])].sort()).toEqual(REVIEWERS);
+    for (const f of ['model', 'effort', 'plugin_model', 'review_choice']) expect(o).not.toHaveProperty(f);
+    expect(p.byPlugin()).toEqual([]);
+  }, 120_000);
+
+  // e2e-ok: whether this start launches is decided in the command
+  it('a plain start prints an agent line, so the model must be one the agent takes, also with a launcher picked', () => {
+    const p = setUp({}, { more: [task('B')] });
+    const refused = p.run(['start', 'A']);
+    expect(refused.code, refused.error).toBe(0);
+    expect(refused.out).toContain('is used for A. The plugin mine: model "gpt-5" is not one this client takes');
+    expect(p.find('A')).not.toHaveProperty('model');
+    const r = p.run(['start', 'B']);
+    expect(r.code, r.error).toBe(0);
+    expect(p.find('B')).toMatchObject({ model: 'haiku', plugin_model: { by: 'mine' } });
+    expect(r.out).toMatch(/^.*Agent.*haiku.*$/m);
+    expect(p.launches()).toEqual([]);
+  }, 120_000);
+});
+
+describe('tracks.launch without a plugin', () => {
+  it('an error while a launch is prepared is a failed launch: the task goes back to waiting, and the next fill starts it', () => {
+    const p = project([task('A')], { tracks: { launch: [process.execPath, '-e', '0'] } });
+    // A file where the folder of the worktrees belongs: making the worktree throws.
+    const worktrees = path.join(p.repo, '.claude', 'worktrees');
+    fs.mkdirSync(path.dirname(worktrees), { recursive: true });
+    fs.writeFileSync(worktrees, '');
+    const failed = p.run(['fill']);
+    expect(p.find('A')).toMatchObject({ status: 'waiting', attempts: [{ outcome: 'launch-failed' }] });
+    expect(failed.error).toContain('LAUNCH FAILED A: the worktree could not be made: ');
+    expect(failed.code).toBe(1);
+
+    fs.rmSync(worktrees);
+    const r = p.run(['fill']);
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toContain('LAUNCHED A');
+    expect(p.find('A').status).toBe('running');
+  }, 120_000);
+
+  it('a command line the system refuses is a failed launch too', () => {
+    // Node throws on a NUL in an argument, before any program starts.
+    const p = project([task('A')], { tracks: { launch: [process.execPath, '-e', '0', `a${String.fromCharCode(0)}b`] } });
+    const failed = p.run(['fill']);
+    expect(failed.error).toContain('LAUNCH FAILED A: the launch stopped: ');
+    expect(p.find('A')).toMatchObject({ status: 'waiting', attempts: [{ outcome: 'launch-failed' }] });
   }, 120_000);
 });
 

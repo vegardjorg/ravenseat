@@ -24,6 +24,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A search in Plan entries shows every match, the In queue fold says when it counts tasks on hold, a hook entry you wrote by hand stays when a plugin update drops its event (not one with `"required": false` that enable has put the plugin's name on), enable starts a paused plugin also when its copy of the queue cannot be written, and queue events send ids and statuses unmasked.
 - A packed task counts from its oldest part, so an owner answer given before the packing stays binding, a change made outside the queue is still warned about, and the age bonus is kept.
 - The checks workflow from `ravenseat setup --ci` also runs a `gates.quick` row with paths (a workflow you already have is not changed), the "?" on a task's panel names `/ravenseat:ask`, and `ravenseat plugins test` is refused inside a track's worktree.
+- A track no longer stands still in a permission dialog on `taskkill` or `Stop-Process` (it is refused at once with what to do instead), and the SILENT line names the tool call that got no answer and how long it has waited.
 
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.
@@ -64,6 +65,11 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Settings on the board shows Codex and Antigravity (installed or not, what each can do, and the setup commands to copy), and a task can be given one of them in Add task and in the Edit form.
 - The board can turn the adversarial review on, set how often it runs and who reads the code, show the count at the top, start one now and list the last results under Checks.
 - The Checks tab shows the last security audit: how far it came, its open findings, what changed since the run before, and its cost or that the cost was not measured.
+- A guide to Ravenseat plugins with the whole catalog, a `playwright-check` plugin that runs your Playwright tests before a merge, and the number of files in the dialog that adds a plugin.
+- A plugin you pick in `pluginDecides` can choose a task's model and effort, change its reviewers and start the tracks with its own program; a task left without a full review is shown as not reviewed, a launch that fails puts a running task back to waiting, also from `cloud send` (a fix round stays in review), and no automatic merge (`run --once --auto-merge` or the pulse's) takes a task a launcher started unless `tracks.autoMerge` is on.
+- See what waits on you in your other projects on this machine, and since when: **Other projects** in the board's Settings, and `ravenseat projects --others`.
+- A plugin can show its own panel (a number, a list, a small table or a simple chart) in Statistics or on top of Flat; you pick the place and the order on the Plugins tab.
+- The plugin `page-shots` takes before and after pictures of the pages you name when a task changed UI files. It is off until you turn it on.
 
 ## 0.34.0 (2026-12-22)
 

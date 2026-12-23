@@ -503,10 +503,14 @@ export function spawnAutoBatch(ids, { onError = null } = {}) {
  * AUTO-MERGE-REVIEW-1: the ready tasks' facts with the reviewer reports of each task that has chosen reviewers
  * (`reports`), for the automatic merges' check (lib/autonomy.js mergeDoubt). Null when they could not be read: no
  * automatic merge of that task (fail closed). A task whose recorded review is not of its tip needs no transcript read.
- * `reader` is for a test double.
+ * `launched`: why a task a launcher started waits for a merge by hand, or null (PLUGIN-DECIDE-2, lib/trackLauncher.js
+ * launcherHold); set here because all three automatic paths take their facts through this function.
+ * `reader` and `config` are for a test double.
  */
-export function withReports(facts, reader = reviewReportsFor) {
-  return facts.map((c) => {
+export function withReports(facts, reader = reviewReportsFor, config = CONFIG) {
+  const { launcherHold } = require('./lib/trackLauncher.js');
+  return facts.map((fact) => {
+    const c = { ...fact, launched: launcherHold(config, fact.task) };
     if (!c.task.review_reviewers?.length || c.task.review_sha !== c.tip) return { ...c, reports: null };
     try {
       return { ...c, reports: reader(c.task) };
@@ -549,7 +553,7 @@ export function autoBatchStep(queue, { found = [], now = Date.now(), entries = e
       return ids.length ? singles(ids, why) : none;
     }
     const all = withReports(autoReadyFacts(queue, found, { entries }));
-    // AUTO-MERGE-REVIEW-1: a task whose chosen reviewers have not all reported is in neither the count nor a run. It is
+    // AUTO-MERGE-REVIEW-1: a task whose chosen reviewers have not all reported, or a launcher started, is in neither the count nor a run. It is
     // named when that kept it out of something: a merge of one (autonomy on) or a count over the threshold.
     const { facts, left } = BM.autoReviewed(all);
     if ((AU.modeOf(CONFIG) !== 'off' || all.length > threshold) && !fromTrackWorktree())
@@ -1265,5 +1269,22 @@ export function autoPackStep(queue) {
   } catch (e) {
     // `changed`: a package before the error may be written, so the pulse reads the queue again.
     return { lines: [`(auto pack: ${String(e?.message ?? e).split('\n')[0]}; the batch queue waits for the next pulse)`], changed: true };
+  }
+}
+
+// ---- This project's summary for your other projects (PROJECTS-GLANCE-1; lib/projectsGlance.js) ----------------------
+
+/**
+ * Writes this project's own small summary file in the machine folder, when it changed or is 10 minutes old. It never
+ * touches another project's file, prints nothing and never throws. From a track worktree: nothing.
+ */
+export function projectsGlanceStep(queue) {
+  if (fromTrackWorktree()) return 'off';
+  try {
+    const PG = require('./lib/projectsGlance.js');
+    const dir = require('./lib/sleepGap.js').machineDir();
+    return PG.writeOwn({ dir, folder: CONFIG.root, queue, config: CONFIG, port: PG.portNow(FOLDER) });
+  } catch {
+    return 'failed'; // error-ignored: the pulse goes on, and the next one writes it
   }
 }

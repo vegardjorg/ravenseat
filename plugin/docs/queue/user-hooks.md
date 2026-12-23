@@ -4,8 +4,9 @@ Your own small programs, called by Ravenseat at fixed points in the queue's life
 alert when the queue needs you, closing an issue, starting a staging build. A hook is a program in your repo, in any
 language. It gets one JSON object on stdin and imports nothing from Ravenseat, so an update never breaks it.
 
-A hook in its own folder with a title, a version and a list of what it needs is a [Ravenseat plugin](plugins.md).
-`ravenseat plugins` is the same command as `ravenseat hooks`.
+**New here? Start with the guide, [Ravenseat plugins](plugins.md#start-here).** A plugin is a hook in its own folder with a
+title, a version and a list of what it needs. This page is the reference for the hook itself: the config, the events, the powers
+and the contract. `ravenseat plugins` is the same command as `ravenseat hooks`.
 
 ## Set a hook
 
@@ -44,17 +45,11 @@ runs at enable. The copy is your file: read it before you run it, and change it 
 nothing, and a copy that differs from the sample is never overwritten. `ravenseat hooks disable <sample>` removes the
 config entry and keeps the file. Both are refused from a track worktree.
 
-| Sample | Event | What it does |
-|---|---|---|
-| `diff-hygiene` | `before.merge` | names added `DO NOT MERGE`, `debugger`, focused tests (`.only(`) and `console.log` outside test files, as file:line |
-| `migration-safety` | `before.merge` | names added `DROP TABLE`, `DROP COLUMN`, `TRUNCATE` and `ALTER ... DROP` in `.sql` files and migration folders |
-| `bootstrap-codegen` | `worktree.created` | runs `prisma generate`, `drizzle-kit generate`, `graphql-codegen` or an `openapi` script, only when package.json or the lockfile shows that tool |
-| `ntfy-owner-needed` | `owner.needed` | a phone ping through ntfy: how many questions wait on you |
-| `slack-queue-idle` | `queue.idle` | a Slack message: the queue has nothing active or startable |
+All samples, with their events and environment variables, are in [the catalog](plugins.md#the-catalog).
 
-The two `before.merge` samples answer a note by default, so the merge goes on. `enable diff-hygiene --block` (or
-`migration-safety --block`) writes `--block` into the command, and the sample then answers a block that stops the merge.
-`bootstrap-codegen` runs tools through `npx --no` (no download); raise its `timeoutSec` if codegen takes longer than 30 s.
+A check on `before.merge` answers a note by default, so the merge goes on. `enable diff-hygiene --block` writes `--block` into
+the command, and the sample then answers a block that stops the merge. The catalog says which samples take `--block`.
+`playwright-check` gets `"timeoutSec": 600` in its entry, since a test run takes longer than 30 s. `bootstrap-codegen` runs tools through `npx --no` (no download); raise its `timeoutSec` if codegen takes longer than 30 s.
 
 ### Phone ping while you are away
 
@@ -220,4 +215,5 @@ issue named in the task title, per the ravenseat.hook.v1 contract in plugin/docs
 ## A shared hook runs as you
 
 A hook runs with your rights, your environment and your tokens. Read a hook from someone else before you install it, as
-you would any script. There is no hook registry on purpose: a hook is your project's own code.
+you would any script. There is no hook registry on purpose: a hook is your project's own code. To share one, make it a plugin:
+see [Share a plugin on GitHub](plugins.md#share-a-plugin-on-github).

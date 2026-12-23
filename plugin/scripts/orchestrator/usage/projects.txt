@@ -1,2 +1,4 @@
 node scripts/orchestrator/queue.mjs projects                    (per project: done/total, min left, active/picked,
                                                                QA, pause, the owner questions that block the most)
+node scripts/orchestrator/queue.mjs projects --others           (your other projects on this machine: questions waiting
+                                                               and since when, last seen; read only)

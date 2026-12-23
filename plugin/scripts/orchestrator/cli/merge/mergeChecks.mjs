@@ -596,7 +596,8 @@ export function reportMergeStop(o, { commits, state = null, cli = 'ravenseat' } 
   if (commits !== 0 || o?.status !== 'review' || deliveryOf(o) !== 'report') return null;
   if (!o.report_received || o.result?.status !== 'DONE') return null;
   if (state || o.merge_commit || o.delivered_partial || Number(o.received_commits ?? o.result.commits) > 0) return null;
-  return reportDoneLine(o.id, { reviewed: !!o.review_reviewers?.length, cli });
+  // PLUGIN-DECIDE-2: reviewer-light is no review the merge gate waits for, so it alone is not "after an approved review".
+  return reportDoneLine(o.id, { reviewed: require('./lib/queueHelpers.js').gateWaitsFor(o.review_reviewers ?? []).length > 0, cli });
 }
 
 /**
