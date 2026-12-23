@@ -1,0 +1,1 @@
+Fixed: you are no longer asked about a plugin's push power when Claude writes a note that mentions `plugins update`, and a yes with a limit, or one stored by `ravenseat apply`, no longer counts for later fix rounds.
