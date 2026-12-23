@@ -170,8 +170,32 @@ const RED_HEAVY_SIGNS = /from '\.\/(project|merge|lab)'/;
 // a time (Node has four file threads; more was no faster). A file missing here is read by testFilesIn itself.
 const READERS = 4;
 const TEXTS = new Map();
+// TEST-START-SMALL-1: a run that names exact test files needs the lists below for those files only, so only they are read.
+// The named files among `candidates`, or null for the full read: any doubt about what the words on the command line mean
+// to vitest gives null. A word right after a flag without = may be that flag's value, after -- it is no filter, and --root,
+// --dir or --config moves what the names are relative to. vitest matches a filter as a part of the path in any letter
+// case, so a name that is also part of another file's path is a pattern.
+export function exactTestFiles(argv, candidates, { root = ROOT_DIR, cwd = process.cwd() } = {}) {
+  const [command, ...args] = argv;
+  if (command !== 'run' || path.relative(root, cwd) !== '') return null;
+  if (args.some((a) => a === '--' || /^(?:--(?:root|dir|config)|-[rc])(?:=|$)/.test(a))) return null;
+  const words = args.filter((a) => !a.startsWith('-'));
+  if (!words.length || args.some((a, i) => !a.startsWith('-') && i > 0 && /^-[^=]*$/.test(args[i - 1]))) return null;
+  const known = new Set(candidates);
+  const names = [];
+  for (const w of words) {
+    const [name] = namedPaths([w], root);
+    if (!known.has(name)) return null;
+    names.push(name);
+  }
+  const part = names.map((n) => n.toLowerCase());
+  if (candidates.some((f) => part.some((n) => f.length > n.length && f.toLowerCase().includes(n)))) return null;
+  return [...new Set(names)];
+}
+const ALL_FILES = e2eCandidates(ROOT_DIR);
+const EXACT = exactTestFiles(process.argv.slice(2), ALL_FILES);
 {
-  const files = e2eCandidates(ROOT_DIR);
+  const files = [...(EXACT ?? ALL_FILES)];
   await Promise.all(Array.from({ length: READERS }, async () => {
     for (let f = files.pop(); f; f = files.pop()) {
       const text = await fs.promises.readFile(path.join(ROOT_DIR, f), 'utf8').catch(() => null); // error-ignored: testFilesIn reads it again
@@ -183,7 +207,7 @@ function testFilesIn(dir, test = () => true) {
   try {
     return fs
       .readdirSync(path.join(ROOT_DIR, dir))
-      .filter((f) => /\.test\.(ts|mjs)$/.test(f))
+      .filter((f) => /\.test\.(ts|mjs)$/.test(f) && (!EXACT || EXACT.includes(`${dir}/${f}`)))
       .filter((f) => test(f, TEXTS.get(`${dir}/${f}`) ?? fs.readFileSync(path.join(ROOT_DIR, dir, f), 'utf8')))
       .map((f) => `${dir}/${f}`);
   } catch {
@@ -213,7 +237,7 @@ const WITH_REDTEAM =
 // (scripts/e2e-risk.json; a file it does not name is core and runs) run in CI, not in a local run, unless
 // RAVENSEAT_FULL_E2E=1 (gates --full at the thorough level, test-changed) or the command line names them
 // (heavyE2eExcludes, riskExcludes). One GATE PARTIAL line says how many, per tier (informative). In CI every file runs.
-const RISK_OUT = riskExcludes({ env: process.env, argv: process.argv.slice(2), root: ROOT_DIR });
+const RISK_OUT = riskExcludes({ env: process.env, argv: process.argv.slice(2), root: ROOT_DIR, files: EXACT ?? ALL_FILES });
 const HEAVY_E2E = RISK_OUT.files;
 // Once per process (vitest loads the config for the root and each project), and only for a run that names no file.
 // Once per full run too (P1-5, review 13.12): test-phases's consistency phase child (`--phase consistency`) names its
