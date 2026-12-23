@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 // @ts-expect-error: a plain .mjs module without types
 import { actionRoutes } from '../../../../plugin/scripts/orchestrator/queue-board/api/actions.mjs';
 // @ts-expect-error: a plain .mjs module without types
@@ -155,16 +155,21 @@ describe('the server: GET /api/state', () => {
     const config = path.join(folder, 'queue.config.json');
     fs.writeFileSync(config, JSON.stringify(configWith()));
     fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks: [] }));
-    vi.stubEnv('QUEUE_CONFIG', config);
-    vi.stubEnv('QUEUE_ROOT', folder);
+    // Put back in the finally below, before any other test runs: nothing in this test is awaited.
+    const { makeGit } = G;
+    const { now: realNow } = Date;
+    const env = ['QUEUE_CONFIG', 'QUEUE_ROOT'].map((k) => [k, process.env[k]] as const);
     const git = { commits: 6 };
     const calls: string[][] = [];
-    const spy = vi.spyOn(G, 'makeGit').mockReturnValue((args: string[]) => {
-      calls.push(args);
-      return gitWith(git)(args);
-    });
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+    let time = NOW;
     try {
+      process.env.QUEUE_CONFIG = config;
+      process.env.QUEUE_ROOT = folder;
+      Date.now = () => time;
+      G.makeGit = () => (args: string[]) => {
+        calls.push(args);
+        return gitWith(git)(args);
+      };
       const known: Record<string, unknown> = {
         CONFIG: {}, FEATURES: {}, MAIN_TREE: folder, ROOT: folder, FOLDER: folder, FILE: path.join(folder, 'queue.json'), BASE: 'main', TITLE: 'test', MASCOT_MODE: 'off',
         MASCOT_FILE: path.join(folder, 'none.json'), demoOn: false, BRANCH_PREFIX: 'queue/', isFile: () => false, usage: () => [],
@@ -176,19 +181,22 @@ describe('the server: GET /api/state', () => {
       const first = s.state();
       expect(first.data.advReview).toMatchObject({ enabled: true, count: 6, every: 20 });
       expect(calls).toHaveLength(3);
-      clock.mockReturnValue(NOW + 15_000);
+      time = NOW + 15_000;
       expect(s.state().version).toBe(first.version);
       expect(calls).toHaveLength(3);
       git.commits = 7;
-      clock.mockReturnValue(NOW + 31_000);
+      time = NOW + 31_000;
       const next = s.state();
       expect(next.data.advReview.count).toBe(7);
       expect(next.version).not.toBe(first.version);
       expect(calls).toHaveLength(6);
     } finally {
-      clock.mockRestore();
-      spy.mockRestore();
-      vi.unstubAllEnvs();
+      G.makeGit = makeGit;
+      Date.now = realNow;
+      for (const [k, v] of env) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
     }
   });
 });
