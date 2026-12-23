@@ -193,7 +193,7 @@ function readyReading(call, line) {
     const said = ownerLineKey(line?.text);
     const words = plainWords(said);
     if (splitSaid((call.args ?? []).map(String)).reading != null || !words || BARE_ASSENTS.has(words)) return null;
-    if (words.split(' ').length > SHORT_WORDS || said.length > SHORT_CHARS || /[\p{N}?？؟"“”„`$\\%@]/u.test(said)) return null;
+    if (words.split(' ').length > SHORT_WORDS || said.length > SHORT_CHARS || /[\p{N}?？؟\u{37e}"“”„`$\\%@]/u.test(said)) return null;
     if (require('../askBundle.js').redact(said).text !== said) return null;
     const c = callIds(call);
     const ids = applyFileIds(call) ?? (c.unreadable ? [] : c.ids);

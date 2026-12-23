@@ -383,8 +383,9 @@ function ownWords(text) {
 const URL_WORD = /\b(?:[a-z][\w+.-]*:\/\/|www\.)(?:[.!?]|[^\s…\p{Sentence_Terminal}])*/giu;
 /** The "?" that starts a URL's query: a query character follows, and no closing mark (a link's ")") stands before it. */
 const URL_QUERY = /(?<![)\]}>*"'`~])\?(?=[A-Za-z0-9%&=/#])/g;
-/** Every question mark but the Greek one (it looks like a semicolon, and a text tool can turn it into one). */
-const QUESTION_MARK = /[?？﹖؟՞፧⸮⁇-⁉‽❓❔]/;
+/** Every question mark, the Greek one too (U+037E; a text tool can turn that into a semicolon, which is not one). */
+const QUESTION_MARK = /[?？﹖؟\u{37e}՞፧⸮⁇-⁉‽❓❔]/u;
+const hasQuestionMark = (text) => QUESTION_MARK.test(text.replace(URL_WORD, (url) => url.replace(URL_QUERY, ' ')));
 
 /**
  * SHORT-YES-ANY-1 fix round 2: the one rule for whether an assistant text asks something: a question mark anywhere in
@@ -392,7 +393,12 @@ const QUESTION_MARK = /[?？﹖؟՞፧⸮⁇-⁉‽❓❔]/;
  * (which text an owner line answers) and assentNamesCall both read it, so no newer question is skipped for an older one.
  */
 function asksQuestion(text) {
-  return QUESTION_MARK.test(ownWords(text).replace(URL_WORD, (url) => url.replace(URL_QUERY, ' ')));
+  return hasQuestionMark(ownWords(text));
+}
+
+/** cicd-RV132: does a block quote line of the text ask something? A question set as a quote is still the newest one. */
+function quotesQuestion(text) {
+  return (String(text ?? '').match(/^[ \t]*>.*$/gm) ?? []).some(hasQuestionMark);
 }
 
 /**
@@ -431,5 +437,6 @@ module.exports = {
   ownWords,
   URL_WORD,
   asksQuestion,
+  quotesQuestion,
   assentNamesCall,
 };

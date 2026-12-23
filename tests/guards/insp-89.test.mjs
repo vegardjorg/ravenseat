@@ -34,6 +34,7 @@ test('a date used before the filter, or in a list with another filter, is still 
     'const at = rows.map((r) => use(Date.parse(r.at))).filter(Number.isFinite);\n',
     'const at = rows.map((r) => ({ ms: Date.parse(r.at) })).filter(Number.isFinite);\n',
     'const at = rows.map((r) => { use(Date.parse(r.at)); return 1; }).filter(Number.isFinite);\n',
+    'const at = x[Date.parse(r.at)].filter(Number.isFinite);\n', // a lookup, not a list of dates
     'const at = Math.max(Date.parse(a), 0); const b = [1].filter(Number.isFinite);\n',
     'rows.sort((a, b) => Date.parse(a) - Date.parse(b)).filter(Number.isFinite);\n',
   ])
