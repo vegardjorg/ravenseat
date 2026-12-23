@@ -9,6 +9,7 @@
 //   ravenseat board [args]               queue-board.mjs
 //   ravenseat takeover [args]            queue-takeover.mjs
 //   ravenseat <script> [args]            <script>.mjs, e.g. `ravenseat prepare-track EX-1 --branch queue/EX-1 --scratchpad <dir>`
+//   ravenseat <plugin> <command> [args]  a plugin's own command (cli/pluginCommand.mjs); a built-in name always wins
 //   ravenseat help                       the key commands in groups (lib/cliHelp.js); in lite mode only the core loop
 //   ravenseat help all                   every command
 //   ravenseat help <command>             one queue command in full (usage/<command>.txt), or a script's header
@@ -77,18 +78,22 @@ if (first && first !== 'help' && !HELP.ALIASES[first] && !scripts().includes(fir
 if (!first || first === 'help' || first === '--help' || first === '-h') {
   // The short help and the suggestion are in lib/cliHelp.js; the usage text is one file per command in usage/
   // (usage/index.js), and the notes that belong to no single command are the topics in usage/topics/.
+  // The plugins' own commands (PLUGIN-CMD-1) are in cli/pluginCommand.mjs.
   const USAGE = createRequire(import.meta.url)('./usage/index.js');
+  const pluginCommands = () => import('./cli/pluginCommand.mjs');
   const what = rest[0];
   let lines;
-  if (!what) lines = HELP.shortHelp('ravenseat', { lite: liteMode() });
+  if (!what) lines = HELP.shortHelp('ravenseat', { lite: liteMode(), plugins: (await pluginCommands()).pluginsForHelp() });
   else if (what === 'all') {
-    lines = HELP.fullHelp(USAGE.usageSource(), scripts());
+    lines = HELP.fullHelp(USAGE.usageSource(), scripts(), 'ravenseat', { plugins: (await pluginCommands()).pluginsForHelp() });
     // The topics go before the last line (the internal scripts).
     lines.splice(lines.length - 1, 0, `Topics (ravenseat help <topic>): ${USAGE.topics().join(', ')}`, '');
   } else if (HELP.ALIASES[what] || scripts().includes(what)) {
     lines = HELP.scriptHeader(fs.readFileSync(path.join(HERE, `${HELP.ALIASES[what] ?? what}.mjs`), 'utf8'));
   } else lines = USAGE.commandLines(what) ?? USAGE.topicLines(what);
   if (!lines) {
+    const code = (await pluginCommands()).pluginHelp(what);
+    if (code !== null) process.exit(code);
     console.error(HELP.unknownCommandMessage(what, [...HELP.knownCommands(scripts()), ...USAGE.topics()]));
     process.exit(1);
   }

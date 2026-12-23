@@ -20,7 +20,7 @@
 // A plugin that cannot be read gives one plain line in `problems`; the others are still listed. Texts from the file are
 // shown with control, format and invisible characters as spaces (a shared plugin must not write escape codes to a terminal); in run
 // such a character is an error.
-// Pure except readPlugins (reads files). Used by: lib/hookCatalog.js.
+// Pure except readPlugins, scriptProblem and builtInNames (read files). Used by: lib/hookCatalog.js, cli/pluginCommand.mjs.
 // Tested in tests/orchestrator/lib/__tests__/pluginManifest.test.ts.
 // =============================================================
 'use strict';
@@ -36,8 +36,8 @@ const MANIFEST_FILE = 'ravenseat-plugin.json';
 /** The plugin folder in the project root (forward slashes on every OS). */
 const PLUGIN_DIR = '.ravenseat/hooks';
 const CATEGORIES = Object.freeze(['notify', 'issues', 'checks', 'setup', 'other']);
-/** The words `needs` may hold in this version. A task that adds a feature adds its word here. events.all: watched events. */
-const FEATURES = Object.freeze(['events.all']);
+/** The words `needs` may hold in this version. A task that adds a feature adds its word here. events.all: watched events. commands: its own commands. */
+const FEATURES = Object.freeze(['events.all', 'commands']);
 const MAX_BYTES = 64 * 1024;
 const TEXT_MAX = 500;
 
@@ -98,6 +98,20 @@ function checkWants(wants) {
   return { wants: items.map((w) => ({ power: w.power, why: clean(w.why) })) };
 }
 
+/** commands checked (PLUGIN-CMD-1): { commands: [{ name, run, script, help }] } or { error }. */
+function checkCommands(commands) {
+  if (commands === undefined) return { commands: [] };
+  const good = (c) => isObject(c) && typeof c.name === 'string' && NAME.test(c.name) && ['undefined', 'string'].includes(typeof c.help);
+  if (!Array.isArray(commands) || !commands.every(good))
+    return { error: 'commands must be a list of { "name": "report", "run": ["node", "report.mjs"], "help": "..." }, each name in lower case letters, digits and "-"' };
+  const names = commands.map((c) => c.name);
+  const twice = names.find((n, i) => names.indexOf(n) !== i);
+  if (twice) return { error: `commands names ${twice} twice` };
+  const rows = commands.map((c) => ({ name: c.name, run: c.run, help: clean(c.help), ...checkRun(c.run) }));
+  const bad = rows.find((c) => c.error);
+  return bad ? { error: `command ${bad.name}: ${bad.error}` } : { commands: rows.map((c) => ({ ...c, run: [...c.run] })) };
+}
+
 /** board checked for its shape only: { board: true when it holds a part } or { error }. */
 function checkBoard(board) {
   if (board === undefined) return { board: false };
@@ -110,8 +124,9 @@ function checkBoard(board) {
  * One manifest object checked.
  * @param {unknown} m the parsed file
  * @returns {{ plugin: object|null, error: string|null }} plugin: { name, version, title, description, author, homepage,
- *   category, run, script, events, laterEvents, needs, unknownNeeds, timeoutSec, env, canBlock, wants, boardParts }.
- *   events: the ones this version delivers, direct and watched; laterEvents: the rest; boardParts: it has board parts (never run)
+ *   category, run, script, events, laterEvents, needs, unknownNeeds, timeoutSec, env, canBlock, wants, boardParts, commands }.
+ *   events: the ones this version delivers, direct and watched; laterEvents: the rest; boardParts: it has board parts (never
+ *   run); commands: [{ name, run, script, help }], run by cli/pluginCommand.mjs
  */
 function checkManifest(m) {
   const no = (error) => ({ plugin: null, error });
@@ -137,7 +152,8 @@ function checkManifest(m) {
   const env = checkEnv(m.env);
   const wants = checkWants(m.wants);
   const board = checkBoard(m.board);
-  for (const part of [run, env, wants, board]) if (part.error) errors.push(part.error);
+  const commands = checkCommands(m.commands);
+  for (const part of [run, env, wants, board, commands]) if (part.error) errors.push(part.error);
   if (errors.length) return no(errors.join('; '));
   return {
     error: null,
@@ -160,6 +176,7 @@ function checkManifest(m) {
       canBlock: m.canBlock === true,
       wants: wants.wants,
       boardParts: board.board,
+      commands: commands.commands,
     },
   };
 }
@@ -167,6 +184,26 @@ function checkManifest(m) {
 /** True when the real path of root/rel is the plain one: no link anywhere on the way. Throws when it is missing. */
 function isPlainPath(root, rel) {
   return path.relative(fs.realpathSync(root), fs.realpathSync(path.join(root, ...rel.split('/')))) === path.join(...rel.split('/'));
+}
+
+/** Why a script in a plugin's folder cannot be run (missing, a link on the way, no file), or null. */
+function scriptProblem(root, folder, script) {
+  const rel = `${PLUGIN_DIR}/${folder}/${script}`;
+  try {
+    if (!isPlainPath(root, rel)) return `the script ${script} is a link, or is reached through one`;
+    return fs.statSync(path.join(root, ...rel.split('/'))).isFile() ? null : `the script ${script} is not a file`;
+  } catch {
+    return `the script ${script} is missing`;
+  }
+}
+
+/** The words `ravenseat` itself runs: the queue commands, its scripts, their short names and help. No plugin can have one. */
+function builtInNames() {
+  const scripts = fs
+    .readdirSync(path.join(__dirname, '..'))
+    .filter((f) => f.endsWith('.mjs') && !f.startsWith('hook-'))
+    .map((f) => f.slice(0, -'.mjs'.length));
+  return new Set(require('./cliHelp.js').knownCommands(scripts));
 }
 
 /** One plugin folder read: { plugin } or { error, missing? } (missing: it has no manifest). */
@@ -192,14 +229,8 @@ function readFolder(root, folder) {
   }
   const r = checkManifest(obj);
   if (r.error) return { error: `${MANIFEST_FILE}: ${r.error}` };
-  const rel = `${dir}/${r.plugin.script}`;
-  try {
-    if (!isPlainPath(root, rel)) return { error: `the script ${r.plugin.script} is a link, or is reached through one` };
-    if (!fs.statSync(path.join(root, ...rel.split('/'))).isFile()) return { error: `the script ${r.plugin.script} is not a file` };
-  } catch {
-    return { error: `the script ${r.plugin.script} is missing` };
-  }
-  return { plugin: { ...r.plugin, rel } };
+  const problem = scriptProblem(root, folder, r.plugin.script);
+  return problem ? { error: problem } : { plugin: { ...r.plugin, rel: `${dir}/${r.plugin.script}` } };
 }
 
 /**
@@ -235,6 +266,7 @@ function readPlugins(root, { taken = [] } = {}) {
     return { plugins, problems };
   }
   const used = new Map(taken.map((n) => [n, 'a sample that ships with Ravenseat']));
+  const builtIn = folders.length ? builtInNames() : new Set();
   for (const folder of folders) {
     const r = readFolder(root, folder);
     if (r.error) {
@@ -244,6 +276,7 @@ function readPlugins(root, { taken = [] } = {}) {
     const { name } = r.plugin;
     if (used.has(name)) add(folder, `the name ${name} is already used by ${used.get(name)}`);
     else if (name !== folder) add(folder, `the name in ${MANIFEST_FILE} is ${name}; the folder must have the same name`);
+    else if (builtIn.has(name)) add(folder, `${name} is a ravenseat command, so a plugin cannot have that name`);
     else {
       used.set(name, `the plugin in ${PLUGIN_DIR}/${folder}`);
       plugins.push(r.plugin);
@@ -252,4 +285,4 @@ function readPlugins(root, { taken = [] } = {}) {
   return { plugins, problems };
 }
 
-module.exports = { FORMAT, MANIFEST_FILE, PLUGIN_DIR, CATEGORIES, checkManifest, readPlugins };
+module.exports = { FORMAT, MANIFEST_FILE, PLUGIN_DIR, CATEGORIES, checkManifest, readPlugins, scriptProblem, builtInNames };

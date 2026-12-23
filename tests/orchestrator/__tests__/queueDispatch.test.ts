@@ -13,6 +13,7 @@
 // Also: every cli/*.mjs module is loaded by queue.mjs, by another cli/ module, or by another entry script with import()
 // (push-check.mjs --watch-ci loads cli/ciWatch.mjs), so none is left behind.
 // And: `ravenseat <queue command>` runs queue.mjs in its own process (no second node), with the same output and exit code.
+// And: `ravenseat <plugin> <command>` reaches the plugin's script, and a built-in command never reads the plugin list.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
 import { spawn, spawnSync } from 'node:child_process';
@@ -20,6 +21,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { cleanEnvNoGit } from './helpers/runNode';
 
 const DIR = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
 const SOURCE = fs.readFileSync(path.join(DIR, 'queue.mjs'), 'utf8');
@@ -137,7 +139,7 @@ describe('the dispatch in queue.mjs', () => {
   it('each dispatched module loads on its own, as the first cli/ module of a fresh process (no import cycle trap)', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-dispatch-'));
     try {
-      const env = { ...process.env, QUEUE_ROOT: root, QUEUE_FOLDER: path.join(root, 'q'), QUEUE_GIT: root, QUEUE_TIME_LOG: path.join(root, 'times.jsonl') };
+      const env = { ...cleanEnvNoGit(), QUEUE_ROOT: root, QUEUE_FOLDER: path.join(root, 'q'), QUEUE_GIT: root, QUEUE_TIME_LOG: path.join(root, 'times.jsonl') };
       const files = [...new Set(BRANCHES.map((b) => b.file))];
       expect(files.length).toBeGreaterThan(20);
       // Async (not spawnSync), so the small processes run side by side.
@@ -169,7 +171,7 @@ describe('ravenseat.mjs runs a queue command in its own process', () => {
   const preload = path.join(root, 'preload.cjs');
   fs.writeFileSync(preload, `require('fs').appendFileSync(${JSON.stringify(pids)}, process.pid + '\\n');\n`);
   const env = {
-    ...process.env,
+    ...cleanEnvNoGit(),
     QUEUE_ROOT: root,
     QUEUE_FOLDER: path.join(root, 'q'),
     QUEUE_GIT: root,
@@ -204,5 +206,83 @@ describe('ravenseat.mjs runs a queue command in its own process', () => {
     expect(bad.stdout).toBe(direct.stdout);
     expect(bad.stderr).toBe(direct.stderr);
     expect(bad.stderr).toMatch(/Unknown command "stats-typo"/);
+  });
+});
+
+// PLUGIN-CMD-1: a plugin's own command through the real CLI. The rules are unit tested in lib/__tests__/pluginCommand.test.ts.
+describe('ravenseat <plugin> <command> through the CLI', () => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-plugin-cli-')));
+  afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dir = path.join(root, '.ravenseat', 'hooks', 'my-stats');
+  fs.mkdirSync(dir, { recursive: true });
+  const manifest = {
+    format: 1,
+    name: 'my-stats',
+    version: '1.0.0',
+    title: 'My numbers',
+    run: ['node', 'index.mjs'],
+    events: ['after.merge'],
+    commands: [{ name: 'report', run: ['node', 'report.mjs'], help: 'Prints the numbers' }],
+  };
+  fs.writeFileSync(path.join(dir, 'ravenseat-plugin.json'), JSON.stringify(manifest));
+  fs.writeFileSync(path.join(dir, 'index.mjs'), '');
+  fs.writeFileSync(path.join(dir, 'report.mjs'), "console.log(JSON.stringify(process.argv.slice(2)));\nconsole.error('to stderr');\nprocess.exitCode = 7;\n");
+  const config = path.join(root, 'queue.config.json');
+  fs.writeFileSync(config, JSON.stringify({ baseBranch: 'main', hooks: { 'after.merge': [{ plugin: 'my-stats', cmd: ['node', '.ravenseat/hooks/my-stats/index.mjs'], required: false }] } }));
+  // The preload notes every read below .ravenseat/hooks.
+  const reads = path.join(root, 'reads.txt');
+  const preload = path.join(root, 'preload.cjs');
+  fs.writeFileSync(
+    preload,
+    `const fs = require('fs');
+const note = fs.appendFileSync;
+for (const k of ['readdirSync', 'readFileSync', 'statSync', 'lstatSync']) {
+  const real = fs[k];
+  fs[k] = function (p, ...rest) {
+    if (/\\.ravenseat[\\\\/]hooks/.test(String(p))) note(${JSON.stringify(reads)}, k + '\\n');
+    return real.call(this, p, ...rest);
+  };
+}
+require('module').syncBuiltinESMExports();
+`,
+  );
+  const env = {
+    ...cleanEnvNoGit(),
+    QUEUE_ROOT: root,
+    QUEUE_CONFIG: config,
+    QUEUE_FOLDER: path.join(root, 'q'),
+    QUEUE_GIT: root,
+    QUEUE_TIME_LOG: path.join(root, 'times.jsonl'),
+    NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require "${preload.replace(/\\/g, '/')}"`.trim(),
+  };
+  const ravenseat = (args: string[]) => {
+    fs.writeFileSync(reads, '');
+    const r = spawnSync(process.execPath, [path.join(DIR, 'ravenseat.mjs'), ...args], { cwd: root, env, encoding: 'utf8', timeout: 60_000 });
+    return { status: r.status, stdout: r.stdout, stderr: r.stderr, reads: fs.readFileSync(reads, 'utf8').split('\n').filter(Boolean).length };
+  };
+
+  it('passes the arguments, the output and the exit code through; an unknown command gives the list', () => {
+    const args = ['--since', '7d', 'two words', '--help', '--owner-said', 'x'];
+    const r = ravenseat(['my-stats', 'report', ...args]);
+    expect(r).toMatchObject({ status: 7, stderr: 'to stderr\n' });
+    expect(JSON.parse(r.stdout)).toEqual(args);
+    expect(r.reads).toBeGreaterThan(0); // the preload sees the plugin list being read
+
+    const bad = ravenseat(['my-stats', 'reprot']);
+    expect(bad.status).toBe(1);
+    expect(bad.stderr).toContain('my-stats report  Prints the numbers');
+  });
+
+  it('a built-in command never reads the plugin list, and --help lists the commands under Plugins', () => {
+    const mode = ravenseat(['mode']);
+    expect(mode.stdout).toMatch(/^Mode: /);
+    expect(mode).toMatchObject({ status: 0, reads: 0 });
+
+    const help = ravenseat(['--help']);
+    expect(help.status).toBe(0);
+    expect(help.stdout).toMatch(/\nPlugins:\n {2}ravenseat my-stats report +Prints the numbers\n/);
+    const own = ravenseat(['my-stats', '--help']);
+    expect(own.status).toBe(0);
+    expect(own.stdout).toContain('my-stats report  Prints the numbers');
   });
 });

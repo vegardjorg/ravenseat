@@ -23,6 +23,8 @@ no change.
 
 `ravenseat hooks` is the same command. The names of the shipped samples work too.
 
+A plugin can also add commands of its own: see [Plugin commands](#plugin-commands).
+
 ## The file: `ravenseat-plugin.json`
 
 ```json
@@ -52,7 +54,8 @@ no change.
 | `category` | no | `notify`, `issues`, `checks`, `setup` or `other` (the default). |
 | `env` | no | The environment variables it reads: `name`, `required` (default false) and `help`. Never put a value here. |
 | `canBlock` | no | `true` when the script reads `--block` and then answers `block`. It is a description, not a limit: a plugin on `before.merge` or `worktree.created` can stop that step with or without it, and the list and `enable` say so. |
-| `needs` | no | The features it cannot work without, as a list of words. A plugin with a word your Ravenseat does not know cannot be turned on. This version knows `["events.all"]`: [watched events](#watched-events). |
+| `needs` | no | The features it cannot work without, as a list of words. A plugin with a word your Ravenseat does not know cannot be turned on. This version knows `["events.all", "commands"]`: [watched events](#watched-events) and [plugin commands](#plugin-commands). |
+| `commands` | no | Its own commands: a list of `{ "name", "run", "help" }`. See [Plugin commands](#plugin-commands). |
 | `wants` | no | The powers it would like: `"approve"` or `{ "power": "approve", "why": "..." }`. See [Powers](#powers). |
 | `board` | no | Reserved: `{ "panels": [], "pages": [] }`. Parts here are never run by this version. |
 
@@ -162,6 +165,22 @@ reads it. `source` is `queue`, `time` is when the queue was last written, and `t
 - A new text on a task, a question or an answer gives no event.
 - When the last plan is removed, its `removed` event comes only once there is a plan again.
 
+## Plugin commands
+
+```json
+"needs": ["commands"],
+"commands": [{ "name": "report", "run": ["node", "report.mjs"], "help": "Prints this week's numbers" }]
+```
+
+With the plugin on, `ravenseat my-stats report --since 7d` runs `report.mjs` in the plugin's folder:
+
+- `name` is lower case letters, digits and `-`. `run` follows the same rules as the plugin's own `run`. `help` is one line.
+- The script gets the arguments in `run`, then the ones you typed, as they are. Its output and its exit code are the
+  command's. The working folder is the one you typed the command in, and there is no time limit.
+- `ravenseat --help` lists the commands under Plugins, and `ravenseat my-stats` lists the plugin's own.
+- A plugin that is off has no commands. A plugin still needs at least one event to be turned on.
+- A built-in command always wins, and never reads the plugins.
+
 ## What is refused
 
 A plugin with an error gets one line in `ravenseat plugins`, cannot be turned on, and does not hide the others:
@@ -169,7 +188,7 @@ A plugin with an error gets one line in `ravenseat plugins`, cannot be turned on
 - the file is missing or is not valid JSON, or a field is wrong
 - the script is an absolute path, is outside the plugin's folder, is missing, or is reached through a link
 - `run` holds control, format or invisible characters, such as escape codes, line breaks or text direction marks
-- another plugin already has the name
+- another plugin already has the name, or it is the name of a `ravenseat` command, such as `stats`
 
 The check is made when you list and turn on. A plugin that is already on runs from its entry in `queue.config.json`, so
 `disable` works also when the file is broken.
