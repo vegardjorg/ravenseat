@@ -1,11 +1,20 @@
 node scripts/orchestrator/queue.mjs plugins   (hooks is the same command: every line below works with both words)
      (lists the hooks set in queue.config.json and the installed plugins: title, version, events, on or off, and the
       names of required environment variables that are not set. Exit 1 when a hook or a plugin file has an error)
+node scripts/orchestrator/queue.mjs plugins add <link or folder> [--yes [--off] [--may <a,b>]]
+     (a https://github.com/ link or a folder on this machine: shows the plugin, its commit and the powers it asks for,
+      and asks once if you trust it. --yes: no question, for use without a terminal; then only the powers named with
+      --may are given. --off: add it and leave it off)
+node scripts/orchestrator/queue.mjs plugins update <name> [--yes [--may <a,b>] [--discard-edits]]
+     (shows the changed files and the diff, then asks. Keeps the powers you gave and asks only about new ones)
+node scripts/orchestrator/queue.mjs plugins remove <name> [--discard-edits]
+     (turns it off, takes its powers away and removes its folder. A copy you edited is kept unless you say so.
+      add, update, remove, enable and disable are refused from a track)
 node scripts/orchestrator/queue.mjs plugins enable <name> [--block]
      (turns on a plugin folder in .ravenseat/hooks/, or copies a sample there and turns it on. Nothing runs. --block:
-      it may stop a merge, for one that can. A power it asks for is never turned on; you add "may" yourself)
+      it may stop a merge, for one that can. A plugin you added gets the powers you gave it back, never a new one)
 node scripts/orchestrator/queue.mjs plugins disable <name>
-     (removes its entries from queue.config.json and keeps the files. enable and disable are refused from a track)
+     (removes its entries from queue.config.json and keeps the files)
 node scripts/orchestrator/queue.mjs plugins test <event> [--task <id>]
      (runs the event's hooks now with a sample payload, or a real task's, and prints exit code, time and note.
       The format: docs/queue/plugins.md. What a script gets and answers: docs/queue/user-hooks.md)

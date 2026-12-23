@@ -1,0 +1,667 @@
+// =============================================================
+// pluginFetch.test.ts: `ravenseat plugins add|update|remove` (lib/pluginFetch.js and cli/hooks.mjs, PLUGIN-FETCH-1).
+//
+// Locks: (1) before the yes only ravenseat-plugin.json is read, and the archive that is fetched is the commit that was
+// shown; (2) Add and turn on gives exactly the ticked powers, Add only gives none, and the manifest alone never gives one;
+// (3) an update shows the changed files, keeps the powers given and asks only about new ones; (4) remove turns it off and
+// keeps an edited copy; (5) an archive with a path outside the folder, a link, a device name, too many files or too much
+// data is refused and nothing is written; (6) a stop halfway leaves no half plugin and no powers.
+//
+// The network is a local stand-in (github() below): it answers from an object, and any other address throws. No child
+// process and no real network.
+// =============================================================
+import { describe, it, expect, afterAll } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import { hooksMain } from '../../../../plugin/scripts/orchestrator/cli/hooks.mjs';
+
+/* eslint-disable @typescript-eslint/no-require-imports */
+const LIB = '../../../../plugin/scripts/orchestrator/lib';
+const PF = require(`${LIB}/pluginFetch.js`);
+const UH = require(`${LIB}/userHooks.js`);
+
+type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
+const temps: string[] = [];
+afterAll(() => {
+  for (const d of temps) fs.rmSync(d, { recursive: true, force: true });
+});
+
+const SHA1 = '1'.repeat(40);
+const SHA2 = '2'.repeat(40);
+const LINK = 'https://github.com/acme/slack-merged';
+const NAME = 'slack-merged';
+const MANIFEST = 'ravenseat-plugin.json';
+const base = { format: 1, name: NAME, version: '1.0.0', title: 'Slack message on merge', author: 'Acme', run: ['node', 'index.mjs'], events: ['after.merge'] };
+const json = (v: Any) => JSON.stringify(v, null, 2);
+const treeOf = (manifest: Any, more: Any = {}) => ({ [MANIFEST]: json(manifest), 'index.mjs': '// one\n', ...more });
+
+function tempDir(name: string) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `rs-fetch-${name}-`)));
+  temps.push(dir);
+  return dir;
+}
+function project(config: Any = { baseBranch: 'main' }) {
+  const root = tempDir('project');
+  const configFile = path.join(root, 'queue.config.json');
+  fs.writeFileSync(configFile, json(config));
+  return { root, configFile };
+}
+const readConfig = (p: Any) => JSON.parse(fs.readFileSync(p.configFile, 'utf8'));
+const pluginDir = (p: Any, name = NAME) => path.join(p.root, '.ravenseat', 'hooks', name);
+/** Every file under the project except the config, as relative paths. */
+function written(p: Any) {
+  const all = fs.existsSync(path.join(p.root, '.ravenseat')) ? (fs.readdirSync(path.join(p.root, '.ravenseat'), { recursive: true }) as string[]) : [];
+  return all.filter((f) => fs.statSync(path.join(p.root, '.ravenseat', f)).isFile()).map((f) => f.split(path.sep).join('/'));
+}
+
+// ---- A tar.gz as `git archive` writes it -----------------------------------------------------------------------------
+
+function tarEntry(name: string, data: Buffer, type = '0', link = '') {
+  const h = Buffer.alloc(512);
+  h.write(name, 0, 100);
+  h.write('0000644\0', 100);
+  h.write('0000000\0', 108);
+  h.write('0000000\0', 116);
+  h.write(`${data.length.toString(8).padStart(11, '0')}\0`, 124);
+  h.write('00000000000\0', 136);
+  h.write(type, 156);
+  h.write(link, 157, 100);
+  h.write('ustar\0' + '00', 257);
+  h.write('        ', 148);
+  h.write(`${h.reduce((a, b) => a + b, 0).toString(8).padStart(6, '0')}\0 `, 148);
+  return Buffer.concat([h, data, Buffer.alloc((512 - (data.length % 512)) % 512)]);
+}
+function pax(key: string, value: string, type: 'g' | 'x') {
+  const rest = ` ${key}=${value}\n`;
+  let n = rest.length + 2;
+  while (String(n).length + Buffer.byteLength(rest) !== n) n = String(n).length + Buffer.byteLength(rest);
+  return tarEntry('pax_header', Buffer.from(`${n}${rest}`), type);
+}
+/** files: relative path to text; extra: raw entries after them. */
+function archive(sha: string, files: Record<string, string>, extra: Buffer[] = [], top = `slack-merged-${sha}`) {
+  const rows = Object.entries(files).map(([rel, text]) => {
+    const name = `${top}/${rel}`;
+    const e = tarEntry(name.slice(0, 99), Buffer.from(text));
+    return name.length > 99 ? Buffer.concat([pax('path', name, 'x'), e]) : e;
+  });
+  return zlib.gzipSync(Buffer.concat([pax('comment', sha, 'g'), tarEntry(`${top}/`, Buffer.alloc(0), '5'), ...rows, ...extra, Buffer.alloc(1024)]));
+}
+
+/** The stand-in: refs (name to sha) and trees (sha to files); swap: an archive or a manifest that is not the tree's. */
+function github({ refs, trees, archives = {}, repo = 'acme/slack-merged' }: Any) {
+  const calls: { url: string; init: Any }[] = [];
+  const fetchImpl = async (url: string, init: Any) => {
+    calls.push({ url, init });
+    const api = `https://api.github.com/repos/${repo}/commits/`;
+    const raw = `https://raw.githubusercontent.com/${repo}/`;
+    const tgz = `https://codeload.github.com/${repo}/tar.gz/`;
+    if (url.startsWith(api)) {
+      const sha = refs[decodeURIComponent(url.slice(api.length))];
+      return sha ? new Response(sha) : new Response('{}', { status: 404 });
+    }
+    if (url.startsWith(raw)) {
+      const [sha, ...rest] = url.slice(raw.length).split('/');
+      const text = trees[sha]?.[rest.join('/')];
+      return text === undefined ? new Response('404', { status: 404 }) : new Response(text);
+    }
+    if (url.startsWith(tgz)) {
+      const sha = url.slice(tgz.length);
+      return new Response(archives[sha] ?? archive(sha, trees[sha]));
+    }
+    if (/^https:\/\/(api|raw|codeload)\./.test(url)) return new Response('{}', { status: 404 });
+    throw new Error(`not in the stand-in: ${url}`);
+  };
+  return { fetchImpl, calls, urls: () => calls.map((c) => c.url) };
+}
+const oneCommit = (manifest: Any = base, more: Any = {}) => github({ refs: { HEAD: SHA1, main: SHA1 }, trees: { [SHA1]: treeOf(manifest, more) } });
+
+/** The command as the terminal runs it; answers: what the user types, in order (none: there is no terminal). */
+async function cli(p: Any, args: string[], gh: Any, answers: string[] | null = null, more: Any = {}) {
+  const lines: string[] = [];
+  const asked: string[] = [];
+  const left = [...(answers ?? [])];
+  const ask = async (q: string) => {
+    asked.push(q);
+    if (!left.length) throw new Error(`no answer for: ${q}`);
+    return left.shift();
+  };
+  const code = await hooksMain(args, { cfg: readConfig(p), ...p, out: (l: string) => lines.push(l), env: {}, trackHere: null, ask, interactive: answers !== null, cwd: p.root, io: { fetchImpl: gh?.fetchImpl ?? noNetwork }, ...more });
+  return { code, lines, asked, left, text: lines.join('\n') };
+}
+const noNetwork = async () => {
+  throw new TypeError('fetch failed');
+};
+
+describe('add: look first, then the exact commit (acceptance 1)', () => {
+  it('reads only the manifest before the yes, shows source and commit, and fetches that commit', async () => {
+    const p = project();
+    const gh = oneCommit({ ...base, env: [{ name: 'SLACK_WEBHOOK_URL', required: true, help: 'a webhook' }], wants: [{ power: 'approve', why: 'to pass small tasks' }] });
+    let before: string[] = [];
+    const r = await cli(p, ['add', LINK], gh, null, {
+      interactive: true,
+      ask: async (q: string) => {
+        if (/trust/.test(q)) before = [...gh.urls(), ...written(p)];
+        return /trust/.test(q) ? 'a' : '';
+      },
+    });
+    expect(r.code).toBe(0);
+    expect(before).toEqual([`https://api.github.com/repos/acme/slack-merged/commits/HEAD`, `https://raw.githubusercontent.com/acme/slack-merged/${SHA1}/${MANIFEST}`]);
+    expect(gh.urls().slice(2)).toEqual([`https://codeload.github.com/acme/slack-merged/tar.gz/${SHA1}`]);
+    for (const part of [`Source: ${LINK}`, `Commit: ${SHA1}`, 'Slack message on merge', 'Acme', 'after.merge', 'SLACK_WEBHOOK_URL', 'to pass small tasks', 'runs with your rights']) expect(r.text).toContain(part);
+    expect(readConfig(p).plugins[NAME]).toMatchObject({ on: true, may: ['approve'], source: LINK, commit: SHA1 });
+    expect(written(p).sort()).toEqual([`hooks/${NAME}/index.mjs`, `hooks/${NAME}/${MANIFEST}`]);
+  });
+
+  it('the requests hold no token and nothing about the project or the user', async () => {
+    const p = project({ baseBranch: 'main', projectName: 'secret-project' });
+    const gh = oneCommit();
+    await cli(p, ['add', LINK, '--yes'], gh);
+    expect(gh.calls).toHaveLength(3);
+    for (const c of gh.calls) {
+      expect(Object.keys(c.init.headers).sort()).toEqual(['accept', 'user-agent']);
+      expect(c.init.headers['user-agent']).toBe('ravenseat');
+      expect(c.init).toMatchObject({ redirect: 'manual' });
+      expect(JSON.stringify([c.url, c.init.headers])).not.toMatch(/secret-project|authorization|token/i);
+    }
+  });
+
+  it('a manifest in the fetched commit that is not the one shown is refused', async () => {
+    const p = project();
+    const gh = github({ refs: { HEAD: SHA1 }, trees: { [SHA1]: treeOf(base) }, archives: { [SHA1]: archive(SHA1, treeOf({ ...base, wants: ['push'] })) } });
+    const r = await cli(p, ['add', LINK, '--yes'], gh);
+    expect(r.code).toBe(1);
+    expect(r.text).toMatch(/not the one that was shown/);
+    expect(written(p)).toEqual([]);
+    expect(readConfig(p)).toEqual({ baseBranch: 'main' });
+  });
+
+  it('an archive of another commit is refused', async () => {
+    const p = project();
+    const gh = github({ refs: { HEAD: SHA1 }, trees: { [SHA1]: treeOf(base) }, archives: { [SHA1]: archive(SHA2, treeOf(base)) } });
+    const r = await cli(p, ['add', LINK, '--yes'], gh);
+    expect(r).toMatchObject({ code: 1 });
+    expect(r.text).toMatch(/not commit 1111/);
+    expect(written(p)).toEqual([]);
+  });
+
+  it('a link to a folder on a branch with a slash takes only that folder', async () => {
+    const p = project();
+    const trees = { [SHA1]: { 'README.md': 'x', ...Object.fromEntries(Object.entries(treeOf(base)).map(([k, v]) => [`plugins/slack/${k}`, v])) } };
+    const gh = github({ refs: { 'feat/x': SHA1 }, trees });
+    const r = await cli(p, ['add', `${LINK}/tree/feat/x/plugins/slack?tab=readme#top`, '--yes'], gh);
+    expect(r.text).toContain(SHA1);
+    expect(r.code).toBe(0);
+    expect(written(p).sort()).toEqual([`hooks/${NAME}/index.mjs`, `hooks/${NAME}/${MANIFEST}`]);
+    expect(readConfig(p).plugins[NAME].source).toBe(`${LINK}/tree/feat/x/plugins/slack`);
+  });
+
+  it('only https github.com is accepted, without a user name or port', async () => {
+    const p = project();
+    const bad = ['http://github.com/a/b', 'https://gitlab.com/a/b', 'https://github.com.evil.example/a/b', 'https://me:pw@github.com/a/b', 'https://github.com:8443/a/b', 'git@github.com:a/b.git', 'ssh://github.com/a/b', 'https://github.com/a', 'https://github.com/a/b/issues/1', 'https://github.com/a/b/tree/main/%2e%2e%2fx'];
+    for (const link of bad) {
+      const gh = oneCommit();
+      const r = await cli(p, ['add', link, '--yes'], gh);
+      expect(r.code, link).toBe(1);
+      expect(gh.calls, link).toEqual([]);
+      expect(r.text, link).not.toContain('me:pw');
+    }
+    expect(written(p)).toEqual([]);
+  });
+});
+
+describe('add: powers come only from the yes (acceptance 2 and 3)', () => {
+  const wants = ['approve', { power: 'push', why: 'to publish' }, 'push-force', 'push-override', 'all', 'fly'];
+
+  it('Add and turn on gives exactly the ticked powers', async () => {
+    const p = project();
+    const r = await cli(p, ['add', LINK], oneCommit({ ...base, events: ['after.merge', 'before.merge'], wants }), ['1', 'a']);
+    expect(r.code).toBe(0);
+    const cfg = readConfig(p);
+    expect(cfg.plugins[NAME].may).toEqual(['push']);
+    for (const ev of ['after.merge', 'before.merge']) expect(cfg.hooks[ev]).toEqual([{ plugin: NAME, cmd: ['node', `.ravenseat/hooks/${NAME}/index.mjs`], required: false, may: ['push'] }]);
+    const { hooks, errors } = UH.readHooks(cfg);
+    expect(errors).toEqual([]);
+    expect(hooks['after.merge'][0].may).toEqual(['push']);
+  });
+
+  it('Add only leaves it off with no power, and a later enable gives none', async () => {
+    const p = project();
+    const r = await cli(p, ['add', LINK], oneCommit({ ...base, wants }), ['', 'o']);
+    expect(r.code).toBe(0);
+    expect(readConfig(p)).toMatchObject({ plugins: { [NAME]: { on: false, may: [], source: LINK, commit: SHA1 } } });
+    expect(readConfig(p).hooks).toBeUndefined();
+    expect((await cli(p, ['enable', NAME], null)).code).toBe(0);
+    expect(readConfig(p).hooks['after.merge'][0].may).toBeUndefined();
+    expect(readConfig(p).plugins[NAME]).toMatchObject({ on: true, may: [] });
+  });
+
+  it('push-force has its own line, each strong power says what cannot be undone, and an unknown word is shown and not given', async () => {
+    const p = project();
+    const r = await cli(p, ['add', LINK], oneCommit({ ...base, wants }), ['', '']);
+    const line = (w: string) => r.lines.filter((l) => new RegExp(`\\] (\\d+\\. )?${w}:`).test(l));
+    for (const w of ['push-force', 'push-override', 'all']) {
+      expect(line(w), w).toHaveLength(1);
+      expect(line(w)[0], w).toMatch(/cannot be (undone|taken back)|lost for good/);
+      expect(line(w)[0], w).toMatch(/needs a newer Ravenseat, not given/);
+    }
+    expect(line('all')[0]).toContain('except push-force');
+    expect(r.text).toMatch(/fly.*needs a newer Ravenseat, not given/);
+    expect(r.text).toContain('Nothing was added');
+    expect(r.code).toBe(0);
+    expect(written(p)).toEqual([]);
+    expect(readConfig(p).plugins).toBeUndefined();
+  });
+
+  it('without a terminal: --yes is needed, and only the powers named with --may are given', async () => {
+    const p = project();
+    const gh = oneCommit({ ...base, wants, may: ['push'] });
+    const no = await cli(p, ['add', LINK], gh);
+    expect(no.code).toBe(2);
+    expect(no.text).toMatch(/--yes/);
+    expect(written(p)).toEqual([]);
+    for (const [may, why] of [['push-force', /cannot give push-force/], ['answer', /does not ask for answer/], ['fly', /cannot give fly/]] as const) {
+      const r = await cli(p, ['add', LINK, '--yes', '--may', may], gh);
+      expect(r.code, may).toBe(1);
+      expect(r.text, may).toMatch(why);
+      expect(readConfig(p).plugins, may).toBeUndefined();
+      expect(written(p), may).toEqual([]);
+    }
+    const r = await cli(p, ['add', LINK, '--yes'], gh);
+    expect(r.code).toBe(0);
+    expect(readConfig(p).plugins[NAME].may).toEqual([]);
+    expect(readConfig(p).hooks['after.merge'][0].may).toBeUndefined();
+    expect((await cli(p, ['add', LINK, '--may', 'approve'], gh)).code).toBe(2);
+  });
+
+  it('an old entry with powers for the same folder stops the add, so it cannot lend them to the new plugin', async () => {
+    const hooks = { 'after.merge': [{ cmd: ['node', `.ravenseat/hooks/${NAME}/index.mjs`], may: ['push'] }] };
+    const p = project({ hooks });
+    const r = await cli(p, ['add', LINK, '--yes', '--off'], oneCommit());
+    expect(r.code).toBe(1);
+    expect(r.text).toMatch(/plugins disable slack-merged/);
+    expect(written(p)).toEqual([]);
+    expect(readConfig(p)).toEqual({ hooks });
+  });
+
+  it('an answer that is no number in the list adds nothing', async () => {
+    const p = project();
+    const r = await cli(p, ['add', LINK], oneCommit({ ...base, wants }), ['7']);
+    expect(r.text).toContain('Nothing was added');
+    expect(readConfig(p).plugins).toBeUndefined();
+  });
+
+  it('a plugin this version cannot run can only be added, not turned on', async () => {
+    const p = project();
+    const gh = oneCommit({ ...base, needs: ['pages'] });
+    expect((await cli(p, ['add', LINK, '--yes'], gh)).text).toMatch(/needs a newer Ravenseat/);
+    expect(readConfig(p).plugins).toBeUndefined();
+    expect((await cli(p, ['add', LINK, '--yes', '--off'], gh)).code).toBe(0);
+    expect(readConfig(p).plugins[NAME].on).toBe(false);
+  });
+});
+
+describe('add from a folder', () => {
+  function folder(manifest: Any = base) {
+    const dir = tempDir('src');
+    for (const [rel, text] of Object.entries(treeOf(manifest, { 'lib/a.mjs': 'a\n', '.git/config': '[core]\n' }))) {
+      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel), text as string);
+    }
+    return dir;
+  }
+
+  it('copies the files without .git, uses no network, and stores the folder as the source', async () => {
+    const p = project();
+    const dir = folder();
+    const r = await cli(p, ['add', dir, '--yes'], null);
+    expect(r.code).toBe(0);
+    expect(written(p).sort()).toEqual([`hooks/${NAME}/index.mjs`, `hooks/${NAME}/lib/a.mjs`, `hooks/${NAME}/${MANIFEST}`]);
+    const { source, commit } = readConfig(p).plugins[NAME];
+    expect(path.resolve(p.root, source)).toBe(dir);
+    expect(commit).toBeNull();
+  });
+
+  it('an update of a folder plugin sees an edited source, and is up to date without one', async () => {
+    const p = project();
+    const dir = folder();
+    await cli(p, ['add', dir, '--yes'], null);
+    expect((await cli(p, ['update', NAME], null)).text).toMatch(/up to date/);
+    fs.writeFileSync(path.join(dir, 'index.mjs'), '// two\n');
+    expect((await cli(p, ['update', NAME, '--yes'], null)).code).toBe(0);
+    expect(fs.readFileSync(path.join(pluginDir(p), 'index.mjs'), 'utf8')).toBe('// two\n');
+  });
+
+  it('a link in the folder is refused and nothing is written', async () => {
+    const p = project();
+    const dir = folder();
+    fs.symlinkSync(tempDir('outside'), path.join(dir, 'out'), 'junction');
+    const r = await cli(p, ['add', dir, '--yes'], null);
+    expect(r).toMatchObject({ code: 1 });
+    expect(r.text).toMatch(/out is a link/);
+    expect(written(p)).toEqual([]);
+  });
+
+  it('a folder that is missing, has no manifest, or is the installed plugin itself gives one plain line', async () => {
+    const p = project();
+    expect((await cli(p, ['add', path.join(p.root, 'nope'), '--yes'], null)).text).toMatch(/no folder/i);
+    expect((await cli(p, ['add', tempDir('empty'), '--yes'], null)).text).toMatch(/has no ravenseat-plugin\.json/);
+    fs.mkdirSync(pluginDir(p), { recursive: true });
+    for (const [rel, text] of Object.entries(treeOf(base))) fs.writeFileSync(path.join(pluginDir(p), rel), text as string);
+    expect((await cli(p, ['add', pluginDir(p), '--yes'], null)).text).toMatch(/plugins enable/);
+  });
+});
+
+describe('failure paths of a fetch: one plain line, nothing written (acceptance 5)', () => {
+  const adds = async (gh: Any, more: Any = {}) => {
+    const p = project();
+    const r = await cli(p, ['add', LINK, '--yes'], gh, null, more);
+    expect(r.code).toBe(1);
+    expect(written(p)).toEqual([]);
+    expect(readConfig(p)).toEqual({ baseBranch: 'main' });
+    return r.lines.at(-1) as string;
+  };
+  const withExtra = (...extra: Buffer[]) => github({ refs: { HEAD: SHA1 }, trees: { [SHA1]: treeOf(base) }, archives: { [SHA1]: archive(SHA1, treeOf(base), extra) } });
+  const top = `slack-merged-${SHA1}`;
+  const up = ['.', '.'].join('');
+  const file = (name: string, type = '0', link = '') => tarEntry(name, Buffer.from(type === '0' ? 'x' : ''), type, link);
+
+  it('no network, an unknown repository, a moved one and the request limit', async () => {
+    expect(await adds({ fetchImpl: noNetwork })).toMatch(/Could not reach GitHub/);
+    expect(await adds(github({ refs: {}, trees: {} }))).toMatch(/no public repository.*local folder/i);
+    expect(await adds({ fetchImpl: async () => new Response(null, { status: 301 }) })).toMatch(/moved/);
+    expect(await adds({ fetchImpl: async () => new Response('', { status: 403 }) })).toMatch(/limit/);
+    expect(await adds({ fetchImpl: async () => new Response('', { status: 500 }) })).toMatch(/500/);
+  });
+
+  it('no manifest in the repository says what is missing', async () => {
+    expect(await adds(github({ refs: { HEAD: SHA1 }, trees: { [SHA1]: { 'README.md': 'x' } } }))).toMatch(/has no ravenseat-plugin\.json/);
+    expect(await adds(github({ refs: { HEAD: SHA1 }, trees: { [SHA1]: { [MANIFEST]: '{' } } }))).toMatch(/not valid JSON/);
+    expect(await adds(oneCommit({ ...base, run: ['node', 'gone.mjs'] }))).toMatch(/gone\.mjs is missing/);
+    expect(await adds(oneCommit({ ...base, name: 'diff-hygiene' }))).toMatch(/sample/);
+    expect(await adds(oneCommit({ ...base, name: 'nul' }))).toMatch(/device name/);
+  });
+
+  it.each([
+    ['a step up', `${top}/${up}/${up}/evil.mjs`, /outside/],
+    ['a step up in the middle', `${top}/a/${up}/${up}/${up}/evil.mjs`, /outside/],
+    ['an absolute path', '/evil.mjs', /outside/],
+    ['a drive', 'C:/evil.mjs', /outside/],
+    ['a backslash', `${top}/a\\${up}\\evil.mjs`, /outside/],
+    ['a second top folder', 'other/evil.mjs', /outside/],
+    ['a stream name', `${top}/index.mjs:evil`, /not safe/],
+    ['a trailing dot', `${top}/evil.mjs.`, /not safe/],
+    ['a device name', `${top}/NUL.txt`, /device name/],
+    ['a device name in a folder', `${top}/lib/com1`, /device name/],
+    ['a git folder', `${top}/.GIT/hooks/post-checkout`, /git folder/],
+    ['the same name in other case', `${top}/INDEX.mjs`, /twice/],
+  ])('%s is refused', async (_what, name, why) => {
+    expect(await adds(withExtra(file(name)))).toMatch(why);
+  });
+
+  it('a long path from a pax header is checked too', async () => {
+    expect(await adds(withExtra(pax('path', `${top}/${up}/${up}/evil.mjs`, 'x'), file(`${top}/fine.mjs`)))).toMatch(/outside/);
+  });
+
+  it('a symbolic link, a hard link, a device and an unknown kind are refused', async () => {
+    expect(await adds(withExtra(file(`${top}/l`, '2', `${up}/${up}/x`)))).toMatch(/is a link/);
+    expect(await adds(withExtra(file(`${top}/l`, '1', 'index.mjs')))).toMatch(/is a link/);
+    expect(await adds(withExtra(file(`${top}/d`, '3')))).toMatch(/not a plain file/);
+    expect(await adds(withExtra(file(`${top}/d`, 'S')))).toMatch(/not a plain file/);
+  });
+
+  it('too many files or too much data is refused with the limit', async () => {
+    const lim = (limits: Any) => ({ io: { fetchImpl: oneCommit(base, { 'big.txt': 'x'.repeat(5000) }).fetchImpl, limits } });
+    expect(await adds(null, lim({ files: 2 }))).toMatch(/more than 2 files/);
+    expect(await adds(null, lim({ pluginBytes: 2048 }))).toMatch(/more than 2 KB/);
+    expect(await adds(null, lim({ archiveBytes: 50 }))).toMatch(/more than 50 bytes/);
+    expect(await adds(null, lim({ unpackedBytes: 4096 }))).toMatch(/more than 4 KB/);
+    expect(await adds(null, lim({ manifestBytes: 20 }))).toMatch(/more than 20 bytes/);
+  });
+
+  it('a broken archive is refused', async () => {
+    const whole = zlib.gunzipSync(archive(SHA1, treeOf(base)));
+    const bent = Buffer.from(whole);
+    bent[1024 + 5] ^= 1;
+    for (const bytes of [Buffer.from('no gzip'), zlib.gzipSync(whole.subarray(0, whole.length - 1024)), zlib.gzipSync(bent)])
+      expect(await adds(github({ refs: { HEAD: SHA1 }, trees: { [SHA1]: treeOf(base) }, archives: { [SHA1]: bytes } }))).toMatch(/could not be read/);
+  });
+
+  it('a long file name inside the folder still works', async () => {
+    const p = project();
+    const long = `lib/${'d'.repeat(60)}/${'f'.repeat(60)}.mjs`;
+    expect((await cli(p, ['add', LINK, '--yes'], oneCommit(base, { [long]: 'x' }))).code).toBe(0);
+    expect(written(p)).toContain(`hooks/${NAME}/${long}`);
+  });
+
+  it('a .ravenseat that is a link is refused, so nothing lands outside the project', async () => {
+    const p = project();
+    const outside = tempDir('outside');
+    fs.symlinkSync(outside, path.join(p.root, '.ravenseat'), 'junction');
+    const r = await cli(p, ['add', LINK, '--yes'], oneCommit());
+    expect(r).toMatchObject({ code: 1 });
+    expect(r.text).toMatch(/link/);
+    expect(fs.readdirSync(outside)).toEqual([]);
+  });
+});
+
+describe('a stop halfway leaves no half plugin and no powers', () => {
+  const wants = ['push'];
+
+  it('a write that fails in the folder leaves nothing', async () => {
+    const p = project();
+    let n = 0;
+    const fsImpl = { ...fs, writeFileSync: (...a: Any[]) => {
+      n += 1;
+      if (n === 2) throw new Error('disk full');
+      return (fs.writeFileSync as Any)(...a);
+    } };
+    const r = await cli(p, ['add', LINK, '--yes', '--may', 'push'], oneCommit({ ...base, wants }), null, { io: { fetchImpl: oneCommit({ ...base, wants }).fetchImpl, fsImpl } });
+    expect(r.code).toBe(1);
+    expect(r.text).toMatch(/disk full/);
+    expect(written(p)).toEqual([]);
+    expect(readConfig(p)).toEqual({ baseBranch: 'main' });
+  });
+
+  it('a config write that fails takes the folder away again', async () => {
+    const p = project();
+    const write = () => {
+      throw new Error('config is locked');
+    };
+    const r = await cli(p, ['add', LINK, '--yes', '--may', 'push'], null, null, { io: { fetchImpl: oneCommit({ ...base, wants }).fetchImpl, write } });
+    expect(r).toMatchObject({ code: 1 });
+    expect(written(p)).toEqual([]);
+    expect(readConfig(p)).toEqual({ baseBranch: 'main' });
+  });
+
+  it('a kill before the config write leaves it off, and the same add then finishes', async () => {
+    const p = project();
+    fs.mkdirSync(pluginDir(p), { recursive: true });
+    for (const [rel, text] of Object.entries(treeOf({ ...base, wants }))) fs.writeFileSync(path.join(pluginDir(p), rel), text as string);
+    const left = path.join(p.root, '.ravenseat', 'hooks', `.${NAME}.new-abc.tmp`);
+    fs.mkdirSync(left);
+    expect(UH.readHooks(readConfig(p)).hooks).toEqual({});
+    const r = await cli(p, ['add', LINK, '--yes', '--may', 'push'], oneCommit({ ...base, wants }));
+    expect(r.code).toBe(0);
+    expect(readConfig(p).hooks['after.merge'][0].may).toEqual(['push']);
+    expect(fs.existsSync(left)).toBe(false);
+  });
+
+  it('another folder with the same name is never overwritten', async () => {
+    const p = project();
+    fs.mkdirSync(pluginDir(p), { recursive: true });
+    fs.writeFileSync(path.join(pluginDir(p), 'mine.mjs'), 'mine\n');
+    const r = await cli(p, ['add', LINK, '--yes'], oneCommit());
+    expect(r).toMatchObject({ code: 1 });
+    expect(r.text).toMatch(/already there/);
+    expect(written(p)).toEqual([`hooks/${NAME}/mine.mjs`]);
+  });
+
+  it('an update that fails puts the old version back with its old powers', async () => {
+    const p = project();
+    await cli(p, ['add', LINK, '--yes'], oneCommit());
+    const before = fs.readFileSync(p.configFile, 'utf8');
+    const gh = github({ refs: { HEAD: SHA2 }, trees: { [SHA2]: { ...treeOf({ ...base, wants }), 'index.mjs': '// two\n' } } });
+    const write = () => {
+      throw new Error('config is locked');
+    };
+    const r = await cli(p, ['update', NAME, '--yes', '--may', 'push'], null, null, { io: { fetchImpl: gh.fetchImpl, write } });
+    expect(r).toMatchObject({ code: 1 });
+    expect(fs.readFileSync(path.join(pluginDir(p), 'index.mjs'), 'utf8')).toBe('// one\n');
+    expect(fs.readFileSync(p.configFile, 'utf8')).toBe(before);
+    expect(fs.readdirSync(path.join(p.root, '.ravenseat', 'hooks'))).toEqual([NAME]);
+  });
+
+  it('an update killed between the two renames is put back by the next command', async () => {
+    const p = project();
+    await cli(p, ['add', LINK, '--yes'], oneCommit());
+    fs.renameSync(pluginDir(p), path.join(p.root, '.ravenseat', 'hooks', `.${NAME}.old-abc.tmp`));
+    const r = await cli(p, ['update', NAME], oneCommit());
+    expect(r.text).toMatch(/up to date/);
+    expect(written(p).sort()).toEqual([`hooks/${NAME}/index.mjs`, `hooks/${NAME}/${MANIFEST}`]);
+  });
+});
+
+describe('update (acceptance 4)', () => {
+  const v1 = { ...base, wants: ['approve', 'push'] };
+  const v2 = { ...base, version: '2.0.0', events: ['after.merge', 'before.merge'], wants: ['approve', 'push', { power: 'answer', why: 'to reply' }, 'push-force'] };
+  const next = (manifest: Any = v2, more: Any = {}) => github({ refs: { HEAD: SHA2 }, trees: { [SHA2]: { ...treeOf(manifest), 'index.mjs': '// two\nrun();\n', ...more } } });
+
+  it('shows the files and the diff, keeps the powers given, and asks only about the new one', async () => {
+    const p = project();
+    await cli(p, ['add', LINK], oneCommit(v1, { 'old.txt': 'gone\n' }), ['2', 'a']);
+    expect(readConfig(p).plugins[NAME].may).toEqual(['approve']);
+    const r = await cli(p, ['update', NAME], next(v2, { 'new.txt': 'a\u001b[2Jb\n' }), ['', 'y']);
+    expect(r.code).toBe(0);
+    for (const l of ['changed index.mjs', 'removed old.txt', 'added new.txt', '- // one', '+ // two', '+ run();']) expect(r.text).toContain(l);
+    expect(r.text).toContain('a<U+001B>[2Jb');
+    expect(r.text).not.toContain('\u001b');
+    expect(r.lines.filter((l) => /\[x\]/.test(l))).toEqual([expect.stringMatching(/answer.*to reply/)]);
+    expect(r.text).toMatch(/push-force.*not given/);
+    const cfg = readConfig(p);
+    expect(cfg.plugins[NAME]).toMatchObject({ on: true, may: ['approve', 'answer'], commit: SHA2 });
+    for (const ev of ['after.merge', 'before.merge']) expect(cfg.hooks[ev][0].may, ev).toEqual(['approve', 'answer']);
+    expect(written(p).sort()).toEqual([`hooks/${NAME}/index.mjs`, `hooks/${NAME}/new.txt`, `hooks/${NAME}/${MANIFEST}`]);
+  });
+
+  it('with no new power it asks one question, and a no changes nothing', async () => {
+    const p = project();
+    await cli(p, ['add', LINK, '--yes', '--may', 'approve'], oneCommit(v1));
+    const before = fs.readFileSync(p.configFile, 'utf8');
+    const no = await cli(p, ['update', NAME], next({ ...v1, version: '1.1.0' }), ['n']);
+    expect(no.asked).toHaveLength(1);
+    expect(no.lines.filter((l) => /\[x\]/.test(l))).toEqual([]);
+    expect(fs.readFileSync(p.configFile, 'utf8')).toBe(before);
+    expect(fs.readFileSync(path.join(pluginDir(p), 'index.mjs'), 'utf8')).toBe('// one\n');
+  });
+
+  it('--yes alone gives no new power, and never widens what the user took from one entry', async () => {
+    const p = project();
+    await cli(p, ['add', LINK, '--yes', '--may', 'approve,push'], oneCommit(v1));
+    const cfg = readConfig(p);
+    cfg.hooks['after.merge'][0].may = ['approve'];
+    fs.writeFileSync(p.configFile, json(cfg));
+    expect((await cli(p, ['update', NAME, '--yes'], next())).code).toBe(0);
+    const now = readConfig(p);
+    expect(now.plugins[NAME].may).toEqual(['approve']);
+    expect(now.hooks['before.merge'][0].may).toEqual(['approve']);
+    await cli(p, ['disable', NAME], null);
+    expect(readConfig(p).plugins[NAME]).toMatchObject({ on: false, may: ['approve'] });
+    expect(readConfig(p).hooks).toBeUndefined();
+    await cli(p, ['enable', NAME], null);
+    expect(readConfig(p).hooks['after.merge'][0].may).toEqual(['approve']);
+  });
+
+  it('keeps --block, the time limit and an off plugin as the user set them', async () => {
+    const p = project();
+    const m = { ...base, events: ['before.merge'], canBlock: true };
+    await cli(p, ['add', LINK, '--yes'], oneCommit(m));
+    await cli(p, ['enable', NAME, '--block'], null);
+    const cfg = readConfig(p);
+    cfg.hooks['before.merge'][0].timeoutSec = 99;
+    fs.writeFileSync(p.configFile, json(cfg));
+    await cli(p, ['update', NAME, '--yes'], next({ ...m, timeoutSec: 5 }));
+    expect(readConfig(p).hooks['before.merge'][0]).toMatchObject({ cmd: ['node', `.ravenseat/hooks/${NAME}/index.mjs`, '--block'], timeoutSec: 99 });
+
+    const q = project();
+    await cli(q, ['add', LINK, '--yes', '--off'], oneCommit(m));
+    await cli(q, ['update', NAME, '--yes'], next(m));
+    expect(readConfig(q).hooks).toBeUndefined();
+    expect(readConfig(q).plugins[NAME]).toMatchObject({ on: false, commit: SHA2 });
+  });
+
+  it('an edited copy is overwritten only when the user says so', async () => {
+    const p = project();
+    await cli(p, ['add', LINK, '--yes'], oneCommit(v1));
+    fs.writeFileSync(path.join(pluginDir(p), 'index.mjs'), '// mine\n');
+    const no = await cli(p, ['update', NAME, '--yes'], next());
+    expect(no.code).toBe(1);
+    expect(no.text).toMatch(/--discard-edits/);
+    expect(fs.readFileSync(path.join(pluginDir(p), 'index.mjs'), 'utf8')).toBe('// mine\n');
+    expect((await cli(p, ['update', NAME, '--yes', '--discard-edits'], next())).code).toBe(0);
+    expect(fs.readFileSync(path.join(pluginDir(p), 'index.mjs'), 'utf8')).toContain('// two');
+  });
+
+  it('another name in the new version, no network and a plugin that was not added this way change nothing', async () => {
+    const p = project();
+    await cli(p, ['add', LINK, '--yes'], oneCommit(v1));
+    const before = fs.readFileSync(p.configFile, 'utf8');
+    expect((await cli(p, ['update', NAME, '--yes'], next({ ...v2, name: 'other' }))).text).toMatch(/now named other/);
+    expect((await cli(p, ['update', NAME, '--yes'], null)).text).toMatch(/Could not reach GitHub/);
+    expect((await cli(p, ['update', 'nope', '--yes'], null)).code).toBe(1);
+    expect(fs.readFileSync(p.configFile, 'utf8')).toBe(before);
+  });
+});
+
+describe('remove', () => {
+  const added = async () => {
+    const p = project({ hooks: { 'after.merge': [{ cmd: ['node', 'own.mjs'], may: ['push'] }] } });
+    await cli(p, ['add', LINK, '--yes', '--may', 'push'], oneCommit({ ...base, wants: ['push'] }));
+    return p;
+  };
+
+  it('turns it off, takes its powers and its folder, and leaves the user\'s own hook', async () => {
+    const p = await added();
+    const r = await cli(p, ['remove', NAME], null);
+    expect(r.code).toBe(0);
+    expect(readConfig(p)).toEqual({ hooks: { 'after.merge': [{ cmd: ['node', 'own.mjs'], may: ['push'] }] } });
+    expect(fs.readdirSync(path.join(p.root, '.ravenseat', 'hooks'))).toEqual([]);
+  });
+
+  it.each([
+    ['without a terminal it is kept', ['remove', NAME], null, true],
+    ['a no keeps it', ['remove', NAME], ['n'], true],
+    ['a yes deletes it', ['remove', NAME], ['y'], false],
+    ['--discard-edits deletes it', ['remove', NAME, '--discard-edits'], null, false],
+  ])('an edited copy: %s, and it is off with no powers either way', async (_what, args, answers, kept) => {
+    const p = await added();
+    fs.writeFileSync(path.join(pluginDir(p), 'notes.txt'), 'mine\n');
+    const r = await cli(p, args as string[], null, answers as string[] | null);
+    expect(r.code).toBe(0);
+    expect(fs.existsSync(path.join(pluginDir(p), 'notes.txt'))).toBe(kept);
+    expect(readConfig(p).plugins).toBeUndefined();
+    expect(readConfig(p).hooks['after.merge']).toHaveLength(1);
+  });
+
+  it('works when the folder is gone, and refuses an unknown name and a sample', async () => {
+    const p = await added();
+    fs.rmSync(pluginDir(p), { recursive: true });
+    expect((await cli(p, ['remove', NAME], null)).code).toBe(0);
+    expect(readConfig(p).plugins).toBeUndefined();
+    for (const name of ['nope', 'diff-hygiene', '..', 'a/b']) expect((await cli(p, ['remove', name], null)).code, name).toBe(1);
+  });
+});
+
+describe('the parts the board will call', () => {
+  it('lookUp gives the dialog\'s fields, and addPlugin refuses a power that was not asked for', async () => {
+    const p = project();
+    const gh = oneCommit({ ...base, wants: [{ power: 'approve', why: 'x' }] });
+    const o = { ...p, cwd: p.root, io: { fetchImpl: gh.fetchImpl } };
+    const l = await PF.lookUp(LINK, o);
+    expect(l).toMatchObject({ ok: true, look: { source: LINK, commit: SHA1, plugin: { name: NAME, title: base.title }, powers: [{ power: 'approve', why: 'x', known: true }], cannotTurnOn: null } });
+    expect(await PF.addPlugin(l.look, { on: true, may: ['push'] }, o)).toMatchObject({ ok: false });
+    expect(await PF.addPlugin(l.look, { on: true, may: ['approve'] }, o)).toMatchObject({ ok: true });
+    expect(await PF.lookUp(LINK, o)).toMatchObject({ ok: false, line: expect.stringMatching(/already added/) });
+  });
+});

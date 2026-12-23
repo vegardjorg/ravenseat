@@ -1,0 +1,1 @@
+Added: Add a plugin from a GitHub link or a folder with `ravenseat plugins add`: you see its commit and the powers it asks for, and answer once. `plugins update` shows the diff first, and `plugins remove` takes it away again.

@@ -1,0 +1,917 @@
+// =============================================================
+// pluginFetch.js: adds a Ravenseat plugin from a GitHub link or a folder, updates it and removes it (PLUGIN-FETCH-1,
+// owner 23.12). The user-facing reference is plugin/docs/queue/plugins.md.
+//
+// ORDER OF AN ADD: lookUp resolves the link to ONE commit and reads only its ravenseat-plugin.json; the user answers one
+// trusted-source dialog (dialogLines is its text); addPlugin fetches exactly that commit and writes it. Only the user's yes
+// gives a power: `may` is what the caller got from the dialog, and a word the plugin did not ask for, or that this version
+// cannot give (userHookPowers.js MAY_WORDS), is refused.
+//
+// FETCHING RUNS NOTHING: plain GETs to GitHub's own hosts, without a token, a cookie or a word about the project; no git,
+// no npm, no submodules. The archive is read in memory by readTar, every path in it is checked (pathProblem) before the
+// first write, and the files go into a new folder next to the plugin's, which is then renamed into place.
+//
+// WHERE THE ANSWER IS KEPT: plugins.<name> in queue.config.json: { on, may, source, commit, digest }. digest is the hash of
+// the files as they were added, so an edited copy is known without the network. What RUNS is still the entries under
+// hooks.<event>, written by hookCatalog.js; their `may` is what the hook runner reads. Entries, powers and the record go in
+// one write, after the folder is in place, so a stop at any point leaves no powers for a plugin that is not there. A
+// folder left by a stop is put back or removed by the next command (tidyUp).
+//
+// Every exported async function answers { ok: true, ... } or { ok: false, line }: one plain line, never a throw.
+// Used by: cli/hooks.mjs. Tested in tests/orchestrator/lib/__tests__/pluginFetch.test.ts (a stand-in for the network).
+// =============================================================
+'use strict';
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const zlib = require('node:zlib');
+const HC = require('./hookCatalog.js');
+const PM = require('./pluginManifest.js');
+const { MAY_WORDS } = require('./userHookPowers.js');
+const { scriptArg } = require('./userHooks.js');
+const { parseJson, renameWithRetry } = require('./stateFile.js');
+
+const SV = () => require('./settingsView.js');
+
+/** The most that is read: a plugin is a small script, and an archive holds the whole repository. */
+const LIMITS = Object.freeze({
+  manifestBytes: 64 * 1024,
+  archiveBytes: 20 * 1024 * 1024,
+  unpackedBytes: 100 * 1024 * 1024,
+  files: 500,
+  pluginBytes: 10 * 1024 * 1024,
+});
+const LOOK_TIMEOUT_MS = 20_000;
+const ARCHIVE_TIMEOUT_MS = 120_000;
+/** A branch name may hold "/", so a link's branch is tried as its first part, its first two parts, up to this many. */
+const REF_PARTS_MAX = 6;
+const SHA = /^[0-9a-f]{40}$/i;
+
+/** What each power does, in one sentence. The strong ones say what cannot be undone. */
+const POWER_TEXT = Object.freeze({
+  approve: 'passes the review hold and the merge holds of a task',
+  'grant-files': 'adds free files to a task',
+  answer: 'answers open owner questions',
+  push: 'pushes the base branch after a merge, when your push rules allow it',
+  queue: 'runs any ravenseat command, with merge and settings',
+  'push-override': 'pushes any branch or tag with no checks, not even the secret scan: a published key or private file cannot be taken back',
+  'push-force': 'force pushes and deletes remote branches: commits others have not fetched can be lost for good',
+  all: 'every power except push-force, with pushes that skip all checks: a published key or private file cannot be taken back',
+});
+
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const own = (o, k) => (isObject(o) && Object.hasOwn(o, k) ? o[k] : undefined);
+
+/** A refusal: its message is the one plain line the user gets. */
+class Refused extends Error {}
+const refuse = (line) => {
+  throw new Refused(line);
+};
+
+/** An exported step: { ok: true, ...its answer }, or { ok: false, line } on any refusal or error. */
+const step =
+  (fn) =>
+  async (...args) => {
+    try {
+      return { ok: true, ...(await fn(...args)) };
+    } catch (e) {
+      const why = e instanceof Refused ? e.message : `It could not be done (${shown(e?.message ?? e)})`;
+      return { ok: false, line: `${why.replace(/\.$/, '')}. Nothing was changed.` };
+    }
+  };
+
+// ---- Texts and names from outside --------------------------------------------------------------------------------------
+
+/** Characters that change or hide what a terminal shows (the same classes as pluginManifest.js UNSHOWN). */
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}⠀]/gu;
+
+/** A text as it is printed: a hidden character is written out as <U+202E>, so it is seen and does nothing. A tab stays. */
+function shown(text) {
+  return String(text).replace(HIDDEN, (c) => (c === '\t' ? c : `<U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}>`));
+}
+
+const sizeText = (n) => (n >= 1024 * 1024 ? `${Math.round(n / 1024 / 1024)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} bytes`);
+
+const UNSAFE = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}<>:"\\|?*]/u;
+const DEVICE = /^(con|prn|aux|nul|conin\$|conout\$|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])\s*(\.|$)/i;
+
+/** What is wrong with one file or folder name, on any system, or null. */
+function nameProblem(name) {
+  if (DEVICE.test(name)) return 'is a device name on Windows';
+  if (/^(\.git|git~\d+)$/i.test(name)) return 'is a git folder';
+  if (UNSAFE.test(name) || /[. ]$/.test(name) || name.length > 200) return 'has a name that is not safe on every system';
+  return null;
+}
+
+/** What is wrong with a relative path from outside, or null. The path uses "/"; a backslash is never a separator here. */
+function pathProblem(rel) {
+  const parts = rel.split('/');
+  if (/^[A-Za-z]:/.test(rel) || rel.split(/[\\/]/).some((p) => p === '..' || p === '.' || p === '')) return 'points outside the plugin\'s folder';
+  for (const p of parts) {
+    const problem = nameProblem(p);
+    if (problem) return problem;
+  }
+  return null;
+}
+
+// ---- The source: a GitHub link or a folder -----------------------------------------------------------------------------
+
+const ONLY_GITHUB = 'Only a link that starts with https://github.com/ works here, without a user name or a port. For anything else, use a folder on this machine';
+const LINK_SHAPE = 'Use the link to a repository, or to a branch, a tag, a commit or a folder in it (https://github.com/<owner>/<repository>/tree/<branch>/<folder>)';
+
+/** A GitHub link read: { owner, repo, rest, source }. rest: the branch, tag or commit and then the folder, as parts. */
+function parseLink(text) {
+  let u;
+  try {
+    u = new URL(text);
+  } catch {
+    refuse(ONLY_GITHUB);
+  }
+  if (u.protocol !== 'https:' || u.hostname !== 'github.com' || u.port || u.username || u.password) refuse(ONLY_GITHUB);
+  let parts;
+  try {
+    parts = u.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+  } catch {
+    refuse(LINK_SHAPE);
+  }
+  const [owner = '', name = '', kind, ...more] = parts;
+  const repo = name.replace(/\.git$/i, '');
+  if (!/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(owner) || !/^[A-Za-z0-9._-]{1,100}$/.test(repo) || /^\.+$/.test(repo)) refuse(LINK_SHAPE);
+  let rest = more;
+  if (kind === 'releases' && more[0] === 'tag') rest = more.slice(1);
+  else if (kind === 'blob' && more.at(-1) === PM.MANIFEST_FILE) rest = more.slice(0, -1);
+  else if (kind !== undefined && !['tree', 'commit'].includes(kind)) refuse(LINK_SHAPE);
+  if ((kind !== undefined && !rest.length) || rest.some((p) => pathProblem(p))) refuse(LINK_SHAPE);
+  const base = `https://github.com/${owner}/${repo}`;
+  return { owner, repo, rest, source: rest.length ? `${base}/tree/${rest.map(encodeURIComponent).join('/')}` : base };
+}
+
+/** A folder read: { folder, source }. source is relative to the project, so the config names no home folder when it can. */
+function parseFolder(text, { root, cwd }) {
+  const folder = path.resolve(cwd, text);
+  let real;
+  try {
+    real = fs.realpathSync(folder);
+  } catch {
+    refuse(`There is no folder ${shown(text)}, and it is no https://github.com/ link`);
+  }
+  if (!fs.statSync(real).isDirectory()) refuse(`${shown(text)} is not a folder`);
+  const inHooks = path.relative(realOr(path.join(root, ...PM.PLUGIN_DIR.split('/'))), real);
+  if (!inHooks.startsWith('..') && !path.isAbsolute(inHooks)) refuse(`${shown(text)} is already in ${PM.PLUGIN_DIR}: turn it on with ravenseat plugins enable <name>`);
+  const rel = path.relative(root, folder).split(path.sep).join('/');
+  return { folder: real, source: path.isAbsolute(rel) ? folder : rel.startsWith('.') ? rel : `./${rel}` };
+}
+
+const realOr = (p) => {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+};
+
+/** Which of the two a text is. A drive ("C:\x") is a folder: a scheme has two letters or more. */
+function parseSource(text, where) {
+  const t = String(text ?? '').trim();
+  if (!t) refuse('Name a GitHub link or a folder');
+  return /^[a-z][a-z0-9+.-]+:\/\//i.test(t) || /^(git@|github\.com\/)/i.test(t) ? parseLink(t) : parseFolder(t, where);
+}
+
+// ---- GitHub ------------------------------------------------------------------------------------------------------------
+
+/** One GET, cut off at `max` bytes. Answers { status, body }; the body only for a 200. */
+async function get(url, { accept, max, what, timeoutMs = LOOK_TIMEOUT_MS, fetchImpl = fetch }) {
+  try {
+    const res = await fetchImpl(url, { headers: { accept, 'user-agent': 'ravenseat' }, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
+    if (res.status !== 200) {
+      await res.body?.cancel();
+      return { status: res.status, body: Buffer.alloc(0) };
+    }
+    const chunks = [];
+    let size = 0;
+    for await (const c of res.body ?? []) {
+      size += c.length;
+      if (size > max) refuse(`${what} is more than ${sizeText(max)}, the most that is fetched`);
+      chunks.push(Buffer.from(c));
+    }
+    return { status: 200, body: Buffer.concat(chunks) };
+  } catch (e) {
+    if (e instanceof Refused) throw e;
+    return refuse('Could not reach GitHub (no network, or no answer in time)');
+  }
+}
+
+/** The line for an answer that is neither a hit nor "not found". */
+function statusLine(status, link) {
+  if (status >= 300 && status < 400) return `${link} has moved: open it in a browser and use the new link`;
+  if (status === 403 || status === 429) return 'GitHub\'s limit for requests without a login is reached: try again in an hour, or use a folder';
+  return `GitHub answered ${status}: try again later`;
+}
+
+/** The one commit a link means, and the folder in it: { commit, dir }. */
+async function resolveCommit(src, io) {
+  const counts = src.rest.length ? src.rest.map((_, i) => i + 1).slice(0, REF_PARTS_MAX) : [0];
+  for (const n of counts) {
+    const ref = n ? src.rest.slice(0, n) : ['HEAD'];
+    const dir = src.rest.slice(n).join('/');
+    if (n === 1 && SHA.test(ref[0])) return { commit: ref[0].toLowerCase(), dir };
+    const url = `https://api.github.com/repos/${src.owner}/${src.repo}/commits/${ref.map(encodeURIComponent).join('/')}`;
+    const r = await get(url, { accept: 'application/vnd.github.sha', max: 4096, what: 'The answer from GitHub', fetchImpl: io.fetchImpl });
+    const sha = r.body.toString('utf8').trim();
+    if (r.status === 200 && SHA.test(sha)) return { commit: sha.toLowerCase(), dir };
+    if (r.status === 200) refuse('GitHub did not answer with a commit: try again later');
+    if (![404, 409, 422].includes(r.status)) refuse(statusLine(r.status, src.source));
+  }
+  return refuse(`GitHub shows no public repository, branch or commit at ${src.source}. A private repository goes through a local folder: clone it, then ravenseat plugins add <folder>`);
+}
+
+// ---- The archive -------------------------------------------------------------------------------------------------------
+
+const broken = () => refuse('The archive from GitHub could not be read');
+
+/** An octal number field of a tar header. */
+function octal(h, at, length) {
+  const t = h.toString('latin1', at, at + length).replace(/[\0 ]+$/, '').trim();
+  return /^[0-7]+$/.test(t) ? parseInt(t, 8) : broken();
+}
+
+const utf8 = (bytes) => {
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return broken();
+  }
+};
+
+/** The records of a pax header: { key: value }. */
+function paxRecords(data) {
+  const out = {};
+  let at = 0;
+  while (at < data.length) {
+    const space = data.indexOf(32, at);
+    const digits = space < 0 ? '' : data.toString('latin1', at, space);
+    const end = at + Number(digits);
+    if (!/^[1-9]\d*$/.test(digits) || end > data.length || end <= space || data[end - 1] !== 10) broken();
+    const text = utf8(data.subarray(space + 1, end - 1));
+    const eq = text.indexOf('=');
+    if (eq < 1) broken();
+    out[text.slice(0, eq)] = text.slice(eq + 1);
+    at = end;
+  }
+  return out;
+}
+
+/**
+ * A tar as `git archive` writes it (ustar with pax headers), read in memory: { commit, entries: [{ name, type, data }] }.
+ * commit is the one git wrote in the global header. Anything it does not know, or a wrong checksum, is a refusal.
+ */
+function readTar(buf) {
+  const entries = [];
+  let commit = null;
+  let longName = null;
+  let at = 0;
+  for (;;) {
+    if (at + 512 > buf.length) broken(); // no end mark: the archive was cut
+    const h = buf.subarray(at, at + 512);
+    if (h.every((b) => b === 0)) return { commit, entries };
+    let sum = 8 * 32; // the checksum field counts as spaces
+    for (let i = 0; i < 512; i += 1) if (i < 148 || i >= 156) sum += h[i];
+    if (octal(h, 148, 8) !== sum) broken();
+    const size = octal(h, 124, 12);
+    const data = buf.subarray(at + 512, at + 512 + size);
+    if (data.length !== size) broken();
+    at += 512 + Math.ceil(size / 512) * 512;
+    const type = h[156] === 0 ? '0' : String.fromCharCode(h[156]);
+    if (type === 'g' || type === 'x') {
+      const pax = paxRecords(data);
+      if (Object.keys(pax).some((k) => k === 'size' || k.startsWith('GNU.') || (type === 'g' && k !== 'comment'))) broken();
+      if (type === 'g') commit = pax.comment ?? commit;
+      else longName = pax.path ?? null;
+      continue;
+    }
+    const field = (from, length) => {
+      const f = h.subarray(from, from + length);
+      const end = f.indexOf(0);
+      return utf8(end < 0 ? f : f.subarray(0, end));
+    };
+    const prefix = h.toString('latin1', 257, 263) === 'ustar\0' ? field(345, 155) : '';
+    entries.push({ name: longName ?? (prefix ? `${prefix}/${field(0, 100)}` : field(0, 100)), type, data });
+    longName = null;
+  }
+}
+
+/** The plugin's files from the archive of one commit: [{ rel, data }]. Every entry of the archive is checked first. */
+function filesFromArchive(gz, { commit, dir }, limits) {
+  let tar;
+  try {
+    tar = zlib.gunzipSync(gz, { maxOutputLength: limits.unpackedBytes });
+  } catch (e) {
+    if (e?.code === 'ERR_BUFFER_TOO_LARGE') refuse(`The repository is more than ${sizeText(limits.unpackedBytes)} unpacked, the most that is read`);
+    broken();
+  }
+  const read = readTar(tar);
+  if (read.commit !== commit) refuse(`The archive GitHub sent is not commit ${commit}`);
+  const files = [];
+  let top = null;
+  for (const e of read.entries) {
+    const name = e.type === '5' ? e.name.replace(/\/$/, '') : e.name;
+    const say = (why) => refuse(`${shown(name)} in the repository ${why}, so the plugin is refused`);
+    const problem = pathProblem(name);
+    if (problem) say(problem);
+    if (e.type === '1' || e.type === '2') say('is a link');
+    if (e.type !== '0' && e.type !== '5') say('is not a plain file');
+    const [first, ...rest] = name.split('/');
+    top ??= first;
+    if (first !== top || (e.type === '0' && !rest.length)) say('points outside the plugin\'s folder');
+    const inRepo = rest.join('/');
+    if (e.type === '5' || (dir && !inRepo.startsWith(`${dir}/`))) continue;
+    files.push({ rel: dir ? inRepo.slice(dir.length + 1) : inRepo, data: e.data });
+  }
+  return files;
+}
+
+// ---- A folder's files --------------------------------------------------------------------------------------------------
+
+/**
+ * Every file under a folder: [{ rel, data }]. A link, a special file or an unsafe name is a refusal. skipGit leaves out a
+ * .git folder at the top (a source folder is often a clone); without it, one is a refusal.
+ */
+function filesFromFolder(folder, limits, { skipGit = false } = {}) {
+  const files = [];
+  let bytes = 0;
+  const walk = (dir, at) => {
+    for (const d of fs.readdirSync(dir, { withFileTypes: true })) {
+      const rel = at ? `${at}/${d.name}` : d.name;
+      if (skipGit && !at && d.name.toLowerCase() === '.git') continue;
+      const say = (why) => refuse(`${shown(rel)} ${why}, so the plugin is refused`);
+      if (d.isSymbolicLink()) say('is a link');
+      const problem = nameProblem(d.name);
+      if (problem) say(problem);
+      const full = path.join(dir, d.name);
+      if (d.isDirectory()) walk(full, rel);
+      else if (d.isFile()) {
+        bytes += fs.statSync(full).size;
+        checkSize(files.length + 1, bytes, limits);
+        files.push({ rel, data: fs.readFileSync(full) });
+      } else say('is not a plain file');
+    }
+  };
+  walk(folder, '');
+  return files;
+}
+
+function checkSize(count, bytes, limits) {
+  if (count > limits.files) refuse(`The plugin has more than ${limits.files} files, the most that is added`);
+  if (bytes > limits.pluginBytes) refuse(`The plugin is more than ${sizeText(limits.pluginBytes)}, the most that is added`);
+}
+
+/** The hash of a plugin's files: names and contents, in a fixed order. */
+function digestOf(files) {
+  const h = crypto.createHash('sha256');
+  for (const f of [...files].sort((a, b) => (a.rel < b.rel ? -1 : 1))) h.update(`${f.rel}\0${f.data.length}\0`).update(f.data);
+  return `sha256:${h.digest('hex')}`;
+}
+
+// ---- The look ----------------------------------------------------------------------------------------------------------
+
+/** The manifest text checked: { raw, plugin }. */
+function readManifest(text, where) {
+  let raw;
+  try {
+    raw = parseJson(text);
+  } catch {
+    refuse(`${PM.MANIFEST_FILE} in ${where} is not valid JSON`);
+  }
+  const r = PM.checkManifest(raw);
+  if (r.error) refuse(`${PM.MANIFEST_FILE} in ${where}: ${shown(r.error)}`);
+  if (HC.sampleFor(r.plugin.name)) refuse(`The plugin is named ${r.plugin.name}, and a sample that ships with Ravenseat has that name`);
+  const problem = nameProblem(r.plugin.name);
+  if (problem) refuse(`The plugin's name ${r.plugin.name} ${problem}`);
+  return { raw, plugin: r.plugin };
+}
+
+/** The powers a plugin asks for, one row each: { power, why, what, known }. known: this version can give it. */
+function powersOf(plugin) {
+  const rows = new Map();
+  for (const w of plugin.wants) if (!rows.has(w.power)) rows.set(w.power, { power: w.power, why: w.why, what: own(POWER_TEXT, w.power) ?? '', known: MAY_WORDS.includes(w.power) });
+  return [...rows.values()];
+}
+
+/** Why this version cannot turn the plugin on (the same two reasons as hookCatalog.js enable), or null. */
+function cannotTurnOn(plugin) {
+  if (plugin.unknownNeeds.length) return `it needs a newer Ravenseat (${plugin.unknownNeeds.join(', ')})`;
+  if (!plugin.events.length) return `it needs a newer Ravenseat (this one does not send ${plugin.laterEvents.join(', ')})`;
+  return null;
+}
+
+/** Reads one source as far as the dialog needs it: the commit and the manifest, nothing else. */
+async function look(text, { root, cwd = process.cwd(), io = {} }) {
+  const limits = { ...LIMITS, ...io.limits };
+  const src = parseSource(text, { root, cwd });
+  const over = `${PM.MANIFEST_FILE} is more than ${sizeText(limits.manifestBytes)}, the most that is read`;
+  let at = { commit: null, dir: '' };
+  let body;
+  if (src.folder) {
+    const file = path.join(src.folder, PM.MANIFEST_FILE);
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat?.isFile()) refuse(`${shown(text)} has no ${PM.MANIFEST_FILE}, so it is not a Ravenseat plugin`);
+    if (stat.size > limits.manifestBytes) refuse(over);
+    body = fs.readFileSync(file, 'utf8');
+  } else {
+    at = await resolveCommit(src, io);
+    const rel = [...(at.dir ? at.dir.split('/') : []), PM.MANIFEST_FILE].map(encodeURIComponent).join('/');
+    const url = `https://raw.githubusercontent.com/${src.owner}/${src.repo}/${at.commit}/${rel}`;
+    const r = await get(url, { accept: 'text/plain', max: limits.manifestBytes, what: PM.MANIFEST_FILE, fetchImpl: io.fetchImpl });
+    if (r.status === 404) refuse(`${src.source} has no ${PM.MANIFEST_FILE} at commit ${at.commit}, so it is not a Ravenseat plugin. Is the plugin in a folder of the repository? Then use the link to that folder`);
+    if (r.status !== 200) refuse(statusLine(r.status, src.source));
+    body = r.body.toString('utf8');
+  }
+  const { raw, plugin } = readManifest(body, src.source);
+  return { ...at, src, source: src.source, raw, plugin, powers: powersOf(plugin), cannotTurnOn: cannotTurnOn(plugin) };
+}
+
+/** All files of what was looked at, from exactly that commit, checked: the manifest must be the one that was shown. */
+async function fetchFiles(l, io) {
+  const limits = { ...LIMITS, ...io.limits };
+  let files;
+  if (l.src.folder) files = filesFromFolder(l.src.folder, limits, { skipGit: true });
+  else {
+    const url = `https://codeload.github.com/${l.src.owner}/${l.src.repo}/tar.gz/${l.commit}`;
+    const r = await get(url, { accept: 'application/x-gzip', max: limits.archiveBytes, what: 'The repository', timeoutMs: ARCHIVE_TIMEOUT_MS, fetchImpl: io.fetchImpl });
+    if (r.status !== 200) refuse(statusLine(r.status, l.source));
+    files = filesFromArchive(r.body, l, limits);
+  }
+  checkSize(files.length, files.reduce((n, f) => n + f.data.length, 0), limits);
+  const seen = new Set();
+  for (const f of files) {
+    const key = f.rel.normalize('NFC').toLowerCase();
+    if (seen.has(key)) refuse(`${shown(f.rel)} is there twice when upper and lower case count as the same, so the plugin is refused`);
+    seen.add(key);
+  }
+  const manifest = files.find((f) => f.rel === PM.MANIFEST_FILE);
+  if (!manifest || JSON.stringify(readManifest(manifest.data.toString('utf8'), l.source).raw) !== JSON.stringify(l.raw))
+    refuse(`${PM.MANIFEST_FILE} in the fetched files is not the one that was shown`);
+  if (!files.some((f) => f.rel === l.plugin.script)) refuse(`The script ${l.plugin.script} is missing`);
+  return files;
+}
+
+// ---- queue.config.json -------------------------------------------------------------------------------------------------
+
+/** The config file's text (null when there is none yet) and its object. */
+function readConfig(configFile) {
+  let text = null;
+  try {
+    text = fs.readFileSync(configFile, 'utf8');
+  } catch (e) {
+    if (e?.code !== 'ENOENT') refuse(`Could not read ${configFile} (${e?.code ?? 'error'})`);
+  }
+  let obj = {};
+  try {
+    if (String(text ?? '').trim()) obj = parseJson(text);
+  } catch {
+    refuse(`${configFile} is not valid JSON`);
+  }
+  if (!isObject(obj) || (own(obj, 'plugins') !== undefined && !isObject(obj.plugins))) refuse(`${configFile} must be a JSON object, and so must "plugins" in it`);
+  return { text, obj };
+}
+
+/** The user's answer for a plugin: { on, may, source, commit, digest }, or null. */
+const recordOf = (obj, name) => {
+  const r = own(own(obj, 'plugins'), name);
+  return isObject(r) ? r : null;
+};
+
+/** True when an entry runs a script in the plugin's folder (the rule of hookCatalog.js entryInFolder). */
+function runsFrom(entry, name) {
+  const script = isObject(entry) ? scriptArg(entry.cmd) : null;
+  return script !== null && path.posix.normalize(script.replace(/\\/g, '/')).startsWith(`${PM.PLUGIN_DIR}/${name}/`);
+}
+
+/** The plugin's entries: [{ event, entry }]. */
+function entriesOf(obj, name) {
+  return Object.entries(isObject(obj.hooks) ? obj.hooks : {}).flatMap(([event, list]) => (Array.isArray(list) ? list.filter((e) => runsFrom(e, name)).map((entry) => ({ event, entry })) : []));
+}
+
+const onlyKnown = (words) => MAY_WORDS.filter((w) => Array.isArray(words) && words.includes(w));
+
+/**
+ * The powers the user has given a plugin: when it is on, the words every entry of it has (an entry the user narrowed by
+ * hand narrows this too, so nothing here ever widens one); when it is off, the stored ones.
+ */
+function givenPowers(obj, name) {
+  const on = entriesOf(obj, name);
+  return on.length ? onlyKnown(MAY_WORDS).filter((w) => on.every(({ entry }) => onlyKnown(entry.may).includes(w))) : onlyKnown(recordOf(obj, name)?.may);
+}
+
+/** The config text with `more` added to the plugin's entries; an entry on an event not in `before` starts from `given`. */
+function withPowers(text, name, { before, given, more }) {
+  const { hooks } = parseJson(text ?? '{}');
+  let out = text;
+  for (const [event, list] of Object.entries(isObject(hooks) ? hooks : {})) {
+    if (!Array.isArray(list)) continue;
+    const next = list.map((e) => {
+      if (!runsFrom(e, name)) return e;
+      const { may, ...rest } = e;
+      const all = onlyKnown([...(before.includes(event) ? onlyKnown(may) : given), ...more]);
+      return all.length ? { ...rest, may: all } : rest;
+    });
+    if (JSON.stringify(next) !== JSON.stringify(list)) out = SV().setJsonText(out, ['hooks', event], next);
+  }
+  return out;
+}
+
+const writeAtomic = (file, text) => require('./store/fileBackend.js').writeText(file, text, { mkdir: false });
+
+/**
+ * One write of all a change means in the config: the entries (hookCatalog.js enable or disable, its write caught here),
+ * their powers and plugins.<name>. record null takes the record away.
+ */
+function saveConfig(name, { root, configFile, io }, { on, more = [], block = false, record }) {
+  const cfg = readConfig(configFile);
+  const before = entriesOf(cfg.obj, name).map((x) => x.event);
+  const given = givenPowers(cfg.obj, name);
+  let { text } = cfg;
+  const grab = { root, configFile, write: (_file, t) => { text = t; } };
+  const r = on ? HC.enableSample(name, { ...grab, block }) : before.length ? HC.disableSample(name, grab) : { code: 0 };
+  if (r.code !== 0) refuse(r.lines.join(' '));
+  if (on) text = withPowers(text, name, { before, given, more });
+  const at = ['plugins', name];
+  text = record ? SV().setJsonText(text, at, record) : SV().removeJsonText(text ?? '', at);
+  if (text !== (cfg.text ?? '')) (io.write ?? writeAtomic)(configFile, text);
+}
+
+/**
+ * The writer `plugins enable|disable <name>` hands to hookCatalog.js: for a plugin that was added here, the same write also
+ * keeps plugins.<name>.on true to what happened. Off keeps the powers the user had given, and on gives those back.
+ */
+function switchWriter(name, on, { configFile, write = writeAtomic }) {
+  let was;
+  try {
+    was = readConfig(configFile).obj;
+  } catch {
+    was = {}; // error-ignored: enable and disable read the same file and say what is wrong with it
+  }
+  const record = HC.sampleFor(name) ? null : recordOf(was, name);
+  const given = givenPowers(was, name);
+  return (file, text) => {
+    if (!record) return write(file, text);
+    const before = entriesOf(was, name).map((x) => x.event);
+    const next = on ? withPowers(text, name, { before, given, more: [] }) : text;
+    return write(file, SV().setJsonText(next, ['plugins', name], { ...record, on, may: given }));
+  };
+}
+
+// ---- The plugin's folder -----------------------------------------------------------------------------------------------
+
+/** The hooks folder of the project; refused when it, or .ravenseat, is a link that leads elsewhere. */
+function hooksDir(root) {
+  let at = root;
+  for (const part of PM.PLUGIN_DIR.split('/')) {
+    at = path.join(at, part);
+    const stat = fs.lstatSync(at, { throwIfNoEntry: false });
+    if (stat && !stat.isDirectory()) refuse(`${at} is a link or a file, and it must be a plain folder`);
+  }
+  return at;
+}
+
+const kindOf = (p) => {
+  const s = fs.lstatSync(p, { throwIfNoEntry: false });
+  return !s ? 'none' : s.isDirectory() ? 'folder' : 'other';
+};
+const drop = (p) => fs.rmSync(p, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+const tmpName = (name, what) => `.${name}.${what}-${crypto.randomBytes(6).toString('hex')}.tmp`;
+
+/** After a stop halfway: an old version that was moved aside is put back, and any other left folder of this plugin goes. */
+function tidyUp(name, root, obj) {
+  const base = hooksDir(root);
+  if (kindOf(base) === 'none') return;
+  for (const f of fs.readdirSync(base).filter((n) => n.startsWith(`.${name}.`) && n.endsWith('.tmp'))) {
+    const left = path.join(base, f);
+    if (f.startsWith(`.${name}.old-`) && recordOf(obj, name) && kindOf(path.join(base, name)) === 'none') renameWithRetry(left, path.join(base, name));
+    else drop(left);
+  }
+}
+
+/**
+ * Puts the files in place and then calls `then` (the config write). The files are written to a new folder first; when
+ * anything fails, the folder is as it was before.
+ */
+function place(name, root, files, io, then) {
+  const f = io.fsImpl ?? fs;
+  const base = hooksDir(root);
+  const dest = path.join(base, name);
+  const fresh = path.join(base, tmpName(name, 'new'));
+  const old = path.join(base, tmpName(name, 'old'));
+  let moved = false;
+  let placed = false;
+  try {
+    f.mkdirSync(fresh, { recursive: true });
+    for (const { rel, data } of files) {
+      const problem = pathProblem(rel); // checked again at the write itself, whatever read the files
+      if (problem) refuse(`${shown(rel)} ${problem}`);
+      const file = path.join(fresh, ...rel.split('/'));
+      f.mkdirSync(path.dirname(file), { recursive: true });
+      f.writeFileSync(file, data, { flag: 'wx', mode: 0o644 });
+    }
+    if (kindOf(dest) !== 'none') {
+      renameWithRetry(dest, old, { fs: f });
+      moved = true;
+    }
+    renameWithRetry(fresh, dest, { fs: f });
+    placed = true;
+    then();
+  } catch (e) {
+    if (placed) drop(dest);
+    if (moved) renameWithRetry(old, dest);
+    drop(fresh);
+    throw e;
+  }
+  if (moved) dropLater(old);
+}
+
+/** Removes a folder that is already out of use; one that is held open now is removed by the next command (tidyUp). */
+function dropLater(p) {
+  try {
+    drop(p);
+    return true;
+  } catch {
+    return false; // error-ignored: the folder has a dot name, so nothing reads it
+  }
+}
+
+/** The installed files, or null when they cannot be compared (a link, a .git folder, over the limits). */
+function installedFiles(name, root) {
+  try {
+    return filesFromFolder(path.join(hooksDir(root), name), LIMITS);
+  } catch (e) {
+    if (e instanceof Refused) return null;
+    throw e;
+  }
+}
+
+/** The state of a plugin's folder: { kind, files, edited }. edited: it is not what was added (or that is not known). */
+function folderState(name, root, record) {
+  const kind = kindOf(path.join(hooksDir(root), name));
+  const files = kind === 'folder' ? installedFiles(name, root) : null;
+  return { kind, files, edited: kind !== 'none' && (!files || digestOf(files) !== record?.digest) };
+}
+
+// ---- Add, update, remove -----------------------------------------------------------------------------------------------
+
+/** The powers the user said yes to, checked against what the plugin asks for and what this version can give. */
+function checkMay(powers, may) {
+  for (const w of may) {
+    if (!powers.some((p) => p.power === w)) refuse(`The plugin does not ask for ${shown(w)}`);
+    if (!MAY_WORDS.includes(w)) refuse(`This version cannot give ${shown(w)}: leave it out`);
+  }
+  return onlyKnown(may);
+}
+
+/** Refuses an add on a name that is in use. An old entry for the folder would turn the new plugin on with its powers. */
+function checkFree(name, configFile) {
+  const { obj } = readConfig(configFile);
+  if (recordOf(obj, name)) refuse(`${name} is already added: ravenseat plugins update ${name}, or remove it first`);
+  if (entriesOf(obj, name).length) refuse(`queue.config.json already runs a script in the folder of ${name}. Turn that off first: ravenseat plugins disable ${name}`);
+  return obj;
+}
+
+const HERE_ALREADY = (name) => `${PM.PLUGIN_DIR}/${name} is already there with other files, and it is never overwritten. Move or delete it first`;
+
+/**
+ * The look before an add. Reads the commit and the manifest only.
+ * @param {string} text a GitHub link or a folder
+ * @param {{ root: string, configFile: string, cwd?: string, io?: { fetchImpl?: Function, limits?: object } }} o
+ * @returns {Promise<{ ok: true, look: { source: string, commit: string|null, plugin: object, powers: object[],
+ *   cannotTurnOn: string|null } } | { ok: false, line: string }>} plugin: pluginManifest.checkManifest's fields
+ */
+const lookUp = step(async (text, o) => {
+  const l = await look(text, o);
+  checkFree(l.plugin.name, o.configFile);
+  return { look: l };
+});
+
+/**
+ * The yes: fetches exactly what was looked at and writes it. on false is Add only: off, with no powers.
+ * @param {object} l lookUp's look
+ * @param {{ on: boolean, may?: string[] }} choice may: the powers left ticked
+ */
+const addPlugin = step(async (l, { on, may = [] }, { root, configFile, io = {} }) => {
+  const { name } = l.plugin;
+  const given = on ? checkMay(l.powers, may) : [];
+  if (on && l.cannotTurnOn) refuse(`${name} cannot be turned on: ${l.cannotTurnOn}. It can be added and left off`);
+  checkFree(name, configFile);
+  const files = await fetchFiles(l, io);
+  const digest = digestOf(files);
+  tidyUp(name, root, checkFree(name, configFile)); // again: the fetch took time
+  const save = () => saveConfig(name, { root, configFile, io }, { on, more: given, record: { on, may: given, source: l.source, commit: l.commit, digest } });
+  const now = folderState(name, root, { digest });
+  if (now.edited) refuse(HERE_ALREADY(name));
+  if (now.kind === 'folder') save(); // the same files, left by a stop before the config was written
+  else place(name, root, files, io, save);
+  return { name, on, may: given };
+});
+
+/**
+ * The look before an update: the new commit's files are read into memory and compared, nothing is written.
+ * @returns {Promise<object>} upToDate, or look, changes ([{ rel, change, diff }]), given (kept), fresh (the new powers to
+ *   ask about), later (new ones this version cannot give), edited, on and from ({ version, commit })
+ */
+const planUpdate = step(async (name, { root, configFile, io = {} }) => {
+  const { obj } = readConfig(configFile);
+  const record = recordOf(obj, name);
+  if (!record || typeof record.source !== 'string') refuse(`${shown(name)} was not added from a link or a folder, so there is nothing to update from`);
+  tidyUp(name, root, obj);
+  const l = await look(record.source, { root, cwd: root, io });
+  if (l.plugin.name !== name) refuse(`The plugin at ${l.source} is now named ${l.plugin.name}: remove ${name} and add it again`);
+  const now = folderState(name, root, record);
+  const missing = now.kind === 'none';
+  if (l.commit && l.commit === record.commit && !missing) return { upToDate: true, look: l };
+  const files = await fetchFiles(l, io);
+  if (!l.commit && digestOf(files) === record.digest && !missing) return { upToDate: true, look: l };
+  const installed = now.files?.find((f) => f.rel === PM.MANIFEST_FILE);
+  let was = null;
+  try {
+    was = installed ? readManifest(installed.data.toString('utf8'), name).plugin : null;
+  } catch {
+    was = null; // error-ignored: a broken installed manifest named no powers, so every power is asked about
+  }
+  const given = givenPowers(obj, name);
+  const asked = new Set([...given, ...(was?.wants ?? []).map((w) => w.power)]);
+  const fresh = l.powers.filter((p) => !asked.has(p.power));
+  return {
+    upToDate: false,
+    look: l,
+    files,
+    record,
+    changes: changesOf(now.files ?? [], files),
+    given,
+    fresh: fresh.filter((p) => p.known),
+    later: fresh.filter((p) => !p.known),
+    edited: now.edited,
+    on: entriesOf(obj, name).length > 0,
+    from: { version: was?.version ?? null, commit: record.commit ?? null },
+  };
+});
+
+/**
+ * The yes to an update. may: new powers the user said yes to; the ones given before are kept.
+ * @param {object} plan planUpdate's answer
+ * @param {{ may?: string[], discardEdits?: boolean }} choice
+ */
+const applyUpdate = step(async (plan, { may = [], discardEdits = false }, { root, configFile, io = {} }) => {
+  const { look: l } = plan;
+  const { name } = l.plugin;
+  const more = checkMay(l.powers, may);
+  const { obj } = readConfig(configFile);
+  if (JSON.stringify(recordOf(obj, name)) !== JSON.stringify(plan.record)) refuse(`${name} was changed in the meantime: run the update again`);
+  const entries = entriesOf(obj, name);
+  const on = entries.length > 0;
+  if (on && l.cannotTurnOn) refuse(`The new version cannot be turned on: ${l.cannotTurnOn}`);
+  if (folderState(name, root, plan.record).edited && !discardEdits) refuse(`You have changed files in ${PM.PLUGIN_DIR}/${name}, and the update overwrites them. Add --discard-edits to do that`);
+  const block = l.plugin.canBlock && entries.some(({ entry }) => entry.cmd.includes('--block'));
+  const given = onlyKnown([...givenPowers(obj, name), ...more]);
+  const record = { on, may: given, source: plan.record.source, commit: l.commit, digest: digestOf(plan.files) };
+  place(name, root, plan.files, io, () => saveConfig(name, { root, configFile, io }, { on, more, block, record }));
+  return { name, on, may: given };
+});
+
+/** What a remove will meet: { edited, exists }. Refuses a name that is no plugin here. */
+const removeState = step(async (name, { root, configFile }) => {
+  if (HC.sampleFor(name)) refuse(`${name} is a sample that ships with Ravenseat: ravenseat plugins disable ${name} turns it off`);
+  const { obj } = readConfig(configFile);
+  if (pathProblem(name)) refuse(`There is no plugin named ${shown(name)}`);
+  tidyUp(name, root, obj);
+  const record = recordOf(obj, name);
+  const state = folderState(name, root, record);
+  if (!record && state.kind === 'none' && !entriesOf(obj, name).length) refuse(`There is no plugin named ${shown(name)}`);
+  return { edited: state.edited, exists: state.kind !== 'none' };
+});
+
+/**
+ * Turns a plugin off, takes its powers and its record away, and removes its folder. An edited copy is kept unless
+ * discardEdits. The config goes first, so a stop halfway leaves no powers.
+ * @returns {Promise<object>} name, kept (the folder is still there because it was edited), stuck (it could not be removed)
+ */
+const removePlugin = step(async (name, { discardEdits = false }, o) => {
+  const { root, configFile, io = {} } = o;
+  const state = await removeState(name, o);
+  if (!state.ok) refuse(state.line.replace(/ Nothing was changed\.$/, ''));
+  saveConfig(name, { root, configFile, io }, { on: false, record: null });
+  const kept = state.exists && state.edited && !discardEdits;
+  let stuck = false;
+  if (state.exists && !kept) {
+    const base = hooksDir(root);
+    const old = path.join(base, tmpName(name, 'old'));
+    try {
+      renameWithRetry(path.join(base, name), old);
+      stuck = !dropLater(old);
+    } catch {
+      stuck = true; // error-ignored: said in the answer; the plugin is off and has no powers
+    }
+  }
+  return { name, kept, stuck };
+});
+
+// ---- The texts ---------------------------------------------------------------------------------------------------------
+
+/** The rows of a file comparison: [{ rel, change: 'added'|'removed'|'changed', diff: string[] }]. */
+function changesOf(before, after) {
+  const a = new Map(before.map((f) => [f.rel, f.data]));
+  const b = new Map(after.map((f) => [f.rel, f.data]));
+  const rows = [];
+  for (const rel of [...new Set([...a.keys(), ...b.keys()])].sort()) {
+    const [x, y] = [a.get(rel), b.get(rel)];
+    if (x && y && x.equals(y)) continue;
+    const binary = [x, y].some((d) => d?.includes(0));
+    const lines = (d) => (d?.length ? d.toString('utf8').replace(/\n$/, '').split('\n') : []);
+    rows.push({ rel, change: !x ? 'added' : !y ? 'removed' : 'changed', diff: binary ? [`(not a text file, now ${sizeText(y?.length ?? 0)})`] : diffLines(lines(x), lines(y)) });
+  }
+  return rows;
+}
+
+/** Past this many pairs of lines the changed middle is shown as all old lines and then all new ones. */
+const DIFF_CELLS_MAX = 4_000_000;
+const DIFF_CONTEXT = 3;
+
+/** A line diff: "- ", "+ " and "  " lines with 3 lines around each change, and "@@ line N" where lines are left out. */
+function diffLines(a, b) {
+  let head = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) head += 1;
+  let tail = 0;
+  while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail += 1;
+  const x = a.slice(head, a.length - tail);
+  const y = b.slice(head, b.length - tail);
+  const rows = b.slice(0, head).map((l) => [' ', l]);
+  let [i, j] = [0, 0];
+  if (x.length * y.length <= DIFF_CELLS_MAX) {
+    // The longest common subsequence, counted from the end, so the walk below goes forward.
+    const w = y.length + 1;
+    const n = new Uint32Array((x.length + 1) * w);
+    for (let p = x.length - 1; p >= 0; p -= 1) for (let q = y.length - 1; q >= 0; q -= 1) n[p * w + q] = x[p] === y[q] ? n[(p + 1) * w + q + 1] + 1 : Math.max(n[(p + 1) * w + q], n[p * w + q + 1]);
+    while (i < x.length && j < y.length) {
+      if (x[i] === y[j]) {
+        rows.push([' ', x[i]]);
+        i += 1;
+        j += 1;
+      } else if (n[(i + 1) * w + j] >= n[i * w + j + 1]) rows.push(['-', x[i++]]);
+      else rows.push(['+', y[j++]]);
+    }
+  }
+  for (; i < x.length; i += 1) rows.push(['-', x[i]]);
+  for (; j < y.length; j += 1) rows.push(['+', y[j]]);
+  for (const l of b.slice(b.length - tail)) rows.push([' ', l]);
+  const keep = new Uint8Array(rows.length);
+  rows.forEach(([sign], k) => {
+    if (sign !== ' ') keep.fill(1, Math.max(0, k - DIFF_CONTEXT), k + DIFF_CONTEXT + 1);
+  });
+  const out = [];
+  let line = 1;
+  rows.forEach(([sign, text], k) => {
+    if (keep[k] && k > 0 && !keep[k - 1]) out.push(`@@ line ${line}`);
+    if (keep[k]) out.push(`${sign} ${shown(text.replace(/\r$/, ''))}`);
+    if (sign !== '-') line += 1;
+  });
+  return out;
+}
+
+/** The powers as lines, one each: a tick and a number for the ones that can be given, none for the others. */
+function powerLines(powers) {
+  let n = 0;
+  return powers.map((p) => {
+    const what = [p.what, p.why ? `Why: ${p.why}` : ''].filter(Boolean).join('. ');
+    if (!p.known) return `  [ ] ${p.power}: ${what ? `${what} ` : ''}(needs a newer Ravenseat, not given)`;
+    n += 1;
+    return `  [x] ${n}. ${p.power}: ${what}`;
+  });
+}
+
+/** The trusted-source dialog as text. The board shows the same facts. */
+function dialogLines(l, { env = process.env } = {}) {
+  const p = l.plugin;
+  const lines = [`${p.title} (${p.name} ${p.version})`];
+  if (p.description) lines.push(`  ${p.description}`);
+  lines.push(`  Author: ${p.author || 'not named'}`, `  Source: ${shown(l.source)}`, `  Commit: ${l.commit ?? 'none (a folder on this machine)'}`, `  Runs: ${p.run.join(' ')}`);
+  lines.push(`  Events: ${[...p.events, ...p.laterEvents.map((e) => `${e} (needs a newer Ravenseat)`)].join(', ')}`);
+  for (const e of p.env) lines.push(`  Environment: ${e.name}${e.required ? ' (required)' : ''}${env[e.name] ? '' : ', not set'}${e.help ? `: ${e.help}` : ''}`);
+  if (l.powers.length) lines.push('Powers it asks for:', ...powerLines(l.powers));
+  lines.push('The plugin runs with your rights on this machine.');
+  if (l.cannotTurnOn) lines.push(`It cannot be turned on now: ${l.cannotTurnOn}.`);
+  return lines;
+}
+
+/** An update as text: from and to, the files, the diff, the powers kept and the new ones. */
+function updateLines(plan) {
+  const { look: l, from } = plan;
+  const short = (c) => (c ? ` at ${c}` : '');
+  const lines = [`${l.plugin.title} (${l.plugin.name}): ${from.version ?? 'unknown version'}${short(from.commit)} to ${l.plugin.version}${short(l.commit)}`, `  Source: ${shown(l.source)}`];
+  if (!plan.changes.length) lines.push('No file is different.');
+  for (const c of plan.changes) lines.push(`  ${c.change} ${shown(c.rel)}`);
+  for (const c of plan.changes) lines.push('', `--- ${shown(c.rel)} (${c.change})`, ...c.diff);
+  lines.push('', `Powers it keeps: ${plan.given.join(', ') || 'none'}`);
+  if (plan.fresh.length + plan.later.length) lines.push('New powers it asks for:', ...powerLines([...plan.fresh, ...plan.later]));
+  if (plan.edited) lines.push('You have changed files in this copy. The update overwrites your changes.');
+  return lines;
+}
+
+module.exports = { LIMITS, lookUp, addPlugin, planUpdate, applyUpdate, removeState, removePlugin, switchWriter, dialogLines, updateLines };
