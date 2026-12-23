@@ -282,7 +282,44 @@ describe('when the list runs', () => {
     expect(o).toMatchObject({ cwd: p.root, detached: true });
     const { NODE_OPTIONS: _hidden, ...env } = o.env; // hideWindows.cjs adds it on Windows
     expect(env).toEqual({ PATH: 'x', QUEUE_FOLDER: p.folder, QUEUE_WAIT: 'off', RAVENSEAT_PLUGIN_CHAIN: 'one,bot', RAVENSEAT_PLUGIN: 'bot', RAVENSEAT_PLUGIN_COUNTED: '1' });
-    expect(JSON.parse(fs.readFileSync(args.at(-1), 'utf8'))).toMatchObject({ name: 'bot', actions: FOUR });
+    expect(JSON.parse(fs.readFileSync(args.at(-2), 'utf8'))).toMatchObject({ name: 'bot', actions: FOUR });
+  });
+
+  it('runs only the list it was started for, unchanged, and none from a track worktree; at most 10 lists wait', async () => {
+    const p = project(['queue']);
+    fs.writeFileSync(path.join(p.root, 'queue.config.json'), JSON.stringify({ dataFolder: 'q', hooks: p.hooks }));
+    const job = { name: 'bot', event: 'events', actions: [['approve', 'A-1']], root: p.root, folder: p.folder };
+    const list = () => {
+      let args: string[] = [];
+      const ok = PA.start(job, { env: {}, spawn: (_: Any, x: string[]) => ((args = x), {}) });
+      return { ok, file: args.at(-2) as string, hash: args.at(-1) as string };
+    };
+    const ran: string[][] = [];
+    const run = async (o: Any) => (ran.push(o.argv.slice(2)), { exit: 0, timedOut: false, refused: null, stdout: '', stderr: '' });
+    const pending = path.join(p.folder, UH.PENDING_DIR);
+
+    // A list an agent wrote beside the plugin's own, and one it changed.
+    const mine = list();
+    const forged = path.join(pending, `actions-bot-${Date.now()}-1-a.json`);
+    fs.writeFileSync(forged, JSON.stringify({ ...job, at: Date.now(), actions: [['approve', 'FORGED']] }));
+    await PA.runMain(mine.file, mine.hash, { run, held: () => null, cwd: p.root });
+    expect(ran).toEqual([['approve', 'A-1']]);
+    const changed = list();
+    fs.writeFileSync(changed.file, fs.readFileSync(changed.file, 'utf8').replace('A-1', 'B-1'));
+    await PA.runMain(changed.file, changed.hash, { run, held: () => null, cwd: p.root });
+    expect(ran).toHaveLength(1);
+    expect(p.log().at(-1)).toMatchObject({ result: 'power-refused', detail: expect.stringContaining('was changed after the plugin returned it') });
+
+    // The agent starts the process itself, with the right hash, in its worktree.
+    const tree = path.join(p.root, 'wt');
+    fs.mkdirSync(tree);
+    fs.writeFileSync(path.join(tree, '.git'), 'gitdir: ../.git/worktrees/wt\n');
+    const own = list();
+    await PA.runMain(own.file, own.hash, { run, held: () => null, cwd: tree });
+    expect(ran).toHaveLength(1);
+    expect(p.log().at(-1)).toMatchObject({ result: 'power-refused', detail: expect.stringContaining('a track worktree gets no power from a plugin') });
+
+    expect(Array.from({ length: 10 }, () => list().ok)).toEqual([...Array(9).fill(true), false]); // the forged one still waits
   });
 
   it('every event that waits starts the list once: before.merge does so at the merge, not at the early question', () => {

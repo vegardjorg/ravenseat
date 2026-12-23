@@ -12,8 +12,9 @@
 // THE LIMIT: LIMIT commands in LIMIT_MS per plugin, returned ones and those it starts itself counted together (one line per
 // command in <data folder>/plugin-events/<name>.actions). One more pauses the plugin (<name>.paused) until the user turns it
 // on again. A command that cannot be counted is refused.
-// WHEN: the list waits in <data folder>/hooks-pending/ and runs in one detached process per plugin, one list at a time, each
-// command when no merge holds the merge lock. A failed command is logged and the next one runs.
+// WHEN: each list runs in its own detached process, one list of a plugin at a time, each command when no merge holds the merge
+// lock. A failed command is logged and the next one runs. The list goes to that process as a file in <data folder>/hooks-pending/
+// with its hash in the arguments, so a file an agent puts there is never run.
 //
 // LIMITS: a program that runs as the user can drop the variables and then is a plain caller, as before: this is a recorded
 // way for a plugin to act, not a wall around it. Scripts that are no queue command (gates, setup, board) do not come by here
@@ -36,6 +37,8 @@ const COUNT_TRIM_BYTES = 64 * 1024;
 /** How often the merge lock is looked at, and how long a command waits for it. An older list is not run either. */
 const LOOK_MS = 5_000;
 const WAIT_MAX_MS = 60 * 60_000;
+/** The most lists of one plugin that wait: each has a process of its own. */
+const LISTS_MAX = 10;
 /** One command's time limit: a merge with its gates can be long. */
 const RUN_MS = 3 * 60 * 60_000;
 const KEEP_BYTES = 8 * 1024;
@@ -206,31 +209,34 @@ function logRow({ folder, name, event, result, detail, now = Date.now() }) {
 
 // ---- A returned list --------------------------------------------------------------------------------------------------------
 
-/** The lists of one plugin that wait, oldest first. */
-function waitingOf(folder, name) {
-  const mine = new RegExp(`^actions-${name}-\\d+-\\d+-[a-z0-9]+\\.json$`);
-  const dir = path.join(folder, UH.PENDING_DIR);
-  return fs.readdirSync(dir).filter((f) => mine.test(f)).sort().map((f) => path.join(dir, f));
+/** How many lists of one plugin wait. One left by a process that was ended counts until it is too old to be run. */
+function waitingOf(folder, name, now) {
+  const mine = new RegExp(`^actions-${name}-(\\d+)-\\d+-[a-z0-9]+\\.json$`);
+  return fs.readdirSync(path.join(folder, UH.PENDING_DIR)).filter((f) => now - Number(mine.exec(f)?.[1] ?? 0) < WAIT_MAX_MS).length;
 }
+
+const hashOf = (text) => require('node:crypto').createHash('sha256').update(text).digest('hex');
 
 /**
  * Puts a plugin's list in the waiting folder and starts the process that runs it. Never waits and never throws.
  * @param {{ name: string, event: string, actions: string[][], root: string, folder: string }} job
  * @param {{ env?: object, spawn?: Function, now?: number }} [o] env: its RAVENSEAT_PLUGIN_CHAIN is what led to this run
- * @returns {boolean} started
+ * @returns {boolean} started; false also when LISTS_MAX lists of the plugin wait
  */
 function start({ name, event, actions, root, folder }, { env = process.env, spawn = null, now = Date.now() } = {}) {
   try {
     const PE = require('./pluginEvents.js');
     const dir = path.join(folder, UH.PENDING_DIR);
     fs.mkdirSync(dir, { recursive: true });
+    if (waitingOf(folder, name, now) >= LISTS_MAX) return false;
     const file = path.join(dir, `actions-${name}-${now}-${process.pid}-${Math.random().toString(36).slice(2, 8) || '0'}.json`);
-    // Under another name first: the process that runs an older list may be looking.
-    require('./store/fileBackend.js').writeText(file, JSON.stringify({ name, event, actions, root, at: now }));
+    const text = JSON.stringify({ name, event, actions, root, at: now });
+    fs.writeFileSync(file, text);
     const { RAVENSEAT_OWNER_SAID: _said, ...own } = require('./pluginPump.js').readerEnv(env);
     const child = (spawn ?? require('node:child_process').spawn)(
       process.execPath,
-      [__filename, 'run', file],
+      // The folder can be written by an agent, so the process runs only the text this one wrote.
+      [__filename, 'run', file, hashOf(text)],
       require('./hideWindows.cjs').hiddenStart({
         cwd: root,
         detached: true,
@@ -240,7 +246,7 @@ function start({ name, event, actions, root, folder }, { env = process.env, spaw
       }),
     );
     child?.on?.('error', () => {
-      /* error-ignored: the list waits for the plugin's next one */
+      /* error-ignored: the list is not run */
     });
     child?.unref?.();
     return true;
@@ -280,42 +286,35 @@ async function runActions({ name, event, actions, root, folder }, deps) {
   return undefined;
 }
 
-/** The detached process (`node pluginActions.js run <file>`): runs every list of that file's plugin that waits, then ends. */
-async function runMain(file, deps = {}) {
+/**
+ * The detached process (`node pluginActions.js run <file> <hash>`): runs that one list, after the plugin's list before it. Never
+ * a list it only finds in the folder, and the commands are judged by the folder this process was started in, not by the one the
+ * file names: a track agent that writes a list, or starts this itself in its worktree, runs nothing.
+ */
+async function runMain(file, hash, deps = {}) {
   const name = /^actions-(.+)-\d+-\d+-[a-z0-9]+\.json$/.exec(path.basename(file))?.[1];
   if (!name || !NAME.test(name)) return;
   const folder = path.dirname(path.dirname(path.resolve(file)));
+  const text = fs.readFileSync(file, 'utf8');
+  if (hashOf(text) !== hash) {
+    fs.rmSync(file, { force: true });
+    return logRow({ folder, name, event: 'command', result: 'power-refused', detail: 'a list of commands was changed after the plugin returned it: none was run' });
+  }
+  const job = parseJson(text);
   const QL = require('./queueLock.js');
-  const QC = require('./queueConfig.js');
   const lock = path.join(folder, `plugin-actions-${name}.lock`);
-  // The holder looks again after it gave the lock back, so a list that came in while it held it is not left.
-  while (waitingOf(folder, name).length) {
-    const got = QL.acquire(lock, { waitMs: 0, meta: { command: 'plugin actions' } });
-    if (!got.ok) return;
-    try {
-      for (const f of waitingOf(folder, name)) {
-        let job = null;
-        try {
-          job = parseJson(fs.readFileSync(f, 'utf8'));
-        } catch {
-          // error-ignored: a broken list is taken away and not run
-        }
-        // First, so a list is never run twice.
-        fs.rmSync(f, { force: true });
-        if (!Array.isArray(job?.actions)) continue;
-        if (!(Date.now() - job.at < WAIT_MAX_MS)) {
-          logRow({ folder, name, event: job.event, result: 'power-failed', detail: `the list waited for more than ${minutes(WAIT_MAX_MS)} minutes: ${job.actions.length} command(s) were not run` });
-          continue;
-        }
-        const hooks = () => {
-          const c = QC.config({ root: job.root });
-          return c.configError ? null : c.hooks;
-        };
-        await runActions({ ...job, name, folder }, { hooks, ...deps });
-      }
-    } finally {
-      QL.release(lock, got.me);
-    }
+  const got = QL.acquire(lock, { waitMs: WAIT_MAX_MS, meta: { command: 'plugin actions' } });
+  fs.rmSync(file, { force: true });
+  try {
+    if (!got.ok || !(Date.now() - job.at < WAIT_MAX_MS))
+      return logRow({ folder, name, event: job.event, result: 'power-failed', detail: `the list waited for more than ${minutes(WAIT_MAX_MS)} minutes: ${job.actions.length} command(s) were not run` });
+    const hooks = () => {
+      const c = require('./queueConfig.js').config({ root: job.root });
+      return c.configError ? null : c.hooks;
+    };
+    return await runActions({ ...job, name, folder }, { hooks, cwd: process.cwd(), ...deps });
+  } finally {
+    if (got.ok) QL.release(lock, got.me);
   }
 }
 
@@ -323,7 +322,7 @@ module.exports = { LIMIT, LIMIT_MS, WAIT_MAX_MS, pauseOf, clearPause, admit, atC
 
 // After the exports: lib/pluginPump.js requires this file while the list runs, and must not get an empty module.
 if (require.main === module && process.argv[2] === 'run' && process.argv[3])
-  runMain(process.argv[3]).then(
+  runMain(process.argv[3], process.argv[4]).then(
     () => process.exit(0),
     () => process.exit(1),
   );
