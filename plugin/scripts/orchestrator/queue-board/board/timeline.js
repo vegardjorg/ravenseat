@@ -8,8 +8,10 @@
 //     now line, the ran and running part first, then one row per focus step (or per project). A planned bar is rough:
 //     the thin line through it is its likely range, and its words never give a clock time. A hatched, dashed part
 //     waits on the owner. Only the chart container scrolls sideways, never the page.
-//   - Table: the same tasks with proper headers, for screen readers and for copying.
-//   - Under both: the tasks that cannot start with the reason, and the precision line.
+//   - Table: the same tasks with proper headers, folded by Running, Planned, Cannot start and Finished (closed at
+//     first); two-line rows on a phone. For screen readers and for copying.
+//   - Under them: the legend and the notes in one closed fold, and under the chart the tasks that cannot start, one
+//     group per reason. The lists, the long texts and the fold are board/longlist.js (BOARD-LISTS-1).
 // The setting: board.timeline (the tab). 3 days ahead, rows per focus step by default (this browser can switch to
 // project, remembered in localStorage). Finished work: the last 6 hours, or the whole last day with one button
 // (TIMELINE-CALM-1, timelinePast), remembered the same way. Colors only from the theme tokens (board.css .tl-*).
@@ -498,95 +500,121 @@ function timelineStepTable(rows) {
   );
 }
 
-/** The table view: the same tasks, with column and row headers. */
+/** The button that opens a task's card: the id and the title, or only the id for a task without one. */
+function timelineTask(id, title, focus) {
+  return el(
+    'button',
+    { type: 'button', class: 'll-open', 'data-focus': focus, onclick: () => openPanel(id) },
+    el('span', { class: 'll-id', text: id }),
+    title ? ` ${title}` : null,
+  );
+}
+
+/** Below this width of the board the table is two-line rows (a phone, half a window). */
+const TL_TABLE_MIN = 900;
+/** The folds of the table and the states (timelineLayout.js tableRows) in each. Finished is closed at first. */
+const TL_FOLDS = [
+  { key: 'running', label: 'Running', states: ['Running', 'Waits for review', 'Parked'] },
+  { key: 'planned', label: 'Planned', states: ['Planned', 'Waits on you'] },
+  { key: 'cannot', label: 'Cannot start', states: ['Cannot start'] },
+  { key: 'finished', label: 'Finished', states: ['Ran'], open: false },
+];
+/** A state's word in the table, where it is not the layout's own. */
+const TL_STATE_WORDS = { Ran: 'Finished', Parked: 'On hold' };
+
+/**
+ * The table view: the same tasks, folded by Running, Planned, Cannot start and Finished (board/longlist.js), with one
+ * header that stays in view, or as two-line rows where a table is too wide.
+ */
 function timelineTable(d, rows) {
   const tb = window.QueueTimelineLayout.tableRows(rows, d);
+  tlDrawnWidth = main.clientWidth || 1000;
+  // A state with no fold of its own goes under Planned, so no task is ever left out.
+  const foldOf = (r) => TL_FOLDS.find((f) => f.states.includes(r.state)) ?? TL_FOLDS[1];
+  const groups = TL_FOLDS.map((f) => ({ key: f.key, label: f.label, fold: true, open: f.open, rows: tb.rows.filter((r) => foldOf(r) === f) }));
+  // "Ran and running" is the chart's row for all of them, so it says nothing here: the project does.
+  const ran = new Set(rows.filter((r) => r.kind === 'ran').map((r) => r.title));
+  const place = (r) => (ran.has(r.row) ? (d.projectTitles?.[d.projects?.[r.id]] ?? d.projects?.[r.id] ?? '') : r.row);
+  const stateOf = (r) => TL_STATE_WORDS[r.state] ?? r.state;
+  const noteOf = (r) => (r.note || r.state === 'Cannot start' ? reasonInWords(r.note) : '');
   // T-B: with the drag on, a planned task in a step row has Move up and Move down (the same preview as a drop).
   const moves = tlPlace.size > 0;
-  const moveCell = (id) => {
+  // `short`: "Up" and "Down", to fit on the second line of a two-line row; the name for a screen reader is the same.
+  const moveButtons = (id, short = false) => {
     const p = tlPlace.get(id);
-    if (!p) return el('td', {});
+    if (!p) return [];
     const i = p.order.indexOf(id);
     const button = (dir, delta, off) =>
       el('button', {
         type: 'button',
         class: 'button button-muted button-small',
-        text: `Move ${dir}`,
+        text: short ? { up: 'Up', down: 'Down' }[dir] : `Move ${dir}`,
         'aria-label': `Move ${id} ${dir}`,
         'data-focus': `tl:mv:${id}:${dir}`,
         disabled: off,
         onclick: () => tlTableMove(id, delta),
       });
-    return el('td', { class: 'tl-move-cell' }, button('up', -1, i <= 0), button('down', 1, i >= p.order.length - 1));
+    return [button('up', -1, i <= 0), button('down', 1, i >= p.order.length - 1)];
   };
-  return el(
-    'div',
-    { class: 'tl-table-wrap', tabindex: '0', role: 'region', 'aria-label': 'Timeline table' },
-    el(
-      'table',
-      { class: 'tl-table' },
-      el('caption', { text: 'The timeline as a table: rough, relative times only' }),
+  const list = {
+    key: 'timeline-table',
+    label: 'Timeline table',
+    groups,
+    per: 'group',
+    rowKey: (r) => r.id,
+    // A task moved past the first rows is still drawn, so its Move button keeps the focus.
+    keep: /^tl:mv:(.+):(?:up|down)$/.exec(tlFocus ?? '')?.[1],
+  };
+  if (tlDrawnWidth < TL_TABLE_MIN)
+    return longList({
+      ...list,
+      level: 3,
+      row: (r) => {
+        // The state and the row's place only where they are not the fold's own name.
+        const words = [stateOf(r), r.starts, r.takes, r.state === 'Cannot start' ? '' : place(r)].filter((x) => x && x !== foldOf(r).label);
+        const buttons = moveButtons(r.id, true);
+        return [
+          timelineTask(r.id, r.title, `tl:row:${r.id}`),
+          words.length || buttons.length
+            ? el('div', { class: 'll-second' }, el('p', { class: 'll-meta', text: words.join(', ') }), buttons.length ? el('div', { class: 'll-row-buttons' }, buttons) : null)
+            : null,
+          noteOf(r) ? longText({ key: `tl:note:${r.id}`, text: noteOf(r) }) : null,
+        ];
+      },
+    });
+  return longList({
+    ...list,
+    table: { caption: 'The timeline as a table: rough, relative times only', columns: [...tb.columns, ...(moves ? ['Order'] : [])] },
+    row: (r) =>
       el(
-        'thead',
+        'tr',
         {},
-        el('tr', {}, ...tb.columns.map((c) => el('th', { scope: 'col', text: c })), moves ? el('th', { scope: 'col', text: 'Order' }) : null),
+        el('th', { scope: 'row' }, timelineTask(r.id, r.title, `tl:row:${r.id}`)),
+        el('td', { text: place(r) || '-' }),
+        el('td', { class: 'tl-nowrap', text: stateOf(r) }),
+        el('td', { class: 'tl-nowrap', text: r.starts || '-' }),
+        el('td', { class: 'tl-nowrap', text: r.takes || '-' }),
+        el('td', {}, noteOf(r) ? longText({ key: `tl:note:${r.id}`, text: noteOf(r) }) : null),
+        moves ? el('td', { class: 'tl-move-cell' }, moveButtons(r.id)) : null,
       ),
-      el(
-        'tbody',
-        {},
-        ...tb.rows.map((r) =>
-          el(
-            'tr',
-            { class: `tl-row-${r.state.toLowerCase().replace(/\s+/g, '-')}` },
-            el(
-              'th',
-              { scope: 'row' },
-              el('button', { type: 'button', class: 'link-button', text: r.id, 'data-focus': `tl:row:${r.id}`, onclick: () => openPanel(r.id) }),
-              r.title ? el('span', { class: 'tl-table-title', text: ` ${r.title}` }) : null,
-            ),
-            el('td', { text: r.row || '-' }),
-            el('td', { class: 'tl-nowrap', text: r.state }),
-            el('td', { class: 'tl-nowrap', text: r.starts || '-' }),
-            el('td', { class: 'tl-nowrap', text: r.takes || '-' }),
-            el('td', { text: tlReasonInWords(r.note) }),
-            moves ? moveCell(r.id) : null,
-          ),
-        ),
-      ),
-    ),
-  );
+  });
 }
 
-/**
- * BOARD-QA-1912-1 (L2): the reason in words for the board. The scheduler's batch reason (logic/base.js) names the CLI
- * command that takes a task out of the batch; the board says what it means instead. Every other reason stands as is.
- */
-function tlReasonInWords(reason) {
-  const text = String(reason ?? '');
-  if (!text.startsWith('in the batch queue')) return text;
-  return 'in the batch queue: it starts packed into one track with other small tasks, or on its own once it is taken out of the batch';
-}
-
-/** What cannot start, with the reason (under the chart; the table has them as rows). */
+/** What cannot start, one group per reason (under the chart; the table has them as rows). */
 function timelineCannot(d) {
-  const list = d.schedule?.unscheduled ?? [];
-  if (!list.length) return null;
+  const rows = (d.schedule?.unscheduled ?? []).map((u) => ({ id: u.id, title: d.titles?.[u.id] ?? '', reason: u.reason }));
+  if (!rows.length) return null;
   return el(
     'section',
     { class: 'tl-cannot', 'aria-labelledby': 'tl-cannot-title' },
-    el('h3', { id: 'tl-cannot-title', class: 'tl-sub', text: `Cannot start (${list.length})` }),
-    el(
-      'ul',
-      { class: 'tl-cannot-list' },
-      ...list.map((u) =>
-        el(
-          'li',
-          {},
-          el('button', { type: 'button', class: 'link-button', text: u.id, 'data-focus': `tl:cannot:${u.id}`, onclick: () => openPanel(u.id) }),
-          el('span', { class: 'tl-cannot-reason', text: ` ${tlReasonInWords(u.reason)}` }),
-        ),
-      ),
-    ),
+    el('h3', { id: 'tl-cannot-title', class: 'tl-sub', text: `Cannot start (${rows.length})` }),
+    longList({
+      key: 'timeline-cannot',
+      label: 'Cannot start',
+      groups: reasonGroups(rows, (r) => r.reason),
+      rowKey: (r) => r.id,
+      row: (r) => timelineTask(r.id, r.title, `tl:cannot:${r.id}`),
+    }),
   );
 }
 
@@ -658,9 +686,7 @@ function drawTimeline() {
   view.append(
     el('p', {
       class: 'tl-intro',
-      text:
-        `The queue as it is now, played forward with ${slots ?? '?'} slot${slots === 1 ? '' : 's'}, ${horizon} day${horizon === 1 ? '' : 's'} ahead. ` +
-        'Every bar is rough; only a step says when it is done.',
+      text: `The queue played forward ${horizon} day${horizon === 1 ? '' : 's'} with ${slots ?? '?'} slot${slots === 1 ? '' : 's'}. Times are rough.`,
     }),
   );
   view.append(timelinePast(d, prefs));
@@ -679,40 +705,35 @@ function drawTimeline() {
       }),
       el('p', { id: 'tl-step-help', class: 'hidden-for-eye', text: 'Space lifts the step to change the focus order.' }),
     );
-    if (by === 'step' && tlPlace.size && prefs.display !== 'table')
-      view.append(
-        el('p', {
-          class: 'tl-note',
-          text: 'Drag a bar up or down to change its place in the step, or a step title to change the focus order. Time is calculated, so a sideways drag is refused.',
-        }),
-      );
   }
   // T-C: a step with a band (enough measured tasks).
   const banded = rows.some((r) => r.likelyBy != null);
-  if (!rows.length) view.append(el('p', { class: 'empty', text: `Nothing finished in the last ${prefs.past === 'recent' ? '6 hours' : 'day'} and nothing is planned.` }));
-  else if (prefs.display === 'table') {
+  const table = prefs.display === 'table';
+  if (!rows.length) {
+    view.append(el('p', { class: 'empty', text: `Nothing finished in the last ${prefs.past === 'recent' ? '6 hours' : 'day'} and nothing is planned.` }));
+    // Nothing is drawn, so there is nothing to explain; what cannot start is still listed.
+    const cannot = timelineCannot(d);
+    if (cannot) view.append(cannot);
+    restoreTimelineFocus(view);
+    return;
+  }
+  const notes = [];
+  let legend = null;
+  if (table) {
     const steps = banded ? timelineStepTable(rows) : null;
     if (steps) view.append(steps);
     view.append(timelineTable(d, rows));
   } else {
-    const chart = timelineChart(d, rows, horizon, range, prefs.past);
+    view.append(timelineChart(d, rows, horizon, range, prefs.past));
     const whiskers = !tlDrawnLay || tlDrawnLay.bars.some((b) => b.bandX0 != null && b.bandX1 > b.bandX0);
-    view.append(chart, timelineLegend(banded, whiskers));
-    // T-C follow-up: a band that starts after its step's last bar looks wrong without a word on why, so one line
-    // right under the legend says it (chart only; the table view is unchanged).
+    legend = () => timelineLegend(banded, whiskers);
+    notes.push('Every bar is rough; only a step says when it is done.');
+    if (tlDragOn() && by === 'step' && tlPlace.size)
+      notes.push('Drag a bar up or down to change its place in the step, or a step title to change the focus order. Time is calculated, so a sideways drag is refused.');
+    // T-C follow-up: a band that starts after its step's last bar looks wrong without a word on why (chart only).
     if (tlDrawnLay?.groups.some((g) => g.bandAfterBars))
-      view.append(
-        el('p', {
-          class: 'tl-note tl-band-help',
-          text: 'The band can start after the last bar: the bars use typical task lengths, some tasks take longer, so the step as a whole usually finishes later.',
-        }),
-      );
+      notes.push('The band can start after the last bar: the bars use typical task lengths, some tasks take longer, so the step as a whole usually finishes later.');
   }
-  if (prefs.display !== 'table') {
-    const cannot = timelineCannot(d);
-    if (cannot) view.append(cannot);
-  }
-  const notes = [];
   if (s.proposed) notes.push(`${s.proposed} proposed task${s.proposed === 1 ? ' is' : 's are'} not in the plan until approved.`);
   if (s.answer?.basis === 'default')
     notes.push(`An owner question is assumed answered after ${TL.roughDuration(s.answer.minutes)} (fewer than 5 measured answers).`);
@@ -721,10 +742,21 @@ function drawTimeline() {
   if (d.uncertainty && !d.uncertainty.enough && d.uncertainty.reason) notes.push(d.uncertainty.reason);
   if (d.uncertainty?.enough && d.backtest?.text) notes.push(d.backtest.text);
   if (d.uncertainty?.agree?.text) notes.push(d.uncertainty.agree.text);
-  // BOARD-LAZY-LOAD-1: the band and the backtest come after the bars; while they are on their way, the shared placeholder.
-  if (t.timeline.later?.error) notes.push(`Could not work out the likely range per step: ${t.timeline.later.error}`);
-  for (const n of notes) view.append(el('p', { class: 'tl-note', text: n }));
+  // The legend and the notes in one closed fold, right under what they explain.
+  if (legend || notes.length)
+    view.append(
+      longFold({
+        key: 'timeline-notes',
+        label: legend ? 'Legend and notes' : 'Notes',
+        build: () => [legend?.(), ...notes.map((n) => el('p', { class: 'tl-note', text: n }))],
+      }),
+    );
+  // BOARD-LAZY-LOAD-1: the band and the backtest come after the bars; while they are on their way, the shared
+  // placeholder. What failed is said in the open.
+  if (t.timeline.later?.error) view.append(el('p', { class: 'tl-note', text: `Could not work out the likely range per step: ${t.timeline.later.error}` }));
   if (t.timeline.later?.pending) view.append(lazyPending('Working out the likely range per step …'));
+  const cannot = table ? null : timelineCannot(d);
+  if (cannot) view.append(cannot);
   restoreTimelineFocus(view);
 }
 
@@ -733,5 +765,9 @@ function restoreTimelineFocus(view) {
   if (!tlFocus) return;
   const a = document.activeElement;
   if (a && a !== document.body && !view.contains(a)) return;
-  view.querySelector(`[data-focus="${CSS.escape(tlFocus)}"]`)?.focus({ preventScroll: true });
+  const at = (key) => view.querySelector(`[data-focus="${CSS.escape(key)}"]:not([disabled])`);
+  // A task moved to the first or last place cannot go further that way: its other Move button, or the task itself.
+  const [, id, dir] = /^tl:mv:(.+):(up|down)$/.exec(tlFocus) ?? [];
+  const next = at(tlFocus) ?? (id ? (at(`tl:mv:${id}:${dir === 'up' ? 'down' : 'up'}`) ?? at(`tl:row:${id}`)) : null);
+  next?.focus({ preventScroll: true });
 }

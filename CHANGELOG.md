@@ -19,6 +19,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 ### Changed
 - Test runs of this repo share the machine: a run that starts while others are active uses fewer workers, and never waits.
 - The Timeline opens on the finished work of the last 6 hours, with a button for the whole last day
+- The Timeline is easier to read, most of all on a phone: tasks that cannot start are grouped by reason with their titles, the table folds by Running, Planned, Cannot start and Finished with a header that stays in view, and the legend and notes are one closed line.
 
 ### Hardened
 - On Windows, the check that keeps the stored board key from agents reads `/x/...` in a shell line both as drive x and as a folder on the current drive

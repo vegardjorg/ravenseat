@@ -568,6 +568,7 @@ const BOARD_SCRIPTS = [
   'tips.js',
   'api.js',
   'lazyParts.js',
+  'longlist.js',
   'cards.js',
   'draw.js',
   'views.js',
@@ -605,6 +606,8 @@ const STATIC = {
     BOARD_SCRIPTS.map((f) => [`/board/${f}`, [path.join('board', f), 'text/javascript; charset=utf-8']]),
   ),
   '/board.css': ['board.css', 'text/css; charset=utf-8'],
+  // The long list and long text (board/longlist.js).
+  '/board/longlist.css': [path.join('board', 'longlist.css'), 'text/css; charset=utf-8'],
   // The "Dependencies" view. The layout is the pure functions in lib/queueGraph.js (the same file the tests use),
   // served unchanged to the browser; graph.js draws.
   '/graph.js': ['graph.js', 'text/javascript; charset=utf-8'],
