@@ -19,7 +19,7 @@
 //        The event pulse (WAIT-PULSE, owner 10.12: 78 of 165 timed pulse turns only answered OK, about $0.21 each). Every
 //        --check-min minutes the periodic check is a pulse instead of the track check, and the waiter exits
 //        only when it finds an item the orchestrator must handle, one line each with the next command.
-//        WAKE-ONCE-1, one wake-up per delivery: each check first runs `pulse-check --wake` (cli/pulseCheck.mjs wakeRound:
+//        WAKE-ONCE-1, one wake-up per delivery: each check first runs `wait --pulse-step` (cli/pulseCheck.mjs cmdWakeStep:
 //        the automatic steps pulse-check runs, in the same code), which prints what is new: an ended automatic receive
 //        with its reviewer lines, its error or READY TO MERGE, a started re-entry fix round, a STUCK or HUNG line. The
 //        runs folder is also polled every 2 s, and a receive that ends is checked at once (RECEIVE_GRACE_MS), so the wake
@@ -312,13 +312,13 @@ function autoReceives() {
 }
 
 /**
- * WAKE-ONCE-1: runs `pulse-check --wake` (cli/pulseCheck.mjs wakeRound) as its own process, so it reads the config as it
+ * WAKE-ONCE-1: runs `wait --pulse-step` (cli/pulseCheck.mjs cmdWakeStep) as its own process, so it reads the config as it
  * is now, a crash there never ends the waiter, and the heartbeat goes on. It prints to this waiter's own output.
  * @returns {Promise<{ acted: boolean, error: string|null }>} acted: it printed items; error: it gave no result
  */
 function runWakeStep(scratch) {
   return new Promise((resolve) => {
-    const args = [path.join(HERE, 'ravenseat.mjs'), 'pulse-check', '--wake', ...(scratch ? ['--scratchpad', path.resolve(scratch)] : [])];
+    const args = [path.join(HERE, 'ravenseat.mjs'), 'wait', '--pulse-step', ...(scratch ? ['--scratchpad', path.resolve(scratch)] : [])];
     const child = spawn(process.execPath, args, { stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true, timeout: WAKE_STEP_MS });
     child.on('error', (e) => resolve({ acted: false, error: e.message }));
     child.on('exit', (code, signal) => resolve({ acted: code === 13, error: code === 0 || code === 13 ? null : `exit ${code ?? signal}` }));
@@ -335,7 +335,9 @@ function removeOwn(file) {
 }
 
 /** `ravenseat wait` (the usage is at the top of queue.mjs). */
-export function cmdWait() {
+export async function cmdWait() {
+  // One round of the automatic steps and out: no lock, no heartbeat, no waiting (runWakeStep starts it).
+  if (a.includes('--pulse-step')) return (await import('./pulseCheck.mjs')).cmdWakeStep({ scratchpad: val('--scratchpad') });
   const debounceMs = number('--debounce', 30) * 1000;
   const timeoutMs = number('--timeout', 8) * 3_600_000;
   const since = a.includes('--since') ? number('--since', 0) : null;
@@ -515,7 +517,7 @@ export function cmdWait() {
     console.log(`run: ${CLI} show`);
     process.exit(EXIT_TRACKS);
   };
-  // The event pulse, every --check-min minutes and when a receive ends: `pulse-check --wake` first (the automatic steps,
+  // The event pulse, every --check-min minutes and when a receive ends: `wait --pulse-step` first (the automatic steps,
   // its new items printed straight to this output), then the waiter's own look. It exits only on an item that is new.
   const scratch = val('--scratchpad') ?? process.env.QUEUE_SCRATCHPAD ?? null;
   let receives = null;

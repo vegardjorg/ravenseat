@@ -212,8 +212,7 @@ const WITH_VALUE = {
   '--reason': 'reason',
 };
 // TOKEN-5: --agent (ACTION exits 0, for a model's pulse prompt) and --full (every line in full, no Unchanged line).
-// --wake (WAKE-ONCE-1): started by `wait --pulse` only, not in the usage (wakeRound).
-const FLAGS = { '--include-owner': 'includeOwner', '--agent': 'agent', '--full': 'full', '--wake': 'wake' };
+const FLAGS = { '--include-owner': 'includeOwner', '--agent': 'agent', '--full': 'full' };
 const B = require('./lib/logic/base.js');
 
 /** The arguments after the command word, or the reason they are wrong. */
@@ -260,15 +259,6 @@ export function cmdPulseCheck() {
     const bad = line.startsWith('ravenseat pulse-check:');
     (bad ? console.error : console.log)(line);
     process.exitCode = bad ? EXIT_USAGE : 0;
-    return;
-  }
-  if (args.wake) {
-    beginPulseRound();
-    try {
-      wakeRound(args);
-    } finally {
-      endPulseRound();
-    }
     return;
   }
   // The away loop has ended: one line and nothing else (no marker, no items), so the session stops the loop.
@@ -384,12 +374,23 @@ function automaticSteps(queue, args, scratch) {
 }
 
 /**
- * WAKE-ONCE-1: `pulse-check --wake`, the event pulse's half that acts (cli/wait.mjs starts it, not for people): the same
- * automaticSteps, then only what is new. Nothing new: exit 0, and only what a step did by itself is printed. Something
+ * WAKE-ONCE-1: `wait --pulse-step`, the event pulse's half that acts (cli/wait.mjs starts it, not for people; under wait,
+ * not a flag here, because pulse-check is a read-only command in the permission rules): the same automaticSteps, then
+ * only what is new. Nothing new: exit 0, and only what a step did by itself is printed. Something
  * new: PULSE ACTION: <n>, the items, exit EXIT_ACTION. An item a step made by acting is new by nature; a STUCK, HUNG or
  * auto batch line is new until a pulse has said it (lib/pulseSaid.js). It writes no orchestrator marker and marks no
  * run said, and it prints straight to the waiter's own output, so what it says is not lost if the waiter dies.
  */
+export function cmdWakeStep(args = {}) {
+  beginPulseRound();
+  try {
+    wakeRound(args);
+  } finally {
+    endPulseRound();
+  }
+}
+
+/** The round of cmdWakeStep. */
 function wakeRound(args) {
   const s = automaticSteps(read(), args, scratchText(args.scratchpad));
   const PW = require('./lib/pulseWake.js');

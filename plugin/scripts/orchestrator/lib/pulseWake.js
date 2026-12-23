@@ -13,7 +13,7 @@
 // setup: lib/stuckSweep.js setupFrom (runQuietMin, and on.stuckRun: off = no STUCK item).
 //
 // WAKE-ONCE-1: also what makes one delivery one wake-up: receiveEnds (the waiter sees a receive run end within its 2 s
-// poll), wakeKey and actedLines (what `pulse-check --wake`, the acting half, says once) and receiveNote (the line a track's
+// poll), wakeKey and actedLines (what `wait --pulse-step`, the acting half, says once) and receiveNote (the line a track's
 // report gets while its receive runs).
 //
 // Used by: cli/wait.mjs, cli/pulseCheck.mjs, cli/pulse/collect.mjs, hook-context.mjs.
