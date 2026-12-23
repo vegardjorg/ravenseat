@@ -251,6 +251,15 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     const on = await hook('git push origin main # reading: how is it going');
     expect(on?.permissionDecision).toBeUndefined();
     expect(on?.additionalContext).toContain('I read none of it as a stop: how is it going.');
+    // PUSH-WAIT-NEWER-1: a status message, then a stop, both queued over 10 minutes ago; only the status was read.
+    const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+    const said = (text: string, minutes: number) => ({ type: 'user', origin: { kind: 'human' }, uuid: `q-${text}`, timestamp: ago(minutes), message: { role: 'user', content: text } });
+    const queueRow = (operation: string, minutes: number) => ({ type: 'queue-operation', operation, timestamp: ago(minutes) });
+    const unread = path.join(p.root, 'unread.jsonl');
+    fs.writeFileSync(unread, `${[said('push', 60), queueRow('enqueue', 14), queueRow('enqueue', 12), queueRow('dequeue', 11), said('status', 11)].map((r) => JSON.stringify(r)).join('\n')}\n`);
+    const stopWaits = await p.hook('git push origin main # reading: status', { transcript_path: unread });
+    expect(stopWaits?.permissionDecision).toBe('deny');
+    expect(stopWaits?.permissionDecisionReason).toContain('A message from the owner is on its way into this chat');
     // A finding in the next commit: held by its name, not by the word.
     const key = ['AKIA', 'QWERTYUIOPASDFGH'].join('');
     fs.writeFileSync(path.join(p.dir, 'config.ts'), `export const id = "${key}";\n`);

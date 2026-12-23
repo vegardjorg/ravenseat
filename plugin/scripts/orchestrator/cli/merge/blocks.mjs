@@ -59,9 +59,16 @@ export function cmdBlockers() {
   const days = Number(raw);
   if (!(days > 0)) die('--days must be a number > 0');
   // With the archive (a read-only view), as the board counts: a task's blocks go with it when it is archived.
-  const summary = L.blockerSummary(require('./lib/queueArchive.js').withArchive(read(), FOLDER), { days });
-  if (a.includes('--json')) console.log(JSON.stringify({ days, blockers: summary }, null, 2));
-  else for (const l of L.blockerLines(summary, { days })) console.log(l);
+  const queue = read();
+  const joined = require('./lib/queueArchive.js').withArchive(queue, FOLDER);
+  const summary = L.blockerSummary(joined, { days });
+  // An unreadable archive leaves the live queue alone, so the counts are too low: say it beside them.
+  const archiveUnread = require('./lib/queueForecast.js').archiveUnread(queue, joined, FOLDER);
+  if (a.includes('--json')) console.log(JSON.stringify({ days, blockers: summary, ...(archiveUnread ? { archiveUnread } : {}) }, null, 2));
+  else {
+    for (const l of L.blockerLines(summary, { days })) console.log(l);
+    if (archiveUnread) console.log('The archive could not be read, so only the tasks still in the queue are counted.');
+  }
 }
 
 /** `ravenseat next-migr` (the usage is at the top of queue.mjs). */

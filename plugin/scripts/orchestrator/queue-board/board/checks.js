@@ -867,8 +867,13 @@ function checksNoGuard(e, guards) {
   if (!own.length || own.some((g) => g.kind !== 'none' && g.status !== 'retired')) return null;
   return own.some((g) => g.kind !== 'none') ? 'guard retired' : 'no guard';
 }
-/** The failure has its guard: only then may its row be folded away. A built one without its registry entry still needs a step. */
-const checksHasGuard = (e) => e.status === 'built' && !e.unregistered && !e.noGuard;
+/** Every guard that stands for the failure stayed green on sabotage, so nothing is known to catch it. */
+function checksBlindGuard(e, guards) {
+  const own = e.status === 'built' && e.proposal ? guards.filter((g) => g.task === e.proposal && g.kind !== 'none' && g.status !== 'retired') : [];
+  return own.length > 0 && own.every((g) => g.measures?.proof?.result === 'BLIND');
+}
+/** The failure has its guard: only then may its row be folded away. A blind one, or one not in the registry, needs a step. */
+const checksHasGuard = (e) => e.status === 'built' && !e.unregistered && !e.noGuard && !e.blind;
 const checksFailureKey = (e) => String(e.id ?? e.key ?? e.name);
 
 /** One repeated failure (report.inspection.entries, lib/inspection.js boardData) as a row; its proposal is a task link. */
@@ -884,8 +889,8 @@ function checksInspectionRow(e) {
     key,
     focus: key,
     name: e.name || checksFailureKey(e),
-    badge: e.unregistered ? 'needs' : e.noGuard ? 'off' : (INSPECTION_BADGE[e.status] ?? 'off'),
-    state: e.unregistered ? 'Built, not in the guard registry' : [INSPECTION_STATUS[e.status] ?? e.status, e.noGuard].filter(Boolean).join(', '),
+    badge: e.unregistered || e.blind ? 'needs' : e.noGuard ? 'off' : (INSPECTION_BADGE[e.status] ?? 'off'),
+    state: e.unregistered ? 'Built, not in the guard registry' : [INSPECTION_STATUS[e.status] ?? e.status, e.noGuard ?? (e.blind ? 'guard stayed green on sabotage' : null)].filter(Boolean).join(', '),
     count: checksPlural(e.count, 'red run'),
     build: () => [
       e.excerpt ? longText({ key: `${key}:log`, text: e.excerpt, tag: 'code', lines: 3 }) : null,
@@ -910,7 +915,7 @@ function checksInspectionSection(insp, guards = []) {
   // UXD-5: inspection.mode is not in Settings (an internal key), so the line names the command, not a dead place.
   if (insp.mode === 'off')
     return [...title, el('p', { class: 'checks-text' }, 'The inspection queue is off. Turn it on: ', checksCommand('ravenseat settings set inspection.mode on'))];
-  const list = (insp.entries ?? []).filter((e) => e.status !== 'watching').map((e) => ({ ...e, noGuard: checksNoGuard(e, guards) }));
+  const list = (insp.entries ?? []).filter((e) => e.status !== 'watching').map((e) => ({ ...e, noGuard: checksNoGuard(e, guards), blind: checksBlindGuard(e, guards) }));
   if (!list.length) return [...title, el('p', { class: 'checks-text', text: 'Nothing has gone red the same way more than once.' })];
   const rank = (e) => (e.noGuard ? INSPECTION_ORDER.length : INSPECTION_ORDER.indexOf(e.status));
   const open = list.filter((e) => !checksHasGuard(e)).sort((a, b) => rank(a) - rank(b));

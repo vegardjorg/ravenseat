@@ -854,9 +854,11 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null, now = Date.now()
   const dropOwner = (test) => {
     for (let i = queued.length - 1; i >= 0; i -= 1) if (!queued[i].system && test(queued[i], i)) queued.splice(i, 1);
   };
-  const take = (e, line, words, at, typed, start) => {
+  // `upTo`: when this message was queued, ms. It passes the entries queued at or before that, never a newer one, which is
+  // still unread (NaN passes none). Infinity, all of them, when nothing says which entry was its own (PUSH-WAIT-NEWER-1).
+  const take = (e, line, words, at, typed, start, upTo) => {
     if (words === null) return;
-    if (words !== BLIND) for (const q of queued) q.passed = true; // an owner message came in after it was queued
+    if (words !== BLIND) for (const q of queued) if (q.at <= upTo) q.passed = true;
     const key = typeof e.uuid === 'string' && e.uuid ? `uuid:${e.uuid}` : `row:${hash(line)}`;
     const add = (s) => {
       if (words === BLIND) s.blind = true;
@@ -912,7 +914,7 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null, now = Date.now()
       const sameText = queued.findIndex((q) => !q.system && q.text === e.message?.content);
       const own = taken.length ? -1 : sameText >= 0 ? sameText : queued.findIndex((q) => !q.system && q.noText);
       const typed = Math.min(cameIn, ...taken.map((q) => q.at), ...(own >= 0 ? [queued[own].at] : []));
-      take(e, line, words, e.timestamp, typed, start);
+      take(e, line, words, e.timestamp, typed, start, taken.length || sameText >= 0 ? typed : Infinity);
       // It took its own entry and the older ones. An entry with no dequeue is still unread when this one had a dequeue, or
       // when it came after this one; else the message was typed at rest, and what is left has lost its dequeue. So has one
       // that waited longer than ownerPending's QUEUED_MAX_MS when this row took an entry with no text (a time that does not
@@ -931,16 +933,20 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null, now = Date.now()
       // can stamp the enqueue row just after the message). The attachment's own time is when it was queued, the row's is
       // when it came in, which says nothing about when it was typed.
       const prompt = typeof e.attachment.prompt === 'string' ? e.attachment.prompt : undefined;
-      const own = taken.length ? takeQueued(taken, prompt, isSystem) : takeQueued(queued, prompt, isSystem);
-      const times = [Date.parse(e.attachment.timestamp ?? ''), own?.at].filter(Number.isFinite);
+      const dequeued = taken.length > 0;
+      const own = takeQueued(dequeued ? taken : queued, prompt, isSystem);
+      const queuedAt = Date.parse(e.attachment.timestamp ?? ''); // node-safety-ok: both uses below check it with Number.isFinite
+      const times = [queuedAt, own?.at].filter(Number.isFinite);
       const typed = times.length ? Math.min(...times) : NaN;
-      take(e, line, words, e.attachment.timestamp || e.timestamp, typed, start);
+      const known = dequeued || (own && own.text === prompt) ? typed : Infinity;
+      take(e, line, words, e.attachment.timestamp || e.timestamp, typed, start, Number.isFinite(queuedAt) ? queuedAt + 5 : known);
       dropOwner((q) => q.at <= typed + 5); // NaN drops nothing, so the entries keep waiting
     }
   }
   // PUSH-WAIT-STALE-1: an entry has lost its dequeue, and holds nothing, only when it is over QUEUED_MAX_MS old now AND an
-  // owner message came in after it was queued. Age alone never ends the wait: a stop typed during a long agent call is
-  // unread for as long as the call runs. An entry whose time (or `now`) is no number keeps waiting.
+  // owner message queued at or after it came in (`passed`, take above; also one that nothing ties to an entry). Age alone
+  // never ends the wait: a stop typed during a long agent call is unread for as long as the call runs. An entry whose time
+  // (or `now`) is no number keeps waiting.
   const left = queued.filter((q) => !q.system && !(q.passed && now - q.at > QUEUED_MAX_MS));
   const waiting = taken.length > 0 || left.some((q) => !q.blind);
   const blind = left.some((q) => q.blind);

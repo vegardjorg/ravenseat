@@ -266,6 +266,33 @@ describe('perMergedChange', () => {
   });
 });
 
+describe('what counts as measured, and as this project (COST-SAME-1)', () => {
+  it('isMeasured: only a finite USD above 0', () => {
+    const { isMeasured } = CE as unknown as { isMeasured: (cost: unknown) => boolean };
+    for (const cost of [{ usd: 0.01 }, { usd: 20 }, { usd: '3' }]) expect(isMeasured(cost), JSON.stringify(cost)).toBe(true);
+    for (const cost of [null, undefined, {}, { usd: null }, { usd: 0 }, { usd: -1 }, { usd: NaN }, { usd: Infinity }, { usd: 'x' }]) expect(isMeasured(cost), String(cost?.usd)).toBe(false);
+  });
+
+  it('projectRoots: the main tree and every worktree git names, each once; the main tree alone when git fails', () => {
+    const { projectRoots } = require('../../../../plugin/scripts/orchestrator/lib/statisticsSections') as { projectRoots: (main: string, git: (args: string[]) => string | null) => string[] };
+    const listed = 'worktree /p/main\nHEAD a\nbranch refs/heads/main\n\nworktree /p/with space\r\nHEAD b\ndetached\n';
+    expect(projectRoots('/p/main', () => listed)).toEqual(['/p/main', '/p/with space']);
+    expect(projectRoots('/p/main', () => null)).toEqual(['/p/main']);
+  });
+
+  it("neutralFolders: the temp folder and Claude's own, with the default one beside a moved one", () => {
+    const { neutralFolders } = require('../../../../plugin/scripts/orchestrator/lib/statisticsSections') as { neutralFolders: () => string[] };
+    const saved = process.env.CLAUDE_CONFIG_DIR;
+    try {
+      process.env.CLAUDE_CONFIG_DIR = path.join(os.tmpdir(), 'moved-claude');
+      expect(neutralFolders()).toEqual([os.tmpdir(), path.join(os.tmpdir(), 'moved-claude'), path.join(os.homedir(), '.claude')]);
+    } finally {
+      if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = saved;
+    }
+  });
+});
+
 describe('taskTotals (cost per task, all runs)', () => {
   const ev = (track: string, usd: number, h: number, agent = track, output = 1000) => ({
     track,

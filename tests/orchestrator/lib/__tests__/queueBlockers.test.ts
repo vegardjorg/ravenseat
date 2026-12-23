@@ -338,6 +338,15 @@ describe('queue.mjs block, unblock, blockers and merge (against a temporary repo
     fs.writeFileSync(file, JSON.stringify(queue));
     expect(rows()).toEqual(beforeMove);
     expect(blocksOf('K')).toEqual([]);
+    expect(run('blockers').out).not.toContain('archive could not be read');
+
+    // An unreadable archive: the counts are the live queue's alone, and both forms say so.
+    fs.writeFileSync(path.join(folder, QA.FILE_NAME), '{ "tasks": [');
+    const unread = run('blockers');
+    expect(unread.code).toBe(0);
+    expect(unread.out).not.toMatch(/^\s+gate-red\s/m);
+    expect(unread.out).toContain('The archive could not be read, so only the tasks still in the queue are counted.');
+    expect(JSON.parse(run('blockers', '--json').out)).toMatchObject({ days: 7, archiveUnread: true, blockers: [{ code: 'owner-question' }] });
   });
 });
 

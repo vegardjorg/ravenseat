@@ -141,6 +141,16 @@ describe('forecast (pure)', () => {
     expect(fresh.reason).toBe('not enough data (0 done in the last 28 days before today, needs at least 5)');
   });
 
+  it('a long pause after the first active day counts as zero days', () => {
+    // Six done 20 days ago, then nothing until six more yesterday: 18 days of pause are in the draw.
+    const f = FC.forecast({ done: [...doneOn(20, 6), ...doneOn(1, 6)], remaining: 6, rng: FC.seededRandom(1), now: NOW, tz: TZ });
+    expect(f.throughput).toEqual([6, ...Array.from({ length: 18 }, () => 0), 6]);
+    expect(f).toMatchObject({ enough: true, fullDays: 20, sample: 12, from: '2026-10-11', to: '2026-10-30' });
+    // One day in ten has work, so half of the runs need about a week (0.9^7 = 0.48), not one day.
+    expect(f.p50!.days).toBeGreaterThanOrEqual(6);
+    expect(f.p50!.days).toBeLessThanOrEqual(8);
+  });
+
   it('the paragraph says how many tasks and which days it is built from, and that new tasks are not counted', () => {
     const f = FC.forecast({ done: doneOn(1, 6), remaining: 6, rng: FC.seededRandom(1), now: NOW, tz: TZ });
     expect(FC.forecastText({ ...f, focus: null })).toBe(
@@ -315,5 +325,13 @@ describe('queue.mjs forecast (against a temporary queue)', () => {
     expect(broken.code).toBe(0);
     expect(broken.out).toContain('Based on 5 done in 5 full days');
     expect(broken.out).toContain('The archive could not be read, so only the done tasks still in the queue are counted.');
+    // --json says it with a flag and has no paragraph.
+    const flagged = JSON.parse(run('forecast', '--json').out) as Forecast;
+    expect(flagged).toMatchObject({ sample: 5, remaining: 20, archiveUnread: true });
+    expect(flagged).not.toHaveProperty('text');
+    expect(joined).not.toHaveProperty('archiveUnread');
+    // Too few done tasks left in the queue: no date, and the note says why there are so few.
+    fs.writeFileSync(file, JSON.stringify({ ...live, tasks: live.tasks.slice(1) }));
+    expect(run('forecast').out).toMatch(/No forecast: not enough data \(4 done .*\)\. The archive could not be read, so only the done tasks still in the queue are counted\.\s*$/);
   });
 });

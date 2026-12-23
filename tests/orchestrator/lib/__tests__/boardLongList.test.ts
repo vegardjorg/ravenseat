@@ -691,6 +691,18 @@ describe('the Timeline', () => {
       expect(inPlan()[0]).toBe('P-2');
       expect(document.activeElement.dataset.focus).toBe('tl:mv:P-2:down');
     });
+
+    it('a task left alone in its step has no Move button that works, so the focus goes to the task itself', async () => {
+      const order = ['P-1', 'P-2'];
+      const { draw } = tab('table', payload([]), { width, order });
+      draw();
+      button('P-1', 'down').focus();
+      order.pop();
+      draw();
+      await later();
+      expect(['up', 'down'].map((dir) => button('P-1', dir).hasAttribute('disabled'))).toEqual([true, true]);
+      expect(document.activeElement.dataset.focus).toBe('tl:row:P-1');
+    });
   });
 
   it('the notes say how to drag only when the drag is on', () => {
