@@ -333,7 +333,7 @@ export function pulseCursor(event, { strict = false } = {}) {
 }
 /** Prints the warning for `start`/`pick` when the owned files have changed outside the queue since the task was added. */
 export function writeExternalWarning(o) {
-  const v = G.externalForTasks(gitRead, [o]).get(o.id);
+  const v = G.externalForTasks(gitRead, [o], { all: read().tasks }).get(o.id);
   if (!v) return;
   if (v.collisions.length) {
     console.log(

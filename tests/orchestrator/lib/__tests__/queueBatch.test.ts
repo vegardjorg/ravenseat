@@ -849,6 +849,49 @@ describe('BATCH-AUTO-PACK-1: autoPackPlan, what the queue packs by itself', () =
   });
 });
 
+describe('PACK-AGE-1: workAddedAt, the age of the work in a task', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { workAddedAt } = require('../../../../plugin/scripts/orchestrator/lib/logic/batch.js') as {
+    workAddedAt: (o: Task, tasks?: Task[], opt?: { archive?: () => Task[] }) => number;
+  };
+  const day = (n: number) => `2026-10-0${n}T10:00:00.000Z`;
+  const ms = (n: number) => Date.parse(day(n));
+  const none = () => [] as Task[];
+  const pack = (id: string, merged_from: string[], added_at?: string) => up(id, { merged_from, added_at });
+
+  it('is the oldest part, also through a nested pack and an archived part', () => {
+    const tasks = [up('A', { added_at: day(4) }), up('B', { added_at: day(3) }), pack('IN', ['B', 'GONE'], day(5))];
+    expect(workAddedAt(pack('P', ['A', 'IN'], day(6)), tasks, { archive: none })).toBe(ms(3));
+    expect(workAddedAt(pack('P', ['A', 'IN'], day(6)), tasks, { archive: () => [up('GONE', { added_at: day(1) })] })).toBe(ms(1));
+  });
+
+  it('a part that is gone or has no readable time is left out, and the others decide', () => {
+    const tasks = [up('A', { added_at: day(4) }), up('BAD', { added_at: 'soon' }), up('NO', { added_at: undefined })];
+    expect(workAddedAt(pack('P', ['BAD', 'NO', 'GONE', 'A'], day(6)), tasks, { archive: none })).toBe(ms(4));
+  });
+
+  it('no part has a readable time: the own time of the pack', () => {
+    expect(workAddedAt(pack('P', ['BAD', 'GONE'], day(6)), [up('BAD', { added_at: 'soon' })], { archive: none })).toBe(ms(6));
+  });
+
+  it('an archive that cannot be read, or packs that name each other, never crash', () => {
+    const broken = () => {
+      throw new Error('EBUSY');
+    };
+    expect(workAddedAt(pack('P', ['GONE', 'A'], day(6)), [up('A', { added_at: day(4) })], { archive: broken })).toBe(ms(4));
+    const loop = [pack('X', ['Y'], day(5)), pack('Y', ['X'], day(4))];
+    expect(workAddedAt(loop[0], loop, { archive: none })).toBe(ms(4));
+  });
+
+  it('a task that is not a pack: its own time, and the archive is never read', () => {
+    const read = () => {
+      throw new Error('read the archive');
+    };
+    expect(workAddedAt(up('A', { added_at: day(4) }), [], { archive: read })).toBe(ms(4));
+    expect(workAddedAt(up('A', { added_at: undefined }), [], { archive: read })).toBeNaN();
+  });
+});
+
 describe('BATCH-AUTO-PACK-1: the pulse and fill pack the batch queue (queue.mjs, temporary repo)', () => {
   const QUEUE_MJS = join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
   let folder: string;

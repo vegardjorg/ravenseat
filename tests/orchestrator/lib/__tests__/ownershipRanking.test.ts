@@ -81,6 +81,31 @@ describe('scoreParts: a short task on a contended file is preferred, a long one 
   });
 });
 
+describe('scoreParts: the age bonus of a pack is the age of its oldest part (PACK-AGE-1)', () => {
+  const ago = (days: number) => new Date(NOW - days * 86_400_000).toISOString();
+  type Aged = Parts & { days: number; age_factor: number };
+  const parts = [
+    t('OLD', { status: 'cancelled', added_at: ago(10) }),
+    t('YOUNG', { status: 'cancelled', added_at: ago(2) }),
+  ];
+
+  it('a pack made today with a part from 10 days ago gets 10 days', () => {
+    const pack = t('PACK', { added_at: ago(0), merged_from: ['YOUNG', 'OLD'] });
+    const p = L.scoreParts(pack, [...parts, pack], NOW) as Aged;
+    expect(p.days).toBe(10);
+    expect(p.age_factor).toBeCloseTo(1.2);
+  });
+
+  it('a task that is not a pack keeps its own age, also a host with an older folded part', () => {
+    const plain = t('PLAIN', { added_at: ago(3) });
+    expect((L.scoreParts(plain, [...parts, plain], NOW) as Aged).days).toBe(3);
+    expect((L.scoreParts(t('BARE'), [], NOW) as Aged).days).toBe(0);
+    const host = t('HOST', { added_at: ago(3), merged_from: ['FOLDED'] });
+    const folded = t('FOLDED', { status: 'cancelled', added_at: ago(9), folded_into: 'HOST' });
+    expect((L.scoreParts(host, [host, folded], NOW) as Aged).days).toBe(3);
+  });
+});
+
 describe('dbKey and the DB conflict: the default schema and the argument list are ignored', () => {
   it('normalizes', () => {
     expect(L.dbKey('public.users')).toBe('users');

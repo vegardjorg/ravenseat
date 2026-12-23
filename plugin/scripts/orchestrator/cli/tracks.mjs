@@ -891,6 +891,7 @@ export function makeTrackBlocks(queue, idList) {
     idList
       .map((id) => queue.tasks.find((x) => x.id === id))
       .filter((o) => o && (o.status === 'running' || o.status === 'picked')),
+    { all: queue.tasks },
   );
   // The task's documents (its plan entry's reading sources, or its own `sources`) as READ and PRIVATE header lines
   // (roadmap 0p2 B3): make-mission.mjs puts them first in the read-first list. Looked up here, in the orchestrator,
