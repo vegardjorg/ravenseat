@@ -453,8 +453,10 @@ function reviewRowsNow({ now = Date.now(), file = null } = {}) {
  */
 function spaceUse(queue, { now = Date.now(), busy } = {}) {
   const tasks = queue.tasks ?? [];
-  // PLUGIN-DECIDE-1: the number of tracks a plugin gave stands in for maxConcurrent, here and so everywhere.
-  const g = withSlots({ ...DEFAULT_LIMITS, ...(queue.limits ?? {}) }, queue);
+  // PLUGIN-DECIDE-1: the number of tracks a plugin gave stands in for maxConcurrent, here and so everywhere. Not for the
+  // review limit (maxReview below), which falls back to the maxConcurrent the user set.
+  const own = { ...DEFAULT_LIMITS, ...(queue.limits ?? {}) };
+  const g = withSlots(own, queue);
   // Records outside the queue own files (blockers), but take no slot within the limits.
   const owners = tasks.filter((o) => ACTIVE.has(o.status) && !isExternalRow(o));
   const agents = tasks.filter(counterAsAgent);
@@ -465,7 +467,7 @@ function spaceUse(queue, { now = Date.now(), busy } = {}) {
   const perDomain = new Map();
   for (const a of slotOwners) perDomain.set(a.domain, (perDomain.get(a.domain) ?? 0) + 1);
   const inReview = tasks.filter((o) => reviewHolder(o) && !RH.heldInReview(o)).map((o) => o.id);
-  const maxReview = maxReviewFor(g);
+  const maxReview = maxReviewFor(own);
   const reviewFull = maxReview != null && inReview.length >= maxReview;
   const takesSlot = g.reviewTakesSlot !== false;
   const asideOpt = { now, resolved: queue.resolved, spinMin: require('../trackSpin.js').spinMinFor(queue) };

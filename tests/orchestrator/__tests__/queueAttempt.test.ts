@@ -60,12 +60,20 @@ describe('fill with a plugin that decides and capacity.providerCommand', () => {
 
   it('no outside command runs while the queue lock is held, and fill starts the tasks and the number of tracks the plugin gave', () => {
     const p = setUp();
+    const first = p.run(['fill', '--max', '1']);
+    expect(first.code, first.error).toBe(0);
+    expect(p.seen()).toEqual(['capacity free', 'plugin free', 'plugin free']);
+    expect(p.running()).toEqual(['D']);
+    expect(p.queue()).toMatchObject({ plugin_decisions: { order: { by: 'mine', ids: ['D', 'C', 'B', 'A'] }, slots: { by: 'mine', n: 2, of: 5 } } });
+    // `next` follows the stored answer: C, and only one more track.
+    const next = p.run(['next']);
+    expect(next.out.match(/^[ABCD] +K /gm)).toEqual([expect.stringMatching(/^C /)]);
+
     const r = p.run(['fill']);
     expect(r.code, r.error).toBe(0);
-    expect(p.seen()).toEqual(['capacity free', 'plugin free', 'plugin free']);
-    // The plugin's order is D, C, B, A, and B changes the same file as C. Two tracks, not the five of the limit.
+    // Two tracks, not the five of the limit.
     expect(p.running()).toEqual(['C', 'D']);
-    expect(r.out).toContain('Task order from the plugin mine: D, C, B, A.');
+    expect(first.out).toContain('Task order from the plugin mine: D, C, B, A.');
     expect(r.out).toContain('Number of tracks from the plugin mine: 2 (your limit is 5).');
     expect(r.out).toContain('Capacity provider: availableSlots=4');
   }, 120_000);

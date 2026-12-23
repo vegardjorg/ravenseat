@@ -21,7 +21,7 @@ const { uncommittedCollision } = require('./commits.js');
 const { spaceUse, startGuard, loadSlotsFor, loadWaitText, unblocks, isFixTask, fixesRedBase, BASE_FIX_PASSES } = require('./guards.js');
 const { focusStatus } = require('./focus.js');
 const { clientOf } = require('../taskFields.js');
-const { inOrder } = require('../pluginDecide.js');
+const { inOrder, decides } = require('../pluginDecide.js');
 const CL = require('../clients/index.js');
 
 /**
@@ -138,7 +138,8 @@ function selectNext(queue, now = Date.now(), { uncommitted = [], load = null, sk
   for (const c of candidates) take(c, false);
   // PLUGIN-DECIDE-1: while a plugin decides, no two tasks that change the same file run together, soft lock or not. A fix
   // or unblock task still does: it is the way out of a stop.
-  for (const c of deferred) if (!queue.plugin_decisions || unblocks(c.o) || isFixTask(c.o)) take(c, true);
+  const hard = deferred.length > 0 && decides(queue);
+  for (const c of deferred) if (!hard || unblocks(c.o) || isFixTask(c.o)) take(c, true);
   return selected.map(({ o, s, r }) => ({
     id: o.id,
     score: s,

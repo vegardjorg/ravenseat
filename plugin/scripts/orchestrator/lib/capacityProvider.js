@@ -110,6 +110,19 @@ function limitNow(limit, askedActive, active) {
 }
 
 /**
+ * What fill does with the provider's answer under the lock: the limit (null: none) and one line for the user. A provider that
+ * is set but was not asked (answer null: a stop held the queue when fill started, and was gone under the lock) is said too.
+ * @param {object|null} answer readCapacityProvider's
+ * @param {{ configured: boolean, askedActive: number, active: number }} now
+ * @returns {{ limit: number|null, message: string|null }}
+ */
+function answerNow(answer, { configured, askedActive, active }) {
+  if (!answer) return { limit: null, message: configured ? '(Capacity provider not asked, so its limit does not count in this fill. The next fill asks it.)' : null };
+  if (answer.ok && answer.cap) return { limit: limitNow(answer.cap.limit, askedActive, active), message: answer.cap.message };
+  return { limit: null, message: answer.enabled && answer.error ? `(Capacity provider failed: ${answer.error})` : null };
+}
+
+/**
  * The client id the provider is told (RAVENSEAT_CLIENT): the one given, else the running host (lib/clients/index.js
  * currentHost, HN-6), never a fixed 'claude' (a Codex or Antigravity host gets its own quota answer).
  * @param {string|null|undefined} client
@@ -191,6 +204,7 @@ module.exports = {
   setupProblems,
   parseCapacityJson,
   limitNow,
+  answerNow,
   providerClient,
   readCapacityProvider,
   multiAccountTermsWarning,

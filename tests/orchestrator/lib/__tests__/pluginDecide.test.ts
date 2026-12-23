@@ -4,9 +4,10 @@
 // Locks: (1) the stored order is the one selectNext, the board's next tasks and the forecast give; (2) without a plugin
 // nothing is asked and the choice is as before; (3) blockers, file conflicts and the memory guard hold whatever a plugin
 // answers; (4) the failure paths: slow, crashed, wrong shape, three time-outs in a row, unknown and missing tasks, two
-// plugins on one point. Unit level: temp folders and a stubbed run, no child process. The real fill: queueAttempt.test.ts.
+// plugins on one point; (5) the review limit is the user's own; (6) an answer counts only while its plugin is picked, on and
+// not paused. Unit level: temp folders and a stubbed run, no child process. The real fill: queueAttempt.test.ts.
 // =============================================================
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,6 +17,7 @@ const LIB = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts',
 const PD = require(path.join(LIB, 'pluginDecide.js'));
 const PA = require(path.join(LIB, 'pluginActions.js'));
 const L = require(path.join(LIB, 'queueLogic.js'));
+const { explainTask } = require(path.join(LIB, 'logic', 'explain.js'));
 const QB = require(path.join(LIB, 'queueBoard.js'));
 const { schedule } = require(path.join(LIB, 'queueSchedule.js'));
 
@@ -51,19 +53,43 @@ function project(names = ['mine'], { config = {}, manifest = {} }: Any = {}) {
   const folder = path.join(root, 'q');
   const hooks = { 'after.merge': names.map((n) => ({ cmd: ['node', `.ravenseat/hooks/${n}/index.mjs`] })) };
   const runs: Any[] = [];
-  const ask = (point: string, result: Any, more: Any = {}) =>
+  const ask = (point: string, result: Any, more: Any = {}, env: Any = {}) =>
     PD.decide(point, { tasks: [] }, {
       config: { hooks, pluginDecides: { order: 'mine', slots: 'mine' }, ...config, ...more },
       root,
       folder,
-      env: { KEPT: 'yes', QUEUE_TRACK: 'T-1' },
+      env: { KEPT: 'yes', QUEUE_TRACK: 'T-1', ...env },
       now: () => NOW,
       run: (o: Any) => (runs.push(o), Promise.resolve({ exit: 0, timedOut: false, durationSec: 1, tail: [], refused: null, stdout: '', stderr: '', ...result })),
     });
   const log = () => (fs.existsSync(path.join(folder, 'hooks.log')) ? fs.readFileSync(path.join(folder, 'hooks.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
-  return { root, folder, runs, ask, log };
+  return { root, folder, hooks, runs, ask, log };
 }
 const says = (o: Any) => ({ stdout: JSON.stringify(o) });
+
+// The project the stored answers are checked against: the plugin mine is on, and picked for both points.
+const ENV = ['QUEUE_ROOT', 'QUEUE_CONFIG', 'QUEUE_FOLDER'];
+const envBefore = ENV.map((k) => [k, process.env[k]] as const);
+const PICKED = { order: 'mine', slots: 'mine' };
+let home: Any;
+const configure = (over: Any = {}) => fs.writeFileSync(path.join(home.root, 'queue.config.json'), JSON.stringify({ hooks: home.hooks, pluginDecides: PICKED, ...over }));
+beforeAll(() => {
+  home = project();
+  Object.assign(process.env, { QUEUE_ROOT: home.root, QUEUE_CONFIG: path.join(home.root, 'queue.config.json'), QUEUE_FOLDER: home.folder });
+});
+beforeEach(() => configure());
+afterAll(() => {
+  for (const [k, v] of envBefore) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+});
+/** What starts first: in selectNext, on the board and in the forecast. */
+const everywhere = (q: Any) => [
+  chosen(q),
+  QB.nextUp(q, { now: NOW }).startable.map((v: Any) => v.id),
+  schedule(q, { now: NOW, tz: 'UTC' }).tasks.filter((r: Any) => Date.parse(r.start) === NOW).map((r: Any) => r.id).sort(),
+];
 const SLOW = { exit: null, timedOut: true };
 
 describe('the order a plugin gave', () => {
@@ -97,6 +123,16 @@ describe('the order a plugin gave', () => {
   });
 });
 
+describe('ravenseat explain', () => {
+  it('names the running task and the file that hold a task while a plugin decides', () => {
+    const q = queue({ tasks: [task('B', { status: 'running', owned_files: ['src/same.ts'] }), task('C', { owned_files: ['src/same.ts'] })] });
+    const say = () => explainTask(q, 'C', { L, now: NOW });
+    expect(say().verdict).toBe('ready: starts at the next fill');
+    decided(q, answer('order', ['C']));
+    expect(say()).toMatchObject({ verdict: 'waiting: a task that changes the same file runs', lines: ['Waits for B, which changes src/same.ts too: while a plugin decides, they never run at the same time.'] });
+  });
+});
+
 describe('the number of tracks a plugin gave', () => {
   it('raises and lowers the limit, also for the board', () => {
     expect(chosen(decided(queue(), answer('slots', 3)))).toEqual(['A', 'B', 'C']);
@@ -125,6 +161,23 @@ describe('the number of tracks a plugin gave', () => {
     expect(chosen(off)).toEqual([]);
   });
 
+  it('never moves the review limit: with maxReview unset it is the limit the user set, also in the forecast', () => {
+    const review = (id: string) => task(id, { status: 'review', started: '2026-12-23T11:59:00.000Z' });
+    // Deliveries take no slot here, so only the review limit can hold a start.
+    const limits = { ...queue().limits, reviewTakesSlot: false };
+    const two = decided(queue({ tasks: [review('R'), review('S'), ...queue().tasks], limits }), answer('slots', 20));
+    expect(L.spaceUse(two)).toMatchObject({ maxReview: 2, reviewFull: true });
+    expect(everywhere(two)).toEqual([[], [], []]);
+    const one = decided(queue({ tasks: [review('R'), ...queue().tasks], limits }), answer('slots', 1));
+    expect(L.spaceUse(one)).toMatchObject({ maxReview: 2, reviewFull: false });
+    expect(everywhere(one)).toEqual([['A'], ['A'], ['A']]);
+  });
+
+  it('is the maximum the board shows', () => {
+    expect(QB.wip(decided(queue(), answer('slots', 5))).max).toBe(5);
+    expect(QB.wip(queue()).max).toBe(2);
+  });
+
   it('leaves the next tasks on the board when all tracks are taken', () => {
     // The board asks with a limit of its own (running + 3), here the same number as the user's.
     const q = decided(queue({ tasks: [task('R', { status: 'running' }), ...queue().tasks], limits: { ...queue().limits, maxConcurrent: 4 } }), answer('slots', 1));
@@ -141,19 +194,29 @@ describe('without a plugin on a point', () => {
     };
     expect(await PD.askAll(q, { config: { hooks: {}, plugins: {} }, root: '/none', folder: '/none', run })).toEqual([]);
     expect(PD.store(q, [], NOW)).toEqual([]);
-    PD.dropUnpicked(q, {});
     expect(JSON.stringify(q)).toBe(before);
     expect(chosen(q)).toEqual(['A', 'B']);
     expect(PD.inOrder(q, L.compareRanking)).toBe(L.compareRanking);
     expect(PD.withSlots(q.limits, q)).toBe(q.limits);
   });
 
-  it('an answer from a plugin the user no longer picks is taken out', () => {
-    const q = decided(queue(), answer('order', ['D']), answer('slots', 4));
-    PD.dropUnpicked(q, { pluginDecides: { slots: 'mine', order: 'other' } });
-    expect(Object.keys(q.plugin_decisions)).toEqual(['slots']);
-    PD.dropUnpicked(q, {});
-    expect(q).toEqual(queue());
+  it('an answer counts only while its plugin is picked, on and not paused: for the choice, the board and the forecast', () => {
+    const stored = () => decided(queue(), answer('order', ['D', 'C', 'B', 'A']), answer('slots', 1));
+    const [mine, own] = [[['D'], ['D'], ['D']], [['A', 'B'], ['A', 'B'], ['A', 'B']]];
+    expect(everywhere(stored())).toEqual(mine);
+    configure({ pluginDecides: { order: 'mine' } });
+    expect(everywhere(stored())).toEqual([['D', 'C'], ['D', 'C'], ['C', 'D']]);
+    configure({ pluginDecides: { order: 'other', slots: 'other' } });
+    expect(everywhere(stored())).toEqual(own);
+    configure({ hooks: {} });
+    expect(everywhere(stored())).toEqual(own);
+    configure();
+    const paused = path.join(home.folder, 'plugin-events', 'mine.paused');
+    fs.mkdirSync(path.dirname(paused), { recursive: true });
+    fs.writeFileSync(paused, JSON.stringify({ at: new Date(NOW).toISOString(), reason: 'fake' }));
+    expect(everywhere(stored())).toEqual(own);
+    PA.clearPause(home.folder, 'mine');
+    expect(everywhere(stored())).toEqual(mine);
   });
 });
 
@@ -211,6 +274,31 @@ describe('asking the plugin', () => {
     // `plugins enable` lifts it (hookCatalog.js liftPause).
     PA.clearPause(p.folder, 'mine');
     expect((await p.ask('slots', says({ slots: 3 }))).value).toBe(3);
+  });
+
+  it('one hanging point pauses the plugin although the other point answers fast', async () => {
+    const p = project();
+    const run = (o: Any) => Promise.resolve({ exit: 0, timedOut: false, durationSec: 1, tail: [], refused: null, stdout: '{"slots":3}', stderr: '', ...(JSON.parse(o.input).point === 'order' ? SLOW : {}) });
+    const fill = () => PD.askAll(queue(), { config: { hooks: p.hooks, pluginDecides: PICKED }, root: p.root, folder: p.folder, env: {}, run });
+    expect((await fill()).map((r: Any) => r.value)).toEqual([null, 3]);
+    await fill();
+    expect(PA.pauseOf(p.folder, 'mine')).toBeNull();
+    const third = await fill();
+    expect(PA.pauseOf(p.folder, 'mine')).not.toBeNull();
+    expect(third.map((r: Any) => r.value)).toEqual([null, null]);
+    expect(third[1].line).toMatch(/^Ravenseat's own number of tracks is used\. The plugin mine: it is paused/);
+  });
+
+  it('a fill the plugin runs itself does not ask again, keeps the stored answer, and knows the plugins that led to it', async () => {
+    const p = project();
+    await p.ask('order', says({ order: ['D'] }), {}, { RAVENSEAT_PLUGIN_CHAIN: 'first' });
+    const { env } = p.runs[0];
+    expect(env.RAVENSEAT_PLUGIN_CHAIN).toBe('first,mine');
+    const again = await PD.askAll(queue(), { config: { hooks: p.hooks, pluginDecides: PICKED }, root: p.root, folder: p.folder, env, run: () => Promise.reject(new Error('asked')) });
+    expect(again).toBeNull();
+    const q = decided(queue(), answer('order', ['D']));
+    expect(PD.store(q, again, NOW)).toEqual([]);
+    expect(chosen(q)).toEqual(['D', 'A']);
   });
 
   it('a plugin that is missing, off or cannot decide is never run', async () => {

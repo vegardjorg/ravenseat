@@ -299,14 +299,17 @@ on stdin. The script prints one JSON object and ends with exit 0:
   that is not waiting is skipped. Tasks that are paused, held, parked or outside the focus still do not start.
 - The number can be above or below your limit. Change your limit, and yours applies again until the next fill. With your
   limit at 0 nothing starts, and the plugin is not asked.
-- `next`, `start`, the board and the forecast use the last answer, until the next fill asks again. `fill --ids` does not ask.
+- Without a review limit of your own (`maxReview`), the review column follows your `maxConcurrent`, not the plugin's number.
+- `next`, `start`, the board and the forecast use the last answer, until the next fill asks again. It counts only while you
+  pick that plugin for the point and it is on and not paused. `fill --ids` does not ask, and neither does a `fill` that a
+  plugin runs.
 - A plugin cannot get past the other rules: what a task depends on, the other limits, the review column, the budget and
   the memory guard. While a plugin decides, two tasks that change the same file never run together, also with
   `locks.mode` at `soft`. Only a fix task, or one with the label `unblock`, may.
 - The script has 10 seconds, and it runs before the queue is locked, so a slow one holds up only that fill. If it is slow,
   crashes or answers in another shape, Ravenseat's own order or your own limit is used. `fill` says why in one line, and
   `hooks.log` gets a row.
-- Three time-outs in a row pause the plugin: it is not asked again and gets no watched events. `ravenseat plugins` says why,
+- Three time-outs in a row on one point pause the plugin: it is not asked again on either point and gets no watched events. `ravenseat plugins` says why,
   and `ravenseat plugins enable <name>` starts it again.
 
 ## Acting back

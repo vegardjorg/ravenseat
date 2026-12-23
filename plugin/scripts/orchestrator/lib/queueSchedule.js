@@ -247,13 +247,17 @@ function schedule(queue, option = {}) {
   const q = slimQueueForSchedule(queue);
 
   // ---- Slots: min(maxConcurrent, quota, load). maxDPlus, maxDb and conflicts are selectNext's own. ----
-  const g = PD.withSlots({ ...L.DEFAULT_LIMITS, ...(q.limits ?? {}) }, queue);
+  const own = { ...L.DEFAULT_LIMITS, ...(q.limits ?? {}) };
+  const g = PD.withSlots(own, queue);
   const num = (x) => (x == null || !Number.isFinite(Number(x)) ? null : Math.max(0, Math.floor(Number(x))));
   const quota = num(option.quotaSlots);
   const load = num(option.loadSlots);
-  const slots = Math.min(...[num(g.maxConcurrent) ?? 0, quota, load].filter((x) => x != null));
-  // slots_by: a plugin's number of tracks is in `slots` already (pluginDecide.js withSlots).
-  q.limits = { ...(q.limits ?? {}), maxConcurrent: slots, slots_by: 'forecast' };
+  const least = (n) => Math.min(...[num(n) ?? 0, quota, load].filter((x) => x != null));
+  const slots = least(g.maxConcurrent);
+  // slots_by: a plugin's number of tracks is in `slots` already (pluginDecide.js withSlots). The review limit, when it is not
+  // set, follows the user's own maxConcurrent, never the plugin's number (guards.js spaceUse).
+  const review = g.slots_by && !Object.hasOwn(own, 'maxReview') ? { maxReview: least(own.maxConcurrent) } : {};
+  q.limits = { ...(q.limits ?? {}), maxConcurrent: slots, slots_by: 'forecast', ...review };
 
   // ---- The answer time for an open owner question ----
   const measured = Array.isArray(option.responseTimes) ? option.responseTimes : SQ.responseTimesOf(queue);
