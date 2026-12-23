@@ -9,8 +9,9 @@
 // lib/queuePlanView.js; this file only draws them.
 //
 // The plan page puts the plan first: the title, the status sentence with the next step, the summary (or the lead
-// from the plan document, marked), the actions, the plan document and the tasks. The technical facts (priority,
-// maturity, size, id, sources, history) are last under Details, closed by default and remembered per viewer.
+// from the plan document, marked), the actions, the tasks and the plan document (beside each other from 1200 px). The
+// technical facts (priority, maturity, size, id, sources, history) are under Details below the tasks, closed by default
+// and remembered per viewer.
 //
 // Hooks for the later tracks (P4 to P9): the toolbar is one row a track can add a control to, the plan page's sections
 // are separate functions, and the horizons come from V.HORIZONS, so a new one (for example a captured plan in the
@@ -154,7 +155,9 @@
     const lineId = `roadmap-line-${p.id}`;
     const progressId = `roadmap-progress-${p.id}`;
     const hitId = `roadmap-hit-${p.id}`;
-    const sentence = V.planSentence(p);
+    // IP-22: the whole text, cut after two lines with a real "Show more" (board/longlist.js)
+    const text = p.summary || p.lead?.text;
+    const fromDocument = !p.summary && Boolean(text);
     // the progress row only in the normal density (Compact keeps one line per plan)
     const bar = compact ? null : progress(h, p, { id: progressId, cls: 'roadmap-card-progress' });
     // P5: a plan found in its document shows the matching sentence under the row, also in Compact (it explains the hit)
@@ -166,18 +169,20 @@
         type: 'button',
         class: 'roadmap-card-link',
         text: p.title || p.id,
-        title: p.title || p.id,
         'data-focus': `roadmap:${p.id}`,
         'aria-describedby': [lineId, bar ? progressId : null, hit ? hitId : null].filter(Boolean).join(' '),
         onclick: () => h.use({ entry: p.id }),
       }),
       compact
         ? null
-        : h.el('p', {
-            class: `roadmap-card-sentence${sentence.from === 'document' ? ' from-document' : ''}${sentence.text ? '' : ' none'}`,
-            title: sentence.from === 'document' ? 'From the plan document' : sentence.text || null,
-            text: sentence.text ?? 'No summary yet',
-          }),
+        : h.el(
+            'div',
+            {
+              class: `roadmap-card-sentence${fromDocument ? ' from-document' : ''}${text ? '' : ' none'}`,
+              title: fromDocument ? 'From the plan document' : null,
+            },
+            (text ? window.longText?.({ key: `roadmap:${p.id}`, text }) : null) ?? h.el('p', { text: text || 'No summary yet' }),
+          ),
       h.el('p', { class: 'roadmap-card-line', id: lineId, text: cardLine(p, d) }),
       bar,
       hit,
@@ -602,9 +607,9 @@
    * @param p the entry
    */
   function page(h, d, p) {
-    // The reading order stays the plan first: head, summary, actions, questions, the document, then tasks and Details.
-    // On a wide screen (plans.css, from 1200 px) the tasks and Details sit in a side column beside the document, so
-    // the document keeps a readable line length and the space beside it is used.
+    // One column in this order: head, summary, actions, questions, the tasks and Details, then the document, which can
+    // be long (IP-04). From 1200 px (plans.css) the tasks and Details sit in a side column beside the document, so the
+    // document keeps a readable line length and the space beside it is used.
     return h.el(
       'article',
       { class: 'plans-page', 'aria-label': p.title || p.id },
@@ -617,9 +622,9 @@
         summary(h, p),
         actions(h, d, p),
         questions(h, d, p),
-        documentSection(h, p),
       ),
       h.el('div', { class: 'plans-page-side' }, tasks(h, d, p), details(h, d, p)),
+      documentSection(h, p),
     );
   }
 

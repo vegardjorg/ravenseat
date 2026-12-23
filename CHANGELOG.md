@@ -26,6 +26,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Guards and failures on the Checks tab shows 10 rows of each with a search, failures without a guard first, and each row opens for its log, command and explanation.
 - Built on the board is grouped by day with only Today open (a search or filter opens the days it finds cards in), a combined track's card starts with what it contains, and the task panel says each hold, block and question once, without a terminal command.
 - Statistics shows every Needs attention warning as a whole sentence, wraps long tile names, and lists the checks that got slower first with the usual ones folded.
+- Plans: Inbox titles and summaries can be read in full, the Inbox can be grouped by project, and in a narrow window a plan shows its tasks before a long document, which now opens on its first part with a contents list.
 
 ### Hardened
 - On Windows, the check that keeps the stored board key from agents reads `/x/...` in a shell line both as drive x and as a folder on the current drive

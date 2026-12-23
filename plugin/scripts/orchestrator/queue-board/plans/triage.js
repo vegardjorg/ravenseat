@@ -500,10 +500,41 @@
     return { all, projCounts, activeProject, filtered };
   }
 
+  /**
+   * The rows the Inbox draws, in the order on the page: `shown` (up to the limit), `open` (all that Show all would
+   * bring) and, grouped by project, the `groups` with their own shown rows. A closed group has none, so whatever counts
+   * `shown` (the bulk Drop, the focus) never reaches a row that cannot be seen. Items without a project come last.
+   */
+  function listed(filtered, ist) {
+    const limit = ist.limit || INBOX_PAGE;
+    if (!ist.byProject) return { groups: null, open: filtered, shown: filtered.slice(0, limit) };
+    const by = new Map();
+    for (const p of filtered) {
+      const key = p.project || 'none';
+      if (!by.has(key)) by.set(key, { key, rows: [], open: !ist.closed?.has(key) });
+      by.get(key).rows.push(p);
+    }
+    const groups = [...by.values()].sort(
+      (a, b) => (a.key === 'none') - (b.key === 'none') || b.rows.length - a.rows.length || a.key.localeCompare(b.key),
+    );
+    let left = limit;
+    for (const g of groups) {
+      g.shown = g.open ? g.rows.slice(0, left) : [];
+      left -= g.shown.length;
+    }
+    return {
+      // an open group past the limit waits for "Show more", as in board/longlist.js
+      groups: groups.filter((g) => !g.open || g.shown.length),
+      open: groups.flatMap((g) => (g.open ? g.rows : [])),
+      shown: groups.flatMap((g) => g.shown),
+    };
+  }
+  const projectText = (key) => (key === 'none' ? 'Without project' : key);
+
   /** Where focus goes when `ids` leave the Inbox: the next row's title, else the one before, else the list's heading. */
   function focusAfter(h, ids) {
     const ist = h.inbox?.() ?? {};
-    const rows = inboxView(h.data(), ist).filtered.slice(0, ist.limit || INBOX_PAGE).map((p) => p.id);
+    const rows = listed(inboxView(h.data(), ist).filtered, ist).shown.map((p) => p.id);
     const first = rows.findIndex((id) => ids.includes(id));
     const stays = (id) => !ids.includes(id);
     const next = rows.slice(first + 1).find(stays) ?? rows.slice(0, Math.max(first, 0)).reverse().find(stays);
@@ -561,8 +592,8 @@
   }
 
   /**
-   * Full-width 1440 px compact Inbox triage workspace: one top hint banner, origin/project/search filters, bulk Drop
-   * with Undo, and paginated single-line desktop rows that expand the existing Edit/Decline panel inline.
+   * The Inbox: a one-line banner, origin/project/search filters, Group by project, bulk Drop with Undo, and pages of rows
+   * with the whole title and summary (board/longlist.js longText) that open the Edit/Decline panel inline.
    */
   function surface(h, d) {
     const el = h.el;
@@ -578,11 +609,11 @@
     // Scope selection strictly to currently rendered rows so hidden/off-page items are never silently dropped
     // and vanished/external IDs can never exhaust the 100-item selection cap.
     const cap = V.BULK_MAX ?? 100;
-    const shownList = filtered.slice(0, ist.limit || INBOX_PAGE);
+    const { groups, open, shown: shownList } = listed(filtered, ist);
     const shownIds = new Set(shownList.map((p) => p.id));
     const selected = [...(ist.selected ?? [])].filter((id) => shownIds.has(id));
     const selectedSet = new Set(selected);
-    const remaining = filtered.length - shownList.length;
+    const remaining = open.length - shownList.length;
     const s = st(h);
     const busy = isBusy(h);
     const canWrite = h.featureOn();
@@ -608,10 +639,9 @@
         'div',
         { class: 'plans-inbox-banner-text' },
         // tabindex -1: focus lands here when the last row leaves the list (focusAfter).
+        // The counts per origin are on the filter buttons right under it.
         el('strong', { tabindex: '-1', 'data-focus': 'inbox-heading', text: `${all.length} unsorted item${all.length === 1 ? '' : 's'}` }),
-        el('span', {
-          text: ` · ${yoursCount} yours${otherCount ? ` · ${otherCount} imported` : ''} · ${trackCount} track findings · ${propCount} with Claude proposals. Run /plans inbox in Claude Code to generate proposals, or use Clean up plans for stale findings.`,
-        }),
+        el('span', { text: '. For suggestions, run /plans inbox in Claude Code.' }),
       ),
       el(
         'div',
@@ -661,13 +691,28 @@
             },
             el('option', { value: '', text: 'All projects', selected: !activeProject }),
             ...projects.map(([name, n]) =>
-              el('option', { value: name, text: `${name} (${n})`, selected: activeProject === name }),
+              el('option', { value: name, text: `${projectText(name)} (${n})`, selected: activeProject === name }),
             ),
+          )
+        : null,
+      projects.length > 1 || ist.byProject
+        ? el(
+            'div',
+            { class: 'toggles', role: 'group', 'aria-label': 'Group' },
+            el('button', {
+              type: 'button',
+              class: `toggles-button${ist.byProject ? ' active' : ''}`,
+              'aria-pressed': ist.byProject ? 'true' : 'false',
+              'data-focus': 'inbox-group',
+              text: 'Group by project',
+              onclick: () =>
+                h.setInbox({ byProject: !ist.byProject, selected: new Set(selected), project: activeProject }, { focus: 'inbox-group' }),
+            }),
           )
         : null,
       el('span', {
         class: 'roadmap-count',
-        text: remaining > 0 ? `${shownList.length} of ${filtered.length} shown` : `${filtered.length} shown`,
+        text: shownList.length < filtered.length ? `${shownList.length} of ${filtered.length} shown` : `${filtered.length} shown`,
       }),
     );
 
@@ -678,7 +723,7 @@
         ? el(
             'div',
             { class: 'plans-inbox-bulk' },
-            filtered.length > 0
+            pickable.length > 0
               ? el('button', {
                   type: 'button',
                   class: 'link-button',
@@ -730,7 +775,8 @@
 
     const row = (p) => {
       const prop = V.proposalText(p, d ?? {});
-      const sentence = V.planSentence(p);
+      // The whole text, not the Roadmap's sentence (V.planSentence is cut at 200 characters).
+      const summary = p.summary || p.lead?.text;
       const origin = originOf(p);
       const dup = prop?.merge?.[0] ?? null;
       const expanded = s.edit?.id === p.id || s.decline?.id === p.id || s.error?.id === p.id;
@@ -770,22 +816,29 @@
               type: 'button',
               class: 'plans-inbox-title',
               text: p.title || p.id,
-              title: p.title || p.id,
               'data-focus': `roadmap:${p.id}`,
               onclick: () => h.openEntry?.(p.id),
             }),
-            sentence.text
-              ? el('p', { class: 'plans-inbox-summary', text: sentence.text, title: sentence.text })
+            summary
+              ? el(
+                  'div',
+                  { class: 'plans-inbox-summary' },
+                  window.longText?.({ key: `inbox:${p.id}`, text: summary }) ?? el('p', { text: summary }),
+                )
               : null,
             prop ? el('p', { class: 'plans-inbox-prop', text: prop.text }) : null,
           ),
-          el('span', { class: 'plans-inbox-proj', text: p.project || '—' }),
-          el('span', {
-            // an import shares the track finding's neutral pill (plans.css)
-            class: `plans-inbox-origin ${origin === 'yours' ? 'yours' : 'track'}`,
-            text: ORIGIN_TEXT[origin](p.inbox?.by),
-          }),
-          el('span', { class: 'plans-inbox-age', text: ageLabel(p) }),
+          el(
+            'div',
+            { class: 'plans-inbox-meta' },
+            el('span', { class: 'plans-inbox-proj', text: p.project || '—' }),
+            el('span', {
+              // an import shares the track finding's neutral pill (plans.css)
+              class: `plans-inbox-origin ${origin === 'yours' ? 'yours' : 'track'}`,
+              text: ORIGIN_TEXT[origin](p.inbox?.by),
+            }),
+            el('span', { class: 'plans-inbox-age', text: ageLabel(p) }),
+          ),
           canWrite
             ? el(
                 'div',
@@ -809,6 +862,37 @@
       );
     };
 
+    /** One project: the fold with its count, then its rows. Closing it also unticks its rows. */
+    const group = (g) => {
+      const id = `inbox-group-${safeId(g.key)}`;
+      const toggle = () => {
+        const closed = new Set(ist.closed);
+        if (!closed.delete(g.key)) closed.add(g.key);
+        const inside = new Set(g.rows.map((p) => p.id));
+        h.setInbox(
+          { closed, selected: new Set(selected.filter((x) => !inside.has(x))), project: activeProject },
+          { focus: `inbox-group:${g.key}` },
+        );
+      };
+      return el(
+        'section',
+        { class: 'plans-inbox-group' },
+        el(
+          'h3',
+          { class: 'plans-inbox-group-head' },
+          window.longFoldButton({
+            label: projectText(g.key),
+            count: g.rows.length,
+            open: g.open,
+            controls: id,
+            focus: `inbox-group:${g.key}`,
+            onclick: toggle,
+          }),
+        ),
+        el('ul', { class: 'plans-inbox-list', id, 'aria-label': `${projectText(g.key)}, ${g.rows.length} items`, hidden: !g.open }, g.shown.map(row)),
+      );
+    };
+
     const pager =
       remaining > 0
         ? el(
@@ -829,8 +913,8 @@
               type: 'button',
               class: 'link-button',
               'data-focus': 'inbox-show-all',
-              text: `Show all ${filtered.length}`,
-              onclick: () => h.setInbox({ limit: filtered.length, selected: new Set(selected), project: activeProject }),
+              text: `Show all ${open.length}`,
+              onclick: () => h.setInbox({ limit: open.length, selected: new Set(selected), project: activeProject }),
             }),
           )
         : null;
@@ -843,7 +927,9 @@
       controls,
       bulkBar,
       filtered.length
-        ? el('ul', { class: 'plans-inbox-list', 'aria-label': `Inbox, ${filtered.length} items` }, shownList.map(row))
+        ? groups
+          ? groups.map(group)
+          : el('ul', { class: 'plans-inbox-list', 'aria-label': `Inbox, ${filtered.length} items` }, shownList.map(row))
         : el(
             'div',
             { class: 'empty' },

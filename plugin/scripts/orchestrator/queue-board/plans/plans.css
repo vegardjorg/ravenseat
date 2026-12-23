@@ -1808,6 +1808,32 @@ body.room-plans .top.figure-mascot .mascot {
   margin-top: 0;
 }
 
+/* The plan page: the contents list of a long document above its text, "Read the whole document" under it. */
+.read-contents {
+  padding: var(--distance-xs) var(--distance-md);
+  border-bottom: 1px solid var(--color-outline-variant);
+}
+
+.read-contents-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.read-contents-list > li {
+  padding-inline-start: calc(var(--level, 0) * var(--distance-md));
+}
+
+.read-contents-list .link-button {
+  margin: 0;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.read-whole {
+  margin: var(--distance-sm) var(--distance-md);
+}
+
 .read-h {
   margin: var(--distance-md) 0 var(--distance-xs);
   line-height: 1.3;
@@ -3353,21 +3379,21 @@ ol.overview-list > .overview-row.overview-question > * {
   overflow-wrap: anywhere;
 }
 
+/* The whole title, also in a narrow column: it wraps, it is never cut. The text under it is board/longlist.js longText. */
 .roadmap-columns .roadmap-card-link {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
   min-height: 0;
   font-size: var(--text-sm);
   line-height: 1.35;
 }
 
-.roadmap-columns .roadmap-card-sentence {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+.roadmap-card-sentence > p {
+  margin: 0;
+}
+
+.roadmap-card-sentence .ll-more,
+.plans-inbox-summary .ll-more {
+  min-height: 24px;
+  font-size: var(--text-xs);
 }
 
 /* Compact: one line per plan (the title, then the status line beside it when there is room). */
@@ -3913,19 +3939,24 @@ ol.overview-list > .overview-row.overview-question > * {
   margin-top: var(--distance-lg);
 }
 
-/* Wide (from 1200 px): the document in the main column at a readable width, the tasks and Details in a side column
-   that stays in view while the document scrolls. The side column takes the free width (up to a readable cap), so a
-   1440 px screen has no large empty area beside it. */
+/* Below 1200 px the page is one column in the page's own order: the plan, its tasks, then the document.
+   Wide (from 1200 px): the document under the plan in the main column at a readable width, the tasks and Details in a
+   side column over both rows that stays in view while the document scrolls (a side column taller than both stretches
+   the document's row, never the plan's). The side column takes the free width (up to a readable cap), so a 1440 px
+   screen has no large empty area beside it. */
 @media (min-width: 1200px) {
   .plans-page {
     display: grid;
     grid-template-columns: minmax(0, 80ch) minmax(300px, 1fr);
+    grid-template-rows: auto 1fr;
     gap: 0 var(--distance-lg);
     align-items: start;
     max-width: none;
   }
 
   .plans-page-side {
+    grid-column: 2;
+    grid-row: 1 / span 2;
     position: sticky;
     top: 0;
     max-width: 44rem;
@@ -4413,9 +4444,7 @@ textarea.plans-triage-input {
   font-size: var(--text-sm);
   font-weight: 600;
   text-align: left;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
 
@@ -4428,9 +4457,25 @@ textarea.plans-triage-input {
   margin: 2px 0 0;
   color: var(--color-on-surface-variant);
   font-size: var(--text-xs);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+}
+
+.plans-inbox-summary > p {
+  margin: 0;
+}
+
+.plans-inbox-summary .ll-text {
+  max-width: 120ch;
+}
+
+/* The project, the origin and the age: a column each when there is room, one line in a narrow window (below). */
+.plans-inbox-meta {
+  display: contents;
+}
+
+.plans-inbox-group-head {
+  margin: 0 0 var(--distance-xs);
+  font-size: var(--text-sm);
+  font-weight: 600;
 }
 
 .plans-inbox-prop {
@@ -4485,21 +4530,44 @@ textarea.plans-triage-input {
   padding: 0 var(--distance-md) var(--distance-sm) calc(var(--distance-md) + 32px);
 }
 
-@media (max-width: 900px) {
+/* A narrow window: the project, the origin and the age are one line under the text, so the text gets their width. The
+   buttons stay at the right, and take a line of their own below 700 px. */
+@media (max-width: 1199px) {
   .plans-inbox-row {
-    grid-template-columns: 24px minmax(0, 1fr);
+    grid-template-columns: 24px minmax(0, 1fr) auto;
+    gap: var(--distance-xs) var(--distance-sm);
     align-items: start;
   }
 
-  .plans-inbox-proj,
-  .plans-inbox-origin,
-  .plans-inbox-age,
-  .plans-inbox-actions {
+  .plans-inbox-meta {
+    display: flex;
+    align-items: center;
+    gap: var(--distance-sm);
     grid-column: 2;
-    justify-self: start;
+    grid-row: 2;
+    min-width: 0;
   }
 
   .plans-inbox-actions {
+    grid-column: 3;
+    grid-row: 1 / span 2;
+  }
+
+  .plans-inbox-origin,
+  .plans-inbox-age {
+    flex: none;
+  }
+}
+
+@media (max-width: 699px) {
+  .plans-inbox-main,
+  .plans-inbox-meta,
+  .plans-inbox-actions {
+    grid-column: 2 / -1;
+  }
+
+  .plans-inbox-actions {
+    grid-row: 3;
     flex-wrap: wrap;
   }
 
