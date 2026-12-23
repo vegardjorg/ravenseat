@@ -4,7 +4,7 @@
 // draws from them needs the whole board in jsdom, so it is in queueBoardDecideRefresh.test.ts ("The other coding
 // clients"): a new jsdom file would be one more E2E file (the e2eFiles baseline).
 // =============================================================
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,7 +16,8 @@ import { planToTaskCall } from '../../../../plugin/scripts/orchestrator/queue-bo
 import { runView } from '../../../../plugin/scripts/orchestrator/queue-board/api/tasks.mjs';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
-const CP = require('../../../../plugin/scripts/orchestrator/lib/clientPresence.js') as any;
+const PB = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/packageBuild.js') as any;
+const { PLUGIN_LAYOUT } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/facts.js') as any;
 const DEMO = require('../../../../plugin/scripts/orchestrator/lib/demoMode.js') as any;
 /* eslint-enable @typescript-eslint/no-require-imports */
 
@@ -29,15 +30,13 @@ const states = (codex: string, antigravity: string) => ({ codex: { state: codex,
 describe('GET /api/settings and its part clients', () => {
   const FILE = path.join(home, 'queue.json');
   fs.writeFileSync(FILE, JSON.stringify(queueWith([task('EX-1', { client: 'codex' })])));
-  const get = (clientStates: () => Promise<unknown>, over: object = {}, query = '?part=clients') =>
-    settingRoutes({
-      FILE, CONFIG: {}, MAIN_TREE: home, clientStates, setup: () => ({ rules: [] }), json: (_r: unknown, status: number, body: any) => ({ status, body }), ...over,
-    }).getSettings({}, {}, new URL(`http://localhost/api/settings${query}`));
+  /** GET /api/settings with a context: the common fields are put into `ctx` itself, so a getter in it stays one. */
+  const getIn = (ctx: object, query: string) =>
+    settingRoutes(
+      Object.assign(ctx, { FILE, CONFIG: {}, MAIN_TREE: home, setup: () => ({ rules: [] }), json: (_r: unknown, status: number, body: any) => ({ status, body }) }),
+    ).getSettings({}, {}, new URL(`http://localhost/api/settings${query}`));
+  const get = (clientStates: () => Promise<unknown>, over: object = {}, query = '?part=clients') => getIn({ clientStates, ...over }, query);
   const neverAsked = () => Promise.reject(new Error('looked for the programs'));
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
 
   it('the whole answer sends the rows without a state, marked pending, and does not look for the programs', async () => {
     const looked = vi.fn(neverAsked);
@@ -50,23 +49,27 @@ describe('GET /api/settings and its part clients', () => {
   });
 
   it('rows that cannot be made are the error of this section alone: the rest of the answer is still sent', async () => {
-    vi.spyOn(CP, 'clientRows').mockImplementation(() => {
-      throw Object.assign(new Error('x'), { code: 'EACCES' });
-    });
+    // Only the rows ask for the demo folder, so a context that cannot give it fails them and nothing else.
+    const broken = {
+      demoOn: true,
+      get DEMO_PATHS() {
+        throw Object.assign(new Error('x'), { code: 'EACCES' });
+      },
+    };
     const error = 'Could not read the other clients (EACCES).';
-    const whole = await get(neverAsked, {}, '');
+    const whole = await getIn(broken, '');
     expect(whole).toMatchObject({ status: 200, body: { ok: true, clients: { list: [], error, pending: true } } });
     expect(whole.body.field.length).toBeGreaterThan(0);
-    expect(await get(async () => states('installed', 'missing'))).toMatchObject({ status: 200, body: { ok: true, clients: { list: [], error } } });
+    expect(await getIn(broken, '?part=clients')).toMatchObject({ status: 200, body: { ok: true, clients: { list: [], error } } });
   });
 
   it('demo mode: fixed states and the demo config file, and nothing of this machine is looked at', async () => {
-    const codex = path.join(home, 'codex-home');
-    fs.mkdirSync(codex, { recursive: true });
-    fs.writeFileSync(path.join(codex, 'hooks.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [{ command: 'node /p/clients/codex/bridge.cjs' }] }] } }));
-    vi.stubEnv('CODEX_HOME', codex);
+    // The real project has Ravenseat's Antigravity plugin: seen outside the demo, not in it.
+    const file = path.join(PB.installBases({ projectRoot: home, home }).workspace, 'ravenseat', PLUGIN_LAYOUT.hooks);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '{}');
     const real = await get(async () => states('missing', 'installed'));
-    expect(real.body.clients.list[0].hooks).toBe(true);
+    expect(real.body.clients.list[1].hooks).toBe(true);
 
     const looked = vi.fn(neverAsked);
     const demo = { demoOn: true, DEMO_PATHS: DEMO.paths(home) };
