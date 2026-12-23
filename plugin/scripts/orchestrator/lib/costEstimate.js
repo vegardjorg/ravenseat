@@ -34,6 +34,7 @@
 const L = require('./queueLogic.js');
 const TK = require('./timeCost.js');
 const FX = require('./fixLinks.js');
+const TG = require('./timeGaps.js');
 
 /** The window (days back from now) the calibration uses, and the minimum sample before measured data is trusted. */
 const WINDOW_DAYS = 28;
@@ -81,9 +82,9 @@ function minutesBetween(from, to) {
 /**
  * The done tasks the calibration learns from: status done, a done time inside [now - windowDays, now], a known class,
  * not an entry outside the queue. `usd` is the measured cost (null when not measured), `model` the static estimate,
- * `minutes` the cycle time started -> done (null without a start), `estimate` the minute estimate.
+ * `minutes` the cycle time started -> done without the quiet stretches (`gaps`, timeGaps.findGaps; null without a start), `estimate` the minute estimate.
  */
-function samples(queue, { now = Date.now(), windowDays = WINDOW_DAYS } = {}) {
+function samples(queue, { now = Date.now(), windowDays = WINDOW_DAYS, gaps = [] } = {}) {
   const from = now - windowDays * DAY_MS;
   const out = [];
   for (const o of queue?.tasks ?? []) {
@@ -91,13 +92,14 @@ function samples(queue, { now = Date.now(), windowDays = WINDOW_DAYS } = {}) {
     const t = Date.parse(o.done ?? '');
     if (!Number.isFinite(t) || t < from || t > now) continue;
     const usd = Number(o.cost?.usd);
+    const cycle = minutesBetween(o.started, o.done);
     out.push({
       id: o.id,
       class: o.class,
       size: sizeBucket(o),
       usd: !o.cloud && o.cost && Number.isFinite(usd) && usd > 0 ? usd : null, // a cloud track's use is not in the local transcripts
       model: L.estimateCost(o),
-      minutes: minutesBetween(o.started, o.done),
+      minutes: cycle == null ? null : cycle - TG.gapMinutes(Date.parse(o.started), t, gaps), // node-safety-ok: cycle is a number, so both times are readable
       estimate: L.estimate(o),
     });
   }
@@ -159,11 +161,12 @@ const costText = (c) => L.costLabel(c);
 /**
  * The calibration view (`ravenseat calibrate`): per class the sample, the median actual/estimate ratio for the minutes and
  * the suggested weight, the median measured USD, the model's median and the cost correction factor, and the basis new
- * tasks of the class get. Only classes with at least one done task in the window.
+ * tasks of the class get. Only classes with at least one done task in the window. `gaps`: the quiet stretches of the time
+ * log, taken out of the minutes as the board does (queueStatistics.js accuracy); without them the minutes are the wall clock.
  * @returns {{ windowDays: number, minSample: number, rows: object[], buckets: object[] }}
  */
-function calibration(queue, { now = Date.now(), windowDays = WINDOW_DAYS, minSample = MIN_SAMPLE } = {}) {
-  const all = samples(queue, { now, windowDays });
+function calibration(queue, { now = Date.now(), windowDays = WINDOW_DAYS, minSample = MIN_SAMPLE, gaps = [] } = {}) {
+  const all = samples(queue, { now, windowDays, gaps });
   const model = costModel(queue, { now, windowDays, minSample });
   const rows = [];
   for (const cls of CLASSES) {
@@ -216,6 +219,7 @@ function calibrationLines(c) {
   out.push(
     '  The cost estimates (~$ in show, next, fill, info, state) already use this calibration. The suggested weight is',
     '  advice only: the weights order the queue and are not changed automatically.',
+    '  The minutes are from start to done, without the time the machine slept or nothing ran (as far as the time log shows it).',
   );
   return out;
 }

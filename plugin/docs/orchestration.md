@@ -603,8 +603,8 @@ skill:
   `Set-Content` or `Out-File`. Why: a redirect is checked as an edit of its target, and Git Bash heredocs halve
   backslashes.
 - Read for task output, transcripts and track files, not `cat`, `tail` or `Get-Content`. Why: Read needs no rule.
-- Queue data through the CLI (`ravenseat info <id> --json`, `ravenseat state`); no `node -e` on `queue.json`. Why:
-  `node -e` runs any code, so no rule can allow it safely.
+- Queue data through the CLI (`ravenseat info <id> --json` (`--full`: all fields), `ravenseat state`); no `node -e`
+  on `queue.json`. Why: `node -e` runs any code, so no rule can allow it safely.
 - `ravenseat merge`, never a hand `git merge`; `git commit -m "..." -- <paths>` alone in its call. Why: a hand merge
   skips the merge guard and the gates.
 - Always `ravenseat`, never `node plugin/scripts/orchestrator/queue.mjs`. Why: the allow rules match the command name.

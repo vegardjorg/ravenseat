@@ -124,8 +124,10 @@ function maskText(c, ps, nested = false) {
 const PROGRAM = String.raw`(?:taskkill|stop-process|spps|cmd|powershell|pwsh|bash|sh)(?:\.exe)?(?:\s|$)`;
 const VALUE = String.raw`(?:[InPLdEaskuC]|-(?:max-(?:args|procs|lines|chars)|delimiter|arg-file|kill-after|signal|unset|chdir))\s+(?!${PROGRAM})[^\s;&|-]`;
 const OPTIONS = String.raw`(?:\s+-(?:${VALUE}[^\s;&|]*|(?!${VALUE})[^\s;&|]+))*`;
-// The place a command starts for a track's kill: also after `{`, a shell word (then, do), a wrapper or `NAME=value`.
-const RUNS = String.raw`(?:^|[;&|({\n])\s*(?:(?:then|do|else|if|while|!|sudo|exec|command|nohup|time|(?:env|xargs)${OPTIONS}|timeout${OPTIONS}\s+[^\s;&|-][^\s;&|]*|\$\w+\s*=|[A-Za-z_]\w*=\S*)\s+)*(?:[^\s;&|(){}]*[\\/])?`;
+// sudo, time and nice have few options, so each is listed: `time -p grep taskkill` runs grep.
+const WRAPPERS = String.raw`sudo(?:\s+-(?:[nehsbk]+|[ug]\s+[^\s;&|-][^\s;&|]*))*|time(?:\s+-p)?|nice(?:\s+-(?:n\s+|-adjustment=)?-?\d+)?|winpty`;
+// The place a command starts for a track's kill: also after `{`, a shell word (then, do), a wrapper, a redirect or `NAME=value`.
+const RUNS = String.raw`(?:^|[;&|({\n])\s*(?:(?:then|do|else|if|while|!|exec|command|nohup|${WRAPPERS}|\d?>>?\s*[^\s;&|<>()]+|(?:env|xargs)${OPTIONS}|timeout${OPTIONS}\s+[^\s;&|-][^\s;&|]*|\$\w+\s*=|[A-Za-z_]\w*=\S*)\s+)*(?:[^\s;&|(){}]*[\\/])?`;
 const TRACK_KILL = new RegExp(String.raw`${RUNS}(?:taskkill(?:\.exe)?|stop-process|spps)(?![\w.=/\\-])`, 'i');
 // In PowerShell `kill` is an alias of Stop-Process and opens the same dialog.
 const TRACK_KILL_PS = new RegExp(String.raw`${RUNS}(?:taskkill(?:\.exe)?|stop-process|spps|kill)(?![\w.=/\\-])`, 'i');
@@ -158,17 +160,26 @@ function psScriptAt(args) {
 }
 
 /**
+ * The first word of a text in the outer shell's quoting: quoted pieces with no space between them are one word, so
+ * `"echo "x"; ls" "y"` gives `"echo "x"; ls"`.
+ */
+const WORD = /^(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|\\[\s\S]|[^\s"'\\])+/;
+const WORD_PS = /^(?:"(?:[^"`]|`[\s\S]|"")*"|'(?:[^']|'')*'|`[\s\S]|[^\s"'`])+/;
+
+/**
  * The script another shell gets when its argument starts with a quote: the first quoted span, up to its own closing
  * quote (a redirect or a bracket may follow), without the quotes and the outer shell's escapes. When more quoted pieces
- * follow (`"Get-Process "node"; Stop-Process -Id 1"`), also the text up to the last quote of the same kind. []: no quoted span.
+ * follow (`"Get-Process "node"; Stop-Process -Id 1"`), also the text up to the last quote of the same kind: in all the
+ * arguments for PowerShell, which joins them (`joins`), else in the same word. []: no quoted span.
  */
-function unquoteScript(script, ps) {
+function unquoteScript(text, ps, joins) {
+  const script = joins ? text : ((ps ? WORD_PS : WORD).exec(text)?.[0] ?? text);
   const double = (ps ? /^"((?:[^"`]|`[\s\S]|"")*)"/ : /^"((?:[^"\\]|\\[\s\S])*)"/).exec(script);
   const span = double ?? (ps ? /^'((?:[^']|'')*)'/ : /^'([^']*)'/).exec(script);
   if (!span) return [];
-  const unescape = (text) => {
-    if (double) return ps ? text.replace(/`([\s\S])|""/g, (_, x) => (x === 'n' ? '\n' : (x ?? '"'))) : text.replace(/\\(?:([$`"\\])|\r?\n)/g, '$1');
-    return ps ? text.replace(/''/g, "'") : text;
+  const unescape = (t) => {
+    if (double) return ps ? t.replace(/`([\s\S])|""/g, (_, x) => (x === 'n' ? '\n' : (x ?? '"'))) : t.replace(/\\(?:([$`"\\])|\r?\n)/g, '$1');
+    return ps ? t.replace(/''/g, "'") : t;
   };
   const last = script.lastIndexOf(script[0]);
   return last >= span[0].length ? [unescape(span[1]), unescape(script.slice(1, last))] : [unescape(span[1])];
@@ -179,11 +190,14 @@ function unquoteScript(script, ps) {
  * (`powershell -Command "Stop-Process -Id 1"`, `cmd /c taskkill`). The words in quotes, a commit message or a search are
  * text. `kill` counts in PowerShell only (there it is Stop-Process); a POSIX `kill <pid>` is allowed.
  * Friction relief, no hard border: it saves a dialog. Known limits, which reach Claude Code's own dialog as before:
- * `Start-Process taskkill`, `powershell -EncodedCommand`, a program name built from parts or a variable, a kill behind
- * `sudo -n`, `time -p`, `nice`, `winpty`, `eval "..."` or `iex "..."`, one after a redirect (`2>/dev/null taskkill`), a
- * script in ANSI-C quotes (`bash -c $'...'`), one whose first and last piece have different quotes
- * (`bash -c "sleep 1"'; taskkill /PID 1'`), and a shell option that is quoted or has no space after it
- * (`powershell "-Command" "..."`, `cmd /c"taskkill /PID 1"`).
+ * `Start-Process taskkill`, `powershell -EncodedCommand`, a program name built from parts or a variable, a kill in
+ * `eval "..."` or `iex "..."`, or behind a wrapper or an option of one that WRAPPERS does not list, a script in ANSI-C
+ * quotes (`bash -c $'...'`), one whose first and last piece have different quotes (`bash -c "sleep 1"'; taskkill /PID 1'`),
+ * a PowerShell script that starts without a quote and has the kill in a quoted part later
+ * (`powershell -Command Get-Process "node; Stop-Process -Id 1"`), a cmd script with the kill in a later quoted part
+ * (`cmd /c "echo a" "& taskkill /PID 1"`: cmd joins its arguments and takes off the first and the last quote), one after a
+ * redirect other than `>` or `>>` to a file (`2>&1 taskkill`, `<f taskkill`, `>|f taskkill`, `*>$null`), and a shell
+ * option that is quoted or has no space after it (`powershell "-Command" "..."`, `cmd /c"taskkill /PID 1"`).
  */
 function runsTaskkill(c, ps, nested = false) {
   const m = maskText(c, ps, nested);
@@ -196,7 +210,7 @@ function runsTaskkill(c, ps, nested = false) {
     if (at < 0) continue;
     const end = call.index + call[0].length;
     const script = c.slice(end - args.length + at, end).trim();
-    const inner = unquoteScript(script, ps);
+    const inner = unquoteScript(script, ps, inPs);
     // cmd reads a backslash as a plain sign, as PowerShell does, and runs a quoted first word.
     const inCmd = /^cmd/i.test(call[1]);
     if (inner.some((s) => runsTaskkill(s, inPs || inCmd, inCmd))) return true;

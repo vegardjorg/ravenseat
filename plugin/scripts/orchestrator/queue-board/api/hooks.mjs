@@ -14,7 +14,8 @@
 // fetch or an update names the commit that was shown and does nothing without it; a test says that it is a real run and
 // runs only with run: true. No route writes to a plugin file that is there, except an update or a remove.
 // GET /api/plugins?panels=1[&only=<ids>][&not=<ids>] gives the plugins' own panels (lib/pluginPanels.js): the last answers, at
-// once; a plugin runs in the background and no request waits for it.
+// once; a plugin runs in the background and no request waits for it. GET /api/plugins?pages=1 lists the plugins' own pages
+// (pluginPages.mjs).
 //
 // All are off in demo mode (409, the demo board must never write the real project's config). lib/demoMode.js
 // refuses an unknown route already; the check here holds even if the allow-list ever names these routes.
@@ -31,6 +32,7 @@ import path from 'node:path';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
+import { pageAnswer, pageRows, pagesProblem } from './pluginPages.mjs';
 
 const require = createRequire(import.meta.url);
 const HC = require('../../lib/hookCatalog.js');
@@ -259,7 +261,7 @@ const configOf = (configFile) => {
 
 /** What the page may show of a plugin: the manifest's facts, each env name as set or not, never a value. */
 function pluginFacts(p, env) {
-  const { name, version, title, description, author, homepage, category, events, laterEvents, canBlock, timeoutSec, wants, commands, panels } = p;
+  const { name, version, title, description, author, homepage, category, events, laterEvents, canBlock, timeoutSec, wants, commands, panels, pages } = p;
   return {
     name, version, title, description, author, homepage, category, events, laterEvents, canBlock, wants,
     timeoutSec: timeoutSec ?? UH.DEFAULT_TIMEOUT_SEC,
@@ -267,6 +269,8 @@ function pluginFacts(p, env) {
     commands: commands.map((c) => ({ name: c.name, help: c.help })),
     panels: panels.map((x) => ({ name: x.name, title: x.title, run: x.run.join(' ') })),
     panelsRun: PP.mayRun(p),
+    pages: pages.map((x) => ({ name: x.name, title: x.title })),
+    pagesProblem: pagesProblem(p),
     env: p.env.map((e) => ({ ...e, set: typeof env[e.name] === 'string' && env[e.name] !== '' })),
   };
 }
@@ -537,7 +541,11 @@ function pluginRoutes(ctx, where, { run, ensureReader = (o) => require('../../li
   return {
     /** Ends the running panels when the board ends. Called once, by the server. */
     stopPanelsAtExit: () => PP.stopAtExit(panels.stopAll),
-    getPlugins: get((q) => ({ answer: q.has('panels') ? panelRows(panels, q, where()) : pluginsList(where()) })),
+    getPlugins: get((q) => ({
+      answer: q.has('panels') ? panelRows(panels, q, where()) : q.has('pages') ? { ok: true, pages: pageRows(where()) } : pluginsList(where()),
+    })),
+    /** The page itself (pluginPages.mjs), without the key: { status, type, body, headers }. None in demo mode. */
+    pluginPage: (filePath) => pageAnswer(filePath, ctx.demoOn ? null : where()),
     getPluginFile: get(async (q) => {
       const { root } = where();
       const file = q.get('file');

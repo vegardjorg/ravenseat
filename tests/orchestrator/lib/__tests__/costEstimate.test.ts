@@ -57,7 +57,7 @@ const CE = require('../../../../plugin/scripts/orchestrator/lib/costEstimate') a
   costText: (c: Estimate) => string;
   calibration: (
     queue: { tasks: Task[] },
-    option?: { now?: number; windowDays?: number; minSample?: number },
+    option?: { now?: number; windowDays?: number; minSample?: number; gaps?: { from: number; to: number }[] },
   ) => { rows: Record<string, unknown>[]; buckets: Record<string, unknown>[]; windowDays: number; minSample: number };
   calibrationLines: (c: object) => string[];
   perMergedChange: (input: { queue: { tasks: Task[] }; events: object[]; from: number; to: number }) => Merged;
@@ -177,6 +177,15 @@ describe('calibration', () => {
     expect(lines.some((l) => /^ {2}K\s+5\s+4\.00 \(n=5\)\s+1\.0 -> 4\.00\s+\$3\.00/.test(l))).toBe(true);
     expect(lines.some((l) => /^ {2}D .*model \(n=3 < 5\)/.test(l))).toBe(true);
     expect(lines.join('\n')).toMatch(/not changed automatically/);
+  });
+
+  it('a night with the machine asleep does not raise the suggested weight; without gap data the ratio is the wall clock', () => {
+    // Each K task took 2 h, and the machine slept 90 of the minutes: 30 min against an estimate of 30.
+    const tasks = [1, 2, 3, 4, 5].map((i) => done(`K-${i}`, 'K', 3));
+    const gaps = [{ from: Date.parse(ago(25.75)), to: Date.parse(ago(24.25)) }];
+    const row = (option: object) => CE.calibration({ tasks }, { now: NOW, ...option }).rows[0];
+    expect(row({ gaps })).toMatchObject({ n_time: 5, minutes_ratio: 1, suggested_weight: 1 });
+    for (const none of [{}, { gaps: [] }]) expect(row(none)).toMatchObject({ minutes_ratio: 4, suggested_weight: 4 });
   });
 
   it('without done tasks it says there is nothing to calibrate', () => {
@@ -425,7 +434,7 @@ describe('queue.mjs calibrate, cost, next, show, info and state (against a tempo
     fs.writeFileSync(
       path.join(folder, 'times.jsonl'),
       // All more than 24 h ago, so today's usage (the daily budget) is 0 and $50 is left.
-      [row('a0', 'K-0', 2, 29), row('a1', 'K-1', 2, 29), row('a2', 'C-1', 4, 27), row('a3', 'other', 2, 26)].join('\n'),
+      [row('a0', 'K-0', 2, 29), row('a1', 'K-1', 2, 29), row('a2', 'C-1', 4, 27), row('a3', 'other', 2, 26), JSON.stringify({ time: iso(29), event: 'sleep', from: iso(29.75), to: iso(29.25) })].join('\n'),
     );
     const env = {
       ...process.env,
@@ -468,7 +477,9 @@ describe('queue.mjs calibrate, cost, next, show, info and state (against a tempo
 
     const cal = run('calibrate');
     expect(cal.code).toBe(0);
-    expect(cal.out).toMatch(/^ {2}K\s+5\s+/m);
+    // 60 minutes from start to done, 30 of them with the machine asleep: as estimated.
+    expect(cal.out).toMatch(/^ {2}K\s+5\s+1\.00 \(n=5\)/m);
+    expect(cal.out).toContain('without the time the machine slept or nothing ran');
     expect(JSON.parse(run('calibrate', '--json', '--days', '7').out).rows[0]).toMatchObject({ class: 'K', n: 5 });
     expect(run('calibrate', '--days', '0').code).toBe(1);
 

@@ -192,7 +192,7 @@ const LIST = [
   { name: 'suggestions', trust: 'public', dir: 'suggestions', kind: 'collection', note: 'suggestions' },
   { name: 'setup-base', trust: 'public', dir: 'setup-base', kind: 'blob', backend: 'file-only', share: 'never', owner: 'lib/setupMerge.js', note: 'the plugin text setup last wrote per copy, the base of the three-way merge of setup --update (lib/setupMerge.js)' },
   { name: 'setup-merge', trust: 'public', dir: 'setup-merge', kind: 'blob', backend: 'file-only', share: 'never', owner: 'lib/setupMerge.js', note: 'merges with conflict markers saved for the owner by setup --update (lib/setupMerge.js)' },
-  { name: 'audit', trust: 'public', dir: 'audit', kind: 'collection', share: 'never', note: 'audit runs, one folder each: run.json, units.json, findings.json, log.jsonl, report.md (cli/audit.mjs auditDir)' },
+  { name: 'audit', trust: 'public', dir: 'audit', kind: 'collection', share: 'never', note: 'audit runs, one folder each: run.json, units.json, findings.json, log.jsonl, report.md (cli/audit.mjs auditDir); any session may write them, so the board shows what they say and nothing trusts them' },
   { name: 'demo', trust: 'public', dir: 'demo', kind: 'collection', share: 'never', note: 'the demo board, a data folder of its own (lib/demoMode.js)' },
   // ---- The transaction journal (step 7) ------------------------------------------------------------------------------
   { name: 'journal', trust: 'public', dir: '.journal', kind: 'collection', share: 'never', onCorrupt: 'skip', owner: 'lib/store/index.js', note: 'a commit of store.transaction() in progress, <txid>.json; one left behind is recovered (lib/store/index.js)' },

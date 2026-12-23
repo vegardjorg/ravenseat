@@ -211,6 +211,8 @@ async function readPlugins() {
     pluginsPage.error = e.message;
   }
   renderPlugins();
+  // A plugin that came, went or was switched can have a page in the menu (board/pluginPages.js).
+  if (typeof pluginPagesAsk === 'function') pluginPagesAsk();
 }
 
 const pluginFocus = (key) => [...(pluginsPage.root?.querySelectorAll('[data-focus]') ?? [])].find((x) => x.dataset.focus === key);
@@ -363,6 +365,7 @@ function trustDialog(l) {
         pluginFact('Files', Number.isInteger(l.fileCount) ? String(l.fileCount) : 'unknown'),
         pluginFact('Runs', el('code', { text: l.run })),
         l.panels?.length ? pluginFact('Panels on the board', l.panels.map((x, i) => [i ? ', ' : null, x.title, ' ', el('code', { text: x.run })])) : null,
+        l.pages?.length ? pluginFact('Pages on the board', l.pages.map((x) => x.title).join(', ')) : null,
         pluginFact('When', l.events.length + later.length ? eventList(l.events, later) : 'Never'),
         pluginFact('Reads from your environment', l.env.length ? l.env.map((e, i) => [i ? ', ' : null, el('code', { text: e.name }), `${e.help ? ` (${e.help})` : ''}${e.set ? ', set' : e.required ? ', not set' : ', optional'}`]) : 'Nothing'),
       ),
@@ -606,6 +609,8 @@ function installedRow(p) {
     p.notices.filter((n) => !PLUGIN_SAID.test(n)).map((n) => el('p', { class: 'plugin-meta', text: n })),
     // Where its panels stand, and in which order (board/pluginPanels.js).
     typeof pluginPanelPicker === 'function' ? pluginPanelPicker(p, pluginsPage.data.installed) : null,
+    // Which of its pages are in the menu, and where (board/pluginPages.js).
+    typeof pluginPagePicker === 'function' ? pluginPagePicker(p, pluginsPage.data.installed) : null,
     block ? el('label', { class: 'plugin-block' }, block, ' Stop the step instead of only a note') : null,
     powers.length
       ? el('ul', { class: 'plugin-powers', 'aria-label': `Powers of ${p.title}` }, powers.map((w) =>

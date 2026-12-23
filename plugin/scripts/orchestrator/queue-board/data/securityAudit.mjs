@@ -4,7 +4,7 @@
 //
 // It only reads the run files `ravenseat audit` writes (<dataFolder>/audit/<run>/, cli/audit.mjs); the diff is
 // lib/auditLedger.js diffRuns. A run is complete when it was not scoped, no file was left out with --exclude and every
-// unit is answered (`ravenseat audit report` does not look at --exclude). A file that is missing, is not JSON or holds a
+// unit is answered (lib/auditLedger.js isComplete, also used by `ravenseat audit report`). A file that is missing, is not JSON or holds a
 // state this version does not know is an `error` that names the file (its name and its run, no path and no text from
 // it), never a zero. In demo mode nothing is read. The exploit text of a finding is never sent.
 //
@@ -21,8 +21,6 @@ const { parseJson } = require('../../lib/stateFile.js');
 
 /** The runs of the security lens (audit-checklists/security.json `short`). */
 const PREFIX = 'AU-SEC-';
-/** The states that answer a unit, as in cli/audit.mjs auditReport. */
-const ANSWERED = ['covered', 'finding', 'not_applicable', 'out_of_scope'];
 /** How many findings of one kind go to the page; the rest are counted. */
 const LIST_MAX = 200;
 const RANK = { H: 0, M: 1, L: 2 };
@@ -52,22 +50,17 @@ function readFile(dir, id, name, fsImpl) {
   }
 }
 
+const isFindings = (list) =>
+  Array.isArray(list) && list.every((f) => typeof f?.fingerprint === 'string' && A.VERDICTS.includes(f.verdict) && A.STATUSES.includes(f.status));
+
 /** The units and findings of a run, checked: an unknown state would otherwise be left out of every count. */
 function readRun(dir, run, fsImpl) {
   const bad = (name) => runTrouble(run.id, name);
   const units = readFile(dir, run.id, 'units.json', fsImpl);
   if (!Array.isArray(units) || !units.length || !units.every((u) => typeof u?.id === 'string' && A.STATES.includes(u.state))) throw bad('units.json');
   const findings = readFile(dir, run.id, 'findings.json', fsImpl);
-  if (!Array.isArray(findings) || !findings.every((f) => typeof f?.fingerprint === 'string' && A.VERDICTS.includes(f.verdict) && A.STATUSES.includes(f.status)))
-    throw bad('findings.json');
+  if (!isFindings(findings)) throw bad('findings.json');
   return { run, units, findings };
-}
-
-/** The --exclude globs of a run; null when the field is not in the form this version knows. A run from before it left nothing out. */
-function leftOutOf(run) {
-  if (run.excluded === undefined) return [];
-  const globs = run.excluded?.globs;
-  return Array.isArray(globs) && globs.every((g) => typeof g === 'string') ? globs : null;
 }
 
 /** The runs of the lens, oldest first (as cli/audit.mjs runsOf). A folder without run.json is no run. */
@@ -82,25 +75,13 @@ function runsIn(dir, names, fsImpl) {
       throw e;
     }
     const at = Date.parse(run?.created);
-    if (!Number.isFinite(at) || run.id !== id || !Array.isArray(run.scope) || !leftOutOf(run)) throw runTrouble(id, 'run.json');
+    if (!Number.isFinite(at) || run.id !== id || !Array.isArray(run.scope) || !A.leftOutOf(run) || !isFindings(run.unchecked ?? [])) throw runTrouble(id, 'run.json');
     runs.push({ at, run });
   }
   return runs.sort((x, y) => x.at - y.at || x.run.id.localeCompare(y.run.id, 'en', { numeric: true })).map((r) => r.run);
 }
 
-/** The units by state. `done`: answered, and not shallow. Shallow ones are deferred in the file and counted apart here. */
-export function coverageOf(units) {
-  const out = { total: units.length, done: 0, carried: 0, shallow: 0, ...Object.fromEntries(A.STATES.map((s) => [s, 0])) };
-  for (const u of units) {
-    if (ANSWERED.includes(u.state) && !u.shallow) out.done += 1;
-    if (u.carried) out.carried += 1;
-    if (u.shallow) out.shallow += 1;
-    else out[u.state] += 1;
-  }
-  return out;
-}
-
-/** What the run cost, from `cost: { tokens, usd }` in run.json; null when nobody measured it. Nothing is estimated. */
+/** What the run cost, from the optional `cost: { tokens, usd }` in run.json (no command writes it yet); null without it. */
 export function costOf(run) {
   const n = (x) => (typeof x === 'number' && Number.isFinite(x) && x > 0 ? x : null);
   const [tokens, usd] = [n(run.cost?.tokens), n(run.cost?.usd)];
@@ -132,21 +113,24 @@ function lastAudit(dir, names, fsImpl) {
   if (!runs.length) return null;
   const last = readRun(dir, runs.at(-1), fsImpl);
   const { run, units } = last;
-  const coverage = coverageOf(units);
   const scoped = run.partial_scope !== false;
-  const leftOut = leftOutOf(run);
   let diff = null;
   let changes = null;
   if (run.prior) {
     try {
       const prior = A.isRunId(run.prior) ? runs.find((r) => r.id === run.prior) : null;
       if (!prior) throw runTrouble(A.isRunId(run.prior) ? run.prior : run.id, 'run.json');
-      diff = A.diffRuns(readRun(dir, prior, fsImpl), last);
+      diff = A.diffRuns({ findings: A.priorFindings(run, readRun(dir, prior, fsImpl).findings) }, last);
       const of = (bucket) => listOf(diff[bucket].map((e) => rowOf(e.after ?? e.before)));
       // `unlisted`: the file of the finding is in no unit of this run (gone, moved or left out), so nobody could read it.
       const listed = new Set(units.flatMap((u) => (Array.isArray(u.files) ? u.files.map(A.normalizePath) : [])));
       const notRechecked = of('not_rechecked');
-      for (const r of notRechecked.rows) r.unlisted = !listed.has(A.parseFingerprint(r.id)?.path);
+      for (const r of notRechecked.rows) {
+        const file = A.parseFingerprint(r.id)?.path;
+        r.unlisted = !listed.has(file);
+        // The row then names that file, not the one the last trace step is in: the note is about it.
+        if (r.unlisted && file && !r.where.startsWith(`${file}:`)) r.where = file;
+      }
       changes = { from: prior.id, counts: diff.counts, fixed: of('fixed'), notRechecked, dismissed: of('dismissed') };
     } catch (e) {
       diff = null;
@@ -157,9 +141,9 @@ function lastAudit(dir, names, fsImpl) {
     id: run.id,
     at: run.created,
     scope: scoped ? run.scope.map(String) : null,
-    leftOut,
-    complete: !scoped && !leftOut.length && coverage.done === coverage.total,
-    coverage,
+    leftOut: A.leftOutOf(run),
+    complete: A.isComplete(run, units),
+    coverage: A.coverageOf(units),
     cost: costOf(run),
     findings: findingsOf(last.findings, diff),
     changes,

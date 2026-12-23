@@ -682,7 +682,8 @@ reducedMotion?.addEventListener?.('change', () => {
 // ---- Drawing ----
 function draw() {
   // The Plugins page shows nothing from the queue: it stays as it is, with what is typed in it (board/hooks.js).
-  if (t.view === 'plugins' && pluginsKept()) {
+  // So does a plugin's own page: its frame would start again (board/pluginPages.js).
+  if ((t.view === 'plugins' && pluginsKept()) || (t.view === 'page' && pluginPageKept())) {
     t.pending = false;
     drawStripe();
     return;
@@ -737,6 +738,11 @@ function draw() {
   if (t.view === 'plugins') {
     drawStripe();
     drawPlugins();
+    return;
+  }
+  if (t.view === 'page') {
+    drawStripe();
+    drawPluginPage();
     return;
   }
   drawFocusLine();

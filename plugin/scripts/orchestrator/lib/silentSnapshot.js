@@ -79,10 +79,15 @@ function redactUrl(s) {
   return q ? `${q[1]}${out}${q[1]}` : out;
 }
 
-/** One value (after `=` or a plain argument): a URL is cleaned, a token-like value dropped, the rest kept. */
+/** An unquoted pair with a secret name, also a dotted one or the last of a list (`--set a=1,db.password=x`): the name part. */
+const PLAIN_PAIR = new RegExp(`^[^\\s"']*?${SECRET_NAME.source}[\\w-]*=(?=.)`, 'i');
+
+/** One value (after `=` or a plain argument): a URL is cleaned, a token-like value or one of a secret name dropped, the rest kept. */
 function redactValue(v) {
   const u = redactUrl(v);
   if (u != null) return u;
+  const pair = PLAIN_PAIR.exec(v);
+  if (pair) return `${pair[0]}${R}`;
   return tokenLike(v) ? R : v;
 }
 
@@ -123,10 +128,10 @@ function redactCommand(cmd) {
       continue;
     }
     // `curl -u name:password` (also attached, after other letters as in `-su`, `-U`, `--user` and `--proxy-user`): the
-    // name stays, the password goes.
+    // name stays (in quotes it can hold a space), the password goes.
     const login = /^(?:-[A-Za-z]{0,6}u|--(?:proxy-)?user)$/i.test(tokens[i - 1] ?? '')
-      ? /^(["']?[^\s:"']*:)./.exec(t)
-      : /^((?:-[A-Za-z]{0,6}?u|--(?:proxy-)?user=)["']?[^\s:"']*:)./i.exec(t);
+      ? /^((?:["'][^:"']*|[^\s:"']*):)./.exec(t)
+      : /^((?:-[A-Za-z]{0,6}?u|--(?:proxy-)?user=)(?:["'][^:"']*|[^\s:"']*):)./i.exec(t);
     if (login) {
       out.push(`${login[1]}${R}`);
       continue;

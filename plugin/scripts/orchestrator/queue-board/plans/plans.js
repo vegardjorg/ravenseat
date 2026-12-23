@@ -332,8 +332,9 @@
   $('room-queue').addEventListener('click', () => selectRoom('queue'));
   // The room tabs: the arrow keys move focus, Enter or space selects (like the view tabs).
   $('room-option').addEventListener('keydown', (e) => {
-    // Plans, Checks and Plugins can be off; Decisions, Checks and Plugins come after Queue.
-    const buttons = [$('room-plans'), $('room-queue'), $('show-decisions'), $('show-checks'), $('show-plugins')].filter((b) => b && !b.hidden);
+    // Plans, Checks and Plugins can be off; Decisions, Checks, Plugins and the plugins' own pages come after Queue.
+    const pages = $('room-option').querySelectorAll('.plugin-page-tab');
+    const buttons = [$('room-plans'), $('room-queue'), $('show-decisions'), $('show-checks'), $('show-plugins'), ...pages].filter((b) => b && !b.hidden);
     const i = buttons.indexOf(document.activeElement);
     if (i < 0) return;
     const j = window.QueueA11y.tabMeasure(buttons.length, i, e.key);
