@@ -76,3 +76,25 @@ describe('TOKEN-7 usage errors name the right form in one line', () => {
     expect(U.gatesUsageHint(['--log', 'x.log'])).toMatch(/^gates: give one mode/);
   });
 });
+
+const P = require('../../../../plugin/scripts/orchestrator/lib/cliHelp') as {
+  shortHelp: (r?: string, o?: { lite?: boolean; plugins?: object[] }) => string[];
+  fullHelp: (source: string, scripts: string[], r?: string, o?: { plugins?: object[] }) => string[];
+};
+
+describe('PLUGIN-CMD-1 the help lists the plugin commands under Plugins', () => {
+  const plugins = [{ name: 'my-stats', commands: [{ name: 'report', help: 'Prints the numbers' }, { name: 'reset', help: '' }] }];
+
+  it('in the short help (also in lite mode) and in help all', () => {
+    for (const lines of [P.shortHelp('ravenseat', { plugins }), P.shortHelp('ravenseat', { lite: true, plugins }), P.fullHelp('', [], 'ravenseat', { plugins })]) {
+      const at = lines.indexOf('Plugins:');
+      expect(at).toBeGreaterThan(0);
+      expect(lines[at + 1]).toMatch(/^ {2}ravenseat my-stats report +Prints the numbers$/);
+      expect(lines[at + 2]).toBe('  ravenseat my-stats reset');
+    }
+  });
+
+  it('no plugin commands: no Plugins heading', () => {
+    for (const lines of [P.shortHelp(), P.fullHelp('', [])]) expect(lines).not.toContain('Plugins:');
+  });
+});
