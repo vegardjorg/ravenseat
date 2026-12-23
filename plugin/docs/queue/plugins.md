@@ -87,6 +87,8 @@ One with `--block` answers a note, and the merge goes on. Turned on with `--bloc
   breaks before a test, such as a dev server that does not start. What was not tested, because something is missing or the time
   ran out, never stops it. When the report also has another error, the run counts as failed. A flaky test, which failed and
   then passed on a retry, counts as passed.
+- The tests run on the files in the worktree, but the merge takes the commit. When the worktree has uncommitted changes, also new
+  files that git does not ignore, the answer says so first. That alone never stops the merge, also with `--block`.
 - **The merge waits for the run**, 5 minutes at most. `PLAYWRIGHT_CHECK_SEC` sets another limit, up to 570. Keep `timeoutSec` in
   the entry above it; `enable` writes 600.
 - At the limit, and when the hook itself is stopped, Playwright, its browsers and the dev server it started are ended too.

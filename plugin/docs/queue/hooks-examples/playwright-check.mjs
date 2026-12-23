@@ -5,6 +5,7 @@
 // By default it answers { "note": ... } with the names of the failed tests, and the merge goes on. With the argument --block
 // (ravenseat hooks enable playwright-check --block) a failed run answers { "block": ... }, which stops the merge. What was
 // not tested (something is missing, no tests, the time limit) is a note in both cases.
+// The tests run on the files in the worktree, and the merge takes the commit: the answer says when there are uncommitted changes.
 //   PLAYWRIGHT_CHECK_SEC   the time limit in seconds (default 300, at most 570). The merge waits this long, so keep the
 //                          run short, and keep "timeoutSec" in the hook's entry above it (enable sets 600).
 //   PLAYWRIGHT_CHECK_ENV   names of variables your tests need although they look like secrets, with commas between, such as
@@ -178,11 +179,13 @@ export function readReport(report) {
 
 /**
  * The answer for a finished run: { note }, or { block } with block true when the run failed.
- * @param {{ code: number|null, timedOut?: boolean, alive?: number|null, error?: string, tail?: string, report: object|null, limitSec: number }} r
+ * @param {{ code: number|null, timedOut?: boolean, alive?: number|null, error?: string, tail?: string, report: object|null, limitSec: number, changes?: string }} r
+ *   changes: what to say first about uncommitted changes (uncommitted), '' for none
  */
 export function answerFor(r, { block = false } = {}) {
-  const note = (text) => ({ note: `playwright-check: ${text}` });
-  const bad = (text) => (block ? { block: `playwright-check: ${text}` } : note(text));
+  const say = (text) => `playwright-check: ${r.changes ?? ''}${text}`;
+  const note = (text) => ({ note: say(text) });
+  const bad = (text) => (block ? { block: say(text) } : note(text));
   if (r.alive) return note(`the run could not be stopped: end process ${r.alive} yourself`);
   if (r.timedOut) return note(`stopped after ${r.limitSec} s with everything it started, so the tests have no result. ${ENV_LIMIT} sets the limit (at most ${MAX_SEC})`);
   if (r.error) return note(`could not start: ${line(r.error)}`);
@@ -281,6 +284,15 @@ function runGuarded(job, env) {
 
 const gitText = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
 
+/** What the answer says first when the files the tests run on are not the commit that is merged, else ''. */
+function uncommitted(git, folder) {
+  try {
+    return git(['--no-optional-locks', 'status', '--porcelain'], folder).trim() ? 'the worktree has uncommitted changes, not in the merge. ' : '';
+  } catch {
+    return 'git could not say if the worktree has uncommitted changes. ';
+  }
+}
+
 /**
  * The hook on one payload text: the answer object. Never throws.
  * @param {{ input: string, block?: boolean, env?: object, git?: (args: string[], cwd: string) => string, exec?: typeof runGuarded, cwd?: string }} o
@@ -316,6 +328,7 @@ export async function run({ input, block = false, env = process.env, git = gitTe
     delete runEnv.PLAYWRIGHT_JSON_OUTPUT_DIR;
     // Results and report go to a temp folder, so the worktree stays clean.
     const args = [cli, 'test', '--reporter=json', `--output=${path.join(temp, 'results')}`];
+    const changes = uncommitted(git, folder); // before the run: the tests can write files
     const r = await exec({ cwd: folder, args, limitMs: limitSec * 1000, temp }, runEnv);
     let report = null;
     try {
@@ -323,7 +336,7 @@ export async function run({ input, block = false, env = process.env, git = gitTe
     } catch {
       report = null; // answerFor says that there is none
     }
-    return answerFor({ ...r, report, limitSec }, { block });
+    return answerFor({ ...r, report, limitSec, changes }, { block });
   } catch (err) {
     return note(`could not run: ${line(err?.message ?? err)}`);
   } finally {

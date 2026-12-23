@@ -2,13 +2,11 @@
 // playwrightSample.test.ts: the sample plugin/docs/queue/hooks-examples/playwright-check.mjs (PLUGIN-GUIDE-1).
 //
 // Locks: (1) without Playwright, its config, its browsers or a worktree it answers a note that names what is missing, also
-// with --block; (2) a failed run is a note with the names, and a block only with --block; (3) a run past the time limit, and a
-// hook that is itself stopped, leave no process behind; (4) enable gives it a time limit above its own;
-// (5) the tests get the environment of a gate command (lib/gateEnv.js), and the copy of its rules in the sample is the same text.
-// The stand-in starts its children detached: they outlive their parent on every system unless the whole tree is ended.
-// The last describe runs the hook as a merge does (lib/userHooks.js runHook) with a stand-in for Playwright's cli.js in a
-// temp folder: that nothing is left running can only be seen with real processes. Playwright itself is not installed here:
-// what it writes is in fixtures/playwright-report-*.json, from a run of 1.66.1.
+// with --block; (2) a failed run is a note with the names, and a block only with --block; (3) enable gives it a time limit
+// above its own, and leaves an entry that is there alone; (4) the tests get the environment of a gate command (lib/gateEnv.js),
+// and the copy of its rules in the sample is the same text; (5) the answer says when the worktree has uncommitted changes.
+// No process starts here. The real hook, and that a stopped run leaves nothing running, are in hookMergeSpawn.test.ts (E2E).
+// Playwright itself is not installed: what it writes is in fixtures/playwright-report-*.json, from a run of 1.66.1.
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
 import fs from 'node:fs';
@@ -20,8 +18,6 @@ const require = createRequire(import.meta.url);
 const LIB = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'lib');
 const HC = require(path.join(LIB, 'hookCatalog.js'));
 const UH = require(path.join(LIB, 'userHooks.js'));
-const LC = require(path.join(LIB, 'lifecycle.js'));
-const { pidAlive } = require(path.join(LIB, 'pidIdentity.js'));
 const GV = require(path.join(LIB, 'gateEnv.js'));
 const PC = await import('../../../../plugin/docs/queue/hooks-examples/playwright-check.mjs');
 
@@ -53,14 +49,15 @@ const reportOf = (failed: [string, string][], more: Any = {}) => ({
   ...more,
 });
 /** The hook on a worktree, with a stand-in for the run that writes `report` and answers `result`. */
-async function hook(dir: string, { report = null, result = {}, block = false, env = {} }: Any = {}) {
+async function hook(dir: string, { report = null, result = {}, block = false, env = {}, status = () => '' }: Any = {}) {
   const jobs: Any[] = [];
   const exec = async (job: Any, runEnv: Any) => {
     jobs.push({ job, env: runEnv });
     if (report) fs.writeFileSync(runEnv.PLAYWRIGHT_JSON_OUTPUT_NAME, JSON.stringify(report));
     return { code: 0, timedOut: false, alive: null, tail: '', ...result };
   };
-  const answer = await PC.run({ input: JSON.stringify(payload()), block, env, git: () => listing(dir), exec });
+  const git = (args: string[], cwd: string) => (args.includes('status') ? status(cwd, jobs.length) : listing(dir));
+  const answer = await PC.run({ input: JSON.stringify(payload()), block, env, git, exec });
   return { answer, jobs };
 }
 
@@ -267,6 +264,29 @@ describe('the result of a run', () => {
     expect((await hook(installed(), { report: reportOf([], { stats: { skipped: 3 } }) })).answer.note).toMatch(/nothing tested: 3 skipped/);
   });
 
+  it('uncommitted changes in the worktree are named before the result, with --block too, and git is asked before the run', async () => {
+    const dir = installed();
+    const asked: Any[] = [];
+    const status = (...at: Any[]) => {
+      asked.push(at);
+      return ' M src/cart.ts\n';
+    };
+    const text = 'playwright-check: the worktree has uncommitted changes, not in the merge. ';
+    const failed = { report: reportOf([['pays', 'expected 2']]), result: { code: 1 }, status };
+    for (const block of [false, true]) expect((await hook(dir, { report: reportOf([]), status, block })).answer).toEqual({ note: `${text}2 passed, 1 skipped` });
+    expect((await hook(dir, failed)).answer).toEqual({ note: `${text}1 failed: e2e/a.spec.ts:1 pays (chromium)` });
+    expect((await hook(dir, { ...failed, block: true })).answer).toEqual({ block: `${text}1 failed: e2e/a.spec.ts:1 pays (chromium)` });
+    expect(asked).toEqual(Array(4).fill([dir, 0]));
+  });
+
+  it('a git status that fails never reads as a clean worktree', async () => {
+    const status = () => {
+      throw new Error('git failed');
+    };
+    const { answer } = await hook(installed(), { report: reportOf([]), status, block: true });
+    expect(answer).toEqual({ note: 'playwright-check: git could not say if the worktree has uncommitted changes. 2 passed, 1 skipped' });
+  });
+
   it('the time limit is a note, also with --block; a process that would not end is named', async () => {
     const o = { result: { code: null, timedOut: true }, block: true, env: { PLAYWRIGHT_CHECK_SEC: '20' } };
     expect((await hook(installed(), o)).answer.note).toMatch(/stopped after 20 s/);
@@ -302,82 +322,17 @@ describe('enable', () => {
     expect(HC.disableSample('playwright-check', o).code).toBe(0);
     expect(JSON.parse(fs.readFileSync(configFile, 'utf8')).hooks ?? {}).toEqual({});
   });
-});
 
-// A stand-in for Playwright: it starts a "server" that starts a "browser", writes their pids, and hangs (40 s at most) or fails.
-const HANGS = `
-const { spawn } = require('node:child_process');
-const fs = require('node:fs');
-const browser = 'setTimeout(() => {}, 40000)';
-const server = "const c = require('node:child_process').spawn(process.execPath, ['-e', " + JSON.stringify(browser) + "], { stdio: 'inherit', windowsHide: true, detached: true }); require('node:fs').writeFileSync('browser.pid', String(c.pid)); setTimeout(() => {}, 40000)";
-const s = spawn(process.execPath, ['-e', server], { stdio: 'inherit', windowsHide: true, detached: true });
-fs.writeFileSync('server.pid', String(s.pid));
-fs.writeFileSync('cli.pid', String(process.pid));
-fs.writeFileSync('temp.path', require('node:path').dirname(process.env.PLAYWRIGHT_JSON_OUTPUT_NAME));
-setTimeout(() => {}, 40000);
-`;
-const FAILS = `
-const report = ${JSON.stringify(reportOf([['pays', 'expected 2']]))};
-require('node:fs').writeFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_NAME, JSON.stringify(report));
-require('node:fs').writeFileSync('env.json', JSON.stringify(process.env));
-process.exit(1);
-`;
-
-describe('the real hook, run as a merge runs it', () => {
-  /** A project whose hook is the sample, and whose worktree of queue/A-1 is the project itself (a hand-written .git). */
-  function project(cli: string) {
-    const root = worktree({
-      [CLI]: cli,
-      'playwright.config.js': '',
-      '.git/HEAD': 'ref: refs/heads/queue/A-1\n',
-      '.git/config': '[core]\n\trepositoryformatversion = 0\n\tbare = false\n',
-      '.git/objects/info/x': '',
-      '.git/refs/heads/x': '',
-      '.ravenseat/hooks/playwright-check.mjs': fs.readFileSync(path.join(HC.SAMPLE_DIR, 'playwright-check.mjs'), 'utf8'),
-    });
-    fs.rmSync(path.join(root, '.git/refs/heads/x'));
-    return root;
-  }
-  const merge = (root: string, { timeoutSec = 60, limit = '', args = [] as string[] } = {}) =>
-    UH.runHook('before.merge', payload(root), { entry: { cmd: [process.execPath, '.ravenseat/hooks/playwright-check.mjs', ...args], timeoutSec }, root, env: { ...process.env, GITHUB_TOKEN: 'fake-token', PLAYWRIGHT_CHECK_SEC: limit } });
-  /** The pids the stand-in wrote, when all of them are gone within 15 s; else the ones that live. */
-  async function left(root: string) {
-    const pids = ['cli', 'server', 'browser'].map((n) => Number(fs.readFileSync(path.join(root, `${n}.pid`), 'utf8')));
-    expect(pids.every((p) => p > 0)).toBe(true);
-    for (let i = 0; i < 150 && pids.some((p) => pidAlive(p)); i += 1) await new Promise((r) => setTimeout(r, 100));
-    return pids.filter((p) => pidAlive(p));
-  }
-  /** Is the temp folder of the run gone within 15 s? */
-  async function tempGone(root: string) {
-    const temp = fs.readFileSync(path.join(root, 'temp.path'), 'utf8');
-    expect(path.basename(temp)).toMatch(/^playwright-check-/);
-    for (let i = 0; i < 150 && fs.existsSync(temp); i += 1) await new Promise((r) => setTimeout(r, 100));
-    return !fs.existsSync(temp);
-  }
-
-  it('a failed test is a note, and stops the merge with --block', () => {
-    const root = project(FAILS);
-    expect(merge(root)).toMatchObject({ ok: true, note: 'playwright-check: 1 failed: e2e/a.spec.ts:1 pays (chromium)' });
-    expect(JSON.parse(fs.readFileSync(path.join(root, 'env.json'), 'utf8'))).not.toHaveProperty('GITHUB_TOKEN');
-    // The step of a merge itself (lib/lifecycle.js), with the entry that enable --block writes.
-    const cfg = { baseBranch: 'main', hooks: { 'before.merge': [{ cmd: ['node', '.ravenseat/hooks/playwright-check.mjs', '--block'], timeoutSec: 60, required: false }] } };
-    const step = LC.runSync('before.merge', { task: payload().task }, { cfg, root, folder: root, env: process.env });
-    expect(step.stop).toContain('playwright-check: 1 failed: e2e/a.spec.ts:1 pays (chromium)');
-  }, 60_000);
-
-  it('a stopped run leaves no child process: at its own time limit', async () => {
-    const root = project(HANGS);
-    const r = merge(root, { limit: '6', args: ['--block'] });
-    expect(r).toMatchObject({ ok: true, timedOut: false });
-    expect(r.note).toMatch(/stopped after 6 s with everything it started/);
-    expect(await left(root)).toEqual([]);
-    expect(await tempGone(root)).toBe(true);
-  }, 60_000);
-
-  it('a stopped run leaves no child process: when the hook itself is stopped', async () => {
-    const root = project(HANGS);
-    expect(merge(root, { timeoutSec: 8 })).toMatchObject({ timedOut: true });
-    expect(await left(root)).toEqual([]);
-    expect(await tempGone(root)).toBe(true);
-  }, 60_000);
+  it('leaves an entry that is there alone, with the time limit the user wrote', () => {
+    const entry = { cmd: ['node', '.ravenseat/hooks/playwright-check.mjs', '--block'], timeoutSec: 90, required: true };
+    const text = JSON.stringify({ hooks: { 'before.merge': [entry] } });
+    const root = worktree({ 'queue.config.json': text });
+    const configFile = path.join(root, 'queue.config.json');
+    const again = () => HC.enableSample('playwright-check', { root, configFile, block: true });
+    for (const r of [again(), again()]) expect(r).toMatchObject({ code: 0, lines: expect.arrayContaining([expect.stringMatching(/already runs .*playwright-check\.mjs with --block/)]) });
+    expect(fs.readFileSync(configFile, 'utf8')).toBe(text);
+    // Another command on it (without --block now): the time limit is still the user's.
+    expect(HC.enableSample('playwright-check', { root, configFile }).code).toBe(0);
+    expect(JSON.parse(fs.readFileSync(configFile, 'utf8')).hooks['before.merge']).toEqual([{ ...entry, cmd: entry.cmd.slice(0, 2) }]);
+  });
 });
