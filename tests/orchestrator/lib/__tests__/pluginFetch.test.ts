@@ -238,7 +238,7 @@ describe('add: powers come only from the yes (acceptance 2 and 3)', () => {
 
   it('Add and turn on gives exactly the ticked powers', async () => {
     const p = project();
-    const r = await cli(p, ['add', LINK], oneCommit({ ...base, events: ['after.merge', 'before.merge'], wants }), ['1', 'a']);
+    const r = await cli(p, ['add', LINK], oneCommit({ ...base, events: ['after.merge', 'before.merge'], wants }), ['1,3', 'a']);
     expect(r.code).toBe(0);
     const cfg = readConfig(p);
     expect(cfg.plugins[NAME].may).toEqual(['push']);
@@ -266,8 +266,9 @@ describe('add: powers come only from the yes (acceptance 2 and 3)', () => {
     for (const w of ['push-force', 'push-override', 'all']) {
       expect(line(w), w).toHaveLength(1);
       expect(line(w)[0], w).toMatch(/cannot be (undone|taken back)|lost for good/);
-      expect(line(w)[0], w).toMatch(/needs a newer Ravenseat, not given/);
     }
+    for (const w of ['push-force', 'push-override']) expect(line(w)[0], w).toMatch(/needs a newer Ravenseat, not given/);
+    expect(line('all')[0]).not.toMatch(/needs a newer Ravenseat/);
     expect(line('all')[0]).toContain('except push-force');
     expect(r.text).toMatch(/fly.*needs a newer Ravenseat, not given/);
     expect(r.text).toContain('Nothing was added');
