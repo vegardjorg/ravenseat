@@ -8,7 +8,7 @@
 const NAMES = require('../productNames.js');
 const SC = require('../shellCommands.js');
 const { TAIL, MERGE, valueOf, idsOf, callAt, overrideOf, ownerFlagOf, OWNER_ANSWER_COMMANDS, singleQuotedLiteral, byValues, builtIn, POWER_TOKEN, pluginPowerOf } = require('./calls.js');
-const { OWNER_SAID_FLAG, readingOf, readingBindsLine, flagOwnerCall, ownerLineKey, splitSaid } = require('./ownerSaid.js');
+const { OWNER_SAID_FLAG, readingOf, readingBindsLine, flagOwnerCall, ownerLineKey, plainWords, splitSaid } = require('./ownerSaid.js');
 const { groupsOf } = require('./setup.js');
 const { CHAT_PATH_NOTE } = require('./awayBridge.js');
 const { callIds, readingCovers, lineNamesCall, assentNamesCall, applyFileIds, readApplyFile, unnamedFileIds, lineTokens } = require('./ownerLine.js');
@@ -114,8 +114,34 @@ function callText(call, o, tip, answersOf = answerFileText, opsOf = opsFileText)
   return `\`${shown}\`${flags}${at}: ${what}, from the main session.`;
 }
 
-/** PLUGIN-PUSH-1: `plugins update <name> --yes`, for a part the reading cannot see into. */
-const UPDATE_TOKEN = /\b(?:plugins|hooks)\s+update\b[^;&|\n]{0,200}--yes\b/i;
+/** PLUGIN-PUSH-1: one of these as a whole word, also in a brace list, a list of arguments or after `=`; `before` adds to what may stand before it. */
+const wholeWord = (words, before = '') => new RegExp(`(?:^|[\\s({\\[,;&|=${before}])(?:${words})(?=$|[\\s)}\\],;&|=])`, 'i');
+const POWER_WORDS = {
+  cli: wholeWord(`(?:${NAMES.CLI_PATTERN})(?:\\.mjs|\\.cmd)?|queue\\.mjs`, '\\\\/'),
+  name: wholeWord('plugins|hooks'),
+  gives: wholeWord('update|--may'),
+  asks: wholeWord('add|update'),
+};
+/** A brace list glued to a word: `updat{e,}` and `--ma{y,}` make any word, so it counts as one that gives. */
+const GLUED_LIST = /[\w-]\{[^{}\s]*,[^{}\s]*\}|\{[^{}\s]*,[^{}\s]*\}[\w-]/;
+/** Programs that give the command they start a terminal: as a command word, and in any text for the names no prose has. */
+const TERMINALS = new Set(['script', 'expect', 'tmux', 'screen', 'dtach', 'abduco', 'socat', 'ssh', 'winpty', 'unbuffer']);
+const TERMINAL_WORD = /\b(?:winpty|unbuffer|conpty|node-pty|pty)\b/i;
+
+/**
+ * PLUGIN-PUSH-1: a line that may give a plugin an ASKED_POWERS word in a part the reading cannot see into: why, as the step
+ * that is missing, or null. (1) It is not read in full (SC.fullyRead), and names the CLI, plugins or hooks, and update or
+ * --may: a brace list, xargs, a pipe into a shell, an alias. (2) An add or update that something gives a terminal: its
+ * questions are then answered by the line, so no --yes and no --may stands in it. Whole words only, so a path is none.
+ */
+function powerUnread(text, read) {
+  const forms = [text.replace(/\\[nrt]/g, ' '), text.replace(/\\/g, ''), text.replace(/\\/g, '/')].map((s) => s.replace(/["'`^]/g, ''));
+  const has = (re) => forms.some((s) => re.test(s));
+  if (!has(POWER_WORDS.cli) || !has(POWER_WORDS.name)) return null;
+  if ((has(POWER_WORDS.gives) || has(GLUED_LIST)) && !SC.fullyRead(text, read) && !onlyLiteralCalls(text, read)) return 'write the command out on its own line, with nothing around it';
+  if (has(POWER_WORDS.asks) && (read.commands.some((c) => TERMINALS.has(c.word)) || (TERMINAL_WORD.test(text) && !onlyLiteralCalls(text, read)))) return 'run it with no terminal around it, with --yes and each power in --may';
+  return null;
+}
 
 /**
  * PLUGIN-PUSH-1: the plugins or hooks command at this place that gives an ASKED_POWERS word (calls.js pluginPowerOf), with
@@ -135,9 +161,32 @@ function powerCallAt(t, i0, line, held) {
 }
 
 /**
+ * PLUGIN-PUSH-1: does a line hold a word that says no, wait or except (ownerCall.js saysNo, which that file keeps to itself)?
+ * readyReading writes a ready yes for a short line with no such word, so it is asked about one word at a time. A word too long
+ * for it, as in a script without spaces, counts as one that does.
+ */
+function holdsNo(text) {
+  const words = plainWords(text).split(' ').filter(Boolean);
+  return words.some((w) => {
+    if (w.length > 40) return true;
+    const ready = readyReading({ name: 'merge', args: ['T-1'] }, { text: w });
+    return ready != null && !ready.flag.includes('yes to this call');
+  });
+}
+
+/**
+ * PLUGIN-PUSH-1 (owner 23.12): a yes that needs no --reading: the line names the plugin and each power, asks nothing, and has
+ * neither a no nor the word all, which is an everyday word.
+ */
+function clearYes(text, names) {
+  const said = lineTokens(text);
+  return names.every((n) => said.has(n)) && !said.has('all') && !/[?？؟\u{37e}]/u.test(text) && !holdsNo(text);
+}
+
+/**
  * PLUGIN-PUSH-1: does the owner's chat line say yes to this plugin's power? { line, byReading } or { why }, the step that is
- * missing. As a merge override: --by owner, the whole line in --owner-said (at most 30 minutes old), and the line names
- * the plugin and each power, or a --reading that quotes the line does (readingBindsLine).
+ * missing. As a merge override: --by owner, the whole line in --owner-said (at most 30 minutes old), and the line is a clear
+ * yes (clearYes), or a --reading that quotes it names the plugin and each power (readingBindsLine). The owner sees the reading.
  */
 function powerYes(power, newest, now) {
   const { call, plugin, powers } = power;
@@ -151,14 +200,24 @@ function powerYes(power, newest, now) {
   if (builtIn(call, raw)) return { why: `${SINGLE_QUOTES_WHY}: ${SINGLE_QUOTES_FIX}` };
   const line = [newest, ...(newest?.loose?.earlier ?? [])].find((x) => x && !lineIsOld(x, now) && sameOwnerLine(raw, x.text));
   if (!line) return { why: "its --owner-said is not one of the owner's whole chat lines of the last 30 minutes: ask the owner in chat" };
-  const said = lineTokens(line.text);
-  if (!line.text.includes('?') && names.every((n) => said.has(n))) return { line, byReading: false };
+  if (clearYes(line.text, names)) return { line, byReading: false };
   if (readingBindsLine(readingOf(call), line.text, names)) return { line, byReading: true };
-  return { why: `the owner's line does not name ${names.join(' and ')}: if it says yes to this, run it again with ${flags}; if it is a no or about something else, do not run it` };
+  return { why: `the owner's line is no clear yes to ${names.join(' and ')} (it must name each, with no question, no "no" and no "all" in it): if it says yes to this, run it again with ${flags}; if it is a no or about something else, do not run it` };
 }
 
-/** PLUGIN-PUSH-1: the question for such a command: the plugin, the power, what cannot be undone, and the step that is missing. */
-function powerText({ sub, plugin, powers, unread }, why) {
+/**
+ * PLUGIN-PUSH-1: the note about a power that passed on the owner's line, or null: with a --reading, so the owner sees how the
+ * line was read, and when the line does not say where the plugin comes from (another repository can have the same name).
+ */
+function powerNote({ sub, plugin, from, powers, call }, { line, byReading }) {
+  const open = from && !line.text.toLowerCase().includes(from.toLowerCase());
+  if (!byReading && !open) return null;
+  const read = byReading ? `, read as: ${noteWords(readingOf(call))}` : '';
+  return `OWNER LINE (note): ${NAMES.CLI_NAME} plugins ${sub} gave ${[plugin, ...powers].join(' ')}${from ? ` from ${from}` : ''} on the owner's line "${noteWords(line.text)}"${read}. Show the owner ${byReading ? `this reading${open ? ' and this source' : ''}` : 'this source, which the line does not name'}.`;
+}
+
+/** PLUGIN-PUSH-1: the question for such a command: the plugin, its source, the power, what cannot be undone, and the step that is missing. */
+function powerText({ sub, plugin, from, powers, unread }, why) {
   let texts = {};
   try {
     texts = require('../pluginFetch.js').POWER_TEXT;
@@ -172,7 +231,7 @@ function powerText({ sub, plugin, powers, unread }, why) {
     : sub === 'update'
       ? `gives new code to ${who}, which has ${what} or gets it now`
       : `gives ${who} ${what}`;
-  return `\`${[NAMES.CLI_NAME, 'plugins', sub].filter(Boolean).join(' ')}\` ${does}${powers.length && unread ? ', and maybe more' : ''}, from the main session. OWNER LINE: ${why}.`;
+  return `\`${[NAMES.CLI_NAME, 'plugins', sub].filter(Boolean).join(' ')}\` ${does}${powers.length && unread ? ', and maybe more' : ''}, from the main session.${from ? ` Source: ${from}.` : ''} OWNER LINE: ${why}.`;
 }
 
 /** A line that names the queue CLI and an override token, for the parts the reading cannot see into. */
@@ -598,6 +657,24 @@ function onlyLiteralQueueCalls(text) {
   }
 }
 
+/**
+ * PLUGIN-PUSH-1: is every command of the line a queue call that runs no words of its own, or git, with only literal words and
+ * nothing the reading cannot follow? Then a word such as "start" or "source" in it is text, although SC.fullyRead stops at it.
+ */
+function onlyLiteralCalls(text, read) {
+  if (read.unsure.length || read.commands.some((c) => c.opaque || c.built)) return false;
+  try {
+    const commands = strictCommands(text, process.platform);
+    return Boolean(commands?.length) && commands.every(({ words }) => {
+      const t = words.map((x) => x.value);
+      const call = callAt(t, 0);
+      return words.every(lit) && (call ? !RUNS_WORDS.has(String(call.name ?? '')) : SC.commandWord(t[0]) === 'git');
+    });
+  } catch {
+    return false; // error-ignored: fail closed, the line counts as not read in full
+  }
+}
+
 /** PLF-29: an alias or a shell function definition, in a line that names the queue CLI and has an override token. */
 function aliasWrapsQueue(command) {
   const text = String(command ?? '');
@@ -854,17 +931,22 @@ function findingOf(
     // PLUGIN-PUSH-1 (owner 23.12): asks whatever approvals.ask says, and passes on the owner's line as the other owner steps.
     const power = powerCallAt(c.t, c.i0, String(command ?? ''), pluginMay);
     if (power) {
-      const yes = unsafeBeside(c) ? { why: 'run it alone on its own line' } : powerYes(power, outboundOnly ? ownerLineFrom(ownerLine, memo) : null, now);
-      if (outboundOnly && yes.line) {
+      const yes = !outboundOnly
+        ? { why: 'approvals.ask is on, so the owner answers here' }
+        : unsafeBeside(c)
+          ? { why: 'run it alone on its own line' }
+          : powerYes(power, ownerLineFrom(ownerLine, memo), now);
+      if (yes.line) {
         passed += 1;
         lineOnlyPassed = true;
         passedCalls.push({ key: null, t: JSON.stringify(c.t), ck: callKey(power.call) });
-        if (yes.byReading) ownerLineNote(`OWNER LINE (note): ${NAMES.CLI_NAME} plugins ${power.sub} gave ${[power.plugin, ...power.powers].join(' ')} on the owner's line "${noteWords(yes.line.text)}", read as: ${noteWords(readingOf(power.call))}. Show the owner this reading.`);
+        const note = powerNote(power, yes);
+        if (note) ownerLineNote(note);
         continue;
       }
       chatAll = false;
       rule = rule ?? 'plugin-power';
-      texts.push(powerText(power, yes.why ?? 'approvals.ask is on, so the owner answers here'));
+      texts.push(powerText(power, yes.why));
       continue;
     }
     const call = callAt(c.t, c.i0);
@@ -1190,12 +1272,11 @@ function findingOf(
   const unread = [...read.unsure, ...read.commands.map((c) => c.opaque).filter(Boolean), ...evals, ...builtArgs];
   if (cleanOnly && (unread.length || (OVERRIDE_TOKEN.test(text) && !SC.fullyRead(text, read)))) return UNREAD;
   const always = !outboundOnly || /--post\b/i.test(text) || GRANT_TOKEN.test(text) || POWER_TOKEN.test(text);
-  if (!texts.length && unread.length && UPDATE_TOKEN.test(text) && QUEUE_SHAPED_OLD.test(text)) {
-    const power = pluginPowerOf(['plugins', 'update', '$name', '--yes'], { held: pluginMay }); // which plugin is not known: any one's
-    if (power) {
-      rule = 'plugin-power';
-      texts.push(powerText(power, 'write the command out on its own line, with nothing around it'));
-    }
+  const hidden = texts.length ? null : powerUnread(text, read);
+  if (hidden) {
+    rule = 'plugin-power';
+    chatAll = false;
+    texts.push(powerText({ sub: '', plugin: null, powers: [], unread: true }, hidden));
   }
   // With a group in force, an unread line asks on any QUEUE_WORK_TOKEN without the queueWorkCovers check the read form
   // makes (PERM-12 review L3): the command the token belongs to is the part the guard could not read, so whether an

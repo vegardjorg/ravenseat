@@ -10,7 +10,8 @@
 //
 // WHO MAY: only a plugin with the word in its "may" list in the main folder's queue.config.json, which only the user writes.
 // The main folder is the one git names (homeOf), and the list, the log, the lock and the pause are read there: not through
-// QUEUE_CONFIG, QUEUE_FOLDER or QUEUE_ROOT, which whoever starts a queue command can set. A clone is a project of its own.
+// QUEUE_CONFIG, QUEUE_FOLDER or QUEUE_ROOT, which whoever starts a queue command can set, and git gets neither GIT_DIR nor
+// GIT_CONFIG_* (gitOwnEnv). A clone is a project of its own.
 // The list is read again here, after the wait for the lock, so what the caller says never gives a power. In a linked worktree
 // (a track's) nothing is pushed. The push guard is not changed and not asked: it judges the commands of Claude and of the
 // agents, and those are refused as before. This file has no command line of its own on purpose: one would be a way past the
@@ -102,6 +103,13 @@ function homeOf(root) {
   return { main, cfg, error, folder: path.join(main, cfg.dataFolder) };
 }
 
+/**
+ * The user's environment without the names that send git to another repository or give it another config: a git hook or whoever
+ * starts a queue command can set them, and the push must be from the folder and to the remote homeOf read.
+ */
+const gitOwnEnv = (env) =>
+  Object.fromEntries(Object.entries(env).filter(([k]) => !/^GIT_(?:DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM|SHALLOW_FILE|REPLACE_REF_BASE|CONFIG(?:_.*)?)$/i.test(k)));
+
 /** Starts the background push that a merge left pending because this push had the lock (since: when it was taken). */
 async function startPending({ main, cfg, folder }, since, trigger) {
   const { pathToFileURL } = require('node:url');
@@ -181,7 +189,7 @@ async function pushFor({ word, ask, entry, event, root, folder }, o) {
 
     const remote = cfg.remote || 'origin';
     // git never asks for a login here: nobody would see the question.
-    const gitEnv = require('./gitSync.js').quietGitEnv(UH.chainEnv(entry, env));
+    const gitEnv = require('./gitSync.js').quietGitEnv(gitOwnEnv(UH.chainEnv(entry, env)));
     const git = (args, timeoutMs = LOCAL_MS) => run({ argv: ['git', ...args], input: '', cwd: home.main, env: gitEnv, timeoutMs, keepOut: KEEP_BYTES });
     const good = (r) => r.exit === 0 && !r.timedOut && !r.refused;
     const ref = refOf(ask);

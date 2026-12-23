@@ -49,7 +49,7 @@ All samples, with their events and environment variables, are in [the catalog](p
 
 A check on `before.merge` answers a note by default, so the merge goes on. `enable diff-hygiene --block` writes `--block` into
 the command, and the sample then answers a block that stops the merge. The catalog says which samples take `--block`.
-`playwright-check` gets `"timeoutSec": 600` in its entry, since a test run takes longer than 30 s. `bootstrap-codegen` runs tools through `npx --no` (no download); raise its `timeoutSec` if codegen takes longer than 30 s.
+`playwright-check` and `page-shots` get `"timeoutSec": 600` in their entries, since a test run or a set of pictures takes longer than 30 s. `bootstrap-codegen` runs tools through `npx --no` (no download); raise its `timeoutSec` if codegen takes longer than 30 s.
 
 ### Phone ping while you are away
 

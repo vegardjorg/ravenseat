@@ -4,11 +4,13 @@ node scripts/orchestrator/queue.mjs plugins   (hooks is the same command: every 
 node scripts/orchestrator/queue.mjs plugins new <name> --event <event> [--want "<text>"]
      (writes .ravenseat/hooks/<name>/ with a short Node script that works as it is, leaves it off, and prints a text to
       give Claude. --want: what the plugin should do, for that text. Refused from a track)
-node scripts/orchestrator/queue.mjs plugins add <link or folder> [--yes [--off] [--may <a,b>]]
+node scripts/orchestrator/queue.mjs plugins add <link or folder> [--yes [--off] [--may <a,b>]] [--by owner]
      (a https://github.com/ link or a folder on this machine: shows the plugin, its commit and the powers it asks for,
       and asks once if you trust it. --yes: no question, for use without a terminal; then only the powers named with
-      --may are given. --off: add it and leave it off)
-node scripts/orchestrator/queue.mjs plugins update <name> [--yes [--may <a,b>] [--discard-edits]]
+      --may are given. --off: add it and leave it off. In the terminal push-force is not ticked: +<number> ticks it.
+      Claude needs the owner's yes for push-override, push-force or all, here and in update: --by owner --owner-said
+      "<their line>", and --reading "<plugin> <power>: yes because '<their line>'" when the line is no clear yes)
+node scripts/orchestrator/queue.mjs plugins update <name> [--yes [--may <a,b>] [--discard-edits]] [--by owner]
      (shows the changed files and the diff, then asks. Keeps the powers you gave and asks only about
       the ones you have not answered. Says when --may or --discard-edits was not used, and why)
 node scripts/orchestrator/queue.mjs plugins remove <name> [--discard-edits]

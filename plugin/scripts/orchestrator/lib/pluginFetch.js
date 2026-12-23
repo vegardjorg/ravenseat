@@ -165,6 +165,20 @@ function parseLink(text) {
   return { ...src, kinds: [rest[1]], rest: rest.slice(2) };
 }
 
+/**
+ * What a GitHub link names, for a question about it (approval/calls.js): { repo: "owner/repository", name }, or null when it is
+ * no link this command takes. name: the folder it ends in, else the repository. The part after a branch with a "/" reads as a folder.
+ */
+function linkNames(text) {
+  try {
+    const src = parseLink(String(text).trim());
+    const folder = src.source.includes('/releases/tag/') ? [] : src.commit ? src.rest : src.rest.slice(1);
+    return { repo: `${src.owner}/${src.repo}`, name: folder.at(-1) ?? src.repo };
+  } catch {
+    return null; // error-ignored: the answer
+  }
+}
+
 /** A folder read: { folder, source }. source is relative to the project, so the config names no home folder when it can. */
 function parseFolder(text, { root, cwd }) {
   const folder = path.resolve(cwd, text);
@@ -930,7 +944,7 @@ const planUpdate = step(async (name, { root, configFile, io = {} }) => {
     files,
     leftOut,
     record,
-    changes: changesOf(now.files ?? [], files, [l.plugin.script, ...l.plugin.commands.map((c) => c.script)]),
+    changes: changesOf(now.files ?? [], files, [l.plugin.script, ...[...l.plugin.commands, ...l.plugin.panels].map((c) => c.script)]),
     given,
     fresh,
     later: open.filter((p) => !fresh.includes(p)).map((p) => ({ ...p, known: false })),
@@ -1151,6 +1165,7 @@ function dialogLines(l, { env = process.env } = {}) {
   const lines = [`${p.title} (${p.name} ${p.version})`];
   if (p.description) lines.push(`  ${p.description}`);
   lines.push(`  Author: ${p.author || 'not named'}`, `  Source: ${shown(l.source)}`, `  Commit: ${l.commit ?? 'none (a folder on this machine)'}`, ...forkLines(l), `  Runs: ${p.run.join(' ')}`);
+  for (const x of p.panels) lines.push(`  Panel: ${x.title}: ${x.run.join(' ')}`);
   lines.push(`  Events: ${[...p.events, ...p.laterEvents.map((e) => `${e} (needs a newer Ravenseat)`)].join(', ')}`);
   for (const e of p.env) lines.push(`  Environment: ${e.name}${e.required ? ' (required)' : ''}${env[e.name] ? '' : ', not set'}${e.help ? `: ${e.help}` : ''}`);
   if (l.powers.length) lines.push('Powers it asks for:', ...powerLines(l.powers));
@@ -1183,4 +1198,4 @@ function powersNow(cfg, name, root) {
   return onlyKnown(lists.flatMap((x) => onlyKnown(x?.may)));
 }
 
-module.exports = { POWER_TEXT, powersNow, LIMITS, refuse, step, shown, nameProblem, isPrivate, isText, hooksDir, checkFree, place, digestOf,lookUp, addPlugin, planUpdate, applyUpdate, removeState, removePlugin, switchWriter, dialogLines, updateLines, leftOutLines, isTicked, unusedOptions };
+module.exports = { POWER_TEXT, powersNow, linkNames, LIMITS, refuse, step, shown, nameProblem, isPrivate, isText, hooksDir, checkFree, place, digestOf,lookUp, addPlugin, planUpdate, applyUpdate, removeState, removePlugin, switchWriter, dialogLines, updateLines, leftOutLines, isTicked, unusedOptions };

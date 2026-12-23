@@ -239,6 +239,14 @@ one, and when `update --yes` gives new code to a plugin that already has one. Cl
 `--by owner --owner-said "<your line>"`. The step follows `approvals.dialog` as the other owner steps do. Your own terminal
 and the board ask nothing extra, and an add with other powers asks nothing new.
 
+- A clear yes names the plugin and each power, such as "Yes, give slack-merged push-force". With a no, a question or the word
+  "all" in your line, or when it names less, Claude must also write how it reads the line (`--reading`), and you are shown that.
+- The question says where the plugin comes from, `acme/slack-merged` or the folder. When your line does not name that, Claude
+  is told to show it to you.
+- A command the guard cannot read in full (`xargs`, a list in `{}`, a pipe into a shell) is asked about when it names
+  `ravenseat`, `plugins` or `hooks`, and `update` or `--may`. So is an add or update that a program such as `script` or
+  `winpty` gives a terminal.
+
 **Links.** Only public repositories on `https://github.com/`: the repository, or a branch, tag, commit or folder in it. No
 token is asked for or sent. For a private repository, clone it and add the folder.
 
@@ -601,7 +609,8 @@ the rules. A plugin prints one of these and ends with exit 0:
   plugin can wait: the next one is refused with a line in `hooks.log`. The power is read from `queue.config.json` again after
   the wait.
 - **The project's own files.** The power, the pause and `hooks.log` are those of the project's main folder, the one git
-  finds. `QUEUE_CONFIG` and `QUEUE_FOLDER` do not change that, and neither does a `QUEUE_ROOT` inside the project.
+  finds. `QUEUE_CONFIG` and `QUEUE_FOLDER` do not change that, and neither does a `QUEUE_ROOT` inside the project. `GIT_DIR`,
+  `GIT_CONFIG_GLOBAL` and the other variables that point git somewhere else are not used for the push.
 - **One try.** Each push gets a line in `hooks.log`, also when the remote says no. It is not tried again.
 - **The old commit first.** Before a forced push or a delete, `hooks.log` gets a line with the commit the branch had on the
   remote and the command that puts it back. If that line cannot be written with the commit in it, nothing is pushed. The command

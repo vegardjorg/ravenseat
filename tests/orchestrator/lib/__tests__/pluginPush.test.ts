@@ -44,7 +44,7 @@ function project(may: string[], { at = 'repo' } = {}) {
   const folder = path.join(root, 'data');
   fs.mkdirSync(path.join(root, '.git'), { recursive: true });
   fs.mkdirSync(folder);
-  const p: Any = { root, folder, ran: [], old: OLD, pushed: { exit: 0, stderr: '' } };
+  const p: Any = { root, folder, ran: [], envs: [], old: OLD, pushed: { exit: 0, stderr: '' } };
   p.allow = (words: string[]) =>
     fs.writeFileSync(path.join(root, 'queue.config.json'), JSON.stringify({ baseBranch: 'main', remote: 'origin', dataFolder: 'data', hooks: { 'after.merge': [{ plugin: 'bot', cmd: ['node', '.ravenseat/hooks/bot/index.mjs'], may: words }] } }));
   p.allow(may);
@@ -56,8 +56,9 @@ function project(may: string[], { at = 'repo' } = {}) {
   const direct = {
     cwd: root,
     env: {},
-    run: async ({ argv }: { argv: string[] }) => {
+    run: async ({ argv, env }: { argv: string[]; env: Any }) => {
       p.ran.push(argv);
+      p.envs.push(env);
       const ok = { exit: 0, timedOut: false, refused: null, stdout: '', stderr: '' };
       if (argv[1] === 'for-each-ref') return { ...ok, stdout: p.old ? `${p.old} ${argv.at(-1)}\n` : '' };
       if (argv[1] !== 'push') return ok;
@@ -217,6 +218,18 @@ describe('the config and the data folder are the main folder\'s own', () => {
     expect((await p.ask(override(), { folder: other })).text).toMatch(/it is paused/);
     expect(p.rows()).toHaveLength(2);
     expect(p.pushes()).toHaveLength(1);
+  });
+
+  it('GIT_DIR and the other names that move git or its config are not passed on, and the rest is', async () => {
+    const p = project(['push-force']);
+    const moved = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_CONFIG', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'git_dir'];
+    const env = { ...Object.fromEntries(moved.map((k) => [k, 'fake-elsewhere'])), PATH: 'p', GIT_SSH_COMMAND: 'ssh -i k', GIT_ALLOW_PROTOCOL: 'file' };
+    expect((await p.ask(force(), { direct: { env } })).changed).toBe(1);
+    expect(p.envs.length).toBeGreaterThan(2);
+    for (const e of p.envs) {
+      expect(Object.values(e)).not.toContain('fake-elsewhere');
+      expect(e).toMatchObject({ PATH: 'p', GIT_SSH_COMMAND: 'ssh -i k', GIT_ALLOW_PROTOCOL: 'file', GIT_TERMINAL_PROMPT: '0' });
+    }
   });
 
   it('QUEUE_ROOT: a folder inside the project with a config of its own, and a folder outside git, give no power', async () => {

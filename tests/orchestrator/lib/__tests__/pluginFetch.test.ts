@@ -248,6 +248,40 @@ describe('add: powers come only from the yes (acceptance 2 and 3)', () => {
     expect(hooks['after.merge'][0].may).toEqual(['push']);
   });
 
+  it.each([
+    ['Enter', '', ['approve', 'push', 'push-override', 'all']],
+    ['+3', '+3', ['approve', 'push', 'push-force', 'push-override', 'all']],
+    ['+3 and unticks', '1,+3,4,5', ['push', 'push-force']],
+    ['every wanted number', '1,2,3', ['push-override', 'all']],
+    ['3 with and without the +', '3,+3', ['approve', 'push', 'push-override', 'all']],
+  ])('push-force comes only from its own +: %s, then a', async (_what, ticks, given) => {
+    const p = project();
+    const r = await cli(p, ['add', LINK], oneCommit({ ...base, wants }), [ticks, 'a']);
+    expect(r.code, r.text).toBe(0);
+    for (const may of [readConfig(p).plugins[NAME].may, readConfig(p).hooks['after.merge'][0].may]) expect([...may].sort()).toEqual([...given].sort());
+  });
+
+  it('powersNow: the powers of one plugin on an entry or stored while off, and of any plugin with no name', () => {
+    const { powersNow } = require('../../../../plugin/scripts/orchestrator/lib/pluginFetch.js');
+    const cfg = {
+      plugins: { a: { on: false, may: ['push-force', 'fly'] }, b: { on: true, may: ['queue'] } },
+      hooks: { 'after.merge': [{ plugin: 'b', cmd: ['node', '.ravenseat/hooks/b/index.mjs'], may: ['queue', 'push-override'] }, { cmd: ['node', 'x.mjs'] }] },
+    };
+    const root = tempDir('powers');
+    expect(powersNow(cfg, 'a', root)).toEqual(['push-force']);
+    expect(powersNow(cfg, 'b', root)).toEqual(expect.arrayContaining(['queue', 'push-override']));
+    expect(powersNow(cfg, 'gone', root)).toEqual([]);
+    expect([...powersNow(cfg, null, root)].sort()).toEqual(['push-force', 'push-override', 'queue']);
+    expect(powersNow({}, null, root)).toEqual([]);
+  });
+
+  it('the dialog names each panel and what it runs, with or without a terminal', async () => {
+    const board = { panels: [{ name: 'cost', title: 'Cost per day', run: ['node', 'cost.mjs', '--days'] }, { name: 'late', title: 'Late tasks', run: ['node', 'late.mjs'] }] };
+    const r = await cli(project(), ['add', LINK], oneCommit({ ...base, needs: ['panels'], board }));
+    expect(r.lines.filter((l) => /Panel:/.test(l))).toEqual(['  Panel: Cost per day: node cost.mjs --days', '  Panel: Late tasks: node late.mjs']);
+    expect((await cli(project(), ['add', LINK], oneCommit())).text).not.toContain('Panel:');
+  });
+
   it('Add only leaves it off with no power, and a later enable gives none', async () => {
     const p = project();
     const r = await cli(p, ['add', LINK], oneCommit({ ...base, wants }), ['', 'o']);
@@ -590,6 +624,15 @@ describe('update (acceptance 4)', () => {
     expect(cfg.plugins[NAME]).toMatchObject({ on: true, may: ['approve', 'answer'], commit: SHA2 });
     for (const ev of ['after.merge', 'before.merge']) expect(cfg.hooks[ev][0].may, ev).toEqual(['approve', 'answer']);
     expect(written(p).sort()).toEqual([`hooks/${NAME}/index.mjs`, `hooks/${NAME}/new.txt`, `hooks/${NAME}/${MANIFEST}`]);
+  });
+
+  it('shows the diff of a panel script, also when it looks like a picture', async () => {
+    const p = project();
+    const m = { ...base, needs: ['panels'], board: { panels: [{ name: 'cost', title: 'Cost', run: ['node', 'cost.png'] }] } };
+    await cli(p, ['add', LINK, '--yes'], oneCommit(m, { 'cost.png': '// one\u0000\n', 'other.png': 'a\u0000\n' }));
+    const r = await cli(p, ['update', NAME], next({ ...m, version: '2.0.0' }, { 'cost.png': '// two\u0000\ndraw();\n', 'other.png': 'b\u0000\n' }));
+    expect(r.text).toContain('+ draw();');
+    expect(r.text).toMatch(/--- other\.png \(changed\)\n\(not a text file/);
   });
 
   it('with no new power it asks one question, and a no changes nothing', async () => {

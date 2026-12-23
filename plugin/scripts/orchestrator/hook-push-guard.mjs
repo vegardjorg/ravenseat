@@ -687,9 +687,13 @@ const OVERRIDE_SHAPED = /--allow-|--force|--i-understand|--(?:set-)?by\b|\baccep
 // A permission grant (PERM-6) still asks with approvals.ask off (approvalAsk.js ASK-OFF), so it is read on either way.
 const GRANT_SHAPED = /\bsettings\s+set\s+\S*permissions\./i;
 // PLUGIN-PUSH-1: a line that can give a plugin a push past the rules (approval/calls.js pluginPowerOf); it asks with
-// approvals.ask off too. Read without quotes and escapes, as canHit does.
-const POWER_SHAPED = /--may\b|\b(?:plugins|hooks)\s+(?:add|update|\S*[$(])/i;
-const powerShaped = (command) => POWER_SHAPED.test(command.replace(/["'\\`^]/g, ''));
+// approvals.ask off too. Read without quotes and escapes, as canHit does. The words may stand anywhere: an option can come
+// before add or update, and xargs or a brace list puts them together (approval/findings.js powerUnread).
+const POWER_SHAPED = [/ravenseat|queue/i, /--may|plugins|hooks/i, /--ma|add|update|[$({*?[]/i];
+const powerShaped = (command) => {
+  const text = command.replace(/["'\\`^]/g, '');
+  return POWER_SHAPED.every((re) => re.test(text));
+};
 
 /**
  * PERM-12: the Permission prompts group queueWork in force (lib/approvalAsk.js queueWorkOn), from the config and
