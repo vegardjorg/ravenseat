@@ -1371,10 +1371,10 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
         ['reviewer-core', '12', '5', '3', '2'],
         ['reviewer-new', '9', '0', '0', '0'],
       ]);
-      // A name too long for its room is cut, with the whole name as the tip.
-      const long = 'reviewer-with-a-very-long-name';
-      const cut = all(quality({ flow: { reviewers: { rows: [reviewer(long, 6, 2, 1)], attributed: 1, fix_rounds: 1 } } }), (x) => x.tag === 'text' && x.attr['data-tip'] === long)[0];
-      expect(text(cut)).toMatch(/^reviewer-with-.*…$/);
+      // A name too long for its room stands whole above its bar.
+      const long = 'with-a-very-long-name-that-has-no-room-beside-its-bar';
+      const drawn = quality({ flow: { reviewers: { rows: [reviewer(`reviewer-${long}`, 6, 2, 1)], attributed: 1, fix_rounds: 1 } } });
+      expect(all(drawn, (x) => x.tag === 'text' && x.attr.class === 'label-above').map(text)).toEqual([long]);
       // Triage alone is no reviewer, so there is no card for it.
       expect(card(quality({ flow: { reviewers: { rows: [reviewer('triage', 40, 0, 0)], attributed: 0, fix_rounds: 0 } } }), CATCH)).toBeUndefined();
     });

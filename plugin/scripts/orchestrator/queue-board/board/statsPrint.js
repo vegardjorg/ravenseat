@@ -20,6 +20,8 @@
 const PRINT_PARTS = Object.freeze(['summary', 'cost', 'flow', 'quality', 'machine']);
 /** The drawing width of a printed chart: about the text width of an A4 page in px, so its text prints at its own size. */
 const PRINT_WIDTH = 660;
+/** How many tasks the Guard decisions table prints: a month can have over a thousand, about 60 pages of one table. */
+const PRINT_TASKS = 20;
 /** How long the report waits for a newer count that is being built (tries, ms between them), then prints the last one. */
 const PRINT_TRIES = 15;
 const PRINT_WAIT_MS = 1000;
@@ -150,7 +152,7 @@ function printSummary(d) {
   );
 }
 
-/** One part as nodes. What the page shows one view or one page of at a time is all here: every role view, every guard row. */
+/** One part as nodes. What the page shows one view or one page of at a time is here together: every role view, the guard rows (printGuards). */
 function printPart(name, d) {
   if (name === 'summary') return printSummary(d);
   const node = STAT_SECTION_OF[name](d);
@@ -165,15 +167,24 @@ function printPart(name, d) {
         return card;
       }),
     );
-  const rows = d.guards?.byTrack?.length ?? 0;
   const guards = node.querySelector('.guard-stat');
-  if (guards && rows) {
-    const pages = Array.from({ length: guardPageOf(rows, 1).pages }, (_, i) => guardTable(d.guards, d.windowDays, i + 1));
-    const [first, ...rest] = pages;
-    for (const p of rest) first.querySelector('tbody').append(...p.querySelectorAll('tbody tr'));
-    guards.replaceWith(first);
-  }
+  if (guards && d.guards?.byTrack?.length) guards.replaceWith(printGuards(d.guards, d.windowDays));
   return node;
+}
+
+/** The Guard decisions card: every rule, then the PRINT_TASKS tasks with the most denials and how many are left out. */
+function printGuards(g, windowDays) {
+  // The server's own order puts the main session last and counts asks too.
+  const sorted = [...g.byTrack].sort((a, b) => (Number(b.deny) || 0) - (Number(a.deny) || 0));
+  const top = { ...g, byTrack: sorted.slice(0, PRINT_TASKS) };
+  const pages = Array.from({ length: guardPageOf(top.byTrack.length, 1).pages }, (_, i) => guardTable(top, windowDays, i + 1));
+  // The table per task is the last one: with rules, the table of rules stands before it.
+  const perTask = (card) => [...card.querySelectorAll('table')].at(-1);
+  const [card, ...rest] = pages;
+  for (const p of rest) perTask(card).querySelector('tbody').append(...perTask(p).querySelectorAll('tbody tr'));
+  const left = sorted.length - top.byTrack.length;
+  if (left > 0) perTask(card).after(el('p', { class: 'graph-remark', text: `The ${PRINT_TASKS} tasks with the most denials, and ${plural(left, 'more task')} not printed.` }));
+  return card;
 }
 
 /** True when every part is here and the window holds nothing: no cost, no task in or out, no check, block or guard entry. */

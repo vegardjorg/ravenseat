@@ -1,0 +1,1 @@
+Changed: chart labels in Statistics are never cut, a cost that was not measured says so instead of $0.00, the printed report shows the 20 tasks with the most guard denials and says how many it left out, Edit opens with its form in view, and Checks has a "?" for each explanation and a ready command per guard kind.

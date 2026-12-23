@@ -270,6 +270,19 @@ function barGraphAt({ rows, series, tipsFor, format, stroke, summary, line, empt
 /** The width of a value text in the charts' units: about 7.2 a character at the 12 unit font (an estimate). */
 const textWidth = (text) => String(text ?? '').length * 7.2;
 
+/** A label as lines of at most `max` characters, broken at a space when there is one: nothing of it is left out. */
+function labelLines(label, max) {
+  const lines = [];
+  let rest = String(label ?? '');
+  while (rest.length > max) {
+    const space = rest.lastIndexOf(' ', max);
+    const end = space > 0 ? space : max;
+    lines.push(rest.slice(0, end));
+    rest = rest.slice(end).trimStart();
+  }
+  return [...lines, rest];
+}
+
 /**
  * Where a value text starts so no vertical line runs through it (S1): right after the bar, and past every line that
  * would cross it (`lineXs`, the x of the lines in the same rows). Pushed against the right edge `edge` it is drawn
@@ -286,8 +299,8 @@ function valuePlace(barEnd, text, lineXs, edge) {
  * Horizontal bars (charts 2 and 4). `rows`: [{ label, strong?, parts: [{ val, css }], tips, text }]. `axisEnd` (optional)
  * is the end of the axis; without it the axis ends at a round number at or above `max`. The value texts are drawn
  * last, so a text lies on top of the lines, and they move past a line that would cross them. `fitText` (optional) makes
- * room for long labels and value texts, up to a third of the width each; a label that is still too long is cut, and its
- * whole text is the tip.
+ * room for long labels and value texts, up to a third of the width each. When a label does not fit beside its bar, every
+ * label of the chart stands whole on its own line above its bar: a cut one can lose the part that tells two rows apart.
  */
 function horizontalGraphAt({ groups, max, axisEnd, strokes = [], summary, format, empty, fitText = false }) {
   if (!groups.some((g) => g.rows.some((r) => r.parts.some((d) => d.val > 0)))) return emptyChart(empty);
@@ -297,16 +310,18 @@ function horizontalGraphAt({ groups, max, axisEnd, strokes = [], summary, format
     const widest = Math.max(...groups.flatMap((g) => g.rows.map((r) => textWidth(r[key])))) + 14;
     return Math.max(least, Math.min(widest, Math.round(B / 3)));
   };
-  const V = room('label', GW < 450 ? 72 : 96);
+  const beside = room('label', GW < 450 ? 72 : 96);
+  const above = groups.some((g) => g.rows.some((r) => textWidth(r.label) > beside - 8));
+  // Above the bars the left margin only has to hold half of the axis' first number.
+  const V = above ? 24 : beside;
   const HO = room('text', GW < 450 ? 64 : 84);
-  const fits = Math.floor((V - 8) / textWidth('x'));
-  const cut = (label) => (fitText && label.length > fits ? `${label.slice(0, fits - 1)}…` : label);
   const TO = 6;
   const BU = 22;
   const ROW = 14;
   const BETWEEN = 4;
   const GROUP = 14;
-  const height = (g) => g.rows.length * (ROW + BETWEEN) - BETWEEN;
+  const linesOf = (r) => (above ? labelLines(r?.label, Math.floor((B - 8) / textWidth('x'))) : []);
+  const height = (g) => g.rows.reduce((sum, r) => sum + (linesOf(r).length + 1) * ROW + BETWEEN, 0) - BETWEEN;
   const H = TO + groups.reduce((sum, g) => sum + height(g) + GROUP, 0) - GROUP + BU;
   const top = axisEnd > 0 ? axisEnd : format ? axisTop(max, format) : roundUp(max);
   const pw = B - V - HO;
@@ -328,20 +343,23 @@ function horizontalGraphAt({ groups, max, axisEnd, strokes = [], summary, format
   // The x of the lines that cross the rows: the global ones (all rows) plus the group's own.
   const globalXs = strokes.map((st) => x(st.val));
   for (const g of groups) {
-    const y0 = y;
+    // The group's own lines start at its first bar, below a label that stands above it.
+    const y0 = y + linesOf(g.rows[0]).length * ROW;
     const lineXs = [...globalXs, ...(g.strokes ?? []).map((st) => x(st.val))];
     for (const r of g.rows) {
-      svg.append(
+      const label = (text, at) =>
         s('text', {
-          x: V - 8,
-          y: y + ROW - 3,
-          'text-anchor': 'end',
-          class: r.strong ? 'label-strong' : null,
-          text: cut(r.label),
+          ...at,
+          class: [r.strong && 'label-strong', above && 'label-above'].filter(Boolean).join(' ') || null,
+          text,
           // STATS-THINKING-BOX-1: a class label's meaning on hover (classTip).
-          ...(r.labelTip ? tips(r.labelTip) : cut(r.label) !== r.label ? tips(r.label) : {}),
-        }),
-      );
+          ...(r.labelTip ? tips(r.labelTip) : {}),
+        });
+      for (const text of linesOf(r)) {
+        svg.append(label(text, { x: 4, y: y + ROW - 3 }));
+        y += ROW;
+      }
+      if (!above) svg.append(label(r.label, { x: V - 8, y: y + ROW - 3, 'text-anchor': 'end' }));
       const chunk = s('g', tips(r.tips));
       let from = 0;
       for (const d of r.parts) {
@@ -600,15 +618,17 @@ function costAllInTile(d) {
   const under =
     [
       c.direct_median != null ? `direct median ${usd(c.direct_median)}` : null,
+      c.direct_day_priced ? `${counts(c.direct_day_priced)} at the price of their day` : null,
       c.share_pct != null ? `orchestrator ${pctText(c.share_pct)}` : null,
     ]
       .filter(Boolean)
-      .join(' · ') || `${usd(c.total_usd)} / ${counts(c.merged)} merged`;
+      .join(' · ') || `${c.usd == null ? '' : `${usd(c.total_usd)} / `}${counts(c.merged)} merged`;
+  // A cost nobody measured (null) is no $0.00, and has no trend.
   const trend =
-    c.previous != null
+    c.previous != null && c.usd != null
       ? `${c.usd > c.previous ? '↑' : c.usd < c.previous ? '↓' : '→'} ${usd(c.previous)} the ${w} days before`
       : null;
-  return tile(name, usd(c.usd), `all in · ${under}`, trend);
+  return tile(name, c.usd == null ? 'not measured' : usd(c.usd), `all in · ${under}`, trend);
 }
 
 /** ST-B tile 2: done against added per day over the window, with the direction in words and an arrow. */
@@ -1241,6 +1261,12 @@ function reviewerChart(rows) {
     const dismissed = Math.min(x.dismissed, x.runs - fix);
     return [fix, dismissed, x.runs - fix - dismissed];
   };
+  // Every reviewer's name starts the same: without "reviewer-" the part that differs is read first. The tip has it all.
+  const names = rows.map((x) => String(x.type));
+  const short = (type) => {
+    const name = String(type).replace(/^reviewer-(?=.)/, '');
+    return names.includes(name) ? type : name;
+  };
   const value = (x) => (x.fixes === 0 && x.runs >= 10 ? `${plural(x.runs, 'run')} (no fix in ${counts(x.runs)} runs)` : `${plural(x.runs, 'run')}, ${plural(x.fixes, 'fix', 'fixes')}`);
   return graph(
     'Which reviewers pay off',
@@ -1250,7 +1276,7 @@ function reviewerChart(rows) {
           rows: rows.map((x) => {
             const [fix, dismissed, none] = parts(x);
             return {
-              label: x.type,
+              label: short(x.type),
               parts: [{ val: fix, css: 's-fix' }, { val: dismissed, css: 's-review' }, { val: none, css: 's-input' }],
               text: value(x),
               tips: `${x.type}: ${plural(x.runs, 'run')}, ${counts(x.with_findings)} with findings, ${counts(x.fixes)} led to a fix, ${counts(x.dismissed)} dismissed`,

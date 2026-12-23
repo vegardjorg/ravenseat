@@ -204,7 +204,7 @@ function checksExpand(key, text, controls, name = null) {
   return b;
 }
 
-/** A row's name with its long help (checksHelp: title plus aria-describedby); without help just the name. */
+/** A name with its long help behind a "?" (checksHelp); without help just the name. */
 function checksName(text, help, id) {
   const name = el('span', { class: 'checks-name', text });
   return help ? checksHelp(name, id, help) : [name];
@@ -741,8 +741,9 @@ function checksGuardRow(g) {
 
 /** A section heading in a panel, with the section's explanation as its help (no paragraph that pushes the rows down). */
 function checksSectionTitle(text, help, id) {
-  const h = el('h3', { class: 'decide-group-title', text });
-  return help ? checksHelp(h, id, help) : [h];
+  if (!help) return [el('h3', { class: 'decide-group-title', text })];
+  // The "?" stands on the heading's own line.
+  return [el('h3', { class: 'decide-group-title' }, ...checksHelp(el('span', { text }), id, help))];
 }
 
 /** The Guards section: the tracked guard registry. */
@@ -874,9 +875,9 @@ const checksFailureKey = (e) => String(e.id ?? e.key ?? e.name);
 function checksInspectionRow(e) {
   const linked = e.proposal && ['proposed', 'approved', 'built'].includes(e.status);
   const where = (e.sources ?? []).map((x) => (x === 'ci' ? 'CI' : 'gates')).join(', ');
-  // The kind is the owner's choice (lib/guardRegistry.js KINDS), so this is no command to copy as it is (review L2): the
-  // code names the placeholder and the line lists the kinds, with no Copy button.
-  const command = `ravenseat guards add --from-task ${e.proposal} --kind <kind>`;
+  // The kind is the owner's choice and the board never writes the registry: one command to copy per kind (GUARD_KIND, the
+  // kinds of lib/guardRegistry.js). --explain is required, and left empty the command is refused, never run half filled.
+  const command = (kind) => `ravenseat guards add --from-task ${e.proposal} --kind ${kind} --explain ""`;
   const key = `checks:failure:${checksFailureKey(e)}`;
   const line = (...inside) => el('p', { class: 'checks-source' }, ...inside);
   return checksFoldRow({
@@ -891,7 +892,12 @@ function checksInspectionRow(e) {
       line(`${checksPlural(e.count, 'red run')}, ${checksPlural(e.incidents, 'incident')}${where ? ` (${where})` : ''}.`),
       line(`Last seen ${checksDay(e.lastSeen)}${e.snoozedUntil ? `, snoozed until ${checksDay(e.snoozedUntil)}` : ''}.`),
       linked ? line('Proposal: ', checksTaskLink(e.proposal)) : null,
-      e.unregistered ? line('Add it to the guard registry: ', el('code', { text: command }), '. Kind: gate, instruction, review or none.') : null,
+      ...(e.unregistered
+        ? [
+            line('Add it to the guard registry: copy the command for its kind, and write one sentence about the guard between the quotes.'),
+            ...Object.entries(GUARD_KIND).map(([kind, name]) => line(`${name}: `, checksCommand(command(kind)))),
+          ]
+        : []),
     ],
   });
 }
@@ -1043,14 +1049,16 @@ function checksAge(iso) {
 }
 
 /**
- * Help text on a trigger: the title for the mouse and the same text in a visually hidden span tied with
- * aria-describedby, so the keyboard and a screen reader get it too. One helper, so moving to the shared tooltip engine
- * (TIP-1) is a change here only. Returns the trigger and the span to append.
+ * Help text on a trigger: the board's "?" beside it (toggletip, board/tips.js), and the same text in a visually hidden
+ * span tied with aria-describedby for a screen reader. The text goes in as the popup's own content, since some of it
+ * holds the project's numbers and so cannot stand in helptexts.js. `label` names what the "?" is about. Returns the
+ * trigger, the "?" and the span to append.
  */
-function checksHelp(node, id, text) {
-  node.title = text;
+function checksHelp(node, id, text, label = node.textContent) {
   node.setAttribute('aria-describedby', id);
-  return [node, el('span', { id, class: 'hidden-for-eye', text })];
+  const help = toggletip(id, { label, extra: [el('p', { class: 'toggletip-text', text })] });
+  help.setAttribute('data-focus', `checks:help:${id}`);
+  return [node, ' ', help, el('span', { id, class: 'hidden-for-eye', text })];
 }
 
 /**
@@ -1069,7 +1077,7 @@ function checksCopy(command, short = false) {
         await navigator.clipboard.writeText(command);
         message(`Copied: ${command}`);
       } catch {
-        message(`Could not copy automatically: type ${command} yourself.`, true);
+        message(`Could not copy automatically. Select the command and copy it yourself: ${command}`, true);
       }
     },
   });

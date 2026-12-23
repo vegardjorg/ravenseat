@@ -2254,11 +2254,12 @@ describe('The Statistics chart cards', () => {
         expect(titles.filter((x) => order.includes(x))).toEqual(order);
       });
 
-      it('opens every fold and prints every role view and every guard row', () => {
+      it('opens every fold and prints every role view and the first 20 guard rows, with how many are left out', () => {
         const doc = report();
         expect(doc.querySelector('details, summary, [hidden]')).toBeNull();
         const text = doc.body.textContent!;
-        for (const want of ['Values per day', 'Most expensive tasks', 'Tracks near the context cap', 'Lead time', 'opus-row', 'high-row', 'TRACK-1', 'TRACK-23']) expect(text, want).toContain(want);
+        for (const want of ['Values per day', 'Most expensive tasks', 'Tracks near the context cap', 'Lead time', 'opus-row', 'high-row', 'TRACK-1', 'TRACK-20', '3 more tasks not printed']) expect(text, want).toContain(want);
+        expect(text).not.toContain('TRACK-23');
       });
 
       it('has no control, script, inline style or repeated id, and leaves the page as it was', () => {

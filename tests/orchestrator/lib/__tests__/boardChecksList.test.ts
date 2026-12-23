@@ -309,7 +309,7 @@ describe('Checks > Guards and failures: two short lists', () => {
     button(g, 'Guard number 1').click();
     for (const text of ['Explains 1', 'Lesson 1', 'node --test g1.mjs', '9 runs', '2026-12-11']) expect(g.textContent).toContain(text);
     button(f, 'Failure number 1').click();
-    for (const text of ['AssertionError 1', '2 incidents (CI)', '2026-12-20', 'INSP-1', 'ravenseat guards add --from-task INSP-1 --kind <kind>']) expect(f.textContent).toContain(text);
+    for (const text of ['AssertionError 1', '2 incidents (CI)', '2026-12-20', 'INSP-1', 'ravenseat guards add --from-task INSP-1 --kind gate']) expect(f.textContent).toContain(text);
     expect(row(draw(data), 'G-1').textContent).toContain('Explains 1');
   });
 
