@@ -168,6 +168,11 @@ function continuation(o) {
   return !!(o?.started || o?.branch || (Array.isArray(o?.resumed) && o.resumed.length) || (Array.isArray(o?.fixes) && o.fixes.length) || (typeof o?.fixes === 'string' && o.fixes));
 }
 
+/** A packed task (logic/batch.js batchPack): its added_at and added_by are the pack's, not those of the work in it. */
+function isPack(o) {
+  return Array.isArray(o?.merged_from) && o.merged_from.length > 0;
+}
+
 /** When the latest verdict counts from (ms): the verdict, or the owner's "keep" after it. NaN without a verdict. */
 function verdictTime(o) {
   const t = o?.triage;
@@ -242,7 +247,8 @@ function codeVerdict(o, queue, { now = Date.now(), setup, planNeed = false, head
   if (!(typeof maxH === 'number' && maxH > 0)) return no('the code skip is off');
   if (planNeed) return no('it needs a plan review');
   // BATCH-AUTO-PACK-1: a pack's own added_at is the time it was packed, so the commits before it would be hidden: each
-  // part that needs a verdict is checked from its own base instead.
+  // part that needs a verdict is checked from its own base instead. Without the rule's setup no part can be judged.
+  if (isPack(o) && !isObject(o.triage) && !setup.on) return no('a packed task, and the triage rule to judge its parts is missing');
   const parts = isObject(o?.triage) ? [] : partsNeedingTriage(o, queue, { now, setup });
   if (parts.length) {
     const checked = parts.map((p) => ({ id: p.id, ...(p.task ? codeVerdict(p.task, queue, { now, setup, headAt, commitsSince }) : no(p.reason)) }));
@@ -524,9 +530,9 @@ function triageStep(step, promptPath, { judged = null } = {}) {
  * PLANREVIEW checklist and its larger answer budget never part. `o` the task, `step` a triageCandidates entry.
  * @returns {{ planReview: object|null, agent: object, text: string }}
  */
-function triageStepFile(o, step, promptPath, { base, head = null, judged = null, missionText = null, missionPath = null, ravenseat = 'ravenseat' } = {}) {
+function triageStepFile(o, step, promptPath, { base, head = null, judged = null, missionText = null, missionPath = null, ravenseat = 'ravenseat', parts = [] } = {}) {
   const { planReview, agent } = triageStep({ ...step, id: o.id }, promptPath, { judged });
-  const text = triagePrompt(o, { reason: step.reason, base, head, missionText, missionPath, ravenseat, planReview }) + '\n';
+  const text = triagePrompt(o, { reason: step.reason, base, head, missionText, missionPath, ravenseat, planReview, parts }) + '\n';
   return { planReview, agent, text };
 }
 
@@ -536,8 +542,10 @@ function triageStepFile(o, step, promptPath, { base, head = null, judged = null,
  */
 // `planReview`: { zones } when the same step also does the plan review (DR-1, lib/planReview.js): the fixed checklist and
 // the PLANREVIEW line are added after the triage answer. Left out, the prompt is exactly as before.
-function triagePrompt(o, { reason, base, head = null, missionText = null, missionPath = null, ravenseat = 'ravenseat', planReview = null } = {}) {
+// `parts`: the tasks a packed task was made of; the helper sees when each was added, since the pack itself is always new.
+function triagePrompt(o, { reason, base, head = null, missionText = null, missionPath = null, ravenseat = 'ravenseat', planReview = null, parts = [] } = {}) {
   const PR = require('./planReview.js');
+  const origin = (x) => `added ${x.added_at ?? '?'} by ${x.added_by ?? '?'}${x.approved ? `, approved ${x.approved}` : ''}.`;
   const list = (x) => (Array.isArray(x) && x.length ? x.map((f) => `- \`${f}\``).join('\n') : '- (none listed)');
   const bonus = (Array.isArray(o.bonus) ? o.bonus : []).map((b) => `- ${b.time}: ${b.text}`);
   const budget = answerBudget({ plan: !!planReview, zones: planReview?.zones ?? [] }).toLocaleString('en-US');
@@ -548,7 +556,8 @@ function triagePrompt(o, { reason, base, head = null, missionText = null, missio
     `before a track starts on it: ${reason}. Check the mission against the CURRENT code on \`${base}\`` +
       `${head ? ` (commit ${String(head).slice(0, 12)})` : ''}, in the main tree. Read only.`,
     '',
-    `- Added ${o.added_at ?? '?'} by ${o.added_by ?? '?'}${o.approved ? `, approved ${o.approved}` : ''}.`,
+    `- A${origin(o).slice(1)}`,
+    ...parts.map((x) => `- Part ${x.id}: ${origin(x)}`),
     '',
     '## Owned files',
     '',
@@ -625,6 +634,8 @@ const MECHANICAL_ADDED_BY_RE = /^(?:review-rest|(?:ravenseat )?review-item|base[
 function deterministicPreTriage(o, queue, { now = Date.now(), config = {}, planNeed = false, commitsSince = null, headAt = null } = {}) {
   const no = (reason) => ({ ready: false, reason });
   if (!o || o.status !== 'waiting') return no('not waiting');
+  // BATCH-AUTO-PACK-1 (review round 2): a pack is as old as its parts, never as its own add time.
+  if (isPack(o)) return no('a packed task: its parts are older than the pack');
   if (planNeed) return no('needs plan review');
   const { holdOf } = require('./logic/base.js');
   if (holdOf(o) || o.parked) return no('held or parked');

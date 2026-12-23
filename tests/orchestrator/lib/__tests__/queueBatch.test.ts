@@ -807,6 +807,40 @@ describe('BATCH-AUTO-PACK-1: autoPackPlan, what the queue packs by itself', () =
     expect(T.needsTriage(gone, { tasks: [gone] } as Queue, { now: NOW, setup: set }).need).toBe(true);
   });
 
+  // Fix round 2, security M1: every code path that can answer "ready" for a pack, not only the two in fill.
+  it('no code check gives a pack a ready verdict from its own add time, and the triage prompt names when each part was added', () => {
+    type Triage = {
+      deterministicPreTriage: (o: Task, q: Queue, c: object) => { ready: boolean; reason: string };
+      codeVerdict: (o: Task, q: Queue, c: object) => { skip: boolean };
+      triagePrompt: (o: Task, c: object) => string;
+    };
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const T = require('../../../../plugin/scripts/orchestrator/lib/queueTriage.js') as Triage;
+    const git = { now: NOW, headAt: () => 'abc1234', commitsSince: () => 0 };
+    const answers = ['docs/a.md', 'src/a.ts'].map((f) => {
+      const tasks = [small('VA-1', { owned_files: [f], added_at: hoursAgo(400), approved: hoursAgo(300) }), small('VA-2', { owned_files: [f] })];
+      const q = { projects: REGISTER, tasks } as Queue;
+      const pack = L.batchPack(q, ['VA-1', 'VA-2'], { newId: 'VA-S1', mission: 'x.md', now: hoursAgo(0) }).new!;
+      expect(T.deterministicPreTriage({ ...pack, merged_from: undefined } as unknown as Task, q, git).ready, f).toBe(true);
+      const text = T.triagePrompt(pack, { reason: 'x', base: 'main', parts: tasks });
+      return { text, ready: [T.deterministicPreTriage(pack, q, git).ready, T.codeVerdict(pack, q, { ...git, setup: { skipMaxAgeHours: 48 } }).skip] };
+    });
+    expect(answers.map((x) => x.ready)).toEqual([[false, false], [false, false]]);
+    expect(answers[0].text).toContain(`Part VA-1: added ${hoursAgo(400)}`);
+    expect(answers[0].text).toContain(`approved ${hoursAgo(300)}`);
+  });
+
+  it('a fix-round cap above the default is kept only when every part sets one', () => {
+    const cap = (a: Extra, b: Extra, config: object = {}) =>
+      (L.batchPack({ projects: REGISTER, tasks: [small('VA-1', a), small('VA-2', b)] } as Queue, ['VA-1', 'VA-2'], { newId: 'VA-S1', mission: 'x.md', config } as Parameters<typeof L.batchPack>[2]).new as unknown as { max_fix_rounds?: number }).max_fix_rounds;
+    expect(cap({ max_fix_rounds: 5 }, {})).toBe(3);
+    expect(cap({ max_fix_rounds: 5 }, {}, { maxFixRounds: 1 })).toBe(1);
+    expect(cap({ max_fix_rounds: 5 }, {}, { maxFixRounds: null })).toBe(5);
+    expect(cap({ max_fix_rounds: 5 }, { max_fix_rounds: 4 })).toBe(4);
+    expect(cap({ max_fix_rounds: 2 }, {})).toBe(2);
+    expect(cap({}, {}, { maxFixRounds: 1 })).toBeUndefined();
+  });
+
   it('pack_undone is a field only the queue sets: add drops it', () => {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const TF = require('../../../../plugin/scripts/orchestrator/lib/taskFields.js') as { dropQueueOwned: (t: object) => string[]; unknownFields: (t: object) => object[] };
@@ -903,6 +937,17 @@ describe('BATCH-AUTO-PACK-1: the pulse and fill pack the batch queue (queue.mjs,
     rmSync(join(folder, 'mission'), { recursive: true, force: true });
     const g = await fill();
     expect(byId('VA-S1')?.status, g.out).toBe('running');
+  }, 120_000);
+
+  it('start agrees with fill: a part whose mission file was edited just now needs no triage of the pack', async () => {
+    mkdirSync(join(folder, 'repo', 'docs'));
+    writeFileSync(join(folder, 'repo', 'docs', 'part.md'), '# VA-1\n\nThe mission.\n');
+    const old = new Date(Date.now() - 100 * 3_600_000).toISOString();
+    setup([up('VA-1', { batched: true, content_min: 50, added_at: old, mission: 'docs/part.md' }), two()[1]]);
+    expect((await pulse()).out).toContain('AUTO PACK: Packed VA-S1');
+    expect((await run(['triage'])).out).toContain('No task needs a triage verdict now.');
+    const s = await run(['start', 'VA-S1']);
+    expect(byId('VA-S1')?.status, s.out).toBe('running');
   }, 120_000);
 
   it('the wait round (wait --pulse-step) packs too and prints the AUTO PACK line', async () => {

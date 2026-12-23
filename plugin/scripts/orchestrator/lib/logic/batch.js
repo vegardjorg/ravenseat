@@ -9,7 +9,7 @@
 // Tested in lib/__tests__/queueBatch.test.ts and queueSmall.test.ts (through queueLogic.js).
 // =============================================================
 
-const { WITHOUT_PROJECT, WITHOUT_FEATURE, isExternalRow, inBatchQueue, openTask, openQuestion, bonusFindings, bonusFiles, holdOf, stuckBlockOf } = require('./base.js');
+const { WITHOUT_PROJECT, WITHOUT_FEATURE, isExternalRow, inBatchQueue, openTask, openQuestion, bonusFindings, bonusFiles, holdOf, stuckBlockOf, cfg } = require('./base.js');
 const { projectFor, projectOrder, projectPaused } = require('./projects.js');
 const { validate } = require('./validate.js');
 const { norm, childrenMap, successors, blockerParts, mergeWaitingOn, softLockOverlaps } = require('./conflicts.js');
@@ -17,6 +17,7 @@ const { parkedNow } = require('./ranking.js');
 const { drainOf } = require('./guards.js');
 const { clientOf, deliveryOf } = require('../taskFields.js');
 const { fixesList } = require('../fixLinks.js');
+const { maxFixRoundsFor } = require('../doneCheck.js');
 const { EFFORT_LEVELS } = require('../modelRouting.js');
 
 /** The default client id (the registry's first), loaded on use. */
@@ -506,7 +507,7 @@ function autoPackPlan(queue, { now = Date.now(), taken, except = new Set(), left
  * @param {{ newId: string, title?: string, mission: string, by?: string, now?: string }} option
  * @returns {{ error: string[] } | { error: [], new: object, cancelled: string[], redirected: string[] }}
  */
-function batchPack(queue, ids, { newId, title, mission, by, now = new Date().toISOString() } = {}) {
+function batchPack(queue, ids, { newId, title, mission, by, now = new Date().toISOString(), config = cfg() } = {}) {
   const tasks = queue.tasks ?? [];
   const register = queue.projects ?? {};
   const perId = new Map(tasks.map((o) => [o.id, o]));
@@ -596,9 +597,10 @@ function batchPack(queue, ids, { newId, title, mission, by, now = new Date().toI
     if (acceptance.length) out.acceptance = acceptance;
     const hot = unionField(list, 'hotspot_patch');
     if (hot.length) out.hotspot_patch = hot;
-    // Fix round 1 (security M2). The lowest cap, so an owner's 0 (no fix round without the owner) holds for the pack.
-    const caps = list.map((o) => o.max_fix_rounds).filter((n) => Number.isInteger(n) && n >= 0);
-    if (caps.length) out.max_fix_rounds = Math.min(...caps);
+    // Fix round 1 (security M2). The lowest cap, so an owner's 0 (no fix round without the owner) holds for the pack. A
+    // part without a cap counts with the config's (maxFixRounds), so another part's higher cap never lifts it.
+    if (list.some((o) => Number.isInteger(o.max_fix_rounds) && o.max_fix_rounds >= 0))
+      out.max_fix_rounds = Math.min(...list.map((o) => maxFixRoundsFor(o, config)));
     // The highest effort. Next to a part without one, low and medium are dropped: the class default is the floor.
     const efforts = list.map((o) => EFFORT_LEVELS.indexOf(String(o.effort ?? '').trim().toLowerCase()));
     const effort = Math.max(...efforts);
