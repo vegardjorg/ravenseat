@@ -1,0 +1,1 @@
+Changed: Plans: Inbox titles and summaries can be read in full, the Inbox can be grouped by project, and in a narrow window a plan shows its tasks before a long document, which now opens on its first part with a contents list.

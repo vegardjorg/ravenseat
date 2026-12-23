@@ -31,9 +31,10 @@
   const s = {
     // Documents that are fetched: path → { status: 'loading'|'ok'|'error', data?, blocks?, message?, el? }.
     doc: new Map(),
-    // What is being read in each context (`entry:<id>` or `unreg`): { path, anchor, back: [{ path, anchor }] }.
+    // What is being read in each context (`entry:<id>`, `page:<id>` or `unreg`): { path, anchor, whole, back: [{ path,
+    // anchor, whole }] }. `whole`: a long document on the plan page is open in full.
     show: {},
-    // The heading the reader should scroll to after the next drawing: { context, index }.
+    // The heading the reader should scroll to after the next drawing: { context, anchor } or { context, index }.
     scroll: null,
     unreg: {
       open: readFlag(BOX_STORAGE),
@@ -122,7 +123,7 @@
   function openOnes(h, context, filePath, anchor, { back = true } = {}) {
     const now = s.show[context];
     const history =
-      now?.path && back ? [...now.back, { path: now.path, anchor: now.anchor }] : [];
+      now?.path && back ? [...now.back, { path: now.path, anchor: now.anchor, whole: now.whole }] : [];
     s.show[context] = { path: filePath, anchor: anchor ?? null, back: history.slice(-20) };
     s.scroll = anchor ? { context, anchor } : null;
     h.draw({ focus: `read:${context}` });
@@ -155,10 +156,7 @@
               class: 'link-button read-link',
               text: d.text,
               title: `Go to ${m.anchor}`,
-              onclick: () => {
-                s.scroll = { context: ctx.context, anchor: m.anchor };
-                scrollTo(ctx.context);
-              },
+              onclick: () => goTo(h, ctx.context, { anchor: m.anchor }),
             }),
           );
         else if (m.type === 'external')
@@ -254,7 +252,7 @@
     const entry = s.doc.get(s.show[context]?.path);
     if (entry?.status !== 'ok') return;
     s.scroll = null;
-    const i = V.anchorIndex(entry.blocks, r.anchor);
+    const i = r.index ?? V.anchorIndex(entry.blocks, r.anchor);
     const art = document.querySelector(`[data-read="${escapeAttr(context)}"]`);
     if (!art) return;
     if (i < 0) {
@@ -271,8 +269,111 @@
     if (template) art.scrollTop = template.offsetTop - art.offsetTop;
   }
 
-  /** The document itself: the top with path, time and buttons, then the text in a cell that scrolls on its own. */
-  function viewEl(h, context, { close = true } = {}) {
+  // ---- A long document on the plan page (IP-04): its first part, "Read the whole document" and a contents list ----
+
+  /** Characters of text: a document over LONG_DOC opens on a first part of about FIRST_PART. */
+  const LONG_DOC = 4000;
+  const FIRST_PART = 1800;
+
+  /** How much text a block has (V.markdownBlocks). */
+  const blockSize = (b) =>
+    b.text?.length ??
+    b.points?.reduce((n, p) => n + p.text.length, 0) ??
+    [b.header, ...(b.rows ?? [])].reduce((n, r) => n + (r ?? []).join('').length, 0);
+
+  /**
+   * The blocks to draw first, [from, to), or null for a document that is shown whole. It starts at the top, or at the
+   * plan's own place in the document (its anchor) when that is further down, and never ends on a heading.
+   */
+  function firstPart(blocks, anchor) {
+    if (blocks.reduce((n, b) => n + blockSize(b), 0) <= LONG_DOC) return null;
+    const end = (from) => {
+      let to = from;
+      for (let n = 0; to < blocks.length && n < FIRST_PART; to++) n += blockSize(blocks[to]);
+      while (to < blocks.length && to > from + 1 && blocks[to - 1].type === 'heading') to--;
+      return to;
+    };
+    const at = anchor ? V.anchorIndex(blocks, anchor) : -1;
+    const from = at >= end(0) ? at : 0;
+    const to = end(from);
+    return from === 0 && to === blocks.length ? null : [from, to];
+  }
+
+  /** Goes to a heading ({ anchor } or { index }). One that is not drawn opens the whole document first. */
+  function goTo(h, context, place) {
+    s.scroll = { context, ...place };
+    const v = s.show[context];
+    const d = s.doc.get(v?.path);
+    const i = place.index ?? V.anchorIndex(d?.blocks, place.anchor);
+    const part = d?.part;
+    if (part && i >= 0 && (i < part[0] || i >= part[1])) {
+      v.whole = true;
+      h.draw({ focus: `read:${context}` });
+    } else scrollTo(context);
+  }
+
+  /** A heading's text without its markdown. */
+  const plain = (parts) => parts.map((x) => (x.parts ? plain(x.parts) : x.text)).join('');
+
+  /** The headings of a long document as buttons, folded; null when it has fewer than two. */
+  function contentsEl(h, context, blocks) {
+    const heads = blocks.map((b, index) => ({ b, index })).filter((x) => x.b.type === 'heading');
+    if (heads.length < 2 || !window.longFold) return null;
+    const top = Math.min(...heads.map((x) => x.b.level));
+    return h.el(
+      'nav',
+      { class: 'read-contents', 'aria-label': 'Contents of the document' },
+      window.longFold({
+        key: `contents:${context}:${s.show[context].path}`,
+        label: `Contents (${heads.length})`,
+        build: () =>
+          h.el(
+            'ul',
+            { class: 'read-contents-list' },
+            ...heads.map(({ b, index }) =>
+              h.el(
+                'li',
+                { '--level': String(Math.min(3, b.level - top)) },
+                h.el('button', {
+                  type: 'button',
+                  class: 'link-button',
+                  text: plain(V.inlineParts(b.text)),
+                  onclick: () => {
+                    goTo(h, context, { index });
+                    document.querySelector(`[data-read="${escapeAttr(context)}"]`)?.focus();
+                  },
+                }),
+              ),
+            ),
+          ),
+      }),
+    );
+  }
+
+  /** "Read the whole document", and back to the first part. */
+  function wholeButton(h, context) {
+    const v = s.show[context];
+    const focus = `read-whole:${context}`;
+    return h.el('button', {
+      type: 'button',
+      class: 'button button-outline read-whole',
+      'aria-expanded': v.whole ? 'true' : 'false',
+      'data-focus': focus,
+      text: v.whole ? 'Show only the first part' : 'Read the whole document',
+      onclick: () => {
+        v.whole = !v.whole;
+        // From the plan's place in the document the reader stays there; from the top it already does.
+        if (v.whole && s.doc.get(v.path)?.part?.[0]) s.scroll = { context, anchor: v.anchor };
+        h.draw({ focus: v.whole ? `read:${context}` : focus });
+      },
+    });
+  }
+
+  /**
+   * The document itself: the top with path, time and buttons, then the text in a cell that scrolls on its own. `page`:
+   * on the plan page it has no Close, and a long one is folded to its first part.
+   */
+  function viewEl(h, context, { page = false } = {}) {
     const v = s.show[context];
     if (!v?.path) return null;
     const ctx = { context, path: v.path };
@@ -314,8 +415,9 @@
         },
       }),
       // the plan page has no Close: the document is what the page is about.
-      close
-        ? h.el('button', {
+      page
+        ? null
+        : h.el('button', {
             type: 'button',
             class: 'button-small button-outline',
             text: 'Close',
@@ -324,23 +426,28 @@
               delete s.show[context];
               h.draw();
             },
-          })
-        : null,
+          }),
     );
     let content;
+    let part = null;
     if (!d || d.status === 'loading')
       content = h.el('p', { class: 'empty', role: 'status', text: `Fetching ${v.path} …` });
     else if (d.status === 'error')
       content = h.el('p', { class: 'empty read-error', role: 'alert', text: d.message });
     else {
-      // The blocks are built once per fetch (large documents become many nodes); the drawing only moves the element.
-      if (!d.el || d.context !== context) {
+      part = page ? firstPart(d.blocks, v.anchor) : null;
+      d.part = part && !v.whole ? part : null;
+      const [from, to] = d.part ?? [0, d.blocks.length];
+      // The blocks are built once per fetch and part (large documents become many nodes); the drawing only moves the
+      // element.
+      const drawn = `${context} ${from}-${to}`;
+      if (!d.el || d.drawn !== drawn) {
         d.el = h.el(
           'div',
           { class: 'read-text' },
-          ...d.blocks.map((b, i) => blockEl(h, b, i, ctx)),
+          ...d.blocks.slice(from, to).map((b, i) => blockEl(h, b, from + i, ctx)),
         );
-        d.context = context;
+        d.drawn = drawn;
       }
       content = d.el;
       if (s.scroll?.context === context) requestAnimationFrame(() => scrollTo(context));
@@ -349,6 +456,7 @@
       'section',
       { class: 'read', 'aria-label': `Document ${v.path}` },
       top,
+      part ? contentsEl(h, context, d.blocks) : null,
       h.el(
         'article',
         {
@@ -361,6 +469,7 @@
         },
         content,
       ),
+      part ? wholeButton(h, context) : null,
     );
   }
 
@@ -446,7 +555,7 @@
             }),
           )
         : null,
-      viewEl(h, context, { close: false }),
+      viewEl(h, context, { page: true }),
     );
   }
 
