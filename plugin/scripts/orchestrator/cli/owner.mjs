@@ -153,6 +153,9 @@ export function loggedOwnerLine(match, { since = null, typed = process.argv.slic
   }
 }
 
+/** Messages from the owner's paired chat user (PLUGIN-INBOX-1). */
+const CHAT = () => require('./lib/pluginInbox.js');
+
 /** `ravenseat resolve` (the usage is at the top of queue.mjs). */
 export function cmdResolve() {
   helpExit('resolve');
@@ -188,6 +191,10 @@ export function cmdResolve() {
     const stray = strayIdError(queue, sp, process.argv.slice(2)); if (stray) die(stray);
     // RESOLVE-HELP-1: under the lock, so the check reads the resolutions as they are now.
     const bare = noAnswerError(a, queue, sp); if (bare) die(bare);
+    // PLUGIN-INBOX-1: a message from the owner's chat never answers twice, runs a held line or gives a protected file.
+    const chat = CHAT().chatOf();
+    const chatNo = chat && CHAT().chatRefusal(queue, sp, { answer, choice, protectedPaths: autoAcceptContext(queue).protectedPaths });
+    if (chatNo) die(chatNo.line, chatNo.code);
     // RESOLVE-GRANT-APPLY-1 (FR-146): a FILE GRANT registered without --action gets the action its text names, written
     // on the question under this lock, so the grant is applied below and the park rules (autoUnblock) read it too.
     const grantStop = grantPrecheck(queue, sp, choice, before);
@@ -202,6 +209,10 @@ export function cmdResolve() {
     const byOwner = AU.isOwnerAnswerBy(val('--by') ?? '');
     for (const id of s.resolved) {
       if (queue.resolutions?.[id]?.time !== now) continue;
+      if (chat) {
+        queue.resolutions[id] = { ...queue.resolutions[id], via: chat };
+        continue;
+      }
       const line = said.owner_said || !byOwner ? null : loggedOwnerLine((r) => r.ids.includes(id.toLowerCase()), { since: answeredAt[id] });
       if (said.owner_said || line) queue.resolutions[id] = { ...queue.resolutions[id], ...(line ? { owner_said: line } : said) };
     }
@@ -675,7 +686,9 @@ export function cmdApprove() {
   helpExit('approve');
   const ids = positional(1, ['--by']);
   if (!ids.length) die('approve <id> [...] [--by "<who>"]');
-  const by = val('--by') ?? null;
+  // PLUGIN-INBOX-1: an approval sent from the owner's chat names the message, and is no approval of protected files.
+  const chat = CHAT().chatOf();
+  const by = chat ? CHAT().whoText(chat) : (val('--by') ?? null);
   const r = edit((queue) => {
     const answer = L.approve(queue, ids);
     // All or nothing: a write error in one id must not approve half the list.

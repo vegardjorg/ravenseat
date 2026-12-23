@@ -1,0 +1,1 @@
+Added: a chat plugin can bring your answers back. Pair your own chat user with `ravenseat plugins pair <name>`, and answer questions, approve proposed tasks, add proposals, pause and resume from your phone.

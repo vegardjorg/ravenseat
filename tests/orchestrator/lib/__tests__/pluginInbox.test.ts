@@ -1,0 +1,364 @@
+// =============================================================
+// Tests for lib/pluginInbox.js (PLUGIN-INBOX-1): messages from the owner's own paired chat user, through a plugin. The
+// commands are recorded, not run: queueAnswer.test.ts runs the real queue command.
+// =============================================================
+
+import { afterAll, describe, expect, it } from 'vitest';
+import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const require = createRequire(import.meta.url);
+const LIB = '../../../../plugin/scripts/orchestrator/lib';
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Any = any;
+const IB: Any = require(`${LIB}/pluginInbox.js`);
+const UHP: Any = require(`${LIB}/userHookPowers.js`);
+const PP: Any = require(`${LIB}/pluginPump.js`);
+const PA: Any = require(`${LIB}/pluginActions.js`);
+const QL: Any = require(`${LIB}/queueLock.js`);
+
+const dirs: string[] = [];
+const temp = () => {
+  const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-inbox-')));
+  dirs.push(d);
+  return d;
+};
+afterAll(() => {
+  for (const d of dirs) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5 });
+});
+
+const OWNER = '4711';
+const ENTRY = { name: 'chat', plugin: 'chat', may: ['owner-answer'] };
+const QUEUE = () => ({
+  tasks: [
+    { id: 'A-1', status: 'waiting', title: 'One' },
+    { id: 'P-1', status: 'proposed', title: 'A proposal', mission: 'Do it', added_by: 'A-1' },
+  ],
+  question: { 'Q-1': { text: 'Blue or red?', choices: ['Blue', 'Red'] }, 'Q-2': { text: 'What name?' } },
+  resolved: [] as string[],
+  resolutions: {} as Any,
+});
+const opened = (id: string) => ({ id: `e-${id}`, name: 'question.opened', task: null, source: 'queue', via: [], data: { question: id, text: 'x' } });
+const proposed = (id: string) => ({ id: `e-${id}`, name: 'task.created', task: id, source: 'queue', via: [], data: { title: 'x', status: 'proposed' } });
+
+/** A data folder with a queue, a paired user and codes for what is open. */
+function setup({ paired = true } = {}) {
+  const folder = temp();
+  const queue = QUEUE();
+  const ran: string[][] = [];
+  const rows: Any[] = [];
+  const o: Any = { root: folder, folder, queueOf: () => queue, log: (r: Any) => rows.push(r), runOne: (args: string[]) => (ran.push(args), { status: 0 }) };
+  const give = (list: unknown[], more: Any = {}, entry: Any = ENTRY) => IB.apply(entry, { list, cursor: more.cursor }, { ...o, ...more });
+  const state = () => JSON.parse(fs.readFileSync(path.join(folder, IB.FILE), 'utf8')).plugins.chat;
+  const codes: Record<string, string> = {};
+  if (paired) {
+    const { code } = IB.pair(folder, 'chat');
+    give([{ messageId: 'pair-1', from: OWNER, text: code }]);
+    for (const e of IB.forBatch(folder, 'chat', [opened('Q-1'), opened('Q-2'), proposed('P-1')], queue).events) codes[e.data.question ?? e.task] = e.data.code;
+    rows.length = 0;
+  }
+  return { folder, queue, ran, rows, give, state, codes, o };
+}
+const msg = (more: Any) => ({ messageId: 'm-1', from: OWNER, ...more });
+
+describe('what the paired user can do', () => {
+  it('answers with a choice, by number or by its text, and with own words', () => {
+    const p = setup();
+    p.give([msg({ code: p.codes['Q-1'], choice: 2 })]);
+    p.give([msg({ messageId: 'm-2', code: p.codes['Q-1'].toLowerCase(), text: 'blue' })]);
+    p.give([msg({ messageId: 'm-3', code: p.codes['Q-2'], text: 'Call it Raven' })]);
+    expect(p.ran).toEqual([
+      ['resolve', 'Q-1', '--choice', '2', '--by', 'owner'],
+      ['resolve', 'Q-1', '--choice', '1', '--by', 'owner'],
+      ['resolve', 'Q-2', '--answer', ' Call it Raven', '--by', 'owner'],
+    ]);
+    expect(p.state().replies.map((r: Any) => r.result)).toEqual(['paired', 'done', 'done', 'done']);
+  });
+
+  it('approves a proposed task, adds one as a proposal, pauses, resumes and asks for the status', () => {
+    const p = setup();
+    p.give([
+      msg({ messageId: 1, code: p.codes['P-1'], choice: 'approve' }),
+      msg({ messageId: 2, text: 'pause' }),
+      msg({ messageId: 3, text: '/resume' }),
+      msg({ messageId: 4, text: 'status' }),
+      msg({ messageId: 5, text: 'add: Fix the login\nIt fails on Safari' }),
+    ]);
+    expect(p.ran.slice(0, 3)).toEqual([['approve', 'P-1', '--by', 'owner'], ['pause', '--drain', '--reason', 'Paused in chat (chat)', '--by', 'owner'], ['resume']]);
+    expect(p.ran[3].slice(0, 3)).toEqual(['add', '--proposed', '--json']);
+    expect(JSON.parse(p.ran[3][3])).toEqual({ id: expect.stringMatching(/^CHAT-/), title: 'Fix the login', mission: 'It fails on Safari', added_by: 'owner in chat (chat, message 5)' });
+    expect(p.state().replies.find((r: Any) => r.messageId === '4').text).toBe('Running 0, waiting 1, proposed 1, open questions 2.');
+  });
+
+  it('text that starts with a dash is never read as an option', () => {
+    const p = setup();
+    for (const [i, text] of ['--early', '-x', '--by', '--keep'].entries()) p.give([msg({ messageId: `d-${i}`, code: p.codes['Q-2'], text })]);
+    for (const args of p.ran) expect(args.filter((x) => x.startsWith('-'))).toEqual(['--answer', '--by']);
+    p.ran.length = 0;
+    p.give([msg({ messageId: 'd-9', text: 'add --approved' })]);
+    expect(p.ran[0].filter((x) => x.startsWith('-'))).toEqual(['--proposed', '--json']);
+    expect(JSON.parse(p.ran[0][3]).title).toBe('--approved');
+  });
+});
+
+describe('what is refused, with one log line and no change', () => {
+  const cases: [string, (p: ReturnType<typeof setup>) => Any, RegExp][] = [
+    ['another sender', (p) => [msg({ from: '9', code: p.codes['Q-1'], choice: 1 })], /not the paired user/],
+    ['no sender', (p) => [{ messageId: 'm-1', code: p.codes['Q-1'], choice: 1 }], /no sender/],
+    ['an unknown code', () => [msg({ code: 'ZZZZZZZZ', choice: 1 })], /unknown or old/],
+    ['a request that is not on the list', () => [msg({ text: 'merge A-1' })], /cannot do/],
+    ['no such choice', (p) => [msg({ code: p.codes['Q-1'], choice: 7 })], /no such choice/],
+    ['a damaged message', () => [{ messageId: '', from: OWNER, text: 'pause' }], /damaged/],
+    ['a text that is too long', () => [msg({ text: 'x'.repeat(IB.TEXT_MAX + 1) })], /too long/],
+  ];
+  it.each(cases)('%s', (_n, list, why) => {
+    const p = setup();
+    p.give(list(p));
+    expect(p.ran).toEqual([]);
+    expect(p.rows).toHaveLength(1);
+    expect(p.rows[0].result).toBe('power-refused');
+    expect(p.rows[0].detail).toMatch(why);
+  });
+
+  it('no pairing, and no owner-answer power (all and queue do not give it)', () => {
+    const p = setup({ paired: false });
+    p.give([msg({ text: 'pause' })]);
+    expect(p.rows.map((r) => r.detail)).toEqual([expect.stringMatching(/no user is paired/)]);
+    const q = setup();
+    for (const may of [['all'], ['queue'], ['answer', 'approve'], null]) {
+      q.rows.length = 0;
+      q.give([msg({ text: 'pause' })], {}, { ...ENTRY, may });
+      expect(q.rows.map((r) => r.detail)).toEqual([expect.stringMatching(/no "owner-answer"/)]);
+    }
+    expect([...p.ran, ...q.ran]).toEqual([]);
+  });
+
+  it('a used message id', () => {
+    const p = setup();
+    p.give([msg({ code: p.codes['Q-1'], choice: 1 })]);
+    p.rows.length = 0;
+    p.give([msg({ code: p.codes['Q-2'], text: 'again' })]);
+    expect(p.ran).toHaveLength(1);
+    expect(p.rows.map((r) => r.detail)).toEqual([expect.stringMatching(/message id is used/)]);
+  });
+
+  it('a question that was answered on the board a moment before: no change, and the plugin is told so', () => {
+    const p = setup();
+    p.queue.resolved.push('Q-1');
+    p.give([msg({ code: p.codes['Q-1'], choice: 1 })]);
+    // Answered between the read and the command: the command itself says so.
+    p.give([msg({ messageId: 'm-2', code: p.codes['Q-2'], text: 'x' })], { runOne: () => ({ status: IB.EXIT_ANSWERED }) });
+    expect(p.ran).toEqual([]);
+    expect(p.rows).toHaveLength(2);
+    expect(p.state().replies.slice(-2).map((r: Any) => r.result)).toEqual(['answered', 'answered']);
+  });
+
+  it('a question that was changed after it was sent: its code is old', () => {
+    const p = setup();
+    p.queue.question['Q-1'] = { text: 'Delete it all?', choices: ['Blue', 'Red'] };
+    p.give([msg({ code: p.codes['Q-1'], choice: 1 })]);
+    expect(p.ran).toEqual([]);
+    expect(p.rows[0].detail).toMatch(/unknown or old/);
+  });
+
+  it('a log line and a reply never hold the sender, the text, a path or a link', () => {
+    const p = setup();
+    p.give([msg({ from: '555-private', text: 'fake-secret-text' }), msg({ code: p.codes['Q-2'], text: 'fake-secret-text' })], { runOne: () => ({ status: 1, stderr: `${p.folder} http://127.0.0.1:1?k=fake-key` }) });
+    const all = JSON.stringify([p.rows, p.state().replies]);
+    expect(p.rows).toHaveLength(2);
+    for (const x of ['555-private', 'fake-secret-text', '127.0.0.1', 'fake-key', 'rs-inbox-']) expect(all).not.toContain(x);
+  });
+});
+
+describe('never a push, a merge flag, a setting, a protected file or a plugin', () => {
+  it('no text becomes such a command, and the answer text push is only an answer', () => {
+    const p = setup();
+    const words = ['push', 'git push', 'merge A-1 --allow-guard', 'set A-1 done', 'settings push.mode auto', 'plugins enable x', 'edit A-1 --add-files CLAUDE.md', 'pause --merges', 'resume A-1', 'resolve Q-1 --choice 1'];
+    p.give(words.map((text, i) => msg({ messageId: `w-${i}`, text })));
+    expect(p.ran).toEqual([]);
+    expect(p.rows).toHaveLength(words.length);
+    p.give([msg({ messageId: 'last', code: p.codes['Q-2'], text: 'push' })]);
+    expect(p.ran).toEqual([['resolve', 'Q-2', '--answer', ' push', '--by', 'owner']]);
+    expect(fs.readdirSync(p.folder).filter((f) => f.includes('push'))).toEqual([]);
+  });
+
+  it('a held command line and a grant with a protected file are for the board; a free file is not', () => {
+    const act = (f: string) => ({ text: 'Which?', choices: ['Yes, add', 'No'], actions: { 'Yes, add': { task: 'A-1', addFiles: [f] } } });
+    const queue: Any = { question: { 'ask-1': { text: 'Run?', choices: ['Run it', 'Leave it'] }, 'Q-P': act('hooks/hooks.json'), 'Q-C': act('CLAUDE.md'), 'Q-F': act('src/a.js') }, resolved: [], resolutions: {} };
+    const no = (id: string, o: Any) => IB.chatRefusal(queue, [id], { protectedPaths: ['hooks/'], ...o })?.code ?? null;
+    expect(no('ask-1', { choice: '1' })).toBe(IB.EXIT_REFUSED);
+    expect(no('ask-1', { answer: ' run it now' })).toBe(IB.EXIT_REFUSED);
+    expect(no('ask-1', { choice: '2' })).toBeNull();
+    expect(no('Q-P', { choice: '1' })).toBe(IB.EXIT_REFUSED);
+    expect(no('Q-P', { answer: 'yes, add (note: x)' })).toBe(IB.EXIT_REFUSED);
+    expect(no('Q-P', { choice: '2' })).toBeNull();
+    expect(no('Q-C', { choice: '1' })).toBe(IB.EXIT_REFUSED);
+    expect(no('Q-F', { choice: '1' })).toBeNull();
+    queue.resolved.push('Q-F');
+    expect(no('Q-F', { choice: '1' })).toBe(IB.EXIT_ANSWERED);
+  });
+
+  it('an approval in chat is no owner approval for the grant rules', () => {
+    const { ownerApproved } = require(`${LIB}/grantDecision.js`);
+    const task = { status: 'waiting', approved: '2026-12-24T08:00:00.000Z' };
+    expect(ownerApproved({ ...task, approved_by: 'owner' })).toBe(true);
+    expect(ownerApproved({ ...task, approved_by: IB.whoText({ service: 'chat', messageId: '1' }) })).toBe(false);
+  });
+});
+
+describe('pairing', () => {
+  it('the sender of the code is paired, once, within its time; unpair forgets it', () => {
+    const p = setup({ paired: false });
+    const old = IB.pair(p.folder, 'chat', { now: Date.now() - IB.PAIR_MS - 1 }).code;
+    p.give([msg({ text: old })]);
+    expect(p.state().paired).toBeNull();
+    const { code } = IB.pair(p.folder, 'chat');
+    expect(code).toMatch(/^[2-9A-Z]{8}$/);
+    p.give([msg({ messageId: 'm-2', text: `/start ${code}` })]);
+    expect(p.state()).toMatchObject({ paired: OWNER, pair: null });
+    p.give([msg({ messageId: 'm-3', from: '9', text: code })]);
+    expect(p.state().paired).toBe(OWNER);
+    expect(IB.unpair(p.folder, 'chat')).toEqual({ ok: true, was: true });
+    expect(p.state()).toMatchObject({ paired: null, codes: {} });
+    expect(IB.listens(p.folder, 'chat')).toBe(false);
+  });
+
+  it('a plugin is refused calling plugins pair; unpair is not its to refuse', () => {
+    const p = setup();
+    const admit = (args: string[], may: string[]) =>
+      PA.admit({ args, name: 'chat', cwd: p.folder, root: p.folder, main: p.folder, folder: p.folder, hooks: { '*': [{ plugin: 'chat', cmd: ['node', '.ravenseat/hooks/chat/run.js'], may }] } }).refuse;
+    expect(admit(['plugins', 'pair', 'chat'], ['all'])).toMatch(/only you can/);
+    expect(admit(['hooks', 'pair', 'chat'], ['queue'])).toMatch(/only you can/);
+  });
+
+  it('a track is refused, and the command shows the code to the owner', async () => {
+    const { hooksMain } = await import('../../../../plugin/scripts/orchestrator/cli/hooks.mjs');
+    const root = temp();
+    const lines: string[] = [];
+    const dir = path.join(root, '.ravenseat', 'hooks', 'chat');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'run.js'), '// plugin\n');
+    fs.writeFileSync(path.join(dir, 'ravenseat-plugin.json'), JSON.stringify({ format: 1, name: 'chat', version: '1.0.0', title: 'Chat', run: ['node', 'run.js'], events: ['question.opened'] }));
+    const hooks = (may: string[]) => ({ 'question.opened': [{ plugin: 'chat', cmd: ['node', '.ravenseat/hooks/chat/run.js'], timeoutSec: 5, required: false, may }] });
+    const at = { cfg: { hooks: hooks(['owner-answer']) }, root, folder: root, out: (l: string) => lines.push(l) } as Any;
+    for (const sub of ['pair', 'unpair']) expect(await hooksMain([sub, 'chat'], { ...at, trackHere: 'queue/A-1' })).toBe(1);
+    expect(lines.every((l) => /track worktree/.test(l))).toBe(true);
+    expect(fs.existsSync(path.join(root, IB.FILE))).toBe(false);
+    expect(await hooksMain(['pair'], at)).toBe(2);
+    lines.length = 0;
+    expect(await hooksMain(['pair', 'nobody'], at)).toBe(1);
+    expect(lines.join()).toMatch(/There is no plugin named nobody/);
+    expect(await hooksMain(['pair', 'chat'], { ...at, cfg: { hooks: hooks(['all']) } })).toBe(1);
+    expect(fs.existsSync(path.join(root, IB.FILE))).toBe(false);
+    lines.length = 0;
+    expect(await hooksMain(['pair', 'chat', '--by', 'owner'], at)).toBe(0);
+    expect(lines[0]).toMatch(/ [2-9A-Z]{8}$/);
+    expect(await hooksMain(['unpair', 'chat'], at)).toBe(0);
+    expect(IB.listens(root, 'chat')).toBe(false);
+  });
+});
+
+describe('failures', () => {
+  it('the command fails: the id is not used and the cursor stays, three times at most', () => {
+    const p = setup();
+    const fail = { runOne: () => ({ status: 1 }), cursor: 'c-2' };
+    const m = msg({ code: p.codes['Q-1'], choice: 1 });
+    p.give([m], fail);
+    p.give([m], fail);
+    expect(p.state()).toMatchObject({ cursor: null, tries: { 'm-1': 2 } });
+    expect(p.state().used).not.toContain('m-1');
+    p.give([m], fail);
+    expect(p.state()).toMatchObject({ cursor: 'c-2', tries: {} });
+    expect(p.state().used).toContain('m-1');
+    expect(p.state().replies.at(-1).result).toBe('failed');
+    expect(p.rows.map((r) => r.result)).toEqual(['power-failed', 'power-failed', 'power-failed']);
+  });
+
+  it('two readers bring the same message at once: one answer', () => {
+    const p = setup();
+    const m = msg({ code: p.codes['Q-1'], choice: 1 });
+    let inner: Any = null;
+    // The second reader comes while the command of the first one runs.
+    p.give([m], { runOne: (args: string[]) => (p.ran.push(args), (inner ??= p.give([m], { waitMs: 0, cursor: 'late' })), { status: 0 }) });
+    p.give([m]);
+    expect(p.ran).toHaveLength(1);
+    expect(inner.lines.join()).toMatch(/another process has the inbox/);
+    expect(p.state().cursor).toBeNull();
+  });
+
+  it('a damaged or too large answer is dropped with one line, and the plugin goes on', () => {
+    const p = setup();
+    const row = (inbox: unknown) => {
+      p.rows.length = 0;
+      UHP.applySync('events', [{ entry: ENTRY, stdout: JSON.stringify({ inbox }) }], p.o);
+      return p.rows.map((r) => r.detail);
+    };
+    expect(row('no list')).toEqual([expect.stringMatching(/inbox must be a list/)]);
+    expect(row(Array.from({ length: IB.MESSAGES_MAX + 1 }, () => ({})))).toEqual([expect.stringMatching(/inbox must be a list/)]);
+    expect(row([msg({ text: 'pause' })])).toEqual([expect.stringMatching(/pause/)]);
+    expect(p.ran).toHaveLength(1);
+  });
+
+  it('a damaged state file accepts nothing and says how to start again', () => {
+    const p = setup();
+    fs.writeFileSync(path.join(p.folder, IB.FILE), '{"plugins":');
+    p.give([msg({ text: 'pause' })]);
+    expect(p.ran).toEqual([]);
+    expect(p.rows.map((r) => r.detail)).toEqual([expect.stringMatching(/plugins pair chat/)]);
+    expect(IB.pair(p.folder, 'chat').ok).toBe(true);
+  });
+
+  it('the used ids and the codes stay bounded', () => {
+    const p = setup();
+    p.give(Array.from({ length: 40 }, (_x, i) => msg({ messageId: `s-${i}`, text: 'status' })));
+    for (let k = 0; k < 14; k += 1) p.give(Array.from({ length: 40 }, (_x, i) => msg({ messageId: `${k}-${i}`, text: 'status' })));
+    expect(p.state().used).toHaveLength(IB.USED_MAX);
+    const many: Any = { tasks: [], question: Object.fromEntries(Array.from({ length: IB.CODES_MAX + 20 }, (_x, i) => [`B-${i}`, { text: `t ${i}` }])) };
+    IB.forBatch(p.folder, 'chat', Object.keys(many.question).map(opened), many);
+    expect(Object.keys(p.state().codes)).toHaveLength(IB.CODES_MAX);
+  });
+});
+
+describe('the batch a plugin gets', () => {
+  it('has a code per open question, the same one when it is sent again, and the replies until they are given', () => {
+    const p = setup();
+    const again = IB.forBatch(p.folder, 'chat', [opened('Q-1'), { id: 'x', name: 'gate.finished', data: {} }], p.queue);
+    expect(again.events[0].data.code).toBe(p.codes['Q-1']);
+    expect(again.events[1].data).toEqual({});
+    expect(again.inbox).toEqual({ paired: true, cursor: null, replies: [{ messageId: 'pair-1', result: 'paired', text: 'You are paired. Your answers here count as yours.' }] });
+    expect(JSON.stringify(again)).not.toContain(OWNER);
+    IB.repliesSent(p.folder, 'chat', again.inbox.replies);
+    expect(p.state().replies).toEqual([]);
+  });
+
+  it('the reader asks a paired plugin for messages when nothing happens, and only such a plugin', async () => {
+    const p = setup();
+    const log = path.join(p.folder, 'time-log.jsonl');
+    fs.writeFileSync(log, '');
+    let clock = Date.now();
+    const got: Any[] = [];
+    const watch = (name: string, may: string[]) => ({ plugin: name, cmd: ['node', `.ravenseat/hooks/${name}/run.js`], timeoutSec: 5, required: false, may });
+    const pump = PP.makePump({
+      root: p.folder, folder: p.folder, log, now: () => clock,
+      hooks: () => ({ '*': [watch('chat', ['owner-answer']), watch('other', ['queue'])] }),
+      runOne: async (w: Any, batch: Any) => (got.push([w.name, batch]), { exit: 0, timedOut: false, durationSec: 0, tail: [], refused: null, stdout: '{"inbox":[],"cursor":7}' }),
+    });
+    for (let i = 0; i < 3; i += 1) {
+      expect(pump.tick()).toBeNull();
+      await pump.settle();
+      clock += PP.POLL_MS + 1;
+    }
+    expect(got.map(([n]) => n)).toEqual(['chat', 'chat', 'chat']);
+    expect(got[0][1]).toMatchObject({ events: [], inbox: { paired: true, cursor: null, replies: [{ result: 'paired' }] } });
+    expect(got[1][1].inbox).toEqual({ paired: true, cursor: 7, replies: [] });
+    clock += PP.QUIET_MS;
+    expect(pump.tick()).toBeNull(); // it goes on listening
+    await pump.settle();
+  });
+});
+
+it('no lock is left behind', () => {
+  for (const d of dirs) expect(QL.holderToken(QL.readState(path.join(d, 'plugin-inbox.lock')))).toBeFalsy();
+});

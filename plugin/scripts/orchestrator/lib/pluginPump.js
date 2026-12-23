@@ -38,8 +38,11 @@
 // with the reason in its file; enable starts it again. More than WAIT_MAX waiting events: the oldest are left out. `dropped`
 // tells the plugin how many it did not get.
 // A RUN: no shell, the script checked as any user hook's (clients/trust.cjs), its own time limit. At the limit the whole
-// process tree is ended (lib/treeRun.js killTree). Of the answer on stdout only "actions" and a push of its own
-// are read, after exit 0 (lib/userHookPowers.js, lib/pluginActions.js, lib/pluginPush.js). A plugin the limit on commands
+// process tree is ended (lib/treeRun.js killTree). Of the answer on stdout only "actions", a push of its own and "inbox"
+// are read, after exit 0 (lib/userHookPowers.js, lib/pluginActions.js, lib/pluginPush.js, lib/pluginInbox.js).
+// MESSAGES FROM A CHAT (PLUGIN-INBOX-1): a plugin with owner-answer gets `inbox` in its batch. While it has a paired user or an
+// open pair code it also gets a batch without events every POLL_MS, so it can look for messages, and the reader does not end
+// because it is quiet. A plugin the limit on commands
 // paused gets no events either.
 //
 // Used by: queue.mjs, queue-board.mjs, lib/hookCatalog.js. Tested in tests/orchestrator/lib/__tests__/pluginPump.test.ts,
@@ -55,6 +58,8 @@ const QD = require('./queueDiff.js');
 const UH = require('./userHooks.js');
 const PA = require('./pluginActions.js');
 const TLA = require('./timeLogArchive.js');
+const IB = require('./pluginInbox.js');
+const { hasPower } = require('./userHookPowers.js');
 const { parseJson } = require('./stateFile.js');
 
 const STATE_DIR = 'plugin-events';
@@ -64,6 +69,8 @@ const QUIET_MS = 15 * 60_000;
 const LIFE_MS = 6 * 60 * 60_000;
 const BATCH_MAX = 200;
 const BATCH_MS = 5_000;
+/** How often a plugin that listens to a chat is asked when there is no event for it. */
+const POLL_MS = 15_000;
 const WAIT_MAX = 5_000;
 const TRIES = 3;
 const PAUSE_AFTER = 5;
@@ -596,8 +603,15 @@ function makePump({ root, folder, log, hooks, runOne = null, start = PA.start, d
       }
     } else {
       p.fails = 0;
+      require('./pluginInbox.js').repliesSent(folder, p.watcher.name, batch.inbox?.replies);
       p.skipped -= batch.skipped;
       p.over -= batch.over;
+    }
+    if (!batch.items.length) {
+      p.batch = null;
+      p.tries = 0;
+      if (p.unsaved || p.paused) save(p);
+      return good ? act(p, r.stdout, batch.via) : undefined;
     }
     const got = p.waiting.length || p.paused ? batch.items.at(-1) : { pos: p.read, copy: p.copyRead };
     p.pos = got.pos;
@@ -620,8 +634,21 @@ function makePump({ root, folder, log, hooks, runOne = null, start = PA.start, d
     return require('./userHookPowers.js').applyAll('events', [{ entry: { name, plugin: name, may }, stdout }], { root, folder, start, now, env: { ...process.env, [PE.CHAIN_ENV]: via }, ended: () => stopped, direct });
   };
 
+  /** Does this plugin listen to a chat now (lib/pluginInbox.js)? */
+  const listens = (p) => hasPower(p.watcher.may, IB.WORD) && IB.listens(folder, p.watcher.name, now());
+
+  /** The batch with what a plugin that takes messages needs: the codes on its events, and the inbox. */
+  const withInbox = (p, body) => {
+    p.batch.inbox = null;
+    if (!hasPower(p.watcher.may, IB.WORD)) return body;
+    const x = IB.forBatch(folder, p.watcher.name, body.events, QD.read(folder)?.queue ?? null);
+    p.batch.inbox = x?.inbox ?? null;
+    return x ? { ...body, events: x.events, inbox: x.inbox } : body;
+  };
+
   const offer = (p) => {
     if (p.running || now() < p.retryAt) return;
+    if (!p.batch && !p.waiting.length && now() - p.sentAt >= POLL_MS && listens(p)) p.batch = { items: [], via: '', look: null, skipped: 0, over: 0 };
     if (!p.batch) {
       if (!p.waiting.length || (!p.cut && p.waiting.length < BATCH_MAX && now() - p.sentAt < BATCH_MS)) return;
       p.batch = take(p);
@@ -630,7 +657,7 @@ function makePump({ root, folder, log, hooks, runOne = null, start = PA.start, d
     p.running = true;
     p.sentAt = now();
     const { batch } = p;
-    const body = PE.buildBatch(p.watcher.name, batch.items.map((x) => x.event), batch.skipped + batch.over);
+    const body = withInbox(p, PE.buildBatch(p.watcher.name, batch.items.map((x) => x.event), batch.skipped + batch.over));
     const one = Promise.resolve()
       .then(() => send(p.watcher, body, batch.via, (stop) => (p.stop = stop)))
       .catch((e) => ({ exit: null, timedOut: false, durationSec: 0, tail: [], refused: `could not run: ${String(e?.message ?? e).slice(0, 200)}` }))
@@ -670,7 +697,7 @@ function makePump({ root, folder, log, hooks, runOne = null, start = PA.start, d
       for (const p of live) offer(p);
       for (const p of live) if (p.unsaved && !p.batch && now() - p.savedAt >= SAVE_MS) save(p);
       const busy = runs.size > 0 || live.some((p) => p.batch || p.waiting.length);
-      if (!busy && now() - newsAt >= QUIET_MS) return 'quiet';
+      if (!busy && now() - newsAt >= QUIET_MS && !live.some(listens)) return 'quiet';
       if (!runs.size && now() - began >= LIFE_MS) return 'old';
       return null;
     },
@@ -780,6 +807,7 @@ module.exports = {
   LIFE_MS,
   BATCH_MAX,
   BATCH_MS,
+  POLL_MS,
   WAIT_MAX,
   TRIES,
   PAUSE_AFTER,

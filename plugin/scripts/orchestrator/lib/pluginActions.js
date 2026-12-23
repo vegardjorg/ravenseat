@@ -250,8 +250,8 @@ function admit({ args, name, cwd, root, main, folder, hooks, counted = false, no
       return { refuse: `"${shown}" of ${name} could not be counted (${e?.code ?? 'error'}), so it was not run.` };
     }
   }
-  if (/^(plugins|hooks)$/.test(own[0]) && own.some((x) => /^(add|update|enable)$/i.test(x)))
-    return { refuse: `${name} may not run "${shown}" to add, update or turn on a plugin: only you can. Nothing was changed.` };
+  if (/^(plugins|hooks)$/.test(own[0]) && own.some((x) => /^(add|update|enable|pair)$/i.test(x)))
+    return { refuse: `${name} may not run "${shown}" to add, update, turn on or pair a plugin: only you can. Nothing was changed.` };
   if (Object.hasOwn(OWNER_ONLY, own[0] ?? '') && own.some((x) => OWNER_ONLY[own[0]].includes(x)))
     return { refuse: `${name} may not run "${shown} ${OWNER_ONLY[own[0]].join('|')}": it is always recorded as you. Nothing was changed.` };
   // The commands read their flags after a "--" too, so one there would be read and not be seen above.

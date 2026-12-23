@@ -13,7 +13,7 @@
 //   - prepush-evidence.json and its temporary files, ANYWHERE (PREPUSH-1: only `ravenseat prepush` writes the record).
 //   - queue.json, base-health.json, ci-health.json, git-surface.json, owner-log.json, catalog-accepted.json,
 //     catalog-index.json, claim-cache.json, permissions-managed.json, permissions-deny-managed.json, owner-mark.key,
-//     board.key, gate-budget-runs.jsonl, quarantine.json and secret-scan-ignore.json in the data folder only (a project may have its
+//     board.key, plugin-inbox.json, gate-budget-runs.jsonl, quarantine.json and secret-scan-ignore.json in the data folder only (a project may have its
 //     own queue.json elsewhere); catalog-accepted.json also its .prev copy.
 //   - every file under the issues folder directly under the data folder (ISSUES-POLL-GUARD-1: poll.json and the issue
 //     bodies); a folder entry with anywhere: false denies only that folder under the data folder, never a project's own.
@@ -112,6 +112,11 @@ const PROTECTED = Object.freeze([
   {
     re: /^board\.key(?:\..*\.tmp)?$/i, anywhere: false, what: "the board's key (board.key persistent)", how: 'only the board writes it (lib/boardKey.js)',
     next: 'nothing to write: put what you need from the owner in track-result.md, or ask with ravenseat question',
+  },
+  // The chat user who counts as the owner, per plugin (lib/pluginInbox.js, PLUGIN-INBOX-1).
+  {
+    re: /^plugin-inbox\.json(?:\..*\.tmp)?$/i, anywhere: false, what: 'the paired chat users (plugin-inbox.json)', how: 'only ravenseat plugins pair and the plugin reader write it (lib/pluginInbox.js)',
+    next: 'nothing to write: ask the owner with ravenseat question',
   },
   // The gate budget history (lib/gateBudget.js BUDGET_LOG): forged rows would raise a gate's time budget.
   {

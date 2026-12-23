@@ -10,9 +10,9 @@
 //   3. resolve --answer puts "OWNER_ANSWER <id> (<date>): <answer>" in the mission of every waiting task, once.
 // Red first: without these rules waitingOnError/resolveWaits/ownerAnswerBonus do not exist, and add with free text exits 0.
 // =============================================================
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, onTestFinished } from 'vitest';
 import { execFileSync } from 'child_process';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'fs';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
@@ -377,3 +377,59 @@ describe('queue.mjs: add/edit reject, state/show give notices, resolve writes th
     expect(none.out.trim()).toBe('show: 0 of 3 row(s) match --filter "zzzqq".');
   });
 });
+
+// PLUGIN-INBOX-1: a message from the owner's paired chat user, through the real queue command. The rules are in pluginInbox.test.ts.
+const LIB ='../../../../plugin/scripts/orchestrator/lib';
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Any = any;
+const IB: Any = require(`${LIB}/pluginInbox.js`);
+const PP: Any = require(`${LIB}/pluginPump.js`);
+const OW: Any = require(`${LIB}/ownerWait.js`);
+
+it("saves the answer as the owner's with service and message id, wakes ravenseat wait, and gives no protected file", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'rs-inbox-')));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const folder = join(root, 'data');
+  const configFile = join(root, 'queue.config.json');
+  writeFileSync(configFile, JSON.stringify({ mode: 'lite', protectedPaths: ['hooks/'] }));
+  const { file } = seedQueue(folder, {
+    mode: 'lite',
+    after: (q) =>
+      void Object.assign(q, {
+        tasks: [
+          { id: 'A-1', status: 'waiting', title: 'One' },
+          { id: 'P-1', status: 'proposed', title: 'A proposal', mission: 'Do it', added_by: 'A-1' },
+        ],
+        question: { 'Q-2': { text: 'What name?' }, 'Q-3': { text: 'Add it?', choices: ['Yes, add', 'No'], actions: { 'Yes, add': { task: 'A-1', addFiles: ['hooks/a.js'] } } } },
+      }),
+  });
+  const read = () => JSON.parse(readFileSync(file, 'utf8'));
+  const env = { ...PP.readerEnv(process.env), QUEUE_ROOT: root, QUEUE_FOLDER: folder, QUEUE_CONFIG: configFile };
+  const rows: Any[] = [];
+  const give = (...list: Any[]) => IB.apply({ name: 'chat', plugin: 'chat', may: ['owner-answer'] }, { list: list.map((m) => ({ from: 4711, ...m })) }, { root, folder, env, log: (r: Any) => rows.push(r) });
+  give({ messageId: 'p', text: IB.pair(folder, 'chat').code });
+  const events = [
+    ...['Q-2', 'Q-3'].map((question) => ({ name: 'question.opened', task: null, data: { question } })),
+    { name: 'task.created', task: 'P-1', data: { status: 'proposed' } },
+  ];
+  const code = Object.fromEntries(IB.forBatch(folder, 'chat', events, read()).events.map((e: Any) => [e.data.question ?? e.task, e.data.code]));
+  const base = OW.snapshot(read());
+  rows.length = 0;
+
+  give({ messageId: 41, code: code['Q-2'], text: '--keep' }, { messageId: 42, code: code['P-1'], text: 'yes' }, { messageId: 43, text: 'pause' }, { messageId: 44, text: 'add Fix the login' }, { messageId: 45, code: code['Q-3'], choice: 1 });
+
+  const q = read();
+  expect(rows.map((r) => r.detail)).toEqual([/^resolve Q-2: done/, /^approve P-1: done/, /^pause --drain: done/, /^add: done/, /is not for a message/].map((x) => expect.stringMatching(x)));
+  expect(q.resolutions['Q-2']).toMatchObject({ answer: '--keep', by: 'owner', via: { service: 'chat', messageId: '41' } });
+  expect(q.tasks.find((t: Any) => t.id === 'P-1')).toMatchObject({ status: 'waiting', approved_by: 'owner in chat (chat, message 42)' });
+  expect(q.drain.by).toBe('owner');
+  expect(q.tasks.at(-1)).toMatchObject({ title: 'Fix the login', status: 'proposed' });
+  expect(q.resolutions['Q-3']).toBeUndefined();
+  expect(q.tasks[0].owned_files ?? []).toEqual([]);
+  expect(OW.ownerActions(q, base)).toEqual(expect.arrayContaining([{ action: 'resolve', id: 'Q-2' }, { action: 'approve', id: 'P-1' }]));
+
+  // The board was first: the command itself stops, under the queue lock.
+  const late = IB.run(['resolve', 'Q-2', '--answer', ' other', '--by', 'owner'], { root, name: 'chat', messageId: '46', env });
+  expect(late.status).toBe(IB.EXIT_ANSWERED);
+  expect(read().resolutions['Q-2'].answer).toBe('--keep');
+}, 120_000);

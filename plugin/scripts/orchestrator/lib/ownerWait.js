@@ -37,11 +37,13 @@ const path = require('node:path');
 
 /** The `by` values that mean the owner (the board writes theBoard for edits and owner for answers). */
 const OWNER_BY = new Set(['owner', 'theBoard']);
+/** An action the owner sent from a paired chat (lib/pluginInbox.js whoText): the owner's too. */
+const IN_CHAT = /^owner in chat \(/;
 /** The heartbeat file in the data folder, and how old a beat may be before the board stops saying "listening". */
 const HEARTBEAT_FILE = 'wait-heartbeat.json';
 const LISTENING_MAX_AGE_MS = 90_000;
 
-const isOwner = (by) => OWNER_BY.has(String(by ?? '').trim());
+const isOwner = (by) => OWNER_BY.has(String(by ?? '').trim()) || IN_CHAT.test(String(by ?? ''));
 const log = (queue) => (Array.isArray(queue?.changelog) ? queue.changelog : []);
 const tasks = (queue) => (Array.isArray(queue?.tasks) ? queue.tasks : []);
 

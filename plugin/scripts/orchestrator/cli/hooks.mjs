@@ -34,7 +34,7 @@ const PF = require('../lib/pluginFetch.js');
 const PC = require('../lib/pluginCreate.js');
 
 const USE =
-  'Use: ravenseat hooks | ravenseat hooks test <event> [--task <id>] | ravenseat plugins test <name> [--event <event>] [--task <id>] | ravenseat plugins new <name> --event <event> [--want "<text>"] | ravenseat hooks enable <name> [--block] | ravenseat hooks disable <name> | ravenseat plugins add <link or folder> | ravenseat plugins update <name> | ravenseat plugins remove <name> (hooks and plugins are the same command; ravenseat plugins --help has the options)';
+  'Use: ravenseat hooks | ravenseat hooks test <event> [--task <id>] | ravenseat plugins test <name> [--event <event>] [--task <id>] | ravenseat plugins new <name> --event <event> [--want "<text>"] | ravenseat hooks enable <name> [--block] | ravenseat hooks disable <name> | ravenseat plugins add <link or folder> | ravenseat plugins update <name> | ravenseat plugins remove <name> | ravenseat plugins pair <name> | ravenseat plugins unpair <name> (hooks and plugins are the same command; ravenseat plugins --help has the options)';
 /** A plugin's name; no event has this shape (each has a dot). */
 const PLUGIN_NAME = /^[a-z0-9][a-z0-9-]*$/;
 /** The subcommands that change what runs: all of them are refused from a track worktree. */
@@ -42,6 +42,8 @@ const SWITCH = ['enable', 'disable'];
 const FETCH = ['add', 'update', 'remove'];
 /** The ones that change a plugin's folder. */
 const FOLDER = [...FETCH, 'new'];
+/** The ones that say which chat user counts as the owner (lib/pluginInbox.js). */
+const PAIR = ['pair', 'unpair'];
 /** The options of each fetch subcommand. --off, --may and --discard-edits on an update say more about a --yes. */
 // --by owner changes nothing here: the push guard reads it on a command Claude runs (lib/approval/findings.js powerYes).
 const FETCH_OPTIONS = { add: ['--yes', '--off', '--may', '--by'], update: ['--yes', '--may', '--discard-edits', '--by'], remove: ['--discard-edits'] };
@@ -105,6 +107,13 @@ function parseSampleArgs(args) {
   return { mode, name, block };
 }
 
+/** pair|unpair <name> [--by owner]: { mode, name } | { error }. --by owner is for the push guard, as in FETCH_OPTIONS. */
+function parsePairArgs([mode, name, ...rest]) {
+  if (!name || name.startsWith('-')) return { error: `plugins ${mode} needs the name of a plugin` };
+  if (rest.length && (rest.length !== 2 || rest[0] !== '--by' || rest[1] !== 'owner')) return { error: `unexpected argument "${rest[0]}"` };
+  return { mode, name };
+}
+
 /** One installed plugin as lines: what it is, then what the user has to know. Never an env value. */
 function pluginLines(p, record) {
   const events = [...p.events, ...p.laterEvents].join(', ');
@@ -115,7 +124,7 @@ function pluginLines(p, record) {
 
 /**
  * The arguments: { mode: 'help' } | { mode: 'list' } | { mode: 'test', event, task } |
- * { mode: 'testPlugin', name, event, task } | parseNewArgs' answer | { mode: 'enable'|'disable', name, block } | parseFetchArgs' answer | { error }.
+ * { mode: 'testPlugin', name, event, task } | parseNewArgs' answer | { mode: 'enable'|'disable', name, block } | parseFetchArgs' answer | { mode: 'pair'|'unpair', name } | { error }.
  */
 export function parseHooksArgs(args) {
   if (args[0] === 'help' || args.includes('--help') || args.includes('-h')) return { mode: 'help' };
@@ -123,6 +132,7 @@ export function parseHooksArgs(args) {
   if (SWITCH.includes(args[0])) return parseSampleArgs(args);
   if (FETCH.includes(args[0])) return parseFetchArgs(args);
   if (args[0] === 'new') return parseNewArgs(args);
+  if (PAIR.includes(args[0])) return parsePairArgs(args);
   if (args[0] === 'test' && PLUGIN_NAME.test(args[1] ?? '')) {
     const v = parseValues(args.slice(2), { '--event': 'event', '--task': 'task' });
     return v.error ? v : { mode: 'testPlugin', name: args[1], ...v };
@@ -154,14 +164,14 @@ async function askLine(question) {
 const isYes = (answer) => /^(y|yes)$/i.test(answer.trim());
 
 /**
- * The ticked powers after the user's answer. A number unticks, and Enter keeps the ticks. push-force is not ticked, and only a
- * "+" before its number ticks it: whoever writes every number to give nothing must not give that one. null: not understood.
+ * The ticked powers after the user's answer. A number unticks, and Enter keeps the ticks. push-force and owner-answer are not
+ * ticked, and only a "+" before the number ticks one: whoever writes every number to give nothing must not give those. null: not understood.
  */
 async function askPowers(powers, ask) {
   const known = powers.filter((p) => p.known);
   if (!known.length) return [];
-  const open = known.findIndex((p) => !PF.isTicked(p)) + 1;
-  const answer = (await ask(`Numbers to untick, with commas between (Enter keeps ${open ? `the ticks as shown, +${open} ticks ${known[open - 1].power}` : 'every tick'}): `)).trim();
+  const open = known.map((p, i) => (PF.isTicked(p) ? null : `+${i + 1} ticks ${p.power}`)).filter(Boolean).join(', ');
+  const answer = (await ask(`Numbers to untick, with commas between (Enter keeps ${open ? `the ticks as shown, ${open}` : 'every tick'}): `)).trim();
   const named = answer ? answer.split(',').map((x) => x.trim()) : [];
   if (named.some((x) => !/^\+?\d+$/.test(x) || Number(x) < 1 || Number(x) > known.length)) return null;
   const has = (sign, i) => named.some((x) => x.startsWith('+') === sign && Number(x) === i + 1);
@@ -298,7 +308,7 @@ async function testPluginMain(p, { out, cfg, root, env, queue }) {
  *   there a terminal), cwd and io (pluginFetch.js: fetchImpl, fsImpl, write, limits) by add, update and remove
  * @returns {number | Promise<number>} the exit code (a promise for add, update, remove, new and test with a plugin's name)
  */
-export function hooksMain(args, { cfg, root, queue = null, out = (l) => console.log(l), run = null, configFile = null, trackHere = null, env = process.env, ask = askLine, interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY), cwd = process.cwd(), io = {} }) {
+export function hooksMain(args, { cfg, root, queue = null, out = (l) => console.log(l), run = null, configFile = null, folder = null, trackHere = null, env = process.env, ask = askLine, interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY), cwd = process.cwd(), io = {} }) {
   const p = parseHooksArgs(args);
   if (p.error) {
     out(`${p.error}. ${USE}`);
@@ -316,13 +326,20 @@ export function hooksMain(args, { cfg, root, queue = null, out = (l) => console.
     }
     return testPluginMain(p, { out, cfg, root, env, queue });
   }
-  if (SWITCH.includes(p.mode) || FOLDER.includes(p.mode)) {
+  if (SWITCH.includes(p.mode) || FOLDER.includes(p.mode) || PAIR.includes(p.mode)) {
     // HOOKS-4: an agent never wires its own hooks; the owner does, from the main tree.
     if (trackHere) {
-      out(`ravenseat ${FOLDER.includes(p.mode) ? 'plugins' : 'hooks'} ${p.mode} cannot be run from inside a track worktree (branch ${trackHere}); ask the owner (ravenseat question). Nothing was changed.`);
+      out(`ravenseat ${SWITCH.includes(p.mode) ? 'hooks' : 'plugins'} ${p.mode} cannot be run from inside a track worktree (branch ${trackHere}); ask the owner (ravenseat question). Nothing was changed.`);
       return 1;
     }
+    if (PAIR.includes(p.mode)) return import('./pluginCommand.mjs').then((m) => m.pairMain(p, { root, folder: folder ?? require('../lib/queueConfig.js').dataFolder(), cfg, out }));
     const file = configFile ?? path.join(root, 'queue.config.json');
+    if (p.mode === 'remove' && folder)
+      return removeMain(p, { root, configFile: file, out, ask, interactive, cwd, io, env }).then((code) => {
+        // Another plugin with the same name must not start with this one's paired user.
+        if (code === 0 && require('../lib/pluginInbox.js').listens(folder, p.target)) require('../lib/pluginInbox.js').unpair(folder, p.target);
+        return code;
+      });
     if (FOLDER.includes(p.mode)) return { add: addMain, update: updateMain, remove: removeMain, new: newMain }[p.mode](p, { root, configFile: file, out, ask, interactive, cwd, io, env });
     const { write, notes } = PF.switchWriter(p.name, p.mode === 'enable', { root, configFile: file });
     const r = p.mode === 'enable' ? HC.enableSample(p.name, { root, configFile: file, block: p.block, write }) : HC.disableSample(p.name, { root, configFile: file, write });
@@ -384,12 +401,12 @@ export async function cmdHooks({ context = null, trackBranchHere = null, spawnRe
   const { a, CONFIG, KK, MAIN_TREE, read } = context ?? (await import('./context.mjs'));
   const args = a.slice(1);
   const branchHere = async () => (trackBranchHere ?? (await import('./settings.mjs')).trackBranchHere)();
-  if (SWITCH.includes(args[0]) || FOLDER.includes(args[0])) {
+  if (SWITCH.includes(args[0]) || FOLDER.includes(args[0]) || PAIR.includes(args[0])) {
     const trackHere = await branchHere();
-    const code = await hooksMain(args, { cfg: CONFIG, root: path.resolve(MAIN_TREE), configFile: KK.configFile(), trackHere, ...more });
+    const code = await hooksMain(args, { cfg: CONFIG, root: path.resolve(MAIN_TREE), configFile: KK.configFile(), ...(!trackHere && [...PAIR, 'remove'].includes(args[0]) ? { folder: KK.dataFolder() } : {}), trackHere, ...more });
     // The first plugin that watches: the background reader starts now, not at the next queue command. queue.mjs does the
     // same after enable. One that already runs, or a plugin that does not watch, starts nothing.
-    if (code === 0 && ['add', 'update'].includes(args[0])) {
+    if (code === 0 && ['add', 'update', 'pair'].includes(args[0])) {
       const now = KK.config({ fresh: true });
       require('../lib/pluginPump.js').ensureReader({ root: now.root, folder: KK.dataFolder(), log: KK.timeLog(process.env, now), configFile: KK.configFile(), hooks: now.hooks, spawn: spawnReader });
     }

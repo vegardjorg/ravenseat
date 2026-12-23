@@ -174,6 +174,8 @@ single-file hook with an entry in `queue.config.json` needs no change.
 - `ravenseat plugins remove <name>` turns the plugin off, takes its powers away and removes its folder. Every entry that
   runs a script in that folder goes, also one you wrote. A copy you edited is kept unless you say yes to deleting it
   (`--discard-edits` without a terminal).
+- `ravenseat plugins pair <name>` and `ravenseat plugins unpair <name>` say which chat user counts as you, see
+  [Answers from a chat](#answers-from-a-chat).
 - `ravenseat plugins enable <name>` adds one entry per event to `queue.config.json`. Nothing runs. Add `--block` for a
   plugin with `canBlock`. Run it again after an update that changes `events`: it adds the new entries and removes its own
   on events the file no longer names. An entry you wrote by hand stays, unless it has `"required": false`: enable puts
@@ -238,8 +240,8 @@ ravenseat plugins add ../my-plugin
    nothing runs.
 2. You see the title, author, source, commit, what it runs, its panels and pages, events, environment variables and each
    power it asks for, with the reason.
-   Every power but `push-force` is ticked, and you can untick each one. `push-force` you tick yourself: on the board in its
-   box, in the terminal with a `+` before its number.
+   Every power but `push-force` and `owner-answer` is ticked, and you can untick each one. Those two you tick yourself: on
+   the board in the box, in the terminal with a `+` before the number.
 3. You choose **add and turn on** (with exactly the ticked powers), **add only** (off, no powers) or no.
 4. Only then are the files of that same commit fetched and copied to `.ravenseat/hooks/<name>/`. No install script, `npm
    install`, git hook or submodule is run or fetched, so a plugin must work with the files in its folder.
@@ -327,6 +329,16 @@ A plugin can also add commands of its own: see [Plugin commands](#plugin-command
 | `wants` | no | The powers it would like: `"approve"` or `{ "power": "approve", "why": "..." }`. See [Powers](#powers). |
 | `board` | no | Its parts on the board: `{ "panels": [{ "name", "title", "run" }], "pages": [{ "name", "title", "file" }] }`, at most 10 of each, with `"needs": ["panels"]` or `["pages"]`. See [A page of your own](../board.md#a-page-of-your-own). |
 
+**What a panel script prints.** It gets one JSON line on stdin (`{ "v": 1, "panel": "<name>", "projectRoot": "<path>" }`) and
+prints one JSON object of at most 16 KB, one of these:
+
+- a number: `{ "kind": "number", "value": 12, "unit": "merges" }`
+- a list: `{ "kind": "list", "items": ["first", "second"] }`
+- a table: `{ "kind": "table", "columns": ["Who", "Merges"], "rows": [["Ada", 3]] }`
+- a chart: `{ "kind": "chart", "points": [{ "label": "Mon", "value": 3 }] }`
+
+Each can have a `note`. The board draws it as text, in Statistics or on top of Flat: you pick the place on the Plugins tab.
+
 Unknown fields are ignored.
 
 **The environment** of the script is yours, plus `RAVENSEAT_PLUGIN_DIR`: the full path of the plugin's own folder. Use it to
@@ -389,8 +401,8 @@ One batch on stdin is one JSON object on one line:
   changed in the queue, and may change with any version.
 - **The time log can be written by any agent, so check the facts yourself before you act on an event.**
 - A batch has at most 200 events, in the log's order. The plugin runs once at a time.
-- The script says it got the batch with exit 0. Of its answer on stdout only `actions` is read, see
-  [Acting back](#acting-back). If it is stopped before that, it gets the same events again with the same `id`.
+- The script says it got the batch with exit 0. Of its answer on stdout only `actions`, a push and `inbox`
+  are read, see [Acting back](#acting-back) and [Answers from a chat](#answers-from-a-chat). If it is stopped before that, it gets the same events again with the same `id`.
 - After another exit code, or at `timeoutSec` (the script and what it started are ended), the batch is tried 3 times and then
   left out, with a row in `hooks.log`. After 5 such batches in a row that plugin is paused: `ravenseat plugins` says why, and
   `ravenseat plugins enable <name>` starts it again. Other plugins go on.
@@ -648,6 +660,51 @@ the rules. A plugin prints one of these and ends with exit 0:
 An event is data, and an agent can cause one or write its text. A plugin with one of these powers should check the facts itself
 before it pushes, and never take a branch name from a text.
 
+## Answers from a chat
+
+A plugin that carries messages between Ravenseat and a chat service can bring your answers back. They count as yours when
+the plugin has the power `owner-answer` and you have paired your own chat user with it. An answer then wakes
+`ravenseat wait` as one on the board does.
+
+**Pair.** Run `ravenseat plugins pair <name>` in your own terminal and send the code it shows to the bot, from your own
+account in a private chat, within 10 minutes. The user who sends it is the paired one, one per plugin; a new `pair` replaces
+it. `ravenseat plugins unpair <name>` ends it, and so does removing the plugin. The id is kept in `plugin-inbox.json` in the data
+folder on this machine, never in `queue.config.json`. A plugin cannot run `pair`, and a track can run neither.
+
+**What a message can do**, and nothing else:
+
+- answer an open question, with a choice or your own words
+- approve a proposed task
+- add a task as a proposal: `add <title>`, with the mission on the lines after it
+- `pause` (no new starts, as `ravenseat pause --drain`), `resume` and `status`
+
+It never pushes, merges, changes a setting, turns on a plugin or gives a protected file. A question whose answer would run a
+held command line or give a protected file must be answered on the board. A task you approve in the chat does not get the
+protected files its text names without a question, as one you approve on the board can.
+
+**What the plugin gets.** With the power, a batch also has `inbox`: `{ "paired": true, "cursor": 7, "replies": [...] }`. The
+events `question.opened` and `task.created` (a proposed task) have a short `code` in `data` while a user is paired. While you are
+paired or a code is open, the plugin also gets a batch without events every 15 seconds, so it can look for messages.
+
+**What it prints:**
+
+```json
+{ "inbox": [{ "messageId": 12, "from": 4711, "code": "7KQ2MPXA", "choice": 1 }], "cursor": 13 }
+```
+
+- At most 50 messages. `from` is the id of the user who sent it, as the service gives it, not a name that can be changed. A
+  message has a `code` with `choice` (its number or text) or `text`, or only `text` for the words above and the pair code.
+- `cursor` is yours: it comes back in the next batch. It stays where it was while a message must be given again.
+- A message id is used once. A code dies when its question is answered or changed.
+- When the queue command fails, give the message again: it is tried 3 times at most.
+- `replies` says how each message of the paired user went: `{ "messageId", "result", "text" }` with the result `paired`,
+  `done`, `answered` (someone answered first), `unknown-code`, `empty`, `refused` or `failed`. The `text` can be sent to you as it is.
+- A message that is refused changes nothing and gives one line in `hooks.log`, without the sender and the text.
+- Send only the text of an event and its code: never the board's address or key, or a file path.
+
+**The limit.** Ravenseat trusts the plugin to report the sender correctly. A plugin that lies about `from`, or whose bot key
+somebody else has, can answer as you, within the list above. Question text leaves your machine to the chat service.
+
 ## What is refused
 
 A plugin with an error gets one line in `ravenseat plugins`, cannot be turned on, and does not hide the others:
@@ -668,12 +725,14 @@ the plugin's entry in `queue.config.json`, see [Powers](user-hooks.md#powers). A
 as needing a newer Ravenseat and is not given; do not put it in `may`.
 
 `queue` is any `ravenseat` command, also a merge with its override flags and the settings, and includes `approve`,
-`grant-files` and `answer`. `all` is `queue`, `push` and `push-override`, and every later power except `push-force`. On a
-watched event only `queue`, `push-override`, `push-force` and `all` count. See [Acting back](#acting-back) and
-[Push past the rules](#push-past-the-rules). An older Ravenseat does not know these four words and leaves out an entry that
+`grant-files` and `answer`. `all` is `queue`, `push` and `push-override`, and every later power except `push-force` and
+`owner-answer`. On a watched event only `queue`, `push-override`, `push-force`, `owner-answer` and `all` count. See
+[Acting back](#acting-back), [Push past the rules](#push-past-the-rules) and [Answers from a chat](#answers-from-a-chat).
+An older Ravenseat does not know these five words and leaves out an entry that
 has one.
 
 Three words cannot be undone when they are used: `push-override` skips every check before a push, also the secret scan,
-`push-force` can lose commits for good and always has its own line, and `all` is every power except `push-force`.
+`push-force` can lose commits for good and always has its own line, and `all` is every power except `push-force` and
+`owner-answer`.
 
 A plugin runs with your rights, your environment and your tokens. Read one from someone else before you turn it on.
