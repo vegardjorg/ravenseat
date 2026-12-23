@@ -971,7 +971,7 @@ serves only the files in its allow list (`STATIC`), all with the same strict Con
   toggletips, see below), `api.js` (key, API calls, fetching, the warning dialog), `lazyParts.js` (a view in parts), `longlist.js` (above),
   `cards.js` (filters, search, the card), `draw.js` (the columns, the chain, the strip), `views.js` (Focus wiring,
   grouping, saved views), `menus.js` (help, project lanes, the Filter menu), `statistics.js`, `statsPrint.js` (Print report), `settings.js` (the
-  gear), `clients.js` (Settings > Other clients and the client choice on a task), `hooks.js` with `plugins.css` (the Plugins tab), `question.js` (the one renderer for owner questions and answer buttons), `decide.js` (the Decisions tab and the "Waiting on you" button), `checks.js` (the Checks tab), `panel.js` (the detail panel), `edit.js` (cancel, decline, edit, markdown),
+  gear), `clients.js` (Settings > Other clients and the client choice on a task), `advReview.js` (the adversarial review: its section in Settings, the counter at the top and the last results under Checks), `hooks.js` with `plugins.css` (the Plugins tab), `question.js` (the one renderer for owner questions and answer buttons), `decide.js` (the Decisions tab and the "Waiting on you" button), `checks.js` (the Checks tab), `panel.js` (the detail panel), `edit.js` (cancel, decline, edit, markdown),
   `select.js` (multi-select and the selection bar), `bulk.js` (bulk dialog and undo), `interact.js` (writing, drag, keyboard), `top.js`
   (theme, gear sections, modules, view tabs), `cloud.js` (the Cloud view), `timeline.js` (the Timeline tab), `timelinemove.js` (the Timeline's drag for order), `route.js` (deep links and the count in the
   tab title), `keys.js` (the shortcuts and the `?` overview), `palette.js` (the Ctrl+K palette), `search.js` (the structured search's suggestions and hint) and `start.js` (update banner, logo and
@@ -998,5 +998,5 @@ serves only the files in its allow list (`STATIC`), all with the same strict Con
   files run only on the server and are never served (`STATIC` is an allow list).
 - `data/`: what those routes send, built on the server, one module per group: `tracks.mjs` (git, base health, push
   batch and the agent badges), `state.mjs` (the board's state), `statistics.mjs` (the time log, Statistics, History,
-  Timeline and "Since you left"), `plans.mjs` (the plan register and its live update) and `setup.mjs` (the update
+  Timeline and "Since you left"), `plans.mjs` (the plan register and its live update), `advReview.mjs` (the adversarial review) and `setup.mjs` (the update
   banner and the setup panel). Each keeps its own caches; like `api/`, never served.

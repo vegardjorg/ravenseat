@@ -176,6 +176,8 @@ export function xreviewNow({ agents, from }) {
     const note = running.agents[name].state === 'waiting' ? require('./lib/clients/index.js').clientFor(name).reviewNote : null;
     if (note) console.log(`${name}: ${note}`);
   }
+  // Started from the board (ADV-REVIEW-2): nobody there starts an agent, so the line is left for the next pulse.
+  if (process.env.RAVENSEAT_SURFACE === 'board') return;
   const first = AR().claimStart(d, r.id);
   if (!first) return;
   console.log(first);

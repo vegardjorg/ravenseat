@@ -269,6 +269,23 @@ describe('xreview now and status (ADV-REVIEW-1)', () => {
     expect(p.run('xreview', 'status').out).toMatch(/on, 3 of 2 commits/);
   });
 
+  it('ADV-REVIEW-2: the board sets the agents and starts one, the next pulse gives the start line, and a second start is refused', () => {
+    const p = withCommits();
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', adversarialReview: { enabled: true } }));
+    const board = (...args: string[]) => p.runWith({ RAVENSEAT_SURFACE: 'board' }, ...args);
+    const set = board('settings', 'set', 'adversarialReview.agents', 'claude');
+    expect(set.code, set.error + set.out).toBe(0);
+    expect(JSON.parse(fs.readFileSync(path.join(p.folder, 'queue.config.json'), 'utf8')).adversarialReview.agents).toEqual(['claude']);
+    const now = board('xreview', 'now');
+    expect(now.code, now.error + now.out).toBe(0);
+    expect(now.out).toMatch(/^AR-1: claude on /);
+    expect(now.out).not.toMatch(/XREVIEW START/);
+    const again = board('xreview', 'now');
+    expect(again.code).not.toBe(0);
+    expect(again.error + again.out).toMatch(/AR-1 is still running/);
+    expect(p.run('pulse-check').out).toMatch(/^XREVIEW START AR-1: /m);
+  }, 60_000);
+
   it('a run --once tick shows the start line and claims nothing; the event pulse gives it once', () => {
     const p = withCommits();
     fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', adversarialReview: { enabled: true, everyCommits: 1 } }));
