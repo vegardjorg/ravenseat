@@ -157,11 +157,16 @@ function psScriptAt(args) {
   return -1;
 }
 
-/** The script another shell gets from one quoted argument: without the quotes and the outer shell's escapes. */
+/**
+ * The script another shell gets when its argument starts with a quote: the first quoted span, up to its own closing
+ * quote (a redirect or a bracket may follow), without the quotes and the outer shell's escapes. null: no quoted span.
+ */
 function unquoteScript(script, ps) {
-  const double = (ps ? /^"((?:[^"`]|`[\s\S]|"")*)"$/ : /^"((?:[^"\\]|\\[\s\S])*)"$/).exec(script);
+  const double = (ps ? /^"((?:[^"`]|`[\s\S]|"")*)"/ : /^"((?:[^"\\]|\\[\s\S])*)"/).exec(script);
   if (double) return ps ? double[1].replace(/`([\s\S])|""/g, (_, x) => (x === 'n' ? '\n' : (x ?? '"'))) : double[1].replace(/\\(?:([$`"\\])|\r?\n)/g, '$1');
-  return script.replace(/^(["'])([\s\S]*)\1$/, '$2');
+  const single = (ps ? /^'((?:[^']|'')*)'/ : /^'([^']*)'/).exec(script);
+  if (!single) return null;
+  return ps ? single[1].replace(/''/g, "'") : single[1];
 }
 
 /**
@@ -170,7 +175,8 @@ function unquoteScript(script, ps) {
  * text. `kill` counts in PowerShell only (there it is Stop-Process); a POSIX `kill <pid>` is allowed.
  * Friction relief, no hard border: it saves a dialog. Known limits, which reach Claude Code's own dialog as before:
  * `Start-Process taskkill`, `powershell -EncodedCommand`, a program name built from parts or a variable, a kill behind
- * `sudo -n`, `time -p`, `nice`, `winpty`, `eval "..."` or `iex "..."`, and one after a redirect (`2>/dev/null taskkill`).
+ * `sudo -n`, `time -p`, `nice`, `winpty`, `eval "..."` or `iex "..."`, one after a redirect (`2>/dev/null taskkill`), and
+ * a shell option that is quoted or has no space after it (`powershell "-Command" "..."`, `cmd /c"taskkill /PID 1"`).
  */
 function runsTaskkill(c, ps, nested = false) {
   const m = maskText(c, ps, nested);
@@ -186,7 +192,10 @@ function runsTaskkill(c, ps, nested = false) {
     const inner = unquoteScript(script, ps);
     // cmd reads a backslash as a plain sign, as PowerShell does, and runs a quoted first word.
     const inCmd = /^cmd/i.test(call[1]);
-    if (runsTaskkill(inner, inPs || inCmd, inCmd || inner === script)) return true;
+    if (inner !== null && runsTaskkill(inner, inPs || inCmd, inCmd)) return true;
+    // The arguments as they stand: a script without quotes, or (still in the outer shell's quoting) a quoted program
+    // path with its own arguments after it.
+    if (runsTaskkill(script, inner === null ? inPs || inCmd : ps, true)) return true;
   }
   return false;
 }

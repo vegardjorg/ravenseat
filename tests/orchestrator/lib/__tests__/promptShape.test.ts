@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const require = createRequire(import.meta.url);
-const { shapeOf } = require('../../../../plugin/scripts/orchestrator/lib/promptShape.js');
+const { shapeOf, SHAPES } = require('../../../../plugin/scripts/orchestrator/lib/promptShape.js');
 
 describe('promptShape (DIALOG-1)', () => {
   it('names the shapes that opened a dialog', () => {
@@ -117,6 +117,21 @@ describe('promptShape (DIALOG-1)', () => {
       // The escapes of the outer shell are gone in the script.
       ['bash -lc "powershell -Command \\"Stop-Process -Id 1\\""', 'bash'],
       ['powershell -Command "& `"taskkill`" /PID 1"', 'powershell'],
+      // Text after the quoted script: a redirect, a closing bracket.
+      ['powershell -Command "Stop-Process -Id 1" 2>&1', 'bash'],
+      ['powershell -Command "Stop-Process -Id 1" >/dev/null', 'bash'],
+      ['(powershell -Command "Stop-Process -Id 1")', 'bash'],
+      ["powershell -Command 'Stop-Process -Id 1' 2>&1", 'powershell'],
+      ['bash -lc "sleep 1; taskkill /PID 1" 2>&1', 'bash'],
+      ["bash -lc 'sleep 1; taskkill /PID 1' >/dev/null", 'bash'],
+      ['(bash -lc "sleep 1; taskkill /PID 1")', 'bash'],
+      ['cmd //c "taskkill /PID 1" 2>&1', 'bash'],
+      ['cmd //c "taskkill /PID 1" >/dev/null', 'bash'],
+      ['(cmd //c "taskkill /PID 1")', 'bash'],
+      ['bash -lc "powershell -Command \\"Stop-Process -Id 1\\" 2>&1" 2>&1', 'bash'],
+      ['cmd /c "C:\\Program Files\\x\\taskkill.exe" /PID 1 2>&1', 'powershell'],
+      // A quoted program name after a bracket that opens no array.
+      ['("taskkill" /PID 1)', 'bash'],
     ])('denies %j (%s) with the way around for a track', (command, shell) => {
       const s = shapeOf(command, { shell });
       expect(s?.kind, command).toBe('process kill by hand');
@@ -163,11 +178,23 @@ describe('promptShape (DIALOG-1)', () => {
       ['bash -lc "git commit -m \\"fix; taskkill y\\" -- a.js"', 'bash'],
       ['powershell -Command "git commit -m `"fix; taskkill y`" -- a.js"', 'powershell'],
       ['powershell -Command "git commit -m ""fix; taskkill y"" -- a.js"', 'powershell'],
+      ["powershell -Command 'git commit -m ''fix; taskkill y'' -- a.js'", 'powershell'],
+      ["powershell -Command 'git commit -m ''fix; taskkill y'' -- a.js' 2>&1", 'powershell'],
+      ['bash -lc "git commit -m \\"fix; taskkill y\\" -- a.js" 2>&1', 'bash'],
+      ['powershell -Command "git commit -m \\"fix; taskkill y\\" -- a.js"', 'bash'],
+      ['cmd //c "git commit -m \\"fix; taskkill y\\" -- a.js" 2>&1', 'bash'],
+      ['(bash -lc "grep -n \'x; taskkill\' a.js" 2>/dev/null)', 'bash'],
       ['powershell -exec bypass -fi x.ps1 taskkill', 'bash'],
       ['powershell -enc ZmFrZQ== taskkill', 'bash'],
       ['env -u HOME node a.js taskkill', 'bash'],
     ])('never denies %j (%s)', (command, shell) => {
       expect(shapeOf(command, { shell }), command).toBeNull();
+    });
+    it('a quoted program name in a command substitution is a kill, not an array word', () => {
+      // shapeOf names the substitution first, so the track rule is read on its own here.
+      const rule = SHAPES.find((s: { agentOnly?: boolean }) => s.agentOnly);
+      expect(rule.test('x=$("taskkill" /PID 1)', '', '', 'bash')).toBe(true);
+      expect(rule.test('x=("taskkill" /PID 1)', '', '', 'bash')).toBe(false);
     });
   });
 
