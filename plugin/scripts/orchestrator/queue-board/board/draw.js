@@ -836,6 +836,8 @@ function draw() {
     const all = columns.flatMap(({ key }) =>
       key === 'queue' ? [...filtered.queue, ...filtered.proposed, ...filtered.batch] : countedFor(key),
     );
+    // PLUGIN-PANELS-1: the plugins' panels that are placed on top of Flat (board/pluginPanels.js; hidden without any).
+    if (typeof pluginPanelsBlock === 'function') main.append(pluginPanelsBlock('flat'));
     main.append(searchNone(all));
     for (const { key, name } of columns) {
       const counted = countedFor(key);

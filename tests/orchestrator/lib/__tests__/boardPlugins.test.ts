@@ -7,13 +7,14 @@
 //
 // Locks: the tab is in the main menu by default and features.plugins hides it; the old #hooks link opens it; a link is
 // never fetched before the yes in the dialog; a plugin's own texts are text, never HTML; the empty list, a failed fetch
-// and demo mode each say what they are.
+// and demo mode each say what they are. The panels of plugins (queue-board/board/pluginPanels.js, PLUGIN-PANELS-1): one shows
+// in the place and the order the user picked, and markup in its data is text; what the server does is in pluginPanels.test.ts.
 // =============================================================
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { mountBoard, resetBoardWindow } from './boardClient';
+import { BOARD_SCRIPTS, boardScripts, clientSource, mountBoard, resetBoardWindow } from './boardClient';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const LIB = '../../../../plugin/scripts/orchestrator/lib';
@@ -44,6 +45,8 @@ let version = 0;
 let installed: any[];
 let catalog: any[];
 let onPlugin: (b: any) => Reply;
+/** The rows of GET /api/plugins?panels=1. */
+let panelRows: any[];
 /** Set: POST /api/plugin answers only when the test calls the function that is put here. */
 let holding: (() => void)[] | null = null;
 
@@ -81,19 +84,27 @@ const newState = async () => {
 function answer(filePath: string, body: any): Reply {
   if (filePath.startsWith('/api/state')) return { body: state() };
   if (demo && /plugin|hooks/.test(filePath)) return { status: 409, body: { ok: false, message: 'Not in demo mode' } };
+  if (filePath.startsWith('/api/plugins?panels=1')) {
+    const q = new URL(filePath, 'http://x').searchParams;
+    const [only, not] = ['only', 'not'].map((k) => q.get(k)?.split(','));
+    return { body: { ok: true, panels: panelRows.filter((r) => (!only || only.includes(r.id)) && !not?.includes(r.id)) } };
+  }
   if (filePath === '/api/plugins') return { body: { ok: true, installed, problems: [], catalog, configError: null } };
   if (filePath === '/api/hooks') return { body: { ok: true, samples: catalog, own: [{ event: 'after.merge', name: 'mine.mjs', cmd: 'node mine.mjs', required: false, last: null }], configError: null } };
   if (filePath === '/api/plugin') return onPlugin(body);
   return { body: { ok: true } };
 }
 
-async function board(o: { hash?: string; open?: boolean } = {}) {
+/** Mounts the board. kept: what the browser has kept of where the panels of plugins stand. */
+async function board(o: { hash?: string; open?: boolean; kept?: string | null } = {}) {
   resetBoardWindow();
   calls = [];
   version += 1;
   history.replaceState(null, '', `/${o.hash ?? ''}`);
   mountBoard({
+    scripts: BOARD_SCRIPTS.slice(0, -1), // the board's own come below
     before: () => {
+      if (o.kept) localStorage.setItem('queue-board-plugin-panels', o.kept);
       (window as any).fetch = async (filePath: string, init?: { body?: string }) => {
         const body = init?.body ? JSON.parse(init.body) : null;
         calls.push({ path: filePath, body });
@@ -103,6 +114,10 @@ async function board(o: { hash?: string; open?: boolean } = {}) {
       };
     },
   });
+  // pluginPanels.js comes right after hooks.js, also before index.html names it.
+  const mine = 'board/pluginPanels.js';
+  const files = boardScripts().filter((f) => f !== mine).flatMap((f) => (f === 'board/hooks.js' ? [f, mine] : [f]));
+  (0, eval)(files.map(clientSource).join('\n')); // eslint-disable-line no-eval
   await settle();
   if (o.open !== false) {
     $('show-plugins').click();
@@ -123,11 +138,141 @@ beforeEach(() => {
   demo = false;
   holding = null;
   features = { ...QC.FEATURES };
+  panelRows = [];
   installed = [plugin()];
   catalog = [sample(), sample({ name: 'commitlint', title: 'Commit message check', purpose: 'reads commit subjects', category: 'checks' })];
   onPlugin = (b) => (b.do === 'look' ? { body: look() } : { body: { ok: true, name: 'ping', on: true, may: [], leftOut: [] } });
 });
 afterAll(() => resetBoardWindow());
+
+describe('the panels of plugins', () => {
+  const row = (over: object = {}) => ({ id: 'ping/merges', plugin: 'ping', pluginTitle: 'Ping a room', name: 'merges', title: 'Merges today', data: { kind: 'number', value: '12' }, ageSec: 0, error: null, running: false, ...over });
+  const MERGES = { name: 'merges', title: 'Merges today', run: 'node panel.mjs' };
+  const TIME = { name: 'time', title: 'Time used', run: 'node time.mjs' };
+  const open = async (id: string) => {
+    $(id).click();
+    await settle();
+  };
+  const shownIn = (place: string) => [...main().querySelectorAll(`.plugin-panels[data-place="${place}"]:not([hidden]) .plugin-panel h3`)].map(text);
+  const place = async (panel: string, to: string) => {
+    const select = main().querySelector(`[data-focus="panel-place:${panel}"]`) as HTMLSelectElement;
+    select.value = to;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+  };
+  const panelAsks = () => calls.filter((c) => c.path.includes('panels='));
+  const pluginRow = () => text(main().querySelector('[data-plugin="ping"]'));
+  beforeEach(() => {
+    panelRows = [row()];
+    installed = [plugin({ panels: [MERGES] })];
+  });
+
+  it('a panel shows in the place the user picked', async () => {
+    await board({ open: false });
+    expect(shownIn('flat')).toEqual([]);
+    expect(panelAsks()).toEqual([]); // nothing is on Flat, so Flat asks for nothing
+    await open('show-statistics');
+    expect(shownIn('statistics')).toEqual(['Merges today']);
+
+    await open('show-plugins');
+    await place('ping/merges', 'flat');
+    await open('room-queue');
+    await open('show-flat');
+    expect(shownIn('flat')).toEqual(['Merges today']);
+    expect(main().firstElementChild!.className).toContain('plugin-panels');
+    await open('show-statistics');
+    expect(shownIn('statistics')).toEqual([]);
+
+    // Kept: the same after a reload. Then not shown at all.
+    await board({ open: false, kept: localStorage.getItem('queue-board-plugin-panels') });
+    expect(shownIn('flat')).toEqual(['Merges today']);
+    await open('show-plugins');
+    await place('ping/merges', 'off');
+    for (const view of ['show-flat', 'show-statistics']) {
+      await open('room-queue');
+      await open(view);
+      expect([...shownIn('flat'), ...shownIn('statistics')], view).toEqual([]);
+    }
+  });
+
+  it('the order is the one the user picked', async () => {
+    panelRows = [row(), row({ id: 'ping/time', name: 'time', title: 'Time used' })];
+    installed = [plugin({ panels: [MERGES, TIME] })];
+    await board({ open: false });
+    await open('show-statistics');
+    expect(shownIn('statistics')).toEqual(['Merges today', 'Time used']);
+    await open('show-plugins');
+    (main().querySelector('[data-focus="panel-up:ping/time"]') as HTMLElement).click();
+    await settle();
+    await open('room-queue');
+    await open('show-statistics');
+    expect(shownIn('statistics')).toEqual(['Time used', 'Merges today']);
+  });
+
+  it('markup in panel data is shown as text, in every kind', async () => {
+    const tag = ['im', 'g'].join('');
+    const markup = `<${tag} src=x><b>bold</b>`;
+    const kinds = [
+      { kind: 'number', value: markup, unit: markup, note: markup },
+      { kind: 'list', items: [markup] },
+      { kind: 'table', columns: [markup], rows: [[markup]] },
+      { kind: 'chart', points: [{ label: markup, value: 2 }] },
+    ];
+    panelRows = kinds.map((data, i) => row({ id: `ping/p${i}`, title: markup, pluginTitle: markup, data, error: markup }));
+    await board({ open: false });
+    await open('show-statistics');
+    const cards = [...main().querySelectorAll('.plugin-panel')];
+    expect(cards).toHaveLength(4);
+    for (const card of cards) {
+      expect(card.querySelector(`${tag}, b, script, iframe`)).toBeNull();
+      expect(card.querySelector('.plugin-panel-body')!.textContent).toContain(markup);
+      expect(card.querySelector('h3')!.textContent).toBe(markup);
+    }
+  });
+
+  it('a failed run shows the last answer with its age, or one plain line; the Plugins tab says why', async () => {
+    panelRows = [row({ ageSec: 300, error: 'it did not answer in 20 seconds' }), row({ id: 'ping/time', title: 'Time used', data: null, ageSec: null, error: 'the answer is over 16 KB' })];
+    installed = [plugin({ panels: [MERGES, TIME] })];
+    await board({ open: false });
+    await open('show-statistics');
+    const [old, none] = [...main().querySelectorAll('.plugin-panel')].map(text);
+    expect(old).toContain('12');
+    expect(old).toContain('Could not be updated: it did not answer in 20 seconds. This is from 5 min ago.');
+    expect(none).toContain('Nothing to show: the answer is over 16 KB.');
+    await open('show-plugins');
+    expect(pluginRow()).toContain('Time used: the answer is over 16 KB.');
+    expect(pluginRow()).toContain('Merges today: it did not answer in 20 seconds.');
+  });
+
+  it('a plugin that is turned off takes its panel off the page, and the tab says how to get it back', async () => {
+    await board({ open: false });
+    await open('show-statistics');
+    expect(shownIn('statistics')).toHaveLength(1);
+    panelRows = [];
+    installed = [plugin({ on: [], panels: [MERGES] })];
+    await open('show-plugins');
+    expect(pluginRow()).toContain('Panels for the board: Merges today. Turn the plugin on to show them.');
+    expect(main().querySelector('[data-focus="panel-place:ping/merges"]')).toBeNull();
+    await open('room-queue');
+    await open('show-statistics');
+    expect(shownIn('statistics')).toEqual([]);
+  });
+
+  it('demo mode asks for no panel', async () => {
+    demo = true;
+    await board({ open: false });
+    await open('show-statistics');
+    expect(panelAsks()).toEqual([]);
+    expect(shownIn('statistics')).toEqual([]);
+  });
+
+  it('the dialog before a fetch says which panels the plugin has and what each one runs', async () => {
+    onPlugin = () => ({ body: look({ panels: [MERGES] }) });
+    await board();
+    await lookUp();
+    expect(text(dialog())).toContain('Merges today node panel.mjs');
+  });
+});
 
 describe('the tab in the main menu', () => {
   it('is there by default and opens the page, which says these are not Claude Code plugins', async () => {
