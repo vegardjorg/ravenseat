@@ -1,6 +1,7 @@
 /**
  * @vitest-environment jsdom
  */
+/* e2e-ok: mounts the whole board in jsdom, since a press on a number or a filter goes through several of its scripts (the redraw, the focus, the cards shown) */
 // =============================================================
 // boardTop.test.ts (BOARD-TOP-1): the top of the Queue view, with the whole board mounted in jsdom.
 //   - work on hold is counted by itself in a neutral tile, never in the red Blocked number, and each number leads to
