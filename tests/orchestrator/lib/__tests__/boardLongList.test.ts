@@ -1,13 +1,10 @@
-/* e2e-ok: focus, aria state and "never as HTML" are what a page does, so the real client files run in jsdom; no process is started */
-/**
- * @vitest-environment jsdom
- */
-// =============================================================
+//=============================================================
 // boardLongList.test.ts: the board's one long list and long text (board/longlist.js) and the Timeline that uses them
 // first (board/timeline.js: Cannot start, the table, the words around the chart).
 //
-// The real client files run in jsdom with the few names they take from the other board scripts passed in. jsdom has no
-// layout, so a cut text is a height set on its element, and what only CSS does (the header that stays) is read as text.
+// The real client files run on a small stand-in page (class El), with the few names they take from the other board
+// scripts passed in. It has no layout, so a cut text is a height set on its element, and what only CSS does (the header
+// that stays) is read as text. It refuses HTML: a script that puts a text in as HTML throws.
 // =============================================================
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -17,28 +14,219 @@ import { boardScripts, CLIENT } from './boardClient';
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const TL = require('../../../../plugin/scripts/orchestrator/lib/timelineLayout.js') as any;
 
+type Listener = (e: { type: string; target: El }) => unknown;
+const noHtml = (): never => {
+  throw new Error('a text was put into the page as HTML');
+};
+
+/** One element of the stand-in page: what the client files and these tests use of a real one, no more. */
+class El {
+  tagName: string;
+  parentElement: El | null = null;
+  childNodes: (El | string)[] = [];
+  attrs = new Map<string, string>();
+  listeners: [string, Listener][] = [];
+  value = '';
+  scrollHeight = 0;
+  clientHeight = 0;
+  clientWidth = 0;
+  selectionStart = 0;
+  selectionEnd = 0;
+  style = { setProperty: (k: string, v: unknown) => void this.attrs.set(`style ${k}`, String(v)) };
+  dataset = new Proxy({} as Record<string, string | undefined>, {
+    get: (_, k) => this.attrs.get(`data-${String(k)}`),
+    set: (_, k, v) => (this.attrs.set(`data-${String(k)}`, String(v)), true),
+  });
+  classList = {
+    contains: (c: string) => this.className.split(' ').includes(c),
+    toggle: (c: string, on: boolean) => {
+      this.className = [...this.className.split(' ').filter((x) => x && x !== c), ...(on ? [c] : [])].join(' ');
+    },
+  };
+  constructor(tag: string) {
+    this.tagName = tag.toUpperCase();
+  }
+  set innerHTML(_: string) {
+    noHtml();
+  }
+  set outerHTML(_: string) {
+    noHtml();
+  }
+  insertAdjacentHTML() {
+    noHtml();
+  }
+  get id() {
+    return this.attrs.get('id') ?? '';
+  }
+  set id(v: string) {
+    this.attrs.set('id', v);
+  }
+  get className() {
+    return this.attrs.get('class') ?? '';
+  }
+  set className(v: string) {
+    this.attrs.set('class', v);
+  }
+  get type() {
+    return this.attrs.get('type') ?? 'submit';
+  }
+  get hidden() {
+    return this.attrs.has('hidden');
+  }
+  set hidden(on: boolean) {
+    if (on) this.attrs.set('hidden', '');
+    else this.attrs.delete('hidden');
+  }
+  set tabIndex(n: number) {
+    this.attrs.set('tabindex', String(n));
+  }
+  setAttribute(k: string, v: unknown) {
+    this.attrs.set(k, String(v));
+  }
+  getAttribute(k: string) {
+    return this.attrs.get(k) ?? null;
+  }
+  hasAttribute(k: string) {
+    return this.attrs.has(k);
+  }
+  get textContent(): string {
+    return this.childNodes.map((c) => (typeof c === 'string' ? c : c.textContent)).join('');
+  }
+  set textContent(v: string) {
+    this.replaceChildren(String(v));
+  }
+  get children() {
+    return this.childNodes.filter((c): c is El => c instanceof El);
+  }
+  get nextElementSibling(): El | null {
+    const all = this.parentElement?.children ?? [];
+    return all[all.indexOf(this) + 1] ?? null;
+  }
+  get isConnected(): boolean {
+    return this === body || (this.parentElement?.isConnected ?? false);
+  }
+  contains(other: El | null): boolean {
+    return other === this || (!!other?.parentElement && this.contains(other.parentElement));
+  }
+  append(...nodes: unknown[]) {
+    for (const n of nodes) {
+      if (n instanceof El) {
+        const from = n.parentElement;
+        if (from) from.childNodes = from.childNodes.filter((c) => c !== n);
+        n.parentElement = this;
+      }
+      this.childNodes.push(n instanceof El ? n : String(n));
+    }
+  }
+  replaceChildren(...nodes: unknown[]) {
+    for (const c of this.children) c.parentElement = null;
+    this.childNodes = [];
+    this.append(...nodes);
+  }
+  addEventListener(type: string, fn: Listener) {
+    this.listeners.push([type, fn]);
+  }
+  /** An event that goes up through the page, as click, input, focusin and pointerdown do. */
+  fire(type: string) {
+    const e = { type, target: this as El };
+    const up: { listeners: [string, Listener][] }[] = [];
+    for (let n: El | null = this; n; n = n.parentElement) up.push(n);
+    if (this.isConnected) up.push(document);
+    for (const n of up) for (const [on, fn] of [...n.listeners]) if (on === type) fn(e);
+  }
+  click() {
+    if (!this.attrs.has('disabled')) this.fire('click');
+  }
+  /** Only a control, or an element with a tabindex, on the page can take the focus. */
+  focus() {
+    const can = this.attrs.has('tabindex') || (/^(BUTTON|INPUT|SELECT)$/.test(this.tagName) && !this.attrs.has('disabled'));
+    if (!can || !this.isConnected) return;
+    document.focused = this;
+    this.fire('focusin');
+  }
+  setSelectionRange(from: number, to: number) {
+    this.selectionStart = from;
+    this.selectionEnd = to;
+  }
+  /** One selector step: a tag, .class, [attr], [attr="value"] and :not([attr]). Anything else throws. */
+  is(step: string): boolean {
+    const parts = [...step.matchAll(/^[a-z]\w*|\.[\w-]+|(:not\()?\[([\w-]+)(?:="([^"]*)")?\]\)?/g)];
+    if (parts.map((m) => m[0]).join('') !== step) throw new Error(`the stand-in page does not know the selector ${step}`);
+    return parts.every(([s, not, name, value]) => {
+      if (name) return (value === undefined ? this.attrs.has(name) : this.attrs.get(name) === value) !== !!not;
+      return s[0] === '.' ? this.classList.contains(s.slice(1)) : this.tagName === s.toUpperCase();
+    });
+  }
+  /** `a b`, with commas between. */
+  matches(selector: string): boolean {
+    const hit = (n: El | null, steps: string[]): boolean => {
+      if (!n?.is(steps.at(-1)!)) return false;
+      if (steps.length === 1) return true;
+      for (let p = n.parentElement; p; p = p.parentElement) if (hit(p, steps.slice(0, -1))) return true;
+      return false;
+    };
+    const lists = selector.match(/(?:[^,"]|"[^"]*")+/g) ?? [];
+    return lists.some((l) => hit(this, l.match(/(?:[^\s"]|"[^"]*")+/g) ?? ['']));
+  }
+  closest(selector: string): El | null {
+    return this.matches(selector) ? this : (this.parentElement?.closest(selector) ?? null);
+  }
+  all(): El[] {
+    return this.children.flatMap((c) => [c, ...c.all()]);
+  }
+  querySelectorAll(selector: string): El[] {
+    return this.all().filter((n) => n.matches(selector));
+  }
+  querySelector(selector: string): El | null {
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
+}
+const body = new El('body');
+const document = {
+  body,
+  focused: null as El | null,
+  listeners: [] as [string, Listener][],
+  /** The body when nothing has the focus, also after the element that had it left the page. */
+  get activeElement(): El {
+    return this.focused?.isConnected ? this.focused : body;
+  },
+  addEventListener: (type: string, fn: Listener) => void document.listeners.push([type, fn]),
+  createElement: (tag: string) => new El(tag),
+  createElementNS: (_: string, tag: string) => new El(tag),
+};
+const board = () => body.children[0];
+/** What the client files take from the browser. */
+const PAGE = {
+  document,
+  window: { QueueTimelineLayout: TL, addEventListener: () => undefined },
+  CSS: { escape: (s: string) => s },
+  ResizeObserver: undefined,
+};
+
 const read = (f: string) => readFileSync(join(CLIENT, f), 'utf8');
 const EL = /^function el\([\s\S]*?^\}/m.exec(read('board/core.js'))?.[0] ?? '';
 const NAMES = ['longList', 'longText', 'longFold', 'reasonInWords', 'reasonGroups'];
-const long = () => new Function(`${EL}\n${read('board/longlist.js')}\nreturn { el, ${NAMES.join(', ')} };`)() as any;
+const long = () =>
+  new Function(...Object.keys(PAGE), `${EL}\n${read('board/longlist.js')}\nreturn { el, ${NAMES.join(', ')} };`)(...Object.values(PAGE)) as any;
 
 const NOW = Date.UTC(2026, 11, 23, 12, 0);
 const iso = (ms: number) => new Date(ms).toISOString();
-const buttons = (root: ParentNode = document) => [...root.querySelectorAll('button')].filter((b) => !b.hidden);
-const byText = (text: string, root: ParentNode = document) => buttons(root).find((b) => b.textContent === text) as HTMLButtonElement;
-const rowIds = (root: ParentNode = document) => [...root.querySelectorAll('[data-row]')].map((r) => (r as HTMLElement).dataset.row);
+const buttons = (root: El = body) => [...root.querySelectorAll('button')].filter((b) => !b.hidden);
+const byText = (text: string, root: El = body) => buttons(root).find((b) => b.textContent === text) as El;
+const rowIds = (root: El = body) => [...root.querySelectorAll('[data-row]')].map((r) => (r as El).dataset.row);
 const items = (n: number, p = 'A') => Array.from({ length: n }, (_, i) => ({ id: `${p}-${i + 1}`, title: `Task ${i + 1}` }));
 const later = () => new Promise((r) => setTimeout(r, 0));
 
 beforeEach(() => {
-  document.body.innerHTML = '<main id="board"></main>';
-  (window as any).CSS = { escape: (s: string) => String(s).replace(/["\\]/g, '\\$&') };
+  document.focused = null;
+  document.listeners = [];
+  body.replaceChildren(new El('main'));
 });
 
 describe('longList', () => {
   /** Draws the list as a page redraw does: the old one is thrown away, then the new one is built and put in. */
   const mount = (L: any, over: any = {}) => {
-    const main = document.getElementById('board') as HTMLElement;
+    const main = board();
     main.replaceChildren();
     main.append(
       L.longList({
@@ -72,7 +260,7 @@ describe('longList', () => {
     expect(more.tagName).toBe('BUTTON');
     expect(more.type).toBe('button');
     expect(byText('Show all 35').getAttribute('aria-expanded')).toBe('false');
-    const status = main.querySelector('[role="status"]') as HTMLElement;
+    const status = main.querySelector('[role="status"]') as El;
     more.click();
     expect(rowIds(main)).toHaveLength(20);
     expect(document.activeElement?.textContent).toBe('A-11');
@@ -88,7 +276,7 @@ describe('longList', () => {
     const L = long();
     mount(L, { row: (r: any) => L.el('span', { text: r.id }) });
     byText('Show all 17').click();
-    expect((document.activeElement as HTMLElement).dataset.row).toBe('A-11');
+    expect((document.activeElement as El).dataset.row).toBe('A-11');
   });
 
   it('10 rows or fewer: no button; an empty list: the empty state and no fold', () => {
@@ -134,14 +322,15 @@ describe('longList', () => {
     const L = long();
     mount(L);
     byText('A-2').focus();
-    const other = document.body.appendChild(document.createElement('input'));
+    const other = new El('input');
+    body.append(other);
     other.focus();
     mount(L);
     await later();
     expect(document.activeElement).toBe(other);
 
     byText('A-2').focus();
-    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    body.fire('pointerdown');
     mount(L);
     await later();
     expect(document.activeElement).toBe(document.body);
@@ -173,18 +362,18 @@ describe('longList', () => {
     ];
     expect(mount(L, { rows: undefined, groups: groups(17), search: 'Find' }).querySelector('input')).toBeNull();
     let main = mount(L, { rows: undefined, groups: groups(18), search: 'Find' });
-    const input = main.querySelector('input') as HTMLInputElement;
+    const input = main.querySelector('input') as El;
     expect(input.getAttribute('aria-label')).toBe('Find');
     input.value = 'b-2';
-    input.dispatchEvent(new Event('input'));
+    input.fire('input');
     expect(rowIds(main)).toEqual(['B-2']);
     expect(main.querySelector('input')).toBe(input);
     // Fewer rows now, but the search still hides some: the field must be there to clear it.
     main = mount(L, { rows: undefined, groups: groups(5), search: 'Find' });
-    expect((main.querySelector('input') as HTMLInputElement).value).toBe('b-2');
-    const again = main.querySelector('input') as HTMLInputElement;
+    expect((main.querySelector('input') as El).value).toBe('b-2');
+    const again = main.querySelector('input') as El;
     again.value = 'nothing';
-    again.dispatchEvent(new Event('input'));
+    again.fire('input');
     expect(main.textContent).toContain('No match.');
   });
 });
@@ -192,13 +381,13 @@ describe('longList', () => {
 describe('longText', () => {
   /** A text whose element has this much content in this much room. */
   const mount = (L: any, scroll: number, room: number) => {
-    const main = document.getElementById('board') as HTMLElement;
+    const main = board();
     const box = L.longText({ key: 'r', text: 'A long reason' });
-    const p = box.querySelector('.ll-text') as HTMLElement;
-    Object.defineProperty(p, 'scrollHeight', { value: scroll });
-    Object.defineProperty(p, 'clientHeight', { value: room });
+    const p = box.querySelector('.ll-text') as El;
+    p.scrollHeight = scroll;
+    p.clientHeight = room;
     main.replaceChildren(box);
-    return { p, button: box.querySelector('button') as HTMLButtonElement };
+    return { p, button: box.querySelector('button') as El };
   };
 
   it('a cut text gets a real Show more button with aria-expanded; the choice holds through a redraw', async () => {
@@ -300,11 +489,11 @@ describe('the Timeline', () => {
 
   /** The Timeline tab with the real files; draw() throws the old one away and draws it again. */
   const tab = (display: 'chart' | 'table', data: any, { width = 1000, later: laterPart = {} as any } = {}) => {
-    const main = document.getElementById('board') as HTMLElement;
-    Object.defineProperty(main, 'clientWidth', { value: width, configurable: true });
-    (window as any).QueueTimelineLayout = TL;
+    const main = board();
+    main.clientWidth = width;
     const opened: string[] = [];
     const globals: Record<string, unknown> = {
+      ...PAGE,
       t: { data: { boardTimeline: { on: true } }, view: 'timeline', marked: new Set(), timeline: { data, later: laterPart } },
       main,
       store: { getItem: () => JSON.stringify({ display }), setItem: () => undefined },
@@ -327,7 +516,7 @@ describe('the Timeline', () => {
     };
     return { draw, opened };
   };
-  const cannot = (main: ParentNode) => main.querySelector('.tl-cannot') as HTMLElement;
+  const cannot = (main: El) => main.querySelector('.tl-cannot') as El;
 
   it('Cannot start: one group per reason with its count, id and title per task, and no terminal command', () => {
     const { draw, opened } = tab('chart', payload(seventeen()));
@@ -347,7 +536,7 @@ describe('the Timeline', () => {
     ]);
     expect(box.textContent?.match(/Scope freeze/g)).toHaveLength(1);
     expect(box.textContent).not.toMatch(/ravenseat|unknown|parked/);
-    const row = box.querySelector('[data-row="H-3"] button') as HTMLButtonElement;
+    const row = box.querySelector('[data-row="H-3"] button') as El;
     expect(row.textContent).toBe('H-3 Held 3');
     row.click();
     expect(opened).toEqual(['H-3']);
@@ -373,7 +562,7 @@ describe('the Timeline', () => {
 
   it('the table folds by Running, Planned, Cannot start and Finished; Finished is closed at first and its header stays', () => {
     const main = tab('table', payload(seventeen())).draw();
-    const table = main.querySelector('.ll-table table') as HTMLElement;
+    const table = main.querySelector('.ll-table table') as El;
     const folds = () => [...table.querySelectorAll('.fold-button')].map((b) => [b.textContent, b.getAttribute('aria-expanded')]);
     expect(folds()).toEqual([
       ['Running (1)', 'true'],
@@ -412,7 +601,7 @@ describe('the Timeline', () => {
     expect(buttons(main).filter((b) => b.className === 'fold-button').map((b) => b.textContent)).toEqual([
       'Running (1)', 'Planned (12)', 'Cannot start (17)', 'Finished (3)', 'Notes',
     ]);
-    const row = main.querySelector('[data-row="P-1"]') as HTMLElement;
+    const row = main.querySelector('[data-row="P-1"]') as El;
     expect(row.querySelector('button')?.textContent).toBe('P-1 Title of P-1');
     expect(row.querySelector('.ll-meta')?.textContent).toMatch(/^in about 1 h/);
   });
