@@ -8,13 +8,14 @@
 // owner's: refused from a track worktree. The fake keys are joined from random characters at run time, so no key-shaped
 // text is in this file.
 // =============================================================
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { project } from './redteam/project';
+import { project, SCRIPTS } from './redteam/project';
 
 function fakeKey() {
   const abc = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
@@ -129,5 +130,15 @@ describe('ravenseat secrets scan', () => {
     expect(p.run('secrets', 'ignore', '0123456789abcdef').code).toBe(1);
     expect(p.read('secret-scan.json')).toBe('');
     p.noKey(r.out);
+  }, 60_000);
+
+  it('is refused from a linked worktree with a detached HEAD too, where no branch name says track', () => {
+    const p = scanProject();
+    const tree = path.join(p.folder, 'wt-detached');
+    p.g(['worktree', 'add', '-q', '--detach', tree]);
+    const r = spawnSync(process.execPath, [path.join(SCRIPTS, 'queue.mjs'), 'secrets', 'ignore', '0123456789abcdef'], { cwd: tree, env: p.env, encoding: 'utf8', windowsHide: true });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/track worktree/);
+    expect(p.read('secret-scan-ignore.json')).toBe('');
   }, 60_000);
 });

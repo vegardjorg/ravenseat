@@ -161,6 +161,21 @@ describe('the number of tracks a plugin gave', () => {
     expect(chosen(off)).toEqual([]);
   });
 
+  it('is dropped when the user changes the limit while the plugin answers', async () => {
+    const p = project();
+    const q = queue();
+    const answers = await PD.askAll(q, { config: { hooks: p.hooks, pluginDecides: { slots: 'mine' } }, root: p.root, folder: p.folder, env: {}, run: () => Promise.resolve({ exit: 0, timedOut: false, durationSec: 1, tail: [], refused: null, stdout: '{"slots":4}', stderr: '' }) });
+    q.limits.maxConcurrent = 1;
+    expect(PD.store(q, answers, NOW)).toEqual(["The plugin mine gave 4 tracks for your earlier limit of 2. Your limit is 1 now, so that one is used."]);
+    expect(q).not.toHaveProperty('plugin_decisions');
+    expect(chosen(q)).toEqual(['A']);
+    q.limits.maxConcurrent = 2;
+    expect(PD.store(q, answers, NOW)).toEqual(['Number of tracks from the plugin mine: 4 (your limit is 2).']);
+    expect(chosen(q)).toHaveLength(4);
+    // doctor's advice is about the limit the user set, not the plugin's number.
+    expect(PD.userLimit(q)).toBe(2);
+  });
+
   it('never moves the review limit: with maxReview unset it is the limit the user set, also in the forecast', () => {
     const review = (id: string) => task(id, { status: 'review', started: '2026-12-23T11:59:00.000Z' });
     // Deliveries take no slot here, so only the review limit can hold a start.

@@ -493,6 +493,8 @@ export function cmdStart() {
           `${id} cannot be started: file ${u.path} is uncommitted in the main tree (another session is working in it). Wait, ask the session ` +
             'to commit or register itself (ravenseat external add), or start --force on the owner\'s word.',
         );
+      const shared = PD.sharedFileHolds(queue, o);
+      if (shared.length) die(`${id} cannot be started: it ${shared.join('; ')}. Wait, or start --force on the owner's word.`);
       const loadLine = loadSlotsLine(queue, load);
       die(
         `${id} is not among those that can start now (the limits for concurrent, D+ or domain are reached). See \`next\`.` +
@@ -769,9 +771,12 @@ export async function cmdFill() {
         } else {
           const loadLine = o.status === 'waiting' ? loadSlotsLine(queue, load) : null;
           const blocks = o.status === 'waiting' ? L.blockers(o, queue.tasks, queue.resolved) : [];
+          const shared = o.status === 'waiting' && !blocks.length ? PD.sharedFileHolds(queue, o) : [];
           const why = blocks.length
             ? `: ${blocks.join('; ')}`
-            : o.status === 'waiting'
+            : shared.length
+              ? `: it ${shared.join('; ')}`
+              : o.status === 'waiting'
               ? ': nothing blocks it directly, but other tasks rank ahead of it for the free slots, or a limit is full'
               : '';
           die(

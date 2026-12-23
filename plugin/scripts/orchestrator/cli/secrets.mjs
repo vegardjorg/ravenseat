@@ -27,7 +27,7 @@
 //        out of the open count.
 // doctor's row keyscan (doctorKeyScan) reads the last result only and never scans (the tracked scan took 1.3 to 1.7 s
 // on Ravenseat's own 1105 files, most of a 2 s budget, and grows with the repo).
-// Refused from a track worktree; the push guard denies `secrets` to queue agents (not in AGENT_QUEUE_COMMANDS).
+// Refused from a track worktree (any linked worktree, also one with a detached HEAD); the push guard denies `secrets` to queue agents (not in AGENT_QUEUE_COMMANDS).
 //
 // Used by: queue.mjs, cli/doctor.mjs (doctorKeyScan). Tested in: __tests__/secretsCleanCli.test.ts,
 // __tests__/secretsScanCli.test.ts.
