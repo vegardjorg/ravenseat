@@ -256,7 +256,11 @@ The Queue workspace has these tabs:
   Read the code, Update and Remove. **Catalog** has the samples that ship with Ravenseat. **Add from link** reads the
   description of a plugin, asks in one dialog (source, commit, events, environment names, powers), and fetches the code
   only after a yes. **Create your own** makes the folder and a text for Claude. The board never edits a plugin's code. The
-  old link `#hooks` opens this tab. Off in demo mode, and with `features.plugins` (see [Modules](#modules)).
+  old link `#hooks` opens this tab. A plugin can bring **a page of its own**: tick it under Installed to put it in the
+  menu after the built-in tabs, and move it with Left and Right (kept in this browser). It shows only while the plugin
+  is on; if it cannot be shown, its row says why. The page is drawn in a sandboxed frame that is served without the board
+  key: it cannot reach the key, the board's storage or an owner action, and can load no file or address. It gets tasks,
+  focus and figures by asking the board, read only (see [A page of your own](#a-page-of-your-own)). Off in demo mode, and with `features.plugins` (see [Modules](#modules)).
 - **Cloud:** tasks that can run in a cloud session, and the cloud sessions (off by default, see [Modules](#modules)).
 - **Statistics:** first a row of five numbers: **Cost per merged change** (the last 14 days, with this week against the week before;
   the estimate-based cost per content minute is its detail, see
@@ -804,6 +808,47 @@ days it is left out. A file that cannot be read is left out and the rest are sho
 `"projectsGlance": { "enabled": false }` in `queue.config.json` turns it off for this project: no file is written, its
 own file is removed at the next pulse, and the board has no list.
 
+## A page of your own
+
+A [Ravenseat plugin](queue/plugins.md) can bring up to ten pages. In its `ravenseat-plugin.json`:
+
+```json
+"needs": ["pages"],
+"board": { "pages": [{ "name": "week", "title": "My week", "file": "week.html" }] }
+```
+
+`file` is one HTML file in the plugin's folder, at most 1 MB, with its script and style in it: the page can load no other
+file or address, only `data:` pictures and fonts. It has no storage of its own. It asks the board for data with a message and gets a copy back:
+
+```html
+<p id="open"></p>
+<script>
+  addEventListener('message', (e) => {
+    if (e.data.ravenseat === 1) document.getElementById('open').textContent = `${e.data.data.openTasks} open tasks`;
+  });
+  parent.postMessage({ get: 'figures', id: 1 }, '*');
+</script>
+```
+
+| `get` | `data` in the answer |
+|---|---|
+| `tasks` | the cards on the board: `id`, `title`, `status`, `column`, `project`, `feature`, `class`, `ready` |
+| `focus` | the steps in focus: `title`, `now`, `waiting`, `ready`, `minutesLeft` |
+| `figures` | how many cards each column has, `openTasks` and `waitingOnYou` |
+
+The columns, in `column` and as the names in `figures`, are `queue`, `proposed`, `batch`, `inProgress`, `review` and `built`.
+
+The answer repeats `get` and `id`. Before the board has read the queue, `data` is `null`. Ask again when you want newer
+data, but not in a loop: each `get` is answered at most about three times a second. Of the questions that come in between, only the
+newest gets an answer. Any other message is ignored, and noted once in the browser's console.
+
+The sandbox keeps the page from the board key, the board's storage and every owner action. It does not make the page honest or
+quick: it can show what it likes inside its frame (the board writes the plugin's name above it), and it can be slow. **It can
+also send what it reads, such as task titles, to another machine:** the board asks the browser to block direct connections (WebRTC),
+but Chrome did not follow that rule when we tried it (December 2026). In its frame it cannot move on to another site; opened by its own address in a
+tab it can, but there it gets no data from the board. The plugin's own script still runs with your rights, so turn on only plugins you trust. An open page has its own address,
+`#view=page&page=<plugin>/<name>`, which opens only a page you have put in the menu.
+
 ## Empty queue
 
 When the queue has no task that is not done or cancelled, Flat and Project lanes show a first-run card instead of
@@ -992,7 +1037,7 @@ serves only the files in its allow list (`STATIC`), all with the same strict Con
   toggletips, see below), `api.js` (key, API calls, fetching, the warning dialog), `lazyParts.js` (a view in parts), `longlist.js` (above),
   `cards.js` (filters, search, the card), `draw.js` (the columns, the chain, the strip), `views.js` (Focus wiring,
   grouping, saved views), `menus.js` (help, project lanes, the Filter menu), `statistics.js`, `statsPrint.js` (Print report), `settings.js` (the
-  gear), `projectsGlance.js` (the Other projects list), `clients.js` (Settings > Other clients and the client choice on a task), `advReview.js` (the adversarial review: its section in Settings, the counter at the top and the last results under Checks), `securityAudit.js` (the last security audit on the Checks tab), `hooks.js` with `plugins.css` (the Plugins tab), `pluginPanels.js` (the panels of plugins in Statistics and on top of Flat), `question.js` (the one renderer for owner questions and answer buttons), `decide.js` (the Decisions tab and the "Waiting on you" button), `checks.js` (the Checks tab), `panel.js` (the detail panel), `edit.js` (cancel, decline, edit, markdown),
+  gear), `projectsGlance.js` (the Other projects list), `clients.js` (Settings > Other clients and the client choice on a task), `advReview.js` (the adversarial review: its section in Settings, the counter at the top and the last results under Checks), `securityAudit.js` (the last security audit on the Checks tab), `hooks.js` with `plugins.css` (the Plugins tab), `pluginPanels.js` (the panels of plugins in Statistics and on top of Flat), `pluginPages.js` (the plugins' own pages: menu, frame and message channel), `question.js` (the one renderer for owner questions and answer buttons), `decide.js` (the Decisions tab and the "Waiting on you" button), `checks.js` (the Checks tab), `panel.js` (the detail panel), `edit.js` (cancel, decline, edit, markdown),
   `select.js` (multi-select and the selection bar), `bulk.js` (bulk dialog and undo), `interact.js` (writing, drag, keyboard), `top.js`
   (theme, gear sections, modules, view tabs), `cloud.js` (the Cloud view), `timeline.js` (the Timeline tab), `timelinemove.js` (the Timeline's drag for order), `route.js` (deep links and the count in the
   tab title), `keys.js` (the shortcuts and the `?` overview), `palette.js` (the Ctrl+K palette), `search.js` (the structured search's suggestions and hint) and `start.js` (update banner, logo and

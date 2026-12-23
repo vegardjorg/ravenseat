@@ -254,6 +254,7 @@ function applyFeatures() {
   $('room-plans').hidden = !featureOn('plans');
   $('show-plugins').hidden = !featureOn('plugins');
   if (t.view === 'plugins' && !featureOn('plugins')) setView(t.decide?.queueView ?? 'flat');
+  pluginPagesState();
   // Plans redraws only when the switches themselves changed (not on every poll).
   const key = JSON.stringify(t.data?.features ?? null);
   if (key !== t.featuresKey) {
@@ -504,7 +505,7 @@ function setView(v) {
   }
   // The plan shows areas and projects, and Checks has no cards: the Filter menu (with the quick and saved filters,
   // QA-1d) is closed.
-  if (v === 'checks' || v === 'plugins' || v === 'plan') closeFilter(false);
+  if (['checks', 'plugins', 'page', 'plan'].includes(v)) closeFilter(false);
   // The view stands in the address (J2, board/route.js).
   if (typeof syncRoute === 'function') syncRoute();
 }

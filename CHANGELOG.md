@@ -70,6 +70,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - See what waits on you in your other projects on this machine, and since when: **Other projects** in the board's Settings, and `ravenseat projects --others`.
 - A plugin can show its own panel (a number, a list, a small table or a simple chart) in Statistics or on top of Flat; you pick the place and the order on the Plugins tab.
 - The plugin `page-shots` takes before and after pictures of the pages you name when a task changed UI files. It is off until you turn it on.
+- A plugin can have its own page on the board, with a place in the menu that you turn on and move on the Plugins tab. The page reads tasks, focus and figures in a sandboxed frame that never gets the board key.
 
 ## 0.34.0 (2026-12-22)
 
