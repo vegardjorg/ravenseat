@@ -314,9 +314,12 @@ parallel and a 5-minute subagent cache. The changes went in together, so how muc
 - Prompt cache expiry while waiting was about 23% of the spend in the first measured day (29 to 30 September, with a
   5-minute subagent cache). So there are no sleep or polling loops. With the loops gone, most agents never wait past
   5 minutes, and a 5-minute write costs 1.25x the input price against 2x for 1 hour. So setup gives subagents a
-  5-minute cache (`subagentPromptCacheTtl`). Earlier versions wrote 1 hour, and an existing install keeps the value it
-  has: setup and `/ravenseat:tune` never change one that is set. To switch, set it to `5m` in the settings file that
-  has it. If your agents often wait longer than 5 minutes, 1 hour can be cheaper; `ravenseat cost` shows your own mix.
+  5-minute cache (`subagentPromptCacheTtl`). Earlier versions wrote 1 hour, and a value in the project's
+  `.claude/settings.json` stays: setup never changes it. Setup does not look in your user settings
+  (`~/.claude/settings.json`): with a value only there, `setup --settings` and an upgrade still add `5m` to the
+  project, whose value wins. To keep 1 hour in a project, set `1h` in its own settings file. `/ravenseat:tune` reads
+  both places and offers `5m` only when neither has a value. To switch, set it to `5m` in the settings file that has it.
+  If your agents often wait longer than 5 minutes, 1 hour can be cheaper; `ravenseat cost` shows your own mix.
 - How long the cache lasts depends on the account: 1 hour for the main session on a subscription, 5 minutes with an API
   key, and for subagents what `subagentPromptCacheTtl` says.
 - A fix round continues the agent that delivered within `fixRound.continueWithinMin` (60 minutes), so it reads the fix
