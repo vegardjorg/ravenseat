@@ -84,7 +84,8 @@ ASK one question, and write only what the user says yes to:
   the same as `baseBranch`, say once that every batch push then goes straight to production; their call.
 - Only when doctor says `no CI config found` and the project is on GitHub: "Want a small GitHub Actions workflow that
   runs your `gates.quick` on every push and pull request? (`.github/workflows/ravenseat-gates.yml`; you add your runtime setup
-  step, for example setup-node and npm ci.)" On yes, run `ravenseat setup --ci`. It never overwrites an existing workflow. For
+  step, for example setup-node and npm ci.)" On yes, run `ravenseat setup --ci`. It never overwrites an existing workflow. It
+  also writes `ravenseat-full.yml` (`gates.full` on `batch/` branches, for the CI proof); `push.ciProof` stays off until the user turns it on. For
   other hosts, point to the README section "Safety baseline" instead of writing anything.
 - When checks are missing, say that `/ravenseat:kickstart` takes them one step at a time, whenever the user wants. Do not run it
   as part of setup unless they ask.
@@ -210,7 +211,7 @@ git commit -m "chore: set up the Ravenseat work queue" -- queue.config.json docs
 ```
 
 Add `CLAUDE.md` and `.claude/settings.json` to both lists when step 1 changed them (never the `local` files), and
-`.github/workflows/ravenseat-gates.yml` when `ravenseat setup --ci` wrote it. Do not push unless the user asks.
+`.github/workflows/ravenseat-gates.yml` and `ravenseat-full.yml` when `ravenseat setup --ci` wrote them. Do not push unless the user asks.
 
 ## 6. Record the setup
 
