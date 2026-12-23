@@ -278,6 +278,148 @@ describe('the package', () => {
     expect(text).toContain('const a = 1;');
   });
 
+  // The other secrets a line can hold beside a value that is set aside; put together at run time, as KEY.
+  const JWT = [{ alg: 'HS256' }, { sub: 'demo-user' }, 'made-up signature'].map((x) => Buffer.from(typeof x === 'string' ? x : JSON.stringify(x)).toString('base64url')).join('.');
+  const PW = ['Zq7', 'vN2', 'kLp9'].join('');
+  const uri = (password: string) => ['postgres:', '', `app:${password}@db.internal/x`].join('/');
+  /** Only gitleaks knows this form; the built-in rules see nothing in it. */
+  const OTHER = ['shp', 'at_', '0123456789abcdef'.repeat(2)].join('');
+  const LEFT_OUT = '[left out: this line holds a value set aside as a false alarm]';
+  const setAside = (w: any, value: string) => RS.addIgnore(w.folder, RS.hashOf(value, RS.ensureSalt(w.folder)));
+  const packed = (w: any) => {
+    expect(AR.start(w.deps, { by: 'command', agents: ['codex'] })).toMatchObject({ ok: true });
+    return fs.readFileSync(path.join(w.folder, 'adv-review', w.state().running.id, 'package-1.md'), 'utf8');
+  };
+
+  it.each([
+    ['added', (l: string) => hunk(`+${l}\n const a = 1;`), `+${LEFT_OUT}`],
+    ['removed', (l: string) => hunk(`-${l}\n const a = 1;`), `-${LEFT_OUT}`],
+    ['context', (l: string) => hunk(` ${l}\n+const a = 1;`), ` ${LEFT_OUT}`],
+    ['the heading of a hunk', (l: string) => hunk('+const a = 1;', ` ${l}`), `@@ -7,2 +7,2 @@ ${LEFT_OUT}`],
+  ])('a line with a value set aside never goes out, whatever stands beside it: %s', (_n, make, left) => {
+    for (const [known, beside] of [[JWT, uri(PW)], [KEY, OTHER]]) {
+      const w = due();
+      setAside(w, known);
+      w.diff = make(`const k = ['${known}', '${beside}'];`);
+      const text = packed(w);
+      expect(text).not.toContain(beside);
+      expect(text).not.toContain(known);
+      expect(text.split('\n')).toContain(left);
+      expect(text).toContain('const a = 1;');
+    }
+  });
+
+  it('two addresses with a password on one line: the one set aside takes the whole line with it, the other one alone stops', () => {
+    const w = due();
+    const first = `${PW}A1`;
+    setAside(w, first);
+    w.diff = hunk(`+const k = ['${uri(first)}', '${uri(PW)}'];\n const a = 1;`);
+    const text = packed(w);
+    expect(text).not.toContain(PW);
+    expect(text).toContain(`+${LEFT_OUT}`);
+    const x = due();
+    setAside(x, first);
+    x.diff = hunk(`+const k = '${uri(first)}';\n+const m = '${uri(PW)}';`);
+    expect(AR.start(x.deps, { by: 'command', agents: ['codex'] })).toMatchObject({ ok: false, reason: expect.stringMatching(/src\/a\.ts:8 \(uri-credentials/) });
+    expect(fs.existsSync(path.join(x.folder, 'adv-review'))).toBe(false);
+  });
+
+  it('a hit only gitleaks finds: beside a value set aside the line is left out, on a line of its own it stops the start', () => {
+    const lines = [`const k = ['${JWT}', '${OTHER}'];`, `const m = '${OTHER}';`];
+    const start = (at: number) => {
+      const w = due();
+      setAside(w, JWT);
+      w.diff = hunk(`+${lines[at - 1]}\n const a = 1;`);
+      w.scan = { hits: [{ file: 'src/a.ts', line: at, rule: 'shopify-access-token', commit: 'c2' }] };
+      const git = w.deps.git;
+      w.deps.git = (args: string[]) => (args[0] === 'show' ? `${lines.join('\n')}\n` : git(args));
+      return w;
+    };
+    const text = packed(start(1));
+    expect(text).not.toContain(OTHER);
+    expect(text).toContain(`+${LEFT_OUT}`);
+    const alone = start(2);
+    expect(AR.start(alone.deps, { by: 'command', agents: ['codex'] })).toMatchObject({ ok: false, reason: expect.stringMatching(/src\/a\.ts:2 \(shopify-access-token\)/) });
+    expect(fs.existsSync(path.join(alone.folder, 'adv-review'))).toBe(false);
+  });
+
+  it('a private key set aside takes its whole block with it, also where it ends in a later hunk', () => {
+    const [begin, end] = ['BEGIN', 'END'].map((x) => ['-----', x, ' PRIVATE', ' KEY-----'].join(''));
+    const w = due();
+    setAside(w, `private-key\nbody-one`);
+    w.diff = `${hunk(`+${begin}\n+body-one\n+body-two`)}@@ -40,2 +40,3 @@\n+body-three\n+${end}\n+body-four\n@@ -60 +61 @@\n+const a = 1;\n`;
+    const text = packed(w);
+    expect(text).not.toMatch(/body-|PRIVATE/);
+    expect(text).toContain('+const a = 1;');
+  });
+
+  it('a file name with a value set aside is left out of the list of what did not fit', () => {
+    const w = due();
+    setAside(w, KEY);
+    w.diff = fileDiff(`src/${KEY}.ts`, 'y'.repeat(200_000)) + fileDiff('src/a.ts');
+    const text = packed(w);
+    expect(text).not.toContain(KEY);
+    expect(text).toContain(`- ${LEFT_OUT}`);
+    expect(JSON.stringify(w.state())).not.toContain(KEY);
+  });
+
+  it('the known false alarms are looked up with one read per commit and file, within one time limit, and a read that fails stops the start', () => {
+    const w = due();
+    setAside(w, KEY);
+    w.scan = { hits: [1, 2, 3].flatMap((n) => ['c2', 'c3'].map((commit) => ({ file: 'src/a.ts', line: n, rule: 'github-token', commit }))) };
+    const git = w.deps.git;
+    const shown: any[] = [];
+    let ms = 0;
+    let ignoreReads = 0;
+    const readFile = fs.readFileSync;
+    w.deps.git = (args: string[], o: any) => {
+      if (args[0] !== 'show') return git(args);
+      shown.push([args[1], o?.timeoutMs]);
+      w.clock += ms;
+      return `const k = '${KEY}';\n`.repeat(3);
+    };
+    const nodeFs = require('node:fs');
+    nodeFs.readFileSync = (f: any, ...rest: any[]) => {
+      if (String(f).endsWith(RS.IGNORE_FILE)) ignoreReads += 1;
+      return readFile(f, ...(rest as [any]));
+    };
+    try {
+      expect(AR.start(w.deps, { by: 'command', agents: ['codex'] })).toMatchObject({ ok: true });
+    } finally {
+      nodeFs.readFileSync = readFile;
+    }
+    expect(shown.map((x) => x[0])).toEqual(['c2:src/a.ts', 'c3:src/a.ts']);
+    for (const [, limit] of shown) expect(limit).toBeGreaterThan(0);
+    expect(ignoreReads).toBe(1);
+
+    // The first read takes all the time: the next commit is not read, and its hits stop the start.
+    const slow = due();
+    setAside(slow, KEY);
+    slow.scan = w.scan;
+    ms = 60_000;
+    shown.length = 0;
+    slow.deps.git = (args: string[], o: any) => {
+      if (args[0] !== 'show') return git(args);
+      shown.push(args[1]);
+      slow.clock += ms;
+      return o?.timeoutMs < ms ? null : '';
+    };
+    const r = AR.start(slow.deps, { by: 'command', agents: ['codex'] });
+    expect(r).toMatchObject({ ok: false, reason: expect.stringMatching(/src\/a\.ts:1 \(github-token\).*could not be read in time/) });
+    expect(shown).toEqual(['c2:src/a.ts']);
+    expect(fs.existsSync(path.join(slow.folder, 'adv-review'))).toBe(false);
+  });
+
+  it('privatePaths match whatever the case on Windows and macOS, and as written on Linux', () => {
+    const diff = fileDiff('vault/Plan.md', 'private plan text') + fileDiff('src/a.ts');
+    const parts = (platform: string) => AR.rangeParts(diff, { config: { privatePaths: ['Vault/'] }, platform });
+    for (const p of ['win32', 'darwin']) {
+      expect(parts(p), p).toMatchObject({ hidden: 1 });
+      expect(JSON.stringify(parts(p)), p).not.toContain('private plan text');
+    }
+    expect(parts('linux')).toMatchObject({ hidden: 0 });
+  });
+
   it('a redaction that did not finish, or a private path that cannot be read, writes no folder', () => {
     for (const change of [{ forStore: () => ({ text: '', withheld: true }) }, { config: { privatePaths: ['vault/*'] } }]) {
       const w = due();
@@ -328,6 +470,22 @@ describe('acceptance 3: two answers give one wake-up with one list', () => {
     expect(w.pulse()).toMatchObject({ items: [], lines: [] });
   });
 
+  it('a join whose list cannot be written logs its findings once, however often it is tried', async () => {
+    const w = due({ enabled: true, everyCommits: 3, agents: ['codex'] });
+    w.deps.logged = () => w.rows;
+    w.pulse();
+    // Two rows that are the same in every field are two findings, and stay two.
+    await w.run('AR-1', 'codex', `${row()}\n${row()}\n${row({ file: 'src/b.ts' })}`);
+    const list = path.join(w.folder, 'adv-review', 'AR-1-list.md');
+    fs.mkdirSync(list); // a folder in its place: the write fails
+    for (let i = 0; i < 3; i += 1) expect(w.pulse().lines.join('\n')).toMatch(/left out of this pulse/);
+    expect(w.rows).toHaveLength(3);
+    fs.rmdirSync(list);
+    expect(w.pulse().items[0]).toMatch(/^XREVIEW IN AR-1/);
+    expect(w.rows).toHaveLength(3);
+    expect(listOf(w)).toMatch(/codex \(F-3\)/);
+  });
+
   it('the item stays until it was printed', async () => {
     const w = due({ enabled: true, everyCommits: 3, agents: ['codex'] });
     w.pulse();
@@ -340,13 +498,19 @@ describe('acceptance 3: two answers give one wake-up with one list', () => {
   it("holds Claude's own hand-back while a waiter brings the list, and lets it through without one", async () => {
     const w = due();
     w.pulse();
-    const ask = (mission: string) => AR.holdHandBack({ folder: w.folder, mission, now: w.clock });
+    const ask = (mission: string, type: string | undefined = 'ravenseat:reviewer-challenger') => AR.holdHandBack({ folder: w.folder, mission, typeOf: () => type, now: w.clock });
     const mine = 'Read C:/q/adv-review/AR-1/assignment-claude.md and follow it. Adversarial review AR-1 of main, read-only.';
     expect(ask(mine)).toBeNull();
     fs.writeFileSync(path.join(w.folder, 'wait-heartbeat.json'), JSON.stringify({ pid: 1, beatAt: new Date(w.clock).toISOString() }));
     expect(ask(mine)).toMatch(/AR-1/);
     expect(ask('Adversarial review AR-9 of main')).toBeNull();
     expect(ask('You are track A-1.')).toBeNull();
+    // Another agent: one whose mission quotes the line, one of another type, one the time log does not know.
+    expect(ask(`You are track A-1. Its first message was "${mine}" and nothing else.`)).toBeNull();
+    expect(ask(mine, 'ravenseat:track')).toBeNull();
+    expect(AR.holdHandBack({ folder: w.folder, mission: mine, typeOf: () => undefined, now: w.clock })).toBeNull();
+    // Text around the line, as a session can put before it, does not hide it.
+    expect(ask(`<system-reminder>\nnote\n</system-reminder>\n${mine}\n`)).toMatch(/AR-1/);
     await w.run('AR-1', 'codex', 'NONE');
     w.claude = { text: 'NONE' };
     w.pulse();
@@ -365,13 +529,17 @@ describe('acceptance 3: two answers give one wake-up with one list', () => {
       J({ type: 'user', message: { role: 'user', content: 'Read C:/q/assignment-claude.md and follow it. Adversarial review AR-1 of main, read-only.' } }),
       J({ type: 'assistant', message: { id: 'm1', content: [{ type: 'text', text: 'NONE' }] } }),
     ].join('\n'));
+    let type = 'ravenseat:reviewer-challenger';
     const send = () => RJ.onMessage({
       prompt: '<agent-message from="r1">\n[Subagent hand-back] The text below is the final report of the agent.\n\nNONE\n</agent-message>',
-      transcript: main, folder: w.folder, queue: () => ({ tasks: [] }), rows: () => [],
+      transcript: main, folder: w.folder, queue: () => ({ tasks: [] }), rows: () => [{ agent_id: 'other', agent_type: 'track' }, { agent_id: 'r1' }, { agent_id: 'r1', agent_type: type }],
     });
     expect(send()).toEqual({ action: 'none' });
     fs.writeFileSync(path.join(w.folder, 'wait-heartbeat.json'), J({ pid: 1, beatAt: new Date().toISOString() }));
     expect(send()).toMatchObject({ action: 'hold', reason: expect.stringMatching(/AR-1/) });
+    type = 'track';
+    expect(send()).toEqual({ action: 'none' });
+    type = 'ravenseat:reviewer-challenger';
     fs.writeFileSync(path.join(w.folder, 'adv-review.json'), '{ half');
     expect(send()).toEqual({ action: 'none' });
   });

@@ -15,7 +15,8 @@
 //
 // WHAT IS SENT: one package per part, <dataFolder>/adv-review/<id>/package-<n>.md, the same files for every agent: the
 // diff without privatePaths, redacted (lib/storeText.js). A hit in the push check on the range or on any line that is sent
-// (sentHits: added, removed, context, merge-made), or a check that did not finish, stops the start. An agent that is not
+// (checkSent: added, removed, context, merge-made), or a check that did not finish, stops the start. A line with a value
+// set aside as a false alarm is replaced by a fixed text (LEFT_OUT), whatever else it holds. An agent that is not
 // chosen, or whose adapter says it is not ready, gets nothing. The answers are kept outside that folder, so no agent is
 // pointed at another's answer. An answer is data: it is only listed.
 //
@@ -25,10 +26,10 @@
 // The reviewed commit moves only when an agent has answered. When none did, the count stands and the next try waits for
 // RETRY_COMMITS more commits, or the command.
 //
-// Everything outside is passed in as `d`: { folder, config, base, cli, now(), git(args) -> text or null,
+// Everything outside is passed in as `d`: { folder, config, base, cli, now(), git(args, { timeoutMs }) -> text or null,
 // scan(from, to), launch(id, agent), sessionAnswer({ id, from, late }) -> { text } or null, alive({ pid, started }),
-// append(input) -> the finding row, show: false when nobody reads this tick's lines (it then claims no start line),
-// forStore (lib/storeText.js when left out) }; for runAgent also resolve(bin, script) (findProgram) and
+// append(input) -> the finding row, logged(sinceMs) -> the rows in the finding log since then, show: false when nobody
+// reads this tick's lines (it then claims no start line), forStore (lib/storeText.js when left out) }; for runAgent also resolve(bin, script) (findProgram) and
 // exec(command, args, o).
 //
 // Used by: cli/advReview.mjs, lib/reportJoin.js (holdHandBack). Tested in: lib/__tests__/advReview.test.ts.
@@ -55,6 +56,10 @@ const PREPARE_MIN = 10;
 const MAX_PARTS = 3;
 /** A start line that was taken and never marked as printed comes again after this. */
 const SHOW_MS = 2 * 60_000;
+/** All the time the reads of the lines behind the push check's hits may take (openHits). */
+const READ_MS = 5_000;
+/** What stands in the package for a line that holds a value set aside as a false alarm. */
+const LEFT_OUT = '[left out: this line holds a value set aside as a false alarm]';
 /** The reviews whose files are kept. */
 const KEEP = 5;
 const LOCK_WAIT_MS = 2_000;
@@ -180,14 +185,25 @@ function folderGroups(files, max, depth = 0) {
 }
 
 /**
+ * Is a file of the diff under privatePaths (lib/privatePaths.js matching). Without case on Windows and macOS, as the read
+ * guard there: git may have `vault/x.md` for the entry `Vault/`.
+ */
+function privateTest(config, platform) {
+  const PP = require('./privatePaths.js');
+  const fold = require('./pathKey.js').folds(platform) ? (s) => s.toLowerCase() : (s) => s;
+  const folded = { privatePaths: PP.entries(config).map((e) => fold(e.path)) };
+  return (file) => PP.matching(fold(file), folded) !== null;
+}
+
+/**
  * The diff in at most maxParts parts of at most `max` bytes, split by folder (lib/xreview.js splitDiff reads it).
  * @returns {{ parts: { files: string[], text: string }[], left: string[], hidden: number }}
  *   left: what is not in any part, named. hidden: the files under privatePaths, counted only.
  */
-function rangeParts(diff, { config = {}, max = XR.DIFF_MAX_BYTES, maxParts = MAX_PARTS } = {}) {
-  const PP = require('./privatePaths.js');
+function rangeParts(diff, { config = {}, max = XR.DIFF_MAX_BYTES, maxParts = MAX_PARTS, platform = process.platform } = {}) {
+  const isPrivate = privateTest(config, platform);
   const all = XR.splitDiff(diff);
-  const open = all.filter((p) => !p.paths.some((f) => PP.matching(f, config)));
+  const open = all.filter((p) => !p.paths.some(isPrivate));
   const files = open.map((p) => ({ path: p.paths[1], text: p.text, bytes: Buffer.byteLength(p.text) + 1 }));
   const left = files.filter((f) => f.bytes > max).map((f) => `${f.path} (too large)`);
   const fit = files.filter((f) => f.bytes <= max);
@@ -256,7 +272,10 @@ function assignmentText({ id, base, from, to, files }) {
 const messageFor = (d, id, agent) =>
   `Read ${path.join(dirOf(d.folder), id, `assignment-${agent}.md`)} and follow it. Adversarial review ${id} of ${d.base}, read-only.`;
 
-/** Every line of one file's diff as it is sent, without its sign, with its line number (a removed one: the old number). */
+/**
+ * Every line of one file's diff as it is sent: { raw, line, lead, text }. `text` is the line of the file, `lead` what
+ * stands before it in the diff (its sign, or a hunk's numbers: `head`), `line` its number (a removed one: the old number).
+ */
 function sentLines(text) {
   const out = [];
   let before = 0;
@@ -264,27 +283,52 @@ function sentLines(text) {
   for (const raw of text.split('\n')) {
     const l = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
     // In a hunk every line has a sign, so this is always a heading; what follows the second @@ is a line of the file.
-    const h = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(l);
+    const h = /^(@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@)(.*)$/.exec(l);
     if (h) {
-      before = Number(h[1]);
-      after = Number(h[2]);
-      out.push({ line: after, text: h[3] });
+      before = Number(h[2]);
+      after = Number(h[3]);
+      out.push({ raw, line: after, lead: `${h[1]} `, text: h[4], head: true });
     } else if (after + before > 0 && /^[-+ ]/.test(l)) {
-      out.push({ line: l[0] === '-' ? before : after, text: l.slice(1) });
+      out.push({ raw, line: l[0] === '-' ? before : after, lead: l[0], text: l.slice(1) });
       if (l[0] !== '+') before += 1;
       if (l[0] !== '-') after += 1;
-    } else out.push({ line: after, text: l });
+    } else out.push({ raw, line: after, lead: '', text: l });
   }
   return out;
 }
 
+/** The values set aside as false alarms (`ravenseat secrets ignore`), as { hashOf, has }. The file is read once per start. */
+function asideOf(folder) {
+  const RS = require('./repoSecretScan.js');
+  let known = null;
+  const read = () => {
+    if (known) return known;
+    const { salt, ignored } = RS.readIgnore(folder);
+    return (known = { salt: salt ?? RS.ensureSalt(folder), hashes: new Set(ignored.map((x) => x.hash)) });
+  };
+  return { hashOf: (value) => RS.hashOf(value, read().salt), has: (hash) => read().hashes.has(hash) };
+}
+
 /**
- * The secrets on the lines that are sent: added, removed, context, merge-made and the names left out for size. The push
- * check (d.scan) reads only the added lines of commits that are no merge. The rules are its own, with the path; a test
- * fake (secretScan.testPrefix) and a value set aside as a false alarm (`ravenseat secrets ignore`) are no hits.
- * @returns {{ file: string, line: number, rule: string, hash: string }[]} never the value
+ * Where the private key that begins on line `i` can no longer be: after the hunk it ends in, or the hunk it begins in when
+ * no end is there. With its first line gone the redaction does not know the rest as a key.
  */
-function sentHits(d, { parts, left }) {
+function keyBlockEnd(lines, i) {
+  let n = Math.max(i, lines.findIndex((x, at) => at >= i && /-----END [A-Z0-9 ]*PRIVATE KEY/.test(x.text))) + 1;
+  while (n < lines.length && !lines[n].head) n += 1;
+  return n;
+}
+
+/**
+ * The secret check of the lines that are sent: added, removed, context, merge-made and the names left out for size. The
+ * push check (d.scan) reads only the added lines of commits that are no merge. The rules are its own, with the path; a
+ * test fake (secretScan.testPrefix) is no hit.
+ * A line with a value set aside as a false alarm is no hit either, and it never goes out: the rules name one value per
+ * line, so a second secret on it would not be seen. LEFT_OUT stands in its place.
+ * @returns {{ hits: { file: string, line: number, rule: string, hash: string }[], parts: string[], left: string[] }}
+ *   hits: never the value. parts and left: what may be sent when there is no hit.
+ */
+function checkSent(d, { parts, left }, aside) {
   const SS = require('./secretScan.js');
   const RS = require('./repoSecretScan.js');
   const prefix = d.config?.secretScan?.testPrefix;
@@ -292,27 +336,51 @@ function sentHits(d, { parts, left }) {
     const m = SS.isTestPath(file) ? SS.matchValue(text, file) : null;
     return m !== null && SS.isTestFake(file, text, m.value, prefix);
   };
-  const files = parts.flatMap((p) => XR.splitDiff(p.text)).map((f) => ({ file: f.paths[1], lines: sentLines(f.text) }));
-  files.push(...left.map((name) => ({ file: name, lines: [{ line: 0, text: name }] })));
-  const found = files.flatMap(({ file, lines }) =>
-    RS.matchLines(lines.filter((x) => !fake(file, x.text)), file).map((m) => ({ where: 'tree', file, ...m })));
-  if (!found.length) return [];
-  const known = RS.finalize(found, { salt: RS.ensureSalt(d.folder) });
-  const aside = RS.ignoredSet(d.folder);
-  return known.filter((h) => !aside.has(h.hash));
+  const hits = [];
+  /** The lines as text, without the ones that are left out. */
+  const checked = (file, lines) => {
+    const out = new Set();
+    // Matched by place in the list: a removed and an added line can have the same number.
+    const open = lines.map((x, i) => ({ line: i, text: x.text })).filter((x) => !fake(file, x.text));
+    for (const m of RS.matchLines(open, file)) {
+      const hash = aside.hashOf(m.value);
+      if (!aside.has(hash)) hits.push({ file, line: lines[m.line].line, rule: m.rule, hash });
+      else for (let i = m.line, end = m.rule === 'private-key' ? keyBlockEnd(lines, i) : i + 1; i < end; i += 1) out.add(i);
+    }
+    return lines.map((x, i) => (out.has(i) ? `${x.lead}${LEFT_OUT}` : x.raw)).join('\n');
+  };
+  return {
+    parts: parts.map((p) => XR.splitDiff(p.text).map((f) => checked(f.paths[1], sentLines(f.text))).join('\n')),
+    left: left.map((name) => checked(name, [{ raw: name, line: 0, lead: '', text: name }])),
+    hits,
+  };
 }
 
-/** The push check's hits without the known false alarms: the line is read at its commit, and kept when it cannot be. */
-function openHits(d, hits, to) {
+/**
+ * The push check's hits without the lines that hold a value set aside: checkSent leaves those out, also for a hit only
+ * gitleaks finds there. The line is read at its commit, each commit and file once and all within READ_MS; a hit whose
+ * line could not be read is kept (`unread`), so it stops the start.
+ */
+function openHits(d, hits, to, aside) {
   const RS = require('./repoSecretScan.js');
+  const until = d.now() + READ_MS;
+  const files = new Map();
+  const linesAt = (place) => {
+    if (!files.has(place)) {
+      const timeoutMs = until - d.now();
+      files.set(place, timeoutMs > 0 ? (d.git(['show', place], { timeoutMs })?.split('\n') ?? null) : null);
+    }
+    return files.get(place);
+  };
   return hits.flatMap((h) => {
-    const text = h.line > 0 ? d.git(['show', `${h.commit ?? to}:${h.file}`]) : null;
-    if (text == null) return [h];
-    const lines = text.split('\n').slice(h.line - 1, h.line + 9).map((t, i) => ({ line: h.line + i, text: t.replace(/\r$/, '') }));
+    if (!(h.line > 0)) return [h];
+    const all = linesAt(`${h.commit ?? to}:${h.file}`);
+    if (!all) return [{ ...h, unread: true }];
+    const lines = all.slice(h.line - 1, h.line + 9).map((t, i) => ({ line: h.line + i, text: t.replace(/\r$/, '') }));
     const m = RS.matchLines(lines, h.file).find((x) => x.line === h.line);
     if (!m) return [h];
-    const hash = RS.hashOf(m.value, RS.ensureSalt(d.folder));
-    return RS.ignoredSet(d.folder).has(hash) ? [] : [{ ...h, hash }];
+    const hash = aside.hashOf(m.value);
+    return aside.has(hash) ? [] : [{ ...h, hash }];
   });
 }
 
@@ -321,10 +389,11 @@ function prepare(d, { id, from, to, agents }) {
   const past = `Or start after it: ${d.cli} xreview now --from <commit>.`;
   const stop = (hits) => {
     const named = hits.slice(0, 5).map((h) => `${h.file}:${h.line} (${h.rule}${h.hash ? `, #${h.hash}` : ''})`).join(', ');
-    return { reason: `the secret check found ${named}${hits.length > 5 ? ` and ${hits.length - 5} more` : ''}, so no code was sent. ${hits.some((h) => h.hash) ? `A false alarm: ${d.cli} secrets ignore <the code after #>, then ${d.cli} xreview now. ` : ''}${past}` };
+    return { reason: `the secret check found ${named}${hits.length > 5 ? ` and ${hits.length - 5} more` : ''}, so no code was sent. ${hits.some((h) => h.unread) ? 'Some of these lines could not be read in time, so a value you have set aside may be among them. ' : ''}${hits.some((h) => h.hash) ? `A false alarm: ${d.cli} secrets ignore <the code after #>, then ${d.cli} xreview now. ` : ''}${past}` };
   };
   const scan = d.scan(from, to);
-  const hits = openHits(d, listOf(scan?.hits), to);
+  const aside = asideOf(d.folder);
+  const hits = openHits(d, listOf(scan?.hits), to, aside);
   if (hits.length) return stop(hits);
   if (!scan || scan.incomplete) return { reason: `the secret check did not finish (${scan?.incomplete ?? 'no answer'}), so no code was sent. ${past}` };
   const unread = require('./privatePaths.js').problems(d.config);
@@ -333,15 +402,16 @@ function prepare(d, { id, from, to, agents }) {
   if (diff == null) return { reason: 'git could not make the diff' };
   const r = rangeParts(diff, { config: d.config });
   if (!r.parts.length) return { reason: r.left.length ? `every change is too large for a package: ${r.left.join(', ')}` : 'there is no change to review outside privatePaths' };
-  const sent = sentHits(d, r);
-  if (sent.length) return stop(sent);
+  const sent = checkSent(d, r, aside);
+  if (sent.hits.length) return stop(sent.hits);
+  const { left } = sent;
   const texts = [];
   const forStore = d.forStore ?? require('./storeText.js').forStore;
-  for (const [i, p] of r.parts.entries()) {
+  for (const [i, part] of sent.parts.entries()) {
     // Redacted per part: forStore keeps only the end of a longer text.
-    const masked = forStore(p.text);
+    const masked = forStore(part);
     if (masked.withheld) return { reason: 'the redaction did not finish, so no code was sent' };
-    texts.push(packageText({ id, from, to, n: i + 1, total: r.parts.length, text: masked.text, left: r.left, hidden: r.hidden }));
+    texts.push(packageText({ id, from, to, n: i + 1, total: sent.parts.length, text: masked.text, left, hidden: r.hidden }));
   }
   const dir = path.join(dirOf(d.folder), id);
   dropOld(d.folder, id);
@@ -349,7 +419,7 @@ function prepare(d, { id, from, to, agents }) {
   const files = texts.map((_, i) => path.join(dir, `package-${i + 1}.md`));
   texts.forEach((t, i) => fs.writeFileSync(files[i], t));
   for (const agent of agents) fs.writeFileSync(path.join(dir, `assignment-${agent}.md`), assignmentText({ id, base: d.base, from, to, files }));
-  return { left: r.left, parts: files.length };
+  return { left, parts: files.length };
 }
 
 /** Removes the files of the reviews before the newest KEEP. */
@@ -605,6 +675,14 @@ function finish(d, s) {
   if (!answered.length) return failed(d, s, run.id, run.to, `no agent answered: ${missing.join('; ')}. The count of commits stands.`);
   const rows = [];
   const raw = [];
+  // A join whose list or state could not be written is done again by the next pulse: what it logged then is used again.
+  let logged = [];
+  try {
+    logged = [...listOf(d.logged?.(Math.floor(msOf(run.at) / 1000) * 1000))]; // a row's time has no fraction of a second
+  } catch {
+    // error-ignored: at worst the same findings are in the log twice
+  }
+  const placeOf = (r) => JSON.stringify([r.caught_by, r.commit, r.severity, r.excerpt, r.where?.files, r.where?.line]);
   for (const [agent, a] of answered) {
     let text;
     try {
@@ -615,11 +693,13 @@ function finish(d, s) {
     }
     const parsed = XR.parseFindings(text, { name: agent, sha: run.to, task: null });
     for (const input of parsed.inputs) {
-      let row;
+      let row = require('./findingLog.js').makeRow(input);
+      const place = placeOf(row);
+      const at = logged.findIndex((r) => placeOf(r) === place);
       try {
-        row = d.append(input);
+        row = at < 0 ? d.append(input) : logged.splice(at, 1)[0];
       } catch {
-        row = require('./findingLog.js').makeRow(input); // error-ignored: the log is busy; the list says it is not in it
+        // error-ignored: the log is busy; the row has no id, and the list says it is not in the log
       }
       rows.push({ agent, row });
     }
@@ -763,8 +843,9 @@ function statusLines(d) {
 
 // ---- The agent of the session ------------------------------------------------------------------------------------------------
 
-/** The review an agent was started for (messageFor is its first message), or null. */
-const reviewOf = (mission) => /\bAdversarial review (AR-\d+) of \S+, read-only\./.exec(String(mission ?? ''))?.[1] ?? null;
+/** The review an agent was started for: messageFor as a whole line of its first message, or null. A quote of it is none. */
+const reviewOf = (mission) =>
+  /^[ \t]*Read .*[\\/]assignment-[a-z]+\.md and follow it\. Adversarial review (AR-\d+) of \S+, read-only\.[ \t\r]*$/m.exec(String(mission ?? ''))?.[1] ?? null;
 
 /** Is this text an answer in the asked form (at least one finding, or NONE), and not a sentence on the way to one. */
 function isAnswer(text) {
@@ -798,15 +879,18 @@ function sessionAnswer({ id, from, late }, { rows, agentOf }) {
 
 /** A waiter that has beaten within this will run the next tick (cli/wait.mjs beats every minute or so). */
 const BEAT_MS = 5 * MIN;
+/** How far back the time log is read for the type of an agent that hands back. */
+const TYPE_MS = 24 * 60 * MIN;
 
 /**
  * Why the hook holds the hand-back of the Claude agent of a review, or null to let it through (lib/reportJoin.js
  * onMessage): its answer is in the joint list, which comes as the one wake-up. Held only while a waiter brings that list;
- * the answer is read from the agent's transcript, so nothing is lost. Reads only.
+ * the answer is read from the agent's transcript, so nothing is lost. Only for the reviewer: typeOf(from) is the sender's
+ * agent type in the time log since then, and another type, or none, is let through. Reads only.
  */
-function holdHandBack({ folder, mission, now = Date.now() }) {
+function holdHandBack({ folder, mission, typeOf, now = Date.now() }) {
   const id = reviewOf(mission);
-  if (!id) return null;
+  if (!id || require('./projectRoot.js').bareAgentType(typeOf(now - TYPE_MS)) !== REVIEWER) return null;
   const s = readState(folder);
   if (s.result?.id === id && s.result.session) return `The answer of ${id} is in its joint list already (${s.result.file}); nothing to do.`;
   const a = s.running?.id === id ? ofSession(s.running)?.[1] : null;

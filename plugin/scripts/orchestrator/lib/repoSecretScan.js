@@ -27,7 +27,7 @@
 // (lib/queueShare.js NEVER).
 //
 // Used by: cli/secrets.mjs (`ravenseat secrets scan|ignore|unignore`, and the doctor row), cli/checks.mjs (the cards
-// secret-scan-found and secret-scan-due), lib/advReview.js (matchLines, the ignore list). Tested in: lib/__tests__/repoSecretScan.test.ts, __tests__/secretsScanCli.test.ts.
+// secret-scan-found and secret-scan-due), lib/advReview.js (matchLines, hashOf, the ignore list). Tested in: lib/__tests__/repoSecretScan.test.ts, __tests__/secretsScanCli.test.ts.
 // =============================================================
 
 const crypto = require('node:crypto');
@@ -70,8 +70,9 @@ function setupProblems(s) {
 }
 
 /**
- * The findings in a list of lines of one file: [{ line, rule, value, structural }]. The value stays inside this module:
- * finalize turns it into a hash and drops it.
+ * The findings in a list of lines of one file: [{ line, rule, value, structural }], at most one per line (the first value
+ * the rules find). The value is the secret itself, in memory only: here finalize turns it into a hash and drops it, and
+ * lib/advReview.js, the one caller outside this file, only hashes it (hashOf). Never store, print or log it.
  * @param {{ line: number, text: string }[]} lines
  * @param {string} file
  */

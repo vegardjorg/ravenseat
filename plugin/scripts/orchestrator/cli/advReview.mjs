@@ -14,7 +14,7 @@
 // Used by: cli/xreview.mjs, cli/pulseCheck.mjs. Tested in: __tests__/xreviewFlow.test.ts, lib/__tests__/advReview.test.ts.
 // =============================================================
 
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
 
 import { BASE, CLI, CONFIG, die, FOLDER, GIT_ROOT, HERE, MAIN_TREE, require } from './context.mjs';
@@ -37,8 +37,17 @@ function launch(id, agent) {
   child.unref();
 }
 
+/** git's output, or null when it fails; with `timeoutMs` also when it takes longer. */
+export function gitText(args, { timeoutMs } = {}) {
+  if (!timeoutMs) return gitLarge(args);
+  const r = spawnSync('git', ['-c', 'core.quotepath=off', ...args], {
+    cwd: GIT_ROOT, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true,
+  });
+  return r.error || r.status !== 0 ? null : r.stdout;
+}
+
 /** Runs a program to its end or the time limit: { code, tail, timedOut }. Never throws. */
-function exec(command, args, { cwd, timeoutMs, envPass }) {
+export function exec(command, args, { cwd, timeoutMs, envPass }) {
   return new Promise((resolve) => {
     const env = HW.hiddenWindowsEnv(require('./lib/outsideEnv.js').outsideEnv({ allowPass: envPass }));
     let tail = '';
@@ -75,7 +84,7 @@ function deps() {
     base: BASE,
     cli: CLI,
     now: () => Date.now(),
-    git: gitLarge,
+    git: gitText,
     scan: (from, to) => require('./lib/secretScan.js').scanRange({
       cwd: GIT_ROOT, from, to, setup: secret, testPrefix: typeof secret?.testPrefix === 'string' ? secret.testPrefix : '',
     }),
@@ -89,6 +98,7 @@ function deps() {
     }),
     alive: (holder) => require('./lib/pidIdentity.js').holderAlive(holder),
     append: (input) => require('./lib/findingLog.js').append(null, input),
+    logged: (since) => require('./lib/findingLog.js').read(null, { since }).rows,
     resolve: (bin, script) => AR().findProgram(bin, { script }),
     exec,
   };

@@ -219,8 +219,11 @@ counted, started or sent. `ravenseat xreview now --agents <a>[,<b>]` starts one 
 - **What is sent.** Every agent gets the same package and never the other's answer. Files under `privatePaths` are left
   out and secrets are masked. The secret check reads the commits in the range and every line that is sent, also removed
   and unchanged ones. When it finds something, or does not finish, no code is sent and a line names the place.
-  `ravenseat secrets ignore <code>` sets a false alarm aside, and `xreview now --from <commit>` starts after it. A large range is split by folder into at most
-  three parts of 150,000 bytes, tests and docs last, and what was left out is named.
+  `ravenseat secrets ignore <code>` sets a false alarm aside, and `xreview now --from <commit>` starts after it. A line
+  with a value set aside is not sent: a fixed text stands in its place, so another secret on the same line stays here too.
+  A large range is split by folder into at most three parts of 150,000 bytes, tests and docs last, and what was left out
+  is named. The answers are kept in the data folder, outside the packages; an agent is not pointed at the other's answer,
+  but the Codex sandbox does not stop it from reading that file.
 - **Where it goes.** With `codex` the code is sent to OpenAI, with `antigravity` to Google. The read-only sandbox stops
   Codex from changing files. It does not stop it from reading other files on your machine, `.env` files and
   `privatePaths` too, and your own Codex settings still apply. Choose it only if you would run Codex in this project yourself.

@@ -14,7 +14,10 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { pidAlive } = require('../../../plugin/scripts/orchestrator/lib/pidIdentity.js') as { pidAlive: (pid: number) => boolean };
 const ROOT = path.resolve(__dirname, '..', '..', '..', 'plugin');
 const ID = ['-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid'];
 // A made-up value in a provider's key format, built at run time so no key-shaped text sits in the repo.
@@ -82,13 +85,18 @@ function setup() {
   const runIn = (cwd: string, ...args: string[]) => start(cwd, {}, args);
   const run = (...args: string[]) => runIn(folder, ...args);
   const runWith = (more: Record<string, string>, ...args: string[]) => start(folder, more, args);
+  /** A script of the test's own, with the same environment. */
+  const script = (file: string) => {
+    const r = spawnSync(process.execPath, [file], { encoding: 'utf8', env, cwd: folder });
+    return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '' };
+  };
   const logFile = path.join(folder, 'findings.jsonl');
   const rows = () =>
     fs.existsSync(logFile)
       ? fs.readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>)
       : [];
   const task = () => JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')).tasks[0];
-  return { run, runIn, runWith, rows, task, folder, tip, g };
+  return { run, runIn, runWith, script, rows, task, folder, tip, g };
 }
 
 const answer = (rows: Record<string, unknown>[]) => rows.map((r) => JSON.stringify(r)).join('\n');
@@ -260,6 +268,45 @@ describe('xreview now and status (ADV-REVIEW-1)', () => {
     expect(p.run('pulse-check').out).not.toMatch(/XREVIEW/);
     expect(p.run('xreview', 'status').out).toMatch(/on, 3 of 2 commits/);
   });
+
+  it('a run --once tick shows the start line and claims nothing; the event pulse gives it once', () => {
+    const p = withCommits();
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', adversarialReview: { enabled: true, everyCommits: 1 } }));
+    expect(p.run('pulse-check').out).not.toMatch(/XREVIEW/);
+    fs.writeFileSync(path.join(p.folder, 'repo', 'three.ts'), 'export const three = 3;\n');
+    p.g('add', '--', 'three.ts');
+    p.g('commit', '-q', '-m', 'three');
+    for (let i = 0; i < 2; i += 1) expect(p.runWith({ QUEUE_TICK: 'run-once' }, 'pulse-check').out).toMatch(/^XREVIEW START AR-1: /m);
+    const r = p.run('wait', '--pulse-step');
+    expect(r.code, r.error + r.out).toBe(13);
+    expect(r.out).toMatch(/^PULSE ACTION: \d+\n(?:.*\n)*XREVIEW START AR-1: /);
+    expect(p.run('wait', '--pulse-step').out).not.toMatch(/XREVIEW/);
+    expect(p.run('pulse-check').out).not.toMatch(/XREVIEW/);
+  }, 60_000);
+
+  it('a program that runs past its time limit is ended with what it started, and a git read past its limit gives nothing', () => {
+    const p = withCommits();
+    const url = pathToFileURL(path.join(ROOT, 'scripts', 'orchestrator', 'cli', 'advReview.mjs')).href;
+    const pids = path.join(p.folder, 'pids.json');
+    const slow = path.join(p.folder, 'slow.cjs');
+    fs.writeFileSync(slow, `const child = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'inherit' });
+require('node:fs').writeFileSync(${JSON.stringify(pids)}, JSON.stringify([process.pid, child.pid]));
+console.log('started');
+setTimeout(() => {}, 60000);
+`);
+    const script = path.join(p.folder, 'limit.mjs');
+    fs.writeFileSync(script, `import { exec, gitText } from ${JSON.stringify(url)};
+const run = await exec(process.execPath, [${JSON.stringify(slow)}], { cwd: ${JSON.stringify(p.folder)}, timeoutMs: 4000, envPass: [] });
+const git = [1, 60000].map((timeoutMs) => gitText(['show', 'develop:one.ts'], { timeoutMs }));
+console.log('ANSWER ' + JSON.stringify({ run, git }));
+`);
+    const r = p.script(script);
+    const line = r.out.split('\n').find((l) => l.startsWith('ANSWER '));
+    expect(line, r.error + r.out).toBeTruthy();
+    expect(JSON.parse(line!.slice(7))).toEqual({ run: { code: null, tail: 'started\n', timedOut: true }, git: [null, 'export const one = 1;\n'] });
+    const started = JSON.parse(fs.readFileSync(pids, 'utf8')) as number[];
+    return vi.waitFor(() => expect(started.filter((pid) => pidAlive(pid))).toEqual([]), { timeout: 10_000, interval: 200 });
+  }, 60_000);
 
   it('the pulse goes on when the review cannot even be loaded', () => {
     const p = withCommits();
