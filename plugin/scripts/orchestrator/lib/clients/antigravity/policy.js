@@ -26,7 +26,6 @@
 // =============================================================
 'use strict';
 
-const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { TOOLS } = require('./facts.js');
@@ -36,6 +35,7 @@ const PK = require('../../pathKey.js');
 const TT = require('../../turnTools.js');
 const SC = require('../../shellCommands.js');
 const CF = require('../../controlFiles.js');
+const { localPath, localPaths } = PK;
 
 const SUBAGENT_TOOLS = new Set(TOOLS.subagent);
 const PRECEDENCE = Object.freeze({ pass: 0, ask: 1, force_ask: 2, deny: 3 });
@@ -177,40 +177,6 @@ const hookGuard = (what, role) => {
     ? { kind: 'force_ask', reason: `${reason} Owner approval needed.` }
     : { kind: 'deny', reason: `${reason} Role "${role}" may not change it.` };
 };
-
-/**
- * A path as Windows opens it: Git Bash's `/c/x` and a file URL's `/c:/x` are `C:/x`, and a bare drive is its root (Node
- * reads `C:` as the hook process's own folder). Other platforms keep the path.
- */
-function localPath(p, platform = process.platform) {
-  if (platform !== 'win32') return p;
-  return p.replace(/^[\\/]+([a-z]:)(?=[\\/]|$)/i, '$1').replace(/^[\\/]([a-z])(?=[\\/]|$)/i, '$1:').replace(/^[a-z]:$/i, '$&/');
-}
-
-/** Is the folder there? One that cannot be looked at counts as there. */
-function isThere(dir) {
-  try {
-    fs.lstatSync(dir);
-    return true;
-  } catch (e) {
-    return e?.code !== 'ENOENT';
-  }
-}
-
-/**
- * Every place a path can name from the folder `base`, absolute: localPath's reading, and for `/x/...` on Windows also the
- * folder `x` on base's own drive, which is what a Windows program opens. A guard judges each and the strictest answer
- * wins. The second counts only when its first folder is there: else it names no file, and an ordinary `/c/...` would be
- * judged as a path outside the project too.
- */
-function localPaths(p, base, { platform = process.platform, exists = isThere } = {}) {
-  const { resolve, parse, sep } = platform === 'win32' ? path.win32 : path.posix;
-  const local = resolve(base, localPath(p, platform));
-  const asWritten = resolve(base, p);
-  if (platform !== 'win32' || asWritten === local || !/^[\\/][a-z](?:[\\/]|$)/i.test(p)) return [local];
-  const { root } = parse(asWritten);
-  return exists(root + asWritten.slice(root.length).split(sep)[0]) ? [local, asWritten] : [local];
-}
 
 /** An argument that names a working folder (Cwd, WorkingDirectory, Dir, folder ...): agy's name is not verified (B2). */
 const DIR_ARG = /(?:cwd|dir|directory|folder)$/i;

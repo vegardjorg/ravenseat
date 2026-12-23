@@ -744,7 +744,7 @@ const resolveAt = (base, p) => (path.isAbsolute(p) ? p : path.resolve(base, p));
  */
 const placesAt = (bases, p) => {
   const driveless = process.platform === 'win32' && /^[\\/](?![\\/])/.test(p);
-  const more = driveless ? require('./clients/antigravity/policy.js').localPaths : () => [];
+  const more = driveless ? PK().localPaths : () => [];
   return [...new Set(bases.flatMap((base) => [resolveAt(base, p), ...more(p, base)]))];
 };
 
