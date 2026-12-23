@@ -58,6 +58,7 @@
     <script src="/board/settings.js" defer></script>
     <script src="/board/safety.js" defer></script>
     <script src="/board/clients.js" defer></script>
+    <script src="/board/advReview.js" defer></script>
     <script src="/board/hooks.js" defer></script>
     <script src="/board/question.js" defer></script>
     <script src="/board/decide.js" defer></script>
@@ -193,6 +194,16 @@
         <!-- BOARD-TITLE-OFF-1: the page name for screen readers only; the tabs and the browser tab say where you are. -->
         <h1 class="title hidden-for-eye">{{TITLE}}</h1>
         <span class="top-fill"></span>
+        <!-- The adversarial review's counter (board/advReview.js), only when it is on; a press opens the box after row 1. -->
+        <button
+          type="button"
+          id="adv-review-counter"
+          class="button button-outline button-small adv-review-counter"
+          aria-expanded="false"
+          aria-controls="adv-review-box"
+          title="Adversarial review: new commits since the last one, of the number that starts one"
+          hidden
+        ></button>
         <!-- UX-1: the command palette (board/palette.js) gets a visible button; Ctrl+K still opens it too. -->
         <button
           type="button"
@@ -214,6 +225,8 @@
           aria-expanded="false"
         ></button>
       </div>
+      <!-- The adversarial review's box: the last result, what is missing and Run now (board/advReview.js fills it). -->
+      <div id="adv-review-box" class="focus-more adv-review-box" role="dialog" aria-label="Adversarial review" tabindex="-1" hidden></div>
       <div class="top-row top-row2">
         <div id="tabs" class="toggles" role="tablist" aria-label="View">
           <button
