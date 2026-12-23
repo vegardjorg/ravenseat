@@ -245,7 +245,7 @@ const TIPS = Object.freeze({
   'usageLimit.pause': "At the subscription's usage limit no new tracks or fix rounds start until the reset time. Off: they keep starting. Default: on.",
   models: "Which model each agent uses, by agent name; byClass and effortByClass set model and effort per task class. Empty uses the model in each agent's own file. Default: none.",
   'gateQueue.slots': 'How many heavy gate runs the machine runs at once. More slots finish gates sooner, but parallel tracks slow each other down. Default: 1.',
-  'tracks.autoMerge': 'On: the tick merges launched tracks like in-chat ones, without the agent guards or a look at the code first. Off: --auto-merge is refused for them. Default: off.',
+  'tracks.autoMerge': 'On: automatic merges take tracks a launcher or a plugin started, without the agent guards or a look at the code first. Off: those tracks wait for a merge by hand. Default: off.',
   'gates.quick': 'The commands a track runs before it delivers, edited in queue.config.json (ravenseat kickstart gates --apply sets them up). Default: none.',
   'gates.full': 'The commands receive and merge run. Empty runs nothing and counts as green, so set it up with ravenseat kickstart gates --apply. Default: none.',
   'gates.precheck': "Fast checks before the full gate that stop at the first red one. Empty uses the project's standard checks; [] turns the precheck off. Default: none.",

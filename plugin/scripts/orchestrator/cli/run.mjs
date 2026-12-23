@@ -148,14 +148,14 @@ function launchDescriptors(descriptors, { scratch = null, reason = 'fill', rollb
     }
   }
   for (const { d, cfg: launchCfg } of plan.launch) {
-    const failTask = (msg) => {
+    const failTask = (msg, ran = false) => {
       failed += 1;
       console.error(`LAUNCH FAILED ${d.task_id}: ${msg}`);
       const now = new Date().toISOString();
       edit((queue) => {
         const t = queue.tasks.find((x) => x.id === d.task_id);
         if (!t) return null;
-        CLN.applyLaunchFailed(t, { attemptId: d.attempt_id ?? null, now, rollback: CLN.rollsBack(launchCfg, { isNew: d.new !== false, wanted: rollbackOnFail }) });
+        CLN.applyLaunchFailed(t, { attemptId: d.attempt_id ?? null, now, ran, rollback: CLN.rollsBack(launchCfg, { isNew: d.new !== false, wanted: rollbackOnFail }) });
         return t;
       });
     };
@@ -210,7 +210,7 @@ function launchDescriptors(descriptors, { scratch = null, reason = 'fill', rollb
       res = { ok: false, error: `the launch stopped: ${e?.message ?? e}` };
     }
     if (!res.ok) {
-      failTask(res.error ?? 'launch failed');
+      failTask(res.error ?? 'launch failed', res.ran === true);
       continue;
     }
     const now = new Date().toISOString();

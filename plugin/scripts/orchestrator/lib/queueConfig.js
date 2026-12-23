@@ -919,7 +919,8 @@ const STANDARD = Object.freeze({
   // stop (roadmap 0s V4, 2 by owner decision 16.11). 0 = off.
   // tracks.launch* (SEAM-5, lib/trackLauncher.js): optional argv-only external launcher (local or cloud mode),
   // timeoutSec (1..300), opt-in launchEnvPass, allowed launchRoles (['track'] default) and launchPrepareWorktree.
-  // autoMerge (AM-1): the user's on/off for run --once --auto-merge while tracks.launch is on; false refuses (default).
+  // autoMerge (AM-1): the user's on/off for every automatic merge of a task a launcher started; false (default) holds them
+  // for a merge by hand and refuses run --once --auto-merge while tracks.launch is on or a plugin is picked for it.
   tracks: {
     overtimeFactor: 2,
     launch: null,

@@ -189,11 +189,13 @@ function releaseHeld(held, edit, { now = new Date().toISOString(), log = console
  * A failed launch on the task (under the queue lock): the attempt is closed as launch-failed, and with `rollback` a
  * running task goes back to waiting without its start time, so no task is left running without an agent.
  * @param {object} t the queue task (changed in place)
- * @param {{ attemptId?: string|null, now: string, rollback?: boolean }} o
+ * @param {{ attemptId?: string|null, now: string, rollback?: boolean, ran?: boolean }} o ran: the launcher's process ran
+ *   before it failed (launchTrack), so the task gets the mark that holds it out of the automatic merges
  * @returns {object} the task
  */
-function applyLaunchFailed(t, { attemptId = null, now, rollback = true } = {}) {
+function applyLaunchFailed(t, { attemptId = null, now, rollback = true, ran = false } = {}) {
   t.attempts = require('./logic/attempt.js').markLaunchFailed(t.attempts, { attemptId, now });
+  if (ran) require('./trackLauncher.js').markStarted(t, { now, mode: 'local' });
   if (rollback && t.status === 'running') {
     t.status = 'waiting';
     delete t.started;

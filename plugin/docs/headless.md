@@ -239,10 +239,12 @@ The reason: a launched track runs outside Claude Code's agent guards, so nothing
 control files. Run `ravenseat run --once` without `--auto-merge`, and `ravenseat merge <id>` by hand after a look.
 
 With no launcher on, the tick still skips each task that a launcher started before, or that `clients.<id>.launch` started,
-and prints a `HELD` line for it. The other tasks are merged.
+and prints a `HELD` line for it. The other tasks are merged. The same tasks are left out of the merges `pulse-check` starts by
+itself (`merge.autoBatch` and `autonomy.transitions`). A launcher that ran and then failed or timed out counts too, and so does
+a cloud send through a launcher. `ravenseat merge <id>` by hand is not changed.
 
-`tracks.autoMerge` on (`ravenseat settings set tracks.autoMerge on --i-understand --by owner`, a weakened guard) lets the
-tick merge launched tracks like in-chat ones. A `launcher.command` setting (the parked feat/extension-seams branch,
+`tracks.autoMerge` on (`ravenseat settings set tracks.autoMerge on --i-understand --by owner`, a weakened guard) lets all of
+them merge launched tracks like in-chat ones. A `launcher.command` setting (the parked feat/extension-seams branch,
 `supervise --auto-merge`) is not covered by the refusal.
 
 ## Commands at merge steps: merge.hooks

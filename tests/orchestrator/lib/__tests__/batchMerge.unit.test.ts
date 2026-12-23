@@ -1379,4 +1379,36 @@ describe('AUTO-MERGE-REVIEW-1: no automatic merge while a chosen reviewer has no
       { id: 'BROKEN', tip: TIP, reason: expect.stringMatching(/could not be read \(reviewer-tests\)/) },
     ]);
   });
+
+  // PLUGIN-DECIDE-2: lib/trackLauncher.js launcherHold is the rule; the facts of withReports carry it to all three paths.
+  it('a task a launcher started: not in the batch, not the merge of one, not in the run, until tracks.autoMerge is on', async () => {
+    const { withReports } = await import('../../../../plugin/scripts/orchestrator/cli/pulse/act.mjs');
+    const at = '2026-12-15T09:00:00.000Z';
+    const launched = { attempts: [{ launched: { at, mode: 'local' } }] };
+    const bare = (task: Record<string, unknown>) => ({ id: task.id as string, task, tip: TIP, gate: null, blockCode: null });
+    const list = [
+      bare(reviewed('IN-CHAT', { attempts: [{ state: 'ended' }] })),
+      bare(reviewed('LAUNCHED', launched)),
+      bare(reviewed('NO-REVIEWER', { ...launched, review_reviewers: [] })),
+      bare(reviewed('CLOUD', { launcher_started: { at, mode: 'cloud' } })),
+    ];
+    const ids = list.map((c) => c.id);
+    const facts = (config: object) => withReports(list, () => [report()], config);
+    const run = (config: object, set: string[], one = false) =>
+      BM.autoRunRefusal({ ids: set, threshold: 1, known: ids, memory: { key: BM.autoKey(set, BASE), ...(one ? { one } : {}) }, base: BASE, ...BM.autoRunFacts(facts(config), 'safe') });
+
+    const off = facts({});
+    const r = BM.autoReviewed(off);
+    expect(r.facts.map((c: { id: string }) => c.id)).toEqual(['IN-CHAT']);
+    expect(r.left).toEqual(['LAUNCHED', 'NO-REVIEWER', 'CLOUD'].map((id) => ({ id, tip: TIP, reason: expect.stringMatching(/^a launcher started it/) })));
+    for (const c of off.slice(1)) expect(one([c])).toMatchObject({ start: false, state: 'none', skips: [{ id: c.id, reason: expect.stringMatching(/^a launcher started it/) }] });
+    expect(run({}, ['IN-CHAT', 'LAUNCHED'])).toMatch(/^LAUNCHED .*a launcher started it/);
+    expect(run({}, ['CLOUD'], true)).toMatch(/^CLOUD .*a launcher started it/);
+    expect(run({}, ['IN-CHAT'], true)).toBeNull();
+
+    const on = { tracks: { autoMerge: true } };
+    expect(BM.autoReviewed(facts(on)).facts.map((c: { id: string }) => c.id)).toEqual(ids);
+    expect(one([facts(on)[1]])).toMatchObject({ start: true, id: 'LAUNCHED' });
+    expect(run(on, ids)).toBeNull();
+  });
 });

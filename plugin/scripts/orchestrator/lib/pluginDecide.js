@@ -507,11 +507,12 @@ function noReviewLine(task) {
 /** The time log's remark for a delivery whose reviewers a plugin changed. */
 const choiceRemark = (c) => `plugin ${cleanName(c.by)}: ${changedText(c)}${c.none ? '; not reviewed' : ''}`;
 
-/** Who chose, for `ravenseat info`. */
+/** Who chose, for `ravenseat info`. A model or effort the user changed since is the user's own, so it is left out. */
 function choiceLines(task) {
-  const [m, r] = [task?.plugin_model, task?.review_choice];
+  const [chosen, r] = [task?.plugin_model, task?.review_choice];
   const out = [];
-  if (isObject(m)) out.push(`model and effort: chosen by the plugin ${cleanName(m.by)} (${choiceText(m)})`);
+  const m = isObject(chosen) ? { by: chosen.by, ...Object.fromEntries(['model', 'effort'].filter((k) => chosen[k] && chosen[k] === task[k]).map((k) => [k, chosen[k]])) } : {};
+  if (m.model || m.effort) out.push(`model and effort: chosen by the plugin ${cleanName(m.by)} (${choiceText(m)})`);
   if (isObject(r)) out.push(r.none ? `NOT REVIEWED: ${noneText(r)}` : `reviewers: changed by the plugin ${cleanName(r.by)} (${changedText(r)})`);
   return out;
 }

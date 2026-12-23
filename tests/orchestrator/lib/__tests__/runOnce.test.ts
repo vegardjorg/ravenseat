@@ -156,9 +156,13 @@ describe('run --once --auto-merge with tracks.launch (AM-1, owner decision 08.12
       { id: 'IN-CHAT', attempts: [{ state: 'ended' }] },
       { id: 'NO-ATTEMPT' },
       { id: 'NOT-READY', attempts: [{ launched: { at, mode: 'local' } }] },
+      // cloud send makes no attempt, and a launcher that timed out leaves only launch-failed: the task has the mark.
+      { id: 'CLOUD', launcher_started: { at, mode: 'cloud' } },
+      { id: 'TIMED-OUT', attempts: [{ state: 'ended', outcome: 'launch-failed' }], launcher_started: { at, mode: 'local' } },
+      { id: 'NEVER-RAN', attempts: [{ state: 'ended', outcome: 'launch-failed' }] },
     ];
-    const ids = ['OWN-PROGRAM', 'EARLIER-ROUND', 'IN-CHAT', 'NO-ATTEMPT'];
-    for (const config of [{}, { tracks: { autoMerge: 'on' } }, { pluginDecides: { order: 'mine' } }]) expect(launchedHeld(config, tasks, ids)).toEqual(['OWN-PROGRAM', 'EARLIER-ROUND']);
+    const ids = ['OWN-PROGRAM', 'EARLIER-ROUND', 'IN-CHAT', 'NO-ATTEMPT', 'CLOUD', 'TIMED-OUT', 'NEVER-RAN'];
+    for (const config of [{}, { tracks: { autoMerge: 'on' } }, { pluginDecides: { order: 'mine' } }]) expect(launchedHeld(config, tasks, ids)).toEqual(['OWN-PROGRAM', 'EARLIER-ROUND', 'CLOUD', 'TIMED-OUT']);
     expect(launchedHeld({ tracks: { autoMerge: true } }, tasks, ids)).toEqual([]);
   });
 });

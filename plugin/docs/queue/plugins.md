@@ -350,9 +350,12 @@ The same plugin, or another one, can also choose the model and effort of a task 
   would without it, and `fill` says why.
 - Remove the variables that start with `RAVENSEAT_PLUGIN` when you start the agent. Otherwise its commands count as the
   plugin's, with [the limit](#the-limit) of 60 a minute.
-- Tracks started this way run outside Claude Code, without the agent guards. So `ravenseat run --once --auto-merge` is refused
-  while a plugin is picked for `launch`, also one that is off, paused or gone. After you take the pick away, it still skips each
-  task a launcher started. `tracks.autoMerge` on lifts both.
+- `ravenseat cloud send` uses the script too. If the script fails, the new tasks go back to waiting. If it is too slow, they stay
+  in the cloud, since a session may have started: look for it, and use `ravenseat cloud cancel <id>` when there is none.
+- Tracks started this way run outside Claude Code, without the agent guards. So no automatic merge takes a task a launcher
+  started, also after you take the pick away, and also when the script ran and then failed: `run --once --auto-merge`, the
+  pulse's batch and its merge of one all leave it to `ravenseat merge <id>`. `run --once --auto-merge` is refused altogether
+  while a plugin is picked for `launch`, also one that is off, paused or gone. `tracks.autoMerge` on lifts all of this.
 
 ## Acting back
 

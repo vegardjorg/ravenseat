@@ -59,15 +59,15 @@ export function autoMergeRefusal(config, autoMerge) {
 }
 
 /**
- * The tasks a tick must not merge by itself, of the ones that are ready: a launcher started one of their attempts
- * (attempt.js markLaunched), whichever it was (tracks.launch, a plugin, clients.<id>.launch) and whatever the config says
- * now. The refusal above reads only the config, so it says nothing once the launcher is unpicked. Empty with tracks.autoMerge.
- * @param {{ id: string, attempts?: { launched?: object }[] }[]} tasks @param {string[]} ids
+ * The tasks a tick must not merge by itself, of the ones that are ready: a launcher started one of their rounds
+ * (lib/trackLauncher.js launcherHold, the rule the pulse's automatic merges use too). The refusal above reads only the
+ * config, so it says nothing once the launcher is unpicked.
+ * @param {{ id: string }[]} tasks @param {string[]} ids
  * @returns {string[]}
  */
 export function launchedHeld(config, tasks, ids) {
-  if (config?.tracks?.autoMerge === true) return [];
-  return (tasks ?? []).filter((o) => ids.includes(o.id) && (o.attempts ?? []).some((x) => x?.launched)).map((o) => o.id);
+  const { launcherHold } = require('./lib/trackLauncher.js');
+  return (tasks ?? []).filter((o) => ids.includes(o.id) && launcherHold(config, o)).map((o) => o.id);
 }
 
 export function cmdRunOnce() {

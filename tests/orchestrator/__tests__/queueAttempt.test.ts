@@ -155,7 +155,8 @@ describe('a plugin that chooses the model and the reviewers and starts the track
     const failed = p.run(['fill']);
     expect(failed.error).toContain('LAUNCH FAILED A: the plugin mine exited 4');
     expect(failed.code).toBe(1);
-    expect(p.find('A')).toMatchObject({ status: 'waiting', attempts: [{ outcome: 'launch-failed' }] });
+    // The script ran, so its agent may work: the mark holds the task out of the automatic merges (launcherHold).
+    expect(p.find('A')).toMatchObject({ status: 'waiting', attempts: [{ outcome: 'launch-failed' }], launcher_started: { mode: 'local' } });
 
     fs.rmSync(p.fail);
     const r = p.run(['fill']);
@@ -241,6 +242,23 @@ describe('a plugin that chooses the model and the reviewers and starts the track
     expect(partial.code, partial.error).toBe(0);
     expect(p.find('A').review_choice).toMatchObject({ added: [], removed: ['reviewer', 'reviewer-tests'] });
   }, 240_000);
+
+  // e2e-ok: that no command asks a refused plugin shows only in the commands; each kind of refusal: pluginDecidePoints.test.ts
+  it('one that is turned off changes nothing in a real fill and receive: own launcher, own model and own reviewers', () => {
+    const p = setUp({}, { config: { hooks: {}, tracks: { launch: [process.execPath, '-e', '0'] } } });
+    const r = p.run(['fill']);
+    expect(r.code, r.error).toBe(0);
+    expect(r.out).toContain("Ravenseat's own way to start tracks is used. The plugin mine: it is off");
+    expect(r.out).toContain('LAUNCHED A');
+    expect(p.launches()).toEqual([]);
+    p.deliver({ 'A.txt': 'work\n' });
+    const received = p.run(['receive', 'A']);
+    expect(received.code, received.error).toBe(0);
+    const o = p.find('A');
+    expect([...(o.review_reviewers as string[])].sort()).toEqual(REVIEWERS);
+    for (const f of ['model', 'effort', 'plugin_model', 'review_choice']) expect(o).not.toHaveProperty(f);
+    expect(p.byPlugin()).toEqual([]);
+  }, 120_000);
 
   // e2e-ok: whether this start launches is decided in the command
   it('a plain start prints an agent line, so the model must be one the agent takes, also with a launcher picked', () => {

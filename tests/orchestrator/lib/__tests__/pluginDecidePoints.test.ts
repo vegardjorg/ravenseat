@@ -137,6 +137,18 @@ describe('the model and the effort', () => {
     expect(got.lines.join(' ')).toContain('A effort low');
   });
 
+  it('are in info only while they are still the task\'s: what the user changed since is the user\'s own', () => {
+    const p = project();
+    const a = task('A');
+    start(p, [a], FOR_A({ model: 'haiku', effort: 'low' }));
+    const shown = () => PD.choiceLines(a);
+    expect(shown()).toEqual(['model and effort: chosen by the plugin mine (haiku, effort low)']);
+    a.model = 'opus';
+    expect(shown()).toEqual(['model and effort: chosen by the plugin mine (effort low)']);
+    delete a.effort;
+    expect(shown()).toEqual([]);
+  });
+
   it('of an earlier start are taken out at the next one, also when no plugin is picked any more', () => {
     const p = project();
     const a = task('A');
@@ -357,6 +369,12 @@ describe('the launcher', () => {
     expect(CLN.applyLaunchFailed(task('A', { status: 'review', attempts: attempts() }), { attemptId: 'a1', now: AT, rollback: true }).status).toBe('review');
     expect(CLN.rollsBack({ ...p.cfg, pluginDecides: {} }, { isNew: false, wanted: false })).toBe(false);
     expect(CLN.rollsBack({ ...p.cfg, pluginDecides: {} }, { isNew: true, wanted: true })).toBe(true);
+  });
+
+  it('that ran and then failed leaves a mark on the task, since its agent may run; one that never ran leaves none', () => {
+    const failed = (more: object) => CLN.applyLaunchFailed(task('A', { attempts: [{ id: 'a1', state: 'reserved', reserved: AT }] }), { attemptId: 'a1', now: AT, ...more });
+    expect(failed({ ran: true })).toMatchObject({ status: 'waiting', launcher_started: { at: AT, mode: 'local' } });
+    for (const more of [{ ran: false }, {}]) expect(failed(more)).not.toHaveProperty('launcher_started');
   });
 
   it('that cannot start or ends with an error is a failed launch that names the plugin', () => {
