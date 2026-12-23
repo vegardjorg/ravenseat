@@ -47,18 +47,37 @@ jobs:
 
       - name: Run the gates from __CONFIG_FILE__
         shell: bash
+        env:
+          CONFIG_FILE: '__CONFIG_FILE__'
         run: |
-          # gates.quick, one command per line (jq is preinstalled on GitHub's Ubuntu runners).
-          jq -r '(.gates.quick // [])[]' __CONFIG_FILE__ > "$RUNNER_TEMP/gates.txt"
-          if [ ! -s "$RUNNER_TEMP/gates.txt" ]; then
-            echo "gates.quick in __CONFIG_FILE__ is empty: nothing to run"
+          # The commands, each ended by a NUL byte. A row is a command or { cmd, paths }; CI runs every row, whatever its
+          # paths say. Node is preinstalled on GitHub's runners. A row or a file that cannot be read fails the job.
+          node -e '
+            const fail = (why) => { console.error("::error::gates: " + why); process.exit(1); };
+            const file = process.env.CONFIG_FILE;
+            let list;
+            try {
+              list = JSON.parse(require("fs").readFileSync(file, "utf8").replace(/^﻿/, "")).gates?.quick ?? [];
+            } catch (e) {
+              fail("cannot read " + file + " (is it committed?): " + String(e.message).split("\n")[0]);
+            }
+            if (!Array.isArray(list)) fail("gates.quick in " + file + " is not a list");
+            const cmds = list.map((row) => (typeof row === "string" ? row : row?.cmd));
+            if (cmds.some((c) => typeof c !== "string" || !c.trim())) fail("gates.quick in " + file + " has a row that is not a command or { cmd, paths }");
+            // As in a local run with no base commit: "--changed {base}" is left out, so the whole suite runs.
+            const run = cmds.map((c) => c.replace(/\s+-{1,2}[A-Za-z][\w-]*(?:=|\s+)\{base\}(?=\s|$)/g, "").trim());
+            if (run.some((c) => !c || c.includes("{base}"))) fail("a command in gates.quick has {base} outside a flag value");
+            process.stdout.write(run.map((c) => c + "\0").join(""));
+          ' > "$RUNNER_TEMP/gates-quick" || exit 1
+          if [ ! -s "$RUNNER_TEMP/gates-quick" ]; then
+            echo "gates.quick in $CONFIG_FILE is empty: nothing to run"
             exit 0
           fi
-          while IFS= read -r cmd <&3; do
+          while IFS= read -r -d '' cmd <&3; do
             echo "::group::$cmd"
-            bash -eo pipefail -c "$cmd" < /dev/null
+            bash -eo pipefail -c "$cmd" < /dev/null 3<&-
             echo "::endgroup::"
-          done 3< "$RUNNER_TEMP/gates.txt"
+          done 3< "$RUNNER_TEMP/gates-quick"
 
       # ---- Optional: secret scan (free for personal accounts; an organization needs a GITLEAKS_LICENSE) ----
       # - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9

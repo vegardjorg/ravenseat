@@ -1,0 +1,1 @@
+Fixed: the checks workflow from `ravenseat setup --ci` also runs a `gates.quick` row with paths (a workflow you already have is not changed), the "?" on a task's panel names `/ravenseat:ask`, and `ravenseat plugins test` is refused inside a track's worktree.
