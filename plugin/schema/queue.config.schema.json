@@ -2368,7 +2368,7 @@
           "type": "array"
         },
         "chatWord": {
-          "description": "Your \"push\" in the chat is the push approval. On: with push.ownerAsk, a push of the base goes without the question when your newest chat line holds the word \"push\", is under 24 h old and not spent; it also covers the CI fix re-pushes while CI on a tip it pushed is red or pending, and is spent once CI is green there. Whether the line means push now (a condition, a \"no\", a delay) is the orchestrator model's call before it pushes, not the guard's. The CI re-push cover outlasts your newer lines, so the model decides on them too (a stop line holds the re-pushes). Off: every push asks again.",
+          "description": "Your \"push\" in the chat is the push approval. On: with push.ownerAsk, a push of the base goes without the question when your newest chat line with the word \"push\" is under 24 h old and not spent, and the orchestrator names every later line of yours on the push as read and no stop; it also covers the CI fix re-pushes while CI on a tip it pushed is red or pending, and is spent once CI is green there. Whether the line means push now (a condition, a \"no\", a delay) is the orchestrator model's call before it pushes, not the guard's. The CI re-push cover outlasts your newer lines, so the model decides on them too (a stop line holds the re-pushes). Off: every push asks again.",
           "default": true,
           "type": "boolean"
         },

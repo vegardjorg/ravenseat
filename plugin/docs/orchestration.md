@@ -1288,8 +1288,12 @@ Face and DigitalOcean key formats; JWTs; a GCP service account file; and, outsid
 files, a URI with a password (`scheme://user:pass@host`), a value line in a `.env` style file and a generic
 `password=`/`secret=`/`token=`/`SERVICE_ROLE_KEY=` with a long value). A hit gets the confirmation dialog with
 file:line, the rule and the commit, never the value; a false alarm is answered with "push anyway". It never denies. A
-log over `secretScan.maxBytes` falls back to the net diff. A scan that does not finish asks too and says why: a net diff
-larger than `secretScan.maxBytes`, a timeout or any error. The whole scan has 6 s (`DEADLINE_MS` in
+log over `secretScan.maxBytes` is scanned whole by gitleaks when it is on PATH; without it the check falls back to the net
+diff. A scan that does not finish asks too and says why: a net diff larger than `secretScan.maxBytes`, a timeout or any
+error. With `approvals.dialog` off (the default) the push is held in text instead of a dialog, with a code for exactly this
+commit and these findings. When you answer in the chat that it is a false alarm, the orchestrator runs the same push again
+with `# reading: <the code> / <your line>` at its end, and it goes on. A new commit or finding has another code and is held
+again; an agent's or a track's word never counts. The whole scan has 6 s (`DEADLINE_MS` in
 `lib/secretScan.js`), below the push guard hook's own 10 s, and no git or gitleaks call gets more than is left of it
 (`secretScan.timeoutMs` is the limit per call within that), so a slow scan asks instead of being killed with the hook,
 which would let the push through without a question. A first push (no remote ref) scans the branch minus what the remote

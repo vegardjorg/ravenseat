@@ -231,6 +231,44 @@ describe('the push guard hook', { concurrent: true, timeout: 240_000 }, () => {
     fs.writeFileSync(transcript, `${ownerRow('push')}\n`);
     expect((await off.hook('git push origin main', withWord))?.permissionDecisionReason).toMatch(/^push-guard: push\.mode is owner: .*\(push\.ownerAsk\)\.$/);
   }, 240_000);
+  // PUSH-WORD-HOLD-1, the whole hook with dialogs off (what a session sees); its cases are in pushWordHold.test.ts.
+  it('a status question after the word: the held line gives the reading, the push with it goes on, and a held secret check takes the owner\'s yes for that commit only', async () => {
+    const p = project({ minTasks: 0, ownerAsk: true });
+    p.env.CQ_TEST_DIALOG = 'off';
+    p.env.QUEUE_SECRET_SCANNER = 'builtin';
+    p.queueMerge('A-1');
+    const transcript = path.join(p.root, 'session.jsonl');
+    let rows = 0;
+    const row = (content: unknown, extra: object = {}) =>
+      fs.appendFileSync(transcript, `${JSON.stringify({ type: 'user', uuid: `u-${++rows}`, timestamp: new Date(Date.now() - 60_000).toISOString(), message: { role: 'user', content }, ...extra })}\n`);
+    const says = (text: string) => row(text, { origin: { kind: 'human' } });
+    const hook = (command: string) => p.hook(command, { transcript_path: transcript });
+    says('push');
+    says('How is it going?');
+    const held = await hook('git push origin main');
+    expect(held?.permissionDecision).toBe('deny');
+    expect(held?.permissionDecisionReason).toMatch(/# reading: how is it going$/);
+    const on = await hook('git push origin main # reading: how is it going');
+    expect(on?.permissionDecision).toBeUndefined();
+    expect(on?.additionalContext).toContain('I read none of it as a stop: how is it going.');
+    // A finding in the next commit: held by its name, not by the word.
+    const key = ['AKIA', 'QWERTYUIOPASDFGH'].join('');
+    fs.writeFileSync(path.join(p.dir, 'config.ts'), `export const id = "${key}";\n`);
+    p.g(['add', 'config.ts']);
+    p.g(['commit', '-q', '-m', 'config']);
+    const secret = await hook('git push origin main');
+    expect(secret?.permissionDecisionReason).toMatch(/config\.ts:1 \(aws-access-key\)/);
+    expect(secret?.permissionDecisionReason).not.toMatch(/waits for the owner's own word/);
+    const code = /secret [0-9a-f]{12}/.exec(secret?.permissionDecisionReason ?? '')?.[0];
+    row([{ type: 'tool_result', tool_use_id: 't', is_error: true, content: secret?.permissionDecisionReason }]);
+    says('false alarm');
+    const yes = `git push origin main # reading: ${code} / false alarm`;
+    const passed = await hook(yes);
+    expect(passed?.permissionDecision).toBeUndefined();
+    expect(passed?.additionalContext).toContain('goes on by the owner\'s own chat line after that hold: false alarm.');
+    p.commit('next.txt', 'chore: one more');
+    expect((await hook(yes))?.permissionDecision).toBe('deny');
+  }, 240_000);
   it('push.chatWord fix round 1 M2: with another push question still asking, the word is not marked used', async () => {
     const p = project({ minTasks: 0, ownerAsk: true }, { red: true });
     p.queueMerge('A-1');

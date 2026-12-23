@@ -625,9 +625,9 @@ function heldLine({ commits, base, cfg = {} }) {
 //   - the code checks facts only (fix round 7, owner 17.12: "move intent to the LLM"): the owner's NEWEST line in the
 //     main session's transcript holds the word "push" (any case, word boundary). Whether the owner meant a push now
 //     ("push on green", "ingen push", "push in 2 days") is the orchestrator model's call before it runs the push;
-//   - for a word not used yet: no newer owner line came after it (a newer one, a row the reader cannot tell from a
-//     hand-back (BLIND), or one still waiting in the input queue asks); loop prompts and messages Claude Code queues
-//     itself are no owner lines;
+//   - for a word not used yet: no newer owner line came after it, or the push line names each one as read
+//     (PUSH-WORD-HOLD-1, readingOf). A row the reader cannot tell from a hand-back (BLIND), or one still waiting in the
+//     input queue, always asks; loop prompts and messages Claude Code queues itself are no owner lines;
 //   - it is under 24 hours old (the outer limit: owner 16.12, it stays valid across long test runs);
 //   - it is not spent: from its first push it also covers the re-pushes (the CI fixes) while CI on a tip it pushed is
 //     red or pending, and it is spent once CI is green there (lib/ciWatch.js chatWordCi; acceptance 2 as written,
@@ -708,8 +708,88 @@ function chatRowWords(content) {
   return HANDBACK_TEXT.test(text) ? BLIND : text;
 }
 
+// ---- PUSH-WORD-HOLD-1: the model's reading of the owner lines after the word ------------------------------------------
+//
+// Why (the 0.34.0 push, 2026-12-22): the owner ordered the push, then asked how it was going, and the status question
+// took the word away. No word list tells a question from a stop (owner 17.12: intent is the model's call), so the model
+// states its reading, as --reading does for the other owner lines: a comment at the end of the push line,
+//   git push origin main # reading: how is it going / ok thanks
+// that names EVERY owner line after the word. The guard checks the fact (each line is named), the model answers for the
+// meaning, and the command stays in the transcript. A stop is an owner line too: with no reading, or one that leaves it
+// out, the push is held. A line the session has not read yet, or one the guard cannot tell from an agent's, can never be
+// named. The same comment carries the owner's yes to a held secret check (secretYesCheck).
+
+/** How much of an owner line the reading shows. Every line is named, however many: a count could hide a stop. */
+const READING_CUT = 80;
+const shortHash = (s, n) => require('node:crypto').createHash('sha256').update(String(s)).digest('hex').slice(0, n);
+
+/** A text as plain lower-case words: letters and digits only, so an owner line is safe to repeat in a shell comment. */
+const plainWords = (s) => String(s ?? '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+/** The shown form of one owner line ({ key, text: plainWords }): its first words, "..." when it is longer. */
+function shownLine({ key, text }) {
+  if (!text) return `message ${shortHash(key, 6)}`; // "??" or an emoji has no words
+  const chars = Array.from(text);
+  return chars.length <= READING_CUT ? text : `${chars.slice(0, READING_CUT).join('').trim()}...`;
+}
+
+/** Does the reading name every one of these owner lines (its shown words, or more of the line)? Pure. */
+function readingCovers(reading, lines) {
+  const said = String(reading ?? '').split('/').map(plainWords).filter(Boolean);
+  return lines.every((l) => {
+    const shown = shownLine(l);
+    const least = plainWords(shown);
+    return said.some((s) => s === least || (shown.endsWith('...') && s.length >= least.length && l.text.startsWith(s)));
+  });
+}
+
+/** The reading text that names these owner lines. */
+const readingText = (lines) => [...new Set(lines.map(shownLine))].join(' / ');
+
+/**
+ * The reading on a push line ({ push: the line without the comment, reading }), or null. Only a push alone on one line,
+ * with the comment at its end. Everything before the # is from a fixed set of plain ASCII characters: no quote (PowerShell
+ * reads curly ones as quotes too), escape, operator, substitution or odd space, so the # starts a comment in Bash and in
+ * PowerShell alike, and dropping it hides nothing that runs. Widen that set only with that in mind.
+ */
+function readingOf(command) {
+  const m = /^(git[ \t][\w \t./:=@+~,-]*)[ \t]#[ \t]*reading:([^\r\n]*)$/.exec(String(command ?? '').trim());
+  return m && /(?:^|[ \t])push(?:[ \t]|$)/.test(m[1]) && m[2].trim() ? { push: m[1].trim(), reading: m[2].trim() } : null;
+}
+
+/**
+ * The way on for a held push, for the model, or null. `word`: the reading that names the owner lines after the word.
+ * `secrets`: the held secret checks, each { code, reading } (reading: the owner lines after that hold, or null for none).
+ */
+function readingWay({ word = null, secrets = [] } = {}) {
+  const split = (r) => (r ? r.split(' / ') : []);
+  // The reading stands last in the text, so it is copied as it is.
+  const again = (items) => `run the same push again, alone on its line, ending in: # reading: ${[...new Set(items)].join(' / ')}`;
+  const read = 'Read the owner\'s lines in the chat (one that ends in ... is longer there)';
+  if (!secrets.length) {
+    if (!word) return null;
+    return `The owner wrote more after the word "push". ${read}. If one of them stops or changes the push, it stays held. If none does, ${again(split(word))}`;
+  }
+  const codes = secrets.map((s) => s.code);
+  const answered = secrets.every((s) => s.reading);
+  const items = [...codes, ...split(word), ...secrets.flatMap((s) => split(s.reading))];
+  if (answered)
+    return `The owner wrote in the chat after this secret hold. ${read}. If they have not answered it, show them what it found and wait. Only if they say that these findings are false alarms (or that the unfinished check is fine), and no line stops the push, ${again(items)}`;
+  return (
+    `The secret check holds this push (${codes.join(', ')}). Show the owner what it found in the chat; their yes counts for this commit and these findings only. ` +
+    `When they have answered there that it is a false alarm (or that the unfinished check is fine), ${again([...items, '<their answer in plain words>'])}`
+  );
+}
+
 /** What a row chatWordScan parses holds: an owner row, a queued message, or a scheduled prompt (OWNER-LINE-AGE-1). */
 const CHAT_SCAN_MARKS = ['human', 'queue-operation', 'queued_command', 'CronCreate', '"scheduled"'];
+
+/** Does this row bring a tool result of the main session that shows `mark` (the guard's own deny comes back as one)? */
+function showsMark(e, mark) {
+  if (e.type !== 'user' || e.origin?.kind === 'human' || !Array.isArray(e.message?.content)) return false;
+  const textOf = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => (typeof x?.text === 'string' ? x.text : '')).join('\n') : '');
+  return e.message.content.some((c) => c?.type === 'tool_result' && textOf(c.content).includes(mark));
+}
 
 /**
  * The owner's latest line with "push" in a transcript's JSONL text, and whether a newer owner line came after it (with
@@ -717,23 +797,40 @@ const CHAT_SCAN_MARKS = ['human', 'queue-operation', 'queued_command', 'CronCrea
  * word: the session has not read it yet. A BLIND row is a newer line too. `pos` is the word row's UTF-8 byte offset in
  * the text (exact when the text starts at a row). `earlier`: the scheduled prompts from before the text
  * (scheduledBefore). Pure.
- * @returns {{ word: { key: string, at: string, line: string, pos: number }|null, newer: boolean }}
+ * PUSH-WORD-HOLD-1: with a word and newer lines also `later`, those lines ({ key, text }, plainWords), and `unread`: one
+ * more is still in the input queue, on its way in, or BLIND. With `holdMark` (a secret hold's code) `hold` is the same
+ * two for the owner lines after the first tool result that shows it, or null.
+ * @returns {{ word: { key: string, at: string, line: string, pos: number }|null, newer: boolean,
+ *   later?: { key: string, text: string }[], unread?: boolean, hold?: { later: object[], unread: boolean }|null }}
  */
-function chatWordScan(jsonlText, earlier = []) {
+function chatWordScan(jsonlText, earlier = [], holdMark = null) {
   const { scheduledPrompts } = require('./clients/claude/entries.js');
   const { isScheduledText } = require('./approval/transcript.js');
+  const { takeQueued } = require('./clients/claude/ownerPending.js');
   const scheduled = new Set(earlier); // OWNER-LINE-AGE-1: the scheduled prompts seen so far; a queued row with one is no owner line
   let word = null;
-  let newer = false;
   let pos = 0;
-  const hash = (line) => require('node:crypto').createHash('sha256').update(line).digest('hex').slice(0, 32);
+  let since = { later: [], blind: false }; // the owner lines after the word
+  let hold = null; // the same after the row with holdMark
+  // The input queue, as lib/approval/transcript.js ownerAnswerOf keeps it: Claude Code's own entries are marked `system`,
+  // and `taken` counts the owner's entries a dequeue or remove took whose message has not come in yet.
+  const queued = [];
+  let taken = 0;
+  const isSystem = (text) => chatRowWords(text) === null || isScheduledText(text, scheduled);
+  const hash = (line) => shortHash(line, 32);
   const take = (e, line, words, at, start) => {
     if (words === null) return;
+    const key = typeof e.uuid === 'string' && e.uuid ? `uuid:${e.uuid}` : `row:${hash(line)}`;
+    const add = (s) => {
+      if (words === BLIND) s.blind = true;
+      else s.later.push({ key, text: plainWords(words) });
+    };
+    if (hold) add(hold);
     if (words !== BLIND && isPushWord(words)) {
       const pushLine = linesOf(words).find((l) => PUSH_RE.test(l)) ?? 'push';
-      word = { key: typeof e.uuid === 'string' && e.uuid ? `uuid:${e.uuid}` : `row:${hash(line)}`, at: String(at ?? ''), line: pushLine.slice(0, 60), pos: start };
-      newer = false;
-    } else newer = true;
+      word = { key, at: String(at ?? ''), line: pushLine.slice(0, 60), pos: start };
+      since = { later: [], blind: false };
+    } else add(since);
   };
   for (const line of String(jsonlText ?? '').split('\n')) {
     const start = pos;
@@ -741,7 +838,8 @@ function chatWordScan(jsonlText, earlier = []) {
     if (!line || line[0] !== '{') continue;
     // Only rows that can be the owner's are parsed (a long tool output is skipped unread): an owner row names "human",
     // a queued message is a queue-operation or a queued_command. A scheduled prompt's row names CronCreate or "scheduled".
-    if (!CHAT_SCAN_MARKS.some((m) => line.includes(m))) continue;
+    const marked = holdMark !== null && !hold && line.includes(holdMark);
+    if (!marked && !CHAT_SCAN_MARKS.some((m) => line.includes(m))) continue;
     let e;
     try {
       e = JSON.parse(line);
@@ -751,23 +849,53 @@ function chatWordScan(jsonlText, earlier = []) {
     if (!isObject(e) || e.isSidechain === true) continue;
     for (const p of scheduledPrompts(e)) scheduled.add(p.trim());
     if (e.type === 'queue-operation') {
-      if (e.operation !== 'enqueue' || isScheduledText(e.content, scheduled)) continue;
-      const words = typeof e.content === 'string' ? chatRowWords(e.content) : BLIND;
-      if (words !== null) newer = true;
+      const known = typeof e.content === 'string'; // an owner message's enqueue row has no text
+      if (e.operation === 'enqueue') {
+        const at = Date.parse(e.timestamp ?? ''); // node-safety-ok: NaN keeps waiting (never at or before a row's time)
+        queued.push({ at, text: known ? e.content : '[message]', system: known && isSystem(e.content), blind: known && chatRowWords(e.content) === BLIND });
+      } else if (e.operation === 'dequeue' || e.operation === 'remove') {
+        const q = takeQueued(queued, e.content, isSystem);
+        if (q && !q.system && !q.blind) taken += 1;
+      } else if (e.operation === 'popAll') {
+        // The owner took the waiting messages back to edit them: what they meant to say is not known yet.
+        taken += queued.filter((q) => !q.system).length;
+        queued.length = 0;
+      }
       continue;
     }
+    if (marked && showsMark(e, holdMark)) hold = { later: [], blind: false };
     const meta = (x) => x.isMeta === true || x.turnOrigin === 'task_notification' || x.turnOrigin === 'scheduled';
     if (e.type === 'user' && e.origin?.kind === 'human' && e.isCompactSummary !== true) {
-      if (!meta(e)) take(e, line, chatRowWords(e.message?.content), e.timestamp, start);
+      const words = meta(e) ? null : chatRowWords(e.message?.content);
+      if (words === null) continue;
+      take(e, line, words, e.timestamp, start);
+      queued.length = 0; // a new owner turn has taken everything queued before it
+      taken = 0;
     } else if (
       e.type === 'attachment' &&
       e.attachment?.type === 'queued_command' &&
       (e.attachment.origin?.kind === 'human' || e.attachment.humanTurn === true)
     ) {
-      if (!meta(e.attachment) && !isScheduledText(e.attachment.prompt, scheduled)) take(e, line, chatRowWords(e.attachment.prompt), e.attachment.timestamp || e.timestamp, start);
+      const words = meta(e.attachment) || isScheduledText(e.attachment.prompt, scheduled) ? null : chatRowWords(e.attachment.prompt);
+      if (words === null) continue;
+      const at = e.attachment.timestamp || e.timestamp;
+      take(e, line, words, at, start);
+      // Its own queue entry, then the older ones whose dequeue was lost. A newer one is still waiting (5 ms: Claude Code
+      // can stamp the enqueue row just after the message).
+      if (taken) taken -= 1;
+      else takeQueued(queued, typeof e.attachment.prompt === 'string' ? e.attachment.prompt : undefined, isSystem);
+      const inAt = Date.parse(at ?? ''); // node-safety-ok: NaN drops nothing, so the entries keep waiting
+      for (let i = queued.length - 1; i >= 0; i -= 1) if (!queued[i].system && queued[i].at <= inAt + 5) queued.splice(i, 1);
     }
   }
-  return { word, newer };
+  const waiting = taken > 0 || queued.some((q) => !q.system);
+  const newer = since.later.length > 0 || since.blind || waiting;
+  return {
+    word,
+    newer,
+    ...(word && newer ? { later: since.later, unread: since.blind || waiting } : {}),
+    ...(holdMark === null ? {} : { hold: hold ? { later: hold.later, unread: hold.blind || waiting } : null }),
+  };
 }
 
 /**
@@ -777,10 +905,12 @@ function chatWordScan(jsonlText, earlier = []) {
  * M1): null when the word was never used, CHAT_WORD_BAD_MARK when it cannot be read (asks), else { tips, firstPushAt,
  * spent }. `state` (CHAT_WORD_FILE) can only add spent keys, never take one away. Fix round 6 (acceptance 2 as
  * written): a used word re-pushes while `ci` (chatWordCi for the marker's tips) is not green, within the 24 h limit, and
- * is spent once it is green. Fix round 7: a word not used yet counts only while it is the owner's newest line. Pure.
- * @returns {{ skip: true, word: object, repush: boolean } | { skip: false, why: string, spend?: string }}
+ * is spent once it is green. Fix round 7: a word not used yet counts while it is the owner's newest line, or
+ * (PUSH-WORD-HOLD-1) while `reading`, the model's, names every owner line after it; else `reading` in the answer is the
+ * text that would. A line the session has not read, or the guard cannot, is never covered. Pure.
+ * @returns {{ skip: true, word: object, repush: boolean, read?: string } | { skip: false, why: string, spend?: string, reading?: string }}
  */
-function chatWordDecision({ scan, state = null, mark = null, now = Date.now(), ci = () => 'open' }) {
+function chatWordDecision({ scan, state = null, mark = null, now = Date.now(), ci = () => 'open', reading = null }) {
   const spent = new Set(Array.isArray(state?.spent) ? state.spent : []);
   const word = scan?.word ?? null;
   if (!word || typeof word.key !== 'string') return { skip: false, why: 'no line of yours with "push" found in the chat' };
@@ -792,7 +922,12 @@ function chatWordDecision({ scan, state = null, mark = null, now = Date.now(), c
     if (ci(mark) === 'green') return { skip: false, spend: word.key, why: 'your "push" is spent: CI is green on a tip it pushed' };
     return { skip: true, word, repush: true };
   }
-  if (scan.newer) return { skip: false, why: 'a newer message of yours came after it (only your newest line counts)' };
+  if (scan.newer) {
+    const later = Array.isArray(scan.later) ? scan.later : [];
+    if (scan.unread || !later.length) return { skip: false, why: 'a newer message of yours came after it that this session has not read yet, or that the guard cannot read' };
+    if (!readingCovers(reading, later)) return { skip: false, why: 'a newer message of yours came after it, and the push does not name it as read', reading: readingText(later) };
+    return { skip: true, word, repush: false, read: readingText(later) };
+  }
   return { skip: true, word, repush: false };
 }
 
@@ -810,12 +945,15 @@ function chatWordMark({ mark = null, decision, tip, now = Date.now() }) {
   return { key: decision.word.key, at: decision.word.at, tips: sha, firstPushAt: iso, lastPushAt: iso, spent: false };
 }
 
-/** The line printed when the question is skipped. */
-function chatWordLine(word, cli = 'ravenseat') {
+/** The line printed when the question is skipped. `read`: the owner lines after the word the model named as read. */
+function chatWordLine(word, cli = 'ravenseat', read = null) {
   const t = Date.parse(word?.at ?? '');
   const when = Number.isFinite(t) ? `${new Date(t).toISOString().slice(0, 16).replace('T', ' ')} UTC` : 'time unknown';
+  const intent = read
+    ? `You wrote more after it, and I read none of it as a stop: ${read}. The code only checks that each of those lines is named; the model judges what you meant.`
+    : CHAT_WORD_INTENT;
   return (
-    `I pushed on your chat word "${word?.line ?? 'push'}" (${when}) by default (push.chatWord on). ${CHAT_WORD_INTENT} ` +
+    `I pushed on your chat word "${word?.line ?? 'push'}" (${when}) by default (push.chatWord on). ${intent} ` +
     `To change it: ${cli} settings set push.chatWord off (every push asks again).`
   );
 }
@@ -943,12 +1081,13 @@ function wordRowAt(fs, file, offset, size, active) {
  * word's marker in `folder`/owner-said-spent/, the read hint file in `folder`, and (for a re-push only) the CI file and
  * the time log's tail. Never throws: any error, a missing transcript or folder asks (fail closed).
  * @param {{ cfg: object, transcript?: string|null, folder?: string|null, tip?: string|null, timeLog?: string|null,
- *   now?: number, cli?: string, fsImpl?: object }} x
- * @returns {{ skip: true, line: string, commit: () => true|string|false } | { skip: false, why: string }} `commit` records the
- *   use (call it only when the push goes on): true when recorded; after a failed write and one retry, the line to print
- *   when the marker alone was written (the push goes on), or false when not even the marker was (ask).
+ *   now?: number, cli?: string, fsImpl?: object, reading?: string|null }} x  reading: readingOf the push line
+ * @returns {{ skip: true, line: string, commit: () => true|string|false } | { skip: false, why: string, reading?: string }}
+ *   `reading`: the text that would let the word count, when only that is missing. `commit` records the use (call it only
+ *   when the push goes on): true when recorded; after a failed write and one retry, the line to print when the marker
+ *   alone was written (the push goes on), or false when not even the marker was (ask).
  */
-function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, timeLog = null, now = Date.now(), cli = 'ravenseat', fsImpl = null }) {
+function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, timeLog = null, now = Date.now(), cli = 'ravenseat', fsImpl = null, reading = null }) {
   if (!chatWordOn(cfg)) return { skip: false, why: 'push.chatWord is off' };
   if (typeof transcript !== 'string' || !transcript || typeof folder !== 'string' || !folder) return { skip: false, why: 'no chat transcript to read' };
   try {
@@ -1016,7 +1155,7 @@ function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, time
       const base = typeof cfg?.baseBranch === 'string' && cfg.baseBranch ? cfg.baseBranch : 'main';
       return require('./ciWatch.js').chatWordCi({ tips: a.tips, ciState, ciRows: rows, since: a.firstPushAt ?? null, base });
     };
-    const decision = chatWordDecision({ scan, state, mark, now, ci });
+    const decision = chatWordDecision({ scan, state, mark, now, ci, reading });
     // The read hint first, then the marker (what the decision trusts): fix round 4, a use whose hint write fails leaves
     // no marker behind, so the push that is then asked does not count as the word's first push.
     const write = () => {
@@ -1029,7 +1168,7 @@ function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, time
     // A spend only makes the guard stricter: written at once. A use is written by `commit` (fix round 1 M2), which the
     // hook calls only when the push goes on with no other question or deny, so an asked or refused push uses nothing.
     if (decision.spend) write();
-    if (!decision.skip) return { skip: false, why: decision.why };
+    if (!decision.skip) return { skip: false, why: decision.why, ...(decision.reading ? { reading: decision.reading } : {}) };
     // PUSH-CHAT-2 (review L1): true when the use is recorded. A failed write (EBUSY or EPERM on Windows) is tried once
     // more. KS-S41 (HOOK-CHATWORD-1 review security L1): then the marker alone is written, since it is what spends the
     // word once CI is green; with it the push goes on and commit returns the one line to print (CHAT_WORD_UNRECORDED: the
@@ -1053,9 +1192,36 @@ function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, time
         return false; // error-ignored: no marker, so the hook asks the owner question (fail closed)
       }
     };
-    return { skip: true, line: chatWordLine(decision.word, cli), commit };
+    return { skip: true, line: chatWordLine(decision.word, cli, decision.read), commit };
   } catch (e) {
     return { skip: false, why: `the chat word could not be checked (${e?.code ?? 'error'})` };
+  }
+}
+
+/**
+ * PUSH-WORD-HOLD-1: may a held secret check go through on the owner's chat yes? `code` is lib/secretScan.js holdCode (the
+ * exact tip and findings). Yes only when the push line's `reading` holds the code and names every owner line the main
+ * session's transcript has after the hold that showed the code, at least one. A sidechain row, an agent's message or a
+ * loop prompt is no owner line (chatWordScan). Whether the line says yes is the model's call; without any owner line after
+ * the hold there is nothing to call. Never throws: anything it cannot read keeps the hold.
+ * @returns {{ ok: true, said: string } | { ok: false, reading: string|null }} reading: the owner lines after the hold as
+ *   the reading must name them, null when there is none the guard can use
+ */
+function secretYesCheck({ transcript = null, code, reading = null, fsImpl = null }) {
+  if (typeof transcript !== 'string' || !transcript || typeof code !== 'string' || !code) return { ok: false, reading: null };
+  try {
+    const fs = fsImpl ?? require('node:fs');
+    const own = require('node:path').resolve(transcript);
+    const size = fs.statSync(own).size;
+    const rows = rowsFrom(fs, own, Math.max(0, size - CHAT_WORD_REGION_MAX), size);
+    if (!rows.text.includes(code)) return { ok: false, reading: null };
+    const hold = chatWordScan(rows.text, rows.start > 0 ? scheduledBefore(fs, own, rows.start) : [], code).hold;
+    if (!hold || hold.unread || !hold.later.length) return { ok: false, reading: null };
+    const text = readingText(hold.later);
+    const named = String(reading ?? '').split('/').some((x) => plainWords(x) === code) && readingCovers(reading, hold.later);
+    return named ? { ok: true, said: text } : { ok: false, reading: text };
+  } catch {
+    return { ok: false, reading: null }; // error-ignored: the secret question stays (fail closed)
   }
 }
 
@@ -1081,11 +1247,11 @@ function wordCfg(cfg) {
   return { ...own, push: { ...(isObject(own.push) ? own.push : {}), chatWord: true } };
 }
 
-/** The deny line for a batch/ push without the owner's word (`why` from chatWordCheck). */
-function proofWordDenyText(why) {
+/** The deny line for a batch/ push without the owner's word (`why` and `reading` from chatWordCheck). */
+function proofWordDenyText(why, reading = null) {
   return (
     `a push to a batch/ branch is a push, and only the owner's "push" starts one (${why}). ` +
-    'Nothing was pushed. Do not ask the owner about a push; wait for their word.'
+    `Nothing was pushed. ${readingWay({ word: reading }) ?? 'Do not ask the owner about a push; wait for their word.'}`
   );
 }
 
@@ -1098,14 +1264,14 @@ function proofWordDenyText(why) {
  * adds its tip, and a green CI there spends the word (lib/ciWatch.js chatWordCi). Never throws (chatWordCheck fails
  * closed: deny).
  * @param {{ cfg: object, transcript?: string|null, folder?: string|null, timeLog?: string|null, now?: number,
- *   cli?: string, fsImpl?: object }} x
+ *   cli?: string, fsImpl?: object, reading?: string|null }} x
  * @returns {{ deny: null, line?: string, commit?: () => true|string|false } | { deny: string }}
  */
-function proofWordCheck({ cfg = {}, transcript = null, folder = null, timeLog = null, now = Date.now(), cli = 'ravenseat', fsImpl = null } = {}) {
+function proofWordCheck({ cfg = {}, transcript = null, folder = null, timeLog = null, now = Date.now(), cli = 'ravenseat', fsImpl = null, reading = null } = {}) {
   if (!wordNeeded(cfg)) return { deny: null };
-  const w = chatWordCheck({ cfg: wordCfg(cfg), transcript, folder, tip: null, timeLog, now, cli, fsImpl });
+  const w = chatWordCheck({ cfg: wordCfg(cfg), transcript, folder, tip: null, timeLog, now, cli, fsImpl, reading });
   if (w.skip) return { deny: null, line: w.line, commit: w.commit };
-  return { deny: proofWordDenyText(w.why) };
+  return { deny: proofWordDenyText(w.why, w.reading) };
 }
 
 /** The newest main session transcript (a .jsonl file directly in `dir`), or null. */
@@ -1198,6 +1364,11 @@ module.exports = {
   chatWordOn,
   isPushWord,
   chatWordScan,
+  readingOf,
+  readingCovers,
+  readingText,
+  readingWay,
+  secretYesCheck,
   chatWordDecision,
   chatWordNext,
   chatWordLine,

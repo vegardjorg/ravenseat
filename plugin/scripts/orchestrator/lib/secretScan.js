@@ -7,8 +7,9 @@
 //
 // What is scanned: the added lines of EVERY commit the push sends, `git log -p --no-merges <remote>/<baseBranch>..
 // <baseBranch>` (M4 in plans/review-2026-11-02.md). The net diff alone missed a key added in one commit and deleted in
-// the next: the remote still gets it in the history. A log over secretScan.maxBytes falls back to the net diff (better
-// than nothing). A first push has no remote ref, so it scans the branch minus what the remote has on other branches.
+// the next: the remote still gets it in the history. A log over secretScan.maxBytes goes to gitleaks as a whole when it is
+// on PATH (PUSH-WORD-HOLD-1), else falls back to the net diff (better than nothing).
+// A first push has no remote ref, so it scans the branch minus what the remote has on other branches.
 //   - gitleaks, when it is on PATH: `gitleaks git --log-opts=<range> --redact`, with the time cap. Any problem with
 //     it (an old version without `git`, a crash, the time cap) falls back to the built-in patterns.
 //   - otherwise the built-in patterns below (PATTERNS): few, specific formats with a low false-positive rate (JWTs
@@ -482,7 +483,9 @@ function gitleaksFindings(report, testPrefix, lines = []) {
     const hit = { file: String(f.File ?? '?'), line: Number(f.StartLine) || 0, rule: String(f.RuleID ?? 'gitleaks') };
     const secret = typeof f.Secret === 'string' ? f.Secret : '';
     const fake = testPrefix ? isTestFake(hit.file, textOf(f, hit.file, hit.line), secret, testPrefix) : false;
-    (fake ? testFakes : hits).push(hit);
+    if (fake) testFakes.push(hit);
+    // PUSH-WORD-HOLD-1: the commit too, as the built-in scan has it: the owner's yes is bound to it (holdCode).
+    else hits.push(/^[0-9a-f]{7,}$/.test(String(f.Commit ?? '')) ? { ...hit, commit: String(f.Commit).slice(0, 7) } : hit);
   }
   return { hits, testFakes };
 }
@@ -506,7 +509,8 @@ function gitleaks(cwd, range, timeoutMs, testPrefix, lines) {
     if (r.error || (r.status !== 0 && r.status !== 1)) return null;
     if (r.status === 0) return { hits: [], testFakes: [] };
     const report = JSON.parse(r.stdout || '[]');
-    if (!Array.isArray(report)) return null;
+    // Exit 1 is also gitleaks' own error exit: with no finding in the report it is a scan that failed, never a clean one.
+    if (!Array.isArray(report) || !report.length) return null;
     return gitleaksFindings(report, testPrefix, lines);
   } catch {
     return null;
@@ -532,7 +536,21 @@ function scanPush(o) {
     remote: o.remote,
     setup: o.setup,
     deadlineMs: o.deadlineMs,
+    leaksOf: o.leaksOf,
   });
+}
+
+/**
+ * PUSH-WORD-HOLD-1: the code of one held secret check, "secret <12 hex>": the full sha the push sends and the exact
+ * findings (file, line, rule, commit), or why the scan did not finish. The owner's yes is given to this code
+ * (lib/pushBatch.js secretYesCheck), so another commit or another finding is another code and holds again. A scan out of
+ * time is one reason whatever limit it names (the hook's budget changes from run to run). Never holds the value.
+ */
+function holdCode(result, tip) {
+  const why = String(result?.incomplete ?? '');
+  const findings = (result?.hits ?? []).map((h) => JSON.stringify([h.file, h.line, h.rule, h.commit ?? ''])).sort();
+  const text = JSON.stringify([String(tip), /too long/.test(why) ? 'time' : why, findings]);
+  return `secret ${require('node:crypto').createHash('sha256').update(text).digest('hex').slice(0, 12)}`;
 }
 
 /**
@@ -542,10 +560,13 @@ function scanPush(o) {
  * The whole scan stops at DEADLINE_MS (or a shorter `deadlineMs`): no call gets more time than is left, and one that
  * would start with none left, or that runs out, makes the scan incomplete ('the scan took too long').
  * `testPrefix` (receive only, secretScan.testPrefix): the test fakes go to `testFakes` instead of `hits` (isTestFake).
+ * PUSH-WORD-HOLD-1: maxBytes is the limit of the built-in scan's diff only. A range over it is given to gitleaks (when it
+ * is on PATH), which reads the commits itself, so its answer is the whole range and never `incomplete`.
  * @param {{ cwd: string, from: string, to: string, remote?: string, setup?: { maxBytes?: number, timeoutMs?: number },
- *   deadlineMs?: number, testPrefix?: string }} o
+ *   deadlineMs?: number, testPrefix?: string, leaksOf?: typeof gitleaks }} o  leaksOf: a test's stand-in for gitleaks
  */
 function scanRange(o) {
+  const leaksOf = o.leaksOf ?? gitleaks;
   const maxBytes = Number(o.setup?.maxBytes) > 0 ? Number(o.setup.maxBytes) : 2_000_000;
   const timeoutMs = Number(o.setup?.timeoutMs) > 0 ? Number(o.setup.timeoutMs) : 3000;
   const shorter = typeof o.deadlineMs === 'number' && o.deadlineMs >= 0 ? o.deadlineMs : DEADLINE_MS;
@@ -578,8 +599,22 @@ function scanRange(o) {
     const revs = hasFrom ? [`${o.from}..${o.to}`] : [o.to, '--not', `--remotes=${o.remote}`];
     // Every commit's own added lines. Merge commits are skipped: the commits they bring in are in the range themselves.
     let d = run([...quote, 'log', '-p', '--no-merges', '--format=commit %H', ...plain, ...revs], { maxBuffer: maxBytes });
-    // The log over the cap: the net diff instead (it still sees what the tip holds, but not a key deleted again).
     let partial = null;
+    // With a testPrefix (receive), the hits it let through are in `testFakes` (file, line, rule, never the value).
+    const answer = ({ hits, testFakes, incomplete }, scanner) => ({
+      hits,
+      scanner,
+      ...(partial || incomplete ? { incomplete: incomplete ?? partial } : {}),
+      ...(o.testPrefix ? { testFakes } : {}),
+    });
+    // The log over the cap: gitleaks on the whole range first (PUSH-WORD-HOLD-1). At receive (testPrefix) it runs below
+    // instead: the test fakes are known from the diff's own lines. Without gitleaks the net diff (it still sees what the
+    // tip holds, but not a key deleted again).
+    const leaksFirst = overCap(d.error) && !o.testPrefix;
+    if (leaksFirst) {
+      const whole = left() > 0 ? leaksOf(o.cwd, revs.join(' '), left(), undefined, []) : null;
+      if (whole) return answer(whole, 'gitleaks');
+    }
     if (overCap(d.error)) {
       partial = 'the commits were too large to read one by one, so only their net result was scanned';
       let netRange = revs;
@@ -591,18 +626,14 @@ function scanRange(o) {
     }
     if (overCap(d.error)) return notScanned('what this push sends is too large to scan');
     if (d.error || d.status !== 0) return notScanned('git could not read the commits');
-    // With a testPrefix (receive), the hits it let through are in `testFakes` (file, line, rule, never the value).
-    const answer = ({ hits, testFakes, incomplete }, scanner) => ({
-      hits,
-      scanner,
-      ...(partial || incomplete ? { incomplete: incomplete ?? partial } : {}),
-      ...(o.testPrefix ? { testFakes } : {}),
-    });
     if (!d.stdout.trim()) return answer({ hits: [], testFakes: [] }, 'none');
     // gitleaks only with time left; out of time or too slow it gives null, and the built-in scan (in process) runs.
     const lines = addedLines(d.stdout);
-    const leaks = left() > 0 ? gitleaks(o.cwd, revs.join(' '), left(), o.testPrefix, lines) : null;
-    if (leaks) return answer(leaks, 'gitleaks');
+    const leaks = !leaksFirst && left() > 0 ? leaksOf(o.cwd, revs.join(' '), left(), o.testPrefix, lines) : null;
+    if (leaks) {
+      partial = null; // gitleaks read every commit of the range, not the net diff
+      return answer(leaks, 'gitleaks');
+    }
     return answer(sortLines(lines, o.testPrefix, end, limit), 'built-in');
   } catch (e) {
     if (e === outOfTime)
@@ -618,7 +649,7 @@ function question(result) {
   const tooLarge = /too large/.test(String(result?.incomplete ?? ''));
   const unfinished = result?.incomplete
     ? `The secret check did not finish: ${result.incomplete}. Nothing here says this push is clean: look for keys ` +
-      `yourself (for example with gitleaks)${tooLarge ? ', or raise secretScan.maxBytes in queue.config.json and push again' : ''}. ` +
+      `yourself (for example with gitleaks)${tooLarge ? ', install gitleaks (the check then reads a push of any size with it), or raise secretScan.maxBytes in queue.config.json and push again' : ''}. ` +
       'Push anyway when you have checked.'
     : null;
   if (!hits.length) return unfinished;
@@ -634,5 +665,5 @@ function question(result) {
 module.exports = {
   DEADLINE_MS, PATTERNS, addedLines, scanLines, sortLines, matchLine, matchValue, isQuietFile, isEnvFile, isTestPath, isTestFake,
   safeTestPrefix,
-  gitleaksFindings, scanPush, scanRange, question,
+  gitleaksFindings, scanPush, scanRange, holdCode, question,
 };

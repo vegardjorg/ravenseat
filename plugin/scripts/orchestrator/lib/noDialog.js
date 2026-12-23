@@ -64,6 +64,20 @@ const PUSH_FAMILY = /push|tag|branch/;
  */
 const PUSH_HELD = 'A push waits for the owner\'s own word "push"; do not ask about it, go on with other work.';
 
+/**
+ * PUSH-WORD-HOLD-1: the owner's push word was accepted and another question holds the push. The held line never says to
+ * wait for the word then: the owner has given it, and would only have to write it again.
+ */
+const PUSH_ACCEPTED =
+  'The owner\'s word "push" counts; what holds this push is the question above, not the word. Fix it, or tell the owner in the chat what holds it.';
+
+/** The end of a held push line: the way on when there is one, else what holds it. `push`: see held. */
+function pushTail(push) {
+  const way = typeof push?.way === 'string' && push.way ? push.way : null;
+  if (push?.waitsForWord) return way ? `${PUSH_HELD} ${way}` : PUSH_HELD;
+  return way ?? (push?.accepted ? PUSH_ACCEPTED : PUSH_HELD);
+}
+
 /** The owner question for the chat and how its answer is recorded, by the guard's rule (null for the push family). */
 function questionFor(rule) {
   const r = String(rule ?? '');
@@ -85,14 +99,17 @@ function questionFor(rule) {
  * an ask with approvals.dialog on, is returned unchanged.
  * @param {string|undefined} decision 'allow' | 'deny' | 'ask' | ...
  * @param {string|undefined} reason
- * @param {{ cfg?: object|(() => object), rule?: string, env?: object }} [o] env: process.env by default
+ * @param {{ cfg?: object|(() => object), rule?: string, env?: object,
+ *   push?: { accepted?: boolean, waitsForWord?: boolean, way?: string|null } }} [o] env: process.env by default. push
+ *   (PUSH-WORD-HOLD-1, the push family only): accepted = the owner's push word counts; waitsForWord = it does not and the
+ *   model cannot settle that; way = the way on (lib/pushBatch.js readingWay), kept whole after the cut reason.
  */
-function held(decision, reason, { cfg, rule, env = process.env } = {}) {
+function held(decision, reason, { cfg, rule, env = process.env, push = null } = {}) {
   if (decision !== 'ask' || dialogOn(cfg, env)) return { decision, reason };
   const label = rule ? `Held (${rule})` : 'Held';
   // The no-dialog deny (approvals.dialog off): it keeps a dialog away from the owner, never a new refusal of a step.
   const question = questionFor(rule);
-  if (question === null) return { decision: 'deny', reason: `${label}: ${heldStep(reason).replace(/\?/g, '.')} ${PUSH_HELD}` };
+  if (question === null) return { decision: 'deny', reason: `${label}: ${heldStep(reason).replace(/\?/g, '.')} ${pushTail(push)}` };
   return {
     decision: 'deny',
     reason:

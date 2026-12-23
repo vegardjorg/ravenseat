@@ -215,6 +215,50 @@ describe('scanPush (temporary repos)', () => {
     expect(out?.incomplete).toMatch(/net result/);
     expect(question(out)).toMatch(/net result/);
   });
+  it('PUSH-WORD-HOLD-1: a range over maxBytes goes to gitleaks as a whole; without gitleaks it is unfinished as before', () => {
+    const r = repo({ 'src/config.ts': `${'x'.repeat(5000)}\nkey = "${AWS}"\n` });
+    const asked: string[] = [];
+    const scan = (found: { hits: object[]; testFakes: object[] } | null) =>
+      scanPush({
+        cwd: r.work,
+        remote: 'origin',
+        branch: 'main',
+        setup: { maxBytes: 1000 },
+        leaksOf: (_cwd: string, range: string) => {
+          asked.push(range);
+          return found;
+        },
+      });
+    const hit = { file: 'src/config.ts', line: 2, rule: 'aws-access-token', commit: 'abc1234' };
+    expect(scan({ hits: [hit], testFakes: [] })).toEqual({ scanner: 'gitleaks', hits: [hit] });
+    expect(asked).toEqual([expect.stringMatching(/^\S*origin\/main\.\.\S*main$/)]);
+    expect(question(scan({ hits: [], testFakes: [] }))).toBeNull();
+    // Not on PATH, too slow or failed: null, and the check is unfinished as it was.
+    expect(scan(null)).toMatchObject({ hits: [], incomplete: expect.stringMatching(/too large/) });
+    expect(question(scan(null))).toMatch(/did not finish.*install gitleaks/);
+  });
+  // skip-ok: gitleaks is an optional tool, not on every machine
+  it.skipIf(!hasGitleaks)('PUSH-WORD-HOLD-1: the real gitleaks reads every commit of a range over maxBytes, a deleted key too', () => {
+    const r = repo({ 'deploy/id_key': `${PEM}\n${'MIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0tRgeLezV6ffAt0gun'.repeat(4)}\n-----END RSA PRIVATE KEY-----\n`, 'big.ts': `${'y '.repeat(3000)}\n` });
+    fs.rmSync(path.join(r.work, 'deploy/id_key'));
+    r.g(r.work, 'commit', '-q', '-am', 'gone');
+    const prev = process.env.QUEUE_SECRET_SCANNER;
+    delete process.env.QUEUE_SECRET_SCANNER;
+    try {
+      const t0 = Date.now();
+      const out = scanPush({ cwd: r.work, remote: 'origin', branch: 'main', setup: { maxBytes: 1000, timeoutMs: 15000 } });
+      if (out?.scanner !== 'gitleaks') {
+        // Only a machine so loaded that the whole deadline went by may end here, and never as a clean scan.
+        expect(Date.now() - t0).toBeGreaterThanOrEqual(DEADLINE_MS - 500);
+        expect(out?.incomplete).toBeTruthy();
+        return;
+      }
+      expect(out.incomplete).toBeUndefined();
+      expect(out.hits).toEqual([expect.objectContaining({ file: 'deploy/id_key', commit: expect.stringMatching(/^[0-9a-f]{7}$/) })]);
+    } finally {
+      restoreEnv('QUEUE_SECRET_SCANNER', prev);
+    }
+  }, 30_000);
   it('a folder that is not a repo gives the same question, not a silent pass', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-secret-norepo-'));
     temporary.push(dir);
