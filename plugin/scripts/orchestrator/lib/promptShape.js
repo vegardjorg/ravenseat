@@ -160,17 +160,18 @@ function psScriptAt(args) {
 /**
  * The script another shell gets when its argument starts with a quote: the first quoted span, up to its own closing
  * quote (a redirect or a bracket may follow), without the quotes and the outer shell's escapes. When more quoted pieces
- * follow (`"Get-Process "node"; Stop-Process -Id 1"`), also the argument without its outermost quotes. []: no quoted span.
+ * follow (`"Get-Process "node"; Stop-Process -Id 1"`), also the text up to the last quote of the same kind. []: no quoted span.
  */
 function unquoteScript(script, ps) {
   const double = (ps ? /^"((?:[^"`]|`[\s\S]|"")*)"/ : /^"((?:[^"\\]|\\[\s\S])*)"/).exec(script);
   const span = double ?? (ps ? /^'((?:[^']|'')*)'/ : /^'([^']*)'/).exec(script);
   if (!span) return [];
-  let text = span[1];
-  if (double) text = ps ? text.replace(/`([\s\S])|""/g, (_, x) => (x === 'n' ? '\n' : (x ?? '"'))) : text.replace(/\\(?:([$`"\\])|\r?\n)/g, '$1');
-  else if (ps) text = text.replace(/''/g, "'");
-  const pieces = span[0].length < script.length && script.endsWith(script[0]);
-  return pieces ? [text, script.slice(1, -1)] : [text];
+  const unescape = (text) => {
+    if (double) return ps ? text.replace(/`([\s\S])|""/g, (_, x) => (x === 'n' ? '\n' : (x ?? '"'))) : text.replace(/\\(?:([$`"\\])|\r?\n)/g, '$1');
+    return ps ? text.replace(/''/g, "'") : text;
+  };
+  const last = script.lastIndexOf(script[0]);
+  return last >= span[0].length ? [unescape(span[1]), unescape(script.slice(1, last))] : [unescape(span[1])];
 }
 
 /**
@@ -180,7 +181,8 @@ function unquoteScript(script, ps) {
  * Friction relief, no hard border: it saves a dialog. Known limits, which reach Claude Code's own dialog as before:
  * `Start-Process taskkill`, `powershell -EncodedCommand`, a program name built from parts or a variable, a kill behind
  * `sudo -n`, `time -p`, `nice`, `winpty`, `eval "..."` or `iex "..."`, one after a redirect (`2>/dev/null taskkill`), a
- * script in ANSI-C quotes (`bash -c $'...'`), and a shell option that is quoted or has no space after it
+ * script in ANSI-C quotes (`bash -c $'...'`), one whose first and last piece have different quotes
+ * (`bash -c "sleep 1"'; taskkill /PID 1'`), and a shell option that is quoted or has no space after it
  * (`powershell "-Command" "..."`, `cmd /c"taskkill /PID 1"`).
  */
 function runsTaskkill(c, ps, nested = false) {
