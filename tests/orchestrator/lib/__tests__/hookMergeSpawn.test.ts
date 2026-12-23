@@ -177,6 +177,22 @@ setTimeout(() => {}, 60000);
 if (!${hangs}) require('node:http').createServer((q, s) => { s.statusCode = ${J(pages)}.includes(q.url) ? 200 : 404; s.end('${version}' + q.url); }).listen(Number(process.argv[3]), '127.0.0.1');
 `;
 
+// A start command that crashes and leaves a server behind it: the server is started in the background, and crash.js ends with an
+// error when the server has written its pid.
+const LEAVES = {
+  'server.js': "require('node:fs').appendFileSync(process.argv[2], process.pid + '\\n'); setTimeout(() => {}, 60000);",
+  'crash.js': `
+const fs = require('node:fs');
+const seen = setInterval(() => {
+  if (!fs.existsSync(process.argv[2]) || !fs.readFileSync(process.argv[2], 'utf8').endsWith('\\n')) return;
+  clearInterval(seen);
+  fs.appendFileSync(process.argv[2], process.pid + '\\n');
+  process.exitCode = 3;
+  process.stderr.write('boom');
+}, 50);
+`,
+};
+
 describe('the page-shots sample, run as a merge runs it', () => {
   const freePort = () =>
     new Promise<number>((resolve) => {
@@ -187,7 +203,7 @@ describe('the page-shots sample, run as a merge runs it', () => {
     });
 
   /** A project with a task in a worktree of its own: its commit adds /cart, and an uncommitted change breaks the app. */
-  async function project({ hangs = false } = {}) {
+  async function project({ hangs = false, crashes = false } = {}) {
     const top = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-shots-')));
     dirs.push(top);
     const [root, tree, scratch, pids] = ['project', 'track', 'scratch', 'pids.txt'].map((n) => path.join(top, n));
@@ -198,7 +214,7 @@ describe('the page-shots sample, run as a merge runs it', () => {
       }
     };
     const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd, encoding: 'utf8', env: cleanEnv(), windowsHide: true });
-    copyRepo(root, { files: { 'app.js': app('old', ['/'], hangs), '.gitignore': 'node_modules\nscripts\n.ravenseat\n', 'queue.config.json': '{}' } });
+    copyRepo(root, { files: { ...LEAVES, 'app.js': app('old', ['/'], hangs), '.gitignore': 'node_modules\nscripts\n.ravenseat\n', 'queue.config.json': '{}' } });
     git(root, 'worktree', 'add', '-q', '-b', 'queue/A-1', tree);
     write(tree, { 'app.js': app('new', ['/', '/cart'], hangs), 'cart.css': 'a{}' });
     git(tree, 'add', '.');
@@ -212,6 +228,7 @@ describe('the page-shots sample, run as a merge runs it', () => {
     });
     fs.chmodSync(path.join(root, '.git/hooks/post-checkout'), 0o755);
     const port = await freePort();
+    const start = crashes ? `${process.platform === 'win32' ? 'start /b ' : ''}node server.js "${pids}" & node crash.js "${pids}"` : `node app.js "${pids}" ${port}`;
     const worktrees = () => git(root, 'worktree', 'list', '--porcelain').split('\n').filter((l) => l.startsWith('worktree ')).length;
     const state = () => [git(root, 'status', '--porcelain'), git(tree, 'status', '--porcelain')];
     const before = state();
@@ -219,7 +236,7 @@ describe('the page-shots sample, run as a merge runs it', () => {
       UH.runHook('before.merge', { schema: 'ravenseat.hook.v1', event: 'before.merge', projectRoot: root, baseBranch: 'main', task: { id: 'A-1', branch: 'queue/A-1', files: ['cart.css'] } }, {
         entry: { cmd: [process.execPath, '.ravenseat/hooks/page-shots.mjs'], timeoutSec },
         root,
-        env: cleanEnv({ PAGE_SHOTS_PAGES: `http://127.0.0.1:${port}/,http://127.0.0.1:${port}/cart`, PAGE_SHOTS_START: `node app.js "${pids}" ${port}`, PAGE_SHOTS_SEC: limit }),
+        env: cleanEnv({ PAGE_SHOTS_PAGES: `http://127.0.0.1:${port}/,http://127.0.0.1:${port}/cart`, PAGE_SHOTS_START: start, PAGE_SHOTS_SEC: limit }),
       });
     /** What is left 20 s after a run at the latest: living processes of the app, and worktrees beyond the two. */
     async function left() {
@@ -258,6 +275,13 @@ describe('the page-shots sample, run as a merge runs it', () => {
     const r = p.merge({ limit: '15' });
     expect(r).toMatchObject({ ok: true, timedOut: false });
     expect(r.note).toBe('page-shots: no pictures: the app did not answer in 6 s and was stopped');
+    expect(await p.left()).toEqual({ alive: [], worktrees: 0 });
+    p.untouched();
+  }, 90_000);
+
+  it('an app that ends before it answers is a note with its error, and the server it left behind is ended', async () => {
+    const p = await project({ crashes: true });
+    expect(p.merge()).toMatchObject({ ok: true, timedOut: false, note: 'page-shots: no pictures: the app ended with exit 3 before it answered: boom' });
     expect(await p.left()).toEqual({ alive: [], worktrees: 0 });
     p.untouched();
   }, 90_000);

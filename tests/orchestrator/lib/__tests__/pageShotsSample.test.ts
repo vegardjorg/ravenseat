@@ -4,11 +4,12 @@
 // Locks: (1) it is in the catalog and off until enable; (2) a task without UI changes starts nothing; (3) what is missing
 // (its settings, Playwright, a browser, a worktree, a report folder) is a note, never a block; (4) the pictures land in the
 // task's report folder, named by page, width and side, and the note says where and which before picture is missing;
-// (5) an app that does not start is a note; (6) the app gets the environment of a gate command.
+// (5) an app that does not start is a note; (6) the app gets the environment of a gate command; (7) a link that cannot be removed
+// stops the removal of its worktree, and the note says to remove the link first; (8) no query or hash of an address is shown.
 // No process starts here: the run is a stand-in. The real run, and that a stopped one leaves no process and no worktree, are
 // in hookMergeSpawn.test.ts (E2E).
 // =============================================================
-import { describe, it, expect, afterAll } from 'vitest';
+import { describe, it, expect, afterAll, vi } from 'vitest';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -50,7 +51,7 @@ function place({ task = {} as Any, config = '{}', tree = { [CLI]: '' } as Record
   return { root, scratch, dir: folder(tree) };
 }
 /** The hook with a stand-in for git and for the run. shots: per side, [slug, width, what it answered]. */
-async function hook(p: { root: string; dir: string }, { files = ['src/cart.css'], env = SET as Any, sides = {} as Any, result = {}, git = null as Any, branch = 'queue/A-1' } = {}) {
+async function hook(p: { root: string; dir: string }, { files = ['src/cart.css'], env = SET as Any, sides = {} as Any, result = {}, git = null as Any, branch = 'queue/A-1', id = 'A-1' } = {}) {
   const jobs: Any[] = [];
   const exec = async (job: Any, runEnv: Any) => {
     jobs.push({ job, env: runEnv });
@@ -64,7 +65,7 @@ async function hook(p: { root: string; dir: string }, { files = ['src/cart.css']
   };
   const listing = `worktree ${p.root}\nHEAD 1\nbranch refs/heads/main\n\nworktree ${p.dir}\nHEAD 2\nbranch refs/heads/queue/A-1\n`;
   const plain = (args: string[]) => (args[0] === 'worktree' ? listing : args[0] === 'merge-base' ? 'aaa\n' : 'bbb\n');
-  const payload = { schema: 'ravenseat.hook.v1', event: 'before.merge', projectRoot: p.root, baseBranch: 'main', task: { id: 'A-1', branch, files } };
+  const payload = { schema: 'ravenseat.hook.v1', event: 'before.merge', projectRoot: p.root, baseBranch: 'main', task: { id, branch, files } };
   const answer = await PS.run({ input: JSON.stringify(payload), env, git: git ?? plain, exec });
   expect(Object.keys(answer)).toEqual(['note']); // never a block
   return { note: answer.note as string, jobs };
@@ -139,6 +140,10 @@ describe('something is missing: a note, and nothing starts', () => {
     expect(await none(broken)).toMatch(/queue\.config\.json cannot be read/);
   });
 
+  it('a task id that is not a plain name never leads to a folder, also when the queue has the task', async () => {
+    for (const id of ['../A-1', 'a/b', '..', '']) expect(await none(place({ task: { id } }), { id }), id).toMatch(/the queue has no report folder for/);
+  });
+
   it('a payload that is not one', async () => {
     const run = (input: string) => PS.run({ input, env: SET, git: fails, exec: () => expect.unreachable() });
     expect((await run('x')).note).toMatch(/not one JSON object/);
@@ -169,6 +174,17 @@ describe('the pictures', () => {
     expect((await hook(p)).note).toContain(path.join(p.scratch, 'A-1-r2', 'page-shots'));
   });
 
+  it('go to QUEUE_SCRATCHPAD when the task has no saved one, and the queue is read from QUEUE_FOLDER', async () => {
+    const scratch = folder();
+    const own = place({ task: { scratchpad: null } });
+    expect((await hook(own, { env: { ...SET, QUEUE_SCRATCHPAD: scratch } })).note).toBe(`page-shots: 4 pictures in ${path.join(scratch, 'A-1', 'page-shots')}`);
+    // The project's own queue names another folder.
+    const queue = folder({ 'queue.json': JSON.stringify({ tasks: [{ id: 'A-1', scratchpad: scratch }] }) });
+    const p = place();
+    expect((await hook(p, { env: { ...SET, QUEUE_FOLDER: queue } })).note).toContain(path.join(scratch, 'A-1', 'page-shots'));
+    expect(fs.readdirSync(p.scratch)).toEqual([]);
+  });
+
   it('a new page has only the after picture, and the note says so', async () => {
     const before = { shots: [{ page: '/', width: 1440, file: 'home-1440-before.png' }, { page: '/cart', width: 1440, status: 404 }] };
     const p = place();
@@ -186,9 +202,17 @@ describe('the pictures', () => {
   });
 
   it('two pages never share a name, and a long address is cut', () => {
-    const slugs = PS.pagesFrom('http://a:1/x?y=1 http://a:1/X/Y/1 http://a:1/ http://a:1/#/ http://a:1/' + 'long/'.repeat(40)).map((g: Any) => g.slug);
-    expect(slugs.slice(0, 4)).toEqual(['x-y-1', 'x-y-1-2', 'home', 'home-2']);
+    const slugs = PS.pagesFrom('http://a:1/x/y http://a:1/X-Y http://a:1/ http://a:1/#/ http://a:1/' + 'long/'.repeat(40)).map((g: Any) => g.slug);
+    expect(slugs.slice(0, 4)).toEqual(['x-y', 'x-y-2', 'home', 'home-2']);
     expect(slugs[4].length).toBeLessThanOrEqual(60);
+  });
+
+  it('the query and the hash of an address are used, but are in no name and no note', () => {
+    const pages = PS.pagesFrom('http://a:1/x?token=fake-1 http://a:1/x?token=fake-2#fake-3');
+    expect(pages).toEqual([
+      { url: 'http://a:1/x?token=fake-1', path: '/x', slug: 'x' },
+      { url: 'http://a:1/x?token=fake-2#fake-3', path: '/x (2)', slug: 'x-2' },
+    ]);
   });
 });
 
@@ -209,7 +233,110 @@ describe('a run that does not get there', () => {
     expect((await hook(place(), { result: { timedOut: true }, env: { ...SET, PAGE_SHOTS_SEC: '20' } })).note).toMatch(/no pictures: stopped after 20 s with everything it started\. PAGE_SHOTS_SEC sets the limit \(at most 570\)/);
     expect((await hook(place(), { result: { busy: 'localhost:4173' } })).note).toMatch(/something already answers at localhost:4173/);
     expect((await hook(place(), { result: { error: 'spawn failed' } })).note).toMatch(/could not run: spawn failed/);
-    expect((await hook(place(), { result: { left: ['/tmp/x/after'] } })).note).toMatch(/^page-shots: could not remove \/tmp\/x\/after: run git worktree remove --force on it\. 4 pictures in/);
+    expect((await hook(place(), { result: { left: [{ tree: '/tmp/x/after', links: [] }] } })).note).toMatch(/^page-shots: could not remove \/tmp\/x\/after: run git worktree remove --force on it\. 4 pictures in/);
+    expect((await hook(place(), { result: { answering: 'localhost:4173' } })).note).toMatch(/something still answers at localhost:4173, most likely a server your app left running: end it yourself\. 4 pictures in/);
+    expect((await hook(place(), { result: { unchecked: true } })).note).toMatch(/could not check whether the app left a process running/);
+  });
+
+  it('a worktree with a link that is still there: the note never says to force it, and names the link to remove first', async () => {
+    const link = '/tmp/x/after/node_modules';
+    const { note } = await hook(place(), { result: { left: [{ tree: '/tmp/x/after', links: [link] }] } });
+    expect(note).toContain(`could not remove /tmp/x/after, and do not force it: a link in it leads to your real files. First remove only the link: ${process.platform === 'win32' ? 'cmd /c rmdir' : 'rm'} "${link}"`);
+    expect(note).not.toContain('--force');
+  });
+});
+
+describe('removing a worktree', () => {
+  const refuses = () => {
+    throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+  };
+  /** A worktree with a real link to a folder that stands for node_modules. */
+  function linked() {
+    const real = folder({ 'a/index.js': 'x' });
+    const tree = path.join(folder({ 'after/app.js': '' }), 'after');
+    const link = path.join(tree, 'node_modules');
+    fs.symlinkSync(real, link, process.platform === 'win32' ? 'junction' : 'dir');
+    return { tree, link, target: path.join(real, 'a/index.js'), git: vi.fn(() => ({ status: 0, stdout: '' })) };
+  }
+
+  it('takes the link and the folder, never what the link leads to', () => {
+    const w = linked();
+    expect(PS.removeTree({ tree: w.tree, links: [w.link] }, { git: w.git })).toBeNull();
+    expect([fs.existsSync(w.tree), fs.existsSync(w.target)]).toEqual([false, true]);
+    expect(w.git).toHaveBeenCalledWith('worktree', 'remove', '--force', '--force', w.tree);
+  });
+
+  it('falls back to rmdir when unlink refuses the link', () => {
+    const w = linked();
+    const rmdirSync = vi.fn((p: string) => fs.unlinkSync(p)); // as rmdir does with a junction
+    expect(PS.removeTree({ tree: w.tree, links: [w.link] }, { git: w.git, io: { ...fs, unlinkSync: refuses, rmdirSync } })).toBeNull();
+    expect(rmdirSync.mock.calls).toEqual([[w.link]]);
+    expect([fs.existsSync(w.tree), fs.existsSync(w.target)]).toEqual([false, true]);
+  });
+
+  it('a link that stays stops everything: no delete, no forced removal by git', () => {
+    const w = linked();
+    const io = { ...fs, unlinkSync: refuses, rmdirSync: refuses, rmSync: vi.fn() };
+    expect(PS.removeTree({ tree: w.tree, links: [w.link] }, { git: w.git, io })).toEqual({ tree: w.tree, links: [w.link] });
+    expect(io.rmSync).not.toHaveBeenCalled();
+    expect(w.git).not.toHaveBeenCalled();
+    expect(fs.existsSync(w.target)).toBe(true);
+  });
+
+  it('a folder that cannot be deleted is not forced either', () => {
+    const w = linked();
+    expect(PS.removeTree({ tree: w.tree, links: [w.link] }, { git: w.git, io: { ...fs, rmSync: refuses } })).toEqual({ tree: w.tree, links: [] });
+    expect(w.git).not.toHaveBeenCalled();
+  });
+});
+
+describe('the parts of the run', () => {
+  it('nothing starts when the run is over', () => {
+    const runs: Any[] = [];
+    expect(() => PS.startIn(runs, () => true, 'no-such-program', [])).toThrow('the run is over');
+    expect(runs).toEqual([]);
+  });
+
+  it('what an ended process left behind is its own only when it was created while that process lived', () => {
+    const rows = [[1, 50, 100], [2, 50, 150], [3, 50, 200], [4, 50, 99], [5, 50, 201], [6, 51, 150]].map(([pid, parent, created]) => ({ pid, parent, created }));
+    expect(PS.leftBehind(rows, [{ pid: 50, from: 100, to: 200 }])).toEqual([1, 2, 3]);
+  });
+
+  it('a link or a file goes only where the worktree has nothing, and never through a link of the commit', () => {
+    const outside = folder({ 'x': '' });
+    const tree = folder({ 'web/node_modules': 'a file the commit has', 'file': '' });
+    for (const name of ['node_modules', 'linked']) fs.symlinkSync(outside, path.join(tree, name), process.platform === 'win32' ? 'junction' : 'dir');
+    for (const rel of ['node_modules', 'web/node_modules', 'linked/node_modules', 'file/node_modules']) expect(PS.ownPlace(tree, rel), rel).toBeNull();
+    expect(fs.readdirSync(outside)).toEqual(['x']);
+    expect(PS.ownPlace(tree, 'new/deep/node_modules')).toBe(path.join(tree, 'new', 'deep', 'node_modules'));
+    expect(fs.readdirSync(path.join(tree, 'new', 'deep'))).toEqual([]);
+  });
+
+  /** shoot() with a stand-in for the library: launch gives text back as its error, or goto does. */
+  async function shoot(where: 'launch' | 'goto', text: string) {
+    const throws = `async () => { throw new Error(${JSON.stringify(text)}); }`;
+    const page = `{ goto: ${throws}, close: async () => {} }`;
+    const browser = `{ close: async () => {}, newContext: async () => ({ close: async () => {}, newPage: async () => (${page}) }) }`;
+    const dir = folder({ 'pw/index.js': `exports.chromium = { launch: ${where === 'launch' ? throws : `async () => (${browser})`} };` });
+    const file = path.join(dir, 'after.json');
+    await PS.shoot({ playwright: path.join(dir, 'pw'), pages: PS.pagesFrom('http://a:1/x?token=fake-1'), widths: [800], dir, side: 'after', file });
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  }
+
+  it('a browser that is not installed is told from another launch error (the texts are from Playwright 1.6x)', async () => {
+    const missing = [
+      "browserType.launch: Executable doesn't exist at C:\\no-such-folder\\chromium_headless_shell-1248\\chrome-headless-shell-win64\\chrome-headless-shell.exe\n╔═════╗\n║ Looks like Playwright was just installed or updated.       ║",
+      "browserType.launch: Chromium distribution 'chrome-canary' is not found at C:\\x\\chrome.exe",
+      'browserType.launch: \n╔═════╗\n║ Host system is missing dependencies to run browsers. ║',
+    ];
+    for (const text of missing) expect(await shoot('launch', text), text).toEqual({ noBrowser: true });
+    const other = "browserType.launch: Target page, context or browser has been closed\nExecutable doesn't exist at x";
+    await expect(shoot('launch', other)).rejects.toThrow('has been closed');
+  });
+
+  it('an error of Playwright that holds the address is told without its query', async () => {
+    const { shots } = await shoot('goto', 'page.goto: net::ERR_ABORTED at http://me:fake-2@a:1/x?token=fake-1#fake-3\nCall log');
+    expect(shots).toEqual([{ page: '/x', width: 800, error: 'page.goto: net::ERR_ABORTED at http://a:1/x Call log' }]);
   });
 });
 

@@ -22,7 +22,8 @@
 //
 // NOTHING IS LEFT RUNNING. A small guard (this file with --guard) makes the worktrees and starts the app and the browser. It
 // ends them all and removes the worktrees when it is done, at the time limit, and also when this hook itself is stopped: it
-// notices that by its stdin closing. Plain Node, no imports from Ravenseat: edit it freely.
+// notices that by its stdin closing. One limit: a server whose own starter has already ended cannot always be traced. When it
+// still answers on the port, the note says so. Plain Node, no imports from Ravenseat: edit it freely.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -48,7 +49,7 @@ const CLIS = ['node_modules/@playwright/test/cli.js', 'node_modules/playwright/c
 const UI_FILES = ['*.css', '*.scss', '*.sass', '*.less', '*.html', '*.jsx', '*.tsx', '*.vue', '*.svelte', '*.astro'];
 const NOT_UI = /\.(test|spec|stories)\.[^/]+$/i; // of the files UI_FILES names
 // The launch error of Playwright itself, from its first word.
-const NO_BROWSER = /^(Error: )?browserType\.launch(PersistentContext)?: \W*(Executable doesn't exist at |Host system is missing dependencies to run browsers|Chromium distribution '[^']*' is not found)/;
+export const NO_BROWSER = /^(Error: )?browserType\.launch(PersistentContext)?: \W*(Executable doesn't exist at |Host system is missing dependencies to run browsers|Chromium distribution '[^']*' is not found)/;
 
 // From here to the end of dropReason: a copy of lib/gateEnv.js, since a hook imports nothing from Ravenseat. A test compares them.
 /** Never dropped (upper case; Windows names are compared without case). */
@@ -157,9 +158,12 @@ function worktreeOf(listing, branch) {
   return null;
 }
 
-/** One short line: no colour codes, control characters as spaces. */
+/** Addresses in a text without what can hold a secret: the user name and password, the query and the hash. */
+const bareAddresses = (text) => text.replace(/\b(https?:\/\/)(?:[^\s/?#"'@]*@)?([^\s?#"']*)(?:[?#][^\s"']*)?/gi, '$1$2');
+
+/** One short line: no colour codes, control characters as spaces, addresses without their query. */
 const line = (text, max = 160) =>
-  [...String(text ?? '').replace(new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g'), '')]
+  [...bareAddresses(String(text ?? '').replace(new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g'), ''))]
     .map((c) => (c.codePointAt(0) < 32 || c.codePointAt(0) === 127 ? ' ' : c))
     .join('')
     .replace(/ +/g, ' ')
@@ -181,18 +185,23 @@ function changedUi(files, patterns) {
   return files.map((f) => String(f).replace(/\\/g, '/')).some((f) => hit(f) && (patterns.length > 0 || !NOT_UI.test(f)));
 }
 
-/** The pages: [{ url, path, slug }]. slug names the picture and is never the same for two pages. Throws on a bad address. */
+/**
+ * The pages: [{ url, path, slug }]. slug names the picture and path names the page in the note; neither is the same for two pages.
+ * Both come from the path alone, since a query or a hash can hold a token. Throws on a bad address.
+ */
 export function pagesFrom(text) {
   const used = new Set();
+  const seen = new Map();
   return words(text).map((address, i) => {
     const u = URL.canParse(address) ? new URL(address) : null;
     if (!u || !['http:', 'https:'].includes(u.protocol)) throw new Error(`address ${i + 1} in ${ENV_PAGES} does not start with http:// or https://`);
-    const shown = `${u.pathname}${u.search}${u.hash}`;
-    const base = shown.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-/, '').slice(0, 50).replace(/-$/, '') || 'home';
+    const nth = (seen.get(u.pathname) ?? 0) + 1;
+    seen.set(u.pathname, nth);
+    const base = u.pathname.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-/, '').slice(0, 50).replace(/-$/, '') || 'home';
     let slug = base;
     for (let n = 2; used.has(slug); n += 1) slug = `${base}-${n}`;
     used.add(slug);
-    return { url: u.href, path: shown, slug };
+    return { url: u.href, path: nth > 1 ? `${u.pathname} (${nth})` : u.pathname, slug };
   });
 }
 
@@ -271,12 +280,47 @@ const signal = (target) => {
 
 const hasEnded = (child) => !child.pid || child.exitCode !== null || child.signalCode !== null;
 
-/** Ends a child and everything it started. Of one that has ended, what is left of its group (POSIX); its own pid can be another's by now. */
-function endTree(child) {
-  if (hasEnded(child)) {
-    if (child.pid && !WINDOWS) signal(-child.pid);
-  } else if (WINDOWS) spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 15_000 });
-  else for (const p of [child.pid, ...below(child.pid)]) [-p, p].forEach(signal);
+const taskkill = (pid) => spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 15_000 }).status === 0;
+
+const isAlive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === 'EPERM';
+  }
+};
+
+/**
+ * The pids in rows ({ pid, parent, created }) that one of the ended runs ({ pid, from, to }) started. Windows keeps the pid of a
+ * parent that has ended and can give it to another process, so only what was created while the run lived is its own.
+ */
+export const leftBehind = (rows, runs) => rows.filter((p) => runs.some((r) => p.parent === r.pid && p.created >= r.from && p.created <= r.to)).map((p) => p.pid);
+
+/** The living processes whose parent has one of these pids (Windows), or null when Windows did not say. */
+function childrenOf(pids) {
+  const list = `Get-CimInstance Win32_Process -ErrorAction Stop -Filter '${pids.map((p) => `ParentProcessId=${p}`).join(' OR ')}' | ForEach-Object { if ($_.CreationDate) { '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } }; 'end'`;
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', list], { encoding: 'utf8', timeout: 20_000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  const rows = String(r.stdout ?? '').trim().split(/\r?\n/);
+  if (r.status !== 0 || rows.pop() !== 'end') return null;
+  return rows.map((l) => l.split(' ').map(Number)).map(([pid, parent, created]) => ({ pid, parent, created }));
+}
+
+/**
+ * Ends the runs and everything they started: { stuck, unchecked }. Of one that has ended, what is left of its group (POSIX) or what
+ * it started itself (Windows); its own pid can be another's by now. stuck: pids that live on. unchecked: Windows did not say.
+ */
+function endAll(runs) {
+  const ended = runs.filter((r) => r.child.pid && hasEnded(r.child));
+  for (const { child } of runs.filter((r) => !hasEnded(r.child))) {
+    if (WINDOWS) taskkill(child.pid);
+    else for (const p of [child.pid, ...below(child.pid)]) [-p, p].forEach(signal);
+  }
+  if (!WINDOWS) ended.forEach((r) => signal(-r.child.pid));
+  if (!WINDOWS || !ended.length) return { stuck: [], unchecked: false };
+  const spans = ended.map((r) => ({ pid: r.child.pid, from: r.from, to: r.to ?? Date.now() }));
+  const rows = childrenOf(spans.map((s) => s.pid));
+  return { stuck: leftBehind(rows ?? [], spans).filter((p) => !taskkill(p) && isAlive(p)), unchecked: !rows };
 }
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -295,7 +339,7 @@ const answers = ({ host, port }) =>
   });
 
 /** Is this path in the worktree itself, not behind a link the commit holds? Its folder is made when it is not there. */
-function ownPlace(tree, rel) {
+export function ownPlace(tree, rel) {
   let at = tree;
   for (const part of rel.split('/').slice(0, -1)) {
     at = path.join(at, part);
@@ -307,76 +351,119 @@ function ownPlace(tree, rel) {
   return fs.lstatSync(place, { throwIfNoEntry: false }) ? null : place;
 }
 
+/** Removes a link and never what it leads to. False when it is still there. rmdir without recursion: a Windows junction that unlink refuses. */
+function unlinkOnly(p, io) {
+  const there = () => io.lstatSync(p, { throwIfNoEntry: false });
+  if (!there()) return true;
+  if (!there().isSymbolicLink()) return true; // the app put a folder of its own there
+  for (const remove of [io.unlinkSync, io.rmdirSync]) {
+    try {
+      remove(p);
+      break;
+    } catch {
+      // the next way, or still there below
+    }
+  }
+  return !there();
+}
+
+/**
+ * Removes a worktree: its links first, so nothing goes through them, then the folder, then git's record of it. Gives null, or
+ * { tree, links } with the links that are still there. With one left nothing more is removed: a forced removal by git would go
+ * through it and empty the real node_modules.
+ */
+export function removeTree({ tree, links }, { git, io = fs }) {
+  let kept = links;
+  try {
+    kept = links.filter((p) => !unlinkOnly(p, io));
+    if (kept.length) return { tree, links: kept };
+    io.rmSync(tree, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  } catch {
+    return { tree, links: kept };
+  }
+  // Twice --force: a worktree git was still making is locked. The folder is gone, so this removes only the record.
+  if (git('worktree', 'remove', '--force', '--force', tree).status === 0) return null;
+  const list = git('worktree', 'list', '--porcelain');
+  const [temp, name] = [path.basename(path.dirname(tree)), path.basename(tree)];
+  return list.status === 0 && !list.stdout.includes(`/${temp}/${name}\n`) ? null : { tree, links: [] };
+}
+
+/** Starts a process and keeps it in runs. Refuses when the run is over: nothing would end what starts then. */
+export function startIn(runs, isOver, cmd, args, opts = {}) {
+  if (isOver()) throw new Error('the run is over');
+  const from = Date.now();
+  const child = spawn(cmd, args, { detached: !WINDOWS, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...opts });
+  const run = { child, from, to: null, tail: '' };
+  runs.push(run);
+  for (const s of [child.stdout, child.stderr]) s.on('data', (d) => (run.tail = `${run.tail}${d}`.slice(-TAIL_CHARS)));
+  run.done = new Promise((resolve) => {
+    child.on('error', (e) => resolve({ code: null, why: e.message }));
+    // Not 'close': a process that was left behind could hold the output open.
+    child.on('exit', (code) => {
+      run.to = Date.now();
+      setTimeout(() => resolve({ code, why: run.tail }), 200);
+    });
+  });
+  return run;
+}
+
 /** The guard: takes both sides and prints { after, before } or why not, as JSON, when nothing it made is left. */
 function guard(job) {
-  const children = [];
+  const runs = [];
   const trees = [];
-  let [over, gone] = [false, false];
+  let [over, gone, appStarted] = [false, false, false];
+  const start = (cmd, args, opts) => startIn(runs, () => over, cmd, args, opts);
+  const git = (...args) => spawnSync('git', args, { cwd: job.root, encoding: 'utf8', windowsHide: true, timeout: 30_000 });
 
-  const start = (cmd, args, opts = {}) => {
-    const child = spawn(cmd, args, { detached: !WINDOWS, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...opts });
-    children.push(child);
-    const run = { child, tail: '' };
-    for (const s of [child.stdout, child.stderr]) s.on('data', (d) => (run.tail = `${run.tail}${d}`.slice(-TAIL_CHARS)));
-    run.done = new Promise((resolve) => {
-      child.on('error', (e) => resolve({ code: null, why: e.message }));
-      // Not 'close': a process that was left behind could hold the output open.
-      child.on('exit', (code) => setTimeout(() => resolve({ code, why: run.tail }), 200));
-    });
-    return run;
-  };
-
-  /** Removes a worktree: its links first, so nothing goes through them, then the folder, then git's record of it. */
-  const removeTree = (tree) => {
-    try {
-      for (const { rel } of job.links) {
-        const p = path.join(tree, ...rel.split('/'));
-        if (fs.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) fs.unlinkSync(p);
-      }
-      fs.rmSync(tree, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-    } catch {
-      return false;
-    }
-    const git = (...args) => spawnSync('git', args, { cwd: job.root, encoding: 'utf8', windowsHide: true, timeout: 30_000 });
-    // Twice --force: a worktree git was still making is locked.
-    if (git('worktree', 'remove', '--force', '--force', tree).status === 0) return true;
-    const list = git('worktree', 'list', '--porcelain');
-    return list.status === 0 && !list.stdout.includes(`/${path.basename(job.temp)}/${path.basename(tree)}\n`);
+  /** The first address something answers on, or null. */
+  const busy = async () => {
+    for (const p of job.ports) if (await answers(p)) return `${p.host}:${p.port}`;
+    return null;
   };
 
   /** Every way out: ends all processes, removes the worktrees, then answers. */
   const end = async (result) => {
     if (over) return;
     over = true;
-    children.forEach(endTree);
-    for (let i = 0; i < 25 && !children.every(hasEnded); i += 1) await wait(200);
-    const alive = children.filter((c) => !hasEnded(c)).map((c) => c.pid);
-    const left = trees.filter((t) => !removeTree(t));
+    const { stuck, unchecked } = endAll(runs);
+    for (let i = 0; i < 25 && !runs.every((r) => hasEnded(r.child)); i += 1) await wait(200);
+    const alive = [...runs.filter((r) => !hasEnded(r.child)).map((r) => r.child.pid), ...stuck];
+    const left = trees.map((t) => removeTree(t, { git })).filter(Boolean);
     const leave = () => {
       if (gone && !left.length) fs.rmSync(job.temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
       process.exit();
     };
-    if (gone) leave();
-    process.stdout.write(JSON.stringify({ ...result, alive, left }), leave);
+    if (gone) return leave();
+    // Nothing answered before the app started, so what answers now is most likely a server it left behind.
+    let answering = appStarted ? await busy() : null;
+    for (let i = 0; i < 10 && answering; i += 1) {
+      await wait(200);
+      answering = await busy();
+    }
+    process.stdout.write(JSON.stringify({ ...result, alive, left, answering, unchecked }), leave);
   };
 
   /** One side: { shots }, { noBrowser }, or { down } with what the app did instead of answering. null when the guard is ending. */
   const side = async (name) => {
     const tree = path.join(job.temp, name);
-    trees.push(tree);
+    const links = []; // only those made here: a path the commit has as a link of its own can lead out of the worktree
+    trees.push({ tree, links });
     // No hooks: a post-checkout hook of the project could install or change things.
     const added = await start('git', ['-c', `core.hooksPath=${path.join(job.temp, 'no-hooks')}`, 'worktree', 'add', '--detach', tree, job.shas[name]], { cwd: job.root }).done;
     if (over) return null;
     if (added.code !== 0) throw new Error(`git worktree add: ${added.why}`);
     for (const { rel, from } of job.links) {
       const to = ownPlace(tree, rel);
-      if (to) fs.symlinkSync(fs.realpathSync(from), to, WINDOWS ? 'junction' : 'dir');
+      if (!to) continue;
+      fs.symlinkSync(fs.realpathSync(from), to, WINDOWS ? 'junction' : 'dir');
+      links.push(to);
     }
     for (const { rel, from } of job.copies) {
       const to = ownPlace(tree, rel);
       if (to) fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
     }
     const app = start(job.start, [], { cwd: tree, shell: true });
+    appStarted = true;
     let ended = null;
     app.done.then((r) => (ended = r));
     const until = Date.now() + job.startMs;
@@ -387,6 +474,7 @@ function guard(job) {
       else if (Date.now() > until) down = `did not answer in ${Math.round(job.startMs / 1000)} s and was stopped`;
       else await wait(200);
     }
+    if (over) return null; // it can end during the last question to the port
     let result = { down };
     if (!down) {
       const file = path.join(job.temp, `${name}.json`);
@@ -395,13 +483,8 @@ function guard(job) {
       if (!fs.existsSync(file)) throw new Error(`the browser run ended with exit ${shot.code}: ${shot.why}`);
       result = JSON.parse(fs.readFileSync(file, 'utf8'));
     }
-    endTree(app.child);
+    endAll([app]);
     return result;
-  };
-
-  const busy = async () => {
-    for (const p of job.ports) if (await answers(p)) return `${p.host}:${p.port}`;
-    return null;
   };
 
   const main = async () => {
@@ -430,7 +513,7 @@ function guard(job) {
 }
 
 /** The pictures of one side, in a process of its own (--shoot). Writes { shots } or { noBrowser } to file. */
-async function shoot({ playwright, pages, widths, dir, side, file }) {
+export async function shoot({ playwright, pages, widths, dir, side, file }) {
   const { chromium } = createRequire(path.join(playwright, 'cli.js'))(playwright);
   let browser;
   try {
@@ -500,11 +583,20 @@ function gaps(shots, side) {
   ];
 }
 
+/** What to do about a worktree that could not be removed. The links come first: a note is cut at the end. */
+function leftText({ tree, links = [] }) {
+  if (!links.length) return `could not remove ${tree}: run git worktree remove --force on it`;
+  const how = WINDOWS ? 'cmd /c rmdir' : 'rm';
+  return `could not remove ${tree}, and do not force it: a link in it leads to your real files. First remove only the link: ${links.map((l) => `${how} "${l}"`).join(' and ')}`;
+}
+
 /** The note for a finished run. Moves its pictures from temp to out. */
 function answerFor(r, { temp, out, limitSec }) {
   const first = [
     ...(r.alive?.length ? [`end process ${r.alive.join(', ')} yourself, it could not be stopped`] : []),
-    ...(r.left?.length ? [`could not remove ${r.left.join(' and ')}: run git worktree remove --force on it`] : []),
+    ...(r.left ?? []).map(leftText),
+    ...(r.answering && !r.busy ? [`something still answers at ${r.answering}, most likely a server your app left running: end it yourself`] : []),
+    ...(r.unchecked ? ['could not check whether the app left a process running'] : []),
   ];
   const say = (...parts) => [...first, ...parts].join('. ');
   if (r.timedOut) return say(`no pictures: stopped after ${limitSec} s with everything it started. ${ENV_LIMIT} sets the limit (at most ${MAX_SEC})`);

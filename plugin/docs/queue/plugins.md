@@ -114,6 +114,8 @@ PAGE_SHOTS_WIDTHS=1440,390
 
 - The pictures are in the task's report folder, under `page-shots/`: `cart-1440-before.png` and `cart-1440-after.png`. The note in
   `hooks.log` says where. The pictures of an earlier run of the same task are replaced. The board does not show them yet.
+- The names and the note use only the path of an address. What comes after `?` or `#` is left out, since it can hold a token. Two
+  addresses with the same path get a number, in the order you wrote them: `cart-1440-after.png` and `cart-2-1440-after.png`.
 - Before is the commit the task started from, after is the last commit of its branch. Each runs in a git worktree of its own in
   the system's temp folder, so uncommitted files are neither used nor touched. The folders in `sharedLinks` that are written out
   in full are linked there, the same ones for both, and the files in `worktree.copyFiles` are copied. When your app needs
@@ -128,7 +130,10 @@ PAGE_SHOTS_WIDTHS=1440,390
 - Your app must answer on the port in the addresses. When something already answers there, no pictures are taken: they would be of that.
 - **The merge waits for the run**, 5 minutes at most. `PAGE_SHOTS_SEC` sets another limit, up to 570. The app gets 40 % of it for each
   of its two starts.
-- At the limit, and when the hook itself is stopped, the app, the browser and the worktrees are removed too.
+- At the limit, and when the hook itself is stopped, the app, the browser and the worktrees are removed too. A server that your
+  start command leaves in the background cannot always be traced. When one still answers on the port, the note says so.
+- When a worktree could not be removed, the note says what to do. If it names a link, remove that link first, as the note shows.
+  It leads to your real `node_modules`, and a forced removal can empty that folder.
 - The app gets the same cleaned environment as the Playwright tests above. `PAGE_SHOTS_ENV` names the secrets it needs.
 
 ## The folder
