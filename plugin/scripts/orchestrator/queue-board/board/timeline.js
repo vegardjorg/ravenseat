@@ -11,7 +11,8 @@
 //   - Table: the same tasks with proper headers, for screen readers and for copying.
 //   - Under both: the tasks that cannot start with the reason, and the precision line.
 // The setting: board.timeline (the tab). 3 days ahead, rows per focus step by default (this browser can switch to
-// project, remembered in localStorage). Colors only from the theme tokens (board.css .tl-*).
+// project, remembered in localStorage). Finished work: the last 6 hours, or the whole last day with one button
+// (TIMELINE-CALM-1, timelinePast), remembered the same way. Colors only from the theme tokens (board.css .tl-*).
 // T-B: with board.timelineDrag on, order can be changed here (never time): board/timelinemove.js has the drag, the
 // keyboard moves, the preview and the save; this file marks what can move and calls it.
 // T-C: each focus step row has a shaded band from P50 to P85 (the payload's
@@ -41,8 +42,8 @@ function timelineOn() {
 const TL_RANGES = { days: { days: 3, px: 0.5 }, weeks: { days: 14, px: 0.5 }, months: { days: 31, px: 0.22 } };
 
 /**
- * This browser's choices: { display: 'chart'|'table', rows: 'step'|'project'|'status'|null, range } (null rows: the
- * setting). The status rows and the ranges are for the wide board only (board.css .wide-only); a narrow one draws the
+ * This browser's choices: { display: 'chart'|'table', rows: 'step'|'project'|'status'|null, range, past } (null rows: the
+ * setting; past: 'recent', the last 6 hours of finished work, or 'day'). The status rows and the ranges are for the wide board only (board.css .wide-only); a narrow one draws the
  * steps and the next days, and the saved choice waits.
  */
 function timelinePrefs() {
@@ -52,9 +53,10 @@ function timelinePrefs() {
       display: v.display === 'table' ? 'table' : 'chart',
       rows: ['step', 'project', 'status'].includes(v.rows) ? v.rows : null,
       range: Object.hasOwn(TL_RANGES, v.range ?? '') ? v.range : 'days',
+      past: v.past === 'day' ? 'day' : 'recent',
     };
   } catch {
-    return { display: 'chart', rows: null, range: 'days' };
+    return { display: 'chart', rows: null, range: 'days', past: 'recent' };
   }
 }
 /** Is the window wide enough for the wide-only controls (the same 1200 px as board.css)? */
@@ -216,10 +218,40 @@ function timelineToday() {
   scroller.scrollIntoView?.({ block: 'nearest' });
 }
 
-function timelineChart(d, rows, horizon, range = TL_RANGES.days) {
+/**
+ * TIMELINE-CALM-1: which finished work is shown and how many finished tasks that hides, with the one button that shows
+ * the whole last day and goes back. The chart and the table follow the same choice.
+ */
+function timelinePast(d, prefs) {
+  const recent = prefs.past === 'recent';
+  const { hidden } = window.QueueTimelineLayout.finishedIn(d, prefs.past);
+  return el(
+    'div',
+    { class: 'tl-past' },
+    el('p', {
+      class: 'tl-intro',
+      text: !recent
+        ? 'Finished work from the whole last day.'
+        : `Finished work from the last 6 hours.${hidden ? ` ${hidden} finished task${hidden === 1 ? '' : 's'} from earlier in the last day ${hidden === 1 ? 'is' : 'are'} hidden.` : ''}`,
+    }),
+    el('button', {
+      type: 'button',
+      class: 'button button-outline button-small',
+      'data-focus': 'tl:past',
+      text: recent ? 'Show the whole last day' : 'Show the last 6 hours',
+      onclick: () => {
+        saveTimelinePrefs({ ...prefs, past: recent ? 'day' : 'recent' });
+        tlFocus = 'tl:past';
+        draw();
+      },
+    }),
+  );
+}
+
+function timelineChart(d, rows, horizon, range = TL_RANGES.days, past = 'recent') {
   const TL = window.QueueTimelineLayout;
   tlDrawnWidth = main.clientWidth || 1000;
-  const w = TL.windowOf(d, { horizonDays: horizon, fill: range !== TL_RANGES.days });
+  const w = TL.windowOf(d, { horizonDays: horizon, fill: range !== TL_RANGES.days, past });
   const narrow = (main.clientWidth || 1000) < 640;
   const titleWidth = narrow ? 104 : 190;
   const room = Math.max(200, (main.clientWidth || 1000) - titleWidth - (narrow ? 34 : 50));
@@ -631,7 +663,8 @@ function drawTimeline() {
         'Every bar is rough; only a step says when it is done.',
     }),
   );
-  const rows = TL.buildRows(d, { by, horizonDays: horizon });
+  view.append(timelinePast(d, prefs));
+  const rows = TL.buildRows(d, { by, horizonDays: horizon, past: prefs.past });
   // T-B: the drag for order (board/timelinemove.js): which tasks and steps can move, the words for a screen reader and
   // the live region that says each move.
   tlSetRows(rows, by);
@@ -656,13 +689,13 @@ function drawTimeline() {
   }
   // T-C: a step with a band (enough measured tasks).
   const banded = rows.some((r) => r.likelyBy != null);
-  if (!rows.length) view.append(el('p', { class: 'empty', text: 'Nothing ran in the last day and nothing is planned.' }));
+  if (!rows.length) view.append(el('p', { class: 'empty', text: `Nothing finished in the last ${prefs.past === 'recent' ? '6 hours' : 'day'} and nothing is planned.` }));
   else if (prefs.display === 'table') {
     const steps = banded ? timelineStepTable(rows) : null;
     if (steps) view.append(steps);
     view.append(timelineTable(d, rows));
   } else {
-    const chart = timelineChart(d, rows, horizon, range);
+    const chart = timelineChart(d, rows, horizon, range, prefs.past);
     const whiskers = !tlDrawnLay || tlDrawnLay.bars.some((b) => b.bandX0 != null && b.bandX1 > b.bandX0);
     view.append(chart, timelineLegend(banded, whiskers));
     // T-C follow-up: a band that starts after its step's last bar looks wrong without a word on why, so one line

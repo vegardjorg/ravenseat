@@ -41,6 +41,12 @@
   /** How far back the ran part reaches at most, and the margin before now when nothing ran. */
   const LOOKBACK = DAY;
   const MARGIN = HOUR;
+  /** TIMELINE-CALM-1: how far back the finished work reaches, per choice (`past`), with its words; no choice is the day. */
+  const PAST = Object.freeze({
+    recent: Object.freeze({ back: 6 * HOUR, words: 'last 6 hours' }),
+    day: Object.freeze({ back: LOOKBACK, words: 'last day' }),
+  });
+  const pastOf = (past) => (past === 'recent' ? PAST.recent : PAST.day);
   /** The axis shows at least this far ahead of now, even for an empty or short plan. */
   const AHEAD_MIN = 6 * HOUR;
   /** A bar's label: about this many pixels per character (the ids are short and in the small text size), the gap
@@ -87,7 +93,18 @@
   };
 
   /**
-   * The time window: { from, to, now, horizonEnd } in ms. horizonEnd is now + the horizon: a task that starts after it
+   * TIMELINE-CALM-1: the finished tasks the choice `past` ('recent' or 'day') shows, by when they ended: { shown, hidden }
+   * (hidden: how many the payload has besides). Only finished work is left out; what runs, waits or is planned never is.
+   */
+  function finishedIn(d, past) {
+    const from = (ms(d?.schedule?.now) ?? Date.now()) - pastOf(past).back;
+    const ran = d?.ran ?? [];
+    const shown = past === 'recent' ? ran.filter((r) => (ms(r.end) ?? from) >= from) : ran;
+    return { shown, hidden: ran.length - shown.length };
+  }
+
+  /**
+   * The time window: { from, to, now, horizonEnd } in ms. With option.past 'recent' it starts at most 6 hours back. horizonEnd is now + the horizon: a task that starts after it
    * is counted, not drawn. `to` is where the axis ends: an hour after the farthest drawn reach (a bar's end or band, a
    * step's end), up to the whole hour, at least AHEAD_MIN after now and at most horizonEnd. So a plan of a few hours
    * fills the chart instead of the first eighth of a 3-day axis.
@@ -96,10 +113,10 @@
     const s = d?.schedule ?? {};
     const now = ms(s.now) ?? Date.now();
     const starts = [
-      ...(d?.ran ?? []).map((r) => ms(r.start)),
+      ...finishedIn(d, option.past).shown.map((r) => ms(r.start)),
       ...(s.tasks ?? []).filter((r) => r.running).map((r) => ms(r.start)),
     ].filter((x) => x != null);
-    const from = starts.length ? Math.max(now - LOOKBACK, Math.min(Math.min(...starts), now - MARGIN)) : now - MARGIN;
+    const from = starts.length ? Math.max(now - pastOf(option.past).back,Math.min(Math.min(...starts), now - MARGIN)) : now - MARGIN;
     const horizonEnd = now + horizonDays(option.horizonDays) * DAY;
     let reachEnd = now;
     for (const r of s.tasks ?? []) {
@@ -329,7 +346,8 @@
 
   /**
    * The rows: [{ key, kind: 'ran'|'step'|'project', title, items, laterItems, later, unscheduled, end, lanes }].
-   * by 'step' (default), 'project' or 'status' (then the ran and running part is split by status too).
+   * by 'step' (default), 'project' or 'status' (then the ran and running part is split by status too); past 'recent'
+   * leaves out what finished more than 6 hours ago (finishedIn).
    */
   function buildRows(d, option = {}) {
     const s = d?.schedule ?? {};
@@ -339,7 +357,7 @@
     const rows = [];
 
     const ranItems = [
-      ...(d?.ran ?? []).map(ranItem),
+      ...finishedIn(d, option.past).shown.map(ranItem),
       ...(s.tasks ?? []).filter((r) => r.running).map((r) => stoppedItem(r, d?.stops?.[r.id], now) ?? runningItem(r)),
     ].filter((it) => it.s != null && it.e != null);
     ranItems.sort((x, y) => x.s - y.s || x.id.localeCompare(y.id));
@@ -353,7 +371,7 @@
     // By status: one row per status that has tasks, with the count in its title. What cannot start has its own list.
     if (option.by === 'status') {
       const groups = [
-        ['done', 'Done, last day', ranItems.filter((it) => it.kind === 'ran' && !it.stop)],
+        ['done', `Done, ${pastOf(option.past).words}`, ranItems.filter((it) => it.kind === 'ran' && !it.stop)],
         ['running', 'Running', ranItems.filter((it) => it.kind === 'running')],
         ['review', 'In review', ranItems.filter((it) => it.stop === 'review')],
         ['parked', 'On hold', ranItems.filter((it) => it.stop === 'parked')],
@@ -467,8 +485,8 @@
       if (b.nowX - (start + LABEL_GAP) >= tw + 2) return { x: start + LABEL_GAP, inside: true, on: 'ran' };
       if (b.x1 - (b.nowX + LABEL_GAP) >= tw + 2) return { x: b.nowX + LABEL_GAP, inside: true, on: 'rest' };
     }
-    // A stopped bar's label sits inside only on its ran (dark) part, never on the light review or parked part.
-    const inner = b.stop ? (b.phases.find((p) => p.phase === 'track')?.x1 ?? b.x0) : b.x1;
+    // A finished or stopped bar's label sits inside only on its ran (dark) part, never on the light review or parked part.
+    const inner = b.kind === 'ran' ? (b.phases.find((p) => p.phase === 'track')?.x1 ?? b.x0) : b.x1;
     if (b.kind !== 'running' && inner - (start + LABEL_GAP) >= tw + 2) return { x: start + LABEL_GAP, inside: true };
     const after = Math.max(b.x1, b.bandX1 ?? 0) + LABEL_GAP;
     if (after + tw <= width) return { x: after, inside: false };
@@ -658,6 +676,7 @@
     roughDuration,
     relativeText,
     horizonDays,
+    finishedIn,
     windowOf,
     scale,
     ticks,

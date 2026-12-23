@@ -8201,6 +8201,13 @@ body.room-plans .overview {
   font-size: var(--text-xs);
 }
 
+.tl-past {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--distance-xs) var(--distance-md);
+}
+
 .tl-frame {
   display: flex;
   min-width: 0;
