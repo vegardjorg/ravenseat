@@ -2262,11 +2262,19 @@
     "projectModuleSuggestion": {
       "default": null
     },
-    "projectsGlance": { "type": "object", "properties": { "enabled": { "default": true, "type": "boolean" } } },
     "projectName": {
       "description": "Project name. The name used in missions, agent messages and on the board.",
       "default": "theProject",
       "type": "string"
+    },
+    "projectsGlance": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "type": "boolean"
+        }
+      }
     },
     "proposals": {
       "type": "object",
