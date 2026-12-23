@@ -305,6 +305,10 @@ const RECEIVE_GRACE_MS = 2_000;
 /** How many times an ended automatic receive that another pulse holds is tried again before its RUN line is given. */
 const RETRIES = 3;
 const WAKE_STEP_MS = 10 * 60_000;
+/** How long an owner action waits for the pulse step that runs now before it wakes the session. */
+const FINISH_WAIT_MS = 5_000;
+/** The pulse step that runs now (a child process), so an owner action can end it; null when none runs. */
+let stepChild = null;
 
 /** The automatic receives with a run (auto-transitions.json, read only); [] when there is none or it does not parse. */
 function autoReceives() {
@@ -320,8 +324,13 @@ function runWakeStep(scratch) {
   return new Promise((resolve) => {
     const args = [path.join(HERE, 'ravenseat.mjs'), 'wait', '--pulse-step', ...(scratch ? ['--scratchpad', path.resolve(scratch)] : [])];
     const child = spawn(process.execPath, args, { stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true, timeout: WAKE_STEP_MS });
-    child.on('error', (e) => resolve({ acted: false, error: e.message }));
-    child.on('exit', (code, signal) => resolve({ acted: code === 13, error: code === 0 || code === 13 ? null : `exit ${code ?? signal}` }));
+    stepChild = child;
+    const end = (r) => {
+      stepChild = null;
+      resolve(r);
+    };
+    child.on('error', (e) => end({ acted: false, error: e.message }));
+    child.on('exit', (code, signal) => end({ acted: code === 13, error: code === 0 || code === 13 ? null : `exit ${code ?? signal}` }));
   });
 }
 
@@ -418,7 +427,13 @@ export async function cmdWait() {
   let pulsing = null; // --pulse: the check that runs now (a promise)
   let pulseAgain = false;
   const finish = async () => {
-    await pulsing; // its output comes before this waiter ends
+    // The step's output comes before this waiter ends, but the owner waits at most FINISH_WAIT_MS for it. A step that goes
+    // on is ended: it marks a receive's output read only after printing it, so the next pulse-check names what it had not.
+    await Promise.race([pulsing, new Promise((r) => setTimeout(r, FINISH_WAIT_MS))]);
+    if (stepChild) {
+      stepChild.kill();
+      console.log(`(a pulse step was still running and was ended; ${CLI} pulse-check says what it found)`);
+    }
     const now = readQueue() ?? queue;
     const acts = W.ownerActions(now, base);
     const all = acts.length ? acts : first;

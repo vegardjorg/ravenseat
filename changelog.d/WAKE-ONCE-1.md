@@ -1,1 +1,1 @@
-Changed: a finished track wakes the session once, within seconds of its receive, with the reviewers to start or READY TO MERGE, and something that only waits on you is said once and again only when it changes.
+Changed: a finished track wakes the session once, within seconds of its receive, with the reviewers to start or READY TO MERGE, and something that waits on a question you have been asked is said once and again only when it changes.

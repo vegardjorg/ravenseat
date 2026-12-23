@@ -501,6 +501,50 @@ describe('wait --pulse: the event pulse', () => {
     expect(pulse.out.match(READY)?.[0]).toBeTruthy();
     expect(wait.out.match(READY)?.[0]).toBe(pulse.out.match(READY)?.[0]);
   }, 90_000);
+
+  it('WAKE-ONCE-1: the waiter dies while a receive runs: the next pulse-check gives its result, and nothing once it was read', async () => {
+    const { p, begin, end } = receiving();
+    const dead = await startWait(p.env, p.repo, ['--pulse', '--timeout', '0.02'], (all) => {
+      const pid = /Waiting for the owner \(pid (\d+)/.exec(all)?.[1];
+      if (pid) process.kill(Number(pid), 'SIGKILL');
+    });
+    expect(dead.out).not.toMatch(/PULSE ACTION|TIMEOUT/);
+    end(['Start these in the SAME turn:', '  subagent_type=reviewer · message: the content of review-A.md', 'Merge (after an approved review, from Bash): ravenseat merge A', ''].join('\n'));
+    expect(p.run(['pulse-check']).out).toMatch(/^AUTO RECEIVE A: received at head \S+ \(run receive-ab12\); start the reviewers:\r?\nStart these in the SAME turn:$/m);
+    // That pulse marked the output read. The entry as if nobody had ended it: it is ended, and no line says so.
+    begin();
+    expect(p.run(['pulse-check']).out).not.toMatch(/AUTO RECEIVE A|receive-ab12/);
+    expect(JSON.parse(fs.readFileSync(path.join(p.folder, 'auto-transitions.json'), 'utf8')).entries[0]).toMatchObject({ run: 'receive-ab12', status: 'completed' });
+  }, 90_000);
+
+  it('WAKE-ONCE-1: an owner action waits only a few seconds for a pulse step that hangs, and the step is ended', async () => {
+    const p = pulseProject([], { question: { Q1: { text: 'Which?', added_at: new Date().toISOString() } } });
+    // Loaded by every node process: only the pulse step hangs (45 s, then it goes on by itself).
+    const hang = path.join(p.folder, 'hang.cjs');
+    const mark = path.join(p.folder, 'step.pid');
+    fs.writeFileSync(
+      hang,
+      `if (process.argv.includes('--pulse-step')) { require('fs').writeFileSync(${JSON.stringify(mark)}, String(process.pid)); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 45_000); }\n`,
+    );
+    const env = { ...p.env, NODE_OPTIONS: `--require "${hang.replace(/\\/g, '/')}"` };
+    let acted = 0;
+    const poll = setInterval(() => {
+      if (acted || !fs.existsSync(mark)) return;
+      acted = Date.now();
+      const file = path.join(p.folder, 'queue.json');
+      const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+      q.resolved = ['Q1'];
+      q.resolutions = { Q1: { time: new Date().toISOString(), answer: 'this one', by: 'owner' } };
+      fs.writeFileSync(file, JSON.stringify(q));
+    }, 100);
+    const r = await startWait(env, p.repo, ['--pulse', '--check-min', '0.01', '--debounce', '0.1', '--timeout', '0.05']).finally(() => clearInterval(poll));
+    expect(acted).toBeGreaterThan(0);
+    expect(Date.now() - acted).toBeLessThan(20_000);
+    expect(r.code, r.err).toBe(0);
+    expect(r.out).toMatch(/^OWNER ACTED: resolve Q1$/m);
+    expect(r.out).toMatch(/a pulse step was still running and was ended; .* pulse-check says what it found/);
+    expect(() => process.kill(Number(fs.readFileSync(mark, 'utf8')), 0)).toThrow();
+  }, 90_000);
 });
 
 // HN-5: `wait` and `rescue` print the running host's text from its adapter (wakeLines, scheduleLines; the host is

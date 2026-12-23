@@ -103,6 +103,12 @@ const actedLines = (lines) => (lines ?? []).filter((l) => ACTED.test(String(l)))
 const STOP_START_MS = 2 * 60_000;
 
 /**
+ * A report's RESULT line, also after a result tag. No part of it crosses a line end (`.` stops at each character `^` takes
+ * as one, a class such as [^\w\n] does not), so each line is read once and a long message takes linear time in the hook.
+ */
+const DONE_LINE = /^(?:(?!\w).)*(?:result>[ \t]*)?RESULT[ \t]+status=DONE\b.*?\bbranch=([^\s<]+)/gm;
+
+/**
  * The line the session gets with a track's report while the stop hook's receive of that task runs, or null: the message
  * holds a RESULT line with status=DONE for a task in the queue, and a live receive run names it, or its start log
  * (hook-time.mjs startAutoReceive, `starts`: [{ id, at, text }]) is new and still empty or says the receive started.
@@ -110,7 +116,7 @@ const STOP_START_MS = 2 * 60_000;
  */
 function receiveNote({ prompt = '', tasks = [], runs = [], starts = [], now = Date.now(), cli = 'ravenseat' } = {}) {
   const ids = [];
-  for (const m of String(prompt).matchAll(/^\W*RESULT\s+status=DONE\b[^\n]*?\bbranch=(\S+)/gm)) {
+  for (const m of String(prompt).matchAll(DONE_LINE)) {
     const o = (tasks ?? []).find((t) => t?.id && (t.branch ?? `queue/${t.id}`) === m[1]);
     if (!o || ids.includes(o.id)) continue;
     const live = inflightReceives([{ id: o.id }], runs).receiving.length > 0;

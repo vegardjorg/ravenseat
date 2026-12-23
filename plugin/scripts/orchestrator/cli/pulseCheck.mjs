@@ -151,9 +151,9 @@
 // (never an item: a pulse with only unchanged lines is SILENT plus that line). Shown is not handled: it comes back in full
 // on any change, after 60 min, in a new session and with --full; RECEIVE, blocks, RUN and every other line are never
 // filtered. Memory: <dataFolder>/pulse-check-shown.json (written only when it changed; never on a run --once tick).
-// WAKE-ONCE-1: a line that only waits on the owner (cli/pulse/collect.mjs ownerOnlyLines: OWNER CALL, a WIRING line on
-// protected files or with an open owner question, a JAMMED holder with one) is said once and again only on change, with
-// no 60 min reminder; the Unchanged line counts it (`N waiting on the owner`).
+// WAKE-ONCE-1: an OWNER CALL, WIRING or JAMMED line whose owner question is registered and open (cli/pulse/collect.mjs
+// ownerOnlyLines) is said once and again only on change, with no 60 min reminder; the Unchanged line counts it and names
+// the ids (`N waiting on the owner (T-1: Q4)`). With no question registered yet it is said on every pulse.
 // Exit codes: 0 SILENT, 13 ACTION, 2 usage error (nothing is written then). --agent (TOKEN-5, for a model's pulse
 // prompt): ACTION exits 0 too, the status is the first line; 2 stays the usage error. Scripts keep 13.
 //

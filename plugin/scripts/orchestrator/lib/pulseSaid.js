@@ -93,12 +93,12 @@ function epochOf(cursor) {
  * Pure: which lines to leave out. Returns { hidden: Set<string>, counts: { conflicts, inspections, stuck }, memory }.
  * `memory` is the next memory (the same object shape; compare with JSON to see whether it changed).
  * @param {string[]} lines the pulse's lines (items and display lines; others pass untouched)
- * WAKE-ONCE-1: `once` (line -> { key, sig, kind }) says the same of a line only the caller can judge: an item that only
- * waits on the owner (kind owner, cli/pulse/collect.mjs ownerOnlyLines: no reminder after remindMin, it comes back on
+ * WAKE-ONCE-1: `once` (line -> { key, sig, kind, label? }, label: what the Unchanged line names) says the same of a line
+ * only the caller can judge: an item that only waits on the owner (kind owner, cli/pulse/collect.mjs ownerOnlyLines: no reminder after remindMin, it comes back on
  * change, in a new session and with full) and the event pulse's repeated lines (kind wake). `keep` names the keys this
  * caller has no lines for, so must not forget (pulse-check: the wake keys; the event pulse: all but its own).
  * @param {{ memory?: object, epoch?: string, now?: number, remindMin?: number, full?: boolean,
- *   once?: Map<string, { key: string, sig: string, kind: string }>, keep?: (key: string) => boolean }} [opts]
+ *   once?: Map<string, { key: string, sig: string, kind: string, label?: string }>, keep?: (key: string) => boolean }} [opts]
  */
 function filter(lines, { memory = {}, epoch = '', now = Date.now(), remindMin = REMIND_MIN, full = false, once = new Map(), keep = isWakeKey } = {}) {
   const sameEpoch = memory && memory.epoch === epoch;
@@ -117,6 +117,7 @@ function filter(lines, { memory = {}, epoch = '', now = Date.now(), remindMin = 
     if (!full && fresh) {
       hidden.add(line);
       counts[d.kind] = (counts[d.kind] ?? 0) + d.count;
+      if (d.label) counts.labels = [...(counts.labels ?? []), d.label];
       shown[d.key] = last;
     } else {
       shown[d.key] = { sig: d.sig, at };
@@ -135,7 +136,7 @@ function unchangedLine(counts, { cli = 'ravenseat' } = {}) {
   const stuck = c.stuck ? `, ${c.stuck} stuck` : '';
   const held = c.held ? `, ${c.held} held blocking` : '';
   const reentry = c.reentry ? `, ${plural(c.reentry, 'reentry conflict')}` : '';
-  const owner = c.owner ? `, ${c.owner} waiting on the owner` : '';
+  const owner = c.owner ? `, ${c.owner} waiting on the owner${c.labels?.length ? ` (${c.labels.join(', ')})` : ''}` : '';
   return (
     `Unchanged: ${plural(c.conflicts ?? 0, 'conflict')}, ${plural(c.inspections ?? 0, 'inspection')}${stuck}${held}${reentry}${owner} ` +
     `(shown in full before, still open; ${cli} pulse-check --full prints them, ${cli} orchestrator pulse records them)`
