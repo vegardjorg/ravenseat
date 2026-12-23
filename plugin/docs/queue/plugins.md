@@ -624,8 +624,10 @@ the rules. A plugin prints one of these and ends with exit 0:
 - Your project's own `pre-push` git hook and the remote's rules, such as a protected branch, still count.
 - Claude and the track agents get nothing from these powers: their pushes are judged as before.
 
-**Two limits.** Your yes in the chat is asked for when Claude runs a `ravenseat plugins` command, not in these two cases:
+**Three limits.** Your yes in the chat is asked for when Claude runs a `ravenseat plugins` command, not in these three cases:
 
+- **An unusual way to write the command.** `npm x ravenseat plugins …`, `pnpm dlx`, `bun x`, `tsx` on the script, or a variable in
+  the command's name are not recognised, so no question comes up. It catches a slip, not someone who wants to get around it.
 - **The config file.** Claude's main session can write `push-override`, `push-force` or `all` straight into
   `queue.config.json`, and no question about the power comes up. Look at the `may` lists when that file changes.
 - **The plugin's files.** The files of a plugin that is on can be edited in place. It keeps its powers, `push-force` too, with no
