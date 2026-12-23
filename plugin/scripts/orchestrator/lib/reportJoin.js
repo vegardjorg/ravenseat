@@ -136,8 +136,14 @@ function holdReason(record) {
   );
 }
 
-/** The counts line of a saved report, or a plain word when it had only FINDING lines. */
-const countsOf = (h) => listOf(h.lines).find((l) => /FINDINGS\b/.test(l)) ?? 'no FINDINGS line';
+const count = (h, k) => (Number.isInteger(h?.counts?.[k]) ? h.counts[k] : null);
+/** The counts of a saved report as numbers only, never the reviewer's own line: it is shown outside the joint block. */
+const countsOf = (h) =>
+  ['H', 'M', 'L'].some((k) => count(h, k) === null) ? 'no readable FINDINGS counts' : `FINDINGS H=${count(h, 'H')} M=${count(h, 'M')} L=${count(h, 'L')}`;
+/** Every chosen reviewer's report was given and none has a finding. */
+const isClean = (r) => r.chosen.every((t) => listOf(r.given).some((g) => g.type === t)) && r.given.every((g) => ['H', 'M', 'L'].every((k) => count(g, k) === 0));
+/** Where the reviewer output of a joint text ends. A report that writes this mark itself loses its first bracket. */
+const JOINT_END = '[/reportJoin] End of the held reports.';
 
 /**
  * The context the last report brings: every held report in full, or over `room` characters the FINDINGS and FINDING
@@ -154,7 +160,9 @@ function jointText({ record, held, room = JOINT_MAX, textOf, current = null }) {
   const title = (h) => `--- ${h.type} (agent ${h.agent})`;
   const gone = 'The full text is missing: its transcript is gone or cannot be read.';
   const full = [head, ...held.map((h, i) => (texts[i] ? `${title(h)}\n${texts[i].trim()}` : `${title(h)}\n${gone} Path: ${h.path}\n${listOf(h.lines).join('\n')}`))].join('\n\n');
-  if (full.length <= room) return full;
+  const max = Math.max(0, room - JOINT_END.length - 2);
+  const closed = (s) => `${s.replaceAll('[/reportJoin]', '/reportJoin]').slice(0, max)}\n\n${JOINT_END}`;
+  if (full.length <= max) return closed(full);
   const short = (linesOf, note) =>
     [
       `${head}\n${note}`,
@@ -162,11 +170,14 @@ function jointText({ record, held, room = JOINT_MAX, textOf, current = null }) {
       ...(current ? [`The report in this message (${current.type}): ${current.path}`] : []),
     ].join('\n\n');
   const lines = short((h) => listOf(h.lines).join('\n'), 'Too long to give in full: the FINDINGS and FINDING lines, and the path of each full report.');
-  if (lines.length <= room) return lines;
-  return short(countsOf, 'Too long to give in full: the FINDINGS line and the path of each full report. Read each one for its FINDING lines.').slice(0, Math.max(0, room));
+  if (lines.length <= max) return closed(lines);
+  return closed(short(countsOf, 'Too long to give in full: the FINDINGS counts and the path of each full report. Read each one for its FINDING lines.'));
 }
 
-/** The records that are still a task's current review: the task is in review and its round and commit are the record's. */
+/**
+ * The records that are still a task's current review: the task is in review and its round and commit are the record's.
+ * mergeHold: the queue's merge hold record (pulseItems).
+ */
 function liveRecords(state, queue) {
   const { gateOf } = require('./reviewItems.js');
   const byId = new Map(listOf(queue?.tasks).map((o) => [o?.id, o]));
@@ -175,7 +186,7 @@ function liveRecords(state, queue) {
     const task = byId.get(record?.task);
     if (task?.status !== 'review' || !Array.isArray(record.chosen) || !Array.isArray(record.arrived)) continue;
     const gate = gateOf(task);
-    if (gate.sha === record.sha && gate.round === record.round) out.push({ task, record });
+    if (gate.sha === record.sha && gate.round === record.round) out.push({ task, record, mergeHold: queue.merge_hold });
   }
   return out;
 }
@@ -209,7 +220,7 @@ function actedSince(o, since) {
 function pulseItems(live, { now = Date.now(), cli = 'ravenseat', exists = fs.existsSync } = {}) {
   const out = [];
   const each = (list) => list.map((h) => `${h.type}: ${countsOf(h)} (${exists(h.path) ? '' : 'the full text is missing, the transcript is gone: '}${h.path})`).join('; ');
-  for (const { task: o, record: r } of live) {
+  for (const { task: o, record: r, mergeHold } of live) {
     const held = listOf(r.held);
     const times = (held.length ? held : r.arrived).map((x) => msOf(x.at)).filter(Number.isFinite);
     if (!times.length) continue;
@@ -226,6 +237,8 @@ function pulseItems(live, { now = Date.now(), cli = 'ravenseat', exists = fs.exi
     }
     // Registered items of the round mean the reports were read (cli/reviewItem.mjs).
     if (missing.length || min < ALL_IN_MIN || listOf(o.review_items).some((i) => i?.round === r.round)) continue;
+    // A clean round has only the merge left, and that waits while merges are held.
+    if (isClean(r) && require('./logic/guards.js').mergeHoldOf({ merge_hold: mergeHold }, now)) continue;
     push('IN', `all ${r.chosen.length} reports in for ${min} min, and nobody has acted. ${each(listOf(r.given))}. Next: ${cli} review-item ${o.id}`);
   }
   return out;
@@ -318,9 +331,43 @@ function missionOf(file) {
 }
 
 /**
+ * The hand-backs in the main transcript's tail, by row type: `delivered` = agents whose hand-back the model has (a user
+ * row, or a queued_command taken in mid-turn); `waiting` = agents whose hand-back is still in the input queue (a
+ * queue-operation enqueue row), or was taken out of it under ON_ITS_WAY_MIN ago with no delivery row yet. Pure.
+ */
+function handBacks(tail, now) {
+  const delivered = new Set();
+  const queued = new Map();
+  const from = (text) => (typeof text === 'string' ? /^(?:[^\n<]*\n)?\s*<agent-message\s+from="([^"]+)"/.exec(text)?.[1] : null);
+  for (const line of String(tail ?? '').split('\n')) {
+    if (line[0] !== '{' || !line.includes('agent-message')) continue;
+    let e;
+    try {
+      e = JSON.parse(line);
+    } catch {
+      continue; // the first line of a tail read is usually cut
+    }
+    if (e.isSidechain) continue;
+    if (e.type === 'queue-operation') {
+      const id = from(e.content);
+      if (id) queued.set(id, e.operation === 'enqueue' ? null : msOf(e.timestamp));
+      continue;
+    }
+    const content = e.type === 'user' ? e.message?.content : e.attachment?.type === 'queued_command' ? e.attachment.prompt : null;
+    for (const text of Array.isArray(content) ? content.map((c) => c?.text) : [content]) {
+      const id = from(text);
+      if (id) delivered.add(id);
+    }
+  }
+  const waiting = new Set([...queued].filter(([id, taken]) => !delivered.has(id) && (taken === null || now - taken <= ON_ITS_WAY_MIN * MIN)).map(([id]) => id));
+  return { delivered, waiting };
+}
+
+/**
  * Who works on this round now, from the time log: `alive` = the chosen types with an agent that runs (logic/reviewHold.js
- * reviewerRuns, at most 30 min after its start, and not one whose mission names another task) or that ended within
- * ON_ITS_WAY_MIN; `delivered` = agents of this round whose hand-back the session already has.
+ * reviewerRuns, at most 30 min after its start, and not one whose mission names another task), that ended within
+ * ON_ITS_WAY_MIN, or whose hand-back waits behind a busy turn; `delivered` = agents of this round whose hand-back the
+ * session already has.
  */
 function roundFacts({ task, rows, queue, now, tail, fileOf }) {
   const { reviewerRuns } = require('./logic/reviewHold.js');
@@ -332,14 +379,15 @@ function roundFacts({ task, rows, queue, now, tail, fileOf }) {
     if (!mission || taskOfMission(mission, queue)?.id === task.id) alive.add(r.type);
   }
   const delivered = [];
+  const sent = handBacks(tail, now);
   const from = msOf(task.review_at ?? task.t_receive);
   for (const r of rows) {
     const type = bareAgentType(r?.agent_type);
     const t = msOf(r?.time);
     if (r?.event !== 'done' || !task.review_reviewers.includes(type) || !(t >= from)) continue;
     if (TK.taskIdFor(String(r.track ?? ''), (s) => s === task.id) !== task.id) continue;
-    if (String(tail ?? '').includes(`<agent-message from=\\"${r.agent_id}\\"`)) delivered.push({ agent: r.agent_id, type });
-    else if (now - t <= ON_ITS_WAY_MIN * MIN) alive.add(type);
+    if (sent.delivered.has(r.agent_id)) delivered.push({ agent: r.agent_id, type });
+    else if (now - t <= ON_ITS_WAY_MIN * MIN || sent.waiting.has(r.agent_id)) alive.add(type);
   }
   return { alive, delivered };
 }
@@ -354,13 +402,13 @@ const NONE = Object.freeze({ action: 'none' });
  *   rows: (from: number) => object[], now?: number, fsImpl?: object, lockWaitMs?: number }} x
  */
 function onMessage({ prompt, transcript, tail = '', folder, queue: queueOf, rows: rowsOf, now = Date.now(), fsImpl, lockWaitMs }) {
+  let withoutState = () => NONE; // what a failed lock or write gives
   try {
     const agent = reportSender(prompt);
     if (!agent || !transcript) return NONE;
     const L = require('./queueLogic.js');
     const RI = require('./reviewItems.js');
     const said = L.reportFindings(String(prompt));
-    if (!said?.line) return NONE;
     const file = transcriptOf(transcript, agent);
     if (!file) return NONE;
     const { text, mission, answer } = readAgent(file);
@@ -370,8 +418,12 @@ function onMessage({ prompt, transcript, tail = '', folder, queue: queueOf, rows
     if (!chosen.length) return NONE;
     // The report as the merge gate reads it (reviewItems.js reportsOf): all three counts, and the binding of its mission.
     const [own] = RI.reportsOf([{ type: chosen[0], row: { client: adapterOf().id }, text }], chosen, L);
-    if (!own?.report || own.incomplete || ['H', 'M', 'L'].some((k) => own.report.counts[k] !== said.counts[k])) return NONE;
-    const bound = own.bound;
+    // A report that does not read cleanly may hide a HIGH: it is never held, and brings what was held, as a HIGH does.
+    const unclear = (r) => !r?.line || Boolean(r.note) || listOf(r.items).some((i) => i.invalid);
+    const unread = !own || own.incomplete || unclear(own.report);
+    // The agent's answer is fine but this message is not it (the separate note that it finished): not a report.
+    if (!unread && (unclear(said) || ['H', 'M', 'L'].some((k) => own.report.counts[k] !== said.counts[k]))) return NONE;
+    const bound = own?.bound;
     if (!bound) return NONE;
     const gate = RI.gateOf(task);
     const since = msOf(gate.since);
@@ -384,19 +436,8 @@ function onMessage({ prompt, transcript, tail = '', folder, queue: queueOf, rows
     const facts = current ? roundFacts({ task, rows, queue, now, tail, fileOf: (id) => transcriptOf(transcript, id) }) : { alive: [], delivered: [] };
     // Stored in the state file, so redacted first (lib/storeText.js); the full text is never stored here.
     const lines = require('./storeText.js').storeText(findingLines(answer).join('\n'), { maxChars: LINES_MAX }).split('\n');
-    const report = { agent, type, path: file, lines };
+    const report = { agent, type, path: file, counts: unread ? null : own.report.counts, lines };
     const key = keyOf({ task: task.id, ...bound });
-    const r = updateState(
-      folder,
-      (state) => {
-        // A report of a round that is over goes through; only what was held for that round comes with it.
-        if (!current && !listOf(state.records[key]?.held).length) return null;
-        return applyReport(state, { task: task.id, ...bound, chosen, current, high: said.counts.H > 0 || /\bH\s*=\s*0*[1-9]/.test(said.line), report, now, ...facts });
-      },
-      { fsImpl, lockWaitMs },
-    );
-    if (!r) return NONE;
-    if (r.action === 'hold') return { action: 'hold', reason: holdReason(r.record) };
     const textOf = (h) => {
       try {
         const f = transcriptOf(transcript, h.agent);
@@ -405,9 +446,32 @@ function onMessage({ prompt, transcript, tail = '', folder, queue: queueOf, rows
         return null; // error-ignored: the text says it is missing and gives the path
       }
     };
-    return { action: 'pass', textFor: (room) => jointText({ record: r.record, held: r.held, room, textOf, current: report }) };
+    const pass = (record, held) => ({ action: 'pass', textFor: (room) => jointText({ record, held, room, textOf, current: report }) });
+    // The state cannot be changed, so the report goes through with the held ones as last written; they stay held there.
+    withoutState = () => {
+      const record = readState(folder).records[key];
+      const held = listOf(record?.held).filter((h) => h.agent !== agent);
+      return held.length ? pass(record, held) : NONE;
+    };
+    const high = unread || said.counts.H > 0 || /\bH\s*=\s*0*[1-9]/.test(said.line);
+    const r = updateState(
+      folder,
+      (state) => {
+        // A report of a round that is over goes through; only what was held for that round comes with it.
+        if (!current && !listOf(state.records[key]?.held).length) return null;
+        return applyReport(state, { task: task.id, ...bound, chosen, current, high, report, now, ...facts });
+      },
+      { fsImpl, lockWaitMs },
+    );
+    if (!r) return NONE;
+    if (r.action === 'hold') return { action: 'hold', reason: holdReason(r.record) };
+    return pass(r.record, r.held);
   } catch {
-    return NONE; // error-ignored: the report goes through; what was held before stays for the pulse
+    try {
+      return withoutState(); // error-ignored: the report goes through; what was held before stays for the pulse
+    } catch {
+      return NONE; // error-ignored: as above
+    }
   }
 }
 
