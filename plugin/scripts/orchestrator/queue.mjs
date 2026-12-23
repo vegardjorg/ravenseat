@@ -360,6 +360,9 @@ if (command === 'init') {
   // ---- SEAM-5: stateless headless tick (ravenseat run --once [--auto-merge] [--json]) ----
   (await import('./cli/runOnce.mjs')).cmdRunOnce();
 } else if (command && command !== 'help') {
+  // ---- PLUGIN-CMD-1: ravenseat <plugin> <command>. Only here, so a built-in command never reads the plugin list. It ends
+  // with the plugin's exit code, and returns when the word is no plugin's name ----
+  (await import('./cli/pluginCommand.mjs')).cmdPlugin();
   // A mistyped command: one line with the closest known command (lib/cliHelp.js), same exit code as before.
   const scripts = fs
     .readdirSync(HERE)

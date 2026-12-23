@@ -106,8 +106,9 @@ const INTERNAL_SCRIPTS = ['context-measure','make-mission', 'make-queue-common',
 /**
  * The short grouped help, as lines. `ravenseat` is the command to show (ravenseat, or node scripts/orchestrator/ravenseat.mjs).
  * `lite`: the core commands only (LITE_GROUPS) and one line on how to switch to full mode.
+ * `plugins`: the plugins that are on and have commands (cli/pluginCommand.mjs), listed under Plugins.
  */
-function shortHelp(ravenseat = 'ravenseat', { lite = false } = {}) {
+function shortHelp(ravenseat = 'ravenseat', { lite = false, plugins = [] } = {}) {
   const groups = lite ? LITE_GROUPS : GROUPS;
   const all = groups.flatMap((g) => g.commands);
   const width = Math.max(...all.map((c) => `${ravenseat} ${c.usage}`.length)) + 2;
@@ -117,12 +118,20 @@ function shortHelp(ravenseat = 'ravenseat', { lite = false } = {}) {
     for (const c of g.commands) out.push(`  ${`${ravenseat} ${c.usage}`.padEnd(width)}${c.text}`);
     out.push('');
   }
+  if (plugins.length) out.push('Plugins:', ...pluginLines(plugins, ravenseat, width), '');
   if (lite) out.push(require('./liteMode.js').switchLine(ravenseat));
   else out.push(`More: ${ravenseat} help all (every command), ${ravenseat} help <command> (one command in full).`);
   return out;
 }
 
-const QUEUE_LINE = /^\/\/\s+node scripts\/orchestrator\/queue\.mjs\s+(\S+)/;
+/** One line per plugin command: `  ravenseat my-stats report  Prints ...` (PLUGIN-CMD-1). `width`: the first column's least width. */
+function pluginLines(plugins, ravenseat = 'ravenseat', width = 0) {
+  const rows = plugins.flatMap((p) => p.commands.map((c) => ({ usage: `${ravenseat} ${p.name} ${c.name}`, text: c.help })));
+  const w = Math.max(width, ...rows.map((r) => r.usage.length + 2));
+  return rows.map((r) => `  ${r.usage.padEnd(w)}${r.text}`.trimEnd());
+}
+
+const QUEUE_LINE =/^\/\/\s+node scripts\/orchestrator\/queue\.mjs\s+(\S+)/;
 
 /**
  * The usage blocks in the comment at the top of queue.mjs: each `node scripts/orchestrator/queue.mjs <command> ...` line
@@ -162,9 +171,9 @@ function scriptHeader(source) {
 
 /**
  * `ravenseat help all`: the scripts users run, the queue commands in full, and the internal scripts under their own heading.
- * `scripts` = the script names ravenseat.mjs finds (without hooks and ravenseat itself).
+ * `scripts` = the script names ravenseat.mjs finds (without hooks and ravenseat itself). `plugins`: as in shortHelp.
  */
-function fullHelp(source, scripts, ravenseat = 'ravenseat') {
+function fullHelp(source, scripts, ravenseat = 'ravenseat', { plugins = [] } = {}) {
   const visible = scripts.filter((s) => !INTERNAL_SCRIPTS.includes(s) && s !== 'queue');
   const internal = scripts.filter((s) => INTERNAL_SCRIPTS.includes(s));
   return [
@@ -176,6 +185,7 @@ function fullHelp(source, scripts, ravenseat = 'ravenseat') {
     'Queue commands (one file each in usage/<command>.txt):',
     ...usageBlocks(source, ravenseat).flatMap((b) => b.lines),
     '',
+    ...(plugins.length ? ['Plugins:', ...pluginLines(plugins, ravenseat), ''] : []),
     `Internal (started by the other scripts or by Claude Code, not by hand): ${internal.join(', ')}`,
   ];
 }
@@ -324,6 +334,7 @@ module.exports = {
   ALIASES,
   INTERNAL_SCRIPTS,
   shortHelp,
+  pluginLines,
   usageBlocks,
   scriptHeader,
   fullHelp,
