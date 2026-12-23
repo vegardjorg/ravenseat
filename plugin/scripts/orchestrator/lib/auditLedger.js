@@ -33,10 +33,11 @@
 // refused. Text is agent output and so data: one line, control characters out, a length cap.
 //
 // DIFF (diffRuns) by fingerprint over the open records (confirmed or needs_validation, status open): new, still_open,
-// fixed (gone or marked fixed, AND its unit was reviewed again in the new run: covered or finding, not carried, AND
-// the fingerprint path is a file of that unit: under its part, listed by no other unit of the section),
-// not_rechecked (gone, but its unit or its file was not reviewed again), and dismissed (accepted-risk, false-positive or rejected
-// in the new run). The not_rechecked bucket is what keeps "fixed" honest.
+// fixed (gone or marked fixed, AND its unit was reviewed again in the new run: covered or finding, not carried or
+// shallow, AND the fingerprint path is a file of that unit: under its part, listed by no other unit of the section, AND
+// that file was read, lookedAtAgain),
+// not_rechecked (gone, but its unit or its file was not read again; also a file that is deleted or moved), and dismissed
+// (accepted-risk, false-positive or rejected in the new run). The not_rechecked bucket is what keeps "fixed" honest.
 //
 // SARIF 2.1.0 (toSarif) is an export, never the store: ruleId = checklist item, rules[].properties.tags = CWE ids,
 // level H/M/L = error/warning/note, needs_validation = kind review with level none, locations = the last trace step,
@@ -675,10 +676,22 @@ function isOpen(f) {
   return Boolean(f) && f.status === 'open' && (f.verdict === 'confirmed' || f.verdict === 'needs_validation');
 }
 
-/** The unit was reviewed again in this run: a fresh covered or finding answer, not one carried from before. */
+/** The unit was reviewed again in this run: a fresh covered or finding answer, not a shallow one or one carried from before. */
 function recheckedIn(unitsById, id) {
   const u = unitsById.get(id);
-  return Boolean(u) && ANSWER_STATES.includes(u.state) && u.carried !== true;
+  return Boolean(u) && ANSWER_STATES.includes(u.state) && !u.carried && !u.shallow;
+}
+
+/**
+ * The new run read the finding's file: its unit was reviewed again, with the file among those read. A unit id is only a
+ * folder and a section, so a run over other files can answer the same id. A file that is not listed may be deleted, but
+ * also moved, renamed in case, untracked or left out, so it never counts as looked at.
+ */
+function lookedAtAgain(f, unitsById) {
+  if (!recheckedIn(unitsById, f.unit) || !pathOfUnit(f, unitsById)) return false;
+  const file = parseFingerprint(f.fingerprint).path;
+  const { reviewed } = unitsById.get(f.unit);
+  return Array.isArray(reviewed) && reviewed.some((p) => normalizePath(p) === file);
 }
 
 /**
@@ -727,7 +740,7 @@ function diffRuns(oldRun, newRun) {
     if (isOpen(a)) out.still_open.push(entry(fp, b, a));
     else if (a && (a.verdict === 'rejected' || a.status === 'accepted-risk' || a.status === 'false-positive')) {
       out.dismissed.push(entry(fp, b, a));
-    } else if (recheckedIn(units, b.unit) && pathOfUnit(b, units)) out.fixed.push(entry(fp, b, a));
+    } else if (lookedAtAgain(b, units)) out.fixed.push(entry(fp, b, a));
     else out.not_rechecked.push(entry(fp, b, a));
   }
   for (const [fp, a] of after) {

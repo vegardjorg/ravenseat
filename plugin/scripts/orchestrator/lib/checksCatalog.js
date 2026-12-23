@@ -54,6 +54,8 @@ const ACTIONS = ['gates', 'ask', 'packs', 'setting', 'quick-gate', 'dep-fix'];
 const DEP_AUDIT_CARD = 'dep-audit-found';
 /** The card that offers to add a gate guard's command to gates.quick (action quick-gate, lib/quickGate.js items). */
 const QUICK_GATE_CARD = 'quick-gate-add';
+/** The card with the last security audit's coverage and cost in its row (board/securityAudit.js), so it is never quiet. */
+const SECURITY_AUDIT_CARD = 'security-audit';
 const REPORT_VERSION = 1;
 /** Incidents of a class in one area within 30 days (lib/findingRepeats.js facts.recent) that make ledger-recent hold. */
 const RECENT_MIN = 3;
@@ -361,7 +363,8 @@ function knownCondition(c) {
  * and so observe no gap or hit in it. A low card whose `when` has only these is quiet: the Checks tab folds it under
  * "More ideas" (board/checks.js), since it would show in nearly every project (0x M6). Every other condition, also one
  * added later, counts as a signal, so a new kind of gap is never folded away by mistake. Quiet changes no priority, and
- * a card raised by medium_when, important_when or lift_when is not quiet.
+ * a card raised by medium_when, important_when or lift_when is not quiet. One card is never quiet although its `when` is
+ * only context: SECURITY_AUDIT_CARD, since its row shows the last run (quietCard).
  */
 const CONTEXT = new Set([
   'has-git', 'has-remote', 'has-ci', 'has-gates', 'checks-found', 'known-stack', 'not-lite', 'shared-settings',
@@ -371,7 +374,7 @@ const CONTEXT = new Set([
 
 /** Is a card quiet: low, not lifted, and every condition in its `when` is context (see CONTEXT)? */
 function quietCard(x) {
-  if (x.priority !== 'low' || x.lifted) return false;
+  if (x.priority !== 'low' || x.lifted || x.key === SECURITY_AUDIT_CARD) return false;
   return conditionsOf(x.when).every((c) => CONTEXT.has(c.split(':')[0]));
 }
 
