@@ -18,7 +18,6 @@
 // =============================================================
 import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -1422,12 +1421,34 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
       expect(all(tab, (x) => x.attr['data-toggletip-id'] != null).map((x) => x.attr['data-toggletip-id'])).toEqual(['stat.qa.checks']);
     });
 
-    it('EVENTS-HONEST-1: with the base gate off the page says so; on with no merge checked there is no line', () => {
-      const ES = createRequire(import.meta.url)('../../../../plugin/scripts/orchestrator/lib/eventStatistics.js');
-      const page = (baseGateOn: boolean) =>
-        text(card(quality({ quality: catches(), flow: { ...reviewers(3, 6), gatesTwice: ES.flowStatistics({ tasks: [] }, [], { from: 0, to: 1, baseGateOn }).gatesTwice } }), CHECKS));
-      expect(page(false)).toContain('Checks run twice: the base gate is off');
-      expect(page(true)).not.toContain('Checks run twice');
+    // The real path: queue.config.json and times.jsonl on disk, statisticsData, the quality part, the page.
+    it('EVENTS-HONEST-1: with the base gate off the page says so; on, or with an unreadable config, there is no line', async () => {
+      const { statisticsData, statPart } = await import('../../../../plugin/scripts/orchestrator/queue-board/data/statistics.mjs');
+      const dir = mkdtempSync(join(tmpdir(), 'stat-basegate-'));
+      const before = process.env.QUEUE_CONFIG;
+      try {
+        const file = join(dir, 'queue.json');
+        const log = join(dir, 'times.jsonl');
+        process.env.QUEUE_CONFIG = join(dir, 'queue.config.json');
+        writeFileSync(file, JSON.stringify({ tasks: [] }));
+        const gate = { time: new Date(Date.now() - 3_600_000).toISOString(), event: 'gate', kind: 'quick', track: 'A', sha: 'x1', ok: true, gates: ['npm test'], failed: [], duration_s: 5 };
+        writeFileSync(log, `${JSON.stringify(gate)}\n`);
+        const page = (config: string) => {
+          writeFileSync(process.env.QUEUE_CONFIG!, config);
+          const ctx = { ROOT: dir, MAIN_TREE: dir, FOLDER: dir, REAL: { FOLDER: dir }, FILE: file, PLAN_FILE: join(dir, 'plans.json'), TIME_LOG: log, revertedNow: () => new Set() };
+          const tab = card(S.qualitySectionOf(statPart(statisticsData(ctx).statistics(14).data, 'quality')) as Node, CHECKS);
+          expect(tab).toBeDefined();
+          return text(tab);
+        };
+        const gates = { quick: ['npm test'] };
+        expect(page(JSON.stringify({ gates, baseGate: { enabled: false } }))).toContain('Checks run twice: the base gate is off');
+        expect(page(JSON.stringify({ gates }))).not.toContain('Checks run twice');
+        expect(page('{ not json')).not.toContain('Checks run twice');
+      } finally {
+        if (before === undefined) delete process.env.QUEUE_CONFIG;
+        else process.env.QUEUE_CONFIG = before;
+        rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      }
     });
 
     it('the check load is gone from Quality and drawn on Machine and health, from the machine part', () => {

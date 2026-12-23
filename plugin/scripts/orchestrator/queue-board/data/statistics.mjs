@@ -854,7 +854,11 @@ export function statisticsData(ctx) {
   function boardFlow(queue, events, windowDays = S.WINDOW_DAYS) {
     try {
       const to = Date.now();
+      // Read fresh, as the config file is in the cache key. One that does not parse gives the defaults (no gates), which
+      // would read as "off": then the setting is not known.
+      const fresh = KK.config({ fresh: true });
       return ES.flowStatistics(queue, events ?? [], {
+        baseGateOn: fresh.configError ? null : require('../../lib/baseHealth.js').baseGateSetup(fresh).enabled,
         from: to - windowDays * 86_400_000,
         to,
         plans: flowPlans(),
