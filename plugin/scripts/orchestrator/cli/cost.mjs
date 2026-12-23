@@ -306,6 +306,7 @@ export function cmdCost() {
       queue,
       rows,
       sessionRows: rowsHere,
+      baseGateOn: require('./lib/baseHealth.js').baseGateSetup(CONFIG).enabled,
       events,
       from,
       to,

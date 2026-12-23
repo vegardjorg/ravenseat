@@ -3130,7 +3130,11 @@ function gateHealthCard(q, f) {
       ),
     ),
     // CI-1: the skip rule's hits against the gates that ran again after a merge (the sentence comes from the server).
-    twice?.merges ? termLine('Checks run twice', tips(twice.text), `${counts(twice.ran_again)} of ${plural(twice.merges, 'merge')}`) : null,
+    twice?.merges
+      ? termLine('Checks run twice', tips(twice.text), `${counts(twice.ran_again)} of ${plural(twice.merges, 'merge')}`)
+      : twice?.base_gate_off
+        ? termLine('Checks run twice', tips(twice.text), 'the base gate is off')
+        : null,
     flaky.length ? termLine('Flaky files', { 'data-tip-id': 'stat.health.flakyFiles' }, flaky.map((x) => `${x.file} (${counts(x.count)})`).join(', ')) : null,
   );
 }

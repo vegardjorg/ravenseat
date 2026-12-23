@@ -254,6 +254,48 @@ describe('digestGroups and digestLines (FL-3)', () => {
   });
 });
 
+// EVENTS-HONEST-1 (M3): one CI event per commit, with its last verdict (as the CI pass rate); only a red verdict is red.
+describe('CI events', () => {
+  const SHA = 'abcdef1234';
+  const ci = (hoursAgo: number, verdict: string | null, sha: string | null = SHA) => ({ time: at(hoursAgo), event: 'ciWatch', sha, verdict });
+  type Event = { kind: string; text: string; fail: boolean; time: string };
+  const events = (rows: object[], from = NOW - 10 * H): Event[] => AW.awaySummary({ queue: null, rows, from, to: NOW }).events;
+
+  it('two rows for one commit give one event, at the time of the last one', () => {
+    expect(events([ci(3, 'check'), ci(2, 'check')])).toEqual([expect.objectContaining({ kind: 'ci-red', text: 'CI red on abcdef1', fail: true, time: at(2) })]);
+  });
+
+  it('a commit whose last verdict is red always shows, in any row order', () => {
+    for (const red of ['check', 'red'])
+      for (const before of ['green', 'infra', 'timeout', 'none']) {
+        const rows = [ci(3, before), ci(2, red)];
+        for (const list of [rows, [...rows].reverse()]) expect(events(list).map((e) => e.text), `${before} then ${red}`).toEqual(['CI red on abcdef1']);
+      }
+    // The same time twice: the later row in the log is the last one.
+    expect(events([ci(2, 'green'), ci(2, 'check')])).toHaveLength(1);
+    // A green row outside the window, or one with no readable time, hides nothing.
+    expect(events([ci(2, 'check'), ci(-1, 'green'), { ...ci(1, 'green'), time: 'x' }])).toHaveLength(1);
+    // Another commit's green run hides nothing either.
+    expect(events([ci(2, 'check'), ci(1, 'green', 'fedcba9876')])).toHaveLength(1);
+  });
+
+  it('a commit that ended green is no event', () => {
+    expect(events([ci(3, 'check'), ci(2, 'green')])).toEqual([]);
+  });
+
+  it('a row with no commit is shown by itself', () => {
+    expect(events([ci(3, 'check', null), ci(2, 'check', null), ci(1, 'green', null)]).map((e) => e.text)).toEqual(['CI red', 'CI red']);
+  });
+
+  it('an unknown verdict is shown as unknown, not red, and the other verdicts by their own name', () => {
+    const of = (verdict: string | null) => events([ci(1, verdict)])[0];
+    for (const v of ['odd-word', null]) expect(of(v)).toMatchObject({ kind: 'ci', text: 'CI verdict unknown on abcdef1', fail: false });
+    expect(of('infra')).toMatchObject({ kind: 'ci', text: 'CI infrastructure trouble on abcdef1', fail: true });
+    expect(of('timeout')).toMatchObject({ kind: 'ci', text: 'CI watch timed out on abcdef1', fail: true });
+    expect(of('none')).toMatchObject({ kind: 'ci', text: 'CI had no run on abcdef1', fail: false });
+  });
+});
+
 // GT-1 item 4: a track's own gate run that ran nothing (NOT RUN: ok false, exit 4, failed [], not_run) is not a red gate.
 describe('a NOT RUN gate row', () => {
   it('is never shown as a red gate', () => {

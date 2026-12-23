@@ -568,9 +568,10 @@ const pct = (x) => (x == null ? '-' : `${x} %`);
  * The cost report's base figures over [from, to) (see the header). `rows` are the time log rows the flow and session
  * figures read; `sessionRows` (default rows) the rows for the orchestration overhead (the CLI leaves out the sessions
  * that worked in another repo); `events` = timeCost.usageEvents. `agentsBySession` is a Map session id -> Set of
- * agent ids, or a function (session ids) -> that Map, called once with the window's sessions.
+ * agent ids, or a function (session ids) -> that Map, called once with the window's sessions. `baseGateOn`: is the base
+ * gate on now (null = not known), for the flow figures.
  */
-function costFigures({ queue, rows = [], sessionRows = null, events = [], from, to, plans = null, reviewerTypes = null, revertedCommits = new Set(), agentsBySession = new Map() }) {
+function costFigures({ queue, rows = [], sessionRows = null, events = [], from, to, plans = null, reviewerTypes = null, revertedCommits = new Set(), agentsBySession = new Map(), baseGateOn = null }) {
   const sRows = sessionRows ?? rows;
   const merged = CE.perMergedChange({ queue, events, from, to });
   const bySession =
@@ -599,7 +600,7 @@ function costFigures({ queue, rows = [], sessionRows = null, events = [], from, 
     unknown: CM.unknownSources(inWindow, { exists: (id) => byId.has(id) }),
     assumedUsd: inWindow.filter((h) => h.assumed).reduce((x, h) => x + (Number(h.usd) || 0), 0),
   });
-  const flow = ES.flowStatistics(queue, rows, { from, to, plans, reviewerTypes, revertedCommits });
+  const flow = ES.flowStatistics(queue, rows, { from, to, plans, reviewerTypes, revertedCommits, baseGateOn });
   return { merged, orchestration, breakdown, flow, bySession: bySession ?? new Map() };
 }
 
