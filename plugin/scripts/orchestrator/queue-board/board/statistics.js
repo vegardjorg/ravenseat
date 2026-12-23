@@ -3013,6 +3013,7 @@ function flowSectionOf(d) {
         [
           n.cycleCount ? `Median ${statDuration(n.cycleMedian)} over ${plural(n.cycleCount, 'task')}` : null,
           estimateWords(n.accuracy),
+          d.excluded?.quiet?.minutes ? statDuration(d.excluded.quiet.minutes) + ' of quiet time (nothing logged, nothing running) taken out' : null,
           d.excluded?.class ? `${plural(d.excluded.class, 'task')} without all times left out` : null,
         ]
           .filter(Boolean)

@@ -25,6 +25,7 @@ const require = createRequire(import.meta.url);
 const T = require('../../lib/queueBoard.js');
 const L = require('../../lib/queueLogic.js');
 const S = require('../../lib/queueStatistics.js');
+const TG = require('../../lib/timeGaps.js');
 const SX = require('../../lib/statisticsSections.js');
 const FL = require('../../lib/findingLog.js');
 const RL = require('../../lib/rateLimits.js');
@@ -252,7 +253,7 @@ export function sortTimeLogRows(all) {
   const stuck = all.filter((r) => r?.event === 'stuck-fixed');
   // STATS-INSIGHTS-2: the files added during a track and the automatic grants, as time and event (never the paths).
   const files = all.filter((r) => r?.event === 'files-added' || r?.event === 'files-auto-granted').map((r) => ({ time: r.time, event: r.event }));
-  return { rows, events, guards, gates, compacts, redGates, trackGates, prompts, dialogs, stuck, decisions, files };
+  return { rows, events, guards, gates, compacts, redGates, trackGates, prompts, dialogs, stuck, decisions, files, activity: all.map((r) => TG.activityRow(r)) };
 }
 
 /**
@@ -821,7 +822,7 @@ export function statisticsData(ctx) {
   /** The earlier read's sorted rows with the new ones after them (new arrays; the old cache is never changed). */
   function joinRows(old, add) {
     const out = {};
-    for (const k of ['rows', 'events', 'dialogs', 'guards', 'gates', 'compacts', 'redGates', 'trackGates', 'prompts', 'stuck', 'decisions', 'files'])
+    for (const k of ['rows', 'events', 'dialogs', 'guards', 'gates', 'compacts', 'redGates', 'trackGates', 'prompts', 'stuck', 'decisions', 'files', 'activity'])
       out[k] = add[k].length ? [...(old[k] ?? []), ...add[k]] : (old[k] ?? []);
     out.error = null;
     return out;
@@ -1070,7 +1071,7 @@ export function statisticsData(ctx) {
       const queue = qs.queue;
       // The context cap follows the compaction window (roadmap B13) instead of a fixed 300k.
       const cap = SX.compactWindow(COMPACT_FILES.map(([name, file]) => ({ name, settings: jsonOrNull(file) })));
-      const stat = S.statistics(queue, log.rows, { cap: cap.cap, costQueue: qs.costQueue, sessionRows: (log.events ?? []).filter((r) => r?.event === 'session'), windowDays: g.win });
+      const stat = S.statistics(queue, log.rows, { cap: cap.cap, costQueue: qs.costQueue, activityRows: log.activity, sessionRows: (log.events ?? []).filter((r) => r?.event === 'session'), windowDays: g.win });
       Object.assign(g, { log, qs, queue, cap, stat });
       g.cards = {
         // "Blockers" (queueLogic.blockerSummary) and "Guard decisions" (lib/guardLog.js counts) over the page window
