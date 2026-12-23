@@ -148,6 +148,7 @@ describe('a plugin that chooses the model and the reviewers and starts the track
     return { ...p, fail, deliver, add, byPlugin, launches: () => (fs.existsSync(seen) ? fs.readFileSync(seen, 'utf8').trim().split('\n') : []) };
   }
 
+  // e2e-ok: only a real fill and resume show that no task is left running after a launch that failed
   it('a launcher that fails puts the task back; one that works gets the chosen model, at the start and in a later round', () => {
     const p = setUp();
     fs.writeFileSync(p.fail, '');
@@ -176,6 +177,7 @@ describe('a plugin that chooses the model and the reviewers and starts the track
     expect(p.find('A').status).toBe('waiting');
   }, 240_000);
 
+  // e2e-ok: the lines, the record and the time log row come from three steps of a real receive
   it('a delivery whose reviewers it removed says so, and never that it was reviewed', () => {
     const p = setUp();
     expect(p.run(['fill']).code).toBe(0);
@@ -202,6 +204,7 @@ describe('a plugin that chooses the model and the reviewers and starts the track
     expect(p.find('A')).toMatchObject({ review_choice: { none: true, left: ['reviewer-light'] } });
   }, 240_000);
 
+  // e2e-ok: the order of the plugin, the grant and the regression check is in receive itself
   it('a reviewer that a grant or a test that got worse needs stays, and one it added runs like the others', () => {
     // The grant without the owner needs reviewer-security; the changed old test that fails on the new code, reviewer-tests.
     const p = setUp(
@@ -239,6 +242,7 @@ describe('a plugin that chooses the model and the reviewers and starts the track
     expect(p.find('A').review_choice).toMatchObject({ added: [], removed: ['reviewer', 'reviewer-tests'] });
   }, 240_000);
 
+  // e2e-ok: whether this start launches is decided in the command
   it('a plain start prints an agent line, so the model must be one the agent takes, also with a launcher picked', () => {
     const p = setUp({}, { more: [task('B')] });
     const refused = p.run(['start', 'A']);
