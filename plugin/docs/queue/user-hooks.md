@@ -63,14 +63,30 @@ Two samples tell you when the queue needs you or is done, so you can leave it ru
   (sent to `https://ntfy.sh/<topic>`) or the https URL of a topic on your own ntfy server. Subscribe to the same topic in
   the ntfy phone app. The ping says only how many questions wait on you.
 - `ravenseat hooks enable slack-queue-idle`, then set `SLACK_WEBHOOK_URL` to a Slack incoming webhook URL (https only).
-  The message says the queue is idle, and how many questions wait, if any.
+  The message says that the queue is idle or that it needs you, and how many questions wait. `notify-discord` does the
+  same with `DISCORD_WEBHOOK_URL`. If one of them was already on, run its `enable` again: it adds the second event.
 
 The URL or topic is read only from the environment, never from the config or the script: anyone who has it can post to
 you or read your pings, so treat it as a secret. Without it a sample sends nothing and answers one note. Each sends one
 short request with counts only (no task ids, titles or file names), never follows a redirect, stops after 10 s and always
-exits 0, so a failed ping is one row in `hooks.log` and the queue goes on. `ravenseat hooks test owner.needed` (or
+exits 0, so a failed ping is one row in `hooks.log` and the queue goes on. When the service answers 429 or 5xx, the
+request is tried once more after the time the service asks for, if that fits in the 10 s. `ravenseat hooks test owner.needed` (or
 `queue.idle`) sends a real ping with a sample payload. Ravenseat itself holds no webhook code: the samples are yours to
-change, for example for Discord or Teams.
+change, for example for Teams.
+
+### Linear and Jira issues
+
+`linear-sync` and `jira-sync` keep one issue per task. The links are in `.ravenseat/hooks/linear-sync.json` and
+`jira-sync.json`, and one run at a time uses the file, so tasks added at the same time all keep their link.
+
+- **The service is down.** The note in `hooks.log` says which task waits. The create, the move or the comment is done at the
+  next event for the queue (a task added, a merge or a push). A create that may have worked is looked up first, so a task
+  never gets two issues. Work that the service refuses ten times is given up, and the note says so.
+- **The link file is damaged.** It is kept beside the new one as `linear-sync.json.damaged-<time>`, and the note names it.
+  Copy the links you need from it.
+- **HTTP 401.** The token is wrong or has expired. A Jira API token lasts at most a year.
+- **A Jira token with scopes** works only with `JIRA_BASE_URL` set to `https://api.atlassian.com/ex/jira/<cloudId>`. Open
+  `https://<site>.atlassian.net/_edge/tenant_info` to see your cloudId.
 
 ## The events
 

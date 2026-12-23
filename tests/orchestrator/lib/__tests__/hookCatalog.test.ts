@@ -152,7 +152,7 @@ const WAVE2: Record<string, string[]> = {
   'auto-approve-rules': ['before.merge'],
   'standup-note': ['after.merge'],
   'notify-sound': ['owner.needed', 'queue.idle'],
-  'notify-discord': ['owner.needed'],
+  'notify-discord': ['owner.needed', 'queue.idle'],
   'direnv-allow': ['worktree.created'],
   'sqlite-test-clone': ['worktree.created'],
   commitlint: ['before.merge'],
@@ -717,7 +717,10 @@ describe('standup-note, notify-sound and notify-discord samples', () => {
     expect(ND.requestFor(e, {}).skip).toMatch(/not set/);
     expect(ND.requestFor(e, { DISCORD_WEBHOOK_URL: 'https://evil.example/api/webhooks/1/x' }).skip).toMatch(/not an https Discord/);
     expect(ND.requestFor(e, { DISCORD_WEBHOOK_URL: 'http://discord.com/api/webhooks/1/x' }).skip).toMatch(/not an https Discord/);
-    expect(ND.requestFor({ ...e, event: 'queue.idle' }, { DISCORD_WEBHOOK_URL: url }).skip).toMatch(/owner.needed/);
+    expect(JSON.parse(ND.requestFor({ ...e, event: 'queue.idle' }, { DISCORD_WEBHOOK_URL: url }).init.body).content).toBe(
+      'Ravenseat: the queue is idle, nothing active or startable. 2 questions wait on you.',
+    );
+    expect(ND.requestFor({ ...e, event: 'after.merge' }, { DISCORD_WEBHOOK_URL: url }).skip).toMatch(/owner.needed and queue.idle/);
     const lines: string[] = [];
     const fail = async () => {
       throw new Error(`could not reach ${url}`);
@@ -730,7 +733,7 @@ describe('standup-note, notify-sound and notify-discord samples', () => {
     expect(JSON.parse(lines[0]).note).toMatch(/^notify-discord: /);
     const say = async (send: () => Promise<unknown>) => {
       const out: string[] = [];
-      expect(await ND.main({ input: JSON.stringify(e), env: { DISCORD_WEBHOOK_URL: url }, send, out: (l: string) => out.push(l) })).toBe(0);
+      expect(await ND.main({ input: JSON.stringify(e), env: { DISCORD_WEBHOOK_URL: url }, send, sleep: async () => undefined, out: (l: string) => out.push(l) })).toBe(0);
       expect(out).toHaveLength(1);
       return JSON.parse(out[0]).note as string;
     };
@@ -955,7 +958,7 @@ describe('team samples: linear-sync', () => {
     const added = teamPayload(root, 'task.added', { task: { id: 'A-1', title: 'Add login', class: 'K' } });
     expect(await LS.run(added, { env, send: f.send, root })).toBe('linear-sync: created ENG-7 for A-1');
     const create = f.ops().find((o) => o.query.includes('issueCreate'));
-    expect(create.variables.input).toEqual({ teamId: 'team-1', title: 'A-1: Add login', description: 'Ravenseat task A-1 (class K).' });
+    expect(create.variables.input).toEqual({ id: expect.stringMatching(/^[0-9a-f-]{36}$/), teamId: 'team-1', title: 'A-1: Add login', description: 'Ravenseat task A-1 (class K).' });
     for (const c of f.calls) {
       expect(c.url).toBe('https://api.linear.app/graphql');
       expect(c.init.headers.Authorization).toBe(LINEAR_KEY);
