@@ -149,6 +149,7 @@ const INTERNAL = Object.freeze([
   'push.prepush',
   'push.prepushTimeoutSec',
   'hooks',
+  'plugins',
   'mirrorPairs',
   'gates.guardDir',
 ]);

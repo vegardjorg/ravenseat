@@ -50,6 +50,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A plugin can add its own commands, run as `ravenseat <plugin> <command>` and listed under Plugins in `ravenseat --help`; a plugin can no longer have the name of a built-in command.
 - Plugins can watch changes in the queue: a task that is new, merged, put on hold or released, or gets another status or priority, a question that opens or is answered, review findings and plans.
 - Small tasks in the batch queue no longer wait for someone to pack them: the pulse and `fill` pack a group once it is large enough or its oldest task has waited over 24 hours, and `ravenseat undo` takes a pack back.
+- Add a plugin from a GitHub link or a folder with `ravenseat plugins add`: you see its commit and the powers it asks for, and answer once. `plugins update` shows the diff first, and `plugins remove` takes it away again.
 
 ## 0.34.0 (2026-12-22)
 

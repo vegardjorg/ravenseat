@@ -8,11 +8,15 @@
 //   ravenseat hooks enable <name> [--block]  copies a sample hook to .ravenseat/hooks/ and wires it, or wires a plugin
 //   ravenseat hooks disable <name>           folder (lib/hookCatalog.js); disable removes the entry and keeps the files.
 //                                            Both are refused from a track worktree; nothing runs at enable.
+//   ravenseat plugins add <link or folder>   shows the plugin and asks once (PLUGIN-FETCH-1, lib/pluginFetch.js); update
+//   ravenseat plugins update <name>          shows the changed files and asks; remove turns it off and removes its folder.
+//   ravenseat plugins remove <name>          Refused from a track worktree too. Without a terminal, --yes is the yes.
 //   ravenseat hooks help | --help            usage/hooks.txt (usage/plugins.txt is the same text)
 //
 // The test run is synchronous (the hook's own timeout bounds it) and writes no log row: it is the owner trying a hook.
 // A note is shown quoted and never acted on. Exit codes: 0 all green (or nothing set), 1 a hook failed, 2 a usage error.
-// Used by: queue.mjs (dispatch, a WIRE line). Tested in tests/orchestrator/lib/__tests__/userHooks.test.ts (hooksMain, stubbed runner).
+// Used by: queue.mjs (dispatch, a WIRE line). Tested in tests/orchestrator/lib/__tests__/userHooks.test.ts (hooksMain, stubbed
+// runner), hookCatalog.test.ts and pluginFetch.test.ts.
 // =============================================================
 
 import path from 'node:path';
@@ -22,10 +26,38 @@ const require = createRequire(import.meta.url);
 const UH = require('../lib/userHooks.js');
 
 const HC = require('../lib/hookCatalog.js');
+const PF = require('../lib/pluginFetch.js');
 
 const USE =
-  'Use: ravenseat hooks | ravenseat hooks test <event> [--task <id>] | ravenseat hooks enable <name> [--block] | ravenseat hooks disable <name> (ravenseat plugins is the same command)';
+  'Use: ravenseat hooks | ravenseat hooks test <event> [--task <id>] | ravenseat hooks enable <name> [--block] | ravenseat hooks disable <name> | ravenseat plugins add <link or folder> | ravenseat plugins update <name> | ravenseat plugins remove <name> (hooks and plugins are the same command; ravenseat plugins --help has the options)';
 const ZERO_SHA = '0'.repeat(40);
+/** The subcommands that change what runs: all of them are refused from a track worktree. */
+const SWITCH = ['enable', 'disable'];
+const FETCH = ['add', 'update', 'remove'];
+/** The options of each fetch subcommand. --off, --may and --discard-edits on an update say more about a --yes. */
+const FETCH_OPTIONS = { add: ['--yes', '--off', '--may'], update: ['--yes', '--may', '--discard-edits'], remove: ['--discard-edits'] };
+
+/** add|update|remove <target> [options]: { mode, target, yes, off, may, discardEdits } or { error }. */
+function parseFetchArgs([mode, target, ...rest]) {
+  if (!target || target.startsWith('-')) return { error: mode === 'add' ? 'plugins add needs a GitHub link or a folder' : `plugins ${mode} needs the name of a plugin` };
+  const p = { mode, target, yes: false, off: false, may: [], discardEdits: false };
+  for (let i = 0; i < rest.length; i += 1) {
+    const x = rest[i];
+    if (!FETCH_OPTIONS[mode].includes(x)) return { error: `unexpected argument "${x}"` };
+    if (x === '--yes') p.yes = true;
+    else if (x === '--off') p.off = true;
+    else if (x === '--discard-edits') p.discardEdits = true;
+    else {
+      const words = rest[i + 1];
+      if (!words || words.startsWith('-')) return { error: '--may needs the powers, such as --may approve,push' };
+      p.may = words.split(',').map((w) => w.trim()).filter(Boolean);
+      i += 1;
+    }
+  }
+  if (mode !== 'remove' && !p.yes && (p.off || p.may.length || p.discardEdits)) return { error: '--off, --may and --discard-edits go with --yes; without it you are asked' };
+  if (p.off && p.may.length) return { error: '--off gives no powers, so --may does not go with it' };
+  return p;
+}
 
 /** enable|disable <name> [--block]: { mode, name, block } | { error }. --block only on enable. */
 function parseSampleArgs(args) {
@@ -41,20 +73,22 @@ function parseSampleArgs(args) {
 }
 
 /** One installed plugin as lines: what it is, then what the user has to know. Never an env value. */
-function pluginLines(p) {
+function pluginLines(p, record) {
   const events = [...p.events, ...p.laterEvents].join(', ');
   const state = p.on.length ? `on for ${p.on.join(', ')}` : 'off';
-  return [`  ${p.name} ${p.version}: ${p.title} (${p.source === 'sample' ? 'sample; ' : ''}events ${events}; ${state})`, ...HC.noticeLines(p).map((l) => `    ${l}`)];
+  const from = typeof record?.source === 'string' && p.source !== 'sample' ? [`    From ${record.source}${record.commit ? ` at ${record.commit}` : ''}`] : [];
+  return [`  ${p.name} ${p.version}: ${p.title} (${p.source === 'sample' ? 'sample; ' : ''}events ${events}; ${state})`, ...from, ...HC.noticeLines(p).map((l) => `    ${l}`)];
 }
 
 /**
  * The arguments: { mode: 'help' } | { mode: 'list' } | { mode: 'test', event, task } |
- * { mode: 'enable'|'disable', name, block } | { error }.
+ * { mode: 'enable'|'disable', name, block } | parseFetchArgs' answer | { error }.
  */
 export function parseHooksArgs(args) {
   if (args[0] === 'help' || args.includes('--help') || args.includes('-h')) return { mode: 'help' };
   if (!args.length || args[0] === 'list') return args.length > 1 ? { error: `unexpected argument "${args[1]}"` } : { mode: 'list' };
-  if (args[0] === 'enable' || args[0] === 'disable') return parseSampleArgs(args);
+  if (SWITCH.includes(args[0])) return parseSampleArgs(args);
+  if (FETCH.includes(args[0])) return parseFetchArgs(args);
   if (args[0] !== 'test') return { error: `unknown subcommand "${args[0]}"` };
   const event = args[1];
   if (!event || event.startsWith('-')) return { error: 'hooks test needs an event' };
@@ -79,15 +113,127 @@ export function sampleData(event, { baseBranch, task = null, prefix = 'queue/' }
   return { counts: { waitingOnOwner: event === 'owner.needed' ? 1 : 0, active: 0, startable: 0 } };
 }
 
+/** One line from the terminal; the end of the input counts as an empty answer, which is never a yes. */
+async function askLine(question) {
+  const rl = (await import('node:readline/promises')).createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return await Promise.race([rl.question(question), new Promise((done) => rl.once('close', () => done('')))]);
+  } finally {
+    rl.close();
+  }
+}
+
+const isYes = (answer) => /^(y|yes)$/i.test(answer.trim());
+
+/** The ticked powers after the user's answer: all of them, less the numbers named. null: the answer was not understood. */
+async function askPowers(powers, ask) {
+  const known = powers.filter((p) => p.known);
+  if (!known.length) return [];
+  const answer = (await ask('Numbers to untick, with commas between (Enter keeps every tick): ')).trim();
+  const off = answer ? answer.split(',').map((x) => (/^\s*\d+\s*$/.test(x) ? Number(x) : 0)) : [];
+  if (off.some((n) => n < 1 || n > known.length)) return null;
+  return known.filter((_, i) => !off.includes(i + 1)).map((p) => p.power);
+}
+
+const powersText = (may) => `Powers: ${may.join(', ') || 'none'}.`;
+
+/** `plugins add`: the look, the one dialog, then the fetch. */
+async function addMain(p, o) {
+  const { out, ask, interactive, env } = o;
+  const seen = await PF.lookUp(p.target, o);
+  if (!seen.ok) {
+    out(seen.line);
+    return 1;
+  }
+  const { look } = seen;
+  for (const l of PF.dialogLines(look, { env })) out(l);
+  let choice = p.yes ? { on: !p.off, may: p.may } : null;
+  if (!choice && !interactive) {
+    out(`Nothing was added. There is no terminal to ask in: if you trust this source, add --yes${look.powers.some((x) => x.known) ? ', and name each power you give with --may' : ''} (--off adds it without turning it on).`);
+    return 2;
+  }
+  if (!choice) {
+    const may = look.cannotTurnOn ? [] : await askPowers(look.powers, ask);
+    const on = look.cannotTurnOn ? '' : 'a = add and turn on, ';
+    const answer = may === null ? '' : (await ask(`Do you trust this source? ${on}o = add only, Enter = no: `)).trim().toLowerCase();
+    if (answer === 'a' && on) choice = { on: true, may };
+    else if (answer === 'o') choice = { on: false, may: [] };
+    else {
+      out(may === null ? 'That is no number in the list. Nothing was added.' : 'Nothing was added.');
+      return 0;
+    }
+  }
+  const r = await PF.addPlugin(look, choice, o);
+  if (r.ok) for (const l of PF.leftOutLines(r.leftOut)) out(l);
+  out(r.ok ? `Added ${r.name}. ${r.on ? `It is on. ${powersText(r.may)}` : `It is off and has no powers. Turn it on with: ravenseat plugins enable ${r.name}`}` : r.line);
+  return r.ok ? 0 : 1;
+}
+
+/** `plugins update`: what is different, the new powers, then the yes. */
+async function updateMain(p, o) {
+  const { out, ask, interactive } = o;
+  const plan = await PF.planUpdate(p.target, o);
+  if (!plan.ok) {
+    out(plan.line);
+    return 1;
+  }
+  const unused = PF.unusedOptions(plan, p);
+  if (plan.upToDate) {
+    out(`${p.target} is up to date (${plan.look.source}${plan.look.commit ? ` at ${plan.look.commit}` : ''}).`);
+    for (const l of unused.lines) out(l);
+    return unused.missed ? 1 : 0;
+  }
+  for (const l of [...PF.updateLines(plan), ...unused.lines]) out(l);
+  let { may, discardEdits } = p;
+  if (!p.yes) {
+    if (!interactive) {
+      out('Nothing was updated. There is no terminal to ask in: add --yes, and name each new power you give with --may.');
+      return 2;
+    }
+    may = await askPowers(plan.fresh, ask);
+    if (may === null || !isYes(await ask(`Update ${p.target}${plan.edited ? ' and overwrite your changes' : ''}? [y/N] `))) {
+      out('Nothing was updated.');
+      return 0;
+    }
+    discardEdits = plan.edited; // the question named it
+  }
+  const r = await PF.applyUpdate(plan, { may, discardEdits }, o);
+  out(r.ok ? `Updated ${r.name} to ${plan.look.plugin.version}. It is ${r.on ? 'on' : 'off'}. ${powersText(r.may)}` : r.line);
+  return r.ok ? 0 : 1;
+}
+
+/** `plugins remove`: asks only about an edited copy. */
+async function removeMain(p, o) {
+  const { out, ask, interactive } = o;
+  const state = await PF.removeState(p.target, o);
+  if (!state.ok) {
+    out(state.line);
+    return 1;
+  }
+  let { discardEdits } = p;
+  if (state.edited && !discardEdits && interactive) discardEdits = isYes(await ask(`The files of ${p.target} are not as they were added. Delete them too? [y/N] `));
+  const r = await PF.removePlugin(p.target, { discardEdits }, o);
+  if (!r.ok) {
+    out(r.line);
+    return 1;
+  }
+  const folder = `${HC.HOOK_DIR}/${r.name}`;
+  const files = r.stuck ? `Its folder could not be removed now: delete ${folder} yourself.` : r.kept ? `The files in ${folder} are not as they were added, so they are kept (--discard-edits deletes them).` : 'Its folder is removed.';
+  out(`${r.name} is off and has no powers. ${files}`);
+  return r.stuck ? 1 : 0;
+}
+
 /**
  * The command, testable without the CLI context.
  * @param {string[]} args the arguments after `hooks`
  * @param {{ cfg: object, root: string, queue?: object|null, out?: (line: string) => void, run?: Function,
- *   configFile?: string, trackHere?: string|null, env?: object }} o configFile and trackHere (the track branch the cwd
- *   is on) are read by enable and disable only; env by the list only (which names are set)
- * @returns {number} the exit code
+ *   configFile?: string, trackHere?: string|null, env?: object, ask?: (question: string) => Promise<string>,
+ *   interactive?: boolean, cwd?: string, io?: object }} o configFile and trackHere (the track branch the cwd is on) are
+ *   read by the subcommands that change something; env by the list and add (which names are set); ask, interactive (is
+ *   there a terminal), cwd and io (pluginFetch.js: fetchImpl, fsImpl, write, limits) by add, update and remove
+ * @returns {number | Promise<number>} the exit code (a promise for add, update and remove)
  */
-export function hooksMain(args, { cfg, root, queue = null, out = (l) => console.log(l), run = null, configFile = null, trackHere = null, env = process.env }) {
+export function hooksMain(args, { cfg, root, queue = null, out = (l) => console.log(l), run = null, configFile = null, trackHere = null, env = process.env, ask = askLine, interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY), cwd = process.cwd(), io = {} }) {
   const p = parseHooksArgs(args);
   if (p.error) {
     out(`${p.error}. ${USE}`);
@@ -97,15 +243,17 @@ export function hooksMain(args, { cfg, root, queue = null, out = (l) => console.
     for (const l of require('../usage/index.js').commandLines('hooks') ?? [USE]) out(l);
     return 0;
   }
-  if (p.mode === 'enable' || p.mode === 'disable') {
+  if (SWITCH.includes(p.mode) || FETCH.includes(p.mode)) {
     // HOOKS-4: an agent never wires its own hooks; the owner does, from the main tree.
     if (trackHere) {
-      out(`ravenseat hooks ${p.mode} cannot be run from inside a track worktree (branch ${trackHere}); ask the owner (ravenseat question). Nothing was changed.`);
+      out(`ravenseat ${FETCH.includes(p.mode) ? 'plugins' : 'hooks'} ${p.mode} cannot be run from inside a track worktree (branch ${trackHere}); ask the owner (ravenseat question). Nothing was changed.`);
       return 1;
     }
     const file = configFile ?? path.join(root, 'queue.config.json');
-    const r = p.mode === 'enable' ? HC.enableSample(p.name, { root, configFile: file, block: p.block }) : HC.disableSample(p.name, { root, configFile: file });
-    for (const l of r.lines) out(l);
+    if (FETCH.includes(p.mode)) return { add: addMain, update: updateMain, remove: removeMain }[p.mode](p, { root, configFile: file, out, ask, interactive, cwd, io, env });
+    const { write, notes } = PF.switchWriter(p.name, p.mode === 'enable', { root, configFile: file });
+    const r = p.mode === 'enable' ? HC.enableSample(p.name, { root, configFile: file, block: p.block, write }) : HC.disableSample(p.name, { root, configFile: file, write });
+    for (const l of [...r.lines, ...(r.code === 0 ? notes : [])]) out(l);
     return r.code;
   }
   const { hooks, errors } = UH.readHooks(cfg);
@@ -117,7 +265,7 @@ export function hooksMain(args, { cfg, root, queue = null, out = (l) => console.
       for (const h of list) out(`${event}: ${h.cmd.join(' ')} (timeout ${h.timeoutSec} s${UH.ASYNC_EVENTS.includes(event) ? ', async' : ''})`);
     const { plugins, problems } = HC.installedPlugins({ root, hooks: cfg.hooks, env });
     if (plugins.length) out('Installed plugins:');
-    for (const x of plugins) for (const l of pluginLines(x)) out(l);
+    for (const x of plugins) for (const l of pluginLines(x, cfg.plugins?.[x.name])) out(l);
     for (const x of problems) out(`PLUGIN: ${x.line}`);
     // A folder without a manifest is no error: a hook set up by hand may keep its files in one.
     return errors.length || problems.some((x) => !x.missing) ? 1 : 0;
@@ -154,14 +302,25 @@ export function hooksMain(args, { cfg, root, queue = null, out = (l) => console.
   return failed ? 1 : 0;
 }
 
-/** `ravenseat hooks ...` from queue.mjs. */
-export async function cmdHooks() {
-  const { a, CONFIG, KK, MAIN_TREE, read } = await import('./context.mjs');
+/**
+ * `ravenseat hooks ...` from queue.mjs. The arguments are for a test: context (cli/context.mjs), trackBranchHere
+ * (cli/settings.mjs), spawnReader (what starts the background reader) and anything hooksMain takes.
+ * @returns {Promise<number>} the exit code, also set on the process
+ */
+export async function cmdHooks({ context = null, trackBranchHere = null, spawnReader = null, ...more } = {}) {
+  const { a, CONFIG, KK, MAIN_TREE, read } = context ?? (await import('./context.mjs'));
   const args = a.slice(1);
-  if (args[0] === 'enable' || args[0] === 'disable') {
-    const { trackBranchHere } = await import('./settings.mjs');
-    process.exitCode = hooksMain(args, { cfg: CONFIG, root: path.resolve(MAIN_TREE), configFile: KK.configFile(), trackHere: trackBranchHere() });
-    return;
+  if (SWITCH.includes(args[0]) || FETCH.includes(args[0])) {
+    const trackHere = (trackBranchHere ?? (await import('./settings.mjs')).trackBranchHere)();
+    const code = await hooksMain(args, { cfg: CONFIG, root: path.resolve(MAIN_TREE), configFile: KK.configFile(), trackHere, ...more });
+    // The first plugin that watches: the background reader starts now, not at the next queue command. queue.mjs does the
+    // same after enable. One that already runs, or a plugin that does not watch, starts nothing.
+    if (code === 0 && ['add', 'update'].includes(args[0])) {
+      const now = KK.config({ fresh: true });
+      require('../lib/pluginPump.js').ensureReader({ root: now.root, folder: KK.dataFolder(), log: KK.timeLog(process.env, now), configFile: KK.configFile(), hooks: now.hooks, spawn: spawnReader });
+    }
+    process.exitCode = code;
+    return code;
   }
   let queue = null;
   if (args.includes('--task')) {
@@ -171,5 +330,6 @@ export async function cmdHooks() {
       queue = null;
     }
   }
-  process.exitCode = hooksMain(args, { cfg: CONFIG, root: path.resolve(MAIN_TREE), queue });
+  process.exitCode = hooksMain(args, { cfg: CONFIG, root: path.resolve(MAIN_TREE), queue, ...more });
+  return process.exitCode;
 }

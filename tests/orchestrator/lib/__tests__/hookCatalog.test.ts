@@ -119,6 +119,7 @@ describe('the samples and the command as plugins (PLUGIN-FORMAT-1)', () => {
     const USAGE = require('../../../../plugin/scripts/orchestrator/usage/index.js');
     const help = USAGE.commandLines('hooks'); // what `ravenseat hooks --help` prints (ravenseat.mjs)
     expect(help.join('\n')).toMatch(/enable <name>[\s\S]*disable <name>[\s\S]*test <event>/);
+    for (const line of ['plugins add <link or folder>', 'plugins update <name>', 'plugins remove <name>']) expect(help.join('\n')).toContain(line);
     expect(USAGE.commandLines('plugins')).toEqual(help);
     for (const args of [['--help'], ['help'], ['enable', '-h']]) {
       const lines: string[] = [];
@@ -257,6 +258,29 @@ describe('ravenseat hooks enable|disable (cli/hooks.mjs hooksMain)', () => {
     const code = hooksMain(['enable', 'diff-hygiene'], { cfg: {}, root, configFile, trackHere: 'queue/X-1', out: (l: string) => lines.push(l) });
     expect(code).toBe(1);
     expect(lines.join('\n')).toMatch(/track worktree/);
+    expect(fs.readFileSync(configFile, 'utf8')).toBe(textBefore);
+    expect(fs.existsSync(path.join(root, '.ravenseat'))).toBe(false);
+  });
+
+  it('add, update and remove are refused from a track worktree too, before anything is read or fetched', async () => {
+    const { hooksMain, cmdHooks } = await import('../../../../plugin/scripts/orchestrator/cli/hooks.mjs');
+    const { root, configFile } = project();
+    const textBefore = fs.readFileSync(configFile, 'utf8');
+    let fetched = 0;
+    const io = { fetchImpl: async () => { fetched += 1; throw new Error('no'); } };
+    const exitBefore = process.exitCode;
+    for (const args of [['add', 'https://github.com/a/b', '--yes'], ['update', 'x', '--yes'], ['remove', 'x']]) {
+      const lines: string[] = [];
+      const o = { io, out: (l: string) => lines.push(l) };
+      expect(await hooksMain(args, { cfg: {}, root, configFile, trackHere: 'queue/X-1', ...o }), args[0]).toBe(1);
+      // The dispatch as queue.mjs calls it: it must look up the track branch for these three as well.
+      const context = { a: ['plugins', ...args], CONFIG: {}, KK: { configFile: () => configFile }, MAIN_TREE: root, read: () => null };
+      expect(await cmdHooks({ context, trackBranchHere: () => 'queue/X-1', ...o }), args[0]).toBe(1);
+      expect(lines, args[0]).toHaveLength(2);
+      for (const l of lines) expect(l).toContain(`ravenseat plugins ${args[0]} cannot be run from inside a track worktree`);
+    }
+    process.exitCode = exitBefore;
+    expect(fetched).toBe(0);
     expect(fs.readFileSync(configFile, 'utf8')).toBe(textBefore);
     expect(fs.existsSync(path.join(root, '.ravenseat'))).toBe(false);
   });

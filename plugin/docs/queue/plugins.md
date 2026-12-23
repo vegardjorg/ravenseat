@@ -15,6 +15,15 @@ no change.
 
 - `ravenseat plugins` lists the hooks that are set and the installed plugins: title, version, events, on or off, and the
   names of required environment variables that are not set. A value is never printed.
+- `ravenseat plugins add <link or folder>` shows a plugin and asks once if you trust it. See
+  [Add a plugin](#add-a-plugin).
+- `ravenseat plugins update <name>` fetches the newest version, shows the changed files and the diff, and asks. It keeps
+  the powers you gave and asks only about the ones you have not answered: new ones, and ones an older Ravenseat could not
+  give. Nothing is updated by itself. When `--may` or `--discard-edits` was not used, it says why, and exits 1 if you did
+  not get what you asked for.
+- `ravenseat plugins remove <name>` turns the plugin off, takes its powers away and removes its folder. Every entry that
+  runs a script in that folder goes, also one you wrote. A copy you edited is kept unless you say yes to deleting it
+  (`--discard-edits` without a terminal).
 - `ravenseat plugins enable <name>` adds one entry per event to `queue.config.json`. Nothing runs. Add `--block` for a
   plugin with `canBlock`. Run it again after an update that changes `events`: it adds the new entries and removes its own
   on events the file no longer names. An entry you wrote by hand stays, unless it has `"required": false`: enable puts
@@ -22,7 +31,58 @@ no change.
 - `ravenseat plugins disable <name>` removes those entries and keeps the folder.
 - `ravenseat plugins test <event>` runs the event's hooks now. It takes the seven direct events, not a watched one.
 
-`ravenseat hooks` is the same command. The names of the shipped samples work too.
+`ravenseat hooks` is the same command. The names of the shipped samples work with `enable`, `disable` and `test`. A queue
+agent in a track cannot run `add`, `update`, `remove`, `enable` or `disable`.
+
+`<name>` is the name as `ravenseat plugins` lists it. Another case (`Slack` for `slack`) or a path is refused, also on a disk
+where it leads to the same folder.
+
+## Add a plugin
+
+```
+ravenseat plugins add https://github.com/acme/slack-merged
+ravenseat plugins add https://github.com/acme/plugins/tree/main/slack-merged
+ravenseat plugins add ../my-plugin
+```
+
+1. Ravenseat finds the one commit the link means and reads only its `ravenseat-plugin.json`. Nothing else is fetched and
+   nothing runs.
+2. You see the title, author, source, commit, events, environment variables and each power it asks for, with the reason.
+   Every power is ticked, and you can untick each one.
+3. You choose **add and turn on** (with exactly the ticked powers), **add only** (off, no powers) or no.
+4. Only then are the files of that same commit fetched and copied to `.ravenseat/hooks/<name>/`. No install script, `npm
+   install`, git hook or submodule is run or fetched, so a plugin must work with the files in its folder.
+
+Without a terminal nothing is asked, and nothing is added without `--yes`. Then only the powers you name are given:
+`ravenseat plugins add <link> --yes --may approve,push`. `--yes --off` is add only.
+
+**Links.** Only public repositories on `https://github.com/`: the repository, or a branch, tag, commit or folder in it. No
+token is asked for or sent. For a private repository, clone it and add the folder.
+
+A branch or a tag is one the repository's owner made. A short commit id or a pull request is not accepted. With a full
+commit id (40 characters) the commit may come from a fork: GitHub shows the commits of every fork at the address of the
+original repository too, so the name in the link does not say who wrote it. Ravenseat asks GitHub if the default branch
+holds the commit, and the dialog says that it may come from a fork when it does not, or when GitHub gives no answer.
+
+**Folders.** `.git` and private files are left out, and the private ones are named when the plugin is added or updated:
+`.env` files (`.env`, `.env.local`, `.envrc`, `prod.env`), keys (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`,
+`id_rsa` and the like), `.npmrc`, `.netrc`, `.pypirc`, `.yarnrc`, `.yarnrc.yml`, `.pnpmfile.cjs`, `secrets.json` and
+`credentials.json`.
+
+**Limits.** A plugin has at most 500 files and 10 MB, its `ravenseat-plugin.json` at most 64 KB, and the whole repository
+at most 20 MB packed and 100 MB unpacked. It is refused, with nothing written, when a path leads outside the folder, when
+a link or a name that is not safe on every system is found (also elsewhere in the repository), or when the fetched files
+are not the commit you were shown.
+
+**The diff** of an update shows every changed line, also in a file with a NUL byte. When it cannot show a change it says so,
+and that the file may hold code: a picture, a font, sound, film, an archive or compiled code that the plugin's file does not
+name as a script is shown by its size only, and in any file a change in bytes that are not text cannot be seen. The lines you
+have in a private file in the plugin's folder are not shown.
+
+**Your answer** is kept in `queue.config.json` under `plugins.<name>`: `on`, `may` (the powers), `asked` (the powers you
+have answered about, yes or no), `source`, `commit` (null for a folder) and `digest`, a hash of the files that shows if you
+have edited them. `disable` keeps the powers there. `enable` gives them back when the files are still the ones that were
+added; if not, it gives none and says so.
 
 A plugin can also add commands of its own: see [Plugin commands](#plugin-commands).
 
@@ -200,8 +260,12 @@ The check is made when you list and turn on. A plugin that is already on runs fr
 
 ## Powers
 
-The file never turns a power on by itself. Only your yes does, and it is stored in `queue.config.json`: add `may` to the
-plugin's entry there, see [Powers](user-hooks.md#powers). A power word this version does not know is shown as needing a
-newer Ravenseat; do not put it in `may`.
+The file never turns a power on by itself. Only your yes does: the powers left ticked when you add the plugin, or the
+ones you say yes to in an update. For a plugin you put in the folder yourself, or to change a power later, edit `may` on
+the plugin's entry in `queue.config.json`, see [Powers](user-hooks.md#powers). A power this version cannot give is shown
+as needing a newer Ravenseat and is not given; do not put it in `may`.
+
+Three words cannot be undone when they are used: `push-override` skips every check before a push, also the secret scan,
+`push-force` can lose commits for good and always has its own line, and `all` is every power except `push-force`.
 
 A plugin runs with your rights, your environment and your tokens. Read one from someone else before you turn it on.

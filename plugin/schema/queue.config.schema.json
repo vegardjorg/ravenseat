@@ -2168,6 +2168,10 @@
         }
       }
     },
+    "plugins": {
+      "default": {},
+      "type": "object"
+    },
     "prices": {
       "description": "Price list. List prices per model for the cost measurement, in USD per million tokens. Empty = the built-in table.",
       "default": null
