@@ -183,17 +183,56 @@ const SHORT_WORDS = 3;
 const SHORT_CHARS = 40;
 
 /**
+ * OWNER-NUMBERS-READY-1: words (plainWords form) and, for scripts that write no space between words, parts of words that
+ * say no, wait or except. A line with one gets no ready --reading. They only take a text away, never pass a call, so a
+ * word that also means something else is safe here. Known limit: a no in a word not listed still gets the ready step,
+ * whose text says not to run it on a no.
+ */
+const NO_WORDS = new Set(
+  (
+    'no nope nah not non none never nothing dont don t cannot cant wont neither nor without except but wait stop hold pause later skip drop cancel reject decline refuse deny ' +
+    'nei nej ikke ikkje inte ingen inga intet ingenting aldri aldrig verken uten uden utan unntatt unntak men vent vänta stopp stans avslå avslår avslag avvis avbryt utsett hopp dropp senere seinere senare ' +
+    'nein nicht nichts kein keine keinen nie niemals ohne außer aber warte warten später ablehnen nee niet geen nooit maar wacht zonder ' +
+    'pas jamais rien aucun sauf sans mais attends attendez refuser nada nunca ningún ninguno sin pero salvo espera não nao nem mas sem espere niente mai ma senza aspetta nu ' +
+    'nie ne нет не ни ні стоп подожди ei älä hayır hayir değil όχι δεν μη لا ليس לא नहीं मत tidak jangan bukan không đừng 안 👎 ❌ ⛔ 🛑 ✋ 🚫'
+  ).split(' '),
+);
+const NO_PARTS = /[不否没沒別别勿]|いいえ|いや|ない|ません|だめ|ダメ|やめ|待|아니|않|말고|ไม่/u;
+/** True when the plain words of a line hold a word that says no, wait or except. */
+const saysNo = (words) => NO_PARTS.test(words) || words.split(' ').some((w) => NO_WORDS.has(w));
+
+/** OWNER-NUMBERS-READY-1: a number as an owner picks one: "1", "3.", "2)", "1-3". An id, a time or a version is none. */
+const PICK_NUMBER = /^\(?\d{1,2}(?:[-–]\d{1,2})?[.):]?$/;
+
+/**
+ * OWNER-NUMBERS-READY-1: true when the line is 1 to SHORT_WORDS words beside any picked numbers ("Ja", "1,3 som anbefalt").
+ * One word between two numbers ("1 og 4") joins them and is not counted, so numbers alone say nothing about yes or no.
+ */
+function shortAnswer(said) {
+  if (said.length > SHORT_CHARS) return false;
+  let shape = '';
+  for (const token of said.split(/[\s,、，]+/)) {
+    if (PICK_NUMBER.test(token)) shape += 'n';
+    else if (/\p{N}/u.test(token)) return false;
+    else shape += 'w'.repeat(plainWords(token).split(' ').filter(Boolean).length);
+  }
+  const words = shape.replace(/(?<=n)w(?=n)/g, '').replace(/n/g, '').length;
+  return words >= 1 && words <= SHORT_WORDS;
+}
+
+/**
  * SHORT-YES-ANY-1: one ready --reading to copy, for a call with none whose owner line is short and in words the code does
- * not know ("Ja", "Som anbefalt"): the call's ids and the whole line quoted. `said` is the line as shown. null when the
- * line is long, an English assent, a question, has a number (a pick such as "1 og 4"), a character a shell may change or
- * a secret-looking value, or when the call's ids cannot be read. The line may be a no: the texts say so. Never throws.
+ * not know ("Ja", "Som anbefalt", OWNER-NUMBERS-READY-1: "1,3 som anbefalt"): the call's ids and the whole line quoted.
+ * `said` is the line as shown. null when the line is long, an English assent, a question, only numbers ("1 og 4"), has a
+ * known no (saysNo), another number, a character a shell may change or a secret-looking value, or when the call's ids
+ * cannot be read. The line may still be a no: the texts say so. Never throws.
  */
 function readyReading(call, line) {
   try {
     const said = ownerLineKey(line?.text);
     const words = plainWords(said);
     if (splitSaid((call.args ?? []).map(String)).reading != null || !words || BARE_ASSENTS.has(words)) return null;
-    if (words.split(' ').length > SHORT_WORDS || said.length > SHORT_CHARS || /[\p{N}?？؟\u{37e}"“”„`$\\%@]/u.test(said)) return null;
+    if (!shortAnswer(said) || saysNo(words) || /[?？؟\u{37e}"“”„`$\\%@]/u.test(said)) return null;
     if (require('../askBundle.js').redact(said).text !== said) return null;
     const c = callIds(call);
     const ids = applyFileIds(call) ?? (c.unreadable ? [] : c.ids);
