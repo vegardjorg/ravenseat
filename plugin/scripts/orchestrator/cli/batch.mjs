@@ -19,6 +19,7 @@ import path from 'node:path';
 import {
   a, checkExpect, CONFIG, cut, die, FOLDER, L, missionRef, positional, read, readMission, require, val, WIDTH, withLock, write,
 } from './context.mjs';
+import { fromTrackWorktree } from './pulse/collect.mjs';
 
 const HS = require('./lib/helperScan.js');
 const { autoPackPlan } = require('./lib/logic/batch.js');
@@ -130,6 +131,8 @@ function batchPackExecute(planFn) {
 export function autoPack(queue = read()) {
   const out = { lines: [], skips: [], changed: false };
   if (require('./lib/autonomy.js').modeOf(CONFIG) === 'off') return out;
+  // A track's branch must not decide what a pack says: readMission looks in the worktree first.
+  if (fromTrackWorktree()) return out;
   const except = new Set();
   const skip = (parts, why) => {
     for (const id of parts) except.add(id);

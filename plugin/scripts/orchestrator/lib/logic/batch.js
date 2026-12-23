@@ -9,18 +9,43 @@
 // Tested in lib/__tests__/queueBatch.test.ts and queueSmall.test.ts (through queueLogic.js).
 // =============================================================
 
-const { WITHOUT_PROJECT, WITHOUT_FEATURE, isExternalRow, inBatchQueue, openTask, openQuestion, bonusFindings, bonusFiles, holdOf } = require('./base.js');
+const { WITHOUT_PROJECT, WITHOUT_FEATURE, isExternalRow, inBatchQueue, openTask, openQuestion, bonusFindings, bonusFiles, holdOf, stuckBlockOf } = require('./base.js');
 const { projectFor, projectOrder, projectPaused } = require('./projects.js');
 const { validate } = require('./validate.js');
 const { norm, childrenMap, successors, blockerParts, mergeWaitingOn, softLockOverlaps } = require('./conflicts.js');
 const { parkedNow } = require('./ranking.js');
 const { drainOf } = require('./guards.js');
-const { clientOf } = require('../taskFields.js');
+const { clientOf, deliveryOf } = require('../taskFields.js');
+const { fixesList } = require('../fixLinks.js');
+const { EFFORT_LEVELS } = require('../modelRouting.js');
 
 /** The default client id (the registry's first), loaded on use. */
 const DEFAULT_CLIENT = () => require('../clients/index.js').clientIds()[0];
 /** The client a task runs in for packing and grouping: its own, or the default when it names none. */
 const packClient = (o) => clientOf(o) ?? DEFAULT_CLIENT();
+
+// What a pack does with the parts' fields (BATCH-AUTO-PACK-1 fix round 1): packKeptFields and the union in batchPack keep
+// them, or take the strictest value; packKind separates what is never mixed; notPackable leaves a task out. Every field
+// has its rule in tests/orchestrator/lib/__tests__/queueBatch.test.ts, so a new one is not lost unseen.
+const fixesOf = (o) => fixesList(o?.fixes) ?? [];
+const handsInReport = (o) => deliveryOf(o) === 'report';
+const modelOf = (o) => String(o?.model ?? '').trim().toLowerCase();
+/**
+ * The kinds the suggestions never put in one package: a report hands in no commit (batchPack refuses that mix too), a
+ * fix task passes a full review column and the intake triage, and a named model is meant for that task only.
+ */
+const packKind = (o) => JSON.stringify([handsInReport(o), fixesOf(o).length > 0, modelOf(o)]);
+/** Why the task cannot be a part of any pack, or null: a pack would lift the hold, park or block, or lose its branch. */
+function notPackable(o, now = Date.now()) {
+  const hold = holdOf(o);
+  if (hold) return `${o.id} is held (${hold.reason})`;
+  if (parkedNow(o, now)) return `${o.id} is parked; ravenseat continue ${o.id} first`;
+  const block = stuckBlockOf(o);
+  if (block) return `${o.id} is blocked (${block.code}); ravenseat unblock ${o.id} first`;
+  if (o.started || o.branch || o.cloud || o.resumed?.length || Number(o.fix_rounds) > 0 || o.fix_rounds?.length)
+    return `${o.id} has run before (its branch and fix rounds would be lost); let it start by itself`;
+  return null;
+}
 
 // ---- Batch queue -----------------------------------------------------------------
 // Small tasks that do not fit naturally into a track of the right size, and that do not block anything, are added with
@@ -313,10 +338,10 @@ function batchId(pid, register, used, taken = () => false) {
  * instead of filling a short package past the upper target, and counts the bonus minutes batchPack adds.
  * @param {object} queue
  * @param {{ taken?: (id: string) => boolean, maxFiles?: number|null, checkCycles?: boolean, left?: object[]|null,
- *   only?: ((o: object) => boolean)|null, agedBefore?: number|null, neverOver?: boolean }} [o]
+ *   only?: ((o: object) => boolean)|null, agedBefore?: number|null, neverOver?: boolean, now?: number }} [o]
  * @returns {{ id: string|null, pid: string, class: string, parts: string[], sum: number, out: boolean }[]}
  */
-function batchSuggestion(queue, { taken = () => false, maxFiles = null, checkCycles = false, left = null, only = null, agedBefore = null, neverOver = false } = {}) {
+function batchSuggestion(queue, { taken = () => false, maxFiles = null, checkCycles = false, left = null, only = null, agedBefore = null, neverOver = false, now = Date.now() } = {}) {
   const register = queue.projects ?? {};
   const perId = new Map((queue.tasks ?? []).map((o) => [o.id, o]));
   // An archived task's id is taken too (add refuses it; audit 11.12).
@@ -339,16 +364,17 @@ function batchSuggestion(queue, { taken = () => false, maxFiles = null, checkCyc
     });
   // FR-150: a task that holds review items of a task not yet done is left out (batchPack would refuse it anyway); it
   // is proposed again once its sources are done.
-  const held = (r) => heldOpenItems(queue.tasks, r.id).length > 0 || (only != null && !only(perId.get(r.id)));
+  const held = (r) => heldOpenItems(queue.tasks, r.id).length > 0 || notPackable(perId.get(r.id), now) != null || (only != null && !only(perId.get(r.id)));
   const aged = (id) => agedBefore != null && (waitingSince(perId.get(id)) ?? Infinity) < agedBefore;
   const minutes = (r) => r.content_min + (neverOver ? bonusOf([perId.get(r.id)]).findings * BONUS_FINDING_MIN : 0);
   for (const g0 of batchGroups(queue)) {
     const g = g0.tasks.some(held) ? regroup(g0, g0.tasks.filter((r) => !held(r))) : g0;
     if (g.invalid || !(g.ready || g.tasks.some((r) => aged(r.id)))) continue;
-    // Split on open owner questions (normally none: the batch queue does not accept such), in order of first occurrence.
+    // Split on open owner questions (normally none: the batch queue does not accept such) and on packKind, in order of
+    // first occurrence.
     const perSp = new Map();
     for (const r of g.tasks) {
-      const k = openQuestion(perId.get(r.id), queue.resolved).join(',');
+      const k = `${openQuestion(perId.get(r.id), queue.resolved).join(',')}\u0000${packKind(perId.get(r.id))}`;
       if (!perSp.has(k)) perSp.set(k, []);
       perSp.get(k).push(r);
     }
@@ -436,11 +462,11 @@ function waitingSince(o) {
 /**
  * May the queue pack this batched task by itself? Only when nothing but the batch queue keeps it from starting: the
  * blockers of a start (proposed, an owner question, a dependency, an open block, files an active task owns) with
- * `batched` taken off. Also not while parked, held, in a paused project or with an open question before its merge, nor
- * when `ravenseat undo` took an automatic pack of it back (pack_undone, logic/edit.js).
+ * `batched` taken off. Also not while parked, held or back from an earlier run (notPackable), in a paused project or
+ * with an open question before its merge, nor when `ravenseat undo` took an automatic pack of it back (pack_undone, logic/edit.js).
  */
 function autoPackable(o, queue, now) {
-  if (o.pack_undone || holdOf(o) || parkedNow(o, now) || projectPaused(o, queue.projects ?? {})) return false;
+  if (o.pack_undone || notPackable(o, now) || projectPaused(o, queue.projects ?? {})) return false;
   if (mergeWaitingOn(o, queue.resolved).length) return false;
   // A soft file lock lets a start through; here it waits, so a whole package never carries one part's overlap.
   if (softLockOverlaps(o, queue.tasks ?? []).length) return false;
@@ -457,6 +483,7 @@ function autoPackable(o, queue, now) {
 function autoPackPlan(queue, { now = Date.now(), taken, except = new Set(), left = null } = {}) {
   if (drainOf(queue)) return [];
   return batchSuggestion(queue, {
+    now,
     taken,
     left,
     maxFiles: AUTO_PACK_MAX_FILES,
@@ -503,6 +530,9 @@ function batchPack(queue, ids, { newId, title, mission, by, now = new Date().toI
     else {
       // FR-150: never cancel a task whose deferred items still point at it from a task not yet done.
       const held = heldOpenItems(tasks, id);
+      const at = Date.parse(now);
+      const why = notPackable(o, Number.isFinite(at) ? at : Date.now());
+      if (why) error.push(why);
       if (held.length)
         error.push(
           `${id} holds review item(s) from a task not yet done (${held.slice(0, 5).join(', ')}${held.length > 5 ? ', ...' : ''}); ` +
@@ -512,6 +542,8 @@ function batchPack(queue, ids, { newId, title, mission, by, now = new Date().toI
     }
   }
   if (parts.some((o) => o.class === 'D+')) error.push('D+ is never combined with others');
+  if (new Set(parts.map(handsInReport)).size > 1)
+    error.push(`a task that hands in a report is never packed with one that hands in code (${parts.map((o) => `${o.id}: ${deliveryOf(o)}`).join(', ')})`);
   // CX-0a fix round 1 (H1): the parts must run in the same client, and the pack carries it (below), so a batched task
   // for another client never becomes a default task that fill starts as an agent. A missing client is the default.
   const clientsOf = [...new Set(parts.map((o) => packClient(o)))];
@@ -548,7 +580,7 @@ function batchPack(queue, ids, { newId, title, mission, by, now = new Date().toI
    * Audit P0-12 (11.12): the pack dropped done_when, acceptance, hotspot_patch, plan, risk_first, sources, issue, model
    * and effort without a word. Lists are joined; a part's acceptance keeps its id in front; one done command shared by
    * every part stays the done command, otherwise each part's goes into acceptance; a value that differs between the
-   * parts (plan, issue, model, effort) is only kept when they all agree.
+   * parts (plan, issue, model) is only kept when they all agree.
    */
   const packKeptFields = (out, list) => {
     const same = (f) => {
@@ -564,7 +596,31 @@ function batchPack(queue, ids, { newId, title, mission, by, now = new Date().toI
     if (acceptance.length) out.acceptance = acceptance;
     const hot = unionField(list, 'hotspot_patch');
     if (hot.length) out.hotspot_patch = hot;
-    if (list.some((o) => o.risk_first === true)) out.risk_first = true;
+    // Fix round 1 (security M2). The lowest cap, so an owner's 0 (no fix round without the owner) holds for the pack.
+    const caps = list.map((o) => o.max_fix_rounds).filter((n) => Number.isInteger(n) && n >= 0);
+    if (caps.length) out.max_fix_rounds = Math.min(...caps);
+    // The highest effort. Next to a part without one, low and medium are dropped: the class default is the floor.
+    const efforts = list.map((o) => EFFORT_LEVELS.indexOf(String(o.effort ?? '').trim().toLowerCase()));
+    const effort = Math.max(...efforts);
+    if (effort >= (efforts.includes(-1) ? EFFORT_LEVELS.indexOf('high') : 0)) out.effort = EFFORT_LEVELS[effort];
+    const delivery = list.some((o) => deliveryOf(o) === 'code-and-report') ? 'code-and-report' : deliveryOf(list[0]);
+    if (delivery !== deliveryOf({ class: list[0].class })) out.delivery = delivery;
+    // A fix link only when every part is a fix: it lets the pack past a full review column.
+    if (list.every((o) => fixesOf(o).length)) out.fixes = [...new Set(list.flatMap(fixesOf))];
+    // Cut to the field's limit; the mission has each one in full (batchMissionText).
+    const risks = list.filter((o) => typeof o.risk_first === 'string' && o.risk_first.trim()).map((o) => `${o.id}: ${o.risk_first.trim()}`).join(' | ');
+    if (risks) out.risk_first = risks.length > 300 ? `${risks.slice(0, 297)}...` : risks;
+    const invariant = list.flatMap((o) => asList(o.invariant).map((t) => `${o.id}: ${t}`));
+    if (invariant.length) out.invariant = invariant;
+    for (const f of ['named_protected', 'new_files']) {
+      const u = [...new Set(list.flatMap((o) => asList(o[f])))];
+      if (u.length) out[f] = u;
+    }
+    if (list.some((o) => o.critical === true)) out.critical = true;
+    const deadlines = list.map((o) => o.deadline).filter((d) => typeof d === 'string' && d).sort();
+    if (deadlines.length) out.deadline = deadlines[0];
+    const boost = Math.max(...list.map((o) => Number(o.priority_bonus ?? 0) || 0));
+    if (boost > 0) out.priority_bonus = boost;
     const src = [];
     const seenSrc = new Set();
     for (const o of list)
@@ -573,7 +629,7 @@ function batchPack(queue, ids, { newId, title, mission, by, now = new Date().toI
         if (!seenSrc.has(k)) (seenSrc.add(k), src.push(s));
       }
     if (src.length) out.sources = src;
-    for (const f of ['plan', 'issue', 'model', 'effort']) {
+    for (const f of ['plan', 'issue', 'model']) {
       const v = same(f);
       if (v !== undefined) out[f] = v;
     }
@@ -697,6 +753,8 @@ function batchMissionText(fresh, parts, texts, now = new Date().toISOString()) {
       String(t.text ?? '').trimEnd(),
       '',
     );
+    if (typeof o.risk_first === 'string' && o.risk_first.trim())
+      lines.push(`**Riskiest assumption of ${o.id} (test it first; if it fails, stop with PARTIAL and one owner question):** ${o.risk_first.trim()}`, '');
     // IN-10c #4: the part's bonus entries (review findings placed in it), which its own mission text never had.
     const bonus = Array.isArray(o.bonus) ? o.bonus : [];
     if (bonus.length)

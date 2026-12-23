@@ -51,7 +51,8 @@ test('missing git answers (not a git tree) are no track worktree', () => {
 // SPLIT-PULSE-2: the executors live in cli/pulse/act.mjs (the pulse's every write); a step is looked up in act.mjs
 // first, then in pulseCheck.mjs, so moving one back and forth keeps it held. The body runs to the top-level `}` that
 // closes the function (an `export function` too).
-const SOURCES = ['plugin/scripts/orchestrator/cli/pulse/act.mjs', 'plugin/scripts/orchestrator/cli/pulseCheck.mjs'].map((f) => ({
+// BATCH-AUTO-PACK-1: autoPack (cli/batch.mjs) writes for the pulse step autoPackStep and for fill, so it is read too.
+const SOURCES = ['plugin/scripts/orchestrator/cli/pulse/act.mjs', 'plugin/scripts/orchestrator/cli/pulseCheck.mjs', 'plugin/scripts/orchestrator/cli/batch.mjs'].map((f) => ({
   file: f,
   src: fs.readFileSync(path.join(REPO, f), 'utf8'),
 }));
@@ -87,7 +88,7 @@ test('each autonomy step asks fromTrackWorktree() before its lock and its spawn'
 // autoReceiveEndStep ends an auto receive under auto-transitions.lock.
 test('the other track-sensitive writes in cli/pulse/act.mjs ask fromTrackWorktree() before they write', () => {
   // PL-FINDING-211: startAutoRun itself asks too, so the batch path of autoBatchStep (no guard of its own) is held.
-  const cases = { runItems: 'PR.runItems(', autoOneStep: 'startAutoRun(', autoReceiveEndStep: 'AU.takeLock(', startAutoRun: 'BM.writeAutoMemory(' };
+  const cases = { runItems: 'PR.runItems(', autoOneStep: 'startAutoRun(', autoReceiveEndStep: 'AU.takeLock(', startAutoRun: 'BM.writeAutoMemory(', autoPackStep: 'autoPack(', autoPack: 'withLock(' };
   for (const [name, write] of Object.entries(cases)) {
     const body = bodyOf(name);
     assert.ok(body, `${name} is in cli/pulse/act.mjs or cli/pulseCheck.mjs`);

@@ -9,7 +9,7 @@
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
-import { copyRepo } from '../../__tests__/fixtures/gitTemplate';
+import { copyRepo, copyRepoWithWorktree } from '../../__tests__/fixtures/gitTemplate';
 import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 import { execFile, execFileSync } from 'child_process';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync, realpathSync } from 'fs';
@@ -696,6 +696,123 @@ describe('BATCH-AUTO-PACK-1: autoPackPlan, what the queue packs by itself', () =
     expect(plan([...bad, small('VA-1', { content_min: 50 }), small('VA-2', { content_min: 50 })], {}, { left })).toEqual([{ parts: ['VA-1', 'VA-2'], out: false }]);
     expect(left).toEqual([expect.objectContaining({ parts: ['GH-1', 'GH-2'], refused: true, why: expect.stringContaining('ghost') })]);
   });
+
+  // Fix round 1, security M2: a field that limits or steers a run is never lost unseen in a pack.
+  const packTwo = (a: Extra, b: Extra, ids = ['VA-1', 'VA-2']) => {
+    const tasks = [small('VA-1', a), small('VA-2', b)];
+    const r = L.batchPack({ projects: REGISTER, tasks } as Queue, ids, { newId: 'VA-S1', mission: 'x.md', now: hoursAgo(0) });
+    return { error: r.error.join('; '), pack: r.new as (Task & Record<string, unknown>) | undefined };
+  };
+
+  it('every task field has a rule in a pack (a new field is placed here, and in batchPack when it limits or steers a run)', () => {
+    const RULE = {
+      // Combined, summed, joined or taken from the parts; the most urgent or widest value where there is an order.
+      kept: ['id', 'title', 'domain', 'class', 'mission', 'value', 'content_min', 'depends_on', 'waiting_on', 'merge_waiting_on', 'owned_files', 'owner_db',
+        'shared_patch', 'hotspot_patch', 'reads', 'project', 'feature', 'source', 'sources', 'done_when', 'acceptance', 'plan', 'labels', 'requires', 'issue',
+        'migr_tens', 'status', 'bonus', 'client', 'runner', 'risk_first', 'new_files', 'invariant', 'named_protected', 'critical', 'deadline', 'priority_bonus',
+        'added_at', 'added_by', 'merged_from'],
+      strictest: ['max_fix_rounds', 'effort'],
+      // Never mixed: the automatic packing makes a package of each kind.
+      separate: ['delivery', 'model', 'fixes'],
+      // A task that has one is left out of a pack: it is held, blocked, or has run before (a branch, spent fix rounds).
+      leftOut: ['hold', 'parked', 'blocks', 'started', 'branch', 'resumed', 'fix_rounds', 'cloud', 'external', 'external_name', 'picked_at', 'picked_by', 'pack_undone', 'folded_into'],
+      // Read from the parts by the intake triage (lib/queueTriage.js needsTriage), never copied: an approval or a verdict of one part is none for the pack.
+      triage: ['triage', 'approved', 'edited_at'],
+      // Records of a run, texts for people, or grants a pack must ask for again.
+      dropped: ['batched', 'evidence', 'qa_status', 'description', 'roadmap', 'priority_reason', 'priority_set_by', 'parallel', 'migr_block', 'remarks', 'own_track', 'shaped',
+        'no_criteria_reason', 'approved_by', 'proposal', 'scratchpad', 'attempts', 'delivered', 'delivered_partial', 'delivered_sha', 'report_seen', 'report_received', 'result',
+        'done', 'done_check', 'done_outside_queue', 'gate_check', 'gate_broken', 'wiring', 'review_package', 'review_sha', 'review_base', 'review_at', 'review_reviewers', 'review_items',
+        'review_rounds', 'verification', 'merge_commit', 'merge_sha', 'merge_conflict', 'red_on_base', 'findings', 'qa_note', 'qa_ok', 'qa_ok_by', 'qa_original', 'snoozed', 'agent',
+        'agent_boost', 'head_start', 'silent', 'snapshots', 'cost', 'claude_fp', 'triage_asked', 'triage_log', 'now_category', 'wind', 'drop_reason', 'undone', 'closed', 'track', 'focus',
+        't_receive', 't_merge', 'diff_lines', 'changed_files', 'archived_at', 'recipe', 'plan_review', 'rules', 'fold', 'base_fix_follows', 'delivery_state', 'received_commits',
+        'split_from', 'auto_park_skip', 'hook_notes', 'briefs', 'secret_found', 'merge_danger', 'review_signals', 'decision_signals', 'catalog_checks', 'merge_batch', 't_review',
+        'lines_per_content_min', 'control_fp', 'grant_resume', 'reentry', 'qa_auto', 'xreview', 'archived', 'updated'],
+    };
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { KNOWN } = require('../../../../plugin/scripts/orchestrator/lib/taskFields.js') as { KNOWN: string[] };
+    expect(Object.values(RULE).flat().sort()).toEqual([...KNOWN].sort());
+  });
+
+  it('a pack takes the strictest limit and keeps what steers the run', () => {
+    expect(packTwo({ max_fix_rounds: 0 }, { max_fix_rounds: 5 }).pack?.max_fix_rounds).toBe(0);
+    expect(packTwo({ max_fix_rounds: 2 }, {}).pack?.max_fix_rounds).toBe(2);
+    expect(packTwo({}, {}).pack).not.toHaveProperty('max_fix_rounds');
+    const { error, pack } = packTwo(
+      { effort: 'max', risk_first: 'the API answers', invariant: 'never writes', named_protected: ['a.js'], new_files: ['n.ts'], priority_bonus: 4, deadline: '2027-01-02' },
+      { effort: 'low', risk_first: 'the lock holds', critical: true, named_protected: ['b.js'], deadline: '2027-01-01' },
+    );
+    expect(error).toBe('');
+    expect(pack).toMatchObject({
+      effort: 'max', risk_first: 'VA-1: the API answers | VA-2: the lock holds', invariant: ['VA-1: never writes'], named_protected: ['a.js', 'b.js'],
+      new_files: ['n.ts'], priority_bonus: 4, deadline: '2027-01-01', critical: true,
+    });
+    // A low effort next to a part without one is no longer what every part asked for: the class decides.
+    expect(packTwo({ effort: 'low' }, {}).pack).not.toHaveProperty('effort');
+    expect(packTwo({ effort: 'high' }, {}).pack?.effort).toBe('high');
+    // A long assumption is cut in the field and stands in full in the mission.
+    const long = [small('VA-1', { risk_first: 'x'.repeat(200) }), small('VA-2', { risk_first: 'y'.repeat(200) })];
+    const cut = L.batchPack({ projects: REGISTER, tasks: long } as Queue, ['VA-1', 'VA-2'], { newId: 'VA-S1', mission: 'x.md' });
+    expect(String((cut.new as unknown as Record<string, unknown>).risk_first).length).toBeLessThanOrEqual(300);
+    expect(L.batchMissionText(cut.new!, long, new Map())).toContain('y'.repeat(200));
+  });
+
+  it('a report part is never packed with a code part, and a fix or another model gets its own package', () => {
+    expect(packTwo({ delivery: 'report' }, {}).error).toContain('report');
+    expect(packTwo({ delivery: 'report' }, { delivery: 'report' }).pack?.delivery).toBe('report');
+    expect(packTwo({ delivery: 'code-and-report' }, {}).pack?.delivery).toBe('code-and-report');
+    expect(packTwo({ fixes: ['VA-8'] }, {}).pack).not.toHaveProperty('fixes');
+    expect(packTwo({ fixes: ['VA-8'] }, { fixes: ['VA-7'] }).pack?.fixes).toEqual(['VA-8', 'VA-7']);
+    const four = (field: Extra) => ['VA-1', 'VA-2', 'VA-3', 'VA-4'].map((id, i) => small(id, { content_min: 45, ...(i % 2 ? field : {}) }));
+    for (const field of [{ delivery: 'report' }, { fixes: ['VA-8'] }, { model: 'opus' }] as Extra[])
+      expect(plan(four(field)).map((p) => p.parts), JSON.stringify(field)).toEqual([['VA-1', 'VA-3'], ['VA-2', 'VA-4']]);
+  });
+
+  it('a held, parked or blocked task, or one that has run before, is not packed, also not by hand', () => {
+    const block = { blocks: [{ code: 'merge-stopped', from: hoursAgo(1), note: 'x' }] };
+    const cases: Extra[] = [{ hold: { reason: 'the owner holds it' } }, { parked: { from: hoursAgo(1), reason: 'later' } }, block, { branch: 'queue/VA-1' }, { resumed: [{ time: T1 }] }];
+    for (const c of cases) {
+      expect(packTwo(c, {}).error, JSON.stringify(c)).toMatch(/^VA-1 /);
+      expect(plan([small('VA-1', { ...c, content_min: 45 }), small('VA-2', { content_min: 45 }), small('VA-3', { content_min: 45 })]).map((p) => p.parts), JSON.stringify(c)).toEqual([['VA-2', 'VA-3']]);
+    }
+  });
+
+  it('intake triage: a pack needs it when a part would have needed it alone, and the code check asks each such part', () => {
+    type Triage = {
+      needsTriage: (o: Task, q: Queue, c: object) => { need: boolean; reason: string | null };
+      codeVerdict: (o: Task, q: Queue, c: object) => { skip: boolean; why?: string };
+    };
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const T = require('../../../../plugin/scripts/orchestrator/lib/queueTriage.js') as Triage;
+    const set = { on: true, minAgeDays: 3, agentAdded: true, skipMaxAgeHours: 48 };
+    const check = (a: Extra, field: Extra = {}) => {
+      const tasks = [small('VA-1', a), small('VA-2')];
+      const q = { projects: REGISTER, tasks } as Queue;
+      const pack = Object.assign(L.batchPack(q, ['VA-1', 'VA-2'], { newId: 'VA-S1', mission: 'x.md', by: 'ravenseat batch pack (auto)', now: hoursAgo(0) }).new!, field);
+      const asked: string[] = [];
+      const git = { headAt: (iso: string) => (asked.push(iso), 'abc1234'), commitsSince: () => 0 };
+      return { need: T.needsTriage(pack, q, { now: NOW, setup: set }), code: T.codeVerdict(pack, q, { now: NOW, setup: set, ...git }), asked };
+    };
+    expect(check({}).need.need).toBe(false);
+    expect(check({ approved: hoursAgo(1) }).need).toEqual({ need: true, reason: expect.stringContaining('VA-1') });
+    expect(check({ added_at: hoursAgo(80) }).need.need).toBe(true);
+    expect(check({ approved: hoursAgo(5), triage: { verdict: 'ready', at: hoursAgo(2) } }).need.need).toBe(false);
+    expect(check({ approved: hoursAgo(5) }, { triage: { verdict: 'ready', at: hoursAgo(0) } }).need.need).toBe(false);
+    // The base is the head when the part was added, never the head when it was packed.
+    const young = check({ approved: hoursAgo(5), added_at: hoursAgo(5), owned_files: ['lib/a.ts'] });
+    expect(young.code.skip).toBe(true);
+    expect(young.asked).toEqual([hoursAgo(5)]);
+    expect(check({ added_at: hoursAgo(80), owned_files: ['lib/a.ts'] }).code).toMatchObject({ skip: false, why: expect.stringContaining('VA-1') });
+    // A part the queue no longer holds cannot be judged: the pack is triaged.
+    const gone = { ...small('VA-S1', { merged_from: ['VA-0'] } as Extra), batched: false } as Task;
+    expect(T.needsTriage(gone, { tasks: [gone] } as Queue, { now: NOW, setup: set }).need).toBe(true);
+  });
+
+  it('pack_undone is a field only the queue sets: add drops it', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const TF = require('../../../../plugin/scripts/orchestrator/lib/taskFields.js') as { dropQueueOwned: (t: object) => string[]; unknownFields: (t: object) => object[] };
+    expect(TF.unknownFields({ pack_undone: T1 })).toEqual([]);
+    expect(TF.dropQueueOwned({ id: 'VA-1', pack_undone: T1 })).toEqual(['pack_undone']);
+  });
 });
 
 describe('BATCH-AUTO-PACK-1: the pulse and fill pack the batch queue (queue.mjs, temporary repo)', () => {
@@ -706,9 +823,9 @@ describe('BATCH-AUTO-PACK-1: the pulse and fill pack the batch queue (queue.mjs,
   const two = () => ['VA-1', 'VA-2'].map((id) => up(id, { batched: true, content_min: 50, added_at: recent() }));
   const readQueue = (): Queue => JSON.parse(readFileSync(join(folder, 'queue.json'), 'utf8'));
   const byId = (id: string) => readQueue().tasks.find((o) => o.id === id);
-  const run = (args: string[]) =>
+  const run = (args: string[], cwd = join(folder, 'repo')) =>
     new Promise<{ code: number | null; out: string }>((resolve) => {
-      execFile(process.execPath, [QUEUE_MJS, ...args], { cwd: join(folder, 'repo'), env, encoding: 'utf8', timeout: 90_000 }, (e, stdout, stderr) =>
+      execFile(process.execPath, [QUEUE_MJS, ...args], { cwd, env, encoding: 'utf8', timeout: 90_000 }, (e, stdout, stderr) =>
         resolve({ code: e ? (typeof e.code === 'number' ? e.code : null) : 0, out: `${stdout}\n${stderr}` }),
       );
     });
@@ -773,6 +890,37 @@ describe('BATCH-AUTO-PACK-1: the pulse and fill pack the batch queue (queue.mjs,
     expect(byId('VA-S1')?.status).toBe('cancelled');
     expect((await pulse()).out).not.toContain('AUTO PACK');
     expect(byId('VA-1')?.status).toBe('waiting');
+  }, 120_000);
+
+  it('fill asks for intake triage of a pack with a part that needed it alone, and starts one whose part has a ready verdict', async () => {
+    const [a, b] = two();
+    setup([{ ...a, approved: recent() } as Task, b]);
+    const f = await fill();
+    expect(f.out).toContain('AUTO PACK: Packed VA-S1');
+    expect(byId('VA-S1')?.status, f.out).toBe('waiting');
+    expect(f.out).toMatch(/TRIAGE 1 task/);
+    setup([{ ...a, approved: recent(), triage: { verdict: 'ready', at: new Date().toISOString() } } as Task, b]);
+    rmSync(join(folder, 'mission'), { recursive: true, force: true });
+    const g = await fill();
+    expect(byId('VA-S1')?.status, g.out).toBe('running');
+  }, 120_000);
+
+  it('the wait round (wait --pulse-step) packs too and prints the AUTO PACK line', async () => {
+    setup(two());
+    const w = await run(['wait', '--pulse-step', '--scratchpad', join(folder, 'scratch')]);
+    expect(w.out).toMatch(/^AUTO PACK: Packed VA-S1 /m);
+    expect(byId('VA-S1')?.status).toBe('waiting');
+  }, 120_000);
+
+  it('a pulse or a fill run from a track worktree packs nothing', async () => {
+    const tree = join(folder, 'agent-1');
+    rmSync(join(folder, 'repo'), { recursive: true, force: true });
+    copyRepoWithWorktree(join(folder, 'repo'), tree, { branch: 'main', files: { 'README.md': 'init\n' }, message: 'init', extraBranch: { name: 'queue/VA-9', files: { 'b.txt': 'b\n' }, message: 'b' } });
+    setup(two());
+    for (const args of [['pulse-check', '--agent'], ['fill', '--scratchpad', join(folder, 'scratch'), '--over-load']]) {
+      expect((await run(args, tree)).out).not.toContain('AUTO PACK');
+      expect(readQueue().tasks.map((o) => o.id)).toEqual(['VA-1', 'VA-2']);
+    }
   }, 120_000);
 
   it('autonomy off packs nothing and prints the hint as today; a drained queue packs nothing either', async () => {
