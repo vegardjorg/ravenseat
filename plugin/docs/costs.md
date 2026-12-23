@@ -309,10 +309,11 @@ parallel and a 5-minute subagent cache. The changes went in together, so how muc
   after compaction) plus the last round built from queue.json. A status line (`ravenseat setup --settings`) shows context, cost, quota and running
   tracks while you work.
 - Prompt cache expiry while waiting was about 23% of the spend in the first measured day (29 to 30 September, with a
-  5-minute subagent cache). So there are no sleep or polling loops, and setup gives subagents a 1-hour cache. That
-  choice is from the polling era: with the loops gone, few waits pass 5 minutes, and a 1-hour write costs 2x the input
-  price against 1.25x for 5 minutes. So 5 minutes can be cheaper. Measure your own mix with `ravenseat cost` before you
-  choose (`subagentPromptCacheTtl`).
+  5-minute subagent cache). So there are no sleep or polling loops. With the loops gone, most agents never wait past
+  5 minutes, and a 5-minute write costs 1.25x the input price against 2x for 1 hour. So setup gives subagents a
+  5-minute cache (`subagentPromptCacheTtl`). Earlier versions wrote 1 hour, and an existing install keeps the value it
+  has: setup and `/ravenseat:tune` never change one that is set. To switch, set it to `5m` in the settings file that
+  has it. If your agents often wait longer than 5 minutes, 1 hour can be cheaper; `ravenseat cost` shows your own mix.
 - How long the cache lasts depends on the account: 1 hour for the main session on a subscription, 5 minutes with an API
   key, and for subagents what `subagentPromptCacheTtl` says.
 - A fix round continues the agent that delivered within `fixRound.continueWithinMin` (60 minutes), so it reads the fix

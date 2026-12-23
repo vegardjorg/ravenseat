@@ -323,11 +323,11 @@ describe('offers: Claude Code settings, accept-only (TUNE-OFFER)', () => {
     expect(none[0].suggest).toBe(365);
     expect(none[0].because).toMatch(/30 days/);
     expect(none[0].edit).toBe('add "cleanupPeriodDays": 365 to ~/.claude/settings.json (top level; keep every other key)');
-    expect(none[1].suggest).toBe('1h');
-    expect(none[1].because).toMatch(/5 minutes/);
-    expect(none[1].line).toMatch(/^Offer: "subagentPromptCacheTtl": "1h" in ~\/\.claude\/settings\.json, because /);
+    expect(none[1].suggest).toBe('5m');
+    expect(none[1].because).toMatch(/never wait past 5 minutes.*1\.25x.*2x/);
+    expect(none[1].line).toMatch(/^Offer: "subagentPromptCacheTtl": "5m" in ~\/\.claude\/settings\.json, because /);
     // A value the owner set, also a different one, is their choice: no offer.
-    const set = A.offers({ claudeSettings: settings([{ name: 'user settings', text: '{"cleanupPeriodDays":30,"subagentPromptCacheTtl":"5m"}' }]) });
+    const set = A.offers({ claudeSettings: settings([{ name: 'user settings', text: '{"cleanupPeriodDays":30,"subagentPromptCacheTtl":"1h"}' }]) });
     expect(set).toEqual([]);
     expect(A.offers({})).toEqual([]);
   });

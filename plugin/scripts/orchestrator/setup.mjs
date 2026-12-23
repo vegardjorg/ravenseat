@@ -35,7 +35,7 @@
 //      not added (alreadyIgnored, git check-ignore).
 //   5. --claude-md: adds the line @CLAUDE.queue.md to CLAUDE.md (creates the file when missing); --claude-md local
 //      to CLAUDE.local.md instead. --settings local below writes to .claude/settings.local.json the same way.
-//   6. --settings: adds the recommended settings to .claude/settings.json (1 h prompt cache for subagents, compaction
+//   6. --settings: adds the recommended settings to .claude/settings.json (5 min prompt cache for subagents, compaction
 //      at 300k, worktrees from HEAD, the status line statusline.mjs). A plugin cannot set these itself; without the flag
 //      they are only listed. A plugin install writes the status line with the plugin's absolute (versioned) path, so
 //      run --settings again after a plugin update; a status line of your own is kept. Plain --settings writes the

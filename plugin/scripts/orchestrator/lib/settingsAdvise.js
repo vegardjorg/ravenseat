@@ -311,11 +311,10 @@ const CLAUDE_OFFERS = Object.freeze([
   },
   {
     key: 'subagentPromptCacheTtl',
-    suggest: '1h',
+    suggest: '5m',
     because:
-      'track agents that wait on a gate longer than 5 minutes lose their prompt cache and pay to write it again; a ' +
-      '1-hour cache write costs 2x the input price against 1.25x, so ravenseat cost shows whether your mix gains ' +
-      '(code.claude.com/docs/en/prompt-caching.md)',
+      'most agents never wait past 5 minutes, and a 5-minute cache write costs 1.25x the input price against 2x for ' +
+      '1 hour (code.claude.com/docs/en/prompt-caching.md)',
   },
 ]);
 

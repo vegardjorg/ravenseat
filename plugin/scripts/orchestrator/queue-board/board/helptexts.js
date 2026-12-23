@@ -140,7 +140,7 @@ const HELP_TEXTS = Object.freeze({
     },
   },
   'stat.roles.cache1h': {
-    tip: 'Subagents write their cache for 1 hour at twice the 5 min price. It pays off only when reads come after a gap of more than 5 min.',
+    tip: 'With a 1 hour cache, subagents pay 2x the input price per write, against 1.25x for 5 min. It pays off only when reads come after a gap of more than 5 min.',
     more: { text: 'The verdict: under 10 % of reads after 5 min, the 5 min cache is likely cheaper; 10 % or more, the 1h cache pays off.' },
   },
   'stat.roles.thinking': {
