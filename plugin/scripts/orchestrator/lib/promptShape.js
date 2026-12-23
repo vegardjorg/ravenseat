@@ -194,8 +194,10 @@ function unquoteScript(text, ps, joins) {
  * `eval "..."` or `iex "..."`, or behind a wrapper or an option of one that WRAPPERS does not list, a script in ANSI-C
  * quotes (`bash -c $'...'`), one whose first and last piece have different quotes (`bash -c "sleep 1"'; taskkill /PID 1'`),
  * a PowerShell script that starts without a quote and has the kill in a quoted part later
- * (`powershell -Command Get-Process "node; Stop-Process -Id 1"`), and a shell option that is quoted or has no space after
- * it (`powershell "-Command" "..."`, `cmd /c"taskkill /PID 1"`).
+ * (`powershell -Command Get-Process "node; Stop-Process -Id 1"`), a cmd script with the kill in a later quoted part
+ * (`cmd /c "echo a" "& taskkill /PID 1"`: cmd joins its arguments and takes off the first and the last quote), one after a
+ * redirect other than `>` or `>>` to a file (`2>&1 taskkill`, `<f taskkill`, `>|f taskkill`, `*>$null`), and a shell
+ * option that is quoted or has no space after it (`powershell "-Command" "..."`, `cmd /c"taskkill /PID 1"`).
  */
 function runsTaskkill(c, ps, nested = false) {
   const m = maskText(c, ps, nested);

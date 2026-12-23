@@ -215,6 +215,7 @@ describe('promptShape (DIALOG-1)', () => {
       ["bash -c 'ls' 'x; taskkill y'", 'powershell'],
       ['time -p grep taskkill a.js', 'bash'],
       ['sudo -n grep taskkill a.js', 'bash'],
+      ['sudo -u root grep taskkill a.js', 'bash'],
       ['nice -n 5 grep taskkill a.js', 'bash'],
       ['2>/dev/null grep taskkill a.js', 'bash'],
       // A nested script that only names the program's path.

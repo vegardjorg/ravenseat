@@ -332,16 +332,21 @@ function runsOf(dataDir, short) {
     .sort((x, y) => (x.created < y.created ? -1 : x.created > y.created ? 1 : x.id < y.id ? -1 : 1));
 }
 
+/** The findings of the run in `dir`; none when it has no file yet. */
+function findingsIn(dir) {
+  const file = path.join(dir, 'findings.json');
+  return fs.existsSync(file) ? readJson(file) : [];
+}
+
 function loadRun(dataDir, id) {
   if (!A.isRunId(id)) throw fail(`${id} is not a run id such as AU-SEC-20261206`);
   const dir = runDirOf(dataDir, id);
   if (!fs.existsSync(path.join(dir, 'run.json'))) throw fail(`no run ${id} in ${auditDir(dataDir)}`);
-  const findingsFile = path.join(dir, 'findings.json');
   return {
     dir,
     run: readJson(path.join(dir, 'run.json')),
     units: readJson(path.join(dir, 'units.json')),
-    findings: fs.existsSync(findingsFile) ? readJson(findingsFile) : [],
+    findings: findingsIn(dir),
   };
 }
 
@@ -447,7 +452,8 @@ export function auditInit({ root, dataDir, lens = DEFAULTS.lens, paths = [], exc
     });
     const carriedIds = new Set(units.filter((u) => u.carried).map((u) => u.id));
     findings = old.findings.filter((f) => carriedIds.has(f.unit) || f.status !== 'open' || f.verdict === 'rejected');
-    const older = old.run.prior && fs.existsSync(path.join(runDirOf(dataDir, old.run.prior), 'run.json')) ? loadRun(dataDir, old.run.prior).findings : [];
+    // Only the findings of the run before it: its other files are not needed, so a damaged one does not stop this run.
+    const older = A.isRunId(old.run.prior) ? findingsIn(runDirOf(dataDir, old.run.prior)) : [];
     unchecked = A.openUnchecked(A.priorFindings(old.run, older), old);
   }
   A.validateUnits(units, { itemIds });

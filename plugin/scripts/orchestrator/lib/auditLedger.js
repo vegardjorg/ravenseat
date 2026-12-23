@@ -78,7 +78,7 @@ const REASON_STATES = Object.freeze(['blocked', 'not_applicable', 'out_of_scope'
 const ANSWER_STATES = Object.freeze(['covered', 'finding']);
 /** The states that answer a unit, for the coverage (coverageOf). */
 const DONE_STATES = Object.freeze(['covered', 'finding', 'not_applicable', 'out_of_scope']);
-const ITEM_VERDICTS =Object.freeze(['ok', 'finding', 'n/a', 'blocked']);
+const ITEM_VERDICTS = Object.freeze(['ok', 'finding', 'n/a', 'blocked']);
 const VERDICTS = Object.freeze(['confirmed', 'needs_validation', 'rejected']);
 const STATUSES = Object.freeze(['open', 'fixed', 'accepted-risk', 'false-positive']);
 const SEVERITIES = Object.freeze(['H', 'M', 'L']);

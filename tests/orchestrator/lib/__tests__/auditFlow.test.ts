@@ -418,6 +418,39 @@ describe('ravenseat audit, end to end on a fixture repo (acceptance 1 and 3)', (
     expect(AU.auditDiff(opts({})).counts).toMatchObject({ new: 0, still_open: 1, not_rechecked: 0 });
     expect(logged()).toBe(before);
   });
+
+  it('a damaged units.json two runs back does not stop init, and the finding of that run is still kept in unchecked', () => {
+    const day = (n: number) => DAY2 + n * 86_400_000;
+    const change = (n: number) => {
+      write('src/auth.js', `module.exports = {\n  check: (k) => k === process.env.KEY${n},\n};\n`);
+      git('commit', '-q', '-am', `change ${n}`);
+    };
+    change(5);
+    const older = AU.auditInit(opts({ now: day(5) })).run.prior;
+    fs.writeFileSync(path.join(dataDir, 'audit', older, 'units.json'), '[{');
+    change(6);
+    const { run } = AU.auditInit(opts({ now: day(6) }));
+    expect(run.unchecked.map((x: { fingerprint: string }) => x.fingerprint)).toEqual([FP]);
+  });
+
+  it('a finding kept in unchecked is fixed when its file is read again and it is gone', () => {
+    const now = DAY2 + 6 * 86_400_000;
+    expect(AU.auditDiff(opts({})).counts).toMatchObject({ fixed: 0, not_rechecked: 1 });
+    AU.auditNext(opts({ n: 1, now, only: 'sec:src:AUTHZ' }));
+    AU.auditRecord(opts({ now, answers: authzCovered('sec:src:AUTHZ', 'src/server.js', { reviewed: ['src/server.js', 'src/auth.js'] }) }));
+    const d = AU.auditDiff(opts({}));
+    expect(d.counts).toMatchObject({ fixed: 1, not_rechecked: 0 });
+    expect(d.fixed[0].fingerprint).toBe(FP);
+  });
+
+  it('the report counts a shallow unit as shallow only, next to a deferred one', () => {
+    const now = DAY2 + 6 * 86_400_000;
+    AU.auditNext(opts({ n: 1, now, only: 'sec:lib:AUTHZ' }));
+    AU.auditRecord(opts({ now, answers: authzCovered('sec:lib:AUTHZ', 'lib/util.js', { steps: 1 }) }));
+    AU.auditNext(opts({ n: 1, now, only: 'sec:lib:AUTHN' }));
+    AU.auditRecord(opts({ now, answers: { unit: 'sec:lib:AUTHN', status: 'deferred', reason: 'no time left' } }));
+    expect(AU.auditReport(opts({})).text).toContain('shallow 1, blocked 0, deferred 1,');
+  });
 });
 
 describe('audit init leaves non-code files out of the parts (AU-5)', () => {

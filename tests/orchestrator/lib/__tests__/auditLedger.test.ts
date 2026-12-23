@@ -481,6 +481,14 @@ describe('diffRuns (criterion 3)', () => {
       expect(bucket(undefined, [FILE])).toBe('fixed');
     });
   });
+  it('priorFindings: a record of the prior run wins over the open copy in unchecked, unless it is marked fixed', () => {
+    const open = f(FP, UNIT, SERVER);
+    const statuses = (findings: object[]) => A.priorFindings({ unchecked: [open] }, findings).map((x: { status: string }) => x.status);
+    expect(statuses([f(FP, UNIT, SERVER, { status: 'accepted-risk' })])).toEqual(['accepted-risk']);
+    expect(statuses([f(FP, UNIT, SERVER, { status: 'false-positive' })])).toEqual(['false-positive']);
+    expect(statuses([f(FP, UNIT, SERVER, { status: 'fixed' })])).toEqual(['open']);
+    expect(statuses([])).toEqual(['open']);
+  });
   it('rejected claims in the old run are never counted as open', () => {
     const rej = f(FP, UNIT, SERVER, { verdict: 'rejected', rejection_reason: 'x', severity: undefined, severity_reason: undefined, exploit: undefined });
     const d = A.diffRuns({ units: [], findings: [rej] }, { units: [coveredUnit()], findings: [] });
