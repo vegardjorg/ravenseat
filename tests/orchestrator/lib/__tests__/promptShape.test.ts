@@ -144,6 +144,7 @@ describe('promptShape (DIALOG-1)', () => {
       ['nice taskkill /PID 1', 'bash'],
       ['nice -n 5 taskkill /PID 1', 'bash'],
       ['nice -10 taskkill /PID 1', 'bash'],
+      ['nice --adjustment=5 taskkill /PID 1', 'bash'],
       ['winpty taskkill /PID 1', 'bash'],
       ['2>/dev/null taskkill /PID 1', 'bash'],
       ['git status; > /dev/null 2>/dev/null taskkill /PID 1', 'bash'],

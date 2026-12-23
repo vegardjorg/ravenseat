@@ -125,7 +125,7 @@ const PROGRAM = String.raw`(?:taskkill|stop-process|spps|cmd|powershell|pwsh|bas
 const VALUE = String.raw`(?:[InPLdEaskuC]|-(?:max-(?:args|procs|lines|chars)|delimiter|arg-file|kill-after|signal|unset|chdir))\s+(?!${PROGRAM})[^\s;&|-]`;
 const OPTIONS = String.raw`(?:\s+-(?:${VALUE}[^\s;&|]*|(?!${VALUE})[^\s;&|]+))*`;
 // sudo, time and nice have few options, so each is listed: `time -p grep taskkill` runs grep.
-const WRAPPERS = String.raw`sudo(?:\s+-(?:[nehsbk]+|[ug]\s+[^\s;&|-][^\s;&|]*))*|time(?:\s+-p)?|nice(?:\s+(?:-n\s+-?\d+|--?(?:adjustment=)?-?\d+))?|winpty`;
+const WRAPPERS = String.raw`sudo(?:\s+-(?:[nehsbk]+|[ug]\s+[^\s;&|-][^\s;&|]*))*|time(?:\s+-p)?|nice(?:\s+-(?:n\s+|-adjustment=)?-?\d+)?|winpty`;
 // The place a command starts for a track's kill: also after `{`, a shell word (then, do), a wrapper, a redirect or `NAME=value`.
 const RUNS = String.raw`(?:^|[;&|({\n])\s*(?:(?:then|do|else|if|while|!|exec|command|nohup|${WRAPPERS}|\d?>>?\s*[^\s;&|<>()]+|(?:env|xargs)${OPTIONS}|timeout${OPTIONS}\s+[^\s;&|-][^\s;&|]*|\$\w+\s*=|[A-Za-z_]\w*=\S*)\s+)*(?:[^\s;&|(){}]*[\\/])?`;
 const TRACK_KILL = new RegExp(String.raw`${RUNS}(?:taskkill(?:\.exe)?|stop-process|spps)(?![\w.=/\\-])`, 'i');
