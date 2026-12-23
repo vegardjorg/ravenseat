@@ -176,6 +176,13 @@ describe('the owner push word after newer owner lines', () => {
     const old = chat(owner('push', 60), queueRow('enqueue', 40), queueRow('enqueue', 30), owner('status', 1));
     expect((await old.push(reading)).decision).toBeUndefined();
   });
+  it('PUSH-WAIT-STALE-1: of two lost dequeues, the entry left holds the push while it is young and not after (the limits: pushChatWord.test.ts)', async () => {
+    const reading = `${PUSH} # reading: status`;
+    const stale = chat(owner('push', 60), queueRow('enqueue', 40), queueRow('enqueue', 17), owner('status', 9));
+    expect((await stale.push(reading)).decision).toBeUndefined();
+    const young = chat(owner('push', 60), queueRow('enqueue', 40), queueRow('enqueue', 5), owner('status', 1));
+    expect(await young.push(reading)).toMatchObject({ decision: 'deny', reason: expect.stringContaining('is on its way into this chat') });
+  });
   it('a line the guard cannot tell from an agent\'s is never covered; one with no words is named by a code', async () => {
     const blind = chat(owner('push', 20), owner('[Subagent hand-back] go on', 9));
     expect((await blind.push(`${PUSH} # reading: subagent hand back go on`)).decision).toBe('deny');
