@@ -52,18 +52,19 @@ function readStamp(folder) {
 
 /**
  * OUTPUT-REPEAT-1: the findings a pulse says now, and the dead dependency lines with the time each was last said. A dead
- * dependency is said when it is new or changed (its text is the key) or was last said a day ago; every other kind is
- * always said. No record of a line, or a time that is not one or lies ahead: said. Pure.
- * @param {{ kind: string, text: string }[]} found
- * @param {Record<string, unknown>} said dead dependency text -> the ISO time it was last said
+ * dependency is said when it is new or changed (the key is the printed line, so its text and its fix) or was last said a
+ * day ago; every other kind is always said. No record of a line, or a time that is not one or lies ahead: said. Pure.
+ * @param {{ kind: string, text: string, fix: string }[]} found
+ * @param {Record<string, unknown>} said dead dependency line -> the ISO time it was last said
  */
 export function deadOnceADay(found, said, now) {
   const dead = {};
   const show = found.filter((f) => {
     if (f.kind !== 'dead-dependency') return true;
-    const at = Object.hasOwn(said, f.text) ? Date.parse(String(said[f.text])) : NaN;
+    const key = QS.findingLine(f);
+    const at = Object.hasOwn(said, key) ? Date.parse(String(said[key])) : NaN;
     const again = !Number.isFinite(at) || at > now || now - at >= DEAD_AGAIN_MS;
-    dead[f.text] = new Date(again ? now : at).toISOString();
+    dead[key] = new Date(again ? now : at).toISOString();
     return again;
   });
   return { show, dead };

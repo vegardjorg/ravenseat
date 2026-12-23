@@ -88,6 +88,7 @@ const KV = require('../../../../plugin/scripts/orchestrator/lib/contextGuard') a
     focusOrder?: string[];
     skill?: string;
   }) => string;
+  SKILL_NOTICE_FILE: string;
   largeForeignSkills: (text: string) => { name: string; chars: number }[];
   foreignSkillNotice: (input: { transcript?: string | null; sessionId?: string | null; folder: string }) => { text: string; save: () => void };
   rebindAfterClear: (
@@ -718,7 +719,36 @@ describe('OUTPUT-REPEAT-1: the text after a compaction', () => {
         expect(n.text).toBe('');
         expect(() => n.save()).not.toThrow();
       }
-      expect(existsSync(join(dir, 'skill-notice.json'))).toBe(false);
+      expect(existsSync(join(dir, KV.SKILL_NOTICE_FILE))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('the skill notice is per session, reads on from where it stopped, and keeps the 20 newest sessions', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'skill-notice-'));
+    try {
+      // The name is listed in lib/store/families.js, so a rename here must be made there too.
+      expect(KV.SKILL_NOTICE_FILE).toBe('skill-notice.json');
+      const file = join(dir, 't.jsonl');
+      writeFileSync(file, `${skillRow('claude-api', 'bundled:claude-api', 30_000)}\n`);
+      const notice = (sessionId: string) => {
+        const n = KV.foreignSkillNotice({ transcript: file, sessionId, folder: dir });
+        n.save();
+        return n.text;
+      };
+      const record = () => JSON.parse(readFileSync(join(dir, KV.SKILL_NOTICE_FILE), 'utf8')) as Record<string, { pos: number; said: string[] }>;
+      expect(notice('s1')).toContain('claude-api');
+      expect(notice('s1')).toBe('');
+      // Another session has not been told, and telling it does not make the first one new again.
+      expect(notice('s2')).toContain('claude-api');
+      expect(notice('s1')).toBe('');
+      expect(record().s1).toEqual({ pos: readFileSync(file).length, said: ['claude-api'] });
+      // Only the part after pos is read: a large skill before it is not found.
+      writeFileSync(join(dir, KV.SKILL_NOTICE_FILE), JSON.stringify({ s3: { pos: readFileSync(file).length, said: [] } }));
+      expect(notice('s3')).toBe('');
+      for (let i = 0; i < 20; i++) notice(`n${i}`);
+      expect(Object.keys(record())).toEqual(Array.from({ length: 20 }, (_, i) => `n${i}`));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -1236,6 +1266,25 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
     const third = after();
     expect(third).toContain('Ravenseat: other (about 30,000 characters).');
     expect(third).not.toContain('claude-api');
+  });
+
+  it('no skill notice after /clear, and nothing is recorded for the fresh session', () => {
+    expect(run('queue.mjs', ['orchestrator', 'pulse', '--session', 'queue A']).code).toBe(0);
+    hook('s1', 100_000, 'hello');
+    const file = join(folder, 'skills.jsonl');
+    writeFileSync(file, `${skillRow('claude-api', 'bundled:claude-api', 137_430)}\n`);
+    const start = (payload: object) => {
+      const r = run('hook-after-compact.mjs', [], JSON.stringify({ cwd: folder, transcript_path: file, ...payload }));
+      expect(r.code).toBe(0);
+      return r.out;
+    };
+    // The orchestrator's own /clear on an idle queue: the fresh session gets the queue text.
+    start({ hook_event_name: 'SessionEnd', session_id: 's1', reason: 'clear' });
+    const out = start({ hook_event_name: 'SessionStart', session_id: 's2', source: 'clear' });
+    const text = JSON.parse(out).hookSpecificOutput.additionalContext as string;
+    expect(text).toContain('ACTIVE');
+    expect(text).not.toContain('Large skill');
+    expect(existsSync(join(folder, KV.SKILL_NOTICE_FILE))).toBe(false);
   });
 
   it('hook-after-compact as PreCompact: the focus for every session, nothing after a typed focus, retired switch ignored', () => {

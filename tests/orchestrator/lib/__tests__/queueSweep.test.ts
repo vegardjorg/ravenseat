@@ -6,8 +6,13 @@
 // (3) a waiting task held only by a read overlap is flagged, one with a real file conflict too is not; (4) a running
 // task with no agent and a delivered running task are flagged; (5) one open owner question holding 3 or more tasks is
 // flagged, 2 or a resolved one is not; (6) sweepDue: at most every 30 min, sooner when a slot is free and nothing starts.
-// Pure: no process, no file.
+// (7) the pulse says a dead dependency once a day or when its line changes, with its record in a real folder.
+// No process; only (7) writes a file, in a temporary folder.
 // =============================================================
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
@@ -151,7 +156,7 @@ describe('a clean queue and the line', () => {
 // OUTPUT-REPEAT-1: a dead dependency is said once a day, or when its line changes; the other kinds every time.
 describe('deadOnceADay (the pulse lines)', () => {
   const HOUR = 60 * MIN;
-  const dead = (text: string) => ({ kind: 'dead-dependency', text });
+  const dead = (text: string, fix = 'ravenseat edit A') => ({ kind: 'dead-dependency', text, fix });
   const load = () => import('../../../../plugin/scripts/orchestrator/cli/sweep.mjs');
 
   it('says a dead dependency once, again after a day, and a changed one at once', async () => {
@@ -170,7 +175,35 @@ describe('deadOnceADay (the pulse lines)', () => {
 
   it('a time that is not one, or lies ahead, means the line is said', async () => {
     const { deadOnceADay } = await load();
-    for (const at of ['x', null, new Date(NOW + HOUR).toISOString()]) expect(deadOnceADay([dead('t')], { t: at }, NOW).show).toHaveLength(1);
+    const key = QS.findingLine(dead('t'));
+    expect(deadOnceADay([dead('t')], { [key]: new Date(NOW - HOUR).toISOString() }, NOW).show).toHaveLength(0);
+    for (const at of ['x', null, new Date(NOW + HOUR).toISOString()]) expect(deadOnceADay([dead('t')], { [key]: at }, NOW).show).toHaveLength(1);
+  });
+
+  it('a changed fix is a changed line: said at once', async () => {
+    const { deadOnceADay } = await load();
+    const first = deadOnceADay([dead('A waits on B', 'keep C')], {}, NOW);
+    expect(deadOnceADay([dead('A waits on B', 'keep C, D')], first.dead, NOW + HOUR).show).toHaveLength(1);
+  });
+
+  it('sweepPulseLines keeps the record in the folder: said once, again after 24 h, and with a corrupt file', async () => {
+    const { sweepPulseLines, STAMP_FILE } = await load();
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-sweep-'));
+    try {
+      const queue = { tasks: [t('A', { depends_on: ['X'] }), t('X', { status: 'cancelled' })] };
+      const at = (now: number) => sweepPulseLines(queue, { now, folder });
+      const line = [expect.stringMatching(/^SWEEP dead-dependency: A depends on X, which is cancelled/)];
+      expect(at(NOW)).toEqual(line);
+      // An hour later the sweep is due again (over 30 min), so only the record keeps the line back.
+      expect(at(NOW + HOUR)).toEqual([]);
+      expect(JSON.parse(fs.readFileSync(path.join(folder, STAMP_FILE), 'utf8'))).toMatchObject({ at: new Date(NOW + HOUR).toISOString(), findings: 1 });
+      expect(at(NOW + 24 * HOUR)).toEqual(line);
+      expect(at(NOW + 25 * HOUR)).toEqual([]);
+      fs.writeFileSync(path.join(folder, STAMP_FILE), '{ not json');
+      expect(at(NOW + 26 * HOUR)).toEqual(line);
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
   });
 });
 
