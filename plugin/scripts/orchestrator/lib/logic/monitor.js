@@ -192,8 +192,8 @@ function startedWithoutAgent(
   return (queue?.tasks ?? [])
     .filter((o) => o.status === 'running' && !o.picked_by && !o.cloud && o.branch)
     // From the last resume too: a resumed agent gets the same minutes to check its branch out again.
-    .map((o) => ({ o, from: Math.max(Date.parse(o.started ?? ''), require('./resume.js').resumedMs(o) || 0) }))
-    .filter(({ from }) => !Number.isNaN(from) && now - from >= graceMin * 60_000)
+    .map((o) => ({ o, from: Math.max(...[Date.parse(o.started ?? ''), require('./resume.js').resumedMs(o)].filter(Number.isFinite)) }))
+    .filter(({ from }) => Number.isFinite(from) && now - from >= graceMin * 60_000)
     .filter(({ o }) => !branches.has(o.branch) && !hasReport(o))
     .map(({ o, from }) => ({ id: o.id, branch: o.branch, migr_block: o.migr_block ?? null, age_ms: now - from }));
 }
