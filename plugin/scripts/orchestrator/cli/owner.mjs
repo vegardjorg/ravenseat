@@ -153,6 +153,12 @@ export function loggedOwnerLine(match, { since = null, typed = process.argv.slic
   }
 }
 
+/**
+ * FIXCAP-APPLY-1: the owner line typed on this call (--owner-said, with its --reading), or null. RAVENSEAT_OWNER_SAID alone
+ * does not tell: cli/context.mjs sets it from the flag, and it can also come from the shell that started the command.
+ */
+export const quotedOwnerLine = (typed = process.argv.slice(2)) => require('./lib/approvalAsk.js').ownerSaidSplit(typed).said;
+
 /** `ravenseat resolve` (the usage is at the top of queue.mjs). */
 export function cmdResolve() {
   helpExit('resolve');
@@ -197,12 +203,14 @@ export function cmdResolve() {
     if (s.error.length) die(`Nothing resolved:\n  ${s.error.join('\n  ')}`);
     const AU = require('./lib/autoUnblock.js');
     // RESOLVE-SAID-1: an owner answer keeps the owner's chat line (--owner-said) on each resolution written now.
-    // FIXCAP-ONCE-1: with none quoted, the line the guard logged for that question since it was last answered.
+    // FIXCAP-ONCE-1: with none quoted, the line the guard logged for that question since it was last answered; it wins
+    // over one from the environment that was not typed on this call.
+    const quoted = quotedOwnerLine() !== null;
     const said = require('./lib/approvalAsk.js').ownerSaidEntry(val('--by') ?? null);
     const byOwner = AU.isOwnerAnswerBy(val('--by') ?? '');
     for (const id of s.resolved) {
       if (queue.resolutions?.[id]?.time !== now) continue;
-      const line = said.owner_said || !byOwner ? null : loggedOwnerLine((r) => r.ids.includes(id.toLowerCase()), { since: answeredAt[id] });
+      const line = quoted || !byOwner ? null : loggedOwnerLine((r) => r.ids.includes(id.toLowerCase()), { since: answeredAt[id] });
       if (said.owner_said || line) queue.resolutions[id] = { ...queue.resolutions[id], ...(line ? { owner_said: line } : said) };
     }
     // OWN-APPLY: the picked option's action, before the continue below (AUTO-PARK-3: a grant's park reads whether it applied).

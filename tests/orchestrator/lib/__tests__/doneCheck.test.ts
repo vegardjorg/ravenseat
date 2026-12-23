@@ -837,7 +837,7 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
           KEEP, 'Change the guard as the finding says', 'Another fix round', '1', '2', 'choice 1', `A.fixcap0: ${KEEP}`,
           `${KEEP} (note: som anbefalt)`, `${KEEP} (note: 1)`, 'Change the guard as the finding says (note: 1, as recommended)',
           'yes', 'Yes.', 'YES!', 'ja', 'Ja', 'som anbefalt', 'Som anbefalt.', 'As recommended', 'Yes, as recommended', 'Ja, som anbefalt', 'Ja. Som anbefalt.',
-          '1, som anbefalt', '1,3 som anbefalt', '1-8 som anbefalt', '2: ja', '1) yes', 'A.fixcap0: ja', 'A: yes', 'a.fixcap0 ja', 'A 1 ja',
+          '1, som anbefalt', '1,3 som anbefalt', '1-8 som anbefalt', '1 til 8 som anbefalt', '2: ja', '1) yes', 'A.fixcap0: ja', 'A: yes', 'a.fixcap0 ja', 'A 1 ja',
         ])('the ready-made choice or short plain yes "%s" lasts', (text) => {
           expect(cap(o([design()]), answer(none(), [design()], text, 0))).toMatchObject({ allowed: true, carried: true, questionId: 'A.fixcap0' });
         });
@@ -924,6 +924,7 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
             [KEEP, { owner_said: 'ja', owner_said_unverified: true }],
             [KEEP, { owner_said: '[the log of owner lines is damaged]' }],
             [KEEP, { owner_said: '[--owner-said was empty]' }],
+            [KEEP, { owner_said: '[owner line unknown, stored by apply]' }],
           ])('"%s" %j leaves the older one as it is and covers nothing itself', (text, over) => {
             expect(cap(o([design()], 2), newer(text, over))).toMatchObject({ allowed: true, carried: true, questionId: 'A.fixcap0' });
             expect(cap(o([design(), later], 2), newer(text, over))).toMatchObject({ allowed: false, questionId: 'A.fixcap2', covered: ['reviewer-security#1:M1'] });
@@ -941,6 +942,57 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
             [KEEP, { owner_said: 'nei, ta den over' }],
           ])('"%s" %j is a refusal or a limit and ends it', (text, over) => {
             expect(cap(o([design()], 2), newer(text, over)).allowed).toBe(false);
+          });
+
+          // FIXCAP-APPLY-1: a range of question numbers is no limit, and only the part about this question is judged.
+          it.each([
+            [KEEP, { owner_said: '1 til 8 som anbefalt' }],
+            [KEEP, { owner_said: "1 til 8 som anbefalt [read as: A.fixcap1: 1 because '1 til 8 som anbefalt']" }],
+            [KEEP, { owner_said: "1 ja, 2 nei [read as: A.fixcap1: 1 because '1 ja', B.fixcap0: 3 because '2 nei']" }],
+            [KEEP, { owner_said: "1. nei, 2. ja og 3 nei [read as: A.FIXCAP1: 1 because '2. ja']" }],
+            [KEEP, { owner_said: "1-3 ja, 4 ja men bare i kveld [read as: A.fixcap1: choice 1 because '1-3 ja']" }],
+          ])('"%s" %j is a batch answer and leaves the older one as it is', (text, over) => {
+            expect(cap(o([design()], 2), newer(text, over))).toMatchObject({ allowed: true, questionId: expect.stringContaining('A.fixcap0') });
+          });
+
+          it.each([
+            // The part about this question is a refusal or a limit.
+            "1 nei, 2 ja [read as: A.fixcap1: 1 because '1 nei']",
+            "1 ja men bare i kveld, 2 ja [read as: A.fixcap1: 1 because '1 ja men bare i kveld']",
+            "1 ja, 2 nei [read as: A.fixcap1: only this round because '1 ja']",
+            // Not mapped: no reading, one that quotes the whole line, half a part or another question's, or names it twice.
+            '1 ja, 2 nei',
+            "1 ja, 2 nei [read as: A.fixcap1: 1 because '1 ja, 2 nei']",
+            "1 ja men bare i kveld, 2 ja [read as: A.fixcap1: 1 because '1 ja']",
+            "1 ja, 2 nei [read as: B.fixcap1: 1 because '1 ja']",
+            "1 ja, 2 nei [read as: A.fixcap1: 1, B.fixcap0: 3 because '1 ja']",
+            "1 ja, 2 nei [read as: A.fixcap1: 1 because '1 ja', A.fixcap1: 3 because '2 nei']",
+            // Not a list of answers: a limit may be about every question, and a number may count rounds.
+            "1 ja, 2 ja, men bare i kveld [read as: A.fixcap1: 1 because '1 ja']",
+            "1 ja, 2 ja. Bare i kveld [read as: A.fixcap1: 1 because '1 ja']",
+            "1 ja, 2 runder til [read as: A.fixcap1: 1 because '1 ja']",
+            "1 ja, 1 nei [read as: A.fixcap1: 1 because '1 ja']",
+            // A range that is no question numbers.
+            '1 til 8 dager ja', 'ja, til 8', 'ja, fra 6 til 8', '8 til 1 ja', '1 til ja',
+          ])('the chat line "%s" still ends it', (line) => {
+            expect(cap(o([design()], 2), newer(KEEP, { owner_said: line })).allowed).toBe(false);
+          });
+
+          it.each([
+            'I take back my earlier yes', 'Take that back', 'I took it back', 'Revert', 'Reverted', 'I withdraw it', 'I withdrew my yes', 'Withdrawn', 'Jeg angrer', 'Angret',
+            'Jeg trekker det', 'Trekk ja-et', 'Jeg har trukket det', 'Jeg tar ja-et mitt tilbake',
+          ])('"%s" takes an answer back and ends it', (text) => {
+            expect(cap(o([design()], 2), newer(text)).allowed).toBe(false);
+            expect(cap(o([design()], 2), newer(KEEP, { owner_said: text })).allowed).toBe(false);
+          });
+
+          it('a refusal or a limit given to this round\'s own question ends the older answers in the same round', () => {
+            for (const no of ['Nei, stopp', 'Split it', 'I take back my earlier yes', 'Yes, only this once'])
+              expect(cap(o([design(), later], 1), newer(no)), no).toMatchObject({ allowed: false, questionId: 'A.fixcap1.2', covered: ['reviewer#2:H1'] });
+            expect(cap(o([design(), later], 1), newer(KEEP, { owner_said: 'nei' }))).toMatchObject({ allowed: false, questionId: 'A.fixcap1.2' });
+            // Other own words say nothing about the older ones, and the round it was given for starts.
+            expect(cap(o([design(), later], 1), newer('Yes, keep it'))).toMatchObject({ allowed: true, questionId: 'A.fixcap0, A.fixcap1' });
+            expect(cap(o([later], 1), newer('Yes, only this once'))).toMatchObject({ allowed: true, questionId: 'A.fixcap1' });
           });
 
           it('a word in the task id is no limit', () => {

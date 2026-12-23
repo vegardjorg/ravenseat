@@ -21,7 +21,7 @@ import { baseRedLine } from './baseHealth.mjs';
 import { a, branchFor, branchInfo, CLI, CONFIG, cut, FOLDER, HERE, L, PREFIX, read, require, S, uncommittedPaths, val, WIDTH } from './context.mjs';
 import { findSilent, findSpinning, findWithoutAgent } from './tracks.mjs';
 import { issuesPulseLines } from './issues.mjs';
-import { loggedOwnerLine } from './owner.mjs';
+import { loggedOwnerLine, quotedOwnerLine } from './owner.mjs';
 
 const T = require('./lib/queueBoard.js');
 const DEC = require('./lib/queueDecisions.js');
@@ -481,15 +481,29 @@ function settleOwnerSpend(applied) {
 }
 
 /**
- * FIXCAP-ONCE-1: a decide or apply that quoted no owner line gives its children the one the guard logged for this very
- * call (owner.mjs loggedOwnerLine), as --owner-said would. The log has no question ids for list numbers or an answer file,
- * so a child's resolve could not find it. Every id the row has must be in the call.
+ * FIXCAP-APPLY-1: what the resolve children of an apply store when no owner line is known. It is no plain yes, so such an
+ * answer covers its own round only (lib/doneCheck.js answerLasts), and it has no word endsOlder reads as a no or a limit.
  */
+export const LINE_UNKNOWN = '[owner line unknown, stored by apply]';
+/** The owner line this decide or apply gives its resolve children (passLoggedLine, runChild). */
+const CHILD_LINE = { said: null };
+
+/**
+ * FIXCAP-ONCE-1: the owner line a decide or apply gives its children: the one it quoted, else the one the guard logged for
+ * this very call (owner.mjs loggedOwnerLine). The log has no question ids for list numbers or an answer file, so a child's
+ * resolve could not find it. Every id the row has must be in the call. FIXCAP-APPLY-1: a RAVENSEAT_OWNER_SAID nobody typed
+ * here is not looked at, and an apply, which the guard logs no line for, gives LINE_UNKNOWN. null: a decide with none.
+ */
+export function childOwnerLine(command, { typed = process.argv.slice(2), ...at } = {}) {
+  const text = typed.join(' ').toLowerCase();
+  const line = quotedOwnerLine(typed) ?? loggedOwnerLine((r) => r.command === command && r.ids.every((id) => text.includes(id)), { typed, ...at });
+  return line ?? (command === 'apply' ? LINE_UNKNOWN : null);
+}
+
+/** Sets that line for this run's children: a resolve gets it as a flag (runChild), the change log of the others from the environment. */
 function passLoggedLine(command) {
-  if (process.env.RAVENSEAT_OWNER_SAID) return;
-  const typed = process.argv.slice(2).join(' ').toLowerCase();
-  const line = loggedOwnerLine((r) => r.command === command && r.ids.every((id) => typed.includes(id)));
-  if (line) process.env.RAVENSEAT_OWNER_SAID = line;
+  CHILD_LINE.said = childOwnerLine(command);
+  if (CHILD_LINE.said && CHILD_LINE.said !== LINE_UNKNOWN) process.env.RAVENSEAT_OWNER_SAID = CHILD_LINE.said;
 }
 
 function applyRecommended(j, queue) {
@@ -543,11 +557,13 @@ function applyRecommended(j, queue) {
 /**
  * One decision through the very command the single answer runs (queue.mjs as a child: the same lock, log and --by
  * owner), with its time cap. Prints "Applied <id>: <command>" or "Failed <id>: ...". `applied` counts what was applied
- * and what may have been (tests pass their own, with `exec`). @returns {boolean} applied
+ * and what may have been (tests pass their own, with `exec`). A resolve gets the owner line as its own --owner-said, so
+ * it stores that one and not a line logged for an older call. @returns {boolean} applied
  */
-export function runChild(p, { env = null, exec = execFileSync, applied = APPLIED } = {}) {
+export function runChild(p, { env = null, exec = execFileSync, applied = APPLIED, said = CHILD_LINE.said } = {}) {
+  const line = said && p.args[0] === 'resolve' ? [`--owner-said=${said}`] : [];
   try {
-    const out = exec(process.execPath, [path.join(HERE, 'queue.mjs'), ...p.args], {
+    const out = exec(process.execPath, [path.join(HERE, 'queue.mjs'), ...p.args, ...line], {
       stdio: ['ignore', 'pipe', 'pipe'],
       encoding: 'utf8',
       timeout: CHILD_TIMEOUT_MS,
