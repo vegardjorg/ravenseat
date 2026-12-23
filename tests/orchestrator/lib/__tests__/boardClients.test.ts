@@ -1,0 +1,109 @@
+// =============================================================
+// boardClients.test.ts: the server's side of the other coding clients on the board (CLIENTS-UI-1): the rows of Settings >
+// Other clients (GET /api/settings?part=clients, lib/clientPresence.js) and the client of a new task. What the board
+// draws from them needs the whole board in jsdom, so it is in queueBoardDecideRefresh.test.ts ("The other coding
+// clients"): a new jsdom file would be one more E2E file (the e2eFiles baseline).
+// =============================================================
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+// @ts-expect-error: a plain .mjs module without types
+import { settingRoutes } from '../../../../plugin/scripts/orchestrator/queue-board/api/settings.mjs';
+// @ts-expect-error: a plain .mjs module without types
+import { planToTaskCall } from '../../../../plugin/scripts/orchestrator/queue-board/api/planEdits.mjs';
+// @ts-expect-error: a plain .mjs module without types
+import { runView } from '../../../../plugin/scripts/orchestrator/queue-board/api/tasks.mjs';
+
+/* eslint-disable @typescript-eslint/no-require-imports */
+const PB = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/packageBuild.js') as any;
+const { PLUGIN_LAYOUT } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/facts.js') as any;
+const DEMO = require('../../../../plugin/scripts/orchestrator/lib/demoMode.js') as any;
+/* eslint-enable @typescript-eslint/no-require-imports */
+
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'board-clients-'));
+afterAll(() => fs.rmSync(home, { recursive: true, force: true }));
+const task = (id: string, own: object = {}) => ({ id, title: `Task ${id}`, class: 'K', status: 'waiting', ...own });
+const queueWith = (tasks: object[]) => ({ limits: {}, tasks, projects: {} });
+const states = (codex: string, antigravity: string) => ({ codex: { state: codex, dir: null }, antigravity: { state: antigravity, dir: null } });
+
+describe('GET /api/settings and its part clients', () => {
+  const FILE = path.join(home, 'queue.json');
+  fs.writeFileSync(FILE, JSON.stringify(queueWith([task('EX-1', { client: 'codex' })])));
+  /** GET /api/settings with a context: the common fields are put into `ctx` itself, so a getter in it stays one. */
+  const getIn = (ctx: object, query: string) =>
+    settingRoutes(
+      Object.assign(ctx, { FILE, CONFIG: {}, MAIN_TREE: home, setup: () => ({ rules: [] }), json: (_r: unknown, status: number, body: any) => ({ status, body }) }),
+    ).getSettings({}, {}, new URL(`http://localhost/api/settings${query}`));
+  const get = (clientStates: () => Promise<unknown>, over: object = {}, query = '?part=clients') => getIn({ clientStates, ...over }, query);
+  const neverAsked = () => Promise.reject(new Error('looked for the programs'));
+
+  it('the whole answer sends the rows without a state, marked pending, and does not look for the programs', async () => {
+    const looked = vi.fn(neverAsked);
+    const a = await get(looked, {}, '');
+    expect(a.status).toBe(200);
+    expect(a.body.clients.pending).toBe(true);
+    expect(a.body.clients).not.toHaveProperty('error');
+    expect(a.body.clients.list.map((r: any) => [r.id, r.state, r.openTasks])).toEqual([['codex', null, 1], ['antigravity', null, 0]]);
+    expect(looked).not.toHaveBeenCalled();
+  });
+
+  it('rows that cannot be made are the error of this section alone: the rest of the answer is still sent', async () => {
+    // Only the rows ask for the demo folder, so a context that cannot give it fails them and nothing else.
+    const broken = {
+      demoOn: true,
+      get DEMO_PATHS() {
+        throw Object.assign(new Error('x'), { code: 'EACCES' });
+      },
+    };
+    const error = 'Could not read the other clients (EACCES).';
+    const whole = await getIn(broken, '');
+    expect(whole).toMatchObject({ status: 200, body: { ok: true, clients: { list: [], error, pending: true } } });
+    expect(whole.body.field.length).toBeGreaterThan(0);
+    expect(await getIn(broken, '?part=clients')).toMatchObject({ status: 200, body: { ok: true, clients: { list: [], error } } });
+  });
+
+  it('demo mode: fixed states and the demo config file, and nothing of this machine is looked at', async () => {
+    // The real project has Ravenseat's Antigravity plugin: seen outside the demo, not in it.
+    const file = path.join(PB.installBases({ projectRoot: home, home }).workspace, 'ravenseat', PLUGIN_LAYOUT.hooks);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '{}');
+    const real = await get(async () => states('missing', 'installed'));
+    expect(real.body.clients.list[1].hooks).toBe(true);
+
+    const looked = vi.fn(neverAsked);
+    const demo = { demoOn: true, DEMO_PATHS: DEMO.paths(home) };
+    const part = await get(looked, demo);
+    expect(part.status).toBe(200);
+    expect(part.body.clients.list.map((r: any) => [r.id, r.state, r.dir, r.hooks])).toEqual([['codex', 'installed', null, false], ['antigravity', 'missing', null, false]]);
+    const whole = await get(looked, demo, '');
+    for (const r of [...part.body.clients.list, ...whole.body.clients.list]) expect(r.configFile).toBe(demo.DEMO_PATHS.config);
+    expect(looked).not.toHaveBeenCalled();
+  });
+
+  it('sends the rows with their state, and a failed look is a 503 with its reason', async () => {
+    const a = await get(async () => states('installed', 'unknown'));
+    expect(a.status).toBe(200);
+    expect(a.body.clients.list.map((r: any) => [r.id, r.state, r.openTasks])).toEqual([['codex', 'installed', 1], ['antigravity', 'unknown', 0]]);
+    expect(await get(() => Promise.reject(new Error('no reg')))).toMatchObject({ status: 503, body: { ok: false } });
+  });
+});
+
+describe('the client and delivery GET /api/task sends for the Edit form (runView)', () => {
+  it('a task without a client, or with the default one, sends null; another client is sent by its id, also from the alias runner', () => {
+    expect(runView(task('EX-1'))).toMatchObject({ client: null, delivery: null });
+    expect(runView(task('EX-1', { client: 'claude' }))).toMatchObject({ client: null });
+    expect(runView(task('EX-1', { client: 'codex', delivery: 'report' }))).toMatchObject({ client: 'codex', delivery: 'report' });
+    expect(runView(task('EX-1', { runner: ' Codex ' }))).toMatchObject({ client: 'codex' });
+  });
+});
+
+describe('the client of a new task from the board', () => {
+  it('the server takes the client for a new task, leaves the default out and refuses an unknown one', () => {
+    const call = (client?: string) =>
+      planToTaskCall({ dry: true, plan: null, form: { id: 'EX-9', title: 'Read', class: 'U', domain: 'general', mission: 'Read it.', files: '', client } });
+    expect(call('codex').task.client).toBe('codex');
+    for (const c of [undefined, '', 'claude']) expect(call(c).task).not.toHaveProperty('client');
+    expect(call('nobody').error.join()).toContain('client');
+  });
+});

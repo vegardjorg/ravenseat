@@ -21,6 +21,7 @@ import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 // cicd-RV76 (UXD-3 review gap L1): one stampOf for both data modules (time and size, NO_STAMP when missing).
 import { NO_STAMP, stampOf } from './plans.mjs';
+import { advReviewReader } from './advReview.mjs';
 
 const require = createRequire(import.meta.url);
 const CS = require('../../lib/cloudSetup.js');
@@ -289,6 +290,7 @@ export function stateData(ctx) {
   // (cli/merge/receive.mjs, ownedFilesAdd.receiveLines on `git diff --name-only --no-renames <base>...<branch>`). The
   // diff is cached on the base and branch commits, so a poll only asks git rev-parse. Demo mode has no git: empty.
   const realGitRead = G.makeGit(ctx.REAL?.GIT_ROOT ?? ctx.GIT_ROOT);
+  const advReviewNow = advReviewReader(); // data/advReview.mjs; never asks git in demo mode
   const BRANCH_OK = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,80}$/;
   let changedCache = new Map();
   /**
@@ -633,6 +635,18 @@ export function stateData(ctx) {
     // data, so a finished background fetch, an import, a Dismiss or a Later gives a new state version and the board's
     // GitHub issues row fetches /api/issues again on the next poll (board/decide.js getIssuesPanel, once per version).
     const issuesKey = issuesKeyOf(ctx, fresh);
+    // ADV-REVIEW-2: the adversarial review (data/advReview.mjs, cached there): all of it is in the key and in the data,
+    // so the counter follows the commits and a running review on the next poll.
+    const advReview = advReviewNow({
+      folder: ctx.FOLDER,
+      config: fresh,
+      base: BASE,
+      git: realGitRead,
+      demo: ctx.demoOn === true,
+      now: Date.now(),
+      readLog: () => require('../../lib/findingLog.js').read(null, { includeArchive: true }).rows,
+    });
+    const advReviewKey = JSON.stringify(advReview);
     // AUD-B4-4: the key holds what git status found, never when it was read (tracks.mjs stamps a new time on every
     // 60 s read even when nothing changed, so an idle board rebuilt everything each minute). The live lists the cards
     // show (silent, spinning, no agent, permission waits, tool trouble; each cached or one small file) and the night
@@ -655,6 +669,7 @@ export function stateData(ctx) {
       quick.awayKey === awayKey &&
       quick.autoStamp === autoStamp &&
       quick.issuesKey === issuesKey &&
+      quick.advReviewKey === advReviewKey &&
       quick.notBuildingKey === notBuilding.key &&
       quick.doorOn === doorOn &&
       quick.listening === listening &&
@@ -811,6 +826,7 @@ export function stateData(ctx) {
       });
     // M17: in the data before the version is taken, so the version moves with the poll file.
     data.issuesKey = issuesKey;
+    data.advReview = advReview;
     const version = crypto.createHash('sha1').update(JSON.stringify(data)).digest('hex').slice(0, 16);
     // The "Not building" entries for Decisions (board/decide.js notBuildingPart): drafts first, then decided ones.
     data.notBuilding = notBuilding.list;
@@ -821,6 +837,7 @@ export function stateData(ctx) {
       awayKey,
       autoStamp,
       issuesKey,
+      advReviewKey,
       mtime,
       gitKey,
       liveKey,

@@ -55,6 +55,10 @@
 //   REVIEW HELD <id>, REVIEW IN <id>  REPORT-JOIN-1 (lib/reportJoin.js pulseItems): a reviewer report held for 15 min
 //                  while another reviewer has not answered, or every report in, and nobody has acted; with the FINDINGS
 //                  line and the path of each report. Said once, again after an hour (lib/pulseSaid.js)
+//   XREVIEW START <id>, XREVIEW IN <id>  ADV-REVIEW-1 (lib/advReview.js; adversarialReview.enabled, off by default): the
+//                  start line of this session's agent for an adversarial review of the base branch, and its one joint
+//                  list when every agent has answered or is named as missing. Each is said once. A plain `XREVIEW ...`
+//                  display line says why a review did not start or gave nothing
 //   DRAINED        the queue is drained (pause --drain, IN-18) and nothing runs any more; said once (drain.idle_said).
 //                  While drained, the line "Queue drained since ..." follows the first line (display only).
 // And what only `orchestrator pulse` acts on, so a loop that runs only this command loses none of it:
@@ -171,6 +175,7 @@
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 
+import { advReviewStep } from './advReview.mjs';
 import { pulseSweep } from './cleanupSweep.mjs';
 import { sweepPulseLines } from './sweep.mjs';
 import { cloudPulseItems } from './cloudParts.mjs';
@@ -297,7 +302,7 @@ export function cmdPulseCheck() {
  * WAKE-ONCE-1: the reads and the automatic steps every pulse runs, pulse-check and the event pulse (wakeRound) alike, in
  * one place so neither lacks a step: the end of an automatic receive (its reviewer lines or READY TO MERGE), auto
  * receive, the stuck sweep, auto defer, auto fix, the auto batch and merge of one, the HUNG blocks, auto unblock, auto
- * hold, the reentry fix round and the batch queue's packing. Returns what each step gave and the queue as it is after them (`live`).
+ * hold, the reentry fix round, the batch queue's packing and the adversarial review. Returns what each step gave and the queue as it is after them (`live`).
  */
 function automaticSteps(queue, args, scratch) {
   // PULSE-HOLD-1: the tracks the owner holds are out of the delivery, hung, sweep and auto-batch reads (one HELD line).
@@ -375,9 +380,11 @@ function automaticSteps(queue, args, scratch) {
   if (unblock.changed || hold.changed || reentryAuto.changed || pack.changed) refreshPulseRound(); // the queue moved: read the heads again if asked
   // AUTO-MERGE-ONE-1: a READY TO MERGE wake whose task the auto merge took this pulse is left out (its AUTO MERGE line says it).
   const recvItems = recvEnd.items.filter((l) => !auto.merging?.has(String(l).match(/^READY TO MERGE (\S+):/)?.[1]));
+  // ADV-REVIEW-1: the adversarial review of the base branch, last: it reads nothing of the steps above and never throws.
+  const advReview = advReviewStep();
   return {
     held, heldIds, seen, found, log, sleepLine, silentAll, goneList, waiting, badReports, entries, recvEnd, recvItems, autoRecv, sweep,
-    autoDefer, autoFix, auto, hungLines, unblock, hold, reentryAuto, pack, live,
+    autoDefer, autoFix, auto, hungLines, unblock, hold, reentryAuto, pack, live, advReview,
   };
 }
 
@@ -429,6 +436,7 @@ function wakeRound(args) {
   const all = [
     ...withoutHeld([...s.recvItems, ...s.sweep.items, ...repeated, ...s.autoFix.items, ...s.hold.items, ...s.reentryAuto.items], s.heldIds).items,
     ...(s.unblock.items ?? []),
+    ...s.advReview.items,
   ];
   const said = PS.apply(FOLDER, all, { cursor: readCursor(), cli: CLI, once, keep, remindMin: Infinity }); // the hourly reminder is pulse-check's
   const items = all.filter((l) => !said.hidden.has(l));
@@ -436,9 +444,10 @@ function wakeRound(args) {
     ...s.autoRecv.lines, ...s.autoDefer.lines, ...s.sweep.lines, ...s.auto.lines, ...s.hold.lines, ...s.unblock.lines, ...s.reentryAuto.lines,
     ...autonomyLogLines({ session: 'wait-pulse' }),
   ]);
-  const lines = [...(items.length ? [`PULSE ACTION: ${items.length}`, ...items] : []), ...did, ...s.pack.lines];
+  const lines = [...(items.length ? [`PULSE ACTION: ${items.length}`, ...items] : []), ...did, ...s.pack.lines, ...s.advReview.lines];
   if (lines.length) console.log(lines.join('\n'));
   for (const mark of s.recvEnd.show) mark(); // printed: only now is the receive's output marked read
+  for (const mark of s.advReview.marks) mark();
   process.exitCode = items.length ? EXIT_ACTION : 0;
 }
 
@@ -451,7 +460,7 @@ function pulseRound(args, ciRecheckLine) {
   const cloud = cloudPulseItems(queue);
   const {
     held, heldIds, seen, found, log, sleepLine, silentAll, goneList, waiting, badReports, entries, recvEnd, recvItems, autoRecv, sweep,
-    autoDefer, autoFix, auto, hungLines, unblock, hold, reentryAuto, pack, live,
+    autoDefer, autoFix, auto, hungLines, unblock, hold, reentryAuto, pack, live, advReview,
   } = automaticSteps(queue, args, scratch);
   // TRACK-ENDQ-1: an ENDED line replaces the task's RECEIVE line (receive alone would refuse it); a task a hung or sweep
   // line already names keeps that line only.
@@ -538,7 +547,7 @@ function pulseRound(args, ciRecheckLine) {
   const { items: keptItems } = withoutHeld(rawItems, heldIds);
   // PARK-MERGE-1B: an ACTION LATE START item is shown once (the reclaim mark keeps the next pulse from asking again), so
   // it is never left out for a held task and pulseSaid never hides it (no CONFLICTS, INSPECTION or STUCK head).
-  const allItems = [...keptItems, ...(unblock.items ?? [])];
+  const allItems = [...keptItems, ...(unblock.items ?? []), ...advReview.items];
   // TOKEN-5 (lib/pulseSaid.js): a CONFLICTS, INSPECTION or STUCK line shown in full before and unchanged since is left
   // out (items and the sweep's display lines alike) and named on one Unchanged line; --full shows every line. A run
   // --once tick (QUEUE_TICK) neither filters nor marks: it is not the orchestrator reading the lines.
@@ -573,7 +582,7 @@ function pulseRound(args, ciRecheckLine) {
   // FR-58: first the tracks waiting in the gate queue, whose WAITING line replaced their GONE or SILENT line.
   lines.push(...inflight.receiving.map((x) => x.line), ...recvEnd.lines, ...autoRecv.lines, ...autoDefer.lines, ...waiting.lines, ...sweep.lines.filter((l) => !said.hidden.has(l)), ...auto.lines);
   // AUTO-UNBLOCK-1: what the queue parked or continued by itself on this tick (display, never the exit code).
-  lines.push(...hold.lines, ...unblock.lines, ...reentryAuto.lines, ...pack.lines);
+  lines.push(...hold.lines, ...unblock.lines, ...reentryAuto.lines, ...pack.lines, ...advReview.lines);
   // HF2-GATE: the state of a cut-off or running batch run (lib/tidy.js batchStateLine; display, never the exit code).
   try {
     const tasksWithArchive = [...(live?.tasks ?? []), ...Object.entries(live?.archived ?? {}).map(([k, v]) => ({ id: k, status: typeof v === 'string' ? v : v?.status }))];
@@ -612,6 +621,8 @@ function pulseRound(args, ciRecheckLine) {
   // AUTONOMY-FINISH-1: the lifted receive output is in the pulse now; only then is it marked read (.shown.json). A line
   // TOKEN-5 hid was printed in full before, so it counts as shown too.
   for (const mark of recvEnd.show) mark();
+  // ADV-REVIEW-1: said now. A run --once tick is not the orchestrator reading, so its lines come again.
+  if (process.env.QUEUE_TICK !== 'run-once') for (const mark of advReview.marks) mark();
   // AW-5: SILENT with no running track closes an open queue session (one queue-idle row; nothing when none is open).
   if (!items.length) logQueueSession({ kind: 'quiet', queue });
   // exitCode, not process.exit: output to a pipe is written in full before the process ends.

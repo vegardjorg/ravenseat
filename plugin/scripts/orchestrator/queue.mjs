@@ -171,7 +171,7 @@ if (command === 'init') {
 } else if (command === 'draft-result') {
   (await import('./cli/draftResult.mjs')).cmdDraftResult();
 } else if (command === 'xreview') {
-  (await import('./cli/xreview.mjs')).cmdXreview();
+  await (await import('./cli/xreview.mjs')).cmdXreview();
 } else if (command === 'trackFile') {
   (await import('./cli/run.mjs')).cmdTrackFile();
 } else if (command === 'fill') {
