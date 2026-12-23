@@ -1084,34 +1084,6 @@ describe('The Statistics chart cards', () => {
       empty: 'No cost logged in the last 14 days.',
     });
 
-  // The same row with a stub `el` is in queueBoardStatsCompact.test.ts (a unit file); here the real button is pressed.
-  describe('Needs attention: "+N more" pressed', () => {
-    it('a press shows the rest, a redraw keeps it, a second press folds it again', () => {
-      const top = {
-        costAllIn: { merged: 10, usd: 11.82, total_usd: 118.2, direct_median: 7.5, share_pct: 40, warn: true, warn_pct: 35, previous: 13 },
-        waiting: { open: 2, oldest_min: 3000, median: 30, answered: 6, warn: false, oldest_warn: true, oldest_warn_min: 1440 },
-        quota: { used_pct: 30, elapsed_pct: 40, pace_pct: 130, warn: true },
-        fiveHour: { state: 'ok', used_pct: 42 },
-        growing: true,
-      };
-      const draw = () => S.attentionStrip({ windowDays: 14, keyFigures: { inOut: { in: 1.5, out: 2, net: -0.5 } }, sections: { top } });
-      const seen = (strip: HTMLElement) => [...strip.querySelectorAll<HTMLElement>('li:not(.stat-attention-rest)')].map((c) => !c.hidden);
-      const strip = draw();
-      const more = strip.querySelector<HTMLButtonElement>('.stat-attention-more')!;
-      expect(seen(strip)).toEqual([true, true, true, false]);
-      more.click();
-      expect(seen(strip)).toEqual([true, true, true, true]);
-      expect([more.getAttribute('aria-expanded'), more.textContent, strip.classList.contains('is-all')]).toEqual(['true', 'Show less', true]);
-      // The row of the next poll is open too (it wraps: .is-all).
-      expect(seen(draw())).toEqual([true, true, true, true]);
-      expect(draw().classList.contains('is-all')).toBe(true);
-      more.click();
-      expect(seen(strip)).toEqual([true, true, true, false]);
-      expect([more.getAttribute('aria-expanded'), more.textContent, strip.classList.contains('is-all')]).toEqual(['false', '+1 more', false]);
-      expect(seen(draw())).toEqual([true, true, true, false]);
-    });
-  });
-
   // One page of "Earlier decisions" with core.js's own el(); the room around it is in queueBoardDecideRefresh.test.ts. It is
   // here because queueBoardDecideTidy.test.ts is a unit file (no DOM).
   describe('earlierBody (board/decide.js): the rows and the pager', () => {
