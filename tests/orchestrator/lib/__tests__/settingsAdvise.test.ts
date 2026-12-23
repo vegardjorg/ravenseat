@@ -329,6 +329,9 @@ describe('offers: Claude Code settings, accept-only (TUNE-OFFER)', () => {
     // A value the owner set, also a different one, is their choice: no offer.
     const set = A.offers({ claudeSettings: settings([{ name: 'user settings', text: '{"cleanupPeriodDays":30,"subagentPromptCacheTtl":"1h"}' }]) });
     expect(set).toEqual([]);
+    // The suggested value itself, already set: nothing left to offer.
+    const same = A.offers({ claudeSettings: settings([{ name: 'user settings', text: '{"cleanupPeriodDays":365,"subagentPromptCacheTtl":"5m"}' }]) });
+    expect(same).toEqual([]);
     expect(A.offers({})).toEqual([]);
   });
 

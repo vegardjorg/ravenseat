@@ -42,6 +42,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Commands say a repeated line once: reviewer start lines, edit warnings, dead dependencies and the focus list are shorter, `info --json` names what it left out (`--full` prints it), and a large skill that is not Ravenseat's is named once after a compaction.
 - Fewer orchestrator turns per review: the reports of one review round arrive together with the last one (a HIGH comes at once), the pulse names a review nobody has acted on, and a track agent continued for a fix round shows as running by itself.
 - New installs give subagents a 5-minute prompt cache, which costs less to write than the 1-hour one, and /ravenseat:tune offers the same; a value you have set is kept.
+- A numbered answer such as "1,3 as you suggest" to a held merge now gives the orchestrator a ready next step to copy, as a plain short yes does, and a line that says no gives none.
 
 ### Hardened
 - On Windows, the check that keeps the stored board key from agents reads `/x/...` in a shell line both as drive x and as a folder on the current drive
